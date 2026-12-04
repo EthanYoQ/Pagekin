@@ -301,7 +301,7 @@ Yes. Select "Reopen to edit" on a finalized chapter. When you finalize it again,
 
 ### Can I import a novel I already started and continue it?
 
-Yes. In the library, open "Novel breakdown & imitation", import a .txt, .md, or .epub file, and choose "My manuscript". Your chapters are imported as finals, settings, architecture, characters, and blueprints can be inferred from them, and you continue from the next chapter.
+Yes. In the library, open "Novel breakdown & imitation", import a .txt, .md, or .epub file, and choose "My manuscript". Your chapters are imported as finals, settings, architecture, characters, and blueprints can be inferred from them, and you continue from the next chapter. [Try both chapter-heading formats with a sample manuscript](docs/examples/grayglass-import/README.md).
 
 ### Does it support writing in English or Japanese?
 
