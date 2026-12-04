@@ -15,6 +15,7 @@ import { useLocaleStore } from '../../../stores/locale-store'
 import { navigate } from '../../../stores/navigation/navigation-intents'
 import { useStageStore } from '../../../stores/navigation/stage-store'
 import { useProjectStore } from '../../../stores/project-store'
+import { openProjectFolder } from '../../settings/unsaved-settings'
 import StageShell from '../StageShell'
 
 vi.mock('../../../services/project-service', async importOriginal => ({
@@ -46,7 +47,10 @@ let invoke: ReturnType<typeof vi.fn<(channel: string, ...args: unknown[]) => Pro
 
 const settingsNav = () => host!.querySelector('nav[aria-label="设置分组"]')
 const skillUrl = () => host!.querySelector<HTMLInputElement>('input[aria-label="GitHub Skill 地址"]')
-const discardDialog = () => [...document.querySelectorAll('[role="dialog"]')].find(dialog => dialog.querySelector('h2')?.textContent === '放弃未保存的修改？')
+const settingsPage = () => host!.querySelector('.stage-settings')
+const guidance = () => host!.querySelector<HTMLTextAreaElement>('textarea[aria-label="补充创作指导"]')
+const DRAFT = '全局默认的写作指导'
+const discardDialog = () =>[...document.querySelectorAll('[role="dialog"]')].find(dialog => dialog.querySelector('h2')?.textContent === '放弃未保存的修改？')
 
 async function typeSkillUrl() {
   await act(async () => navigate({ kind: 'settings', section: 'skills' }))
@@ -134,7 +138,7 @@ describe('打开作品途中作者点开了设置', () => {
     expect(discardDialog()).toBeUndefined()
   })
 
-  it('已开着一部时改了它的提示词还没保存，新作品打开后草稿不带到新作品上', async () => {
+  it('进提示词模板：打开途中作品级的模板锁住并显示正在打开作品，打开完成后能改', async () => {
     await act(async () => {
       setActiveProjectSessionContext({ projectId: 'lighthouse', projectPath: LIGHTHOUSE, leaseId: 'lighthouse-lease' })
       useProjectStore.setState({ currentProject: book('lighthouse', LIGHTHOUSE, 'lighthouse-lease') })
@@ -142,7 +146,58 @@ describe('打开作品途中作者点开了设置', () => {
     })
     const opening = openSlowly(HARBOR)
     await act(async () => navigate({ kind: 'settings', section: 'prompts' }))
-    const guidance = () => host!.querySelector<HTMLTextAreaElement>('textarea[aria-label="补充创作指导"]')
+    const firstTemplate = () => host!.querySelector<HTMLButtonElement>('.stage-settings button.w-full')
+    await vi.waitFor(() => expect(firstTemplate()).toBeTruthy())
+
+    expect(firstTemplate()!.matches(':disabled')).toBe(true)
+    expect(settingsPage()?.textContent).toContain('正在打开作品…')
+
+    await finishOpening(opening)
+
+    expect(firstTemplate()!.matches(':disabled')).toBe(false)
+    expect(settingsPage()?.textContent).not.toContain('正在打开作品…')
+    await act(async () => firstTemplate()!.click())
+    await vi.waitFor(() => expect(guidance()?.matches(':disabled')).toBe(false))
+  })
+
+  it('进 Skills：打开途中阶段绑定锁住，安装地址照常能填', async () => {
+    await act(async () => {
+      setActiveProjectSessionContext({ projectId: 'lighthouse', projectPath: LIGHTHOUSE, leaseId: 'lighthouse-lease' })
+      useProjectStore.setState({ currentProject: book('lighthouse', LIGHTHOUSE, 'lighthouse-lease') })
+      useLayoutStore.setState({ sidebarView: 'home' })
+    })
+    const opening = openSlowly(HARBOR)
+    await typeSkillUrl()
+    const binding = () => host!.querySelector<HTMLSelectElement>('section[aria-labelledby="writing-skill-bindings-title"] select')
+
+    expect(skillUrl()!.matches(':disabled')).toBe(false)
+    expect(binding()!.matches(':disabled')).toBe(true)
+    expect(settingsPage()?.textContent).toContain('正在打开作品…')
+
+    await finishOpening(opening)
+
+    expect(skillUrl()?.value).toBe(SKILL_URL)
+    expect(binding()!.matches(':disabled')).toBe(false)
+  })
+
+  it('进项目备份：打开途中按钮锁住，打开完成后能点', async () => {
+    const opening = openSlowly(HARBOR)
+    await act(async () => navigate({ kind: 'settings', section: 'backup' }))
+    const restore = () => [...settingsPage()!.querySelectorAll('button')].find(button => button.textContent?.includes('从本地存档恢复副本'))
+    await vi.waitFor(() => expect(restore()).toBeTruthy())
+
+    expect(restore()!.matches(':disabled')).toBe(true)
+    expect(settingsPage()?.textContent).toContain('正在打开作品…')
+
+    await finishOpening(opening)
+
+    await vi.waitFor(() => expect(restore()?.matches(':disabled')).toBe(false))
+  })
+})
+
+describe('还没打开作品时改了提示词模板没保存，作者去打开作品', () => {
+  async function typeGlobalGuidance() {
+    await act(async () => navigate({ kind: 'settings', section: 'prompts' }))
     const firstTemplate = await vi.waitFor(() => {
       const header = host!.querySelector<HTMLButtonElement>('.stage-settings button.w-full')
       expect(header).toBeTruthy()
@@ -151,17 +206,49 @@ describe('打开作品途中作者点开了设置', () => {
     await act(async () => firstTemplate.click())
     await vi.waitFor(() => expect(guidance()).toBeTruthy())
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(guidance(), '只给灯塔用的指导')
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(guidance(), DRAFT)
       guidance()!.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    expect(guidance()!.value).toBe('只给灯塔用的指导')
+  }
+  const choose = (label: string) => act(async () => [...discardDialog()!.querySelectorAll('button')].find(button => button.textContent === label)!.click())
+  const calls = (channel: string) => invoke.mock.calls.filter(([called]) => called === channel)
 
+  it('直接打开（书架、书房按钮、导入副本、新建后打开）：先问放弃，选继续编辑就不打开，草稿还在', async () => {
+    await typeGlobalGuidance()
+
+    let opening!: Promise<boolean>
+    await act(async () => { opening = useProjectStore.getState().openProject(HARBOR) })
+    await vi.waitFor(() => expect(discardDialog()).toBeTruthy())
+    expect(calls('project:open')).toEqual([])
+
+    await choose('继续编辑')
+    expect(await opening).toBe(false)
+    expect(calls('project:open')).toEqual([])
+    expect(guidance()?.value).toBe(DRAFT)
+  })
+
+  it('直接打开：选放弃修改才打开', async () => {
+    await typeGlobalGuidance()
+
+    let opening!: Promise<boolean>
+    await act(async () => { opening = useProjectStore.getState().openProject(HARBOR) })
+    await vi.waitFor(() => expect(discardDialog()).toBeTruthy())
+    await choose('放弃修改')
+    await vi.waitFor(() => expect(calls('project:open')).toHaveLength(1))
     await finishOpening(opening)
 
     expect(useProjectStore.getState().currentProject?.path).toBe(HARBOR)
-    expect(settingsNav()).toBeTruthy()
-    expect(guidance()!.value).not.toContain('只给灯塔用的指导')
-    expect(invoke.mock.calls.filter(([channel]) => channel.startsWith('prompt:save'))).toEqual([])
+  })
+
+  it('选文件夹打开（Ctrl+O、命令面板、作品菜单）：先问放弃，选继续编辑就不弹选文件夹', async () => {
+    await typeGlobalGuidance()
+
+    await act(async () => openProjectFolder())
+    expect(discardDialog()).toBeTruthy()
+
+    await choose('继续编辑')
+    expect(calls('dialog:select-folder')).toEqual([])
+    expect(guidance()?.value).toBe(DRAFT)
   })
 })
 
