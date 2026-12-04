@@ -23,7 +23,7 @@ export default function ShelfBook({ book, selected, kicker, figure, caption, men
       <button
         type="button"
         className="stage-book-cover"
-        aria-label={text(`预览《${book.name}》`, `Preview “${book.name}”`)}
+        aria-label={text(`预览《${book.name}》`, `Preview “${book.name}”`, `『${book.name}』をプレビュー`)}
         aria-pressed={selected}
         onClick={onSelect}
         onDoubleClick={onOpen}
@@ -38,7 +38,7 @@ export default function ShelfBook({ book, selected, kicker, figure, caption, men
           <span className="stage-book-meta">{caption}</span>
         </div>
         <Menu
-          label={text(`《${book.name}》更多操作`, `More for “${book.name}”`)}
+          label={text(`《${book.name}》更多操作`, `More for “${book.name}”`, `『${book.name}』のその他の操作`)}
           icon={<MoreHorizontal size={16} aria-hidden="true" />}
           align="end"
           groups={menu}

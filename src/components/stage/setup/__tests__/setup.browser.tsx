@@ -9,6 +9,7 @@ import type { NovelConfig, ProjectData } from '../../../../shared/ipc-channels'
 import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
 import { useEditorStore } from '../../../../stores/editor-store'
 import { useLayoutStore } from '../../../../stores/layout-store'
+import { useLocaleStore } from '../../../../stores/locale-store'
 import { useLLMStore } from '../../../../stores/llm-store'
 import { useProjectStore } from '../../../../stores/project-store'
 import { useWorkflowStore } from '../../../../stores/workflow-store'
@@ -25,7 +26,7 @@ function snapshot<T>(store: StoreApi<T>): () => void {
   const state = store.getState()
   return () => store.setState(state, true)
 }
-const restores = [snapshot(useLayoutStore), snapshot(useProjectStore), snapshot(useLLMStore), snapshot(useEditorStore), snapshot(useWorkflowStore)]
+const restores = [snapshot(useLayoutStore), snapshot(useProjectStore), snapshot(useLLMStore), snapshot(useEditorStore), snapshot(useWorkflowStore), snapshot(useLocaleStore)]
 
 const PATH = 'C:\\novels\\island'
 const SESSION = { projectId: 'island', leaseId: 'lease-1', projectPath: PATH }
@@ -113,6 +114,19 @@ afterEach(async () => {
 })
 
 describe('设定页', () => {
+  it('日文界面显示日文的基本设定、设定细则和类型选项', async () => {
+    useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: 'en-US' })
+    project({ genre: '悬疑' })
+    await mount()
+
+    const genre = field(/^ジャンル$/) as HTMLSelectElement
+    expect(genre.selectedOptions[0].textContent).toBe('ミステリー')
+    expect(sheetRow('主人公の設定').querySelector('textarea')).not.toBeNull()
+    expect(host!.textContent).not.toContain('Genre')
+    expect(host!.textContent).not.toContain('Protagonist')
+    expect(host!.textContent).not.toContain('Mystery')
+  })
+
   it('必填未齐时下一步不可用，提示写明还缺哪几项；补齐后才能往下走', async () => {
     project({})
     await mount()
