@@ -3,7 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ChevronRight, CircleCheck, CircleDashed, CircleMinus, CircleX, Pause, Play } from 'lucide-react'
 import { failureText } from '../../../i18n/app-errors'
 import { formatPromptBudgetFailure, PROMPT_BUDGET_FAILURE_CODE } from '../../../services/generation/prompt-budget-failure'
-import { copyLocale, errorLocaleForRun } from '../../../i18n/core'
+import { copyLocale, errorLocaleForRun, localize } from '../../../i18n/core'
 import { pluralEn } from '../../../shared/plural-en'
 import { runStepName } from '../../../shared/run-step-names'
 import { useLLMStore } from '../../../stores/llm-store'
@@ -275,8 +275,9 @@ function StepOutput({ content, live, text }: { content: string; live: boolean; t
 }
 
 function RunFailureNotice({ run, primary }: { run: WorkflowRun; primary: boolean }) {
-  const text = useLocaleStore(s => s.text)
   const interfaceLocale = useLocaleStore(activeInterfaceLocale)
+  const noticeLocale = errorLocaleForRun(run.uiLocale, interfaceLocale)
+  const text = (zh: string, en: string, ja: string) => localize(noticeLocale, zh, en, ja)
   const { presentation, canResumeOutline, canRestartOutline } = runFailure(run, interfaceLocale)
   const current = useProjectStore(() => isCurrentSessionRun(run))
   const outline = useResumePlotOutline(run)

@@ -354,6 +354,7 @@ export const zhCN = {
   'error.architectureConfigMissingNoGenre': '请先填写「小说配置」中的核心大纲或主角人设，AI 才能据此生成故事架构。\n\n当前类型：未设置',
   'error.characterRegenerationBlocked': '已有章节蓝图，不能重新生成角色卡，否则现有蓝图和已写章节都会失效。\n\n要改角色，请直接编辑角色卡。',
   'error.plotOutlineRangeOutOfBounds': '情节大纲范围无效。请选择第 1–{totalChapters} 章内连续的 1–{limit} 章。',
+  'error.plotOutlineRangeTooLong': '情节大纲范围无效。请选择连续的 1–{limit} 章。',
   'error.plotOutlineRangeNoOutline': '还没有情节大纲，请从第 1 章起生成。',
   'error.plotOutlineRangeNoHeadings': '已有大纲没有按章的标题，只能从第 1 章起整份重写。',
   'error.plotOutlineRangePrologueOnly': '已有大纲只有序章，不能跳到第 {from} 章开始。请从第 1 章起生成，序章会原样保留。',

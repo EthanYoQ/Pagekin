@@ -352,6 +352,7 @@ export const enUS = {
   'error.architectureConfigMissingNoGenre': 'Fill in the core outline or protagonist profile in Novel Configuration before generating the story architecture.\n\nCurrent genre: Not set',
   'error.characterRegenerationBlocked': 'Character cards cannot be regenerated while chapter blueprints exist, because that would invalidate existing blueprints and drafted chapters.\n\nEdit the character cards directly instead.',
   'error.plotOutlineRangeOutOfBounds': 'Invalid plot-outline range. Select 1-{limit} consecutive chapters within chapters 1-{totalChapters}.',
+  'error.plotOutlineRangeTooLong': 'Invalid plot-outline range. Select 1-{limit} consecutive chapters.',
   'error.plotOutlineRangeNoOutline': 'There is no plot outline yet. Start from chapter 1.',
   'error.plotOutlineRangeNoHeadings': 'The existing outline has no chapter headings, so it can only be rewritten whole from chapter 1.',
   'error.plotOutlineRangePrologueOnly': 'The outline only has a prologue, so it cannot skip to chapter {from}. Start from chapter 1; the prologue stays as it is.',

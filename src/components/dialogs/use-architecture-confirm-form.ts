@@ -103,10 +103,9 @@ export function useArchitectureConfirmForm({
   const rangeFilled = Boolean(checked.synopsis && synopsisFrom.trim() && synopsisTo.trim()
     && Number.isSafeInteger(from) && Number.isSafeInteger(to) && from >= 1 && to >= from)
   const outOfBounds = rangeFilled && (to - from + 1 > PLANNING_ACTION_CHAPTER_LIMIT || (totalChapters > 0 && to > totalChapters))
-  const boundsIssue = totalChapters === 0 ? text(...MARK_TEXT.invalid) : t('error.plotOutlineRangeOutOfBounds', {
-    totalChapters,
-    limit: Math.min(PLANNING_ACTION_CHAPTER_LIMIT, totalChapters),
-  })
+  const boundsIssue = totalChapters === 0
+    ? t('error.plotOutlineRangeTooLong', { limit: PLANNING_ACTION_CHAPTER_LIMIT })
+    : t('error.plotOutlineRangeOutOfBounds', { totalChapters, limit: Math.min(PLANNING_ACTION_CHAPTER_LIMIT, totalChapters) })
 
   const synopsisEffect: PlotOutlineRangeEffect | null = rangeFilled && !outOfBounds
     ? plotOutlineRangeEffect(synopsisSource, { from, to })

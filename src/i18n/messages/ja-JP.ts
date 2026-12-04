@@ -354,6 +354,7 @@ export const jaJP = {
   'error.architectureConfigMissingNoGenre': '物語の構成を生成する前に、「作品設定」でコアアウトラインか主人公の設定を入力してください。\n\n現在のジャンル：未設定',
   'error.characterRegenerationBlocked': '章のブループリントがすでにあるため、人物カードを再生成できません。再生成すると、既存のブループリントと執筆済みの章が使えなくなります。\n\n人物を変えるには、人物カードを直接編集してください。',
   'error.plotOutlineRangeOutOfBounds': 'プロットのアウトラインの範囲が無効です。第1–{totalChapters}章の中から、連続する1–{limit}章を選んでください。',
+  'error.plotOutlineRangeTooLong': 'プロットのアウトラインの範囲が無効です。連続する1–{limit}章を選んでください。',
   'error.plotOutlineRangeNoOutline': 'プロットのアウトラインがまだありません。第1章から生成してください。',
   'error.plotOutlineRangeNoHeadings': '既存のアウトラインには章ごとの見出しがないため、第1章から全体を書き直すしかありません。',
   'error.plotOutlineRangePrologueOnly': '既存のアウトラインにはプロローグしかないため、第{from}章から始めることはできません。第1章から生成してください。プロローグはそのまま残ります。',
