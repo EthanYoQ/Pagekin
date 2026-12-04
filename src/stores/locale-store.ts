@@ -61,8 +61,8 @@ export function createLocaleState(dependencies: LocaleDependencies): StateCreato
     const ledger = createLocaleSaveLedger(resolveInterfaceLocale(dependencies.systemLocale()))
     const localeReaders = () => ({
       t: (key: MessageKey, params?: MessageParams) => translate(activeInterfaceLocale(get()), key, params),
-      text: (zhCNText: string, enUSText: string, jaJPTextOrParams?: string | MessageParams, params?: MessageParams) => (
-        selectCopy(activeInterfaceLocale(get()), zhCNText, enUSText, jaJPTextOrParams, params)
+      text: (zhCNText: string, enUSText: string, jaJPText: string, params?: MessageParams) => (
+        selectCopy(activeInterfaceLocale(get()), zhCNText, enUSText, jaJPText, params)
       ),
     })
 

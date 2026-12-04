@@ -14,6 +14,6 @@ it('starts in Chinese when the saved config has no locale, whatever language the
   await useLocaleStore.getState().init()
 
   expect(invoke).toHaveBeenCalledWith('config:get')
-  expect(useLocaleStore.getState().text('设置', 'Settings')).toBe('设置')
+  expect(useLocaleStore.getState().text('设置', 'Settings', '設定')).toBe('设置')
   expect(document.documentElement.lang).toBe('zh-CN')
 })

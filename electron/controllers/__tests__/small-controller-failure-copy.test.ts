@@ -22,7 +22,7 @@ vi.mock('../../i18n', async importOriginal => {
   const { selectCopy } = await import('../../../src/i18n/core')
   return {
     ...await importOriginal<object>(),
-    mainText: (_system: unknown, zh: string, en: string, ja?: string) => selectCopy(mocks.locale as InterfaceLocale, zh, en, ja),
+    mainText: (_system: unknown, zh: string, en: string, ja: string) => selectCopy(mocks.locale as InterfaceLocale, zh, en, ja),
   }
 })
 vi.mock('../../utils/config-utils', async importOriginal => ({

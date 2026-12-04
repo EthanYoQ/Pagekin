@@ -25,7 +25,7 @@ vi.mock('../../i18n', async importOriginal => {
   const { selectCopy } = await import('../../../src/i18n/core')
   return {
     ...await importOriginal<object>(),
-    mainText: (_system: unknown, zh: string, en: string, ja?: string) => selectCopy(mocks.locale as InterfaceLocale, zh, en, ja),
+    mainText: (_system: unknown, zh: string, en: string, ja: string) => selectCopy(mocks.locale as InterfaceLocale, zh, en, ja),
     mainErrorDisplayLocale: () => mocks.locale,
   }
 })
@@ -100,7 +100,7 @@ async function connectionNotice(raw: unknown): Promise<string> {
   const result = receivedIpcResult(await raw) as Received
   expect(result.success).toBe(false)
   const reason = 'failure' in result ? failureText(locale(), resultFailure(result)) : displayedErrorMessage(locale(), result.error)
-  return selectCopy(locale() as InterfaceLocale, `连接失败：${reason}`, `Connection failed: ${reason}`)
+  return selectCopy(locale(), `连接失败：${reason}`, `Connection failed: ${reason}`, `接続できませんでした：${reason}`)
 }
 
 const chatModel: ModelProfile = {

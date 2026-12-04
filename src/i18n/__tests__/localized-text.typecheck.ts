@@ -1,7 +1,15 @@
-import { localize, type LocalizedText } from '../core'
-import type { InterfaceLocale } from '../types'
+import { expectTypeOf } from 'vitest'
+import { localize, selectCopy, type LocalizedText } from '../core'
+import type { InterfaceLocale, Locale } from '../types'
 
-export function japaneseCopyComesBeforeParams(text: LocalizedText, locale: InterfaceLocale): void {
+export function japaneseCopyComesBeforeParams(text: LocalizedText, locale: InterfaceLocale, runLocale: Locale): void {
+  type BilingualInterfaceCopy = (locale: InterfaceLocale, zh: string, en: string) => string
+  expectTypeOf(localize).not.toMatchTypeOf<BilingualInterfaceCopy>()
+  expectTypeOf(selectCopy).not.toMatchTypeOf<BilingualInterfaceCopy>()
+  expectTypeOf(text).not.toMatchTypeOf<(zh: string, en: string) => string>()
+  localize(runLocale, '保存', 'Save')
+  selectCopy(runLocale, '保存', 'Save')
+  selectCopy(locale, '保存', 'Save', '保存する')
   const params = { n: 1 }
   text('第 {n} 章', 'Chapter {n}', '第 {n} 章', params)
   localize(locale, '第 {n} 章', 'Chapter {n}', '第 {n} 章', params)

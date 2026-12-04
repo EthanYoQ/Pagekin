@@ -216,7 +216,7 @@ export function useArchitectureConfirmForm({
       }
       await onConfirm(selectedSteps, stepGuidance, resolution.range, target)
       onClose()
-      const stepNames = selectedSteps.map(k => text(...ARCH_STEP_NAMES[k])).join(text('、', ', '))
+      const stepNames = selectedSteps.map(k => text(...ARCH_STEP_NAMES[k])).join(text('、', ', ', '、'))
       toast.info(text(`已提交：正在生成${stepNames}...`, `Submitted: generating ${stepNames}...`, `受け付けました。${stepNames}を生成しています。`))
     } catch (error) {
       setGuardError(displayedErrorMessage(currentInterfaceLocale(), error))

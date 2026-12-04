@@ -44,11 +44,10 @@ function interpolate(template: string, params: MessageParams = {}): string {
   return template.replace(/\{(\w+)\}/g, (_, name: string) => String(params[name] ?? `{${name}}`))
 }
 
-export interface LocalizedText {
-  (zhCNText: string, enUSText: string, params?: MessageParams): string
-  (zhCNText: string, enUSText: string, jaJPText: string, params?: MessageParams): string
-}
+export type LocalizedText = (zhCNText: string, enUSText: string, jaJPText: string, params?: MessageParams) => string
 
+export function selectCopy(locale: Locale, zhCNText: string, enUSText: string, params?: MessageParams): string
+export function selectCopy(locale: InterfaceLocale, zhCNText: string, enUSText: string, jaJPText: string, params?: MessageParams): string
 export function selectCopy(
   locale: InterfaceLocale,
   zhCNText: string,
@@ -56,22 +55,11 @@ export function selectCopy(
   jaJPTextOrParams?: string | MessageParams,
   params?: MessageParams,
 ): string {
-  const jaJPText = typeof jaJPTextOrParams === 'string' ? jaJPTextOrParams : undefined
-  const chosen = locale === 'zh-CN' ? zhCNText : locale === 'ja-JP' && jaJPText ? jaJPText : enUSText
+  const chosen = locale === 'zh-CN' ? zhCNText : locale === 'ja-JP' ? jaJPTextOrParams as string : enUSText
   return interpolate(chosen, typeof jaJPTextOrParams === 'string' ? params : jaJPTextOrParams)
 }
 
-export function localize(locale: InterfaceLocale, zhCNText: string, enUSText: string, params?: MessageParams): string
-export function localize(locale: InterfaceLocale, zhCNText: string, enUSText: string, jaJPText: string, params?: MessageParams): string
-export function localize(
-  locale: InterfaceLocale,
-  zhCNText: string,
-  enUSText: string,
-  jaJPTextOrParams?: string | MessageParams,
-  params?: MessageParams,
-): string {
-  return selectCopy(locale, zhCNText, enUSText, jaJPTextOrParams, params)
-}
+export const localize = selectCopy
 
 export function translate(locale: InterfaceLocale, key: MessageKey, params?: MessageParams): string {
   return translateMessage(locale, key, params)
