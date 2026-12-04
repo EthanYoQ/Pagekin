@@ -310,6 +310,53 @@ export const IMPORT_INFER_SCENARIOS = {
     return { stepError, diagnostic, globalRequests }
   } },
 
+  'import-infer-blueprint-invalid': { model: true, setup: seedEmptyBook, run: async context => {
+    const { app, page, roots, fake, shoot } = context
+    let broken = true
+    const blueprintRequests = () => fake.chats.filter(chat => chat.messages.some(message => BLUEPRINT_BATCH.test(message.content))).map(chat => BLUEPRINT_BATCH.exec(chat.messages.at(-1).content)?.[1])
+    fake.replyReview(prompt => broken && BLUEPRINT_BATCH.exec(prompt)?.[1].startsWith('6') ? JSON.stringify({ blueprints: [] }) : inferenceReply(prompt))
+    const chapters = [[1, '匿名信'], [2, '茶馆'], [3, '河对岸'], [4, '卷宗'], [5, '口供'], [6, '雨夜'], [7, '真凶']]
+    const dialog = await openAuthorImport(app, page, EMPTY_BOOK, manuscript(roots, chapters))
+    await dialog.getByRole('button', { name: '确认导入（7 章）', disabled: false }).click()
+    await dialog.waitFor({ state: 'hidden' })
+    await runSheet.waitUntilOpen(page)
+    const failedStep = runSheet.sheet(page).locator('.run-step[data-status="failed"] .run-step-row').first()
+    await failedStep.waitFor({ state: 'visible', timeout: 120_000 })
+    if (await failedStep.getAttribute('aria-expanded') !== 'true') await failedStep.click()
+    const stepError = await runSheet.sheet(page).locator('.run-step[data-status="failed"] .run-step-error').first().innerText()
+    await settle(page)
+    await shoot('import-infer-blueprint-invalid-card')
+    assert.match(stepError, /原稿正文和已反推的内容都已保存，剩下章节的蓝图这次没能反推出来。在导入对话框里点「继续导入」接着反推，或在蓝图页手动补齐。/u, stepError)
+    assert.doesNotMatch(stepError, /蓝图推演失败|格式不对|目标项/u, '运行卡片不露机制句')
+    const failed = await readBook(context)
+    assert.equal(failed.core.genre, INFERRED.novelConfig.genre, '失败前反推的设定已保存')
+    assert.deepEqual(failed.blueprints.map(item => item.chapterNumber), [1, 2, 3, 4, 5], '失败前提交的蓝图已保存，失败的一批没有写入')
+    await runSheet.tab(page, '诊断').click()
+    const logLine = runSheet.sheet(page).locator('.run-log-line').filter({ hasText: '蓝图推演没完成' }).first()
+    const diagnostic = await logLine.innerText()
+    await logLine.scrollIntoViewIfNeeded()
+    await settle(page)
+    await shoot('import-infer-blueprint-invalid-diagnostics')
+
+    broken = false
+    await stage.openWorkMenuItem(page, EMPTY_BOOK, '小说拆解与仿写…')
+    const resumeDialog = page.getByRole('dialog', { name: '导入作者原稿' })
+    const resume = resumeDialog.getByRole('button', { name: '继续导入', disabled: false })
+    await resume.waitFor({ state: 'visible' })
+    await resume.click()
+    await resumeDialog.waitFor({ state: 'hidden' })
+    await runSheet.waitUntilOpen(page)
+    await runSheet.waitForRunDone(page, 120_000)
+    const { blueprints } = await readBook(context)
+    assert.deepEqual(blueprints.map(item => item.chapterNumber), [1, 2, 3, 4, 5, 6, 7], '继续导入补齐剩下章节的蓝图')
+    const globalRequests = fake.chats.filter(chat => chat.messages.some(message => message.content.includes('逆向推演出这部小说的完整设定体系'))).length
+    assert.equal(globalRequests, 1, '继续导入没有重新反推设定')
+    assert.deepEqual(blueprintRequests(), ['1、2、3、4、5', '6、7', '6、7'], '继续导入只重新请求失败的那一批')
+    await settle(page)
+    await shoot('import-infer-blueprint-invalid-continued')
+    return { stepError, diagnostic, globalRequests, blueprintRequests: blueprintRequests() }
+  } },
+
   'import-infer-existing': { model: true, setup: context => seedStageSample(context, {
     landOnChapter3: false, beforeReload: async ({ page, invoke, path, session }) => {
       for (const chapterNumber of [4, 5]) {
