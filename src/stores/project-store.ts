@@ -435,6 +435,7 @@ interface ProjectState {
   recentProjects: ProjectChannels['project:recent-list']['return']
   recentProjectsLoaded: boolean
   loading: boolean
+  opening: boolean
   legacyImportNotice: string
   legacyImportBusy: boolean
   projectSessionEpoch: number
@@ -466,6 +467,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
   recentProjects: [],
   recentProjectsLoaded: false,
   loading: false,
+  opening: false,
   legacyImportNotice: '',
   legacyImportBusy: false,
   projectSessionEpoch: 0,
@@ -569,7 +571,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
       )
       return false
     } finally {
-      if (isLatestRequest()) set({ loading: false })
+      if (isLatestRequest()) set({ loading: false, opening: false })
     }
   },
 
@@ -593,7 +595,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
     let rendererProjectPath = rendererProject?.path ?? null
     let mainOpenWasAccepted = false
     let preparedTransition: PreparedProjectTransition | null = null
-    set({ loading: true })
+    set({ loading: true, opening: true })
     try {
       if (closeProjectInFlight) {
         const closed = await closeProjectInFlight
@@ -830,7 +832,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
       )
       return false
     } finally {
-      if (isLatestRequest()) set({ loading: false })
+      if (isLatestRequest()) set({ loading: false, opening: false })
     }
   },
 
