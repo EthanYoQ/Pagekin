@@ -963,9 +963,13 @@ export function displayedErrorMessage(locale: ErrorDisplayLocale, error: unknown
 
 const strippedRaw = (error: unknown) => displayedRaw(error).trim().replace(DISPLAY_PREFIX, '')
 
-export function finalizationStepErrorMessage(locale: ErrorDisplayLocale, error: unknown): string {
+export function finalizationStepErrorMessage(
+  locale: ErrorDisplayLocale,
+  error: unknown,
+  text: (zhCNText: string, enUSText: string, jaJPText: string) => string = (zh, en, ja) => localize(locale, zh, en, ja),
+): string {
   const message = error instanceof Error ? error.message : error
-  return (typeof message === 'string' && describeFinalizationStepError(message, (zh, en, ja) => localize(locale, zh, en, ja)))
+  return (typeof message === 'string' && describeFinalizationStepError(message, text))
     || displayedErrorMessage(locale, error)
 }
 

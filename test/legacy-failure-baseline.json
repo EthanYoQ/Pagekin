@@ -125,7 +125,7 @@
   },
   "src/i18n/app-errors.ts": {
     "authorOwned": 1,
-    "displayedErrorMessage": 2,
+    "displayedErrorMessage": 3,
     "knownAppErrorMessage": 4
   },
   "src/services/agent/writing-skill-bindings.ts": {
@@ -178,7 +178,7 @@
   },
   "src/services/workflows/workflow-utils.ts": {
     "authorOwned": 2,
-    "displayedErrorMessage": 2
+    "displayedErrorMessage": 1
   },
   "src/shared/failure.ts": {
     "authorOwned": 1

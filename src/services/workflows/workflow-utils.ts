@@ -2,7 +2,7 @@ import type { StepCallbacks, WorkflowContext } from '../../stores/workflow-store
 import type { AllInvokeChannels, InvokeChannel, ProjectSessionContext } from '../../shared/ipc-channels'
 import { ipc } from '../ipc-client'
 import { copyLocale, errorLocaleForRun, localize } from '../../i18n/core'
-import { authorError, displayedErrorMessage, errorCodeOf, failureText, reasonOf, resultFailure } from '../../i18n/app-errors'
+import { authorError, displayedErrorMessage, errorCodeOf, failureText, finalizationStepErrorMessage, reasonOf, resultFailure } from '../../i18n/app-errors'
 import { authorOwned, note, type Failure } from '../../shared/failure'
 import type { ErrorDisplayLocale, InterfaceLocale } from '../../i18n/types'
 import { currentInterfaceLocale } from '../../stores/locale-store'
@@ -322,7 +322,7 @@ export async function runPostProcessPipeline(
   ))
   const stepName = (key: string) => postProcessStepName(uiLocale, key, status.steps[key])
   for (const [key, r] of Object.entries(status.steps)) {
-    const reason = r.ok ? '' : ` — ${describeFinalizationStepError(r.error ?? '', text) ?? displayedErrorMessage(interfaceLocale, r.error)}`
+    const reason = r.ok ? '' : ` — ${finalizationStepErrorMessage(interfaceLocale, r.error, text)}`
     callbacks.log(text(
       `  ${r.ok ? '成功' : '失败'}：${stepName(key)}${reason}`,
       `  ${r.ok ? 'Succeeded' : 'Failed'}: ${stepName(key)}${reason}`,
