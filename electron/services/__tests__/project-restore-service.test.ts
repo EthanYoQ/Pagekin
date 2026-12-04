@@ -41,6 +41,7 @@ import { captureGenerationKnowledge } from '../generation-knowledge-source'
 import { GenerationRunRepository, textHash } from '../../repositories/generation-run-repository'
 import { createGenerationRunService, type GenerationRunServiceDependencies } from '../generation-run-service'
 import { createMainGenerationOwner } from '../main-generation-owner'
+import { withReFsHardLinkNames } from './refs-hard-link-fixture'
 import { ModelExecutionLeaseRegistry } from '../model-execution-lease'
 import { buildGenerationSourceBinding, rebuildGenerationSourceBinding } from '../generation-source-binding'
 import { readMainGenerationPolicy } from '../main-generation-plan'
@@ -1002,25 +1003,6 @@ describe('副本已建好后收尾失败（#702）', () => {
     expect(fs.existsSync(journal)).toBe(true)
   })
 })
-
-function withReFsHardLinkNames(reports: 'existing' | 'created' = 'existing', moved = new Map<string, string>()): () => void {
-  const realpath = fs.realpathSync.native
-  const link = fs.linkSync
-  const otherLink = new Map<string, string>()
-  const linkSpy = vi.spyOn(fs, 'linkSync').mockImplementation(((existing: fs.PathLike, created: fs.PathLike) => {
-    link(existing, created)
-    const [from, to] = reports === 'existing' ? [created, existing] : [existing, created]
-    otherLink.set(path.resolve(String(from)), path.resolve(String(to)))
-  }) as typeof fs.linkSync)
-  const realpathSpy = vi.spyOn(fs.realpathSync, 'native').mockImplementation(((file: fs.PathLike, options?: unknown) => {
-    const movedTo = moved.get(path.resolve(String(file)))
-    if (movedTo) return movedTo
-    const other = otherLink.get(path.resolve(String(file)))
-    if (other && fs.existsSync(other) && fs.lstatSync(String(file)).nlink > 1) return realpath(other)
-    return realpath(file, options as fs.EncodingOption)
-  }) as typeof fs.realpathSync.native)
-  return () => { linkSpy.mockRestore(); realpathSpy.mockRestore() }
-}
 
 describe('硬链接在 ReFS 上解析成另一条链接的名字（#1005）', () => {
   it.each(['existing', 'created'] as const)('照常恢复，装完不留安装标记和安装日志（realpath 报 %s 那条链接）', async reports => {
