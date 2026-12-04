@@ -22,7 +22,7 @@
 
 <p align="center">
   <a href="https://github.com/EthanYoQ/Pagekin/releases/latest"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Windows%20%7C%20macOS-2b4c8c?style=for-the-badge" alt="下载 Windows 与 macOS 安装包" /></a><br />
-  <a href="https://www.orz.md/ai-novel-writer/demo/">观看 32 秒中文实录：选段续写与改成对话</a><br />
+  <a href="https://www.orz.md/ai-novel-writer/watch/selection-tools/">观看 32 秒中文实录：选段续写与改成对话</a><br />
   <sub>1.3.0 实录，模型等待段已剪短，AI 配音；32 秒是片长，不是生成耗时。</sub><br />
   <a href="docs/long-form-fiction-workflow.zh.md">网文写作实战：检查人物、伏笔和跨章矛盾</a>
 </p>
