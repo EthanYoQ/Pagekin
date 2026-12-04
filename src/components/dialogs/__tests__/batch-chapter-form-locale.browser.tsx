@@ -66,7 +66,7 @@ afterEach(async () => {
   useLocaleStore.setState(initialLocale, true)
 })
 
-it('日文界面下写作前置条件没满足：报出守卫给的具体原因，不换成写死的通用英文', async () => {
+it('日文界面下写作前置条件没满足：报出守卫给的具体原因（日文整句）', async () => {
   useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: 'en-US' })
   host = document.createElement('div')
   document.body.append(host)
@@ -75,7 +75,7 @@ it('日文界面下写作前置条件没满足：报出守卫给的具体原因�
 
   await act(async () => host!.querySelector('button')!.click())
 
-  await expect.poll(() => host!.querySelector('p')!.textContent).toBe('No chapter blueprints have been generated.\n\nGenerate chapter blueprints first, then return to draft the chapter.')
+  await expect.poll(() => host!.querySelector('p')!.textContent).toBe('章のブループリントがまだありません。\n\n「章のブループリント」で「AIでブループリントを生成」を選んでから、執筆に戻ってください。')
 })
 
 it.each([

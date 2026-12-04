@@ -251,3 +251,17 @@ describe('locale store', () => {
     )
   })
 })
+
+it('语言设置保存失败后，按回退后的日文显示原因和标题', async () => {
+  const reportError = vi.fn()
+  const state = createStore(createLocaleState({
+    loadConfig: async () => ({ locale: 'ja-JP' }),
+    saveLocale: async () => ({ success: false, failure: { code: 'PROJECT_NOT_OPEN' } }),
+    systemLocale: () => 'zh-CN',
+    setDocumentLanguage: vi.fn(),
+    reportError,
+  }))
+  await state.getState().init()
+  await state.getState().setLocale('en-US')
+  expect(reportError).toHaveBeenCalledWith('言語設定を保存できませんでした：先にプロジェクトを開いてください。', '言語設定を保存できませんでした')
+})

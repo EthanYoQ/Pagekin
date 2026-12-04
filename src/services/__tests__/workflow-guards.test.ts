@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ProjectSessionContext } from '../../shared/ipc-channels'
-import { useLocaleStore } from '../../stores/locale-store'
+import { failureText } from '../../i18n/app-errors'
+import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
 import {
+  type GuardResult,
   guardArchitectureGeneration,
   guardChapterWriting,
   guardCharacterRegeneration,
@@ -16,6 +18,10 @@ vi.mock('../ipc-client', () => ({
     invokeWithProjectSession: vi.fn(),
   },
 }))
+
+function displayed(guard: GuardResult) {
+  return { ...guard, message: guard.note && failureText(currentInterfaceLocale(), { note: guard.note }) }
+}
 
 const projectPath = 'C:/novels/guard-directory'
 const projectSession: ProjectSessionContext = {
@@ -50,7 +56,7 @@ describe('architecture workflow guard locale', () => {
     currentProject = null
     useLocaleStore.setState({ locale: 'en-US' })
 
-    const result = guardArchitectureGeneration(projectPath, projectSession)
+    const result = displayed(guardArchitectureGeneration(projectPath, projectSession))
 
     expect(result).toMatchObject({ ok: false, message: 'Open or create a project first.' })
   })
@@ -58,7 +64,7 @@ describe('architecture workflow guard locale', () => {
   it('returns a missing-config guard in English', () => {
     useLocaleStore.setState({ locale: 'en-US' })
 
-    const result = guardArchitectureGeneration(projectPath, projectSession)
+    const result = displayed(guardArchitectureGeneration(projectPath, projectSession))
 
     expect(result).toMatchObject({
       ok: false,
@@ -89,7 +95,7 @@ describe('directory workflow guard', () => {
   })
 
   it('hard-blocks an empty character roster before optional architecture warnings', async () => {
-    await expect(guardDirectoryGeneration(projectPath, projectSession)).resolves.toMatchObject({
+    expect(displayed(await guardDirectoryGeneration(projectPath, projectSession))).toMatchObject({
       ok: false,
       message: expect.stringContaining('角色卡不存在'),
     })
@@ -124,7 +130,7 @@ describe('directory workflow guard', () => {
       throw new Error(`Unexpected channel: ${channel}`)
     }) as never)
 
-    const result = await guardDirectoryGeneration(projectPath, projectSession)
+    const result = displayed(await guardDirectoryGeneration(projectPath, projectSession))
 
     expect(result).toMatchObject({ ok: false, message: expect.stringContaining(expected) })
     expect(result.message).not.toMatch(/[\u4e00-\u9fff]/u)
@@ -143,7 +149,7 @@ describe('directory workflow guard', () => {
     await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
     useLocaleStore.setState({ locale: 'en-US' })
     finish([{ id: 1 }])
-    const result = await pending
+    const result = displayed(await pending)
 
     expect(result).toMatchObject({ ok: true, message: expect.stringContaining('Worldbuilding') })
     expect(result.message).not.toMatch(/\p{Script=Han}/u)
@@ -155,7 +161,7 @@ describe('chapter workflow guard locale', () => {
     vi.mocked(ipc.invokeWithProjectSession).mockResolvedValueOnce([])
     useLocaleStore.setState({ locale: 'en-US' })
 
-    await expect(guardChapterWriting(1, projectPath, projectSession)).resolves.toMatchObject({
+    expect(displayed(await guardChapterWriting(1, projectPath, projectSession))).toMatchObject({
       ok: false,
       message: expect.stringContaining('No chapter blueprints have been generated'),
     })
@@ -166,14 +172,14 @@ describe('character regeneration guard locale', () => {
   it('returns both character-regeneration failures in English', async () => {
     useLocaleStore.setState({ locale: 'en-US' })
     currentProject = null
-    await expect(guardCharacterRegeneration()).resolves.toMatchObject({
+    expect(displayed(await guardCharacterRegeneration())).toMatchObject({
       ok: false,
       message: 'Open or create a project first.',
     })
 
     currentProject = project
     vi.mocked(ipc.invokeWithProjectSession).mockResolvedValueOnce([{ chapterNumber: 1 }])
-    const blocked = await guardCharacterRegeneration(projectSession)
+    const blocked = displayed(await guardCharacterRegeneration(projectSession))
 
     expect(blocked).toMatchObject({
       ok: false,
@@ -191,7 +197,7 @@ describe('character regeneration guard locale', () => {
     useLocaleStore.setState({ locale: 'en-US' })
     finish([{ chapterNumber: 1 }])
 
-    await expect(pending).resolves.toMatchObject({
+    expect(displayed(await pending)).toMatchObject({
       ok: false,
       message: expect.stringContaining('Character cards cannot be regenerated while chapter blueprints exist'),
     })
@@ -229,11 +235,11 @@ describe('repair post-processing guard', () => {
   it('refuses an earlier chapter whose post-processing all succeeded, in the interface language', async () => {
     chapterTwoRun([{ stepKey: 'kb_import', ok: true }, { stepKey: 'chapter_notes', ok: true }, { stepKey: 'character_cards', ok: true }])
 
-    await expect(guardRepairPostProcess(2, projectPath, projectSession)).resolves.toEqual({
+    expect(displayed(await guardRepairPostProcess(2, projectPath, projectSession))).toMatchObject({
       ok: false, message: '第 2 章的定稿后处理已经全部完成，没有需要修复的步骤。',
     })
     useLocaleStore.setState({ locale: 'en-US' })
-    const english = await guardRepairPostProcess(2, projectPath, projectSession)
+    const english = displayed(await guardRepairPostProcess(2, projectPath, projectSession))
     expect(english).toMatchObject({ ok: false, message: expect.stringContaining('Chapter 2') })
     expect(english.message).not.toMatch(/[\u4e00-\u9fff]/u)
   })
@@ -264,7 +270,7 @@ describe('写第 3 章前第 2 章没准备好时，提示指向现在能点到�
 
   it.each(['not-finalized', 'post-process-failed'] as const)('%s：中文提示让作者去「正文」打开第 2 章，不提已删除的草稿箱', async state => {
     chapterTwo(state)
-    const result = await guardChapterWriting(3, projectPath, projectSession)
+    const result = displayed(await guardChapterWriting(3, projectPath, projectSession))
 
     expect(result.ok).toBe(false)
     expect(result.message).toContain('「正文」打开第 2 章')
@@ -272,12 +278,12 @@ describe('写第 3 章前第 2 章没准备好时，提示指向现在能点到�
     if (state === 'post-process-failed') expect(result.message).toContain('「定稿后处理」')
   })
 
-  it('日文界面：提示句是英文，失败的后处理步骤名跟句子同用英文', async () => {
+  it('日文界面：提示与失败的后处理步骤名均为日文', async () => {
     chapterTwo('post-process-failed')
     useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'ja-JP' })
-    const result = await guardChapterWriting(3, projectPath, projectSession)
+    const result = displayed(await guardChapterWriting(3, projectPath, projectSession))
 
-    expect(result.message).toContain('• Chapter plot notes')
+    expect(result.message).toBe('第2章は定稿済みですが、次の処理が完了していません。\n• 章のプロット要点\n\n「本文」で第2章を開き、「定稿後処理」で失敗したステップを確認してください。')
   })
 
   it('批量运行占着第 2 章、第 2 章关键步骤已记失败：照旧说失败，不说还在整理', async () => {
@@ -285,7 +291,7 @@ describe('写第 3 章前第 2 章没准备好时，提示指向现在能点到�
     const { useWorkflowStore } = await import('../../stores/workflow-store')
     useWorkflowStore.setState({ activeRuns: [{ id: 'batch', projectPath, resourceKeys: ['chapter:2', 'chapter:3'], title: '批量自动定稿', status: 'running' } as never] })
     try {
-      const result = await guardChapterWriting(3, projectPath, projectSession)
+      const result = displayed(await guardChapterWriting(3, projectPath, projectSession))
 
       expect(result.message).toContain('「定稿后处理」')
       expect(result.message).not.toContain('后台还在整理')
@@ -298,7 +304,7 @@ describe('写第 3 章前第 2 章没准备好时，提示指向现在能点到�
   it.each(['not-finalized', 'post-process-failed'] as const)('%s: the English message points to Manuscript, not the removed Drafts entry', async state => {
     chapterTwo(state)
     useLocaleStore.setState({ locale: 'en-US' })
-    const result = await guardChapterWriting(3, projectPath, projectSession)
+    const result = displayed(await guardChapterWriting(3, projectPath, projectSession))
 
     expect(result.ok).toBe(false)
     expect(result.message).toContain('Open Chapter 2 in Manuscript')

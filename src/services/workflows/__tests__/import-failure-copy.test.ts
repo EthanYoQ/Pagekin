@@ -129,7 +129,7 @@ describe('导入停下的原因随导入运行语言', () => {
   it.each([
     ['zh-CN', 'en-US', '这次导入的请求次数或运行时长已到上限，这一批没有发送。在导入对话框里点「继续导入」，已提交的批次不会重做。'],
     ['en-US', 'zh-CN', 'This import reached its limit on model requests or running time, so this batch was not sent. To finish, choose Continue import in the import dialog; batches already committed are not redone.'],
-    ['en-US', 'ja-JP', 'この取り込みはモデルへのリクエスト数または実行時間の上限に達したため、このバッチは送信されませんでした。完了するには、取り込みダイアログで「Continue import」を選んでください。コミット済みのバッチはやり直されません。'],
+    ['en-US', 'ja-JP', 'この取り込みはモデルへのリクエスト数または実行時間の上限に達したため、このバッチは送信されませんでした。完了するには、取り込みダイアログで「取り込みを再開」を選んでください。コミット済みのバッチはやり直されません。'],
   ] as const)('运行 %s、界面 %s：运行卡片是这句，存下的失败按同一语言说明也是这句', async (runLocale, interfaceLocale, expected) => {
     const { ended, failed } = await importStopsAtGenerationBegin('ROOT_BUDGET_EXHAUSTED', { runLocale, interfaceLocale })
 

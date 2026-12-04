@@ -621,7 +621,7 @@ describe('directory workflow project context', () => {
       expect((await failGeneration('en-US', { draft: 'candidate' })).failure.message)
         .toBe('Your existing blueprints are unchanged, and the generated text is in the recovery draft. Generation failed. Click Edit recovery draft, or generate again.')
       expect((await failGeneration('ja-JP', { draft: 'candidate' })).failure.message)
-        .toBe('既存のブループリントは変更されていません。生成した内容は復元稿にあります。生成に失敗したため、「Edit recovery draft」で編集するか、もう一度生成してください。')
+        .toBe('既存のブループリントは変更されていません。生成した内容は復元稿にあります。生成に失敗したため、「復元稿を編集」で編集するか、もう一度生成してください。')
     })
 
     it('恢复稿里没有内容：只写原有蓝图未改动、可重试，不提恢复稿', async () => {
@@ -631,7 +631,7 @@ describe('directory workflow project context', () => {
       expect((await failGeneration('en-US')).failure.message)
         .toBe('Your existing blueprints are unchanged. Generation failed. Click Generate blueprints to try again.')
       expect((await failGeneration('ja-JP')).failure.message)
-        .toBe('既存のブループリントは変更されていません。生成に失敗しました。「Generate blueprints」からもう一度お試しください。')
+        .toBe('既存のブループリントは変更されていません。生成に失敗しました。「AIでブループリントを生成」からもう一度お試しください。')
     })
 
     it('运行没开起来：不读恢复稿，只写原有蓝图未改动', async () => {

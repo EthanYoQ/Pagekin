@@ -15,7 +15,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "This test or unpacked build lacks update configuration. Install the formal package or open Releases."
+        "description": "このテスト版または展開版のビルドには更新の設定がありません。正式なインストーラーをインストールするか、「ダウンロードページを開く」から入手してください。"
       }
     }
   },
@@ -35,7 +35,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "The update installer is incomplete or missing. Open Releases to download the formal installer manually."
+        "description": "更新のインストーラーが不完全か、見つかりません。「ダウンロードページを開く」から正式なインストーラーを手動でダウンロードしてください。"
       }
     }
   },
@@ -55,7 +55,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "Update metadata is invalid. Open Releases to download the formal installer manually."
+        "description": "更新のメタデータが無効です。「ダウンロードページを開く」から正式なインストーラーを手動でダウンロードしてください。"
       }
     }
   },
@@ -75,7 +75,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "Access to update release information was denied. Open Releases to download the formal installer manually."
+        "description": "更新のリリース情報へのアクセスが拒否されました。「ダウンロードページを開く」から正式なインストーラーを手動でダウンロードしてください。"
       }
     }
   },
@@ -95,7 +95,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "Update release information was not found. Open Releases to download the formal installer manually."
+        "description": "更新のリリース情報が見つかりませんでした。「ダウンロードページを開く」から正式なインストーラーを手動でダウンロードしてください。"
       }
     }
   },
@@ -115,7 +115,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "Too many update requests were made. Please try again later."
+        "description": "更新サービスへのリクエストが多すぎます。しばらくしてから、もう一度お試しください。"
       }
     }
   },
@@ -135,7 +135,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "The update request could not connect through the proxy. Check proxy settings and try again."
+        "description": "更新のリクエストがプロキシ経由で接続できませんでした。プロキシ設定を確認してから、もう一度お試しください。"
       }
     }
   },
@@ -155,7 +155,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "Could not verify the secure update connection. Check system time, certificates, or network interception."
+        "description": "更新サービスとの安全な接続を確認できませんでした。システムの時刻、証明書、またはネットワークによる通信の傍受を確認してください。"
       }
     }
   },
@@ -175,7 +175,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "Could not reach the update service. Check your network connection and try again."
+        "description": "更新サービスに接続できませんでした。ネットワーク接続を確認してから、もう一度お試しください。"
       }
     }
   },
@@ -195,7 +195,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "The update operation failed temporarily. Please try again later."
+        "description": "更新の操作が一時的に失敗しました。しばらくしてから、もう一度お試しください。"
       }
     }
   },
@@ -215,7 +215,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "The update installer is incomplete or missing. Open Releases to download the formal installer manually."
+        "description": "更新のインストーラーが不完全か、見つかりません。「ダウンロードページを開く」から正式なインストーラーを手動でダウンロードしてください。"
       }
     }
   },
@@ -235,7 +235,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "Update metadata is invalid. Open Releases to download the formal installer manually."
+        "description": "更新のメタデータが無効です。「ダウンロードページを開く」から正式なインストーラーを手動でダウンロードしてください。"
       }
     }
   },
@@ -255,7 +255,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "Access to update release information was denied. Open Releases to download the formal installer manually."
+        "description": "更新のリリース情報へのアクセスが拒否されました。「ダウンロードページを開く」から正式なインストーラーを手動でダウンロードしてください。"
       }
     }
   },
@@ -275,7 +275,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "Update release information was not found. Open Releases to download the formal installer manually."
+        "description": "更新のリリース情報が見つかりませんでした。「ダウンロードページを開く」から正式なインストーラーを手動でダウンロードしてください。"
       }
     }
   },
@@ -295,7 +295,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "Too many update requests were made. Please try again later."
+        "description": "更新サービスへのリクエストが多すぎます。しばらくしてから、もう一度お試しください。"
       }
     }
   },
@@ -315,7 +315,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "The update request could not connect through the proxy. Check proxy settings and try again."
+        "description": "更新のリクエストがプロキシ経由で接続できませんでした。プロキシ設定を確認してから、もう一度お試しください。"
       }
     }
   },
@@ -335,7 +335,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "Could not verify the secure update connection. Check system time, certificates, or network interception."
+        "description": "更新サービスとの安全な接続を確認できませんでした。システムの時刻、証明書、またはネットワークによる通信の傍受を確認してください。"
       }
     }
   },
@@ -355,7 +355,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "Could not reach the update service. Check your network connection and try again."
+        "description": "更新サービスに接続できませんでした。ネットワーク接続を確認してから、もう一度お試しください。"
       }
     }
   },
@@ -375,7 +375,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "The update could not be downloaded right now. Please try again later."
+        "description": "更新を今はダウンロードできません。しばらくしてから、もう一度お試しください。"
       }
     }
   },
@@ -395,7 +395,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "There is no update ready to download. Check for updates again."
+        "description": "ダウンロードできる更新は今はありません。もう一度更新を確認してください。"
       }
     }
   },
@@ -415,7 +415,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "Could not open the update download page. Please try again later."
+        "description": "更新のダウンロードページを開けませんでした。しばらくしてから、もう一度お試しください。"
       }
     }
   },
@@ -435,7 +435,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "Could not open the update download page. Please try again later."
+        "description": "更新のダウンロードページを開けませんでした。しばらくしてから、もう一度お試しください。"
       }
     }
   },
@@ -455,7 +455,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "Update checks are available in the installed Windows or macOS app only."
+        "description": "更新の確認は、インストール済みの Windows 版または macOS 版アプリでのみ利用できます。"
       }
     }
   },
@@ -475,7 +475,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "That reminder period is unavailable. Please choose again."
+        "description": "その通知の期間は選べません。もう一度選んでください。"
       }
     }
   },
@@ -495,7 +495,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "There is no update reminder to postpone right now."
+        "description": "今は延期できる更新の通知がありません。"
       }
     }
   },
@@ -515,7 +515,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "Could not save the reminder. Check the configuration folder and try again."
+        "description": "通知の時刻を保存できませんでした。設定フォルダーを確認してから、もう一度お試しください。"
       }
     }
   },
@@ -535,7 +535,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "The update has not finished downloading, so it cannot be installed yet."
+        "description": "更新のダウンロードが終わっていないため、まだインストールできません。"
       }
     }
   },
@@ -555,7 +555,7 @@
       },
       "ja-JP": {
         "title": "更新操作を完了できませんでした",
-        "description": "The update installer could not be started. Please try again later."
+        "description": "更新のインストーラーを起動できませんでした。しばらくしてから、もう一度お試しください。"
       }
     }
   }

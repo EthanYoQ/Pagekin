@@ -8,7 +8,7 @@ import { PostProcessRepository } from '../../../../electron/repositories/post-pr
 import { translate } from '../../../i18n/core'
 import { shown } from '../../../i18n/__tests__/shown-locale'
 import { planFinalizationRetry } from '../../../shared/finalization-step-error'
-import { finalizationStepErrorMessage } from '../workflow-utils'
+import { finalizationStepErrorMessage } from '../../../i18n/app-errors'
 
 vi.mock('../../../../electron/database', () => ({ getProjectDb: vi.fn() }))
 
@@ -43,4 +43,9 @@ describe('旧记录里的 step.error 不显示给作者，读旧记录不报错'
     }
     expect(planFinalizationRetry({ kb_import: { ok: false, error: step!.errorMsg } }).rows.has('kb_import')).toBe(true)
   })
+})
+
+it('日文界面显示中断步骤的原因和对应按钮名', () => {
+  expect(finalizationStepErrorMessage(shown('ja-JP'), 'POST_PROCESS_INTERRUPTED'))
+    .toBe('後処理が中断し、このステップは未完了です。「再試行」で続けてください。')
 })

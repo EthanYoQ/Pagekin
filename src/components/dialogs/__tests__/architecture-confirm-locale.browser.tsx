@@ -8,6 +8,7 @@ import type { InterfaceLocale } from '../../../i18n/types'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
 import ArchitectureConfirmDialog from '../ArchitectureConfirmDialog'
+import { PLANNING_ACTION_CHAPTER_LIMIT } from '../../../shared/plot-outline-contract'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -90,7 +91,7 @@ describe('架构确认表单的前置说明按界面语言显示（#939）', () 
   it.each([
     ['zh-CN', '请先填写「小说配置」中的核心大纲或主角人设，AI 才能据此生成故事架构。\n\n当前类型：奇幻'],
     ['en-US', 'Fill in the core outline or protagonist profile in Novel Configuration before generating the story architecture.\n\nCurrent genre: 奇幻'],
-    ['ja-JP', '物語の構成を生成する前に、「Novel configuration」でコアアウトラインか主人公の設定を入力してください。\n\n現在のジャンル：奇幻'],
+    ['ja-JP', '物語の構成を生成する前に、「作品設定」でコアアウトラインか主人公の設定を入力してください。\n\n現在のジャンル：奇幻'],
   ] as const)('小说配置没填（%s）', async (locale, expected) => {
     useInterface(locale)
     openProject({ coreOutline: '' })
@@ -193,4 +194,13 @@ describe('日文界面的配置预览显示日文类型与受众', () => {
     await expect.element(page.getByText('ファンタジー', { exact: true })).toBeVisible()
     await expect.element(page.getByText('男性向け', { exact: true })).toBeVisible()
   })
+})
+
+it('零章作品确认生成时不显示倒置范围', async () => {
+  useInterface('ja-JP')
+  openProject({ totalChapters: 0 })
+  await renderDialog({ synopsisSource: { ...NO_OUTLINE, totalChapters: 0 }, initialSelectedSteps: ['synopsis'], initialSynopsisRange: { from: 1, to: PLANNING_ACTION_CHAPTER_LIMIT + 1 } })
+  await act(async () => submit().click())
+  await vi.waitFor(() => expect(shownGuard()).toBe('範囲が無効'))
+  expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain('1–0')
 })

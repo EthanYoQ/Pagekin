@@ -83,7 +83,7 @@ describe('generation error codes from the main process', () => {
   it('tells the author a pre-restore review cannot drive a revision or recheck, and names the Review again button (#702)', () => {
     const error = new Error("Error invoking remote method 'review-revision:prepare': Error: GENERATION_REVIEW_RESTORED_HISTORY")
     const generic = new Error('GENERATION_REVIEW_LINEAGE_UNPROVEN')
-    for (const [locale, restored, button] of [['zh-CN', '恢复', '「重新审稿」'], ['en-US', 'restore', '“Review again”'], ['ja-JP', '復元', '「Review again」']] as const) {
+    for (const [locale, restored, button] of [['zh-CN', '恢复', '「重新审稿」'], ['en-US', 'restore', '“Review again”'], ['ja-JP', '復元', '「もう一度レビュー」']] as const) {
       const message = knownAppErrorMessage(shown(locale), error)
       expect(message).toContain(restored)
       expect(message).toContain(button)
@@ -586,7 +586,7 @@ describe('打开作品时文件暂时读不了（#702）', () => {
     expect(projectOpenFailureMessage(shown('en-US'), { code: 'PROJECT_OPEN_FILES_BUSY' }, 'Lighthouse'))
       .toBe('Your saved content is not affected. The book’s files are in use right now, so it could not be opened. Wait a few seconds, then click Open “Lighthouse” again.')
     expect(projectOpenFailureMessage(shown('ja-JP'), { code: 'PROJECT_OPEN_IO_FAILED' }, '灯塔'))
-      .toBe('作品のファイルを今回は読み込めませんでした。数秒待ってから、もう一度「Open “灯塔”」をクリックしてください。')
+      .toBe('作品のファイルを今回は読み込めませんでした。数秒待ってから、もう一度「『灯塔』を開く」をクリックしてください。')
   })
 
   it('其他打开失败照旧说明，不接「再点打开」', () => {
