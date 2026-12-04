@@ -54,6 +54,7 @@ import { authorError, catalogNote, errorCodeOf, failureText, reasonOf, writtenNo
 import { AuthorError, authorOwned, failureCode, note, type AuthorNote, type Failure, type FailureCode } from '../../../shared/failure'
 import type { ErrorDisplayLocale } from '../../../i18n/types'
 import { pluralEn } from '../../../shared/plural-en'
+import { countDraftUnits, DRAFT_UNIT_NAMES } from '../../../shared/draft-units'
 import { recordAiSources, type AiSources } from '../../../shared/novel-config-ai-sources'
 import { WorkflowCancelledError } from '../workflow-cancellation'
 
@@ -1873,14 +1874,15 @@ export class GeneratePlotArchitectureCommand extends BaseWorkflowCommand<string>
         effectiveStepGuidance,
         sourceExpected,
       )
+      const units = countDraftUnits(partialBody), unit = DRAFT_UNIT_NAMES[writingLanguage]
       callbacks.log(text(
-        `已完成部分（约 ${partialBody.length} 字）已保存，可点击「继续生成情节大纲」从断点续写`,
-        `The completed part (about ${partialBody.length} ${pluralEn(partialBody.length, 'character')}) was saved. Click “Continue plot outline” to resume from the break point.`,
+        `已完成部分（约 ${units} ${unit.zh}）已保存，可点击「继续生成情节大纲」从断点续写`,
+        `The completed part (about ${units} ${pluralEn(units, unit.en)}) was saved. Click “Continue plot outline” to resume from the break point.`,
       ))
-      const params = { chars: partialBody.length, from, to }
+      const params = { from, to }
       throw new PlotOutlineResumeAvailableError(context.interfaceLocale, explained(context.interfaceLocale,
-        note('情节大纲没生成完就中断了，已完成的约 {chars} 字已保存。\n点「继续生成情节大纲」接着写第 {from}–{to} 章；本批太大就先在「AI 生成架构」调小每批章数。\n中断原因', 'Plot-outline generation stopped early. The finished part (about {chars} characters) was saved.\nClick “Continue plot outline” to finish chapters {from}-{to}; if the batch is too large, first choose a smaller per-batch range in “Generate story architecture”.\nReason:', 'アウトラインの生成は中断しましたが、書き終えた約 {chars} 字は保存しました。範囲が広すぎる場合は「Generate story architecture」で一度に生成する章数を減らし、「Continue plot outline」で第 {from}–{to} 章の続きを生成してください。', params),
-        note('情节大纲没生成完就中断了，已完成的约 {chars} 字已保存。\n点「继续生成情节大纲」接着写第 {from}–{to} 章；本批太大就先在「AI 生成架构」调小每批章数。', 'Plot-outline generation stopped early. The finished part (about {chars} characters) was saved.\nClick “Continue plot outline” to finish chapters {from}-{to}; if the batch is too large, first choose a smaller per-batch range in “Generate story architecture”.', 'アウトラインの生成は中断しましたが、書き終えた約 {chars} 字は保存しました。範囲が広すぎる場合は「Generate story architecture」で一度に生成する章数を減らし、「Continue plot outline」で第 {from}–{to} 章の続きを生成してください。', params),
+        note('情节大纲没生成完就中断了，已完成的部分已保存。\n点「继续生成情节大纲」接着写第 {from}–{to} 章；本批太大就先在「AI 生成架构」调小每批章数。\n中断原因', 'Plot-outline generation stopped early. The finished part was saved.\nClick “Continue plot outline” to finish chapters {from}-{to}; if the batch is too large, first choose a smaller per-batch range in “Generate story architecture”.\nReason:', 'アウトラインの生成は中断しましたが、書き終えた部分は保存しました。範囲が広すぎる場合は「Generate story architecture」で一度に生成する章数を減らし、「Continue plot outline」で第 {from}–{to} 章の続きを生成してください。', params),
+        note('情节大纲没生成完就中断了，已完成的部分已保存。\n点「继续生成情节大纲」接着写第 {from}–{to} 章；本批太大就先在「AI 生成架构」调小每批章数。', 'Plot-outline generation stopped early. The finished part was saved.\nClick “Continue plot outline” to finish chapters {from}-{to}; if the batch is too large, first choose a smaller per-batch range in “Generate story architecture”.', 'アウトラインの生成は中断しましたが、書き終えた部分は保存しました。範囲が広すぎる場合は「Generate story architecture」で一度に生成する章数を減らし、「Continue plot outline」で第 {from}–{to} 章の続きを生成してください。', params),
         reasonOf(cause)))
     }
 

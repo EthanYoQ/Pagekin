@@ -239,10 +239,10 @@ function planningTime(ms: number, locale: Locale): string {
   return new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(ms)
 }
 
-export function planningRemainingText(range: { from: number; to: number }, targetUnits: number, unit: string, text: LocalizedText): string {
+export function planningRemainingText(range: { from: number; to: number }, target: string, text: LocalizedText): string {
   return range.from === range.to
-    ? text(`待完成第 ${range.from} 章，每章目标 ${targetUnits} ${unit}。`, `Chapter ${range.from} remains. Target ${targetUnits} ${unit} per chapter.`, `第${range.from}章が未完了です。1章あたりの目標は${targetUnits}${unit}です。`)
-    : text(`待完成第 ${range.from} 至 ${range.to} 章，每章目标 ${targetUnits} ${unit}。`, `Chapters ${range.from} to ${range.to} remain. Target ${targetUnits} ${unit} per chapter.`, `第${range.from}–${range.to}章が未完了です。1章あたりの目標は${targetUnits}${unit}です。`)
+    ? text(`待完成第 ${range.from} 章，每章目标 ${target}。`, `Chapter ${range.from} remains. Target ${target} per chapter.`, `第${range.from}章が未完了です。1章あたりの目標は${target}です。`)
+    : text(`待完成第 ${range.from} 至 ${range.to} 章，每章目标 ${target}。`, `Chapters ${range.from} to ${range.to} remain. Target ${target} per chapter.`, `第${range.from}–${range.to}章が未完了です。1章あたりの目標は${target}です。`)
 }
 
 export function outlineSourceInvalidNote(recovery: Pick<GenerationRecoveryContext, 'plotOutline' | 'plotOutlineRecovery'>, locale: Locale): string | null {

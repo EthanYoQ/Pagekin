@@ -48,7 +48,7 @@ export default function BlueprintRecovery({ tab, projectKey }: { tab: EditorTab;
           <Notice title={text('蓝图未完整生成，原文已保留', 'The incomplete blueprint text is preserved', 'ブループリントの生成は未完了ですが、原文は残っています。')}>
             {text('请补齐 JSON 中的引号、括号和必填内容，只保留要保存的连续完整章节。保存只写入本地，不会调用模型。', 'Complete the JSON quotes, brackets and required fields. Keep only complete consecutive chapters to save. Saving is local and does not call a model.', 'JSONの引用符、括弧、必須項目を補い、保存したい連続した完全な章だけを残してください。保存先はローカルで、モデルは呼び出しません。')}
             {continuation?.remainingRange && (
-              <> {planningRemainingText(continuation.remainingRange, continuation.targetUnits, recovery.planningTargetUnit, text)}</>
+              <> {planningRemainingText(continuation.remainingRange, recovery.planningTarget(continuation.targetUnits), text)}</>
             )}
           </Notice>
         )}

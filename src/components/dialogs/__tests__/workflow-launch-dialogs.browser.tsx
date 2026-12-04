@@ -583,7 +583,7 @@ it.each(['outline', 'blueprint'] as const)('retains %s input and does not start 
     : <GenerateBlueprintsDialog isOpen onClose={onClose} existingCount={0} onConfirm={onConfirm} />))
   const target = page.getByRole('spinbutton', { name: kind === 'outline' ? '每章大纲目标字数' : '每章蓝图目标字数' })
   await act(async () => { await target.fill('900'); await page.getByRole('button', { name: kind === 'outline' ? /确认生成/ : '开始生成' }).click() })
-  await expect.element(page.getByText('目标字数偏好保存失败。请重试，输入已保留。')).toBeVisible()
+  await expect.element(page.getByText('目标篇幅偏好保存失败。请重试，输入已保留。')).toBeVisible()
   await expect.element(target).toHaveValue(900)
   expect(onConfirm).not.toHaveBeenCalled()
   expect(onClose).not.toHaveBeenCalled()

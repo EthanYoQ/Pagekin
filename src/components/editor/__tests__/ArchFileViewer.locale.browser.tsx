@@ -250,7 +250,7 @@ describe('ArchFileViewer locale', () => {
       />,
     ))
 
-    await vi.waitFor(() => expect(container.textContent).toContain('characters'))
+    await vi.waitFor(() => expect(container.textContent).toContain('1 character'))
     expect(container.textContent).toContain('Save')
     expect(container.textContent).toContain('AI Regenerate')
     expect(container.querySelector('[title="Unsaved changes"]')).not.toBeNull()

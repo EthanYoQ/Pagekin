@@ -1229,6 +1229,23 @@ describe('蓝图阶段', () => {
   })
 })
 
+describe('批量创作的每章目标标签跟作品写作语言走', () => {
+  it.each([
+    ['en-US', 'zh-CN', 'zh-CN', '批量创作', '每章目标词数'],
+    ['zh-CN', 'en-US', 'en-US', 'Batch write', 'Target characters'],
+  ] as const)('%s 作品在 %s 界面写 %s', async (writingLanguage, interfaceLocale, locale, open, label) => {
+    useProjectStore.setState({ currentProject: { ...project(), novelConfig: { ...project().novelConfig, writingLanguage } } })
+    useLocaleStore.setState({ interfaceLocale, locale })
+    try {
+      await act(async () => root?.render(<div className="paper-ink"><StageBlueprint projectKey={PROJECT_PATH} /></div>))
+      await act(async () => page.getByRole('button', { name: open }).click())
+      await expect.element(page.getByRole('dialog', { name: open }).getByLabelText(label, { exact: true })).toBeVisible()
+    } finally {
+      useLocaleStore.setState({ interfaceLocale: 'zh-CN', locale: 'zh-CN' })
+    }
+  })
+})
+
 describe('日文界面的批量创作', () => {
   it('每章目标的标签不写死「字数」，英文作品按词计也说得对', async () => {
     useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: 'en-US' })

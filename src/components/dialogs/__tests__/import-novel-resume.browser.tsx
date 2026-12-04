@@ -1412,3 +1412,43 @@ describe('新外壳里的导入对话框', () => {
     }
   })
 })
+
+describe('导入预览的字数单位跟作品写作语言走', () => {
+  it.each([
+    ['en-US', 'zh-CN', 'zh-CN', '选择', ['80,000 词', '平均每章 16 词', '10 词']],
+    ['zh-CN', 'en-US', 'en-US', 'Choose', ['80,000 characters', 'Average 16 characters/chapter', '10 characters']],
+    ['zh-CN', 'ja-JP', 'en-US', '選択', ['80,000字', '平均16字/章', '10字']],
+  ] as const)('%s 作品在 %s 界面', async (writingLanguage, interfaceLocale, locale, choose, shown) => {
+    useProjectStore.setState({ currentProject: { ...project, novelConfig: { ...project.novelConfig, writingLanguage } } as never })
+    useLocaleStore.setState({ interfaceLocale, locale })
+    preparation = {
+      classification: 'new', newChapterNumbers: [1], duplicateChapterNumbers: [], conflictChapterNumbers: [],
+      inspection: {
+        inspectionId: 'unit-preview', purpose: 'reference', sourceCount: 1, sourceDisplayNames: ['a.txt'],
+        chapterCount: 5_000, totalWords: 80_000, totalBytes: 90_000, previewRemaining: 4_999,
+        preview: [{ number: 1, title: 'One', wordCount: 10, targetStatus: 'new' }],
+      },
+    }
+    await act(async () => page.getByTestId('import-target-current').click())
+    await act(async () => page.getByRole('button', { name: choose, exact: true }).click())
+    for (const text of shown) await expect.element(page.getByText(text, { exact: true })).toBeVisible()
+  })
+
+  it('切换到另一种写作语言的作品后，已有预览仍按被检查作品的单位显示', async () => {
+    useProjectStore.setState({ currentProject: { ...project, novelConfig: { ...project.novelConfig, writingLanguage: 'en-US' } } as never })
+    useLocaleStore.setState({ interfaceLocale: 'zh-CN', locale: 'zh-CN' })
+    preparation = {
+      classification: 'new', newChapterNumbers: [1], duplicateChapterNumbers: [], conflictChapterNumbers: [],
+      inspection: {
+        inspectionId: 'unit-preview-switch', purpose: 'reference', sourceCount: 1, sourceDisplayNames: ['a.txt'],
+        chapterCount: 1, totalWords: 10, totalBytes: 90, previewRemaining: 0,
+        preview: [{ number: 1, title: 'One', wordCount: 10, targetStatus: 'new' }],
+      },
+    }
+    await act(async () => page.getByTestId('import-target-current').click())
+    await act(async () => page.getByRole('button', { name: '选择', exact: true }).click())
+    await expect.element(page.getByText('平均每章 10 词', { exact: true })).toBeVisible()
+    await act(async () => useProjectStore.setState({ currentProject: { ...project, novelConfig: { ...project.novelConfig, writingLanguage: 'zh-CN' } } as never }))
+    await expect.element(page.getByText('平均每章 10 词', { exact: true })).toBeVisible()
+  })
+})

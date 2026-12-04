@@ -2,7 +2,8 @@ import { ChevronDown, ChevronRight, Sparkles } from 'lucide-react'
 import { ARCH_STEP_NAMES } from '../../../services/architecture-step-selection'
 import { resolveWritingLanguage } from '../../../shared/writing-language'
 import { PLANNING_ACTION_CHAPTER_LIMIT, PLANNING_TARGET_UNITS_LIMIT } from '../../../shared/plot-outline-contract'
-import { useLocaleStore } from '../../../stores/locale-store'
+import { activeInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
+import { draftUnitName } from '../../../shared/draft-units'
 import { useArchitectureConfirmForm, type ArchitectureConfirmFormOptions } from '../../dialogs/use-architecture-confirm-form'
 import { Button } from '../../ui/Button'
 import { Check } from '../../ui/Check'
@@ -13,11 +14,12 @@ import { pluralEn } from '../../../shared/plural-en'
 
 export default function ArchitectureGenerateDialog(props: ArchitectureConfirmFormOptions) {
   const text = useLocaleStore(s => s.text)
+  const interfaceLocale = useLocaleStore(activeInterfaceLocale)
   const form = useArchitectureConfirmForm(props)
   const { config, checked, selectedSteps, totalChapters } = form
   if (!config) return null
   const allChecked = selectedSteps.length === SECTION_ORDER.length
-  const unit = resolveWritingLanguage(config.writingLanguage) === 'zh-CN' ? text('字', 'characters') : text('词', 'words')
+  const unit = draftUnitName(resolveWritingLanguage(config.writingLanguage), interfaceLocale)
   const overwritingCast = form.stepMark('characters') === 'overwrite'
 
   return (
@@ -81,7 +83,7 @@ export default function ArchitectureGenerateDialog(props: ArchitectureConfirmFor
                       {unit}
                     </label>
                     <p className="arch-range-note">
-                      {text(`全书 ${totalChapters} 章，每次最多 ${PLANNING_ACTION_CHAPTER_LIMIT} 章；目标字数只作参考。`, `${totalChapters} ${pluralEn(totalChapters, 'chapter')} in all, up to ${PLANNING_ACTION_CHAPTER_LIMIT} per run; the target is a guide.`, `全${totalChapters}章のうち、1回に最大${PLANNING_ACTION_CHAPTER_LIMIT}章を生成します。目標字数は目安です。`)}
+                      {text(`全书 ${totalChapters} 章，每次最多 ${PLANNING_ACTION_CHAPTER_LIMIT} 章；目标${unit}数只作参考。`, `${totalChapters} ${pluralEn(totalChapters, 'chapter')} in all, up to ${PLANNING_ACTION_CHAPTER_LIMIT} per run; the target is a guide.`, `全${totalChapters}章のうち、1回に最大${PLANNING_ACTION_CHAPTER_LIMIT}章を生成します。目標${unit}数は目安です。`)}
                     </p>
                     {form.synopsisEffectNote && <p className="arch-range-effect">{form.synopsisEffectNote}</p>}
                     {form.synopsisRangeIssue && <p className="arch-range-issue" role="alert">{form.synopsisRangeIssue}</p>}

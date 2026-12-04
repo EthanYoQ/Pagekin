@@ -27,7 +27,7 @@ import ChapterPlan from './ChapterPlan'
 import { STAGE_STEP } from './chapter-lifecycle'
 import VersionSwitcher from './VersionSwitcher'
 import AnnotationRevisionHistory from './AnnotationRevisionHistory'
-import { pluralEn } from '../../../shared/plural-en'
+import { useDraftUnits } from '../../../hooks/useDraftUnits'
 
 interface ShownReview { key: string; id: number; content: string; cycle: ReviewCycleProjection | null }
 
@@ -148,11 +148,12 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
   }, [covered, filePath])
 
   const title = blueprint?.title || draft.meta?.chapterTitle || ''
-  const units = charCount.toLocaleString(locale)
+  const draftUnits = useDraftUnits()
+  const units = draftUnits.amount(charCount)
   const [labelZh, labelEn, labelJa] = DRAFT_STATUS_INFO[stage === 'archived' || stage === 'superseded' || stage === 'revised' ? stage : 'draft'].label
   const versionLabel = !draft.meta ? text('读取中…', 'Loading…', '読み込み中…')
-    : stage === 'final' ? text(`定稿 · ${units} 字`, `Final · ${units} ${pluralEn(charCount, 'word')}`, `定稿 · ${units}字`)
-      : text(`${labelZh} v${draft.meta.version} · ${units} 字`, `${labelEn} v${draft.meta.version} · ${units} ${pluralEn(charCount, 'word')}`, `${labelJa} v${draft.meta.version} · ${units}字`)
+    : stage === 'final' ? text(`定稿 · ${units}`, `Final · ${units}`, `定稿 · ${units}`)
+      : text(`${labelZh} v${draft.meta.version} · ${units}`, `${labelEn} v${draft.meta.version} · ${units}`, `${labelJa} v${draft.meta.version} · ${units}`)
   const editable = !draft.isReadonly && !draft.isChapterBusy
 
   return (
@@ -243,13 +244,13 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
         <footer className="stage-ch-focusbar" aria-label={text('写作状态', 'Writing status', '執筆状況')}>
           {target ? (
             <>
-              <span>{text(`${units} / ${target.toLocaleString(locale)} 字`, `${units} / ${target.toLocaleString(locale)} ${pluralEn(target, 'word')}`, `${units} / ${target.toLocaleString(locale)}字`)}</span>
-              <span className="stage-ch-focus-progress" role="progressbar" aria-label={text('本章目标字数进度', 'Progress toward the chapter target', 'この章の目標字数に対する進捗')}
+              <span>{`${charCount.toLocaleString(locale)} / ${draftUnits.amount(target)}`}</span>
+              <span className="stage-ch-focus-progress" role="progressbar" aria-label={text(`本章目标${draftUnits.name()}数进度`, 'Progress toward the chapter target', `この章の目標${draftUnits.name()}数に対する進捗`)}
                 aria-valuemin={0} aria-valuemax={target} aria-valuenow={Math.min(charCount, target)}>
                 <span style={{ width: `${Math.min(100, charCount / target * 100)}%` }} />
               </span>
             </>
-          ) : <span>{text(`${units} 字`, `${units} ${pluralEn(charCount, 'word')}`, `${units}字`)}</span>}
+          ) : <span>{units}</span>}
           <span>{tab.dirty ? text('有未保存的修改', 'Unsaved changes', '未保存の変更あり') : text('已保存', 'Saved', '保存済み')}</span>
         </footer>
       )}

@@ -199,3 +199,11 @@ it('日文界面的规划确认卡用日文单位写每章目标', async () => {
   }} />))
   await expect.element(page.getByText(/各章の目標は1000語/)).toBeVisible()
 })
+
+it('labels the outline target in words for an English book under the Japanese interface', async () => {
+  useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: 'en-US' })
+  await act(async () => root.render(<StageArchitecture projectKey={project.path} />))
+  await act(async () => page.getByRole('button', { name: '物語の構成の生成を続ける', exact: true }).click())
+  await expect.element(page.getByRole('spinbutton', { name: '1章あたりのアウトラインの目標語数' })).toHaveValue(650)
+  expect(document.body.textContent).toContain('目標語数は目安です。')
+})
