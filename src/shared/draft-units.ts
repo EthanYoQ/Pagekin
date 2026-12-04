@@ -1,10 +1,20 @@
+import type { InterfaceLocale } from '../i18n/types'
 import type { WritingLanguage } from './writing-language'
 
 export const DRAFT_UNIT_ALGORITHM_VERSION = 3
 
-export const DRAFT_UNIT_NAMES: Readonly<Record<WritingLanguage, { zh: string; en: string }>> = {
-  'zh-CN': { zh: '字', en: 'unit' },
-  'en-US': { zh: '词', en: 'word' },
+export const DRAFT_UNIT_NAMES: Readonly<Record<WritingLanguage, Readonly<{ zh: string; en: string; ja: string }>>> = {
+  'zh-CN': { zh: '字', en: 'character', ja: '字' },
+  'en-US': { zh: '词', en: 'word', ja: '語' },
+}
+
+export function draftUnitName(language: WritingLanguage, locale: InterfaceLocale, count = 2): string {
+  const names = DRAFT_UNIT_NAMES[language]
+  return locale === 'zh-CN' ? names.zh : locale === 'ja-JP' ? names.ja : count === 1 ? names.en : `${names.en}s`
+}
+
+export function draftUnitsText(count: number, language: WritingLanguage, locale: InterfaceLocale, shown = String(count)): string {
+  return `${shown}${locale === 'ja-JP' ? '' : ' '}${draftUnitName(language, locale, count)}`
 }
 
 export function draftTargetUnitRange(targetUnits: number): Readonly<{ minimum: number; maximum: number }> {

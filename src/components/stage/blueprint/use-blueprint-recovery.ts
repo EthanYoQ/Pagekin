@@ -10,12 +10,13 @@ import { copyLocale } from '../../../i18n/core'
 import { structuredContractDiagnostic, structuredContractDiagnosticText } from '../../../shared/structured-contract-diagnostic'
 import { projectSessionContextFromProject, sameProjectSessionContext } from '../../../shared/project-session-context'
 import { registerEditorExitSaveHandler, useEditorStore, type EditorTab, type PlanningRecoverySaveSnapshot } from '../../../stores/editor-store'
-import { currentInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
+import { currentInterfaceLocale } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { currentProjectSessionForPath, isCurrentProjectSession } from '../../editor/use-chapter-blueprints'
+import { useDraftUnits } from '../../../hooks/useDraftUnits'
 
 export function useBlueprintRecovery(tab: EditorTab, projectKey: string) {
-  const text = useLocaleStore(state => state.text)
+  const draftUnits = useDraftUnits()
   const [session] = useState(() => currentProjectSessionForPath(projectKey))
   const currentProject = useProjectStore(state => state.currentProject)
   const sessionCurrent = sameProjectSessionContext(session, projectSessionContextFromProject(currentProject))
@@ -116,6 +117,6 @@ export function useBlueprintRecovery(tab: EditorTab, projectKey: string) {
 
   return {
     context, currentTab, sessionCurrent, busy, error, end, setEnd, save, continuePlanning,
-    planningTargetUnit: currentProject?.novelConfig.writingLanguage === 'en-US' ? text('词', 'words', '語') : text('字', 'characters', '字'),
+    planningTarget: (count: number) => draftUnits.amount(count, String(count)),
   }
 }

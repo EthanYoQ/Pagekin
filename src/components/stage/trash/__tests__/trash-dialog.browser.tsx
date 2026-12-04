@@ -385,7 +385,7 @@ describe('回收站对话框（#564）', () => {
     await render()
     const trash = page.getByRole('dialog', { name: 'Trash (3)' })
     await expect.element(trash).toBeVisible()
-    expect(item('Chapter 3').textContent).toMatch(/Deleted .* · 3,120 words · 2 versions/)
+    expect(item('Chapter 3').textContent).toMatch(/Deleted .* · 3,120 characters · 2 versions/)
     await expect.element(trash.getByRole('button', { name: 'Retry cleanup' })).toBeVisible()
     await expect.element(trash.getByRole('button', { name: 'Empty trash…' })).toBeVisible()
     expect(item('An item could not be read').textContent).toContain('record is incomplete')

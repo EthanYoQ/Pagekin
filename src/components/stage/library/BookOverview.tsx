@@ -53,7 +53,7 @@ export default function BookOverview({ mode, name, meta, overview, bars, primary
         <StatGrid
           label={text('统计', 'Statistics', '統計')}
           items={[
-            { id: 'words', label: text('正文字数', 'Words', '本文の字数'), value: count(ready.totalWords, locale) },
+            { id: 'words', label: text('正文篇幅', 'Length', '本文の長さ'), value: count(ready.totalWords, locale) },
             { id: 'final', label: text('定稿章节', 'Final chapters', '定稿済みの章'), value: count(ready.finalizedChapters, locale) },
             { id: 'characters', label: text('角色', 'Characters', '人物'), value: count(ready.characters, locale) },
           ]}

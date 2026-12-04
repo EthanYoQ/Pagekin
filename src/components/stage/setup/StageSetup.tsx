@@ -1,7 +1,7 @@
 import { useId, useState } from 'react'
 import { ArrowRight, LoaderCircle, Sparkles } from 'lucide-react'
 import type { NovelConfig } from '../../../shared/ipc-channels'
-import { countDraftUnits } from '../../../shared/draft-units'
+import { countDraftUnits, draftUnitName, draftUnitsText } from '../../../shared/draft-units'
 import {
   DEFAULT_NARRATIVE_THREAD_DORMANT_THRESHOLD,
   MAX_NARRATIVE_THREAD_DORMANT_THRESHOLD,
@@ -14,7 +14,7 @@ import { sameProjectPathKey } from '../../../shared/project-session-context'
 import type { GeneratableField } from '../../../services/workflows/commands/generate-field.command'
 import { useEditorStore } from '../../../stores/editor-store'
 import { useLayoutStore } from '../../../stores/layout-store'
-import { useLocaleStore } from '../../../stores/locale-store'
+import { activeInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
 import { navigate } from '../../../stores/navigation/navigation-intents'
 import { missingSetup, type SetupField } from '../../../stores/navigation/stage-progress'
 import { useProjectStore } from '../../../stores/project-store'
@@ -182,6 +182,7 @@ function OptionSelect<V extends string>({ id, value, options, onChange }: {
 
 function SetupSession({ projectKey }: { projectKey: string }) {
   const text = useLocaleStore(s => s.text)
+  const interfaceLocale = useLocaleStore(activeInterfaceLocale)
   const form = useNovelConfigForm(projectKey)
   const aiSources = useProjectStore(s => s.currentProject?.aiSources)
   const modelMissing = useModelMissing('planning')
@@ -218,6 +219,8 @@ function SetupSession({ projectKey }: { projectKey: string }) {
         `${missing.length} left: ${missing.map(field => REQUIRED_NAMES[field][1]).join(', ')}`,
         `残り${missing.length}項目：${missing.map(field => REQUIRED_NAMES[field][2]).join('、')}`)
   const outline = configText(config.coreOutline)
+  const writingLanguage = resolveWritingLanguage(config.writingLanguage)
+  const unit = draftUnitName(writingLanguage, interfaceLocale)
   const aiReason = modelMissing ? text('先在设置里添加 AI 模型', 'Add an AI model in Settings first', '先に設定でAIモデルを追加してください。') : null
   const fillReason = aiReason ?? (outline.trim() ? null : text('先写核心大纲，AI 按它补全其余设定', 'Write the core outline first; AI fills in the rest from it', '先にコアアウトラインを書くと、AIがそれをもとに残りの設定を補います。'))
   const marks = SHEET_FIELDS.map(field => sheetMark(config, aiSources, field.id))
@@ -291,9 +294,9 @@ function SetupSession({ projectKey }: { projectKey: string }) {
                 <NumberInput value={config.totalChapters as number | ''} fallback={100} min={1} label={text('总章数', 'Total chapters', '総章数')}
                   onChange={value => form.update('totalChapters', value as number)} />
                 <span>{text('章 · 每章约', 'ch. ·', '章 · 1章あたり約')}</span>
-                <NumberInput value={config.wordsPerChapter as number | ''} fallback={3000} min={100} label={text('每章字数', 'Words per chapter', '1章あたりの字数')}
+                <NumberInput value={config.wordsPerChapter as number | ''} fallback={3000} min={100} label={text(`每章${unit}数`, `Length per chapter (${unit})`, `1章あたりの${unit}数`)}
                   onChange={value => form.update('wordsPerChapter', value as number)} />
-                <span>{text('字', 'words')}</span>
+                <span>{unit}</span>
               </div>
             </div>
             <div className="stage-setup-field">
@@ -366,7 +369,7 @@ function SetupSession({ projectKey }: { projectKey: string }) {
             />
             <div className="stage-setup-outline-foot">
               <span>{text('用一两句话说说这个故事，AI 按它补全其余设定。', 'Tell the story in a sentence or two; AI fills in the rest from it.', '物語を1～2文で書いてください。AIがそれをもとに残りの設定を補います。')}</span>
-              <span className="pi-num-ui">{text(`${countDraftUnits(outline)} 字`, `${countDraftUnits(outline)} ${pluralEn(countDraftUnits(outline), 'word')}`, `${countDraftUnits(outline)}字`)}</span>
+              <span className="pi-num-ui">{draftUnitsText(countDraftUnits(outline), writingLanguage, interfaceLocale)}</span>
             </div>
             <GenerateError field="coreOutline" label={text('核心大纲', 'Core outline', 'コアアウトライン')} form={form} />
           </section>

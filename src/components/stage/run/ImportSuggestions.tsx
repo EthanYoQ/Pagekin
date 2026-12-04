@@ -19,7 +19,7 @@ const FIELD_NAMES: Record<ImportFillField, Pair> = {
   subGenre: ['细分类型', 'Subgenre', 'サブジャンル'],
   targetAudience: ['目标读者', 'Target readers', '想定読者'],
   totalChapters: ['总章数', 'Total chapters', '総章数'],
-  wordsPerChapter: ['每章字数', 'Words per chapter', '1章あたりの字数'],
+  wordsPerChapter: ['每章篇幅', 'Chapter length', '1章あたりの長さ'],
   plotStructure: ['故事结构', 'Story structure', 'プロット構成'],
   narrativePov: ['叙事视角', 'Point of view', '語りの視点'],
   goldenFinger: ['金手指', 'Core hook', '特殊能力'],

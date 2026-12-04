@@ -18,6 +18,7 @@ import { commandLabel } from '../shortcut-keys'
 import { highlight } from './search-highlight'
 import { EMPTY_DRAFT, isImportedDocument, useKnowledgeBase } from './use-knowledge-base'
 import { pluralEn } from '../../../shared/plural-en'
+import { useDraftUnits } from '../../../hooks/useDraftUnits'
 
 type Shelf = 'imported' | 'chapters'
 
@@ -34,7 +35,7 @@ interface PendingExtraction {
 
 export default function StageKnowledge({ tabId }: { tabId: string }) {
   const text = useLocaleStore(s => s.text)
-  const locale = useLocaleStore(s => s.locale)
+  const draftUnits = useDraftUnits()
   const project = useProjectStore(s => s.currentProject)
   const tabDraft = useEditorStore(s => s.tabs.find(tab => tab.id === tabId)?.knowledgeDraft)
   const setTabDraft = useCallback((draft: KnowledgeDraft) => useEditorStore.getState().setKnowledgeDraft(tabId, draft), [tabId])
@@ -196,7 +197,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
                 ) : <>
                   <p className="stage-kb-meta">
                     {documentCopy.edited ? text('已改过的项目副本', 'Edited project copy', '編集済みのプロジェクト内のコピー') : text('项目副本', 'Project copy', 'プロジェクト内のコピー')}
-                    {' · '}{text(`${countDraftUnits(draftContent).toLocaleString(locale)} 字`, `${countDraftUnits(draftContent).toLocaleString(locale)} ${pluralEn(countDraftUnits(draftContent), 'word')}`)}
+                    {' · '}{draftUnits.amount(countDraftUnits(draftContent))}
                     {' · '}{text('修改不会影响你电脑上的原文件', 'Edits never change the original file on your computer', '編集してもパソコン上の元ファイルには影響しません。')}
                   </p>
                   <textarea

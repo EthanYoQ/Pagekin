@@ -16,12 +16,12 @@ import ChapterHead from './ChapterHead'
 import DeletionCleanupNotices from './DeletionCleanupNotices'
 import ReplacementImpactNotices from './ReplacementImpactNotices'
 import { useChapterBlueprint } from './use-chapter-blueprint'
-import { pluralEn } from '../../../shared/plural-en'
+import { useDraftUnits } from '../../../hooks/useDraftUnits'
 import { getChapterRoleLabels } from '../../../shared/chapter-role'
 
 export default function ChapterPlan({ tab, chapterNumber, projectKey }: { tab: EditorTab; chapterNumber: number; projectKey: string }) {
   const text = useLocaleStore(s => s.text)
-  const locale = useLocaleStore(s => s.locale)
+  const draftUnits = useDraftUnits()
   const focus = useStageStore(s => s.focus)
   const wordsPerChapter = useProjectStore(s => s.currentProject?.novelConfig.wordsPerChapter)
   const { blueprint, failed: blueprintFailed, reload: reloadBlueprint } = useChapterBlueprint(chapterNumber, projectKey)
@@ -42,7 +42,7 @@ export default function ChapterPlan({ tab, chapterNumber, projectKey }: { tab: E
   }, [blueprint, chapterNumber, writeRequest])
 
   const editBlueprint = () => openBuiltinEditor('chapter-card-editor', text('章节蓝图', 'Chapter blueprint', '章のブループリント'), 'chapter-card', undefined, chapterNumber)
-  const target = wordsPerChapter && wordsPerChapter > 0 ? wordsPerChapter.toLocaleString(locale) : null
+  const target = wordsPerChapter && wordsPerChapter > 0 ? draftUnits.amount(wordsPerChapter) : null
 
   return (
     <div className="stage-ch" data-focus={focus || undefined}>
@@ -56,7 +56,7 @@ export default function ChapterPlan({ tab, chapterNumber, projectKey }: { tab: E
             focus={focus}
             version={(
               <span className="stage-ch-version stage-ch-version-chip">
-                {target ? text(`尚无草稿 · 目标 ${target} 字`, `No draft yet · target ${target} ${pluralEn(wordsPerChapter ?? 0, 'word')}`, `草稿なし・目標${target}字`) : text('尚无草稿', 'No draft yet', '草稿なし')}
+                {target ? text(`尚无草稿 · 目标 ${target}`, `No draft yet · target ${target}`, `草稿なし・目標${target}`) : text('尚无草稿', 'No draft yet', '草稿なし')}
               </span>
             )}
           />

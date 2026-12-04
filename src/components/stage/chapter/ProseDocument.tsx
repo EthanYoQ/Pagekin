@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ipc } from '../../../services/ipc-client'
 import type { ProjectData } from '../../../shared/ipc-channels'
-import { pluralEn } from '../../../shared/plural-en'
+import { useDraftUnits } from '../../../hooks/useDraftUnits'
 import { registerEditorExitSaveHandler, useEditorStore, type EditorTab } from '../../../stores/editor-store'
 import { currentInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
 import { authorErrorOr, displayedErrorMessage, resultFailure } from '../../../i18n/app-errors'
@@ -16,7 +16,7 @@ import { note } from '../../../shared/failure'
 
 export default function ProseDocument({ tab, project }: { tab: EditorTab; project: ProjectData }) {
   const text = useLocaleStore(s => s.text)
-  const locale = useLocaleStore(s => s.locale)
+  const draftUnits = useDraftUnits()
   const recovery = tab.filePath?.startsWith(RECOVERY_PREFIX) ?? false
   const projectFile = isProjectFileTab(tab)
   const [units, setUnits] = useState(0)
@@ -57,7 +57,7 @@ export default function ProseDocument({ tab, project }: { tab: EditorTab; projec
     registerEditorExitSaveHandler({ tabId: tab.id, type: tab.type, projectKey: tab.projectKey, save: () => save(latest.current, true) })
   }, [recovery, save, tab.id, tab.projectKey, tab.type])
 
-  const wordCount = text(`${units.toLocaleString(locale)} 字`, `${units.toLocaleString(locale)} ${pluralEn(units, 'word')}`, `${units.toLocaleString(locale)}字`)
+  const wordCount = draftUnits.amount(units)
   return (
     <div className="stage-ch stage-doc">
       <div className="stage-ch-scroll">

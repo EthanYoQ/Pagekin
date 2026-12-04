@@ -20,7 +20,7 @@ function recovery({ saved, write, continuation }: Cell): GenerationRecoveryConte
 }
 
 const text = (zh: string) => zh
-const page = (cell: Cell) => outlineRecoveryView(recovery(cell), undefined, 'zh-CN', text, '字')
+const page = (cell: Cell) => outlineRecoveryView(recovery(cell), undefined, 'zh-CN', text, count => `${count} 字`)
 const card = (cell: Cell) => {
   const [entry] = buildRecoveryEntries({ ...EMPTY_RECOVERY_SOURCES, planning: [recovery(cell)] }, 'zh-CN')
   if (entry.kind !== 'planning') throw new Error('不是规划恢复卡')
