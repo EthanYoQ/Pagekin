@@ -4921,6 +4921,17 @@ ${headingPrefix}第3章：潮门
     }
   })
 
+  it('日文界面的正文过短说明按写作语言写单位', async () => {
+    for (const [writingLanguage, content, expected] of [
+      ['zh-CN', '正文太短。', '目標（500字）に対して約8字'],
+      ['en-US', 'Too short.', '目標（500語）に対して約4語'],
+    ] as const) {
+      const { context, callbacks, command } = setup({ runtime: fakeRuntime(() => outcome(content, 'stop')), wordsTarget: 500, uiLocale: 'en-US', interfaceLocale: 'ja-JP', writingLanguage })
+      const error = await command.execute({ step: {}, context, callbacks }).then(() => undefined, (value: unknown) => value)
+      expect((error as Error | undefined)?.message).toContain(expected)
+    }
+  })
+
   it('surfaces a main-owned safe provider failure code without saving a draft', async () => {
     const failed = outcome('', 'error')
     Object.assign(failed.receipt, { failureCode: 'GENERATION_PROVIDER_FAILED' })

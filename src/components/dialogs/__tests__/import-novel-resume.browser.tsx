@@ -1433,4 +1433,22 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
     await act(async () => page.getByRole('button', { name: choose, exact: true }).click())
     for (const text of shown) await expect.element(page.getByText(text, { exact: true })).toBeVisible()
   })
+
+  it('切换到另一种写作语言的作品后，已有预览仍按被检查作品的单位显示', async () => {
+    useProjectStore.setState({ currentProject: { ...project, novelConfig: { ...project.novelConfig, writingLanguage: 'en-US' } } as never })
+    useLocaleStore.setState({ interfaceLocale: 'zh-CN', locale: 'zh-CN' })
+    preparation = {
+      classification: 'new', newChapterNumbers: [1], duplicateChapterNumbers: [], conflictChapterNumbers: [],
+      inspection: {
+        inspectionId: 'unit-preview-switch', purpose: 'reference', sourceCount: 1, sourceDisplayNames: ['a.txt'],
+        chapterCount: 1, totalWords: 10, totalBytes: 90, previewRemaining: 0,
+        preview: [{ number: 1, title: 'One', wordCount: 10, targetStatus: 'new' }],
+      },
+    }
+    await act(async () => page.getByTestId('import-target-current').click())
+    await act(async () => page.getByRole('button', { name: '选择', exact: true }).click())
+    await expect.element(page.getByText('平均每章 10 词', { exact: true })).toBeVisible()
+    await act(async () => useProjectStore.setState({ currentProject: { ...project, novelConfig: { ...project.novelConfig, writingLanguage: 'zh-CN' } } as never }))
+    await expect.element(page.getByText('平均每章 10 词', { exact: true })).toBeVisible()
+  })
 })
