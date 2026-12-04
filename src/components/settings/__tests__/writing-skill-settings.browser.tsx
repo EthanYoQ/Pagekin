@@ -302,4 +302,26 @@ describe('writing skill settings', () => {
     expect(bindingWrites).toHaveLength(1)
     expect(bindingWrites[0][2]).not.toContain('user:scene-voice')
   })
+
+  it('keeps a binding saved for the previous book off the book that opened while the save was in flight', async () => {
+    let finishWrite!: () => void
+    invoke.mockImplementation(async (channel: string) => channel === 'fs:write-file'
+      ? new Promise(resolve => { finishWrite = () => resolve({ success: true }) })
+      : ipcResult(channel))
+    const drafting = () => container!.querySelector<HTMLSelectElement>('select[aria-label="Chapter drafting skill"]')!
+    const skillId = [...drafting().options].map(option => option.value).find(value => value.startsWith('builtin:'))!
+    await act(async () => {
+      drafting().value = skillId
+      drafting().dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await vi.waitFor(() => expect(invoke.mock.calls.some(([channel]) => channel === 'fs:write-file')).toBe(true))
+
+    await act(async () => useProjectStore.setState({
+      currentProject: { id: 'other-project', name: 'Other project', path: 'C:/novels/other-project', sessionLease: 'other-lease', novelConfig: {} } as never,
+    }))
+    await act(async () => finishWrite())
+
+    await vi.waitFor(() => expect(drafting().disabled).toBe(false))
+    expect(drafting().value).toBe('')
+  })
 })

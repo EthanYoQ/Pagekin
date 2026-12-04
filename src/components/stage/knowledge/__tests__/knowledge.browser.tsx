@@ -277,6 +277,25 @@ describe('知识库', () => {
     expect(words.toasts[0]).toBe(`検索を再構築できませんでした。${translate('ja-JP', 'error.knowledgeIndexDamaged')}`)
   })
 
+  it('上一本书的重建还没返回就换了书，新书的重建按钮仍可点', async () => {
+    let finishBackfill!: () => void
+    const plain = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => channel === 'kb:backfill-vectors'
+      ? new Promise(resolve => { finishBackfill = () => resolve({ success: true, processed: 4, failed: 0 }) })
+      : plain(channel, ...args))
+    await act(async () => root!.render(<KnowledgeIndexSection />))
+    await vi.waitFor(() => expect(button('检查并重建向量索引')).toBeTruthy())
+    await act(async () => button('检查并重建向量索引')!.click())
+    await vi.waitFor(() => expect(button('检查与重建中…')?.disabled).toBe(true))
+
+    const next = { projectId: '灯塔', projectPath: 'C:/novels/lighthouse', leaseId: '另一次打开' }
+    setActiveProjectSessionContext(next)
+    await act(async () => useProjectStore.setState({ currentProject: { id: next.projectId, path: next.projectPath, sessionLease: next.leaseId, name: '灯塔', novelConfig: {} } as unknown as ProjectData }))
+    await act(async () => finishBackfill())
+
+    await vi.waitFor(() => expect(button('检查并重建向量索引')?.disabled).toBe(false))
+  })
+
   it('查找结果里标出查找词，定稿章节分开列出', async () => {
     await renderPage()
     await type(document.querySelector<HTMLInputElement>('form[role="search"] input')!, '三号站台 失踪')

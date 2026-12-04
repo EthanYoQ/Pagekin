@@ -4,6 +4,7 @@ import { useLayoutStore, type SettingsSection } from '../../../stores/layout-sto
 import { useLLMStore } from '../../../stores/llm-store'
 import { useLocaleStore } from '../../../stores/locale-store'
 import ProjectBackupPanel from '../../backups/ProjectBackupPanel'
+import ProjectSettingsLock from '../../settings/ProjectSettingsLock'
 import PromptSettings from '../../settings/PromptSettings'
 import SkillSettings from '../../settings/SkillSettings'
 import { leaveSettings, settleSettingsLeave, useSettingsLeave, useSettingsLeaveHost, type SettingsLeaveKind } from '../../settings/unsaved-settings'
@@ -88,7 +89,7 @@ function PageBody({ page }: { page: SettingsSection }) {
         <>
           <ModelsSection purposes={['embedding']} header={action => <PageHeader page="embedding" action={action} />} />
           <RerankSection />
-          <KnowledgeIndexSection />
+          <ProjectSettingsLock><KnowledgeIndexSection /></ProjectSettingsLock>
         </>
       )
     case 'appearance':
@@ -98,11 +99,11 @@ function PageBody({ page }: { page: SettingsSection }) {
     case 'proxy':
       return <><PageHeader page={page} /><ProxySection /></>
     case 'prompts':
-      return <><PageHeader page={page} /><PromptSettings /></>
+      return <><PageHeader page={page} /><ProjectSettingsLock><PromptSettings /></ProjectSettingsLock></>
     case 'skills':
       return <><PageHeader page={page} /><SkillSettings /></>
     case 'backup':
-      return <><PageHeader page={page} /><ProjectBackupPanel /></>
+      return <><PageHeader page={page} /><ProjectSettingsLock><ProjectBackupPanel /></ProjectSettingsLock></>
     case 'about':
       return <><PageHeader page={page} /><AboutSection /></>
   }

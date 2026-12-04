@@ -15,6 +15,7 @@ import type {
 } from '../../shared/reasoning-types'
 import { useLocaleStore } from '../../stores/locale-store'
 import { useProjectStore } from '../../stores/project-store'
+import ProjectSettingsLock from './ProjectSettingsLock'
 import { Label } from '../ui/Label'
 import { NativeSelect } from '../ui/NativeSelect'
 import { SETTINGS_AREA, SETTINGS_FIELD } from './settings-field'
@@ -53,27 +54,29 @@ export function ProjectCreativeStrategySettings() {
 
   return (
     <div className="rounded-lg border border-[var(--rule)] p-3">
-      <Label>{text('创作策略（当前项目）', 'Creative strategy (current project)', '執筆方針（このプロジェクト）')}</Label>
-      <NativeSelect className={SETTINGS_FIELD}
-        value={creativeStrategy}
-        disabled={!currentProject || projectSaveState === 'saving'}
-        onChange={event => { void updateCreativeStrategy(event.target.value as CreativeStrategy) }}
-        aria-label={text('创作策略（当前项目）', 'Creative strategy (current project)', '執筆方針（このプロジェクト）')}
-      >
-        <option value="auto">{text('自动', 'Auto', '自動')}</option>
-        <option value="fluent-drafting">{text('流畅起草', 'Fluent drafting', 'テンポよく起草')}</option>
-        <option value="consistency-first">{text('一致性优先', 'Consistency first', '一貫性を優先')}</option>
-        <option value="deep-planning">{text('深度规划', 'Deep planning', '綿密に計画')}</option>
-      </NativeSelect>
-      <p className="mt-1 text-[0.7rem] text-[var(--ink-3)]">
-        {!currentProject
-          ? text('打开项目后可配置；该设置跟随项目，不随模型切换。', 'Open a project to configure this. It follows the project, not the selected model.', 'プロジェクトを開くと設定できます。方針はプロジェクトごとに保存され、モデルを切り替えても変わりません。')
-          : projectSaveState === 'saving'
-            ? text('正在保存项目策略…', 'Saving project strategy…', 'プロジェクトの執筆方針を保存中…')
-            : projectSaveState === 'error'
-              ? text('项目策略保存失败。', 'Could not save the project strategy.', 'プロジェクトの執筆方針を保存できませんでした。')
-              : text('该设置跟随项目，不随模型切换。', 'This setting follows the project and does not change with the model.', '方針はプロジェクトごとに保存され、モデルを切り替えても変わりません。')}
-      </p>
+      <ProjectSettingsLock>
+        <Label>{text('创作策略（当前项目）', 'Creative strategy (current project)', '執筆方針（このプロジェクト）')}</Label>
+        <NativeSelect className={SETTINGS_FIELD}
+          value={creativeStrategy}
+          disabled={!currentProject || projectSaveState === 'saving'}
+          onChange={event => { void updateCreativeStrategy(event.target.value as CreativeStrategy) }}
+          aria-label={text('创作策略（当前项目）', 'Creative strategy (current project)', '執筆方針（このプロジェクト）')}
+        >
+          <option value="auto">{text('自动', 'Auto', '自動')}</option>
+          <option value="fluent-drafting">{text('流畅起草', 'Fluent drafting', 'テンポよく起草')}</option>
+          <option value="consistency-first">{text('一致性优先', 'Consistency first', '一貫性を優先')}</option>
+          <option value="deep-planning">{text('深度规划', 'Deep planning', '綿密に計画')}</option>
+        </NativeSelect>
+        <p className="mt-1 text-[0.7rem] text-[var(--ink-3)]">
+          {!currentProject
+            ? text('打开项目后可配置；该设置跟随项目，不随模型切换。', 'Open a project to configure this. It follows the project, not the selected model.', 'プロジェクトを開くと設定できます。方針はプロジェクトごとに保存され、モデルを切り替えても変わりません。')
+            : projectSaveState === 'saving'
+              ? text('正在保存项目策略…', 'Saving project strategy…', 'プロジェクトの執筆方針を保存中…')
+              : projectSaveState === 'error'
+                ? text('项目策略保存失败。', 'Could not save the project strategy.', 'プロジェクトの執筆方針を保存できませんでした。')
+                : text('该设置跟随项目，不随模型切换。', 'This setting follows the project and does not change with the model.', '方針はプロジェクトごとに保存され、モデルを切り替えても変わりません。')}
+        </p>
+      </ProjectSettingsLock>
     </div>
   )
 }

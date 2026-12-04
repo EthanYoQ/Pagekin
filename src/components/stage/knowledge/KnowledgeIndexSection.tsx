@@ -4,10 +4,15 @@ import { getVectorRebuildPresentation } from '../../pages/knowledge-rebuild-pres
 import { Button } from '../../ui/Button'
 import { useKnowledgeIndex } from './use-knowledge-base'
 import { pluralEn } from '../../../shared/plural-en'
+import type { ProjectData } from '../../../shared/ipc-channels'
 
 export default function KnowledgeIndexSection() {
-  const text = useLocaleStore(s => s.text)
   const project = useProjectStore(s => s.currentProject)
+  return <KnowledgeIndexSectionSession key={`${project?.id}\0${project?.sessionLease}\0${project?.path}`} project={project} />
+}
+
+function KnowledgeIndexSectionSession({ project }: { project: ProjectData | null }) {
+  const text = useLocaleStore(s => s.text)
   const { status, statusError, backfilling, loadStatus, backfill } = useKnowledgeIndex()
   const presentation = getVectorRebuildPresentation(status)
   const description = !project
