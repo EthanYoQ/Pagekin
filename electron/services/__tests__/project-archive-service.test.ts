@@ -2280,6 +2280,10 @@ describe('导出到 ReFS 卷：硬链接解析成另一条链接的名字（#101
     expect(receipt.targetSha256).toBe(hash(fs.readFileSync(targetArchivePath)))
     const unpacked = await extractPortableProjectArchive({ archivePath: targetArchivePath, stagingParentPath: f.extractParent })
     expect(fs.readFileSync(path.join(unpacked.stagingPath, 'knowledge', '世界观.txt'), 'utf8')).toBe('城门只在雨夜开启。')
+    for (const entry of unpacked.manifest.entries) {
+      const bytes = fs.readFileSync(path.join(unpacked.stagingPath, ...entry.path.split('/')))
+      expect({ path: entry.path, byteSize: bytes.length, sha256: hash(bytes) }).toEqual({ path: entry.path, byteSize: entry.byteSize, sha256: entry.sha256 })
+    }
   })
 
   it('发布后的存档解析到无关文件：仍按无效拒绝', async () => {

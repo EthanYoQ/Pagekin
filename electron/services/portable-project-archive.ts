@@ -13,6 +13,7 @@ import {
   type PortableProjectManifest,
   type PortableProjectManifestEntry,
 } from './portable-project-format'
+import { physicalPath } from './physical-path'
 
 const PORTABLE_MANIFEST_MAX_BYTES = 16 * 1024 * 1024
 
@@ -613,7 +614,7 @@ export async function writePortableProjectArchive(input: WritePortableProjectArc
     }
     const published = fs.lstatSync(target, { bigint: true })
     if (!published.isFile() || published.isSymbolicLink() || !sameObject(publishIdentity, published)
-      || normalizeRealPath(fs.realpathSync.native(target)) !== normalizeRealPath(target)) {
+      || !physicalPath(target, published, temporary)) {
       fail('PORTABLE_ARCHIVE_INVALID')
     }
     return {
@@ -629,7 +630,7 @@ export async function writePortableProjectArchive(input: WritePortableProjectArc
       ignoreFailureSync(`Failed to clean up temporary archive ${temporary}`, () => {
         const actual = fs.lstatSync(temporary, { bigint: true })
         if (actual.isFile() && !actual.isSymbolicLink() && sameFile(cleanupIdentity, actual)
-          && normalizeRealPath(fs.realpathSync.native(temporary)) === normalizeRealPath(temporary)) fs.unlinkSync(temporary)
+          && physicalPath(temporary, actual, target)) fs.unlinkSync(temporary)
       })
     }
   }
