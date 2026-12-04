@@ -124,6 +124,7 @@ export function useBatchChapterForm({ isOpen, startChapterNumber, onClose }: Bat
       setError(modelSelectionError ?? text(
         '请选择一项可用于文本生成的模型。',
         'Select a compatible generation model before starting.',
+        'テキスト生成に使えるモデルを選んでください。',
       ))
       return
     }
@@ -159,6 +160,7 @@ export function useBatchChapterForm({ isOpen, startChapterNumber, onClose }: Bat
         setError(text(
           `未找到第${chapterNumber}章蓝图。请先补齐连续蓝图后再启动批量创作。`,
           `No blueprint was found for chapter ${chapterNumber}. Complete the consecutive blueprints first.`,
+          `第${chapterNumber}章のブループリントが見つかりません。連続する章のブループリントをそろえてから一括執筆を開始してください。`,
         ))
         return
       }
@@ -177,6 +179,7 @@ export function useBatchChapterForm({ isOpen, startChapterNumber, onClose }: Bat
           addLog('info', text(
             '一致性证据暂时不可用；本次批量创作仍会继续。',
             'Continuity evidence is temporarily unavailable; batch writing will continue.',
+            '一貫性を確認するための根拠を現在取得できません。一括執筆は続行します。',
           ))
         }
       }
@@ -195,6 +198,7 @@ export function useBatchChapterForm({ isOpen, startChapterNumber, onClose }: Bat
         setError(guard.message || text(
           '前置条件未满足。',
           'Writing prerequisites are not met. Complete the project setup and previous finalized chapter before starting.',
+          '前提条件を満たしていません。',
         ))
         return
       }
@@ -207,6 +211,7 @@ export function useBatchChapterForm({ isOpen, startChapterNumber, onClose }: Bat
         setError(text(
           '所选创作模型已不可用。请选择一项可用于文本生成的模型后再试。',
           'The selected writing model is no longer available. Select a compatible generation model and try again.',
+          '選んだ執筆モデルは利用できなくなりました。テキスト生成に使えるモデルを選んで再試行してください。',
         ))
         return
       }

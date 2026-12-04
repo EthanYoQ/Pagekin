@@ -10,12 +10,12 @@ import { displayedErrorMessage } from '../../i18n/app-errors'
 
 export type ArchStepMark = 'overwrite' | 'keep' | 'new' | 'continue' | 'invalid'
 
-const MARK_TEXT: Record<ArchStepMark, readonly [string, string]> = {
-  overwrite: ['将覆盖', 'Overwrite'],
-  keep: ['保留', 'Keep'],
-  new: ['新生成', 'New'],
-  continue: ['续写', 'Continue'],
-  invalid: ['范围无效', 'Invalid range'],
+const MARK_TEXT: Record<ArchStepMark, readonly [string, string, string]> = {
+  overwrite: ['将覆盖', 'Overwrite', '上書き'],
+  keep: ['保留', 'Keep', '残す'],
+  new: ['新生成', 'New', '新規生成'],
+  continue: ['续写', 'Continue', '続きを生成'],
+  invalid: ['范围无效', 'Invalid range', '範囲が無効'],
 }
 
 export interface ArchitectureConfirmFormOptions {
@@ -128,24 +128,24 @@ export function useArchitectureConfirmForm({
 
   const synopsisEffectNote = (): string | null => {
     if (!synopsisEffect) return null
-    if (synopsisEffect.kind === 'continue' && synopsisEffect.after === 0) return text(`接在序章之后写第 ${from}–${to} 章，序章不动。`, `Chapters ${from}–${to} follow the prologue; the prologue stays as it is.`)
-    if (synopsisEffect.kind === 'continue') return text(`接在第 ${synopsisEffect.after} 章之后写第 ${from}–${to} 章，已有章节不动。`, `Chapters ${from}–${to} follow chapter ${synopsisEffect.after}; existing chapters stay as they are.`)
+    if (synopsisEffect.kind === 'continue' && synopsisEffect.after === 0) return text(`接在序章之后写第 ${from}–${to} 章，序章不动。`, `Chapters ${from}–${to} follow the prologue; the prologue stays as it is.`, `プロローグに続けて第${from}–${to}章を書きます。プロローグはそのまま残します。`)
+    if (synopsisEffect.kind === 'continue') return text(`接在第 ${synopsisEffect.after} 章之后写第 ${from}–${to} 章，已有章节不动。`, `Chapters ${from}–${to} follow chapter ${synopsisEffect.after}; existing chapters stay as they are.`, `第${synopsisEffect.after}章に続けて第${from}–${to}章を書きます。既存の章はそのまま残します。`)
     if (synopsisEffect.kind !== 'overwrite') return null
-    if (synopsisEffect.whole) return text('已有大纲没有按章的标题，整份按本次结果替换。', 'The existing outline has no chapter headings, so it is replaced whole.')
+    if (synopsisEffect.whole) return text('已有大纲没有按章的标题，整份按本次结果替换。', 'The existing outline has no chapter headings, so it is replaced whole.', '既存のアウトラインに章ごとの見出しがないため、全体を今回の結果で置き換えます。')
     const chapters = [
       ...(synopsisEffect.from > 1 ? [`1–${synopsisEffect.from - 1}`] : []),
       ...(synopsisEffect.lastChapter > synopsisEffect.to ? [`${synopsisEffect.to + 1}–${synopsisEffect.lastChapter}`] : []),
     ]
-    const replaced = text(`第 ${synopsisEffect.from}–${synopsisEffect.to} 章按本次结果替换`, `Chapters ${synopsisEffect.from}–${synopsisEffect.to} are replaced`)
-    const keptChapters = chapters.length ? text(`第 ${chapters.join('、')} 章`, `chapters ${chapters.join(', ')}`) : ''
+    const replaced = text(`第 ${synopsisEffect.from}–${synopsisEffect.to} 章按本次结果替换`, `Chapters ${synopsisEffect.from}–${synopsisEffect.to} are replaced`, `第${synopsisEffect.from}–${synopsisEffect.to}章を今回の結果で置き換え`)
+    const keptChapters = chapters.length ? text(`第 ${chapters.join('、')} 章`, `chapters ${chapters.join(', ')}`, `第${chapters.join('、')}章`) : ''
     if (synopsisEffect.prologue) {
       return keptChapters
-        ? text(`${replaced}，序章与${keptChapters}原样保留。`, `${replaced}; the prologue and ${keptChapters} stay as they are.`)
-        : text(`${replaced}，序章原样保留。`, `${replaced}; the prologue stays as it is.`)
+        ? text(`${replaced}，序章与${keptChapters}原样保留。`, `${replaced}; the prologue and ${keptChapters} stay as they are.`, `${replaced}、プロローグと${keptChapters}はそのまま残します。`)
+        : text(`${replaced}，序章原样保留。`, `${replaced}; the prologue stays as it is.`, `${replaced}、プロローグはそのまま残します。`)
     }
     return keptChapters
-      ? text(`${replaced}，${keptChapters}原样保留。`, `${replaced}; ${keptChapters} stay as they are.`)
-      : text(`${replaced}。`, `${replaced}.`)
+      ? text(`${replaced}，${keptChapters}原样保留。`, `${replaced}; ${keptChapters} stay as they are.`, `${replaced}、${keptChapters}はそのまま残します。`)
+      : text(`${replaced}。`, `${replaced}.`, `${replaced}ます。`)
   }
 
   const stepMark = (key: ArchStepKey): ArchStepMark => {
@@ -158,15 +158,15 @@ export function useArchitectureConfirmForm({
   const markLabel = (key: ArchStepKey): string => {
     const mark = stepMark(key)
     if (key === 'synopsis' && mark === 'overwrite' && synopsisEffect?.kind === 'overwrite' && !synopsisEffect.whole) {
-      return text(`将覆盖第 ${synopsisEffect.from}–${synopsisEffect.to} 章`, `Overwrite ch. ${synopsisEffect.from}–${synopsisEffect.to}`)
+      return text(`将覆盖第 ${synopsisEffect.from}–${synopsisEffect.to} 章`, `Overwrite ch. ${synopsisEffect.from}–${synopsisEffect.to}`, `第${synopsisEffect.from}–${synopsisEffect.to}章を上書き`)
     }
     return text(...MARK_TEXT[mark])
   }
 
   const statusLabel = (key: ArchStepKey): string => {
-    if (confirmed[key]) return text('已确认', 'Confirmed')
+    if (confirmed[key]) return text('已确认', 'Confirmed', '確認済み')
     const prologueOnly = key === 'synopsis' && plotOutlineLastChapter(synopsisSource.synopsis) === 0
-    return archStatus[key] && !prologueOnly ? text('不完整', 'Incomplete') : text('待生成', 'Not started')
+    return archStatus[key] && !prologueOnly ? text('不完整', 'Incomplete', '未完成') : text('待生成', 'Not started', '生成待ち')
   }
 
   const resolveSynopsisRange = (): { ok: true; range?: { from: number; to: number } } | { ok: false; message?: string } => {
@@ -220,7 +220,7 @@ export function useArchitectureConfirmForm({
       await onConfirm(selectedSteps, stepGuidance, resolution.range, target)
       onClose()
       const stepNames = selectedSteps.map(k => text(...ARCH_STEP_NAMES[k])).join(text('、', ', '))
-      toast.info(text(`已提交：正在生成${stepNames}...`, `Submitted: generating ${stepNames}...`))
+      toast.info(text(`已提交：正在生成${stepNames}...`, `Submitted: generating ${stepNames}...`, `受け付けました。${stepNames}を生成しています。`))
     } catch (error) {
       setGuardError(displayedErrorMessage(currentInterfaceLocale(), error))
     } finally {

@@ -178,7 +178,7 @@ describe('关窗时的退出确认', () => {
     await act(async () => root.render(<GuardedExit />))
 
     await act(async () => closeRequested?.({ requestId: 'close-rejected-ja' }))
-    await act(async () => page.getByRole('button', { name: 'Discard and exit' }).click())
+    await act(async () => page.getByRole('button', { name: '変更を破棄して終了' }).click())
 
     await expect.element(page.getByText('終了の要求が無効になりました。もう一度お試しください。')).toBeVisible()
     expect(useEditorStore.getState().tabs[0]).toMatchObject({ content: '未保存正文', dirty: true })

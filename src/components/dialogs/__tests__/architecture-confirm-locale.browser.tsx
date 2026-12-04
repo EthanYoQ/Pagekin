@@ -48,7 +48,7 @@ async function renderDialog(props: Partial<Parameters<typeof ArchitectureConfirm
   ))
 }
 
-const submit = () => page.getByRole('button', { name: /确认生成|Generate \(/ })
+const submit = () => page.getByRole('button', { name: /确认生成|Generate \(|生成を確定/ })
 const shownGuard = () => document.querySelector('[role="dialog"] .whitespace-pre-line')?.textContent
 
 beforeEach(() => {
@@ -109,7 +109,7 @@ describe('架构确认表单的前置说明按界面语言显示（#939）', () 
     useInterface(locale)
     await renderDialog({ initialSelectedSteps: ['synopsis'] })
 
-    await act(async () => page.getByRole('spinbutton', { name: /本次生成范围的起始章|First chapter of this batch/ }).fill('3'))
+    await act(async () => page.getByRole('spinbutton', { name: /本次生成范围的起始章|First chapter of this batch|今回の生成範囲の開始章/ }).fill('3'))
 
     await expect.element(page.getByRole('alert')).toHaveTextContent(expected)
     expect(page.getByRole('alert').element().textContent).toBe(expected)
@@ -123,7 +123,7 @@ describe('架构确认表单的前置说明按界面语言显示（#939）', () 
     useInterface(locale)
     await renderDialog({ initialSelectedSteps: ['synopsis'] })
 
-    await act(async () => page.getByRole('spinbutton', { name: /本次生成范围的结束章|Last chapter of this batch/ }).fill('11'))
+    await act(async () => page.getByRole('spinbutton', { name: /本次生成范围的结束章|Last chapter of this batch|今回の生成範囲の終了章/ }).fill('11'))
 
     await vi.waitFor(() => expect(page.getByRole('alert').element().textContent).toBe(expected))
   })
@@ -151,7 +151,7 @@ describe('架构确认表单的前置说明按界面语言显示（#939）', () 
   ] as const)('每章大纲目标不是合法整数（%s）', async (locale, expected) => {
     useInterface(locale)
     await renderDialog({ initialSelectedSteps: ['synopsis'] })
-    const target = page.getByRole('spinbutton', { name: /每章大纲目标|Outline target/ })
+    const target = page.getByRole('spinbutton', { name: /每章大纲目标|Outline target|1章あたりのアウトラインの目標/ })
     await expect.element(target).toBeEnabled()
 
     await act(async () => target.fill('0'))
