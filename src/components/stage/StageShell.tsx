@@ -1,5 +1,5 @@
 import type { LocalizedText } from '../../i18n/core'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useProjectStore } from '../../stores/project-store'
 import { useLayoutStore } from '../../stores/layout-store'
 import { useLocaleStore } from '../../stores/locale-store'
@@ -81,12 +81,6 @@ export default function StageShell({ theme }: { theme: Theme }) {
 
   const settingsOpen = useLayoutStore(s => s.settingsOpen)
   const settingsSection = useLayoutStore(s => s.settingsSection)
-  const wasLibrary = useRef(library)
-  useEffect(() => {
-    if (wasLibrary.current !== library && useLayoutStore.getState().settingsOpen) useLayoutStore.getState().closeSettings()
-    wasLibrary.current = library
-  }, [library])
-
   const toggleFocus = useCallback(() => useStageStore.setState(state => ({ focus: !state.focus, palette: null })), [])
 
   const workMenu = useMemo<MenuGroupSpec[]>(() => [

@@ -39,7 +39,7 @@ const caughtReason = (error: unknown) => displayedErrorMessage(currentInterfaceL
 
 function reportFileReadFailure(reason: string): void {
   const { text } = useLocaleStore.getState()
-  toast.error(text(`无法读取文件：${reason}`, `Could not read file: ${reason}`))
+  toast.error(text(`无法读取文件：${reason}`, `Could not read file: ${reason}`, `ファイルを読み込めませんでした（${reason}）。`))
 }
 
 export async function openArchFile(filePath: string, name: string): Promise<void> {

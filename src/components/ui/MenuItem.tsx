@@ -45,7 +45,7 @@ export function MenuItem({ label, onClick, icon, shortcut, disabled, danger }: M
         <span className="text-[0.7rem] opacity-40 font-mono ml-2 flex-shrink-0">{shortcut}</span>
       )}
       {disabled && (
-        <span className="ml-auto text-[0.7rem] opacity-40">{text('即将推出', 'Coming soon')}</span>
+        <span className="ml-auto text-[0.7rem] opacity-40">{text('即将推出', 'Coming soon', '近日公開')}</span>
       )}
     </button>
   )

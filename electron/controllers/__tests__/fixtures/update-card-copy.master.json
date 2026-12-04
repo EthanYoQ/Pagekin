@@ -14,7 +14,7 @@
         "description": "This test or unpacked build lacks update configuration. Install the formal package or open Releases."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "This test or unpacked build lacks update configuration. Install the formal package or open Releases."
       }
     }
@@ -34,7 +34,7 @@
         "description": "The update installer is incomplete or missing. Open Releases to download the formal installer manually."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "The update installer is incomplete or missing. Open Releases to download the formal installer manually."
       }
     }
@@ -54,7 +54,7 @@
         "description": "Update metadata is invalid. Open Releases to download the formal installer manually."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "Update metadata is invalid. Open Releases to download the formal installer manually."
       }
     }
@@ -74,7 +74,7 @@
         "description": "Access to update release information was denied. Open Releases to download the formal installer manually."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "Access to update release information was denied. Open Releases to download the formal installer manually."
       }
     }
@@ -94,7 +94,7 @@
         "description": "Update release information was not found. Open Releases to download the formal installer manually."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "Update release information was not found. Open Releases to download the formal installer manually."
       }
     }
@@ -114,7 +114,7 @@
         "description": "Too many update requests were made. Please try again later."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "Too many update requests were made. Please try again later."
       }
     }
@@ -134,7 +134,7 @@
         "description": "The update request could not connect through the proxy. Check proxy settings and try again."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "The update request could not connect through the proxy. Check proxy settings and try again."
       }
     }
@@ -154,7 +154,7 @@
         "description": "Could not verify the secure update connection. Check system time, certificates, or network interception."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "Could not verify the secure update connection. Check system time, certificates, or network interception."
       }
     }
@@ -174,7 +174,7 @@
         "description": "Could not reach the update service. Check your network connection and try again."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "Could not reach the update service. Check your network connection and try again."
       }
     }
@@ -194,7 +194,7 @@
         "description": "The update operation failed temporarily. Please try again later."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "The update operation failed temporarily. Please try again later."
       }
     }
@@ -214,7 +214,7 @@
         "description": "The update installer is incomplete or missing. Open Releases to download the formal installer manually."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "The update installer is incomplete or missing. Open Releases to download the formal installer manually."
       }
     }
@@ -234,7 +234,7 @@
         "description": "Update metadata is invalid. Open Releases to download the formal installer manually."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "Update metadata is invalid. Open Releases to download the formal installer manually."
       }
     }
@@ -254,7 +254,7 @@
         "description": "Access to update release information was denied. Open Releases to download the formal installer manually."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "Access to update release information was denied. Open Releases to download the formal installer manually."
       }
     }
@@ -274,7 +274,7 @@
         "description": "Update release information was not found. Open Releases to download the formal installer manually."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "Update release information was not found. Open Releases to download the formal installer manually."
       }
     }
@@ -294,7 +294,7 @@
         "description": "Too many update requests were made. Please try again later."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "Too many update requests were made. Please try again later."
       }
     }
@@ -314,7 +314,7 @@
         "description": "The update request could not connect through the proxy. Check proxy settings and try again."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "The update request could not connect through the proxy. Check proxy settings and try again."
       }
     }
@@ -334,7 +334,7 @@
         "description": "Could not verify the secure update connection. Check system time, certificates, or network interception."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "Could not verify the secure update connection. Check system time, certificates, or network interception."
       }
     }
@@ -354,7 +354,7 @@
         "description": "Could not reach the update service. Check your network connection and try again."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "Could not reach the update service. Check your network connection and try again."
       }
     }
@@ -374,7 +374,7 @@
         "description": "The update could not be downloaded right now. Please try again later."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "The update could not be downloaded right now. Please try again later."
       }
     }
@@ -394,7 +394,7 @@
         "description": "There is no update ready to download. Check for updates again."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "There is no update ready to download. Check for updates again."
       }
     }
@@ -414,7 +414,7 @@
         "description": "Could not open the update download page. Please try again later."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "Could not open the update download page. Please try again later."
       }
     }
@@ -434,7 +434,7 @@
         "description": "Could not open the update download page. Please try again later."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "Could not open the update download page. Please try again later."
       }
     }
@@ -454,7 +454,7 @@
         "description": "Update checks are available in the installed Windows or macOS app only."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "Update checks are available in the installed Windows or macOS app only."
       }
     }
@@ -474,7 +474,7 @@
         "description": "That reminder period is unavailable. Please choose again."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "That reminder period is unavailable. Please choose again."
       }
     }
@@ -494,7 +494,7 @@
         "description": "There is no update reminder to postpone right now."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "There is no update reminder to postpone right now."
       }
     }
@@ -514,7 +514,7 @@
         "description": "Could not save the reminder. Check the configuration folder and try again."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "Could not save the reminder. Check the configuration folder and try again."
       }
     }
@@ -534,7 +534,7 @@
         "description": "The update has not finished downloading, so it cannot be installed yet."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "The update has not finished downloading, so it cannot be installed yet."
       }
     }
@@ -554,7 +554,7 @@
         "description": "The update installer could not be started. Please try again later."
       },
       "ja-JP": {
-        "title": "Could not complete update action",
+        "title": "更新操作を完了できませんでした",
         "description": "The update installer could not be started. Please try again later."
       }
     }

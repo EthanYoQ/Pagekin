@@ -172,7 +172,7 @@ export function useRunRecovery(): RunRecovery {
   const failCandidate = useCallback((error: unknown) => {
     if (!stillCurrent()) return
     const { text } = useLocaleStore.getState()
-    setCandidateError(displayedErrorMessage(currentInterfaceLocale(), error, text('恢复候选操作失败', 'Recovery candidate action failed')))
+    setCandidateError(displayedErrorMessage(currentInterfaceLocale(), error, text('恢复候选操作失败', 'Recovery candidate action failed', '復元候補を操作できませんでした。')))
   }, [stillCurrent])
 
   const failCandidateResult = useCallback((result: { failure?: Failure }) => {
@@ -211,6 +211,7 @@ export function useRunRecovery(): RunRecovery {
             name: useLocaleStore.getState().text(
               `恢复候选 · 第${candidate.chapterNumber}章 ${candidate.chapterTitle}`,
               `Recovery candidate · Chapter ${candidate.chapterNumber} ${candidate.chapterTitle}`,
+              `復元候補 · 第${candidate.chapterNumber}章 ${candidate.chapterTitle}`,
             ),
             type: 'chapter',
             filePath: `ai-novel://recovery/${candidate.candidateId}`,
@@ -280,14 +281,14 @@ function showUndo(session: ProjectSessionContext, handle: MainGenerationRunHandl
   const handles = [...merged?.handles ?? [], handle], titles = [...merged?.titles ?? [], title]
   const { text } = useLocaleStore.getState()
   const message = titles.length === 1
-    ? text(`已不再恢复「${title}」`, `“${title}” won't be recovered`)
-    : text(`已不再恢复 ${titles.length} 张卡片`, `${titles.length} cards won't be recovered`)
+    ? text(`已不再恢复「${title}」`, `“${title}” won't be recovered`, `「${title}」の復元を見送りました。`)
+    : text(`已不再恢复 ${titles.length} 张卡片`, `${titles.length} cards won't be recovered`, `カード${titles.length}件の復元を見送りました。`)
   const shown = {
     session, handles, titles,
     close: actionToast.show({
       type: 'info', message,
       onDismiss: () => { if (undo === shown) undo = undefined },
-      actions: [{ label: text('撤销', 'Undo'), onClick: async () => {
+      actions: [{ label: text('撤销', 'Undo', '取り消す'), onClick: async () => {
         if (!sameProjectSessionContext(session, currentSession())) return
         const results = await Promise.allSettled(handles.map(item => setRecoveryAbandoned(session, item, false)))
         const failed = results.flatMap((result, index) => result.status === 'rejected' ? [{ reason: result.reason as unknown, handle: handles[index]!, title: titles[index]! }] : [])

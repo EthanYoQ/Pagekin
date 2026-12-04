@@ -17,7 +17,10 @@ import { CharacterCardImportButton } from '../characters/CharacterCardImportButt
 import CodeMirrorEditor from './CodeMirrorEditor'
 import { SaveFeedback, type SaveOutcome } from './save-feedback'
 import { useProjectStore } from '../../stores/project-store'
-import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
+import { activeInterfaceLocale, currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
+import { draftUnitsText } from '../../shared/draft-units'
+import { resolveWritingLanguage } from '../../shared/writing-language'
+import { useDraftUnits } from '../../hooks/useDraftUnits'
 import { launchCreativeWorkflow } from '../../services/workflows/creative-workflow-launcher'
 import { createArchitectureWorkflow } from '../../services/workflows/architecture-workflow'
 import { validPlotOutlineAuthorPrefix, withPlotOutlineCoverageNote, type PlotOutlineRangeSource } from '../../shared/plot-outline-contract'
@@ -107,6 +110,8 @@ function ArchFileViewerSession({
   const currentProject = useProjectStore(s => s.currentProject)
   const text = useLocaleStore(s => s.text)
   const locale = useLocaleStore(s => s.locale)
+  const interfaceLocale = useLocaleStore(activeInterfaceLocale)
+  const draftUnits = useDraftUnits()
   const recoveryTab = useEditorStore(s => s.tabs.find(tab => tab.id === tabId && tab.planningRecovery))
   const [recovery, setRecovery] = useState(recoveryTab?.planningRecovery)
   const [authorEnd, setAuthorEnd] = useState(String(recoveryTab?.planningSaveEnd ?? ''))
@@ -118,7 +123,7 @@ function ArchFileViewerSession({
   const hasRecovery = Boolean(recoveryTab)
   const currentProjectKey = currentProject?.path
   const projectMatches = isArchProjectCurrent(projectKey, currentProjectKey)
-  const planningTargetUnit = recovery?.plotOutline?.sourceExpected.writingLanguage === 'en-US' ? text('词', 'words', '語') : text('字', 'characters', '字')
+  const planningTarget = (count: number) => draftUnitsText(count, resolveWritingLanguage(recovery?.plotOutline?.sourceExpected.writingLanguage), interfaceLocale)
 
   const refreshRecovery = useCallback(async () => {
     const session = recoverySession.current
@@ -542,7 +547,7 @@ function ArchFileViewerSession({
   )
 
   if (recovery) {
-    const view = outlineRecoveryView(recovery, recoveryTab?.planningSaveSnapshot?.status, locale, text, planningTargetUnit)
+    const view = outlineRecoveryView(recovery, recoveryTab?.planningSaveSnapshot?.status, locale, text, planningTarget)
     const editable = view.phase === 'editable' && projectMatches
     return (
       <PlanningRecoveryFrame
@@ -605,7 +610,7 @@ function ArchFileViewerSession({
 
           {charCount > 0 && (
             <span className="text-xs tabular-nums" style={{ color: 'var(--ink-3)' }}>
-              {charCount.toLocaleString()} {text('字', 'characters', '字')}
+              {draftUnits.amount(charCount)}
             </span>
           )}
 

@@ -12,7 +12,7 @@ import { currentInterfaceLocale, useLocaleStore } from '../locale-store'
 import { displayedErrorMessage } from '../../i18n/app-errors'
 import { openDraftTab } from '../open-draft-tab'
 import { useProjectStore } from '../project-store'
-import type { NavigationIntent } from './navigation-intents'
+import type { NavigationIntent, WorkStage } from './navigation-intents'
 import { openPageTab } from './page-tabs'
 import { deriveChapters, focusChapter } from './stage-progress'
 import { useStageStore } from './stage-store'
@@ -87,7 +87,7 @@ export async function openChapter(chapterNumber: number, stillIntended: () => bo
   } catch (error) {
     if (!stillWanted()) return false
     const reason = displayedErrorMessage(currentInterfaceLocale(), error)
-    toast.error(text(`打开第 ${chapterNumber} 章失败：${reason}`, `Could not open chapter ${chapterNumber}: ${reason}`))
+    toast.error(text(`打开第 ${chapterNumber} 章失败：${reason}`, `Could not open chapter ${chapterNumber}: ${reason}`, `第${chapterNumber}章を開けませんでした（${reason}）。`))
     return false
   }
 }
@@ -105,7 +105,7 @@ function openKnowledge(): void {
   const projectKey = useProjectStore.getState().currentProject?.path
   if (!projectKey) return
   const text = useLocaleStore.getState().text
-  useEditorStore.getState().openFile({ id: 'knowledge-base', name: text('知识库', 'Knowledge base'), type: 'knowledge', projectKey })
+  useEditorStore.getState().openFile({ id: 'knowledge-base', name: text('知识库', 'Knowledge base', 'ナレッジベース'), type: 'knowledge', projectKey })
 }
 
 async function openManuscript(): Promise<void> {
@@ -142,10 +142,13 @@ export function stageNavigate(intent: NavigationIntent): void {
     })
     return
   }
-  const staysInSettings = (intent.kind === 'run' || (intent.kind === 'stage' && !intent.stage))
-    && useLayoutStore.getState().sidebarView !== 'home'
+  const staysInSettings = intent.kind === 'run' && useLayoutStore.getState().sidebarView !== 'home'
   if (staysInSettings) arrive(intent)
   else leaveSettingsThen(() => arrive(intent))
+}
+
+export function land(stage?: WorkStage): void {
+  arrive({ kind: 'stage', stage })
 }
 
 function arrive(intent: Exclude<NavigationIntent, { kind: 'settings' }>): void {

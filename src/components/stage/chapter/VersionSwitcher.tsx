@@ -16,7 +16,7 @@ import { Button } from '../../ui/Button'
 import { useAnchoredLayer } from '../../ui/use-anchored-layer'
 import { InkDialog } from '../InkDialog'
 import { openDraftInChapterView, swapChapterTab } from './chapter-tab-routing'
-import { pluralEn } from '../../../shared/plural-en'
+import { useDraftUnits } from '../../../hooks/useDraftUnits'
 
 function versionName(draft: DraftMeta, text: LocalizedText): string {
   const [zh, en, ja] = DRAFT_STATUS_INFO[draft.status].label
@@ -34,6 +34,7 @@ export default function VersionSwitcher({ tab, current, label, title, disabled, 
 }) {
   const text = useLocaleStore(s => s.text)
   const locale = useLocaleStore(s => s.locale)
+  const draftUnits = useDraftUnits()
   const project = useProjectStore(s => s.currentProject)
   const draftSession = useDraftStore(s => s.dataProjectSession)
   const chapterDrafts = useDraftStore(s => s.draftsByChapter[current.chapterNumber])
@@ -112,7 +113,7 @@ export default function VersionSwitcher({ tab, current, label, title, disabled, 
     >
       <span>{versionName(draft, text)}{draft.id === current.id && <span className="stage-ch-version-current">{text(' · 当前', ' · open', ' · 表示中')}</span>}</span>
       <small>
-        {draft.wordCount !== undefined ? text(`${draft.wordCount.toLocaleString(locale)} 字 · `, `${draft.wordCount.toLocaleString(locale)} ${pluralEn(draft.wordCount, 'word')} · `, `${draft.wordCount.toLocaleString(locale)}字 · `) : ''}
+        {draft.wordCount !== undefined ? `${draftUnits.amount(draft.wordCount)} · ` : ''}
         {sqliteTime(draft.updatedAt ?? draft.createdAt).toLocaleString(locale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
       </small>
     </button>

@@ -1,3 +1,4 @@
+import type { LocalizedText } from '../i18n/core'
 import type { ProjectSessionContext } from '../shared/ipc-channels'
 import type { BlueprintForPreflight, ConsistencyExemption, ConsistencyFinding } from '../shared/consistency-preflight'
 import { pendingRelationFactKey } from '../shared/blueprint-relation-conflict'
@@ -22,11 +23,11 @@ export function saveFindingExemption(
   session: ProjectSessionContext,
   finding: ExemptableFinding,
   scope: ExemptionScope,
-  text: (zh: string, en: string) => string,
+  text: LocalizedText,
 ) {
   const reason = scope === 'book'
-    ? text('作者确认全书都是有意安排', 'The author confirmed this is intentional throughout the book.')
-    : text('作者确认是有意安排', 'The author confirmed this is intentional.')
+    ? text('作者确认全书都是有意安排', 'The author confirmed this is intentional throughout the book.', '作品全体で意図した設定であると作者が確認しました。')
+    : text('作者确认是有意安排', 'The author confirmed this is intentional.', '意図した設定であると作者が確認しました。')
   return ipc.invokeWithProjectSession(session, 'db:consistency-exemption-save', finding.stableFactKey, reason, exemptionChapter(finding, scope), session.projectPath)
 }
 

@@ -133,7 +133,7 @@ function ToastCard({ entry, paused }: { entry: ToastStackEntry; paused: boolean 
     try {
       await action.onClick?.()
     } catch (error) {
-      pushToast({ tone: 'danger', message: `${text('操作失败', 'Action failed')}\n\n${failureText(currentInterfaceLocale(), caughtFailure(error))}`, duration: 8000 })
+      pushToast({ tone: 'danger', message: `${text('操作失败', 'Action failed', '操作に失敗しました。')}\n\n${failureText(currentInterfaceLocale(), caughtFailure(error))}`, duration: 8000 })
     } finally {
       dismissToast(entry.id)
     }
@@ -154,7 +154,7 @@ function ToastCard({ entry, paused }: { entry: ToastStackEntry; paused: boolean 
         <p className="pi-toast-title">{title}</p>
         {detail && <p className="pi-toast-text">{detail}</p>}
       </div>
-      <Button variant="icon" size="sm" aria-label={text('关闭通知', 'Dismiss notification')} onClick={() => dismissToast(entry.id)}>
+      <Button variant="icon" size="sm" aria-label={text('关闭通知', 'Dismiss notification', '通知を閉じる')} onClick={() => dismissToast(entry.id)}>
         <X aria-hidden />
       </Button>
       {entry.actions && entry.actions.length > 0 && (

@@ -15,7 +15,8 @@ import {
 } from '../../stores/navigation/stage-progress'
 import { refreshChapterFacts } from '../../stores/navigation/chapter-facts'
 import { useStageStore } from '../../stores/navigation/stage-store'
-import { navigate, type WorkStage } from '../../stores/navigation/navigation-intents'
+import type { WorkStage } from '../../stores/navigation/navigation-intents'
+import { land } from '../../stores/navigation/stage-navigation'
 import { useProjectStore } from '../../stores/project-store'
 import { useWorkflowStore, type WorkflowRun } from '../../stores/workflow-store'
 import { shouldRefreshBlueprints } from '../editor/blueprint-refresh'
@@ -175,11 +176,11 @@ export function useLandingPage(view: StageView): void {
     }
     if (missingSetup(project.novelConfig).length > 0) {
       landed.current = key
-      navigate({ kind: 'stage', stage: 'setup' })
+      land('setup')
       return
     }
     if (!view.landing) return
     landed.current = key
-    navigate({ kind: 'stage', stage: view.landing })
+    land(view.landing)
   }, [project, view.landing])
 }

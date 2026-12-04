@@ -213,7 +213,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
           onMouseEnter={e => (e.currentTarget.style.backgroundColor = 'var(--rule-strong)')}
           onMouseLeave={e => (e.currentTarget.style.backgroundColor = 'transparent')}
         >
-          {text('复制', 'Copy')}
+          {text('复制', 'Copy', 'コピー')}
         </button>
       </div>
       <pre
@@ -265,7 +265,7 @@ function ThinkingBlock({ content, streaming }: { content: string; streaming?: bo
       >
         <Brain size={13} style={{ color: 'var(--accent)', opacity: 0.7 }} />
         <span className="font-medium" style={{ color: 'var(--ink-2)' }}>
-          {streaming ? text('正在思考…', 'Thinking…') : text('思考过程', 'Thinking process')}
+          {streaming ? text('正在思考…', 'Thinking…', '思考中…') : text('思考过程', 'Thinking process', '思考過程')}
         </span>
         {streaming && (
           <span

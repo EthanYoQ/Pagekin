@@ -18,13 +18,13 @@ export function outlineRecoveryView(
   snapshot: 'pending' | 'saved' | undefined,
   locale: Locale,
   text: LocalizedText,
-  targetUnit: string,
+  targetAmount: (count: number) => string,
 ): OutlineRecoveryView {
   const guide = outlineRecoveryGuide(recovery, snapshot, locale)
   const continuation = recovery.planningContinuation, continuable = guide.continuable
   const next = [
     continuation?.state === 'save-prefix' && text('保存后可继续生成。', 'Save to generate the rest.', '保存すると生成を続けられます。'),
-    continuation?.remainingRange && planningRemainingText(continuation.remainingRange, continuation.targetUnits, targetUnit, text),
+    continuation?.remainingRange && planningRemainingText(continuation.remainingRange, targetAmount(continuation.targetUnits), text),
   ].filter(Boolean).join(text('', ' '))
   const phase = ({ unavailable: 'blocked', regenerate: 'blocked', continued: 'blocked', saved: 'saved', waiting: 'waiting', editable: 'editable' } as const)[guide.kind]
   const view = (tone: NoticeTone, title: string, line: string | null, aside: string | null = null): OutlineRecoveryView => ({

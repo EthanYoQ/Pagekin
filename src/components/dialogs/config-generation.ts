@@ -2,7 +2,9 @@ import type { LocalizedText } from '../../i18n/core'
 import type { NovelConfig } from '../../shared/ipc-channels'
 import { createConfigGenerationWorkflow } from '../../services/workflows/architecture-workflow'
 import { routeModelId } from '../../services/model-routing'
-import { useLocaleStore } from '../../stores/locale-store'
+import { activeInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
+import { draftUnitsText } from '../../shared/draft-units'
+import { resolveWritingLanguage } from '../../shared/writing-language'
 import { useProjectStore } from '../../stores/project-store'
 import { useWorkflowStore, workflowResourceConflictMessage } from '../../stores/workflow-store'
 import { toast } from '../ui/Toast'
@@ -38,6 +40,7 @@ export function startConfigGeneration({ idea, projectSession, onGenerated }: {
   const config = useProjectStore.getState().currentProject?.novelConfig
   const totalChapters = config?.totalChapters || 100
   const wordsPerChapter = config?.wordsPerChapter || 3000
+  const perChapter = draftUnitsText(wordsPerChapter, resolveWritingLanguage(config?.writingLanguage), activeInterfaceLocale(useLocaleStore.getState()))
   const workflow = createConfigGenerationWorkflow({
     projectPath: projectSession.projectPath,
     projectSession,
@@ -52,7 +55,7 @@ export function startConfigGeneration({ idea, projectSession, onGenerated }: {
     return false
   }
   toast.info(text('正在根据脑洞生成小说配置...', 'Generating novel configuration from your idea...', 'アイデアをもとに作品設定を生成しています。'))
-  addLog('info', text(`正在根据创作脑洞生成小说配置（规模：${totalChapters} 章 / ${wordsPerChapter} 字/章）...`, `Generating novel configuration (${totalChapters} ${pluralEn(totalChapters, 'chapter')} / ${wordsPerChapter} ${pluralEn(wordsPerChapter, 'word')} per chapter)...`, `アイデアをもとに作品設定を生成しています（全${totalChapters}章、${wordsPerChapter}字/章）。`))
+  addLog('info', text(`正在根据创作脑洞生成小说配置（规模：${totalChapters} 章，每章 ${perChapter}）...`, `Generating novel configuration (${totalChapters} ${pluralEn(totalChapters, 'chapter')}, ${perChapter} per chapter)...`, `アイデアをもとに作品設定を生成しています（全${totalChapters}章、1章あたり${perChapter}）。`))
   void startWorkflow(workflow)
   return true
 }

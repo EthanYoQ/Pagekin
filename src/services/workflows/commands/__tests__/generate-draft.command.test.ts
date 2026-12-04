@@ -4902,7 +4902,7 @@ ${headingPrefix}第3章：潮门
     const cases = [
       ['正文过短', () => fakeRuntime(() => outcome('正文太短。', 'stop')),
         '模型已声明生成结束，但正文仅约 8/500 字，明显未达到章节目标，结果未保存。请提高最大输出 Tokens、降低本章目标字数，或改用输出能力更强的模型后重试。',
-        'The model reported completion, but the draft is only about 8/500 units and clearly misses the chapter target, so it was not saved. Increase the maximum output tokens, lower the chapter target, or use a model with greater output capacity and try again.'],
+        'The model reported completion, but the draft is only about 8/500 characters and clearly misses the chapter target, so it was not saved. Increase the maximum output tokens, lower the chapter target, or use a model with greater output capacity and try again.'],
       ['内容拦截', () => fakeOutcomes(outcome(`${'正文'.repeat(2500)}。`, 'content_filter')),
         'AI 输出因内容限制而未完成，结果未被保存。',
         'AI output was stopped by content restrictions, so the result was not saved.'],
@@ -4918,6 +4918,17 @@ ${headingPrefix}第3章：潮门
         const error = await command.execute({ step: {}, context, callbacks }).then(() => undefined, (value: unknown) => value)
         expect([name, uiLocale, (error as Error | undefined)?.message]).toEqual([name, uiLocale, expected])
       }
+    }
+  })
+
+  it('日文界面的正文过短说明按写作语言写单位', async () => {
+    for (const [writingLanguage, content, expected] of [
+      ['zh-CN', '正文太短。', '目標（500字）に対して約8字'],
+      ['en-US', 'Too short.', '目標（500語）に対して約4語'],
+    ] as const) {
+      const { context, callbacks, command } = setup({ runtime: fakeRuntime(() => outcome(content, 'stop')), wordsTarget: 500, uiLocale: 'en-US', interfaceLocale: 'ja-JP', writingLanguage })
+      const error = await command.execute({ step: {}, context, callbacks }).then(() => undefined, (value: unknown) => value)
+      expect((error as Error | undefined)?.message).toContain(expected)
     }
   })
 

@@ -6,6 +6,7 @@ import {
   EDITABLE_PROMPT_KEYS,
   getBuiltinPromptTemplate,
   getPromptVariableDescription,
+  PROMPT_VARIABLE_DESCRIPTIONS_JA,
   promptCatalog,
   saveCustomPrompt,
   saveProjectCustomPrompt,
@@ -412,11 +413,12 @@ function TemplateItem({
             <div className="flex flex-wrap gap-1.5">
               {Object.entries(builtinTemplate.variables).map(([varName, desc]) => {
                 const englishDescription = getPromptVariableDescription(builtinTemplate, varName, 'en-US')
+                const japaneseDescription = PROMPT_VARIABLE_DESCRIPTIONS_JA[varName] ?? englishDescription
                 return (
                   <button
                     key={varName}
                     onClick={() => insertVariable(varName)}
-                    title={text(desc, englishDescription)}
+                    title={text(desc, englishDescription, japaneseDescription)}
                     className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[0.68rem] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)] outline-none focus:outline-none"
                     style={{
                       backgroundColor: 'var(--sunken)',
@@ -425,7 +427,7 @@ function TemplateItem({
                     }}
                   >
                     <code className="font-mono">{`{{${varName}}}`}</code>
-                    <span className="opacity-60 max-w-[120px] truncate">{text(desc, englishDescription)}</span>
+                    <span className="opacity-60 max-w-[120px] truncate">{text(desc, englishDescription, japaneseDescription)}</span>
                   </button>
                 )
               })}

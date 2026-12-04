@@ -20,8 +20,8 @@ import {
 const EXPORT_GRANT_TTL_MS = 10 * 60 * 1_000
 const EXPORT_GRANT_MAX_USES = 4_096
 
-function text(zhCNText: string, enUSText: string): string {
-  return mainText(app.getLocale(), zhCNText, enUSText)
+function text(zhCNText: string, enUSText: string, jaJPText: string): string {
+  return mainText(app.getLocale(), zhCNText, enUSText, jaJPText)
 }
 
 type GrantFailure = readonly [code: FailureCode, key: Parameters<typeof wireNote>[0]]
@@ -95,7 +95,7 @@ export function registerExternalFileGrantController(
 ): void {
   handle('dialog:select-export-directory', async (event: GrantEvent) => {
     const result = await showOpenDialogInLastDirectory('export-directory', {
-      title: text('选择导出目录', 'Choose an export directory'),
+      title: text('选择导出目录', 'Choose an export directory', 'エクスポート先のフォルダーを選択'),
       properties: ['openDirectory', 'createDirectory'],
     })
     if (result.canceled || result.filePaths.length === 0) return null

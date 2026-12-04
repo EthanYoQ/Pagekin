@@ -22,6 +22,7 @@ import { shelfTime } from './shelf-format'
 import { barsFromOverview, barsFromStages, nextStep } from './shelf-progress'
 import { useShelfOverview, type ShelfBook as Book } from './use-shelf-overview'
 import { pluralEn } from '../../../shared/plural-en'
+import { useDraftUnits } from '../../../hooks/useDraftUnits'
 
 async function openProjectFolder(): Promise<void> {
   const folder = await ipc.invoke('dialog:select-folder', 'project-open')
@@ -97,6 +98,7 @@ function EmptyLibrary({ modelMissing }: { modelMissing: boolean }) {
 
 export default function StageLibrary() {
   const text = useLocaleStore(s => s.text)
+  const draftUnits = useDraftUnits()
   const currentProject = useProjectStore(s => s.currentProject)
   const shelf = useShelfOverview()
   const view = useStageView()
@@ -133,7 +135,7 @@ export default function StageLibrary() {
   const metaParts = config ? [
     config.genre,
     config.totalChapters > 0 ? text(`${config.totalChapters} 章`, `${config.totalChapters} ${pluralEn(config.totalChapters, 'chapter')}`, `${config.totalChapters}章`) : '',
-    config.wordsPerChapter > 0 ? text(`每章约 ${config.wordsPerChapter.toLocaleString('zh-CN')} 字`, `~${config.wordsPerChapter.toLocaleString('en-US')} ${pluralEn(config.wordsPerChapter, 'word')} each`, `1章あたり約${config.wordsPerChapter.toLocaleString('zh-CN')}字`) : '',
+    config.wordsPerChapter > 0 ? text(`每章约 ${draftUnits.amount(config.wordsPerChapter)}`, `~${draftUnits.amount(config.wordsPerChapter)} each`, `1章あたり約${draftUnits.amount(config.wordsPerChapter)}`) : '',
   ].filter(Boolean) : []
 
   const overviewCard = (() => {

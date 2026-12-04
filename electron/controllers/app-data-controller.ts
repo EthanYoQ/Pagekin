@@ -46,8 +46,8 @@ import {
 
 type SkillEvent = { sender: { id: number; isDestroyed: () => boolean } }
 
-function text(zhCNText: string, enUSText: string): string {
-  return mainText(app.getLocale(), zhCNText, enUSText)
+function text(zhCNText: string, enUSText: string, jaJPText: string): string {
+  return mainText(app.getLocale(), zhCNText, enUSText, jaJPText)
 }
 
 class SkillRejected extends Error {
@@ -86,12 +86,12 @@ function isContainedPath(rootPath: string, candidatePath: string): boolean {
 
 function promptKeyPath(key: string, writingLanguage: WritingLanguage): string {
   if (!parsePromptKey(key)) {
-    throw new Error(text('提示词标识无效', 'The prompt identifier is invalid'))
+    throw new Error(text('提示词标识无效', 'The prompt identifier is invalid', 'プロンプトの識別子が無効です。'))
   }
   const promptsDirectory = path.join(VELA_HOME, 'prompts')
   const candidatePath = path.resolve(promptsDirectory, `${key}.${writingLanguage}.json`)
   if (!isContainedPath(promptsDirectory, candidatePath)) {
-    throw new Error(text('提示词目标超出应用目录', 'The prompt target is outside the app directory'))
+    throw new Error(text('提示词目标超出应用目录', 'The prompt target is outside the app directory', 'プロンプトの保存先がアプリのフォルダー外にあります。'))
   }
   return candidatePath
 }
@@ -108,7 +108,7 @@ function writingSkillDirectory(name: string): string {
   const root = path.join(VELA_HOME, 'skills')
   const candidate = path.resolve(root, name)
   if (!isContainedPath(root, candidate)) {
-    throw new Error(text('写作 Skill 目标超出应用目录', 'The writing skill target is outside the app directory'))
+    throw new Error(text('写作 Skill 目标超出应用目录', 'The writing skill target is outside the app directory', '執筆用Skillの対象がアプリのフォルダー外にあります。'))
   }
   return candidate
 }
@@ -118,7 +118,7 @@ function ensureOwnedSkillsRoot(): string {
   if (fs.existsSync(VELA_HOME)) {
     const homeInfo = fs.lstatSync(VELA_HOME)
     if (homeInfo.isSymbolicLink() || !homeInfo.isDirectory()) {
-      throw new Error(text('应用数据目录不是受信任的本地目录', 'The app data root is not a trusted local directory'))
+      throw new Error(text('应用数据目录不是受信任的本地目录', 'The app data root is not a trusted local directory', 'アプリのデータフォルダーが信頼できるローカルフォルダーではありません。'))
     }
   } else {
     fs.mkdirSync(VELA_HOME, { recursive: true })
@@ -128,14 +128,14 @@ function ensureOwnedSkillsRoot(): string {
   if (fs.existsSync(skillsRoot)) {
     const rootInfo = fs.lstatSync(skillsRoot)
     if (rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) {
-      throw new Error(text('用户 Skill 目录不是受信任的本地目录', 'The user skill root is not a trusted local directory'))
+      throw new Error(text('用户 Skill 目录不是受信任的本地目录', 'The user skill root is not a trusted local directory', 'ユーザーのSkillフォルダーが信頼できるローカルフォルダーではありません。'))
     }
   } else {
     fs.mkdirSync(skillsRoot)
   }
   const canonicalRoot = fs.realpathSync.native(skillsRoot)
   if (!isContainedPath(canonicalVelaHome, canonicalRoot)) {
-    throw new Error(text('用户 Skill 目录超出应用目录', 'The user skill root is outside the app directory'))
+    throw new Error(text('用户 Skill 目录超出应用目录', 'The user skill root is outside the app directory', 'ユーザーのSkillフォルダーがアプリのフォルダー外にあります。'))
   }
   return canonicalRoot
 }
@@ -146,24 +146,24 @@ function ensureOwnedSkillTarget(name: string): { directory: string; filePath: st
   if (fs.existsSync(requestedDirectory)) {
     const directoryInfo = fs.lstatSync(requestedDirectory)
     if (directoryInfo.isSymbolicLink() || !directoryInfo.isDirectory()) {
-      throw new Error(text('拒绝写入链接或非目录 Skill 目标', 'Refusing to write to a linked or non-directory skill target'))
+      throw new Error(text('拒绝写入链接或非目录 Skill 目标', 'Refusing to write to a linked or non-directory skill target', 'Skillの保存先がリンクかフォルダー以外のため、書き込めません。'))
     }
   } else {
     fs.mkdirSync(requestedDirectory)
   }
   const directory = fs.realpathSync.native(requestedDirectory)
   if (!isContainedPath(canonicalRoot, directory)) {
-    throw new Error(text('写作 Skill 目标超出应用目录', 'The writing skill target is outside the app directory'))
+    throw new Error(text('写作 Skill 目标超出应用目录', 'The writing skill target is outside the app directory', '執筆用Skillの対象がアプリのフォルダー外にあります。'))
   }
   const filePath = path.join(directory, 'SKILL.md')
   if (fs.existsSync(filePath)) {
     const fileInfo = fs.lstatSync(filePath)
     if (fileInfo.isSymbolicLink() || !fileInfo.isFile()) {
-      throw new Error(text('拒绝覆盖链接或非文件 SKILL.md', 'Refusing to overwrite a linked or non-file SKILL.md'))
+      throw new Error(text('拒绝覆盖链接或非文件 SKILL.md', 'Refusing to overwrite a linked or non-file SKILL.md', 'SKILL.mdがリンクか通常のファイル以外のため、上書きできません。'))
     }
     const canonicalFile = fs.realpathSync.native(filePath)
     if (!isContainedPath(directory, canonicalFile)) {
-      throw new Error(text('SKILL.md 超出 Skill 目录', 'SKILL.md is outside its skill directory'))
+      throw new Error(text('SKILL.md 超出 Skill 目录', 'SKILL.md is outside its skill directory', 'SKILL.mdがSkillフォルダー外にあります。'))
     }
   }
   return { directory, filePath }
@@ -219,7 +219,7 @@ function installUserWritingSkill(
     for (const { path: relativePath, content } of bundle ?? []) {
       const target = path.resolve(directory, ...relativePath.split('/'))
       if (!isContainedPath(directory, target) || target === directory) {
-        throw new Error(text('附带文件超出 Skill 目录', 'A bundled file is outside its skill directory'))
+        throw new Error(text('附带文件超出 Skill 目录', 'A bundled file is outside its skill directory', '付属ファイルがSkillフォルダー外にあります。'))
       }
       fs.mkdirSync(path.dirname(target), { recursive: true })
       fs.writeFileSync(target, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
@@ -383,7 +383,7 @@ export function registerAppDataController(): void {
   handle('prompt:save-global', async (_event, template: AppPromptTemplate) => {
     try {
       if (!isValidPromptTemplate(template)) {
-        throw new Error(text('提示词内容无效', 'The prompt content is invalid'))
+        throw new Error(text('提示词内容无效', 'The prompt content is invalid', 'プロンプトの内容が無効です。'))
       }
       const filePath = promptKeyPath(template.key, template.writingLanguage)
       writeJsonFile(filePath, template)
@@ -479,18 +479,18 @@ export function registerAppDataController(): void {
 
   handle('skills:pick-local', async (event: SkillEvent, kind: LocalWritingSkillSourceKind) => {
     try {
-      if (!validSender(event)) throw new Error(text('请求来源无效', 'The request sender is invalid'))
-      if (kind !== 'file' && kind !== 'folder') throw new Error(text('导入方式无效', 'The import kind is invalid'))
+      if (!validSender(event)) throw new Error(text('请求来源无效', 'The request sender is invalid', 'リクエストの送信元が無効です。'))
+      if (kind !== 'file' && kind !== 'folder') throw new Error(text('导入方式无效', 'The import kind is invalid', '取り込み方法が無効です。'))
       const selection = await showOpenDialogInLastDirectory('writing-skill', kind === 'folder'
-        ? { title: text('选择 Skill 文件夹', 'Choose a skill folder'), properties: ['openDirectory'] }
+        ? { title: text('选择 Skill 文件夹', 'Choose a skill folder', 'Skillフォルダーを選択'), properties: ['openDirectory'] }
         : {
-            title: text('选择 SKILL.md 文件', 'Choose a SKILL.md file'),
+            title: text('选择 SKILL.md 文件', 'Choose a SKILL.md file', 'SKILL.mdファイルを選択'),
             properties: ['openFile'],
             filters: [{ name: 'Markdown', extensions: ['md', 'markdown'] }],
           })
       if (selection.canceled || selection.filePaths.length === 0) return { success: true, cancelled: true }
       localCandidates.delete(event.sender.id)
-      if (selection.filePaths.length !== 1) throw new Error(text('请只选择一项', 'Choose exactly one item'))
+      if (selection.filePaths.length !== 1) throw new Error(text('请只选择一项', 'Choose exactly one item', '1件だけ選んでください。'))
       const source = { kind, path: selection.filePaths[0] }
       const loaded = loadLocalSkillOrThrow(source)
       const candidateId = randomUUID()
@@ -511,7 +511,7 @@ export function registerAppDataController(): void {
 
   handle('skills:install-local', async (event: SkillEvent, candidateId: string) => {
     try {
-      if (!validSender(event)) throw new Error(text('请求来源无效', 'The request sender is invalid'))
+      if (!validSender(event)) throw new Error(text('请求来源无效', 'The request sender is invalid', 'リクエストの送信元が無効です。'))
       const pending = localCandidates.get(event.sender.id)
       if (!pending || pending.candidateId !== candidateId) {
         throw new SkillRejected(wireNote('error.writingSkillInspectLocalFirst'))
@@ -535,11 +535,11 @@ export function registerAppDataController(): void {
       const canonicalRoot = ensureOwnedSkillsRoot()
       if (!fs.existsSync(directory)) return { success: true }
       if (fs.lstatSync(directory).isSymbolicLink()) {
-        throw new Error(text('拒绝删除符号链接 Skill', 'Refusing to delete a symlinked skill'))
+        throw new Error(text('拒绝删除符号链接 Skill', 'Refusing to delete a symlinked skill', 'シンボリックリンクのSkillは削除できません。'))
       }
       const canonicalDirectory = fs.realpathSync.native(directory)
       if (!isContainedPath(canonicalRoot, canonicalDirectory)) {
-        throw new Error(text('写作 Skill 目标超出应用目录', 'The writing skill target is outside the app directory'))
+        throw new Error(text('写作 Skill 目标超出应用目录', 'The writing skill target is outside the app directory', '執筆用Skillの対象がアプリのフォルダー外にあります。'))
       }
       fs.rmSync(canonicalDirectory, { recursive: true, force: false })
       return { success: true }
