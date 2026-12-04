@@ -192,7 +192,7 @@ async function runOneBatchChapter(
   const guardedChapterNumber = completionMode === 'draft_review' && chapterNumber > batchStartChapterNumber
     ? undefined
     : chapterNumber
-  const guard = await guardChapterWriting(guardedChapterNumber, projectPath, projectSession, uiLocale)
+  const guard = await guardChapterWriting(guardedChapterNumber, projectPath, projectSession)
   if (!guard.ok) {
     throw guardStop(errorLocaleForRun(uiLocale, currentInterfaceLocale()), guard, note('第{chapterNumber}章不满足创作前置条件', 'Chapter {chapterNumber} does not meet the writing prerequisites.', '第{chapterNumber}章の執筆に必要な条件が揃っていません。', { chapterNumber }))
   }

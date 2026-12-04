@@ -11,9 +11,13 @@ import { workflowMainProcessError } from './workflow-project-session'
 import { describeFinalizationStepError, finalizationStepErrorCode, POST_PROCESS_INTERRUPTED, POST_PROCESS_STEP_FAILED } from '../../shared/finalization-step-error'
 import { postProcessStepName } from '../../shared/run-step-names'
 
-export function finalizationStepErrorMessage(locale: ErrorDisplayLocale, error: unknown): string {
+export function finalizationStepErrorMessage(
+  locale: ErrorDisplayLocale,
+  error: unknown,
+  text: (zhCNText: string, enUSText: string, jaJPText: string) => string,
+): string {
   const message = error instanceof Error ? error.message : error
-  return (typeof message === 'string' && describeFinalizationStepError(message, (zh, en) => localize(copyLocale(locale), zh, en)))
+  return (typeof message === 'string' && describeFinalizationStepError(message, text))
     || displayedErrorMessage(locale, error)
 }
 
@@ -328,7 +332,7 @@ export async function runPostProcessPipeline(
   ))
   const stepName = (key: string) => postProcessStepName(uiLocale, key, status.steps[key])
   for (const [key, r] of Object.entries(status.steps)) {
-    const reason = r.ok ? '' : ` — ${finalizationStepErrorMessage(interfaceLocale, r.error)}`
+    const reason = r.ok ? '' : ` — ${finalizationStepErrorMessage(interfaceLocale, r.error, text)}`
     callbacks.log(text(
       `  ${r.ok ? '成功' : '失败'}：${stepName(key)}${reason}`,
       `  ${r.ok ? 'Succeeded' : 'Failed'}: ${stepName(key)}${reason}`,

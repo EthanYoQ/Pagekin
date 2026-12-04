@@ -212,7 +212,8 @@ export function createArchitectureWorkflow(
 }
 
 export function createConfigGenerationWorkflow(params: ConfigGenerationWorkflowParams): WorkflowDefinition {
-  const text = useLocaleStore.getState().text
+  const uiLocale = useLocaleStore.getState().locale
+  const text = (zhCNText: string, enUSText: string) => localize(uiLocale, zhCNText, enUSText)
   const project = useProjectStore.getState().currentProject
   const currentProjectSession = projectSessionContextFromProject(project)
   if (
@@ -333,7 +334,8 @@ export function getNarrativePOVLabel(pov: string, writingLanguage: WritingLangua
 }
 
 export async function migrateLegacyCharacterRoster(projectPath: string, options: { recoveryHandle?: MainGenerationRunHandle; restart?: boolean } = {}): Promise<void> {
-  const text = useLocaleStore.getState().text
+  const uiLocale = useLocaleStore.getState().locale
+  const text = (zhCNText: string, enUSText: string) => localize(uiLocale, zhCNText, enUSText)
   const project = useProjectStore.getState().currentProject
   const projectSession = projectSessionContextFromProject(project)
   const projectChanged = () => authorError(currentInterfaceLocale(), { note: note('当前项目已切换，请在原项目中重试', 'The project changed. Return to the original project and try again.', 'プロジェクトが切り替わりました。元のプロジェクトでもう一度お試しください。') })

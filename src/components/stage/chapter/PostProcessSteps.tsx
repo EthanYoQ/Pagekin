@@ -12,7 +12,7 @@ function stepDetail(presentation: 'success' | 'pending' | 'failed' | 'retired', 
   if (presentation === 'success') return text('完成', 'Done', '完了')
   if (presentation === 'retired') return text('这一步来自旧版本，现在的定稿流程已不再运行它，无需处理。', 'This step is from an earlier version and is no longer part of finalization. Nothing to do here.', 'このステップは旧バージョンのもので、現在の定稿では実行されません。対応は不要です。')
   if (presentation === 'pending') return text('处理中', 'In progress', '処理中')
-  return error ? finalizationStepErrorMessage(locale, error) : text('失败', 'Failed', '失敗')
+  return error ? finalizationStepErrorMessage(locale, error, text) : text('失败', 'Failed', '失敗')
 }
 
 export default function PostProcessSteps({ chapterNumber, publication, busy, onRetryStep, onRetryFailed, onRetryPublication }: {

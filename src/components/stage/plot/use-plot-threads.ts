@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { assertGraphResult, canExecuteGraph, createGraphGeneration } from '../../../services/graph-generation'
 import type { MainGenerationRunHandle, MainGenerationRunSummary } from '../../../services/generation/generation-runtime'
 import { ipc } from '../../../services/ipc-client'
-import { isGenerationModel, preferredGenerationModelId } from '../../../services/workflows/chapter-write-launch'
+import { isGenerationModel, preferredGenerationModelId } from '../../../services/chapter-write-launch'
 import type {
   NarrativeThreadEventCandidate,
   NarrativeThreadPlanCandidate,
@@ -447,14 +447,14 @@ export function usePlotThreads(projectKey: string, {
         projectKey,
       )
       if (!isProjectSessionCurrent(session)) return
-      if (!result.success) return setPlotError(plotWriteFailureText(result, note('无法清除剧情树。', 'Could not clear the plot tree.', 'プロットツリーをクリアできませんでした。')))
+      if (!result.success) return setPlotError(plotWriteFailureText(result, note('无法清除剧情树。', 'Could not clear the plot tree.', 'プロットツリーを消去できませんでした。')))
       setPlotSources(previous => previous ? { ...previous, snapshot: null } : previous)
     } catch (error) {
       if (isProjectSessionCurrent(session)) {
         setPlotError(plotTreeErrorMessage(
           error,
           text,
-          ['无法清除剧情树。', 'Could not clear the plot tree.', 'プロットツリーをクリアできませんでした。'],
+          ['无法清除剧情树。', 'Could not clear the plot tree.', 'プロットツリーを消去できませんでした。'],
         ))
       }
     }

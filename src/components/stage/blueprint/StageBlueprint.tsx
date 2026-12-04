@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { BookOpen, ListChecks, MoreHorizontal, ScanSearch, Sparkles } from 'lucide-react'
-import { blueprintWritePrefill } from '../../../services/workflows/chapter-write-launch'
+import { blueprintWritePrefill } from '../../../services/chapter-write-launch'
 import type { DirectoryWorkflowParams } from '../../../services/workflows/directory-workflow'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { useStageStore } from '../../../stores/navigation/stage-store'

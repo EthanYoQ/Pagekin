@@ -297,7 +297,7 @@ export function useArchitectureOverview(projectKey: string) {
     } else {
       store.openFile({
         id: tabId,
-        name: f.key === 'characters' ? text('角色名单全文', 'Cast as text', '登場人物の全文') : text(...ARCH_STEP_NAMES[f.key]),
+        name: f.key === 'characters' ? text('角色名单全文', 'Cast as text', '登場人物一覧の全文') : text(...ARCH_STEP_NAMES[f.key]),
         type: 'arch-file',
         filePath,
         content,

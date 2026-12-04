@@ -6,7 +6,7 @@ import { toast } from '../ui/Toast'
 import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
 import { ipc } from '../../services/ipc-client'
 import { assertPlanningActionRange, DEFAULT_PLANNING_ACTION_CHAPTERS, DEFAULT_PLANNING_TARGET_UNITS, parsePlanningTargetUnits, PLANNING_ACTION_CHAPTER_LIMIT, PLANNING_TARGET_UNITS_LIMIT, plotOutlineLastChapter, plotOutlineNextChapter, plotOutlineRangeEffect, type PlotOutlineRangeEffect, type PlotOutlineRangeSource } from '../../shared/plot-outline-contract'
-import { displayedErrorMessage } from '../../i18n/app-errors'
+import { failureText, displayedErrorMessage } from '../../i18n/app-errors'
 
 export type ArchStepMark = 'overwrite' | 'keep' | 'new' | 'continue' | 'invalid'
 
@@ -103,10 +103,9 @@ export function useArchitectureConfirmForm({
   const rangeFilled = Boolean(checked.synopsis && synopsisFrom.trim() && synopsisTo.trim()
     && Number.isSafeInteger(from) && Number.isSafeInteger(to) && from >= 1 && to >= from)
   const outOfBounds = rangeFilled && (to - from + 1 > PLANNING_ACTION_CHAPTER_LIMIT || (totalChapters > 0 && to > totalChapters))
-  const boundsIssue = t('error.plotOutlineRangeOutOfBounds', {
-    totalChapters,
-    limit: totalChapters > 0 ? Math.min(PLANNING_ACTION_CHAPTER_LIMIT, totalChapters) : PLANNING_ACTION_CHAPTER_LIMIT,
-  })
+  const boundsIssue = totalChapters === 0
+    ? t('error.plotOutlineRangeTooLong', { limit: PLANNING_ACTION_CHAPTER_LIMIT })
+    : t('error.plotOutlineRangeOutOfBounds', { totalChapters, limit: Math.min(PLANNING_ACTION_CHAPTER_LIMIT, totalChapters) })
 
   const synopsisEffect: PlotOutlineRangeEffect | null = rangeFilled && !outOfBounds
     ? plotOutlineRangeEffect(synopsisSource, { from, to })
@@ -183,8 +182,7 @@ export function useArchitectureConfirmForm({
     try {
       const configGuard = guardArchitectureGeneration()
       if (!configGuard.ok) {
-        // i18n-exempt: 前置校验的 message 是 workflow-guards 按界面语言写好的句子，不是报错原文
-        setGuardError(configGuard.message || t('error.unregisteredCode'))
+        setGuardError(failureText(currentInterfaceLocale(), configGuard.note && { note: configGuard.note }))
         return
       }
 
@@ -198,8 +196,7 @@ export function useArchitectureConfirmForm({
       if (selectedSteps.includes('characters') && archStatus.characters) {
         const charGuard = await guardCharacterRegeneration()
         if (!charGuard.ok) {
-          // i18n-exempt: 前置校验的 message 是 workflow-guards 按界面语言写好的句子，不是报错原文
-          setGuardError(charGuard.message || t('error.unregisteredCode'))
+          setGuardError(failureText(currentInterfaceLocale(), charGuard.note && { note: charGuard.note }))
           return
         }
       }

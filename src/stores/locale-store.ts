@@ -95,11 +95,10 @@ export function createLocaleState(dependencies: LocaleDependencies): StateCreato
         const { error, saved: fallback } = unsaved
         set({ ...localeFields(fallback), ...localeReaders() })
         dependencies.setDocumentLanguage(fallback)
-        const fallbackCopyLocale = copyLocale(fallback)
         const reason = displayedErrorMessage(activeInterfaceLocale(get()), error)
         await dependencies.reportError?.(
-          localize(fallbackCopyLocale, `语言设置保存失败：${reason}`, `Could not save the language setting: ${reason}`),
-          localize(fallbackCopyLocale, '语言设置保存失败', 'Could not save language setting'),
+          localize(fallback, `语言设置保存失败：${reason}`, `Could not save the language setting: ${reason}`, `言語設定を保存できませんでした：${reason}`),
+          localize(fallback, '语言设置保存失败', 'Could not save language setting', '言語設定を保存できませんでした'),
         )
       },
     }

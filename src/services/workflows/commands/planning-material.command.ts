@@ -1,7 +1,7 @@
 import { characterProposalMaterialChunks as materialChunks, parseMaterialExtraction as parseExtraction, type MaterialExtraction, type MaterialChunk } from '../../../shared/character-proposal-parser'
 import type { CharacterProposalBatch } from '../../../shared/character-proposal'
 import { adoptedRelationships, type CharacterProposalChoices } from '../../character-proposal-choices'
-import { defaultCharacterProposalSelections, formatCharacterProposalPreview } from '../character-proposal-preview'
+import { defaultCharacterProposalSelections, formatCharacterProposalPreview } from '../../../shared/character-proposal-preview'
 import type { MainGenerationRunHandle } from '../../generation/generation-runtime'
 import { composePromptSystemRole, resolvePromptTemplate, renderPrompt } from '../../prompt-templates'
 import type { PlanningMaterial } from '../../knowledge-service'

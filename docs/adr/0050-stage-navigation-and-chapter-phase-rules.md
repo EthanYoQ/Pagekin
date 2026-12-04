@@ -174,7 +174,7 @@
 
 - `startChapterNumber`：从哪一章开始，通常是当前第一章未定稿的蓝图
 
-### `src/services/workflows/chapter-write-launch.ts`
+### `src/services/chapter-write-launch.ts`
 
 - `kind: 'authority-error'`：读不出权威定稿序列，不能确定下一章。
 - `kind: 'pending'`：上一章还在整理，稍后就能写，不是出错。

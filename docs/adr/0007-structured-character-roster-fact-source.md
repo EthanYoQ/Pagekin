@@ -264,7 +264,7 @@
 - `extractCompleteCharacterCards`：自动提取前须从架构确定应存在的角色，否则部分模型结果可能覆写同名手工卡，不得保存。（原文：This is the persistence boundary for automatic extraction. If the source architecture cannot tell us who must exist, a partial model response is not safe to save because `character-save-all` may overwrite matching manual cards.）
 - `parseCharacterProposalCards`：提案解析保留独立来源记录，显示名不构成身份键。（原文：Proposal parsing preserves separate source records. A display name is never an identity key.）
 
-### `src/services/workflows/character-proposal-preview.ts`
+### `src/shared/character-proposal-preview.ts`
 
 - `defaultCharacterProposalSelections`：角色建议只有经过作者显式批准和主进程校验后才能产生写入效果。（原文：Suggestions become effects only after the explicit approval step and main validation.）
 - `adoptableRelationships`：按落库后的两端去掉自指和重复：主进程遇到任一条都会拒绝整批。

@@ -39,7 +39,7 @@ describe('i18n core', () => {
 
   it('translates catalog messages into Japanese', () => {
     expect(translate('ja-JP', 'error.projectNotOpen')).toBe('先にプロジェクトを開いてください。')
-    expect(translate('ja-JP', 'error.projectOpenRetryBook', { title: '<b>Book</b>' })).toBe('数秒待ってから、もう一度「Open “<b>Book</b>”」をクリックしてください。')
+    expect(translate('ja-JP', 'error.projectOpenRetryBook', { title: '<b>Book</b>' })).toBe('数秒待ってから、もう一度「『<b>Book</b>』を開く」をクリックしてください。')
   })
 
   it('translates and interpolates values as plain text', () => {

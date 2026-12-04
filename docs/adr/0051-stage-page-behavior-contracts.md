@@ -502,7 +502,7 @@
 - `changeArrangement`：保存或撤销一致性安排：进行中按钮不可再点，失败时在弹层里写明原因。成功时返回发起时的会话。
 - `threadHint`：线索到期不自动开弹层：逾期会连续好几章，每章弹一次等于每章多点一下。
 
-### `src/services/workflows/chapter-write-launch.ts`
+### `src/services/chapter-write-launch.ts`
 
 - `ChapterWriteForm`：写作一章的表单值：写作弹层只改指导与检索关键词，其余取自蓝图。
 - `chapterWriteFormFromPrefill`：从章节蓝图「写作此章」带来的预填参数换成表单值；目标字数取设定里的每章字数，检索关键词留空。

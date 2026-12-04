@@ -1,24 +1,25 @@
-import type { ModelProfile, ProjectSessionContext } from '../../shared/ipc-channels'
-import type { Locale } from '../../i18n/types'
-import { isProjectSessionCurrent } from '../../components/project-session-gate'
-import { useLLMStore } from '../../stores/llm-store'
-import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
-import { note } from '../../shared/failure'
-import { failureOr } from '../failure-reason'
-import { failureText, reasonOf } from '../../i18n/app-errors'
-import { useWorkflowStore, workflowResourceConflictMessage } from '../../stores/workflow-store'
-import { readWritableChapters, type WritableChapters } from '../authoritative-chapter-sequence'
-import { readConsistencyPreflight, type ConsistencyPreflightResult } from '../consistency-preflight'
-import { ipc } from '../ipc-client'
-import { guardChapterWriting } from '../workflow-guards'
-import type { ChapterWritePrefill } from '../../stores/layout-store'
-import { createChapterWorkflow } from './chapter-workflow'
-import type { ChapterBlueprint } from './directory-workflow'
+import type { LocalizedText } from '../i18n/core'
+import type { ModelProfile, ProjectSessionContext } from '../shared/ipc-channels'
+import type { Locale } from '../i18n/types'
+import { isProjectSessionCurrent } from '../components/project-session-gate'
+import { useLLMStore } from '../stores/llm-store'
+import { currentInterfaceLocale, useLocaleStore } from '../stores/locale-store'
+import { note } from '../shared/failure'
+import { failureOr } from './failure-reason'
+import { failureText, reasonOf } from '../i18n/app-errors'
+import { useWorkflowStore, workflowResourceConflictMessage } from '../stores/workflow-store'
+import { readWritableChapters, type WritableChapters } from './authoritative-chapter-sequence'
+import { readConsistencyPreflight, type ConsistencyPreflightResult } from './consistency-preflight'
+import { ipc } from './ipc-client'
+import { guardChapterWriting } from './workflow-guards'
+import type { ChapterWritePrefill } from '../stores/layout-store'
+import { createChapterWorkflow } from './workflows/chapter-workflow'
+import type { ChapterBlueprint } from './workflows/directory-workflow'
 import {
   createChapterInfoFromDialogInput,
   DEFAULT_CHAPTER_WORDS_TARGET,
   normalizeChapterWordsTarget,
-} from './chapter-creation-parameters'
+} from './workflows/chapter-creation-parameters'
 
 const READ_FAILED = note(
   '没能读取已定稿章节，这次没有开始写作。请再试一次。',
@@ -86,11 +87,12 @@ export function chapterWriteFormFromPrefill(prefill: Record<string, unknown>, de
   }
 }
 
-export function generationModelError(models: ModelProfile[], selectedModelId: string | null, text: (zh: string, en: string) => string): string | null {
+export function generationModelError(models: ModelProfile[], selectedModelId: string | null, text: LocalizedText): string | null {
   if (!models.some(isGenerationModel)) {
     return text(
       '没有已配置且可用于文本生成的模型。请在设置中添加或启用一项生成模型。',
       'No configured model can generate text. Add or enable a generation model in Settings.',
+      '文章を生成できるモデルがありません。設定で生成モデルを追加するか、有効にしてください。',
     )
   }
   return availableGenerationModelId(models, selectedModelId)
@@ -98,6 +100,7 @@ export function generationModelError(models: ModelProfile[], selectedModelId: st
     : text(
       '所选创作模型已不可用。请选择一项可用于文本生成的模型后再试。',
       'The selected writing model is no longer available. Select a compatible generation model and try again.',
+      '選択した執筆モデルは使えません。文章を生成できるモデルを選び直してください。',
     )
 }
 
@@ -132,6 +135,7 @@ export async function launchChapterWrite({
   const unavailableModel = text(
     '所选创作模型已不可用。请选择一项可用于文本生成的模型后再试。',
     'The selected writing model is no longer available. Select a compatible generation model and try again.',
+    '選択した執筆モデルは使えません。文章を生成できるモデルを選び直してください。',
   )
 
   const targetChapter = Number(form.chapterNumber) || 1
@@ -147,6 +151,7 @@ export async function launchChapterWrite({
     return { kind: 'blocked', message: text(
       `第 ${targetChapter} 章现在还不能写。现在可以写第 ${chapters.writable.join('、')} 章，从蓝图进入。`,
       `Chapter ${targetChapter} cannot be written yet. You can write ${chapters.writable.length === 1 ? 'Chapter' : 'Chapters'} ${chapters.writable.join(', ')} now; ${chapters.writable.length === 1 ? 'open its blueprint' : 'open a blueprint for one of them'}.`,
+      `第${targetChapter}章はまだ執筆できません。「章のブループリント」から${chapters.writable.map(n => `第${n}章`).join('、')}を開いて執筆できます。`,
     ) }
   }
 
@@ -156,7 +161,7 @@ export async function launchChapterWrite({
     return { kind: 'blocked', message: unavailableModel }
   }
   if (!guard.ok) {
-    return { kind: guard.pending ? 'pending' : 'blocked', message: guard.message || text('前置条件未满足', 'Prerequisites are not met.') }
+    return { kind: guard.pending ? 'pending' : 'blocked', message: failureText(currentInterfaceLocale(), { note: guard.note ?? note('前置条件未满足', 'Prerequisites are not met.', '執筆を開始する条件が揃っていません。') }) }
   }
 
   if (!ignoreFindingsOnce) {
@@ -180,6 +185,7 @@ export async function launchChapterWrite({
       addLog('info', text(
         '一致性证据暂时不可用；本次创作仍会继续。',
         'Continuity evidence is temporarily unavailable; writing will continue.',
+        '整合性の確認に必要な情報を取得できませんでした。執筆を続けます。',
       ))
     }
   }

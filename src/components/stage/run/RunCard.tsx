@@ -3,7 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ChevronRight, CircleCheck, CircleDashed, CircleMinus, CircleX, Pause, Play } from 'lucide-react'
 import { failureText } from '../../../i18n/app-errors'
 import { formatPromptBudgetFailure, PROMPT_BUDGET_FAILURE_CODE } from '../../../services/generation/prompt-budget-failure'
-import { copyLocale, errorLocaleForRun } from '../../../i18n/core'
+import { copyLocale, errorLocaleForRun, localize } from '../../../i18n/core'
 import { pluralEn } from '../../../shared/plural-en'
 import { runStepName } from '../../../shared/run-step-names'
 import { useLLMStore } from '../../../stores/llm-store'
@@ -275,8 +275,9 @@ function StepOutput({ content, live, text }: { content: string; live: boolean; t
 }
 
 function RunFailureNotice({ run, primary }: { run: WorkflowRun; primary: boolean }) {
-  const text = (zh: string, en: string) => run.uiLocale === 'en-US' ? en : zh
   const interfaceLocale = useLocaleStore(activeInterfaceLocale)
+  const noticeLocale = errorLocaleForRun(run.uiLocale, interfaceLocale)
+  const text = (zh: string, en: string, ja: string) => localize(noticeLocale, zh, en, ja)
   const { presentation, canResumeOutline, canRestartOutline } = runFailure(run, interfaceLocale)
   const current = useProjectStore(() => isCurrentSessionRun(run))
   const outline = useResumePlotOutline(run)
@@ -288,18 +289,18 @@ function RunFailureNotice({ run, primary }: { run: WorkflowRun; primary: boolean
       {presentation.guidance && <p>{presentation.guidance}</p>}
       {canResumeOutline && (
         <p>{text('已完成的部分已保存为不完整大纲，不会被覆盖；续写会让模型接着上次的末尾写。',
-          'The completed part is saved as an incomplete outline and will not be lost; continuing picks up where it stopped.')}</p>
+          'The completed part is saved as an incomplete outline and will not be lost; continuing picks up where it stopped.', '書き終えた部分は未完成のアウトラインとして保存されています。続けると、その末尾から生成します。')}</p>
       )}
       {(openConfig || canResumeOutline || canRestartOutline) && (
         <div className="run-notice-actions">
           {canResumeOutline && (
             <Button variant={primary ? 'primary' : 'secondary'} size="sm" disabled={!current || outline.resuming} onClick={() => void outline.resume()}>
-              {outline.resuming ? text('正在从断点续写…', 'Resuming…') : text('继续生成情节大纲', 'Continue plot outline')}
+              {outline.resuming ? text('正在从断点续写…', 'Resuming…', '中断箇所から再開中…') : text('继续生成情节大纲', 'Continue plot outline', 'プロットアウトラインの生成を続ける')}
             </Button>
           )}
           {canRestartOutline && (
             <Button variant={primary ? 'primary' : 'secondary'} size="sm" disabled={!current} onClick={() => openArchitectureFor(run)}>
-              {text('打开架构页', 'Open Architecture')}
+              {text('打开架构页', 'Open Architecture', '物語の構成を開く')}
             </Button>
           )}
           {openConfig && (
@@ -310,7 +311,7 @@ function RunFailureNotice({ run, primary }: { run: WorkflowRun; primary: boolean
         </div>
       )}
       {(openConfig || canResumeOutline || canRestartOutline) && !current && (
-        <p className="run-note">{text('这次运行属于另一次打开的作品，回到那部作品后才能继续。', 'This run belongs to another open session of the book. Switch back to it to continue.')}</p>
+        <p className="run-note">{text('这次运行属于另一次打开的作品，回到那部作品后才能继续。', 'This run belongs to another open session of the book. Switch back to it to continue.', 'この実行は別のセッションに属しています。元の作品に戻って続けてください。')}</p>
       )}
     </Notice>
   )

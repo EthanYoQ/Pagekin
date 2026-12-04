@@ -1,6 +1,6 @@
 import { ignoreFailure } from '../../../shared/ignore-failure'
 import { createLegacyRosterGeneration } from '../../legacy-roster-generation'
-import { formatCharacterProposalPreview } from '../character-proposal-preview'
+import { formatCharacterProposalPreview } from '../../../shared/character-proposal-preview'
 import { routeModelId } from '../../model-routing'
 import { pinWorkflowModel } from '../workflow-main-generation'
 import type { MainGenerationRunHandle } from '../../generation/generation-runtime'

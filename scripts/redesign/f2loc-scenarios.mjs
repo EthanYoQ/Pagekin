@@ -29,7 +29,7 @@ async function toJapanese(page) {
   await stage.showSettingsPage(page, '外观')
   await page.getByLabel('界面语言').selectOption('ja-JP')
   await page.waitForFunction(() => document.documentElement.lang === 'ja-JP')
-  await stage.root(page).getByRole('button', { name: /^Back to (the book|library)$/u }).click()
+  await stage.root(page).getByRole('button', { name: /^(作品|本棚)に戻る$/u }).click()
 }
 
 export const F2LOC_SCENARIOS = {
@@ -39,10 +39,10 @@ export const F2LOC_SCENARIOS = {
     await chapterView.finalize(page, 4)
     await postSettled(page, '定稿后处理')
     await toJapanese(page)
-    const panel = page.getByRole('region', { name: 'Post-finalization steps' })
+    const panel = page.getByRole('region', { name: '定稿後処理' })
     await panel.waitFor({ state: 'visible' })
     const failedRow = await panel.locator('li[data-state="failed"] b').allInnerTexts()
-    await panel.getByRole('button', { name: 'Retry failed steps' }).click()
+    await panel.getByRole('button', { name: '失敗したステップを再試行' }).click()
     const shown = page.getByText(/^後処理の修復に失敗しました/u).first()
     await shown.waitFor({ state: 'visible', timeout: 90_000 })
     const sentence = (await shown.innerText()).trim()

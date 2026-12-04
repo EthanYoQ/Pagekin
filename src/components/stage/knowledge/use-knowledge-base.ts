@@ -330,7 +330,7 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
         globalEventBus.emit('REFRESH_RESOURCE', { resources: ['all'], projectPath: expectedProjectPath, projectSession })
         toast.success(text('知识库已清空', 'Knowledge base cleared', 'ナレッジベースを空にしました。'))
       } else {
-        toast.error(knowledgeFailureMessage(result, note('清空知识库失败', 'Could not clear the knowledge base.', 'ナレッジベースをクリアできませんでした。')))
+        toast.error(knowledgeFailureMessage(result, note('清空知识库失败', 'Could not clear the knowledge base.', 'ナレッジベースを消去できませんでした。')))
       }
     } catch (error) {
       if (!isProjectSessionCurrent(projectSession)) return

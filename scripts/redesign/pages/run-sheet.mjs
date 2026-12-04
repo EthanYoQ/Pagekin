@@ -2,7 +2,7 @@ import { waitForCompletionToast } from './shell.mjs'
 
 export const OUTPUT_TEXT = '.run-output .assistant-content'
 
-export const sheet = page => page.getByRole('complementary', { name: /^(运行|Run)$/ })
+export const sheet = page => page.getByRole('complementary', { name: /^(运行|Run|実行)$/ })
 export const tab = (page, name) => sheet(page).getByRole('tab', { name, exact: true })
 export const anyCard = page => sheet(page).getByRole('article')
 export const lastRun = page => anyCard(page).filter({ hasText: /^(上一次运行|Last run)/ })

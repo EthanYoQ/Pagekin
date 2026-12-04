@@ -20,7 +20,7 @@ import {
   type DirectoryWorkflowParams,
 } from '../../services/workflows/directory-workflow'
 import { launchCreativeWorkflow } from '../../services/workflows/creative-workflow-launcher'
-import { blueprintWritePrefill } from '../../services/workflows/chapter-write-launch'
+import { blueprintWritePrefill } from '../../services/chapter-write-launch'
 import { guardDirectoryGeneration, guardStop } from '../../services/workflow-guards'
 import { toast } from '../ui/Toast'
 import { globalEventBus, type EventPayloadMap } from '../../shared/event-bus'
@@ -47,7 +47,7 @@ import { LatestRequestGate } from '../../shared/latest-request-gate'
 import type { SaveOutcome } from './save-feedback'
 import { readWritableChapters } from '../../services/authoritative-chapter-sequence'
 import type { ChapterGap } from '../../shared/chapter-sequence'
-import { caughtFailure, catalogNote, displayedErrorMessage, authorError } from '../../i18n/app-errors'
+import { failureText, caughtFailure, catalogNote, displayedErrorMessage, authorError } from '../../i18n/app-errors'
 import { specificWriteFailure } from '../../services/specific-write-failure'
 import { note } from '../../shared/failure'
 import { blueprintFailureToast } from './blueprint-failure-toast'
@@ -56,7 +56,7 @@ const EMPTY_CHAPTER_NUMBERS: ReadonlySet<number> = new Set()
 const SAVE_ONE_FAILED = catalogNote('error.blueprintSaveFailed')
 const SAVE_ALL_FAILED = catalogNote('error.blueprintsSaveFailed')
 const DELETE_FAILED = note('删除失败', 'Could not delete the chapter blueprint.', '削除できませんでした。')
-const CLEAR_FAILED = note('清空失败', 'Could not clear the chapter blueprints.', 'クリアできませんでした。')
+const CLEAR_FAILED = note('清空失败', 'Could not clear the chapter blueprints.', '消去できませんでした。')
 
 function readDraftLedgerFromFixedTab() {
   return parseChapterCardDraftLedger(
@@ -616,13 +616,12 @@ export function useChapterBlueprints({
     const guard = await guardDirectoryGeneration(expectedProjectPath, projectSession)
     if (!isCurrentProjectSession(projectSession)) return false
     if (!guard.ok) {
-      const reason = guard.message || text('章节蓝图生成前置条件未满足', 'Blueprint prerequisites are not met.', '章ブループリントを生成する前提条件が満たされていません。')
-      // i18n-exempt: 前置校验的 message 是 workflow-guards 按文案语言写好的句子（日文界面用英文），不是报错原文
+      const reason = guard.note ? failureText(currentInterfaceLocale(), { note: guard.note }) : text('章节蓝图生成前置条件未满足', 'Blueprint prerequisites are not met.', '章ブループリントを生成する前提条件が満たされていません。')
       addLog('error', text(`前置条件未满足：${reason}`, 'A required precondition is not met.', `前提条件が満たされていません：${reason}`))
       throw guardStop(currentInterfaceLocale(), guard, note('章节蓝图生成前置条件未满足', 'Blueprint prerequisites are not met.', '章ブループリントを生成する前提条件が満たされていません。'))
     }
-    if (guard.message) {
-      if (!await confirmWarning(guard.message)) return false
+    if (guard.note) {
+      if (!await confirmWarning(failureText(currentInterfaceLocale(), { note: guard.note }))) return false
     }
 
     if (!isCurrentProjectSession(projectSession)) {

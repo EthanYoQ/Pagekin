@@ -87,7 +87,7 @@ describe('agent artifact open session ownership', () => {
     expect(invoke).not.toHaveBeenCalled()
     expect(useEditorStore.getState().tabs).toEqual([])
     expect(mocks.alertError).toHaveBeenCalledExactlyOnceWith(
-      '生成元のプロジェクト情報がないため、安全に開けません。',
+      '生成元の情報がありません。元の作品から直接開いてください。',
       { title: '生成物を開けません' },
     )
   })
@@ -123,7 +123,7 @@ describe('agent artifact open session ownership', () => {
     expect(invoke).not.toHaveBeenCalled()
     expect(useEditorStore.getState().tabs).toEqual([])
     expect(mocks.alertError).toHaveBeenCalledExactlyOnceWith(
-      'プロジェクトが切り替わったため、元のプロジェクトに戻って生成物を開いてください。',
+      '生成元の作品を確認できません。元の作品から直接開いてください。',
       { title: 'プロジェクトが切り替わりました' },
     )
   })

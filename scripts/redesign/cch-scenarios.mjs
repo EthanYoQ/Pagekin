@@ -85,7 +85,7 @@ async function switchLocale(page, from, to) {
 
 const ZH = { settings: '设置分组', page: '项目备份', button: '导出本地存档' }
 const EN = { settings: 'Settings sections', page: 'Project backup', button: 'Export local archive' }
-const JA = { ...EN, button: 'ローカルアーカイブをエクスポート' }
+const JA = { settings: '設定グループ', page: 'プロジェクトのバックアップ', button: 'ローカルアーカイブをエクスポート' }
 const SHA = '[0-9a-f]{64}'
 
 export const CCH_SCENARIOS = {
@@ -105,7 +105,7 @@ export const CCH_SCENARIOS = {
       new RegExp(`^ローカルアーカイブをエクスポートしました：${SHA}。第2章「远航之2」のレビュー記録が破損していたため、アーカイブに含めませんでした。本文とその他のレビュー内容は含まれています。$`, 'u'))
     await shoot('cch-2-ja')
 
-    await switchLocale(page, { settings: 'Settings sections', appearance: 'Appearance', languageLabel: 'Interface language' }, 'en-US')
+    await switchLocale(page, { settings: '設定グループ', appearance: '外観', languageLabel: '表示言語' }, 'en-US')
     const en = await exportOnce(context, path.join(roots.projects, 'cch-en.ainovel'), EN, 'status',
       new RegExp(`^Local archive exported: ${SHA}\\. A damaged review record in Chapter 2 "远航之2" was left out of the archive\\. The text and other reviews are included\\.$`, 'u'))
     await shoot('cch-3-en')

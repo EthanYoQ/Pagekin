@@ -12,7 +12,7 @@ const RUN_STEP_NAMES = {
   'architecture.synopsis': ['情节大纲', 'Plot outline', 'プロットアウトライン'],
   'architecture.adopt-characters': ['确认采用角色提议', 'Confirm character adoption', '登場人物の提案の採用を確認'],
   'config.fill': ['智能分析并填充配置', 'Analyze and fill the configuration', '分析して設定を入力'],
-  'cast.repair-legacy': ['安全修复旧版角色名单', 'Safely repair the legacy cast', '旧形式の登場人物リストを安全に修復'],
+  'cast.repair-legacy': ['安全修复旧版角色名单', 'Safely repair the legacy cast', '旧形式の登場人物を安全に修復'],
   'cast.confirm-proposals': ['确认采用角色提议', 'Confirm character proposals', '登場人物の提案を確認'],
   'chapter.draft': ['写稿', 'Draft chapter', '草稿を書く'],
   'chapter.revise': ['修稿', 'Revise draft', '草稿を改稿'],

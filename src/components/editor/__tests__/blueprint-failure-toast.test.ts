@@ -41,7 +41,7 @@ describe('blueprint failure toast', () => {
   })
 
   it.each(locales)('主进程回的异常原文不进 toast（%s）', locale => {
-    const summary = note('清空失败', 'Could not clear the chapter blueprints.', 'クリアできませんでした。')
+    const summary = note('清空失败', 'Could not clear the chapter blueprints.', '消去できませんでした。')
     const alone = blueprintFailureToast(locale, summary, undefined)
     expect(blueprintFailureToast(locale, summary, caughtFailure('SqliteError: database is locked'))).toBe(alone)
     expect(blueprintFailureToast(locale, summary, caughtFailure(new Error('数据库正忙')))).toBe(alone)

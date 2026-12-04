@@ -423,7 +423,7 @@
 - `BoundedCompletionFailure`：failureCode 是模型的结束原因，供分流；给作者看的说明与码在 failure 里。
 - `failureNote`：调用方按收据给的更具体说明；返回 undefined 时用按结束原因给的说明。
 
-### `src/services/workflows/chapter-write-launch.ts`
+### `src/services/chapter-write-launch.ts`
 
 - `ChapterWriteOutcome`：message 都是按文案语言写好、可以直接给作者看的句子。
 

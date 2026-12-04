@@ -539,3 +539,7 @@ describe('#702：网络失败时说明真正的原因', () => {
     await expect(failed(receipt)).rejects.toThrow('AI 未正常完成生成，结果未被保存。')
   })
 })
+
+it('日文界面下用日文说明空白正文未被保存', () => {
+  expect(() => assertMechanicallyCompleteVisibleText('', 'ja-JP')).toThrow('AI の出力に本文が見当たらないため、保存しませんでした。')
+})

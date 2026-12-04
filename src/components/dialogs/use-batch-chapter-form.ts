@@ -28,8 +28,8 @@ import {
   generationModelError,
   isGenerationModel,
   preferredGenerationModelId,
-} from '../../services/workflows/chapter-write-launch'
-import { displayedErrorMessage } from '../../i18n/app-errors'
+} from '../../services/chapter-write-launch'
+import { failureText, displayedErrorMessage } from '../../i18n/app-errors'
 
 export interface BatchChapterProps {
   isOpen: boolean
@@ -190,12 +190,11 @@ export function useBatchChapterForm({ isOpen, startChapterNumber, onClose }: Bat
       if (!isProjectSessionCurrent(projectSession)) return
       if (guard.pending) {
         setError(null)
-        setPendingNote(guard.message ?? null)
+        setPendingNote(guard.note ? failureText(currentInterfaceLocale(), { note: guard.note }) : null)
         return
       }
       if (!guard.ok) {
-        // i18n-exempt: 前置校验的 message 是 workflow-guards 按文案语言写好的句子（日文界面用英文），不是报错原文
-        setError(guard.message || text(
+        setError(guard.note ? failureText(currentInterfaceLocale(), { note: guard.note }) : text(
           '前置条件未满足。',
           'Writing prerequisites are not met. Complete the project setup and previous finalized chapter before starting.',
           '前提条件を満たしていません。',

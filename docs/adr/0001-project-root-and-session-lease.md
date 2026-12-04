@@ -369,7 +369,7 @@
 
 - `ChapterMaterialIdentity`：稳定准入需要的项目身份。epoch 与主进程 generation binding 一致，取会话 lease。
 
-### `src/services/workflows/chapter-write-launch.ts`
+### `src/services/chapter-write-launch.ts`
 
 - `kind: 'stale'`：项目已切换，什么也不做。
 

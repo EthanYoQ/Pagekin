@@ -10,7 +10,7 @@ import { seedStageSample } from './scenarios.mjs'
 import { STAGE_SAMPLE } from './stage-sample.mjs'
 
 const SECTION_HOLDER = "$fs=[IO.FileStream]::new($env:ODIO_SHM,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]'ReadWrite,Delete');$m=[IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile($fs,[NullString]::Value,0,[IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read,[IO.HandleInheritability]::None,$true);$v=$m.CreateViewAccessor(0,0,[IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read);$fs.Dispose();[Console]::Out.WriteLine('ready');[Console]::In.ReadLine()|Out-Null;$v.Dispose();$m.Dispose()"
-const FAILED = /打开作品失败|Couldn’t open the book/u
+const FAILED = /打开作品失败|Couldn’t open the book|作品を開けませんでした/u
 const name = STAGE_SAMPLE.name
 
 function contentHashes(dataRoot) {
@@ -32,8 +32,8 @@ async function startWriting(context) {
     assert.ok(Date.now() < deadline, '正文流完后 30 秒内没有发出下一次请求')
 }
 
-async function clickOpen(page, english) {
-  if (english) return stage.openFromLibraryEn(page, name)
+async function clickOpen(page, japanese) {
+  if (japanese) return stage.openFromLibraryJa(page, name)
   await stage.cover(page, name).click()
   await stage.overview(page, name).getByRole('button', { name: `打开《${name}》` }).click()
 }
@@ -64,7 +64,7 @@ async function heldShmOpen(context, { releaseAfterClickMs = null, locale = null 
     if (locale) {
       assert.equal((await context.invoke(page, 'config:set', { locale })).success, true)
       await context.reload()
-      await page.getByRole('list', { name: 'Recent books' }).waitFor({ state: 'visible' })
+      await page.getByRole('list', { name: '最近の作品' }).waitFor({ state: 'visible' })
     } else await stage.cover(page, name).waitFor({ state: 'visible', timeout: 60_000 })
     const release = () => holder.stdin.end('\n')
     await clickOpen(page, Boolean(locale))
@@ -78,7 +78,7 @@ async function heldShmOpen(context, { releaseAfterClickMs = null, locale = null 
     await context.shoot(`odio-held-shm-failed${locale ? `-${locale}` : ''}`)
     assert.equal(held.opened, false, '映射段一直不放时不应打开')
     assert.doesNotMatch(held.shown ?? '', /SqliteError|disk I\/O/u, '界面不应露出英文原文')
-    assert.match(held.shown ?? '', locale ? new RegExp(`Open “${name}”`, 'u') : new RegExp(`已保存的内容没有受影响.*打开《${name}》`, 'su'))
+    assert.match(held.shown ?? '', locale ? new RegExp(`「『${name}』を開く」`, 'u') : new RegExp(`已保存的内容没有受影响.*打开《${name}》`, 'su'))
     assert.deepEqual(afterHeldOpen, afterKill, '打开失败不应改动作品文件')
     release()
     if (holder.exitCode === null) await new Promise(resolve => holder.once('exit', resolve))

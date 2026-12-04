@@ -17,8 +17,8 @@ const LOCALES = {
     } },
   en: { config: 'en-US', title: "Some AI generation records couldn't be read", unit: ' AI generation records', confirm: 'Got it', spine: 'Writing flow',
     open: page => stage.openFromLibraryEn(page, STAGE_SAMPLE.name) },
-  ja: { config: 'ja-JP', title: '読み取れない AI 生成記録があります', unit: ' 件', confirm: '了解', spine: 'Writing flow',
-    open: page => stage.openFromLibraryEn(page, STAGE_SAMPLE.name) },
+  ja: { config: 'ja-JP', title: '読み取れない AI 生成記録があります', unit: ' 件', confirm: '了解', spine: '執筆工程',
+    open: page => stage.openFromLibraryJa(page, STAGE_SAMPLE.name) },
 }
 
 const reportsCount = (text, locale, count) => new RegExp(`(?<!\\d)${count}${locale.unit}`, 'u').test(text)
@@ -49,7 +49,7 @@ async function restartIn(context, locale, beforeLaunch) {
   if (locale.config === 'zh-CN') return landed
   assert.equal((await context.invoke(context.page, 'config:set', { locale: locale.config })).success, true)
   await context.reload()
-  await context.page.getByRole('list', { name: 'Recent books' }).waitFor({ state: 'visible' })
+  await context.page.getByRole('list', { name: /^(Recent books|最近の作品)$/u }).waitFor({ state: 'visible' })
   return landed
 }
 

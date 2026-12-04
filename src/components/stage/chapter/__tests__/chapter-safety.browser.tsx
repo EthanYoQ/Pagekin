@@ -3,7 +3,7 @@ import { page, userEvent } from 'vitest/browser'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
-import { blueprintWritePrefill } from '../../../../services/workflows/chapter-write-launch'
+import { blueprintWritePrefill } from '../../../../services/chapter-write-launch'
 import { countDraftUnits } from '../../../../shared/draft-units'
 import { translate } from '../../../../i18n/core'
 import { formatResourceUri } from '../../../../shared/project-paths'

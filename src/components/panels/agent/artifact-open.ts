@@ -23,7 +23,7 @@ function artifactError(
   error: unknown,
   fallbackZhCN = '文件读取失败。',
   fallbackEnUS = 'Could not read the file.',
-  fallbackJaJP = 'ファイルを読み込めなかったため、もう一度開いてください。',
+  fallbackJaJP = '読み込めませんでした。もう一度開いてください。',
 ): string {
   if (error === undefined || error === null || error === '') {
     return artifactText(fallbackZhCN, fallbackEnUS, fallbackJaJP)
@@ -36,7 +36,7 @@ function reportProjectChangedWhileReadingArtifact(): void {
     artifactText(
       '读取期间项目已切换，已丢弃旧项目的文件结果。',
       'The project changed while reading this file, so the stale result was discarded.',
-      '読み込み中にプロジェクトが切り替わったため、元のプロジェクトでファイルを開き直してください。',
+      '読み込み中に作品が切り替わりました。元の作品で開き直してください。',
     ),
     { title: artifactText('项目已切换', 'Project changed', 'プロジェクトが切り替わりました') },
   )
@@ -56,7 +56,7 @@ export async function openArtifactInEditor(artifact: ToolArtifact): Promise<bool
       artifactText(
         '该产物缺少来源项目信息，无法安全打开。',
         'The artifact is missing source project information and cannot be opened safely.',
-        '生成元のプロジェクト情報がないため、安全に開けません。',
+        '生成元の情報がありません。元の作品から直接開いてください。',
       ),
       { title: artifactText('无法打开产物', 'Cannot open artifact', '生成物を開けません') },
     )
@@ -72,7 +72,7 @@ export async function openArtifactInEditor(artifact: ToolArtifact): Promise<bool
       artifactText(
         '该产物属于另一个项目。请先切换回来源项目后再打开。',
         'This artifact belongs to another project. Switch back to its source project before opening it.',
-        'プロジェクトが切り替わったため、元のプロジェクトに戻って生成物を開いてください。',
+        '生成元の作品を確認できません。元の作品から直接開いてください。',
       ),
       { title: artifactText('项目已切换', 'Project changed', 'プロジェクトが切り替わりました') },
     )

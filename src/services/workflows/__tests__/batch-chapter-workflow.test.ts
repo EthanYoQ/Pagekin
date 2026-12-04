@@ -1,3 +1,4 @@
+import { note } from '../../../shared/failure'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 
@@ -363,10 +364,10 @@ describe('batch chapter workflow completion mode', () => {
   })
 
   it('reports workflow guard failures in the frozen English UI locale', async () => {
-    doubles.guardChapterWriting.mockImplementation(async (_chapter?: number, _path?: string, _session?: unknown, uiLocale?: string) => ({
+    doubles.guardChapterWriting.mockResolvedValue({
       ok: false,
-      message: uiLocale === 'en-US' ? 'Chapter 1 has no blueprint yet.' : '第 1 章还没有蓝图。',
-    }))
+      note: note('第 1 章还没有蓝图。', 'Chapter 1 has no blueprint yet.', '第1章のブループリントがまだありません。'),
+    })
     const workflow = createBatchChapterWorkflow({
       projectPath,
       projectSession: projectSession(),
@@ -393,7 +394,7 @@ describe('batch chapter workflow completion mode', () => {
     })
     doubles.guardChapterWriting.mockImplementation(async (chapterNumber?: number) => (
       chapterNumber === 2
-        ? { ok: false, message: 'Chapter 1 is not finalized' }
+        ? { ok: false, note: note('第 1 章尚未定稿', 'Chapter 1 is not finalized', '第1章は未定稿です。') }
         : { ok: true }
     ))
     const workflow = createBatchChapterWorkflow({

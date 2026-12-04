@@ -146,6 +146,9 @@
   "src/services/prompt-catalog.ts": {
     "authorOwned": 1
   },
+  "src/services/workflow-guards.ts": {
+    "authorOwned": 3
+  },
   "src/services/workflows/chapter-workflow.ts": {
     "authorOwned": 1
   },

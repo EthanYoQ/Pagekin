@@ -1681,7 +1681,7 @@ describe('project:open：作品文件坏了、被占用或没有权限时，说�
 
     expect(zh).toMatch(/别的程序[\s\S]*稍等几秒，再点「打开《灯塔》」/u)
     expect(en).toMatch(/Another program[\s\S]*Open “灯塔”/u)
-    expect(ja).toMatch(/別のプログラム[\s\S]*「Open “灯塔”」/u)
+    expect(ja).toMatch(/別のプログラム[\s\S]*「『灯塔』を開く」/u)
     for (const shownText of [zh, en, ja]) expect(shownText).not.toMatch(RAW_SYSTEM_TEXT)
   })
 
@@ -1713,7 +1713,7 @@ describe('project:open：作品文件坏了、被占用或没有权限时，说�
     const { zh, en, ja } = explain(result)
     expect(zh).toMatch(/别的程序[\s\S]*稍等几秒，再点「打开《灯塔》」/u)
     expect(en).toMatch(/Another program[\s\S]*Open “灯塔”/u)
-    expect(ja).toMatch(/別のプログラム[\s\S]*「Open “灯塔”」/u)
+    expect(ja).toMatch(/別のプログラム[\s\S]*「『灯塔』を開く」/u)
     for (const shownText of [zh, en, ja]) {
       expect(shownText).not.toMatch(RAW_SYSTEM_TEXT)
       expect(shownText).not.toMatch(/没有受影响|没有改动|not affected|影響はありません/u)

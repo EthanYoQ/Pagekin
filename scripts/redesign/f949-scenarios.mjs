@@ -11,11 +11,11 @@ const settle = page => page.waitForTimeout(400)
 const DEFAULT_MODEL_ACTION = { 'zh-CN': '保存默认模型', 'en-US': 'save the default model', 'ja-JP': '既定モデルの保存' }
 const SECOND_MODEL = { ...FAKE_MODEL, id: 'f949-second', name: '备用夹具模型' }
 
-const settingsButton = /^(设置|Settings)$/u
-const settingsNav = page => stage.root(page).getByRole('navigation', { name: /^(设置分组|Settings sections)$/u })
+const settingsButton = /^(设置|Settings|設定)$/u
+const settingsNav = page => stage.root(page).getByRole('navigation', { name: /^(设置分组|Settings sections|設定グループ)$/u })
 
 async function openSettings(page) {
-  const spine = page.getByRole('navigation', { name: /^(创作流程|写作流程|Writing flow)$/u })
+  const spine = page.getByRole('navigation', { name: /^(创作流程|写作流程|Writing flow|執筆工程)$/u })
   if (await spine.isVisible()) await spine.getByRole('button', { name: settingsButton }).click()
   else await stage.root(page).getByRole('banner').getByRole('button', { name: settingsButton }).click()
   await settingsNav(page).waitFor({ state: 'visible' })
@@ -23,8 +23,8 @@ async function openSettings(page) {
 
 async function setInterfaceLocale(page, locale) {
   await openSettings(page)
-  await settingsNav(page).getByRole('button', { name: /^(外观|Appearance)$/u }).click()
-  await page.getByLabel(/^(界面语言|Interface language)$/u).selectOption(locale)
+  await settingsNav(page).getByRole('button', { name: /^(外观|Appearance|外観)$/u }).click()
+  await page.getByLabel(/^(界面语言|Interface language|表示言語)$/u).selectOption(locale)
   await page.keyboard.press('Escape')
   await settingsNav(page).waitFor({ state: 'detached' })
 }
@@ -42,9 +42,9 @@ async function defaultModelFails({ app, page, shoot }, locale, expected) {
     return true
   }), '能让主进程保存默认模型失败且不给原因')
   await openSettings(page)
-  await settingsNav(page).getByRole('button', { name: /^(AI 模型|AI models)$/u }).click()
-  await stage.root(page).getByRole('button', { name: new RegExp(`^(「${SECOND_MODEL.name}」更多操作|More for “${SECOND_MODEL.name}”)$`, 'u') }).click()
-  await page.getByRole('menuitem', { name: /^(设为默认|Make default)$/u }).click()
+  await settingsNav(page).getByRole('button', { name: /^(AI 模型|AI models|AIモデル)$/u }).click()
+  await stage.root(page).getByRole('button', { name: new RegExp(`^(「${SECOND_MODEL.name}」更多操作|More for “${SECOND_MODEL.name}”|「${SECOND_MODEL.name}」のその他の操作)$`, 'u') }).click()
+  await page.getByRole('menuitem', { name: /^(设为默认|Make default|デフォルトに設定)$/u }).click()
   const alert = page.getByRole('alertdialog')
   await alert.waitFor({ state: 'visible', timeout: 15_000 })
   const observed = { alert: (await alert.innerText()).trim(), lang: await page.evaluate(() => document.documentElement.lang) }

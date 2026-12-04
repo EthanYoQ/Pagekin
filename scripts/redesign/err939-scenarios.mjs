@@ -5,27 +5,27 @@ import * as stage from './pages/stage.mjs'
 import { seedStageSample } from './scenarios.mjs'
 import { STAGE_SAMPLE } from './stage-sample.mjs'
 
-const spine = page => page.getByRole('navigation', { name: 'Writing flow' })
+const spine = page => page.getByRole('navigation', { name: '執筆工程' })
 
 const japaneseSample = context => seedStageSample(context, { open: false, beforeReload: async ({ page, invoke }) => {
   assert.equal((await invoke(page, 'config:set', { locale: 'ja-JP' })).success, true)
 } })
 
 async function openSample(page) {
-  await stage.openFromLibraryEn(page, STAGE_SAMPLE.name)
+  await stage.openFromLibraryJa(page, STAGE_SAMPLE.name)
   await spine(page).waitFor({ state: 'visible', timeout: 20_000 })
   assert.equal(await page.evaluate(() => document.documentElement.lang), 'ja-JP')
 }
 
 async function openGenerateDialog(page) {
-  await spine(page).getByRole('button', { name: /^Architecture/ }).click()
+  await spine(page).getByRole('button', { name: /^物語の構成/ }).click()
   await architecture.waitReady(page)
-  const next = stage.root(page).locator('.arch-header').getByRole('button', { name: /^Next: chapter blueprint/ })
+  const next = stage.root(page).locator('.arch-header').getByRole('button', { name: /^次へ：章のブループリント/ })
   if (await next.isEnabled()) {
-    await stage.root(page).getByRole('button', { name: 'More for architecture' }).click()
-    await page.getByRole('menuitem', { name: 'Generate with AI…' }).click()
+    await stage.root(page).getByRole('button', { name: '物語の構成のその他の操作' }).click()
+    await page.getByRole('menuitem', { name: 'AIで物語の構成を生成…' }).click()
   } else await architecture.primary(page).click()
-  const dialog = page.getByRole('dialog', { name: 'Generate architecture' })
+  const dialog = page.getByRole('dialog', { name: '物語の構成を生成' })
   await dialog.waitFor({ state: 'visible' })
   return dialog
 }
@@ -44,7 +44,7 @@ export const ERR939_SCENARIOS = {
     const dialog = await openGenerateDialog(page)
 
     await selectOnly(dialog, 'characters')
-    await dialog.getByRole('button', { name: /^Generate \d+$/u }).click()
+    await dialog.getByRole('button', { name: /^\d+項目の生成を開始$/u }).click()
     const guard = dialog.locator('.arch-guard')
     await guard.waitFor({ state: 'visible', timeout: 20_000 })
     const observed = { characters: await guard.innerText() }
@@ -52,8 +52,8 @@ export const ERR939_SCENARIOS = {
     await shoot('err939-arch-characters-ja')
 
     await selectOnly(dialog, 'synopsis')
-    await dialog.getByRole('spinbutton', { name: 'First chapter of this batch' }).fill('1')
-    await dialog.getByRole('spinbutton', { name: 'Last chapter of this batch' }).fill('11')
+    await dialog.getByRole('spinbutton', { name: '今回の生成範囲の開始章' }).fill('1')
+    await dialog.getByRole('spinbutton', { name: '今回の生成範囲の終了章' }).fill('11')
     const alert = dialog.getByRole('alert')
     await alert.waitFor({ state: 'visible' })
     observed.range = await alert.innerText()

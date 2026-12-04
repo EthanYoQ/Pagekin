@@ -1,7 +1,7 @@
 import { directoryProposalChapter, type CharacterProposalBatch } from '../../shared/character-proposal'
 import { CHARACTER_ROLES, getCharacterRoleLabels } from '../../shared/character-role'
 import { adoptedRelationships, type CharacterProposalChoices } from '../../services/character-proposal-choices'
-import { proposalRelations, sameRelationship } from '../../services/workflows/character-proposal-preview'
+import { proposalRelations, sameRelationship } from '../../shared/character-proposal-preview'
 import { useLocaleStore } from '../../stores/locale-store'
 import { NativeSelect } from '../ui/NativeSelect'
 

@@ -8,7 +8,7 @@ import { createLegacyRosterGeneration, canContinueLegacyRoster } from '../../ser
 import { captureProjectSession, isProjectSessionCurrent } from '../project-session-gate'
 import type { MainGenerationRunHandle } from '../../services/generation/generation-runtime'
 import type { LegacyRosterGenerationRecovery } from '../../shared/legacy-roster-generation'
-import { formatCharacterProposalPreview } from '../../services/workflows/character-proposal-preview'
+import { formatCharacterProposalPreview } from '../../shared/character-proposal-preview'
 
 export function LegacyRosterRecoveryPanel({ onRecover, busy }: {
   onRecover(options: { recoveryHandle?: MainGenerationRunHandle; restart?: boolean }): Promise<void>
@@ -34,15 +34,15 @@ export function LegacyRosterRecoveryPanel({ onRecover, busy }: {
     return () => { disposed = true; client.detach() }
   }, [key, busy, project])
   if (key !== sessionKey || !shown && !error) return null
-  if (!shown) return <section className="p-2 text-xs space-y-2" aria-label={text('旧版角色名单修复恢复', 'Legacy cast repair recovery', '旧版の登場人物の修復を再開')} onClick={event => event.stopPropagation()}>
+  if (!shown) return <section className="p-2 text-xs space-y-2" aria-label={text('旧版角色名单修复恢复', 'Legacy cast repair recovery', '旧版の登場人物一覧の修復を再開')} onClick={event => event.stopPropagation()}>
     <p role="alert">{text('原运行暂时无法读取；未开始新的请求。', 'The original run could not be read; no new request was started.', '元の実行を読み込めませんでした。新しいリクエストは開始していません。')} {error}</p>
     <Button variant="primary" size="sm" disabled={busy} onClick={() => { void onRecover({ restart: true }) }}>{text('明确重新开始', 'Start a new run explicitly', '最初からやり直す')}</Button>
   </section>
   const candidates = shown.view.candidates ?? shown.view.artifacts
   const candidateText = shown.proposal ? formatCharacterProposalPreview(shown.proposal, text) : candidates.map(item => item.text).join('\n\n')
   const canRecover = canContinueLegacyRoster(shown)
-  return <section className="p-2 text-xs space-y-2" aria-label={text('旧版角色名单修复恢复', 'Legacy cast repair recovery', '旧版の登場人物の修復を再開')} onClick={event => event.stopPropagation()}>
-    <div>{text('已保存旧版角色名单修复运行', 'Saved legacy cast repair', '旧版の登場人物の修復状況は保存されています。')} · {shown.modelId}</div>
+  return <section className="p-2 text-xs space-y-2" aria-label={text('旧版角色名单修复恢复', 'Legacy cast repair recovery', '旧版の登場人物一覧の修復を再開')} onClick={event => event.stopPropagation()}>
+    <div>{text('已保存旧版角色名单修复运行', 'Saved legacy cast repair', '旧版の登場人物一覧の修復状況は保存されています。')} · {shown.modelId}</div>
     <pre className="max-h-40 overflow-auto whitespace-pre-wrap">{candidateText || shown.context.source.rawLegacy}</pre>
     <p>{text('当前状态原文仅保留为候选；确认采用不会将其变成定稿状态。', 'Original current state remains a candidate; confirmation does not make it finalized state.', '現在の状態の原文は候補としてのみ保持されます。採用を確定しても定稿にはなりません。')}</p>
     {error && <p role="alert">{error}</p>}

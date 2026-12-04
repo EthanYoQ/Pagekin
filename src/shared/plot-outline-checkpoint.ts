@@ -95,7 +95,7 @@ export function assertCheckpointDbMirrorCurrent(
     throw fail(note(
       '无法确认情节大纲有没有被手动改过，不能续写。请在「AI 生成故事架构」里从第 1 章重新生成。',
       'We cannot confirm the outline was not edited by hand, so it cannot be resumed. Regenerate from chapter 1 in “Generate story architecture”.',
-      'プロットのアウトラインが手動で編集されたか確認できず、続きを生成できません。「Generate story architecture with AI」で第 1 章から生成し直してください。',
+      'プロットのアウトラインが手動で編集されたか確認できず、続きを生成できません。「AIで物語の構成を生成」で第1章から生成し直してください。',
     ))
   }
   if (recordedHash !== dbOutlineHash) {
