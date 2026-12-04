@@ -42,6 +42,7 @@ const book = (id: string, path: string, sessionLease: string) =>
 let root: Root | undefined
 let host: HTMLDivElement | undefined
 let finishOpen: () => void
+let invoke: ReturnType<typeof vi.fn<(channel: string, ...args: unknown[]) => Promise<unknown>>>
 
 const settingsNav = () => host!.querySelector('nav[aria-label="设置分组"]')
 const skillUrl = () => host!.querySelector<HTMLInputElement>('input[aria-label="GitHub Skill 地址"]')
@@ -69,7 +70,7 @@ async function finishOpening(opening: Promise<boolean>) {
 
 beforeEach(async () => {
   const opened = new Promise<void>(resolve => { finishOpen = resolve })
-  const invoke = vi.fn(async (channel: string, ...args: unknown[]) => {
+  invoke = vi.fn(async (channel: string, ...args: unknown[]) => {
     if (channel === 'config:get') return {}
     if (channel === 'project:open') {
       const [target, requestToken] = args as [string, string]
@@ -131,6 +132,36 @@ describe('打开作品途中作者点开了设置', () => {
     expect(skillUrl()?.value).toBe(SKILL_URL)
     expect(useLayoutStore.getState().sidebarView).toBe('project')
     expect(discardDialog()).toBeUndefined()
+  })
+
+  it('已开着一部时改了它的提示词还没保存，新作品打开后草稿不带到新作品上', async () => {
+    await act(async () => {
+      setActiveProjectSessionContext({ projectId: 'lighthouse', projectPath: LIGHTHOUSE, leaseId: 'lighthouse-lease' })
+      useProjectStore.setState({ currentProject: book('lighthouse', LIGHTHOUSE, 'lighthouse-lease') })
+      useLayoutStore.setState({ sidebarView: 'home' })
+    })
+    const opening = openSlowly(HARBOR)
+    await act(async () => navigate({ kind: 'settings', section: 'prompts' }))
+    const guidance = () => host!.querySelector<HTMLTextAreaElement>('textarea[aria-label="补充创作指导"]')
+    const firstTemplate = await vi.waitFor(() => {
+      const header = host!.querySelector<HTMLButtonElement>('.stage-settings button.w-full')
+      expect(header).toBeTruthy()
+      return header!
+    })
+    await act(async () => firstTemplate.click())
+    await vi.waitFor(() => expect(guidance()).toBeTruthy())
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(guidance(), '只给灯塔用的指导')
+      guidance()!.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(guidance()!.value).toBe('只给灯塔用的指导')
+
+    await finishOpening(opening)
+
+    expect(useProjectStore.getState().currentProject?.path).toBe(HARBOR)
+    expect(settingsNav()).toBeTruthy()
+    expect(guidance()!.value).not.toContain('只给灯塔用的指导')
+    expect(invoke.mock.calls.filter(([channel]) => channel.startsWith('prompt:save'))).toEqual([])
   })
 })
 

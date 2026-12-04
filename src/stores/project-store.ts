@@ -721,7 +721,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
           return false
         }
         if (!sameRendererProject(rendererProject, get().currentProject)) return false
-        const { navigate } = await import('./navigation/navigation-intents')
+        const { land } = await import('./navigation/stage-navigation')
         if (!isLatestRequest() || !sameRendererProject(rendererProject, get().currentProject)) return false
         if (rendererProjectPath) {
           if (preparedTransition?.decision === 'discard') {
@@ -735,7 +735,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
             ? result.project!.novelConfig : restored.value },
           projectSessionEpoch: state.projectSessionEpoch + 1,
         }))
-        navigate({ kind: 'stage' })
+        land()
         const partialLoadWarnings: string[] = []
         try {
           await get().loadRecentProjects()

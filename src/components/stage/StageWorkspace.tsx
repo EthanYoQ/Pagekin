@@ -134,17 +134,18 @@ export default function StageWorkspace({ library, focus }: { library: boolean; f
     if (tabs.length > 0 && !activeTab) useEditorStore.getState().setActiveTab(tabs[0].id)
   }, [tabs, activeTab])
 
-  if (library || !project) {
+  const work = library ? null : project
+  if (!work && !settingsOpen) {
     return (
-      <main className="stage-panel" data-page={settingsOpen ? 'settings' : 'library'}>
-        {settingsOpen ? <SettingsPage library /> : <div className="stage-library"><StageLibrary /></div>}
+      <main className="stage-panel" data-page="library">
+        <div className="stage-library"><StageLibrary /></div>
       </main>
     )
   }
 
   const showTabs = !focus && !settingsOpen && tabs.length > 1
   return (
-    <main className="stage-panel">
+    <main className="stage-panel" data-page={work ? undefined : 'settings'}>
       {showTabs && (
         <div className="stage-tabbar">
           <StageTabs
@@ -159,8 +160,8 @@ export default function StageWorkspace({ library, focus }: { library: boolean; f
         </div>
       )}
       <div className="stage-body" onKeyDown={closeFloatingSheet} onFocus={event => skipCoveredFocus(event, sheetSlotRef.current)}>
-        {settingsOpen && <SettingsPage library={false} />}
-        <div
+        {settingsOpen && <SettingsPage library={!work} />}
+        {work && <div
           className="stage-content"
           hidden={settingsOpen}
           id={STAGE_CONTENT_ID}
@@ -171,7 +172,7 @@ export default function StageWorkspace({ library, focus }: { library: boolean; f
           {activeTab
             ? (
               <ErrorBoundary key={activeTab.id} fallbackLabel={text('编辑区渲染失败', 'Editor failed to render', '編集画面を表示できませんでした')}>
-                <TabContent tab={activeTab} project={project} />
+                <TabContent tab={activeTab} project={work} />
               </ErrorBoundary>
             )
             : (
@@ -181,8 +182,8 @@ export default function StageWorkspace({ library, focus }: { library: boolean; f
                 action={<Button variant="primary" onClick={() => navigate({ kind: 'stage', stage: 'setup' })}>{text('打开设定', 'Open setup', '作品設定を開く')}</Button>}
               />
             )}
-        </div>
-        {sheet?.kind === 'run' && !focus && (
+        </div>}
+        {work && sheet?.kind === 'run' && !focus && (
           <div ref={sheetSlotRef} className="stage-sheet-slot" data-wide={sheet.tab === 'diagnostics' || undefined}>
             <ErrorBoundary fallbackLabel={text('运行侧页渲染失败', 'Run sheet failed to render', '実行パネルを表示できませんでした')}>
               <RunSheet sheet={sheet} />

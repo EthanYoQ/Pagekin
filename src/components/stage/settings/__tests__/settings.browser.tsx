@@ -12,6 +12,7 @@ import { useLayoutStore } from '../../../../stores/layout-store'
 import { useLLMStore } from '../../../../stores/llm-store'
 import { useLocaleStore } from '../../../../stores/locale-store'
 import { navigate } from '../../../../stores/navigation/navigation-intents'
+import { land } from '../../../../stores/navigation/stage-navigation'
 import { useStageStore } from '../../../../stores/navigation/stage-store'
 import { useProjectStore } from '../../../../stores/project-store'
 import { useThemeStore } from '../../../../stores/theme-store'
@@ -575,12 +576,13 @@ describe('设置页', () => {
     expect(useLayoutStore.getState()).toMatchObject({ settingsOpen: true, settingsSection: 'backup' })
   })
 
-  it('打开作品途中的默认落点不收起设置页；去具体的阶段才收起', async () => {
+  it('打开作品后的落点不收起设置页；作者去具体的阶段才收起', async () => {
     setActiveProjectSessionContext({ projectId: 'p', leaseId: 'l', projectPath: 'C:\\novels\\p' })
     useProjectStore.setState({ currentProject: { id: 'p', sessionLease: 'l', name: '灯塔', path: 'C:\\novels\\p', novelConfig: {} } as unknown as ProjectData })
     useEditorStore.setState({ tabs: [], activeTabId: null })
     navigate({ kind: 'settings', section: 'llm' })
-    navigate({ kind: 'stage' })
+    land()
+    land('architecture')
     expect(useLayoutStore.getState().settingsOpen).toBe(true)
     navigate({ kind: 'stage', stage: 'setup' })
     expect(useLayoutStore.getState().settingsOpen).toBe(false)

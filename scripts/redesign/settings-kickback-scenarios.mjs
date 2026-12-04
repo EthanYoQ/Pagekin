@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict'
+
+import * as stage from './pages/stage.mjs'
+import { STAGE_SAMPLE } from './stage-sample.mjs'
+import { seedStageSample } from './scenarios.mjs'
+
+const settingsNav = page => stage.root(page).getByRole('navigation', { name: '设置分组' })
+const heading = page => stage.root(page).getByRole('heading', { level: 1 })
+
+async function slowOpenBy(app, ms) {
+  assert.ok(await app.evaluate(({ ipcMain }, delay) => {
+    const handlers = ipcMain._invokeHandlers
+    const original = handlers.get('project:open')
+    if (!original) return false
+    handlers.set('project:open', async (...args) => { await new Promise(resolve => setTimeout(resolve, delay)); return original(...args) })
+    return true
+  }, ms), `能让打开作品慢 ${ms}ms`)
+}
+
+async function clickOpen(page) {
+  await stage.cover(page, STAGE_SAMPLE.name).click()
+  await stage.overview(page, STAGE_SAMPLE.name).getByRole('button', { name: `打开《${STAGE_SAMPLE.name}》` }).click()
+}
+
+export const SETTINGS_KICKBACK_SCENARIOS = {
+  'settings-kickback-slow-open': { model: false, setup: seedStageSample, run: async context => {
+    await context.reload()
+    const { app, page } = context
+    await slowOpenBy(app, 3000)
+    await clickOpen(page)
+    await page.waitForTimeout(800)
+    await stage.root(page).getByRole('banner').getByRole('button', { name: '设置', exact: true }).click()
+    await settingsNav(page).getByRole('button', { name: '网络代理', exact: true }).click()
+    await stage.root(page).getByRole('switch', { name: '启用代理' }).click({ force: true })
+    await stage.root(page).getByLabel('主机地址').fill('10.0.0.8')
+    await context.shoot('settings-kickback-slow-open-typed')
+    await stage.spine(page).waitFor({ state: 'visible', timeout: 10_000 })
+    await page.waitForTimeout(3000)
+    await context.shoot('settings-kickback-slow-open-after')
+    const measured = {
+      settingsOpen: await settingsNav(page).isVisible(),
+      heading: await heading(page).textContent(),
+      proxyOn: await stage.root(page).getByRole('switch', { name: '启用代理' }).isChecked(),
+      host: await stage.root(page).getByLabel('主机地址').inputValue(),
+      back: await settingsNav(page).getByRole('button', { name: /^返回(作品|书房)$/u }).textContent(),
+    }
+    assert.deepEqual(measured, { settingsOpen: true, heading: '网络代理', proxyOn: true, host: '10.0.0.8', back: '返回作品' })
+    await settingsNav(page).getByRole('button', { name: '返回作品', exact: true }).click()
+    await page.getByRole('dialog').filter({ hasText: '放弃未保存的修改？' }).getByRole('button', { name: '放弃修改' }).click()
+    await settingsNav(page).waitFor({ state: 'detached' })
+    await heading(page).filter({ hasText: /\S/u }).first().waitFor({ state: 'visible' })
+    measured.underneath = await heading(page).first().textContent()
+    await context.shoot('settings-kickback-slow-open-left')
+    return measured
+  } },
+
+  'settings-kickback-spine-instant': { model: false, setup: seedStageSample, run: async context => {
+    await context.reload()
+    const page = context.page
+    await page.evaluate(() => {
+      const observer = new MutationObserver(() => {
+        const button = [...document.querySelectorAll('nav[aria-label="创作流程"] button')].find(candidate => candidate.textContent.trim() === '设置')
+        if (!button) return
+        observer.disconnect()
+        button.click()
+      })
+      observer.observe(document.body, { subtree: true, childList: true })
+    })
+    await clickOpen(page)
+    await settingsNav(page).waitFor({ state: 'visible' })
+    await page.waitForTimeout(4000)
+    await context.shoot('settings-kickback-spine-instant')
+    const measured = { settingsOpen: await settingsNav(page).isVisible(), heading: await heading(page).textContent() }
+    assert.deepEqual(measured, { settingsOpen: true, heading: 'AI 模型' })
+    return measured
+  } },
+}
