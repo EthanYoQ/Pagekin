@@ -157,14 +157,14 @@ function assertValidContinuationLimit(
     || maxContinuations < 0
     || maxContinuations > MAX_BOUNDED_CONTINUATIONS
   ) {
-    throw authorError(errorLocaleForRun(uiLocale, currentInterfaceLocale()), { note: note(`自动续写次数必须是 0 到 {MAX_BOUNDED_CONTINUATIONS} 的整数。请缩短任务或提高模型最大输出 Tokens 后重试。`, `The automatic-continuation limit must be an integer from 0 to {MAX_BOUNDED_CONTINUATIONS}. Shorten the task or increase the maximum output tokens, then try again.`, `自動で続きを書く回数は 0 から {MAX_BOUNDED_CONTINUATIONS} までの整数で指定してください。作業を短くするか、モデルの「Max output tokens」を増やしてから、もう一度お試しください。`, { MAX_BOUNDED_CONTINUATIONS }) })
+    throw authorError(errorLocaleForRun(uiLocale, currentInterfaceLocale()), { note: note(`自动续写次数必须是 0 到 {MAX_BOUNDED_CONTINUATIONS} 的整数。请缩短任务或提高模型最大输出 Tokens 后重试。`, `The automatic-continuation limit must be an integer from 0 to {MAX_BOUNDED_CONTINUATIONS}. Shorten the task or increase the maximum output tokens, then try again.`, `自動で続きを書く回数は 0 から {MAX_BOUNDED_CONTINUATIONS} までの整数で指定してください。作業を短くするか、モデルの「最大出力 token 数」を増やしてから、もう一度お試しください。`, { MAX_BOUNDED_CONTINUATIONS }) })
   }
   const modeLimit = modeContinuationLimit(mode)
   if (maxContinuations > modeLimit) {
     throw authorError(errorLocaleForRun(uiLocale, currentInterfaceLocale()), { note: note(
       '当前输出类型最多自动续写 {modeLimit} 次。请缩短本次任务、提高模型最大输出 Tokens，或拆分为更小批次后重试。',
       'This output type allows at most {modeLimit} automatic continuations. Shorten the task, increase the maximum output tokens, or split it into smaller batches and try again.',
-      'この出力形式で自動で続きを書けるのは {modeLimit} 回までです。作業を短くするか、モデルの「Max output tokens」を増やすか、作業を小分けにしてから、もう一度お試しください。',
+      'この出力形式で自動で続きを書けるのは {modeLimit} 回までです。作業を短くするか、モデルの「最大出力 token 数」を増やすか、作業を小分けにしてから、もう一度お試しください。',
       { modeLimit },
     ) })
   }

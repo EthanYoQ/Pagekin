@@ -242,15 +242,15 @@ export default function AgentInputBox() {
           }}
         >
           <div className="text-[0.7rem] px-3 pb-1 pt-1" style={{ color: 'var(--color-text-muted)' }}>
-            {text('添加上下文', 'Add context')}
+            {text('添加上下文', 'Add context', 'コンテキストを追加')}
           </div>
-          <ContextMenuItem icon={<Image size={13} />} label={text('媒体文件', 'Media file')} onClick={() => setShowContextMenu(false)} disabled />
-          <ContextMenuItem icon={<AtSign size={13} />} label={text('@提及', '@ mention')} onClick={() => {
+          <ContextMenuItem icon={<Image size={13} />} label={text('媒体文件', 'Media file', 'メディアファイル')} onClick={() => setShowContextMenu(false)} disabled />
+          <ContextMenuItem icon={<AtSign size={13} />} label={text('@提及', '@ mention', '@メンション')} onClick={() => {
             setShowContextMenu(false)
             handleInputChange(inputText + '@')
             textareaRef.current?.focus()
           }} />
-          <ContextMenuItem icon={<Workflow size={13} />} label={text('工作流命令', 'Workflow command')} onClick={() => {
+          <ContextMenuItem icon={<Workflow size={13} />} label={text('工作流命令', 'Workflow command', 'ワークフローコマンド')} onClick={() => {
             setShowContextMenu(false)
             handleInputChange('/')
             textareaRef.current?.focus()
@@ -264,7 +264,7 @@ export default function AgentInputBox() {
             value={inputText}
             onChange={e => handleInputChange(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder={text('输入消息，@ 提及，/ 使用工作流...', 'Type a message, @ mention, or / use a workflow...')}
+            placeholder={text('输入消息，@ 提及，/ 使用工作流...', 'Type a message, @ mention, or / use a workflow...', 'メッセージを入力、@でメンション、/でワークフローを選択…')}
             rows={1}
             className="w-full resize-none outline-none bg-transparent text-xs leading-relaxed px-2 py-2"
             style={{
@@ -283,7 +283,7 @@ export default function AgentInputBox() {
 
           <div ref={contextRef}>
             <ToolbarIconBtn
-              title={text('添加上下文', 'Add context')}
+              title={text('添加上下文', 'Add context', 'コンテキストを追加')}
               onClick={() => {
                 setShowModeMenu(false)
                 setShowModelMenu(false)
@@ -316,7 +316,7 @@ export default function AgentInputBox() {
               }}
             >
               <ChevronDown size={13} strokeWidth={1.5} />
-              <span className="select-none">{currentMode === 'planning' ? text('深度', 'Deep') : text('快速', 'Fast')}</span>
+              <span className="select-none">{currentMode === 'planning' ? text('深度', 'Deep', 'じっくり') : text('快速', 'Fast', 'クイック')}</span>
             </button>
 
             {showModeMenu && (
@@ -330,20 +330,20 @@ export default function AgentInputBox() {
                 }}
               >
                 <div className="text-[0.7rem] px-3 py-1" style={{ color: 'var(--color-text-muted)' }}>
-                  {text('对话模式', 'Conversation mode')}
+                  {text('对话模式', 'Conversation mode', '会話モード')}
                 </div>
                 <ModeMenuItem
                   mode="planning"
                   currentMode={currentMode}
-                  label={text('深度模式', 'Deep mode')}
-                  desc={text('先规划后执行，适合深度研究、复杂任务和协同创作', 'Plan before acting for research, complex tasks, and collaborative writing')}
+                  label={text('深度模式', 'Deep mode', 'じっくりモード')}
+                  desc={text('先规划后执行，适合深度研究、复杂任务和协同创作', 'Plan before acting for research, complex tasks, and collaborative writing', '計画を立ててから実行します。詳しい調査や複雑な作業、共同執筆に適しています。')}
                   onClick={() => { setMode('planning'); setShowModeMenu(false) }}
                 />
                 <ModeMenuItem
                   mode="fast"
                   currentMode={currentMode}
-                  label={text('快速模式', 'Fast mode')}
-                  desc={text('直接执行，适合简单快速任务', 'Act directly for simple, quick tasks')}
+                  label={text('快速模式', 'Fast mode', 'クイックモード')}
+                  desc={text('直接执行，适合简单快速任务', 'Act directly for simple, quick tasks', 'すぐに実行します。短時間で済む簡単な作業に適しています。')}
                   onClick={() => { setMode('fast'); setShowModeMenu(false) }}
                 />
               </div>
@@ -374,7 +374,7 @@ export default function AgentInputBox() {
             >
               <ChevronDown size={13} strokeWidth={1.5} className="flex-shrink-0" />
               <span className="truncate select-none">
-                {currentModel?.name ?? (chatModels.length === 0 ? text('未配置模型', 'No model configured') : text('选择模型', 'Select model'))}
+                {currentModel?.name ?? (chatModels.length === 0 ? text('未配置模型', 'No model configured', 'モデル未設定') : text('选择模型', 'Select model', 'モデルを選択'))}
               </span>
             </button>
 
@@ -391,11 +391,11 @@ export default function AgentInputBox() {
                 }}
               >
                 <div className="text-[0.7rem] px-3 py-1" style={{ color: 'var(--color-text-muted)' }}>
-                  {text('选择模型', 'Select model')}
+                  {text('选择模型', 'Select model', 'モデルを選択')}
                 </div>
                 {chatModels.length === 0 ? (
                   <div className="px-3 py-2 text-xs" style={{ color: 'var(--color-text-muted)' }}>
-                    {text('请先在设置中配置模型', 'Configure a model in Settings first')}
+                    {text('请先在设置中配置模型', 'Configure a model in Settings first', '「設定」で使用するモデルを指定してください。')}
                   </div>
                 ) : (
                   chatModels.map(model => (
@@ -431,7 +431,7 @@ export default function AgentInputBox() {
               cursor: !generating && !canSend ? 'not-allowed' : 'pointer',
               opacity: !generating && !canSend ? 0.5 : 1,
             }}
-            title={generating ? text('停止生成', 'Stop generation') : text('发送消息', 'Send message')}
+            title={generating ? text('停止生成', 'Stop generation', '生成を停止') : text('发送消息', 'Send message', 'メッセージを送信')}
           >
             {generating ? (
               <Square size={10} fill="currentColor" />
@@ -504,7 +504,7 @@ function ContextMenuItem({
     >
       <span style={{ color: 'var(--color-text-secondary)' }}>{icon}</span>
       {label}
-      {disabled && <span className="ml-auto text-[0.7rem] opacity-40">{text('即将', 'Soon')}</span>}
+      {disabled && <span className="ml-auto text-[0.7rem] opacity-40">{text('即将', 'Soon', '近日対応')}</span>}
     </button>
   )
 }

@@ -16,12 +16,12 @@ export function modelCapabilitySource(model: ModelProfile, key: keyof NonNullabl
 export type ContextWindowSource = 'manual' | 'learned' | 'endpoint' | 'preset' | 'default'
 export interface ResolvedContextWindow { tokens: number, source: ContextWindowSource }
 
-export const MODEL_VALUE_SOURCE_LABELS: Record<ContextWindowSource, readonly [string, string]> = {
-  manual: ['你填的', 'Set by you'],
-  learned: ['实测', 'Measured'],
-  endpoint: ['来自服务商', 'From provider'],
-  preset: ['内置资料', 'Built-in data'],
-  default: ['默认值', 'Default'],
+export const MODEL_VALUE_SOURCE_LABELS: Record<ContextWindowSource, readonly [string, string, string]> = {
+  manual: ['你填的', 'Set by you', '手入力'],
+  learned: ['实测', 'Measured', '実測'],
+  endpoint: ['来自服务商', 'From provider', 'プロバイダー提供'],
+  preset: ['内置资料', 'Built-in data', '組み込み資料'],
+  default: ['默认值', 'Default', 'デフォルト値'],
 }
 
 const LOCAL_DEFAULT_CONTEXT_WINDOW_TOKENS = 4_096

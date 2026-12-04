@@ -1,3 +1,4 @@
+import type { LocalizedText } from '../../i18n/core'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useProjectStore } from '../../stores/project-store'
 import { useLayoutStore } from '../../stores/layout-store'
@@ -26,13 +27,11 @@ import { CHAPTER_PHASE_TEXT, CHAPTER_RUNNING_TEXT, RESOURCE_NAMES, STAGE_NAMES, 
 import { refreshStageWork, useLandingPage, useStageView, useStageWorkRefresh, type StageView } from './use-stage-work'
 import { useStageShortcuts } from './use-stage-shortcuts'
 
-type Text = (zh: string, en: string) => string
-
 const backToLibrary = () => leaveSettingsThen(() => useLayoutStore.getState().setSidebarView('home'))
 const newBook = () => leaveSettingsThen(() => useLayoutStore.getState().openNewProject())
 const importNovel = () => leaveSettingsThen(() => useLayoutStore.getState().openImportNovel())
 
-function crumbsFor(view: StageView, library: boolean, activeName: string | undefined, text: Text): string[] {
+function crumbsFor(view: StageView, library: boolean, activeName: string | undefined, text: LocalizedText): string[] {
   if (library) return []
   const location = view.location
   if (!location) return []

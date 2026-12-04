@@ -1062,7 +1062,7 @@ export class GenerateCharactersCommand extends BaseWorkflowCommand<string> {
     ).catch((error: unknown) => {
       const attempts = this.artifactReferences.filter(reference => reference.purpose === 'character-architecture-manifest')
       if (attempts.length > MANIFEST_LENGTH_REPLACEMENTS && attempts.every(reference => reference.finishReason === 'length')) {
-        throw authorError(context.interfaceLocale, { note: note('已有角色没有变动。人物太多，模型一次写不下：到「设置」里模型的「高级设置」调大「最大输出 Tokens」再生成，或在角色名单用「粘贴 / 导入角色卡」补上。', 'Your existing characters are unchanged. The cast is too long for one model reply: raise Max output tokens in the model’s Advanced settings and generate again, or add people with Paste or import cards on the Cast page.', '登場人物が多く、一度に生成できなかったため、既存の登場人物は元のままです。設定でモデルの「Advanced settings」を開き、「Max output tokens」を増やして生成し直すか、登場人物一覧の「貼り付け／インポート」で追加してください。') })
+        throw authorError(context.interfaceLocale, { note: note('已有角色没有变动。人物太多，模型一次写不下：到「设置」里模型的「高级设置」调大「最大输出 Tokens」再生成，或在角色名单用「粘贴 / 导入角色卡」补上。', 'Your existing characters are unchanged. The cast is too long for one model reply: raise Max output tokens in the model’s Advanced settings and generate again, or add people with Paste or import cards on the Cast page.', '登場人物が多く、一度に生成できなかったため、既存の登場人物は元のままです。設定でモデルの「詳細設定」を開き、「最大出力 token 数」を増やして生成し直すか、登場人物一覧の「貼り付け／インポート」で追加してください。') })
       }
       throw error
     })
@@ -1176,7 +1176,7 @@ export class GenerateCharactersCommand extends BaseWorkflowCommand<string> {
     if (!detailExecution.ok) {
       if (detailExecution.failure.terminal) throw detailExecution.failure.terminal
       if (detailExecution.failure.reason === 'root_budget') {
-        throw authorError(context.interfaceLocale, { note: note('已有角色没有变动。人物太多，这次生成的额度（请求次数与时长）用完了：到「设置」里模型的「高级设置」调大「最大输出 Tokens」再生成，或在角色名单用「粘贴 / 导入角色卡」补上。', 'Your existing characters are unchanged. The cast used up this run’s request and time budget: raise Max output tokens in the model’s Advanced settings and generate again, or add people with Paste or import cards on the Cast page.', '登場人物が多く、生成のリクエスト数または実行時間の上限に達したため、既存の登場人物は元のままです。設定でモデルの「Advanced settings」を開き、「Max output tokens」を増やして生成し直すか、登場人物一覧の「貼り付け／インポート」で追加してください。') })
+        throw authorError(context.interfaceLocale, { note: note('已有角色没有变动。人物太多，这次生成的额度（请求次数与时长）用完了：到「设置」里模型的「高级设置」调大「最大输出 Tokens」再生成，或在角色名单用「粘贴 / 导入角色卡」补上。', 'Your existing characters are unchanged. The cast used up this run’s request and time budget: raise Max output tokens in the model’s Advanced settings and generate again, or add people with Paste or import cards on the Cast page.', '登場人物が多く、生成のリクエスト数または実行時間の上限に達したため、既存の登場人物は元のままです。設定でモデルの「詳細設定」を開き、「最大出力 token 数」を増やして生成し直すか、登場人物一覧の「貼り付け／インポート」で追加してください。') })
       }
       const diagnostic = detailExecution.failure.diagnostic
       const attempts = detailExecution.receipt.attempts.length > 0

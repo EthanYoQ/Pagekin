@@ -289,7 +289,7 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
       (_, index) => startChapter + index,
     )
     const template = await resolvePromptTemplate('chapter_blueprint_chunk', projectSession, writingLanguage)
-    if (!template) throw authorError(context.interfaceLocale, { note: note('原有蓝图未改动。找不到章节蓝图的提示词，请到设置的「提示词模板」里恢复默认后重试。', 'Your blueprints are unchanged. The chapter blueprint prompt is missing; restore its default in Settings > Prompt templates and try again.', '既存のブループリントは変更していません。章のブループリント用のプロンプトが見つかりません。設定の「Prompt templates」で既定に戻してから、もう一度お試しください。') })
+    if (!template) throw authorError(context.interfaceLocale, { note: note('原有蓝图未改动。找不到章节蓝图的提示词，请到设置的「提示词模板」里恢复默认后重试。', 'Your blueprints are unchanged. The chapter blueprint prompt is missing; restore its default in Settings > Prompt templates and try again.', '既存のブループリントは変更していません。章のブループリント用のプロンプトが見つかりません。設定の「プロンプトテンプレート」で既定に戻してから、もう一度お試しください。') })
 
     let activeRange = { startChapter, endChapter }
     const compactTaskFor = (
@@ -433,7 +433,7 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
           const partial: Failure = { code: 'DIRECTORY_PARTIAL_COMMIT', note: batchResult.failure.terminal
             ? note('已保存第 {start}–{end} 章完整蓝图。第 {from}–{to} 章的请求超出了模型能接受的长度，这几章没有生成。请换用上下文更长的模型、调低最大输出 Tokens 或精简要求，再生成这几章。',
               'Saved complete blueprints for chapters {start}–{end}. The request for chapters {from}–{to} was longer than the model accepts, so those chapters were not generated. Switch to a model with a longer context, lower Max output tokens, or shorten the request, then generate them again.',
-              '第 {start}–{end} 章のブループリントは保存済みですが、第 {from}–{to} 章はリクエストがモデルの入力上限を超えたため生成できませんでした。入力上限の大きいモデルに替えるか、「Max output tokens」を減らすか、指示を短くして、未生成の章をもう一度生成してください。', chapters)
+              '第 {start}–{end} 章のブループリントは保存済みですが、第 {from}–{to} 章はリクエストがモデルの入力上限を超えたため生成できませんでした。入力上限の大きいモデルに替えるか、「最大出力 token 数」を減らすか、指示を短くして、未生成の章をもう一度生成してください。', chapters)
             : note('已保存第 {start}–{end} 章完整蓝图；第 {from}–{to} 章未完成。原运行的候选与失败原因已保留。',
               'Saved complete blueprints for chapters {start}–{end}; chapters {from}–{to} remain incomplete. The original run retains its candidates and failure reason.',
               '第 {start}–{end} 章のブループリントは保存済みですが、第 {from}–{to} 章は未完成です。元の実行の候補と失敗理由は残っています。', chapters) }
