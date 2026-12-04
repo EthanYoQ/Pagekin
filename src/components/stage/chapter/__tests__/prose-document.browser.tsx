@@ -211,3 +211,18 @@ describe('长恢复候选', () => {
     expect(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)).toBe(input)
   })
 })
+
+describe('字数单位跟作品写作语言走', () => {
+  it.each([
+    ['en-US', 'zh-CN', 'zh-CN', 'The tide fell early.', '4 词'],
+    ['en-US', 'ja-JP', 'en-US', 'The tide fell early.', '4語'],
+    ['zh-CN', 'en-US', 'en-US', candidate.visibleText, '10 characters'],
+  ] as const)('%s 作品在 %s 界面显示 %s', async (writingLanguage, interfaceLocale, locale, content, shown) => {
+    useProjectStore.setState(state => ({ currentProject: { ...state.currentProject!, novelConfig: { writingLanguage } } as ProjectData }))
+    useLocaleStore.setState({ interfaceLocale, locale })
+    useEditorStore.setState({ tabs: [{ id: 'recovery:candidate-1', name: '恢复候选', type: 'chapter', filePath: 'ai-novel://recovery/candidate-1',
+      content, savedContent: content, dirty: false, projectKey: session.projectPath }], activeTabId: 'recovery:candidate-1' })
+    await act(async () => root!.render(<StageWorkspace library={false} focus={false} />))
+    await vi.waitFor(() => expect(host!.querySelector('.stage-doc-meta')?.textContent).toBe(shown))
+  })
+})

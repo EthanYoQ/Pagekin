@@ -4,6 +4,8 @@ import {
   DRAFT_UNIT_ALGORITHM_VERSION,
   countDraftUnits,
   draftTargetUnitRange,
+  draftUnitName,
+  draftUnitsText,
 } from '../draft-units'
 
 describe('draft unit counting', () => {
@@ -39,5 +41,34 @@ describe('draft unit counting', () => {
   it('defines the inclusive persisted draft target range', () => {
     expect(draftTargetUnitRange(2000)).toEqual({ minimum: 1400, maximum: 2600 })
     expect(() => draftTargetUnitRange(0)).toThrow('DRAFT_TARGET_UNITS_INVALID')
+  })
+})
+
+describe('draft unit names follow the writing language in every interface language', () => {
+  it.each([
+    ['en-US', 'zh-CN', 600, '600 词'],
+    ['en-US', 'en-US', 600, '600 words'],
+    ['en-US', 'en-US', 1, '1 word'],
+    ['en-US', 'ja-JP', 600, '600語'],
+    ['zh-CN', 'zh-CN', 600, '600 字'],
+    ['zh-CN', 'en-US', 600, '600 characters'],
+    ['zh-CN', 'en-US', 1, '1 character'],
+    ['zh-CN', 'ja-JP', 600, '600字'],
+  ] as const)('%s work in %s interface shows %i as %s', (language, locale, count, shown) => {
+    expect(draftUnitsText(count, language, locale)).toBe(shown)
+  })
+
+  it('keeps a formatted number while pluralizing by the raw count', () => {
+    expect(draftUnitsText(1200, 'en-US', 'en-US', '1,200')).toBe('1,200 words')
+  })
+
+  it.each([
+    ['en-US', 'zh-CN', '词'],
+    ['en-US', 'en-US', 'words'],
+    ['en-US', 'ja-JP', '語'],
+    ['zh-CN', 'en-US', 'characters'],
+    ['zh-CN', 'ja-JP', '字'],
+  ] as const)('names the %s unit in %s interface as %s', (language, locale, name) => {
+    expect(draftUnitName(language, locale)).toBe(name)
   })
 })
