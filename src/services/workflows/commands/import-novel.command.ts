@@ -789,8 +789,13 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       const errorCode = codeOf(batch.failure.failure)
       if (errorCode) callbacks.log(text(`蓝图推演停止原因：${errorCode}`, `Blueprint inference stop reason: ${errorCode}`))
       if (batch.failure.detail) callbacks.log(text(`蓝图推演诊断：${batch.failure.detail}`, `Blueprint inference diagnostic: ${batch.failure.detail}`))
+      const reason = failureText(context.interfaceLocale, batch.failure.failure)
+      callbacks.log(text(`蓝图推演没完成：${reason}`, `Blueprint inference did not finish: ${reason}`))
       const stopped = errorCode && importStopFailure(errorCode, batch.failure.code === 'deadline', importRunPurpose(context))
-      throw authorError(context.interfaceLocale, { note: note('蓝图推演失败', 'Blueprint inference failed.', 'ブループリントの推定に失敗しました。'), because: stopped || batch.failure.failure })
+      if (stopped) throw authorError(context.interfaceLocale, stopped)
+      if (errorCode) throw authorError(context.interfaceLocale, { note: note('蓝图推演失败', 'Blueprint inference failed.', 'ブループリントの推定に失敗しました。'), because: batch.failure.failure })
+      throw authorError(context.interfaceLocale, { note: catalogNote(importRunPurpose(context) === 'author-manuscript'
+        ? 'error.authorBlueprintNotInferred' : 'error.importBlueprintNotInferred') })
     }
 
     this.assertNotCancelled(context)

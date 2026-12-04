@@ -189,7 +189,7 @@ describe('蓝图反推失败：说明保住了什么、出了什么问题、能�
     const context = blueprintContext(runLocale, interfaceLocale)
     context.data.importRunPurpose = purpose
     const shownLocale = errorLocaleForRun(runLocale, shown(interfaceLocale))
-    const expected = BLUEPRINT_NOT_INFERRED[purpose][shownLocale]
+    const expected = BLUEPRINT_NOT_INFERRED[purpose][shownLocale as InterfaceLocale]
 
     const thrown = await fail(context)
 
