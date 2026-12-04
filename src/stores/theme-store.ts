@@ -11,6 +11,7 @@ export interface FontOption {
   id: FontId
   label: string
   labelEn: string
+  labelJa: string
   desc: string
   descEn: string
   family: string
@@ -23,6 +24,7 @@ export const FONT_OPTIONS: FontOption[] = [
     id: 'inter',
     label: 'Inter',
     labelEn: 'Inter',
+    labelJa: 'Inter',
     desc: '精心设计的现代 UI 字体，英文排版优秀，界面首选',
     descEn: 'A modern UI font designed for clear English interfaces',
     family: "'Inter', system-ui, sans-serif",
@@ -33,6 +35,7 @@ export const FONT_OPTIONS: FontOption[] = [
     id: 'noto-sans-sc',
     label: '思源黑体',
     labelEn: 'Noto Sans SC',
+    labelJa: '源ノ角ゴシック',
     desc: '黑体风格，中英文兼顾，简洁现代，科幻都市题材适用',
     descEn: 'A clean modern sans serif for Chinese and English text',
     family: "'Noto Sans SC', sans-serif",
@@ -43,6 +46,7 @@ export const FONT_OPTIONS: FontOption[] = [
     id: 'lxgw-wenkai',
     label: '霞鹜文楷',
     labelEn: 'LXGW WenKai',
+    labelJa: '霞鶩文楷',
     desc: '楷体风格，温润典雅，最适合中文小说写作',
     descEn: 'A warm, elegant typeface suited to literary writing',
     family: "'LXGW WenKai', serif",
@@ -53,6 +57,7 @@ export const FONT_OPTIONS: FontOption[] = [
     id: 'noto-serif-sc',
     label: '思源宋体',
     labelEn: 'Noto Serif SC',
+    labelJa: '源ノ明朝',
     desc: '宋体风格，字形端正，印刷质感强，正式文稿首选',
     descEn: 'A formal serif with a print-like reading experience',
     family: "'Noto Serif SC', serif",
@@ -63,6 +68,7 @@ export const FONT_OPTIONS: FontOption[] = [
     id: 'system',
     label: '系统默认',
     labelEn: 'System UI',
+    labelJa: 'システム標準',
     desc: 'macOS 使用苹方/SF Pro，原生手感，无需字体文件',
     descEn: 'Uses the operating system interface font with no extra files',
     family: 'system-ui, -apple-system, sans-serif',

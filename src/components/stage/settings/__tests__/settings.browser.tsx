@@ -408,7 +408,7 @@ describe('设置页', () => {
     expect(saved).toEqual([{ locale: 'ja-JP' }])
     expect(document.documentElement.lang).toBe('ja-JP')
     expect(select().value).toBe('ja-JP')
-    expect(host!.textContent).toContain('Interface language')
+    expect(host!.textContent).toContain('表示言語')
     expect(useLocaleStore.getState().t('error.projectNotOpen')).toBe('先にプロジェクトを開いてください。')
 
     await choose('zh-CN')
@@ -530,10 +530,10 @@ describe('设置页', () => {
     win.aiNovelAPI!.invoke = async (channel, ...args) => channel === 'prompt:load-global' ? { templates: [], diagnostics: [] } : base(channel, ...args)
     useLayoutStore.setState({ settingsSection: 'prompts' })
     await mount()
-    const row = locale === 'zh-CN' ? '全文配置生成' : 'Full configuration'
+    const row = locale === 'zh-CN' ? '全文配置生成' : locale === 'ja-JP' ? '作品全体の設定を生成' : 'Full configuration'
     await page.getByRole('button', { name: new RegExp(row) }).first().click()
     await page.getByRole('textbox').first().fill('只属于这一种语言的草稿')
-    await page.getByRole('combobox', { name: locale === 'zh-CN' ? '编辑的写作语言' : 'Writing language to edit' }).selectOptions('en-US')
+    await page.getByRole('combobox', { name: locale === 'zh-CN' ? '编辑的写作语言' : locale === 'ja-JP' ? '編集対象の執筆言語' : 'Writing language to edit' }).selectOptions('en-US')
     const dialog = () => document.querySelector('[role="dialog"]')
     await vi.waitFor(() => expect(dialog()?.textContent).toContain(consequence))
     expect(dialog()?.textContent).toContain(recoverability)

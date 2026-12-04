@@ -29,7 +29,7 @@ function useRequiredState(spec: SettingsPageSpec): RequiredState | null {
   const text = useLocaleStore(s => s.text)
   const missing = useLLMStore(s => s.loaded && spec.required !== undefined && spec.required.missing(s))
   if (!spec.required) return null
-  return { missing, label: missing ? text('未配置', 'Not set') : text('必需', 'Required') }
+  return { missing, label: missing ? text('未配置', 'Not set', '未設定') : text('必需', 'Required', '必須') }
 }
 
 function RequiredMark({ state, decorative }: { state: RequiredState; decorative?: boolean }) {
@@ -151,10 +151,10 @@ export default function StageSettings({ library }: { library: boolean }) {
 
   return (
     <div className="stage-settings">
-      <nav className="stage-set-nav" aria-label={text('设置分组', 'Settings sections')}>
+      <nav className="stage-set-nav" aria-label={text('设置分组', 'Settings sections', '設定グループ')}>
         <Button variant="text" size="sm" className="stage-set-back" onClick={close}>
           <ArrowLeft size={14} aria-hidden="true" />
-          {library ? text('返回书房', 'Back to library') : text('返回作品', 'Back to the book')}
+          {library ? text('返回书房', 'Back to library', '本棚に戻る') : text('返回作品', 'Back to the book', '作品に戻る')}
         </Button>
         <select
           className="stage-select stage-set-pages"
@@ -168,7 +168,7 @@ export default function StageSettings({ library }: { library: boolean }) {
             </optgroup>
           ))}
         </select>
-        <p className="stage-set-nav-title">{text('设置', 'Settings')}</p>
+        <p className="stage-set-nav-title">{text('设置', 'Settings', '設定')}</p>
         {SETTINGS_GROUPS.map(group => (
           <div key={group.id} className="stage-set-group" role="group" aria-label={text(...group.name)}>
             <p className="stage-set-group-label" aria-hidden="true">{text(...group.name)}</p>
@@ -178,7 +178,7 @@ export default function StageSettings({ library }: { library: boolean }) {
       </nav>
       <div className="stage-set-body" ref={bodyRef}>
         <div className="stage-set-inner">
-          <ErrorBoundary key={page} fallbackLabel={text('设置页渲染失败', 'Settings failed to render')}>
+          <ErrorBoundary key={page} fallbackLabel={text('设置页渲染失败', 'Settings failed to render', '設定ページを表示できませんでした。')}>
             <PageBody page={page} />
           </ErrorBoundary>
         </div>
@@ -186,11 +186,11 @@ export default function StageSettings({ library }: { library: boolean }) {
       <DangerConfirm
         open={pendingLeave !== null}
         onOpenChange={open => { if (!open) settleSettingsLeave(false) }}
-        title={text('放弃未保存的修改？', 'Discard unsaved changes?')}
+        title={text('放弃未保存的修改？', 'Discard unsaved changes?', '未保存の変更を破棄しますか？')}
         consequence={text(...discardCopy.consequence)}
         recoverability={text(...discardCopy.recoverability)}
-        confirmLabel={text('放弃修改', 'Discard changes')}
-        cancelLabel={text('继续编辑', 'Keep editing')}
+        confirmLabel={text('放弃修改', 'Discard changes', '変更を破棄')}
+        cancelLabel={text('继续编辑', 'Keep editing', '編集を続ける')}
         onConfirm={() => settleSettingsLeave(true)}
       />
     </div>

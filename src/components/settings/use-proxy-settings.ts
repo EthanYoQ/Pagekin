@@ -49,7 +49,7 @@ export function useProxySettings() {
     } catch (error) {
       setSaved(false)
       const reason = displayedErrorMessage(currentInterfaceLocale(), error)
-      setSaveError(text(`代理配置保存失败：${reason}`, `Could not save proxy settings: ${reason}`))
+      setSaveError(text(`代理配置保存失败：${reason}`, `Could not save proxy settings: ${reason}`, `プロキシ設定を保存できませんでした：${reason}`))
     } finally {
       setSaving(false)
     }
