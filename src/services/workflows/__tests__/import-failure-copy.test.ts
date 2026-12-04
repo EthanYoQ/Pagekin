@@ -14,7 +14,7 @@ import { useLLMStore } from '../../../stores/llm-store'
 import { useWorkflowStore, type WorkflowContext, type WorkflowRun } from '../../../stores/workflow-store'
 import { runFailure } from '../../../components/run/run-failure'
 import { shown } from '../../../i18n/__tests__/shown-locale'
-import { failureText, wireFailure } from '../../../i18n/app-errors'
+import { failureText, importFailureRecordOf, reasonOf, wireFailure } from '../../../i18n/app-errors'
 import { copyLocale, errorLocaleForRun } from '../../../i18n/core'
 import type { InterfaceLocale, Locale } from '../../../i18n/types'
 
@@ -98,7 +98,16 @@ function blueprintContext(runLocale: Locale, interfaceLocale: InterfaceLocale): 
 }
 
 async function blueprintFailure(rejection: () => unknown, context: WorkflowContext, cancelFirst = false): Promise<unknown> {
-  const sessionStub = { complete: vi.fn(async () => { if (cancelFirst) context.cancelled = true; throw rejection() }) }
+  return blueprintRun(async () => { if (cancelFirst) context.cancelled = true; throw rejection() }, context)
+}
+
+async function blueprintReply(content: string, context: WorkflowContext): Promise<unknown> {
+  return blueprintRun(async () => ({ status: 'completed', finishReason: 'stop', content,
+    receipt: { purpose: 'import-chapter-blueprints', finishReason: 'stop', budget: { requestedOutputTokens: 1 } } }), context)
+}
+
+async function blueprintRun(complete: () => Promise<unknown>, context: WorkflowContext): Promise<unknown> {
+  const sessionStub = { complete: vi.fn(complete) }
   const runtime = { execute: (operation: (scope: { session: typeof sessionStub }) => Promise<unknown>) => operation({ session: sessionStub }) }
   return new InferBlueprintsPerChapterCommand({ createRuntime: async () => runtime } as never)
     .execute({ step: {} as never, context, callbacks: { log: vi.fn(), setProgress: vi.fn(), appendText: vi.fn() } })
@@ -147,11 +156,45 @@ describe('导入停下的原因随导入运行语言', () => {
 
     const thrown = await blueprintFailure(() => new Error('ROOT_BUDGET_EXHAUSTED'), context)
 
-    const summary = runLocale === 'zh-CN' ? '蓝图推演失败：' : 'Blueprint inference failed'
-    for (const line of await onRunCard(thrown, runLocale, interfaceLocale)) {
-      expect(line.startsWith(summary)).toBe(true)
-      expect(line.endsWith(expected)).toBe(true)
-    }
+    for (const line of await onRunCard(thrown, runLocale, interfaceLocale)) expect(line).toBe(expected)
+  })
+})
+
+const BLUEPRINT_NOT_INFERRED = {
+  'author-manuscript': {
+    'zh-CN': '原稿正文和已反推的内容都已保存，剩下章节的蓝图这次没能反推出来。在导入对话框里点「继续导入」接着反推，或在蓝图页手动补齐。',
+    'en-US': 'Your manuscript text and everything inferred so far are saved, but blueprints for the remaining chapters could not be inferred this time. Choose Continue import in the import dialog to resume, or fill in the Blueprint page yourself.',
+    'ja-JP': '原稿の本文とここまでの推定結果は保存済みですが、残りの章のブループリントは今回推定できませんでした。取り込みダイアログの「取り込みを再開」で続けるか、「ブループリント」のページで手動で補ってください。',
+  },
+  reference: {
+    'zh-CN': '已导入的内容都已保存，剩下章节的蓝图这次没能推演出来。在导入对话框里点「继续导入」接着推演。',
+    'en-US': 'Everything imported so far is saved, but blueprints for the remaining chapters could not be inferred this time. Choose Continue import in the import dialog to resume.',
+    'ja-JP': 'ここまで取り込んだ内容は保存済みですが、残りの章のブループリントは今回推定できませんでした。取り込みダイアログの「取り込みを再開」で続けてください。',
+  },
+} as const
+
+describe('蓝图反推失败：说明保住了什么、出了什么问题、能怎么办', () => {
+  const missingChapter = (context: WorkflowContext) => blueprintReply(JSON.stringify({ blueprints: [] }), context)
+  const requestsUsedUp = (context: WorkflowContext) => blueprintFailure(() => new GenerationHarnessError('ATTEMPT_BUDGET_EXHAUSTED', '生成会话已用尽请求次数。'), context)
+
+  it.each([
+    ['author-manuscript', 'zh-CN', 'zh-CN', '输出缺章', missingChapter],
+    ['author-manuscript', 'en-US', 'en-US', '输出缺章', missingChapter],
+    ['author-manuscript', 'en-US', 'ja-JP', '输出缺章', missingChapter],
+    ['reference', 'zh-CN', 'zh-CN', '输出缺章', missingChapter],
+    ['reference', 'en-US', 'ja-JP', '输出缺章', missingChapter],
+    ['author-manuscript', 'zh-CN', 'zh-CN', '请求次数用完', requestsUsedUp],
+    ['reference', 'en-US', 'en-US', '请求次数用完', requestsUsedUp],
+  ] as const)('%s，运行 %s、界面 %s，%s：运行卡片和存下的失败都是这句', async (purpose, runLocale, interfaceLocale, _label, fail) => {
+    const context = blueprintContext(runLocale, interfaceLocale)
+    context.data.importRunPurpose = purpose
+    const shownLocale = errorLocaleForRun(runLocale, shown(interfaceLocale))
+    const expected = BLUEPRINT_NOT_INFERRED[purpose][shownLocale]
+
+    const thrown = await fail(context)
+
+    expect(await onRunCard(thrown, runLocale, interfaceLocale)).toEqual([expected, expected])
+    expect(failureText(shownLocale, wireFailure(importFailureRecordOf(reasonOf(thrown))))).toBe(expected)
   })
 })
 
@@ -182,20 +225,14 @@ describe('导入取消判定不变', () => {
 })
 
 describe('导入失败的英文说明不含中文原因或裸码', () => {
-  it.each([
-    ['en-US', 'Blueprint inference failed'],
-    ['ja-JP', 'ブループリントの推定に失敗しました。'],
-  ] as const)('英文运行、界面 %s：蓝图推演用尽请求次数', async (interfaceLocale, summary) => {
-    const thrown = await blueprintFailure(() => new GenerationHarnessError('ATTEMPT_BUDGET_EXHAUSTED', '生成会话已用尽请求次数。'), blueprintContext('en-US', interfaceLocale))
+  it('英文运行、英文界面：蓝图推演用尽请求次数', async () => {
+    const thrown = await blueprintFailure(() => new GenerationHarnessError('ATTEMPT_BUDGET_EXHAUSTED', '生成会话已用尽请求次数。'), blueprintContext('en-US', 'en-US'))
 
-    const lines = await onRunCard(thrown, 'en-US', interfaceLocale)
+    const lines = await onRunCard(thrown, 'en-US', 'en-US')
     expect(lines.length).toBeGreaterThan(0)
     for (const line of lines) {
-      expect(line.startsWith(summary)).toBe(true)
-      const reason = line.slice(summary.length)
-      if (interfaceLocale === 'ja-JP') expect(reason).toBe('今回の生成でリクエスト回数の上限に達しました。')
-      else expect(reason).not.toMatch(HAN)
-      expect(reason).not.toMatch(BARE_CODE)
+      expect(line).not.toMatch(HAN)
+      expect(line).not.toMatch(BARE_CODE)
     }
   })
 

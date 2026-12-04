@@ -326,7 +326,7 @@ describe('InferBlueprintsPerChapterCommand', () => {
       .execute({ step: {}, context: createContext(), callbacks: { ...callbacks, log } })
       .catch((error: Error) => error)
 
-    expect((failure as Error).message).toBe(`蓝图推演失败：${failureText(shown('zh-CN'), importStopFailure('ROOT_BUDGET_EXHAUSTED'))}`)
+    expect((failure as Error).message).toBe(failureText(shown('zh-CN'), importStopFailure('ROOT_BUDGET_EXHAUSTED')))
     expect((failure as Error).message).not.toContain('ROOT_BUDGET_EXHAUSTED')
     expect(log.mock.calls.flat().some(line => String(line).includes('ROOT_BUDGET_EXHAUSTED'))).toBe(true)
   })
@@ -358,7 +358,7 @@ describe('InferBlueprintsPerChapterCommand', () => {
       .catch((error: Error) => error)
 
     expect(isWorkflowCancellation(failure)).toBe(false)
-    expect((failure as Error).message).toBe(`蓝图推演失败：${failureText(shown('zh-CN'), importStopFailure('ROOT_BUDGET_EXHAUSTED'))}`)
+    expect((failure as Error).message).toBe(failureText(shown('zh-CN'), importStopFailure('ROOT_BUDGET_EXHAUSTED')))
   })
 
   it('does not point an English request-limit stop at the token settings', async () => {
@@ -387,7 +387,7 @@ describe('InferBlueprintsPerChapterCommand', () => {
       .execute({ step: {}, context: createContext(), callbacks })
       .catch((error: Error) => error)
 
-    expect((failure as Error).message).toBe(`蓝图推演失败：${failureText(shown('zh-CN'), importStopFailure('GENERATION_STORAGE_FAILED'))}`)
+    expect((failure as Error).message).toBe(failureText(shown('zh-CN'), importStopFailure('GENERATION_STORAGE_FAILED')))
     expect((failure as Error).message).toContain('继续导入')
   })
 
@@ -402,7 +402,7 @@ describe('InferBlueprintsPerChapterCommand', () => {
       .execute({ step: {}, context, callbacks })
       .catch((error: Error) => error)
 
-    expect((failure as Error).message).toBe(`蓝图推演失败：${failureText(shown('zh-CN'), importStopFailure('ROOT_BUDGET_EXHAUSTED', false, 'author-manuscript'))}`)
+    expect((failure as Error).message).toBe(failureText(shown('zh-CN'), importStopFailure('ROOT_BUDGET_EXHAUSTED', false, 'author-manuscript')))
     expect((failure as Error).message).not.toContain('重新开始')
   })
 
@@ -434,7 +434,7 @@ describe('InferBlueprintsPerChapterCommand', () => {
       step: {},
       context: createContext(),
       callbacks,
-    })).rejects.toThrow(/^蓝图推演失败：模型返回的内容格式不对$/u)
+    })).rejects.toThrow(/^已导入的内容都已保存，剩下章节的蓝图这次没能推演出来。在导入对话框里点「继续导入」接着推演。$/u)
     expect(vi.mocked(callbacks.log)).toHaveBeenCalledWith(expect.stringContaining('code=missing_field path=blueprints[0].relationships[0].relation field=relation'))
 
     expect(generateStream).toHaveBeenCalledOnce()
@@ -1158,7 +1158,7 @@ describe('导入 slot 的输出没通过校验', () => {
   it('蓝图输出缺章被拒：丢弃这个运行的全部候选，「继续导入」才会重新请求这一批', async () => {
     const { runtime, discarded, context } = mainOwnedImport(JSON.stringify({ blueprints: [] }))
     await expect(new RuntimeInferBlueprintsPerChapterCommand({ createRuntime: async () => runtime } as never)
-      .execute({ step: {}, context, callbacks })).rejects.toThrow(/^蓝图推演失败：模型返回的内容格式不对$/u)
+      .execute({ step: {}, context, callbacks })).rejects.toThrow(/^已导入的内容都已保存，剩下章节的蓝图这次没能推演出来。在导入对话框里点「继续导入」接着推演。$/u)
     expect(discarded()).toEqual(['artifact-1', 'artifact-2'])
   })
 
@@ -1266,7 +1266,7 @@ describe('导入 slot 的输出没通过校验', () => {
       return answer(channel, ...args)
     })
     await expect(new RuntimeInferBlueprintsPerChapterCommand({ createRuntime: async () => runtime } as never)
-      .execute({ step: {}, context, callbacks })).rejects.toThrow(/^蓝图推演失败：模型返回的内容格式不对$/u)
+      .execute({ step: {}, context, callbacks })).rejects.toThrow(/^已导入的内容都已保存，剩下章节的蓝图这次没能推演出来。在导入对话框里点「继续导入」接着推演。$/u)
     expect(discarded()).toEqual(['artifact-1', 'artifact-2'])
     expect(vi.mocked(callbacks.log)).toHaveBeenCalledWith(expect.stringContaining('丢弃没通过校验的导入输出失败'))
     expect(vi.mocked(callbacks.log).mock.calls.flat().join('\n')).not.toContain('IPC 断开')
