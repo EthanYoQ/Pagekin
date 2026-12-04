@@ -174,25 +174,34 @@ describe('命令式弹窗', () => {
 
   it('关掉命令式弹窗时先淡出，淡完才拿到结果；减少动态效果时立即', async () => {
     let answer: boolean | undefined
-    await act(async () => { void confirm('切换项目？').then(value => { answer = value }) })
-    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
-    await userEvent.keyboard('{Escape}')
-    await wait(40)
-    expect(dialog.dataset.state).toBe('closed')
-    expect(dialog.isConnected).toBe(true)
-    expect(answer).toBeUndefined()
-    await promptClosed()
-    expect(dialog.isConnected).toBe(false)
-    expect(answer).toBe(false)
-
-    await withReducedMotion(async () => {
-      answer = undefined
+    const fadeEnds: { state?: string, connected: boolean, answer?: boolean }[] = []
+    const recordFadeEnd = (event: AnimationEvent) => {
+      const target = event.target as HTMLElement
+      if (event.animationName === 'pi-vanish' && target.matches('[role="dialog"]')) {
+        fadeEnds.push({ state: target.dataset.state, connected: target.isConnected, answer })
+      }
+    }
+    document.addEventListener('animationend', recordFadeEnd, true)
+    try {
       await act(async () => { void confirm('切换项目？').then(value => { answer = value }) })
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
       await userEvent.keyboard('{Escape}')
-      await wait(40)
-      expect(answer).toBe(false)
-      expect(document.querySelector('[role="dialog"]')).toBeNull()
-    })
+      await vi.waitFor(async () => { await wait(0); expect(answer).toBe(false) }, { timeout: 5000 })
+      expect(fadeEnds).toEqual([{ state: 'closed', connected: true, answer: undefined }])
+      expect(dialog.isConnected).toBe(false)
+
+      fadeEnds.length = 0
+      await withReducedMotion(async () => {
+        answer = undefined
+        await act(async () => { void confirm('切换项目？').then(value => { answer = value }) })
+        await userEvent.keyboard('{Escape}')
+        await vi.waitFor(async () => { await wait(0); expect(answer).toBe(false) }, { timeout: 5000 })
+        expect(fadeEnds).toEqual([])
+        expect(document.querySelector('[role="dialog"]')).toBeNull()
+      })
+    } finally {
+      document.removeEventListener('animationend', recordFadeEnd, true)
+    }
   })
 
   it('两个 confirm 同时开着：Esc 只关上面那个，各自拿到自己的结果', async () => {
