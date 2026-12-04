@@ -8,6 +8,7 @@ import { CHARACTER_STATE_TEXT_FIELDS } from '../../src/shared/character-roster'
 import { validThreadOutcome } from '../../src/shared/chapter-goal-review'
 import { writtenChapterThreadTasks } from '../../src/shared/narrative-thread'
 import { readPortableCurrentAuthority } from './portable-current-authority'
+import { physicalPath } from './physical-path'
 import { parsePortableRuntimeFreeze, readPortableRuntimeFreeze } from './portable-runtime-freeze'
 
 import type { PortableExportPhase, ProjectSessionContext } from '../../src/shared/ipc-channels'
@@ -347,12 +348,12 @@ function recordOwnedFileIfPresent(attempt: OwnedAttempt, file: string): void {
   recordOwnedFile(attempt, file)
 }
 
-function cleanupAttempt(attempt: OwnedAttempt): void {
+function cleanupAttempt(attempt: OwnedAttempt, stagedArchivePath: string, targetPath: string): void {
   for (const [file, identity] of [...attempt.files].reverse()) {
     ignoreFailureSync(`Failed to clean up archive file ${file}`, () => {
       const actual = fs.lstatSync(file, { bigint: true })
       if (actual.isFile() && !actual.isSymbolicLink() && sameObject(identity, actual)
-        && normalizedPath(fs.realpathSync.native(file)) === normalizedPath(file)) fs.unlinkSync(file)
+        && physicalPath(file, actual, file === stagedArchivePath ? targetPath : undefined)) fs.unlinkSync(file)
     })
   }
   if (attempt.callerOwnsRoot) return
@@ -1163,11 +1164,11 @@ function publishStagedArchive(stagedArchivePath: string, targetPath: string): fs
   }
   const published = fs.lstatSync(targetPath, { bigint: true })
   if (!published.isFile() || published.isSymbolicLink() || !sameObject(staged, published)
-    || normalizedPath(fs.realpathSync.native(targetPath)) !== normalizedPath(targetPath)) {
+    || !physicalPath(targetPath, published, stagedArchivePath)) {
     ignoreFailureSync(`Failed to clean up published archive ${targetPath}`, () => {
       const current = fs.lstatSync(targetPath, { bigint: true })
       if (current.isFile() && !current.isSymbolicLink() && sameObject(staged, current)
-        && normalizedPath(fs.realpathSync.native(targetPath)) === normalizedPath(targetPath)) fs.unlinkSync(targetPath)
+        && physicalPath(targetPath, current, stagedArchivePath)) fs.unlinkSync(targetPath)
     })
     throw new PortableProjectArchiveError('PORTABLE_ARCHIVE_INVALID')
   }
@@ -1250,6 +1251,7 @@ async function exportPortableProjectOnce(input: ExportPortableProjectInput, sour
   const createdAt = (input.now?.() ?? new Date()).toISOString()
   const attempt = prepareAttempt(attemptParent, input.attemptRoot)
   const attemptRoot = attempt.root
+  const stagedArchivePath = path.join(attemptRoot, 'portable-project.archive')
   try {
     const sourceSnapshotPath = path.join(attemptRoot, 'source.db')
     const gate = input.withSourceGate ?? withKnowledgeSourceGate
@@ -1423,7 +1425,6 @@ async function exportPortableProjectOnce(input: ExportPortableProjectInput, sour
       transferReceiptIds: [transferAuthority.receiptId, ...(provided.transferReceiptIds ?? [])],
       historyProjectionIds,
     }
-    const stagedArchivePath = path.join(attemptRoot, 'portable-project.archive')
     input.onProgress?.('package', round)
     const archiveReceipt = await assetPhase(() => {
       for (const sourcePath of projectSources) assertSourceStillOwned(sourcePath)
@@ -1456,6 +1457,6 @@ async function exportPortableProjectOnce(input: ExportPortableProjectInput, sour
       ...(sanitized.omittedReviewCycles.length ? { omittedReviewCycles: sanitized.omittedReviewCycles } : {}),
     }
   } finally {
-    cleanupAttempt(attempt)
+    cleanupAttempt(attempt, stagedArchivePath, targetPath)
   }
 }

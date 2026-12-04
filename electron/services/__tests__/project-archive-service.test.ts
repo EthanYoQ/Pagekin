@@ -28,6 +28,7 @@ import { logicalTableName } from '../../migrations/m07-chapter-recycle'
 import { restorePortableProject } from '../project-restore-service'
 import { readPortableRuntimeFreeze } from '../portable-runtime-freeze'
 import { createPortableProjectAssetProvider } from '../portable-project-assets'
+import { withReFsHardLinkNames } from './refs-hard-link-fixture'
 import { ReviewRevisionGeneration } from '../review-revision-generation'
 import { GenerationRunRepository, textHash } from '../../repositories/generation-run-repository'
 import { captureReviewRevisionContext } from '../review-revision-context'
@@ -2258,5 +2259,42 @@ describe('修稿续写过一次的审修循环照样能导出（#702）', () => 
       expect(projected).not.toBeNull()
       expect(JSON.parse(projected!)).toEqual({ artifactIdentity: original.artifactIdentity, result: { finishReason: 'length' } })
     } finally { portable.close() }
+  })
+})
+
+describe('导出到 ReFS 卷：硬链接解析成另一条链接的名字（#1014）', () => {
+  it.each(['existing', 'created'] as const)('导出位置只留导出文件，存档完整（realpath 报 %s 那条链接）', async reports => {
+    const f = fixture()
+    const exportDirectory = path.join(f.base, '导出位置')
+    fs.mkdirSync(exportDirectory)
+    const targetArchivePath = path.join(exportDirectory, 'backup.ainovel')
+    const restore = withReFsHardLinkNames(reports)
+    let receipt: Awaited<ReturnType<typeof exportPortableProject>>
+    try {
+      receipt = await exportPortableProject(input(f, provider([providedFile('knowledge/世界观.txt', '城门只在雨夜开启。', 'knowledge-source')]), {
+        attemptParentPath: exportDirectory,
+        targetArchivePath,
+      }))
+    } finally { restore() }
+    expect(fs.readdirSync(exportDirectory)).toEqual(['backup.ainovel'])
+    expect(receipt.targetSha256).toBe(hash(fs.readFileSync(targetArchivePath)))
+    const unpacked = await extractPortableProjectArchive({ archivePath: targetArchivePath, stagingParentPath: f.extractParent })
+    expect(fs.readFileSync(path.join(unpacked.stagingPath, 'knowledge', '世界观.txt'), 'utf8')).toBe('城门只在雨夜开启。')
+    for (const entry of unpacked.manifest.entries) {
+      const bytes = fs.readFileSync(path.join(unpacked.stagingPath, ...entry.path.split('/')))
+      expect({ path: entry.path, byteSize: bytes.length, sha256: hash(bytes) }).toEqual({ path: entry.path, byteSize: entry.byteSize, sha256: entry.sha256 })
+    }
+  })
+
+  it('发布后的存档解析到无关文件：仍按无效拒绝', async () => {
+    const f = fixture()
+    const realpath = fs.realpathSync.native
+    const target = path.resolve(f.target)
+    const spy = vi.spyOn(fs.realpathSync, 'native').mockImplementation(((file: fs.PathLike, options?: unknown) =>
+      path.resolve(String(file)) === target ? realpath(f.databasePath) : realpath(file, options as fs.EncodingOption)
+    ) as typeof fs.realpathSync.native)
+    try {
+      await expect(exportPortableProject(input(f))).rejects.toThrow('PORTABLE_ARCHIVE_INVALID')
+    } finally { spy.mockRestore() }
   })
 })
