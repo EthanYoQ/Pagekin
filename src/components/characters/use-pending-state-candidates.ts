@@ -10,9 +10,9 @@ import { isProjectSessionCurrent } from '../project-session-gate'
 
 const failureText = (cause: unknown) => appErrorMessage(currentInterfaceLocale(), cause)
 
-export const STATE_FIELD_LABELS: Record<CharacterStateTextField, [string, string]> = {
-  location: ['位置', 'Location'], powerLevel: ['能力等级', 'Power level'], physicalState: ['身体状态', 'Physical state'],
-  mentalState: ['心理状态', 'Mental state'], keyItems: ['关键物品', 'Key items'], recentEvents: ['近期事件', 'Recent events'],
+export const STATE_FIELD_LABELS: Record<CharacterStateTextField, [string, string, string]> = {
+  location: ['位置', 'Location', '現在地'], powerLevel: ['能力等级', 'Power level', '能力レベル'], physicalState: ['身体状态', 'Physical state', '身体の状態'],
+  mentalState: ['心理状态', 'Mental state', '心理状態'], keyItems: ['关键物品', 'Key items', '重要な持ち物'], recentEvents: ['近期事件', 'Recent events', '最近の出来事'],
 }
 
 export function usePendingStateCandidates(session: ProjectSessionContext) {
