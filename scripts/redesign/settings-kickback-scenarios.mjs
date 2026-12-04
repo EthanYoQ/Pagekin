@@ -7,15 +7,39 @@ import { seedStageSample } from './scenarios.mjs'
 const settingsNav = page => stage.root(page).getByRole('navigation', { name: '设置分组' })
 const heading = page => stage.root(page).getByRole('heading', { level: 1 })
 
-async function slowOpenBy(app, ms) {
-  assert.ok(await app.evaluate(({ ipcMain }, delay) => {
+async function holdOpen(app) {
+  assert.ok(await app.evaluate(({ ipcMain }) => {
     const handlers = ipcMain._invokeHandlers
     const original = handlers.get('project:open')
     if (!original) return false
-    handlers.set('project:open', async (...args) => { await new Promise(resolve => setTimeout(resolve, delay)); return original(...args) })
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    const held = { entered: false, release, done: null }
+    globalThis.__settingsKickbackOpen = held
+    handlers.set('project:open', (...args) => {
+      held.entered = true
+      held.done = gate.then(() => original(...args))
+      return held.done
+    })
     return true
-  }, ms), `能让打开作品慢 ${ms}ms`)
+  }), '能让打开作品停在闸门处')
 }
+
+async function waitOpenHeld(app, page) {
+  for (let tries = 0; !(await app.evaluate(() => globalThis.__settingsKickbackOpen.entered)); tries++) {
+    assert.ok(tries < 200, '打开作品已进到主进程')
+    await page.waitForTimeout(50)
+  }
+}
+
+const releaseOpen = app => app.evaluate(async () => {
+  const held = globalThis.__settingsKickbackOpen
+  held.release()
+  await held.done
+})
+
+const landed = page => page.locator('.stage-content h1').filter({ hasText: /\S/u, hasNotText: '从流程脊选一步开始' }).first()
+  .waitFor({ state: 'attached', timeout: 10_000 })
 
 async function clickOpen(page) {
   await stage.cover(page, STAGE_SAMPLE.name).click()
@@ -26,16 +50,17 @@ export const SETTINGS_KICKBACK_SCENARIOS = {
   'settings-kickback-slow-open': { model: false, setup: seedStageSample, run: async context => {
     await context.reload()
     const { app, page } = context
-    await slowOpenBy(app, 3000)
+    await holdOpen(app)
     await clickOpen(page)
-    await page.waitForTimeout(800)
+    await waitOpenHeld(app, page)
     await stage.root(page).getByRole('banner').getByRole('button', { name: '设置', exact: true }).click()
     await settingsNav(page).getByRole('button', { name: '网络代理', exact: true }).click()
     await stage.root(page).getByRole('switch', { name: '启用代理' }).click({ force: true })
     await stage.root(page).getByLabel('主机地址').fill('10.0.0.8')
     await context.shoot('settings-kickback-slow-open-typed')
+    await releaseOpen(app)
     await stage.spine(page).waitFor({ state: 'visible', timeout: 10_000 })
-    await page.waitForTimeout(3000)
+    await landed(page)
     await context.shoot('settings-kickback-slow-open-after')
     const measured = {
       settingsOpen: await settingsNav(page).isVisible(),
@@ -68,7 +93,7 @@ export const SETTINGS_KICKBACK_SCENARIOS = {
     })
     await clickOpen(page)
     await settingsNav(page).waitFor({ state: 'visible' })
-    await page.waitForTimeout(4000)
+    await landed(page)
     await context.shoot('settings-kickback-spine-instant')
     const measured = { settingsOpen: await settingsNav(page).isVisible(), heading: await heading(page).textContent() }
     assert.deepEqual(measured, { settingsOpen: true, heading: 'AI 模型' })
