@@ -196,6 +196,16 @@ describe('蓝图反推失败：说明保住了什么、出了什么问题、能�
     expect(await onRunCard(thrown, runLocale, interfaceLocale)).toEqual([expected, expected])
     expect(failureText(shownLocale, wireFailure(importFailureRecordOf(reasonOf(thrown))))).toBe(expected)
   })
+
+  it('带登记码的失败照旧说明这个码，码也留着', async () => {
+    const context = blueprintContext('zh-CN', 'zh-CN')
+    context.data.importRunPurpose = 'author-manuscript'
+
+    const thrown = await blueprintFailure(() => new Error('GENERATION_PROJECT_SESSION_STALE'), context)
+
+    expect(await onRunCard(thrown, 'zh-CN', 'zh-CN')).toEqual(Array(2).fill(`蓝图推演失败：${failureText(shown('zh-CN'), { code: 'GENERATION_PROJECT_SESSION_STALE' })}`))
+    expect(importFailureRecordOf(reasonOf(thrown)).code).toBe('GENERATION_PROJECT_SESSION_STALE')
+  })
 })
 
 describe('导入取消判定不变', () => {
