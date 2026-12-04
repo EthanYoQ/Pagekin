@@ -51,23 +51,23 @@ interface ContinuityBasis {
   sourceChapter: number
   authorSetting?: true
   evidence: string
-  since: { zhCN: string; enUS: string }
+  since: { zhCN: string; enUS: string; jaJP: string }
 }
 
 export function continuityBasis(node: ContinuityNode): ContinuityBasis | null {
   const chapter = node.effectiveChapter
   switch (node.provenance.kind) {
     case 'author':
-      return { sourceChapter: chapter, authorSetting: true, evidence: node.value, since: { zhCN: `第 ${chapter} 章起`, enUS: `from chapter ${chapter}` } }
+      return { sourceChapter: chapter, authorSetting: true, evidence: node.value, since: { zhCN: `第 ${chapter} 章起`, enUS: `from chapter ${chapter}`, jaJP: `第${chapter}章から` } }
     case 'adopted':
-      return { sourceChapter: chapter, evidence: node.value, since: { zhCN: `第 ${chapter} 章起`, enUS: `from chapter ${chapter}` } }
+      return { sourceChapter: chapter, evidence: node.value, since: { zhCN: `第 ${chapter} 章起`, enUS: `from chapter ${chapter}`, jaJP: `第${chapter}章から` } }
     case 'derived':
       return node.quote && {
         sourceChapter: chapter, evidence: node.quote.text,
-        since: { zhCN: `第 ${chapter} 章定稿后`, enUS: `since chapter ${chapter} was finalized` },
+        since: { zhCN: `第 ${chapter} 章定稿后`, enUS: `since chapter ${chapter} was finalized`, jaJP: `第${chapter}章の定稿以降` },
       }
     case 'legacy':
-      return { sourceChapter: 0, evidence: node.value, since: { zhCN: '升级前的设定里', enUS: 'in your notes from before the upgrade' } }
+      return { sourceChapter: 0, evidence: node.value, since: { zhCN: '升级前的设定里', enUS: 'in your notes from before the upgrade', jaJP: 'アップグレード前の設定で' } }
   }
 }
 

@@ -87,14 +87,14 @@ describe('依据的来历和规则卡同一种说法', () => {
   const plan = { chapterNumber: 12, title: '同行', role: '发展', purpose: '两人赶路', keyEvents: '山路遇雨', characters: ['林晚', '沈舟'],
     suspenseHook: '', userGuidance: '', notes: '', relationshipHints: [{ from: '林晚', to: '沈舟', relation: '亲密同伴' }] }
   it.each([
-    ['角色页或名册设的', { kind: 'author', operationId: 'op' }, '第 8 章起', 'from chapter 8'],
-    ['定稿派生的', { kind: 'derived', source: SOURCE }, '第 8 章定稿后', 'since chapter 8 was finalized'],
-    ['升级前的', { kind: 'legacy' }, '升级前的设定里', 'in your notes from before the upgrade'],
-  ] as const)('%s', (_name, provenance, zhCN, enUS) => {
+    ['角色页或名册设的', { kind: 'author', operationId: 'op' }, '第 8 章起', 'from chapter 8', '第8章から'],
+    ['定稿派生的', { kind: 'derived', source: SOURCE }, '第 8 章定稿后', 'since chapter 8 was finalized', '第8章の定稿以降'],
+    ['升级前的', { kind: 'legacy' }, '升级前的设定里', 'in your notes from before the upgrade', 'アップグレード前の設定で'],
+  ] as const)('%s', (_name, provenance, zhCN, enUS, jaJP) => {
     const relationNode = relation(provenance)
     const [aiNode] = selectContinuityCheckScope([{ ...plan, notesUpdatedAt: '' }], [relationNode], 100_000).nodes
     const [rule] = findBlueprintContinuityRisks([], plan, [], [relationNode])
-    expect(aiNode!.since).toEqual({ zhCN, enUS })
+    expect(aiNode!.since).toEqual({ zhCN, enUS, jaJP })
     expect(rule!.issue.zhCN).toContain(`但${zhCN}两人是`)
     expect(rule!.issue.enUS).toContain(`but ${enUS} they are`)
   })
