@@ -31,6 +31,16 @@ const DARK = { layer: 'rgb(29, 29, 34)', ink: 'rgb(230, 228, 223)', danger: 'rgb
 const LIGHT = { ink: 'rgb(23, 23, 26)', accent: 'rgb(44, 74, 140)' }
 
 const wait = (ms: number) => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)) })
+const elapse = (ms: number) => act(async () => { vi.advanceTimersByTime(ms) })
+async function withFakeClock(run: () => Promise<void>) {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  try {
+    await run()
+  } finally {
+    await act(async () => { vi.runAllTimers() })
+    vi.useRealTimers()
+  }
+}
 async function promptClosed() {
   for (let step = 0; step < 7; step++) await wait(50)
 }
@@ -79,6 +89,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.useRealTimers()
   await clearToasts()
   await wait(200)
   await act(async () => root?.unmount())
@@ -368,14 +379,17 @@ describe('提示栈', () => {
     await act(async () => {
       for (let i = 1; i <= 4; i++) actionToast.show({ message: `常驻 ${i}`, duration: 0 })
     })
-    await act(async () => {
-      toast.error('关键错误\n\n后到的出错通知', 800)
-      toast.success('已保存')
+    await withFakeClock(async () => {
+      await act(async () => {
+        toast.error('关键错误\n\n后到的出错通知', 800)
+        toast.success('已保存')
+      })
+      expect(toastTitles()).toEqual(['常驻 1', '常驻 2', '常驻 3', '常驻 4', '关键错误', '已保存'])
+      await elapse(700)
+      expect(toastTitles()).toEqual(['常驻 1', '常驻 2', '常驻 3', '常驻 4', '关键错误', '已保存'])
+      await elapse(100)
+      expect(toastTitles()).toEqual(['常驻 1', '常驻 2', '常驻 3', '常驻 4', '已保存'])
     })
-    await wait(200)
-    expect(toastTitles()).toEqual(['常驻 1', '常驻 2', '常驻 3', '常驻 4', '关键错误', '已保存'])
-    await wait(900)
-    expect(toastTitles()).toEqual(['常驻 1', '常驻 2', '常驻 3', '常驻 4', '已保存'])
   })
 
   it('常驻与出错之后连来 6 条普通通知：每条到达时都露面，被挤掉的就此拿掉，不留在暗处排队', async () => {
@@ -398,30 +412,38 @@ describe('提示栈', () => {
   })
 
   it('鼠标停在栈上时已过期的通知最先让位，哪怕它是提醒', async () => {
-    await act(async () => {
-      toast.warning('字数超出限制', 300)
-      toast.info('已复制第 1 章')
-      toast.info('已复制第 2 章')
-      toast.info('已复制第 3 章')
+    await withFakeClock(async () => {
+      await act(async () => {
+        toast.warning('字数超出限制', 300)
+        toast.info('已复制第 1 章')
+        toast.info('已复制第 2 章')
+        toast.info('已复制第 3 章')
+      })
+      await act(async () => userEvent.hover(liveToasts()[3]))
+      await elapse(400)
+      expect(toastTitles()).toEqual(['字数超出限制', '已复制第 1 章', '已复制第 2 章', '已复制第 3 章'])
+      await act(async () => toast.info('已复制第 4 章'))
+      expect(toastTitles()).toEqual(['已复制第 1 章', '已复制第 2 章', '已复制第 3 章', '已复制第 4 章'])
     })
-    await userEvent.hover(liveToasts()[3])
-    await wait(400)
-    await act(async () => toast.info('已复制第 4 章'))
-    await wait(200)
-    expect(toastTitles()).toEqual(['已复制第 1 章', '已复制第 2 章', '已复制第 3 章', '已复制第 4 章'])
     await userEvent.unhover(liveToasts()[3])
   })
 
   it('相同文案的通知合并成一条并重新计时', async () => {
     await userEvent.hover(document.body, { position: { x: 4, y: 4 } })
-    await act(async () => toast.success('已复制安全诊断', 1000))
-    await wait(600)
-    await act(async () => toast.success('已复制安全诊断', 1000))
-    expect(liveToasts()).toHaveLength(1)
-    await wait(600)
-    expect(toastTitles()).toEqual(['已复制安全诊断'])
-    await wait(700)
-    expect(liveToasts()).toHaveLength(0)
+    await withFakeClock(async () => {
+      await act(async () => toast.success('已复制安全诊断', 1000))
+      const [card] = liveToasts()
+      await elapse(600)
+      await act(async () => toast.success('已复制安全诊断', 1000))
+      const cards = document.querySelectorAll('.pi-toast')
+      expect(cards).toHaveLength(1)
+      expect(cards[0]).toBe(card)
+      await elapse(900)
+      expect(liveToasts()).toHaveLength(1)
+      expect(liveToasts()[0]).toBe(card)
+      await elapse(100)
+      expect(liveToasts()).toHaveLength(0)
+    })
   })
 
   it('关掉一条后其上的通知滑下来，而不是瞬移', async () => {
@@ -460,13 +482,15 @@ describe('提示栈', () => {
   })
 
   it('鼠标停在栈上时计时暂停，移开后照常消失；actionToast.show 返回的函数能关掉它', async () => {
-    await act(async () => toast.success('已保存', 1000))
-    await userEvent.hover(liveToasts()[0])
-    await wait(1400)
-    expect(liveToasts()).toHaveLength(1)
-    await userEvent.unhover(liveToasts()[0])
-    await wait(1300)
-    expect(liveToasts()).toHaveLength(0)
+    await withFakeClock(async () => {
+      await act(async () => toast.success('已保存', 1000))
+      await act(async () => userEvent.hover(liveToasts()[0]))
+      await elapse(1400)
+      expect(liveToasts()).toHaveLength(1)
+      await act(async () => userEvent.unhover(liveToasts()[0]))
+      await elapse(1000)
+      expect(liveToasts()).toHaveLength(0)
+    })
 
     let dismiss = () => {}
     await act(async () => { dismiss = actionToast.show({ message: '发现新版本 v1.3', duration: 0 }) })
