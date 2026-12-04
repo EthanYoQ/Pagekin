@@ -19,14 +19,9 @@ function artifactText(zhCNText: string, enUSText: string, jaJPText: string): str
   return useLocaleStore.getState().text(zhCNText, enUSText, jaJPText)
 }
 
-function artifactError(
-  error: unknown,
-  fallbackZhCN = '文件读取失败。',
-  fallbackEnUS = 'Could not read the file.',
-  fallbackJaJP = '読み込めませんでした。もう一度開いてください。',
-): string {
+function artifactError(error: unknown): string {
   if (error === undefined || error === null || error === '') {
-    return artifactText(fallbackZhCN, fallbackEnUS, fallbackJaJP)
+    return artifactText('文件读取失败。', 'Could not read the file.', '読み込めませんでした。もう一度開いてください。')
   }
   return appErrorMessage(currentInterfaceLocale(), error)
 }

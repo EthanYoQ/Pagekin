@@ -35,14 +35,12 @@ export function mainT(
   return translate(getMainInterfaceLocale(systemLocale), key, params)
 }
 
-export function mainText(systemLocale: string | undefined, zhCNText: string, enUSText: string, params?: MessageParams): string
-export function mainText(systemLocale: string | undefined, zhCNText: string, enUSText: string, jaJPText: string, params?: MessageParams): string
 export function mainText(
   systemLocale: string | undefined,
   zhCNText: string,
   enUSText: string,
-  jaJPTextOrParams?: string | MessageParams,
+  jaJPText: string,
   params?: MessageParams,
 ): string {
-  return selectCopy(getMainInterfaceLocale(systemLocale), zhCNText, enUSText, jaJPTextOrParams, params)
+  return selectCopy(getMainInterfaceLocale(systemLocale), zhCNText, enUSText, jaJPText, params)
 }

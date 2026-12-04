@@ -2,6 +2,7 @@ import { ignoreFailure } from '../../shared/ignore-failure'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { diff_match_patch, DIFF_DELETE, DIFF_INSERT } from 'diff-match-patch'
 import { Check } from 'lucide-react'
+import { copyLocale, localize } from '../../i18n/core'
 import { errorCodeOf, IPC_HANDLER_FAILED, knownAppErrorMessage } from '../../i18n/app-errors'
 import { createEditorInlineGeneration } from '../../services/editor-inline-generation'
 import { routeModelId } from '../../services/model-routing'
@@ -116,7 +117,7 @@ export default function InlineAnnotationReview({ before, after, annotations, onC
     if (!session || !selected) { update(piece.index, { error: text('没有可重新生成的文字', 'No text to regenerate', '再生成するテキストがありません。') }); return }
     const notes = annotations.filter(item => piece.from === piece.to ? item.from <= piece.from && item.to >= piece.from : item.from < piece.to && item.to > piece.from).map(item => item.instruction).join('；')
     const context = `${before.slice(Math.max(0, piece.from - 160), piece.from)}……${before.slice(piece.to, piece.to + 160)}`
-    const instruction = text(`重新改写所选片段，只输出片段。上下文：${context}。作者意见：${notes}`, `Rewrite only the selected passage. Context: ${context}. Author notes: ${notes}`)
+    const instruction = localize(copyLocale(currentInterfaceLocale()), `重新改写所选片段，只输出片段。上下文：${context}。作者意见：${notes}`, `Rewrite only the selected passage. Context: ${context}. Author notes: ${notes}`)
     if (Array.from(instruction).length > EDITOR_INLINE_INSTRUCTION_MAX_LENGTH) {
       update(piece.index, { error: text('这处的批注太长，没法重新生成。可以点「编辑」直接改。', 'The notes for this change are too long to regenerate it. Use Edit to change it directly.', '注釈が長すぎて再生成できません。「編集」で直接修正できます。') })
       return

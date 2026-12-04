@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { buildRecoveryEntries, EMPTY_RECOVERY_SOURCES } from '../run-recovery'
+import { localize } from '../../../i18n/core'
 import { outlineRecoveryView } from '../../editor/outline-recovery-view'
 import type { GenerationRecoveryContext } from '../../../shared/generation-owner-contract'
 
@@ -49,6 +50,16 @@ describe('大纲恢复稿：恢复稿页与运行侧页恢复卡按同一张表�
     expect(entry.meta.includes('缺第 3–5 章')).toBe(expected.remaining)
     if (guide.includes('「继续生成缺少的章节」')) expect(view.primary).toBe('continue')
     if (`${view.notice.title}${guide}`.includes('不能继续') || guide.includes('重新生成情节大纲')) expect(view.primary).toBeNull()
+  })
+
+  it.each([
+    ['ja-JP', '保存すると生成を続けられます。第3–5章'],
+    ['en-US', 'Save to generate the rest. Chapters 3 to 5'],
+    ['zh-CN', '保存后可继续生成。待完成第 3 至 5 章'],
+  ] as const)('%s 按界面语言连接恢复说明', (locale, joined) => {
+    const source = recovery({ saved: false, write: 'ready', continuation: 'save-prefix' })
+    const view = outlineRecoveryView(source, undefined, locale, (zh, en, ja) => localize(locale, zh, en, ja), String)
+    expect(view.notice.lines).toContainEqual(expect.stringContaining(joined))
   })
 
   it('已保存又续写过：标题仍说已保存', () => {

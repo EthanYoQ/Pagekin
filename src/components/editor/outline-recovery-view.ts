@@ -1,5 +1,5 @@
-import type { LocalizedText } from '../../i18n/core'
-import type { Locale } from '../../i18n/types'
+import { copyLocale, type LocalizedText } from '../../i18n/core'
+import type { InterfaceLocale } from '../../i18n/types'
 import type { GenerationRecoveryContext } from '../../shared/generation-owner-contract'
 import { outlineRecoveryGuide, planningRemainingText } from '../run/run-recovery'
 import type { NoticeTone } from '../ui/Notice'
@@ -16,16 +16,16 @@ const span = (chapters: readonly number[]) => chapters.length > 1 ? `${chapters[
 export function outlineRecoveryView(
   recovery: GenerationRecoveryContext,
   snapshot: 'pending' | 'saved' | undefined,
-  locale: Locale,
+  locale: InterfaceLocale,
   text: LocalizedText,
   targetAmount: (count: number) => string,
 ): OutlineRecoveryView {
-  const guide = outlineRecoveryGuide(recovery, snapshot, locale)
+  const guide = outlineRecoveryGuide(recovery, snapshot, copyLocale(locale))
   const continuation = recovery.planningContinuation, continuable = guide.continuable
   const next = [
     continuation?.state === 'save-prefix' && text('保存后可继续生成。', 'Save to generate the rest.', '保存すると生成を続けられます。'),
     continuation?.remainingRange && planningRemainingText(continuation.remainingRange, targetAmount(continuation.targetUnits), text),
-  ].filter(Boolean).join(text('', ' '))
+  ].filter(Boolean).join(locale === 'en-US' ? ' ' : '')
   const phase = ({ unavailable: 'blocked', regenerate: 'blocked', continued: 'blocked', saved: 'saved', waiting: 'waiting', editable: 'editable' } as const)[guide.kind]
   const view = (tone: NoticeTone, title: string, line: string | null, aside: string | null = null): OutlineRecoveryView => ({
     phase, continuable, primary: guide.primary,

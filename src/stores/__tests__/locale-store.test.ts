@@ -48,7 +48,7 @@ describe('locale store', () => {
     expect(state.getState().locale).toBe('en-US')
   })
 
-  it('selects a Japanese interface from a Japanese system locale and reads colocated copy in English', async () => {
+  it('selects a Japanese interface from a Japanese system locale and keeps English as the run language', async () => {
     const state = createStore(createLocaleState({
       loadConfig: async () => ({}),
       saveLocale: vi.fn(async () => ({ success: true })),
@@ -59,7 +59,6 @@ describe('locale store', () => {
     await state.getState().init()
 
     expect(state.getState()).toMatchObject({ interfaceLocale: 'ja-JP', locale: 'en-US' })
-    expect(state.getState().text('中文', 'English')).toBe('English')
     expect(state.getState().t('error.projectNotOpen')).toBe('先にプロジェクトを開いてください。')
   })
 
@@ -135,12 +134,12 @@ describe('locale store', () => {
       setDocumentLanguage: vi.fn(),
     }))
 
-    expect(state.getState().text('中文', 'English')).toBe('English')
+    expect(state.getState().text('中文', 'English', '日本語')).toBe('English')
     await state.getState().setLocale('zh-CN')
-    expect(state.getState().text('中文', 'English')).toBe('中文')
+    expect(state.getState().text('中文', 'English', '日本語')).toBe('中文')
   })
 
-  it('reads optional Japanese component copy for a Japanese interface', async () => {
+  it('reads Japanese component copy for a Japanese interface', async () => {
     const state = createStore(createLocaleState({
       loadConfig: async () => ({ locale: 'ja-JP' }),
       saveLocale: vi.fn(async () => ({ success: true })),
@@ -151,9 +150,7 @@ describe('locale store', () => {
     const { text } = state.getState()
 
     expect(text('第 {n} 章', 'Chapter {n}', '第 {n} 話', { n: 2 })).toBe('第 2 話')
-    expect(text('第 {n} 章', 'Chapter {n}', { n: 2 })).toBe('Chapter 2')
     expect(text('保存', 'Save', '保存する')).toBe('保存する')
-    expect(text('保存', 'Save')).toBe('Save')
     await state.getState().setLocale('zh-CN')
     expect(state.getState().text('保存', 'Save', '保存する')).toBe('保存')
     await state.getState().setLocale('en-US')

@@ -109,7 +109,6 @@ function ArchFileViewerSession({
   const meta = stepKey ? ARCH_META[stepKey] : null
   const currentProject = useProjectStore(s => s.currentProject)
   const text = useLocaleStore(s => s.text)
-  const locale = useLocaleStore(s => s.locale)
   const interfaceLocale = useLocaleStore(activeInterfaceLocale)
   const draftUnits = useDraftUnits()
   const recoveryTab = useEditorStore(s => s.tabs.find(tab => tab.id === tabId && tab.planningRecovery))
@@ -547,7 +546,7 @@ function ArchFileViewerSession({
   )
 
   if (recovery) {
-    const view = outlineRecoveryView(recovery, recoveryTab?.planningSaveSnapshot?.status, locale, text, planningTarget)
+    const view = outlineRecoveryView(recovery, recoveryTab?.planningSaveSnapshot?.status, interfaceLocale, text, planningTarget)
     const editable = view.phase === 'editable' && projectMatches
     return (
       <PlanningRecoveryFrame

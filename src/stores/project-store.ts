@@ -130,18 +130,16 @@ function joinProjectNotices(separator: string, ...notices: ProjectNotice[]): Pro
 
 function projectError(
   error: unknown,
-  fallbackZhCN = '发生未知错误。',
-  fallbackEnUS = 'Something went wrong.',
-  fallbackJaJP = '不明なエラーが発生しました。',
+  fallback: readonly [string, string, string] = ['发生未知错误。', 'Something went wrong.', '不明なエラーが発生しました。'],
 ): string {
   if (error === undefined || error === null || error === '') {
-    return projectText(fallbackZhCN, fallbackEnUS, fallbackJaJP)
+    return projectText(...fallback)
   }
   return appErrorMessage(currentInterfaceLocale(), error)
 }
 
 function projectErrorNotice(error: unknown, fallbackZhCN: string, fallbackEnUS: string, fallbackJaJP: string): ProjectNotice {
-  return () => projectError(error, fallbackZhCN, fallbackEnUS, fallbackJaJP)
+  return () => projectError(error, [fallbackZhCN, fallbackEnUS, fallbackJaJP])
 }
 
 function projectOperationCopy(operation: 'create' | 'open'): LocalizedProjectCopy {

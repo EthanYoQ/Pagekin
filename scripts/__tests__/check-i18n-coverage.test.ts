@@ -770,7 +770,7 @@ describe('main-process Chinese-only error ratchet (#474)', () => {
   })
 })
 
-describe('Japanese copy coverage report (#722)', () => {
+describe('Japanese copy coverage (#722)', () => {
   function withFixture(files: Record<string, string>, run: (root: string) => void) {
     const root = mkdtempSync(join(tmpdir(), 'ai-novel-i18n-ja-'))
     try {
@@ -781,83 +781,7 @@ describe('Japanese copy coverage report (#722)', () => {
     }
   }
 
-  const area = {
-    'src/components/shelf/Shelf.tsx': [
-      "import { useLocaleStore } from '../../stores/locale-store'",
-      'export function Shelf({ n }: { n: number }) {',
-      '  const text = useLocaleStore(s => s.text)',
-      "  const title = text('书架', 'Shelf', '本棚')",
-      "  const empty = text('空', 'Empty')",
-      '  const count = text(',
-      '    `共 ${n} 本`,',
-      '    `${n} books`,',
-      '    `${n} 冊`,',
-      '  )',
-      "  const nested = text(String('（括号）'), String('(paren)'), { n: Math.max(n, 1) })",
-      '  const pair = PAIR',
-      '  const spread = text(...pair)',
-      "  const loaded = fetch('x').then(response => response.text())",
-      '  return [title, empty, count, nested, spread, loaded]',
-      '}',
-      "const PAIR = ['中', 'en'] as const",
-    ].join('\n'),
-    'src/components/shelf/run-label.ts': [
-      'export function runLabel(locale: string) {',
-      "  const text = (zh: string, en: string) => locale === 'en-US' ? en : zh",
-      "  return text('运行', 'Run')",
-      '}',
-    ].join('\n'),
-    'src/services/notice.ts': [
-      "import { localize } from '../i18n/core'",
-      'export const notice = (uiLocale: string, n: number) => [',
-      "  localize(uiLocale, '{n} 条', '{n} notes', '{n} 件', { n }),",
-      "  localize(uiLocale, '提醒', 'Notice'),",
-      ']',
-    ].join('\n'),
-    'electron/controllers/demo-controller.ts': [
-      "import { mainText } from '../i18n'",
-      "export const label = () => mainText(undefined, '选择文件', 'Choose files')",
-    ].join('\n'),
-    'src/components/shelf/__tests__/Shelf.test.tsx': "text('测试', 'Test')",
-  }
-
-  it('lists calls without Japanese by file and line, with counts per directory, and exits 0', () => {
-    withFixture(area, (root) => {
-      const result = runChecker(root, ['--ja-report'])
-
-      expect(result.status).toBe(0)
-      expect(result.output).toContain('Japanese copy coverage: 8 calls, 3 with Japanese, 4 missing, 1 undetermined; 1 calls to local wrappers skipped')
-      expect(result.output).toContain('  src/components\t2 / 5')
-      expect(result.output).toContain('  src/services\t1 / 2')
-      expect(result.output).toContain('  electron/controllers\t1 / 1')
-      expect(result.output).toContain('  src/components/shelf\t2 / 5')
-      const missing = result.output.split('Missing Japanese:\n')[1].split('\n\n')[0].split('\n')
-      expect([...missing].sort()).toEqual([
-        'electron/controllers/demo-controller.ts:2\tmainText(undefined)',
-        'src/components/shelf/Shelf.tsx:11\ttext',
-        'src/components/shelf/Shelf.tsx:5\ttext',
-        'src/services/notice.ts:4\tlocalize(uiLocale)',
-      ])
-      const undetermined = result.output.split('Undetermined')[1]
-      expect(undetermined).toContain('src/components/shelf/Shelf.tsx:13\ttext')
-      expect(result.output).not.toContain('Shelf.tsx:4\t')
-      expect(result.output).not.toContain('Shelf.tsx:6\t')
-      expect(result.output).not.toContain('run-label.ts')
-      expect(result.output).not.toContain('Shelf.test.tsx')
-    })
-  })
-
-  it('limits the report to one area that a contributor claims', () => {
-    withFixture(area, (root) => {
-      const result = runChecker(root, ['--ja-report', 'src/services'])
-
-      expect(result.status).toBe(0)
-      expect(result.output).toContain('Japanese copy coverage under src/services: 2 calls, 1 with Japanese, 1 missing, 0 undetermined')
-      expect(result.output).not.toContain('Shelf.tsx')
-    })
-  })
-
-  it('fails on Japanese copy written as an empty string, in the report and in the default check', () => {
+  it('fails on Japanese copy written as an empty string in the default check', () => {
     withFixture({
       'src/components/shelf/Shelf.tsx': [
         'export function Shelf({ text }: { text: (zh: string, en: string, ja: string) => string }) {',
@@ -865,11 +789,8 @@ describe('Japanese copy coverage report (#722)', () => {
         '}',
       ].join('\n'),
     }, (root) => {
-      const report = runChecker(root, ['--ja-report'])
       const check = runChecker(root)
 
-      expect(report.status).toBe(1)
-      expect(report.output).toContain('src/components/shelf/Shelf.tsx:2 [empty-ja]')
       expect(check.status).toBe(1)
       expect(check.output).toContain('src/components/shelf/Shelf.tsx:2 [empty-ja]')
     })
@@ -943,21 +864,6 @@ describe('Japanese copy coverage report (#722)', () => {
     })
   })
 
-  it('checks empty Japanese copy only inside the area a contributor claims', () => {
-    withFixture({
-      'src/components/shelf/Shelf.tsx': "export const title = (text: (zh: string, en: string, ja: string) => string) => text('书架', 'Shelf', '')",
-      'src/services/notice.ts': "export const notice = (text: (zh: string, en: string, ja: string) => string) => text('提醒', 'Notice', 'お知らせ')",
-    }, (root) => {
-      const outside = runChecker(root, ['--ja-report', 'src/services'])
-      expect(outside.status, outside.output).toBe(0)
-      expect(outside.output).not.toContain('[empty-ja]')
-
-      const inside = runChecker(root, ['--ja-report', 'src/components'])
-      expect(inside.status).toBe(1)
-      expect(inside.output).toContain('src/components/shelf/Shelf.tsx:1 [empty-ja]')
-    })
-  })
-
   describe('run code under src/services/workflows and src/services/agent (#725: ja-JP never reaches run records)', () => {
     const runCode = {
       'src/services/workflows/chapter-workflow.ts': [
@@ -988,55 +894,15 @@ describe('Japanese copy coverage report (#722)', () => {
         expect(result.output).toMatch(/run language.*run records/)
       })
     })
-
-    it('leaves run code and frozen copy-locale calls out of the missing count and reports them on their own', () => {
-      withFixture(runCode, (root) => {
-        const result = runChecker(root, ['--ja-report'])
-
-        expect(result.output).toContain('Japanese copy coverage: 0 calls, 0 with Japanese, 0 missing, 0 undetermined')
-        expect(result.output).toContain('Run code (no Japanese; copy follows the run language and is stored): 4 calls')
-        expect(result.output).toContain('Frozen copy locale (never shows Japanese): 1 calls')
-        expect(result.output).toContain('Missing Japanese:\n\nUndetermined')
-      })
-    })
   })
 
   describe('author notes, rendered in the interface language when shown', () => {
     const notes = {
-      'src/components/shelf/notes.ts': [
-        "import { note } from '../../shared/failure'",
-        "import { workflowMainProcessError } from '../../services/workflows/workflow-project-session'",
-        "import { useLocaleStore } from '../../stores/locale-store'",
-        "export const all = (ja: string, pair: [string, string], locale: never) => [",
-        "  note('甲', 'A', '甲です。'),",
-        "  note('甲', 'A', '{n} 件', { n: 1 }),",
-        "  note('甲', 'A'),",
-        "  note('甲', 'A', { n: 1 }),",
-        "  note('甲', 'A', undefined, { n: 1 }),",
-        "  note('甲', 'A', ja),",
-        "  note('甲', 'A', ja, { n: 1 }),",
-        "  note(...pair),",
-        "  workflowMainProcessError(useLocaleStore.getState().locale, undefined, '甲', 'A'),",
-        "  workflowMainProcessError(locale, undefined, '甲', 'A', '甲です。'),",
-        "]",
-        "export const skipped = (text: (zh: string, en: string, ja?: string, params?: object) => string) => text('{n} 章', '{n} chapters', undefined, { n: 2 })",
-      ].join('\n'),
       'src/services/workflows/commands/save.command.ts': [
         "import { note } from '../../../shared/failure'",
         "export const saved = () => note('未保存', 'Not saved.', '保存されませんでした。')",
       ].join('\n'),
     }
-
-    it('excludes author notes from the Japanese copy report', () => {
-      withFixture(notes, (root) => {
-        const report = runChecker(root, ['--ja-report'])
-
-        expect(report.status, report.output).toBe(0)
-        expect(report.output).not.toContain('Author notes')
-        expect(report.output).toContain('Japanese copy coverage: 1 calls, 0 with Japanese, 1 missing, 0 undetermined')
-        expect(report.output).toContain('src/components/shelf/notes.ts:16\ttext')
-      })
-    })
 
     it('accepts Japanese notes in run code', () => {
       withFixture(notes, (root) => {
