@@ -127,11 +127,11 @@ function generateDescription(
       if ((args.workflow === 'generate_architecture' || args.workflow === 'generate_blueprint')
         && typeof args.start_chapter === 'number' && typeof args.chapter_count === 'number' && typeof args.target_units === 'number') {
         const end = args.start_chapter + args.chapter_count - 1
-        const unit = writingLanguage === 'zh-CN' ? text('字', 'characters') : text('词', 'words')
+        const unit = writingLanguage === 'zh-CN' ? text('字', 'characters', '字') : text('词', 'words', '語')
         const name = args.workflow === 'generate_architecture' ? text('故事架构', 'story architecture', '物語の構成') : text('章节蓝图', 'chapter blueprints', '章のブループリント')
         return text(`将生成${name}，范围为第 ${args.start_chapter}–${end} 章，每章规划目标 ${args.target_units} ${unit}。实际内容可多可少。`,
           `Generate ${name}: chapters ${args.start_chapter}-${end}, aiming for ${args.target_units} ${unit} per chapter. Actual content may be longer or shorter.`,
-          `第${args.start_chapter}–${end}章の${name}を生成します。各章の目標は${args.target_units} ${unit}で、実際の長さは前後します。`)
+          `第${args.start_chapter}–${end}章の${name}を生成します。各章の目標は${args.target_units}${unit}で、実際の長さは前後します。`)
       }
       return text(
         `将启动工作流：${args.workflow ?? '未知工作流'}${args.chapter_number ? `（第 ${args.chapter_number} 章）` : ''}`,

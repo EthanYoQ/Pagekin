@@ -81,7 +81,7 @@ export function useKnowledgeIndex() {
       if (result.success) {
         toast.success(result.processed === 0
           ? text('检查完成，当前检索模型不需要重建', 'Check complete. The current retrieval model needs no rebuild.', '確認が完了しました。現在の検索モデルではインデックスの再構築は不要です。')
-          : text(`检索已重建：处理了 ${result.processed} 段资料${result.failed > 0 ? `，${result.failed} 段失败` : ''}`, `Search rebuilt: ${result.processed} ${pluralEn(result.processed, 'passage')} processed${result.failed > 0 ? `, ${result.failed} failed` : ''}`, `検索インデックスを再構築しました。資料の${result.processed}段落を処理しました${result.failed > 0 ? `（${result.failed}段落は失敗）` : ''}。`))
+          : text(`检索已重建：处理了 ${result.processed} 段资料${result.failed > 0 ? `，${result.failed} 段失败` : ''}`, `Search rebuilt: ${result.processed} ${pluralEn(result.processed, 'passage')} processed${result.failed > 0 ? `, ${result.failed} failed` : ''}`, `検索インデックスを再構築しました。資料の${result.processed}件を処理しました${result.failed > 0 ? `（${result.failed}件は失敗）` : ''}。`))
       } else {
         toast.error(knowledgeFailureMessage(result, note('重建检索失败', 'Could not rebuild search.', '検索を再構築できませんでした。')))
       }

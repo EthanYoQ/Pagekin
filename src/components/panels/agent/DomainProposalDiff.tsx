@@ -11,7 +11,7 @@ import { projectSessionContextFromProject, sameProjectSessionContext } from '../
 
 export const CONFIG_LABELS: Record<string, readonly [string, string, string]> = {
   genre: ['类型', 'Genre', 'ジャンル'], subGenre: ['子类型', 'Subgenre', 'サブジャンル'], targetAudience: ['目标读者', 'Target audience', '想定読者'],
-  totalChapters: ['总章节数', 'Total chapters', '全章数'], wordsPerChapter: ['每章字数', 'Words per chapter', '1章あたりの文字数'],
+  totalChapters: ['总章节数', 'Total chapters', '全章数'], wordsPerChapter: ['每章字数', 'Words per chapter', '1章あたりの長さ'],
   plotStructure: ['情节结构', 'Plot structure', 'プロット構成'], narrativePOV: ['叙事视角', 'Narrative POV', '語りの視点'],
   coreOutline: ['核心大纲', 'Core outline', 'コアアウトライン'], worldSetting: ['世界设定', 'World setting', '世界設定'],
   goldenFinger: ['金手指', 'Special advantage', '主人公の特別な強み'], protagonistProfile: ['主角设定', 'Protagonist profile', '主人公の設定'],

@@ -196,7 +196,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
                 ) : <>
                   <p className="stage-kb-meta">
                     {documentCopy.edited ? text('已改过的项目副本', 'Edited project copy', '編集済みのプロジェクト内のコピー') : text('项目副本', 'Project copy', 'プロジェクト内のコピー')}
-                    {' · '}{text(`${countDraftUnits(draftContent).toLocaleString(locale)} 字`, `${countDraftUnits(draftContent).toLocaleString(locale)} ${pluralEn(countDraftUnits(draftContent), 'word')}`, `${countDraftUnits(draftContent).toLocaleString(locale)}字`)}
+                    {' · '}{text(`${countDraftUnits(draftContent).toLocaleString(locale)} 字`, `${countDraftUnits(draftContent).toLocaleString(locale)} ${pluralEn(countDraftUnits(draftContent), 'word')}`)}
                     {' · '}{text('修改不会影响你电脑上的原文件', 'Edits never change the original file on your computer', '編集してもパソコン上の元ファイルには影響しません。')}
                   </p>
                   <textarea
@@ -249,7 +249,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
           {vectorless > 0 && (
             <Notice
               tone="warn"
-              title={text(`有 ${vectorless} 段资料还不能按意思查找`, `${vectorless} ${pluralEn(vectorless, 'passage')} cannot be searched by meaning yet`, `資料のうち${vectorless}段落はまだ意味で検索できません。`)}
+              title={text(`有 ${vectorless} 段资料还不能按意思查找`, `${vectorless} ${pluralEn(vectorless, 'passage')} cannot be searched by meaning yet`, `資料のうち${vectorless}件はまだ意味で検索できません。`)}
               actions={<Button variant="secondary" size="sm" onClick={openSettings}>{text('去设置补全', 'Complete in settings', '設定で不足分を補う')}</Button>}
             />
           )}
