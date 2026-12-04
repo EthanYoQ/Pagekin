@@ -6,6 +6,12 @@ import { seedStageSample } from './scenarios.mjs'
 
 const settingsNav = page => stage.root(page).getByRole('navigation', { name: '设置分组' })
 const heading = page => stage.root(page).getByRole('heading', { level: 1 })
+const firstTemplate = page => stage.root(page).locator('.stage-settings button.w-full').first()
+const guidance = page => stage.root(page).getByRole('textbox', { name: '补充创作指导' })
+const openingNotice = page => stage.root(page).locator('.stage-settings').getByRole('status').filter({ hasText: '正在打开作品…' })
+const discardDialog = page => page.getByRole('dialog').filter({ hasText: '放弃未保存的修改？' })
+const disabled = locator => locator.evaluate(element => element.matches(':disabled'))
+const DRAFT = '全局默认的写作指导'
 
 async function holdOpen(app) {
   assert.ok(await app.evaluate(({ ipcMain }) => {
@@ -97,6 +103,72 @@ export const SETTINGS_KICKBACK_SCENARIOS = {
     await context.shoot('settings-kickback-spine-instant')
     const measured = { settingsOpen: await settingsNav(page).isVisible(), heading: await heading(page).textContent() }
     assert.deepEqual(measured, { settingsOpen: true, heading: 'AI 模型' })
+    return measured
+  } },
+
+  'settings-kickback-opening-locked': { model: false, setup: seedStageSample, run: async context => {
+    await context.reload()
+    const { app, page } = context
+    await holdOpen(app)
+    await clickOpen(page)
+    await waitOpenHeld(app, page)
+    await stage.root(page).getByRole('banner').getByRole('button', { name: '设置', exact: true }).click()
+    await settingsNav(page).getByRole('button', { name: '网络代理', exact: true }).click()
+    const proxySwitchDisabled = await disabled(stage.root(page).getByRole('switch', { name: '启用代理' }))
+    await settingsNav(page).getByRole('button', { name: '提示词模板', exact: true }).click()
+    await openingNotice(page).waitFor({ state: 'visible' })
+    await context.shoot('settings-opening-locked')
+    const during = { proxySwitchDisabled, templateDisabled: await disabled(firstTemplate(page)) }
+    await releaseOpen(app)
+    await openingNotice(page).waitFor({ state: 'detached', timeout: 10_000 })
+    await firstTemplate(page).click()
+    await guidance(page).waitFor({ state: 'visible' })
+    await context.shoot('settings-opening-unlocked')
+    const measured = { during, after: {
+      settingsOpen: await settingsNav(page).isVisible(),
+      heading: await heading(page).textContent(),
+      guidanceDisabled: await disabled(guidance(page)),
+      spine: await stage.spine(page).isVisible(),
+    } }
+    assert.deepEqual(measured, {
+      during: { proxySwitchDisabled: false, templateDisabled: true },
+      after: { settingsOpen: true, heading: '提示词模板', guidanceDisabled: false, spine: true },
+    })
+    return measured
+  } },
+
+  'settings-open-confirm-unsaved': { model: false, setup: seedStageSample, run: async context => {
+    await context.reload()
+    const page = context.page
+    await stage.root(page).getByRole('banner').getByRole('button', { name: '设置', exact: true }).click()
+    await settingsNav(page).getByRole('button', { name: '提示词模板', exact: true }).click()
+    await firstTemplate(page).click()
+    await guidance(page).fill(DRAFT)
+    const openFromPalette = async () => {
+      await page.keyboard.press('ControlOrMeta+K')
+      await stage.paletteInput(page).fill(STAGE_SAMPLE.name)
+      await stage.palette(page).getByRole('option', { name: `打开《${STAGE_SAMPLE.name}》` }).click()
+      await discardDialog(page).waitFor({ state: 'visible' })
+    }
+    await openFromPalette()
+    await context.shoot('settings-open-confirm')
+    await discardDialog(page).getByRole('button', { name: '继续编辑' }).click()
+    await discardDialog(page).waitFor({ state: 'detached' })
+    const stayed = {
+      settingsOpen: await settingsNav(page).isVisible(),
+      draft: await guidance(page).inputValue(),
+      spine: await stage.spine(page).isVisible(),
+    }
+    await openFromPalette()
+    await discardDialog(page).getByRole('button', { name: '放弃修改' }).click()
+    await stage.spine(page).waitFor({ state: 'visible', timeout: 10_000 })
+    await landed(page)
+    await context.shoot('settings-open-confirm-discarded')
+    const measured = { stayed, discarded: { settingsOpen: await settingsNav(page).isVisible(), spine: await stage.spine(page).isVisible() } }
+    assert.deepEqual(measured, {
+      stayed: { settingsOpen: true, draft: DRAFT, spine: false },
+      discarded: { settingsOpen: false, spine: true },
+    })
     return measured
   } },
 }

@@ -138,8 +138,8 @@ describe('打开作品途中作者点开了设置', () => {
     expect(discardDialog()).toBeUndefined()
   })
 
-  it('进提示词模板：打开途中作品级的模板锁住并显示正在打开作品，打开完成后能改', async () => {
-    await act(async () => {
+  it.each([['还没打开作品', false], ['已开着另一部', true]])('%s时进提示词模板：打开途中模板锁住并显示正在打开作品，打开完成后能改', async (_, otherOpen) => {
+    if (otherOpen) await act(async () => {
       setActiveProjectSessionContext({ projectId: 'lighthouse', projectPath: LIGHTHOUSE, leaseId: 'lighthouse-lease' })
       useProjectStore.setState({ currentProject: book('lighthouse', LIGHTHOUSE, 'lighthouse-lease') })
       useLayoutStore.setState({ sidebarView: 'home' })
