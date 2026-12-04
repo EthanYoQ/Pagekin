@@ -34,6 +34,7 @@ import { captureProjectSession, isProjectSessionCurrent } from '../project-sessi
 import { randomUUID } from '../../utils/id'
 import { pluralEn } from '../../shared/plural-en'
 import { useDraftUnits } from '../../hooks/useDraftUnits'
+import { resolveWritingLanguage, type WritingLanguage } from '../../shared/writing-language'
 
 interface ImportNovelDialogProps {
   open: boolean
@@ -57,7 +58,8 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
   const activeWorkflows = useWorkflowStore((s) => s.activeRuns)
   const text = useLocaleStore(s => s.text)
   const locale = useLocaleStore(s => s.locale)
-  const draftUnits = useDraftUnits()
+  const [inspectedLanguage, setInspectedLanguage] = useState<WritingLanguage>()
+  const draftUnits = useDraftUnits(inspectedLanguage)
 
   const [name, setName] = useState('')
   const [savePath, setSavePath] = useState<ProjectDirectoryGrant | null>(null)
@@ -224,6 +226,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
       }, projectSession)
       if (!isProjectSessionCurrent(projectSession)) return
       if (!result) return
+      setInspectedLanguage(resolveWritingLanguage(project.novelConfig.writingLanguage))
       setSplitDone(false)
       setSplitError('')
       setImportNotice('')
