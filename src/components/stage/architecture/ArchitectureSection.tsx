@@ -28,8 +28,8 @@ function CandidateNotice({ sectionKey, overview }: { sectionKey: 'worldbuilding'
   const restart = sectionKey === 'synopsis' ? overview.outlineRestartRange : null
   const filled = Boolean(overview.archStatus[sectionKey])
   let note = state.handle
-    ? text('续写从停下的地方接着生成，不会改动已保存的部分。', 'Resuming continues from where it stopped and leaves saved content alone.')
-    : text('无法确认这份候选的来源，只能查看或复制，然后重新生成。', 'The source of this candidate cannot be confirmed. View or copy it, then generate again.')
+    ? text('续写从停下的地方接着生成，不会改动已保存的部分。', 'Resuming continues from where it stopped and leaves saved content alone.', '中断した箇所から続きを生成します。保存済みの部分はそのまま残ります。')
+    : text('无法确认这份候选的来源，只能查看或复制，然后重新生成。', 'The source of this candidate cannot be confirmed. View or copy it, then generate again.', '候補の出所を確認できません。内容を確認またはコピーしてから再生成してください。')
   if (restart) note = overview.outlineRestartNote ?? note
   const resume = () => editDraft
     ? overview.openRecoveryDraft()
@@ -39,30 +39,30 @@ function CandidateNotice({ sectionKey, overview }: { sectionKey: 'worldbuilding'
       <Notice
         tone="warn"
         title={filled
-          ? text('上次生成在半途停下，正式内容保留不动。', 'The last run stopped partway. The saved content is unchanged.')
-          : text('上次生成在半途停下，还没有写入正式内容。', 'The last run stopped partway. Nothing was saved yet.')}
+          ? text('上次生成在半途停下，正式内容保留不动。', 'The last run stopped partway. The saved content is unchanged.', '前回の生成は途中で止まりました。正式な内容は元のままです。')
+          : text('上次生成在半途停下，还没有写入正式内容。', 'The last run stopped partway. Nothing was saved yet.', '前回の生成は途中で止まりました。正式な内容はまだ書き込まれていません。')}
         actions={(
           <>
             <Button variant="text" size="sm" onClick={() => state.setCandidateShown(shown => !shown)}>
               {state.candidateShown ? <EyeOff size={14} aria-hidden /> : <Eye size={14} aria-hidden />}
-              {state.candidateShown ? text('收起候选', 'Hide candidate') : text('查看未完成候选', 'View candidate')}
+              {state.candidateShown ? text('收起候选', 'Hide candidate', '候補を折りたたむ') : text('查看未完成候选', 'View candidate', '未完成の候補を見る')}
             </Button>
             <Button variant="text" size="sm" onClick={() => { void overview.copyCandidate(state.candidate) }}>
-              <Copy size={14} aria-hidden />{text('复制', 'Copy')}
+              <Copy size={14} aria-hidden />{text('复制', 'Copy', 'コピー')}
             </Button>
             {restart ? (
               <>
                 <Button variant="text" size="sm" disabled={overview.loading} onClick={() => overview.openRecoveryDraft()}>
-                  <PenLine size={14} aria-hidden />{text('查看恢复稿', 'View recovery draft')}
+                  <PenLine size={14} aria-hidden />{text('查看恢复稿', 'View recovery draft', '復元稿を見る')}
                 </Button>
                 <Button variant="secondary" size="sm" disabled={overview.loading} onClick={overview.openOutlineRestart}>
-                  <Sparkles size={14} aria-hidden />{text(`从第 ${restart.from} 章重新生成`, `Generate again from ch. ${restart.from}`)}
+                  <Sparkles size={14} aria-hidden />{text(`从第 ${restart.from} 章重新生成`, `Generate again from ch. ${restart.from}`, `第${restart.from}章から再生成`)}
                 </Button>
               </>
             ) : (
               <Button variant="secondary" size="sm" disabled={state.busy || !state.handle || overview.loading} onClick={resume}>
                 <RotateCw size={14} aria-hidden />
-                {editDraft ? text('编辑恢复稿', 'Edit recovery draft') : state.busy ? text('续写中…', 'Resuming…') : text('断点续写', 'Resume')}
+                {editDraft ? text('编辑恢复稿', 'Edit recovery draft', '復元稿を編集') : state.busy ? text('续写中…', 'Resuming…', '続きを生成中…') : text('断点续写', 'Resume', '中断した箇所から再開')}
               </Button>
             )}
           </>
@@ -70,7 +70,7 @@ function CandidateNotice({ sectionKey, overview }: { sectionKey: 'worldbuilding'
       >
         {note}
       </Notice>
-      {state.candidateShown && <pre className="arch-candidate" role="region" aria-label={text('未完成候选', 'Unfinished candidate')}>{state.candidate}</pre>}
+      {state.candidateShown && <pre className="arch-candidate" role="region" aria-label={text('未完成候选', 'Unfinished candidate', '未完成の候補')}>{state.candidate}</pre>}
     </>
   )
 }
@@ -81,10 +81,10 @@ function OutlineNotice({ overview, onGenerate }: { overview: ArchitectureOvervie
   if (!overview.archStatus.synopsis || candidate) return null
   if (progress.kind === 'interrupted') {
     return (
-      <Notice tone="warn" title={text('上次生成被输出长度打断，已完成的部分已保存。', 'The last run hit the output limit. The finished part is saved.')}
+      <Notice tone="warn" title={text('上次生成被输出长度打断，已完成的部分已保存。', 'The last run hit the output limit. The finished part is saved.', '前回の生成は出力上限で止まりました。完成した部分は保存済みです。')}
         actions={(
           <Button variant="secondary" size="sm" disabled={busy || !handle || overview.loading} onClick={() => { void overview.handleResumeSynopsis() }}>
-            <RotateCw size={14} aria-hidden />{busy ? text('续写中…', 'Resuming…') : text('断点续写大纲', 'Continue outline')}
+            <RotateCw size={14} aria-hidden />{busy ? text('续写中…', 'Resuming…', '続きを生成中…') : text('断点续写大纲', 'Continue outline', 'アウトラインの続きを生成')}
           </Button>
         )} />
     )
@@ -93,21 +93,21 @@ function OutlineNotice({ overview, onGenerate }: { overview: ArchitectureOvervie
     const { coveredTo, total } = progress
     return (
       <Notice tone="warn"
-        title={text(`上次生成到第 ${coveredTo} 章停下了，第 ${coveredTo + 1}–${total} 章还没有大纲。`, `Generation stopped at chapter ${coveredTo}; chapters ${coveredTo + 1}–${total} have no outline yet.`)}
+        title={text(`上次生成到第 ${coveredTo} 章停下了，第 ${coveredTo + 1}–${total} 章还没有大纲。`, `Generation stopped at chapter ${coveredTo}; chapters ${coveredTo + 1}–${total} have no outline yet.`, `前回は第${coveredTo}章で止まりました。第${coveredTo + 1}–${total}章のアウトラインがありません。`)}
         actions={(
           <Button variant="secondary" size="sm" disabled={busy || overview.loading} onClick={() => { void overview.handleContinueOutlineBatch() }}>
-            <Sparkles size={14} aria-hidden />{text(`续写第 ${coveredTo + 1} 章起`, `Continue from ch. ${coveredTo + 1}`)}
+            <Sparkles size={14} aria-hidden />{text(`续写第 ${coveredTo + 1} 章起`, `Continue from ch. ${coveredTo + 1}`, `第${coveredTo + 1}章から続きを生成`)}
           </Button>
         )}>
-        {text(`已生成的 ${coveredTo} 章保留不动，续写只追加缺少的章节。`, `${coveredTo === 1 ? 'Chapter 1 stays as it is' : `Chapters 1–${coveredTo} stay as they are`}; only missing chapters are added.`)}
+        {text(`已生成的 ${coveredTo} 章保留不动，续写只追加缺少的章节。`, `${coveredTo === 1 ? 'Chapter 1 stays as it is' : `Chapters 1–${coveredTo} stay as they are`}; only missing chapters are added.`, `生成済みの${coveredTo}章分はそのまま残し、不足している章だけを追加します。`)}
       </Notice>
     )
   }
   if (recoveryFailed) {
     return (
-      <Notice tone="warn" title={text('大纲末尾还留着分批生成的说明，但正文已和它对不上（可能手动改过）。', 'The outline still ends with a batch note that no longer matches its text (it may have been edited).')}
-        actions={<Button variant="secondary" size="sm" onClick={onGenerate}><Sparkles size={14} aria-hidden />{text('选章节范围生成…', 'Choose chapters…')}</Button>}>
-        {text('续写按钮用不了；在生成对话框里选起止章，会标出哪些章被替换、哪些原样保留。', 'Continue is unavailable. Pick the chapters in the dialog; it shows which chapters are replaced and which stay.')}
+      <Notice tone="warn" title={text('大纲末尾还留着分批生成的说明，但正文已和它对不上（可能手动改过）。', 'The outline still ends with a batch note that no longer matches its text (it may have been edited).', 'アウトライン末尾の分割生成の記録と本文が一致しません。手動で編集された可能性があります。')}
+        actions={<Button variant="secondary" size="sm" onClick={onGenerate}><Sparkles size={14} aria-hidden />{text('选章节范围生成…', 'Choose chapters…', '章の範囲を選んで生成…')}</Button>}>
+        {text('续写按钮用不了；在生成对话框里选起止章，会标出哪些章被替换、哪些原样保留。', 'Continue is unavailable. Pick the chapters in the dialog; it shows which chapters are replaced and which stay.', '続きを生成できません。生成画面で開始章と終了章を選ぶと、差し替える章とそのまま残す章を確認できます。')}
       </Notice>
     )
   }
@@ -126,7 +126,7 @@ function RosterNotice({ overview }: { overview: ArchitectureOverview }) {
           title={presentation.label}
           actions={canRepair && presentation.actionLabel ? (
             <Button variant="secondary" size="sm" disabled={repairing} title={presentation.actionTitle} onClick={() => { void repair() }}>
-              {repairing ? text('处理中…', 'Working…') : presentation.actionLabel}
+              {repairing ? text('处理中…', 'Working…', '処理中…') : presentation.actionLabel}
             </Button>
           ) : undefined}
         >
@@ -146,25 +146,25 @@ export default function ArchitectureSection({ sectionKey, overview, badge, summa
 
   const groups: MenuGroupSpec[] = [
     { id: 'section', items: [
-      { id: 'reload', label: text('重新读取', 'Reload'), onSelect: onReload },
-      { id: 'generate', label: filled ? text('AI 重新生成此节…', 'Regenerate with AI…') : text('AI 生成此节…', 'Generate with AI…'), onSelect: onGenerate },
-      ...(cast ? [{ id: 'projection', label: text('查看角色名单全文', 'View cast as text'), onSelect: onEdit }] : []),
+      { id: 'reload', label: text('重新读取', 'Reload', '再読み込み'), onSelect: onReload },
+      { id: 'generate', label: filled ? text('AI 重新生成此节…', 'Regenerate with AI…', 'AIでこの項目を再生成…') : text('AI 生成此节…', 'Generate with AI…', 'AIでこの項目を生成…'), onSelect: onGenerate },
+      ...(cast ? [{ id: 'projection', label: text('查看角色名单全文', 'View cast as text', '登場人物一覧の全文を見る'), onSelect: onEdit }] : []),
     ] },
-    ...(!cast && filled ? [{ id: 'danger', label: text('危险', 'Danger'), tone: 'danger' as const, items: [
-      { id: 'clear', label: text('清空此节…', 'Clear this section…'), onSelect: onClear },
+    ...(!cast && filled ? [{ id: 'danger', label: text('危险', 'Danger', '危険な操作'), tone: 'danger' as const, items: [
+      { id: 'clear', label: text('清空此节…', 'Clear this section…', 'この項目を消去…'), onSelect: onClear },
     ] }] : []),
   ]
 
   let actions: ReactNode
   if (cast) {
-    actions = <Button variant="text" size="sm" onClick={onOpenCast}><Users size={14} aria-hidden />{text('打开角色名单', 'Open cast')}</Button>
+    actions = <Button variant="text" size="sm" onClick={onOpenCast}><Users size={14} aria-hidden />{text('打开角色名单', 'Open cast', '登場人物一覧を開く')}</Button>
   } else if (filled) {
-    actions = <Button variant="text" size="sm" onClick={onEdit}><PenLine size={14} aria-hidden />{text('编辑', 'Edit')}</Button>
+    actions = <Button variant="text" size="sm" onClick={onEdit}><PenLine size={14} aria-hidden />{text('编辑', 'Edit', '編集')}</Button>
   } else {
     actions = (
       <>
-        <Button variant="text" size="sm" onClick={onEdit}><PenLine size={14} aria-hidden />{text('自己写', 'Write it')}</Button>
-        <Button variant="secondary" size="sm" onClick={onGenerate}><Sparkles size={14} aria-hidden />{text('AI 生成此节', 'Generate')}</Button>
+        <Button variant="text" size="sm" onClick={onEdit}><PenLine size={14} aria-hidden />{text('自己写', 'Write it', '自分で書く')}</Button>
+        <Button variant="secondary" size="sm" onClick={onGenerate}><Sparkles size={14} aria-hidden />{text('AI 生成此节', 'Generate', 'AIでこの項目を生成')}</Button>
       </>
     )
   }
@@ -182,7 +182,7 @@ export default function ArchitectureSection({ sectionKey, overview, badge, summa
         </div>
         <div className="arch-section-actions">
           {actions}
-          <Menu label={text(`「${name}」的更多操作`, `More for ${name}`)} icon={<Ellipsis size={16} aria-hidden />} groups={groups} align="end" />
+          <Menu label={text(`「${name}」的更多操作`, `More for ${name}`, `「${name}」のその他の操作`)} icon={<Ellipsis size={16} aria-hidden />} groups={groups} align="end" />
         </div>
       </div>
       {(sectionKey === 'worldbuilding' || sectionKey === 'synopsis') && (sectionKey === 'synopsis' ? overview.synopsis.candidate : overview.worldBuilding.candidate) && (

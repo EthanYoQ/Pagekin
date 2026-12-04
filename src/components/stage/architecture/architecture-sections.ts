@@ -1,8 +1,7 @@
+import type { LocalizedText } from '../../../i18n/core'
 import type { ArchStepKey } from '../../../services/architecture-step-selection'
 import type { ArchitectureOverview } from '../../editor/use-architecture-overview'
 import { plotOutlineLastChapter } from '../../../shared/plot-outline-contract'
-
-type Text = (zh: string, en: string) => string
 
 export const SECTION_ORDER: readonly ArchStepKey[] = ['premise', 'characters', 'worldbuilding', 'synopsis']
 
@@ -43,13 +42,13 @@ function synopsisStarted(overview: ArchitectureOverview): boolean {
   return Boolean(overview.archStatus.synopsis) && plotOutlineLastChapter(overview.contents.synopsis ?? '') !== 0
 }
 
-export function badgeText(badge: SectionBadge, text: Text): string {
+export function badgeText(badge: SectionBadge, text: LocalizedText): string {
   switch (badge.kind) {
-    case 'empty': return text('待生成', 'Not started')
-    case 'ready': return text('已确认', 'Confirmed')
-    case 'partial': return text(`部分完成 · ${badge.coveredTo} / ${badge.total} 章`, `Partial · ${badge.coveredTo} / ${badge.total} ch.`)
-    case 'incomplete': return text('不完整', 'Incomplete')
-    case 'candidate': return text('有未完成候选', 'Unfinished candidate')
+    case 'empty': return text('待生成', 'Not started', '生成待ち')
+    case 'ready': return text('已确认', 'Confirmed', '確認済み')
+    case 'partial': return text(`部分完成 · ${badge.coveredTo} / ${badge.total} 章`, `Partial · ${badge.coveredTo} / ${badge.total} ch.`, `一部完了 · ${badge.coveredTo}/${badge.total}章`)
+    case 'incomplete': return text('不完整', 'Incomplete', '未完成')
+    case 'candidate': return text('有未完成候选', 'Unfinished candidate', '未完成の候補あり')
     case 'attention': return badge.label
   }
 }
