@@ -66,7 +66,7 @@ export default function SlashCommandMenu({ query, onSelect, onClose, position }:
       }}
     >
       <div className="text-[0.68rem] px-3 py-1" style={{ color: 'var(--color-text-muted)' }}>
-        {text('命令', 'Commands')}
+        {text('命令', 'Commands', 'コマンド')}
       </div>
       {results.map((cmd, i) => (
         <button

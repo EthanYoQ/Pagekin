@@ -190,3 +190,12 @@ it.each(['generate_architecture', 'generate_blueprint'] as const)('shows the app
   await act(async () => page.getByRole('button', { name: '批准执行' }).click())
   expect(resolveToolConfirmation).toHaveBeenCalledWith('confirmed-planning', true)
 })
+
+it('日文界面的规划确认卡用日文单位写每章目标', async () => {
+  useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: 'en-US' })
+  await act(async () => root.render(<ConfirmCard toolCall={{
+    id: 'confirmed-planning-ja', toolName: 'start_workflow', status: 'waiting_confirm',
+    arguments: { workflow: 'generate_blueprint', start_chapter: 6, chapter_count: 10, target_units: 1000 },
+  }} />))
+  await expect.element(page.getByText(/各章の目標は1000語/)).toBeVisible()
+})

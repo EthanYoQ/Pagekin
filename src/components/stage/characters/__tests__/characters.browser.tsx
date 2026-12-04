@@ -161,6 +161,18 @@ describe('角色名单', () => {
     expect(shown('.cast-role-badge')).toEqual(['主人公'])
   })
 
+  it('日文界面用日文显示名单页标题和档案中的状态字段', async () => {
+    useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: 'en-US' })
+    await render()
+    expect(host!.querySelector('.cast-page')?.getAttribute('aria-label')).toBe('登場人物一覧')
+    expect(host!.querySelector('[aria-label="Cast"]')).toBeNull()
+
+    await click('現在の状態')
+    const labels = [...host!.querySelectorAll('.cast-profile-body label')].map(label => label.textContent)
+    expect(labels).toContain('現在地／陣営')
+    expect(labels).not.toContain('Location / faction')
+  })
+
   it('英文名单页两个按钮不重叠，底栏人数与页码不折行', async () => {
     useLocaleStore.setState({ locale: 'en-US' })
     useCharacterStore.setState({ characters: [linzhou] })

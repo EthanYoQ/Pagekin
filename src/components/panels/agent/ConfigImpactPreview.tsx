@@ -198,59 +198,61 @@ export default function ConfigImpactPreview({ preview, selectedKeys, onSelection
   const locale = useLocaleStore(state => state.locale)
   if (preview.kind === 'none') return null
   if (preview.kind === 'loading') {
-    return <div className="mt-2 text-xs opacity-70">{text('正在分析潜在影响…', 'Analyzing potential impact…')}</div>
+    return <div className="mt-2 text-xs opacity-70">{text('正在分析潜在影响…', 'Analyzing potential impact…', '変更による影響を分析中…')}</div>
   }
   if (preview.kind === 'stale') {
-    return <div className="mt-2 text-xs text-[var(--color-error-text)]">{text('项目已切换，影响预览已失效。', 'The project changed. This impact preview is stale.')}</div>
+    return <div className="mt-2 text-xs text-[var(--color-error-text)]">{text('项目已切换，影响预览已失效。', 'The project changed. This impact preview is stale.', 'プロジェクトが切り替わったため、このプレビューは無効になりました。')}</div>
   }
   if (preview.kind === 'invalid') {
-    return <div className="mt-2 text-xs text-[var(--color-error-text)]">{text('无法读取影响预览，请重试。', 'The impact preview could not be loaded. Please retry.')}</div>
+    return <div className="mt-2 text-xs text-[var(--color-error-text)]">{text('无法读取影响预览，请重试。', 'The impact preview could not be loaded. Please retry.', '影響のプレビューを読み込めませんでした。再試行してください。')}</div>
   }
   const changedLabels = preview.changedFields.map(field => text(
     CONFIG_LABELS[field]?.[0] ?? field,
     CONFIG_LABELS[field]?.[1] ?? field,
-  )).join(text('、', ', '))
+    CONFIG_LABELS[field]?.[2] ?? field,
+  )).join(text('、', ', ', '、'))
   return (
-    <section className="mt-3 space-y-2 rounded border border-[var(--color-border)] p-2" aria-label={text('潜在影响', 'Potential impact')}>
-      <div className="text-xs font-semibold">{text('潜在影响', 'Potential impact')}</div>
+    <section className="mt-3 space-y-2 rounded border border-[var(--color-border)] p-2" aria-label={text('潜在影响', 'Potential impact', '変更による影響')}>
+      <div className="text-xs font-semibold">{text('潜在影响', 'Potential impact', '変更による影響')}</div>
       <div className="text-[0.68rem] opacity-75">
         {text(
           `以下项目可能受“${changedLabels}”影响；此预览不会写入项目。`,
           `These items may be affected by “${changedLabels}”. This preview is not saved.`,
+          `「${changedLabels}」の変更は以下の項目に影響する可能性があります。このプレビューではプロジェクトを変更しません。`,
         )}
       </div>
 
       <ImpactList
-        title={text('未写章节蓝图', 'Unwritten blueprints')}
-        empty={text('没有未写蓝图', 'No unwritten blueprints')}
+        title={text('未写章节蓝图', 'Unwritten blueprints', '未執筆の章のブループリント')}
+        empty={text('没有未写蓝图', 'No unwritten blueprints', '未執筆の章のブループリントはありません。')}
         items={preview.unwrittenBlueprints.map(item => ({
           key: `blueprint:${item.chapterNumber}`,
-          title: text(`第 ${item.chapterNumber} 章 · ${item.title}`, `Chapter ${item.chapterNumber} · ${item.title}`),
-          reason: text('可能需要与更新后的故事事实重新对齐', 'May need alignment with the updated story facts'),
+          title: text(`第 ${item.chapterNumber} 章 · ${item.title}`, `Chapter ${item.chapterNumber} · ${item.title}`, `第${item.chapterNumber}章 · ${item.title}`),
+          reason: text('可能需要与更新后的故事事实重新对齐', 'May need alignment with the updated story facts', '更新後の物語の設定に合わせて見直す必要があります。'),
         }))}
       />
       <ImpactList
-        title={text('活跃叙事线索', 'Active narrative threads')}
-        empty={text('没有活跃线索', 'No active narrative threads')}
+        title={text('活跃叙事线索', 'Active narrative threads', '進行中の伏線')}
+        empty={text('没有活跃线索', 'No active narrative threads', '進行中の伏線はありません。')}
         items={preview.activeThreads.map(thread => ({
           key: `thread:${thread.id}`,
           title: thread.title,
-          reason: text('作者意图可能依赖当前配置；线索计划不会被修改', 'Its author intent may depend on the current config; the plan will not be changed'),
+          reason: text('作者意图可能依赖当前配置；线索计划不会被修改', 'Its author intent may depend on the current config; the plan will not be changed', '作者の意図は現在の設定に基づいている可能性があります。伏線の計画は変更されません。'),
         }))}
       />
       <ImpactList
-        title={text('已定稿章节（只读）', 'Finalized chapters (read only)')}
-        empty={text('没有已定稿章节', 'No finalized chapters')}
+        title={text('已定稿章节（只读）', 'Finalized chapters (read only)', '定稿済みの章（読み取り専用）')}
+        empty={text('没有已定稿章节', 'No finalized chapters', '定稿済みの章はありません。')}
         items={preview.finalizedChapters.map(chapter => ({
           key: `finalized:${chapter.chapterNumber}`,
-          title: text(`第 ${chapter.chapterNumber} 章 · ${chapter.title}`, `Chapter ${chapter.chapterNumber} · ${chapter.title}`),
-          reason: text('仅提示潜在矛盾，正文绝不自动改写', 'Potential conflicts are shown only; finalized prose is never rewritten'),
+          title: text(`第 ${chapter.chapterNumber} 章 · ${chapter.title}`, `Chapter ${chapter.chapterNumber} · ${chapter.title}`, `第${chapter.chapterNumber}章 · ${chapter.title}`),
+          reason: text('仅提示潜在矛盾，正文绝不自动改写', 'Potential conflicts are shown only; finalized prose is never rewritten', '矛盾の可能性を示します。本文が自動で書き換わることはありません。'),
         }))}
       />
 
       {preview.blueprintProposals.length > 0 && (
-        <div className="space-y-1" aria-label={text('可选蓝图差异', 'Optional blueprint changes')}>
-          <div className="text-[0.7rem] font-medium">{text('可选蓝图差异（将逐项再次确认）', 'Optional blueprint changes (confirmed again one by one)')}</div>
+        <div className="space-y-1" aria-label={text('可选蓝图差异', 'Optional blueprint changes', '選択できるブループリントの変更')}>
+          <div className="text-[0.7rem] font-medium">{text('可选蓝图差异（将逐项再次确认）', 'Optional blueprint changes (confirmed again one by one)', '選択できるブループリントの変更（1件ずつ再確認）')}</div>
           {preview.blueprintProposals.map(proposal => (
             <label key={proposal.key} className="flex cursor-pointer items-start gap-2 rounded bg-[var(--color-hover)] p-2 text-[0.68rem]">
               <input
@@ -260,17 +262,19 @@ export default function ConfigImpactPreview({ preview, selectedKeys, onSelection
                 aria-label={text(
                   `第 ${proposal.chapterNumber} 章 ${BLUEPRINT_LABELS[proposal.field]?.[0] ?? proposal.field}`,
                   `Chapter ${proposal.chapterNumber} ${BLUEPRINT_LABELS[proposal.field]?.[1] ?? proposal.field}`,
+                  `第${proposal.chapterNumber}章 ${BLUEPRINT_LABELS[proposal.field]?.[2] ?? proposal.field}`,
                 )}
               />
               <span>
-                <span className="font-medium">{text(`第 ${proposal.chapterNumber} 章`, `Chapter ${proposal.chapterNumber}`)} · {proposal.chapterTitle} · {text(
+                <span className="font-medium">{text(`第 ${proposal.chapterNumber} 章`, `Chapter ${proposal.chapterNumber}`, `第${proposal.chapterNumber}章`)} · {proposal.chapterTitle} · {text(
                   BLUEPRINT_LABELS[proposal.field]?.[0] ?? proposal.field,
                   BLUEPRINT_LABELS[proposal.field]?.[1] ?? proposal.field,
+                  BLUEPRINT_LABELS[proposal.field]?.[2] ?? proposal.field,
                 )}</span>
                 <span className="mt-1 block opacity-75">
-                  {text('当前：', 'Current: ')}{displayValue(proposal.current, locale)}
+                  {text('当前：', 'Current: ', '現在：')}{displayValue(proposal.current, locale)}
                   {' '}
-                  {text('建议：', 'Proposed: ')}{displayValue(proposal.proposed, locale)}
+                  {text('建议：', 'Proposed: ', '提案：')}{displayValue(proposal.proposed, locale)}
                 </span>
               </span>
             </label>
