@@ -32,6 +32,8 @@ jobs:
   package-and-qualify:
     runs-on: windows-2022
     timeout-minutes: 60
+    env:
+      pnpm_config_package_import_method: copy
     steps:
       - name: Check out source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
