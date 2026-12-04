@@ -2,7 +2,7 @@ import type { StepCallbacks, WorkflowContext } from '../../stores/workflow-store
 import type { AllInvokeChannels, InvokeChannel, ProjectSessionContext } from '../../shared/ipc-channels'
 import { ipc } from '../ipc-client'
 import { copyLocale, errorLocaleForRun, localize } from '../../i18n/core'
-import { authorError, displayedErrorMessage, errorCodeOf, failureText, finalizationStepErrorMessage, reasonOf, resultFailure } from '../../i18n/app-errors'
+import { authorError, displayedErrorMessage, errorCodeOf, failureText, reasonOf, resultFailure } from '../../i18n/app-errors'
 import { authorOwned, note, type Failure } from '../../shared/failure'
 import type { ErrorDisplayLocale, InterfaceLocale } from '../../i18n/types'
 import { currentInterfaceLocale } from '../../stores/locale-store'
@@ -10,6 +10,16 @@ import { isWorkflowCancellation, WorkflowCancelledError } from './workflow-cance
 import { workflowMainProcessError } from './workflow-project-session'
 import { describeFinalizationStepError, finalizationStepErrorCode, POST_PROCESS_INTERRUPTED, POST_PROCESS_STEP_FAILED } from '../../shared/finalization-step-error'
 import { postProcessStepName } from '../../shared/run-step-names'
+
+export function finalizationStepErrorMessage(
+  locale: ErrorDisplayLocale,
+  error: unknown,
+  text: (zhCNText: string, enUSText: string, jaJPText: string) => string,
+): string {
+  const message = error instanceof Error ? error.message : error
+  return (typeof message === 'string' && describeFinalizationStepError(message, text))
+    || displayedErrorMessage(locale, error)
+}
 
 function invokeForProjectSession<C extends InvokeChannel>(
   projectSession: ProjectSessionContext | undefined,

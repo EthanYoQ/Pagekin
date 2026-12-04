@@ -1,4 +1,3 @@
-import { describeFinalizationStepError } from '../shared/finalization-step-error'
 import { localize, messages, translate, type MessageKey } from './core'
 import type { ErrorDisplayLocale, InterfaceLocale, Locale } from './types'
 import type { DamagedReviewCycle } from '../shared/damaged-review-cycle'
@@ -962,17 +961,6 @@ export function displayedErrorMessage(locale: ErrorDisplayLocale, error: unknown
 }
 
 const strippedRaw = (error: unknown) => displayedRaw(error).trim().replace(DISPLAY_PREFIX, '')
-
-export function finalizationStepErrorMessage(
-  locale: ErrorDisplayLocale,
-  error: unknown,
-  text: (zhCNText: string, enUSText: string, jaJPText: string) => string = (zh, en, ja) => localize(locale, zh, en, ja),
-): string {
-  const message = error instanceof Error ? error.message : error
-  return (typeof message === 'string' && describeFinalizationStepError(message, text))
-    || displayedErrorMessage(locale, error)
-}
-
 const unknownErrorText = (locale: InterfaceLocale) => localize(locale, '未知错误', 'Unknown error', '不明なエラー')
 
 /** 报错里能给作者看的原文：字符串本身、Error 或普通对象的字符串 message；别的对象没有可读内容，交给兜底。 */
