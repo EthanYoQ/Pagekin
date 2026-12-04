@@ -166,6 +166,19 @@ describe('流程脊', () => {
     expect(rows[0].closest('ol')).not.toBeNull()
   })
 
+  it('日文界面显示四个日文阶段名', async () => {
+    const { interfaceLocale, locale } = useLocaleStore.getState()
+    useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: 'en-US' })
+    try {
+      const container = await mount(null)
+      expect(stageRows(container).map(row => row.querySelector('.stage-row-name')?.textContent))
+        .toEqual(['作品設定', '物語の構成', 'ブループリント', '本文'])
+      expect(container.textContent).not.toMatch(/Setup|Architecture|Blueprint|Manuscript/)
+    } finally {
+      useLocaleStore.setState({ interfaceLocale, locale })
+    }
+  })
+
   it('正文阶段展开章节列表：定稿章标为定稿，其余写出下一步，当前章标为当前页', async () => {
     const container = await mount({ kind: 'stage', stage: 'manuscript', chapter: 3 })
     const list = container.querySelector('[aria-label="章节"]')!

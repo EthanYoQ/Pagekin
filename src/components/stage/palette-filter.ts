@@ -17,11 +17,11 @@ export function paletteItem(group: PaletteGroup, item: Omit<PaletteItem, 'group'
 }
 
 export const GROUP_ORDER: readonly PaletteGroup[] = ['stage', 'chapter', 'reference', 'action']
-export const GROUP_LABELS: Record<PaletteGroup, [string, string]> = {
-  stage: ['阶段', 'Stages'],
-  chapter: ['章节', 'Chapters'],
-  reference: ['作品资料', 'Reference'],
-  action: ['操作', 'Actions'],
+export const GROUP_LABELS: Record<PaletteGroup, [string, string, string]> = {
+  stage: ['阶段', 'Stages', '工程'],
+  chapter: ['章节', 'Chapters', '章'],
+  reference: ['作品资料', 'Reference', '作品の資料'],
+  action: ['操作', 'Actions', '操作'],
 }
 
 const squash = (value: string) => value.toLocaleLowerCase().replace(/\s+/g, '')
