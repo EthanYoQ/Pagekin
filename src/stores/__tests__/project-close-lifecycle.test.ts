@@ -1151,7 +1151,7 @@ describe('project close lifecycle', () => {
 
       expect(mocks.alertError).toHaveBeenCalledWith(
         expect.stringContaining(translate('ja-JP', 'error.projectNotOpen')),
-        expect.objectContaining({ title: 'データベースの状態を確認できず、プロジェクトを無効にしました。' }),
+        expect.objectContaining({ title: 'データベースの状態を確認できず、プロジェクトを無効にしました' }),
       )
     } finally {
       cancelSpy.mockRestore()

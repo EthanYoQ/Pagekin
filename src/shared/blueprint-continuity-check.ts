@@ -21,7 +21,7 @@ export interface ContinuityCheckChapter {
 
 export interface ContinuityCheckNode {
   eventId: string
-  since: { zhCN: string; enUS: string; jaJP?: string }
+  since: { zhCN: string; enUS: string }
   fromChapter: number
   untilChapter?: number
   subjectName: string

@@ -406,7 +406,7 @@ async function reconcileStaleProjectResponse(options: {
       title: projectNotice(
         '无法确认项目数据库状态，已停用项目',
         'Could not verify project database state; the project was disabled',
-        'データベースの状態を確認できず、プロジェクトを無効にしました。',
+        'データベースの状態を確認できず、プロジェクトを無効にしました',
       ),
     })
     return true
@@ -424,7 +424,7 @@ async function reconcileStaleProjectResponse(options: {
     title: projectNotice(
       '项目数据库状态不一致，已停用项目',
       'Project database state does not match; the project was disabled',
-      'データベースの状態が一致せず、プロジェクトを無効にしました。',
+      'データベースの状態が一致せず、プロジェクトを無効にしました',
     ),
   })
   return true
@@ -689,7 +689,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
           title: projectNotice(
             '项目切换期间内容发生变化，已停用项目',
             'Project content changed during the transition; the project was disabled',
-            '切り替え中に内容が変わったため、プロジェクトを無効にしました。',
+            '切り替え中に内容が変わったため、プロジェクトを無効にしました',
           ),
           shouldNotify: isLatestRequest,
         })
@@ -1222,7 +1222,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
             title: projectNotice(
               '项目关闭期间内容发生变化，已停用项目',
               'Project content changed during close; the project was disabled',
-              '終了時に内容が変わったため、プロジェクトを無効にしました。',
+              '終了時に内容が変わったため、プロジェクトを無効にしました',
             ),
           })
           return false
