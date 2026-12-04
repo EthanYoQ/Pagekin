@@ -11,7 +11,7 @@ import type { RunRecovery } from '../../run/use-run-recovery'
 import { Button } from '../../ui/Button'
 import { Check } from '../../ui/Check'
 import { InlineConfirm } from '../../ui/InlineConfirm'
-import { pluralEn } from '../../../shared/plural-en'
+import { useDraftUnits } from '../../../hooks/useDraftUnits'
 
 export function RunRecoveryList({ recovery, liveRuns }: { recovery: RunRecovery; liveRuns: readonly WorkflowRun[] }) {
   const text = useLocaleStore(s => s.text)
@@ -167,13 +167,14 @@ function DraftCard({ entry, recovery, text, abandon }: { entry: DraftEntry; reco
 function CandidateCard({ entry, recovery, text }: { entry: CandidateEntry; recovery: RunRecovery; text: LocalizedText }) {
   const [confirming, setConfirming] = useState(false)
   const discardButton = useRef<HTMLButtonElement>(null)
-  const units = countDraftUnits(entry.text)
+  const count = countDraftUnits(entry.text)
+  const units = useDraftUnits().amount(count, String(count))
   return (
     <RecoveryShell title={entry.title} text={text} notes={[entry.staleNote]}
       actions={confirming
         ? (
           <InlineConfirm
-            message={text(`放弃后这 ${units} 字无法找回。`, `Discarding loses the ${units} ${pluralEn(units, 'word')} for good.`, `破棄すると、この${units}字は復元できません。`)}
+            message={text(`放弃后这 ${units}无法找回。`, `Discarding loses this draft (${units}) for good.`, `破棄すると、この${units}は復元できません。`)}
             confirmLabel={text('放弃', 'Discard', '破棄')}
             cancelLabel={text('保留', 'Keep', '残す')}
             onConfirm={() => { setConfirming(false); recovery.discardCandidate(entry) }}

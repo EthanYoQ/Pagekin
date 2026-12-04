@@ -5,7 +5,8 @@ import {
 } from '../ui/Dialog'
 import { Button } from '../ui/Button'
 import { Textarea } from '../ui/Textarea'
-import { useLocaleStore } from '../../stores/locale-store'
+import { activeInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
+import { draftUnitsText } from '../../shared/draft-units'
 import { AUDIENCE_EN, AUDIENCE_JA, GENRE_EN, GENRE_JA } from '../editor/novel-config-labels'
 import { resolveWritingLanguage } from '../../shared/writing-language'
 import { PLANNING_ACTION_CHAPTER_LIMIT, PLANNING_TARGET_UNITS_LIMIT } from '../../shared/plot-outline-contract'
@@ -22,6 +23,7 @@ const ARCH_FILES: Array<{ key: ArchStepKey; desc: string; descEn: string; descJa
 export default function ArchitectureConfirmDialog(props: ArchitectureConfirmFormOptions) {
   const { isOpen, onClose } = props
   const text = useLocaleStore(s => s.text)
+  const interfaceLocale = useLocaleStore(activeInterfaceLocale)
   const form = useArchitectureConfirmForm(props)
   const {
     config, checked, toggleStep, setAll, selectedSteps, noneSelected, stepGuidance, showGuidance, setShowGuidance,
@@ -60,7 +62,7 @@ export default function ArchitectureConfirmDialog(props: ArchitectureConfirmForm
               <ConfigRow label={text('类型', 'Genre', 'ジャンル')} value={genre} />
               <ConfigRow label={text('受众', 'Audience', '想定読者')} value={audience} />
               <ConfigRow label={text('总章数', 'Chapters', '総章数')} value={text(`${config.totalChapters} 章`, `${config.totalChapters}`, `${config.totalChapters}章`)} />
-              <ConfigRow label={text('每章字数', 'Words/chapter', '1章あたりの長さ')} value={text(`${config.wordsPerChapter} 字`, `${config.wordsPerChapter} ${pluralEn(config.wordsPerChapter, 'word')}`, `${config.wordsPerChapter}${resolveWritingLanguage(config.writingLanguage) === 'zh-CN' ? '字' : '語'}`)} />
+              <ConfigRow label={text('每章篇幅', 'Chapter length', '1章あたりの長さ')} value={draftUnitsText(config.wordsPerChapter, resolveWritingLanguage(config.writingLanguage), interfaceLocale)} />
             </div>
             {config.coreOutline && (
               <p

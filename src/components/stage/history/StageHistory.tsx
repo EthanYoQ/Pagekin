@@ -18,6 +18,7 @@ import RevertDialog from './RevertDialog'
 import { useVersionHistory, type VersionComparison, type VersionKind, type VersionRecord } from './use-version-history'
 import { diffProse } from './version-diff'
 import { pluralEn } from '../../../shared/plural-en'
+import { useDraftUnits } from '../../../hooks/useDraftUnits'
 
 const TYPE_NAMES: Record<VersionKind, readonly [string, string, string]> = {
   draft: DRAFT_STATUS_INFO.draft.label,
@@ -77,6 +78,7 @@ function SlowLoading() {
 export default function StageHistory({ projectKey }: { projectKey: string }) {
   const text = useLocaleStore(s => s.text)
   const locale = useLocaleStore(s => s.locale)
+  const draftUnits = useDraftUnits()
   const project = useProjectStore(s => s.currentProject)
   const draftsByChapter = useDraftStore(s => s.draftsByChapter)
   const draftSession = useDraftStore(s => s.dataProjectSession)
@@ -252,7 +254,7 @@ export default function StageHistory({ projectKey }: { projectKey: string }) {
                           )}
                         </span>
                         <span className="stage-hist-meta">
-                          {text(`${version.word_count.toLocaleString(locale)} 字`, `${version.word_count.toLocaleString(locale)} ${pluralEn(version.word_count, 'word')}`, `${version.word_count.toLocaleString(locale)}字`)} · {formatTime(version.created_at)}
+                          {draftUnits.amount(version.word_count)} · {formatTime(version.created_at)}
                         </span>
                       </button>
                     </li>

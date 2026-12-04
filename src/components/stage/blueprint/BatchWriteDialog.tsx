@@ -1,3 +1,4 @@
+import { useDraftUnits } from '../../../hooks/useDraftUnits'
 import { useId } from 'react'
 import type { ChapterGap } from '../../../shared/chapter-sequence'
 import {
@@ -36,6 +37,7 @@ function BatchWriteDialogSession(props: BatchChapterProps) {
   const defaultModelId = useLLMStore(s => s.defaultModelId)
   const ids = { count: useId(), words: useId(), model: useId(), mode: useId() }
   const { text, start, end, normalizedCount, starting, completionMode } = form
+  const unit = useDraftUnits().name()
   const auto = completionMode === 'auto_finalize'
   const message = form.modelSelectionError ?? form.authorityError ?? form.error
   const showPreflight = form.consistencyPreflight
@@ -86,7 +88,7 @@ function BatchWriteDialogSession(props: BatchChapterProps) {
             />
           </div>
           <div className="pi-field">
-            <label htmlFor={ids.words}>{text('每章目标字数', 'Target words', '1章あたりの目標の長さ')}</label>
+            <label htmlFor={ids.words}>{text(`每章目标${unit}数`, `Target ${unit}`, '1章あたりの目標の長さ')}</label>
             <input
               id={ids.words} type="number" className="pi-input" min={CHAPTER_WORDS_TARGET_MIN} max={CHAPTER_WORDS_TARGET_MAX}
               value={form.chapterWordsTarget} disabled={starting}

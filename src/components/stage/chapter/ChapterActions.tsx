@@ -46,6 +46,7 @@ import { ReplacementImpactPreview } from './ReplacementImpactNotices'
 import ReviewSheet from './ReviewSheet'
 import { useReplacementImpactPreview } from './use-replacement-impacts'
 import { pluralEn } from '../../../shared/plural-en'
+import { useDraftUnits } from '../../../hooks/useDraftUnits'
 
 type DraftActions = ReturnType<typeof useDraftActions>
 
@@ -74,7 +75,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
 }) {
   const text = useLocaleStore(s => s.text)
   const t = useLocaleStore(s => s.t)
-  const locale = useLocaleStore(s => s.locale)
+  const draftUnits = useDraftUnits()
   const models = useLLMStore(s => s.models)
   const defaultModelId = useLLMStore(s => s.defaultModelId)
   const refinementModelId = useLLMStore(s => routeStageModel('refinement', s).modelId)
@@ -414,7 +415,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   })()
 
   const unitCount = countDraftUnits(tab.content ?? '')
-  const units = unitCount.toLocaleString(locale)
+  const units = draftUnits.amount(unitCount)
 
   return (
     <>
@@ -522,8 +523,8 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
       >
         <ul className="stage-ch-commit">
           {reopening
-            ? <li><b>{text('替换正文。', 'Replaces the manuscript.', '本文を差し替えます。')}</b>{text(`这 ${units} 字成为第 ${chapterNumber} 章正文，同时保存为正文文件；原定稿留在版本历史里。`, `This ${units}-word text becomes chapter ${chapterNumber} and is saved as the manuscript file. The previous final stays in version history.`, `この${units}字が第${chapterNumber}章の本文となり、本文ファイルにも保存されます。元の定稿はバージョン履歴に残ります。`)}</li>
-            : <li><b>{text('写入正文。', 'Writes the manuscript.', '本文を書き込みます。')}</b>{text(`这 ${units} 字成为第 ${chapterNumber} 章正文，同时保存为正文文件。`, `This ${units}-word text becomes chapter ${chapterNumber} and is saved as the manuscript file.`, `この${units}字が第${chapterNumber}章の本文となり、本文ファイルにも保存されます。`)}</li>}
+            ? <li><b>{text('替换正文。', 'Replaces the manuscript.', '本文を差し替えます。')}</b>{text(`这 ${units}成为第 ${chapterNumber} 章正文，同时保存为正文文件；原定稿留在版本历史里。`, `This draft (${units}) becomes chapter ${chapterNumber} and is saved as the manuscript file. The previous final stays in version history.`, `この${units}が第${chapterNumber}章の本文となり、本文ファイルにも保存されます。元の定稿はバージョン履歴に残ります。`)}</li>
+            : <li><b>{text('写入正文。', 'Writes the manuscript.', '本文を書き込みます。')}</b>{text(`这 ${units}成为第 ${chapterNumber} 章正文，同时保存为正文文件。`, `This draft (${units}) becomes chapter ${chapterNumber} and is saved as the manuscript file.`, `この${units}が第${chapterNumber}章の本文となり、本文ファイルにも保存されます。`)}</li>}
           <li><b>{text('自动做定稿后处理。', 'Runs post-finalization steps.', '定稿後処理を自動で行います。')}</b>{text('完成后在本章页面显示每一步的结果，失败的步骤可以单独重试。', 'Each step’s result appears on this chapter; a failed step can be retried on its own.', '完了すると、この章のページに各ステップの結果が表示されます。失敗したステップは個別に再試行できます。')}</li>
           <li><b>{text('之后不能直接修改。', 'No direct edits afterwards.', '定稿後は直接編集できません。')}</b>{text('要再改，在本章点「重新打开修改」。', 'To change it again, choose Reopen to edit on this chapter.', '再び編集するには、この章で「開き直して編集」を選んでください。')}</li>
         </ul>

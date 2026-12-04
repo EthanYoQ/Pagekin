@@ -3,8 +3,7 @@ import { ShieldAlert } from 'lucide-react'
 import type { ToolCallInfo } from '../../../services/agent/agent-engine'
 import { useAgentStore } from '../../../stores/agent-store'
 import { useLocaleStore } from '../../../stores/locale-store'
-import { useProjectStore } from '../../../stores/project-store'
-import { resolveWritingLanguage, type WritingLanguage } from '../../../shared/writing-language'
+import { useDraftUnits } from '../../../hooks/useDraftUnits'
 import ConfigImpactPreview, { useConfigImpactPreview } from './ConfigImpactPreview'
 import DomainProposalDiff, { useDomainProposalPreview } from './DomainProposalDiff'
 
@@ -15,7 +14,7 @@ interface Props {
 export default function ConfirmCard({ toolCall }: Props) {
   const { resolveToolConfirmation, cancelGeneration } = useAgentStore()
   const text = useLocaleStore(s => s.text)
-  const writingLanguage = useProjectStore(state => resolveWritingLanguage(state.currentProject?.novelConfig.writingLanguage))
+  const draftUnits = useDraftUnits()
   const { id, toolName, arguments: args } = toolCall
   const proposalPreview = useDomainProposalPreview(toolCall)
   const impactPreview = useConfigImpactPreview(toolCall, proposalPreview)
@@ -24,7 +23,7 @@ export default function ConfirmCard({ toolCall }: Props) {
   const impactReady = impactPreview.kind === 'none' || impactPreview.kind === 'valid'
   const canApprove = (!isDomainProposal || proposalPreview.kind === 'valid') && impactReady
 
-  const description = generateDescription(toolName, args, text, writingLanguage)
+  const description = generateDescription(toolName, args, text, count => draftUnits.amount(count, String(count)))
 
   return (
     <div className="confirm-card">
@@ -108,7 +107,7 @@ function generateDescription(
   toolName: string,
   args: Record<string, unknown>,
   text: ReturnType<typeof useLocaleStore.getState>['text'],
-  writingLanguage: WritingLanguage,
+  draftAmount: (count: number) => string,
 ): string {
   switch (toolName) {
     case 'write_file':
@@ -127,11 +126,11 @@ function generateDescription(
       if ((args.workflow === 'generate_architecture' || args.workflow === 'generate_blueprint')
         && typeof args.start_chapter === 'number' && typeof args.chapter_count === 'number' && typeof args.target_units === 'number') {
         const end = args.start_chapter + args.chapter_count - 1
-        const unit = writingLanguage === 'zh-CN' ? text('字', 'characters', '字') : text('词', 'words', '語')
+        const target = draftAmount(args.target_units)
         const name = args.workflow === 'generate_architecture' ? text('故事架构', 'story architecture', '物語の構成') : text('章节蓝图', 'chapter blueprints', '章のブループリント')
-        return text(`将生成${name}，范围为第 ${args.start_chapter}–${end} 章，每章规划目标 ${args.target_units} ${unit}。实际内容可多可少。`,
-          `Generate ${name}: chapters ${args.start_chapter}-${end}, aiming for ${args.target_units} ${unit} per chapter. Actual content may be longer or shorter.`,
-          `第${args.start_chapter}–${end}章の${name}を生成します。各章の目標は${args.target_units}${unit}で、実際の長さは前後します。`)
+        return text(`将生成${name}，范围为第 ${args.start_chapter}–${end} 章，每章规划目标 ${target}。实际内容可多可少。`,
+          `Generate ${name}: chapters ${args.start_chapter}-${end}, aiming for ${target} per chapter. Actual content may be longer or shorter.`,
+          `第${args.start_chapter}–${end}章の${name}を生成します。各章の目標は${target}で、実際の長さは前後します。`)
       }
       return text(
         `将启动工作流：${args.workflow ?? '未知工作流'}${args.chapter_number ? `（第 ${args.chapter_number} 章）` : ''}`,

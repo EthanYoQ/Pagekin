@@ -298,7 +298,7 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
     try {
       const saved = await ipc.invoke('config:set', { blueprintTargetUnits: target }).then(result => result.success, () => false)
       if (!saved) {
-        setLaunchError(text('目标字数偏好保存失败。请重试，输入已保留。', 'Could not save the target preference. Your input is retained. Please retry.', '目標字数の設定を保存できませんでした。入力内容は残っているので、再試行してください。'))
+        setLaunchError(text('目标篇幅偏好保存失败。请重试，输入已保留。', 'Could not save the target preference. Your input is retained. Please retry.', '目標の長さの設定を保存できませんでした。入力内容は残っているので、再試行してください。'))
         return
       }
       if (!isProjectSessionCurrent(projectSession)) return

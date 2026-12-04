@@ -33,6 +33,7 @@ import { note } from '../../shared/failure'
 import { captureProjectSession, isProjectSessionCurrent } from '../project-session-gate'
 import { randomUUID } from '../../utils/id'
 import { pluralEn } from '../../shared/plural-en'
+import { useDraftUnits } from '../../hooks/useDraftUnits'
 
 interface ImportNovelDialogProps {
   open: boolean
@@ -56,6 +57,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
   const activeWorkflows = useWorkflowStore((s) => s.activeRuns)
   const text = useLocaleStore(s => s.text)
   const locale = useLocaleStore(s => s.locale)
+  const draftUnits = useDraftUnits()
 
   const [name, setName] = useState('')
   const [savePath, setSavePath] = useState<ProjectDirectoryGrant | null>(null)
@@ -809,13 +811,13 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
                   {text(`共 ${inspection.chapterCount} 章`, `${inspection.chapterCount} ${pluralEn(inspection.chapterCount, 'chapter')}`, `全${inspection.chapterCount}章`)}
                 </span>
                 <span className="text-xs" style={{ color: 'var(--ink-3)' }}>
-                  {text(`${inspection.totalWords.toLocaleString()} 字`, `${inspection.totalWords.toLocaleString()} ${pluralEn(inspection.totalWords, 'word')}`, `${inspection.totalWords.toLocaleString()}${locale === 'zh-CN' ? '字' : '語'}`)}
+                  {draftUnits.amount(inspection.totalWords)}
                 </span>
                 <span className="text-xs" style={{ color: 'var(--ink-3)' }}>
                   {text(
-                    `平均 ${Math.round(inspection.totalWords / inspection.chapterCount).toLocaleString()} 字/章`,
-                    `Average ${Math.round(inspection.totalWords / inspection.chapterCount).toLocaleString()} ${pluralEn(Math.round(inspection.totalWords / inspection.chapterCount), 'word')}/chapter`,
-                    `平均${Math.round(inspection.totalWords / inspection.chapterCount).toLocaleString()}${locale === 'zh-CN' ? '字' : '語'}/章`,
+                    `平均每章 ${draftUnits.amount(Math.round(inspection.totalWords / inspection.chapterCount))}`,
+                    `Average ${draftUnits.amount(Math.round(inspection.totalWords / inspection.chapterCount))}/chapter`,
+                    `平均${draftUnits.amount(Math.round(inspection.totalWords / inspection.chapterCount))}/章`,
                   )}
                 </span>
               </div>
@@ -828,7 +830,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
                       {text(`第${ch.number}章 ${ch.title}`, `Chapter ${ch.number} ${ch.title}`, `第${ch.number}章 ${ch.title}`)}
                     </span>
                     <span className="flex items-center gap-2" style={{ color: 'var(--ink-3)' }}>
-                      <span>{text(`${ch.wordCount.toLocaleString()} 字`, `${ch.wordCount.toLocaleString()} ${pluralEn(ch.wordCount, 'word')}`, `${ch.wordCount.toLocaleString()}${locale === 'zh-CN' ? '字' : '語'}`)}</span>
+                      <span>{draftUnits.amount(ch.wordCount)}</span>
                       {purpose === 'author-manuscript' && 'disposition' in ch && (
                         <span data-testid={`author-preview-target-${ch.number}`}>
                           {ch.disposition === 'new'

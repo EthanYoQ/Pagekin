@@ -5,6 +5,7 @@ import type { TrashedChapter } from '../../../shared/chapter-deletion'
 import type { ProjectSessionContext } from '../../../shared/ipc-channels'
 import { failureText, resultFailure } from '../../../i18n/app-errors'
 import { pluralEn } from '../../../shared/plural-en'
+import { useDraftUnits } from '../../../hooks/useDraftUnits'
 import { sqliteTime } from '../../../shared/sqlite-time'
 import { currentInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
@@ -33,9 +34,10 @@ function TrashItem({ entry, busy, onRun, onPurge }: {
 }) {
   const text = useLocaleStore(s => s.text)
   const locale = useLocaleStore(s => s.locale)
+  const draftUnits = useDraftUnits()
   const deletedAt = sqliteTime(entry.deletedAt)
   const when = Number.isNaN(deletedAt.getTime()) ? entry.deletedAt : deletedAt.toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' })
-  const words = entry.wordCount.toLocaleString(locale)
+  const words = draftUnits.amount(entry.wordCount)
   const cleanupUnfinished = entry.cleanup !== 'completed'
   const hint = modeHint(entry, text)
   return (
@@ -46,9 +48,9 @@ function TrashItem({ entry, busy, onRun, onPurge }: {
           {entry.chapterTitle && <span className="stage-trash-title">{entry.chapterTitle}</span>}
         </p>
         <p className="stage-trash-meta">
-          {text(`删除于 ${when} · ${words} 字 · ${entry.versionCount} 个版本`,
-            `Deleted ${when} · ${words} ${pluralEn(entry.wordCount, 'word')} · ${entry.versionCount} ${pluralEn(entry.versionCount, 'version')}`,
-            `${when}に削除 · ${words}字 · ${entry.versionCount}バージョン`)}
+          {text(`删除于 ${when} · ${words} · ${entry.versionCount} 个版本`,
+            `Deleted ${when} · ${words} · ${entry.versionCount} ${pluralEn(entry.versionCount, 'version')}`,
+            `${when}に削除 · ${words} · ${entry.versionCount}バージョン`)}
         </p>
         {cleanupUnfinished && <p className="stage-trash-cleanup">{text('实体稿或知识库还没清理完', 'Manuscript file or knowledge base not cleaned up yet', '本文ファイルまたはナレッジベースの片付けが未完了です。')}</p>}
         {hint && <p className="stage-trash-hint">{hint}</p>}
