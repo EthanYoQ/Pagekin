@@ -21,7 +21,7 @@ describe('知识库向量重建入口', () => {
       activeVectorDimension: 768,
     })).toMatchObject({
       kind: 'missing-vectors',
-      title: { zhCN: '向量索引待补全', enUS: 'Vector index needs completion' },
+      title: { zhCN: '向量索引待补全', enUS: 'Vector index needs completion', jaJP: 'ベクトルインデックスに不足あり' },
     })
   })
 
@@ -37,10 +37,12 @@ describe('知识库向量重建入口', () => {
       title: {
         zhCN: '检查当前模型的向量索引',
         enUS: 'Check the current model vector index',
+        jaJP: '現在のモデルのベクトルインデックスを確認',
       },
       action: {
         zhCN: '检查并重建向量索引',
         enUS: 'Check and rebuild vector index',
+        jaJP: 'ベクトルインデックスを確認して再構築',
       },
     })
   })
