@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, Download, FileText, FolderOpen, Link2, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
 import type { ProjectSessionContext } from '../../shared/ipc-channels'
-import { projectSessionContextFromProject } from '../../shared/project-session-context'
+import { projectSessionContextFromProject, sameProjectSessionContext } from '../../shared/project-session-context'
 import {
   MAX_WRITING_SKILL_BYTES,
   WRITING_SKILL_STAGES,
@@ -87,6 +87,8 @@ const BUILTIN_SKILL_COPY: Record<string, { name: readonly [string, string]; desc
     description: ['Provides professional writing guidance and suggestions for improving prose.', '執筆技法を指導し、文章を磨くための具体的な改善案を示します。'],
   },
 }
+
+type Bindings = Partial<Record<WritingSkillStage, string>>
 
 /** 待确认安装的候选：GitHub 候选按地址重新下载，本机候选由主进程按 candidateId 重新读盘。 */
 type SkillCandidate =
@@ -193,7 +195,15 @@ export default function SkillSettings() {
   const project = useProjectStore(state => state.currentProject)
   const projectSession = useMemo(() => projectSessionContextFromProject(project), [project])
   const [skills, setSkills] = useState<LoadedSkill[]>([])
-  const [bindings, setBindings] = useState<Partial<Record<WritingSkillStage, string>>>({})
+  const [stored, setStored] = useState<{ session: ProjectSessionContext | null; bindings: Bindings }>({ session: null, bindings: {} })
+  const bindings = sameProjectSessionContext(stored.session, projectSession) ? stored.bindings : {}
+  const setBindings = (session: ProjectSessionContext, next: Bindings | ((previous: Bindings) => Bindings)) => {
+    if (!sameProjectSessionContext(session, projectSessionContextFromProject(useProjectStore.getState().currentProject))) return
+    setStored(previous => ({
+      session,
+      bindings: typeof next === 'function' ? next(sameProjectSessionContext(previous.session, session) ? previous.bindings : {}) : next,
+    }))
+  }
   const [sourceUrl, setSourceUrl] = useState('')
   const [candidate, setCandidate] = useState<SkillCandidate | null>(null)
   const [busy, setBusy] = useState(false)
@@ -208,9 +218,7 @@ export default function SkillSettings() {
     }
     if (session) {
       const loaded = await loadWritingSkillBindings(session)
-      setBindings(loaded.bindings)
-    } else {
-      setBindings({})
+      setBindings(session, loaded.bindings)
     }
   }
 
@@ -223,8 +231,8 @@ export default function SkillSettings() {
         setSkills(skillRegistry.listAll())
         if (projectSession) {
           const loaded = await loadWritingSkillBindings(projectSession)
-          if (!disposed) setBindings(loaded.bindings)
-        } else setBindings({})
+          if (!disposed) setBindings(projectSession, loaded.bindings)
+        }
       } catch (cause) {
         if (!disposed) {
           setSkills(skillRegistry.listAll())
@@ -299,7 +307,7 @@ export default function SkillSettings() {
     setError(null)
     try {
       await saveWritingSkillBinding(projectSession, stage, skillId || null)
-      setBindings(previous => {
+      setBindings(projectSession, previous => {
         const next = { ...previous }
         if (skillId) next[stage] = skillId
         else delete next[stage]
