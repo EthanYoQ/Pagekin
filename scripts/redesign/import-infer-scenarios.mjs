@@ -351,7 +351,7 @@ export const IMPORT_INFER_SCENARIOS = {
     assert.deepEqual(blueprints.map(item => item.chapterNumber), [1, 2, 3, 4, 5, 6, 7], '继续导入补齐剩下章节的蓝图')
     const globalRequests = fake.chats.filter(chat => chat.messages.some(message => message.content.includes('逆向推演出这部小说的完整设定体系'))).length
     assert.equal(globalRequests, 1, '继续导入没有重新反推设定')
-    assert.deepEqual(blueprintRequests(), ['1、2、3、4、5', '6、7', '6、7'], '继续导入只重新请求失败的那一批')
+    assert.deepEqual(blueprintRequests(), ['1', '2', '3', '4', '5', '6', '6', '7'], '继续导入只重新请求失败的那一批')
     await settle(page)
     await shoot('import-infer-blueprint-invalid-continued')
     return { stepError, diagnostic, globalRequests, blueprintRequests: blueprintRequests() }
