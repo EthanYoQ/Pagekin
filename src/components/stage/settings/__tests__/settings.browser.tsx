@@ -523,7 +523,7 @@ describe('设置页', () => {
   it.each([
     { locale: 'zh-CN' as const, consequence: '这一页有还没保存的修改，切换后会丢失。', recoverability: '丢弃后无法恢复。想保留就选「继续编辑」，先保存再切换。' },
     { locale: 'en-US' as const, consequence: 'This page has changes that are not saved yet. Switching discards them.', recoverability: 'This cannot be undone. Choose “Keep editing” and save first to keep them.' },
-    { locale: 'ja-JP' as const, consequence: 'このページには未保存の変更があります。切り替えると失われます。', recoverability: '破棄すると元に戻せません。残すには「Keep editing」を選び、先に保存してください。' },
+    { locale: 'ja-JP' as const, consequence: 'このページには未保存の変更があります。切り替えると失われます。', recoverability: '破棄すると元に戻せません。残すには「編集を続ける」を選び、先に保存してください。' },
   ])('提示词有草稿时切换写作语言，确认框说切换而不是离开（$locale）', async ({ locale, consequence, recoverability }) => {
     useLocaleStore.setState({ interfaceLocale: locale, locale: locale === 'zh-CN' ? 'zh-CN' : 'en-US' })
     const base = win.aiNovelAPI!.invoke

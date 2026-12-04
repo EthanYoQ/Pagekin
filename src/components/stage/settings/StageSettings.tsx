@@ -113,11 +113,11 @@ const close = () => leaveSettings(() => useLayoutStore.getState().closeSettings(
 const DISCARD_COPY: Record<SettingsLeaveKind, { consequence: readonly [string, string, string]; recoverability: readonly [string, string, string] }> = {
   leave: {
     consequence: ['这一页有还没保存的修改，离开后会丢失。', 'This page has changes that are not saved yet. Leaving discards them.', 'このページには未保存の変更があります。移動すると失われます。'],
-    recoverability: ['丢弃后无法恢复。想保留就选「继续编辑」，先保存再离开。', 'This cannot be undone. Choose “Keep editing” and save first to keep them.', '破棄すると元に戻せません。残すには「Keep editing」を選び、先に保存してください。'],
+    recoverability: ['丢弃后无法恢复。想保留就选「继续编辑」，先保存再离开。', 'This cannot be undone. Choose “Keep editing” and save first to keep them.', '破棄すると元に戻せません。残すには「編集を続ける」を選び、先に保存してください。'],
   },
   'switch-language': {
     consequence: ['这一页有还没保存的修改，切换后会丢失。', 'This page has changes that are not saved yet. Switching discards them.', 'このページには未保存の変更があります。切り替えると失われます。'],
-    recoverability: ['丢弃后无法恢复。想保留就选「继续编辑」，先保存再切换。', 'This cannot be undone. Choose “Keep editing” and save first to keep them.', '破棄すると元に戻せません。残すには「Keep editing」を選び、先に保存してください。'],
+    recoverability: ['丢弃后无法恢复。想保留就选「继续编辑」，先保存再切换。', 'This cannot be undone. Choose “Keep editing” and save first to keep them.', '破棄すると元に戻せません。残すには「編集を続ける」を選び、先に保存してください。'],
   },
 }
 

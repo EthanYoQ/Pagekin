@@ -415,7 +415,7 @@ it('同时有多个项目提示词读不出或改坏时，说明列出全部文�
     const five = [...three, 'summary.json', 'chapter_blueprint.json']
     expect(await shownFor(five, 'zh-CN')).toBe('提示词文件「first_chapter_draft.json, consistency_check.json, refine_chapter.json」等 5 个读不出来或格式不对，这次没有生成。请到设置的「提示词模板」里重新保存或删掉它们。')
     expect(await shownFor(five, 'en-US')).toBe('5 prompt files, including "first_chapter_draft.json, consistency_check.json, refine_chapter.json", cannot be read or are malformed, so nothing was generated. Resave or delete them in Settings > Prompt templates.')
-    expect(await shownFor(five, 'ja-JP')).toBe('プロンプトファイル「first_chapter_draft.json, consistency_check.json, refine_chapter.json」など 5 個を読み込めないか形式が正しくないため、生成しませんでした。設定の「Prompt templates」で保存し直すか、削除してください。')
+    expect(await shownFor(five, 'ja-JP')).toBe('プロンプトファイル「first_chapter_draft.json, consistency_check.json, refine_chapter.json」など 5 個を読み込めないか形式が正しくないため、生成しませんでした。設定の「プロンプトテンプレート」で保存し直すか、削除してください。')
   } finally {
     warn.mockRestore()
     useLocaleStore.setState(original, true)
@@ -476,7 +476,7 @@ it('项目提示词改坏后，运行失败说明写出文件名和去「提示�
     expect(await shownFor('zh-CN')).toBe(`提示词文件「${file}」读不出来或格式不对，这次没有生成。请到设置的「提示词模板」里重新保存或删掉这个提示词。`)
     expect(await shownFor('en-US')).toBe(`The prompt file "${file}" cannot be read or is malformed, so nothing was generated. Resave or delete this prompt in Settings > Prompt templates.`)
     const ja = await shownFor('ja-JP')
-    expect(ja).toBe(`プロンプトファイル「${file}」を読み込めないか形式が正しくないため、生成しませんでした。設定の「Prompt templates」でこのプロンプトを保存し直すか、削除してください。`)
+    expect(ja).toBe(`プロンプトファイル「${file}」を読み込めないか形式が正しくないため、生成しませんでした。設定の「プロンプトテンプレート」でこのプロンプトを保存し直すか、削除してください。`)
     for (const shown of [await shownFor('en-US'), ja]) expect(shown).not.toMatch(/novel-1|SyntaxError|Expected|PROMPT_/u)
 
     await expect(catalog.commit({ action: 'save', scope: 'project', projectSession: session, template: { ...builtin, writingLanguage: 'zh-CN', content: '重新保存' } })).resolves.toBe(true)
