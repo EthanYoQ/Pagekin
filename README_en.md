@@ -23,6 +23,7 @@ Pagekin is maintained by EthanYoQ and is open source under GPL-3.0. The [officia
 <p align="center">
   <a href="https://github.com/EthanYoQ/Pagekin/releases/latest"><img src="https://img.shields.io/badge/Download-Windows%20%7C%20macOS-2b4c8c?style=for-the-badge" alt="Download for Windows and macOS" /></a><br />
   <a href="https://www.orz.md/en/ai-novel-writer/#demo">English first-use guide with real screenshots</a><br />
+  <a href="https://www.orz.md/en/ai-novel-writer/watch/grayglass/">Watch the Grayglass demo: from a brass key to chapter two</a><br />
   <sub>Manual project setup. Bring your own local or cloud model.</sub>
 </p>
 
@@ -300,7 +301,7 @@ Yes. Select "Reopen to edit" on a finalized chapter. When you finalize it again,
 
 ### Can I import a novel I already started and continue it?
 
-Yes. In the library, open "Novel breakdown & imitation", import a .txt, .md, or .epub file, and choose "My manuscript". Your chapters are imported as finals, settings, architecture, characters, and blueprints can be inferred from them, and you continue from the next chapter.
+Yes. In the library, open "Novel breakdown & imitation", import a .txt, .md, or .epub file, and choose "My manuscript". Your chapters are imported as finals, settings, architecture, characters, and blueprints can be inferred from them, and you continue from the next chapter. [Try both chapter-heading formats with a sample manuscript](docs/examples/grayglass-import/README.md).
 
 ### Does it support writing in English or Japanese?
 
