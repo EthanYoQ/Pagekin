@@ -31,8 +31,8 @@ import { ImportRunRepository } from '../repositories/import-run-repository'
 import { explainImportRunFailure, importRunLocale } from './import-run-failure'
 import { FinalizationRepository } from '../repositories/finalization-repository'
 
-function text(zhCNText: string, enUSText: string): string {
-  return mainText(app.getLocale(), zhCNText, enUSText)
+function text(zhCNText: string, enUSText: string, jaJPText: string): string {
+  return mainText(app.getLocale(), zhCNText, enUSText, jaJPText)
 }
 
 const MAX_REFERENCE_IMPORT_DISPLAY_CHARACTERS = 160
@@ -44,7 +44,7 @@ function isControlCharacter(character: string): boolean {
 
 function referenceImportDisplayName(binding: { chapterNumber: number; title: string }): string {
   if (!Number.isSafeInteger(binding.chapterNumber) || binding.chapterNumber < 1) {
-    throw new Error(text('参照章节展示名的章号无效', 'The reference chapter display name has an invalid chapter number.'))
+    throw new Error(text('参照章节展示名的章号无效', 'The reference chapter display name has an invalid chapter number.', '参照する章の表示名に含まれる章番号が無効です。'))
   }
   const prefix = `第${binding.chapterNumber}章 `
   const suffix = '.txt'
@@ -72,6 +72,7 @@ function legacyMigrationBlockedFailure() {
     error: text(
       '旧版知识库数据需要先修复后才能继续。请修正项目中的 vectors.json，然后重试。',
       'Legacy knowledge-base data must be repaired before continuing. Fix vectors.json in the project, then try again.',
+      '旧版のナレッジベースを修復する必要があります。プロジェクトのvectors.jsonを修正してから再試行してください。',
     ),
   }
 }
@@ -349,15 +350,15 @@ export function registerKBController() {
   registerKnowledgeBaseHandler('kb:backfill-vectors', async (_event, expectedProjectPath: string) => {
     const projectPath = requireProjectPath(expectedProjectPath)
     const embConfig = getEmbeddingConfig()
-    if (!hasUsableEmbeddingConfig(embConfig)) return { success: false, processed: 0, failed: 0, errorCode: 'EMBEDDING_MODEL_NOT_CONFIGURED', failure: { code: 'EMBEDDING_MODEL_NOT_CONFIGURED' }, error: text('未配置 Embedding 模型', 'No embedding model is configured') }
+    if (!hasUsableEmbeddingConfig(embConfig)) return { success: false, processed: 0, failed: 0, errorCode: 'EMBEDDING_MODEL_NOT_CONFIGURED', failure: { code: 'EMBEDDING_MODEL_NOT_CONFIGURED' }, error: text('未配置 Embedding 模型', 'No embedding model is configured', 'Embeddingモデルが設定されていません。') }
     return knowledgeBaseLoader.run((kb) => kb.backfillVectors(projectPath, embConfig.protocol, embConfig.model))
   })
 
   registerKnowledgeBaseHandler('dialog:select-knowledge-files', async (event) => {
     const result = await showOpenDialogInLastDirectory('knowledge-files', {
       properties: ['openFile', 'multiSelections'],
-      title: text('选择要导入的文档', 'Choose documents to import'),
-      filters: [{ name: text('文本文件', 'Text files'), extensions: ['txt', 'md', 'markdown'] }],
+      title: text('选择要导入的文档', 'Choose documents to import', 'インポートする文書を選択'),
+      filters: [{ name: text('文本文件', 'Text files', 'テキストファイル'), extensions: ['txt', 'md', 'markdown'] }],
     })
     if (result.canceled || result.filePaths.length === 0) return null
     return result.filePaths.map((filePath) => {

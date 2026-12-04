@@ -55,7 +55,7 @@ export default function App() {
         ?? history.find(r => r.id === runId)
       if (!completedRun) return
       actionToast.workflowComplete(
-        text(`「${completedRun.title}」已完成`, `“${completedRun.title}” completed`),
+        text(`「${completedRun.title}」已完成`, `“${completedRun.title}” completed`, `「${completedRun.title}」が完了しました。`),
         () => navigate({ kind: 'run', facet: 'output', runId }),
       )
     })

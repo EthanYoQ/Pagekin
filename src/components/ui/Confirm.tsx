@@ -16,9 +16,9 @@ export function confirm(
   const text = useLocaleStore.getState().text
   return openInkPrompt({
     kind: options?.danger ? 'danger' : 'confirm',
-    title: options?.title ?? text('确认操作', 'Confirm action'),
+    title: options?.title ?? text('确认操作', 'Confirm action', '操作の確認'),
     message,
-    confirmText: options?.confirmText ?? text('确认', 'Confirm'),
-    cancelText: options?.cancelText ?? text('取消', 'Cancel'),
+    confirmText: options?.confirmText ?? text('确认', 'Confirm', '確認'),
+    cancelText: options?.cancelText ?? text('取消', 'Cancel', 'キャンセル'),
   })
 }

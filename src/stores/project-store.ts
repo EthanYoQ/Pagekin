@@ -72,10 +72,11 @@ let createOpenTransitionAuthorization: {
 type LocalizedProjectCopy = Readonly<{
   zhCNText: string
   enUSText: string
+  jaJPText: string
 }>
 
-function projectText(zhCNText: string, enUSText: string): string {
-  return useLocaleStore.getState().text(zhCNText, enUSText)
+function projectText(zhCNText: string, enUSText: string, jaJPText: string): string {
+  return useLocaleStore.getState().text(zhCNText, enUSText, jaJPText)
 }
 
 let pendingOpens = 0
@@ -87,6 +88,7 @@ async function withOpeningNotice<T>(opening: Promise<T>): Promise<T> {
     closeOpeningNotice = pushToast({ tone: 'info', duration: 0, message: projectText(
       '正在打开作品…\n\n长篇要多等一会儿，第一次在新版打开会更久。',
       'Opening the book…\n\nLong books take a moment, longer the first time in this version.',
+      '作品を開いています…\n\n長編は開くまでに時間がかかり、新版で初めて開くときはさらに時間がかかります。',
     ) })
   }, 500)
   try {
@@ -101,25 +103,25 @@ async function withOpeningNotice<T>(opening: Promise<T>): Promise<T> {
 }
 
 function importedCopyNotOpenedNotice(targetRoot: string): string {
-  return projectText(`副本已建立，但未能自动打开。请用“打开作品”选择：${targetRoot}`, `The copy was created but could not be opened. Use “Open a book” to select: ${targetRoot}`)
+  return projectText(`副本已建立，但未能自动打开。请用“打开作品”选择：${targetRoot}`, `The copy was created but could not be opened. Use “Open a book” to select: ${targetRoot}`, `コピーは作成できましたが、自動で開けませんでした。「作品を開く」で「${targetRoot}」を選んでください。`)
 }
 
-function projectCopy(zhCNText: string, enUSText: string): LocalizedProjectCopy {
-  return { zhCNText, enUSText }
+function projectCopy(zhCNText: string, enUSText: string, jaJPText: string): LocalizedProjectCopy {
+  return { zhCNText, enUSText, jaJPText }
 }
 
 type ProjectNotice = () => string
 
-const OPEN_FAILED_TITLE = ['打开作品失败', 'Couldn’t open the book'] as const
-const CREATE_FAILED_TITLE = ['新建作品失败', 'Couldn’t create the book'] as const
-const DELETE_FAILED_TITLE = ['删除作品失败', 'Couldn’t delete the book'] as const
+const OPEN_FAILED_TITLE = ['打开作品失败', 'Couldn’t open the book', '作品を開けませんでした'] as const
+const CREATE_FAILED_TITLE = ['新建作品失败', 'Couldn’t create the book', '作品を作成できませんでした'] as const
+const DELETE_FAILED_TITLE = ['删除作品失败', 'Couldn’t delete the book', '作品を削除できませんでした'] as const
 
-function projectNotice(zhCNText: string, enUSText: string): ProjectNotice {
-  return () => projectText(zhCNText, enUSText)
+function projectNotice(zhCNText: string, enUSText: string, jaJPText: string): ProjectNotice {
+  return () => projectText(zhCNText, enUSText, jaJPText)
 }
 
 function closedBookNotices(name: string | undefined): ProjectNotice[] {
-  return name ? [projectNotice(`原来开着的《${name}》已关闭。`, `“${name}”, which was open, has been closed.`)] : []
+  return name ? [projectNotice(`原来开着的《${name}》已关闭。`, `“${name}”, which was open, has been closed.`, `開いていた『${name}』を閉じました。`)] : []
 }
 
 function joinProjectNotices(separator: string, ...notices: ProjectNotice[]): ProjectNotice {
@@ -130,21 +132,22 @@ function projectError(
   error: unknown,
   fallbackZhCN = '发生未知错误。',
   fallbackEnUS = 'Something went wrong.',
+  fallbackJaJP = '不明なエラーが発生しました。',
 ): string {
   if (error === undefined || error === null || error === '') {
-    return projectText(fallbackZhCN, fallbackEnUS)
+    return projectText(fallbackZhCN, fallbackEnUS, fallbackJaJP)
   }
   return appErrorMessage(currentInterfaceLocale(), error)
 }
 
-function projectErrorNotice(error: unknown, fallbackZhCN: string, fallbackEnUS: string): ProjectNotice {
-  return () => projectError(error, fallbackZhCN, fallbackEnUS)
+function projectErrorNotice(error: unknown, fallbackZhCN: string, fallbackEnUS: string, fallbackJaJP: string): ProjectNotice {
+  return () => projectError(error, fallbackZhCN, fallbackEnUS, fallbackJaJP)
 }
 
 function projectOperationCopy(operation: 'create' | 'open'): LocalizedProjectCopy {
   return operation === 'create'
-    ? projectCopy('创建', 'create')
-    : projectCopy('打开', 'open')
+    ? projectCopy('创建', 'create', '作成')
+    : projectCopy('打开', 'open', '開く')
 }
 
 async function confirmAndCancelProjectWorkflows(
@@ -158,18 +161,19 @@ async function confirmAndCancelProjectWorkflows(
   )).length
   if (activeCount > 0) {
     const operationCopy = operation === 'create'
-      ? projectCopy('新建项目', 'create a project')
+      ? projectCopy('新建项目', 'create a project', 'プロジェクトを新規作成する')
       : operation === 'open'
-        ? projectCopy('打开其他项目', 'open another project')
-        : projectCopy('关闭项目', 'close the project')
+        ? projectCopy('打开其他项目', 'open another project', '別のプロジェクトを開く')
+        : projectCopy('关闭项目', 'close the project', 'プロジェクトを閉じる')
     const approved = await confirm(
       projectText(
         `当前项目有 ${activeCount} 个创作任务。继续${operationCopy.zhCNText}将取消并等待这些任务停止。`,
         `This project has ${activeCount} active creative task${activeCount === 1 ? '' : 's'}. Continuing to ${operationCopy.enUSText} will cancel and wait for them to stop.`,
+        `このプロジェクトには実行中の執筆タスクが${activeCount}件あります。${operationCopy.jaJPText}前に、タスクをキャンセルして停止を待ちます。`,
       ),
       {
-        title: projectText('创作任务仍在运行', 'Creative tasks are still running'),
-        confirmText: projectText('取消任务并继续', 'Cancel tasks and continue'),
+        title: projectText('创作任务仍在运行', 'Creative tasks are still running', '執筆タスクが実行中です'),
+        confirmText: projectText('取消任务并继续', 'Cancel tasks and continue', 'タスクをキャンセルして続行'),
         danger: true,
       },
     )
@@ -225,11 +229,12 @@ async function prepareProjectTransition(project: ProjectData): Promise<PreparedP
     projectText(
       '当前项目有未保存内容。保存后再继续切换吗？',
       'This project has unsaved changes. Save them before continuing?',
+      'このプロジェクトには未保存の変更があります。保存してから切り替えますか？',
     ),
     {
-      title: projectText('处理未保存内容', 'Handle unsaved changes'),
-      confirmText: projectText('保存并继续', 'Save and continue'),
-      cancelText: projectText('其他选项', 'Other options'),
+      title: projectText('处理未保存内容', 'Handle unsaved changes', '未保存の変更の処理'),
+      confirmText: projectText('保存并继续', 'Save and continue', '保存して続行'),
+      cancelText: projectText('其他选项', 'Other options', 'その他の選択肢'),
     },
   )
   if (save) {
@@ -242,11 +247,12 @@ async function prepareProjectTransition(project: ProjectData): Promise<PreparedP
     projectText(
       '只有项目切换成功后才会放弃这些修改。要继续吗？',
       'These changes will be discarded only after the project transition succeeds. Continue?',
+      '変更はプロジェクトの切り替えに成功した場合だけ破棄されます。続けますか？',
     ),
     {
-      title: projectText('放弃未保存内容', 'Discard unsaved changes'),
-      confirmText: projectText('放弃并继续', 'Discard and continue'),
-      cancelText: projectText('取消', 'Cancel'),
+      title: projectText('放弃未保存内容', 'Discard unsaved changes', '未保存の変更を破棄'),
+      confirmText: projectText('放弃并继续', 'Discard and continue', '破棄して続行'),
+      cancelText: projectText('取消', 'Cancel', 'キャンセル'),
       danger: true,
     },
   )
@@ -346,6 +352,7 @@ async function detachProjectBindings(options: {
     `${message}\n${projectText(
       '未保存的编辑和草稿已保留；重新打开作品后可以继续处理。',
       'Unsaved edits and drafts were kept. Reopen the book to continue.',
+      '未保存の編集内容と草稿は保持されています。作品を開き直すと編集を続けられます。',
     )}`,
     { title },
   )
@@ -392,12 +399,14 @@ async function reconcileStaleProjectResponse(options: {
         projectNotice(
           `无法确认过期项目${operation.zhCNText}后的主进程数据库状态。`,
           `Could not verify the main-process database after an obsolete ${operation.enUSText} request.`,
+          `すでに無効になった「${operation.jaJPText}」要求の完了後、メインプロセスのデータベースの状態を確認できませんでした。`,
         ),
-        projectErrorNotice(error, '项目数据库状态未知。', 'The project database state is unknown.'),
+        projectErrorNotice(error, '项目数据库状态未知。', 'The project database state is unknown.', 'プロジェクトのデータベースの状態が不明です。'),
       ),
       title: projectNotice(
         '无法确认项目数据库状态，已停用项目',
         'Could not verify project database state; the project was disabled',
+        'データベースの状態を確認できず、プロジェクトを無効にしました',
       ),
     })
     return true
@@ -410,10 +419,12 @@ async function reconcileStaleProjectResponse(options: {
     message: projectNotice(
       `过期的项目${operation.zhCNText}结果表明主进程数据库与当前界面项目不一致。`,
       `The obsolete ${operation.enUSText} result indicates that the main-process database does not match the current project.`,
+      `すでに無効になった「${operation.jaJPText}」要求の結果では、メインプロセスのデータベースと画面上のプロジェクトが一致していません。`,
     ),
     title: projectNotice(
       '项目数据库状态不一致，已停用项目',
       'Project database state does not match; the project was disabled',
+      'データベースの状態が一致せず、プロジェクトを無効にしました',
     ),
   })
   return true
@@ -554,7 +565,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
       console.error('[Project] createProject 异常:', e)
       alertError(
         projectError(e),
-        { title: projectText('新建作品异常', 'Unexpected error while creating the book') },
+        { title: projectText('新建作品异常', 'Unexpected error while creating the book', '作品の新規作成中にエラーが発生しました') },
       )
       return false
     } finally {
@@ -651,6 +662,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
                 undefined,
                 '主进程项目数据库与打开结果不一致。',
                 'The main-process project database does not match the open result.',
+                'メインプロセスのプロジェクトデータベースと、作品を開いた結果が一致しません。',
               ),
             ...closedBookNotices(rendererProject?.name),
           ),
@@ -672,10 +684,12 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
           message: projectNotice(
             '项目打开期间检测到新的编辑。主进程已切换项目，当前界面已停用以避免使用旧会话继续写入。',
             'New edits were detected while the project was opening. The main process switched projects, so the editor was disabled to prevent writes through the old session.',
+            '作品を開く間に新たな編集がありました。メインプロセスはすでに切り替わっているため、旧セッションで書き込まないようこの画面を無効にしました。',
           ),
           title: projectNotice(
             '项目切换期间内容发生变化，已停用项目',
             'Project content changed during the transition; the project was disabled',
+            '切り替え中に内容が変わったため、プロジェクトを無効にしました',
           ),
           shouldNotify: isLatestRequest,
         })
@@ -748,6 +762,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
           warnings.push(projectText(
             `重复的定稿没能修复，后面的章节可能写不了；下次打开项目会再试一次。${reason && `原因：${reason}`}`,
             `Duplicate final versions could not be repaired, so later chapters may stay blocked. Opening the project again will retry.${reason && ` ${reason}`}`,
+            `定稿の重複を修復できず、後続の章を執筆できない可能性があります${reason && `（理由：${reason}）`}。次にプロジェクトを開くと再試行します。`,
           ))
         }
         const leftThisProject = new AbortController()
@@ -763,7 +778,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
           try {
             if (warnings.length > 0) {
               await alertError(warnings.join('\n'), {
-                title: projectText('项目已打开，部分数据加载失败', 'Project opened with some data unavailable'),
+                title: projectText('项目已打开，部分数据加载失败', 'Project opened with some data unavailable', '作品を開きましたが、一部のデータを読み込めませんでした'),
                 signal,
               })
             }
@@ -781,10 +796,11 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
           projectText(
             '这是旧版项目。继续操作将创建独立的新版副本，旧项目会保留。两份项目的后续修改不会自动同步。',
             'This is a legacy project. Continue by creating an independent copy for this version. The original is kept, and future changes do not sync between the two projects.',
+            '続行すると旧プロジェクトを残して、新版用の独立したコピーを作成します。以降の変更は両者の間で自動同期されません。',
           ),
           {
-            title: projectText('导入旧项目', 'Import legacy project'),
-            confirmText: projectText('创建新版副本', 'Create new copy'),
+            title: projectText('导入旧项目', 'Import legacy project', '旧プロジェクトを取り込む'),
+            confirmText: projectText('创建新版副本', 'Create new copy', '新版用のコピーを作成'),
           },
         )
         if (!approved || !isLatestRequest()) return false
@@ -810,7 +826,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
       if (!isLatestRequest()) return false
       alertError(
         projectError(e),
-        { title: projectText('打开作品异常', 'Unexpected error while opening the book') },
+        { title: projectText('打开作品异常', 'Unexpected error while opening the book', '作品を開く際にエラーが発生しました') },
       )
       return false
     } finally {
@@ -827,8 +843,8 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
     try {
       const sourceRoot = source ?? await ipc.invoke('dialog:select-legacy-project')
       if (!sourceRoot || !isCurrent()) return false
-      const sourceName = sourceRoot.displayName || projectText('旧项目', 'Legacy project')
-      const target = await ipc.invoke('dialog:select-project-restore-target', `${sourceName}-${projectText('新版副本', 'new copy')}`)
+      const sourceName = sourceRoot.displayName || projectText('旧项目', 'Legacy project', '旧プロジェクト')
+      const target = await ipc.invoke('dialog:select-project-restore-target', `${sourceName}-${projectText('新版副本', 'new copy', '新版用のコピー')}`)
       if (!target || !isCurrent()) return false
       const result = await ipc.invoke('project:import-legacy-copy', sourceRoot.grantId, target.grantId)
       if (result.state === 'cancelled') return false
@@ -841,11 +857,11 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
       const leave = isCurrent() ? await confirmLeaveSettings() : 'left'
       const opened = leave === 'left' && isCurrent() && await get().openProject(result.targetRoot).catch(() => false)
       set({ legacyImportNotice: opened
-        ? projectText('旧项目已导入为独立副本。两份项目的后续修改不会自动同步。', 'Legacy project imported as an independent copy. Future changes do not sync between the two projects.')
+        ? projectText('旧项目已导入为独立副本。两份项目的后续修改不会自动同步。', 'Legacy project imported as an independent copy. Future changes do not sync between the two projects.', '旧プロジェクトを独立したコピーとして取り込みました。今後の変更は両者の間で自動同期されません。')
         : leave === 'stayed'
-          ? projectText(`副本已建立。你选了继续编辑设置，所以没有自动打开；之后可用“打开作品”选择：${result.targetRoot}`, `The copy was created. You chose to keep editing settings, so it was not opened. Use “Open a book” to select it later: ${result.targetRoot}`)
+          ? projectText(`副本已建立。你选了继续编辑设置，所以没有自动打开；之后可用“打开作品”选择：${result.targetRoot}`, `The copy was created. You chose to keep editing settings, so it was not opened. Use “Open a book” to select it later: ${result.targetRoot}`, `コピーは作成しましたが、設定の編集を続けるため自動では開いていません。後で「作品を開く」から「${result.targetRoot}」を選べます。`)
           : leave === 'busy'
-            ? projectText(`副本已建立。另一个「放弃未保存的修改？」确认还开着，所以没有自动打开；之后可用“打开作品”选择：${result.targetRoot}`, `The copy was created. Another “Discard unsaved changes?” confirmation was still open, so it was not opened. Use “Open a book” to select it later: ${result.targetRoot}`)
+            ? projectText(`副本已建立。另一个「放弃未保存的修改？」确认还开着，所以没有自动打开；之后可用“打开作品”选择：${result.targetRoot}`, `The copy was created. Another “Discard unsaved changes?” confirmation was still open, so it was not opened. Use “Open a book” to select it later: ${result.targetRoot}`, `コピーは作成しましたが、「未保存の変更を破棄しますか？」が開いていたため自動では開いていません。後で「作品を開く」から「${result.targetRoot}」を選べます。`)
             : importedCopyNotOpenedNotice(result.targetRoot) })
       return opened
     } catch (error) {
@@ -1035,7 +1051,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
       if (!result.success) {
         alertError(
           failureText(currentInterfaceLocale(), resultFailure(result)),
-          { title: projectText('移除最近项目失败', 'Failed to remove recent project') },
+          { title: projectText('移除最近项目失败', 'Failed to remove recent project', '最近のプロジェクトから削除できませんでした') },
         )
         return false
       }
@@ -1048,7 +1064,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
     } catch (error) {
       alertError(
         projectError(error),
-        { title: projectText('移除最近项目异常', 'Unexpected recent-project removal error') },
+        { title: projectText('移除最近项目异常', 'Unexpected recent-project removal error', '最近のプロジェクトから削除する際にエラーが発生しました') },
       )
       return false
     }
@@ -1063,7 +1079,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
       || !projectSession
     ) {
       alertError(
-        projectText('只能删除当前已验证项目；请先打开目标项目。', 'Only the currently verified project can be deleted. Open the target project first.'),
+        projectText('只能删除当前已验证项目；请先打开目标项目。', 'Only the currently verified project can be deleted. Open the target project first.', '削除できるのは現在開いている確認済みのプロジェクトだけです。先に対象のプロジェクトを開いてください。'),
         { title: projectText(...DELETE_FAILED_TITLE) },
       )
       return false
@@ -1116,7 +1132,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
       if (result.warning) {
         alertError(
           displayedErrorMessage(currentInterfaceLocale(), result.warning),
-          { title: projectText('项目已删除，部分清理未完成', 'Project deleted with some cleanup incomplete') },
+          { title: projectText('项目已删除，部分清理未完成', 'Project deleted with some cleanup incomplete', 'プロジェクトは削除しましたが、一部の片付けが完了していません') },
         )
       }
 
@@ -1129,7 +1145,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
           console.error('[project-store.deleteProject] 项目已删除，但界面清理失败:', cleanupError)
           alertError(
             projectError(cleanupError),
-            { title: projectText('项目已删除，界面清理未完成', 'Project deleted with editor cleanup incomplete') },
+            { title: projectText('项目已删除，界面清理未完成', 'Project deleted with editor cleanup incomplete', 'プロジェクトは削除しましたが、画面の片付けが完了していません') },
           )
         }
       }
@@ -1140,14 +1156,14 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
         console.error('[project-store.deleteProject] 项目已删除，但刷新最近项目失败:', recentProjectError)
         alertError(
           projectError(recentProjectError),
-            { title: projectText('项目已删除，最近项目列表刷新失败', 'Project deleted with recent-project refresh failed') },
+            { title: projectText('项目已删除，最近项目列表刷新失败', 'Project deleted with recent-project refresh failed', 'プロジェクトは削除しましたが、最近のプロジェクト一覧を更新できませんでした') },
         )
       }
       return true
     } catch (e) {
       alertError(
         projectError(e),
-        { title: projectText('删除作品异常', 'Unexpected error while deleting the book') },
+        { title: projectText('删除作品异常', 'Unexpected error while deleting the book', '作品を削除する際にエラーが発生しました') },
       )
       return false
     } finally {
@@ -1162,8 +1178,8 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
     if (closeProjectInFlight) return closeProjectInFlight
     if (get().loading) {
       alertError(
-        projectText('项目正在切换，请稍后再关闭。', 'The project is switching. Try closing it again shortly.'),
-        { title: projectText('暂时无法关闭项目', 'Cannot close project yet') },
+        projectText('项目正在切换，请稍后再关闭。', 'The project is switching. Try closing it again shortly.', 'プロジェクトを切り替えています。切り替えが終わってから閉じてください。'),
+        { title: projectText('暂时无法关闭项目', 'Cannot close project yet', '今はプロジェクトを閉じられません') },
       )
       return false
     }
@@ -1176,8 +1192,9 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
         projectText(
           '当前项目缺少有效会话，已拒绝关闭数据库。',
           'The current project has no valid session, so its database was not closed.',
+          '有効なセッションがないため、プロジェクトのデータベースを閉じませんでした。',
         ),
-        { title: projectText('关闭项目失败', 'Failed to close project') },
+        { title: projectText('关闭项目失败', 'Failed to close project', 'プロジェクトを閉じられませんでした') },
       )
       return false
     }
@@ -1200,10 +1217,12 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
             message: projectNotice(
               '项目数据库关闭期间检测到新的编辑。数据库已关闭，当前界面已停用。',
               'New edits were detected while the project database was closing. The database is closed, so the editor was disabled.',
+              'データベースを閉じる間に新たな編集がありました。データベースを閉じたため、この画面を無効にしました。',
             ),
             title: projectNotice(
               '项目关闭期间内容发生变化，已停用项目',
               'Project content changed during close; the project was disabled',
+              '終了時に内容が変わったため、プロジェクトを無効にしました',
             ),
           })
           return false
@@ -1220,7 +1239,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
           console.error('[project-store.closeProject] 项目已关闭，但界面清理失败:', cleanupError)
           alertError(
             projectError(cleanupError),
-            { title: projectText('项目已关闭，界面清理未完成', 'Project closed with editor cleanup incomplete') },
+            { title: projectText('项目已关闭，界面清理未完成', 'Project closed with editor cleanup incomplete', 'プロジェクトは閉じましたが、画面の片付けが完了していません') },
           )
         }
         return true
@@ -1228,7 +1247,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
         console.error('[project-store.closeProject] 关闭失败:', error)
         alertError(
           projectError(error),
-          { title: projectText('关闭项目失败', 'Failed to close project') },
+          { title: projectText('关闭项目失败', 'Failed to close project', 'プロジェクトを閉じられませんでした') },
         )
         return false
       } finally {
@@ -1275,7 +1294,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
       console.error('[project-store.updateCharacterStates] 持久化失败:', err)
       alertError(
         projectError(err),
-        { title: projectText('保存角色状态失败', 'Failed to save character states') },
+        { title: projectText('保存角色状态失败', 'Failed to save character states', '人物の状態を保存できませんでした') },
       )
     }
   },

@@ -11,9 +11,9 @@ export function alertError(message: string, options?: AlertOptions): Promise<voi
   const text = useLocaleStore.getState().text
   return openInkPrompt({
     kind: 'alert',
-    title: options?.title ?? text('发生错误', 'Error'),
+    title: options?.title ?? text('发生错误', 'Error', 'エラーが発生しました'),
     message,
-    confirmText: options?.confirmText ?? text('确定', 'OK'),
+    confirmText: options?.confirmText ?? text('确定', 'OK', 'OK'),
     signal: options?.signal,
   }).then(() => undefined)
 }

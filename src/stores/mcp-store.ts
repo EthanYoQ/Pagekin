@@ -66,7 +66,7 @@ export const useMCPStore = create<MCPState>()((set, get) => ({
           }
         } catch (e) {
           console.warn(`[MCP] 连接 ${server.id} 失败:`, e)
-          set({ error: useLocaleStore.getState().text('MCP 服务器连接失败', 'Could not connect to the MCP server') })
+          set({ error: useLocaleStore.getState().text('MCP 服务器连接失败', 'Could not connect to the MCP server', 'MCPサーバーに接続できませんでした。') })
         }
       }
 

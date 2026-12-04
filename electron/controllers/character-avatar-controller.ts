@@ -21,7 +21,7 @@ export interface CharacterAvatarControllerDependencies {
   resolveService(event: AvatarEvent, context: ProjectSessionContext): CharacterAssetService | null
 }
 
-function text(zh: string, en: string): string { return mainText(app.getLocale(), zh, en) }
+function text(zh: string, en: string, ja: string): string { return mainText(app.getLocale(), zh, en, ja) }
 
 const FAILURES = {
   INVALID_SENDER: 'CHARACTER_AVATAR_SENDER_INVALID',
@@ -84,7 +84,7 @@ export function registerCharacterAvatarController(deps: CharacterAvatarControlle
     enterScope(context)
     if (!service.hasCharacter(characterId)) return { success: false, failure: failure('CHARACTER_NOT_FOUND') }
     let selection: Awaited<ReturnType<typeof showOpenDialogInLastDirectory>>
-    try { selection = await showOpenDialogInLastDirectory('character-avatar', { title: text('选择角色头像', 'Choose a character avatar'),
+    try { selection = await showOpenDialogInLastDirectory('character-avatar', { title: text('选择角色头像', 'Choose a character avatar', '人物のアバターを選択'),
       properties: ['openFile'], filters: [{ name: 'PNG / JPEG / WebP', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] }) }
     catch { return { success: false, failure: failure('IMAGE_READ_FAILED') } }
     if (selection.canceled || selection.filePaths.length === 0) return { success: true, cancelled: true }

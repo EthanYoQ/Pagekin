@@ -57,7 +57,7 @@ export function initProjectService(): void {
 
   disposers.push(
     globalEventBus.on('WORKFLOW_COMPLETE', (payload) => runProjectEventTask(
-      () => text('工作流完成后的项目刷新失败', 'Could not refresh project data after workflow completion'),
+      () => text('工作流完成后的项目刷新失败', 'Could not refresh project data after workflow completion', 'ワークフロー完了後にプロジェクトを更新できませんでした。'),
       async () => {
       console.log('[ProjectService] WORKFLOW_COMPLETE 事件触发:', payload.type)
       if (!isProjectSessionCurrent(payload.projectSession)) return
@@ -87,7 +87,7 @@ export function initProjectService(): void {
 
   disposers.push(
     globalEventBus.on('FINALIZE_COMPLETE', (payload) => runProjectEventTask(
-      () => text('定稿后的项目刷新失败', 'Could not refresh project data after finalization'),
+      () => text('定稿后的项目刷新失败', 'Could not refresh project data after finalization', '定稿後にプロジェクトを更新できませんでした。'),
       async () => {
       const project = useProjectStore.getState().currentProject
       if (!project || !sameProjectSessionContext(
@@ -112,7 +112,7 @@ export function initProjectService(): void {
 
   disposers.push(
     globalEventBus.on('ARCH_POSTPROCESS_UPDATED', (payload) => runProjectEventTask(
-      () => text('架构后处理刷新失败', 'Could not refresh character cards after architecture post-processing'),
+      () => text('架构后处理刷新失败', 'Could not refresh character cards after architecture post-processing', '物語の構成の後処理後にデータを更新できませんでした。'),
       async () => {
       if (
         !isProjectSessionCurrent(payload.projectSession)
@@ -126,7 +126,7 @@ export function initProjectService(): void {
 
   disposers.push(
     globalEventBus.on('CHARACTER_EXTRACT_FAILED', (payload) => runProjectEventTask(
-      () => text('角色卡失败状态刷新失败', 'Could not refresh character-card failure status'),
+      () => text('角色卡失败状态刷新失败', 'Could not refresh character-card failure status', '人物カードのエラー状態を更新できませんでした。'),
       async () => {
       if (
         !isProjectSessionCurrent(payload.projectSession)
@@ -140,7 +140,7 @@ export function initProjectService(): void {
 
   disposers.push(
     globalEventBus.on('REFRESH_RESOURCE', (payload) => runProjectEventTask(
-      () => text('项目资源刷新失败', 'Could not refresh project resources'),
+      () => text('项目资源刷新失败', 'Could not refresh project resources', 'プロジェクトのリソースを更新できませんでした。'),
       async () => {
       const projectPath = payload.projectPath
       if (!isProjectSessionCurrent(payload.projectSession)) return
@@ -182,6 +182,7 @@ export async function onProjectOpened(
   if (characterError) warnings.push(text(
     `角色卡读取失败：${characterError}`,
     `Could not load character cards. ${characterError}`,
+    `人物カードを読み込めませんでした（${characterError}）。`,
   ))
   const loadWarning = (summary: AuthorNote, error: unknown) => failureText(currentInterfaceLocale(), { note: summary, because: reasonOf(error) })
   if (results[0].status === 'rejected' && !characterError) {

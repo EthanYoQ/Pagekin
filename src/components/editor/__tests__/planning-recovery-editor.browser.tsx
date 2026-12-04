@@ -139,6 +139,15 @@ describe('planning recovery editors', () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toBe('復元したアウトラインの保存に失敗しました。もう一度お試しください。')
   })
 
+  it('日文界面的蓝图恢复页用日文单位写每章目标', async () => {
+    const original = useLocaleStore.getState()
+    onTestFinished(() => useLocaleStore.setState(original))
+    useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: 'en-US' })
+    await render('blueprint')
+    await vi.waitFor(() => expect(container.textContent).toContain('1章あたりの目標は600字です。'))
+    expect(container.textContent).not.toContain('600characters')
+  })
+
   it('新外壳里蓝图恢复稿标签打开纸墨恢复页：保存终点、保存与继续两个按钮、原始候选，保存只按作者选的终点写入', async () => {
     context = fixture('blueprint')
     openPlanningRecoveryDraft(context, session.projectPath, '蓝图恢复稿')

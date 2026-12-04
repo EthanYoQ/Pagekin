@@ -43,7 +43,7 @@ const DialogContent = React.forwardRef<
       >
         {children}
         <DialogPrimitive.Close asChild>
-          <Button variant="icon" size="sm" className="pi-dialog-close" aria-label={text('关闭', 'Close')}>
+          <Button variant="icon" size="sm" className="pi-dialog-close" aria-label={text('关闭', 'Close', '閉じる')}>
             <X aria-hidden />
           </Button>
         </DialogPrimitive.Close>

@@ -71,6 +71,12 @@ export function continuityBasis(node: ContinuityNode): ContinuityBasis | null {
   }
 }
 
+export function continuitySinceJa(zhCN: string): string {
+  const chapter = /^第 (\d+) 章(起|定稿后)$/u.exec(zhCN)
+  if (chapter) return chapter[2] === '起' ? `第${chapter[1]}章から` : `第${chapter[1]}章の定稿以降`
+  return zhCN === '升级前的设定里' ? 'アップグレード前の設定で' : zhCN
+}
+
 function newestFirst(left: CharacterRelationNode, right: CharacterRelationNode): number {
   return right.effectiveChapter - left.effectiveChapter || right.seq - left.seq
 }

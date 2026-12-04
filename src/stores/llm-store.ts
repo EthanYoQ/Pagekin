@@ -95,7 +95,7 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
     } else {
       const { text } = useLocaleStore.getState()
       alertError(settingsFailureText(resultFailure(result), note('保存模型失败', 'Could not save the model.', 'モデルを保存できませんでした。')), {
-        title: text('模型设置保存失败', 'Model settings could not be saved'),
+        title: text('模型设置保存失败', 'Model settings could not be saved', 'モデル設定を保存できませんでした'),
       })
     }
     return result.success
@@ -106,7 +106,7 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
     if (!result.success) {
       const { text } = useLocaleStore.getState()
       alertError(settingsFailureText(resultFailure(result), note('删除模型失败', 'Could not delete the model.', 'モデルを削除できませんでした。')), {
-        title: text('模型删除失败', 'Could not delete the model'),
+        title: text('模型删除失败', 'Could not delete the model', 'モデルを削除できませんでした'),
       })
       return false
     }
@@ -127,7 +127,7 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
       return true
     } catch (error) {
       const { text } = useLocaleStore.getState()
-      alertError(settingsFailureText(caughtFailure(error)), { title: text('模型设置保存失败', 'Model settings could not be saved') })
+      alertError(settingsFailureText(caughtFailure(error)), { title: text('模型设置保存失败', 'Model settings could not be saved', 'モデル設定を保存できませんでした') })
       return false
     }
   },
@@ -142,7 +142,7 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
       return true
     } catch (error) {
       const { text } = useLocaleStore.getState()
-      alertError(settingsFailureText(caughtFailure(error)), { title: text('模型设置保存失败', 'Model settings could not be saved') })
+      alertError(settingsFailureText(caughtFailure(error)), { title: text('模型设置保存失败', 'Model settings could not be saved', 'モデル設定を保存できませんでした') })
       return false
     }
   },
@@ -154,7 +154,7 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
       return true
     } catch (error) {
       const { text } = useLocaleStore.getState()
-      alertError(settingsFailureText(caughtFailure(error)), { title: text('模型设置保存失败', 'Model settings could not be saved') })
+      alertError(settingsFailureText(caughtFailure(error)), { title: text('模型设置保存失败', 'Model settings could not be saved', 'モデル設定を保存できませんでした') })
       return false
     }
   },
@@ -167,7 +167,7 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
       return true
     } catch (error) {
       const { text } = useLocaleStore.getState()
-      alertError(settingsFailureText(caughtFailure(error)), { title: text('分工设置没有保存', 'The stage setting was not saved') })
+      alertError(settingsFailureText(caughtFailure(error)), { title: text('分工设置没有保存', 'The stage setting was not saved', '工程別モデルの設定を保存できませんでした') })
       return false
     }
   },

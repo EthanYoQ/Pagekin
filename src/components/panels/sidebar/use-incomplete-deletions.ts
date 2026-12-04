@@ -52,17 +52,17 @@ export function useIncompleteDeletions(projectPath: string) {
     await load(projectSession)
     if (result.success) {
       globalEventBus.emit('REFRESH_RESOURCE', { resources: ['drafts', 'fileTree'], projectPath, projectSession })
-      toast.success(text(`第${operation.chapterNumber}章清理完成。在软件外改过的正文文件会保留。`, `Chapter ${operation.chapterNumber} cleanup is done. A manuscript file you edited outside Pagekin is kept.`))
+      toast.success(text(`第${operation.chapterNumber}章清理完成。在软件外改过的正文文件会保留。`, `Chapter ${operation.chapterNumber} cleanup is done. A manuscript file you edited outside Pagekin is kept.`, `第${operation.chapterNumber}章の片付けが完了しました。アプリの外で変更した本文ファイルは残っています。`))
     } else {
       const reason = failureText(currentInterfaceLocale(), resultFailure(result))
-      toast.error(text(`重试清理失败\n\n${reason}`, `Cleanup retry failed\n\n${reason}`))
+      toast.error(text(`重试清理失败\n\n${reason}`, `Cleanup retry failed\n\n${reason}`, `片付けを再試行できませんでした。\n\n${reason}`))
     }
   }
 
   const confirmLegacyDeletion = async (operation: ChapterDeletionOperation) => {
     const displayName = operation.chapterTitle
-      ? text(`第${operation.chapterNumber}章 ${operation.chapterTitle}`, `Chapter ${operation.chapterNumber} ${operation.chapterTitle}`)
-      : text(`第${operation.chapterNumber}章`, `Chapter ${operation.chapterNumber}`)
+      ? text(`第${operation.chapterNumber}章 ${operation.chapterTitle}`, `Chapter ${operation.chapterNumber} ${operation.chapterTitle}`, `第${operation.chapterNumber}章 ${operation.chapterTitle}`)
+      : text(`第${operation.chapterNumber}章`, `Chapter ${operation.chapterNumber}`, `第${operation.chapterNumber}章`)
     await confirmLegacyKnowledgeAbsentAndContinue({
       project: currentProject,
       projectPath,
