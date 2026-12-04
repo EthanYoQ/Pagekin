@@ -55,9 +55,9 @@ function TabContent({ tab, project }: { tab: EditorTab; project: ProjectData }) 
   }
   return (
     <EmptyState
-      heading={text('这个标签没有可显示的页面', 'This tab has no page to show')}
-      description={text('它可能属于另一部作品，或者来自旧版界面。关掉它不会改动作品。', 'It may belong to another book or come from the old interface. Closing it does not change the book.')}
-      action={<Button variant="secondary" onClick={() => requestCloseTab(tab.id)}>{text('关闭标签', 'Close tab')}</Button>}
+      heading={text('这个标签没有可显示的页面', 'This tab has no page to show', 'このタブには表示できるページがありません')}
+      description={text('它可能属于另一部作品，或者来自旧版界面。关掉它不会改动作品。', 'It may belong to another book or come from the old interface. Closing it does not change the book.', '別の作品か、旧バージョンの画面のタブかもしれません。閉じても作品の内容は変わりません。')}
+      action={<Button variant="secondary" onClick={() => requestCloseTab(tab.id)}>{text('关闭标签', 'Close tab', 'タブを閉じる')}</Button>}
     />
   )
 }
@@ -170,21 +170,21 @@ export default function StageWorkspace({ library, focus }: { library: boolean; f
         >
           {activeTab
             ? (
-              <ErrorBoundary key={activeTab.id} fallbackLabel={text('编辑区渲染失败', 'Editor failed to render')}>
+              <ErrorBoundary key={activeTab.id} fallbackLabel={text('编辑区渲染失败', 'Editor failed to render', '編集画面を表示できませんでした')}>
                 <TabContent tab={activeTab} project={project} />
               </ErrorBoundary>
             )
             : (
               <EmptyState
-                heading={text('从流程脊选一步开始', 'Pick a step in the flow to begin')}
-                description={text('左侧按设定、架构、蓝图、正文排列，点任意一步打开它。', 'Setup, architecture, blueprint and manuscript are listed on the left. Open any of them.')}
-                action={<Button variant="primary" onClick={() => navigate({ kind: 'stage', stage: 'setup' })}>{text('打开设定', 'Open setup')}</Button>}
+                heading={text('从流程脊选一步开始', 'Pick a step in the flow to begin', '左側の執筆工程からステップを選択')}
+                description={text('左侧按设定、架构、蓝图、正文排列，点任意一步打开它。', 'Setup, architecture, blueprint and manuscript are listed on the left. Open any of them.', '左側には「作品設定」「物語の構成」「ブループリント」「本文」が並びます。開きたい工程を選んでください。')}
+                action={<Button variant="primary" onClick={() => navigate({ kind: 'stage', stage: 'setup' })}>{text('打开设定', 'Open setup', '作品設定を開く')}</Button>}
               />
             )}
         </div>
         {sheet?.kind === 'run' && !focus && (
           <div ref={sheetSlotRef} className="stage-sheet-slot" data-wide={sheet.tab === 'diagnostics' || undefined}>
-            <ErrorBoundary fallbackLabel={text('运行侧页渲染失败', 'Run sheet failed to render')}>
+            <ErrorBoundary fallbackLabel={text('运行侧页渲染失败', 'Run sheet failed to render', '実行パネルを表示できませんでした')}>
               <RunSheet sheet={sheet} />
             </ErrorBoundary>
           </div>
@@ -193,11 +193,11 @@ export default function StageWorkspace({ library, focus }: { library: boolean; f
       <DangerConfirm
         open={pending !== null}
         onOpenChange={open => { if (!open) cancelCloseTab() }}
-        title={text('放弃未保存的修改？', 'Discard unsaved changes?')}
-        consequence={text(`「${pendingName}」有未保存的修改，关闭后这些修改会丢失。`, `“${pendingName}” has unsaved changes. Closing it discards them.`)}
-        recoverability={text(`丢弃后无法恢复。想保留就选「继续编辑」，再按 ${commandLabel('s')} 保存。`, `This cannot be undone. Choose “Keep editing” and press ${commandLabel('s')} to keep them.`)}
-        confirmLabel={text('放弃并关闭', 'Discard and close')}
-        cancelLabel={text('继续编辑', 'Keep editing')}
+        title={text('放弃未保存的修改？', 'Discard unsaved changes?', '未保存の変更を破棄しますか？')}
+        consequence={text(`「${pendingName}」有未保存的修改，关闭后这些修改会丢失。`, `“${pendingName}” has unsaved changes. Closing it discards them.`, `「${pendingName}」には未保存の変更があり、閉じると失われます。`)}
+        recoverability={text(`丢弃后无法恢复。想保留就选「继续编辑」，再按 ${commandLabel('s')} 保存。`, `This cannot be undone. Choose “Keep editing” and press ${commandLabel('s')} to keep them.`, `破棄した変更は復元できません。残すには「編集を続ける」を選び、${commandLabel('s')}で保存してください。`)}
+        confirmLabel={text('放弃并关闭', 'Discard and close', '変更を破棄して閉じる')}
+        cancelLabel={text('继续编辑', 'Keep editing', '編集を続ける')}
         onConfirm={confirmCloseTab}
       />
       <CloseTabsConfirm pending={closingMany} onSettled={() => setClosingMany(null)} />

@@ -63,7 +63,7 @@ export default function ExportDialog({ isOpen, onClose }: Props) {
       setTaskState({
         session: projectSession,
         exporting: false,
-        result: { success: false, error: text('选择导出目录失败，请重试。', 'Could not choose an export folder. Try again.') },
+        result: { success: false, error: text('选择导出目录失败，请重试。', 'Could not choose an export folder. Try again.', '書き出し先のフォルダーを選択できませんでした。もう一度お試しください。') },
       })
       return
     }
@@ -78,7 +78,7 @@ export default function ExportDialog({ isOpen, onClose }: Props) {
       setTaskState({
         session: projectSession,
         exporting: false,
-        result: { success: false, error: text('导出失败，请重试。', 'Export failed. Try again.') },
+        result: { success: false, error: text('导出失败，请重试。', 'Export failed. Try again.', '書き出しに失敗しました。もう一度お試しください。') },
       })
       return
     }
@@ -93,9 +93,9 @@ export default function ExportDialog({ isOpen, onClose }: Props) {
   }
 
   const FORMAT_OPTIONS: Array<{ value: ExportFormat; label: string; desc: string; icon: React.ReactNode }> = [
-    { value: 'merged-md', label: text('合并 Markdown', 'Merged Markdown'), desc: text('全书合并为单个 .md 文件', 'Combine the novel into one .md file'), icon: <FileText size={18} /> },
-    { value: 'split-md', label: text('分章 Markdown', 'Chapter Markdown'), desc: text('每章一个独立 .md 文件', 'Create one .md file per chapter'), icon: <Files size={18} /> },
-    { value: 'txt', label: text('纯文本 TXT', 'Plain text'), desc: text('去除格式标记的纯文本', 'Export plain text without formatting'), icon: <Type size={18} /> },
+    { value: 'merged-md', label: text('合并 Markdown', 'Merged Markdown', 'Markdown（全章をまとめる）'), desc: text('全书合并为单个 .md 文件', 'Combine the novel into one .md file', '全章を1つの.mdファイルにまとめます。'), icon: <FileText size={18} /> },
+    { value: 'split-md', label: text('分章 Markdown', 'Chapter Markdown', 'Markdown（章ごと）'), desc: text('每章一个独立 .md 文件', 'Create one .md file per chapter', '章ごとに個別の.mdファイルを作成します。'), icon: <Files size={18} /> },
+    { value: 'txt', label: text('纯文本 TXT', 'Plain text', 'プレーンテキスト（TXT）'), desc: text('去除格式标记的纯文本', 'Export plain text without formatting', '書式マークを取り除いたテキストです。'), icon: <Type size={18} /> },
   ]
 
   return (
@@ -104,9 +104,9 @@ export default function ExportDialog({ isOpen, onClose }: Props) {
         <DialogHeader style={{ flexDirection: 'column', gap: 2, paddingRight: 56 }}>
           <DialogTitle className="flex items-center gap-2">
             <Download size={16} className="text-[var(--accent)]" />
-            {text('导出项目', 'Export project')}
+            {text('导出项目', 'Export project', 'プロジェクトを書き出す')}
           </DialogTitle>
-          <DialogDescription>{text('选择导出格式和目标目录', 'Choose a format and destination folder.')}</DialogDescription>
+          <DialogDescription>{text('选择导出格式和目标目录', 'Choose a format and destination folder.', '書き出し形式と保存先のフォルダーを選んでください。')}</DialogDescription>
         </DialogHeader>
 
         <div className="px-5 py-4 space-y-3">
@@ -138,7 +138,7 @@ export default function ExportDialog({ isOpen, onClose }: Props) {
 
           <label className="flex items-center gap-2 text-xs cursor-pointer text-[var(--ink-2)]">
             <input type="checkbox" checked={includeOutline} onChange={(e) => setIncludeOutline(e.target.checked)} />
-            {text('包含故事大纲', 'Include story outline')}
+            {text('包含故事大纲', 'Include story outline', '物語のアウトラインを含める')}
           </label>
 
           {result && (
@@ -147,7 +147,7 @@ export default function ExportDialog({ isOpen, onClose }: Props) {
               result.success ? 'bg-green-500/10 text-[var(--ok)]' : 'bg-red-500/10 text-[var(--danger)]'
             )}>
               {result.success ? <CheckCircle2 size={14} className="inline mr-1" /> : <XCircle size={14} className="inline mr-1" />}
-              {result.success ? text(`已导出到：${result.path}`, `Exported to: ${result.path}`) : result.error}
+              {result.success ? text(`已导出到：${result.path}`, `Exported to: ${result.path}`, `書き出し先：${result.path}`) : result.error}
             </div>
           )}
         </div>
