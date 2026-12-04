@@ -388,7 +388,7 @@ function draftTooShortError(
   units: number,
   targetUnits: number,
 ): Error {
-  const ja = 'モデルは生成を終了しましたが、本文は目標（{targetUnits}）に対して約 {units} と短いため、保存しませんでした。「Max output tokens」を増やすか、章の目標の長さを減らすか、より長い本文を出力できるモデルでやり直してください。'
+  const ja = 'モデルは生成を終了しましたが、本文は目標（{targetUnits}）に対して約 {units} と短いため、保存しませんでした。「最大出力 token 数」を増やすか、章の目標の長さを減らすか、より長い本文を出力できるモデルでやり直してください。'
   return authorError(context.interfaceLocale, { note: workflowWritingLanguage(context) === 'en-US'
     ? note(
       '模型已声明生成结束，但正文仅约 {units}/{targetUnits} 词，明显未达到章节目标，结果未保存。请提高最大输出 Tokens、降低本章目标词数，或改用输出能力更强的模型后重试。',
@@ -1462,7 +1462,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       throw authorError(params.context.interfaceLocale, { note: note(
         '模型的输出预算主要消耗在推理阶段，尚未产生足够正文。无法安全续接隐藏推理过程；请关闭模型思考模式、提高最大输出 Tokens，或改用更适合正文创作的非推理模型。',
         'The model spent most of its output budget on reasoning and did not produce enough prose. Hidden reasoning cannot be continued safely. Disable reasoning mode, increase the maximum output tokens, or use a non-reasoning model better suited to drafting.',
-        'モデルが出力枠の大半を推論に使い、十分な本文を生成できませんでした。思考モードをオフにするか、「Max output tokens」を増やすか、執筆に適した非推論モデルでお試しください。',
+        'モデルが出力枠の大半を推論に使い、十分な本文を生成できませんでした。思考モードをオフにするか、「最大出力 token 数」を増やすか、執筆に適した非推論モデルでお試しください。',
       ) })
     }
 

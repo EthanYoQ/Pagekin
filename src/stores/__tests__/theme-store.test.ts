@@ -91,3 +91,15 @@ describe('theme projection through the single appearance writer', () => {
     expect(JSON.parse(localStorage.getItem(APPEARANCE_STORAGE_KEY)!)).toMatchObject({ zoom: 1, uiFont: 'inter', writingFont: 'system' })
   })
 })
+
+describe('font option labels', () => {
+  it('日文名写出实际加载的 Noto SC 字体', async () => {
+    installDomStubs()
+    vi.resetModules()
+    const { FONT_OPTIONS } = await import('../theme-store')
+    for (const id of ['noto-sans-sc', 'noto-serif-sc']) {
+      const option = FONT_OPTIONS.find(candidate => candidate.id === id)!
+      expect(option.family).toContain(option.labelJa)
+    }
+  })
+})

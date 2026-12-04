@@ -19,10 +19,11 @@ async function confirmSaveWhileGenerating(modelId: string, defaultModelId: strin
   return confirm(text(
     `当前有生成在用这个模型（${names}），保存后这次生成会在下一章停下，已生成的会保留。等它结束再保存就没事。`,
     `A generation is using this model (${namesEn}). If you save now, it stops before its next chapter; what it has generated is kept. Saving after it finishes avoids this.`,
+    `このモデルで生成中の${names}は、今保存すると次の章の前で停止しますが、生成済みの内容は残ります。生成が終わってから保存すれば中断せずに済みます。`,
   ), {
-    title: text('这个模型正在生成', 'This model is generating'),
-    confirmText: text('仍然保存', 'Save anyway'),
-    cancelText: text('等生成结束再保存', 'Save after it finishes'),
+    title: text('这个模型正在生成', 'This model is generating', 'このモデルで生成中'),
+    confirmText: text('仍然保存', 'Save anyway', 'このまま保存'),
+    cancelText: text('等生成结束再保存', 'Save after it finishes', '生成終了後に保存'),
   })
 }
 
@@ -76,7 +77,7 @@ export function useModelSection(purposes: ModelProfile['purposes']) {
       setEditingModel(null)
     } catch (error) {
       const { text } = useLocaleStore.getState()
-      void alertError(displayedErrorMessage(currentInterfaceLocale(), error), { title: text('模型设置保存失败', 'Model settings could not be saved') })
+      void alertError(displayedErrorMessage(currentInterfaceLocale(), error), { title: text('模型设置保存失败', 'Model settings could not be saved', 'モデル設定を保存できませんでした。') })
     } finally {
       setSaving(false)
     }
