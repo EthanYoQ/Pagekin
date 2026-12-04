@@ -12,12 +12,13 @@ function StageFallback({ retry }: { retry: () => void }) {
   return (
     <main className="stage-fallback">
       <EmptyState
-        heading={text('创作流程界面出错了', 'The creative flow layout ran into a problem')}
+        heading={text('创作流程界面出错了', 'The creative flow layout ran into a problem', '執筆工程の画面でエラーが発生しました')}
         description={text(
           '已打开的页面和没保存的内容都还在。点重试重新显示界面；仍然出错就关闭窗口，关闭前会问你是否保存。',
           'Your open pages and unsaved changes are kept. Retry to show the layout again. If it keeps failing, close the window; you will be asked whether to save first.',
+          '開いていたページと未保存の内容は残っています。「再試行」で画面を開き直し、それでもエラーが出る場合はウィンドウを閉じてください（閉じる前に保存を確認します）。',
         )}
-        action={<Button variant="primary" onClick={retry}>{text('重试', 'Retry')}</Button>}
+        action={<Button variant="primary" onClick={retry}>{text('重试', 'Retry', '再試行')}</Button>}
       />
     </main>
   )

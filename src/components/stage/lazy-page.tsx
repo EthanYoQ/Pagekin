@@ -54,9 +54,9 @@ export function lazyPage<P extends object>(load: () => Promise<{ default: Compon
     if (status !== 'failed') return null
     return (
       <EmptyState
-        heading={text('页面没有载入', 'This page did not load')}
-        description={text('页面代码读取失败，作品内容不受影响。', 'The page code could not be read. Your book is not affected.')}
-        action={<Button variant="primary" onClick={attempt}>{text('重试', 'Retry')}</Button>}
+        heading={text('页面没有载入', 'This page did not load', 'ページを読み込めませんでした')}
+        description={text('页面代码读取失败，作品内容不受影响。', 'The page code could not be read. Your book is not affected.', 'ページのコードを読み込めませんでした。作品の内容に影響はありません。')}
+        action={<Button variant="primary" onClick={attempt}>{text('重试', 'Retry', '再試行')}</Button>}
       />
     )
   }

@@ -147,7 +147,7 @@ describe('角色卡导入入口', () => {
     await act(async () => useLocaleStore.setState({ interfaceLocale, locale }))
     await click(extract)
     const modelsPage = SETTINGS_PAGES.find(spec => spec.id === 'llm')!
-    expect(warning).toHaveBeenCalledWith(expect.stringContaining(path(selectCopy(interfaceLocale, '设置', 'Settings'), selectCopy(interfaceLocale, ...modelsPage.name))))
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining(path(selectCopy(interfaceLocale, '设置', 'Settings', '設定'), selectCopy(interfaceLocale, ...modelsPage.name))))
     expect(start).not.toHaveBeenCalled()
   })
 

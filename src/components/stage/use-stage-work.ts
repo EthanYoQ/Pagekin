@@ -7,6 +7,7 @@ import { sameProjectPathKey, sameProjectSessionContext } from '../../shared/proj
 import { useDraftStore } from '../../stores/draft-store'
 import { useEditorStore } from '../../stores/editor-store'
 import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
+import type { LocalizedText } from '../../i18n/core'
 import { displayedErrorMessage } from '../../i18n/app-errors'
 import {
   deriveChapters, deriveStages, landingStage, locate, missingSetup, runningChapters,
@@ -23,7 +24,7 @@ import { toast } from '../ui/Toast'
 
 const stageWorkReads = new LatestRequestGate()
 
-export async function refreshStageWork(text: (zh: string, en: string) => string): Promise<void> {
+export async function refreshStageWork(text: LocalizedText): Promise<void> {
   const { currentProject, projectSessionEpoch } = useProjectStore.getState()
   const session = captureProjectSession(currentProject)
   const request = stageWorkReads.begin()
@@ -50,7 +51,7 @@ export async function refreshStageWork(text: (zh: string, en: string) => string)
     if (current()) useStageStore.setState({ spineFacts: session })
   } catch (error) {
     const reason = displayedErrorMessage(currentInterfaceLocale(), error)
-    if (current()) toast.error(text(`项目资源刷新失败：${reason}`, `Could not refresh project resources: ${reason}`))
+    if (current()) toast.error(text(`项目资源刷新失败：${reason}`, `Could not refresh project resources: ${reason}`, `プロジェクトの資料を更新できませんでした：${reason}`))
   }
 }
 

@@ -39,8 +39,8 @@ export default function RunCapsule() {
       <button type="button" className="stage-capsule" aria-expanded={sheetOpen} onClick={() => toggle()}>
         <ProgressRing size={18} stroke={2} ratio={runs.reduce((sum, run) => sum + runProgress(run), 0) / runs.length} />
         {waiting > 0
-          ? text(`${runs.length} 项运行中 · ${waiting} 项等你确认`, `${runs.length} running · ${waiting} need you`)
-          : <>{text(`${runs.length} 项运行中`, `${runs.length} running`)}<CapsuleWait runs={runs} /></>}
+          ? text(`${runs.length} 项运行中 · ${waiting} 项等你确认`, `${runs.length} running · ${waiting} need you`, `${runs.length}件実行中 · ${waiting}件確認待ち`)
+          : <>{text(`${runs.length} 项运行中`, `${runs.length} running`, `${runs.length}件実行中`)}<CapsuleWait runs={runs} /></>}
       </button>
     )
   }
@@ -52,7 +52,7 @@ export default function RunCapsule() {
   return (
     <button type="button" className="stage-capsule" data-tone={waiting ? 'warn' : undefined} aria-expanded={sheetOpen} onClick={() => toggle(run.id)}>
       <ProgressRing size={18} stroke={2} ratio={percent / 100} />
-      <span className="stage-capsule-label">{waiting ? text(`${run.title} · 等你确认`, `${run.title} · needs you`) : step && !stepInTitle ? `${run.title} · ${runStepName(interfaceLocale, step.name)}` : run.title}</span>
+      <span className="stage-capsule-label">{waiting ? text(`${run.title} · 等你确认`, `${run.title} · needs you`, `${run.title} · 確認待ち`) : step && !stepInTitle ? `${run.title} · ${runStepName(interfaceLocale, step.name)}` : run.title}</span>
       <b className="stage-capsule-value">{percent}%</b>
       <CapsuleWait runs={runs} />
     </button>
@@ -65,7 +65,7 @@ function CapsuleWait({ runs }: { runs: readonly WorkflowRun[] }) {
   const longest = Math.max(0, ...runs.map(run => stepWait(run.steps[run.currentStepIndex], run.status, now)?.waitedMs ?? 0))
   if (longest === 0) return null
   const waited = durationText(longest, text)
-  return <span className="stage-capsule-wait">{text(`已等 ${waited}`, `Waiting ${waited}`)}</span>
+  return <span className="stage-capsule-wait">{text(`已等 ${waited}`, `Waiting ${waited}`, `待ち時間：${waited}`)}</span>
 }
 
 function DoneCapsule({ until, expanded, onToggle }: { until: number; expanded: boolean; onToggle: () => void }) {
@@ -82,7 +82,7 @@ function DoneCapsule({ until, expanded, onToggle }: { until: number; expanded: b
   return (
     <button type="button" className="stage-capsule" data-tone="ok" aria-expanded={expanded} onClick={onToggle}>
       <Check size={14} aria-hidden="true" />
-      {text('运行已完成', 'Run complete')}
+      {text('运行已完成', 'Run complete', '実行完了')}
     </button>
   )
 }

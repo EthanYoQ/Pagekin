@@ -32,7 +32,7 @@ export function PlanningRecoveryFrame({ label, eyebrow, heading, busy, end, proc
           <h1 className="stage-bp-h1">{heading}</h1>
         </div>
         <div className="stage-bp-actions">
-          <label className="stage-bp-recovery-end" htmlFor={endId}>{text('保存到第几章', 'Last complete chapter')}</label>
+          <label className="stage-bp-recovery-end" htmlFor={endId}>{text('保存到第几章', 'Last complete chapter', '保存する最後の章')}</label>
           <input
             id={endId}
             type="number"
@@ -44,7 +44,7 @@ export function PlanningRecoveryFrame({ label, eyebrow, heading, busy, end, proc
             onChange={event => end.onChange(event.target.value)}
           />
           <Button variant={primary === 'continue' ? 'primary' : 'secondary'} disabled={proceed.disabled} onClick={proceed.onClick}>
-            <Sparkles size={15} aria-hidden />{text('继续生成缺少的章节', 'Generate remaining chapters')}
+            <Sparkles size={15} aria-hidden />{text('继续生成缺少的章节', 'Generate remaining chapters', '不足している章を生成')}
           </Button>
           <Button variant={primary === 'save' ? 'primary' : 'secondary'} title={save.title} disabled={save.disabled} onClick={save.onClick}>
             <Save size={15} aria-hidden />{save.label}
@@ -57,7 +57,7 @@ export function PlanningRecoveryFrame({ label, eyebrow, heading, busy, end, proc
       {error && <p className="stage-dialog-error stage-bp-recovery-error" role="alert">{error}</p>}
 
       <details className="stage-write-more stage-bp-recovery-original">
-        <summary><ChevronRight size={14} aria-hidden />{text('原始候选', 'Original candidate')}</summary>
+        <summary><ChevronRight size={14} aria-hidden />{text('原始候选', 'Original candidate', '元の候補')}</summary>
         <pre>{original}</pre>
       </details>
       <div className="stage-bp-recovery-editor">{children}</div>

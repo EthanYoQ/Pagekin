@@ -1,3 +1,4 @@
+import type { LocalizedText } from '../../../i18n/core'
 import { useEffect, useRef, useState } from 'react'
 import { ChevronRight, CircleCheck, CircleMinus, CircleX } from 'lucide-react'
 import { useLocaleStore } from '../../../stores/locale-store'
@@ -14,12 +15,10 @@ import { RunDiagnostics } from './RunDiagnostics'
 import { RunRecoveryList } from './RunRecoveryList'
 import { clockTime } from './run-format'
 
-type Text = (zh: string, en: string) => string
-
-const TABS: { id: RunSheetTab; label: [string, string] }[] = [
-  { id: 'active', label: ['进行中', 'In progress'] },
-  { id: 'history', label: ['历史', 'History'] },
-  { id: 'diagnostics', label: ['诊断', 'Diagnostics'] },
+const TABS: { id: RunSheetTab; label: [string, string, string] }[] = [
+  { id: 'active', label: ['进行中', 'In progress', '進行中'] },
+  { id: 'history', label: ['历史', 'History', '履歴'] },
+  { id: 'diagnostics', label: ['诊断', 'Diagnostics', '診断'] },
 ]
 
 const ATTENTION: Partial<Record<WorkflowRun['status'], number>> = { waiting: 0, running: 1, paused: 2, cancelling: 3 }
@@ -38,8 +37,8 @@ export default function RunSheet({ sheet }: { sheet: Extract<StageSheet, { kind:
   return (
     <Sheet
       open
-      title={text('运行', 'Run')}
-      closeLabel={text('收起运行侧页', 'Close run sheet')}
+      title={text('运行', 'Run', '実行')}
+      closeLabel={text('收起运行侧页', 'Close run sheet', '実行パネルを閉じる')}
       onClose={close}
       wide={tab === 'diagnostics'}
       tabs={{
@@ -62,7 +61,7 @@ function ActiveRuns({ runs, last, recovery, focusRunId, hasHistory, text }: {
   recovery: RunRecovery
   focusRunId: string | undefined
   hasHistory: boolean
-  text: Text
+  text: LocalizedText
 }) {
   const ordered = [...runs].sort((a, b) => (ATTENTION[a.status] ?? 9) - (ATTENTION[b.status] ?? 9))
   const showLast = ordered.length === 0 && last !== undefined
@@ -71,18 +70,18 @@ function ActiveRuns({ runs, last, recovery, focusRunId, hasHistory, text }: {
   if (nothing) {
     return (
       <EmptyState
-        heading={text('没有进行中的运行', 'Nothing is running')}
-        description={text('写作此章、AI 审稿等操作开始后，步骤与实时输出会出现在这里。', 'When you write a chapter or run an AI review, its steps and live output appear here.')}
+        heading={text('没有进行中的运行', 'Nothing is running', '実行中のタスクはありません')}
+        description={text('写作此章、AI 审稿等操作开始后，步骤与实时输出会出现在这里。', 'When you write a chapter or run an AI review, its steps and live output appear here.', '章の執筆やAIレビューが始まると、ここにステップとリアルタイム出力が表示されます。')}
         action={hasHistory
-          ? <Button variant="secondary" size="sm" onClick={() => useStageStore.setState({ sheet: { kind: 'run', tab: 'history' } })}>{text('查看历史', 'View history')}</Button>
-          : <Button variant="text" size="sm" onClick={close}>{text('收起运行侧页', 'Close run sheet')}</Button>}
+          ? <Button variant="secondary" size="sm" onClick={() => useStageStore.setState({ sheet: { kind: 'run', tab: 'history' } })}>{text('查看历史', 'View history', '履歴を見る')}</Button>
+          : <Button variant="text" size="sm" onClick={close}>{text('收起运行侧页', 'Close run sheet', '実行パネルを閉じる')}</Button>}
       />
     )
   }
   return (
     <div className="run-list">
       {ordered.map(run => <RunCard key={run.id} run={run} focused={run.id === focusRunId} primary={run.id === primaryId} />)}
-      {showLast && <RunCard run={last} caption={text('上一次运行', 'Last run')} primary />}
+      {showLast && <RunCard run={last} caption={text('上一次运行', 'Last run', '前回の実行')} primary />}
       <RunRecoveryList recovery={recovery} liveRuns={runs} />
     </div>
   )
@@ -94,13 +93,13 @@ function HistoryIcon({ status }: { status: WorkflowRun['status'] }) {
   return <CircleX className="run-step-icon" data-tone="danger" size={16} aria-hidden />
 }
 
-function historyOutcome(status: WorkflowRun['status'], text: Text): string {
-  if (status === 'completed') return text('已完成，', 'Complete, ')
-  if (status === 'cancelled') return text('已取消，', 'Cancelled, ')
-  return text('未完成，', 'Did not finish, ')
+function historyOutcome(status: WorkflowRun['status'], text: LocalizedText): string {
+  if (status === 'completed') return text('已完成，', 'Complete, ', '完了、')
+  if (status === 'cancelled') return text('已取消，', 'Cancelled, ', 'キャンセル済み、')
+  return text('未完成，', 'Did not finish, ', '未完了、')
 }
 
-function RunHistory({ runs, focusRunId, text }: { runs: WorkflowRun[]; focusRunId: string | undefined; text: Text }) {
+function RunHistory({ runs, focusRunId, text }: { runs: WorkflowRun[]; focusRunId: string | undefined; text: LocalizedText }) {
   const locale = useLocaleStore(s => s.locale)
   const [openId, setOpenId] = useState<string | undefined>(focusRunId)
   const focused = useRef<HTMLLIElement>(null)
@@ -112,14 +111,14 @@ function RunHistory({ runs, focusRunId, text }: { runs: WorkflowRun[]; focusRunI
   if (runs.length === 0) {
     return (
       <EmptyState
-        heading={text('还没有运行记录', 'No runs yet')}
-        description={text('运行结束后会记在这里，可以展开看每一步的输出。', 'Finished runs are listed here. Expand one to read each step’s output.')}
-        action={<Button variant="text" size="sm" onClick={close}>{text('收起运行侧页', 'Close run sheet')}</Button>}
+        heading={text('还没有运行记录', 'No runs yet', '実行履歴はまだありません')}
+        description={text('运行结束后会记在这里，可以展开看每一步的输出。', 'Finished runs are listed here. Expand one to read each step’s output.', '終了した実行はここに記録されます。展開すると各ステップの出力を確認できます。')}
+        action={<Button variant="text" size="sm" onClick={close}>{text('收起运行侧页', 'Close run sheet', '実行パネルを閉じる')}</Button>}
       />
     )
   }
   return (
-    <ol className="run-history" aria-label={text('运行历史', 'Run history')}>
+    <ol className="run-history" aria-label={text('运行历史', 'Run history', '実行履歴')}>
       {runs.map(run => {
         const open = run.id === openId
         const done = run.steps.filter(step => step.status === 'completed').length
