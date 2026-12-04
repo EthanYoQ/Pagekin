@@ -36,8 +36,8 @@ export const actionToast = {
     const actions: ActionToastAction[] = []
     if (openAction) {
       const text = useLocaleStore.getState().text
-      actions.push({ label: text('打开查看', 'Open'), onClick: openAction })
-      actions.push({ label: text('忽略', 'Dismiss'), variant: 'ghost' })
+      actions.push({ label: text('打开查看', 'Open', '開いて確認'), onClick: openAction })
+      actions.push({ label: text('忽略', 'Dismiss', '無視'), variant: 'ghost' })
     }
     enqueue({ type: 'ai', message, actions, duration: openAction ? 10000 : 6000 })
   },

@@ -71,8 +71,8 @@ function defaultFileIdentity(filePath: string): ImportSourceFileIdentity {
   }
 }
 
-function text(zhCNText: string, enUSText: string): string {
-  return mainText(app.getLocale(), zhCNText, enUSText)
+function text(zhCNText: string, enUSText: string, jaJPText: string): string {
+  return mainText(app.getLocale(), zhCNText, enUSText, jaJPText)
 }
 
 function selectedFileIdentity(fileIdentity: ImportFileIdentityProvider, filePath: string): ImportSourceFileIdentity {
@@ -310,11 +310,11 @@ export function registerImportController(
       }
       const result = await showOpenDialogInLastDirectory('import-source', {
         title: purpose === 'author-manuscript'
-          ? text('选择作者原稿文件', 'Choose author manuscript files')
-          : text('选择参考小说文件', 'Choose reference novel files'),
+          ? text('选择作者原稿文件', 'Choose author manuscript files', '作者の原稿ファイルを選択')
+          : text('选择参考小说文件', 'Choose reference novel files', '参考小説のファイルを選択'),
         filters: [
-          { name: text('小说文件', 'Novel files'), extensions: ['txt', 'md', 'text', 'epub'] },
-          { name: text('所有文件', 'All files'), extensions: ['*'] },
+          { name: text('小说文件', 'Novel files', '小説ファイル'), extensions: ['txt', 'md', 'text', 'epub'] },
+          { name: text('所有文件', 'All files', 'すべてのファイル'), extensions: ['*'] },
         ],
         properties: ['openFile', 'multiSelections'],
       })

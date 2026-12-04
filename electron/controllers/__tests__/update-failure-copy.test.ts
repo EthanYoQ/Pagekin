@@ -50,7 +50,7 @@ async function received(channel: string, ...args: unknown[]): Promise<Record<str
 
 function card(problem: UpdateProblem | undefined) {
   const presentation = getUpdatePresentation({ state: STATE, manualCheckRequested: true, manualActionError: problem })
-  return Object.fromEntries(LOCALES.map(locale => [locale, getUpdateCardCopy(presentation, STATE, (zh, en) => selectCopy(locale, zh, en), shown(locale), problem)]))
+  return Object.fromEntries(LOCALES.map(locale => [locale, getUpdateCardCopy(presentation, STATE, selectCopy.bind(null, locale), shown(locale), problem)]))
 }
 
 beforeEach(() => {

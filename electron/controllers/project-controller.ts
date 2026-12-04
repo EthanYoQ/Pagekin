@@ -59,8 +59,8 @@ function repairDuplicateFinalizationsOnOpen(): FinalizationRepairOnOpen {
   }
 }
 
-function text(zhCNText: string, enUSText: string): string {
-  return mainText(app.getLocale(), zhCNText, enUSText)
+function text(zhCNText: string, enUSText: string, jaJPText: string): string {
+  return mainText(app.getLocale(), zhCNText, enUSText, jaJPText)
 }
 
 function projectCreateFailure(error: unknown): string {
@@ -390,7 +390,7 @@ export function registerProjectController(options: ProjectControllerOptions = {}
   }
   handle('dialog:select-legacy-project', async (event) => {
     const result = await showOpenDialogInLastDirectory('legacy-project', {
-      title: text('选择旧版小说项目文件夹', 'Choose the legacy novel project folder'),
+      title: text('选择旧版小说项目文件夹', 'Choose the legacy novel project folder', '旧版の小説プロジェクトのフォルダーを選択'),
       properties: ['openDirectory'],
     })
     return result.canceled || !result.filePaths[0] ? null
@@ -407,16 +407,18 @@ export function registerProjectController(options: ProjectControllerOptions = {}
     }
     const confirmation = await dialog.showMessageBox({
       type: 'warning',
-      buttons: [text('取消', 'Cancel'), text('开始导入', 'Start import')],
+      buttons: [text('取消', 'Cancel', 'キャンセル'), text('开始导入', 'Start import', '取り込みを開始')],
       defaultId: 0,
       cancelId: 0,
       message: text(
         '请先保存并关闭旧版程序，以及正在同步或编辑这个项目的程序。',
         'First save and close the legacy app and any program that is syncing or editing this project.',
+        '先に変更を保存し、旧版のアプリと、このプロジェクトを同期または編集中のアプリを閉じてください。',
       ),
       detail: text(
         '导入期间不要打开或修改旧项目。导入会建一份独立的新副本，旧项目保留，之后两份的修改不会同步。',
         'Do not open or change the legacy project during the import. The import creates an independent new copy; the legacy project is kept, and later changes to either do not sync.',
+        '取り込み中は旧プロジェクトを開いたり変更したりしないでください。旧プロジェクトを残して独立したコピーを作成し、以降の変更は同期しません。',
       ),
     })
     if (confirmation.response !== 1) return { state: 'cancelled' as const }
@@ -1060,8 +1062,8 @@ export function registerProjectController(options: ProjectControllerOptions = {}
     const result = await showOpenDialogInLastDirectory(purpose, {
       properties: ['openDirectory', 'createDirectory'],
       title: purpose === 'project-create'
-        ? text('选择项目保存位置', 'Choose where to save the project')
-        : text('选择项目目录', 'Choose the project folder'),
+        ? text('选择项目保存位置', 'Choose where to save the project', 'プロジェクトの保存先を選択')
+        : text('选择项目目录', 'Choose the project folder', 'プロジェクトのフォルダーを選択'),
     })
     if (result.canceled || result.filePaths.length === 0) return null
     return issueDirectoryGrant(event, result.filePaths[0], purpose)

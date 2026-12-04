@@ -87,7 +87,7 @@ export async function openChapter(chapterNumber: number, stillIntended: () => bo
   } catch (error) {
     if (!stillWanted()) return false
     const reason = displayedErrorMessage(currentInterfaceLocale(), error)
-    toast.error(text(`打开第 ${chapterNumber} 章失败：${reason}`, `Could not open chapter ${chapterNumber}: ${reason}`))
+    toast.error(text(`打开第 ${chapterNumber} 章失败：${reason}`, `Could not open chapter ${chapterNumber}: ${reason}`, `第${chapterNumber}章を開けませんでした（${reason}）。`))
     return false
   }
 }
@@ -105,7 +105,7 @@ function openKnowledge(): void {
   const projectKey = useProjectStore.getState().currentProject?.path
   if (!projectKey) return
   const text = useLocaleStore.getState().text
-  useEditorStore.getState().openFile({ id: 'knowledge-base', name: text('知识库', 'Knowledge base'), type: 'knowledge', projectKey })
+  useEditorStore.getState().openFile({ id: 'knowledge-base', name: text('知识库', 'Knowledge base', 'ナレッジベース'), type: 'knowledge', projectKey })
 }
 
 async function openManuscript(): Promise<void> {

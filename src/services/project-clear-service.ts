@@ -33,11 +33,11 @@ const AFFECTED_TAB_TYPES: Record<ProjectClearScope, EditorTab['type'][]> = {
 
 const AFFECTED_DRAFT_LEDGERS: Partial<Record<
   string,
-  { scope: ProjectClearScope; label: readonly [zhCN: string, enUS: string] }
+  { scope: ProjectClearScope; label: readonly [zhCN: string, enUS: string, jaJP: string] }
 >> = {
-  config: { scope: 'creativeFields', label: ['小说配置', 'Novel settings'] },
-  'character-editor-drafts': { scope: 'creativeFields', label: ['角色卡', 'Character cards'] },
-  'chapter-card-editor': { scope: 'blueprints', label: ['章节蓝图', 'Chapter blueprints'] },
+  config: { scope: 'creativeFields', label: ['小说配置', 'Novel settings', '作品設定'] },
+  'character-editor-drafts': { scope: 'creativeFields', label: ['角色卡', 'Character cards', '人物カード'] },
+  'chapter-card-editor': { scope: 'blueprints', label: ['章节蓝图', 'Chapter blueprints', '章のブループリント'] },
 }
 
 function isProjectSessionCurrent(projectSession: ProjectSessionContext): boolean {

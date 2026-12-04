@@ -41,8 +41,8 @@ export function createAppearanceStore() {
     const block = (error: unknown) => {
       set({ phase: 'blocked',
         notice: get().profile
-          ? useLocaleStore.getState().text('外观偏好尚未安全保存，已保留原设置。请重试；当前工作台保持原状。', 'Appearance preferences could not be saved safely. Your previous settings and workspace are preserved. Please try again.')
-          : useLocaleStore.getState().text('外观偏好尚未安全加载，已保留原设置。请重试；工作台尚未加载。', 'Appearance preferences could not be loaded safely. Your previous settings are preserved. Please try again before opening the workspace.'),
+          ? useLocaleStore.getState().text('外观偏好尚未安全保存，已保留原设置。请重试；当前工作台保持原状。', 'Appearance preferences could not be saved safely. Your previous settings and workspace are preserved. Please try again.', '外観を安全に保存できなかったため、元の設定と現在のワークスペースを保持しています。再試行してください。')
+          : useLocaleStore.getState().text('外观偏好尚未安全加载，已保留原设置。请重试；工作台尚未加载。', 'Appearance preferences could not be loaded safely. Your previous settings are preserved. Please try again before opening the workspace.', '外観を安全に読み込めなかったため、元の設定を保持しています。ワークスペースを開くには再試行してください。'),
         failureCode: error instanceof AppearanceProfileError ? error.code : 'APPEARANCE_STORAGE_OR_MAIN_FAILED' })
       return false
     }

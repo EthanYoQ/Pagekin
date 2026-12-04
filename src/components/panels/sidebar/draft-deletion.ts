@@ -53,7 +53,7 @@ export async function deleteDraftVersion({ draft, displayName, projectKey, proje
   }
   if (!result.success) {
     const reason = failureText(currentInterfaceLocale(), failure)
-    toast.error(text(`删除失败\n\n${reason}`, `Delete failed\n\n${reason}`))
+    toast.error(text(`删除失败\n\n${reason}`, `Delete failed\n\n${reason}`, `削除できませんでした。\n\n${reason}`))
     return false
   }
   await useDraftStore.getState().loadChapterDrafts(
@@ -67,6 +67,6 @@ export async function deleteDraftVersion({ draft, displayName, projectKey, proje
     projectPath: projectKey,
     projectSession,
   })
-  toast.success(doneMessage ?? text(`已删除 ${displayName}`, `Deleted ${displayName}`))
+  toast.success(doneMessage ?? text(`已删除 ${displayName}`, `Deleted ${displayName}`, `${displayName}を削除しました。`))
   return true
 }

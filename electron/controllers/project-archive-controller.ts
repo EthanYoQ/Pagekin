@@ -29,8 +29,8 @@ import { registeredErrorCode } from '../../src/i18n/app-errors'
 
 const require = createRequire(import.meta.url)
 
-function text(zhCNText: string, enUSText: string): string {
-  return mainText(app.getLocale(), zhCNText, enUSText)
+function text(zhCNText: string, enUSText: string, jaJPText: string): string {
+  return mainText(app.getLocale(), zhCNText, enUSText, jaJPText)
 }
 const BetterSqlite = require('better-sqlite3') as typeof import('better-sqlite3')
 const ARCHIVE_EXTENSION = 'ainovel'
@@ -189,7 +189,7 @@ export function registerProjectArchiveController(
   })
   handle('dialog:select-project-archive-export', async (event: ArchiveGrantEvent, suggestedName: string) => {
     const result = await showSaveDialogInLastDirectory('project-archive', {
-      title: text('导出项目存档', 'Export project archive'),
+      title: text('导出项目存档', 'Export project archive', 'プロジェクトのアーカイブをエクスポート'),
       defaultPath: `${safeSuggestedName(suggestedName, 'project-backup')}.${ARCHIVE_EXTENSION}`,
       filters: [{ name: 'AI Novel Archive', extensions: [ARCHIVE_EXTENSION] }],
       properties: ['createDirectory'],
@@ -210,7 +210,7 @@ export function registerProjectArchiveController(
 
   handle('dialog:select-project-archive', async (event: ArchiveGrantEvent) => {
     const result = await showOpenDialogInLastDirectory('project-archive', {
-      title: text('选择项目存档', 'Choose a project archive'),
+      title: text('选择项目存档', 'Choose a project archive', 'プロジェクトのアーカイブを選択'),
       filters: [{ name: 'AI Novel Archive', extensions: [ARCHIVE_EXTENSION] }],
       properties: ['openFile'],
     })
@@ -227,7 +227,7 @@ export function registerProjectArchiveController(
   })
 
   handle('dialog:select-project-restore-target', async (event: ArchiveGrantEvent, suggestedName: string) => {
-    const result = await showOpenDialogInLastDirectory('project-restore-target', { title: text('选择恢复副本所在文件夹', 'Choose the folder for the restored copy'), properties: ['openDirectory', 'createDirectory'] })
+    const result = await showOpenDialogInLastDirectory('project-restore-target', { title: text('选择恢复副本所在文件夹', 'Choose the folder for the restored copy', '復元したコピーの保存先フォルダーを選択'), properties: ['openDirectory', 'createDirectory'] })
     const parent = result.canceled ? undefined : result.filePaths[0]
     if (!parent) return null
     const targetPath = availableRestoreTarget(parent, suggestedName)
