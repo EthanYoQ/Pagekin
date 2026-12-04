@@ -201,6 +201,6 @@ it('零章作品确认生成时不显示倒置范围', async () => {
   openProject({ totalChapters: 0 })
   await renderDialog({ synopsisSource: { ...NO_OUTLINE, totalChapters: 0 }, initialSelectedSteps: ['synopsis'], initialSynopsisRange: { from: 1, to: PLANNING_ACTION_CHAPTER_LIMIT + 1 } })
   await act(async () => submit().click())
-  await vi.waitFor(() => expect(shownGuard()).toBe('範囲が無効'))
+  await vi.waitFor(() => expect(shownGuard()).toBe(`プロットのアウトラインの範囲が無効です。連続する1–${PLANNING_ACTION_CHAPTER_LIMIT}章を選んでください。`))
   expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain('1–0')
 })
