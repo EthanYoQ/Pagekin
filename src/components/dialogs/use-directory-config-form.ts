@@ -126,6 +126,7 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
         setRecoveryError(text(
           '项目会话已切换，无法读取角色同步待办。',
           'The project session changed, so pending character syncs cannot be loaded.',
+          'プロジェクトのセッションが切り替わり、人物の同期待ち項目を読み込めません。',
         ))
         setIsRecoveryLoading(false)
         return
@@ -227,7 +228,7 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
       if (!isProjectSessionCurrent(projectSession)) return
       setPendingCharacterSyncs(remaining)
       setRecoveryError(null)
-      toast.info(text('角色同步修复完成，无需重新生成蓝图。', 'Character sync repaired without regenerating blueprints.'))
+      toast.info(text('角色同步修复完成，无需重新生成蓝图。', 'Character sync repaired without regenerating blueprints.', '人物の同期を修復しました。ブループリントを再生成する必要はありません。'))
     } catch (error) {
       setRecoveryError(displayedErrorMessage(currentInterfaceLocale(), error))
     } finally {
@@ -241,6 +242,7 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
       toast.warning(text(
         '项目会话已切换，已取消生成蓝图。',
         'The project session changed, so blueprint generation was cancelled.',
+        'プロジェクトのセッションが切り替わったため、ブループリントの生成をキャンセルしました。',
       ))
       return
     }
@@ -276,12 +278,12 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
       assertPlanningActionRange({ from: start, to: end })
       if (end > total || (rangeMode === 'range' && start < frozenAppendStart)) throw new Error('range')
     } catch {
-      setLaunchError(text(`请选择有效的连续 1–${PLANNING_ACTION_CHAPTER_LIMIT} 章。全量范围过大时请改选数量或范围。`, `Select 1-${PLANNING_ACTION_CHAPTER_LIMIT} valid consecutive chapters. If the full range is larger, choose a quantity or range.`))
+      setLaunchError(text(`请选择有效的连续 1–${PLANNING_ACTION_CHAPTER_LIMIT} 章。全量范围过大时请改选数量或范围。`, `Select 1-${PLANNING_ACTION_CHAPTER_LIMIT} valid consecutive chapters. If the full range is larger, choose a quantity or range.`, `連続する1–${PLANNING_ACTION_CHAPTER_LIMIT}章を選んでください。全章では上限を超える場合は、章数か範囲を指定してください。`))
       return
     }
     let target: number
     try { target = parsePlanningTargetUnits(Number(targetUnits)) } catch {
-      setLaunchError(text(`每章蓝图目标须为 1–${PLANNING_TARGET_UNITS_LIMIT} 的整数。`, `The blueprint target must be an integer from 1 to ${PLANNING_TARGET_UNITS_LIMIT}.`))
+      setLaunchError(text(`每章蓝图目标须为 1–${PLANNING_TARGET_UNITS_LIMIT} 的整数。`, `The blueprint target must be an integer from 1 to ${PLANNING_TARGET_UNITS_LIMIT}.`, `1章あたりのブループリントの目標は1–${PLANNING_TARGET_UNITS_LIMIT}の整数にしてください。`))
       return
     }
     const params: DirectoryWorkflowParams = {
@@ -296,7 +298,7 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
     try {
       const saved = await ipc.invoke('config:set', { blueprintTargetUnits: target }).then(result => result.success, () => false)
       if (!saved) {
-        setLaunchError(text('目标字数偏好保存失败。请重试，输入已保留。', 'Could not save the target preference. Your input is retained. Please retry.'))
+        setLaunchError(text('目标字数偏好保存失败。请重试，输入已保留。', 'Could not save the target preference. Your input is retained. Please retry.', '目標字数の設定を保存できませんでした。入力内容は残っているので、再試行してください。'))
         return
       }
       if (!isProjectSessionCurrent(projectSession)) return
@@ -304,7 +306,7 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
       setLaunchError(null)
       if (!started) return
       onClose()
-      toast.info(text('已提交：正在生成章节蓝图...', 'Submitted: generating chapter blueprints...'))
+      toast.info(text('已提交：正在生成章节蓝图...', 'Submitted: generating chapter blueprints...', '受け付けました。章のブループリントを生成しています。'))
     } catch (error) {
       setLaunchError(displayedErrorMessage(currentInterfaceLocale(), error))
     } finally {

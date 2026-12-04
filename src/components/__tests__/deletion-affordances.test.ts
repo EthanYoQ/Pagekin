@@ -12,7 +12,7 @@ describe('generated content deletion affordances', () => {
   it('exposes clearing all generated content from the work menu', () => {
     const shell = source('src/components/stage/StageShell.tsx')
 
-    expect(shell).toContain("text('清除生成内容…', 'Clear generated content…')")
+    expect(shell).toContain("text('清除生成内容…', 'Clear generated content…', '生成内容を消去…')")
     expect(shell).toContain('ClearProjectDataDialog')
   })
 
