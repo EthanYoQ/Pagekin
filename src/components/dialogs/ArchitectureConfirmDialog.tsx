@@ -6,7 +6,7 @@ import {
 import { Button } from '../ui/Button'
 import { Textarea } from '../ui/Textarea'
 import { useLocaleStore } from '../../stores/locale-store'
-import { AUDIENCE_EN, GENRE_EN } from '../editor/novel-config-labels'
+import { AUDIENCE_EN, AUDIENCE_JA, GENRE_EN, GENRE_JA } from '../editor/novel-config-labels'
 import { resolveWritingLanguage } from '../../shared/writing-language'
 import { PLANNING_ACTION_CHAPTER_LIMIT, PLANNING_TARGET_UNITS_LIMIT } from '../../shared/plot-outline-contract'
 import { useArchitectureConfirmForm, type ArchitectureConfirmFormOptions } from './use-architecture-confirm-form'
@@ -30,10 +30,10 @@ export default function ArchitectureConfirmDialog(props: ArchitectureConfirmForm
   } = form
 
   if (!config) return null
-  const genre = [text(config.genre, GENRE_EN[config.genre] ?? config.genre), config.subGenre]
+  const genre = [text(config.genre, GENRE_EN[config.genre] ?? config.genre, GENRE_JA[config.genre] ?? config.genre), config.subGenre]
     .filter(Boolean)
     .join(' · ')
-  const audience = text(config.targetAudience, AUDIENCE_EN[config.targetAudience] ?? config.targetAudience)
+  const audience = text(config.targetAudience, AUDIENCE_EN[config.targetAudience] ?? config.targetAudience, AUDIENCE_JA[config.targetAudience] ?? config.targetAudience)
 
   return (
     <Dialog open={isOpen} onOpenChange={handleOpenChange}>

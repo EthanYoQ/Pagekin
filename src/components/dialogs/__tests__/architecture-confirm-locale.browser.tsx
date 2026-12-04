@@ -183,3 +183,14 @@ describe('日文界面的配置预览按写作语言写单位', () => {
     await expect.element(page.getByText(shown, { exact: true })).toBeVisible()
   })
 })
+
+describe('日文界面的配置预览显示日文类型与受众', () => {
+  it('奇幻、男频显示为日文标签', async () => {
+    useInterface('ja-JP')
+    openProject({ targetAudience: '男频' })
+    await renderDialog()
+
+    await expect.element(page.getByText('ファンタジー', { exact: true })).toBeVisible()
+    await expect.element(page.getByText('男性向け', { exact: true })).toBeVisible()
+  })
+})
