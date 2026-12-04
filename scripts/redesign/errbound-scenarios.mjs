@@ -70,6 +70,7 @@ export const ERRBOUND_SCENARIOS = {
     await context.reload()
     const page = context.page
     await stage.openFromLibraryEn(page, STAGE_SAMPLE.name)
+    await page.getByRole('navigation', { name: 'Writing flow' }).waitFor({ state: 'visible' })
     await stage.root(page).getByRole('button', { name: 'Settings', exact: true }).first().click()
     const nav = stage.root(page).getByRole('navigation', { name: 'Settings sections' })
     await nav.getByRole('button', { name: 'Writing skills', exact: true }).click()
