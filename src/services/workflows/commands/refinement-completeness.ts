@@ -1,4 +1,4 @@
-import type { Locale } from '../../../i18n/types'
+import type { InterfaceLocale } from '../../../i18n/types'
 import { localize } from '../../../i18n/core'
 import { assertMechanicallyCompleteVisibleText } from '../../../shared/visible-text-integrity'
 import { AuthorError, note } from '../../../shared/failure'
@@ -26,7 +26,7 @@ export function assertMateriallyCompleteRevision(
   source: string,
   revision: string,
   targetUnits: number,
-  uiLocale: Locale,
+  uiLocale: InterfaceLocale,
 ): void {
   assertMechanicallyCompleteVisibleText(revision, uiLocale, source)
   const sourceUnits = countVisibleProseUnits(source)
@@ -39,6 +39,6 @@ export function assertMateriallyCompleteRevision(
     Math.max(MIN_REFINEMENT_UNITS, Math.floor(boundedTarget * MIN_REFINEMENT_COMPLETION_RATIO)),
   )
   if (revisionUnits < minimumUnits) {
-    throw new AuthorError({ note: MATERIALLY_SHORT }, localize(uiLocale, MATERIALLY_SHORT.copy!.zh, MATERIALLY_SHORT.copy!.en))
+    throw new AuthorError({ note: MATERIALLY_SHORT }, localize(uiLocale, MATERIALLY_SHORT.copy!.zh, MATERIALLY_SHORT.copy!.en, MATERIALLY_SHORT.copy!.ja))
   }
 }

@@ -67,7 +67,7 @@
 - `draftAIResourceClaims`：审稿与修稿声明的资源：只写本章，读全书设定。审稿、修稿入口保存修改之前先按它查占用。
 - `idMatch`：优先处理 ai-novel://draft/{id} 纯数字 ID 格式（DB 化后的标准路径）
 
-### `src/services/workflows/chapter-write-launch.ts`
+### `src/services/chapter-write-launch.ts`
 
 - `blueprintWritePrefill`：蓝图里交给写作的字段；出场人物以顿号连接，启动时再按顿号或逗号拆开。
 - `wordsPerChapter`：设定里的每章字数，表单字数无效时回退到它。

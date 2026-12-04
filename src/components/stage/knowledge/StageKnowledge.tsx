@@ -235,7 +235,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
               onChange={event => kb.setSearchQuery(event.target.value)}
             />
             {kb.searchQuery && (
-              <Button variant="icon" size="sm" aria-label={text('清除查找', 'Clear search', '検索をクリア')} onClick={clearSearch}>
+              <Button variant="icon" size="sm" aria-label={text('清除查找', 'Clear search', '検索語を消去')} onClick={clearSearch}>
                 <X size={13} aria-hidden="true" />
               </Button>
             )}

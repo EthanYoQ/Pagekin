@@ -1,5 +1,5 @@
 import { localize } from '../i18n/core'
-import type { Locale } from '../i18n/types'
+import type { InterfaceLocale } from '../i18n/types'
 import { AuthorError, note } from './failure'
 
 export const ZH_CN_TRUNCATION_MARKER = '\n…[内容已按上下文预算截断]…\n'
@@ -20,12 +20,12 @@ const INCOMPLETE = {
   meta: note('AI 输出包含首段元话术，可能仍不完整，结果未被保存。', 'AI output contains opening meta commentary and may still be incomplete, so it was not saved.', 'AI の出力が本文以外の前置きで始まっています。本文が未完成の可能性があるため、保存しませんでした。'),
 }
 
-function mechanicalCompletionError(uiLocale: Locale, kind: keyof typeof INCOMPLETE): AuthorError {
+function mechanicalCompletionError(uiLocale: InterfaceLocale, kind: keyof typeof INCOMPLETE): AuthorError {
   const reason = INCOMPLETE[kind]
-  return new AuthorError({ note: reason }, localize(uiLocale, reason.copy!.zh, reason.copy!.en))
+  return new AuthorError({ note: reason }, localize(uiLocale, reason.copy!.zh, reason.copy!.en, reason.copy!.ja))
 }
 
-export function assertMechanicallyCompleteVisibleText(content: string, uiLocale: Locale, source = ''): void {
+export function assertMechanicallyCompleteVisibleText(content: string, uiLocale: InterfaceLocale, source = ''): void {
   const trimmed = content.trim()
   if (visibleProseUnitCount(trimmed) === 0) {
     throw mechanicalCompletionError(uiLocale, 'blank')

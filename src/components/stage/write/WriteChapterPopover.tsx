@@ -11,7 +11,7 @@ import {
   isGenerationModel,
   launchChapterWrite,
   preferredGenerationModelId,
-} from '../../../services/workflows/chapter-write-launch'
+} from '../../../services/chapter-write-launch'
 import type { ProjectSessionContext } from '../../../shared/ipc-channels'
 import { routeStageModel } from '../../../shared/model-stage-routing'
 import type { ChapterWritePrefill } from '../../../stores/layout-store'

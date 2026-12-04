@@ -59,7 +59,7 @@ import { note } from '../../shared/failure'
 
 const ARCH_META: Record<ArchStepKey, { iconName: string; view: readonly [string, string, string]; desc: string; descEn: string; descJa: string }> = {
   premise: { iconName: 'target', view: ARCH_STEP_NAMES.premise, desc: 'Logline、核心冲突、金手指定位', descEn: 'Logline, central conflict, and story hook', descJa: 'ログライン、中心となる対立、主人公の強みの位置づけ' },
-  characters: { iconName: 'users', view: ['角色名单全文', 'Cast as text', '登場人物の全文'], desc: '角色弧光、关系网、矛盾交织', descEn: 'Character arcs, relationships, and conflicts', descJa: '人物の成長、関係の広がり、絡み合う対立' },
+  characters: { iconName: 'users', view: ['角色名单全文', 'Cast as text', '登場人物一覧の全文'], desc: '角色弧光、关系网、矛盾交织', descEn: 'Character arcs, relationships, and conflicts', descJa: '人物の成長、関係の広がり、絡み合う対立' },
   worldbuilding: { iconName: 'globe', view: ARCH_STEP_NAMES.worldbuilding, desc: '核心规则、阶层断层、深层危机', descEn: 'Core rules, social divides, and deeper crises', descJa: '基本ルール、階層間の隔たり、潜在的な危機' },
   synopsis: { iconName: 'map', view: ARCH_STEP_NAMES.synopsis, desc: '三幕式情节骨架', descEn: 'Three-act story structure', descJa: '三幕構成のプロットの骨組み' },
 }
@@ -710,15 +710,15 @@ function ArchFileViewerSession({
             borderBottom: '1px solid var(--rule-strong)',
           }}
         >
-          <span>{text('这是角色名单的只读全文，由名单自动生成。修改角色身份、档案和关系请到「角色名单」页。', 'This is the read-only text of the cast, generated from it. Edit identities, profiles and relationships on the Cast page.', '登場人物のデータから自動生成した、読み取り専用の全文です。人物の素性、プロフィール、関係は「登場人物」で編集してください。')}</span>
+          <span>{text('这是角色名单的只读全文，由名单自动生成。修改角色身份、档案和关系请到「角色名单」页。', 'This is the read-only text of the cast, generated from it. Edit identities, profiles and relationships on the Cast page.', '登場人物一覧のデータから自動生成した、読み取り専用の全文です。人物の素性、プロフィール、関係は「登場人物一覧」で編集してください。')}</span>
           {isDirty && (
             <Button
               variant="secondary"
               size="sm"
               onClick={discardCharacterProjectionDraft}
-              title={text('旧草稿可先复制；点击后明确放弃并加载当前的角色名单全文', 'Copy the legacy draft first; this explicitly discards it and loads the current cast text.', '古い草稿は先にコピーできます。続けると古い草稿を破棄し、現在の登場人物の全文を読み込みます。')}
+              title={text('旧草稿可先复制；点击后明确放弃并加载当前的角色名单全文', 'Copy the legacy draft first; this explicitly discards it and loads the current cast text.', '古い草稿は先にコピーできます。続けると古い草稿を破棄し、現在の登場人物一覧の全文を読み込みます。')}
             >
-              {text('放弃旧草稿并加载投影', 'Discard draft and load projection', '古い草稿を破棄して登場人物の全文を読み込む')}
+              {text('放弃旧草稿并加载投影', 'Discard draft and load projection', '古い草稿を破棄して登場人物一覧の全文を読み込む')}
             </Button>
           )}
         </div>

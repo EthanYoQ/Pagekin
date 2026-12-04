@@ -363,7 +363,7 @@
 
 - `generationModelId`：渲染端选择的模型冻结在工作流定义上，不混进提示词输入。（原文：Renderer-owned selection, frozen onto this workflow rather than LLM input.）
 
-### `src/services/workflows/chapter-write-launch.ts`
+### `src/services/chapter-write-launch.ts`
 
 - `generationModelId`：作者选的本次模型；为空时取默认生成模型。
 

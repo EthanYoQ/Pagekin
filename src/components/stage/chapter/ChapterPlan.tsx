@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { blueprintWritePrefill } from '../../../services/workflows/chapter-write-launch'
+import { blueprintWritePrefill } from '../../../services/chapter-write-launch'
 import type { EditorTab } from '../../../stores/editor-store'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { navigate } from '../../../stores/navigation/navigation-intents'

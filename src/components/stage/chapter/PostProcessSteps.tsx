@@ -1,6 +1,7 @@
 import type { LocalizedText } from '../../../i18n/core'
 import { RefreshCw } from 'lucide-react'
-import { finalizationStepErrorMessage, getChapterFinalizeScope } from '../../../services/workflows/workflow-utils'
+import { finalizationStepErrorMessage } from '../../../i18n/app-errors'
+import { getChapterFinalizeScope } from '../../../services/workflows/workflow-utils'
 import { planFinalizationRetry } from '../../../shared/finalization-step-error'
 import { postProcessStepName } from '../../../shared/run-step-names'
 import type { ErrorDisplayLocale } from '../../../i18n/types'

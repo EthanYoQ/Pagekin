@@ -252,7 +252,7 @@ export async function completeBoundedCompletion(request: BoundedCompletionReques
   assertNotCancelled(uiLocale, request.isCancelled)
   if (request.mode === 'append-visible-text') {
     try {
-      assertMechanicallyCompleteVisibleText(content, uiLocale, request.sourceText)
+      assertMechanicallyCompleteVisibleText(content, request.interfaceLocale, request.sourceText)
     } catch (error) {
       request.onInterrupted?.(content)
       throw error

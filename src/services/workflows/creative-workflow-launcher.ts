@@ -22,7 +22,7 @@ import { createArchitectureWorkflow, type ArchitectureWorkflowParams } from './a
 import { createChapterWorkflow } from './chapter-workflow'
 import { createDirectoryWorkflow, type DirectoryWorkflowParams } from './directory-workflow'
 import { normalizeChapterWordsTarget } from './chapter-creation-parameters'
-import type { Locale } from '../../i18n/types'
+import type { ErrorDisplayLocale, Locale } from '../../i18n/types'
 import { errorLocaleForRun } from '../../i18n/core'
 import type { AgentToolActionRef } from '../../shared/agent-generation'
 import { authorOwned, note } from '../../shared/failure'
@@ -66,36 +66,27 @@ export interface CreativeWorkflowLaunchOptions {
   readonly onRegistered?: () => void
 }
 
-function requireGuardAccepted(result: GuardResult, uiLocale: Locale): void {
+function requireGuardAccepted(result: GuardResult, errorLocale: ErrorDisplayLocale): void {
   if (!result.ok) {
-    throw guardStop(errorLocaleForRun(uiLocale, currentInterfaceLocale()), result, note('创作工作流前置条件未满足', 'Creative workflow prerequisites are not satisfied', '執筆ワークフローを開始する条件が揃っていません。'))
+    throw guardStop(errorLocale, result, note('创作工作流前置条件未满足', 'Creative workflow prerequisites are not satisfied', '執筆ワークフローを開始する条件が揃っていません。'))
   }
 }
 
 async function guardIntent(
   intent: CreativeIntent,
   projectSession: ProjectSessionContext,
-  uiLocale: Locale,
+  errorLocale: ErrorDisplayLocale,
 ): Promise<void> {
   if (intent.workflow === 'generate_architecture') {
-    requireGuardAccepted(
-      guardArchitectureGeneration(projectSession.projectPath, projectSession, uiLocale),
-      uiLocale,
-    )
+    requireGuardAccepted(guardArchitectureGeneration(projectSession.projectPath, projectSession), errorLocale)
     return
   }
   if (intent.workflow === 'generate_blueprint') {
-    requireGuardAccepted(
-      await guardDirectoryGeneration(projectSession.projectPath, projectSession, uiLocale),
-      uiLocale,
-    )
+    requireGuardAccepted(await guardDirectoryGeneration(projectSession.projectPath, projectSession), errorLocale)
     return
   }
   if (intent.workflow === 'generate_draft') {
-    requireGuardAccepted(
-      await guardChapterWriting(intent.chapterNumber, projectSession.projectPath, projectSession, uiLocale),
-      uiLocale,
-    )
+    requireGuardAccepted(await guardChapterWriting(intent.chapterNumber, projectSession.projectPath, projectSession), errorLocale)
   }
 }
 
@@ -189,7 +180,7 @@ export async function launchCreativeWorkflow(
         projectSession: Object.freeze({ ...projectSession }), runId: registration.registrationId, status: existing?.status ?? 'waiting' })
     }
   }
-  await guardIntent(intent, projectSession, uiLocale)
+  await guardIntent(intent, projectSession, errorLocale)
   currentProjectFor(projectSession, uiLocale)
   const definition = await definitionFor(
     intent,
@@ -234,7 +225,7 @@ export async function launchCreativeWorkflow(
     throw authorError(errorLocaleForRun(uiLocale, currentInterfaceLocale()), registered?.failure ?? { note: note(
       '工作流未能注册到任务中心，已拒绝报告启动成功',
       'The workflow was not registered in the task center, so its launch was not reported as successful.',
-      '「Run」にワークフローを登録できず、開始を確認できませんでした。',
+      '「実行」にワークフローを登録できず、開始を確認できませんでした。',
     ) })
   }
   options.onRegistered?.()

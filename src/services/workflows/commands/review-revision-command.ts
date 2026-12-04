@@ -177,7 +177,7 @@ export abstract class ReviewRevisionCommand extends BaseWorkflowCommand<string> 
       composition = (await this.readMainVisibleComposition()) ?? undefined
     }
     if (!composition) throw new Error('GENERATION_COMPOSITION_REQUIRED')
-    assertMateriallyCompleteRevision(frozen.source.content, composition.text, frozen.config.wordsPerChapter, frozen.uiLocale)
+    assertMateriallyCompleteRevision(frozen.source.content, composition.text, frozen.config.wordsPerChapter, params.context.interfaceLocale)
     this.assertSession(params)
     this.assertNotCancelled(params.context)
     const handle = params.context.mainGenerationRunHandle
