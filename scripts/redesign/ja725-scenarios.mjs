@@ -22,9 +22,9 @@ export const JA725_SCENARIOS = {
     await stage.openSettings(page)
     await stage.showSettingsPage(page, '外观')
     await page.getByLabel('界面语言').selectOption('ja-JP')
-    const select = page.getByLabel('Interface language')
+    const select = page.getByLabel('表示言語')
     await select.waitFor({ state: 'visible' })
-    await stage.root(page).getByRole('heading', { level: 1, name: 'Appearance', exact: true }).waitFor({ state: 'visible' })
+    await stage.root(page).getByRole('heading', { level: 1, name: '外観', exact: true }).waitFor({ state: 'visible' })
     const observed = {
       lang: await page.evaluate(() => document.documentElement.lang),
       selected: await select.evaluate(element => element.selectedOptions[0]?.textContent),
@@ -33,7 +33,7 @@ export const JA725_SCENARIOS = {
     await settle(page)
     await shoot('settings-ja')
     await page.keyboard.press('Escape')
-    await page.getByRole('navigation', { name: 'Settings sections' }).waitFor({ state: 'detached' })
+    await page.getByRole('navigation', { name: '設定グループ' }).waitFor({ state: 'detached' })
 
     assert.equal((await invoke(page, 'config:set', { locale: 'zh-CN' })).success, true)
     await context.restart()
@@ -41,9 +41,9 @@ export const JA725_SCENARIOS = {
     fs.rmSync(path.join(roots.projects, BOOK), { recursive: true, force: true })
     assert.equal((await invoke(page, 'config:set', { locale: 'ja-JP' })).success, true)
     await context.reload()
-    await page.getByRole('list', { name: 'Recent books' }).waitFor({ state: 'visible' })
+    await page.getByRole('list', { name: '最近の作品' }).waitFor({ state: 'visible' })
     observed.langAfterReload = await page.evaluate(() => document.documentElement.lang)
-    await stage.openFromLibraryEn(page, BOOK)
+    await stage.openFromLibraryJa(page, BOOK)
     const alert = page.getByRole('alertdialog')
     await alert.waitFor({ state: 'visible' })
     observed.missing = await alert.innerText()
@@ -53,9 +53,9 @@ export const JA725_SCENARIOS = {
     await alert.waitFor({ state: 'hidden' })
     await page.keyboard.press('Escape')
 
-    await stage.root(page).getByRole('banner').getByRole('button', { name: 'Settings', exact: true }).click()
-    await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Appearance', exact: true }).click()
-    await page.getByLabel('Interface language').selectOption('zh-CN')
+    await stage.root(page).getByRole('banner').getByRole('button', { name: '設定', exact: true }).click()
+    await page.getByRole('navigation', { name: '設定グループ' }).getByRole('button', { name: '外観', exact: true }).click()
+    await page.getByLabel('表示言語').selectOption('zh-CN')
     await stage.root(page).getByRole('heading', { level: 1, name: '外观', exact: true }).waitFor({ state: 'visible' })
     observed.back = {
       lang: await page.evaluate(() => document.documentElement.lang),

@@ -12,13 +12,13 @@ const japaneseSample = context => seedStageSample(context, { open: false, before
 
 export const JACOPYA_SCENARIOS = {
   'jacopya-import-name-first-ja': { model: false, setup: japaneseSample, run: async ({ page, shoot }) => {
-    await stage.openFromLibraryEn(page, STAGE_SAMPLE.name)
-    await page.getByRole('navigation', { name: 'Writing flow' }).waitFor({ state: 'visible', timeout: 20_000 })
+    await stage.openFromLibraryJa(page, STAGE_SAMPLE.name)
+    await page.getByRole('navigation', { name: '執筆工程' }).waitFor({ state: 'visible', timeout: 20_000 })
     assert.equal(await page.evaluate(() => document.documentElement.lang), 'ja-JP')
 
-    await stage.root(page).getByRole('banner').getByRole('button', { name: `“${STAGE_SAMPLE.name}” menu` }).click()
-    await page.getByRole('menuitem', { name: 'Novel breakdown & imitation…', exact: true }).click()
-    const dialog = page.getByRole('dialog', { name: 'Novel analysis and style study' })
+    await stage.root(page).getByRole('banner').getByRole('button', { name: `『${STAGE_SAMPLE.name}』の作品メニュー` }).click()
+    await page.getByRole('menuitem', { name: '小説の分析と模倣…', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: '小説の分析と模倣' })
     await dialog.getByTestId('import-target-new').click()
     await dialog.getByTestId('import-source-choose').click()
     const error = dialog.getByText(NAME_FIRST_JA, { exact: true })

@@ -50,6 +50,11 @@ export async function openFromLibraryEn(page, name) {
   await page.getByRole('region', { name: `“${name}” overview` }).getByRole('button', { name: `Open “${name}”` }).click()
 }
 
+export async function openFromLibraryJa(page, name) {
+  await page.getByRole('list', { name: '最近の作品' }).getByRole('button', { name: `『${name}』をプレビュー` }).click()
+  await page.getByRole('region', { name: `『${name}』の概要` }).getByRole('button', { name: `『${name}』を開く` }).click()
+}
+
 export async function openFromLibrary(page, name) {
   await cover(page, name).click()
   await overview(page, name).waitFor({ state: 'visible' })
