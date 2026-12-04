@@ -3070,11 +3070,11 @@ ${headingPrefix}第3章：潮门
 
     it('日文界面：首稿与短细纲都按日文说明', async () => {
       const draft = setup({ runtime: fakeOutcomes(networkFailure('', 'request')), wordsTarget: 500, uiLocale: 'en-US', interfaceLocale: 'ja-JP' })
-      expect((await failure(draft)).message).toBe('モデルサービスに接続できませんでした。ネットワークまたは「Network proxy」の設定を確認してから、もう一度お試しください。')
+      expect((await failure(draft)).message).toBe('モデルサービスに接続できませんでした。ネットワークまたは「ネットワークプロキシ」の設定を確認してから、もう一度お試しください。')
       const runtime = fakeOutcomes(outcome('正文'.repeat(250), 'stop'))
       runtime.outline.mockResolvedValue(networkFailure('', 'request'))
       const outline = setup({ runtime, wordsTarget: 500, uiLocale: 'en-US', interfaceLocale: 'ja-JP' })
-      expect((await failure(outline)).message).toBe('モデルサービスに接続できませんでした。ネットワークまたは「Network proxy」の設定を確認してから、もう一度お試しください。')
+      expect((await failure(outline)).message).toBe('モデルサービスに接続できませんでした。ネットワークまたは「ネットワークプロキシ」の設定を確認してから、もう一度お試しください。')
     })
 
     it.each([

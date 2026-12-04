@@ -529,7 +529,7 @@ describe('#702：网络失败时说明真正的原因', () => {
       initial: { content: '', finishReason: 'error', receipt: { failureCode: 'NETWORK_ERROR', diagnostics: transport('stream') } },
       mode: 'append-visible-text', maxContinuations: 1, originalPrompt: '写第 3 章', writingLanguage: 'en-US', uiLocale: 'en-US',
       interfaceLocale: shown('ja-JP'), requestContinuation: vi.fn(),
-    })).rejects.toThrow('モデルサービスとの接続が途中で切れました。ネットワークまたは「Network proxy」の設定を確認してから、もう一度お試しください。')
+    })).rejects.toThrow('モデルサービスとの接続が途中で切れました。ネットワークまたは「ネットワークプロキシ」の設定を確認してから、もう一度お試しください。')
   })
 
   it.each([
