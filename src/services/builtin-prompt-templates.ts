@@ -111,7 +111,7 @@ export const PROMPT_VARIABLE_DESCRIPTIONS_JA: Readonly<Record<string, string>> =
   selected_text: 'エディターで選択した本文',
   user_idea: '作者が入力した着想やアイデア',
   number_of_chapters: '予定している総章数',
-  word_number: '1章あたりの予定字数',
+  word_number: '1章あたりの目標分量',
   genre: '作品のジャンル',
   sub_genre: 'サブジャンル',
   topic: '中心テーマ・物語のあらすじ',

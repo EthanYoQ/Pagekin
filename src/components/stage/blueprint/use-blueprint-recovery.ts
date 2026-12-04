@@ -116,6 +116,6 @@ export function useBlueprintRecovery(tab: EditorTab, projectKey: string) {
 
   return {
     context, currentTab, sessionCurrent, busy, error, end, setEnd, save, continuePlanning,
-    planningTargetUnit: currentProject?.novelConfig.writingLanguage === 'en-US' ? text('词', 'words') : text('字', 'characters'),
+    planningTargetUnit: currentProject?.novelConfig.writingLanguage === 'en-US' ? text('词', 'words', '語') : text('字', 'characters', '字'),
   }
 }
