@@ -28,7 +28,7 @@ function useInterface(locale: InterfaceLocale) {
   useLocaleStore.setState({ interfaceLocale: locale, locale: locale === 'zh-CN' ? 'zh-CN' : 'en-US' })
 }
 
-function openProject(config: Partial<typeof baseConfig> = {}) {
+function openProject(config: Partial<typeof baseConfig & { writingLanguage: 'zh-CN' | 'en-US' }> = {}) {
   useProjectStore.setState({
     currentProject: { id: 'locale', sessionLease: 'lease-locale', name: 'Locale', path: 'C:\\novels\\locale', novelConfig: { ...baseConfig, ...config } } as never,
   })
@@ -168,5 +168,18 @@ describe('架构确认表单的前置说明按界面语言显示（#939）', () 
 
     await vi.waitFor(() => expect(shownGuard()).toBe(translate(locale, 'error.unregisteredCode')))
     expect(document.body.textContent).not.toContain('架构启动被领域门禁拒绝')
+  })
+})
+
+describe('日文界面的配置预览按写作语言写单位', () => {
+  it.each([
+    ['zh-CN', '3000字'],
+    ['en-US', '3000語'],
+  ] as const)('写作语言 %s 时每章长度显示 %s', async (writingLanguage, shown) => {
+    useInterface('ja-JP')
+    openProject({ writingLanguage })
+    await renderDialog()
+
+    await expect.element(page.getByText(shown, { exact: true })).toBeVisible()
   })
 })

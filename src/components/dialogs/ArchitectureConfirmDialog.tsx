@@ -60,7 +60,7 @@ export default function ArchitectureConfirmDialog(props: ArchitectureConfirmForm
               <ConfigRow label={text('类型', 'Genre', 'ジャンル')} value={genre} />
               <ConfigRow label={text('受众', 'Audience', '想定読者')} value={audience} />
               <ConfigRow label={text('总章数', 'Chapters', '総章数')} value={text(`${config.totalChapters} 章`, `${config.totalChapters}`, `${config.totalChapters}章`)} />
-              <ConfigRow label={text('每章字数', 'Words/chapter', '1章あたりの字数')} value={text(`${config.wordsPerChapter} 字`, `${config.wordsPerChapter} ${pluralEn(config.wordsPerChapter, 'word')}`, `${config.wordsPerChapter}字`)} />
+              <ConfigRow label={text('每章字数', 'Words/chapter', '1章あたりの長さ')} value={text(`${config.wordsPerChapter} 字`, `${config.wordsPerChapter} ${pluralEn(config.wordsPerChapter, 'word')}`, `${config.wordsPerChapter}${resolveWritingLanguage(config.writingLanguage) === 'zh-CN' ? '字' : '語'}`)} />
             </div>
             {config.coreOutline && (
               <p
