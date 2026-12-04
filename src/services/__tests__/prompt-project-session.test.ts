@@ -14,6 +14,7 @@ import {
   EDITABLE_PROMPT_KEYS,
   getPromptVariableDescription,
   PROMPT_VARIABLE_DESCRIPTIONS_EN,
+  PROMPT_VARIABLE_DESCRIPTIONS_JA,
   promptCatalog,
   resolvePromptTemplate,
   saveProjectCustomPrompt,
@@ -380,6 +381,17 @@ describe('project custom prompt session ownership', () => {
     expect(sourceFiles.some((file) => (
       readFileSync(file, 'utf8').includes('await resolvePromptTemplate(')
     ))).toBe(true)
+  })
+
+  it('provides Japanese descriptions for every variable shown by editable prompts', () => {
+    const editableTemplates = BUILTIN_PROMPTS.filter((template) => EDITABLE_PROMPT_KEYS.includes(template.key))
+
+    for (const template of editableTemplates) {
+      for (const variableName of Object.keys(template.variables)) {
+        expect(PROMPT_VARIABLE_DESCRIPTIONS_JA, `${template.key}.${variableName}`).toHaveProperty(variableName)
+        expect(PROMPT_VARIABLE_DESCRIPTIONS_JA[variableName]).toMatch(/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u)
+      }
+    }
   })
 
   it('provides audited English descriptions for every variable shown by editable prompts', () => {
