@@ -111,6 +111,29 @@ describe('打开作品时的落点', () => {
     expect(useStageStore.getState().palette).toBe('commands')
   })
 
+  it('作者在落点之前打开了设置：落点照常打开在设置页下面，设置页不被收起', async () => {
+    const current = session('current')
+    await open(current, READY)
+    await act(async () => {
+      useStageStore.setState({ work: { session: current, architecture: { premise: true }, blueprints: [] } })
+      useDraftStore.setState({ dataProjectSession: current, loading: true })
+    })
+    await act(async () => root!.render(<Landing />))
+    await act(async () => useLayoutStore.setState({ settingsOpen: true, settingsSection: 'proxy' }))
+
+    await act(async () => useDraftStore.setState({ loading: false }))
+    expect(tabTypes()).toEqual(['world-building'])
+    expect(useLayoutStore.getState()).toMatchObject({ settingsOpen: true, settingsSection: 'proxy' })
+  })
+
+  it('设定没填齐、作者先打开了设置：落到设定，设置页不被收起', async () => {
+    await act(async () => useLayoutStore.setState({ settingsOpen: true, settingsSection: 'proxy' }))
+    await open(session('first'), { ...READY, coreOutline: '' })
+    await act(async () => root!.render(<Landing />))
+    expect(tabTypes()).toEqual(['config'])
+    expect(useLayoutStore.getState().settingsOpen).toBe(true)
+  })
+
   const PARTIAL_ARCHITECTURE = { premise: true, characters: true, worldbuilding: true, synopsis: false }
   const BLUEPRINTS = [1, 2, 3].map(chapterNumber => ({ chapterNumber, title: `第${chapterNumber}章` }))
   const draft = (chapterNumber: number, status: 'draft' | 'finalized') => ({ id: chapterNumber * 10, chapterNumber, version: 1, status,

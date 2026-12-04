@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, Download, FileText, FolderOpen, Link2, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
 import type { ProjectSessionContext } from '../../shared/ipc-channels'
-import { projectSessionContextFromProject } from '../../shared/project-session-context'
+import { projectSessionContextFromProject, sameProjectSessionContext } from '../../shared/project-session-context'
 import {
   MAX_WRITING_SKILL_BYTES,
   WRITING_SKILL_STAGES,
@@ -23,6 +23,7 @@ import { Button } from '../ui/Button'
 import { Input } from '../ui/Input'
 import { NativeSelect } from '../ui/NativeSelect'
 import { confirm as confirmAction } from '../ui/Confirm'
+import ProjectSettingsLock from './ProjectSettingsLock'
 import { useUnsavedSettings } from './unsaved-settings'
 import { authorError, displayedErrorMessage, IPC_HANDLER_FAILED, resultFailure } from '../../i18n/app-errors'
 import { note, type AuthorNote, type Failure } from '../../shared/failure'
@@ -87,6 +88,8 @@ const BUILTIN_SKILL_COPY: Record<string, { name: readonly [string, string]; desc
     description: ['Provides professional writing guidance and suggestions for improving prose.', '執筆技法を指導し、文章を磨くための具体的な改善案を示します。'],
   },
 }
+
+type Bindings = Partial<Record<WritingSkillStage, string>>
 
 /** 待确认安装的候选：GitHub 候选按地址重新下载，本机候选由主进程按 candidateId 重新读盘。 */
 type SkillCandidate =
@@ -193,7 +196,15 @@ export default function SkillSettings() {
   const project = useProjectStore(state => state.currentProject)
   const projectSession = useMemo(() => projectSessionContextFromProject(project), [project])
   const [skills, setSkills] = useState<LoadedSkill[]>([])
-  const [bindings, setBindings] = useState<Partial<Record<WritingSkillStage, string>>>({})
+  const [stored, setStored] = useState<{ session: ProjectSessionContext | null; bindings: Bindings }>({ session: null, bindings: {} })
+  const bindings = sameProjectSessionContext(stored.session, projectSession) ? stored.bindings : {}
+  const setBindings = (session: ProjectSessionContext, next: Bindings | ((previous: Bindings) => Bindings)) => {
+    if (!sameProjectSessionContext(session, projectSessionContextFromProject(useProjectStore.getState().currentProject))) return
+    setStored(previous => ({
+      session,
+      bindings: typeof next === 'function' ? next(sameProjectSessionContext(previous.session, session) ? previous.bindings : {}) : next,
+    }))
+  }
   const [sourceUrl, setSourceUrl] = useState('')
   const [candidate, setCandidate] = useState<SkillCandidate | null>(null)
   const [busy, setBusy] = useState(false)
@@ -208,9 +219,7 @@ export default function SkillSettings() {
     }
     if (session) {
       const loaded = await loadWritingSkillBindings(session)
-      setBindings(loaded.bindings)
-    } else {
-      setBindings({})
+      setBindings(session, loaded.bindings)
     }
   }
 
@@ -223,8 +232,8 @@ export default function SkillSettings() {
         setSkills(skillRegistry.listAll())
         if (projectSession) {
           const loaded = await loadWritingSkillBindings(projectSession)
-          if (!disposed) setBindings(loaded.bindings)
-        } else setBindings({})
+          if (!disposed) setBindings(projectSession, loaded.bindings)
+        }
       } catch (cause) {
         if (!disposed) {
           setSkills(skillRegistry.listAll())
@@ -299,7 +308,7 @@ export default function SkillSettings() {
     setError(null)
     try {
       await saveWritingSkillBinding(projectSession, stage, skillId || null)
-      setBindings(previous => {
+      setBindings(projectSession, previous => {
         const next = { ...previous }
         if (skillId) next[stage] = skillId
         else delete next[stage]
@@ -341,7 +350,7 @@ export default function SkillSettings() {
   const compatibleSkills = skills.filter(skill => skill.writingSkill.compatible)
 
   return (
-    <div className="space-y-5">
+    <div className="flex flex-col gap-5">
       <section className="space-y-3" aria-labelledby="writing-skill-source-title">
         <div>
           <h3 id="writing-skill-source-title" className="text-sm font-semibold text-[var(--ink)]">
@@ -405,85 +414,87 @@ export default function SkillSettings() {
         {error && <p role="alert" className="text-xs text-[var(--danger)]">{error}</p>}
       </section>
 
-      <section className="space-y-3" aria-labelledby="writing-skill-bindings-title">
-        <div>
-          <h3 id="writing-skill-bindings-title" className="text-sm font-semibold text-[var(--ink)]">
-            {text('当前项目阶段绑定', 'Current project stage bindings', 'このプロジェクトの工程別割り当て')}
-          </h3>
-          <p className="mt-1 text-xs text-[var(--ink-3)]">
-            {projectSession
-              ? text('每个阶段最多启用一个 Skill；工作流启动时会冻结当次内容。', 'Each stage uses at most one skill; its content is frozen when the workflow starts.', '各工程に割り当てられる Skill は1つまでです。実行開始時の内容をその回の実行が終わるまで使います。')
-              : text('请先打开项目再绑定 Skill。', 'Open a project to bind skills.', 'プロジェクトを開いてから Skill を割り当ててください。')}
-          </p>
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          {WRITING_SKILL_STAGES.map(stage => (
-            <label key={stage} className="space-y-1 text-xs text-[var(--ink-2)]">
-              <span>{stageCopy(text, stage)}</span>
-              <NativeSelect className={SETTINGS_FIELD}
-                value={bindings[stage] ?? ''}
-                onChange={event => updateBinding(stage, event.target.value)}
-                disabled={busy || !projectSession}
-                aria-label={text(`${STAGE_COPY[stage][0]} Skill`, `${STAGE_COPY[stage][1]} skill`, `${STAGE_COPY[stage][2]} Skill`)}
-              >
-                <option value="">{text('不启用', 'Disabled', '使用しない')}</option>
-                {compatibleSkills.map(skill => (
-                  <option key={skill.skillId} value={skill.skillId}>{localizedSkillLabel(skill, text)}</option>
-                ))}
-              </NativeSelect>
-            </label>
-          ))}
-        </div>
-      </section>
-
-      <section className="space-y-2" aria-labelledby="writing-skill-library-title">
-        <h3 id="writing-skill-library-title" className="text-sm font-semibold text-[var(--ink)]">
-          {text('Skill 库', 'Skill library', 'Skill ライブラリ')}
-        </h3>
-        {skills.length === 0 ? (
-          <div className="rounded-[var(--radius-panel)] border border-dashed border-[var(--rule)] py-8 text-center text-xs text-[var(--ink-3)]">
-            {text('暂无可用 Skill', 'No skills available', '利用できる Skill はありません。')}
+      <ProjectSettingsLock>
+        <section className="space-y-3" aria-labelledby="writing-skill-bindings-title">
+          <div>
+            <h3 id="writing-skill-bindings-title" className="text-sm font-semibold text-[var(--ink)]">
+              {text('当前项目阶段绑定', 'Current project stage bindings', 'このプロジェクトの工程別割り当て')}
+            </h3>
+            <p className="mt-1 text-xs text-[var(--ink-3)]">
+              {projectSession
+                ? text('每个阶段最多启用一个 Skill；工作流启动时会冻结当次内容。', 'Each stage uses at most one skill; its content is frozen when the workflow starts.', '各工程に割り当てられる Skill は1つまでです。実行開始時の内容をその回の実行が終わるまで使います。')
+                : text('请先打开项目再绑定 Skill。', 'Open a project to bind skills.', 'プロジェクトを開いてから Skill を割り当ててください。')}
+            </p>
           </div>
-        ) : skills.map(skill => {
-          const activeStages = WRITING_SKILL_STAGES.filter(stage => bindings[stage] === skill.skillId)
-          const damaged = skill.writingSkill.reasons.includes('bundle-damaged')
-          let statusLabel = text('不兼容', 'Incompatible', '非対応')
-          if (skill.writingSkill.compatible) statusLabel = text('兼容', 'Compatible', '対応')
-          else if (damaged) statusLabel = text('已损坏', 'Damaged', '破損')
-          return (
-            <div key={skill.skillId} className="flex items-start gap-3 rounded-[var(--radius-panel)] border border-[var(--rule)] bg-[var(--paper)] px-4 py-3">
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-medium text-[var(--ink)]">{localizedSkillLabel(skill, text)}</span>
-                  <span className="rounded-full bg-[var(--sunken)] px-2 py-0.5 text-[0.68rem] text-[var(--ink-3)]">
-                    {text(SOURCE_COPY[skill.source][0], SOURCE_COPY[skill.source][1], SOURCE_COPY[skill.source][2])}
-                  </span>
-                  <span className={`text-[0.68rem] ${skill.writingSkill.compatible ? 'text-[var(--ok)]' : 'text-[var(--warn)]'}`}>
-                    {statusLabel}
-                  </span>
-                </div>
-                <p className="mt-1 text-xs leading-5 text-[var(--ink-3)]">{localizedSkillDescription(skill, text)}</p>
-                {damaged && (
-                  <p className="mt-1 text-xs leading-5 text-[var(--warn)]">
-                    {text(REASON_COPY['bundle-damaged'][0], REASON_COPY['bundle-damaged'][1], REASON_COPY['bundle-damaged'][2])}
-                  </p>
-                )}
-                <div className="mt-1 flex flex-wrap gap-x-4 text-[0.7rem] text-[var(--ink-2)]">
-                  <span>{text('版本', 'Version', 'バージョン')}: {skill.metadata.version ?? '—'}</span>
-                  <span>{text('语言', 'Language', '言語')}: {skill.writingSkill.metadata.language}</span>
-                  <span>{text('大小', 'Size', 'サイズ')}: {formatBytes(skill.writingSkill.utf8Bytes)}</span>
-                  <span>{text('启用阶段', 'Enabled stage', '使用する工程')}: {activeStages.length ? activeStages.map(stage => stageCopy(text, stage)).join(text('、', ', ', '、')) : text('未启用', 'None', '未使用')}</span>
-                </div>
-              </div>
-              {skill.source === 'user' && (
-                <Button variant="icon" size="sm" onClick={() => uninstall(skill)} disabled={busy} aria-label={text(`卸载 ${skillLabel(skill)}`, `Uninstall ${skillLabel(skill)}`, `${skillLabel(skill)}をアンインストール`)}>
-                  <Trash2 size={14} />
-                </Button>
-              )}
+          <div className="grid grid-cols-2 gap-3">
+            {WRITING_SKILL_STAGES.map(stage => (
+              <label key={stage} className="space-y-1 text-xs text-[var(--ink-2)]">
+                <span>{stageCopy(text, stage)}</span>
+                <NativeSelect className={SETTINGS_FIELD}
+                  value={bindings[stage] ?? ''}
+                  onChange={event => updateBinding(stage, event.target.value)}
+                  disabled={busy || !projectSession}
+                  aria-label={text(`${STAGE_COPY[stage][0]} Skill`, `${STAGE_COPY[stage][1]} skill`, `${STAGE_COPY[stage][2]} Skill`)}
+                >
+                  <option value="">{text('不启用', 'Disabled', '使用しない')}</option>
+                  {compatibleSkills.map(skill => (
+                    <option key={skill.skillId} value={skill.skillId}>{localizedSkillLabel(skill, text)}</option>
+                  ))}
+                </NativeSelect>
+              </label>
+            ))}
+          </div>
+        </section>
+
+        <section className="space-y-2" aria-labelledby="writing-skill-library-title">
+          <h3 id="writing-skill-library-title" className="text-sm font-semibold text-[var(--ink)]">
+            {text('Skill 库', 'Skill library', 'Skill ライブラリ')}
+          </h3>
+          {skills.length === 0 ? (
+            <div className="rounded-[var(--radius-panel)] border border-dashed border-[var(--rule)] py-8 text-center text-xs text-[var(--ink-3)]">
+              {text('暂无可用 Skill', 'No skills available', '利用できる Skill はありません。')}
             </div>
-          )
-        })}
-      </section>
+          ) : skills.map(skill => {
+            const activeStages = WRITING_SKILL_STAGES.filter(stage => bindings[stage] === skill.skillId)
+            const damaged = skill.writingSkill.reasons.includes('bundle-damaged')
+            let statusLabel = text('不兼容', 'Incompatible', '非対応')
+            if (skill.writingSkill.compatible) statusLabel = text('兼容', 'Compatible', '対応')
+            else if (damaged) statusLabel = text('已损坏', 'Damaged', '破損')
+            return (
+              <div key={skill.skillId} className="flex items-start gap-3 rounded-[var(--radius-panel)] border border-[var(--rule)] bg-[var(--paper)] px-4 py-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-medium text-[var(--ink)]">{localizedSkillLabel(skill, text)}</span>
+                    <span className="rounded-full bg-[var(--sunken)] px-2 py-0.5 text-[0.68rem] text-[var(--ink-3)]">
+                      {text(SOURCE_COPY[skill.source][0], SOURCE_COPY[skill.source][1], SOURCE_COPY[skill.source][2])}
+                    </span>
+                    <span className={`text-[0.68rem] ${skill.writingSkill.compatible ? 'text-[var(--ok)]' : 'text-[var(--warn)]'}`}>
+                      {statusLabel}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs leading-5 text-[var(--ink-3)]">{localizedSkillDescription(skill, text)}</p>
+                  {damaged && (
+                    <p className="mt-1 text-xs leading-5 text-[var(--warn)]">
+                      {text(REASON_COPY['bundle-damaged'][0], REASON_COPY['bundle-damaged'][1], REASON_COPY['bundle-damaged'][2])}
+                    </p>
+                  )}
+                  <div className="mt-1 flex flex-wrap gap-x-4 text-[0.7rem] text-[var(--ink-2)]">
+                    <span>{text('版本', 'Version', 'バージョン')}: {skill.metadata.version ?? '—'}</span>
+                    <span>{text('语言', 'Language', '言語')}: {skill.writingSkill.metadata.language}</span>
+                    <span>{text('大小', 'Size', 'サイズ')}: {formatBytes(skill.writingSkill.utf8Bytes)}</span>
+                    <span>{text('启用阶段', 'Enabled stage', '使用する工程')}: {activeStages.length ? activeStages.map(stage => stageCopy(text, stage)).join(text('、', ', ', '、')) : text('未启用', 'None', '未使用')}</span>
+                  </div>
+                </div>
+                {skill.source === 'user' && (
+                  <Button variant="icon" size="sm" onClick={() => uninstall(skill)} disabled={busy} aria-label={text(`卸载 ${skillLabel(skill)}`, `Uninstall ${skillLabel(skill)}`, `${skillLabel(skill)}をアンインストール`)}>
+                    <Trash2 size={14} />
+                  </Button>
+                )}
+              </div>
+            )
+          })}
+        </section>
+      </ProjectSettingsLock>
     </div>
   )
 }
