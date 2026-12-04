@@ -23,6 +23,7 @@ Pagekin is maintained by EthanYoQ and is open source under GPL-3.0. The [officia
 <p align="center">
   <a href="https://github.com/EthanYoQ/Pagekin/releases/latest"><img src="https://img.shields.io/badge/Download-Windows%20%7C%20macOS-2b4c8c?style=for-the-badge" alt="Download for Windows and macOS" /></a><br />
   <a href="https://www.orz.md/en/ai-novel-writer/#demo">English first-use guide with real screenshots</a><br />
+  <a href="https://www.orz.md/en/ai-novel-writer/watch/grayglass/">Watch the Grayglass demo: from a brass key to chapter two</a><br />
   <sub>Manual project setup. Bring your own local or cloud model.</sub>
 </p>
 
