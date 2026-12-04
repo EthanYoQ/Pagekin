@@ -36,7 +36,7 @@ export function leaveSettings(action: () => void, stay?: () => void, kind: Setti
   if (unsaved.size === 0) action()
   else if (useSettingsLeave.getState().pending) {
     stay?.()
-    toast.info(useLocaleStore.getState().text('请先处理「放弃未保存的修改？」', 'Resolve “Discard unsaved changes?” first'))
+    toast.info(useLocaleStore.getState().text('请先处理「放弃未保存的修改？」', 'Resolve “Discard unsaved changes?” first', '先に「未保存の変更を破棄しますか？」に回答してください。'))
   } else useSettingsLeave.setState({ pending: { proceed: action, stay }, kind })
 }
 

@@ -83,7 +83,7 @@ export default function MentionMenu({ query, onSelect, onClose, position }: Prop
       }}
     >
       <div className="text-[0.68rem] px-3 py-1" style={{ color: 'var(--color-text-muted)' }}>
-        {text('引用上下文', 'Reference context')}
+        {text('引用上下文', 'Reference context', 'コンテキストを参照')}
       </div>
       {results.map((target, i) => {
         const TargetIcon = mentionTargetIcons[target.type]

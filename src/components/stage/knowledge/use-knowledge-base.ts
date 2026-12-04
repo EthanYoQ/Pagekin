@@ -80,8 +80,8 @@ export function useKnowledgeIndex() {
       if (!isProjectSessionCurrent(projectSession)) return
       if (result.success) {
         toast.success(result.processed === 0
-          ? text('检查完成，当前检索模型不需要重建', 'Check complete. The current retrieval model needs no rebuild.')
-          : text(`检索已重建：处理了 ${result.processed} 段资料${result.failed > 0 ? `，${result.failed} 段失败` : ''}`, `Search rebuilt: ${result.processed} ${pluralEn(result.processed, 'passage')} processed${result.failed > 0 ? `, ${result.failed} failed` : ''}`))
+          ? text('检查完成，当前检索模型不需要重建', 'Check complete. The current retrieval model needs no rebuild.', '確認が完了しました。現在の検索モデルではインデックスの再構築は不要です。')
+          : text(`检索已重建：处理了 ${result.processed} 段资料${result.failed > 0 ? `，${result.failed} 段失败` : ''}`, `Search rebuilt: ${result.processed} ${pluralEn(result.processed, 'passage')} processed${result.failed > 0 ? `, ${result.failed} failed` : ''}`, `検索インデックスを再構築しました。資料の${result.processed}件を処理しました${result.failed > 0 ? `（${result.failed}件は失敗）` : ''}。`))
       } else {
         toast.error(knowledgeFailureMessage(result, note('重建检索失败', 'Could not rebuild search.', '検索を再構築できませんでした。')))
       }
@@ -255,7 +255,7 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
       if (!result.success) { toast.error(knowledgeFailureMessage(result, note('保存失败', 'Save failed.', '保存できませんでした。'))); return }
       if (readDraft() === saving) await openDocument(docId, true)
       clearResults()
-      toast.success(text('项目副本已保存；更新检索后，写作时才能查到新内容', 'Project copy saved. Update search so writing can find the new text.'))
+      toast.success(text('项目副本已保存；更新检索后，写作时才能查到新内容', 'Project copy saved. Update search so writing can find the new text.', 'プロジェクト内のコピーを保存しました。新しい内容を執筆時に検索するには、検索インデックスを更新してください。'))
     } catch (error) {
       if (isProjectSessionCurrent(session)) toast.error(appErrorMessage(currentInterfaceLocale(), error))
     } finally {
@@ -277,7 +277,7 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
       await loadStatus()
       if (readDraft() === reindexing) await openDocument(result.docId, true)
       clearResults()
-      toast.success(text('检索已更新，写作时能查到新内容', 'Search updated. Writing can now find the new text.'))
+      toast.success(text('检索已更新，写作时能查到新内容', 'Search updated. Writing can now find the new text.', '検索インデックスを更新しました。新しい内容を執筆時に検索できます。'))
     } catch (error) {
       if (isProjectSessionCurrent(session)) toast.error(appErrorMessage(currentInterfaceLocale(), error))
     } finally {
@@ -313,7 +313,7 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
 
   const clearAll = async (projectSession: ProjectSessionContext) => {
     if (!isProjectSessionCurrent(projectSession)) {
-      toast.error(text('项目已切换，本次清空操作已取消', 'The project changed, so the clear operation was cancelled'))
+      toast.error(text('项目已切换，本次清空操作已取消', 'The project changed, so the clear operation was cancelled', 'プロジェクトが切り替わったため、今回の消去をキャンセルしました。'))
       return
     }
     const expectedProjectPath = projectSession.projectPath
@@ -328,7 +328,7 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
         clearResults()
         resetIndex()
         globalEventBus.emit('REFRESH_RESOURCE', { resources: ['all'], projectPath: expectedProjectPath, projectSession })
-        toast.success(text('知识库已清空', 'Knowledge base cleared'))
+        toast.success(text('知识库已清空', 'Knowledge base cleared', 'ナレッジベースを空にしました。'))
       } else {
         toast.error(knowledgeFailureMessage(result, note('清空知识库失败', 'Could not clear the knowledge base.', 'ナレッジベースをクリアできませんでした。')))
       }
@@ -358,6 +358,7 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
         toast.success(text(
           '创作资料已仅导入本地知识库；配置生成模型后可提取角色卡',
           'Planning material was imported only into the local knowledge base. Configure a generation model to extract character cards.',
+          '創作資料はローカルのナレッジベースにのみインポートしました。生成モデルを設定すると人物カードを抽出できます。',
         ))
         return
       }
