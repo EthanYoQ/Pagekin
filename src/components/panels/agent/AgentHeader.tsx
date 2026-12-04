@@ -30,7 +30,7 @@ export default function AgentHeader() {
 
   const activeConv = getActiveConversation()
   const isCurrentEmpty = !activeConv || activeConv.messages.filter(m => m.role !== 'system').length === 0
-  const newLabel = isCurrentEmpty ? text('当前对话为空，请先发送消息', 'The current conversation is empty') : text('新建对话', 'New conversation')
+  const newLabel = isCurrentEmpty ? text('当前对话为空，请先发送消息', 'The current conversation is empty', '現在の会話は空です。先にメッセージを送信してください。') : text('新建对话', 'New conversation', '新しい会話')
 
   return (
     <div
@@ -44,7 +44,7 @@ export default function AgentHeader() {
         className="flex min-w-0 items-center overflow-hidden text-ellipsis whitespace-nowrap gap-1"
         style={{ color: 'var(--color-text-secondary)', fontSize: '0.75rem', fontWeight: 500 }}
       >
-        {text('AI 写作助手', 'AI Writing Assistant')}
+        {text('AI 写作助手', 'AI Writing Assistant', 'AI執筆アシスタント')}
       </div>
 
       <div className="flex items-center gap-1.5 px-0.5 flex-shrink-0">
@@ -63,8 +63,8 @@ export default function AgentHeader() {
         <Button
           variant="icon"
           size="sm"
-          aria-label={text('历史对话', 'Conversation history')}
-          title={text('历史对话', 'Conversation history')}
+          aria-label={text('历史对话', 'Conversation history', '会話履歴')}
+          title={text('历史对话', 'Conversation history', '会話履歴')}
           onClick={toggleHistory}
           aria-pressed={showHistory}
         >
@@ -75,8 +75,8 @@ export default function AgentHeader() {
           <Button
             variant="icon"
             size="sm"
-            aria-label={text('更多选项', 'More options')}
-            title={text('更多选项', 'More options')}
+            aria-label={text('更多选项', 'More options', 'その他のオプション')}
+            title={text('更多选项', 'More options', 'その他のオプション')}
             onClick={() => { setShowMore(v => !v); setSubView('main') }}
             aria-expanded={showMore}
           >
@@ -96,26 +96,26 @@ export default function AgentHeader() {
               {subView === 'main' && (
                 <>
                   <MenuItem
-                    label={text('MCP 服务器', 'MCP servers')}
+                    label={text('MCP 服务器', 'MCP servers', 'MCPサーバー')}
                     icon={<Server size={13} />}
-                    shortcut={connectedCount > 0 ? text(`${connectedCount} 在线`, `${connectedCount} online`) : ''}
+                    shortcut={connectedCount > 0 ? text(`${connectedCount} 在线`, `${connectedCount} online`, `${connectedCount}台がオンライン`) : ''}
                     onClick={() => setSubView('mcp')}
                   />
                   <MenuItem
-                    label={text('技能列表', 'Skills')}
+                    label={text('技能列表', 'Skills', 'スキル一覧')}
                     icon={<Sparkles size={13} />}
-                    shortcut={skills.length > 0 ? text(`${skills.length} 个`, `${skills.length}`) : ''}
+                    shortcut={skills.length > 0 ? text(`${skills.length} 个`, `${skills.length}`, `${skills.length}件`) : ''}
                     onClick={() => setSubView('skills')}
                   />
                   <div style={{ height: 1, backgroundColor: 'var(--color-border)', margin: '4px 0' }} />
                   <MenuItem
-                    label={text('清空所有对话', 'Clear all conversations')}
+                    label={text('清空所有对话', 'Clear all conversations', 'すべての会話を消去')}
                     danger
                     onClick={async () => {
                       setShowMore(false)
-                      const ok = await confirm(text('确定要清空所有对话记录？\n此操作不可撤销。', 'Clear all conversation history?\nThis cannot be undone.'), {
-                        title: text('清空对话记录', 'Clear conversation history'),
-                        confirmText: text('确认清空', 'Clear all'),
+                      const ok = await confirm(text('确定要清空所有对话记录？\n此操作不可撤销。', 'Clear all conversation history?\nThis cannot be undone.', 'すべての会話履歴を消去しますか？\nこの操作は取り消せません。'), {
+                        title: text('清空对话记录', 'Clear conversation history', '会話履歴を消去'),
+                        confirmText: text('确认清空', 'Clear all', '消去する'),
                         danger: true,
                       })
                       if (ok) useAgentStore.getState().clearAll()
@@ -168,9 +168,9 @@ function MCPSubView({
         onMouseLeave={e => (e.currentTarget.style.backgroundColor = 'transparent')}
       >
         <ChevronRight size={12} style={{ transform: 'rotate(180deg)' }} />
-        <span className="font-medium">{text('MCP 服务器', 'MCP servers')}</span>
+        <span className="font-medium">{text('MCP 服务器', 'MCP servers', 'MCPサーバー')}</span>
         <span className="ml-auto text-[0.68rem] opacity-50">
-          {text(`${connectedCount}/${servers.length} 在线`, `${connectedCount}/${servers.length} online`)}
+          {text(`${connectedCount}/${servers.length} 在线`, `${connectedCount}/${servers.length} online`, `${connectedCount}/${servers.length}台がオンライン`)}
         </span>
       </button>
 
@@ -178,9 +178,9 @@ function MCPSubView({
 
       {servers.length === 0 ? (
         <div className="px-3 py-3 text-xs text-center" style={{ color: 'var(--color-text-muted)' }}>
-          <div className="mb-1">{text('暂无 MCP 服务器', 'No MCP servers')}</div>
+          <div className="mb-1">{text('暂无 MCP 服务器', 'No MCP servers', 'MCPサーバーはまだありません。')}</div>
           <div className="text-[0.68rem] opacity-60">
-            {text('在用户配置目录中配置 MCP 服务器', 'Configure MCP servers in your user configuration directory')}
+            {text('在用户配置目录中配置 MCP 服务器', 'Configure MCP servers in your user configuration directory', 'ユーザー設定フォルダーでMCPサーバーを設定してください。')}
           </div>
         </div>
       ) : (
@@ -214,9 +214,9 @@ function MCPSubView({
               {server.status === 'error' && (
                 <span
                   className="text-[0.65rem] text-[var(--color-error-text)] truncate max-w-[80px]"
-                  title={text('服务器连接失败', 'Server connection failed')}
+                  title={text('服务器连接失败', 'Server connection failed', 'サーバーに接続できませんでした。')}
                 >
-                  {text('错误', 'Error')}
+                  {text('错误', 'Error', 'エラー')}
                 </span>
               )}
             </div>
@@ -228,7 +228,7 @@ function MCPSubView({
         <>
           <div style={{ height: 1, backgroundColor: 'var(--color-border)', margin: '2px 0' }} />
           <div className="px-3 py-1.5 text-[0.68rem]" style={{ color: 'var(--color-text-muted)' }}>
-            {text(`共 ${toolCount} 个 MCP 工具已注册`, `${toolCount} MCP tools registered`)}
+            {text(`共 ${toolCount} 个 MCP 工具已注册`, `${toolCount} MCP tools registered`, `登録済みのMCPツール：${toolCount}件`)}
           </div>
         </>
       )}
@@ -247,9 +247,9 @@ function SkillSubView({
   const text = useLocaleStore(s => s.text)
   const sourceBadge = (source: string) => {
     switch (source) {
-      case 'builtin': return { bg: 'color-mix(in srgb, var(--color-info) 12%, transparent)', color: 'var(--color-info)', label: text('内置', 'Built-in') }
-      case 'user': return { bg: 'color-mix(in srgb, var(--color-accent) 12%, transparent)', color: 'var(--color-accent)', label: text('用户', 'User') }
-      case 'project': return { bg: 'color-mix(in srgb, var(--color-success) 12%, transparent)', color: 'var(--color-success-text)', label: text('项目', 'Project') }
+      case 'builtin': return { bg: 'color-mix(in srgb, var(--color-info) 12%, transparent)', color: 'var(--color-info)', label: text('内置', 'Built-in', '組み込み') }
+      case 'user': return { bg: 'color-mix(in srgb, var(--color-accent) 12%, transparent)', color: 'var(--color-accent)', label: text('用户', 'User', 'ユーザー') }
+      case 'project': return { bg: 'color-mix(in srgb, var(--color-success) 12%, transparent)', color: 'var(--color-success-text)', label: text('项目', 'Project', 'プロジェクト') }
       default: return { bg: 'var(--color-hover)', color: 'var(--color-text-muted)', label: source }
     }
   }
@@ -264,9 +264,9 @@ function SkillSubView({
         onMouseLeave={e => (e.currentTarget.style.backgroundColor = 'transparent')}
       >
         <ChevronRight size={12} style={{ transform: 'rotate(180deg)' }} />
-        <span className="font-medium">{text('技能列表', 'Skills')}</span>
+        <span className="font-medium">{text('技能列表', 'Skills', 'スキル一覧')}</span>
         <span className="ml-auto text-[0.68rem] opacity-50">
-          {text(`${skills.length} 个技能`, `${skills.length} ${pluralEn(skills.length, 'skill')}`)}
+          {text(`${skills.length} 个技能`, `${skills.length} ${pluralEn(skills.length, 'skill')}`, `スキル${skills.length}件`)}
         </span>
       </button>
 
@@ -274,9 +274,9 @@ function SkillSubView({
 
       {skills.length === 0 ? (
         <div className="px-3 py-3 text-xs text-center" style={{ color: 'var(--color-text-muted)' }}>
-          <div className="mb-1">{text('暂无可用技能', 'No skills available')}</div>
+          <div className="mb-1">{text('暂无可用技能', 'No skills available', '利用できるスキルはまだありません。')}</div>
           <div className="text-[0.68rem] opacity-60">
-            {text('在用户技能目录放入 SKILL.md 文件', 'Add SKILL.md files to your user skills directory')}
+            {text('在用户技能目录放入 SKILL.md 文件', 'Add SKILL.md files to your user skills directory', 'ユーザーのスキルフォルダーにSKILL.mdを置いてください。')}
           </div>
         </div>
       ) : (
@@ -320,7 +320,7 @@ function SkillSubView({
 
       <div style={{ height: 1, backgroundColor: 'var(--color-border)', margin: '2px 0' }} />
       <div className="px-3 py-1.5 text-[0.68rem]" style={{ color: 'var(--color-text-muted)' }}>
-        {text('输入', 'Type')} <code className="px-0.5 rounded" style={{ backgroundColor: 'var(--color-hover)', color: 'var(--color-accent)' }}>/</code> {text('可快速调用技能', 'to quickly invoke a skill')}
+        {text('输入', 'Type', '入力欄に')} <code className="px-0.5 rounded" style={{ backgroundColor: 'var(--color-hover)', color: 'var(--color-accent)' }}>/</code> {text('可快速调用技能', 'to quickly invoke a skill', 'を入力すると、スキルをすぐに呼び出せます。')}
       </div>
     </>
   )

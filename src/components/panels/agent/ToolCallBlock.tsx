@@ -38,12 +38,12 @@ function statusLabel(
   text: ReturnType<typeof useLocaleStore.getState>['text'],
 ): string {
   switch (status) {
-    case 'completed': return text('完成', 'Completed')
-    case 'failed': return text('失败', 'Failed')
-    case 'result_unknown': return text('结果待确认', 'Result unknown')
-    case 'running': return text('执行中', 'Running')
-    case 'waiting_confirm': return text('待确认', 'Waiting for confirmation')
-    case 'pending': return text('等待中', 'Pending')
+    case 'completed': return text('完成', 'Completed', '完了')
+    case 'failed': return text('失败', 'Failed', '失敗')
+    case 'result_unknown': return text('结果待确认', 'Result unknown', '結果の確認待ち')
+    case 'running': return text('执行中', 'Running', '実行中')
+    case 'waiting_confirm': return text('待确认', 'Waiting for confirmation', '確認待ち')
+    case 'pending': return text('等待中', 'Pending', '待機中')
     default: return ''
   }
 }
@@ -65,10 +65,10 @@ export default function ToolCallBlock({ toolCall }: Props) {
         {source && (
           <span className={`tool-call-source-badge ${source}`}>
             {source === 'builtin'
-              ? text('内置', 'Built-in')
+              ? text('内置', 'Built-in', '組み込み')
               : source === 'mcp'
                 ? 'MCP'
-                : text('Skill', 'Skill')}
+                : text('Skill', 'Skill', 'Skill')}
           </span>
         )}
 
@@ -103,9 +103,9 @@ export default function ToolCallBlock({ toolCall }: Props) {
                   color: 'var(--color-text-secondary)',
                   border: '1px solid var(--color-border)',
                 }}
-                title={text('复制结果', 'Copy result')}
+                title={text('复制结果', 'Copy result', '結果をコピー')}
               >
-                {text('复制', 'Copy')}
+                {text('复制', 'Copy', 'コピー')}
               </button>
             </div>
           )}

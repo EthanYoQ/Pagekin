@@ -20,7 +20,7 @@ export default function StageCharacters({ projectKey }: { projectKey: string }) 
   const text = useLocaleStore(s => s.text)
   useRefreshSpineOnRosterChange()
   return (
-    <div className="cast-page" role="region" aria-label={text('角色名单', 'Cast')}>
+    <div className="cast-page" role="region" aria-label={text('角色名单', 'Cast', '登場人物一覧')}>
       <CharacterSuggestions />
       <div className="cast-body">
         <CharacterRoster projectKey={projectKey} />

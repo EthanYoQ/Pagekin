@@ -27,10 +27,10 @@ function typeLabel(
   text: ReturnType<typeof useLocaleStore.getState>['text'],
 ): string {
   switch (type) {
-    case 'file_created': return text('新建文件', 'New file')
-    case 'file_modified': return text('已修改', 'Modified')
-    case 'workflow_started': return text('工作流', 'Workflow')
-    case 'tab_opened': return text('已打开', 'Opened')
+    case 'file_created': return text('新建文件', 'New file', '新規ファイル')
+    case 'file_modified': return text('已修改', 'Modified', '変更済み')
+    case 'workflow_started': return text('工作流', 'Workflow', 'ワークフロー')
+    case 'tab_opened': return text('已打开', 'Opened', '表示済み')
     default: return ''
   }
 }
