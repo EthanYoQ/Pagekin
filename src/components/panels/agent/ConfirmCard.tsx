@@ -30,7 +30,7 @@ export default function ConfirmCard({ toolCall }: Props) {
     <div className="confirm-card">
       <div className="confirm-card-header">
         <ShieldAlert size={14} />
-        <span>{text('需要确认操作', 'Confirmation required')}</span>
+        <span>{text('需要确认操作', 'Confirmation required', '操作の確認')}</span>
       </div>
 
       <div className="confirm-card-body">
@@ -72,14 +72,14 @@ export default function ConfirmCard({ toolCall }: Props) {
             className="confirm-card-btn reject"
             onClick={() => void cancelGeneration()}
           >
-            {text('取消本次助手任务', 'Cancel this Agent task')}
+            {text('取消本次助手任务', 'Cancel this Agent task', '今回のアシスタントのタスクをキャンセル')}
           </button>
         )}
         <button
           className="confirm-card-btn reject"
           onClick={() => resolveToolConfirmation(id, false)}
         >
-          {text('拒绝', 'Reject')}
+          {text('拒绝', 'Reject', '拒否')}
         </button>
         <button
           className="confirm-card-btn approve"
@@ -97,7 +97,7 @@ export default function ConfirmCard({ toolCall }: Props) {
             resolveToolConfirmation(id, true)
           }}
         >
-          {text('批准执行', 'Approve')}
+          {text('批准执行', 'Approve', '実行を承認')}
         </button>
       </div>
     </div>
@@ -115,33 +115,38 @@ function generateDescription(
       return text(
         `将写入文件：${args.file_path ?? '未知路径'}`,
         `Will write file: ${args.file_path ?? 'Unknown path'}`,
+        `書き込み先のファイル：${args.file_path ?? '不明なパス'}`,
       )
     case 'open_editor':
       return text(
         `将在编辑器中打开：${args.file_path ?? '未知文件'}`,
         `Will open in the editor: ${args.file_path ?? 'Unknown file'}`,
+        `エディターで開くファイル：${args.file_path ?? '不明なファイル'}`,
       )
     case 'start_workflow':
       if ((args.workflow === 'generate_architecture' || args.workflow === 'generate_blueprint')
         && typeof args.start_chapter === 'number' && typeof args.chapter_count === 'number' && typeof args.target_units === 'number') {
         const end = args.start_chapter + args.chapter_count - 1
-        const unit = writingLanguage === 'zh-CN' ? text('字', 'characters') : text('词', 'words')
-        const name = args.workflow === 'generate_architecture' ? text('故事架构', 'story architecture') : text('章节蓝图', 'chapter blueprints')
+        const unit = writingLanguage === 'zh-CN' ? text('字', 'characters', '字') : text('词', 'words', '語')
+        const name = args.workflow === 'generate_architecture' ? text('故事架构', 'story architecture', '物語の構成') : text('章节蓝图', 'chapter blueprints', '章のブループリント')
         return text(`将生成${name}，范围为第 ${args.start_chapter}–${end} 章，每章规划目标 ${args.target_units} ${unit}。实际内容可多可少。`,
-          `Generate ${name}: chapters ${args.start_chapter}-${end}, aiming for ${args.target_units} ${unit} per chapter. Actual content may be longer or shorter.`)
+          `Generate ${name}: chapters ${args.start_chapter}-${end}, aiming for ${args.target_units} ${unit} per chapter. Actual content may be longer or shorter.`,
+          `第${args.start_chapter}–${end}章の${name}を生成します。各章の目標は${args.target_units}${unit}で、実際の長さは前後します。`)
       }
       return text(
         `将启动工作流：${args.workflow ?? '未知工作流'}${args.chapter_number ? `（第 ${args.chapter_number} 章）` : ''}`,
         `Will start workflow: ${args.workflow ?? 'Unknown workflow'}${args.chapter_number ? ` (Chapter ${args.chapter_number})` : ''}`,
+        `開始するワークフロー：${args.workflow ?? '不明なワークフロー'}${args.chapter_number ? `（第${args.chapter_number}章）` : ''}`,
       )
     case 'propose_novel_config':
-      return text('小说配置变更提案', 'Novel configuration change proposal')
+      return text('小说配置变更提案', 'Novel configuration change proposal', '作品設定の変更提案')
     case 'propose_chapter_blueprint':
       return text(
         `第 ${args.chapter_number ?? '？'} 章蓝图变更提案`,
         `Chapter ${args.chapter_number ?? '?'} blueprint change proposal`,
+        `第${args.chapter_number ?? '？'}章のブループリントの変更提案`,
       )
     default:
-      return text(`将执行操作：${toolName}`, `Will run operation: ${toolName}`)
+      return text(`将执行操作：${toolName}`, `Will run operation: ${toolName}`, `実行する操作：${toolName}`)
   }
 }

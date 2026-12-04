@@ -25,7 +25,6 @@ import { shown } from '../../../i18n/__tests__/shown-locale'
 import type { InterfaceLocale } from '../../../i18n/types'
 import { shownFailure } from '../../../stores/__tests__/run-failure-expect'
 
-/** 续导入面板按界面语言说明存下的失败。 */
 const storedText = (run: ImportRunSnapshot, locale: InterfaceLocale) => failureText(shown(locale), wireFailure(run.lastFailure))
 
 function runSnapshot(overrides: Partial<ImportRunSnapshot> = {}): ImportRunSnapshot {
@@ -1048,12 +1047,12 @@ describe('ImportRunOrchestrator failure copy follows the import run locale', () 
     }))
 
     const expected = 'The saved author-manuscript record is missing Chapter 2. Resume the import from the import dialog; if this keeps happening, start the import again and send us this message.'
-    const japanese = '保存済みの著者原稿の記録に第2章がありません。取り込みダイアログからこの取り込みを再開してください。繰り返し発生する場合は、取り込みをやり直して、このメッセージをお送りください。'
+    const japanese = '保存済みの作者原稿の記録に第2章がありません。取り込みダイアログからこの取り込みを再開してください。繰り返し発生する場合は、取り込みをやり直して、このメッセージをお送りください。'
     expect(outcomes).toEqual([{ message: expected, stored: expected }, { message: japanese, stored: expected }])
   })
 
   it.each([
-    ['zh-CN', 'blueprints', "Error invoking remote method 'generation:begin': Error: GENERATION_DIRECTORY_CONTINUATION_BLOCKED", 'GENERATION_DIRECTORY_CONTINUATION_BLOCKED'],
+    ['zh-CN', 'blueprints', "Error invoking remote method 'generation:begin': Error: GENERATION_PARENT_INVALID", 'GENERATION_PARENT_INVALID'],
     ['en-US', 'global', 'ROOT_BUDGET_EXHAUSTED', 'ROOT_BUDGET_EXHAUSTED'],
   ] as const)('stores and throws the %s import stop explanation and logs the code for diagnostics when %s generation stops on %s', async (locale, stage, raw, code) => {
     const { deps, getRun } = harness(5, { locale, stage })
@@ -1148,7 +1147,7 @@ describe('ImportRunOrchestrator failure copy follows the import run locale', () 
       const { deps } = harness(1, { stage: 'blueprints' })
       const stop = importStopFailure('ROOT_BUDGET_EXHAUSTED', true)!
       deps.inferBlueprints = vi.fn(async () => {
-        throw authorError(shown('zh-CN'), { note: note('蓝图推演失败', 'Blueprint inference failed.'), because: stop })
+        throw authorError(shown('zh-CN'), { note: note('蓝图推演失败', 'Blueprint inference failed.', '章の設計図を推定できませんでした。'), because: stop })
       })
 
       await new ImportRunOrchestrator(deps)
@@ -1171,7 +1170,7 @@ describe('ImportRunOrchestrator failure copy follows the import run locale', () 
 
     it.each([
       ['原文报错', new Error("ENOENT: open 'C:\\Users\\Private\\secret.txt'")],
-      ['只有中英两句的说明', authorError(shown('zh-CN'), { note: note('某个说明。', 'Some explanation.') })],
+      ['只有三语说明', authorError(shown('zh-CN'), { note: note('某个说明。', 'Some explanation.', '説明です。') })],
     ])('%s不进记录，只存通用码', async (_case, thrown) => {
       const { deps } = harness(1, { stage: 'global' })
       deps.inferGlobal = vi.fn(async () => { throw thrown })

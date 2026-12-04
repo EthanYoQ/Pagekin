@@ -4,7 +4,7 @@ import type { NavigationIntent, WorkStage } from '../../../stores/navigation/nav
 import { focusChapter, landingStage, type ChapterRow, type StageStatus } from '../../../stores/navigation/stage-progress'
 import { CHAPTER_PHASE_TEXT, STAGE_NAMES } from '../stage-text'
 
-type Text = (zh: string, en: string) => string
+import type { LocalizedText as Text } from '../../../i18n/core'
 
 export interface StageBar {
   stage: WorkStage
@@ -22,15 +22,15 @@ export function barsFromStages(stages: readonly StageStatus[], text: Text): Stag
     const ratio = status.progress.state === 'active' ? status.progress.ratio : state === 'done' ? 1 : 0
     switch (status.stage) {
       case 'setup':
-        return bar('setup', state, ratio, state === 'done' ? name : text(`${name} 还差 ${status.missing.length} 项`, `${name}: ${status.missing.length} left`))
+        return bar('setup', state, ratio, state === 'done' ? name : text(`${name} 还差 ${status.missing.length} 项`, `${name}: ${status.missing.length} left`, `${name}：残り${status.missing.length}項目`))
       case 'architecture':
         return bar('architecture', state, ratio, state === 'done' ? name : `${name} ${status.filled} / ${status.total}`)
       case 'blueprint':
-        return bar('blueprint', state, ratio, status.planned > 0 ? text(`${name} ${status.planned} 章`, `${name} ${status.planned} ch.`) : name)
+        return bar('blueprint', state, ratio, status.planned > 0 ? text(`${name} ${status.planned} 章`, `${name} ${status.planned} ch.`, `${name} ${status.planned}章`) : name)
       case 'manuscript':
         return bar('manuscript', state, ratio, status.total > 0
           ? `${name} ${status.finalized} / ${status.total}`
-          : text(`${name} ${status.finalized} 章定稿`, `${name} ${status.finalized} final`))
+          : text(`${name} ${status.finalized} 章定稿`, `${name} ${status.finalized} final`, `${name} ${status.finalized}章を定稿済み`))
     }
   })
 }
@@ -48,14 +48,14 @@ export function barsFromOverview(overview: ReadyProjectOverview, text: Text): St
   const planned = overview.plannedChapters ?? 0
   const written = planned > 0 && finalized >= planned
   return [
-    bar('setup', setupState, setupReady ? 1 : 0, setupReady ? name('setup') : text(`${name('setup')} 未齐`, `${name('setup')}: incomplete`)),
+    bar('setup', setupState, setupReady ? 1 : 0, setupReady ? name('setup') : text(`${name('setup')} 未齐`, `${name('setup')}: incomplete`, `${name('setup')}：未入力あり`)),
     bar('architecture', architecture >= 4 ? 'done' : architecture > 0 ? 'active' : 'todo', architecture / 4,
       architecture >= 4 ? name('architecture') : `${name('architecture')} ${architecture} / 4`),
     bar('blueprint', blueprints > 0 ? 'done' : 'todo', blueprints > 0 ? 1 : 0,
-      blueprints > 0 ? text(`${name('blueprint')} ${blueprints} 章`, `${name('blueprint')} ${blueprints} ch.`) : name('blueprint')),
+      blueprints > 0 ? text(`${name('blueprint')} ${blueprints} 章`, `${name('blueprint')} ${blueprints} ch.`, `${name('blueprint')} ${blueprints}章`) : name('blueprint')),
     bar('manuscript', written ? 'done' : finalized > 0 || drafted > 0 ? 'active' : 'todo', written ? 1 : planned > 0 ? finalized / planned : 0, planned > 0
       ? `${name('manuscript')} ${finalized} / ${planned}`
-      : text(`${name('manuscript')} ${finalized} 章定稿`, `${name('manuscript')} ${finalized} final`)),
+      : text(`${name('manuscript')} ${finalized} 章定稿`, `${name('manuscript')} ${finalized} final`, `${name('manuscript')} ${finalized}章を定稿済み`)),
   ]
 }
 

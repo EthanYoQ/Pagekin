@@ -1,3 +1,4 @@
+import type { LocalizedText } from '../../i18n/core'
 import { displayedErrorMessage, resultFailure, authorErrorOr } from '../../i18n/app-errors'
 import { note } from '../../shared/failure'
 import { currentInterfaceLocale } from '../../stores/locale-store'
@@ -5,14 +6,11 @@ import type { ModelProviderResourceId } from '../../shared/model-provider-resour
 import { ipc } from '../../services/ipc-client'
 import { alertError } from '../ui/AlertDialog'
 
-type LocalizedText = (zhCNText: string, enUSText: string) => string
-
-/** Open only an allowlisted provider resource through the trusted main-process IPC boundary. */
 export async function openModelProviderResource(resource: ModelProviderResourceId, text: LocalizedText) {
   try {
     const result = await ipc.invoke('model-provider-resource:open', resource)
-    if (!result.success) throw authorErrorOr(currentInterfaceLocale(), resultFailure(result), note('无法打开服务商页面', 'Unable to open provider page'))
+    if (!result.success) throw authorErrorOr(currentInterfaceLocale(), resultFailure(result), note('无法打开服务商页面', 'Unable to open provider page', 'プロバイダーのページを開けませんでした。'))
   } catch (error) {
-    alertError(displayedErrorMessage(currentInterfaceLocale(), error), { title: text('打开链接失败', 'Unable to open link') })
+    alertError(displayedErrorMessage(currentInterfaceLocale(), error), { title: text('打开链接失败', 'Unable to open link', 'リンクを開けませんでした。') })
   }
 }

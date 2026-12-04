@@ -8,7 +8,7 @@ import { ProgressRing } from './ProgressRing'
 import { CHAPTER_PHASE_TEXT, CHAPTER_RUNNING_TEXT, RESOURCE_NAMES, STAGE_NAMES } from './stage-text'
 import { pluralEn } from '../../shared/plural-en'
 
-type Text = (zh: string, en: string) => string
+import type { LocalizedText as Text } from '../../i18n/core'
 
 const RESOURCE_ICONS: Record<ResourcePage, LucideIcon> = { plot: GitBranch, knowledge: Library, history: History }
 
@@ -16,19 +16,19 @@ function stageMeta(status: StageStatus, text: Text): string {
   const todo = status.progress.state === 'todo'
   switch (status.stage) {
     case 'setup':
-      return status.missing.length === 0 ? text('完成', 'Done') : text(`还差 ${status.missing.length} 项`, `${status.missing.length} left`)
+      return status.missing.length === 0 ? text('完成', 'Done', '完了') : text(`还差 ${status.missing.length} 项`, `${status.missing.length} left`, `残り${status.missing.length}項目`)
     case 'architecture':
-      return todo ? text('前提、角色、世界观、大纲', 'Premise, cast, world, outline') : `${status.filled} / ${status.total}`
+      return todo ? text('前提、角色、世界观、大纲', 'Premise, cast, world, outline', '物語の前提、登場人物、世界観、アウトライン') : `${status.filled} / ${status.total}`
     case 'blueprint':
-      if (todo) return text('逐章规划', 'Plan each chapter')
+      if (todo) return text('逐章规划', 'Plan each chapter', '章ごとの計画')
       return status.total > status.planned
-        ? text(`${status.planned} / ${status.total} 章`, `${status.planned} / ${status.total} ${pluralEn(status.total, 'chapter')}`)
-        : text(`${status.planned} 章`, `${status.planned} ${pluralEn(status.planned, 'chapter')}`)
+        ? text(`${status.planned} / ${status.total} 章`, `${status.planned} / ${status.total} ${pluralEn(status.total, 'chapter')}`, `${status.planned} / ${status.total}章`)
+        : text(`${status.planned} 章`, `${status.planned} ${pluralEn(status.planned, 'chapter')}`, `${status.planned}章`)
     case 'manuscript':
-      if (todo) return text('写作、审稿、修稿、定稿', 'Write, review, revise, finalize')
+      if (todo) return text('写作、审稿、修稿、定稿', 'Write, review, revise, finalize', '執筆、レビュー、改稿、定稿')
       return status.total > 0
-        ? text(`${status.finalized} / ${status.total} 定稿`, `${status.finalized} / ${status.total} final`)
-        : text(`${status.finalized} 章定稿`, `${status.finalized} final`)
+        ? text(`${status.finalized} / ${status.total} 定稿`, `${status.finalized} / ${status.total} final`, `${status.finalized} / ${status.total}章が定稿済み`)
+        : text(`${status.finalized} 章定稿`, `${status.finalized} final`, `${status.finalized}章が定稿済み`)
   }
 }
 
@@ -79,8 +79,8 @@ export default function StageSpine({ stages, chapters, location: activeLocation,
   )
 
   return (
-    <nav className="stage-spine" aria-label={text('创作流程', 'Writing flow')}>
-      <div className="stage-spine-label" aria-hidden="true">{text('创作流程', 'Writing flow')}</div>
+    <nav className="stage-spine" aria-label={text('创作流程', 'Writing flow', '執筆工程')}>
+      <div className="stage-spine-label" aria-hidden="true">{text('创作流程', 'Writing flow', '執筆工程')}</div>
       <ol className="stage-stages">
         {stages.map(status => row(status.stage, currentStage === status.stage, () => onStage(status.stage), <>
           <StageMark progress={status.progress} />
@@ -90,7 +90,7 @@ export default function StageSpine({ stages, chapters, location: activeLocation,
       </ol>
 
       {chapterListShown && (
-        <ol className="stage-chapters" aria-label={text('章节', 'Chapters')}>
+        <ol className="stage-chapters" aria-label={text('章节', 'Chapters', '章')}>
           {chapters.map(chapter => {
             const current = chapter.number === currentChapter
             return (
@@ -117,13 +117,13 @@ export default function StageSpine({ stages, chapters, location: activeLocation,
         <div className="stage-spine-trash">
           <button type="button" className="stage-chapter" aria-haspopup="dialog" onClick={onTrash}>
             <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
-            <span className="stage-chapter-title">{text(`回收站（${trashCount}）`, `Trash (${trashCount})`)}</span>
+            <span className="stage-chapter-title">{text(`回收站（${trashCount}）`, `Trash (${trashCount})`, `ゴミ箱（${trashCount}）`)}</span>
           </button>
         </div>
       )}
 
-      <div className="stage-spine-label stage-spine-label--resources" aria-hidden="true">{text('作品资料', 'Reference')}</div>
-      <ul className="stage-resources" aria-label={text('作品资料', 'Reference')}>
+      <div className="stage-spine-label stage-spine-label--resources" aria-hidden="true">{text('作品资料', 'Reference', '作品の資料')}</div>
+      <ul className="stage-resources" aria-label={text('作品资料', 'Reference', '作品の資料')}>
         {(Object.keys(RESOURCE_NAMES) as ResourcePage[]).map(page => {
           const Icon = RESOURCE_ICONS[page]
           return row(page, location?.kind === 'resource' && location.page === page, () => onResource(page), <>
@@ -136,7 +136,7 @@ export default function StageSpine({ stages, chapters, location: activeLocation,
       <div className="stage-spine-foot">
         <button type="button" className="stage-row" aria-current={settingsOpen ? 'page' : undefined} onClick={onSettings}>
           <Settings className="stage-row-icon" size={16} strokeWidth={1.75} aria-hidden="true" />
-          <span className="stage-row-label">{text('设置', 'Settings')}</span>
+          <span className="stage-row-label">{text('设置', 'Settings', '設定')}</span>
         </button>
       </div>
     </nav>

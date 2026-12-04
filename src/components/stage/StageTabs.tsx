@@ -38,7 +38,7 @@ export default function StageTabs({ tabs, activeTabId, onSelect, onClose, tabDom
   }
 
   return (
-    <div className="stage-tabs" role="tablist" aria-label={text('已打开的页面', 'Open pages')} ref={list}>
+    <div className="stage-tabs" role="tablist" aria-label={text('已打开的页面', 'Open pages', '開いているページ')} ref={list}>
       {tabs.map((tab, index) => {
         const active = tab.id === activeTabId
         const name = stageTabName(tab, text)
@@ -62,8 +62,8 @@ export default function StageTabs({ tabs, activeTabId, onSelect, onClose, tabDom
               className="stage-tab-close"
               tabIndex={-1}
               aria-label={tab.dirty
-                ? text(`关闭「${name}」，有未保存的修改`, `Close “${name}” (unsaved changes)`)
-                : text(`关闭「${name}」`, `Close “${name}”`)}
+                ? text(`关闭「${name}」，有未保存的修改`, `Close “${name}” (unsaved changes)`, `「${name}」を閉じる（未保存の変更あり）`)
+                : text(`关闭「${name}」`, `Close “${name}”`, `「${name}」を閉じる`)}
               onClick={() => onClose(tab.id)}
             >
               <span className="stage-tab-dirty" aria-hidden="true" />

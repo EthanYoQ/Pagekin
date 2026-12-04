@@ -17,14 +17,14 @@ export class AuthorNote {
   readonly #minted = true
   private constructor(
     readonly key: string | undefined,
-    readonly copy: { readonly zh: string; readonly en: string } | undefined,
+    readonly copy: { readonly zh: string; readonly en: string; readonly ja: string } | undefined,
     readonly params: NoteParams | undefined,
   ) {
     Object.freeze(this)
   }
 
-  static copyOf<const Z extends string, const E extends string>(zh: Literal<Z>, en: Literal<E>, params?: NoteParams): AuthorNote {
-    return new AuthorNote(undefined, { zh, en }, params)
+  static copyOf<const Z extends string, const E extends string, const J extends string>(zh: Literal<Z>, en: Literal<E>, ja: Literal<J>, params?: NoteParams): AuthorNote {
+    return new AuthorNote(undefined, { zh, en, ja }, params)
   }
 
   static catalogOf<const K extends string>(key: Literal<K>, params?: NoteParams): AuthorNote {

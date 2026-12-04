@@ -174,25 +174,34 @@ describe('命令式弹窗', () => {
 
   it('关掉命令式弹窗时先淡出，淡完才拿到结果；减少动态效果时立即', async () => {
     let answer: boolean | undefined
-    await act(async () => { void confirm('切换项目？').then(value => { answer = value }) })
-    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
-    await userEvent.keyboard('{Escape}')
-    await wait(40)
-    expect(dialog.dataset.state).toBe('closed')
-    expect(dialog.isConnected).toBe(true)
-    expect(answer).toBeUndefined()
-    await promptClosed()
-    expect(dialog.isConnected).toBe(false)
-    expect(answer).toBe(false)
-
-    await withReducedMotion(async () => {
-      answer = undefined
+    const fadeEnds: { state?: string, connected: boolean, answer?: boolean }[] = []
+    const recordFadeEnd = (event: AnimationEvent) => {
+      const target = event.target as HTMLElement
+      if (event.animationName === 'pi-vanish' && target.matches('[role="dialog"]')) {
+        fadeEnds.push({ state: target.dataset.state, connected: target.isConnected, answer })
+      }
+    }
+    document.addEventListener('animationend', recordFadeEnd, true)
+    try {
       await act(async () => { void confirm('切换项目？').then(value => { answer = value }) })
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
       await userEvent.keyboard('{Escape}')
-      await wait(40)
-      expect(answer).toBe(false)
-      expect(document.querySelector('[role="dialog"]')).toBeNull()
-    })
+      await vi.waitFor(async () => { await wait(0); expect(answer).toBe(false) }, { timeout: 5000 })
+      expect(fadeEnds).toEqual([{ state: 'closed', connected: true, answer: undefined }])
+      expect(dialog.isConnected).toBe(false)
+
+      fadeEnds.length = 0
+      await withReducedMotion(async () => {
+        answer = undefined
+        await act(async () => { void confirm('切换项目？').then(value => { answer = value }) })
+        await userEvent.keyboard('{Escape}')
+        await vi.waitFor(async () => { await wait(0); expect(answer).toBe(false) }, { timeout: 5000 })
+        expect(fadeEnds).toEqual([])
+        expect(document.querySelector('[role="dialog"]')).toBeNull()
+      })
+    } finally {
+      document.removeEventListener('animationend', recordFadeEnd, true)
+    }
   })
 
   it('两个 confirm 同时开着：Esc 只关上面那个，各自拿到自己的结果', async () => {
@@ -677,7 +686,7 @@ describe('Ctrl K 面板', () => {
 })
 
 describe('旧 ui/Dialog 在新外壳下', () => {
-  it('Portal 进纸墨宿主，外壳是浮笺，内容区的旧变量映射到纸墨令牌，尺寸仍听调用方', async () => {
+  it('Portal 进纸墨宿主，外壳是浮笺，尺寸仍听调用方', async () => {
     container = document.createElement('div')
     document.body.append(container)
     root = createRoot(container)
@@ -685,7 +694,7 @@ describe('旧 ui/Dialog 在新外壳下', () => {
       <Dialog open>
         <DialogContent className="max-w-[480px]">
           <DialogHeader><DialogTitle>导出项目</DialogTitle></DialogHeader>
-          <p className="px-6 text-[var(--color-accent)]">正文</p>
+          <p className="px-6">正文</p>
           <DialogFooter className="justify-end"><button type="button">导出</button></DialogFooter>
         </DialogContent>
       </Dialog>,
@@ -694,7 +703,6 @@ describe('旧 ui/Dialog 在新外壳下', () => {
     expect(dialog.closest('.paper-ink')).toBe(host())
     expect(dialog.className).toContain('pi-dialog')
     expect(dialog.getBoundingClientRect().width).toBe(480)
-    expect(getComputedStyle(dialog.querySelector('p')!).color).toBe(LIGHT.accent)
     const foot = dialog.querySelector<HTMLElement>('.pi-dialog-foot')!
     const footRect = foot.getBoundingClientRect()
     const buttonRect = foot.querySelector('button')!.getBoundingClientRect()
@@ -908,18 +916,8 @@ describe('新外壳的普通对话框', () => {
   })
 })
 
-describe('新外壳下的旧按钮变体', () => {
-  it('旧 asChild 按钮在新外壳下仍渲染成它包着的元素，带纸墨类名', async () => {
-    container = document.createElement('div')
-    container.className = 'paper-ink'
-    document.body.append(container)
-    root = createRoot(container)
-    await act(async () => root!.render(<Button asChild variant="outline"><a href="#export">导出</a></Button>))
-    const link = container.querySelector('a')!
-    expect([link.textContent, link.classList.contains('pi-btn--secondary'), container.querySelector('button')]).toEqual(['导出', true, null])
-  })
-
-  it('旧对话框与旧面板里的默认、AI、描边、幽灵、危险、图标按钮换成纸墨六种，主按钮与页面同为黛蓝', async () => {
+describe('纸墨按钮变体', () => {
+  it('对话框按钮使用对应的变体与尺寸，主按钮使用页面强调色', async () => {
     container = document.createElement('div')
     container.className = 'paper-ink'
     container.dataset.theme = 'light'
@@ -929,12 +927,12 @@ describe('新外壳下的旧按钮变体', () => {
       <Dialog open onOpenChange={onOpenChange}>
         <DialogContent>
           <DialogHeader><DialogTitle>导出</DialogTitle></DialogHeader>
-          <Button size="lg">导出</Button>
-          <Button variant="ai" size="sm">AI 生成</Button>
-          <Button variant="outline">选择文件夹</Button>
-          <Button variant="ghost">取消</Button>
-          <Button variant="destructive">取消当前云操作</Button>
-          <Button variant="ghost" size="icon" aria-label="折叠">×</Button>
+          <Button variant="primary">导出</Button>
+          <Button variant="primary" size="sm">AI 生成</Button>
+          <Button variant="secondary" size="sm">选择文件夹</Button>
+          <Button variant="text" size="sm">取消</Button>
+          <Button variant="danger-solid" size="sm">取消当前云操作</Button>
+          <Button variant="icon" size="sm" aria-label="折叠">×</Button>
         </DialogContent>
       </Dialog>,
     ))

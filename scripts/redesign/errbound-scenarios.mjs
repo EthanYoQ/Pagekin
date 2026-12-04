@@ -8,7 +8,7 @@ const RAW = /Cannot read properties of null|TypeError|at \w+ \(/u
 
 async function crashSkillsPage(page) {
   return page.evaluate(() => {
-    const inside = document.querySelector('.stage-set-inner .stage-set-legacy')?.firstElementChild
+    const inside = document.querySelector('.stage-set-inner > .stage-set-head + *')
     const fiberKey = inside && Object.keys(inside).find(key => key.startsWith('__reactFiber$'))
     if (!fiberKey) return false
     for (let fiber = inside[fiberKey]; fiber; fiber = fiber.return) {
@@ -53,7 +53,7 @@ async function observe(page, panel, { heading, retry, copy, copied, name, shoot 
 const settingsBody = page => stage.root(page).locator('.stage-set-inner')
 
 export const ERRBOUND_SCENARIOS = {
-  'errbound-settings-crash': { model: false, shell: 'stage', setup: seedStageSample, run: async context => {
+  'errbound-settings-crash': { model: false, setup: seedStageSample, run: async context => {
     const { page } = context
     await stage.openSettings(page)
     await stage.showSettingsPage(page, '写作 Skills')
@@ -65,11 +65,12 @@ export const ERRBOUND_SCENARIOS = {
     return result
   } },
 
-  'errbound-settings-crash-en': { model: false, shell: 'stage', setup: seedStageSample, run: async context => {
+  'errbound-settings-crash-en': { model: false, setup: seedStageSample, run: async context => {
     assert.equal((await context.invoke(context.page, 'config:set', { locale: 'en-US' })).success, true)
     await context.reload()
     const page = context.page
     await stage.openFromLibraryEn(page, STAGE_SAMPLE.name)
+    await page.getByRole('navigation', { name: 'Writing flow' }).waitFor({ state: 'visible' })
     await stage.root(page).getByRole('button', { name: 'Settings', exact: true }).first().click()
     const nav = stage.root(page).getByRole('navigation', { name: 'Settings sections' })
     await nav.getByRole('button', { name: 'Writing skills', exact: true }).click()

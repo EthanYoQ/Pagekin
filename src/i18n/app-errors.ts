@@ -442,6 +442,7 @@ const ERROR_KEYS = {
   CHARACTER_ROSTER_WRITE_FAILED: 'error.characterRosterWriteFailed',
   DRAFT_WRITE_FAILED: 'error.draftWriteFailed',
   BLUEPRINT_WRITE_FAILED: 'error.blueprintWriteFailed',
+  BLUEPRINT_CLEAR_IMPORT_RUNNING: 'error.blueprintClearImportRunning',
   PROJECT_CORE_WRITE_FAILED: 'error.projectCoreWriteFailed',
   PROJECT_CLEAR_FAILED: 'error.projectClearFailed',
   PROJECT_CLEAR_RESTORE_FAILED: 'error.projectClearRestoreFailed',
@@ -645,12 +646,12 @@ export function projectDeleteFailureMessage(locale: ErrorDisplayLocale, failure:
   return joinSentences(locale, message, next)
 }
 
-const IMPORT_BLOCKED_CODES = new Set(['GENERATION_DISPATCH_BLOCKED', 'GENERATION_DIRECTORY_CONTINUATION_BLOCKED', 'GENERATION_PARENT_INVALID'])
+const IMPORT_BLOCKED_CODES = new Set(['GENERATION_DISPATCH_BLOCKED', 'GENERATION_PARENT_INVALID'])
 
 /**
  * 导入里预算用完、生成被阻断或写入失败时的说明。发送前报出时可能是请求次数或活动时长用完（预留时两者用同一个码），说明不区分；活动时长在请求进行中用完（inFlight），
  * 之后这个根被阻断；「继续导入」另开一个根，接着跑还没提交的批次。
- * 作者原稿不能重新开始，说明写明正文已保存、反推的部分可以手动补齐。
+ * 作者原稿不能重新开始，说明写明正文已保存，可以继续导入，也可以手动补齐反推的部分。
  * 码不进说明，由调用方记进诊断日志。其余码返回 undefined，交给共用说明。
  */
 export function importStopFailure(
@@ -723,7 +724,7 @@ const REFERENCE_STOP_KEYS = {
   previousAttempt: 'error.importPreviousAttemptIncomplete',
 } as const satisfies Record<ImportStopKind, MessageKey>
 
-/** 作者原稿的正文在反推前已提交，不能重新开始，说明里不提「重新开始」。 */
+/** 作者原稿的正文在反推前已提交，不能重新开始。 */
 const AUTHOR_STOP_KEYS = {
   budget: 'error.authorInferenceBudgetReached',
   activeTime: 'error.authorInferenceActiveTimeExhausted',
@@ -779,7 +780,7 @@ function noteText(locale: ErrorDisplayLocale, value: AuthorNote): string | undef
     return translate(locale, value.key as MessageKey, value.params).trim() || undefined
   }
   if (!value.copy) return undefined
-  const template = copyLocale(locale) === 'zh-CN' ? value.copy.zh : value.copy.en
+  const template = locale === 'zh-CN' ? value.copy.zh : locale === 'ja-JP' ? value.copy.ja : value.copy.en
   return template.replace(/\{(\w+)\}/gu, (whole, name: string) => String(value.params?.[name] ?? whole)).trim() || undefined
 }
 
@@ -790,25 +791,26 @@ function codeText(locale: ErrorDisplayLocale, code: string): string | undefined 
 }
 
 function sentences(locale: ErrorDisplayLocale, failure: Failure): string[] {
-  const own = (failure.note && noteText(locale, failure.note)) || (failure.code ? codeText(locale, failure.code) : undefined)
+  const note = failure.note && noteText(locale, failure.note)
+  const own = note ?? (failure.code ? codeText(locale, failure.code) : undefined)
   const rest = failure.because ? sentences(locale, failure.because) : []
   return own === undefined || rest[0] === own ? rest : [own, ...rest]
 }
 
 /** 接法只管本层说明与原因之间那一处，原因内部照常按句子接。 */
 export type FailureJoin = 'sentence' | 'colon' | 'paragraph'
-const JOINERS: Record<FailureJoin, (chinese: boolean) => string> = {
-  sentence: chinese => chinese ? '：' : ' ',
-  colon: chinese => chinese ? '：' : ': ',
-  paragraph: () => '\n\n',
+function joinerAfter(locale: ErrorDisplayLocale, join: FailureJoin): string {
+  if (join === 'paragraph') return '\n\n'
+  if (locale === 'zh-CN') return '：'
+  if (locale === 'ja-JP') return join === 'colon' ? '：' : ''
+  return join === 'colon' ? ': ' : ' '
 }
 
 function authoredText(locale: ErrorDisplayLocale, failure: Failure, join: FailureJoin = 'sentence'): string | undefined {
-  const [first, ...rest] = sentences(locale, failure)
-  if (first === undefined) return undefined
-  const chinese = copyLocale(locale) === 'zh-CN'
+  const parts = sentences(locale, failure)
+  if (parts.length === 0) return undefined
   const dropPeriodBeforeColon = (text: string, joiner: string) => (joiner === '：' ? text.replace(/。$/u, '') : text) + joiner
-  return rest.reduce((text, next, i) => dropPeriodBeforeColon(text, (i === 0 ? JOINERS[join] : JOINERS.sentence)(chinese)) + next, first)
+  return parts.slice(1).reduce((text, next, i) => dropPeriodBeforeColon(text, joinerAfter(locale, i === 0 ? join : 'sentence')) + next, parts[0])
 }
 
 function unexplained(locale: ErrorDisplayLocale, failure: Failure | undefined, fallback?: string): string {
@@ -829,7 +831,7 @@ export function authorError(locale: ErrorDisplayLocale, failure: Failure, option
 
 /** 本应用自己按界面语言写好的整句说明，原样给作者看。只能放本应用拼出的句子，不能放 error.message。 */
 export function writtenNote(sentence: string): AuthorNote {
-  return note('{sentence}', '{sentence}', { sentence: authorOwned(sentence) })
+  return note('{sentence}', '{sentence}', '{sentence}', { sentence: authorOwned(sentence) })
 }
 
 /** 说得清的失败照它说明，说不清时用 fallback 这句；选法与 failureText 的 fallback 相同。 */
@@ -978,6 +980,10 @@ export function containsHan(value: string): boolean {
 /** 主进程是否登记过这个码（登记过的码才有目录文案）。 */
 export function isRegisteredErrorCode(error: unknown): boolean {
   return readCode(error) !== undefined
+}
+
+export function hasOwnErrorCopy(code: Failure['code']): boolean {
+  return isKnownCode(code) && code !== IPC_HANDLER_FAILED && !Object.hasOwn(UNEXPLAINED_FAILURE_KEYS, code)
 }
 
 /** 回给模型的工具结果按作品写作语言说明登记错误，没登记的码原样保留；给作者看的报错走 displayedErrorMessage。 */

@@ -1,3 +1,4 @@
+import { ignoreFailure } from '../../shared/ignore-failure'
 import { useState, useRef, useEffect, useEffectEvent, useCallback, useMemo, useLayoutEffect } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import CodeMirror, { ReactCodeMirrorRef, EditorView, ViewUpdate } from '@uiw/react-codemirror'
@@ -37,10 +38,8 @@ import { commandKeyLabel, isComposing } from '../stage/shortcut-keys'
 export type CodeMirrorEditorProps = {
   content: string
   filePath?: string
-  /** 章内正文才有；有它时选区生成带上本章材料。 */
   chapterNumber?: number
   recoveryHandle?: MainGenerationRunHandle
-  /** 同一运行再次请求恢复时换一个值，让读取失败后的再一次请求重新读取。 */
   recoveryNonce?: number
   onGenerationHandle?: (handle: MainGenerationRunHandle) => void
   onCommitAnnotations?: (before: string, after: string, annotations: EditorInlineAnnotation[]) => Promise<void>
@@ -53,19 +52,12 @@ export type CodeMirrorEditorProps = {
   hideStatusBar?: boolean
   mode?: 'document' | 'prose'
   paperHead?: PaperHead | null
-  /** 编辑器随内容长高、不自己滚动，由外层页面一起滚动（单章视图的纸面）。 */
   fitContent?: boolean
-  /** 外层滚动容器顶部被吸顶内容挡住的高度，滚动定位时让开。 */
   stickyTopInset?: (editor: HTMLElement) => number
-  /** 段落首行缩进两字（只是显示，见 paragraph-indent）。 */
   paragraphIndent?: boolean
-  /** 批注面板的停靠位置；不给时停在编辑器右侧，给 null 时不显示。 */
   annotationSlot?: HTMLElement | null
-  /** first：这是第一条，批注面板刚出现。 */
   onAnnotationAdded?: (first: boolean) => void
-  /** 批注从有到无。卸载不算。 */
   onAnnotationsCleared?: () => void
-  /** preview：生成中或停在预览；review：审阅盖住正文；null：没在进行。预览气泡看不见时才有 reveal，调用后滚回原处。 */
   onAnnotationRevisionChange?: (revision: AnnotationRevision | null) => void
   chapterAnnotations?: boolean
 }
@@ -73,7 +65,7 @@ export type CodeMirrorEditorProps = {
 export type AnnotationRevisionPhase = 'preview' | 'review'
 export type AnnotationRevision = { phase: AnnotationRevisionPhase; reveal?: () => void }
 
-type Label = readonly [string, string]
+type Label = readonly [string, string, string]
 
 function clampBubbleLeft(centerLeft: number, halfWidth: number): number {
   if (!halfWidth) return centerLeft
@@ -84,21 +76,20 @@ function clampBubbleTop(bottom: number, height: number): number {
   return Math.max(bottom, height + 8)
 }
 
-// 圈选一大段并向下滚动、选区顶部滚出视区时，气泡悬浮在视区顶部边缘，直到选区底部也滚出视区。
 function selectionBubbleTop(top: number, bottom: number, viewRect: DOMRect): number {
   const anchor = top - 5
   return anchor < viewRect.top + 45 ? Math.min(viewRect.top + 45, bottom - 10) : anchor
 }
 
 const AI_ACTIONS: readonly { key: EditorInlineFixedAction; label: Label }[] = [
-  { key: 'refine', label: ['润色', 'Refine'] },
-  { key: 'expand', label: ['扩写', 'Expand'] },
-  { key: 'continue', label: ['续写', 'Continue'] },
-  { key: 'dialogue', label: ['改成对话', 'To dialogue'] },
+  { key: 'refine', label: ['润色', 'Refine', '推敲'] },
+  { key: 'expand', label: ['扩写', 'Expand', '加筆'] },
+  { key: 'continue', label: ['续写', 'Continue', '続きの執筆'] },
+  { key: 'dialogue', label: ['改成对话', 'To dialogue', '会話文への書き換え'] },
 ]
-const NOTE_LABEL: Label = ['按意见改', 'Revise with note']
-const ANNOTATE_LABEL: Label = ['添加批注', 'Add annotation']
-const BATCH_NOTE_LABEL: Label = ['批量批注修改', 'Batch annotation revision']
+const NOTE_LABEL: Label = ['按意见改', 'Revise with note', '指摘に沿った改稿']
+const ANNOTATE_LABEL: Label = ['添加批注', 'Add annotation', '注釈を追加']
+const BATCH_NOTE_LABEL: Label = ['批量批注修改', 'Batch annotation revision', '注釈の一括修正']
 const TRIMMED_LABELS: Partial<Record<EditorContextKind, readonly [string, string, string]>> = {
   characters: ['人物', 'characters', '人物'],
   threads: ['线索', 'threads', '伏線'],
@@ -151,7 +142,6 @@ export default function CodeMirrorEditor({
   const uiLocale = useLocaleStore(s => s.locale)
   const editorRef = useRef<ReactCodeMirrorRef>(null)
 
-  // 避免状态回路
   const lastEmittedContentRef = useRef(content)
   const [editorContent, setEditorContent] = useState(content)
   const [noteDraft, setNoteDraft] = useState<string | null>(null)
@@ -187,9 +177,7 @@ export default function CodeMirrorEditor({
     })
   }, [])
 
-  // 更新内容
   useEffect(() => {
-    // 首次挂载时主动汇报一次字数
     if (!hasEmittedInitialCount.current) {
       onCharCountChange?.(countDraftUnits(content))
       hasEmittedInitialCount.current = true
@@ -205,12 +193,10 @@ export default function CodeMirrorEditor({
       setAnnotations([])
       setNoteDraft(null)
       setEditorContent(content)
-      // 内容经由外部变动（例如打开新文件）
       onCharCountChange?.(countDraftUnits(content))
     }
   }, [content, onCharCountChange])
 
-  // ===== Bubble Menu 逻辑 =====
   const [bubbleOpen, setBubbleOpen] = useState(false)
   const [bubblePos, setBubblePos] = useState({ top: 0, left: 0, inView: false })
   const [aiResult, setAiResult] = useState<string | null>(null)
@@ -223,7 +209,6 @@ export default function CodeMirrorEditor({
     if (!node) return
     const measure = () => setBubbleSize(size => size.width === node.offsetWidth && size.height === node.offsetHeight ? size : { width: node.offsetWidth, height: node.offsetHeight })
     measure()
-    // 同步重排，内容长高的这一帧绘制前就夹紧到位，不先画在视口外。
     const observer = new ResizeObserver(() => flushSync(measure))
     observer.observe(node)
     return () => observer.disconnect()
@@ -263,8 +248,8 @@ export default function CodeMirrorEditor({
       if (!receipt || receipt.outcome.status !== 'completed' || receipt.outcome.finishReason !== 'stop') throw new Error('EDITOR_INLINE_INCOMPLETE')
       const proof = (receipt.run.candidates ?? receipt.run.artifacts).find(candidate => candidate.text === receipt.outcome.content && candidate.status === 'completed' && candidate.compositionEligible === true)
       aiCandidateRef.current = proof ? { artifactId: proof.artifactId, textHash: proof.textHash } : null
-      setAiResult(receipt.outcome.content); setAiError(receipt.sourceStatus === 'current' ? null : uiText('来源已变化，结果仅可复制', 'Sources changed; the result can only be copied.'))
-    } catch { if (sequence === aiRequestSequenceRef.current) setAiError(uiText('原运行未完整完成，结果不可应用', 'The original run did not complete; its result cannot be applied.')) }
+      setAiResult(receipt.outcome.content); setAiError(receipt.sourceStatus === 'current' ? null : uiText('来源已变化，结果仅可复制', 'Sources changed; the result can only be copied.', '参照元が変わったため、結果はコピーのみ可能です。'))
+    } catch { if (sequence === aiRequestSequenceRef.current) setAiError(uiText('原运行未完整完成，结果不可应用', 'The original run did not complete; its result cannot be applied.', '元の実行が未完了のため、結果を適用できません。')) }
   }
 
   const recoveryKey = recoveryHandle ? JSON.stringify([recoveryNonce, recoveryHandle]) : ''
@@ -286,9 +271,9 @@ export default function CodeMirrorEditor({
       setAiResult(latest?.text ?? '')
       const applicable = latest?.status === 'completed' && latest.compositionEligible === true && recovery.view.status !== 'cancelled' && recovery.sourceStatus === 'current'
       const resumable = editorCanContinue(recovery)
-      setAiError(applicable || resumable ? null : uiText('恢复的候选不可应用，只能复制', 'The recovered candidate cannot be applied; it can only be copied.'))
+      setAiError(applicable || resumable ? null : uiText('恢复的候选不可应用，只能复制', 'The recovered candidate cannot be applied; it can only be copied.', '復元した候補はコピーできますが、適用できません。'))
       setActiveAIAction(target.action)
-      setActiveNote(target.action === 'instruct' ? target.instruction : target.action === 'batch-instruct' ? uiText(`共 ${target.annotations.length} 条批注`, `${target.annotations.length} annotations`) : null)
+      setActiveNote(target.action === 'instruct' ? target.instruction : target.action === 'batch-instruct' ? uiText(`共 ${target.annotations.length} 条批注`, `${target.annotations.length} annotations`, `注釈は全${target.annotations.length}件`) : null)
       const view = editorRef.current?.view
       const from = Math.min(target.from, view?.state.doc.length ?? 0)
       const to = Math.min(target.to, view?.state.doc.length ?? 0)
@@ -296,7 +281,6 @@ export default function CodeMirrorEditor({
       view?.dispatch({ selection: { anchor: from, head: to }, effects: EditorView.scrollIntoView(from, { y: 'center' }) })
       view?.focus()
       const coords = view?.coordsAtPos(from)
-      // inView 由随后的 updatePosition 测出，测出前不发回执。
       setBubblePos({ top: coords?.top ?? 150, left: coords?.left ?? 200, inView: false })
       setBubbleOpen(true)
       if (resumable) void handleResumeAI()
@@ -305,7 +289,7 @@ export default function CodeMirrorEditor({
       const view = editorRef.current?.view
       const coords = view?.coordsAtPos(view.state.selection.main.from)
       setBubblePos({ top: coords?.top ?? 150, left: coords?.left ?? 200, inView: true })
-      setActiveAIAction(null); setAiResult(''); setAiError(uiText('无法恢复原运行', 'The original run could not be restored.')); setBubbleOpen(true)
+      setActiveAIAction(null); setAiResult(''); setAiError(uiText('无法恢复原运行', 'The original run could not be restored.', '元の実行を復元できませんでした。')); setBubbleOpen(true)
     })
   })
   useEffect(() => {
@@ -314,13 +298,11 @@ export default function CodeMirrorEditor({
     restoreRecovery(handle)
   }, [recoveryKey])
 
-  // 看得见才回执；卸载不回执，运行留在侧页。
   const settingsOpen = useLayoutStore(s => s.settingsOpen)
   const previewShown = bubbleOpen && bubblePos.inView && !!aiResult && !settingsOpen
   useEffect(() => { if (previewShown) inlineRef.current?.delivered() }, [previewShown, aiResult])
   useEffect(() => { if (!settingsOpen) inlineReview?.client.delivered() }, [settingsOpen, inlineReview])
   const bubbleInSight = bubbleOpen && bubblePos.inView
-  // 空串加报错是生成失败、没有可处理的结果，不再算进行中。
   const batchPending = activeAIAction === 'batch-instruct' && aiResult !== null && !(aiResult === '' && aiError !== null)
   const annotationRevision: AnnotationRevisionPhase | null = inlineReview ? 'review' : batchPending ? 'preview' : null
   const revealPreview = useCallback(() => {
@@ -380,7 +362,6 @@ export default function CodeMirrorEditor({
         if (aiResult === null) { setBubbleOpen(false); setSelectionRange(null); setNoteDraft(null) }
       } else {
         setSelectionRange({ from: sel.from, to: sel.to })
-        // 交由下方的 useEffect 进行精准防越界座标计算与位置同步。
         if (!aiResult && (v.selectionSet || v.docChanged)) {
           setBubbleOpen(true)
         }
@@ -388,12 +369,10 @@ export default function CodeMirrorEditor({
     }
   }, [onChange, onCharCountChange, aiResult])
 
-  // 监听滚动与缩放，实时更新 Bubble Menu 坐标
   useEffect(() => {
     if (!bubbleOpen || !selectionRange || !editorRef.current?.view) return;
 
     const view = editorRef.current.view;
-    // 随内容长高时滚动的是外层页面，选区是否还在可见范围要按那个滚动容器算。
     const scrollDOM = fitContent ? scrollParentOf(view.dom) ?? view.scrollDOM : view.scrollDOM;
 
     let rafId: number;
@@ -407,7 +386,6 @@ export default function CodeMirrorEditor({
           return
         }
         const viewRect = scrollDOM.getBoundingClientRect()
-        // 选区末尾不在渲染范围内时一定在起点之下，按延伸到无穷远处理。
         const bottom = view.coordsAtPos(selectionRange.to, -1)?.bottom ?? Infinity
         const inView = bottom >= viewRect.top && start.top <= viewRect.bottom
         setBubblePos({ top: inView ? selectionBubbleTop(start.top, bottom, viewRect) : start.top, left: start.left, inView })
@@ -418,7 +396,6 @@ export default function CodeMirrorEditor({
       const rect = range.getBoundingClientRect()
       const viewRect = scrollDOM.getBoundingClientRect()
 
-      // 判断选区是否整体完全在视口之外
       if (rect.bottom < viewRect.top || rect.top > viewRect.bottom || rect.width === 0) {
         setBubbleOpen(false)
         return
@@ -435,7 +412,6 @@ export default function CodeMirrorEditor({
     scrollDOM.addEventListener('scroll', onScrollOrResize, { passive: true })
     window.addEventListener('resize', onScrollOrResize, { passive: true })
 
-    // 初始化计算需要等待 CM 渲染映射完成，确保获取到正确的 DOM Range
     rafId = requestAnimationFrame(updatePosition)
 
     return () => {
@@ -445,12 +421,9 @@ export default function CodeMirrorEditor({
     }
   }, [bubbleOpen, selectionRange, fitContent])
 
-  // 主题配置
   const cmTheme = useMemo(() => EditorView.theme({
     "&": {
       height: "100%",
-      // prose/document 都是写作场景，使用写作字体
-      // 其他模式（如代码等）继承父元素 UI 字体
       fontSize: mode === 'prose' ? "16px" : "14px",
       backgroundColor: "transparent",
       fontFamily: (mode === 'prose' || mode === 'document') ? "var(--font-writing)" : "inherit"
@@ -467,23 +440,23 @@ export default function CodeMirrorEditor({
       margin: "0 auto",
       padding: "40px",
       lineHeight: "1.8",
-      color: "var(--color-text)",
+      color: "var(--ink)",
       cursor: "text",
     },
     "&.cm-focused": { outline: "none" },
-    ".cm-cursor": { borderLeftColor: "var(--color-editor-caret, var(--color-text))", borderLeftWidth: "2px" },
+    ".cm-cursor": { borderLeftColor: "var(--accent)", borderLeftWidth: "2px" },
     ".cm-activeLine": { backgroundColor: "transparent" },
-    ".cm-selectionBackground, .cm-focused .cm-selectionBackground": { backgroundColor: "var(--color-hover) !important" },
-    ".cm-editor-annotation": { backgroundColor: "var(--color-hover)", borderBottom: "2px solid var(--color-accent)" },
+    ".cm-selectionBackground, .cm-focused .cm-selectionBackground": { backgroundColor: "var(--sunken) !important" },
+    ".cm-editor-annotation": { backgroundColor: "var(--sunken)", borderBottom: "2px solid var(--accent)" },
     ".cm-line": { padding: "0" },
     ".cm-lp-paperhead": {
       padding: "8px 0 28px",
       textAlign: "center",
-      color: "var(--color-text)",
+      color: "var(--ink)",
       fontFamily: "var(--font-writing)",
     },
     ".cm-lp-paperhead h2": { margin: "0", fontSize: "1.65em", fontWeight: "600" },
-    ".cm-lp-paperhead-sub": { marginTop: "6px", fontSize: "0.8em", color: "var(--color-text-muted)" },
+    ".cm-lp-paperhead-sub": { marginTop: "6px", fontSize: "0.8em", color: "var(--ink-3)" },
     ".cm-lp-h": { fontWeight: "600", lineHeight: "1.5" },
     ".cm-lp-h1": { fontSize: "1.5em" },
     ".cm-lp-h2": { fontSize: "1.3em" },
@@ -491,7 +464,7 @@ export default function CodeMirrorEditor({
     ".cm-lp-strong": { fontWeight: "700" },
     ".cm-lp-em": { fontStyle: "italic" },
     ".cm-lp-dropcap-char": {
-      color: "var(--color-accent)",
+      color: "var(--accent)",
       fontSize: "2.4em",
       fontWeight: "600",
       lineHeight: "0.8",
@@ -514,13 +487,11 @@ export default function CodeMirrorEditor({
     view.dispatch({ effects: setAnnotationDecorations.of(builder.finish()) })
   }, [annotations])
 
-  // 构建扩展
   const extensions = useMemo(() => {
     const exts: Extension[] = [
       search({ top: true }),
       EditorView.lineWrapping,
       ...(mode === 'prose' ? [proseTab] : []),
-      // 汉化 Search / UI 文本（涵盖官方大小写所有变种）
       EditorState.phrases.of(uiLocale === 'zh-CN' ? {
         "Find": "查找",
         "find": "查找",
@@ -567,7 +538,6 @@ export default function CodeMirrorEditor({
     return exts
   }, [mode, stablePaperHead, uiLocale, indentParagraphs, stickyTopInset])
 
-  // AI 菜单处理（流式调用，实时显示生成内容）
   const handleAIAction = async (request: EditorInlineRequest, targetRange = selectionRange) => {
     let requestSequence: number | null = null
     try {
@@ -584,12 +554,11 @@ export default function CodeMirrorEditor({
       aiTargetRef.current = null
       aiCandidateRef.current = null
       setActiveAIAction(request.action)
-      setActiveNote(request.action === 'instruct' ? request.instruction : request.action === 'batch-instruct' ? uiText(`共 ${request.annotations.length} 条批注`, `${request.annotations.length} annotations`) : null)
+      setActiveNote(request.action === 'instruct' ? request.instruction : request.action === 'batch-instruct' ? uiText(`共 ${request.annotations.length} 条批注`, `${request.annotations.length} annotations`, `注釈は全${request.annotations.length}件`) : null)
       setNoteDraft(null); setAiResult(''); setAiError(null); setMaterials(NO_MATERIALS)
       const novelConfig: Partial<NovelConfig> = useProjectStore.getState().currentProject?.novelConfig ?? {}
       const prepared = chapterNumber === undefined ? undefined : await prepareEditorChapterContext({ session, novelConfig,
         language: resolveWritingLanguage(novelConfig.writingLanguage), chapterNumber, action: request.action, precedingChars: targetRange.from })
-      // 备料期间换了章、作品或又点了一次：这次的材料作废，什么都不发。
       if (requestSequence !== aiRequestSequenceRef.current) return
       if (filePathRef.current !== filePath || !sameProjectSessionContext(session, getActiveProjectSessionContext())) {
         setAiResult(null); setActiveAIAction(null); setBubbleOpen(false)
@@ -611,7 +580,7 @@ export default function CodeMirrorEditor({
         const failureCode = receipt.outcome.receipt.failureCode
         setAiError(networkFailureText(receipt.outcome.receipt, currentInterfaceLocale())
           ?? (failureCode ? displayedErrorMessage(currentInterfaceLocale(), failureCode)
-            : uiText('生成未完整完成，结果不可应用', 'Generation did not complete; the result cannot be applied.')))
+            : uiText('生成未完整完成，结果不可应用', 'Generation did not complete; the result cannot be applied.', '生成が未完了のため、結果を適用できません。')))
         return
       }
       const proof = (receipt.run.candidates ?? receipt.run.artifacts).find(candidate => candidate.text === receipt.outcome.content && candidate.status === 'completed' && candidate.compositionEligible === true)
@@ -623,11 +592,11 @@ export default function CodeMirrorEditor({
         return
       }
       setAiResult(receipt.outcome.content)
-      if (receipt.sourceStatus !== 'current') setAiError(uiText('来源已变化，结果仅可复制', 'Sources changed; the result can only be copied.'))
-      else if (request.action === 'batch-instruct' && documentChanged) setAiError(uiText('正文或原目标已变化，结果未应用；你仍可复制预览内容', 'The document or original target changed. The result was not applied; you can still copy the preview.'))
+      if (receipt.sourceStatus !== 'current') setAiError(uiText('来源已变化，结果仅可复制', 'Sources changed; the result can only be copied.', '参照元が変わったため、結果はコピーのみ可能です。'))
+      else if (request.action === 'batch-instruct' && documentChanged) setAiError(uiText('正文或原目标已变化，结果未应用；你仍可复制预览内容', 'The document or original target changed. The result was not applied; you can still copy the preview.', '本文または対象箇所が変わったため、結果は適用されていません。プレビューの内容はコピーできます。'))
     } catch {
       if (requestSequence !== aiRequestSequenceRef.current) return
-      setAiResult(''); setAiError(uiText('生成失败，结果不可应用', 'Generation failed; the result cannot be applied.'))
+      setAiResult(''); setAiError(uiText('生成失败，结果不可应用', 'Generation failed; the result cannot be applied.', '生成に失敗したため、結果を適用できません。'))
     }
   }
 
@@ -639,6 +608,7 @@ export default function CodeMirrorEditor({
         setAiError(uiText(
           '正文已变为只读，结果未应用；你仍可复制预览内容',
           'The document is now read-only. The result was not applied; you can still copy the preview.',
+          '本文が読み取り専用になったため、結果は適用されていません。プレビューの内容はコピーできます。',
         ))
         return
       }
@@ -649,7 +619,7 @@ export default function CodeMirrorEditor({
         if (!proof || !recovery || recovery.sourceStatus !== 'current' || recovery.view.status === 'cancelled') throw new Error('EDITOR_INLINE_SOURCE_CHANGED')
       } catch {
         if (target.requestSequence !== aiRequestSequenceRef.current) return
-        setAiError(uiText('来源已变化，结果仅可复制', 'Sources changed; the result can only be copied.'))
+        setAiError(uiText('来源已变化，结果仅可复制', 'Sources changed; the result can only be copied.', '参照元が変わったため、結果はコピーのみ可能です。'))
         return
       }
       const targetStillCurrent = (
@@ -665,6 +635,7 @@ export default function CodeMirrorEditor({
         setAiError(uiText(
           '正文或原目标已变化，结果未应用；你仍可复制预览内容',
           'The document or original target changed. The result was not applied; you can still copy the preview.',
+          '本文または対象箇所が変わったため、結果は適用されていません。プレビューの内容はコピーできます。',
         ))
         return
       }
@@ -692,11 +663,11 @@ export default function CodeMirrorEditor({
     const view = editorRef.current?.view
     if (!instruction.trim() || !selectionRange || !view) return
     if (annotations.length >= EDITOR_INLINE_ANNOTATION_MAX_COUNT) {
-      setNoteError(uiText(`最多保留 ${EDITOR_INLINE_ANNOTATION_MAX_COUNT} 条批注`, `You can keep up to ${EDITOR_INLINE_ANNOTATION_MAX_COUNT} annotations.`))
+      setNoteError(uiText(`最多保留 ${EDITOR_INLINE_ANNOTATION_MAX_COUNT} 条批注`, `You can keep up to ${EDITOR_INLINE_ANNOTATION_MAX_COUNT} annotations.`, `注釈は${EDITOR_INLINE_ANNOTATION_MAX_COUNT}件まで保持できます。`))
       return
     }
     if (annotations.some(annotation => selectionRange.from < annotation.to && selectionRange.to > annotation.from)) {
-      setNoteError(uiText('这段正文与已有批注重叠，请先删除重叠批注', 'This passage overlaps an existing annotation. Remove the overlapping annotation first.'))
+      setNoteError(uiText('这段正文与已有批注重叠，请先删除重叠批注', 'This passage overlaps an existing annotation. Remove the overlapping annotation first.', 'この箇所にはすでに注釈があります。重なる注釈を先に削除してください。'))
       return
     }
     const annotation: EditorInlineAnnotation = {
@@ -746,7 +717,8 @@ export default function CodeMirrorEditor({
   }
 
   const handleRejectAI = () => {
-    void inlineRef.current?.cancel().catch(() => {})
+    const client = inlineRef.current
+    if (client) void ignoreFailure('inline generation cancellation failed', () => client.cancel())
     aiRequestSequenceRef.current += 1
     aiTargetRef.current = null
     setAiResult(null)
@@ -754,8 +726,6 @@ export default function CodeMirrorEditor({
     setBubbleOpen(false)
   }
 
-  // 固定 basicSetup 内存引用，防止 React 每次渲染生成新对象导致内部扩展被重载（搜索框消失的罪魁祸首）
-  // 正文不要补全：打字后补全请求还没结束时，它的键位表会先把 Esc 吞掉，「先 Esc 再 Tab」就移不出编辑区。
   const cmBasicSetup = useMemo(() => ({
     lineNumbers: false,
     foldGutter: false,
@@ -769,7 +739,7 @@ export default function CodeMirrorEditor({
     completionKeymap: mode !== 'prose',
   }), [mode])
 
-  const panelTitle = chapterAnnotations ? uiText('本章批注', 'Chapter annotations') : uiText('批注', 'Annotations')
+  const panelTitle = chapterAnnotations ? uiText('本章批注', 'Chapter annotations', 'この章の注釈') : uiText('批注', 'Annotations', '注釈')
   const annotationPanel = editable && !annotationRevision && !(aiResult !== null && bubbleInSight) && annotations.length > 0 ? (
     <aside role="region" className="paper-ink cm-annotations" data-theme={inkThemeName} aria-label={panelTitle}>
       <div className="cm-annotations-head">
@@ -777,22 +747,22 @@ export default function CodeMirrorEditor({
           <MessageSquareText size={13} aria-hidden="true" />
           {panelTitle} · {annotations.length}
         </div>
-        <Button variant="text" size="sm" onClick={clearAnnotations}><Trash2 size={13} aria-hidden="true" />{uiText('清空', 'Clear')}</Button>
+        <Button variant="text" size="sm" onClick={clearAnnotations}><Trash2 size={13} aria-hidden="true" />{uiText('清空', 'Clear', 'すべて消去')}</Button>
       </div>
       <div className="cm-annotations-list">
         {annotations.map((annotation, index) => (
           <article className="cm-annotation" key={annotation.id}>
-            <button type="button" className="cm-annotation-quote" onClick={() => locateAnnotation(annotation)} aria-label={uiText(`定位批注 ${index + 1}`, `Locate annotation ${index + 1}`)}>
+            <button type="button" className="cm-annotation-quote" onClick={() => locateAnnotation(annotation)} aria-label={uiText(`定位批注 ${index + 1}`, `Locate annotation ${index + 1}`, `注釈${index + 1}の位置に移動`)}>
               {annotation.selectedText}
             </button>
             <p>{annotation.instruction}</p>
-            <Button variant="icon" size="sm" aria-label={uiText(`删除批注 ${index + 1}`, `Delete annotation ${index + 1}`)} onClick={() => removeAnnotation(annotation.id)}><X size={14} aria-hidden="true" /></Button>
+            <Button variant="icon" size="sm" aria-label={uiText(`删除批注 ${index + 1}`, `Delete annotation ${index + 1}`, `注釈${index + 1}を削除`)} onClick={() => removeAnnotation(annotation.id)}><X size={14} aria-hidden="true" /></Button>
           </article>
         ))}
       </div>
       <div className="cm-annotations-foot">
-        <span>{uiText('批注只在本次编辑中保留，离开或关闭后清除', 'Annotations last for this editing session and clear when you leave or close.')}</span>
-        <Button variant="primary" size="sm" onClick={handleBatchRevision}><Sparkles size={13} aria-hidden="true" />{uiText(`统一修改（${annotations.length}）`, `Revise all (${annotations.length})`)}</Button>
+        <span>{uiText('批注只在本次编辑中保留，离开或关闭后清除', 'Annotations last for this editing session and clear when you leave or close.', '注釈は今回の編集でのみ保持されます。画面を離れるか閉じると消去されます。')}</span>
+        <Button variant="primary" size="sm" onClick={handleBatchRevision}><Sparkles size={13} aria-hidden="true" />{uiText(`统一修改（${annotations.length}）`, `Revise all (${annotations.length})`, `一括修正（${annotations.length}件）`)}</Button>
       </div>
     </aside>
   ) : null
@@ -803,7 +773,6 @@ export default function CodeMirrorEditor({
       onCompositionStartCapture={handleCompositionStart}
       onCompositionEndCapture={handleCompositionEnd}
       onKeyDownCapture={(e) => {
-        // 全局捕获 Ctrl+F 实现搜索框 Toggle（解决搜索框内焦点时快捷键失效的问题）
         if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
           e.preventDefault()
           e.stopPropagation()
@@ -820,10 +789,10 @@ export default function CodeMirrorEditor({
         }
       }}
       onKeyDown={(e) => {
-        // 捕获 Cmd+S 保存
         if ((e.metaKey || e.ctrlKey) && e.key === 's') {
           e.preventDefault()
-          void Promise.resolve(onSave?.(lastEmittedContentRef.current)).catch(() => undefined)
+          const save = Promise.resolve(onSave?.(lastEmittedContentRef.current))
+          void ignoreFailure('editor shortcut save failed', () => save)
         }
       }}>
       <div hidden={Boolean(inlineReview)} className={fitContent ? 'relative' : 'flex-1 relative min-h-0 min-w-0 overflow-hidden'}>
@@ -847,7 +816,7 @@ export default function CodeMirrorEditor({
       {inlineReview && onCommitAnnotations && <InlineAnnotationReview before={inlineReview.before} after={inlineReview.after} annotations={inlineReview.annotations}
         onCancel={() => setInlineReview(null)} onCommit={async after => {
           if (filePath !== inlineReview.filePath || inlineReview.sessionKey !== JSON.stringify(getActiveProjectSessionContext()) || editorRef.current?.view?.state.doc.toString() !== inlineReview.before) throw new Error('SOURCE_DRAFT_CHANGED')
-          const run = await inlineReview.client.read().catch(() => null)
+          const run = await ignoreFailure('inline review run unavailable', () => inlineReview.client.read())
           if (draftReadonlyRef.current) throw new Error('DRAFT_NOT_WRITABLE')
           if (!editableRef.current) throw new Error('DRAFT_NOT_EDITABLE')
           if (!run || run.sourceStatus !== 'current' || run.view.status === 'cancelled'
@@ -855,12 +824,11 @@ export default function CodeMirrorEditor({
           await onCommitAnnotations(inlineReview.before, after, inlineReview.annotations)
           setAnnotations([]); setInlineReview(null)
         }} />}
-      {/* 选区工具条：纸墨浮层，自带纸墨令牌与深浅色 */}
       {bubbleOpen && (editable || aiResult !== null) && bubblePos.top !== 0 && (
         <div
           ref={bubbleRef}
           role="toolbar"
-          aria-label={uiText('选中文字的操作', 'Actions for the selected text')}
+          aria-label={uiText('选中文字的操作', 'Actions for the selected text', '選択したテキストの操作')}
           className="paper-ink cm-selbar"
           data-theme={inkThemeName}
           data-preview={aiResult !== null || undefined}
@@ -872,8 +840,8 @@ export default function CodeMirrorEditor({
               <div className="cm-selbar-title">
                 <Sparkles size={13} aria-hidden="true" />
                 {activeAIAction
-                  ? uiText(`${actionLabel(activeAIAction)[0]}预览`, `${actionLabel(activeAIAction)[1]} preview`)
-                  : uiText('AI 预览', 'AI preview')}
+                  ? uiText(`${actionLabel(activeAIAction)[0]}预览`, `${actionLabel(activeAIAction)[1]} preview`, `${actionLabel(activeAIAction)[2]}：プレビュー`)
+                  : uiText('AI 预览', 'AI preview', 'AIプレビュー')}
               </div>
               {activeNote && <p className="cm-selbar-note-quote">{activeNote}</p>}
               {materials.trimmed.length > 0 && <p className="cm-selbar-hint" role="note">{uiText(
@@ -890,20 +858,20 @@ export default function CodeMirrorEditor({
                   {aiResult && <p className="cm-selbar-text">{aiResult}</p>}
                 </>
               ) : aiResult === '' ? (
-                <p className="cm-selbar-status" role="status">{uiText('正在生成', 'Generating')} {loadingDots}</p>
+                <p className="cm-selbar-status" role="status">{uiText('正在生成', 'Generating', '生成中')} {loadingDots}</p>
               ) : (
                 <p className="cm-selbar-text">{aiResult}</p>
               )}
-              {aiResult && copyFailedFor === aiResult && <p className="cm-selbar-error" role="alert">{uiText('复制失败', 'Copy failed')}</p>}
+              {aiResult && copyFailedFor === aiResult && <p className="cm-selbar-error" role="alert">{uiText('复制失败', 'Copy failed', 'コピーに失敗しました。')}</p>}
               <div className="cm-selbar-actions">
-                {aiResult && <Button variant="text" size="sm" onClick={() => navigator.clipboard.writeText(aiResult).then(() => setCopyFailedFor(null), () => setCopyFailedFor(aiResult))}>{uiText('复制', 'Copy')}</Button>}
-                <Button variant="secondary" size="sm" onClick={handleRejectAI}>{uiText('取消', 'Cancel')}</Button>
+                {aiResult && <Button variant="text" size="sm" onClick={() => navigator.clipboard.writeText(aiResult).then(() => setCopyFailedFor(null), () => setCopyFailedFor(aiResult))}>{uiText('复制', 'Copy', 'コピー')}</Button>}
+                <Button variant="secondary" size="sm" onClick={handleRejectAI}>{uiText('取消', 'Cancel', 'キャンセル')}</Button>
                 <Button
                   variant="primary"
                   size="sm"
                   disabled={aiResult === '' || aiError !== null}
                   onClick={handleAcceptAI}
-                ><Check size={13} aria-hidden="true" />{materials.insertsAfter ? uiText('插入', 'Insert') : uiText('替换', 'Replace')}</Button>
+                ><Check size={13} aria-hidden="true" />{materials.insertsAfter ? uiText('插入', 'Insert', '挿入') : uiText('替换', 'Replace', '置換')}</Button>
               </div>
             </div>
           ) : noteDraft !== null ? (
@@ -914,9 +882,9 @@ export default function CodeMirrorEditor({
               </div>
               <textarea
                 className="pi-input cm-selbar-note-input"
-                aria-label={uiText('批注意见', 'Annotation note')}
+                aria-label={uiText('批注意见', 'Annotation note', '注釈の内容')}
                 aria-keyshortcuts="Control+Enter Meta+Enter Escape"
-                placeholder={uiText('记下这段要怎么改，例如：改成第一人称，语气更冷', 'Note how this passage should change, for example: first person, colder tone')}
+                placeholder={uiText('记下这段要怎么改，例如：改成第一人称，语气更冷', 'Note how this passage should change, for example: first person, colder tone', 'この箇所の修正指示を入力してください。例：一人称に変え、冷たい口調にする。')}
                 rows={3}
                 autoFocus
                 value={noteDraft}
@@ -929,9 +897,9 @@ export default function CodeMirrorEditor({
               />
               {noteError && <p className="cm-selbar-error" role="alert">{noteError}</p>}
               <div className="cm-selbar-actions">
-                <span className="cm-selbar-hint">{uiText(`${commandKeyLabel('Enter')} 添加`, `${commandKeyLabel('Enter')} to add`)}</span>
-                <Button variant="secondary" size="sm" type="button" onClick={cancelNote}>{uiText('取消', 'Cancel')}</Button>
-                <Button variant="primary" size="sm" type="submit" disabled={!noteDraft.trim()}>{uiText('添加批注', 'Add annotation')}</Button>
+                <span className="cm-selbar-hint">{uiText(`${commandKeyLabel('Enter')} 添加`, `${commandKeyLabel('Enter')} to add`, `${commandKeyLabel('Enter')}で追加`)}</span>
+                <Button variant="secondary" size="sm" type="button" onClick={cancelNote}>{uiText('取消', 'Cancel', 'キャンセル')}</Button>
+                <Button variant="primary" size="sm" type="submit" disabled={!noteDraft.trim()}>{uiText('添加批注', 'Add annotation', '注釈を追加')}</Button>
               </div>
             </form>
           ) : (
@@ -941,9 +909,8 @@ export default function CodeMirrorEditor({
                   <Button
                     variant="icon"
                     size="sm"
-                    aria-label={uiText('加粗', 'Bold')}
+                    aria-label={uiText('加粗', 'Bold', '太字')}
                     onClick={() => {
-                      // document模式下的格式转换
                       if (selectionRange && editorRef.current?.view) {
                         const view = editorRef.current.view
                         const text = view.state.sliceDoc(selectionRange.from, selectionRange.to)
@@ -977,7 +944,6 @@ export default function CodeMirrorEditor({
   )
 }
 
-/** 最近的会纵向滚动的祖先；随内容长高的编辑器靠它判断选区是否滚出了可见范围。 */
 function scrollParentOf(element: HTMLElement): HTMLElement | null {
   for (let node = element.parentElement; node; node = node.parentElement) {
     const overflow = getComputedStyle(node).overflowY

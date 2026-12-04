@@ -38,7 +38,7 @@ beforeEach(() => {
   useProjectStore.setState({ currentProject: project })
   useLocaleStore.setState({ locale: 'zh-CN' })
   useLLMStore.setState({ models: [{ id: 'boundary-probe-model', purposes: ['generation'] }] as never, defaultModelId: 'boundary-probe-model' })
-  useWorkflowStore.setState({ activeRuns: [], history: [], globalLogs: [], waitingRuns: {}, currentRun: null })
+  useWorkflowStore.setState({ activeRuns: [], history: [], globalLogs: [], waitingRuns: {} })
   setActiveProjectSessionContext({ projectId: project.id, projectPath: project.path, leaseId: project.sessionLease! })
   invoke = vi.fn(async (channel: string) => {
       if (channel === 'config:get') return { outlineTargetUnits: 650 }
@@ -189,4 +189,13 @@ it.each(['generate_architecture', 'generate_blueprint'] as const)('shows the app
   await expect.element(page.getByText(/范围为第 6–15 章，每章规划目标 1000 词/)).toBeVisible()
   await act(async () => page.getByRole('button', { name: '批准执行' }).click())
   expect(resolveToolConfirmation).toHaveBeenCalledWith('confirmed-planning', true)
+})
+
+it('日文界面的规划确认卡用日文单位写每章目标', async () => {
+  useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: 'en-US' })
+  await act(async () => root.render(<ConfirmCard toolCall={{
+    id: 'confirmed-planning-ja', toolName: 'start_workflow', status: 'waiting_confirm',
+    arguments: { workflow: 'generate_blueprint', start_chapter: 6, chapter_count: 10, target_units: 1000 },
+  }} />))
+  await expect.element(page.getByText(/各章の目標は1000語/)).toBeVisible()
 })

@@ -1,7 +1,7 @@
 import { composeVisibleContinuation, CONTINUATION_VISIBLE_TAIL_CHARS, VISIBLE_CONTINUATION_VERSION } from '../../../shared/visible-continuation'
 import { assertMechanicallyCompleteVisibleText } from '../../../shared/visible-text-integrity'
 import { describe, expect, it, vi } from 'vitest'
-import { createGenerationHarness } from '../../generation/generation-harness'
+import { createGenerationHarness } from '../../generation/test-harness'
 import type { GenerationTransportDiagnostics } from '../../../shared/generation-contract'
 import { shown } from '../../../i18n/__tests__/shown-locale'
 
@@ -529,7 +529,7 @@ describe('#702：网络失败时说明真正的原因', () => {
       initial: { content: '', finishReason: 'error', receipt: { failureCode: 'NETWORK_ERROR', diagnostics: transport('stream') } },
       mode: 'append-visible-text', maxContinuations: 1, originalPrompt: '写第 3 章', writingLanguage: 'en-US', uiLocale: 'en-US',
       interfaceLocale: shown('ja-JP'), requestContinuation: vi.fn(),
-    })).rejects.toThrow('モデルサービスとの接続が途中で切れました。ネットワークまたは「Network proxy」の設定を確認してから、もう一度お試しください。')
+    })).rejects.toThrow('モデルサービスとの接続が途中で切れました。ネットワークまたは「ネットワークプロキシ」の設定を確認してから、もう一度お試しください。')
   })
 
   it.each([

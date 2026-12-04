@@ -1,14 +1,15 @@
+import { ignoreFailure } from '../../../shared/ignore-failure'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { DRAFT_STATUS_INFO } from '../../../shared/draft-status'
 import { countDraftUnits } from '../../../shared/draft-units'
 import { formatResourceUri } from '../../../shared/project-paths'
 import type { EditorTab } from '../../../stores/editor-store'
-import { readDraftBody } from '../../../stores/draft-store'
+import { readResourceContent } from '../../../services/resource-protocol'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { chapterPhase } from '../../../stores/navigation/stage-progress'
 import { useStageStore, type StageSheet } from '../../../stores/navigation/stage-store'
 import { useProjectStore } from '../../../stores/project-store'
-import type { ReviewEntry } from '../../../services/draft-index'
+import type { ReviewMeta } from '../../../../electron/repositories/review-repository'
 import { ipc } from '../../../services/ipc-client'
 import type { ReviewCycleProjection } from '../../../shared/review-cycle'
 import { confirmationSourceReviewId, parseHumanConfirmedReviewSnapshot } from '../../../shared/human-confirmed-review'
@@ -30,7 +31,7 @@ import { pluralEn } from '../../../shared/plural-en'
 
 interface ShownReview { key: string; id: number; content: string; cycle: ReviewCycleProjection | null }
 
-function useShownReview(reviews: readonly ReviewEntry[], projectKey: string, refreshKey: string) {
+function useShownReview(reviews: readonly ReviewMeta[], projectKey: string, refreshKey: string) {
   const key = reviews.map(review => review.id).join(',')
   const [report, setReport] = useState<ShownReview | null>(null)
   useEffect(() => {
@@ -43,10 +44,11 @@ function useShownReview(reviews: readonly ReviewEntry[], projectKey: string, ref
       let shown: Omit<ShownReview, 'key'> | null = null
       for (const entry of [...reviews].reverse()) {
         // 读不出原文时按空报告处理：动作条照常出现，侧页里没有可勾选的意见，作者可以重新审稿。
-        const content = await readDraftBody(formatResourceUri({ kind: 'review', id: entry.id }), projectKey, session).catch(() => '')
+        const content = await readResourceContent(formatResourceUri({ kind: 'review', id: entry.id }), session).catch(() => '')
         if (!live()) return
         const cycleReviewId = confirmationSourceReviewId(parseHumanConfirmedReviewSnapshot(content), entry.id)
-        const cycle = await ipc.invokeWithProjectSession(session, 'db:review-cycle-get', cycleReviewId, session.projectPath).catch(() => undefined)
+        const cycle = await ignoreFailure('review cycle unavailable', () =>
+          ipc.invokeWithProjectSession(session, 'db:review-cycle-get', cycleReviewId, session.projectPath))
         if (!live()) return
         if (cycle === undefined) {
           const fallback = shown ?? { id: entry.id, content, cycle: null }
@@ -147,10 +149,10 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
 
   const title = blueprint?.title || draft.meta?.chapterTitle || ''
   const units = charCount.toLocaleString(locale)
-  const [labelZh, labelEn] = DRAFT_STATUS_INFO[stage === 'archived' || stage === 'superseded' || stage === 'revised' ? stage : 'draft'].label
-  const versionLabel = !draft.meta ? text('读取中…', 'Loading…')
-    : stage === 'final' ? text(`定稿 · ${units} 字`, `Final · ${units} ${pluralEn(charCount, 'word')}`)
-      : text(`${labelZh} v${draft.meta.version} · ${units} 字`, `${labelEn} v${draft.meta.version} · ${units} ${pluralEn(charCount, 'word')}`)
+  const [labelZh, labelEn, labelJa] = DRAFT_STATUS_INFO[stage === 'archived' || stage === 'superseded' || stage === 'revised' ? stage : 'draft'].label
+  const versionLabel = !draft.meta ? text('读取中…', 'Loading…', '読み込み中…')
+    : stage === 'final' ? text(`定稿 · ${units} 字`, `Final · ${units} ${pluralEn(charCount, 'word')}`, `定稿 · ${units}字`)
+      : text(`${labelZh} v${draft.meta.version} · ${units} 字`, `${labelEn} v${draft.meta.version} · ${units} ${pluralEn(charCount, 'word')}`, `${labelJa} v${draft.meta.version} · ${units}字`)
   const editable = !draft.isReadonly && !draft.isChapterBusy
 
   return (
@@ -238,17 +240,17 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
       </div>
       <div ref={setSheetSlot} className="stage-ch-sheet-slot" />
       {focus && (
-        <footer className="stage-ch-focusbar" aria-label={text('写作状态', 'Writing status')}>
+        <footer className="stage-ch-focusbar" aria-label={text('写作状态', 'Writing status', '執筆状況')}>
           {target ? (
             <>
-              <span>{text(`${units} / ${target.toLocaleString(locale)} 字`, `${units} / ${target.toLocaleString(locale)} ${pluralEn(target, 'word')}`)}</span>
-              <span className="stage-ch-focus-progress" role="progressbar" aria-label={text('本章目标字数进度', 'Progress toward the chapter target')}
+              <span>{text(`${units} / ${target.toLocaleString(locale)} 字`, `${units} / ${target.toLocaleString(locale)} ${pluralEn(target, 'word')}`, `${units} / ${target.toLocaleString(locale)}字`)}</span>
+              <span className="stage-ch-focus-progress" role="progressbar" aria-label={text('本章目标字数进度', 'Progress toward the chapter target', 'この章の目標字数に対する進捗')}
                 aria-valuemin={0} aria-valuemax={target} aria-valuenow={Math.min(charCount, target)}>
                 <span style={{ width: `${Math.min(100, charCount / target * 100)}%` }} />
               </span>
             </>
-          ) : <span>{text(`${units} 字`, `${units} ${pluralEn(charCount, 'word')}`)}</span>}
-          <span>{tab.dirty ? text('有未保存的修改', 'Unsaved changes') : text('已保存', 'Saved')}</span>
+          ) : <span>{text(`${units} 字`, `${units} ${pluralEn(charCount, 'word')}`, `${units}字`)}</span>}
+          <span>{tab.dirty ? text('有未保存的修改', 'Unsaved changes', '未保存の変更あり') : text('已保存', 'Saved', '保存済み')}</span>
         </footer>
       )}
     </div>

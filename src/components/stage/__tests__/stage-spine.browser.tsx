@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 
 import '../../../index.css'
 import '../../../styles/paper-ink/index.css'
-import type { DraftMeta } from '../../../services/draft-index'
+import type { DraftMeta } from '../../../../electron/repositories/draft-repository'
 import {
   deriveChapters, deriveStages, focusChapter, landingStage, type WorkFacts,
 } from '../../../stores/navigation/stage-progress'
@@ -26,7 +26,7 @@ afterEach(async () => {
 
 const draft = (chapterNumber: number, version: number, status: DraftMeta['status'], createdAt = `2026-10-12 0${version}:00:00`, updatedAt = createdAt): DraftMeta => ({
   id: chapterNumber * 10 + version, chapterNumber, version, status, createdAt, updatedAt, source: 'write',
-  filePath: `ai-novel://draft/${chapterNumber * 10 + version}`, fileName: `draft_v${version}.md`,
+  contentId: chapterNumber * 10 + version, wordCount: 1, sourceDependencies: [], dependenciesStale: false, finalizationId: null,
 })
 
 const READY_CONFIG: WorkFacts['config'] = { coreOutline: '雾钟每晚提前一刻响起。', genre: '悬疑', targetAudience: '成年读者', totalChapters: 12, wordsPerChapter: 3000 }
@@ -164,6 +164,19 @@ describe('流程脊', () => {
     expect(rows.map(row => row.getAttribute('aria-current'))).toEqual([null, null, null, 'page'])
     expect(container.querySelector('nav')?.getAttribute('aria-label')).toBe('创作流程')
     expect(rows[0].closest('ol')).not.toBeNull()
+  })
+
+  it('日文界面显示四个日文阶段名', async () => {
+    const { interfaceLocale, locale } = useLocaleStore.getState()
+    useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: 'en-US' })
+    try {
+      const container = await mount(null)
+      expect(stageRows(container).map(row => row.querySelector('.stage-row-name')?.textContent))
+        .toEqual(['作品設定', '物語の構成', 'ブループリント', '本文'])
+      expect(container.textContent).not.toMatch(/Setup|Architecture|Blueprint|Manuscript/)
+    } finally {
+      useLocaleStore.setState({ interfaceLocale, locale })
+    }
   })
 
   it('正文阶段展开章节列表：定稿章标为定稿，其余写出下一步，当前章标为当前页', async () => {

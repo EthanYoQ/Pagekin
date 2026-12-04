@@ -13,7 +13,7 @@ import { ipc } from '../../ipc-client'
 import { readWorkflowDraftMeta } from '../workflow-draft-meta'
 import { requireWorkflowProjectSession, workflowUiLocale, workflowUiText } from '../workflow-project-session'
 import { assertMateriallyCompleteRevision } from './refinement-completeness'
-import { countDraftUnits, draftTargetUnitRange } from '../../../shared/draft-units'
+import { countDraftUnits, DRAFT_UNIT_NAMES, draftTargetUnitRange } from '../../../shared/draft-units'
 import { throwIfSourceDraftChanged } from '../source-draft-changed'
 import { pluralEn } from '../../../shared/plural-en'
 import { authorError } from '../../../i18n/app-errors'
@@ -27,7 +27,6 @@ export interface ReviewRevisionCommandSource {
   recoveryHandle?: MainGenerationRunHandle
 }
 
-/** Shared consumer lifecycle; source authority and formal effects remain in main. */
 export abstract class ReviewRevisionCommand extends BaseWorkflowCommand<string> {
   private openedHandle?: MainGenerationRunHandle
   protected recovery?: ReviewRevisionRecovery
@@ -84,7 +83,6 @@ export abstract class ReviewRevisionCommand extends BaseWorkflowCommand<string> 
     this.assertNotCancelled(params.context)
     params.context.writingLanguage = prepared.context.writingLanguage
     params.context.uiLocale = prepared.context.uiLocale
-    // A new confirmed revision may select its own model; recovery keeps the stage's frozen model.
     if (prepared.modelId && (this.recovery || !prepared.context.confirmation || !params.context.generationModelId?.trim())) {
       params.context.generationModelId = prepared.modelId
     }
@@ -129,7 +127,6 @@ export abstract class ReviewRevisionCommand extends BaseWorkflowCommand<string> 
     return new TextEncoder().encode(this.promptWithSkill(params, prompt) + systemRole).length
   }
 
-  /** 审修在运行打开之后才选材，运行里冻结的模型这时才确定。 */
   protected async materialAdmission(params: CommandExecuteParams): Promise<MaterialAdmission> {
     const handle = params.context.mainGenerationRunHandle
     if (!handle) throw new Error('GENERATION_REVIEW_REVISION_HANDLE_REQUIRED')
@@ -139,7 +136,7 @@ export abstract class ReviewRevisionCommand extends BaseWorkflowCommand<string> 
 
   private assertSession(params: CommandExecuteParams): void {
     if (!sameProjectSessionContext(requireWorkflowProjectSession(params.context), projectSessionContextFromProject(useProjectStore.getState().currentProject))) {
-      throw authorError(params.context.interfaceLocale, { note: note('当前项目已切换，结果未保存', 'The project changed, so the result was not saved.') })
+      throw authorError(params.context.interfaceLocale, { note: note('当前项目已切换，结果未保存', 'The project changed, so the result was not saved.', 'プロジェクトが切り替わったため、結果を保存しませんでした。') })
     }
   }
 
@@ -168,7 +165,6 @@ export abstract class ReviewRevisionCommand extends BaseWorkflowCommand<string> 
     let composition = this.recovery?.composition
     if (!composition || this.recovery?.lastCompositionFinishReason !== 'stop') {
       const priorAttempts = this.recovery?.attemptedPurposes.filter(purpose => purpose === this.operation || purpose.startsWith(`${this.operation}-`)).length ?? 0
-      // The initial request plus three continuations share this bound across recovery.
       const remainingRequests = 4 - priorAttempts
       if (remainingRequests <= 0) throw this.createIncompleteCompletionError(params.context, 'length')
       await this.callLLMWithAppendContinuation({
@@ -181,7 +177,6 @@ export abstract class ReviewRevisionCommand extends BaseWorkflowCommand<string> 
       composition = (await this.readMainVisibleComposition()) ?? undefined
     }
     if (!composition) throw new Error('GENERATION_COMPOSITION_REQUIRED')
-    // A recovered `stop` composition skips the bounded-completion loop, so this shared gate is its integrity check too.
     assertMateriallyCompleteRevision(frozen.source.content, composition.text, frozen.config.wordsPerChapter, frozen.uiLocale)
     this.assertSession(params)
     this.assertNotCancelled(params.context)
@@ -233,17 +228,17 @@ export abstract class ReviewRevisionCommand extends BaseWorkflowCommand<string> 
       })
       context.data.refined = receipt.content
       context.data.refinedPath = sourcePath
-      const units = countDraftUnits(receipt.content), target = reviewWordsPerChapter(frozen)
+      const units = countDraftUnits(receipt.content), target = reviewWordsPerChapter(frozen), unit = DRAFT_UNIT_NAMES[frozen.writingLanguage]
       callbacks.log(this.operation === 'refine-from-review'
-        ? text(`审稿修复完成（${units} 字），修订稿版本 r${receipt.index}`,
-          `Review-based revision complete (${units} ${pluralEn(units, 'word')}); revision r${receipt.index} is ready.`)
-        : text(`修稿完成（${units} 字），修订稿版本 r${receipt.index}`,
-          `Revision complete (${units} ${pluralEn(units, 'word')}); revision r${receipt.index} is ready.`))
+        ? text(`审稿修复完成（${units} ${unit.zh}），修订稿版本 r${receipt.index}`,
+          `Review-based revision complete (${units} ${pluralEn(units, unit.en)}); revision r${receipt.index} is ready.`)
+        : text(`修稿完成（${units} ${unit.zh}），修订稿版本 r${receipt.index}`,
+          `Revision complete (${units} ${pluralEn(units, unit.en)}); revision r${receipt.index} is ready.`))
       const sourceUnits = countDraftUnits(frozen.source.content)
       const targetMaximum = draftTargetUnitRange(target).maximum
       const sourceMaximum = draftTargetUnitRange(sourceUnits).maximum
       if (units > targetMaximum || units > sourceMaximum) callbacks.log(text(
-        `第${chapter}章字数超过约定`,
+        `第${chapter}章${unit.zh}数超过约定`,
         `Chapter ${chapter} exceeds the agreed length.`,
       ))
     }

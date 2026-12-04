@@ -233,6 +233,16 @@ describe('分工模型设置页', () => {
     expect(host!.textContent).not.toContain('部分环节在「分工模型」里另有指定')
   })
 
+  it('日文界面使用日文页眉、说明和环节名', async () => {
+    useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: 'en-US' })
+    await mount()
+    expect(host!.querySelector('h1')?.textContent).toBe('工程別モデル')
+    expect(host!.querySelector('.stage-set-lede')?.textContent).toBe('工程ごとにモデルを指定でき、未指定の工程には「AIモデル」のデフォルトモデルを使います。どの工程でも実行前にその回だけ変更できます。')
+    expect([...host!.querySelectorAll('[data-stage] .stage-set-row-title')].map(title => title.textContent)).toEqual(['計画', '執筆', 'レビュー', '改稿', '定稿後処理'])
+    expect(host!.textContent).not.toContain('Models by stage')
+    expect(host!.textContent).not.toContain('Assign a model to each stage.')
+  })
+
   it('英文界面', async () => {
     useLocaleStore.setState({ locale: 'en-US' })
     await mount()

@@ -28,10 +28,10 @@ export default function AgentMessage({ message }: Props) {
     <>
       <button
         type="button"
-        aria-label={text('复制消息', 'Copy message')}
+        aria-label={text('复制消息', 'Copy message', 'メッセージをコピー')}
         title={copyState === 'copied'
-          ? text('已复制', 'Copied')
-          : text('复制消息', 'Copy message')}
+          ? text('已复制', 'Copied', 'コピーしました。')
+          : text('复制消息', 'Copy message', 'メッセージをコピー')}
         disabled={!content || streaming}
         onClick={() => void copyMessage()}
         className="absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100 disabled:cursor-not-allowed disabled:opacity-0"
@@ -39,7 +39,7 @@ export default function AgentMessage({ message }: Props) {
       >
         {copyState === 'copied' ? <Check size={13} /> : <Copy size={13} />}
       </button>
-      {copyState === 'failed' && <span role="alert" className="sr-only">{text('无法复制这条消息', 'Could not copy this message')}</span>}
+      {copyState === 'failed' && <span role="alert" className="sr-only">{text('无法复制这条消息', 'Could not copy this message', 'このメッセージをコピーできませんでした。')}</span>}
     </>
   )
 

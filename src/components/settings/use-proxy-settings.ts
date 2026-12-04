@@ -1,3 +1,4 @@
+import { ignoreFailure } from '../../shared/ignore-failure'
 import { useEffect, useState } from 'react'
 import { ipc } from '../../services/ipc-client'
 import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
@@ -7,13 +8,11 @@ export interface ProxyDraft {
   enabled: boolean
   type: 'http' | 'socks5'
   host: string
-  /** 输入框清空时为空串，失焦时回退到 7890。 */
   port: number | ''
 }
 
 const DEFAULT_PROXY: ProxyDraft = { enabled: false, type: 'http', host: '', port: 7890 }
 
-/** 网络代理的读取与保存。 */
 export function useProxySettings() {
   const text = useLocaleStore(s => s.text)
   const [proxy, setProxy] = useState<ProxyDraft>(DEFAULT_PROXY)
@@ -23,18 +22,19 @@ export function useProxySettings() {
   const [saveError, setSaveError] = useState<string | null>(null)
 
   useEffect(() => {
-    ipc.invoke('config:get').then((cfg) => {
-      if (cfg?.proxy) {
-        const loaded: ProxyDraft = {
-          enabled: cfg.proxy.enabled ?? false,
-          type: cfg.proxy.type ?? 'http',
-          host: cfg.proxy.host ?? '',
-          port: cfg.proxy.port ?? 7890,
+    ignoreFailure('proxy settings unavailable', () =>
+      ipc.invoke('config:get').then((cfg) => {
+        if (cfg?.proxy) {
+          const loaded: ProxyDraft = {
+            enabled: cfg.proxy.enabled ?? false,
+            type: cfg.proxy.type ?? 'http',
+            host: cfg.proxy.host ?? '',
+            port: cfg.proxy.port ?? 7890,
+          }
+          setProxy(loaded)
+          setStored(loaded)
         }
-        setProxy(loaded)
-        setStored(loaded)
-      }
-    }).catch(() => { })
+      }))
   }, [])
 
   const save = async () => {
@@ -49,7 +49,7 @@ export function useProxySettings() {
     } catch (error) {
       setSaved(false)
       const reason = displayedErrorMessage(currentInterfaceLocale(), error)
-      setSaveError(text(`代理配置保存失败：${reason}`, `Could not save proxy settings: ${reason}`))
+      setSaveError(text(`代理配置保存失败：${reason}`, `Could not save proxy settings: ${reason}`, `プロキシ設定を保存できませんでした：${reason}`))
     } finally {
       setSaving(false)
     }
@@ -57,7 +57,6 @@ export function useProxySettings() {
 
   return {
     proxy,
-    /** 表单与上次读到或保存的设置不同。 */
     dirty: JSON.stringify(proxy) !== JSON.stringify(stored),
     update: (patch: Partial<ProxyDraft>) => setProxy(previous => ({ ...previous, ...patch })),
     restorePortOnBlur: () => setProxy(previous => (Number(previous.port) ? previous : { ...previous, port: 7890 })),

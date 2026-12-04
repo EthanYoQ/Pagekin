@@ -14,10 +14,6 @@ import { commandLabel } from '../shortcut-keys'
 import { isProjectFileTab, RECOVERY_PREFIX } from './chapter-tab-routing'
 import { note } from '../../../shared/failure'
 
-/**
- * 恢复候选可以编辑，保存只写回这份候选，不会写进正式草稿（F-072）；作者确认没问题后，再从章节里另起一稿。
- * 修稿只读：它已经合并或放弃，这里只供对照。助手按作品目录路径打开的章节、大纲文件也只读显示。
- */
 export default function ProseDocument({ tab, project }: { tab: EditorTab; project: ProjectData }) {
   const text = useLocaleStore(s => s.text)
   const locale = useLocaleStore(s => s.locale)
@@ -38,7 +34,7 @@ export default function ProseDocument({ tab, project }: { tab: EditorTab; projec
     const result = await ipc.invokeWithProjectSession(session, 'db:recovery-candidate-update', candidateId, content, session.projectPath)
     if (!result.success) {
       const failure = resultFailure(result)
-      throw authorErrorOr(currentInterfaceLocale(), failure, note('保存恢复候选失败', 'Could not save the recovery candidate.'))
+      throw authorErrorOr(currentInterfaceLocale(), failure, note('保存恢复候选失败', 'Could not save the recovery candidate.', '復元候補を保存できませんでした。'))
     }
     if (!isProjectSessionCurrent(session)) return
     useEditorStore.getState().settleTabSave(tab.id, snapshot)
@@ -49,7 +45,7 @@ export default function ProseDocument({ tab, project }: { tab: EditorTab; projec
     try {
       await persist(content)
     } catch (error) {
-      toast.error(displayedErrorMessage(currentInterfaceLocale(), error, text('保存失败', 'Save failed')))
+      toast.error(displayedErrorMessage(currentInterfaceLocale(), error, text('保存失败', 'Save failed', '保存できませんでした。')))
       if (propagate) throw error
     } finally {
       setSaving(false)
@@ -61,20 +57,20 @@ export default function ProseDocument({ tab, project }: { tab: EditorTab; projec
     registerEditorExitSaveHandler({ tabId: tab.id, type: tab.type, projectKey: tab.projectKey, save: () => save(latest.current, true) })
   }, [recovery, save, tab.id, tab.projectKey, tab.type])
 
-  const wordCount = text(`${units.toLocaleString(locale)} 字`, `${units.toLocaleString(locale)} ${pluralEn(units, 'word')}`)
+  const wordCount = text(`${units.toLocaleString(locale)} 字`, `${units.toLocaleString(locale)} ${pluralEn(units, 'word')}`, `${units.toLocaleString(locale)}字`)
   return (
     <div className="stage-ch stage-doc">
       <div className="stage-ch-scroll">
         <article className="stage-ch-page">
           <header className="stage-ch-head">
             <div className="stage-ch-kicker">
-              <span className="stage-ch-eyebrow">{recovery ? text('正文 · 恢复候选', 'Manuscript · Recovery candidate') : projectFile ? text('作品目录 · 文件', 'Book folder · File') : text('正文 · 修稿', 'Manuscript · Revision')}</span>
+              <span className="stage-ch-eyebrow">{recovery ? text('正文 · 恢复候选', 'Manuscript · Recovery candidate', '本文 · 復元候補') : projectFile ? text('作品目录 · 文件', 'Book folder · File', '作品フォルダー · ファイル') : text('正文 · 修稿', 'Manuscript · Revision', '本文 · 改稿')}</span>
             </div>
             <div className="stage-ch-titlerow">
               <h1 className="stage-ch-title stage-doc-title">{tab.name}</h1>
               {recovery && (
                 <Button variant="primary" size="sm" disabled={saving || !tab.dirty} aria-busy={saving || undefined} title={commandLabel('s')} onClick={() => { void save(latest.current) }}>
-                  {saving ? text('保存中…', 'Saving…') : text('保存候选', 'Save candidate')}
+                  {saving ? text('保存中…', 'Saving…', '保存中…') : text('保存候选', 'Save candidate', '復元候補を保存')}
                 </Button>
               )}
             </div>
@@ -83,17 +79,17 @@ export default function ProseDocument({ tab, project }: { tab: EditorTab; projec
           <div className="stage-ch-notices">
             {recovery
               ? (
-                <Notice title={text('项目恢复候选；不会自动写入正式草稿', 'Project recovery candidate; it is not written to the formal draft automatically')}>
-                  {text('保存只更新这份候选。确认内容后，到这一章里另起一稿。', 'Saving only updates this candidate. When it reads right, start a new draft from the chapter.')}
+                <Notice title={text('项目恢复候选；不会自动写入正式草稿', 'Project recovery candidate; it is not written to the formal draft automatically', 'プロジェクトの復元候補です。正式な草稿には自動で書き込まれません。')}>
+                  {text('保存只更新这份候选。确认内容后，到这一章里另起一稿。', 'Saving only updates this candidate. When it reads right, start a new draft from the chapter.', '保存すると、この復元候補だけが更新されます。内容を確認してから、この章で新しい原稿を作成してください。')}
                 </Notice>
               )
               : projectFile
                 ? (
-                  <Notice title={text('作品目录里的文件，这里只能查看', 'A file in the book folder; read-only here')}>
-                    {text('要修改正文或大纲，请到对应的章节或架构页。', 'To change the text or outline, open the chapter or the Architecture page.')}
+                  <Notice title={text('作品目录里的文件，这里只能查看', 'A file in the book folder; read-only here', '作品フォルダー内のファイルです。ここでは閲覧のみ可能です。')}>
+                    {text('要修改正文或大纲，请到对应的章节或架构页。', 'To change the text or outline, open the chapter or the Architecture page.', '本文やアウトラインを編集するには、該当する章か「物語の構成」を開いてください。')}
                   </Notice>
                 )
-                : <Notice title={text('这份修稿已经合并或放弃，只能查看', 'This revision was merged or discarded and is read-only')} />}
+                : <Notice title={text('这份修稿已经合并或放弃，只能查看', 'This revision was merged or discarded and is read-only', 'この改稿はマージ済みか破棄済みのため、閲覧のみ可能です。')} />}
           </div>
           <div className="stage-ch-prose" data-readonly={!recovery || undefined}>
             <CodeMirrorEditor
