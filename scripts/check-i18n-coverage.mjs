@@ -9,7 +9,7 @@ const fixedPluralAfterCount = /^ (?:[a-z]+ ){0,2}(?:chapters|files|characters|it
 const pluralBeforeCount = /\b(?:these|those)\s$/i
 const pluralVerbAfterCount = /^ (?:have|are|were)\b/
 const pluralHint = "Write the noun with pluralEn(count, 'chapter'); pass irregular plurals explicitly, as in pluralEn(count, 'entry', 'entries'). Write a verb that follows the count the same way, as in pluralEn(count, 'has', 'have')."
-const englishArgumentIndex = new Map([['localize', 2], ['stepDesc', 2], ['mainText', 2], ['projectError', 2], ['artifactError', 2], ['workflowUiText', 2], ['localeText', 2], ['textForLocale', 2]])
+const englishArgumentIndex = new Map([['localize', 2], ['stepDesc', 2], ['mainText', 2], ['projectError', 2], ['workflowUiText', 2], ['localeText', 2], ['textForLocale', 2]])
 
 export const I18N_COVERAGE_BOUNDARIES = Object.freeze({
   rendererRoots: [
@@ -77,7 +77,6 @@ const enhancedCoverageFiles = new Set([
 const localizationCallees = new Set([
   'text',
   'knownAppErrorMessage',
-  'agentToolErrorDetail',
   'localize',
   'translate',
   'stepDesc',
@@ -87,8 +86,6 @@ const localizationCallees = new Set([
   'projectDeleteFailureMessage',
   'projectText',
   'projectError',
-  'artifactText',
-  'artifactError',
   'mainText',
   'workflowUiText',
   'uiText',

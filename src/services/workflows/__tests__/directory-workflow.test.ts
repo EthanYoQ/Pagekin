@@ -255,7 +255,7 @@ describe('parseTextBlueprintsStrict', () => {
       1,
       3,
       shown('zh-CN'),
-    )).toThrow('结构化合同诊断 code=unexpected_item path=blueprints field=blueprints')
+    )).toThrow('code=unexpected_item path=blueprints field=blueprints')
   })
 
   it('rejects duplicate chapter numbers instead of hiding them during normalization', () => {
@@ -267,7 +267,7 @@ describe('parseTextBlueprintsStrict', () => {
       1,
       1,
       shown('zh-CN'),
-    )).toThrow('结构化合同诊断 code=duplicate_item path=blueprints field=blueprints')
+    )).toThrow('code=duplicate_item path=blueprints field=blueprints')
   })
 
   it('rejects a structurally valid JSON blueprint when required semantic facts are missing', () => {
@@ -275,7 +275,7 @@ describe('parseTextBlueprintsStrict', () => {
     delete incomplete.relationshipHints
 
     expect(() => parseTextBlueprintsStrict(JSON.stringify([incomplete]), 1, 1, shown('zh-CN')))
-      .toThrow('结构化合同诊断 code=missing_field path=blueprints[0].relationships field=relationships')
+      .toThrow('code=missing_field path=blueprints[0].relationships field=relationships')
   })
 })
 

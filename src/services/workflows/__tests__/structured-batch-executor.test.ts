@@ -400,7 +400,7 @@ describe('StructuredBatchExecutor seam', () => {
 
       expect(result).toMatchObject({
         ok: false,
-        failure: { code: 'limit_exceeded', reason: 'invalid_limit', detail: '结构化批次上限必须是正整数' },
+        failure: { code: 'limit_exceeded', reason: 'invalid_limit', detail: `maxBatchItems=${maxBatchItems}` },
         receipt: { calls: 0, requestedTokens: 0 },
       })
       expect(generate).not.toHaveBeenCalled()
@@ -1661,7 +1661,7 @@ describe('main-process stop codes reach the failure', () => {
       receipt: { ...batchOutcome('', 1, 200, 200, 'error').receipt, failureCode: 'NETWORK_ERROR' } } as GenerationOutcome))
     expect(result).toMatchObject({ ok: false, failure: { code: 'generation_failed', reason: 'server_error' } })
     expect(shownText(result)).toBe('模型请求失败，请重试。')
-    expect(result).toMatchObject({ failure: { detail: '结构化生成未正常完成：error' } })
+    expect(result).toMatchObject({ failure: { detail: 'finishReason=error' } })
   })
 
   it('reports a filtered incomplete reply as unfinished and asks to try again', async () => {
