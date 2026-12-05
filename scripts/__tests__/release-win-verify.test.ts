@@ -289,26 +289,35 @@ async function settleWithin(
 function processTreeIds(rootIds: number[]): number[] {
   const snapshot = spawnSync('powershell.exe', [
     '-NoProfile', '-Command',
-    'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId | ConvertTo-Json -Compress',
-  ], { encoding: 'utf8', windowsHide: true })
-  const processes: Array<{ ProcessId: number, ParentProcessId: number }> = JSON.parse(snapshot.stdout)
-  const tree = new Set(rootIds)
+    'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,@{n="CreatedAt";e={$_.CreationDate.ToUniversalTime().ToString("o")}} | ConvertTo-Json -Compress',
+  ], { encoding: 'utf8', windowsHide: true, timeout: 10_000 })
+  if (snapshot.status !== 0) {
+    throw new Error(`Process snapshot failed: ${snapshot.error?.message ?? snapshot.stderr.trim()}`)
+  }
+  const processes: Array<{ ProcessId: number, ParentProcessId: number, CreatedAt: string }> = JSON.parse(snapshot.stdout)
+  const createdAt = new Map(processes.map(process => [process.ProcessId, process.CreatedAt]))
+  const tree = new Set(rootIds.filter(pid => createdAt.has(pid)))
   for (const parentId of tree) {
-    for (const { ProcessId, ParentProcessId } of processes) {
-      if (ParentProcessId === parentId) tree.add(ProcessId)
+    for (const { ProcessId, ParentProcessId, CreatedAt } of processes) {
+      if (ParentProcessId === parentId && CreatedAt >= createdAt.get(parentId)!) tree.add(ProcessId)
     }
   }
-  return processes.map(process => process.ProcessId).filter(pid => tree.has(pid))
+  return [...tree]
 }
 
 function stopProcessTrees(processes: Array<ChildProcess | undefined>): number[] {
   const rootIds = processes.flatMap(child =>
     child?.pid && child.exitCode === null && child.signalCode === null ? [child.pid] : [])
   if (rootIds.length === 0) return []
-  const ids = processTreeIds(rootIds)
-  if (ids.length > 0) {
-    spawnSync('taskkill.exe', ['/F', ...ids.flatMap(pid => ['/PID', String(pid)])], { windowsHide: true })
+  let ids = rootIds
+  let discoveryError: unknown
+  try {
+    ids = processTreeIds(rootIds)
+  } catch (error) {
+    discoveryError = error
   }
+  spawnSync('taskkill.exe', ['/F', '/T', ...ids.flatMap(pid => ['/PID', String(pid)])], { windowsHide: true, timeout: 10_000 })
+  if (discoveryError) throw discoveryError
   return ids
 }
 
@@ -373,7 +382,11 @@ async function startArmedExecutable(
     ],
     { windowsHide: true, stdio: 'ignore', env: { ...process.env, ...environment } },
   )
-  await waitForFile(armedPath)
+  try {
+    await waitForFile(armedPath)
+  } catch (error) {
+    await runWithGateCleanup({ paths: [], processes: () => [child] }, () => Promise.reject(error))
+  }
   return { armedPath, releasePath, resultPath, child }
 }
 
@@ -505,31 +518,29 @@ describe('Windows release verification orchestration', () => {
 
   windowsIt('cleanup kills an orphaned PowerShell grandchild before removing the fixture and keeps the original assertion', async () => {
     const root = mkdtempSync(join(tmpdir(), 'ai-novel-gate-grandchild-'))
-    const scriptDirectory = mkdtempSync(join(tmpdir(), 'ai-novel-gate-script-'))
-    const scriptPath = join(scriptDirectory, 'grandchild.cjs')
+    const scriptPath = join(root, 'grandchild.cjs')
     const readyPath = join(root, 'ready')
-    try {
-      writeFileSync(scriptPath, [
-        "require('node:fs').writeFileSync('ready', String(process.pid))",
-        'setTimeout(() => {}, 30_000)',
-      ].join('\n'))
-      const parent = spawn('powershell.exe', [
-        '-NoProfile', '-Command',
-        `Start-Process -FilePath ${quotePowerShell(process.execPath)} -WorkingDirectory ${quotePowerShell(root)} -WindowStyle Hidden -ArgumentList ${quotePowerShell(`"${scriptPath}"`)}; Start-Sleep -Seconds 30`,
-      ], { stdio: 'ignore', windowsHide: true })
-      let grandchildPid: number
-      const result = runWithGateCleanup({ paths: [root], processes: () => [parent] }, async () => {
-        await waitForFile(readyPath)
-        grandchildPid = Number(readFileSync(readyPath, 'utf8'))
-        expect('original assertion').toBe('cleanup must not replace this')
-      })
-      await expect(result).rejects.toThrow('original assertion')
-      await expect(result).rejects.not.toThrow(/EBUSY|EPERM/)
-      expect(existsSync(root)).toBe(false)
-      expect(isProcessRunning(grandchildPid!)).toBe(false)
-    } finally {
-      rmSync(scriptDirectory, { recursive: true, force: true })
-    }
+    writeFileSync(scriptPath, [
+      "const { renameSync, writeFileSync } = require('node:fs')",
+      "writeFileSync('ready.tmp', String(process.pid))",
+      "renameSync('ready.tmp', 'ready')",
+      'setTimeout(() => {}, 30_000)',
+    ].join('\n'))
+    const parent = spawn('powershell.exe', [
+      '-NoProfile', '-Command',
+      `Start-Process -FilePath ${quotePowerShell(process.execPath)} -WorkingDirectory ${quotePowerShell(root)} -WindowStyle Hidden -ArgumentList ${quotePowerShell(`"${scriptPath}"`)}; Start-Sleep -Seconds 30`,
+    ], { stdio: 'ignore', windowsHide: true })
+    let grandchildPid = 0
+    const result = runWithGateCleanup({ paths: [root], processes: () => [parent] }, async () => {
+      await waitForFile(readyPath)
+      grandchildPid = Number(readFileSync(readyPath, 'utf8'))
+      expect('original assertion').toBe('cleanup must not replace this')
+    })
+    await expect(result).rejects.toThrow('original assertion')
+    await expect(result).rejects.not.toThrow(/EBUSY|EPERM/)
+    expect(grandchildPid).toBeGreaterThan(0)
+    expect(existsSync(root)).toBe(false)
+    expect(isProcessRunning(grandchildPid)).toBe(false)
   })
 
   windowsIt('reports fixture processes that outlive the cleanup timeout and keeps the fixture', async () => {
@@ -537,12 +548,10 @@ describe('Windows release verification orchestration', () => {
     const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30_000)'], {
       stdio: 'ignore', windowsHide: true,
     })
-    try {
+    await runWithGateCleanup({ paths: [root], processes: () => [child] }, async () => {
       await expect(removeAfterExit([child.pid!], [root], 200)).rejects.toThrow('did not exit within 200ms')
       expect(existsSync(root)).toBe(true)
-    } finally {
-      await runWithGateCleanup({ paths: [root], processes: () => [child] }, async () => {})
-    }
+    })
   })
 
   windowsIt('stops a marker-only release monitor before status and control initialization', async () => {
