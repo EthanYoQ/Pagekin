@@ -257,13 +257,12 @@ export const X2_SCENARIOS = {
   } },
 
   'kb-embedding-unreachable': { model: true, setup: context => seedStageSample(context, { beforeReload: async ({ page, invoke }) => {
-    const model = { ...EMBEDDING_MODEL, id: 'kb-unreachable-embedding', name: '本机检索模型', provider: 'custom', baseUrl: `http://127.0.0.1:${context.fake.port}/v1`, apiKey: '' }
+    const model = { ...EMBEDDING_MODEL, id: 'kb-unreachable-embedding', name: '本机检索模型', provider: 'custom', baseUrl: 'http://127.0.0.1:99/v1', apiKey: '' }
     assert.equal((await invoke(page, 'llm:save-model', model)).success, true)
     assert.equal((await invoke(page, 'llm:set-default-embedding-model', model.id)).success, true)
   } }), run: async context => {
-    const { page, invoke, reload, shoot, fake } = context
+    const { page, invoke, reload, shoot } = context
     await importMaterials(context)
-    await fake.close()
     const ZH = { spine: '创作流程', settings: '设置', sections: '设置分组', page: '检索模型', region: '当前作品的检索索引' }
     const EN = { spine: 'Writing flow', settings: 'Settings', sections: 'Settings sections', page: 'Retrieval model', region: 'Search index of the current book' }
     const openIndex = async labels => {
