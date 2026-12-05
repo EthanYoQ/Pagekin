@@ -447,7 +447,13 @@ async function loadOrRegisterLegacyRegistry(
   tableNames: string[],
 ): Promise<EmbeddingSpaceRegistry> {
   const stored = readRegistry(projectPath)
-  if (stored) return stored
+  if (stored) {
+    const spaces = stored.spaces.filter(space => space.status !== 'building' || tableNames.includes(space.tableName))
+    if (spaces.length === stored.spaces.length) return stored
+    const pruned = { ...stored, spaces }
+    writeRegistry(projectPath, pruned)
+    return pruned
+  }
 
   const registry = await inferLegacyRegistry(db, tableNames)
   if (registry.spaces.length > 0) {
