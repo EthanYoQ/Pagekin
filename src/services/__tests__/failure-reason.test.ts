@@ -1,9 +1,8 @@
 import { expect, it } from 'vitest'
 
-import { failureText } from '../../i18n/app-errors'
+import { failureOr, failureText } from '../../i18n/app-errors'
 import { shown } from '../../i18n/__tests__/shown-locale'
 import { codeOf, failureCode, note } from '../../shared/failure'
-import { failureOr } from '../failure-reason'
 
 const SAVE = note('草稿保存失败', 'Could not save the draft', '下書きを保存できませんでした。')
 

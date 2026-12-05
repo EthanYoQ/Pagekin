@@ -2,8 +2,8 @@ import { create } from 'zustand'
 import { ipc } from '../services/ipc-client'
 import { requireIpcSuccess } from '../services/ipc-result'
 import { alertError } from '../components/ui/AlertDialog'
-import { authorError, caughtFailure, failureText, IPC_HANDLER_FAILED, resultFailure } from '../i18n/app-errors'
-import { note, type AuthorNote, type Failure } from '../shared/failure'
+import { authorError, caughtFailure, failureText, resultFailure } from '../i18n/app-errors'
+import { note, type Failure } from '../shared/failure'
 import { currentInterfaceLocale, useLocaleStore } from './locale-store'
 import type {
   LocalContextWindowRequest,
@@ -35,13 +35,9 @@ interface LLMState {
   discoverLocalContextWindow: (request: LocalContextWindowRequest) => Promise<number | null>
 }
 
-let initializationFlight: Promise<void> | null = null
+const modelSettingsSaveFailed = note('模型设置没能保存，请再试一次。', 'The model settings were not saved. Try again.', 'モデル設定を保存できませんでした。もう一度お試しください。')
 
-/** 不带说明的 IPC_HANDLER_FAILED 只是笼统的写失败，让给调用点自己的兜底句或通用说明；带说明的照常显示。 */
-function settingsFailureText(failure: Failure | undefined, fallback?: AuthorNote): string {
-  const unexplained = failure?.code === IPC_HANDLER_FAILED && !failure.note
-  return failureText(currentInterfaceLocale(), unexplained ? undefined : failure, { fallback })
-}
+let initializationFlight: Promise<void> | null = null
 
 export const useLLMStore = create<LLMState>()((set, get) => ({
   models: [],
@@ -94,7 +90,7 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
       await get().loadModels()
     } else {
       const { text } = useLocaleStore.getState()
-      alertError(settingsFailureText(resultFailure(result), note('保存模型失败', 'Could not save the model.', 'モデルを保存できませんでした。')), {
+      alertError(failureText(currentInterfaceLocale(), resultFailure(result), { fallback: note('保存模型失败', 'Could not save the model.', 'モデルを保存できませんでした。') }), {
         title: text('模型设置保存失败', 'Model settings could not be saved', 'モデル設定を保存できませんでした'),
       })
     }
@@ -105,7 +101,7 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
     const result = await ipc.invoke('llm:delete-model', modelId)
     if (!result.success) {
       const { text } = useLocaleStore.getState()
-      alertError(settingsFailureText(resultFailure(result), note('删除模型失败', 'Could not delete the model.', 'モデルを削除できませんでした。')), {
+      alertError(failureText(currentInterfaceLocale(), resultFailure(result), { fallback: note('删除模型失败', 'Could not delete the model.', 'モデルを削除できませんでした。') }), {
         title: text('模型删除失败', 'Could not delete the model', 'モデルを削除できませんでした'),
       })
       return false
@@ -127,7 +123,9 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
       return true
     } catch (error) {
       const { text } = useLocaleStore.getState()
-      alertError(settingsFailureText(caughtFailure(error)), { title: text('模型设置保存失败', 'Model settings could not be saved', 'モデル設定を保存できませんでした') })
+      alertError(failureText(currentInterfaceLocale(), caughtFailure(error), { fallback: modelSettingsSaveFailed }), {
+        title: text('模型设置保存失败', 'Model settings could not be saved', 'モデル設定を保存できませんでした'),
+      })
       return false
     }
   },
@@ -142,7 +140,9 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
       return true
     } catch (error) {
       const { text } = useLocaleStore.getState()
-      alertError(settingsFailureText(caughtFailure(error)), { title: text('模型设置保存失败', 'Model settings could not be saved', 'モデル設定を保存できませんでした') })
+      alertError(failureText(currentInterfaceLocale(), caughtFailure(error), { fallback: modelSettingsSaveFailed }), {
+        title: text('模型设置保存失败', 'Model settings could not be saved', 'モデル設定を保存できませんでした'),
+      })
       return false
     }
   },
@@ -154,7 +154,9 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
       return true
     } catch (error) {
       const { text } = useLocaleStore.getState()
-      alertError(settingsFailureText(caughtFailure(error)), { title: text('模型设置保存失败', 'Model settings could not be saved', 'モデル設定を保存できませんでした') })
+      alertError(failureText(currentInterfaceLocale(), caughtFailure(error), { fallback: modelSettingsSaveFailed }), {
+        title: text('模型设置保存失败', 'Model settings could not be saved', 'モデル設定を保存できませんでした'),
+      })
       return false
     }
   },
@@ -167,7 +169,9 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
       return true
     } catch (error) {
       const { text } = useLocaleStore.getState()
-      alertError(settingsFailureText(caughtFailure(error)), { title: text('分工设置没有保存', 'The stage setting was not saved', '工程別モデルの設定を保存できませんでした') })
+      alertError(failureText(currentInterfaceLocale(), caughtFailure(error), { fallback: note('分工设置没能保存，请再试一次。', 'The stage setting was not saved. Try again.', '工程別モデルの設定を保存できませんでした。もう一度お試しください。') }), {
+        title: text('分工设置没有保存', 'The stage setting was not saved', '工程別モデルの設定を保存できませんでした'),
+      })
       return false
     }
   },

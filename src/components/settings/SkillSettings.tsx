@@ -25,8 +25,8 @@ import { NativeSelect } from '../ui/NativeSelect'
 import { confirm as confirmAction } from '../ui/Confirm'
 import ProjectSettingsLock from './ProjectSettingsLock'
 import { useUnsavedSettings } from './unsaved-settings'
-import { authorError, displayedErrorMessage, IPC_HANDLER_FAILED, resultFailure } from '../../i18n/app-errors'
-import { note, type AuthorNote, type Failure } from '../../shared/failure'
+import { authorErrorOr, displayedErrorMessage, resultFailure } from '../../i18n/app-errors'
+import { note } from '../../shared/failure'
 import { SETTINGS_FIELD } from './settings-field'
 import { cn } from '../../lib/utils'
 
@@ -250,7 +250,7 @@ export default function SkillSettings() {
     setCandidate(null)
     try {
       const result = await ipc.invoke('skills:inspect-github', sourceUrl.trim())
-      if (!result.success || !result.inspection) throw skillError(result, note('Skill 检查失败', 'Skill inspection failed', 'Skill のチェックに失敗しました。'))
+      if (!result.success || !result.inspection) throw authorErrorOr(currentInterfaceLocale(), resultFailure(result), note('Skill 检查失败', 'Skill inspection failed', 'Skill のチェックに失敗しました。'))
       setCandidate({ origin: 'github', inspection: result.inspection })
     } catch (cause) {
       setError(displayedErrorMessage(currentInterfaceLocale(), cause))
@@ -266,7 +266,7 @@ export default function SkillSettings() {
       const result = await ipc.invoke('skills:pick-local', kind)
       if (result.success && result.cancelled) return
       setCandidate(null)
-      if (!result.success || !result.inspection) throw skillError(result, note('Skill 检查失败', 'Skill inspection failed', 'Skill のチェックに失敗しました。'))
+      if (!result.success || !result.inspection) throw authorErrorOr(currentInterfaceLocale(), resultFailure(result), note('Skill 检查失败', 'Skill inspection failed', 'Skill のチェックに失敗しました。'))
       setCandidate({ origin: 'local', inspection: result.inspection })
     } catch (cause) {
       setError(displayedErrorMessage(currentInterfaceLocale(), cause))
@@ -289,7 +289,7 @@ export default function SkillSettings() {
       const result = candidate.origin === 'local'
         ? await ipc.invoke('skills:install-local', candidate.inspection.candidateId)
         : await ipc.invoke('skills:install-github', candidate.inspection.sourceUrl)
-      if (!result.success) throw skillError(result, note('Skill 安装失败', 'Skill installation failed', 'Skill をインストールできませんでした。'))
+      if (!result.success) throw authorErrorOr(currentInterfaceLocale(), resultFailure(result), note('Skill 安装失败', 'Skill installation failed', 'Skill をインストールできませんでした。'))
       await reload()
       setCandidate(null)
       if (candidate.origin === 'github') setSourceUrl('')
@@ -338,7 +338,7 @@ export default function SkillSettings() {
         }
       }
       const result = await ipc.invoke('skills:uninstall-user', skill.metadata.name)
-      if (!result.success) throw skillError(result, note('Skill 卸载失败', 'Skill uninstall failed', 'Skill をアンインストールできませんでした。'))
+      if (!result.success) throw authorErrorOr(currentInterfaceLocale(), resultFailure(result), note('Skill 卸载失败', 'Skill uninstall failed', 'Skill をアンインストールできませんでした。'))
       await reload()
     } catch (cause) {
       setError(displayedErrorMessage(currentInterfaceLocale(), cause))
@@ -497,10 +497,4 @@ export default function SkillSettings() {
       </ProjectSettingsLock>
     </div>
   )
-}
-
-/** IPC_HANDLER_FAILED 只是笼统失败，让给这里的兜底句。 */
-function skillError(result: { failure?: Failure }, fallback: AuthorNote) {
-  const failure = resultFailure(result)
-  return authorError(currentInterfaceLocale(), failure && failure.code !== IPC_HANDLER_FAILED ? failure : { note: fallback })
 }

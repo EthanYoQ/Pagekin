@@ -69,6 +69,6 @@ describe('model settings refusals from the main process (#474 B6)', () => {
     invoke.mockImplementation(async (called: string) => (called.startsWith('llm:') ? { success: false, failure: { code: 'IPC_HANDLER_FAILED' } } : undefined))
     await expect(shownError('en-US', () => useLLMStore.getState().deleteModel('model-1'))).resolves.toBe('Could not delete the model.')
     await expect(shownError('zh-CN', () => useLLMStore.getState().setDefaultModel('model-1'))).resolves.toBe('没能保存默认模型，请再试一次。')
-    await expect(shownError('en-US', () => useLLMStore.getState().setStageModel('planning', 'model-1'))).resolves.toBe('Something unexpected went wrong. Try again.')
+    await expect(shownError('en-US', () => useLLMStore.getState().setStageModel('planning', 'model-1'))).resolves.toBe('The stage setting was not saved. Try again.')
   })
 })

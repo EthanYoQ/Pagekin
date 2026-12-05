@@ -1,6 +1,6 @@
 import type { FinalizationIpcResult } from '../../electron/services/finalization-service'
-import { authorError, IPC_HANDLER_FAILED, receivedIpcResult } from '../i18n/app-errors'
-import { note, type Failure } from '../shared/failure'
+import { authorError, receivedIpcResult } from '../i18n/app-errors'
+import { note } from '../shared/failure'
 import { getActiveProjectSessionContext, sameProjectSessionContext } from '../shared/project-session-context'
 import type { ProjectSessionContext } from '../shared/ipc-channels'
 import type { FinalizationSnapshot } from './finalization-snapshot'
@@ -8,11 +8,6 @@ import { currentInterfaceLocale } from '../stores/locale-store'
 
 interface AiNovelInvokeApi {
   invoke(channel: string, ...args: unknown[]): Promise<unknown>
-}
-
-/** 通用失败码说不出具体原因，让给各显示处自己的那句。 */
-export function finalizationFailure(result: FinalizationIpcResult): Failure | undefined {
-  return result.failure?.code === IPC_HANDLER_FAILED ? undefined : result.failure
 }
 
 function getAiNovelApi(): AiNovelInvokeApi {

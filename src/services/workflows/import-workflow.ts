@@ -10,7 +10,6 @@ import type { ImportGlobalFactsReceipt } from '../../shared/import-global-facts'
 import type { BlueprintRangeCommitReceipt } from '../../../electron/repositories/blueprint-repository'
 import type { FinalizedDraftImportReceipt } from '../../shared/finalized-draft-import'
 import { sameProjectSessionContext, projectSessionContextFromProject } from '../../shared/project-session-context'
-import { failureOr } from '../failure-reason'
 import { ipc } from '../ipc-client'
 import { useProjectStore } from '../../stores/project-store'
 import { currentInterfaceLocale } from '../../stores/locale-store'
@@ -27,7 +26,7 @@ import { retryDirectoryCharacterSync } from './directory-character-sync-recovery
 import type { WritingLanguage } from '../../shared/writing-language'
 import { countDraftUnits } from '../../shared/draft-units'
 import { note, type AuthorNote, type Failure } from '../../shared/failure'
-import { authorError, catalogNote, resultFailure } from '../../i18n/app-errors'
+import { authorError, authorErrorOr, catalogNote, failureOr, resultFailure } from '../../i18n/app-errors'
 import { errorLocaleForRun } from '../../i18n/core'
 import { FINALIZATION_SHARED_WRITE_RESOURCE_KINDS } from '../../shared/workflow-resource-claims'
 
@@ -324,10 +323,10 @@ function productionDependencies(
       return meta?.status === 'superseded'
     },
     publishAuthorChapter: async (chapter, draft, run) => {
-      const { finalizationFailure, retryFinalizationPublication } = await import('../finalization-client')
+      const { retryFinalizationPublication } = await import('../finalization-client')
       const result = await retryFinalizationPublication(draft.finalizationId, session)
       if (!result.success || result.publicationStatus !== 'published') {
-        throw authorError(context.interfaceLocale, finalizationFailure(result) ?? { note: catalogNote('error.importAuthorChapterPublishFailed', { number: chapter.number }) })
+        throw authorErrorOr(context.interfaceLocale, result.failure, catalogNote('error.importAuthorChapterPublishFailed', { number: chapter.number }))
       }
       callbacks.log(textForLocale(
         run.locale,

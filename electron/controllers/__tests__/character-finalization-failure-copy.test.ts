@@ -39,7 +39,7 @@ vi.mock('../kb-controller', () => ({ getEmbeddingConfig: () => null, getRerankCo
 import { registerGenerationController } from '../generation-controller'
 import { registerFinalizationController } from '../finalization-controller'
 import { ModelExecutionLeaseRegistry } from '../../services/model-execution-lease'
-import { appErrorMessage, displayedErrorMessage, receivedIpcResult, resultFailure } from '../../../src/i18n/app-errors'
+import { appErrorMessage, displayedErrorMessage, receivedIpcResult } from '../../../src/i18n/app-errors'
 import { workflowMainProcessError } from '../../../src/services/workflows/workflow-project-session'
 import type { Failure } from '../../../src/shared/failure'
 import type { InterfaceLocale } from '../../../src/i18n/types'
@@ -60,12 +60,9 @@ async function thrownText(pending: Promise<unknown>, locale: InterfaceLocale, sh
 }
 
 async function finalizationText(pending: Promise<unknown>, locale: InterfaceLocale, summary: typeof NOT_COMMITTED | typeof PUBLICATION_PENDING | typeof NOT_REPUBLISHED): Promise<string> {
-  const result = receivedIpcResult(await pending) as { success: boolean; failure?: Failure; error?: string }
+  const result = receivedIpcResult(await pending) as { success: boolean; failure?: Failure }
   expect(result.success).toBe(false)
-  const reason = 'failure' in result
-    ? (await import('../../../src/services/finalization-client')).finalizationFailure(result as never)
-    : resultFailure(result)
-  return workflowMainProcessError(shown(locale), reason, summary[0], summary[1], summary[2]).message
+  return workflowMainProcessError(shown(locale), result.failure, summary[0], summary[1], summary[2]).message
 }
 
 const NOT_COMMITTED = ['定稿事务未提交', 'The finalization transaction was not committed.', '定稿を確定できませんでした。'] as const

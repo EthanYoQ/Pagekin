@@ -790,10 +790,18 @@ function codeText(locale: ErrorDisplayLocale, code: string): string | undefined 
   return known
 }
 
+function explains(failure: Failure): boolean {
+  return Boolean(failure.note) || hasOwnErrorCopy(failure.code)
+}
+
+export function failureOr(fallback: AuthorNote, failure: Failure | undefined): Failure {
+  return failure && explains(failure) ? failure : { ...failure, note: fallback }
+}
+
 function sentences(locale: ErrorDisplayLocale, failure: Failure): string[] {
   const note = failure.note && noteText(locale, failure.note)
   const own = note ?? (failure.code ? codeText(locale, failure.code) : undefined)
-  const rest = failure.because ? sentences(locale, failure.because) : []
+  const rest = failure.because && explains(failure.because) ? sentences(locale, failure.because) : []
   return own === undefined || rest[0] === own ? rest : [own, ...rest]
 }
 
@@ -821,8 +829,9 @@ function unexplained(locale: ErrorDisplayLocale, failure: Failure | undefined, f
 
 /** 失败的唯一显示函数。认不出的失败（undefined）和没有说明、码也查不到的失败用通用说明。 */
 export function failureText(locale: ErrorDisplayLocale, failure: Failure | undefined, options: { fallback?: AuthorNote; join?: FailureJoin } = {}): string {
-  return (failure && authoredText(locale, failure, options.join))
-    ?? unexplained(locale, failure, options.fallback && noteText(locale, options.fallback))
+  const message = failure && authoredText(locale, failure, options.join)
+  if (message && failure && options.fallback && !explains(failure)) return noteText(locale, options.fallback) ?? message
+  return message ?? unexplained(locale, failure, options.fallback && noteText(locale, options.fallback))
 }
 
 export function authorError(locale: ErrorDisplayLocale, failure: Failure, options?: { cause?: unknown }): AuthorError {
@@ -836,7 +845,7 @@ export function writtenNote(sentence: string): AuthorNote {
 
 /** 说得清的失败照它说明，说不清时用 fallback 这句；选法与 failureText 的 fallback 相同。 */
 export function authorErrorOr(locale: ErrorDisplayLocale, failure: Failure | undefined, fallback: AuthorNote): AuthorError {
-  return authorError(locale, failure && authoredText(locale, failure) ? failure : { note: fallback })
+  return authorError(locale, failureOr(fallback, failure))
 }
 
 /** catch 处的严格解析：认不出的不造码也不造说明，原文只进控制台，同一个错误只记一次。 */
@@ -951,9 +960,12 @@ const DISPLAY_PREFIX = /^(?:Error invoking remote method '[^']+': )?(?:[A-Za-z]*
  * 其余（没登记的码、原文、空）用该处的兜底说明，没有兜底时用通用说明；原文只进控制台。
  */
 export function displayedErrorMessage(locale: ErrorDisplayLocale, error: unknown, fallback?: string): string {
-  if (error instanceof AuthorError) return authoredText(locale, error.failure) ?? unexplained(locale, error.failure, fallback)
   const known = knownAppErrorMessage(locale, error)
-  if (known) return known
+  if (known) {
+    const failure = fallback && failureOf(error)
+    return failure && !explains(failure) ? fallback : known
+  }
+  if (error instanceof AuthorError) return unexplained(locale, error.failure, fallback)
   const raw = strippedRaw(error)
   if (CODE_SHAPE.test(raw)) logUnregisteredCode(raw)
   else if (raw) warnOnce('未标记的失败，原文不显示：', typeof error === 'object' && error !== null ? error : raw)
