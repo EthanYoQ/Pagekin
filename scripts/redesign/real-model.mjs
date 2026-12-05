@@ -9,6 +9,7 @@ export const REAL_GENERATION_MODEL = 'deepseek-ai/DeepSeek-V4.1-Flash'
 export const REAL_MODEL_ENV = 'SILICONFLOW_GENERATION_MODEL'
 export const REAL_REASONING_ENV = 'SILICONFLOW_REASONING_OVERRIDE'
 export const REAL_EMBEDDING_MODEL = 'BAAI/bge-m3'
+export const REFUSED_ORIGIN = 'http://127.0.0.1:99'
 
 export function realModelProfiles(apiKey, generationModel = process.env[REAL_MODEL_ENV]?.trim() || REAL_GENERATION_MODEL) {
   const common = { provider: 'siliconflow', protocol: 'openai', baseUrl: REAL_BASE_URL, apiKey, temperature: 0.7 }
@@ -20,10 +21,11 @@ export function realModelProfiles(apiKey, generationModel = process.env[REAL_MOD
   }
 }
 
-export function fetchRoute(href, { fakePort, realOrigin }) {
+export function fetchRoute(href, { fakePort, realOrigin, refusedOrigin }) {
   const url = new URL(href)
   if (fakePort !== null && url.origin === `http://127.0.0.1:${fakePort}`) return 'pass'
   if (realOrigin !== null) return url.origin === realOrigin && url.pathname.startsWith('/v1/') ? 'pass' : 'refuse'
+  if (fakePort !== null && url.origin === refusedOrigin) return 'pass'
   if (fakePort !== null && url.origin === 'https://api.openai.com' && url.pathname.startsWith('/v1/')) return 'fake'
   return 'refuse'
 }

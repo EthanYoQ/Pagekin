@@ -10,6 +10,7 @@ import * as chapterView from './pages/chapter-view.mjs'
 import * as refs from './pages/refs.mjs'
 import * as runSheet from './pages/run-sheet.mjs'
 import * as stage from './pages/stage.mjs'
+import { REFUSED_ORIGIN } from './real-model.mjs'
 import { importMaterials } from './refs-scenarios.mjs'
 import { seedStageSample } from './scenarios.mjs'
 import { countUnits, STAGE_SAMPLE, stageChapterTitle } from './stage-sample.mjs'
@@ -257,7 +258,7 @@ export const X2_SCENARIOS = {
   } },
 
   'kb-embedding-unreachable': { model: true, setup: context => seedStageSample(context, { beforeReload: async ({ page, invoke }) => {
-    const model = { ...EMBEDDING_MODEL, id: 'kb-unreachable-embedding', name: '本机检索模型', provider: 'custom', baseUrl: 'http://127.0.0.1:99/v1', apiKey: '' }
+    const model = { ...EMBEDDING_MODEL, id: 'kb-unreachable-embedding', name: '本机检索模型', provider: 'custom', baseUrl: `${REFUSED_ORIGIN}/v1`, apiKey: '' }
     assert.equal((await invoke(page, 'llm:save-model', model)).success, true)
     assert.equal((await invoke(page, 'llm:set-default-embedding-model', model.id)).success, true)
   } }), run: async context => {

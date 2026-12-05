@@ -5,7 +5,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, it } from 'vitest'
-import { changedFiles, fetchRoute, filesContaining, fileStamps, guardFetch, REAL_MODEL_ENV, realModelProfiles, redactSecret, removeModelConfigs, removePath,
+import { changedFiles, fetchRoute, filesContaining, fileStamps, guardFetch, REAL_MODEL_ENV, realModelProfiles, redactSecret, REFUSED_ORIGIN, removeModelConfigs, removePath,
   summarizeModelRequests }
   from '../real-model.mjs'
 
@@ -33,6 +33,12 @@ it('假模型与无夹具的去向与原来一致', () => {
   assert.equal(fetchRoute('https://api.openai.com/models', FAKE), 'refuse')
   assert.equal(fetchRoute('https://api.siliconflow.cn/v1/chat/completions', FAKE), 'refuse')
   assert.equal(fetchRoute('https://api.openai.com/v1/chat/completions', NONE), 'refuse')
+})
+
+it('假模型模式放行拒连源，真实模式照旧拒绝', () => {
+  assert.equal(fetchRoute(`${REFUSED_ORIGIN}/v1/embeddings`, { ...FAKE, refusedOrigin: REFUSED_ORIGIN }), 'pass')
+  assert.equal(fetchRoute(`${REFUSED_ORIGIN}/v1/embeddings`, { ...REAL, refusedOrigin: REFUSED_ORIGIN }), 'refuse')
+  assert.equal(fetchRoute('http://127.0.0.1:98/v1/embeddings', { ...FAKE, refusedOrigin: REFUSED_ORIGIN }), 'refuse')
 })
 
 it('源码在主进程里重建后行为不变', () => {
