@@ -10,7 +10,7 @@ import type { ChapterBlueprint } from './directory-workflow'
 import { GenerateDraftCommand } from './commands/generate-draft.command'
 import type { SelectedCandidateDraft } from './chapter-materials'
 import { FinalizeChapterCommand, RunFinalizePostProcessCommand } from './commands/finalize-chapter.command'
-import { finalizationFailure, retryFinalizationPublication } from '../finalization-client'
+import { retryFinalizationPublication } from '../finalization-client'
 import type { Locale } from '../../i18n/types'
 import type { ProjectSessionContext } from '../../shared/ipc-channels'
 import { sameProjectPathKey } from '../../shared/project-session-context'
@@ -275,8 +275,8 @@ async function runOneBatchChapter(
       const publication = await retryFinalizationPublication(existingFinalizationId, projectSession)
       if (!publication.success) {
         throw publication.committed
-          ? workflowMainProcessError(context.interfaceLocale, finalizationFailure(publication), '定稿已提交、实体稿待发布', 'Finalization was committed, but manuscript publication is still pending.', '定稿は確定しましたが、原稿ファイルへの反映は保留中です。')
-          : workflowMainProcessError(context.interfaceLocale, finalizationFailure(publication), '实体稿没有重新发布', 'The manuscript was not published again.', '原稿ファイルは再公開されませんでした。')
+          ? workflowMainProcessError(context.interfaceLocale, publication.failure, '定稿已提交、实体稿待发布', 'Finalization was committed, but manuscript publication is still pending.', '定稿は確定しましたが、原稿ファイルへの反映は保留中です。')
+          : workflowMainProcessError(context.interfaceLocale, publication.failure, '实体稿没有重新发布', 'The manuscript was not published again.', '原稿ファイルは再公開されませんでした。')
       }
     }
     if (!saved?.postProcessComplete) {

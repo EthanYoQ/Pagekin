@@ -1,10 +1,10 @@
 import { create, type StateCreator } from 'zustand'
 import { ipc } from '../services/ipc-client'
 import { copyLocale, localize, resolveInterfaceLocale, selectCopy, storedInterfaceLocale, translate, type LocalizedText, type MessageKey, type MessageParams } from '../i18n/core'
-import { authorError, displayedErrorMessage, IPC_HANDLER_FAILED, resultFailure } from '../i18n/app-errors'
+import { authorErrorOr, displayedErrorMessage, resultFailure } from '../i18n/app-errors'
 import type { ErrorDisplayLocale, InterfaceLocale, Locale } from '../i18n/types'
 import type { GlobalConfig } from '../shared/ipc-channels'
-import type { Failure } from '../shared/failure'
+import { note, type Failure } from '../shared/failure'
 
 export interface LocaleDependencies {
   loadConfig: () => Promise<Partial<GlobalConfig>>
@@ -85,7 +85,7 @@ export function createLocaleState(dependencies: LocaleDependencies): StateCreato
         try {
           const result = await dependencies.saveLocale(locale)
           // 抛 AuthorError 而不是字符串：回退语言后再按回退后的界面语言说明原因。
-          if (!result.success) throw authorError(activeInterfaceLocale(get()), resultFailure(result) ?? { code: IPC_HANDLER_FAILED })
+          if (!result.success) throw authorErrorOr(activeInterfaceLocale(get()), resultFailure(result), note('界面语言没能保存，请再试一次。', 'The interface language was not saved. Try again.', '表示言語を保存できませんでした。もう一度お試しください。'))
           ledger.succeeded(save, locale)
         } catch (error) {
           ledger.failed(error)

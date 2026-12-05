@@ -265,16 +265,19 @@ describe('版本历史', () => {
       expect(success).toHaveBeenCalledWith('已新建草稿 v3，原有各稿都保留')
     })
 
-    it('本章已有一份正在改的重开稿：回退被拒，说明先定稿或放弃它', async () => {
+    it.each([
+      ['CHAPTER_REOPEN_ALREADY_OPEN', '这一章已有一份正在修改的重开稿'],
+      ['IPC_HANDLER_FAILED', '回退失败：出了意外问题，暂时说不清原因。请再试一次。'],
+    ] as const)('%s 时显示原因并保留定稿', async (code, expected) => {
       replacedFinal()
       const errors = vi.spyOn(toast, 'error')
       const base = invoke.getMockImplementation()!
       invoke.mockImplementation(async (channel, ...args) => channel === 'chapter:reopen'
-        ? { success: false, failure: { code: 'CHAPTER_REOPEN_ALREADY_OPEN' } }
+        ? { success: false, failure: { code } }
         : base(channel, ...args))
       await revertToFirst()
       await click('新建回滚草稿')
-      await vi.waitFor(() => expect(errors).toHaveBeenCalledWith(expect.stringContaining('这一章已有一份正在修改的重开稿')))
+      await vi.waitFor(() => expect(errors).toHaveBeenCalledWith(expect.stringContaining(expected)))
       expect(drafts).toHaveLength(2)
     })
 

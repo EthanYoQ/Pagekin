@@ -3,7 +3,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { diff_match_patch, DIFF_DELETE, DIFF_INSERT } from 'diff-match-patch'
 import { Check } from 'lucide-react'
 import { copyLocale, localize } from '../../i18n/core'
-import { errorCodeOf, IPC_HANDLER_FAILED, knownAppErrorMessage } from '../../i18n/app-errors'
+import { errorCodeOf, failureText, reasonOf } from '../../i18n/app-errors'
+import { note } from '../../shared/failure'
 import { createEditorInlineGeneration } from '../../services/editor-inline-generation'
 import { routeModelId } from '../../services/model-routing'
 import { getActiveProjectSessionContext } from '../../shared/project-session-context'
@@ -138,7 +139,7 @@ export default function InlineAnnotationReview({ before, after, annotations, onC
       update(piece.index, { value: candidate, busy: false, editing: false,
         error: overlap ? text('结果可能与相邻正文重复，请检查或编辑。', 'The result may repeat adjacent text; inspect or edit it.', '前後の本文と重複している可能性があります。確認して必要な箇所を編集してください。') : '' })
     } catch (cause) {
-      update(piece.index, { busy: false, error: errorCodeOf(cause) !== IPC_HANDLER_FAILED && knownAppErrorMessage(currentInterfaceLocale(), cause) || text('重新生成失败，请重试', 'Regeneration failed; try again', '再生成に失敗しました。再試行してください。') })
+      update(piece.index, { busy: false, error: failureText(currentInterfaceLocale(), reasonOf(cause), { fallback: note('重新生成失败，请重试', 'Regeneration failed; try again', '再生成に失敗しました。再試行してください。') }) })
     }
     finally { rerollClients.current.delete(client) }
   }

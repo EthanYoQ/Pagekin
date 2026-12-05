@@ -9,8 +9,7 @@ import { navigate } from '../../stores/navigation/navigation-intents'
 import { toast } from '../ui/Toast'
 import { actionToast, type ActionToastAction } from '../ui/ActionToast'
 import { chapterLabel } from '../../shared/chapter-label'
-import { authorError, caughtFailure, failureText, reasonOf, resultFailure } from '../../i18n/app-errors'
-import { failureOr } from '../../services/failure-reason'
+import { authorError, caughtFailure, failureOr, failureText, reasonOf, resultFailure } from '../../i18n/app-errors'
 import { draftWriteFailure } from '../../services/draft-write-failure'
 import { note, type Failure } from '../../shared/failure'
 import {
@@ -28,7 +27,7 @@ import { isRevisionSourceCurrent, refreshChapterFacts } from '../../stores/navig
 import { readResourceContent } from '../../services/resource-protocol'
 import { markRestoredPublished, restoredPublicationKey, useRestoredPublicationStore } from '../../stores/restored-publication-store'
 import { ipc } from '../../services/ipc-client'
-import { finalizationFailure, retryFinalizationPublication } from '../../services/finalization-client'
+import { retryFinalizationPublication } from '../../services/finalization-client'
 import { captureFinalizationSnapshot } from '../../services/finalization-snapshot'
 import { countDraftUnits } from '../../shared/draft-units'
 import { globalEventBus } from '../../shared/event-bus'
@@ -503,7 +502,7 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
       const result = await retryFinalizationPublication(finalizationId, projectSession)
       if (!isProjectSessionCurrent(projectSession)) return
       if (!result.success) {
-        throw authorError(currentInterfaceLocale(), failureOr(note('实体稿发布仍未完成', 'Manuscript publication is not complete.', '原稿ファイルの公開がまだ完了していません。'), finalizationFailure(result)))
+        throw authorError(currentInterfaceLocale(), failureOr(note('实体稿发布仍未完成', 'Manuscript publication is not complete.', '原稿ファイルの公開がまだ完了していません。'), result.failure))
       }
       useEditorStore.setState(state => ({
         tabs: state.tabs.map(tab => tab.id === tabId
