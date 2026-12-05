@@ -59,6 +59,11 @@ describe('macOS ARM64 cloud build workflow contract', () => {
     }
   })
 
+  it.each([workflowPath, x64WorkflowPath])('gives renderer browser tests a 30-minute evidence budget in %s', (file) => {
+    const browserTests = namedStep(readRequired(file), 'Run renderer browser tests')
+    expect(browserTests).toContain("AI_NOVEL_RELEASE_EVIDENCE_COMMAND_TIMEOUT_MS: '1800000'")
+  })
+
   it('binds an explicit frozen release/profile contract before installing dependencies', () => {
     const workflow = readRequired(workflowPath)
     for (const input of ['expected_sha', 'release_tag', 'release_version', 'profile_path']) {

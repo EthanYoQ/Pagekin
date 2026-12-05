@@ -246,6 +246,9 @@ describe('Windows cloud build workflow contract', () => {
       expect(step).toContain('-- "$env:ComSpec" /d /s /c')
       expect(step).toContain(`"${fixedCommand}"`)
     }
+    for (const step of [browserTest, build]) {
+      expect(step).toContain("AI_NOVEL_RELEASE_EVIDENCE_COMMAND_TIMEOUT_MS: '2700000'")
+    }
     expect(finalize).toContain('release-evidence-v2.mjs finalize --platform windows')
     expect(finalize).toContain('--release-root "release/$version"')
     expect(finalize).toContain('verify-bundle --platform windows')
