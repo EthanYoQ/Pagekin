@@ -49,6 +49,8 @@ Pagekin is maintained by EthanYoQ and is open source under GPL-3.0. The [officia
 >
 > See the [1.5.0 release notes](https://github.com/EthanYoQ/Pagekin/releases/tag/v1.5.0) for details.
 
+Try the [fiction workbench](docs/examples/fiction-workbench/README.md) with a scene of your own. Each exercise runs locally: check chapter headings, trace a missing handoff, compare drafts, or verify an exported table of contents.
+
 ## What it does
 
 Pagekin works in the order a novel gets written: you are the author, it is your page. Each step is saved in the book and feeds the next one. AI drafts, and you confirm every step.

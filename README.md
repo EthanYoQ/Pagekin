@@ -53,6 +53,8 @@
 >
 > 完整说明见 [1.5.0 发布说明](https://github.com/EthanYoQ/Pagekin/releases/tag/v1.5.0)。
 
+带一段自己的正文，打开[长篇小说作者练习室](docs/examples/fiction-workbench/README.md)。可以在本地核对章标题、追踪道具交接、逐段比较修稿，或检查导出目录。
+
 ## 它能做什么
 
 书童按写一本小说的顺序工作：你是作者，它是书童。每一步的结果都存进作品，下一步接着用。AI 负责起草，每一步由你确认。
