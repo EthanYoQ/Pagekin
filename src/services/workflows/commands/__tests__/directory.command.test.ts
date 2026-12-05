@@ -974,6 +974,20 @@ describe('GenerateDirectoryCommand', () => {
   })
 
   it.each([
+    ['zh-CN', '蓝图生成失败：出了意外问题，暂时说不清原因。请再试一次。'],
+    ['en-US', 'Blueprint generation failed. Something unexpected went wrong. Try again.'],
+  ] as const)('蓝图生成失败说不清原因时接重试句（%s）', async (uiLocale, expected) => {
+    stubIpcInvoke(successfulCommitHandler())
+    const session = generationSession(async () => { throw Object.assign(new Error('handler crashed'), { code: 'IPC_HANDLER_FAILED' }) })
+    const command = new GenerateDirectoryCommand({ mode: 'full', count: 1 }, projectSnapshot,
+      { createRuntime: vi.fn(async () => testRuntime(session)) })
+    const failure = await command.execute({
+      step: {}, context: { ...workflowContext(), uiLocale, interfaceLocale: shown(uiLocale) }, callbacks: stepCallbacks(),
+    }).then(() => null, error => error as Error)
+    expect(failure?.message).toBe(expected)
+  })
+
+  it.each([
     ['zh-CN', 'GENERATION_CONTEXT_LENGTH_EXCEEDED', '已保存第 1–2 章完整蓝图。第 3–5 章的请求超出了模型能接受的长度，这几章没有生成。请换用上下文更长的模型、调低最大输出 Tokens 或精简要求，再生成这几章。'],
     ['en-US', 'GENERATION_CONTEXT_LENGTH_EXCEEDED', 'Saved complete blueprints for chapters 1–2. The request for chapters 3–5 was longer than the model accepts, so those chapters were not generated. Switch to a model with a longer context, lower Max output tokens, or shorten the request, then generate them again.'],
     ['zh-CN', 'PROVIDER_REQUEST_FAILED', '已保存第 1–2 章完整蓝图；第 3–5 章未完成。原运行的候选与失败原因已保留。'],
