@@ -4,6 +4,7 @@ import type { WorkflowDefinition } from '../../stores/workflow-store'
 import { workflowResourceKey } from '../../stores/workflow-store'
 import { ipc } from '../ipc-client'
 import { useLocaleStore } from '../../stores/locale-store'
+import { localize } from '../../i18n/core'
 import { createMainGenerationTransport } from '../generation/main-generation-transport'
 import { DRAFT_VISIBLE_TEXT_VERSION, isDraftVisibleTextVersion } from '../../shared/draft-visible-text'
 import { GenerateDraftCommand } from './commands/generate-draft.command'
@@ -15,6 +16,7 @@ export async function createDraftRecoveryWorkflow(
   selectedHandle: MainGenerationRunHandle,
   selectedArtifactIds?: readonly string[],
 ): Promise<WorkflowDefinition> {
+  const uiLocale = useLocaleStore.getState().locale
   const session = Object.freeze({ ...projectSession })
   const transport = createMainGenerationTransport(() => session)
   let handle = Object.freeze({ ...selectedHandle })
@@ -59,7 +61,9 @@ export async function createDraftRecoveryWorkflow(
   const command = new GenerateDraftCommand({ ...info, projectPath: session.projectPath, wordsTarget: target } as ChapterInfo,
     { resumeHandle: handle, selectedCandidateDrafts })
   return {
-    type: 'chapter_creation', title: `第 ${info.chapterNumber} 章 · 继续正文`, projectPath: session.projectPath,
+    type: 'chapter_creation', uiLocale,
+    title: localize(uiLocale, `第 ${info.chapterNumber} 章 · 继续正文`, `Chapter ${info.chapterNumber} · Continue draft`),
+    projectPath: session.projectPath,
     projectSession: session, generationModelId: recovery.modelId, chapterWordsTarget: target,
     resourceKeys: [workflowResourceKey('chapter', info.chapterNumber)],
     backgroundNotice: { stage: 'draft', chapterNumber: Number(info.chapterNumber) },
