@@ -451,7 +451,11 @@ async function loadOrRegisterLegacyRegistry(
     const spaces = stored.spaces.filter(space => space.status !== 'building' || tableNames.includes(space.tableName))
     if (spaces.length === stored.spaces.length) return stored
     const pruned = { ...stored, spaces }
-    writeRegistry(projectPath, pruned)
+    try {
+      writeRegistry(projectPath, pruned)
+    } catch (error) {
+      console.warn('[AI Novel VectorStore] 剪掉已删的嵌入代际后写回失败', error)
+    }
     return pruned
   }
 
