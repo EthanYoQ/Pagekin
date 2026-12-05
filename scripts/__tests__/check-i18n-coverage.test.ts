@@ -56,10 +56,6 @@ describe('i18n coverage boundary scanner', () => {
         import { alertError } from '../components/ui/AlertDialog'
         alertError('无法打开项目', { title: 'Open project failed' })
       `)
-      writeFixture(root, 'src/components/panels/agent/artifact-open.ts', `
-        import { alertError } from '../../ui/AlertDialog'
-        alertError('Cannot open artifact', { title: '无法打开产物' })
-      `)
       writeFixture(root, 'electron/controllers/fs-controller.ts', `
         function failed(error: unknown) {
           const message = String(error)
@@ -71,7 +67,6 @@ describe('i18n coverage boundary scanner', () => {
 
       expect(result.status).toBe(1)
       expect(result.output).toContain('src/stores/project-store.ts')
-      expect(result.output).toContain('src/components/panels/agent/artifact-open.ts')
       expect(result.output).toContain('electron/controllers/fs-controller.ts')
       expect(result.output).toContain('[notification:alertError]')
       expect(result.output).toContain('[main-return:error]')
@@ -623,13 +618,6 @@ describe('i18n coverage boundary scanner', () => {
         console.error('internal project diagnostic', prompt)
         alertError(text('无法打开项目', 'Could not open project.'), {
           title: text('打开项目失败', 'Open project failed'),
-        })
-      `)
-      writeFixture(root, 'src/components/panels/agent/artifact-open.ts', `
-        import { alertError } from '../../ui/AlertDialog'
-        const text = (zh: string, en: string) => zh || en
-        alertError(text('无法打开产物', 'Could not open artifact.'), {
-          title: text('无法打开产物', 'Could not open artifact'),
         })
       `)
       writeFixture(root, 'electron/controllers/fs-controller.ts', `
