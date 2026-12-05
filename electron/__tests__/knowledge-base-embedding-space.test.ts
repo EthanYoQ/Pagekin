@@ -27,6 +27,7 @@ import {
   getChunksWithoutVectors,
   getConnection,
   getEmbeddingSpaces,
+  getStats,
   listDocuments,
   search,
 } from '../vector-store'
@@ -312,7 +313,7 @@ describe('知识库嵌入空间回填', () => {
   const modelA = { provider: 'openai', baseUrl: 'https://embedding.example/v1', apiKey: 'test-key-not-persisted', modelName: 'model-a' }
   const spaceA = { modelFingerprint: 'openai|https://embedding.example/v1|model-a', distanceMetric: 'l2' }
 
-  async function projectWithStaleBuildingGeneration(prefix: string): Promise<string> {
+  async function projectWithBuildingGeneration(prefix: string): Promise<string> {
     const projectPath = fs.mkdtempSync(path.join(path.resolve('.runtime/.cache'), prefix))
     projects.push(projectPath)
     prepareCanonicalStorageFixture(projectPath)
@@ -321,10 +322,91 @@ describe('知识库嵌入空间回填', () => {
     expect(await addChunks(projectPath, 'fts-doc', 'fts.txt', ['第二段'])).toEqual({ success: true, chunkCount: 1 })
     expect(await addChunks(projectPath, 'later-doc', 'later.txt', ['第三段'], embedding)).toEqual({ success: true, chunkCount: 1 })
     generateEmbeddingsMock.mockImplementation(async (texts: string[]) => texts.map(() => [0.1, 0.2, 0.3]))
-    await expect(backfillVectors(projectPath, 'openai', modelA)).resolves.toEqual({ success: true, processed: 3, failed: 0 })
+    return projectPath
+  }
+
+  async function projectWithStaleBuildingGeneration(prefix: string): Promise<string> {
+    const projectPath = await projectWithBuildingGeneration(prefix)
+    const [oldSpace] = (await getEmbeddingSpaces(projectPath)).spaces
+    const db = await getConnection(projectPath)
+    const dropTable = db.dropTable.bind(db)
+    const drop = vi.spyOn(db, 'dropTable').mockImplementation(async tableName => {
+      if (tableName === oldSpace.tableName) throw new Error('旧表删除失败')
+      return dropTable(tableName)
+    })
+    try {
+      await expect(backfillVectors(projectPath, 'openai', modelA)).resolves.toEqual({ success: true, processed: 3, failed: 0 })
+    } finally {
+      drop.mockRestore()
+    }
     expect((await getEmbeddingSpaces(projectPath)).spaces.map(space => space.status)).toEqual(['building', 'active'])
     return projectPath
   }
+
+  it('重建成功后删除同身份的旧 building 注册项和表目录，保留其他模型的 inactive 代际', async () => {
+    const projectPath = await projectWithBuildingGeneration('ai-novel-kb-clean-building-')
+    const spaceB = { ...spaceA, modelFingerprint: 'openai|https://embedding.example/v1|model-b' }
+    await expect(backfillVectors(projectPath, 'openai', { ...modelA, modelName: 'model-b' }))
+      .resolves.toEqual({ success: true, processed: 3, failed: 0 })
+    expect(await addChunks(projectPath, 'new-doc', 'new.txt', ['新增正文'])).toEqual({ success: true, chunkCount: 1 })
+    const [oldSpace, otherSpace] = (await getEmbeddingSpaces(projectPath)).spaces
+    expect(oldSpace).toMatchObject({ ...spaceA, status: 'building' })
+    expect(otherSpace).toMatchObject({ ...spaceB, status: 'inactive' })
+    const directory = path.join(projectPath, '.ai-novel', 'lancedb', `${oldSpace.tableName}.lance`)
+    expect(fs.statSync(directory).isDirectory()).toBe(true)
+
+    await expect(backfillVectors(projectPath, 'openai', modelA)).resolves.toEqual({ success: true, processed: 4, failed: 0 })
+    const registry = await getEmbeddingSpaces(projectPath)
+    expect(registry.spaces).toEqual([otherSpace, expect.objectContaining({ ...spaceA, status: 'active', generation: registry.activeGeneration })])
+    const tables = await (await getConnection(projectPath)).tableNames()
+    expect(tables).not.toContain(oldSpace.tableName)
+    expect(tables).toContain(otherSpace.tableName)
+    expect(fs.existsSync(directory)).toBe(false)
+  })
+
+  it('旧 building 表删除失败时新 active 仍可检索，下次成功重建会清掉旧表和注册项', async () => {
+    const projectPath = await projectWithStaleBuildingGeneration('ai-novel-kb-retry-building-')
+    const [oldSpace, active] = (await getEmbeddingSpaces(projectPath)).spaces
+    const db = await getConnection(projectPath)
+    expect(await db.tableNames()).toEqual(expect.arrayContaining([oldSpace.tableName, active.tableName]))
+    await expect(search(projectPath, '无关查询词', { queryVector: [0.1, 0.2, 0.3], embeddingSpace: spaceA }, 5))
+      .resolves.toEqual(expect.arrayContaining([expect.objectContaining({ text: '第二段', fileName: 'fts.txt' })]))
+
+    generateEmbeddingsMock.mockRejectedValueOnce(new Error('embedding unavailable'))
+    await expect(importText('新增正文', 'new.txt', projectPath, 'openai', modelA)).resolves.toMatchObject({ success: true, chunkCount: 1 })
+    expect((await getEmbeddingSpaces(projectPath)).activeGeneration).toBeNull()
+    await expect(backfillVectors(projectPath, 'openai', modelA)).resolves.toEqual({ success: true, processed: 4, failed: 0 })
+    expect((await getEmbeddingSpaces(projectPath)).spaces.map(space => space.tableName)).not.toContain(oldSpace.tableName)
+    expect(await db.tableNames()).not.toContain(oldSpace.tableName)
+  })
+
+  it('旧 building 表已删、注册项没来得及移除时，缺索引计数与带向量导入照常可用，注册项被收掉', async () => {
+    const projectPath = await projectWithStaleBuildingGeneration('ai-novel-kb-dangling-building-')
+    const [oldSpace] = (await getEmbeddingSpaces(projectPath)).spaces
+    const db = await getConnection(projectPath)
+    await db.dropTable(oldSpace.tableName)
+    generateEmbeddingsMock.mockRejectedValueOnce(new Error('embedding unavailable'))
+    await expect(importText('新增正文', 'new.txt', projectPath, 'openai', modelA)).resolves.toMatchObject({ success: true, chunkCount: 1 })
+
+    await expect(getVectorlessCount(projectPath, 'openai', modelA)).resolves.toEqual({ count: 4 })
+    expect(await addChunks(projectPath, 'vector-doc', 'vector.txt', ['第五段'], { vectors: [[0.1, 0.2, 0.3]], embeddingSpace: spaceA }))
+      .toEqual({ success: true, chunkCount: 1 })
+    expect((await getEmbeddingSpaces(projectPath)).spaces.map(space => space.tableName)).not.toContain(oldSpace.tableName)
+  })
+
+  it('剪掉悬空 building 项的写回失败时，检索仍走 active 向量，统计仍显示有向量', async () => {
+    const projectPath = await projectWithStaleBuildingGeneration('ai-novel-kb-dangling-write-fail-')
+    const [oldSpace] = (await getEmbeddingSpaces(projectPath)).spaces
+    await (await getConnection(projectPath)).dropTable(oldSpace.tableName)
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw new Error('EPERM') })
+    try {
+      await expect(search(projectPath, '无关查询词', { queryVector: [0.1, 0.2, 0.3], embeddingSpace: spaceA }, 5))
+        .resolves.toEqual(expect.arrayContaining([expect.objectContaining({ text: '第二段', fileName: 'fts.txt' })]))
+      await expect(getStats(projectPath)).resolves.toMatchObject({ hasVectors: true, totalChunks: 3 })
+    } finally {
+      rename.mockRestore()
+    }
+  })
 
   it('同一模型留着未完成的旧代际时，重建成功后缺索引段数按 active 代际算为 0', async () => {
     const projectPath = await projectWithStaleBuildingGeneration('ai-novel-kb-vectorless-building-')

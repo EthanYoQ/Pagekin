@@ -447,7 +447,17 @@ async function loadOrRegisterLegacyRegistry(
   tableNames: string[],
 ): Promise<EmbeddingSpaceRegistry> {
   const stored = readRegistry(projectPath)
-  if (stored) return stored
+  if (stored) {
+    const spaces = stored.spaces.filter(space => space.status !== 'building' || tableNames.includes(space.tableName))
+    if (spaces.length === stored.spaces.length) return stored
+    const pruned = { ...stored, spaces }
+    try {
+      writeRegistry(projectPath, pruned)
+    } catch (error) {
+      console.warn('[AI Novel VectorStore] 剪掉已删的嵌入代际后写回失败', error)
+    }
+    return pruned
+  }
 
   const registry = await inferLegacyRegistry(db, tableNames)
   if (registry.spaces.length > 0) {
@@ -924,6 +934,28 @@ async function rebuildPlannedEmbeddingSpaceInternal(
       spaces: [...registry.spaces.map(space => ({ ...space })), newSpace],
     }, newSpace.generation)
     writeRegistry(projectPath, nextRegistry)
+    const staleSpaces = nextRegistry.spaces.filter(space =>
+      space.status === 'building'
+      && space.modelFingerprint === plan.identity.modelFingerprint
+      && space.distanceMetric === plan.identity.distanceMetric
+      && space.vectorDimension === plan.vectorDimension,
+    )
+    const removed = new Set<EmbeddingSpace>()
+    for (const space of staleSpaces) {
+      try {
+        if (tableNames.includes(space.tableName)) await db.dropTable(space.tableName)
+        removed.add(space)
+      } catch (error) {
+        console.warn('[AI Novel VectorStore] 删除旧嵌入表失败', space.tableName, error)
+      }
+    }
+    if (removed.size > 0) {
+      try {
+        writeRegistry(projectPath, { ...nextRegistry, spaces: nextRegistry.spaces.filter(space => !removed.has(space)) })
+      } catch (error) {
+        console.warn('[AI Novel VectorStore] 清理旧嵌入代际失败', error)
+      }
+    }
     return { success: true, count: records.length }
   } catch (error) {
     if (tableCreated && db && newSpace) {
