@@ -358,11 +358,11 @@ export const REFS_SCENARIOS = {
     await openNewModelForm(page)
     const combobox = page.locator('input[role="combobox"]')
     const fieldOrder = await combobox.evaluate(input => {
-      const form = input.closest('.rounded-xl')
+      const form = input.closest('div:has(> h3)')
       return Array.from(form?.querySelectorAll('label') ?? []).map(label => label.textContent?.trim())
         .filter(label => ['服务商', '调用协议', 'base_url', 'API Key', 'model（模型名称）'].includes(label))
     })
-    await combobox.evaluate(element => element.closest('.rounded-xl')?.scrollIntoView({ block: 'start' }))
+    await combobox.evaluate(element => element.closest('div:has(> h3)')?.scrollIntoView({ block: 'start' }))
     const draft = { modelName: await combobox.inputValue(), saveHint: await page.getByText(/^保存前还需填写：/u).innerText() }
     await shoot('models-name-new')
     assert.deepEqual(fieldOrder, ['服务商', '调用协议', 'base_url', 'API Key', 'model（模型名称）'])
@@ -370,7 +370,7 @@ export const REFS_SCENARIOS = {
     assert.equal(draft.saveHint, '保存前还需填写：API Key、模型名称。')
     await page.getByRole('button', { name: '展开候选模型', exact: true }).click()
     await page.getByRole('status').filter({ hasText: '获取模型列表' }).waitFor({ state: 'visible' })
-    await combobox.evaluate(element => element.closest('.rounded-xl')?.scrollIntoView({ block: 'start' }))
+    await combobox.evaluate(element => element.closest('div:has(> h3)')?.scrollIntoView({ block: 'start' }))
     await page.mouse.move(0, 0)
     const observed = { fieldOrder, ...draft, options: await page.getByRole('listbox', { name: '候选模型' }).getByRole('option').count(),
       status: await page.getByRole('status').filter({ hasText: '获取模型列表' }).innerText(),
@@ -407,7 +407,7 @@ export const REFS_SCENARIOS = {
     const status = page.getByText('鉴权失败：请检查 API Key。手工模型 ID 仍可使用。', { exact: true })
     await status.waitFor({ state: 'visible', timeout: 15_000 })
     await page.getByRole('button', { name: '展开候选模型', exact: true }).click()
-    await page.locator('input[role="combobox"]').evaluate(element => element.closest('.rounded-xl')?.scrollIntoView({ block: 'start' }))
+    await page.locator('input[role="combobox"]').evaluate(element => element.closest('div:has(> h3)')?.scrollIntoView({ block: 'start' }))
     await page.mouse.move(0, 0)
     const observed = { status: await status.innerText(),
       options: await page.getByRole('listbox', { name: '候选模型' }).getByRole('option').count() }
@@ -443,7 +443,7 @@ export const REFS_SCENARIOS = {
     const layout = await context.page.evaluate(() => {
       const list = document.querySelector('[role="listbox"]')?.getBoundingClientRect()
       const input = document.querySelector('input[role="combobox"]')
-      const form = input?.closest('.rounded-xl')?.getBoundingClientRect()
+      const form = input?.closest('div:has(> h3)')?.getBoundingClientRect()
       const refresh = document.querySelector('button[aria-label="获取模型列表"]')
       const option = document.querySelector('[role="option"]')
       return { listRight: list?.right, listHeight: list?.height, formRight: form?.right, pageScrollWidth: document.documentElement.scrollWidth,
