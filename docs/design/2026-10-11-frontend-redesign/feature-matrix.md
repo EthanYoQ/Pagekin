@@ -280,7 +280,7 @@
 
 | ID | 功能 | 当前入口 | 前置条件/状态依赖 | 备注 | 新位置（纸墨外壳规范入口；验证截图） |
 |---|---|---|---|---|---|
-| F-193 | 打开 AI Agent 聊天面板 | layout/RightToolWindowBar.tsx:49；src/stores/layout-store.ts:98（默认 rightView 为 agent）；src/App.tsx:273 | 无 | 需求表第 1、2 项 | 随聊天隐藏（ADR-0008），代码保留 |
+| F-193 | 打开 AI Agent 聊天面板 | layout/RightToolWindowBar.tsx:49；src/stores/layout-store.ts:98（默认 rightView 为 agent）；src/App.tsx:273 | 无 | 需求表第 1、2 项 | 随聊天隐藏（ADR-0008），代码已删除（ADR-0060） |
 | F-194 | AI 输出“切换回 Agent” | panels/AIOutputPanel.tsx:253 | AI 输出面板 | 需求表第 3 项；它也是 AI 输出头部唯一的关闭样式按钮 | 随聊天隐藏（ADR-0008），代码保留 |
 | F-195 | 助手任务恢复：复制回复、恢复此助手任务（跳回聊天） | panels/AIOutputPanel.tsx:401，panels/AIOutputPanel.tsx:402 | 有中断的助手任务 | 需求表第 4 项 | 随聊天隐藏（ADR-0008），代码保留 |
 | F-196 | 新建对话、历史对话、选择/删除对话 | panels/agent/AgentHeader.tsx:71，panels/agent/AgentHeader.tsx:80，panels/agent/AgentConversation.tsx:279，panels/agent/AgentConversation.tsx:327 | 聊天面板 | 无 | 随聊天隐藏（ADR-0008），代码保留 |

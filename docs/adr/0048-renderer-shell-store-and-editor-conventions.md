@@ -17,10 +17,6 @@
 - `unsubActionToast`：C) 工作流完成时弹出 ActionToast 通知（不依赖任何面板状态）
 - App 卸载时销毁 ProjectService（开发环境 HMR 时会触发）
 
-### `src/hooks/useOutsideClick.ts`
-
-- `useOutsideClick`：点击目标元素外部时触发 handler @param ref 需要检测的目标元素 ref @param handler 点击外部时的回调 @param enabled 是否启用（默认 true）。可传入 showMenu 状态，菜单关闭时暂停监听以减少 document 事件开销 使用示例： ```tsx const menuRef = useRef<HTMLDivElement>(null) const [open, setOpen] = useState(false) useOutsideClick(menuRef, () => setOpen(false), open) ```
-
 ### `src/main.tsx`
 
 - 纸墨样式只在入口引入：原语组件不带样式副作用，Node 侧打包（如真实供应商资格脚本）才能引用它们。
