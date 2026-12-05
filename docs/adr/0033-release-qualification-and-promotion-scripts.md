@@ -70,3 +70,9 @@
 
 - Canonical search keeps the same unqualified-project boundary as its registry read.
 - Mirror schema-only app upgrades first so this assertion keeps testing the independent Unicode count migration rather than stopping at a new column.
+
+## 余下文件口径（注释清理 #852 第 8 个 PR，.cs、.m、.sql 与 #971、#1038 动过的文件）
+
+### `electron/__tests__/package-contract.test.ts`
+
+- `blocks direct Windows artifact builds outside the release gate`：子进程只给最小环境，避免 Windows 对大小写不敏感的继承变量产生重复键并污染断言。

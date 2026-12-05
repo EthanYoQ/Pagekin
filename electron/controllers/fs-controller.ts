@@ -28,15 +28,12 @@ function assertProjectFileOperation(
   expectedProjectPath: string,
   mode: 'existing' | 'writable',
 ): SecureFileCapability {
-  // 每次真正触碰文件系统前都以调用时冻结的完整租约重新认证。不能只比较
-  // 路径：同一路径重新打开会得到新 lease，旧请求必须在 mutex 中失败。
   const active = projectAccess.assertCurrentProjectContext(context, getCurrentProjectPath())
   assertRequiredExpectedProjectPath(active.rootPath, expectedProjectPath)
   assertProjectFilePath(filePath, active.rootPath, mode)
   return createSecureFileCapability(active.rootPath, filePath)
 }
 
-// 全局文件操作锁（按文件绝对路径分配 Mutex 队列）
 const fileMutexMap = new Map<string, Promise<void>>()
 
 type ProjectFilesystemHandler<Args extends unknown[] = unknown[]> = (
@@ -76,7 +73,6 @@ function accessFailure(error: unknown): WireFailure | undefined {
   return code && ACCESS_CODES.has(code) ? { code } : undefined
 }
 
-/** Do not expose filesystem paths or raw Node errors across the IPC boundary. */
 function projectFilesystemFailure(
   channel: string,
   error: unknown,
@@ -128,9 +124,7 @@ function registerFilesystemHandler<Args extends unknown[]>(
   })
 }
 
-/** 互斥锁执行器：确保同一文件的读写完全串行排队 */
 async function withFileMutex<T>(filePath: string, task: () => Promise<T>): Promise<T> {
-  // Normalize path across OS
   const normalPath = path.resolve(filePath)
   const previousTask = fileMutexMap.get(normalPath) || Promise.resolve()
   
@@ -141,14 +135,12 @@ async function withFileMutex<T>(filePath: string, task: () => Promise<T>): Promi
     return task()
   })()
 
-  // 缓存 stored promise 引用，供 finally 比较用
   const stored = currentTask.then(() => {}).catch(() => {})
   fileMutexMap.set(normalPath, stored)
   
   try {
     return await currentTask
   } finally {
-    // 垃圾回收防御：如果当前任务是最后在等待的，则移除记录
     if (fileMutexMap.get(normalPath) === stored) {
       fileMutexMap.delete(normalPath)
     }
@@ -198,9 +190,7 @@ async function readDirRecursive(
 export function registerFSController(
   fileSystem: WindowsSafeFileSystem = windowsSafeFileSystem,
 ) {
-  // 所有项目 fs:* 通道统一以当前租约与 canonical 项目根为权限边界。
   const project = { handle: registerFilesystemHandler }
-  // 安全的异步读取
   project.handle('fs:read-file', async (
     _event,
     context: ProjectSessionContext,
@@ -220,7 +210,6 @@ export function registerFSController(
     }
   })
 
-  // 跨平台绝对安全异步写入（防踩空）
   project.handle('fs:write-file', async (
     _event,
     context: ProjectSessionContext,
@@ -233,13 +222,9 @@ export function registerFSController(
         assertProjectFileOperation(context, filePath, expectedProjectPath, 'writable')
         return await withFileMutex(filePath, async () => {
           const target = assertProjectFileOperation(context, filePath, expectedProjectPath, 'writable')
-          // Both mkdir and replacement operate from the same type of bound
-          // directory handle. Revalidate the full lease after each await.
           await fileSystem.mkdir(parentCapability(target))
           assertProjectFileOperation(context, filePath, expectedProjectPath, 'writable')
           await fileSystem.writeTextAtomically(target, content, () => {
-            // The helper has the temp file and parent directory handles open at
-            // this exact commit point; an old lease must not replace a file.
             assertProjectFileOperation(context, filePath, expectedProjectPath, 'writable')
           })
           outcome.commitState = 'committed'
@@ -260,7 +245,6 @@ export function registerFSController(
     dirPath: string,
     expectedProjectPath: string,
   ): Promise<FileNode[]> => {
-    // 不把生产读取错误伪装成“空目录”；调用方需要区分真实空项目与读取失败。
     try {
       const directory = assertProjectFileOperation(context, dirPath, expectedProjectPath, 'existing')
       const tree = await readDirRecursive(fileSystem, directory)
