@@ -64,6 +64,14 @@ describe('macOS ARM64 cloud build workflow contract', () => {
     expect(browserTests).toContain("AI_NOVEL_RELEASE_EVIDENCE_COMMAND_TIMEOUT_MS: '1800000'")
   })
 
+  it.each([workflowPath, x64WorkflowPath])('lets explicit evidence command budgets expire before the job limit in %s', (file) => {
+    const workflow = readRequired(file)
+    const jobMinutes = Number(workflow.match(/^\s+timeout-minutes: (\d+)\s*$/m)?.[1])
+    const commandMinutes = [...workflow.matchAll(/AI_NOVEL_RELEASE_EVIDENCE_COMMAND_TIMEOUT_MS: '(\d+)'/g)]
+      .reduce((total, match) => total + Number(match[1]) / 60_000, 0)
+    expect(jobMinutes).toBeGreaterThan(commandMinutes)
+  })
+
   it('binds an explicit frozen release/profile contract before installing dependencies', () => {
     const workflow = readRequired(workflowPath)
     for (const input of ['expected_sha', 'release_tag', 'release_version', 'profile_path']) {
