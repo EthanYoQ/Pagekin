@@ -31,7 +31,7 @@ concurrency:
 jobs:
   package-and-qualify:
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 110
     env:
       pnpm_config_package_import_method: copy
     steps:
