@@ -39,7 +39,10 @@ vi.mock('../review-revision-context', async importOriginal => {
   const actual = await importOriginal<typeof import('../review-revision-context')>()
   return { ...actual, captureReviewRevisionContext: (...args: Parameters<typeof actual.captureReviewRevisionContext>) => {
     const captured = actual.captureReviewRevisionContext(...args)
-    return legacyApp ? { frozen: { version: 1 as const, ...captured.materials }, materials: captured.materials } : captured
+    if (!legacyApp) return captured
+    const { recheck } = captured.materials
+    const materials = recheck ? { ...captured.materials, recheck: { ...recheck, version: 1 as const } } : captured.materials
+    return { frozen: { version: 1 as const, ...materials }, materials }
   } }
 })
 const Database = createRequire(import.meta.url)('better-sqlite3') as typeof import('better-sqlite3')
