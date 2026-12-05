@@ -924,6 +924,28 @@ async function rebuildPlannedEmbeddingSpaceInternal(
       spaces: [...registry.spaces.map(space => ({ ...space })), newSpace],
     }, newSpace.generation)
     writeRegistry(projectPath, nextRegistry)
+    const staleSpaces = nextRegistry.spaces.filter(space =>
+      space.status === 'building'
+      && space.modelFingerprint === plan.identity.modelFingerprint
+      && space.distanceMetric === plan.identity.distanceMetric
+      && space.vectorDimension === plan.vectorDimension,
+    )
+    const removed = new Set<EmbeddingSpace>()
+    for (const space of staleSpaces) {
+      try {
+        if (tableNames.includes(space.tableName)) await db.dropTable(space.tableName)
+        removed.add(space)
+      } catch (error) {
+        console.warn('[AI Novel VectorStore] 删除旧嵌入表失败', space.tableName, error)
+      }
+    }
+    if (removed.size > 0) {
+      try {
+        writeRegistry(projectPath, { ...nextRegistry, spaces: nextRegistry.spaces.filter(space => !removed.has(space)) })
+      } catch (error) {
+        console.warn('[AI Novel VectorStore] 清理旧嵌入代际失败', error)
+      }
+    }
     return { success: true, count: records.length }
   } catch (error) {
     if (tableCreated && db && newSpace) {
