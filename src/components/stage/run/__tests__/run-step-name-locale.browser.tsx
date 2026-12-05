@@ -36,7 +36,7 @@ function ActiveCard() {
 const batchRun = (status: WorkflowRun['status']): WorkflowRun => ({
   id: 'batch', projectPath: session.projectPath, projectSession: session, writingLanguage: 'zh-CN', uiLocale: 'zh-CN',
   type: 'batch_generate', title: '批量草稿待审 · 第 4 至 5 章', status, currentStepIndex: 0, createdAt: '2026-12-01T00:00:00.000Z',
-  steps: [{ id: 'c4', name: { key: 'batch.review-draft', params: { chapter: 4 } }, description: '', status: status === 'running' ? 'running' : 'completed', logs: [] }],
+  steps: [{ id: 'c4', name: { key: 'batch.review-draft', params: { chapter: 4 } }, status: status === 'running' ? 'running' : 'completed', logs: [] }],
 } as WorkflowRun)
 
 const showIn = (locale: InterfaceLocale) => act(async () => useLocaleStore.setState({ interfaceLocale: locale, locale: locale === 'zh-CN' ? 'zh-CN' : 'en-US' }))
@@ -107,8 +107,8 @@ it('运行胶囊：中文界面建的运行，切到日文界面后胶囊里的�
 
 it('等你确认：中文界面建的运行，切到英文界面后「下一步」的步骤名显示英文', async () => {
   const pending = useWorkflowStore.getState().startWorkflow({ type: 'post_process', title: '提取角色', projectPath: session.projectPath, projectSession: session, steps: [
-    { name: { key: 'planning.generate-character-candidates' }, description: '', executor: async () => '候选' },
-    { name: { key: 'planning.confirm-character-cards' }, description: '', requiresConfirmation: true, executor: async () => '已写入' },
+    { name: { key: 'planning.generate-character-candidates' }, executor: async () => '候选' },
+    { name: { key: 'planning.confirm-character-cards' }, requiresConfirmation: true, executor: async () => '已写入' },
   ] })
   await act(async () => root.render(<ActiveCard />))
   const next = () => host.querySelector('.run-confirm-next')?.textContent

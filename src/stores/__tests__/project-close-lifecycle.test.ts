@@ -499,7 +499,6 @@ describe('project close lifecycle', () => {
       projectSession: projectSession('A'),
       steps: [{
         name: { key: 'chapter.draft' },
-        description: 'blocked',
         executor: async () => executor.promise,
       }],
     })
@@ -713,7 +712,6 @@ describe('project close lifecycle', () => {
       projectSession: projectSession('A'),
       steps: [{
         name: { key: 'chapter.draft' },
-        description: 'blocked',
         executor: async () => executor.promise,
       }],
     })
@@ -764,7 +762,6 @@ describe('project close lifecycle', () => {
       projectSession: projectSession('A'),
       steps: [{
         name: { key: 'chapter.draft' },
-        description: 'blocked',
         executor: async () => executor.promise,
       }],
     })
@@ -819,7 +816,6 @@ describe('project close lifecycle', () => {
       projectSession: projectSession('A'),
       steps: [{
         name: { key: 'chapter.draft' },
-        description: 'blocked',
         executor: async () => executor.promise,
       }],
     })

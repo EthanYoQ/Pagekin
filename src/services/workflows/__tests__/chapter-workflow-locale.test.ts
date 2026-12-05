@@ -77,7 +77,6 @@ describe('chapter workflow locale', () => {
       locale: workflow.uiLocale,
       title: workflow.title,
       step: workflow.steps[0].name,
-      description: workflow.steps[0].description,
       completion: workflow.onComplete?.message,
     }))).toEqual([
       expect.objectContaining({ locale: 'en-US', title: 'Chapter 2 · Draft', step: { key: 'chapter.draft' } }),
@@ -88,7 +87,6 @@ describe('chapter workflow locale', () => {
     ])
     expect(workflows.flatMap(workflow => [
       workflow.title,
-      workflow.steps[0].description,
       workflow.onComplete?.message ?? '',
     ]).join('\n')).not.toMatch(/[\u4e00-\u9fff]/u)
   })

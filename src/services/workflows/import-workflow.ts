@@ -415,11 +415,9 @@ function importStep(
   run: ImportRunSnapshot,
   executionOwner: string,
   stage: Exclude<ImportRunStage, 'parsing' | 'prepared' | 'completed'>,
-  description: [string, string],
 ) {
   return {
     name: { key: `import.${stage}` } as const,
-    description: textForLocale(run.locale, ...description),
     executor: async (_step: WorkflowStep, context: WorkflowContext, callbacks: StepCallbacks) => {
       await new ImportRunOrchestrator(productionDependencies(context, callbacks))
         .executeStage(run.id, stage, executionOwner, context, callbacks)
@@ -459,12 +457,9 @@ export function createImportWorkflow(params: ImportWorkflowParams): WorkflowDefi
     },
   }
   const fillEmptyInferenceSteps = [
-    importStep(params.run, params.executionOwner, 'global',
-      ['只补空白的设定与架构，已有内容不动；不同的反推结果留作建议，角色以提议保存', 'Fill only empty settings and architecture; differing results become suggestions and characters become proposals.']),
-    importStep(params.run, params.executionOwner, 'style',
-      ['文风为空才写入，已有文风留作建议', 'Write the style only when it is empty; otherwise keep it as a suggestion.']),
-    importStep(params.run, params.executionOwner, 'blueprints',
-      ['已有蓝图的章不调用模型、不改动', 'Chapters that already have a blueprint are left untouched.']),
+    importStep(params.run, params.executionOwner, 'global'),
+    importStep(params.run, params.executionOwner, 'style'),
+    importStep(params.run, params.executionOwner, 'blueprints'),
   ]
   if (params.run.purpose === 'author-manuscript') {
     const authorChapterNumbers = normalizeAuthorChapterNumbers(
@@ -492,15 +487,11 @@ export function createImportWorkflow(params: ImportWorkflowParams): WorkflowDefi
       readResourceKeys: inference ? [] : contextReadResourceKeys,
       ...durableCancelHooks,
       steps: [
-        importStep(params.run, params.executionOwner, 'author-commit',
-          ['以单个 SQLite 事务提交不可变定稿与发布 outbox', 'Atomically commit immutable finalized snapshots and publication outbox records.']),
-        importStep(params.run, params.executionOwner, 'author-publish',
-          ['按持久检查点发布正文文件；失败后可安全重试', 'Publish manuscript files with durable checkpoints and safe retries.']),
-        importStep(params.run, params.executionOwner, 'author-postprocess',
-          ['从权威定稿更新章节事实与角色状态，不导入参照语料', 'Update chapter facts and character state from authoritative text without importing reference prose.']),
+        importStep(params.run, params.executionOwner, 'author-commit'),
+        importStep(params.run, params.executionOwner, 'author-publish'),
+        importStep(params.run, params.executionOwner, 'author-postprocess'),
         ...inferenceSteps,
-        importStep(params.run, params.executionOwner, 'refresh',
-          ['刷新正文树、角色卡与定稿状态', 'Refresh the manuscript tree, character cards, and finalized status.']),
+        importStep(params.run, params.executionOwner, 'refresh'),
       ],
       onComplete: {
         mode: 'silent',
@@ -531,11 +522,9 @@ export function createImportWorkflow(params: ImportWorkflowParams): WorkflowDefi
     ],
     ...durableCancelHooks,
     steps: [
-      importStep(params.run, params.executionOwner, 'knowledge',
-        [`按有界批次导入 ${count} 章参照文本，不写入草稿或正文`, `Import ${chapterCountEn} of reference text in bounded batches without creating drafts or manuscript text`]),
+      importStep(params.run, params.executionOwner, 'knowledge'),
       ...fillEmptyInferenceSteps,
-      importStep(params.run, params.executionOwner, 'refresh',
-        ['刷新项目树、角色卡与蓝图', 'Refresh the project tree, character cards, and blueprints.']),
+      importStep(params.run, params.executionOwner, 'refresh'),
     ],
     onComplete: {
       mode: 'silent',
