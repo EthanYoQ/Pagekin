@@ -27,6 +27,13 @@ describe('作者看到的报错不露码、不用内部用词', () => {
     expect([...notes, ...catalog].filter(copy => INTERNAL_TERMS.test(copy.slice(copy.indexOf(': ') + 2)))).toEqual([])
   })
 
+  it('导入步骤说明（#979 列的「持久检查点」）不出现内部用词', () => {
+    const source = readFileSync(join(REPO_ROOT, 'src/services/workflows/import-workflow.ts'), 'utf8')
+    const descriptions = [...source.matchAll(new RegExp(String.raw`importStep\([^\[]*\[\s*(${LITERAL})\s*,\s*(${LITERAL})`, 'gu'))].flatMap(match => [match[1], match[2]])
+    expect(descriptions.length).toBeGreaterThan(10)
+    expect(descriptions.filter(copy => /持久检查点|SQLite|outbox|权威|checkpoint|authoritative|immutable/iu.test(copy!))).toEqual([])
+  })
+
   it('日文导入报错沿用作者原稿、取り込み、登場人物一覧和人物の提案', () => {
     expect.soft(Object.values(jaJP).join('\n')).not.toContain('著者原稿')
     expect.soft(jaJP['error.blueprintClearImportRunning']).toBe('取り込みがまだブループリントを推定しています。止まってから消去してください。')
