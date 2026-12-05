@@ -406,7 +406,24 @@ describe('InferBlueprintsPerChapterCommand', () => {
     expect((failure as Error).message).not.toContain('重新开始')
   })
 
-  it('fails closed with a stable relationship diagnostic when relation is missing', async () => {
+  it('logs the content filter finish reason for a Japanese interface', async () => {
+    stubIpcInvoke(() => ({ success: true }))
+    const receipt = { purpose: 'import-inference', finishReason: 'content_filter', budget: { requestedOutputTokens: 1 } }
+    const session = { complete: vi.fn(async () => ({ status: 'incomplete', finishReason: 'content_filter', content: '', receipt })) }
+    const runtime = { execute: (operation: (scope: { session: typeof session }) => Promise<unknown>) => operation({ session }) }
+    const context = createContext()
+    context.uiLocale = 'en-US'
+    context.interfaceLocale = shown('ja-JP')
+
+    await expect(new RuntimeInferBlueprintsPerChapterCommand({ createRuntime: async () => runtime } as never)
+      .execute({ step: {}, context, callbacks })).rejects.toThrow()
+
+    const lines = vi.mocked(callbacks.log).mock.calls.map(([line]) => line)
+    expect(lines).toContain('Blueprint inference diagnostic: finishReason=content_filter')
+    for (const line of lines) expect(line).not.toMatch(/结构化|蓝图推演/u)
+  })
+
+  function mockBlueprintWithoutRelation() {
     const invoke = stubIpcInvoke((channel) => {
       throw new Error(`unexpected mutation ${channel}`)
     })
@@ -429,6 +446,11 @@ describe('InferBlueprintsPerChapterCommand', () => {
     )
     useLLMStore.setState({ defaultModelId: 'model-a' })
     useFakeModelStream.setState({ generateStream })
+    return { invoke, generateStream }
+  }
+
+  it('fails closed with a stable relationship diagnostic when relation is missing', async () => {
+    const { invoke, generateStream } = mockBlueprintWithoutRelation()
 
     await expect(new InferBlueprintsPerChapterCommand().execute({
       step: {},
@@ -439,6 +461,19 @@ describe('InferBlueprintsPerChapterCommand', () => {
 
     expect(generateStream).toHaveBeenCalledOnce()
     expect(invoke.mock.calls.map(([channel]) => channel)).not.toContain('db:blueprint-commit-range')
+  })
+
+  it('logs the missing relationship field in English without Han characters', async () => {
+    mockBlueprintWithoutRelation()
+    const context = createContext()
+    context.uiLocale = 'en-US'
+    context.interfaceLocale = shown('en-US')
+
+    await expect(new InferBlueprintsPerChapterCommand().execute({ step: {}, context, callbacks })).rejects.toThrow()
+
+    const lines = vi.mocked(callbacks.log).mock.calls.map(([line]) => line)
+    expect(lines).toContain('Blueprint inference diagnostic: code=missing_field path=blueprints[0].relationships[0].relation field=relation')
+    for (const line of lines) expect(line).not.toMatch(/\p{Script=Han}/u)
   })
 
   it('records the atomic commit receipt and completes its durable character-sync operation before success', async () => {

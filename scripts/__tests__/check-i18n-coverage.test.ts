@@ -185,19 +185,19 @@ describe('i18n coverage boundary scanner', () => {
     }
   })
 
-  it('checks have or are after a pluralEn subject, the English fallback of projectError and artifactError, and candidates; points verbs at pluralEn too', () => {
+  it('checks have or are after a pluralEn subject, the English fallback of projectError and localeText, and candidates; points verbs at pluralEn too', () => {
     const root = mkdtempSync(join(tmpdir(), 'ai-novel-i18n-plural-subjects-'))
     try {
       writeFixture(root, 'src/components/stage/Subjects.tsx', `
         const text = (zh: string, en: string) => zh || en
         const pluralEn = (count: number, noun: string) => count === 1 ? noun : noun + 's'
         const projectError = (error: unknown, zh = '出错了。', en = 'Something went wrong.') => error ? String(error) : zh || en
-        const artifactError = (error: unknown, zh = '读取失败。', en = 'Could not read.') => error ? String(error) : zh || en
+        const localeText = (locale: string, zh: string, en: string) => locale === 'zh-CN' ? zh : en
         export function Subjects({ n }: { n: number }) {
           return <p title={text(\`\${n} 个文件有修改\`, \`\${n} \${pluralEn(n, 'file')} have unsaved changes\`)}>
             {text(\`连同 \${n} 条事件\`, \`The thread and its \${n} confirmed \${pluralEn(n, 'event')} are removed.\`)}
             {projectError(null, \`\${n} 章没有保存\`, \`\${n} chapters were not saved\`)}
-            {artifactError(null, \`\${n} 个文件读不出\`, \`Could not read \${n} files\`)}
+            {localeText('en-US', \`\${n} 个文件读不出\`, \`Could not read \${n} files\`)}
             {text(\`\${n} 个角色候选\`, \`\${n} character candidates\`)}
           </p>
         }
