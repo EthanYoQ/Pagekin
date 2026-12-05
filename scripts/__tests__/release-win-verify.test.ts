@@ -332,7 +332,7 @@ async function removeAfterExit(processIds: number[], paths: string[], timeoutMil
     await new Promise(resolvePromise => setTimeout(resolvePromise, 20))
     running = running.filter(isProcessRunning)
   }
-  for (const path of paths) rmSync(path, { recursive: true, force: true })
+  for (const path of paths) rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 }
 
 async function stopGateMonitor({ child, controlPath }: { child: ChildProcess, controlPath: string }): Promise<void> {
