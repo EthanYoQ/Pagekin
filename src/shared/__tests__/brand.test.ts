@@ -5,11 +5,6 @@ import { APP_BRAND } from '../brand'
 
 const visibleBrandSurfaces = [
   'index.html',
-  'src/components/panels/agent/AgentHeader.tsx',
-  'src/services/agent/context-builder.ts',
-  'src/services/agent/tools/open-editor.tool.ts',
-  'src/services/agent/tools/start-workflow.tool.ts',
-  'src/stores/agent-store.ts',
   'src/services/safe-call-diagnostic.ts',
   'src/i18n/messages/zh-CN.ts',
   'src/i18n/messages/en-US.ts',

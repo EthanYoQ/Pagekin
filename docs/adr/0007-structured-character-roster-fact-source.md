@@ -52,10 +52,6 @@
 
 - `characterRosterEntryFromCard`：Renderer/workflow 侧只负责把现有角色卡形状送入唯一 roster seam；最终 schema、闭包与事务校验都留在主进程 CharacterRosterRepository。
 
-### `src/services/project-fact-targets.ts`
-
-- `PROJECT_FACT_TARGETS`：现行规则：这些规范文件名的含义属于结构化项目事实，通用文件写入绝不能造出第二份 Markdown 形态的事实来源（原文：Canonical filenames whose meaning belongs to structured project facts. Generic file writes must never create a second, Markdown-shaped fact source.）
-
 ### `src/stores/__tests__/character-project-context.test.ts`
 
 - 断言前提：同一 ID 且规范化字节与已持久化卡片相同，则不再留有脏草稿（原文：Same ID and normalized bytes equal the persisted card; no dirty draft remains.）

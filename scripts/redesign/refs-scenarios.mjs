@@ -601,7 +601,7 @@ export const REFS_SCENARIOS = {
     await pause(3000)
   } },
   'refs-timing': { model: true, setup: seedHundred, run: async ({ page }) => {
-    const historyOpenMs = await msFromClickToProse(page, refs.resourceButton(page, 'history'), '.stage-hist-chapter, .cursor-pointer', '潮汐第100夜')
+    const historyOpenMs = await msFromClickToProse(page, refs.resourceButton(page, 'history'), '.stage-hist-chapter', '潮汐第100夜')
     const plotOpenMs = await msFromClickToProse(page, refs.resourceButton(page, 'plot'), 'table button', STAGE_SAMPLE.titles[0])
     return { plotOpenMs, historyOpenMs }
   } },

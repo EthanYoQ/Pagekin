@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import fsPromises from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SecureFileCapability, WindowsSafeFileSystem } from '../../security/windows-safe-file-system'
 
 type IpcHandler = (...args: unknown[]) => Promise<unknown>
@@ -33,11 +33,6 @@ vi.mock('../../services/project-access', () => ({
 }))
 
 import { registerFSController } from '../fs-controller'
-import { toolRegistry } from '../../../src/services/agent/tool-registry'
-import { createAgentExecutionContext } from '../../../src/services/agent/tools/project-context'
-import { writeFileTool } from '../../../src/services/agent/tools/write-file.tool'
-import { startHostedAgentTurn } from '../../../src/services/agent/__tests__/agent-generation.fixture'
-import { useProjectStore } from '../../../src/stores/project-store'
 import { nodeTestSecureFileSystem } from '../../../test/helpers/node-test-secure-file-system'
 import { withShownError } from '../../../test/helpers/shown-ipc-failure'
 import { failureText, wireFailure } from '../../../src/i18n/app-errors'
@@ -150,12 +145,6 @@ beforeEach(() => {
 
 afterAll(() => {
   fs.rmSync(temporaryRoot, { recursive: true, force: true })
-})
-
-afterEach(() => {
-  toolRegistry.unregister('write_file')
-  vi.unstubAllGlobals()
-  useProjectStore.setState({ currentProject: null })
 })
 
 describe('project-scoped filesystem boundary', () => {
@@ -381,80 +370,6 @@ describe('project-scoped filesystem boundary', () => {
     expect(result).toMatchObject({ success: false, commitState: 'unknown' })
   })
 })
-
-describe('Agent write_file commit result integration', () => {
-  function agentCallbacks() {
-    return {
-      onTextChunk: vi.fn(),
-      onToolCallStart: vi.fn(),
-      onToolCallComplete: vi.fn(),
-      onToolCallConfirmRequired: vi.fn(async () => true),
-      onDone: vi.fn(),
-      onError: vi.fn(),
-    }
-  }
-
-  function prepareAgentBoundary() {
-    useProjectStore.setState({
-      currentProject: {
-        id: 'project-A',
-        sessionLease: 'lease-A',
-        name: 'A',
-        path: projectAPath,
-        novelConfig: { writingLanguage: 'en-US' },
-      } as never,
-    })
-    toolRegistry.register(writeFileTool)
-    const controllerIpc = (channel: string, ...args: unknown[]) => rawHandler(channel)({}, ...args)
-    return (callbacks: ReturnType<typeof agentCallbacks>, responses: readonly string[]) => startHostedAgentTurn(responses, callbacks, {
-      session: createAgentExecutionContext().projectSession!, writingLanguage: 'en-US', passthrough: controllerIpc,
-    })
-  }
-
-  it('writes once through controller and reports the committed receipt to the confirmed Agent call', async () => {
-    const startTurn = prepareAgentBoundary()
-    const callbacks = agentCallbacks()
-    const target = path.join(projectAPath, 'agent-output.md')
-    const writeSpy = vi.spyOn(testFileSystem, 'writeTextAtomically')
-    await (await startTurn(callbacks, [
-      '<tool_call>{"name":"write_file","arguments":{"file_path":"agent-output.md","content":"committed once"}}</tool_call>',
-      'done',
-    ])).run
-
-    expect(callbacks.onToolCallConfirmRequired).toHaveBeenCalledOnce()
-    expect(writeSpy).toHaveBeenCalledOnce()
-    expect(fs.readFileSync(target, 'utf8')).toBe('committed once')
-    expect(callbacks.onToolCallComplete).toHaveBeenCalledWith(expect.objectContaining({
-      status: 'completed',
-      commitState: 'committed',
-    }))
-  })
-
-  it('stops without replay when controller returns an unknown helper receipt', async () => {
-    const startTurn = prepareAgentBoundary()
-    const callbacks = agentCallbacks()
-    const writeSpy = vi.spyOn(testFileSystem, 'writeTextAtomically').mockRejectedValueOnce(Object.assign(
-      new Error('SECURE_FS_HELPER_TIMEOUT'),
-      { commitState: 'unknown' as const },
-    ))
-    const writeCall = '<tool_call>{"name":"write_file","arguments":{"file_path":"agent-unknown.md","content":"maybe"}}</tool_call>'
-    const { run, response } = await startTurn(callbacks, [writeCall, writeCall])
-    await run
-
-    expect(writeSpy).toHaveBeenCalledOnce()
-    expect(response).toHaveBeenCalledOnce()
-    expect(callbacks.onToolCallComplete).toHaveBeenCalledWith(expect.objectContaining({
-      status: 'result_unknown',
-      commitState: 'unknown',
-    }))
-    expect(callbacks.onDone).toHaveBeenCalledWith(
-      expect.stringMatching(/stopped to avoid a duplicate write|避免重复写入/u),
-      expect.anything(),
-      expect.anything(),
-    )
-  })
-})
-
 
 const globalEnvironmentKeys = ['AI_NOVEL_APP_DATA_HOME', 'AI_NOVEL_LEGACY_SOURCE_HOME', 'AI_NOVEL_VELA_HOME'] as const
 let globalFixtureRoot = ''

@@ -8,8 +8,6 @@ import { useProjectStore } from '../../../stores/project-store'
 import { useLocaleStore } from '../../../stores/locale-store'
 import StageArchitecture from '../../stage/architecture/StageArchitecture'
 import ArchFileViewer from '../ArchFileViewer'
-import ConfirmCard from '../../panels/agent/ConfirmCard'
-import { useAgentStore } from '../../../stores/agent-store'
 import { useLLMStore } from '../../../stores/llm-store'
 import { useWorkflowStore } from '../../../stores/workflow-store'
 import { PLOT_OUTLINE_PROTOCOL, renderPlotOutlineSynopsis } from '../../../shared/plot-outline-contract'
@@ -26,7 +24,6 @@ const project: ProjectData = {
 }
 const originalProject = useProjectStore.getState()
 const originalLocale = useLocaleStore.getState()
-const originalAgent = useAgentStore.getState()
 const originalLLM = useLLMStore.getState()
 const originalWorkflow = useWorkflowStore.getState()
 let invoke: ReturnType<typeof vi.fn>
@@ -68,7 +65,6 @@ afterEach(async () => {
   setActiveProjectSessionContext(null)
   useProjectStore.setState(originalProject)
   useLocaleStore.setState(originalLocale)
-  useAgentStore.setState(originalAgent)
   useLLMStore.setState(originalLLM)
   useWorkflowStore.setState(originalWorkflow)
 })
@@ -177,27 +173,6 @@ describe('其他架构文档页的生成对话框按大纲进度判定情节大�
   it('写满全书的大纲已确认：默认保留', async () => {
     expect(await outlineMarkFromPremisePage(renderPlotOutlineSynopsis(chapters(1, 24), 24, OUTLINE_SOURCE))).toBe('keep')
   })
-})
-
-it.each(['generate_architecture', 'generate_blueprint'] as const)('shows the approved %s range and target without replacing them with defaults', async workflow => {
-  const resolveToolConfirmation = vi.fn()
-  useAgentStore.setState({ resolveToolConfirmation })
-  await act(async () => root.render(<ConfirmCard toolCall={{
-    id: 'confirmed-planning', toolName: 'start_workflow', status: 'waiting_confirm',
-    arguments: { workflow, start_chapter: 6, chapter_count: 10, target_units: 1000 },
-  }} />))
-  await expect.element(page.getByText(/范围为第 6–15 章，每章规划目标 1000 词/)).toBeVisible()
-  await act(async () => page.getByRole('button', { name: '批准执行' }).click())
-  expect(resolveToolConfirmation).toHaveBeenCalledWith('confirmed-planning', true)
-})
-
-it('日文界面的规划确认卡用日文单位写每章目标', async () => {
-  useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: 'en-US' })
-  await act(async () => root.render(<ConfirmCard toolCall={{
-    id: 'confirmed-planning-ja', toolName: 'start_workflow', status: 'waiting_confirm',
-    arguments: { workflow: 'generate_blueprint', start_chapter: 6, chapter_count: 10, target_units: 1000 },
-  }} />))
-  await expect.element(page.getByText(/各章の目標は1000語/)).toBeVisible()
 })
 
 it('labels the outline target in words for an English book under the Japanese interface', async () => {

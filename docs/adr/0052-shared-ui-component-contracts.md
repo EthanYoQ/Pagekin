@@ -48,21 +48,6 @@
 
 - `phase`：editable：作者可以保存；saved：已保存，只能复制；waiting：生成还在进行；blocked：要重新生成、已续写过或读不出，不能写回。
 
-### `src/components/panels/agent/AgentHeader.tsx`
-
-- `skills`：Skill 列表（每次渲染重新读取，避免异步加载完成后仍展示旧列表）
-
-### `src/components/panels/agent/AgentInputBox.tsx`
-
-- 先重置为 0px，让 scrollHeight 正确反映内容高度，避免 flex 布局拉伸导致计算出很大的初始高度
-- 监听尺寸变化以重新计算高度，避免刚挂载时宽度未稳定导致的 placeholder 异常换行撑起高度
-- 让菜单组件通过 window 事件处理
-
-### `src/components/panels/agent/__tests__/agent-locale.browser.tsx`
-
-- 图标按钮悬停时仍有提示：空对话时「新建」为什么不能点，只写在提示里。
-- 「更多选项」展开一块下拉，是展开按钮，不是开关。
-
 ### `src/components/settings/ModelNameField.tsx`
 
 - `emptyHint`：列表还没拉到时由状态行说明原因；这里只说明输入的名称没有匹配的候选。

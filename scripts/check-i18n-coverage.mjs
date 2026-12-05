@@ -9,7 +9,7 @@ const fixedPluralAfterCount = /^ (?:[a-z]+ ){0,2}(?:chapters|files|characters|it
 const pluralBeforeCount = /\b(?:these|those)\s$/i
 const pluralVerbAfterCount = /^ (?:have|are|were)\b/
 const pluralHint = "Write the noun with pluralEn(count, 'chapter'); pass irregular plurals explicitly, as in pluralEn(count, 'entry', 'entries'). Write a verb that follows the count the same way, as in pluralEn(count, 'has', 'have')."
-const englishArgumentIndex = new Map([['localize', 2], ['stepDesc', 2], ['mainText', 2], ['projectError', 2], ['artifactError', 2], ['workflowUiText', 2], ['localeText', 2], ['textForLocale', 2], ['agentToolText', 2]])
+const englishArgumentIndex = new Map([['localize', 2], ['stepDesc', 2], ['mainText', 2], ['projectError', 2], ['artifactError', 2], ['workflowUiText', 2], ['localeText', 2], ['textForLocale', 2]])
 
 export const I18N_COVERAGE_BOUNDARIES = Object.freeze({
   rendererRoots: [
@@ -20,7 +20,6 @@ export const I18N_COVERAGE_BOUNDARIES = Object.freeze({
   ],
   rendererErrorBoundaries: [
     'src/stores/project-store.ts',
-    'src/components/panels/agent/artifact-open.ts',
   ],
   mainReturnErrorBoundaries: [
     'electron/controllers/fs-controller.ts',
@@ -95,7 +94,6 @@ const localizationCallees = new Set([
   'uiText',
   'localeText',
   'textForLocale',
-  'agentToolText',
 ])
 
 function filesAt(target) {
@@ -489,7 +487,7 @@ function exemption(sourceFile, node) {
 const errorDisplayCalls = new Set(['alertError', 'confirm', 'addLog', 'toast.error', 'toast.warning', 'toast.success', 'toast.info'])
 const errorStateSetter = /^set\w*(?:Error|Message|Warning|Notice|Failure|Reason)$/u
 const errorStateKey = /error|message|warning|reason|notice|^text$/iu
-const textCallees = new Set(['text', 'localize', 'translate', 'workflowUiText', 'uiText', 'localeText', 'textForLocale', 'agentToolText'])
+const textCallees = new Set(['text', 'localize', 'translate', 'workflowUiText', 'uiText', 'localeText', 'textForLocale'])
 
 function isCatchVariable(node, sourceFile) {
   for (let current = node.parent; current; current = current.parent) {
