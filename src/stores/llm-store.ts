@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { ipc } from '../services/ipc-client'
 import { requireIpcSuccess } from '../services/ipc-result'
 import { alertError } from '../components/ui/AlertDialog'
-import { authorError, caughtFailure, failureText, resultFailure } from '../i18n/app-errors'
+import { authorError, caughtFailure, failureText, resultFailure, titledFallback } from '../i18n/app-errors'
 import { note, type Failure } from '../shared/failure'
 import { currentInterfaceLocale, useLocaleStore } from './locale-store'
 import type {
@@ -90,7 +90,7 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
       await get().loadModels()
     } else {
       const { text } = useLocaleStore.getState()
-      alertError(failureText(currentInterfaceLocale(), resultFailure(result), { fallback: note('保存模型失败', 'Could not save the model.', 'モデルを保存できませんでした。') }), {
+      alertError(failureText(currentInterfaceLocale(), titledFallback(note('保存模型失败', 'Could not save the model.', 'モデルを保存できませんでした。'), resultFailure(result))), {
         title: text('模型设置保存失败', 'Model settings could not be saved', 'モデル設定を保存できませんでした'),
       })
     }
@@ -101,7 +101,7 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
     const result = await ipc.invoke('llm:delete-model', modelId)
     if (!result.success) {
       const { text } = useLocaleStore.getState()
-      alertError(failureText(currentInterfaceLocale(), resultFailure(result), { fallback: note('删除模型失败', 'Could not delete the model.', 'モデルを削除できませんでした。') }), {
+      alertError(failureText(currentInterfaceLocale(), titledFallback(note('删除模型失败', 'Could not delete the model.', 'モデルを削除できませんでした。'), resultFailure(result))), {
         title: text('模型删除失败', 'Could not delete the model', 'モデルを削除できませんでした'),
       })
       return false

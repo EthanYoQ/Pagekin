@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { displayedErrorMessage, errorCodeOf, isRegisteredErrorCode, resultFailure } from '../../../i18n/app-errors'
+import { displayedErrorMessage, errorCodeOf, resultFailure } from '../../../i18n/app-errors'
 import { copyLocale, translate } from '../../../i18n/core'
 import type { ErrorDisplayLocale } from '../../../i18n/types'
 import { shown } from '../../../i18n/__tests__/shown-locale'
@@ -15,11 +15,9 @@ import { useLocaleStore } from '../../../stores/locale-store'
 function expectedWorkflowError(interfaceLocale: ErrorDisplayLocale, error: unknown, zhCNSummary: string, enUSSummary: string, jaJPSummary: string): Error {
   const english = copyLocale(interfaceLocale) === 'en-US'
   const summary = interfaceLocale === 'ja-JP' ? jaJPSummary : english ? enUSSummary : zhCNSummary
-  if (typeof error !== 'string') return new Error(summary)
   const code = errorCodeOf(error)
-  const reasonShown = displayedErrorMessage(interfaceLocale, error, summary)
-  const reason = reasonShown === summary || (english && !isRegisteredErrorCode(error)) ? undefined : reasonShown
-  const failure = new Error(reason ? `${summary}${interfaceLocale === 'ja-JP' ? '' : english ? ' ' : '：'}${reason}` : summary)
+  const reason = displayedErrorMessage(interfaceLocale, error)
+  const failure = new Error(`${summary}${interfaceLocale === 'ja-JP' ? '' : english ? ' ' : '：'}${reason}`)
   return code ? Object.assign(failure, { code }) : failure
 }
 

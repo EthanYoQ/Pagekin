@@ -882,7 +882,7 @@ describe('写作此章弹层', () => {
     await act(async () => page.getByRole('button', { name: 'Write chapter 5' }).click())
     const popover = page.getByRole('dialog', { name: 'Options for this run' })
     await act(async () => popover.getByRole('button', { name: 'This is intentional' }).click())
-    await expect.element(popover.getByRole('alert')).toHaveTextContent(/^Could not save the consistency arrangement.$/)
+    await expect.element(popover.getByRole('alert')).toHaveTextContent(/^Could not save the consistency arrangement. Something unexpected went wrong. Try again.$/)
     expect(startWorkflow).not.toHaveBeenCalled()
   })
 

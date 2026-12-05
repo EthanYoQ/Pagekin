@@ -141,11 +141,11 @@ describe('exportNovel project session ownership', () => {
       projectSession,
     )).resolves.toEqual({
       success: false,
-      error: 'Failed to write the exported file.',
+      error: 'Could not write the exported file. Try again.',
     })
     expect(addLog).toHaveBeenLastCalledWith(
       'error',
-      'Export failed: Failed to write the exported file.',
+      'Export failed: Could not write the exported file. Try again.',
       'en-US',
     )
   })

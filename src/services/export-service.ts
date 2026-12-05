@@ -1,9 +1,9 @@
 import { ipc } from './ipc-client'
-import { requireIpcSuccess } from './ipc-result'
+import { type ActionName, requireIpcSuccess } from './ipc-result'
 import { useWorkflowStore } from '../stores/workflow-store'
 import { currentInterfaceLocale, useLocaleStore } from '../stores/locale-store'
 import { authorError, caughtFailure, failureText } from '../i18n/app-errors'
-import { AuthorError, note, type AuthorNote } from '../shared/failure'
+import { AuthorError, note } from '../shared/failure'
 import { errorLocaleForRun } from '../i18n/core'
 import type { Locale } from '../i18n/types'
 import type { FileWriteCommitState, ProjectSessionContext } from '../shared/ipc-channels'
@@ -68,7 +68,7 @@ type ExportWriteFailureCommitState = Exclude<FileWriteCommitState, 'committed'>
 
 function requireExportWriteSuccess(
   result: { success: boolean; commitState?: FileWriteCommitState; error?: string },
-  fallback: AuthorNote,
+  fallback: ActionName,
 ): void {
   try {
     requireIpcSuccess(result, fallback)
@@ -313,7 +313,7 @@ export async function exportNovel(
         if (!authorityCurrent) return changedFinalizationResult(uiLocale)
         activeWritePath = outputPath
         const writeResult = await ipc.invoke('fs:grant-write-file', options.grantId, outputPath, content)
-        requireExportWriteSuccess(writeResult, note('写入导出文件失败', 'Failed to write the exported file.', 'エクスポート先のファイルに書き込めませんでした。'))
+        requireExportWriteSuccess(writeResult, ['写入导出文件', 'write the exported file', 'エクスポート先のファイルへの書き込み'])
         activeWritePath = undefined
         if (!isProjectSessionCurrent(projectSession)) {
           return staleCommittedSingleExportResult(uiLocale, outputPath)
@@ -335,7 +335,7 @@ export async function exportNovel(
         if (!isProjectSessionCurrent(projectSession)) return staleExportResult(uiLocale)
         requireIpcSuccess(
           mkdirResult,
-          note('创建导出目录失败', 'Failed to create the export directory.', 'エクスポート先のフォルダーを作成できませんでした。'),
+          ['创建导出目录', 'create the export directory', 'エクスポート先フォルダーの作成'],
         )
 
         for (const ch of chapterContents) {
@@ -351,7 +351,9 @@ export async function exportNovel(
           if (!stillCurrent) return changedFinalizationResult(uiLocale, writtenSplitFiles)
           activeWritePath = `${splitDir}/${ch.name}`
           const writeResult = await ipc.invoke('fs:grant-write-file', options.grantId, activeWritePath, ch.markdownContent)
-          requireExportWriteSuccess(writeResult, note('导出章节 chapter_{chapterNumber}.md 失败', 'Failed to export chapter chapter_{chapterNumber}.md.', 'chapter_{chapterNumber}.md をエクスポートできませんでした。', { chapterNumber: ch.chapterNumber }))
+          requireExportWriteSuccess(writeResult, [
+            `导出章节 chapter_${ch.chapterNumber}.md`, `export chapter chapter_${ch.chapterNumber}.md`, `chapter_${ch.chapterNumber}.md のエクスポート`,
+          ])
           writtenSplitFiles.push(activeWritePath)
           activeWritePath = undefined
           if (!isProjectSessionCurrent(projectSession)) {
@@ -389,7 +391,7 @@ export async function exportNovel(
         if (!authorityCurrent) return changedFinalizationResult(uiLocale)
         activeWritePath = outputPath
         const writeResult = await ipc.invoke('fs:grant-write-file', options.grantId, outputPath, content)
-        requireExportWriteSuccess(writeResult, note('写入导出文件失败', 'Failed to write the exported file.', 'エクスポート先のファイルに書き込めませんでした。'))
+        requireExportWriteSuccess(writeResult, ['写入导出文件', 'write the exported file', 'エクスポート先のファイルへの書き込み'])
         activeWritePath = undefined
         if (!isProjectSessionCurrent(projectSession)) {
           return staleCommittedSingleExportResult(uiLocale, outputPath)

@@ -114,13 +114,16 @@ describe('版本切换器', () => {
     await expect.element(page.getByText('已归档，只读')).toBeVisible()
   })
 
-  it('保存时主进程按码拒绝（这一稿已在别处定稿）：提示写明原因，不显示错误码', async () => {
+  it.each([
+    ['DRAFT_FINALIZED_READ_ONLY', '这一章已经定稿，定稿正文是只读的，本次修改没有保存。'],
+    ['IPC_HANDLER_FAILED', '草稿保存失败：出了意外问题，暂时说不清原因。请再试一次。'],
+  ])('保存时主进程按码拒绝（%s）：显示作者可读的提示', async (code, message) => {
     backend.addDraft({ status: 'archived', version: 1 })
     const v2 = backend.addDraft({ status: 'draft', version: 2 })
     const error = vi.spyOn(toast, 'error').mockImplementation(() => undefined)
     const answer = backend.invoke.getMockImplementation()!
     backend.invoke.mockImplementation(async (channel, ...args) => channel === 'db:draft-update-content'
-      ? { success: false, failure: { code: 'DRAFT_FINALIZED_READ_ONLY' } }
+      ? { success: false, failure: { code } }
       : answer(channel, ...args))
     await mount()
     await openDraft(v2.id)
@@ -129,8 +132,8 @@ describe('版本切换器', () => {
     await act(async () => page.getByRole('menuitemcheckbox', { name: /显示已归档/ }).click())
     await act(async () => page.getByRole('menuitemradio', { name: /已归档 v1/ }).click())
     await click('保存并切换')
-    await vi.waitFor(() => expect(error).toHaveBeenCalledWith('这一章已经定稿，定稿正文是只读的，本次修改没有保存。'))
-    expect(error.mock.calls.flat().join('')).not.toContain('DRAFT_')
+    await vi.waitFor(() => expect(error).toHaveBeenCalledWith(message))
+    expect(error.mock.calls.flat().join('')).not.toMatch(/DRAFT_|IPC_/u)
   })
 
   it('放弃修改并切换：不写入，换上那一稿', async () => {

@@ -4,7 +4,7 @@ import type { ProjectData } from '../../../shared/ipc-channels'
 import { useDraftUnits } from '../../../hooks/useDraftUnits'
 import { registerEditorExitSaveHandler, useEditorStore, type EditorTab } from '../../../stores/editor-store'
 import { currentInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
-import { authorErrorOr, displayedErrorMessage, resultFailure } from '../../../i18n/app-errors'
+import { authorError, displayedErrorMessage, failureText, resultFailure, titledFailure, titledFallback } from '../../../i18n/app-errors'
 import CodeMirrorEditor from '../../editor/CodeMirrorEditor'
 import { captureProjectSession, isProjectSessionCurrent, isProjectSessionPath } from '../../project-session-gate'
 import { Button } from '../../ui/Button'
@@ -34,7 +34,7 @@ export default function ProseDocument({ tab, project }: { tab: EditorTab; projec
     const result = await ipc.invokeWithProjectSession(session, 'db:recovery-candidate-update', candidateId, content, session.projectPath)
     if (!result.success) {
       const failure = resultFailure(result)
-      throw authorErrorOr(currentInterfaceLocale(), failure, note('保存恢复候选失败', 'Could not save the recovery candidate.', '復元候補を保存できませんでした。'))
+      throw authorError(currentInterfaceLocale(), titledFallback(note('保存恢复候选失败', 'Could not save the recovery candidate.', '復元候補を保存できませんでした。'), failure))
     }
     if (!isProjectSessionCurrent(session)) return
     useEditorStore.getState().settleTabSave(tab.id, snapshot)
@@ -45,12 +45,14 @@ export default function ProseDocument({ tab, project }: { tab: EditorTab; projec
     try {
       await persist(content)
     } catch (error) {
-      toast.error(displayedErrorMessage(currentInterfaceLocale(), error, text('保存失败', 'Save failed', '保存できませんでした。')))
+      const locale = currentInterfaceLocale()
+      const title = note('保存失败', 'Save failed.', '保存できませんでした。')
+      toast.error(displayedErrorMessage(locale, error, failureText(locale, titledFailure(title, undefined))))
       if (propagate) throw error
     } finally {
       setSaving(false)
     }
-  }, [persist, text])
+  }, [persist])
 
   useEffect(() => {
     if (!recovery) return

@@ -99,8 +99,8 @@ describe('模型设置失败时给作者看的说明', () => {
   afterEach(() => { useLocaleStore.setState({ locale: originalLocale }) })
 
   it.each([
-    ['zh-CN', '项目已切换或重新打开', '模型删除失败', '删除模型失败'],
-    ['en-US', 'The project was switched or reopened', 'Could not delete the model', 'Could not delete the model.'],
+    ['zh-CN', '项目已切换或重新打开', '模型删除失败', '删除模型失败：出了意外问题，暂时说不清原因。请再试一次。'],
+    ['en-US', 'The project was switched or reopened', 'Could not delete the model', 'Could not delete the model. Something unexpected went wrong. Try again.'],
   ] as const)('%s 界面：删除模型被会话守卫拒绝时显示登记的说明，未登记的码和没有原因时都用这里的兜底', async (locale, stale, title, fallback) => {
     useLocaleStore.setState({ locale })
     for (const [error, shown] of [

@@ -26,7 +26,7 @@ import { Input } from '../ui/Input'
 import { Label } from '../ui/Label'
 import { Check as Checkbox } from '../ui/Check'
 import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
-import { authorError, caughtFailure, displayedErrorMessage, failureText, resultFailure, wireFailure } from '../../i18n/app-errors'
+import { authorError, caughtFailure, displayedErrorMessage, failureText, resultFailure, titledFallback, wireFailure } from '../../i18n/app-errors'
 import { errorLocaleForRun } from '../../i18n/core'
 import type { Locale } from '../../i18n/types'
 import { note } from '../../shared/failure'
@@ -261,7 +261,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
         })
         setSplitDone(true)
       } else {
-        setSplitError(failureText(errorLocaleForRun(result.locale ?? runLocale, currentInterfaceLocale()), resultFailure(result), { fallback: note('拆章失败', 'Could not split chapters', '章の分割に失敗しました。') }))
+        setSplitError(failureText(errorLocaleForRun(result.locale ?? runLocale, currentInterfaceLocale()), titledFallback(note('拆章失败', 'Could not split chapters.', '章の分割に失敗しました。'), resultFailure(result))))
       }
     } catch (e) {
       if (operationSession && !isProjectSessionCurrent(operationSession)) return

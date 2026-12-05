@@ -7,7 +7,7 @@ import { importMaterials } from './refs-scenarios.mjs'
 import { seedStageSample } from './scenarios.mjs'
 
 const EMBEDDING_MODEL = Object.freeze({ ...FAKE_MODEL, id: 'm33-embedding', name: '驱动检索模型', modelName: 'text-embedding-3-small', purposes: ['embedding'] })
-const GENERIC_SHOWN = '保存失败：这次操作没有完成，出了意外问题。请再试一次；还不行，请把这条提示反馈给我们。'
+const GENERIC_SHOWN = '保存失败：出了意外问题，暂时说不清原因。请再试一次。'
 
 export const M33_SCENARIOS = {
   'm33-ipc-generic-failure': { model: true, setup: context => seedStageSample(context, { beforeReload: async ({ page, invoke }) => {

@@ -936,7 +936,7 @@ export class GenerateCoreSeedCommand extends BaseWorkflowCommand<string> {
       expectedProjectPath,
       partial,
       projectSession,
-      note('保存架构生成进度失败', 'Failed to save the architecture-generation progress.', '物語の構成の生成進捗を保存できませんでした。'),
+      ['保存架构生成进度', 'save the architecture-generation progress', '物語の構成の生成進捗の保存'],
     )
     context.data.partial = partial
 
@@ -1500,7 +1500,7 @@ export class GenerateWorldBuildingCommand extends BaseWorkflowCommand<string> {
       expectedProjectPath,
       partial,
       projectSession,
-      note('保存架构生成进度失败', 'Failed to save the architecture-generation progress.', '物語の構成の生成進捗を保存できませんでした。'),
+      ['保存架构生成进度', 'save the architecture-generation progress', '物語の構成の生成進捗の保存'],
     )
     context.data.partial = partial
 
@@ -1533,7 +1533,7 @@ export class GenerateWorldBuildingCommand extends BaseWorkflowCommand<string> {
       expectedProjectPath,
       partial,
       projectSession,
-      note('保存世界观未完成候选失败', 'Failed to save the incomplete worldbuilding candidate.', '未完成の世界観の候補を保存できませんでした。'),
+      ['保存世界观未完成候选', 'save the incomplete worldbuilding candidate', '未完成の世界観の候補の保存'],
     )
     context.data.partial = partial
   }
@@ -1956,7 +1956,7 @@ export class GeneratePlotArchitectureCommand extends BaseWorkflowCommand<string>
       expectedProjectPath,
       partial,
       projectSession,
-      note('保存情节大纲本批进度失败', 'Failed to save the plot-outline batch progress.', '今回のプロットのアウトラインの生成進捗を保存できませんでした。'),
+      ['保存情节大纲本批进度', 'save the plot-outline batch progress', '今回のプロットのアウトラインの生成進捗の保存'],
     )
     if (context.cancelled) {
       await this.rollbackSynopsisCheckpoint(
@@ -1995,7 +1995,7 @@ export class GeneratePlotArchitectureCommand extends BaseWorkflowCommand<string>
           '{}',
           expectedProjectPath,
         ),
-        note('清理架构生成进度失败', 'Failed to clear the architecture-generation progress.', '物語の構成の生成進捗を消去できませんでした。'),
+        ['清理架构生成进度', 'clear the architecture-generation progress', '物語の構成の生成進捗の消去'],
       )
     }
 
@@ -2168,7 +2168,7 @@ export class GeneratePlotArchitectureCommand extends BaseWorkflowCommand<string>
       expectedProjectPath,
       restored,
       projectSession,
-      note('恢复上一版情节大纲进度失败', 'Failed to restore the previous plot-outline progress.', '前の版のプロットのアウトラインの生成進捗を復元できませんでした。'),
+      ['恢复上一版情节大纲进度', 'restore the previous plot-outline progress', '前の版のプロットのアウトラインの生成進捗の復元'],
     )
     context.data.partial = restored
   }
@@ -2256,7 +2256,7 @@ export class GeneratePlotArchitectureCommand extends BaseWorkflowCommand<string>
       expectedProjectPath,
       partial,
       projectSession,
-      note('保存中断时的情节大纲进度失败', 'Failed to save the interrupted plot-outline progress.', '中断時のプロットのアウトラインの生成進捗を保存できませんでした。'),
+      ['保存中断时的情节大纲进度', 'save the interrupted plot-outline progress', '中断時のプロットのアウトラインの生成進捗の保存'],
     )
     if (this.requireGenerationExecution().mainOwned) return
     if (context.cancelled) {

@@ -1,4 +1,4 @@
-import { authorError, catalogNote, failureText, importStopFailure, resultFailure } from '../../../i18n/app-errors'
+import { authorError, catalogNote, failureText, importStopFailure, resultFailure, titledFailure } from '../../../i18n/app-errors'
 import type { ErrorDisplayLocale } from '../../../i18n/types'
 import { AuthorError, codeOf, note, type Failure } from '../../../shared/failure'
 import { specificWriteFailure } from '../../specific-write-failure'
@@ -793,7 +793,7 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       callbacks.log(text(`蓝图推演没完成：${reason}`, `Blueprint inference did not finish: ${reason}`))
       const stopped = errorCode && importStopFailure(errorCode, batch.failure.code === 'deadline', importRunPurpose(context))
       if (stopped) throw authorError(context.interfaceLocale, stopped)
-      if (errorCode) throw authorError(context.interfaceLocale, { note: note('蓝图推演失败', 'Blueprint inference failed.', 'ブループリントの推定に失敗しました。'), because: batch.failure.failure })
+      if (errorCode) throw authorError(context.interfaceLocale, titledFailure(note('蓝图推演失败', 'Blueprint inference failed.', 'ブループリントの推定に失敗しました。'), batch.failure.failure))
       throw authorError(context.interfaceLocale, { note: catalogNote(importRunPurpose(context) === 'author-manuscript'
         ? 'error.authorBlueprintNotInferred' : 'error.importBlueprintNotInferred') })
     }

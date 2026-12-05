@@ -3,7 +3,7 @@ import { sameProjectPathKey } from '../../shared/project-session-context'
 import type { WorkflowContext } from '../../stores/workflow-store'
 import type { WritingLanguage } from '../../shared/writing-language'
 import type { ErrorDisplayLocale, Locale } from '../../i18n/types'
-import { authorError } from '../../i18n/app-errors'
+import { authorError, titledFailure } from '../../i18n/app-errors'
 import { AuthorNote, note, type AuthorError, type Failure, type Literal, type NoteParams } from '../../shared/failure'
 
 export function requireWorkflowProjectSession(context: WorkflowContext): ProjectSessionContext {
@@ -39,5 +39,5 @@ export function workflowMainProcessError<const Z extends string, const E extends
   params?: NoteParams,
 ): AuthorError {
   const summary = AuthorNote.copyOf(zhCNSummary, enUSSummary, jaJPSummary, params)
-  return authorError(interfaceLocale, error ? { note: summary, because: error } : { note: summary })
+  return authorError(interfaceLocale, titledFailure(summary, error))
 }

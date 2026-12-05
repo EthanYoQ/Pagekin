@@ -583,7 +583,7 @@ describe('import workflow failure copy follows the import run locale (#484)', ()
 
   it.each([
     ['zh-CN', /^无法开始或继续这次导入/u],
-    ['en-US', /^Could not start or resume the import run\.$/u],
+    ['en-US', /^Could not start or resume the import run\. Something unexpected went wrong\. Try again\.$/u],
   ] as const)('falls back to %s copy when the main process refuses without a reason', async (locale, expected) => {
     const snapshot = run({ locale, stage: 'global' })
     const failure = await stepFailure(snapshot, 1, {
@@ -605,7 +605,7 @@ describe('import workflow failure copy follows the import run locale (#484)', ()
 
     expect(appErrorMessage(shown('ja-JP'), 'IMPORT_RUN_EXECUTION_STALE')).not.toBe(appErrorMessage(shown('en-US'), 'IMPORT_RUN_EXECUTION_STALE'))
     expect(stale.message).toBe(appErrorMessage(shown('ja-JP'), 'IMPORT_RUN_EXECUTION_STALE'))
-    expect(refused.message).toBe('今回のインポートを開始または再開できませんでした。')
+    expect(refused.message).toBe('今回のインポートを開始または再開できませんでした。予期しない問題が発生しました。もう一度お試しください。')
   })
 })
 

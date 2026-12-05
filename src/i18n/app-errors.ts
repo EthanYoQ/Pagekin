@@ -798,6 +798,20 @@ export function failureOr(fallback: AuthorNote, failure: Failure | undefined): F
   return failure && explains(failure) ? failure : { ...failure, note: fallback }
 }
 
+export function titledFailure(title: AuthorNote, because: Failure | undefined): Failure {
+  for (let reason = because; reason; reason = reason.because) {
+    if (explains(reason)) return { note: title, because }
+  }
+  for (let reason = because; reason; reason = reason.because) {
+    if (reason.code && !isKnownCode(reason.code)) logUnregisteredCode(reason.code)
+  }
+  return { note: title, because: failureOr(catalogNote('error.unregisteredCode'), because) }
+}
+
+export function titledFallback(title: AuthorNote, failure: Failure | undefined): Failure {
+  return failure && explains(failure) ? failure : titledFailure(title, failure)
+}
+
 function sentences(locale: ErrorDisplayLocale, failure: Failure, cause = false): string[] {
   const note = failure.note && noteText(locale, failure.note)
   const text = note ?? (failure.code ? codeText(locale, failure.code) : undefined)

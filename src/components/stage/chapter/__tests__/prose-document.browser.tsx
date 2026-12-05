@@ -121,7 +121,7 @@ describe('恢复候选与只读修稿', () => {
       view.dispatch({ changes: { from: view.state.doc.length, insert: ' The wind dropped.' } })
     })
     await act(async () => { saveKey(host!.querySelector<HTMLElement>('.cm-content')!) })
-    await vi.waitFor(() => expect(errors).toHaveBeenCalledWith('Could not save the recovery candidate.'))
+    await vi.waitFor(() => expect(errors).toHaveBeenCalledWith('Could not save the recovery candidate. Something unexpected went wrong. Try again.'))
     expect(useEditorStore.getState().tabs[0].dirty).toBe(true)
   })
 
