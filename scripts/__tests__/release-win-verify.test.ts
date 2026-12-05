@@ -3,6 +3,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readF
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { ignoreFailure } from '../../src/shared/ignore-failure'
 import { listTemporaryDirectory } from '../../test/helpers/temporary-directory'
 
 const releaseScript = resolve('scripts/release-win-verify.mjs')
@@ -334,8 +335,20 @@ async function removeAfterExit(processIds: number[], paths: string[], timeoutMil
   for (const path of paths) rmSync(path, { recursive: true, force: true })
 }
 
+async function stopGateMonitor({ child, controlPath }: { child: ChildProcess, controlPath: string }): Promise<void> {
+  await ignoreFailure('已失败的监视器可能已关闭控制通道', async () =>
+    appendFileSync(controlPath, `${JSON.stringify({ sequence: 99, state: 'stop' })}\n`, 'utf8'))
+  await ignoreFailure('监视器没按时退出时由进程树清理强制结束', async () => {
+    await settleWithin(child, 5_000)
+  })
+}
+
 async function runWithGateCleanup<T>(
-  fixture: { paths: string[], processes: () => Array<ChildProcess | undefined> },
+  fixture: {
+    paths: string[]
+    processes: () => Array<ChildProcess | undefined>
+    monitor?: { child: ChildProcess, controlPath: string }
+  },
   body: () => Promise<T>,
 ): Promise<T> {
   let outcome: { ok: true, value: T } | { ok: false, error: unknown }
@@ -345,7 +358,8 @@ async function runWithGateCleanup<T>(
     outcome = { ok: false, error }
   }
   try {
-    await removeAfterExit(stopProcessTrees(fixture.processes()), fixture.paths)
+    if (fixture.monitor) await stopGateMonitor(fixture.monitor)
+    await removeAfterExit(stopProcessTrees([fixture.monitor?.child, ...fixture.processes()]), fixture.paths)
   } catch (cleanupError) {
     if (outcome.ok) throw cleanupError
     if (!(outcome.error instanceof Error)) throw new AggregateError([outcome.error, cleanupError])
@@ -429,7 +443,7 @@ async function runShortLivedProcessExitScenario({
   )
 
   let launcher: ChildProcess | undefined
-  return runWithGateCleanup({ paths: [root], processes: () => [monitor, launcher] }, async () => {
+  return runWithGateCleanup({ paths: [root], processes: () => [launcher], monitor: { child: monitor, controlPath } }, async () => {
     await waitForGateStatus(statusPath, 'ready', 10_000)
     launcher = spawn(
       'powershell.exe',
@@ -552,6 +566,72 @@ describe('Windows release verification orchestration', () => {
       await expect(removeAfterExit([child.pid!], [root], 200)).rejects.toThrow('did not exit within 200ms')
       expect(existsSync(root)).toBe(true)
     })
+  })
+
+  windowsIt('cleanup terminates the monitored job after the armed launcher has already exited', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'ai-novel-release-gate-job-cleanup-'))
+    const controlPath = join(root, 'control.jsonl')
+    const statusPath = join(root, 'status.json')
+    const evidencePath = join(root, 'evidence')
+    const descendantPath = join(root, 'descendant.cjs')
+    const readyPath = join(root, 'ready')
+    writeFileSync(descendantPath, [
+      "const { renameSync, writeFileSync } = require('node:fs')",
+      "writeFileSync('ready.tmp', String(process.pid))",
+      "renameSync('ready.tmp', 'ready')",
+      'setTimeout(() => {}, 30_000)',
+    ].join('\n'))
+    const monitor = spawn(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        releaseMonitorScript,
+        '-ControlPath',
+        controlPath,
+        '-StatusPath',
+        statusPath,
+        '-EvidencePath',
+        evidencePath,
+      ],
+      { windowsHide: true, stdio: 'ignore' },
+    )
+    let gate: Awaited<ReturnType<typeof startArmedExecutable>> | undefined
+    let descendantPid = 0
+
+    await runWithGateCleanup({ paths: [root], processes: () => [gate?.child], monitor: { child: monitor, controlPath } }, async () => {
+      await waitForGateStatus(statusPath, 'ready')
+      gate = await startArmedExecutable(root, 'powershell.exe', [
+        '-NoProfile',
+        '-Command',
+        `Start-Process -FilePath ${quotePowerShell(process.execPath)} -WorkingDirectory ${quotePowerShell(root)} -WindowStyle Hidden -ArgumentList ${quotePowerShell(`"${descendantPath}"`)}`,
+      ])
+      if (gate.child.pid == null) throw new Error('The armed gate did not expose a PID')
+      appendFileSync(
+        controlPath,
+        `${JSON.stringify({
+          sequence: 1,
+          state: 'running',
+          step: 'job-cleanup-after-launcher-exit',
+          rootProcessId: gate.child.pid,
+          rootProcessStartTimeTicks: windowsProcessStartTimeTicks(gate.child.pid),
+          relatedTargetNames: ['node', 'powershell'],
+        })}\n`,
+        'utf8',
+      )
+      await waitForGateStatus(statusPath, 'monitoring')
+      writeFileSync(gate.releasePath, 'release', 'utf8')
+      await waitForFile(readyPath)
+      descendantPid = Number(readFileSync(readyPath, 'utf8'))
+      expect(await settleWithin(gate.child, 15_000)).toEqual({ code: 0, signal: null })
+      expect(isProcessRunning(descendantPid)).toBe(true)
+    })
+
+    expect(descendantPid).toBeGreaterThan(0)
+    expect(isProcessRunning(descendantPid)).toBe(false)
+    expect(existsSync(root)).toBe(false)
   })
 
   windowsIt('stops a marker-only release monitor before status and control initialization', async () => {
@@ -1259,7 +1339,7 @@ $event = [pscustomobject]@{ ProcessId = 42; ExitCodeCaptured = $true; ExitCode =
     )
     let gate: Awaited<ReturnType<typeof startArmedCommand>> | undefined
 
-    await runWithGateCleanup({ paths: [root], processes: () => [monitor, gate?.child] }, async () => {
+    await runWithGateCleanup({ paths: [root], processes: () => [gate?.child], monitor: { child: monitor, controlPath } }, async () => {
       try {
         await waitForGateStatus(statusPath, 'ready')
         gate = await startArmedCommand(
@@ -1507,7 +1587,7 @@ internal static class ExactNsisProbeParent {
     )
     let gate: Awaited<ReturnType<typeof startArmedExecutable>> | undefined
 
-    await runWithGateCleanup({ paths: [root], processes: () => [monitor, gate?.child] }, async () => {
+    await runWithGateCleanup({ paths: [root], processes: () => [gate?.child], monitor: { child: monitor, controlPath } }, async () => {
       try {
         await waitForGateStatus(statusPath, 'ready')
         gate = await startArmedExecutable(root, installerPath, [systemPowerShell, systemCmd, probeResultPath])
@@ -1962,7 +2042,7 @@ internal static class ExactNsisUninstallerHelper {
       return status.state === 'step-completed' ? 'captured' : 'rejected-unobservable'
     }
 
-    await runWithGateCleanup({ paths: [root, helperDirectory], processes: () => [monitor, gate?.child] }, async () => {
+    await runWithGateCleanup({ paths: [root, helperDirectory], processes: () => [gate?.child], monitor: { child: monitor, controlPath } }, async () => {
       try {
         const ready = await waitForGateStatus(statusPath, 'ready')
         gate = await startArmedExecutable(
@@ -2078,7 +2158,7 @@ internal static class ExactNsisUninstallerHelper {
     )
     let gate: Awaited<ReturnType<typeof startArmedCommand>> | undefined
 
-    await runWithGateCleanup({ paths: [root], processes: () => [monitor, gate?.child] }, async () => {
+    await runWithGateCleanup({ paths: [root], processes: () => [gate?.child], monitor: { child: monitor, controlPath } }, async () => {
       await waitForGateStatus(statusPath, 'ready')
       gate = await startArmedCommand(
         root,
@@ -2153,7 +2233,7 @@ internal static class ExactNsisUninstallerHelper {
     )
     let gate: Awaited<ReturnType<typeof startArmedCommand>> | undefined
 
-    await runWithGateCleanup({ paths: [root], processes: () => [monitor, gate?.child] }, async () => {
+    await runWithGateCleanup({ paths: [root], processes: () => [gate?.child], monitor: { child: monitor, controlPath } }, async () => {
       await waitForGateStatus(statusPath, 'ready')
       gate = await startArmedCommand(
         root,
