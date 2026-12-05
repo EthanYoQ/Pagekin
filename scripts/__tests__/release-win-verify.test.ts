@@ -286,17 +286,41 @@ async function settleWithin(
   }
 }
 
-function stopProcessTrees(processes: Array<ChildProcess | undefined>): number[] {
-  for (const child of processes) {
-    if (child && child.exitCode === null && child.signalCode === null) child.kill()
+function processTreeIds(rootIds: number[]): number[] {
+  const snapshot = spawnSync('powershell.exe', [
+    '-NoProfile', '-Command',
+    'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId | ConvertTo-Json -Compress',
+  ], { encoding: 'utf8', windowsHide: true })
+  const processes: Array<{ ProcessId: number, ParentProcessId: number }> = JSON.parse(snapshot.stdout)
+  const tree = new Set(rootIds)
+  for (const parentId of tree) {
+    for (const { ProcessId, ParentProcessId } of processes) {
+      if (ParentProcessId === parentId) tree.add(ProcessId)
+    }
   }
-  return processes.flatMap(child => child?.pid ? [child.pid] : [])
+  return processes.map(process => process.ProcessId).filter(pid => tree.has(pid))
 }
 
-async function removeAfterExit(processIds: number[], paths: string[], timeoutMilliseconds = 3_000): Promise<void> {
+function stopProcessTrees(processes: Array<ChildProcess | undefined>): number[] {
+  const rootIds = processes.flatMap(child =>
+    child?.pid && child.exitCode === null && child.signalCode === null ? [child.pid] : [])
+  if (rootIds.length === 0) return []
+  const ids = processTreeIds(rootIds)
+  if (ids.length > 0) {
+    spawnSync('taskkill.exe', ['/F', ...ids.flatMap(pid => ['/PID', String(pid)])], { windowsHide: true })
+  }
+  return ids
+}
+
+async function removeAfterExit(processIds: number[], paths: string[], timeoutMilliseconds = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMilliseconds
-  while (processIds.some(isProcessRunning) && Date.now() < deadline) {
+  let running = processIds.filter(isProcessRunning)
+  while (running.length > 0) {
+    if (Date.now() >= deadline) {
+      throw new Error(`Fixture processes ${running.join(', ')} did not exit within ${timeoutMilliseconds}ms; kept ${paths.join(', ')}`)
+    }
     await new Promise(resolvePromise => setTimeout(resolvePromise, 20))
+    running = running.filter(isProcessRunning)
   }
   for (const path of paths) rmSync(path, { recursive: true, force: true })
 }
@@ -305,11 +329,21 @@ async function runWithGateCleanup<T>(
   fixture: { paths: string[], processes: () => Array<ChildProcess | undefined> },
   body: () => Promise<T>,
 ): Promise<T> {
+  let outcome: { ok: true, value: T } | { ok: false, error: unknown }
   try {
-    return await body()
-  } finally {
-    await removeAfterExit(stopProcessTrees(fixture.processes()), fixture.paths)
+    outcome = { ok: true, value: await body() }
+  } catch (error) {
+    outcome = { ok: false, error }
   }
+  try {
+    await removeAfterExit(stopProcessTrees(fixture.processes()), fixture.paths)
+  } catch (cleanupError) {
+    if (outcome.ok) throw cleanupError
+    if (!(outcome.error instanceof Error)) throw new AggregateError([outcome.error, cleanupError])
+    outcome.error.message += `\n\nFixture cleanup also failed: ${(cleanupError as Error).message}`
+  }
+  if (!outcome.ok) throw outcome.error
+  return outcome.value
 }
 
 async function startArmedExecutable(
