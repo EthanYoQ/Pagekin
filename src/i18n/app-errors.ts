@@ -798,10 +798,11 @@ export function failureOr(fallback: AuthorNote, failure: Failure | undefined): F
   return failure && explains(failure) ? failure : { ...failure, note: fallback }
 }
 
-function sentences(locale: ErrorDisplayLocale, failure: Failure): string[] {
+function sentences(locale: ErrorDisplayLocale, failure: Failure, cause = false): string[] {
   const note = failure.note && noteText(locale, failure.note)
-  const own = note ?? (failure.code ? codeText(locale, failure.code) : undefined)
-  const rest = failure.because && explains(failure.because) ? sentences(locale, failure.because) : []
+  const text = note ?? (failure.code ? codeText(locale, failure.code) : undefined)
+  const own = cause && !explains(failure) ? undefined : text
+  const rest = failure.because ? sentences(locale, failure.because, true) : []
   return own === undefined || rest[0] === own ? rest : [own, ...rest]
 }
 

@@ -30,5 +30,6 @@ describe('调用点的失败说明', () => {
 
   it('具体说明后不再接通用原因', () => {
     expect(failureText(zh, { note: fallback, because: failure })).toBe('草稿没能保存。')
+    expect(failureText(zh, { note: fallback, because: { ...failure, because: { note: note('磁盘已满。', 'The disk is full.', 'ディスクがいっぱいです。') } } })).toBe('草稿没能保存：磁盘已满。')
   })
 })
