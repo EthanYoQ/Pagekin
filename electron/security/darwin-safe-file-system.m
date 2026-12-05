@@ -1,7 +1,3 @@
-// This helper is deliberately native instead of a Node fs fallback. Every path
-// component is opened from a trusted directory descriptor with openat(2) and
-// O_NOFOLLOW, so a symlink replacement cannot redirect a later operation out
-// of the capability root.
 #import <Foundation/Foundation.h>
 
 #include <dirent.h>
@@ -595,8 +591,6 @@ static void WriteAtomically(
   }
   close(temporary);
 
-  // The descriptors remain open while the main process checks the project
-  // lease. This mirrors the ready/commit boundary used by the Windows helper.
   WriteResponse(@{ @"ok": @YES, @"phase": @"ready" });
   NSDictionary *command = ReadRequest(4096, &errorCode);
   if (!command || ![command[@"command"] isKindOfClass:[NSString class]]

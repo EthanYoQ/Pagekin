@@ -512,7 +512,7 @@ describe('explicit editor dirty integration', () => {
     ).resolves.toBe(false)
     await expect(
       useCharacterStore.getState().saveAll(project().path),
-    ).rejects.toThrow(/身份操作正在进行/)
+    ).rejects.toThrow('正在删除角色，删完后再保存。')
     const refresh = useCharacterStore.getState().load(project().path)
     useCharacterStore.getState().updateField('id:保留角色', 'notes', '删除等待期间编辑')
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1))

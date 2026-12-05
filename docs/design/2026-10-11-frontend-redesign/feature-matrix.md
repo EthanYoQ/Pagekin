@@ -1,4 +1,4 @@
-# 前端重设计功能保全矩阵
+| 随聊天隐藏（ADR-0008），代码已删除（ADR-0060） || 随聊天隐藏（ADR-0008），代码已删除（ADR-0060） || 随聊天隐藏（ADR-0008），代码已删除（ADR-0060） || 随聊天隐藏（ADR-0008），代码已删除（ADR-0060） || 随聊天隐藏（ADR-0008），代码已删除（ADR-0060） |# 前端重设计功能保全矩阵
 
 本文盘点 1.2.2-Preview 渲染进程中用户可触达的功能与操作，供重设计的每个实施切片和审查者核对“没有丢功能”。前五列只记录 1.2.2-Preview 的现状，不含修改建议；RD-10 收尾时在每张表最后加了「新位置」一列，写明纸墨外壳里的规范入口与验证截图（截图在 `review/RD-10-matrix-*.png`，都在 RD-10 的最终构建 `8e519bc1` 上由 `drive.mjs` 的场景拍摄，场景跑通才算这个入口能完成）。随聊天隐藏的 9 项写明去向，不配截图。
 
@@ -276,19 +276,19 @@
 
 ## 15. 随聊天隐藏的能力
 
-按 `req-hide-ai-chat.md` 决定隐藏，不要求新位置。代码保留。
+按 `req-hide-ai-chat.md` 决定隐藏，不要求新位置。聊天面板及其渲染端引擎与工具的代码后按 ADR-0060 删除。
 
 | ID | 功能 | 当前入口 | 前置条件/状态依赖 | 备注 | 新位置（纸墨外壳规范入口；验证截图） |
 |---|---|---|---|---|---|
 | F-193 | 打开 AI Agent 聊天面板 | layout/RightToolWindowBar.tsx:49；src/stores/layout-store.ts:98（默认 rightView 为 agent）；src/App.tsx:273 | 无 | 需求表第 1、2 项 | 随聊天隐藏（ADR-0008），代码保留 |
 | F-194 | AI 输出“切换回 Agent” | panels/AIOutputPanel.tsx:253 | AI 输出面板 | 需求表第 3 项；它也是 AI 输出头部唯一的关闭样式按钮 | 随聊天隐藏（ADR-0008），代码保留 |
 | F-195 | 助手任务恢复：复制回复、恢复此助手任务（跳回聊天） | panels/AIOutputPanel.tsx:401，panels/AIOutputPanel.tsx:402 | 有中断的助手任务 | 需求表第 4 项 | 随聊天隐藏（ADR-0008），代码保留 |
-| F-196 | 新建对话、历史对话、选择/删除对话 | panels/agent/AgentHeader.tsx:71，panels/agent/AgentHeader.tsx:80，panels/agent/AgentConversation.tsx:279，panels/agent/AgentConversation.tsx:327 | 聊天面板 | 无 | 随聊天隐藏（ADR-0008），代码保留 |
-| F-197 | 更多菜单：MCP 服务器列表、技能列表、清空所有对话 | panels/agent/AgentHeader.tsx:116，panels/agent/AgentHeader.tsx:122，panels/agent/AgentHeader.tsx:128 | 聊天面板 | MCP 只读列表，唯一入口；隐藏后 MCP 仍在启动时初始化（src/App.tsx:131） | 随聊天隐藏（ADR-0008），代码保留 |
+| F-196 | 新建对话、历史对话、选择/删除对话 | panels/agent/AgentHeader.tsx:71，panels/agent/AgentHeader.tsx:80，panels/agent/AgentConversation.tsx:279，panels/agent/AgentConversation.tsx:327 | 聊天面板 | 无 | 随聊天隐藏（ADR-0008），代码已删除（ADR-0060） |
+| F-197 | 更多菜单：MCP 服务器列表、技能列表、清空所有对话 | panels/agent/AgentHeader.tsx:116，panels/agent/AgentHeader.tsx:122，panels/agent/AgentHeader.tsx:128 | 聊天面板 | MCP 只读列表，唯一入口；隐藏后 MCP 仍在启动时初始化（src/App.tsx:131） | 随聊天隐藏（ADR-0008），代码已删除（ADR-0060） |
 | F-198 | 关闭 Agent 面板 | panels/agent/AgentHeader.tsx:162 | 聊天面板 | 无 | 随聊天隐藏；关闭按钮关的是旧外壳右侧面板，RD-10 随该面板状态一起删除 |
-| F-199 | 输入框：添加上下文（媒体文件、@提及、工作流命令）、深度/快速模式、选择模型、发送/停止 | panels/agent/AgentInputBox.tsx:323，panels/agent/AgentInputBox.tsx:277，panels/agent/AgentInputBox.tsx:278，panels/agent/AgentInputBox.tsx:284，panels/agent/AgentInputBox.tsx:379，panels/agent/AgentInputBox.tsx:395，panels/agent/AgentInputBox.tsx:462 | 聊天面板 | `/` 与 `@` 菜单见 SlashCommandMenu、MentionMenu | 随聊天隐藏（ADR-0008），代码保留 |
-| F-200 | 对话内：切换到 AI 输出、回到底部、复制消息、复制工具结果、工具确认卡（确认/拒绝/取消生成）、助手文件产物卡 | panels/agent/AgentConversation.tsx:213，panels/agent/AgentConversation.tsx:162，panels/agent/AgentMessage.tsx:44，panels/agent/ToolCallBlock.tsx:115，panels/agent/ConfirmCard.tsx:90，panels/agent/ArtifactCard.tsx:53 | 聊天面板 | 修改提案预览见 DomainProposalDiff、ConfigImpactPreview | 随聊天隐藏（ADR-0008），代码保留 |
-| F-201 | 助手打开编辑器工具（由对话触发打开标签） | src/services/agent/tools/open-editor.tool.ts:72 | 聊天中调用 | 唯一能打开 `character` 类型标签的路径（待核） | 随聊天隐藏（ADR-0008），代码保留 |
+| F-199 | 输入框：添加上下文（媒体文件、@提及、工作流命令）、深度/快速模式、选择模型、发送/停止 | panels/agent/AgentInputBox.tsx:323，panels/agent/AgentInputBox.tsx:277，panels/agent/AgentInputBox.tsx:278，panels/agent/AgentInputBox.tsx:284，panels/agent/AgentInputBox.tsx:379，panels/agent/AgentInputBox.tsx:395，panels/agent/AgentInputBox.tsx:462 | 聊天面板 | `/` 与 `@` 菜单见 SlashCommandMenu、MentionMenu | 随聊天隐藏（ADR-0008），代码已删除（ADR-0060） |
+| F-200 | 对话内：切换到 AI 输出、回到底部、复制消息、复制工具结果、工具确认卡（确认/拒绝/取消生成）、助手文件产物卡 | panels/agent/AgentConversation.tsx:213，panels/agent/AgentConversation.tsx:162，panels/agent/AgentMessage.tsx:44，panels/agent/ToolCallBlock.tsx:115，panels/agent/ConfirmCard.tsx:90，panels/agent/ArtifactCard.tsx:53 | 聊天面板 | 修改提案预览见 DomainProposalDiff、ConfigImpactPreview | 随聊天隐藏（ADR-0008），代码已删除（ADR-0060） |
+| F-201 | 助手打开编辑器工具（由对话触发打开标签） | src/services/agent/tools/open-editor.tool.ts:72 | 聊天中调用 | 唯一能打开 `character` 类型标签的路径（待核） | 随聊天隐藏（ADR-0008），代码已删除（ADR-0060） |
 
 ## 统计与发现
 

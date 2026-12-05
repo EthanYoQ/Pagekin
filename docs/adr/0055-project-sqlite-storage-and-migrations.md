@@ -202,3 +202,23 @@ database.ts、migrations/、repositories/ 及 services/ 下的 SQLite 迁移、�
 ### `electron/utils/windows-file-busy-retry.ts`
 
 - `retryWhileWindowsFileBusy`：Windows Defender、索引服务可能短暂占住刚写过的文件：只对占用类错误按固定间隔重试几次。 其他错误、其他平台、重试用完都把原错误抛出。
+
+## 余下文件口径（注释清理 #852 第 8 个 PR，.cs、.m、.sql 与 #971、#1038 动过的文件）
+
+旧版结构夹具里 CREATE 语句内的列注释一律保留：SQLite 把 CREATE 原文连同语句内注释存进 sqlite_master.sql，`sqliteSchemaFingerprint` 对它取 sha256，指纹钉在 `sqlite-project-migration.ts` 的 QUALIFIED_* 常量里，用来认出真实用户的旧库。删掉这些注释，夹具就不再是那份旧库的结构。下面只迁语句外的文件头。
+
+### `electron/services/__tests__/legacy-v092-lazy-schema.sql`
+
+- 官方 0.9.2 初始化器（提交 5c6e73e522a4499d1c90d389b548e2906fe820ef）加上它的懒建蓝图表；SQLite DDL 指纹 7a34ee78ddace39804d64ce8a42c054f11d9d27a559ff99cbd345921088ba050。（原文：Official 0.9.2 initializer at 5c6e73e522a4499d1c90d389b548e2906fe820ef, followed by its lazy blueprint tables. Exact SQLite DDL fingerprint: 7a34ee78ddace39804d64ce8a42c054f11d9d27a559ff99cbd345921088ba050）
+
+### `electron/services/__tests__/legacy-v100-schema.sql`
+
+- 取自 v1.0.0 真实旧库，只有 schema0，不含作者行与密钥。源库 SHA256 270925a7b15c43a2cd74c297d35d9edd9dac9d289524245ac17f1b4dac7f3987，sqlite_master 指纹 5e1ee5e03fa79bbf49694a680316ee74047f45901cd3f8affeaa0a7fda3ea414。（原文：v1.0.0 real old writer schema0 only; no author rows or secrets.）
+
+### `electron/services/__tests__/legacy-v110-schema.sql`
+
+- 取自 v1.1.0 真实旧库，只有 schema0，不含作者行与密钥。源库 SHA256 7c9c3c62828c1340def2feae027529a9da8364967879136414be0039bc87a3ad，sqlite_master 指纹 1207fd8203e31503e3cd09ba5b60a959c606ded34a8c8c7774a9e15edc8271ba。（原文：v1.1.0 real old writer schema0 only; no author rows or secrets.）
+
+### `electron/services/__tests__/legacy-v110-schema0-early.sql`
+
+- 取自 v1.1.0 旧版写作器二进制的原样 schema0 DDL，不含项目行。（原文：Exact schema0 DDL from the v1.1.0 old writer binary; no project rows.）

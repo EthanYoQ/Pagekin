@@ -16,9 +16,8 @@ import { useStageStore } from '../../../../stores/navigation/stage-store'
 import { useProjectStore } from '../../../../stores/project-store'
 import { useWorkflowStore } from '../../../../stores/workflow-store'
 import { toast } from '../../../ui/Toast'
+import { openChapterFile } from '../../../panels/sidebar/sidebar-file-openers'
 import StageWorkspace from '../../StageWorkspace'
-import { openEditorTool } from '../../../../services/agent/tools/open-editor.tool'
-import { createAgentExecutionContext } from '../../../../services/agent/tools/project-context'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -167,17 +166,16 @@ describe('恢复候选与只读修稿', () => {
   })
 })
 
-describe('助手 open_editor 打开的作品目录文件', () => {
-  it.each([['chapter', '第1章 雾钟.txt'], ['outline', '情节大纲.md']] as const)('%s 标签在纸墨外壳里显示文件内容，只读，按 Ctrl S 不写任何东西', async (tabType, filePath) => {
+describe('作品目录里的章节文件', () => {
+  it('在纸墨外壳里显示文件内容，只读，按 Ctrl S 不写任何东西', async () => {
     const plain = invoke.getMockImplementation()!
     invoke.mockImplementation(async (channel, ...args) => channel === 'fs:read-file'
       ? { success: true, content: '潮水退去，钟声早了一刻。' } : plain(channel, ...args))
-    const result = await openEditorTool.execute({ file_path: filePath, tab_type: tabType }, createAgentExecutionContext())
-    expect(result.success).toBe(true)
+    await openChapterFile('第1章 雾钟.txt', '第1章 雾钟.txt')
     await act(async () => root!.render(<StageWorkspace library={false} focus={false} />))
     await vi.waitFor(() => expect(host!.textContent).toContain('潮水退去，钟声早了一刻。'))
     expect(host!.textContent).not.toContain('这个标签没有可显示的页面')
-    expect(host!.querySelector('h1')?.textContent).toBe(filePath)
+    expect(host!.querySelector('h1')?.textContent).toBe('第1章 雾钟.txt')
     expect(host!.querySelector('.cm-content')?.getAttribute('contenteditable')).toBe('false')
     await act(async () => { saveKey(host!.querySelector<HTMLElement>('.cm-content')!) })
     expect(writes()).toEqual([])

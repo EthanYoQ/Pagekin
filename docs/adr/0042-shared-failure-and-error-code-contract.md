@@ -119,10 +119,6 @@
 - 选择导入文件时的数量、大小与章节上限，以及启动时的导入资源上限配置（#474 B1）：import-controller 的 importSelectionErrorMessage 按上限写成说明（读不出文件大小时说明为无法读取所选文件、请重新选择）； 资源上限只在注册导入通道时校验，失败只让启动失败。
 - 批注审阅面板就地接住并换成自己的说明，原码不进失败面板（#653）。
 
-### `src/services/agent/tools/project-context.ts`
-
-- `agentToolErrorDetail`：工具失败的原因：主进程登记过的码按作品写作语言说明（工具结果同时显示给作者、回给模型）， 其余去掉通道前缀后原样保留；原因是 undefined、null 或空白字符串时返回 undefined，由工具用自己的兜底说明 （没有可读 message 的对象会得到「未知错误」）。
-
 ### `src/services/generation/generation-harness.ts`
 
 - `TerminalProviderFailureError`：现行规则：错误的 message 就是登记过的码，各个失败视图都能解释它，回执留下已派发调用的记录（原文：Its message is the registered code, so every failure view can explain it; the receipt keeps the dispatched call on record.）
@@ -144,10 +140,6 @@
 ### `src/stores/draft-store.ts`
 
 - 交出 message 而不是 String(e)：再套一层「Error: 」会盖住 Electron 的通道前缀，显示处就认不出主进程的错误码。
-
-### `src/stores/mcp-store.ts`
-
-- `mcpErrorText`：主进程转来的 MCP 失败原因：登记过的码按界面语言说明，其余原样保留，没有原因时用兜底。
 
 ### `src/stores/project-store.ts`
 
