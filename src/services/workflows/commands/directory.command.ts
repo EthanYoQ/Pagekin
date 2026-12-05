@@ -107,18 +107,14 @@ export class DirectoryBlueprintContractError extends Error {
       maxCharacters?: number
     },
     readonly generationSummary?: string,
-    uiLocale: CommandExecuteParams['context']['uiLocale'] = 'zh-CN',
   ) {
     const characterCounts = diagnostic.actualCharacters !== undefined
       && diagnostic.maxCharacters !== undefined
       ? ` actualCharacters=${diagnostic.actualCharacters} maxCharacters=${diagnostic.maxCharacters}`
       : ''
     super(
-      uiLocale === 'en-US'
-        ? `Structured contract diagnostic code=${diagnostic.code} path=${diagnostic.path} field=${diagnostic.field}${characterCounts}`
-          + (generationSummary ? `; ${generationSummary}` : '')
-        : `结构化合同诊断 code=${diagnostic.code} path=${diagnostic.path} field=${diagnostic.field}${characterCounts}`
-          + (generationSummary ? `；${generationSummary}` : ''),
+      `code=${diagnostic.code} path=${diagnostic.path} field=${diagnostic.field}${characterCounts}`
+        + (generationSummary ? `; ${generationSummary}` : ''),
     )
     this.name = 'DirectoryBlueprintContractError'
   }
@@ -449,7 +445,6 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
           throw new DirectoryBlueprintContractError(
             batchResult.failure.diagnostic,
             generationSummary,
-            context.uiLocale,
           )
         }
         if (batchResult.failure.terminal) throw batchResult.failure.terminal

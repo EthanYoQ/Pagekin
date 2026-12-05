@@ -1269,7 +1269,7 @@ describe('GenerateDirectoryCommand', () => {
     expect(invoke.mock.calls.map(([channel]) => channel)).not.toContain('db:blueprint-commit-range')
   })
 
-  it('does not commit when generated blueprint relationship facts are omitted', async () => {
+  it.each(['zh-CN', 'en-US', 'ja-JP'] as const)('does not commit when generated blueprint relationship facts are omitted (%s)', async locale => {
     const invoke = stubIpcInvoke(successfulCommitHandler())
     const incomplete = modelBlueprint(1)
     delete incomplete.relationships
@@ -1280,17 +1280,18 @@ describe('GenerateDirectoryCommand', () => {
       { createRuntime: vi.fn(async () => testRuntime(session)) },
     )
 
-    const context = { ...workflowContext(), uiLocale: 'en-US' as const, interfaceLocale: shown('en-US') }
+    const callbacks = stepCallbacks()
     const failure = await command.execute({
       step: {},
-      context,
-      callbacks: stepCallbacks(),
+      context: { ...workflowContext(), uiLocale: locale === 'ja-JP' ? 'en-US' : locale, interfaceLocale: shown(locale) },
+      callbacks,
     }).then(() => null, error => error as Error & { diagnostic?: unknown })
 
-    expect(failure?.message).not.toMatch(/[\u3400-\u9fff]/u)
-    expect(failure?.message).toContain('Structured contract diagnostic')
-    expect(failure?.message).toContain('code=missing_field')
-    expect(failure?.message).toContain('path=blueprints[0].relationships')
+    expect(failure?.message).not.toMatch(/\p{Script=Han}/u)
+    expect(failure?.message).toMatch(/^code=missing_field path=blueprints\[0\]\.relationships field=relationships/u)
+    if (locale !== 'zh-CN') {
+      for (const [line] of vi.mocked(callbacks.log).mock.calls) expect(line).not.toMatch(/\p{Script=Han}/u)
+    }
     expect(failure?.diagnostic).toMatchObject({ code: 'missing_field', path: 'blueprints[0].relationships' })
 
     expect(invoke.mock.calls.map(([channel]) => channel)).not.toContain('db:blueprint-commit-range')
