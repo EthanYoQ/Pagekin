@@ -89,7 +89,7 @@ export function CharacterProposalSelectionPanel({ batch, choices, onChange, disa
         checked={!!edge && choices.relationships.some(value => sameRelationship(value, edge))}
         onChange={event => { if (edge) onChange({ ...choices, relationships: event.target.checked ? adoptedRelationships(batch, { ...choices, relationships: [...choices.relationships, edge] }) : choices.relationships.filter(value => !sameRelationship(value, edge)) }) }} />
       {batch.items.find(item => item.selectionKey === relation.sourceSelectionKey)?.fields.name} → {batch.items.find(item => item.selectionKey === edge?.targetSelectionKey)?.fields.name ?? relation.targetName}：{relation.relation}
-      {!edge && text('（目标身份待确认，暂不采用关系）', ' (Target identity unresolved; relationship not adopted)', '（相手が未確定のため、関係は保留）')}
+      {!edge && text('（关系对象未确定，暂不采用）', ' (The other character is unresolved; relationship not adopted)', '（相手が未確定のため、関係は保留）')}
     </label>)}
   </section>
 }

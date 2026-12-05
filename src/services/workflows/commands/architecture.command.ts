@@ -1074,7 +1074,7 @@ export class GenerateCharactersCommand extends BaseWorkflowCommand<string> {
       manifest = decodeCharacterIdentityManifest(manifestRaw)
     } catch (error) {
       const because = reasonOf(error)
-      throw authorError(context.interfaceLocale, { note: note('角色身份清单无效，没有保存角色数据', 'The character identity manifest was invalid, so no character data was saved.', '登場人物の識別情報の一覧が無効なため、人物データを保存しませんでした。'), ...(because ? { because } : {}) }, { cause: error })
+      throw authorError(context.interfaceLocale, { note: note('生成的角色名单无效，没有保存角色。请重新生成。', 'The generated cast list was invalid, so no characters were saved. Generate again.', '生成した登場人物一覧が無効なため、保存していません。もう一度生成してください。'), ...(because ? { because } : {}) }, { cause: error })
     }
     this.assertNotCancelled(context)
     assertArchitectureProjectSessionCurrent(projectSession, context)
@@ -1201,7 +1201,7 @@ export class GenerateCharactersCommand extends BaseWorkflowCommand<string> {
       throw authorError(context.interfaceLocale, { note: CHARACTER_DETAILS_FAILED, because: failure })
     }
     if (detailExecution.items.length !== manifest.length) {
-      throw authorError(context.interfaceLocale, { note: note('角色详情未完整覆盖冻结身份清单', 'Character details did not fully cover the frozen identity manifest.', '人物の詳細に、生成開始時の一覧にある全員が含まれていません。') })
+      throw authorError(context.interfaceLocale, { note: note('有角色没有生成详情，没有保存角色。请重新生成。', 'Some characters got no details, so no characters were saved. Generate again.', '詳細が生成されなかった人物がいるため、保存していません。もう一度生成してください。') })
     }
     this.assertNotCancelled(context)
     assertArchitectureProjectSessionCurrent(projectSession, context)

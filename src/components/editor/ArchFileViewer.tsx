@@ -224,7 +224,7 @@ function ArchFileViewerSession({
     const savedSnapshot = useEditorStore.getState().tabs.find(tab => tab.id === tabId)
     let submittedSnapshot = { content: md, contentRevision: savedSnapshot?.contentRevision ?? 0 }
     try {
-      if (!resourceWriteAllowed(filePath)) throw authorError(currentInterfaceLocale(), { note: note('资源只读或无效', 'This resource is read-only or invalid.', 'このリソースは読み取り専用か無効です。') })
+      if (!resourceWriteAllowed(filePath)) throw authorError(currentInterfaceLocale(), { note: note('这里的内容是只读的，没有保存。', 'This content is read-only, so it was not saved.', 'この内容は読み取り専用のため、保存していません。') })
       if (recoveryRef.current) {
         const original = recoveryRef.current
         const session = recoverySession.current
@@ -271,7 +271,7 @@ function ArchFileViewerSession({
         setRecoveryError('')
       } else {
         const dbField = parseCoreField(filePath)
-        if (!dbField) throw authorError(currentInterfaceLocale(), { note: note('资源只读或无效', 'This resource is read-only or invalid.', 'このリソースは読み取り専用か無効です。') })
+        if (!dbField) throw authorError(currentInterfaceLocale(), { note: note('这里的内容是只读的，没有保存。', 'This content is read-only, so it was not saved.', 'この内容は読み取り専用のため、保存していません。') })
         requireIpcSuccess(await ipc.invokeWithProjectSession(
           projectSession,
           'db:project-core-update',

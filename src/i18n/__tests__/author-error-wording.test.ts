@@ -1,11 +1,39 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { catalogNote, displayedErrorMessage, failureText, importFailureRecord, wireFailure } from '../app-errors'
 import { SUPPORTED_LOCALES } from '../types'
+import { enUS } from '../messages/en-US'
 import { jaJP } from '../messages/ja-JP'
+import { zhCN } from '../messages/zh-CN'
 import { note } from '../../shared/failure'
 import { shown } from './shown-locale'
+import { REPO_ROOT, repoSourceFiles } from '../../../test/helpers/repo-source-files'
+
+const INTERNAL_TERMS = /身份|结构化|UTF-8 字节|持久检查点|资源只读|識別情報|構造化|\bidentit(?:y|ies)\b|\bstructured\b/iu
+const LITERAL = String.raw`(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|\x60(?:[^\x60\\]|\\.)*\x60)`
+const NOTE_CALL = new RegExp(String.raw`\bnote\(\s*(${LITERAL})\s*,\s*(${LITERAL})\s*,\s*(${LITERAL})`, 'gu')
+
+const sourceFiles = (directory: string) => repoSourceFiles(directory)
+  .filter(path => /\.tsx?$/u.test(path) && !path.includes('/__tests__/') && !/\.test\.tsx?$/u.test(path))
 
 describe('作者看到的报错不露码、不用内部用词', () => {
+  it('作者可见的说明（note 三语与报错目录）不出现「身份」「结构化」等内部用词', () => {
+    const notes = ['src', 'electron'].flatMap(sourceFiles).flatMap(path =>
+      [...readFileSync(join(REPO_ROOT, path), 'utf8').matchAll(NOTE_CALL)].flatMap(match => match.slice(1, 4).map(copy => `${path}: ${copy}`)))
+    const catalog = [zhCN, enUS, jaJP].flatMap(messages => Object.entries(messages)
+      .filter(([key]) => key.startsWith('error.')).map(([key, copy]) => `${key}: ${copy}`))
+    expect(notes.length).toBeGreaterThan(500)
+    expect([...notes, ...catalog].filter(copy => INTERNAL_TERMS.test(copy.slice(copy.indexOf(': ') + 2)))).toEqual([])
+  })
+
+  it('导入步骤说明（#979 列的「持久检查点」）不出现内部用词', () => {
+    const source = readFileSync(join(REPO_ROOT, 'src/services/workflows/import-workflow.ts'), 'utf8')
+    const descriptions = [...source.matchAll(new RegExp(String.raw`importStep\([^\[]*\[\s*(${LITERAL})\s*,\s*(${LITERAL})`, 'gu'))].flatMap(match => [match[1], match[2]])
+    expect(descriptions.length).toBeGreaterThan(10)
+    expect(descriptions.filter(copy => /持久检查点|SQLite|outbox|权威|checkpoint|authoritative|immutable/iu.test(copy!))).toEqual([])
+  })
+
   it('日文导入报错沿用作者原稿、取り込み、登場人物一覧和人物の提案', () => {
     expect.soft(Object.values(jaJP).join('\n')).not.toContain('著者原稿')
     expect.soft(jaJP['error.blueprintClearImportRunning']).toBe('取り込みがまだブループリントを推定しています。止まってから消去してください。')
