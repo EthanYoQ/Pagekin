@@ -64,10 +64,6 @@
 - `interfaceLocale`：查报错目录用的界面语言，与 uiLocale 同时冻结。
 - `writingLanguage`：现行规则：整轮 Agent 对话冻结面向模型的写作语言（原文：Model-facing language frozen for this complete Agent turn.）
 
-### `src/services/agent/tools/__tests__/project-read-tools.test.ts`
-
-- `call`：登记过的码按作品写作语言说明，不把主进程转来的中文原文交给英文作品。
-
 ### `src/services/project-clear-service.ts`
 
 - 对话框标题已写「清除失败」：中文界面只给主进程原因，英文界面不转出中文原文。

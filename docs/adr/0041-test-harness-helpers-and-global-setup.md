@@ -54,15 +54,6 @@
 
 - `requestBody`：变异意图：诱饵字段证明格式化器不会序列化任意输入字段（原文：Lures prove the formatter never serializes arbitrary input fields.）
 
-### `src/services/agent/__tests__/agent-generation.fixture.ts`
-
-- `AgentHostFixture`：夹具边界：合成的主进程传输只供消费方测试，不证明准入、来源校验、持久计账或真实供应商（原文：Synthetic main transport for consumer tests. It does not prove SQLite admission, main source validation, durable accounting, or real providers.）
-
-### `src/services/agent/tools/__tests__/issue-90-agent-project-actions.repro.test.ts`
-
-- `issuedActions`：夹具边界：这个启动器测试用合成的主进程签发动作，真实来源与动作准入由主进程 SQLite 测试覆盖，启动器、守卫、工作流注册、语言与取消保持真实（原文：This launcher test supplies a synthetic main-issued action. Real source and action admission are covered by the main SQLite tests; the launcher, guards, workflow registration, locale and cancellation below remain real.）
-- 测试口径：启动器接缝测试观察期间保持真实工作流处于注册状态（原文：Keep the real workflow registered while this launcher-seam test observes it.）
-
 ### `src/services/generation/__tests__/context-length-failure.test.ts`
 
 - `result`：工作流会话替执行器补上调用编号；这里直接接主进程运行时，同样补一个。
