@@ -482,6 +482,11 @@
  "removedReworded": [
   [
    "src/services/workflows/commands/architecture.command.ts",
+   "角色详情未完整覆盖冻结身份清单",
+   "Character details did not fully cover the frozen identity manifest."
+  ],
+  [
+   "src/services/workflows/commands/architecture.command.ts",
    "⟨detail⟩",
    "⟨englishWithReason(context.interfaceLocale,'Thecharacteridentitymanifestwasinvalid,sonocharacterdatawassaved.',detail)⟩"
   ],
@@ -651,13 +656,18 @@
  "addedReworded": [
   [
    "src/services/workflows/commands/architecture.command.ts",
+   "有角色没有生成详情，没有保存角色。请重新生成。",
+   "Some characters got no details, so no characters were saved. Generate again."
+  ],
+  [
+   "src/services/workflows/commands/architecture.command.ts",
    "AI 返回的小说配置不完整或无效，结果未应用。",
    "The AI novel configuration was incomplete or invalid, so the result was not applied."
   ],
   [
    "src/services/workflows/commands/architecture.command.ts",
-   "角色身份清单无效，没有保存角色数据",
-   "The character identity manifest was invalid, so no character data was saved."
+   "生成的角色名单无效，没有保存角色。请重新生成。",
+   "The generated cast list was invalid, so no characters were saved. Generate again."
   ],
   [
    "src/services/workflows/commands/architecture.command.ts",

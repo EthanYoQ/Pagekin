@@ -90,7 +90,7 @@ const AVATAR_FAILURES: ReadonlyArray<readonly [string, () => unknown, string]> =
   ['作品没打开', () => { resolved = null; return invoke('character-avatar:remove', event, 'stable-a', session) }, '尚未打开项目，无法访问头像。'],
   ['角色已不存在', () => { service.hasCharacter.mockReturnValue(false); return invoke('character-avatar:choose', event, 'stable-a', session) }, '该角色已不存在，头像未修改。'],
   ['选图窗口打不开', () => { mocks.showOpenDialog.mockRejectedValue(new Error('dialog failed')); return invoke('character-avatar:choose', event, 'stable-a', session) }, '无法读取所选图片，请重新选择。'],
-  ['角色身份无效', () => invoke('character-avatar:read-batch', event, ['bad id'], session), '角色身份无效，头像未修改。'],
+  ['角色身份无效', () => invoke('character-avatar:read-batch', event, ['bad id'], session), '这个角色无法识别，头像未修改。'],
   ...([
     ['IMAGE_FORMAT_INVALID', '请选择有效的 PNG、JPEG 或 WebP 图片。'],
     ['IMAGE_TOO_LARGE', '图片超过 4 MB，请换一张更小的。'],

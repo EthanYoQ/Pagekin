@@ -27,10 +27,10 @@ async function stepError(uiLocale: 'zh-CN' | 'en-US', importResult: object, with
 
 it('定稿后处理的重试规则不变', async () => {
   const expected = {
-    'zh-CN': ['定稿后处理缺少冻结工作流上下文', '知识库导入成功但缺少文档身份收据', 'KNOWLEDGE_BASE_VOLUME_UNSUPPORTED'],
+    'zh-CN': ['定稿后处理缺少冻结工作流上下文', '已导入知识库，但没拿到导入记录，无法关联到本章。', 'KNOWLEDGE_BASE_VOLUME_UNSUPPORTED'],
     'en-US': [
       'Post-finalization processing is missing the frozen workflow context.',
-      'The knowledge-base import succeeded but returned no document identity receipt.',
+      "The knowledge-base import finished, but no import record came back, so it couldn't be linked to this chapter.",
       'KNOWLEDGE_BASE_VOLUME_UNSUPPORTED',
     ],
   } as const
