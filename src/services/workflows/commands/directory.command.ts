@@ -1,4 +1,4 @@
-import { authorError, failureText, titledFailure } from '../../../i18n/app-errors'
+import { authorError, failureText } from '../../../i18n/app-errors'
 import { AuthorError, note, type Failure } from '../../../shared/failure'
 import { parsePlanningTargetUnits, planningTargetInstruction, assertPlanningActionRange, DEFAULT_PLANNING_ACTION_CHAPTERS } from '../../../shared/plot-outline-contract'
 import type { MainGenerationRunHandle } from '../../generation/generation-runtime'
@@ -453,7 +453,7 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
           )
         }
         if (batchResult.failure.terminal) throw batchResult.failure.terminal
-        throw authorError(context.interfaceLocale, titledFailure(note('蓝图生成失败', 'Blueprint generation failed.', 'ブループリントを生成できませんでした。'), batchResult.failure.failure))
+        throw authorError(context.interfaceLocale, { note: note('蓝图生成失败', 'Blueprint generation failed.', 'ブループリントを生成できませんでした。'), because: batchResult.failure.failure })
       }
 
       this.assertNotCancelled(context)
