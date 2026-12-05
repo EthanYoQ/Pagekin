@@ -44,7 +44,6 @@ const sameDraft = (a: PromptDraft, b: PromptDraft) => a.systemRole === b.systemR
 
 const PROMPT_META: Record<string, { name: readonly [string, string]; description: readonly [string, string] }> = {
   planning_material_character_extraction: { name: ['Planning material character extraction', '創作資料から人物を抽出'], description: ['Extract character candidates from explicit author material', '作者が示した元資料から、確認が必要な人物候補を抽出します。'] },
-  assistant_writing_identity: { name: ['AI writing assistant identity', 'AI執筆アシスタントの役割'], description: ['Define the creative role and working guidance for the writing assistant', '画面右側の執筆アシスタントの役割と作業方針を定めます。'] },
   edit_selected_text: { name: ['Selected-text editing', '選択した本文の編集'], description: ['Refine, expand, or rewrite selected story prose', '作者の指示に従い、選択した本文を推敲したり、書き足したり、書き直したりします。'] },
   generate_novel_config_field: { name: ['Single configuration field', '作品設定の1項目を生成'], description: ['Complete one novel setting from existing author facts', '作者がすでに決めた設定に基づき、作品設定を1項目補います。'] },
   generate_global_config: { name: ['Full configuration', '作品全体の設定を生成'], description: ['Generate a complete novel configuration from a short idea', '一言のアイデアから、作品全体の設定を JSON 形式で生成します。'] },
