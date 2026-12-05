@@ -635,10 +635,10 @@ describe('运行侧页', () => {
     await render()
     await vi.waitFor(() => expect(host!.textContent).toContain('原始候选 · 第3章 雾钟'))
     await click('继续编辑')
-    await vi.waitFor(() => expect(host!.querySelector('[role="alert"]')?.textContent).toBe('恢复候选操作失败'))
+    await vi.waitFor(() => expect(host!.querySelector('[role="alert"]')?.textContent).toBe('恢复候选操作失败：出了意外问题，暂时说不清原因。请再试一次。'))
     await click('放弃…')
     await click('放弃')
-    await vi.waitFor(() => expect(host!.querySelector('[role="alert"]')?.textContent).toBe('恢复候选操作失败'))
+    await vi.waitFor(() => expect(host!.querySelector('[role="alert"]')?.textContent).toBe('恢复候选操作失败：出了意外问题，暂时说不清原因。请再试一次。'))
     expect(host!.textContent).toContain('原始候选 · 第3章 雾钟')
   })
 
@@ -655,7 +655,7 @@ describe('运行侧页', () => {
     await click('放弃')
     await act(async () => useLocaleStore.setState({ locale: 'en-US' }))
     await act(async () => finish({ success: false }))
-    await vi.waitFor(() => expect(host!.querySelector('[role="alert"]')?.textContent).toBe('Recovery candidate action failed'))
+    await vi.waitFor(() => expect(host!.querySelector('[role="alert"]')?.textContent).toBe('Recovery candidate action failed. Something unexpected went wrong. Try again.'))
   })
 
   it('恢复候选：放弃时作品库没写进去，提示用目录说明', async () => {

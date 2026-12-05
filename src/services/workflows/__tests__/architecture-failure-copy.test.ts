@@ -6,8 +6,19 @@ import SNAPSHOT from './architecture-failure-copy.master.json'
 
 type Entry = [file: string, zh: string, en: string]
 
+const architectureFile = 'src/services/workflows/commands/architecture.command.ts'
+const progressActions = [
+  ['保存架构生成进度', 'save the architecture-generation progress'],
+  ['保存架构生成进度', 'save the architecture-generation progress'],
+  ['保存世界观未完成候选', 'save the incomplete worldbuilding candidate'],
+  ['保存情节大纲本批进度', 'save the plot-outline batch progress'],
+  ['清理架构生成进度', 'clear the architecture-generation progress'],
+  ['恢复上一版情节大纲进度', 'restore the previous plot-outline progress'],
+  ['保存中断时的情节大纲进度', 'save the interrupted plot-outline progress'],
+] as const
+
 const FILES = [
-  'src/services/workflows/commands/architecture.command.ts',
+  architectureFile,
   'src/services/workflows/architecture-workflow.ts',
   'src/services/workflows/commands/generate-field.command.ts',
 ]
@@ -67,6 +78,11 @@ function currentCopy(): Entry[] {
     const source = ts.createSourceFile(file, readFileSync(join(process.cwd(), file), 'utf8'), ts.ScriptTarget.Latest, true)
     const visit = (node: ts.Node): void => {
       if (ts.isCallExpression(node)) {
+        const name = calleeName(node)
+        const action = name === 'savePartialData' ? node.arguments[3] : name === 'requireIpcSuccess' ? node.arguments[1] : undefined
+        if (action && ts.isArrayLiteralExpression(action)) {
+          entries.push([file, normalized(action.elements[0], undefined), normalized(action.elements[1], undefined)])
+        }
         const pair = pairOf(node)
         if (pair && isFailureCopy(node)) {
           const params = pair.params ? paramExpressions(pair.params) : undefined
@@ -92,5 +108,12 @@ it('架构线的失败说明与 master 逐字相同', () => {
     removed.set(keyOf(entry), left - 1)
     return false
   })
-  expect(counted(currentCopy())).toEqual(counted([...kept, ...SNAPSHOT.addedRestructured, ...SNAPSHOT.addedReworded]))
+  const previousTitles = new Set(progressActions.map(([zh, en]) => keyOf([architectureFile, `${zh}失败`, `Failed to ${en}.`])))
+  const notes = [...kept, ...SNAPSHOT.addedRestructured, ...SNAPSHOT.addedReworded].filter(entry => !previousTitles.has(keyOf(entry)))
+  expect(counted(currentCopy())).toEqual(counted([
+    ...notes,
+    ...progressActions.map(action => [architectureFile, ...action]),
+    [architectureFile, '保存情节大纲进度', 'save the plot-outline progress'],
+    [architectureFile, '保存完整情节大纲', 'save the complete plot outline'],
+  ]))
 })

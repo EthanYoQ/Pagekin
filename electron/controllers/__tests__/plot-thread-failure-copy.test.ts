@@ -44,7 +44,7 @@ import { readFileSync } from 'node:fs'
 import { registerDatabaseController } from '../db-controller'
 import { failureText, receivedIpcResult, resultFailure } from '../../../src/i18n/app-errors'
 import { shown } from '../../../src/i18n/__tests__/shown-locale'
-import { plotWriteFailureText } from '../../../src/components/stage/plot/plot-write-failure'
+import { titledPlotWriteFailureText } from '../../../src/components/stage/plot/plot-write-failure'
 import { note } from '../../../src/shared/failure'
 import { useLocaleStore } from '../../../src/stores/locale-store'
 
@@ -152,7 +152,7 @@ async function shownAtEntry(code: string, locale: 'zh-CN' | 'en-US' | 'ja-JP'): 
   const original = useLocaleStore.getState()
   useLocaleStore.setState({ interfaceLocale: locale, locale: locale === 'zh-CN' ? 'zh-CN' : 'en-US' })
   try {
-    return plotWriteFailureText(result, note(ENTRY_FALLBACK, 'Could not save narrative thread', '物語の伏線を保存できませんでした。'))
+    return titledPlotWriteFailureText(result, note(ENTRY_FALLBACK, 'Could not save narrative thread.', '物語の伏線を保存できませんでした。'))
   } finally {
     useLocaleStore.setState(original, true)
   }
@@ -164,7 +164,7 @@ describe('叙事线仓储拒绝写入时说明具体原因（#909）', () => {
     for (const code of REPOSITORY_CODES) {
       const shownText = await shownAtEntry(code, 'zh-CN')
       expect(shownText, code).not.toBe(WRITE_FAILED)
-      expect(shownText, code).not.toBe(ENTRY_FALLBACK)
+      expect(shownText, code).not.toBe('保存叙事线索失败：出了意外问题，暂时说不清原因。请再试一次。')
       expect(shownText, code).not.toBe('出了意外问题，暂时说不清原因。请再试一次。')
     }
   })

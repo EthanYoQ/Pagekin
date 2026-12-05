@@ -805,6 +805,10 @@ export function titledFailure(title: AuthorNote, because: Failure | undefined): 
   return { note: title, because: failureOr(catalogNote('error.unregisteredCode'), because) }
 }
 
+export function titledFallback(title: AuthorNote, failure: Failure | undefined): Failure {
+  return failure && explains(failure) ? failure : titledFailure(title, failure)
+}
+
 function sentences(locale: ErrorDisplayLocale, failure: Failure, cause = false): string[] {
   const note = failure.note && noteText(locale, failure.note)
   const text = note ?? (failure.code ? codeText(locale, failure.code) : undefined)

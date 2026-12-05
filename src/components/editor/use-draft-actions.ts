@@ -9,7 +9,7 @@ import { navigate } from '../../stores/navigation/navigation-intents'
 import { toast } from '../ui/Toast'
 import { actionToast, type ActionToastAction } from '../ui/ActionToast'
 import { chapterLabel } from '../../shared/chapter-label'
-import { authorError, caughtFailure, failureOr, failureText, reasonOf, resultFailure, titledFailure } from '../../i18n/app-errors'
+import { authorError, caughtFailure, failureText, reasonOf, resultFailure, titledFailure, titledFallback } from '../../i18n/app-errors'
 import { draftWriteFailure } from '../../services/draft-write-failure'
 import { note, type Failure } from '../../shared/failure'
 import {
@@ -43,7 +43,7 @@ import {
   isProjectSessionPath,
 } from '../project-session-gate'
 
-const SAVE_FAILED = note('草稿保存失败', 'Could not save the draft', '草稿を保存できませんでした。')
+const SAVE_FAILED = note('草稿保存失败', 'Could not save the draft.', '草稿を保存できませんでした。')
 
 export function reviewDimensions(text: LocalizedText) {
   return [
@@ -257,7 +257,7 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
         countDraftUnits(saveSnapshot.content),
         projectSession.projectPath,
       )
-      if (!result.success) throw authorError(currentInterfaceLocale(), failureOr(SAVE_FAILED, draftWriteFailure(result)))
+      if (!result.success) throw authorError(currentInterfaceLocale(), titledFallback(SAVE_FAILED, draftWriteFailure(result)))
       if (!isProjectSessionCurrent(projectSession)) return
       const currentTab = useEditorStore.getState().tabs.find(
         tab => tab.id === tabId && tab.projectKey === projectKey,
@@ -271,7 +271,7 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
     } catch (error) {
       if (isProjectSessionCurrent(projectSession)) {
         setSaveOutcome('failed')
-        toast.error(failureText(currentInterfaceLocale(), failureOr(SAVE_FAILED, reasonOf(error))))
+        toast.error(failureText(currentInterfaceLocale(), titledFallback(SAVE_FAILED, reasonOf(error))))
       }
       if (propagateFailure) throw error
     } finally {
@@ -502,7 +502,7 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
       const result = await retryFinalizationPublication(finalizationId, projectSession)
       if (!isProjectSessionCurrent(projectSession)) return
       if (!result.success) {
-        throw authorError(currentInterfaceLocale(), failureOr(note('实体稿发布仍未完成', 'Manuscript publication is not complete.', '原稿ファイルの公開がまだ完了していません。'), result.failure))
+        throw authorError(currentInterfaceLocale(), titledFallback(note('实体稿发布仍未完成', 'Manuscript publication is not complete.', '原稿ファイルの公開がまだ完了していません。'), result.failure))
       }
       useEditorStore.setState(state => ({
         tabs: state.tabs.map(tab => tab.id === tabId

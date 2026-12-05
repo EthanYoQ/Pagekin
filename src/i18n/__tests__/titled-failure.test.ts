@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { workflowMainProcessError } from '../../services/workflows/workflow-project-session'
 import { note } from '../../shared/failure'
-import { failureText, reasonOf, titledFailure } from '../app-errors'
+import { failureText, reasonOf, titledFailure, titledFallback } from '../app-errors'
 import { shown } from './shown-locale'
 
 const zh = shown('zh-CN')
@@ -32,5 +32,16 @@ describe('只有标题的失败提示', () => {
   it('嵌套标题只在末尾给出一次重试提示', () => {
     const error = workflowMainProcessError(zh, ipcFailure, '保存副本失败', 'Could not save the copy.', 'コピーを保存できませんでした。')
     expect(failureText(zh, titledFailure(title, reasonOf(error)))).toBe('保存失败：保存副本失败：出了意外问题，暂时说不清原因。请再试一次。')
+  })
+})
+
+describe('只有标题的兜底提示', () => {
+  it.each([
+    [zh, ipcFailure, '保存失败：出了意外问题，暂时说不清原因。请再试一次。'],
+    [shown('en-US'), ipcFailure, 'Save failed. Something unexpected went wrong. Try again.'],
+    [zh, { code: 'PROJECT_NOT_OPEN' }, '请先打开项目。'],
+    [zh, undefined, '保存失败：出了意外问题，暂时说不清原因。请再试一次。'],
+  ] as const)('按失败原因显示文案（%s，%o）', (locale, failure, expected) => {
+    expect(failureText(locale, titledFallback(title, failure))).toBe(expected)
   })
 })

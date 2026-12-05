@@ -15,7 +15,7 @@ import {
   abandonHandle, buildRecoveryEntries, EMPTY_RECOVERY_SOURCES, planningTitle,
   type BatchEntry, type CandidateEntry, type DraftEntry, type EditorEntry, type PlanningEntry, type RecoveryEntry, type RecoverySources, type ReviewEntry,
 } from './run-recovery'
-import { displayedErrorMessage, failureText, resultFailure } from '../../i18n/app-errors'
+import { displayedErrorMessage, failureText, resultFailure, titledFailure, titledFallback } from '../../i18n/app-errors'
 import { note, type Failure } from '../../shared/failure'
 import { leaveSettingsThen } from '../settings/unsaved-settings'
 import { actionToast } from '../ui/ActionToast'
@@ -171,13 +171,14 @@ export function useRunRecovery(): RunRecovery {
 
   const failCandidate = useCallback((error: unknown) => {
     if (!stillCurrent()) return
-    const { text } = useLocaleStore.getState()
-    setCandidateError(displayedErrorMessage(currentInterfaceLocale(), error, text('恢复候选操作失败', 'Recovery candidate action failed', '復元候補を操作できませんでした。')))
+    const locale = currentInterfaceLocale()
+    const title = note('恢复候选操作失败', 'Recovery candidate action failed.', '復元候補を操作できませんでした。')
+    setCandidateError(displayedErrorMessage(locale, error, failureText(locale, titledFailure(title, undefined))))
   }, [stillCurrent])
 
   const failCandidateResult = useCallback((result: { failure?: Failure }) => {
     if (!stillCurrent()) return
-    setCandidateError(failureText(currentInterfaceLocale(), resultFailure(result), { fallback: note('恢复候选操作失败', 'Recovery candidate action failed', '復元候補の操作に失敗しました。') }))
+    setCandidateError(failureText(currentInterfaceLocale(), titledFallback(note('恢复候选操作失败', 'Recovery candidate action failed.', '復元候補の操作に失敗しました。'), resultFailure(result))))
   }, [stillCurrent])
 
   return {

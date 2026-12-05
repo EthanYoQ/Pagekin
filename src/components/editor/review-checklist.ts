@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { captureProjectSession, isProjectSessionCurrent, isProjectSessionPath } from '../project-session-gate'
 import { useProjectStore } from '../../stores/project-store'
 import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
-import { authorError, caughtFailure, displayedErrorMessage, failureText, resultFailure } from '../../i18n/app-errors'
+import { authorError, caughtFailure, displayedErrorMessage, failureText, resultFailure, titledFailure, titledFallback } from '../../i18n/app-errors'
 import { authorOwned, note } from '../../shared/failure'
 import { useLLMStore } from '../../stores/llm-store'
 import { ipc } from '../../services/ipc-client'
@@ -483,7 +483,7 @@ export function useReviewChecklist({
       }
       const createResult = requireIpcSuccess(
         createResponse,
-        note('确认审稿清单时发生错误。', 'An error occurred while confirming the review checklist.', 'レビューのチェックリストの確認中にエラーが発生しました。'),
+        ['确认审稿清单', 'confirm the review checklist', 'レビューのチェックリストの確認'],
       )
       if (!isProjectSessionCurrent(projectSession)) return null
       if (!isReviewId(createResult.id)) {
@@ -497,9 +497,10 @@ export function useReviewChecklist({
       return saved
     } catch (error) {
       if (!isProjectSessionCurrent(projectSession)) return null
-      setChecklistError(failureText(currentInterfaceLocale(), caughtFailure(error), {
-        fallback: note('确认审稿清单时发生错误。', 'An error occurred while confirming the review checklist.', 'レビューのチェックリストの確認中にエラーが発生しました。'),
-      }))
+      setChecklistError(failureText(currentInterfaceLocale(), titledFallback(
+        note('确认审稿清单时发生错误。', 'An error occurred while confirming the review checklist.', 'レビューのチェックリストの確認中にエラーが発生しました。'),
+        caughtFailure(error),
+      )))
     } finally {
       if (isProjectSessionCurrent(projectSession)) setConfirming(false)
     }
@@ -624,9 +625,10 @@ export function useReviewChecklist({
       return null
     } catch (error) {
       if (!isProjectSessionCurrent(projectSession)) return null
-      return failureText(currentInterfaceLocale(), caughtFailure(error), {
-        fallback: note('启动审稿修稿时发生错误。', 'An error occurred while starting the review-driven revision.', 'レビューに基づく改稿の開始中にエラーが発生しました。'),
-      })
+      return failureText(currentInterfaceLocale(), titledFallback(
+        note('启动审稿修稿时发生错误。', 'An error occurred while starting the review-driven revision.', 'レビューに基づく改稿の開始中にエラーが発生しました。'),
+        caughtFailure(error),
+      ))
     } finally {
       if (isProjectSessionCurrent(projectSession)) setProcessing(false)
     }
@@ -692,8 +694,11 @@ export function useReviewChecklist({
       if (refreshed?.recheckDisposition !== 'completed') throw authorError(currentInterfaceLocale(), { note: note('复验已运行，但持久化状态仍未完成，请重试。', 'The recheck ran, but its persisted state is still incomplete. Retry it.', '再検証は実行されましたが、保存された状態が未完了です。もう一度お試しください。') })
       setRecheckMessage({ kind: 'success', text: text('合并后复验已完成。', 'The post-merge recheck is complete.', 'マージ後の再検証が完了しました。') })
     } catch (error) {
-      if (isProjectSessionCurrent(projectSession)) setRecheckMessage({ kind: 'error', text: displayedErrorMessage(currentInterfaceLocale(), error,
-        text('启动合并后复验时发生错误。', 'An error occurred while starting the post-merge recheck.', 'マージ後の再検証を開始できませんでした。')) })
+      if (isProjectSessionCurrent(projectSession)) {
+        const locale = currentInterfaceLocale()
+        const title = note('启动合并后复验时发生错误。', 'An error occurred while starting the post-merge recheck.', 'マージ後の再検証を開始できませんでした。')
+        setRecheckMessage({ kind: 'error', text: displayedErrorMessage(locale, error, failureText(locale, titledFailure(title, undefined))) })
+      }
     } finally {
       if (isProjectSessionCurrent(projectSession)) setRechecking(false)
     }

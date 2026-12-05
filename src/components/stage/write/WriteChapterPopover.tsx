@@ -17,7 +17,7 @@ import { routeStageModel } from '../../../shared/model-stage-routing'
 import type { ChapterWritePrefill } from '../../../stores/layout-store'
 import { useLLMStore } from '../../../stores/llm-store'
 import { currentInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
-import { displayedErrorMessage, failureText, resultFailure } from '../../../i18n/app-errors'
+import { displayedErrorMessage, failureText, resultFailure, titledFallback } from '../../../i18n/app-errors'
 import { note, type AuthorNote, type Failure } from '../../../shared/failure'
 import { pluralEn } from '../../../shared/plural-en'
 import { useStageStore } from '../../../stores/navigation/stage-store'
@@ -138,7 +138,7 @@ export default function WriteChapterPopover({ chapterNumber, blueprint, label, a
     try {
       const result = await call(session)
       if (result.success) return session
-      if (isProjectSessionCurrent(session)) setMessage({ text: failureText(currentInterfaceLocale(), resultFailure(result), { fallback }) })
+      if (isProjectSessionCurrent(session)) setMessage({ text: failureText(currentInterfaceLocale(), titledFallback(fallback, resultFailure(result))) })
       return null
     } catch (error) {
       if (isProjectSessionCurrent(session)) setMessage({ text: displayedErrorMessage(currentInterfaceLocale(), error) })

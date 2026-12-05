@@ -29,7 +29,7 @@ export const L1B_SCENARIOS = {
     await shoot('l1b-kb-rebuild-unregistered')
     const shown = (await toast.innerText()).trim()
     const logged = warnings.filter(text => text.includes(UNREGISTERED))
-    assert.equal(shown, '重建检索失败', JSON.stringify({ shown, logged }))
+    assert.equal(shown, '重建检索失败：出了意外问题，暂时说不清原因。请再试一次。', JSON.stringify({ shown, logged }))
     assert.ok(logged.length > 0, '码记进了渲染端控制台')
     return { shown, logged }
   } },

@@ -10,8 +10,8 @@ afterEach(() => {
 })
 
 it.each([
-  ['db:import-run-start-resume', '无法开始或继续这次导入。'],
-  ['kb:import-reference-text', '第 1 章参照文本未能写入知识库'],
+  ['db:import-run-start-resume', '无法开始或继续这次导入：出了意外问题，暂时说不清原因。请再试一次。'],
+  ['kb:import-reference-text', '第 1 章参照文本未能写入知识库：出了意外问题，暂时说不清原因。请再试一次。'],
 ])('%s 只返回通用码时显示当前步骤的说明', async (failedChannel, expected) => {
   const projectPath = 'C:/novel'
   const projectSession = { projectPath, projectId: 'novel', leaseId: 'lease' }

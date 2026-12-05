@@ -447,7 +447,7 @@ export const VISUAL_SCENARIOS = {
     await settle(page)
     await shoot('import-run-start-refused-zh')
     assert.equal(observed.lang, 'zh-CN')
-    assert.equal(observed.stepError, '无法开始或继续这次导入。')
+    assert.equal(observed.stepError, '无法开始或继续这次导入：出了意外问题，暂时说不清原因。请再试一次。')
     assert.doesNotMatch(observed.sheet, /Could not start/u, '中文界面的运行侧页不出现导入工作流的英文兜底')
     return observed
   } },

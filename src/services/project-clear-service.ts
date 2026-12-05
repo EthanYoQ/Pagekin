@@ -4,7 +4,7 @@ import { useDraftStore } from '../stores/draft-store'
 import { useEditorStore, type EditorTab } from '../stores/editor-store'
 import { useWorkflowStore } from '../stores/workflow-store'
 import { currentInterfaceLocale, useLocaleStore } from '../stores/locale-store'
-import { resultFailure, authorError, authorErrorOr } from '../i18n/app-errors'
+import { authorError, resultFailure, titledFallback } from '../i18n/app-errors'
 import { authorOwned, note, type Failure } from '../shared/failure'
 import { globalEventBus } from '../shared/event-bus'
 import { parseJsonOrUndefined } from '../shared/ignore-failure'
@@ -99,7 +99,7 @@ function affectedHiddenDraftLabels(
 
 function assertResult(result: { success: boolean; failure?: Failure }): void {
   if (!result.success) {
-    throw authorErrorOr(currentInterfaceLocale(), resultFailure(result), note('清除项目生成内容失败', 'The generated content could not be cleared.', 'プロジェクトで生成した内容を消去できませんでした。'))
+    throw authorError(currentInterfaceLocale(), titledFallback(note('清除项目生成内容失败', 'The generated content could not be cleared.', 'プロジェクトで生成した内容を消去できませんでした。'), resultFailure(result)))
   }
 }
 

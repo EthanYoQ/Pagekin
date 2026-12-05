@@ -230,7 +230,7 @@ describe('剧情与伏笔', () => {
   })
 
   it.each([
-    ['作品库没写进去，照旧说清除失败', 'PLOT_THREAD_WRITE_FAILED', '无法清除剧情树。'],
+    ['作品库没写进去，照旧说清除失败', 'PLOT_THREAD_WRITE_FAILED', '无法清除剧情树：出了意外问题，暂时说不清原因。请再试一次。'],
     ['会话已换，说明换成会话的原因', 'PROJECT_SESSION_STALE', '项目已切换或重新打开，这次操作属于之前打开的项目，已拒绝执行。请在当前打开的项目里重新操作。'],
   ])('清除剧情树失败：%s，剧情树仍在', async (_name, code, shown) => {
     const plain = invoke.getMockImplementation()!

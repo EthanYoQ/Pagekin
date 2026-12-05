@@ -26,7 +26,7 @@ import { retryDirectoryCharacterSync } from './directory-character-sync-recovery
 import type { WritingLanguage } from '../../shared/writing-language'
 import { countDraftUnits } from '../../shared/draft-units'
 import { note, type AuthorNote, type Failure } from '../../shared/failure'
-import { authorError, authorErrorOr, catalogNote, failureOr, resultFailure } from '../../i18n/app-errors'
+import { authorError, catalogNote, resultFailure, titledFallback } from '../../i18n/app-errors'
 import { errorLocaleForRun } from '../../i18n/core'
 import { FINALIZATION_SHARED_WRITE_RESOURCE_KINDS } from '../../shared/workflow-resource-claims'
 
@@ -122,7 +122,7 @@ function productionDependencies(
   const session = context.projectSession
   const projectPath = context.projectPath
   const required = <T extends { success: boolean; failure?: Failure }>(result: T, fallback: AuthorNote): T => {
-    if (!result.success) throw authorError(context.interfaceLocale, failureOr(fallback, resultFailure(result)))
+    if (!result.success) throw authorError(context.interfaceLocale, titledFallback(fallback, resultFailure(result)))
     return result
   }
   return {
@@ -241,7 +241,7 @@ function productionDependencies(
       )
       if (!result.success) {
         const chapterNote = catalogNote('error.importReferenceChapterNotWritten', { number: chapter.number })
-        throw authorError(errorLocaleForRun(run.locale, context.interfaceLocale), failureOr(chapterNote, resultFailure(result)))
+        throw authorError(errorLocaleForRun(run.locale, context.interfaceLocale), titledFallback(chapterNote, resultFailure(result)))
       }
       callbacks.log(textForLocale(
         run.locale,
@@ -326,7 +326,7 @@ function productionDependencies(
       const { retryFinalizationPublication } = await import('../finalization-client')
       const result = await retryFinalizationPublication(draft.finalizationId, session)
       if (!result.success || result.publicationStatus !== 'published') {
-        throw authorErrorOr(context.interfaceLocale, result.failure, catalogNote('error.importAuthorChapterPublishFailed', { number: chapter.number }))
+        throw authorError(context.interfaceLocale, titledFallback(catalogNote('error.importAuthorChapterPublishFailed', { number: chapter.number }), result.failure))
       }
       callbacks.log(textForLocale(
         run.locale,
