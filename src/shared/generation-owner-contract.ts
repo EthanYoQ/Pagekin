@@ -281,7 +281,6 @@ export interface BeginGenerationRequest {
   preparationId?: string
   finalizedCharacterContextId?: string
   reviewRevisionContextId?: string
-  agentWorkflowRegistrationId?: string
   materialDecision?: MaterialDecisionReceipt
 }
 export interface ExecuteGenerationRequest {

@@ -1,4 +1,4 @@
-import type { MainGenerationRunHandle, MainGenerationRunView } from '../services/generation/generation-runtime'
+import type { MainGenerationRunHandle } from '../services/generation/generation-runtime'
 import type { Locale } from '../i18n/types'
 import { assertPlanningActionRange, DEFAULT_PLANNING_ACTION_CHAPTERS, parsePlanningTargetUnits } from './plot-outline-contract'
 
@@ -49,7 +49,6 @@ export interface AgentToolAction {
   workflow?: AgentWorkflowRegistration
 }
 export interface AgentAuthorBlueprintProposal { name: 'propose_chapter_blueprint'; arguments: Record<string, unknown> }
-export interface AgentToolClaim { action: AgentToolAction; execute: boolean }
 export interface AgentDomainToolReceipt {
   kind: 'config' | 'blueprint'
   toolCallId: string
@@ -77,23 +76,4 @@ export interface AgentGenerationRound {
   visibleText: string
   protocolText: string
   actions: AgentToolAction[]
-}
-export interface AgentGenerationRecovery {
-  handle: MainGenerationRunHandle
-  modelId: string
-  context: AgentGenerationContext
-  rounds: AgentGenerationRound[]
-  sourceStatus: 'current' | 'conflict'
-  nextRound: number | null
-  run: MainGenerationRunView
-}
-export interface AgentGenerationChannels {
-  'agent-generation:begin': { args: [{ uiActionNonce: string; modelId: string; input: AgentGenerationInput }]; return: AgentGenerationRecovery }
-  'agent-generation:read': { args: [{ handle: MainGenerationRunHandle }]; return: AgentGenerationRecovery }
-  'agent-generation:resume': { args: [{ handle: MainGenerationRunHandle }]; return: AgentGenerationRecovery }
-  'agent-generation:round': { args: [{ handle: MainGenerationRunHandle; index: number }]; return: AgentGenerationRecovery }
-  'agent-generation:claim-tool': { args: [{ ref: AgentToolActionRef; confirmed: boolean; authorBlueprintProposals?: AgentAuthorBlueprintProposal[] }]; return: AgentToolClaim }
-  'agent-generation:finish-tool': { args: [{ ref: AgentToolActionRef; status: 'completed' | 'failed' | 'unknown'; observation: string }]; return: AgentToolAction }
-  'agent-generation:register-workflow': { args: [{ ref: AgentToolActionRef }]; return: AgentWorkflowRegistration }
-  'agent-generation:commit-domain-tool': { args: [{ ref: AgentToolActionRef }]; return: AgentDomainToolReceipt }
 }

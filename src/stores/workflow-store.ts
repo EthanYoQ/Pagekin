@@ -132,7 +132,6 @@ export type StepExecutor = (
 export interface WorkflowContext {
   mainGenerationRootHandle?: import('../services/generation/generation-runtime').MainGenerationRunHandle
   mainGenerationRunHandle?: import('../services/generation/generation-runtime').MainGenerationRunHandle
-  agentWorkflowRegistrationId?: string
   requestMainGenerationCancellation?: () => Promise<void>
   runId: string
   projectPath: string
@@ -169,7 +168,6 @@ export interface WorkflowCompleteAction {
 export interface WorkflowDefinition {
   onStarted?: () => void
   runId?: string
-  agentWorkflowRegistration?: import('../shared/agent-generation').AgentWorkflowRegistration
   type: WorkflowType
   title: string
   projectPath: string
@@ -457,8 +455,6 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
     }
 
     const context: WorkflowContext = {
-      ...(definition.agentWorkflowRegistration ? { mainGenerationRootHandle: definition.agentWorkflowRegistration.parentHandle,
-        agentWorkflowRegistrationId: definition.agentWorkflowRegistration.registrationId } : {}),
       runId: run.id,
       projectPath: definition.projectPath,
       projectSession,

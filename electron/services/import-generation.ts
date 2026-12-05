@@ -121,7 +121,7 @@ export class ImportGeneration {
     const operation = IMPORT_STAGE_OPERATION[slot.stage]
     const promptKeys = slot.stage === 'global' ? ['infer_novel_config_with_vectors', 'infer_novel_config'] : slot.stage === 'style' ? ['analyze_writing_style'] : ['infer_single_chapter_blueprint']
     if (selection.operation !== operation || !selection.importExecution || selection.batchId || selection.batchIntent
-      || selection.agentWorkflowRegistrationId || selection.continueDirectoryOperationId
+      || selection.continueDirectoryOperationId
       || !isDeepStrictEqual(selection.promptKeys, promptKeys) || !isDeepStrictEqual(selection.skillStages, slot.stage === 'style' ? [] : ['planning'])
       || selection.output !== (slot.stage === 'style' ? 'visible-text' : 'structured-data')) throw new Error('GENERATION_IMPORT_STAGE_INVALID')
     ImportRunRepository.assertExecutionAuthority(slot.runId, selection.importExecution)

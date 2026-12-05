@@ -40,14 +40,6 @@ import {
   recordProjectEditorEdit,
   settleProjectEditorSave,
 } from './project-editor-draft-ledger'
-import {
-  captureProjectTransitionDraftSnapshot,
-  discardProjectTransitionDrafts,
-  hasProjectTransitionDrafts,
-  isProjectTransitionDraftSnapshotCurrent,
-  saveProjectTransitionDrafts,
-  type ProjectTransitionDraftSnapshot,
-} from '../services/project-transition'
 import { note } from '../shared/failure'
 
 let openProjectRequestSequence = 0
@@ -59,7 +51,6 @@ type ProjectTransitionDecision = 'clean' | 'saved' | 'discard'
 type PreparedProjectTransition = Readonly<{
   decision: ProjectTransitionDecision
   draftLedgers: Record<string, string>
-  draftSnapshot: ProjectTransitionDraftSnapshot
   tabs: ReturnType<typeof useEditorStore.getState>['tabs']
 }>
 
@@ -183,7 +174,6 @@ async function confirmAndCancelProjectWorkflows(
 }
 
 function capturePreparedProjectTransition(
-  project: ProjectData,
   decision: ProjectTransitionDecision,
 ): PreparedProjectTransition {
   const editor = useEditorStore.getState()
@@ -191,7 +181,6 @@ function capturePreparedProjectTransition(
     decision,
     tabs: editor.tabs,
     draftLedgers: editor.draftLedgers,
-    draftSnapshot: captureProjectTransitionDraftSnapshot(project.path),
   }
 }
 
@@ -203,7 +192,6 @@ function isPreparedProjectTransitionCurrent(
   return sameRendererProject(project, useProjectStore.getState().currentProject)
     && editor.tabs === prepared.tabs
     && editor.draftLedgers === prepared.draftLedgers
-    && isProjectTransitionDraftSnapshotCurrent(project.path, prepared.draftSnapshot)
 }
 
 async function prepareProjectTransition(project: ProjectData): Promise<PreparedProjectTransition | null> {
@@ -219,8 +207,8 @@ async function prepareProjectTransition(project: ProjectData): Promise<PreparedP
     editor.draftLedgers,
     project.path,
   ) > 0
-  if (!hasEditorDrafts && !hasProjectTransitionDrafts(project.path)) {
-    return capturePreparedProjectTransition(project, 'clean')
+  if (!hasEditorDrafts) {
+    return capturePreparedProjectTransition('clean')
   }
 
   const save = await confirm(
@@ -237,8 +225,7 @@ async function prepareProjectTransition(project: ProjectData): Promise<PreparedP
   )
   if (save) {
     await saveDirtyEditorChangesForExit(project.path, 'project')
-    await saveProjectTransitionDrafts(project.path)
-    return capturePreparedProjectTransition(project, 'saved')
+    return capturePreparedProjectTransition('saved')
   }
 
   const discard = await confirm(
@@ -254,7 +241,7 @@ async function prepareProjectTransition(project: ProjectData): Promise<PreparedP
       danger: true,
     },
   )
-  return discard ? capturePreparedProjectTransition(project, 'discard') : null
+  return discard ? capturePreparedProjectTransition('discard') : null
 }
 
 function readConfigDraftLedger() {
@@ -724,9 +711,6 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
         const { land } = await import('./navigation/stage-navigation')
         if (!isLatestRequest() || !sameRendererProject(rendererProject, get().currentProject)) return false
         if (rendererProjectPath) {
-          if (preparedTransition?.decision === 'discard') {
-            discardProjectTransitionDrafts(rendererProjectPath)
-          }
           useEditorStore.getState().clearProjectTabs(rendererProjectPath)
         }
         set((state) => ({
@@ -1231,7 +1215,6 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
           projectSession,
           projectSessionContextFromProject(get().currentProject),
         )) return false
-        if (preparedTransition.decision === 'discard') discardProjectTransitionDrafts(projectPath)
         set({ currentProject: null })
         try {
           await callProjectClosed(projectPath)

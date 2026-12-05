@@ -278,10 +278,10 @@ async function main() {
 
     currentStep = 'U03.A08-prompt-save'
     await openSection(page, '提示词模板')
-    await settings(page).getByRole('button', { name: /AI 写作助手身份/u }).first().click()
+    await settings(page).getByRole('button', { name: /编辑器选中文本处理/u }).first().click()
     await settings(page).getByRole('textbox', { name: '补充创作指导' }).fill(promptMarker)
     await settings(page).getByRole('button', { name: '保存到全局', exact: true }).click()
-    const promptFile = path.join(root(), 'prompts', 'assistant_writing_identity.zh-CN.json')
+    const promptFile = path.join(root(), 'prompts', 'edit_selected_text.zh-CN.json')
     await persisted(promptFile, value => value.taskGuidance === promptMarker)
     pass('U03.A08', 'U03.A08', 'stage saved prompt guidance to isolated canonical global prompt file')
 
@@ -289,7 +289,7 @@ async function main() {
     await stage.closeSettings(page)
     await stage.openSettings(page)
     await openSection(page, '提示词模板')
-    await settings(page).getByRole('button', { name: /AI 写作助手身份/u }).first().click()
+    await settings(page).getByRole('button', { name: /编辑器选中文本处理/u }).first().click()
     const guidance = settings(page).getByRole('textbox', { name: '补充创作指导' })
     let reopenedValue = ''
     for (let attempt = 0; attempt < 100; attempt++) {

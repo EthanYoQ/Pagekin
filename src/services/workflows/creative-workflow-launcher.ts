@@ -24,7 +24,6 @@ import { createDirectoryWorkflow, type DirectoryWorkflowParams } from './directo
 import { normalizeChapterWordsTarget } from './chapter-creation-parameters'
 import type { ErrorDisplayLocale, Locale } from '../../i18n/types'
 import { errorLocaleForRun } from '../../i18n/core'
-import type { AgentToolActionRef } from '../../shared/agent-generation'
 import { authorOwned, note } from '../../shared/failure'
 
 export type CreativeWorkflowName =
@@ -60,7 +59,6 @@ export interface CreativeWorkflowLaunchReceipt {
 }
 
 export interface CreativeWorkflowLaunchOptions {
-  readonly agentToolAction?: AgentToolActionRef
   readonly generationModelId?: string
   readonly assertActive?: () => void
   readonly onRegistered?: () => void
@@ -158,28 +156,10 @@ export async function launchCreativeWorkflow(
   projectSession: ProjectSessionContext,
   options: CreativeWorkflowLaunchOptions = {},
 ): Promise<CreativeWorkflowLaunchReceipt> {
-  let generationModelId = options.generationModelId?.trim() || undefined
+  const generationModelId = options.generationModelId?.trim() || undefined
   const uiLocale = useLocaleStore.getState().locale
   const errorLocale = errorLocaleForRun(uiLocale, currentInterfaceLocale())
   currentProjectFor(projectSession, uiLocale)
-  const registration = options.agentToolAction ? await ipc.invokeWithProjectSession(projectSession, 'agent-generation:register-workflow', { ref: options.agentToolAction }) : undefined
-  if (registration) {
-    if (intent.workflow !== registration.workflow || intent.workflow === 'generate_draft' && intent.chapterNumber !== registration.chapterNumber
-      || generationModelId && generationModelId !== registration.modelId) throw new Error('GENERATION_AGENT_WORKFLOW_INTENT_CHANGED')
-    generationModelId = registration.modelId
-    if (registration.planning) {
-      const { from, to, targetUnits } = registration.planning
-      if (intent.workflow === 'generate_architecture') intent = { ...intent, synopsisRange: { from, to }, targetUnits }
-      else if (intent.workflow === 'generate_blueprint') intent = { ...intent, params: { mode: 'append', startChapter: from, count: to - from + 1, targetUnits } }
-    }
-    const state = useWorkflowStore.getState()
-    const existing = state.activeRuns.find(run => run.id === registration.registrationId) ?? state.history.find(run => run.id === registration.registrationId)
-    if (existing || registration.childHandles.length) {
-      if (existing && !sameProjectSessionContext(existing.projectSession, projectSession)) throw new Error('GENERATION_AGENT_WORKFLOW_RECOVERY_REQUIRED')
-      return Object.freeze({ accepted: true, workflow: registration.workflow, projectPath: projectSession.projectPath,
-        projectSession: Object.freeze({ ...projectSession }), runId: registration.registrationId, status: existing?.status ?? 'waiting' })
-    }
-  }
   await guardIntent(intent, projectSession, errorLocale)
   currentProjectFor(projectSession, uiLocale)
   const definition = await definitionFor(
@@ -190,24 +170,15 @@ export async function launchCreativeWorkflow(
   )
   currentProjectFor(projectSession, uiLocale)
 
-  if (registration) {
-    const state = useWorkflowStore.getState()
-    const existing = state.activeRuns.find(run => run.id === registration.registrationId) ?? state.history.find(run => run.id === registration.registrationId)
-    if (existing) {
-      if (!sameProjectSessionContext(existing.projectSession, projectSession)) throw new Error('GENERATION_AGENT_WORKFLOW_RECOVERY_REQUIRED')
-      return Object.freeze({ accepted: true, workflow: registration.workflow, projectPath: projectSession.projectPath,
-        projectSession: Object.freeze({ ...projectSession }), runId: registration.registrationId, status: existing.status })
-    }
-  }
   const conflict = useWorkflowStore.getState().getResourceConflict(definition)
   if (conflict) {
     throw authorError(errorLocaleForRun(uiLocale, currentInterfaceLocale()), workflowResourceConflict(conflict.title))
   }
 
-  const runId = registration?.registrationId ?? randomUUID()
+  const runId = randomUUID()
   options.assertActive?.()
   const completion = useWorkflowStore.getState().startWorkflow({ ...definition, runId, uiLocale,
-    ...(generationModelId ? { generationModelId } : {}), ...(registration ? { agentWorkflowRegistration: registration } : {}) })
+    ...(generationModelId ? { generationModelId } : {}) })
   void completion.catch((error) => {
     useWorkflowStore.getState().addLog(
       'error',

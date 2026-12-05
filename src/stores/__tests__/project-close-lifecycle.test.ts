@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import type { ProjectData } from '../../shared/ipc-channels'
-import { registerProjectTransitionDraft } from '../../services/project-transition'
 import {
   registerEditorExitSaveHandler,
   useEditorStore,
@@ -601,16 +600,6 @@ describe('project close lifecycle', () => {
       project: ProjectData
       activeProjectPath: string
     }>()
-    let input = '打开前的助手输入'
-    let savedInput = ''
-    let inputVersion = 0
-    const unregister = registerProjectTransitionDraft({
-      projectKey: project('A').path,
-      isDirty: () => input !== savedInput,
-      version: () => inputVersion,
-      save: () => { savedInput = input },
-      discard: () => { input = '' },
-    })
     mocks.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
       if (channel === 'project:open') {
         return openResult.promise.then(result => ({ ...result, requestToken: args[1] }))
@@ -618,76 +607,52 @@ describe('project close lifecycle', () => {
       throw new Error(`unexpected IPC: ${channel}`)
     })
 
-    try {
-      const opening = useProjectStore.getState().openProject(project('B').path)
-      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith(
-        'project:open',
-        project('B').path,
-        expect.any(String),
-        project('A').path,
-      ))
-      useEditorStore.getState().updateTabContent('a-tab', '打开等待期间的新正文')
-      input = '打开等待期间的新助手输入'
-      inputVersion += 1
-      openResult.resolve({
-        success: true,
-        project: project('B'),
-        activeProjectPath: project('B').path,
-      })
+    const opening = useProjectStore.getState().openProject(project('B').path)
+    await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith(
+      'project:open',
+      project('B').path,
+      expect.any(String),
+      project('A').path,
+    ))
+    useEditorStore.getState().updateTabContent('a-tab', '打开等待期间的新正文')
+    openResult.resolve({
+      success: true,
+      project: project('B'),
+      activeProjectPath: project('B').path,
+    })
 
-      await expect(opening).resolves.toBe(false)
-      expect(useProjectStore.getState().currentProject).toBeNull()
-      expect(useEditorStore.getState().tabs).toEqual([
-        expect.objectContaining({ id: 'a-tab', content: '打开等待期间的新正文', dirty: true }),
-      ])
-      expect(input).toBe('打开等待期间的新助手输入')
-      expect(mocks.disableProjectBindingsPreservingDrafts).toHaveBeenCalledWith(project('A').path)
-      expect(mocks.onProjectOpening).not.toHaveBeenCalled()
-      expect(mocks.onProjectClosed).not.toHaveBeenCalled()
-    } finally {
-      unregister()
-    }
+    await expect(opening).resolves.toBe(false)
+    expect(useProjectStore.getState().currentProject).toBeNull()
+    expect(useEditorStore.getState().tabs).toEqual([
+      expect.objectContaining({ id: 'a-tab', content: '打开等待期间的新正文', dirty: true }),
+    ])
+    expect(mocks.disableProjectBindingsPreservingDrafts).toHaveBeenCalledWith(project('A').path)
+    expect(mocks.onProjectOpening).not.toHaveBeenCalled()
+    expect(mocks.onProjectClosed).not.toHaveBeenCalled()
   })
 
   it('detaches without clearing drafts when new edits arrive while db:close is pending', async () => {
     const closeResult = deferred<{ success: boolean }>()
-    let input = '关闭前的助手输入'
-    let savedInput = ''
-    let inputVersion = 0
-    const unregister = registerProjectTransitionDraft({
-      projectKey: project('A').path,
-      isDirty: () => input !== savedInput,
-      version: () => inputVersion,
-      save: () => { savedInput = input },
-      discard: () => { input = '' },
-    })
     mocks.invoke.mockImplementation(async (channel: string) => {
       if (channel === 'db:close') return closeResult.promise
       throw new Error(`unexpected IPC: ${channel}`)
     })
 
-    try {
-      const closing = useProjectStore.getState().closeProject()
-      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith(
-        'db:close',
-        project('A').path,
-      ))
-      useEditorStore.getState().updateTabContent('a-tab', '关闭等待期间的新正文')
-      input = '关闭等待期间的新助手输入'
-      inputVersion += 1
-      closeResult.resolve({ success: true })
+    const closing = useProjectStore.getState().closeProject()
+    await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith(
+      'db:close',
+      project('A').path,
+    ))
+    useEditorStore.getState().updateTabContent('a-tab', '关闭等待期间的新正文')
+    closeResult.resolve({ success: true })
 
-      await expect(closing).resolves.toBe(false)
-      expect(useProjectStore.getState().currentProject).toBeNull()
-      expect(useEditorStore.getState().tabs).toEqual([
-        expect.objectContaining({ id: 'a-tab', content: '关闭等待期间的新正文', dirty: true }),
-      ])
-      expect(input).toBe('关闭等待期间的新助手输入')
-      expect(mocks.disableProjectBindingsPreservingDrafts).toHaveBeenCalledWith(project('A').path)
-      expect(mocks.onProjectClosed).not.toHaveBeenCalled()
-    } finally {
-      unregister()
-    }
+    await expect(closing).resolves.toBe(false)
+    expect(useProjectStore.getState().currentProject).toBeNull()
+    expect(useEditorStore.getState().tabs).toEqual([
+      expect.objectContaining({ id: 'a-tab', content: '关闭等待期间的新正文', dirty: true }),
+    ])
+    expect(mocks.disableProjectBindingsPreservingDrafts).toHaveBeenCalledWith(project('A').path)
+    expect(mocks.onProjectClosed).not.toHaveBeenCalled()
   })
 
   it('quiesces project A workflows before switching the main-process database to B', async () => {
