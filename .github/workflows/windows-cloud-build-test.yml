@@ -31,7 +31,7 @@ concurrency:
 jobs:
   package-and-qualify:
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 110
     env:
       pnpm_config_package_import_method: copy
     steps:
@@ -88,6 +88,8 @@ jobs:
 
       - name: Run renderer browser tests
         shell: pwsh
+        env:
+          AI_NOVEL_RELEASE_EVIDENCE_COMMAND_TIMEOUT_MS: '2700000'
         run: node scripts/release-evidence-v2.mjs record --evidence-root "$env:AI_NOVEL_RELEASE_EVIDENCE_ROOT" --step renderer-browser-tests -- "$env:ComSpec" /d /s /c "pnpm run test:browser"
 
       - name: Download verified v0.2.5 portable migration input

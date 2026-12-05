@@ -124,7 +124,10 @@ describe('Windows cloud build workflow contract', () => {
     expect(workflow).not.toMatch(/^\s{2}(?:push|pull_request|schedule):/m)
     expect(workflow).toMatch(/^permissions:\r?\n\s{2}contents:\s*read\s*$/m)
     expect(workflow).toContain('runs-on: windows-2022')
-    expect(workflow).toContain('timeout-minutes: 60')
+    const jobMinutes = Number(workflow.match(/^\s+timeout-minutes: (\d+)\s*$/m)?.[1])
+    const commandMinutes = [...workflow.matchAll(/AI_NOVEL_RELEASE_EVIDENCE_COMMAND_TIMEOUT_MS: '(\d+)'/g)]
+      .reduce((total, match) => total + Number(match[1]) / 60_000, 0)
+    expect(jobMinutes).toBeGreaterThan(commandMinutes)
     expect(workflow).toMatch(/concurrency:\r?\n\s+group:\s+.+\r?\n\s+cancel-in-progress:\s+false/)
 
     const actionUses = [...workflow.matchAll(/^\s*uses:\s*([^\s#]+)/gm)].map(match => match[1])
@@ -245,6 +248,9 @@ describe('Windows cloud build workflow contract', () => {
       expect(step).toContain(`--step ${safeName}`)
       expect(step).toContain('-- "$env:ComSpec" /d /s /c')
       expect(step).toContain(`"${fixedCommand}"`)
+    }
+    for (const step of [browserTest, build]) {
+      expect(step).toContain("AI_NOVEL_RELEASE_EVIDENCE_COMMAND_TIMEOUT_MS: '2700000'")
     }
     expect(finalize).toContain('release-evidence-v2.mjs finalize --platform windows')
     expect(finalize).toContain('--release-root "release/$version"')
