@@ -870,6 +870,89 @@ describe('review and revision generation through the actual owner and SQLite', (
       } finally { again.suspendForProjectClose() }
     } finally { reopened.suspendForProjectClose() }
   })
+  it('an unsaved v1 recheck from before the upgrade cannot resume after it', async () => {
+    const source = prose + '门闩上的裂纹仍在。'
+    const revised = prose + '门闩上的裂纹已用石蜡封住。'
+    const targetedReport = JSON.stringify({ summary: '发现门闩事实需要修复。',
+      items: [{ category: '表达', severity: 'pass', description: '其余表达可接受。' }],
+      goalReviews: [{ id: 'ch1:keyEvents:1', evidence: [{ quote: '门闩上的裂纹仍在' }],
+        description: '门闩裂纹尚未处理。', status: 'unmet' }] })
+    let invocation = 0, recheckOutput = 'not-json'
+    const f = fixture(async (_request, options) => {
+      options.onVisible({ kind: 'delta', text: [targetedReport, revised, recheckOutput][invocation++]! })
+      return { finishReason: 'stop', usage: null }
+    })
+    f.db.prepare('UPDATE contents SET body=? WHERE id=1').run(source)
+    f.db.prepare('UPDATE blueprints SET key_events=? WHERE chapter_number=1').run('修复门闩上的裂纹')
+    const expected = { chapterNumber: 1, version: 1, status: 'draft' as const, contentHash: textHash(source) }
+    const reviewPrepared = f.owner.prepareReviewRevision({ operation: 'review-chapter', draftId: 1,
+      expectedDraft: expected, authorInputs: [], uiLocale: 'zh-CN' })
+    const reviewView = f.owner.begin(f.selection(reviewPrepared))
+    const reviewPrompt = '检查唯一门闩事实'
+    f.owner.bindMaterialDecision(reviewView.handle, materialDecision(reviewPrompt))
+    const reviewRun = await f.owner.execute({ handle: reviewView.handle, invocationNonce: 'review-root',
+      task: { purpose: 'review-chapter', output: 'structured-data', messages: [{ role: 'user', content: reviewPrompt }] } })
+    const reviewArtifact = reviewRun.run.artifacts.at(-1)!
+    const savedReview = f.owner.commitReview({ contextId: reviewPrepared.contextId, handle: reviewView.handle,
+      artifact: { artifactId: reviewArtifact.artifactId, revision: reviewArtifact.revision, textHash: reviewArtifact.textHash } })
+    const snapshot = createHumanConfirmedReviewSnapshot({ sourceReviewId: savedReview.id, sourceDraft: savedReview.source,
+      summary: '作者确认修复门闩', authorGuidance: '', items: [{ category: '本章目标', severity: 'error',
+        description: '修复门闩上的裂纹\n门闩裂纹尚未处理。', quote: '门闩上的裂纹仍在',
+        goalId: 'ch1:keyEvents:1', decision: 'apply', origin: 'ai' }] })!
+    const confirmationContent = serializeHumanConfirmedReviewSnapshot(snapshot)
+    const confirmation = ReviewRepository.create({ baseDraftId: 1, content: confirmationContent,
+      expectedSource: savedReview.source }, f.db)
+    const revisionPrepared = f.owner.prepareReviewRevision({ operation: 'refine-from-review', draftId: 1,
+      expectedDraft: expected, reviewSourceId: confirmation.id, confirmedReviewContent: confirmationContent,
+      authorInputs: [], uiLocale: 'zh-CN' })
+    const revisionView = f.owner.begin({ ...f.selection(revisionPrepared), uiActionNonce: 'revision-root' })
+    const revisionPrompt = '只修复门闩事实', brief = renderHumanConfirmedReviewBrief(snapshot, 'zh-CN')
+    f.owner.bindMaterialDecision(revisionView.handle, { ...materialDecision(revisionPrompt),
+      capacity: { maxInputUnits: 18_000, methodVersion: 'utf8-bytes-v1', admittedUnits: Buffer.byteLength(brief) },
+      coverage: { required: 1, included: 1, complete: true }, included: [{ sourceId: `review:confirmed:${confirmation.id}`,
+        revision: confirmation.id, contentHash: textHash(brief), category: 'author', required: true,
+        units: Buffer.byteLength(brief) }] })
+    await f.owner.execute({ handle: revisionView.handle, invocationNonce: 'revision-run',
+      task: { purpose: 'refine-from-review', output: 'visible-text', messages: [{ role: 'user', content: revisionPrompt }] } })
+    const revisionArtifact = f.owner.read(revisionView.handle).candidates![0]!
+    const composition = f.owner.composeVisible(revisionView.handle, [revisionArtifact.artifactId], textHash(revised), 'visible-append-v1')
+    const savedRevision = f.owner.commitRevision({ contextId: revisionPrepared.contextId, handle: revisionView.handle,
+      expectedCompositionHash: composition.textHash })
+    RevisionRepository.mergeIntoDraft({ revisionId: savedRevision.id, targetDraftId: 1, expectedDraftContent: source,
+      mergedContent: revised, wordCount: countDraftUnits(revised) }, f.db)
+    const cycle = f.db.prepare('SELECT cycle_id,merged_hash FROM review_cycles').get() as { cycle_id: string; merged_hash: string }
+    const recheckPrepared = f.owner.prepareReviewRevision({ operation: 'review-chapter', draftId: 1,
+      expectedDraft: { chapterNumber: 1, version: 1, status: 'revised', contentHash: textHash(revised) },
+      reviewCycleId: cycle.cycle_id, expectedMergedHash: cycle.merged_hash, authorInputs: [], uiLocale: 'zh-CN' })
+    expect(recheckPrepared.parentRootActionId).toBe(reviewView.handle.rootActionId)
+    expect(recheckPrepared.modelId).toBe('synthetic')
+    const forged = { ...f.selection(recheckPrepared), uiActionNonce: 'forged-recheck', parentRootActionId: undefined }
+    expect(() => f.owner.begin(forged)).toThrow('GENERATION_BEGIN_INVALID')
+    const recheckView = f.owner.begin({ ...f.selection(recheckPrepared), uiActionNonce: 'recheck-root' })
+    const recheckPrompt = '复核门闩 finding'
+    f.owner.bindMaterialDecision(recheckView.handle, materialDecision(recheckPrompt))
+    const finding = f.db.prepare('SELECT finding_id,target_id FROM review_findings WHERE cycle_id=? AND target_id IS NOT NULL')
+      .get(cycle.cycle_id) as { finding_id: string; target_id: string }
+    recheckOutput = `复核说明\n\`\`\`json\n${JSON.stringify({ summary: '模型认为已经修复。', items: [{ findingId: finding.finding_id,
+      targetId: finding.target_id, resolved: true, evidenceQuote: '门闩上的裂纹已用石蜡封住', reason: '正文出现新证据。' }] })}\n\`\`\`\n说明结束`
+    const storedBinding = JSON.parse(f.db.prepare('SELECT binding_json FROM generation_runs WHERE run_id=?')
+      .pluck().get(recheckView.handle.runId) as string)
+    legacyApp = true
+    storedBinding.sourceManifest.reviewRevisionContext = { version: 1, ...recheckPrepared.materials,
+      recheck: { ...recheckPrepared.materials.recheck!, version: 1 } }
+    const frozenContext = JSON.stringify(storedBinding.sourceManifest.reviewRevisionContext)
+    storedBinding.sourceManifest.reviewRevisionContextHash = textHash(frozenContext)
+    storedBinding.sourceManifest.authorInputs = [{ id: 'review-revision-context', text: frozenContext }]
+    const legacyBinding = rebuildGenerationSourceBinding(f.deps, storedBinding, 'epoch-1').binding
+    f.db.prepare('UPDATE generation_runs SET binding_json=? WHERE run_id=?')
+      .run(JSON.stringify(legacyBinding), recheckView.handle.runId)
+    await f.owner.execute({ handle: recheckView.handle, invocationNonce: 'recheck-run',
+      task: { purpose: 'review-chapter', output: 'structured-data', messages: [{ role: 'user', content: recheckPrompt }] } })
+    f.owner.suspendForProjectClose()
+    legacyApp = false
+    const upgraded = f.reopenStorage()
+    await expect(upgraded.resume(recheckView.handle)).rejects.toThrow('GENERATION_REVIEW_CONTEXT_CHANGED')
+  })
   it('refuses a legacy AI review without an owner effect instead of opening a new budget root', () => {
     const f = fixture(), source = f.prepare().context.source
     const legacy = ReviewRepository.create({ baseDraftId: 1, content: report, expectedSource: source }, f.db)
