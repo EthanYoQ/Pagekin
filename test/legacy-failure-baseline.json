@@ -32,9 +32,6 @@
   "src/components/editor/CodeMirrorEditor.tsx": {
     "displayedErrorMessage": 2
   },
-  "src/components/editor/InlineAnnotationReview.tsx": {
-    "knownAppErrorMessage": 1
-  },
   "src/components/editor/LegacyRosterRecoveryPanel.tsx": {
     "appErrorMessage": 2
   },
