@@ -379,6 +379,20 @@ describe('知识库嵌入空间回填', () => {
     expect(await db.tableNames()).not.toContain(oldSpace.tableName)
   })
 
+  it('旧 building 表已删、注册项没来得及移除时，缺索引计数与带向量导入照常可用，注册项被收掉', async () => {
+    const projectPath = await projectWithStaleBuildingGeneration('ai-novel-kb-dangling-building-')
+    const [oldSpace] = (await getEmbeddingSpaces(projectPath)).spaces
+    const db = await getConnection(projectPath)
+    await db.dropTable(oldSpace.tableName)
+    generateEmbeddingsMock.mockRejectedValueOnce(new Error('embedding unavailable'))
+    await expect(importText('新增正文', 'new.txt', projectPath, 'openai', modelA)).resolves.toMatchObject({ success: true, chunkCount: 1 })
+
+    await expect(getVectorlessCount(projectPath, 'openai', modelA)).resolves.toEqual({ count: 4 })
+    expect(await addChunks(projectPath, 'vector-doc', 'vector.txt', ['第五段'], { vectors: [[0.1, 0.2, 0.3]], embeddingSpace: spaceA }))
+      .toEqual({ success: true, chunkCount: 1 })
+    expect((await getEmbeddingSpaces(projectPath)).spaces.map(space => space.tableName)).not.toContain(oldSpace.tableName)
+  })
+
   it('同一模型留着未完成的旧代际时，重建成功后缺索引段数按 active 代际算为 0', async () => {
     const projectPath = await projectWithStaleBuildingGeneration('ai-novel-kb-vectorless-building-')
 
