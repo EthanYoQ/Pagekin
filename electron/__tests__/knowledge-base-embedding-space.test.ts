@@ -27,6 +27,7 @@ import {
   getChunksWithoutVectors,
   getConnection,
   getEmbeddingSpaces,
+  getStats,
   listDocuments,
   search,
 } from '../vector-store'
@@ -391,6 +392,20 @@ describe('知识库嵌入空间回填', () => {
     expect(await addChunks(projectPath, 'vector-doc', 'vector.txt', ['第五段'], { vectors: [[0.1, 0.2, 0.3]], embeddingSpace: spaceA }))
       .toEqual({ success: true, chunkCount: 1 })
     expect((await getEmbeddingSpaces(projectPath)).spaces.map(space => space.tableName)).not.toContain(oldSpace.tableName)
+  })
+
+  it('剪掉悬空 building 项的写回失败时，检索仍走 active 向量，统计仍显示有向量', async () => {
+    const projectPath = await projectWithStaleBuildingGeneration('ai-novel-kb-dangling-write-fail-')
+    const [oldSpace] = (await getEmbeddingSpaces(projectPath)).spaces
+    await (await getConnection(projectPath)).dropTable(oldSpace.tableName)
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw new Error('EPERM') })
+    try {
+      await expect(search(projectPath, '无关查询词', { queryVector: [0.1, 0.2, 0.3], embeddingSpace: spaceA }, 5))
+        .resolves.toEqual(expect.arrayContaining([expect.objectContaining({ text: '第二段', fileName: 'fts.txt' })]))
+      await expect(getStats(projectPath)).resolves.toMatchObject({ hasVectors: true, totalChunks: 3 })
+    } finally {
+      rename.mockRestore()
+    }
   })
 
   it('同一模型留着未完成的旧代际时，重建成功后缺索引段数按 active 代际算为 0', async () => {
