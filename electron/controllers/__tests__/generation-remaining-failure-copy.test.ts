@@ -45,7 +45,7 @@ function invokeOverElectron(channel: string, ...args: unknown[]): Promise<unknow
 
 async function failureOf(channel: string, method: string, thrown: unknown): Promise<Error> {
   const fail = () => { throw thrown }
-  mocks.overrides[method] = method === 'agents' ? new Proxy({}, { get: () => fail }) : fail
+  mocks.overrides[method] = fail
   return (ipc.invokeWithProjectSession as (...args: unknown[]) => Promise<unknown>)(session, channel, {})
     .then(() => { throw new Error('EXPECTED_REJECTION') }, (reason: unknown) => reason as Error)
 }
@@ -80,7 +80,6 @@ function authorTexts(message: string): string[] {
 
 it('生成控制器剩余通道失败时作者看不到主进程原文', async () => {
   const failures = [
-    await failureOf('agent-generation:read', 'agents', new Error('GENERATION_AGENT_NONCE_CONFLICT')),
     await failureOf('graph-generation:begin', 'beginGraphGeneration', new Error('GENERATION_GRAPH_CONTEXT_INVALID')),
     await failureOf('finalization-generation:commit', 'commitFinalizationGeneration', new Error('GENERATION_FINALIZATION_EFFECT_CONFLICT')),
     await failureOf('import-generation:execute', 'executeImportGeneration', new Error('GENERATION_IMPORT_EFFECT_SOURCE_CHANGED')),

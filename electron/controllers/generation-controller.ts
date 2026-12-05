@@ -4,7 +4,6 @@ import type { GenerationOwnerChannels } from '../../src/shared/generation-owner-
 import type { CharacterProposalChannels } from '../../src/shared/character-proposal'
 import type { FinalizedCharacterGenerationChannels } from '../../src/shared/finalized-character-generation'
 import type { ReviewRevisionGenerationInvokeChannels } from '../../src/shared/review-revision-generation'
-import type { AgentGenerationChannels } from '../../src/shared/agent-generation'
 import type { ImportGenerationChannels } from '../../src/shared/import-generation'
 import type { EditorInlineGenerationChannels } from '../../src/shared/editor-inline-generation'
 import type { FinalizationGenerationChannels } from '../../src/shared/finalization-generation'
@@ -37,7 +36,7 @@ import { getEmbeddingConfig, getRerankConfig } from './kb-controller'
 import { handle } from '../ipc/handle'
 
 type Owner = ReturnType<typeof createMainGenerationOwner>
-type OwnerChannels = LegacyRosterGenerationChannels & GraphGenerationChannels & GenerationOwnerChannels & CharacterProposalChannels & FinalizedCharacterGenerationChannels & ReviewRevisionGenerationInvokeChannels & AgentGenerationChannels & ImportGenerationChannels & EditorInlineGenerationChannels & FinalizationGenerationChannels
+type OwnerChannels = LegacyRosterGenerationChannels & GraphGenerationChannels & GenerationOwnerChannels & CharacterProposalChannels & FinalizedCharacterGenerationChannels & ReviewRevisionGenerationInvokeChannels & ImportGenerationChannels & EditorInlineGenerationChannels & FinalizationGenerationChannels
 const owners = new Map<Database.Database, { owner: Owner; session: ProjectSessionContext; subscribers: Set<WebContents> }>()
 const ownerSessions = new WeakMap<Owner, ProjectSessionContext>()
 export function assertGenerationSourcesCurrent(handle: MainGenerationRunHandle, blueprintRange?: { startChapter: number; endChapter: number }): void {
@@ -255,8 +254,6 @@ export function registerGenerationController(options: {
   register('review-revision:commit-review', 1, (owner, request) => owner.commitReview(request))
   register('review-revision:commit-revision', 1, (owner, request) => owner.commitRevision(request))
   register('review-revision:read-recovery', 1, (owner, request) => owner.readReviewRevisionRecovery(request.handle))
-  register('agent-generation:begin', 1, (owner, request) => owner.agents.begin(request))
-  register('agent-generation:read', 1, (owner, request) => owner.agents.read(request.handle))
   register('import-generation:read', 1, (owner, request) => owner.readImportGeneration(request.slot, typeof request.runId === 'string' ? request.runId : undefined))
   register('import-generation:execute', 1, (owner, request) => owner.executeImportGeneration(request))
   register('editor-inline:begin', 1, (owner, request) => owner.beginEditorInline(request))
@@ -264,12 +261,6 @@ export function registerGenerationController(options: {
   register('editor-inline:execute', 1, (owner, request) => owner.executeEditorInline(request.handle))
   register('editor-inline:cancel', 1, (owner, request) => owner.cancelEditorInline(request.handle))
   register('editor-inline:delivered', 1, (owner, request) => owner.acknowledgeEditorInline(request.handle))
-  register('agent-generation:resume', 1, (owner, request) => owner.agents.resume(request.handle))
-  register('agent-generation:round', 1, (owner, request) => owner.agents.executeRound(request))
-  register('agent-generation:claim-tool', 1, (owner, request) => owner.agents.claimTool(request))
-  register('agent-generation:finish-tool', 1, (owner, request) => owner.agents.finishTool(request))
-  register('agent-generation:register-workflow', 1, (owner, request) => owner.agents.registerWorkflow(request.ref))
-  register('agent-generation:commit-domain-tool', 1, (owner, request) => owner.agents.commitDomainTool(request.ref))
   register('generation:execute', 1, async (owner, request) => {
     const context = readActionContext(owner, request.handle)
     const started = await guardKnowledge(owner, context.knowledgeSnapshot, () => ({ result: owner.execute(request) }))

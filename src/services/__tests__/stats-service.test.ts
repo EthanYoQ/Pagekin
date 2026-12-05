@@ -38,7 +38,6 @@ function failedRun(id: string): WorkflowRun {
     steps: [{
       id: `${id}-step`,
       name: { key: 'chapter.draft' },
-      description: 'Generate',
       status: 'failed',
       failureCode: 'content_filter',
       promptBudgetReport,

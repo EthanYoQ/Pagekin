@@ -38,12 +38,11 @@ import { FinalizedCharacterGeneration } from './finalized-character-generation'
 import type { FinalizedCharacterGenerationCommit } from '../../src/shared/finalized-character-generation'
 import type { ReviewRevisionContext, PrepareReviewRevisionRequest, ReviewGenerationCommitRequest, RevisionGenerationCommitRequest } from '../../src/shared/review-revision-generation'
 import { ReviewRevisionGeneration, ReviewSourceDeletedError } from './review-revision-generation'
-import { AgentGeneration, type AgentBeginSelection } from './agent-generation'
+import { AgentGeneration } from './agent-generation'
 import { ImportGeneration, importSlotNonce } from './import-generation'
 import { IMPORT_SLOT_MAX_REQUESTS, type ImportGenerationSlot } from '../../src/shared/import-generation'
 import { importGenerationSlotKey } from './import-generation-source'
 import type { ApproveCharacterProposalRequest } from '../../src/shared/character-proposal'
-import type { AgentGenerationContext, AgentGenerationInput } from '../../src/shared/agent-generation'
 import type { EditorInlineInput, EditorInlineRecovery, EditorInlineGenerationChannels } from '../../src/shared/editor-inline-generation'
 import { validateEditorInlineInput, readEditorInlineContext, readEditorInlineTask } from './editor-inline-generation'
 import type { FinalizationGenerationChannels, FinalizationGenerationSlot, FinalizationGenerationRecovery } from '../../src/shared/finalization-generation'
@@ -92,7 +91,7 @@ export interface MainGenerationOwnerDependencies {
   leases: ModelExecutionLeaseRegistry
   loadModel: (id: string) => ModelProfile | null
   rememberContextWindow?: (model: ModelProfile, windowTokens: number) => void
-  buildBinding: (selection: BeginGenerationRequest & { knowledgeSnapshot?: GenerationKnowledgeSnapshot; finalizedCharacterContextHash?: string; reviewRevisionContext?: ReviewRevisionContext; agentInput?: AgentGenerationInput; agentSession?: { key: string; roundIndex: number }; editorInlineInput?: EditorInlineInput; editorInlineInputTokens?: number; finalizationGenerationSlot?: FinalizationGenerationSlot; graphGenerationInput?: GraphGenerationInput; graphGenerationKey?: string; legacyRosterKey?: string }, model: SafeGenerationModelReceipt, policy: MainGenerationPolicy) => RunBinding
+  buildBinding: (selection: BeginGenerationRequest & { knowledgeSnapshot?: GenerationKnowledgeSnapshot; finalizedCharacterContextHash?: string; reviewRevisionContext?: ReviewRevisionContext; editorInlineInput?: EditorInlineInput; editorInlineInputTokens?: number; finalizationGenerationSlot?: FinalizationGenerationSlot; graphGenerationInput?: GraphGenerationInput; graphGenerationKey?: string; legacyRosterKey?: string }, model: SafeGenerationModelReceipt, policy: MainGenerationPolicy) => RunBinding
   rebuildBinding: (previous: RunBinding, model: SafeGenerationModelReceipt) => RunBinding
   onSnapshot?: (snapshot: MainGenerationSnapshot) => void
   onReasoning?: (event: { projectId: string; epoch: string; rootActionId: string; runId: string; attemptId: string; text: string }) => void
@@ -449,13 +448,13 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     preparations.set(preparationId, { binding, knowledgeSnapshot: structuredClone(knowledgeSnapshot) })
     return { preparationId, knowledgeSnapshot: structuredClone(knowledgeSnapshot), selectedDrafts, materialBudget }
   }
-  const begin = (selection: (BeginGenerationRequest | AgentBeginSelection) & { editorInlineInput?: EditorInlineInput; finalizationGenerationSlot?: FinalizationGenerationSlot; graphGenerationInput?: GraphGenerationInput; graphGenerationKey?: string; legacyRosterKey?: string }, batchInitialization = false, agentInitialization = false, editorInitialization = false, finalizationInitialization = false, graphInitialization = false, legacyInitialization = false): MainGenerationRunView => {
+  const begin = (selection: BeginGenerationRequest & { editorInlineInput?: EditorInlineInput; finalizationGenerationSlot?: FinalizationGenerationSlot; graphGenerationInput?: GraphGenerationInput; graphGenerationKey?: string; legacyRosterKey?: string }, batchInitialization = false, editorInitialization = false, finalizationInitialization = false, graphInitialization = false, legacyInitialization = false): MainGenerationRunView => {
     assertCurrent()
     if (!selection || typeof selection.operation !== 'string' || !/^[a-z0-9][a-z0-9:_-]{0,127}$/u.test(selection.operation)
       || !Array.isArray(selection.promptKeys) || selection.promptKeys.length === 0
       || Object.hasOwn(selection, 'parentRootActionId') && (typeof selection.parentRootActionId !== 'string' || !selection.parentRootActionId.trim())
       || typeof selection.uiActionNonce !== 'string' || !selection.uiActionNonce.trim() || selection.uiActionNonce.length > 256
-      || Object.keys(selection).some(key => !['operation', 'uiActionNonce', 'modelId', 'chapterNumber', 'selectedDraftIds', 'selectedFinalizedDraftIds', 'selectedBlueprintChapterNumbers', 'promptKeys', 'skillStages', 'authorInputs', 'output', 'outputOverrides', 'parentRootActionId', 'continueDirectoryOperationId', 'batchId', 'batchIntent', 'preparationId', 'finalizedCharacterContextId', 'reviewRevisionContextId', 'agentWorkflowRegistrationId', 'materialDecision', 'importSlot', 'importExecution', ...(agentInitialization ? ['agentInput', 'agentSession'] : []), ...(editorInitialization ? ['editorInlineInput'] : []), ...(finalizationInitialization ? ['finalizationGenerationSlot'] : []), ...(graphInitialization ? ['graphGenerationInput', 'graphGenerationKey'] : []), ...(legacyInitialization ? ['legacyRosterKey'] : [])].includes(key))) throw new Error('GENERATION_BEGIN_INVALID')
+      || Object.keys(selection).some(key => !['operation', 'uiActionNonce', 'modelId', 'chapterNumber', 'selectedDraftIds', 'selectedFinalizedDraftIds', 'selectedBlueprintChapterNumbers', 'promptKeys', 'skillStages', 'authorInputs', 'output', 'outputOverrides', 'parentRootActionId', 'continueDirectoryOperationId', 'batchId', 'batchIntent', 'preparationId', 'finalizedCharacterContextId', 'reviewRevisionContextId', 'materialDecision', 'importSlot', 'importExecution', ...(editorInitialization ? ['editorInlineInput'] : []), ...(finalizationInitialization ? ['finalizationGenerationSlot'] : []), ...(graphInitialization ? ['graphGenerationInput', 'graphGenerationKey'] : []), ...(legacyInitialization ? ['legacyRosterKey'] : [])].includes(key))) throw new Error('GENERATION_BEGIN_INVALID')
     if (selection.operation === 'editor-inline' && !editorInitialization) throw new Error('GENERATION_EDITOR_ADMISSION_REQUIRED')
     if (['finalized-chapter-notes', 'finalized-character-state'].includes(selection.operation) && !finalizationInitialization) throw new Error('GENERATION_FINALIZATION_ADMISSION_REQUIRED')
     if (Object.values(graphOperations).includes(selection.operation as typeof graphOperations[keyof typeof graphOperations]) && !graphInitialization) throw new Error('GENERATION_GRAPH_ADMISSION_REQUIRED')
@@ -465,12 +464,11 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     if (importAdmission) selection = { ...selection, uiActionNonce: importSlotNonce(importGenerationSlotKey(selection.importSlot!), importAdmission.retryOf),
       ...(importAdmission.parentRootActionId ? { parentRootActionId: importAdmission.parentRootActionId } : {}),
       ...(importAdmission.modelId ? { modelId: importAdmission.modelId } : {}) }
-    if (selection.operation === 'agent-round' && !agentInitialization) throw new Error('GENERATION_AGENT_ADMISSION_REQUIRED')
-    const agentWorkflow = agentInitialization ? undefined : agents.admitWorkflow(selection)
+    if (selection.operation === 'agent-round') throw new Error('GENERATION_AGENT_ADMISSION_REQUIRED')
+    if (selection.parentRootActionId && repository.budget(selection.parentRootActionId).root.operation === 'agent-round') throw new Error('GENERATION_AGENT_REGISTRATION_REQUIRED')
     if (selection.parentRootActionId && repository.budget(selection.parentRootActionId).root.operation === 'editor-inline') throw new Error('GENERATION_EDITOR_CHILD_FORBIDDEN')
     if (selection.parentRootActionId && Object.values(graphOperations).includes(repository.budget(selection.parentRootActionId).root.operation as typeof graphOperations[keyof typeof graphOperations])) throw new Error('GENERATION_GRAPH_CHILD_FORBIDDEN')
     if (selection.parentRootActionId && repository.budget(selection.parentRootActionId).root.operation === 'legacy-character-roster-repair') throw new Error('GENERATION_LEGACY_CHILD_FORBIDDEN')
-    if (agentWorkflow?.existing) return viewOf(repository.get(agentWorkflow.existing.runId))
     generationOutputContract(selection)
     const finalizedCharacterContextHash = finalizedCharacters.admit(selection)
     const reviewRevision = reviewRevisions.admit(selection)
@@ -516,9 +514,8 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         selection = { ...selection, authorInputs: [...(selection.authorInputs ?? []).filter(input => input.id !== 'planning:target-units'),
           { id: 'planning:target-units', text: String(targetUnits) }] }
       }
-      let policy = parentRootActionId ? rootPolicy(parentRootActionId) : newMainGenerationPolicy(selection, deps.leases.resolve(lease.leaseId), importAdmission?.chapterCount)
-      if (parentRootActionId && agentWorkflow && scope) policy = { ...policy, planning: scope }
-      else if (parentRootActionId && policy.planning) {
+      const policy = parentRootActionId ? rootPolicy(parentRootActionId) : newMainGenerationPolicy(selection, deps.leases.resolve(lease.leaseId), importAdmission?.chapterCount)
+      if (parentRootActionId && policy.planning) {
         if (continuation && policy.planning.kind === 'directory' && scope?.kind === 'directory') {
           if (!isDeepStrictEqual(continuation.remainingRange, { startChapter: scope.requestedRange.startChapter, endChapter: scope.requestedRange.endChapter }))
             throw new Error('GENERATION_DIRECTORY_CONTINUATION_RANGE_CHANGED')
@@ -551,8 +548,6 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       }
       if (batch) repository.activateRootForCommittedStage(batch.rootHandle.rootActionId, binding)
       if (reviewRevision?.parentRootActionId) repository.activateRootForCommittedStage(reviewRevision.parentRootActionId, binding)
-      if (agentInitialization && selection.parentRootActionId) repository.activateRootForCommittedStage(selection.parentRootActionId, binding)
-      if (agentWorkflow) repository.activateRootForCommittedStage(agentWorkflow.parentRootActionId, binding)
       if (importAdmission?.parentRootActionId) repository.activateRootForCommittedStage(importAdmission.parentRootActionId, binding)
       if (continuation && !continuation.continuationHandle) repository.activateRootForCommittedStage(continuation.sourceHandle.rootActionId, binding)
       const budget = parentRootActionId ? repository.frozenBudget(parentRootActionId) : policy.budget
@@ -566,7 +561,6 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       if (continuation?.continuationHandle && continuation.continuationHandle.runId !== next.runId) throw new Error('GENERATION_DIRECTORY_CONTINUATION_EXISTS')
       if (batch?.currentChapterRunHandle && batch.currentChapterRunHandle.runId !== next.runId) throw new Error('GENERATION_BATCH_RECOVERY_REQUIRED')
       if (continuation && !continuation.continuationHandle) repository.bindDirectoryContinuation(continuation.operationId, handleOf(next))
-      if (selection.agentWorkflowRegistrationId) agents.recordWorkflowChild(selection.agentWorkflowRegistrationId, handleOf(next))
       return next
       }).immediate()
       if (run.binding.epoch === deps.epoch && !runLeases.has(run.runId)) runLeases.set(run.runId, lease.leaseId)
@@ -600,9 +594,9 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     return { outcome: finishReason === 'stop' ? { status: 'completed', content, finishReason, receipt: details }
       : { status: 'incomplete', content, finishReason, receipt: details }, run: viewOf(repository.get(receipt.run.runId)) }
   }
-  const execute = async (request: ExecuteGenerationRequest, agentExecution = false, importExecution = false, editorExecution = false, finalizationExecution = false, graphExecution = false, legacyExecution = false, shortOutlineRetryAttemptId?: string): Promise<MainGenerationExecuteReceipt> => {
+  const execute = async (request: ExecuteGenerationRequest, importExecution = false, editorExecution = false, finalizationExecution = false, graphExecution = false, legacyExecution = false, shortOutlineRetryAttemptId?: string): Promise<MainGenerationExecuteReceipt> => {
     const run = requireRun(request.handle, true)
-    if (run.binding.sourceManifest.operation === 'agent-round' && !agentExecution) throw new Error('GENERATION_AGENT_ADMISSION_REQUIRED')
+    if (run.binding.sourceManifest.operation === 'agent-round') throw new Error('GENERATION_AGENT_ADMISSION_REQUIRED')
     if (run.binding.sourceManifest.importSlot && !importExecution) throw new Error('GENERATION_IMPORT_ADMISSION_REQUIRED')
     if (run.binding.sourceManifest.operation === 'editor-inline' && !editorExecution) throw new Error('GENERATION_EDITOR_ADMISSION_REQUIRED')
     if (['finalized-chapter-notes', 'finalized-character-state'].includes(run.binding.sourceManifest.operation as string) && !finalizationExecution) throw new Error('GENERATION_FINALIZATION_ADMISSION_REQUIRED')
@@ -708,8 +702,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       reasoning: plan.options.reasoning ?? null,
       ...(plan.budgetDecision ? { budgetDecision: plan.budgetDecision } : {}),
       ...(run.binding.sourceManifest.importSlot || materialDecision?.shortOutlinePromptHash || repository.readPlotOutline(run.runId) ? { replayTask: task } : {}),
-      ...(reconciliationInjected ? { reconciliationInjected } : {}),
-      ...(agentExecution ? { agentToolNames: (run.binding.sourceManifest.agentContext as AgentGenerationContext).input.tools.map(tool => tool.name) } : {}) })
+      ...(reconciliationInjected ? { reconciliationInjected } : {}) })
     if (receipt.failureCode || receipt.unsavedTail) volatileReceipts.set(receipt.attempt.attemptId, receipt)
     assertCurrent()
     const snapshot = snapshotOf(receipt)
@@ -723,7 +716,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     const run = requireRun(request.handle, true)
     const task = readFailedShortOutlineTask(run, request.failedAttemptId)
     return execute({ handle: request.handle, invocationNonce: `draft-short-outline-retry:${request.failedAttemptId}`, task },
-      false, false, false, false, false, false, request.failedAttemptId)
+      false, false, false, false, false, request.failedAttemptId)
   }
   const resume = async (handle: MainGenerationRunHandle) => {
     const run = requireRun(handle)
@@ -1068,9 +1061,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
   const legacyRosters = new LegacyRosterGeneration(deps.database, repository, deps.projectId, characters)
   const graphs = new GraphGeneration(deps.database, repository, deps.projectId)
   const finalizations = new FinalizationGeneration(deps.database, repository, deps.projectId, characters, deps.transferOrigin)
-  const agents = new AgentGeneration(deps.database, repository, { projectId: deps.projectId, epoch: deps.epoch }, assertCurrent, {
-    begin: selection => begin(selection, false, true), read: handle => viewOf(requireRun(handle)), resume,
-    execute: (handle, invocationNonce, task) => execute({ handle, invocationNonce, task }, true),
+  const agents = new AgentGeneration(deps.database, repository, deps.projectId, {
     current: (run, expected) => { try { return compareGenerationSourceBindings(expected ?? run.binding, deps.rebuildBinding(run.binding, currentModelReceipt(run.binding))) } catch { return false } },
     capture: run => deps.rebuildBinding(run.binding, currentModelReceipt(run.binding)),
   })
@@ -1230,7 +1221,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       attemptCount: deps.database.prepare('SELECT COUNT(*) FROM generation_attempts WHERE run_id=?').pluck().get(run.runId) as number,
       ...(artifact ? {artifact} : {}), ...(proposal ? {proposal} : {}) }
   }
-  return { begin: (selection: BeginGenerationRequest) => begin(selection), bindMaterialDecision, execute: (request: ExecuteGenerationRequest) => execute(request), resume, list, assertSourcesCurrent, agents,
+  return { begin: (selection: BeginGenerationRequest) => begin(selection), bindMaterialDecision, execute: (request: ExecuteGenerationRequest) => execute(request), resume, list, assertSourcesCurrent,
     readLegacyRosterSource: () => { assertCurrent(); return readLegacyRosterSource(deps.database) },
     adoptLegacyCards: (request: LegacyRosterGenerationChannels['legacy-roster:adopt-existing']['args'][0]) => { assertCurrent(); return adoptLegacyCards(deps.database, request) },
     beginLegacyRosterGeneration: (request: LegacyRosterGenerationChannels['legacy-roster:begin']['args'][0]) => {
@@ -1241,7 +1232,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       if (rows.length > 1) throw new Error('GENERATION_NONCE_CONFLICT')
       if (rows[0]) return legacyRosterRecovery(repository.get(rows[0]))
       const view = begin({operation:'legacy-character-roster-repair',uiActionNonce:request.uiActionNonce,modelId:request.modelId,
-        selectedDraftIds:[],selectedFinalizedDraftIds:[],promptKeys:['legacy-roster'],skillStages:[],output:'structured-data',legacyRosterKey:randomUUID()},false,false,false,false,false,true)
+        selectedDraftIds:[],selectedFinalizedDraftIds:[],promptKeys:['legacy-roster'],skillStages:[],output:'structured-data',legacyRosterKey:randomUUID()},false,false,false,false,true)
       return legacyRosterRecovery(repository.get(view.handle.runId))
     },
     readLegacyRosterGeneration: (request: LegacyRosterGenerationChannels['legacy-roster:read']['args'][0]) => {
@@ -1268,7 +1259,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
             legacyRosters.assertMutable(run)
             if (deps.database.prepare('SELECT COUNT(*) FROM generation_attempts WHERE run_id=?').pluck().get(run.runId) !== total) throw new Error('GENERATION_LEGACY_ATTEMPT_CONFLICT')
             const current = viewOf(run).nonReplayable ? await resume(handleOf(run)) : viewOf(run)
-            result = await execute({handle:current.handle,invocationNonce,task},false,false,false,false,false,true)
+            result = await execute({handle:current.handle,invocationNonce,task},false,false,false,false,true)
           }
           run = repository.get(run.runId)
           const reference = result.outcome.receipt.visibleArtifact
@@ -1315,7 +1306,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       }
       const view = begin({ operation: graphOperations[input.kind], uiActionNonce: request.uiActionNonce, modelId: request.modelId,
         selectedDraftIds: [], selectedFinalizedDraftIds: [], promptKeys: [`graph-${input.kind}`], skillStages: [], output: 'structured-data',
-        graphGenerationInput: input, graphGenerationKey: randomUUID() }, false, false, false, false, true)
+        graphGenerationInput: input, graphGenerationKey: randomUUID() }, false, false, false, true)
       return graphRecovery(repository.get(view.handle.runId))
     },
     readGraphGeneration: (request: GraphGenerationChannels['graph-generation:read']['args'][0]) => {
@@ -1378,7 +1369,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       legacyRosters.assertMutable(run)
       if (deps.database.prepare('SELECT COUNT(*) FROM generation_attempts WHERE run_id=?').pluck().get(run.runId) !== 0) throw new Error('GENERATION_GRAPH_ATTEMPT_CONFLICT')
       const current = viewOf(run).nonReplayable ? await resume(handleOf(run)) : viewOf(run)
-      return execute({ handle: current.handle, invocationNonce, task }, false, false, false, false, true)
+      return execute({ handle: current.handle, invocationNonce, task }, false, false, false, true)
     },
     confirmGraphGeneration: (request: GraphGenerationChannels['graph-generation:confirm']['args'][0]) => {
       assertCurrent()
@@ -1429,7 +1420,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         modelId: selectedModelId, chapterNumber: slot.source.chapterNumber, selectedDraftIds: [], selectedFinalizedDraftIds: [slot.source.draftId],
         promptKeys: [characterStep ? 'update_character_cards' : 'generate_chapter_notes'], skillStages: ['review'], output: characterStep ? 'structured-data' : 'visible-text',
         authorInputs: [{ id: 'finalized-character-context', text: JSON.stringify(prepared.context) }],
-        ...(characterStep ? { finalizedCharacterContextId: prepared.contextId } : {}), ...(parentRootActionId ? { parentRootActionId } : {}), finalizationGenerationSlot: slot }, false, false, false, true)
+        ...(characterStep ? { finalizedCharacterContextId: prepared.contextId } : {}), ...(parentRootActionId ? { parentRootActionId } : {}), finalizationGenerationSlot: slot }, false, false, true)
       return finalizationRecovery(repository.get(view.handle.runId))
     },
     executeFinalizationGeneration: async (request: FinalizationGenerationChannels['finalization-generation:execute']['args'][0]) => {
@@ -1479,7 +1470,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         const existing = runAttempts(run.runId).find(attempt => attempt.invocationNonce === invocationNonce)
         if (existing) return replay(existing)
         assertAvailable()
-        return execute({ handle: handleOf(run), invocationNonce, task: task() }, false, false, false, true)
+        return execute({ handle: handleOf(run), invocationNonce, task: task() }, false, false, true)
       }
       const generateWithRepairs = async (nonceOf: (ordinal: number) => string, first: () => Promise<MainGenerationExecuteReceipt>) => {
         let invalidText: string | undefined, failure: Error | undefined
@@ -1492,7 +1483,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
           else {
             if (runAttempts(run.runId).at(-1)?.invocationNonce !== nonceOf(ordinal - 1)) throw new Error('GENERATION_FINALIZATION_ATTEMPT_CONFLICT')
             const current = viewOf(run).nonReplayable ? await resume(handleOf(run)) : viewOf(run)
-            result = await execute({ handle: current.handle, invocationNonce, task: repairTask(invalidText, invocationNonce.slice('finalization:'.length), failure) }, false, false, false, true)
+            result = await execute({ handle: current.handle, invocationNonce, task: repairTask(invalidText, invocationNonce.slice('finalization:'.length), failure) }, false, false, true)
           }
           run = repository.get(run.runId)
           if (context.slot.stepKey !== 'character_cards' || result.outcome.status !== 'completed' || ordinal === 2
@@ -1547,7 +1538,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       return generateWithRepairs(ordinal => `finalization:${ordinal}`, async () => {
         if (runAttempts(run.runId).length !== 0) throw new Error('GENERATION_FINALIZATION_ATTEMPT_CONFLICT')
         const current = viewOf(run).nonReplayable ? await resume(handleOf(run)) : viewOf(run)
-        return execute({ handle: current.handle, invocationNonce: 'finalization:0', task: initialTask }, false, false, false, true)
+        return execute({ handle: current.handle, invocationNonce: 'finalization:0', task: initialTask }, false, false, true)
       })
     },
     commitFinalizationGeneration: (request: FinalizationGenerationChannels['finalization-generation:commit']['args'][0]) => {
@@ -1581,7 +1572,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         return readEditorInlineRecovery(handleOf(prior))
       }
       const view = begin({ operation: 'editor-inline', uiActionNonce: request.uiActionNonce, modelId: request.modelId,
-        selectedDraftIds: [], selectedFinalizedDraftIds: [], promptKeys: ['edit_selected_text'], skillStages: [], output: 'visible-text', editorInlineInput: input }, false, false, true)
+        selectedDraftIds: [], selectedFinalizedDraftIds: [], promptKeys: ['edit_selected_text'], skillStages: [], output: 'visible-text', editorInlineInput: input }, false, true)
       return readEditorInlineRecovery(view.handle)
     },
     executeEditorInline: async (handle: MainGenerationRunHandle) => {
@@ -1596,7 +1587,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       if (deps.database.prepare('SELECT COUNT(*) FROM generation_attempts WHERE run_id=?').pluck().get(run.runId) !== 0) throw new Error('GENERATION_EDITOR_ATTEMPT_CONFLICT')
       const current = viewOf(run).nonReplayable ? await resume(handleOf(run)) : viewOf(run)
       repository.markEditorInlineAwaitingDelivery(run.runId)
-      return execute({ handle: current.handle, invocationNonce, task }, false, false, true)
+      return execute({ handle: current.handle, invocationNonce, task }, false, true)
     },
     acknowledgeEditorInline: (handle: MainGenerationRunHandle) => {
       repository.recordEditorInlineDelivery(requireEditorInlineRun(handle).runId)
@@ -1640,7 +1631,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       if (previous.some(receipt => receipt.result?.finishReason !== 'stop')) throw new Error('GENERATION_IMPORT_PREVIOUS_ATTEMPT_INCOMPLETE')
       imports.abandonIfRootStopped(run)
       const current = viewOf(run).nonReplayable ? await resume(request.handle) : viewOf(run)
-      return execute({ handle: current.handle, invocationNonce, task: request.task }, false, true)
+      return execute({ handle: current.handle, invocationNonce, task: request.task }, true)
     },
     characterProposals: characters,
     approveCharacterProposal: (request: ApproveCharacterProposalRequest) => {
@@ -1770,7 +1761,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
           : scope?.kind === 'directory' ? { from: scope.requestedRange.startChapter, to: scope.requestedRange.endChapter } : null
         if (selection.operation !== old.binding.sourceManifest.operation || !isDeepStrictEqual(range, current.remainingRange)
           || scope?.kind === 'architecture' && scope.intent.priorSteps.length
-          || selection.continueDirectoryOperationId || selection.agentWorkflowRegistrationId)
+          || selection.continueDirectoryOperationId)
           throw new Error('GENERATION_PLANNING_CONTINUATION_RANGE_CHANGED')
         const next = begin(selection)
         service.cancel(old.rootActionId)

@@ -385,3 +385,15 @@
 - `invokeForProjectSession`：Project-level post-processing is fail-closed: never borrow the active lease. 这里没有界面语言：抛已登记的码，由显示处按界面语言解释（读状态的调用方吞掉失败，流水线入口已先按语言拦过）。
 - `markUnstartedStepsInterrupted`：项目已关时写不进去，由 fenceProjectSession 在下次打开项目时补记。
 - `projectSession`：工作流启动时冻结的会话；工作流调用必须显式提供。
+
+## 余下文件口径（注释清理 #852 第 8 个 PR，.cs、.m、.sql 与 #971、#1038 动过的文件）
+
+### `electron/controllers/fs-controller.ts`
+
+- `assertProjectFileOperation`：每次真正触碰文件系统前都以调用时冻结的完整租约重新认证。不能只比较路径：同一路径重新打开会得到新 lease，旧请求必须在 mutex 中失败。
+- `projectFilesystemFailure`：IPC 边界不外泄文件系统路径与原始 Node 错误。（原文：Do not expose filesystem paths or raw Node errors across the IPC boundary.）
+- `withFileMutex`：最后一个排队任务结束后删掉该路径的映射项，锁表不随访问过的路径增长。
+- `registerFSController`：所有项目 fs:* 通道统一以当前租约与 canonical 项目根为权限边界。
+- `fs:write-file`：mkdir 与替换都从同一类绑定目录句柄出发，每次 await 之后重验完整租约。（原文：Both mkdir and replacement operate from the same type of bound directory handle. Revalidate the full lease after each await.）
+- `fs:write-file`：提交回调执行时助手正开着临时文件与父目录句柄，旧租约不得替换文件。（原文：The helper has the temp file and parent directory handles open at this exact commit point; an old lease must not replace a file.）
+- `fs:list-dir`：不把读取错误伪装成「空目录」；调用方需要区分真实空项目与读取失败。

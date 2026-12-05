@@ -146,7 +146,6 @@ describe('createImportWorkflow', () => {
       { key: 'import.knowledge' }, { key: 'import.global' }, { key: 'import.style' },
       { key: 'import.blueprints' }, { key: 'import.refresh' },
     ])
-    expect(workflow.steps[0].description).toContain('不写入草稿或正文')
   })
 
   it('uses the run-start locale even when current UI state differs', () => {
@@ -157,7 +156,6 @@ describe('createImportWorkflow', () => {
       executionOwner,
     })
     expect(workflow.title).toBe('Novel analysis and style study (1 chapter)')
-    expect(workflow.steps[0].description).toBe('Import 1 chapter of reference text in bounded batches without creating drafts or manuscript text')
   })
 
   it('builds blueprint prompt context in the frozen project writing language, not the UI locale', async () => {

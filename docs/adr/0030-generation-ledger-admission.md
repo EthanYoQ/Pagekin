@@ -195,7 +195,6 @@ S2 第三个 PR 把绑定移出清单后，同一夹具、同一方法（修前�
 - `batchId`：显式批量谱系，只有主进程创建不可变批量意图（原文：Explicit batch lineage; only main creates the immutable batch intent.）
 - `preparationId`：主进程在异步起草上下文读取前签发（原文：Main-issued before asynchronous drafting context reads.）
 - `finalizedCharacterContextId`：主进程签发，用于从不可变定稿正文按身份绑定的抽取（原文：Main-issued context for identity-bound extraction from immutable finalized prose.）
-- `agentWorkflowRegistrationId`：主进程根据真实、已确认的 Agent 工具动作签发的登记（原文：Main-issued registration from an actual, confirmed Agent tool action.）
 - `generation:reasoning`：易变的服务商文本，只供当前写作显示，绝不进运行视图或收据（原文：Volatile provider text for the active Writer display; never part of a run view or receipt.）
 
 ### `src/shared/graph-generation.ts`
@@ -390,10 +389,6 @@ S2 第三个 PR 把绑定移出清单后，同一夹具、同一方法（修前�
 - `priorRuns`：封存的兄弟不在这里拦：精确命中由 get() 报封存码，新运行由 sealedClaims 拦。
 - 跨记录认运行只看 open_key 里的点击（ADR-0030），所以绑定的 sourceManifest.operation 和点击不一致的不许写进库。
 - `available`：绑定读不出的运行续跑不了（get() 先报封存码），不用退役。
-
-### `electron/services/__tests__/agent-generation.test.ts`
-
-- 重开会把在途工具置为结果不明；改用进门封存一棵无关的树，让运行索引从库里重读。
 
 ### `electron/services/__tests__/corrupt-review-cycle-export.test.ts`
 

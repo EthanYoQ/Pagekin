@@ -233,6 +233,7 @@ const optionalGuidanceLabels = [
 
 describe('built-in model-neutral prompt contract', () => {
   it('does not advertise prompt editors that have no production consumer', () => {
+    expect(EDITABLE_PROMPT_KEYS).not.toContain('assistant_writing_identity')
     expect(EDITABLE_PROMPT_KEYS).not.toContain('chapter_blueprint')
     expect(EDITABLE_PROMPT_KEYS).not.toContain('extract_initial_characters')
   })

@@ -110,12 +110,11 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
         const parent = intent.continueDirectoryOperationId || restartHandle ? undefined : context.mainGenerationRootHandle
         if (intent.parentRootActionId && parent && intent.parentRootActionId !== parent.rootActionId)
           throw new Error('GENERATION_WORKFLOW_ROOT_CHANGED')
-        if (parent && (parent.projectId !== projectSession.projectId || !intent.batchId && !intent.importSlot && !context.agentWorkflowRegistrationId && parent.epoch !== projectSession.leaseId))
+        if (parent && (parent.projectId !== projectSession.projectId || !intent.batchId && !intent.importSlot && parent.epoch !== projectSession.leaseId))
           throw new Error('GENERATION_WORKFLOW_RESUME_REQUIRED')
         const beginRequest = { ...intent, selectedDraftIds: intent.selectedDraftIds ?? [],
           selectedFinalizedDraftIds: intent.selectedFinalizedDraftIds ?? [], modelId,
           uiActionNonce: `${context.runId}:${intent.operation}${intent.operation === 'chapter-draft' ? `:${intent.chapterNumber}` : ''}${retryNonce ? `:${retryNonce}` : ''}`,
-          ...(context.agentWorkflowRegistrationId ? { agentWorkflowRegistrationId: context.agentWorkflowRegistrationId } : {}),
           ...(parent ? { parentRootActionId: parent.rootActionId } : {}) }
         view = restartHandle ? await transport.restart(projectSession, restartHandle, beginRequest) : await transport.begin(projectSession, beginRequest)
         openedView = view

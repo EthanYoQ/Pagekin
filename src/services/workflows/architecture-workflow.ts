@@ -24,7 +24,6 @@ import type { Locale } from '../../i18n/types'
 import { ipc } from '../ipc-client'
 import { CANONICAL_PROJECT_DIRECTORY } from '../../shared/project-format'
 import { architectureRecoveryHandle } from '../../shared/architecture-recovery-navigation'
-import { pluralEn } from '../../shared/plural-en'
 
 export interface PartialArchData {
   premise_result?: string
@@ -107,9 +106,6 @@ export function createArchitectureWorkflow(
     novelConfig: Object.freeze({ ...project.novelConfig }),
     ...(planningIntent ? { planningIntent } : {}),
   })
-  const stepDesc = (key: string, zhCNDesc: string, enUSDesc: string) => sel.includes(key as never)
-    ? text(zhCNDesc, enUSDesc)
-    : text('（跳过，保留已有内容）', '(Skipped; existing content is retained)')
   const guidance = params.stepGuidance || {}
   const expectedRecoveryHandle = params.expectedRecoveryHandle ? Object.freeze({ ...params.expectedRecoveryHandle }) : undefined
   const recoveryHandle = async (context: WorkflowContext, kind: 'worldbuilding' | 'synopsis') => {
@@ -129,7 +125,6 @@ export function createArchitectureWorkflow(
     {
       name: { key: 'architecture.premise' } as const,
       key: 'premise',
-      description: stepDesc('premise', '提炼故事前提与核心卖点', 'Refine the story premise and its core appeal'),
       executor: async (step: unknown, context: WorkflowContext, callbacks: StepCallbacks) => {
         context.data.stepGuidance = guidance
         const { GenerateCoreSeedCommand } = await import('./commands/architecture.command')
@@ -139,7 +134,6 @@ export function createArchitectureWorkflow(
     {
       name: { key: 'architecture.characters' } as const,
       key: 'characters',
-      description: stepDesc('characters', '构建核心角色关系网与角色弧光', 'Build core character relationships and arcs'),
       executor: async (step: unknown, context: WorkflowContext, callbacks: StepCallbacks) => {
         context.data.stepGuidance = guidance
         const { GenerateCharactersCommand } = await import('./commands/architecture.command')
@@ -149,9 +143,6 @@ export function createArchitectureWorkflow(
     {
       name: { key: 'architecture.worldbuilding' } as const,
       key: 'worldbuilding',
-      description: resumingWorldBuilding
-        ? text('从已保存的未完成候选继续生成世界观', 'Resume worldbuilding from the saved incomplete candidate')
-        : stepDesc('worldbuilding', '构建自带冲突引擎的世界观矩阵', 'Build a world matrix with its own conflict engine'),
       executor: async (step: unknown, context: WorkflowContext, callbacks: StepCallbacks) => {
         context.data.stepGuidance = guidance
         const { GenerateWorldBuildingCommand } = await import('./commands/architecture.command')
@@ -164,9 +155,6 @@ export function createArchitectureWorkflow(
     {
       name: { key: 'architecture.synopsis' } as const,
       key: 'synopsis',
-      description: resumingSynopsis
-        ? text('从上次中断点继续生成情节大纲', 'Resume the plot outline from the interrupted point')
-        : stepDesc('synopsis', '整合所有碎片，按选定结构模式生成情节大纲', 'Integrate all inputs into a plot outline using the selected structure'),
       executor: async (step: unknown, context: WorkflowContext, callbacks: StepCallbacks) => {
         context.data.stepGuidance = guidance
         const { GeneratePlotArchitectureCommand } = await import('./commands/architecture.command')
@@ -183,7 +171,6 @@ export function createArchitectureWorkflow(
   const finalSteps = allSteps.filter(s => sel.includes(s.key as never)).flatMap(step => step.key === 'characters'
     ? [step, {
       name: { key: 'architecture.adopt-characters' } as const, key: 'adopt-characters',
-      description: text('按预览采用明确身份，未明确的候选继续保留', 'Adopt clear identities from the preview and keep unresolved candidates'),
       requiresConfirmation: true,
       executor: async (step: unknown, context: WorkflowContext, callbacks: StepCallbacks) => {
         const { AdoptGeneratedCharactersCommand } = await import('./commands/architecture.command')
@@ -234,10 +221,6 @@ export function createConfigGenerationWorkflow(params: ConfigGenerationWorkflowP
     steps: [
       {
         name: { key: 'config.fill' },
-        description: text(
-          `根据创作脑洞生成小说配置（全书规划约 ${params.totalChapters} 章）`,
-          `Generate a novel configuration from the idea (about ${params.totalChapters} ${pluralEn(params.totalChapters, 'chapter')} total)`,
-        ),
         executor: async (step, context, callbacks) => {
           const { GenerateConfigCommand } = await import('./commands/architecture.command')
           const cmd = new GenerateConfigCommand(
@@ -358,10 +341,6 @@ export async function migrateLegacyCharacterRoster(projectPath: string, options:
     resourceKeys: [workflowResourceKey('character-roster')],
     steps: [{
       name: { key: 'cast.repair-legacy' },
-      description: text(
-        '只将保留的旧图谱原文转换为结构化角色名单；失败时不改动任何角色数据',
-        'Convert the preserved legacy text into a structured cast; failures leave all character data unchanged.',
-      ),
       executor: async (_step, context, callbacks) => {
         const { RepairLegacyCharacterRosterCommand } = await import('./commands/legacy-character-roster-repair.command')
         return new RepairLegacyCharacterRosterCommand({
@@ -371,7 +350,6 @@ export async function migrateLegacyCharacterRoster(projectPath: string, options:
       },
     }, ...(requiresAdoption ? [{
       name: { key: 'cast.confirm-proposals' } as const,
-      description: text('仅采用静态字段与明确关系；原始当前状态保留为候选。', 'Adopt static fields and clear relationships only; original current state remains a candidate.'),
       requiresConfirmation: true,
       executor: async (_step: Parameters<WorkflowDefinition['steps'][number]['executor']>[0], context: WorkflowContext, callbacks: StepCallbacks) => {
         const { AdoptGeneratedCharactersCommand } = await import('./commands/architecture.command')

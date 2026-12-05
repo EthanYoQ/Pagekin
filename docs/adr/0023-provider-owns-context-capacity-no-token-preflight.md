@@ -53,10 +53,6 @@
 
 ## 渲染端其余口径（注释清理 #852 第 4 个 PR，src 其余）
 
-### `src/services/agent/agent-generation-client.ts`
-
-- `AgentGenerationClient`：现行规则：这个适配器里不存在供应商或渲染端自有的生成预算（原文：No provider or renderer-owned generation budget exists in this adapter.）
-
 ### `src/services/generation/__tests__/prompt-budget-failure.test.ts`
 
 - 主进程预检实际抛出的是带 SCOPE_ 的拼写，批执行器也按它解析。

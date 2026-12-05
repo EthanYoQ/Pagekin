@@ -91,7 +91,6 @@ const BUILTIN_SKILL_COPY: Record<string, { name: readonly [string, string]; desc
 
 type Bindings = Partial<Record<WritingSkillStage, string>>
 
-/** 待确认安装的候选：GitHub 候选按地址重新下载，本机候选由主进程按 candidateId 重新读盘。 */
 type SkillCandidate =
   | { origin: 'github'; inspection: RemoteWritingSkillInspection }
   | { origin: 'local'; inspection: LocalWritingSkillInspection }
@@ -294,7 +293,6 @@ export default function SkillSettings() {
       setCandidate(null)
       if (candidate.origin === 'github') setSourceUrl('')
     } catch (cause) {
-      // 主进程在安装前就丢弃了候选，失败后卡片已无法再安装；GitHub 地址保留，作者可直接重新检查。
       setCandidate(null)
       setError(displayedErrorMessage(currentInterfaceLocale(), cause))
     } finally {

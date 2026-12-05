@@ -1,7 +1,3 @@
-// This helper is deliberately shipped as an extraResource instead of relying on
-// Node's path APIs. It opens every component below the supplied root directory
-// handle with OBJ_DONT_REPARSE, so a junction/symlink replacement cannot redirect
-// a later read, mkdir, list, or atomic replacement outside that root.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -393,10 +389,6 @@ namespace AiNovelSecureFs {
     }
 
     private static IntPtr OpenRoot(string rootPath, RootIdentity rootIdentity, bool writable) {
-      // The user-authorized root is bound to a directory handle once. It may
-      // legitimately sit below a parent junction, so only this initial,
-      // absolute open is allowed to resolve reparse points. All child opens
-      // keep OBJ_DONT_REPARSE and FILE_OPEN_REPARSE_POINT via OpenRelative.
       IntPtr root = OpenRelative(
         IntPtr.Zero,
         ToNtPath(rootPath),
@@ -556,10 +548,6 @@ namespace AiNovelSecureFs {
       }
     }
 
-    // Replacing a target that another program holds open fails with ACCESS_DENIED,
-    // which a read-only target also returns. Only an open target refuses an
-    // exclusive open with SHARING_VIOLATION. A read-only target stays unwritable
-    // after the other program closes it, so it keeps the generic failure.
     private static bool TargetIsOpenElsewhere(IntPtr parentDirectory, string targetName) {
       IntPtr probe;
       int status = CreateRelative(
@@ -628,7 +616,6 @@ namespace AiNovelSecureFs {
       if (status != STATUS_SUCCESS) throw new SecureFsException("SECURE_FS_WRITE_FAILED");
     }
 
-    /** Holds the temporary file and directory handles until main-process lease validation decides commit/cancel. */
     public sealed class AtomicWriteSession : IDisposable {
       private List<IntPtr> directories;
       private SafeFileHandle temporaryFile;
@@ -778,11 +765,6 @@ namespace AiNovelSecureFs {
             }
             string name = Marshal.PtrToStringUni(IntPtr.Add(buffer, offset + 64), nameLength / 2);
             if (name != "." && name != "..") {
-              // A directory may legitimately contain system compatibility
-              // junctions (for example C:\Documents and Settings). Omitting
-              // them keeps recursive enumeration usable without making the
-              // entry traversable: any explicit access still goes through
-              // OBJ_DONT_REPARSE in OpenRelative and fails closed.
               if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
                 ValidateSegment(name);
                 entries.Add(new SecureDirectoryEntry {
@@ -811,8 +793,6 @@ namespace AiNovelSecureFs {
   using System.Text;
   using System.Web.Script.Serialization;
 
-  // 每个进程只处理一个请求，经 stdin/stdout 与 TypeScript 侧通信。
-  // 字段名按大小写不敏感匹配，仅大小写不同的重复键会被拒绝（AsObject）。
   public static class Program {
     private const int MaxRequestCharacters = 100000000;
     private const int MaxCommandCharacters = 4096;

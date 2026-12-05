@@ -94,8 +94,25 @@ async function recoveryReadsDone(app, page) {
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
 }
 
-function conversation(recovery) {
-  return JSON.stringify({ input: recovery.context.input, rounds: recovery.rounds.map(round => ({ visibleText: round.visibleText, actions: round.actions })) })
+const OLD_AGENT_TABLES = ['generation_roots', 'generation_runs', 'generation_attempts', 'generation_artifacts']
+const OLD_AGENT_RUN = JSON.parse(fs.readFileSync(new URL('./fixtures/agent-round-olddata.json', import.meta.url), 'utf8'))
+
+function insertOldAgentRun(projectPath, projectId) {
+  return writeDb({ samplePath: projectPath }, db => db.transaction(() => {
+    for (const table of OLD_AGENT_TABLES) for (const row of OLD_AGENT_RUN[table]) {
+      const columns = Object.keys(row)
+      db.prepare(`INSERT INTO ${table} (${columns.join(',')}) VALUES (${columns.map(() => '?').join(',')})`)
+        .run(...columns.map(column => typeof row[column] === 'string' ? row[column].replaceAll(OLD_AGENT_RUN.projectId, projectId) : row[column]))
+    }
+    return OLD_AGENT_RUN.generation_roots[0].root_action_id
+  })())
+}
+
+function oldAgentConversation(projectPath, root) {
+  return writeDb({ samplePath: projectPath }, db => JSON.stringify([
+    db.prepare('SELECT binding_json FROM generation_runs WHERE root_action_id=? ORDER BY rowid').all(root),
+    db.prepare('SELECT usage_receipt_json FROM generation_attempts WHERE root_action_id=? ORDER BY rowid').all(root),
+    db.prepare('SELECT artifact_json FROM generation_artifacts WHERE run_id IN (SELECT run_id FROM generation_runs WHERE root_action_id=?) ORDER BY rowid').all(root)]))
 }
 
 export const seedWithCandidate = context => seedStageSample(context, { beforeReload: async ({ page, invoke, path: projectPath, session }) => {
@@ -309,13 +326,9 @@ export const RUN_SCENARIOS = {
       if (message.text().includes('[ProjectService] 项目数据加载完成')) context.projectLoaded = true
     })
     context.pageErrors = errors
-    await seedStageSample(context, { beforeReload: async ({ page, invoke, path: projectPath, session }) => {
-      const begun = await invoke(page, 'agent-generation:begin', { uiActionNonce: randomUUID(), modelId: FAKE_MODEL.id,
-        input: { mode: 'fast', uiLocale: 'zh-CN', historyMessages: [{ role: 'user', content: '上一轮：灯塔是谁建的？' }, { role: 'assistant', content: '三十年前的港务局。' }],
-          userMessage: '帮我检查灯塔的设定是否前后一致', tools: [] } }, session)
-      await invoke(page, 'agent-generation:round', { handle: begun.handle, index: 0 }, session)
-      context.agentHandle = begun.handle
-      context.agentBefore = conversation(await invoke(page, 'agent-generation:read', { handle: begun.handle }, session))
+    await seedStageSample(context, { beforeReload: async ({ path: projectPath, session }) => {
+      context.agentRoot = insertOldAgentRun(projectPath, session.projectId)
+      context.agentBefore = oldAgentConversation(projectPath, context.agentRoot)
       context.projectPath = projectPath
       context.filesBefore = hashTree(projectPath)
       await countMainInvokes(context.app)
@@ -335,12 +348,10 @@ export const RUN_SCENARIOS = {
     assert.deepEqual(context.pageErrors, [], '打开有旧助手数据的作品时没有报错')
     const invoked = await context.app.evaluate(() => globalThis.__driveInvokes)
     assert.ok(invoked['generation:list-recovery'] > 0, '记下了界面的 IPC 调用（运行侧页读过可恢复列表）')
-    assert.deepEqual(Object.keys(invoked).filter(channel => channel.startsWith('agent-generation:')), [], '界面没有读写助手任务')
     const session = await reopenForReading(context, context.projectPath)
     const runs = await context.invoke(context.page, 'generation:list', ['agent-round'], session)
     assert.ok(runs.some(run => run.operation === 'agent-round'), '助手任务仍在库里：运行侧页不列它，不是因为它不存在')
-    const after = await context.invoke(context.page, 'agent-generation:read', { handle: context.agentHandle }, session)
-    assert.equal(conversation(after), context.agentBefore, '助手任务的对话内容与打开前一致')
+    assert.equal(oldAgentConversation(context.projectPath, context.agentRoot), context.agentBefore, '旧助手任务的对话内容与打开前一致')
     const filesAfter = hashTree(context.projectPath)
     const changed = Object.keys({ ...context.filesBefore, ...filesAfter })
       .filter(file => !/\.(db|sqlite)(-wal|-shm|-journal)?$/i.test(file) && context.filesBefore[file] !== filesAfter[file])

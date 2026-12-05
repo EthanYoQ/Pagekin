@@ -144,3 +144,19 @@
 ### `src/components/settings/model-provider-resource.ts`
 
 - `openModelProviderResource`：服务商资源只允许从白名单选择，经可信的主进程 IPC 打开。（原文：Open only an allowlisted provider resource through the trusted main-process IPC boundary.）
+
+## 余下文件口径（注释清理 #852 第 8 个 PR，.cs、.m、.sql 与 #971、#1038 动过的文件）
+
+### `electron/security/windows-safe-file-system.cs`
+
+- 文件头：助手作为 extraResource 随包发布，不依赖 Node 的路径 API；根目录句柄以下每一级都用 OBJ_DONT_REPARSE 打开，junction 或符号链接替换不能把之后的读、mkdir、列目录或原子替换引到根外。（原文：This helper is deliberately shipped as an extraResource instead of relying on Node's path APIs. It opens every component below the supplied root directory handle with OBJ_DONT_REPARSE, so a junction/symlink replacement cannot redirect a later read, mkdir, list, or atomic replacement outside that root.）
+- `OpenRoot`：作者授权的根只绑定一次目录句柄。根可能合法地位于父级 junction 之下，所以只有这次绝对路径打开允许解析重解析点；所有子项经 OpenRelative 打开，保持 OBJ_DONT_REPARSE 与 FILE_OPEN_REPARSE_POINT。（原文：The user-authorized root is bound to a directory handle once. It may legitimately sit below a parent junction, so only this initial, absolute open is allowed to resolve reparse points. All child opens keep OBJ_DONT_REPARSE and FILE_OPEN_REPARSE_POINT via OpenRelative.）
+- `TargetIsOpenElsewhere`：替换被其他程序打开的目标返回 ACCESS_DENIED，只读目标也返回它；只有被打开的目标会以 SHARING_VIOLATION 拒绝独占打开。只读目标在其他程序关闭后仍不可写，所以保持通用失败。（原文：Replacing a target that another program holds open fails with ACCESS_DENIED, which a read-only target also returns. Only an open target refuses an exclusive open with SHARING_VIOLATION. A read-only target stays unwritable after the other program closes it, so it keeps the generic failure.）
+- `AtomicWriteSession`：见上文 `windows-safe-file-system.ts` 一节的 `invokeBundledAtomicWrite`。（原文：Holds the temporary file and directory handles until main-process lease validation decides commit/cancel.）
+- 列目录：目录里可能合法地含有系统兼容 junction（例如 C:\Documents and Settings）。略过它们，递归枚举仍可用，又不让该项可穿越：任何显式访问仍经 OpenRelative 的 OBJ_DONT_REPARSE 失败关闭。（原文：A directory may legitimately contain system compatibility junctions (for example C:\Documents and Settings). Omitting them keeps recursive enumeration usable without making the entry traversable: any explicit access still goes through OBJ_DONT_REPARSE in OpenRelative and fails closed.）
+- `Program`：每个进程只处理一个请求，经 stdin/stdout 与 TypeScript 侧通信。字段名按大小写不敏感匹配，仅大小写不同的重复键会被拒绝（AsObject）。
+
+### `electron/security/darwin-safe-file-system.m`
+
+- 文件头：助手刻意原生实现，不退回 Node fs；每一级路径都从可信目录描述符以 openat(2) 加 O_NOFOLLOW 打开，符号链接替换不能把之后的操作引出能力根。（原文：This helper is deliberately native instead of a Node fs fallback. Every path component is opened from a trusted directory descriptor with openat(2) and O_NOFOLLOW, so a symlink replacement cannot redirect a later operation out of the capability root.）
+- 原子写：主进程检查项目租约期间描述符保持打开，与 Windows 助手的 ready/commit 边界一致。（原文：The descriptors remain open while the main process checks the project lease. This mirrors the ready/commit boundary used by the Windows helper.）
