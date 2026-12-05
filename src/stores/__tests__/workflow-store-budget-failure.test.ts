@@ -29,7 +29,7 @@ it('预算不足时，运行记录说明请求未发出，失败面板仍显示�
   })
   await useWorkflowStore.getState().startWorkflow({
     type: 'architecture_generation', title: '生成角色', projectPath, projectSession, uiLocale: 'zh-CN',
-    steps: [{ name: { key: 'chapter.draft' }, description: '生成角色', executor: async () => { throw error } }],
+    steps: [{ name: { key: 'chapter.draft' }, executor: async () => { throw error } }],
   })
   const run = useWorkflowStore.getState().history[0]!
   const locale = shown('zh-CN')

@@ -67,7 +67,6 @@ export type WorkflowFailureCode = BoundedCompletionFailureCode | PromptBudgetFai
 export interface WorkflowStep {
   id: string
   name: RunStepName
-  description: string
   status: StepStatus
   progress?: number
   activityText?: string
@@ -180,7 +179,6 @@ export interface WorkflowDefinition {
   uiLocale?: Locale
   steps: Array<{
     name: RunStepName
-    description: string
     executor: StepExecutor
     requiresConfirmation?: boolean
   }>
@@ -388,7 +386,6 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
         steps: definition.steps.map((step) => ({
           id: randomUUID(),
           name: step.name,
-          description: step.description,
           status: 'pending',
           logs: [],
         })),
@@ -426,7 +423,6 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
         steps: definition.steps.map(step => ({
           id: randomUUID(),
           name: step.name,
-          description: step.description,
           status: 'pending',
           logs: [],
         })),
@@ -453,7 +449,6 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
       steps: definition.steps.map((s) => ({
         id: randomUUID(),
         name: s.name,
-        description: s.description,
         status: 'pending',
         logs: [],
       })),

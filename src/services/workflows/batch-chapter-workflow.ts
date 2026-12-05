@@ -363,17 +363,6 @@ export function createBatchChapterWorkflow(params: BatchChapterWorkflowParams): 
       const chapterNumber = startChapterNumber + index
       return {
         name: { key: completionMode === 'draft_review' ? 'batch.review-draft' : 'batch.auto-finalize', params: { chapter: chapterNumber } } as const,
-        description: completionMode === 'draft_review'
-          ? localeText(
-            uiLocale,
-            '按蓝图生成可编辑草稿并保留待审；不定稿或运行后处理。',
-            'Generate an editable draft from the blueprint and keep it for review without finalizing or post-processing.',
-          )
-          : localeText(
-            uiLocale,
-            '按蓝图生成草稿并自动定稿；任一后处理失败立即停止。',
-            'Generate from the blueprint, finalize automatically, and stop immediately if post-processing fails.',
-          ),
         executor: (step, context, callbacks) => runOneBatchChapter(
           projectPath,
           startChapterNumber,

@@ -19,7 +19,7 @@ export const CTXFETCH_SCENARIOS = {
     })
     const otherSources = () => page.locator('[data-capability-sources]').innerText()
     const capture = async name => {
-      await combobox.evaluate(element => element.closest('.rounded-xl')?.scrollIntoView({ block: 'start' }))
+      await combobox.evaluate(element => element.closest('div:has(> h3)')?.scrollIntoView({ block: 'start' }))
       await page.mouse.move(0, 0)
       await shoot(name)
       return read()
@@ -59,12 +59,12 @@ export const CTXFETCH_SCENARIOS = {
     await stage.openSettings(page)
     await page.getByRole('button', { name: `编辑「${FAKE_MODEL.name}」`, exact: true }).click()
     const combobox = page.locator('input[role="combobox"]')
-    const keyInput = combobox.locator('xpath=ancestor::div[contains(@class, "rounded-xl")][1]').locator('input[type="password"]')
+    const keyInput = combobox.locator('xpath=ancestor::div[h3][1]').locator('input[type="password"]')
     const windowInput = page.getByLabel('上下文窗口', { exact: true })
     const source = page.locator('[data-context-window-source]')
     const read = async () => ({ value: await windowInput.inputValue(), source: await source.innerText() })
     const capture = async name => {
-      await combobox.evaluate(element => element.closest('.rounded-xl')?.scrollIntoView({ block: 'start' }))
+      await combobox.evaluate(element => element.closest('div:has(> h3)')?.scrollIntoView({ block: 'start' }))
       await page.mouse.move(0, 0)
       await shoot(name)
       return read()

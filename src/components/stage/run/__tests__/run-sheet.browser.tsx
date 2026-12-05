@@ -161,7 +161,7 @@ describe('运行侧页', () => {
     const reason = '本批第 6 章大纲已生成完，但保存前模型设置、作品设定、提示词模板或写作 Skill 改过，正式保存被拒绝。请到「架构」页重新生成情节大纲，从第 6 章开始。'
     const failure: Failure = { code: 'GENERATION_SOURCE_CHANGED', note: note(reason, 'The source changed before saving.', '保存前に元のデータが変更されました。'), recovery: 'restart-plot-outline' }
     useWorkflowStore.setState({ activeRuns: [run('大纲', 'failed', { type: 'architecture_generation', title: '生成故事架构', failure,
-      steps: [{ id: 'synopsis', name: { key: 'architecture.synopsis' }, description: '', status: 'failed', progress: 0, logs: [], failure }] })] })
+      steps: [{ id: 'synopsis', name: { key: 'architecture.synopsis' }, status: 'failed', progress: 0, logs: [], failure }] })] })
     await render()
     const card = host!.querySelector('article')!
     expect(button('打开架构页')).toBeTruthy()
@@ -172,7 +172,7 @@ describe('运行侧页', () => {
   it.each<[Locale]>([['zh-CN'], ['en-US']])('步骤失败带着主进程的通用码：展开后按运行的语言显示说明，不露码（界面 %s）', async locale => {
     const failure = failureOf("Error invoking remote method 'kb:backfill-vectors': Error: IPC_HANDLER_FAILED")
     useWorkflowStore.setState({ activeRuns: [run('检索', 'failed', { title: '重建检索', failure,
-      steps: [{ id: 'backfill', name: { key: 'chapter.draft' }, description: '', status: 'failed', progress: 0, logs: [], failure }] })] })
+      steps: [{ id: 'backfill', name: { key: 'chapter.draft' }, status: 'failed', progress: 0, logs: [], failure }] })] })
     useLocaleStore.setState({ locale })
     await render()
     const row = host!.querySelector<HTMLButtonElement>('.run-step-row')!
@@ -185,7 +185,7 @@ describe('运行侧页', () => {
     const failure: Failure = { code: 'NETWORK_ERROR', note: catalogNote('error.proxyUnreachable') }
     const error = '连不上「网络代理」里设置的代理。请检查「主机地址」和「端口」，打开代理软件，或关掉「启用代理」。'
     useWorkflowStore.setState({ activeRuns: [run('5', 'failed', { failure,
-      steps: [{ id: '5-write', name: { key: 'chapter.draft' }, description: '', status: 'failed', progress: 0, logs: [], failure }] })] })
+      steps: [{ id: '5-write', name: { key: 'chapter.draft' }, status: 'failed', progress: 0, logs: [], failure }] })] })
     await render()
     const row = host!.querySelector<HTMLButtonElement>('.run-step-row')!
     if (row.getAttribute('aria-expanded') !== 'true') await act(async () => row.click())
@@ -221,8 +221,8 @@ describe('运行侧页', () => {
       type: 'batch_generate', title: '批量草稿待审 · 第 3 至 4 章', uiLocale: locale, failure: { note: note('工作流已取消', 'Workflow was cancelled.', 'ワークフローをキャンセルしました。') },
       completedAt: '2026-10-12T08:20:00.000Z',
       steps: [
-        { id: 'c3', name: { key: 'batch.review-draft', params: { chapter: 3 } }, description: '', status: 'completed', logs: [], startedAt: '2026-10-12T08:10:00.000Z', completedAt: '2026-10-12T08:15:00.000Z' },
-        { id: 'c4', name: { key: 'batch.review-draft', params: { chapter: 4 } }, description: '', status: 'pending', logs: [] },
+        { id: 'c3', name: { key: 'batch.review-draft', params: { chapter: 3 } }, status: 'completed', logs: [], startedAt: '2026-10-12T08:10:00.000Z', completedAt: '2026-10-12T08:15:00.000Z' },
+        { id: 'c4', name: { key: 'batch.review-draft', params: { chapter: 4 } }, status: 'pending', logs: [] },
       ],
     })
     useWorkflowStore.setState({ history: [cancelled] })
@@ -247,8 +247,8 @@ describe('运行侧页', () => {
       type: 'batch_generate', title: '批量草稿待审 · 第 3 至 4 章', uiLocale: locale, currentStepIndex: 1,
       failure: { note: note('工作流已取消', 'Workflow was cancelled.', 'ワークフローをキャンセルしました。') }, completedAt: '2026-10-12T08:20:00.000Z',
       steps: [
-        { id: 'c3', name: { key: 'batch.review-draft', params: { chapter: 3 } }, description: '', status: 'completed', logs: [], startedAt: '2026-10-12T08:10:00.000Z', completedAt: '2026-10-12T08:15:00.000Z' },
-        { id: 'c4', name: { key: 'batch.review-draft', params: { chapter: 4 } }, description: '', status: 'cancelled', logs: [], startedAt: '2026-10-12T08:15:00.000Z',
+        { id: 'c3', name: { key: 'batch.review-draft', params: { chapter: 3 } }, status: 'completed', logs: [], startedAt: '2026-10-12T08:10:00.000Z', completedAt: '2026-10-12T08:15:00.000Z' },
+        { id: 'c4', name: { key: 'batch.review-draft', params: { chapter: 4 } }, status: 'cancelled', logs: [], startedAt: '2026-10-12T08:15:00.000Z',
           completedAt: '2026-10-12T08:20:00.000Z', result: '林岚沿着旧港的石阶往下走。' },
       ],
     })
@@ -304,8 +304,8 @@ describe('运行侧页', () => {
   it('等你确认：显示下一步，确认后工作流继续到完成', async () => {
     const second = vi.fn(async () => '已写入')
     const pending = useWorkflowStore.getState().startWorkflow({ type: 'post_process', title: '提取角色', projectPath: session.projectPath, projectSession: session, steps: [
-      { name: { key: 'planning.generate-character-candidates' }, description: '', executor: async () => '候选' },
-      { name: { key: 'planning.confirm-character-cards' }, description: '', requiresConfirmation: true, executor: second },
+      { name: { key: 'planning.generate-character-candidates' }, executor: async () => '候选' },
+      { name: { key: 'planning.confirm-character-cards' }, requiresConfirmation: true, executor: second },
     ] })
     await render()
     await vi.waitFor(() => expect(button('确认继续')).toBeTruthy())
@@ -320,8 +320,8 @@ describe('运行侧页', () => {
 
   it('两次运行都等你确认时，侧页只有排在最前的那张卡给主按钮，它确认后主按钮交给下一张', async () => {
     const start = (title: string) => useWorkflowStore.getState().startWorkflow({ type: 'post_process', title, projectPath: session.projectPath, projectSession: session, steps: [
-      { name: { key: 'chapter.draft' }, description: '', executor: async () => '候选' },
-      { name: { key: 'chapter.draft' }, description: '', requiresConfirmation: true, executor: async () => '已写入' },
+      { name: { key: 'chapter.draft' }, executor: async () => '候选' },
+      { name: { key: 'chapter.draft' }, requiresConfirmation: true, executor: async () => '已写入' },
     ] })
     const first = start('提取角色甲')
     const second = start('提取角色乙')
@@ -790,10 +790,10 @@ describe('运行侧页的说明文字', () => {
     }
     useWorkflowStore.setState({
       activeRuns: [run('4', 'running', { steps: [
-        { id: 'a', name: { key: 'blueprints.read-architecture' }, description: '', status: 'completed', progress: 100, logs: [], startedAt: '2026-10-12T08:10:00.000Z', completedAt: '2026-10-12T08:10:41.000Z' },
-        { id: 'b', name: { key: 'chapter.draft' }, description: '', status: 'running', progress: 40, logs: [] },
-        { id: 'c', name: { key: 'chapter.review' }, description: '', status: 'pending', progress: 0, logs: [] },
-        { id: 'd', name: { key: 'chapter.revise' }, description: '', status: 'skipped', progress: 0, logs: [] },
+        { id: 'a', name: { key: 'blueprints.read-architecture' }, status: 'completed', progress: 100, logs: [], startedAt: '2026-10-12T08:10:00.000Z', completedAt: '2026-10-12T08:10:41.000Z' },
+        { id: 'b', name: { key: 'chapter.draft' }, status: 'running', progress: 40, logs: [] },
+        { id: 'c', name: { key: 'chapter.review' }, status: 'pending', progress: 0, logs: [] },
+        { id: 'd', name: { key: 'chapter.revise' }, status: 'skipped', progress: 0, logs: [] },
       ] } as Partial<WorkflowRun>)],
       globalLogs: [{ time: '08:10:00', level: 'info', message: '开始' }],
     })

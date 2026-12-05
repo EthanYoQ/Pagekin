@@ -306,7 +306,6 @@ export function createDirectoryWorkflow(
     steps: [
       {
         name: { key: 'blueprints.read-architecture' },
-        description: text('从 SQLite 加载项目架构信息', 'Load the project architecture from SQLite'),
         executor: async (_step, context, callbacks) => {
           callbacks.log(text('读取项目架构信息...', 'Loading project architecture...'))
           const projectSession = requireWorkflowProjectSession(context)
@@ -343,10 +342,6 @@ export function createDirectoryWorkflow(
       },
       {
         name: { key: 'blueprints.generate' },
-        description: text(
-          '基于架构文件生成、完整验证并原子提交章节蓝图',
-          'Generate, fully validate, and atomically commit chapter blueprints from the architecture',
-        ),
         executor: async (_step, context, callbacks) => {
           const directoryCommand = await import('./commands/directory.command')
           const resolvedParams = await resolveDirectoryContinuation(params, projectSession, frozenUiLocale)

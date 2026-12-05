@@ -715,7 +715,6 @@ describe('directory workflow project context', () => {
       status: 'completed',
       steps: [{
         name: { key: 'blueprints.read-architecture' },
-        description: 'Load the project architecture from SQLite',
         status: 'completed',
         result: 'Architecture loaded (1 section)',
         logs: [expect.stringContaining('Loading project architecture...')],

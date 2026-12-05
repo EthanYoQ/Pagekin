@@ -42,7 +42,7 @@
 - `content`：项目自有的冻结快照，外部授权有意不持久化（原文：Project-owned frozen snapshot; external grants are deliberately not persisted.）
 - `ImportRunChapterSnapshot`：对渲染端安全的冻结章节快照，来源归属仍仅主进程（原文：Renderer-safe frozen chapter snapshot; source affiliations remain main-process-only.）
 - `sourceIds`：与 sourceDisplay 对齐的每来源不透明 ID，仅主进程（原文：Opaque per-source IDs aligned with sourceDisplay. Main-process only.）
-- `sourceFingerprints`：与 sourceIds 对齐的旧单来源集合指纹，仅主进程（原文：Legacy single-source collection fingerprints aligned with sourceIds. Main-process only.）
+- `sourceFingerprints`：与 sourceIds 对齐的每来源指纹，用现行算法对单个来源 ID 计算，仅主进程。原注释称它为旧算法（Legacy），有误；旧算法的是 `legacySourceFingerprints`（2026-12-05，#872）。
 - `authorityFingerprint`：作者原稿必填，从只读项目预览冻结（原文：Required for author manuscripts; frozen from a read-only project preview.）
 - `expectedManifestFingerprint`：作者原稿必填，把确认绑定到被检查的章节清单（原文：Required for author manuscripts; binds confirmation to the inspected chapter manifest.）
 - `authorInference`：作者原稿：「同时反推设定、架构、角色和蓝图」，创建运行时冻结。

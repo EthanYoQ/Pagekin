@@ -78,7 +78,7 @@ function activeRun(definition: WorkflowDefinition): WorkflowRun {
     writingLanguage: 'zh-CN', uiLocale: definition.uiLocale ?? 'zh-CN', type: definition.type,
     title: definition.title, status: 'running', currentStepIndex: 0, createdAt: '2026-01-01',
     steps: definition.steps.map((step, index) => ({
-      id: `${definition.runId}-${index}`, name: step.name, description: step.description,
+      id: `${definition.runId}-${index}`, name: step.name,
       status: index === 0 ? 'running' : 'pending', progress: index === 0 ? 10 : 0,
       logs: index === 0 ? ['参照章节 1 正在写入知识库'] : [],
     })),
