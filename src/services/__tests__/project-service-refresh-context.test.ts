@@ -284,7 +284,7 @@ describe('ProjectService REFRESH_RESOURCE project identity', () => {
 })
 
 describe('打开作品时的读取警告（#474）', () => {
-  it('英文界面也带上登记过的原因，主进程未登记的中文原文只给英文概述', async () => {
+  it('英文界面显示登记过的原因，主进程未登记的中文原文用英文重试提示代替', async () => {
     const { useLocaleStore } = await import('../../stores/locale-store')
     const previous = useLocaleStore.getState().locale
     useLocaleStore.setState({ locale: 'en-US' })
@@ -298,7 +298,7 @@ describe('打开作品时的读取警告（#474）', () => {
       const stale = await onProjectOpened(session)
       expect(stale.warnings).toHaveLength(1)
       expect(stale.warnings[0]).toMatch(/^Could not load the draft list\. The project was switched or reopened/u)
-      await expect(onProjectOpened(session)).resolves.toEqual({ warnings: ['Could not load the draft list.'] })
+      await expect(onProjectOpened(session)).resolves.toEqual({ warnings: ['Could not load the draft list. Something unexpected went wrong. Try again.'] })
     } finally {
       useLocaleStore.setState({ locale: previous })
     }

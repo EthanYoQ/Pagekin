@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { appErrorMessage, failureText, resultFailure } from '../../../i18n/app-errors'
+import { appErrorMessage, failureText, resultFailure, titledFailure } from '../../../i18n/app-errors'
 import { ipc } from '../../../services/ipc-client'
 import {
   selectPlanningMaterials,
@@ -30,8 +30,7 @@ const EMPTY_STATS: KBStatsData = { documentCount: 0, totalChunks: 0, vectorDimen
 export const EMPTY_DRAFT: KnowledgeDraft = { docId: null, copy: null, content: '' }
 
 function knowledgeFailureMessage(result: { error?: string; errorCode?: string; failure?: Failure }, summary: AuthorNote): string {
-  const because = resultFailure(result)
-  return failureText(currentInterfaceLocale(), because ? { note: summary, because } : { note: summary })
+  return failureText(currentInterfaceLocale(), titledFailure(summary, resultFailure(result)))
 }
 
 export type KnowledgeDraftSlot = readonly [KnowledgeDraft, (next: KnowledgeDraft) => void, () => KnowledgeDraft]

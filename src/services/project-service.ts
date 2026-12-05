@@ -6,7 +6,7 @@ import { useDraftStore } from '../stores/draft-store'
 import { useEditorStore } from '../stores/editor-store'
 import { useWorkflowStore } from '../stores/workflow-store'
 import { currentInterfaceLocale, useLocaleStore } from '../stores/locale-store'
-import { failureText, reasonOf } from '../i18n/app-errors'
+import { failureText, reasonOf, titledFailure } from '../i18n/app-errors'
 import { note, type AuthorNote } from '../shared/failure'
 import { promptCatalog } from './prompt-templates'
 import {
@@ -184,7 +184,7 @@ export async function onProjectOpened(
     `Could not load character cards. ${characterError}`,
     `人物カードを読み込めませんでした（${characterError}）。`,
   ))
-  const loadWarning = (summary: AuthorNote, error: unknown) => failureText(currentInterfaceLocale(), { note: summary, because: reasonOf(error) })
+  const loadWarning = (summary: AuthorNote, error: unknown) => failureText(currentInterfaceLocale(), titledFailure(summary, reasonOf(error)))
   if (results[0].status === 'rejected' && !characterError) {
     warnings.push(loadWarning(note('角色卡读取失败', 'Could not load character cards.', 'キャラクターカードを読み込めませんでした。'), results[0].reason))
   }

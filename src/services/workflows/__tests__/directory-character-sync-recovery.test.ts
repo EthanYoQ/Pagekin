@@ -27,8 +27,8 @@ describe('蓝图角色同步重试的失败说明按界面语言显示（#471）
 
   const writeFailed = { success: false, failure: { code: 'CHARACTER_ROSTER_WRITE_FAILED', note: { key: 'error.characterRosterWriteFailed' } } }
 
-  it.each([['en-US', /^The blueprint character proposals were saved, but their receipt could not be stored\.$/u], ['zh-CN', /^蓝图角色提议已保存，但回执未能持久化$/u]] as const)(
-    '%s：回执没写进作品时只给本处的说明，不接「角色卡没有改动」', async (locale, expected) => {
+  it.each([['en-US', /^The blueprint character proposals were saved, but their receipt could not be stored\. Something unexpected went wrong\. Try again\.$/u], ['zh-CN', /^蓝图角色提议已保存，但回执未能持久化：出了意外问题，暂时说不清原因。请再试一次。$/u]] as const)(
+    '%s：回执没写进作品时不接「角色卡没有改动」，只给重试提示', async (locale, expected) => {
       stubIpc({
         'db:blueprint-character-sync-list-pending': [{ operationId: 'op-1', status: 'pending' }],
         'db:blueprint-character-sync-get': { operationId: 'op-1', status: 'pending', characterSyncInput: [] },

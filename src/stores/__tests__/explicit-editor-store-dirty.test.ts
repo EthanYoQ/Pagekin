@@ -294,7 +294,7 @@ describe('explicit editor dirty integration', () => {
     recentList.resolve([])
     await expect(opening).resolves.toBe(true)
     expect(alertError).toHaveBeenCalledWith(
-      '草稿列表读取失败',
+      '草稿列表读取失败：出了意外问题，暂时说不清原因。请再试一次。',
       expect.objectContaining({ title: '项目已打开，部分数据加载失败' }),
     )
     expect(useCharacterStore.getState()).toMatchObject({
