@@ -44,7 +44,7 @@ export function reviewRevisionRequest(context: Pick<ReviewRevisionMaterials, 'op
 }
 
 export function captureReviewRevisionContext(db: Database.Database, request: PrepareReviewRevisionRequest,
-  projectId: string, frozenRecheckVersion?: 1 | 2): { frozen: ReviewRevisionContextV2; materials: ReviewRevisionMaterials } {
+  projectId: string): { frozen: ReviewRevisionContextV2; materials: ReviewRevisionMaterials } {
   if (!request || Object.keys(request).some(key => !['operation', 'draftId', 'expectedDraft', 'reviewSourceId', 'confirmedReviewContent', 'reviewCycleId', 'expectedMergedHash', 'authorInputs', 'uiLocale'].includes(key))
     || !REVIEW_REVISION_OPERATIONS.includes(request.operation) || !Number.isSafeInteger(request.draftId) || request.draftId < 1
     || !['zh-CN', 'en-US'].includes(request.uiLocale) || !request.expectedDraft
@@ -70,7 +70,7 @@ export function captureReviewRevisionContext(db: Database.Database, request: Pre
       const plan = ReviewCycleRepository.planRecheck(request.reviewCycleId!, db)
       if (plan.disposition !== 'required' || !plan.context || plan.context.mergedHash !== request.expectedMergedHash
         || textHash(source.content) !== plan.context.mergedHash) throw new Error('GENERATION_REVIEW_RECHECK_NOT_REQUIRED')
-      recheck = frozenRecheckVersion === 1 ? { ...plan.context, version: 1 } : plan.context
+      recheck = plan.context
     }
     const core = ProjectCoreRepository.get(db)
     if (!core) throw new Error('GENERATION_REVIEW_CONTEXT_INVALID')

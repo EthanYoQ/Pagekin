@@ -205,11 +205,6 @@ export function createChapterWorkflow(
     steps: [
       {
         name: { key: 'chapter.draft' },
-        description: localize(
-          uiLocale,
-          '基于架构 + 蓝图 + 上下文调用 Command 生成草稿',
-          'Generate a draft from the architecture, blueprint, and context',
-        ),
         executor: async (step, context, callbacks) => {
           const { GenerateDraftCommand } = await import('./commands/generate-draft.command')
           const cmd = new GenerateDraftCommand(frozenChapterInfo)
@@ -251,11 +246,6 @@ export function createRefineOnlyWorkflow(
     steps: [
       {
         name: { key: 'chapter.revise' },
-        description: localize(
-          uiLocale,
-          '在保留作者事实与叙事意图的前提下精修草稿，保存修订并打开合并视图',
-          'Revise the draft while preserving authorial facts and intent, save the revision, and open the merge view',
-        ),
         executor: async (step, context, callbacks) => {
           const { RefineDraftCommand } = await import('./commands/refine-draft.command')
           const cmd = new RefineDraftCommand({
@@ -295,11 +285,6 @@ export function createRefineFromReviewWorkflow(
     steps: [
       {
         name: { key: 'chapter.revise-from-review' },
-        description: localize(
-          uiLocale,
-          '根据审稿报告精准修复问题调用 Command',
-          'Apply the confirmed review findings to the draft',
-        ),
         executor: async (step, context, callbacks) => {
           const { RefineFromReviewCommand } = await import('./commands/refine-from-review.command')
           const cmd = new RefineFromReviewCommand({
@@ -340,11 +325,6 @@ export function createReviewOnlyWorkflow(
     steps: [
       {
         name: { key: 'chapter.review' },
-        description: localize(
-          uiLocale,
-          '一致性检查（角色/剧情/世界观），生成审稿报告',
-          'Check character, plot, and worldbuilding consistency and generate a review report',
-        ),
         executor: async (step, context, callbacks) => {
           const { ReviewChapterCommand } = await import('./commands/review-chapter.command')
           const cmd = new ReviewChapterCommand({
@@ -392,11 +372,6 @@ export function createFinalizeWorkflow(
     steps: [
       {
         name: { key: 'chapter.finalize' },
-        description: localize(
-          uiLocale,
-          '写入 manuscript/，开启后处理 Command 更新三路大纲',
-          'Write to manuscript/ and run post-processing to update the three outlines',
-        ),
         executor: async (step, context, callbacks) => {
           const { FinalizeChapterCommand } = await import('./commands/finalize-chapter.command')
           const cmd = new FinalizeChapterCommand({
@@ -443,10 +418,6 @@ export function createRepairFinalizeWorkflow(
     steps: [
       {
         name: { key: 'chapter.rebuild-post-process' },
-        description: text(
-          '从定稿正文重新生成章节要点、连续性事实和角色状态',
-          'Regenerate chapter notes, continuity facts, and character state from the finalized manuscript',
-        ),
         executor: async (_step, context, callbacks) => {
           const { useProjectStore } = await import('../../stores/project-store')
           const { ipc } = await import('../ipc-client')

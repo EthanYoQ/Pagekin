@@ -214,7 +214,6 @@ describe('batch chapter workflow limits', () => {
     expect(workflow.steps).toHaveLength(MAX_BATCH_CHAPTERS)
     expect(workflow.steps[0]).toMatchObject({ name: { key: 'batch.auto-finalize', params: { chapter: 4 } } })
     expect(workflow.steps[MAX_BATCH_CHAPTERS - 1]).toMatchObject({ name: { key: 'batch.auto-finalize', params: { chapter: 13 } } })
-    expect(workflow.steps.every((step) => step.description.includes('后处理失败立即停止'))).toBe(true)
   })
 })
 
