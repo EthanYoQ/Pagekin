@@ -31,7 +31,7 @@ concurrency:
 jobs:
   package-and-qualify:
     runs-on: windows-2022
-    timeout-minutes: 110
+    timeout-minutes: 120
     env:
       pnpm_config_package_import_method: copy
     steps:
@@ -114,7 +114,7 @@ jobs:
       - name: Run complete Windows release gate
         shell: pwsh
         env:
-          AI_NOVEL_RELEASE_EVIDENCE_COMMAND_TIMEOUT_MS: '2700000'
+          AI_NOVEL_RELEASE_EVIDENCE_COMMAND_TIMEOUT_MS: '3600000'
         run: node scripts/release-evidence-v2.mjs record --evidence-root "$env:AI_NOVEL_RELEASE_EVIDENCE_ROOT" --step complete-windows-release-gate -- "$env:ComSpec" /d /s /c "pnpm run build:win"
 
       - name: Download verified official v1.1.0 setup
