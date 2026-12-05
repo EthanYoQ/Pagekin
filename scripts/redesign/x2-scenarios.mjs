@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import net from 'node:net'
 
 import { renderPlotOutlineSynopsis } from '../../src/shared/plot-outline-contract.ts'
 import { chooseProjectDirectoryGrant } from '../project-directory-grant.mjs'
@@ -258,6 +259,13 @@ export const X2_SCENARIOS = {
   } },
 
   'kb-embedding-unreachable': { model: true, setup: context => seedStageSample(context, { beforeReload: async ({ page, invoke }) => {
+    const { hostname, port } = new URL(REFUSED_ORIGIN)
+    const probe = await new Promise(resolve => {
+      const socket = net.connect(Number(port), hostname)
+      socket.once('connect', () => { socket.destroy(); resolve('connected') })
+      socket.once('error', error => resolve(error.code))
+    })
+    assert.equal(probe, 'ECONNREFUSED', `夹具前提不成立：${REFUSED_ORIGIN} 应当拒绝连接，实际是 ${probe}`)
     const model = { ...EMBEDDING_MODEL, id: 'kb-unreachable-embedding', name: '本机检索模型', provider: 'custom', baseUrl: `${REFUSED_ORIGIN}/v1`, apiKey: '' }
     assert.equal((await invoke(page, 'llm:save-model', model)).success, true)
     assert.equal((await invoke(page, 'llm:set-default-embedding-model', model.id)).success, true)
