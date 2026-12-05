@@ -37,11 +37,6 @@
 
 ## 渲染端其余口径（注释清理 #852 第 4 个 PR，src 其余）
 
-### `src/services/agent/agent-engine.ts`
-
-- `projectSession`：字段用途：冻结的项目身份用来渲染并执行已确认的领域提案，类型只写了索引访问（原文：Frozen project identity used to render and execute a confirmed domain proposal.）
-- `executionContext`：现行规则：一次 agent 运行只用一个不可变的项目身份，循环后段的 Tool 调用不能借用同路径重开后签发的租约（原文：One agent run gets one immutable project identity. Tool calls later in the loop must not silently borrow a lease issued after a same-path reopen.）
-
 ### `src/services/agent/skill-registry.ts`
 
 - `projectSession`：项目级 Skill 必须绑定其加载时的完整项目 lease。
