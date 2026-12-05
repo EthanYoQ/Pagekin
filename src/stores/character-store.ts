@@ -655,7 +655,7 @@ export const useCharacterStore = create<CharacterState>()((set, get) => ({
       && sameProjectSessionContext(characterSaveInFlight.projectSession, projectSession)
     ) {
       if (characterSaveInFlight.kind === 'delete') {
-        return Promise.reject(authorError(currentInterfaceLocale(), { note: note('角色身份操作正在进行（删除中），请等待完成后再保存', 'A character is being deleted. Wait for it to finish, then save.', '登場人物を削除しています。削除が終わってから保存してください。') }))
+        return Promise.reject(authorError(currentInterfaceLocale(), { note: note('正在删除角色，删完后再保存。', 'A character is being deleted. Wait for it to finish, then save.', '登場人物を削除しています。削除が終わってから保存してください。') }))
       }
       return characterSaveInFlight.promise
     }
@@ -663,7 +663,7 @@ export const useCharacterStore = create<CharacterState>()((set, get) => ({
       characterIdentityMutationInFlight
       && sameProjectSessionContext(characterIdentityMutationInFlight.projectSession, projectSession)
     ) {
-      return Promise.reject(authorError(currentInterfaceLocale(), { note: note('角色身份操作正在进行，请稍后再保存', 'Another character change is in progress. Save again in a moment.', '登場人物の情報を変更しています。しばらくしてから保存してください。') }))
+      return Promise.reject(authorError(currentInterfaceLocale(), { note: note('角色正在改动，请稍后再保存。', 'Another character change is in progress. Save again in a moment.', '登場人物の情報を変更しています。しばらくしてから保存してください。') }))
     }
     const { characters, stateEffectiveChapter } = get()
     const expectedRevision = get().rosterRevision
@@ -671,7 +671,7 @@ export const useCharacterStore = create<CharacterState>()((set, get) => ({
     if (expectedRevision === null) {
       return Promise.reject(authorError(currentInterfaceLocale(), { note: note('角色名单尚未完成安全读取，已拒绝保存', 'The cast has not finished loading, so the save was refused.', '登場人物一覧の読み込みが終わっていないため、保存できません。') }))
     }
-    if (characters.some(c => !c.characterId) || new Set(characters.map(c => c.characterId)).size !== characters.length) return Promise.reject(authorError(currentInterfaceLocale(), { note: note('角色身份尚未确认；旧草稿已保留，不按名字自动绑定。', 'Some character identities are not confirmed. The earlier draft is kept and is not matched by name.', '一部の登場人物を特定できないため、名前では自動的に紐付けません。以前の草稿はそのまま残っています。') }))
+    if (characters.some(c => !c.characterId) || new Set(characters.map(c => c.characterId)).size !== characters.length) return Promise.reject(authorError(currentInterfaceLocale(), { note: note('有角色尚未确认是名单里的哪一位，没有保存；之前的草稿仍保留。', "Some characters aren't matched to the cast yet, so nothing was saved. The earlier draft is kept.", '一部の登場人物が一覧の誰か確定していないため、保存していません。以前の草稿は残っています。') }))
     set({ saving: true, identityBusy: true })
     const saveLedger = readCharacterDraftLedger(projectKey)
     const renames = getCharacterDraftRenames(saveLedger, projectKey)

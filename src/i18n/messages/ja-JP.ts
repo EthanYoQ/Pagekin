@@ -382,7 +382,7 @@ export const jaJP = {
   'error.officialHomepageOpenFailed': '公式ホームページを開けませんでした。しばらくしてからもう一度お試しください。',
   'error.modelProviderResourceOpenFailed': 'プロバイダーのページを開けませんでした。しばらくしてからもう一度お試しください。',
   'error.characterAvatarSenderInvalid': 'このウィンドウからはキャラクターのアバターにアクセスできません。',
-  'error.characterAvatarIdInvalid': 'キャラクターの識別情報が無効です。アバターは変更していません。',
+  'error.characterAvatarIdInvalid': 'この人物を識別できないため、アバターは変更していません。',
   'error.characterAvatarProjectNotOpen': 'プロジェクトが開かれていないため、アバターにアクセスできません。',
   'error.characterAvatarCharacterNotFound': 'このキャラクターはもう存在しません。アバターは変更していません。',
   'error.characterAvatarImageReadFailed': '選択した画像を読み込めませんでした。もう一度選んでください。',

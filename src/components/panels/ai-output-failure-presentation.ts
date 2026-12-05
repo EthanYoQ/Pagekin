@@ -67,15 +67,15 @@ function promptBudgetAdjustment(
   if (sectionName === 'validated-prefix' || sectionName === 'batch-slot-ids') {
     return {
       guidance: locale === 'zh-CN'
-        ? '请减小本次结构化批次后重试；已验证内容不会被静默截断。'
-        : 'Reduce this structured batch and try again; validated content will not be silently truncated.',
+        ? '请减少本次生成的条目后重试，已生成的内容不会被截断。'
+        : 'Generate fewer items at once and try again. Content already generated will not be truncated.',
     }
   }
   if (sectionName === 'repair-candidate') {
     return {
       guidance: locale === 'zh-CN'
-        ? '请缩短待修复的结构化内容，或将本次导入或生成拆成更小批次后重试。'
-        : 'Shorten the structured content being repaired, or split this import or generation into smaller batches, then try again.',
+        ? '请缩短待修正的内容，或把这次导入或生成拆小后重试。'
+        : 'Shorten the content being fixed, or split this import or generation into smaller parts, then try again.',
     }
   }
   if (sectionName === 'repair-contract') {
@@ -125,14 +125,14 @@ export function presentWorkflowFailure(
     return locale === 'zh-CN'
       ? {
           heading: '提示词预算不足',
-          reason: error?.trim() || '受保护的结构化请求超过了安全字节上限。',
-          persistence: '本次被预算预检阻止的请求未发送，未产生额外模型尝试或消费。',
+          reason: error?.trim() || '提示词超出了长度上限。',
+          persistence: '这次请求没有发出，也没有消耗额度。',
           ...adjustment,
         }
       : {
           heading: 'Prompt budget is insufficient',
-          reason: error?.trim() || 'The protected structured request exceeded its safe byte limit.',
-          persistence: 'The request blocked by this budget preflight was not sent and caused no additional model attempt or consumption.',
+          reason: error?.trim() || 'The prompt is over the length limit.',
+          persistence: 'This request was not sent and used no allowance.',
           ...adjustment,
         }
   }

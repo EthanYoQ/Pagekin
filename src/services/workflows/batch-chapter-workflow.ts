@@ -239,7 +239,7 @@ async function runOneBatchChapter(
     const draftId = Number(context.data.draftId)
     const version = Number(context.data.draftVersion)
     if (!Number.isSafeInteger(draftId) || !Number.isSafeInteger(version)) {
-      throw authorError(errorLocaleForRun(uiLocale, currentInterfaceLocale()), { note: note(`第{chapterNumber}章草稿已保存，但缺少可冻结的草稿身份，批量创作已停止`, `Chapter {chapterNumber} was saved, but its draft identity could not be frozen. Batch writing stopped.`, `第{chapterNumber}章の草稿は保存済みです。保存した草稿を特定できないため、一括執筆を停止しました。`, { chapterNumber }) })
+      throw authorError(errorLocaleForRun(uiLocale, currentInterfaceLocale()), { note: note(`第{chapterNumber}章草稿已保存，但没读到它的版本，批量创作已停止。`, `Chapter {chapterNumber} was saved, but its version could not be read. Batch writing stopped.`, `第{chapterNumber}章の草稿は保存済みですが、版を読み取れないため一括執筆を停止しました。`, { chapterNumber }) })
     }
     const committed = await ipc.invokeWithProjectSession(projectSession, 'generation:read-batch', { batchId: progress.batchId })
     if (!committed.completedChapters.some(item => item.chapterNumber === chapterNumber && item.draftId === draftId && item.version === version))
