@@ -189,7 +189,6 @@ describe('release dependency contract', () => {
   })
 
   it('blocks direct Windows artifact builds outside the release gate', () => {
-    // 使用最小环境，避免 Windows 对大小写不敏感的继承变量产生重复键并污染断言。
     const bypassEnv = {
       PATH: process.env.PATH,
       SystemRoot: process.env.SystemRoot,
