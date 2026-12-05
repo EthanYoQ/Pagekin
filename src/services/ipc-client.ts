@@ -37,7 +37,6 @@ function isProjectScopedChannel(channel: string): boolean {
     || channel.startsWith('graph-generation:')
     || channel.startsWith('legacy-roster:')
     || channel.startsWith('review-revision:')
-    || channel.startsWith('agent-generation:')
     || channel.startsWith('import-generation:')
     || channel.startsWith('editor-inline:')
     || channel.startsWith('db:')

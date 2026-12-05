@@ -51,8 +51,6 @@ export interface ToolResult {
 }
 
 export interface AgentExecutionContext {
-  readonly agentToolAction?: import('../../shared/agent-generation').AgentToolActionRef
-  readonly agentGeneration?: import('./agent-generation-client').AgentGenerationClient
   readonly projectSession: ProjectSessionContext | null
   readonly uiLocale: import('../../i18n/types').Locale
   readonly interfaceLocale: import('../../i18n/types').ErrorDisplayLocale
