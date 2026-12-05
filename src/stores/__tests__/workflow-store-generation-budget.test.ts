@@ -128,7 +128,6 @@ describe('workflow generation prompt budget diagnostics', () => {
       projectSession,
       steps: [{
         name: { key: 'chapter.draft' },
-        description: 'Generate one protected structured response',
         executor: (step, context, callbacks) => command.execute({ step, context, callbacks }),
       }],
     })
@@ -162,7 +161,6 @@ describe('workflow generation prompt budget diagnostics', () => {
       projectSession,
       steps: [{
         name: { key: 'chapter.draft' },
-        description: 'Run two protected generation attempts',
         executor: (step, context, callbacks) => command.execute({ step, context, callbacks }),
       }],
     })

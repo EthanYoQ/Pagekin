@@ -22,6 +22,21 @@
 
 ## 仍然成立的部分
 
-ADR-0008 中主进程与共享层的约束继续成立：`electron/services/agent-generation.ts`、`agent-domain-tool-effect.ts`、`src/shared/agent-generation.ts`、`agent-response-protocol.ts` 仍由主进程注册，旧作品里的助手运行记录照常可读，`run-olddata` 场景继续验证打开这类作品不报错、界面不列出助手任务。`skill-registry` 与它引用的 `tool-registry` 仍被设置页的写作技能使用，保留；`agent-generation-client` 只剩 `tool-registry` 里的类型引用，也暂留。
+ADR-0008 中主进程对旧助手数据的约束继续成立，见下一节。`skill-registry` 与它引用的 `tool-registry` 仍被设置页的写作技能使用，保留。
 
-这些可达但已无渲染端调用方的部分是否继续删除，另行判断。
+## 2026-12-05 追加：删除面板留下的无调用方代码（#983）
+
+维护者 2026-12-05 定「确认不可达就删」。在 origin/master f04ac0989 的构建产物里，渲染端只剩两处提到 `agent-generation:`：`ipc-client` 的通道前缀判断，和启动器里以 `agentToolAction` 为条件的分支，而没有任何生产调用方传 `agentToolAction`。据此删除：
+
+- 主进程 8 个 `agent-generation:*` 通道、它们的登记与 `ipc-client` 前缀；`AgentGeneration` 的开始、读取、续跑、执行一轮、认领与完成工具、登记工作流、提交领域工具、记子运行与开门时的工具状态清扫；`agent-domain-tool-effect.ts`；生成运行服务里的助手协议投影与 `agent-response-protocol.ts`；`BeginGenerationRequest.agentWorkflowRegistrationId`。
+- 渲染端 `agent-generation-client.ts`、`AgentExecutionContext` 的 `agentToolAction` 与 `agentGeneration`、工作流 store 的 `agentWorkflowRegistration` 与 `agentWorkflowRegistrationId`。
+- `project-transition.ts`：登记函数没有调用方，草稿集合恒为空；项目切换只保留编辑器草稿那一半。
+- 设置页「提示词模板」不再列出「AI 写作助手身份」。作者磁盘上已保存的全局或项目文件不删，照常读入、不列出、不报错；没有删数据的迁移。
+
+以下仍有调用方，保留：
+
+- `AgentGeneration.withChildEffect` 包着角色批准与草稿提交。非助手子运行直接执行；旧作品里由助手发起的子运行仍按助手会话来源核对。
+- `generation-source-binding` 对 `agentInput`、`agentContext`、`agentWorkflowRegistrationId` 的处理、`agent-generation-context.ts`，以及内置的助手身份模板。旧运行重建来源时把旧清单原样喂回再深比较，删掉会让旧运行一律判为来源已变。
+- 主进程对 `agent-round` 的拒绝守卫与账本识别。`run-olddata` 场景改为从夹具直写一条旧助手运行，验证打开这类作品不报错、运行侧页不列出、库里的对话内容不变。
+
+`withChildEffect` 对旧助手子运行的来源核对，现在只为已不存在的助手会话记账。删掉它会放行原先被拦下的旧恢复稿提交，属于作者可见的行为变化，另行判断。

@@ -781,7 +781,7 @@ export async function timeSplitExport(context, finalized) {
   await dialog.getByText('分章 Markdown', { exact: true }).click()
   const startedAt = Date.now()
   await dialog.getByRole('button', { name: '选择目录并导出', exact: true }).click()
-  await dialog.getByText(/已导出到：/u).or(dialog.locator('[class*="color-error-text"]')).first()
+  await dialog.locator('label:has(input[type="checkbox"]) + div')
     .waitFor({ state: 'visible', timeout: 20 * 60_000 })
   const totalMs = Date.now() - startedAt
   const dialogText = await dialog.innerText()
@@ -880,7 +880,7 @@ async function exportHeldTarget(context) {
   await stage.openWorkMenuItem(page, BOOK, '导出…')
   const dialog = page.getByRole('dialog', { name: '导出项目' })
   await dialog.getByText('合并 Markdown', { exact: true }).click()
-  const result = dialog.getByText(/已导出到：/u).or(dialog.locator('[class*="color-error-text"]')).first()
+  const result = dialog.locator('label:has(input[type="checkbox"]) + div')
   const holder = fs.openSync(exported, 'r+')
   let heldText
   try {

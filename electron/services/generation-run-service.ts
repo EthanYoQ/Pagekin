@@ -3,7 +3,6 @@ import { ignoreFailureSync } from '../../src/shared/ignore-failure';
 import { isTerminalProviderFailure, safeTransportError, type GenerationTransportDiagnostics } from '../../src/shared/generation-contract';
 import { GenerationRunRepository, type OpenGenerationRunRequest, type RunBinding, type GenerationExecutionReceipt, type GenerationUsageReceipt } from '../repositories/generation-run-repository';
 import type { ProviderUsagePolicy } from '../../src/shared/generation-contract';
-import { parseAgentResponseProtocol, projectInterruptedAgentVisibleText } from '../../src/shared/agent-response-protocol';
 export type { OpenGenerationRunRequest, RunBinding, DurableGenerationRun, GenerationExecutionReceipt, GenerationBudgetReceipt } from '../repositories/generation-run-repository';
 export interface VisibleGenerationEvent {
     kind: 'delta' | 'cumulative';
@@ -42,7 +41,6 @@ export interface ExecuteGenerationRequest {
     usagePolicy: ProviderUsagePolicy;
     purpose?: string;
     budgetDecision?: import('../../src/services/generation/task-budget-planner').TaskBudgetDecision;
-    agentToolNames?: readonly string[];
     replayTask?: import('../../src/services/generation/generation-harness').GenerationTask;
     reconciliationInjected?: boolean;
     reasoning?: import('../../src/shared/reasoning-types').ProviderReasoningDirective | null;
@@ -139,7 +137,6 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
             let text = receipt.artifact!.text, durable = text, revision = receipt.artifact!.revision, storageFailed = false, streamFailed = false, terminal = false, suspended = false;
             let diagnostics: GenerationTransportDiagnostics | undefined;
             let diagnosticsAt = performance.now();
-            let agentProtocolText = '';
             const events = new Map<string, string>();
             const notify = () => ignoreFailureSync(`Failed to notify snapshot listener for run ${run.runId}`, () =>
                 deps.onSnapshot?.({ attemptId, visibleText: text, durableText: durable, durableRevision: revision, storageFailed, diagnostics }));
@@ -162,11 +159,7 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                 }
                 notify();
             };
-            const retainInterruptedAgentText = () => {
-                if (request.agentToolNames && !text && !suspended)
-                    text = projectInterruptedAgentVisibleText(agentProtocolText, request.agentToolNames);
-            };
-            controllers.set(attemptId, { controller, rootId: run.rootActionId, flush: () => { retainInterruptedAgentText(); flush(); },
+            controllers.set(attemptId, { controller, rootId: run.rootActionId, flush,
                 suspend: () => { receipt = deps.repository.receipt(attemptId); suspended = true; controller.abort(); } });
             let timer: ReturnType<typeof setInterval> | undefined;
             let deadline: ReturnType<typeof setTimeout> | undefined;
@@ -221,16 +214,10 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                             controller.abort();
                             return;
                         }
-                        const previous = request.agentToolNames ? agentProtocolText : text;
-                        const next = event.kind === 'cumulative' ? event.text : previous + event.text;
-                        if (!next.startsWith(previous) || /<\/?think\b/iu.test(next)) {
+                        const next = event.kind === 'cumulative' ? event.text : text + event.text;
+                        if (!next.startsWith(text) || /<\/?think\b/iu.test(next)) {
                             streamFailed = true;
                             controller.abort();
-                            return;
-                        }
-                        if (request.agentToolNames) {
-                            agentProtocolText = next;
-                            if (Buffer.byteLength(next, 'utf8') > 8 * 1024 * 1024) { streamFailed = true; controller.abort(); }
                             return;
                         }
                         text = next;
@@ -241,14 +228,7 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                 const result = await Promise.race([provider, cancelled]);
                 if (controller.signal.aborted)
                     throw new Error('GENERATION_CANCELLED');
-                let usage = streamFailed ? null : settleProviderUsage(result.usage, policy);
-                if (request.agentToolNames && result.finishReason === 'stop' && !streamFailed) {
-                    const parsed = parseAgentResponseProtocol(agentProtocolText, request.agentToolNames);
-                    text = parsed.visibleText;
-                    if (parsed.toolCalls.length > 64) throw new Error('GENERATION_AGENT_ACTION_LIMIT');
-                    usage = { ...usage!, agentResponse: { version: 1, visibleText: parsed.visibleText, toolCalls: parsed.toolCalls } };
-                }
-                else retainInterruptedAgentText();
+                const usage = streamFailed ? null : settleProviderUsage(result.usage, policy);
                 flush();
                 receipt = deps.repository.settle(attemptId, usage, storageFailed ? 'error' : result.finishReason, storageFailed ? 'GENERATION_STORAGE_FAILED' : undefined, diagnostics);
             }
@@ -256,7 +236,6 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                 if (diagnostics && !diagnostics.endReason) diagnostics = { ...diagnostics, ...safeTransportError(error),
                     elapsedMs: diagnostics.elapsedMs + Math.max(0, Math.round(performance.now() - diagnosticsAt)),
                     endReason: controller.signal.aborted ? 'cancelled' : 'failed' };
-                retainInterruptedAgentText();
                 flush();
                 try {
                     if (suspended) return { ...receipt, ...(storageFailed ? { unsavedTail: text.slice(durable.length) } : {}), failureCode: 'GENERATION_PROJECT_CLOSED' };

@@ -17,7 +17,6 @@ export interface PromptTemplate {
 }
 
 export const EDITABLE_PROMPT_KEYS: string[] = [
-  'assistant_writing_identity',
   'generate_novel_config_field',
   'edit_selected_text',
   'generate_global_config',

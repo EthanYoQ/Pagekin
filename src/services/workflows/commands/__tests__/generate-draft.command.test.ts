@@ -756,13 +756,6 @@ describe('GenerateDraftCommand generation runtime boundary', () => {
       expect(h.channels('generation:restart')).toHaveLength(0)
     })
 
-    it('Agent 发起的写稿不开新运行，保留超长错误', async () => {
-      const h = harness()
-      h.f.context.agentWorkflowRegistrationId = '登记'
-      await expect(h.run()).rejects.toMatchObject({ code: 'GENERATION_CONTEXT_LENGTH_EXCEEDED' })
-      expect(h.channels('generation:restart')).toHaveLength(0)
-    })
-
     it('重试准备阶段取消：不开新运行，取消旧运行，不保存草稿', async () => {
       const h = harness({ onRetryPrepare: context => { context.cancelled = true } })
       await expect(h.run()).rejects.toThrow()
@@ -5013,7 +5006,7 @@ ${headingPrefix}第3章：潮门
         useWorkflowStore.setState({ activeRuns: [], history: [], globalLogs: [], waitingRuns: {} })
         const runId = await useWorkflowStore.getState().startWorkflow({
           type: 'chapter_creation', title: '第 1 章', projectPath, projectSession: f.context.projectSession,
-          steps: [{ name: { key: 'chapter.draft' }, description: '写稿', executor: async () => { throw thrown } }],
+          steps: [{ name: { key: 'chapter.draft' }, executor: async () => { throw thrown } }],
         })
         const run = useWorkflowStore.getState().history.find(item => item.id === runId)!
         const step = run.steps[0]!
