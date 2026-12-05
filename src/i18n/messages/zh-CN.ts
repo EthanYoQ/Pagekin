@@ -382,7 +382,7 @@ export const zhCN = {
   'error.officialHomepageOpenFailed': '无法打开官方主页，请稍后重试。',
   'error.modelProviderResourceOpenFailed': '无法打开服务商页面，请稍后重试。',
   'error.characterAvatarSenderInvalid': '当前窗口无权访问角色头像。',
-  'error.characterAvatarIdInvalid': '这个角色无法识别，头像未修改。',
+  'error.characterAvatarIdInvalid': '这个角色无法识别，头像未修改。请重新打开作品后再试。',
   'error.characterAvatarProjectNotOpen': '尚未打开项目，无法访问头像。',
   'error.characterAvatarCharacterNotFound': '该角色已不存在，头像未修改。',
   'error.characterAvatarImageReadFailed': '无法读取所选图片，请重新选择。',
