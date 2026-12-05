@@ -69,9 +69,9 @@ describe('AI output failure presentation', () => {
 
   it.each([
     ['architecture', 'Shorten the related story-architecture content or reduce this generation scope, then try again.'],
-    ['validated-prefix', 'Reduce this structured batch and try again; validated content will not be silently truncated.'],
+    ['validated-prefix', 'Generate fewer items at once and try again. Content already generated will not be truncated.'],
     ['repair-contract', 'Reduce this task scope and try again.'],
-    ['repair-candidate', 'Shorten the structured content being repaired, or split this import or generation into smaller batches, then try again.'],
+    ['repair-candidate', 'Shorten the content being fixed, or split this import or generation into smaller parts, then try again.'],
   ])('provides safe non-configuration guidance for %s without an unrelated action', (sectionName, guidance) => {
     const presentation = presentWorkflowFailure(
       'prompt_budget_exhausted',

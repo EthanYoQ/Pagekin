@@ -249,7 +249,7 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
     setSaveOutcome('idle')
     try {
       const resource = parseResourceUri(filePath)
-      if (!resourceWriteAllowed(filePath) || resource?.kind !== 'draft') throw authorError(currentInterfaceLocale(), { note: note('资源只读或无效', 'This resource is read-only or invalid.', 'このリソースは読み取り専用か無効です。') })
+      if (!resourceWriteAllowed(filePath) || resource?.kind !== 'draft') throw authorError(currentInterfaceLocale(), { note: note('这里的内容是只读的，没有保存。', 'This content is read-only, so it was not saved.', 'この内容は読み取り専用のため、保存していません。') })
       const result = await ipc.invokeWithProjectSession(
         projectSession,
         'db:draft-update-content',
@@ -322,9 +322,9 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
     )
     if (!targetTab || (targetTab.draftId !== undefined && targetTab.draftId !== meta.id)) {
       toast.warning(text(
-        '当前草稿身份已变化，请重新打开后再执行 AI 操作',
-        'The current draft identity changed. Reopen it before running the AI action.',
-        '草稿の識別情報が変わりました。草稿を開き直してからAIの操作を実行してください。',
+        '草稿已切换，请重新打开后再用 AI。',
+        'The draft changed. Reopen it before using AI.',
+        '草稿が切り替わりました。開き直してから AI を使ってください。',
       ))
       return null
     }

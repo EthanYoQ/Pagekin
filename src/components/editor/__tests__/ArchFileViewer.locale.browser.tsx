@@ -217,7 +217,7 @@ describe('ArchFileViewer locale', () => {
     await act(async () => (container.querySelector('[title="保存（Cmd+S）"]') as HTMLButtonElement).click())
 
     expect(invoke.mock.calls.map(([channel]) => channel)).not.toContain('fs:write-file')
-    expect(errorToast).toHaveBeenCalledWith(expect.stringContaining('资源只读或无效'))
+    expect(errorToast).toHaveBeenCalledWith(expect.stringContaining('这里的内容是只读的，没有保存。'))
     expect(useEditorStore.getState().tabs[0]).toMatchObject({ dirty: true, savedContent: '' })
   })
 

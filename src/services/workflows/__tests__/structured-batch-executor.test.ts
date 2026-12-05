@@ -400,7 +400,7 @@ describe('StructuredBatchExecutor seam', () => {
 
       expect(result).toMatchObject({
         ok: false,
-        failure: { code: 'limit_exceeded', reason: 'invalid_limit' },
+        failure: { code: 'limit_exceeded', reason: 'invalid_limit', detail: '结构化批次上限必须是正整数' },
         receipt: { calls: 0, requestedTokens: 0 },
       })
       expect(generate).not.toHaveBeenCalled()
@@ -1338,7 +1338,7 @@ describe('StructuredBatchExecutor seam', () => {
         reason: 'server_error',
       },
     })
-    expect(shownText(result)).toBe('结构化生成失败')
+    expect(shownText(result)).toBe('模型请求失败，请重试。')
     expect(JSON.stringify(result)).not.toContain('test-secret')
   })
 
@@ -1628,7 +1628,7 @@ describe('main-process stop codes reach the failure', () => {
   it('keeps an unregistered main-process code for diagnostics but not as the displayed message', async () => {
     const result = await execute(async () => { throw new Error('GENERATION_IMPORT_ORDINAL_GAP') })
     expect(result).toMatchObject({ ok: false, failure: { code: 'generation_failed', failure: { code: 'GENERATION_IMPORT_ORDINAL_GAP' } } })
-    expect(shownText(result)).toBe('结构化生成失败')
+    expect(shownText(result)).toBe('模型请求失败，请重试。')
   })
 
   it('reports an in-flight active-time stop as a deadline with its code', async () => {
@@ -1660,7 +1660,14 @@ describe('main-process stop codes reach the failure', () => {
     const result = await execute(async () => ({ status: 'incomplete', finishReason: 'error', content: '',
       receipt: { ...batchOutcome('', 1, 200, 200, 'error').receipt, failureCode: 'NETWORK_ERROR' } } as GenerationOutcome))
     expect(result).toMatchObject({ ok: false, failure: { code: 'generation_failed', reason: 'server_error' } })
-    expect(shownText(result)).toBe('结构化生成未正常完成')
+    expect(shownText(result)).toBe('模型请求失败，请重试。')
     expect(result).toMatchObject({ failure: { detail: '结构化生成未正常完成：error' } })
+  })
+
+  it('reports a filtered incomplete reply as unfinished and asks to try again', async () => {
+    const result = await execute(async () => ({ status: 'incomplete', finishReason: 'content_filter', content: '',
+      receipt: batchOutcome('', 1, 200, 200, 'content_filter').receipt } as GenerationOutcome))
+    expect(result).toMatchObject({ ok: false, failure: { code: 'generation_failed', reason: 'safety' } })
+    expect(shownText(result)).toBe('模型的回复没有正常结束，请重试。')
   })
 })
