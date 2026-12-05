@@ -132,10 +132,10 @@ describe('i18n coverage boundary scanner', () => {
       writeFixture(root, 'src/components/stage/Gaps.tsx', `
         const text = (zh: string, en: string) => zh || en
         const localize = (locale: string, zh: string, en: string) => locale === 'zh-CN' ? zh : en
-        const stepDesc = (key: string, zh: string, en: string) => key ? zh : en
+        const workflowUiText = (context: unknown, zh: string, en: string) => context ? zh : en
         export function Gaps({ n, locale }: { n: number; locale: string }) {
           return <p title={localize(locale, \`\${n} 章\`, \`\${n} chapters\`)}>
-            {stepDesc('synopsis', \`\${n} 章大纲\`, \`Outline for \${n} chapters\`)}
+            {workflowUiText(locale, \`\${n} 章大纲\`, \`Outline for \${n} chapters\`)}
             {text(\`现有 \${n} 章蓝图\`, \`Replace the \${n} existing blueprints\`)}
             {text(\`\${n} 条事件\`, \`its \${n} confirmed events\`)}
             {text(\`\${n} 段\`, \`\${n} text chunks\`)}

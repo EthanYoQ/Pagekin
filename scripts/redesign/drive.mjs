@@ -11,7 +11,7 @@ import { _electron as electron } from 'playwright'
 
 import { chooseProjectDirectoryGrant } from '../project-directory-grant.mjs'
 import { startFakeModel } from './fake-model.mjs'
-import { changedFiles, fetchRoute, filesContaining, fileStamps, guardFetch, REAL_GENERATION_MODEL, REAL_KEY_ENV, REAL_MODEL_ENV, REAL_ORIGIN, realModelProfiles, redactSecret, removeModelConfigs, removePath,
+import { changedFiles, fetchRoute, filesContaining, fileStamps, guardFetch, REAL_GENERATION_MODEL, REAL_KEY_ENV, REAL_MODEL_ENV, REAL_ORIGIN, realModelProfiles, redactSecret, REFUSED_ORIGIN, removeModelConfigs, removePath,
   summarizeModelRequests } from './real-model.mjs'
 import { assertNodeRunsTypeScript } from './node-version.mjs'
 import { dismissCompletionToasts, dismissStartupNotice, firstInteractiveControl, waitForShell } from './pages/shell.mjs'
@@ -472,7 +472,7 @@ async function runSession(sessionName, names, options, realKey = null, roots = c
   const restartRequests = []
   const modelLog = []
   const cleanups = []
-  const fetchPolicy = () => ({ fakePort: fake?.port ?? null, realOrigin: realKey ? REAL_ORIGIN : null })
+  const fetchPolicy = () => ({ fakePort: fake?.port ?? null, realOrigin: realKey ? REAL_ORIGIN : null, refusedOrigin: REFUSED_ORIGIN })
   let currentAppRoot = options.appRoot
   try {
     const shelfBooks = sessionName === 'library-timing' ? SHELF_BOOKS : 0
