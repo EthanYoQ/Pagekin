@@ -32,7 +32,7 @@ export class StructuredContractDiagnostic extends Error {
     const characterCounts = actualCharacters !== undefined && maxCharacters !== undefined
       ? ` actualCharacters=${actualCharacters} maxCharacters=${maxCharacters}`
       : ''
-    super(`结构化合同诊断 code=${code} path=${path} field=${field}${characterCounts}`)
+    super(`code=${code} path=${path} field=${field}${characterCounts}`)
     this.name = 'StructuredContractDiagnostic'
     this.field = field
   }
