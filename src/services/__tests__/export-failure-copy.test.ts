@@ -42,7 +42,7 @@ describe('导出失败的说明', () => {
   it('导出前核对定稿快照不通过时，说明与 master 相同', async () => {
     snapshotChannel(() => [{ draftId: 1, chapterNumber: 1, version: 1, title: '', content: '', finalizationId: null, contentHash: 'a'.repeat(64) }])
     useLocaleStore.setState({ locale: 'zh-CN', interfaceLocale: 'zh-CN' })
-    expect((await run()).error).toBe('定稿导出快照身份或正文无效')
+    expect((await run()).error).toBe('有一章的定稿数据不完整，没有导出。')
     snapshotChannel(() => 'not-a-list')
     for (const [locale, expected] of [
       ['en-US', 'The finalized export snapshot is invalid.'],

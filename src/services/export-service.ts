@@ -174,7 +174,7 @@ function requireFinalizedExportSnapshot(
       || !(finalizationId === null
         || (typeof finalizationId === 'string' && finalizationId.trim().length > 0))
       || typeof contentHash !== 'string' || !/^[a-f0-9]{64}$/u.test(contentHash)
-    ) throw authorError(currentInterfaceLocale(), { note: note('定稿导出快照身份或正文无效', 'A chapter in the finalized export snapshot has an invalid identity or text.', 'エクスポート用の定稿データに無効な識別情報または本文があります。') })
+    ) throw authorError(currentInterfaceLocale(), { note: note('有一章的定稿数据不完整，没有导出。', "One chapter's finalized data is incomplete, so nothing was exported.", '1 章分の定稿データが不完全なため、エクスポートしませんでした。') })
     if (seenChapters.has(chapterNumber)) throw authorError(currentInterfaceLocale(), { note: note('第 {chapterNumber} 章存在重复定稿', 'Chapter {chapterNumber} has more than one finalized version.', '第 {chapterNumber} 章の定稿が複数あります。', { chapterNumber }) })
     seenChapters.add(chapterNumber)
     return Object.freeze({

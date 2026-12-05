@@ -947,7 +947,7 @@ describe('GenerateDirectoryCommand', () => {
     }).then(() => null, error => error as Error)
 
     expect(failure?.message).not.toMatch(/[\u3400-\u9fff]/u)
-    expect(failure?.message).toBe('Blueprint generation failed. A single structured item reached the model output limit and cannot be split further.')
+    expect(failure?.message).toBe("Blueprint generation failed. A single item exceeded the model's output limit. Raise Max output tokens in the model's Advanced settings or switch to a model with a larger output limit, then try again.")
     expect(attempt).toBe(2)
     expect(callbacks.log).toHaveBeenCalledWith(expect.stringContaining(
       'purpose=chapter-blueprint-directory:compact-single:chapter-1 finishReason=length requestedTokens=4096',
@@ -968,8 +968,8 @@ describe('GenerateDirectoryCommand', () => {
 
     const english = await run('en-US')
     expect(english?.message).not.toMatch(/code=|reason=|finishReason|[㐀-鿿]/u)
-    expect(english?.message).toBe('Blueprint generation failed. A single structured item reached the model output limit and cannot be split further.')
-    expect((await run('zh-CN'))?.message).toBe('蓝图生成失败：单项结构化输出达到模型输出上限，无法继续拆分')
+    expect(english?.message).toBe("Blueprint generation failed. A single item exceeded the model's output limit. Raise Max output tokens in the model's Advanced settings or switch to a model with a larger output limit, then try again.")
+    expect((await run('zh-CN'))?.message).toBe('蓝图生成失败：一项内容就超出了模型输出上限。请在模型的「高级设置」调大「最大输出 Tokens」或换输出上限更大的模型后重试。')
     expect(callbacks.log).toHaveBeenCalledWith(expect.stringMatching(/^Blueprint generation failure receipt: attempt=1 .*finishReason=length/u))
   })
 

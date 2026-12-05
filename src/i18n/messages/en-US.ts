@@ -380,7 +380,7 @@ export const enUS = {
   'error.officialHomepageOpenFailed': 'Unable to open the official homepage. Please try again later.',
   'error.modelProviderResourceOpenFailed': 'Unable to open the provider page. Please try again later.',
   'error.characterAvatarSenderInvalid': 'This window cannot access character avatars.',
-  'error.characterAvatarIdInvalid': 'The character identity is invalid.',
+  'error.characterAvatarIdInvalid': "This character couldn't be recognized, so the avatar is unchanged. Reopen the project and try again.",
   'error.characterAvatarProjectNotOpen': 'No project is open.',
   'error.characterAvatarCharacterNotFound': 'That character no longer exists.',
   'error.characterAvatarImageReadFailed': 'The selected image could not be read.',

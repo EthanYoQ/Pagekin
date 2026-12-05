@@ -86,3 +86,11 @@
 ### `src/services/workflows/commands/base-command.ts`
 
 - `writingSkillStage`：写作 Skill 由显式写作阶段选择，不能从推理策略推断。（原文：Explicit workflow-writing stage. Reasoning strategy never selects a writing skill.）
+
+## 余下文件口径（注释清理 #852 第 8 个 PR，.cs、.m、.sql 与 #971、#1038 动过的文件）
+
+### `src/components/settings/SkillSettings.tsx`
+
+- `SkillCandidate`：待确认安装的候选：GitHub 候选按地址重新下载，本机候选由主进程按 candidateId 重新读盘。
+- 安装失败：主进程在安装前就丢弃了候选，失败后卡片已无法再安装；GitHub 地址保留，作者可直接重新检查。
+- `skillError`：IPC_HANDLER_FAILED 只是笼统失败，让给调用处的兜底句。

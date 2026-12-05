@@ -592,7 +592,7 @@ describe('GenerateConfigCommand error boundaries', () => {
 })
 
 const invalidManifest = (detail: string | RegExp) => ({
-  message: '角色身份清单无效，没有保存角色数据',
+  message: '生成的角色名单无效，没有保存角色。请重新生成。',
   cause: expect.objectContaining({ message: typeof detail === 'string' ? detail : expect.stringMatching(detail) }),
 })
 

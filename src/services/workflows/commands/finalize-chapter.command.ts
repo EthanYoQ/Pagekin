@@ -137,7 +137,7 @@ export function buildFinalizePostProcessSteps(
       if (code) throw new Error(code)
       requireIpcSuccess(result, ['导入知识库', 'import into the knowledge base', 'ナレッジベースへの取り込み'])
       if (finalizedDraftId !== undefined) {
-        if (!result.docId) throw authorError(context.interfaceLocale, { note: note('知识库导入成功但缺少文档身份收据', 'The knowledge-base import succeeded but returned no document identity receipt.', 'ナレッジベースへの取り込みは完了しましたが、取り込んだ文書を特定できません。') })
+        if (!result.docId) throw authorError(context.interfaceLocale, { note: note('已导入知识库，但没拿到导入记录，无法关联到本章。', "The knowledge-base import finished, but no import record came back, so it couldn't be linked to this chapter.", 'ナレッジベースへの取り込みは完了しましたが、取り込み記録を受け取れなかったため、この章に関連付けられません。') })
         const linked = await ipc.invokeWithProjectSession(
           projectSession,
           'db:finalization-link-knowledge-document',

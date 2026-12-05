@@ -25,14 +25,14 @@ const SECTION_LABELS: Readonly<Record<string, readonly [string, string]>> = Obje
   'story-premise': ['故事前提', 'Story premise'],
   genre: ['作品类型', 'Genre'],
   'protagonist-profile': ['主角设定', 'Protagonist profile'],
-  'identity-manifest': ['角色身份清单', 'Character identity manifest'],
+  'identity-manifest': ['角色清单', 'Character list'],
   'validated-prefix': ['已验证角色详情', 'Validated character details'],
-  'batch-slot-ids': ['本批角色标识', 'Batch character identifiers'],
+  'batch-slot-ids': ['本批角色', 'Characters in this batch'],
   architecture: ['故事架构', 'Story architecture'],
   'previous-blueprints': ['已有章节蓝图', 'Previous chapter blueprints'],
   'target-chapter': ['目标章节', 'Target chapter'],
   'project-chapter-count': ['项目章节数', 'Project chapter count'],
-  'repair-contract': ['结构化修复合同', 'Structured repair contract'],
+  'repair-contract': ['格式修复要求', 'Format-repair instructions'],
   'repair-candidate': ['待修复候选', 'Repair candidate'],
   'system-instructions': ['系统指令', 'System instructions'],
   'continuation-request': ['续写请求', 'Continuation request'],
@@ -51,7 +51,7 @@ function sectionLabel(
       : `${generic}: ${section.displayName}`
   }
   const labels = SECTION_LABELS[section.sectionName]
-  if (!labels) return locale === 'zh-CN' ? '其他结构化上下文' : 'Other structured context'
+  if (!labels) return locale === 'zh-CN' ? '其他上下文' : 'Other context'
   return locale === 'zh-CN' ? labels[0] : labels[1]
 }
 
@@ -289,7 +289,7 @@ export function formatPromptBudgetFailure(report: PromptBudgetReport, locale: Lo
       ? '未知'
       : formatInteger(report.estimatedInputTokens, locale)
     return [
-      `提示词共 ${formatInteger(report.totalUtf8Bytes, locale)} UTF-8 字节，超过上限 ${formatInteger(report.limitUtf8Bytes, locale)} 字节；输出预留额度为 ${formatInteger(report.reservedOutputTokens, locale)}。`,
+      `提示词共 ${formatInteger(report.totalUtf8Bytes, locale)} 字节，超过上限 ${formatInteger(report.limitUtf8Bytes, locale)} 字节；输出预留额度为 ${formatInteger(report.reservedOutputTokens, locale)}。`,
       `模型上下文：${contextWindow}；估算输入：${estimatedInput}。`,
       `主要占用：${contributors}。`,
       `模型：${report.modelId}。`,
@@ -303,7 +303,7 @@ export function formatPromptBudgetFailure(report: PromptBudgetReport, locale: Lo
     ? 'unknown'
     : formatInteger(report.estimatedInputTokens, locale)
   return [
-    `The prompt uses ${formatInteger(report.totalUtf8Bytes, locale)} UTF-8 bytes, exceeding the ${formatInteger(report.limitUtf8Bytes, locale)}-byte limit; the reserved output allowance is ${formatInteger(report.reservedOutputTokens, locale)}. `,
+    `The prompt uses ${formatInteger(report.totalUtf8Bytes, locale)} bytes, exceeding the ${formatInteger(report.limitUtf8Bytes, locale)}-byte limit; the reserved output allowance is ${formatInteger(report.reservedOutputTokens, locale)}. `,
     `Model context: ${contextWindow}; estimated input: ${estimatedInput}. `,
     `Top contributors: ${contributors}. `,
     `Model: ${report.modelId}.`,
