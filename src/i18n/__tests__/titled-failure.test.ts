@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { workflowMainProcessError } from '../../services/workflows/workflow-project-session'
 import { note } from '../../shared/failure'
 import { failureText, reasonOf, titledFailure, titledFallback } from '../app-errors'
@@ -27,6 +27,16 @@ describe('只有标题的失败提示', () => {
 
   it('有专用文案的错误码显示自己的说明', () => {
     expect(failureText(zh, titledFailure(title, { code: 'PROJECT_NOT_OPEN' }))).toBe('保存失败：请先打开项目。')
+  })
+
+  it('没登记的码不进提示，记进控制台', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      expect(failureText(zh, titledFailure(title, { code: 'TITLED_TEST_UNREGISTERED' }))).toBe('保存失败：出了意外问题，暂时说不清原因。请再试一次。')
+      expect(warn.mock.calls.flat().join(' ')).toContain('TITLED_TEST_UNREGISTERED')
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   it('嵌套标题只在末尾给出一次重试提示', () => {

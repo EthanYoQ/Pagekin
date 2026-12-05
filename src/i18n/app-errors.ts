@@ -802,6 +802,9 @@ export function titledFailure(title: AuthorNote, because: Failure | undefined): 
   for (let reason = because; reason; reason = reason.because) {
     if (explains(reason)) return { note: title, because }
   }
+  for (let reason = because; reason; reason = reason.because) {
+    if (reason.code && !isKnownCode(reason.code)) logUnregisteredCode(reason.code)
+  }
   return { note: title, because: failureOr(catalogNote('error.unregisteredCode'), because) }
 }
 
