@@ -30,10 +30,15 @@ export function requestFailed(status: number, body: string): LLMResponse {
 export async function readProviderJson(res: Response): Promise<{ ok: true; data: JsonRecord } | { ok: false; failure: LLMResponse }> {
   const body = await res.text()
   const data = parsedJson(body)
-  const error = isRecord(data) ? data.error : undefined
-  const flagged = typeof error === 'string' ? error.trim() !== '' : Boolean(error)
-  if (res.ok && isRecord(data) && !flagged) return { ok: true, data }
-  const errorText = typeof error === 'string' ? error.trim() : typeof error === 'object' && error !== null ? JSON.stringify(error) : ''
-  const detail = errorText && body.trim().length > SHOWN_BODY_LIMIT ? errorText : body
-  return { ok: false, failure: requestFailed(res.status, detail) }
+  const detail = isRecord(data) ? errorDetail(data.error) : null
+  if (res.ok && isRecord(data) && detail === null) return { ok: true, data }
+  const shownDetail = detail !== null && body.trim().length > SHOWN_BODY_LIMIT ? detail : body
+  return { ok: false, failure: requestFailed(res.status, shownDetail) }
+}
+
+function errorDetail(value: unknown): string | null {
+  if (typeof value === 'string') return value.trim() || null
+  if (!value) return null
+  if (typeof value === 'object' && Object.keys(value).length === 0) return null
+  return JSON.stringify(value)
 }
