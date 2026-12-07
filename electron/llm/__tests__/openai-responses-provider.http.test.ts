@@ -204,6 +204,26 @@ describe('OpenAIResponsesProvider against a local Responses server', () => {
     expect(upstream.requests.map(request => 'temperature' in JSON.parse(request.body))).toEqual([true, false, false])
   })
 
+  it('retries a stream without temperature when the model rejects it and streams the retried response', async () => {
+    const upstream = await listen((_req, res, captured) => {
+      if ('temperature' in JSON.parse(captured.body)) {
+        sendJson(res, 400, { error: { message: 'Unsupported parameter', type: 'invalid_request_error', param: 'temperature', code: 'unsupported_parameter' } })
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.end([event('response.output_text.delta', { delta: '正文' }), event('response.completed', { response: { status: 'completed' } })].join(''))
+    })
+    const callbacks = streamCallbacks()
+
+    await new OpenAIResponsesProvider().generateStream({ ...profile(upstream.origin), modelName: 'stream-reasoning-model' }, [{ role: 'user', content: '写' }], {
+      temperature: 0.7, maxTokens: 64, signal: new AbortController().signal, visibleOnly: true, ...callbacks,
+    })
+
+    expect(callbacks.onError).not.toHaveBeenCalled()
+    expect(callbacks.onDone).toHaveBeenCalledWith('正文', undefined, 'stop')
+    expect(upstream.requests.map(request => 'temperature' in JSON.parse(request.body))).toEqual([true, false])
+  })
+
   it('streams text deltas, routes reasoning summaries to the reasoning channel and reports usage from response.completed', async () => {
     const full = [
       event('response.created', { response: { status: 'in_progress' } }),
