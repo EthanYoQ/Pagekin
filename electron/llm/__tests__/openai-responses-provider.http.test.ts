@@ -84,6 +84,8 @@ describe('resolveOpenAIResponsesUrl', () => {
     ['https://relay.example/v1/responses', 'https://relay.example/v1/responses'],
     ['https://relay.example/v1/chat/completions', 'https://relay.example/v1/responses'],
     ['https://relay.example/openai/v1/', 'https://relay.example/openai/v1/responses'],
+    ['https://relay.example/responses', 'https://relay.example/responses'],
+    ['https://relay.example/openai/responses', 'https://relay.example/openai/responses'],
   ])('%s → %s', (baseUrl, expected) => {
     expect(resolveOpenAIResponsesUrl(baseUrl)).toBe(expected)
   })

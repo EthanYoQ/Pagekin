@@ -8,29 +8,27 @@ import { MAX_STREAM_EVENT_CHARS } from './anthropic-provider'
 
 const temperatureRejectedBy = new Set<string>()
 
-function responsesApiRoot(baseUrl: string): URL {
+function responsesApiRoot(baseUrl: string): { endpoint: URL; root: string } {
   const endpoint = new URL(baseUrl.trim())
-  let configuredPath = endpoint.pathname.replace(/\/+$/u, '')
-  for (const suffix of ['/responses', '/chat/completions', '/chat']) {
-    if (configuredPath.endsWith(suffix)) {
-      configuredPath = configuredPath.slice(0, -suffix.length)
-      break
-    }
-  }
-  endpoint.pathname = configuredPath || '/v1'
-  return endpoint
+  const configuredPath = endpoint.pathname.replace(/\/+$/u, '')
+  if (configuredPath.endsWith('/responses')) return { endpoint, root: configuredPath.slice(0, -'/responses'.length) }
+  const chatSuffix = ['/chat/completions', '/chat'].find(suffix => configuredPath.endsWith(suffix))
+  const root = chatSuffix ? configuredPath.slice(0, -chatSuffix.length) : configuredPath
+  return { endpoint, root: root || '/v1' }
 }
 
 export function resolveOpenAIResponsesUrl(baseUrl: string): string {
-  const endpoint = responsesApiRoot(baseUrl)
-  endpoint.pathname = `${endpoint.pathname}/responses`
+  const { endpoint, root } = responsesApiRoot(baseUrl)
+  endpoint.pathname = `${root}/responses`
   return endpoint.toString()
 }
 
 export function embeddingBaseUrlFor(protocol: unknown, baseUrl: string): string {
   if (protocol !== 'openai-responses') return baseUrl
   try {
-    return responsesApiRoot(baseUrl).toString()
+    const { endpoint, root } = responsesApiRoot(baseUrl)
+    endpoint.pathname = root || '/'
+    return endpoint.toString().replace(/\/$/u, '')
   } catch {
     return baseUrl
   }

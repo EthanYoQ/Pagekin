@@ -308,6 +308,7 @@ describe('retrieval model connection test', () => {
     ['https://embedding.example/v1/responses', 'https://embedding.example/v1/embeddings'],
     ['https://embedding.example', 'https://embedding.example/v1/embeddings'],
     ['https://embedding.example/openai/v1/responses', 'https://embedding.example/openai/v1/embeddings'],
+    ['https://embedding.example/responses', 'https://embedding.example/embeddings'],
   ])('probes a Responses-protocol retrieval model saved as %s at %s', async (baseUrl, expected) => {
     mocks.locale = 'en-US'
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: [{ index: 0, embedding: [0.1, 0.2] }] }), { status: 200 }))
