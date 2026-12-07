@@ -206,20 +206,31 @@ export function isPlotOutlineCoverageNote(line: string): boolean {
   return coverageNoteCounts(line) !== null
 }
 
-function withOutgrownCoverageNotesRefreshed(expected: PlotOutlineRangeSource, coveredTo: number, suffix: string): string {
+function withOutgrownCoverageNotesRefreshed<T extends PlotOutlineRangeSource>(expected: T): T {
+  const lastChapter = lastEntryChapter(headings(expected.synopsis))
   const lines = expected.synopsis.split('\n')
-  const noteCoveredTo = (line: string) => {
-    const note = coverageNoteCounts(line.replace(/\r$/u, ''))
-    return note?.totalChapters === expected.totalChapters ? note.coveredTo : null
-  }
-  if (!lines.some(line => (noteCoveredTo(line) ?? coveredTo) < coveredTo)) return expected.synopsis
+  let fenced = false
+  const notes = lines.map(line => {
+    if (/^[\t ]*(?:```|~~~)/u.test(line)) fenced = !fenced
+    return fenced ? null : coverageNoteCounts(line.replace(/\r$/u, ''))
+  })
+  const found = notes.filter(note => note !== null)
+  if (lastChapter >= expected.totalChapters || !found.some(note => note.coveredTo < lastChapter)
+    || found.some(note => note.totalChapters !== expected.totalChapters || note.coveredTo > lastChapter)) return expected
   const kept: string[] = []
-  for (const line of lines) {
-    const noted = noteCoveredTo(line)
-    if (noted === null || noted > coveredTo) kept.push(line)
-    else while (kept.length && !kept.at(-1)!.trim()) kept.pop()
+  let gap = false
+  for (const [index, line] of lines.entries()) {
+    if (notes[index]) {
+      while (kept.length && !kept.at(-1)!.trim()) kept.pop()
+      gap = kept.length > 0
+    } else if (!gap || line.trim()) {
+      if (gap) kept.push('')
+      gap = false
+      kept.push(line)
+    }
   }
-  return `${kept.join('\n').trimEnd()}${suffix ? `\n\n${suffix}` : ''}`
+  const note = plotOutlineCoverageNote(lastChapter, expected.totalChapters, expected.writingLanguage)
+  return { ...expected, synopsis: `${kept.join('\n').trimEnd()}\n\n${note}` }
 }
 
 export function renderPlotOutlineSynopsis(body: string, coveredTo: number, expected: Pick<ProjectCoreSynopsisExpected, 'totalChapters' | 'writingLanguage'>): string {
@@ -256,7 +267,8 @@ export function plotOutlineSourceInvalidText(synopsis: string, locale: Locale): 
     'When this run started, the outline chapters were not in chapter order, so it cannot continue and the recovery draft cannot be saved. Copy the generated chapters, put the outline in order, then generate again.')
 }
 
-export function plotOutlineConfirmedPrefix(expected: PlotOutlineRangeSource, range: PlotOutlineRange): string {
+export function plotOutlineConfirmedPrefix(source: PlotOutlineRangeSource, range: PlotOutlineRange): string {
+  const expected = withOutgrownCoverageNotesRefreshed(source)
   const entries = headings(expected.synopsis)
   if (chapterOrderIssue(entries)) throw new Error('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
   if (entries.some(entry => entry.from < range.from && entry.to >= range.from || entry.from <= range.to && entry.to > range.to))
@@ -273,10 +285,9 @@ export function plotOutlineConfirmedPrefix(expected: PlotOutlineRangeSource, ran
   if (following) return expected.synopsis.slice(before[0].index, following.index).trim()
   const title = `# ${expected.writingLanguage === 'en-US' ? 'Plot Outline' : '情节大纲'}\n\n`
   const suffix = renderPlotOutlineSynopsis('', range.from - 1, expected).slice(title.length)
-  const synopsis = withOutgrownCoverageNotesRefreshed(expected, range.from - 1, suffix)
-  if (!synopsis.startsWith(title) || !suffix || !synopsis.endsWith(suffix)) throw new Error('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
-  const prefix = synopsis.slice(title.length, -suffix.length).trim()
-  if (!prefix || renderPlotOutlineSynopsis(prefix, range.from - 1, expected) !== synopsis) throw new Error('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
+  if (!expected.synopsis.startsWith(title) || !suffix || !expected.synopsis.endsWith(suffix)) throw new Error('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
+  const prefix = expected.synopsis.slice(title.length, -suffix.length).trim()
+  if (!prefix || renderPlotOutlineSynopsis(prefix, range.from - 1, expected) !== expected.synopsis) throw new Error('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
   return prefix
 }
 
@@ -330,7 +341,8 @@ function stripStandardTitle(text: string, title: string): string {
   return text.slice(0, firstEntry).replace(new RegExp(`^${title}[\\t \\r]*(?:\\n|$)(?:[\\t \\r]*\\n)*`, 'mu'), '') + text.slice(firstEntry)
 }
 
-export function renderPlotOutlineRange(body: string, range: PlotOutlineRange, expected: PlotOutlineRangeSource): string {
+export function renderPlotOutlineRange(body: string, range: PlotOutlineRange, source: PlotOutlineRangeSource): string {
+  const expected = withOutgrownCoverageNotesRefreshed(source)
   plotOutlineConfirmedPrefix(expected, range)
   const entries = headings(expected.synopsis)
   if (!entries.length) return renderPlotOutlineSynopsis(body, range.to, expected)

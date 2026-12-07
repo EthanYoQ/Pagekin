@@ -385,6 +385,45 @@ describe('chapter Markdown outline contract', () => {
       expect(outlineProgress(rewritten, null, 'zh-CN', 24)).toEqual({ kind: 'partial', coveredTo: 5, total: 24 })
     })
 
+    it.each(cases)('%s，%s：重写前面几章后旧说明不留在正文里，末尾只有一条说明，仍能从第 6 章续写', (language, _shape, synopsis) => {
+      const { ai, author, note, title, expected } = book(language)
+      const source = expected(synopsis)
+      expect(plotOutlineConfirmedPrefix(source, { from: 4, to: 4 })).toBe(ai(1, 2, 3))
+      for (const [range, body, saved] of [
+        [{ from: 3, to: 3 }, ai(3), `${title}\n\n${ai(1, 2, 3)}\n\n${author(4, 5)}\n\n${note(5)}`],
+        [{ from: 4, to: 4 }, ai(4), `${title}\n\n${ai(1, 2, 3, 4)}\n\n${author(5)}\n\n${note(5)}`],
+        [{ from: 5, to: 5 }, ai(5), `${title}\n\n${ai(1, 2, 3)}\n\n${author(4)}\n\n${ai(5)}\n\n${note(5)}`],
+      ] as const) {
+        const rewritten = renderPlotOutlineRange(body, range, source)
+        expect(rewritten).toBe(saved)
+        expect(plotOutlineNextChapter({ synopsis: rewritten, totalChapters: 24, writingLanguage: language })).toBe(6)
+      }
+    })
+
+    it('作者紧贴着说明下一行手写章节：去掉旧说明后上一章与手写章之间仍隔一个空行', () => {
+      const { ai, author, note, title, generated, expected } = book('zh-CN')
+      const source = expected(`${generated}\n${author(4, 5)}`)
+      expect(renderPlotOutlineRange(ai(6), { from: 6, to: 6 }, source)).toBe(`${title}\n\n${ai(1, 2, 3)}\n\n${author(4, 5)}\n\n${ai(6)}\n\n${note(6)}`)
+    })
+
+    it.each(['```', '~~~'])('手写章的 %s 代码块里抄了一份说明原文：续写只换真正的旧说明，代码块逐字保留', fence => {
+      const { ai, author, note, title, generated, expected } = book('zh-CN')
+      const quoted = `## 第5章：作者5\n作者抄下界面提示：\n\n${fence}\n${note(3)}\n${fence}`
+      const source = expected(`${generated}\n\n${author(4)}\n\n${quoted}`)
+      const saved = renderPlotOutlineRange(ai(6), { from: 6, to: 6 }, source)
+      expect(saved).toBe(`${title}\n\n${ai(1, 2, 3)}\n\n${author(4)}\n\n${quoted}\n\n${ai(6)}\n\n${note(6)}`)
+      expect(plotOutlineNextChapter({ synopsis: saved, totalChapters: 24, writingLanguage: 'zh-CN' })).toBe(7)
+    })
+
+    it('旧说明之外还有一条写着更多章或别的全书章数的说明：不作废任何说明，仍判对不上', () => {
+      const { generated, author, note } = book('zh-CN')
+      for (const odd of [note(9), note(3).replace('全书 24 章', '全书 30 章')]) {
+        const synopsis = `${generated}\n\n${author(4, 5)}\n\n${odd}`
+        expect(plotOutlineNextChapter({ synopsis, totalChapters: 24, writingLanguage: 'zh-CN' })).toBe(1)
+        expect(outlineProgress(synopsis, null, 'zh-CN', 24)).toEqual({ kind: 'unresumable' })
+      }
+    })
+
     it.each([
       ['作者删掉了说明覆盖到的第 2–3 章', (s: ReturnType<typeof book>) => `${s.title}\n\n${s.ai(1)}\n\n${s.note(3)}`],
       ['作者删掉第 3 章又手写第 4 章（章号断开）', (s: ReturnType<typeof book>) => `${s.title}\n\n${s.ai(1, 2)}\n\n${s.author(4)}\n\n${s.note(3)}`],

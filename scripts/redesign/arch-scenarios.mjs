@@ -400,7 +400,8 @@ export const ARCH_SCENARIOS = {
     await arch.badge(page, 'synopsis').filter({ hasText: '部分完成 · 9 / 24 章' }).waitFor({ timeout: 30_000 })
     const synopsis = (await readCore(context)).synopsis
     for (const entry of AUTHOR_APPENDED) assert.ok(synopsis.includes(entry), '作者手写章逐字保留')
-    assert.deepEqual(Object.keys(outlineChapters(synopsis)).map(Number), Array.from({ length: 9 }, (_, index) => index + 1))
+    outlineChapters(synopsis)
+    assert.deepEqual([...synopsis.matchAll(/^## 第(\d+)章：/gmu)].map(match => Number(match[1])), Array.from({ length: 9 }, (_, index) => index + 1), '章节按正文顺序为 1～9')
     assert.deepEqual(synopsis.split('\n').filter(line => line.startsWith('> 本大纲已覆盖至')), ['> 本大纲已覆盖至第 9 章（全书 24 章），其余章节将在后续批次继续生成。'])
     return { coveredTo: 9 }
   } },
