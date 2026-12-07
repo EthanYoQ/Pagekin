@@ -33,13 +33,16 @@ function resolveOpenAIModelsUrl(baseUrl: string): string {
   const endpoint = new URL(baseUrl.trim())
   let configuredPath = endpoint.pathname.replace(/\/+$/u, '')
 
-  for (const suffix of ['/responses', '/chat/completions', '/chat']) {
-    if (configuredPath.endsWith(suffix)) {
-      configuredPath = configuredPath.slice(0, -suffix.length)
-      break
+  if (configuredPath.endsWith('/responses')) {
+    configuredPath = configuredPath.slice(0, -'/responses'.length)
+  } else {
+    if (configuredPath.endsWith('/chat/completions')) {
+      configuredPath = configuredPath.slice(0, -'/chat/completions'.length)
+    } else if (configuredPath.endsWith('/chat')) {
+      configuredPath = configuredPath.slice(0, -'/chat'.length)
     }
+    if (!configuredPath) configuredPath = '/v1'
   }
-  if (!configuredPath) configuredPath = '/v1'
 
   endpoint.pathname = `${configuredPath}/models`
   endpoint.search = ''

@@ -212,6 +212,7 @@ describe('ModelDiscoveryService', () => {
     ['/v1', '/v1/models'],
     ['/v1/responses', '/v1/models'],
     ['/relay/v1/responses/', '/relay/v1/models'],
+    ['/responses', '/models'],
   ])('lists Responses-protocol models at the same /models endpoint (base path "%s")', async (path, expectedPath) => {
     const credential = crypto.randomUUID()
     const requests: Array<{ url: string; authorization: string }> = []
