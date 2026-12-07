@@ -229,6 +229,7 @@ export const enUS = {
   'error.authorInferencePreviousAttemptIncomplete': 'Your manuscript text is saved, but the last inference request for this batch did not finish. Choose Continue import in the import dialog to request it again, or fill in the Setup and Blueprint pages yourself.',
   'error.importPreviousAttemptIncomplete': 'The previous request for this import batch did not finish, so the batch has no result yet. To request it again, choose Continue import in the import dialog; batches already committed are not redone.',
   'error.importEffectSourceChanged': 'The settings or app version this batch was based on have changed, so its result was not saved. Choose Continue import to redo just this batch with the current settings; committed batches are kept.',
+  'error.importEffectModelChanged': 'The model settings this batch was based on have changed, so its result was not saved. Choose Continue import to redo just this batch with the current model settings; committed batches are kept.',
   'error.importEffectStale': 'The result of this batch is no longer valid, so it was not saved. Choose Continue import to redo just this batch; committed batches are kept.',
   'error.generationBusy': 'Another generation is still running. Wait for it to finish, then try again.',
   'error.generationKnowledgeBusy': 'The knowledge base is updating. Wait a moment, then generate again.',

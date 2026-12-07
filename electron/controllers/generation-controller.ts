@@ -75,10 +75,12 @@ export function withGenerationAgentChildEffect<T>(handle: MainGenerationRunHandl
   if (!entry || !database?.inTransaction) throw new Error('GENERATION_OWNER_REQUIRED')
   return entry.owner.withAgentChildEffect(handle, effect)
 }
+let currentSessionOwner: (() => Owner) | undefined
 export function assertImportGenerationSourcesCurrent(handle: MainGenerationRunHandle, slot?: import('../../src/shared/import-generation').ImportGenerationSlot, allowLegacyStyle = false): void {
-  const database = getProjectDb(), entry = database && owners.get(database)
-  if (!entry || !database?.inTransaction) throw new Error('GENERATION_OWNER_REQUIRED')
-  entry.owner.assertImportGenerationSources(handle, slot, allowLegacyStyle)
+  const database = getProjectDb()
+  const owner = database && (owners.get(database)?.owner ?? currentSessionOwner?.())
+  if (!owner || !database?.inTransaction) throw new Error('GENERATION_OWNER_REQUIRED')
+  owner.assertImportGenerationSources(handle, slot, allowLegacyStyle)
 }
 
 const GENERATION_ERROR_CODE = /^(?:GENERATION|ROOT_BUDGET|ARTIFACT|MAIN|CHARACTER|FINALIZED_CHARACTER|LEGACY_ROSTER)_[A-Z_]+$/u
@@ -112,7 +114,7 @@ export function registerGenerationController(options: {
     const entry = owners.get(database)
     if (entry) { entry.owner.suspendForProjectClose(); owners.delete(database) }
   })
-  const authorizedOwner = (session: ProjectSessionContext, event: IpcMainInvokeEvent) => {
+  const sessionOwner = (session: ProjectSessionContext) => {
     projectAccess.assertCurrentProjectContext(session, getCurrentProjectPath())
     const database = getProjectDb()
     if (!database) throw new Error('GENERATION_DATABASE_NOT_READY')
@@ -155,8 +157,17 @@ export function registerGenerationController(options: {
       ownerSessions.set(owner, captured)
       owners.set(database, entry)
     }
+    return entry
+  }
+  const authorizedOwner = (session: ProjectSessionContext, event: IpcMainInvokeEvent) => {
+    const entry = sessionOwner(session)
     entry.subscribers.add(event.sender)
     return entry.owner
+  }
+  currentSessionOwner = () => {
+    const active = projectAccess.captureCurrentSession()
+    if (!active) throw new Error('PROJECT_SESSION_REQUIRED')
+    return sessionOwner({ projectId: active.projectId, projectPath: active.rootPath, leaseId: active.leaseId }).owner
   }
   const guardKnowledge = async <T>(owner: Owner, snapshot: GenerationKnowledgeSnapshot | undefined, operation: () => T | Promise<T>): Promise<T> => {
     if (!snapshot) return operation()

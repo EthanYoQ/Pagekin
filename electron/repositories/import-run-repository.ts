@@ -973,26 +973,25 @@ function recordPreparedEffect(row: ImportRunRow, receipt: Pick<ImportRunEffectRe
     expectedState === 'partial' ? 'EFFECT_PREPARED_NOT_COMMITTED' : '')
 }
 
-const STALE_GENERATION_EFFECT_CODES: ReadonlySet<string> = new Set(['GENERATION_IMPORT_EFFECT_SOURCE_CHANGED', 'GENERATION_IMPORT_EFFECT_STALE'])
+const STALE_GENERATION_EFFECT_CODES: ReadonlySet<string> = new Set(['GENERATION_IMPORT_EFFECT_SOURCE_CHANGED', 'GENERATION_IMPORT_EFFECT_MODEL_CHANGED', 'GENERATION_IMPORT_EFFECT_STALE'])
 
 function discardStalePreparedEffects(
-  runId: string,
+  run: ImportRunRow,
   assertGenerationSources: (handle: MainGenerationRunHandle, slot: import('../../src/shared/import-generation').ImportGenerationSlot) => void,
 ): void {
-  const prepared = db().prepare(`SELECT stage, batch_id, payload_json FROM import_run_receipts
+  const prepared = db().prepare(`SELECT * FROM import_run_receipts
     WHERE run_id = ? AND state = 'prepared' AND stage IN ('global', 'style', 'blueprints')`
-  ).all(runId) as Array<{ stage: 'global' | 'style' | 'blueprints'; batch_id: string; payload_json: string }>
+  ).all(run.id) as ImportRunEffectReceiptRow[]
   for (const row of prepared) {
-    const handle = parseJson<{ generationRunHandle?: MainGenerationRunHandle }>(row.payload_json, {}).generationRunHandle
-    if (!handle) continue
     try {
-      assertGenerationSources(handle, { runId, stage: row.stage, batchId: row.batch_id })
+      const handle = (rowToEffectReceipt(row, run).payload as { generationRunHandle?: MainGenerationRunHandle }).generationRunHandle
+      if (handle) assertGenerationSources(handle, { runId: run.id, stage: row.stage as 'global' | 'style' | 'blueprints', batchId: row.batch_id })
     } catch (error) {
-      if (!(error instanceof Error) || !STALE_GENERATION_EFFECT_CODES.has(error.message)) throw error
-      db().prepare("DELETE FROM import_run_receipts WHERE run_id = ? AND stage = ? AND batch_id = ? AND state = 'prepared'").run(runId, row.stage, row.batch_id)
+      if (!(error instanceof Error) || !STALE_GENERATION_EFFECT_CODES.has(error.message)) continue
+      db().prepare("DELETE FROM import_run_receipts WHERE run_id = ? AND stage = ? AND batch_id = ? AND state = 'prepared'").run(run.id, row.stage, row.batch_id)
       if (hasEffectLedger()) {
         db().prepare(`DELETE FROM import_effect_ledger
-          WHERE run_id = ? AND stage = ? AND batch_id = ? AND state = 'partial' AND evidence_kind = 'receipt'`).run(runId, row.stage, row.batch_id)
+          WHERE run_id = ? AND stage = ? AND batch_id = ? AND state = 'partial' AND evidence_kind = 'receipt'`).run(run.id, row.stage, row.batch_id)
       }
     }
   }
@@ -2628,7 +2627,7 @@ export class ImportRunRepository {
             updated_at = datetime('now')
         WHERE id = ?
       `).run(normalizedOwner, epoch, expiresAt, runId)
-      if (assertGenerationSources) discardStalePreparedEffects(runId, assertGenerationSources)
+      if (assertGenerationSources) discardStalePreparedEffects(readRunRow(runId)!, assertGenerationSources)
       return {
         run: this.get(runId)!,
         execution: { owner: normalizedOwner, epoch, expiresAt },

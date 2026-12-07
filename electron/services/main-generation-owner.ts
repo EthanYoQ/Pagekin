@@ -1610,7 +1610,8 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       if (imports.find(slot)?.runId !== run.runId || repository.importRetired(run.runId) || repository.budget(run.rootActionId).root.status === 'cancelled'
         || !imports.hasAttempts(run) || imports.rejected(run))
         throw new Error('GENERATION_IMPORT_EFFECT_STALE')
-      if (!compareGenerationSourceBindings(run.binding, deps.rebuildBinding(run.binding, currentModelReceipt(run.binding)))) throw new Error('GENERATION_IMPORT_EFFECT_SOURCE_CHANGED')
+      if (!compareGenerationSourceBindings(run.binding, deps.rebuildBinding(run.binding, currentModelReceipt(run.binding))))
+        throw new Error(compareGenerationSourceBindings(run.binding, deps.rebuildBinding(run.binding, modelReceipt(run.binding))) ? 'GENERATION_IMPORT_EFFECT_MODEL_CHANGED' : 'GENERATION_IMPORT_EFFECT_SOURCE_CHANGED')
     },
     executeImportGeneration: async (request: import('../../src/shared/import-generation').ImportGenerationChannels['import-generation:execute']['args'][0]) => {
       const run = requireRun(request.handle)
