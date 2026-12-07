@@ -140,49 +140,6 @@ describe('connection test shows the provider reply without flooding the message'
     expect(result.error).toContain('["relay maintenance"]')
   })
 
-  it.each(PROTOCOLS)('%s: a 200 reply whose error is a plain string shows that string', async protocol => {
-    respondWith(200, JSON.stringify({ padding: 'p'.repeat(10_000), error: 'relay token expired' }))
-
-    const result = await testConnection(protocol)
-
-    expect(result.error).toContain('HTTP 200')
-    expect(result.error).toContain('relay token expired')
-  })
-
-  it.each(PROTOCOLS)('%s: a normal reply with an empty error marker still connects', async protocol => {
-    respondWith(200, JSON.stringify({ ...SUCCESS_REPLY[protocol], error: '' }))
-
-    const result = await testConnection(protocol)
-
-    expect(result).toEqual({ success: true })
-  })
-
-  it.each(PROTOCOLS)('%s: a normal reply with a blank error marker still connects', async protocol => {
-    respondWith(200, JSON.stringify({ ...SUCCESS_REPLY[protocol], error: '  ' }))
-
-    const result = await testConnection(protocol)
-
-    expect(result).toEqual({ success: true })
-  })
-
-  it.each(PROTOCOLS)('%s: a long reply whose error is only a flag shows the reply itself', async protocol => {
-    respondWith(200, JSON.stringify({ padding: 'p'.repeat(10_000), error: true, message: 'relay says no' }))
-
-    const result = await testConnection(protocol)
-
-    expect(result.error).toContain('HTTP 200')
-    expect(result.error).toContain('{"padding":"ppp')
-  })
-
-  it.each(PROTOCOLS)('%s: a long reply whose error is a list shows that list', async protocol => {
-    respondWith(502, JSON.stringify({ padding: 'p'.repeat(10_000), error: ['quota exceeded'] }))
-
-    const result = await testConnection(protocol)
-
-    expect(result.error).toContain('HTTP 502')
-    expect(result.error).toContain('["quota exceeded"]')
-  })
-
   it.each(PROTOCOLS)('%s: an overlong upstream error is itself cut to the shared limit', async protocol => {
     const message = 'q'.repeat(5_000)
     respondWith(400, JSON.stringify({ padding: 'p'.repeat(10_000), error: message }))
@@ -220,5 +177,47 @@ describe('connection test shows the provider reply without flooding the message'
 
     expect(result.error).toContain('HTTP 401')
     expect(result.error).toContain('{"error":"invalid api key"}')
+  })
+})
+
+const ERROR_SHAPES: Array<{ shape: string; error?: unknown; detail: string | null }> = [
+  { shape: 'missing', detail: null },
+  { shape: 'null', error: null, detail: null },
+  { shape: 'false', error: false, detail: null },
+  { shape: 'zero', error: 0, detail: null },
+  { shape: 'empty string', error: '', detail: null },
+  { shape: 'blank string', error: ' \n\t ', detail: null },
+  { shape: 'empty object', error: {}, detail: null },
+  { shape: 'empty list', error: [], detail: null },
+  { shape: 'text', error: '  relay token expired  ', detail: 'relay token expired' },
+  { shape: 'true', error: true, detail: 'true' },
+  { shape: 'number', error: 429, detail: '429' },
+  { shape: 'object', error: { code: 'quota_exceeded', message: 'quota used up' }, detail: '{"code":"quota_exceeded","message":"quota used up"}' },
+  { shape: 'list', error: ['quota exceeded'], detail: '["quota exceeded"]' },
+]
+
+const ERROR_SHAPE_CASES = PROTOCOLS.flatMap(protocol => ERROR_SHAPES.flatMap(row =>
+  [200, 502].flatMap(status => [false, true].map(long => ({ protocol, status, long, ...row })))))
+
+describe('the error field decides failure and what the connection test shows', () => {
+  it.each(ERROR_SHAPE_CASES)('$protocol: HTTP $status, error $shape, long reply $long', async ({ protocol, status, long, detail, ...row }) => {
+    const reply = { ...(long ? { padding: 'p'.repeat(10_000) } : {}), ...SUCCESS_REPLY[protocol], ...('error' in row ? { error: row.error } : {}) }
+    const body = JSON.stringify(reply)
+    respondWith(status, body)
+
+    const result = await testConnection(protocol)
+
+    if (status === 200 && detail === null) {
+      expect(result).toEqual({ success: true })
+      return
+    }
+    expect(result.success).toBe(false)
+    expect(result.error).toContain(`HTTP ${status}`)
+    if (!long) expect(result.error).toContain(body)
+    else if (detail === null) expect(result.error).toContain(`${body.slice(0, SHOWN_LIMIT - 1)}…`)
+    else {
+      expect(result.error).toContain(detail)
+      expect(result.error).not.toContain('ppppp')
+    }
   })
 })
