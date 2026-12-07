@@ -49,6 +49,7 @@ export const R1127_SCENARIOS = {
     await stage.openAfterRestart(page, STAGE_SAMPLE.name)
     await editFixtureModel(page)
     const persisted = await protocolSelect(page).inputValue()
+    await page.getByText('正在打开作品…').waitFor({ state: 'hidden', timeout: 30_000 })
     await protocolSelect(page).evaluate(element => element.scrollIntoView({ block: 'center' }))
     await shoot('r1127-settings-after-restart')
     assert.equal(persisted, 'openai-responses', '重启后模型档案仍是 OpenAI Responses 协议')

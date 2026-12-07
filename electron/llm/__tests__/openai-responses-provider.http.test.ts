@@ -164,6 +164,19 @@ describe('OpenAIResponsesProvider against a local Responses server', () => {
     expect(response).toMatchObject({ success: true, content: '好的正文', finishReason: 'stop' })
   })
 
+  it.each([
+    ['an empty object', {}],
+    ['an error object', { error: { message: 'upstream failed' } }],
+    ['output without a status', { output: [message('来历不明')] }],
+    ['a non-object', ['x']],
+  ])('does not report success for a 200 body that is %s', async (_name, body) => {
+    const upstream = await listen((_req, res) => sendJson(res, 200, body))
+
+    const response = await new OpenAIResponsesProvider().generate(profile(upstream.origin), [{ role: 'user', content: '写' }], { temperature: 0.7, maxTokens: 64 })
+
+    expect(response.success).toBe(false)
+  })
+
   it('returns the HTTP failure for a rejected request', async () => {
     const upstream = await listen((_req, res) => sendJson(res, 401, { error: { message: 'bad key' } }))
 
@@ -248,6 +261,16 @@ describe('OpenAIResponsesProvider against a local Responses server', () => {
 
     expect(callbacks.onError).not.toHaveBeenCalled()
     expect(callbacks.onDone).toHaveBeenCalledWith('半句', { promptTokens: 7, completionTokens: 5, totalTokens: 12 }, finishReason)
+  })
+
+  it.each([
+    ['response.incomplete without a response', event('response.incomplete'), 'unknown'],
+    ['response.incomplete without a status', event('response.incomplete', { response: { incomplete_details: { reason: 'max_output_tokens' } } }), 'length'],
+    ['response.completed without a response', event('response.completed'), 'stop'],
+  ])('takes the finish state from the event type for %s', async (_name, frame, finishReason) => {
+    const { callbacks } = await streamFrom([event('response.output_text.delta', { delta: '半句' }), frame])
+
+    expect(callbacks.onDone).toHaveBeenCalledWith('半句', undefined, finishReason)
   })
 
   it.each([

@@ -68,18 +68,17 @@ function outputText(response: JsonRecord): string {
     .join('')
 }
 
-function finishReasonOf(response: JsonRecord, sawRefusal: boolean): LLMFinishReason {
-  const refused = sawRefusal || messageParts(response).some(part => part.type === 'refusal')
-  if (response.status === 'incomplete') {
+function finishReasonOf(response: JsonRecord, status: unknown, sawRefusal: boolean): LLMFinishReason {
+  if (status === 'incomplete') {
     const reason = isRecord(response.incomplete_details) ? response.incomplete_details.reason : undefined
     if (reason === 'max_output_tokens') return 'length'
     if (reason === 'content_filter') return 'content_filter'
     return 'unknown'
   }
-  if (response.status === 'failed') return 'error'
-  if (response.status === 'cancelled') return 'cancelled'
-  if (refused) return 'content_filter'
-  return response.status === 'completed' || response.status === undefined ? 'stop' : 'unknown'
+  if (status === 'failed') return 'error'
+  if (status === 'cancelled') return 'cancelled'
+  if (status !== 'completed') return 'unknown'
+  return sawRefusal || messageParts(response).some(part => part.type === 'refusal') ? 'content_filter' : 'stop'
 }
 
 function toResponsesInput(messages: Array<{ role: string; content: string }>): {
@@ -180,7 +179,7 @@ export class OpenAIResponsesProvider implements ILLMProvider {
     const data: unknown = await res.json()
     const response = isRecord(data) ? data : {}
     const content = this.stripThinking(outputText(response))
-    const finishReason = finishReasonOf(response, false)
+    const finishReason = finishReasonOf(response, response.status, false)
     const usage = completeUsage(readUsage(response.usage))
 
     if (finishReason === 'stop') return { success: true, content, finishReason, usage }
@@ -251,7 +250,7 @@ export class OpenAIResponsesProvider implements ILLMProvider {
         opts.onChunk(chunk)
       }
 
-      const finish = (response: unknown) => {
+      const finish = (response: unknown, eventStatus: 'completed' | 'incomplete') => {
         const final = isRecord(response) ? response : {}
         const reported = readUsage(final.usage)
         if (reported) {
@@ -262,7 +261,7 @@ export class OpenAIResponsesProvider implements ILLMProvider {
           })
           usage = completeUsage(reported)
         }
-        finishReason = finishReasonOf(final, sawRefusal)
+        finishReason = finishReasonOf(final, final.status ?? eventStatus, sawRefusal)
         finished = true
       }
 
@@ -303,8 +302,10 @@ export class OpenAIResponsesProvider implements ILLMProvider {
             return
           }
           case 'response.completed':
+            finish(parsed.response, 'completed')
+            return
           case 'response.incomplete':
-            finish(parsed.response)
+            finish(parsed.response, 'incomplete')
             return
           default:
             return

@@ -303,6 +303,19 @@ describe('retrieval model connection test', () => {
     }
   })
 
+  it('probes a Responses-protocol retrieval model at the OpenAI embeddings endpoint', async () => {
+    mocks.locale = 'en-US'
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: [{ index: 0, embedding: [0.1, 0.2] }] }), { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+    try {
+      const result = await connectionHandler()({}, { ...retrievalModel, protocol: 'openai-responses' }) as { success: boolean }
+      expect(result.success).toBe(true)
+      expect(String(fetch.mock.calls[0]?.[0])).toBe('https://embedding.example/v1/embeddings')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('explains a registered code in Japanese when the interface language is Japanese', async () => {
     mocks.locale = 'ja-JP'
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: [] }), { status: 200 })))
