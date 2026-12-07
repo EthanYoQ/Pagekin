@@ -206,31 +206,83 @@ export function isPlotOutlineCoverageNote(line: string): boolean {
   return coverageNoteCounts(line) !== null
 }
 
-function withOutgrownCoverageNotesRefreshed<T extends PlotOutlineRangeSource>(expected: T): T {
-  const lastChapter = lastEntryChapter(headings(expected.synopsis))
-  const lines = expected.synopsis.split(/\r?\n/u)
-  let fenced = false
-  const notes = lines.map(line => {
-    if (/^[\t ]*(?:```|~~~)/u.test(line)) fenced = !fenced
-    return fenced ? null : coverageNoteCounts(line)
+type CoverageNoteCounts = { coveredTo: number; totalChapters: number }
+type OutlineLine =
+  | { kind: 'blank' | 'text'; text: string }
+  | { kind: 'note'; text: string; note: CoverageNoteCounts }
+  | { kind: 'entry'; text: string; entry: ReturnType<typeof headings>[number] }
+
+function parseOutlineLines(synopsis: string): OutlineLine[] {
+  const lines = synopsis.split(/\r?\n/u)
+  const text = lines.join('\n')
+  const entryAt = new Map(headings(text).map(entry => [entry.index, entry]))
+  let offset = 0
+  let fence = ''
+  return lines.map(line => {
+    const start = offset
+    offset += line.length + 1
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line)
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = ''
+      return { kind: 'text', text: line }
+    }
+    if (marker && !(marker[1][0] === '`' && marker[2].includes('`'))) {
+      fence = marker[1]
+      return { kind: 'text', text: line }
+    }
+    const note = coverageNoteCounts(line)
+    if (note) return { kind: 'note', text: line, note }
+    const entry = entryAt.get(start)
+    if (entry) return { kind: 'entry', text: line, entry }
+    return { kind: line.trim() ? 'text' : 'blank', text: line }
   })
-  const found = notes.filter(note => note !== null)
-  if (lastChapter >= expected.totalChapters || !found.some(note => note.coveredTo < lastChapter)
-    || found.some(note => note.totalChapters !== expected.totalChapters || note.coveredTo > lastChapter)) return expected
+}
+
+function coverageNotesMatch(synopsis: string, lastChapter: number, totalChapters: number): boolean {
+  return parseOutlineLines(synopsis).every(line => line.kind !== 'note'
+    || line.note.totalChapters === totalChapters && line.note.coveredTo <= lastChapter)
+}
+
+function withOutgrownCoverageNotesRefreshed<T extends PlotOutlineRangeSource>(expected: T): T {
+  const lines = parseOutlineLines(expected.synopsis)
+  const entries = lines.flatMap(line => line.kind === 'entry' ? [line.entry] : [])
+  const notes = lines.flatMap(line => line.kind === 'note' ? [line.note] : [])
+  const lastChapter = lastEntryChapter(entries)
+  if (!notes.some(note => note.coveredTo < lastChapter)
+    || notes.some(note => note.totalChapters !== expected.totalChapters || note.coveredTo > lastChapter)) return expected
+  let next = entries[0]?.from === 0 ? 0 : 1
+  for (const entry of entries) {
+    if (entry.from !== next || entry.to < entry.from) return expected
+    next = entry.to + 1
+  }
+  const oldest = Math.min(...notes.map(note => note.coveredTo))
+  let open: { counted: boolean; hasBody: boolean } | null = null
+  for (const [index, line] of lines.entries()) {
+    if (line.kind === 'note') {
+      const following = lines.slice(index + 1).find(after => after.kind !== 'blank')
+      if (following && following.kind === 'text') return expected
+    }
+    if (line.kind === 'entry') {
+      if (open?.counted && !open.hasBody) return expected
+      open = { counted: line.entry.to > oldest, hasBody: false }
+    } else if (line.kind === 'text' && open) open.hasBody = true
+  }
+  if (open?.counted && !open.hasBody) return expected
   const kept: string[] = []
   let gap = false
-  for (const [index, line] of lines.entries()) {
-    if (notes[index]) {
+  for (const line of lines) {
+    if (line.kind === 'note') {
       while (kept.length && !kept.at(-1)!.trim()) kept.pop()
       gap = kept.length > 0
-    } else if (!gap || line.trim()) {
+    } else if (!gap || line.kind !== 'blank') {
       if (gap) kept.push('')
       gap = false
-      kept.push(line)
+      kept.push(line.text)
     }
   }
-  const note = plotOutlineCoverageNote(lastChapter, expected.totalChapters, expected.writingLanguage)
-  return { ...expected, synopsis: `${kept.join('\n').trimEnd()}\n\n${note}` }
+  const body = kept.join('\n').trimEnd()
+  if (lastChapter >= expected.totalChapters) return { ...expected, synopsis: body }
+  return { ...expected, synopsis: `${body}\n\n${plotOutlineCoverageNote(lastChapter, expected.totalChapters, expected.writingLanguage)}` }
 }
 
 export function renderPlotOutlineSynopsis(body: string, coveredTo: number, expected: Pick<ProjectCoreSynopsisExpected, 'totalChapters' | 'writingLanguage'>): string {
@@ -285,7 +337,8 @@ export function plotOutlineConfirmedPrefix(source: PlotOutlineRangeSource, range
   if (following) return expected.synopsis.slice(before[0].index, following.index).trim()
   const title = `# ${expected.writingLanguage === 'en-US' ? 'Plot Outline' : '情节大纲'}\n\n`
   const suffix = renderPlotOutlineSynopsis('', range.from - 1, expected).slice(title.length)
-  if (!expected.synopsis.startsWith(title) || !suffix || !expected.synopsis.endsWith(suffix)) throw new Error('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
+  if (!expected.synopsis.startsWith(title) || !suffix || !expected.synopsis.endsWith(suffix)
+    || !coverageNotesMatch(expected.synopsis, range.from - 1, expected.totalChapters)) throw new Error('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
   const prefix = expected.synopsis.slice(title.length, -suffix.length).trim()
   if (!prefix || renderPlotOutlineSynopsis(prefix, range.from - 1, expected) !== expected.synopsis) throw new Error('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
   return prefix
