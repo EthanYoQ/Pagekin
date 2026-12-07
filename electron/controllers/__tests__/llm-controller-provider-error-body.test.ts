@@ -174,6 +174,15 @@ describe('connection test shows the provider reply without flooding the message'
     expect(result.error).toContain('{"padding":"ppp')
   })
 
+  it.each(PROTOCOLS)('%s: a long reply whose error is a list shows that list', async protocol => {
+    respondWith(502, JSON.stringify({ padding: 'p'.repeat(10_000), error: ['quota exceeded'] }))
+
+    const result = await testConnection(protocol)
+
+    expect(result.error).toContain('HTTP 502')
+    expect(result.error).toContain('["quota exceeded"]')
+  })
+
   it.each(PROTOCOLS)('%s: an overlong upstream error is itself cut to the shared limit', async protocol => {
     const message = 'q'.repeat(5_000)
     respondWith(400, JSON.stringify({ padding: 'p'.repeat(10_000), error: message }))
