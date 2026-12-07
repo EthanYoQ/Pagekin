@@ -94,3 +94,17 @@ it('重新打开作品后来源没变：继续导入的起点保留 prepared 收
   expect((await invokeDb('db:import-run-start-resume', RUN, '继续导入')).success).toBe(true)
   expect(ImportRunRepository.getEffectReceipt(RUN, 'blueprints', batchId)?.state).toBe('prepared')
 }, 60_000)
+
+it.each([
+  ['作品设定变了', () => { getProjectDb()!.prepare("UPDATE project_core SET global_guidance='改过' WHERE id='main'").run() }, null],
+  ['来源没变', () => {}, 'prepared'],
+] as const)('重启后第一个动作就是继续导入（%s）：起点不因生成服务还没就绪而失败', async (_label, change, expected) => {
+  await preparedBatch()
+  change()
+  reopen()
+
+  const started = await invokeDb('db:import-run-start-resume', RUN, '继续导入')
+  expect(started.failure).toBeUndefined()
+  expect(started.success).toBe(true)
+  expect(ImportRunRepository.getEffectReceipt(RUN, 'blueprints', batchId)?.state ?? null).toBe(expected)
+}, 60_000)

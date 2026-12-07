@@ -467,3 +467,11 @@ function forgeOtherOperation(db: import("better-sqlite3").Database, runId: strin
   db.prepare(`INSERT INTO generation_runs(run_id,open_key,binding_json,${columns.join(",")}) SELECT ?,?,json_remove(json_set(binding_json,'$.sourceManifest.operation',?),'$.sourceManifest.importSlotKey'),${columns.join(",")} FROM generation_runs WHERE run_id=?`)
     .run(`${runId}-other`, JSON.stringify([JSON.stringify(parts), root]), operation, runId)
 }
+it('#974 清空全部蓝图后，还没发请求的旧批次句柄不能再发请求', async () => {
+  const { f, execute, clearAll, old } = await blueprintImportWithOldBatch({})
+  clearAll()
+  const attempts = f.db.prepare('SELECT COUNT(*) FROM generation_attempts').pluck().get()
+
+  await expect(execute(old.handle)).rejects.toThrow('GENERATION_IMPORT_EFFECT_STALE')
+  expect(f.db.prepare('SELECT COUNT(*) FROM generation_attempts').pluck().get()).toBe(attempts)
+})

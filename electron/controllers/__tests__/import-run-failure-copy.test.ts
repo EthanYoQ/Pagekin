@@ -198,6 +198,8 @@ describe('仓储写好的导入说明登记成目录文案后逐字不变', () =
   it.each([
     ['GENERATION_IMPORT_EFFECT_SOURCE_CHANGED', 'error.importEffectSourceChanged', 'db:import-run-effect-receipt-prepare', prepareArgs, mocks.runs.prepareEffectReceipt],
     ['GENERATION_IMPORT_EFFECT_SOURCE_CHANGED', 'error.importEffectSourceChanged', 'db:import-run-effect-receipt-commit', commitArgs, mocks.runs.commitEffectReceipt],
+    ['GENERATION_IMPORT_EFFECT_MODEL_CHANGED', 'error.importEffectModelChanged', 'db:import-run-effect-receipt-prepare', prepareArgs, mocks.runs.prepareEffectReceipt],
+    ['GENERATION_IMPORT_EFFECT_MODEL_CHANGED', 'error.importEffectModelChanged', 'db:import-run-effect-receipt-commit', commitArgs, mocks.runs.commitEffectReceipt],
     ['GENERATION_IMPORT_EFFECT_STALE', 'error.importEffectStale', 'db:import-run-effect-receipt-prepare', prepareArgs, mocks.runs.prepareEffectReceipt],
     ['GENERATION_IMPORT_EFFECT_STALE', 'error.importEffectStale', 'db:import-run-effect-receipt-commit', commitArgs, mocks.runs.commitEffectReceipt],
   ] as const)('%s（%s）在 %s 通道返回登记码与可操作提示，不退回通用校验失败', async (code, key, channel, args, repository) => {

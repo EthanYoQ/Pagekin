@@ -346,7 +346,7 @@ const SOURCE_CHANGES = [
   }],
 ] as const
 
-it.each(SOURCE_CHANGES)('#1135 未提交批次完成期间%s改变：旧输出拒绝写入，「继续导入」只重跑这一批并提交，且回退来源后旧句柄仍不可提交', async (_label, mutateSource) => {
+it.each(SOURCE_CHANGES)('#1135 未提交批次完成期间%s改变：旧输出拒绝写入，「继续导入」只重跑这一批并提交，且回退来源后旧句柄仍不可提交', async (label, mutateSource) => {
   const f = importGenerationFixture(cleanup, 10)
   const secondBatch = f.chapters.slice(5)
   const slot = blueprintSlot(RUN, secondBatch)
@@ -357,7 +357,7 @@ it.each(SOURCE_CHANGES)('#1135 未提交批次完成期间%s改变：旧输出�
     { runId: RUN, stage: 'blueprints', batchId: slot.batchId, ...blueprintEffect(RUN, secondBatch)(oldHandle) },
     lease, Date.now(), f.owner.assertImportGenerationSources,
   )
-  expect(prepareOld(execution)).toThrow('GENERATION_IMPORT_EFFECT_SOURCE_CHANGED')
+  expect(prepareOld(execution)).toThrow(label.startsWith('模型') ? 'GENERATION_IMPORT_EFFECT_MODEL_CHANGED' : 'GENERATION_IMPORT_EFFECT_SOURCE_CHANGED')
   expect(ImportRunRepository.getEffectReceipt(RUN, 'blueprints', slot.batchId)).toBeNull()
   expect(blueprintChapters(f)).toEqual([1, 2, 3, 4, 5])
   ImportRunRepository.fail(RUN, 'blueprints', { code: 'GENERATION_IMPORT_EFFECT_SOURCE_CHANGED' }, execution)

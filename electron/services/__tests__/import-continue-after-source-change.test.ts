@@ -120,13 +120,16 @@ it('prepare 之后来源没变：「继续导入」直接提交冻结的结果�
   expect(f.db.prepare('SELECT COUNT(*) FROM blueprints').pluck().get()).toBe(10)
 }, 60_000)
 
-it('prepare 之后模型被删：「继续导入」报模型缺失，冻结的结果留着，模型恢复后直接提交', async () => {
+it('prepare 之后模型被删：「继续导入」在写入时报模型缺失，冻结的结果留着，模型恢复后直接提交', async () => {
   const f = importGenerationFixture(cleanup, 10)
   await preparedSecondBatch(f)
   fenceProjectSession(f.db)
   const missing = f.openOwner('epoch-2', () => null)
 
-  expect(() => startOrResume(missing, '继续导入')).toThrow('GENERATION_MODEL_MISSING')
+  const execution = startOrResume(missing, '继续导入')
+  expect(receiptOf(f.chapters.slice(5))?.state).toBe('prepared')
+  expect(() => ImportRunRepository.commitEffectReceipt(RUN, 'blueprints', blueprintSlot(RUN, f.chapters.slice(5)).batchId, execution, Date.now(),
+    (handle, slot) => missing.assertImportGenerationSources(handle, slot, true))).toThrow('GENERATION_MODEL_MISSING')
   expect(receiptOf(f.chapters.slice(5))?.state).toBe('prepared')
 
   fenceProjectSession(f.db)
@@ -185,6 +188,7 @@ it.each([
 
 it.each([
   ['依据的来源变了', 'GENERATION_IMPORT_EFFECT_SOURCE_CHANGED', (f: ImportGenerationFixture) => { f.db.prepare("UPDATE project_core SET global_guidance='改过' WHERE id='main'").run() }],
+  ['依据的模型设置变了', 'GENERATION_IMPORT_EFFECT_MODEL_CHANGED', () => { SOURCE_CHANGES[0][1]() }],
   ['这次运行已取消', 'GENERATION_IMPORT_EFFECT_STALE', (f: ImportGenerationFixture, handle: ReturnType<typeof openSlot>) => { f.owner.cancel(handle) }],
   ['结果被渲染端丢弃', 'GENERATION_IMPORT_EFFECT_STALE', (f: ImportGenerationFixture, handle: ReturnType<typeof openSlot>, artifactId: string) => { f.owner.discardCandidate(handle, artifactId) }],
 ] as const)('已请求的一批在 prepare 时%s：报 %s，「继续导入」只重跑这一批', async (_label, code, invalidate) => {
@@ -238,4 +242,19 @@ it.each([
   expect(f.spy).toHaveBeenCalledTimes(1)
   expect(ImportRunRepository.getEffectReceipt(RUN, stage, 'done')?.state).toBe('committed')
   expect(verifyM04ImportEffectLedger(f.db)).toBe(true)
+}, 60_000)
+
+it('prepared 收据本身损坏时，「继续导入」的起点不删它，写入时照常报收据损坏', async () => {
+  const f = importGenerationFixture(cleanup, 10)
+  await preparedSecondBatch(f)
+  const batchId = blueprintSlot(RUN, f.chapters.slice(5)).batchId
+  f.db.prepare("UPDATE import_run_receipts SET payload_hash=? WHERE run_id=? AND batch_id=?").run('0'.repeat(64), RUN, batchId)
+  f.db.prepare("UPDATE project_core SET global_guidance='改过' WHERE id='main'").run()
+  fenceProjectSession(f.db)
+  const owner = f.openOwner('epoch-2')
+
+  const execution = startOrResume(owner, '继续导入')
+  expect(f.db.prepare('SELECT state FROM import_run_receipts WHERE run_id=? AND batch_id=?').pluck().get(RUN, batchId)).toBe('prepared')
+  expect(() => ImportRunRepository.commitEffectReceipt(RUN, 'blueprints', batchId, execution, Date.now(),
+    (handle, slot) => owner.assertImportGenerationSources(handle, slot, true))).toThrow('IMPORT_RUN_RECEIPT_CORRUPT')
 }, 60_000)
