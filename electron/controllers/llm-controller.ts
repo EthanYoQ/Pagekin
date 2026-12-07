@@ -14,6 +14,7 @@ import { authorOwned, failureCode, type FailureCode, type WireFailure, type Wire
 import { isReasoningMapping, reasoningAdapterFitsProtocol } from '../../src/shared/reasoning-types'
 import { isLocalModelEndpoint } from '../../src/shared/provider-presets'
 import { modelProtocolTraits } from '../../src/shared/model-protocols'
+import { embeddingBaseUrlFor } from '../llm/openai-responses-provider'
 import { connectionFailureCode } from '../../src/shared/connection-failure'
 import { sameModelIdentity, withLearnedContextWindow } from '../../src/shared/model-profile-draft'
 import { assignStageModel, availableGenerationModelId, isModelStage, parseStageModelIds, removeModelFromStages } from '../../src/shared/model-stage-routing'
@@ -319,7 +320,7 @@ export function registerLLMController() {
         const embeddingProtocol = modelProtocolTraits(model.protocol).embedding
         if (embeddingProtocol === null) return testFailure(wireNote('error.connectionTestEmbeddingUnsupported'))
         const { generateEmbeddings } = await import('../embedding')
-        await generateEmbeddings(['hello'], embeddingProtocol, model, undefined, undefined, deadline.signal)
+        await generateEmbeddings(['hello'], embeddingProtocol, { ...model, baseUrl: embeddingBaseUrlFor(model.protocol, model.baseUrl) }, undefined, undefined, deadline.signal)
       } else {
         const res = await provider.generate(
           model,

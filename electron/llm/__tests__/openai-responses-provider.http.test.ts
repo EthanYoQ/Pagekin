@@ -116,7 +116,7 @@ describe('OpenAIResponsesProvider against a local Responses server', () => {
     })
   })
 
-  it('sends JSON mode as text.format, reasoning effort as reasoning.effort, and never fewer than 16 output tokens', async () => {
+  it('sends JSON mode as text.format, reasoning effort as reasoning.effort, and exactly the reserved output limit', async () => {
     const upstream = await listen((_req, res) => sendJson(res, 200, { status: 'completed', output: [message('{}')] }))
 
     await new OpenAIResponsesProvider().generate(profile(upstream.origin), [{ role: 'user', content: '只回 JSON' }], {
@@ -125,7 +125,7 @@ describe('OpenAIResponsesProvider against a local Responses server', () => {
     })
 
     const body = JSON.parse(upstream.requests[0].body)
-    expect(body).toMatchObject({ text: { format: { type: 'json_object' } }, reasoning: { effort: 'high' }, max_output_tokens: 16 })
+    expect(body).toMatchObject({ text: { format: { type: 'json_object' } }, reasoning: { effort: 'high' }, max_output_tokens: 4 })
     expect(body).not.toHaveProperty('temperature')
     expect(body).not.toHaveProperty('instructions')
   })
@@ -350,5 +350,114 @@ describe('OpenAIResponsesProvider against a local Responses server', () => {
 
     expect(configured.requests).toHaveLength(1)
     expect(elsewhere.requests).toEqual([])
+  })
+})
+
+describe('OpenAIResponsesProvider review round 1', () => {
+  it('keeps temperature for a request whose reasoning setting differs from the one that was rejected', async () => {
+    const upstream = await listen((_req, res, captured) => {
+      const body = JSON.parse(captured.body)
+      if ('temperature' in body && body.reasoning?.effort !== 'none') {
+        sendJson(res, 400, { error: { message: 'Unsupported parameter', type: 'invalid_request_error', param: 'temperature', code: 'unsupported_parameter' } })
+        return
+      }
+      sendJson(res, 200, { status: 'completed', output: [message('正文')] })
+    })
+    const model = { ...profile(upstream.origin), modelName: 'effort-scoped-model' }
+
+    await new OpenAIResponsesProvider().generate(model, [{ role: 'user', content: '写' }], {
+      temperature: 0.7, maxTokens: 64, reasoning: { adapter: 'openai-reasoning-effort', reasoningEffort: 'high' },
+    })
+    await new OpenAIResponsesProvider().generate(model, [{ role: 'user', content: '写' }], {
+      temperature: 0.7, maxTokens: 64, reasoning: { adapter: 'openai-reasoning-effort', reasoningEffort: 'none' },
+    })
+
+    expect(upstream.requests.map(request => 'temperature' in JSON.parse(request.body))).toEqual([true, false, true])
+  })
+
+  it('reports an out-of-range temperature instead of silently dropping it', async () => {
+    const upstream = await listen((_req, res) => sendJson(res, 400, {
+      error: { message: 'Invalid temperature', type: 'invalid_request_error', param: 'temperature', code: 'decimal_above_max_value' },
+    }))
+
+    const response = await new OpenAIResponsesProvider().generate({ ...profile(upstream.origin), modelName: 'range-model' }, [{ role: 'user', content: '写' }], { temperature: 3, maxTokens: 64 })
+
+    expect(response).toMatchObject({ success: false, error: 'LLM_REQUEST_FAILED', httpFailure: { status: 400 } })
+    expect(upstream.requests).toHaveLength(1)
+  })
+
+  it('reports a 200 body that is not JSON as the endpoint reply', async () => {
+    const upstream = await listen((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html' })
+      res.end('<html>gateway</html>')
+    })
+
+    const response = await new OpenAIResponsesProvider().generate(profile(upstream.origin), [{ role: 'user', content: '写' }], { temperature: 0.7, maxTokens: 64 })
+
+    expect(response).toMatchObject({ success: false, error: 'LLM_REQUEST_FAILED', httpFailure: { status: 200, body: '<html>gateway</html>' } })
+  })
+
+  it.each([
+    ['response.incomplete whose response says completed', event('response.incomplete', { response: { status: 'completed', usage } })],
+    ['response.completed whose response says incomplete', event('response.completed', { response: { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, usage } })],
+  ])('does not finish %s as a normal stop', async (_name, frame) => {
+    const { callbacks } = await streamFrom([event('response.output_text.delta', { delta: '半句' }), frame])
+
+    expect(callbacks.onDone).toHaveBeenCalledTimes(1)
+    expect(callbacks.onDone.mock.calls[0][2]).not.toBe('stop')
+  })
+
+  it.each([
+    ['a failed status', event('response.completed', { response: { status: 'failed', error: { message: 'boom' } } })],
+    ['an error object', event('response.completed', { response: { status: 'completed', error: { message: 'boom' } } })],
+  ])('fails the stream when the terminal response carries %s', async (_name, frame) => {
+    const { callbacks } = await streamFrom([event('response.output_text.delta', { delta: '半句' }), frame])
+
+    expect(callbacks.onDone).not.toHaveBeenCalled()
+    expect(callbacks.onError).toHaveBeenCalledWith('LLM_STREAM_PROVIDER_ERROR', '半句', undefined)
+  })
+
+  it.each([
+    ['only in the terminal response', [], '完整正文。'],
+    ['beyond the last delta', [event('response.output_text.delta', { delta: '完整' })], '完整正文。'],
+    ['matching the deltas', [event('response.output_text.delta', { delta: '完整正文。' })], '完整正文。'],
+  ])('returns the text that arrives %s', async (_name, deltas, expected) => {
+    const { callbacks } = await streamFrom([...deltas, event('response.completed', { response: { status: 'completed', output: [message('完整正文。')] } })])
+
+    expect(callbacks.onDone).toHaveBeenCalledWith(expected, undefined, 'stop')
+    expect(callbacks.onChunk.mock.calls.map(([chunk]) => chunk).join('')).toBe(expected)
+  })
+
+  it('stops at cancellation even when later events arrive in the same read', async () => {
+    const upstream = await listen((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.end([
+        event('response.output_text.delta', { delta: '一' }),
+        event('response.output_text.delta', { delta: '二' }),
+        event('response.completed', { response: { status: 'completed' } }),
+      ].join(''))
+    })
+    const controller = new AbortController()
+    const callbacks = streamCallbacks()
+    callbacks.onChunk.mockImplementation(() => controller.abort())
+
+    await new OpenAIResponsesProvider().generateStream(profile(upstream.origin), [{ role: 'user', content: '写' }], {
+      temperature: 0.7, maxTokens: 64, signal: controller.signal, visibleOnly: true, ...callbacks,
+    })
+
+    expect(callbacks.onChunk).toHaveBeenCalledTimes(1)
+    expect(callbacks.onDone).not.toHaveBeenCalled()
+    expect(callbacks.onError.mock.calls[0][0]).toBe('LLM_CANCELLED')
+  })
+
+  it('surfaces a failure to read a rejected request body instead of reusing the consumed response', async () => {
+    const upstream = await listen((_req, res) => {
+      res.writeHead(400, { 'Content-Type': 'application/json', 'Content-Length': '500' })
+      res.write('{"error":')
+      setTimeout(() => res.destroy(), 20)
+    })
+
+    await expect(new OpenAIResponsesProvider().generate(profile(upstream.origin), [{ role: 'user', content: '写' }], { temperature: 0.7, maxTokens: 64 }))
+      .rejects.not.toThrow('Body is unusable')
   })
 })

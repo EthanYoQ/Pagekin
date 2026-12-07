@@ -1,6 +1,5 @@
 import type { VerifiedReasoningMapping } from './reasoning-types'
 import { isReasoningMapping, reasoningAdapterFitsProtocol } from './reasoning-types'
-import { isModelProtocol, MODEL_PROTOCOL_TRAITS } from './model-protocols'
 
 export interface ModelPreset {
   name: string
@@ -539,7 +538,13 @@ function catalogModel(preset: ProviderPreset, modelName: string): ModelPreset | 
 }
 
 function presetServesProtocol(preset: ProviderPreset, protocol: unknown): boolean {
-  return isModelProtocol(protocol) && MODEL_PROTOCOL_TRAITS[protocol].family === preset.protocol
+  return protocol === preset.protocol || (protocol === 'openai-responses' && preset.provider === 'openai')
+}
+
+function presetLookupBaseUrl(profile: ModelCapabilityProfile): unknown {
+  return profile.protocol === 'openai-responses' && typeof profile.baseUrl === 'string'
+    ? profile.baseUrl.trim().replace(/\/+$/u, '').replace(/\/responses$/u, '')
+    : profile.baseUrl
 }
 
 function matchesBudgetCapabilityEndpoint(preset: ProviderPreset, baseUrl: unknown): boolean {
@@ -559,7 +564,7 @@ export function resolveModelProfileBudgetCapabilities(
 
   const protocol = profile.protocol
   const modelName = profile.modelName.trim()
-  const preset = BUILTIN_PRESETS.find(candidate => presetServesProtocol(candidate, protocol) && matchesBudgetCapabilityEndpoint(candidate, profile.baseUrl))
+  const preset = BUILTIN_PRESETS.find(candidate => presetServesProtocol(candidate, protocol) && matchesBudgetCapabilityEndpoint(candidate, presetLookupBaseUrl(profile)))
   if (
     !preset
   ) return undefined
@@ -589,10 +594,10 @@ export function resolveModelProfileCapabilities(
   const protocol = profile.protocol
   const modelName = profile.modelName.trim()
   const preset = BUILTIN_PRESETS.find(candidate => presetServesProtocol(candidate, protocol)
-    && normalizedOfficialBaseUrl(profile.baseUrl) === normalizedOfficialBaseUrl(candidate.baseUrl))
+    && normalizedOfficialBaseUrl(presetLookupBaseUrl(profile)) === normalizedOfficialBaseUrl(candidate.baseUrl))
   if (
     !preset
-    || normalizedOfficialBaseUrl(profile.baseUrl) !== normalizedOfficialBaseUrl(preset.baseUrl)
+    || normalizedOfficialBaseUrl(presetLookupBaseUrl(profile)) !== normalizedOfficialBaseUrl(preset.baseUrl)
   ) {
     return undefined
   }
@@ -605,7 +610,7 @@ export function resolveModelProfileStructuredOutput(profile: ModelCapabilityProf
   if (typeof profile.protocol !== 'string' || typeof profile.modelName !== 'string') return undefined
   const modelName = profile.modelName.trim()
   const preset = BUILTIN_PRESETS.find(candidate => presetServesProtocol(candidate, profile.protocol)
-    && normalizedOfficialBaseUrl(profile.baseUrl) === normalizedOfficialBaseUrl(candidate.baseUrl))
+    && normalizedOfficialBaseUrl(presetLookupBaseUrl(profile)) === normalizedOfficialBaseUrl(candidate.baseUrl))
   return preset ? catalogModel(preset, modelName)?.structuredOutput : undefined
 }
 
@@ -626,7 +631,7 @@ export function resolveModelProfileReasoningMapping(
   const protocol = profile.protocol
   const modelName = profile.modelName.trim()
   const preset = BUILTIN_PRESETS.find(candidate => presetServesProtocol(candidate, protocol)
-    && normalizedOfficialBaseUrl(profile.baseUrl) === normalizedOfficialBaseUrl(candidate.baseUrl))
+    && normalizedOfficialBaseUrl(presetLookupBaseUrl(profile)) === normalizedOfficialBaseUrl(candidate.baseUrl))
   if (!preset) return undefined
 
   const mapping = catalogModel(preset, modelName)

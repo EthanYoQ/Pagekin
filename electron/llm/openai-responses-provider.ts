@@ -5,11 +5,9 @@ import { VisibleStreamFilter } from './visible-stream'
 import { StreamTransportDiagnostics } from './transport-diagnostics'
 import { providerFailureCode } from './provider-context-length'
 
-const MIN_OUTPUT_TOKENS = 16
-
 const temperatureRejectedBy = new Set<string>()
 
-export function resolveOpenAIResponsesUrl(baseUrl: string): string {
+function responsesApiRoot(baseUrl: string): URL {
   const endpoint = new URL(baseUrl.trim())
   let configuredPath = endpoint.pathname.replace(/\/+$/u, '')
   for (const suffix of ['/responses', '/chat/completions', '/chat']) {
@@ -18,8 +16,23 @@ export function resolveOpenAIResponsesUrl(baseUrl: string): string {
       break
     }
   }
-  endpoint.pathname = `${configuredPath || '/v1'}/responses`
+  endpoint.pathname = configuredPath || '/v1'
+  return endpoint
+}
+
+export function resolveOpenAIResponsesUrl(baseUrl: string): string {
+  const endpoint = responsesApiRoot(baseUrl)
+  endpoint.pathname = `${endpoint.pathname}/responses`
   return endpoint.toString()
+}
+
+export function embeddingBaseUrlFor(protocol: unknown, baseUrl: string): string {
+  if (protocol !== 'openai-responses') return baseUrl
+  try {
+    return responsesApiRoot(baseUrl).toString()
+  } catch {
+    return baseUrl
+  }
 }
 
 type JsonRecord = Record<string, unknown>
@@ -101,7 +114,7 @@ function toResponsesInput(messages: Array<{ role: string; content: string }>): {
 function rejectsTemperature(responseBody: string): boolean {
   try {
     const error = JSON.parse(responseBody)?.error
-    return isRecord(error) && error.param === 'temperature'
+    return isRecord(error) && error.param === 'temperature' && error.code === 'unsupported_parameter'
   } catch {
     return false
   }
@@ -127,7 +140,7 @@ export class OpenAIResponsesProvider implements ILLMProvider {
     const body: JsonRecord = {
       model: model.modelName,
       input,
-      max_output_tokens: Math.max(MIN_OUTPUT_TOKENS, opts.maxTokens ?? model.maxTokens),
+      max_output_tokens: opts.maxTokens ?? model.maxTokens,
       store: false,
       stream,
     }
@@ -145,7 +158,7 @@ export class OpenAIResponsesProvider implements ILLMProvider {
     stream: boolean,
   ): Promise<Response> {
     const url = resolveOpenAIResponsesUrl(model.baseUrl)
-    const endpointModel = `${url} ${model.modelName}`
+    const endpointModel = `${url} ${model.modelName} ${opts.reasoning?.adapter === 'openai-reasoning-effort' ? opts.reasoning.reasoningEffort : ''}`
     const post = (sendTemperature: boolean) => fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${model.apiKey}` },
@@ -158,9 +171,8 @@ export class OpenAIResponsesProvider implements ILLMProvider {
     const response = await post(sentTemperature)
     if (response.status !== 400 || !sentTemperature) return response
 
-    let responseBody: string
-    try { responseBody = await response.text() } catch { return response }
-    if (!rejectsTemperature(responseBody)) return new Response(responseBody, { status: 400 })
+    const responseBody = await response.text()
+    if (!rejectsTemperature(responseBody)) return new Response(responseBody, { status: 400, statusText: response.statusText, headers: response.headers })
 
     opts.signal?.throwIfAborted()
     const retried = await post(false)
@@ -176,7 +188,13 @@ export class OpenAIResponsesProvider implements ILLMProvider {
       return { success: false, content: '', finishReason: 'error', error: 'LLM_REQUEST_FAILED', httpFailure: { status: res.status, body: text } }
     }
 
-    const data: unknown = await res.json()
+    const body = await res.text()
+    let data: unknown
+    try {
+      data = JSON.parse(body)
+    } catch {
+      return { success: false, content: '', finishReason: 'error', error: 'LLM_REQUEST_FAILED', httpFailure: { status: res.status, body } }
+    }
     const response = isRecord(data) ? data : {}
     const content = this.stripThinking(outputText(response))
     const finishReason = finishReasonOf(response, response.status, false)
@@ -226,6 +244,7 @@ export class OpenAIResponsesProvider implements ILLMProvider {
       let sawRefusal = false
       let finishReason: LLMFinishReason = 'unknown'
       let fatalError: string | null = null
+      let streamedText = ''
 
       const emitReasoning = (text: string) => {
         reasoning(text)
@@ -237,6 +256,7 @@ export class OpenAIResponsesProvider implements ILLMProvider {
       }
 
       const emitText = (text: string) => {
+        streamedText += text
         inBandReasoning.push(text)
         if (opts.visibleOnly) {
           const chunk = visible.push(text)
@@ -252,6 +272,14 @@ export class OpenAIResponsesProvider implements ILLMProvider {
 
       const finish = (response: unknown, eventStatus: 'completed' | 'incomplete') => {
         const final = isRecord(response) ? response : {}
+        if (final.status === 'failed' || (final.error !== undefined && final.error !== null)) {
+          fatalError = 'LLM_STREAM_PROVIDER_ERROR'
+          return
+        }
+        const terminalText = outputText(final)
+        if (terminalText.length > streamedText.length && terminalText.startsWith(streamedText)) {
+          emitText(terminalText.slice(streamedText.length))
+        }
         const reported = readUsage(final.usage)
         if (reported) {
           opts.onUsageEvidence?.({
@@ -261,12 +289,12 @@ export class OpenAIResponsesProvider implements ILLMProvider {
           })
           usage = completeUsage(reported)
         }
-        finishReason = finishReasonOf(final, final.status ?? eventStatus, sawRefusal)
+        finishReason = finishReasonOf(final, eventStatus === 'incomplete' ? 'incomplete' : final.status ?? eventStatus, sawRefusal)
         finished = true
       }
 
       const processEvent = (data: string) => {
-        if (fatalError || finished) return
+        if (fatalError || finished || opts.signal.aborted) return
         const json = data.trim()
         if (!json) return
 
@@ -378,6 +406,7 @@ export class OpenAIResponsesProvider implements ILLMProvider {
         fullText += closeTag
       }
 
+      opts.signal.throwIfAborted()
       transport.completed()
       opts.onDone(opts.visibleOnly ? visible.text : this.stripThinking(fullText), usage, finishReason)
     } catch (error) {

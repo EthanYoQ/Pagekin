@@ -8,6 +8,7 @@ import { GlobalConfig } from '../../src/shared/ipc-channels'
 import { isProjectSessionContext } from '../../src/shared/project-session-context'
 import { hasRequiredApiKey } from '../../src/shared/provider-presets'
 import { modelProtocolTraits, type EmbeddingProtocol } from '../../src/shared/model-protocols'
+import { embeddingBaseUrlFor } from '../llm/openai-responses-provider'
 import type { EmbeddingModel } from '../../src/shared/embedding-options'
 import { resolveRerankConfig, type RerankConfig } from '../../src/shared/rerank-config'
 import { isRerankFailure } from '../../src/shared/knowledge-ranking'
@@ -111,7 +112,7 @@ export function getEmbeddingConfig(): { protocol: EmbeddingProtocol; model: Embe
   if (protocol === null) return null
   return {
     protocol,
-    model: { provider: model.provider ?? '', baseUrl: model.baseUrl ?? '', apiKey: model.apiKey ?? '', modelName: model.modelName, embeddingOptions: model.embeddingOptions },
+    model: { provider: model.provider ?? '', baseUrl: embeddingBaseUrlFor(model.protocol, model.baseUrl ?? ''), apiKey: model.apiKey ?? '', modelName: model.modelName, embeddingOptions: model.embeddingOptions },
   }
 }
 
