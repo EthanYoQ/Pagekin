@@ -210,4 +210,12 @@ describe('仓储写好的导入说明登记成目录文案后逐字不变', () =
     expect(shownFor(result, 'zh-CN')).not.toBe(CHECK_FAILED['zh-CN'])
     expect(shownFor(result, 'en-US')).not.toBe(CHECK_FAILED['en-US'])
   })
+
+  it('继续导入的起点因模型缺失失败时，显示模型缺失的登记文案，不退回通用校验失败', async () => {
+    mocks.runs.startOrResume.mockImplementation(() => { throw new Error('GENERATION_MODEL_MISSING') })
+    const result = await received('db:import-run-start-resume', ['run', 'owner', PATH])
+    expect(result.failure).toEqual({ code: 'GENERATION_MODEL_MISSING' })
+    expect(shownFor(result, 'zh-CN')).toBe(zhCN['error.generationModelMissing'])
+    expect(shownFor(result, 'en-US')).toBe(enUS['error.generationModelMissing'])
+  })
 })

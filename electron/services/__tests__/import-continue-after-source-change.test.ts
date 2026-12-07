@@ -3,7 +3,7 @@ import { fenceProjectSession } from '../../database'
 import { ImportRunRepository } from '../../repositories/import-run-repository'
 import { verifyM04ImportEffectLedger } from '../../migrations/m04-import-effect-ledger'
 import type { ImportRunChapterSnapshot, ImportRunExecutionLease } from '../../../src/shared/import-run'
-import { blueprintEffect, blueprintSlot, commitSlot, generateSlot, importGenerationFixture, model, openSlot, runBlueprints, runGlobal, runStyle, stop, type ImportGenerationFixture } from './import-generation-fixture'
+import { blueprintEffect, blueprintSlot, commitSlot, generateSlot, globalEffect, importGenerationFixture, model, openSlot, runBlueprints, runGlobal, runStyle, stop, styleEffect, type ImportGenerationFixture } from './import-generation-fixture'
 
 vi.mock('../../database', async importOriginal => ({ ...await importOriginal<typeof import('../../database')>(), getProjectDb: vi.fn(), getCurrentProjectPath: vi.fn() }))
 const cleanup: (() => void)[] = []
@@ -209,4 +209,33 @@ it.each([
   await continueImport(f, f.owner, [f.chapters.slice(0, 5), batch])
   expect(f.spy).toHaveBeenCalledTimes(1)
   expect(f.db.prepare('SELECT COUNT(*) FROM blueprints').pluck().get()).toBe(10)
+}, 60_000)
+
+it.each([
+  ['global', async () => {}, (f: ImportGenerationFixture) => globalEffect(f, RUN)],
+  ['style', async (f: ImportGenerationFixture) => { await runGlobal(f) }, () => styleEffect],
+] as const)('%s 阶段 prepare 之后来源变了：prepare 不写作品数据，重启后点一次「继续导入」只重跑这一步', async (stage, before, effectOf) => {
+  const f = importGenerationFixture(cleanup, 5)
+  await before(f)
+  const execution = ImportRunRepository.startOrResume(RUN, '合成执行器').execution
+  const slot = { runId: RUN, stage, batchId: 'done' }
+  const { handle, receipt } = generateSlot(f, slot, execution)
+  expect((await receipt).outcome.status).toBe('completed')
+  const untouched = otherEffects(f)
+  ImportRunRepository.prepareEffectReceipt({ ...slot, ...effectOf(f)(handle) }, execution, Date.now(), f.owner.assertImportGenerationSources)
+  expect(otherEffects(f)).toEqual(untouched)
+  SOURCE_CHANGES[0][1]()
+  fenceProjectSession(f.db)
+  const owner = f.openOwner('epoch-2')
+  f.spy.mockClear()
+
+  const resumed = startOrResume(owner, '继续导入')
+  expect(ImportRunRepository.getEffectReceipt(RUN, stage, 'done')).toBeNull()
+  const next = generateSlot(f, slot, resumed, owner)
+  expect((await next.receipt).outcome.status).toBe('completed')
+  commitSlot(f, slot, resumed, effectOf(f)(next.handle), owner)
+
+  expect(f.spy).toHaveBeenCalledTimes(1)
+  expect(ImportRunRepository.getEffectReceipt(RUN, stage, 'done')?.state).toBe('committed')
+  expect(verifyM04ImportEffectLedger(f.db)).toBe(true)
 }, 60_000)
