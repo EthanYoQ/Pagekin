@@ -8,9 +8,19 @@ const isRecord = (value: unknown): value is JsonRecord =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
 function shown(body: string): string {
-  if (body.length <= SHOWN_BODY_LIMIT) return body
-  const end = /[\uD800-\uDBFF]/u.test(body[SHOWN_BODY_LIMIT - 1]!) ? SHOWN_BODY_LIMIT - 1 : SHOWN_BODY_LIMIT
-  return `${body.slice(0, end)}…`
+  const text = body.trim()
+  if (text.length <= SHOWN_BODY_LIMIT) return text
+  const cut = SHOWN_BODY_LIMIT - 1
+  const end = /[\uD800-\uDBFF]/u.test(text[cut - 1]!) ? cut - 1 : cut
+  return `${text.slice(0, end)}…`
+}
+
+function parsedJson(body: string): unknown {
+  try {
+    return JSON.parse(body)
+  } catch {
+    return undefined
+  }
 }
 
 export function requestFailed(status: number, body: string): LLMResponse {
@@ -19,17 +29,11 @@ export function requestFailed(status: number, body: string): LLMResponse {
 
 export async function readProviderJson(res: Response): Promise<{ ok: true; data: JsonRecord } | { ok: false; failure: LLMResponse }> {
   const body = await res.text()
-  if (!res.ok) return { ok: false, failure: requestFailed(res.status, body) }
-  let data: unknown
-  try {
-    data = JSON.parse(body)
-  } catch {
-    return { ok: false, failure: requestFailed(res.status, body) }
-  }
-  if (!isRecord(data)) return { ok: false, failure: requestFailed(res.status, body) }
-  const { error } = data
-  if (error !== undefined && error !== null) {
-    return { ok: false, failure: requestFailed(res.status, typeof error === 'string' ? error : JSON.stringify(error)) }
-  }
-  return { ok: true, data }
+  const data = parsedJson(body)
+  const error = isRecord(data) ? data.error : undefined
+  if (res.ok && isRecord(data) && !error) return { ok: true, data }
+  const detail = error && body.trim().length > SHOWN_BODY_LIMIT
+    ? typeof error === 'string' ? error : JSON.stringify(error)
+    : body
+  return { ok: false, failure: requestFailed(res.status, detail) }
 }
