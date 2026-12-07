@@ -216,7 +216,7 @@ it.each(clearStates)('#974 清空全部蓝图后，没提交的旧批次（%s）
   clearAll()
 
   expect(ImportRunRepository.getEffectReceipt(runId, 'blueprints', slotOf(oldBatch).batchId)).toBeNull()
-  expect(() => prepare(oldBatch, old.handle)).toThrow('GENERATION_IMPORT_EFFECT_SOURCE_CHANGED')
+  expect(() => prepare(oldBatch, old.handle)).toThrow('GENERATION_IMPORT_EFFECT_STALE')
   expect(f.owner.readImportGeneration(slotOf(oldBatch))).toBeNull()
 })
 it.each(clearStates)('#974 清空全部蓝图后，没提交的旧批次（%s）同一批次重新开一次运行', async (_label, state) => {

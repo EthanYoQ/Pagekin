@@ -193,16 +193,20 @@ describe('仓储写好的导入说明登记成目录文案后逐字不变', () =
     expect(mocks.inspection.consume).not.toHaveBeenCalled()
   })
 
+  const prepareArgs = [{ runId: 'run', stage: 'blueprints', batchId: 'b1' }, EXEC, PATH]
+  const commitArgs = ['run', 'blueprints', 'b1', EXEC, PATH]
   it.each([
-    ['db:import-run-effect-receipt-prepare', [{ runId: 'run', stage: 'blueprints', batchId: 'b1' }, EXEC, PATH], mocks.runs.prepareEffectReceipt],
-    ['db:import-run-effect-receipt-commit', ['run', 'blueprints', 'b1', EXEC, PATH], mocks.runs.commitEffectReceipt],
-  ] as const)('%s 遇到 GENERATION_IMPORT_EFFECT_SOURCE_CHANGED 时返回登记码与可操作提示，不退回通用校验失败', async (channel, args, repository) => {
-    repository.mockImplementation(() => { throw new Error('GENERATION_IMPORT_EFFECT_SOURCE_CHANGED') })
+    ['GENERATION_IMPORT_EFFECT_SOURCE_CHANGED', 'error.importEffectSourceChanged', 'db:import-run-effect-receipt-prepare', prepareArgs, mocks.runs.prepareEffectReceipt],
+    ['GENERATION_IMPORT_EFFECT_SOURCE_CHANGED', 'error.importEffectSourceChanged', 'db:import-run-effect-receipt-commit', commitArgs, mocks.runs.commitEffectReceipt],
+    ['GENERATION_IMPORT_EFFECT_STALE', 'error.importEffectStale', 'db:import-run-effect-receipt-prepare', prepareArgs, mocks.runs.prepareEffectReceipt],
+    ['GENERATION_IMPORT_EFFECT_STALE', 'error.importEffectStale', 'db:import-run-effect-receipt-commit', commitArgs, mocks.runs.commitEffectReceipt],
+  ] as const)('%s（%s）在 %s 通道返回登记码与可操作提示，不退回通用校验失败', async (code, key, channel, args, repository) => {
+    repository.mockImplementation(() => { throw new Error(code) })
     const result = await received(channel, args)
     expect(result.success).toBe(false)
-    expect(result.failure).toEqual({ code: 'GENERATION_IMPORT_EFFECT_SOURCE_CHANGED' })
-    expect(shownFor(result, 'zh-CN')).toBe(zhCN['error.importEffectSourceChanged'])
-    expect(shownFor(result, 'en-US')).toBe(enUS['error.importEffectSourceChanged'])
+    expect(result.failure).toEqual({ code })
+    expect(shownFor(result, 'zh-CN')).toBe(zhCN[key])
+    expect(shownFor(result, 'en-US')).toBe(enUS[key])
     expect(shownFor(result, 'zh-CN')).not.toBe(CHECK_FAILED['zh-CN'])
     expect(shownFor(result, 'en-US')).not.toBe(CHECK_FAILED['en-US'])
   })

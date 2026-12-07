@@ -308,7 +308,7 @@ it('#1008 清空后旧请求先结束、再点「继续导入」：晚到的结�
   const oldEffect = { runId: RUN, stage: 'blueprints' as const, batchId: old.slot.batchId, ...blueprintEffect(RUN, f.chapters.slice(5))(old.handle) }
   const prepareOld = (execution: typeof old.execution) => () => ImportRunRepository.prepareEffectReceipt(oldEffect, execution, Date.now(), f.owner.assertImportGenerationSources)
   expect(prepareOld(old.execution)).toThrow('IMPORT_RUN_EXECUTION_STALE')
-  expect(prepareOld(ImportRunRepository.startOrResume(RUN, '继续导入的执行者').execution)).toThrow('GENERATION_IMPORT_EFFECT_SOURCE_CHANGED')
+  expect(prepareOld(ImportRunRepository.startOrResume(RUN, '继续导入的执行者').execution)).toThrow('GENERATION_IMPORT_EFFECT_STALE')
   expect(effects(f)).toEqual(before)
   const resumed = await continueAfterClear(f)
 
@@ -369,9 +369,8 @@ it.each(SOURCE_CHANGES)('#1135 未提交批次完成期间%s改变：旧输出�
   const newHandle = openSlot(f, slot, resumedExecution)
   expect(newHandle.runId).not.toBe(oldHandle.runId)
 
-  // 回退到旧来源后，已被取代的旧句柄依然不能通过校验写入
   revert()
-  expect(prepareOld(resumedExecution)).toThrow('GENERATION_IMPORT_EFFECT_SOURCE_CHANGED')
+  expect(prepareOld(resumedExecution)).toThrow('GENERATION_IMPORT_EFFECT_STALE')
   expect(ImportRunRepository.getEffectReceipt(RUN, 'blueprints', slot.batchId)).toBeNull()
 
   mutateSource(f)
@@ -403,7 +402,7 @@ it.each(SOURCE_CHANGES)('#1135 0 次请求的未提交批次在%s改变后，「
   expect(newHandle.runId).not.toBe(oldHandle.runId)
 
   await expect(f.owner.executeImportGeneration({ execution: resumedExecution, handle: oldHandle, ordinal: 0, task: blueprintTask }))
-    .rejects.toThrow('GENERATION_IMPORT_EFFECT_SOURCE_CHANGED')
+    .rejects.toThrow('GENERATION_IMPORT_EFFECT_STALE')
 
   expect((await f.owner.executeImportGeneration({ execution: resumedExecution, handle: newHandle, ordinal: 0, task: blueprintTask })).outcome.status).toBe('completed')
   commitSlot(f, slot, resumedExecution, blueprintEffect(RUN, secondBatch)(newHandle))
