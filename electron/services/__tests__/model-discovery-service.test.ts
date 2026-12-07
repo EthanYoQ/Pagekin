@@ -135,6 +135,12 @@ describe('ModelDiscoveryService', () => {
       }
     })
 
+    it('Responses 协议的本机档案存成 /v1/responses 时，照样从同一台本机取运行窗口', async () => {
+      const fetchImpl = routed({ '/api/ps': { models: [{ name: 'qwen2.5:latest', model: 'qwen2.5:latest', context_length: 8_192 }] } })
+      await expect(service(fetchImpl).discoverLocalContextWindow(ollama({ protocol: 'openai-responses', baseUrl: 'http://localhost:11434/v1/responses' }))).resolves.toBe(8_192)
+      expect(fetchImpl.mock.calls[0][0]).toBe('http://localhost:11434/api/ps')
+    })
+
     it('云端服务商和非 OpenAI 协议的档案不发请求', async () => {
       const fetchImpl = routed({})
       await expect(service(fetchImpl).discoverLocalContextWindow(profile({ baseUrl: 'https://example.test/v1' }))).resolves.toBeNull()

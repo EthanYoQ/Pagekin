@@ -471,4 +471,26 @@ describe('OpenAIResponsesProvider review round 1', () => {
     expect(callbacks.onDone).not.toHaveBeenCalled()
     expect(callbacks.onError).toHaveBeenCalledWith('LLM_STREAM_INVALID', undefined, undefined)
   })
+
+  it.each([
+    ['a completed status with an error object', { status: 'completed', output: [message('正文')], error: { message: 'boom' } }],
+    ['only an error object', { error: { message: 'boom' } }],
+    ['a failed status', { status: 'failed', error: { message: 'boom' } }],
+  ])('reports a 200 body with %s as a failed request', async (_name, body) => {
+    const upstream = await listen((_req, res) => sendJson(res, 200, body))
+
+    const response = await new OpenAIResponsesProvider().generate(profile(upstream.origin), [{ role: 'user', content: '写' }], { temperature: 0.7, maxTokens: 64 })
+
+    expect(response).toMatchObject({ success: false, finishReason: 'error', error: 'LLM_REQUEST_FAILED' })
+  })
+
+  it('keeps a streamed refusal out of the prose and finishes as content_filter', async () => {
+    const { callbacks } = await streamFrom([
+      event('response.refusal.delta', { delta: '不能写' }),
+      event('response.completed', { response: { status: 'completed' } }),
+    ])
+
+    expect(callbacks.onChunk).not.toHaveBeenCalled()
+    expect(callbacks.onDone).toHaveBeenCalledWith('', undefined, 'content_filter')
+  })
 })

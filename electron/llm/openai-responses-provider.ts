@@ -198,7 +198,7 @@ export class OpenAIResponsesProvider implements ILLMProvider {
     }
     const response = isRecord(data) ? data : {}
     const content = this.stripThinking(outputText(response))
-    const finishReason = finishReasonOf(response, response.status, false)
+    const finishReason = response.error !== undefined && response.error !== null ? 'error' : finishReasonOf(response, response.status, false)
     const usage = completeUsage(readUsage(response.usage))
 
     if (finishReason === 'stop') return { success: true, content, finishReason, usage }
