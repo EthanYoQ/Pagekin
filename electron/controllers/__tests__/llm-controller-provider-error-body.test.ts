@@ -55,6 +55,13 @@ const errorJson = (protocol: ModelProtocol, message: string) => {
   return { id: 'x', padding, error: { code: 'quota_exceeded', message } }
 }
 
+const SUCCESS_REPLY: Record<ModelProtocol, object> = {
+  openai: { choices: [{ message: { content: 'hello' }, finish_reason: 'stop' }] },
+  anthropic: { content: [{ type: 'text', text: 'hello' }], stop_reason: 'end_turn' },
+  gemini: { candidates: [{ content: { parts: [{ text: 'hello' }] }, finishReason: 'STOP' }] },
+  'openai-responses': { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'hello' }] }] },
+}
+
 function respondWith(status: number, body: string) {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { status, headers: { 'content-type': 'text/html' } })))
 }
@@ -83,8 +90,34 @@ describe('connection test shows the provider reply without flooding the message'
 
     expect(result.success).toBe(false)
     expect(result.error).toContain('HTTP 502')
-    expect(result.error).toContain('<!DOCTYPE html><html><head><title>Relay login</title>')
-    expect(result.error!.length).toBeLessThan(SHOWN_LIMIT + 200)
+    expect(result.error).toContain(`${HTML_PAGE.slice(0, SHOWN_LIMIT - 1)}…`)
+    expect(result.error).not.toContain(HTML_PAGE.slice(0, SHOWN_LIMIT))
+  })
+
+  it.each(PROTOCOLS)('%s: a long non-2xx JSON reply shows the upstream error even behind long fields', async protocol => {
+    respondWith(400, JSON.stringify(errorJson(protocol, 'upstream rejects the request body')))
+
+    const result = await testConnection(protocol)
+
+    expect(result.error).toContain('HTTP 400')
+    expect(result.error).toContain('upstream rejects the request body')
+  })
+
+  it.each(PROTOCOLS)('%s: leading blank padding does not push a short reply out of view', async protocol => {
+    respondWith(502, `${' \n'.repeat(1_500)}{"error":"gateway is warming up"}`)
+
+    const result = await testConnection(protocol)
+
+    expect(result.error).toContain('{"error":"gateway is warming up"}')
+  })
+
+  it.each(PROTOCOLS)('%s: the cut never splits a character outside the basic plane', async protocol => {
+    respondWith(502, '\u{1F600}'.repeat(1_500))
+
+    const result = await testConnection(protocol)
+
+    expect(result.error).toContain('\u{1F600}…')
+    expect(result.error).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/)
   })
 
   it.each(PROTOCOLS)('%s: a long non-JSON 200 reply shows its start and is cut to the shared limit', async protocol => {
@@ -94,8 +127,34 @@ describe('connection test shows the provider reply without flooding the message'
 
     expect(result.success).toBe(false)
     expect(result.error).toContain('HTTP 200')
-    expect(result.error).toContain('<title>Relay login</title>')
-    expect(result.error!.length).toBeLessThan(SHOWN_LIMIT + 200)
+    expect(result.error).toContain(`${HTML_PAGE.slice(0, SHOWN_LIMIT - 1)}…`)
+    expect(result.error).not.toContain(HTML_PAGE.slice(0, SHOWN_LIMIT))
+  })
+
+  it.each(PROTOCOLS)('%s: a 200 JSON reply that is not an object is shown as returned', async protocol => {
+    respondWith(200, '["relay maintenance"]')
+
+    const result = await testConnection(protocol)
+
+    expect(result.error).toContain('HTTP 200')
+    expect(result.error).toContain('["relay maintenance"]')
+  })
+
+  it.each(PROTOCOLS)('%s: a 200 reply whose error is a plain string shows that string', async protocol => {
+    respondWith(200, JSON.stringify({ padding: 'p'.repeat(10_000), error: 'relay token expired' }))
+
+    const result = await testConnection(protocol)
+
+    expect(result.error).toContain('HTTP 200')
+    expect(result.error).toContain('relay token expired')
+  })
+
+  it.each(PROTOCOLS)('%s: a normal reply with an empty error marker still connects', async protocol => {
+    respondWith(200, JSON.stringify({ ...SUCCESS_REPLY[protocol], error: '' }))
+
+    const result = await testConnection(protocol)
+
+    expect(result).toEqual({ success: true })
   })
 
   it.each(PROTOCOLS)('%s: a 200 reply carrying an error shows the upstream error even behind long fields', async protocol => {
