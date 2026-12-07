@@ -163,7 +163,7 @@ describe('ModelDiscoveryService', () => {
     expect(result.models[1]).not.toHaveProperty('capabilities')
     const selected = applyModelProfileSelection(profile({ baseUrl: 'https://example.test/v1', maxTokens: 16000 }),
       { modelName: result.models[0].value }, result.models[0].capabilities)
-    const post = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ choices: [] }) })
+    const post = vi.fn().mockResolvedValue({ ok: true, text: async () => JSON.stringify({ choices: [] }) })
     vi.stubGlobal('fetch', post)
     await new OpenAIProvider().generate(selected, [], resolveGenerationParameters(selected, {}))
     const body = JSON.parse(post.mock.calls[0][1].body)
