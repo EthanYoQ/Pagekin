@@ -5,6 +5,7 @@ import type {
   ModelDiscoveryResult,
 } from '../../src/shared/ipc-channels'
 import { isLocalModelEndpoint } from '../../src/shared/provider-presets'
+import { modelProtocolTraits } from '../../src/shared/model-protocols'
 import { failedAtProxy } from '../network-proxy'
 
 interface ModelDiscoveryServiceDependencies {
@@ -32,10 +33,11 @@ function resolveOpenAIModelsUrl(baseUrl: string): string {
   const endpoint = new URL(baseUrl.trim())
   let configuredPath = endpoint.pathname.replace(/\/+$/u, '')
 
-  if (configuredPath.endsWith('/chat/completions')) {
-    configuredPath = configuredPath.slice(0, -'/chat/completions'.length)
-  } else if (configuredPath.endsWith('/chat')) {
-    configuredPath = configuredPath.slice(0, -'/chat'.length)
+  for (const suffix of ['/responses', '/chat/completions', '/chat']) {
+    if (configuredPath.endsWith(suffix)) {
+      configuredPath = configuredPath.slice(0, -suffix.length)
+      break
+    }
   }
   if (!configuredPath) configuredPath = '/v1'
 
@@ -249,7 +251,7 @@ export class ModelDiscoveryService {
   constructor(private readonly dependencies: ModelDiscoveryServiceDependencies = {}) {}
 
   async discoverLocalContextWindow(model: LocalContextWindowRequest): Promise<number | null> {
-    if (model.protocol !== 'openai' || !isLocalModelEndpoint(model)) return null
+    if (modelProtocolTraits(model.protocol).family !== 'openai' || !isLocalModelEndpoint(model)) return null
     const abortController = new AbortController()
     const timeout = setTimeout(() => abortController.abort(), this.dependencies.timeoutMs ?? DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS)
     const requestJson = async (nativePath: string, body?: unknown): Promise<Record<string, unknown>> => {
@@ -283,8 +285,9 @@ export class ModelDiscoveryService {
     const abortController = new AbortController()
     const timeout = setTimeout(() => abortController.abort(), timeoutMs)
 
+    const family = modelProtocolTraits(model.protocol).family
     try {
-      if (model.protocol === 'anthropic') {
+      if (family === 'anthropic') {
         const requestUrl = resolveAnthropicModelsUrl(model.baseUrl)
         if (urlContainsCredential(requestUrl, model.apiKey)) {
           return { success: false, reason: 'invalid_response' }
@@ -320,7 +323,7 @@ export class ModelDiscoveryService {
         return { success: true, models: parsed.models }
       }
 
-      if (model.protocol === 'gemini') {
+      if (family === 'gemini') {
         const requestUrl = resolveGeminiModelsUrl(model.baseUrl)
         if (urlContainsCredential(requestUrl, model.apiKey)) {
           return { success: false, reason: 'invalid_response' }

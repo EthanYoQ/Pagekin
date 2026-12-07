@@ -201,6 +201,26 @@ describe('ModelDiscoveryService', () => {
     expect(JSON.stringify([log.mock.calls, warn.mock.calls, error.mock.calls])).not.toContain(credential)
   })
 
+  it.each([
+    ['', '/v1/models'],
+    ['/v1', '/v1/models'],
+    ['/v1/responses', '/v1/models'],
+    ['/relay/v1/responses/', '/relay/v1/models'],
+  ])('lists Responses-protocol models at the same /models endpoint (base path "%s")', async (path, expectedPath) => {
+    const credential = crypto.randomUUID()
+    const requests: Array<{ url: string; authorization: string }> = []
+    const baseUrl = await listen(createServer((request, response) => {
+      requests.push({ url: request.url ?? '', authorization: String(request.headers.authorization ?? '') })
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ data: [{ id: 'gpt-5.5' }] }))
+    }))
+
+    const result = await new ModelDiscoveryService().discoverModels(profile({ protocol: 'openai-responses', apiKey: credential, baseUrl: `${baseUrl}${path}` }))
+
+    expect(requests).toEqual([{ url: expectedPath, authorization: `Bearer ${credential}` }])
+    expect(result).toEqual({ success: true, models: [{ id: 'gpt-5.5', name: 'gpt-5.5', value: 'gpt-5.5' }] })
+  })
+
   it('uses the current Gemini form and keeps its credential in the request header', async () => {
     const credential = crypto.randomUUID()
     let requestUrl = ''

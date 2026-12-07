@@ -1,5 +1,6 @@
 import type { VerifiedReasoningMapping } from './reasoning-types'
 import { isReasoningMapping, reasoningAdapterFitsProtocol } from './reasoning-types'
+import { isModelProtocol, MODEL_PROTOCOL_TRAITS } from './model-protocols'
 
 export interface ModelPreset {
   name: string
@@ -537,6 +538,10 @@ function catalogModel(preset: ProviderPreset, modelName: string): ModelPreset | 
     ?? preset.retiredModels?.find(candidate => candidate.name === modelName)
 }
 
+function presetServesProtocol(preset: ProviderPreset, protocol: unknown): boolean {
+  return isModelProtocol(protocol) && MODEL_PROTOCOL_TRAITS[protocol].family === preset.protocol
+}
+
 function matchesBudgetCapabilityEndpoint(preset: ProviderPreset, baseUrl: unknown): boolean {
   const endpoint = normalizedOfficialBaseUrl(baseUrl)
   if (!endpoint) return false
@@ -554,7 +559,7 @@ export function resolveModelProfileBudgetCapabilities(
 
   const protocol = profile.protocol
   const modelName = profile.modelName.trim()
-  const preset = BUILTIN_PRESETS.find(candidate => candidate.protocol === protocol && matchesBudgetCapabilityEndpoint(candidate, profile.baseUrl))
+  const preset = BUILTIN_PRESETS.find(candidate => presetServesProtocol(candidate, protocol) && matchesBudgetCapabilityEndpoint(candidate, profile.baseUrl))
   if (
     !preset
   ) return undefined
@@ -583,11 +588,10 @@ export function resolveModelProfileCapabilities(
 
   const protocol = profile.protocol
   const modelName = profile.modelName.trim()
-  const preset = BUILTIN_PRESETS.find(candidate => candidate.protocol === protocol
+  const preset = BUILTIN_PRESETS.find(candidate => presetServesProtocol(candidate, protocol)
     && normalizedOfficialBaseUrl(profile.baseUrl) === normalizedOfficialBaseUrl(candidate.baseUrl))
   if (
     !preset
-    || preset.protocol !== protocol
     || normalizedOfficialBaseUrl(profile.baseUrl) !== normalizedOfficialBaseUrl(preset.baseUrl)
   ) {
     return undefined
@@ -600,7 +604,7 @@ export function resolveModelProfileCapabilities(
 export function resolveModelProfileStructuredOutput(profile: ModelCapabilityProfile): boolean | undefined {
   if (typeof profile.protocol !== 'string' || typeof profile.modelName !== 'string') return undefined
   const modelName = profile.modelName.trim()
-  const preset = BUILTIN_PRESETS.find(candidate => candidate.protocol === profile.protocol
+  const preset = BUILTIN_PRESETS.find(candidate => presetServesProtocol(candidate, profile.protocol)
     && normalizedOfficialBaseUrl(profile.baseUrl) === normalizedOfficialBaseUrl(candidate.baseUrl))
   return preset ? catalogModel(preset, modelName)?.structuredOutput : undefined
 }
@@ -621,13 +625,13 @@ export function resolveModelProfileReasoningMapping(
 
   const protocol = profile.protocol
   const modelName = profile.modelName.trim()
-  const preset = BUILTIN_PRESETS.find(candidate => candidate.protocol === protocol
+  const preset = BUILTIN_PRESETS.find(candidate => presetServesProtocol(candidate, protocol)
     && normalizedOfficialBaseUrl(profile.baseUrl) === normalizedOfficialBaseUrl(candidate.baseUrl))
   if (!preset) return undefined
 
   const mapping = catalogModel(preset, modelName)
     ?.reasoningMapping
-  if (!mapping) return undefined
+  if (!mapping || !reasoningAdapterFitsProtocol(protocol, mapping.adapter)) return undefined
   return {
     adapter: mapping.adapter,
     supportedEfforts: [...mapping.supportedEfforts],

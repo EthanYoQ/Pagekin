@@ -126,6 +126,18 @@ describe('provider catalog', () => {
     expect(resolveModelProfileBudgetCapabilities(legacy)).toEqual({ contextWindowTokens: 1_000_000, maxOutputTokens: 384_000 })
   })
 
+  it('gives a Responses profile on an official OpenAI-family endpoint the same model facts, but only reasoning it can send', () => {
+    const openai = { provider: 'openai', protocol: 'openai', baseUrl: 'https://api.openai.com', modelName: 'gpt-4.1' }
+    const responses = { ...openai, protocol: 'openai-responses' }
+    expect(resolveModelProfileBudgetCapabilities(openai)).toBeDefined()
+    expect(resolveModelProfileBudgetCapabilities(responses)).toEqual(resolveModelProfileBudgetCapabilities(openai))
+    expect(resolveModelProfileCapabilities(responses)).toEqual(resolveModelProfileCapabilities(openai))
+
+    const deepseek = { provider: 'deepseek', protocol: 'openai', baseUrl: 'https://api.deepseek.com', modelName: 'deepseek-v4-flash' }
+    expect(resolveModelProfileReasoningMapping(deepseek)?.adapter).toBe('deepseek-v4-thinking')
+    expect(resolveModelProfileReasoningMapping({ ...deepseek, protocol: 'openai-responses' })).toBeUndefined()
+  })
+
   it('does not grant DeepSeek facts to other endpoints, protocols or models', () => {
     const profile = { provider: 'deepseek', protocol: 'openai', baseUrl: 'https://api.deepseek.com/v1', modelName: 'deepseek-v4-flash' }
     for (const overrides of [

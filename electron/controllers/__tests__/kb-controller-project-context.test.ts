@@ -442,6 +442,23 @@ describe('knowledge-base controller project context guard', () => {
     })
   })
 
+  it.each([
+    ['openai-responses', 'openai'],
+    ['openai', 'openai'],
+    ['gemini', 'gemini'],
+    ['anthropic', null],
+  ])('embeds with a %s profile through the %s embeddings protocol', (protocol, expected) => {
+    mocks.readJsonFile.mockImplementation((filePath: string, fallback: unknown) => {
+      if (filePath === 'global.json') return { defaultEmbeddingModelId: 'embedding-model' }
+      if (filePath === 'models.json') {
+        return [{ id: 'embedding-model', provider: 'custom', protocol, baseUrl: 'https://relay.example/v1', apiKey: 'k', modelName: 'embed', purposes: ['embedding'] }]
+      }
+      return fallback
+    })
+
+    expect(getEmbeddingConfig()?.protocol ?? null).toBe(expected)
+  })
+
   it('reports embeddings as unconfigured for a default profile saved without purposes', async () => {
     useDefaultGenerationModel()
 
