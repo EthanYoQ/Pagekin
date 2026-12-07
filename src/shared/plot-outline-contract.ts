@@ -191,12 +191,35 @@ export function plotOutlineCoverageNote(coveredTo: number, totalChapters: number
 }
 
 const NUMBER_SLOT = '\u0000'
-const COVERAGE_NOTE_LINE = new RegExp(`^(?:${Object.values(COVERAGE_NOTE)
-  .map(note => note(NUMBER_SLOT, NUMBER_SLOT).replace(/[.*+?^${}()|[\]\\]/gu, '\\$&').replaceAll(NUMBER_SLOT, '\\d+'))
-  .join('|')})$`, 'u')
+const COVERAGE_NOTE_LINES = Object.values(COVERAGE_NOTE).map(note => new RegExp(
+  `^${note(NUMBER_SLOT, NUMBER_SLOT).replace(/[.*+?^${}()|[\]\\]/gu, '\\$&').replaceAll(NUMBER_SLOT, '(\\d+)')}$`, 'u'))
+
+function coverageNoteCounts(line: string): { coveredTo: number; totalChapters: number } | null {
+  for (const pattern of COVERAGE_NOTE_LINES) {
+    const match = pattern.exec(line)
+    if (match) return { coveredTo: Number(match[1]), totalChapters: Number(match[2]) }
+  }
+  return null
+}
 
 export function isPlotOutlineCoverageNote(line: string): boolean {
-  return COVERAGE_NOTE_LINE.test(line)
+  return coverageNoteCounts(line) !== null
+}
+
+function withOutgrownCoverageNotesRefreshed(expected: PlotOutlineRangeSource, coveredTo: number, suffix: string): string {
+  const lines = expected.synopsis.split('\n')
+  const noteCoveredTo = (line: string) => {
+    const note = coverageNoteCounts(line.replace(/\r$/u, ''))
+    return note?.totalChapters === expected.totalChapters ? note.coveredTo : null
+  }
+  if (!lines.some(line => (noteCoveredTo(line) ?? coveredTo) < coveredTo)) return expected.synopsis
+  const kept: string[] = []
+  for (const line of lines) {
+    const noted = noteCoveredTo(line)
+    if (noted === null || noted > coveredTo) kept.push(line)
+    else while (kept.length && !kept.at(-1)!.trim()) kept.pop()
+  }
+  return `${kept.join('\n').trimEnd()}${suffix ? `\n\n${suffix}` : ''}`
 }
 
 export function renderPlotOutlineSynopsis(body: string, coveredTo: number, expected: Pick<ProjectCoreSynopsisExpected, 'totalChapters' | 'writingLanguage'>): string {
@@ -250,9 +273,10 @@ export function plotOutlineConfirmedPrefix(expected: PlotOutlineRangeSource, ran
   if (following) return expected.synopsis.slice(before[0].index, following.index).trim()
   const title = `# ${expected.writingLanguage === 'en-US' ? 'Plot Outline' : '情节大纲'}\n\n`
   const suffix = renderPlotOutlineSynopsis('', range.from - 1, expected).slice(title.length)
-  if (!expected.synopsis.startsWith(title) || !suffix || !expected.synopsis.endsWith(suffix)) throw new Error('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
-  const prefix = expected.synopsis.slice(title.length, -suffix.length).trim()
-  if (!prefix || renderPlotOutlineSynopsis(prefix, range.from - 1, expected) !== expected.synopsis) throw new Error('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
+  const synopsis = withOutgrownCoverageNotesRefreshed(expected, range.from - 1, suffix)
+  if (!synopsis.startsWith(title) || !suffix || !synopsis.endsWith(suffix)) throw new Error('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
+  const prefix = synopsis.slice(title.length, -suffix.length).trim()
+  if (!prefix || renderPlotOutlineSynopsis(prefix, range.from - 1, expected) !== synopsis) throw new Error('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
   return prefix
 }
 
