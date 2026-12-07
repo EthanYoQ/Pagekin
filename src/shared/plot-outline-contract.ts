@@ -243,7 +243,7 @@ function coverageNotesMatch(synopsis: string, lastChapter: number, totalChapters
     || line.note.totalChapters === totalChapters && line.note.coveredTo <= lastChapter)
 }
 
-function withOutgrownCoverageNotesRefreshed<T extends PlotOutlineRangeSource>(expected: T): T {
+export function plotOutlineWithOutgrownNotesRefreshed<T extends PlotOutlineRangeSource>(expected: T): T {
   const lines = parseOutlineLines(expected.synopsis)
   const entries = lines.flatMap(line => line.kind === 'entry' ? [line.entry] : [])
   const notes = lines.flatMap(line => line.kind === 'note' ? [line.note] : [])
@@ -320,7 +320,7 @@ export function plotOutlineSourceInvalidText(synopsis: string, locale: Locale): 
 }
 
 export function plotOutlineConfirmedPrefix(source: PlotOutlineRangeSource, range: PlotOutlineRange): string {
-  const expected = withOutgrownCoverageNotesRefreshed(source)
+  const expected = plotOutlineWithOutgrownNotesRefreshed(source)
   const entries = headings(expected.synopsis)
   if (chapterOrderIssue(entries)) throw new Error('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
   if (entries.some(entry => entry.from < range.from && entry.to >= range.from || entry.from <= range.to && entry.to > range.to))
@@ -395,7 +395,7 @@ function stripStandardTitle(text: string, title: string): string {
 }
 
 export function renderPlotOutlineRange(body: string, range: PlotOutlineRange, source: PlotOutlineRangeSource): string {
-  const expected = withOutgrownCoverageNotesRefreshed(source)
+  const expected = plotOutlineWithOutgrownNotesRefreshed(source)
   plotOutlineConfirmedPrefix(expected, range)
   const entries = headings(expected.synopsis)
   if (!entries.length) return renderPlotOutlineSynopsis(body, range.to, expected)

@@ -455,6 +455,7 @@ describe('chapter Markdown outline contract', () => {
       const { ai, author, note, title, expected } = book('zh-CN')
       const all = Array.from({ length: 21 }, (_, index) => index + 4)
       const source = expected(`${title}\n\n${ai(1, 2, 3)}\n\n${note(3)}\n\n${author(...all)}`)
+      expect(outlineProgress(source.synopsis, null, 'zh-CN', 24)).toEqual({ kind: 'complete' })
       const saved = renderPlotOutlineRange(ai(2), { from: 2, to: 2 }, source)
       expect(saved).toBe(`${title}\n\n${ai(1, 2, 3)}\n\n${author(...all)}`)
       expect(outlineProgress(saved, null, 'zh-CN', 24)).toEqual({ kind: 'complete' })
