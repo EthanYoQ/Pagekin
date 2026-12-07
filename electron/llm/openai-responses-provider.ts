@@ -5,30 +5,18 @@ import { VisibleStreamFilter } from './visible-stream'
 import { StreamTransportDiagnostics } from './transport-diagnostics'
 import { providerFailureCode } from './provider-context-length'
 import { MAX_STREAM_EVENT_CHARS } from './anthropic-provider'
+import { responsesApiRoot, responsesApiUrl } from '../../src/shared/model-protocols'
 
 const temperatureRejectedBy = new Set<string>()
 
-function responsesApiRoot(baseUrl: string): { endpoint: URL; root: string } {
-  const endpoint = new URL(baseUrl.trim())
-  const configuredPath = endpoint.pathname.replace(/\/+$/u, '')
-  if (configuredPath.endsWith('/responses')) return { endpoint, root: configuredPath.slice(0, -'/responses'.length) }
-  const chatSuffix = ['/chat/completions', '/chat'].find(suffix => configuredPath.endsWith(suffix))
-  const root = chatSuffix ? configuredPath.slice(0, -chatSuffix.length) : configuredPath
-  return { endpoint, root: root || '/v1' }
-}
-
 export function resolveOpenAIResponsesUrl(baseUrl: string): string {
-  const { endpoint, root } = responsesApiRoot(baseUrl)
-  endpoint.pathname = `${root}/responses`
-  return endpoint.toString()
+  return responsesApiUrl(baseUrl, 'responses').toString()
 }
 
 export function embeddingBaseUrlFor(protocol: unknown, baseUrl: string): string {
   if (protocol !== 'openai-responses') return baseUrl
   try {
-    const { endpoint, root } = responsesApiRoot(baseUrl)
-    endpoint.pathname = root || '/'
-    return endpoint.toString().replace(/\/$/u, '')
+    return responsesApiRoot(baseUrl).toString().replace(/\/$/u, '')
   } catch {
     return baseUrl
   }

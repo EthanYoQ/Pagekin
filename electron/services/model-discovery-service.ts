@@ -5,7 +5,7 @@ import type {
   ModelDiscoveryResult,
 } from '../../src/shared/ipc-channels'
 import { isLocalModelEndpoint } from '../../src/shared/provider-presets'
-import { modelProtocolTraits } from '../../src/shared/model-protocols'
+import { modelProtocolTraits, responsesApiUrl } from '../../src/shared/model-protocols'
 import { failedAtProxy } from '../network-proxy'
 
 interface ModelDiscoveryServiceDependencies {
@@ -29,22 +29,23 @@ function containsControlCharacter(value: string): boolean {
   return false
 }
 
-function resolveOpenAIModelsUrl(baseUrl: string): string {
+function resolveOpenAIChatModelsUrl(baseUrl: string): URL {
   const endpoint = new URL(baseUrl.trim())
   let configuredPath = endpoint.pathname.replace(/\/+$/u, '')
 
-  if (configuredPath.endsWith('/responses')) {
-    configuredPath = configuredPath.slice(0, -'/responses'.length)
-  } else {
-    if (configuredPath.endsWith('/chat/completions')) {
-      configuredPath = configuredPath.slice(0, -'/chat/completions'.length)
-    } else if (configuredPath.endsWith('/chat')) {
-      configuredPath = configuredPath.slice(0, -'/chat'.length)
-    }
-    if (!configuredPath) configuredPath = '/v1'
+  if (configuredPath.endsWith('/chat/completions')) {
+    configuredPath = configuredPath.slice(0, -'/chat/completions'.length)
+  } else if (configuredPath.endsWith('/chat')) {
+    configuredPath = configuredPath.slice(0, -'/chat'.length)
   }
+  if (!configuredPath) configuredPath = '/v1'
 
   endpoint.pathname = `${configuredPath}/models`
+  return endpoint
+}
+
+function resolveOpenAIModelsUrl(protocol: unknown, baseUrl: string): string {
+  const endpoint = protocol === 'openai-responses' ? responsesApiUrl(baseUrl, 'models') : resolveOpenAIChatModelsUrl(baseUrl)
   endpoint.search = ''
   endpoint.hash = ''
   endpoint.username = ''
@@ -88,8 +89,8 @@ function resolveAnthropicModelsUrl(baseUrl: string): string {
   return endpoint.toString()
 }
 
-function resolveNativeUrl(baseUrl: string, nativePath: string): string {
-  const endpoint = new URL(resolveOpenAIModelsUrl(baseUrl))
+function resolveNativeUrl(protocol: unknown, baseUrl: string, nativePath: string): string {
+  const endpoint = new URL(resolveOpenAIModelsUrl(protocol, baseUrl))
   endpoint.pathname = `${endpoint.pathname.replace(/(?:\/v1)?\/models$/u, '')}${nativePath}`
   return endpoint.toString()
 }
@@ -258,7 +259,7 @@ export class ModelDiscoveryService {
     const abortController = new AbortController()
     const timeout = setTimeout(() => abortController.abort(), this.dependencies.timeoutMs ?? DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS)
     const requestJson = async (nativePath: string, body?: unknown): Promise<Record<string, unknown>> => {
-      const response = await (this.dependencies.fetchImpl ?? fetch)(resolveNativeUrl(model.baseUrl, nativePath), {
+      const response = await (this.dependencies.fetchImpl ?? fetch)(resolveNativeUrl(model.protocol, model.baseUrl, nativePath), {
         method: body === undefined ? 'GET' : 'POST',
         redirect: 'error',
         signal: abortController.signal,
@@ -360,7 +361,7 @@ export class ModelDiscoveryService {
         return { success: true, models: parsed.models }
       }
 
-      const requestUrl = resolveOpenAIModelsUrl(model.baseUrl)
+      const requestUrl = resolveOpenAIModelsUrl(model.protocol, model.baseUrl)
       if (urlContainsCredential(requestUrl, model.apiKey)) {
         return { success: false, reason: 'invalid_response' }
       }

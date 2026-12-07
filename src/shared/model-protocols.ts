@@ -34,3 +34,19 @@ export function isModelProtocol(value: unknown): value is ModelProtocol {
 export function modelProtocolTraits(protocol: unknown): ModelProtocolTraits {
   return MODEL_PROTOCOL_TRAITS[isModelProtocol(protocol) ? protocol : 'openai']
 }
+
+const RESPONSES_ENDPOINT_SUFFIXES = ['/responses', '/chat/completions', '/chat'] as const
+
+export function responsesApiRoot(baseUrl: string): URL {
+  const root = new URL(baseUrl.trim())
+  const path = root.pathname.replace(/\/+$/u, '')
+  const suffix = RESPONSES_ENDPOINT_SUFFIXES.find(candidate => path.endsWith(candidate))
+  root.pathname = suffix ? path.slice(0, -suffix.length) || '/' : path || '/v1'
+  return root
+}
+
+export function responsesApiUrl(baseUrl: string, resource: 'responses' | 'models'): URL {
+  const url = responsesApiRoot(baseUrl)
+  url.pathname = `${url.pathname.replace(/\/$/u, '')}/${resource}`
+  return url
+}
