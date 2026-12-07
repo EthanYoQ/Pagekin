@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { OpenAIResponsesProvider, resolveOpenAIResponsesUrl } from '../openai-responses-provider'
 import { LLMFactory } from '../llm-factory'
+import { MAX_STREAM_EVENT_CHARS } from '../anthropic-provider'
 import type { ModelProfile } from '../../../src/shared/ipc-channels'
 
 interface Captured { method?: string; url?: string; headers: IncomingMessage['headers']; body: string }
@@ -459,5 +460,15 @@ describe('OpenAIResponsesProvider review round 1', () => {
 
     await expect(new OpenAIResponsesProvider().generate(profile(upstream.origin), [{ role: 'user', content: '写' }], { temperature: 0.7, maxTokens: 64 }))
       .rejects.not.toThrow('Body is unusable')
+  })
+
+  it.each([
+    ['a single line', [event('response.output_text.delta', { delta: 'x'.repeat(MAX_STREAM_EVENT_CHARS + 1) })]],
+    ['data lines joined into one event', [`data: {"type":"response.output_text.delta","delta":"${'x'.repeat(MAX_STREAM_EVENT_CHARS - 100)}"\n${Array.from({ length: 60 }, () => 'data:').join('\n')}\ndata: }\n\n`]],
+  ])('fails the stream when %s grows beyond the retention bound', async (_name, frames) => {
+    const { callbacks } = await streamFrom([...frames, event('response.completed', { response: { status: 'completed' } })])
+
+    expect(callbacks.onDone).not.toHaveBeenCalled()
+    expect(callbacks.onError).toHaveBeenCalledWith('LLM_STREAM_INVALID', undefined, undefined)
   })
 })

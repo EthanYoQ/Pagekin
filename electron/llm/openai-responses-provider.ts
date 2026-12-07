@@ -4,6 +4,7 @@ import type { LLMFinishReason, ModelProfile, TokenUsage } from '../../src/shared
 import { VisibleStreamFilter } from './visible-stream'
 import { StreamTransportDiagnostics } from './transport-diagnostics'
 import { providerFailureCode } from './provider-context-length'
+import { MAX_STREAM_EVENT_CHARS } from './anthropic-provider'
 
 const temperatureRejectedBy = new Set<string>()
 
@@ -240,6 +241,7 @@ export class OpenAIResponsesProvider implements ILLMProvider {
       let isThinking = false
       let lineBuffer = ''
       let dataLines: string[] = []
+      let eventChars = 0
       let finished = false
       let sawRefusal = false
       let finishReason: LLMFinishReason = 'unknown'
@@ -344,6 +346,7 @@ export class OpenAIResponsesProvider implements ILLMProvider {
         if (line === '') {
           if (dataLines.length > 0) processEvent(dataLines.join('\n'))
           dataLines = []
+          eventChars = 0
           return
         }
         if (line.startsWith(':')) return
@@ -352,6 +355,11 @@ export class OpenAIResponsesProvider implements ILLMProvider {
         if (field !== 'data') return
         let value = colon === -1 ? '' : line.slice(colon + 1)
         if (value.startsWith(' ')) value = value.slice(1)
+        eventChars += value.length + 1
+        if (eventChars > MAX_STREAM_EVENT_CHARS) {
+          fatalError = 'LLM_STREAM_INVALID'
+          return
+        }
         dataLines.push(value)
       }
 
@@ -371,6 +379,10 @@ export class OpenAIResponsesProvider implements ILLMProvider {
           if (fatalError || finished) break
         }
         lineBuffer = lineBuffer.slice(consumed)
+        if (!fatalError && lineBuffer.length > MAX_STREAM_EVENT_CHARS) {
+          fatalError = 'LLM_STREAM_INVALID'
+          return
+        }
         if (final && !fatalError && !finished) {
           if (lineBuffer) processLine(lineBuffer)
           lineBuffer = ''
