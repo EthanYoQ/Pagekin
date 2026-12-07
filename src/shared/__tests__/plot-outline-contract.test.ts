@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { validPlotOutlineEntry, plotOutlineConfirmedPrefix, plotOutlineRangeEffect, renderPlotOutlineRange, renderPlotOutlineSynopsis, validPlotOutlineAuthorPrefix, isPlotOutlineCoverageNote,
-  plotOutlineNextChapter, plotOutlineRequestContract, derivePlotOutlineCursor, plotOutlineRecoveryDraft, PLOT_OUTLINE_CONTENT, PLOT_OUTLINE_PROTOCOL } from '../plot-outline-contract'
+  plotOutlineNextChapter, plotOutlineLastChapter, plotOutlineRequestContract, derivePlotOutlineCursor, plotOutlineRecoveryDraft, PLOT_OUTLINE_CONTENT, PLOT_OUTLINE_PROTOCOL } from '../plot-outline-contract'
 import { outlineProgress } from '../plot-outline-checkpoint'
 import type { ProjectCoreSynopsisExpected } from '../../../electron/repositories/project-core-repository'
 import { synopsisForDraftChapter } from '../../services/workflows/commands/generate-draft.command'
@@ -331,6 +331,72 @@ describe('chapter Markdown outline contract', () => {
     it('没有序章时前缀仍为空', () => {
       expect(request('# 情节大纲\n\n## 第1章：旧\n旧事。')).toBe('【已接受大纲前缀】\n\n【已接受大纲前缀结束】')
       expect(request('')).toBe('【已接受大纲前缀】\n\n【已接受大纲前缀结束】')
+    })
+  })
+
+  describe('AI 分批生成后作者在末尾手写后续章节（#1140）', () => {
+    const book = (language: 'zh-CN' | 'en-US') => {
+      const zh = language === 'zh-CN'
+      const entry = (n: number, who: string) => zh ? `## 第${n}章：${who}${n}\n${who}写的第${n}章。` : `## Chapter ${n}: ${who} ${n}\n${who} wrote chapter ${n}.`
+      const ai = (...numbers: number[]) => numbers.map(n => entry(n, zh ? 'AI' : 'Model')).join('\n\n')
+      const author = (...numbers: number[]) => numbers.map(n => entry(n, zh ? '作者' : 'Author')).join('\n\n')
+      const note = (n: number) => zh ? `> 本大纲已覆盖至第 ${n} 章（全书 24 章），其余章节将在后续批次继续生成。` : `> This outline covers chapters 1-${n} of 24; the remaining chapters will be generated in later batches.`
+      const title = zh ? '# 情节大纲' : '# Plot Outline'
+      const expected = (synopsis: string): ProjectCoreSynopsisExpected => ({ synopsis, premise: '前提', charactersArch: '角色', worldbuilding: '世界',
+        genre: '悬疑', totalChapters: 24, wordsPerChapter: 2000, writingLanguage: language, plotStructure: 'three_act', narrativePov: 'third_limited', globalGuidance: '' })
+      const generated = renderPlotOutlineRange(ai(1, 2, 3), { from: 1, to: 3 }, expected(''))
+      return { ai, author, note, title, expected, generated }
+    }
+    const shapes = (language: 'zh-CN' | 'en-US') => {
+      const { author, note, generated } = book(language)
+      return {
+        '手写章接在分批说明之后': `${generated}\n\n${author(4, 5)}`,
+        '手写章插在分批说明之前': generated.replace(`\n\n${note(3)}`, `\n\n${author(4, 5)}\n\n${note(3)}`),
+      }
+    }
+    const cases = (['zh-CN', 'en-US'] as const).flatMap(language => Object.entries(shapes(language)).map(([shape, synopsis]) => [language, shape, synopsis] as const))
+
+    it.each(cases)('%s，%s：默认从第 6 章续写，大纲算写到第 5 章，不报切开章节或说明对不上', (language, _shape, synopsis) => {
+      const { generated, note } = book(language)
+      expect(generated.endsWith(note(3))).toBe(true)
+      const source = { synopsis, totalChapters: 24, writingLanguage: language }
+      expect(plotOutlineNextChapter(source)).toBe(6)
+      expect(outlineProgress(synopsis, null, language, 24)).toEqual({ kind: 'partial', coveredTo: 5, total: 24 })
+      expect(plotOutlineRangeEffect(source, { from: 6, to: 8 })).toEqual({ kind: 'continue', after: 5 })
+    })
+
+    it.each(cases)('%s，%s：续写第 6–8 章后手写章逐字保留，旧说明换成唯一一条新说明，下一批从第 9 章起', (language, _shape, synopsis) => {
+      const { ai, author, note, title, expected } = book(language)
+      const source = expected(synopsis)
+      expect(plotOutlineConfirmedPrefix(source, { from: 6, to: 8 })).toBe(`${ai(1, 2, 3)}\n\n${author(4, 5)}`)
+      const saved = renderPlotOutlineRange(ai(6, 7, 8), { from: 6, to: 8 }, source)
+      expect(saved).toBe(`${title}\n\n${ai(1, 2, 3)}\n\n${author(4, 5)}\n\n${ai(6, 7, 8)}\n\n${note(8)}`)
+      expect(validPlotOutlineAuthorPrefix(saved, { range: { from: 6, to: 8 }, sourceExpected: source, confirmedPrefix: plotOutlineConfirmedPrefix(source, { from: 6, to: 8 }) }, { from: 6, to: 8 })).toBe(true)
+      expect(plotOutlineNextChapter({ synopsis: saved, totalChapters: 24, writingLanguage: language })).toBe(9)
+    })
+
+    it('说明在末尾时照提示重写 AI 写的第 3 章：重写后仍能从第 6 章续写，不再循环要求重写', () => {
+      const { ai, author, expected } = book('zh-CN')
+      const synopsis = shapes('zh-CN')['手写章插在分批说明之前']
+      const rewritten = renderPlotOutlineRange('## 第3章：重写\n重写的第3章。', { from: 3, to: 3 }, expected(synopsis))
+      expect(rewritten).toContain(author(4, 5))
+      expect(rewritten).toContain(ai(1, 2))
+      expect(plotOutlineNextChapter({ synopsis: rewritten, totalChapters: 24, writingLanguage: 'zh-CN' })).toBe(6)
+      expect(outlineProgress(rewritten, null, 'zh-CN', 24)).toEqual({ kind: 'partial', coveredTo: 5, total: 24 })
+    })
+
+    it.each([
+      ['作者删掉了说明覆盖到的第 2–3 章', (s: ReturnType<typeof book>) => `${s.title}\n\n${s.ai(1)}\n\n${s.note(3)}`],
+      ['作者删掉第 3 章又手写第 4 章（章号断开）', (s: ReturnType<typeof book>) => `${s.title}\n\n${s.ai(1, 2)}\n\n${s.author(4)}\n\n${s.note(3)}`],
+      ['说明写的全书章数与当前设置不同', (s: ReturnType<typeof book>) => `${s.generated}\n\n${s.author(4, 5)}`.replace('全书 24 章', '全书 30 章')],
+      ['说明之后只补了一句话、没有新章', (s: ReturnType<typeof book>) => `${s.generated}\n\n作者补的一句。`],
+    ])('正文真的和说明对不上（%s）：仍判对不上，续写不放行', (_, build) => {
+      const synopsis = build(book('zh-CN'))
+      const source = { synopsis, totalChapters: 24, writingLanguage: 'zh-CN' as const }
+      expect(plotOutlineNextChapter(source)).toBe(1)
+      expect(outlineProgress(synopsis, null, 'zh-CN', 24)).toEqual({ kind: 'unresumable' })
+      const last = plotOutlineLastChapter(synopsis)!
+      expect(plotOutlineRangeEffect(source, { from: last + 1, to: last + 1 }).kind).toBe('invalid')
     })
   })
 })
