@@ -31,9 +31,9 @@ export async function readProviderJson(res: Response): Promise<{ ok: true; data:
   const body = await res.text()
   const data = parsedJson(body)
   const error = isRecord(data) ? data.error : undefined
-  if (res.ok && isRecord(data) && !error) return { ok: true, data }
-  const detail = error && body.trim().length > SHOWN_BODY_LIMIT
-    ? typeof error === 'string' ? error : JSON.stringify(error)
-    : body
+  const flagged = typeof error === 'string' ? error.trim() !== '' : Boolean(error)
+  if (res.ok && isRecord(data) && !flagged) return { ok: true, data }
+  const errorText = typeof error === 'string' ? error.trim() : isRecord(error) ? JSON.stringify(error) : ''
+  const detail = errorText && body.trim().length > SHOWN_BODY_LIMIT ? errorText : body
   return { ok: false, failure: requestFailed(res.status, detail) }
 }
