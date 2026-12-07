@@ -230,7 +230,7 @@ export const zhCN = {
   'error.authorInferenceStorageFailed': '原稿正文已保存，AI 反推的结果没能写入本地存储。检查磁盘空间和写入权限后，在导入对话框里点「继续导入」，或在设定页和蓝图页手动补齐。',
   'error.authorInferencePreviousAttemptIncomplete': '原稿正文已保存，这一批反推的上一次请求没有正常完成。在导入对话框里点「继续导入」重新请求这一批，或在设定页和蓝图页手动补齐。',
   'error.importPreviousAttemptIncomplete': '这一批导入的上一次请求没有正常完成，还没有结果。在导入对话框里点「继续导入」会重新请求这一批，已提交的批次不会重做。',
-  'error.importEffectSourceChanged': '这一批依据的作品设定、提示词、模型设置或应用版本已经变了，结果没有保存。点「继续导入」会按现在的设置重做这一批，已提交的批次不受影响。',
+  'error.importEffectSourceChanged': '这一批依据的设置或应用版本变了，结果没有保存。点「继续导入」会按现在的设置重做这一批，已提交的批次不受影响。',
   'error.importEffectStale': '这一批的结果已作废，没有保存。点「继续导入」会重做这一批，已提交的批次不受影响。',
   'error.generationBusy': '还有生成正在进行，请等它结束后再试。',
   'error.generationKnowledgeBusy': '知识库正在更新，请稍后再生成。',
