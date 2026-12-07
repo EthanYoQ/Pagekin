@@ -157,6 +157,33 @@ describe('connection test shows the provider reply without flooding the message'
     expect(result).toEqual({ success: true })
   })
 
+  it.each(PROTOCOLS)('%s: a normal reply with a blank error marker still connects', async protocol => {
+    respondWith(200, JSON.stringify({ ...SUCCESS_REPLY[protocol], error: '  ' }))
+
+    const result = await testConnection(protocol)
+
+    expect(result).toEqual({ success: true })
+  })
+
+  it.each(PROTOCOLS)('%s: a long reply whose error is only a flag shows the reply itself', async protocol => {
+    respondWith(200, JSON.stringify({ padding: 'p'.repeat(10_000), error: true, message: 'relay says no' }))
+
+    const result = await testConnection(protocol)
+
+    expect(result.error).toContain('HTTP 200')
+    expect(result.error).toContain('{"padding":"ppp')
+  })
+
+  it.each(PROTOCOLS)('%s: an overlong upstream error is itself cut to the shared limit', async protocol => {
+    const message = 'q'.repeat(5_000)
+    respondWith(400, JSON.stringify({ padding: 'p'.repeat(10_000), error: message }))
+
+    const result = await testConnection(protocol)
+
+    expect(result.error).toContain(`${message.slice(0, SHOWN_LIMIT - 1)}…`)
+    expect(result.error).not.toContain(message.slice(0, SHOWN_LIMIT))
+  })
+
   it.each(PROTOCOLS)('%s: a 200 reply carrying an error shows the upstream error even behind long fields', async protocol => {
     respondWith(200, JSON.stringify(errorJson(protocol, 'upstream says the quota for relay-model is used up')))
 
