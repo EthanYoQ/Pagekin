@@ -76,11 +76,13 @@ export function withGenerationAgentChildEffect<T>(handle: MainGenerationRunHandl
   return entry.owner.withAgentChildEffect(handle, effect)
 }
 let currentSessionOwner: (() => Owner) | undefined
+export function openCurrentGenerationOwner(): void {
+  currentSessionOwner?.()
+}
 export function assertImportGenerationSourcesCurrent(handle: MainGenerationRunHandle, slot?: import('../../src/shared/import-generation').ImportGenerationSlot, allowLegacyStyle = false): void {
-  const database = getProjectDb()
-  const owner = database && (owners.get(database)?.owner ?? currentSessionOwner?.())
-  if (!owner || !database?.inTransaction) throw new Error('GENERATION_OWNER_REQUIRED')
-  owner.assertImportGenerationSources(handle, slot, allowLegacyStyle)
+  const database = getProjectDb(), entry = database && owners.get(database)
+  if (!entry || !database?.inTransaction) throw new Error('GENERATION_OWNER_REQUIRED')
+  entry.owner.assertImportGenerationSources(handle, slot, allowLegacyStyle)
 }
 
 const GENERATION_ERROR_CODE = /^(?:GENERATION|ROOT_BUDGET|ARTIFACT|MAIN|CHARACTER|FINALIZED_CHARACTER|LEGACY_ROSTER)_[A-Z_]+$/u
