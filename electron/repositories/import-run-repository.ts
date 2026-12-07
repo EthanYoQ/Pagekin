@@ -973,6 +973,31 @@ function recordPreparedEffect(row: ImportRunRow, receipt: Pick<ImportRunEffectRe
     expectedState === 'partial' ? 'EFFECT_PREPARED_NOT_COMMITTED' : '')
 }
 
+const STALE_GENERATION_EFFECT_CODES: ReadonlySet<string> = new Set(['GENERATION_IMPORT_EFFECT_SOURCE_CHANGED', 'GENERATION_IMPORT_EFFECT_STALE'])
+
+function discardStalePreparedEffects(
+  runId: string,
+  assertGenerationSources: (handle: MainGenerationRunHandle, slot: import('../../src/shared/import-generation').ImportGenerationSlot) => void,
+): void {
+  const prepared = db().prepare(`SELECT stage, batch_id, payload_json FROM import_run_receipts
+    WHERE run_id = ? AND state = 'prepared' AND stage IN ('global', 'style', 'blueprints')`
+  ).all(runId) as Array<{ stage: 'global' | 'style' | 'blueprints'; batch_id: string; payload_json: string }>
+  for (const row of prepared) {
+    const handle = parseJson<{ generationRunHandle?: MainGenerationRunHandle }>(row.payload_json, {}).generationRunHandle
+    if (!handle) continue
+    try {
+      assertGenerationSources(handle, { runId, stage: row.stage, batchId: row.batch_id })
+    } catch (error) {
+      if (!(error instanceof Error) || !STALE_GENERATION_EFFECT_CODES.has(error.message)) throw error
+      db().prepare("DELETE FROM import_run_receipts WHERE run_id = ? AND stage = ? AND batch_id = ? AND state = 'prepared'").run(runId, row.stage, row.batch_id)
+      if (hasEffectLedger()) {
+        db().prepare(`DELETE FROM import_effect_ledger
+          WHERE run_id = ? AND stage = ? AND batch_id = ? AND state = 'partial' AND evidence_kind = 'receipt'`).run(runId, row.stage, row.batch_id)
+      }
+    }
+  }
+}
+
 function forgetRefreshCheckpoint(runId: string): void {
   if (hasEffectLedger()) {
     db().prepare("DELETE FROM import_effect_ledger WHERE run_id = ? AND stage = 'refresh' AND state = 'complete'").run(runId)
@@ -2570,6 +2595,7 @@ export class ImportRunRepository {
     owner: string,
     now = Date.now(),
     leaseMs = DEFAULT_EXECUTION_LEASE_MS,
+    assertGenerationSources?: (handle: MainGenerationRunHandle, slot: import('../../src/shared/import-generation').ImportGenerationSlot) => void,
   ): ImportRunStartResult {
     const normalizedOwner = owner.trim()
     if (!normalizedOwner || normalizedOwner.length > 160 || leaseMs < 1) throw new Error('IMPORT_RUN_EXECUTOR_INVALID')
@@ -2602,6 +2628,7 @@ export class ImportRunRepository {
             updated_at = datetime('now')
         WHERE id = ?
       `).run(normalizedOwner, epoch, expiresAt, runId)
+      if (assertGenerationSources) discardStalePreparedEffects(runId, assertGenerationSources)
       return {
         run: this.get(runId)!,
         execution: { owner: normalizedOwner, epoch, expiresAt },

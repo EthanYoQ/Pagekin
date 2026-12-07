@@ -430,7 +430,7 @@ export function registerDatabaseController() {
     expectedProjectPath: string,
   ) => {
     assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
-    return { success: true, start: ImportRunRepository.startOrResume(runId, owner) }
+    return { success: true, start: ImportRunRepository.startOrResume(runId, owner, Date.now(), undefined, (handle, slot) => assertImportGenerationSourcesCurrent(handle, slot, true)) }
   })
 
   importRuns.handle('db:import-run-renew-execution', async (

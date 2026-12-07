@@ -284,6 +284,7 @@ const ERROR_KEYS = {
   GENERATION_PARENT_INVALID: 'error.generationParentInvalid',
   GENERATION_IMPORT_PREVIOUS_ATTEMPT_INCOMPLETE: 'error.importPreviousAttemptIncomplete',
   GENERATION_IMPORT_EFFECT_SOURCE_CHANGED: 'error.importEffectSourceChanged',
+  GENERATION_IMPORT_EFFECT_STALE: 'error.importEffectStale',
   GENERATION_WORKFLOW_SESSION_BUSY: 'error.generationBusy',
   GENERATION_PLOT_OUTLINE_AUTHOR_IN_FLIGHT: 'error.generationBusy',
   GENERATION_PLANNING_RECOVERY_IN_FLIGHT: 'error.generationBusy',

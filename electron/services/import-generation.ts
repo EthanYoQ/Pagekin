@@ -105,7 +105,7 @@ export class ImportGeneration {
     if (!run.binding.sourceManifest.importSlot) return
     const slot = this.context(run).slot
     if (ImportRunRepository.getEffectReceipt(slot.runId, slot.stage, slot.batchId)) throw new Error('GENERATION_IMPORT_EFFECT_SEALED')
-    if (this.find(slot)?.runId !== run.runId) throw new Error('GENERATION_IMPORT_EFFECT_SOURCE_CHANGED')
+    if (this.find(slot)?.runId !== run.runId) throw new Error('GENERATION_IMPORT_EFFECT_STALE')
   }
   private assertSlotRunning(slot: ImportGenerationSlot): void {
     const state = this.db.prepare('SELECT stage,status,cancel_requested FROM import_runs WHERE id=?').get(slot.runId) as { stage: string; status: string; cancel_requested: number } | undefined
