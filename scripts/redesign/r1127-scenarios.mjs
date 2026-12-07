@@ -53,6 +53,18 @@ export const R1127_SCENARIOS = {
     await protocolSelect(page).evaluate(element => element.scrollIntoView({ block: 'center' }))
     await shoot('r1127-settings-after-restart')
     assert.equal(persisted, 'openai-responses', '重启后模型档案仍是 OpenAI Responses 协议')
+    await page.getByRole('button', { name: '高级设置', exact: true }).click()
+    await page.getByText('高级参数映射', { exact: true }).click()
+    await page.getByLabel('推理参数映射 JSON', { exact: true }).fill(JSON.stringify({
+      adapter: 'openai-reasoning-effort', supportedEfforts: ['low', 'medium', 'high'], providerValues: { low: 'low', medium: 'medium', high: 'high' },
+    }))
+    await page.getByRole('button', { name: '应用映射', exact: true }).click()
+    const wire = page.locator('[data-reasoning-wire]')
+    await wire.first().waitFor({ state: 'visible' })
+    await wire.first().evaluate(element => element.scrollIntoView({ block: 'center' }))
+    await shoot('r1127-reasoning-preview')
+    const previews = await wire.allInnerTexts()
+    assert.ok(previews.length === 3 && previews.every(text => /^reasoning\.effort=(low|medium|high)$/u.test(text)), `推理发送预览显示 reasoning.effort：${previews.join('、')}`)
     await page.getByRole('button', { name: '取消', exact: true }).click()
     await stage.closeSettings(page)
 
