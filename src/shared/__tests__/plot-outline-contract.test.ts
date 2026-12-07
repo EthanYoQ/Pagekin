@@ -406,6 +406,13 @@ describe('chapter Markdown outline contract', () => {
       expect(renderPlotOutlineRange(ai(6), { from: 6, to: 6 }, source)).toBe(`${title}\n\n${ai(1, 2, 3)}\n\n${author(4, 5)}\n\n${ai(6)}\n\n${note(6)}`)
     })
 
+    it('大纲用 CRLF 换行：照样从第 6 章续写，手写章保留，存下的大纲统一成 LF', () => {
+      const { ai, author, note, title, expected } = book('zh-CN')
+      const source = expected(shapes('zh-CN')['手写章接在分批说明之后'].replaceAll('\n', '\r\n'))
+      expect(plotOutlineNextChapter(source)).toBe(6)
+      expect(renderPlotOutlineRange(ai(6), { from: 6, to: 6 }, source)).toBe(`${title}\n\n${ai(1, 2, 3)}\n\n${author(4, 5)}\n\n${ai(6)}\n\n${note(6)}`)
+    })
+
     it.each(['```', '~~~'])('手写章的 %s 代码块里抄了一份说明原文：续写只换真正的旧说明，代码块逐字保留', fence => {
       const { ai, author, note, title, generated, expected } = book('zh-CN')
       const quoted = `## 第5章：作者5\n作者抄下界面提示：\n\n${fence}\n${note(3)}\n${fence}`

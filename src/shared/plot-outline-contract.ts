@@ -208,11 +208,11 @@ export function isPlotOutlineCoverageNote(line: string): boolean {
 
 function withOutgrownCoverageNotesRefreshed<T extends PlotOutlineRangeSource>(expected: T): T {
   const lastChapter = lastEntryChapter(headings(expected.synopsis))
-  const lines = expected.synopsis.split('\n')
+  const lines = expected.synopsis.split(/\r?\n/u)
   let fenced = false
   const notes = lines.map(line => {
     if (/^[\t ]*(?:```|~~~)/u.test(line)) fenced = !fenced
-    return fenced ? null : coverageNoteCounts(line.replace(/\r$/u, ''))
+    return fenced ? null : coverageNoteCounts(line)
   })
   const found = notes.filter(note => note !== null)
   if (lastChapter >= expected.totalChapters || !found.some(note => note.coveredTo < lastChapter)
