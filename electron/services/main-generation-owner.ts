@@ -1057,7 +1057,13 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       if (!matches) throw new Error('CHARACTER_PROPOSAL_SOURCE_CHANGED')
     }, version)
   })
-  const imports = new ImportGeneration(deps.database, repository, deps.projectId)
+  const imports = new ImportGeneration(deps.database, repository, deps.projectId, run => {
+    try {
+      return compareGenerationSourceBindings(run.binding, deps.rebuildBinding(run.binding, currentModelReceipt(run.binding)))
+    } catch {
+      return false
+    }
+  })
   const legacyRosters = new LegacyRosterGeneration(deps.database, repository, deps.projectId, characters)
   const graphs = new GraphGeneration(deps.database, repository, deps.projectId)
   const finalizations = new FinalizationGeneration(deps.database, repository, deps.projectId, characters, deps.transferOrigin)
@@ -1607,7 +1613,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       }
       if (!slot || !isDeepStrictEqual(imports.context(run).slot, slot)) throw new Error('GENERATION_IMPORT_EFFECT_SLOT_CHANGED')
       const current = deps.rebuildBinding(run.binding, currentModelReceipt(run.binding))
-      if (repository.importRetired(run.runId) || repository.budget(run.rootActionId).root.status === 'cancelled' || !compareGenerationSourceBindings(run.binding, current)
+      if (imports.find(slot)?.runId !== run.runId || repository.importRetired(run.runId) || repository.budget(run.rootActionId).root.status === 'cancelled' || !compareGenerationSourceBindings(run.binding, current)
         || !imports.hasAttempts(run) || imports.rejected(run))
         throw new Error('GENERATION_IMPORT_EFFECT_SOURCE_CHANGED')
     },

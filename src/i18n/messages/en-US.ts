@@ -228,6 +228,7 @@ export const enUS = {
   'error.authorInferenceStorageFailed': 'Your manuscript text is saved, but the AI inference result could not be saved locally. Check disk space and write access, then choose Continue import in the import dialog, or fill in the Setup and Blueprint pages yourself.',
   'error.authorInferencePreviousAttemptIncomplete': 'Your manuscript text is saved, but the last inference request for this batch did not finish. Choose Continue import in the import dialog to request it again, or fill in the Setup and Blueprint pages yourself.',
   'error.importPreviousAttemptIncomplete': 'The previous request for this import batch did not finish, so the batch has no result yet. To request it again, choose Continue import in the import dialog; batches already committed are not redone.',
+  'error.importEffectSourceChanged': 'Project settings, the character roster, prompts, writing Skills, or model settings changed while this import batch was running, so its result was not saved. Choose Continue import to re-run just this batch with the current settings; batches already committed are not redone.',
   'error.generationBusy': 'Another generation is still running. Wait for it to finish, then try again.',
   'error.generationKnowledgeBusy': 'The knowledge base is updating. Wait a moment, then generate again.',
   'error.generationInputTooLarge': 'The settings, earlier text, or prose for this request are too large to give to the model, so nothing was generated. Shorten them, then try again.',
