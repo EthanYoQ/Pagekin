@@ -267,6 +267,24 @@ function withAuthorAppendedChapters(source: PlotOutlineRangeSource): PlotOutline
   return null
 }
 
+function contiguousChaptersEnd(entries: ReturnType<typeof headings>): number | null {
+  let next = entries[0]?.from === 0 ? 0 : 1
+  for (const entry of entries) {
+    if (entry.from !== next || entry.to < entry.from) return null
+    next = entry.to + 1
+  }
+  return next
+}
+
+export function plotOutlineCoversBook(source: Pick<PlotOutlineRangeSource, 'synopsis' | 'totalChapters'>): boolean {
+  const next = contiguousChaptersEnd(headings(source.synopsis))
+  return next !== null && next > 1 && next > source.totalChapters
+}
+
+export function plotOutlineLastEntryText(synopsis: string): string {
+  return synopsis.slice(headings(synopsis).at(-1)?.index ?? 0)
+}
+
 function documentConfirmedPrefix(expected: PlotOutlineRangeSource, range: PlotOutlineRange): string {
   const entries = headings(expected.synopsis)
   if (chapterOrderIssue(entries)) throw new Error('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
@@ -274,12 +292,7 @@ function documentConfirmedPrefix(expected: PlotOutlineRangeSource, range: PlotOu
     throw new Error('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
   if (range.from === 1) return ''
   const before = entries.filter(entry => entry.to < range.from)
-  let next = before[0]?.from === 0 ? 0 : 1
-  for (const entry of before) {
-    if (entry.from !== next || entry.to < entry.from) throw new Error('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
-    next = entry.to + 1
-  }
-  if (next !== range.from || !before.length) throw new Error('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
+  if (contiguousChaptersEnd(before) !== range.from || !before.length) throw new Error('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
   const following = entries.find(entry => entry.from >= range.from)
   if (following) return expected.synopsis.slice(before[0].index, following.index).trim()
   const title = `# ${expected.writingLanguage === 'en-US' ? 'Plot Outline' : '情节大纲'}\n\n`
