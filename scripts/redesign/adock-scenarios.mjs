@@ -288,9 +288,7 @@ export const ADOCK_SCENARIOS = {
     await page.keyboard.press('Escape')
     await review.getByRole('button', { name: '取消' }).click()
     await review.waitFor({ state: 'hidden' })
-    await revise.click({ trial: true })
-    measured.reviseDisabledAfterCancel = await revise.isDisabled()
-    assert.equal(measured.reviseDisabledAfterCancel, false, '取消批注修改后修稿入口恢复')
+    for (let i = 0; (measured.reviseDisabledAfterCancel = await revise.isDisabled()); i++) { assert.ok(i < 50, '取消批注修改后修稿入口恢复'); await page.waitForTimeout(100) }
     measured.hintAfterCancel = await chapterView.view(page).locator('.stage-ch-hint').innerText()
     assert.equal(measured.hintAfterCancel, '修稿结果会以差异给你确认，不会直接覆盖')
     await shoot('adock-l2-unlocked')
@@ -317,9 +315,7 @@ export const ADOCK_SCENARIOS = {
 
     await review.getByRole('button', { name: '取消' }).click()
     await review.waitFor({ state: 'hidden' })
-    await openMerge.click({ trial: true })
-    measured.openMergeDisabledAfterCancel = await openMerge.isDisabled()
-    assert.equal(measured.openMergeDisabledAfterCancel, false, '取消后「打开修稿合并」恢复可点')
+    for (let i = 0; (measured.openMergeDisabledAfterCancel = await openMerge.isDisabled()); i++) { assert.ok(i < 50, '取消后「打开修稿合并」恢复可点'); await page.waitForTimeout(100) }
     await page.waitForTimeout(500)
     measured.mergeAfterCancel = await chapterView.merge(page).count()
     assert.equal(measured.mergeAfterCancel, 0, '取消后不替作者打开修稿合并')
