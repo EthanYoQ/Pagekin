@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import * as arch from './pages/architecture.mjs'
 import * as runSheet from './pages/run-sheet.mjs'
 import { seedArch } from './arch-scenarios.mjs'
+import { runsStarted, seedBook, untilRunEnds } from './real-scenarios.mjs'
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 const note = n => `> 本大纲已覆盖至第 ${n} 章（全书 24 章），其余章节将在后续批次继续生成。`
@@ -10,7 +11,7 @@ const entry = (n, who) => `## 第${n}章：${who}${n}\n${who}写的第${n}章，
 const chapters = (who, ...numbers) => numbers.map(n => entry(n, who)).join('\n\n')
 const outline = (...parts) => ['# 情节大纲', ...parts].join('\n\n')
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, index) => from + index)
-const chapterAt = (synopsis, n) => synopsis.match(new RegExp(`^## 第${n}章：[\\s\\S]*?(?=\\n\\n(?:## |> )|(?![\\s\\S]))`, 'mu'))?.[0]
+const chapterAt = (synopsis, n) => synopsis.match(new RegExp(`^## 第${n}章[：:][\\s\\S]*?(?=\\n\\n(?:## |> )|(?![\\s\\S]))`, 'mu'))?.[0]
 
 async function readSynopsis({ app, page, invoke }) {
   const session = await app.evaluate(() => globalThis.__driveOpened)
@@ -82,26 +83,22 @@ export const OUTLINE_FIX_SCENARIOS = {
     return { prefixEnd: prefix.slice(-20) }
   } },
 
-  'real-1171-rewrite-after-note': { real: true, setup: seedArch({ clear: ['synopsis'], totalChapters: 24, core: { synopsis: SPLIT_BATCH } }), run: async context => {
+  'real-1171-rewrite-after-note': { real: true, setup: context => seedBook(context, { core: { synopsis: SPLIT_BATCH, totalChapters: 24 } }), run: async context => {
     const { page } = context
-    await arch.waitReady(page)
+    await arch.open(page)
     await arch.badge(page, 'synopsis').filter({ hasText: '部分完成 · 5 / 24 章' }).waitFor({ timeout: 30_000 })
+    const before = await runsStarted(page)
     await arch.section(page, 'synopsis').getByRole('button', { name: '续写第 6 章起' }).click()
     await arch.dialog(page).waitFor({ state: 'visible' })
     await arch.setRange(page, 4, 4)
     await arch.startGenerate(page)
-    const exhausted = page.getByText('第 4 章两次都没写成完整的单章大纲', { exact: false })
-    for (let attempt = 0; attempt < 600; attempt++) {
-      const synopsis = await readSynopsis(context)
-      if (synopsis !== SPLIT_BATCH) {
-        assert.ok(chapterAt(synopsis, 4) && chapterAt(synopsis, 4) !== entry(4, '作者'), '第 4 章换成了新生成的内容')
-        assert.equal(chapterAt(synopsis, 5), entry(5, '作者'), '第 5 章没有被改动')
-        return { outcome: 'accepted', chapter4: chapterAt(synopsis, 4) }
-      }
-      if (await exhausted.count() > 0) return { outcome: 'attempts-exhausted' }
-      await pause(500)
-    }
-    throw new Error('第 4 章既没写回也没停在重试用尽')
+    await untilRunEnds(page, before, '生成情节大纲')
+    await runSheet.openFromPalette(page)
+    assert.equal(await runSheet.sheet(page).getByText('第 4 章两次都没写成完整的单章大纲', { exact: false }).count(), 0, '第 4 章两次都被拒，停在重试用尽')
+    const synopsis = await readSynopsis(context)
+    assert.ok(chapterAt(synopsis, 4) && chapterAt(synopsis, 4) !== entry(4, '作者'), '第 4 章换成了新生成的内容')
+    assert.equal(chapterAt(synopsis, 5), entry(5, '作者'), '第 5 章没有被改动')
+    return { chapter4: chapterAt(synopsis, 4) }
   } },
 
   'outline-1154-full': { model: false, setup: seedArch({ clear: ['synopsis'], totalChapters: 24, core: { synopsis: FULL_WITH_OLD_NOTE } }), run: async ({ page }) => {
