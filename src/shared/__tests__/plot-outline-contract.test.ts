@@ -415,6 +415,37 @@ describe('chapter Markdown outline contract', () => {
       expect(renderPlotOutlineRange(zh.ai(6), { from: 6, to: 6 }, zh.source(synopsis))).toBe(zh.doc(zh.ai(1, 2, 3), zh.author(4, 5), zh.ai(6), zh.note(6)))
     })
 
+    it.each([
+      ['zh-CN', quoting(5)],
+      ['en-US', '## Chapter 5: Author 5\nAuthor wrote chapter 5.\nAuthor\'s note: I stopped when I saw "This outline covers chapters 1-2".'],
+    ] as const)('%s 手写章正文引用了说明字样（#1157）：从第 6 章续写，引用原样保留，写满 24 章显示已完成', (language, chapter5) => {
+      const lang = book(language)
+      for (const synopsis of [lang.doc(lang.ai(1, 2, 3), lang.note(3), lang.author(4), chapter5), lang.doc(lang.ai(1, 2, 3), lang.author(4), chapter5, lang.note(3))]) {
+        expect(plotOutlineNextChapter(lang.source(synopsis))).toBe(6)
+        expect(outlineProgress(synopsis, null, language, 24)).toEqual({ kind: 'partial', coveredTo: 5, total: 24 })
+        const saved = renderPlotOutlineRange(lang.ai(6), { from: 6, to: 6 }, lang.source(synopsis))
+        expect(saved).toBe(lang.doc(lang.ai(1, 2, 3), lang.author(4), chapter5, lang.ai(6), lang.note(6)))
+        let full = saved
+        for (let next = plotOutlineNextChapter(lang.source(full)); next > 1; next = plotOutlineNextChapter(lang.source(full)))
+          full = renderPlotOutlineRange(lang.ai(next), { from: next, to: next }, lang.source(full))
+        expect(full).toContain(chapter5)
+        expect(outlineProgress(full, null, language, 24)).toEqual({ kind: 'complete' })
+      }
+    })
+
+    it('说明在第 3 章后、第 5 章末尾逐字抄了第 2 章的说明（#1157）：从第 6 章续写，抄录原样留在第 5 章', () => {
+      const chapter5 = `${zh.author(5)}\n\n${zh.note(2)}`
+      const synopsis = zh.doc(zh.ai(1, 2, 3), zh.note(3), zh.author(4), chapter5)
+      expect(plotOutlineNextChapter(zh.source(synopsis))).toBe(6)
+      expect(renderPlotOutlineRange(zh.ai(6), { from: 6, to: 6 }, zh.source(synopsis))).toBe(zh.doc(zh.ai(1, 2, 3), zh.author(4), chapter5, zh.ai(6), zh.note(6)))
+    })
+
+    it('说明在手写章之前时用引用了说明字样的正文重写第 4 章（#1157）：只替换第 4 章，仍从第 6 章续写', () => {
+      const rewritten = renderPlotOutlineRange(quoting(4), { from: 4, to: 4 }, zh.source(zh.doc(zh.ai(1, 2, 3), zh.note(3), zh.author(4, 5))))
+      expect(rewritten).toBe(zh.doc(zh.ai(1, 2, 3), zh.note(3), quoting(4), zh.author(5)))
+      expect(plotOutlineNextChapter(zh.source(rewritten))).toBe(6)
+    })
+
     it('续写后的大纲能通过作者保存校验，下一批从第 9 章起', () => {
       const source = zh.expected(zh.doc(zh.ai(1, 2, 3), zh.note(3), zh.author(4, 5)))
       const range = { from: 6, to: 8 }
@@ -431,7 +462,6 @@ describe('chapter Markdown outline contract', () => {
 
     it.each([
       ['手写章带未闭合代码块', zh.doc(zh.ai(1, 2, 3), zh.note(3), zh.author(4), fenced(5))],
-      ['手写章正文引用了说明字样', zh.doc(zh.ai(1, 2, 3), zh.note(3), zh.author(4), quoting(5))],
       ['手写章只有标题没有正文', zh.doc(zh.ai(1, 2, 3), zh.note(3), zh.author(4), '## 第5章：作者5')],
       ['手写章标题不是二级标题', zh.doc(zh.ai(1, 2, 3), zh.note(3), zh.author(4), '### 第5章：作者5\n作者写的第5章。')],
       ['说明和手写章之间夹了一段正文', zh.doc(zh.ai(1, 2, 3), zh.note(3), '作者补的一段。', zh.author(4, 5))],

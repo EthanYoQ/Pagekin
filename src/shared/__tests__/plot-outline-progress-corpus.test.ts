@@ -22,6 +22,7 @@ const fillBare = (s: string) => s.replace(/^(## 第\d+章：[^\n]*)(?=\n\n|(?![\
 const enEntry = (n: number, who: string) => `## Chapter ${n}: ${who} ${n}\n${who} wrote chapter ${n}.`
 const enAi = (...ns: number[]) => ns.map(n => enEntry(n, 'Model')).join('\n\n')
 const enDoc = (...parts: string[]) => ['# Plot Outline', ...parts].join('\n\n')
+const enQuoting = (n: number) => `## Chapter ${n}: Author ${n}\nAuthor wrote chapter ${n}.\nAuthor's note: I stopped when I saw "This outline covers chapters 1-2".`
 
 interface Expectation {
   next?: number
@@ -53,6 +54,12 @@ const changed: Case[] = [
     expect: { next: 4, progress: 'partial:3', append: doc(ai(1, 2), quoting(3), ai(4), zhNote(4)), full: 'complete' } },
   { id: 'R2c 中间旧说明 + 末尾当前说明，第 5 章正文引用说明字样', synopsis: doc(ai(1, 2, 3), zhNote(3), author(4), quoting(5), zhNote(5)),
     expect: { next: 6, progress: 'partial:5', append: doc(ai(1, 2, 3), zhNote(3), author(4), quoting(5), ai(6), zhNote(6)), full: 'complete' } },
+  { id: 'T-quote 手写章正文引用了说明字样', synopsis: doc(ai(1, 2, 3), zhNote(3), author(4), quoting(5)),
+    expect: { next: 6, progress: 'partial:5', append: doc(ai(1, 2, 3), author(4), quoting(5), ai(6), zhNote(6)), full: 'complete' } },
+  { id: 'T-quote-t 说明留在文末，手写章正文引用了说明字样', synopsis: doc(ai(1, 2, 3), author(4), quoting(5), zhNote(3)),
+    expect: { next: 6, progress: 'partial:5', append: doc(ai(1, 2, 3), author(4), quoting(5), ai(6), zhNote(6)), full: 'complete' } },
+  { id: 'T-quote-en 英文手写章正文引用了说明字样', lang: 'en-US', synopsis: enDoc(enAi(1, 2, 3), enNote(3), enEntry(4, 'Author'), enQuoting(5)),
+    expect: { next: 6, progress: 'partial:5', append: enDoc(enAi(1, 2, 3), enEntry(4, 'Author'), enQuoting(5), enAi(6), enNote(6)), full: 'complete' } },
 ]
 
 const kept: Case[] = [
@@ -93,7 +100,6 @@ const kept: Case[] = [
     expect: { next: 6, progress: 'partial:5', append: doc(ai(1, 2, 3), author(4, 5), ai(6), zhNote(6)) } },
   { id: 'T-tail-rw3 说明留在末尾时重写第 3 章', synopsis: doc(ai(1, 2, 3), author(4, 5), zhNote(3)),
     expect: { next: 6, progress: 'partial:5', rewrite: { ch: 3, progress: 'partial:5', next: 6, text: doc(ai(1, 2, 3), author(4, 5), zhNote(3)) } } },
-  { id: 'T-quote 手写章正文引用了说明字样', synopsis: doc(ai(1, 2, 3), zhNote(3), author(4), quoting(5)), expect: { next: 1, progress: 'unresumable', hint: 'partial:6' } },
   { id: 'T-nobody 手写章只有标题', synopsis: doc(ai(1, 2, 3), zhNote(3), author(4), '## 第5章：作者5'), expect: { next: 1, progress: 'unresumable', hint: 'partial:6' } },
   { id: 'T-h3 手写章标题不是二级标题', synopsis: doc(ai(1, 2, 3), zhNote(3), author(4), '### 第5章：作者5\n作者写的第5章。'),
     expect: { next: 1, progress: 'unresumable', hint: 'partial:6' } },
@@ -163,8 +169,8 @@ function observe(item: Case): Expectation {
 }
 
 describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () => {
-  it('语料共 45 条', () => {
-    expect(changed.length + kept.length).toBe(45)
+  it('语料共 47 条', () => {
+    expect(changed.length + kept.length).toBe(47)
   })
 
   it.each(changed.map(item => [item.id, item] as const))('修复目标 %s', (_, item) => {
