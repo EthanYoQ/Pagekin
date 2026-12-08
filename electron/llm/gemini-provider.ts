@@ -120,7 +120,7 @@ export class GeminiProvider implements ILLMProvider {
       signal: opts.signal,
     })
 
-    const read = await readProviderJson(res)
+    const read = await readProviderJson(res, model.apiKey)
     if (!read.ok) return read.failure
 
     const data = read.data as {
