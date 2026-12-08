@@ -1,5 +1,5 @@
 import type { MainGenerationRunHandle } from '../services/generation/generation-runtime'
-import { PLOT_OUTLINE_PROTOCOL, plotOutlineCoverageNote, plotOutlineLastChapter, plotOutlineNextChapter, plotOutlineWithOutgrownNotesRefreshed } from './plot-outline-contract'
+import { PLOT_OUTLINE_PROTOCOL, plotOutlineCoverageNote, plotOutlineHasCoverageNote, plotOutlineLastChapter, plotOutlineNextChapter, plotOutlineWithOutgrownNotesRefreshed } from './plot-outline-contract'
 import type { WritingLanguage } from './writing-language'
 import { note, type AuthorNote } from './failure'
 
@@ -123,12 +123,6 @@ export function hasVisibleIncompleteSynopsisMarker(dbOutlineText: string): boole
     || dbOutlineText.includes('This outline is incomplete')
 }
 
-export function hasVisiblePartialSynopsisMarker(dbOutlineText: string): boolean {
-  return hasVisibleIncompleteSynopsisMarker(dbOutlineText)
-    || dbOutlineText.includes('本大纲已覆盖至第')
-    || dbOutlineText.includes('This outline covers chapters')
-}
-
 export function isUsableSynopsisCheckpoint(
   value: unknown,
   dbOutlineText: string,
@@ -175,5 +169,5 @@ export function outlineProgress(synopsis: string, checkpoint: unknown, writingLa
   const next = plotOutlineNextChapter({ synopsis, totalChapters, writingLanguage })
   if (next > 1) return { kind: 'partial', coveredTo: next - 1, total: totalChapters }
   const refreshed = plotOutlineWithOutgrownNotesRefreshed({ synopsis, totalChapters, writingLanguage }).synopsis
-  return hasVisiblePartialSynopsisMarker(refreshed) ? { kind: 'unresumable' } : { kind: 'complete' }
+  return hasVisibleIncompleteSynopsisMarker(refreshed) || plotOutlineHasCoverageNote(refreshed) ? { kind: 'unresumable' } : { kind: 'complete' }
 }
