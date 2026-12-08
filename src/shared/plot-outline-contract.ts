@@ -208,7 +208,7 @@ export function isPlotOutlineCoverageNote(line: string): boolean {
 
 type CoverageNoteCounts = { coveredTo: number; totalChapters: number }
 type OutlineLine =
-  | { kind: 'blank' | 'text'; text: string }
+  | { kind: 'blank' | 'text'; text: string; fenced?: true }
   | { kind: 'note'; text: string; note: CoverageNoteCounts }
   | { kind: 'entry'; text: string; entry: ReturnType<typeof headings>[number] }
 
@@ -224,11 +224,11 @@ function parseOutlineLines(synopsis: string): OutlineLine[] | null {
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line)
     if (fence) {
       if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = ''
-      return { kind: 'text', text: line }
+      return { kind: 'text', text: line, fenced: true }
     }
     if (marker && !(marker[1][0] === '`' && marker[2].includes('`'))) {
       fence = marker[1]
-      return { kind: 'text', text: line }
+      return { kind: 'text', text: line, fenced: true }
     }
     const note = coverageNoteCounts(line)
     if (note) return { kind: 'note', text: line, note }
@@ -244,8 +244,8 @@ function coverageNotes(synopsis: string): CoverageNoteCounts[] | null {
 }
 
 export function plotOutlineHasCoverageNote(synopsis: string): boolean {
-  const notes = coverageNotes(synopsis)
-  return notes ? notes.length > 0 : synopsis.split(/\r?\n/u).some(isPlotOutlineCoverageNote)
+  const lines: readonly { text: string; fenced?: true }[] = parseOutlineLines(synopsis) ?? synopsis.split(/\r?\n/u).map(text => ({ text }))
+  return lines.some(line => !line.fenced && /本大纲已覆盖至第|This outline covers chapters/u.test(line.text))
 }
 
 export function plotOutlineWithOutgrownNotesRefreshed<T extends PlotOutlineRangeSource>(expected: T): T {
