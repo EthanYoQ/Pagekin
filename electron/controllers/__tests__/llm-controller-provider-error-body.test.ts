@@ -31,14 +31,14 @@ const SHOWN_LIMIT = 2_000
 
 const PROTOCOLS: ModelProtocol[] = ['openai', 'anthropic', 'gemini', 'openai-responses']
 
-function modelFor(protocol: ModelProtocol): ModelProfile {
+function modelFor(protocol: ModelProtocol, apiKey: string): ModelProfile {
   return {
     id: `m-${protocol}`,
     name: protocol,
     provider: 'custom',
     protocol,
     modelName: 'relay-model',
-    apiKey: API_KEY,
+    apiKey,
     baseUrl: 'https://relay.example.com/v1',
     temperature: 0.7,
     maxTokens: 8192,
@@ -66,11 +66,11 @@ function respondWith(status: number, body: string) {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { status, headers: { 'content-type': 'text/html' } })))
 }
 
-async function testConnection(protocol: ModelProtocol): Promise<{ success: boolean; error?: string }> {
+async function testConnection(protocol: ModelProtocol, apiKey = API_KEY): Promise<{ success: boolean; error?: string }> {
   const handler = mocks.handlers.get('llm:test-connection')
   if (!handler) throw new Error('Missing llm:test-connection handler')
-  const result = await handler({}, modelFor(protocol))
-  expect(JSON.stringify(result)).not.toContain(API_KEY)
+  const result = await handler({}, modelFor(protocol, apiKey))
+  expect(JSON.stringify(result)).not.toContain(apiKey)
   return rendered(result as { success: boolean; error?: string }, 'zh-CN')
 }
 
@@ -180,34 +180,34 @@ describe('connection test shows the provider reply without flooding the message'
   })
 })
 
-const ERROR_SHAPES: Array<{ shape: string; error?: unknown; detail: string | null }> = [
-  { shape: 'missing', detail: null },
-  { shape: 'null', error: null, detail: null },
-  { shape: 'false', error: false, detail: null },
-  { shape: 'zero', error: 0, detail: null },
-  { shape: 'empty string', error: '', detail: null },
-  { shape: 'blank string', error: ' \n\t ', detail: null },
-  { shape: 'empty object', error: {}, detail: null },
-  { shape: 'empty list', error: [], detail: null },
-  { shape: 'text', error: '  relay token expired  ', detail: 'relay token expired' },
-  { shape: 'true', error: true, detail: 'true' },
-  { shape: 'number', error: 429, detail: '429' },
-  { shape: 'object', error: { code: 'quota_exceeded', message: 'quota used up' }, detail: '{"code":"quota_exceeded","message":"quota used up"}' },
-  { shape: 'list', error: ['quota exceeded'], detail: '["quota exceeded"]' },
+const ERROR_SHAPES: Array<{ shape: string; error?: unknown; fails: boolean; detail: string | null }> = [
+  { shape: 'missing', fails: false, detail: null },
+  { shape: 'null', error: null, fails: false, detail: null },
+  { shape: 'false', error: false, fails: false, detail: null },
+  { shape: 'zero', error: 0, fails: false, detail: null },
+  { shape: 'empty string', error: '', fails: false, detail: null },
+  { shape: 'blank string', error: ' \n\t ', fails: false, detail: null },
+  { shape: 'empty object', error: {}, fails: false, detail: null },
+  { shape: 'empty list', error: [], fails: false, detail: null },
+  { shape: 'text', error: '  relay token expired  ', fails: true, detail: 'relay token expired' },
+  { shape: 'true', error: true, fails: true, detail: null },
+  { shape: 'number', error: 429, fails: true, detail: null },
+  { shape: 'object', error: { code: 'quota_exceeded', message: 'quota used up' }, fails: true, detail: '{"code":"quota_exceeded","message":"quota used up"}' },
+  { shape: 'list', error: ['quota exceeded'], fails: true, detail: '["quota exceeded"]' },
 ]
 
 const ERROR_SHAPE_CASES = PROTOCOLS.flatMap(protocol => ERROR_SHAPES.flatMap(row =>
   [200, 502].flatMap(status => [false, true].map(long => ({ protocol, status, long, ...row })))))
 
 describe('the error field decides failure and what the connection test shows', () => {
-  it.each(ERROR_SHAPE_CASES)('$protocol: HTTP $status, error $shape, long reply $long', async ({ protocol, status, long, detail, ...row }) => {
+  it.each(ERROR_SHAPE_CASES)('$protocol: HTTP $status, error $shape, long reply $long', async ({ protocol, status, long, fails, detail, ...row }) => {
     const reply = { ...(long ? { padding: 'p'.repeat(10_000) } : {}), ...SUCCESS_REPLY[protocol], ...('error' in row ? { error: row.error } : {}) }
     const body = JSON.stringify(reply)
     respondWith(status, body)
 
     const result = await testConnection(protocol)
 
-    if (status === 200 && detail === null) {
+    if (status === 200 && !fails) {
       expect(result).toEqual({ success: true })
       return
     }
@@ -219,5 +219,216 @@ describe('the error field decides failure and what the connection test shows', (
       expect(result.error).toContain(detail)
       expect(result.error).not.toContain('ppppp')
     }
+  })
+})
+
+describe('a long reply whose error is only a flag or a status code shows the reply', () => {
+  it.each(PROTOCOLS.flatMap(protocol => [true, 429].map(error => ({ protocol, error }))))('$protocol: error $error', async ({ protocol, error }) => {
+    respondWith(429, JSON.stringify({ message: 'relay quota for relay-model is used up', error, padding: 'p'.repeat(10_000) }))
+
+    const result = await testConnection(protocol)
+
+    expect(result.error).toContain('HTTP 429')
+    expect(result.error).toContain('relay quota for relay-model is used up')
+  })
+})
+
+describe('the connection test never shows an API key the service echoes back', () => {
+  const PROFILE_KEY = 'relay-token-7f3a9c2e'
+
+  it.each(PROTOCOLS)('%s: the profile key in a short reply is hidden and the rest stays', async protocol => {
+    respondWith(401, `{"error":"token ${PROFILE_KEY} is not valid for this relay"}`)
+
+    const result = await testConnection(protocol, PROFILE_KEY)
+
+    expect(result.error).toContain('HTTP 401')
+    expect(result.error).toContain('is not valid for this relay')
+  })
+
+  it.each(PROTOCOLS)('%s: the profile key inside a long upstream error is hidden', async protocol => {
+    respondWith(400, JSON.stringify(errorJson(protocol, `bad token ${PROFILE_KEY}`)))
+
+    const result = await testConnection(protocol, PROFILE_KEY)
+
+    expect(result.error).toContain('bad token')
+  })
+
+  it.each(PROTOCOLS)('%s: a profile key across the cut leaves no part of it behind', async protocol => {
+    respondWith(502, `${'x'.repeat(SHOWN_LIMIT - 8)}${PROFILE_KEY}${'y'.repeat(100)}`)
+
+    const result = await testConnection(protocol, PROFILE_KEY)
+
+    expect(result.error).not.toContain(PROFILE_KEY.slice(0, 7))
+  })
+
+  it.each(PROTOCOLS)('%s: sk- and AIza key shapes from other accounts are hidden', async protocol => {
+    const keys = ['sk-proj-Q9xL_m2Vt-7RbK4wPz8_NcY1sDf-Hj3', 'sk-ant-api03-h7Gk2Lm9Pq4Rs8Tv1Wx5Yz3', 'AIzaSyD4kX9mL2pQ7rT1vW8yZ3bN6cF0gH5jK2s']
+    respondWith(401, `{"error":"keys seen: ${keys.join(', ')}"}`)
+
+    const result = await testConnection(protocol)
+
+    expect(result.error).toContain('keys seen')
+    for (const key of keys) {
+      expect(result.error).not.toContain(key.slice(0, 12))
+      expect(result.error).not.toContain(key.slice(-10))
+    }
+  })
+
+  it.each(PROTOCOLS)('%s: sk- text without digits and a short AIza word stay', async protocol => {
+    const message = 'sk-model-not-found-for-this-request; risk-assessment-failed-at-gateway-node; AIzaNotAKey'
+    respondWith(400, `{"error":"${message}"}`)
+
+    const result = await testConnection(protocol)
+
+    expect(result.error).toContain(message)
+  })
+
+  it.each(PROTOCOLS.flatMap(protocol => ['', '   '].map(apiKey => ({ protocol, apiKey }))))('$protocol: an empty key "$apiKey" leaves the reply as returned', async ({ protocol, apiKey }) => {
+    const handler = mocks.handlers.get('llm:test-connection')!
+    respondWith(404, '{"error":"model qwen not found, try ollama pull qwen"}')
+
+    const result = rendered(await handler({}, modelFor(protocol, apiKey)) as { success: boolean; error?: string }, 'zh-CN')
+
+    expect(result.error).toContain('{"error":"model qwen not found, try ollama pull qwen"}')
+  })
+
+  it.each(PROTOCOLS)('%s: a short profile key is hidden wherever it appears', async protocol => {
+    respondWith(401, '{"error":"key x7k9 rejected;\\nx7k9 again, api_key_x7k9"}')
+
+    const result = await testConnection(protocol, 'x7k9')
+
+    expect(result.error).toContain('rejected')
+  })
+
+  it.each(PROTOCOLS)('%s: a numeric profile key echoed as a JSON number is hidden', async protocol => {
+    respondWith(401, '{"error":{"message":"bad key","key":12345678901}}')
+
+    const result = await testConnection(protocol, '12345678901')
+
+    expect(result.error).toContain('bad key')
+  })
+
+  it.each(PROTOCOLS)('%s: a numeric profile key that is the whole error field is hidden', async protocol => {
+    respondWith(401, '{"error":12345678}')
+
+    const result = await testConnection(protocol, '12345678')
+
+    expect(result.error).toContain('HTTP 401')
+  })
+
+  it.each(PROTOCOLS)('%s: overlapping copies of a profile key leave no part of either behind', async protocol => {
+    respondWith(401, '{"error":"keys relay7relay7relay rejected"}')
+
+    const result = await testConnection(protocol, 'relay7relay')
+
+    expect(result.error).toContain('rejected')
+    expect(result.error).not.toContain('7relay')
+  })
+
+  it.each(PROTOCOLS)('%s: a deeply nested reply with a repeated field still reports and hides the key', async protocol => {
+    respondWith(502, `{"error":"x","error":"token ${PROFILE_KEY}","debug":${'['.repeat(50_000)}${']'.repeat(50_000)}}`)
+
+    const result = await testConnection(protocol, PROFILE_KEY)
+
+    expect(result.error).toContain('HTTP 502')
+    expect(result.error).toContain('token')
+  })
+
+  it.each(PROTOCOLS)('%s: a profile key saved with surrounding spaces is still hidden', async protocol => {
+    respondWith(401, `{"error":"token ${PROFILE_KEY} rejected"}`)
+
+    const result = await testConnection(protocol, `  ${PROFILE_KEY}  `)
+
+    expect(result.error).toContain('rejected')
+    expect(result.error).not.toContain(PROFILE_KEY)
+  })
+
+  it.each(PROTOCOLS)('%s: a saved key that is only the start of an echoed key hides the whole echoed key', async protocol => {
+    const echoed = 'sk-ant-api03-h7Gk2Lm9Pq4Rs8Tv1Wx5Yz3'
+    respondWith(401, `{"error":"key ${echoed} rejected"}`)
+
+    const result = await testConnection(protocol, 'sk-ant-api03')
+
+    expect(result.error).toContain('rejected')
+    expect(result.error).not.toContain(echoed.slice(-10))
+  })
+
+  it.each(PROTOCOLS)('%s: a profile key that contains a common key shape is hidden whole', async protocol => {
+    const key = 'relay-sk-proj-Q9xL2Vt7RbK4wPz8NcY1-tail7'
+    respondWith(401, `{"error":"key ${key} rejected"}`)
+
+    const result = await testConnection(protocol, key)
+
+    expect(result.error).toContain('rejected')
+    expect(result.error).not.toContain('relay-')
+    expect(result.error).not.toContain('tail7')
+  })
+
+  it.each(PROTOCOLS)('%s: a profile key with a quote is hidden as a JSON encoder escapes it', async protocol => {
+    const key = 'relay"token-7f3a9c2e'
+    respondWith(401, JSON.stringify({ error: `bad token ${key}` }))
+
+    const result = await testConnection(protocol, key)
+
+    expect(result.error).toContain('bad token')
+    expect(result.error).not.toContain('token-7f3a9c2e')
+  })
+
+  it.each(PROTOCOLS)('%s: a profile key with every slash escaped as a JSON encoder may write it is hidden', async protocol => {
+    const key = 'relay/token-7f3a9c2e'
+    respondWith(401, `{"error":"bad token relay\\/token-7f3a9c2e"}`)
+
+    const result = await testConnection(protocol, key)
+
+    expect(result.error).toContain('bad token')
+    expect(result.error).not.toContain('token-7f3a9c2e')
+  })
+
+  it.each(PROTOCOLS)('%s: a common key shape right after an underscore is hidden', async protocol => {
+    const key = 'sk-proj-Q9xL_m2Vt-7RbK4wPz8_NcY1sDf-Hj3'
+    respondWith(401, `api_key_${key} rejected`)
+
+    const result = await testConnection(protocol)
+
+    expect(result.error).toContain('rejected')
+    expect(result.error).not.toContain(key.slice(-10))
+  })
+
+  it('a reply repeating the profile key many times is reported with every copy hidden', async () => {
+    respondWith(401, `${PROFILE_KEY} `.repeat(200_000))
+
+    const result = await testConnection('openai', PROFILE_KEY)
+
+    expect(result.error).toContain('HTTP 401')
+    expect(result.error).not.toContain(PROFILE_KEY.slice(0, 7))
+  })
+
+  it('a huge reply of repeated key prefixes is still reported', async () => {
+    respondWith(502, 'sk-'.repeat(100_000))
+
+    const result = await testConnection('openai')
+
+    expect(result.error).toContain('HTTP 502')
+  })
+
+  it.each(PROTOCOLS)('%s: a key right after an escaped line break in a raw JSON reply is hidden', async protocol => {
+    const keys = ['sk-proj-Q9xL_m2Vt-7RbK4wPz8_NcY1sDf-Hj3', 'AIzaSyD4kX9mL2pQ7rT1vW8yZ3bN6cF0gH5jK2s']
+    respondWith(401, JSON.stringify({ error: `bad key:
+${keys[0]}	${keys[1]}x7k9` }))
+
+    const handler = mocks.handlers.get('llm:test-connection')!
+    const result = rendered(await handler({}, modelFor(protocol, 'x7k9')) as { success: boolean; error?: string }, 'zh-CN')
+
+    expect(result.error).toContain('bad key')
+    for (const key of keys) expect(result.error).not.toContain(key.slice(-10))
+    expect(result.error).not.toContain('x7k9')
+  })
+
+  it('openai-responses: a failed response without an error object hides the profile key', async () => {
+    respondWith(200, JSON.stringify({ id: 'resp_3', status: 'failed', error: null, output: [], note: `relay rejected ${PROFILE_KEY}` }))
+
+    const result = await testConnection('openai-responses', PROFILE_KEY)
+
+    expect(result.error).toContain('relay rejected')
   })
 })

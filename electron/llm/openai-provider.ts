@@ -154,7 +154,7 @@ export class OpenAIProvider implements ILLMProvider {
   }
 
   async generate(model: ModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMGenerateOptions): Promise<LLMResponse> {
-    const read = await readProviderJson(await this.postChatCompletion(model, messages, opts, false))
+    const read = await readProviderJson(await this.postChatCompletion(model, messages, opts, false), model.apiKey)
     if (!read.ok) return read.failure
 
     const data = read.data as {
