@@ -251,10 +251,10 @@ function appendAfterCoverage(accepted: PlotOutlineRangeSource, covered: number, 
 }
 
 type ContinuableDocument =
-  | { source: PlotOutlineRangeSource; via: 'as-is' }
-  | { source: PlotOutlineRangeSource; via: 'middle-note' | 'trailing-note'; covered: number }
+  | { source: PlotOutlineRangeSource; via: 'as-is' | 'trailing-note' }
+  | { source: PlotOutlineRangeSource; via: 'middle-note'; covered: number }
 
-function withAuthorAppendedChapters(source: PlotOutlineRangeSource): Exclude<ContinuableDocument, { via: 'as-is' }> | null {
+function withAuthorAppendedChapters(source: PlotOutlineRangeSource): ContinuableDocument | null {
   const note = (chapter: number) => plotOutlineCoverageNote(chapter, source.totalChapters, source.writingLanguage)
   const text = source.synopsis.replaceAll('\r\n', '\n').trimEnd()
   const all = headings(text), lastChapter = lastEntryChapter(all)
@@ -262,7 +262,7 @@ function withAuthorAppendedChapters(source: PlotOutlineRangeSource): Exclude<Con
   const middle = splitAuthorAppendedChapters(source, text, null)
   if (middle) return { ...middle, via: 'middle-note' }
   const fromTrailing = trailing ? splitAuthorAppendedChapters(source, text.slice(0, -note(trailing.to).length).trimEnd(), trailing) : null
-  return fromTrailing && { ...fromTrailing, via: 'trailing-note' }
+  return fromTrailing && { source: fromTrailing.source, via: 'trailing-note' }
 }
 
 function splitAuthorAppendedChapters(source: PlotOutlineRangeSource, text: string, trailing: { to: number } | null): { source: PlotOutlineRangeSource; covered: number } | null {
@@ -384,13 +384,12 @@ function continuableDocument(source: PlotOutlineRangeSource): ContinuableDocumen
 }
 
 export function renderPlotOutlineRange(body: string, range: PlotOutlineRange, expected: PlotOutlineRangeSource): string {
-  const written = writePlotOutlineRange(body, range, expected)
   const original = continuableDocument(expected)
+  if (original?.via === 'middle-note' && range.from <= original.covered && original.covered <= range.to) return writePlotOutlineRange(body, range, original.source)
+  const written = writePlotOutlineRange(body, range, expected)
   if (!original || original.via === 'as-is') return written
   const result = { ...expected, synopsis: written }
-  const accepted = continuableDocument(result)
-  const keep = accepted ? accepted.via === 'as-is' || accepted.via === original.via && accepted.covered === original.covered : plotOutlineCoversBook(result)
-  return keep ? written : writePlotOutlineRange(body, range, original.source)
+  return continuableDocument(result) || plotOutlineCoversBook(result) ? written : writePlotOutlineRange(body, range, original.source)
 }
 
 function plotOutlineRangeWrites(body: string, range: PlotOutlineRange, expected: PlotOutlineRangeSource): string[] {
