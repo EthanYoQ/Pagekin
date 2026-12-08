@@ -279,7 +279,8 @@ function contiguousChaptersEnd(entries: ReturnType<typeof headings>): number | n
 export function plotOutlineCoversBook(source: Pick<PlotOutlineRangeSource, 'synopsis' | 'totalChapters'>): boolean {
   const entries = headings(source.synopsis), next = contiguousChaptersEnd(entries)
   return next !== null && next > 1 && next > source.totalChapters
-    && entries.every((entry, index) => stripStaleCoverageNotes(source.synopsis.slice(entry.end, entries[index + 1]?.index)).trim() !== '')
+    && entries.every((entry, index) => source.synopsis.slice(entry.end, entries[index + 1]?.index).split('\n')
+      .some(line => line.trim() && !isPlotOutlineCoverageNote(line.trim())))
 }
 
 export function plotOutlineLastEntryText(synopsis: string): string {
