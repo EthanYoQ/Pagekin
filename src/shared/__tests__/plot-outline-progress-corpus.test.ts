@@ -291,6 +291,19 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
     expect(write(write(continued, 3, 3), 7, 7)).toBe(doc(ai(1, 2, 3), author(4, 5), zhNote(2), ai(6, 7), zhNote(7)))
   })
 
+  it('#1161 重写说明前一章后保存恢复稿：只接受程序写回的形态，删掉文末新说明（即原位换章的形态）拒绝', () => {
+    const synopsis = doc(ai(1, 2, 3), zhNote(3), author(4, 5), zhNote(2))
+    const sourceExpected: ProjectCoreSynopsisExpected = { synopsis, premise: '前提', charactersArch: '角色', worldbuilding: '世界', genre: '悬疑',
+      totalChapters: T, wordsPerChapter: 2000, writingLanguage: 'zh-CN', plotStructure: 'three_act', narrativePov: 'third_limited', globalGuidance: '' }
+    const range = { from: 3, to: 3 }
+    const progress = { range, sourceExpected, confirmedPrefix: plotOutlineConfirmedPrefix(sourceExpected, range) }
+    const save = (text: string) => validPlotOutlineAuthorPrefix(text, progress, range)
+    const draft = renderPlotOutlineRange(entry(3, '新'), range, sourceExpected)
+    expect(draft).toBe(doc(ai(1, 2), entry(3, '新'), author(4, 5), zhNote(2), zhNote(5)))
+    expect(save(draft)).toBe(true)
+    expect(save(doc(ai(1, 2), entry(3, '新'), author(4, 5), zhNote(2)))).toBe(false)
+  })
+
   it('说明在手写章之前时用带 CRLF 的正文重写第 4 章：只换第 4 章，说明与缩进的第 5 章逐字不动', () => {
     const synopsis = doc(ai(1, 2, 3), zhNote(3), author(4), `  ${author(5)}`)
     const body = '## 第4章：新4\r\n新写的第4章。\r\n第二行。'
