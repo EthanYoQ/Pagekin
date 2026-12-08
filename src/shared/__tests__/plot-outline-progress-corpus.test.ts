@@ -304,19 +304,25 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
     expect(save(doc(ai(1, 2), entry(3, '新'), author(4, 5), zhNote(2)))).toBe(false)
   })
 
-  it('说明在手写章之前、范围 2–3 只生成到第 2 章：作者把保存终点改到第 3 章也能保存，原第 3 章与说明逐字保留', () => {
-    const synopsis = doc(ai(1, 2, 3), zhNote(3), author(4, 5))
-    const sourceExpected: ProjectCoreSynopsisExpected = { synopsis, premise: '前提', charactersArch: '角色', worldbuilding: '世界', genre: '悬疑',
-      totalChapters: T, wordsPerChapter: 2000, writingLanguage: 'zh-CN', plotStructure: 'three_act', narrativePov: 'third_limited', globalGuidance: '' }
-    const range = { from: 2, to: 3 }
-    const base = { range, sourceExpected, confirmedPrefix: plotOutlineConfirmedPrefix(sourceExpected, range), protocol: PLOT_OUTLINE_PROTOCOL as typeof PLOT_OUTLINE_PROTOCOL, content: PLOT_OUTLINE_CONTENT, targetUnits: 600 }
-    const cases: [PlotOutlineProgress, string][] = [[{ ...base, ...stopped(2) }, entry(2, '补')], [{ ...base, ...stopped(3),
-      composition: { algorithm: PLOT_OUTLINE_PROTOCOL, text: entry(2, '新'), textHash: 'h', artifactIds: ['a'], sources: [], chapters: [{ chapterNumber: 2, artifactIds: ['a'], textHash: 'h' }] } }, entry(2, '新')]]
-    for (const [progress, chapter2] of cases) {
-      const draft = plotOutlineRecoveryDraft(progress).replace(/^## 第2章：$/mu, entry(2, '补'))
-      expect(draft).toBe(doc(ai(1), chapter2, ai(3), zhNote(3), author(4, 5)))
-      expect(validPlotOutlineAuthorPrefix(draft, progress, { from: 2, to: 2 })).toBe(true)
-      expect(validPlotOutlineAuthorPrefix(draft, progress, { from: 2, to: 3 })).toBe(true)
+  it('说明在手写章之前、范围 2–3 只生成到第 2 章：恢复稿的说明在文末，终点改到第 3 章并改写第 3 章也能保存，续写后末章抄录逐字保留', () => {
+    const { write } = harness({ synopsis: '' })
+    for (const copied of [[], [zhNote(2)]]) {
+      const synopsis = doc(ai(1, 2, 3), zhNote(3), author(4, 5), ...copied)
+      const sourceExpected: ProjectCoreSynopsisExpected = { synopsis, premise: '前提', charactersArch: '角色', worldbuilding: '世界', genre: '悬疑',
+        totalChapters: T, wordsPerChapter: 2000, writingLanguage: 'zh-CN', plotStructure: 'three_act', narrativePov: 'third_limited', globalGuidance: '' }
+      const range = { from: 2, to: 3 }
+      const base = { range, sourceExpected, confirmedPrefix: plotOutlineConfirmedPrefix(sourceExpected, range), protocol: PLOT_OUTLINE_PROTOCOL as typeof PLOT_OUTLINE_PROTOCOL, content: PLOT_OUTLINE_CONTENT, targetUnits: 600 }
+      const cases: [PlotOutlineProgress, string][] = [[{ ...base, ...stopped(2) }, entry(2, '补')], [{ ...base, ...stopped(3),
+        composition: { algorithm: PLOT_OUTLINE_PROTOCOL, text: entry(2, '新'), textHash: 'h', artifactIds: ['a'], sources: [], chapters: [{ chapterNumber: 2, artifactIds: ['a'], textHash: 'h' }] } }, entry(2, '新')]]
+      for (const [progress, chapter2] of cases) {
+        const draft = plotOutlineRecoveryDraft(progress).replace(/^## 第2章：$/mu, entry(2, '补'))
+        expect(draft).toBe(doc(ai(1), chapter2, ai(3), author(4, 5), ...copied, zhNote(5)))
+        expect(validPlotOutlineAuthorPrefix(draft, progress, { from: 2, to: 2 })).toBe(true)
+        expect(validPlotOutlineAuthorPrefix(draft, progress, { from: 2, to: 3 })).toBe(true)
+        const edited = draft.replace(ai(3), entry(3, '改'))
+        expect(validPlotOutlineAuthorPrefix(edited, progress, { from: 2, to: 3 })).toBe(true)
+        expect(write(edited, 6, 6)).toBe(doc(ai(1), chapter2, entry(3, '改'), author(4, 5), ...copied, ai(6), zhNote(6)))
+      }
     }
   })
 
