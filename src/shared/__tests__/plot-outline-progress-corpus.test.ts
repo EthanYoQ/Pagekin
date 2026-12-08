@@ -60,6 +60,16 @@ const changed: Case[] = [
     expect: { next: 6, progress: 'partial:5', append: doc(ai(1, 2, 3), author(4), quoting(5), ai(6), zhNote(6)), full: 'complete' } },
   { id: 'T-quote-en 英文手写章正文引用了说明字样', lang: 'en-US', synopsis: enDoc(enAi(1, 2, 3), enNote(3), enEntry(4, 'Author'), enQuoting(5)),
     expect: { next: 6, progress: 'partial:5', append: enDoc(enAi(1, 2, 3), enEntry(4, 'Author'), enQuoting(5), enAi(6), enNote(6)), full: 'complete' } },
+  ...([
+    ['H-rename 标题改成别的字', '# 我的大纲\n\n'],
+    ['H-delete 标题被删', ''],
+    ['H-before 标题前多一行字', '草稿 v2\n\n# 情节大纲\n\n'],
+    ['H-tight 标题后少一个空行', '# 情节大纲\n'],
+  ] as const).map(([id, head]): Case => ({ id, synopsis: head + [ai(1, 2, 3), zhNote(3)].join('\n\n'),
+    expect: { next: 4, progress: 'partial:3', append: head + [ai(1, 2, 3, 4), zhNote(4)].join('\n\n'),
+      rewrite: { ch: 1, progress: 'partial:3', next: 4, text: head + [ai(1, 2, 3), zhNote(3)].join('\n\n') }, full: 'complete' } })),
+  { id: 'H-en-rename 英文标题改成别的字', lang: 'en-US', synopsis: `# My Outline\n\n${enAi(1, 2, 3)}\n\n${enNote(3)}`,
+    expect: { next: 4, progress: 'partial:3', append: `# My Outline\n\n${enAi(1, 2, 3, 4)}\n\n${enNote(4)}`, full: 'complete' } },
 ]
 
 const kept: Case[] = [
@@ -169,8 +179,36 @@ function observe(item: Case): Expectation {
 }
 
 describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () => {
-  it('语料共 47 条', () => {
-    expect(changed.length + kept.length).toBe(47)
+  it('语料共 52 条', () => {
+    expect(changed.length + kept.length).toBe(52)
+  })
+
+  const STANDARD_TITLE = /^# (?:情节大纲|Plot Outline)(\r?\n)\1/u
+  const headEdits = [
+    ['改成别的字', (s: string) => s.replace(STANDARD_TITLE, (_, nl: string) => `# 我的大纲${nl}${nl}`)],
+    ['删掉', (s: string) => s.replace(STANDARD_TITLE, '')],
+    ['前面多一行字', (s: string) => s.replace(STANDARD_TITLE, title => `草稿 v2\n\n${title}`)],
+    ['后面少一个空行', (s: string) => s.replace(STANDARD_TITLE, (title, nl: string) => title.slice(0, -nl.length))],
+    ['前面多一个空行', (s: string) => s.replace(STANDARD_TITLE, title => `\n${title}`)],
+  ] as const
+  const titled = [...changed, ...kept].filter(item => STANDARD_TITLE.test(item.synopsis) && plotOutlineLastChapter(item.synopsis))
+
+  it.each(titled.flatMap(item => headEdits.map(([edit, apply]) => [item.id, edit, item, apply] as const)))('%s 的标题%s后：进度、续写起点与写回结果不变，写回保留改过的标题', (_, __, item, apply) => {
+    const mapText = (value: string | undefined) => value === undefined || value === 'throws' ? value : apply(value)
+    const expected = observe(item)
+    const rewrite = expected.rewrite && { ...expected.rewrite, ...('text' in expected.rewrite ? { text: mapText(expected.rewrite.text) } : {}) }
+    expect(observe({ ...item, synopsis: apply(item.synopsis) })).toEqual({ ...expected,
+      ...('append' in expected ? { append: mapText(expected.append) } : {}), ...(rewrite ? { rewrite } : {}) })
+  })
+
+  it.each([['zh-CN', '# 我的大纲'], ['en-US', '# My Outline']] as const)('标题改过的大纲（%s）连续续写三批后标题仍是作者写的样子', (lang, title) => {
+    const { write, next, progress } = harness({ synopsis: '', lang })
+    const chapters = (...ns: number[]) => lang === 'en-US' ? enAi(...ns) : ai(...ns)
+    const note = lang === 'en-US' ? enNote : zhNote
+    let text = `${title}\n\n${chapters(1, 2, 3)}\n\n${note(3)}`
+    for (const n of [4, 5, 6]) text = write(text, n, n)
+    expect(text).toBe(`${title}\n\n${chapters(1, 2, 3, 4, 5, 6)}\n\n${note(6)}`)
+    expect([next(text), progress(text)]).toEqual([7, 'partial:6'])
   })
 
   it.each(changed.map(item => [item.id, item] as const))('修复目标 %s', (_, item) => {
