@@ -24,9 +24,7 @@ function parsedJson(body: string): unknown {
 }
 
 const KEY_MASK = '***'
-const MIN_ANYWHERE_PROFILE_KEY_LENGTH = 8
-const KEY_CHAR = /^[\w-]$/u
-const KEY_SHAPES = /(?<![A-Za-z0-9])(?:sk-[\w-]{20,}|AIza[\w-]{30,})/gu
+const KEY_SHAPES = /sk-[\w-]{20,}|AIza[\w-]{30,}/gu
 
 type Range = readonly [start: number, end: number]
 
@@ -36,54 +34,39 @@ function* shapeRanges(text: string): Generator<Range> {
   }
 }
 
-function* profileKeyRanges(text: string, key: string): Generator<Range> {
-  if (!key) return
-  const standalone = (at: number, end: number) => !KEY_CHAR.test(text[at - 1] ?? '') && !KEY_CHAR.test(text[end] ?? '')
-  for (let at = text.indexOf(key); at >= 0;) {
-    const end = at + key.length
-    const masked = key.length >= MIN_ANYWHERE_PROFILE_KEY_LENGTH || standalone(at, end)
-    if (masked) yield [at, end]
-    at = text.indexOf(key, masked ? end : at + 1)
+function* literalRanges(text: string, literal: string): Generator<Range> {
+  for (let at = text.indexOf(literal); at >= 0; at = text.indexOf(literal, at + literal.length)) yield [at, at + literal.length]
+}
+
+function profileKeyForms(apiKey: string): string[] {
+  const key = apiKey.trim()
+  if (!key) return []
+  const escaped = JSON.stringify(key).slice(1, -1)
+  return [...new Set([key, escaped, escaped.replaceAll('/', '\\/')])]
+}
+
+function* earliestFirst(streams: Iterator<Range>[]): Generator<Range> {
+  const heads = streams.map(stream => stream.next())
+  for (;;) {
+    let first = -1
+    heads.forEach((head, index) => {
+      if (!head.done && (first < 0 || head.value[0] < (heads[first].value as Range)[0])) first = index
+    })
+    if (first < 0) return
+    yield heads[first].value as Range
+    heads[first] = streams[first].next()
   }
 }
 
-function* byStart(left: Iterator<Range>, right: Iterator<Range>): Generator<Range> {
-  let a = left.next()
-  let b = right.next()
-  while (!a.done || !b.done) {
-    if (b.done || (!a.done && a.value[0] <= b.value[0])) {
-      yield a.value
-      a = left.next()
-    } else {
-      yield b.value
-      b = right.next()
-    }
-  }
-}
-
-function maskedText(text: string, key: string): string {
+function withoutKeys(text: string, apiKey: string): string {
+  const ranges = earliestFirst([shapeRanges(text), ...profileKeyForms(apiKey).map(form => literalRanges(text, form))])
   let shown = ''
   let cursor = 0
-  for (const [start, end] of byStart(shapeRanges(text), profileKeyRanges(text, key))) {
+  for (const [start, end] of ranges) {
     if (start >= cursor) shown += `${text.slice(cursor, start)}${KEY_MASK}`
     cursor = Math.max(cursor, end)
   }
   return shown + text.slice(cursor)
-}
-
-function maskedJson(value: unknown, key: string): unknown {
-  if (typeof value === 'string') return maskedText(value, key)
-  if (Array.isArray(value)) return value.map(item => maskedJson(item, key))
-  if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([name, item]) => [maskedText(name, key), maskedJson(item, key)]))
-  return value
-}
-
-function withoutKeys(text: string, apiKey: string): string {
-  const key = apiKey.trim()
-  const data = parsedJson(text)
-  if (data === undefined) return maskedText(text, key)
-  const masked = JSON.stringify(maskedJson(data, key))
-  return masked === JSON.stringify(data) ? text : masked
 }
 
 export function requestFailed(status: number, body: string, apiKey: string): LLMResponse {

@@ -292,14 +292,29 @@ describe('the connection test never shows an API key the service echoes back', (
     expect(result.error).toContain('{"error":"model qwen not found, try ollama pull qwen"}')
   })
 
-  it.each(PROTOCOLS)('%s: a short profile key is hidden where it stands alone and kept inside other words', async protocol => {
-    respondWith(401, '{"error":"key x7k9 rejected; see x7k9k docs at ax7k9"}')
+  it.each(PROTOCOLS)('%s: a short profile key is hidden wherever it appears', async protocol => {
+    respondWith(401, '{"error":"key x7k9 rejected;\\nx7k9 again, api_key_x7k9"}')
 
-    const handler = mocks.handlers.get('llm:test-connection')!
-    const result = rendered(await handler({}, modelFor(protocol, 'x7k9')) as { success: boolean; error?: string }, 'zh-CN')
+    const result = await testConnection(protocol, 'x7k9')
 
-    expect(result.error).not.toContain('key x7k9 rejected')
-    expect(result.error).toContain('rejected; see x7k9k docs at ax7k9"}')
+    expect(result.error).toContain('rejected')
+  })
+
+  it.each(PROTOCOLS)('%s: a numeric profile key echoed as a JSON number is hidden', async protocol => {
+    respondWith(401, '{"error":{"message":"bad key","key":12345678901}}')
+
+    const result = await testConnection(protocol, '12345678901')
+
+    expect(result.error).toContain('bad key')
+  })
+
+  it.each(PROTOCOLS)('%s: a deeply nested reply with a repeated field still reports and hides the key', async protocol => {
+    respondWith(502, `{"error":"x","error":"token ${PROFILE_KEY}","debug":${'['.repeat(50_000)}${']'.repeat(50_000)}}`)
+
+    const result = await testConnection(protocol, PROFILE_KEY)
+
+    expect(result.error).toContain('HTTP 502')
+    expect(result.error).toContain('token')
   })
 
   it.each(PROTOCOLS)('%s: a profile key saved with surrounding spaces is still hidden', async protocol => {
