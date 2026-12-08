@@ -298,6 +298,19 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
     expect(written).toBe(doc(ai(1, 2, 3), zhNote(3), body, `  ${author(5)}`))
   })
 
+  it('说明在手写章之前时重写第 4–5 章、正文章间多一个空行：说明留在第 3 章后，缩进的第 6 章与正文空行逐字不动', () => {
+    const synopsis = doc(ai(1, 2, 3), zhNote(3), author(4, 5), `  ${author(6)}`)
+    const body = '## 第4章：新4\n新4。\n\n\n## 第5章：新5\n新5。'
+    const written = renderPlotOutlineRange(body, { from: 4, to: 5 }, { synopsis, totalChapters: T, writingLanguage: 'zh-CN' })
+    expect(written).toBe(doc(ai(1, 2, 3), zhNote(3), body, `  ${author(6)}`))
+  })
+
+  it('两条更早章的说明：重写第 2 章再续写，第 1 章后的说明保留', () => {
+    const { write } = harness({ synopsis: '' })
+    const synopsis = doc(ai(1), zhNote(1), author(2), zhNote(2), author(3, 4))
+    expect(write(write(synopsis, 2, 2), 5, 5)).toBe(doc(ai(1), zhNote(1), ai(2), author(3, 4), ai(5), zhNote(5)))
+  })
+
   it('章组标题的分批大纲写满全书、中间留着旧说明：已完成', () => {
     const synopsis = doc('## 第1–3章：开端\n三章的经过。', zhNote(3), author(...seq(4, 24)))
     expect(outlineProgress(synopsis, null, 'zh-CN', 24)).toEqual({ kind: 'complete' })
