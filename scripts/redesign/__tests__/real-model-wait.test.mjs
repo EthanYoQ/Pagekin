@@ -37,35 +37,42 @@ async function gaveUp(stuckRun, action) {
   const chapter = chapterWhereRunNeverEnds(stuckRun)
   const error = await action(chapter.page).then(() => null, failure => failure)
   assert.ok(error, '模型一直不结束时等待最终会放弃')
-  return { message: error.message, minutes: Math.floor(chapter.elapsed() / 60_000) }
+  return { message: error.message, elapsedMs: chapter.elapsed() }
+}
+
+function assertGaveUpAt({ elapsedMs }, minutes) {
+  assert.ok(elapsedMs > minutes * 60_000 && elapsedMs <= minutes * 60_000 + 1000, `应在 ${minutes} 分钟后放弃，实际等了 ${elapsedMs} ms`)
 }
 
 it('传了 15 分钟上限时，写章要等满 15 分钟才放弃，报错写 15 分钟', async () => {
-  const { message, minutes } = await gaveUp(1, page => writeChapter(page, 113, [], 15 * 60_000))
-  assert.match(message, /^写第 113 章：15 分钟内运行没有结束/)
-  assert.equal(minutes, 15)
+  const write = await gaveUp(1, page => writeChapter(page, 113, [], 15 * 60_000))
+  assert.match(write.message, /^写第 113 章：15 分钟内运行没有结束/)
+  assertGaveUpAt(write, 15)
 })
 
 it('传了 15 分钟上限时，审稿和修稿都按 15 分钟等', async () => {
   const review = await gaveUp(1, page => reviewReviseMerge(page, 113, [], 15 * 60_000))
   assert.match(review.message, /^第 113 章审稿：15 分钟内运行没有结束/)
-  assert.equal(review.minutes, 15)
+  assertGaveUpAt(review, 15)
   const revise = await gaveUp(2, page => reviewReviseMerge(page, 113, [], 15 * 60_000))
   assert.match(revise.message, /^第 113 章修稿：15 分钟内运行没有结束/)
-  assert.equal(revise.minutes, 15)
+  assertGaveUpAt(revise, 15)
 })
 
 it('合并后复验没有耗时依据，仍按 10 分钟等', async () => {
-  const { message, minutes } = await gaveUp(3, page => reviewReviseMerge(page, 113, [], 15 * 60_000))
-  assert.match(message, /^第 113 章合并后复验：10 分钟内运行没有结束/)
-  assert.equal(minutes, 10)
+  const recheck = await gaveUp(3, page => reviewReviseMerge(page, 113, [], 15 * 60_000))
+  assert.match(recheck.message, /^第 113 章合并后复验：10 分钟内运行没有结束/)
+  assertGaveUpAt(recheck, 10)
 })
 
 it('不传上限时写章、审稿、修稿仍是 10 分钟', async () => {
   const write = await gaveUp(1, page => writeChapter(page, 4, []))
   assert.match(write.message, /^写第 4 章：10 分钟内运行没有结束/)
-  assert.equal(write.minutes, 10)
+  assertGaveUpAt(write, 10)
+  const review = await gaveUp(1, page => reviewReviseMerge(page, 4, []))
+  assert.match(review.message, /^第 4 章审稿：10 分钟内运行没有结束/)
+  assertGaveUpAt(review, 10)
   const revise = await gaveUp(2, page => reviewReviseMerge(page, 4, []))
   assert.match(revise.message, /^第 4 章修稿：10 分钟内运行没有结束/)
-  assert.equal(revise.minutes, 10)
+  assertGaveUpAt(revise, 10)
 })
