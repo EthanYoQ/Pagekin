@@ -4,6 +4,7 @@ import type { LLMFinishReason, ModelProfile, TokenUsage } from '../../src/shared
 import { VisibleStreamFilter } from './visible-stream'
 import { StreamTransportDiagnostics } from './transport-diagnostics'
 import { providerFailureCode } from './provider-context-length'
+import { readProviderJson, requestFailed } from './provider-http-failure'
 import { MAX_STREAM_EVENT_CHARS } from './anthropic-provider'
 import { responsesApiRoot, responsesApiUrl } from '../../src/shared/model-protocols'
 
@@ -170,25 +171,15 @@ export class OpenAIResponsesProvider implements ILLMProvider {
   async generate(model: ModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMGenerateOptions): Promise<LLMResponse> {
     const res = await this.postResponses(model, messages, opts, false)
 
-    if (!res.ok) {
-      const text = await res.text()
-      return { success: false, content: '', finishReason: 'error', error: 'LLM_REQUEST_FAILED', httpFailure: { status: res.status, body: text } }
-    }
-
-    const body = await res.text()
-    let data: unknown
-    try {
-      data = JSON.parse(body)
-    } catch {
-      return { success: false, content: '', finishReason: 'error', error: 'LLM_REQUEST_FAILED', httpFailure: { status: res.status, body } }
-    }
-    const response = isRecord(data) ? data : {}
+    const read = await readProviderJson(res)
+    if (!read.ok) return read.failure
+    const response = read.data
     const content = this.stripThinking(outputText(response))
-    const finishReason = response.error !== undefined && response.error !== null ? 'error' : finishReasonOf(response, response.status, false)
+    const finishReason = finishReasonOf(response, response.status, false)
     const usage = completeUsage(readUsage(response.usage))
 
     if (finishReason === 'stop') return { success: true, content, finishReason, usage }
-    if (finishReason === 'error') return { success: false, content, finishReason, error: 'LLM_REQUEST_FAILED', usage }
+    if (finishReason === 'error') return requestFailed(res.status, JSON.stringify(response))
     return { success: false, content, finishReason, error: 'LLM_RESPONSE_INCOMPLETE', usage }
   }
 
