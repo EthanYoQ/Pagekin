@@ -1,0 +1,202 @@
+import { describe, expect, it } from 'vitest'
+import { plotOutlineLastChapter, plotOutlineNextChapter, renderPlotOutlineRange } from '../plot-outline-contract'
+import { outlineProgress } from '../plot-outline-checkpoint'
+import type { WritingLanguage } from '../writing-language'
+
+const T = 24
+const zhNote = (n: number, total = T) => `> 本大纲已覆盖至第 ${n} 章（全书 ${total} 章），其余章节将在后续批次继续生成。`
+const enNote = (n: number, total = T) => `> This outline covers chapters 1-${n} of ${total}; the remaining chapters will be generated in later batches.`
+const entry = (n: number, who: string) => `## 第${n}章：${who}${n}\n${who}写的第${n}章。`
+const ai = (...ns: number[]) => ns.map(n => entry(n, 'AI')).join('\n\n')
+const author = (...ns: number[]) => ns.map(n => entry(n, '作者')).join('\n\n')
+const seq = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i)
+const doc = (...parts: string[]) => ['# 情节大纲', ...parts].join('\n\n')
+const marker = '> ⚠️ **本大纲未完成**：生成被输出长度中断，以上为已自动保存的已完成部分。\n> 可在「AI 输出」提示处点击「继续生成情节大纲」，从断点续写补齐本批章节。'
+const overview = '## 后续概览\n第 6-24 章：主角一路北上。'
+const fenced = (n: number) => `## 第${n}章：作者${n}\n作者写的第${n}章。\n\`\`\`\n信件原文`
+const quoting = (n: number) => `## 第${n}章：作者${n}\n作者写的第${n}章。\n作者批注：上次看到「本大纲已覆盖至第 2 章」那行时停的笔。`
+const crlf = (s: string) => s.replaceAll('\n', '\r\n')
+const enEntry = (n: number, who: string) => `## Chapter ${n}: ${who} ${n}\n${who} wrote chapter ${n}.`
+const enAi = (...ns: number[]) => ns.map(n => enEntry(n, 'Model')).join('\n\n')
+const enDoc = (...parts: string[]) => ['# Plot Outline', ...parts].join('\n\n')
+
+interface Expectation {
+  next?: number
+  progress?: string
+  append?: string
+  rewrite?: { ch: number; progress?: string; next?: number; text?: string; throws?: boolean }
+  full?: string
+  hint?: string
+  from1?: string
+}
+interface Case { id: string; synopsis: string; lang?: WritingLanguage; total?: number; expect: Expectation }
+
+const changed: Case[] = [
+  { id: 'I1151-a 说明在手写章之前，重写第 3 章', synopsis: doc(ai(1, 2, 3), zhNote(3), author(4, 5)),
+    expect: { next: 6, progress: 'partial:5', rewrite: { ch: 3, progress: 'partial:5', next: 6, text: doc(ai(1, 2, 3), author(4, 5), zhNote(5)) }, full: 'complete' } },
+  { id: 'I1152 中间留旧说明 + 末尾当前说明，写满全书', synopsis: doc(ai(1, 2, 3), zhNote(3), author(4, 5), zhNote(5)),
+    expect: { next: 6, progress: 'partial:5', full: 'complete' } },
+  { id: 'I1154-a 说明在手写章之前，手写到恰好全书章数', synopsis: doc(ai(1, 2, 3), zhNote(3), author(...seq(4, 24))),
+    expect: { next: 1, progress: 'complete' } },
+  { id: 'I1154-b 说明留在文末，手写到恰好全书章数', synopsis: doc(ai(1, 2, 3), author(...seq(4, 24)), zhNote(3)),
+    expect: { next: 1, progress: 'complete' } },
+  { id: 'I1154-c 手写到超出全书章数（25/24）', synopsis: doc(ai(1, 2, 3), zhNote(3), author(...seq(4, 25))),
+    expect: { next: 1, progress: 'complete' } },
+  { id: 'R2 中间旧说明 + 手写章带未闭合围栏 + 末尾当前说明', synopsis: doc(ai(1, 2, 3), zhNote(3), author(4), fenced(5), zhNote(5)),
+    expect: { next: 6, progress: 'partial:5', append: doc(ai(1, 2, 3), zhNote(3), author(4), fenced(5), ai(6), zhNote(6)), full: 'complete' } },
+  { id: 'R2a 中间旧说明 + 手写章 + 末尾当前说明', synopsis: doc(ai(1, 2, 3), zhNote(3), author(4, 5), zhNote(5)),
+    expect: { next: 6, progress: 'partial:5', append: doc(ai(1, 2, 3), zhNote(3), author(4, 5), ai(6), zhNote(6)), full: 'complete' } },
+  { id: 'R2b 单条当前说明，第 3 章正文引用说明字样', synopsis: doc(ai(1, 2), quoting(3), zhNote(3)),
+    expect: { next: 4, progress: 'partial:3', append: doc(ai(1, 2), quoting(3), ai(4), zhNote(4)), full: 'complete' } },
+  { id: 'R2c 中间旧说明 + 末尾当前说明，第 5 章正文引用说明字样', synopsis: doc(ai(1, 2, 3), zhNote(3), author(4), quoting(5), zhNote(5)),
+    expect: { next: 6, progress: 'partial:5', append: doc(ai(1, 2, 3), zhNote(3), author(4), quoting(5), ai(6), zhNote(6)), full: 'complete' } },
+]
+
+const kept: Case[] = [
+  { id: 'I1151-b 同形态，重写第 2 章', synopsis: doc(ai(1, 2, 3), zhNote(3), author(4, 5)),
+    expect: { next: 6, progress: 'partial:5', rewrite: { ch: 2, progress: 'partial:5', next: 6, text: doc(ai(1, 2, 3), zhNote(3), author(4, 5)) } } },
+  { id: 'I1151-c 同形态，重写第 5 章', synopsis: doc(ai(1, 2, 3), zhNote(3), author(4, 5)),
+    expect: { next: 6, progress: 'partial:5', rewrite: { ch: 5, progress: 'partial:5', next: 6, text: doc(ai(1, 2, 3), zhNote(3), author(4), ai(5), zhNote(5)) } } },
+  { id: 'I1153-a 全 CRLF 的分批大纲', synopsis: crlf(doc(ai(1, 2, 3), zhNote(3))), expect: { next: 1, progress: 'unresumable' } },
+  { id: 'I1153-b 全 CRLF，重写第 2 章', synopsis: crlf(doc(ai(1, 2, 3), zhNote(3))),
+    expect: { next: 1, progress: 'unresumable', rewrite: { ch: 2, progress: 'unresumable', next: 1 } } },
+  { id: 'I1153-c 全 CRLF 且写满', synopsis: crlf(doc(ai(...seq(1, 24)))), expect: { next: 1, progress: 'complete' } },
+  { id: 'I1154-d 写满但缺第 10 章且留旧说明', synopsis: doc(ai(1, 2, 3), zhNote(3), author(...seq(4, 9), ...seq(11, 24))),
+    expect: { next: 1, progress: 'unresumable' } },
+  { id: 'I1154-e 写满 24 章但文末是未完成标记', synopsis: doc(ai(...seq(1, 24)), marker), expect: { next: 1, progress: 'unresumable' } },
+  { id: 'I1149-2 写满的大纲在代码围栏里引用了「本大纲未完成」', synopsis: doc(ai(...seq(1, 23)), '## 第24章：AI24\nAI写的第24章。\n```\n本大纲未完成\n```'),
+    expect: { next: 1, progress: 'unresumable' } },
+  { id: 'I1149-3 改过的说明 + 手写章，从最后一章起选', synopsis: doc(ai(1, 2, 3), '> 本大纲已覆盖至第 3 章（全书 24 章）。', author(4, 5)),
+    expect: { next: 1, progress: 'unresumable', hint: 'partial:6' } },
+  { id: 'I1149-4 只有序章、文末说明带前导零章号', synopsis: '# 情节大纲\n\n## 第0章：序\n作者写的序章。\n\n> 本大纲已覆盖至第 03 章（全书 24 章），其余章节将在后续批次继续生成。',
+    expect: { from1: 'strips-note' } },
+  { id: 'R0 说明在手写章之前', synopsis: doc(ai(1, 2, 3), zhNote(3), author(4, 5)),
+    expect: { next: 6, progress: 'partial:5', append: doc(ai(1, 2, 3), author(4, 5), ai(6), zhNote(6)), full: 'complete' } },
+  { id: 'R0t 说明留在手写章之后', synopsis: doc(ai(1, 2, 3), author(4, 5), zhNote(3)),
+    expect: { next: 6, progress: 'partial:5', append: doc(ai(1, 2, 3), author(4, 5), ai(6), zhNote(6)), full: 'complete' } },
+  { id: 'R1 旧说明 + 手写 4、5 + 未完成标记', synopsis: doc(ai(1, 2, 3), zhNote(3), author(4, 5), marker),
+    expect: { next: 1, progress: 'unresumable', append: 'throws', hint: 'partial:6' } },
+  { id: 'R1a 无说明，1–5 + 未完成标记', synopsis: doc(ai(1, 2, 3, 4, 5), marker),
+    expect: { next: 1, progress: 'unresumable', append: 'throws', hint: 'partial:6' } },
+  { id: 'R1b 旧说明 + 手写 4、5 + 旧版「后续概览」', synopsis: doc(ai(1, 2, 3), zhNote(3), author(4, 5), overview),
+    expect: { next: 1, progress: 'unresumable', append: 'throws', hint: 'partial:6' } },
+  { id: 'R1c 无说明，1–5 + 后续概览', synopsis: doc(ai(1, 2, 3, 4, 5), overview), expect: { next: 1, progress: 'complete', append: 'throws' } },
+  { id: 'R2d 说明在手写章之前 + 手写章带未闭合围栏', synopsis: doc(ai(1, 2, 3), zhNote(3), author(4), fenced(5)),
+    expect: { next: 1, progress: 'unresumable', append: 'throws', hint: 'partial:6' } },
+  { id: 'R2e 单条当前说明 + AI 章里有闭合围栏', synopsis: doc(ai(1, 2), fenced(3) + '\n```', zhNote(3)), expect: { next: 4, progress: 'partial:3', full: 'complete' } },
+  { id: 'T-en 英文报告者场景', lang: 'en-US', synopsis: enDoc(enAi(1, 2, 3), enNote(3), [4, 5].map(n => enEntry(n, 'Author')).join('\n\n')),
+    expect: { next: 6, progress: 'partial:5' } },
+  { id: 'T-crlf CRLF 报告者场景', synopsis: crlf(doc(ai(1, 2, 3), zhNote(3), author(4, 5))),
+    expect: { next: 6, progress: 'partial:5', append: doc(ai(1, 2, 3), author(4, 5), ai(6), zhNote(6)) } },
+  { id: 'T-tail-rw3 说明留在末尾时重写第 3 章', synopsis: doc(ai(1, 2, 3), author(4, 5), zhNote(3)),
+    expect: { next: 6, progress: 'partial:5', rewrite: { ch: 3, progress: 'partial:5', next: 6, text: doc(ai(1, 2, 3), author(4, 5), zhNote(3)) } } },
+  { id: 'T-quote 手写章正文引用了说明字样', synopsis: doc(ai(1, 2, 3), zhNote(3), author(4), quoting(5)), expect: { next: 1, progress: 'unresumable', hint: 'partial:6' } },
+  { id: 'T-nobody 手写章只有标题', synopsis: doc(ai(1, 2, 3), zhNote(3), author(4), '## 第5章：作者5'), expect: { next: 1, progress: 'unresumable', hint: 'partial:6' } },
+  { id: 'T-h3 手写章标题不是二级标题', synopsis: doc(ai(1, 2, 3), zhNote(3), author(4), '### 第5章：作者5\n作者写的第5章。'),
+    expect: { next: 1, progress: 'unresumable', hint: 'partial:6' } },
+  { id: 'T-para 说明和手写章之间夹了一段正文', synopsis: doc(ai(1, 2, 3), zhNote(3), '作者补的一段。', author(4, 5)), expect: { next: 1, progress: 'unresumable', hint: 'partial:6' } },
+  { id: 'T-total 说明的全书章数与设置不同', synopsis: doc(ai(1, 2, 3), zhNote(3, 30), author(4, 5)), expect: { next: 1, progress: 'unresumable', hint: 'partial:6' } },
+  { id: 'T-gap 追加的章号断开', synopsis: doc(ai(1, 2, 3), zhNote(3), author(5)), expect: { next: 1, progress: 'unresumable', append: 'throws' } },
+  { id: 'T-dup 说明前后都有第 4 章', synopsis: doc(ai(1, 2, 3, 4), zhNote(3), author(4)),
+    expect: { next: 1, progress: 'unresumable', append: 'throws', rewrite: { ch: 1, throws: true } } },
+  { id: 'T-fence-ai 说明之前的 AI 章有未闭合围栏 + 手写 4、5', synopsis: doc(ai(1, 2), '## 第3章：AI3\nAI写的第3章。\n```\n信件原文', zhNote(3), author(4, 5)),
+    expect: { next: 6, progress: 'partial:5' } },
+  { id: 'M-batch 标准分批大纲 1–5 + 当前说明', synopsis: doc(ai(1, 2, 3, 4, 5), zhNote(5)),
+    expect: { next: 6, progress: 'partial:5', append: doc(ai(1, 2, 3, 4, 5), ai(6), zhNote(6)), rewrite: { ch: 3, progress: 'partial:5', next: 6, text: doc(ai(1, 2, 3, 4, 5), zhNote(5)) }, full: 'complete' } },
+  { id: 'M-authored 作者自己的 1–5 章，无说明', synopsis: doc(ai(1, 2, 3, 4, 5)),
+    expect: { next: 1, progress: 'complete', append: 'throws', rewrite: { ch: 3, progress: 'complete', next: 1, text: doc(ai(1, 2, 3, 4, 5)) } } },
+  { id: 'M-full 写满 24 章，无说明', synopsis: doc(ai(...seq(1, 24))), expect: { next: 1, progress: 'complete' } },
+  { id: 'M-free 没有按章标题的自由大纲', synopsis: '# 情节大纲\n\n' + '主角从北方小城出发，一路南下，历经三次重大抉择，最终回到故乡。'.repeat(3),
+    expect: { next: 1, progress: 'complete' } },
+  { id: 'M-total-changed 全书章数后来从 24 改成 30', total: 30, synopsis: doc(ai(1, 2, 3, 4, 5), zhNote(5, 24)), expect: { next: 1, progress: 'unresumable', hint: 'partial:6' } },
+  { id: 'M-mixed-nl 标题与说明是 LF、章节正文是 CRLF', synopsis: doc(crlf(ai(1, 2, 3)), zhNote(3)),
+    expect: { next: 4, progress: 'partial:3', append: doc(crlf(ai(1, 2, 3)), ai(4), zhNote(4)) } },
+]
+
+function harness(item: Pick<Case, 'synopsis' | 'lang' | 'total'>) {
+  const total = item.total ?? T, lang = item.lang ?? 'zh-CN'
+  const source = (synopsis: string) => ({ synopsis, totalChapters: total, writingLanguage: lang })
+  const body = (...ns: number[]) => lang === 'en-US' ? enAi(...ns) : ai(...ns)
+  const progress = (synopsis: string) => {
+    const result = outlineProgress(synopsis, null, lang, total)
+    return result.kind === 'partial' ? `partial:${result.coveredTo}` : result.kind
+  }
+  const write = (synopsis: string, from: number, to: number) => renderPlotOutlineRange(body(...seq(from, to)), { from, to }, source(synopsis))
+  const next = (synopsis: string) => plotOutlineNextChapter(source(synopsis))
+  return { total, progress, write, next }
+}
+
+function observe(item: Case): Expectation {
+  const { total, progress, write, next } = harness(item)
+  const last = plotOutlineLastChapter(item.synopsis) ?? 0
+  const e = item.expect
+  const out: Expectation = {}
+  if ('next' in e) out.next = next(item.synopsis)
+  if ('progress' in e) out.progress = progress(item.synopsis)
+  if ('append' in e) {
+    try { out.append = write(item.synopsis, last + 1, last + 1) } catch { out.append = 'throws' }
+  }
+  if (e.rewrite) {
+    try {
+      const text = write(item.synopsis, e.rewrite.ch, e.rewrite.ch)
+      out.rewrite = { ch: e.rewrite.ch, progress: progress(text), next: next(text), ...('text' in e.rewrite ? { text } : {}) }
+    } catch { out.rewrite = { ch: e.rewrite.ch, throws: true } }
+  }
+  if (e.full) {
+    let text = item.synopsis
+    for (let n = next(text), guard = 0; n > 1 && guard < 40; n = next(text), guard++) text = write(text, n, n)
+    out.full = (plotOutlineLastChapter(text) ?? 0) >= total ? progress(text) : `stuck@${plotOutlineLastChapter(text)}:${progress(text)}`
+  }
+  if (e.hint) {
+    try { out.hint = progress(write(item.synopsis, last, last + 1)) } catch { out.hint = 'throws' }
+  }
+  if (e.from1) {
+    try { out.from1 = write(item.synopsis, 1, 1).includes('第 03 章') ? 'keeps-note' : 'strips-note' } catch { out.from1 = 'throws' }
+  }
+  return out
+}
+
+describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () => {
+  it('语料共 44 条', () => {
+    expect(changed.length + kept.length).toBe(44)
+  })
+
+  it.each(changed.map(item => [item.id, item] as const))('修复目标 %s', (_, item) => {
+    expect(observe(item)).toEqual(item.expect)
+  })
+
+  it.each(kept.map(item => [item.id, item] as const))('保持原结果 %s', (_, item) => {
+    expect(observe(item)).toEqual(item.expect)
+  })
+
+  const continuable = [...changed, ...kept].filter(item => harness(item).next(item.synopsis) > 1)
+
+  it.each(continuable.map(item => [item.id, item] as const))('可续写的 %s 经任一次成功写回后仍可续写，写到全书时已完成', (_, item) => {
+    const { total, progress, write, next } = harness(item)
+    const start = next(item.synopsis)
+    for (let from = 1; from <= Math.min(start, total); from++) for (let to = from; to <= Math.min(from + 2, total); to++) {
+      let written: string
+      try { written = write(item.synopsis, from, to) } catch { continue }
+      const reach = Math.max(start - 1, to)
+      if (reach >= total) expect(progress(written), `范围 ${from}-${to}`).toBe('complete')
+      else expect(next(written), `范围 ${from}-${to}`).toBe(reach + 1)
+    }
+  })
+
+  it.each(continuable.map(item => [item.id, item] as const))('可续写的 %s 一路续写到全书后已完成', (_, item) => {
+    const { progress, write, next } = harness(item)
+    let text = item.synopsis
+    for (let n = next(text), guard = 0; n > 1 && guard < 40; n = next(text), guard++) text = write(text, n, n)
+    expect(progress(text)).toBe('complete')
+  })
+
+  it('章组标题的分批大纲写满全书、中间留着旧说明：已完成', () => {
+    const synopsis = doc('## 第1–3章：开端\n三章的经过。', zhNote(3), author(...seq(4, 24)))
+    expect(outlineProgress(synopsis, null, 'zh-CN', 24)).toEqual({ kind: 'complete' })
+  })
+
+  it('英文分批大纲写满全书、中间留着旧说明：已完成', () => {
+    const synopsis = enDoc(enAi(1, 2, 3), enNote(3), enAi(...seq(4, 24)))
+    expect(outlineProgress(synopsis, null, 'en-US', 24)).toEqual({ kind: 'complete' })
+  })
+})
