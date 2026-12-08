@@ -485,7 +485,7 @@ function plotOutlinePrologue(synopsis: string): string {
 
 function modelConfirmedPrefix(prefix: string, expected: PlotOutlineRangeSource, range: PlotOutlineRange): string {
   const following = headings(expected.synopsis).find(entry => entry.from >= range.from)
-  if (!following || continuableDocument(expected)?.via === 'as-is') return prefix
+  if (!following) return prefix
   const before = continuableDocument({ ...expected, synopsis: expected.synopsis.slice(0, following.index).replaceAll('\r\n', '\n').trimEnd() })
   const covered = before?.via === 'as-is' ? range.from - 1 : before?.via === 'middle-note' ? before.covered : null
   if (covered === null) return prefix
