@@ -243,6 +243,7 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
     ['说明在手写章之前', doc(ai(1, 2, 3), zhNote(3), ...seq(4, 24).map(n => `## 第${n}章：作者${n}`))],
     ['说明留在文末', doc(ai(1, 2, 3), ...seq(4, 24).map(n => `## 第${n}章：作者${n}`), zhNote(3))],
     ['只有最后一章没有正文', doc(ai(1, 2, 3), zhNote(3), author(...seq(4, 23)), '## 第24章：作者24')],
+    ['说明前那章只有标题', doc(ai(1, 2), '## 第3章：AI3', zhNote(3), author(...seq(4, 24)))],
   ])('手写章只有标题、没有正文时不算写满（%s）', (_, synopsis) => {
     expect(outlineProgress(synopsis, null, 'zh-CN', 24)).toEqual({ kind: 'unresumable' })
   })
