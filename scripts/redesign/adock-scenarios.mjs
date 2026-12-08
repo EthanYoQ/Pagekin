@@ -288,6 +288,7 @@ export const ADOCK_SCENARIOS = {
     await page.keyboard.press('Escape')
     await review.getByRole('button', { name: '取消' }).click()
     await review.waitFor({ state: 'hidden' })
+    await revise.click({ trial: true })
     measured.reviseDisabledAfterCancel = await revise.isDisabled()
     assert.equal(measured.reviseDisabledAfterCancel, false, '取消批注修改后修稿入口恢复')
     measured.hintAfterCancel = await chapterView.view(page).locator('.stage-ch-hint').innerText()
@@ -316,6 +317,7 @@ export const ADOCK_SCENARIOS = {
 
     await review.getByRole('button', { name: '取消' }).click()
     await review.waitFor({ state: 'hidden' })
+    await openMerge.click({ trial: true })
     measured.openMergeDisabledAfterCancel = await openMerge.isDisabled()
     assert.equal(measured.openMergeDisabledAfterCancel, false, '取消后「打开修稿合并」恢复可点')
     await page.waitForTimeout(500)
