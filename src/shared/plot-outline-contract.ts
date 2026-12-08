@@ -234,6 +234,40 @@ export function plotOutlineSourceInvalidText(synopsis: string, locale: Locale): 
 }
 
 export function plotOutlineConfirmedPrefix(expected: PlotOutlineRangeSource, range: PlotOutlineRange): string {
+  try { return documentConfirmedPrefix(expected, range) } catch (error) {
+    const appended = withAuthorAppendedChapters(expected)
+    if (!appended) throw error
+    return documentConfirmedPrefix(appended, range)
+  }
+}
+
+function withAuthorAppendedChapters(source: PlotOutlineRangeSource): PlotOutlineRangeSource | null {
+  const note = (chapter: number) => plotOutlineCoverageNote(chapter, source.totalChapters, source.writingLanguage)
+  let text = source.synopsis.replaceAll('\r\n', '\n').trimEnd()
+  const all = headings(text)
+  const trailing = all.find(entry => entry.to < lastEntryChapter(all) && text.endsWith(`\n\n${note(entry.to)}`))
+  if (trailing) text = text.slice(0, -note(trailing.to).length).trimEnd()
+  const entries = headings(text)
+  for (let index = entries.length - 1; index > 0; index--) {
+    const covered = entries[index].from - 1
+    if (trailing && covered !== trailing.to) continue
+    const head = text.slice(0, entries[index].index).trimEnd()
+    const base = { ...source, synopsis: trailing ? `${head}\n\n${note(covered)}` : head }
+    if (!base.synopsis.endsWith(note(covered))) continue
+    const appended = entries.slice(index)
+    const chapters = appended.map((entry, offset) => text.slice(entry.index, appended[offset + 1]?.index).trim())
+    const last = covered + appended.length
+    if (covered < 1 || last > source.totalChapters || lastEntryChapter(headings(base.synopsis)) !== covered || !appended.every((entry, offset) => entry.from === covered + 1 + offset
+      && validPlotOutlineEntry(chapters[offset], entry.from) && !/本大纲已覆盖至第|This outline covers chapters|本大纲未完成|This outline is incomplete/u.test(chapters[offset]))) return null
+    try {
+      const prefix = documentConfirmedPrefix(base, { from: covered + 1, to: covered + 1 })
+      return { ...source, synopsis: renderPlotOutlineSynopsis(joinPlotOutlineEntries(prefix, chapters.join('\n\n')), last, source) }
+    } catch { return null }
+  }
+  return null
+}
+
+function documentConfirmedPrefix(expected: PlotOutlineRangeSource, range: PlotOutlineRange): string {
   const entries = headings(expected.synopsis)
   if (chapterOrderIssue(entries)) throw new Error('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
   if (entries.some(entry => entry.from < range.from && entry.to >= range.from || entry.from <= range.to && entry.to > range.to))
