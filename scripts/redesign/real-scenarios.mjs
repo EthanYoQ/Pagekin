@@ -143,7 +143,7 @@ async function runSheetText(page) {
   } catch (error) { return `（读不到运行侧页：${error.message}）` }
 }
 
-export async function untilRunEnds(page, before, what, confirmations = []) {
+export async function untilRunEnds(page, before, what, confirmations = [], modelWait = MODEL_WAIT) {
   const started = Date.now()
   for (;;) {
     const state = await page.evaluate(({ before, selector }) => ({
@@ -159,15 +159,15 @@ export async function untilRunEnds(page, before, what, confirmations = []) {
         await confirm.click()
       }
     }
-    if (Date.now() - started > MODEL_WAIT) throw new Error(`${what}：${MODEL_WAIT / 60_000} 分钟内运行没有结束\n${await runSheetText(page)}`)
+    if (Date.now() - started > modelWait) throw new Error(`${what}：${modelWait / 60_000} 分钟内运行没有结束\n${await runSheetText(page)}`)
     await page.waitForTimeout(1000)
   }
 }
 
-async function runAndWait(page, trigger, what, confirmations) {
+async function runAndWait(page, trigger, what, confirmations, modelWait) {
   const before = await runsStarted(page)
   await trigger()
-  return untilRunEnds(page, before, what, confirmations)
+  return untilRunEnds(page, before, what, confirmations, modelWait)
 }
 
 export async function openChapter(page, chapterNumber) {
@@ -177,10 +177,10 @@ export async function openChapter(page, chapterNumber) {
 
 const proseUnits = async page => countUnits(await chapterView.prose(page).innerText())
 
-export async function writeChapter(page, chapterNumber, confirmations) {
+export async function writeChapter(page, chapterNumber, confirmations, modelWait = MODEL_WAIT) {
   await openChapter(page, chapterNumber)
   const ms = await runAndWait(page, () => chapterView.view(page).getByRole('button', { name: '写作此章', exact: true }).click(),
-    `写第 ${chapterNumber} 章`, confirmations)
+    `写第 ${chapterNumber} 章`, confirmations, modelWait)
   await chapterView.prose(page).filter({ hasText: /\S/ }).first().waitFor({ state: 'visible', timeout: 30_000 })
     .catch(async () => { throw new Error(`第 ${chapterNumber} 章写完后正文没有出现\n${await runSheetText(page)}`) })
   return { ms, units: await proseUnits(page) }
@@ -210,10 +210,10 @@ async function finalizeAndPostProcess(page, chapterNumber) {
   return { ms: Date.now() - started, steps }
 }
 
-export async function reviewReviseMerge(page, chapterNumber, confirmations) {
+export async function reviewReviseMerge(page, chapterNumber, confirmations, modelWait = MODEL_WAIT) {
   const measured = {}
   measured.reviewMs = await runAndWait(page, () => chapterView.view(page).getByRole('button', { name: 'AI 审稿', exact: true }).click(),
-    `第 ${chapterNumber} 章审稿`, confirmations)
+    `第 ${chapterNumber} 章审稿`, confirmations, modelWait)
   await chapterView.reviewSheet(page).waitFor({ state: 'visible', timeout: 30_000 })
     .catch(async () => { throw new Error(`第 ${chapterNumber} 章审稿结束后审稿侧页没有出现\n${await runSheetText(page)}`) })
   const revise = chapterView.reviseButton(page)
@@ -232,7 +232,7 @@ export async function reviewReviseMerge(page, chapterNumber, confirmations) {
     assert.equal(await finalizeNow.count(), 0, '添了意见后主按钮换成修稿')
     measured.authorNote = true
   }
-  measured.reviseMs = await runAndWait(page, () => revise.click(), `第 ${chapterNumber} 章修稿`, confirmations)
+  measured.reviseMs = await runAndWait(page, () => revise.click(), `第 ${chapterNumber} 章修稿`, confirmations, modelWait)
   await chapterView.merge(page).waitFor({ state: 'visible', timeout: 30_000 })
     .catch(async () => { throw new Error(`第 ${chapterNumber} 章修稿结束后没有出现修稿合并\n${await runSheetText(page)}`) })
   await chapterView.merge(page).getByRole('button', { name: '全部用修稿' }).click()
