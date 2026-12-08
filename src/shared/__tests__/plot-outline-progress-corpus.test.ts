@@ -132,6 +132,8 @@ const kept: Case[] = [
     expect: { next: 6, progress: 'partial:5', full: 'unresumable' } },
   { id: 'M-mixed-nl 标题与说明是 LF、章节正文是 CRLF', synopsis: doc(crlf(ai(1, 2, 3)), zhNote(3)),
     expect: { next: 4, progress: 'partial:3', append: doc(crlf(ai(1, 2, 3)), ai(4), zhNote(4)) } },
+  { id: 'M-indent 标准标题 + 前言 + 缩进的首章', synopsis: doc('草稿备注', `  ${ai(1, 2, 3)}`, zhNote(3)),
+    expect: { next: 4, progress: 'partial:3', append: doc('草稿备注', `  ${ai(1, 2, 3)}`, ai(4), zhNote(4)), full: 'complete' } },
 ]
 
 function harness(item: Pick<Case, 'synopsis' | 'lang' | 'total'>) {
@@ -179,8 +181,8 @@ function observe(item: Case): Expectation {
 }
 
 describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () => {
-  it('语料共 52 条', () => {
-    expect(changed.length + kept.length).toBe(52)
+  it('语料共 53 条', () => {
+    expect(changed.length + kept.length).toBe(53)
   })
 
   const STANDARD_TITLE = /^# (?:情节大纲|Plot Outline)(\r?\n)\1/u
