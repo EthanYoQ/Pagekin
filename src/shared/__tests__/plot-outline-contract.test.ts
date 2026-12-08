@@ -469,6 +469,12 @@ describe('chapter Markdown outline contract', () => {
       expect(() => renderPlotOutlineRange(zh.ai(last + 1), { from: last + 1, to: last + 1 }, zh.source(synopsis))).toThrow('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
     })
 
+    it('说明之前已有第 4 章、说明之后又手写第 4 章时改写第 1 章：按 master 拒绝，不会丢掉说明之前的第 4 章', () => {
+      const synopsis = zh.doc(zh.ai(1, 2, 3, 4), zh.note(3), zh.author(4))
+      expect(plotOutlineRangeEffect(zh.source(synopsis), { from: 1, to: 1 }).kind).toBe('invalid')
+      expect(() => renderPlotOutlineRange(zh.ai(1), { from: 1, to: 1 }, zh.source(synopsis))).toThrow('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
+    })
+
     it('说明之前的 AI 章里有未闭合代码块：与 master 对同一份分批大纲的判定一致，续写后手写章与代码块逐字保留', () => {
       const ai3 = '## 第3章：AI3\nAI写的第3章。\n```\n信件原文'
       expect(plotOutlineNextChapter(zh.source(zh.doc(zh.ai(1, 2), ai3, zh.note(3))))).toBe(4)
