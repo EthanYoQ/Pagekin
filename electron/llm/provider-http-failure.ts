@@ -24,13 +24,35 @@ function parsedJson(body: string): unknown {
 }
 
 const KEY_MASK = '***'
-const MIN_MASKED_PROFILE_KEY_LENGTH = 8
-const KEY_SHAPES = /\bsk-(?=[\w-]*\d)[\w-]{20,}|\bAIza[\w-]{30,}/gu
+const MIN_ANYWHERE_PROFILE_KEY_LENGTH = 8
+const KEY_CHAR = /^[\w-]$/u
+const KEY_SHAPES = /\b(?:sk-[\w-]{20,}|AIza[\w-]{30,})/gu
+
+function keyRanges(text: string, apiKey: string): Array<[number, number]> {
+  const ranges: Array<[number, number]> = []
+  for (const match of text.matchAll(KEY_SHAPES)) {
+    if (!match[0].startsWith('sk-') || /\d/u.test(match[0])) ranges.push([match.index, match.index + match[0].length])
+  }
+  const key = apiKey.trim()
+  if (!key) return ranges.sort((a, b) => a[0] - b[0])
+  const standalone = (at: number, end: number) => !KEY_CHAR.test(text[at - 1] ?? '') && !KEY_CHAR.test(text[end] ?? '')
+  for (const literal of new Set([key, JSON.stringify(key).slice(1, -1)])) {
+    for (let at = text.indexOf(literal); at >= 0; at = text.indexOf(literal, at + 1)) {
+      const end = at + literal.length
+      if (key.length >= MIN_ANYWHERE_PROFILE_KEY_LENGTH || standalone(at, end)) ranges.push([at, end])
+    }
+  }
+  return ranges.sort((a, b) => a[0] - b[0])
+}
 
 function withoutKeys(text: string, apiKey: string): string {
-  const key = apiKey.trim()
-  const ownMasked = key.length >= MIN_MASKED_PROFILE_KEY_LENGTH ? text.replaceAll(key, KEY_MASK) : text
-  return ownMasked.replace(KEY_SHAPES, KEY_MASK)
+  let shown = ''
+  let cursor = 0
+  for (const [start, end] of keyRanges(text, apiKey)) {
+    if (start >= cursor) shown += `${text.slice(cursor, start)}${KEY_MASK}`
+    cursor = Math.max(cursor, end)
+  }
+  return shown + text.slice(cursor)
 }
 
 export function requestFailed(status: number, body: string, apiKey: string): LLMResponse {

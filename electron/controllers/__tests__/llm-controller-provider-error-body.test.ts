@@ -268,7 +268,10 @@ describe('the connection test never shows an API key the service echoes back', (
     const result = await testConnection(protocol)
 
     expect(result.error).toContain('keys seen')
-    for (const key of keys) expect(result.error).not.toContain(key.slice(-10))
+    for (const key of keys) {
+      expect(result.error).not.toContain(key.slice(0, 12))
+      expect(result.error).not.toContain(key.slice(-10))
+    }
   })
 
   it.each(PROTOCOLS)('%s: ordinary error text that only looks like a key stays', async protocol => {
@@ -280,13 +283,23 @@ describe('the connection test never shows an API key the service echoes back', (
     expect(result.error).toContain(message)
   })
 
-  it.each(PROTOCOLS.flatMap(protocol => ['', '   ', 'ollama'].map(apiKey => ({ protocol, apiKey }))))('$protocol: placeholder key "$apiKey" does not blank out the reply', async ({ protocol, apiKey }) => {
+  it.each(PROTOCOLS.flatMap(protocol => ['', '   '].map(apiKey => ({ protocol, apiKey }))))('$protocol: an empty key "$apiKey" leaves the reply as returned', async ({ protocol, apiKey }) => {
     const handler = mocks.handlers.get('llm:test-connection')!
     respondWith(404, '{"error":"model qwen not found, try ollama pull qwen"}')
 
     const result = rendered(await handler({}, modelFor(protocol, apiKey)) as { success: boolean; error?: string }, 'zh-CN')
 
     expect(result.error).toContain('{"error":"model qwen not found, try ollama pull qwen"}')
+  })
+
+  it.each(PROTOCOLS)('%s: a short profile key is hidden where it stands alone and kept inside other words', async protocol => {
+    respondWith(401, '{"error":"key x7k9 rejected; see x7k9k docs at ax7k9"}')
+
+    const handler = mocks.handlers.get('llm:test-connection')!
+    const result = rendered(await handler({}, modelFor(protocol, 'x7k9')) as { success: boolean; error?: string }, 'zh-CN')
+
+    expect(result.error).not.toContain('key x7k9 rejected')
+    expect(result.error).toContain('rejected; see x7k9k docs at ax7k9"}')
   })
 
   it.each(PROTOCOLS)('%s: a profile key saved with surrounding spaces is still hidden', async protocol => {
@@ -296,6 +309,47 @@ describe('the connection test never shows an API key the service echoes back', (
 
     expect(result.error).toContain('rejected')
     expect(result.error).not.toContain(PROFILE_KEY)
+  })
+
+  it.each(PROTOCOLS)('%s: a saved key that is only the start of an echoed key hides the whole echoed key', async protocol => {
+    const echoed = 'sk-ant-api03-h7Gk2Lm9Pq4Rs8Tv1Wx5Yz3'
+    respondWith(401, `{"error":"key ${echoed} rejected"}`)
+
+    const result = await testConnection(protocol, 'sk-ant-api03')
+
+    expect(result.error).toContain('rejected')
+    expect(result.error).not.toContain(echoed.slice(-10))
+  })
+
+  it.each(PROTOCOLS)('%s: a profile key that contains a common key shape is hidden whole', async protocol => {
+    const key = 'relay-sk-proj-Q9xL2Vt7RbK4wPz8NcY1-tail7'
+    respondWith(401, `{"error":"key ${key} rejected"}`)
+
+    const result = await testConnection(protocol, key)
+
+    expect(result.error).toContain('rejected')
+    expect(result.error).not.toContain('relay-')
+    expect(result.error).not.toContain('tail7')
+  })
+
+  it.each(PROTOCOLS)('%s: a profile key with a quote is hidden in a JSON reply', async protocol => {
+    const key = 'relay"token-7f3a9c2e'
+    respondWith(401, JSON.stringify({ error: `bad token ${key}` }))
+
+    const result = await testConnection(protocol, key)
+
+    expect(result.error).toContain('bad token')
+    expect(result.error).not.toContain('token-7f3a9c2e')
+  })
+
+  it('a huge reply of repeated key prefixes does not stall the main process', async () => {
+    respondWith(502, 'sk-'.repeat(100_000))
+
+    const started = performance.now()
+    const result = await testConnection('openai')
+
+    expect(result.error).toContain('HTTP 502')
+    expect(performance.now() - started).toBeLessThan(2_000)
   })
 
   it('openai-responses: a failed response without an error object hides the profile key', async () => {
