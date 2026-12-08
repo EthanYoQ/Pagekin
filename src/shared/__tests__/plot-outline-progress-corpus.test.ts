@@ -507,6 +507,14 @@ describe('发给模型的已接受前缀不带程序夹在中间的分批说明�
     }
   })
 
+  it('程序重写过说明后面的章、文末换成新说明后再重写第 4 章：中间那条程序说明仍不发给模型', () => {
+    const rewritten = harness({ synopsis: '' }).write(doc(ai(1, 2, 3), zhNote(3), author(4, 5)), 4, 5)
+    expect(rewritten.endsWith(`\n\n${zhNote(5)}`)).toBe(true)
+    const progress = progressFor(rewritten, { from: 4, to: 5 })
+    expect(sentPrefix(progress, 'normal')).toBe(ai(1, 2, 3))
+    expect(sentPrefix(progress, 'compact')).toBe(ai(1, 2, 3))
+  })
+
   it('英文大纲重写说明后面那一章：首次与 compact 重试的前缀都不含程序说明', () => {
     const progress = progressFor(enDoc(enAi(1, 2, 3), enNote(3), enAuthor(4, 5)), { from: 4, to: 5 }, 'en-US')
     expect(sentPrefix(progress, 'normal')).toBe(enAi(1, 2, 3))
@@ -515,7 +523,6 @@ describe('发给模型的已接受前缀不带程序夹在中间的分批说明�
 
   it.each([
     ['作者在程序说明前又抄了一条同样的说明', doc(ai(1, 2, 3), zhNote(3), zhNote(3), author(4, 5)), { from: 4, to: 5 }, `${ai(1, 2, 3)}\n\n${zhNote(3)}`],
-    ['文末有程序说明、作者在第 3 章末抄了第 3 章的说明', doc(ai(1, 2, 3), zhNote(3), ai(4, 5), zhNote(5)), { from: 4, to: 5 }, `${ai(1, 2, 3)}\n\n${zhNote(3)}`],
     ['作者把说明紧贴在第 3 章正文下面', doc(ai(1, 2), `${entry(3, 'AI')}\n${zhNote(3)}`, author(4, 5)), { from: 4, to: 5 }, `${ai(1, 2)}\n\n${entry(3, 'AI')}\n${zhNote(3)}`],
     ['作者在程序说明前抄了一条，续写第 6 章', doc(ai(1, 2, 3), zhNote(3), zhNote(3), author(4, 5)), { from: 6, to: 6 }, `${ai(1, 2, 3)}\n\n${zhNote(3)}\n\n${author(4, 5)}`],
   ])('%s：作者抄的那一条照常留在前缀里', (_, synopsis, range, expected) => {
