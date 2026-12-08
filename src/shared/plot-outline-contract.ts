@@ -239,7 +239,7 @@ export function plotOutlineConfirmedPrefix(expected: PlotOutlineRangeSource, ran
 
 function confirmedOutline(expected: PlotOutlineRangeSource, range: PlotOutlineRange): { source: PlotOutlineRangeSource; prefix: string } {
   try { return { source: expected, prefix: documentConfirmedPrefix(expected, range) } } catch (error) {
-    const appended = withAuthorAppendedChapters(expected)
+    const appended = withAuthorAppendedChapters(expected)?.source
     if (!appended) throw error
     return { source: appended, prefix: documentConfirmedPrefix(appended, range) }
   }
@@ -250,16 +250,22 @@ function appendAfterCoverage(accepted: PlotOutlineRangeSource, covered: number, 
   return [accepted.synopsis.slice(0, -tail(covered).length).trimEnd(), body.trim(), tail(to)].filter(Boolean).join('\n\n')
 }
 
-function withAuthorAppendedChapters(source: PlotOutlineRangeSource): PlotOutlineRangeSource | null {
+type ContinuableDocument =
+  | { source: PlotOutlineRangeSource; via: 'as-is' }
+  | { source: PlotOutlineRangeSource; via: 'middle-note' | 'trailing-note'; covered: number }
+
+function withAuthorAppendedChapters(source: PlotOutlineRangeSource): Exclude<ContinuableDocument, { via: 'as-is' }> | null {
   const note = (chapter: number) => plotOutlineCoverageNote(chapter, source.totalChapters, source.writingLanguage)
   const text = source.synopsis.replaceAll('\r\n', '\n').trimEnd()
   const all = headings(text), lastChapter = lastEntryChapter(all)
   const trailing = all.find(entry => entry.to < lastChapter && text.endsWith(`\n\n${note(entry.to)}`))
-  return splitAuthorAppendedChapters(source, text, null)
-    ?? (trailing ? splitAuthorAppendedChapters(source, text.slice(0, -note(trailing.to).length).trimEnd(), trailing) : null)
+  const middle = splitAuthorAppendedChapters(source, text, null)
+  if (middle) return { ...middle, via: 'middle-note' }
+  const fromTrailing = trailing ? splitAuthorAppendedChapters(source, text.slice(0, -note(trailing.to).length).trimEnd(), trailing) : null
+  return fromTrailing && { ...fromTrailing, via: 'trailing-note' }
 }
 
-function splitAuthorAppendedChapters(source: PlotOutlineRangeSource, text: string, trailing: { to: number } | null): PlotOutlineRangeSource | null {
+function splitAuthorAppendedChapters(source: PlotOutlineRangeSource, text: string, trailing: { to: number } | null): { source: PlotOutlineRangeSource; covered: number } | null {
   const note = (chapter: number) => plotOutlineCoverageNote(chapter, source.totalChapters, source.writingLanguage)
   const entries = headings(text)
   for (let index = entries.length - 1; index > 0; index--) {
@@ -275,7 +281,7 @@ function splitAuthorAppendedChapters(source: PlotOutlineRangeSource, text: strin
       && validPlotOutlineEntry(chapters[offset], entry.from) && !/本大纲未完成|This outline is incomplete/u.test(chapters[offset]))) return null
     try {
       documentConfirmedPrefix(base, { from: covered + 1, to: covered + 1 })
-      return { ...source, synopsis: appendAfterCoverage(base, covered, chapters.join('\n\n'), last) }
+      return { source: { ...source, synopsis: appendAfterCoverage(base, covered, chapters.join('\n\n'), last) }, covered }
     } catch { return null }
   }
   return null
@@ -372,24 +378,24 @@ function stripStandardTitle(text: string, title: string): string {
   return text.slice(0, firstEntry).replace(new RegExp(`^${title}[\\t \\r]*(?:\\n|$)(?:[\\t \\r]*\\n)*`, 'mu'), '') + text.slice(firstEntry)
 }
 
-function continuableDocument(source: PlotOutlineRangeSource): PlotOutlineRangeSource | null {
+function continuableDocument(source: PlotOutlineRangeSource): ContinuableDocument | null {
   const next = lastEntryChapter(headings(source.synopsis)) + 1
-  try { documentConfirmedPrefix(source, { from: next, to: next }); return source } catch { return withAuthorAppendedChapters(source) }
+  try { documentConfirmedPrefix(source, { from: next, to: next }); return { source, via: 'as-is' } } catch { return withAuthorAppendedChapters(source) }
 }
 
 export function renderPlotOutlineRange(body: string, range: PlotOutlineRange, expected: PlotOutlineRangeSource): string {
-  const [written, canonicalWritten] = plotOutlineRangeWrites(body, range, expected)
-  if (canonicalWritten === null) return written
+  const written = writePlotOutlineRange(body, range, expected)
+  const original = continuableDocument(expected)
+  if (!original || original.via === 'as-is') return written
   const result = { ...expected, synopsis: written }
   const accepted = continuableDocument(result)
-  const lf = (text: string) => text.replaceAll('\r\n', '\n')
-  return (accepted ? [written, canonicalWritten].map(lf).includes(lf(accepted.synopsis)) : plotOutlineCoversBook(result)) ? written : canonicalWritten
+  const keep = accepted ? accepted.via === 'as-is' || accepted.via === original.via && accepted.covered === original.covered : plotOutlineCoversBook(result)
+  return keep ? written : writePlotOutlineRange(body, range, original.source)
 }
 
-function plotOutlineRangeWrites(body: string, range: PlotOutlineRange, expected: PlotOutlineRangeSource): [string, string | null] {
-  const written = writePlotOutlineRange(body, range, expected)
-  const canonical = continuableDocument(expected)
-  return [written, canonical && canonical !== expected ? writePlotOutlineRange(body, range, canonical) : null]
+function plotOutlineRangeWrites(body: string, range: PlotOutlineRange, expected: PlotOutlineRangeSource): string[] {
+  const original = continuableDocument(expected)
+  return [writePlotOutlineRange(body, range, expected), ...original && original.via !== 'as-is' ? [writePlotOutlineRange(body, range, original.source)] : []]
 }
 
 function writePlotOutlineRange(body: string, range: PlotOutlineRange, expected: PlotOutlineRangeSource): string {
