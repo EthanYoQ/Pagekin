@@ -17,6 +17,7 @@ const marker = '> ⚠️ **本大纲未完成**：生成被输出长度中断，
 const overview = '## 后续概览\n第 6-24 章：主角一路北上。'
 const fenced = (n: number) => `## 第${n}章：作者${n}\n作者写的第${n}章。\n\`\`\`\n信件原文`
 const quoting = (n: number) => `## 第${n}章：作者${n}\n作者写的第${n}章。\n作者批注：上次看到「本大纲已覆盖至第 2 章」那行时停的笔。`
+const stopped = (chapterNumber: number) => ({ cursor: { kind: 'stopped', chapterNumber, reason: 'attempts-exhausted' } as const, composition: null })
 const crlf = (s: string) => s.replaceAll('\n', '\r\n')
 const fillBare = (s: string) => s.replace(/^(## 第\d+章：[^\n]*)(?=\n\n|(?![\s\S]))/gmu, '$1\n作者补上的内容。')
 const enEntry = (n: number, who: string) => `## Chapter ${n}: ${who} ${n}\n${who} wrote chapter ${n}.`
@@ -252,9 +253,8 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
     for (let from = 1; from <= last; from++) for (let to = from; to <= Math.min(from + 1, total); to++) {
       let confirmedPrefix: string
       try { confirmedPrefix = plotOutlineConfirmedPrefix(sourceExpected, { from, to }) } catch { continue }
-      const progress = { range: { from, to }, sourceExpected, confirmedPrefix }
-      const draft = plotOutlineRecoveryDraft({ ...progress, protocol: PLOT_OUTLINE_PROTOCOL, content: PLOT_OUTLINE_CONTENT, targetUnits: 600,
-        cursor: { kind: 'stopped', chapterNumber: from, reason: 'attempts-exhausted' }, composition: null })
+      const progress = { range: { from, to }, sourceExpected, confirmedPrefix, ...stopped(from) }
+      const draft = plotOutlineRecoveryDraft({ ...progress, protocol: PLOT_OUTLINE_PROTOCOL, content: PLOT_OUTLINE_CONTENT, targetUnits: 600 })
       const placeholder = lang === 'en-US' ? `## Chapter ${from}:` : `## 第${from}章：`
       const fills = lang === 'en-US' ? ['Added\nAuthor-added content.', 'Memory\nShe recalls the line "This outline covers chapters 1-2".']
         : ['补写\n作者补写的内容。', '回忆\n角色回忆「本大纲已覆盖至第 2 章」这行字。']
@@ -269,7 +269,7 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
     const synopsis = doc(ai(1, 2, 3), zhNote(3), author(4, 5))
     const sourceExpected: ProjectCoreSynopsisExpected = { synopsis, premise: '前提', charactersArch: '角色', worldbuilding: '世界', genre: '悬疑',
       totalChapters: T, wordsPerChapter: 2000, writingLanguage: 'zh-CN', plotStructure: 'three_act', narrativePov: 'third_limited', globalGuidance: '' }
-    const progress = { range: { from: 4, to: 5 }, sourceExpected, confirmedPrefix: plotOutlineConfirmedPrefix(sourceExpected, { from: 4, to: 5 }) }
+    const progress = { range: { from: 4, to: 5 }, sourceExpected, confirmedPrefix: plotOutlineConfirmedPrefix(sourceExpected, { from: 4, to: 5 }), ...stopped(4) }
     const save = (text: string) => validPlotOutlineAuthorPrefix(text, progress, { from: 4, to: 4 })
     expect(save(doc(ai(1, 2, 3), zhNote(3), ai(4), author(5)))).toBe(true)
     expect(save(doc(ai(1, 2, 3), ai(4), author(5), zhNote(5)))).toBe(true)
@@ -296,12 +296,27 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
     const sourceExpected: ProjectCoreSynopsisExpected = { synopsis, premise: '前提', charactersArch: '角色', worldbuilding: '世界', genre: '悬疑',
       totalChapters: T, wordsPerChapter: 2000, writingLanguage: 'zh-CN', plotStructure: 'three_act', narrativePov: 'third_limited', globalGuidance: '' }
     const range = { from: 3, to: 3 }
-    const progress = { range, sourceExpected, confirmedPrefix: plotOutlineConfirmedPrefix(sourceExpected, range) }
+    const progress = { range, sourceExpected, confirmedPrefix: plotOutlineConfirmedPrefix(sourceExpected, range), ...stopped(3) }
     const save = (text: string) => validPlotOutlineAuthorPrefix(text, progress, range)
     const draft = renderPlotOutlineRange(entry(3, '新'), range, sourceExpected)
     expect(draft).toBe(doc(ai(1, 2), entry(3, '新'), author(4, 5), zhNote(2), zhNote(5)))
     expect(save(draft)).toBe(true)
     expect(save(doc(ai(1, 2), entry(3, '新'), author(4, 5), zhNote(2)))).toBe(false)
+  })
+
+  it('说明在手写章之前、范围 2–3 只生成到第 2 章：作者把保存终点改到第 3 章也能保存，原第 3 章与说明逐字保留', () => {
+    const synopsis = doc(ai(1, 2, 3), zhNote(3), author(4, 5))
+    const sourceExpected: ProjectCoreSynopsisExpected = { synopsis, premise: '前提', charactersArch: '角色', worldbuilding: '世界', genre: '悬疑',
+      totalChapters: T, wordsPerChapter: 2000, writingLanguage: 'zh-CN', plotStructure: 'three_act', narrativePov: 'third_limited', globalGuidance: '' }
+    const range = { from: 2, to: 3 }
+    const base = { range, sourceExpected, confirmedPrefix: plotOutlineConfirmedPrefix(sourceExpected, range), protocol: PLOT_OUTLINE_PROTOCOL, content: PLOT_OUTLINE_CONTENT, targetUnits: 600 }
+    for (const [progress, chapter2] of [[{ ...base, ...stopped(2) }, entry(2, '补')], [{ ...base, ...stopped(3),
+      composition: { algorithm: PLOT_OUTLINE_PROTOCOL, text: entry(2, '新'), textHash: 'h', artifactIds: ['a'], sources: [], chapters: [{ chapterNumber: 2, artifactIds: ['a'], textHash: 'h' }] } }, entry(2, '新')]] as const) {
+      const draft = plotOutlineRecoveryDraft(progress).replace(/^## 第2章：$/mu, entry(2, '补'))
+      expect(draft).toBe(doc(ai(1), chapter2, ai(3), zhNote(3), author(4, 5)))
+      expect(validPlotOutlineAuthorPrefix(draft, progress, { from: 2, to: 2 })).toBe(true)
+      expect(validPlotOutlineAuthorPrefix(draft, progress, { from: 2, to: 3 })).toBe(true)
+    }
   })
 
   it('说明在手写章之前时用带 CRLF 的正文重写第 4 章：只换第 4 章，说明与缩进的第 5 章逐字不动', () => {
