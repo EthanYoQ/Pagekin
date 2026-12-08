@@ -18,7 +18,7 @@ async function readSynopsis({ app, page, invoke }) {
   return (await invoke(page, 'db:project-core-get', session.projectPath, session)).synopsis
 }
 
-async function generateRange(context, button, from, to, before) {
+export async function generateRange(context, button, from, to, before) {
   const { page } = context
   await arch.section(page, 'synopsis').getByRole('button', { name: button }).click()
   await arch.dialog(page).waitFor({ state: 'visible' })
