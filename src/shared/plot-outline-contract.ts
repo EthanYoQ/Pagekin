@@ -382,7 +382,8 @@ export function renderPlotOutlineRange(body: string, range: PlotOutlineRange, ex
   if (canonicalWritten === null) return written
   const result = { ...expected, synopsis: written }
   const accepted = continuableDocument(result)
-  return (accepted ? [written, canonicalWritten].includes(accepted.synopsis) : plotOutlineCoversBook(result)) ? written : canonicalWritten
+  const lf = (text: string) => text.replaceAll('\r\n', '\n')
+  return (accepted ? [written, canonicalWritten].map(lf).includes(lf(accepted.synopsis)) : plotOutlineCoversBook(result)) ? written : canonicalWritten
 }
 
 function plotOutlineRangeWrites(body: string, range: PlotOutlineRange, expected: PlotOutlineRangeSource): [string, string | null] {
