@@ -205,7 +205,9 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
       const draft = plotOutlineRecoveryDraft({ ...progress, protocol: PLOT_OUTLINE_PROTOCOL, content: PLOT_OUTLINE_CONTENT, targetUnits: 600,
         cursor: { kind: 'stopped', chapterNumber: from, reason: 'attempts-exhausted' }, composition: null })
       const placeholder = lang === 'en-US' ? `## Chapter ${from}:` : `## 第${from}章：`
-      for (const fill of ['补写\n作者补写的内容。', '回忆\n角色回忆「本大纲已覆盖至第 2 章」这行字。']) {
+      const fills = lang === 'en-US' ? ['Added\nAuthor-added content.', 'Memory\nShe recalls the line "This outline covers chapters 1-2".']
+        : ['补写\n作者补写的内容。', '回忆\n角色回忆「本大纲已覆盖至第 2 章」这行字。']
+      for (const fill of fills) {
         const filled = draft.replace(new RegExp(`${placeholder}(?=\\n|$)`), `${placeholder}${fill}`)
         expect(validPlotOutlineAuthorPrefix(filled, progress, { from, to: from }), `范围 ${from}-${to}，补写 ${fill}`).toBe(true)
       }
@@ -235,5 +237,13 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
   it('英文分批大纲写满全书、中间留着旧说明：已完成', () => {
     const synopsis = enDoc(enAi(1, 2, 3), enNote(3), enAi(...seq(4, 24)))
     expect(outlineProgress(synopsis, null, 'en-US', 24)).toEqual({ kind: 'complete' })
+  })
+
+  it.each([
+    ['说明在手写章之前', doc(ai(1, 2, 3), zhNote(3), ...seq(4, 24).map(n => `## 第${n}章：作者${n}`))],
+    ['说明留在文末', doc(ai(1, 2, 3), ...seq(4, 24).map(n => `## 第${n}章：作者${n}`), zhNote(3))],
+    ['只有最后一章没有正文', doc(ai(1, 2, 3), zhNote(3), author(...seq(4, 23)), '## 第24章：作者24')],
+  ])('手写章只有标题、没有正文时不算写满（%s）', (_, synopsis) => {
+    expect(outlineProgress(synopsis, null, 'zh-CN', 24)).toEqual({ kind: 'unresumable' })
   })
 })
