@@ -258,7 +258,7 @@ function withAuthorAppendedChapters(source: PlotOutlineRangeSource): PlotOutline
     const chapters = appended.map((entry, offset) => text.slice(entry.index, appended[offset + 1]?.index).trim())
     const last = covered + appended.length
     if (covered < 1 || last > source.totalChapters || lastEntryChapter(headings(base.synopsis)) !== covered || !appended.every((entry, offset) => entry.from === covered + 1 + offset
-      && validPlotOutlineEntry(chapters[offset], entry.from) && !/本大纲已覆盖至第|This outline covers chapters|本大纲未完成|This outline is incomplete/u.test(chapters[offset]))) return null
+      && validPlotOutlineEntry(chapters[offset], entry.from) && !/本大纲未完成|This outline is incomplete/u.test(chapters[offset]))) return null
     try {
       const prefix = documentConfirmedPrefix(base, { from: covered + 1, to: covered + 1 })
       return { ...source, synopsis: renderPlotOutlineSynopsis(joinPlotOutlineEntries(prefix, chapters.join('\n\n')), last, source) }
