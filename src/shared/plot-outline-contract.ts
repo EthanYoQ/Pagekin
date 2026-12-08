@@ -362,7 +362,7 @@ export function plotOutlineNextChapter(source: PlotOutlineRangeSource): number {
 }
 
 function trailingBlockCount(text: string, block: string): number {
-  const blocks = text.split(/\n[ \t\r]*\n/).map(item => item.trim()).filter(Boolean)
+  const blocks = text.split(/\n[ \t\r]*\n/).map(item => item.replace(/^(?:[ \t\r]*\n)+/, '').trimEnd()).filter(Boolean)
   let count = 0
   while (blocks.at(-1 - count) === block) count++
   return count

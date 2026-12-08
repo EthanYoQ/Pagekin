@@ -342,7 +342,7 @@ describe('planning recovery editors', () => {
     if (!context.plotOutline || !context.plotOutlineRecovery) throw new Error('Missing outline fixture')
     const note = (n: number) => `> 本大纲已覆盖至第 ${n} 章（全书 4 章），其余章节将在后续批次继续生成。`
     const chapter = (n: number, who: string) => `## 第${n}章：${who}${n}\n${who}写的第${n}章。`
-    const composed = (...ns: number[]) => ({ algorithm: 'chapter-outline-v3', text: ns.map(n => chapter(n, '新')).join('\n\n'), textHash: 'a'.repeat(64), artifactIds: ns.map(n => `chapter-${n}`), sources: [],
+    const composed = (...ns: number[]) => ({ algorithm: 'chapter-outline-v3' as const, text: ns.map(n => chapter(n, '新')).join('\n\n'), textHash: 'a'.repeat(64), artifactIds: ns.map(n => `chapter-${n}`), sources: [],
       chapters: ns.map(chapterNumber => ({ chapterNumber, artifactIds: [`chapter-${chapterNumber}`], textHash: 'a'.repeat(64) })) })
     context.plotOutline.sourceExpected.totalChapters = 4
     context.plotOutline.range = { from: 1, to: 4 }

@@ -436,6 +436,13 @@ describe('保存恢复稿与从第 1 章写时，作者写在文末的说明句�
     expect(save(edited, progress, 4)).toBe(`${edited}\n\n${zhNote(4)}`)
   })
 
+  it.each([['半角空格', '  '], ['制表符', '\t'], ['全角空格', '　']])('作者删掉恢复稿文末的说明、在自己补的章后空一行写了行首带%s的同一句：保存时这一行连同行首空白逐字保留', (_, indent) => {
+    const progress = recovery(doc(ai(1, 2), zhNote(2)), { from: 3, to: 5 }, 4, [3])
+    const draft = plotOutlineRecoveryDraft(progress)
+    const edited = draft.replace(zhNote(3), `${entry(4, '作者')}\n\n${indent}${zhNote(3)}`)
+    expect(save(edited, progress, 4)).toBe(`${edited}\n\n${zhNote(4)}`)
+  })
+
   it('原文第 3-5 章是一个章组、停在组内：作者补完并多写一章后保存，恢复稿文末那条说明换成终点的说明', () => {
     const group = '## 第3-5章：组\n组写的三章。'
     const progress = recovery(doc(ai(1, 2), group, zhNote(5)), { from: 3, to: 6 }, 4, [3])
