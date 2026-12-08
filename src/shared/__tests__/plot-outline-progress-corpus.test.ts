@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { PLOT_OUTLINE_CONTENT, PLOT_OUTLINE_PROTOCOL, plotOutlineConfirmedPrefix, plotOutlineLastChapter, plotOutlineNextChapter, plotOutlineRecoveryDraft, renderPlotOutlineRange,
-  validPlotOutlineAuthorPrefix, type PlotOutlineProgress } from '../plot-outline-contract'
+  validPlotOutlineAuthorPrefix, withPlotOutlineCoverageNote, type PlotOutlineProgress } from '../plot-outline-contract'
 import type { ProjectCoreSynopsisExpected } from '../../../electron/repositories/project-core-repository'
 import { outlineProgress } from '../plot-outline-checkpoint'
 import type { WritingLanguage } from '../writing-language'
@@ -322,6 +322,9 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
         const edited = draft.replace(ai(3), entry(3, '改'))
         expect(validPlotOutlineAuthorPrefix(edited, progress, { from: 2, to: 3 })).toBe(true)
         expect(write(edited, 6, 6)).toBe(doc(ai(1), chapter2, entry(3, '改'), author(4, 5), ...copied, ai(6), zhNote(6)))
+        const withoutNote = doc(ai(1), chapter2, entry(3, '改'), author(4, 5), ...copied)
+        expect(validPlotOutlineAuthorPrefix(withoutNote, progress, { from: 2, to: 3 })).toBe(false)
+        expect(validPlotOutlineAuthorPrefix(withPlotOutlineCoverageNote(withoutNote, 3, sourceExpected), progress, { from: 2, to: 3 })).toBe(false)
       }
     }
   })
