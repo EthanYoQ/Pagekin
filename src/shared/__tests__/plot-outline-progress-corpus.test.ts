@@ -428,6 +428,23 @@ describe('保存恢复稿与从第 1 章写时，作者写在文末的说明句�
     expect(save(edited, progress, 4)).toBe(doc(ai(1, 2), entry(3, '新'), author(4), zhNote(1), zhNote(4)))
   })
 
+  it('作者删掉恢复稿文末的说明、在自己补的章正文下一行引用了它：保存时引用行逐字保留', () => {
+    const progress = recovery(doc(ai(1, 2), zhNote(2)), { from: 3, to: 5 }, 4, [3])
+    const draft = plotOutlineRecoveryDraft(progress)
+    expect(draft).toBe(doc(ai(1, 2), entry(3, '新'), zhNote(3)))
+    const edited = draft.replace(zhNote(3), `${entry(4, '作者')}\n${zhNote(3)}`)
+    expect(save(edited, progress, 4)).toBe(`${edited}\n\n${zhNote(4)}`)
+  })
+
+  it('原文第 3-5 章是一个章组、停在组内：作者补完并多写一章后保存，恢复稿文末那条说明换成终点的说明', () => {
+    const group = '## 第3-5章：组\n组写的三章。'
+    const progress = recovery(doc(ai(1, 2), group, zhNote(5)), { from: 3, to: 6 }, 4, [3])
+    const draft = plotOutlineRecoveryDraft(progress)
+    expect(draft).toBe(doc(ai(1, 2), entry(3, '新'), '## 第4章：', zhNote(5)))
+    const edited = draft.replace('## 第4章：', author(4, 5, 6))
+    expect(save(edited, progress, 6)).toBe(doc(ai(1, 2), entry(3, '新'), author(4, 5, 6), zhNote(6)))
+  })
+
   it('只有序章、序章末尾抄了说明：从第 1 章写时抄录留在序章里，发给模型的前缀也带着它', () => {
     const prologue = `## 第0章：序章\n作者写的序章。\n\n${zhNote(2)}`
     expect(write(doc(prologue), 1, 1)).toBe(doc(prologue, ai(1), zhNote(1)))

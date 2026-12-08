@@ -361,21 +361,22 @@ export function plotOutlineNextChapter(source: PlotOutlineRangeSource): number {
   return next > 1 && next <= source.totalChapters && plotOutlineRangeEffect(source, { from: next, to: next }).kind === 'continue' ? next : 1
 }
 
-function trailingLineCount(text: string, line: string): number {
-  const lines = text.split('\n').map(item => item.trimEnd()).filter(Boolean)
+function trailingBlockCount(text: string, block: string): number {
+  const blocks = text.split(/\n[ \t\r]*\n/).map(item => item.trim()).filter(Boolean)
   let count = 0
-  while (lines.at(-1 - count) === line) count++
+  while (blocks.at(-1 - count) === block) count++
   return count
 }
 
-export function withPlotOutlineCoverageNote(synopsis: string, to: number, progress: PlotOutlineProgress): string {
+export function withPlotOutlineCoverageNote(synopsis: string, to: number, progress: PlotOutlineProgress, opened: PlotOutlineProgress = progress): string {
   const expected = progress.sourceExpected
   const title = renderPlotOutlineSynopsis('', expected.totalChapters, expected)
-  const draft = plotOutlineRecoveryDraft(progress)
-  const last = lastEntryChapter(headings(draft))
-  const programNote = last >= 1 && continuableDocument({ ...expected, synopsis: draft })?.via === 'as-is' ? plotOutlineCoverageNote(last, expected.totalChapters, expected.writingLanguage) : null
+  const note = (chapter: number) => plotOutlineCoverageNote(chapter, expected.totalChapters, expected.writingLanguage)
+  const draft = recoveryDraft(opened)
+  const drafted = note(Math.max(lastEntryChapter(headings(draft.text)), draft.to))
+  const draftedCount = trailingBlockCount(draft.text, drafted)
   let text = synopsis.trimEnd()
-  if (programNote && trailingLineCount(text, programNote) >= trailingLineCount(draft, programNote)) text = text.slice(0, text.lastIndexOf(programNote)).trimEnd()
+  if (draftedCount >= 1 && trailingBlockCount(text, drafted) >= draftedCount) text = text.slice(0, text.lastIndexOf(drafted)).trimEnd()
   return text + renderPlotOutlineSynopsis('', to, expected).slice(title.length)
 }
 
@@ -453,7 +454,11 @@ function mergedEntryCutAt(synopsis: string, chapter: number) {
 }
 
 export function plotOutlineRecoveryDraft(progress: PlotOutlineProgress): string {
-  if (plotOutlineSourceInvalid(progress)) return progress.composition?.text ?? ''
+  return recoveryDraft(progress).text
+}
+
+function recoveryDraft(progress: PlotOutlineProgress): { text: string; to: number } {
+  if (plotOutlineSourceInvalid(progress)) return { text: progress.composition?.text ?? '', to: 0 }
   const completed = progress.composition?.chapters?.length ?? 0
   const chapter = progress.range.from + completed
   let body = progress.composition?.text ?? ''
@@ -469,7 +474,7 @@ export function plotOutlineRecoveryDraft(progress: PlotOutlineProgress): string 
     if (completed && (progress.cursor.kind === 'stopped' || progress.cursor.kind === 'request')) body = joinPlotOutlineEntries(body, heading)
     to = Math.min(group.to, progress.range.to)
   }
-  return renderPlotOutlineRange(body, { from: progress.range.from, to }, progress.sourceExpected, progress.range)
+  return { text: renderPlotOutlineRange(body, { from: progress.range.from, to }, progress.sourceExpected, progress.range), to }
 }
 
 function plotOutlinePrologue(synopsis: string): string {

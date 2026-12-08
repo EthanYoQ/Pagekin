@@ -337,6 +337,36 @@ describe('planning recovery editors', () => {
     expect(savedPayload).toMatchObject({ synopsis: `${draft}\n\n${note(5)}`, authorRecovery: { committedRange: { from: 4, to: 5 } } })
     noModel()
   })
+  it('生成中打开恢复稿、之后又写好一章才停下：作者在打开时的恢复稿里补第 2 章后保存，换掉的是打开时文末那条说明', async () => {
+    context = fixture('outline')
+    if (!context.plotOutline || !context.plotOutlineRecovery) throw new Error('Missing outline fixture')
+    const note = (n: number) => `> 本大纲已覆盖至第 ${n} 章（全书 4 章），其余章节将在后续批次继续生成。`
+    const chapter = (n: number, who: string) => `## 第${n}章：${who}${n}\n${who}写的第${n}章。`
+    const composed = (...ns: number[]) => ({ algorithm: 'chapter-outline-v3', text: ns.map(n => chapter(n, '新')).join('\n\n'), textHash: 'a'.repeat(64), artifactIds: ns.map(n => `chapter-${n}`), sources: [],
+      chapters: ns.map(chapterNumber => ({ chapterNumber, artifactIds: [`chapter-${chapterNumber}`], textHash: 'a'.repeat(64) })) })
+    context.plotOutline.sourceExpected.totalChapters = 4
+    context.plotOutline.range = { from: 1, to: 4 }
+    const opening = structuredClone(context)
+    opening.plotOutline!.composition = composed(1)
+    opening.plotOutline!.cursor = { kind: 'request', chapterNumber: 2, attempt: 'normal' }
+    opening.plotOutlineRecovery!.completeChapters = [1]
+    opening.plotOutlineRecovery!.writeState = { kind: 'blocked', reason: 'in-flight' }
+    opening.plotOutlineRecovery!.draft = plotOutlineRecoveryDraft(opening.plotOutline!)
+    expect(opening.plotOutlineRecovery!.draft).toBe(`# 情节大纲\n\n${chapter(1, '新')}\n\n${note(1)}`)
+    context.plotOutline.composition = composed(1, 2)
+    context.plotOutline.cursor = { kind: 'stopped', chapterNumber: 3, reason: 'attempts-exhausted' }
+    context.plotOutlineRecovery.completeChapters = [1, 2]
+    context.plotOutlineRecovery.draft = plotOutlineRecoveryDraft(context.plotOutline)
+    openPlanningRecoveryDraft(opening, session.projectPath, '恢复稿')
+    const tab = useEditorStore.getState().tabs[0]
+    await act(async () => root.render(<ArchFileViewer tabId={tab.id} filePath="ai-novel://core/synopsis" projectKey={session.projectPath} content={tab.content ?? ''} savedContent={tab.savedContent ?? ''} />))
+    await vi.waitFor(() => expect(container.querySelector('.cm-editor')).not.toBeNull())
+    await edit(`# 情节大纲\n\n${chapter(1, '新')}\n\n${chapter(2, '作者')}\n\n${note(1)}`)
+    await setEnd('2')
+    await act(async () => button('保存恢复大纲').click())
+    expect(savedPayload).toMatchObject({ synopsis: `# 情节大纲\n\n${chapter(1, '新')}\n\n${chapter(2, '作者')}\n\n${note(2)}`, authorRecovery: { committedRange: { from: 1, to: 2 } } })
+    noModel()
+  })
   it('outline author tail preserves an edited quotation instead of treating it as machine progress', async () => {
     context = fixture('outline')
     const authored = '# 情节大纲\n\n## 第1章：雨夜\n作者正文。\n\n> 本大纲已覆盖至第 2 章（全书 3 章），其余章节将在后续批次继续生成。作者要求保留。'
