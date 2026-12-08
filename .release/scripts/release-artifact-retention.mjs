@@ -3,9 +3,12 @@
 import assert from 'node:assert/strict';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 export const PROMOTION_WORKFLOW = '.github/workflows/cross-platform-runtime-artifact-promotion.yml';
+const DELETION_READBACKS = 12;
+const DELETION_READBACK_INTERVAL_MS = 5000;
 const PLATFORMS = ['macos-arm64', 'macos-x64', 'windows'];
 const digest = value => /^sha256:[0-9a-f]{64}$/.test(String(value));
 const positiveId = value => Number.isSafeInteger(value) && value > 0;
@@ -102,7 +105,7 @@ export async function verifyRelease(evidence, api) {
   return release;
 }
 
-export async function cleanup(evidence, context, api, currentRunId) {
+export async function cleanup(evidence, context, api, currentRunId, sleep = delay) {
   validateEvidence(evidence, context);
   await verifyRelease(evidence, api);
   // Block any other active promotion: its dispatch can select an older SHA.
@@ -125,7 +128,12 @@ export async function cleanup(evidence, context, api, currentRunId) {
     if (!live) continue; // An already-absent, recorded ID is safe on a retry.
     assertArtifactUnchanged(live, saved);
     await api(path, 'DELETE', true);
-    assert.equal(await api(path, 'GET', true), null, `artifact ${saved.id} deletion not confirmed`);
+    let remaining = await api(path, 'GET', true);
+    for (let readback = 1; remaining !== null && readback < DELETION_READBACKS; readback++) {
+      await sleep(DELETION_READBACK_INTERVAL_MS);
+      remaining = await api(path, 'GET', true);
+    }
+    assert.equal(remaining, null, `artifact ${saved.id} deletion not confirmed`);
     deleted.push({ id: saved.id, bytes: saved.size });
   }
   return { deleted, deletedBytes: deleted.reduce((sum, a) => sum + a.bytes, 0) };
