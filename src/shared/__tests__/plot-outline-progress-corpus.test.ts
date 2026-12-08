@@ -18,6 +18,7 @@ const overview = '## 后续概览\n第 6-24 章：主角一路北上。'
 const fenced = (n: number) => `## 第${n}章：作者${n}\n作者写的第${n}章。\n\`\`\`\n信件原文`
 const quoting = (n: number) => `## 第${n}章：作者${n}\n作者写的第${n}章。\n作者批注：上次看到「本大纲已覆盖至第 2 章」那行时停的笔。`
 const crlf = (s: string) => s.replaceAll('\n', '\r\n')
+const fillBare = (s: string) => s.replace(/^(## 第\d+章：[^\n]*)(?=\n\n|(?![\s\S]))/gmu, '$1\n作者补上的内容。')
 const enEntry = (n: number, who: string) => `## Chapter ${n}: ${who} ${n}\n${who} wrote chapter ${n}.`
 const enAi = (...ns: number[]) => ns.map(n => enEntry(n, 'Model')).join('\n\n')
 const enDoc = (...parts: string[]) => ['# Plot Outline', ...parts].join('\n\n')
@@ -111,6 +112,8 @@ const kept: Case[] = [
   { id: 'M-free 没有按章标题的自由大纲', synopsis: '# 情节大纲\n\n' + '主角从北方小城出发，一路南下，历经三次重大抉择，最终回到故乡。'.repeat(3),
     expect: { next: 1, progress: 'complete' } },
   { id: 'M-total-changed 全书章数后来从 24 改成 30', total: 30, synopsis: doc(ai(1, 2, 3, 4, 5), zhNote(5, 24)), expect: { next: 1, progress: 'unresumable', hint: 'partial:6' } },
+  { id: 'B 可续写的大纲里说明前那章被删了正文，续写到全书', synopsis: doc(ai(1, 2), '## 第3章：AI3', zhNote(3), author(4, 5), zhNote(5)),
+    expect: { next: 6, progress: 'partial:5', full: 'unresumable' } },
   { id: 'M-mixed-nl 标题与说明是 LF、章节正文是 CRLF', synopsis: doc(crlf(ai(1, 2, 3)), zhNote(3)),
     expect: { next: 4, progress: 'partial:3', append: doc(crlf(ai(1, 2, 3)), ai(4), zhNote(4)) } },
 ]
@@ -160,8 +163,8 @@ function observe(item: Case): Expectation {
 }
 
 describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () => {
-  it('语料共 44 条', () => {
-    expect(changed.length + kept.length).toBe(44)
+  it('语料共 45 条', () => {
+    expect(changed.length + kept.length).toBe(45)
   })
 
   it.each(changed.map(item => [item.id, item] as const))('修复目标 %s', (_, item) => {
@@ -186,11 +189,12 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
     }
   })
 
-  it.each(continuable.map(item => [item.id, item] as const))('可续写的 %s 一路续写到全书后已完成', (_, item) => {
+  it.each(continuable.map(item => [item.id, item] as const))('可续写的 %s 一路续写到全书后已完成，有章被删了正文的补上内容后已完成', (_, item) => {
     const { progress, write, next } = harness(item)
     let text = item.synopsis
     for (let n = next(text), guard = 0; n > 1 && guard < 40; n = next(text), guard++) text = write(text, n, n)
-    expect(progress(text)).toBe('complete')
+    expect(progress(text)).toBe(item.expect.full ?? 'complete')
+    expect(progress(fillBare(text))).toBe('complete')
   })
 
   it.each(continuable.map(item => [item.id, item] as const))('可续写的 %s 重写停在第一章时，作者补全恢复稿后能保存', (_, item) => {
@@ -244,7 +248,8 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
     ['说明留在文末', doc(ai(1, 2, 3), ...seq(4, 24).map(n => `## 第${n}章：作者${n}`), zhNote(3))],
     ['只有最后一章没有正文', doc(ai(1, 2, 3), zhNote(3), author(...seq(4, 23)), '## 第24章：作者24')],
     ['说明前那章只有标题', doc(ai(1, 2), '## 第3章：AI3', zhNote(3), author(...seq(4, 24)))],
-  ])('手写章只有标题、没有正文时不算写满（%s）', (_, synopsis) => {
+  ])('手写章只有标题、没有正文时不算写满，补上内容后已完成（%s）', (_, synopsis) => {
     expect(outlineProgress(synopsis, null, 'zh-CN', 24)).toEqual({ kind: 'unresumable' })
+    expect(outlineProgress(fillBare(synopsis), null, 'zh-CN', 24)).toEqual({ kind: 'complete' })
   })
 })

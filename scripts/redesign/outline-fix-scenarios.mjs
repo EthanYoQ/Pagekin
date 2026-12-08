@@ -37,6 +37,18 @@ async function generateRange(context, button, from, to, before) {
 const SPLIT_BATCH = outline(chapters('AI', 1, 2, 3), note(3), chapters('作者', 4, 5))
 const EDITED_NOTE = outline(chapters('AI', 1, 2, 3), '> 本大纲已覆盖至第 3 章（全书 24 章）。', chapters('作者', 4, 5))
 const FULL_WITH_OLD_NOTE = outline(chapters('AI', 1, 2, 3), note(3), chapters('作者', ...range(4, 24)))
+const FULL_WITH_BARE_CHAPTER = outline(chapters('AI', 1, 2, 3), note(3), chapters('作者', ...range(4, 9)), '## 第10章：作者10', chapters('作者', ...range(11, 24)))
+const UNRESUMABLE_HINT = '点「选章节范围生成…」，从最后一章起选，就能接着写（最后一章会重写）。章号有缺、重复或顺序不对时先在大纲里改好，有章只有标题时先补上内容。'
+
+const unresumableNotice = synopsis => ({ model: false, setup: seedArch({ clear: ['synopsis'], totalChapters: 24, core: { synopsis } }), run: async ({ page }) => {
+  await arch.waitReady(page)
+  await arch.badge(page, 'synopsis').filter({ hasText: '不完整' }).waitFor({ timeout: 30_000 })
+  await page.getByText('大纲里的分批说明和正文对不上，续写用不了。').waitFor({ state: 'visible' })
+  const hint = page.getByText(UNRESUMABLE_HINT)
+  await hint.waitFor({ state: 'visible' })
+  assert.equal(await page.getByText('删掉以「>」开头的说明行', { exact: false }).count(), 0, '不再要求删说明行')
+  return { hint: await hint.innerText() }
+} })
 
 export const OUTLINE_FIX_SCENARIOS = {
   'outline-1151-rewrite': { model: true, setup: seedArch({ clear: ['synopsis'], totalChapters: 24, core: { synopsis: SPLIT_BATCH } }), run: async context => {
@@ -61,15 +73,9 @@ export const OUTLINE_FIX_SCENARIOS = {
     return { badge: await arch.badge(page, 'synopsis').innerText() }
   } },
 
-  'outline-1149-notice': { model: false, setup: seedArch({ clear: ['synopsis'], totalChapters: 24, core: { synopsis: EDITED_NOTE } }), run: async ({ page }) => {
-    await arch.waitReady(page)
-    await arch.badge(page, 'synopsis').filter({ hasText: '不完整' }).waitFor({ timeout: 30_000 })
-    await page.getByText('大纲里的分批说明和正文对不上，续写用不了。').waitFor({ state: 'visible' })
-    const hint = page.getByText('点「选章节范围生成…」，从最后一章起选，就能接着写（最后一章会重写）。章号有缺、重复或顺序不对时，先在大纲里改好。')
-    await hint.waitFor({ state: 'visible' })
-    assert.equal(await page.getByText('删掉以「>」开头的说明行', { exact: false }).count(), 0, '不再要求删说明行')
-    return { hint: await hint.innerText() }
-  } },
+  'outline-1149-notice': unresumableNotice(EDITED_NOTE),
+
+  'outline-bare-chapter-notice': unresumableNotice(FULL_WITH_BARE_CHAPTER),
 
   'outline-1149-hint': { model: true, setup: seedArch({ clear: ['synopsis'], totalChapters: 24, core: { synopsis: EDITED_NOTE } }), run: async context => {
     const { page } = context
