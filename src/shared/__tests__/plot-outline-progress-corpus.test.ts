@@ -280,6 +280,17 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
     expect(save(doc(ai(1, 2, 3), ai(4), author(5)))).toBe(false)
   })
 
+  it('#1161 末章末尾抄了更早章的说明：重写说明前一章再续写，末章逐字保留，文末只有新说明', () => {
+    const { write, next, progress } = harness({ synopsis: '' })
+    const synopsis = doc(ai(1, 2, 3), zhNote(3), author(4, 5), zhNote(2))
+    const rewritten = write(synopsis, 3, 3)
+    expect([next(rewritten), progress(rewritten)]).toEqual([6, 'partial:5'])
+    expect(write(rewritten, 3, 3)).toBe(rewritten)
+    const continued = write(rewritten, 6, 6)
+    expect(continued).toBe(doc(ai(1, 2, 3), author(4, 5), zhNote(2), ai(6), zhNote(6)))
+    expect(write(write(continued, 3, 3), 7, 7)).toBe(doc(ai(1, 2, 3), author(4, 5), zhNote(2), ai(6, 7), zhNote(7)))
+  })
+
   it('章组标题的分批大纲写满全书、中间留着旧说明：已完成', () => {
     const synopsis = doc('## 第1–3章：开端\n三章的经过。', zhNote(3), author(...seq(4, 24)))
     expect(outlineProgress(synopsis, null, 'zh-CN', 24)).toEqual({ kind: 'complete' })
