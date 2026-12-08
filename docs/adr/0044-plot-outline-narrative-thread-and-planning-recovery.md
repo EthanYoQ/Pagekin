@@ -81,7 +81,7 @@
 - `stripStaleCoverageNotes`：去掉末尾应用写的覆盖说明（章数不限：大纲改过章数或删过章节后留下的旧说明），可连续多条，说明不会是第一行。 逐行从末尾往前看，不用跨行正则：大量空行时正则回溯按平方增长。
 - `withPlotOutlineCoverageNote`：去掉末尾所有应用写的覆盖说明，换成写到第 to 章的那一条；全书已写完时不写。
 - `stripStandardTitle`：去掉第一个章节标题之前的那一行标准标题（可能写在作者前言之后、可能是 CRLF 换行）；其余前置文字原样保留。
-- `renderPlotOutlineRange`：只替换显式提交的章节范围，保留周围来源文本（原文：Replace only the explicitly committed chapter range; keep the surrounding source text.） 例外（#1151）：withAuthorAppendedChapters 放行的大纲，按原样写回后若不再能续写（比如重写分批说明前一章时把夹在中间的说明一起换掉），改在它的规范形态上写回，旧说明移走，文末换成末章的说明。
+- `renderPlotOutlineRange`：只替换显式提交的章节范围，保留周围来源文本（原文：Replace only the explicitly committed chapter range; keep the surrounding source text.） 例外（#1151）：withAuthorAppendedChapters 放行的大纲，按原样写回后若不再能续写（比如重写分批说明前一章时把夹在中间的说明一起换掉），改在它的规范形态上写回，旧说明移走，文末换成末章的说明。 是否改用规范形态由本次真实写回的结果决定，同一范围换一份正文可能得出另一种形态，所以作者保存恢复稿时（validPlotOutlineAuthorPrefix）两种程序写回形态都接受；只有 withAuthorAppendedChapters 放行的大纲才有第二种形态，其余大纲的保存校验不变。
 - 已有章节都在第 1 章之前，只能是第 0 章序章：作者原文逐字留在前面、新章接在后面，按续批要求的形式重建标准标题与覆盖说明。 自定义顶层标题与其他前置文字一样算作者原文保留；原有的标准标题行和应用写的旧覆盖说明不再带入。
 - `mergedEntryCutAt`：旧大纲里被第 chapter 章从中间切开的合并条目（如「第4–5章」）。
 - `plotOutlineRecoveryDraft`：恢复稿正文只放连续写好的章节；停下那章的回复不进正文，见 rejectedReply。

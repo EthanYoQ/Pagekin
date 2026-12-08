@@ -212,6 +212,21 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
     }
   })
 
+  it('说明在手写章之前时保存第 4 章：两种程序写回形态都能存，改了范围外的章、少了章、说明放在别处都拒绝', () => {
+    const synopsis = doc(ai(1, 2, 3), zhNote(3), author(4, 5))
+    const sourceExpected: ProjectCoreSynopsisExpected = { synopsis, premise: '前提', charactersArch: '角色', worldbuilding: '世界', genre: '悬疑',
+      totalChapters: T, wordsPerChapter: 2000, writingLanguage: 'zh-CN', plotStructure: 'three_act', narrativePov: 'third_limited', globalGuidance: '' }
+    const progress = { range: { from: 4, to: 5 }, sourceExpected, confirmedPrefix: plotOutlineConfirmedPrefix(sourceExpected, { from: 4, to: 5 }) }
+    const save = (text: string) => validPlotOutlineAuthorPrefix(text, progress, { from: 4, to: 4 })
+    expect(save(doc(ai(1, 2, 3), zhNote(3), ai(4), author(5)))).toBe(true)
+    expect(save(doc(ai(1, 2, 3), ai(4), author(5), zhNote(5)))).toBe(true)
+    expect(save(doc(ai(1, 2, 3), ai(4), ai(5), zhNote(5)))).toBe(false)
+    expect(save(doc(ai(1, 2), author(3), ai(4), author(5), zhNote(5)))).toBe(false)
+    expect(save(doc(ai(1, 2, 3), ai(4), zhNote(5)))).toBe(false)
+    expect(save(doc(ai(1, 2, 3), ai(4), zhNote(3), author(5)))).toBe(false)
+    expect(save(doc(ai(1, 2, 3), ai(4), author(5)))).toBe(false)
+  })
+
   it('章组标题的分批大纲写满全书、中间留着旧说明：已完成', () => {
     const synopsis = doc('## 第1–3章：开端\n三章的经过。', zhNote(3), author(...seq(4, 24)))
     expect(outlineProgress(synopsis, null, 'zh-CN', 24)).toEqual({ kind: 'complete' })

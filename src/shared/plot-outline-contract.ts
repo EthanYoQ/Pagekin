@@ -359,16 +359,16 @@ function continuableDocument(source: PlotOutlineRangeSource): PlotOutlineRangeSo
 }
 
 export function renderPlotOutlineRange(body: string, range: PlotOutlineRange, expected: PlotOutlineRangeSource): string {
-  const canonical = continuableDocument(expected)
-  const target = !canonical || canonical === expected || writeKeepsContinuable(range, expected) ? expected : canonical
-  return writePlotOutlineRange(body, range, target)
+  const [written, canonicalWritten] = plotOutlineRangeWrites(body, range, expected)
+  if (canonicalWritten === null) return written
+  const result = { ...expected, synopsis: written }
+  return continuableDocument(result) || plotOutlineCoversBook(result) ? written : canonicalWritten
 }
 
-function writeKeepsContinuable(range: PlotOutlineRange, expected: PlotOutlineRangeSource): boolean {
-  const chapters = Array.from({ length: range.to - range.from + 1 }, (_, index) => range.from + index)
-  const probe = chapters.map(n => expected.writingLanguage === 'en-US' ? `## Chapter ${n}: ${n}\n${n}` : `## 第${n}章：${n}\n${n}`).join('\n\n')
-  const result = { ...expected, synopsis: writePlotOutlineRange(probe, range, expected) }
-  return !!continuableDocument(result) || plotOutlineCoversBook(result)
+function plotOutlineRangeWrites(body: string, range: PlotOutlineRange, expected: PlotOutlineRangeSource): [string, string | null] {
+  const written = writePlotOutlineRange(body, range, expected)
+  const canonical = continuableDocument(expected)
+  return [written, canonical && canonical !== expected ? writePlotOutlineRange(body, range, canonical) : null]
 }
 
 function writePlotOutlineRange(body: string, range: PlotOutlineRange, expected: PlotOutlineRangeSource): string {
@@ -404,7 +404,7 @@ export function validPlotOutlineAuthorPrefix(synopsis: string, progress: Pick<Pl
   const authored = synopsis.slice(entries[0].index, end).trim()
   const authoredEntries = headings(authored)
   return authoredEntries.every((entry, index) => validPlotOutlineEntry(authored.slice(entry.index, authoredEntries[index + 1]?.index).trim(), range.from + index))
-    && renderPlotOutlineRange(authored, range, expected) === synopsis
+    && plotOutlineRangeWrites(authored, range, expected).includes(synopsis)
 }
 
 export function plotOutlineSourceInvalid(progress: Pick<PlotOutlineProgress, 'cursor'>): boolean {
