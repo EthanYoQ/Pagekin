@@ -26,7 +26,8 @@ function parsedJson(body: string): unknown {
 const KEY_MASK = '***'
 const MIN_ANYWHERE_PROFILE_KEY_LENGTH = 8
 const KEY_CHAR = /^[\w-]$/u
-const KEY_SHAPES = /\b(?:sk-[\w-]{20,}|AIza[\w-]{30,})/gu
+const AFTER_JSON_ESCAPE = /\\(?:[nrtbf]|u[\dA-Fa-f]{4})$/u
+const KEY_SHAPES = /(?:\b|(?<=\\[nrtbf]|\\u[\dA-Fa-f]{4}))(?:sk-[\w-]{20,}|AIza[\w-]{30,})/gu
 
 function keyRanges(text: string, apiKey: string): Array<[number, number]> {
   const ranges: Array<[number, number]> = []
@@ -35,7 +36,8 @@ function keyRanges(text: string, apiKey: string): Array<[number, number]> {
   }
   const key = apiKey.trim()
   if (!key) return ranges.sort((a, b) => a[0] - b[0])
-  const standalone = (at: number, end: number) => !KEY_CHAR.test(text[at - 1] ?? '') && !KEY_CHAR.test(text[end] ?? '')
+  const standalone = (at: number, end: number) => (!KEY_CHAR.test(text[at - 1] ?? '') || AFTER_JSON_ESCAPE.test(text.slice(Math.max(0, at - 6), at)))
+    && !KEY_CHAR.test(text[end] ?? '')
   for (const literal of new Set([key, JSON.stringify(key).slice(1, -1)])) {
     for (let at = text.indexOf(literal); at >= 0; at = text.indexOf(literal, at + 1)) {
       const end = at + literal.length

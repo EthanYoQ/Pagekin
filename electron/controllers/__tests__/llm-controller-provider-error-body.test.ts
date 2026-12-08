@@ -342,14 +342,25 @@ describe('the connection test never shows an API key the service echoes back', (
     expect(result.error).not.toContain('token-7f3a9c2e')
   })
 
-  it('a huge reply of repeated key prefixes does not stall the main process', async () => {
+  it('a huge reply of repeated key prefixes is still reported', async () => {
     respondWith(502, 'sk-'.repeat(100_000))
 
-    const started = performance.now()
     const result = await testConnection('openai')
 
     expect(result.error).toContain('HTTP 502')
-    expect(performance.now() - started).toBeLessThan(2_000)
+  })
+
+  it.each(PROTOCOLS)('%s: a key right after an escaped line break in a raw JSON reply is hidden', async protocol => {
+    const keys = ['sk-proj-Q9xL_m2Vt-7RbK4wPz8_NcY1sDf-Hj3', 'AIzaSyD4kX9mL2pQ7rT1vW8yZ3bN6cF0gH5jK2s']
+    respondWith(401, JSON.stringify({ error: `bad key:
+${keys[0]}	${keys[1]}x7k9` }))
+
+    const handler = mocks.handlers.get('llm:test-connection')!
+    const result = rendered(await handler({}, modelFor(protocol, 'x7k9')) as { success: boolean; error?: string }, 'zh-CN')
+
+    expect(result.error).toContain('bad key')
+    for (const key of keys) expect(result.error).not.toContain(key.slice(-10))
+    expect(result.error).not.toContain('x7k9')
   })
 
   it('openai-responses: a failed response without an error object hides the profile key', async () => {

@@ -57,14 +57,14 @@ export const M33LLM_SCENARIOS = {
     const shown = await echoedKeyConnection(context, 'm33llm-connection-echoed-key', 0)
     assert.match(shown, /HTTP 401/u)
     assert.match(shown, /Incorrect API key provided: \*\*\*/u)
-    assert.doesNotMatch(shown, new RegExp(FAKE_MODEL.apiKey, 'u'))
+    assert.ok(!shown.includes(FAKE_MODEL.apiKey), '连接测试结果不含档案 key 原文')
     return { shown }
   } },
   'm33llm-connection-flag-error-long': { model: true, setup: seedStageSample, run: async context => {
     const shown = await echoedKeyConnection(context, 'm33llm-connection-flag-error-long', 3_000)
     assert.match(shown, /HTTP 401/u)
     assert.match(shown, /Incorrect API key provided: \*\*\*/u)
-    assert.doesNotMatch(shown, new RegExp(FAKE_MODEL.apiKey, 'u'))
+    assert.ok(!shown.includes(FAKE_MODEL.apiKey), '连接测试结果不含档案 key 原文')
     return { shown }
   } },
 }
