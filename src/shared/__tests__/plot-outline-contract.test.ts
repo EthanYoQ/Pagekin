@@ -435,8 +435,10 @@ describe('chapter Markdown outline contract', () => {
         ['两条过期说明相邻、之后接手写章', [s.note(2), s.note(3), s.author(4, 5)], ok],
         ['中间过期说明之后跟一段正文再接手写章 + 末尾当前说明', [s.note(3), '作者补的一段。', s.author(4, 5), s.note(5)], invalid],
         ['中间重复的当前说明 + 末尾当前说明', [s.note(5), s.author(4, 5), s.note(5)], invalid],
-        ['过期说明 + 手写章之后有未闭合的代码块', [s.note(3), s.author(4, 5), '```\n未闭合的代码块'], ok],
+        ['过期说明 + 手写章之后有未闭合的代码块', [s.note(3), s.author(4, 5), '```\n未闭合的代码块'], invalid],
         ['手写章里有未闭合的代码块 + 末尾当前说明', [s.author(4, 5), '```\n章内未闭合的代码块', s.note(5)], ok],
+        ['过期说明 + 手写章 + 未闭合的四反引号代码块里末尾抄了过期说明', [s.note(3), s.author(4, 5), `\`\`\`\`\n\`\`\`\n${s.note(3)}`], invalid],
+        ['过期说明 + 手写章里有闭合的代码块', [s.note(3), s.author(4, 5), '```\n章内代码\n```'], invalid],
         ['过期说明 + 手写章 + 末尾改过的说明', [s.note(3), s.author(4, 5), edited], invalid],
         ['手写章 + 中间改过的说明 + 末尾过期说明', [s.author(4, 5), edited, s.note(3)], invalid],
         ['改过的中间说明 + 过期说明 + 手写章', [edited, s.note(3), s.author(4, 5)], invalid],
@@ -490,6 +492,15 @@ describe('chapter Markdown outline contract', () => {
     ])('只写到第 3 章、说明%s时，大纲仍显示不可续写', (_, edit) => {
       const { ai, note, title } = book('zh-CN')
       expect(outlineProgress(`${title}\n\n${ai(1, 2, 3)}\n\n${edit(note(3))}`, null, 'zh-CN', 24)).toEqual({ kind: 'unresumable' })
+    })
+
+    it('章号断开（缺第 4 章）被拒时：删掉说明行、补上第 4 章，再从最后一章起生成后能接着写', () => {
+      const { ai, author, note, title, expected } = book('zh-CN')
+      const cleaned = expected(`${title}\n\n${ai(1, 2, 3)}\n\n${note(3)}\n\n${author(5)}`.split('\n').filter(line => !line.startsWith('>')).join('\n'))
+      expect(plotOutlineRangeEffect(cleaned, { from: 5, to: 6 }).kind).toBe('invalid')
+      const filled = expected(renderPlotOutlineRange(ai(4), { from: 4, to: 4 }, cleaned))
+      const resumed = renderPlotOutlineRange(ai(5, 6), { from: 5, to: 6 }, filled)
+      expect(outlineProgress(resumed, null, 'zh-CN', 24)).toEqual({ kind: 'partial', coveredTo: 6, total: 24 })
     })
 
     it('大纲带「本大纲未完成」标记时：删掉以「>」开头的说明行、从最后一章起生成后能接着写', () => {
