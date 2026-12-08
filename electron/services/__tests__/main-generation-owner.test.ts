@@ -606,6 +606,29 @@ describe('explicit planning recovery with real SQLite', () => {
       || ProjectCoreRepository.commitSynopsis({ synopsis, expected: outline.sourceExpected, generationRunHandle: run.handle }, f.db)).immediate()
     expect(ProjectCoreRepository.get(f.db)!.synopsis).toBe(synopsis)
   })
+  it.each([
+    ['第二次写干净', false],
+    ['两次都抄了说明', true],
+  ] as const)('#1164：模型在章末抄写分批说明整行时不接受、走 compact 重试（%s）', async (_, copiesTwice) => {
+    const copied = `${outlineEntry(1)}\n\n> 本大纲已覆盖至第 1 章（全书 2 章），其余章节将在后续批次继续生成。`
+    const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>(async (request, options) => {
+      const compact = (request as { task: GenerationTask }).task.purpose.endsWith(':compact')
+      options.onVisible({ kind: 'delta', text: compact && !copiesTwice ? outlineEntry(1) : copied }); return { finishReason: 'stop', usage: null }
+    })
+    const f = fixture(dispatch), run = f.owner.begin(outlineSelection(f, 2))
+    await f.owner.execute({ handle: run.handle, invocationNonce: 'normal', task: outlineTask(f.owner.read(run.handle).plotOutline!) })
+    expect(f.owner.read(run.handle).plotOutline!.cursor).toEqual({ kind: 'request', chapterNumber: 1, attempt: 'compact' })
+    await f.owner.execute({ handle: run.handle, invocationNonce: 'compact', task: outlineTask(f.owner.read(run.handle).plotOutline!) })
+    const context = f.owner.readContext(run.handle)
+    if (copiesTwice) {
+      expect(context.plotOutline!.cursor).toEqual({ kind: 'stopped', chapterNumber: 1, reason: 'attempts-exhausted' })
+      expect(context.plotOutlineRecovery!.rejectedReply).toBe(copied)
+    } else {
+      expect(context.plotOutline!.cursor).toMatchObject({ kind: 'accept', chapterNumber: 1, text: outlineEntry(1) })
+    }
+    expect(ProjectCoreRepository.get(f.db)!.synopsis).toBe('')
+    expect(dispatch).toHaveBeenCalledTimes(2)
+  })
   it('升级前以乱序大纲（1、5、2、3、4）开跑的第 3–5 章任务：列表与恢复照常读出，判为不能继续，派发、续接与保存都拒绝', async () => {
     const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>(async (request, options) => {
       options.onVisible({ kind: 'delta', text: outlineEntry(Number((request as { task: GenerationTask }).task.purpose.split(':')[2])) })

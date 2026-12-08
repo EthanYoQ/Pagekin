@@ -192,6 +192,50 @@ describe('chapter Markdown outline contract', () => {
   it('still rejects a later chapter line after an accepted 第N次 prose line', () => {
     expect(validPlotOutlineEntry('## 第7章：标题\n第一次读完那篇文章。\n第8章 追逐\n后续内容。', 7)).toBe(false)
   })
+
+  const zhCoverage = (n: number, total = 24) => `> 本大纲已覆盖至第 ${n} 章（全书 ${total} 章），其余章节将在后续批次继续生成。`
+  const enCoverage = (n: number, total = 24) => `> This outline covers chapters 1-${n} of ${total}; the remaining chapters will be generated in later batches.`
+  const modelAttempt = (chapter: number, kind: 'normal' | 'compact', text: string) => ({
+    purpose: `plot-outline:chapter:${chapter}:${kind}`, status: 'settled' as const, finishReason: 'stop',
+    artifact: { artifactId: `${kind}-${chapter}`, text, revision: 1, textHash: 'a'.repeat(64) },
+  })
+  it.each([
+    ['章末整行中文说明', `## 第4章：新4\n新4。\n\n${zhCoverage(4)}`],
+    ['章末整行英文说明', `## 第4章：新4\n新4。\n\n${enCoverage(4)}`],
+    ['章号与全书章数都不是本书的', `## 第4章：新4\n新4。\n\n${zhCoverage(9, 30)}`],
+    ['说明行在正文中间', `## 第4章：新4\n${zhCoverage(4)}\n新4。`],
+    ['说明行末尾带空格', `## 第4章：新4\n新4。\n\n${zhCoverage(4)}  `],
+    ['CRLF 换行', `## 第4章：新4\r\n新4。\r\n\r\n${zhCoverage(4)}`],
+  ])('#1164：模型产物里有一整行说明模板（%s）时不接受，改发 compact 重试', (_, text) => {
+    expect(derivePlotOutlineCursor({ from: 4, to: 4 }, 0, [modelAttempt(4, 'normal', text)])).toEqual({ kind: 'request', chapterNumber: 4, attempt: 'compact' })
+  })
+  it.each([
+    ['行内引用说明字样', `## 第4章：新4\n他想起那行「本大纲已覆盖至第 2 章」的字。`],
+    ['说明前面还有别的文字', `## 第4章：新4\n新4。\n他念道${zhCoverage(4)}`],
+    ['去掉引用符号的整行', `## 第4章：新4\n新4。\n\n${zhCoverage(4).slice(2)}`],
+    ['改了一个字的整行', `## 第4章：新4\n新4。\n\n${zhCoverage(4).replace('后续批次', '下个批次')}`],
+    ['行首缩进的说明', `## 第4章：新4\n新4。\n\n  ${zhCoverage(4)}`],
+  ])('#1164：只是引用说明字样、不是整行模板（%s）的模型产物照常接受', (_, text) => {
+    expect(derivePlotOutlineCursor({ from: 4, to: 4 }, 0, [modelAttempt(4, 'normal', text)])).toEqual({ kind: 'accept', chapterNumber: 4, artifactIds: ['normal-4'], text })
+  })
+  it('#1164：第一次章末抄了说明、重试写干净后，写回再续写，被接受的每一行都还在', () => {
+    const chapter = (n: number) => `## 第${n}章：作者${n}\n作者写的第${n}章。`
+    const synopsis = ['# 情节大纲', chapter(1), chapter(2), chapter(3), zhCoverage(3), chapter(4), chapter(5), chapter(6)].join('\n\n')
+    const source = { synopsis, totalChapters: 24, writingLanguage: 'zh-CN' as const }
+    const copied = `## 第4章：新4\n新4。\n\n${zhCoverage(4)}`, clean = '## 第4章：新4\n新4。\n\n林岚在灯塔下停住。'
+    const cursor = derivePlotOutlineCursor({ from: 4, to: 4 }, 0, [modelAttempt(4, 'normal', copied), modelAttempt(4, 'compact', clean)])
+    if (cursor.kind !== 'accept') throw new Error(`expected accept, got ${cursor.kind}`)
+    const written = renderPlotOutlineRange(cursor.text, { from: 4, to: 4 }, source)
+    const next = plotOutlineNextChapter({ ...source, synopsis: written })
+    expect(next).toBe(7)
+    const continued = renderPlotOutlineRange('## 第7章：续7\n续7。', { from: 7, to: 7 }, { ...source, synopsis: written }).split('\n')
+    expect(cursor.text.split('\n').filter(line => line.trim() && !continued.includes(line))).toEqual([])
+  })
+  it('#1164：两次产物都带整行说明时停在重试用尽，不写回任何一次', () => {
+    const copied = `## 第4章：新4\n新4。\n\n${zhCoverage(4)}`
+    expect(derivePlotOutlineCursor({ from: 4, to: 4 }, 0, [modelAttempt(4, 'normal', copied), modelAttempt(4, 'compact', copied)]))
+      .toEqual({ kind: 'stopped', chapterNumber: 4, reason: 'attempts-exhausted' })
+  })
   it('returns within 200ms for a body line of 16000 repetitions of 第八、', () => {
     const run = '第八、'.repeat(16000)
     const started = performance.now()
