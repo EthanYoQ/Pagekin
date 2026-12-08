@@ -238,8 +238,8 @@ export async function reviewReviseMerge(page, chapterNumber, confirmations, mode
   await chapterView.merge(page).getByRole('button', { name: '全部用修稿' }).click()
   const before = await runsStarted(page)
   await chapterView.merge(page).getByRole('button', { name: '完成合并' }).click()
-  await chapterView.view(page).getByRole('button', { name: '定稿', exact: true }).waitFor({ state: 'visible', timeout: modelWait })
-  if (await page.evaluate(b => window.__realRunsStarted.count > b, before)) measured.recheckMs = await untilRunEnds(page, before, `第 ${chapterNumber} 章合并后复验`, confirmations, modelWait)
+  await chapterView.view(page).getByRole('button', { name: '定稿', exact: true }).waitFor({ state: 'visible', timeout: MODEL_WAIT })
+  if (await page.evaluate(b => window.__realRunsStarted.count > b, before)) measured.recheckMs = await untilRunEnds(page, before, `第 ${chapterNumber} 章合并后复验`, confirmations)
   return measured
 }
 
