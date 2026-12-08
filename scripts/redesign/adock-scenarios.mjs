@@ -347,11 +347,8 @@ export const ADOCK_SCENARIOS = {
 
     await review.getByRole('button', { name: '取消' }).click()
     await review.waitFor({ state: 'hidden' })
-    await reopen.click({ trial: true })
-    measured.reopenDisabledAfterCancel = await reopen.isDisabled()
-    assert.equal(measured.reopenDisabledAfterCancel, false, '取消后「以这一稿重新打开」恢复可点')
-    measured.versionsDisabledAfterCancel = await chapterView.versionButton(page).isDisabled()
-    assert.equal(measured.versionsDisabledAfterCancel, false, '取消后版本切换恢复可点')
+    for (let i = 0; (measured.reopenDisabledAfterCancel = await reopen.isDisabled()); i++) { assert.ok(i < 50, '取消后「以这一稿重新打开」恢复可点'); await page.waitForTimeout(100) }
+    for (let i = 0; (measured.versionsDisabledAfterCancel = await chapterView.versionButton(page).isDisabled()); i++) { assert.ok(i < 50, '取消后版本切换恢复可点'); await page.waitForTimeout(100) }
     await shoot('adock-o2-unlocked')
     return measured
   } },
