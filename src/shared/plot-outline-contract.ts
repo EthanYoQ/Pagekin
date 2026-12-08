@@ -383,9 +383,13 @@ function continuableDocument(source: PlotOutlineRangeSource): ContinuableDocumen
   try { documentConfirmedPrefix(source, { from: next, to: next }); return { source, via: 'as-is' } } catch { return withAuthorAppendedChapters(source) }
 }
 
+function rewritesCoverageBoundary(original: ContinuableDocument | null, range: PlotOutlineRange): original is Extract<ContinuableDocument, { via: 'middle-note' }> {
+  return original?.via === 'middle-note' && range.from <= original.covered && original.covered <= range.to
+}
+
 export function renderPlotOutlineRange(body: string, range: PlotOutlineRange, expected: PlotOutlineRangeSource): string {
   const original = continuableDocument(expected)
-  if (original?.via === 'middle-note' && range.from <= original.covered && original.covered <= range.to) return writePlotOutlineRange(body, range, original.source)
+  if (rewritesCoverageBoundary(original, range)) return writePlotOutlineRange(body, range, original.source)
   const written = writePlotOutlineRange(body, range, expected)
   if (!original || original.via === 'as-is') return written
   const result = { ...expected, synopsis: written }
@@ -394,6 +398,7 @@ export function renderPlotOutlineRange(body: string, range: PlotOutlineRange, ex
 
 function plotOutlineRangeWrites(body: string, range: PlotOutlineRange, expected: PlotOutlineRangeSource): string[] {
   const original = continuableDocument(expected)
+  if (rewritesCoverageBoundary(original, range)) return [writePlotOutlineRange(body, range, original.source)]
   return [writePlotOutlineRange(body, range, expected), ...original && original.via !== 'as-is' ? [writePlotOutlineRange(body, range, original.source)] : []]
 }
 
