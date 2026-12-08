@@ -123,11 +123,11 @@ export async function cleanup(evidence, context, api, currentRunId, sleep = dela
   validateEvidence(evidence, context);
   const deleted = [];
   const result = () => ({ deleted, deletedBytes: deleted.reduce((sum, a) => sum + a.bytes, 0) });
-  await assertSources(evidence, api, currentRunId, true);
   for (const saved of evidence.artifacts) {
     await verifyRelease(evidence, api);
     const blocker = await activePromotion(evidence, api);
     if (blocker) return { skipped: 'another promotion is active', runId: blocker.id, ...result() };
+    await assertSources(evidence, api, currentRunId, true);
     const path = `/actions/artifacts/${saved.id}`;
     const live = await api(path, 'GET', true);
     if (!live) continue; // An already-absent, recorded ID is safe on a retry.

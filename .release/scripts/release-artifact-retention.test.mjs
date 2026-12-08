@@ -113,7 +113,7 @@ test('DELETE that takes effect after a few readbacks is confirmed', async () => 
   assert.deepEqual(f.deletes, [100, 101, 102, 400]);
   assert.deepEqual(result.deleted.map(a => a.id), [100, 101, 102, 400]);
   assert.equal(result.deletedBytes, 600);
-  assert.deepEqual([...slow.readbacks.values()], [4, 4, 4, 4]);
+  assert.equal(slow.sleeps.length, 12);
 });
 test('unconfirmed DELETE is not reported as completed after bounded readbacks', async () => {
   const f = fixture();
