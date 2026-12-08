@@ -234,11 +234,20 @@ export function plotOutlineSourceInvalidText(synopsis: string, locale: Locale): 
 }
 
 export function plotOutlineConfirmedPrefix(expected: PlotOutlineRangeSource, range: PlotOutlineRange): string {
-  try { return documentConfirmedPrefix(expected, range) } catch (error) {
+  return confirmedOutline(expected, range).prefix
+}
+
+function confirmedOutline(expected: PlotOutlineRangeSource, range: PlotOutlineRange): { source: PlotOutlineRangeSource; prefix: string } {
+  try { return { source: expected, prefix: documentConfirmedPrefix(expected, range) } } catch (error) {
     const appended = withAuthorAppendedChapters(expected)
     if (!appended) throw error
-    return documentConfirmedPrefix(appended, range)
+    return { source: appended, prefix: documentConfirmedPrefix(appended, range) }
   }
+}
+
+function appendAfterCoverage(accepted: PlotOutlineRangeSource, covered: number, body: string, to: number): string {
+  const tail = (chapter: number) => chapter < accepted.totalChapters ? plotOutlineCoverageNote(chapter, accepted.totalChapters, accepted.writingLanguage) : ''
+  return [accepted.synopsis.slice(0, -tail(covered).length).trimEnd(), body.trim(), tail(to)].filter(Boolean).join('\n\n')
 }
 
 function withAuthorAppendedChapters(source: PlotOutlineRangeSource): PlotOutlineRangeSource | null {
@@ -265,8 +274,8 @@ function splitAuthorAppendedChapters(source: PlotOutlineRangeSource, text: strin
     if (covered < 1 || last > source.totalChapters || lastEntryChapter(headings(base.synopsis)) !== covered || !appended.every((entry, offset) => entry.from === covered + 1 + offset
       && validPlotOutlineEntry(chapters[offset], entry.from) && !/本大纲未完成|This outline is incomplete/u.test(chapters[offset]))) return null
     try {
-      const prefix = documentConfirmedPrefix(base, { from: covered + 1, to: covered + 1 })
-      return { ...source, synopsis: renderPlotOutlineSynopsis(joinPlotOutlineEntries(prefix, chapters.join('\n\n')), last, source) }
+      documentConfirmedPrefix(base, { from: covered + 1, to: covered + 1 })
+      return { ...source, synopsis: appendAfterCoverage(base, covered, chapters.join('\n\n'), last) }
     } catch { return null }
   }
   return null
@@ -304,10 +313,13 @@ function documentConfirmedPrefix(expected: PlotOutlineRangeSource, range: PlotOu
   if (following) return expected.synopsis.slice(before[0].index, following.index).trim()
   const title = `# ${expected.writingLanguage === 'en-US' ? 'Plot Outline' : '情节大纲'}\n\n`
   const suffix = renderPlotOutlineSynopsis('', range.from - 1, expected).slice(title.length)
-  if (!expected.synopsis.startsWith(title) || !suffix || !expected.synopsis.endsWith(suffix)) throw new Error('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
-  const prefix = expected.synopsis.slice(title.length, -suffix.length).trim()
-  if (!prefix || renderPlotOutlineSynopsis(prefix, range.from - 1, expected) !== expected.synopsis) throw new Error('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
-  return prefix
+  if (!suffix) throw new Error('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
+  const head = expected.synopsis.slice(0, before[0].index), entriesText = expected.synopsis.slice(before[0].index)
+  const chapters = entriesText.slice(0, -suffix.length).trimEnd()
+  if (`${chapters}
+
+${suffix}` !== entriesText) throw new Error('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
+  return `${head.startsWith(title) ? head.slice(title.length) : head}${chapters}`.trim()
 }
 
 export type PlotOutlineRangeEffect =
@@ -379,7 +391,7 @@ function plotOutlineRangeWrites(body: string, range: PlotOutlineRange, expected:
 }
 
 function writePlotOutlineRange(body: string, range: PlotOutlineRange, expected: PlotOutlineRangeSource): string {
-  plotOutlineConfirmedPrefix(expected, range)
+  const accepted = confirmedOutline(expected, range).source
   const entries = headings(expected.synopsis)
   if (!entries.length) return renderPlotOutlineSynopsis(body, range.to, expected)
   const start = entries.find(entry => entry.from >= range.from)
@@ -395,7 +407,7 @@ function writePlotOutlineRange(body: string, range: PlotOutlineRange, expected: 
     const authored = stripStaleCoverageNotes(stripStandardTitle(expected.synopsis.trim(), title.trim()))
     return renderPlotOutlineSynopsis(joinPlotOutlineEntries(authored, body), range.to, expected)
   }
-  return renderPlotOutlineSynopsis(joinPlotOutlineEntries(plotOutlineConfirmedPrefix(expected, range), body), range.to, expected)
+  return appendAfterCoverage(accepted, range.from - 1, body, range.to)
 }
 
 export function validPlotOutlineAuthorPrefix(synopsis: string, progress: Pick<PlotOutlineProgress, 'range' | 'sourceExpected' | 'confirmedPrefix'>, range: PlotOutlineRange): boolean {
