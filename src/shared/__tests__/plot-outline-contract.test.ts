@@ -458,5 +458,23 @@ describe('chapter Markdown outline contract', () => {
       const resumed = renderPlotOutlineRange(zh.ai(5, 6), { from: 5, to: 6 }, filled)
       expect(outlineProgress(resumed, null, 'zh-CN', 24)).toEqual({ kind: 'partial', coveredTo: 6, total: 24 })
     })
+
+    it.each([
+      ['说明之前已有第 4 章、说明之后又手写一遍第 4 章', zh.doc(zh.ai(1, 2, 3, 4), zh.note(3), zh.author(4))],
+      ['说明之前已有第 4–5 章、说明之后又手写第 4 章', zh.doc(zh.ai(1, 2, 3, 4, 5), zh.note(3), zh.author(4))],
+    ])('%s：按 master 拒绝，续写不会丢掉说明之前的那一章', (_, synopsis) => {
+      expect(plotOutlineNextChapter(zh.source(synopsis))).toBe(1)
+      const last = plotOutlineLastChapter(synopsis)!
+      expect(plotOutlineRangeEffect(zh.source(synopsis), { from: last + 1, to: last + 1 }).kind).toBe('invalid')
+      expect(() => renderPlotOutlineRange(zh.ai(last + 1), { from: last + 1, to: last + 1 }, zh.source(synopsis))).toThrow('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
+    })
+
+    it('说明之前的 AI 章里有未闭合代码块：与 master 对同一份分批大纲的判定一致，续写后手写章与代码块逐字保留', () => {
+      const ai3 = '## 第3章：AI3\nAI写的第3章。\n```\n信件原文'
+      expect(plotOutlineNextChapter(zh.source(zh.doc(zh.ai(1, 2), ai3, zh.note(3))))).toBe(4)
+      const synopsis = zh.doc(zh.ai(1, 2), ai3, zh.note(3), zh.author(4, 5))
+      expect(plotOutlineNextChapter(zh.source(synopsis))).toBe(6)
+      expect(renderPlotOutlineRange(zh.ai(6), { from: 6, to: 6 }, zh.source(synopsis))).toBe(zh.doc(zh.ai(1, 2), ai3, zh.author(4, 5), zh.ai(6), zh.note(6)))
+    })
   })
 })
