@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { PLOT_OUTLINE_CONTENT, PLOT_OUTLINE_PROTOCOL, plotOutlineConfirmedPrefix, plotOutlineLastChapter, plotOutlineNextChapter, plotOutlineRecoveryDraft, renderPlotOutlineRange,
+import { PLOT_OUTLINE_CONTENT, PLOT_OUTLINE_PROTOCOL, derivePlotOutlineCursor, plotOutlineConfirmedPrefix, plotOutlineLastChapter, plotOutlineNextChapter, plotOutlineRecoveryDraft, renderPlotOutlineRange,
   validPlotOutlineAuthorPrefix, withPlotOutlineCoverageNote, type PlotOutlineProgress } from '../plot-outline-contract'
 import type { ProjectCoreSynopsisExpected } from '../../../electron/repositories/project-core-repository'
 import { outlineProgress } from '../plot-outline-checkpoint'
@@ -278,6 +278,19 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
     expect(save(doc(ai(1, 2, 3), ai(4), zhNote(5)))).toBe(false)
     expect(save(doc(ai(1, 2, 3), ai(4), zhNote(3), author(5)))).toBe(false)
     expect(save(doc(ai(1, 2, 3), ai(4), author(5)))).toBe(false)
+  })
+
+  it('#1164 第 4 章末尾整行抄了说明：作者在恢复稿里这样写照常能保存，模型这样写不被接受、改走重试', () => {
+    const synopsis = doc(ai(1, 2, 3), zhNote(3))
+    const sourceExpected: ProjectCoreSynopsisExpected = { synopsis, premise: '前提', charactersArch: '角色', worldbuilding: '世界', genre: '悬疑',
+      totalChapters: T, wordsPerChapter: 2000, writingLanguage: 'zh-CN', plotStructure: 'three_act', narrativePov: 'third_limited', globalGuidance: '' }
+    const range = { from: 4, to: 4 }
+    const chapter = `${author(4)}\n\n${zhNote(4)}`
+    const saved = renderPlotOutlineRange(chapter, range, sourceExpected)
+    expect(saved).toBe(doc(ai(1, 2, 3), chapter, zhNote(4)))
+    expect(validPlotOutlineAuthorPrefix(saved, { range, sourceExpected, confirmedPrefix: plotOutlineConfirmedPrefix(sourceExpected, range) }, range)).toBe(true)
+    expect(derivePlotOutlineCursor(range, 0, [{ purpose: 'plot-outline:chapter:4:normal', status: 'settled', finishReason: 'stop',
+      artifact: { artifactId: 'normal-4', text: chapter, revision: 1, textHash: 'a'.repeat(64) } }])).toEqual({ kind: 'request', chapterNumber: 4, attempt: 'compact' })
   })
 
   it('#1161 末章末尾抄了更早章的说明：重写说明前一章再续写，末章逐字保留，文末只有新说明', () => {
