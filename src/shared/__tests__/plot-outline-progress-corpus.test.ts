@@ -72,6 +72,8 @@ const changed: Case[] = [
   { id: 'H-en-rename 英文标题改成别的字', lang: 'en-US', synopsis: `# My Outline\n\n${enAi(1, 2, 3)}\n\n${enNote(3)}`,
     expect: { next: 4, progress: 'partial:3', append: `# My Outline\n\n${enAi(1, 2, 3, 4)}\n\n${enNote(4)}`,
       rewrite: { ch: 1, progress: 'partial:3', next: 4, text: `# My Outline\n\n${enAi(1, 2, 3)}\n\n${enNote(3)}` }, full: 'complete' } },
+  { id: 'I1167-a 只有序章、序章末尾一行说明句（原 I1149-4 删掉它，现按作者原文保留）', synopsis: '# 情节大纲\n\n## 第0章：序\n作者写的序章。\n\n> 本大纲已覆盖至第 03 章（全书 24 章），其余章节将在后续批次继续生成。',
+    expect: { from1: 'keeps-note' } },
 ]
 
 const kept: Case[] = [
@@ -90,8 +92,6 @@ const kept: Case[] = [
     expect: { next: 1, progress: 'unresumable' } },
   { id: 'I1149-3 改过的说明 + 手写章，从最后一章起选', synopsis: doc(ai(1, 2, 3), '> 本大纲已覆盖至第 3 章（全书 24 章）。', author(4, 5)),
     expect: { next: 1, progress: 'unresumable', hint: 'partial:6' } },
-  { id: 'I1149-4 只有序章、文末说明带前导零章号', synopsis: '# 情节大纲\n\n## 第0章：序\n作者写的序章。\n\n> 本大纲已覆盖至第 03 章（全书 24 章），其余章节将在后续批次继续生成。',
-    expect: { from1: 'strips-note' } },
   { id: 'R0 说明在手写章之前', synopsis: doc(ai(1, 2, 3), zhNote(3), author(4, 5)),
     expect: { next: 6, progress: 'partial:5', append: doc(ai(1, 2, 3), author(4, 5), ai(6), zhNote(6)), full: 'complete' } },
   { id: 'R0t 说明留在手写章之后', synopsis: doc(ai(1, 2, 3), author(4, 5), zhNote(3)),
@@ -337,7 +337,7 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
         expect(write(edited, 6, 6)).toBe(doc(ai(1), chapter2, entry(3, '改'), author(4, 5), ...copied, ai(6), zhNote(6)))
         const withoutNote = doc(ai(1), chapter2, entry(3, '改'), author(4, 5), ...copied)
         expect(validPlotOutlineAuthorPrefix(withoutNote, progress, { from: 2, to: 3 })).toBe(false)
-        expect(validPlotOutlineAuthorPrefix(withPlotOutlineCoverageNote(withoutNote, 3, sourceExpected), progress, { from: 2, to: 3 })).toBe(false)
+        expect(validPlotOutlineAuthorPrefix(withPlotOutlineCoverageNote(withoutNote, 3, progress), progress, { from: 2, to: 3 })).toBe(false)
       }
     }
   })
@@ -404,7 +404,7 @@ describe('保存恢复稿与从第 1 章写时，作者写在文末的说明句�
   const save = (text: string, progress: PlotOutlineProgress, end: number) => {
     const range = { from: progress.range.from, to: end }
     if (validPlotOutlineAuthorPrefix(text, progress, range)) return text
-    const fallback = withPlotOutlineCoverageNote(text, end, progress.sourceExpected)
+    const fallback = withPlotOutlineCoverageNote(text, end, progress)
     return validPlotOutlineAuthorPrefix(fallback, progress, range) ? fallback : null
   }
 

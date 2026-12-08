@@ -361,17 +361,22 @@ export function plotOutlineNextChapter(source: PlotOutlineRangeSource): number {
   return next > 1 && next <= source.totalChapters && plotOutlineRangeEffect(source, { from: next, to: next }).kind === 'continue' ? next : 1
 }
 
-function stripStaleCoverageNotes(text: string): string {
-  let rest = text
-  for (let cut = rest.lastIndexOf('\n'); cut >= 0 && isPlotOutlineCoverageNote(rest.slice(cut + 1)); cut = rest.lastIndexOf('\n')) {
-    rest = rest.slice(0, cut).trimEnd()
-  }
-  return rest
+function trailingLineCount(text: string, line: string): number {
+  const lines = text.split('\n').map(item => item.trimEnd()).filter(Boolean)
+  let count = 0
+  while (lines.at(-1 - count) === line) count++
+  return count
 }
 
-export function withPlotOutlineCoverageNote(synopsis: string, to: number, expected: Pick<ProjectCoreSynopsisExpected, 'totalChapters' | 'writingLanguage'>): string {
+export function withPlotOutlineCoverageNote(synopsis: string, to: number, progress: PlotOutlineProgress): string {
+  const expected = progress.sourceExpected
   const title = renderPlotOutlineSynopsis('', expected.totalChapters, expected)
-  return stripStaleCoverageNotes(synopsis.trimEnd()) + renderPlotOutlineSynopsis('', to, expected).slice(title.length)
+  const draft = plotOutlineRecoveryDraft(progress)
+  const last = lastEntryChapter(headings(draft))
+  const programNote = last >= 1 && continuableDocument({ ...expected, synopsis: draft })?.via === 'as-is' ? plotOutlineCoverageNote(last, expected.totalChapters, expected.writingLanguage) : null
+  let text = synopsis.trimEnd()
+  if (programNote && trailingLineCount(text, programNote) >= trailingLineCount(draft, programNote)) text = text.slice(0, text.lastIndexOf(programNote)).trimEnd()
+  return text + renderPlotOutlineSynopsis('', to, expected).slice(title.length)
 }
 
 function stripStandardTitle(text: string, title: string): string {
@@ -417,7 +422,7 @@ function writePlotOutlineRange(body: string, range: PlotOutlineRange, expected: 
     return `${before}${body.trim()}${suffix ? `\n\n${suffix}` : ''}`
   }
   if (range.from === 1) {
-    const authored = stripStaleCoverageNotes(stripStandardTitle(expected.synopsis.trim(), title.trim()))
+    const authored = stripStandardTitle(expected.synopsis.trim(), title.trim())
     return renderPlotOutlineSynopsis(joinPlotOutlineEntries(authored, body), range.to, expected)
   }
   return appendAfterCoverage(accepted, range.from - 1, body, range.to)
@@ -470,7 +475,7 @@ export function plotOutlineRecoveryDraft(progress: PlotOutlineProgress): string 
 function plotOutlinePrologue(synopsis: string): string {
   const [first, second] = headings(synopsis)
   if (first?.from !== 0 || first.to !== 0) return ''
-  return stripStaleCoverageNotes(synopsis.slice(first.index, second?.index).trim())
+  return synopsis.slice(first.index, second?.index).trim()
 }
 
 export function plotOutlineRequestContract(progress: PlotOutlineProgress, chapter: number, attempt: PlotOutlineAttemptKind): string {

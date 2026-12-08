@@ -298,7 +298,7 @@ describe('planning recovery editors', () => {
       })
     }
   }
-  it('正文末尾留着更晚一章的旧覆盖说明（第 3 章）时保存到第 2 章：只剩一条覆盖说明，写第 2 章', async () => {
+  it('作者在自己补的第 2 章末尾写了一行第 3 章的说明句、保存到第 2 章：作者那一行逐字保留，文末补第 2 章的说明', async () => {
     context = fixture('outline')
     if (!context.plotOutline || !context.plotOutlineRecovery) throw new Error('Missing outline fixture')
     context.plotOutline.sourceExpected.totalChapters = 4
@@ -312,7 +312,7 @@ describe('planning recovery editors', () => {
     await edit(`${prefix}\n\n## 第2章：黎明\n作者自己写完这一章。\n\n${note(3)}`)
     await setEnd('2')
     await act(async () => button('保存恢复大纲').click())
-    expect(savedPayload).toMatchObject({ synopsis: `${prefix}\n\n## 第2章：黎明\n作者自己写完这一章。\n\n${note(2)}`, authorRecovery: { committedRange: { from: 1, to: 2 } } })
+    expect(savedPayload).toMatchObject({ synopsis: `${prefix}\n\n## 第2章：黎明\n作者自己写完这一章。\n\n${note(3)}\n\n${note(2)}`, authorRecovery: { committedRange: { from: 1, to: 2 } } })
     noModel()
   })
   it('末章末尾抄了第 1 章的说明、终点选大纲现有最后一章原样保存：抄录逐字保留，文末补终点的说明（#1167）', async () => {
