@@ -291,6 +291,13 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
     expect(write(write(continued, 3, 3), 7, 7)).toBe(doc(ai(1, 2, 3), author(4, 5), zhNote(2), ai(6, 7), zhNote(7)))
   })
 
+  it('说明在手写章之前时用带 CRLF 的正文重写第 4 章：只换第 4 章，说明与缩进的第 5 章逐字不动', () => {
+    const synopsis = doc(ai(1, 2, 3), zhNote(3), author(4), `  ${author(5)}`)
+    const body = '## 第4章：新4\r\n新写的第4章。\r\n第二行。'
+    const written = renderPlotOutlineRange(body, { from: 4, to: 4 }, { synopsis, totalChapters: T, writingLanguage: 'zh-CN' })
+    expect(written).toBe(doc(ai(1, 2, 3), zhNote(3), body, `  ${author(5)}`))
+  })
+
   it('章组标题的分批大纲写满全书、中间留着旧说明：已完成', () => {
     const synopsis = doc('## 第1–3章：开端\n三章的经过。', zhNote(3), author(...seq(4, 24)))
     expect(outlineProgress(synopsis, null, 'zh-CN', 24)).toEqual({ kind: 'complete' })
