@@ -437,7 +437,7 @@ describe('chapter Markdown outline contract', () => {
       ['说明和手写章之间夹了一段正文', zh.doc(zh.ai(1, 2, 3), zh.note(3), '作者补的一段。', zh.author(4, 5))],
       ['说明被改过', zh.doc(zh.ai(1, 2, 3), '> 本大纲已覆盖至第 3 章（全书 24 章）。', zh.author(4, 5))],
       ['说明的全书章数与设置不同', zh.doc(zh.ai(1, 2, 3), zh.note(3).replace('全书 24 章', '全书 30 章'), zh.author(4, 5))],
-    ])('追加的%s：按 master 拒绝；照提示删掉以「>」开头的说明行、从最后一章起生成后能接着写', (_, synopsis) => {
+    ])('追加的%s：按 master 拒绝；删掉以「>」开头的说明行、从最后一章起生成后能接着写', (_, synopsis) => {
       expect(plotOutlineNextChapter(zh.source(synopsis))).toBe(1)
       expect(outlineProgress(synopsis, null, 'zh-CN', 24)).toEqual({ kind: 'unresumable' })
       const last = plotOutlineLastChapter(synopsis)!
