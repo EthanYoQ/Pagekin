@@ -171,7 +171,7 @@ export class OpenAIResponsesProvider implements ILLMProvider {
   async generate(model: ModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMGenerateOptions): Promise<LLMResponse> {
     const res = await this.postResponses(model, messages, opts, false)
 
-    const read = await readProviderJson(res)
+    const read = await readProviderJson(res, model.apiKey)
     if (!read.ok) return read.failure
     const response = read.data
     const content = this.stripThinking(outputText(response))
@@ -179,7 +179,7 @@ export class OpenAIResponsesProvider implements ILLMProvider {
     const usage = completeUsage(readUsage(response.usage))
 
     if (finishReason === 'stop') return { success: true, content, finishReason, usage }
-    if (finishReason === 'error') return requestFailed(res.status, JSON.stringify(response))
+    if (finishReason === 'error') return requestFailed(res.status, JSON.stringify(response), model.apiKey)
     return { success: false, content, finishReason, error: 'LLM_RESPONSE_INCOMPLETE', usage }
   }
 

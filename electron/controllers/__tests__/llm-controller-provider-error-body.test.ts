@@ -233,3 +233,76 @@ describe('a long reply whose error is only a flag or a status code shows the rep
   })
 })
 
+describe('the connection test never shows an API key the service echoes back', () => {
+  const PROFILE_KEY = 'relay-token-7f3a9c2e'
+
+  it.each(PROTOCOLS)('%s: the profile key in a short reply is hidden and the rest stays', async protocol => {
+    respondWith(401, `{"error":"token ${PROFILE_KEY} is not valid for this relay"}`)
+
+    const result = await testConnection(protocol, PROFILE_KEY)
+
+    expect(result.error).toContain('HTTP 401')
+    expect(result.error).toContain('is not valid for this relay')
+  })
+
+  it.each(PROTOCOLS)('%s: the profile key inside a long upstream error is hidden', async protocol => {
+    respondWith(400, JSON.stringify(errorJson(protocol, `bad token ${PROFILE_KEY}`)))
+
+    const result = await testConnection(protocol, PROFILE_KEY)
+
+    expect(result.error).toContain('bad token')
+  })
+
+  it.each(PROTOCOLS)('%s: a profile key across the cut leaves no part of it behind', async protocol => {
+    respondWith(502, `${'x'.repeat(SHOWN_LIMIT - 8)}${PROFILE_KEY}${'y'.repeat(100)}`)
+
+    const result = await testConnection(protocol, PROFILE_KEY)
+
+    expect(result.error).not.toContain(PROFILE_KEY.slice(0, 7))
+  })
+
+  it.each(PROTOCOLS)('%s: common key shapes from other accounts are hidden', async protocol => {
+    const keys = ['sk-proj-Q9xL_m2Vt-7RbK4wPz8_NcY1sDf-Hj3', 'sk-ant-api03-h7Gk2Lm9Pq4Rs8Tv1Wx5Yz3', 'AIzaSyD4kX9mL2pQ7rT1vW8yZ3bN6cF0gH5jK2s']
+    respondWith(401, `{"error":"keys seen: ${keys.join(', ')}"}`)
+
+    const result = await testConnection(protocol)
+
+    expect(result.error).toContain('keys seen')
+    for (const key of keys) expect(result.error).not.toContain(key.slice(-10))
+  })
+
+  it.each(PROTOCOLS)('%s: ordinary error text that only looks like a key stays', async protocol => {
+    const message = 'sk-model-not-found-for-this-request; risk-assessment-failed-at-gateway-node; AIzaNotAKey'
+    respondWith(400, `{"error":"${message}"}`)
+
+    const result = await testConnection(protocol)
+
+    expect(result.error).toContain(message)
+  })
+
+  it.each(PROTOCOLS.flatMap(protocol => ['', '   ', 'ollama'].map(apiKey => ({ protocol, apiKey }))))('$protocol: placeholder key "$apiKey" does not blank out the reply', async ({ protocol, apiKey }) => {
+    const handler = mocks.handlers.get('llm:test-connection')!
+    respondWith(404, '{"error":"model qwen not found, try ollama pull qwen"}')
+
+    const result = rendered(await handler({}, modelFor(protocol, apiKey)) as { success: boolean; error?: string }, 'zh-CN')
+
+    expect(result.error).toContain('{"error":"model qwen not found, try ollama pull qwen"}')
+  })
+
+  it.each(PROTOCOLS)('%s: a profile key saved with surrounding spaces is still hidden', async protocol => {
+    respondWith(401, `{"error":"token ${PROFILE_KEY} rejected"}`)
+
+    const result = await testConnection(protocol, `  ${PROFILE_KEY}  `)
+
+    expect(result.error).toContain('rejected')
+    expect(result.error).not.toContain(PROFILE_KEY)
+  })
+
+  it('openai-responses: a failed response without an error object hides the profile key', async () => {
+    respondWith(200, JSON.stringify({ id: 'resp_3', status: 'failed', error: null, output: [], note: `relay rejected ${PROFILE_KEY}` }))
+
+    const result = await testConnection('openai-responses', PROFILE_KEY)
+
+    expect(result.error).toContain('relay rejected')
+  })
+})

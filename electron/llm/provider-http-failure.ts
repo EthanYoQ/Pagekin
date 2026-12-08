@@ -23,11 +23,21 @@ function parsedJson(body: string): unknown {
   }
 }
 
-export function requestFailed(status: number, body: string): LLMResponse {
-  return { success: false, content: '', finishReason: 'error', error: 'LLM_REQUEST_FAILED', httpFailure: { status, body: shown(body) } }
+const KEY_MASK = '***'
+const MIN_MASKED_PROFILE_KEY_LENGTH = 8
+const KEY_SHAPES = /\bsk-(?=[\w-]*\d)[\w-]{20,}|\bAIza[\w-]{30,}/gu
+
+function withoutKeys(text: string, apiKey: string): string {
+  const key = apiKey.trim()
+  const ownMasked = key.length >= MIN_MASKED_PROFILE_KEY_LENGTH ? text.replaceAll(key, KEY_MASK) : text
+  return ownMasked.replace(KEY_SHAPES, KEY_MASK)
 }
 
-export async function readProviderJson(res: Response): Promise<{ ok: true; data: JsonRecord } | { ok: false; failure: LLMResponse }> {
+export function requestFailed(status: number, body: string, apiKey: string): LLMResponse {
+  return { success: false, content: '', finishReason: 'error', error: 'LLM_REQUEST_FAILED', httpFailure: { status, body: shown(withoutKeys(body, apiKey)) } }
+}
+
+export async function readProviderJson(res: Response, apiKey: string): Promise<{ ok: true; data: JsonRecord } | { ok: false; failure: LLMResponse }> {
   const body = await res.text()
   const data = parsedJson(body)
   const error = isRecord(data) ? data.error : undefined
@@ -35,7 +45,7 @@ export async function readProviderJson(res: Response): Promise<{ ok: true; data:
   if (res.ok && isRecord(data) && detail === null) return { ok: true, data }
   const describes = typeof error === 'string' || typeof error === 'object'
   const shownDetail = detail !== null && describes && body.trim().length > SHOWN_BODY_LIMIT ? detail : body
-  return { ok: false, failure: requestFailed(res.status, shownDetail) }
+  return { ok: false, failure: requestFailed(res.status, shownDetail, apiKey) }
 }
 
 function errorDetail(value: unknown): string | null {
