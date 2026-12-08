@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { PLOT_OUTLINE_CONTENT, PLOT_OUTLINE_PROTOCOL, derivePlotOutlineCursor, plotOutlineConfirmedPrefix, plotOutlineLastChapter, plotOutlineNextChapter, plotOutlineRecoveryDraft, plotOutlineRequestContract, renderPlotOutlineRange,
+import { PLOT_OUTLINE_CONTENT, PLOT_OUTLINE_PROTOCOL, derivePlotOutlineCursor, isPlotOutlineCoverageNote, plotOutlineConfirmedPrefix, plotOutlineLastChapter, plotOutlineNextChapter, plotOutlineRecoveryDraft, plotOutlineRequestContract, renderPlotOutlineRange,
   validPlotOutlineAuthorPrefix, withPlotOutlineCoverageNote, type PlotOutlineProgress } from '../plot-outline-contract'
 import type { ProjectCoreSynopsisExpected } from '../../../electron/repositories/project-core-repository'
 import { outlineProgress } from '../plot-outline-checkpoint'
@@ -461,9 +461,9 @@ describe('保存恢复稿与从第 1 章写时，作者写在文末的说明句�
 })
 
 describe('发给模型的已接受前缀不带程序夹在中间的分批说明（#1171）', () => {
-  const progressFor = (synopsis: string, range: { from: number; to: number }, writingLanguage: WritingLanguage = 'zh-CN'): PlotOutlineProgress => {
+  const progressFor = (synopsis: string, range: { from: number; to: number }, writingLanguage: WritingLanguage = 'zh-CN', totalChapters = T): PlotOutlineProgress => {
     const sourceExpected: ProjectCoreSynopsisExpected = { synopsis, premise: '前提', charactersArch: '角色', worldbuilding: '世界', genre: '悬疑',
-      totalChapters: T, wordsPerChapter: 2000, writingLanguage, plotStructure: 'three_act', narrativePov: 'third_limited', globalGuidance: '' }
+      totalChapters, wordsPerChapter: 2000, writingLanguage, plotStructure: 'three_act', narrativePov: 'third_limited', globalGuidance: '' }
     return { range, sourceExpected, confirmedPrefix: plotOutlineConfirmedPrefix(sourceExpected, range), protocol: PLOT_OUTLINE_PROTOCOL, content: PLOT_OUTLINE_CONTENT, targetUnits: 600,
       cursor: { kind: 'request', chapterNumber: range.from, attempt: 'normal' }, composition: null }
   }
@@ -483,6 +483,20 @@ describe('发给模型的已接受前缀不带程序夹在中间的分批说明�
     const progress = progressFor(synopsis, range)
     expect(sentPrefix(progress, 'normal')).toBe(expected)
     expect(sentPrefix(progress, 'compact')).toBe(expected)
+  })
+
+  const blocks = (text: string) => text.split(/\r?\n[\t ]*\r?\n/u)
+  it.each([...changed, ...kept].map(item => [item.id, item] as const))('%s 任一范围发给模型的前缀与已确认前缀相比至多少一段整段说明，其余逐字不变', (_, item) => {
+    const last = plotOutlineLastChapter(item.synopsis) ?? 0
+    for (let from = 2; from <= last + 1; from++) {
+      let progress: PlotOutlineProgress
+      try { progress = progressFor(item.synopsis, { from, to: from }, item.lang, item.total) } catch { continue }
+      const sent = blocks(sentPrefix(progress, 'normal')), confirmed = blocks(progress.confirmedPrefix!)
+      if (sent.length === confirmed.length) { expect(sent, `范围 ${from}`).toEqual(confirmed); continue }
+      const removed = confirmed.findIndex((block, index) => block !== sent[index])
+      expect(isPlotOutlineCoverageNote(confirmed[removed]!.trimEnd()), `范围 ${from}`).toBe(true)
+      expect(sent, `范围 ${from}`).toEqual(confirmed.filter((_, index) => index !== removed))
+    }
   })
 
   it('英文大纲重写说明后面那一章：首次与 compact 重试的前缀都不含程序说明', () => {

@@ -483,9 +483,17 @@ function plotOutlinePrologue(synopsis: string): string {
   return synopsis.slice(first.index, second?.index).trim()
 }
 
+function modelConfirmedPrefix(prefix: string, expected: PlotOutlineRangeSource, range: PlotOutlineRange): string {
+  const original = confirmedOutline(expected, range).source === expected ? continuableDocument(expected) : null
+  if (original?.via !== 'middle-note' || original.covered >= range.from) return prefix
+  const note = plotOutlineCoverageNote(original.covered, expected.totalChapters, expected.writingLanguage)
+  const boundary = headings(prefix).find(entry => entry.from === original.covered + 1)?.index ?? prefix.length
+  return joinPlotOutlineEntries(prefix.slice(0, boundary).trimEnd().slice(0, -note.length), prefix.slice(boundary))
+}
+
 export function plotOutlineRequestContract(progress: PlotOutlineProgress, chapter: number, attempt: PlotOutlineAttemptKind): string {
   if (progress.confirmedPrefix === null) throw new Error('GENERATION_PLOT_OUTLINE_PREFIX_INVALID')
-  const accepted = progress.range.from === 1 ? plotOutlinePrologue(progress.sourceExpected.synopsis) : progress.confirmedPrefix
+  const accepted = progress.range.from === 1 ? plotOutlinePrologue(progress.sourceExpected.synopsis) : modelConfirmedPrefix(progress.confirmedPrefix, progress.sourceExpected, progress.range)
   const prefix = joinPlotOutlineEntries(accepted, progress.composition?.text ?? '')
   const english = progress.sourceExpected.writingLanguage === 'en-US'
   return english
