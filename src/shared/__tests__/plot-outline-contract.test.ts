@@ -437,8 +437,7 @@ describe('chapter Markdown outline contract', () => {
       ['说明和手写章之间夹了一段正文', zh.doc(zh.ai(1, 2, 3), zh.note(3), '作者补的一段。', zh.author(4, 5))],
       ['说明被改过', zh.doc(zh.ai(1, 2, 3), '> 本大纲已覆盖至第 3 章（全书 24 章）。', zh.author(4, 5))],
       ['说明的全书章数与设置不同', zh.doc(zh.ai(1, 2, 3), zh.note(3).replace('全书 24 章', '全书 30 章'), zh.author(4, 5))],
-      ['手写到超出全书章数', zh.doc(zh.ai(1, 2, 3), zh.note(3), zh.author(...Array.from({ length: 22 }, (_, index) => index + 4)))],
-    ])('追加的%s：按 master 拒绝；照提示删掉以「>」开头的说明行、从最后一章起生成后能接着写', (_, synopsis) => {
+    ])('追加的%s：按 master 拒绝；删掉以「>」开头的说明行、从最后一章起生成后能接着写', (_, synopsis) => {
       expect(plotOutlineNextChapter(zh.source(synopsis))).toBe(1)
       expect(outlineProgress(synopsis, null, 'zh-CN', 24)).toEqual({ kind: 'unresumable' })
       const last = plotOutlineLastChapter(synopsis)!
@@ -447,6 +446,12 @@ describe('chapter Markdown outline contract', () => {
       if (last >= 24) return
       const resumed = renderPlotOutlineRange(zh.ai(last, last + 1), { from: last, to: last + 1 }, cleaned)
       expect(outlineProgress(resumed, null, 'zh-CN', 24)).toEqual({ kind: 'partial', coveredTo: last + 1, total: 24 })
+    })
+
+    it('手写到超出全书章数：不能续写，进度显示已完成', () => {
+      const synopsis = zh.doc(zh.ai(1, 2, 3), zh.note(3), zh.author(...Array.from({ length: 22 }, (_, index) => index + 4)))
+      expect(plotOutlineNextChapter(zh.source(synopsis))).toBe(1)
+      expect(outlineProgress(synopsis, null, 'zh-CN', 24)).toEqual({ kind: 'complete' })
     })
 
     it('追加的章号断开（缺第 4 章）：按 master 拒绝；删掉说明行、补上第 4 章，再从最后一章起生成后能接着写', () => {

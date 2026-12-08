@@ -366,7 +366,7 @@ export const jaJP = {
   'error.plotOutlineRangeDuplicateChapter': '既存のアウトラインで第{chapter}章が複数回出てくるため、範囲を指定して書き直すと他の章が乱れます。先に重複した章を削除するか修正してください。',
   'error.plotOutlineRangeOutOfOrder': '既存のアウトラインの章が章番号順に並んでいないため、範囲を指定して書き直すと他の章が乱れます。先に章番号順に並べ替えてください。',
   'error.plotOutlineRangeSkipsAhead': '既存のアウトラインは第{lastChapter}章までなので、第{from}章に飛ぶことはできません。第{nextChapter}章から続けるか、第1–{lastChapter}章のいずれかの章から書き直してください。',
-  'error.plotOutlineRangeSplitsEntry': 'この範囲は既存の章の項目を分断するか、アウトラインの分割メモが本文と一致しません。別の章を選ぶか、メモが原因なら「>」で始まる行を削除し、欠けた章を補ってから最後の章から選んでください。',
+  'error.plotOutlineRangeSplitsEntry': 'この範囲は既存の章の項目を分断するか、アウトラインの分割メモが本文と一致しません。別の章を選ぶか、メモが原因なら欠けた章を補ってから最後の章から選んでください。',
   'error.outlineTargetUnitsInvalid': '章ごとのアウトラインの目標は 1–{limit} の整数にしてください。',
   'error.outlineTargetSaveFailed': '目標の設定を保存できませんでした。入力は残っています。もう一度お試しください。',
   'error.blueprintGenerationFailedRecoveryKept': '既存のブループリントは変更されていません。生成した内容は復元稿にあります。生成に失敗したため、「復元稿を編集」で編集するか、もう一度生成してください。',

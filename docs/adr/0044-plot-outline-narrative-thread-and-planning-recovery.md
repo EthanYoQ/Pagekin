@@ -55,10 +55,10 @@
 - `SYNOPSIS_INCOMPLETE_MARKER_ZH`：落库时追加在未完成大纲末尾的可见标记（帮助用户识别与编辑器提示）。
 - `synopsisFactsFingerprint`：轻量确定性指纹：绑定大纲赖以生成的源事实，防止旧检查点被续到新上下文。
 - `assertCheckpointDbMirrorCurrent`：续批/恢复前校验 DB 中的大纲是否仍是上次生成写入的内容。用户可能直接在 编辑器手动修改大纲（保存只更新 DB）：此时若按检查点前缀拼接会覆盖用户的 修改，必须 fail-closed 并引导显式重新生成。
-- `OutlineProgress`：情节大纲写到了哪里：流程脊、架构页的徽标、页头计数与主按钮、生成对话框的默认勾选共用这一个判定。 写到第几章按主进程开跑时的同一判定（plotOutlineNextChapter 内部即 plotOutlineConfirmedPrefix）：正式大纲能紧接第 k 章续写才算只写到第 k 章。 不用检查点的 synopsis_covered_to：重写中间几章后它记的是本批终章，与正式大纲对不上。检查点只用来认出被打断或正在生成的一批。
+- `OutlineProgress`：情节大纲写到了哪里：流程脊、架构页的徽标、页头计数与主按钮、生成对话框的默认勾选共用这一个判定。 写到第几章按主进程开跑时的同一判定（plotOutlineNextChapter 内部即 plotOutlineConfirmedPrefix）：正式大纲能紧接第 k 章续写才算只写到第 k 章。 不用检查点的 synopsis_covered_to：重写中间几章后它记的是本批终章，与正式大纲对不上。检查点只用来认出被打断或正在生成的一批。 不能续写时，章节从第 0 或第 1 章起连续写到全书章数（或更多）、每章标题下都有正文就算写完，不看文中留着的分批说明（#1152、#1154）；只有最后一章段内带未完成标记时例外。 可续写的大纲一路续写到全书即算写完，例外：其中有章被作者删了正文时，续写到全书后显示无法续写，补上该章内容即显示已完成。
 - `kind: 'interrupted'`：有一批被打断或正在生成；正式大纲还是开跑前的样子。
 - `kind: 'partial'`：正式大纲写到第 coveredTo 章，全书 total 章。
-- `kind: 'unresumable'`：正文末尾还带着分批说明，却不能从它接着写：检查点没了，或说明与正文对不上（比如末尾多了换行、手动改过）。
+- `kind: 'unresumable'`：正文带着分批说明，却既不能从它接着写、章节也没写满全书：检查点没了，或说明与正文对不上（比如末尾多了换行、手动改过）。章节已写满全书、但最后一章段内带未完成标记时也是这一类：最后一章可能被截断。
 - 只有第 0 章序章：正文再长也还没开始生成。
 
 ### `src/shared/plot-outline-contract.ts`
@@ -81,7 +81,7 @@
 - `stripStaleCoverageNotes`：去掉末尾应用写的覆盖说明（章数不限：大纲改过章数或删过章节后留下的旧说明），可连续多条，说明不会是第一行。 逐行从末尾往前看，不用跨行正则：大量空行时正则回溯按平方增长。
 - `withPlotOutlineCoverageNote`：去掉末尾所有应用写的覆盖说明，换成写到第 to 章的那一条；全书已写完时不写。
 - `stripStandardTitle`：去掉第一个章节标题之前的那一行标准标题（可能写在作者前言之后、可能是 CRLF 换行）；其余前置文字原样保留。
-- `renderPlotOutlineRange`：只替换显式提交的章节范围，保留周围来源文本（原文：Replace only the explicitly committed chapter range; keep the surrounding source text.）
+- `renderPlotOutlineRange`：只替换显式提交的章节范围，保留周围来源文本（原文：Replace only the explicitly committed chapter range; keep the surrounding source text.） 例外（#1151）：withAuthorAppendedChapters 放行的大纲，按原样写回后若不再能续写（比如重写分批说明前一章时把夹在中间的说明一起换掉），改在它的规范形态上写回，旧说明移走，文末换成末章的说明。 是否改用规范形态由本次真实写回的结果决定，同一范围换一份正文可能得出另一种形态，所以作者保存恢复稿时（validPlotOutlineAuthorPrefix）两种程序写回形态都接受；只有 withAuthorAppendedChapters 放行的大纲才有第二种形态，其余大纲的保存校验不变。
 - 已有章节都在第 1 章之前，只能是第 0 章序章：作者原文逐字留在前面、新章接在后面，按续批要求的形式重建标准标题与覆盖说明。 自定义顶层标题与其他前置文字一样算作者原文保留；原有的标准标题行和应用写的旧覆盖说明不再带入。
 - `mergedEntryCutAt`：旧大纲里被第 chapter 章从中间切开的合并条目（如「第4–5章」）。
 - `plotOutlineRecoveryDraft`：恢复稿正文只放连续写好的章节；停下那章的回复不进正文，见 rejectedReply。
@@ -204,7 +204,7 @@
 - `kind`：规则：可见合成读不到时不能遮住已从检查点读出的候选，每类候选单独吞错读取（原文：A failed main read must not hide the independently readable legacy candidate.）
 - `handleResumeSynopsis`：从上次输出长度中断的检查点继续生成情节大纲（断点续写当前批）
 - `handleContinueOutlineBatch`：续批入口：打开生成弹窗并预填下一批范围（从 coveredTo+1 起，默认带本批上限， 上限可在弹窗内调整）。避免一次请求剩余全部章节再次触发超长输出。
-- `recoveryFailed`：正文末尾带分批说明、主进程却已不能紧接续写（多半手改过）：续写按钮用不了，只能在对话框里选范围。
+- `recoveryFailed`：正文带分批说明、主进程却已不能紧接续写，章节也没写满（多半手改过）：续写按钮用不了，在对话框里从最后一章起选范围即可接着写，不用先删说明行；有章只有标题时要先补上内容。
 
 ### `src/components/editor/use-chapter-blueprints.ts`
 
