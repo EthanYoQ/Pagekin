@@ -353,7 +353,20 @@ function stripStandardTitle(text: string, title: string): string {
   return text.slice(0, firstEntry).replace(new RegExp(`^${title}[\\t \\r]*(?:\\n|$)(?:[\\t \\r]*\\n)*`, 'mu'), '') + text.slice(firstEntry)
 }
 
+function continuableDocument(source: PlotOutlineRangeSource): PlotOutlineRangeSource | null {
+  const next = lastEntryChapter(headings(source.synopsis)) + 1
+  try { documentConfirmedPrefix(source, { from: next, to: next }); return source } catch { return withAuthorAppendedChapters(source) }
+}
+
 export function renderPlotOutlineRange(body: string, range: PlotOutlineRange, expected: PlotOutlineRangeSource): string {
+  const written = writePlotOutlineRange(body, range, expected)
+  const canonical = continuableDocument(expected)
+  if (!canonical || canonical === expected) return written
+  const result = { ...expected, synopsis: written }
+  return continuableDocument(result) || plotOutlineCoversBook(result) ? written : writePlotOutlineRange(body, range, canonical)
+}
+
+function writePlotOutlineRange(body: string, range: PlotOutlineRange, expected: PlotOutlineRangeSource): string {
   plotOutlineConfirmedPrefix(expected, range)
   const entries = headings(expected.synopsis)
   if (!entries.length) return renderPlotOutlineSynopsis(body, range.to, expected)
