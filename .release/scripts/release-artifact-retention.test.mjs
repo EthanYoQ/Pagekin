@@ -138,6 +138,12 @@ test('promotion started while confirming a deletion stops further deletion', asy
   assert.deepEqual(result.deleted.map(a => a.id), [100]);
   assert.equal(result.deletedBytes, 100);
 });
+test('qualification rerun while confirming a deletion stops further deletion', async () => {
+  const f = fixture();
+  const slow = lingeringDeletes(f, 1, () => { f.runs.get(12).run_attempt = 2; });
+  await assert.rejects(cleanup(f.evidence, f.context, slow.api, 40, slow.sleep), /source run was rerun/);
+  assert.deepEqual(f.deletes, [100]);
+});
 test('source SHA and promotion workflow SHA may differ', () => {
   const f = fixture();
   assert.notEqual(f.evidence.promotion.headSha, f.context.expectedSha);
