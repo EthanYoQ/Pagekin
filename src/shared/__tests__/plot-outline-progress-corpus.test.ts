@@ -311,6 +311,14 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
     expect(write(write(synopsis, 2, 2), 5, 5)).toBe(doc(ai(1), zhNote(1), ai(2), author(3, 4), ai(5), zhNote(5)))
   })
 
+  it('说明在手写章之前、重写第 3 章的新正文末尾逐字写了同章号说明：再续写时这一行保留', () => {
+    const { write } = harness({ synopsis: '' })
+    const synopsis = doc(ai(1, 2, 3), zhNote(3), author(4, 5))
+    const body = `## 第3章：新3\n新3。\n\n${zhNote(3)}`
+    const rewritten = renderPlotOutlineRange(body, { from: 3, to: 3 }, { synopsis, totalChapters: T, writingLanguage: 'zh-CN' })
+    expect(write(rewritten, 6, 6)).toBe(doc(ai(1, 2), body, author(4, 5), ai(6), zhNote(6)))
+  })
+
   it('章组标题的分批大纲写满全书、中间留着旧说明：已完成', () => {
     const synopsis = doc('## 第1–3章：开端\n三章的经过。', zhNote(3), author(...seq(4, 24)))
     expect(outlineProgress(synopsis, null, 'zh-CN', 24)).toEqual({ kind: 'complete' })
