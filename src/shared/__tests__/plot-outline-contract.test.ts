@@ -476,6 +476,15 @@ describe('chapter Markdown outline contract', () => {
       expect(outlineProgress(`${title}\n\n${author(...chapters)}\n\n\`\`\`\n未闭合的代码块`, null, 'zh-CN', 24)).toEqual({ kind: 'complete' })
     })
 
+    it.each([
+      ['行尾多了空格', (line: string) => `${line} `],
+      ['同行接着写了字', (line: string) => `${line}作者补的话`],
+      ['标点被改过', (line: string) => line.replace('，', ',')],
+    ])('只写到第 3 章、说明%s时，大纲仍显示不可续写', (_, edit) => {
+      const { ai, note, title } = book('zh-CN')
+      expect(outlineProgress(`${title}\n\n${ai(1, 2, 3)}\n\n${edit(note(3))}`, null, 'zh-CN', 24)).toEqual({ kind: 'unresumable' })
+    })
+
     it('写满全书、代码块里抄了一条说明时，大纲算写完', () => {
       const { ai, author, note, title } = book('zh-CN')
       const all = Array.from({ length: 21 }, (_, index) => index + 4)
