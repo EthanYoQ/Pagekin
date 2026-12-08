@@ -205,7 +205,7 @@ describe('chapter Markdown outline contract', () => {
     ['章号与全书章数都不是本书的', `## 第4章：新4\n新4。\n\n${zhCoverage(9, 30)}`],
     ['说明行在正文中间', `## 第4章：新4\n${zhCoverage(4)}\n新4。`],
     ['说明行末尾带空格', `## 第4章：新4\n新4。\n\n${zhCoverage(4)}  `],
-    ['CRLF 换行', `## 第4章：新4\r\n新4。\r\n\r\n${zhCoverage(4)}`],
+    ['CRLF 换行、说明行后还有正文', `## 第4章：新4\r\n新4。\r\n${zhCoverage(4)}\r\n林岚在灯塔下停住。`],
   ])('#1164：模型产物里有一整行说明模板（%s）时不接受，改发 compact 重试', (_, text) => {
     expect(derivePlotOutlineCursor({ from: 4, to: 4 }, 0, [modelAttempt(4, 'normal', text)])).toEqual({ kind: 'request', chapterNumber: 4, attempt: 'compact' })
   })
