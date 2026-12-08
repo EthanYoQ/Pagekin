@@ -269,7 +269,7 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
     const synopsis = doc(ai(1, 2, 3), zhNote(3), author(4, 5))
     const sourceExpected: ProjectCoreSynopsisExpected = { synopsis, premise: '前提', charactersArch: '角色', worldbuilding: '世界', genre: '悬疑',
       totalChapters: T, wordsPerChapter: 2000, writingLanguage: 'zh-CN', plotStructure: 'three_act', narrativePov: 'third_limited', globalGuidance: '' }
-    const progress = { range: { from: 4, to: 5 }, sourceExpected, confirmedPrefix: plotOutlineConfirmedPrefix(sourceExpected, { from: 4, to: 5 }), ...stopped(4) }
+    const progress = { range: { from: 4, to: 5 }, sourceExpected, confirmedPrefix: plotOutlineConfirmedPrefix(sourceExpected, { from: 4, to: 5 }) }
     const save = (text: string) => validPlotOutlineAuthorPrefix(text, progress, { from: 4, to: 4 })
     expect(save(doc(ai(1, 2, 3), zhNote(3), ai(4), author(5)))).toBe(true)
     expect(save(doc(ai(1, 2, 3), ai(4), author(5), zhNote(5)))).toBe(true)
@@ -296,7 +296,7 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
     const sourceExpected: ProjectCoreSynopsisExpected = { synopsis, premise: '前提', charactersArch: '角色', worldbuilding: '世界', genre: '悬疑',
       totalChapters: T, wordsPerChapter: 2000, writingLanguage: 'zh-CN', plotStructure: 'three_act', narrativePov: 'third_limited', globalGuidance: '' }
     const range = { from: 3, to: 3 }
-    const progress = { range, sourceExpected, confirmedPrefix: plotOutlineConfirmedPrefix(sourceExpected, range), ...stopped(3) }
+    const progress = { range, sourceExpected, confirmedPrefix: plotOutlineConfirmedPrefix(sourceExpected, range) }
     const save = (text: string) => validPlotOutlineAuthorPrefix(text, progress, range)
     const draft = renderPlotOutlineRange(entry(3, '新'), range, sourceExpected)
     expect(draft).toBe(doc(ai(1, 2), entry(3, '新'), author(4, 5), zhNote(2), zhNote(5)))

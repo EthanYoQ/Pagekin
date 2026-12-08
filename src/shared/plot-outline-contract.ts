@@ -387,18 +387,18 @@ function rewritesCoverageBoundary(original: ContinuableDocument | null, range: P
   return original?.via === 'middle-note' && range.from <= original.covered && original.covered <= range.to
 }
 
-export function renderPlotOutlineRange(body: string, range: PlotOutlineRange, expected: PlotOutlineRangeSource): string {
+export function renderPlotOutlineRange(body: string, range: PlotOutlineRange, expected: PlotOutlineRangeSource, runRange: PlotOutlineRange = range): string {
   const original = continuableDocument(expected)
-  if (rewritesCoverageBoundary(original, range)) return writePlotOutlineRange(body, range, original.source)
+  if (rewritesCoverageBoundary(original, runRange)) return writePlotOutlineRange(body, range, original.source)
   const written = writePlotOutlineRange(body, range, expected)
   if (!original || original.via === 'as-is') return written
   const result = { ...expected, synopsis: written }
   return continuableDocument(result) || plotOutlineCoversBook(result) ? written : writePlotOutlineRange(body, range, original.source)
 }
 
-function plotOutlineRangeWrites(body: string, range: PlotOutlineRange, expected: PlotOutlineRangeSource, rendered: PlotOutlineRange): string[] {
+function plotOutlineRangeWrites(body: string, range: PlotOutlineRange, expected: PlotOutlineRangeSource, runRange: PlotOutlineRange): string[] {
   const original = continuableDocument(expected)
-  if (rewritesCoverageBoundary(original, rendered)) return [writePlotOutlineRange(body, range, original.source)]
+  if (rewritesCoverageBoundary(original, runRange)) return [writePlotOutlineRange(body, range, original.source)]
   return [writePlotOutlineRange(body, range, expected), ...original && original.via !== 'as-is' ? [writePlotOutlineRange(body, range, original.source)] : []]
 }
 
@@ -422,7 +422,7 @@ function writePlotOutlineRange(body: string, range: PlotOutlineRange, expected: 
   return appendAfterCoverage(accepted, range.from - 1, body, range.to)
 }
 
-export function validPlotOutlineAuthorPrefix(synopsis: string, progress: Pick<PlotOutlineProgress, 'range' | 'sourceExpected' | 'confirmedPrefix' | 'cursor' | 'composition'>, range: PlotOutlineRange): boolean {
+export function validPlotOutlineAuthorPrefix(synopsis: string, progress: Pick<PlotOutlineProgress, 'range' | 'sourceExpected' | 'confirmedPrefix'>, range: PlotOutlineRange): boolean {
   if (!range || range.from !== progress.range.from || !Number.isSafeInteger(range.to) || range.to < range.from || range.to > progress.range.to) return false
   const expected = progress.sourceExpected
   try { plotOutlineConfirmedPrefix(expected, range) } catch { return false }
@@ -435,7 +435,7 @@ export function validPlotOutlineAuthorPrefix(synopsis: string, progress: Pick<Pl
   const authored = synopsis.slice(entries[0].index, end).trim()
   const authoredEntries = headings(authored)
   return authoredEntries.every((entry, index) => validPlotOutlineEntry(authored.slice(entry.index, authoredEntries[index + 1]?.index).trim(), range.from + index))
-    && plotOutlineRangeWrites(authored, range, expected, recoveryDraft(progress).range).includes(synopsis)
+    && plotOutlineRangeWrites(authored, range, expected, progress.range).includes(synopsis)
 }
 
 export function plotOutlineSourceInvalid(progress: Pick<PlotOutlineProgress, 'cursor'>): boolean {
@@ -448,11 +448,6 @@ function mergedEntryCutAt(synopsis: string, chapter: number) {
 
 export function plotOutlineRecoveryDraft(progress: PlotOutlineProgress): string {
   if (plotOutlineSourceInvalid(progress)) return progress.composition?.text ?? ''
-  const { body, range } = recoveryDraft(progress)
-  return renderPlotOutlineRange(body, range, progress.sourceExpected)
-}
-
-function recoveryDraft(progress: Pick<PlotOutlineProgress, 'range' | 'sourceExpected' | 'cursor' | 'composition'>): { body: string; range: PlotOutlineRange } {
   const completed = progress.composition?.chapters?.length ?? 0
   const chapter = progress.range.from + completed
   let body = progress.composition?.text ?? ''
@@ -468,7 +463,7 @@ function recoveryDraft(progress: Pick<PlotOutlineProgress, 'range' | 'sourceExpe
     if (completed && (progress.cursor.kind === 'stopped' || progress.cursor.kind === 'request')) body = joinPlotOutlineEntries(body, heading)
     to = Math.min(group.to, progress.range.to)
   }
-  return { body, range: { from: progress.range.from, to } }
+  return renderPlotOutlineRange(body, { from: progress.range.from, to }, progress.sourceExpected, progress.range)
 }
 
 function plotOutlinePrologue(synopsis: string): string {

@@ -5,8 +5,6 @@ import { outlineProgress } from '../plot-outline-checkpoint'
 import type { ProjectCoreSynopsisExpected } from '../../../electron/repositories/project-core-repository'
 import { synopsisForDraftChapter } from '../../services/workflows/commands/generate-draft.command'
 
-const stopped = (chapterNumber: number) => ({ cursor: { kind: 'stopped', chapterNumber, reason: 'attempts-exhausted' } as const, composition: null })
-
 describe('chapter Markdown outline contract', () => {
   it('作者手动调过章节顺序（1、5、2、3、4）时按范围重写会丢掉第 2 章：判无效，开跑与写回都拒绝', () => {
     const source = { synopsis: `# 情节大纲\n\n${[1, 5, 2, 3, 4].map(n => `## 第${n}章：第${n}夜\n这一夜的事。`).join('\n\n')}`, totalChapters: 12, writingLanguage: 'zh-CN' as const }
@@ -50,7 +48,7 @@ describe('chapter Markdown outline contract', () => {
       genre: '悬疑', totalChapters: 5, wordsPerChapter: 2000, writingLanguage, plotStructure: 'three_act', narrativePov: 'third_limited', globalGuidance: '' }
     const range = { from: 1, to: 2 }
     expect(renderPlotOutlineRange(body, range, expected)).toBe(saved)
-    expect(validPlotOutlineAuthorPrefix(saved, { range, sourceExpected: expected, confirmedPrefix: '', ...stopped(range.from) }, range)).toBe(true)
+    expect(validPlotOutlineAuthorPrefix(saved, { range, sourceExpected: expected, confirmedPrefix: '' }, range)).toBe(true)
   })
 
   const prologueBook = (language: 'zh-CN' | 'en-US', prologue: string) => {
@@ -86,7 +84,7 @@ describe('chapter Markdown outline contract', () => {
     const afterSecond = `${head}\n\n${join(1, 2, 3, 4)}\n\n${tail(4)}`
     expect(renderPlotOutlineRange(join(3, 4), { from: 3, to: 4 }, source)).toBe(afterSecond)
     expect(outlineProgress(afterSecond, null, language, 24)).toEqual({ kind: 'partial', coveredTo: 4, total: 24 })
-    const progress = { range: { from: 3, to: 4 }, sourceExpected: source, confirmedPrefix, ...stopped(3) }
+    const progress = { range: { from: 3, to: 4 }, sourceExpected: source, confirmedPrefix }
     expect(validPlotOutlineAuthorPrefix(afterSecond, progress, { from: 3, to: 4 })).toBe(true)
     expect(validPlotOutlineAuthorPrefix(`${head}\n\n${join(1, 2, 3)}\n\n${tail(3)}`, progress, { from: 3, to: 3 })).toBe(true)
 
@@ -105,7 +103,7 @@ describe('chapter Markdown outline contract', () => {
     const title = language === 'zh-CN' ? '# 情节大纲' : '# Plot Outline'
     const afterFirst = `${title}\n\n${authored}\n\n${join(1, 2)}\n\n${tail(2)}`
     expect(renderPlotOutlineRange(join(1, 2), { from: 1, to: 2 }, expected(authored))).toBe(afterFirst)
-    expect(validPlotOutlineAuthorPrefix(afterFirst, { range: { from: 1, to: 2 }, sourceExpected: expected(authored), confirmedPrefix: '', ...stopped(1) }, { from: 1, to: 2 })).toBe(true)
+    expect(validPlotOutlineAuthorPrefix(afterFirst, { range: { from: 1, to: 2 }, sourceExpected: expected(authored), confirmedPrefix: '' }, { from: 1, to: 2 })).toBe(true)
 
     const source = expected(afterFirst)
     expect(outlineProgress(afterFirst, null, language, 24)).toEqual({ kind: 'partial', coveredTo: 2, total: 24 })
@@ -237,7 +235,7 @@ describe('chapter Markdown outline contract', () => {
       genre: '悬疑', totalChapters: 4, wordsPerChapter: 2000, writingLanguage: 'zh-CN', plotStructure: 'three_act', narrativePov: 'third_limited', globalGuidance: '' }
     const confirmedPrefix = '## 第1章：已确认\n保留原章。'
     expected.synopsis = renderPlotOutlineSynopsis(confirmedPrefix, 1, expected)
-    const progress = { range: { from: 2, to: 3 }, sourceExpected: expected, confirmedPrefix, ...stopped(2) }
+    const progress = { range: { from: 2, to: 3 }, sourceExpected: expected, confirmedPrefix }
     const authored = '## 第2章：补齐\n完整作者内容。'
     expect(validPlotOutlineAuthorPrefix(renderPlotOutlineSynopsis(`${confirmedPrefix}\n\n${authored}`, 2, expected), progress, { from: 2, to: 2 })).toBe(true)
     for (const body of [authored, `${confirmedPrefix}\n\n## 第2章：\n`, `${confirmedPrefix}\n\n## 第3章：跳章\n完整作者内容。`,
@@ -452,7 +450,7 @@ describe('chapter Markdown outline contract', () => {
       const source = zh.expected(zh.doc(zh.ai(1, 2, 3), zh.note(3), zh.author(4, 5)))
       const range = { from: 6, to: 8 }
       const saved = renderPlotOutlineRange(zh.ai(6, 7, 8), range, source)
-      expect(validPlotOutlineAuthorPrefix(saved, { range, sourceExpected: source, confirmedPrefix: plotOutlineConfirmedPrefix(source, range), ...stopped(range.from) }, range)).toBe(true)
+      expect(validPlotOutlineAuthorPrefix(saved, { range, sourceExpected: source, confirmedPrefix: plotOutlineConfirmedPrefix(source, range) }, range)).toBe(true)
       expect(plotOutlineNextChapter(zh.source(saved))).toBe(9)
     })
 
