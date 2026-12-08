@@ -69,7 +69,8 @@ const changed: Case[] = [
     expect: { next: 4, progress: 'partial:3', append: head + [ai(1, 2, 3, 4), zhNote(4)].join('\n\n'),
       rewrite: { ch: 1, progress: 'partial:3', next: 4, text: head + [ai(1, 2, 3), zhNote(3)].join('\n\n') }, full: 'complete' } })),
   { id: 'H-en-rename 英文标题改成别的字', lang: 'en-US', synopsis: `# My Outline\n\n${enAi(1, 2, 3)}\n\n${enNote(3)}`,
-    expect: { next: 4, progress: 'partial:3', append: `# My Outline\n\n${enAi(1, 2, 3, 4)}\n\n${enNote(4)}`, full: 'complete' } },
+    expect: { next: 4, progress: 'partial:3', append: `# My Outline\n\n${enAi(1, 2, 3, 4)}\n\n${enNote(4)}`,
+      rewrite: { ch: 1, progress: 'partial:3', next: 4, text: `# My Outline\n\n${enAi(1, 2, 3)}\n\n${enNote(3)}` }, full: 'complete' } },
 ]
 
 const kept: Case[] = [
