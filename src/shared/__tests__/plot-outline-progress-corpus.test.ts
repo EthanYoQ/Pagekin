@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { plotOutlineLastChapter, plotOutlineNextChapter, renderPlotOutlineRange } from '../plot-outline-contract'
+import { PLOT_OUTLINE_CONTENT, PLOT_OUTLINE_PROTOCOL, plotOutlineConfirmedPrefix, plotOutlineLastChapter, plotOutlineNextChapter, plotOutlineRecoveryDraft, renderPlotOutlineRange,
+  validPlotOutlineAuthorPrefix } from '../plot-outline-contract'
+import type { ProjectCoreSynopsisExpected } from '../../../electron/repositories/project-core-repository'
 import { outlineProgress } from '../plot-outline-checkpoint'
 import type { WritingLanguage } from '../writing-language'
 
@@ -188,6 +190,27 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
     let text = item.synopsis
     for (let n = next(text), guard = 0; n > 1 && guard < 40; n = next(text), guard++) text = write(text, n, n)
     expect(progress(text)).toBe('complete')
+  })
+
+  it.each(continuable.map(item => [item.id, item] as const))('可续写的 %s 重写停在第一章时，作者补全恢复稿后能保存', (_, item) => {
+    const lang = item.lang ?? 'zh-CN', total = item.total ?? T
+    const sourceExpected: ProjectCoreSynopsisExpected = { synopsis: item.synopsis, premise: '前提', charactersArch: '角色', worldbuilding: '世界', genre: '悬疑',
+      totalChapters: total, wordsPerChapter: 2000, writingLanguage: lang, plotStructure: 'three_act', narrativePov: 'third_limited', globalGuidance: '' }
+    const last = plotOutlineLastChapter(item.synopsis) ?? 0
+    for (let from = 1; from <= last; from++) for (let to = from; to <= Math.min(from + 1, total); to++) {
+      let confirmedPrefix: string
+      try { confirmedPrefix = plotOutlineConfirmedPrefix(sourceExpected, { from, to }) } catch { continue }
+      const progress = { range: { from, to }, sourceExpected, confirmedPrefix }
+      const draft = plotOutlineRecoveryDraft({ ...progress, protocol: PLOT_OUTLINE_PROTOCOL, content: PLOT_OUTLINE_CONTENT, targetUnits: 600,
+        cursor: { kind: 'stopped', chapterNumber: from, reason: 'attempts-exhausted' }, composition: null })
+      const placeholder = lang === 'en-US' ? `## Chapter ${from}:` : `## 第${from}章：`
+      const filled = draft.replace(`${placeholder}
+`, `${placeholder}补写
+作者补写的内容。
+`).replace(new RegExp(`${placeholder}(?=\n\n|$)`), `${placeholder}补写
+作者补写的内容。`)
+      expect(validPlotOutlineAuthorPrefix(filled, progress, { from, to: from }), `范围 ${from}-${to}`).toBe(true)
+    }
   })
 
   it('章组标题的分批大纲写满全书、中间留着旧说明：已完成', () => {
