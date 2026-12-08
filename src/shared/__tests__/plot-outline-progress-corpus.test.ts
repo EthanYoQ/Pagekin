@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { PLOT_OUTLINE_CONTENT, PLOT_OUTLINE_PROTOCOL, plotOutlineConfirmedPrefix, plotOutlineLastChapter, plotOutlineNextChapter, plotOutlineRecoveryDraft, renderPlotOutlineRange,
-  validPlotOutlineAuthorPrefix } from '../plot-outline-contract'
+  validPlotOutlineAuthorPrefix, withPlotOutlineCoverageNote, type PlotOutlineProgress } from '../plot-outline-contract'
 import type { ProjectCoreSynopsisExpected } from '../../../electron/repositories/project-core-repository'
 import { outlineProgress } from '../plot-outline-checkpoint'
 import type { WritingLanguage } from '../writing-language'
@@ -17,6 +17,7 @@ const marker = '> ⚠️ **本大纲未完成**：生成被输出长度中断，
 const overview = '## 后续概览\n第 6-24 章：主角一路北上。'
 const fenced = (n: number) => `## 第${n}章：作者${n}\n作者写的第${n}章。\n\`\`\`\n信件原文`
 const quoting = (n: number) => `## 第${n}章：作者${n}\n作者写的第${n}章。\n作者批注：上次看到「本大纲已覆盖至第 2 章」那行时停的笔。`
+const stopped = (chapterNumber: number) => ({ cursor: { kind: 'stopped', chapterNumber, reason: 'attempts-exhausted' } as const, composition: null })
 const crlf = (s: string) => s.replaceAll('\n', '\r\n')
 const fillBare = (s: string) => s.replace(/^(## 第\d+章：[^\n]*)(?=\n\n|(?![\s\S]))/gmu, '$1\n作者补上的内容。')
 const enEntry = (n: number, who: string) => `## Chapter ${n}: ${who} ${n}\n${who} wrote chapter ${n}.`
@@ -252,9 +253,8 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
     for (let from = 1; from <= last; from++) for (let to = from; to <= Math.min(from + 1, total); to++) {
       let confirmedPrefix: string
       try { confirmedPrefix = plotOutlineConfirmedPrefix(sourceExpected, { from, to }) } catch { continue }
-      const progress = { range: { from, to }, sourceExpected, confirmedPrefix }
-      const draft = plotOutlineRecoveryDraft({ ...progress, protocol: PLOT_OUTLINE_PROTOCOL, content: PLOT_OUTLINE_CONTENT, targetUnits: 600,
-        cursor: { kind: 'stopped', chapterNumber: from, reason: 'attempts-exhausted' }, composition: null })
+      const progress = { range: { from, to }, sourceExpected, confirmedPrefix, ...stopped(from) }
+      const draft = plotOutlineRecoveryDraft({ ...progress, protocol: PLOT_OUTLINE_PROTOCOL, content: PLOT_OUTLINE_CONTENT, targetUnits: 600 })
       const placeholder = lang === 'en-US' ? `## Chapter ${from}:` : `## 第${from}章：`
       const fills = lang === 'en-US' ? ['Added\nAuthor-added content.', 'Memory\nShe recalls the line "This outline covers chapters 1-2".']
         : ['补写\n作者补写的内容。', '回忆\n角色回忆「本大纲已覆盖至第 2 章」这行字。']
@@ -278,6 +278,83 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
     expect(save(doc(ai(1, 2, 3), ai(4), zhNote(5)))).toBe(false)
     expect(save(doc(ai(1, 2, 3), ai(4), zhNote(3), author(5)))).toBe(false)
     expect(save(doc(ai(1, 2, 3), ai(4), author(5)))).toBe(false)
+  })
+
+  it('#1161 末章末尾抄了更早章的说明：重写说明前一章再续写，末章逐字保留，文末只有新说明', () => {
+    const { write, next, progress } = harness({ synopsis: '' })
+    const synopsis = doc(ai(1, 2, 3), zhNote(3), author(4, 5), zhNote(2))
+    const rewritten = write(synopsis, 3, 3)
+    expect([next(rewritten), progress(rewritten)]).toEqual([6, 'partial:5'])
+    expect(write(rewritten, 3, 3)).toBe(rewritten)
+    const continued = write(rewritten, 6, 6)
+    expect(continued).toBe(doc(ai(1, 2, 3), author(4, 5), zhNote(2), ai(6), zhNote(6)))
+    expect(write(write(continued, 3, 3), 7, 7)).toBe(doc(ai(1, 2, 3), author(4, 5), zhNote(2), ai(6, 7), zhNote(7)))
+  })
+
+  it('#1161 重写说明前一章后保存恢复稿：只接受程序写回的形态，删掉文末新说明（即原位换章的形态）拒绝', () => {
+    const synopsis = doc(ai(1, 2, 3), zhNote(3), author(4, 5), zhNote(2))
+    const sourceExpected: ProjectCoreSynopsisExpected = { synopsis, premise: '前提', charactersArch: '角色', worldbuilding: '世界', genre: '悬疑',
+      totalChapters: T, wordsPerChapter: 2000, writingLanguage: 'zh-CN', plotStructure: 'three_act', narrativePov: 'third_limited', globalGuidance: '' }
+    const range = { from: 3, to: 3 }
+    const progress = { range, sourceExpected, confirmedPrefix: plotOutlineConfirmedPrefix(sourceExpected, range) }
+    const save = (text: string) => validPlotOutlineAuthorPrefix(text, progress, range)
+    const draft = renderPlotOutlineRange(entry(3, '新'), range, sourceExpected)
+    expect(draft).toBe(doc(ai(1, 2), entry(3, '新'), author(4, 5), zhNote(2), zhNote(5)))
+    expect(save(draft)).toBe(true)
+    expect(save(doc(ai(1, 2), entry(3, '新'), author(4, 5), zhNote(2)))).toBe(false)
+  })
+
+  it('说明在手写章之前、范围 2–3 只生成到第 2 章：恢复稿的说明在文末，终点改到第 3 章并改写第 3 章也能保存，续写后末章抄录逐字保留', () => {
+    const { write } = harness({ synopsis: '' })
+    for (const copied of [[], [zhNote(2)]]) {
+      const synopsis = doc(ai(1, 2, 3), zhNote(3), author(4, 5), ...copied)
+      const sourceExpected: ProjectCoreSynopsisExpected = { synopsis, premise: '前提', charactersArch: '角色', worldbuilding: '世界', genre: '悬疑',
+        totalChapters: T, wordsPerChapter: 2000, writingLanguage: 'zh-CN', plotStructure: 'three_act', narrativePov: 'third_limited', globalGuidance: '' }
+      const range = { from: 2, to: 3 }
+      const base = { range, sourceExpected, confirmedPrefix: plotOutlineConfirmedPrefix(sourceExpected, range), protocol: PLOT_OUTLINE_PROTOCOL as typeof PLOT_OUTLINE_PROTOCOL, content: PLOT_OUTLINE_CONTENT, targetUnits: 600 }
+      const cases: [PlotOutlineProgress, string][] = [[{ ...base, ...stopped(2) }, entry(2, '补')], [{ ...base, ...stopped(3),
+        composition: { algorithm: PLOT_OUTLINE_PROTOCOL, text: entry(2, '新'), textHash: 'h', artifactIds: ['a'], sources: [], chapters: [{ chapterNumber: 2, artifactIds: ['a'], textHash: 'h' }] } }, entry(2, '新')]]
+      for (const [progress, chapter2] of cases) {
+        const draft = plotOutlineRecoveryDraft(progress).replace(/^## 第2章：$/mu, entry(2, '补'))
+        expect(draft).toBe(doc(ai(1), chapter2, ai(3), author(4, 5), ...copied, zhNote(5)))
+        expect(validPlotOutlineAuthorPrefix(draft, progress, { from: 2, to: 2 })).toBe(true)
+        expect(validPlotOutlineAuthorPrefix(draft, progress, { from: 2, to: 3 })).toBe(true)
+        const edited = draft.replace(ai(3), entry(3, '改'))
+        expect(validPlotOutlineAuthorPrefix(edited, progress, { from: 2, to: 3 })).toBe(true)
+        expect(write(edited, 6, 6)).toBe(doc(ai(1), chapter2, entry(3, '改'), author(4, 5), ...copied, ai(6), zhNote(6)))
+        const withoutNote = doc(ai(1), chapter2, entry(3, '改'), author(4, 5), ...copied)
+        expect(validPlotOutlineAuthorPrefix(withoutNote, progress, { from: 2, to: 3 })).toBe(false)
+        expect(validPlotOutlineAuthorPrefix(withPlotOutlineCoverageNote(withoutNote, 3, sourceExpected), progress, { from: 2, to: 3 })).toBe(false)
+      }
+    }
+  })
+
+  it('说明在手写章之前时用带 CRLF 的正文重写第 4 章：只换第 4 章，说明与缩进的第 5 章逐字不动', () => {
+    const synopsis = doc(ai(1, 2, 3), zhNote(3), author(4), `  ${author(5)}`)
+    const body = '## 第4章：新4\r\n新写的第4章。\r\n第二行。'
+    const written = renderPlotOutlineRange(body, { from: 4, to: 4 }, { synopsis, totalChapters: T, writingLanguage: 'zh-CN' })
+    expect(written).toBe(doc(ai(1, 2, 3), zhNote(3), body, `  ${author(5)}`))
+  })
+
+  it('说明在手写章之前时重写第 4–5 章、正文章间多一个空行：说明留在第 3 章后，缩进的第 6 章与正文空行逐字不动', () => {
+    const synopsis = doc(ai(1, 2, 3), zhNote(3), author(4, 5), `  ${author(6)}`)
+    const body = '## 第4章：新4\n新4。\n\n\n## 第5章：新5\n新5。'
+    const written = renderPlotOutlineRange(body, { from: 4, to: 5 }, { synopsis, totalChapters: T, writingLanguage: 'zh-CN' })
+    expect(written).toBe(doc(ai(1, 2, 3), zhNote(3), body, `  ${author(6)}`))
+  })
+
+  it('两条更早章的说明：重写第 2 章再续写，第 1 章后的说明保留', () => {
+    const { write } = harness({ synopsis: '' })
+    const synopsis = doc(ai(1), zhNote(1), author(2), zhNote(2), author(3, 4))
+    expect(write(write(synopsis, 2, 2), 5, 5)).toBe(doc(ai(1), zhNote(1), ai(2), author(3, 4), ai(5), zhNote(5)))
+  })
+
+  it('说明在手写章之前、重写第 3 章的新正文末尾逐字写了同章号说明：再续写时这一行保留', () => {
+    const { write } = harness({ synopsis: '' })
+    const synopsis = doc(ai(1, 2, 3), zhNote(3), author(4, 5))
+    const body = `## 第3章：新3\n新3。\n\n${zhNote(3)}`
+    const rewritten = renderPlotOutlineRange(body, { from: 3, to: 3 }, { synopsis, totalChapters: T, writingLanguage: 'zh-CN' })
+    expect(write(rewritten, 6, 6)).toBe(doc(ai(1, 2), body, author(4, 5), ai(6), zhNote(6)))
   })
 
   it('章组标题的分批大纲写满全书、中间留着旧说明：已完成', () => {
