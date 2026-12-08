@@ -202,9 +202,9 @@ export const BS702_SCENARIOS = {
   } },
   'real-bs702-112': { real: true, requires: NEEDS_UPGRADABLE, setup: async context => { await copyFixtureThenRevert(context, { real: true }) }, run: async context => {
     const upgrade = await upgradeFromLibrary(context, 'real-bs702-upgrade')
-    const { page } = context, next = Number(process.env.PERF702_FINALIZED ?? 112) + 1, confirmations = []
-    const write = await writeChapter(page, next, confirmations)
-    const review = await reviewReviseMerge(page, next, confirmations)
+    const { page } = context, next = Number(process.env.PERF702_FINALIZED ?? 112) + 1, confirmations = [], modelWait = 15 * 60_000
+    const write = await writeChapter(page, next, confirmations, modelWait)
+    const review = await reviewReviseMerge(page, next, confirmations, modelWait)
     await context.shoot('real-bs702-merged')
     const after = proofs(path.join(context.roots.projects, BOOK))
     assert.equal(after.last, 2, JSON.stringify(after))
