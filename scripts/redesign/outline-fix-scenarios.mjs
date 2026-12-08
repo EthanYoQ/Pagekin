@@ -10,6 +10,7 @@ const entry = (n, who) => `## 第${n}章：${who}${n}\n${who}写的第${n}章，
 const chapters = (who, ...numbers) => numbers.map(n => entry(n, who)).join('\n\n')
 const outline = (...parts) => ['# 情节大纲', ...parts].join('\n\n')
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, index) => from + index)
+const chapterAt = (synopsis, n) => synopsis.match(new RegExp(`^## 第${n}章：[\\s\\S]*?(?=\\n\\n(?:## |> )|(?![\\s\\S]))`, 'mu'))?.[0]
 
 async function readSynopsis({ app, page, invoke }) {
   const session = await app.evaluate(() => globalThis.__driveOpened)
@@ -46,6 +47,8 @@ export const OUTLINE_FIX_SCENARIOS = {
     assert.equal(synopsis.split('\n').filter(line => line.startsWith('>')).join('\n'), note(5), '重写第 3 章后只剩文末第 5 章的说明')
     assert.ok(synopsis.endsWith(`\n\n${note(5)}`), '说明在文末')
     assert.ok(synopsis.includes(chapters('作者', 4, 5)), '作者手写章逐字保留')
+    assert.ok(chapterAt(synopsis, 3) && chapterAt(synopsis, 3) !== entry(3, 'AI'), '第 3 章换成了新生成的内容')
+    for (const n of [1, 2]) assert.equal(chapterAt(synopsis, n), entry(n, 'AI'), `第 ${n} 章没有被改动`)
     await arch.badge(page, 'synopsis').filter({ hasText: '部分完成 · 5 / 24 章' }).waitFor({ timeout: 30_000 })
     await arch.section(page, 'synopsis').getByRole('button', { name: '续写第 6 章起' }).waitFor({ state: 'visible' })
     return { badge: await arch.badge(page, 'synopsis').innerText() }
@@ -74,6 +77,9 @@ export const OUTLINE_FIX_SCENARIOS = {
     await arch.badge(page, 'synopsis').filter({ hasText: '不完整' }).waitFor({ timeout: 30_000 })
     const synopsis = await generateRange(context, '选章节范围生成…', 5, 6, EDITED_NOTE)
     assert.ok(synopsis.includes('> 本大纲已覆盖至第 3 章（全书 24 章）。'), '作者没删说明行')
+    assert.ok(chapterAt(synopsis, 5) && chapterAt(synopsis, 5) !== entry(5, '作者'), '第 5 章换成了新生成的内容')
+    assert.ok(chapterAt(synopsis, 6), '新生成了第 6 章')
+    assert.equal(chapterAt(synopsis, 4), entry(4, '作者'), '第 4 章没有被改动')
     await arch.badge(page, 'synopsis').filter({ hasText: '部分完成 · 6 / 24 章' }).waitFor({ timeout: 30_000 })
     return { badge: await arch.badge(page, 'synopsis').innerText() }
   } },
