@@ -434,7 +434,7 @@ describe('chapter Markdown outline contract', () => {
         ['中间过期说明之后跟一段正文再接手写章', [s.note(3), '作者补的一段。', s.author(4, 5)], invalid],
         ['两条过期说明相邻、之后接手写章', [s.note(2), s.note(3), s.author(4, 5)], ok],
         ['中间过期说明之后跟一段正文再接手写章 + 末尾当前说明', [s.note(3), '作者补的一段。', s.author(4, 5), s.note(5)], invalid],
-        ['中间重复的当前说明 + 末尾当前说明', [s.note(5), s.author(4, 5), s.note(5)], ok],
+        ['中间重复的当前说明 + 末尾当前说明', [s.note(5), s.author(4, 5), s.note(5)], invalid],
         ['过期说明 + 手写章之后有未闭合的代码块', [s.note(3), s.author(4, 5), '```\n未闭合的代码块'], ok],
         ['手写章里有未闭合的代码块 + 末尾当前说明', [s.author(4, 5), '```\n章内未闭合的代码块', s.note(5)], ok],
         ['过期说明 + 手写章 + 末尾改过的说明', [s.note(3), s.author(4, 5), edited], invalid],

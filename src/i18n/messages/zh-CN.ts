@@ -366,7 +366,7 @@ export const zhCN = {
   'error.plotOutlineRangeDuplicateChapter': '已有大纲里第 {chapter} 章出现了不止一次，按范围重写会打乱其他章。请先删掉或改正重复的那一章。',
   'error.plotOutlineRangeOutOfOrder': '已有大纲的章节没按章号排列，按范围重写会打乱其他章。请先把章节按章号排好。',
   'error.plotOutlineRangeSkipsAhead': '已有大纲写到第 {lastChapter} 章，不能跳到第 {from} 章。请从第 {nextChapter} 章续写，或从第 1–{lastChapter} 章中某一章起重写。',
-  'error.plotOutlineRangeSplitsEntry': '这个范围会切开已有的章节条目，或已有大纲末尾的分批说明与正文对不上，后台会拒绝。请换一个起止章。',
+  'error.plotOutlineRangeSplitsEntry': '这个范围会切开已有的章节条目，或大纲里的分批说明和正文对不上。请换起止章；说明对不上时，删掉以「>」开头的说明行，再从最后一章起选。',
   'error.outlineTargetUnitsInvalid': '每章大纲目标须为 1–{limit} 的整数。',
   'error.outlineTargetSaveFailed': '目标篇幅偏好保存失败。请重试，输入已保留。',
   'error.blueprintGenerationFailedRecoveryKept': '原有蓝图未改动，已生成的内容存入了恢复稿。蓝图生成失败，可点「编辑恢复稿」或重新生成。',
