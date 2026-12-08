@@ -342,6 +342,35 @@ describe('the connection test never shows an API key the service echoes back', (
     expect(result.error).not.toContain('token-7f3a9c2e')
   })
 
+  it.each(PROTOCOLS)('%s: a profile key written with JSON escapes is hidden', async protocol => {
+    const key = 'relay/token-7f3a9c2e'
+    respondWith(401, `{"error":"bad token relay\\/token-7f3a9c2e"}`)
+
+    const result = await testConnection(protocol, key)
+
+    expect(result.error).toContain('bad token')
+    expect(result.error).not.toContain('token-7f3a9c2e')
+  })
+
+  it.each(PROTOCOLS)('%s: a common key shape right after an underscore is hidden', async protocol => {
+    const key = 'sk-proj-Q9xL_m2Vt-7RbK4wPz8_NcY1sDf-Hj3'
+    respondWith(401, `api_key_${key} rejected`)
+
+    const result = await testConnection(protocol)
+
+    expect(result.error).toContain('rejected')
+    expect(result.error).not.toContain(key.slice(-10))
+  })
+
+  it('a reply repeating the profile key many times is reported with every copy hidden', async () => {
+    respondWith(401, `${PROFILE_KEY} `.repeat(200_000))
+
+    const result = await testConnection('openai', PROFILE_KEY)
+
+    expect(result.error).toContain('HTTP 401')
+    expect(result.error).not.toContain(PROFILE_KEY.slice(0, 7))
+  })
+
   it('a huge reply of repeated key prefixes is still reported', async () => {
     respondWith(502, 'sk-'.repeat(100_000))
 
