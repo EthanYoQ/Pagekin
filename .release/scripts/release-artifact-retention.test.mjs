@@ -88,10 +88,40 @@ test('API failure in preflight cannot produce partial deletion', async () => {
   await assert.rejects(cleanup(f.evidence, f.context, api, 40), /HTTP 403/);
   assert.deepEqual(f.deletes, []);
 });
-test('unconfirmed DELETE is not reported as completed', async () => {
+function lingeringDeletes(f, lingering) {
+  const readbacks = new Map();
+  const api = async (path, method = 'GET', missing = false) => {
+    const id = Number(/^\/actions\/artifacts\/(\d+)$/.exec(path)?.[1]);
+    if (method === 'DELETE') {
+      f.deletes.push(id);
+      readbacks.set(id, 0);
+      return null;
+    }
+    if (!readbacks.has(id)) return f.api(path, method, missing);
+    readbacks.set(id, readbacks.get(id) + 1);
+    return readbacks.get(id) <= lingering ? f.live.get(id) : null;
+  };
+  const sleeps = [];
+  const sleep = async ms => { sleeps.push(ms); };
+  return { api, readbacks, sleeps, sleep };
+}
+test('DELETE that takes effect after a few readbacks is confirmed', async () => {
   const f = fixture();
-  const api = (path, method, missing) => method === 'DELETE' ? Promise.resolve(null) : f.api(path, method, missing);
-  await assert.rejects(cleanup(f.evidence, f.context, api, 40), /deletion not confirmed/);
+  const slow = lingeringDeletes(f, 3);
+  const result = await cleanup(f.evidence, f.context, slow.api, 40, slow.sleep);
+  assert.deepEqual(f.deletes, [100, 101, 102, 400]);
+  assert.deepEqual(result.deleted.map(a => a.id), [100, 101, 102, 400]);
+  assert.equal(result.deletedBytes, 600);
+  assert.deepEqual([...slow.readbacks.values()], [4, 4, 4, 4]);
+});
+test('unconfirmed DELETE is not reported as completed after bounded readbacks', async () => {
+  const f = fixture();
+  const stuck = lingeringDeletes(f, Infinity);
+  await assert.rejects(cleanup(f.evidence, f.context, stuck.api, 40, stuck.sleep), /artifact 100 deletion not confirmed/);
+  assert.deepEqual(f.deletes, [100]);
+  assert.ok(stuck.sleeps.length > 0, 'waits before giving up');
+  assert.equal(stuck.readbacks.get(100), stuck.sleeps.length + 1);
+  assert.ok(stuck.sleeps.reduce((sum, ms) => sum + ms, 0) <= 60000, 'total wait is bounded');
 });
 test('source SHA and promotion workflow SHA may differ', () => {
   const f = fixture();
