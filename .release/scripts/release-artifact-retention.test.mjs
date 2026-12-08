@@ -88,7 +88,7 @@ test('API failure in preflight cannot produce partial deletion', async () => {
   await assert.rejects(cleanup(f.evidence, f.context, api, 40), /HTTP 403/);
   assert.deepEqual(f.deletes, []);
 });
-function lingeringDeletes(f, lingering) {
+function lingeringDeletes(f, lingering, onSleep = () => {}) {
   const readbacks = new Map();
   const api = async (path, method = 'GET', missing = false) => {
     const id = Number(/^\/actions\/artifacts\/(\d+)$/.exec(path)?.[1]);
@@ -99,10 +99,11 @@ function lingeringDeletes(f, lingering) {
     }
     if (!readbacks.has(id)) return f.api(path, method, missing);
     readbacks.set(id, readbacks.get(id) + 1);
+    assert.ok(readbacks.get(id) <= 12, `unbounded readback of artifact ${id}`);
     return readbacks.get(id) <= lingering ? f.live.get(id) : null;
   };
   const sleeps = [];
-  const sleep = async ms => { sleeps.push(ms); };
+  const sleep = async ms => { sleeps.push(ms); onSleep(); };
   return { api, readbacks, sleeps, sleep };
 }
 test('DELETE that takes effect after a few readbacks is confirmed', async () => {
@@ -119,9 +120,23 @@ test('unconfirmed DELETE is not reported as completed after bounded readbacks', 
   const stuck = lingeringDeletes(f, Infinity);
   await assert.rejects(cleanup(f.evidence, f.context, stuck.api, 40, stuck.sleep), /artifact 100 deletion not confirmed/);
   assert.deepEqual(f.deletes, [100]);
-  assert.ok(stuck.sleeps.length > 0, 'waits before giving up');
-  assert.equal(stuck.readbacks.get(100), stuck.sleeps.length + 1);
-  assert.ok(stuck.sleeps.reduce((sum, ms) => sum + ms, 0) <= 60000, 'total wait is bounded');
+  assert.equal(stuck.readbacks.get(100), 12);
+  assert.deepEqual(stuck.sleeps, Array(11).fill(5000));
+});
+test('release turned draft while confirming a deletion stops further deletion', async () => {
+  const f = fixture();
+  const slow = lingeringDeletes(f, 1, () => { f.release.draft = true; });
+  await assert.rejects(cleanup(f.evidence, f.context, slow.api, 40, slow.sleep), /release is not published/);
+  assert.deepEqual(f.deletes, [100]);
+});
+test('promotion started while confirming a deletion stops further deletion', async () => {
+  const f = fixture();
+  const slow = lingeringDeletes(f, 1, () => { f.active.push({ id: 99, path: PROMOTION_WORKFLOW, status: 'queued' }); });
+  const result = await cleanup(f.evidence, f.context, slow.api, 40, slow.sleep);
+  assert.ok(result.skipped);
+  assert.deepEqual(f.deletes, [100]);
+  assert.deepEqual(result.deleted.map(a => a.id), [100]);
+  assert.equal(result.deletedBytes, 100);
 });
 test('source SHA and promotion workflow SHA may differ', () => {
   const f = fixture();
