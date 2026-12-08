@@ -44,7 +44,7 @@ export const OUTLINE_FIX_SCENARIOS = {
     await arch.waitReady(page)
     await arch.badge(page, 'synopsis').filter({ hasText: '部分完成 · 5 / 24 章' }).waitFor({ timeout: 30_000 })
     const synopsis = await generateRange(context, '续写第 6 章起', 3, 3, SPLIT_BATCH)
-    assert.equal(synopsis.split('\n').filter(line => line.startsWith('>')).join('\n'), note(5), '重写第 3 章后只剩文末第 5 章的说明')
+    assert.equal(synopsis.split('\n').filter(line => line.startsWith('> 本大纲已覆盖至')).join('\n'), note(5), '重写第 3 章后只剩文末第 5 章的说明')
     assert.ok(synopsis.endsWith(`\n\n${note(5)}`), '说明在文末')
     assert.ok(synopsis.includes(chapters('作者', 4, 5)), '作者手写章逐字保留')
     assert.ok(chapterAt(synopsis, 3) && chapterAt(synopsis, 3) !== entry(3, 'AI'), '第 3 章换成了新生成的内容')

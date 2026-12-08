@@ -244,8 +244,8 @@ export function plotOutlineConfirmedPrefix(expected: PlotOutlineRangeSource, ran
 function withAuthorAppendedChapters(source: PlotOutlineRangeSource): PlotOutlineRangeSource | null {
   const note = (chapter: number) => plotOutlineCoverageNote(chapter, source.totalChapters, source.writingLanguage)
   let text = source.synopsis.replaceAll('\r\n', '\n').trimEnd()
-  const all = headings(text)
-  const trailing = all.find(entry => entry.to < lastEntryChapter(all) && text.endsWith(`\n\n${note(entry.to)}`))
+  const all = headings(text), lastChapter = lastEntryChapter(all)
+  const trailing = all.find(entry => entry.to < lastChapter && text.endsWith(`\n\n${note(entry.to)}`))
   if (trailing) text = text.slice(0, -note(trailing.to).length).trimEnd()
   const entries = headings(text)
   for (let index = entries.length - 1; index > 0; index--) {
