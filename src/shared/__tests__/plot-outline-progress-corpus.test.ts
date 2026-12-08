@@ -123,7 +123,8 @@ function harness(item: Pick<Case, 'synopsis' | 'lang' | 'total'>) {
     const result = outlineProgress(synopsis, null, lang, total)
     return result.kind === 'partial' ? `partial:${result.coveredTo}` : result.kind
   }
-  const write = (synopsis: string, from: number, to: number) => renderPlotOutlineRange(body(...seq(from, to)), { from, to }, source(synopsis))
+  const quotingBody = (...ns: number[]) => ns.map(n => lang === 'en-US' ? `## Chapter ${n}: Memory ${n}\nShe recalls the line "This outline covers chapters 1-2".` : `## 第${n}章：回忆${n}\n角色回忆「本大纲已覆盖至第 2 章」这行字。`).join('\n\n')
+  const write = (synopsis: string, from: number, to: number, kind: 'plain' | 'quoting' = 'plain') => renderPlotOutlineRange((kind === 'plain' ? body : quotingBody)(...seq(from, to)), { from, to }, source(synopsis))
   const next = (synopsis: string) => plotOutlineNextChapter(source(synopsis))
   return { total, progress, write, next }
 }
@@ -173,12 +174,12 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
 
   const continuable = [...changed, ...kept].filter(item => harness(item).next(item.synopsis) > 1)
 
-  it.each(continuable.map(item => [item.id, item] as const))('可续写的 %s 经任一次成功写回后仍可续写，写到全书时已完成', (_, item) => {
+  it.each(continuable.flatMap(item => (['plain', 'quoting'] as const).map(kind => [item.id, kind, item] as const)))('可续写的 %s 经任一次成功写回（正文 %s）后仍可续写，写到全书时已完成', (_, kind, item) => {
     const { total, progress, write, next } = harness(item)
     const start = next(item.synopsis)
     for (let from = 1; from <= Math.min(start, total); from++) for (let to = from; to <= Math.min(from + 2, total); to++) {
       let written: string
-      try { written = write(item.synopsis, from, to) } catch { continue }
+      try { written = write(item.synopsis, from, to, kind) } catch { continue }
       const reach = Math.max(start - 1, to)
       if (reach >= total) expect(progress(written), `范围 ${from}-${to}`).toBe('complete')
       else expect(next(written), `范围 ${from}-${to}`).toBe(reach + 1)
@@ -204,12 +205,10 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
       const draft = plotOutlineRecoveryDraft({ ...progress, protocol: PLOT_OUTLINE_PROTOCOL, content: PLOT_OUTLINE_CONTENT, targetUnits: 600,
         cursor: { kind: 'stopped', chapterNumber: from, reason: 'attempts-exhausted' }, composition: null })
       const placeholder = lang === 'en-US' ? `## Chapter ${from}:` : `## 第${from}章：`
-      const filled = draft.replace(`${placeholder}
-`, `${placeholder}补写
-作者补写的内容。
-`).replace(new RegExp(`${placeholder}(?=\n\n|$)`), `${placeholder}补写
-作者补写的内容。`)
-      expect(validPlotOutlineAuthorPrefix(filled, progress, { from, to: from }), `范围 ${from}-${to}`).toBe(true)
+      for (const fill of ['补写\n作者补写的内容。', '回忆\n角色回忆「本大纲已覆盖至第 2 章」这行字。']) {
+        const filled = draft.replace(new RegExp(`${placeholder}(?=\\n|$)`), `${placeholder}${fill}`)
+        expect(validPlotOutlineAuthorPrefix(filled, progress, { from, to: from }), `范围 ${from}-${to}，补写 ${fill}`).toBe(true)
+      }
     }
   })
 
