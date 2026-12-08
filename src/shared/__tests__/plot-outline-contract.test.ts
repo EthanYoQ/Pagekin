@@ -116,13 +116,13 @@ describe('chapter Markdown outline contract', () => {
     ['zh-CN', '# 情节大纲\n\n## 第0章：序章\n灯塔熄灭前夜。', '> 本大纲已覆盖至第 2 章（全书 30 章），其余章节将在后续批次继续生成。'],
     ['zh-CN', '## 第0章：序章\n灯塔熄灭前夜。', '> 本大纲已覆盖至第 5 章（全书 24 章），其余章节将在后续批次继续生成。'],
     ['en-US', '# Plot Outline\n\n## Chapter 0: Prologue\nThe night before.', '> This outline covers chapters 1-2 of 30; the remaining chapters will be generated in later batches.'],
-  ] as const)('只有序章、末尾还留着旧覆盖说明（%s）：生成第 1–2 章后旧说明去掉，新说明只在最后一行', (language, prologueText, staleTail) => {
+  ] as const)('只有序章、序章末尾一行说明句（%s）：生成第 1–2 章后它按作者原文留在序章里，新说明只在最后一行，能从第 3 章续写', (language, prologueText, authoredTail) => {
     const { tail, expected, join } = prologueBook(language, '')
     const title = language === 'zh-CN' ? '# 情节大纲' : '# Plot Outline'
-    const saved = renderPlotOutlineRange(join(1, 2), { from: 1, to: 2 }, expected(`${prologueText}\n\n${staleTail}`))
-    expect(saved).toBe(`${title}\n\n${prologueText.replace(`${title}\n\n`, '')}\n\n${join(1, 2)}\n\n${tail(2)}`)
-    expect(saved.split('\n').filter(line => line.startsWith('> ')).length).toBe(1)
+    const saved = renderPlotOutlineRange(join(1, 2), { from: 1, to: 2 }, expected(`${prologueText}\n\n${authoredTail}`))
+    expect(saved).toBe(`${title}\n\n${prologueText.replace(`${title}\n\n`, '')}\n\n${authoredTail}\n\n${join(1, 2)}\n\n${tail(2)}`)
     expect(saved.split('\n').at(-1)).toBe(tail(2))
+    expect(plotOutlineNextChapter(expected(saved))).toBe(3)
   })
 
   it.each([['zh-CN', '第0章'], ['en-US', 'Chapter 0']] as const)('序章加第 1–5 章（%s）从第 3 章重写第 3–5 章：有效，序章与第 1–2 章原样保留', (language, prologue) => {
@@ -305,12 +305,12 @@ describe('chapter Markdown outline contract', () => {
       }
     })
 
-    it('CRLF 换行的大纲生成后开头只有一行标准标题，旧覆盖说明（可连续多条）都去掉', () => {
+    it('CRLF 换行的大纲生成后开头只有一行标准标题，序章末尾的说明句（可连续多条）按作者原文保留', () => {
       const crlf = (text: string) => text.replaceAll('\n', '\r\n')
       const synopsis = crlf(`# 情节大纲\n\n## 第0章：序章\n灯塔熄灭前夜。\n\n${zhNote(3)}\n\n${zhNote(5)}`)
       const result = renderPlotOutlineRange(body, { from: 1, to: 2 }, expected(synopsis))
       expect(result.match(/# 情节大纲/gu)).toHaveLength(1)
-      expect(result).toBe(saved('## 第0章：序章\r\n灯塔熄灭前夜。'))
+      expect(result).toBe(saved(`## 第0章：序章\r\n灯塔熄灭前夜。\r\n\r\n${zhNote(3)}\r\n\r\n${zhNote(5)}`))
     })
 
     it('前言写在标准标题之前时，生成后也只有一行标准标题，前言原样保留', () => {
@@ -365,9 +365,9 @@ describe('chapter Markdown outline contract', () => {
     }
     const PROLOGUE = '## 第0章：序章\n守塔人听见第十三声钟。'
 
-    it('有序章时模型写第 1 章能看到作者的序章，看不到被替换的旧章与覆盖说明', () => {
-      expect(request(`# 情节大纲\n\n${PROLOGUE}\n\n> 本大纲已覆盖至第 2 章（全书 24 章），其余章节将在后续批次继续生成。`))
-        .toBe(`【已接受大纲前缀】\n${PROLOGUE}\n【已接受大纲前缀结束】`)
+    it('有序章时模型写第 1 章能看到作者的序章（序章末尾的说明句按原文带上），看不到被替换的旧章', () => {
+      const note = '> 本大纲已覆盖至第 2 章（全书 24 章），其余章节将在后续批次继续生成。'
+      expect(request(`# 情节大纲\n\n${PROLOGUE}\n\n${note}`)).toBe(`【已接受大纲前缀】\n${PROLOGUE}\n\n${note}\n【已接受大纲前缀结束】`)
       expect(request(`# 情节大纲\n\n${PROLOGUE}\n\n## 第1章：旧\n旧事。\n\n## 第3章：留\n留下。`))
         .toBe(`【已接受大纲前缀】\n${PROLOGUE}\n【已接受大纲前缀结束】`)
     })

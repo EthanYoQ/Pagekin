@@ -361,17 +361,23 @@ export function plotOutlineNextChapter(source: PlotOutlineRangeSource): number {
   return next > 1 && next <= source.totalChapters && plotOutlineRangeEffect(source, { from: next, to: next }).kind === 'continue' ? next : 1
 }
 
-function stripStaleCoverageNotes(text: string): string {
-  let rest = text
-  for (let cut = rest.lastIndexOf('\n'); cut >= 0 && isPlotOutlineCoverageNote(rest.slice(cut + 1)); cut = rest.lastIndexOf('\n')) {
-    rest = rest.slice(0, cut).trimEnd()
-  }
-  return rest
+function trailingBlockCount(text: string, block: string): number {
+  const blocks = text.split(/\n[ \t\r]*\n/).map(item => item.replace(/^(?:[ \t\r]*\n)+/, '').trimEnd()).filter(Boolean)
+  let count = 0
+  while (blocks.at(-1 - count) === block) count++
+  return count
 }
 
-export function withPlotOutlineCoverageNote(synopsis: string, to: number, expected: Pick<ProjectCoreSynopsisExpected, 'totalChapters' | 'writingLanguage'>): string {
+export function withPlotOutlineCoverageNote(synopsis: string, to: number, progress: PlotOutlineProgress, opened: PlotOutlineProgress = progress): string {
+  const expected = progress.sourceExpected
   const title = renderPlotOutlineSynopsis('', expected.totalChapters, expected)
-  return stripStaleCoverageNotes(synopsis.trimEnd()) + renderPlotOutlineSynopsis('', to, expected).slice(title.length)
+  const note = (chapter: number) => plotOutlineCoverageNote(chapter, expected.totalChapters, expected.writingLanguage)
+  const draft = recoveryDraft(opened)
+  const drafted = note(Math.max(lastEntryChapter(headings(draft.text)), draft.to))
+  const draftedCount = trailingBlockCount(draft.text, drafted)
+  let text = synopsis.trimEnd()
+  if (draftedCount >= 1 && trailingBlockCount(text, drafted) >= draftedCount) text = text.slice(0, text.lastIndexOf(drafted)).trimEnd()
+  return text + renderPlotOutlineSynopsis('', to, expected).slice(title.length)
 }
 
 function stripStandardTitle(text: string, title: string): string {
@@ -417,7 +423,7 @@ function writePlotOutlineRange(body: string, range: PlotOutlineRange, expected: 
     return `${before}${body.trim()}${suffix ? `\n\n${suffix}` : ''}`
   }
   if (range.from === 1) {
-    const authored = stripStaleCoverageNotes(stripStandardTitle(expected.synopsis.trim(), title.trim()))
+    const authored = stripStandardTitle(expected.synopsis.trim(), title.trim())
     return renderPlotOutlineSynopsis(joinPlotOutlineEntries(authored, body), range.to, expected)
   }
   return appendAfterCoverage(accepted, range.from - 1, body, range.to)
@@ -448,7 +454,11 @@ function mergedEntryCutAt(synopsis: string, chapter: number) {
 }
 
 export function plotOutlineRecoveryDraft(progress: PlotOutlineProgress): string {
-  if (plotOutlineSourceInvalid(progress)) return progress.composition?.text ?? ''
+  return recoveryDraft(progress).text
+}
+
+function recoveryDraft(progress: PlotOutlineProgress): { text: string; to: number } {
+  if (plotOutlineSourceInvalid(progress)) return { text: progress.composition?.text ?? '', to: 0 }
   const completed = progress.composition?.chapters?.length ?? 0
   const chapter = progress.range.from + completed
   let body = progress.composition?.text ?? ''
@@ -464,13 +474,13 @@ export function plotOutlineRecoveryDraft(progress: PlotOutlineProgress): string 
     if (completed && (progress.cursor.kind === 'stopped' || progress.cursor.kind === 'request')) body = joinPlotOutlineEntries(body, heading)
     to = Math.min(group.to, progress.range.to)
   }
-  return renderPlotOutlineRange(body, { from: progress.range.from, to }, progress.sourceExpected, progress.range)
+  return { text: renderPlotOutlineRange(body, { from: progress.range.from, to }, progress.sourceExpected, progress.range), to }
 }
 
 function plotOutlinePrologue(synopsis: string): string {
   const [first, second] = headings(synopsis)
   if (first?.from !== 0 || first.to !== 0) return ''
-  return stripStaleCoverageNotes(synopsis.slice(first.index, second?.index).trim())
+  return synopsis.slice(first.index, second?.index).trim()
 }
 
 export function plotOutlineRequestContract(progress: PlotOutlineProgress, chapter: number, attempt: PlotOutlineAttemptKind): string {
