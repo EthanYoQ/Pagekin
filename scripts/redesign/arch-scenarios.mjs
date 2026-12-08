@@ -630,6 +630,13 @@ export const ARCH_SCENARIOS = {
     await context.shoot('orui-outline-recovery-continue')
     return { chapters }
   } },
+  'orui-outline-recovery-save-rejected': { model: true, setup: seedArch({ clear: ['synopsis'], totalChapters: 24 }), run: async context => {
+    const recovery = await openStoppedOutlineDraft(context)
+    await recovery.getByLabel('保存到第几章').fill('3')
+    await recovery.getByRole('button', { name: '保存恢复大纲' }).click()
+    await recovery.getByText('原有范围外内容和文末的分批说明须保持不变。', { exact: false }).waitFor({ timeout: 20_000 })
+    await context.shoot('orui-outline-recovery-save-rejected')
+  } },
   'orui-outline-recovery-blocked': { model: true, setup: seedArch({ clear: ['synopsis'], totalChapters: 24 }), run: async context => {
     const { page, invoke } = context
     const recovery = await openStoppedOutlineDraft(context)
