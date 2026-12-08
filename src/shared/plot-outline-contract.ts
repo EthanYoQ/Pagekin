@@ -359,11 +359,16 @@ function continuableDocument(source: PlotOutlineRangeSource): PlotOutlineRangeSo
 }
 
 export function renderPlotOutlineRange(body: string, range: PlotOutlineRange, expected: PlotOutlineRangeSource): string {
-  const written = writePlotOutlineRange(body, range, expected)
   const canonical = continuableDocument(expected)
-  if (!canonical || canonical === expected) return written
-  const result = { ...expected, synopsis: written }
-  return continuableDocument(result) || plotOutlineCoversBook(result) ? written : writePlotOutlineRange(body, range, canonical)
+  const target = !canonical || canonical === expected || writeKeepsContinuable(range, expected) ? expected : canonical
+  return writePlotOutlineRange(body, range, target)
+}
+
+function writeKeepsContinuable(range: PlotOutlineRange, expected: PlotOutlineRangeSource): boolean {
+  const chapters = Array.from({ length: range.to - range.from + 1 }, (_, index) => range.from + index)
+  const probe = chapters.map(n => expected.writingLanguage === 'en-US' ? `## Chapter ${n}: ${n}\n${n}` : `## 第${n}章：${n}\n${n}`).join('\n\n')
+  const result = { ...expected, synopsis: writePlotOutlineRange(probe, range, expected) }
+  return !!continuableDocument(result) || plotOutlineCoversBook(result)
 }
 
 function writePlotOutlineRange(body: string, range: PlotOutlineRange, expected: PlotOutlineRangeSource): string {
