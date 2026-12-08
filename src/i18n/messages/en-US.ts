@@ -364,7 +364,7 @@ export const enUS = {
   'error.plotOutlineRangeDuplicateChapter': 'Chapter {chapter} appears more than once in the existing outline, so rewriting a range would scramble other chapters. Remove or correct the duplicate first.',
   'error.plotOutlineRangeOutOfOrder': 'The chapters in the existing outline are out of order, so rewriting a range would scramble other chapters. Put them in order first.',
   'error.plotOutlineRangeSkipsAhead': 'The outline reaches chapter {lastChapter}, so it cannot skip to chapter {from}. Continue from chapter {nextChapter}, or rewrite from a chapter between 1 and {lastChapter}.',
-  'error.plotOutlineRangeSplitsEntry': 'This range splits an existing chapter entry, or the outline’s batch notes no longer match its text. Choose other chapters; for the notes, delete the lines starting with ">", then start from the last chapter.',
+  'error.plotOutlineRangeSplitsEntry': 'This range splits an existing chapter entry, or the outline’s batch notes no longer match its text. Choose other chapters; for the notes, delete the lines starting with ">", fill any missing chapter, then start from the last chapter.',
   'error.outlineTargetUnitsInvalid': 'The outline target must be an integer from 1 to {limit}.',
   'error.outlineTargetSaveFailed': 'Could not save the target preference. Your input is retained. Please retry.',
   'error.blueprintGenerationFailedRecoveryKept': 'Your existing blueprints are unchanged, and the generated text is in the recovery draft. Generation failed. Click Edit recovery draft, or generate again.',

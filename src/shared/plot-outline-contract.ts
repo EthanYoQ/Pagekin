@@ -237,7 +237,8 @@ export function plotOutlineWithOutgrownNotesRefreshed<T extends PlotOutlineRange
   const notes = lines.flatMap(line => line.kind === 'note' ? [line.note] : [])
   const lastChapter = lastEntryChapter(entries)
   const covered = notes.flatMap(note => note && note.totalChapters === expected.totalChapters && note.coveredTo <= lastChapter ? [note.coveredTo] : [])
-  if (covered.length !== notes.length || !covered.some(coveredTo => coveredTo < lastChapter)) return expected
+  if (covered.length !== notes.length || !covered.some(coveredTo => coveredTo < lastChapter)
+    || lines.some(line => /^ {0,3}(?:`{3}|~{3})/u.test(line.text))) return expected
   let next = entries[0]?.from === 0 ? 0 : 1
   for (const entry of entries) {
     if (entry.from !== next || entry.to < entry.from) return expected
