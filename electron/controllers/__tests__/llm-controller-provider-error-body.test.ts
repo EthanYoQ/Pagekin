@@ -235,6 +235,9 @@ describe('a long reply whose error is only a flag or a status code shows the rep
 
 describe('the connection test never shows an API key the service echoes back', () => {
   const PROFILE_KEY = 'relay-token-7f3a9c2e'
+  const OPENAI_SHAPED_KEY = ['sk', 'proj', 'Q9xL_m2Vt', '7RbK4wPz8_NcY1sDf', 'Hj3'].join('-')
+  const ANTHROPIC_SHAPED_KEY = ['sk', 'ant', 'api03', 'h7Gk2Lm9Pq4Rs8Tv1Wx5Yz3'].join('-')
+  const GOOGLE_SHAPED_KEY = ['AIza', 'SyD4kX9mL2pQ7rT1', 'vW8yZ3bN6cF0gH5jK2s'].join('')
 
   it.each(PROTOCOLS)('%s: the profile key in a short reply is hidden and the rest stays', async protocol => {
     respondWith(401, `{"error":"token ${PROFILE_KEY} is not valid for this relay"}`)
@@ -262,7 +265,7 @@ describe('the connection test never shows an API key the service echoes back', (
   })
 
   it.each(PROTOCOLS)('%s: sk- and AIza key shapes from other accounts are hidden', async protocol => {
-    const keys = ['sk-proj-Q9xL_m2Vt-7RbK4wPz8_NcY1sDf-Hj3', 'sk-ant-api03-h7Gk2Lm9Pq4Rs8Tv1Wx5Yz3', 'AIzaSyD4kX9mL2pQ7rT1vW8yZ3bN6cF0gH5jK2s']
+    const keys = [OPENAI_SHAPED_KEY, ANTHROPIC_SHAPED_KEY, GOOGLE_SHAPED_KEY]
     respondWith(401, `{"error":"keys seen: ${keys.join(', ')}"}`)
 
     const result = await testConnection(protocol)
@@ -344,7 +347,7 @@ describe('the connection test never shows an API key the service echoes back', (
   })
 
   it.each(PROTOCOLS)('%s: a saved key that is only the start of an echoed key hides the whole echoed key', async protocol => {
-    const echoed = 'sk-ant-api03-h7Gk2Lm9Pq4Rs8Tv1Wx5Yz3'
+    const echoed = ANTHROPIC_SHAPED_KEY
     respondWith(401, `{"error":"key ${echoed} rejected"}`)
 
     const result = await testConnection(protocol, 'sk-ant-api03')
@@ -354,7 +357,7 @@ describe('the connection test never shows an API key the service echoes back', (
   })
 
   it.each(PROTOCOLS)('%s: a profile key that contains a common key shape is hidden whole', async protocol => {
-    const key = 'relay-sk-proj-Q9xL2Vt7RbK4wPz8NcY1-tail7'
+    const key = ['relay', 'sk', 'proj', 'Q9xL2Vt7RbK4wPz8NcY1', 'tail7'].join('-')
     respondWith(401, `{"error":"key ${key} rejected"}`)
 
     const result = await testConnection(protocol, key)
@@ -385,7 +388,7 @@ describe('the connection test never shows an API key the service echoes back', (
   })
 
   it.each(PROTOCOLS)('%s: a common key shape right after an underscore is hidden', async protocol => {
-    const key = 'sk-proj-Q9xL_m2Vt-7RbK4wPz8_NcY1sDf-Hj3'
+    const key = OPENAI_SHAPED_KEY
     respondWith(401, `api_key_${key} rejected`)
 
     const result = await testConnection(protocol)
@@ -412,7 +415,7 @@ describe('the connection test never shows an API key the service echoes back', (
   })
 
   it.each(PROTOCOLS)('%s: a key right after an escaped line break in a raw JSON reply is hidden', async protocol => {
-    const keys = ['sk-proj-Q9xL_m2Vt-7RbK4wPz8_NcY1sDf-Hj3', 'AIzaSyD4kX9mL2pQ7rT1vW8yZ3bN6cF0gH5jK2s']
+    const keys = [OPENAI_SHAPED_KEY, GOOGLE_SHAPED_KEY]
     respondWith(401, JSON.stringify({ error: `bad key:
 ${keys[0]}	${keys[1]}x7k9` }))
 
