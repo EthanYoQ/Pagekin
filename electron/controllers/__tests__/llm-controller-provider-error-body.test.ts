@@ -261,7 +261,7 @@ describe('the connection test never shows an API key the service echoes back', (
     expect(result.error).not.toContain(PROFILE_KEY.slice(0, 7))
   })
 
-  it.each(PROTOCOLS)('%s: common key shapes from other accounts are hidden', async protocol => {
+  it.each(PROTOCOLS)('%s: sk- and AIza key shapes from other accounts are hidden', async protocol => {
     const keys = ['sk-proj-Q9xL_m2Vt-7RbK4wPz8_NcY1sDf-Hj3', 'sk-ant-api03-h7Gk2Lm9Pq4Rs8Tv1Wx5Yz3', 'AIzaSyD4kX9mL2pQ7rT1vW8yZ3bN6cF0gH5jK2s']
     respondWith(401, `{"error":"keys seen: ${keys.join(', ')}"}`)
 
@@ -274,7 +274,7 @@ describe('the connection test never shows an API key the service echoes back', (
     }
   })
 
-  it.each(PROTOCOLS)('%s: ordinary error text that only looks like a key stays', async protocol => {
+  it.each(PROTOCOLS)('%s: sk- text without digits and a short AIza word stay', async protocol => {
     const message = 'sk-model-not-found-for-this-request; risk-assessment-failed-at-gateway-node; AIzaNotAKey'
     respondWith(400, `{"error":"${message}"}`)
 
@@ -364,7 +364,7 @@ describe('the connection test never shows an API key the service echoes back', (
     expect(result.error).not.toContain('tail7')
   })
 
-  it.each(PROTOCOLS)('%s: a profile key with a quote is hidden in a JSON reply', async protocol => {
+  it.each(PROTOCOLS)('%s: a profile key with a quote is hidden as a JSON encoder escapes it', async protocol => {
     const key = 'relay"token-7f3a9c2e'
     respondWith(401, JSON.stringify({ error: `bad token ${key}` }))
 
@@ -374,7 +374,7 @@ describe('the connection test never shows an API key the service echoes back', (
     expect(result.error).not.toContain('token-7f3a9c2e')
   })
 
-  it.each(PROTOCOLS)('%s: a profile key written with JSON escapes is hidden', async protocol => {
+  it.each(PROTOCOLS)('%s: a profile key with every slash escaped as a JSON encoder may write it is hidden', async protocol => {
     const key = 'relay/token-7f3a9c2e'
     respondWith(401, `{"error":"bad token relay\\/token-7f3a9c2e"}`)
 
