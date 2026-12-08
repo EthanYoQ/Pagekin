@@ -431,6 +431,10 @@ describe('chapter Markdown outline contract', () => {
         ['末尾过期说明之后跟一段正文、没有新章', [s.author(4, 5), s.note(3), '作者补的一段。'], invalid],
         ['中间过期说明之后跟一段正文再接手写章', [s.note(3), '作者补的一段。', s.author(4, 5)], invalid],
         ['两条过期说明相邻、之后接手写章', [s.note(2), s.note(3), s.author(4, 5)], ok],
+        ['中间过期说明之后跟一段正文再接手写章 + 末尾当前说明', [s.note(3), '作者补的一段。', s.author(4, 5), s.note(5)], invalid],
+        ['中间重复的当前说明 + 末尾当前说明', [s.note(5), s.author(4, 5), s.note(5)], invalid],
+        ['过期说明 + 手写章之后有未闭合的代码块', [s.note(3), s.author(4, 5), '```\n未闭合的代码块'], invalid],
+        ['手写章里有未闭合的代码块 + 末尾当前说明', [s.author(4, 5), '```\n章内未闭合的代码块', s.note(5)], invalid],
       ] as const)('%s', (_, tail, next) => {
         const synopsis = [`${s.title}\n\n${s.ai(1, 2, 3)}`, ...tail].join('\n\n')
         const source = s.expected(synopsis)
@@ -449,6 +453,34 @@ describe('chapter Markdown outline contract', () => {
         expect(outsideBlocks.split('\n').filter(line => line === s.note(6) || line === s.note(5) || line === s.note(3))).toEqual([s.note(6)])
         expect(plotOutlineNextChapter({ synopsis: saved, totalChapters: 24, writingLanguage: 'zh-CN' })).toBe(7)
       })
+    })
+
+    it('未闭合的代码块之后不整理说明：重写前面一章时说明原样保留，不追加进代码块', () => {
+      const { ai, author, note, title, expected } = book('zh-CN')
+      const source = expected(`${title}\n\n${ai(1, 2, 3)}\n\n${note(3)}\n\n${author(4, 5)}\n\n\`\`\`\n未闭合的代码块`)
+      expect(renderPlotOutlineRange(ai(2), { from: 2, to: 2 }, source)).toBe(source.synopsis)
+    })
+
+    it('写满全书、代码块里有章节标题时不整理说明，旧说明仍让大纲显示不可续写', () => {
+      const { ai, author, note, title } = book('zh-CN')
+      const all = Array.from({ length: 21 }, (_, index) => index + 4)
+      const synopsis = `${title}\n\n${ai(1, 2, 3)}\n\n${note(3)}\n\n${author(...all)}\n\n\`\`\`\n## 第2章：抄的\n\`\`\``
+      expect(outlineProgress(synopsis, null, 'zh-CN', 24)).toEqual({ kind: 'unresumable' })
+    })
+
+    it.each([
+      ['写满全书', Array.from({ length: 24 }, (_, index) => index + 1)],
+      ['只写了前 5 章', [1, 2, 3, 4, 5]],
+    ])('%s、没有说明、末尾有未闭合的代码块时，大纲仍算写完', (_, chapters) => {
+      const { author, title } = book('zh-CN')
+      expect(outlineProgress(`${title}\n\n${author(...chapters)}\n\n\`\`\`\n未闭合的代码块`, null, 'zh-CN', 24)).toEqual({ kind: 'complete' })
+    })
+
+    it('写满全书、代码块里抄了一条说明时，大纲算写完', () => {
+      const { ai, author, note, title } = book('zh-CN')
+      const all = Array.from({ length: 21 }, (_, index) => index + 4)
+      const synopsis = `${title}\n\n${ai(1, 2, 3)}\n\n${author(...all)}\n\n\`\`\`\n${note(3)}\n\`\`\``
+      expect(outlineProgress(synopsis, null, 'zh-CN', 24)).toEqual({ kind: 'complete' })
     })
 
     it('作者手写到全书最后一章后重写前面一章：旧说明去掉、不补新说明，大纲算写完', () => {
