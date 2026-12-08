@@ -31,14 +31,14 @@ const SHOWN_LIMIT = 2_000
 
 const PROTOCOLS: ModelProtocol[] = ['openai', 'anthropic', 'gemini', 'openai-responses']
 
-function modelFor(protocol: ModelProtocol): ModelProfile {
+function modelFor(protocol: ModelProtocol, apiKey: string): ModelProfile {
   return {
     id: `m-${protocol}`,
     name: protocol,
     provider: 'custom',
     protocol,
     modelName: 'relay-model',
-    apiKey: API_KEY,
+    apiKey,
     baseUrl: 'https://relay.example.com/v1',
     temperature: 0.7,
     maxTokens: 8192,
@@ -66,11 +66,11 @@ function respondWith(status: number, body: string) {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { status, headers: { 'content-type': 'text/html' } })))
 }
 
-async function testConnection(protocol: ModelProtocol): Promise<{ success: boolean; error?: string }> {
+async function testConnection(protocol: ModelProtocol, apiKey = API_KEY): Promise<{ success: boolean; error?: string }> {
   const handler = mocks.handlers.get('llm:test-connection')
   if (!handler) throw new Error('Missing llm:test-connection handler')
-  const result = await handler({}, modelFor(protocol))
-  expect(JSON.stringify(result)).not.toContain(API_KEY)
+  const result = await handler({}, modelFor(protocol, apiKey))
+  expect(JSON.stringify(result)).not.toContain(apiKey)
   return rendered(result as { success: boolean; error?: string }, 'zh-CN')
 }
 
@@ -180,34 +180,34 @@ describe('connection test shows the provider reply without flooding the message'
   })
 })
 
-const ERROR_SHAPES: Array<{ shape: string; error?: unknown; detail: string | null }> = [
-  { shape: 'missing', detail: null },
-  { shape: 'null', error: null, detail: null },
-  { shape: 'false', error: false, detail: null },
-  { shape: 'zero', error: 0, detail: null },
-  { shape: 'empty string', error: '', detail: null },
-  { shape: 'blank string', error: ' \n\t ', detail: null },
-  { shape: 'empty object', error: {}, detail: null },
-  { shape: 'empty list', error: [], detail: null },
-  { shape: 'text', error: '  relay token expired  ', detail: 'relay token expired' },
-  { shape: 'true', error: true, detail: 'true' },
-  { shape: 'number', error: 429, detail: '429' },
-  { shape: 'object', error: { code: 'quota_exceeded', message: 'quota used up' }, detail: '{"code":"quota_exceeded","message":"quota used up"}' },
-  { shape: 'list', error: ['quota exceeded'], detail: '["quota exceeded"]' },
+const ERROR_SHAPES: Array<{ shape: string; error?: unknown; fails: boolean; detail: string | null }> = [
+  { shape: 'missing', fails: false, detail: null },
+  { shape: 'null', error: null, fails: false, detail: null },
+  { shape: 'false', error: false, fails: false, detail: null },
+  { shape: 'zero', error: 0, fails: false, detail: null },
+  { shape: 'empty string', error: '', fails: false, detail: null },
+  { shape: 'blank string', error: ' \n\t ', fails: false, detail: null },
+  { shape: 'empty object', error: {}, fails: false, detail: null },
+  { shape: 'empty list', error: [], fails: false, detail: null },
+  { shape: 'text', error: '  relay token expired  ', fails: true, detail: 'relay token expired' },
+  { shape: 'true', error: true, fails: true, detail: null },
+  { shape: 'number', error: 429, fails: true, detail: null },
+  { shape: 'object', error: { code: 'quota_exceeded', message: 'quota used up' }, fails: true, detail: '{"code":"quota_exceeded","message":"quota used up"}' },
+  { shape: 'list', error: ['quota exceeded'], fails: true, detail: '["quota exceeded"]' },
 ]
 
 const ERROR_SHAPE_CASES = PROTOCOLS.flatMap(protocol => ERROR_SHAPES.flatMap(row =>
   [200, 502].flatMap(status => [false, true].map(long => ({ protocol, status, long, ...row })))))
 
 describe('the error field decides failure and what the connection test shows', () => {
-  it.each(ERROR_SHAPE_CASES)('$protocol: HTTP $status, error $shape, long reply $long', async ({ protocol, status, long, detail, ...row }) => {
+  it.each(ERROR_SHAPE_CASES)('$protocol: HTTP $status, error $shape, long reply $long', async ({ protocol, status, long, fails, detail, ...row }) => {
     const reply = { ...(long ? { padding: 'p'.repeat(10_000) } : {}), ...SUCCESS_REPLY[protocol], ...('error' in row ? { error: row.error } : {}) }
     const body = JSON.stringify(reply)
     respondWith(status, body)
 
     const result = await testConnection(protocol)
 
-    if (status === 200 && detail === null) {
+    if (status === 200 && !fails) {
       expect(result).toEqual({ success: true })
       return
     }
@@ -221,3 +221,15 @@ describe('the error field decides failure and what the connection test shows', (
     }
   })
 })
+
+describe('a long reply whose error is only a flag or a status code shows the reply', () => {
+  it.each(PROTOCOLS.flatMap(protocol => [true, 429].map(error => ({ protocol, error }))))('$protocol: error $error', async ({ protocol, error }) => {
+    respondWith(429, JSON.stringify({ message: 'relay quota for relay-model is used up', error, padding: 'p'.repeat(10_000) }))
+
+    const result = await testConnection(protocol)
+
+    expect(result.error).toContain('HTTP 429')
+    expect(result.error).toContain('relay quota for relay-model is used up')
+  })
+})
+

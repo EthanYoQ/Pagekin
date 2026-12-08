@@ -30,9 +30,11 @@ export function requestFailed(status: number, body: string): LLMResponse {
 export async function readProviderJson(res: Response): Promise<{ ok: true; data: JsonRecord } | { ok: false; failure: LLMResponse }> {
   const body = await res.text()
   const data = parsedJson(body)
-  const detail = isRecord(data) ? errorDetail(data.error) : null
+  const error = isRecord(data) ? data.error : undefined
+  const detail = errorDetail(error)
   if (res.ok && isRecord(data) && detail === null) return { ok: true, data }
-  const shownDetail = detail !== null && body.trim().length > SHOWN_BODY_LIMIT ? detail : body
+  const describes = typeof error === 'string' || typeof error === 'object'
+  const shownDetail = detail !== null && describes && body.trim().length > SHOWN_BODY_LIMIT ? detail : body
   return { ok: false, failure: requestFailed(res.status, shownDetail) }
 }
 
