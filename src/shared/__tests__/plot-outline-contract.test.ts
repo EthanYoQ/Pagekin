@@ -433,6 +433,13 @@ describe('chapter Markdown outline contract', () => {
       }
     })
 
+    it('说明在第 3 章后、第 5 章末尾逐字抄了第 2 章的说明（#1157）：从第 6 章续写，抄录原样留在第 5 章', () => {
+      const chapter5 = `${zh.author(5)}\n\n${zh.note(2)}`
+      const synopsis = zh.doc(zh.ai(1, 2, 3), zh.note(3), zh.author(4), chapter5)
+      expect(plotOutlineNextChapter(zh.source(synopsis))).toBe(6)
+      expect(renderPlotOutlineRange(zh.ai(6), { from: 6, to: 6 }, zh.source(synopsis))).toBe(zh.doc(zh.ai(1, 2, 3), zh.author(4), chapter5, zh.ai(6), zh.note(6)))
+    })
+
     it('说明在手写章之前时用引用了说明字样的正文重写第 4 章（#1157）：只替换第 4 章，仍从第 6 章续写', () => {
       const rewritten = renderPlotOutlineRange(quoting(4), { from: 4, to: 4 }, zh.source(zh.doc(zh.ai(1, 2, 3), zh.note(3), zh.author(4, 5))))
       expect(rewritten).toBe(zh.doc(zh.ai(1, 2, 3), zh.note(3), quoting(4), zh.author(5)))
