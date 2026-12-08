@@ -484,11 +484,14 @@ function plotOutlinePrologue(synopsis: string): string {
 }
 
 function modelConfirmedPrefix(prefix: string, expected: PlotOutlineRangeSource, range: PlotOutlineRange): string {
-  const original = confirmedOutline(expected, range).source === expected ? continuableDocument(expected) : null
-  if (original?.via !== 'middle-note' || original.covered >= range.from) return prefix
-  const note = plotOutlineCoverageNote(original.covered, expected.totalChapters, expected.writingLanguage)
-  const boundary = headings(prefix).find(entry => entry.from === original.covered + 1)?.index ?? prefix.length
-  return joinPlotOutlineEntries(prefix.slice(0, boundary).trimEnd().slice(0, -note.length), prefix.slice(boundary))
+  const following = headings(expected.synopsis).find(entry => entry.from >= range.from)
+  if (!following || continuableDocument(expected)?.via === 'as-is') return prefix
+  const before = continuableDocument({ ...expected, synopsis: expected.synopsis.slice(0, following.index).replaceAll('\r\n', '\n').trimEnd() })
+  const covered = before?.via === 'as-is' ? range.from - 1 : before?.via === 'middle-note' ? before.covered : null
+  if (covered === null) return prefix
+  const boundary = headings(prefix).find(entry => entry.from === covered + 1)?.index ?? prefix.length
+  const noteStart = prefix.slice(0, boundary).trimEnd().length - plotOutlineCoverageNote(covered, expected.totalChapters, expected.writingLanguage).length
+  return boundary < prefix.length ? prefix.slice(0, noteStart) + prefix.slice(boundary) : prefix.slice(0, noteStart).trimEnd()
 }
 
 export function plotOutlineRequestContract(progress: PlotOutlineProgress, chapter: number, attempt: PlotOutlineAttemptKind): string {
