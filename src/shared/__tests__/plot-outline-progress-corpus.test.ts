@@ -459,3 +459,46 @@ describe('保存恢复稿与从第 1 章写时，作者写在文末的说明句�
     expect(plotOutlineRequestContract({ ...progress, composition: null }, 1, 'normal')).toContain(`【已接受大纲前缀】\n${prologue}\n【已接受大纲前缀结束】`)
   })
 })
+
+describe('发给模型的已接受前缀不带程序夹在中间的分批说明（#1171）', () => {
+  const progressFor = (synopsis: string, range: { from: number; to: number }, writingLanguage: WritingLanguage = 'zh-CN'): PlotOutlineProgress => {
+    const sourceExpected: ProjectCoreSynopsisExpected = { synopsis, premise: '前提', charactersArch: '角色', worldbuilding: '世界', genre: '悬疑',
+      totalChapters: T, wordsPerChapter: 2000, writingLanguage, plotStructure: 'three_act', narrativePov: 'third_limited', globalGuidance: '' }
+    return { range, sourceExpected, confirmedPrefix: plotOutlineConfirmedPrefix(sourceExpected, range), protocol: PLOT_OUTLINE_PROTOCOL, content: PLOT_OUTLINE_CONTENT, targetUnits: 600,
+      cursor: { kind: 'request', chapterNumber: range.from, attempt: 'normal' }, composition: null }
+  }
+  const sentPrefix = (progress: PlotOutlineProgress, attempt: 'normal' | 'compact') => {
+    const contract = plotOutlineRequestContract(progress, progress.range.from, attempt)
+    const [open, close] = progress.sourceExpected.writingLanguage === 'en-US' ? ['[Accepted outline prefix]\n', '\n[/Accepted outline prefix]'] : ['【已接受大纲前缀】\n', '\n【已接受大纲前缀结束】']
+    return contract.slice(contract.indexOf(open) + open.length, contract.indexOf(close))
+  }
+  const enAuthor = (...ns: number[]) => ns.map(n => enEntry(n, 'Author')).join('\n\n')
+
+  it.each([
+    ['重写说明后面那一章', doc(ai(1, 2, 3), zhNote(3), author(4, 5)), { from: 4, to: 5 }, ai(1, 2, 3)],
+    ['重写说明后面第二章，说明夹在前缀中间', doc(ai(1, 2, 3), zhNote(3), author(4, 5)), { from: 5, to: 5 }, `${ai(1, 2, 3)}\n\n${author(4)}`],
+    ['手写章写满全书、中间留着旧说明', doc(ai(1, 2, 3), zhNote(3), author(...seq(4, 24))), { from: 4, to: 4 }, ai(1, 2, 3)],
+    ['CRLF 换行', crlf(doc(ai(1, 2, 3), zhNote(3), author(4, 5))), { from: 4, to: 5 }, crlf(ai(1, 2, 3))],
+  ])('%s：首次与 compact 重试的前缀都不含程序说明', (_, synopsis, range, expected) => {
+    const progress = progressFor(synopsis, range)
+    expect(sentPrefix(progress, 'normal')).toBe(expected)
+    expect(sentPrefix(progress, 'compact')).toBe(expected)
+  })
+
+  it('英文大纲重写说明后面那一章：首次与 compact 重试的前缀都不含程序说明', () => {
+    const progress = progressFor(enDoc(enAi(1, 2, 3), enNote(3), enAuthor(4, 5)), { from: 4, to: 5 }, 'en-US')
+    expect(sentPrefix(progress, 'normal')).toBe(enAi(1, 2, 3))
+    expect(sentPrefix(progress, 'compact')).toBe(enAi(1, 2, 3))
+  })
+
+  it.each([
+    ['作者在程序说明前又抄了一条同样的说明', doc(ai(1, 2, 3), zhNote(3), zhNote(3), author(4, 5)), { from: 4, to: 5 }, `${ai(1, 2, 3)}\n\n${zhNote(3)}`],
+    ['文末有程序说明、作者在第 3 章末抄了第 3 章的说明', doc(ai(1, 2, 3), zhNote(3), ai(4, 5), zhNote(5)), { from: 4, to: 5 }, `${ai(1, 2, 3)}\n\n${zhNote(3)}`],
+    ['作者把说明紧贴在第 3 章正文下面', doc(ai(1, 2), `${entry(3, 'AI')}\n${zhNote(3)}`, author(4, 5)), { from: 4, to: 5 }, `${ai(1, 2)}\n\n${entry(3, 'AI')}\n${zhNote(3)}`],
+    ['作者在程序说明前抄了一条，续写第 6 章', doc(ai(1, 2, 3), zhNote(3), zhNote(3), author(4, 5)), { from: 6, to: 6 }, `${ai(1, 2, 3)}\n\n${zhNote(3)}\n\n${author(4, 5)}`],
+  ])('%s：作者抄的那一条照常留在前缀里', (_, synopsis, range, expected) => {
+    const progress = progressFor(synopsis, range)
+    expect(sentPrefix(progress, 'normal')).toBe(expected)
+    expect(sentPrefix(progress, 'compact')).toBe(expected)
+  })
+})
