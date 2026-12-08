@@ -509,7 +509,7 @@ describe('发给模型的已接受前缀不带程序夹在中间的分批说明�
 
   it('程序重写过说明后面的章、文末换成新说明后再重写第 4 章：中间那条程序说明仍不发给模型', () => {
     const rewritten = harness({ synopsis: '' }).write(doc(ai(1, 2, 3), zhNote(3), author(4, 5)), 4, 5)
-    expect(rewritten.endsWith(`\n\n${zhNote(5)}`)).toBe(true)
+    expect(rewritten).toBe(doc(ai(1, 2, 3), zhNote(3), ai(4, 5), zhNote(5)))
     const progress = progressFor(rewritten, { from: 4, to: 5 })
     expect(sentPrefix(progress, 'normal')).toBe(ai(1, 2, 3))
     expect(sentPrefix(progress, 'compact')).toBe(ai(1, 2, 3))
