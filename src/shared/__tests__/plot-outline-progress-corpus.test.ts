@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { PLOT_OUTLINE_CONTENT, PLOT_OUTLINE_PROTOCOL, derivePlotOutlineCursor, plotOutlineConfirmedPrefix, plotOutlineLastChapter, plotOutlineNextChapter, plotOutlineRecoveryDraft, renderPlotOutlineRange,
+import { PLOT_OUTLINE_CONTENT, PLOT_OUTLINE_PROTOCOL, derivePlotOutlineCursor, plotOutlineConfirmedPrefix, plotOutlineLastChapter, plotOutlineNextChapter, plotOutlineRecoveryDraft, plotOutlineRequestContract, renderPlotOutlineRange,
   validPlotOutlineAuthorPrefix, withPlotOutlineCoverageNote, type PlotOutlineProgress } from '../plot-outline-contract'
 import type { ProjectCoreSynopsisExpected } from '../../../electron/repositories/project-core-repository'
 import { outlineProgress } from '../plot-outline-checkpoint'
@@ -388,5 +388,50 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
   ])('手写章只有标题、没有正文时不算写满，补上内容后已完成（%s）', (_, synopsis) => {
     expect(outlineProgress(synopsis, null, 'zh-CN', 24)).toEqual({ kind: 'unresumable' })
     expect(outlineProgress(fillBare(synopsis), null, 'zh-CN', 24)).toEqual({ kind: 'complete' })
+  })
+})
+
+describe('保存恢复稿与从第 1 章写时，作者写在文末的说明句逐字保留（#1167）', () => {
+  const { write } = harness({ synopsis: '' })
+  const recovery = (synopsis: string, range: { from: number; to: number }, stop: number, written: number[]): PlotOutlineProgress => {
+    const sourceExpected: ProjectCoreSynopsisExpected = { synopsis, premise: '前提', charactersArch: '角色', worldbuilding: '世界', genre: '悬疑',
+      totalChapters: T, wordsPerChapter: 2000, writingLanguage: 'zh-CN', plotStructure: 'three_act', narrativePov: 'third_limited', globalGuidance: '' }
+    return { range, sourceExpected, confirmedPrefix: plotOutlineConfirmedPrefix(sourceExpected, range), protocol: PLOT_OUTLINE_PROTOCOL, content: PLOT_OUTLINE_CONTENT, targetUnits: 600,
+      cursor: { kind: 'stopped', chapterNumber: stop, reason: 'attempts-exhausted' },
+      composition: { algorithm: PLOT_OUTLINE_PROTOCOL, text: written.map(n => entry(n, '新')).join('\n\n'), textHash: 'h', artifactIds: ['a'], sources: [],
+        chapters: written.map(chapterNumber => ({ chapterNumber, artifactIds: ['a'], textHash: 'h' })) } }
+  }
+  const save = (text: string, progress: PlotOutlineProgress, end: number) => {
+    const range = { from: progress.range.from, to: end }
+    if (validPlotOutlineAuthorPrefix(text, progress, range)) return text
+    const fallback = withPlotOutlineCoverageNote(text, end, progress.sourceExpected)
+    return validPlotOutlineAuthorPrefix(fallback, progress, range) ? fallback : null
+  }
+
+  it.each([
+    ['说明夹在第 3 章后、末章末尾抄了第 1 章的说明', doc(ai(1, 2, 3), zhNote(3), author(4, 5), zhNote(1))],
+    ['大纲里没有程序说明、末章末尾抄了第 2 章的说明', doc(ai(1, 2, 3), author(4, 5), zhNote(2))],
+  ])('范围 4–5 停在第 5 章、终点选第 5 章原样保存：抄录保留，续写后仍在（%s）', (_, synopsis) => {
+    const progress = recovery(synopsis, { from: 4, to: 5 }, 5, [4])
+    const draft = plotOutlineRecoveryDraft(progress)
+    expect(draft.endsWith(`${author(5)}\n\n${synopsis.slice(synopsis.lastIndexOf('\n') + 1)}`)).toBe(true)
+    const saved = save(draft, progress, 5)
+    expect(saved).toBe(`${draft}\n\n${zhNote(5)}`)
+    expect(write(saved!, 6, 6)).toBe(`${draft}\n\n${ai(6)}\n\n${zhNote(6)}`)
+  })
+
+  it('恢复稿文末是本次写的说明、作者没动它：保存时换成终点的说明，末章末尾的抄录保留', () => {
+    const progress = recovery(doc(ai(1, 2), zhNote(2)), { from: 3, to: 4 }, 4, [3])
+    const draft = plotOutlineRecoveryDraft(progress)
+    expect(draft).toBe(doc(ai(1, 2), entry(3, '新'), zhNote(3)))
+    const edited = draft.replace(zhNote(3), `${entry(4, '作者')}\n\n${zhNote(1)}\n\n${zhNote(3)}`)
+    expect(save(edited, progress, 4)).toBe(doc(ai(1, 2), entry(3, '新'), author(4), zhNote(1), zhNote(4)))
+  })
+
+  it('只有序章、序章末尾抄了说明：从第 1 章写时抄录留在序章里，发给模型的前缀也带着它', () => {
+    const prologue = `## 第0章：序章\n作者写的序章。\n\n${zhNote(2)}`
+    expect(write(doc(prologue), 1, 1)).toBe(doc(prologue, ai(1), zhNote(1)))
+    const progress = recovery(doc(prologue), { from: 1, to: 2 }, 1, [])
+    expect(plotOutlineRequestContract({ ...progress, composition: null }, 1, 'normal')).toContain(`【已接受大纲前缀】\n${prologue}\n【已接受大纲前缀结束】`)
   })
 })

@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { BlueprintRecoveryDiagnostic, GenerationRecoveryContext } from '../../../shared/generation-owner-contract'
 import { setActiveProjectSessionContext } from '../../../shared/project-session-context'
-import { renderPlotOutlineRange } from '../../../shared/plot-outline-contract'
+import { plotOutlineConfirmedPrefix, plotOutlineRecoveryDraft, renderPlotOutlineRange } from '../../../shared/plot-outline-contract'
 import type { ProjectData } from '../../../shared/ipc-channels'
 import { openPlanningRecoveryDraft, registerEditorExitSaveHandler, saveDirtyEditorChangesForExit, useEditorStore } from '../../../stores/editor-store'
 import { useProjectStore } from '../../../stores/project-store'
@@ -313,6 +313,28 @@ describe('planning recovery editors', () => {
     await setEnd('2')
     await act(async () => button('保存恢复大纲').click())
     expect(savedPayload).toMatchObject({ synopsis: `${prefix}\n\n## 第2章：黎明\n作者自己写完这一章。\n\n${note(2)}`, authorRecovery: { committedRange: { from: 1, to: 2 } } })
+    noModel()
+  })
+  it('末章末尾抄了第 1 章的说明、终点选大纲现有最后一章原样保存：抄录逐字保留，文末补终点的说明（#1167）', async () => {
+    context = fixture('outline')
+    if (!context.plotOutline || !context.plotOutlineRecovery) throw new Error('Missing outline fixture')
+    const note = (n: number) => `> 本大纲已覆盖至第 ${n} 章（全书 6 章），其余章节将在后续批次继续生成。`
+    const chapter = (n: number, who: string) => `## 第${n}章：${who}${n}\n${who}写的第${n}章。`
+    const synopsis = ['# 情节大纲', chapter(1, 'AI'), chapter(2, 'AI'), chapter(3, 'AI'), note(3), chapter(4, '作者'), chapter(5, '作者'), note(1)].join('\n\n')
+    const outline = context.plotOutline
+    outline.sourceExpected = { ...outline.sourceExpected, synopsis, totalChapters: 6 }
+    outline.range = { from: 4, to: 5 }
+    outline.confirmedPrefix = plotOutlineConfirmedPrefix(outline.sourceExpected, outline.range)
+    outline.composition = { algorithm: 'chapter-outline-v3', text: chapter(4, '新'), textHash: 'a'.repeat(64), artifactIds: ['chapter-4'], sources: [], chapters: [{ chapterNumber: 4, artifactIds: ['chapter-4'], textHash: 'a'.repeat(64) }] }
+    outline.cursor = { kind: 'stopped', chapterNumber: 5, reason: 'attempts-exhausted' }
+    context.plotOutlineRecovery.completeChapters = [4]
+    const draft = plotOutlineRecoveryDraft(outline)
+    context.plotOutlineRecovery.draft = draft
+    await render('outline')
+    await setEnd('5')
+    await act(async () => button('保存恢复大纲').click())
+    expect(draft.endsWith(`${chapter(5, '作者')}\n\n${note(1)}`)).toBe(true)
+    expect(savedPayload).toMatchObject({ synopsis: `${draft}\n\n${note(5)}`, authorRecovery: { committedRange: { from: 4, to: 5 } } })
     noModel()
   })
   it('outline author tail preserves an edited quotation instead of treating it as machine progress', async () => {
