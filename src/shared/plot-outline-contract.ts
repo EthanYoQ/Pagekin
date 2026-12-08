@@ -171,7 +171,8 @@ export function derivePlotOutlineCursor(range: PlotOutlineRange, acceptedCount: 
     const attempt = matching[0]!
     if (attempt.status === 'reserved' || attempt.status === 'dispatch-marked') return { kind: 'stopped', chapterNumber: chapter, reason: 'in-flight' }
     if (attempt.finishReason !== 'stop' && attempt.finishReason !== 'length') return { kind: 'stopped', chapterNumber: chapter, reason: 'unknown-completion' }
-    if (attempt.finishReason === 'stop' && attempt.artifact && validPlotOutlineEntry(attempt.artifact.text, chapter))
+    if (attempt.finishReason === 'stop' && attempt.artifact && validPlotOutlineEntry(attempt.artifact.text, chapter)
+      && !attempt.artifact.text.split('\n').some(line => isPlotOutlineCoverageNote(line.trimEnd())))
       return { kind: 'accept', chapterNumber: chapter, artifactIds: [attempt.artifact.artifactId], text: attempt.artifact.text }
   }
   return { kind: 'stopped', chapterNumber: chapter, reason: 'attempts-exhausted' }
