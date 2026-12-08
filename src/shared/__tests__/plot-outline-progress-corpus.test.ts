@@ -479,6 +479,11 @@ describe('发给模型的已接受前缀不带程序夹在中间的分批说明�
     ['重写说明后面第二章，说明夹在前缀中间', doc(ai(1, 2, 3), zhNote(3), author(4, 5)), { from: 5, to: 5 }, `${ai(1, 2, 3)}\n\n${author(4)}`],
     ['手写章写满全书、中间留着旧说明', doc(ai(1, 2, 3), zhNote(3), author(...seq(4, 24))), { from: 4, to: 4 }, ai(1, 2, 3)],
     ['CRLF 换行', crlf(doc(ai(1, 2, 3), zhNote(3), author(4, 5))), { from: 4, to: 5 }, crlf(ai(1, 2, 3))],
+    ['CRLF 换行、说明夹在前缀中间', crlf(doc(ai(1, 2, 3), zhNote(3), author(4, 5))), { from: 5, to: 5 }, crlf(`${ai(1, 2, 3)}\n\n${author(4)}`)],
+    ['说明后的第 4 章标题有缩进、说明夹在前缀中间', doc(ai(1, 2, 3), zhNote(3), `  ${author(4)}`, author(5)), { from: 5, to: 5 }, `${ai(1, 2, 3)}\n\n  ${author(4)}`],
+    ['后面的手写章只有标题', doc(ai(1, 2, 3), zhNote(3), author(4), '## 第5章：作者5'), { from: 4, to: 5 }, ai(1, 2, 3)],
+    ['后面的手写章带未闭合围栏，重写其后一章', doc(ai(1, 2, 3), zhNote(3), author(4), fenced(5)), { from: 5, to: 5 }, `${ai(1, 2, 3)}\n\n${author(4)}`],
+    ['手写章超出全书章数', doc(ai(1, 2, 3), zhNote(3), author(...seq(4, 25))), { from: 4, to: 4 }, ai(1, 2, 3)],
   ])('%s：首次与 compact 重试的前缀都不含程序说明', (_, synopsis, range, expected) => {
     const progress = progressFor(synopsis, range)
     expect(sentPrefix(progress, 'normal')).toBe(expected)
@@ -490,7 +495,10 @@ describe('发给模型的已接受前缀不带程序夹在中间的分批说明�
     const last = plotOutlineLastChapter(item.synopsis) ?? 0
     for (let from = 2; from <= last + 1; from++) {
       let progress: PlotOutlineProgress
-      try { progress = progressFor(item.synopsis, { from, to: from }, item.lang, item.total) } catch { continue }
+      try { progress = progressFor(item.synopsis, { from, to: from }, item.lang, item.total) } catch (error) {
+        if ((error as Error).message === 'GENERATION_PLOT_OUTLINE_PREFIX_INVALID') continue
+        throw error
+      }
       const sent = blocks(sentPrefix(progress, 'normal')), confirmed = blocks(progress.confirmedPrefix!)
       if (sent.length === confirmed.length) { expect(sent, `范围 ${from}`).toEqual(confirmed); continue }
       const removed = confirmed.findIndex((block, index) => block !== sent[index])
