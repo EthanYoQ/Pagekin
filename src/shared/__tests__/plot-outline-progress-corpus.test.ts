@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { PLOT_OUTLINE_CONTENT, PLOT_OUTLINE_PROTOCOL, plotOutlineConfirmedPrefix, plotOutlineLastChapter, plotOutlineNextChapter, plotOutlineRecoveryDraft, renderPlotOutlineRange,
-  validPlotOutlineAuthorPrefix } from '../plot-outline-contract'
+  validPlotOutlineAuthorPrefix, type PlotOutlineProgress } from '../plot-outline-contract'
 import type { ProjectCoreSynopsisExpected } from '../../../electron/repositories/project-core-repository'
 import { outlineProgress } from '../plot-outline-checkpoint'
 import type { WritingLanguage } from '../writing-language'
@@ -309,9 +309,10 @@ describe('大纲进度与写回的固定语料（#1151、#1152、#1154）', () =
     const sourceExpected: ProjectCoreSynopsisExpected = { synopsis, premise: '前提', charactersArch: '角色', worldbuilding: '世界', genre: '悬疑',
       totalChapters: T, wordsPerChapter: 2000, writingLanguage: 'zh-CN', plotStructure: 'three_act', narrativePov: 'third_limited', globalGuidance: '' }
     const range = { from: 2, to: 3 }
-    const base = { range, sourceExpected, confirmedPrefix: plotOutlineConfirmedPrefix(sourceExpected, range), protocol: PLOT_OUTLINE_PROTOCOL, content: PLOT_OUTLINE_CONTENT, targetUnits: 600 }
-    for (const [progress, chapter2] of [[{ ...base, ...stopped(2) }, entry(2, '补')], [{ ...base, ...stopped(3),
-      composition: { algorithm: PLOT_OUTLINE_PROTOCOL, text: entry(2, '新'), textHash: 'h', artifactIds: ['a'], sources: [], chapters: [{ chapterNumber: 2, artifactIds: ['a'], textHash: 'h' }] } }, entry(2, '新')]] as const) {
+    const base = { range, sourceExpected, confirmedPrefix: plotOutlineConfirmedPrefix(sourceExpected, range), protocol: PLOT_OUTLINE_PROTOCOL as typeof PLOT_OUTLINE_PROTOCOL, content: PLOT_OUTLINE_CONTENT, targetUnits: 600 }
+    const cases: [PlotOutlineProgress, string][] = [[{ ...base, ...stopped(2) }, entry(2, '补')], [{ ...base, ...stopped(3),
+      composition: { algorithm: PLOT_OUTLINE_PROTOCOL, text: entry(2, '新'), textHash: 'h', artifactIds: ['a'], sources: [], chapters: [{ chapterNumber: 2, artifactIds: ['a'], textHash: 'h' }] } }, entry(2, '新')]]
+    for (const [progress, chapter2] of cases) {
       const draft = plotOutlineRecoveryDraft(progress).replace(/^## 第2章：$/mu, entry(2, '补'))
       expect(draft).toBe(doc(ai(1), chapter2, ai(3), zhNote(3), author(4, 5)))
       expect(validPlotOutlineAuthorPrefix(draft, progress, { from: 2, to: 2 })).toBe(true)
