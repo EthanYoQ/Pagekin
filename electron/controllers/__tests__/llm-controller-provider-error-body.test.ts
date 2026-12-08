@@ -308,6 +308,23 @@ describe('the connection test never shows an API key the service echoes back', (
     expect(result.error).toContain('bad key')
   })
 
+  it.each(PROTOCOLS)('%s: a numeric profile key that is the whole error field is hidden', async protocol => {
+    respondWith(401, '{"error":12345678}')
+
+    const result = await testConnection(protocol, '12345678')
+
+    expect(result.error).toContain('HTTP 401')
+  })
+
+  it.each(PROTOCOLS)('%s: overlapping copies of a profile key leave no part of either behind', async protocol => {
+    respondWith(401, '{"error":"keys relay7relay7relay rejected"}')
+
+    const result = await testConnection(protocol, 'relay7relay')
+
+    expect(result.error).toContain('rejected')
+    expect(result.error).not.toContain('7relay')
+  })
+
   it.each(PROTOCOLS)('%s: a deeply nested reply with a repeated field still reports and hides the key', async protocol => {
     respondWith(502, `{"error":"x","error":"token ${PROFILE_KEY}","debug":${'['.repeat(50_000)}${']'.repeat(50_000)}}`)
 

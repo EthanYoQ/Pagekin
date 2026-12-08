@@ -35,7 +35,7 @@ function* shapeRanges(text: string): Generator<Range> {
 }
 
 function* literalRanges(text: string, literal: string): Generator<Range> {
-  for (let at = text.indexOf(literal); at >= 0; at = text.indexOf(literal, at + literal.length)) yield [at, at + literal.length]
+  for (let at = text.indexOf(literal); at >= 0; at = text.indexOf(literal, at + 1)) yield [at, at + literal.length]
 }
 
 function profileKeyForms(apiKey: string): string[] {
