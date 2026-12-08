@@ -66,6 +66,44 @@ export const OUTLINE_FIX_SCENARIOS = {
     return { badge: await arch.badge(page, 'synopsis').innerText() }
   } },
 
+  'outline-1171-prefix': { model: true, setup: seedArch({ clear: ['synopsis'], totalChapters: 24, core: { synopsis: SPLIT_BATCH } }), run: async context => {
+    const { page, fake } = context
+    await arch.waitReady(page)
+    await arch.badge(page, 'synopsis').filter({ hasText: '部分完成 · 5 / 24 章' }).waitFor({ timeout: 30_000 })
+    const before = fake.chats.length
+    const synopsis = await generateRange(context, '续写第 6 章起', 4, 4, SPLIT_BATCH)
+    const prompts = fake.chats.slice(before).filter(chat => chat.kind === 'outline-chapter')
+      .map(chat => chat.messages.map(message => typeof message.content === 'string' ? message.content : JSON.stringify(message.content)).join('\n'))
+    assert.equal(prompts.length, 1, '第 4 章一次就写成')
+    const prefix = prompts[0].match(/【已接受大纲前缀】\n([\s\S]*?)\n【已接受大纲前缀结束】/u)?.[1]
+    assert.equal(prefix, chapters('AI', 1, 2, 3), '发给模型的前缀到第 3 章正文为止，不带程序说明')
+    assert.ok(synopsis.includes(`${entry(3, 'AI')}\n\n${note(3)}\n\n## 第4章：`), '写回仍把说明留在第 3 章后')
+    assert.equal(chapterAt(synopsis, 5), entry(5, '作者'), '第 5 章没有被改动')
+    return { prefixEnd: prefix.slice(-20) }
+  } },
+
+  'real-1171-rewrite-after-note': { real: true, setup: seedArch({ clear: ['synopsis'], totalChapters: 24, core: { synopsis: SPLIT_BATCH } }), run: async context => {
+    const { page } = context
+    await arch.waitReady(page)
+    await arch.badge(page, 'synopsis').filter({ hasText: '部分完成 · 5 / 24 章' }).waitFor({ timeout: 30_000 })
+    await arch.section(page, 'synopsis').getByRole('button', { name: '续写第 6 章起' }).click()
+    await arch.dialog(page).waitFor({ state: 'visible' })
+    await arch.setRange(page, 4, 4)
+    await arch.startGenerate(page)
+    const exhausted = page.getByText('第 4 章两次都没写成完整的单章大纲', { exact: false })
+    for (let attempt = 0; attempt < 600; attempt++) {
+      const synopsis = await readSynopsis(context)
+      if (synopsis !== SPLIT_BATCH) {
+        assert.ok(chapterAt(synopsis, 4) && chapterAt(synopsis, 4) !== entry(4, '作者'), '第 4 章换成了新生成的内容')
+        assert.equal(chapterAt(synopsis, 5), entry(5, '作者'), '第 5 章没有被改动')
+        return { outcome: 'accepted', chapter4: chapterAt(synopsis, 4) }
+      }
+      if (await exhausted.count() > 0) return { outcome: 'attempts-exhausted' }
+      await pause(500)
+    }
+    throw new Error('第 4 章既没写回也没停在重试用尽')
+  } },
+
   'outline-1154-full': { model: false, setup: seedArch({ clear: ['synopsis'], totalChapters: 24, core: { synopsis: FULL_WITH_OLD_NOTE } }), run: async ({ page }) => {
     await arch.waitReady(page)
     await arch.badge(page, 'synopsis').filter({ hasText: '已确认' }).waitFor({ timeout: 30_000 })
