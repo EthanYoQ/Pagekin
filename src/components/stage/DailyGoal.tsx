@@ -13,62 +13,89 @@ const DAY_CHECK_MS = 60_000
 
 function useWritingStats(projectPath: string | undefined) {
   const [snapshot, setSnapshot] = useState<WritingStatsSnapshot | null>(null)
-  const [goal, setGoal] = useState(0)
-  const savedGoal = useRef(0)
-  const latestSave = useRef(0)
-  const savedOrder = useRef(0)
 
   useEffect(() => {
     let alive = true
-    void ipc.invoke('writing-stats:read').then(next => { if (alive) setSnapshot(next) }, () => {})
-    void ipc.invoke('config:get').then(config => {
-      if (!alive) return
-      savedGoal.current = config?.dailyWordGoal ?? 0
-      setGoal(savedGoal.current)
-    }, () => {})
-    const stop = ipc.on('writing-stats:changed', setSnapshot)
-    return () => { alive = false; stop() }
+    let broadcasts = 0
+    let today: string | undefined
+    const show = (next: WritingStatsSnapshot) => {
+      today = next.today
+      setSnapshot(next)
+    }
+    const read = () => {
+      const startedAt = broadcasts
+      void ipc.invoke('writing-stats:read').then(next => { if (alive && startedAt === broadcasts) show(next) }, () => {})
+    }
+    read()
+    const stop = ipc.on('writing-stats:changed', next => {
+      broadcasts += 1
+      show(next)
+    })
+    const timer = setInterval(() => { if (localDay(new Date()) !== today) read() }, DAY_CHECK_MS)
+    return () => {
+      alive = false
+      stop()
+      clearInterval(timer)
+    }
   }, [projectPath])
 
-  const today = snapshot?.today
-  useEffect(() => {
-    const timer = setInterval(() => {
-      if (localDay(new Date()) !== today) void ipc.invoke('writing-stats:read').then(setSnapshot, () => {})
-    }, DAY_CHECK_MS)
-    return () => clearInterval(timer)
-  }, [today])
-
-  const saveGoal = async (next: number) => {
-    const order = ++latestSave.current
-    setGoal(next)
-    const saved = await ipc.invoke('config:set', { dailyWordGoal: next }).then(result => result.success, () => false)
-    if (saved && order > savedOrder.current) {
-      savedOrder.current = order
-      savedGoal.current = next
-    }
-    if (order !== latestSave.current || saved) return true
-    setGoal(savedGoal.current)
-    return false
-  }
-  return { snapshot, goal, saveGoal }
+  return snapshot
 }
 
-function GoalField({ goal, unit, onSave }: { goal: number; unit: string; onSave: (goal: number) => Promise<boolean> }) {
+interface GoalState {
+  saved: number
+  pending: number | null
+  failed: boolean
+}
+
+function useDailyGoal() {
+  const [state, setState] = useState<GoalState>({ saved: 0, pending: null, failed: false })
+  const saving = useRef(false)
+  const queued = useRef<number | null>(null)
+  const savedThisSession = useRef(false)
+
+  useEffect(() => {
+    let alive = true
+    void ipc.invoke('config:get').then(config => {
+      if (alive && !savedThisSession.current) setState(current => ({ ...current, saved: config?.dailyWordGoal ?? 0 }))
+    }, () => {})
+    return () => { alive = false }
+  }, [])
+
+  const send = async (next: number) => {
+    saving.current = true
+    const saved = await ipc.invoke('config:set', { dailyWordGoal: next }).then(result => result.success, () => false)
+    if (saved) savedThisSession.current = true
+    const after = queued.current
+    queued.current = null
+    setState(current => ({ saved: saved ? next : current.saved, pending: after, failed: after === null && !saved }))
+    if (after === null) saving.current = false
+    else void send(after)
+  }
+
+  const commit = (next: number) => {
+    if (next === (state.pending ?? state.saved)) return
+    setState(current => ({ ...current, pending: next, failed: false }))
+    if (saving.current) queued.current = next
+    else void send(next)
+  }
+
+  const dismissFailure = () => setState(current => (current.failed ? { ...current, failed: false } : current))
+
+  return { goal: state.pending ?? state.saved, failed: state.failed, commit, dismissFailure }
+}
+
+function GoalField({ goal, failed, unit, onCommit }: { goal: number; failed: boolean; unit: string; onCommit: (goal: number) => void }) {
   const text = useLocaleStore(s => s.text)
-  const [goalInput, setGoalInput] = useState<string | null>(null)
-  const [failed, setFailed] = useState(false)
+  const [draft, setDraft] = useState<string | null>(null)
+  const cancelled = useRef(false)
   const goalId = useId()
 
-  const changeGoal = (value: string) => {
-    setGoalInput(value)
-    const parsed = Number(value)
-    if (value.trim() === '' || !Number.isSafeInteger(parsed) || parsed < 0 || parsed > GOAL_LIMIT) return
-    setFailed(false)
-    void onSave(parsed).then(saved => {
-      if (saved) return
-      setFailed(true)
-      setGoalInput(null)
-    })
+  const finish = () => {
+    const parsed = Number(draft)
+    if (!cancelled.current && draft !== null && draft.trim() !== '' && Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= GOAL_LIMIT) onCommit(parsed)
+    cancelled.current = false
+    setDraft(null)
   }
 
   return (
@@ -81,14 +108,16 @@ function GoalField({ goal, unit, onSave }: { goal: number; unit: string; onSave:
         min={0}
         max={GOAL_LIMIT}
         step={100}
-        value={goalInput ?? String(goal)}
-        onChange={event => changeGoal(event.target.value)}
-        onBlur={() => setGoalInput(null)}
+        value={draft ?? String(goal)}
+        onChange={event => setDraft(event.target.value)}
+        onKeyDownCapture={event => { if (event.key === 'Escape') cancelled.current = true }}
+        onKeyDown={event => { if (event.key === 'Enter') finish() }}
+        onBlur={finish}
       />
       <span>{unit}</span>
       {failed
         ? <em role="alert">{text('目标没能保存，已恢复原来的目标。请稍后再改一次。', 'Couldn’t save the goal, so the previous one is back. Try again in a moment.', '目標を保存できなかったため、元の目標に戻しました。少し待ってからもう一度変更してください。')}</em>
-        : <em>{text('设为 0 表示不设目标', 'Set 0 for no goal', '0 にすると目標なし')}</em>}
+        : <em>{text('按 Enter 保存，设为 0 表示不设目标', 'Press Enter to save. Set 0 for no goal', 'Enter で保存。0 にすると目標なし')}</em>}
     </div>
   )
 }
@@ -100,7 +129,8 @@ export default function DailyGoal() {
   const locale = useLocaleStore(activeInterfaceLocale)
   const projectPath = useProjectStore(s => s.currentProject?.path)
   const writingLanguage = useProjectStore(s => s.currentProject?.novelConfig.writingLanguage)
-  const { snapshot, goal, saveGoal } = useWritingStats(projectPath)
+  const snapshot = useWritingStats(projectPath)
+  const { goal, failed, commit, dismissFailure } = useDailyGoal()
 
   const unit = draftUnitName(resolveWritingLanguage(writingLanguage), locale)
   const number = new Intl.NumberFormat(locale)
@@ -117,13 +147,14 @@ export default function DailyGoal() {
       label={progress}
       title={text('每日写作', 'Daily writing', '毎日の執筆')}
       align="end"
+      onClose={dismissFailure}
       trigger={{
         className: 'stage-goal',
         size: 'sm',
         content: <>{goal > 0 && <ProgressRing size={18} stroke={2} ratio={todayTotal / goal} />}<span className="stage-goal-text">{progress}</span></>,
       }}
     >
-      <GoalField goal={goal} unit={unit} onSave={saveGoal} />
+      <GoalField goal={goal} failed={failed} unit={unit} onCommit={commit} />
       {rows.every(row => totalOf(row) === 0)
         ? <p className="stage-goal-empty">{text('今天还没开始写。保存正文后，这里会按天记下字数。', 'Nothing written yet today. Save a chapter and your daily count shows up here.', '今日はまだ書いていません。本文を保存すると、ここに日ごとの字数が記録されます。')}</p>
         : (

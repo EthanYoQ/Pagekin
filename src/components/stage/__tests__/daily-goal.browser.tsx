@@ -49,13 +49,47 @@ async function mount(element = <DailyGoal />) {
   await act(async () => root!.render(element))
 }
 
-async function typeGoal(value: string) {
-  const input = goalInput()
-  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-  await act(async () => {
-    setValue.call(input, value)
-    input.dispatchEvent(new Event('input', { bubbles: true }))
+const alert = () => popover()?.querySelector('[role="alert"]') ?? null
+const openPopover = () => act(async () => trigger().click())
+const closePopover = () => act(async () => userEvent.keyboard('{Escape}'))
+const saveCalls = () => invoke.mock.calls.filter(([channel]) => channel === 'config:set').map(([, payload]) => (payload as { dailyWordGoal: number }).dailyWordGoal)
+
+async function enterGoal(value: string) {
+  await act(async () => userEvent.fill(goalInput(), value))
+  await act(async () => userEvent.keyboard('{Enter}'))
+}
+
+function holdSaves() {
+  const saves: Array<(success: boolean) => void> = []
+  const fallback = invoke.getMockImplementation() as (channel: string, payload?: unknown) => Promise<unknown>
+  invoke.mockImplementation((channel: string, payload?: { dailyWordGoal?: number }) => {
+    if (channel !== 'config:set') return fallback(channel, payload)
+    return new Promise(resolve => saves.push(success => {
+      if (success) goal = payload!.dailyWordGoal
+      resolve({ success })
+    }))
   })
+  return saves
+}
+
+function holdConfig() {
+  let release: (goal: number) => void = () => undefined
+  const fallback = invoke.getMockImplementation() as (channel: string, payload?: unknown) => Promise<unknown>
+  invoke.mockImplementation((channel: string, payload?: unknown) => {
+    if (channel !== 'config:get') return fallback(channel, payload)
+    return new Promise(resolve => { release = dailyWordGoal => resolve({ dailyWordGoal }) })
+  })
+  return (dailyWordGoal: number) => release(dailyWordGoal)
+}
+
+function holdReads() {
+  const reads: Array<(snapshot: WritingStatsSnapshot) => void> = []
+  const fallback = invoke.getMockImplementation() as (channel: string, payload?: unknown) => Promise<unknown>
+  invoke.mockImplementation((channel: string, payload?: unknown) => {
+    if (channel !== 'writing-stats:read') return fallback(channel, payload)
+    return new Promise(resolve => reads.push(resolve))
+  })
+  return reads
 }
 
 beforeEach(() => {
@@ -107,21 +141,22 @@ describe('顶栏今日字数', () => {
     expect(trigger().textContent).toBe('今日 30 字')
   })
 
-  it('浮层里改目标立即保存，设为 0 后只显示字数', async () => {
+  it('在输入框按 Enter 或移开焦点才保存目标，设为 0 后只显示字数', async () => {
     stats = days({ '2026-12-09': { author: 200, ai: 0 } })
     await mount()
-    await act(async () => trigger().click())
-    await typeGoal('3000')
-    expect(invoke).toHaveBeenCalledWith('config:set', { dailyWordGoal: 3000 })
+    await openPopover()
+    await act(async () => userEvent.fill(goalInput(), '3000'))
+    expect(saveCalls()).toEqual([])
+    await act(async () => userEvent.keyboard('{Enter}'))
+    expect(saveCalls()).toEqual([3000])
     expect(trigger().textContent).toBe('今日 200 / 3,000 字')
-    await typeGoal('')
-    expect(trigger().textContent).toBe('今日 200 / 3,000 字')
-    await typeGoal('0')
+    await act(async () => userEvent.fill(goalInput(), '0'))
+    await act(async () => goalInput().blur())
     expect(trigger().textContent).toBe('今日 200 字')
     expect(goal).toBe(0)
   })
 
-  it('目标没存上时恢复原来的目标并说明', async () => {
+  it('目标没存上时显示原来的目标并说明，关掉再开不再显示这次的失败', async () => {
     goal = 2000
     invoke.mockImplementation(async (channel: string) => {
       if (channel === 'writing-stats:read') return stats
@@ -130,44 +165,121 @@ describe('顶栏今日字数', () => {
       return undefined
     })
     await mount()
-    await act(async () => trigger().click())
-    await typeGoal('3000')
+    await openPopover()
+    await enterGoal('3000')
     expect(trigger().textContent).toBe('今日 0 / 2,000 字')
-    expect(popover()!.querySelector('[role="alert"]')!.textContent).toBe('目标没能保存，已恢复原来的目标。请稍后再改一次。')
+    expect(alert()!.textContent).toBe('目标没能保存，已恢复原来的目标。请稍后再改一次。')
     expect(goalInput().value).toBe('2000')
-    await act(async () => userEvent.keyboard('{Escape}'))
-    await act(async () => trigger().click())
-    expect(popover()!.querySelector('[role="alert"]')).toBeNull()
+    await closePopover()
+    await openPopover()
+    expect(alert()).toBeNull()
   })
 
-  it('连续输入时先发的保存晚回来，不覆盖后输入的目标，也不报错', async () => {
+  it('同一时刻只有一个保存在途，先发失败后发成功或反过来，显示的都是已存的目标', async () => {
     goal = 2000
-    const pending = new Map<number, (result: { success: boolean }) => void>()
-    invoke.mockImplementation((channel: string, payload?: { dailyWordGoal?: number }) => {
-      if (channel === 'writing-stats:read') return Promise.resolve(stats)
-      if (channel === 'config:get') return Promise.resolve({ dailyWordGoal: goal })
-      if (channel === 'config:set') return new Promise(resolve => pending.set(payload!.dailyWordGoal!, resolve))
-      return Promise.resolve(undefined)
-    })
+    const saves = holdSaves()
     await mount()
-    await act(async () => trigger().click())
-    await typeGoal('3')
-    await typeGoal('30')
-    await act(async () => pending.get(30)!({ success: true }))
-    await act(async () => pending.get(3)!({ success: false }))
-    expect(trigger().textContent).toBe('今日 0 / 30 字')
-    expect(popover()!.querySelector('[role="alert"]')).toBeNull()
+    await openPopover()
+    await enterGoal('3000')
+    await enterGoal('4000')
+    expect(saveCalls()).toEqual([3000])
+    await act(async () => saves[0]!(false))
+    expect(saveCalls()).toEqual([3000, 4000])
+    await act(async () => saves[1]!(true))
+    expect(goal).toBe(4000)
+    expect(trigger().textContent).toBe('今日 0 / 4,000 字')
+    expect(goalInput().value).toBe('4000')
+    expect(alert()).toBeNull()
+
+    await enterGoal('5000')
+    await enterGoal('6000')
+    await act(async () => saves[2]!(true))
+    await act(async () => saves[3]!(false))
+    expect(goal).toBe(5000)
+    expect(trigger().textContent).toBe('今日 0 / 5,000 字')
+    expect(goalInput().value).toBe('5000')
+    expect(alert()).not.toBeNull()
   })
 
-  it('输了没生效的目标后按 Esc 关掉，再打开显示的是已存的目标', async () => {
+  it('保存在途时关掉再重开浮层，之后保存失败：显示已存的目标并给出说明', async () => {
+    goal = 2000
+    const saves = holdSaves()
+    await mount()
+    await openPopover()
+    await enterGoal('3000')
+    await closePopover()
+    await openPopover()
+    await act(async () => saves[0]!(false))
+    expect(goal).toBe(2000)
+    expect(trigger().textContent).toBe('今日 0 / 2,000 字')
+    expect(goalInput().value).toBe('2000')
+    expect(alert()!.textContent).toBe('目标没能保存，已恢复原来的目标。请稍后再改一次。')
+  })
+
+  it('输到一半按 Esc 关掉不保存，再打开显示已存的目标', async () => {
     goal = 2000
     await mount()
-    await act(async () => trigger().click())
-    await typeGoal('')
-    expect(goalInput().value).toBe('')
-    await act(async () => userEvent.keyboard('{Escape}'))
-    await act(async () => trigger().click())
+    await openPopover()
+    await act(async () => userEvent.fill(goalInput(), '30'))
+    await closePopover()
+    await openPopover()
+    await act(async () => userEvent.fill(goalInput(), ''))
+    await closePopover()
+    expect(saveCalls()).toEqual([])
+    expect(trigger().textContent).toBe('今日 0 / 2,000 字')
+    await openPopover()
     expect(goalInput().value).toBe('2000')
+  })
+
+  it('读目标的请求晚于一次成功保存回来时，不覆盖刚存的目标', async () => {
+    goal = 2000
+    const config = holdConfig()
+    await mount()
+    await openPopover()
+    await enterGoal('3000')
+    await act(async () => config(2000))
+    expect(trigger().textContent).toBe('今日 0 / 3,000 字')
+    expect(goalInput().value).toBe('3000')
+  })
+
+  it('读目标的请求晚于一次失败保存回来时，显示盘上的目标', async () => {
+    goal = 2000
+    const config = holdConfig()
+    const saves = holdSaves()
+    await mount()
+    await openPopover()
+    await enterGoal('3000')
+    await act(async () => saves[0]!(false))
+    await act(async () => config(2000))
+    expect(trigger().textContent).toBe('今日 0 / 2,000 字')
+    expect(goalInput().value).toBe('2000')
+    expect(alert()).not.toBeNull()
+  })
+
+  it('统计读取在途时来了记账广播，晚回来的读取结果不覆盖广播', async () => {
+    const reads = holdReads()
+    await mount()
+    await act(async () => { for (const listener of listeners) listener(days({ '2026-12-09': { author: 30, ai: 0 } })) })
+    await act(async () => reads[0]!(days()))
+    expect(trigger().textContent).toBe('今日 30 字')
+  })
+
+  it('过零点重读统计时来了记账广播，晚回来的读取结果不覆盖广播', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    try {
+      vi.setSystemTime(new Date(2026, 11, 9, 23, 58))
+      const reads = holdReads()
+      await mount()
+      await act(async () => reads[0]!(days()))
+      vi.setSystemTime(new Date(2026, 11, 10, 7, 0))
+      await act(async () => vi.advanceTimersByTime(60_000))
+      expect(reads).toHaveLength(2)
+      await act(async () => { for (const listener of listeners) listener(days({ '2026-12-09': { author: 50, ai: 0 } })) })
+      await act(async () => reads[1]!(days()))
+      expect(trigger().textContent).toBe('今日 50 字')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('浮层按天列出最近 14 天，今天加粗，条分手写与 AI 两段', async () => {
