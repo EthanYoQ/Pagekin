@@ -182,6 +182,7 @@ export async function launchChapterWrite({
         suspenseHook: persisted?.suspenseHook ?? '',
         userGuidance: form.userGuidance,
         notes: persisted?.notes ?? '',
+        ...filledBlueprintBridge(persisted ?? {}),
       }])
       if (!isProjectSessionCurrent(session)) return { kind: 'stale' }
       if (preflight.findings.length > 0) return { kind: 'preflight', preflight }
