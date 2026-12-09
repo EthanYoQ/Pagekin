@@ -14,6 +14,10 @@
   -webkit-app-region: no-drag;
 }
 
+.stage-topbar > .pi-btn--icon {
+  flex: none;
+}
+
 .stage-brand {
   width: 22px;
   height: 22px;
@@ -174,6 +178,11 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.stage-capsule-cue {
+  flex: none;
+  margin-left: -4px;
 }
 
 .stage-capsule-value {
@@ -375,4 +384,20 @@
 
 .stage-goal-count {
   text-align: right;
+}
+
+@media (min-width: 1024px) {
+  .stage-topbar-center {
+    min-width: 170px;
+  }
+}
+
+@media (max-width: 1280px) {
+  .stage-goal-word {
+    display: none;
+  }
+
+  .stage-capsule {
+    max-width: 200px;
+  }
 }

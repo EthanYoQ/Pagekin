@@ -65,8 +65,10 @@ export function addWords(stats: WritingStatsFile, day: LocalDay, side: WritingSi
 export function recentWritingDays(stats: WritingStatsFile, now: Date): WritingStatsSnapshot {
   const recent = Array.from({ length: WRITING_STATS_RECENT_DAYS }, (_, index) => {
     const day = localDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() - (WRITING_STATS_RECENT_DAYS - 1 - index)))
-    const tally = stats.days[day]
-    return { day, author: Math.max(0, tally?.author ?? 0), ai: Math.max(0, tally?.ai ?? 0) }
+    const { author, ai } = stats.days[day] ?? { author: 0, ai: 0 }
+    const net = Math.max(0, author + ai)
+    const shownAuthor = Math.min(Math.max(0, author), net)
+    return { day, author: shownAuthor, ai: net - shownAuthor }
   })
   return { today: localDay(now), recent }
 }

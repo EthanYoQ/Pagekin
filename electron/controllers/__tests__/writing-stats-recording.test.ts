@@ -18,15 +18,20 @@ import { openCanonicalProjectFixture as initProjectDatabase } from '../../../tes
 import { DraftRepository } from '../../repositories/draft-repository'
 import { FinalizationRepository } from '../../repositories/finalization-repository'
 import { RevisionRepository } from '../../repositories/revision-repository'
+import { FinalizationService } from '../../services/finalization-service'
 import { projectAccess } from '../../services/project-access'
 import { WritingStatsLedger, installWritingStatsLedger } from '../../services/writing-stats-ledger'
 import { registerDatabaseController } from '../db-controller'
+import { registerFinalizationController } from '../finalization-controller'
 
 let parentDirectory = ''
 let statsPath = ''
 let session = { projectId: '', leaseId: '', projectPath: '' }
 
-beforeAll(() => registerDatabaseController())
+beforeAll(() => {
+  registerDatabaseController()
+  registerFinalizationController()
+})
 
 function openProject(name: string) {
   const lease = projectAccess.beginSession(projectAccess.createProject(parentDirectory, name))
@@ -117,6 +122,53 @@ describe('保存与生成通道把字数记进今日统计', () => {
     expect(FinalizationRepository.reopen({ chapterNumber: 1 })).toMatchObject({ success: true })
     expect(today()).toMatchObject({ author: 0, ai: 0 })
     expect(fs.existsSync(statsPath)).toBe(false)
+  })
+
+  describe('没保存就点定稿', () => {
+    const finalizeAs = (draftId: number, content: string, chapterNumber = 1) => {
+      const projectSession = { ...session }
+      return handlers.get('finalization:commit')!({}, {
+        tabId: 'tab-1', projectPath: session.projectPath, projectSession, draftId, chapterNumber, chapterTitle: '雾钟', content, contentRevision: 0,
+      }, projectSession) as Promise<{ committed: boolean; finalizationId?: string }>
+    }
+
+    it('首次提交按已存正文到定稿正文的净变化记手写，同一次定稿重提或重试发布不再计', async () => {
+      const draftId = DraftRepository.create({ chapterNumber: 1, source: 'write', content: text(1000), wordCount: 1000 })
+      await call('db:draft-update-content', draftId, text(1200), 1200)
+      const first = await finalizeAs(draftId, text(1500))
+      expect(first.committed).toBe(true)
+      expect(today()).toMatchObject({ author: 500, ai: 0 })
+      await expect(finalizeAs(draftId, text(1500))).resolves.toMatchObject({ committed: true })
+      await handlers.get('finalization:retry')!({}, first.finalizationId, { ...session })
+      expect(today()).toMatchObject({ author: 500, ai: 0 })
+    })
+
+    it('首次发布实体稿失败、之后重试发布成功，手写只记一次', async () => {
+      const draftId = DraftRepository.create({ chapterNumber: 1, source: 'write', content: text(1000), wordCount: 1000 })
+      let down = true
+      const service = new FinalizationService({ publisher: { publish: async () => { if (down) throw new Error('MANUSCRIPT_WRITE_FAILED') } } })
+      const first = await service.finalize({ projectRoot: session.projectPath, draftId, chapterNumber: 1, chapterTitle: '雾钟', content: text(1400), contentRevision: 0 })
+      expect(first).toMatchObject({ committed: true, success: false })
+      expect(today()).toMatchObject({ author: 400, ai: 0 })
+      down = false
+      await expect(service.retry({ projectRoot: session.projectPath, finalizationId: first.finalizationId! })).resolves.toMatchObject({ committed: true, success: true })
+      await expect(service.finalize({ projectRoot: session.projectPath, draftId, chapterNumber: 1, chapterTitle: '雾钟', content: text(1400), contentRevision: 0 })).resolves.toMatchObject({ success: true })
+      expect(today()).toMatchObject({ author: 400, ai: 0 })
+    })
+
+    it('定稿正文比已存的少时按净减记', async () => {
+      const draftId = DraftRepository.create({ chapterNumber: 1, source: 'write', content: text(1000), wordCount: 1000 })
+      await call('db:draft-update-content', draftId, text(1500), 1500)
+      await expect(finalizeAs(draftId, text(1300))).resolves.toMatchObject({ committed: true })
+      expect(today()).toMatchObject({ author: 300, ai: 0 })
+    })
+
+    it('已存正文与定稿正文相同、或定稿没提交时不记', async () => {
+      const draftId = DraftRepository.create({ chapterNumber: 1, source: 'write', content: text(800), wordCount: 800 })
+      await expect(finalizeAs(draftId, text(900), 2)).resolves.toMatchObject({ committed: false })
+      await expect(finalizeAs(draftId, text(800))).resolves.toMatchObject({ committed: true })
+      expect(fs.existsSync(statsPath)).toBe(false)
+    })
   })
 
   it('统计文件写不进去时正文照常保存', async () => {

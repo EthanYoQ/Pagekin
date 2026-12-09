@@ -64,6 +64,18 @@ describe('WritingStatsLedger', () => {
     expect(today(ledger.snapshot(at(9))).author).toBe(0)
   })
 
+  it.each([
+    { author: -300, ai: 200, shown: { author: 0, ai: 0 } },
+    { author: -100, ai: 300, shown: { author: 0, ai: 200 } },
+    { author: 300, ai: -100, shown: { author: 200, ai: 0 } },
+    { author: 120, ai: 80, shown: { author: 120, ai: 80 } },
+  ])('当天作者净变化 $author、AI 净变化 $ai 时，先合计净值再分两侧，显示 $shown', ({ author, ai, shown }) => {
+    const ledger = new WritingStatsLedger(statsPath)
+    ledger.record({ kind: 'author-edit', before: text(Math.max(0, -author)), after: text(Math.max(0, author)) }, at(9))
+    ledger.record({ kind: 'ai-merge', before: text(Math.max(0, -ai)), after: text(Math.max(0, ai)) }, at(9))
+    expect(today(ledger.snapshot(at(9)))).toEqual({ day: '2026-12-09', ...shown })
+  })
+
   it('统计文件损坏时读作 0，下次写入另存 .corrupt 并重建', () => {
     fs.writeFileSync(statsPath, '{ 坏掉的')
     const ledger = new WritingStatsLedger(statsPath)
