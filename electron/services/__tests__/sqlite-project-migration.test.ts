@@ -552,6 +552,20 @@ describe('各调用方拿到的内容哈希（#702）', () => {
       tableCounts: ones('annotation_history', 'character_avatar_unresolved', 'character_identity_meta', 'character_roster_meta', 'consistency_exemptions', 'contents', 'continuity_projection_meta', 'drafts', 'project_core', 'text_metric_versions') },
   }
 
+  it('升级前的内容哈希不看新加的章节衔接列，正式哈希看', async () => {
+    const f = await currentBook()
+    const probeWith = (mustAvoid: string) => {
+      const db = new Database(f.target)
+      db.prepare("INSERT OR REPLACE INTO blueprints(chapter_number,title,must_avoid) VALUES(1,'第一章',?)").run(mustAvoid)
+      db.close()
+      return probeProjectSqlite({ databasePath: f.target })
+    }
+    const first = probeWith('不要写船名'), second = probeWith('不要写守塔人开口')
+    expect(second.preBlueprintBridgeDomain).toEqual(first.preBlueprintBridgeDomain)
+    expect(second.domain.authorContentHash).not.toBe(first.domain.authorContentHash)
+    expect(first.preBlueprintBridgeDomain?.tableCounts.blueprints).toBe(1)
+  })
+
   it('探测、校验、升级与备份当前版本的书，内容哈希与改前逐字相同', async () => {
     const f = await currentBook()
     expect(probeProjectSqlite({ databasePath: f.target })).toEqual(CURRENT_BOOK)
