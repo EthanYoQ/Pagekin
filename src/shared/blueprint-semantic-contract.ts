@@ -350,7 +350,7 @@ export function parseBlueprintAuthorResponseText(text: string, expectedChapterNu
 }
 
 function completeArrayElements(text: string): string[] {
-  const opening = /^\s*\[|"blueprints"\s*:\s*\[/u.exec(text)
+  const opening = /^\s*(?:```(?:json)?\s*)?\[|"blueprints"\s*:\s*\[/iu.exec(text)
   if (!opening) return []
   const elements: string[] = []
   let depth = 1, start = -1, inString = false, escaped = false

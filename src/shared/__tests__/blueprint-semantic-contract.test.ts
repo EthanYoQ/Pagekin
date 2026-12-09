@@ -258,5 +258,6 @@ describe('blueprint semantic contract', () => {
     expect(parsed.get(1)).not.toHaveProperty('povCharacter')
     expect(parsed.get(4)?.endState).toBe('林岚出城')
     expect(candidateBlueprintsByChapter('## 第1章 不是 JSON').size).toBe(0)
+    expect([...candidateBlueprintsByChapter('```json\n' + JSON.stringify([validBlueprint(), validBlueprint({ chapterNumber: 2 })]) + '\n```').keys()]).toEqual([1, 2])
   })
 })

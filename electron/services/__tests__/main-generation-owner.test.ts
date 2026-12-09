@@ -965,8 +965,8 @@ describe('explicit planning recovery with real SQLite', () => {
       const run = f.owner.begin(directorySelection(f))
       await f.owner.execute({ handle: run.handle, invocationNonce: 'failed', task: { ...task, purpose: 'chapter-blueprint-directory', output: 'structured-data' } })
       const leaseEpoch = f.owner.readContext(run.handle).blueprintRecovery!.leaseEpoch
-      const save = (authored: object[], operationId: string) => f.db.transaction(() => f.owner.commitBlueprintAuthorEdit({ mode: 'replace-range', operationId, startChapter: 1, endChapter: 3,
-        blueprints: parseTextBlueprintsStrict(JSON.stringify(authored), 1, 3, shown('zh-CN'), 'author'), authorRecovery: { sourceHandle: run.handle, leaseEpoch } })).immediate()
+      const save = (authored: object[], operationId: string, endChapter = 3) => f.db.transaction(() => f.owner.commitBlueprintAuthorEdit({ mode: 'replace-range', operationId, startChapter: 1, endChapter,
+        blueprints: parseTextBlueprintsStrict(JSON.stringify(authored), 1, endChapter, shown('zh-CN'), 'author'), authorRecovery: { sourceHandle: run.handle, leaseEpoch } })).immediate()
       const saved = (chapterNumber: number) => BlueprintRepository.getAll(f.db).find(item => item.chapterNumber === chapterNumber)
       return { f, run, save, saved }
     }
@@ -992,6 +992,16 @@ describe('explicit planning recovery with real SQLite', () => {
       const { save, saved } = await recover([{ ...blueprint(3), mustAvoid: '作者：第三章不写决战' }], [blueprint(1), blueprint(2)])
       save([blueprint(1), blueprint(2), { ...blueprint(3), mustAvoid: '恢复稿里改的禁区', endState: '恢复稿里写的终点' }], 'author-unparsed-chapter')
       expect(saved(3)).toMatchObject({ mustAvoid: '作者：第三章不写决战', endState: '恢复稿里写的终点' })
+    })
+    it('只存前两章且库里已定值盖过了提交值时，剩下的章仍能接着生成', async () => {
+      const candidate = [blueprint(1), { ...blueprint(2), mustAvoid: '模型：本章不写反派' }]
+      const { f, run, save, saved } = await recover([{ ...blueprint(2), mustAvoid: '作者：本章不揭示信的来历' }], candidate)
+      save(candidate, 'author-prefix-settled', 2)
+      expect(saved(2)?.mustAvoid).toBe('作者：本章不揭示信的来历')
+      expect(f.owner.readContext(run.handle).blueprintRecovery).toMatchObject({ writeState: 'author-saved' })
+      expect(save(candidate, 'author-prefix-settled', 2).idempotent).toBe(true)
+      const next = f.owner.restart(run.handle, { ...directorySelection(f, 3), uiActionNonce: 'blueprint-rest' })
+      expect(f.owner.readContext(next.handle).planningContinuation).toMatchObject({ remainingRange: { from: 3, to: 3 } })
     })
   })
 })
