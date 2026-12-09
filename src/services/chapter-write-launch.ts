@@ -33,6 +33,7 @@ export interface ChapterWriteForm {
   purpose: string
   keyEvents: string
   characters: string
+  suspenseHook: string
   userGuidance: string
   knowledgeHint: string
   wordsTarget: number | ''
@@ -68,6 +69,7 @@ export function blueprintWritePrefill(blueprint: ChapterBlueprint): ChapterWrite
     purpose: blueprint.purpose,
     keyEvents: blueprint.keyEvents,
     characters: blueprint.characters.join('、'),
+    suspenseHook: blueprint.suspenseHook || '',
     userGuidance: blueprint.userGuidance || '',
   }
 }
@@ -80,6 +82,7 @@ export function chapterWriteFormFromPrefill(prefill: Record<string, unknown>, de
     purpose: String(prefill.purpose || ''),
     keyEvents: String(prefill.keyEvents || ''),
     characters: String(prefill.characters || ''),
+    suspenseHook: String(prefill.suspenseHook || ''),
     userGuidance: String(prefill.userGuidance || ''),
     knowledgeHint: '',
     wordsTarget: defaultWordsTarget,
@@ -173,7 +176,7 @@ export async function launchChapterWrite({
         purpose: form.purpose,
         keyEvents: form.keyEvents,
         characters: form.characters.split(/[、,，]/u).map(value => value.trim()).filter(Boolean),
-        suspenseHook: persisted?.suspenseHook ?? '',
+        suspenseHook: form.suspenseHook,
         userGuidance: form.userGuidance,
         notes: persisted?.notes ?? '',
       }])
@@ -201,6 +204,7 @@ export async function launchChapterWrite({
     purpose: form.purpose,
     keyEvents: form.keyEvents,
     characters: form.characters,
+    suspenseHook: form.suspenseHook,
     userGuidance: form.userGuidance,
     knowledgeQueryHint: form.knowledgeHint,
     wordsTarget,

@@ -7,6 +7,7 @@ export interface NextChapterBlueprint {
   purpose: string
   keyEvents: string
   characters: string[]
+  suspenseHook?: string
   userGuidance: string
 }
 
@@ -26,6 +27,7 @@ export function getAutoNextChapterPrefill(
     purpose: blueprint.purpose,
     keyEvents: blueprint.keyEvents,
     characters: blueprint.characters.join('、'),
+    suspenseHook: blueprint.suspenseHook || '',
     userGuidance: blueprint.userGuidance || '',
   }
 }
