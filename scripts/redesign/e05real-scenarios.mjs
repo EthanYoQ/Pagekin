@@ -24,6 +24,8 @@ const WUXIA = {
     worldbuilding: '运河两岸由漕帮把持，朝廷暗探混迹于各个渡口；江湖规矩是夜里不在水上动刀。',
     synopsis: '第一卷林岚北上，在渡口结识漕帮少主沈既白；第二卷两人追查短剑来历；第三卷真相指向朝廷。',
   },
+  genre: '武侠',
+  protagonist: { personality: '冷静、执拗', background: '江南剑客，师父死于一柄失传的短剑。', abilities: '快剑', motivation: '查明师父遇害的真相。' },
   characters: [{ name: '沈既白', role: 'supporting', personality: '圆滑、重义', background: '漕帮少主。', motivation: '守住漕帮的码头。' }],
   blueprints: [
     { chapterNumber: 1, title: '夜渡', role: '开篇', purpose: '林岚渡过运河，找到铸剑人的线索',
@@ -69,7 +71,7 @@ export const E05REAL_SCENARIOS = {
     return writeAndRecord(context, LIGHTHOUSE)
   } },
 
-  'real-e05-wuxia': { real: true, setup: context => seedBook(context, { core: WUXIA.core, characters: WUXIA.characters }), run: async context => {
+  'real-e05-wuxia': { real: true, setup: context => seedBook(context, { core: WUXIA.core, characters: WUXIA.characters, genre: WUXIA.genre, protagonist: WUXIA.protagonist }), run: async context => {
     const session = await upsertAll(context, [{ ...WUXIA.blueprints[0], ...WUXIA.bridge }, WUXIA.blueprints[1]])
     for (let chapterNumber = 3; chapterNumber <= 8; chapterNumber++) {
       assert.equal((await context.invoke(context.page, 'db:blueprint-delete', chapterNumber, session.projectPath, session)).success, true)
