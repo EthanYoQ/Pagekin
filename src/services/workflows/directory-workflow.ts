@@ -34,7 +34,6 @@ import { specificWriteFailure } from '../specific-write-failure'
 import { authorError, authorErrorOr, catalogNote, caughtFailure, errorCodeOf, failureText, resultFailure } from '../../i18n/app-errors'
 import { AuthorError, failureCode, note, type AuthorNote } from '../../shared/failure'
 import { planningRecoverable } from '../../shared/planning-recovery'
-import { filledBlueprintBridge, hasBlueprintBridge } from '../../shared/blueprint-bridge-fields'
 import { isWorkflowCancellation, WorkflowCancelledError } from './workflow-cancellation'
 
 export type ChapterBlueprint = BlueprintData
@@ -334,9 +333,6 @@ export function createDirectoryWorkflow(
               `已加载 ${existing.length} 章已有蓝图`,
               `Loaded ${existing.length} existing chapter blueprint${existing.length === 1 ? '' : 's'}`,
             ))
-          } else {
-            context.data.existingBridges = (await loadDirectoryBlueprints(expectedProjectPath, projectSession))
-              .flatMap(item => hasBlueprintBridge(item) ? [{ chapterNumber: item.chapterNumber, ...filledBlueprintBridge(item) }] : [])
           }
           return text(
             `架构加载完成（${parts.length} 段）`,

@@ -21,6 +21,7 @@ import {
   DirectoryWorkflowParams,
   ChapterBlueprint,
   commitDirectoryBlueprintRange,
+  loadDirectoryBlueprints,
   parseTextBlueprintsStrict,
   type DirectoryWorkflowProjectSnapshot,
 } from '../directory-workflow'
@@ -29,7 +30,7 @@ import {
   blueprintSemanticGenerationContract,
   validateBlueprintSemanticItem,
 } from '../../../shared/blueprint-semantic-contract'
-import { filledBlueprintBridge, type BlueprintBridge } from '../../../shared/blueprint-bridge-fields'
+import { settledBridgesOf, withSettledBridge } from '../../../shared/blueprint-bridge-fields'
 import { requireWorkflowProjectSession, workflowUiText, workflowWritingLanguage } from '../workflow-project-session'
 import { promptLanguageText } from '../../prompt-language'
 import { retryDirectoryCharacterSync } from '../directory-character-sync-recovery'
@@ -244,7 +245,6 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
     const writingLanguage = workflowWritingLanguage(context)
     const architecture = context.data.architecture as string
     const existingBlueprints = (context.data.existingBlueprints || []) as ChapterBlueprint[]
-    const existingBridges = (context.data.existingBridges || []) as ({ chapterNumber: number } & BlueprintBridge)[]
     const { expectedProjectPath, novelConfig } = this.projectSnapshot
     const modelFacts = localizeNovelConfigFacts(novelConfig, writingLanguage)
     const totalChapters = novelConfig.totalChapters
@@ -293,14 +293,13 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
     if (!template) throw authorError(context.interfaceLocale, { note: note('原有蓝图未改动。找不到章节蓝图的提示词，请到设置的「提示词模板」里恢复默认后重试。', 'Your blueprints are unchanged. The chapter blueprint prompt is missing; restore its default in Settings > Prompt templates and try again.', '既存のブループリントは変更していません。章のブループリント用のプロンプトが見つかりません。設定の「プロンプトテンプレート」で既定に戻してから、もう一度お試しください。') })
 
     let activeRange = { startChapter, endChapter }
+
+    return this.executeWithGenerationRuntime('structured', { context, callbacks, step }, async () => {
+    const settled = settledBridgesOf(await loadDirectoryBlueprints(expectedProjectPath, projectSession))
     const bridgeContract = (validatedPrefix: readonly ChapterBlueprint[], items: readonly number[]) => {
-      const settled = new Map<number, BlueprintBridge>()
-      for (const item of [...validatedPrefix, ...existingBlueprints, ...existingBridges]) {
-        settled.set(item.chapterNumber, { ...settled.get(item.chapterNumber), ...filledBlueprintBridge(item) })
-      }
       const before = items[0]! - 1
       const after = items.at(-1)! + 1
-      const previousEnd = settled.get(before)?.endState
+      const previousEnd = (validatedPrefix.find(item => item.chapterNumber === before) ?? settled.get(before))?.endState
       const nextStart = settled.get(after)?.startState
       return blueprintBridgeGenerationContract(writingLanguage, [
         ...(previousEnd ? [{ chapterNumber: before, endState: previousEnd }] : []),
@@ -391,7 +390,7 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
         activeRange.startChapter,
         activeRange.endChapter,
         context.interfaceLocale,
-      ),
+      ).map(item => withSettledBridge(item, settled.get(item.chapterNumber))),
       validateItem: validateBlueprintSemanticItem,
       syntaxRepairContract: ({ items }) => (
         `${blueprintSemanticGenerationContract(writingLanguage)}\n`
@@ -403,8 +402,6 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
         )
       ),
     }
-
-    return this.executeWithGenerationRuntime('structured', { context, callbacks, step }, async () => {
     const cancellation = observeWorkflowCancellation(context)
     try {
       const batchResult = await (async () => {
@@ -523,7 +520,7 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
       continueDirectoryOperationId: this.params.continueDirectoryOperationId,
       resumeHandle: context.data.directoryResumeHandle as MainGenerationRunHandle | undefined,
       restartHandle: this.params.restartFrom,
-      selectedBlueprintChapterNumbers: [...new Set([...chapterNumbers, ...existingBlueprints.map(item => item.chapterNumber)])],
+      selectedBlueprintChapterNumbers: [...new Set([...chapterNumbers, ...existingBlueprints.map(item => item.chapterNumber), ...[startChapter - 1, endChapter + 1].filter(chapter => chapter >= 1 && chapter <= totalChapters)])],
       operation: 'chapter-blueprint-directory', promptKeys: ['chapter_blueprint_chunk'], skillStages: ['planning'], output: 'structured-data',
       authorInputs: [{ id: 'planning:target-units', text: String(targetUnits) }, { id: 'directory:pacing-guidance', text: typeof context.data.pacingGuidance === 'string' ? context.data.pacingGuidance : '' }, { id: 'directory:author-config', text: JSON.stringify(novelConfig) }, { id: 'directory:requested-range', text: JSON.stringify({ mode: this.params.mode, startChapter, endChapter }) }],
     })

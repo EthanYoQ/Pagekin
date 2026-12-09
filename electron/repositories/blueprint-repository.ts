@@ -10,7 +10,7 @@ import { proveCharacterProposal } from '../services/generation-character-proposa
 import { GenerationRunRepository } from './generation-run-repository'
 import { importBlueprintBatchCommitted, prepareImportsForBlueprintClearWithinTransaction } from './import-run-repository'
 import type { BlueprintNewCharacterCandidate } from '../../src/shared/blueprint-semantic-contract'
-import { BLUEPRINT_BRIDGE_FIELDS, filledBlueprintBridge, withFilledBlueprintBridge, type BlueprintBridge } from '../../src/shared/blueprint-bridge-fields'
+import { BLUEPRINT_BRIDGE_FIELDS, filledBlueprintBridge, withFilledBlueprintBridge, withSettledBridge, type BlueprintBridge } from '../../src/shared/blueprint-bridge-fields'
 
 export interface BlueprintRow {
     chapter_number: number
@@ -431,8 +431,9 @@ function withExistingAuthorFields(blueprint: BlueprintData, existing: BlueprintD
         const source = blueprint[content] ? blueprint : existing
         return [content, ...companions].map(key => [key, source?.[key] || ''] as const)
     })
-    const [stored, requested] = [filledBlueprintBridge(existing ?? {}), filledBlueprintBridge(blueprint)]
-    const bridge = authorWritten ? { ...stored, ...requested } : { ...requested, ...stored }
+    const bridge = authorWritten
+        ? withSettledBridge(filledBlueprintBridge(existing ?? {}), blueprint)
+        : withSettledBridge(filledBlueprintBridge(blueprint), existing)
     return { ...withFilledBlueprintBridge(blueprint), ...Object.fromEntries(authorFields), ...bridge }
 }
 

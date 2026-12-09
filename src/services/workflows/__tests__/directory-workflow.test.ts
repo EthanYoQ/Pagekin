@@ -726,31 +726,6 @@ describe('directory workflow project context', () => {
     expect(messages).not.toMatch(/读取架构|生成蓝图|读取项目架构/u)
   })
 
-  it('全量重新生成时只读出已存蓝图里填过的衔接字段交给生成，不把旧蓝图当作前文', async () => {
-    const projectA = project('C:\\novels\\A')
-    useProjectStore.setState({ currentProject: projectA })
-    const invoke = stubIpcInvoke([])
-    invoke.mockImplementation(async (channel: string) => {
-      if (channel === 'db:project-core-get') return { premise: '故事前提'.repeat(30), charactersArch: '', worldbuilding: '', synopsis: '' }
-      if (channel === 'db:blueprint-get-all') return [
-        { chapterNumber: 3, title: '旧三', startState: '', endState: '', mustAvoid: '', povCharacter: '' },
-        { chapterNumber: 2, title: '旧二', startState: '', endState: '作者写的终点', mustAvoid: '', povCharacter: '林岚' },
-      ]
-      return []
-    })
-    const session = { projectId: projectA.id, leaseId: projectA.sessionLease!, projectPath: projectA.path }
-    const workflow = createDirectoryWorkflow({ mode: 'full' }, projectA.path, session)
-    const context: WorkflowContext = {
-      runId: 'test-run', projectPath: projectA.path, projectSession: session,
-      writingLanguage: 'zh-CN', uiLocale: 'zh-CN', interfaceLocale: shown('zh-CN'), data: {}, cancelled: false,
-    }
-
-    await workflow.steps[0].executor(workflowStep('读取架构'), context, { log: vi.fn(), setProgress: vi.fn(), appendText: vi.fn() })
-
-    expect(context.data.existingBridges).toEqual([{ chapterNumber: 2, endState: '作者写的终点', povCharacter: '林岚' }])
-    expect(context.data.existingBlueprints).toBeUndefined()
-  })
-
   it('freezes the launch project and does not schedule a duplicate post-command save step', async () => {
     const projectA = project('C:\\novels\\A')
     useProjectStore.setState({ currentProject: projectA })

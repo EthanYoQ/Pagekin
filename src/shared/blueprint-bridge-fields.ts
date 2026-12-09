@@ -80,3 +80,13 @@ export function withoutBlueprintBridge<T extends BlueprintBridge>(value: T): Omi
 export function hasBlueprintBridge(source: BlueprintBridge): boolean {
   return BLUEPRINT_BRIDGE_FIELDS.some(({ key }) => Boolean(source[key]?.trim()))
 }
+
+export type SettledBridges = ReadonlyMap<number, BlueprintBridge>
+
+export function settledBridgesOf(stored: readonly ({ chapterNumber: number } & BlueprintBridge)[]): SettledBridges {
+  return new Map(stored.flatMap(item => hasBlueprintBridge(item) ? [[item.chapterNumber, filledBlueprintBridge(item)] as const] : []))
+}
+
+export function withSettledBridge<T extends BlueprintBridge>(item: T, settled: BlueprintBridge | undefined): T {
+  return { ...withFilledBlueprintBridge(item), ...filledBlueprintBridge(settled ?? {}) }
+}
