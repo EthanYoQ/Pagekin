@@ -567,7 +567,7 @@ export class BlueprintRepository {
             JSON.stringify(data.characters),
             data.suspenseHook,
             data.userGuidance,
-            ...BLUEPRINT_BRIDGE_FIELDS.map(({ key }) => data[key] ?? ''),
+            ...BLUEPRINT_BRIDGE_FIELDS.map(({ key }) => filledBlueprintBridge(data)[key] ?? ''),
             data.notes,
             data.notesUpdatedAt,
         )
