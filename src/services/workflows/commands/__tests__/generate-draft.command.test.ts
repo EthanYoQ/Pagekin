@@ -1785,6 +1785,14 @@ describe('GenerateDraftCommand generation runtime boundary', () => {
     expect(user).toContain('"startState": "林舟刚逃出地牢"')
   })
 
+  it.each([
+    ['zh-CN', { startState: '林舟刚逃出地牢，左臂受伤，身上只剩一把短刀', endState: '林舟与苏晚在渡口会合，决定连夜南下', mustAvoid: '不要揭示苏晚的真实身份；反派本章不露面', povCharacter: '林舟' }],
+    ['en-US', { startState: 'Lin Zhou has just escaped the dungeon with a wounded arm', endState: 'Lin Zhou and Su Wan meet at the ferry and decide to head south', mustAvoid: 'Do not reveal Su Wan’s true identity', povCharacter: '苏晚' }],
+  ] as const)('exports the %s final prompt with every bridge field filled', async (writingLanguage, bridge) => {
+    const task = await bridgeFixture(writingLanguage, bridge).run()
+    await expect(promptOf(task)).toMatchFileSnapshot(`./__snapshots__/draft-prompt-filled-bridge.${writingLanguage}.txt`)
+  })
+
   it('adds only the filled bridge field', async () => {
     const task = await bridgeFixture('zh-CN', { mustAvoid: '反派不露面' }).run()
     const user = task.messages.find(message => message.role === 'user')!.content
