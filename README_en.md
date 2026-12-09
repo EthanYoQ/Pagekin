@@ -347,7 +347,7 @@ Official installers are built in GitHub Actions. The Windows x64, macOS Apple Si
 
 ## Contributing
 
-Report bugs and request features in [GitHub Issues](https://github.com/EthanYoQ/Pagekin/issues), and ask usage questions in [Discussions](https://github.com/EthanYoQ/Pagekin/discussions). Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. This is a public repository, so remove API keys, full novel text, and local paths from anything you submit.
+Report bugs and request features in [GitHub Issues](https://github.com/EthanYoQ/Pagekin/issues), and ask usage questions in [Discussions](https://github.com/EthanYoQ/Pagekin/discussions). Read [the English contribution guide](CONTRIBUTING_en.md) before opening a pull request. This is a public repository, so remove API keys, full novel text, and local paths from anything you submit.
 
 ## DeepSeek Harness plugin (frozen)
 
@@ -356,7 +356,3 @@ The repository also keeps the `@ethanyoq/dsh-ai-novel-writer` `0.1.0` developer 
 ## License
 
 The desktop application is open source under the [GPL-3.0](LICENSE) license.
-
-## Contribute
-
-[Read the English contribution guide](CONTRIBUTING_en.md) to report a reproducible issue, set up the project, or open a first pull request.
