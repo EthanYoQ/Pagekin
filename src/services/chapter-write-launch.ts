@@ -179,10 +179,9 @@ export async function launchChapterWrite({
         purpose: form.purpose,
         keyEvents: form.keyEvents,
         characters: form.characters.split(/[、,，]/u).map(value => value.trim()).filter(Boolean),
-        suspenseHook: form.suspenseHook,
+        suspenseHook: persisted?.suspenseHook ?? '',
         userGuidance: form.userGuidance,
         notes: persisted?.notes ?? '',
-        ...filledBlueprintBridge(form),
       }])
       if (!isProjectSessionCurrent(session)) return { kind: 'stale' }
       if (preflight.findings.length > 0) return { kind: 'preflight', preflight }
