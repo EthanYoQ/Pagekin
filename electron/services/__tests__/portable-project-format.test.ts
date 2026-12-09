@@ -213,6 +213,8 @@ describe('portable v9 field policy', () => {
       expect(assertPortableSourceSchema(database, 9)).toEqual({ tables: 54, fields: 514 })
       migrateSchema(new SqliteSchemaAdapter(database), getDesktopMigrationRegistry(), 10)
       expect(assertPortableSourceSchema(database, 10)).toEqual({ tables: 55, fields: 520 })
+      migrateSchema(new SqliteSchemaAdapter(database), getDesktopMigrationRegistry(), 12)
+      expect(assertPortableSourceSchema(database, 12)).toEqual({ tables: 55, fields: 521 })
       migrateSchema(new SqliteSchemaAdapter(database), getDesktopMigrationRegistry(), 13)
       expect(assertPortableSourceSchema(database)).toEqual({ tables: 55, fields: 525 })
     } finally { database.close() }
