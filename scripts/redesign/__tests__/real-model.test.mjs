@@ -342,3 +342,16 @@ it('响应体停在多字节字符中间时，预览不带替换字符', async (
     await closeServer(server)
   }
 })
+
+it('响应体停在转义形式的密钥中间时，残留前缀同样打码', async () => {
+  const server = await serve((request, response) => { response.writeHead(500); response.write('x sk-a\\/b\\"c-long-secre') })
+  try {
+    const sink = { externalRequests: [], modelRequests: [] }
+    const realOrigin = `http://127.0.0.1:${server.address().port}`
+    await guardFetch(fetch, fetchRoute, { fakePort: null, realOrigin }, sink)(`${realOrigin}/v1/chat/completions`,
+      { headers: { Authorization: 'Bearer sk-a/b"c-long-secret' } })
+    assert.equal(sink.modelRequests[0].bodyHead, 'x [已遮蔽]')
+  } finally {
+    await closeServer(server)
+  }
+})
