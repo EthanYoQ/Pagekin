@@ -54,7 +54,9 @@ export function guardFetch(originalFetch, route, policy, sink) {
       const ms = Date.now() - started
       const secret = (new Headers(options?.headers ?? (input instanceof Request ? input.headers : undefined)).get('authorization') ?? '')
         .replace(/^Bearer\s+/i, '')
-      const mask = text => secret ? text.split(secret).join('[已遮蔽]') : text
+      const escaped = JSON.stringify(secret).slice(1, -1)
+      const forms = secret ? [...new Set([secret, escaped, escaped.replaceAll('/', '\\/')])] : []
+      const mask = text => forms.reduce((masked, form) => masked.split(form).join('[已遮蔽]'), text)
       const headers = {}
       for (const name of ['x-siliconcloud-trace-id', 'x-request-id', 'server', 'content-type', 'via', 'date']) {
         const value = response.headers.get(name)
@@ -77,7 +79,12 @@ export function guardFetch(originalFetch, route, policy, sink) {
       reader?.cancel().catch(() => {})
       const bytes = new Uint8Array(size)
       chunks.reduce((offset, chunk) => { bytes.set(chunk, offset); return offset + chunk.length }, 0)
-      const bodyHead = new TextDecoder().decode(new TextEncoder().encode(mask(new TextDecoder().decode(bytes))).subarray(0, 300))
+      let bodyHead = new TextDecoder().decode(new TextEncoder().encode(mask(new TextDecoder().decode(bytes))).subarray(0, 300), { stream: true })
+      for (let length = secret.length - 1; length >= 4; length--) {
+        if (!bodyHead.endsWith(secret.slice(0, length))) continue
+        bodyHead = `${bodyHead.slice(0, -length)}[已遮蔽]`
+        break
+      }
       sink.modelRequests.push({ path: url.pathname, status: response.status, ms, headers, bodyHead, ...(bodyError ? { bodyError } : {}) })
     }
     if ([301, 302, 303, 307, 308].includes(response.status)) {

@@ -262,3 +262,41 @@ it('密钥跨在两段响应体之间时也整段打码，不漏前缀', async (
     await closeServer(server)
   }
 })
+
+it('响应体停在密钥中间时，残留的密钥前缀同样打码', async () => {
+  const server = await serve((request, response) => { response.writeHead(500, { 'content-type': 'text/plain' }); response.write('echo sk-test-sec') })
+  try {
+    const sink = { externalRequests: [], modelRequests: [] }
+    const realOrigin = `http://127.0.0.1:${server.address().port}`
+    await guardFetch(fetch, fetchRoute, { fakePort: null, realOrigin }, sink)(`${realOrigin}/v1/chat/completions`,
+      { headers: { Authorization: 'Bearer sk-test-secret' } })
+    assert.deepEqual([sink.modelRequests[0].bodyHead, sink.modelRequests[0].bodyError], ['echo [已遮蔽]', 'timeout'])
+  } finally {
+    await closeServer(server)
+  }
+})
+
+it('响应体开头按字节截断时不切坏多字节字符', async () => {
+  const server = await serve((request, response) => { response.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' }); response.end(`a${'服务繁忙'.repeat(100)}`) })
+  try {
+    const sink = { externalRequests: [], modelRequests: [] }
+    const realOrigin = `http://127.0.0.1:${server.address().port}`
+    await guardFetch(fetch, fetchRoute, { fakePort: null, realOrigin }, sink)(`${realOrigin}/v1/chat/completions`)
+    assert.equal(sink.modelRequests[0].bodyHead, `a${'服务繁忙'.repeat(24)}服务繁`)
+  } finally {
+    await closeServer(server)
+  }
+})
+
+it('响应体以 JSON 转义形式回显密钥时同样打码', async () => {
+  const server = await serve((request, response) => { response.writeHead(401, { 'content-type': 'application/json' }); response.end('{"key":"sk-a\\/b\\"c"}') })
+  try {
+    const sink = { externalRequests: [], modelRequests: [] }
+    const realOrigin = `http://127.0.0.1:${server.address().port}`
+    await guardFetch(fetch, fetchRoute, { fakePort: null, realOrigin }, sink)(`${realOrigin}/v1/chat/completions`,
+      { headers: { Authorization: 'Bearer sk-a/b"c' } })
+    assert.equal(sink.modelRequests[0].bodyHead, '{"key":"[已遮蔽]"}')
+  } finally {
+    await closeServer(server)
+  }
+})
