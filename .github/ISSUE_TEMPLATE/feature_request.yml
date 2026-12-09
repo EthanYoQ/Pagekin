@@ -9,7 +9,7 @@ body:
     attributes:
       value: |
         请说明要解决的问题和期望的变化。这是公开页面，请勿粘贴 API Key、完整小说正文或个人隐私信息。
-        Explain the problem and the expected change. Remove keys, personal details and private drafts.
+        This page is public. Explain the problem and expected change. Remove API keys, tokens, full manuscript text and personal details.
 
   - type: textarea
     id: problem

@@ -9,7 +9,7 @@ body:
     attributes:
       value: |
         感谢反馈！请尽量描述清楚遇到的问题。这是公开页面，请勿粘贴 API Key、Token、完整小说正文或个人隐私信息。
-        This is public. Remove API keys, private paths, personal details and unpublished manuscripts.
+        This page is public. Use an invented example. Remove API keys, tokens, private paths, personal details and full manuscript text.
 
   - type: input
     id: app-version
