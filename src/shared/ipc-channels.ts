@@ -72,6 +72,7 @@ import type {
 } from './chapter-deletion'
 import type { FinalizationRepairOnOpen } from './finalization-repair'
 import type { ReopenChapterRequest, ReopenChapterResult, ReplacementImpact } from './chapter-reopen'
+import type { WritingStatsSnapshot } from './writing-stats'
 import type {
   ImportRunChapterSnapshot,
   ImportRunEffectCommitResult,
@@ -163,6 +164,14 @@ export interface StageNotice { title: string; body: string }
 
 export interface WindowEvents {
   'window:close-requested': { requestId: string }
+}
+
+export interface WritingStatsChannels {
+  'writing-stats:read': { args: []; return: WritingStatsSnapshot }
+}
+
+export interface WritingStatsEvents {
+  'writing-stats:changed': WritingStatsSnapshot
 }
 
 export interface OfficialHomepageChannels {
@@ -1316,8 +1325,8 @@ export interface MCPChannels {
   'mcp:get-config-path': { args: []; return: string }
 }
 
-export type AllInvokeChannels = LegacyRosterGenerationChannels & CharacterAvatarChannels & CloudBackupChannels & GraphGenerationChannels & FinalizationGenerationChannels & EditorInlineGenerationChannels & ImportGenerationChannels & ReviewRevisionGenerationInvokeChannels & FinalizedCharacterGenerationChannels & CharacterProposalChannels & GenerationOwnerChannels & StartupChannels & WindowChannels & OfficialHomepageChannels & ModelProviderResourceChannels & ConfigChannels & UpdateChannels & ProjectChannels & FileChannels & AppDataChannels & LLMChannels & DatabaseChannels & KnowledgeBaseChannels & ChapterLifecycleChannels & ImportChannels & MCPChannels
-export type AllEventChannels = GenerationOwnerEvents & UpdateStateEvents & WindowEvents & PortableExportEvents
+export type AllInvokeChannels = LegacyRosterGenerationChannels & CharacterAvatarChannels & CloudBackupChannels & GraphGenerationChannels & FinalizationGenerationChannels & EditorInlineGenerationChannels & ImportGenerationChannels & ReviewRevisionGenerationInvokeChannels & FinalizedCharacterGenerationChannels & CharacterProposalChannels & GenerationOwnerChannels & StartupChannels & WindowChannels & OfficialHomepageChannels & ModelProviderResourceChannels & ConfigChannels & UpdateChannels & ProjectChannels & FileChannels & AppDataChannels & LLMChannels & DatabaseChannels & KnowledgeBaseChannels & ChapterLifecycleChannels & ImportChannels & MCPChannels & WritingStatsChannels
+export type AllEventChannels = GenerationOwnerEvents & UpdateStateEvents & WindowEvents & PortableExportEvents & WritingStatsEvents
 
 export type InvokeChannel = keyof AllInvokeChannels
 
