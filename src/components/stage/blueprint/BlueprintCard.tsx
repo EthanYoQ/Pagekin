@@ -175,11 +175,6 @@ function BridgeFields({ blueprint, previous, onField }: Pick<BlueprintCardProps,
         {BLUEPRINT_BRIDGE_FIELDS.map(field => (
           <div key={field.key} className="stage-bp-field">
             <label htmlFor={`${id}-${field.key}`}>{say(field.label)} <em>{say(field.hint)}</em></label>
-            {field.key === 'startState' && carried && (
-              <Button variant="text" size="sm" className="stage-bp-carry" onClick={() => onField('startState', carried.endState)}>
-                {text(`沿用第 ${carried.chapterNumber} 章的终点`, `Use the end of chapter ${carried.chapterNumber}`, `第${carried.chapterNumber}章の終わりを引き継ぐ`)}
-              </Button>
-            )}
             {field.key === 'povCharacter' ? (
               <select id={`${id}-${field.key}`} className="stage-bp-pov" value={pov} onChange={event => onField('povCharacter', event.target.value)}>
                 <option value="">{say(field.placeholder)}</option>
@@ -191,6 +186,11 @@ function BridgeFields({ blueprint, previous, onField }: Pick<BlueprintCardProps,
             ) : (
               <textarea id={`${id}-${field.key}`} className="stage-bp-ctl" rows={1} value={blueprint[field.key] ?? ''}
                 placeholder={say(field.placeholder)} onChange={event => onField(field.key, event.target.value)} />
+            )}
+            {field.key === 'startState' && carried && (
+              <Button variant="text" size="sm" className="stage-bp-carry" onClick={() => onField('startState', carried.endState)}>
+                {text(`沿用第 ${carried.chapterNumber} 章的终点`, `Use the end of chapter ${carried.chapterNumber}`, `第${carried.chapterNumber}章の終わりを引き継ぐ`)}
+              </Button>
             )}
           </div>
         ))}
