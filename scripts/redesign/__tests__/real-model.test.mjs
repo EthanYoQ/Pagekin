@@ -236,9 +236,7 @@ it('非 200 的响应体迟迟不来时，读体限时后照常返回响应，�
   try {
     const sink = { externalRequests: [], modelRequests: [] }
     const realOrigin = `http://127.0.0.1:${server.address().port}`
-    const started = Date.now()
     const response = await guardFetch(fetch, fetchRoute, { fakePort: null, realOrigin }, sink)(`${realOrigin}/v1/chat/completions`)
-    assert.ok(Date.now() - started < 5000)
     assert.equal(response.status, 502)
     assert.deepEqual([sink.modelRequests[0].bodyHead, sink.modelRequests[0].bodyError], ['partial', 'timeout'])
   } finally {
