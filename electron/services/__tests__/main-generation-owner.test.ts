@@ -47,7 +47,7 @@ import type { GenerationRunServiceDependencies } from '../generation-run-service
 import { getProjectDb, getCurrentProjectPath } from '../../database'
 import { ProjectClearRepository } from '../../repositories/project-clear-repository'
 import { CANONICAL_PROJECT_DIRECTORY } from '../../../src/shared/project-format'
-import { BlueprintRepository, type BlueprintRangeCommitRequest } from '../../repositories/blueprint-repository'
+import { BlueprintRepository, type BlueprintData, type BlueprintRangeCommitRequest } from '../../repositories/blueprint-repository'
 import { CharacterRosterRepository, commitCharacterIdentities, refreshCharacterIdentityProjection } from '../../repositories/character-roster-repository'
 import { readContinuityNodesWithCurrentNames } from '../../repositories/character-continuity-repository'
 import { commitAuthorCharacterRoster } from '../character-roster-author'
@@ -955,6 +955,44 @@ describe('explicit planning recovery with real SQLite', () => {
     finally { write.mockRestore() }
     expect(BlueprintRepository.getAll()).toEqual(before)
     expect(f.db.prepare('SELECT COUNT(*) FROM blueprint_commit_operations').pluck().get()).toBe(0)
+  })
+  describe('恢复稿保存时衔接字段以谁为准', () => {
+    const truncatedCandidate = (items: object[]) => JSON.stringify({ blueprints: items }).slice(0, -2) + ',{"chapterNumber":3,"title":"未完'
+    const recover = async (settled: BlueprintData[], candidate: object[]) => {
+      const raw = truncatedCandidate(candidate)
+      const f = fixture(vi.fn<GenerationRunServiceDependencies['dispatch']>(async (_request, options) => { options.onVisible({ kind: 'delta', text: raw }); return { finishReason: 'length', usage: null } }))
+      for (const item of settled) BlueprintRepository.upsert(item, f.db)
+      const run = f.owner.begin(directorySelection(f))
+      await f.owner.execute({ handle: run.handle, invocationNonce: 'failed', task: { ...task, purpose: 'chapter-blueprint-directory', output: 'structured-data' } })
+      const leaseEpoch = f.owner.readContext(run.handle).blueprintRecovery!.leaseEpoch
+      const save = (authored: object[], operationId: string) => f.db.transaction(() => f.owner.commitBlueprintAuthorEdit({ mode: 'replace-range', operationId, startChapter: 1, endChapter: 3,
+        blueprints: parseTextBlueprintsStrict(JSON.stringify(authored), 1, 3, shown('zh-CN'), 'author'), authorRecovery: { sourceHandle: run.handle, leaseEpoch } })).immediate()
+      const saved = (chapterNumber: number) => BlueprintRepository.getAll(f.db).find(item => item.chapterNumber === chapterNumber)
+      return { f, run, save, saved }
+    }
+    it('恢复稿里模型改写了库里已定的「本章不要写」，作者只改标题就保存，库里已定的值不被换掉', async () => {
+      const candidate = [blueprint(1), { ...blueprint(2), mustAvoid: '模型：本章不写反派' }]
+      const { save, saved } = await recover([{ ...blueprint(2), mustAvoid: '作者：本章不揭示信的来历' }], candidate)
+      save([{ ...candidate[0]!, title: '作者改的标题' }, candidate[1]!, blueprint(3)], 'author-title-only')
+      expect(saved(1)?.title).toBe('作者改的标题')
+      expect(saved(2)?.mustAvoid).toBe('作者：本章不揭示信的来历')
+    })
+    it('saves the bridge fields the author corrected in the recovery draft over the stored ones and keeps those left empty', async () => {
+      const settled = { ...blueprint(2), startState: '库里的起点', endState: '库里的终点', mustAvoid: '库里的禁区' }
+      const modelChapter2 = { ...blueprint(2), startState: '模型的起点', endState: '模型的终点', mustAvoid: '模型的禁区' }
+      const { f, run, save, saved } = await recover([settled], [blueprint(1), modelChapter2])
+      const authored = [blueprint(1), { ...modelChapter2, startState: '', endState: '作者改过的终点', mustAvoid: '作者改过的禁区' }, blueprint(3)]
+      save(authored, 'author-corrected-bridge')
+      expect(saved(2)).toMatchObject({ startState: '库里的起点', endState: '作者改过的终点', mustAvoid: '作者改过的禁区' })
+      expect(f.owner.readContext(run.handle).blueprintRecovery).toMatchObject({ writeState: 'author-saved' })
+      expect(save(authored, 'author-corrected-bridge').idempotent).toBe(true)
+      expect(saved(2)).toMatchObject({ endState: '作者改过的终点', mustAvoid: '作者改过的禁区' })
+    })
+    it('候选原文里这一章解析不出时，作者提交的不同值不换掉库里已定的值，库里空着的项照常写入', async () => {
+      const { save, saved } = await recover([{ ...blueprint(3), mustAvoid: '作者：第三章不写决战' }], [blueprint(1), blueprint(2)])
+      save([blueprint(1), blueprint(2), { ...blueprint(3), mustAvoid: '恢复稿里改的禁区', endState: '恢复稿里写的终点' }], 'author-unparsed-chapter')
+      expect(saved(3)).toMatchObject({ mustAvoid: '作者：第三章不写决战', endState: '恢复稿里写的终点' })
+    })
   })
 })
 
