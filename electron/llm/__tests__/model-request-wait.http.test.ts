@@ -23,7 +23,7 @@ const LATE_MS = 3_000
 
 const servers: Server[] = []
 let Agent: AgentClass
-let previousDispatchers: Array<Dispatcher | undefined>
+let previousDispatchers: [Dispatcher | undefined, Dispatcher | undefined]
 
 const globalDispatcher = () => (globals[GLOBAL_DISPATCHER] ?? globals[LEGACY_GLOBAL_DISPATCHER])!
 
