@@ -593,6 +593,15 @@ describe('蓝图阶段', () => {
       expect(page.getByRole('button', { name: /沿用第/ }).elements()).toHaveLength(0)
     })
 
+    it('中间缺章时不拿更早一章的终点当上一章', async () => {
+      stored = [{ ...blueprint(1, '旧港'), endState: '林岚在旧港登船' }, blueprint(3, '灯室')]
+      await renderPage()
+      await act(async () => page.getByRole('button', { name: /^3\D/ }).click())
+      await toggle()
+      await expect.element(page.getByRole('textbox', { name: /^本章起点/ })).toBeVisible()
+      expect(page.getByRole('button', { name: /沿用第/ }).elements()).toHaveLength(0)
+    })
+
     it('填过的章默认展开，清空内容时不收起；切到别的章再回来值还在', async () => {
       stored = [blueprint(1, '旧港'), { ...blueprint(2, '北堤'), mustAvoid: '守塔人不露面' }, blueprint(3, '灯室')]
       await renderPage()

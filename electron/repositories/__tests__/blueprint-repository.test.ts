@@ -694,6 +694,18 @@ describe('BlueprintRepository chapter bridge fields', () => {
     }
   })
 
+  it('stores a field holding only whitespace as empty', () => {
+    const db = createBlueprintDb()
+    vi.mocked(getProjectDb).mockReturnValue(db)
+    try {
+      BlueprintRepository.upsert({ ...blueprintFor(1), startState: '  ', mustAvoid: '\n', povCharacter: bridge.povCharacter })
+      expect(db.prepare('SELECT start_state, end_state, must_avoid, pov_character FROM blueprints WHERE chapter_number = 1').get())
+        .toEqual({ start_state: '', end_state: '', must_avoid: '', pov_character: bridge.povCharacter })
+    } finally {
+      db.close()
+    }
+  })
+
   it('keeps what the author filled when the AI regenerates the range, while the author text in the request still wins', () => {
     const db = createBlueprintDb()
     vi.mocked(getProjectDb).mockReturnValue(db)
