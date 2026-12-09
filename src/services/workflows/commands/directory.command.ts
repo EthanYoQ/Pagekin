@@ -244,6 +244,7 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
     const writingLanguage = workflowWritingLanguage(context)
     const architecture = context.data.architecture as string
     const existingBlueprints = (context.data.existingBlueprints || []) as ChapterBlueprint[]
+    const existingBridges = (context.data.existingBridges || []) as ({ chapterNumber: number } & BlueprintBridge)[]
     const { expectedProjectPath, novelConfig } = this.projectSnapshot
     const modelFacts = localizeNovelConfigFacts(novelConfig, writingLanguage)
     const totalChapters = novelConfig.totalChapters
@@ -294,7 +295,7 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
     let activeRange = { startChapter, endChapter }
     const bridgeContract = (validatedPrefix: readonly ChapterBlueprint[], items: readonly number[]) => {
       const settled = new Map<number, BlueprintBridge>()
-      for (const item of [...validatedPrefix, ...existingBlueprints]) {
+      for (const item of [...validatedPrefix, ...existingBlueprints, ...existingBridges]) {
         settled.set(item.chapterNumber, { ...settled.get(item.chapterNumber), ...filledBlueprintBridge(item) })
       }
       const before = items[0]! - 1

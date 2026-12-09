@@ -208,11 +208,12 @@ describe('blueprint semantic contract', () => {
     )).toThrow(/code=duplicate_item path=blueprints/u)
   })
 
-  it('作者载荷带着前后衔接字段，缺省为空，不是文字就拒收', () => {
+  it('作者载荷带着前后衔接字段，缺省为空；恢复稿里模型写成列表的照收，写错的只丢这一项', () => {
     const bridge = { startState: '林岚刚收到密信', endState: '林岚决定连夜出城', mustAvoid: '不要写兄长的下落', povCharacter: '林岚' }
     expect(decodeBlueprintAuthorPayload([validBlueprint(bridge)], [1])[0]).toMatchObject(bridge)
     expect(decodeBlueprintAuthorPayload([validBlueprint()], [1])[0]).toMatchObject({ startState: '', endState: '', mustAvoid: '', povCharacter: '' })
-    expect(() => decodeBlueprintAuthorPayload([validBlueprint({ mustAvoid: 3 })], [1])).toThrow(/code=invalid_type path=blueprints\[0\]\.mustAvoid/u)
+    expect(decodeBlueprintAuthorPayload([validBlueprint({ startState: '林岚刚收到密信', endState: 3, mustAvoid: ['不要写兄长的下落', '周砚不露面'], povCharacter: '陌生人' })], [1])[0])
+      .toMatchObject({ startState: '林岚刚收到密信', endState: '', mustAvoid: '不要写兄长的下落\n周砚不露面', povCharacter: '' })
   })
 
   it('AI 产出的衔接字段随蓝图解出；没有、写错或视角人物不在出场人物里时只丢这一项，蓝图照常通过', () => {
@@ -221,7 +222,8 @@ describe('blueprint semantic contract', () => {
     expect(decodeBlueprintSemanticPayload([validBlueprint({ start_state: '林岚刚收到密信', must_avoid: ['不要写兄长的下落', ' ', '周砚不露面'] })], [1])[0])
       .toMatchObject({ startState: '林岚刚收到密信', mustAvoid: '不要写兄长的下落\n周砚不露面' })
 
-    const [dropped] = decodeBlueprintSemanticPayload([validBlueprint({ endState: 3, mustAvoid: ' ', povCharacter: '陌生人' })], [1])
+    const [dropped] = decodeBlueprintSemanticPayload([validBlueprint({ startState: '林岚刚收到密信', endState: 3, mustAvoid: ' ', povCharacter: '陌生人' })], [1])
+    expect(dropped!.startState).toBe('林岚刚收到密信')
     expect(dropped).not.toHaveProperty('endState')
     expect(dropped).not.toHaveProperty('mustAvoid')
     expect(dropped).not.toHaveProperty('povCharacter')

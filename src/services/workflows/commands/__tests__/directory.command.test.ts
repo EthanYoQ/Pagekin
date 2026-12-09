@@ -720,7 +720,7 @@ describe('GenerateDirectoryCommand', () => {
       })) }), prompts.length, 'stop')
     })
     const context = workflowContext()
-    context.data.existingBlueprints = [blueprint(6, { mustAvoid: '作者：本章不揭示信的来历' })]
+    context.data.existingBridges = [{ chapterNumber: 6, mustAvoid: '作者：本章不揭示信的来历' }]
     const command = new GenerateDirectoryCommand(
       { mode: 'full', count: 7 },
       { ...projectSnapshot, novelConfig: { ...projectSnapshot.novelConfig, totalChapters: 7 } },
