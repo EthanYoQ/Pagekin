@@ -15,14 +15,22 @@ type AgentOptions = {
 }
 type AgentClass = new (options: AgentOptions) => Dispatcher
 
-const GLOBAL_DISPATCHER = Symbol.for('undici.globalDispatcher.1')
-const globals = globalThis as unknown as Record<symbol, Dispatcher>
+const GLOBAL_DISPATCHER = Symbol.for('undici.globalDispatcher.2')
+const LEGACY_GLOBAL_DISPATCHER = Symbol.for('undici.globalDispatcher.1')
+const globals = globalThis as unknown as Record<symbol, Dispatcher | undefined>
 const TRANSPORT_DEFAULT_MS = 1_000
 const LATE_MS = 3_000
 
 const servers: Server[] = []
 let Agent: AgentClass
-let previousDispatcher: Dispatcher
+let previousDispatchers: Array<Dispatcher | undefined>
+
+const globalDispatcher = () => (globals[GLOBAL_DISPATCHER] ?? globals[LEGACY_GLOBAL_DISPATCHER])!
+
+function installGlobalDispatcher(dispatcher: Dispatcher | undefined, legacy = dispatcher) {
+  globals[GLOBAL_DISPATCHER] = dispatcher
+  globals[LEGACY_GLOBAL_DISPATCHER] = legacy
+}
 
 const transportDefaults = (extra: Partial<AgentOptions> = {}) =>
   new Agent({ headersTimeout: TRANSPORT_DEFAULT_MS, bodyTimeout: TRANSPORT_DEFAULT_MS, ...extra })
@@ -30,17 +38,17 @@ const transportDefaults = (extra: Partial<AgentOptions> = {}) =>
 beforeAll(async () => {
   const origin = await listen(createServer((_req, res) => res.end('ok')))
   await (await fetch(origin)).text()
-  Agent = globals[GLOBAL_DISPATCHER].constructor as AgentClass
+  Agent = globalDispatcher().constructor as AgentClass
 })
 
 beforeEach(() => {
-  previousDispatcher = globals[GLOBAL_DISPATCHER]
-  globals[GLOBAL_DISPATCHER] = transportDefaults()
+  previousDispatchers = [globals[GLOBAL_DISPATCHER], globals[LEGACY_GLOBAL_DISPATCHER]]
+  installGlobalDispatcher(transportDefaults())
 })
 
 afterEach(async () => {
-  const replaced = globals[GLOBAL_DISPATCHER]
-  globals[GLOBAL_DISPATCHER] = previousDispatcher
+  const replaced = globalDispatcher()
+  installGlobalDispatcher(...previousDispatchers)
   await replaced.destroy()
   await Promise.all(servers.splice(0).map(server => new Promise<void>(resolve => {
     server.closeAllConnections()
@@ -57,13 +65,14 @@ async function listen(server: Server): Promise<string> {
 }
 
 function upstream(handler: (res: ServerResponse) => void) {
-  const closed: Promise<void>[] = []
+  let arrived: (request: { socketClosed: Promise<void> }) => void = () => {}
+  const firstRequest = new Promise<{ socketClosed: Promise<void> }>(resolve => { arrived = resolve })
   const server = createServer((req, res) => {
-    closed.push(new Promise(resolve => req.socket.once('close', () => resolve())))
+    arrived({ socketClosed: new Promise(resolve => req.socket.once('close', () => resolve())) })
     req.resume()
     req.on('end', () => handler(res))
   })
-  return { server, closed }
+  return { server, firstRequest }
 }
 
 function profile(protocol: ModelProtocol, baseUrl: string): ModelProfile {
@@ -115,49 +124,54 @@ describe('模型生成请求等得过传输层的默认超时', () => {
     expect(await outcome(profile('openai', `${origin}/v1`), 'generateStream')).toBe('done 第三十六章：雨夜')
   }, 20_000)
 
-  it.each(MODEL_PROTOCOLS.flatMap(protocol => (['generate', 'generateStream'] as const).map(mode => [protocol, mode] as const)))(
-    '%s %s：响应头来得比默认超时晚，结果与立刻回应时相同',
-    async (protocol, mode) => {
+  it('四种协议的 generate 与 generateStream：响应头来得比默认超时晚，结果与立刻回应时相同', async () => {
+    const cases = MODEL_PROTOCOLS.flatMap(protocol => (['generate', 'generateStream'] as const).map(mode => ({ protocol, mode })))
+    const results = await Promise.all(cases.map(async ({ protocol, mode }) => {
       let delay = 0
       const model = profile(protocol, await listen(upstream(res => { setTimeout(() => busy(res), delay) }).server))
-
       const immediate = await outcome(model, mode)
       delay = LATE_MS
-      const late = await outcome(model, mode)
+      return { name: `${protocol} ${mode}`, immediate, late: await outcome(model, mode) }
+    }))
 
-      expect(immediate).toMatch(/^error /u)
-      expect(late).toBe(immediate)
-    },
-    20_000,
-  )
+    expect(results.filter(result => !result.immediate.startsWith('error '))).toEqual([])
+    expect(results.map(({ name, late }) => ({ name, result: late }))).toEqual(results.map(({ name, immediate }) => ({ name, result: immediate })))
+  }, 20_000)
 
   it('「网络代理」等设置换掉全局连接方式后，生成请求仍走它，并同样等得过默认超时', async () => {
     const target = new URL(await listen(upstream(res => void slowOpenAIStream(res)).server))
     const routed: string[] = []
-    await globals[GLOBAL_DISPATCHER].destroy()
-    globals[GLOBAL_DISPATCHER] = transportDefaults({
+    await globalDispatcher().destroy()
+    installGlobalDispatcher(transportDefaults({
       connect: (options, done) => {
         routed.push(`${options.hostname}:${options.port}`)
         const socket = connect(Number(target.port), target.hostname)
         socket.once('connect', () => done(null, socket))
         socket.once('error', error => done(error, null))
       },
-    })
+    }))
 
     expect(await outcome(profile('openai', 'http://slow-model.invalid:8080/v1'), 'generateStream')).toBe('done 第三十六章：雨夜')
     expect(routed).toEqual(['slow-model.invalid:8080'])
   }, 20_000)
 
   it('取消后挂起中的生成请求结束，并关闭到模型服务的连接', async () => {
-    const { server, closed } = upstream(() => {})
+    const { server, firstRequest } = upstream(() => {})
     const model = profile('openai', `${await listen(server)}/v1`)
     const controller = new AbortController()
-    const failed = outcome(model, 'generateStream', controller.signal)
-    while (closed.length === 0) await wait(10)
+    try {
+      const failed = outcome(model, 'generateStream', controller.signal)
+      const { socketClosed } = await Promise.race([
+        firstRequest,
+        failed.then(result => { throw new Error(`请求没到模型服务就结束了：${result}`) }),
+      ])
 
-    controller.abort()
+      controller.abort()
 
-    expect(await failed).toMatch(/^error /u)
-    await closed[0]
+      expect(await failed).toMatch(/^error /u)
+      await socketClosed
+    } finally {
+      controller.abort()
+    }
   }, 20_000)
 })
