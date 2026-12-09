@@ -71,6 +71,32 @@ export function withFilledBlueprintBridge<T extends BlueprintBridge>(value: T): 
   return result
 }
 
+export function withoutBlueprintBridge<T extends BlueprintBridge>(value: T): Omit<T, BlueprintBridgeField> {
+  const result = { ...value }
+  for (const { key } of BLUEPRINT_BRIDGE_FIELDS) delete result[key]
+  return result
+}
+
 export function hasBlueprintBridge(source: BlueprintBridge): boolean {
   return BLUEPRINT_BRIDGE_FIELDS.some(({ key }) => Boolean(source[key]?.trim()))
+}
+
+export type SettledBridges = ReadonlyMap<number, BlueprintBridge>
+
+export function settledBridgesOf(stored: readonly ({ chapterNumber: number } & BlueprintBridge)[]): SettledBridges {
+  return new Map(stored.flatMap(item => hasBlueprintBridge(item) ? [[item.chapterNumber, filledBlueprintBridge(item)] as const] : []))
+}
+
+export type BridgeOrigin = 'author' | 'model' | 'unknown'
+export type BridgeOrigins = Readonly<Record<BlueprintBridgeField, BridgeOrigin>>
+
+export function recoveryBridgeOrigins(submitted: BlueprintBridge, model: BlueprintBridge | undefined): BridgeOrigins {
+  return Object.fromEntries(BLUEPRINT_BRIDGE_FIELDS.map(({ key }) => [key,
+    !model ? 'unknown' : (submitted[key]?.trim() ?? '') === (model[key]?.trim() ?? '') ? 'model' : 'author',
+  ])) as BridgeOrigins
+}
+
+export function withSettledBridge<T extends BlueprintBridge>(item: T, settled: BlueprintBridge | undefined, origins?: BridgeOrigins): T {
+  const authored = BLUEPRINT_BRIDGE_FIELDS.flatMap(({ key }) => origins?.[key] === 'author' ? [[key, item[key]] as const] : [])
+  return { ...withFilledBlueprintBridge(item), ...filledBlueprintBridge(settled ?? {}), ...filledBlueprintBridge(Object.fromEntries(authored)) }
 }

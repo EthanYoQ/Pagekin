@@ -10,7 +10,7 @@ import { proveCharacterProposal } from '../services/generation-character-proposa
 import { GenerationRunRepository } from './generation-run-repository'
 import { importBlueprintBatchCommitted, prepareImportsForBlueprintClearWithinTransaction } from './import-run-repository'
 import type { BlueprintNewCharacterCandidate } from '../../src/shared/blueprint-semantic-contract'
-import { BLUEPRINT_BRIDGE_FIELDS, filledBlueprintBridge, withFilledBlueprintBridge, type BlueprintBridge } from '../../src/shared/blueprint-bridge-fields'
+import { BLUEPRINT_BRIDGE_FIELDS, filledBlueprintBridge, withFilledBlueprintBridge, withSettledBridge, type BlueprintBridge, type BridgeOrigins } from '../../src/shared/blueprint-bridge-fields'
 
 export interface BlueprintRow {
     chapter_number: number
@@ -426,13 +426,12 @@ const AUTHOR_FIELD_GROUPS = [
     { content: 'notes', companions: ['notesUpdatedAt'] },
 ] as const
 
-function withExistingAuthorFields(blueprint: BlueprintData, existing: BlueprintData | undefined): BlueprintData {
+function withExistingAuthorFields(blueprint: BlueprintData, existing: BlueprintData | undefined, bridgeOrigins: BridgeOrigins | undefined): BlueprintData {
     const authorFields = AUTHOR_FIELD_GROUPS.flatMap(({ content, companions }) => {
         const source = blueprint[content] ? blueprint : existing
         return [content, ...companions].map(key => [key, source?.[key] || ''] as const)
     })
-    const bridge = { ...filledBlueprintBridge(existing ?? {}), ...filledBlueprintBridge(blueprint) }
-    return { ...withFilledBlueprintBridge(blueprint), ...Object.fromEntries(authorFields), ...bridge }
+    return { ...withSettledBridge(blueprint, existing, bridgeOrigins), ...Object.fromEntries(authorFields) }
 }
 
 function samePersistedBlueprint(left: BlueprintData, right: BlueprintData): boolean {
@@ -600,6 +599,7 @@ export class BlueprintRepository {
         assertGenerationSources?: () => void,
         db = requireProjectDb(),
         fill: 'replace' | 'fill-empty' = 'replace',
+        bridgeOrigins: ReadonlyMap<number, BridgeOrigins> = new Map(),
     ): BlueprintRangeCommitReceipt {
         assertExactRange(request)
         ensureBlueprintCommitSchema(db)
@@ -630,7 +630,7 @@ export class BlueprintRepository {
             const blueprints = request.blueprints.map(blueprint => (
                 kept(blueprint.chapterNumber)
                     ? existingByChapter.get(blueprint.chapterNumber)!
-                    : withExistingAuthorFields(blueprint, existingByChapter.get(blueprint.chapterNumber))
+                    : withExistingAuthorFields(blueprint, existingByChapter.get(blueprint.chapterNumber), bridgeOrigins.get(blueprint.chapterNumber))
             ))
             for (const blueprint of blueprints) {
                 if (!kept(blueprint.chapterNumber)) BlueprintRepository.upsert(blueprint, db)
