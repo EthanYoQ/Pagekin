@@ -134,6 +134,29 @@ describe('顶栏今日字数', () => {
     await typeGoal('3000')
     expect(trigger().textContent).toBe('今日 0 / 2,000 字')
     expect(popover()!.querySelector('[role="alert"]')!.textContent).toBe('目标没能保存，已恢复原来的目标。请稍后再改一次。')
+    expect(goalInput().value).toBe('2000')
+    await act(async () => userEvent.keyboard('{Escape}'))
+    await act(async () => trigger().click())
+    expect(popover()!.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it('连续输入时先发的保存晚回来，不覆盖后输入的目标，也不报错', async () => {
+    goal = 2000
+    const pending = new Map<number, (result: { success: boolean }) => void>()
+    invoke.mockImplementation((channel: string, payload?: { dailyWordGoal?: number }) => {
+      if (channel === 'writing-stats:read') return Promise.resolve(stats)
+      if (channel === 'config:get') return Promise.resolve({ dailyWordGoal: goal })
+      if (channel === 'config:set') return new Promise(resolve => pending.set(payload!.dailyWordGoal!, resolve))
+      return Promise.resolve(undefined)
+    })
+    await mount()
+    await act(async () => trigger().click())
+    await typeGoal('3')
+    await typeGoal('30')
+    await act(async () => pending.get(30)!({ success: true }))
+    await act(async () => pending.get(3)!({ success: false }))
+    expect(trigger().textContent).toBe('今日 0 / 30 字')
+    expect(popover()!.querySelector('[role="alert"]')).toBeNull()
   })
 
   it('输了没生效的目标后按 Esc 关掉，再打开显示的是已存的目标', async () => {
