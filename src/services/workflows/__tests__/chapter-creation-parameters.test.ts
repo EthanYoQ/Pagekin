@@ -40,7 +40,7 @@ describe('chapter creation parameters', () => {
 
   it('carries the blueprint hook from the write popover into the chapter, and leaves it out when empty', () => {
     const base = {
-      projectPath: 'C:\novels\hook', chapterNumber: 2, title: '第二章', role: '发展', purpose: '', keyEvents: '',
+      projectPath: 'C:/novels/hook', chapterNumber: 2, title: '第二章', role: '发展', purpose: '', keyEvents: '',
       characters: '', userGuidance: '', knowledgeQueryHint: '', wordsTarget: 2000 as const, defaultWordsTarget: 2000,
     }
     expect(createChapterInfoFromDialogInput({ ...base, suspenseHook: '门外传来敲门声' }).suspenseHook).toBe('门外传来敲门声')

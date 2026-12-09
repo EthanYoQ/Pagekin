@@ -1,6 +1,7 @@
 import type { ChapterWritePrefill } from '../stores/layout-store'
+import { filledBlueprintBridge, type BlueprintBridge } from '../shared/blueprint-bridge-fields'
 
-export interface NextChapterBlueprint {
+export interface NextChapterBlueprint extends BlueprintBridge {
   chapterNumber: number
   title: string
   role: string
@@ -29,5 +30,6 @@ export function getAutoNextChapterPrefill(
     characters: blueprint.characters.join('、'),
     suspenseHook: blueprint.suspenseHook || '',
     userGuidance: blueprint.userGuidance || '',
+    ...filledBlueprintBridge(blueprint),
   }
 }

@@ -12,6 +12,7 @@ import { readConsistencyPreflight, type ConsistencyPreflightResult } from './con
 import { ipc } from './ipc-client'
 import { guardChapterWriting } from './workflow-guards'
 import type { ChapterWritePrefill } from '../stores/layout-store'
+import { filledBlueprintBridge, type BlueprintBridge } from '../shared/blueprint-bridge-fields'
 import { createChapterWorkflow } from './workflows/chapter-workflow'
 import type { ChapterBlueprint } from './workflows/directory-workflow'
 import {
@@ -26,7 +27,7 @@ const READ_FAILED = note(
   '確定済みの章を読み込めなかったため、執筆を開始していません。もう一度お試しください。',
 )
 
-export interface ChapterWriteForm {
+export interface ChapterWriteForm extends BlueprintBridge {
   chapterNumber: number | ''
   title: string
   role: string
@@ -71,10 +72,11 @@ export function blueprintWritePrefill(blueprint: ChapterBlueprint): ChapterWrite
     characters: blueprint.characters.join('、'),
     suspenseHook: blueprint.suspenseHook || '',
     userGuidance: blueprint.userGuidance || '',
+    ...filledBlueprintBridge(blueprint),
   }
 }
 
-export function chapterWriteFormFromPrefill(prefill: Record<string, unknown>, defaultWordsTarget: number): ChapterWriteForm {
+export function chapterWriteFormFromPrefill(prefill: Partial<ChapterWritePrefill> & { chapterNumber?: number }, defaultWordsTarget: number): ChapterWriteForm {
   return {
     chapterNumber: Number(prefill.chapterNumber) || 1,
     title: String(prefill.title || ''),
@@ -86,6 +88,7 @@ export function chapterWriteFormFromPrefill(prefill: Record<string, unknown>, de
     userGuidance: String(prefill.userGuidance || ''),
     knowledgeHint: '',
     wordsTarget: defaultWordsTarget,
+    ...filledBlueprintBridge(prefill),
   }
 }
 
@@ -179,6 +182,7 @@ export async function launchChapterWrite({
         suspenseHook: form.suspenseHook,
         userGuidance: form.userGuidance,
         notes: persisted?.notes ?? '',
+        ...filledBlueprintBridge(form),
       }])
       if (!isProjectSessionCurrent(session)) return { kind: 'stale' }
       if (preflight.findings.length > 0) return { kind: 'preflight', preflight }
@@ -197,15 +201,8 @@ export async function launchChapterWrite({
   if (!frozenGenerationModelId) return { kind: 'blocked', message: unavailableModel }
 
   const workflow = createChapterWorkflow(createChapterInfoFromDialogInput({
+    ...form,
     projectPath,
-    chapterNumber: form.chapterNumber,
-    title: form.title,
-    role: form.role,
-    purpose: form.purpose,
-    keyEvents: form.keyEvents,
-    characters: form.characters,
-    suspenseHook: form.suspenseHook,
-    userGuidance: form.userGuidance,
     knowledgeQueryHint: form.knowledgeHint,
     wordsTarget,
     defaultWordsTarget: wordsPerChapter ?? DEFAULT_CHAPTER_WORDS_TARGET,

@@ -1,10 +1,11 @@
 import { create } from 'zustand'
+import type { BlueprintBridge } from '../shared/blueprint-bridge-fields'
 
 export type SidebarView = 'home' | 'project'
 
 export type SettingsSection = 'appearance' | 'llm' | 'embedding' | 'stage-models' | 'proxy' | 'prompts' | 'skills' | 'backup' | 'about'
 
-export type ChapterWritePrefill = {
+export type ChapterWritePrefill = BlueprintBridge & {
   title: string
   role: string
   purpose: string
