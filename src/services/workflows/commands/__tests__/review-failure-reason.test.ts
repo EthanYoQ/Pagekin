@@ -104,7 +104,7 @@ async function reviewFailureReason(code: ReceiptCode, diagnostics: GenerationTra
   return runFailure(reviewed, shown(locale)).presentation.reason
 }
 
-describe('审稿运行因模型连接失败时的失败提示与 master 逐字相同', () => {
+describe('审稿运行因模型连接失败时的失败提示', () => {
   it.each(CASES)('%s，%s，%s', async (code, _name, locale, diagnostics, expected) => {
     expect(await reviewFailureReason(code, diagnostics, locale)).toBe(expected)
   })
