@@ -10,6 +10,7 @@ import { proveCharacterProposal } from '../services/generation-character-proposa
 import { GenerationRunRepository } from './generation-run-repository'
 import { importBlueprintBatchCommitted, prepareImportsForBlueprintClearWithinTransaction } from './import-run-repository'
 import type { BlueprintNewCharacterCandidate } from '../../src/shared/blueprint-semantic-contract'
+import { BLUEPRINT_BRIDGE_FIELDS, filledBlueprintBridge, withFilledBlueprintBridge, type BlueprintBridge } from '../../src/shared/blueprint-bridge-fields'
 
 export interface BlueprintRow {
     chapter_number: number
@@ -20,13 +21,17 @@ export interface BlueprintRow {
     characters: string | null
     suspense_hook: string | null
     user_guidance: string | null
+    start_state: string
+    end_state: string
+    must_avoid: string
+    pov_character: string
     notes: string | null
     notes_updated_at: string | null
     created_at: string
     updated_at: string
 }
 
-export interface BlueprintData {
+export interface BlueprintData extends BlueprintBridge {
     chapterNumber: number
     title: string
     role: string
@@ -135,6 +140,7 @@ function rowToData(row: BlueprintRow): BlueprintData {
         characters: parseCharacters(row.characters),
         suspenseHook: row.suspense_hook ?? '',
         userGuidance: row.user_guidance ?? '',
+        ...filledBlueprintBridge(Object.fromEntries(BLUEPRINT_BRIDGE_FIELDS.map(({ key, column }) => [key, row[column]]))),
         notes: row.notes ?? '',
         notesUpdatedAt: row.notes_updated_at ?? '',
     }
@@ -206,7 +212,7 @@ function commitPayloadHash(request: BlueprintRangeCommitRequest): string {
         mode: request.mode,
         startChapter: request.startChapter,
         endChapter: request.endChapter,
-        blueprints: request.blueprints,
+        blueprints: request.blueprints.map(withFilledBlueprintBridge),
     }))).digest('hex')
 }
 
@@ -425,7 +431,8 @@ function withExistingAuthorFields(blueprint: BlueprintData, existing: BlueprintD
         const source = blueprint[content] ? blueprint : existing
         return [content, ...companions].map(key => [key, source?.[key] || ''] as const)
     })
-    return { ...blueprint, ...Object.fromEntries(authorFields) }
+    const bridge = { ...filledBlueprintBridge(existing ?? {}), ...filledBlueprintBridge(blueprint) }
+    return { ...withFilledBlueprintBridge(blueprint), ...Object.fromEntries(authorFields), ...bridge }
 }
 
 function samePersistedBlueprint(left: BlueprintData, right: BlueprintData): boolean {
@@ -437,6 +444,7 @@ function samePersistedBlueprint(left: BlueprintData, right: BlueprintData): bool
         && JSON.stringify(left.characters) === JSON.stringify(right.characters)
         && left.suspenseHook === right.suspenseHook
         && left.userGuidance === right.userGuidance
+        && BLUEPRINT_BRIDGE_FIELDS.every(({ key }) => (left[key] ?? '') === (right[key] ?? ''))
         && left.notes === right.notes
         && left.notesUpdatedAt === right.notesUpdatedAt
 }
@@ -533,8 +541,8 @@ export class BlueprintRepository {
         db.prepare(`
       INSERT INTO blueprints (
         chapter_number, title, role, purpose, key_events, characters,
-        suspense_hook, user_guidance, notes, notes_updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        suspense_hook, user_guidance, start_state, end_state, must_avoid, pov_character, notes, notes_updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(chapter_number) DO UPDATE SET
         title = excluded.title,
         role = excluded.role,
@@ -543,6 +551,10 @@ export class BlueprintRepository {
         characters = excluded.characters,
         suspense_hook = excluded.suspense_hook,
         user_guidance = excluded.user_guidance,
+        start_state = excluded.start_state,
+        end_state = excluded.end_state,
+        must_avoid = excluded.must_avoid,
+        pov_character = excluded.pov_character,
         notes = excluded.notes,
         notes_updated_at = excluded.notes_updated_at,
         updated_at = datetime('now')
@@ -555,6 +567,7 @@ export class BlueprintRepository {
             JSON.stringify(data.characters),
             data.suspenseHook,
             data.userGuidance,
+            ...BLUEPRINT_BRIDGE_FIELDS.map(({ key }) => filledBlueprintBridge(data)[key] ?? ''),
             data.notes,
             data.notesUpdatedAt,
         )

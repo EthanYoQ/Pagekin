@@ -63,11 +63,11 @@ async function read(context, channel, ...args) {
   return context.invoke(context.page, channel, ...args, session.projectPath, session)
 }
 
-export async function seedBook(context, { finalized = [], drafts = {}, core: coreFields = {}, characters = [] } = {}) {
+export async function seedBook(context, { finalized = [], drafts = {}, core: coreFields = {}, characters = [], genre = '悬疑', protagonist = {} } = {}) {
   const { app, page, roots, invoke, reload } = context
   await trackOpenedSession(app)
   const created = await invoke(page, 'project:create', { parentGrantId: (await chooseProjectDirectoryGrant(app, page, roots.projects)).grantId,
-    name: BOOK, genre: '悬疑', targetAudience: '成年读者', writingLanguage: 'zh-CN' }, randomUUID(), null)
+    name: BOOK, genre, targetAudience: '成年读者', writingLanguage: 'zh-CN' }, randomUUID(), null)
   assert.equal(created.success, true, created.error)
   const opened = await invoke(page, 'project:open', created.projectPath, randomUUID(), null)
   assert.equal(opened.success, true, opened.error)
@@ -80,7 +80,7 @@ export async function seedBook(context, { finalized = [], drafts = {}, core: cor
     expectedIdentityRevision: roster.identityRevision, schemaVersion: 1, intent: 'manual_edit',
     entries: [{ characterId: `draft:${randomUUID()}`, name: '林岚', role: 'protagonist', gender: '女', age: '28', appearance: '',
       personality: '冷静、执拗', background: '旧港潮汐记录的测绘师。', abilities: '读潮位刻痕', motivation: '查明失踪地图的来源。',
-      relationships: [], arc: '', notes: '' }, ...characters.map(character => ({ characterId: `draft:${randomUUID()}`, gender: '', age: '', appearance: '',
+      relationships: [], arc: '', notes: '', ...protagonist }, ...characters.map(character => ({ characterId: `draft:${randomUUID()}`, gender: '', age: '', appearance: '',
       abilities: '', relationships: [], arc: '', notes: '', ...character }))] }, projectPath, session)).success, true)
   const core = await invoke(page, 'db:project-core-update', { ...STAGE_SAMPLE.core, totalChapters: TOTAL_CHAPTERS, wordsPerChapter: WORDS_PER_CHAPTER, ...coreFields }, projectPath, session)
   assert.equal(core.success, true, core.failure?.code)

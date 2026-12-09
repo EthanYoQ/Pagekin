@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  decodeBlueprintAuthorPayload,
   decodeBlueprintSemanticPayload,
   blueprintSemanticGenerationContract,
   parseBlueprintSemanticResponseText,
@@ -204,5 +205,12 @@ describe('blueprint semantic contract', () => {
       { blueprints: [validBlueprint(), validBlueprint()] },
       [1],
     )).toThrow(/code=duplicate_item path=blueprints/u)
+  })
+
+  it('作者载荷带着前后衔接字段，缺省为空，不是文字就拒收', () => {
+    const bridge = { startState: '林岚刚收到密信', endState: '林岚决定连夜出城', mustAvoid: '不要写兄长的下落', povCharacter: '林岚' }
+    expect(decodeBlueprintAuthorPayload([validBlueprint(bridge)], [1])[0]).toMatchObject(bridge)
+    expect(decodeBlueprintAuthorPayload([validBlueprint()], [1])[0]).toMatchObject({ startState: '', endState: '', mustAvoid: '', povCharacter: '' })
+    expect(() => decodeBlueprintAuthorPayload([validBlueprint({ mustAvoid: 3 })], [1])).toThrow(/code=invalid_type path=blueprints\[0\]\.mustAvoid/u)
   })
 })

@@ -19,6 +19,8 @@ const PAGE_CONTRAST = [
   ['.stage-bp-field > label', 4.5], ['.stage-bp-eyebrow', 3], ['.stage-bp-plan-no', 3], ['.stage-bp-plan-top', 3],
   ['.stage-bp-plan-status', 3], ['.stage-bp-card-status', 3],
   ['.stage-bp-field > label em', 3], ['.stage-bp-role select', 4.5], ['.pi-split .pi-btn', 4.5],
+  ['.stage-bp-bridge > summary', 4.5], ['.stage-bp-bridge > summary em', 3], ['.stage-bp-bridge > summary small', 3],
+  ['.stage-bp-pov', 4.5], ['.stage-bp-carry', 4.5],
 ]
 
 const withKeeperInChapter3 = context => seedStageSample(context, { beforeReload: async ({ page, invoke, path, session }) => {
