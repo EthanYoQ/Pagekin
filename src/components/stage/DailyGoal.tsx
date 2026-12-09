@@ -43,18 +43,32 @@ function useWritingStats(projectPath: string | undefined) {
   return snapshot
 }
 
+const parseGoal = (draft: string | null) => {
+  const parsed = Number(draft)
+  return draft !== null && draft.trim() !== '' && Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= GOAL_LIMIT ? parsed : null
+}
+
 function GoalField({ goal, failed, unit, onCommit }: { goal: number; failed: boolean; unit: string; onCommit: (goal: number) => void }) {
   const text = useLocaleStore(s => s.text)
   const [draft, setDraft] = useState<string | null>(null)
-  const cancelled = useRef(false)
+  const unsaved = useRef<string | null>(null)
   const goalId = useId()
 
-  const finish = () => {
-    const parsed = Number(draft)
-    if (!cancelled.current && draft !== null && draft.trim() !== '' && Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= GOAL_LIMIT) onCommit(parsed)
-    cancelled.current = false
-    setDraft(null)
+  const edit = (value: string | null) => {
+    unsaved.current = value
+    setDraft(value)
   }
+
+  const finish = () => {
+    const parsed = parseGoal(unsaved.current)
+    edit(null)
+    if (parsed !== null) onCommit(parsed)
+  }
+
+  useEffect(() => () => {
+    const parsed = parseGoal(unsaved.current)
+    if (parsed !== null) onCommit(parsed)
+  }, [onCommit])
 
   return (
     <div className="stage-goal-setting">
@@ -67,8 +81,8 @@ function GoalField({ goal, failed, unit, onCommit }: { goal: number; failed: boo
         max={GOAL_LIMIT}
         step={100}
         value={draft ?? String(goal)}
-        onChange={event => setDraft(event.target.value)}
-        onKeyDownCapture={event => { if (event.key === 'Escape') cancelled.current = true }}
+        onChange={event => edit(event.target.value)}
+        onKeyDownCapture={event => { if (event.key === 'Escape') edit(null) }}
         onKeyDown={event => { if (event.key === 'Enter') finish() }}
         onBlur={finish}
       />
@@ -97,9 +111,9 @@ export default function DailyGoal() {
   const number = new Intl.NumberFormat(locale)
   const rows = snapshot?.recent ?? []
   const todayTotal = totalOf(rows.at(-1))
-  const progress = goal > 0
-    ? text(`今日 ${number.format(todayTotal)} / ${number.format(goal)} ${unit}`, `Today ${number.format(todayTotal)} / ${number.format(goal)} ${unit}`, `今日 ${number.format(todayTotal)} / ${number.format(goal)} ${unit}`)
-    : text(`今日 ${number.format(todayTotal)} ${unit}`, `Today ${number.format(todayTotal)} ${unit}`, `今日 ${number.format(todayTotal)} ${unit}`)
+  const today = text('今日', 'Today', '今日')
+  const count = goal > 0 ? `${number.format(todayTotal)} / ${number.format(goal)}` : number.format(todayTotal)
+  const progress = `${today} ${count} ${unit}`
   const widest = Math.max(1, ...rows.map(totalOf))
   const dayLabel = new Intl.DateTimeFormat(locale, { month: 'numeric', day: 'numeric' })
 
@@ -112,7 +126,7 @@ export default function DailyGoal() {
       trigger={{
         className: 'stage-goal',
         size: 'sm',
-        content: <>{goal > 0 && <ProgressRing size={18} stroke={2} ratio={todayTotal / goal} />}<span className="stage-goal-text">{progress}</span></>,
+        content: <>{goal > 0 && <ProgressRing size={18} stroke={2} ratio={todayTotal / goal} />}<span className="stage-goal-text"><span className="stage-goal-word">{today} </span>{count}<span className={goal > 0 ? 'stage-goal-word' : undefined}> {unit}</span></span></>,
       }}
     >
       <GoalField goal={goal} failed={failed} unit={unit} onCommit={commit} />
@@ -132,6 +146,7 @@ export default function DailyGoal() {
                     <span data-side="author" style={{ width: `${(row.author / widest) * 100}%` }} />
                     <span data-side="ai" style={{ width: `${(row.ai / widest) * 100}%` }} />
                   </span>
+                  <span className="stage-visually-hidden">{text(`手写 ${number.format(row.author)}，AI ${number.format(row.ai)}，合计 `, `By you ${number.format(row.author)}, AI ${number.format(row.ai)}, total `, `手書き ${number.format(row.author)}、AI ${number.format(row.ai)}、合計 `)}</span>
                   <span className="stage-goal-count">{number.format(totalOf(row))}</span>
                 </li>
               ))}
