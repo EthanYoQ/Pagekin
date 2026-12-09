@@ -2,6 +2,7 @@ import { StructuredContractDiagnostic } from './structured-contract-diagnostic'
 import { CHARACTER_ROLES, type CharacterRole } from './character-role'
 import type { WritingLanguage } from './writing-language'
 import { BLUEPRINT_BRIDGE_FIELDS, filledBlueprintBridge, type BlueprintBridge, type BlueprintBridgeField } from './blueprint-bridge-fields'
+import { stripDraftThinkingTags } from './draft-visible-text'
 
 export interface BlueprintRelationshipFact {
   from: string
@@ -346,4 +347,37 @@ export function decodeBlueprintAuthorPayload(payload: unknown, expectedChapterNu
 
 export function parseBlueprintAuthorResponseText(text: string, expectedChapterNumbers: readonly number[]): BlueprintAuthorItem[] {
   return decodeBlueprintAuthorPayload(parseBlueprintJsonText(text), expectedChapterNumbers)
+}
+
+function completeArrayElements(text: string): string[] {
+  const opening = /^\s*\[|"blueprints"\s*:\s*\[/u.exec(text)
+  if (!opening) return []
+  const elements: string[] = []
+  let depth = 1, start = -1, inString = false, escaped = false
+  for (let index = opening.index + opening[0].length; index < text.length && depth > 0; index += 1) {
+    const character = text[index]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (character === '\\') escaped = true
+      else if (character === '"') inString = false
+    } else if (character === '"') inString = true
+    else if (character === '{' || character === '[') {
+      if (depth === 1) start = index
+      depth += 1
+    } else if (character === '}' || character === ']') {
+      depth -= 1
+      if (depth === 1 && start >= 0) elements.push(text.slice(start, index + 1))
+    }
+  }
+  return elements
+}
+
+export function candidateBlueprintsByChapter(text: string): ReadonlyMap<number, BlueprintSemanticItem> {
+  const byChapter = new Map<number, BlueprintSemanticItem | null>()
+  for (const element of completeArrayElements(stripDraftThinkingTags(text))) {
+    let item: BlueprintSemanticItem
+    try { item = normalizeBlueprintSemanticItem(JSON.parse(element)) } catch { continue }
+    byChapter.set(item.chapterNumber, byChapter.has(item.chapterNumber) ? null : item)
+  }
+  return new Map([...byChapter].flatMap(([chapterNumber, item]) => item ? [[chapterNumber, item] as const] : []))
 }

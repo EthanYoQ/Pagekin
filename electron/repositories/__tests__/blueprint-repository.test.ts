@@ -733,20 +733,23 @@ describe('BlueprintRepository chapter bridge fields', () => {
     }
   })
 
-  it('saves the bridge fields the author corrected in the recovery draft over the stored ones and keeps those left empty', () => {
+  it('replaces a stored bridge field only where the caller marks it as edited by the author, never on the request recovery flag alone', () => {
     const db = createBlueprintDb()
     vi.mocked(getProjectDb).mockReturnValue(db)
     try {
       BlueprintRepository.upsert({ ...blueprintFor(1), ...bridge })
+      BlueprintRepository.upsert({ ...blueprintFor(2), ...bridge })
+      const submitted = { startState: '', endState: '作者改过的终点', mustAvoid: '作者改过的禁区', povCharacter: '模型的视角' }
 
       BlueprintRepository.commitRange({
-        mode: 'replace-range', operationId: 'author-recovery-bridge', startChapter: 1, endChapter: 1,
+        mode: 'replace-range', operationId: 'author-recovery-bridge', startChapter: 1, endChapter: 2,
         authorRecovery: { sourceHandle: {} as never, leaseEpoch: 'epoch' },
-        blueprints: [{ ...blueprintFor(1), startState: '', endState: '作者改过的终点', mustAvoid: '作者改过的禁区' }],
-      })
+        blueprints: [{ ...blueprintFor(1), ...submitted }, { ...blueprintFor(2), ...submitted }],
+      }, undefined, db, 'replace', new Map([[1, { startState: 'author', endState: 'author', mustAvoid: 'author', povCharacter: 'model' }]]))
 
       expect(BlueprintRepository.getAll()).toEqual([
         { ...blueprintFor(1), ...bridge, endState: '作者改过的终点', mustAvoid: '作者改过的禁区' },
+        { ...blueprintFor(2), ...bridge },
       ])
     } finally {
       db.close()

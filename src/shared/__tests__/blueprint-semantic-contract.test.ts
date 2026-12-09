@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  candidateBlueprintsByChapter,
   decodeBlueprintAuthorPayload,
   decodeBlueprintSemanticPayload,
   blueprintBridgeGenerationContract,
@@ -240,5 +241,22 @@ describe('blueprint semantic contract', () => {
     expect(contract).toContain(JSON.stringify([{ chapterNumber: 4, endState: '林岚决定连夜出城' }, { chapterNumber: 6, mustAvoid: '不要写兄长的下落' }]))
     expect(blueprintBridgeGenerationContract('en-US', [])).toContain('[Chapter bridge fields]')
     expect(blueprintBridgeGenerationContract('zh-CN', [{ chapterNumber: 5 }])).not.toContain('已经定下')
+  })
+
+  it('逐章读出被截断的候选原文：完整的章照生成口径解析，截断、写坏或章号重复的章读不出', () => {
+    const items = [
+      validBlueprint({ title: '标题里有 } 和 ] 与 " 号', mustAvoid: ['不要写兄长下落', ' 反派不露面 '], povCharacter: '不在出场人物里' }),
+      validBlueprint({ chapterNumber: 2, characters: [] }),
+      validBlueprint({ chapterNumber: 3, endState: '第一份' }),
+      validBlueprint({ chapterNumber: 3, endState: '第二份' }),
+      validBlueprint({ chapterNumber: 4, endState: '林岚出城' }),
+    ]
+    const raw = '<think>先想想 {"blueprints":[ 不算数</think>```json\n' + JSON.stringify({ blueprints: items }).slice(0, -2) + ',{"chapterNumber":5,"title":"未完'
+    const parsed = candidateBlueprintsByChapter(raw)
+    expect([...parsed.keys()]).toEqual([1, 4])
+    expect(parsed.get(1)).toMatchObject({ title: '标题里有 } 和 ] 与 " 号', mustAvoid: '不要写兄长下落\n反派不露面' })
+    expect(parsed.get(1)).not.toHaveProperty('povCharacter')
+    expect(parsed.get(4)?.endState).toBe('林岚出城')
+    expect(candidateBlueprintsByChapter('## 第1章 不是 JSON').size).toBe(0)
   })
 })
