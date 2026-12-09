@@ -49,7 +49,37 @@ export function guardFetch(originalFetch, route, policy, sink) {
       record(String(error?.name ?? 'error'))
       throw error
     }
-    record(response.status)
+    if (response.status === 200) record(200)
+    else {
+      const ms = Date.now() - started
+      const secret = (new Headers(options?.headers ?? (input instanceof Request ? input.headers : undefined)).get('authorization') ?? '')
+        .replace(/^Bearer\s+/i, '')
+      const mask = text => secret ? text.split(secret).join('[已遮蔽]') : text
+      const headers = {}
+      for (const name of ['x-siliconcloud-trace-id', 'x-request-id', 'server', 'content-type', 'via', 'date']) {
+        const value = response.headers.get(name)
+        if (value !== null) headers[name] = mask(value)
+      }
+      const chunks = []
+      let size = 0
+      let timer
+      const reader = response.clone().body?.getReader()
+      const reading = (async () => {
+        while (reader && size < 300) {
+          const { done, value } = await reader.read()
+          if (done) break
+          chunks.push(value)
+          size += value.length
+        }
+      })().catch(error => String(error?.name ?? 'error'))
+      const bodyError = await Promise.race([reading, new Promise(resolve => { timer = setTimeout(resolve, 2000, 'timeout') })])
+      clearTimeout(timer)
+      reader?.cancel().catch(() => {})
+      const bytes = new Uint8Array(size)
+      chunks.reduce((offset, chunk) => { bytes.set(chunk, offset); return offset + chunk.length }, 0)
+      const bodyHead = new TextDecoder().decode(new TextEncoder().encode(mask(new TextDecoder().decode(bytes))).subarray(0, 300))
+      sink.modelRequests.push({ path: url.pathname, status: response.status, ms, headers, bodyHead, ...(bodyError ? { bodyError } : {}) })
+    }
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get('location')
       sink.externalRequests.push(location ? new URL(location, url).origin : `${url.origin}（重定向没有 Location）`)
