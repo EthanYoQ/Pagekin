@@ -356,3 +356,7 @@ The repository also keeps the `@ethanyoq/dsh-ai-novel-writer` `0.1.0` developer 
 ## License
 
 The desktop application is open source under the [GPL-3.0](LICENSE) license.
+
+## Contribute
+
+[Read the English contribution guide](CONTRIBUTING_en.md) to report a reproducible issue, set up the project, or open a first pull request.
