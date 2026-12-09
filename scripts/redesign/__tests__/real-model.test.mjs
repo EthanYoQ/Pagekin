@@ -245,3 +245,20 @@ it('非 200 的响应体迟迟不来时，读体限时后照常返回响应，�
     await closeServer(server)
   }
 })
+
+it('密钥跨在两段响应体之间时也整段打码，不漏前缀', async () => {
+  const server = await serve((request, response) => {
+    response.writeHead(500, { 'content-type': 'text/plain' })
+    response.write(`${'x'.repeat(295)}sk-test-`)
+    setTimeout(() => response.end('secret tail'), 100)
+  })
+  try {
+    const sink = { externalRequests: [], modelRequests: [] }
+    const realOrigin = `http://127.0.0.1:${server.address().port}`
+    await guardFetch(fetch, fetchRoute, { fakePort: null, realOrigin }, sink)(`${realOrigin}/v1/chat/completions`,
+      { headers: { Authorization: 'Bearer sk-test-secret' } })
+    assert.equal(sink.modelRequests[0].bodyHead.includes('sk-te'), false, sink.modelRequests[0].bodyHead)
+  } finally {
+    await closeServer(server)
+  }
+})

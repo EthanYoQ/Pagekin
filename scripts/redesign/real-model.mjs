@@ -65,7 +65,7 @@ export function guardFetch(originalFetch, route, policy, sink) {
       let timer
       const reader = response.clone().body?.getReader()
       const reading = (async () => {
-        while (reader && size < 300) {
+        while (reader && size < 300 + secret.length) {
           const { done, value } = await reader.read()
           if (done) break
           chunks.push(value)
