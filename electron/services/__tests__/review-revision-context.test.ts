@@ -116,6 +116,20 @@ describe('审修上下文实际 SQLite 捕获', () => {
     expect(Object.keys(next!)).toEqual(['chapterNumber', 'title', 'role', 'purpose', 'keyEvents', 'characters', 'suspenseHook', 'userGuidance', 'notes'])
   })
 
+  it('审稿开始时把本章「不要写」逐条冻结进目标，之后作者再改也不影响这次审稿', () => {
+    const f = fixture()
+    f.db.prepare("INSERT INTO blueprints(chapter_number,title,key_events,must_avoid) VALUES(2,'第二章','两人在渡口会合',?)").run('不要揭示苏晚的身份\n反派不露面')
+    const frozen = f.capture().frozenGoals
+    expect(frozen.items).toEqual([
+      { id: 'ch2:keyEvents:1', text: '两人在渡口会合' },
+      { id: 'ch2:avoid:1', text: '本章不要写：不要揭示苏晚的身份' },
+      { id: 'ch2:avoid:2', text: '本章不要写：反派不露面' },
+    ])
+    f.db.exec("UPDATE blueprints SET must_avoid='' WHERE chapter_number=2")
+    expect(frozen.items).toHaveLength(3)
+    expect(f.capture().frozenGoals.items.map(item => item.id)).toEqual(['ch2:keyEvents:1'])
+  })
+
   it('确认快照关联原 AI row，同 ID 的另一全局库不能混入', () => {
     const f = fixture(), c = confirmation(f)
     const wrong = new Database(f.db.serialize()); connections.push(wrong)
