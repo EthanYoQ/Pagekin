@@ -397,7 +397,7 @@
     display: none;
   }
 
-  .stage-capsule-label {
-    max-width: 120px;
+  .stage-capsule {
+    max-width: 200px;
   }
 }

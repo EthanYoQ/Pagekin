@@ -469,9 +469,11 @@ describe('顶栏今日字数', () => {
 
   it.each([
     { runs: [runOf('a', 'waiting', '提取第 12 章出场人物并生成角色卡候选')], cue: '等你确认' },
+    { runs: [runOf('a', 'waiting', 'Extract the cast of chapter 12 and draft character card candidates')], cue: 'needs you', locale: 'en-US' },
     { runs: ['a', 'b', 'c', 'd'].map(id => runOf(id, id === 'a' ? 'running' : 'waiting', `运行 ${id}`)), cue: '3 项等你确认' },
-  ])('1024 宽时运行胶囊里的「$cue」整段可见，不溢出胶囊', async ({ runs, cue }) => {
+  ])('1024 宽时运行胶囊里的「$cue」整段可见，不溢出胶囊', async ({ runs, cue, locale }: { runs: WorkflowRun[]; cue: string; locale?: string }) => {
     await page.viewport(1024, 640)
+    if (locale) useLocaleStore.setState({ locale: locale as 'en-US' })
     useWorkflowStore.setState({ activeRuns: runs })
     goal = 3000
     await mount(<div style={{ width: 1024 }}><StageTopBar crumbs={['正文', '第 12 章']} library={false} focus={false} focusTitle={{ title: '' }} workMenu={[]} onToggleFocus={() => undefined} /></div>)
@@ -485,6 +487,8 @@ describe('顶栏今日字数', () => {
     const clip = (node.parentElement === capsule ? capsule : node.parentElement!).getBoundingClientRect()
     expect(shown.width).toBeGreaterThan(0)
     expect(shown.right).toBeLessThanOrEqual(Math.min(clip.right, capsule.getBoundingClientRect().right) + 0.5)
+    expect(shown.left).toBeGreaterThanOrEqual(Math.max(clip.left, capsule.getBoundingClientRect().left) - 0.5)
+    expect(capsule.getBoundingClientRect().width).toBeLessThanOrEqual(200)
   })
 
   it('英文界面用作品写作语言的单位名', async () => {
