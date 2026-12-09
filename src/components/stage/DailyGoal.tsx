@@ -3,6 +3,7 @@ import { ipc } from '../../services/ipc-client'
 import { draftUnitName } from '../../shared/draft-units'
 import { resolveWritingLanguage } from '../../shared/writing-language'
 import { dayDate, localDay, type WritingDayRow, type WritingStatsSnapshot } from '../../shared/writing-stats'
+import { shownDailyGoal, useDailyGoalStore } from '../../stores/daily-goal-store'
 import { activeInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
 import { useProjectStore } from '../../stores/project-store'
 import { Popover } from '../ui/Popover'
@@ -40,49 +41,6 @@ function useWritingStats(projectPath: string | undefined) {
   }, [projectPath])
 
   return snapshot
-}
-
-interface GoalState {
-  saved: number
-  pending: number | null
-  failed: boolean
-}
-
-function useDailyGoal() {
-  const [state, setState] = useState<GoalState>({ saved: 0, pending: null, failed: false })
-  const saving = useRef(false)
-  const queued = useRef<number | null>(null)
-  const savedThisSession = useRef(false)
-
-  useEffect(() => {
-    let alive = true
-    void ipc.invoke('config:get').then(config => {
-      if (alive && !savedThisSession.current) setState(current => ({ ...current, saved: config?.dailyWordGoal ?? 0 }))
-    }, () => {})
-    return () => { alive = false }
-  }, [])
-
-  const send = async (next: number) => {
-    saving.current = true
-    const saved = await ipc.invoke('config:set', { dailyWordGoal: next }).then(result => result.success, () => false)
-    if (saved) savedThisSession.current = true
-    const after = queued.current
-    queued.current = null
-    setState(current => ({ saved: saved ? next : current.saved, pending: after, failed: after === null && !saved }))
-    if (after === null) saving.current = false
-    else void send(after)
-  }
-
-  const commit = (next: number) => {
-    if (next === (state.pending ?? state.saved)) return
-    setState(current => ({ ...current, pending: next, failed: false }))
-    if (saving.current) queued.current = next
-    else void send(next)
-  }
-
-  const dismissFailure = () => setState(current => (current.failed ? { ...current, failed: false } : current))
-
-  return { goal: state.pending ?? state.saved, failed: state.failed, commit, dismissFailure }
 }
 
 function GoalField({ goal, failed, unit, onCommit }: { goal: number; failed: boolean; unit: string; onCommit: (goal: number) => void }) {
@@ -130,7 +88,10 @@ export default function DailyGoal() {
   const projectPath = useProjectStore(s => s.currentProject?.path)
   const writingLanguage = useProjectStore(s => s.currentProject?.novelConfig.writingLanguage)
   const snapshot = useWritingStats(projectPath)
-  const { goal, failed, commit, dismissFailure } = useDailyGoal()
+  const goal = useDailyGoalStore(shownDailyGoal)
+  const failed = useDailyGoalStore(s => s.failed)
+  const commit = useDailyGoalStore(s => s.commit)
+  const dismissFailure = useDailyGoalStore(s => s.dismissFailure)
 
   const unit = draftUnitName(resolveWritingLanguage(writingLanguage), locale)
   const number = new Intl.NumberFormat(locale)

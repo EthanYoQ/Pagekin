@@ -6,6 +6,7 @@ import type { StoreApi } from 'zustand'
 
 import type { ProjectData } from '../../../shared/ipc-channels'
 import type { WritingStatsSnapshot } from '../../../shared/writing-stats'
+import { useDailyGoalStore } from '../../../stores/daily-goal-store'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
 import DailyGoal from '../DailyGoal'
@@ -20,7 +21,7 @@ function snapshot<T>(store: StoreApi<T>): () => void {
   const state = store.getState()
   return () => store.setState(state, true)
 }
-const restores = [snapshot(useProjectStore), snapshot(useLocaleStore)]
+const restores = [snapshot(useProjectStore), snapshot(useLocaleStore), snapshot(useDailyGoalStore)]
 
 const days = (today: Partial<Record<string, { author: number; ai: number }>> = {}): WritingStatsSnapshot => ({
   today: '2026-12-09',
@@ -46,7 +47,10 @@ async function mount(element = <DailyGoal />) {
   host.className = 'paper-ink stage-shell'
   document.body.append(host)
   root = createRoot(host)
-  await act(async () => root!.render(element))
+  await act(async () => {
+    void useDailyGoalStore.getState().init()
+    root!.render(element)
+  })
 }
 
 const alert = () => popover()?.querySelector('[role="alert"]') ?? null
@@ -231,26 +235,47 @@ describe('顶栏今日字数', () => {
     expect(goalInput().value).toBe('2000')
   })
 
-  it('读目标的请求晚于一次成功保存回来时，不覆盖刚存的目标', async () => {
+  it.each([
+    { success: true, shown: '今日 0 / 3,000 字', alerted: false },
+    { success: false, shown: '今日 0 / 2,000 字', alerted: true },
+  ])('保存在途时进出沉浸写作，结束后顶栏显示已存的目标（保存成功：$success）', async ({ success, shown, alerted }) => {
+    goal = 2000
+    const saves = holdSaves()
+    const topBar = (focus: boolean) => <StageTopBar crumbs={['正文']} library={false} focus={focus} focusTitle={{ title: '第 3 章' }} workMenu={[]} onToggleFocus={() => undefined} />
+    await mount(topBar(false))
+    await openPopover()
+    await enterGoal('3000')
+    await act(async () => root!.render(topBar(true)))
+    await act(async () => root!.render(topBar(false)))
+    await act(async () => saves[0]!(success))
+    expect(trigger().textContent).toBe(shown)
+    await openPopover()
+    expect(alert() !== null).toBe(alerted)
+  })
+
+  it('读目标的请求还没回来时改目标，读完再保存，读到的旧目标不覆盖刚改的目标', async () => {
     goal = 2000
     const config = holdConfig()
     await mount()
     await openPopover()
     await enterGoal('3000')
+    expect(saveCalls()).toEqual([])
     await act(async () => config(2000))
+    expect(saveCalls()).toEqual([3000])
+    expect(goal).toBe(3000)
     expect(trigger().textContent).toBe('今日 0 / 3,000 字')
     expect(goalInput().value).toBe('3000')
   })
 
-  it('读目标的请求晚于一次失败保存回来时，显示盘上的目标', async () => {
+  it('读目标的请求还没回来时改目标、之后保存失败，显示盘上的目标', async () => {
     goal = 2000
     const config = holdConfig()
     const saves = holdSaves()
     await mount()
     await openPopover()
     await enterGoal('3000')
-    await act(async () => saves[0]!(false))
     await act(async () => config(2000))
+    await act(async () => saves[0]!(false))
     expect(trigger().textContent).toBe('今日 0 / 2,000 字')
     expect(goalInput().value).toBe('2000')
     expect(alert()).not.toBeNull()
