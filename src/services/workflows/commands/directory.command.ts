@@ -299,10 +299,13 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
         settled.set(item.chapterNumber, { ...settled.get(item.chapterNumber), ...filledBlueprintBridge(item) })
       }
       const before = items[0]! - 1
+      const after = items.at(-1)! + 1
       const previousEnd = settled.get(before)?.endState
+      const nextStart = settled.get(after)?.startState
       return blueprintBridgeGenerationContract(writingLanguage, [
         ...(previousEnd ? [{ chapterNumber: before, endState: previousEnd }] : []),
         ...items.map(chapterNumber => ({ chapterNumber, ...settled.get(chapterNumber) })),
+        ...(nextStart ? [{ chapterNumber: after, startState: nextStart }] : []),
       ])
     }
     const compactTaskFor = (

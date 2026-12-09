@@ -744,6 +744,27 @@ describe('GenerateDirectoryCommand', () => {
     }
   })
 
+  it('作者定下了下一章的起点时，生成本批最后一章的终点之前就交给模型', async () => {
+    stubIpcInvoke(successfulCommitHandler())
+    const prompts: string[] = []
+    const session = generationSession(async task => {
+      prompts.push(task.messages.find(message => message.role === 'user')?.content ?? '')
+      const [from, to] = taskRange(task)
+      return directoryOutcome(blueprintJson(Array.from({ length: to - from + 1 }, (_, index) => from + index)), prompts.length, 'stop')
+    })
+    const context = workflowContext()
+    context.data.existingBridges = [{ chapterNumber: 6, startState: '作者：第6章从渡口开场' }]
+    const command = new GenerateDirectoryCommand(
+      { mode: 'full', count: 7 },
+      { ...projectSnapshot, novelConfig: { ...projectSnapshot.novelConfig, totalChapters: 7 } },
+      { createRuntime: vi.fn(async () => testRuntime(session)) },
+    )
+
+    await command.execute({ step: {}, context, callbacks: stepCallbacks() })
+
+    expect(prompts[0]).toContain(JSON.stringify([{ chapterNumber: 6, startState: '作者：第6章从渡口开场' }]))
+  })
+
   it('commits only the validated prefix when a later five-item semantic batch fails', async () => {
     const invoke = stubIpcInvoke(successfulCommitHandler())
     let attempt = 0
