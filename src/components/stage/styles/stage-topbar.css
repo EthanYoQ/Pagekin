@@ -103,7 +103,6 @@
 }
 
 .stage-topbar-center {
-  min-width: 170px;
   display: flex;
   justify-content: center;
 }
@@ -179,6 +178,11 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.stage-capsule-cue {
+  flex: none;
+  margin-left: -4px;
 }
 
 .stage-capsule-value {
@@ -382,12 +386,18 @@
   text-align: right;
 }
 
+@media (min-width: 1024px) {
+  .stage-topbar-center {
+    min-width: 170px;
+  }
+}
+
 @media (max-width: 1280px) {
   .stage-goal-word {
     display: none;
   }
 
-  .stage-capsule {
-    max-width: 200px;
+  .stage-capsule-label {
+    max-width: 120px;
   }
 }

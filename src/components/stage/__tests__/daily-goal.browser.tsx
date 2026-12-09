@@ -462,6 +462,31 @@ describe('顶栏今日字数', () => {
     expect(page.getByRole('button', { name: 'Close', exact: true }).element().getBoundingClientRect().right).toBeLessThanOrEqual(width)
   })
 
+  const runOf = (id: string, status: 'running' | 'waiting', title: string) => ({
+    id, projectPath: 'C:\\novels\\fog', status, title, currentStepIndex: 0,
+    steps: [{ id: 'step', name: { key: 'chapter.draft' }, status: status === 'running' ? 'running' : 'waiting', progress: 40, logs: [] }],
+  } as unknown as WorkflowRun)
+
+  it.each([
+    { runs: [runOf('a', 'waiting', '提取第 12 章出场人物并生成角色卡候选')], cue: '等你确认' },
+    { runs: ['a', 'b', 'c', 'd'].map(id => runOf(id, id === 'a' ? 'running' : 'waiting', `运行 ${id}`)), cue: '3 项等你确认' },
+  ])('1024 宽时运行胶囊里的「$cue」整段可见，不溢出胶囊', async ({ runs, cue }) => {
+    await page.viewport(1024, 640)
+    useWorkflowStore.setState({ activeRuns: runs })
+    goal = 3000
+    await mount(<div style={{ width: 1024 }}><StageTopBar crumbs={['正文', '第 12 章']} library={false} focus={false} focusTitle={{ title: '' }} workMenu={[]} onToggleFocus={() => undefined} /></div>)
+    const capsule = host!.querySelector<HTMLElement>('.stage-capsule')!
+    expect(capsule.scrollWidth).toBeLessThanOrEqual(capsule.clientWidth)
+    const range = document.createRange()
+    const node = [...capsule.querySelectorAll('*'), capsule].flatMap(element => [...element.childNodes]).find(child => child.nodeType === Node.TEXT_NODE && child.textContent!.includes(cue))!
+    range.setStart(node, node.textContent!.indexOf(cue))
+    range.setEnd(node, node.textContent!.indexOf(cue) + cue.length)
+    const shown = range.getBoundingClientRect()
+    const clip = (node.parentElement === capsule ? capsule : node.parentElement!).getBoundingClientRect()
+    expect(shown.width).toBeGreaterThan(0)
+    expect(shown.right).toBeLessThanOrEqual(Math.min(clip.right, capsule.getBoundingClientRect().right) + 0.5)
+  })
+
   it('英文界面用作品写作语言的单位名', async () => {
     useLocaleStore.setState({ locale: 'en-US' })
     useProjectStore.setState({ currentProject: { id: 'p', sessionLease: 'l', name: 'Fog', path: 'C:\\novels\\fog', novelConfig: { writingLanguage: 'en-US' } } as unknown as ProjectData })

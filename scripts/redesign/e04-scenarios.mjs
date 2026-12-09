@@ -40,7 +40,9 @@ async function topbar(page, expected) {
   } catch {
     assert.fail(`顶栏应为「${expected}」，15 秒后仍是「${await goalButton(page).getAttribute('aria-label')}」`)
   }
-  return expected
+  const visible = (await shown.innerText()).trim()
+  assert.equal(visible, expected, '正常宽度下顶栏显示的文字与读屏名称一致')
+  return visible
 }
 
 async function clickOutside(page) {

@@ -18,6 +18,7 @@ import { openCanonicalProjectFixture as initProjectDatabase } from '../../../tes
 import { DraftRepository } from '../../repositories/draft-repository'
 import { FinalizationRepository } from '../../repositories/finalization-repository'
 import { RevisionRepository } from '../../repositories/revision-repository'
+import { FinalizationService } from '../../services/finalization-service'
 import { projectAccess } from '../../services/project-access'
 import { WritingStatsLedger, installWritingStatsLedger } from '../../services/writing-stats-ledger'
 import { registerDatabaseController } from '../db-controller'
@@ -140,6 +141,19 @@ describe('保存与生成通道把字数记进今日统计', () => {
       await expect(finalizeAs(draftId, text(1500))).resolves.toMatchObject({ committed: true })
       await handlers.get('finalization:retry')!({}, first.finalizationId, { ...session })
       expect(today()).toMatchObject({ author: 500, ai: 0 })
+    })
+
+    it('首次发布实体稿失败、之后重试发布成功，手写只记一次', async () => {
+      const draftId = DraftRepository.create({ chapterNumber: 1, source: 'write', content: text(1000), wordCount: 1000 })
+      let down = true
+      const service = new FinalizationService({ publisher: { publish: async () => { if (down) throw new Error('MANUSCRIPT_WRITE_FAILED') } } })
+      const first = await service.finalize({ projectRoot: session.projectPath, draftId, chapterNumber: 1, chapterTitle: '雾钟', content: text(1400), contentRevision: 0 })
+      expect(first).toMatchObject({ committed: true, success: false })
+      expect(today()).toMatchObject({ author: 400, ai: 0 })
+      down = false
+      await expect(service.retry({ projectRoot: session.projectPath, finalizationId: first.finalizationId! })).resolves.toMatchObject({ committed: true, success: true })
+      await expect(service.finalize({ projectRoot: session.projectPath, draftId, chapterNumber: 1, chapterTitle: '雾钟', content: text(1400), contentRevision: 0 })).resolves.toMatchObject({ success: true })
+      expect(today()).toMatchObject({ author: 400, ai: 0 })
     })
 
     it('定稿正文比已存的少时按净减记', async () => {
