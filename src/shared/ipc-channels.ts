@@ -215,6 +215,7 @@ export interface GlobalConfig {
   editorFontSize: number
   editorFontFamily: string
   autoSaveInterval: number
+  dailyWordGoal?: number
   updatePreferences?: UpdatePreferences
   dialogDirectories?: Partial<Record<DialogDirectoryKind, string>>
   proxy?: {

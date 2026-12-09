@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { act, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -19,6 +19,11 @@ import StageTopBar from '../StageTopBar'
 
 let root: Root | undefined
 let host: HTMLDivElement | undefined
+const win = window as unknown as { aiNovelAPI?: { invoke: () => Promise<undefined>; on: () => () => void } }
+
+beforeEach(() => {
+  win.aiNovelAPI = { invoke: async () => undefined, on: () => () => undefined }
+})
 
 async function mount(element: ReactElement) {
   host = document.createElement('div')
@@ -34,6 +39,7 @@ afterEach(async () => {
   host?.remove()
   root = undefined
   host = undefined
+  delete win.aiNovelAPI
 })
 
 function accentPixels(element: HTMLElement) {

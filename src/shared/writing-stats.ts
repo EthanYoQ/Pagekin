@@ -20,6 +20,11 @@ export function localDay(date: Date): LocalDay {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
 }
 
+export function dayDate(day: LocalDay): Date {
+  const [year, month, date] = day.split('-').map(Number)
+  return new Date(year!, month! - 1, date)
+}
+
 export function emptyWritingStats(): WritingStatsFile {
   return { version: 1, days: {}, countedAiDrafts: [] }
 }
