@@ -1,6 +1,7 @@
 import { StructuredContractDiagnostic } from './structured-contract-diagnostic'
 import { CHARACTER_ROLES, type CharacterRole } from './character-role'
 import type { WritingLanguage } from './writing-language'
+import { BLUEPRINT_BRIDGE_FIELDS, type BlueprintBridge, type BlueprintBridgeField } from './blueprint-bridge-fields'
 
 export interface BlueprintRelationshipFact {
   from: string
@@ -71,7 +72,7 @@ export interface BlueprintSemanticItem {
   suspenseHook: string
 }
 
-export interface BlueprintAuthorItem extends BlueprintSemanticItem {
+export interface BlueprintAuthorItem extends BlueprintSemanticItem, BlueprintBridge {
   userGuidance: string
   notes: string
   notesUpdatedAt: string
@@ -284,7 +285,7 @@ export function decodeBlueprintAuthorPayload(payload: unknown, expectedChapterNu
   const authorFields = new Map(candidates.map((candidate, index) => {
     const path = `blueprints[${index}]`
     if (!isRecord(candidate)) throw new StructuredContractDiagnostic('invalid_type', path)
-    const optionalText = (key: 'userGuidance' | 'notes' | 'notesUpdatedAt'): string => {
+    const optionalText = (key: 'userGuidance' | 'notes' | 'notesUpdatedAt' | BlueprintBridgeField): string => {
       const value = candidate[key]
       if (value === undefined) return ''
       if (typeof value !== 'string') throw new StructuredContractDiagnostic('invalid_type', `${path}.${key}`)
@@ -292,6 +293,7 @@ export function decodeBlueprintAuthorPayload(payload: unknown, expectedChapterNu
     }
     return [normalizedChapterNumber(candidate, path), {
       userGuidance: optionalText('userGuidance'), notes: optionalText('notes'), notesUpdatedAt: optionalText('notesUpdatedAt'),
+      ...Object.fromEntries(BLUEPRINT_BRIDGE_FIELDS.map(({ key }) => [key, optionalText(key)])),
     }] as const
   }))
   return decoded.map(item => ({ ...item, ...authorFields.get(item.chapterNumber)! }))
