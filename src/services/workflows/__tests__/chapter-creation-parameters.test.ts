@@ -44,6 +44,7 @@ describe('chapter creation parameters', () => {
       characters: '', userGuidance: '', knowledgeQueryHint: '', wordsTarget: 2000 as const, defaultWordsTarget: 2000,
     }
     expect(createChapterInfoFromDialogInput({ ...base, suspenseHook: '门外传来敲门声' }).suspenseHook).toBe('门外传来敲门声')
-    expect(JSON.stringify(createChapterInfoFromDialogInput({ ...base, suspenseHook: '' }))).not.toContain('suspenseHook')
+    expect(createChapterInfoFromDialogInput({ ...base, suspenseHook: '' }).suspenseHook).toBeUndefined()
+    expect(createChapterInfoFromDialogInput({ ...base, suspenseHook: '  ' }).suspenseHook).toBeUndefined()
   })
 })
