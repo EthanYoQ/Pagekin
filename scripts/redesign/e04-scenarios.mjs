@@ -72,4 +72,18 @@ export const E04_SCENARIOS = {
     assert.equal(await dialog.getByRole('spinbutton', { name: '每日目标' }).inputValue(), '3000')
     return { topbar: shown, todayRow, author, ai }
   } },
+  'e04-goal-enter': { model: false, setup: seed({ goal: 3000, write: true }), run: async ({ page, invoke }) => {
+    const total = (countUnits(AUTHOR_ADDED) + countUnits(AI_DRAFT)).toLocaleString('zh-CN')
+    await topbar(page)
+    const input = (await openPopover(page)).getByRole('spinbutton', { name: '每日目标' })
+    await input.fill('500')
+    await page.keyboard.press('Escape')
+    assert.equal((await invoke(page, 'config:get')).dailyWordGoal, 3000, '输到一半按 Esc 关掉不保存')
+    assert.equal(await topbar(page), `今日 ${total} / 3,000 字`)
+    await (await openPopover(page)).getByRole('spinbutton', { name: '每日目标' }).fill('2000')
+    await page.keyboard.press('Enter')
+    await page.getByRole('button', { name: `今日 ${total} / 2,000 字` }).waitFor({ state: 'visible', timeout: 5_000 })
+    assert.equal((await invoke(page, 'config:get')).dailyWordGoal, 2000, '按 Enter 存下目标')
+    return { topbar: await topbar(page), savedGoal: 2000 }
+  } },
 }
