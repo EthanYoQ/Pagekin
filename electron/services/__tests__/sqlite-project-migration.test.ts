@@ -554,10 +554,14 @@ describe('各调用方拿到的内容哈希（#702）', () => {
 
   it('升级前的内容哈希不看新加的章节衔接列，正式哈希看', async () => {
     const f = await currentBook()
-    const probeWith = (mustAvoid: string) => {
+    const write = (sql: string, ...values: string[]) => {
       const db = new Database(f.target)
-      db.prepare("INSERT OR REPLACE INTO blueprints(chapter_number,title,must_avoid) VALUES(1,'第一章',?)").run(mustAvoid)
+      db.prepare(sql).run(...values)
       db.close()
+    }
+    write("INSERT INTO blueprints(chapter_number,title,created_at,updated_at) VALUES(1,'第一章','2026-01-01 00:00:00','2026-01-01 00:00:00')")
+    const probeWith = (mustAvoid: string) => {
+      write('UPDATE blueprints SET must_avoid=? WHERE chapter_number=1', mustAvoid)
       return probeProjectSqlite({ databasePath: f.target })
     }
     const first = probeWith('不要写船名'), second = probeWith('不要写守塔人开口')
