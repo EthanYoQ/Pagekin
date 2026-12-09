@@ -330,3 +330,15 @@ it('截断处落在密钥中间时，遮蔽后的预览仍不超过 300 字节',
     await closeServer(server)
   }
 })
+
+it('响应体停在多字节字符中间时，预览不带替换字符', async () => {
+  const server = await serve((request, response) => { response.writeHead(503); response.write(Buffer.concat([Buffer.from('繁忙'), Buffer.from('中').subarray(0, 1)])) })
+  try {
+    const sink = { externalRequests: [], modelRequests: [] }
+    const realOrigin = `http://127.0.0.1:${server.address().port}`
+    await guardFetch(fetch, fetchRoute, { fakePort: null, realOrigin }, sink)(`${realOrigin}/v1/chat/completions`)
+    assert.deepEqual([sink.modelRequests[0].bodyHead, sink.modelRequests[0].bodyError], ['繁忙', 'timeout'])
+  } finally {
+    await closeServer(server)
+  }
+})
