@@ -426,12 +426,13 @@ const AUTHOR_FIELD_GROUPS = [
     { content: 'notes', companions: ['notesUpdatedAt'] },
 ] as const
 
-function withExistingAuthorFields(blueprint: BlueprintData, existing: BlueprintData | undefined): BlueprintData {
+function withExistingAuthorFields(blueprint: BlueprintData, existing: BlueprintData | undefined, authorWritten: boolean): BlueprintData {
     const authorFields = AUTHOR_FIELD_GROUPS.flatMap(({ content, companions }) => {
         const source = blueprint[content] ? blueprint : existing
         return [content, ...companions].map(key => [key, source?.[key] || ''] as const)
     })
-    const bridge = { ...filledBlueprintBridge(blueprint), ...filledBlueprintBridge(existing ?? {}) }
+    const [stored, requested] = [filledBlueprintBridge(existing ?? {}), filledBlueprintBridge(blueprint)]
+    const bridge = authorWritten ? { ...stored, ...requested } : { ...requested, ...stored }
     return { ...withFilledBlueprintBridge(blueprint), ...Object.fromEntries(authorFields), ...bridge }
 }
 
@@ -630,7 +631,7 @@ export class BlueprintRepository {
             const blueprints = request.blueprints.map(blueprint => (
                 kept(blueprint.chapterNumber)
                     ? existingByChapter.get(blueprint.chapterNumber)!
-                    : withExistingAuthorFields(blueprint, existingByChapter.get(blueprint.chapterNumber))
+                    : withExistingAuthorFields(blueprint, existingByChapter.get(blueprint.chapterNumber), Boolean(request.authorRecovery))
             ))
             for (const blueprint of blueprints) {
                 if (!kept(blueprint.chapterNumber)) BlueprintRepository.upsert(blueprint, db)

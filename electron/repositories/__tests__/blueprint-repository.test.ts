@@ -733,6 +733,26 @@ describe('BlueprintRepository chapter bridge fields', () => {
     }
   })
 
+  it('saves the bridge fields the author corrected in the recovery draft over the stored ones and keeps those left empty', () => {
+    const db = createBlueprintDb()
+    vi.mocked(getProjectDb).mockReturnValue(db)
+    try {
+      BlueprintRepository.upsert({ ...blueprintFor(1), ...bridge })
+
+      BlueprintRepository.commitRange({
+        mode: 'replace-range', operationId: 'author-recovery-bridge', startChapter: 1, endChapter: 1,
+        authorRecovery: { sourceHandle: {} as never, leaseEpoch: 'epoch' },
+        blueprints: [{ ...blueprintFor(1), startState: '', endState: '作者改过的终点', mustAvoid: '作者改过的禁区' }],
+      })
+
+      expect(BlueprintRepository.getAll()).toEqual([
+        { ...blueprintFor(1), ...bridge, endState: '作者改过的终点', mustAvoid: '作者改过的禁区' },
+      ])
+    } finally {
+      db.close()
+    }
+  })
+
   it('replays an operation recorded before the upgrade when the same request now carries empty fields', () => {
     const db = createBlueprintDb()
     vi.mocked(getProjectDb).mockReturnValue(db)
