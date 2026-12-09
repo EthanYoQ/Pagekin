@@ -52,7 +52,7 @@ export function createChapterInfoFromDialogInput(input: ChapterCreationDialogInp
     purpose: input.purpose,
     characters: input.characters.split(/[、,，]/).map(s => s.trim()).filter(Boolean),
     keyEvents: input.keyEvents,
-    suspenseHook: input.suspenseHook || undefined,
+    suspenseHook: input.suspenseHook?.trim() ? input.suspenseHook : undefined,
     userGuidance: input.userGuidance,
     wordsTarget: normalizeChapterWordsTarget(input.wordsTarget, input.defaultWordsTarget),
     knowledgeQueryHint: input.knowledgeQueryHint.trim() || undefined,
