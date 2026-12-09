@@ -9,6 +9,7 @@ import type { WritingStatsSnapshot } from '../../../shared/writing-stats'
 import { useDailyGoalStore } from '../../../stores/daily-goal-store'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
+import { useWorkflowStore, type WorkflowRun } from '../../../stores/workflow-store'
 import DailyGoal from '../DailyGoal'
 import StageTopBar from '../StageTopBar'
 
@@ -21,7 +22,7 @@ function snapshot<T>(store: StoreApi<T>): () => void {
   const state = store.getState()
   return () => store.setState(state, true)
 }
-const restores = [snapshot(useProjectStore), snapshot(useLocaleStore), snapshot(useDailyGoalStore)]
+const restores = [snapshot(useProjectStore), snapshot(useLocaleStore), snapshot(useDailyGoalStore), snapshot(useWorkflowStore)]
 
 const days = (today: Partial<Record<string, { author: number; ai: number }>> = {}): WritingStatsSnapshot => ({
   today: '2026-12-09',
@@ -56,6 +57,15 @@ async function mount(element = <DailyGoal />) {
 const alert = () => popover()?.querySelector('[role="alert"]') ?? null
 const openPopover = () => act(async () => trigger().click())
 const closePopover = () => act(async () => userEvent.keyboard('{Escape}'))
+
+async function clickOutside() {
+  const elsewhere = document.createElement('p')
+  elsewhere.textContent = '正文'
+  elsewhere.style.cssText = 'position: fixed; right: 0; bottom: 0; margin: 0'
+  document.body.append(elsewhere)
+  await act(async () => userEvent.click(elsewhere))
+  elsewhere.remove()
+}
 const saveCalls = () => invoke.mock.calls.filter(([channel]) => channel === 'config:set').map(([, payload]) => (payload as { dailyWordGoal: number }).dailyWordGoal)
 
 async function enterGoal(value: string) {
@@ -235,6 +245,58 @@ describe('顶栏今日字数', () => {
     expect(goalInput().value).toBe('2000')
   })
 
+  it('改了目标直接点浮层外面关掉，目标存下，再打开显示新目标', async () => {
+    goal = 2000
+    await mount()
+    await openPopover()
+    await act(async () => userEvent.fill(goalInput(), '3000'))
+    await clickOutside()
+    expect(popover()).toBeNull()
+    expect(saveCalls()).toEqual([3000])
+    expect(goal).toBe(3000)
+    expect(trigger().textContent).toBe('今日 0 / 3,000 字')
+    await openPopover()
+    expect(goalInput().value).toBe('3000')
+  })
+
+  it.each(['', '-5', '2000000'])('点外面关掉时输入的「%s」不合法，不保存、不报错，保持原目标', async value => {
+    goal = 2000
+    await mount()
+    await openPopover()
+    await act(async () => userEvent.fill(goalInput(), value))
+    await clickOutside()
+    expect(popover()).toBeNull()
+    expect(saveCalls()).toEqual([])
+    expect(trigger().textContent).toBe('今日 0 / 2,000 字')
+    await openPopover()
+    expect(goalInput().value).toBe('2000')
+    expect(alert()).toBeNull()
+  })
+
+  it('点外面关掉后目标没存上，再打开显示原目标并说明', async () => {
+    goal = 2000
+    const saves = holdSaves()
+    await mount()
+    await openPopover()
+    await act(async () => userEvent.fill(goalInput(), '3000'))
+    await clickOutside()
+    await act(async () => saves[0]!(false))
+    expect(trigger().textContent).toBe('今日 0 / 2,000 字')
+    await openPopover()
+    expect(goalInput().value).toBe('2000')
+    expect(alert()).not.toBeNull()
+  })
+
+  it('改了目标按 Tab 离开浮层，目标存下', async () => {
+    goal = 2000
+    await mount()
+    await openPopover()
+    await act(async () => userEvent.fill(goalInput(), '2500'))
+    await act(async () => userEvent.keyboard('{Tab}'))
+    expect(popover()).toBeNull()
+    expect(saveCalls()).toEqual([2500])
+  })
+
   it.each([
     { success: true, shown: '今日 0 / 3,000 字', alerted: false },
     { success: false, shown: '今日 0 / 2,000 字', alerted: true },
@@ -317,6 +379,8 @@ describe('顶栏今日字数', () => {
     expect(today.getAttribute('aria-current')).toBe('date')
     expect(getComputedStyle(today).fontWeight).toBe('600')
     expect(today.querySelector('.stage-goal-count')!.textContent).toBe('600')
+    expect(today.textContent).toContain('手写 200，AI 400，合计 600')
+    expect(rows.at(-2)!.textContent).toContain('手写 300，AI 0，合计 300')
     expect(rows.at(-2)!.querySelector('.stage-goal-count')!.textContent).toBe('300')
     const widths = [...today.querySelectorAll<HTMLElement>('.stage-goal-bar > span')].map(span => span.style.width)
     expect(widths.map(Number.parseFloat)).toEqual([expect.closeTo(100 / 3, 3), expect.closeTo(200 / 3, 3)])
@@ -375,6 +439,56 @@ describe('顶栏今日字数', () => {
     expect(trigger().textContent).toBe('今日 123,456 / 200,000 字')
     expect(trigger().scrollWidth).toBeLessThanOrEqual(trigger().clientWidth)
     expect(page.getByRole('button', { name: '关闭', exact: true }).element().getBoundingClientRect().right).toBeLessThanOrEqual(1024)
+  })
+
+  it.each([
+    { width: 1024, shown: '123,456 / 200,000' },
+    { width: 1440, shown: 'Today 123,456 / 200,000 words' },
+  ])('$width 宽、运行胶囊在跑、英文长目标时，搜索框至少有设计宽度的一半，窄窗口目标按钮只显示数字、读屏仍念完整说法', async ({ width, shown }) => {
+    await page.viewport(width, 640)
+    useLocaleStore.setState({ locale: 'en-US' })
+    useProjectStore.setState({ currentProject: { id: 'p', sessionLease: 'l', name: 'The Lighthouse Keeper', path: 'C:\\novels\\fog', novelConfig: { writingLanguage: 'en-US' } } as unknown as ProjectData })
+    useWorkflowStore.setState({ activeRuns: [{
+      id: 'r', projectPath: 'C:\\novels\\fog', status: 'running', title: 'Write chapter 12', currentStepIndex: 0,
+      steps: [{ id: 'write', name: { key: 'chapter.draft' }, status: 'running', progress: 40, logs: [] }],
+    } as unknown as WorkflowRun] })
+    stats = days({ '2026-12-09': { author: 123456, ai: 0 } })
+    goal = 200000
+    await mount(<div style={{ width }}><StageTopBar crumbs={['Write', 'Chapter 12']} library={false} focus={false} focusTitle={{ title: '' }} workMenu={[]} onToggleFocus={() => undefined} /></div>)
+    expect(host!.querySelector('.stage-capsule')).not.toBeNull()
+    expect(host!.querySelector<HTMLElement>('.stage-search')!.getBoundingClientRect().width).toBeGreaterThanOrEqual(340 / 2)
+    expect(trigger().innerText).toBe(shown)
+    expect(page.getByRole('button', { name: 'Today 123,456 / 200,000 words', exact: true }).element()).toBe(trigger())
+    expect(page.getByRole('button', { name: 'Close', exact: true }).element().getBoundingClientRect().right).toBeLessThanOrEqual(width)
+  })
+
+  const runOf = (id: string, status: 'running' | 'waiting', title: string) => ({
+    id, projectPath: 'C:\\novels\\fog', status, title, currentStepIndex: 0,
+    steps: [{ id: 'step', name: { key: 'chapter.draft' }, status: status === 'running' ? 'running' : 'waiting', progress: 40, logs: [] }],
+  } as unknown as WorkflowRun)
+
+  it.each([
+    { runs: [runOf('a', 'waiting', '提取第 12 章出场人物并生成角色卡候选')], cue: '等你确认' },
+    { runs: [runOf('a', 'waiting', 'Extract the cast of chapter 12 and draft character card candidates')], cue: 'needs you', locale: 'en-US' },
+    { runs: ['a', 'b', 'c', 'd'].map(id => runOf(id, id === 'a' ? 'running' : 'waiting', `运行 ${id}`)), cue: '3 项等你确认' },
+  ])('1024 宽时运行胶囊里的「$cue」整段可见，不溢出胶囊', async ({ runs, cue, locale }: { runs: WorkflowRun[]; cue: string; locale?: string }) => {
+    await page.viewport(1024, 640)
+    if (locale) useLocaleStore.setState({ locale: locale as 'en-US' })
+    useWorkflowStore.setState({ activeRuns: runs })
+    goal = 3000
+    await mount(<div style={{ width: 1024 }}><StageTopBar crumbs={['正文', '第 12 章']} library={false} focus={false} focusTitle={{ title: '' }} workMenu={[]} onToggleFocus={() => undefined} /></div>)
+    const capsule = host!.querySelector<HTMLElement>('.stage-capsule')!
+    expect(capsule.scrollWidth).toBeLessThanOrEqual(capsule.clientWidth)
+    const range = document.createRange()
+    const node = [...capsule.querySelectorAll('*'), capsule].flatMap(element => [...element.childNodes]).find(child => child.nodeType === Node.TEXT_NODE && child.textContent!.includes(cue))!
+    range.setStart(node, node.textContent!.indexOf(cue))
+    range.setEnd(node, node.textContent!.indexOf(cue) + cue.length)
+    const shown = range.getBoundingClientRect()
+    const clip = (node.parentElement === capsule ? capsule : node.parentElement!).getBoundingClientRect()
+    expect(shown.width).toBeGreaterThan(0)
+    expect(shown.right).toBeLessThanOrEqual(Math.min(clip.right, capsule.getBoundingClientRect().right) + 0.5)
+    expect(shown.left).toBeGreaterThanOrEqual(Math.max(clip.left, capsule.getBoundingClientRect().left) - 0.5)
+    expect(capsule.getBoundingClientRect().width).toBeLessThanOrEqual(200)
   })
 
   it('英文界面用作品写作语言的单位名', async () => {
