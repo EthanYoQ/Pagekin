@@ -106,6 +106,16 @@ describe('审修上下文实际 SQLite 捕获', () => {
     expect(f.capture().frozenGoals).not.toEqual(context.frozenGoals)
     expect(context.worldbuilding).toBe('作者世界设定')
   })
+  it('审稿材料里的蓝图带上作者填的本章起点、终点、不要写、视角人物，没填的不出现', () => {
+    const f = fixture()
+    const bridge = { startState: '林舟刚逃出地牢', endState: '两人在渡口会合', mustAvoid: '不要揭示苏晚的身份', povCharacter: '林舟' }
+    f.db.prepare("INSERT INTO blueprints(chapter_number,title,start_state,end_state,must_avoid,pov_character) VALUES(2,'第二章',?,?,?,?),(3,'第三章','','','','')")
+      .run(bridge.startState, bridge.endState, bridge.mustAvoid, bridge.povCharacter)
+    const [current, next] = f.capture().blueprints
+    expect(current).toMatchObject(bridge)
+    expect(Object.keys(next!)).toEqual(['chapterNumber', 'title', 'role', 'purpose', 'keyEvents', 'characters', 'suspenseHook', 'userGuidance', 'notes'])
+  })
+
   it('确认快照关联原 AI row，同 ID 的另一全局库不能混入', () => {
     const f = fixture(), c = confirmation(f)
     const wrong = new Database(f.db.serialize()); connections.push(wrong)

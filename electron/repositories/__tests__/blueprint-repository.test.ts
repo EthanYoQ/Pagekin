@@ -48,6 +48,10 @@ function createBlueprintDb(filename: string | Buffer = ':memory:'): BetterSqlite
       characters TEXT DEFAULT '[]',
       suspense_hook TEXT DEFAULT '',
       user_guidance TEXT DEFAULT '',
+      start_state TEXT NOT NULL DEFAULT '',
+      end_state TEXT NOT NULL DEFAULT '',
+      must_avoid TEXT NOT NULL DEFAULT '',
+      pov_character TEXT NOT NULL DEFAULT '',
       notes TEXT DEFAULT '',
       notes_updated_at TEXT DEFAULT '',
       created_at TEXT DEFAULT (datetime('now')),
@@ -663,5 +667,86 @@ describe('BlueprintRepository range commit', () => {
       BlueprintRepository.upsert(blueprintFor(1))
       expect(hintsFor(1)).toEqual({})
     })
+  })
+})
+
+describe('BlueprintRepository chapter bridge fields', () => {
+  const bridge = {
+    startState: '林舟刚逃出地牢，左臂受伤',
+    endState: '林舟与苏晚在渡口会合',
+    mustAvoid: '不要揭示苏晚的真实身份',
+    povCharacter: '林舟',
+  }
+
+  it('saves, reads back, and clears the four fields per chapter', () => {
+    const db = createBlueprintDb()
+    vi.mocked(getProjectDb).mockReturnValue(db)
+    try {
+      BlueprintRepository.upsertMany([{ ...blueprintFor(1), ...bridge }, blueprintFor(2)])
+
+      expect(BlueprintRepository.getByChapter(1)).toEqual({ ...blueprintFor(1), ...bridge })
+      expect(BlueprintRepository.getByChapter(2)).toEqual(blueprintFor(2))
+
+      BlueprintRepository.upsert({ ...blueprintFor(1), ...bridge, mustAvoid: '', povCharacter: '' })
+      expect(BlueprintRepository.getByChapter(1)).toEqual({ ...blueprintFor(1), startState: bridge.startState, endState: bridge.endState })
+    } finally {
+      db.close()
+    }
+  })
+
+  it('stores a field holding only whitespace as empty', () => {
+    const db = createBlueprintDb()
+    vi.mocked(getProjectDb).mockReturnValue(db)
+    try {
+      BlueprintRepository.upsert({ ...blueprintFor(1), startState: '  ', mustAvoid: '\n', povCharacter: bridge.povCharacter })
+      expect(db.prepare('SELECT start_state, end_state, must_avoid, pov_character FROM blueprints WHERE chapter_number = 1').get())
+        .toEqual({ start_state: '', end_state: '', must_avoid: '', pov_character: bridge.povCharacter })
+    } finally {
+      db.close()
+    }
+  })
+
+  it('keeps what the author filled when the AI regenerates the range, while the author text in the request still wins', () => {
+    const db = createBlueprintDb()
+    vi.mocked(getProjectDb).mockReturnValue(db)
+    try {
+      BlueprintRepository.upsert({ ...blueprintFor(1), ...bridge })
+      BlueprintRepository.upsert({ ...blueprintFor(2), endState: '旧终点' })
+      const regenerated = (chapterNumber: number) => ({ ...blueprintFor(chapterNumber), title: `新第${chapterNumber}章` })
+
+      BlueprintRepository.commitRange({
+        mode: 'full', operationId: 'regenerate-bridge', startChapter: 1, endChapter: 2,
+        blueprints: [{ ...regenerated(1), startState: '', endState: '' }, { ...regenerated(2), endState: '作者新填的终点' }],
+      })
+
+      expect(BlueprintRepository.getAll()).toEqual([
+        { ...regenerated(1), ...bridge },
+        { ...regenerated(2), endState: '作者新填的终点' },
+      ])
+    } finally {
+      db.close()
+    }
+  })
+
+  it('replays an operation recorded before the upgrade when the same request now carries empty fields', () => {
+    const db = createBlueprintDb()
+    vi.mocked(getProjectDb).mockReturnValue(db)
+    try {
+      const recorded = BlueprintRepository.commitRange({
+        mode: 'full', operationId: 'before-upgrade', startChapter: 1, endChapter: 1, blueprints: [blueprintFor(1)],
+      })
+      const replay = BlueprintRepository.commitRange({
+        mode: 'full', operationId: 'before-upgrade', startChapter: 1, endChapter: 1,
+        blueprints: [{ ...blueprintFor(1), startState: '', endState: '', mustAvoid: '', povCharacter: '' }],
+      })
+
+      expect(replay).toMatchObject({ idempotent: true, payloadHash: recorded.payloadHash })
+      expect(() => BlueprintRepository.commitRange({
+        mode: 'full', operationId: 'before-upgrade', startChapter: 1, endChapter: 1,
+        blueprints: [{ ...blueprintFor(1), mustAvoid: '反派不露面' }],
+      })).toThrow('BLUEPRINT_OPERATION_CONFLICT')
+    } finally {
+      db.close()
+    }
   })
 })
