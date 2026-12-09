@@ -373,7 +373,7 @@ export async function contrastFailures(page, checks, scope = '') {
 const CHROME_CONTRAST = [
   ['.stage-row-name', 4.5], ['.stage-row-label', 4.5], ['.stage-chapter:not([data-phase="todo"]) .stage-chapter-title', 4.5],
   ['.stage-work-title', 4.5], ['.stage-row-meta', 4.5], ['.stage-chapter-status', 4.5], ['.stage-chapter[data-phase="todo"] .stage-chapter-title', 4.5],
-  ['.stage-crumb', 4.5], ['.stage-search-hint', 4.5], ['.stage-saved', 4.5], ['.stage-spine-label', 4.5], ['.stage-chapter-no', 4.5],
+  ['.stage-crumb', 4.5], ['.stage-search-hint', 4.5], ['.stage-saved', 4.5], ['.stage-goal-text', 4.5], ['.stage-spine-label', 4.5], ['.stage-chapter-no', 4.5],
   ['.stage-library-title', 4.5], ['.stage-eyebrow', 4.5], ['.stage-start-text > b', 4.5], ['.stage-start-text > span', 4.5],
   ['.stage-shelf-title', 4.5], ['.stage-shelf-hint', 4.5], ['.stage-book-title', 4.5], ['.stage-book-name', 4.5], ['.stage-book-meta', 4.5],
   ['.stage-ov-title', 4.5], ['.stage-ov-meta', 4.5], ['.stage-ov-bar-label', 4.5], ['.stage-ov .pi-stat-label', 4.5],
@@ -517,7 +517,7 @@ export const STAGE_SCENARIOS = {
   }, run: async ({ page }) => {
     const overflow = await page.evaluate(() => {
       const scroller = document.scrollingElement
-      const clipped = [...document.querySelectorAll('.stage-row-name, .stage-chapter-title, .stage-crumb, .stage-work-title, .stage-search-hint, .stage-saved')]
+      const clipped = [...document.querySelectorAll('.stage-row-name, .stage-chapter-title, .stage-crumb, .stage-work-title, .stage-search-hint, .stage-saved, .stage-goal')]
         .filter(node => node.scrollWidth > node.clientWidth + 1 || node.getClientRects().length > 1)
         .map(node => node.textContent)
       return { horizontal: scroller.scrollWidth - scroller.clientWidth, clipped }
