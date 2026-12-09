@@ -108,10 +108,11 @@ describe('审修上下文实际 SQLite 捕获', () => {
   })
   it('审稿材料里的蓝图带上作者填的本章起点、终点、不要写、视角人物，没填的不出现', () => {
     const f = fixture()
-    f.db.prepare("INSERT INTO blueprints(chapter_number,title,end_state,must_avoid) VALUES(2,'第二章','两人在渡口会合','不要揭示苏晚的身份'),(3,'第三章','','')").run()
+    const bridge = { startState: '林舟刚逃出地牢', endState: '两人在渡口会合', mustAvoid: '不要揭示苏晚的身份', povCharacter: '林舟' }
+    f.db.prepare("INSERT INTO blueprints(chapter_number,title,start_state,end_state,must_avoid,pov_character) VALUES(2,'第二章',?,?,?,?),(3,'第三章','','','','')")
+      .run(bridge.startState, bridge.endState, bridge.mustAvoid, bridge.povCharacter)
     const [current, next] = f.capture().blueprints
-    expect(current).toMatchObject({ endState: '两人在渡口会合', mustAvoid: '不要揭示苏晚的身份' })
-    expect(current).not.toHaveProperty('startState')
+    expect(current).toMatchObject(bridge)
     expect(Object.keys(next!)).toEqual(['chapterNumber', 'title', 'role', 'purpose', 'keyEvents', 'characters', 'suspenseHook', 'userGuidance', 'notes'])
   })
 

@@ -1798,6 +1798,7 @@ describe('GenerateDraftCommand generation runtime boundary', () => {
     const user = task.messages.find(message => message.role === 'user')!.content
     expect(user).toContain('- 本章不要写（正文不得出现）: 反派不露面')
     expect(user).not.toContain('本章起点')
+    expect(user).not.toContain('本章终点')
     expect(user).not.toContain('视角人物（')
   })
 

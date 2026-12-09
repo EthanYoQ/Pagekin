@@ -552,7 +552,7 @@ describe('各调用方拿到的内容哈希（#702）', () => {
       tableCounts: ones('annotation_history', 'character_avatar_unresolved', 'character_identity_meta', 'character_roster_meta', 'consistency_exemptions', 'contents', 'continuity_projection_meta', 'drafts', 'project_core', 'text_metric_versions') },
   }
 
-  it('升级前的内容哈希不看新加的章节衔接列，正式哈希看', async () => {
+  it.each(['start_state', 'end_state', 'must_avoid', 'pov_character'])('升级前的内容哈希不看新加的章节衔接列 %s，正式哈希看', async column => {
     const f = await currentBook()
     const write = (sql: string, ...values: string[]) => {
       const db = new Database(f.target)
@@ -560,11 +560,11 @@ describe('各调用方拿到的内容哈希（#702）', () => {
       db.close()
     }
     write("INSERT INTO blueprints(chapter_number,title,created_at,updated_at) VALUES(1,'第一章','2026-01-01 00:00:00','2026-01-01 00:00:00')")
-    const probeWith = (mustAvoid: string) => {
-      write('UPDATE blueprints SET must_avoid=? WHERE chapter_number=1', mustAvoid)
+    const probeWith = (value: string) => {
+      write(`UPDATE blueprints SET ${column}=? WHERE chapter_number=1`, value)
       return probeProjectSqlite({ databasePath: f.target })
     }
-    const first = probeWith('不要写船名'), second = probeWith('不要写守塔人开口')
+    const first = probeWith('第一次填的值'), second = probeWith('第二次填的值')
     expect(second.preBlueprintBridgeDomain).toEqual(first.preBlueprintBridgeDomain)
     expect(second.domain.authorContentHash).not.toBe(first.domain.authorContentHash)
     expect(first.preBlueprintBridgeDomain?.tableCounts.blueprints).toBe(1)

@@ -1663,9 +1663,10 @@ describe('portable project export service', () => {
     try {
       db.prepare(`INSERT INTO blueprints(chapter_number,title,start_state,end_state,must_avoid,pov_character) VALUES(2,'第二章',?,?,?,?)`)
         .run(bridge.startState, bridge.endState, bridge.mustAvoid, bridge.povCharacter)
-      db.prepare("UPDATE recovery_candidates SET source_snapshot=? WHERE candidate_id='candidate-1'").run(JSON.stringify({
+      const sourceSnapshot = JSON.stringify({
         chapterNumber: 2, title: '第二章', role: '推进', purpose: '追踪', keyEvents: '发现线索', characters: ['林澈'], ...bridge,
-      }))
+      })
+      db.prepare("UPDATE recovery_candidates SET source_snapshot=?, source_hash=? WHERE candidate_id='candidate-1'").run(sourceSnapshot, hash(sourceSnapshot))
     } finally { db.close() }
 
     await exportPortableProject(input(f))
