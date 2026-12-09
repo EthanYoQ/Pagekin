@@ -1729,6 +1729,31 @@ describe('GenerateDraftCommand generation runtime boundary', () => {
     expect(user).toContain(`- 作者本章指导: ${userGuidance}`)
   })
 
+  it.each(['zh-CN', 'en-US'] as const)('sends the %s final prompt unchanged when the chapter bridge fields are empty', async (writingLanguage) => {
+    let observedTask: GenerationTask | undefined
+    const runtime = fakeRuntime((_attempt, task) => {
+      observedTask = task
+      return outcome('正'.repeat(900), 'stop')
+    })
+    const { context, callbacks, command } = setup({
+      runtime,
+      writingLanguage,
+      chapterNumber: 2,
+      wordsTarget: 900,
+      characters: ['林舟', '苏晚'],
+      keyEvents: '林舟在渡口找到苏晚留下的船票。',
+      suspenseHook: '船票背面写着一个陌生的名字。',
+      userGuidance: '保持克制的语气。',
+      blueprints: [{ chapterNumber: 3, title: '第三章', keyEvents: '两人连夜南下。' }],
+      previousFinalizedContent: '林舟逃出地牢，左臂受伤。'.repeat(60),
+    })
+
+    await command.execute({ step: {}, context, callbacks })
+
+    const prompt = observedTask!.messages.map(message => `[${message.role}]\n${message.content}`).join('\n\n')
+    await expect(prompt).toMatchFileSnapshot(`./__snapshots__/draft-prompt-empty-bridge.${writingLanguage}.txt`)
+  })
+
   it('omits the execution card when all three author fields are empty', async () => {
     let observedTask: GenerationTask | undefined
     const runtime = fakeRuntime((_attempt, task) => {
