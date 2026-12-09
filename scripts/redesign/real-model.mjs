@@ -79,10 +79,11 @@ export function guardFetch(originalFetch, route, policy, sink) {
       reader?.cancel().catch(() => {})
       const bytes = new Uint8Array(size)
       chunks.reduce((offset, chunk) => { bytes.set(chunk, offset); return offset + chunk.length }, 0)
-      let bodyHead = new TextDecoder().decode(new TextEncoder().encode(mask(new TextDecoder().decode(bytes))).subarray(0, 300), { stream: true })
+      const clip = (text, limit) => new TextDecoder().decode(new TextEncoder().encode(text).subarray(0, limit), { stream: true })
+      let bodyHead = clip(mask(new TextDecoder().decode(bytes)), 300)
       for (let length = secret.length - 1; length >= 4; length--) {
         if (!bodyHead.endsWith(secret.slice(0, length))) continue
-        bodyHead = `${bodyHead.slice(0, -length)}[已遮蔽]`
+        bodyHead = `${clip(bodyHead.slice(0, -length), 300 - new TextEncoder().encode('[已遮蔽]').length)}[已遮蔽]`
         break
       }
       sink.modelRequests.push({ path: url.pathname, status: response.status, ms, headers, bodyHead, ...(bodyError ? { bodyError } : {}) })

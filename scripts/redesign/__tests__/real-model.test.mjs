@@ -300,3 +300,33 @@ it('响应体以 JSON 转义形式回显密钥时同样打码', async () => {
     await closeServer(server)
   }
 })
+
+it('响应体读到一半连接断开时，记下读错误并遮住残留的密钥前缀', async () => {
+  const server = await serve((request, response) => {
+    response.writeHead(500, { 'content-type': 'text/plain' })
+    response.write('echo sk-test-secre', () => setTimeout(() => response.socket.destroy(), 50))
+  })
+  try {
+    const sink = { externalRequests: [], modelRequests: [] }
+    const realOrigin = `http://127.0.0.1:${server.address().port}`
+    await guardFetch(fetch, fetchRoute, { fakePort: null, realOrigin }, sink)(`${realOrigin}/v1/chat/completions`,
+      { headers: { Authorization: 'Bearer sk-test-secret' } })
+    assert.equal(sink.modelRequests[0].bodyHead, 'echo [已遮蔽]')
+    assert.ok(sink.modelRequests[0].bodyError && sink.modelRequests[0].bodyError !== 'timeout', sink.modelRequests[0].bodyError)
+  } finally {
+    await closeServer(server)
+  }
+})
+
+it('截断处落在密钥中间时，遮蔽后的预览仍不超过 300 字节', async () => {
+  const server = await serve((request, response) => { response.writeHead(503); response.write(`${'x'.repeat(290)}sk-test-secre`) })
+  try {
+    const sink = { externalRequests: [], modelRequests: [] }
+    const realOrigin = `http://127.0.0.1:${server.address().port}`
+    await guardFetch(fetch, fetchRoute, { fakePort: null, realOrigin }, sink)(`${realOrigin}/v1/chat/completions`,
+      { headers: { Authorization: 'Bearer sk-test-secret' } })
+    assert.equal(sink.modelRequests[0].bodyHead, `${'x'.repeat(289)}[已遮蔽]`)
+  } finally {
+    await closeServer(server)
+  }
+})
