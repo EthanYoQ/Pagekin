@@ -25,9 +25,11 @@ import {
   type DirectoryWorkflowProjectSnapshot,
 } from '../directory-workflow'
 import {
+  blueprintBridgeGenerationContract,
   blueprintSemanticGenerationContract,
   validateBlueprintSemanticItem,
 } from '../../../shared/blueprint-semantic-contract'
+import { filledBlueprintBridge, type BlueprintBridge } from '../../../shared/blueprint-bridge-fields'
 import { requireWorkflowProjectSession, workflowUiText, workflowWritingLanguage } from '../workflow-project-session'
 import { promptLanguageText } from '../../prompt-language'
 import { retryDirectoryCharacterSync } from '../directory-character-sync-recovery'
@@ -156,6 +158,7 @@ function buildCompactBlueprintTask(input: {
   pacingGuidance: string
   systemRole: string
   writingLanguage: NonNullable<CommandExecuteParams['context']['writingLanguage']>
+  bridgeContract: string
   diagnostic?: { code: string; path: string; field: string }
 }): GenerationTask {
   const facts = {
@@ -179,6 +182,7 @@ function buildCompactBlueprintTask(input: {
     JSON.stringify(facts),
     promptLanguageText(input.writingLanguage, '【输出合同】', '[Output contract]'),
     blueprintSemanticGenerationContract(input.writingLanguage),
+    input.bridgeContract,
     promptLanguageText(
       input.writingLanguage,
       `【精确 JSON 形状】{"blueprints":[{"chapterNumber":${input.chapterNumber},"title":"短标题","role":"简短结构标签","purpose":"一句简洁陈述","keyEvents":"简洁事件摘要","characters":["完整姓名"],"relationships":[],"suspenseHook":"一句简洁陈述"}]}`,
@@ -288,6 +292,18 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
     if (!template) throw authorError(context.interfaceLocale, { note: note('原有蓝图未改动。找不到章节蓝图的提示词，请到设置的「提示词模板」里恢复默认后重试。', 'Your blueprints are unchanged. The chapter blueprint prompt is missing; restore its default in Settings > Prompt templates and try again.', '既存のブループリントは変更していません。章のブループリント用のプロンプトが見つかりません。設定の「プロンプトテンプレート」で既定に戻してから、もう一度お試しください。') })
 
     let activeRange = { startChapter, endChapter }
+    const bridgeContract = (validatedPrefix: readonly ChapterBlueprint[], items: readonly number[]) => {
+      const settled = new Map<number, BlueprintBridge>()
+      for (const item of [...validatedPrefix, ...existingBlueprints]) {
+        settled.set(item.chapterNumber, { ...settled.get(item.chapterNumber), ...filledBlueprintBridge(item) })
+      }
+      const before = items[0]! - 1
+      const previousEnd = settled.get(before)?.endState
+      return blueprintBridgeGenerationContract(writingLanguage, [
+        ...(previousEnd ? [{ chapterNumber: before, endState: previousEnd }] : []),
+        ...items.map(chapterNumber => ({ chapterNumber, ...settled.get(chapterNumber) })),
+      ])
+    }
     const compactTaskFor = (
       item: number,
       validatedPrefix: readonly ChapterBlueprint[],
@@ -305,6 +321,7 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
         pacingGuidance: (context.data.pacingGuidance as string) || '',
         systemRole: template.systemRole || promptLanguageText(writingLanguage, '你是一位经验丰富的小说架构师。', 'You are an experienced fiction architect.'),
         writingLanguage,
+        bridgeContract: bridgeContract(validatedPrefix, [item]),
         diagnostic,
       })
     )
@@ -343,6 +360,7 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
           .withPacingGuidance((context.data.pacingGuidance as string) || '')
           .build()
           + `\n\n${blueprintSemanticGenerationContract(writingLanguage)}`
+          + `\n\n${bridgeContract(validatedPrefix, items)}`
           + `\n\n${blueprintCapacityGenerationContract(writingLanguage, wordsPerChapter)}`
 
         return {
@@ -373,6 +391,7 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
       validateItem: validateBlueprintSemanticItem,
       syntaxRepairContract: ({ items }) => (
         `${blueprintSemanticGenerationContract(writingLanguage)}\n`
+        + `${bridgeContract([], items)}\n`
         + promptLanguageText(
           writingLanguage,
           `本次必须且只能完整返回以下 chapterNumber：${items.join('、')}。`,

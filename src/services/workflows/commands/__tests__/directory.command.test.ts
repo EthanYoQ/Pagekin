@@ -39,6 +39,10 @@ type Blueprint = {
   notes: string
   notesUpdatedAt: string
   relationshipHints: unknown
+  startState?: string
+  endState?: string
+  mustAvoid?: string
+  povCharacter?: string
 }
 
 const projectSnapshot = {
@@ -698,6 +702,46 @@ describe('GenerateDirectoryCommand', () => {
         endChapter: 3,
         blueprints: [{ chapterNumber: 2 }, { chapterNumber: 3 }],
       })
+  })
+
+  it('AI 一次生成多章时产出衔接字段，下一批拿到上一章的终点和作者已填的内容，提交带上 AI 写的值', async () => {
+    const invoke = stubIpcInvoke(successfulCommitHandler())
+    const prompts: string[] = []
+    const session = generationSession(async task => {
+      prompts.push(task.messages.find(message => message.role === 'user')?.content ?? '')
+      const [from, to] = taskRange(task)
+      const chapters = Array.from({ length: to - from + 1 }, (_, index) => from + index)
+      return directoryOutcome(JSON.stringify({ blueprints: chapters.map(chapter => ({
+        ...modelBlueprint(chapter),
+        ...(chapter > 1 ? { startState: `第${chapter - 1}章结尾：主角站在第${chapter}座桥头` } : {}),
+        endState: `第${chapter}章结尾：主角站在第${chapter + 1}座桥头`,
+        mustAvoid: [`第${chapter}章不写反派`],
+        povCharacter: '主角',
+      })) }), prompts.length, 'stop')
+    })
+    const context = workflowContext()
+    context.data.existingBlueprints = [blueprint(6, { mustAvoid: '作者：本章不揭示信的来历' })]
+    const command = new GenerateDirectoryCommand(
+      { mode: 'full', count: 7 },
+      { ...projectSnapshot, novelConfig: { ...projectSnapshot.novelConfig, totalChapters: 7 } },
+      { createRuntime: vi.fn(async () => testRuntime(session)) },
+    )
+
+    await command.execute({ step: {}, context, callbacks: stepCallbacks() })
+
+    expect(prompts).toHaveLength(2)
+    for (const prompt of prompts) expect(prompt).toContain('【章节衔接字段】')
+    expect(prompts[0]).not.toContain('已经定下的衔接内容')
+    expect(prompts[1]).toContain(JSON.stringify([
+      { chapterNumber: 5, endState: '第5章结尾：主角站在第6座桥头' },
+      { chapterNumber: 6, mustAvoid: '作者：本章不揭示信的来历' },
+    ]))
+    const committed = (invoke.mock.calls.find(([channel]) => channel === 'db:blueprint-commit-range')?.[1] as { blueprints: Blueprint[] }).blueprints
+    expect(committed.map(item => item.chapterNumber)).toEqual([1, 2, 3, 4, 5, 6, 7])
+    for (const [index, item] of committed.entries()) {
+      expect(item).toMatchObject({ endState: `第${item.chapterNumber}章结尾：主角站在第${item.chapterNumber + 1}座桥头`, mustAvoid: `第${item.chapterNumber}章不写反派`, povCharacter: '主角' })
+      if (index > 0) expect(item.startState).toBe(committed[index - 1]!.endState)
+    }
   })
 
   it('commits only the validated prefix when a later five-item semantic batch fails', async () => {

@@ -706,22 +706,27 @@ describe('BlueprintRepository chapter bridge fields', () => {
     }
   })
 
-  it('keeps what the author filled when the AI regenerates the range, while the author text in the request still wins', () => {
+  it('keeps every filled field when the AI regenerates the range and fills only the empty ones from the request', () => {
     const db = createBlueprintDb()
     vi.mocked(getProjectDb).mockReturnValue(db)
     try {
       BlueprintRepository.upsert({ ...blueprintFor(1), ...bridge })
-      BlueprintRepository.upsert({ ...blueprintFor(2), endState: '旧终点' })
+      BlueprintRepository.upsert({ ...blueprintFor(2), endState: '作者写的终点' })
       const regenerated = (chapterNumber: number) => ({ ...blueprintFor(chapterNumber), title: `新第${chapterNumber}章` })
 
       BlueprintRepository.commitRange({
-        mode: 'full', operationId: 'regenerate-bridge', startChapter: 1, endChapter: 2,
-        blueprints: [{ ...regenerated(1), startState: '', endState: '' }, { ...regenerated(2), endState: '作者新填的终点' }],
+        mode: 'full', operationId: 'regenerate-bridge', startChapter: 1, endChapter: 3,
+        blueprints: [
+          { ...regenerated(1), startState: '', endState: 'AI 写的终点' },
+          { ...regenerated(2), startState: 'AI 写的起点', endState: 'AI 改写的终点' },
+          { ...regenerated(3), mustAvoid: 'AI 写的禁区' },
+        ],
       })
 
       expect(BlueprintRepository.getAll()).toEqual([
         { ...regenerated(1), ...bridge },
-        { ...regenerated(2), endState: '作者新填的终点' },
+        { ...regenerated(2), startState: 'AI 写的起点', endState: '作者写的终点' },
+        { ...regenerated(3), mustAvoid: 'AI 写的禁区' },
       ])
     } finally {
       db.close()

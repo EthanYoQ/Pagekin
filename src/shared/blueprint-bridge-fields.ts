@@ -71,6 +71,12 @@ export function withFilledBlueprintBridge<T extends BlueprintBridge>(value: T): 
   return result
 }
 
+export function withoutBlueprintBridge<T extends BlueprintBridge>(value: T): Omit<T, BlueprintBridgeField> {
+  const result = { ...value }
+  for (const { key } of BLUEPRINT_BRIDGE_FIELDS) delete result[key]
+  return result
+}
+
 export function hasBlueprintBridge(source: BlueprintBridge): boolean {
   return BLUEPRINT_BRIDGE_FIELDS.some(({ key }) => Boolean(source[key]?.trim()))
 }

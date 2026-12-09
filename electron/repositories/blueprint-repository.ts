@@ -431,7 +431,7 @@ function withExistingAuthorFields(blueprint: BlueprintData, existing: BlueprintD
         const source = blueprint[content] ? blueprint : existing
         return [content, ...companions].map(key => [key, source?.[key] || ''] as const)
     })
-    const bridge = { ...filledBlueprintBridge(existing ?? {}), ...filledBlueprintBridge(blueprint) }
+    const bridge = { ...filledBlueprintBridge(blueprint), ...filledBlueprintBridge(existing ?? {}) }
     return { ...withFilledBlueprintBridge(blueprint), ...Object.fromEntries(authorFields), ...bridge }
 }
 
