@@ -765,7 +765,7 @@ describe('GenerateDirectoryCommand', () => {
     expect(prompts[0]).toContain(JSON.stringify([{ chapterNumber: 6, startState: '作者：第6章从渡口开场' }]))
   })
 
-  it('生成第 1–5 章时把第 6 章也算进生成来源，作者中途改了第 6 章的起点，提交时能发现', async () => {
+  it('生成第 1–5 章时把用到起点的第 6 章也交给运行作为生成来源', async () => {
     stubIpcInvoke(successfulCommitHandler({ stored: [blueprint(6, { startState: '作者：第6章从渡口开场' })] }))
     const session = generationSession(async task => {
       const [from, to] = taskRange(task)

@@ -776,6 +776,19 @@ describe('explicit planning recovery with real SQLite', () => {
     await f.owner.execute({ handle: run.handle, invocationNonce: 'failed', task: { ...task, purpose: 'chapter-blueprint-directory', output: 'structured-data' } })
     expect(f.owner.findBlueprintRecovery()).toMatchObject({ handle: run.handle, blueprintRecovery: { draft: raw } })
   })
+  it.each([
+    { selected: [1, 2, 3], caught: true },
+    { selected: [1, 2], caught: false },
+  ])('生成第 1–2 章时第 3 章算进来源（$selected），作者中途改了第 3 章的起点，提交时报来源已变：$caught', ({ selected, caught }) => {
+    const f = fixture(vi.fn())
+    BlueprintRepository.upsert({ ...blueprint(3), startState: '作者：第3章从渡口开场' }, f.db)
+    const run = f.owner.begin({ ...directorySelection(f, 1, 2), selectedBlueprintChapterNumbers: selected })
+    BlueprintRepository.upsert({ ...blueprint(3), startState: '作者改成：第3章从城门开场' }, f.db)
+    const commit = () => f.db.transaction(() => BlueprintRepository.commitRange({ mode: 'replace-range', operationId: 'neighbour', startChapter: 1, endChapter: 2,
+      blueprints: [blueprint(1), blueprint(2)] }, () => f.owner.assertSourcesCurrent(run.handle, { startChapter: 1, endChapter: 2 }))).immediate()
+    if (caught) expect(commit).toThrow('GENERATION_SOURCE_CHANGED')
+    else expect(commit).not.toThrow()
+  })
   it('最后一批没出字但第一章已提交时，蓝图页和运行侧页仍可续写剩余章节（#1068）', async () => {
     const first = blueprint(1)
     const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>()
