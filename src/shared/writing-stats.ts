@@ -49,7 +49,7 @@ export function parseWritingStats(raw: unknown): WritingStatsFile | null {
 
 export function addWords(stats: WritingStatsFile, day: LocalDay, side: WritingSide, units: number, aiDraftKey?: string): WritingStatsFile | null {
   if (aiDraftKey !== undefined && stats.countedAiDrafts.includes(aiDraftKey)) return null
-  if (units === 0 && aiDraftKey === undefined) return null
+  if (units === 0) return null
   const current = stats.days[day] ?? { author: 0, ai: 0 }
   const days = { ...stats.days, [day]: { ...current, [side]: current[side] + units } }
   const keptDays = Object.keys(days).sort().slice(-WRITING_STATS_KEPT_DAYS)

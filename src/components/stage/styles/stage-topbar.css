@@ -289,6 +289,10 @@
   color: var(--ink-3);
 }
 
+.stage-goal-setting em[role="alert"] {
+  color: var(--danger);
+}
+
 .stage-goal-empty,
 .stage-goal-note {
   margin: 0;

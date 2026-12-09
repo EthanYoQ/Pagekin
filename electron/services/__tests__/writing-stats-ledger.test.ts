@@ -73,6 +73,21 @@ describe('WritingStatsLedger', () => {
     expect(today(new WritingStatsLedger(statsPath).snapshot(at(9))).author).toBe(10)
   })
 
+  it('统计文件读不了（不是坏了）时不改名也不覆盖，原样留着', () => {
+    fs.mkdirSync(statsPath)
+    const ledger = new WritingStatsLedger(statsPath)
+    expect(() => ledger.snapshot(at(9))).toThrow()
+    expect(() => ledger.record({ kind: 'author-edit', before: '', after: text(10) }, at(9))).toThrow()
+    expect(fs.statSync(statsPath).isDirectory()).toBe(true)
+    expect(fs.existsSync(`${statsPath}.corrupt`)).toBe(false)
+  })
+
+  it('AI 草稿为空时不写文件，也不占用去重名额', () => {
+    const ledger = new WritingStatsLedger(statsPath)
+    ledger.record({ kind: 'ai-draft', key: 'p:run:1', content: '' }, at(9))
+    expect(fs.existsSync(statsPath)).toBe(false)
+  })
+
   it('某一天数据非法只丢那一天', () => {
     fs.writeFileSync(statsPath, JSON.stringify({
       version: 1,

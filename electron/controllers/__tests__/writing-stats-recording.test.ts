@@ -61,6 +61,16 @@ describe('保存与生成通道把字数记进今日统计', () => {
     expect(today()).toMatchObject({ author: 400, ai: 0 })
   })
 
+  it('编辑器批注改写按已存正文到改写后的净变化记手写，正文已变时被拒也不计', async () => {
+    const draftId = DraftRepository.create({ chapterNumber: 1, source: 'write', content: text(100), wordCount: 100 })
+    const annotations = [{ id: 'one', from: 0, to: 1, selectedText: '字', instruction: '扩写' }]
+    const commit = (expectedSaved: string, after: string) => call('db:annotation-commit', { draftId, expectedSaved, before: text(100), after, annotations })
+    await expect(commit(text(100), text(130))).resolves.toEqual({ success: true })
+    expect(today()).toMatchObject({ author: 30, ai: 0 })
+    await expect(commit(text(100), text(200))).resolves.toEqual({ success: false, failure: { code: 'SOURCE_DRAFT_CHANGED' } })
+    expect(today()).toMatchObject({ author: 30, ai: 0 })
+  })
+
   it('AI 整章草稿落库记 AI 字数，两个作品的同号草稿各计一次', async () => {
     const created = await call('db:draft-create', { chapterNumber: 1, version: 1, source: 'write', content: text(3000), wordCount: 3000 }) as { id: number }
     expect(today()).toMatchObject({ author: 0, ai: 3000 })

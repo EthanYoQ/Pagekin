@@ -121,6 +121,32 @@ describe('顶栏今日字数', () => {
     expect(goal).toBe(0)
   })
 
+  it('目标没存上时恢复原来的目标并说明', async () => {
+    goal = 2000
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'writing-stats:read') return stats
+      if (channel === 'config:get') return { dailyWordGoal: goal }
+      if (channel === 'config:set') return { success: false, failure: { code: 'CONFIG_WRITE_FAILED' } }
+      return undefined
+    })
+    await mount()
+    await act(async () => trigger().click())
+    await typeGoal('3000')
+    expect(trigger().textContent).toBe('今日 0 / 2,000 字')
+    expect(popover()!.querySelector('[role="alert"]')!.textContent).toBe('目标没能保存，已恢复原来的目标。请稍后再改一次。')
+  })
+
+  it('输了没生效的目标后按 Esc 关掉，再打开显示的是已存的目标', async () => {
+    goal = 2000
+    await mount()
+    await act(async () => trigger().click())
+    await typeGoal('')
+    expect(goalInput().value).toBe('')
+    await act(async () => userEvent.keyboard('{Escape}'))
+    await act(async () => trigger().click())
+    expect(goalInput().value).toBe('2000')
+  })
+
   it('浮层按天列出最近 14 天，今天加粗，条分手写与 AI 两段', async () => {
     stats = days({ '2026-12-08': { author: 300, ai: 0 }, '2026-12-09': { author: 200, ai: 400 } })
     await mount()
@@ -153,6 +179,23 @@ describe('顶栏今日字数', () => {
     await act(async () => userEvent.keyboard('{Escape}'))
     expect(popover()).toBeNull()
     expect(document.activeElement).toBe(trigger())
+  })
+
+  it('过了本地零点（含休眠醒来）一分钟内重新读统计，没过零点不重读', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    try {
+      vi.setSystemTime(new Date(2026, 11, 9, 23, 58))
+      await mount()
+      const reads = () => invoke.mock.calls.filter(([channel]) => channel === 'writing-stats:read').length
+      const before = reads()
+      await act(async () => vi.advanceTimersByTime(60_000))
+      expect(reads()).toBe(before)
+      vi.setSystemTime(new Date(2026, 11, 10, 7, 0))
+      await act(async () => vi.advanceTimersByTime(60_000))
+      expect(reads()).toBe(before + 1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('统计读不出来时显示今日 0 字', async () => {

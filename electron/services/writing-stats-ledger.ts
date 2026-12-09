@@ -41,14 +41,23 @@ export class WritingStatsLedger {
   }
 
   private read(): LedgerRead {
-    let parsed: WritingStatsFile | null
+    let text: string
     try {
-      parsed = parseWritingStats(JSON.parse(fs.readFileSync(this.filePath, 'utf-8')))
+      text = fs.readFileSync(this.filePath, 'utf-8')
     } catch (error) {
-      parsed = null
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { stats: emptyWritingStats(), damaged: false }
+      throw error
     }
+    const parsed = parseStatsText(text)
     return parsed ? { stats: parsed, damaged: false } : { stats: emptyWritingStats(), damaged: true }
+  }
+}
+
+function parseStatsText(text: string): WritingStatsFile | null {
+  try {
+    return parseWritingStats(JSON.parse(text))
+  } catch {
+    return null
   }
 }
 
