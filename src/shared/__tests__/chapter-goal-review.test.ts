@@ -282,6 +282,26 @@ describe('「本章不要写」的审稿目标', () => {
     expect(parseChapterGoalReview(stored)).toBeNull()
   })
 
+  it('说没写却引了原文、或判定不是字符串的，都不能算数', () => {
+    const review = normalizeChapterGoalReview([
+      { id: 'ch5:keyEvents:1', status: 'unknown', description: '没写到会合。', evidence: [] },
+      { id: 'ch5:avoid:1', status: 'completed', description: '没有揭示身份。', evidence: [{ quote: '林舟这才认出她是失踪多年的公主' }] },
+      { id: 'ch5:avoid:2', status: ['unmet'], description: '反派出现了。', evidence: [] },
+    ], frozen, prose, 'zh-CN')
+    expect(review.items.slice(1).map(item => [item.status, item.evidence])).toEqual([['unknown', []], ['unknown', []]])
+    expect(review.coverage).toBe('unknown')
+    const quoted = { quote: '渡口风大。', start: prose.indexOf('渡口风大。'), end: prose.indexOf('渡口风大。') + 5 }
+    const withItem = (change: Record<string, unknown>) => ({ ...review, items: review.items.map((item, index) => index === 2 ? { ...item, ...change } : item) })
+    expect(parseChapterGoalReview(withItem({ status: 'completed', evidence: [quoted] }))).toBeNull()
+    expect(parseChapterGoalReview(withItem({ status: ['unknown'] }))).toBeNull()
+    expect(parseChapterGoalReview(withItem({ status: 'completed', evidence: [] }))).not.toBeNull()
+  })
+
+  it('作者照占位示例用分号把几条写在一行时，每条仍各出一项', () => {
+    expect(withChapterAvoidGoals(keyEvents, '不要揭示苏晚的真实身份；反派本章不露面;雾钟不响', 'zh-CN').items.slice(1).map(item => item.id))
+      .toEqual(['ch5:avoid:1', 'ch5:avoid:2', 'ch5:avoid:3'])
+  })
+
   it.each([undefined, '', '  \n\n '])('「本章不要写」为空（%j）时，冻结清单、审稿提示词和审稿结果都和以前一样', mustAvoid => {
     const sha256 = (value: string) => createHash('sha256').update(value).digest('hex')
     const goals = withChapterAvoidGoals(withChapterThreadGoals(freezeChapterGoals(3, '完成相册；约定周三搬设备'), [], 'zh-CN'), mustAvoid, 'zh-CN')

@@ -55,13 +55,15 @@ const AVOID_LABEL = { zhCN: '本章不要写：', enUS: 'Keep out of this chapte
 const AVOID_WRITTEN_LABEL = { zhCN: '写了不该写的：', enUS: 'Wrote what should stay out: ' }
 function isChapterAvoidGoalId(id: string): boolean { return AVOID_GOAL_ID.test(id) }
 
-export function chapterGoalNeedsEvidence(id: string, status: unknown): boolean {
-  return isChapterAvoidGoalId(id) ? status === 'unmet' : status !== 'unknown'
+export function chapterGoalEvidenceFits(id: string, status: unknown, evidenceCount: number): boolean {
+  if (!isChapterAvoidGoalId(id)) return status === 'unknown' || evidenceCount > 0
+  if (status === 'unmet') return evidenceCount > 0
+  return status !== 'completed' || evidenceCount === 0
 }
 
 export function withChapterAvoidGoals(goals: FrozenChapterGoals, mustAvoid: string | undefined,
   language: WritingLanguage): FrozenChapterGoals {
-  const lines = (mustAvoid ?? '').split(/\r?\n/u).map(line => line.trim()).filter(Boolean)
+  const lines = (mustAvoid ?? '').split(/\r?\n|[；;]/u).map(line => line.trim()).filter(Boolean)
   if (!lines.length) return goals
   const label = writingLanguageText(language, AVOID_LABEL.zhCN, AVOID_LABEL.enUS)
   const avoidItems = lines.map((line, index) => Object.freeze({ id: `ch${goals.chapterNumber}:avoid:${index + 1}`, text: `${label}${line}` }))
@@ -196,7 +198,7 @@ export function normalizeChapterGoalReview(
     const outcome = threadGoal && candidate && Object.hasOwn(THREAD_OUTCOME_STATUS, String(candidate.status))
       ? candidate.status as ChapterThreadOutcome : undefined
     const status = threadGoal ? outcome && THREAD_OUTCOME_STATUS[outcome]
-      : ['completed', 'unmet', 'unknown'].includes(String(candidate?.status)) ? candidate!.status as ChapterGoalReviewItem['status'] : undefined
+      : typeof candidate?.status === 'string' && ['completed', 'unmet', 'unknown'].includes(candidate.status) ? candidate.status as ChapterGoalReviewItem['status'] : undefined
     const evidence: ChapterGoalEvidence[] = []
     let valid = Boolean(candidate && status && Object.keys(candidate).every(key => ['id', 'status', 'description', 'evidence'].includes(key))
       && nonempty(candidate.description) && Array.isArray(candidate.evidence))
@@ -207,7 +209,7 @@ export function normalizeChapterGoalReview(
         if (!entry || Object.keys(entry).some(key => key !== 'quote') || !located) valid = false
         else evidence.push(located)
       }
-      if (chapterGoalNeedsEvidence(goal.id, status) && evidence.length === 0) valid = false
+      if (!chapterGoalEvidenceFits(goal.id, status, evidence.length)) valid = false
       if (outcome === 'unaddressed' && evidence.length > 0) valid = false
     }
     if (!valid && !threadGoal) invalidCoverage = true
@@ -237,9 +239,9 @@ export function parseChapterGoalReview(value: unknown): ChapterGoalReview | null
   for (const value of parsed.items) {
     const item = record(value)
     if (!item || !nonempty(item.id) || ids.has(item.id) || !nonempty(item.text) || !nonempty(item.description)
-      || !['completed', 'unmet', 'unknown'].includes(String(item.status)) || !Array.isArray(item.evidence)) return null
+      || typeof item.status !== 'string' || !['completed', 'unmet', 'unknown'].includes(item.status) || !Array.isArray(item.evidence)) return null
     ids.add(item.id)
-    if (chapterGoalNeedsEvidence(item.id, item.status) && item.evidence.length === 0) return null
+    if (!chapterGoalEvidenceFits(item.id, item.status, item.evidence.length)) return null
     if (!validThreadOutcome(item)) return null
     for (const value of item.evidence) {
       const evidence = record(value)
