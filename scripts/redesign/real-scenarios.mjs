@@ -17,7 +17,7 @@ import { afterIpc, seedStageSample } from './scenarios.mjs'
 import { countUnits, STAGE_SAMPLE, stageChapterTitle } from './stage-sample.mjs'
 
 const BOOK = STAGE_SAMPLE.name
-const TOTAL_CHAPTERS = 8
+export const TOTAL_CHAPTERS = 8
 const WORDS_PER_CHAPTER = 800
 const MODEL_WAIT = 10 * 60_000
 const KEY_EVENTS = [

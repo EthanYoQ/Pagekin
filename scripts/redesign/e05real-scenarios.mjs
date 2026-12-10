@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 
 import * as chapterView from './pages/chapter-view.mjs'
 import * as stage from './pages/stage.mjs'
-import { seedBook, uiSession, writeChapter } from './real-scenarios.mjs'
+import { seedBook, TOTAL_CHAPTERS, uiSession, writeChapter } from './real-scenarios.mjs'
 import { STAGE_SAMPLE } from './stage-sample.mjs'
 
 const LIGHTHOUSE = {
@@ -84,7 +84,7 @@ export const E05REAL_SCENARIOS = {
 
   'real-e05-wuxia': { real: true, setup: context => seedBook(context, { core: WUXIA.core, characters: WUXIA.characters, genre: WUXIA.genre, protagonist: WUXIA.protagonist }), run: async context => {
     const session = await upsertAll(context, [{ ...WUXIA.blueprints[0], ...WUXIA.bridge }, WUXIA.blueprints[1]])
-    for (let chapterNumber = 3; chapterNumber <= 8; chapterNumber++) {
+    for (let chapterNumber = 3; chapterNumber <= TOTAL_CHAPTERS; chapterNumber++) {
       assert.equal((await context.invoke(context.page, 'db:blueprint-delete', chapterNumber, session.projectPath, session)).success, true)
     }
     await reopen(context)
