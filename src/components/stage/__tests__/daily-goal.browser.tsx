@@ -510,6 +510,25 @@ describe('顶栏今日字数', () => {
     expect(trigger().textContent).toBe('今日 15 字')
   })
 
+  it('读不出来后每分钟自动重读，重读在途时浮层开着显示正在读取', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    try {
+      vi.setSystemTime(new Date(2026, 11, 9, 10, 0))
+      failReads()
+      await mount()
+      await openPopover()
+      expect(popover()!.querySelector('[role="status"]')!.textContent).toBe(UNREADABLE)
+      const reads = holdReads()
+      await act(async () => vi.advanceTimersByTime(60_000))
+      expect(reads).toHaveLength(1)
+      expect(popover()!.querySelector('[role="status"]')!.textContent).toBe(LOADING)
+      await act(async () => reads.fail[0]!())
+      expect(popover()!.querySelector('[role="status"]')!.textContent).toBe(UNREADABLE)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('读到过统计后关掉再重开浮层不再重读', async () => {
     await mount()
     const before = statsReads()
