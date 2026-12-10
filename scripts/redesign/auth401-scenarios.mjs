@@ -4,6 +4,7 @@ import * as blueprint from './pages/blueprint.mjs'
 import * as chapterView from './pages/chapter-view.mjs'
 import * as runSheet from './pages/run-sheet.mjs'
 import { FAKE_MODEL, FIXTURE_PROSE } from './fake-model.mjs'
+import { realModelProfiles } from './real-model.mjs'
 import { seedBook } from './real-scenarios.mjs'
 import { firstLine, seedStageSample } from './scenarios.mjs'
 
@@ -31,6 +32,23 @@ function assertKeyCopy(shown) {
   assert.doesNotMatch(shown, /没有返回完整结果|模型未返回可见内容|AI 未正常完成生成|Invalid token|balance|20015|30001/u, '不再显示笼统原因，也不露响应正文')
 }
 
+const INVALID_REAL_KEY = 'sk-pagekin-drive-invalid-key'
+
+async function seedWithInvalidKey(context) {
+  const installRealModels = context.installRealModels
+  context.installRealModels = async () => {
+    const { generation, embedding } = realModelProfiles(INVALID_REAL_KEY)
+    for (const [channel, value] of [['llm:save-model', generation], ['llm:save-model', embedding],
+      ['llm:set-default-model', generation.id], ['llm:set-default-embedding-model', embedding.id]]) {
+      assert.equal((await context.invoke(context.page, channel, value))?.success, true, channel)
+    }
+  }
+  try { await seedBook(context) } finally { context.installRealModels = installRealModels }
+}
+
+const chatStatuses = async app => (await app.evaluate(() => globalThis.__driveModelRequests))
+  .filter(entry => entry.path.endsWith('/chat/completions')).map(entry => entry.status)
+
 async function saveKey(page, invoke, apiKey) {
   const model = (await invoke(page, 'llm:list-models')).find(item => item.id === FAKE_MODEL.id)
   assert.ok(model, '夹具模型在')
@@ -38,11 +56,14 @@ async function saveKey(page, invoke, apiKey) {
 }
 
 export const AUTH401_SCENARIOS = {
-  'real-auth401-invalid-key': { real: true, setup: context => seedBook(context), run: async ({ page, shoot }) => {
+  'real-auth401-invalid-key': { real: true, setup: seedWithInvalidKey, run: async ({ app, page, shoot }) => {
+    const before = (await chatStatuses(app)).length
     const shown = await writeAndReadFailure(page)
     await shoot('real-auth401-invalid-key')
     assertKeyCopy(shown)
-    return { shown }
+    const statuses = (await chatStatuses(app)).slice(before)
+    assert.deepEqual(statuses, [401], `硅基流动只回一次 401，不自动重发：${statuses.join('、')}`)
+    return { shown, statuses }
   } },
   'auth401-draft': { model: true, setup, run: async ({ page, fake, shoot }) => {
     fake.setScenarioRequestHandler((request, response) => {
