@@ -589,6 +589,22 @@ describe('顶栏今日字数', () => {
     expect(trigger().textContent).toBe('今日 —')
   })
 
+  it('当天读到过统计、之后的广播不完整，一分钟后照样自动重读', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    try {
+      vi.setSystemTime(new Date(2026, 11, 9, 10, 0))
+      await mount()
+      await act(async () => { for (const listener of listeners) listener({ today: '2026-12-09' } as unknown as WritingStatsSnapshot) })
+      expect(trigger().textContent).toBe('今日 —')
+      const before = statsReads()
+      await act(async () => vi.advanceTimersByTime(60_000))
+      expect(statsReads()).toBe(before + 1)
+      expect(trigger().textContent).toBe('今日 0 字')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('过零点重读失败时不把昨天的数当今天，显示「今日 —」', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
     try {
