@@ -498,11 +498,45 @@ describe('顶栏今日字数', () => {
     expect(popover()!.querySelector('.stage-goal-list')).not.toBeNull()
   })
 
-  it('读到过统计后重开浮层不再重读', async () => {
+  it('读不出来之后重开浮层、重读还没回来时显示正在读取，不再显示读不到', async () => {
+    failReads()
+    await mount()
+    await openPopover()
+    await closePopover()
+    const reads = holdReads()
+    await openPopover()
+    expect(popover()!.querySelector('[role="status"]')!.textContent).toBe(LOADING)
+    await act(async () => reads[0]!(days({ '2026-12-09': { author: 15, ai: 0 } })))
+    expect(trigger().textContent).toBe('今日 15 字')
+  })
+
+  it('读到过统计后关掉再重开浮层不再重读', async () => {
     await mount()
     const before = statsReads()
     await openPopover()
+    await closePopover()
+    await openPopover()
+    expect(popover()).not.toBeNull()
     expect(statsReads()).toBe(before)
+  })
+
+  it('两次读取同时在途时，先发的那次晚到失败不盖掉后发那次读到的结果', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    try {
+      vi.setSystemTime(new Date(2026, 11, 9, 23, 58))
+      const reads = holdReads()
+      await mount()
+      await act(async () => reads[0]!(days({ '2026-12-09': { author: 500, ai: 0 } })))
+      vi.setSystemTime(new Date(2026, 11, 10, 7, 0))
+      await act(async () => vi.advanceTimersByTime(60_000))
+      await act(async () => vi.advanceTimersByTime(60_000))
+      expect(reads).toHaveLength(3)
+      await act(async () => reads[2]!(days({ '2026-12-09': { author: 70, ai: 0 } })))
+      await act(async () => reads.fail[1]!())
+      expect(trigger().textContent).toBe('今日 70 字')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('读不出来之后保存了正文（记账广播），顶栏回到正常字数', async () => {
