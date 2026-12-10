@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { ipc } from '../../services/ipc-client'
 import { draftUnitName } from '../../shared/draft-units'
 import { resolveWritingLanguage } from '../../shared/writing-language'
@@ -12,21 +12,37 @@ import { ProgressRing } from './ProgressRing'
 const GOAL_LIMIT = 1_000_000
 const DAY_CHECK_MS = 60_000
 
+type WritingStatsState =
+  | { status: 'loading' }
+  | { status: 'failed' }
+  | { status: 'ready'; snapshot: WritingStatsSnapshot }
+
 function useWritingStats(projectPath: string | undefined) {
-  const [snapshot, setSnapshot] = useState<WritingStatsSnapshot | null>(null)
+  const [stats, setStats] = useState<WritingStatsState>({ status: 'loading' })
+  const retryRef = useRef(() => {})
 
   useEffect(() => {
     let alive = true
     let broadcasts = 0
+    let failed = false
     let today: string | undefined
     const show = (next: WritingStatsSnapshot) => {
       today = next.today
-      setSnapshot(next)
+      failed = false
+      setStats({ status: 'ready', snapshot: next })
     }
     const read = () => {
       const startedAt = broadcasts
-      void ipc.invoke('writing-stats:read').then(next => { if (alive && startedAt === broadcasts) show(next) }, () => {})
+      void ipc.invoke('writing-stats:read').then(
+        next => { if (alive && startedAt === broadcasts) show(next) },
+        () => {
+          if (!alive || startedAt !== broadcasts) return
+          failed = true
+          setStats({ status: 'failed' })
+        },
+      )
     }
+    retryRef.current = () => { if (failed) read() }
     read()
     const stop = ipc.on('writing-stats:changed', next => {
       broadcasts += 1
@@ -40,7 +56,8 @@ function useWritingStats(projectPath: string | undefined) {
     }
   }, [projectPath])
 
-  return snapshot
+  const retryIfFailed = useCallback(() => retryRef.current(), [])
+  return { stats, retryIfFailed }
 }
 
 const parseGoal = (draft: string | null) => {
@@ -96,12 +113,51 @@ function GoalField({ goal, failed, unit, onCommit }: { goal: number; failed: boo
 
 const totalOf = (row: WritingDayRow | undefined) => (row ? row.author + row.ai : 0)
 
+function GoalDays({ stats, onShow }: { stats: WritingStatsState; onShow: () => void }) {
+  const text = useLocaleStore(s => s.text)
+  const locale = useLocaleStore(activeInterfaceLocale)
+
+  useEffect(() => onShow(), [onShow])
+
+  if (stats.status === 'loading') return <p className="stage-goal-empty">{text('正在读取写作统计…', 'Loading your writing stats…', '執筆の記録を読み込んでいます…')}</p>
+  if (stats.status === 'failed') return <p className="stage-goal-empty">{text('暂时读不到写作统计，稍后再打开看看。', 'Couldn’t load your writing stats. Open this again in a moment.', '執筆の記録を読み込めませんでした。少し待ってからもう一度開いてください。')}</p>
+
+  const rows = stats.snapshot.recent
+  if (rows.every(row => totalOf(row) === 0)) {
+    return <p className="stage-goal-empty">{text('今天还没开始写。保存正文后，这里会按天记下字数。', 'Nothing written yet today. Save a chapter and your daily count shows up here.', '今日はまだ書いていません。本文を保存すると、ここに日ごとの字数が記録されます。')}</p>
+  }
+  const number = new Intl.NumberFormat(locale)
+  const widest = Math.max(1, ...rows.map(totalOf))
+  const dayLabel = new Intl.DateTimeFormat(locale, { month: 'numeric', day: 'numeric' })
+  return (
+    <div className="stage-goal-days">
+      <div className="stage-goal-legend">
+        <span data-side="author">{text('手写（含编辑器里采用的改写）', 'By you (incl. accepted editor rewrites)', '手書き（エディターで採用した書き換えを含む）')}</span>
+        <span data-side="ai">{text('AI 整章生成与修稿合并', 'AI chapter drafts and merged revisions', 'AI の章生成と推敲の反映')}</span>
+      </div>
+      <ol className="stage-goal-list">
+        {rows.map((row, index) => (
+          <li key={row.day} className="stage-goal-row" aria-current={index === rows.length - 1 ? 'date' : undefined}>
+            <span className="stage-goal-day">{dayLabel.format(dayDate(row.day))}</span>
+            <span className="stage-goal-bar" aria-hidden="true">
+              <span data-side="author" style={{ width: `${(row.author / widest) * 100}%` }} />
+              <span data-side="ai" style={{ width: `${(row.ai / widest) * 100}%` }} />
+            </span>
+            <span className="stage-visually-hidden">{text(`手写 ${number.format(row.author)}，AI ${number.format(row.ai)}，合计 `, `By you ${number.format(row.author)}, AI ${number.format(row.ai)}, total `, `手書き ${number.format(row.author)}、AI ${number.format(row.ai)}、合計 `)}</span>
+            <span className="stage-goal-count">{number.format(totalOf(row))}</span>
+          </li>
+        ))}
+      </ol>
+    </div>
+  )
+}
+
 export default function DailyGoal() {
   const text = useLocaleStore(s => s.text)
   const locale = useLocaleStore(activeInterfaceLocale)
   const projectPath = useProjectStore(s => s.currentProject?.path)
   const writingLanguage = useProjectStore(s => s.currentProject?.novelConfig.writingLanguage)
-  const snapshot = useWritingStats(projectPath)
+  const { stats, retryIfFailed } = useWritingStats(projectPath)
   const goal = useDailyGoalStore(shownDailyGoal)
   const failed = useDailyGoalStore(s => s.failed)
   const commit = useDailyGoalStore(s => s.commit)
@@ -109,50 +165,31 @@ export default function DailyGoal() {
 
   const unit = draftUnitName(resolveWritingLanguage(writingLanguage), locale)
   const number = new Intl.NumberFormat(locale)
-  const rows = snapshot?.recent ?? []
-  const todayTotal = totalOf(rows.at(-1))
   const today = text('今日', 'Today', '今日')
-  const count = goal > 0 ? `${number.format(todayTotal)} / ${number.format(goal)}` : number.format(todayTotal)
-  const progress = `${today} ${count} ${unit}`
-  const widest = Math.max(1, ...rows.map(totalOf))
-  const dayLabel = new Intl.DateTimeFormat(locale, { month: 'numeric', day: 'numeric' })
+  const todayTotal = stats.status === 'ready' ? totalOf(stats.snapshot.recent.at(-1)) : null
+  const count = todayTotal === null ? '—' : goal > 0 ? `${number.format(todayTotal)} / ${number.format(goal)}` : number.format(todayTotal)
 
   return (
     <Popover
-      label={progress}
+      label={todayTotal === null ? `${today} ${count}` : `${today} ${count} ${unit}`}
       title={text('每日写作', 'Daily writing', '毎日の執筆')}
       align="end"
       onClose={dismissFailure}
       trigger={{
         className: 'stage-goal',
         size: 'sm',
-        content: <>{goal > 0 && <ProgressRing size={18} stroke={2} ratio={todayTotal / goal} />}<span className="stage-goal-text"><span className="stage-goal-word">{today} </span>{count}<span className={goal > 0 ? 'stage-goal-word' : undefined}> {unit}</span></span></>,
+        content: (
+          <>
+            {todayTotal !== null && goal > 0 && <ProgressRing size={18} stroke={2} ratio={todayTotal / goal} />}
+            <span className="stage-goal-text">
+              <span className="stage-goal-word">{today} </span>{count}{todayTotal !== null && <span className={goal > 0 ? 'stage-goal-word' : undefined}> {unit}</span>}
+            </span>
+          </>
+        ),
       }}
     >
       <GoalField goal={goal} failed={failed} unit={unit} onCommit={commit} />
-      {rows.every(row => totalOf(row) === 0)
-        ? <p className="stage-goal-empty">{text('今天还没开始写。保存正文后，这里会按天记下字数。', 'Nothing written yet today. Save a chapter and your daily count shows up here.', '今日はまだ書いていません。本文を保存すると、ここに日ごとの字数が記録されます。')}</p>
-        : (
-          <div className="stage-goal-days">
-            <div className="stage-goal-legend">
-              <span data-side="author">{text('手写（含编辑器里采用的改写）', 'By you (incl. accepted editor rewrites)', '手書き（エディターで採用した書き換えを含む）')}</span>
-              <span data-side="ai">{text('AI 整章生成与修稿合并', 'AI chapter drafts and merged revisions', 'AI の章生成と推敲の反映')}</span>
-            </div>
-            <ol className="stage-goal-list">
-              {rows.map((row, index) => (
-                <li key={row.day} className="stage-goal-row" aria-current={index === rows.length - 1 ? 'date' : undefined}>
-                  <span className="stage-goal-day">{dayLabel.format(dayDate(row.day))}</span>
-                  <span className="stage-goal-bar" aria-hidden="true">
-                    <span data-side="author" style={{ width: `${(row.author / widest) * 100}%` }} />
-                    <span data-side="ai" style={{ width: `${(row.ai / widest) * 100}%` }} />
-                  </span>
-                  <span className="stage-visually-hidden">{text(`手写 ${number.format(row.author)}，AI ${number.format(row.ai)}，合计 `, `By you ${number.format(row.author)}, AI ${number.format(row.ai)}, total `, `手書き ${number.format(row.author)}、AI ${number.format(row.ai)}、合計 `)}</span>
-                  <span className="stage-goal-count">{number.format(totalOf(row))}</span>
-                </li>
-              ))}
-            </ol>
-          </div>
-        )}
+      <GoalDays stats={stats} onShow={retryIfFailed} />
       <p className="stage-goal-note">{text('按本机日期计。导入的稿子不计入。', 'Counted by this computer’s date. Imported chapters are not counted.', 'このパソコンの日付で数えます。取り込んだ原稿は数えません。')}</p>
     </Popover>
   )
