@@ -19,40 +19,38 @@ type WritingStatsState =
 
 function useWritingStats(projectPath: string | undefined) {
   const [stats, setStats] = useState<WritingStatsState>({ status: 'loading' })
+  const known = useRef(stats)
   const retryRef = useRef(() => {})
 
   useEffect(() => {
     let alive = true
     let latest = 0
-    let failed = false
-    let today: string | undefined
-    const fail = () => {
-      today = undefined
-      failed = true
-      setStats({ status: 'failed' })
+    const set = (next: WritingStatsState) => {
+      known.current = next
+      setStats(next)
     }
     const show = (raw: unknown) => {
-      const next = parseWritingStatsSnapshot(raw)
-      if (!next) return fail()
-      today = next.today
-      failed = false
-      setStats({ status: 'ready', snapshot: next })
+      const snapshot = parseWritingStatsSnapshot(raw)
+      set(snapshot ? { status: 'ready', snapshot } : { status: 'failed' })
     }
     const read = () => {
       const mine = ++latest
-      if (failed) setStats({ status: 'loading' })
+      if (known.current.status === 'failed') set({ status: 'loading' })
       void ipc.invoke('writing-stats:read').then(
         next => { if (alive && mine === latest) show(next) },
-        () => { if (alive && mine === latest) fail() },
+        () => { if (alive && mine === latest) set({ status: 'failed' }) },
       )
     }
-    retryRef.current = () => { if (failed) read() }
+    retryRef.current = () => { if (known.current.status === 'failed') read() }
     read()
     const stop = ipc.on('writing-stats:changed', next => {
       latest += 1
       show(next)
     })
-    const timer = setInterval(() => { if (localDay(new Date()) !== today) read() }, DAY_CHECK_MS)
+    const timer = setInterval(() => {
+      const state = known.current
+      if (state.status !== 'ready' || state.snapshot.today !== localDay(new Date())) read()
+    }, DAY_CHECK_MS)
     return () => {
       alive = false
       stop()
