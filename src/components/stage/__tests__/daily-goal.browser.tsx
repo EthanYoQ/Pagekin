@@ -574,6 +574,21 @@ describe('顶栏今日字数', () => {
     expect(trigger().textContent).toBe('今日 30 字')
   })
 
+  it('读取返回的统计不完整（缺按天记录）时按读不到处理，显示「今日 —」', async () => {
+    stats = { today: '2026-12-09' } as unknown as WritingStatsSnapshot
+    await mount()
+    expect(trigger().textContent).toBe('今日 —')
+    await openPopover()
+    expect(popover()!.textContent).toContain(UNREADABLE)
+  })
+
+  it('记账广播带来的统计不完整时按读不到处理，显示「今日 —」', async () => {
+    await mount()
+    expect(trigger().textContent).toBe('今日 0 字')
+    await act(async () => { for (const listener of listeners) listener({ today: '2026-12-09', recent: [{ day: '2026-12-09' }] } as unknown as WritingStatsSnapshot) })
+    expect(trigger().textContent).toBe('今日 —')
+  })
+
   it('过零点重读失败时不把昨天的数当今天，显示「今日 —」', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
     try {
