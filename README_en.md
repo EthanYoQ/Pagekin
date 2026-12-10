@@ -20,6 +20,8 @@
 
 Pagekin is maintained by EthanYoQ and is open source under GPL-3.0. The [official website](https://www.orz.md/en/ai-novel-writer/) provides the product overview, setup guide, and official download links.
 
+On Windows or macOS, [try importing a two-chapter manuscript](https://www.orz.md/en/ai-novel-writer/#manuscript-import), then [compare two lines of narration with a local Ollama model’s rewrite](https://www.orz.md/en/ai-novel-writer/#ollama-proof).
+
 <p align="center">
   <a href="https://github.com/EthanYoQ/Pagekin/releases/latest"><img src="https://img.shields.io/badge/Download-Windows%20%7C%20macOS-2b4c8c?style=for-the-badge" alt="Download for Windows and macOS" /></a><br />
   <a href="https://www.orz.md/en/ai-novel-writer/#demo">English first-use guide with real screenshots</a><br />
