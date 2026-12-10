@@ -170,6 +170,14 @@ async function runAndWait(page, trigger, what, confirmations, modelWait) {
   return untilRunEnds(page, before, what, confirmations, modelWait)
 }
 
+async function continuationReady(toolbar) {
+  const insert = toolbar.getByRole('button', { name: '插入', disabled: false })
+  const failed = toolbar.getByRole('alert')
+  await insert.or(failed).first().waitFor({ state: 'visible', timeout: MODEL_WAIT })
+  if (await failed.count() > 0) throw new Error(`续写预览报错：${await failed.first().innerText()}`)
+  return insert
+}
+
 export async function openChapter(page, chapterNumber) {
   if (!await stage.chapterButton(page, chapterNumber).isVisible()) await stage.stageButton(page, '正文').click()
   await chapterView.open(page, chapterNumber)
@@ -561,9 +569,7 @@ export const REAL_SCENARIOS = {
     await prose.getByText(selected).first().click({ clickCount: 3 })
     const toolbar = page.getByRole('toolbar', { name: '选中文字的操作' })
     await toolbar.getByRole('button', { name: '续写' }).click()
-    const insert = toolbar.getByRole('button', { name: '插入', disabled: false })
-    await insert.waitFor({ state: 'visible', timeout: MODEL_WAIT })
-    await insert.click()
+    await (await continuationReady(toolbar)).click()
     await prose.getByText(selected).first().waitFor({ state: 'visible' })
     const after = await prose.innerText()
     const materials = await app.evaluate(() => globalThis.__editorBegin)
@@ -598,7 +604,7 @@ export const REAL_SCENARIOS = {
     for (const [index, paragraph] of context.evalBook.chapter13.entries()) {
       await prose.getByText(paragraph.slice(0, 20)).first().click({ clickCount: 3, position: { x: 40, y: 8 } })
       await toolbar.getByRole('button', { name: '续写' }).click()
-      await toolbar.getByRole('button', { name: '插入', disabled: false }).waitFor({ state: 'visible', timeout: MODEL_WAIT })
+      await continuationReady(toolbar)
       await toolbar.getByRole('button', { name: '取消' }).click()
       const begun = (await app.evaluate(() => globalThis.__editorBegins)).at(-1)
       assert.equal(begun.request.input.selectedText.trim(), paragraph, `续写点 ${index + 1} 选中的是第 ${index + 1} 段`)
@@ -651,7 +657,7 @@ export const REAL_SCENARIOS = {
     for (const [index, paragraph] of context.evalDoc.points.entries()) {
       await document.getByText(paragraph.slice(0, 20)).first().click({ clickCount: 3, position: { x: 40, y: 8 } })
       await toolbar.getByRole('button', { name: '续写' }).click()
-      await toolbar.getByRole('button', { name: '插入', disabled: false }).waitFor({ state: 'visible', timeout: MODEL_WAIT })
+      await continuationReady(toolbar)
       await toolbar.getByRole('button', { name: '取消' }).click()
       const begun = (await app.evaluate(() => globalThis.__editorBegins)).at(-1)
       assert.equal(begun.request.input.selectedText.trim(), paragraph, `续写点 ${index + 1} 选中的是夹具第 ${index + 1} 段`)
