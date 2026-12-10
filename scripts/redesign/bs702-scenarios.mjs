@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
+import { CURRENT_PROJECT_SCHEMA_VERSION } from '../lib/current-project-schema.mjs'
 import { chooseProjectDirectoryGrant } from '../project-directory-grant.mjs'
 import { reviewProof } from '../review-proof-read.mjs'
 import { exportAndRestore, openInUi } from './f491-scenarios.mjs'
@@ -113,12 +114,12 @@ export const BS702_SCENARIOS = {
   }, run: async context => {
     const source = path.join(context.roots.projects, BOOK)
     const written = proofs(source)
-    assert.deepEqual([written.userVersion, written.versions], [12, [2]], JSON.stringify(written))
+    assert.deepEqual([written.userVersion, written.versions], [CURRENT_PROJECT_SCHEMA_VERSION, [2]], JSON.stringify(written))
     assert.equal(written.count, 36, '12 章各有审稿、修稿、复核三次带证明的运行')
     const first = await exportAndRestore(context, source, 'bs702-round-1')
     const second = await exportAndRestore(context, first, 'bs702-round-2')
     const restored = [proofs(first), proofs(second)]
-    for (const copy of restored) assert.deepEqual([copy.userVersion, copy.versions, copy.count], [12, [2], 36], JSON.stringify(copy))
+    for (const copy of restored) assert.deepEqual([copy.userVersion, copy.versions, copy.count], [CURRENT_PROJECT_SCHEMA_VERSION, [2], 36], JSON.stringify(copy))
     await openInUi(context, second)
     await chapterView.open(context.page, 12)
     await context.shoot('bs702-cycle12-restored')
@@ -130,7 +131,7 @@ export const BS702_SCENARIOS = {
   }, run: async context => {
     installReplies(context.fake)
     const upgrade = await upgradeFromLibrary(context, 'bs702-upgrade')
-    assert.deepEqual([upgrade.before, upgrade.after], [10, 12])
+    assert.deepEqual([upgrade.before, upgrade.after], [10, CURRENT_PROJECT_SCHEMA_VERSION])
     assertResponsive(upgrade)
     const { page } = context, next = Number(process.env.PERF702_FINALIZED ?? 112) + 1
     await chapterView.open(page, next)
@@ -154,10 +155,10 @@ export const BS702_SCENARIOS = {
     await copyFixtureThenRevert(context)
   }, run: async context => {
     const upgrade = await upgradeFromLibrary(context, 'bs702-perf', { shots: false })
-    assert.deepEqual([upgrade.before, upgrade.after], [10, 12])
+    assert.deepEqual([upgrade.before, upgrade.after], [10, CURRENT_PROJECT_SCHEMA_VERSION])
     await context.restart()
     const current = await upgradeFromLibrary(context, 'bs702-perf-current', { shots: false })
-    assert.deepEqual([current.before, current.after], [12, 12])
+    assert.deepEqual([current.before, current.after], [CURRENT_PROJECT_SCHEMA_VERSION, CURRENT_PROJECT_SCHEMA_VERSION])
     const measured = { upgrade, current }
     assertResponsive({ ...upgrade, currentPreviewBlockedMaxMs: current.previewBlockedMaxMs, currentOpenBlockedMaxMs: current.openBlockedMaxMs })
     return measured
@@ -175,7 +176,7 @@ export const BS702_SCENARIOS = {
     for (const chapter of [old + 1, old + 2]) await reviewCycleChapter(context, chapter, sent)
     installReplies(context.fake)
     const written = proofs(source)
-    assert.deepEqual([written.userVersion, written.kinds[2]], [12, 6], JSON.stringify(written))
+    assert.deepEqual([written.userVersion, written.kinds[2]], [CURRENT_PROJECT_SCHEMA_VERSION, 6], JSON.stringify(written))
     assert.ok(written.kinds.sealed > 0, `打开时没有封存任何老证明：PERF702_FIXTURE 要指向审修循环造的书，批量造的书没有审修运行。${JSON.stringify(written)}`)
     const v1Total = (kinds) => (kinds.sealed ?? 0) + (kinds[1] ?? 0)
     const first = await exportAndRestore(context, source, 'bs702-seal-1')
