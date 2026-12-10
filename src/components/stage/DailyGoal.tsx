@@ -33,6 +33,7 @@ function useWritingStats(projectPath: string | undefined) {
     }
     const read = () => {
       const mine = ++latest
+      if (failed) setStats({ status: 'loading' })
       void ipc.invoke('writing-stats:read').then(
         next => { if (alive && mine === latest) show(next) },
         () => {
@@ -42,11 +43,7 @@ function useWritingStats(projectPath: string | undefined) {
         },
       )
     }
-    retryRef.current = () => {
-      if (!failed) return
-      setStats({ status: 'loading' })
-      read()
-    }
+    retryRef.current = () => { if (failed) read() }
     read()
     const stop = ipc.on('writing-stats:changed', next => {
       latest += 1
