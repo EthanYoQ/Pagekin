@@ -45,7 +45,7 @@ function assertGaveUpAt({ elapsedMs }, minutes) {
 }
 
 it('传了 15 分钟上限时，写章要等满 15 分钟才放弃，报错写 15 分钟', async () => {
-  const write = await gaveUp(1, page => writeChapter(page, 113, [], 15 * 60_000))
+  const write = await gaveUp(1, page => writeChapter({ page }, 113, [], 15 * 60_000))
   assert.match(write.message, /^写第 113 章：15 分钟内运行没有结束/)
   assertGaveUpAt(write, 15)
 })
@@ -66,7 +66,7 @@ it('合并后复验没有耗时依据，仍按 10 分钟等', async () => {
 })
 
 it('不传上限时写章、审稿、修稿仍是 10 分钟', async () => {
-  const write = await gaveUp(1, page => writeChapter(page, 4, []))
+  const write = await gaveUp(1, page => writeChapter({ page }, 4, []))
   assert.match(write.message, /^写第 4 章：10 分钟内运行没有结束/)
   assertGaveUpAt(write, 10)
   const review = await gaveUp(1, page => reviewReviseMerge(page, 4, []))
