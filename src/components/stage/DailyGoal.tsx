@@ -27,6 +27,7 @@ function useWritingStats(projectPath: string | undefined) {
     let failed = false
     let today: string | undefined
     const fail = () => {
+      today = undefined
       failed = true
       setStats({ status: 'failed' })
     }
