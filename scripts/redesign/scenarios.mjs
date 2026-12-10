@@ -965,7 +965,9 @@ export const STAGE_SCENARIOS = {
     assert.deepEqual(observed, { paletteUnderDialog: false, discardUnderDialog: false, exitOnTop: true },
       '旧对话框开着时 Ctrl K、Ctrl W 不在它下面开层，关窗时退出确认盖在它之上')
   }, after: async ({ page }) => {
-    await stage.exitDialog(page).getByText('取消', { exact: true }).click()
+    const exit = stage.exitDialog(page)
+    await exit.getByText('取消', { exact: true }).click()
+    await exit.waitFor({ state: 'hidden' })
     await page.keyboard.press('Escape')
     await page.getByRole('dialog', { name: '导出项目' }).waitFor({ state: 'hidden' })
   } },
