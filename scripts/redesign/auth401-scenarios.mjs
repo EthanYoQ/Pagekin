@@ -4,7 +4,6 @@ import * as blueprint from './pages/blueprint.mjs'
 import * as chapterView from './pages/chapter-view.mjs'
 import * as runSheet from './pages/run-sheet.mjs'
 import { FAKE_MODEL, FIXTURE_PROSE } from './fake-model.mjs'
-import { realModelProfiles } from './real-model.mjs'
 import { seedBook } from './real-scenarios.mjs'
 import { firstLine, seedStageSample } from './scenarios.mjs'
 
@@ -36,13 +35,7 @@ const INVALID_REAL_KEY = 'sk-pagekin-drive-invalid-key'
 
 async function seedWithInvalidKey(context) {
   const installRealModels = context.installRealModels
-  context.installRealModels = async () => {
-    const { generation, embedding } = realModelProfiles(INVALID_REAL_KEY)
-    for (const [channel, value] of [['llm:save-model', generation], ['llm:save-model', embedding],
-      ['llm:set-default-model', generation.id], ['llm:set-default-embedding-model', embedding.id]]) {
-      assert.equal((await context.invoke(context.page, channel, value))?.success, true, channel)
-    }
-  }
+  context.installRealModels = () => installRealModels(INVALID_REAL_KEY)
   try { await seedBook(context) } finally { context.installRealModels = installRealModels }
 }
 
