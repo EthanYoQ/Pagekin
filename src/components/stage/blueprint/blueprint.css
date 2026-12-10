@@ -356,7 +356,7 @@
   box-shadow: var(--focus-ring);
 }
 
-.stage-bp-bridge > summary {
+.stage-write-more.stage-bp-bridge > summary {
   flex-wrap: wrap;
   row-gap: 2px;
   font-size: var(--fs-12);

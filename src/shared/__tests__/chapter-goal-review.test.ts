@@ -234,14 +234,35 @@ describe('「本章不要写」的审稿目标', () => {
   const keyEvents = freezeChapterGoals(5, '林舟与苏晚在渡口会合')
   const frozen = withChapterAvoidGoals(keyEvents, '不要揭示苏晚的真实身份\n\n  \n反派本章不露面', 'zh-CN')
 
-  it('每条一项，按行拆，空行不算；覆盖率仍只看关键事件和必现', () => {
+  it('每条一项，按行拆，空行不算', () => {
     expect(frozen.items.slice(1)).toEqual([
       { id: 'ch5:avoid:1', text: '本章不要写：不要揭示苏晚的真实身份' },
       { id: 'ch5:avoid:2', text: '本章不要写：反派本章不露面' },
     ])
     expect(frozen.coverage).toBe('complete')
-    expect(withChapterAvoidGoals(freezeChapterGoals(5, ''), '反派本章不露面', 'zh-CN').coverage).toBe('not_configured')
     expect(withChapterAvoidGoals(keyEvents, 'Keep the villain off the page', 'en-US').items[1]!.text).toBe('Keep out of this chapter: Keep the villain off the page')
+  })
+
+  it('没有关键事件、只配了本章不要写的章照常验收，不报未配置', () => {
+    const avoidOnly = withChapterAvoidGoals(freezeChapterGoals(5, ''), '反派本章不露面', 'zh-CN')
+    expect(avoidOnly.coverage).toBe('complete')
+    const review = normalizeChapterGoalReview([{ id: 'ch5:avoid:1', status: 'completed', description: '反派没有出现。', evidence: [] }], avoidOnly, prose, 'zh-CN')
+    expect(review.coverage).toBe('complete')
+    const items = chapterGoalReviewItems(review, 'zh-CN')
+    expect(items.map(item => item.severity)).toEqual(['pass'])
+    expect(items.map(item => item.description).join('\n')).not.toContain('未配置')
+    expect(normalizeChapterGoalReview(undefined, avoidOnly, prose, 'zh-CN').coverage).toBe('unknown')
+  })
+
+  it('关键事件来源读不到时，只配本章不要写也仍是待核实', () => {
+    expect(withChapterAvoidGoals(freezeChapterGoals(5, undefined), '反派本章不露面', 'zh-CN').coverage).toBe('unknown')
+  })
+
+  it('既没有关键事件、本章不要写也只有空行时，仍报未配置', () => {
+    const none = withChapterAvoidGoals(freezeChapterGoals(5, ''), ' \n；', 'zh-CN')
+    expect(none.coverage).toBe('not_configured')
+    expect(chapterGoalReviewItems(normalizeChapterGoalReview([], none, prose, 'zh-CN'), 'zh-CN'))
+      .toEqual([expect.objectContaining({ severity: 'unknown', description: '本章未配置可核对的关键事件，未完成目标验收。' })])
   })
 
   it('提示词写明反向判法：写了就是 unmet 并附引文，没写就是 completed 不用引文', () => {
