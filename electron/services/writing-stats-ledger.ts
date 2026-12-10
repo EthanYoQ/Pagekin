@@ -10,6 +10,7 @@ import {
   type WritingStatsSnapshot,
 } from '../../src/shared/writing-stats'
 import { writeJsonFile } from '../utils/config-utils'
+import { retryWhileWindowsFileBusy } from '../utils/windows-file-busy-retry'
 
 export type WritingChange =
   | { kind: 'author-edit'; before: string; after: string }
@@ -35,7 +36,7 @@ export class WritingStatsLedger {
       ? addWords(stats, day, 'ai', countDraftUnits(change.content), change.key)
       : addWords(stats, day, change.kind === 'author-edit' ? 'author' : 'ai', countDraftUnits(change.after) - countDraftUnits(change.before))
     if (!next) return
-    if (damaged) fs.renameSync(this.filePath, `${this.filePath}.corrupt`)
+    if (damaged) retryWhileWindowsFileBusy(() => fs.renameSync(this.filePath, `${this.filePath}.corrupt`))
     writeJsonFile(this.filePath, next)
     this.onChange(recentWritingDays(next, now))
   }
