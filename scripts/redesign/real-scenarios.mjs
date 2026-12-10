@@ -183,15 +183,16 @@ export async function openChapter(page, chapterNumber) {
   await chapterView.open(page, chapterNumber)
 }
 
-const proseUnits = async page => countUnits(await chapterView.prose(page).innerText())
-
-export async function writeChapter(page, chapterNumber, confirmations, modelWait = MODEL_WAIT) {
+export async function writeChapter(context, chapterNumber, confirmations, modelWait = MODEL_WAIT) {
+  const { page } = context
   await openChapter(page, chapterNumber)
   const ms = await runAndWait(page, () => chapterView.view(page).getByRole('button', { name: '写作此章', exact: true }).click(),
     `写第 ${chapterNumber} 章`, confirmations, modelWait)
   await chapterView.prose(page).filter({ hasText: /\S/ }).first().waitFor({ state: 'visible', timeout: 30_000 })
     .catch(async () => { throw new Error(`第 ${chapterNumber} 章写完后正文没有出现\n${await runSheetText(page)}`) })
-  return { ms, units: await proseUnits(page) }
+  const saved = await chapterView.savedDraft(context, await uiSession(context.app), chapterNumber)
+  const domUnits = countUnits(await chapterView.prose(page).innerText())
+  return { ms, units: saved.wordCount, domUnits, ...(domUnits !== saved.wordCount && { domMismatch: true }) }
 }
 
 async function postProcessSettled(page, chapterNumber) {
@@ -335,7 +336,7 @@ export const REAL_SCENARIOS = {
     const confirmations = []
     const chapters = {}
     for (const chapterNumber of [1, 2, 3]) {
-      const write = await writeChapter(page, chapterNumber, confirmations)
+      const write = await writeChapter(context, chapterNumber, confirmations)
       assert.ok(write.units > 0, `第 ${chapterNumber} 章写出了正文`)
       await shoot(`real-main-ch${chapterNumber}-written`)
       const review = await reviewReviseMerge(page, chapterNumber, confirmations)
@@ -399,7 +400,7 @@ export const REAL_SCENARIOS = {
     assert.equal(blueprints.length, TOTAL_CHAPTERS, '重启后蓝图都在')
     await shoot('real-gap-restarted')
 
-    measured.chapter4 = await writeChapter(page, 4, confirmations)
+    measured.chapter4 = await writeChapter(context, 4, confirmations)
     assert.ok(measured.chapter4.units > 0, '删掉中间一章后第 4 章照常写出正文')
     await shoot('real-gap-ch4-written')
 

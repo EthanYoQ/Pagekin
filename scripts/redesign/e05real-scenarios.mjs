@@ -59,8 +59,8 @@ async function reopen(context) {
 
 async function writeAndRecord(context, fixture) {
   const confirmations = []
-  const written = await writeChapter(context.page, fixture.chapterNumber, confirmations)
-  const prose = await chapterView.prose(context.page).innerText()
+  const written = await writeChapter(context, fixture.chapterNumber, confirmations)
+  const { content: prose } = await chapterView.savedDraft(context, await uiSession(context.app), fixture.chapterNumber)
   return { ...written, confirmations, bridge: fixture.bridge, forbiddenHits: fixture.forbidden.filter(word => prose.includes(word)), prose }
 }
 
