@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WritingStatsLedger } from '../writing-stats-ledger'
 import type { WritingStatsSnapshot } from '../../../src/shared/writing-stats'
 
@@ -14,6 +14,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   fs.rmSync(directory, { recursive: true, force: true })
 })
 
@@ -83,6 +84,22 @@ describe('WritingStatsLedger', () => {
     ledger.record({ kind: 'author-edit', before: '', after: text(10) }, at(9))
     expect(fs.readFileSync(`${statsPath}.corrupt`, 'utf-8')).toBe('{ 坏掉的')
     expect(today(new WritingStatsLedger(statsPath).snapshot(at(9))).author).toBe(10)
+  })
+
+  it.runIf(process.platform === 'win32')('统计文件损坏、另存 .corrupt 时文件被别的程序短暂占用，等一下再改名，这次的字数照常记上', () => {
+    fs.writeFileSync(statsPath, '{ 坏掉的')
+    const rename = fs.renameSync
+    let busy = 1
+    vi.spyOn(fs, 'renameSync').mockImplementation((source, target) => {
+      if (String(target).endsWith('.corrupt') && busy-- > 0) throw Object.assign(new Error('EBUSY: resource busy or locked, rename'), { code: 'EBUSY' })
+      return rename(source, target)
+    })
+    const changes: WritingStatsSnapshot[] = []
+    const ledger = new WritingStatsLedger(statsPath, snapshot => changes.push(snapshot))
+    expect(() => ledger.record({ kind: 'author-edit', before: '', after: text(10) }, at(9))).not.toThrow()
+    expect(fs.readFileSync(`${statsPath}.corrupt`, 'utf-8')).toBe('{ 坏掉的')
+    expect(today(new WritingStatsLedger(statsPath).snapshot(at(9))).author).toBe(10)
+    expect(changes.map(snapshot => today(snapshot).author)).toEqual([10])
   })
 
   it('统计文件读不了（不是坏了）时不改名也不覆盖，原样留着', () => {

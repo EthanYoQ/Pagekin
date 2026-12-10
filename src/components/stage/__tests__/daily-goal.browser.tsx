@@ -98,13 +98,32 @@ function holdConfig() {
 
 function holdReads() {
   const reads: Array<(snapshot: WritingStatsSnapshot) => void> = []
+  const failures: Array<() => void> = []
   const fallback = invoke.getMockImplementation() as (channel: string, payload?: unknown) => Promise<unknown>
   invoke.mockImplementation((channel: string, payload?: unknown) => {
     if (channel !== 'writing-stats:read') return fallback(channel, payload)
-    return new Promise(resolve => reads.push(resolve))
+    return new Promise((resolve, reject) => {
+      reads.push(resolve)
+      failures.push(() => reject(new Error('IPC_HANDLER_FAILED')))
+    })
   })
-  return reads
+  return Object.assign(reads, { fail: failures })
 }
+
+const UNREADABLE = '暂时读不到写作统计，稍后再打开看看。'
+const LOADING = '正在读取写作统计…'
+const NOTHING_YET = '今天还没开始写。保存正文后，这里会按天记下字数。'
+
+function failReads() {
+  const fallback = invoke.getMockImplementation() as (channel: string, payload?: unknown) => Promise<unknown>
+  invoke.mockImplementation(async (channel: string, payload?: unknown) => {
+    if (channel === 'writing-stats:read') throw new Error('IPC_HANDLER_FAILED')
+    return fallback(channel, payload)
+  })
+  return () => invoke.mockImplementation(fallback)
+}
+
+const statsReads = () => invoke.mock.calls.filter(([channel]) => channel === 'writing-stats:read').length
 
 beforeEach(() => {
   stats = days()
@@ -422,13 +441,122 @@ describe('顶栏今日字数', () => {
     }
   })
 
-  it('统计读不出来时显示今日 0 字', async () => {
-    invoke.mockImplementation(async (channel: string) => {
-      if (channel === 'writing-stats:read') throw new Error('IPC_HANDLER_FAILED')
-      return { dailyWordGoal: 0 }
-    })
+  it('统计读不出来时顶栏显示「今日 —」、不画环，浮层说读不到而不是还没写', async () => {
+    goal = 3000
+    failReads()
     await mount()
+    expect(trigger().textContent).toBe('今日 —')
+    expect(trigger().getAttribute('aria-label')).toBe('今日 —')
+    expect(trigger().querySelector('.stage-ring')).toBeNull()
+    await openPopover()
+    expect(popover()!.textContent).toContain(UNREADABLE)
+    expect(popover()!.textContent).not.toContain(NOTHING_YET)
+    expect(popover()!.querySelector('[role="alert"]')).toBeNull()
+    expect(goalInput().value).toBe('3000')
+  })
+
+  it('统计第一次读取还没回来时，顶栏不显示 0，浮层显示正在读取，回来后按读到的显示', async () => {
+    const reads = holdReads()
+    await mount()
+    expect(trigger().textContent).toBe('今日 —')
+    await openPopover()
+    expect(popover()!.textContent).toContain(LOADING)
+    expect(popover()!.textContent).not.toContain(NOTHING_YET)
+    await act(async () => reads[0]!(days()))
     expect(trigger().textContent).toBe('今日 0 字')
+    expect(popover()!.textContent).toContain(NOTHING_YET)
+    expect(popover()!.textContent).not.toContain(LOADING)
+  })
+
+  it('读不出来之后重开浮层会再读一次，读到了就正常显示', async () => {
+    const restore = failReads()
+    await mount()
+    await openPopover()
+    expect(popover()!.textContent).toContain(UNREADABLE)
+    await closePopover()
+    restore()
+    stats = days({ '2026-12-09': { author: 120, ai: 0 } })
+    const before = statsReads()
+    await openPopover()
+    expect(statsReads()).toBe(before + 1)
+    expect(trigger().textContent).toBe('今日 120 字')
+    expect(popover()!.textContent).not.toContain(UNREADABLE)
+    expect(popover()!.querySelector('.stage-goal-list')).not.toBeNull()
+  })
+
+  it('读到过统计后重开浮层不再重读', async () => {
+    await mount()
+    const before = statsReads()
+    await openPopover()
+    expect(statsReads()).toBe(before)
+  })
+
+  it('读不出来之后保存了正文（记账广播），顶栏回到正常字数', async () => {
+    failReads()
+    await mount()
+    expect(trigger().textContent).toBe('今日 —')
+    await act(async () => { for (const listener of listeners) listener(days({ '2026-12-09': { author: 40, ai: 0 } })) })
+    expect(trigger().textContent).toBe('今日 40 字')
+  })
+
+  it('统计读取在途时来了记账广播，晚到的读取失败不盖掉广播', async () => {
+    const reads = holdReads()
+    await mount()
+    await act(async () => { for (const listener of listeners) listener(days({ '2026-12-09': { author: 30, ai: 0 } })) })
+    await act(async () => reads.fail[0]!())
+    expect(trigger().textContent).toBe('今日 30 字')
+  })
+
+  it('过零点重读失败时不把昨天的数当今天，显示「今日 —」', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    try {
+      vi.setSystemTime(new Date(2026, 11, 9, 23, 58))
+      const reads = holdReads()
+      await mount()
+      await act(async () => reads[0]!(days({ '2026-12-09': { author: 500, ai: 0 } })))
+      expect(trigger().textContent).toBe('今日 500 字')
+      vi.setSystemTime(new Date(2026, 11, 10, 7, 0))
+      await act(async () => vi.advanceTimersByTime(60_000))
+      await act(async () => reads.fail[1]!())
+      expect(trigger().textContent).toBe('今日 —')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('窄窗口读不出来时按钮只显示「—」，读屏仍念「今日 —」', async () => {
+    await page.viewport(1024, 640)
+    failReads()
+    await mount(<div style={{ width: 1024 }}><StageTopBar crumbs={['正文', '第 3 章']} library={false} focus={false} focusTitle={{ title: '' }} workMenu={[]} onToggleFocus={() => undefined} /></div>)
+    expect(trigger().innerText).toBe('—')
+    expect(page.getByRole('button', { name: '今日 —', exact: true }).element()).toBe(trigger())
+  })
+
+  it.each([
+    { total: 1, shown: 'Today 1 word' },
+    { total: 2, shown: 'Today 2 words' },
+  ])('英文界面没设目标时按今日字数取单复数：$shown', async ({ total, shown }) => {
+    useLocaleStore.setState({ locale: 'en-US' })
+    useProjectStore.setState({ currentProject: { id: 'p', sessionLease: 'l', name: 'Fog', path: 'C:\\novels\\fog', novelConfig: { writingLanguage: 'en-US' } } as unknown as ProjectData })
+    stats = days({ '2026-12-09': { author: total, ai: 0 } })
+    await mount()
+    expect(trigger().textContent).toBe(shown)
+    expect(trigger().getAttribute('aria-label')).toBe(shown)
+  })
+
+  it('顶栏进度环与运行胶囊里的环一样大', async () => {
+    await page.viewport(1440, 640)
+    useWorkflowStore.setState({ activeRuns: [{
+      id: 'r', projectPath: 'C:\\novels\\fog', status: 'running', title: '写第 12 章', currentStepIndex: 0,
+      steps: [{ id: 'write', name: { key: 'chapter.draft' }, status: 'running', progress: 40, logs: [] }],
+    } as unknown as WorkflowRun] })
+    stats = days({ '2026-12-09': { author: 1000, ai: 0 } })
+    goal = 3000
+    await mount(<div style={{ width: 1440 }}><StageTopBar crumbs={['正文', '第 12 章']} library={false} focus={false} focusTitle={{ title: '' }} workMenu={[]} onToggleFocus={() => undefined} /></div>)
+    const size = (ring: Element) => { const box = ring.getBoundingClientRect(); return [box.width, box.height] }
+    const capsuleRing = host!.querySelector('.stage-capsule .stage-ring')!
+    expect(size(capsuleRing)).toEqual([18, 18])
+    expect(size(trigger().querySelector('.stage-ring')!)).toEqual(size(capsuleRing))
   })
 
   it('1024 宽的顶栏放得下六位数的字数和目标，窗口按钮仍在视口内', async () => {
