@@ -56,9 +56,9 @@ describe('#1197 模型服务拒绝 API Key', () => {
   })
 
   it.each([
-    ['zh-CN', ['拒绝了 API Key', '「设置」', '「AI 模型」']],
-    ['en-US', ['rejected the API key', 'Settings > AI models']],
-    ['ja-JP', ['API Key を拒否', '「AIモデル」']],
+    ['zh-CN', ['拒绝了 API Key', '账户余额不足', '「设置」', '「AI 模型」']],
+    ['en-US', ['rejected the API key', 'account balance', 'Settings > AI models']],
+    ['ja-JP', ['API Key を拒否', '残高不足', '「AIモデル」']],
   ] as const)('%s 文案说明是密钥问题并指向设置，不再说没有返回完整结果', (locale, phrases) => {
     const message = knownAppErrorMessage(shown(locale), new Error(CODE))!
     for (const phrase of phrases) expect(message).toContain(phrase)
@@ -109,6 +109,7 @@ describe('#1197 模型服务拒绝 API Key', () => {
     vi.stubGlobal('window', { aiNovelAPI: { invoke, on: () => () => {} } })
     await expect(runFinalizationGeneration({ session: project, slot, modelId: () => '模型', cancelled: () => false })).rejects.toThrow(CODE)
     expect(describeFinalizationStepError(CODE, zh => zh)).toContain('拒绝了 API Key')
+    expect(describeFinalizationStepError(CODE, zh => zh)).toContain('账户余额不足')
     expect(describeFinalizationStepError(CODE, zh => zh)).toContain('再点「重试」')
     expect([...planFinalizationRetry({ chapter_notes: { ok: false, error: CODE } }).rows.keys()]).toEqual(['chapter_notes'])
   })
