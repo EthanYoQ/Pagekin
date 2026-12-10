@@ -119,8 +119,8 @@ function GoalDays({ stats, onShow }: { stats: WritingStatsState; onShow: () => v
 
   useEffect(() => onShow(), [onShow])
 
-  if (stats.status === 'loading') return <p className="stage-goal-empty">{text('正在读取写作统计…', 'Loading your writing stats…', '執筆の記録を読み込んでいます…')}</p>
-  if (stats.status === 'failed') return <p className="stage-goal-empty">{text('暂时读不到写作统计，稍后再打开看看。', 'Couldn’t load your writing stats. Open this again in a moment.', '執筆の記録を読み込めませんでした。少し待ってからもう一度開いてください。')}</p>
+  if (stats.status === 'loading') return <p className="stage-goal-empty" role="status">{text('正在读取写作统计…', 'Loading your writing stats…', '執筆の記録を読み込んでいます…')}</p>
+  if (stats.status === 'failed') return <p className="stage-goal-empty" role="status">{text('暂时读不到写作统计，稍后再打开看看。', 'Couldn’t load your writing stats. Open this again in a moment.', '執筆の記録を読み込めませんでした。少し待ってからもう一度開いてください。')}</p>
 
   const rows = stats.snapshot.recent
   if (rows.every(row => totalOf(row) === 0)) {
