@@ -559,12 +559,11 @@ If nothing changed and no important character was introduced, return {"updates":
 5. Dialogue length, subtext, pressure, colloquial register, and voice distinction.
 6. Emotional tone and modulation.
 7. Opening hooks, escalation, reversals, and chapter-end hooks.
-8. Narrative voice: point of view, narrator distance, the share and tone of interior monologue (restrained, snarky, exaggerated), and how forms of address and register shift between characters.
+8. Narrative voice: point of view, narrator distance, and the share and tone of interior monologue (restrained, snarky, exaggerated).
 9. Comedy and romantic beats, only when the sample actually has humor or a romance line: what makes a joke land (self-deprecation, banter, misunderstanding, contrast, exaggerated interiority), whether punchlines close a sentence or a paragraph, the gap between setup and payoff; how a heart-flutter moment lands (gesture, a pause in dialogue, inner reaction) and when a joke cuts off sentiment.
-10. Expressions the sample avoids: phrasing the sample clearly does not use but generic AI prose often does (abstract sentences that name the emotion, stock facial-expression descriptions, chapter endings that summarize a lesson), as directions to avoid when drafting.
-11. Likely imitation failures and concrete corrections.
+10. Likely imitation failures and concrete corrections.
 
-Output plain text with these headings. Give three to eight concise suggestions in total and at most one per field; omit a field when there is no clear effective technique instead of inventing a rule.
+Output plain text with these headings. Give three to six concise suggestions in total and at most one per field; omit a field when there is no clear effective technique instead of inventing a rule.
 
 Style Profile:
 - Rhythm and structure:
@@ -575,7 +574,6 @@ Style Profile:
 
 Imitation Guide:
 - Optional effective techniques:
-- Expressions to avoid:
 - Use with caution:
 - Applicability boundary:
 

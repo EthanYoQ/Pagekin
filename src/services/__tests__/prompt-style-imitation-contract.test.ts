@@ -34,21 +34,25 @@ describe('reference style imitation prompt contract', () => {
     expect(enUS?.content).not.toContain('Hard constraints for drafting prompts')
   })
 
-  it('analyzes narrative voice, comedy and romantic beats, and avoided expressions in both writing languages', () => {
+  it('analyzes narrative voice and comedy or romantic beats in both writing languages', () => {
     const zhCN = getBuiltinPromptTemplate('analyze_writing_style', 'zh-CN')
     const enUS = getBuiltinPromptTemplate('analyze_writing_style', 'en-US')
 
-    expect(zhCN?.content).toContain('叙述声线')
-    expect(zhCN?.content).toContain('称谓')
+    expect(zhCN?.content).toContain('叙述声线：人称、叙述者与人物的距离、内心独白的占比与语气')
+    expect(zhCN?.content).not.toContain('称谓')
     expect(zhCN?.content).toContain('仅当样本确有喜剧或感情线时')
-    expect(zhCN?.content).toContain('避开的表达')
-    expect(zhCN?.content).toContain('3-8 条')
+    expect(zhCN?.content).not.toContain('样本回避的表达')
+    expect(zhCN?.content).not.toContain('避开的表达')
+    expect(zhCN?.content).toContain('3-6 条')
+    expect(zhCN?.content).not.toContain('3-8 条')
 
-    expect(enUS?.content).toContain('Narrative voice')
-    expect(enUS?.content).toContain('forms of address')
+    expect(enUS?.content).toContain('Narrative voice: point of view, narrator distance, and the share and tone of interior monologue')
+    expect(enUS?.content).not.toContain('forms of address')
     expect(enUS?.content).toContain('only when the sample actually has humor or a romance line')
-    expect(enUS?.content).toContain('Expressions to avoid')
-    expect(enUS?.content).toContain('three to eight')
+    expect(enUS?.content).not.toContain('Expressions the sample avoids')
+    expect(enUS?.content).not.toContain('Expressions to avoid')
+    expect(enUS?.content).toContain('three to six')
+    expect(enUS?.content).not.toContain('three to eight')
   })
 
   it.each(['first_chapter_draft', 'next_chapter_draft', 'refine_chapter'] as const)(
