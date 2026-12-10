@@ -468,6 +468,20 @@ describe('顶栏今日字数', () => {
     expect(popover()!.textContent).not.toContain(LOADING)
   })
 
+  it('浮层开着时读取失败，读屏通过同一个状态区听到「读不到」，焦点不动', async () => {
+    const reads = holdReads()
+    await mount()
+    await openPopover()
+    const status = popover()!.querySelector('[role="status"]')
+    expect(status?.textContent).toBe(LOADING)
+    const focused = document.activeElement
+    await act(async () => reads.fail[0]!())
+    expect(popover()!.querySelector('[role="status"]')).toBe(status)
+    expect(status!.textContent).toBe(UNREADABLE)
+    expect(document.activeElement).toBe(focused)
+    expect(popover()!.querySelector('[role="alert"]')).toBeNull()
+  })
+
   it('读不出来之后重开浮层会再读一次，读到了就正常显示', async () => {
     const restore = failReads()
     await mount()
