@@ -67,7 +67,8 @@ export function withChapterAvoidGoals(goals: FrozenChapterGoals, mustAvoid: stri
   if (!lines.length) return goals
   const label = writingLanguageText(language, AVOID_LABEL.zhCN, AVOID_LABEL.enUS)
   const avoidItems = lines.map((line, index) => Object.freeze({ id: `ch${goals.chapterNumber}:avoid:${index + 1}`, text: `${label}${line}` }))
-  return Object.freeze({ ...goals, items: Object.freeze([...goals.items, ...avoidItems]) })
+  return Object.freeze({ ...goals, coverage: goals.coverage === 'not_configured' ? 'complete' : goals.coverage,
+    items: Object.freeze([...goals.items, ...avoidItems]) })
 }
 
 function avoidGoalReviewRules(language: WritingLanguage): string {
