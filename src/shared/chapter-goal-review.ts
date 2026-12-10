@@ -74,12 +74,12 @@ export function withChapterAvoidGoals(goals: FrozenChapterGoals, mustAvoid: stri
 function avoidGoalReviewRules(language: WritingLanguage): string {
   return writingLanguageText(language,
     `
-标识含 :avoid: 的是作者写的「本章不要写」，判法与上面相反，不适用上面第 1–4 条与引文要求：
+标识含 :avoid: 的是作者写的「本章不要写」，判法与上面相反，不适用上面第 1–4 条：
 - 正文写出了这条内容 → unmet，必须附当前正文逐字引文；
 - 正文没有写出这条内容 → completed，evidence 用 []；
 - 只有暗示、无法确定是否算写出 → unknown。`,
     `
-IDs containing :avoid: are the author's "keep out of this chapter" items. They are judged in reverse; rules 1-4 and the evidence requirement above do not apply:
+IDs containing :avoid: are the author's "keep out of this chapter" items. They are judged in reverse; rules 1-4 above do not apply:
 - the draft contains this content → unmet, with verbatim current-draft evidence;
 - the draft does not contain this content → completed, with evidence:[];
 - only a hint, unclear whether it counts → unknown.`)
