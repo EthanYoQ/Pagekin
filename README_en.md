@@ -347,7 +347,7 @@ Official installers are built in GitHub Actions. The Windows x64, macOS Apple Si
 
 ## Contributing
 
-Report bugs and request features in [GitHub Issues](https://github.com/EthanYoQ/Pagekin/issues), and ask usage questions in [Discussions](https://github.com/EthanYoQ/Pagekin/discussions). Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. This is a public repository, so remove API keys, full novel text, and local paths from anything you submit.
+Report bugs and request features in [GitHub Issues](https://github.com/EthanYoQ/Pagekin/issues), and ask usage questions in [Discussions](https://github.com/EthanYoQ/Pagekin/discussions). Read [the English contribution guide](CONTRIBUTING_en.md) before opening a pull request. This is a public repository, so remove API keys, full novel text, and local paths from anything you submit.
 
 ## DeepSeek Harness plugin (frozen)
 
