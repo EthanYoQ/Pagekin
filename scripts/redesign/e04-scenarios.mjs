@@ -97,8 +97,9 @@ export const E04_SCENARIOS = {
   } },
   'e04-goal-read-failed': { model: false, setup: seed({ goal: 3000, write: false, unreadable: true }), run: async ({ page, shoot }) => {
     const shown = await topbar(page, '今日 —')
-    assert.equal(await goalButton(page).locator('.stage-ring').count(), 0, '读不到统计时不画进度环')
     const dialog = await openPopover(page)
+    await dialog.getByRole('status').filter({ hasText: '暂时读不到写作统计，稍后再打开看看。' }).waitFor({ state: 'visible', timeout: 15_000 })
+    assert.equal(await goalButton(page).locator('.stage-ring').count(), 0, '读不到统计时不画进度环')
     const text = await dialog.innerText()
     assert.match(text, /暂时读不到写作统计，稍后再打开看看。/u)
     assert.doesNotMatch(text, /今天还没开始写/u)
