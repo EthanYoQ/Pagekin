@@ -163,15 +163,17 @@ export default function DailyGoal() {
   const commit = useDailyGoalStore(s => s.commit)
   const dismissFailure = useDailyGoalStore(s => s.dismissFailure)
 
-  const unit = draftUnitName(resolveWritingLanguage(writingLanguage), locale)
+  const language = resolveWritingLanguage(writingLanguage)
+  const unit = draftUnitName(language, locale)
   const number = new Intl.NumberFormat(locale)
   const today = text('今日', 'Today', '今日')
   const todayTotal = stats.status === 'ready' ? totalOf(stats.snapshot.recent.at(-1)) : null
+  const countedUnit = draftUnitName(language, locale, goal > 0 ? goal : todayTotal ?? 0)
   const count = todayTotal === null ? '—' : goal > 0 ? `${number.format(todayTotal)} / ${number.format(goal)}` : number.format(todayTotal)
 
   return (
     <Popover
-      label={todayTotal === null ? `${today} ${count}` : `${today} ${count} ${unit}`}
+      label={todayTotal === null ? `${today} ${count}` : `${today} ${count} ${countedUnit}`}
       title={text('每日写作', 'Daily writing', '毎日の執筆')}
       align="end"
       onClose={dismissFailure}
@@ -182,7 +184,7 @@ export default function DailyGoal() {
           <>
             {todayTotal !== null && goal > 0 && <ProgressRing size={18} stroke={2} ratio={todayTotal / goal} />}
             <span className="stage-goal-text">
-              <span className="stage-goal-word">{today} </span>{count}{todayTotal !== null && <span className={goal > 0 ? 'stage-goal-word' : undefined}> {unit}</span>}
+              <span className="stage-goal-word">{today} </span>{count}{todayTotal !== null && <span className={goal > 0 ? 'stage-goal-word' : undefined}> {countedUnit}</span>}
             </span>
           </>
         ),
