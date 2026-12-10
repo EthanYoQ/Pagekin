@@ -11,15 +11,39 @@ const AI_DRAFT = '灯塔的光扫过海面，林岚数着间隔，发现第三�
 
 function clearStats(root) {
   for (const entry of fs.readdirSync(root, { recursive: true })) {
-    if (path.basename(String(entry)).startsWith('writing-stats.json')) fs.rmSync(path.join(root, String(entry)), { force: true })
+    if (path.basename(String(entry)).startsWith('writing-stats.json')) fs.rmSync(path.join(root, String(entry)), { force: true, recursive: true })
   }
 }
 
-function seed({ goal, write }) {
+function makeStatsUnreadable(root) {
+  const config = fs.readdirSync(root, { recursive: true }).map(String).find(entry => path.basename(entry) === 'config.json')
+  assert.ok(config, '隔离目录里找到全局 config.json，统计账本与它同目录')
+  fs.mkdirSync(path.join(root, path.dirname(config), 'writing-stats.json'))
+}
+
+async function holdStatsReads(app) {
+  await app.evaluate(({ ipcMain }) => {
+    const handlers = ipcMain._invokeHandlers
+    const original = handlers.get('writing-stats:read')
+    let release
+    const held = new Promise(resolve => { release = resolve })
+    handlers.set('writing-stats:read', async (...args) => { await held; return original(...args) })
+    globalThis.__driveReleaseStatsReads = () => {
+      handlers.set('writing-stats:read', original)
+      release()
+    }
+  })
+}
+
+const releaseStatsReads = app => app.evaluate(() => globalThis.__driveReleaseStatsReads?.())
+
+function seed({ goal, write, unreadable = false, holdReads = false }) {
   return context => seedStageSample(context, {
     beforeReload: async ({ page, invoke, path: projectPath, session }) => {
       clearStats(context.roots.canonical)
       if (goal !== undefined) assert.equal((await invoke(page, 'config:set', { dailyWordGoal: goal })).success, true)
+      if (unreadable) makeStatsUnreadable(context.roots.canonical)
+      if (holdReads) await holdStatsReads(context.app)
       if (!write) return
       const latest = await invoke(page, 'db:draft-get-latest', 3, projectPath, session)
       const full = await invoke(page, 'db:draft-get-full', latest.id, projectPath, session)
@@ -38,7 +62,8 @@ async function topbar(page, expected) {
   try {
     await shown.waitFor({ state: 'visible', timeout: 15_000 })
   } catch {
-    assert.fail(`顶栏应为「${expected}」，15 秒后仍是「${await goalButton(page).getAttribute('aria-label')}」`)
+    const labels = await page.locator('.stage-goal').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label')))
+    assert.fail(`顶栏应为「${expected}」，15 秒后仍是「${labels.join('」「') || '（没有今日按钮）'}」`)
   }
   const visible = (await shown.innerText()).trim()
   assert.equal(visible, expected, '正常宽度下顶栏显示的文字与读屏名称一致')
@@ -70,6 +95,40 @@ export const E04_SCENARIOS = {
     assert.equal(await dialog.getByRole('listitem').count(), 0, '空状态不列 14 天')
     return { topbar: shown }
   } },
+  'e04-goal-read-failed': { model: false, setup: seed({ goal: 3000, write: false, unreadable: true }), run: async ({ page, shoot }) => {
+    const shown = await topbar(page, '今日 —')
+    assert.equal(await goalButton(page).locator('.stage-ring').count(), 0, '读不到统计时不画进度环')
+    const dialog = await openPopover(page)
+    const text = await dialog.innerText()
+    assert.match(text, /暂时读不到写作统计，稍后再打开看看。/u)
+    assert.doesNotMatch(text, /今天还没开始写/u)
+    assert.equal(await dialog.getByRole('spinbutton', { name: '每日目标' }).inputValue(), '3000', '读不到统计也能看和改目标')
+    await shoot('e04-goal-read-failed-popover')
+    return { topbar: shown }
+  } },
+  'e04-goal-loading': { model: false, setup: seed({ goal: 3000, write: false, holdReads: true }), run: async ({ app, page, shoot }) => {
+    try {
+      const shown = await topbar(page, '今日 —')
+      const dialog = await openPopover(page)
+      const text = await dialog.innerText()
+      assert.match(text, /正在读取写作统计…/u)
+      assert.doesNotMatch(text, /今天还没开始写/u)
+      await shoot('e04-goal-loading-popover')
+      await releaseStatsReads(app)
+      await dialog.getByText('今天还没开始写。保存正文后，这里会按天记下字数。').waitFor({ state: 'visible', timeout: 5_000 })
+      await page.keyboard.press('Escape')
+      return { loading: shown, loaded: await topbar(page, '今日 0 / 3,000 字') }
+    } finally {
+      await releaseStatsReads(app)
+    }
+  } },
+  'e04-goal-en': { model: false, setup: seed({ goal: 3000, write: true }), run: async ({ page, invoke, reload }) => {
+    assert.equal((await invoke(page, 'config:set', { locale: 'en-US' })).success, true)
+    await reload()
+    await stage.openFromLibraryEn(page, STAGE_SAMPLE.name)
+    const total = (countUnits(AUTHOR_ADDED) + countUnits(AI_DRAFT)).toLocaleString('en-US')
+    return { topbar: await topbar(page, `Today ${total} / 3,000 characters`) }
+  } },
   'e04-goal-unset': { model: false, setup: seed({ write: true }), run: async ({ page }) => {
     const expected = countUnits(AUTHOR_ADDED) + countUnits(AI_DRAFT)
     const shown = await topbar(page, `今日 ${expected.toLocaleString('zh-CN')} 字`)
@@ -82,7 +141,7 @@ export const E04_SCENARIOS = {
     const rows = dialog.getByRole('listitem')
     assert.equal(await rows.count(), 14)
     const todayRow = (await rows.last().innerText()).trim()
-    assert.match(todayRow, new RegExp(`${author + ai}$`, 'u'), '浮层今天一行 = 手写 + AI = 顶栏今日字数')
+    assert.equal((await rows.last().locator('.stage-goal-count').innerText()).trim(), (author + ai).toLocaleString('zh-CN'), '浮层今天一行 = 手写 + AI = 顶栏今日字数')
     assert.equal(await dialog.getByRole('spinbutton', { name: '每日目标' }).inputValue(), '3000')
     return { topbar: shown, todayRow, author, ai }
   } },
@@ -137,7 +196,9 @@ export const E04_SCENARIOS = {
     await page.getByRole('button', { name: label, exact: true }).waitFor({ state: 'visible' })
     const narrow = await searchWidth(page)
     const shownText = (await goal.innerText()).trim()
-    const closeRight = (await page.getByRole('button', { name: 'Close', exact: true }).boundingBox()).x + 46
+    const closeBox = await page.getByRole('button', { name: 'Close', exact: true }).boundingBox()
+    assert.ok(closeBox, '窄窗口下关闭按钮在页面上有位置')
+    const closeRight = closeBox.x + closeBox.width
     const capsuleText = (await capsule.innerText()).trim()
     await shoot('e04-followup-topbar-1024-running')
     fake.gate.release()
