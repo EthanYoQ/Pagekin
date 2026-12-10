@@ -23,7 +23,7 @@ function useWritingStats(projectPath: string | undefined) {
 
   useEffect(() => {
     let alive = true
-    let broadcasts = 0
+    let latest = 0
     let failed = false
     let today: string | undefined
     const show = (next: WritingStatsSnapshot) => {
@@ -32,20 +32,24 @@ function useWritingStats(projectPath: string | undefined) {
       setStats({ status: 'ready', snapshot: next })
     }
     const read = () => {
-      const startedAt = broadcasts
+      const mine = ++latest
       void ipc.invoke('writing-stats:read').then(
-        next => { if (alive && startedAt === broadcasts) show(next) },
+        next => { if (alive && mine === latest) show(next) },
         () => {
-          if (!alive || startedAt !== broadcasts) return
+          if (!alive || mine !== latest) return
           failed = true
           setStats({ status: 'failed' })
         },
       )
     }
-    retryRef.current = () => { if (failed) read() }
+    retryRef.current = () => {
+      if (!failed) return
+      setStats({ status: 'loading' })
+      read()
+    }
     read()
     const stop = ipc.on('writing-stats:changed', next => {
-      broadcasts += 1
+      latest += 1
       show(next)
     })
     const timer = setInterval(() => { if (localDay(new Date()) !== today) read() }, DAY_CHECK_MS)
