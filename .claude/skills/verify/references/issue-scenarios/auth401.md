@@ -1,0 +1,9 @@
+## auth401-scenarios.mjs 的场景（模型服务拒绝 API Key，#1197）
+
+场景在 `scripts/redesign/auth401-scenarios.mjs`。
+
+| 名称 | 检查 | 截图停在 | 对应 |
+|---|---|---|---|
+| `auth401-draft` | 假服务对正文请求回 HTTP 401（响应体仿硅基流动的 Invalid token）：从蓝图点「写第 3 章」，运行侧页「上一次运行」卡片说明模型服务拒绝了 API Key 并指向「设置」的「AI 模型」，不显示响应正文；正文请求只发一次，不自动重发（`auth401-draft`） | 蓝图（中文） | #1197 |
+| `auth403-fix-key` | 夹具模型存一个错 Key，假服务对错 Key 的正文请求回 HTTP 403：卡片同上，只发一次（`auth403-fix-key-rejected`）；改回正确 Key 后再点「写第 3 章」，短细纲与正文各发一次，正文写出（`auth403-fix-key-written`） | 蓝图、正文（中文） | #1197 |
+| `real-auth401-invalid-key` | 需要 `--real-model`。`SILICONFLOW_API_KEY` 设成故意无效的假值：硅基流动对正文请求回 401，卡片显示同一条密钥说明。只记状态码与文案（`real-auth401-invalid-key`） | 蓝图（中文） | #1197 |
