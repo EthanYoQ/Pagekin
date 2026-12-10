@@ -47,6 +47,19 @@ export function parseWritingStats(raw: unknown): WritingStatsFile | null {
   }
 }
 
+const isDayRow = (value: unknown): value is WritingDayRow => {
+  if (!isTally(value)) return false
+  const { day } = value as Record<string, unknown>
+  return typeof day === 'string' && LOCAL_DAY.test(day)
+}
+
+export function parseWritingStatsSnapshot(raw: unknown): WritingStatsSnapshot | null {
+  if (raw === null || typeof raw !== 'object') return null
+  const { today, recent } = raw as Record<string, unknown>
+  if (typeof today !== 'string' || !LOCAL_DAY.test(today) || !Array.isArray(recent) || !recent.every(isDayRow)) return null
+  return { today, recent: recent.map(({ day, author, ai }) => ({ day, author, ai })) }
+}
+
 export function addWords(stats: WritingStatsFile, day: LocalDay, side: WritingSide, units: number, aiDraftKey?: string): WritingStatsFile | null {
   if (aiDraftKey !== undefined && stats.countedAiDrafts.includes(aiDraftKey)) return null
   if (units === 0) return null

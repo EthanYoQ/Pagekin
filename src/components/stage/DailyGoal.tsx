@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { ipc } from '../../services/ipc-client'
 import { draftUnitName } from '../../shared/draft-units'
 import { resolveWritingLanguage } from '../../shared/writing-language'
-import { dayDate, localDay, type WritingDayRow, type WritingStatsSnapshot } from '../../shared/writing-stats'
+import { dayDate, localDay, parseWritingStatsSnapshot, type WritingDayRow, type WritingStatsSnapshot } from '../../shared/writing-stats'
 import { shownDailyGoal, useDailyGoalStore } from '../../stores/daily-goal-store'
 import { activeInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
 import { useProjectStore } from '../../stores/project-store'
@@ -26,7 +26,13 @@ function useWritingStats(projectPath: string | undefined) {
     let latest = 0
     let failed = false
     let today: string | undefined
-    const show = (next: WritingStatsSnapshot) => {
+    const fail = () => {
+      failed = true
+      setStats({ status: 'failed' })
+    }
+    const show = (raw: unknown) => {
+      const next = parseWritingStatsSnapshot(raw)
+      if (!next) return fail()
       today = next.today
       failed = false
       setStats({ status: 'ready', snapshot: next })
@@ -36,11 +42,7 @@ function useWritingStats(projectPath: string | undefined) {
       if (failed) setStats({ status: 'loading' })
       void ipc.invoke('writing-stats:read').then(
         next => { if (alive && mine === latest) show(next) },
-        () => {
-          if (!alive || mine !== latest) return
-          failed = true
-          setStats({ status: 'failed' })
-        },
+        () => { if (alive && mine === latest) fail() },
       )
     }
     retryRef.current = () => { if (failed) read() }
