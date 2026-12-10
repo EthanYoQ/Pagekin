@@ -273,6 +273,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+.stage-topbar .stage-goal > .stage-ring {
+  width: 18px;
+  height: 18px;
+}
+
 .stage-topbar .stage-goal:hover,
 .stage-topbar .stage-goal[aria-expanded='true'] {
   background: var(--sunken);
