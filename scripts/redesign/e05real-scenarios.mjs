@@ -63,7 +63,7 @@ async function reopen(context) {
   await stage.openFromLibrary(context.page, STAGE_SAMPLE.name)
 }
 
-const forbiddenHits = (prose, rules) => prose.split(/(?<=[。！？\n])/u).map(sentence => sentence.trim()).filter(Boolean)
+const forbiddenHits = (prose, rules) => (prose.match(/(?:[“「][^”」\n]*[”」]?|[^“「。！？\n])+[。！？]*/gu) ?? []).map(sentence => sentence.trim()).filter(Boolean)
   .flatMap(sentence => rules.filter(([, pattern]) => pattern.test(sentence)).map(([rule]) => `${rule}：${sentence}`))
 
 async function writeAndRecord(context, fixture) {
