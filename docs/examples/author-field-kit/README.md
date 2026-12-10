@@ -8,6 +8,7 @@ Choose the task you are doing in your current editor. Each exercise includes a s
 - [Stage a witness’s sightline in diagrams.net](blocking/)
 - [Audit unattributed dialogue in Colab or Jupyter](colab/)
 - [Run a three-voice table read with Fountain](fountain/)
+- [Test a local writing model: can it rewrite dialogue and preserve a ticket handoff?](local-dialogue/)
 - [Rehearse six source-backed facts before a sequel](anki/)
 - [Model a web serial’s publishing buffer](serial/)
 - [Send a line-numbered print proof to a copyeditor](overleaf/)
