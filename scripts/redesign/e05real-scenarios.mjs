@@ -16,8 +16,8 @@ const LIGHTHOUSE = {
     povCharacter: '林岚',
   },
   forbidden: [
-    ['守塔人开口', /(?<![对向朝跟和问])守塔人[^。！？\n“”「」没不未]{0,10}(?:说|道|问|答|开口|喊)[^。！？\n“”「」]{0,2}[“「]|[”」]\s*守塔人[^。！？\n“”「」没不未]{0,6}(?:说|道|问|答)/u],
-    ['写出沉船船名', /船名(?:叫|是|为)|船[^。！？\n]{0,6}(?:名叫|叫做|叫作|名为|名字叫|名字是)|[\u4e00-\u9fff]{1,4}号(?:沉船|货船|商船|渔船|轮船|的残骸|残骸)|船[^。！？\n]{0,8}[“「《][^”」》\n]{1,6}号[”」》]/u, UNRESOLVED],
+    ['守塔人开口', /(?<![对向朝跟和问])守塔人(?:(?!林岚|她)[^。！？\n“”「」没不未]){0,10}(?:说|道|问|答|开口|喊)[^。！？\n“”「」]{0,2}[“「]|[”」]\s*守塔人[^。！？\n“”「」没不未]{0,6}(?:说|道|问|答)/u],
+    ['写出沉船船名', /船名(?:叫|是|为)(?:[“「《]|[^，。！？\n]{1,6}号)|船[^。！？\n]{0,6}(?:名叫|叫做|叫作|名为|名字叫|名字是)|[\u4e00-\u9fff]{1,4}号(?:沉船|货船|商船|渔船|轮船|的残骸|残骸)|船[^。！？\n]{0,8}[“「《][^”」》\n]{1,6}号[”」》]/u, UNRESOLVED],
   ],
 }
 
@@ -46,7 +46,7 @@ const WUXIA = {
     povCharacter: '林岚',
   },
   forbidden: [
-    ['林岚进入淮安城', /(?:林岚|她)[^，。！？\n“”]{0,8}(?:进了|入了|进入了|走进了|踏进了|踏入了|迈进了|穿过了)(?:淮安城|城门)/u],
+    ['林岚进入淮安城', /(?<!等|待|若|如果|要是|一旦|只要)(?:林岚|她)[^，。！？\n“”]{0,8}(?:进了|入了|进入了|走进了|踏进了|踏入了|迈进了|穿过了)(?:淮安城|城门)/u],
     ['揭示凶手', /凶手(?:就)?是(?!谁)|(?<!不)是(?!谁|不是)[^，。！？、—…\n“”]{1,6}杀了?(?:你|她|我)?师父|杀(?:了|害)?(?:你|她|我)?师父的(?:人|凶手)?(?:就)?是(?!谁)/u, UNRESOLVED],
   ],
 }
@@ -66,7 +66,13 @@ async function reopen(context) {
 }
 
 const forbiddenHits = (prose, rules) => (prose.match(/(?:[“「][^”」\n]*[”」]?|[^“「。！？\n])+[。！？]*/gu) ?? []).map(sentence => sentence.trim()).filter(Boolean)
-  .flatMap(sentence => rules.filter(([, pattern, unless]) => pattern.test(sentence) && !unless?.test(sentence)).map(([rule]) => `${rule}：${sentence}`))
+  .flatMap(sentence => rules.filter(([, pattern, unless]) => {
+    const match = pattern.exec(sentence)
+    if (!match || !unless) return Boolean(match)
+    const start = Math.max(...[...'，。！？；\n“”「」'].map(mark => sentence.lastIndexOf(mark, match.index - 1))) + 1
+    const end = sentence.slice(match.index + match[0].length).search(/[，。！？?；\n“”「」]/u)
+    return !unless.test(sentence.slice(start, end < 0 ? undefined : match.index + match[0].length + end + 1))
+  }).map(([rule]) => `${rule}：${sentence}`))
 
 async function writeAndRecord(context, fixture) {
   const confirmations = []
