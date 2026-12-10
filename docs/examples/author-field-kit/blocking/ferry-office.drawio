@@ -10,13 +10,13 @@
         <mxCell id="shutter" value="OPAQUE SHUTTER" vertex="1" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;fontSize=14;">
           <mxGeometry as="geometry" x="255" y="50" width="65" height="165" />
         </mxCell>
-        <mxCell id="bell" value="BELL · Ivo holds the rope" vertex="1" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;fontSize=14;">
+        <mxCell id="bell" value="STATION 3 · bell, Ivo holds the rope" vertex="1" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;fontSize=14;">
           <mxGeometry as="geometry" x="355" y="78" width="205" height="62" />
         </mxCell>
-        <mxCell id="door" value="OPEN DOORWAY · witness station 2" vertex="1" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;fontSize=14;">
+        <mxCell id="door" value="STATION 2 · open doorway" vertex="1" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;fontSize=14;">
           <mxGeometry as="geometry" x="290" y="270" width="145" height="60" />
         </mxCell>
-        <mxCell id="landing" value="LANDING · witness starts here" vertex="1" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;fontSize=14;">
+        <mxCell id="landing" value="STATION 1 · landing" vertex="1" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;fontSize=14;">
           <mxGeometry as="geometry" x="550" y="450" width="210" height="60" />
         </mxCell>
         <mxCell id="edge0" edge="1" parent="1" source="landing" target="door" value="1. Walk" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;">
