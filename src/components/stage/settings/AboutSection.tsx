@@ -3,7 +3,7 @@ import { Star } from 'lucide-react'
 import { ipc } from '../../../services/ipc-client'
 import { APP_BRAND } from '../../../shared/brand'
 import { getOfficialHomepageOpenError } from '../../../shared/official-homepage'
-import { useLocaleStore } from '../../../stores/locale-store'
+import { activeInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
 import { Button } from '../../ui/Button'
 import { UpdateSettings } from '../StageUpdate'
 
@@ -14,7 +14,7 @@ function GitHubSupportRow() {
   const openGitHub = async () => {
     setOpenError(null)
     const opened = await ipc.invoke('official-homepage:open').then(result => result.success, () => false)
-    if (!opened) setOpenError(getOfficialHomepageOpenError(useLocaleStore.getState().locale))
+    if (!opened) setOpenError(getOfficialHomepageOpenError(activeInterfaceLocale(useLocaleStore.getState())))
   }
 
   return (

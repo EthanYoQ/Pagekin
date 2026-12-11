@@ -14,7 +14,7 @@
 
 <p align="center">
   <strong>写到第 100 章，书童还记得第 3 章的人物和伏笔。</strong><br />
-  免费开源的 AI 长篇小说写作软件。人物时间线、伏笔到期提醒和章节蓝图替你记着前文，改稿逐段对比，由你拍板。作品存在本机，接你自己的 API Key（DeepSeek、OpenAI、Gemini 等），或用 Ollama 本地跑。
+  免费开源的 AI 长篇小说写作软件。人物时间线、伏笔到期提醒和章节蓝图替你记着前文，改稿逐段对比，由你拍板。作品存在本机。接你自己的 API Key（DeepSeek、OpenAI、Gemini 等）时，提示词发给你选的服务商；也可以用 Ollama 本地跑。
 </p>
 
 <p align="center">

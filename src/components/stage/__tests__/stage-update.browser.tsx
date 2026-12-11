@@ -203,4 +203,12 @@ describe('设置里的关于与更新', () => {
     await click(button('Star on GitHub'))
     await vi.waitFor(() => expect(host!.querySelector('[role="alert"]')?.textContent).toBe('Unable to open Pagekin on GitHub. Please try again later.'))
   })
+
+  it('日文界面：GitHub 入口打不开时给出日文错误', async () => {
+    useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: 'en-US' })
+    homepageFails = true
+    await mount(<AboutSection />)
+    await click(button('GitHubでStarする'))
+    await vi.waitFor(() => expect(host!.querySelector('[role="alert"]')?.textContent).toBe('GitHubの書童のページを開けませんでした。しばらくしてからもう一度お試しください。'))
+  })
 })

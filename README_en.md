@@ -14,7 +14,7 @@
 
 <p align="center">
   <strong>At chapter 100, Pagekin still remembers your characters and open plot threads from chapter 3.</strong><br />
-  A free, open-source AI app for writing long novels on Windows and macOS. A character timeline, story-thread reminders, and chapter blueprints keep track of what came before, and revisions are compared paragraph by paragraph so you decide what stays. Your books stay on your computer. Bring your own API key (DeepSeek, OpenAI, Gemini, and others) or run a local model with Ollama.
+  A free, open-source AI app for writing long novels on Windows and macOS. A character timeline, story-thread reminders, and chapter blueprints keep track of what came before, and revisions are compared paragraph by paragraph so you decide what stays. Your books are saved on your computer. Bring your own API key (DeepSeek, OpenAI, Gemini, and others), and prompts go to the provider you choose, or run a local model with Ollama.
 </p>
 
 <p align="center">
