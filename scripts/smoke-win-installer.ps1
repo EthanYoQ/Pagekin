@@ -748,8 +748,8 @@ function Invoke-AiNovelPackagedOfficialHomepageSmoke {
       $result.failedOpenExternal.success -eq $false -and
       $result.failedOpenExternal.shellOpenExternalCalls -eq 1 -and
       $result.failedOpenExternal.controllerFailureCode -eq 'OFFICIAL_HOMEPAGE_OPEN_FAILED' -and
-      $result.failedOpenExternal.rendererError.zhCN -eq '无法打开官方主页，请稍后重试。' -and
-      $result.failedOpenExternal.rendererError.enUS -eq 'Unable to open the official homepage. Please try again later.'
+      $result.failedOpenExternal.rendererError.zhCN -eq '无法打开书童的 GitHub 页面，请稍后重试。' -and
+      $result.failedOpenExternal.rendererError.enUS -eq 'Unable to open Pagekin on GitHub. Please try again later.'
     )
     if (-not $validEvidence) {
       throw 'Packaged official homepage qualification returned incomplete or unexpected evidence.'

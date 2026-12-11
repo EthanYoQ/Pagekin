@@ -98,8 +98,8 @@ describe('packaged official homepage smoke', () => {
         controllerFailureCode: 'OFFICIAL_HOMEPAGE_OPEN_FAILED',
         shellOpenExternalCalls: 1,
         rendererError: {
-          zhCN: '无法打开官方主页，请稍后重试。',
-          enUS: 'Unable to open the official homepage. Please try again later.',
+          zhCN: '无法打开书童的 GitHub 页面，请稍后重试。',
+          enUS: 'Unable to open Pagekin on GitHub. Please try again later.',
         },
       },
     })
