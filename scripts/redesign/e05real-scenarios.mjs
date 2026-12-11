@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 
 import * as chapterView from './pages/chapter-view.mjs'
 import * as stage from './pages/stage.mjs'
-import { seedBook, TOTAL_CHAPTERS, uiSession, writeChapter } from './real-scenarios.mjs'
+import { seedBook, TOTAL_CHAPTERS, writeChapter } from './real-scenarios.mjs'
+import { uiSession } from './opened-session.mjs'
 import { STAGE_SAMPLE } from './stage-sample.mjs'
 
 const LIGHTHOUSE = {
