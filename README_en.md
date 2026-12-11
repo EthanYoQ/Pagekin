@@ -30,13 +30,13 @@ Free · Windows / macOS · Your books stay on your computer · Bring your own mo
 
 - **You decide every step.** AI drafts, revisions are compared with your text paragraph by paragraph, and nothing overwrites your words without your OK.
 - **At chapter 100, it still remembers chapter 3.** Character state is tracked chapter by chapter, story threads remind you when they are due, and chapter blueprints plan each chapter before drafting.
-- **Install and write.** Download the installer, add one model API key, and start a book. You can also import a manuscript and keep going.
+- **Install and write.** Download the installer, add a model (a cloud API key or a local Ollama address), and start a book. You can also import a manuscript and keep going.
 
 **If you build AI tools:**
 
 - **A product view:** AI for long fiction should not generate a book in one click. The author should lead every step.
 - **Open-source long-form state management:** chapter blueprints, character state and relationships you can rewind by chapter, and story threads with due chapters. Each chapter gets the context it needs instead of one ever-growing chat.
-- **Local-first, any model:** books live in a local SQLite database. OpenAI-compatible, Gemini, and Anthropic protocols are supported, and Ollama runs everything locally. GPL-3.0.
+- **Local-first, any model:** books live in your book folder and a local SQLite database. OpenAI-compatible, OpenAI Responses, Gemini, and Anthropic protocols are supported, and Ollama runs everything locally. GPL-3.0.
 
 ## Get started in three steps
 
@@ -74,9 +74,9 @@ No model yet? [Try a two-chapter manuscript](https://www.orz.md/en/ai-novel-writ
 
 **Is Pagekin free?** Yes, it is open source under GPL-3.0. You pay your model provider directly for cloud models; local models with Ollama cost nothing.
 
-**Is my writing uploaded?** Your books are stored on your computer. Steps that need a model, such as drafting and review, send the relevant text to the model service you configured. Use local models for everything to write offline. See [Data and privacy](docs/guide/faq.en.md).
+**Is my writing uploaded?** Your books are stored on your computer. Steps that need a model, such as drafting and review, send the relevant text to the model service you configured. To write offline, keep the default, stage, retrieval, and reranking models on your computer or LAN; with no retrieval or reranking model, search uses local full-text search and needs no network. See [Data and privacy](docs/guide/faq.en.md).
 
-**How long can a novel be? Will it contradict itself?** You set the chapter count; there is no fixed limit. Each chapter gets only its blueprint, characters, earlier summaries, and due story threads. Character state is read for that chapter, and "AI check" compares blueprints with the character timeline.
+**How long can a novel be? Will it contradict itself?** You set the chapter count; there is no fixed limit. Each chapter gets only its blueprint, characters, worldbuilding, earlier summaries, the previous chapter, and due story threads. Character state is read for that chapter. Once a character timeline exists, "AI check" compares saved, unfinalized blueprints with it.
 
 **Can I import a novel I already started?** Yes. In the library, open "Novel breakdown & imitation", import a .txt, .md, or .epub file as "My manuscript", and continue from the next chapter.
 

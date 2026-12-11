@@ -11,11 +11,11 @@
 | Books, characters, blueprints, drafts, and final chapters | Your book folder and a local SQLite database. |
 | Finalized chapters deleted with "Delete manuscript…" | The current book's trash. You can restore them until you delete them permanently. |
 | Recovery cards from failed runs | Only in the current book's local database. They never become drafts or final chapters on their own. |
-| Imported reference material | Stored in the local book. With an embedding model (including the default model as a fallback), its passages are sent to that model during import. |
+| Imported reference material | Stored in the local book. Material imported on the knowledge-base page gets a local full-text index only and is not sent to an embedding model. When a reference novel is imported for breakdown and imitation, its passages go to the embedding model if one is available (including the default model as a fallback). |
 | Local model requests | Sent to the local or LAN inference service you configure. |
 | Cloud model requests | Prompts and context go to the provider you choose. |
 | Knowledge-base import and search | With an embedding model (including the default model as a fallback), passages from imported material and final chapters, and search queries, go to that model. With a reranking model, queries and the retrieved passages go to the reranking model. Without either, search stays local. |
-| Model settings and API keys | Stored in the `ai-novel-writer` folder of your app data directory (`%APPDATA%\ai-novel-writer` on Windows, `~/Library/Application Support/ai-novel-writer` on macOS). Protect your OS account and do not share this folder. |
+| Model settings and API keys | Stored in the `ai-novel-writer-data` folder of your app data directory (`%APPDATA%\ai-novel-writer-data` on Windows, `~/Library/Application Support/ai-novel-writer-data` on macOS). Protect your OS account and do not share this folder. |
 | App preferences | Stored in the same folder as the model settings. |
 
 Earlier versions kept settings in `~/.vela`. The current version copies them to the folder above at startup and leaves the original untouched.
@@ -34,11 +34,11 @@ Any model behind an OpenAI-compatible Chat Completions API works, such as DeepSe
 
 ### Where is my data stored? Is it uploaded?
 
-On your own computer: the book folder plus a local SQLite database. Operations that use a model, such as drafting, review, and the breakdown and post-processing after a novel import, send the relevant text, setup, and context to the model service you configured. With an embedding model (including the default model as a fallback), knowledge-base import sends passages of your material to it, and search sends the query. With a reranking model, search sends the query and the retrieved passages to it. To keep private material local, before you import, switch every model the import uses to a local one: the default model, any models under Models by stage, and the retrieval and reranking models. If no retrieval model is set, the default model fills in. WebDAV backup uploads only after you connect WebDAV and start a backup.
+On your own computer: the book folder plus a local SQLite database. Operations that use a model, such as drafting, review, and the breakdown and post-processing after a novel import, send the relevant text, setup, and context to the model service you configured. With an embedding model (including the default model as a fallback), knowledge-base import sends passages of your material to it, and search sends the query. With a reranking model, search sends the query and the retrieved passages to it. To keep private material local, before you import, switch every model the import uses to a local one: the default model, any models under Models by stage, and the retrieval and reranking models. If no retrieval model is set, the default model fills in only if it supports embeddings; otherwise search is local full-text search. WebDAV backup uploads only after you connect WebDAV and start a backup.
 
 ### Can I write offline?
 
-Yes, if every model you use is on your computer or LAN, including the default model, any models under Models by stage, and the retrieval and reranking models. Update checks, importing skills from GitHub, WebDAV backup, and cloud models need a network connection.
+Yes, if every model you use is on your computer or LAN, including the default model, any models under Models by stage, and the retrieval and reranking models. With no retrieval or reranking model, the knowledge base uses local full-text search, which needs no embedding model or network. Update checks, importing skills from GitHub, WebDAV backup, and cloud models need a network connection.
 
 ### How long can a novel be? Will it stay consistent?
 

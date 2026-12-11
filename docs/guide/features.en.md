@@ -13,7 +13,7 @@ When you write a long novel in a chat window, the usual problems are contradicti
 - **Threads have due dates**: the threads this chapter should handle go into the prompt, review checks them, and you confirm when one is resolved.
 - **Edits come with an impact list**: before a final is replaced, Pagekin lists what it affects, and the AI can then revise only the later blueprints.
 - **AI never overwrites your text directly**: revisions, annotation edits, inferred settings, and relationship changes appear as diffs or suggestions for you to accept.
-- **Your books stay local, and you pick the model**: data lives in a local SQLite database and your book folder. The model can be a cloud API or a local model.
+- **Your books stay local, and you pick the model**: data lives in a local SQLite database and your book folder. The model can be a cloud API or a local model. With a cloud model, prompts and context go to the provider you choose; see [Data, privacy, and FAQ](faq.en.md).
 
 ## What it does
 
@@ -103,8 +103,8 @@ After each chapter is finalized, Pagekin imports the final text into the knowled
 ### Knowledge base and search: reference material while drafting
 
 - Import reference material (.txt, .md). Final chapters go into the knowledge base during post-processing.
-- With an embedding model, search is semantic. The embedding model is the one under Settings → Retrieval model. If none is set and the default model supports embeddings (including an older profile with no purposes recorded), Pagekin uses the default model. With neither, search is local full-text search, and Chinese queries are split into words so passages with only some of the words still match.
-- Under Settings → Retrieval model, you can add an optional reranking model. Search then collects more passages, reranks them, and keeps the most relevant ones. If reranking fails, results keep their original order.
+- With an embedding model, search is semantic, and passages added to the knowledge base and search queries are sent to the embedding model. The embedding model is the one under Settings → Retrieval model. If none is set and the default model supports embeddings (including an older profile with no purposes recorded), Pagekin uses the default model. With neither, search is local full-text search, and Chinese queries are split into words so passages with only some of the words still match.
+- Under Settings → Retrieval model, you can add an optional reranking model. Search then collects more passages, sends the query and those passages to the reranking model, reranks them, and keeps the most relevant ones. If reranking fails, results keep their original order.
 - When you fill in a chapter in the middle, search does not return final text from that chapter or later ones, so the draft does not borrow later plot.
 
 ### Run sheet: see what AI is doing

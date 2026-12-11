@@ -6,9 +6,10 @@
 
 ## Supported models and services
 
-Pagekin does not provide models or host quotas. In settings, enter your own service address, model name, and API key. Three request protocols are supported:
+Pagekin does not provide models or host quotas. In settings, enter your own service address, model name, and API key. Four request protocols are supported:
 
 - **OpenAI-compatible**: any service compatible with the Chat Completions API.
+- **OpenAI Responses**: services compatible with the OpenAI Responses API, for generation models only.
 - **Native Gemini**: Google Gemini.
 - **Anthropic**: services compatible with the Messages API, such as Zhipu's Anthropic endpoint.
 
@@ -25,9 +26,9 @@ Settings include presets for these providers:
 | Google Gemini | Native Gemini | Preset address `https://generativelanguage.googleapis.com` |
 | Ollama (local) | OpenAI-compatible | The model runs on your own computer |
 | NovelAI | OpenAI-compatible | Minimal compatibility, not fully verified with a real account |
-| Custom | Any of the three | Any compatible service address |
+| Custom | Any of the four | Any compatible service address |
 
-"Custom" only changes the address, model name, and credentials within the three protocols above. It is not an arbitrary HTTP interface. Azure, native KoboldAI, and similar interfaces need dedicated adapters, and a URL swap does not make them work.
+"Custom" only changes the address, model name, and credentials within the four protocols above. It is not an arbitrary HTTP interface. Azure, native KoboldAI, and similar interfaces need dedicated adapters, and a URL swap does not make them work.
 
 - **Model list**: after you enter the address and API key, Pagekin fetches the endpoint's model list. You can also type any model name, including a local model file path (for example with llama.cpp).
 - **Context window**: when you select a model, the context window fills in with its source (from provider, built-in data, default, set by you, or measured). When you write a single chapter and the provider rejects it as too long, Pagekin writes it again once if it can read the real window from the error. It saves that window and trims reference material first.
