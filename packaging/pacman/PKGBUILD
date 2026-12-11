@@ -1,0 +1,55 @@
+# 书童 Pagekin — Arch Linux pacman 包
+# 默认从上游 GitHub 源码构建；本地构建可用 PAGKIN_REPO_URL 覆盖为本地仓库。
+
+pkgname=pagekin
+pkgver=1.5.5
+pkgrel=1
+pkgdesc='书童 Pagekin：免费开源的 AI 长篇小说写作软件（本地优先，自带模型配置）'
+arch=('x86_64')
+url='https://github.com/EthanYoQ/Pagekin'
+license=('GPL-3.0-only')
+depends=(
+  'gtk3' 'nss' 'alsa-lib' 'at-spi2-core' 'libdrm' 'mesa'
+  'libxkbcommon' 'dbus' 'glib2' 'cups' 'libx11' 'libxcomposite'
+  'libxdamage' 'libxfixes' 'libxrandr' 'xdg-utils'
+)
+makedepends=('git' 'nodejs>=22.15.0' 'npm')
+options=('!strip' '!debug')
+source=("pagekin::${PAGKIN_REPO_URL:-git+https://github.com/EthanYoQ/Pagekin}#commit=253036d0332246fee22cdc95131e39484ff5b5b9")
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/pagekin"
+
+  # 上游 package.json 固定 pnpm@11.11.0；用 npx 精确取该版本，避免新版 pnpm
+  # 因 packageManager 字段卡在版本切换。
+  npx --yes pnpm@11.11.0 install --frozen-lockfile
+  npx --yes pnpm@11.11.0 build
+  npx --yes pnpm@11.11.0 exec electron-builder --linux dir --x64 --publish never
+}
+
+package() {
+  cd "$srcdir/pagekin"
+
+  # Electron 运行时 + 应用资源（含 asar 与原生模块）
+  install -dm755 "$pkgdir/usr/lib/$pkgname"
+  # fakeroot 下无法保留属主，仅保留权限与时间戳（cp -a 会因属主报错）
+  cp -r -p --no-preserve=ownership,timestamps "release/$pkgver/linux-unpacked/." "$pkgdir/usr/lib/$pkgname/"
+  chmod -R u+rwX,go+rX "$pkgdir/usr/lib/$pkgname"
+  chmod 755 "$pkgdir/usr/lib/$pkgname/ai-novel-writer" "$pkgdir/usr/lib/$pkgname/chrome-sandbox"
+
+  # 启动器
+  install -dm755 "$pkgdir/usr/bin"
+  printf '#!/bin/sh\nexec /usr/lib/%s/ai-novel-writer "$@"\n' "$pkgname" \
+    > "$pkgdir/usr/bin/pagekin"
+  chmod 755 "$pkgdir/usr/bin/pagekin"
+
+  # 桌面集成
+  install -Dm644 "$startdir/pagekin.desktop" \
+    "$pkgdir/usr/share/applications/pagekin.desktop"
+  install -Dm644 "$srcdir/pagekin/build/icon.png" \
+    "$pkgdir/usr/share/icons/hicolor/512x512/apps/pagekin.png"
+
+  # 许可证
+  install -Dm644 "$srcdir/pagekin/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
