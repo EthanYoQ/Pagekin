@@ -20,8 +20,12 @@ const topbarLayout = page => stage.root(page).getByRole('banner').evaluate((bann
   const spilled = [...banner.querySelectorAll('button, nav, [role="status"]')]
     .filter(node => node.getClientRects().length > 0 && node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).overflow === 'visible')
     .map(node => node.className)
+  const capsule = banner.querySelector('.stage-capsule')
+  const capsuleCut = capsule ? capsule.scrollWidth > capsule.clientWidth + 1 : false
+  const unsaved = banner.querySelector('.stage-saved[data-dirty] .stage-saved-text')
+  const unsavedHidden = unsaved ? unsaved.getBoundingClientRect().width <= 1 : false
   return { closeRight: Math.round(close.right * 10) / 10, viewport: Math.round(innerWidth * 100) / 100,
-    clickable: banner.querySelector(selector).contains(hit), overlaps, spilled }
+    clickable: banner.querySelector(selector).contains(hit), overlaps, spilled, capsuleCut, unsavedHidden }
 }, stage.WINDOW_CLOSE)
 
 const zoomTo = (page, factor) => page.evaluate(value => window.aiNovelAPI.setZoomFactor(value), factor)
@@ -35,7 +39,7 @@ async function measureZoomed(page, shoot, label, failures, measured) {
     const layout = await topbarLayout(page)
     const key = `${label}-${Math.round(width / MAX_ZOOM)}`
     measured[key] = layout
-    if (layout.closeRight > layout.viewport + 0.5 || !layout.clickable || layout.overlaps.length > 0 || layout.spilled.length > 0) failures.push(`${key}：${JSON.stringify(layout)}`)
+    if (layout.closeRight > layout.viewport + 0.5 || !layout.clickable || layout.overlaps.length > 0 || layout.spilled.length > 0 || layout.capsuleCut || layout.unsavedHidden) failures.push(`${key}：${JSON.stringify(layout)}`)
     await shoot(`topbar-zoom-${key}`)
   }
   await zoomTo(page, 1)
@@ -65,8 +69,16 @@ export const TOPBAR_ZOOM_SCENARIOS = {
     await runSheet.waitUntilOpen(page)
     await runSheet.anyCard(page).filter({ hasText: '等你确认' }).getByRole('button', { name: '按当前选择确认', disabled: false }).waitFor({ state: 'visible', timeout: 60_000 })
     await measureZoomed(page, shoot, 'waiting-unsaved-zh', failures, measured)
+    await stage.stageButton(page, '蓝图').click()
+    fake.gate.hold()
+    await page.getByRole('button', { name: /^写第 \d+ 章$/ }).click()
+    await untilGateHolds(fake.gate, 60_000)
+    await stage.root(page).locator('.stage-capsule').filter({ hasText: '项运行中' }).waitFor({ state: 'visible', timeout: 30_000 })
+    await measureZoomed(page, shoot, 'two-runs-unsaved-zh', failures, measured)
+    fake.gate.release()
+    await runSheet.openFromPalette(page)
     await runSheet.anyCard(page).filter({ hasText: '等你确认' }).getByRole('button', { name: '按当前选择确认' }).click()
-    await runSheet.waitForRunDone(page)
+    await page.waitForFunction(() => !document.querySelector('.stage-capsule:not([data-tone="ok"])'), null, { timeout: 120_000 })
     await page.keyboard.press('Escape')
     await stage.openChapter(page, 4)
     await stage.saveProse(page)
