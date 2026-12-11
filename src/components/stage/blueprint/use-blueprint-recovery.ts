@@ -14,6 +14,25 @@ import { currentInterfaceLocale } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { currentProjectSessionForPath, isCurrentProjectSession } from '../../editor/use-chapter-blueprints'
 import { useDraftUnits } from '../../../hooks/useDraftUnits'
+import { BLUEPRINT_BRIDGE_FIELDS, recoveryBridgeOrigins, type BlueprintBridge, type BlueprintBridgeField } from '../../../shared/blueprint-bridge-fields'
+import { candidateBlueprintsByChapter } from '../../../shared/blueprint-semantic-contract'
+
+interface KeptBridge { chapterNumber: number; fields: BlueprintBridgeField[] }
+
+type ChapterBridge = { chapterNumber: number } & BlueprintBridge
+
+function keptSettledBridges(submitted: readonly ChapterBridge[], persisted: readonly ChapterBridge[], draft: string): KeptBridge[] {
+  const model = candidateBlueprintsByChapter(draft)
+  const saved = new Map(persisted.map(item => [item.chapterNumber, item] as const))
+  return submitted.flatMap(item => {
+    const origins = recoveryBridgeOrigins(item, model.get(item.chapterNumber))
+    const fields = BLUEPRINT_BRIDGE_FIELDS.flatMap(({ key }) => {
+      const kept = saved.get(item.chapterNumber)?.[key]?.trim() ?? '', mine = item[key]?.trim() ?? ''
+      return kept && kept !== mine && (mine || origins[key] !== 'model') ? [key] : []
+    })
+    return fields.length ? [{ chapterNumber: item.chapterNumber, fields }] : []
+  })
+}
 
 export function useBlueprintRecovery(tab: EditorTab, projectKey: string) {
   const draftUnits = useDraftUnits()
@@ -26,6 +45,7 @@ export function useBlueprintRecovery(tab: EditorTab, projectKey: string) {
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
   const [error, setError] = useState('')
+  const [keptBridges, setKeptBridges] = useState<KeptBridge[]>([])
   const currentTab = useEditorStore(state => state.tabs.find(item => item.id === tab.id)) ?? tab
   const failureText = useCallback((reason: unknown) => {
     const shown = currentInterfaceLocale()
@@ -82,6 +102,7 @@ export function useBlueprintRecovery(tab: EditorTab, projectKey: string) {
       if (!isCurrentProjectSession(session)) return
       useEditorStore.getState().setPlanningSaveSnapshot(tab.id, { ...submission, status: 'saved' })
       useEditorStore.getState().settleTabSave(tab.id, submission)
+      setKeptBridges(keptSettledBridges(submission.request.blueprints, result.receipt?.snapshot ?? [], candidate.draft))
       setError('')
       await refresh()
     } catch (reason) { setError(failureText(reason)); if (propagate) throw reason }
@@ -116,7 +137,7 @@ export function useBlueprintRecovery(tab: EditorTab, projectKey: string) {
   }
 
   return {
-    context, currentTab, sessionCurrent, busy, error, end, setEnd, save, continuePlanning,
+    context, currentTab, sessionCurrent, busy, error, keptBridges, end, setEnd, save, continuePlanning,
     planningTarget: (count: number) => draftUnits.amount(count, String(count)),
   }
 }
