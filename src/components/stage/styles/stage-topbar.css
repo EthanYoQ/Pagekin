@@ -428,6 +428,11 @@
     min-width: 30px;
   }
 
+  .stage-topbar > .pi-anchor:has(> .stage-work-title) {
+    flex: 1 1 0;
+    min-width: 48px;
+  }
+
   .stage-capsule {
     flex: 0 1 auto;
     min-width: 0;
@@ -435,7 +440,7 @@
   }
 
   .stage-crumbs,
-  .stage-saved-text,
+  .stage-saved:not([data-dirty]) .stage-saved-text,
   .stage-capsule-wait,
   .stage-goal:has(> .stage-ring) .stage-goal-text {
     position: absolute;
