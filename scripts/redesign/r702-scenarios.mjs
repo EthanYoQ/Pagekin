@@ -4,7 +4,7 @@ import * as chapterView from './pages/chapter-view.mjs'
 import * as stage from './pages/stage.mjs'
 import { exportAndRestore, openInUi } from './f491-scenarios.mjs'
 import { documentEndKey } from './keys.mjs'
-import { trackOpenedSession, uiSession } from './reopen-scenarios.mjs'
+import { trackOpenedSession, uiSession } from './opened-session.mjs'
 import { seedStageSample } from './scenarios.mjs'
 
 const RESTORED_HISTORY = '审稿内容都还在，但它是作品从备份恢复前做的，不能接着按它修稿或复验。点「重新审稿」，再按新意见修稿。'

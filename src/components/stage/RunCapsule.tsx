@@ -38,9 +38,10 @@ export default function RunCapsule() {
     return (
       <button type="button" className="stage-capsule" aria-expanded={sheetOpen} onClick={() => toggle()}>
         <ProgressRing size={18} stroke={2} ratio={runs.reduce((sum, run) => sum + runProgress(run), 0) / runs.length} />
+        <span className="stage-capsule-label">{text(`${runs.length} 项运行中`, `${runs.length} running`, `${runs.length}件実行中`)}</span>
         {waiting > 0
-          ? text(`${runs.length} 项运行中 · ${waiting} 项等你确认`, `${runs.length} running · ${waiting} need you`, `${runs.length}件実行中 · ${waiting}件確認待ち`)
-          : <>{text(`${runs.length} 项运行中`, `${runs.length} running`, `${runs.length}件実行中`)}<CapsuleWait runs={runs} /></>}
+          ? <span className="stage-capsule-cue">{text(` · ${waiting} 项等你确认`, ` · ${waiting} need you`, ` · ${waiting}件確認待ち`)}</span>
+          : <CapsuleWait runs={runs} />}
       </button>
     )
   }

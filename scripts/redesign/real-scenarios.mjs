@@ -15,6 +15,7 @@ import { openCharacterState } from './f491-scenarios.mjs'
 import { recoveryListed } from './i686-scenarios.mjs'
 import { afterIpc, seedStageSample } from './scenarios.mjs'
 import { countUnits, STAGE_SAMPLE, stageChapterTitle } from './stage-sample.mjs'
+import { trackOpenedSession, uiSession } from './opened-session.mjs'
 
 const BOOK = STAGE_SAMPLE.name
 export const TOTAL_CHAPTERS = 8
@@ -37,25 +38,6 @@ const KEEPER_RELATION = '盟友'
 const RELATION_CHAPTERS = {
   5: '林岚把潮汐表摊在守塔人面前，指着三十年前那一格。「沉船那一夜，是你提前敲了钟。」守塔人打翻了茶杯，把她的地图扔出门外。两人就此反目，他当着港务局的人说，从今往后灯塔不许林岚再踏进一步。',
   6: '第二盏灯的记录是守塔人自己送来的。他站在北堤上，把那本被海水泡皱的值班簿递给林岚，说当年提前敲钟，是为了让另一条船避开暗礁。林岚收下值班簿，向他道了歉。两人冰释前嫌，重新结为盟友，约好涨潮时一起守在雾钟旁。',
-}
-
-export async function trackOpenedSession(app) {
-  await app.evaluate(({ ipcMain }) => {
-    const handlers = ipcMain._invokeHandlers
-    const original = handlers.get('project:open')
-    if (typeof original !== 'function') throw new Error('project:open 未注册，记不下界面会话')
-    handlers.set('project:open', async (event, projectPath, ...rest) => {
-      const result = await original(event, projectPath, ...rest)
-      if (result?.success) globalThis.__driveOpened = { projectId: result.project.id, projectPath, leaseId: result.project.sessionLease }
-      return result
-    })
-  })
-}
-
-export async function uiSession(app) {
-  const session = await app.evaluate(() => globalThis.__driveOpened)
-  assert.ok(session?.leaseId, '记下了界面打开作品的会话')
-  return session
 }
 
 async function read(context, channel, ...args) {
@@ -572,7 +554,8 @@ export const REAL_SCENARIOS = {
     await toolbar.getByRole('button', { name: '续写' }).click()
     await (await continuationReady(toolbar)).click()
     await prose.getByText(selected).first().waitFor({ state: 'visible' })
-    const after = await prose.innerText()
+    await stage.saveProse(page)
+    const { content: after } = await chapterView.savedDraft(context, await uiSession(app), 4)
     const materials = await app.evaluate(() => globalThis.__editorBegin)
     const kinds = materials.included.map(block => block.kind)
     for (const kind of ['blueprint', 'characters', 'previous-ending']) assert.ok(kinds.includes(kind), `运行带上了 ${kind}：${kinds.join('、')}`)
