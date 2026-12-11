@@ -172,8 +172,15 @@ describe('planning recovery editors', () => {
     pendingSave = async () => ({ success: true, receipt: { snapshot: [{ ...chapter,
       startState: '雨夜开场', endState: '库里定好的终点', povCharacter: '沈砺' }] } })
     await act(async () => button('保存恢复蓝图').click())
-    const notice = [...container.querySelectorAll('.pi-notice')].find(item => item.querySelector('.pi-notice-title')?.textContent === '这些衔接项保留了原先定好的内容')
-    expect(notice?.querySelector('.pi-notice-text')?.textContent).toBe('第 1 章：本章终点、视角人物。要改请到章节蓝图的「前后衔接与视角」里改。')
+    const keptText = () => [...container.querySelectorAll('.pi-notice')]
+      .find(item => item.querySelector('.pi-notice-title')?.textContent === '这些衔接项保留了原先定好的内容')
+      ?.querySelector('.pi-notice-text')?.textContent
+    expect(keptText()).toBe('第 1 章：本章终点、视角人物。要改请到章节蓝图的「前后衔接与视角」里改。')
+    await act(async () => root.render(null))
+    const tab = useEditorStore.getState().tabs[0]
+    await act(async () => root.render(<BlueprintRecovery tab={tab} projectKey={session.projectPath} />))
+    await vi.waitFor(() => expect(container.textContent).toContain('本次恢复已保存'))
+    expect(keptText(), '切走再切回恢复页，提示仍在').toBe('第 1 章：本章终点、视角人物。要改请到章节蓝图的「前后衔接与视角」里改。')
   })
 
   it('模型没写、作者也没动的衔接项被库里的值补上，作者自己改的值照写入时，保存后不提示保留', async () => {
