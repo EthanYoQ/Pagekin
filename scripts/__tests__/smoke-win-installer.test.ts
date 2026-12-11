@@ -8,6 +8,7 @@ import { finished } from 'node:stream/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { closeConnection, getEmbeddingSpaces, search } from '../../electron/vector-store'
+import { OFFICIAL_HOMEPAGE_URL } from '../../src/shared/official-homepage'
 import { assertProjectStoragePathSupported } from '../../electron/services/project-storage-preflight'
 
 const windowsIt = process.platform === 'win32' ? it : it.skip
@@ -102,7 +103,7 @@ describe('packaged vector qualification wiring', () => {
     expect(installer).toContain('--ai-novel-release-homepage-smoke=')
     expect(installer).toContain('packaged-official-homepage-smoke.json')
     expect(installer).toContain("$result.kind -eq 'packaged-official-homepage-smoke'")
-    expect(installer).toContain("$result.trustedIntent.url -eq 'https://github.com/EthanYoQ/AI-Novel-Writer'")
+    expect(installer).toContain(`$result.trustedIntent.url -eq '${OFFICIAL_HOMEPAGE_URL}'`)
     expect(installer).toContain('$result.trustedIntent.success -eq $true')
     expect(installer).toContain('$result.failedOpenExternal.success -eq $false')
     expect(installer).toContain('$result.failedOpenExternal.rendererError.enUS -eq \'Unable to open Pagekin on GitHub. Please try again later.\'')
