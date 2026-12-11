@@ -23,8 +23,15 @@ Key facts:
 
 ## Docs
 
-- [README (Chinese)](https://github.com/EthanYoQ/Pagekin/blob/master/README.md): product overview, supported models, installation, data and privacy, FAQ
-- [README (English)](https://github.com/EthanYoQ/Pagekin/blob/master/README_en.md): the same content in English
+- [README (Chinese)](https://github.com/EthanYoQ/Pagekin/blob/master/README.md): product overview and quick start
+- [README (English)](https://github.com/EthanYoQ/Pagekin/blob/master/README_en.md): the same overview and quick start in English
+
+Detailed user guides, each also available in Chinese (`.zh.md`):
+
+- [Feature guide](https://github.com/EthanYoQ/Pagekin/blob/master/docs/guide/features.en.md): every workflow step with screenshots, and how Pagekin differs from writing a novel in an AI chat
+- [Models and services](https://github.com/EthanYoQ/Pagekin/blob/master/docs/guide/models.en.md): supported protocols and providers, and running local models with Ollama
+- [Download and install](https://github.com/EthanYoQ/Pagekin/blob/master/docs/guide/install.en.md): installers for each platform, updating, and unsigned-installer warnings
+- [Data, privacy, and FAQ](https://github.com/EthanYoQ/Pagekin/blob/master/docs/guide/faq.en.md): where data is stored, what is sent to model services, offline use, FAQ, and current limits
 - [Contributing guide](https://github.com/EthanYoQ/Pagekin/blob/master/CONTRIBUTING.md): how to file issues and submit pull requests
 - [Developer documentation index](https://github.com/EthanYoQ/Pagekin/blob/master/docs/README.md): documentation authority, ADRs, and development rules
 
