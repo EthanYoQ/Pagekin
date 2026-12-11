@@ -105,6 +105,7 @@
 .stage-topbar-center {
   display: flex;
   justify-content: center;
+  container-type: inline-size;
 }
 
 .stage-search {
@@ -394,6 +395,55 @@
 @media (min-width: 1024px) {
   .stage-topbar-center {
     min-width: 170px;
+  }
+}
+
+@container (width < 150px) {
+  .stage-search {
+    width: 30px;
+    flex: none;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .stage-search kbd {
+    display: none;
+  }
+
+  .stage-search-hint {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
+@media (width < 1024px) {
+  .stage-topbar {
+    gap: 8px;
+  }
+
+  .stage-topbar-center {
+    min-width: 30px;
+  }
+
+  .stage-capsule {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .stage-crumbs,
+  .stage-saved-text,
+  .stage-capsule-wait,
+  .stage-goal:has(> .stage-ring) .stage-goal-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 }
 
