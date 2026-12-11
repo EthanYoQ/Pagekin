@@ -274,13 +274,13 @@ describe('「本章不要写」的审稿目标', () => {
   })
 
   it.each([
-    ['zh-CN', 'completed/unmet 都须当前正文逐字证据'],
-    ['en-US', 'completed/unmet require verbatim current-draft evidence'],
-  ] as const)('提示词（%s）在「本章不要写」规则里豁免通则的引文要求，不再一边要引文一边要 []', (language, generalRule) => {
+    ['zh-CN', 'completed/unmet 都须当前正文逐字证据', '「completed/unmet 都须当前正文逐字证据」都不适用于它'],
+    ['en-US', 'completed/unmet require verbatim current-draft evidence', '"completed/unmet require verbatim current-draft evidence" do not apply to them'],
+  ] as const)('提示词（%s）在「本章不要写」规则里豁免通则的引文要求，不再一边要引文一边要 []', (language, generalRule, exemption) => {
     const prompt = buildChapterGoalReviewPrompt(frozen, language)
     const avoidRules = prompt.slice(prompt.indexOf(language === 'zh-CN' ? '标识含 :avoid:' : 'IDs containing :avoid:'))
     expect(prompt).toContain(generalRule)
-    expect(avoidRules).toContain(generalRule)
+    expect(avoidRules).toContain(exemption)
   })
 
   it('写了的判未达成并定位引文，没写的判达成且不需要引文，结果能存能读', () => {
