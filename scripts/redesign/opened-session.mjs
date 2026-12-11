@@ -5,9 +5,9 @@ export async function trackOpenedSession(app) {
     const handlers = ipcMain._invokeHandlers
     const original = handlers.get('project:open')
     if (typeof original !== 'function') throw new Error('project:open 未注册，记不下界面会话')
-    handlers.set('project:open', async (event, projectPath, ...rest) => {
-      const result = await original(event, projectPath, ...rest)
-      if (result?.success) globalThis.__driveOpened = { projectId: result.project.id, projectPath, leaseId: result.project.sessionLease }
+    handlers.set('project:open', async (...args) => {
+      const result = await original(...args)
+      if (result?.success) globalThis.__driveOpened = { projectId: result.project.id, projectPath: result.project.path, leaseId: result.project.sessionLease }
       return result
     })
   })
