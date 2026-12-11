@@ -663,6 +663,7 @@ describe('GenerateDraftCommand generation runtime boundary', () => {
     ['is missing from the chapter characters', ['林舟'], '苏晚'],
     ['is also listed among the chapter characters', ['林舟', '苏晚'], '苏晚'],
     ['is an old name of a listed character', ['林舟', '苏晚'], '阿晚'],
+    ['is only an old name of an unlisted character', ['林舟'], '阿晚'],
   ] as const)('injects the point-of-view character profile exactly once when the POV %s', async (_case, characters, povCharacter) => {
     const runtime = fakeOutcomes(outcome('本章正文。'.repeat(125), 'stop'))
     const f = setup({ runtime, wordsTarget: 500, characters: [...characters], bridge: { povCharacter },
