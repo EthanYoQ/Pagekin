@@ -7,6 +7,7 @@ import { seedStageSample, untilGateHolds } from './scenarios.mjs'
 import { STAGE_SAMPLE } from './stage-sample.mjs'
 
 const MAX_ZOOM = 1.5
+const LONG_NAME = '灯塔：雾钟每晚提前一刻响起的那些年里，北堤外沉船名录上缺失的第十三个名字'
 const WINDOWS = [[1024, 768], [960, 720]]
 
 const topbarLayout = page => stage.root(page).getByRole('banner').evaluate((banner, selector) => {
@@ -48,11 +49,21 @@ async function measureZoomed(page, shoot, label, failures, measured) {
 }
 
 export const TOPBAR_ZOOM_SCENARIOS = {
-  'topbar-zoom': { model: true, setup: context => seedStageSample(context, { beforeReload: async ({ page, invoke }) => {
-    assert.equal((await invoke(page, 'config:set', { dailyWordGoal: 200000 })).success, true)
-  } }), run: async ({ page, invoke, reload, fake, shoot }) => {
+  'topbar-zoom': { model: true, setup: async context => {
+    await seedStageSample(context, { open: false, beforeReload: async ({ page, invoke }) => {
+      assert.equal((await invoke(page, 'config:set', { dailyWordGoal: 200000 })).success, true)
+    } })
+    await context.app.evaluate(({ ipcMain }, name) => {
+      const handlers = ipcMain._invokeHandlers
+      const open = handlers.get('project:open')
+      handlers.set('project:open', async (...args) => {
+        const result = await open(...args)
+        if (result?.project) result.project.name = name
+        return result
+      })
+    }, LONG_NAME)
+  }, run: async ({ page, invoke, reload, fake, shoot }) => {
     const failures = [], measured = {}
-    await stage.showLibrary(page)
     await measureZoomed(page, shoot, 'library-zh', failures, measured)
 
     await stage.openFromLibrary(page, STAGE_SAMPLE.name)
