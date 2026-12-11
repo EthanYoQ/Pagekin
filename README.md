@@ -13,20 +13,12 @@
 <p align="center"><sub>原名「AI 小说作家 / AI Novel Writer」</sub></p>
 
 <p align="center">
-  <strong>书童（Pagekin）是一款免费开源的 AI 小说写作软件，适合在 Windows 和 macOS 上进行长篇小说和网文写作。</strong><br />
-  从设定、架构、角色、章节蓝图到正文的写作、审稿、修稿、定稿，一章一章把书写完。也能拆解参考小说来仿写、导入自己的原稿接着续写，或按你的意见改写。<br />
-  本地优先：作品存在你自己的电脑上。软件不带模型：接你自己的 API Key（DeepSeek、OpenAI、Gemini、智谱等），或用 Ollama 跑本地模型。
+  <strong>写到第 100 章，书童还记得第 3 章的人物和伏笔。</strong><br />
+  免费开源的 AI 长篇小说写作软件。人物时间线、伏笔到期提醒和章节蓝图替你记着前文，改稿逐段对比，由你拍板。作品存在本机。接你自己的 API Key（DeepSeek、OpenAI、Gemini 等）时，提示词发给你选的服务商；也可以用 Ollama 本地跑。
 </p>
 
-书童 Pagekin 由 EthanYoQ 维护，以 GPL-3.0 协议开源。产品介绍、使用指南和正式下载入口可见[中文官网](https://www.orz.md/ai-novel-writer/)或 [English product page](https://www.orz.md/en/ai-novel-writer/)。
-
-想先免费试用？安装后，[用《夜班簿》两章样稿预览分章](https://www.orz.md/ai-novel-writer/#manuscript-import)，无需配置 AI 模型。
-
 <p align="center">
-  <a href="https://github.com/EthanYoQ/Pagekin/releases/latest"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Windows%20%7C%20macOS-2b4c8c?style=for-the-badge" alt="下载 Windows 与 macOS 安装包" /></a><br />
-  <a href="https://www.orz.md/ai-novel-writer/watch/selection-tools/">观看 32 秒中文实录：选段续写与改成对话</a><br />
-  <sub>1.3.0 实录，模型等待段已剪短，AI 配音；32 秒是片长，不是生成耗时。</sub><br />
-  <a href="docs/long-form-fiction-workflow.zh.md">网文写作实战：检查人物、伏笔和跨章矛盾</a>
+  <a href="https://github.com/EthanYoQ/Pagekin/releases/latest"><img src="https://img.shields.io/badge/%E5%85%8D%E8%B4%B9%E4%B8%8B%E8%BD%BD-Windows%20%7C%20macOS-2b4c8c?style=for-the-badge" alt="免费下载 Windows 与 macOS 安装包" /></a>
 </p>
 
 <p align="center">
@@ -34,30 +26,24 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/EthanYoQ/Pagekin/releases"><img src="https://badgen.net/github/tag/EthanYoQ/Pagekin?label=release" alt="Release" /></a>
-  <a href="https://github.com/EthanYoQ/Pagekin/blob/master/LICENSE"><img src="https://badgen.net/badge/license/GPL-3.0/blue" alt="GPL-3.0 License" /></a>
-  <a href="https://github.com/EthanYoQ/Pagekin/stargazers"><img src="https://badgen.net/github/stars/EthanYoQ/Pagekin" alt="GitHub stars" /></a>
+  <a href="https://www.orz.md/ai-novel-writer/watch/selection-tools/">看 32 秒实录</a> · <a href="https://www.orz.md/ai-novel-writer/#manuscript-import">不配模型，先用样稿试分章</a> · <a href="https://www.orz.md/ai-novel-writer/">官网与使用指南</a>
 </p>
+
+<p align="center">
+  <a href="https://github.com/EthanYoQ/Pagekin/releases"><img src="https://badgen.net/github/tag/EthanYoQ/Pagekin?label=release" alt="Release" /></a>
+  <a href="https://github.com/EthanYoQ/Pagekin/stargazers"><img src="https://badgen.net/github/stars/EthanYoQ/Pagekin" alt="GitHub stars" /></a>
+  <a href="https://github.com/EthanYoQ/Pagekin/blob/master/LICENSE"><img src="https://badgen.net/badge/license/GPL-3.0/blue" alt="GPL-3.0 License" /></a>
+</p>
+
+> **如果书童帮你写完了一章，请点右上角的 Star。** Star 越多，书童越容易被其他写长篇的作者在 GitHub 上看到。
+>
+> 交流群：QQ 群 1108137403 · [GitHub 讨论区](https://github.com/EthanYoQ/Pagekin/discussions)　每个版本的更新内容见 [Releases](https://github.com/EthanYoQ/Pagekin/releases)。
+
+## 它能做什么
 
 <p align="center">
   <img src="docs/assets/readme/pagekin-hero-zh.webp" alt="书童 Pagekin 1.5.0 界面：左侧是产品介绍，右侧是书房、正文、角色时间线、蓝图 AI 检查、批注统一修改和运行侧页的真实界面截图" width="100%" />
 </p>
-
-> ## 1.5.0 新功能
->
-> - **回收站**：在定稿章节点「删除正文…」，正文连同全部版本进回收站，可以恢复。删掉中间一章后，全书照常可写。
-> - **重新打开修改**：已定稿的章可以重开修改，定稿前先列出对后续章节的影响，之后可以让 AI 检查后续蓝图。
-> - **人物状态与关系时间线**：角色按章记下状态和关系的变化。写第 N 章时，AI 拿到的是第 N 章时的人物状态。
-> - **伏笔线索到期提醒**：线索有了到期章节，写到相应章节时，要处理的线索列为本章任务写进提示词，审稿时核对。
-> - **蓝图 AI 检查**：对照人物时间线检查还没定稿的章节蓝图，找出关系颠倒或已死角色出场。
-> - **批注统一修改**：在正文多处加批注，一次交给模型改，逐处接受。
-> - **日文界面（第一阶段）**、Anthropic 调用协议、知识库重排模型、后台完成通知。
->
-> 完整说明见 [1.5.0 发布说明](https://github.com/EthanYoQ/Pagekin/releases/tag/v1.5.0)。
-
-带一段自己的正文，打开[长篇小说作者练习室](docs/examples/fiction-workbench/README.md)。可以在本地核对章标题、追踪道具交接、逐段比较修稿，或检查导出目录。
-
-## 它能做什么
 
 书童按写一本小说的顺序工作：你是作者，它是书童。每一步的结果都存进作品，下一步接着用。AI 负责起草，每一步由你确认。
 
@@ -174,6 +160,8 @@
 外观有浅色和深色两套。界面支持中文、英文和日文。日文界面目前是第一阶段：界面框架和报错是日文，其余文案仍为英文。作品的写作语言可以选中文或英文。
 
 ![深色主题下的正文单章视图](docs/assets/readme/screens/zh/chapter-dark.webp)
+
+带一段自己的正文，打开[长篇小说作者练习室](docs/examples/fiction-workbench/README.md)。可以在本地核对章标题、追踪道具交接、逐段比较修稿，或检查导出目录。网文写作实战见[检查人物、伏笔和跨章矛盾](docs/long-form-fiction-workflow.zh.md)。
 
 ## 和通用 AI 聊天写小说有什么不同
 
@@ -359,6 +347,15 @@ Bug 和功能建议请提交到 [GitHub Issues](https://github.com/EthanYoQ/Page
 
 仓库里还保留了 `@ethanyoq/dsh-ai-novel-writer` `0.1.0` 开发预览版，它是 DeepSeek Harness 的 Web 插件。插件目前冻结维护，短期不扩展功能。它的能力不足桌面版的 10%，不读取桌面版项目，不能替代桌面版。插件以 MIT 协议单独发布在 [npm](https://www.npmjs.com/package/@ethanyoq/dsh-ai-novel-writer)，安装与使用见[插件说明](plugins/dsh-ai-novel-writer/README.md)。
 
+## Star 增长
+
+<a href="https://star-history.com/#EthanYoQ/Pagekin&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=EthanYoQ/Pagekin&type=Date&theme=dark" />
+    <img alt="书童 Pagekin 的 Star 增长曲线" src="https://api.star-history.com/svg?repos=EthanYoQ/Pagekin&type=Date" />
+  </picture>
+</a>
+
 ## 许可证
 
-桌面应用以 [GPL-3.0](LICENSE) 协议开源。
+书童 Pagekin 由 EthanYoQ 维护，桌面应用以 [GPL-3.0](LICENSE) 协议开源。产品介绍、使用指南和正式下载入口可见[中文官网](https://www.orz.md/ai-novel-writer/)或 [English product page](https://www.orz.md/en/ai-novel-writer/)。

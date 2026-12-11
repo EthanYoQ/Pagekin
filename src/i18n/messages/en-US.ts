@@ -381,7 +381,7 @@ export const enUS = {
   'error.projectDeleteBindingNotCleared': 'The project folder was deleted, but its local cloud backup binding was not cleaned up yet',
   'error.projectDeleteRecentListFailed': 'The project folder was deleted, but the recent project list could not be updated',
   'error.projectDeleteBindingAndRecentListFailed': 'The project folder was deleted, but its local cloud backup binding was not cleaned up yet, and the recent project list could not be updated',
-  'error.officialHomepageOpenFailed': 'Unable to open the official homepage. Please try again later.',
+  'error.officialHomepageOpenFailed': 'Unable to open Pagekin on GitHub. Please try again later.',
   'error.modelProviderResourceOpenFailed': 'Unable to open the provider page. Please try again later.',
   'error.characterAvatarSenderInvalid': 'This window cannot access character avatars.',
   'error.characterAvatarIdInvalid': "This character couldn't be recognized, so the avatar is unchanged. Reopen the project and try again.",

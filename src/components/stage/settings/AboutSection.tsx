@@ -1,6 +1,41 @@
+import { useState } from 'react'
+import { Star } from 'lucide-react'
+import { ipc } from '../../../services/ipc-client'
 import { APP_BRAND } from '../../../shared/brand'
-import { useLocaleStore } from '../../../stores/locale-store'
+import { getOfficialHomepageOpenError } from '../../../shared/official-homepage'
+import { activeInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
+import { Button } from '../../ui/Button'
 import { UpdateSettings } from '../StageUpdate'
+
+function GitHubSupportRow() {
+  const text = useLocaleStore(s => s.text)
+  const [openError, setOpenError] = useState<string | null>(null)
+
+  const openGitHub = async () => {
+    setOpenError(null)
+    const opened = await ipc.invoke('official-homepage:open').then(result => result.success, () => false)
+    if (!opened) setOpenError(getOfficialHomepageOpenError(activeInterfaceLocale(useLocaleStore.getState())))
+  }
+
+  return (
+    <div className="stage-set-row">
+      <div>
+        <p className="stage-set-row-title">{text('在 GitHub 上支持书童', 'Support Pagekin on GitHub', 'GitHubで書童を応援する')}</p>
+        <p className="stage-set-row-desc">{text(
+          '书童免费开源。觉得好用，就去 GitHub 点个 Star，让更多写长篇的作者找到它；有问题或想法，也欢迎去讨论区说。',
+          'Pagekin is free and open source. If it helps you, give it a star on GitHub so more novelists can find it. Questions and ideas are welcome in Discussions.',
+          '書童は無料のオープンソースです。役に立ったら、GitHubでStarを付けてください。ほかの長編作家にも見つけてもらいやすくなります。質問やアイデアはDiscussionsへどうぞ。',
+        )}</p>
+        {openError && <p className="stage-set-error" role="alert">{openError}</p>}
+      </div>
+      <div className="stage-set-row-ctl">
+        <Button variant="secondary" size="sm" onClick={() => void openGitHub()}>
+          <Star size={13} aria-hidden="true" />{text('去 GitHub 点 Star', 'Star on GitHub', 'GitHubでStarする')}
+        </Button>
+      </div>
+    </div>
+  )
+}
 
 export default function AboutSection() {
   const text = useLocaleStore(s => s.text)
@@ -19,6 +54,7 @@ export default function AboutSection() {
         'A local writing tool for long-form fiction. Your books stay on your computer, and every step can be assisted by the models you choose.',
         '長編小説を手元のパソコンで書くためのツールです。作品はパソコンに保存され、どの工程でも選んだモデルに手伝ってもらえます。',
       )}</p>
+      <GitHubSupportRow />
       <UpdateSettings />
     </div>
   )

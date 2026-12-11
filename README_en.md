@@ -13,45 +13,31 @@
 <p align="center"><sub>Formerly “AI Novel Writer” (AI 小说作家). Chinese name: 书童, “the scholar’s page”.</sub></p>
 
 <p align="center">
-  <strong>Pagekin is a free, open-source AI novel writing app for Windows and macOS, for authors who want to write a long novel with AI.</strong><br />
-  Go from setup, story architecture, characters, and chapter blueprints to drafting, review, revision, and final chapters, one chapter at a time. You can also break down a reference novel to imitate its style, import your manuscript and continue it, or rewrite to your own notes.<br />
-  Local-first: your books stay on your own computer. No model is bundled: use your own API key (DeepSeek, OpenAI, Gemini, Zhipu, and others), or run a local model with Ollama.
-</p>
-
-Pagekin is maintained by EthanYoQ and is open source under GPL-3.0. The [official website](https://www.orz.md/en/ai-novel-writer/) provides the product overview, setup guide, and official download links.
-
-On Windows or macOS, [try importing a two-chapter manuscript](https://www.orz.md/en/ai-novel-writer/#manuscript-import), then [compare two lines of narration with a local Ollama model’s rewrite](https://www.orz.md/en/ai-novel-writer/#ollama-proof).
-
-<p align="center">
-  <a href="https://github.com/EthanYoQ/Pagekin/releases/latest"><img src="https://img.shields.io/badge/Download-Windows%20%7C%20macOS-2b4c8c?style=for-the-badge" alt="Download for Windows and macOS" /></a><br />
-  <a href="https://www.orz.md/en/ai-novel-writer/#demo">English first-use guide with real screenshots</a><br />
-  <a href="https://www.orz.md/en/ai-novel-writer/watch/grayglass/">Watch the Grayglass demo: from a brass key to chapter two</a><br />
-  <sub>Manual project setup. Bring your own local or cloud model.</sub>
+  <strong>At chapter 100, Pagekin still remembers your characters and open plot threads from chapter 3.</strong><br />
+  A free, open-source AI app for writing long novels on Windows and macOS. A character timeline, story-thread reminders, and chapter blueprints keep track of what came before, and revisions are compared paragraph by paragraph so you decide what stays. Your books are saved on your computer. Bring your own API key (DeepSeek, OpenAI, Gemini, and others), and prompts go to the provider you choose, or run a local model with Ollama.
 </p>
 
 <p align="center">
-  <a href="https://github.com/EthanYoQ/Pagekin/releases"><img src="https://badgen.net/github/tag/EthanYoQ/Pagekin?label=release" alt="Release" /></a>
-  <a href="https://github.com/EthanYoQ/Pagekin/blob/master/LICENSE"><img src="https://badgen.net/badge/license/GPL-3.0/blue" alt="GPL-3.0 License" /></a>
-  <a href="https://github.com/EthanYoQ/Pagekin/stargazers"><img src="https://badgen.net/github/stars/EthanYoQ/Pagekin" alt="GitHub stars" /></a>
+  <a href="https://github.com/EthanYoQ/Pagekin/releases/latest"><img src="https://img.shields.io/badge/Free%20download-Windows%20%7C%20macOS-2b4c8c?style=for-the-badge" alt="Free download for Windows and macOS" /></a>
 </p>
 
 <p align="center">
   <img src="docs/assets/readme/pagekin-hero-en.webp" alt="Pagekin 1.5.0 interface: product summary on the left and real screenshots of the library, chapter view, character timeline, blueprint AI check, annotation revision, and run sheet on the right" width="100%" />
 </p>
 
-> ## What's new in 1.5.0
->
-> - **Trash**: when you choose "Delete manuscript…" on a finalized chapter, its text and all its versions go to the trash, and you can restore them. After you delete a chapter in the middle, the rest of the book stays writable.
-> - **Reopen to edit**: reopen a finalized chapter. Before you finalize it again, Pagekin lists how the change affects later chapters, and then the AI can check later blueprints.
-> - **Character timeline**: each character records state and relationship changes chapter by chapter. When you write chapter N, the AI gets the characters as they are at chapter N.
-> - **Story-thread reminders**: threads have due chapters. When you reach them, the threads to handle become this chapter's tasks in the drafting prompt, and review checks them.
-> - **Blueprint AI check**: checks unfinalized blueprints against the character timeline for reversed relationships or characters who have died.
-> - **Revise all annotations**: annotate many passages in a chapter, send them to the model together, and accept each change.
-> - **Japanese interface (phase 1)**, the Anthropic protocol, an optional reranking model for the knowledge base, and notifications when work finishes in the background.
->
-> See the [1.5.0 release notes](https://github.com/EthanYoQ/Pagekin/releases/tag/v1.5.0) for details.
+<p align="center">
+  <a href="https://www.orz.md/en/ai-novel-writer/watch/grayglass/">Watch the Grayglass demo</a> · <a href="https://www.orz.md/en/ai-novel-writer/#manuscript-import">Try a two-chapter manuscript, no model needed</a> · <a href="https://www.orz.md/en/ai-novel-writer/">Website and setup guide</a>
+</p>
 
-Try the [fiction workbench](docs/examples/fiction-workbench/README.md) with a scene of your own. Each exercise runs locally: check chapter headings, trace a missing handoff, compare drafts, or verify an exported table of contents.
+<p align="center">
+  <a href="https://github.com/EthanYoQ/Pagekin/releases"><img src="https://badgen.net/github/tag/EthanYoQ/Pagekin?label=release" alt="Release" /></a>
+  <a href="https://github.com/EthanYoQ/Pagekin/stargazers"><img src="https://badgen.net/github/stars/EthanYoQ/Pagekin" alt="GitHub stars" /></a>
+  <a href="https://github.com/EthanYoQ/Pagekin/blob/master/LICENSE"><img src="https://badgen.net/badge/license/GPL-3.0/blue" alt="GPL-3.0 License" /></a>
+</p>
+
+> **If Pagekin helped you finish a chapter, please give it a star (top right).** Stars help other novelists find it on GitHub.
+>
+> Questions and ideas: [GitHub Discussions](https://github.com/EthanYoQ/Pagekin/discussions) · What changed in each version: [Releases](https://github.com/EthanYoQ/Pagekin/releases)
 
 ## What it does
 
@@ -170,6 +156,8 @@ Only self-contained SKILL.md prompts are supported. Scripts, hooks, subagents, a
 Appearance offers light and dark. The interface is available in Chinese, English, and Japanese. The Japanese interface is in phase 1: the interface frame and error messages are in Japanese, and other text stays in English. A book's writing language can be Chinese or English.
 
 ![Single-chapter view in the dark theme](docs/assets/readme/screens/en/chapter-dark.webp)
+
+Try the [fiction workbench](docs/examples/fiction-workbench/README.md) with a scene of your own. Each exercise runs locally: check chapter headings, trace a missing handoff, compare drafts, or verify an exported table of contents. You can also [compare two lines of narration with a local Ollama model’s rewrite](https://www.orz.md/en/ai-novel-writer/#ollama-proof), or follow the [English first-use guide with real screenshots](https://www.orz.md/en/ai-novel-writer/#demo).
 
 ## How it differs from writing a novel in an AI chat
 
@@ -355,6 +343,15 @@ Report bugs and request features in [GitHub Issues](https://github.com/EthanYoQ/
 
 The repository also keeps the `@ethanyoq/dsh-ai-novel-writer` `0.1.0` developer preview, a Web plugin for DeepSeek Harness. The plugin is frozen, with no short-term feature work planned. It has less than 10% of the desktop application's capabilities, does not read desktop projects, and does not replace the desktop app. It is published separately on [npm](https://www.npmjs.com/package/@ethanyoq/dsh-ai-novel-writer) under the MIT license. See the [plugin README](plugins/dsh-ai-novel-writer/README.md) for installation and use.
 
+## Star history
+
+<a href="https://star-history.com/#EthanYoQ/Pagekin&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=EthanYoQ/Pagekin&type=Date&theme=dark" />
+    <img alt="Pagekin star history chart" src="https://api.star-history.com/svg?repos=EthanYoQ/Pagekin&type=Date" />
+  </picture>
+</a>
+
 ## License
 
-The desktop application is open source under the [GPL-3.0](LICENSE) license.
+Pagekin is maintained by EthanYoQ and is open source under the [GPL-3.0](LICENSE) license. The [official website](https://www.orz.md/en/ai-novel-writer/) provides the product overview, setup guide, and official download links.

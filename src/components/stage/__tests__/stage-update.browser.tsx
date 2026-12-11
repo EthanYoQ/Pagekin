@@ -8,6 +8,7 @@ import { useEditorStore } from '../../../stores/editor-store'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { useWorkflowStore, type WorkflowStatus } from '../../../stores/workflow-store'
 import { LibraryUpdateCard, UpdateSettings } from '../StageUpdate'
+import AboutSection from '../settings/AboutSection'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -176,16 +177,17 @@ describe('书房的更新提示', () => {
 })
 
 describe('设置里的关于与更新', () => {
-  it('官方主页在检查更新左边、同一行；点了只发不带参数的固定请求', async () => {
-    await mount(<UpdateSettings />)
-    const controls = host!.querySelector('.stage-set-row-ctl')!
-    const [homepage, check] = [...controls.querySelectorAll('button')]
-    expect([homepage.textContent, check.textContent]).toEqual(['官方主页', '检查更新'])
-    const [homeBox, checkBox] = [homepage.getBoundingClientRect(), check.getBoundingClientRect()]
-    expect(homeBox.right).toBeLessThanOrEqual(checkBox.left)
-    expect(Math.abs(homeBox.top - checkBox.top)).toBeLessThan(1)
-    await click(homepage)
+  it('GitHub 行在介绍和检查更新之间，不再有官方主页按钮；点了只发不带参数的固定请求', async () => {
+    await mount(<AboutSection />)
+    const titles = [...host!.querySelectorAll('.stage-set-row-title')].map(node => node.textContent)
+    expect(titles).toEqual(['在 GitHub 上支持书童', '检查更新'])
+    expect(host!.textContent).not.toContain('官方主页')
+    const intro = host!.querySelector('.stage-set-about-text')!
+    const githubRow = host!.querySelector('.stage-set-row')!
+    expect(intro.compareDocumentPosition(githubRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await click(button('去 GitHub 点 Star'))
     await vi.waitFor(() => expect(calls('official-homepage:open')).toEqual([['official-homepage:open']]))
+    expect(host!.querySelector('[role="alert"]')).toBeNull()
   })
 
   it('更新已下载待重启时不再提供检查更新', async () => {
@@ -194,11 +196,19 @@ describe('设置里的关于与更新', () => {
     expect(button('检查更新')?.disabled).toBe(true)
   })
 
-  it('英文界面：官方主页用英文，打不开时给出英文错误', async () => {
+  it('英文界面：GitHub 入口用英文，打不开时给出英文错误', async () => {
     useLocaleStore.setState({ locale: 'en-US' })
     homepageFails = true
-    await mount(<UpdateSettings />)
-    await click(button('Official website'))
-    await vi.waitFor(() => expect(host!.querySelector('[role="alert"]')?.textContent).toBe('Unable to open the official homepage. Please try again later.'))
+    await mount(<AboutSection />)
+    await click(button('Star on GitHub'))
+    await vi.waitFor(() => expect(host!.querySelector('[role="alert"]')?.textContent).toBe('Unable to open Pagekin on GitHub. Please try again later.'))
+  })
+
+  it('日文界面：GitHub 入口打不开时给出日文错误', async () => {
+    useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: 'en-US' })
+    homepageFails = true
+    await mount(<AboutSection />)
+    await click(button('GitHubでStarする'))
+    await vi.waitFor(() => expect(host!.querySelector('[role="alert"]')?.textContent).toBe('GitHubの書童のページを開けませんでした。しばらくしてからもう一度お試しください。'))
   })
 })

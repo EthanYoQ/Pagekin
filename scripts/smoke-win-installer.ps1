@@ -741,15 +741,15 @@ function Invoke-AiNovelPackagedOfficialHomepageSmoke {
       $null -ne $result.trustedIntent -and
       $result.trustedIntent.channel -eq 'official-homepage:open' -and
       $result.trustedIntent.requestArgumentCount -eq 0 -and
-      $result.trustedIntent.url -eq 'https://github.com/EthanYoQ/AI-Novel-Writer' -and
+      $result.trustedIntent.url -eq 'https://github.com/EthanYoQ/Pagekin' -and
       $result.trustedIntent.success -eq $true -and
       $result.trustedIntent.shellOpenExternalCalls -eq 1 -and
       $null -ne $result.failedOpenExternal -and
       $result.failedOpenExternal.success -eq $false -and
       $result.failedOpenExternal.shellOpenExternalCalls -eq 1 -and
       $result.failedOpenExternal.controllerFailureCode -eq 'OFFICIAL_HOMEPAGE_OPEN_FAILED' -and
-      $result.failedOpenExternal.rendererError.zhCN -eq '无法打开官方主页，请稍后重试。' -and
-      $result.failedOpenExternal.rendererError.enUS -eq 'Unable to open the official homepage. Please try again later.'
+      $result.failedOpenExternal.rendererError.zhCN -eq '无法打开书童的 GitHub 页面，请稍后重试。' -and
+      $result.failedOpenExternal.rendererError.enUS -eq 'Unable to open Pagekin on GitHub. Please try again later.'
     )
     if (-not $validEvidence) {
       throw 'Packaged official homepage qualification returned incomplete or unexpected evidence.'

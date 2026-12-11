@@ -8,6 +8,7 @@ import { finished } from 'node:stream/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { closeConnection, getEmbeddingSpaces, search } from '../../electron/vector-store'
+import { OFFICIAL_HOMEPAGE_URL } from '../../src/shared/official-homepage'
 import { assertProjectStoragePathSupported } from '../../electron/services/project-storage-preflight'
 
 const windowsIt = process.platform === 'win32' ? it : it.skip
@@ -102,10 +103,10 @@ describe('packaged vector qualification wiring', () => {
     expect(installer).toContain('--ai-novel-release-homepage-smoke=')
     expect(installer).toContain('packaged-official-homepage-smoke.json')
     expect(installer).toContain("$result.kind -eq 'packaged-official-homepage-smoke'")
-    expect(installer).toContain("$result.trustedIntent.url -eq 'https://github.com/EthanYoQ/AI-Novel-Writer'")
+    expect(installer).toContain(`$result.trustedIntent.url -eq '${OFFICIAL_HOMEPAGE_URL}'`)
     expect(installer).toContain('$result.trustedIntent.success -eq $true')
     expect(installer).toContain('$result.failedOpenExternal.success -eq $false')
-    expect(installer).toContain('$result.failedOpenExternal.rendererError.enUS -eq \'Unable to open the official homepage. Please try again later.\'')
+    expect(installer).toContain('$result.failedOpenExternal.rendererError.enUS -eq \'Unable to open Pagekin on GitHub. Please try again later.\'')
   })
 
   it('no longer runs a packaged skin qualification once image skins are gone', () => {
@@ -130,7 +131,7 @@ describe('Windows PowerShell smoke script encoding', () => {
     expect(installer).toContain('function Get-AiNovelUtf8NonEmptyLines')
     expect(installer).toContain('[System.IO.File]::ReadAllBytes($Path)')
     expect(installer).toContain('[System.Text.UTF8Encoding]::new($false, $true)')
-    expect(installer).toContain("$result.failedOpenExternal.rendererError.zhCN -eq '无法打开官方主页，请稍后重试。'")
+    expect(installer).toContain("$result.failedOpenExternal.rendererError.zhCN -eq '无法打开书童的 GitHub 页面，请稍后重试。'")
     expect(installer).toContain('if ($evidenceSucceeded)')
   })
 })
@@ -1512,7 +1513,7 @@ try {
 $probeRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('ai-novel-utf8-evidence-' + [guid]::NewGuid().ToString('N'))
 try {
   New-Item -ItemType Directory -Path $probeRoot -Force | Out-Null
-  $payload = '{"failedOpenExternal":{"rendererError":{"zhCN":"无法打开官方主页，请稍后重试。","enUS":"Unable to open the official homepage. Please try again later."}}}'
+  $payload = '{"failedOpenExternal":{"rendererError":{"zhCN":"无法打开书童的 GitHub 页面，请稍后重试。","enUS":"Unable to open Pagekin on GitHub. Please try again later."}}}'
   $withoutBom = Join-Path $probeRoot 'electron-no-bom.jsonl'
   $withBom = Join-Path $probeRoot 'electron-with-bom.jsonl'
   [System.IO.File]::WriteAllText($withoutBom, $payload, [System.Text.UTF8Encoding]::new($false))
@@ -1533,10 +1534,10 @@ try {
     const result = parseLastJsonLine(output)
 
     expect(result.PowerShellMajor).toBeGreaterThanOrEqual(5)
-    expect(result.NoBomZhCN).toBe('无法打开官方主页，请稍后重试。')
-    expect(result.WithBomZhCN).toBe('无法打开官方主页，请稍后重试。')
-    expect(result.NoBomEnUS).toBe('Unable to open the official homepage. Please try again later.')
-    expect(result.WithBomEnUS).toBe('Unable to open the official homepage. Please try again later.')
+    expect(result.NoBomZhCN).toBe('无法打开书童的 GitHub 页面，请稍后重试。')
+    expect(result.WithBomZhCN).toBe('无法打开书童的 GitHub 页面，请稍后重试。')
+    expect(result.NoBomEnUS).toBe('Unable to open Pagekin on GitHub. Please try again later.')
+    expect(result.WithBomEnUS).toBe('Unable to open Pagekin on GitHub. Please try again later.')
   })
 
   windowsIt('fails the release gate for every nonzero or abnormal job-contained descendant exit', () => {

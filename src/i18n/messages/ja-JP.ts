@@ -383,7 +383,7 @@ export const jaJP = {
   'error.projectDeleteBindingNotCleared': 'プロジェクトのフォルダーは削除しましたが、このコンピューターのクラウドバックアップの紐付けはまだ消去できていません',
   'error.projectDeleteRecentListFailed': 'プロジェクトのフォルダーは削除しましたが、最近使ったプロジェクトの一覧を更新できませんでした',
   'error.projectDeleteBindingAndRecentListFailed': 'プロジェクトのフォルダーは削除しましたが、このコンピューターのクラウドバックアップの紐付けはまだ消去できていません。最近使ったプロジェクトの一覧も更新できませんでした',
-  'error.officialHomepageOpenFailed': '公式ホームページを開けませんでした。しばらくしてからもう一度お試しください。',
+  'error.officialHomepageOpenFailed': 'GitHubの書童のページを開けませんでした。しばらくしてからもう一度お試しください。',
   'error.modelProviderResourceOpenFailed': 'プロバイダーのページを開けませんでした。しばらくしてからもう一度お試しください。',
   'error.characterAvatarSenderInvalid': 'このウィンドウからはキャラクターのアバターにアクセスできません。',
   'error.characterAvatarIdInvalid': 'この人物を識別できないため、アバターは変更していません。作品を開き直してから再試行してください。',

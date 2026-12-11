@@ -1,8 +1,6 @@
-import { useState, type CSSProperties } from 'react'
+import type { CSSProperties } from 'react'
 import { CircleAlert, CircleCheck, Download, ExternalLink, LoaderCircle, RefreshCw } from 'lucide-react'
-import { ipc } from '../../services/ipc-client'
 import { stateProblem, type UpdatePresentation } from '../../services/update-presentation'
-import { getOfficialHomepageOpenError } from '../../shared/official-homepage'
 import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
 import { getUpdateCardCopy } from '../updates/update-card-copy'
 import { getUpdateRetryAction } from '../updates/update-retry-action'
@@ -148,14 +146,7 @@ export function UpdateSettings() {
   const text = useLocaleStore(s => s.text)
   const model = useUpdateState()
   const guard = useUpdateInstallGuard(model.requestInstall)
-  const [homepageError, setHomepageError] = useState<string | null>(null)
   const { presentation } = model
-
-  const openHomepage = async () => {
-    setHomepageError(null)
-    const opened = await ipc.invoke('official-homepage:open').then(result => result.success, () => false)
-    if (!opened) setHomepageError(getOfficialHomepageOpenError(useLocaleStore.getState().locale))
-  }
 
   return (
     <div className="stage-update-settings">
@@ -167,16 +158,12 @@ export function UpdateSettings() {
             : text('从 GitHub Release 检查新的正式版。', 'Check GitHub Releases for new stable versions.', 'GitHub Releaseで新しい正式版を確認します。')}</p>
         </div>
         <div className="stage-set-row-ctl">
-          <Button variant="text" size="sm" onClick={() => void openHomepage()}>
-            <ExternalLink size={13} aria-hidden="true" />{text('官方主页', 'Official website', '公式サイト')}
-          </Button>
           <Button variant="secondary" size="sm" disabled={!presentation.canCheck} onClick={() => void model.checkForUpdates()}>
             <RefreshCw size={13} className={presentation.kind === 'checking' ? 'stage-update-spin' : undefined} aria-hidden="true" />
             {presentation.kind === 'checking' ? text('正在检查', 'Checking', '確認中') : text('检查更新', 'Check for updates', '更新を確認')}
           </Button>
         </div>
       </div>
-      {homepageError && <p className="stage-set-error" role="alert">{homepageError}</p>}
       {presentation.visible && <UpdateStatus model={model} guard={guard} compact={false} />}
       <InstallBlockedDialogs guard={guard} />
     </div>
