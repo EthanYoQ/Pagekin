@@ -175,12 +175,24 @@ describe('planning recovery editors', () => {
     const keptText = () => [...container.querySelectorAll('.pi-notice')]
       .find(item => item.querySelector('.pi-notice-title')?.textContent === '这些衔接项保留了原先定好的内容')
       ?.querySelector('.pi-notice-text')?.textContent
-    expect(keptText()).toBe('第 1 章：本章终点、视角人物。要改请到章节蓝图的「前后衔接与视角」里改。')
+    expect(keptText()).toBe('本章终点：第 1 章；视角人物：第 1 章。要改请到章节蓝图的「前后衔接与视角」里改。')
     await act(async () => root.render(null))
     const tab = useEditorStore.getState().tabs[0]
     await act(async () => root.render(<BlueprintRecovery tab={tab} projectKey={session.projectPath} />))
     await vi.waitFor(() => expect(container.textContent).toContain('本次恢复已保存'))
-    expect(keptText(), '切走再切回恢复页，提示仍在').toBe('第 1 章：本章终点、视角人物。要改请到章节蓝图的「前后衔接与视角」里改。')
+    expect(keptText(), '切走再切回恢复页，提示仍在').toBe('本章终点：第 1 章；视角人物：第 1 章。要改请到章节蓝图的「前后衔接与视角」里改。')
+  })
+
+  it('多章都保留了同一项时，按衔接项归并章号，提示长度不随章数逐章变长', async () => {
+    context = fixture('blueprint')
+    await render('blueprint')
+    const [chapter] = JSON.parse(blueprintText)
+    const chapters = [1, 2, 3].map(chapterNumber => ({ ...chapter, chapterNumber, endState: `作者改的第${chapterNumber}章终点` }))
+    await edit(JSON.stringify(chapters))
+    await setEnd('3')
+    pendingSave = async () => ({ success: true, receipt: { snapshot: chapters.map(item => ({ ...item, endState: `库里第${item.chapterNumber}章终点` })) } })
+    await act(async () => button('保存恢复蓝图').click())
+    await vi.waitFor(() => expect(container.textContent).toContain('本章终点：第 1、2、3 章。要改请到章节蓝图的「前后衔接与视角」里改。'))
   })
 
   it('模型没写、作者也没动的衔接项被库里的值补上，作者自己改的值照写入时，保存后不提示保留', async () => {

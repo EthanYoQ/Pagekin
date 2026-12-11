@@ -508,7 +508,7 @@ export const BLUEPRINT_SCENARIOS = {
     await kept.waitFor({ state: 'visible' })
     const observed = await kept.innerText()
     await shoot('blueprint-recover-kept')
-    assert.match(observed, /第 1 章：本章终点、视角人物。要改请到章节蓝图的「前后衔接与视角」里改。/u)
+    assert.match(observed, /本章终点：第 1 章；视角人物：第 1 章。要改请到章节蓝图的「前后衔接与视角」里改。/u)
     assert.doesNotMatch(observed, /本章起点/u, '作者新写、库里原本没有的起点照常写入，不算保留')
     return { notice: observed }
   } },
