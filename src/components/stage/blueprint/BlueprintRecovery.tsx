@@ -37,9 +37,9 @@ export default function BlueprintRecovery({ tab, projectKey }: { tab: EditorTab;
         {saved && <Notice tone="ok" title={text('本次恢复已保存，后续修改仅供复制。', 'This recovery is saved. Further edits can only be copied.', 'この復元は保存済みです。以降の編集はコピー用です。')} />}
         {keptBridges.length > 0 && (
           <Notice title={text('这些衔接项保留了原先定好的内容', 'These continuity fields kept their earlier values', '次のつながり項目は確定済みの内容のままです')}>
-            {keptBridges.map(({ chapterNumber, fields }) => {
-              const labels = BLUEPRINT_BRIDGE_FIELDS.filter(({ key }) => fields.includes(key)).map(({ label: [zh, en, ja] }) => text(zh, en, ja))
-              return text(`第 ${chapterNumber} 章：${labels.join('、')}`, `Chapter ${chapterNumber}: ${labels.join(', ')}`, `第${chapterNumber}章：${labels.join('、')}`)
+            {BLUEPRINT_BRIDGE_FIELDS.flatMap(({ key, label: [zh, en, ja] }) => {
+              const chapters = keptBridges.filter(({ fields }) => fields.includes(key)).map(({ chapterNumber }) => chapterNumber)
+              return chapters.length ? [text(`${zh}：第 ${chapters.join('、')} 章`, `${en}: chapter ${chapters.join(', ')}`, `${ja}：第${chapters.join('、')}章`)] : []
             }).join(text('；', '; ', '；'))}
             {text('。要改请到章节蓝图的「前后衔接与视角」里改。', '. To change them, open Continuity and point of view on the chapter blueprint.', '。変更するには章のブループリントの「前後のつながりと視点」を開いてください。')}
           </Notice>

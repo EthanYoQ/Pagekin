@@ -183,6 +183,17 @@ describe('planning recovery editors', () => {
     expect(keptText(), '切走再切回恢复页，提示仍在').toBe('本章终点：第 1 章；视角人物：第 1 章。要改请到章节蓝图的「前后衔接与视角」里改。')
   })
 
+  it('模型原值能解析且非空、作者把它清空时，库里已定的值保留并提示', async () => {
+    context = fixture('blueprint')
+    const [chapter] = JSON.parse(blueprintText)
+    context = { ...context, blueprintRecovery: { ...context.blueprintRecovery!, draft: JSON.stringify([{ ...chapter, endState: '模型写的终点' }]) } }
+    await render('blueprint')
+    await edit(blueprintText)
+    pendingSave = async () => ({ success: true, receipt: { snapshot: [{ ...chapter, endState: '库里定好的终点' }] } })
+    await act(async () => button('保存恢复蓝图').click())
+    await vi.waitFor(() => expect(container.textContent).toContain('本章终点：第 1 章。要改请到章节蓝图的「前后衔接与视角」里改。'))
+  })
+
   it('多章都保留了同一项时，按衔接项归并章号，提示长度不随章数逐章变长', async () => {
     context = fixture('blueprint')
     await render('blueprint')
