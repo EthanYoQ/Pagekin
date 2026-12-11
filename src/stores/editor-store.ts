@@ -7,6 +7,7 @@ import { currentInterfaceLocale } from './locale-store'
 import { isResourceUri } from '../shared/project-paths'
 import type { GenerationRecoveryContext } from '../shared/generation-owner-contract'
 import type { AllInvokeChannels } from '../shared/ipc-channels'
+import type { BlueprintBridgeField } from '../shared/blueprint-bridge-fields'
 import { authorError } from '../i18n/app-errors'
 import { authorOwned, note } from '../shared/failure'
 
@@ -19,6 +20,7 @@ type PlanningSaveChannel = 'db:project-core-synopsis-commit' | 'db:blueprint-com
 
 export type PlanningRecoverySaveSnapshot = EditorTabSaveSnapshot & {
   status: 'pending' | 'saved'
+  keptBridges?: readonly { chapterNumber: number; fields: readonly BlueprintBridgeField[] }[]
 } & {
   [Channel in PlanningSaveChannel]: {
     channel: Channel

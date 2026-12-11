@@ -15,6 +15,7 @@ export default function BlueprintRecovery({ tab, projectKey }: { tab: EditorTab;
   const continuation = context?.planningContinuation
   const editRange = tab.planningRecovery?.blueprintRecovery?.editRange
   const saved = currentTab.planningSaveSnapshot?.status === 'saved'
+  const keptBridges = saved ? currentTab.planningSaveSnapshot?.keptBridges ?? [] : []
   const unavailable = candidate?.writeState === 'unavailable'
   const canSave = !busy && sessionCurrent && !saved
     && (candidate?.writeState === 'ready' || Boolean(candidate?.saved && currentTab.planningSaveSnapshot?.status === 'pending'))
@@ -34,9 +35,9 @@ export default function BlueprintRecovery({ tab, projectKey }: { tab: EditorTab;
       original={tab.originalContent}
       notices={<>
         {saved && <Notice tone="ok" title={text('本次恢复已保存，后续修改仅供复制。', 'This recovery is saved. Further edits can only be copied.', 'この復元は保存済みです。以降の編集はコピー用です。')} />}
-        {recovery.keptBridges.length > 0 && (
+        {keptBridges.length > 0 && (
           <Notice title={text('这些衔接项保留了原先定好的内容', 'These continuity fields kept their earlier values', '次のつながり項目は確定済みの内容のままです')}>
-            {recovery.keptBridges.map(({ chapterNumber, fields }) => {
+            {keptBridges.map(({ chapterNumber, fields }) => {
               const labels = BLUEPRINT_BRIDGE_FIELDS.filter(({ key }) => fields.includes(key)).map(({ label: [zh, en, ja] }) => text(zh, en, ja))
               return text(`第 ${chapterNumber} 章：${labels.join('、')}`, `Chapter ${chapterNumber}: ${labels.join(', ')}`, `第${chapterNumber}章：${labels.join('、')}`)
             }).join(text('；', '; ', '；'))}
