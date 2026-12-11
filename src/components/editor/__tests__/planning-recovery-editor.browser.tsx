@@ -164,6 +164,31 @@ describe('planning recovery editors', () => {
     expect(useEditorStore.getState().tabs[0]).toMatchObject({ content: blueprintText, dirty: false })
     noModel()
   })
+  it('恢复稿解析不出模型原值、作者清空一项时，保存后说明哪章哪些衔接项保留了库里已定的值、去哪里改', async () => {
+    context = fixture('blueprint')
+    await render('blueprint')
+    const [chapter] = JSON.parse(blueprintText)
+    await edit(JSON.stringify([{ ...chapter, startState: '雨夜开场', endState: '作者改的终点' }]))
+    pendingSave = async () => ({ success: true, receipt: { snapshot: [{ ...chapter,
+      startState: '雨夜开场', endState: '库里定好的终点', povCharacter: '沈砺' }] } })
+    await act(async () => button('保存恢复蓝图').click())
+    const notice = [...container.querySelectorAll('.pi-notice')].find(item => item.querySelector('.pi-notice-title')?.textContent === '这些衔接项保留了原先定好的内容')
+    expect(notice?.querySelector('.pi-notice-text')?.textContent).toBe('第 1 章：本章终点、视角人物。要改请到章节蓝图的「前后衔接与视角」里改。')
+  })
+
+  it('模型没写、作者也没动的衔接项被库里的值补上，作者自己改的值照写入时，保存后不提示保留', async () => {
+    context = fixture('blueprint')
+    const [chapter] = JSON.parse(blueprintText)
+    context = { ...context, blueprintRecovery: { ...context.blueprintRecovery!, draft: blueprintText } }
+    await render('blueprint')
+    await edit(JSON.stringify([{ ...chapter, endState: '作者新写的终点' }]))
+    pendingSave = async () => ({ success: true, receipt: { snapshot: [{ ...chapter,
+      endState: '作者新写的终点', povCharacter: '沈砺' }] } })
+    await act(async () => button('保存恢复蓝图').click())
+    await vi.waitFor(() => expect(container.textContent).toContain('本次恢复已保存'))
+    expect(container.textContent).not.toContain('保留了原先定好的内容')
+  })
+
   it('蓝图恢复页打开时读不出恢复上下文：提示给通用说明，主进程原文不进提示', async () => {
     context = fixture('blueprint')
     openPlanningRecoveryDraft(context, session.projectPath, '蓝图恢复稿')
