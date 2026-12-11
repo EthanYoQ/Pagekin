@@ -273,6 +273,16 @@ describe('「本章不要写」的审稿目标', () => {
     expect(buildChapterGoalReviewPrompt(frozen, 'en-US')).toContain('the draft contains this content → unmet')
   })
 
+  it.each([
+    ['zh-CN', 'completed/unmet 都须当前正文逐字证据'],
+    ['en-US', 'completed/unmet require verbatim current-draft evidence'],
+  ] as const)('提示词（%s）在「本章不要写」规则里豁免通则的引文要求，不再一边要引文一边要 []', (language, generalRule) => {
+    const prompt = buildChapterGoalReviewPrompt(frozen, language)
+    const avoidRules = prompt.slice(prompt.indexOf(language === 'zh-CN' ? '标识含 :avoid:' : 'IDs containing :avoid:'))
+    expect(prompt).toContain(generalRule)
+    expect(avoidRules).toContain(generalRule)
+  })
+
   it('写了的判未达成并定位引文，没写的判达成且不需要引文，结果能存能读', () => {
     const review = normalizeChapterGoalReview([
       { id: 'ch5:keyEvents:1', status: 'unknown', description: '没写到会合。', evidence: [] },
