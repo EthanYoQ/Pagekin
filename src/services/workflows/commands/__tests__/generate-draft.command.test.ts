@@ -659,6 +659,33 @@ describe('GenerateDraftCommand generation runtime boundary', () => {
     expect(prompt).toContain('SOUTH_HEALER')
   })
 
+  it.each([
+    ['is missing from the chapter characters', ['林舟'], '苏晚'],
+    ['is also listed among the chapter characters', ['林舟', '苏晚'], '苏晚'],
+    ['is an old name of a listed character', ['林舟', '苏晚'], '阿晚'],
+    ['is only an old name of an unlisted character', ['林舟'], '阿晚'],
+  ] as const)('injects the point-of-view character profile exactly once when the POV %s', async (_case, characters, povCharacter) => {
+    const runtime = fakeOutcomes(outcome('本章正文。'.repeat(125), 'stop'))
+    const f = setup({ runtime, wordsTarget: 500, characters: [...characters], bridge: { povCharacter },
+      characterAliases: [{ name: '阿晚', characterId: 'stable-b' }],
+      characterCards: [{ name: '林舟', characterId: 'stable-a', role: 'protagonist', personality: 'CAST_PROFILE', currentState: {} },
+        { name: '苏晚', characterId: 'stable-b', role: 'supporting', personality: 'POV_PROFILE', currentState: {} }] })
+    await f.command.execute({ step: {}, context: f.context, callbacks: f.callbacks })
+    const prompt = runtime.complete.mock.calls[0]![0].messages.map(message => message.content).join('\n')
+    expect(prompt.split('POV_PROFILE').length - 1).toBe(1)
+    expect(prompt.split('CAST_PROFILE').length - 1).toBe(1)
+  })
+
+  it('still writes the chapter when the point-of-view character has no profile in the roster', async () => {
+    const runtime = fakeOutcomes(outcome('本章正文。'.repeat(125), 'stop'))
+    const f = setup({ runtime, wordsTarget: 500, characters: ['林舟'], bridge: { povCharacter: '无名客' },
+      characterCards: [{ name: '林舟', characterId: 'stable-a', role: 'protagonist', personality: 'CAST_PROFILE', currentState: {} }] })
+    await f.command.execute({ step: {}, context: f.context, callbacks: f.callbacks })
+    const prompt = runtime.complete.mock.calls[0]![0].messages.map(message => message.content).join('\n')
+    expect(prompt).toContain('CAST_PROFILE')
+    expect(f.invoke.mock.calls.map(([channel]) => channel)).toContain('db:draft-create')
+  })
+
   describe('超长后按学到的窗口自动重试', () => {
     const hash = (value: string) => createHash('sha256').update(value).digest('hex')
     const prose = '潮'.repeat(900) + '。'

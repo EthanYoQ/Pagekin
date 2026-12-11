@@ -73,6 +73,15 @@ it('相关线索超出条数或长度上限时，记下没带上的条数', asyn
   expect(tooLong.context.blocks.map(block => block.kind)).not.toContain('threads')
   expect(tooLong.threadsLeftOut).toBe(1)
 })
+it('视角人物不在出场人物里时，人物块仍带上他的档案，且同一人只带一次', async () => {
+  const pov = { name: '苏晚', role: 'supporting', personality: 'POV_PROFILE', currentState: {} }
+  for (const characters of [['林岚'], ['林岚', '苏晚'], []]) {
+    bridge({ ...reads, 'db:blueprint-get': () => ({ ...blueprint, characters, povCharacter: '苏晚' }),
+      'db:character-roster-read': () => ({ status: 'ready', entries: [card, pov], aliases: [] }) })
+    const text = (await prepare('continue')).blocks.find(block => block.kind === 'characters')?.text ?? ''
+    expect(text.split('POV_PROFILE').length - 1).toBe(1)
+  }
+})
 it('蓝图填了本章起点、终点、不要写、视角人物时，续写的蓝图块逐项带上；没填时不出现', async () => {
   bridge({ ...reads, 'db:blueprint-get': () => ({ ...blueprint, startState: '林岚刚爬上灯室', endState: '林岚拿到钥匙下塔', mustAvoid: '周砚不出场', povCharacter: '林岚' }) })
   const filled = (await prepare('continue')).blocks.find(block => block.kind === 'blueprint')?.text

@@ -8,22 +8,11 @@ import * as stage from './pages/stage.mjs'
 import { FAKE_MODEL } from './fake-model.mjs'
 import { seedStageSample, untilGateHolds } from './scenarios.mjs'
 import { STAGE_SAMPLE, stageChapterTitle } from './stage-sample.mjs'
+import { trackOpenedSession, uiSession } from './opened-session.mjs'
 
 const root = page => stage.root(page)
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 const sha = text => createHash('sha256').update(text ?? '').digest('hex').slice(0, 16)
-
-async function trackOpenedSession(app) {
-  await app.evaluate(({ ipcMain }) => {
-    const handlers = ipcMain._invokeHandlers
-    const original = handlers.get('project:open')
-    handlers.set('project:open', async (event, projectPath, ...rest) => {
-      const result = await original(event, projectPath, ...rest)
-      if (result?.success) globalThis.__driveOpened = { projectId: result.project.id, projectPath, leaseId: result.project.sessionLease }
-      return result
-    })
-  })
-}
 
 async function countIpc(app) {
   await app.evaluate(({ ipcMain }) => {
@@ -33,12 +22,6 @@ async function countIpc(app) {
       ipcMain._invokeHandlers.set(channel, (...args) => { counts[channel] = (counts[channel] ?? 0) + 1; return handler(...args) })
     }
   })
-}
-
-async function uiSession(app) {
-  const session = await app.evaluate(() => globalThis.__driveOpened)
-  assert.ok(session?.leaseId, '记下了界面打开作品的会话')
-  return session
 }
 
 async function readCore({ app, page, invoke }) {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { FAKE_MODEL } from './fake-model.mjs'
 import * as stage from './pages/stage.mjs'
 import { importMaterials } from './refs-scenarios.mjs'
-import { trackOpenedSession, uiSession } from './reopen-scenarios.mjs'
+import { trackOpenedSession, uiSession } from './opened-session.mjs'
 import { seedStageSample } from './scenarios.mjs'
 
 const MODEL_A = Object.freeze({ ...FAKE_MODEL, id: 'i862-embedding-a', name: '检索模型甲', modelName: 'embedding-a', purposes: ['embedding'] })
