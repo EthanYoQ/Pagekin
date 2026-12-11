@@ -11,7 +11,8 @@ import { openAuthorImport } from './import-infer-scenarios.mjs'
 import * as arch from './pages/architecture.mjs'
 import * as runSheet from './pages/run-sheet.mjs'
 import * as stage from './pages/stage.mjs'
-import { runsStarted, trackOpenedSession } from './real-scenarios.mjs'
+import { runsStarted } from './real-scenarios.mjs'
+import { trackOpenedSession } from './opened-session.mjs'
 
 const Database = createRequire(import.meta.url)('better-sqlite3')
 const OUT = process.env.CHARCAP_OUT || path.resolve('.runtime', 'charcap')

@@ -7,7 +7,7 @@ import * as runSheet from './pages/run-sheet.mjs'
 import * as stage from './pages/stage.mjs'
 import { contrastFailures, firstLine, seedStageSample } from './scenarios.mjs'
 import { countUnits, STAGE_SAMPLE } from './stage-sample.mjs'
-import { trackOpenedSession, uiSession } from './reopen-scenarios.mjs'
+import { trackOpenedSession, uiSession } from './opened-session.mjs'
 import { holdChannel, untilHeld } from './x1-scenarios.mjs'
 import { describeFinalizationStepError } from '../../src/shared/finalization-step-error.ts'
 
