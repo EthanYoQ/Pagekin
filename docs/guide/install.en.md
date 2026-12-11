@@ -4,8 +4,6 @@
 
 # Download and install
 
-## Download and install
-
 Download official installers only from [GitHub Releases](https://github.com/EthanYoQ/Pagekin/releases/latest).
 
 System requirements: Windows x64, or macOS (separate installers for Apple Silicon and Intel). You also need a model service: a cloud API key, or a local inference service such as Ollama.

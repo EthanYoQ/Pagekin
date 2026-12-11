@@ -25,6 +25,8 @@ Key facts:
 
 - [README (Chinese)](https://github.com/EthanYoQ/Pagekin/blob/master/README.md): product overview and quick start
 - [README (English)](https://github.com/EthanYoQ/Pagekin/blob/master/README_en.md): the same overview and quick start in English
+- [Contributing guide](https://github.com/EthanYoQ/Pagekin/blob/master/CONTRIBUTING.md): how to file issues and submit pull requests
+- [Developer documentation index](https://github.com/EthanYoQ/Pagekin/blob/master/docs/README.md): documentation authority, ADRs, and development rules
 
 Detailed user guides, each also available in Chinese (`.zh.md`):
 
@@ -32,8 +34,6 @@ Detailed user guides, each also available in Chinese (`.zh.md`):
 - [Models and services](https://github.com/EthanYoQ/Pagekin/blob/master/docs/guide/models.en.md): supported protocols and providers, and running local models with Ollama
 - [Download and install](https://github.com/EthanYoQ/Pagekin/blob/master/docs/guide/install.en.md): installers for each platform, updating, and unsigned-installer warnings
 - [Data, privacy, and FAQ](https://github.com/EthanYoQ/Pagekin/blob/master/docs/guide/faq.en.md): where data is stored, what is sent to model services, offline use, FAQ, and current limits
-- [Contributing guide](https://github.com/EthanYoQ/Pagekin/blob/master/CONTRIBUTING.md): how to file issues and submit pull requests
-- [Developer documentation index](https://github.com/EthanYoQ/Pagekin/blob/master/docs/README.md): documentation authority, ADRs, and development rules
 
 ## Downloads
 
