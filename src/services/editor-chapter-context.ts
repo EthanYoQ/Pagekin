@@ -44,8 +44,9 @@ export async function prepareEditorChapterContext(request: {
       ...BLUEPRINT_BRIDGE_FIELDS.map(({ key, contract }) => [say(contract.zhCN, contract.enUS), blueprint[key]]),
     ].filter(([, value]) => value?.trim()).map(([label, value]) => `${label}${say('：', ': ')}${value!.trim()}`).join('\n') },
     characters: async () => {
-      if (!names.length) return { text: '' }
-      const read = await readCharacterProfiles(path, session, language, chapterNumber, names, undefined)
+      const profileNames = [...names, blueprint?.povCharacter?.trim() ?? ''].filter(Boolean)
+      if (!profileNames.length) return { text: '' }
+      const read = await readCharacterProfiles(path, session, language, chapterNumber, profileNames, undefined)
       return read.unavailable ? 'unreadable' : { text: read.text }
     },
     threads: async () => {
