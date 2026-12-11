@@ -9,19 +9,7 @@ import { characterStateReply, finalizeChapter, openChapter } from './f491-scenar
 import * as chapterView from './pages/chapter-view.mjs'
 import * as stage from './pages/stage.mjs'
 import { seedStageSample } from './scenarios.mjs'
-
-async function trackOpenedSession(app) {
-  await app.evaluate(({ ipcMain }) => {
-    const handlers = ipcMain._invokeHandlers
-    const original = handlers.get('project:open')
-    if (typeof original !== 'function') throw new Error('project:open 未注册，记不下界面会话')
-    handlers.set('project:open', async (event, projectPath, ...rest) => {
-      const result = await original(event, projectPath, ...rest)
-      if (result?.success) globalThis.__driveOpened = { projectId: result.project.id, projectPath, leaseId: result.project.sessionLease }
-      return result
-    })
-  })
-}
+import { trackOpenedSession } from './opened-session.mjs'
 
 const manuscripts = (projectPath, chapterNumber) => fs.readdirSync(projectPath).filter(name => name.startsWith(`第${chapterNumber}章`)).sort()
 

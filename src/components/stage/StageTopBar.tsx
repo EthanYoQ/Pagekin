@@ -100,7 +100,7 @@ export default function StageTopBar({ crumbs, library, focus, focusTitle, workMe
       {!library && (
         <span className="stage-saved" data-dirty={dirty || undefined} role="status">
           {dirty ? <CircleDashed size={13} aria-hidden="true" /> : <Check size={13} aria-hidden="true" />}
-          {dirty ? text('未保存', 'Unsaved', '未保存') : text('已保存', 'Saved', '保存済み')}
+          <span className="stage-saved-text">{dirty ? text('未保存', 'Unsaved', '未保存') : text('已保存', 'Saved', '保存済み')}</span>
         </span>
       )}
       {!library && (

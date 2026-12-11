@@ -74,15 +74,15 @@ export function withChapterAvoidGoals(goals: FrozenChapterGoals, mustAvoid: stri
 function avoidGoalReviewRules(language: WritingLanguage): string {
   return writingLanguageText(language,
     `
-标识含 :avoid: 的是作者写的「本章不要写」，判法与上面相反，不适用上面第 1–4 条：
-- 正文写出了这条内容 → unmet，必须附当前正文逐字引文；
-- 正文没有写出这条内容 → completed，evidence 用 []；
-- 只有暗示、无法确定是否算写出 → unknown。`,
+标识含 :avoid: 的是作者写的「本章不要写」，判法与上面相反。上面第 1–4 条和「completed/unmet 都须当前正文逐字证据」都不适用于它，只有判 unmet 时附引文：
+- 正文写出了这条内容 → unmet，evidence 附当前正文逐字引文；
+- 正文没有写出这条内容 → completed，evidence 必须是 []，不要引用任何正文；
+- 只有暗示、无法确定是否算写出 → unknown，evidence 用 []。`,
     `
-IDs containing :avoid: are the author's "keep out of this chapter" items. They are judged in reverse; rules 1-4 above do not apply:
+IDs containing :avoid: are the author's "keep out of this chapter" items. They are judged in reverse. Rules 1-4 above and "completed/unmet require verbatim current-draft evidence" do not apply to them; attach evidence only for unmet:
 - the draft contains this content → unmet, with verbatim current-draft evidence;
-- the draft does not contain this content → completed, with evidence:[];
-- only a hint, unclear whether it counts → unknown.`)
+- the draft does not contain this content → completed, and evidence must be []; do not quote any draft text;
+- only a hint, unclear whether it counts → unknown, with evidence:[].`)
 }
 
 function threadGoalScheduleNote(schedule: ChapterThreadTask['schedule']): { zhCN: string; enUS: string } {

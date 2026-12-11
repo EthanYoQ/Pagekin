@@ -615,7 +615,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
         projectSession,
         writingLanguage,
         this.chapterInfo.chapterNumber,
-        this.chapterInfo.characters,
+        [...this.chapterInfo.characters, this.chapterInfo.povCharacter ?? ''],
         this.resumeHandle ? recordedCharacterTimeline(earlyRecovery?.authorInputs ?? []) : undefined,
       )
       const authorInputs = [{ id: 'draft:chapter-info', text: JSON.stringify(writerChapterInfo) },

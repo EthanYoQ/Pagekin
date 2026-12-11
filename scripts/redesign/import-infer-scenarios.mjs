@@ -11,6 +11,7 @@ import { FAKE_MODEL } from './fake-model.mjs'
 import { seedStageSample } from './scenarios.mjs'
 import { STAGE_SAMPLE } from './stage-sample.mjs'
 import { chooseProjectDirectoryGrant } from '../project-directory-grant.mjs'
+import { trackOpenedSession } from './opened-session.mjs'
 
 export const EMPTY_BOOK = '雨城'
 const settle = page => page.waitForTimeout(400)
@@ -114,18 +115,6 @@ export async function confirmAndWait(page, dialog, chapterCount) {
   await dialog.waitFor({ state: 'hidden' })
   await runSheet.waitUntilOpen(page)
   await runSheet.waitForRunDone(page, 120_000)
-}
-
-export async function trackOpenedSession(app) {
-  await app.evaluate(({ ipcMain }) => {
-    const handlers = ipcMain._invokeHandlers
-    const original = handlers.get('project:open')
-    handlers.set('project:open', async (event, projectPath, ...rest) => {
-      const result = await original(event, projectPath, ...rest)
-      if (result?.success) globalThis.__driveOpened = { projectId: result.project.id, projectPath, leaseId: result.project.sessionLease }
-      return result
-    })
-  })
 }
 
 export async function readBook({ app, page, invoke }) {

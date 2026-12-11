@@ -5,7 +5,8 @@ import path from 'node:path'
 
 import * as runSheet from './pages/run-sheet.mjs'
 import * as stage from './pages/stage.mjs'
-import { EMPTY_BOOK, inferenceReply, readBook, seedEmptyBook, trackOpenedSession } from './import-infer-scenarios.mjs'
+import { EMPTY_BOOK, inferenceReply, readBook, seedEmptyBook } from './import-infer-scenarios.mjs'
+import { trackOpenedSession } from './opened-session.mjs'
 import { seedStageSample } from './scenarios.mjs'
 import { STAGE_SAMPLE } from './stage-sample.mjs'
 
