@@ -14,7 +14,7 @@
 | Imported reference material | Stored in the local book. Material imported on the knowledge-base page gets a local full-text index only and is not sent to an embedding model. When a reference novel is imported for breakdown and imitation, its passages go to the embedding model if one is available (including the default model as a fallback). |
 | Local model requests | Sent to the local or LAN inference service you configure. |
 | Cloud model requests | Prompts and context go to the provider you choose. |
-| Knowledge-base import and search | With an embedding model (including the default model as a fallback), passages from imported material and final chapters, and search queries, go to that model. With a reranking model, queries and the retrieved passages go to the reranking model. Without either, search stays local. |
+| Knowledge-base import and search | With an embedding model (including the default model as a fallback), passages from final chapters and from reference novels imported for breakdown and imitation, and search queries, go to that model. Material imported on the knowledge-base page gets a local full-text index only. With a reranking model, queries and the retrieved passages go to the reranking model. Without either, search stays local. |
 | Model settings and API keys | Stored in the `ai-novel-writer-data` folder of your app data directory (`%APPDATA%\ai-novel-writer-data` on Windows, `~/Library/Application Support/ai-novel-writer-data` on macOS). Protect your OS account and do not share this folder. |
 | App preferences | Stored in the same folder as the model settings. |
 
@@ -34,7 +34,7 @@ Any model behind an OpenAI-compatible Chat Completions API works, such as DeepSe
 
 ### Where is my data stored? Is it uploaded?
 
-On your own computer: the book folder plus a local SQLite database. Operations that use a model, such as drafting, review, and the breakdown and post-processing after a novel import, send the relevant text, setup, and context to the model service you configured. With an embedding model (including the default model as a fallback), knowledge-base import sends passages of your material to it, and search sends the query. With a reranking model, search sends the query and the retrieved passages to it. To keep private material local, before you import, switch every model the import uses to a local one: the default model, any models under Models by stage, and the retrieval and reranking models. If no retrieval model is set, the default model fills in only if it supports embeddings; otherwise search is local full-text search. WebDAV backup uploads only after you connect WebDAV and start a backup.
+On your own computer: the book folder plus a local SQLite database. Operations that use a model, such as drafting, review, and the breakdown and post-processing after a novel import, send the relevant text, setup, and context to the model service you configured. With an embedding model (including the default model as a fallback), final chapters added to the knowledge base and reference novels imported for breakdown and imitation send their passages to it, and search sends the query. Material imported on the knowledge-base page gets a local full-text index only and is not sent to it. With a reranking model, search sends the query and the retrieved passages to it. To keep private material local, before you import, switch every model the import uses to a local one: the default model, any models under Models by stage, and the retrieval and reranking models. If no retrieval model is set, the default model fills in only if it supports embeddings; otherwise search is local full-text search. WebDAV backup uploads only after you connect WebDAV and start a backup.
 
 ### Can I write offline?
 
@@ -66,7 +66,7 @@ The interface introduced in 1.3.0 hides the assistant chat entry for now. It wil
 
 ## Current limits
 
-- A URL and key alone do not guarantee that any third-party API works. Only the three implemented protocols and the presets are supported.
+- A URL and key alone do not guarantee that any third-party API works. Only the four implemented protocols and the presets are supported.
 - The writing language is Chinese or English. The Japanese interface translates only the interface frame and error messages.
 - The app does not replace your creative judgment, fact checking, or copyright decisions. Review everything AI writes.
 - It does not offer online publishing, a reading community, or cloud model accounts.
