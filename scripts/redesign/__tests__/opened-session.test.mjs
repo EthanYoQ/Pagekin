@@ -10,9 +10,15 @@ function appWithOpen(open) {
 afterEach(() => { delete globalThis.__driveOpened })
 
 it('按授权打开作品时，记下的是打开后的项目路径，不是授权对象', async () => {
-  const app = appWithOpen(async () => ({ success: true, project: { id: 'p1', path: 'C:/books/灯塔', sessionLease: 'lease-1' } }))
+  const received = []
+  const app = appWithOpen(async (...args) => {
+    received.push(args)
+    return { success: true, project: { id: 'p1', path: 'C:/books/灯塔', sessionLease: 'lease-1' } }
+  })
+  const event = { sender: { id: 7 } }
   await trackOpenedSession(app)
-  await app.handlers.get('project:open')({}, { grantId: 'grant-1' }, 'token', null)
+  await app.handlers.get('project:open')(event, { grantId: 'grant-1' }, 'token', null)
+  assert.deepEqual(received, [[event, { grantId: 'grant-1' }, 'token', null]], '原样转给真正的 project:open')
   assert.deepEqual(await uiSession(app), { projectId: 'p1', projectPath: 'C:/books/灯塔', leaseId: 'lease-1' })
 })
 
