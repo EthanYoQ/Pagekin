@@ -67,14 +67,23 @@ const middle = (element: Element) => {
   return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
 }
 
-async function mouse(type: 'mousePressed' | 'mouseMoved' | 'mouseReleased', x: number, y: number, button: 'left' | 'right' = 'left') {
+const toPage = (x: number, y: number) => {
   const frame = window.frameElement!.getBoundingClientRect()
   const scale = frame.width / innerWidth
+  return { x: frame.left + x * scale, y: frame.top + y * scale }
+}
+async function mouse(type: 'mousePressed' | 'mouseMoved' | 'mouseReleased', x: number, y: number, button: 'left' | 'right' = 'left', buttons = type === 'mouseReleased' ? 0 : button === 'left' ? 1 : 2) {
   await act(async () => {
     await cdp().send('Input.dispatchMouseEvent', {
-      type, x: frame.left + x * scale, y: frame.top + y * scale, button, clickCount: 1,
-      buttons: type === 'mouseReleased' ? 0 : button === 'left' ? 1 : 2,
+      type, ...toPage(x, y), button, clickCount: 1, buttons,
     })
+  })
+}
+async function tap(element: Element) {
+  const { x, y } = middle(element)
+  await act(async () => {
+    await cdp().send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [toPage(x, y)] })
+    await cdp().send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
   })
 }
 async function press(element: Element, button: 'left' | 'right' = 'left') {
@@ -164,6 +173,48 @@ describe('拖动标签调整顺序', () => {
     expect(selected(), '下一次点击照常切换').toBe('甲页')
   })
 
+  it('鼠标按下就已经切换，松手不再切一次；触摸点一下、读屏和键盘触发的点击照样切换', async () => {
+    await render(four(), '甲')
+    await press(label('乙'))
+    expect(selected()).toBe('乙页')
+    await act(async () => useEditorStore.getState().openFile(page('戊')))
+    await release()
+    expect(selected()).toBe('戊页')
+
+    await tap(label('丙'))
+    await expect.poll(selected).toBe('丙页')
+    await act(async () => label('丁').click())
+    expect(selected()).toBe('丁页')
+    label('甲').focus()
+    await act(async () => userEvent.keyboard('{Enter}'))
+    expect(selected()).toBe('甲页')
+  })
+
+  it('拖动中手指点了别的标签，鼠标的拖动不受影响，落位的仍是鼠标拖的那个', async () => {
+    await render(four(), '甲')
+    await dragOnto('甲', '丙')
+    await settled()
+    await tap(label('丁'))
+    expect(order()).toBe('甲乙丙丁')
+    await release()
+    expect(order()).toBe('乙丙甲丁')
+  })
+
+  it('左右键同时按着，放开左键就落位，之后移动、放开右键都不再换位置', async () => {
+    await render(four(), '甲')
+    await dragOnto('甲', '丙')
+    await settled()
+    const { x, y } = held!
+    await mouse('mousePressed', x, y, 'right', 3)
+    await mouse('mouseReleased', x, y, 'left', 2)
+    expect(order()).toBe('乙丙甲丁')
+    await mouse('mouseMoved', 1000, y, 'right', 2)
+    await mouse('mouseReleased', 1000, y, 'right', 0)
+    held = null
+    expect(order()).toBe('乙丙甲丁')
+    await atHome('乙丙甲丁')
+  })
+
   it('关闭按钮上按下不开始拖动，点它仍是关闭；右键也不拖', async () => {
     await render(four(), '甲')
     const home = box('甲').left
@@ -212,6 +263,46 @@ describe('拖动标签调整顺序', () => {
       await expect.poll(() => strip().scrollLeft, { timeout: 8000 }).toBe(0)
       await release()
       expect(order()).toBe(ids.join(''))
+    })
+
+    it('左右两端被裁掉大半的标签轻拖一下：抓着的地方不离开指针，松手顺序不变', async () => {
+      const wide = many.map(tab => ({ ...tab, name: `${tab.name}${'雾钟与灯塔的来信'.repeat(3)}` }))
+      const tabBox = (index: number) => labels()[index].parentElement!.getBoundingClientRect()
+      const names = () => labels().map(node => node.textContent)
+      await render(wide, '第1')
+      const before = names()
+      for (const side of ['left', 'right'] as const) {
+        const bounds = strip().getBoundingClientRect()
+        strip().scrollLeft += side === 'left' ? tabBox(6).right - bounds.left - 70 : tabBox(9).left - bounds.right + 40
+        const index = side === 'left' ? 6 : 9
+        const start = side === 'left' ? bounds.left + 20 : bounds.right - 20
+        const y = middle(labels()[index]).y
+        await mouse('mousePressed', start, y)
+        held = { x: start, y }
+        expect(tabBox(index).width).toBeGreaterThan(200)
+        const home = tabBox(index).left
+        await moveTo(start + (side === 'left' ? 6 : -6))
+        expect(Math.abs(tabBox(index).left - home), side).toBeLessThan(8)
+        await release()
+        expect(names(), side).toEqual(before)
+        await settled()
+      }
+    })
+
+    it('从右缘附近按下，往左拖时不滚动；折回右缘，没越过按下的地方也滚动', async () => {
+      await render(many, '第1')
+      const right = strip().getBoundingClientRect().right
+      const id = ids.find(candidate => box(candidate).left < right - 8 && box(candidate).right > right - 8)!
+      strip().scrollLeft += box(id).left + 30 - right
+      const scrolled = strip().scrollLeft
+      const y = middle(label(id)).y
+      await mouse('mousePressed', right - 8, y)
+      held = { x: right - 8, y }
+      await moveTo(right - 22)
+      await new Promise(resolve => setTimeout(resolve, 100))
+      expect(strip().scrollLeft).toBe(scrolled)
+      await moveTo(right - 12)
+      await expect.poll(() => strip().scrollLeft).toBeGreaterThan(scrolled + 100)
     })
 
     it('按下只露出一半的标签不滚动标签条，能直接拖；只点它就滚进来', async () => {
