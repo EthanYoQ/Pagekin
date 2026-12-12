@@ -24,6 +24,7 @@ vi.mock('electron', () => ({
 import { acceptUsageReport } from '../../../src/shared/usage-report'
 import type { UsageStatsView } from '../../../src/shared/usage-stats'
 import { openCanonicalProjectFixture } from '../../../test/helpers/canonical-project-fixture'
+import { listTemporaryDirectory } from '../../../test/helpers/temporary-directory'
 import { closeProjectDatabase, getProjectDb } from '../../database'
 import { installGlobalDataLocator } from '../../services/app-data-locator'
 import { projectAccess } from '../../services/project-access'
@@ -74,7 +75,7 @@ function launch() {
 beforeEach(() => {
   bodies = []
   electron.locale = 'zh-CN'
-  for (const name of fs.readdirSync(globalRoot)) fs.rmSync(path.join(globalRoot, name), { recursive: true, force: true })
+  for (const { name } of listTemporaryDirectory(globalRoot)) fs.rmSync(path.join(globalRoot, name), { recursive: true, force: true })
   vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 16, 10) })
   workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-stats-work-'))
   const lease = projectAccess.beginSession(projectAccess.createProject(workspace, SECRET))

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { displayedErrorMessage } from '../../i18n/app-errors'
+import { failureText } from '../../i18n/app-errors'
 import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
 import { InkDialog } from '../stage/InkDialog'
 import { Button } from '../ui/Button'
@@ -8,25 +8,12 @@ import { useUsageStats } from './usage-stats-store'
 
 export default function UsageStatsNotice() {
   const text = useLocaleStore(s => s.text)
-  const { view, asking, ask, answerLater, choose } = useUsageStats()
+  const { view, asking, ask, answerLater, choose, choice: { saving, failure } } = useUsageStats()
   const [showContents, setShowContents] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
 
   useEffect(() => { void ask() }, [ask])
 
   if (!asking || view.state === 'unavailable') return null
-  const answer = async (enabled: boolean) => {
-    setSaving(true)
-    setError(null)
-    try {
-      await choose(enabled)
-    } catch (cause) {
-      setError(displayedErrorMessage(currentInterfaceLocale(), cause))
-    } finally {
-      setSaving(false)
-    }
-  }
 
   return (
     <InkDialog
@@ -36,8 +23,8 @@ export default function UsageStatsNotice() {
       title={text('书童想知道哪些功能有用', 'Pagekin would like to know which features are useful', 'どの機能が役に立っているか教えてください')}
       footer={(
         <div className="usage-stats-choices">
-          <Button variant="secondary" disabled={saving} onClick={() => void answer(false)}>{text('关闭统计', 'Turn off', '無効にする')}</Button>
-          <Button variant="secondary" disabled={saving} onClick={() => void answer(true)}>{text('知道了', 'Got it', '了解')}</Button>
+          <Button variant="secondary" disabled={saving} onClick={() => void choose(false)}>{text('关闭统计', 'Turn off', '無効にする')}</Button>
+          <Button variant="secondary" disabled={saving} onClick={() => void choose(true)}>{text('知道了', 'Got it', '了解')}</Button>
         </div>
       )}
     >
@@ -57,7 +44,7 @@ export default function UsageStatsNotice() {
         </Button>
       </div>
       {showContents && <UsageStatsContents view={view} />}
-      {error && <p className="stage-dialog-error" role="alert">{error}</p>}
+      {failure && <p className="stage-dialog-error" role="alert">{failureText(currentInterfaceLocale(), failure)}</p>}
     </InkDialog>
   )
 }
