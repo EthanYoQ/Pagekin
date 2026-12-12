@@ -26,6 +26,8 @@ export ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-b
 
 产物示例：`pagekin-1.5.5-1-x86_64.pkg.tar.zst`。桌面文件列在 `source` 中；Git VCS 源在 `makepkg --source` 中仍只记录引用，离线/隔离构建请用 `makepkg --allsource`。
 
+离线/隔离构建前提：`makepkg` 的 `build()` 会调用 `npx pnpm@11.11.0 install --frozen-lockfile`，因此仍需能获取 pnpm 11.11.0、npm 依赖与 Electron 二进制。源码包不包含 `node_modules` 或 Electron 运行时缓存；离线环境需预先填充 pnpm store（`~/.local/share/pnpm/store`）和 Electron 缓存（`~/.cache/electron`、electron-builder binaries），或把 `ELECTRON_MIRROR` / `ELECTRON_BUILDER_BINARIES_MIRROR` 指向可访问的镜像。
+
 ## 安装 / 卸载
 
 ```bash
