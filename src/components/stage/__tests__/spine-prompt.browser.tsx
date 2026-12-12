@@ -30,6 +30,12 @@ const stages = (finalized: number): StageStatus[] => [
   { stage: 'blueprint', planned: 40, total: 40, progress: { state: 'done' } },
   { stage: 'manuscript', finalized, total: 40, progress: { state: 'active', ratio: finalized / 40 } },
 ]
+const manuscriptOnly = (finalized: number): StageStatus[] => [
+  { stage: 'setup', missing: ['coreOutline', 'genre', 'length', 'targetAudience'], progress: { state: 'active', ratio: 0 } },
+  { stage: 'architecture', filled: 0, total: 4, progress: { state: 'todo' } },
+  { stage: 'blueprint', planned: 0, total: 40, progress: { state: 'todo' } },
+  ...stages(finalized).slice(-1),
+]
 const PATH = 'C:\\novels\\灯塔'
 const writing = (chapter: number | null) => useWorkflowStore.setState({ activeRuns: chapter === null ? [] : [
   { id: 'run', projectPath: PATH, type: 'chapter_creation', status: 'running', resourceKeys: [`chapter:${chapter}`], steps: [], currentStepIndex: 0 } as never,
@@ -38,7 +44,7 @@ const chapters = (finalized: number): ChapterRow[] => Array.from({ length: 40 },
   number: index + 1, title: `第 ${index + 1} 章`, phase: index < finalized ? 'final' : 'todo', running: false, draft: null, hasFinal: index < finalized,
 }))
 
-async function show(finalized: number, { running = false, about = false, rows = chapters(finalized), chapter = 1 } = {}) {
+async function show(finalized: number, { running = false, about = false, rows = chapters(finalized), chapter = 1, trash = 0, derive = stages } = {}) {
   writing(running ? finalized + 1 : null)
   if (!root) {
     host = document.createElement('div')
@@ -48,8 +54,8 @@ async function show(finalized: number, { running = false, about = false, rows = 
     root = createRoot(host)
   }
   await act(async () => root!.render(<>
-    <StageSpine stages={stages(finalized)} chapters={rows} location={{ kind: 'stage', stage: 'manuscript', chapter }}
-      onStage={() => undefined} onChapter={() => undefined} onResource={() => undefined} onSettings={() => undefined} />
+    <StageSpine stages={derive(finalized)} chapters={rows} location={{ kind: 'stage', stage: 'manuscript', chapter }}
+      onStage={() => undefined} onChapter={() => undefined} onResource={() => undefined} onSettings={() => undefined} trashCount={trash} onTrash={() => undefined} />
     {about && <AboutSection />}
   </>))
 }
@@ -154,24 +160,58 @@ describe('左栏底部的 Star 条', () => {
     }
   })
 
-  it.each(['zh-CN', 'en-US', 'ja-JP'] as const)('%s 能显示提示的最矮窗口、打不开报错时：条不超出左栏，「设置」完整可见，章节列表还在', async locale => {
-    await page.viewport(1024, 720)
-    interfaceLanguage(locale)
+  it('打不开时原因占用那句话的位置，按钮和 × 都在，焦点不动；再点打开后照常结束', async () => {
     opens = false
     await show(3)
+    const go = foot().querySelector<HTMLButtonElement>('.star-strip-go')!
+    const sentence = foot().querySelector('.star-strip p')!
+    go.focus()
+    await click('去点 Star')
+    expect(sentence.isConnected, '原因是新插入的节点，读屏才会播报').toBe(false)
+    expect(slot()).toEqual(['无法打开书童的 GitHub 页面，请稍后重试。'])
+    expect(foot().querySelector('.star-strip [role="alert"]')).not.toBeNull()
+    expect([...foot().querySelectorAll('.star-strip button')].map(button => button.getAttribute('aria-label') ?? button.textContent)).toEqual(['去点 Star', '关闭'])
+    expect(document.activeElement).toBe(go)
+    opens = true
+    await click('去点 Star')
+    expect(slot()).toEqual([])
+    expect(localStorage.getItem('pagekin:starPrompt:clicked')).toBe('1')
+  })
+})
+
+describe('能显示提示的最矮窗口', () => {
+  const statuses = [['阶段都有内容', stages], ['只导入原稿', manuscriptOnly]] as const
+  const cases = statuses.flatMap(([status, derive]) => (['zh-CN', 'en-US', 'ja-JP'] as const)
+    .flatMap(locale => [660, 672].map(height => [status, locale, height, derive] as const)))
+
+  it.each(cases)('%s、%s、高 %i，有回收站：「设置」完整可见，打不开时也是', async (_, locale, height, derive) => {
+    await page.viewport(1024, height)
+    interfaceLanguage(locale)
+    opens = false
+    await show(3, { chapter: 20, trash: 2, derive })
+    const inside = (node: Element, frame: Element) => {
+      const [inner, outer] = [node.getBoundingClientRect(), frame.getBoundingClientRect()]
+      return inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1 && inner.right <= outer.right
+    }
+    const check = async () => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      const strip = foot().querySelector('.star-strip')!
+      const settings = foot().lastElementChild!
+      for (const node of strip.querySelectorAll('*')) expect(inside(node, strip)).toBe(true)
+      expect(inside(strip, foot())).toBe(true)
+      expect(inside(settings, host!)).toBe(true)
+      expect(settings.getBoundingClientRect().top).toBeGreaterThanOrEqual(strip.getBoundingClientRect().bottom)
+      if (derive === stages || locale !== 'ja-JP') expect(inside(host!.querySelector('.stage-chapter[aria-current="page"]')!, host!.querySelector('.stage-chapters')!)).toBe(true)
+    }
+    await check()
     await act(async () => foot().querySelector<HTMLButtonElement>('.star-strip-go')!.click())
     expect(foot().querySelector('[role="alert"]')).not.toBeNull()
-    const spine = host!.querySelector('.stage-spine')!.getBoundingClientRect()
-    for (const node of foot().querySelectorAll('*')) expect(node.getBoundingClientRect().right).toBeLessThanOrEqual(spine.right)
-    const settings = foot().lastElementChild!.getBoundingClientRect()
-    expect(settings.top).toBeGreaterThanOrEqual(foot().querySelector('.star-strip')!.getBoundingClientRect().bottom)
-    expect(settings.bottom).toBeLessThanOrEqual(host!.getBoundingClientRect().bottom)
-    expect(host!.querySelector('.stage-chapters')!.getBoundingClientRect().height).toBeGreaterThan(60)
+    await check()
   })
 })
 
 describe('窗口很矮时', () => {
-  it.each([512, 640, 719])('窗口高 %i 像素：不显示提示，也不算出现过，「设置」完整可见', async height => {
+  it.each([512, 640, 659])('窗口高 %i 像素：不显示提示，也不算出现过，「设置」完整可见', async height => {
     await page.viewport(819, height)
     await show(3)
     expect(slot()).toEqual([])
@@ -183,7 +223,7 @@ describe('窗口很矮时', () => {
     await page.viewport(819, 512)
     await show(3)
     expect(slot()).toEqual([])
-    await act(async () => page.viewport(819, 720))
+    await act(async () => page.viewport(819, 660))
     await vi.waitFor(() => expect(slot()).toEqual([STAR]))
   })
 })
@@ -241,6 +281,37 @@ describe('连续点击', () => {
     await act(async () => finish({ success: false }))
     await click(name, host!.querySelector(where)!)
     expect(opened()).toBe(2)
+    await act(async () => finish({ success: false }))
+  })
+
+  it.each([
+    ['Star', 'official-homepage:open', 3, '.star-strip-go', '.star-strip-go'],
+    ['问卷', 'user-survey:open', 10, '.survey-prompt-link', '.stage-set-row button'],
+  ] as const)('%s：关于页还没打开时点左栏，只打开一次，结果两处都收到', async (_, channel, finalized, spineButton, aboutButton) => {
+    if (finalized === 10) localStorage.setItem('pagekin:spinePrompt:star-ch3', '{"done":true}')
+    relaunch()
+    await show(finalized, { about: true })
+    const opened = () => invoke.mock.calls.filter(([called]) => called === channel).length
+    const press = (selector: string) => act(async () => host!.querySelector<HTMLButtonElement>(selector)!.click())
+    const pressBoth = async () => {
+      await press(`.stage-set-rows ${aboutButton}`)
+      await press(`.stage-spine-foot ${spineButton}`)
+    }
+    let finish!: (result: { success: boolean }) => void
+    invoke.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    await pressBoth()
+    expect(opened()).toBe(1)
+    await act(async () => finish({ success: false }))
+    expect(foot().querySelector('[role="alert"]')).not.toBeNull()
+    expect(host!.querySelector('.stage-set-rows [role="alert"]')).not.toBeNull()
+    await pressBoth()
+    expect(opened()).toBe(2)
+    await act(async () => finish({ success: true }))
+    expect(slot()).toEqual([])
+    await close()
+    relaunch()
+    await show(finalized)
+    expect(slot()).toEqual([])
   })
 })
 

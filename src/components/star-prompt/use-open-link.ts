@@ -1,16 +1,23 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { ipc } from '../../services/ipc-client'
 
-export function useOpenLink(channel: 'official-homepage:open' | 'user-survey:open', onOpened: () => void) {
+type OpenLinkChannel = 'official-homepage:open' | 'user-survey:open'
+
+const opening = new Map<OpenLinkChannel, Promise<boolean>>()
+
+function openOnce(channel: OpenLinkChannel): Promise<boolean> {
+  const current = opening.get(channel)
+  if (current) return current
+  const request = ipc.invoke(channel).then(result => result.success, () => false).finally(() => opening.delete(channel))
+  opening.set(channel, request)
+  return request
+}
+
+export function useOpenLink(channel: OpenLinkChannel, onOpened: () => void) {
   const [failed, setFailed] = useState(false)
-  const opening = useRef(false)
   const open = async () => {
-    if (opening.current) return
-    opening.current = true
     setFailed(false)
-    const opened = await ipc.invoke(channel).then(result => result.success, () => false)
-    opening.current = false
-    if (opened) onOpened()
+    if (await openOnce(channel)) onOpened()
     else setFailed(true)
   }
   return { failed, open: () => void open() }
