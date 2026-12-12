@@ -38,6 +38,21 @@ linuxOnly('Linux 安全文件层', () => {
     }
   })
 
+  it('拒绝祖先目录是符号链接的路径', async () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'pagekin-outside-'))
+    fs.writeFileSync(path.join(outside, 'data.txt'), 'outside', 'utf8')
+    fs.rmSync(path.join(root, 'nested'), { recursive: true })
+    fs.symlinkSync(outside, path.join(root, 'nested'))
+    try {
+      await expect(system().readText(capability('nested/data.txt'))).rejects.toThrow(/^SECURE_FS_INVALID_PATH$/)
+      await expect(system().exists(capability('nested/data.txt'))).rejects.toThrow(/^SECURE_FS_INVALID_PATH$/)
+      await expect(system().writeTextAtomically(capability('nested/data.txt'), 'x', undefined))
+        .rejects.toThrow(/^SECURE_FS_INVALID_PATH$/)
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true })
+    }
+  })
+
   it('提交守卫拒绝时不改动目标文件', async () => {
     const target = path.join(root, 'chapter.txt')
     fs.writeFileSync(target, 'old content', 'utf8')
