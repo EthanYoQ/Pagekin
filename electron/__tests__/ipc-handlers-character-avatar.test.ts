@@ -51,6 +51,7 @@ vi.mock('../controllers/import-controller', () => ({ registerImportController: v
 vi.mock('../controllers/window-controller', () => ({ registerWindowController: vi.fn() }))
 vi.mock('../controllers/stage-notification-controller', () => ({ registerStageNotificationController: vi.fn() }))
 vi.mock('../controllers/official-homepage-controller', () => ({ registerOfficialHomepageController: vi.fn() }))
+vi.mock('../controllers/user-survey-controller', () => ({ registerUserSurveyController: vi.fn() }))
 vi.mock('../controllers/model-provider-resource-controller', () => ({ registerModelProviderResourceController: vi.fn() }))
 vi.mock('../controllers/finalization-controller', () => ({ registerFinalizationController: vi.fn() }))
 vi.mock('../controllers/chapter-lifecycle-controller', () => ({ registerChapterLifecycleController: vi.fn() }))
