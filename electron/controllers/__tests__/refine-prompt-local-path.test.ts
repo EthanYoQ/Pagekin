@@ -24,7 +24,7 @@ import { closeProjectDatabase, createProjectDatabase, getProjectDb, initProjectD
 import { RefineDraftCommand } from '../../../src/services/workflows/commands/refine-draft.command'
 import { createReviewRevisionRecoveryWorkflow } from '../../../src/services/workflows/review-revision-recovery-workflow'
 import { FinalizationRepository } from '../../repositories/finalization-repository'
-import { textHash } from '../../repositories/generation-run-repository'
+import { GenerationRunRepository, textHash } from '../../repositories/generation-run-repository'
 import { ChapterPromptBuilder } from '../../../src/services/prompts/prompt-builder'
 import { useProjectStore } from '../../../src/stores/project-store'
 import type { StepCallbacks, WorkflowContext } from '../../../src/stores/workflow-store'
@@ -41,11 +41,12 @@ const stubs: Record<string, unknown> = { 'prompt:load-global': { templates: [], 
 const sender = { isDestroyed: () => false, send: () => {} }
 
 type Reply = { content: string; finish: 'stop' | 'length' } | 'never'
-type Interruption = '已绑定未发出' | '已发出没收到回复' | '写到一半' | '结果已返回未保存'
-const INTERRUPTIONS: Interruption[] = ['已绑定未发出', '已发出没收到回复', '写到一半', '结果已返回未保存']
+type Interruption = '已绑定未发出' | '已预留未发出' | '已发出没收到回复' | '写到一半' | '结果已返回未保存'
+const INTERRUPTIONS: Interruption[] = ['已绑定未发出', '已预留未发出', '已发出没收到回复', '写到一半', '结果已返回未保存']
 let root: string, session: ProjectSessionContext, handle: MainGenerationRunHandle | undefined
 let replies: Reply[], requests: string[], closeAt: ((channel: string) => boolean) | undefined
-let appClosed: Promise<void>
+let appClosed: Promise<void>, closeApp: () => Promise<never>
+let crashed: { file: string; image: Buffer } | undefined
 
 beforeAll(() => {
   registerGenerationController({ modelExecutionLeases: new ModelExecutionLeaseRegistry({ loadModel: () => model }), loadModel: () => model, rememberContextWindow: () => {} })
@@ -55,7 +56,7 @@ beforeAll(() => {
 function launchApp() {
   let closed = false, announceClosed = () => {}
   const close = () => { closed = true; announceClosed(); return new Promise<never>(() => {}) }
-  replies = []; requests = []; closeAt = undefined; appClosed = new Promise(resolve => { announceClosed = resolve })
+  replies = []; requests = []; closeAt = undefined; appClosed = new Promise(resolve => { announceClosed = resolve }); closeApp = close
   vi.stubGlobal('window', { aiNovelAPI: { on: () => () => {}, invoke: async (channel: string, ...args: unknown[]) => {
     if (closed || closeAt?.(channel)) return close()
     if (channel in stubs) return stubs[channel]
@@ -82,7 +83,7 @@ function openProject(project: { projectId: string; rootPath: string }) {
     name: '合成小说', novelConfig: { writingLanguage: 'zh-CN', wordsPerChapter: 300 } } as never })
 }
 
-const context = (): WorkflowContext => ({ runId: 'refine-local-path', projectPath: session.projectPath, projectSession: session,
+const context = (): WorkflowContext => ({ runId: crypto.randomUUID(), projectPath: session.projectPath, projectSession: session,
   writingLanguage: 'zh-CN', uiLocale: 'zh-CN', interfaceLocale: shown('zh-CN'), generationModelId: model.id, cancelled: false, data: {} })
 
 function refine(chapterNumber = 1) {
@@ -103,6 +104,12 @@ async function interruptRefine(interruption: Interruption, chapterNumber = 1) {
     executions++
     return interruption === '已绑定未发出' || interruption === '写到一半' && executions === 2
   }
+  if (interruption === '已预留未发出') vi.spyOn(GenerationRunRepository.prototype, 'markDispatched').mockImplementationOnce(() => {
+    expect(getProjectDb()!.prepare("SELECT json_extract(attempt_json,'$.status') FROM generation_attempts").pluck().all()).toEqual(['reserved'])
+    crashed = { file: getProjectDb()!.name, image: getProjectDb()!.serialize() }
+    void closeApp()
+    throw new Error('进程已退出')
+  })
   await Promise.race([appClosed, refine(chapterNumber).then(() => { throw new Error('修稿应当在中断点停下') })])
 }
 
@@ -117,6 +124,10 @@ async function interruptRefineFromV155(interruption: Interruption, chapterNumber
 
 function reopenApp(moveTo?: string) {
   closeProjectDatabase(); projectAccess.invalidateCurrentSession()
+  if (crashed) {
+    for (const suffix of ['-wal', '-shm']) fs.rmSync(crashed.file + suffix, { force: true })
+    fs.writeFileSync(crashed.file, crashed.image)
+  }
   let projectPath = session.projectPath
   if (moveTo) {
     projectPath = path.join(root, moveTo)
@@ -141,7 +152,7 @@ beforeEach(() => {
   fs.mkdirSync(cache, { recursive: true })
   root = fs.mkdtempSync(path.join(cache, 'r-'))
   mocks.globalRoot = path.join(root, 'global'); fs.mkdirSync(mocks.globalRoot)
-  handle = undefined
+  handle = undefined; crashed = undefined
   mocks.fullAtUnits = Infinity; mocks.seenUnits = []
   launchApp()
   const project = projectAccess.createProject(root, MARKER)
@@ -199,25 +210,17 @@ describe('修稿请求不带作品在本机的路径（#1218）', () => {
     expect(requestsWithPath()).toEqual([])
   })
 
-  it('v1.5.5 开跑的修稿从没发出过，只有续跑的首个请求带路径，自动续写不带', async () => {
-    await interruptRefineFromV155('已绑定未发出')
+  it.each<Interruption>(['已绑定未发出', '已预留未发出'])('v1.5.5 开跑的修稿%s，续跑和自动续写都不带路径，也不留下旧的未完成运行', async interruption => {
+    await interruptRefineFromV155(interruption)
     expect(requests).toEqual([])
     reopenApp()
     replies = [{ content: REVISED_START, finish: 'length' }, { content: REVISED_END, finish: 'stop' }]
     const workflow = await createReviewRevisionRecoveryWorkflow(session, handle!)
     await workflow.steps[0]!.executor({} as never, context(), callbacks)
 
-    expect(requests.map(body => body.includes(MARKER))).toEqual([true, false])
+    expect(requests.map(body => body.includes(MARKER))).toEqual([false, false])
     expect(savedRevisions()).toEqual([REVISED])
-  })
-
-  it('v1.5.5 开跑的修稿在发出前就取消了，仍能续跑并保存', async () => {
-    await interruptRefineFromV155('已发出没收到回复')
-    getProjectDb()!.exec("UPDATE generation_attempts SET attempt_json=json_set(attempt_json,'$.status','cancelled-before-dispatch')")
-    reopenApp()
-    await resume('已发出没收到回复')
-
-    expect(savedRevisions()).toEqual([REVISED])
+    expect(getProjectDb()!.prepare("SELECT status FROM generation_runs WHERE status IN ('running','paused')").pluck().all()).toHaveLength(1)
   })
 
   it('v1.5.5 开跑时放不下的历史章节，续写时也不会多带上', async () => {
