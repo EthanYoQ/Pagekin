@@ -45,9 +45,17 @@ vi.mock('../review-revision-context', async importOriginal => {
     return { frozen: { version: 1 as const, ...materials }, materials }
   } }
 })
+let legacyThreadCoverage = false
+vi.mock('../../../src/shared/chapter-goal-review', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../../src/shared/chapter-goal-review')>()
+  return { ...actual, withChapterThreadGoals: (...args: Parameters<typeof actual.withChapterThreadGoals>) => {
+    const goals = actual.withChapterThreadGoals(...args)
+    return legacyThreadCoverage ? { ...goals, coverage: args[0].coverage } : goals
+  } }
+})
 const Database = createRequire(import.meta.url)('better-sqlite3') as typeof import('better-sqlite3')
 const cleanup: (() => void)[] = []
-afterEach(() => { legacyApp = false; for (const dispose of cleanup.splice(0)) dispose(); vi.restoreAllMocks(); vi.unstubAllGlobals(); useProjectStore.setState({ currentProject: null }) })
+afterEach(() => { legacyApp = false; legacyThreadCoverage = false; for (const dispose of cleanup.splice(0)) dispose(); vi.restoreAllMocks(); vi.unstubAllGlobals(); useProjectStore.setState({ currentProject: null }) })
 const prose = '林岚走进北塔，灯火照亮了石阶。'.repeat(20)
 const revisedProse = prose.replace('灯火', '月光')
 const report = JSON.stringify({ summary: '检查完成', items: [{ category: '表达', severity: 'warning', description: '补充动作细节', quote: '林岚走进北塔' }] })
@@ -110,6 +118,37 @@ describe('review and revision generation through the actual owner and SQLite', (
       expectedCompositionHash: f.owner.composeVisible(request.handle, [request.artifact.artifactId], textHash(revisedProse), 'visible-append-v1').textHash })
     expect(f.owner.listRecovery()).toMatchObject({ reviews: [], partial: false })
     expect(f.owner.readReviewRevisionRecovery(request.handle).saved).toEqual(saved)
+  })
+  it.each(['review-chapter', 'refine-draft'] as const)('升级前开跑的只配线索 %s（覆盖记为未配置），升级后读恢复信息仍能续跑', async operation => {
+    const f = fixture(operation === 'review-chapter' ? undefined : async (_request, options) => {
+      options.onVisible({ kind: 'delta', text: revisedProse }); return { finishReason: 'stop', usage: null }
+    })
+    const chapterInfo = { chapterNumber: 1, title: '北塔', threadTasks: [{ planId: 4, title: '青铜钥匙', authorIntent: '交代钥匙来历。', schedule: { kind: 'due' } }] }
+    f.db.prepare('INSERT INTO generation_roots(root_action_id,idempotency_key,action_json,budget_json) VALUES(?,?,?,?)').run('写稿根', '写稿幂等', '{}', '{}')
+    f.db.prepare('INSERT INTO generation_runs(run_id,root_action_id,binding_json,status,created_at_ms,open_key) VALUES(?,?,?,?,?,?)')
+      .run('写稿运行', '写稿根', JSON.stringify({ projectId: 'project', epoch: '租约', sourceManifest: { operation: 'chapter-draft',
+        authorInputs: [{ id: 'draft:chapter-info', text: JSON.stringify(chapterInfo) }, { id: 'draft:target-units', text: '900' }] } }), 'completed', 1, '写稿开启')
+    f.db.prepare('INSERT INTO generation_attempts(attempt_id,reservation_id,run_id,root_action_id,attempt_json,usage_receipt_json,invocation_nonce) VALUES(?,?,?,?,?,?,?)')
+      .run('写稿请求', '写稿预留', '写稿运行', '写稿根', '{}',
+        JSON.stringify({ purpose: 'chapter-draft', draftCommit: { success: true, id: 1, version: 1, content: prose, contentHash: textHash(prose), chapterNumber: 1 } }), '写稿随机')
+    legacyThreadCoverage = true
+    const request = await f.run(operation)
+    expect(f.owner.readReviewRevisionRecovery(request.handle).materials?.frozenGoals).toMatchObject({ coverage: 'not_configured', items: [{ id: 'ch1:thread:4' }] })
+    legacyThreadCoverage = false
+    expect(f.prepare(operation).context.frozenGoals.coverage).toBe('complete')
+    expect(f.owner.readReviewRevisionRecovery(request.handle)).toMatchObject({ sourceStatus: 'current', canResume: true })
+    f.owner.suspendForProjectClose()
+    const reopened = f.reopenStorage()
+    try {
+      const resumed = await reopened.resume(request.handle)
+      const recovery = reopened.readReviewRevisionRecovery(resumed.handle)
+      expect(recovery).toMatchObject({ sourceStatus: 'current', canResume: true })
+      const saved = operation === 'review-chapter'
+        ? reopened.commitReview({ contextId: recovery.contextId!, handle: resumed.handle, artifact: request.artifact })
+        : reopened.commitRevision({ contextId: recovery.contextId!, handle: resumed.handle,
+          expectedCompositionHash: reopened.composeVisible(resumed.handle, [request.artifact.artifactId], textHash(revisedProse), 'visible-append-v1').textHash })
+      expect(reopened.readReviewRevisionRecovery(resumed.handle).saved).toEqual(saved)
+    } finally { reopened.suspendForProjectClose() }
   })
   it.each([
     ['上下文哈希', '$.sourceManifest.reviewRevisionContextHash', textHash('别的上下文')],

@@ -44,7 +44,7 @@ export class ReviewRevisionGeneration {
     return structuredClone(prepared)
   }
   private recapture(context: ReviewRevisionContext): ReviewRevisionMaterials {
-    const current = captureReviewRevisionContext(this.db, reviewRevisionRequest(context), this.scope.projectId)
+    const current = captureReviewRevisionContext(this.db, reviewRevisionRequest(context), this.scope.projectId, context)
     if (!isDeepStrictEqual(context, current.frozen)) throw new Error('GENERATION_REVIEW_CONTEXT_CHANGED')
     return current.materials
   }
