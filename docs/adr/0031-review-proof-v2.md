@@ -350,8 +350,8 @@
 ### `src/services/workflows/commands/refine-draft.command.ts`
 
 - 发给模型的章节信息不带作品在本机的路径（#1218）。v1.5.5 及更早版本开跑的修稿，材料裁决里冻结的提示词哈希是带路径算出来的。续跑时先按现在的写法算哈希，和冻结的对不上才用带路径的旧写法重建，再交主进程照原样核对。旧写法也对不上的仍被拒。
-- 旧运行已有部分正文时，续写请求用不带路径的提示词。还没有正文时，主进程要求首个请求与冻结的哈希一致，只能发旧提示词，路径会再发一次。
-- 删除条件：不再支持续跑 v1.5.5 及更早版本开跑的修稿时，删掉 `compose` 的 `legacyInfo` 参数和恢复信息里的 `boundPromptHash`。
+- 旧运行发出过请求的，续跑改用不带路径的提示词，材料仍是原来选定的那些。一次都没发出过的，主进程要求首个请求与冻结的哈希一致，只能发旧提示词，路径会发这一次，之后的自动续写不再带。要去掉这个例外，得放宽核对、改写已冻结的哈希，或丢开旧运行另开一个，所以保留。
+- 删除条件：不再支持续跑 v1.5.5 及更早版本开跑的修稿时，一并删掉：`render` 和 `compose` 的 `legacyInfo` 参数；`generateAndCommit` 里用旧写法重建的分支；`generateRevision` 和 `callLLMWithAppendContinuation` 的 `continuationTaskPrompt`；恢复信息里的 `boundPrompt`；`refine-prompt-local-path.test.ts` 里 v1.5.5 的用例。
 
 ### `src/services/workflows/commands/refinement-completeness.ts`
 

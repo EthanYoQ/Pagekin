@@ -300,7 +300,7 @@ export class ReviewRevisionGeneration {
     }
     const lastCompositionFinishReason = finish(last), latestArtifactFinishReason = finish(latestArtifact?.artifactId)
     const attemptedPurposes = this.attempts(run.runId).map(row => JSON.parse(row.usage_receipt_json).purpose ?? 'unknown')
-    const boundPromptHash = (run.binding.sourceManifest.materialDecision as MaterialDecisionReceipt | undefined)?.promptHash
+    const materialDecision = run.binding.sourceManifest.materialDecision as MaterialDecisionReceipt | undefined
     let canResume = current
     if (!saved && context.operation === 'review-chapter' && latestArtifactFinishReason === 'length'
       && attemptedPurposes.filter(purpose => purpose === 'review-chapter').length >= 2
@@ -315,7 +315,7 @@ export class ReviewRevisionGeneration {
       sourceStatus: current ? 'current' : 'conflict', canResume, ...(saved ? { saved } : {}),
       ...(canResume && !saved ? this.resumable(context) : {}), ...(composition ? { composition } : {}),
       lastCompositionFinishReason, ...(latestArtifact ? { latestArtifact, latestArtifactFinishReason } : {}), attemptedPurposes,
-      ...(boundPromptHash ? { boundPromptHash } : {}) }
+      ...(materialDecision ? { boundPrompt: { hash: materialDecision.promptHash, dispatched: this.runs.hasNonCancelledAttempt(run.runId) } } : {}) }
   }
   private resumable(context: ReviewRevisionContext): Pick<ReviewRevisionRecovery, 'contextId' | 'materials'> {
     const materials = this.recapture(context)

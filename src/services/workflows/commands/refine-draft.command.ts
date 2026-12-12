@@ -82,14 +82,15 @@ export class RefineDraftCommand extends ReviewRevisionCommand {
           `  Required material exceeds the context capacity (${error.decision.decision}): ${blocked}`))
         throw authorError(params.context.interfaceLocale, { note: note('本章修稿的必需材料超出上下文容量，已停止修稿。请精简相关作者材料或前驱后重试。', 'The required material for this revision exceeds the context capacity, so the revision stopped. Trim the required author material or predecessor and try again.', 'この章の改稿に必要な資料がモデルの入力上限を超えたため、改稿を停止しました。作者の資料や参照する前の本文を短くしてから、もう一度お試しください。') })
       }
-      return { decision: admission.decision, ...render(admission.admitted, legacyInfo) }
+      return { ...admission, ...render(admission.admitted, legacyInfo) }
     }
     const { decision, prompt, systemRole } = await compose({})
-    const boundPromptHash = this.recovery?.boundPromptHash
-    if (boundPromptHash && boundPromptHash !== await this.promptHash(params, prompt)) {
+    const boundPrompt = this.recovery?.boundPrompt
+    if (boundPrompt && boundPrompt.hash !== await this.promptHash(params, prompt)) {
       const legacy = await compose({ projectPath: params.context.projectPath })
       await this.bindMaterialDecision(params, legacy.decision, legacy.prompt)
-      return this.generateRevision(prepared, params, this.recovery?.composition ? prompt : legacy.prompt, systemRole)
+      const withoutPath = render(legacy.admitted, {}).prompt
+      return this.generateRevision(prepared, params, boundPrompt.dispatched ? withoutPath : legacy.prompt, systemRole, withoutPath)
     }
     await this.bindMaterialDecision(params, decision, prompt)
     return this.generateRevision(prepared, params, prompt, systemRole)

@@ -164,7 +164,7 @@ export abstract class ReviewRevisionCommand extends BaseWorkflowCommand<string> 
   }
 
   protected async generateRevision(prepared: PreparedReviewRevisionContext, params: CommandExecuteParams,
-    taskPrompt: string, systemPrompt: string): Promise<ReviewRevisionCommitReceipt> {
+    taskPrompt: string, systemPrompt: string, continuationTaskPrompt = taskPrompt): Promise<ReviewRevisionCommitReceipt> {
     const frozen = prepared.materials
     let composition = this.recovery?.composition
     if (!composition || this.recovery?.lastCompositionFinishReason !== 'stop') {
@@ -172,7 +172,7 @@ export abstract class ReviewRevisionCommand extends BaseWorkflowCommand<string> 
       const remainingRequests = 4 - priorAttempts
       if (remainingRequests <= 0) throw this.createIncompleteCompletionError(params.context, 'length')
       await this.callLLMWithAppendContinuation({
-        taskPrompt, systemPrompt, callbacks: params.callbacks, context: params.context,
+        taskPrompt, continuationTaskPrompt, systemPrompt, callbacks: params.callbacks, context: params.context,
         sourceText: frozen.source.content,
         llmOptions: { purpose: this.operation, reasoningStage: 'review', writingSkillStage: 'refinement' },
         seedText: composition?.text,
