@@ -35,6 +35,7 @@ async function reviseMergeAndRecheck(page) {
   await chapterView.open(page, 4)
   await chapterView.review(page)
   await idle(page)
+  for (const note of await chapterView.reviewSheet(page).getByRole('checkbox').all()) await note.setChecked(true)
   await chapterView.reviseButton(page).click()
   await chapterView.merge(page).waitFor({ state: 'visible', timeout: 60_000 })
   await idle(page)
@@ -65,15 +66,15 @@ export const RECHECK_HINT_SCENARIOS = {
     assert.equal((await invoke(page, 'config:set', { locale: 'en-US' })).success, true)
     await reload()
     await stage.openFromLibraryEn(page, STAGE_SAMPLE.name)
-    await stage.chapterButton(page, 4).click()
-    await chapterView.hint(page).filter({ hasText: /^Recheck done/ }).waitFor({ state: 'visible', timeout: 30_000 })
+    await page.getByRole('navigation', { name: 'Writing flow' }).getByRole('button', { name: /^4\D/ }).click()
+    await chapterView.hint(page).filter({ hasText: /^Recheck: / }).waitFor({ state: 'visible', timeout: 30_000 })
     const en = await readHint(page)
     await shoot('recheck-hint-unknown-en')
     const measured = { zh, statuses, en }
     assert.deepEqual(measured, {
       zh: { text: '复验完成：1 项待核实', sameRow: true },
       statuses: ['复验：待核实'],
-      en: { text: 'Recheck done: 1 unknown', sameRow: true },
+      en: { text: 'Recheck: 1 unknown', sameRow: true },
     }, JSON.stringify(measured))
     return measured
   } },

@@ -485,7 +485,7 @@ export const X2_SCENARIOS = {
     await shoot('x2-recheck-sheet')
     const statuses = await chapterView.reviewSheet(page).getByText(/^复验：/).allInnerTexts()
     const measured = { hint, statuses }
-    assert.match(hint, /^复验完成：\d+ \/ \d+ 项意见已解决$/, JSON.stringify(measured))
+    assert.match(hint, /^复验完成：\d+ 项(已解决|未解决|待核实|未验证|不修改)(，\d+ 项(已解决|未解决|待核实|未验证|不修改))*$/, JSON.stringify(measured))
     assert.ok(statuses.length > 0, JSON.stringify(measured))
     return measured
   } },

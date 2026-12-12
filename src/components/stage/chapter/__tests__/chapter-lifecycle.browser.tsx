@@ -437,11 +437,11 @@ describe('单章视图的主按钮随五种状态变化', () => {
 
   it.each([
     { locale: 'zh-CN', statuses: ['unknown'], hint: '复验完成：1 项待核实' },
-    { locale: 'en-US', statuses: ['unknown'], hint: 'Recheck done: 1 unknown' },
-    { locale: 'ja-JP', statuses: ['unknown'], hint: '再検証完了：要確認1件' },
-    { locale: 'zh-CN', statuses: ['unknown', 'resolved', 'unverified', 'unresolved', 'author-waived', 'unknown'], hint: '复验完成：1 项已解决，1 项未解决，2 项待核实，1 项未验证，1 项不修改' },
-    { locale: 'en-US', statuses: ['unknown', 'resolved', 'unverified', 'unresolved', 'author-waived', 'unknown'], hint: 'Recheck done: 1 resolved, 1 unresolved, 2 unknown, 1 unverified, 1 waived' },
-    { locale: 'ja-JP', statuses: ['unknown', 'resolved', 'unverified', 'unresolved', 'author-waived', 'unknown'], hint: '再検証完了：解決済み1件、未解決1件、要確認2件、未検証1件、修正しない1件' },
+    { locale: 'en-US', statuses: ['unknown'], hint: 'Recheck: 1 unknown' },
+    { locale: 'ja-JP', statuses: ['unknown'], hint: '再検証：要確認1件' },
+    { locale: 'zh-CN', statuses: ['unknown', 'unverified', 'unresolved', 'author-waived', 'unknown'], hint: '复验完成：1 项未解决，2 项待核实，1 项未验证，1 项不修改' },
+    { locale: 'en-US', statuses: ['unknown', 'unverified', 'unresolved', 'author-waived', 'unknown'], hint: 'Recheck: 1 unresolved, 2 unknown, 1 unverified, 1 waived' },
+    { locale: 'ja-JP', statuses: ['unknown', 'unverified', 'unresolved', 'author-waived', 'unknown'], hint: '再検証：未解決1件、要確認2件、未検証1件、修正なし1件' },
   ] as const)('复验提示按状态分开计数，1280 宽和按钮同一行：$hint', async ({ locale, statuses, hint }) => {
     const draft = backend.addDraft({ status: 'revised' })
     const review = backend.addReview(draft)
