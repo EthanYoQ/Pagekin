@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { existsSync, realpathSync, statSync } from 'node:fs'
+import * as fsp from 'node:fs/promises'
 import path from 'node:path'
 import * as electron from 'electron'
 
@@ -469,6 +470,118 @@ function parseDirectoryEntries(entries: unknown): SecureDirectoryEntry[] {
   })
 }
 
+function isLinuxMissingFile(error: unknown): boolean {
+  const code = error && typeof error === 'object' && 'code' in error
+    ? (error as { code?: unknown }).code
+    : undefined
+  return code === 'ENOENT' || code === 'ENOTDIR'
+}
+
+/** Linux 上的安全文件操作：在已校验 capability 的范围内使用 Node fs 完成。 */
+async function invokeLinux(request: HelperRequest): Promise<HelperResponse> {
+  const fail = (code: string): HelperResponse => ({ ok: false, code })
+  try {
+    if (!request || typeof request.rootPath !== 'string' || typeof request.relativePath !== 'string') {
+      return fail('SECURE_FS_INVALID_PATH')
+    }
+    const root = path.resolve(request.rootPath)
+    const segments = request.relativePath.split('\\').filter(segment => segment.length > 0)
+    const target = path.resolve(root, ...segments)
+    const relative = path.relative(root, target)
+    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+      return fail('SECURE_FS_INVALID_PATH')
+    }
+    // 根目录身份必须仍然是创建 capability 时的那个目录。
+    const identity = captureSecureRootIdentity(root)
+    if (identity.volumeSerialNumber !== request.rootIdentity?.volumeSerialNumber
+      || identity.fileIndex !== request.rootIdentity?.fileIndex) {
+      return fail('SECURE_FS_INVALID_PATH')
+    }
+    switch (request.operation) {
+      case 'read': {
+        try {
+          const buffer = await fsp.readFile(target)
+          return { ok: true, contentBase64: buffer.toString('base64') }
+        } catch (error) {
+          return isLinuxMissingFile(error) ? fail('SECURE_FS_NOT_FOUND') : fail('SECURE_FS_READ_FAILED')
+        }
+      }
+      case 'write': {
+        if (typeof request.contentBase64 !== 'string') return fail('SECURE_FS_INVALID_OPERATION')
+        const buffer = Buffer.from(request.contentBase64, 'base64')
+        if (buffer.length > MAX_TEXT_BYTES) return fail('SECURE_FS_FILE_TOO_LARGE')
+        try {
+          await fsp.mkdir(path.dirname(target), { recursive: true })
+        } catch {
+          return fail('SECURE_FS_WRITE_FAILED')
+        }
+        const temporary = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.${Date.now()}.tmp`)
+        try {
+          await fsp.writeFile(temporary, buffer, { flag: 'wx' })
+          await fsp.rename(temporary, target)
+          return { ok: true }
+        } catch (error) {
+          await fsp.rm(temporary, { force: true }).catch(() => undefined)
+          return fail(error && typeof error === 'object' && 'code' in error && error.code === 'EEXIST'
+            ? 'SECURE_FS_ALREADY_EXISTS' : 'SECURE_FS_WRITE_FAILED')
+        }
+      }
+      case 'rename': {
+        if (typeof request.targetRelativePath !== 'string') return fail('SECURE_FS_INVALID_OPERATION')
+        const targetSegments = request.targetRelativePath.split('\\').filter(segment => segment.length > 0)
+        const destination = path.resolve(root, ...targetSegments)
+        const destinationRelative = path.relative(root, destination)
+        if (destinationRelative === '..' || destinationRelative.startsWith(`..${path.sep}`)
+          || path.isAbsolute(destinationRelative)) return fail('SECURE_FS_INVALID_PATH')
+        try {
+          await fsp.access(destination)
+          return fail('SECURE_FS_ALREADY_EXISTS')
+        } catch (error) {
+          if (!isLinuxMissingFile(error)) return fail('SECURE_FS_RENAME_FAILED')
+        }
+        try {
+          await fsp.rename(target, destination)
+          return { ok: true }
+        } catch (error) {
+          return fail(isLinuxMissingFile(error) ? 'SECURE_FS_NOT_FOUND' : 'SECURE_FS_RENAME_FAILED')
+        }
+      }
+      case 'mkdir': {
+        try {
+          await fsp.mkdir(target, { recursive: true })
+          return { ok: true }
+        } catch {
+          return fail('SECURE_FS_WRITE_FAILED')
+        }
+      }
+      case 'exists': {
+        try {
+          await fsp.stat(target)
+          return { ok: true, exists: true }
+        } catch (error) {
+          if (isLinuxMissingFile(error)) return { ok: true, exists: false }
+          return fail('SECURE_FS_READ_FAILED')
+        }
+      }
+      case 'list': {
+        try {
+          const entries = await fsp.readdir(target, { withFileTypes: true })
+          if (entries.length > MAX_DIRECTORY_ENTRIES) return fail('SECURE_FS_FILE_TOO_LARGE')
+          return { ok: true, entries: entries.map(entry => ({
+            name: entry.name, isDirectory: entry.isDirectory(),
+          })) }
+        } catch (error) {
+          return isLinuxMissingFile(error) ? fail('SECURE_FS_NOT_FOUND') : fail('SECURE_FS_READ_FAILED')
+        }
+      }
+      default:
+        return fail('SECURE_FS_INVALID_OPERATION')
+    }
+  } catch {
+    return fail('SECURE_FS_HELPER_FAILED')
+  }
+}
+
 export function createSecureFileSystem(
   options: WindowsSafeFileSystemOptions = {},
 ): WindowsSafeFileSystem {
@@ -480,7 +593,10 @@ export function createSecureFileSystem(
     typeof process.resourcesPath === 'string' ? process.resourcesPath : undefined
   )
   const cwd = options.cwd ?? process.cwd()
-  const usingTestInvoke = options.invoke !== undefined
+  // Linux 没有官方安全文件 helper；用受 capability 约束的 Node fs 实现等价语义，
+  // 路径边界校验仍由 validateCapability / normalizeSecureRelativePath 完成。
+  const linuxFallback = options.invoke === undefined && platform === 'linux'
+  const usingTestInvoke = options.invoke !== undefined || linuxFallback
   const securePlatform = (): SecureFileSystemPlatform => {
     if (platform === 'win32' || platform === 'darwin') return platform
     throw secureError('SECURE_FS_UNSUPPORTED_PLATFORM')
@@ -511,7 +627,7 @@ export function createSecureFileSystem(
     if (!existsSync(helperPath)) throw secureError('SECURE_FS_HELPER_UNAVAILABLE')
     return helperPath
   }
-  const invoke = options.invoke ?? ((request: HelperRequest) => {
+  const invoke = options.invoke ?? (linuxFallback ? invokeLinux : (request: HelperRequest) => {
     const supportedPlatform = securePlatform()
     return invokeBundledHelper(request, supportedPlatform, resolveHelperPath(), timeoutMs)
   })
