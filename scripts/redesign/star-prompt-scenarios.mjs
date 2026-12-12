@@ -153,7 +153,7 @@ export const STAR_PROMPT_SCENARIOS = {
     assert.equal(await strip.getByRole('alert').textContent(), '无法打开书童的 GitHub 页面，请稍后重试。')
     assert.equal(await strip.locator('.star-strip-text').count(), 0, '原因占用那句话的位置')
     assert.ok((await strip.boundingBox()).height <= before, '打不开时提示不变高')
-    assert.equal(await strip.getByRole('button', { name: '关闭' }).isVisible(), true, '打不开时 × 还在')
+    await strip.getByRole('button', { name: '关闭' }).click({ trial: true })
     await assertFootFits(page)
     const contrast = await contrastRatios(page, ['.star-strip-error'])
     await shoot('star-spine-open-failed-shown')
