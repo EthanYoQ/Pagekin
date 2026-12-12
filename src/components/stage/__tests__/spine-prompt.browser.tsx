@@ -38,7 +38,7 @@ const chapters = (finalized: number): ChapterRow[] => Array.from({ length: 40 },
   number: index + 1, title: `第 ${index + 1} 章`, phase: index < finalized ? 'final' : 'todo', running: false, draft: null, hasFinal: index < finalized,
 }))
 
-async function show(finalized: number, { running = false, about = false, rows = chapters(finalized) } = {}) {
+async function show(finalized: number, { running = false, about = false, rows = chapters(finalized), chapter = 1 } = {}) {
   writing(running ? finalized + 1 : null)
   if (!root) {
     host = document.createElement('div')
@@ -48,7 +48,7 @@ async function show(finalized: number, { running = false, about = false, rows = 
     root = createRoot(host)
   }
   await act(async () => root!.render(<>
-    <StageSpine stages={stages(finalized)} chapters={rows} location={{ kind: 'stage', stage: 'manuscript', chapter: 1 }}
+    <StageSpine stages={stages(finalized)} chapters={rows} location={{ kind: 'stage', stage: 'manuscript', chapter }}
       onStage={() => undefined} onChapter={() => undefined} onResource={() => undefined} onSettings={() => undefined} />
     {about && <AboutSection />}
   </>))
@@ -185,6 +185,41 @@ describe('窗口很矮时', () => {
     expect(slot()).toEqual([])
     await act(async () => page.viewport(819, 720))
     await vi.waitFor(() => expect(slot()).toEqual([STAR]))
+  })
+})
+
+describe('提示出现让章节列表变矮时', () => {
+  const list = () => host!.querySelector<HTMLElement>('.stage-chapters')!
+  const currentInView = () => {
+    const row = list().querySelector('[aria-current="page"]')!.getBoundingClientRect()
+    const view = list().getBoundingClientRect()
+    return row.top >= view.top - 1 && row.bottom <= view.bottom + 1
+  }
+  const finishWriting = async () => {
+    const before = list().clientHeight
+    await act(async () => writing(null))
+    expect(slot()).toEqual([STAR])
+    expect(list().clientHeight).toBeLessThan(before)
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  }
+
+  it('当前章原来在列表底部可见，提示出现后仍可见，焦点不动', async () => {
+    await page.viewport(1024, 760)
+    await show(3, { running: true, chapter: 20 })
+    expect(currentInView()).toBe(true)
+    await finishWriting()
+    expect(currentInView()).toBe(true)
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it.each([['上面', 0], ['下面', 600]])('作者已经把列表滚到当前章%s时，位置不变', async (_, top) => {
+    await page.viewport(1024, 760)
+    await show(3, { running: true, chapter: 20 })
+    list().scrollTop = top
+    expect(currentInView()).toBe(false)
+    const position = list().scrollTop
+    await finishWriting()
+    expect(list().scrollTop).toBe(position)
   })
 })
 
