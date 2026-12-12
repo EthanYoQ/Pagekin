@@ -36,7 +36,7 @@ type Interruption = '已绑定未发出' | '已发出没收到回复' | '写到�
 const INTERRUPTIONS: Interruption[] = ['已绑定未发出', '已发出没收到回复', '写到一半', '结果已返回未保存']
 let root: string, session: ProjectSessionContext, handle: MainGenerationRunHandle | undefined
 let replies: Reply[], requests: string[], closeAt: ((channel: string) => boolean) | undefined
-let appClosed: PromiseWithResolvers<void>
+let appClosed: Promise<void>
 
 beforeAll(() => {
   registerGenerationController({ modelExecutionLeases: new ModelExecutionLeaseRegistry({ loadModel: () => model }), loadModel: () => model, rememberContextWindow: () => {} })
@@ -44,9 +44,9 @@ beforeAll(() => {
 })
 
 function launchApp() {
-  let closed = false
-  const close = () => { closed = true; appClosed.resolve(); return new Promise<never>(() => {}) }
-  replies = []; requests = []; closeAt = undefined; appClosed = Promise.withResolvers()
+  let closed = false, announceClosed = () => {}
+  const close = () => { closed = true; announceClosed(); return new Promise<never>(() => {}) }
+  replies = []; requests = []; closeAt = undefined; appClosed = new Promise(resolve => { announceClosed = resolve })
   vi.stubGlobal('window', { aiNovelAPI: { on: () => () => {}, invoke: async (channel: string, ...args: unknown[]) => {
     if (closed || closeAt?.(channel)) return close()
     if (channel in stubs) return stubs[channel]
@@ -94,7 +94,7 @@ async function interruptRefine(interruption: Interruption) {
     executions++
     return interruption === '已绑定未发出' || interruption === '写到一半' && executions === 2
   }
-  await Promise.race([appClosed.promise, refine().then(() => { throw new Error('修稿应当在中断点停下') })])
+  await Promise.race([appClosed, refine().then(() => { throw new Error('修稿应当在中断点停下') })])
 }
 
 async function interruptRefineFromV155(interruption: Interruption) {
