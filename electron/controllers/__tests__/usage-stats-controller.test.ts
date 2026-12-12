@@ -111,9 +111,11 @@ it('写满特征词的作品从配模型写到定稿，发出的内容里一个�
     chapterTitle: SECRET, content: SECRET, contentRevision: 0 }, session)
   await call('usage-stats:mark-used', SECRET)
   await call('usage-stats:mark-used', 'usedExport')
-  await settled()
-  const preview = await call<Extract<UsageStatsView, { state: 'on' | 'off' | 'unasked' | 'stopped' }>>('usage-stats:read')
-  expect(preview.state).toBe('on')
+  const preview = await vi.waitFor(async () => {
+    const view = await call<Extract<UsageStatsView, { upcoming: unknown }>>('usage-stats:read')
+    expect(view).toMatchObject({ state: 'on', upcoming: [{ fields: { hasCustomPrompts: true } }] })
+    return view
+  }, 10_000)
 
   vi.setSystemTime(new Date(2026, 11, 22, 10))
   launch()
@@ -143,11 +145,13 @@ it('清空过的提示词不算，保存了新的才算', async () => {
   const customized = async (content: string) => {
     fs.writeFileSync(path.join(prompts, 'draft.zh-CN.json'), content)
     await call('usage-stats:mark-used', 'usedExport')
-    await settled()
-    return (await call<Extract<UsageStatsView, { upcoming: unknown }>>('usage-stats:read')).upcoming.at(-1)!.fields
   }
-  expect(await customized('')).toMatchObject({ hasCustomPrompts: false })
-  expect(await customized('{}')).toMatchObject({ hasCustomPrompts: true })
+  const reported = async () => (await call<Extract<UsageStatsView, { upcoming: unknown }>>('usage-stats:read')).upcoming.at(-1)!.fields
+  await customized('')
+  await settled()
+  expect(await reported()).toMatchObject({ hasCustomPrompts: false })
+  await customized('{}')
+  await vi.waitFor(async () => expect(await reported()).toMatchObject({ hasCustomPrompts: true }), 10_000)
 })
 
 it('老版本升级上来没有这项配置就要问；点了关闭，重启后不再问也不发', async () => {

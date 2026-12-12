@@ -16,6 +16,7 @@ let server: Server
 let received: { report: UsageReport; request: IncomingMessage }[]
 let reply: number | 'hang' | 'drop' | { status: number; headers: Record<string, string> }
 let choice: UsageStatsChoice
+let saveChoice: (next: 'on' | 'off' | 'stopped') => boolean
 let newcomer: boolean
 let now: Date
 let stopsAt: number
@@ -28,6 +29,7 @@ beforeEach(async () => {
   received = []
   reply = 204
   choice = 'unasked'
+  saveChoice = next => { choice = next; return true }
   newcomer = true
   now = new Date(2026, 11, 14, 10)
   stopsAt = Infinity
@@ -53,7 +55,7 @@ afterEach(async () => {
 function launch() {
   const service = new UsageStatsService({
     statePath, endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}/report`, startDelayMs: 0, stopsAt,
-    choice: () => choice, saveChoice: next => { choice = next; return true }, profile: () => profile, isNewcomer: () => newcomer, now: () => now,
+    choice: () => choice, saveChoice: next => saveChoice(next), profile: () => profile, isNewcomer: () => newcomer, now: () => now,
   })
   services.push(service)
   service.start()
@@ -344,6 +346,20 @@ describe('接收端的回复', () => {
   })
 })
 
+it('收到 410 时停止状态没写进配置，这次运行也不再记、不再发', async () => {
+  reply = 410
+  saveChoice = next => { if (next === 'stopped') throw new Error('locked'); choice = next; return true }
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  const service = await enabled()
+  service.reached('model_configured')
+  service.opened()
+  await settled()
+  warn.mockRestore()
+  expect(received).toHaveLength(1)
+  expect(service.view()).toMatchObject({ state: 'stopped' })
+  expect(fs.existsSync(statePath)).toBe(false)
+})
+
 describe('关闭统计', () => {
   it('立刻删掉本机已记的数，掐断正在发的那份，后面排着的也不发', async () => {
     reply = 503
@@ -379,6 +395,34 @@ describe('关闭统计', () => {
     expect(fs.existsSync(statePath)).toBe(true)
     service.opened()
     expect(fs.existsSync(statePath)).toBe(false)
+  })
+
+  it('旧记录删不掉时打不开，关闭前没发出的不会再发', async () => {
+    reply = 503
+    const service = await enabled()
+    choice = 'off'
+    const blocked = ['rmSync', 'renameSync'] as const
+    const locks = blocked.map(name => vi.spyOn(fs, name).mockImplementation(() => { throw Object.assign(new Error('locked'), { code: 'EACCES' }) }))
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    expect(launch).toThrow('locked')
+    const reopened = services.at(-1)!
+    expect(reopened.choose(true)).toEqual({ code: 'USAGE_STATS_NOT_ERASED' })
+    await settled()
+    locks.forEach(lock => lock.mockRestore())
+    error.mockRestore()
+    expect(choice).toBe('off')
+    expect(received).toHaveLength(1)
+    expect(service.view()).toMatchObject({ state: 'off' })
+  })
+
+  it('记录文件读不出时仍显示已开启，可以关闭', async () => {
+    const service = await enabled()
+    const unreadable = vi.spyOn(fs, 'readFileSync').mockImplementation(() => { throw Object.assign(new Error('locked'), { code: 'EBUSY' }) })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    expect(service.view()).toEqual({ state: 'on', upcoming: [], sentNewcomerReports: [], lastSentAt: null })
+    unreadable.mockRestore()
+    warn.mockRestore()
+    expect(service.choose(false)).toBeNull()
   })
 
   it('选择没写进配置就不改动', async () => {

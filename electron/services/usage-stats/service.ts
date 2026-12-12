@@ -44,6 +44,7 @@ export class UsageStatsService {
   private sending = new AbortController()
   private draining = false
   private startDelayOver = false
+  private stopped = false
   private readonly now: () => Date
 
   constructor(private readonly deps: UsageStatsDependencies) {
@@ -94,15 +95,11 @@ export class UsageStatsService {
       if (!this.deps.saveChoice('off')) return { code: 'CONFIG_FILE_DAMAGED' }
       this.sending.abort()
       this.sending = new AbortController()
-      try {
-        this.forget()
-      } catch (error) {
-        console.error('[Usage Stats] 使用统计文件没删掉:', error)
-        return { code: 'USAGE_STATS_NOT_ERASED' }
-      }
-      return null
+      return this.erase()
     }
     if (previous === 'on') return null
+    const notErased = this.erase()
+    if (notErased) return notErased
     const state = this.firstState(previous)
     if (!this.deps.saveChoice('on')) return { code: 'CONFIG_FILE_DAMAGED' }
     ignoreFailureSync('使用统计文件没写进去', () => this.save(state))
@@ -114,18 +111,18 @@ export class UsageStatsService {
     const choice = this.choice()
     if (choice === 'unavailable') return { state: 'unavailable' }
     if (choice === 'stopped') return { state: 'stopped', upcoming: [], sentNewcomerReports: [], lastSentAt: null }
-    const state = choice === 'on' ? this.current(this.load()) : this.firstState(choice)
+    const state = ignoreFailureSync('使用统计内容读不出', () => choice === 'on' ? this.current(this.load()) : this.firstState(choice))
     return {
       state: choice,
-      upcoming: [...state.outbox, weeklyReport(state)],
-      sentNewcomerReports: state.sentNewcomerReports,
-      lastSentAt: state.lastSentAt,
+      upcoming: state ? [...state.outbox, weeklyReport(state)] : [],
+      sentNewcomerReports: state?.sentNewcomerReports ?? [],
+      lastSentAt: state?.lastSentAt ?? null,
     }
   }
 
   private choice(): UsageStatsChoice {
     const choice = this.deps.choice()
-    const collects = this.now().getTime() < this.deps.stopsAt
+    const collects = !this.stopped && this.now().getTime() < this.deps.stopsAt
     return collects || choice === 'unavailable' ? choice : 'stopped'
   }
 
@@ -151,6 +148,16 @@ export class UsageStatsService {
 
   private forget(): void {
     retryWhileWindowsFileBusy(() => fs.rmSync(this.deps.statePath, { force: true }))
+  }
+
+  private erase(): Failure | null {
+    try {
+      this.forget()
+      return null
+    } catch (error) {
+      console.error('[Usage Stats] 使用统计文件没删掉:', error)
+      return { code: 'USAGE_STATS_NOT_ERASED' }
+    }
   }
 
   private current(saved: UsageState | null): UsageState {
@@ -200,8 +207,9 @@ export class UsageStatsService {
     }
     if (!this.collecting()) return
     if (status === 410) {
+      this.stopped = true
+      this.erase()
       this.deps.saveChoice('stopped')
-      this.forget()
       return
     }
     const state = this.load()

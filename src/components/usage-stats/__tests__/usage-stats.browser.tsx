@@ -45,7 +45,7 @@ beforeEach(async () => {
   invoke = vi.fn(async (channel: string, choice?: unknown) => {
     if (channel === 'usage-stats:read') return view
     if (channel !== 'usage-stats:choose') return undefined
-    if (saved.failure?.code !== 'CONFIG_WRITE_FAILED') view = choice ? seen('on') : seen('off')
+    if (saved.success || saved.failure?.code === 'USAGE_STATS_NOT_ERASED') view = choice ? seen('on') : seen('off')
     return saved
   })
   Object.defineProperty(window, 'aiNovelAPI', { configurable: true, value: { invoke, on: () => () => {}, once: () => {}, send: () => {}, setZoomFactor: () => {} } })
