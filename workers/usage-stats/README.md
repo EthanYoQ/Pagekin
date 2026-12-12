@@ -20,7 +20,7 @@
 
 Wrangler 用固定版本，命令里的版本号和 `export-summary.mjs` 保持一致。它带着维护者的登录运行，不要换成自动取最新版。
 
-1. 把 `wrangler.example.jsonc` 复制成 `wrangler.jsonc`，填上域名和数据库编号。`wrangler.jsonc` 不进仓库。
+1. 把 `wrangler.example.jsonc` 复制成 `wrangler.jsonc`，填上域名、数据库编号和限流编号。限流编号自己定一个整数，不能和账号里别的 Worker 重复。`wrangler.jsonc` 不进仓库。
 2. 在仓库根目录运行 `pnpm run build:usage-stats-worker`，产物是 `workers/usage-stats/dist/worker.js`。
 3. 在本目录运行 `npx wrangler@4.169.1 d1 execute DB --remote --file schema.sql` 建表，再运行 `npx wrangler@4.169.1 deploy`。
 

@@ -195,7 +195,7 @@ it('示例配置关掉公开地址和日志，不带真实编号', () => {
     workers_dev: false, preview_urls: false, vars: { COLLECTION_STOPPED: 'false' },
     observability: { enabled: false, traces: { enabled: false }, issues: { enabled: false } },
     d1_databases: [{ binding: 'DB', database_id: '<database-id>' }],
-    ratelimits: [{ name: 'RATE_LIMITER' }],
+    ratelimits: [{ name: 'RATE_LIMITER', namespace_id: '<rate-limit-id>' }],
   })
   expect(config).not.toHaveProperty('account_id')
 })

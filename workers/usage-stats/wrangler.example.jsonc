@@ -15,7 +15,7 @@
   "triggers": { "crons": ["0 0 * * *"] },
   "vars": { "COLLECTION_STOPPED": "false" },
   "ratelimits": [
-    { "name": "RATE_LIMITER", "namespace_id": "1", "simple": { "limit": 300, "period": 60 } }
+    { "name": "RATE_LIMITER", "namespace_id": "<rate-limit-id>", "simple": { "limit": 300, "period": 60 } }
   ],
   "d1_databases": [
     { "binding": "DB", "database_name": "usage-stats", "database_id": "<database-id>" }
