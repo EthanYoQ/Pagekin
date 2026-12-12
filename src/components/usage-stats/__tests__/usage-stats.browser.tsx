@@ -188,6 +188,8 @@ describe('设置里的开关', () => {
     await act(async () => toggle().click())
     expect(toggle()).toMatchObject({ checked: false, disabled: false })
     expect(host.querySelector('[role="alert"]')!.textContent).toContain('书童会自动再删')
+    await click('查看内容')
+    expect(host.querySelector('[role="alert"]')!.textContent).toContain('书童会自动再删')
   })
 
   it('停在这一页时报告发出去了，展开「查看内容」看到的是最新的', async () => {

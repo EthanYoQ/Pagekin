@@ -24,7 +24,7 @@ export const useUsageStats = create<UsageStatsStore>()((set, get) => ({
   async load() {
     const view = ipc.isElectron
       ? await ignoreFailure('使用统计状态读不出', () => ipc.invoke('usage-stats:read')) : undefined
-    set({ view: view?.state ? view : { state: 'unavailable' }, choice: get().choice.saving ? get().choice : IDLE })
+    set({ view: view?.state ? view : { state: 'unavailable' } })
   },
   async ask() {
     await get().load()

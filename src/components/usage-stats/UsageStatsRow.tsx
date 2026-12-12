@@ -21,7 +21,7 @@ export default function UsageStatsRow() {
       <div>
         <p className="stage-set-row-title">{title}</p>
         <p className="stage-set-row-desc">{view.state === 'stopped'
-          ? text('统计已经停止收集，书童不再记录或发送，本机已记的数也删掉了。', 'Collection has ended. Pagekin no longer records or sends anything, and what this computer had recorded is deleted.', '収集は終了しました。書童は記録も送信も行いません。このパソコンの記録も削除しました。')
+          ? text('统计已经停止收集，书童不再记录或发送。', 'Collection has ended. Pagekin no longer records or sends anything.', '収集は終了しました。書童は記録も送信も行いません。')
           : text(
             '每周发送一次用了哪些功能、定稿最多的作品大约有多少章。新用户还会发送配置和首次写作的进度，以及首次连接失败的类别。不发送作品内容、书名、提示词、文件路径和 API Key。',
             'Once a week, sends which features you used and roughly how many finalized chapters your longest book has. For new users, also sends progress through setup and first writing, and the kind of failure if the first connection test fails. Never sends your writing, book titles, prompts, file paths or API keys.',
