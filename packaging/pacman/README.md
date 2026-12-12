@@ -1,6 +1,6 @@
 # Pagekin pacman 打包
 
-从源码构建 Arch Linux 的 `.pkg.tar.zst` 安装包。PKGBUILD 默认拉取上游 GitHub 仓库并固定到提交 `253036d`；本地构建可用环境变量 `PAGKIN_REPO_URL` 指向本地克隆以节省网络时间。
+从源码构建 Arch Linux 的 `.pkg.tar.zst` 安装包。PKGBUILD 默认拉取上游 GitHub 仓库并固定到提交 `0c8906d`；本地构建可用环境变量 `PAGKIN_REPO_URL` 指向本地克隆以节省网络时间。
 
 ## 构建
 
