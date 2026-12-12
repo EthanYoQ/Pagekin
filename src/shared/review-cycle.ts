@@ -198,6 +198,14 @@ export function buildReviewCycleRecheckReport(content: string, merged: string,
       && (!finding.mustShow || typeof context.sourceContent === 'string'
         && !objectiveText(context.sourceContent).includes(objectiveText(candidate.evidenceQuote)))
     const reviewItemIndex = items.length
+    if (candidate?.targetId === finding.targetId && !candidate.evidenceQuote) {
+      items.push({ category: finding.category, severity: 'unknown', findingId: finding.findingId,
+        targetId: finding.targetId, description: uiLocale === 'en-US'
+          ? `The model reports the content was removed and cites no text; author verification is still required. ${candidate.reason}`
+          : `模型判断违规内容已删去，没有可引用的原文，是否解决仍需作者核实。${candidate.reason}`, resolved: false })
+      decisions.push({ findingId: finding.findingId, targetId: finding.targetId, status: 'unknown', reviewItemIndex })
+      continue
+    }
     if (!valid || !candidate) {
       items.push({ category: finding.category, severity: 'unknown', findingId: finding.findingId,
         targetId: finding.targetId, description: uiLocale === 'en-US'
