@@ -490,9 +490,10 @@ function linuxErrorCode(error: unknown, fallback: string): string {
 /** Linux 回退：把 capability 的每段路径都解析到根目录内，符号链接不得越界。 */
 async function resolveLinuxTarget(rootReal: string, relativePath: string): Promise<{ fullPath: string; finalSegment: string } | null> {
   const segments = relativePath.split('\\').filter(segment => segment.length > 0)
-  if (!segments.length) return null
+  if (!segments.length) return { fullPath: rootReal, finalSegment: '' }
   let current = rootReal
-  for (const segment of segments) {
+  for (let index = 0; index < segments.length; index++) {
+    const segment = segments[index]!
     const candidate = path.join(current, segment)
     let info
     try {
@@ -500,7 +501,7 @@ async function resolveLinuxTarget(rootReal: string, relativePath: string): Promi
     } catch (error) {
       if (!isLinuxMissingFile(error)) return null
       // 尚不存在的路径：只要此前各段都在根目录内即可，剩余段由调用方创建。
-      return { fullPath: path.resolve(candidate, ...segments.slice(segments.indexOf(segment) + 1)), finalSegment: segment }
+      return { fullPath: path.resolve(candidate, ...segments.slice(index + 1)), finalSegment: segment }
     }
     if (info.isSymbolicLink()) return null
     try {
@@ -634,12 +635,6 @@ async function linuxInvokeCore(request: HelperRequest): Promise<HelperResponse> 
         } finally {
           await handle?.close().catch(() => undefined)
         }
-      }
-      case 'write': {
-        if (typeof request.contentBase64 !== 'string') return fail('SECURE_FS_INVALID_OPERATION')
-        const buffer = Buffer.from(request.contentBase64, 'base64')
-        if (buffer.length > MAX_TEXT_BYTES) return fail('SECURE_FS_FILE_TOO_LARGE')
-        return linuxAtomicWrite(rootReal, request.rootIdentity, target, buffer, undefined)
       }
       case 'rename': {
         if (typeof request.targetRelativePath !== 'string') return fail('SECURE_FS_INVALID_OPERATION')

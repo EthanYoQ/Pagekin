@@ -6,7 +6,6 @@ import {
   captureSecureRootIdentity,
   createSecureFileSystem,
   createSecureFileCapability,
-  MAX_TEXT_BYTES,
 } from '../windows-safe-file-system'
 
 const linuxOnly = process.platform === 'linux' ? describe : describe.skip
@@ -109,7 +108,10 @@ linuxOnly('Linux 安全文件层', () => {
     await expect(system().readText(stale)).rejects.toThrow(/^SECURE_FS_ROOT_CHANGED$/)
   })
 
-  it('MAX_TEXT_BYTES 常量仍由共享层约束', () => {
-    expect(MAX_TEXT_BYTES).toBeGreaterThan(0)
+  it('超过 MAX_TEXT_BYTES 的写入被拒绝', async () => {
+    const oversized = 'x'.repeat(64 * 1024 * 1024 + 1)
+    await expect(system().writeTextAtomically(capability('big.txt'), oversized, undefined))
+      .rejects.toThrow(/^SECURE_FS_FILE_TOO_LARGE$/)
+    expect(fs.existsSync(path.join(root, 'big.txt'))).toBe(false)
   })
 })

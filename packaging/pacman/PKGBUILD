@@ -19,7 +19,7 @@ source=(
   "pagekin::${PAGKIN_REPO_URL:-git+https://github.com/EthanYoQ/Pagekin}#${PAGKIN_REF:-commit=2b4af73}"
   'pagekin.desktop'
 )
-sha256sums=('SKIP' 'SKIP')
+sha256sums=('SKIP' 'acab333479ea29634dae99ad10a9164dad302b5d99f1bcc1923aebdd2c5827b4')
 
 build() {
   cd "$srcdir/pagekin"
