@@ -496,6 +496,7 @@ const ERROR_KEYS = {
   CONFIG_FILE_DAMAGED: 'error.configFileDamaged',
   CONFIG_WRITE_FAILED: 'error.configWriteFailed',
   OFFICIAL_HOMEPAGE_OPEN_FAILED: 'error.officialHomepageOpenFailed',
+  USER_SURVEY_OPEN_FAILED: 'error.userSurveyOpenFailed',
   MODEL_PROVIDER_RESOURCE_OPEN_FAILED: 'error.modelProviderResourceOpenFailed',
   CHARACTER_AVATAR_SENDER_INVALID: 'error.characterAvatarSenderInvalid',
   CHARACTER_AVATAR_ID_INVALID: 'error.characterAvatarIdInvalid',

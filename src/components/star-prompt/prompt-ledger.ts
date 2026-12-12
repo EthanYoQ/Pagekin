@@ -1,18 +1,20 @@
 import { create, type StateCreator } from 'zustand'
 import { ignoreFailureSync, parseJsonOrUndefined } from '../../shared/ignore-failure'
 
-export const SPINE_PROMPT_IDS = ['star-ch3'] as const
+export const SPINE_PROMPT_IDS = ['star-ch3', 'survey-ch10', 'survey-ch30'] as const
 export type SpinePromptId = typeof SPINE_PROMPT_IDS[number]
 export type SpinePromptRecord = { done: true } | { starts: readonly string[] }
 
 export interface PromptLedger {
   starDismissed: boolean
   starClicked: boolean
+  surveyOpened: boolean
   spine: Readonly<Record<SpinePromptId, SpinePromptRecord>>
   launchId: string
   shownThisLaunch: SpinePromptId | null
   dismissStar: () => void
   markStarClicked: () => void
+  markSurveyOpened: () => void
   recordSpineShown: (id: SpinePromptId) => void
   endSpine: (id: SpinePromptId) => void
 }
@@ -24,6 +26,7 @@ export interface PromptLedgerOptions {
 
 const STAR_DISMISSED_KEY = 'pagekin:starPrompt:dismissed'
 const STAR_CLICKED_KEY = 'pagekin:starPrompt:clicked'
+const SURVEY_OPENED_KEY = 'pagekin:survey:opened'
 const spineKey = (id: SpinePromptId) => `pagekin:spinePrompt:${id}`
 
 function parseRecord(stored: string | null): SpinePromptRecord {
@@ -47,6 +50,7 @@ export function createPromptLedger({
     return {
       starDismissed: read(STAR_DISMISSED_KEY) === '1',
       starClicked: read(STAR_CLICKED_KEY) === '1',
+      surveyOpened: read(SURVEY_OPENED_KEY) === '1',
       spine: Object.fromEntries(SPINE_PROMPT_IDS.map(id => [id, parseRecord(read(spineKey(id)))])) as Record<SpinePromptId, SpinePromptRecord>,
       launchId,
       shownThisLaunch: null,
@@ -57,6 +61,10 @@ export function createPromptLedger({
       markStarClicked() {
         set({ starClicked: true })
         write(STAR_CLICKED_KEY, '1')
+      },
+      markSurveyOpened() {
+        set({ surveyOpened: true })
+        write(SURVEY_OPENED_KEY, '1')
       },
       recordSpineShown(id) {
         set({ shownThisLaunch: id })

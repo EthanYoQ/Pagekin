@@ -10,14 +10,15 @@ const launch = (storage: ReturnType<typeof memoryStorage>, launchId: string) =>
   create<PromptLedger>()(createPromptLedger({ storage: () => storage, launchId }))
 
 describe('提示台账', () => {
-  it('关掉和点过 Star 条写进本机存储，下次启动还在', () => {
+  it('关掉、点过 Star 条和打开过问卷写进本机存储，下次启动还在', () => {
     const storage = memoryStorage()
     const ledger = launch(storage, 'a').getState()
-    expect(ledger).toMatchObject({ starDismissed: false, starClicked: false })
+    expect(ledger).toMatchObject({ starDismissed: false, starClicked: false, surveyOpened: false })
     ledger.dismissStar()
     ledger.markStarClicked()
-    expect(Object.fromEntries(storage.values)).toEqual({ 'pagekin:starPrompt:dismissed': '1', 'pagekin:starPrompt:clicked': '1' })
-    expect(launch(storage, 'b').getState()).toMatchObject({ starDismissed: true, starClicked: true })
+    ledger.markSurveyOpened()
+    expect(Object.fromEntries(storage.values)).toEqual({ 'pagekin:starPrompt:dismissed': '1', 'pagekin:starPrompt:clicked': '1', 'pagekin:survey:opened': '1' })
+    expect(launch(storage, 'b').getState()).toMatchObject({ starDismissed: true, starClicked: true, surveyOpened: true })
   })
 
   it('同一次启动里出现多次只记一次，不同启动各记一次，结束后只留 done', () => {

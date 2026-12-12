@@ -384,6 +384,7 @@ export const zhCN = {
   'error.projectDeleteRecentListFailed': '项目目录已删除，但最近项目列表更新失败',
   'error.projectDeleteBindingAndRecentListFailed': '项目目录已删除，但本机云备份绑定暂未清理，最近项目列表也没能更新',
   'error.officialHomepageOpenFailed': '无法打开书童的 GitHub 页面，请稍后重试。',
+  'error.userSurveyOpenFailed': '无法打开问卷，请稍后重试。',
   'error.modelProviderResourceOpenFailed': '无法打开服务商页面，请稍后重试。',
   'error.characterAvatarSenderInvalid': '当前窗口无权访问角色头像。',
   'error.characterAvatarIdInvalid': '这个角色无法识别，头像未修改。请重新打开作品后再试。',

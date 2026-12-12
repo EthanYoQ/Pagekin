@@ -29,6 +29,7 @@ let root: Root | undefined
 let host: HTMLDivElement | undefined
 let state: UpdateState
 let homepageFails: boolean
+let surveyFails: boolean
 let invoke: ReturnType<typeof vi.fn<(channel: string, ...args: unknown[]) => Promise<unknown>>>
 
 async function mount(node: ReactNode = <LibraryUpdateCard />) {
@@ -56,10 +57,12 @@ beforeEach(() => {
   resetPromptLedger()
   state = DOWNLOADED
   homepageFails = false
+  surveyFails = false
   invoke = vi.fn(async (channel: string) => {
     if (channel === 'update:get-state') return state
     if (channel === 'update:quit-and-install' || channel === 'update:download' || channel === 'update:open-release') return { success: true, state }
     if (channel === 'update:defer-reminder') return { success: true, state: { ...state, isReminderDeferred: true } }
+    if (channel === 'user-survey:open') return surveyFails ? { success: false, failure: { code: 'USER_SURVEY_OPEN_FAILED' } } : { success: true }
     if (channel === 'official-homepage:open') return homepageFails ? { success: false, failure: { code: 'OFFICIAL_HOMEPAGE_OPEN_FAILED' } } : { success: true }
     return undefined
   })
@@ -216,6 +219,23 @@ describe('设置里的关于与更新', () => {
     await click(button(go))
     expect(strip()!.querySelector('[role="alert"]')?.textContent).toBe(error)
     expect(localStorage.getItem('pagekin:starPrompt:clicked')).toBeNull()
+  })
+
+  it('问卷行常驻在 Star 条和检查更新之间，没有关闭按钮；打不开时说明原因', async () => {
+    await mount(<AboutSection />)
+    expect(rowTitles()).toEqual(['说说你怎么用书童', '检查更新'])
+    const row = host!.querySelector<HTMLElement>('.stage-set-row')!
+    expect(row.previousElementSibling).toBe(strip())
+    expect(row.textContent).toContain('13 道题，大约 2 分钟，在腾讯问卷里填。')
+    expect([...row.querySelectorAll('button')].map(node => node.textContent)).toEqual(['去填问卷'])
+    surveyFails = true
+    await click(button('去填问卷'))
+    expect(row.querySelector('[role="alert"]')?.textContent).toBe('无法打开问卷，请稍后重试。')
+    surveyFails = false
+    await click(button('去填问卷'))
+    expect(calls('user-survey:open')).toEqual([['user-survey:open'], ['user-survey:open']])
+    expect(localStorage.getItem('pagekin:survey:opened')).toBe('1')
+    expect(rowTitles()).toEqual(['说说你怎么用书童', '检查更新'])
   })
 
   it('更新已下载待重启时不再提供检查更新', async () => {

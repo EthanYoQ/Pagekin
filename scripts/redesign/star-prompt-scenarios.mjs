@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+
+import { FAKE_MODEL } from './fake-model.mjs'
+import * as stage from './pages/stage.mjs'
+import { contrastFailures, seedStageSample } from './scenarios.mjs'
+import { STAGE_SAMPLE, countUnits } from './stage-sample.mjs'
+
+const GITHUB = 'https://github.com/EthanYoQ/Pagekin'
+const SURVEY = 'https://wj.qq.com/s2/29043482/56dj'
+const STAR_TEXT = '如果书童帮到了你，请在 GitHub 点个 Star，这对我们意义重大'
+
+const foot = page => stage.spine(page).locator('.stage-spine-foot')
+export const starStrip = scope => scope.locator('.star-strip')
+const spineLines = page => foot(page).locator('.star-strip-text, .survey-prompt-text').allTextContents()
+
+export async function recordOpenedUrls(app) {
+  await app.evaluate(({ shell }) => {
+    globalThis.__driveOpened = []
+    shell.openExternal = async url => { globalThis.__driveOpened.push(url) }
+  })
+  return () => app.evaluate(() => globalThis.__driveOpened)
+}
+
+export async function contrastRatios(page, selectors) {
+  const ratios = await contrastFailures(page, selectors.map(selector => [selector, 22]), '[data-shell-presentation="stage"] ')
+  for (const selector of selectors) assert.ok(ratios.some(entry => entry.selector === selector), `量到 ${selector}`)
+  for (const entry of ratios) assert.ok(entry.ratio >= 4.5, `${entry.selector} 对比度 ${entry.ratio} 不到 4.5`)
+  return ratios.map(({ selector, text, ratio }) => ({ selector, text, ratio }))
+}
+
+const seedFinalized = (finalized, done = []) => context => seedStageSample(context, { totalChapters: 40, landOnChapter3: false,
+  beforeReload: async ({ page, invoke, path, session }) => {
+    const content = STAGE_SAMPLE.finalized[2]
+    const numbers = Array.from({ length: finalized - 2 }, (_, index) => index + 3)
+    for (const number of numbers.filter(number => number > STAGE_SAMPLE.titles.length)) {
+      assert.equal((await invoke(page, 'db:blueprint-upsert', { chapterNumber: number, title: `潮汐 ${number}`, role: '发展', purpose: '推进线索',
+        keyEvents: '林岚继续追查', characters: [] }, path, session)).success, true)
+    }
+    const imported = await invoke(page, 'db:draft-import-finalized-batch', { operationId: randomUUID(), chapters: numbers.map(number => ({
+      chapterNumber: number, title: STAGE_SAMPLE.titles[number - 1] ?? `潮汐 ${number}`, content, wordCount: countUnits(content) })) }, path, session)
+    assert.equal(imported.success, true, imported.failure?.code)
+    await page.evaluate(ids => { for (const id of ids) localStorage.setItem(`pagekin:spinePrompt:${id}`, '{"done":true}') }, done)
+  } })
+
+async function assertFinalized(page, finalized) {
+  assert.match(await stage.stageButton(page, '正文').innerText(), new RegExp(`${finalized} / 40 定稿`))
+}
+
+async function assertFootFits(page) {
+  const [spine, slot, settings] = await Promise.all([stage.spine(page), foot(page).locator(':scope > :first-child'),
+    foot(page).getByRole('button', { name: '设置', exact: true })].map(locator => locator.boundingBox()))
+  assert.ok(slot.x + slot.width <= spine.x + spine.width, '提示不超出左栏')
+  assert.ok(slot.y + slot.height <= settings.y, '提示在「设置」上面，不遮住它')
+}
+
+const surveyScenario = (name, finalized, done) => ({ model: false, setup: seedFinalized(finalized, done), run: async ({ app, page, shoot }) => {
+  const opened = await recordOpenedUrls(app)
+  await assertFinalized(page, finalized)
+  assert.deepEqual(await spineLines(page), [`写到第 ${finalized} 章了。想听听你是怎么用书童的：2 分钟问卷`])
+  await assertFootFits(page)
+  const contrast = await contrastRatios(page, ['.survey-prompt-text', '.survey-prompt-link'])
+  await shoot(`${name}-shown`)
+  await foot(page).getByRole('button', { name: '2 分钟问卷' }).click()
+  await foot(page).locator('.survey-prompt').waitFor({ state: 'detached' })
+  assert.deepEqual(await opened(), [SURVEY])
+  assert.equal(await page.evaluate(() => localStorage.getItem('pagekin:survey:opened')), '1')
+  return { contrast, opened: [SURVEY] }
+} })
+
+export const STAR_PROMPT_SCENARIOS = {
+  'star-model-test': { model: true, setup: seedStageSample, run: async ({ app, page, shoot }) => {
+    const opened = await recordOpenedUrls(app)
+    await stage.openSettings(page)
+    await page.getByRole('button', { name: `编辑「${FAKE_MODEL.name}」`, exact: true }).click()
+    await page.locator('select:has(option[value="openai-responses"])').selectOption('openai-responses')
+    const root = stage.root(page)
+    assert.equal(await starStrip(root).count(), 0, '还没测试时没有 Star 条')
+    const test = page.getByRole('button', { name: '测试连接', exact: true })
+    await test.click()
+    await page.getByText('连接成功', { exact: true }).waitFor({ state: 'visible', timeout: 60_000 })
+    await starStrip(root).scrollIntoViewIfNeeded()
+    assert.equal(await starStrip(root).locator('.star-strip-text').textContent(), STAR_TEXT)
+    const contrast = await contrastRatios(page, ['.star-strip-text', '.star-strip-go'])
+    await shoot('star-model-test-shown')
+    await page.getByText('连接成功', { exact: true }).waitFor({ state: 'detached' })
+    await starStrip(root).getByRole('button', { name: '去点 Star' }).click()
+    await starStrip(root).waitFor({ state: 'detached' })
+    assert.deepEqual(await opened(), [GITHUB])
+    await test.click()
+    await page.getByText('连接成功', { exact: true }).waitFor({ state: 'visible', timeout: 60_000 })
+    assert.equal(await starStrip(root).count(), 0, '点过之后再测试成功也不出现')
+    return { contrast, opened: [GITHUB] }
+  } },
+  'star-spine': { model: false, setup: seedFinalized(3), run: async context => {
+    const { page, shoot } = context
+    await assertFinalized(page, 3)
+    assert.deepEqual(await spineLines(page), [STAR_TEXT])
+    await assertFootFits(page)
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.stage-spine-foot .star-strip-star')).animationName), 'none', '左栏的星不转')
+    const contrast = await contrastRatios(page, ['.star-strip-text', '.star-strip-go'])
+    await shoot('star-spine-shown')
+    const launches = []
+    for (let launch = 2; launch <= 4; launch++) {
+      await context.restart()
+      await stage.openAfterRestart(context.page, STAGE_SAMPLE.name)
+      await assertFinalized(context.page, 3)
+      launches.push(await spineLines(context.page))
+    }
+    assert.deepEqual(launches, [[STAR_TEXT], [STAR_TEXT], []], '前 3 次启动出现，第 4 次不再出现')
+    return { contrast, launches: launches.map(lines => lines.length) }
+  } },
+  'star-survey-ch10': surveyScenario('star-survey-ch10', 10, ['star-ch3']),
+  'star-survey-ch30': surveyScenario('star-survey-ch30', 30, ['star-ch3', 'survey-ch10']),
+}

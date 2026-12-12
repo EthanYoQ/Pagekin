@@ -4,6 +4,7 @@ import type { ChapterRow, StageStatus } from '../../stores/navigation/stage-prog
 import { usePromptLedger } from './prompt-ledger'
 import { spinePrompt } from './spine-prompt'
 import StarPromptStrip from './StarPromptStrip'
+import SurveyPrompt from './SurveyPrompt'
 
 export default function SpinePrompt({ stages, chapters }: { stages: readonly StageStatus[]; chapters: readonly ChapterRow[] }) {
   const ledger = usePromptLedger()
@@ -17,5 +18,10 @@ export default function SpinePrompt({ stages, chapters }: { stages: readonly Sta
   }, [id, recordSpineShown])
 
   if (!id) return null
-  return <StarPromptStrip compact onEnd={() => ledger.endSpine(id)} />
+  const onEnd = () => ledger.endSpine(id)
+  switch (id) {
+    case 'star-ch3': return <StarPromptStrip compact onEnd={onEnd} />
+    case 'survey-ch10': return <SurveyPrompt key={id} chapter={10} onEnd={onEnd} />
+    case 'survey-ch30': return <SurveyPrompt key={id} chapter={30} onEnd={onEnd} />
+  }
 }

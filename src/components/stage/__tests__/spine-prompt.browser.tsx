@@ -57,6 +57,8 @@ const click = (name: string, within: Element = foot()) => act(async () => [...wi
   .find(button => button.textContent === name || button.getAttribute('aria-label') === name)!.click())
 const interfaceLanguage = (locale: InterfaceLocale) => useLocaleStore.setState({ interfaceLocale: locale, locale: locale === 'zh-CN' ? 'zh-CN' : 'en-US' })
 
+const Q10 = '写到第 10 章了。想听听你是怎么用书童的：2 分钟问卷'
+const Q30 = '写到第 30 章了。想听听你是怎么用书童的：2 分钟问卷'
 const STAR = '如果书童帮到了你，请在 GitHub 点个 Star，这对我们意义重大'
 
 beforeEach(() => {
@@ -146,6 +148,93 @@ describe('左栏底部的 Star 条', () => {
     expect(settings.top).toBeGreaterThanOrEqual(foot().querySelector('.star-strip')!.getBoundingClientRect().bottom)
     expect(settings.bottom).toBeLessThanOrEqual(spine.bottom)
     expect(host!.querySelector('.stage-chapters')!.getBoundingClientRect().height).toBeGreaterThan(60)
+  })
+})
+
+describe('左栏底部的问卷', () => {
+  const store = (id: string) => localStorage.setItem(`pagekin:spinePrompt:${id}`, '{"done":true}')
+  async function nextLaunch(finalized: number) {
+    await close()
+    relaunch()
+    await show(finalized)
+  }
+
+  it('一条结束后本次启动不再出别的，下次启动才出下一条', async () => {
+    await show(30)
+    expect(slot()).toEqual([STAR])
+    await click('关闭')
+    expect(slot()).toEqual([])
+    await nextLaunch(30)
+    expect(slot()).toEqual([Q10])
+    await click('关闭')
+    expect(slot()).toEqual([])
+    await nextLaunch(30)
+    expect(slot()).toEqual([Q30])
+    await click('关闭')
+    await nextLaunch(30)
+    expect(slot()).toEqual([])
+  })
+
+  it('左栏出着 Star 条时在关于页关掉，问卷也等到下次启动', async () => {
+    await show(10, { about: true })
+    expect(slot()).toEqual([STAR])
+    await click('关闭', host!.querySelector('.stage-set-rows')!)
+    expect(slot()).toEqual([])
+    await nextLaunch(10)
+    expect(slot()).toEqual([Q10])
+  })
+
+  it('点问卷链接只发固定请求；满 30 章也不再问', async () => {
+    store('star-ch3')
+    relaunch()
+    await show(10)
+    await click('2 分钟问卷')
+    expect(invoke.mock.calls).toEqual([['user-survey:open']])
+    expect(slot()).toEqual([])
+    await nextLaunch(30)
+    expect(slot()).toEqual([])
+  })
+
+  it('在关于页打开过问卷，满 30 章那条不再出现', async () => {
+    store('star-ch3')
+    store('survey-ch10')
+    relaunch()
+    await show(3, { about: true })
+    await click('去填问卷', host!.querySelector('.stage-set-rows')!)
+    expect(invoke.mock.calls.filter(([channel]) => channel === 'user-survey:open')).toEqual([['user-survey:open']])
+    await nextLaunch(30)
+    expect(slot()).toEqual([])
+  })
+
+  it('问卷打不开时说明原因并保留，能再点', async () => {
+    store('star-ch3')
+    relaunch()
+    opens = false
+    await show(10)
+    await click('2 分钟问卷')
+    expect(foot().querySelector('[role="alert"]')?.textContent).toBe('无法打开问卷，请稍后重试。')
+    expect(slot()).toEqual([Q10])
+    expect(localStorage.getItem('pagekin:survey:opened')).toBeNull()
+    opens = true
+    await click('2 分钟问卷')
+    expect(slot()).toEqual([])
+  })
+
+  it('有章节正在生成时不显示', async () => {
+    store('star-ch3')
+    relaunch()
+    await show(10, { running: true })
+    expect(slot()).toEqual([])
+    expect(localStorage.getItem('pagekin:spinePrompt:survey-ch10')).toBeNull()
+  })
+
+  it.each(['en-US', 'ja-JP'] as const)('%s 界面左栏和关于页都没有问卷入口', async locale => {
+    interfaceLanguage(locale)
+    store('star-ch3')
+    relaunch()
+    await show(30, { about: true })
+    expect(slot()).toEqual([])
+    expect(host!.querySelectorAll('.stage-set-rows > .stage-set-row')).toHaveLength(0)
   })
 })
 
