@@ -137,6 +137,18 @@ describe('review and revision generation through the actual owner and SQLite', (
     legacyThreadCoverage = false
     expect(f.prepare(operation).context.frozenGoals.coverage).toBe('complete')
     expect(f.owner.readReviewRevisionRecovery(request.handle)).toMatchObject({ sourceStatus: 'current', canResume: true })
+    f.owner.suspendForProjectClose()
+    const reopened = f.reopenStorage()
+    try {
+      const resumed = await reopened.resume(request.handle)
+      const recovery = reopened.readReviewRevisionRecovery(resumed.handle)
+      expect(recovery).toMatchObject({ sourceStatus: 'current', canResume: true })
+      const saved = operation === 'review-chapter'
+        ? reopened.commitReview({ contextId: recovery.contextId!, handle: resumed.handle, artifact: request.artifact })
+        : reopened.commitRevision({ contextId: recovery.contextId!, handle: resumed.handle,
+          expectedCompositionHash: reopened.composeVisible(resumed.handle, [request.artifact.artifactId], textHash(revisedProse), 'visible-append-v1').textHash })
+      expect(reopened.readReviewRevisionRecovery(resumed.handle).saved).toEqual(saved)
+    } finally { reopened.suspendForProjectClose() }
   })
   it.each([
     ['上下文哈希', '$.sourceManifest.reviewRevisionContextHash', textHash('别的上下文')],
