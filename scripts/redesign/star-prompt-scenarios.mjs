@@ -109,6 +109,15 @@ export const STAR_PROMPT_SCENARIOS = {
     assert.deepEqual(await starMotion(page), { normal: 'none', reduced: 'none' }, '左栏的星不转')
     const contrast = await contrastRatios(page, ['.star-strip-text', '.star-strip-go'])
     await shoot('star-spine-shown')
+    const { width, height } = page.viewportSize()
+    for (const [low, shown] of [[512, 0], [720, 1]]) {
+      await page.setViewportSize({ width: 819, height: low })
+      await page.waitForFunction(count => document.querySelectorAll('.stage-spine-foot .star-strip').length === count, shown)
+      const settings = await foot(page).getByRole('button', { name: '设置', exact: true }).boundingBox()
+      assert.ok(settings.y + settings.height <= low, `窗口高 ${low} 时「设置」完整可见`)
+      await shoot(`star-spine-height-${low}`)
+    }
+    await page.setViewportSize({ width, height })
     const starts = () => context.page.evaluate(() => JSON.parse(localStorage.getItem('pagekin:spinePrompt:star-ch3')).starts)
     const firstLaunch = await starts()
     assert.equal(firstLaunch.length, 1)

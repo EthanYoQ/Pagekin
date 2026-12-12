@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cdp } from 'vitest/browser'
+import { cdp, page } from 'vitest/browser'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
@@ -43,7 +43,7 @@ async function show(finalized: number, { running = false, about = false, rows = 
   if (!root) {
     host = document.createElement('div')
     host.className = 'paper-ink stage-shell'
-    host.style.cssText = 'height: 584px; width: 1024px; display: flex;'
+    host.style.cssText = 'height: calc(100vh - 46px); width: 1024px; display: flex; flex-direction: row;'
     document.body.append(host)
     root = createRoot(host)
   }
@@ -68,7 +68,8 @@ const Q10 = '写到第 10 章了。想听听你是怎么用书童的：2 分钟�
 const Q30 = '写到第 30 章了。想听听你是怎么用书童的：2 分钟问卷'
 const STAR = '如果书童帮到了你，请在 GitHub 点个 Star，这对我们意义重大'
 
-beforeEach(() => {
+beforeEach(async () => {
+  await page.viewport(1280, 900)
   resetPromptLedger()
   opens = true
   invoke.mockReset().mockImplementation(async channel => channel === 'update:get-state'
@@ -153,7 +154,8 @@ describe('左栏底部的 Star 条', () => {
     }
   })
 
-  it.each(['zh-CN', 'en-US', 'ja-JP'] as const)('%s 最小窗口、打不开报错时：条不超出左栏，「设置」完整可见，章节列表还在', async locale => {
+  it.each(['zh-CN', 'en-US', 'ja-JP'] as const)('%s 能显示提示的最矮窗口、打不开报错时：条不超出左栏，「设置」完整可见，章节列表还在', async locale => {
+    await page.viewport(1024, 720)
     interfaceLanguage(locale)
     opens = false
     await show(3)
@@ -163,8 +165,26 @@ describe('左栏底部的 Star 条', () => {
     for (const node of foot().querySelectorAll('*')) expect(node.getBoundingClientRect().right).toBeLessThanOrEqual(spine.right)
     const settings = foot().lastElementChild!.getBoundingClientRect()
     expect(settings.top).toBeGreaterThanOrEqual(foot().querySelector('.star-strip')!.getBoundingClientRect().bottom)
-    expect(settings.bottom).toBeLessThanOrEqual(spine.bottom)
+    expect(settings.bottom).toBeLessThanOrEqual(host!.getBoundingClientRect().bottom)
     expect(host!.querySelector('.stage-chapters')!.getBoundingClientRect().height).toBeGreaterThan(60)
+  })
+})
+
+describe('窗口很矮时', () => {
+  it.each([512, 640, 719])('窗口高 %i 像素：不显示提示，也不算出现过，「设置」完整可见', async height => {
+    await page.viewport(819, height)
+    await show(3)
+    expect(slot()).toEqual([])
+    expect(localStorage.getItem('pagekin:spinePrompt:star-ch3')).toBeNull()
+    expect(foot().lastElementChild!.getBoundingClientRect().bottom).toBeLessThanOrEqual(host!.getBoundingClientRect().bottom)
+  })
+
+  it('窗口拉高后提示出现', async () => {
+    await page.viewport(819, 512)
+    await show(3)
+    expect(slot()).toEqual([])
+    await act(async () => page.viewport(819, 720))
+    await vi.waitFor(() => expect(slot()).toEqual([STAR]))
   })
 })
 
