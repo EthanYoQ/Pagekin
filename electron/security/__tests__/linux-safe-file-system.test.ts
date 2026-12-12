@@ -48,6 +48,7 @@ linuxOnly('Linux 安全文件层', () => {
       await expect(system().exists(capability('nested/data.txt'))).rejects.toThrow(/^SECURE_FS_INVALID_PATH$/)
       await expect(system().writeTextAtomically(capability('nested/data.txt'), 'x', undefined))
         .rejects.toThrow(/^SECURE_FS_INVALID_PATH$/)
+      expect(fs.readFileSync(path.join(outside, 'data.txt'), 'utf8')).toBe('outside')
     } finally {
       fs.rmSync(outside, { recursive: true, force: true })
     }
@@ -65,10 +66,15 @@ linuxOnly('Linux 安全文件层', () => {
 
   it('根目录被替换后拒绝写入', async () => {
     const stale = capability('chapter.txt')
-    fs.rmSync(root, { recursive: true, force: true })
+    const moved = `${root}-old`
+    fs.renameSync(root, moved)
     fs.mkdirSync(root)
-    await expect(system().writeTextAtomically(stale, 'x', undefined)).rejects.toThrow(/^SECURE_FS_ROOT_CHANGED$/)
-    expect(fs.readdirSync(root).filter(name => name.startsWith('.pagekin-'))).toEqual([])
+    try {
+      await expect(system().writeTextAtomically(stale, 'x', undefined)).rejects.toThrow(/^SECURE_FS_ROOT_CHANGED$/)
+      expect(fs.readdirSync(root).filter(name => name.startsWith('.pagekin-'))).toEqual([])
+    } finally {
+      fs.rmSync(moved, { recursive: true, force: true })
+    }
   })
 
   it('写入保留目标文件的权限位', async () => {

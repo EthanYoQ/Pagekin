@@ -11,10 +11,10 @@ cd packaging/pacman
 makepkg -s
 
 # 固定到某个提交（可复现构建）
-PAGKIN_REF=commit=<提交哈希> makepkg -s
+PAGKIN_REF=commit=2b4af73 makepkg -s
 
 # 从本机已有克隆构建（更快；需先 git clone 并保留 .git）
-PAGKIN_REPO_URL=git+file:///path/to/Pagekin PAGKIN_REF=commit=<提交哈希> makepkg -s
+PAGKIN_REPO_URL=git+file:///path/to/Pagekin PAGKIN_REF=commit=2b4af73 makepkg -s
 ```
 
 网络较慢时可在调用前导出镜像变量，构建过程会继承：
