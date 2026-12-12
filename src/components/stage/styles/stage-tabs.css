@@ -42,10 +42,6 @@
   transition: transform var(--dur-fast) var(--ease);
 }
 
-.stage-tab[data-dragging] {
-  transition: none;
-}
-
 .stage-tab:hover {
   color: var(--ink-2);
 }
@@ -58,6 +54,11 @@
   box-shadow: 0 0 0 1px var(--rule);
   clip-path: inset(-1px -1px 0 -1px);
   color: var(--ink);
+}
+
+.stage-tab[data-dragging] {
+  z-index: 2;
+  transition: none;
 }
 
 .stage-tab-label {

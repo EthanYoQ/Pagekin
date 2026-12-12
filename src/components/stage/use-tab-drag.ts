@@ -6,10 +6,10 @@ const DRAG_THRESHOLD = 5
 const EDGE_ZONE = 32
 const EDGE_SPEED = 1.4
 
-type Press = { pointerId: number; tabId: string; startX: number }
+type Press = { pointerId: number; tabId: string; startX: number; grab: number }
 type Gesture =
   | Press & { phase: 'pressed' }
-  | Press & { phase: 'dragging'; tab: HTMLElement; x: number; leftmost: number; rightmost: number; grab: number; target: number; stop: () => void }
+  | Press & { phase: 'dragging'; tab: HTMLElement; x: number; leftmost: number; rightmost: number; target: number; stop: () => void }
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
 const tabsOf = (strip: HTMLElement) => [...strip.children] as HTMLElement[]
@@ -101,7 +101,7 @@ export function useTabDrag({ tabIds, onSelect, onMove }: {
     window.addEventListener('keydown', onKeyDown, true)
     gesture.current = {
       ...press, phase: 'dragging', tab, x, leftmost: Math.min(press.startX, x), rightmost: Math.max(press.startX, x),
-      grab: press.startX - tab.getBoundingClientRect().left, target: tabsOf(list).indexOf(tab),
+      target: tabsOf(list).indexOf(tab),
       stop: () => {
         cancelAnimationFrame(frame)
         window.removeEventListener('keydown', onKeyDown, true)
@@ -150,7 +150,10 @@ export function useTabDrag({ tabIds, onSelect, onMove }: {
       onPointerDown: (event: PointerEvent<HTMLElement>) => {
         if (event.pointerType !== 'mouse' || event.button !== 0) return
         event.currentTarget.setPointerCapture(event.pointerId)
-        gesture.current = { phase: 'pressed', pointerId: event.pointerId, tabId, startX: event.clientX }
+        gesture.current = {
+          phase: 'pressed', pointerId: event.pointerId, tabId, startX: event.clientX,
+          grab: event.clientX - event.currentTarget.parentElement!.getBoundingClientRect().left,
+        }
         onSelect(tabId)
       },
       onPointerMove: onPointer,
