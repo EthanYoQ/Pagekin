@@ -156,7 +156,7 @@ export function classifyFindingEvidenceChange(source: string, merged: string,
 }
 
 function parseRecheckItems(content: string, reportVersion: ReviewReportVersion,
-  version: ReviewCycleRecheckVersion): { summary: string; items: ReviewCycleRecheckModelItem[] } | null {
+  { version, findings }: Pick<ReviewCycleRecheckContext, 'version' | 'findings'>): { summary: string; items: ReviewCycleRecheckModelItem[] } | null {
   try {
     const trimmed = content.trim()
     const fenced = /^```json[ \t]*\r?\n([\s\S]*?)\r?\n```$/iu.exec(trimmed)
@@ -164,6 +164,8 @@ function parseRecheckItems(content: string, reportVersion: ReviewReportVersion,
       : extractSingleCompleteJsonObject(content, true)) as Record<string, unknown>
     if (!parsed || Array.isArray(parsed) || Object.keys(parsed).some(key => !['summary', 'items'].includes(key))
       || typeof parsed.summary !== 'string' || !parsed.summary.trim() || !Array.isArray(parsed.items)) return null
+    const avoidTargets = new Map(findings.filter(finding => AVOID_TARGET.test(finding.targetId))
+      .map(finding => [finding.findingId, finding.targetId]))
     const items: ReviewCycleRecheckModelItem[] = []
     for (const item of parsed.items) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return null
@@ -172,7 +174,8 @@ function parseRecheckItems(content: string, reportVersion: ReviewReportVersion,
         || typeof row.findingId !== 'string' || !row.findingId.trim()
         || typeof row.targetId !== 'string' || !row.targetId.trim()
         || typeof row.resolved !== 'boolean' || typeof row.evidenceQuote !== 'string'
-        || !row.evidenceQuote.trim() && !(recheckResolvedAvoidMayOmitQuote(version) && row.resolved && AVOID_TARGET.test(row.targetId))
+        || !row.evidenceQuote.trim() && !(recheckResolvedAvoidMayOmitQuote(version) && row.resolved
+          && avoidTargets.get(row.findingId) === row.targetId)
         || typeof row.reason !== 'string' || !row.reason.trim()) return null
       items.push({ findingId: row.findingId, targetId: row.targetId, resolved: row.resolved,
         evidenceQuote: row.evidenceQuote.trim() ? row.evidenceQuote : '', reason: row.reason })
@@ -187,7 +190,7 @@ export function recheckCommitPolicy(context: ReviewCycleRecheckContext): ReviewC
 
 export function buildReviewCycleRecheckReport(content: string, merged: string,
   context: ReviewCycleRecheckContext, uiLocale: 'zh-CN' | 'en-US', reportVersion: ReviewReportVersion = 2): ReviewCycleRecheckReport {
-  const parsed = parseRecheckItems(content, reportVersion, context.version)
+  const parsed = parseRecheckItems(content, reportVersion, context)
   const counts = new Map<string, number>()
   for (const item of parsed?.items ?? []) counts.set(item.findingId, (counts.get(item.findingId) ?? 0) + 1)
   const items: Array<Record<string, unknown>> = []
