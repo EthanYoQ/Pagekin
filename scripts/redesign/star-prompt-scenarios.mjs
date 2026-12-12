@@ -110,8 +110,8 @@ export const STAR_PROMPT_SCENARIOS = {
     const contrast = await contrastRatios(page, ['.star-strip-text', '.star-strip-go'])
     await shoot('star-spine-shown')
     const { width, height } = page.viewportSize()
-    for (const [low, shown] of [[512, 0], [720, 1]]) {
-      await page.setViewportSize({ width: 819, height: low })
+    for (const [low, shown] of [[640, 0], [660, 1], [672, 1], [900, 1]]) {
+      await page.setViewportSize({ width: 1024, height: low })
       await page.waitForFunction(count => document.querySelectorAll('.stage-spine-foot .star-strip').length === count, shown)
       const settings = await foot(page).getByRole('button', { name: '设置', exact: true }).boundingBox()
       assert.ok(settings.y + settings.height <= low, `窗口高 ${low} 时「设置」完整可见`)
@@ -128,12 +128,40 @@ export const STAR_PROMPT_SCENARIOS = {
     const launches = []
     for (let launch = 2; launch <= 4; launch++) {
       await context.restart()
+      if (launch === 2) await context.page.setViewportSize({ width: 1024, height: 640 })
       await stage.openAfterRestart(context.page, STAGE_SAMPLE.name)
       await assertFinalized(context.page, 3)
+      if (launch === 2) {
+        assert.deepEqual(await spineLines(context.page), [], '窗口高 640 时不显示')
+        assert.deepEqual(await starts(), firstLaunch, '没显示就不算出现过')
+        await context.page.setViewportSize({ width, height })
+        await starStrip(foot(context.page)).waitFor({ state: 'visible' })
+      }
       launches.push(await spineLines(context.page))
     }
     assert.deepEqual(launches, [[STAR_TEXT], [STAR_TEXT], []], '前 3 次启动出现，第 4 次不再出现')
     return { contrast, launches: launches.map(lines => lines.length) }
+  } },
+  'star-spine-open-failed': { model: false, setup: seedFinalized(3), run: async ({ app, page, shoot }) => {
+    await app.evaluate(({ shell }) => { shell.openExternal = async () => { throw new Error('no browser') } })
+    await page.setViewportSize({ width: 1024, height: 660 })
+    const strip = starStrip(foot(page))
+    await strip.waitFor({ state: 'visible' })
+    const before = (await strip.boundingBox()).height
+    await strip.getByRole('button', { name: '去点 Star' }).click()
+    await strip.getByRole('alert').waitFor({ state: 'visible' })
+    assert.equal(await strip.getByRole('alert').textContent(), '无法打开书童的 GitHub 页面，请稍后重试。')
+    assert.equal(await strip.locator('.star-strip-text').count(), 0, '原因占用那句话的位置')
+    assert.ok((await strip.boundingBox()).height <= before, '打不开时提示不变高')
+    await assertFootFits(page)
+    const contrast = await contrastRatios(page, ['.star-strip-error'])
+    await shoot('star-spine-open-failed-shown')
+    const opened = await recordOpenedUrls(app)
+    await strip.getByRole('button', { name: '去点 Star' }).click()
+    await strip.waitFor({ state: 'detached' })
+    assert.deepEqual(await opened(), [GITHUB])
+    assert.equal(await page.evaluate(() => localStorage.getItem('pagekin:starPrompt:clicked')), '1')
+    return { contrast, opened: [GITHUB] }
   } },
   'star-survey-ch10': surveyScenario('star-survey-ch10', 10, ['star-ch3']),
   'star-survey-ch30': surveyScenario('star-survey-ch30', 30, ['star-ch3', 'survey-ch10']),
