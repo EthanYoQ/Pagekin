@@ -1,6 +1,6 @@
 # Pagekin pacman 打包
 
-从源码构建 Arch Linux 的 `.pkg.tar.zst` 安装包。默认固定到已审查的提交 `2b4af73`；可用 `PAGKIN_REPO_URL` / `PAGKIN_REF` 覆盖为本地仓库或其他提交。
+从源码构建 Arch Linux 的 `.pkg.tar.zst` 安装包。默认固定到已审查的提交 `3b96010`；可用 `PAGKIN_REPO_URL` / `PAGKIN_REF` 覆盖为本地仓库或其他提交。
 
 ## 构建
 
@@ -11,10 +11,10 @@ cd packaging/pacman
 makepkg -s
 
 # 固定到某个提交（可复现构建）
-PAGKIN_REF=commit=2b4af73 makepkg -s
+PAGKIN_REF=commit=3b96010 makepkg -s
 
 # 从本机已有克隆构建（更快；需先 git clone 并保留 .git）
-PAGKIN_REPO_URL=git+file:///path/to/Pagekin PAGKIN_REF=commit=2b4af73 makepkg -s
+PAGKIN_REPO_URL=git+file:///path/to/Pagekin PAGKIN_REF=commit=3b96010 makepkg -s
 ```
 
 网络较慢时可在调用前导出镜像变量，构建过程会继承：

@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { listTemporaryDirectory } from '../../../test/helpers/temporary-directory'
 import {
   captureSecureRootIdentity,
   createSecureFileSystem,
@@ -60,7 +61,7 @@ linuxOnly('Linux 安全文件层', () => {
       throw new Error('lease-revalidation-rejected')
     })).rejects.toThrow('lease-revalidation-rejected')
     expect(fs.readFileSync(target, 'utf8')).toBe('old content')
-    expect(fs.readdirSync(root).filter(name => name.startsWith('.pagekin-') && name.endsWith('.tmp'))).toEqual([])
+    expect(listTemporaryDirectory(root).map(entry => entry.name).filter(name => name.startsWith('.pagekin-') && name.endsWith('.tmp'))).toEqual([])
   })
 
   it('根目录被替换后拒绝写入', async () => {
@@ -70,7 +71,7 @@ linuxOnly('Linux 安全文件层', () => {
     fs.mkdirSync(root)
     try {
       await expect(system().writeTextAtomically(stale, 'x', undefined)).rejects.toThrow(/^SECURE_FS_ROOT_CHANGED$/)
-      expect(fs.readdirSync(root).filter(name => name.startsWith('.pagekin-'))).toEqual([])
+      expect(listTemporaryDirectory(root).map(entry => entry.name).filter(name => name.startsWith('.pagekin-'))).toEqual([])
     } finally {
       fs.rmSync(moved, { recursive: true, force: true })
     }

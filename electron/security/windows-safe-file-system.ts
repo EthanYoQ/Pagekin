@@ -583,8 +583,13 @@ async function linuxAtomicWrite(
       try { await beforeReplace?.() } catch (error) { guardRejected = true; throw error }
       await fsp.rename(temporary, target)
       committed = true
-      const directory = await fsp.open(parentReal, fsConstants.O_RDONLY)
-      try { await directory.sync() } finally { await directory.close() }
+      try {
+        const directory = await fsp.open(parentReal, fsConstants.O_RDONLY)
+        try { await directory.sync() } finally { await directory.close() }
+      } catch (error) {
+        // 目标已被替换：不能声称“未提交”，按未知处理。
+        throw atomicWriteError(error, 'unknown')
+      }
     }
     return { ok: true }
   } catch (error) {
