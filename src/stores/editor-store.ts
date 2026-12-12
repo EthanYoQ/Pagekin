@@ -122,6 +122,7 @@ interface EditorState {
   setKnowledgeDraft: (tabId: string, draft: KnowledgeDraft) => void
   closeTab: (tabId: string) => void
   setActiveTab: (tabId: string) => void
+  moveTab: (tabId: string, index: number) => void
   updateTabContent: (tabId: string, content: string) => void
   syncTabContent: (tabId: string, content: string) => void
   markTabSaved: (tabId: string, savedContent?: string) => void
@@ -342,6 +343,14 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
 
   setActiveTab: (tabId) => {
     set({ activeTabId: tabId })
+  },
+
+  moveTab: (tabId, index) => {
+    const { tabs } = get()
+    const moved = tabs.find(tab => tab.id === tabId)
+    if (!moved || !tabs[index] || tabs[index] === moved) return
+    const others = tabs.filter(tab => tab !== moved)
+    set({ tabs: [...others.slice(0, index), moved, ...others.slice(index)] })
   },
 
   updateTabContent: (tabId, content) => {

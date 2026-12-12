@@ -68,10 +68,11 @@ const middle = (element: Element) => {
 }
 
 async function mouse(type: 'mousePressed' | 'mouseMoved' | 'mouseReleased', x: number, y: number, button: 'left' | 'right' = 'left') {
-  const frame = window.frameElement?.getBoundingClientRect()
+  const frame = window.frameElement!.getBoundingClientRect()
+  const scale = frame.width / innerWidth
   await act(async () => {
     await cdp().send('Input.dispatchMouseEvent', {
-      type, x: x + (frame?.left ?? 0), y: y + (frame?.top ?? 0), button, clickCount: 1,
+      type, x: frame.left + x * scale, y: frame.top + y * scale, button, clickCount: 1,
       buttons: type === 'mouseReleased' ? 0 : button === 'left' ? 1 : 2,
     })
   })
@@ -112,8 +113,9 @@ describe('拖动标签调整顺序', () => {
     await moveTo(middle(label('丙')).x)
     expect(box('甲').left - before.甲.left, '跟着指针走了同样的距离').toBeCloseTo(held!.x - start, 0)
     expect(box('甲').top, '只水平移动').toBeCloseTo(before.甲.top, 0)
-    await expect.poll(() => Math.round(before.乙.left - box('乙').left), '乙让出一个甲的宽度').toBe(Math.round(before.甲.width + 2))
-    expect(Math.round(before.丙.left - box('丙').left)).toBe(Math.round(before.甲.width + 2))
+    expect(order(), '松手前不改顺序').toBe('甲乙丙丁')
+    await settled()
+    for (const id of ['乙', '丙']) expect(before[id].left - box(id).left, `${id}让出一个甲的宽度`).toBeCloseTo(before.甲.width + 2, 0)
     expect(box('丁').left, '没越过的不动').toBeCloseTo(before.丁.left, 0)
 
     await moveTo(1270)
@@ -140,6 +142,7 @@ describe('拖动标签调整顺序', () => {
     expect(order()).toBe('丙甲乙丁')
     expect(selected()).toBe('丙页')
 
+    await settled()
     await press(label('乙'))
     const home = box('乙').left
     await moveTo(held!.x + 3)
@@ -157,7 +160,7 @@ describe('拖动标签调整顺序', () => {
     await release()
     expect(selected()).toBe('戊页')
 
-    await userEvent.click(label('甲'))
+    await act(async () => userEvent.click(label('甲')))
     expect(selected(), '下一次点击照常切换').toBe('甲页')
   })
 
@@ -315,7 +318,7 @@ describe('拖动标签调整顺序', () => {
   })
 
   it('Ctrl+Shift+PageUp、PageDown 把焦点所在的标签移一位，到头不动，焦点跟着它', async () => {
-    await render(four(), '乙')
+    await render(four().map((tab, index) => ({ ...tab, id: `tab-${index}` })), 'tab-1')
     const step = (key: 'PageUp' | 'PageDown') => act(async () => userEvent.keyboard(`{Control>}{Shift>}{${key}}{/Shift}{/Control}`))
     label('乙').focus()
     for (const [key, expected] of [
@@ -343,7 +346,7 @@ describe('拖动标签调整顺序', () => {
     expect(useEditorStore.getState().tabs.at(-1)).toMatchObject({ id: '甲', dirty: true, content: '甲' })
     expect(closeButton('甲').getAttribute('aria-label')).toContain('有未保存的修改')
 
-    await userEvent.click(label('丙'))
+    await act(async () => userEvent.click(label('丙')))
     await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="标签操作"]')!.click())
     const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
     expect(items.slice(0, 4).map(item => item.textContent)).toEqual(['乙页', '丙页（当前）', '丁页', '甲页'])
@@ -357,7 +360,7 @@ describe('拖动标签调整顺序', () => {
     const swap = async () => {
       await press(label('甲'))
       const { x, y } = held!
-      const past = middle(label('丁')).x
+      const past = middle(label('丙')).x
       await mouse('mouseMoved', x + 20, y)
       await mouse('mouseMoved', past, y)
       held = { x: past, y }
