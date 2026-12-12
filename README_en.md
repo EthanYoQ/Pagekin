@@ -74,7 +74,7 @@ No model yet? [Try a two-chapter manuscript](https://www.orz.md/en/ai-novel-writ
 
 **Is Pagekin free?** Yes, it is open source under GPL-3.0. You pay your model provider directly for cloud models; local models with Ollama cost nothing.
 
-**Is my writing uploaded?** Your books are stored on your computer. Steps that need a model, such as drafting and review, send the relevant text to the model service you configured. To write offline, keep the default, stage, retrieval, and reranking models on your computer or LAN; with no retrieval or reranking model, search uses local full-text search and needs no network. See [Data and privacy](docs/guide/faq.en.md).
+**Is my writing uploaded?** Your books are stored on your computer. Steps that need a model, such as drafting and review, send the relevant text to the model service you configured. To write offline, keep the default, stage, retrieval, and reranking models on your computer or LAN; with no retrieval or reranking model, search uses local full-text search and needs no network. The Chinese interface sends anonymous usage statistics once a week, without any of your writing, and you can turn this off in Settings. See [Data and privacy](docs/guide/faq.en.md).
 
 **How long can a novel be? Will it contradict itself?** You set the chapter count; there is no fixed limit. Each chapter gets only its blueprint, characters, worldbuilding, earlier summaries, the previous chapter, and due story threads. Character state is read for that chapter. Once a character timeline exists, "AI check" compares saved, unfinalized blueprints with it.
 

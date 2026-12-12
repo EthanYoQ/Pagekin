@@ -133,6 +133,10 @@ Appearance offers light and dark. The interface is available in Chinese, English
 
 ![Single-chapter view in the dark theme](../assets/readme/screens/en/chapter-dark.webp)
 
+### Anonymous usage statistics: see them or turn them off
+
+Once a week, the Chinese interface sends which features you used and how many chapters you finalized. For new users it also sends progress through setup and first writing. It never sends your writing, book titles, prompts, file paths, or API keys. Under Settings → About & updates you can see exactly what will be sent next and turn it off at any time. For the full list, see [Does Pagekin collect usage data?](faq.en.md#does-pagekin-collect-usage-data)
+
 Try the [fiction workbench](../examples/fiction-workbench/README.md) with a scene of your own. Each exercise runs locally: check chapter headings, trace a missing handoff, compare drafts, or verify an exported table of contents. You can also [compare two lines of narration with a local Ollama model’s rewrite](https://www.orz.md/en/ai-novel-writer/#ollama-proof), or follow the [English first-use guide with real screenshots](https://www.orz.md/en/ai-novel-writer/#demo).
 
 If Pagekin helps, star it on [the repository page](https://github.com/EthanYoQ/Pagekin).
