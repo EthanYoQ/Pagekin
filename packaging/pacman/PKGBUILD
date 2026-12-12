@@ -16,7 +16,7 @@ depends=(
 makedepends=('git' 'nodejs>=22.15.0' 'npm')
 options=('!strip' '!debug')
 source=(
-  "pagekin::${PAGKIN_REPO_URL:-git+https://github.com/EthanYoQ/Pagekin}#${PAGKIN_REF:-branch=master}"
+  "pagekin::${PAGKIN_REPO_URL:-git+https://github.com/EthanYoQ/Pagekin}#${PAGKIN_REF:-commit=2b4af73}"
   'pagekin.desktop'
 )
 sha256sums=('SKIP' 'SKIP')

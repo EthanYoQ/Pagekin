@@ -60,6 +60,15 @@ linuxOnly('Linux 安全文件层', () => {
       throw new Error('lease-revalidation-rejected')
     })).rejects.toThrow('lease-revalidation-rejected')
     expect(fs.readFileSync(target, 'utf8')).toBe('old content')
+    expect(fs.readdirSync(root).filter(name => name.startsWith('.pagekin-') && name.endsWith('.tmp'))).toEqual([])
+  })
+
+  it('根目录被替换后拒绝写入', async () => {
+    const stale = capability('chapter.txt')
+    fs.rmSync(root, { recursive: true, force: true })
+    fs.mkdirSync(root)
+    await expect(system().writeTextAtomically(stale, 'x', undefined)).rejects.toThrow(/^SECURE_FS_ROOT_CHANGED$/)
+    expect(fs.readdirSync(root).filter(name => name.startsWith('.pagekin-'))).toEqual([])
   })
 
   it('写入保留目标文件的权限位', async () => {

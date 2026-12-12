@@ -539,10 +539,10 @@ async function linuxRead(handle: fsp.FileHandle, limit: number): Promise<Buffer>
 
 async function linuxAtomicWrite(
   rootReal: string,
+  rootIdentity: SecureRootIdentity,
   target: string,
   buffer: Buffer,
   beforeReplace: (() => void | Promise<void>) | undefined,
-  timeoutMs: number,
 ): Promise<HelperResponse> {
   const fail = (code: string): HelperResponse => ({ ok: false, code })
   const parent = path.dirname(target)
@@ -550,13 +550,12 @@ async function linuxAtomicWrite(
   let staged: fsp.FileHandle | undefined
   let committed = false
   let guardRejected = false
-  let timerCancel: () => void = () => {}
-  const timer = new Promise<never>((_resolve, reject) => {
-    const id = setTimeout(() => reject(new Error('SECURE_FS_HELPER_TIMEOUT')), timeoutMs)
-    timerCancel = () => { clearTimeout(id) }
-  })
+  // Node fs 操作无法取消：不用 Promise.race 制造“已超时但仍会提交”的窗口。
   try {
-    await Promise.race([(async () => {
+    {
+      const currentIdentity = captureSecureRootIdentity(rootReal)
+      if (currentIdentity.volumeSerialNumber !== rootIdentity.volumeSerialNumber
+        || currentIdentity.fileIndex !== rootIdentity.fileIndex) throw new Error('SECURE_FS_ROOT_CHANGED')
       // 目录必须已解析且位于根目录内；写入不能穿越符号链接。
       const parentReal = await fsp.realpath(parent)
       const parentRelative = path.relative(rootReal, parentReal)
@@ -585,40 +584,27 @@ async function linuxAtomicWrite(
       committed = true
       const directory = await fsp.open(parentReal, fsConstants.O_RDONLY)
       try { await directory.sync() } finally { await directory.close() }
-    })(), timer])
+    }
     return { ok: true }
   } catch (error) {
-    if (guardRejected) throw error
     if (temporary && !committed) await fsp.rm(temporary, { force: true }).catch(() => undefined)
     if (staged) await staged.close().catch(() => undefined)
+    if (guardRejected) throw error
     const code = error instanceof Error && /^SECURE_FS_[A-Z0-9_]+$/.test(error.message)
       ? error.message
       : linuxErrorCode(error, 'SECURE_FS_WRITE_FAILED')
     return fail(code)
-  } finally {
-    timerCancel()
   }
 }
 
 /** Linux 上的安全文件操作：在已校验 capability 的范围内使用 Node fs 完成。 */
-async function invokeLinux(request: HelperRequest, timeoutMs: number): Promise<HelperResponse> {
-  const fail = (code: string): HelperResponse => ({ ok: false, code })
-  let cancelTimer: () => void = () => {}
-  const timer = new Promise<never>((_resolve, reject) => {
-    const id = setTimeout(() => reject(new Error('SECURE_FS_HELPER_TIMEOUT')), timeoutMs)
-    cancelTimer = () => clearTimeout(id)
-  })
-  try {
-    return await Promise.race([linuxInvokeCore(request, timeoutMs), timer])
-  } catch (error) {
-    if (error instanceof Error && /^SECURE_FS_[A-Z0-9_]+$/.test(error.message)) return fail(error.message)
-    return fail('SECURE_FS_HELPER_FAILED')
-  } finally {
-    cancelTimer()
-  }
+async function invokeLinux(request: HelperRequest): Promise<HelperResponse> {
+  // Node fs 无法取消在途操作；用 Promise.race 制造超时会让调用方收到失败而底层仍可能提交。
+  // 这里保持等待，实际超时由 Electron IPC 层与操作本身的失败处理负责。
+  return linuxInvokeCore(request)
 }
 
-async function linuxInvokeCore(request: HelperRequest, timeoutMs: number): Promise<HelperResponse> {
+async function linuxInvokeCore(request: HelperRequest): Promise<HelperResponse> {
   const fail = (code: string): HelperResponse => ({ ok: false, code })
   try {
     if (!request || typeof request.rootPath !== 'string' || typeof request.relativePath !== 'string') {
@@ -653,7 +639,7 @@ async function linuxInvokeCore(request: HelperRequest, timeoutMs: number): Promi
         if (typeof request.contentBase64 !== 'string') return fail('SECURE_FS_INVALID_OPERATION')
         const buffer = Buffer.from(request.contentBase64, 'base64')
         if (buffer.length > MAX_TEXT_BYTES) return fail('SECURE_FS_FILE_TOO_LARGE')
-        return linuxAtomicWrite(rootReal, target, buffer, undefined, timeoutMs)
+        return linuxAtomicWrite(rootReal, request.rootIdentity, target, buffer, undefined)
       }
       case 'rename': {
         if (typeof request.targetRelativePath !== 'string') return fail('SECURE_FS_INVALID_OPERATION')
@@ -763,7 +749,7 @@ export function createSecureFileSystem(
     if (!existsSync(helperPath)) throw secureError('SECURE_FS_HELPER_UNAVAILABLE')
     return helperPath
   }
-  const invoke = options.invoke ?? (linuxFallback ? (request: HelperRequest) => invokeLinux(request, timeoutMs) : (request: HelperRequest) => {
+  const invoke = options.invoke ?? (linuxFallback ? invokeLinux : (request: HelperRequest) => {
     const supportedPlatform = securePlatform()
     return invokeBundledHelper(request, supportedPlatform, resolveHelperPath(), timeoutMs)
   })
@@ -829,8 +815,8 @@ export function createSecureFileSystem(
           await fsp.realpath(safeCapability.rootPath), safeCapability.relativePath)
         if (!resolved) throw secureError('SECURE_FS_INVALID_PATH')
         const rootReal = await fsp.realpath(safeCapability.rootPath)
-        const response = await linuxAtomicWrite(rootReal,
-          resolved.fullPath, buffer, beforeReplace, timeoutMs)
+        const response = await linuxAtomicWrite(rootReal, safeCapability.rootIdentity,
+          resolved.fullPath, buffer, beforeReplace)
         if (!response.ok) responseError(response)
         return
       }

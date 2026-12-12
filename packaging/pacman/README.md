@@ -1,13 +1,13 @@
 # Pagekin pacman 打包
 
-从源码构建 Arch Linux 的 `.pkg.tar.zst` 安装包。默认从上游 GitHub 的 `master` 分支构建；可用 `PAGKIN_REPO_URL` / `PAGKIN_REF` 覆盖为本地仓库或固定提交。
+从源码构建 Arch Linux 的 `.pkg.tar.zst` 安装包。默认固定到已审查的提交 `2b4af73`；可用 `PAGKIN_REPO_URL` / `PAGKIN_REF` 覆盖为本地仓库或其他提交。
 
 ## 构建
 
 ```bash
 cd packaging/pacman
 
-# 从上游 master 构建（通用）
+# 从上游默认固定提交构建（通用）
 makepkg -s
 
 # 固定到某个提交（可复现构建）
@@ -24,7 +24,7 @@ export ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/
 export ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/
 ```
 
-产物示例：`pagekin-1.5.5-1-x86_64.pkg.tar.zst`。源码包 `makepkg --source` 也自包含（桌面文件列在 `source` 中）。
+产物示例：`pagekin-1.5.5-1-x86_64.pkg.tar.zst`。桌面文件列在 `source` 中；Git VCS 源在 `makepkg --source` 中仍只记录引用，离线/隔离构建请用 `makepkg --allsource`。
 
 ## 安装 / 卸载
 
