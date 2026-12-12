@@ -271,6 +271,18 @@ describe('review/revision consumers using the main contract (synthetic transport
       vi.restoreAllMocks()
     }
   })
+  it.each([[2, false], [3, true]] as const)('冻结为第 %i 版的复验，提示词带「本章不要写」例外：%s（升级前绑定的提示词哈希不变）', async (version, exempt) => {
+    const f = setup([{ content: review, finishReason: 'stop' }])
+    f.fixture.recheckVersion = version
+    const selected = { draftPath: 'ai-novel://draft/1', draftContent: source.content, chapterNumber: 1,
+      sourceDraft: { id: 1, chapterNumber: 1, version: 1, status: 'draft' as const, contentRevision: 1 } }
+    f.fixture.selected = selected
+    await new ReviewChapterCommand({ ...selected, reviewCycleId: 'cycle-1', expectedMergedHash: hash(source.content) }, f.dependencies).execute(f.args)
+    const prompt = f.provider.mock.calls[0]![0].find(message => message.role === 'user')!.content
+    expect(prompt).toContain('【需复核的原始证据锚点】')
+    expect(prompt.includes('【「本章不要写」例外】')).toBe(exempt)
+    expect(prompt.includes('「本章不要写」finding 见下方例外')).toBe(exempt)
+  })
   it('修稿把历史渲染成两份时，两份都算进额度', async () => {
     const f = setup([{ content: revised, finishReason: 'stop' }])
     const materialBudget = materialBudgetFrom({ contextWindowTokens: 9_000, contextWindowSource: 'manual', reservedOutputTokens: 0, safetyMarginTokens: 0 })

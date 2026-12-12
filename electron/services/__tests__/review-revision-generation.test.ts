@@ -35,10 +35,15 @@ import { shown } from '../../../src/i18n/__tests__/shown-locale'
 
 vi.mock('../../database', () => ({ getProjectDb: vi.fn(), getCurrentProjectPath: vi.fn(() => null) }))
 let legacyApp = false
+let legacyRecheckV2 = false
 vi.mock('../review-revision-context', async importOriginal => {
   const actual = await importOriginal<typeof import('../review-revision-context')>()
   return { ...actual, captureReviewRevisionContext: (...args: Parameters<typeof actual.captureReviewRevisionContext>) => {
     const captured = actual.captureReviewRevisionContext(...args)
+    if (legacyRecheckV2 && captured.materials.recheck) {
+      const recheck = { ...captured.materials.recheck, version: 2 as const }
+      return { frozen: { ...captured.frozen, recheck }, materials: { ...captured.materials, recheck } }
+    }
     if (!legacyApp) return captured
     const { recheck } = captured.materials
     const materials = recheck ? { ...captured.materials, recheck: { ...recheck, version: 1 as const } } : captured.materials
@@ -55,7 +60,7 @@ vi.mock('../../../src/shared/chapter-goal-review', async importOriginal => {
 })
 const Database = createRequire(import.meta.url)('better-sqlite3') as typeof import('better-sqlite3')
 const cleanup: (() => void)[] = []
-afterEach(() => { legacyApp = false; legacyThreadCoverage = false; for (const dispose of cleanup.splice(0)) dispose(); vi.restoreAllMocks(); vi.unstubAllGlobals(); useProjectStore.setState({ currentProject: null }) })
+afterEach(() => { legacyApp = false; legacyRecheckV2 = false; legacyThreadCoverage = false; for (const dispose of cleanup.splice(0)) dispose(); vi.restoreAllMocks(); vi.unstubAllGlobals(); useProjectStore.setState({ currentProject: null }) })
 const prose = '林岚走进北塔，灯火照亮了石阶。'.repeat(20)
 const revisedProse = prose.replace('灯火', '月光')
 const report = JSON.stringify({ summary: '检查完成', items: [{ category: '表达', severity: 'warning', description: '补充动作细节', quote: '林岚走进北塔' }] })
@@ -737,7 +742,7 @@ describe('review and revision generation through the actual owner and SQLite', (
     expect(f.db.prepare('SELECT COUNT(*) FROM generation_attempts').pluck().get()).toBe(attemptsBeforeNoOpMerge)
     expect(f.spy).toHaveBeenCalledTimes(dispatchesBeforeNoOpMerge)
   })
-  it('删段后「本章不要写」判已解决不附引文：保存成功，这一条待核实，另一条照常判定（#1192 第 3 项）', async () => {
+  it.each([false, true])('删段后「本章不要写」判已解决不附引文：保存成功，这一条待核实，另一条照常判定（#1192 第 3 项；升级前冻结为第 2 版、升级后续跑：%s）', async preUpgrade => {
     const violation = '守塔人开口说出沉船叫海燕号。'
     const source = prose + violation + '门闩上的裂纹仍在。'
     const revised = prose + '门闩上的裂纹还在渗水。'
@@ -792,9 +797,12 @@ describe('review and revision generation through the actual owner and SQLite', (
     RevisionRepository.mergeIntoDraft({ revisionId: savedRevision.id, targetDraftId: 1, expectedDraftContent: source,
       mergedContent: revised, wordCount: countDraftUnits(revised) }, f.db)
     const cycle = f.db.prepare('SELECT cycle_id,merged_hash FROM review_cycles').get() as { cycle_id: string; merged_hash: string }
-    const recheckPrepared = f.owner.prepareReviewRevision({ operation: 'review-chapter', draftId: 1,
+    const recheckRequest: PrepareReviewRevisionRequest = { operation: 'review-chapter', draftId: 1,
       expectedDraft: { chapterNumber: 1, version: 1, status: 'revised', contentHash: textHash(revised) },
-      reviewCycleId: cycle.cycle_id, expectedMergedHash: cycle.merged_hash, authorInputs: [], uiLocale: 'zh-CN' })
+      reviewCycleId: cycle.cycle_id, expectedMergedHash: cycle.merged_hash, authorInputs: [], uiLocale: 'zh-CN' }
+    legacyRecheckV2 = preUpgrade
+    const recheckPrepared = f.owner.prepareReviewRevision(recheckRequest)
+    expect(recheckPrepared.materials.recheck!.version).toBe(preUpgrade ? 2 : 3)
     const findings = recheckPrepared.materials.recheck!.findings
     expect(findings.map(finding => finding.targetId).sort()).toEqual(['ch1:avoid:1', 'ch1:keyEvents:1'])
     const recheckView = f.owner.begin({ ...f.selection(recheckPrepared), uiActionNonce: 'recheck-root' })
@@ -806,8 +814,16 @@ describe('review and revision generation through the actual owner and SQLite', (
     const recheckRun = await f.owner.execute({ handle: recheckView.handle, invocationNonce: 'recheck-run',
       task: { purpose: 'review-chapter', output: 'structured-data', messages: [{ role: 'user', content: '复核' }] } })
     const recheckArtifact = recheckRun.run.artifacts.at(-1)!
-    const savedRecheck = f.owner.commitReview({ contextId: recheckPrepared.contextId, handle: recheckView.handle,
-      artifact: { artifactId: recheckArtifact.artifactId, revision: recheckArtifact.revision, textHash: recheckArtifact.textHash } })
+    const artifact = { artifactId: recheckArtifact.artifactId, revision: recheckArtifact.revision, textHash: recheckArtifact.textHash }
+    legacyRecheckV2 = false
+    f.owner.suspendForProjectClose()
+    const reopened = f.reopenStorage()
+    cleanup.unshift(() => reopened.suspendForProjectClose())
+    expect(reopened.prepareReviewRevision(recheckRequest).materials.recheck!.version).toBe(3)
+    const resumed = await reopened.resume(recheckView.handle)
+    const recovery = reopened.readReviewRevisionRecovery(resumed.handle)
+    expect(recovery).toMatchObject({ sourceStatus: 'current', canResume: true, context: { recheck: { version: preUpgrade ? 2 : 3 } } })
+    const savedRecheck = reopened.commitReview({ contextId: recovery.contextId!, handle: resumed.handle, artifact })
     expect(savedRecheck.reviewCycle).toMatchObject({ cycleId: cycle.cycle_id, recheckCount: 1, disposition: 'completed' })
     expect(JSON.parse(savedRecheck.content).summary).toBe('复核完成。')
     expect(Object.fromEntries(f.db.prepare('SELECT target_id,status FROM review_findings WHERE cycle_id=? AND target_id IS NOT NULL')
