@@ -23,7 +23,7 @@ function receive(fake) {
     let body = ''
     request.setEncoding('utf8').on('data', chunk => { body += chunk }).on('end', () => {
       received.push({ headers: request.headers, body })
-      response.writeHead(204).end()
+      if (!received.silent) response.writeHead(204).end()
     })
     return true
   })
@@ -117,6 +117,7 @@ export const USAGE_STATS_SCENARIOS = {
     await shoot('usage-stats-contents')
     assert.deepEqual(received, [], '已有模型和作品的人不发新用户进度，这一周的也还没发')
 
+    received.silent = true
     await restart({ beforeLaunch: () => {
       const file = globalFile(roots.canonical, 'usage-stats.json')
       const state = JSON.parse(fs.readFileSync(file, 'utf8'))
@@ -128,6 +129,11 @@ export const USAGE_STATS_SCENARIOS = {
     } })
     await pause(2_500)
     assert.equal(received.length, 1, '过完一周发一份')
+    received.silent = false
+    await restart()
+    await pause(2_500)
+    assert.equal(received.length, 2, '服务器不回复时照常写作和退出，下次启动再发')
+    assert.equal(received[1].body, received[0].body, '原样重发')
     assertClean(received[0])
     const { fields, ...envelope } = JSON.parse(received[0].body)
     assert.deepEqual({ ...envelope, ...fields, week: null }, { ...Object.assign({}, ...shown), week: null }, '发出的就是「查看内容」里显示的')

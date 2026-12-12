@@ -8,7 +8,7 @@ type ChoiceProgress = { saving: boolean; failure: Failure | null }
 
 interface UsageStatsStore {
   view: UsageStatsView
-  asking: boolean | null
+  asking: boolean
   load: () => Promise<void>
   ask: () => Promise<void>
   answerLater: () => void
@@ -20,7 +20,7 @@ const IDLE: ChoiceProgress = { saving: false, failure: null }
 
 export const useUsageStats = create<UsageStatsStore>()((set, get) => ({
   view: { state: 'unavailable' },
-  asking: null,
+  asking: false,
   async load() {
     const view = ipc.isElectron
       ? await ignoreFailure('使用统计状态读不出', () => ipc.invoke('usage-stats:read')) : undefined
@@ -43,8 +43,6 @@ export const useUsageStats = create<UsageStatsStore>()((set, get) => ({
     await get().load()
   },
 }))
-
-export const usageNoticeComesFirst = ({ asking }: Pick<UsageStatsStore, 'asking'>) => asking ?? ipc.isElectron
 
 export const markUsed = (feature: ScreenMarkedFeature) =>
   void ignoreFailure(`使用统计没有记下 ${feature}`, () => ipc.invoke('usage-stats:mark-used', feature))

@@ -233,6 +233,25 @@ describe('接收端的回复', () => {
     expect(received.map(({ request }) => request.url)).toEqual(['/report', '/report'])
   })
 
+  it('十秒没回复就放弃这次，下次启动原样重发', async () => {
+    newcomer = false
+    await enabled()
+    weekLater()
+    reply = 'hang'
+    const timeout = AbortSignal.timeout.bind(AbortSignal)
+    const shortened = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => timeout(20))
+    launch()
+    await settled()
+    expect(shortened).toHaveBeenCalledWith(10_000)
+    expect(received[0]!.request.socket.destroyed).toBe(true)
+    shortened.mockRestore()
+
+    reply = 204
+    launch()
+    await settled()
+    expect(received.map(({ report }) => report)).toEqual([received[0]!.report, received[0]!.report])
+  })
+
   it.each([400, 404, 413])('%d：丢弃，不再发', async status => {
     reply = status
     await enabled()

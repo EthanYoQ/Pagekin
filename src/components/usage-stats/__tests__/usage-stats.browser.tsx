@@ -69,9 +69,14 @@ const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement
 const click = (name: string) => act(async () => button(name).click())
 const choices = () => invoke.mock.calls.filter(([channel]) => channel === 'usage-stats:choose').map(([, enabled]) => enabled)
 
+async function showNotice() {
+  await useUsageStats.getState().ask()
+  await mount(<UsageStatsNotice />)
+}
+
 describe('说明弹窗', () => {
   it('写明收什么、不收什么；两个按钮一样重，640 高放得下', async () => {
-    await mount(<UsageStatsNotice />)
+    await showNotice()
     expect(dialog()!.textContent).toContain('书童想知道哪些功能有用')
     expect(dialog()!.textContent).toContain('不发送作品内容、书名、提示词、文件路径和 API Key。随时可以在设置里关闭。')
     const [off, on] = [button('关闭统计'), button('知道了')]
@@ -87,14 +92,14 @@ describe('说明弹窗', () => {
   })
 
   it.each([['知道了', true], ['关闭统计', false]])('点「%s」存下选择并收起', async (name, enabled) => {
-    await mount(<UsageStatsNotice />)
+    await showNotice()
     await click(name)
     expect(choices()).toEqual([enabled])
     expect(dialog()).toBeNull()
   })
 
   it('Esc 收起但不算回答；点外面不收起', async () => {
-    await mount(<UsageStatsNotice />)
+    await showNotice()
     await act(async () => userEvent.click(document.body, { position: { x: 5, y: 5 }, force: true }))
     expect(dialog()).not.toBeNull()
     await act(async () => userEvent.keyboard('{Escape}'))
@@ -104,7 +109,7 @@ describe('说明弹窗', () => {
 
   it('没存成时留在弹窗里说明原因，可以再点', async () => {
     saved = { success: false, failure: { code: 'CONFIG_WRITE_FAILED' } }
-    await mount(<UsageStatsNotice />)
+    await showNotice()
     await click('关闭统计')
     expect(dialog()!.querySelector('[role="alert"]')!.textContent).not.toBe('')
     saved = { success: true }
@@ -116,7 +121,7 @@ describe('说明弹窗', () => {
     ['已经开启', seen('on')], ['已经关闭', seen('off')], ['不可用', { state: 'unavailable' }], ['读不到', undefined],
   ])('%s时不弹', async (_case, current) => {
     view = current as UsageStatsView
-    await mount(<UsageStatsNotice />)
+    await showNotice()
     expect(dialog()).toBeNull()
   })
 })
@@ -134,13 +139,14 @@ describe('不和别的提示叠在一起', () => {
     await vi.waitFor(() => expect(dialog()).not.toBeNull())
     expect(migration()).toBeNull()
     await click('知道了')
-    await vi.waitFor(() => expect(migration()).not.toBeNull())
+    expect(migration()).not.toBeNull()
   })
 
   it('流程脊的 Star 与问卷等到答完再出，也不提前算作出现过', async () => {
     await page.viewport(1280, 900)
     const stages = [{ stage: 'manuscript', finalized: 3, total: 40, progress: { state: 'active', ratio: 0.1 } }] satisfies StageStatus[]
     const star = () => host.querySelector('.star-strip')
+    await useUsageStats.getState().ask()
     await mount(<><SpinePrompt stages={stages} /><UsageStatsNotice /></>)
     expect(dialog()).not.toBeNull()
     expect(star()).toBeNull()

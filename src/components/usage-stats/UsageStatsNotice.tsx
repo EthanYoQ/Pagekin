@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { failureText } from '../../i18n/app-errors'
 import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
 import { InkDialog } from '../stage/InkDialog'
@@ -8,10 +8,8 @@ import { useUsageStats } from './usage-stats-store'
 
 export default function UsageStatsNotice() {
   const text = useLocaleStore(s => s.text)
-  const { view, asking, ask, answerLater, choose, choice: { saving, failure } } = useUsageStats()
+  const { view, asking, answerLater, choose, choice: { saving, failure } } = useUsageStats()
   const [showContents, setShowContents] = useState(false)
-
-  useEffect(() => { void ask() }, [ask])
 
   if (!asking || view.state === 'unavailable') return null
 

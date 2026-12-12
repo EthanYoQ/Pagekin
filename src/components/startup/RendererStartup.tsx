@@ -5,7 +5,7 @@ import { ipc } from '../../services/ipc-client'
 import { systemColorTheme, useAppearanceStore, type AppearanceBootstrapDependencies } from '../../stores/appearance-bootstrap'
 import type { StartupMigrationNotice, StartupBlockedCode } from '../../shared/startup-contract'
 import { Button } from '../ui/Button'
-import { usageNoticeComesFirst, useUsageStats } from '../usage-stats/usage-stats-store'
+import { useUsageStats } from '../usage-stats/usage-stats-store'
 import { usePromptLedger } from '../star-prompt/prompt-ledger'
 
 const desktopStartup: AppearanceBootstrapDependencies = {
@@ -44,7 +44,7 @@ export default function RendererStartup({
     return state
   } }), [dependencies])
   const phase = useAppearanceStore(state => state.phase)
-  const usageNoticeFirst = useUsageStats(usageNoticeComesFirst)
+  const usageNoticeFirst = useUsageStats(state => state.asking)
   const notice = useAppearanceStore(state => state.notice)
   const theme = useAppearanceStore(state => state.profile?.colorTheme) ?? (dependencies.systemTheme ?? systemColorTheme)()
   useEffect(() => {
@@ -58,7 +58,7 @@ export default function RendererStartup({
     let disposed = false
     void useAppearanceStore.getState().bootstrap(startupDependencies).then(async ready => {
       if (!ready || disposed) return
-      const module = await loadWorkspace()
+      const [module] = await Promise.all([loadWorkspace(), useUsageStats.getState().ask()])
       if (!disposed) setWorkspace(() => module.default)
     }).catch(() => { if (!disposed) setLoadFailed(true) })
     return () => { disposed = true }
