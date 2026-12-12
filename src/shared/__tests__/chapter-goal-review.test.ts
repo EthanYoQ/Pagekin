@@ -268,12 +268,17 @@ describe('只配线索目标的章的覆盖口径', () => {
     ['模型没给逐项判断', undefined],
     ['逐项判断是空数组', []],
     ['每条线索判断都无效', allInvalid],
-    ['结论写成数组而不是文本', [{ id: 'ch6:thread:7', status: ['advanced'], description: '有推进。', evidence: [{ quote: '匣底刻着外祖父的名字' }] }]],
   ])('线索判断全部无效时覆盖为待核实：%s', (_case, raw) => {
     const review = normalizeChapterGoalReview(raw, threadOnly, prose, 'zh-CN')
     expect(review.items.map(item => item.status)).toEqual(['unknown', 'unknown'])
     expect(review.coverage).toBe('unknown')
     expect(goalNotes(review)).toEqual(['本章目标来源或逐项核对不完整，请人工核实。'])
+  })
+
+  it('已存报告里写成数组的线索结论，重放时仍按原来的解析结果', () => {
+    const review = normalizeChapterGoalReview([{ id: 'ch6:thread:7', status: ['advanced'], description: '有推进。', evidence: [{ quote: '匣底刻着外祖父的名字' }] }],
+      withChapterThreadGoals(freezeChapterGoals(6, '打开木匣'), tasks.slice(0, 1), 'zh-CN'), prose, 'zh-CN')
+    expect(review.items.map(item => item.status)).toEqual(['unknown', 'completed'])
   })
 
   it('有关键事件的章仍按 #623：线索判断全部无效不影响覆盖', () => {
