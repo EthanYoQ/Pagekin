@@ -58,7 +58,7 @@ async function render(tabs: EditorTab[], active: string) {
 const strip = () => document.querySelector<HTMLElement>('.stage-tabs')!
 const labels = () => [...document.querySelectorAll<HTMLElement>('[role="tab"]')]
 const order = () => labels().map(label => label.textContent!.replace('页', '')).join('')
-const label = (id: string) => labels().find(candidate => candidate.textContent === `${id}页`)!
+const label = (id: string) => labels().find(candidate => candidate.textContent === `${id}页` || candidate.textContent === id)!
 const box = (id: string) => label(id).parentElement!.getBoundingClientRect()
 const selected = () => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent
 const closeButton = (id: string) => document.querySelector<HTMLElement>(`[aria-label^="关闭「${id}页」"]`)!
@@ -460,6 +460,79 @@ describe('拖动标签调整顺序', () => {
       await moveTo(1270)
       await release()
       expect(order()).toBe('乙丙丁甲')
+    })
+  })
+
+  describe('正在填写时按下别的标签', () => {
+    const chapter = {
+      chapterNumber: 1, title: '旧港', role: '发展', purpose: '', keyEvents: '', characters: ['林岚'],
+      suspenseHook: '', userGuidance: '', notes: '', notesUpdatedAt: '',
+    }
+    const replies: Record<string, unknown> = {
+      'db:blueprint-get-all': [chapter],
+      'db:draft-authority-sequence': { status: 'continuous', lastChapterNumber: 0, nextChapterNumber: 1, gaps: [], duplicateChapterNumbers: [], authorityFingerprint: 'a'.repeat(64) },
+    }
+    const form = (id: string, type: EditorTab['type']): EditorTab => ({ id, name: id, type, projectKey: session.projectPath })
+    const peopleInput = () => document.querySelector<HTMLInputElement>('.stage-bp-person-input')!
+    const people = () => [...document.querySelectorAll('.stage-bp-person')].map(person => person.textContent)
+    const totalChapters = () => document.querySelector<HTMLInputElement>('input[aria-label="总章数"]')!
+    const fillIn = async (input: HTMLInputElement, keys: string) => {
+      await press(input)
+      await release()
+      expect(document.activeElement).toBe(input)
+      await act(async () => userEvent.keyboard(keys))
+    }
+    const openBlueprint = async () => {
+      await render([form('蓝图', 'chapter-card'), page('甲'), page('乙')], '蓝图')
+      await expect.poll(peopleInput).toBeTruthy()
+    }
+
+    beforeEach(() => {
+      vi.mocked(window.aiNovelAPI.invoke).mockImplementation(async channel => {
+        if (channel in replies) return replies[channel]
+        throw new Error(`没有准备 ${channel}`)
+      })
+      useProjectStore.setState(state => ({ currentProject: { ...state.currentProject!, novelConfig: { totalChapters: 24, wordsPerChapter: 3000 } } as ProjectData }))
+    })
+
+    it('出场人物里打了名字没按回车就点别的标签，回来时名字已经加上', async () => {
+      await openBlueprint()
+      await fillIn(peopleInput(), '守塔人')
+      expect(peopleInput().value).toBe('守塔人')
+      await press(label('甲'))
+      expect(selected()).toBe('甲页')
+      expect(label('甲').matches(':focus-visible'), '鼠标按下不出键盘焦点环').toBe(false)
+      await release()
+      expect(label('甲').matches(':focus-visible')).toBe(false)
+
+      await act(async () => userEvent.click(label('蓝图')))
+      await expect.poll(people).toEqual(['林岚', '守塔人'])
+    })
+
+    it('打了名字没按回车就拖别的标签，名字加上，标签照常换位置', async () => {
+      await openBlueprint()
+      await fillIn(peopleInput(), '守塔人')
+      await dragOnto('乙', '蓝图')
+      await release()
+      expect(order()).toBe('乙蓝图甲')
+      expect(selected()).toBe('乙页')
+
+      await settled()
+      await act(async () => userEvent.click(label('蓝图')))
+      await expect.poll(people).toEqual(['林岚', '守塔人'])
+    })
+
+    it('总章数清空后点别的标签，回来时是默认值', async () => {
+      await render([form('设定', 'config'), page('甲')], '设定')
+      await expect.poll(totalChapters, { timeout: 10_000 }).toBeTruthy()
+      await fillIn(totalChapters(), '{Control>}a{/Control}{Delete}')
+      expect(totalChapters().value).toBe('')
+      await press(label('甲'))
+      await release()
+      expect(selected()).toBe('甲页')
+
+      await act(async () => userEvent.click(label('设定')))
+      await expect.poll(() => totalChapters()?.value).toBe('100')
     })
   })
 
