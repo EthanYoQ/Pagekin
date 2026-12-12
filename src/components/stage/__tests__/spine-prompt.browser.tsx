@@ -239,16 +239,19 @@ describe('左栏底部的问卷', () => {
 })
 
 describe('Star 条的星', () => {
-  const starAnimation = (within: string) => getComputedStyle(host!.querySelector(`${within} .star-strip-star`)!).animation
+  const starAnimation = (within: string) => {
+    const { animationName, animationDuration } = getComputedStyle(host!.querySelector(`${within} .star-strip-star`)!)
+    return animationName === 'none' ? 'none' : `${animationName} ${animationDuration}`
+  }
   const reduceMotion = (value: string) => cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value }] })
   afterEach(() => reduceMotion(''))
 
   it('关于页的星 6 秒转一圈，左栏的不转；开了「减少动态效果」都不转', async () => {
     await reduceMotion('no-preference')
     await show(3, { about: true })
-    expect(starAnimation('.stage-set-rows')).toContain('6s linear infinite')
-    expect(starAnimation('.stage-spine-foot')).toContain('none')
+    expect(starAnimation('.stage-set-rows')).toBe('star-strip-spin 6s')
+    expect(starAnimation('.stage-spine-foot')).toBe('none')
     await reduceMotion('reduce')
-    expect(starAnimation('.stage-set-rows')).toContain('none')
+    expect(starAnimation('.stage-set-rows')).toBe('none')
   })
 })

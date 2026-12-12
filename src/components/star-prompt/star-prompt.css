@@ -97,8 +97,6 @@
 
 @keyframes star-strip-spin { to { transform: rotate(360deg); } }
 
-@media (prefers-reduced-motion: no-preference) {
-  .star-strip:not(.star-strip--compact) .star-strip-star {
-    animation: star-strip-spin 6s linear infinite;
-  }
+.star-strip:not(.star-strip--compact) .star-strip-star {
+  animation: star-strip-spin 6s linear infinite;
 }

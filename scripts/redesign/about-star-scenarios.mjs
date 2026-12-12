@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 
 import * as stage from './pages/stage.mjs'
 import { chromeContrastFailures, seedStageSample } from './scenarios.mjs'
-import { contrastRatios, recordOpenedUrls, starStrip } from './star-prompt-scenarios.mjs'
+import { contrastRatios, recordOpenedUrls, starMotion, starStrip } from './star-prompt-scenarios.mjs'
 
 const rowTitles = page => page.locator('.stage-set-row-title').allTextContents()
 
@@ -22,6 +22,7 @@ export const ABOUT_STAR_SCENARIOS = {
     assert.deepEqual(await chromeContrastFailures(page), [], '关于页文字对比度不足')
     const contrast = await contrastRatios(page, ['.star-strip-text', '.star-strip-go', '.stage-set-row-title', '.stage-set-row-desc'])
     await shoot('about-star-shown')
+    assert.deepEqual(await starMotion(page), { normal: 'star-strip-spin', reduced: 'none' }, '减少动态效果时星不转')
     await starStrip(root).getByRole('button', { name: '去点 Star' }).click()
     await root.getByRole('button', { name: '去填问卷' }).click()
     await page.waitForFunction(() => localStorage.getItem('pagekin:survey:opened') === '1')

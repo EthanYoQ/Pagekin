@@ -22,6 +22,14 @@ export async function recordOpenedUrls(app) {
   return () => app.evaluate(() => globalThis.__driveOpened)
 }
 
+export async function starMotion(page) {
+  const name = () => page.locator('.star-strip-star').evaluate(star => getComputedStyle(star).animationName)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const normal = await name()
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  return { normal, reduced: await name() }
+}
+
 export async function contrastRatios(page, selectors) {
   const ratios = await contrastFailures(page, selectors.map(selector => [selector, 22]), '[data-shell-presentation="stage"] ')
   for (const selector of selectors) assert.ok(ratios.some(entry => entry.selector === selector), `量到 ${selector}`)
@@ -83,6 +91,7 @@ export const STAR_PROMPT_SCENARIOS = {
     assert.equal(await starStrip(root).locator('.star-strip-text').textContent(), STAR_TEXT)
     const contrast = await contrastRatios(page, ['.star-strip-text', '.star-strip-go'])
     await shoot('star-model-test-shown')
+    assert.deepEqual(await starMotion(page), { normal: 'star-strip-spin', reduced: 'none' })
     await page.getByText('连接成功', { exact: true }).waitFor({ state: 'detached' })
     await starStrip(root).getByRole('button', { name: '去点 Star' }).click()
     await starStrip(root).waitFor({ state: 'detached' })
@@ -97,7 +106,7 @@ export const STAR_PROMPT_SCENARIOS = {
     await assertFinalized(page, 3)
     assert.deepEqual(await spineLines(page), [STAR_TEXT])
     await assertFootFits(page)
-    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.stage-spine-foot .star-strip-star')).animationName), 'none', '左栏的星不转')
+    assert.deepEqual(await starMotion(page), { normal: 'none', reduced: 'none' }, '左栏的星不转')
     const contrast = await contrastRatios(page, ['.star-strip-text', '.star-strip-go'])
     await shoot('star-spine-shown')
     const launches = []
