@@ -79,8 +79,13 @@ export function sampleWork(database: BetterSqlite3.Database): { has: Possession[
 export async function sampleWorkCustomization(projectRoot: string): Promise<Possession[]> {
   const at = (name: string) => createSecureFileCapability(projectRoot, path.join(projectRoot, CANONICAL_PROJECT_DIRECTORY, name))
   const has: Possession[] = []
-  if (await windowsSafeFileSystem.exists(at('prompts'))
-    && (await windowsSafeFileSystem.listDirectory(at('prompts'))).some(entry => !entry.isDirectory && entry.name.endsWith('.json'))) has.push('hasCustomPrompts')
+  if (await windowsSafeFileSystem.exists(at('prompts'))) {
+    for (const { name, isDirectory } of await windowsSafeFileSystem.listDirectory(at('prompts'))) {
+      if (isDirectory || !name.endsWith('.json') || !(await windowsSafeFileSystem.readText(at(`prompts/${name}`))).trim()) continue
+      has.push('hasCustomPrompts')
+      break
+    }
+  }
   if (await windowsSafeFileSystem.exists(at('writing-skills.json'))) {
     const file = parseJsonOrUndefined(await windowsSafeFileSystem.readText(at('writing-skills.json')), '写作 Skill 绑定读不出') as { bindings?: object } | undefined
     if (Object.keys(file?.bindings ?? {}).length > 0) has.push('hasWritingSkills')

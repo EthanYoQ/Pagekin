@@ -52,8 +52,13 @@ it('新用户的每一步', async () => {
   expect(await eventsFrom('generation:commit-draft', [{}], {})).toEqual([reached('first_draft')])
   expect(await eventsFrom('db:draft-create', [{ source: 'write' }], { success: true })).toEqual([reached('first_draft')])
   expect(await eventsFrom('db:draft-create', [{ source: 'rewrite' }], { success: true })).toEqual([])
-  expect(await eventsFrom('finalization:commit', [{}], { success: false, committed: true })).toContainEqual(reached('first_finalized'))
+  expect(await eventsFrom('finalization:commit', [{}], { success: false, committed: true })).toEqual([{ kind: 'work-changed' }, reached('first_finalized')])
   expect(await eventsFrom('finalization:commit', [{}], { success: false, committed: false })).toEqual([])
+})
+
+it.each(['project:create', 'project:open', 'fs:write-file'])('%s 成功后才去看作品现状', async channel => {
+  expect(await eventsFrom(channel, [{}], { success: true })).toEqual([{ kind: 'work-changed' }])
+  expect(await eventsFrom(channel, [{}], { success: false })).toEqual([])
 })
 
 it('记数出错不改变原来的结果', async () => {

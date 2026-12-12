@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import { ignoreFailure, ignoreFailureSync, parseJsonOrUndefined } from '../../../src/shared/ignore-failure'
+import type { Failure } from '../../../src/shared/failure'
 import type { UsageReport } from '../../../src/shared/usage-report'
 import type { UsageStatsView, UsedFeature } from '../../../src/shared/usage-stats'
 import { writeJsonFile } from '../../utils/config-utils'
@@ -22,7 +23,7 @@ import {
   type UsageState,
 } from './state'
 
-export type UsageStatsChoice = 'on' | 'off' | 'unasked' | 'unavailable'
+export type UsageStatsChoice = 'on' | 'off' | 'stopped' | 'unasked' | 'unavailable'
 
 export interface UsageStatsDependencies {
   readonly statePath: string
@@ -30,7 +31,7 @@ export interface UsageStatsDependencies {
   readonly startDelayMs: number
   readonly stopsAt: number
   readonly choice: () => UsageStatsChoice
-  readonly saveChoice: (choice: 'on' | 'off') => boolean
+  readonly saveChoice: (choice: 'on' | 'off' | 'stopped') => boolean
   readonly profile: () => UsageProfile
   readonly isNewcomer: () => boolean
   readonly now?: () => Date
@@ -41,6 +42,8 @@ const REQUEST_TIMEOUT_MS = 10_000
 export class UsageStatsService {
   private readonly attempted = new Set<string>()
   private sending = new AbortController()
+  private draining = false
+  private startDelayOver = false
   private readonly now: () => Date
 
   constructor(private readonly deps: UsageStatsDependencies) {
@@ -48,17 +51,21 @@ export class UsageStatsService {
   }
 
   collecting(): boolean {
-    return this.deps.choice() === 'on' && !this.expired()
+    return this.choice() === 'on'
   }
 
   start(): void {
-    if (this.deps.choice() === 'off') this.forget()
+    setTimeout(() => {
+      this.startDelayOver = true
+      this.sendQueued()
+    }, this.deps.startDelayMs)
     this.opened()
-    setTimeout(() => { void ignoreFailure('使用统计没有发出', () => this.sendPending()) }, this.deps.startDelayMs)
   }
 
   opened(): void {
-    this.update(state => state)
+    const choice = this.choice()
+    if (choice === 'off' || choice === 'stopped') this.forget()
+    else this.update(state => state)
   }
 
   used(feature: UsedFeature): void {
@@ -70,51 +77,61 @@ export class UsageStatsService {
   }
 
   reached(step: NewcomerStep): void {
-    this.sendNew(this.update(state => reachedStep(state, step, this.deps.profile(), randomUUID)))
+    this.update(state => reachedStep(state, step, randomUUID))
+    this.sendQueued()
   }
 
   connectionFailed(failure: ConnectionFailure): void {
-    this.sendNew(this.update(state => connectionFailed(state, failure, this.deps.profile(), randomUUID)))
+    this.update(state => connectionFailed(state, failure, randomUUID))
+    this.sendQueued()
   }
 
-  choose(enabled: boolean): boolean {
-    const previous = this.deps.choice()
-    if (previous === 'unavailable') return false
+  choose(enabled: boolean): Failure | null {
+    const previous = this.choice()
+    if (previous === 'stopped') return null
+    if (previous === 'unavailable') return { code: 'CONFIG_FILE_DAMAGED' }
     if (!enabled) {
-      if (!this.deps.saveChoice('off')) return false
+      if (!this.deps.saveChoice('off')) return { code: 'CONFIG_FILE_DAMAGED' }
       this.sending.abort()
       this.sending = new AbortController()
-      ignoreFailureSync('使用统计文件没删掉，下次启动再删', () => this.forget())
-      return true
+      try {
+        this.forget()
+      } catch (error) {
+        console.error('[Usage Stats] 使用统计文件没删掉:', error)
+        return { code: 'USAGE_STATS_NOT_ERASED' }
+      }
+      return null
     }
-    if (previous === 'on') return true
+    if (previous === 'on') return null
     const state = this.firstState(previous)
-    if (!this.deps.saveChoice('on')) return false
+    if (!this.deps.saveChoice('on')) return { code: 'CONFIG_FILE_DAMAGED' }
     ignoreFailureSync('使用统计文件没写进去', () => this.save(state))
-    this.sendNew(state)
-    return true
+    this.sendQueued()
+    return null
   }
 
   view(): UsageStatsView {
-    const choice = this.deps.choice()
+    const choice = this.choice()
     if (choice === 'unavailable') return { state: 'unavailable' }
-    const state = choice === 'on' ? this.current() : this.firstState(choice)
-    const stopped = state.stopped || this.expired()
+    if (choice === 'stopped') return { state: 'stopped', upcoming: [], sentNewcomerReports: [], lastSentAt: null }
+    const state = choice === 'on' ? this.current(this.load()) : this.firstState(choice)
     return {
-      state: choice === 'on' && stopped ? 'stopped' : choice,
-      upcoming: stopped ? [] : [...state.outbox, weeklyReport(state, this.deps.profile())],
+      state: choice,
+      upcoming: [...state.outbox, weeklyReport(state)],
       sentNewcomerReports: state.sentNewcomerReports,
       lastSentAt: state.lastSentAt,
     }
   }
 
-  private firstState(previous: 'unasked' | 'off'): UsageState {
-    const newcomer = previous === 'unasked' && this.deps.isNewcomer()
-    return reachedStep(enabledState(this.now(), newcomer, randomUUID), 'stats_enabled', this.deps.profile(), randomUUID)
+  private choice(): UsageStatsChoice {
+    const choice = this.deps.choice()
+    const collects = this.now().getTime() < this.deps.stopsAt
+    return collects || choice === 'unavailable' ? choice : 'stopped'
   }
 
-  private expired(): boolean {
-    return !(this.now().getTime() < this.deps.stopsAt)
+  private firstState(previous: 'unasked' | 'off'): UsageState {
+    const newcomer = previous === 'unasked' && this.deps.isNewcomer()
+    return reachedStep(enabledState(this.now(), newcomer, this.deps.profile(), randomUUID), 'stats_enabled', randomUUID)
   }
 
   private load(): UsageState | null {
@@ -136,32 +153,36 @@ export class UsageStatsService {
     retryWhileWindowsFileBusy(() => fs.rmSync(this.deps.statePath, { force: true }))
   }
 
-  private current(): UsageState {
-    const state = this.load() ?? enabledState(this.now(), false, randomUUID)
-    return state.stopped ? state : openedAt(state, this.now(), this.deps.profile, randomUUID)
+  private current(saved: UsageState | null): UsageState {
+    const profile = this.deps.profile()
+    return openedAt(saved ?? enabledState(this.now(), false, profile, randomUUID), this.now(), profile, randomUUID)
   }
 
-  private update(change: (state: UsageState) => UsageState): UsageState | null {
-    if (!this.collecting()) return null
+  private update(change: (state: UsageState) => UsageState): void {
+    if (!this.collecting()) return
     const before = this.load()
-    if (before?.stopped) return null
-    const after = change(openedAt(before ?? enabledState(this.now(), false, randomUUID), this.now(), this.deps.profile, randomUUID))
+    const after = change(this.current(before))
     if (JSON.stringify(after) !== JSON.stringify(before)) this.save(after)
-    return after
+    if (this.startDelayOver) this.sendQueued()
   }
 
-  private sendNew(state: UsageState | null): void {
-    for (const report of state?.outbox ?? []) {
-      if (report.kind !== 'weekly') void ignoreFailure('使用统计没有发出', () => this.send(report))
-    }
+  private sendQueued(): void {
+    void ignoreFailure('使用统计没有发出', async () => {
+      if (this.draining) return
+      this.draining = true
+      try {
+        for (let report = this.nextUntried(); report; report = this.nextUntried()) await this.send(report)
+      } finally {
+        this.draining = false
+      }
+    })
   }
 
-  private async sendPending(): Promise<void> {
-    for (const report of this.update(state => state)?.outbox ?? []) await this.send(report)
+  private nextUntried(): UsageReport | undefined {
+    return this.collecting() ? this.load()?.outbox.find(report => !this.attempted.has(report.id)) : undefined
   }
 
   private async send(report: UsageReport): Promise<void> {
-    if (!this.collecting() || this.attempted.has(report.id)) return
     this.attempted.add(report.id)
     let status: number
     try {
@@ -175,6 +196,12 @@ export class UsageStatsService {
       status = response.status
       await response.body?.cancel()
     } catch {
+      return
+    }
+    if (!this.collecting()) return
+    if (status === 410) {
+      this.deps.saveChoice('stopped')
+      this.forget()
       return
     }
     const state = this.load()

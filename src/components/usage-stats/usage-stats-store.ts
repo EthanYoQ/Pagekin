@@ -24,7 +24,7 @@ export const useUsageStats = create<UsageStatsStore>()((set, get) => ({
   async load() {
     const view = ipc.isElectron
       ? await ignoreFailure('使用统计状态读不出', () => ipc.invoke('usage-stats:read')) : undefined
-    set({ view: view?.state ? view : { state: 'unavailable' }, choice: IDLE })
+    set({ view: view?.state ? view : { state: 'unavailable' }, choice: get().choice.saving ? get().choice : IDLE })
   },
   async ask() {
     await get().load()
@@ -35,12 +35,9 @@ export const useUsageStats = create<UsageStatsStore>()((set, get) => ({
   async choose(enabled) {
     set({ choice: { saving: true, failure: null } })
     const result = await ignoreFailure('使用统计的选择没有送到主进程', () => ipc.invoke('usage-stats:choose', enabled))
-    if (!result?.success) {
-      set({ choice: { saving: false, failure: result?.failure ?? { code: 'CONFIG_WRITE_FAILED' } } })
-      return
-    }
-    set({ asking: false })
     await get().load()
+    if (result?.success) set({ asking: false, choice: IDLE })
+    else set({ choice: { saving: false, failure: result?.failure ?? { code: 'CONFIG_WRITE_FAILED' } } })
   },
 }))
 

@@ -294,9 +294,10 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
     setSearching(true)
     try {
       const result = await ipc.invokeWithProjectSession(projectSession, 'kb:search', query, limit, projectSession.projectPath)
+      const hits = unwrapKnowledgeValue(result)
       markUsed('usedKnowledgeSearch')
       if (!latest()) return
-      setSearchResults(unwrapKnowledgeValue(result))
+      setSearchResults(hits)
       setSearchedQuery(query)
     } catch (error) {
       if (!latest()) return

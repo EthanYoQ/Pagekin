@@ -16,6 +16,12 @@ const notice = page => page.getByRole('dialog', { name: '书童想知道哪些�
 const statsRow = page => stage.root(page).locator('.stage-set-row').filter({ hasText: '匿名使用统计' })
 const pause = ms => new Promise(resolve => { setTimeout(resolve, ms) })
 
+async function arrived(received, count) {
+  const deadline = Date.now() + 15_000
+  while (received.length < count && Date.now() < deadline) await pause(50)
+  await pause(500)
+}
+
 function receive(fake) {
   const received = []
   fake.setScenarioRequestHandler((request, response) => {
@@ -127,11 +133,11 @@ export const USAGE_STATS_SCENARIOS = {
       state.week.days = state.week.days.map(earlier)
       fs.writeFileSync(file, JSON.stringify(state))
     } })
-    await pause(2_500)
+    await arrived(received, 1)
     assert.equal(received.length, 1, '过完一周发一份')
     received.silent = false
     await restart()
-    await pause(2_500)
+    await arrived(received, 2)
     assert.equal(received.length, 2, '服务器不回复时照常写作和退出，下次启动再发')
     assert.equal(received[1].body, received[0].body, '原样重发')
     assertClean(received[0])
@@ -159,7 +165,7 @@ export const USAGE_STATS_SCENARIOS = {
     const refused = await invoke(context.page, 'llm:test-connection', { ...FAKE_MODEL, baseUrl: `http://127.0.0.1:${fake.port}/v1`, apiKey: 'sk-drive-secret' })
     assert.equal(refused.success, false)
     assert.equal((await invoke(context.page, 'llm:save-model', FAKE_MODEL)).success, true)
-    await pause(1_500)
+    await arrived(received, 3)
     const reports = received.map(entry => JSON.parse(entry.body))
     assert.deepEqual(reports.map(({ kind, fields }) => fields.step ?? `${kind}:${fields.failure}`), ['stats_enabled', 'first_connection_failure:credential', 'model_configured'])
     assert.equal(new Set(reports.map(report => report.id)).size, 3, '每份的随机号都不同')

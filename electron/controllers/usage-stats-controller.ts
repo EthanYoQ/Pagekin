@@ -69,11 +69,10 @@ export function registerUsageStatsController(): void {
   handle('usage-stats:read', async () => service.view())
   handle('usage-stats:choose', async (_event, enabled: unknown) => {
     try {
-      if (service.choose(enabled === true)) {
-        if (enabled === true) quietly(() => { sampleOpenWork(); sampleCustomization() })
-        return { success: true }
-      }
-      return { success: false, failure: { code: 'CONFIG_FILE_DAMAGED' } }
+      const failure = service.choose(enabled === true)
+      if (failure) return { success: false, failure }
+      if (enabled === true) quietly(() => { sampleOpenWork(); sampleCustomization() })
+      return { success: true }
     } catch (error) {
       console.error('[Usage Stats] 统计选择没有写进配置:', error)
       return { success: false, failure: { code: 'CONFIG_WRITE_FAILED' } }

@@ -225,7 +225,7 @@ export interface GlobalConfig {
   autoSaveInterval: number
   dailyWordGoal?: number
   updatePreferences?: UpdatePreferences
-  usageStats?: 'on' | 'off'
+  usageStats?: 'on' | 'off' | 'stopped'
   dialogDirectories?: Partial<Record<DialogDirectoryKind, string>>
   proxy?: {
     enabled: boolean

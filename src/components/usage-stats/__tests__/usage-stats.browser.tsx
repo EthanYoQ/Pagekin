@@ -30,7 +30,7 @@ const seen = (state: 'unasked' | 'on' | 'off' | 'stopped', rest: Partial<Extract
 
 const originalLocale = useLocaleStore.getState()
 let view: UsageStatsView
-let saved: { success: boolean; failure?: { code: 'CONFIG_WRITE_FAILED' } }
+let saved: { success: boolean; failure?: { code: 'CONFIG_WRITE_FAILED' | 'USAGE_STATS_NOT_ERASED' } }
 let invoke: ReturnType<typeof vi.fn<(channel: string, ...args: unknown[]) => Promise<unknown>>>
 let host: HTMLDivElement
 let root: Root
@@ -45,7 +45,7 @@ beforeEach(async () => {
   invoke = vi.fn(async (channel: string, choice?: unknown) => {
     if (channel === 'usage-stats:read') return view
     if (channel !== 'usage-stats:choose') return undefined
-    if (saved.success) view = choice ? seen('on') : seen('off')
+    if (saved.failure?.code !== 'CONFIG_WRITE_FAILED') view = choice ? seen('on') : seen('off')
     return saved
   })
   Object.defineProperty(window, 'aiNovelAPI', { configurable: true, value: { invoke, on: () => () => {}, once: () => {}, send: () => {}, setZoomFactor: () => {} } })
@@ -105,6 +105,20 @@ describe('说明弹窗', () => {
     await act(async () => userEvent.keyboard('{Escape}'))
     expect(dialog()).toBeNull()
     expect(choices()).toEqual([])
+  })
+
+  it('正在保存时按 Esc 或读到旧状态都不打断，没存成照样看得到原因', async () => {
+    let settle = (_result: unknown) => {}
+    const base = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) =>
+      channel === 'usage-stats:choose' ? new Promise(resolve => { settle = resolve }) : base(channel, ...args))
+    await showNotice()
+    await click('关闭统计')
+    await act(async () => userEvent.keyboard('{Escape}'))
+    await act(async () => useUsageStats.getState().load())
+    expect(button('关闭统计').disabled).toBe(true)
+    await act(async () => settle({ success: false, failure: { code: 'CONFIG_WRITE_FAILED' } }))
+    expect(dialog()!.querySelector('[role="alert"]')!.textContent).not.toBe('')
   })
 
   it('没存成时留在弹窗里说明原因，可以再点', async () => {
@@ -167,6 +181,24 @@ describe('设置里的开关', () => {
     expect(toggle().checked).toBe(false)
   })
 
+  it('已经关闭但记录文件没删掉：开关显示关闭，并说明会自动再删', async () => {
+    view = seen('on')
+    saved = { success: false, failure: { code: 'USAGE_STATS_NOT_ERASED' } }
+    await mount(<UsageStatsRow />)
+    await act(async () => toggle().click())
+    expect(toggle()).toMatchObject({ checked: false, disabled: false })
+    expect(host.querySelector('[role="alert"]')!.textContent).toContain('书童会自动再删')
+  })
+
+  it('停在这一页时报告发出去了，展开「查看内容」看到的是最新的', async () => {
+    view = seen('on')
+    await mount(<UsageStatsRow />)
+    view = seen('on', { upcoming: [{ ...weekly, fields: { ...weekly.fields, week: '2026-W52' } }], lastSentAt: '2026-12-21T02:00:00.000Z' })
+    await click('查看内容')
+    expect(host.textContent).toContain('"week": "2026-W52"')
+    expect(host.textContent).toContain('上次发送：')
+  })
+
   it('「查看内容」显示下一份原文、上次发送时间和已发过的新用户进度', async () => {
     view = seen('on', { lastSentAt: '2026-12-14T02:00:00.000Z', sentNewcomerReports: [
       { kind: 'newcomer_step', fields: { appVersion: '1.5.6', platform: 'windows', step: 'first_draft' }, sentAt: '2026-12-14T02:00:00.000Z' } as never] })
@@ -186,6 +218,8 @@ describe('设置里的开关', () => {
     view = seen('stopped', { upcoming: [] })
     await mount(<UsageStatsRow />)
     expect(host.textContent).toContain('统计已经停止收集')
+    await click('查看内容')
+    expect(host.textContent).not.toContain('关闭统计会')
     expect(toggle()).toMatchObject({ checked: false, disabled: true })
   })
 

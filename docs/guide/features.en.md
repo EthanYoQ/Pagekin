@@ -127,15 +127,15 @@ On the "Writing skills" settings page, choose a local skill folder or a single S
 
 Only self-contained SKILL.md prompts are supported. Scripts, hooks, subagents, and tool requirements are not installed, so a skill cannot run code on your computer.
 
+### Anonymous usage statistics: see them or turn them off
+
+In the Chinese interface, a notice explains this first, and nothing starts until you select "知道了" (Got it). Once a week it sends which features you used and roughly how many finalized chapters your longest book has. For new users it also sends progress through setup and first writing. It never sends your writing, book titles, prompts, file paths, or API keys. Under Settings → About & updates you can see exactly what will be sent next and turn it off at any time. For the full list, see [Does Pagekin collect usage data?](faq.en.md#does-pagekin-collect-usage-data)
+
 ### Dark theme and three interface languages
 
 Appearance offers light and dark. The interface is available in Chinese, English, and Japanese. The Japanese interface is in phase 1: the interface frame and error messages are in Japanese, and other text stays in English. A book's writing language can be Chinese or English.
 
 ![Single-chapter view in the dark theme](../assets/readme/screens/en/chapter-dark.webp)
-
-### Anonymous usage statistics: see them or turn them off
-
-Once a week, the Chinese interface sends which features you used and how many chapters you finalized. For new users it also sends progress through setup and first writing. It never sends your writing, book titles, prompts, file paths, or API keys. Under Settings → About & updates you can see exactly what will be sent next and turn it off at any time. For the full list, see [Does Pagekin collect usage data?](faq.en.md#does-pagekin-collect-usage-data)
 
 Try the [fiction workbench](../examples/fiction-workbench/README.md) with a scene of your own. Each exercise runs locally: check chapter headings, trace a missing handoff, compare drafts, or verify an exported table of contents. You can also [compare two lines of narration with a local Ollama model’s rewrite](https://www.orz.md/en/ai-novel-writer/#ollama-proof), or follow the [English first-use guide with real screenshots](https://www.orz.md/en/ai-novel-writer/#demo).
 

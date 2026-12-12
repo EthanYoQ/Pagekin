@@ -34,11 +34,11 @@ export interface UsageState {
     readonly days: readonly string[]
     readonly used: readonly UsedFeature[]
     readonly has: readonly Possession[]
+    readonly profile: UsageProfile
   }
   readonly outbox: readonly UsageReport[]
   readonly sentNewcomerReports: readonly SentUsageReport[]
   readonly lastSentAt: string | null
-  readonly stopped: boolean
 }
 
 type NewId = () => string
@@ -58,13 +58,13 @@ const including = <T>(list: readonly T[], item: T): readonly T[] => list.include
 const flags = <Name extends string>(names: readonly Name[], on: readonly Name[]) =>
   Object.fromEntries(names.map(name => [name, on.includes(name)])) as Record<Name, boolean>
 
-const newWeek = (now: Date, newId: NewId): UsageState['week'] =>
-  ({ monday: mondayOf(now), id: newId(), days: [localDay(now)], used: [], has: [] })
+const newWeek = (now: Date, profile: UsageProfile, newId: NewId): UsageState['week'] =>
+  ({ monday: mondayOf(now), id: newId(), days: [localDay(now)], used: [], has: [], profile })
 
-export function enabledState(now: Date, newcomer: boolean, newId: NewId): UsageState {
+export function enabledState(now: Date, newcomer: boolean, profile: UsageProfile, newId: NewId): UsageState {
   return {
-    enabledMonday: mondayOf(now), newcomer, reached: [], longestWorkChapters: 0, week: newWeek(now, newId),
-    outbox: [], sentNewcomerReports: [], lastSentAt: null, stopped: false,
+    enabledMonday: mondayOf(now), newcomer, reached: [], longestWorkChapters: 0, week: newWeek(now, profile, newId),
+    outbox: [], sentNewcomerReports: [], lastSentAt: null,
   }
 }
 
@@ -88,7 +88,8 @@ function chapterBand(chapters: number): WeeklyFields['longestWorkChapters'] {
   return chapters < 300 ? '100-299' : '300+'
 }
 
-export function weeklyReport(state: UsageState, profile: UsageProfile): UsageReport {
+export function weeklyReport(state: UsageState): UsageReport {
+  const { profile } = state.week
   return {
     formatVersion: USAGE_REPORT_FORMAT_VERSION,
     kind: 'weekly',
@@ -107,12 +108,12 @@ export function weeklyReport(state: UsageState, profile: UsageProfile): UsageRep
   }
 }
 
-export function openedAt(state: UsageState, now: Date, profile: () => UsageProfile, newId: NewId): UsageState {
-  if (mondayOf(now) <= state.week.monday) return { ...state, week: { ...state.week, days: including(state.week.days, localDay(now)) } }
+export function openedAt(state: UsageState, now: Date, profile: UsageProfile, newId: NewId): UsageState {
+  if (mondayOf(now) <= state.week.monday) return { ...state, week: { ...state.week, days: including(state.week.days, localDay(now)), profile } }
   return {
     ...state,
-    outbox: [...state.outbox.filter(report => report.kind !== 'weekly'), weeklyReport(state, profile())],
-    week: newWeek(now, newId),
+    outbox: [...state.outbox.filter(report => report.kind !== 'weekly'), weeklyReport(state)],
+    week: newWeek(now, profile, newId),
   }
 }
 
@@ -130,18 +131,21 @@ function reach(state: UsageState, milestone: Milestone, report: UsageReport): Us
   return { ...state, reached: [...state.reached, milestone], outbox: [...state.outbox, report] }
 }
 
-export const reachedStep = (state: UsageState, step: NewcomerStep, { appVersion, platform }: UsageProfile, newId: NewId): UsageState =>
-  reach(state, step, { formatVersion: USAGE_REPORT_FORMAT_VERSION, kind: 'newcomer_step', id: newId(), fields: { appVersion, platform, step } })
+export function reachedStep(state: UsageState, step: NewcomerStep, newId: NewId): UsageState {
+  const { appVersion, platform } = state.week.profile
+  return reach(state, step, { formatVersion: USAGE_REPORT_FORMAT_VERSION, kind: 'newcomer_step', id: newId(), fields: { appVersion, platform, step } })
+}
 
-export const connectionFailed = (state: UsageState, failure: ConnectionFailure, { appVersion, platform }: UsageProfile, newId: NewId): UsageState =>
-  reach(state, 'first_connection_failure', {
+export function connectionFailed(state: UsageState, failure: ConnectionFailure, newId: NewId): UsageState {
+  const { appVersion, platform } = state.week.profile
+  return reach(state, 'first_connection_failure', {
     formatVersion: USAGE_REPORT_FORMAT_VERSION, kind: 'first_connection_failure', id: newId(), fields: { appVersion, platform, failure },
   })
+}
 
 export function answered(state: UsageState, report: UsageReport, status: number, now: Date): UsageState {
   const outbox = state.outbox.filter(queued => queued.id !== report.id)
   if (outbox.length === state.outbox.length) return state
-  if (status === 410) return { ...state, outbox: [], stopped: true }
   if (status === 204) {
     const sentAt = now.toISOString()
     return {
@@ -158,15 +162,17 @@ const isDay = (value: unknown) => typeof value === 'string' && DAY.test(value) &
 const listOf = (value: unknown, accepts: (item: unknown) => boolean) => Array.isArray(value) && value.every(accepts)
 
 export function parseUsageState(value: unknown): UsageState | null {
-  if (!isRecord(value) || !isRecord(value.week)) return null
+  if (!isRecord(value) || !isRecord(value.week) || !isRecord(value.week.profile)) return null
   const { week } = value
-  const valid = isDay(value.enabledMonday) && typeof value.newcomer === 'boolean' && typeof value.stopped === 'boolean'
+  const valid = isDay(value.enabledMonday) && typeof value.newcomer === 'boolean'
     && Number.isSafeInteger(value.longestWorkChapters) && (value.lastSentAt === null || typeof value.lastSentAt === 'string')
     && listOf(value.reached, item => typeof item === 'string')
     && listOf(value.outbox, item => acceptUsageReport(item) !== null)
     && listOf(value.sentNewcomerReports, item => isRecord(item) && isRecord(item.fields) && typeof item.sentAt === 'string')
-    && isDay(week.monday) && typeof week.id === 'string' && listOf(week.days, isDay)
+    && isDay(week.monday) && listOf(week.days, isDay)
     && listOf(week.used, item => USED_FEATURES.includes(item as UsedFeature))
     && listOf(week.has, item => POSSESSIONS.includes(item as Possession))
+    && listOf((week.profile as unknown as UsageProfile).has, item => POSSESSIONS.includes(item as Possession))
+    && acceptUsageReport(weeklyReport(value as unknown as UsageState)) !== null
   return valid ? value as unknown as UsageState : null
 }

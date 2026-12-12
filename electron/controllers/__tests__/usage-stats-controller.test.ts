@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { text } from 'node:stream/consumers'
+import { ipcMain } from 'electron'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 
 type IpcHandler = (event: unknown, ...args: unknown[]) => Promise<unknown>
@@ -63,8 +64,10 @@ afterAll(async () => {
   fs.rmSync(globalRoot, { recursive: true, force: true })
 })
 
+const { handle } = ipcMain
 function launch() {
   electron.handlers.clear()
+  ipcMain.handle = handle
   registerUsageStatsController()
   registerConfigController()
   registerLLMController()
@@ -130,6 +133,21 @@ it('写满特征词的作品从配模型写到定稿，发出的内容里一个�
     week: '2026-W51', longestWorkChapters: '1-9', modelEndpoint: 'local', usedExport: true, usedKnowledgeSearch: false,
     hasArchitecture: true, hasImportedManuscript: true, hasImitation: false, hasBlueprint: false, hasCustomPrompts: true, hasWritingSkills: false,
   })
+})
+
+it('清空过的提示词不算，保存了新的才算', async () => {
+  launch()
+  await call('usage-stats:choose', true)
+  const prompts = path.join(session.projectPath, '.ai-novel', 'prompts')
+  fs.mkdirSync(prompts, { recursive: true })
+  const customized = async (content: string) => {
+    fs.writeFileSync(path.join(prompts, 'draft.zh-CN.json'), content)
+    await call('usage-stats:mark-used', 'usedExport')
+    await settled()
+    return (await call<Extract<UsageStatsView, { upcoming: unknown }>>('usage-stats:read')).upcoming.at(-1)!.fields
+  }
+  expect(await customized('')).toMatchObject({ hasCustomPrompts: false })
+  expect(await customized('{}')).toMatchObject({ hasCustomPrompts: true })
 })
 
 it('老版本升级上来没有这项配置就要问；点了关闭，重启后不再问也不发', async () => {

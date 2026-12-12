@@ -60,6 +60,7 @@ const RULES: Rules = {
   'cloud-backup:backup': (_args, result) => result.success ? [using('usedCloudBackup')] : [],
   'project:create': (_args, result) => result.success ? [WORK_CHANGED] : [],
   'project:open': (_args, result) => result.success ? [WORK_CHANGED] : [],
+  'fs:write-file': (_args, result) => result.success ? [WORK_CHANGED] : [],
   'llm:save-model': ([model], result) => result.success && model.purposes.includes('generation') ? [reaching('model_configured')] : [],
   'llm:test-connection': (_args, result) =>
     result.success || !result.failure ? [] : [{ kind: 'connection-failed', failure: connectionFailureOf(result.failure as WireFailure) }],

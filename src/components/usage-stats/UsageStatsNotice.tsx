@@ -16,7 +16,7 @@ export default function UsageStatsNotice() {
   return (
     <InkDialog
       open
-      onOpenChange={open => { if (!open) answerLater() }}
+      onOpenChange={open => { if (!open && !saving) answerLater() }}
       keepOnOutsideClick
       title={text('书童想知道哪些功能有用', 'Pagekin would like to know which features are useful', 'どの機能が役に立っているか教えてください')}
       footer={(
@@ -27,9 +27,9 @@ export default function UsageStatsNotice() {
       )}
     >
       <p className="pi-dialog-text">{text(
-        '书童会每周发送一次匿名使用统计，例如用了哪些功能、定稿了多少章。新用户还会发送配置和首次写作的进度。',
-        'Pagekin sends anonymous usage statistics once a week, such as which features you used and how many chapters you finalized. For new users it also sends progress through setup and first writing.',
-        '書童は、使った機能や定稿した章の数などの匿名の利用統計を週に1回送信します。新規ユーザーの場合は、設定と最初の執筆の進み具合も送信します。',
+        '书童会每周发送一次匿名使用统计，例如用了哪些功能、定稿最多的作品大约有多少章。新用户还会发送配置和首次写作的进度。',
+        'Pagekin sends anonymous usage statistics once a week, such as which features you used and roughly how many finalized chapters your longest book has. For new users it also sends progress through setup and first writing.',
+        '書童は、使った機能や、定稿が最も多い作品のおおよその章数などの匿名の利用統計を週に1回送信します。新規ユーザーの場合は、設定と最初の執筆の進み具合も送信します。',
       )}</p>
       <p className="pi-dialog-text">{text(
         '不发送作品内容、书名、提示词、文件路径和 API Key。随时可以在设置里关闭。',

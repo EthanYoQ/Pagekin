@@ -48,9 +48,9 @@ Yes, only in the Chinese interface, to learn which features people use. Since 1.
 
 It never sends your writing, book titles, chapter titles, character names, prompts, file paths, API keys, model names, or model addresses, and it carries no device ID. Each report has only a one-time random number, used to remove duplicates and discarded once the report is delivered.
 
-Reports go to `https://stats.orz.md/report`. This address only receives. It cannot be viewed or downloaded. Pagekin's receiver does not read or store IP addresses. It runs on Cloudflare, outside mainland China, and Cloudflare keeps its own connection records, including IP addresses, for about 30 days.
+Reports go to `https://stats.orz.md/report`. This address only receives. It cannot be viewed or downloaded. Pagekin's receiver does not read or store IP addresses. It runs on Cloudflare, outside mainland China, and Cloudflare keeps its own connection records, including IP addresses, for about 30 days. Raw reports are deleted after 90 days, and only totals are kept.
 
-You can turn it off at any time under "设置 → 关于与更新 → 匿名使用统计" (Settings → About & updates), and "查看内容" (View contents) shows exactly what will be sent next. Turning it off deletes what this computer has recorded right away and stops recording and sending. Reports already sent cannot be deleted, because the server cannot tell whose they are. Being offline or a failed send does not affect your writing.
+You can turn it off at any time under "设置 → 关于与更新 → 匿名使用统计" (Settings → About & updates), and "查看内容" (View contents) shows exactly what will be sent next. Turning it off stops recording and sending and deletes what this computer has recorded right away. If another program is using the file and it cannot be deleted, Pagekin tells you and deletes it automatically later. Reports already sent cannot be deleted, because the server cannot tell whose they are. Being offline or a failed send does not affect your writing.
 
 ### Can I write offline?
 

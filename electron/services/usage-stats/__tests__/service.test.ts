@@ -65,7 +65,7 @@ const upcoming = (service: UsageStatsService) => (service.view() as Extract<Usag
 const weekLater = () => { now = new Date(now.getTime() + 7 * 86_400_000) }
 async function enabled() {
   const service = launch()
-  expect(service.choose(true)).toBe(true)
+  expect(service.choose(true)).toBeNull()
   await settled()
   return service
 }
@@ -145,6 +145,7 @@ describe('每周一份', () => {
     now = new Date(2026, 11, 16, 10)
     service.opened()
     profile = { ...profile, modelEndpoint: 'both', has: ['hasStageModels'] }
+    service.opened()
     const shown = upcoming(service)
     launch()
     await settled()
@@ -191,6 +192,31 @@ describe('每周一份', () => {
       expect(upcoming(service).at(-1)!.fields).toMatchObject({ statsAge: age })
     })
 
+  it('一直开着没重启，过完一周也发', async () => {
+    newcomer = false
+    const service = await enabled()
+    service.used('usedExport')
+    weekLater()
+    service.opened()
+    await settled()
+    weekLater()
+    service.opened()
+    service.opened()
+    await settled()
+    expect(reports().map(report => (report.fields as { week: string }).week)).toEqual(['2026-W51', '2026-W52'])
+  })
+
+  it('隔周升级后，上一周仍报当时的版本和设置', async () => {
+    newcomer = false
+    const service = await enabled()
+    const [shown] = upcoming(service)
+    profile = { appVersion: '1.5.7', platform: 'windows', modelEndpoint: 'cloud', has: ['hasStageModels'] }
+    weekLater()
+    launch()
+    await settled()
+    expect(reports()).toEqual([shown])
+  })
+
   it('几周没发出去只留最近一份', async () => {
     newcomer = false
     await enabled()
@@ -206,6 +232,22 @@ describe('每周一份', () => {
     launch()
     await settled()
     expect(received).toHaveLength(2)
+  })
+})
+
+describe('构建满一年', () => {
+  it.each(['unasked', 'off', 'on'] as const)('选择是 %s 时都算停止：不问、打不开、不写，留下的记录删掉', async before => {
+    await enabled()
+    expect(fs.existsSync(statePath)).toBe(true)
+    choice = before
+    stopsAt = now.getTime()
+    const service = launch()
+    expect(service.view()).toMatchObject({ state: 'stopped', upcoming: [] })
+    service.choose(true)
+    expect(choice).toBe(before)
+    await settled()
+    expect(fs.existsSync(statePath)).toBe(false)
+    expect(received).toHaveLength(1)
   })
 })
 
@@ -263,15 +305,40 @@ describe('接收端的回复', () => {
     expect(service.view()).toMatchObject({ state: 'on', sentNewcomerReports: [], lastSentAt: null })
   })
 
-  it('410：停记停发，重启也不恢复', async () => {
-    reply = 410
+  it('410：排着队的其余几份一份也不再发，删掉本机记录，重启也不恢复', async () => {
+    reply = 503
     const service = await enabled()
-    expect(service.view()).toEqual({ state: 'stopped', upcoming: [], sentNewcomerReports: [], lastSentAt: null })
-    reply = 204
+    service.reached('model_configured')
+    service.reached('first_draft')
+    await settled()
+    expect(received).toHaveLength(3)
+
+    reply = 410
     const relaunched = launch()
-    relaunched.reached('first_draft')
+    await settled()
+    expect(received).toHaveLength(4)
+    expect(relaunched.view()).toEqual({ state: 'stopped', upcoming: [], sentNewcomerReports: [], lastSentAt: null })
+    expect(choice).toBe('stopped')
+    expect(fs.existsSync(statePath)).toBe(false)
+
+    reply = 204
+    relaunched.choose(true)
+    relaunched.choose(false)
+    expect(choice).toBe('stopped')
+    relaunched.reached('first_finalized')
     weekLater()
-    launch()
+    launch().used('usedExport')
+    await settled()
+    expect(received).toHaveLength(4)
+    expect(fs.existsSync(statePath)).toBe(false)
+  })
+
+  it('接连走完几步时第一份收到 410，后面的也不发', async () => {
+    reply = 410
+    const service = launch()
+    service.choose(true)
+    service.reached('model_configured')
+    service.reached('first_draft')
     await settled()
     expect(received).toHaveLength(1)
   })
@@ -289,7 +356,7 @@ describe('关闭统计', () => {
     await settled()
     expect(received).toHaveLength(3)
     expect(received[2]!.request.socket.destroyed).toBe(false)
-    expect(service.choose(false)).toBe(true)
+    expect(service.choose(false)).toBeNull()
     await settled()
     expect(received[2]!.request.socket.destroyed).toBe(true)
     expect(fs.existsSync(statePath)).toBe(false)
@@ -300,13 +367,27 @@ describe('关闭统计', () => {
     expect(received).toHaveLength(3)
   })
 
+  it('记录文件删不掉时仍算关闭，并如实报错，回到窗口时再删', async () => {
+    const service = await enabled()
+    const locked = vi.spyOn(fs, 'rmSync').mockImplementation(() => { throw Object.assign(new Error('locked'), { code: 'EACCES' }) })
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    expect(service.choose(false)).toEqual({ code: 'USAGE_STATS_NOT_ERASED' })
+    locked.mockRestore()
+    error.mockRestore()
+    expect(choice).toBe('off')
+    expect(service.view()).toMatchObject({ state: 'off' })
+    expect(fs.existsSync(statePath)).toBe(true)
+    service.opened()
+    expect(fs.existsSync(statePath)).toBe(false)
+  })
+
   it('选择没写进配置就不改动', async () => {
     const service = new UsageStatsService({
       statePath, endpoint: 'http://127.0.0.1:1/', startDelayMs: 0, stopsAt, choice: () => 'on', saveChoice: () => false,
       profile: () => profile, isNewcomer: () => false, now: () => now,
     })
     service.used('usedExport')
-    expect(service.choose(false)).toBe(false)
+    expect(service.choose(false)).toEqual({ code: 'CONFIG_FILE_DAMAGED' })
     expect(fs.existsSync(statePath)).toBe(true)
   })
 })
@@ -323,6 +404,18 @@ it('本机记录坏了就从头记，不再当新用户', async () => {
   expect(upcoming(service)).toMatchObject([{ kind: 'weekly', fields: { usedExport: true } }])
   warn.mockRestore()
 })
+
+it.each([['随机号', { id: '青铜门后的女孩' }], ['版本', { profile: { appVersion: '青铜门', platform: 'windows', modelEndpoint: 'none', has: [] } }]])(
+  '本机记录里的%s被改成文字，也发不出去', async (_case, damage) => {
+    newcomer = false
+    await enabled()
+    const state = JSON.parse(fs.readFileSync(statePath, 'utf8'))
+    fs.writeFileSync(statePath, JSON.stringify({ ...state, week: { ...state.week, ...damage } }))
+    weekLater()
+    launch()
+    await settled()
+    expect(received).toEqual([])
+  })
 
 it('请求只带固定的请求头', async () => {
   await enabled()

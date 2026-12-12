@@ -38,11 +38,11 @@ export default function UsageStatsContents({ view }: { view: AvailableView }) {
         'Reports carry no device ID. They go to https://stats.orz.md/report, which only receives and cannot be viewed or downloaded. Pagekin’s receiver does not read or store IP addresses; it runs on Cloudflare, outside mainland China, which keeps its own connection records for about 30 days.',
         'レポートに端末の番号は含まれません。送り先の https://stats.orz.md/report は受け取り専用で、閲覧もダウンロードもできません。書童の受信プログラムはIPアドレスを読み取らず、保存もしません。中国本土の外にあるCloudflareが、接続記録を約30日間保持します。',
       )}</p>
-      <p>{text(
+      {view.state !== 'stopped' && <p>{text(
         '关闭统计会立刻删除本机已记的数。已经发出的删不掉，因为服务器上分不出是谁的。',
         'Turning statistics off deletes what this computer has recorded right away. Reports already sent cannot be deleted, because the server cannot tell whose they are.',
         '統計を無効にすると、このパソコンの記録はすぐに削除されます。送信済みのレポートは、誰のものか区別できないため削除できません。',
-      )}</p>
+      )}</p>}
       {view.lastSentAt && <p>{text(`上次发送：${time(view.lastSentAt)}`, `Last sent: ${time(view.lastSentAt)}`, `前回の送信：${time(view.lastSentAt)}`)}</p>}
       {view.upcoming.length > 0 && (
         <>
@@ -56,7 +56,10 @@ export default function UsageStatsContents({ view }: { view: AvailableView }) {
         <>
           <p className="usage-stats-heading">{text('已经发过的新用户进度', 'New user progress already sent', '送信済みの新規ユーザーの進み具合')}</p>
           {view.sentNewcomerReports.map(({ fields, sentAt }) => (
-            <dl key={JSON.stringify(fields)} className="usage-stats-report" title={time(sentAt)}><ReportRows values={fields} labels={FIELD_LABELS} /></dl>
+            <section key={JSON.stringify(fields)} className="usage-stats-report">
+              <h3>{time(sentAt)}</h3>
+              <dl><ReportRows values={fields} labels={FIELD_LABELS} /></dl>
+            </section>
           ))}
         </>
       )}

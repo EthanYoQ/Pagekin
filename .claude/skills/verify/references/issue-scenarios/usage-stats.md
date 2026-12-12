@@ -1,6 +1,6 @@
 ## 匿名使用统计（#1225）
 
-场景在 `scripts/redesign/usage-stats-scenarios.mjs`。隔离数据目录里统计默认停用；场景重启应用时设 `AI_NOVEL_USAGE_STATS_TEST_ENDPOINT`，只发到夹具端口的 `/report`，不连正式地址。
+场景在 `scripts/redesign/usage-stats-scenarios.mjs`。隔离数据目录里统计默认停用；场景重启应用时设 `AI_NOVEL_USAGE_STATS_TEST_ENDPOINT`，只发到夹具端口的 `/report`，不连正式地址。只能在 Windows 和 macOS 上跑：其他平台没有安装包，统计停用，弹窗不会出现。
 
 | 名称 | 检查 | 截图停在 | 对应 |
 |---|---|---|---|

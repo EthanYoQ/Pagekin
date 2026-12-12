@@ -21,8 +21,8 @@ describe('usageStatsSetup', () => {
 
   it('测试开关只接受本机假服务器，连隔离环境一起打开', () => {
     const isolated = { packaged: false, userDataOverridden: true, platform: 'win32' }
-    expect(usageStatsSetup({ ...isolated, env: { AI_NOVEL_APP_DATA_HOME: 'C:/isolated', ...testEndpoint('http://127.0.0.1:8123/report') } })?.endpoint)
-      .toBe('http://127.0.0.1:8123/report')
+    expect(usageStatsSetup({ ...isolated, env: { AI_NOVEL_APP_DATA_HOME: 'C:/isolated', ...testEndpoint('http://127.0.0.1:8123/report') } }))
+      .toEqual({ endpoint: 'http://127.0.0.1:8123/report', startDelayMs: 500, platform: 'windows' })
     for (const url of ['', 'https://stats.orz.md/report', 'http://127.0.0.1.example.com/report', 'http://192.168.1.2/report']) {
       expect(usageStatsSetup({ ...isolated, env: testEndpoint(url) })).toBeNull()
       expect(usageStatsSetup({ ...installed, env: testEndpoint(url) })).toBeNull()
