@@ -1070,7 +1070,7 @@ describe('ReviewCycleRepository recheck state', () => {
       const item = mergedFindingCycle(db, 'plan-required', '开场时门闩已修好，主角继续前进。')
       const plan = ReviewCycleRepository.planRecheck(item.cycle.cycleId, db)
       expect(plan.disposition).toBe('required')
-      expect(plan.context).toMatchObject({ version: 2, cycleId: item.cycle.cycleId, mergedHash: item.mergedHash,
+      expect(plan.context).toMatchObject({ version: 3, cycleId: item.cycle.cycleId, mergedHash: item.mergedHash,
         findingSetHash: item.cycle.findingSetHash,
         findings: [{ targetId: 'fact:door-latch', kind: 'objective', category: '确定性一致性预检',
           problem: expect.stringContaining('事实冲突') }] })
@@ -1116,8 +1116,9 @@ describe('ReviewCycleRepository recheck state', () => {
     const db = fixture()
     try {
       const item = mergedFindingCycle(db, 'commit-v3-receipt', '开场时门闩已修好，主角继续前进。')
-      const context = ReviewCycleRepository.planRecheck(item.cycle.cycleId, db).context!
-      expect(context.version).toBe(2)
+      const planned = ReviewCycleRepository.planRecheck(item.cycle.cycleId, db).context!
+      expect(planned.version).toBe(3)
+      const context = { ...planned, version: 2 as const }
       const finding = context.findings[0]!
       const attempt = seedRecheckAttempt(db, item, context, { key: 'commit-v3-receipt', receiptVersion: 3,
         mappings: [{ findingId: finding.findingId, targetId: finding.targetId, reviewItemIndex: 0, resolved: false }] })

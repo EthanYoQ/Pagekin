@@ -35,15 +35,10 @@ import { shown } from '../../../src/i18n/__tests__/shown-locale'
 
 vi.mock('../../database', () => ({ getProjectDb: vi.fn(), getCurrentProjectPath: vi.fn(() => null) }))
 let legacyApp = false
-let legacyRecheckV2 = false
 vi.mock('../review-revision-context', async importOriginal => {
   const actual = await importOriginal<typeof import('../review-revision-context')>()
   return { ...actual, captureReviewRevisionContext: (...args: Parameters<typeof actual.captureReviewRevisionContext>) => {
     const captured = actual.captureReviewRevisionContext(...args)
-    if (legacyRecheckV2 && captured.materials.recheck) {
-      const recheck = { ...captured.materials.recheck, version: 2 as const }
-      return { frozen: { ...captured.frozen, recheck }, materials: { ...captured.materials, recheck } }
-    }
     if (!legacyApp) return captured
     const { recheck } = captured.materials
     const materials = recheck ? { ...captured.materials, recheck: { ...recheck, version: 1 as const } } : captured.materials
@@ -60,7 +55,7 @@ vi.mock('../../../src/shared/chapter-goal-review', async importOriginal => {
 })
 const Database = createRequire(import.meta.url)('better-sqlite3') as typeof import('better-sqlite3')
 const cleanup: (() => void)[] = []
-afterEach(() => { legacyApp = false; legacyRecheckV2 = false; legacyThreadCoverage = false; for (const dispose of cleanup.splice(0)) dispose(); vi.restoreAllMocks(); vi.unstubAllGlobals(); useProjectStore.setState({ currentProject: null }) })
+afterEach(() => { legacyApp = false; legacyThreadCoverage = false; for (const dispose of cleanup.splice(0)) dispose(); vi.restoreAllMocks(); vi.unstubAllGlobals(); useProjectStore.setState({ currentProject: null }) })
 const prose = '林岚走进北塔，灯火照亮了石阶。'.repeat(20)
 const revisedProse = prose.replace('灯火', '月光')
 const report = JSON.stringify({ summary: '检查完成', items: [{ category: '表达', severity: 'warning', description: '补充动作细节', quote: '林岚走进北塔' }] })
@@ -800,7 +795,11 @@ describe('review and revision generation through the actual owner and SQLite', (
     const recheckRequest: PrepareReviewRevisionRequest = { operation: 'review-chapter', draftId: 1,
       expectedDraft: { chapterNumber: 1, version: 1, status: 'revised', contentHash: textHash(revised) },
       reviewCycleId: cycle.cycle_id, expectedMergedHash: cycle.merged_hash, authorInputs: [], uiLocale: 'zh-CN' }
-    legacyRecheckV2 = preUpgrade
+    const plan = ReviewCycleRepository.planRecheck.bind(ReviewCycleRepository)
+    const oldPlan = preUpgrade && vi.spyOn(ReviewCycleRepository, 'planRecheck').mockImplementation((cycleId, db) => {
+      const planned = plan(cycleId, db)
+      return planned.context ? { ...planned, context: { ...planned.context, version: 2 } } : planned
+    })
     const recheckPrepared = f.owner.prepareReviewRevision(recheckRequest)
     expect(recheckPrepared.materials.recheck!.version).toBe(preUpgrade ? 2 : 3)
     const findings = recheckPrepared.materials.recheck!.findings
@@ -815,7 +814,7 @@ describe('review and revision generation through the actual owner and SQLite', (
       task: { purpose: 'review-chapter', output: 'structured-data', messages: [{ role: 'user', content: '复核' }] } })
     const recheckArtifact = recheckRun.run.artifacts.at(-1)!
     const artifact = { artifactId: recheckArtifact.artifactId, revision: recheckArtifact.revision, textHash: recheckArtifact.textHash }
-    legacyRecheckV2 = false
+    if (oldPlan) oldPlan.mockRestore()
     f.owner.suspendForProjectClose()
     const reopened = f.reopenStorage()
     cleanup.unshift(() => reopened.suspendForProjectClose())

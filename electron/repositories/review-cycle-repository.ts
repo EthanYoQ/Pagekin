@@ -502,7 +502,7 @@ function recheckContext(cycle: RecheckCycleRow, db: Database.Database): ReviewCy
     problemText: row.problem_text, expectedText: row.expected_text,
   }))).filter(finding => classifyFindingEvidenceChange(cycle.source_content!, cycle.merged_body, finding) === 'changed')
   findings.push(...unshown)
-  return { version: 2, cycleId: cycle.cycle_id, comparisonVersion: cycle.comparison_version,
+  return { version: 3, cycleId: cycle.cycle_id, comparisonVersion: cycle.comparison_version,
     mergedHash: cycle.merged_hash!, findingSetHash: cycle.finding_set_hash,
     ...(unshown.length ? { sourceContent: cycle.source_content! } : {}), findings }
 }

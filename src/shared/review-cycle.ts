@@ -56,6 +56,8 @@ export const isReviewCycleRecheckVersion = (value: unknown): value is ReviewCycl
   typeof value === 'number' && Object.hasOwn(RECHECK_CONTRACTS, value)
 export const recheckAuthorVerifiesResolved = (version: ReviewCycleRecheckVersion): boolean =>
   RECHECK_CONTRACTS[version].authorVerifiesResolved
+export const recheckResolvedAvoidMayOmitQuote = (version: ReviewCycleRecheckVersion): boolean =>
+  RECHECK_CONTRACTS[version].resolvedAvoidMayOmitQuote
 const AVOID_TARGET = /^ch\d+:avoid:\d+$/u
 
 export interface ReviewCycleRecheckContext {
@@ -170,7 +172,7 @@ function parseRecheckItems(content: string, reportVersion: ReviewReportVersion,
         || typeof row.findingId !== 'string' || !row.findingId.trim()
         || typeof row.targetId !== 'string' || !row.targetId.trim()
         || typeof row.resolved !== 'boolean' || typeof row.evidenceQuote !== 'string'
-        || !row.evidenceQuote.trim() && !(RECHECK_CONTRACTS[version].resolvedAvoidMayOmitQuote && row.resolved && AVOID_TARGET.test(row.targetId))
+        || !row.evidenceQuote.trim() && !(recheckResolvedAvoidMayOmitQuote(version) && row.resolved && AVOID_TARGET.test(row.targetId))
         || typeof row.reason !== 'string' || !row.reason.trim()) return null
       items.push({ findingId: row.findingId, targetId: row.targetId, resolved: row.resolved,
         evidenceQuote: row.evidenceQuote.trim() ? row.evidenceQuote : '', reason: row.reason })
