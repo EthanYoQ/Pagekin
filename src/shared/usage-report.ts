@@ -26,7 +26,6 @@ const FORMAT_1 = {
     statsAge: ['week_1', 'weeks_2_4', 'weeks_5_12', 'weeks_13_plus'],
     daysOpened: ['1', '2-3', '4-7'],
     longestWorkChapters: ['0', '1-9', '10-49', '50-99', '100-299', '300+'],
-    aiVerbatimShare: ['under_20', '20_to_50', '50_to_80', '80_plus', 'nothing_finalized', 'unknown'],
     modelEndpoint: ['cloud', 'local', 'both', 'none'],
     usedSingleChapter: yesOrNo,
     usedBatchWriting: yesOrNo,

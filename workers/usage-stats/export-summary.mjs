@@ -26,11 +26,17 @@ export const toCsv = rows => [COLUMNS, ...rows.map(row => COLUMNS.map(column => 
   .map(line => line.join(',')).join('\n') + '\n'
 
 function runWrangler(sql) {
-  const config = path.join(path.dirname(fileURLToPath(import.meta.url)), 'wrangler.jsonc')
   const result = spawnSync(
-    `npx --yes wrangler@4 d1 execute DB --remote --json --config "${config}" --command "${sql}"`,
-    { shell: true, encoding: 'utf8', stdio: ['inherit', 'pipe', 'inherit'] },
+    `npx --yes wrangler@4.169.1 d1 execute DB --remote --json --command "${sql}"`,
+    {
+      cwd: path.dirname(fileURLToPath(import.meta.url)),
+      shell: true,
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ['inherit', 'pipe', 'inherit'],
+    },
   )
+  if (result.error) throw result.error
   if (result.status !== 0) throw new Error(`wrangler 退出码 ${result.status}\n${result.stdout}`)
   return JSON.parse(result.stdout)
 }

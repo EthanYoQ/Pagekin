@@ -14,7 +14,6 @@ const weekly: UsageReport = {
     statsAge: 'weeks_2_4',
     daysOpened: '2-3',
     longestWorkChapters: '50-99',
-    aiVerbatimShare: '20_to_50',
     modelEndpoint: 'cloud',
     usedSingleChapter: true,
     usedBatchWriting: false,

@@ -26,7 +26,7 @@ const weekly = (fields: Record<string, unknown> = {}) => ({
   id: reportId(),
   fields: {
     week: '2026-W50', appVersion: '1.5.6', platform: 'windows', statsAge: 'week_1', daysOpened: '1',
-    longestWorkChapters: '10-49', aiVerbatimShare: '80_plus', modelEndpoint: 'cloud',
+    longestWorkChapters: '10-49', modelEndpoint: 'cloud',
     usedSingleChapter: true, usedBatchWriting: false, usedSelectionAi: false, usedAnnotationRewrite: false,
     usedReview: false, usedRevision: false, usedKnowledgeSearch: false, usedKnowledgeImport: false,
     usedPlotTree: false, usedExport: false, usedReopenFinalized: false, usedCloudBackup: false,
@@ -200,6 +200,12 @@ it('示例配置关掉公开地址和日志，不带真实编号', () => {
   expect(config).not.toHaveProperty('account_id')
 })
 
+it('带着登录运行的 wrangler 都写死同一个版本', () => {
+  const commands = `${repositoryFile('README.md')}\n${repositoryFile('export-summary.mjs')}`.match(/npx (?:--yes )?wrangler\S*/g)!
+  const versions = new Set(commands.map(command => command.replace(/^.*wrangler/, '')))
+  expect([...versions]).toEqual([expect.stringMatching(/^@\d+\.\d+\.\d+$/)])
+})
+
 describe('汇总导出', () => {
   const summarize = (reports: { kind: string; fields: Record<string, unknown> }[]) => {
     const database = new Database(':memory:')
@@ -233,14 +239,14 @@ describe('汇总导出', () => {
     expect(summarize([...times(6, () => weekly({ week: '2026-W49' })), ...times(6, () => weekly())])).toEqual([])
   })
 
-  it('另给定稿满 10 章的人一份，用来看 AI 原句占比', () => {
+  it('另给定稿满 10 章的人一份，用来看长篇作者怎么写', () => {
     const cells = summarize([
-      ...times(20, () => weekly({ longestWorkChapters: '1-9', aiVerbatimShare: 'under_20' })),
-      ...times(10, () => weekly({ longestWorkChapters: '300+', aiVerbatimShare: '80_plus' })),
+      ...times(20, () => weekly({ longestWorkChapters: '1-9', usedBatchWriting: false })),
+      ...times(10, () => weekly({ longestWorkChapters: '300+', usedBatchWriting: true })),
     ])
-    const share = { segment: 'ten_plus_chapters', field: 'aiVerbatimShare' }
-    expect(find(cells, share)).toEqual([10])
-    expect(find(cells, { ...share, value: '80_plus' })).toEqual([10])
+    const batch = { segment: 'ten_plus_chapters', field: 'usedBatchWriting' }
+    expect(find(cells, batch)).toEqual([10])
+    expect(find(cells, { ...batch, value: 'true' })).toEqual([10])
   })
 
   it('新用户进度按保留期内的总数给出', () => {

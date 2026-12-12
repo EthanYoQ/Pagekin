@@ -18,22 +18,24 @@
 
 ## 部署
 
+Wrangler 用固定版本，命令里的版本号和 `export-summary.mjs` 保持一致。它带着维护者的登录运行，不要换成自动取最新版。
+
 1. 把 `wrangler.example.jsonc` 复制成 `wrangler.jsonc`，填上域名和数据库编号。`wrangler.jsonc` 不进仓库。
 2. 在仓库根目录运行 `pnpm run build:usage-stats-worker`，产物是 `workers/usage-stats/dist/worker.js`。
-3. 在本目录运行 `npx wrangler d1 execute DB --remote --file schema.sql` 建表，再运行 `npx wrangler deploy`。
+3. 在本目录运行 `npx wrangler@4.169.1 d1 execute DB --remote --file schema.sql` 建表，再运行 `npx wrangler@4.169.1 deploy`。
 
 部署后核对：
 
-- `npx wrangler d1 execute DB --remote --command "PRAGMA table_list"`：`reports` 一行的 `wr` 应为 1。建表如果不接受 `WITHOUT ROWID`，就去掉这两个词再建；导出只给汇总，不会带出入库先后。
+- `npx wrangler@4.169.1 d1 execute DB --remote --command "PRAGMA table_list"`：`reports` 一行的 `wr` 必须为 1。不是 1，或建表不接受 `WITHOUT ROWID`，就停止部署。普通表会留下入库先后，和隐私承诺冲突。
 - 同一份合格报告发两次，都回 204，表里只有一行。
 - 改坏一个字段再发，回 400，表里不增加。
 - 控制台里这个 Worker 的日志、追踪和问题收集都关着，没有 `workers.dev` 地址和预览地址。
 
-停止收集时，把变量 `COLLECTION_STOPPED` 改成 `true`。
+停止收集时，把 `wrangler.jsonc` 里的 `COLLECTION_STOPPED` 改成 `"true"`，再部署一次。不要只在控制台改，下次部署会被配置文件覆盖。
 
 ## 看数据
 
-先用 `npx wrangler login` 登录，再在仓库根目录运行：
+先用 `npx wrangler@4.169.1 login` 登录，再在仓库根目录运行：
 
 ```
 node workers/usage-stats/export-summary.mjs > summary.csv
