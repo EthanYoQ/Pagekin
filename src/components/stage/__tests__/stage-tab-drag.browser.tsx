@@ -200,6 +200,18 @@ describe('拖动标签调整顺序', () => {
     expect(order()).toBe('乙丙甲丁')
   })
 
+  it('拖动中别的标签成了激活标签，拖着的标签经过它时仍叠在上面', async () => {
+    await render(four(), '甲')
+    await dragOnto('甲', '丙')
+    await settled()
+    await tap(label('丁'))
+    expect(selected()).toBe('丁页')
+    await moveTo(held!.x + box('丁').left + 12 - box('甲').right)
+    const overlap = box('甲').right - 6
+    expect(overlap).toBeGreaterThan(box('丁').left)
+    expect(document.elementFromPoint(overlap, held!.y)?.closest('.stage-tab')).toBe(label('甲').parentElement)
+  })
+
   it('左右键同时按着，放开左键就落位，之后移动、放开右键都不再换位置', async () => {
     await render(four(), '甲')
     await dragOnto('甲', '丙')
@@ -320,6 +332,19 @@ describe('拖动标签调整顺序', () => {
       expect(labels().findIndex(node => node.textContent === '第2页')).toBeGreaterThan(3)
       await settled()
       expect(Math.abs(box('第2').left - grabbed), '落在松手的地方附近').toBeLessThan(box('第2').width)
+    })
+
+    it('按下后、拖动开始前标签条滚动了，开始拖动时标签仍在指针下面', async () => {
+      await render(many, '第1')
+      await press(label('第2'))
+      const { x, y } = held!
+      const grabbed = box('第2').left
+      await act(async () => {
+        await cdp().send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...toPage(x, y), deltaX: 400, deltaY: 0, buttons: 1 })
+      })
+      await expect.poll(() => strip().scrollLeft).toBeGreaterThan(300)
+      await moveTo(x + 10)
+      expect(Math.abs(box('第2').left - grabbed - 10)).toBeLessThan(2)
     })
 
     it('拖动中后台改了标签名、宽度变了，抓着的标签仍在指针下面', async () => {
