@@ -204,7 +204,7 @@ export function normalizeChapterGoalReview(
     const threadGoal = isChapterThreadGoalId(goal.id)
     const matches = candidates.filter(value => record(value)?.id === goal.id)
     const candidate = matches.length === 1 ? record(matches[0]) : null
-    const outcome = threadGoal && candidate && Object.hasOwn(THREAD_OUTCOME_STATUS, String(candidate.status))
+    const outcome = threadGoal && candidate && typeof candidate.status === 'string' && Object.hasOwn(THREAD_OUTCOME_STATUS, candidate.status)
       ? candidate.status as ChapterThreadOutcome : undefined
     const status = threadGoal ? outcome && THREAD_OUTCOME_STATUS[outcome]
       : typeof candidate?.status === 'string' && ['completed', 'unmet', 'unknown'].includes(candidate.status) ? candidate.status as ChapterGoalReviewItem['status'] : undefined
