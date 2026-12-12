@@ -9,7 +9,7 @@ import type { PrepareReviewRevisionRequest, PreparedReviewRevisionContext, Revie
 import { reviewWordsPerChapter } from '../../src/shared/review-revision-generation'
 import { buildReviewGenerationReport, type ReviewReportVersion } from '../../src/shared/review-generation-report'
 import { readReviewProof } from '../../src/shared/review-proof'
-import { buildReviewCycleRecheckReport, isNoopRevision, recheckCommitPolicy } from '../../src/shared/review-cycle'
+import { buildReviewCycleRecheckReport, isNoopRevision, isReviewCycleRecheckVersion, recheckCommitPolicy } from '../../src/shared/review-cycle'
 import { countDraftUnits } from '../../src/shared/draft-units'
 import { assertMateriallyCompleteRevision } from '../../src/services/workflows/commands/refinement-completeness'
 import { GenerationRunRepository, textHash, type DurableGenerationRun } from '../repositories/generation-run-repository'
@@ -90,8 +90,7 @@ export class ReviewRevisionGeneration {
       const receipt = attempt && parseJsonOrUndefined(attempt.usage_receipt_json,
         `Failed to parse review recheck receipt for run ${run.runId}, using current policy`) as { reviewCycleRecheck?: { version?: unknown } } | undefined
       const version = receipt?.reviewCycleRecheck?.version
-      const persistedVersion: 1 | 2 | undefined = version === 1 || version === 2 ? version : undefined
-      const policy = persistedVersion ? { ...context.recheck, version: persistedVersion } : recheckCommitPolicy(context.recheck)
+      const policy = isReviewCycleRecheckVersion(version) ? { ...context.recheck, version } : recheckCommitPolicy(context.recheck)
       const built = buildReviewCycleRecheckReport(artifact.text, context.source.content, policy, context.uiLocale, reportVersion)
       return JSON.stringify({ summary: built.summary, items: built.items }, null, 2)
     }

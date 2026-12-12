@@ -46,8 +46,20 @@ export interface ReviewCycleRecheckFinding {
   mustShow?: true
 }
 
+const RECHECK_CONTRACTS = {
+  1: { authorVerifiesResolved: false, resolvedAvoidMayOmitQuote: false },
+  2: { authorVerifiesResolved: true, resolvedAvoidMayOmitQuote: false },
+  3: { authorVerifiesResolved: true, resolvedAvoidMayOmitQuote: true },
+} as const
+export type ReviewCycleRecheckVersion = keyof typeof RECHECK_CONTRACTS
+export const isReviewCycleRecheckVersion = (value: unknown): value is ReviewCycleRecheckVersion =>
+  typeof value === 'number' && Object.hasOwn(RECHECK_CONTRACTS, value)
+export const recheckAuthorVerifiesResolved = (version: ReviewCycleRecheckVersion): boolean =>
+  RECHECK_CONTRACTS[version].authorVerifiesResolved
+const AVOID_TARGET = /^ch\d+:avoid:\d+$/u
+
 export interface ReviewCycleRecheckContext {
-  version: 1 | 2
+  version: ReviewCycleRecheckVersion
   cycleId: string
   comparisonVersion: number
   mergedHash: string
@@ -141,7 +153,8 @@ export function classifyFindingEvidenceChange(source: string, merged: string,
   return merged.includes(excerpt) ? 'unchanged' : 'changed'
 }
 
-function parseRecheckItems(content: string, reportVersion: ReviewReportVersion): { summary: string; items: ReviewCycleRecheckModelItem[] } | null {
+function parseRecheckItems(content: string, reportVersion: ReviewReportVersion,
+  version: ReviewCycleRecheckVersion): { summary: string; items: ReviewCycleRecheckModelItem[] } | null {
   try {
     const trimmed = content.trim()
     const fenced = /^```json[ \t]*\r?\n([\s\S]*?)\r?\n```$/iu.exec(trimmed)
@@ -156,22 +169,23 @@ function parseRecheckItems(content: string, reportVersion: ReviewReportVersion):
       if (Object.keys(row).some(key => !['findingId', 'targetId', 'resolved', 'evidenceQuote', 'reason'].includes(key))
         || typeof row.findingId !== 'string' || !row.findingId.trim()
         || typeof row.targetId !== 'string' || !row.targetId.trim()
-        || typeof row.resolved !== 'boolean' || typeof row.evidenceQuote !== 'string' || !row.evidenceQuote.trim()
+        || typeof row.resolved !== 'boolean' || typeof row.evidenceQuote !== 'string'
+        || !row.evidenceQuote.trim() && !(RECHECK_CONTRACTS[version].resolvedAvoidMayOmitQuote && row.resolved && AVOID_TARGET.test(row.targetId))
         || typeof row.reason !== 'string' || !row.reason.trim()) return null
       items.push({ findingId: row.findingId, targetId: row.targetId, resolved: row.resolved,
-        evidenceQuote: row.evidenceQuote, reason: row.reason })
+        evidenceQuote: row.evidenceQuote.trim() ? row.evidenceQuote : '', reason: row.reason })
     }
     return { summary: parsed.summary.trim(), items }
   } catch { return null }
 }
 
 export function recheckCommitPolicy(context: ReviewCycleRecheckContext): ReviewCycleRecheckContext {
-  return { ...context, version: 2 }
+  return { ...context, version: 3 }
 }
 
 export function buildReviewCycleRecheckReport(content: string, merged: string,
   context: ReviewCycleRecheckContext, uiLocale: 'zh-CN' | 'en-US', reportVersion: ReviewReportVersion = 2): ReviewCycleRecheckReport {
-  const parsed = parseRecheckItems(content, reportVersion)
+  const parsed = parseRecheckItems(content, reportVersion, context.version)
   const counts = new Map<string, number>()
   for (const item of parsed?.items ?? []) counts.set(item.findingId, (counts.get(item.findingId) ?? 0) + 1)
   const items: Array<Record<string, unknown>> = []
@@ -191,7 +205,7 @@ export function buildReviewCycleRecheckReport(content: string, merged: string,
       decisions.push({ findingId: finding.findingId, targetId: finding.targetId, status: 'unknown', reviewItemIndex })
       continue
     }
-    if (context.version === 2 && candidate.resolved) {
+    if (recheckAuthorVerifiesResolved(context.version) && candidate.resolved) {
       items.push({ category: finding.category, severity: 'unknown', findingId: finding.findingId,
         targetId: finding.targetId, description: uiLocale === 'en-US'
           ? `The model supplied anchored evidence, but semantic resolution still requires author verification. ${candidate.reason}`

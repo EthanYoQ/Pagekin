@@ -927,7 +927,7 @@ describe('review and revision generation through the actual owner and SQLite', (
       expect(reopened.commitReview(commit)).toEqual(savedRecheck)
       expect(f.db.prepare('SELECT status FROM review_findings').pluck().get()).toBe('unknown')
       expect(f.db.prepare("SELECT json_extract(usage_receipt_json,'$.reviewCycleRecheck.version') FROM generation_attempts WHERE attempt_id=?")
-        .pluck().get(recheckArtifact.attemptId)).toBe(2)
+        .pluck().get(recheckArtifact.attemptId)).toBe(3)
       expect(f.db.prepare('SELECT COUNT(DISTINCT root_action_id) FROM generation_runs').pluck().get()).toBe(1)
       expect(f.db.prepare('SELECT COUNT(*) FROM generation_attempts').pluck().get()).toBe(3)
       expect(verifyM03ReviewCycle(f.db)).toBe(true)
