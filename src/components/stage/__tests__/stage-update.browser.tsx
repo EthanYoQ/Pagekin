@@ -198,13 +198,17 @@ describe('设置里的关于与更新', () => {
     expect(host!.querySelector('[role="alert"]')).toBeNull()
   })
 
-  it('点 × 后同一位置换回「在 GitHub 上支持书童」行，它照样能打开 GitHub', async () => {
+  it('点 × 后同一位置换回「在 GitHub 上支持书童」行，它照样能打开 GitHub，打不开时说明原因', async () => {
     await mount(<AboutSection />)
     await click(button('关闭'))
     expect(strip()).toBeNull()
     expect(host!.querySelector('.stage-set-about-text')!.nextElementSibling?.querySelector('.stage-set-row-title')?.textContent).toBe('在 GitHub 上支持书童')
     await click(button('去 GitHub 点 Star'))
     expect(calls('official-homepage:open')).toEqual([['official-homepage:open']])
+    expect(host!.querySelector('[role="alert"]')).toBeNull()
+    homepageFails = true
+    await click(button('去 GitHub 点 Star'))
+    expect(host!.querySelector('[role="alert"]')?.textContent).toBe('无法打开书童的 GitHub 页面，请稍后重试。')
   })
 
   it.each([

@@ -21,7 +21,7 @@ describe('提示台账', () => {
     expect(launch(storage, 'b').getState()).toMatchObject({ starDismissed: true, starClicked: true, surveyOpened: true })
   })
 
-  it('同一次启动里出现多次只记一次，不同启动各记一次，结束后只留 done', () => {
+  it('同一次启动里出现多次只记一次，不同启动各记一次，结束后加上 done', () => {
     const storage = memoryStorage()
     const first = launch(storage, 'a').getState()
     first.recordSpineShown('star-ch3')
@@ -29,9 +29,9 @@ describe('提示台账', () => {
     launch(storage, 'b').getState().recordSpineShown('star-ch3')
     expect(storage.values.get('pagekin:spinePrompt:star-ch3')).toBe('{"starts":["a","b"]}')
     const third = launch(storage, 'c').getState()
-    third.endSpine('star-ch3')
     third.recordSpineShown('star-ch3')
-    expect(storage.values.get('pagekin:spinePrompt:star-ch3')).toBe('{"done":true}')
+    third.endSpine('star-ch3')
+    expect(storage.values.get('pagekin:spinePrompt:star-ch3')).toBe('{"starts":["a","b","c"],"done":true}')
   })
 
   it.each(['{坏', 'null', '[]', '{"starts":"a"}', '{"done":false}'])('存的内容 %s 读不懂时当作没出现过', stored => {
@@ -46,7 +46,7 @@ describe('提示台账', () => {
     const ledger = create<PromptLedger>()(createPromptLedger({ storage, launchId: 'a' }))
     ledger.getState().dismissStar()
     ledger.getState().endSpine('star-ch3')
-    expect(ledger.getState()).toMatchObject({ starDismissed: true, spine: { 'star-ch3': { done: true } } })
+    expect(ledger.getState()).toMatchObject({ starDismissed: true, spine: { 'star-ch3': { starts: [], done: true } } })
     warn.mockRestore()
   })
 })

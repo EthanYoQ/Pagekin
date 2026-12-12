@@ -1,8 +1,5 @@
-import { useState } from 'react'
 import { Star } from 'lucide-react'
-import { ipc } from '../../../services/ipc-client'
 import { APP_BRAND } from '../../../shared/brand'
-import { getOfficialHomepageOpenError } from '../../../shared/official-homepage'
 import { activeInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
 import { usePromptLedger } from '../../star-prompt/prompt-ledger'
 import { surveyAvailable } from '../../star-prompt/spine-prompt'
@@ -13,13 +10,8 @@ import { UpdateSettings } from '../StageUpdate'
 
 function GitHubSupportRow() {
   const text = useLocaleStore(s => s.text)
-  const [openError, setOpenError] = useState<string | null>(null)
-
-  const openGitHub = async () => {
-    setOpenError(null)
-    const opened = await ipc.invoke('official-homepage:open').then(result => result.success, () => false)
-    if (!opened) setOpenError(getOfficialHomepageOpenError(activeInterfaceLocale(useLocaleStore.getState())))
-  }
+  const t = useLocaleStore(s => s.t)
+  const { failed, open } = useOpenLink('official-homepage:open', () => undefined)
 
   return (
     <div className="stage-set-row">
@@ -30,10 +22,10 @@ function GitHubSupportRow() {
           'Pagekin is free and open source. If it helps you, give it a star on GitHub so more novelists can find it. Questions and ideas are welcome in Discussions.',
           '書童は無料のオープンソースです。役に立ったら、GitHubでStarを付けてください。ほかの長編作家にも見つけてもらいやすくなります。質問やアイデアはDiscussionsへどうぞ。',
         )}</p>
-        {openError && <p className="stage-set-error" role="alert">{openError}</p>}
+        {failed && <p className="stage-set-error" role="alert">{t('error.officialHomepageOpenFailed')}</p>}
       </div>
       <div className="stage-set-row-ctl">
-        <Button variant="secondary" size="sm" onClick={() => void openGitHub()}>
+        <Button variant="secondary" size="sm" onClick={open}>
           <Star size={13} aria-hidden="true" />{text('去 GitHub 点 Star', 'Star on GitHub', 'GitHubでStarする')}
         </Button>
       </div>

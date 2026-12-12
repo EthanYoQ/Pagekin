@@ -6,10 +6,11 @@ vi.mock('../../../shared/user-survey', () => ({ get TENCENT_SURVEY_URL() { retur
 import { spinePrompt, type SpinePromptInput } from '../spine-prompt'
 
 const FRESH = { 'star-ch3': { starts: [] }, 'survey-ch10': { starts: [] }, 'survey-ch30': { starts: [] } }
-const DONE = { done: true } as const
+const DONE = { starts: ['earlier'], done: true } as const
+const DONE_NOW = { starts: ['now'], done: true } as const
 
 const ledger = (overrides: Partial<SpinePromptInput['ledger']> = {}): SpinePromptInput['ledger'] => ({
-  starDismissed: false, starClicked: false, surveyOpened: false, spine: FRESH, launchId: 'now', shownThisLaunch: null, ...overrides,
+  starDismissed: false, starClicked: false, surveyOpened: false, spine: FRESH, launchId: 'now', ...overrides,
 })
 const pick = (finalized: number, overrides: Partial<SpinePromptInput['ledger']> = {}, rest: Partial<SpinePromptInput> = {}) =>
   spinePrompt({ finalized, running: false, locale: 'zh-CN', ledger: ledger(overrides), ...rest })
@@ -25,7 +26,7 @@ describe('左栏底部显示哪一条', () => {
     expect(pick(3, {}, { running: true })).toBeNull()
     expect(pick(3, { starDismissed: true })).toBeNull()
     expect(pick(3, { starClicked: true })).toBeNull()
-    expect(pick(3, { spine: { ...FRESH, 'star-ch3': { done: true } } })).toBeNull()
+    expect(pick(3, { spine: { ...FRESH, 'star-ch3': DONE } })).toBeNull()
   })
 
   it('第 3 次启动整次都显示，第 4 次启动不再显示', () => {
@@ -43,9 +44,9 @@ describe('左栏底部显示哪一条', () => {
   })
 
   it('本次启动出过一条之后，它结束了也不出别的', () => {
-    expect(pick(10, { starDismissed: true, shownThisLaunch: 'star-ch3' })).toBeNull()
+    expect(pick(10, { starDismissed: true, spine: { ...FRESH, 'star-ch3': { starts: ['now'] } } })).toBeNull()
     expect(pick(10, { starDismissed: true })).toBe('survey-ch10')
-    expect(pick(30, { spine: { ...FRESH, 'star-ch3': DONE, 'survey-ch10': DONE }, shownThisLaunch: 'survey-ch10' })).toBeNull()
+    expect(pick(30, { spine: { ...FRESH, 'star-ch3': DONE, 'survey-ch10': DONE_NOW } })).toBeNull()
   })
 
   it('打开过问卷的人满 30 章不再问，满 10 章那条照出', () => {

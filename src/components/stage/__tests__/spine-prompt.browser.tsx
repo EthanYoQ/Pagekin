@@ -9,6 +9,8 @@ import '../stage.css'
 import type { InterfaceLocale } from '../../../i18n/types'
 import type { ChapterRow, StageStatus } from '../../../stores/navigation/stage-progress'
 import { useLocaleStore } from '../../../stores/locale-store'
+import { useProjectStore } from '../../../stores/project-store'
+import { useWorkflowStore } from '../../../stores/workflow-store'
 import { relaunch, resetPromptLedger } from '../../star-prompt/__tests__/ledger-fixture'
 import AboutSection from '../settings/AboutSection'
 import StageSpine from '../StageSpine'
@@ -28,11 +30,16 @@ const stages = (finalized: number): StageStatus[] => [
   { stage: 'blueprint', planned: 40, total: 40, progress: { state: 'done' } },
   { stage: 'manuscript', finalized, total: 40, progress: { state: 'active', ratio: finalized / 40 } },
 ]
-const chapters = (finalized: number, running: boolean): ChapterRow[] => Array.from({ length: 40 }, (_, index) => ({
-  number: index + 1, title: `第 ${index + 1} 章`, phase: index < finalized ? 'final' : 'todo', running: running && index === finalized, draft: null, hasFinal: index < finalized,
+const PATH = 'C:\\novels\\灯塔'
+const writing = (chapter: number | null) => useWorkflowStore.setState({ activeRuns: chapter === null ? [] : [
+  { id: 'run', projectPath: PATH, type: 'chapter_creation', status: 'running', resourceKeys: [`chapter:${chapter}`], steps: [], currentStepIndex: 0 } as never,
+] })
+const chapters = (finalized: number): ChapterRow[] => Array.from({ length: 40 }, (_, index) => ({
+  number: index + 1, title: `第 ${index + 1} 章`, phase: index < finalized ? 'final' : 'todo', running: false, draft: null, hasFinal: index < finalized,
 }))
 
-async function show(finalized: number, { running = false, about = false } = {}) {
+async function show(finalized: number, { running = false, about = false, rows = chapters(finalized) } = {}) {
+  writing(running ? finalized + 1 : null)
   if (!root) {
     host = document.createElement('div')
     host.className = 'paper-ink stage-shell'
@@ -41,7 +48,7 @@ async function show(finalized: number, { running = false, about = false } = {}) 
     root = createRoot(host)
   }
   await act(async () => root!.render(<>
-    <StageSpine stages={stages(finalized)} chapters={chapters(finalized, running)} location={{ kind: 'stage', stage: 'manuscript', chapter: 1 }}
+    <StageSpine stages={stages(finalized)} chapters={rows} location={{ kind: 'stage', stage: 'manuscript', chapter: 1 }}
       onStage={() => undefined} onChapter={() => undefined} onResource={() => undefined} onSettings={() => undefined} />
     {about && <AboutSection />}
   </>))
@@ -69,12 +76,15 @@ beforeEach(() => {
     : { success: opens })
   win.aiNovelAPI = { invoke, on: () => () => undefined }
   interfaceLanguage('zh-CN')
+  useProjectStore.setState({ currentProject: { path: PATH } as never })
 })
 
 afterEach(async () => {
   await close()
   delete win.aiNovelAPI
   useLocaleStore.setState(originalLocale, true)
+  useProjectStore.setState({ currentProject: null })
+  writing(null)
 })
 
 describe('左栏底部的 Star 条', () => {
@@ -92,6 +102,13 @@ describe('左栏底部的 Star 条', () => {
     expect(slot()).toEqual([])
     expect(localStorage.getItem('pagekin:spinePrompt:star-ch3')).toBeNull()
     await show(3)
+    expect(slot()).toEqual([STAR])
+  })
+
+  it('正在写的新章还没有存蓝图和草稿、左栏里没有它时，也不显示', async () => {
+    await show(3, { running: true, rows: chapters(3).slice(0, 3) })
+    expect(slot()).toEqual([])
+    await act(async () => writing(null))
     expect(slot()).toEqual([STAR])
   })
 
@@ -151,6 +168,27 @@ describe('左栏底部的 Star 条', () => {
   })
 })
 
+describe('连续点击', () => {
+  it.each([
+    ['左栏去点 Star', '去点 Star', '.stage-spine-foot', 'official-homepage:open', 3],
+    ['左栏问卷', '2 分钟问卷', '.stage-spine-foot', 'user-survey:open', 10],
+    ['关于页问卷', '去填问卷', '.stage-set-rows', 'user-survey:open', 2],
+  ] as const)('%s：上一次还没打开时再点不重复打开；打不开后能再点', async (_, name, where, channel, finalized) => {
+    if (finalized === 10) localStorage.setItem('pagekin:spinePrompt:star-ch3', '{"done":true}')
+    relaunch()
+    await show(finalized, { about: true })
+    const opened = () => invoke.mock.calls.filter(([called]) => called === channel).length
+    let finish!: (result: { success: boolean }) => void
+    invoke.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    await click(name, host!.querySelector(where)!)
+    await click(name, host!.querySelector(where)!)
+    expect(opened()).toBe(1)
+    await act(async () => finish({ success: false }))
+    await click(name, host!.querySelector(where)!)
+    expect(opened()).toBe(2)
+  })
+})
+
 describe('左栏底部的问卷', () => {
   const store = (id: string) => localStorage.setItem(`pagekin:spinePrompt:${id}`, '{"done":true}')
   async function nextLaunch(finalized: number) {
@@ -173,6 +211,20 @@ describe('左栏底部的问卷', () => {
     await click('关闭')
     await nextLaunch(30)
     expect(slot()).toEqual([])
+  })
+
+  it.each([
+    ['没有动它', async () => undefined, [STAR]], ['点过 ×', () => click('关闭'), []], ['点过去点 Star', () => click('去点 Star'), []],
+  ])('应用没退出、只是重开窗口：%s时，不多算一次，也不出下一条', async (_, interact, expected) => {
+    relaunch({ launchId: '同一次' })
+    await show(10)
+    await interact()
+    const stored = localStorage.getItem('pagekin:spinePrompt:star-ch3')
+    await close()
+    relaunch({ launchId: '同一次' })
+    await show(10)
+    expect(slot()).toEqual(expected)
+    expect(localStorage.getItem('pagekin:spinePrompt:star-ch3')).toBe(stored)
   })
 
   it('左栏出着 Star 条时在关于页关掉，问卷也等到下次启动', async () => {

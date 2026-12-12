@@ -58,7 +58,7 @@ async function assertFinalized(page, finalized) {
 async function assertFootFits(page) {
   const [spine, slot, settings] = await Promise.all([stage.spine(page), foot(page).locator(':scope > :first-child'),
     foot(page).getByRole('button', { name: '设置', exact: true })].map(locator => locator.boundingBox()))
-  assert.ok(slot.x + slot.width <= spine.x + spine.width, '提示不超出左栏')
+  assert.ok(slot.x >= spine.x && slot.x + slot.width <= spine.x + spine.width, '提示不超出左栏')
   assert.ok(slot.y + slot.height <= settings.y, '提示在「设置」上面，不遮住它')
 }
 
@@ -109,6 +109,13 @@ export const STAR_PROMPT_SCENARIOS = {
     assert.deepEqual(await starMotion(page), { normal: 'none', reduced: 'none' }, '左栏的星不转')
     const contrast = await contrastRatios(page, ['.star-strip-text', '.star-strip-go'])
     await shoot('star-spine-shown')
+    const starts = () => context.page.evaluate(() => JSON.parse(localStorage.getItem('pagekin:spinePrompt:star-ch3')).starts)
+    const firstLaunch = await starts()
+    assert.equal(firstLaunch.length, 1)
+    await context.reload()
+    await stage.openAfterRestart(page, STAGE_SAMPLE.name)
+    await starStrip(foot(page)).waitFor({ state: 'visible' })
+    assert.deepEqual(await starts(), firstLaunch, '应用没退出时重建界面，不多算一次启动')
     const launches = []
     for (let launch = 2; launch <= 4; launch++) {
       await context.restart()

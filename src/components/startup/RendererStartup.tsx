@@ -5,6 +5,7 @@ import { ipc } from '../../services/ipc-client'
 import { systemColorTheme, useAppearanceStore, type AppearanceBootstrapDependencies } from '../../stores/appearance-bootstrap'
 import type { StartupMigrationNotice, StartupBlockedCode } from '../../shared/startup-contract'
 import { Button } from '../ui/Button'
+import { usePromptLedger } from '../star-prompt/prompt-ledger'
 
 const desktopStartup: AppearanceBootstrapDependencies = {
   waitForMainReady: () => ipc.invoke('startup:get-state'),
@@ -30,6 +31,7 @@ export default function RendererStartup({
   const [noticeDismissed, setNoticeDismissed] = useState(false)
   const startupDependencies = useMemo(() => ({ ...dependencies, waitForMainReady: async () => {
     const state = await dependencies.waitForMainReady()
+    if (state.launchId) usePromptLedger.setState({ launchId: state.launchId })
     const nextNotice = state.state === 'ready' && state.migrationNotice
       ? { ...state.migrationNotice, globalGeneration: state.globalGeneration } : undefined
     setMigrationNotice(nextNotice)

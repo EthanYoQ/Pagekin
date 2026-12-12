@@ -3,7 +3,7 @@ import { ignoreFailureSync, parseJsonOrUndefined } from '../../shared/ignore-fai
 
 export const SPINE_PROMPT_IDS = ['star-ch3', 'survey-ch10', 'survey-ch30'] as const
 export type SpinePromptId = typeof SPINE_PROMPT_IDS[number]
-export type SpinePromptRecord = { done: true } | { starts: readonly string[] }
+export interface SpinePromptRecord { starts: readonly string[]; done?: true }
 
 export interface PromptLedger {
   starDismissed: boolean
@@ -11,7 +11,6 @@ export interface PromptLedger {
   surveyOpened: boolean
   spine: Readonly<Record<SpinePromptId, SpinePromptRecord>>
   launchId: string
-  shownThisLaunch: SpinePromptId | null
   dismissStar: () => void
   markStarClicked: () => void
   markSurveyOpened: () => void
@@ -32,8 +31,8 @@ const spineKey = (id: SpinePromptId) => `pagekin:spinePrompt:${id}`
 function parseRecord(stored: string | null): SpinePromptRecord {
   const value = stored === null ? undefined : parseJsonOrUndefined(stored, 'spine prompt record is not JSON')
   if (typeof value !== 'object' || value === null) return { starts: [] }
-  if ('done' in value && value.done === true) return { done: true }
-  return { starts: 'starts' in value && Array.isArray(value.starts) ? value.starts.filter(start => typeof start === 'string') : [] }
+  const starts = 'starts' in value && Array.isArray(value.starts) ? value.starts.filter(start => typeof start === 'string') : []
+  return 'done' in value && value.done === true ? { starts, done: true } : { starts }
 }
 
 export function createPromptLedger({
@@ -53,7 +52,6 @@ export function createPromptLedger({
       surveyOpened: read(SURVEY_OPENED_KEY) === '1',
       spine: Object.fromEntries(SPINE_PROMPT_IDS.map(id => [id, parseRecord(read(spineKey(id)))])) as Record<SpinePromptId, SpinePromptRecord>,
       launchId,
-      shownThisLaunch: null,
       dismissStar() {
         set({ starDismissed: true })
         write(STAR_DISMISSED_KEY, '1')
@@ -67,12 +65,10 @@ export function createPromptLedger({
         write(SURVEY_OPENED_KEY, '1')
       },
       recordSpineShown(id) {
-        set({ shownThisLaunch: id })
-        const record = get().spine[id]
-        if ('done' in record || record.starts.includes(launchId)) return
-        saveSpine(id, { starts: [...record.starts, launchId] })
+        const { spine, launchId: current } = get()
+        if (!spine[id].starts.includes(current)) saveSpine(id, { ...spine[id], starts: [...spine[id].starts, current] })
       },
-      endSpine: id => saveSpine(id, { done: true }),
+      endSpine: id => saveSpine(id, { ...get().spine[id], done: true }),
     }
   }
 }

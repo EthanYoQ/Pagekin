@@ -1,17 +1,19 @@
 import { useEffect } from 'react'
 import { activeInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
-import type { ChapterRow, StageStatus } from '../../stores/navigation/stage-progress'
+import type { StageStatus } from '../../stores/navigation/stage-progress'
+import { useChapterGenerating } from '../stage/use-stage-work'
 import { usePromptLedger } from './prompt-ledger'
 import { spinePrompt } from './spine-prompt'
 import StarPromptStrip from './StarPromptStrip'
 import SurveyPrompt from './SurveyPrompt'
 
-export default function SpinePrompt({ stages, chapters }: { stages: readonly StageStatus[]; chapters: readonly ChapterRow[] }) {
+export default function SpinePrompt({ stages }: { stages: readonly StageStatus[] }) {
   const ledger = usePromptLedger()
   const locale = useLocaleStore(activeInterfaceLocale)
+  const running = useChapterGenerating()
   const { recordSpineShown } = ledger
   const finalized = stages.flatMap(status => status.stage === 'manuscript' ? [status.finalized] : [])[0] ?? 0
-  const id = spinePrompt({ finalized, running: chapters.some(row => row.running), locale, ledger })
+  const id = spinePrompt({ finalized, running, locale, ledger })
 
   useEffect(() => {
     if (id) recordSpineShown(id)

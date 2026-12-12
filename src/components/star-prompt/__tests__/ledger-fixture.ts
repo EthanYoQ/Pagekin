@@ -5,6 +5,6 @@ export function relaunch(options?: PromptLedgerOptions) {
 }
 
 export function resetPromptLedger() {
-  for (const key of Object.keys(localStorage)) if (key.startsWith('pagekin:')) localStorage.removeItem(key)
+  for (const key of Object.keys(localStorage)) if (/^pagekin:(starPrompt|spinePrompt|survey):/u.test(key)) localStorage.removeItem(key)
   relaunch()
 }
