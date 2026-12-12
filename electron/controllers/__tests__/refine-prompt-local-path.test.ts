@@ -199,6 +199,18 @@ describe('修稿请求不带作品在本机的路径（#1218）', () => {
     expect(requestsWithPath()).toEqual([])
   })
 
+  it('v1.5.5 开跑的修稿从没发出过，只有续跑的首个请求带路径，自动续写不带', async () => {
+    await interruptRefineFromV155('已绑定未发出')
+    expect(requests).toEqual([])
+    reopenApp()
+    replies = [{ content: REVISED_START, finish: 'length' }, { content: REVISED_END, finish: 'stop' }]
+    const workflow = await createReviewRevisionRecoveryWorkflow(session, handle!)
+    await workflow.steps[0]!.executor({} as never, context(), callbacks)
+
+    expect(requests.map(body => body.includes(MARKER))).toEqual([true, false])
+    expect(savedRevisions()).toEqual([REVISED])
+  })
+
   it('v1.5.5 开跑的修稿在发出前就取消了，仍能续跑并保存', async () => {
     await interruptRefineFromV155('已发出没收到回复')
     getProjectDb()!.exec("UPDATE generation_attempts SET attempt_json=json_set(attempt_json,'$.status','cancelled-before-dispatch')")
