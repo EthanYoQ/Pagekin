@@ -7,7 +7,7 @@ import { spinePrompt } from './spine-prompt'
 import StarPromptStrip from './StarPromptStrip'
 import SurveyPrompt from './SurveyPrompt'
 
-const ROOMY = '(min-height: 720px)'
+const ROOMY = '(min-height: 660px)'
 const watchRoomy = (onChange: () => void) => {
   const query = window.matchMedia(ROOMY)
   query.addEventListener('change', onChange)
