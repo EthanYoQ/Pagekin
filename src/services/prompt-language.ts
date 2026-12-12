@@ -550,7 +550,9 @@ If nothing changed and no important character was introduced, return {"updates":
 5. Dialogue length, subtext, pressure, colloquial register, and voice distinction.
 6. Emotional tone and modulation.
 7. Opening hooks, escalation, reversals, and chapter-end hooks.
-8. Likely imitation failures and concrete corrections.
+8. Narrative voice: point of view, narrator distance, and the share and tone of interior monologue (restrained, snarky, exaggerated).
+9. Comedy and romantic beats, only when the sample actually has humor or a romance line: what makes a joke land (self-deprecation, banter, misunderstanding, contrast, exaggerated interiority), whether punchlines close a sentence or a paragraph, the gap between setup and payoff; how a heart-flutter moment lands (gesture, a pause in dialogue, inner reaction) and when a joke cuts off sentiment.
+10. Likely imitation failures and concrete corrections.
 
 Output plain text with these headings. Give three to six concise suggestions in total and at most one per field; omit a field when there is no clear effective technique instead of inventing a rule.
 
@@ -558,6 +560,8 @@ Style Profile:
 - Rhythm and structure:
 - Sentences and scenes:
 - Dialogue and emotion:
+- Narrative voice:
+- Comedy and romantic beats:
 
 Imitation Guide:
 - Optional effective techniques:
