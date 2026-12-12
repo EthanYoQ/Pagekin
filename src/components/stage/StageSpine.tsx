@@ -7,6 +7,7 @@ import type { ChapterRow, StageLocation, StageProgress, StageStatus } from '../.
 import { ProgressRing } from './ProgressRing'
 import { CHAPTER_PHASE_TEXT, CHAPTER_RUNNING_TEXT, RESOURCE_NAMES, STAGE_NAMES } from './stage-text'
 import { pluralEn } from '../../shared/plural-en'
+import SpinePrompt from '../star-prompt/SpinePrompt'
 
 import type { LocalizedText as Text } from '../../i18n/core'
 
@@ -134,6 +135,7 @@ export default function StageSpine({ stages, chapters, location: activeLocation,
       </ul>
 
       <div className="stage-spine-foot">
+        <SpinePrompt stages={stages} chapters={chapters} />
         <button type="button" className="stage-row" aria-current={settingsOpen ? 'page' : undefined} onClick={onSettings}>
           <Settings className="stage-row-icon" size={16} strokeWidth={1.75} aria-hidden="true" />
           <span className="stage-row-label">{text('设置', 'Settings', '設定')}</span>

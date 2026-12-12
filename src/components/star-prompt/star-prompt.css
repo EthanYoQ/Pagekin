@@ -1,0 +1,63 @@
+.star-strip {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--s-1) var(--s-3);
+  padding: 10px 10px 10px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.star-strip-star {
+  color: var(--warn);
+  fill: currentColor;
+}
+
+.star-strip-text {
+  margin: 0;
+  font-size: var(--fs-13);
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
+.star-strip-error {
+  grid-column: 2 / -1;
+  margin: 0;
+  font-size: var(--fs-12);
+  color: var(--danger);
+}
+
+.star-strip--compact {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  column-gap: var(--s-2);
+  margin-bottom: var(--s-2);
+  padding: var(--s-2) 6px var(--s-2) 10px;
+}
+
+.star-strip--compact .star-strip-text {
+  font-size: var(--fs-12);
+}
+
+.star-strip--compact .star-strip-close {
+  grid-area: 1 / 3;
+  align-self: start;
+}
+
+.star-strip--compact .star-strip-go {
+  grid-column: 2 / -1;
+  justify-self: start;
+  margin-left: -8px;
+}
+
+.stage-set-rows > .star-strip {
+  margin: var(--s-2) 0 var(--s-4);
+}
+
+@keyframes star-strip-spin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: no-preference) {
+  .star-strip:not(.star-strip--compact) .star-strip-star {
+    animation: star-strip-spin 6s linear infinite;
+  }
+}

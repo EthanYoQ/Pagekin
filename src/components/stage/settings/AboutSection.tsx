@@ -4,6 +4,8 @@ import { ipc } from '../../../services/ipc-client'
 import { APP_BRAND } from '../../../shared/brand'
 import { getOfficialHomepageOpenError } from '../../../shared/official-homepage'
 import { activeInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
+import { usePromptLedger } from '../../star-prompt/prompt-ledger'
+import StarPromptStrip from '../../star-prompt/StarPromptStrip'
 import { Button } from '../../ui/Button'
 import { UpdateSettings } from '../StageUpdate'
 
@@ -39,6 +41,7 @@ function GitHubSupportRow() {
 
 export default function AboutSection() {
   const text = useLocaleStore(s => s.text)
+  const starDismissed = usePromptLedger(s => s.starDismissed)
   return (
     <div className="stage-set-rows">
       <div className="stage-set-about">
@@ -54,7 +57,7 @@ export default function AboutSection() {
         'A local writing tool for long-form fiction. Your books stay on your computer, and every step can be assisted by the models you choose.',
         '長編小説を手元のパソコンで書くためのツールです。作品はパソコンに保存され、どの工程でも選んだモデルに手伝ってもらえます。',
       )}</p>
-      <GitHubSupportRow />
+      {starDismissed ? <GitHubSupportRow /> : <StarPromptStrip />}
       <UpdateSettings />
     </div>
   )

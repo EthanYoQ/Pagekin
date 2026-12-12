@@ -1,0 +1,165 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cdp } from 'vitest/browser'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+
+import '../../../index.css'
+import '../../../styles/paper-ink/index.css'
+import '../stage.css'
+import type { InterfaceLocale } from '../../../i18n/types'
+import type { ChapterRow, StageStatus } from '../../../stores/navigation/stage-progress'
+import { useLocaleStore } from '../../../stores/locale-store'
+import { relaunch, resetPromptLedger } from '../../star-prompt/__tests__/ledger-fixture'
+import AboutSection from '../settings/AboutSection'
+import StageSpine from '../StageSpine'
+
+;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const win = window as unknown as { aiNovelAPI?: { invoke: (channel: string, ...args: unknown[]) => Promise<unknown>; on: () => () => void } }
+const originalLocale = useLocaleStore.getState()
+const invoke = vi.fn<(channel: string, ...args: unknown[]) => Promise<unknown>>()
+let opens: boolean
+let root: Root | undefined
+let host: HTMLDivElement | undefined
+
+const stages = (finalized: number): StageStatus[] => [
+  { stage: 'setup', missing: [], progress: { state: 'done' } },
+  { stage: 'architecture', filled: 4, total: 4, progress: { state: 'done' } },
+  { stage: 'blueprint', planned: 40, total: 40, progress: { state: 'done' } },
+  { stage: 'manuscript', finalized, total: 40, progress: { state: 'active', ratio: finalized / 40 } },
+]
+const chapters = (finalized: number, running: boolean): ChapterRow[] => Array.from({ length: 40 }, (_, index) => ({
+  number: index + 1, title: `第 ${index + 1} 章`, phase: index < finalized ? 'final' : 'todo', running: running && index === finalized, draft: null, hasFinal: index < finalized,
+}))
+
+async function show(finalized: number, { running = false, about = false } = {}) {
+  if (!root) {
+    host = document.createElement('div')
+    host.className = 'paper-ink stage-shell'
+    host.style.cssText = 'height: 584px; width: 1024px; display: flex;'
+    document.body.append(host)
+    root = createRoot(host)
+  }
+  await act(async () => root!.render(<>
+    <StageSpine stages={stages(finalized)} chapters={chapters(finalized, running)} location={{ kind: 'stage', stage: 'manuscript', chapter: 1 }}
+      onStage={() => undefined} onChapter={() => undefined} onResource={() => undefined} onSettings={() => undefined} />
+    {about && <AboutSection />}
+  </>))
+}
+async function close() {
+  await act(async () => root?.unmount())
+  host?.remove()
+  root = undefined
+}
+const foot = () => host!.querySelector<HTMLElement>('.stage-spine-foot')!
+const slot = () => [...foot().children].slice(0, -1).map(node => node.querySelector('p')?.textContent)
+const click = (name: string, within: Element = foot()) => act(async () => [...within.querySelectorAll('button')]
+  .find(button => button.textContent === name || button.getAttribute('aria-label') === name)!.click())
+const interfaceLanguage = (locale: InterfaceLocale) => useLocaleStore.setState({ interfaceLocale: locale, locale: locale === 'zh-CN' ? 'zh-CN' : 'en-US' })
+
+const STAR = '如果书童帮到了你，请在 GitHub 点个 Star，这对我们意义重大'
+
+beforeEach(() => {
+  resetPromptLedger()
+  opens = true
+  invoke.mockReset().mockImplementation(async channel => channel === 'update:get-state'
+    ? { status: 'idle', currentVersion: '1.0.0', updateAction: 'download', isReminderDeferred: false }
+    : { success: opens })
+  win.aiNovelAPI = { invoke, on: () => () => undefined }
+  interfaceLanguage('zh-CN')
+})
+
+afterEach(async () => {
+  await close()
+  delete win.aiNovelAPI
+  useLocaleStore.setState(originalLocale, true)
+})
+
+describe('左栏底部的 Star 条', () => {
+  it('定稿满 3 章才出现，在「设置」上面，不抢焦点', async () => {
+    await show(2)
+    expect(slot()).toEqual([])
+    await show(3)
+    expect(slot()).toEqual([STAR])
+    expect(foot().lastElementChild?.textContent).toBe('设置')
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('有章节正在生成时不显示，也不算出现过；生成完再显示', async () => {
+    await show(3, { running: true })
+    expect(slot()).toEqual([])
+    expect(localStorage.getItem('pagekin:spinePrompt:star-ch3')).toBeNull()
+    await show(3)
+    expect(slot()).toEqual([STAR])
+  })
+
+  it('在 3 次不同的启动里出现过之后不再出现；同一次启动里重开只算一次', async () => {
+    for (const launchId of ['一', '二', '三']) {
+      relaunch({ launchId })
+      await show(3)
+      await close()
+      await show(3)
+      expect(slot(), `第${launchId}次启动`).toEqual([STAR])
+      await close()
+    }
+    relaunch()
+    await show(3)
+    expect(slot()).toEqual([])
+  })
+
+  it('点「去点 Star」只发固定请求并结束；打不开时说明原因并保留', async () => {
+    opens = false
+    await show(3)
+    await click('去点 Star')
+    expect(foot().querySelector('[role="alert"]')?.textContent).toBe('无法打开书童的 GitHub 页面，请稍后重试。')
+    opens = true
+    await click('去点 Star')
+    expect(invoke.mock.calls).toEqual([['official-homepage:open'], ['official-homepage:open']])
+    expect(slot()).toEqual([])
+    await close()
+    relaunch()
+    await show(3)
+    expect(slot()).toEqual([])
+  })
+
+  it('在左栏或关于页任何一处点 ×，同时开着的两处一起更新', async () => {
+    for (const where of ['.stage-spine-foot', '.stage-set-rows']) {
+      resetPromptLedger()
+      await show(3, { about: true })
+      expect(host!.querySelectorAll('.star-strip')).toHaveLength(2)
+      await click('关闭', host!.querySelector(where)!)
+      expect(host!.querySelectorAll('.star-strip'), where).toHaveLength(0)
+      expect(host!.querySelector('.stage-set-rows')!.textContent).toContain('在 GitHub 上支持书童')
+      await close()
+    }
+  })
+
+  it.each(['zh-CN', 'en-US', 'ja-JP'] as const)('%s 最小窗口、打不开报错时：条不超出左栏，「设置」完整可见，章节列表还在', async locale => {
+    interfaceLanguage(locale)
+    opens = false
+    await show(3)
+    await act(async () => foot().querySelector<HTMLButtonElement>('.star-strip-go')!.click())
+    expect(foot().querySelector('[role="alert"]')).not.toBeNull()
+    const spine = host!.querySelector('.stage-spine')!.getBoundingClientRect()
+    for (const node of foot().querySelectorAll('*')) expect(node.getBoundingClientRect().right).toBeLessThanOrEqual(spine.right)
+    const settings = foot().lastElementChild!.getBoundingClientRect()
+    expect(settings.top).toBeGreaterThanOrEqual(foot().querySelector('.star-strip')!.getBoundingClientRect().bottom)
+    expect(settings.bottom).toBeLessThanOrEqual(spine.bottom)
+    expect(host!.querySelector('.stage-chapters')!.getBoundingClientRect().height).toBeGreaterThan(60)
+  })
+})
+
+describe('Star 条的星', () => {
+  const starAnimation = (within: string) => getComputedStyle(host!.querySelector(`${within} .star-strip-star`)!).animation
+  const reduceMotion = (value: string) => cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value }] })
+  afterEach(() => reduceMotion(''))
+
+  it('关于页的星 6 秒转一圈，左栏的不转；开了「减少动态效果」都不转', async () => {
+    await reduceMotion('no-preference')
+    await show(3, { about: true })
+    expect(starAnimation('.stage-set-rows')).toContain('6s linear infinite')
+    expect(starAnimation('.stage-spine-foot')).toContain('none')
+    await reduceMotion('reduce')
+    expect(starAnimation('.stage-set-rows')).toContain('none')
+  })
+})
