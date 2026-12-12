@@ -264,7 +264,7 @@ ai-novel-writer-mac-x64-<version>-installer.dmg
 
 Önceki sürümler ayarları `~/.vela` içinde tutuyordu. Geçerli sürüm bunları başlangıçta yukarıdaki klasöre kopyalar ve orijinaline dokunmaz.
 
-Uygulama model hesapları, bulut üretimi veya tanıtım mesajları sağlamaz. Güncelleme kontrolleri yalnızca herkese açık GitHub Releases'ı okur.
+Uygulama model hesapları, bulut üretimi veya tanıtım mesajları sağlamaz. Güncelleme kontrolleri herkese açık GitHub Releases'ı okur. Çince arayüz önce anonim kullanım istatistiklerini açıklar ve yalnızca "知道了" (Anladım) düğmesine bastıktan sonra gönderir: haftada bir rapor ve yeni kullanıcılar için birkaç tek seferlik ilerleme raporu. Raporlarda yazdıklarınızın içeriği yer almaz. Bunu istediğiniz zaman ayarlardan kapatabilirsiniz. Ayrıntılar: [veri ve gizlilik (İngilizce)](docs/guide/faq.en.md#does-pagekin-collect-usage-data).
 
 ## SSS
 

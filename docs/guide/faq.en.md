@@ -17,10 +17,11 @@
 | Knowledge-base import and search | With an embedding model (including the default model as a fallback), passages from final chapters and from reference novels imported for breakdown and imitation, and search queries, go to that model. Material imported on the knowledge-base page gets a local full-text index only. With a reranking model, queries and the retrieved passages go to the reranking model. Without either, search stays local. |
 | Model settings and API keys | Stored in the `ai-novel-writer-data` folder of your app data directory (`%APPDATA%\ai-novel-writer-data` on Windows, `~/Library/Application Support/ai-novel-writer-data` on macOS). Protect your OS account and do not share this folder. |
 | App preferences | Stored in the same folder as the model settings. |
+| Anonymous usage statistics | Unsent records are kept in `usage-stats.json` in the same folder and sent to `https://stats.orz.md/report`. This address only receives and cannot be viewed or downloaded. |
 
 Earlier versions kept settings in `~/.vela`. The current version copies them to the folder above at startup and leaves the original untouched.
 
-The app does not provide model accounts, cloud generation, or promotional messages. Update checks read public GitHub Releases only.
+The app does not provide model accounts, cloud generation, or promotional messages. Update checks read public GitHub Releases. The Chinese interface also sends anonymous usage statistics, which you can turn off; see [Does Pagekin collect usage data?](#does-pagekin-collect-usage-data)
 
 ## FAQ
 
@@ -36,9 +37,24 @@ Any model behind an OpenAI-compatible Chat Completions API works, such as DeepSe
 
 On your own computer: the book folder plus a local SQLite database. Operations that use a model, such as drafting, review, and the breakdown and post-processing after a novel import, send the relevant text, setup, and context to the model service you configured. With an embedding model (including the default model as a fallback), final chapters added to the knowledge base and reference novels imported for breakdown and imitation send their passages to it, and search sends the query. Material imported on the knowledge-base page gets a local full-text index only and is not sent to it. With a reranking model, search sends the query and the retrieved passages to it. To keep private material local, before you import, switch every model the import uses to a local one: the default model, any models under Models by stage, and the retrieval and reranking models. If no retrieval model is set, the default model fills in only if it supports embeddings; otherwise search is local full-text search. WebDAV backup uploads only after you connect WebDAV and start a backup.
 
+### Does Pagekin collect usage data?
+
+Yes, only in the Chinese interface, to learn which features people use. Since 1.5.6, a notice explains this the first time you open the app. Nothing is recorded or sent until you select "知道了" (Got it).
+
+| What is sent | Contents |
+| --- | --- |
+| Once a week | Which week, the Pagekin version, Windows or macOS, how long statistics have been on, how many days you opened the app that week, how many finalized chapters your longest book has, and whether your models are in the cloud or on your computer. Also a set of yes-or-no values: whether you used single-chapter writing, batch writing, AI on a selection, annotation rewriting, review, revision, knowledge-base search and import, the plot tree, export, reopening a finalized chapter, and cloud backup; whether a book you opened has an architecture, blueprints, imitation, or an imported manuscript; and whether you set up models by stage, prompts, or writing skills. Days, chapters, and durations are sent as ranges, such as 10–49 chapters. |
+| New user progress | Only for people with no model and no book yet: turning statistics on, saving the first generation model, the first chapter draft, and the first finalized chapter, each sent once. The first failed connection test sends the kind of failure, such as a credential problem or a timeout. |
+
+It never sends your writing, book titles, chapter titles, character names, prompts, file paths, API keys, model names, or model addresses, and it carries no device ID. Each report has only a one-time random number, used to remove duplicates and discarded once the report is delivered.
+
+Reports go to `https://stats.orz.md/report`. This address only receives. It cannot be viewed or downloaded. Pagekin's receiver does not read or store IP addresses. It runs on Cloudflare, outside mainland China, and Cloudflare keeps its own connection records, including IP addresses, for about 30 days. Raw reports are deleted after 90 days, and only totals are kept.
+
+You can turn it off at any time under "设置 → 关于与更新 → 匿名使用统计" (Settings → About & updates), and "查看内容" (View contents) shows exactly what will be sent next. Turning it off stops recording and sending and deletes what this computer has recorded right away. If another program is using the file and it cannot be deleted, Pagekin tells you and deletes it automatically later. Reports already sent cannot be deleted, because the server cannot tell whose they are. Being offline or a failed send does not affect your writing.
+
 ### Can I write offline?
 
-Yes, if every model you use is on your computer or LAN, including the default model, any models under Models by stage, and the retrieval and reranking models. With no retrieval or reranking model, the knowledge base uses local full-text search, which needs no embedding model or network. Update checks, importing skills from GitHub, WebDAV backup, and cloud models need a network connection.
+Yes, if every model you use is on your computer or LAN, including the default model, any models under Models by stage, and the retrieval and reranking models. With no retrieval or reranking model, the knowledge base uses local full-text search, which needs no embedding model or network. Update checks, anonymous usage statistics, importing skills from GitHub, WebDAV backup, and cloud models need a network connection.
 
 ### How long can a novel be? Will it stay consistent?
 

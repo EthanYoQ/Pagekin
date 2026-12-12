@@ -156,8 +156,31 @@ describe.each([['源码', sourceWorker], ['打包后的单文件', bundledWorker
     expect((await send(weekly())).status).toBe(503)
   })
 
-  it('所有回复都没有内容', async () => {
-    const replies = [await send(weekly()), await send('{'), await send(weekly(), { path: '/x' }), await send('x'.repeat(5000))]
+  it('用浏览器打开接收地址看到 404 页面，不会下载到文件，也看不到收到的内容', async () => {
+    const report = weekly()
+    expect((await send(report)).status).toBe(204)
+    const reply = await send('', { method: 'GET' })
+    const html = await reply.text()
+
+    expect(reply.status).toBe(404)
+    expect([...reply.headers]).toEqual([['content-type', 'text/html; charset=utf-8']])
+    expect(html.match(/<p>.*?<\/p>/g)).toEqual(['<p>404</p>', '<p>这里没有可以查看的页面。 / There is nothing to view here.</p>'])
+    expect(html).not.toMatch(/统计|书童|Pagekin|statistic|href|src|<script|<link|<img/i)
+    for (const received of [report.id, '2026-W50', ...Object.keys(report.fields)]) expect(html).not.toContain(received)
+  })
+
+  it('404 以外的回复都没有内容', async () => {
+    const replies = [await send(weekly()), await send('{'), await send('x'.repeat(5000))]
+    allowed = false
+    replies.push(await send(weekly()))
+    env.COLLECTION_STOPPED = 'true'
+    replies.push(await send(weekly()))
+    env.COLLECTION_STOPPED = 'false'
+    allowed = true
+    database.exec('DROP TABLE reports')
+    replies.push(await send(weekly()))
+
+    expect(replies.map(reply => reply.status)).toEqual([204, 400, 413, 429, 410, 503])
     for (const reply of replies) {
       expect(await reply.text()).toBe('')
       expect([...reply.headers]).toEqual([])

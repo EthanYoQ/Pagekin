@@ -14,6 +14,7 @@ import { registerImportController } from './controllers/import-controller'
 import { registerWindowController } from './controllers/window-controller'
 import { registerStageNotificationController } from './controllers/stage-notification-controller'
 import { registerOfficialHomepageController } from './controllers/official-homepage-controller'
+import { registerUsageStatsController } from './controllers/usage-stats-controller'
 import { registerUserSurveyController } from './controllers/user-survey-controller'
 import { registerModelProviderResourceController } from './controllers/model-provider-resource-controller'
 import { registerFinalizationController } from './controllers/finalization-controller'
@@ -30,6 +31,7 @@ import { CloudProjectBindingStore } from './services/cloud-project-binding-store
 export function registerIPCHandlers() {
   assertGlobalDataReady()
 
+  registerUsageStatsController()
   registerWindowController()
   registerStageNotificationController()
   registerOfficialHomepageController()

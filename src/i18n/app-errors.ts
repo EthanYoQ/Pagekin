@@ -495,6 +495,7 @@ const ERROR_KEYS = {
   NETWORK_PROXY_INVALID: 'error.networkProxyInvalid',
   CONFIG_FILE_DAMAGED: 'error.configFileDamaged',
   CONFIG_WRITE_FAILED: 'error.configWriteFailed',
+  USAGE_STATS_NOT_ERASED: 'error.usageStatsNotErased',
   OFFICIAL_HOMEPAGE_OPEN_FAILED: 'error.officialHomepageOpenFailed',
   USER_SURVEY_OPEN_FAILED: 'error.userSurveyOpenFailed',
   MODEL_PROVIDER_RESOURCE_OPEN_FAILED: 'error.modelProviderResourceOpenFailed',
