@@ -1132,27 +1132,13 @@ describe('ReviewCycleRepository recheck state', () => {
     } finally { db.close() }
   })
 
-  it('rejects a v3 model-positive mapping just like v2', () => {
-    const db = fixture()
-    try {
-      const item = mergedFindingCycle(db, 'commit-v3-positive', '开场时门闩已修好，主角继续前进。')
-      const context = ReviewCycleRepository.planRecheck(item.cycle.cycleId, db).context!
-      const finding = context.findings[0]!
-      const attempt = seedRecheckAttempt(db, item, context, { key: 'commit-v3-positive', receiptVersion: 3,
-        mappings: [{ findingId: finding.findingId, targetId: finding.targetId, reviewItemIndex: 0, resolved: true }] })
-      expect(() => db.transaction(() => ReviewCycleRepository.commitRecheck(item.cycle.cycleId, attempt.attemptId, db))())
-        .toThrow('REVIEW_CYCLE_CONFLICT')
-      expect(db.prepare('SELECT status FROM review_findings WHERE finding_id=?').pluck().get(finding.findingId)).toBe('unresolved')
-    } finally { db.close() }
-  })
-
-  it('rejects a v2 model-positive mapping instead of persisting a false resolved state', () => {
+  it.each([2, 3] as const)('rejects a v%i model-positive mapping instead of persisting a false resolved state', version => {
     const db = fixture()
     try {
       const item = mergedFindingCycle(db, 'commit-model-positive', '开场时门闩已修好，主角继续前进。')
-      const context = ReviewCycleRepository.planRecheck(item.cycle.cycleId, db).context!
+      const context = { ...ReviewCycleRepository.planRecheck(item.cycle.cycleId, db).context!, version }
       const finding = context.findings[0]!
-      const attempt = seedRecheckAttempt(db, item, context, { key: 'commit-model-positive',
+      const attempt = seedRecheckAttempt(db, item, context, { key: 'commit-model-positive', receiptVersion: version,
         mappings: [{ findingId: finding.findingId, targetId: finding.targetId, reviewItemIndex: 0, resolved: true }] })
       expect(() => db.transaction(() => ReviewCycleRepository.commitRecheck(item.cycle.cycleId, attempt.attemptId, db))())
         .toThrow('REVIEW_CYCLE_CONFLICT')
