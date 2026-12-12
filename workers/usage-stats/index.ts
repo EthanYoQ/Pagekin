@@ -13,6 +13,7 @@ export interface UsageStatsEnv {
 
 const RAW_REPORT_DAYS = 90
 const DAY_MS = 86_400_000
+const NOTHING_TO_VIEW = '<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8"><title>404</title><p>404</p><p>这里没有可以查看的页面。 / There is nothing to view here.</p></html>'
 
 async function readLimited(body: ReadableStream<Uint8Array> | null): Promise<string | null> {
   if (!body) return ''
@@ -58,7 +59,9 @@ async function collect(request: Request, env: UsageStatsEnv): Promise<number> {
 export default {
   async fetch(request: Request, env: UsageStatsEnv): Promise<Response> {
     const status = await collect(request, env).catch(() => 503)
-    return new Response(null, { status })
+    return status === 404
+      ? new Response(NOTHING_TO_VIEW, { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+      : new Response(null, { status })
   },
 
   async scheduled(controller: { scheduledTime: number }, env: UsageStatsEnv): Promise<void> {
