@@ -108,7 +108,7 @@ describe('说明弹窗', () => {
   })
 
   it('正在保存时按 Esc 或读到旧状态都不打断，没存成照样看得到原因', async () => {
-    let settle = (_result: unknown) => {}
+    let settle: (result: unknown) => void = () => undefined
     const base = invoke.getMockImplementation()!
     invoke.mockImplementation(async (channel: string, ...args: unknown[]) =>
       channel === 'usage-stats:choose' ? new Promise(resolve => { settle = resolve }) : base(channel, ...args))
