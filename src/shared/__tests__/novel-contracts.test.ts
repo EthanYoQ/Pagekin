@@ -79,6 +79,9 @@ describe('复验合同第 3 版：「本章不要写」删段后判已解决可�
   it.each([
     ['avoid 判未解决', output({ resolved: false, evidenceQuote: '' })],
     ['非 avoid 条目判已解决', output({ resolved: true, evidenceQuote: '守塔人始终没有开口' }, { resolved: true, evidenceQuote: '' })],
+    ['非 avoid 条目自报 avoid 形状的 targetId', JSON.stringify({ summary: '复核完成', items: [
+      { findingId: 'avoid', targetId: 'ch3:avoid:2', resolved: true, evidenceQuote: '', reason: '写出船名的句子已删去。' },
+      { findingId: 'event', targetId: 'ch3:avoid:9', resolved: true, evidenceQuote: '', reason: '纸条已夹进地图。' }] })],
   ])('其他空引文照旧让整份输出无效：%s', (_name, content) => {
     const report = buildReviewCycleRecheckReport(content, merged, context(3), 'zh-CN')
     expect(report.validModelOutput).toBe(false)
