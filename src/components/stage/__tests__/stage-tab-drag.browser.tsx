@@ -305,6 +305,32 @@ describe('拖动标签调整顺序', () => {
       await expect.poll(() => strip().scrollLeft).toBeGreaterThan(scrolled + 100)
     })
 
+    it('拖动中滚轮滚动标签条，指针没动也一直抓着标签，松手落在指针所在的位置', async () => {
+      await render(many, '第1')
+      await press(label('第2'))
+      await moveTo(held!.x + 40)
+      const { x, y } = held!
+      const grabbed = box('第2').left
+      await act(async () => {
+        await cdp().send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...toPage(x, y), deltaX: 400, deltaY: 0, buttons: 1 })
+      })
+      await expect.poll(() => strip().scrollLeft).toBeGreaterThan(300)
+      await expect.poll(() => Math.abs(box('第2').left - grabbed)).toBeLessThan(2)
+      await release()
+      expect(labels().findIndex(node => node.textContent === '第2页')).toBeGreaterThan(3)
+      await settled()
+      expect(Math.abs(box('第2').left - grabbed), '落在松手的地方附近').toBeLessThan(box('第2').width)
+    })
+
+    it('拖动中后台改了标签名、宽度变了，抓着的标签仍在指针下面', async () => {
+      await render(many, '第3')
+      await press(label('第3'))
+      await moveTo(held!.x + 10)
+      const grabbed = box('第3').left
+      await act(async () => useEditorStore.getState().openFile({ ...many[0], name: '第1章改过的很长的名字' }))
+      await expect.poll(() => Math.abs(box('第3').left - grabbed)).toBeLessThan(2)
+    })
+
     it('按下只露出一半的标签不滚动标签条，能直接拖；只点它就滚进来', async () => {
       await render(many, '第1')
       const right = () => strip().getBoundingClientRect().right
