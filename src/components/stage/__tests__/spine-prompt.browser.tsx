@@ -164,8 +164,10 @@ describe('左栏底部的 Star 条', () => {
     opens = false
     await show(3)
     const go = foot().querySelector<HTMLButtonElement>('.star-strip-go')!
+    const sentence = foot().querySelector('.star-strip p')!
     go.focus()
     await click('去点 Star')
+    expect(sentence.isConnected, '原因是新插入的节点，读屏才会播报').toBe(false)
     expect(slot()).toEqual(['无法打开书童的 GitHub 页面，请稍后重试。'])
     expect(foot().querySelector('.star-strip [role="alert"]')).not.toBeNull()
     expect([...foot().querySelectorAll('.star-strip button')].map(button => button.getAttribute('aria-label') ?? button.textContent)).toEqual(['去点 Star', '关闭'])

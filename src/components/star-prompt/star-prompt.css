@@ -30,13 +30,15 @@
 
 .star-strip--compact {
   grid-template-columns: auto minmax(0, 1fr) auto;
-  column-gap: var(--s-2);
-  margin-bottom: var(--s-2);
-  padding: var(--s-2) 6px var(--s-2) 10px;
+  gap: 0 var(--s-2);
+  margin-bottom: var(--s-1);
+  padding: var(--s-1) 6px var(--s-1) 10px;
 }
 
-.star-strip--compact .star-strip-text {
+.star-strip--compact :is(.star-strip-text, .star-strip-error) {
+  grid-column: 2;
   font-size: var(--fs-12);
+  line-height: 1.4;
 }
 
 .star-strip--compact .star-strip-close {
