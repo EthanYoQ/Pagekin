@@ -605,11 +605,11 @@ describe('拖动标签调整顺序', () => {
       if (tab.parentElement === strip() && event.propertyName === 'transform') moved.push(tab.textContent!.replace('页', ''))
     })
     await swap()
-    await expect.poll(() => moved, '让位').toEqual(expect.arrayContaining(['乙', '丙']))
+    await expect.poll(() => moved, { message: '让位' }).toEqual(expect.arrayContaining(['乙', '丙']))
     await settled()
     moved = []
     await release()
-    await expect.poll(() => moved, '归位').toContain('甲')
+    await expect.poll(() => moved, { message: '归位' }).toContain('甲')
     await settled()
 
     await withReducedMotion(async () => {
