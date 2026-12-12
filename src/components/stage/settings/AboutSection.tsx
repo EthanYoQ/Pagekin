@@ -6,6 +6,7 @@ import { surveyAvailable } from '../../star-prompt/spine-prompt'
 import StarPromptStrip from '../../star-prompt/StarPromptStrip'
 import { useOpenLink } from '../../star-prompt/use-open-link'
 import { Button } from '../../ui/Button'
+import UsageStatsRow from '../../usage-stats/UsageStatsRow'
 import { UpdateSettings } from '../StageUpdate'
 
 function GitHubSupportRow() {
@@ -73,6 +74,7 @@ export default function AboutSection() {
       )}</p>
       {starDismissed ? <GitHubSupportRow /> : <StarPromptStrip />}
       {surveyShown && <UserSurveyRow />}
+      <UsageStatsRow />
       <UpdateSettings />
     </div>
   )

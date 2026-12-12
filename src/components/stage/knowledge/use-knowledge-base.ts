@@ -23,6 +23,7 @@ import { useProjectStore } from '../../../stores/project-store'
 import { useWorkflowStore, workflowResourceConflictMessage } from '../../../stores/workflow-store'
 import { captureProjectSession, isProjectSessionCurrent } from '../../project-session-gate'
 import { toast } from '../../ui/Toast'
+import { markUsed } from '../../usage-stats/usage-stats-store'
 import { pluralEn } from '../../../shared/plural-en'
 import { note, type AuthorNote, type Failure } from '../../../shared/failure'
 
@@ -293,6 +294,7 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
     setSearching(true)
     try {
       const result = await ipc.invokeWithProjectSession(projectSession, 'kb:search', query, limit, projectSession.projectPath)
+      markUsed('usedKnowledgeSearch')
       if (!latest()) return
       setSearchResults(unwrapKnowledgeValue(result))
       setSearchedQuery(query)

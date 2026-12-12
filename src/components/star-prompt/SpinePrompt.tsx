@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from 'react'
 import { activeInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
 import type { StageStatus } from '../../stores/navigation/stage-progress'
 import { useChapterGenerating } from '../stage/use-stage-work'
+import { usageNoticeComesFirst, useUsageStats } from '../usage-stats/usage-stats-store'
 import { usePromptLedger } from './prompt-ledger'
 import { spinePrompt } from './spine-prompt'
 import StarPromptStrip from './StarPromptStrip'
@@ -19,9 +20,10 @@ export default function SpinePrompt({ stages }: { stages: readonly StageStatus[]
   const locale = useLocaleStore(activeInterfaceLocale)
   const running = useChapterGenerating()
   const roomy = useSyncExternalStore(watchRoomy, () => window.matchMedia(ROOMY).matches)
+  const waiting = useUsageStats(usageNoticeComesFirst)
   const { recordSpineShown } = ledger
   const finalized = stages.flatMap(status => status.stage === 'manuscript' ? [status.finalized] : [])[0] ?? 0
-  const id = roomy ? spinePrompt({ finalized, running, locale, ledger }) : null
+  const id = roomy && !waiting ? spinePrompt({ finalized, running, locale, ledger }) : null
 
   useEffect(() => {
     if (id) recordSpineShown(id)

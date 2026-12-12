@@ -177,7 +177,6 @@ export class UsageStatsService {
     } catch {
       return
     }
-    if (this.deps.choice() !== 'on') return
     const state = this.load()
     if (state) this.save(answered(state, report, status, this.now()))
   }

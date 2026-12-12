@@ -259,18 +259,26 @@ describe('接收端的回复', () => {
 })
 
 describe('关闭统计', () => {
-  it('立刻删掉本机已记的数，正在路上的那份回来后也不重建', async () => {
+  it('立刻删掉本机已记的数，掐断正在发的那份，后面排着的也不发', async () => {
+    reply = 503
+    const enabling = await enabled()
+    enabling.reached('model_configured')
+    await settled()
+    expect(received).toHaveLength(2)
     reply = 'hang'
-    const service = await enabled()
-    expect(received).toHaveLength(1)
+    const service = launch()
+    await settled()
+    expect(received).toHaveLength(3)
+    expect(received[2]!.request.socket.destroyed).toBe(false)
     expect(service.choose(false)).toBe(true)
     await settled()
+    expect(received[2]!.request.socket.destroyed).toBe(true)
     expect(fs.existsSync(statePath)).toBe(false)
     service.used('usedExport')
     launch()
     await settled()
     expect(fs.existsSync(statePath)).toBe(false)
-    expect(received).toHaveLength(1)
+    expect(received).toHaveLength(3)
   })
 
   it('选择没写进配置就不改动', async () => {
