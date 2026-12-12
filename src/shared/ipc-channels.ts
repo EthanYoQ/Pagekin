@@ -72,6 +72,7 @@ import type {
 } from './chapter-deletion'
 import type { FinalizationRepairOnOpen } from './finalization-repair'
 import type { ReopenChapterRequest, ReopenChapterResult, ReplacementImpact } from './chapter-reopen'
+import type { UsageStatsChannels } from './usage-stats'
 import type { WritingStatsSnapshot } from './writing-stats'
 import type {
   ImportRunChapterSnapshot,
@@ -98,7 +99,7 @@ export interface ConfigChannels {
     return: GlobalConfig
   }
   'config:set': {
-    args: [config: Partial<Omit<GlobalConfig, 'stageModelIds'>>]
+    args: [config: Partial<Omit<GlobalConfig, 'stageModelIds' | 'usageStats'>>]
     return: { success: boolean; failure?: Failure }
   }
 }
@@ -224,6 +225,7 @@ export interface GlobalConfig {
   autoSaveInterval: number
   dailyWordGoal?: number
   updatePreferences?: UpdatePreferences
+  usageStats?: 'on' | 'off'
   dialogDirectories?: Partial<Record<DialogDirectoryKind, string>>
   proxy?: {
     enabled: boolean
@@ -1333,7 +1335,7 @@ export interface MCPChannels {
   'mcp:get-config-path': { args: []; return: string }
 }
 
-export type AllInvokeChannels = LegacyRosterGenerationChannels & CharacterAvatarChannels & CloudBackupChannels & GraphGenerationChannels & FinalizationGenerationChannels & EditorInlineGenerationChannels & ImportGenerationChannels & ReviewRevisionGenerationInvokeChannels & FinalizedCharacterGenerationChannels & CharacterProposalChannels & GenerationOwnerChannels & StartupChannels & WindowChannels & OfficialHomepageChannels & UserSurveyChannels & ModelProviderResourceChannels & ConfigChannels & UpdateChannels & ProjectChannels & FileChannels & AppDataChannels & LLMChannels & DatabaseChannels & KnowledgeBaseChannels & ChapterLifecycleChannels & ImportChannels & MCPChannels & WritingStatsChannels
+export type AllInvokeChannels = LegacyRosterGenerationChannels & CharacterAvatarChannels & CloudBackupChannels & GraphGenerationChannels & FinalizationGenerationChannels & EditorInlineGenerationChannels & ImportGenerationChannels & ReviewRevisionGenerationInvokeChannels & FinalizedCharacterGenerationChannels & CharacterProposalChannels & GenerationOwnerChannels & StartupChannels & WindowChannels & OfficialHomepageChannels & UserSurveyChannels & ModelProviderResourceChannels & ConfigChannels & UpdateChannels & ProjectChannels & FileChannels & AppDataChannels & LLMChannels & DatabaseChannels & KnowledgeBaseChannels & ChapterLifecycleChannels & ImportChannels & MCPChannels & WritingStatsChannels & UsageStatsChannels
 export type AllEventChannels = GenerationOwnerEvents & UpdateStateEvents & WindowEvents & PortableExportEvents & WritingStatsEvents
 
 export type InvokeChannel = keyof AllInvokeChannels

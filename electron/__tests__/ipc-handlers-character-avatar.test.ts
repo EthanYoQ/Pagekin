@@ -58,6 +58,7 @@ vi.mock('../controllers/chapter-lifecycle-controller', () => ({ registerChapterL
 vi.mock('../controllers/external-file-grant-controller', () => ({ registerExternalFileGrantController: vi.fn() }))
 vi.mock('../controllers/app-data-controller', () => ({ registerAppDataController: vi.fn() }))
 vi.mock('../controllers/writing-stats-controller', () => ({ registerWritingStatsController: vi.fn() }))
+vi.mock('../controllers/usage-stats-controller', () => ({ registerUsageStatsController: vi.fn() }))
 
 import { registerIPCHandlers } from '../ipc-handlers'
 import { M05_CHARACTER_ASSET_SQL } from '../migrations/m05-character-assets'
