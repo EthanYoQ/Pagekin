@@ -5,10 +5,17 @@ import type { ModelProfile, ProjectSessionContext } from '../../../src/shared/ip
 import type { MainGenerationRunHandle } from '../../../src/services/generation/generation-runtime'
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>
-const mocks = vi.hoisted(() => ({ handlers: new Map<string, Handler>(), globalRoot: '' }))
+const mocks = vi.hoisted(() => ({ handlers: new Map<string, Handler>(), globalRoot: '', fullAtUnits: Infinity, seenUnits: [] as number[] }))
 vi.mock('electron', () => ({ ipcMain: { handle: (channel: string, handler: Handler) => mocks.handlers.set(channel, handler) } }))
 vi.mock('../../services/app-data-locator', async importOriginal => ({ ...await importOriginal<typeof import('../../services/app-data-locator')>(), getGlobalDataRoot: () => mocks.globalRoot }))
 vi.mock('../kb-controller', () => ({ getEmbeddingConfig: () => null, getRerankConfig: () => ({ kind: 'none', reason: 'not-configured' }) }))
+vi.mock('../../../src/services/workflows/commands/review-revision-materials', async importOriginal => {
+  const original = await importOriginal<typeof import('../../../src/services/workflows/commands/review-revision-materials')>()
+  return { ...original, selectFrozenReviewRevisionMaterials: (...[frozen, current, admission, units, copies]: Parameters<typeof original.selectFrozenReviewRevisionMaterials>) => {
+    mocks.seenUnits.push(units)
+    return original.selectFrozenReviewRevisionMaterials(frozen, current, admission, units >= mocks.fullAtUnits ? 1e9 : units, copies)
+  } }
+})
 import { registerGenerationController } from '../generation-controller'
 import { registerDatabaseController } from '../db-controller'
 import { ModelExecutionLeaseRegistry } from '../../services/model-execution-lease'
@@ -16,6 +23,8 @@ import { projectAccess } from '../../services/project-access'
 import { closeProjectDatabase, createProjectDatabase, getProjectDb, initProjectDatabase } from '../../database'
 import { RefineDraftCommand } from '../../../src/services/workflows/commands/refine-draft.command'
 import { createReviewRevisionRecoveryWorkflow } from '../../../src/services/workflows/review-revision-recovery-workflow'
+import { FinalizationRepository } from '../../repositories/finalization-repository'
+import { textHash } from '../../repositories/generation-run-repository'
 import { ChapterPromptBuilder } from '../../../src/services/prompts/prompt-builder'
 import { useProjectStore } from '../../../src/stores/project-store'
 import type { StepCallbacks, WorkflowContext } from '../../../src/stores/workflow-store'
@@ -76,14 +85,14 @@ function openProject(project: { projectId: string; rootPath: string }) {
 const context = (): WorkflowContext => ({ runId: 'refine-local-path', projectPath: session.projectPath, projectSession: session,
   writingLanguage: 'zh-CN', uiLocale: 'zh-CN', interfaceLocale: shown('zh-CN'), generationModelId: model.id, cancelled: false, data: {} })
 
-function refine() {
-  return new RefineDraftCommand({ draftPath: 'ai-novel://draft/1', draftContent: SOURCE, chapterNumber: 1,
-    sourceDraft: { id: 1, chapterNumber: 1, version: 1, status: 'draft', contentRevision: 1 },
-    chapterInfo: { projectPath: session.projectPath, chapterNumber: 1, title: '北塔', role: '', purpose: '推进', keyEvents: '林岚进塔', characters: ['林岚'] },
+function refine(chapterNumber = 1) {
+  return new RefineDraftCommand({ draftPath: 'ai-novel://draft/1', draftContent: SOURCE, chapterNumber,
+    sourceDraft: { id: 1, chapterNumber, version: 1, status: 'draft', contentRevision: 1 },
+    chapterInfo: { projectPath: session.projectPath, chapterNumber, title: '北塔', role: '', purpose: '推进', keyEvents: '林岚进塔', characters: ['林岚'] },
   }).execute({ step: {}, context: context(), callbacks })
 }
 
-async function interruptRefine(interruption: Interruption) {
+async function interruptRefine(interruption: Interruption, chapterNumber = 1) {
   let executions = 0
   replies = interruption === '已发出没收到回复' ? ['never']
     : interruption === '写到一半' ? [{ content: REVISED_START, finish: 'length' }]
@@ -94,15 +103,15 @@ async function interruptRefine(interruption: Interruption) {
     executions++
     return interruption === '已绑定未发出' || interruption === '写到一半' && executions === 2
   }
-  await Promise.race([appClosed, refine().then(() => { throw new Error('修稿应当在中断点停下') })])
+  await Promise.race([appClosed, refine(chapterNumber).then(() => { throw new Error('修稿应当在中断点停下') })])
 }
 
-async function interruptRefineFromV155(interruption: Interruption) {
+async function interruptRefineFromV155(interruption: Interruption, chapterNumber = 1) {
   const withChapterInfo = ChapterPromptBuilder.prototype.withChapterInfo
   const v155 = vi.spyOn(ChapterPromptBuilder.prototype, 'withChapterInfo').mockImplementation(function (this: ChapterPromptBuilder, info) {
     return withChapterInfo.call(this, { projectPath: session.projectPath, ...info as object })
   })
-  await interruptRefine(interruption)
+  await interruptRefine(interruption, chapterNumber)
   v155.mockRestore()
 }
 
@@ -133,6 +142,7 @@ beforeEach(() => {
   root = fs.mkdtempSync(path.join(cache, 'r-'))
   mocks.globalRoot = path.join(root, 'global'); fs.mkdirSync(mocks.globalRoot)
   handle = undefined
+  mocks.fullAtUnits = Infinity; mocks.seenUnits = []
   launchApp()
   const project = projectAccess.createProject(root, MARKER)
   createProjectDatabase(project.rootPath)
@@ -179,14 +189,41 @@ describe('修稿请求不带作品在本机的路径（#1218）', () => {
     expect(savedRevisions()).toEqual([REVISED])
   })
 
-  it('v1.5.5 开跑的修稿写到一半，续写请求不再带路径', async () => {
-    await interruptRefineFromV155('写到一半')
+  it.each<Interruption>(['已发出没收到回复', '写到一半'])('v1.5.5 开跑的修稿%s，续跑的请求不再带路径', async interruption => {
+    await interruptRefineFromV155(interruption)
     expect(requestsWithPath()).toHaveLength(1)
+    reopenApp()
+    await resume(interruption)
+
+    expect(requests).toHaveLength(1)
+    expect(requestsWithPath()).toEqual([])
+  })
+
+  it('v1.5.5 开跑的修稿在发出前就取消了，仍能续跑并保存', async () => {
+    await interruptRefineFromV155('已发出没收到回复')
+    getProjectDb()!.exec("UPDATE generation_attempts SET attempt_json=json_set(attempt_json,'$.status','cancelled-before-dispatch')")
+    reopenApp()
+    await resume('已发出没收到回复')
+
+    expect(savedRevisions()).toEqual([REVISED])
+  })
+
+  it('v1.5.5 开跑时放不下的历史章节，续写时也不会多带上', async () => {
+    const history = '陈伯在南堤守了一夜，天亮时把断绳收进木箱。'
+    getProjectDb()!.prepare('INSERT INTO contents(id,body) VALUES(2,?)').run(history)
+    getProjectDb()!.exec(`UPDATE drafts_all SET chapter_number=3 WHERE id=1; UPDATE blueprints SET chapter_number=3;
+      INSERT INTO drafts_all(id,chapter_number,version,status,content_id,word_count) VALUES(2,1,1,'draft',2,20)`)
+    FinalizationRepository.commit({ finalizationId: '定稿1', draftId: 2, chapterNumber: 1, chapterTitle: '南堤', content: history,
+      contentHash: textHash(history), contentRevision: 1, targetFileName: '第一章.txt' })
+    mocks.fullAtUnits = 0
+    await interruptRefineFromV155('写到一半', 3)
+    mocks.fullAtUnits = mocks.seenUnits[0]!
     reopenApp()
     await resume('写到一半')
 
     expect(requests).toHaveLength(1)
-    expect(requestsWithPath()).toEqual([])
+    expect(requests[0]).not.toContain(history)
+    expect(savedRevisions()).toEqual([REVISED])
   })
 
   it.each(INTERRUPTIONS)('v1.5.5 开跑的修稿%s，作者后来改了蓝图就拒绝续跑', async interruption => {
