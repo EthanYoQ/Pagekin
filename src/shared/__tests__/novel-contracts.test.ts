@@ -62,8 +62,11 @@ describe('复验合同第 3 版：「本章不要写」删段后判已解决可�
     expect(report.validModelOutput).toBe(true)
     expect(report.summary).toBe('复核完成')
     expect(statuses(report)).toEqual({ avoid: 'unknown', event: 'unresolved' })
-    expect(report.items[0]).toMatchObject({ severity: 'unknown', findingId: 'avoid' })
+    expect(report.items[0]).toMatchObject({ severity: 'unknown', findingId: 'avoid', resolved: false,
+      description: expect.stringContaining('写出船名的句子已删去。') })
     expect(report.items[0]).not.toHaveProperty('quote')
+    const en = buildReviewCycleRecheckReport(output({ resolved: true, evidenceQuote: '' }), merged, context(3), 'en-US')
+    expect(en.items[0]).toMatchObject({ severity: 'unknown', description: expect.stringContaining('写出船名的句子已删去。') })
   })
 
   it('第 3 版沿用第 2 版：模型判已解决且引文可定位，仍待作者核实', () => {
