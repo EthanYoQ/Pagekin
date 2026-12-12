@@ -347,6 +347,12 @@
 
 - 修稿材料以落库的人工确认行为权威来源，不能回指原始 AI 审稿行。（原文：The material authority is the persisted human-confirmation row (10), not its original AI review (9).）
 
+### `src/services/workflows/commands/refine-draft.command.ts`
+
+- 发给模型的章节信息不带作品在本机的路径（#1218）。v1.5.5 及更早版本开跑的修稿，材料裁决里冻结的提示词哈希是带路径算出来的。续跑时先按现在的写法算哈希，和冻结的对不上才用带路径的旧写法重建，再交主进程照原样核对。旧写法也对不上的仍被拒。
+- 旧运行已有部分正文时，续写请求用不带路径的提示词。还没有正文时，主进程要求首个请求与冻结的哈希一致，只能发旧提示词，路径会再发一次。
+- 删除条件：不再支持续跑 v1.5.5 及更早版本开跑的修稿时，删掉 `compose` 的 `legacyInfo` 参数和恢复信息里的 `boundPromptHash`。
+
 ### `src/services/workflows/commands/refinement-completeness.ts`
 
 - `assertMateriallyCompleteRevision`：渲染命令与主进程恢复提交共用完整性门禁，恢复的 stop 不再走续写循环，仍须机械校验。（原文：The one acceptance gate for a revision candidate, shared by the renderer command and the main-process recovery/commit. A `stop` finish reason does not prove the text is complete, and a recovered `stop` composition never re-enters the bounded-completion loop, so the mechanical integrity check runs here too.）
