@@ -327,7 +327,6 @@ export abstract class BaseWorkflowCommand<TResult = string> {
   protected async callLLMWithAppendContinuation(
     options: {
       taskPrompt: string
-      continuationTaskPrompt?: string
       systemPrompt: string
       callbacks: StepCallbacks
       context: WorkflowContext
@@ -384,7 +383,7 @@ export abstract class BaseWorkflowCommand<TResult = string> {
       mode: 'append-visible-text',
       sourceText: options.sourceText,
       maxContinuations: options.maxContinuations,
-      originalPrompt: options.continuationTaskPrompt ?? options.taskPrompt,
+      originalPrompt: options.taskPrompt,
       writingLanguage: workflowWritingLanguage(options.context),
       uiLocale: options.context.uiLocale ?? 'zh-CN',
       interfaceLocale: options.context.interfaceLocale,

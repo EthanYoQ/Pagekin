@@ -86,11 +86,10 @@ export class RefineDraftCommand extends ReviewRevisionCommand {
     }
     const { decision, prompt, systemRole } = await compose({})
     const boundPrompt = this.recovery?.boundPrompt
-    if (boundPrompt && boundPrompt.hash !== await this.promptHash(params, prompt)) {
+    if (boundPrompt?.dispatched && boundPrompt.hash !== await this.promptHash(params, prompt)) {
       const legacy = await compose({ projectPath: params.context.projectPath })
       await this.bindMaterialDecision(params, legacy.decision, legacy.prompt)
-      const withoutPath = render(legacy.admitted, {}).prompt
-      return this.generateRevision(prepared, params, boundPrompt.dispatched ? withoutPath : legacy.prompt, systemRole, withoutPath)
+      return this.generateRevision(prepared, params, render(legacy.admitted, {}).prompt, systemRole)
     }
     await this.bindMaterialDecision(params, decision, prompt)
     return this.generateRevision(prepared, params, prompt, systemRole)

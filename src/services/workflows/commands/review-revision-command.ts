@@ -87,6 +87,7 @@ export abstract class ReviewRevisionCommand extends BaseWorkflowCommand<string> 
       params.context.generationModelId = prepared.modelId
     }
     const finalized = prepared.context.source.status === 'finalized'
+    const restart = this.operation === 'refine-draft' && !this.openedHandle && this.recovery?.boundPrompt?.dispatched === false
     return this.executeWithGenerationRuntime('text', params, async () => {
       const receipt = await this.generateAndCommit(prepared, params)
       return this.openReceipt(receipt, prepared.context, params)
@@ -102,7 +103,7 @@ export abstract class ReviewRevisionCommand extends BaseWorkflowCommand<string> 
       selectedBlueprintChapterNumbers: prepared.materials.blueprints.map(blueprint => blueprint.chapterNumber),
       authorInputs: [{ id: 'review-revision-context', text: JSON.stringify(prepared.context) }],
       ...(prepared.parentRootActionId ? { parentRootActionId: prepared.parentRootActionId } : {}),
-      ...(this.recovery ? { resumeHandle: this.recovery.handle } : {}),
+      ...(this.recovery ? restart ? { restartHandle: this.recovery.handle } : { resumeHandle: this.recovery.handle } : {}),
       onRunOpened: async handle => { this.openedHandle = handle },
     })
   }
@@ -164,7 +165,7 @@ export abstract class ReviewRevisionCommand extends BaseWorkflowCommand<string> 
   }
 
   protected async generateRevision(prepared: PreparedReviewRevisionContext, params: CommandExecuteParams,
-    taskPrompt: string, systemPrompt: string, continuationTaskPrompt = taskPrompt): Promise<ReviewRevisionCommitReceipt> {
+    taskPrompt: string, systemPrompt: string): Promise<ReviewRevisionCommitReceipt> {
     const frozen = prepared.materials
     let composition = this.recovery?.composition
     if (!composition || this.recovery?.lastCompositionFinishReason !== 'stop') {
@@ -172,7 +173,7 @@ export abstract class ReviewRevisionCommand extends BaseWorkflowCommand<string> 
       const remainingRequests = 4 - priorAttempts
       if (remainingRequests <= 0) throw this.createIncompleteCompletionError(params.context, 'length')
       await this.callLLMWithAppendContinuation({
-        taskPrompt, continuationTaskPrompt, systemPrompt, callbacks: params.callbacks, context: params.context,
+        taskPrompt, systemPrompt, callbacks: params.callbacks, context: params.context,
         sourceText: frozen.source.content,
         llmOptions: { purpose: this.operation, reasoningStage: 'review', writingSkillStage: 'refinement' },
         seedText: composition?.text,
