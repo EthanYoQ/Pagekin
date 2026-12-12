@@ -590,7 +590,7 @@ describe('拖动标签调整顺序', () => {
   })
 
   it('让位和归位有过渡；系统开了减少动态效果时直接到位', async () => {
-    const animations = () => strip().getAnimations({ subtree: true }).length
+    let moved: string[] = []
     const swap = async () => {
       await press(label('甲'))
       const { x, y } = held!
@@ -598,24 +598,32 @@ describe('拖动标签调整顺序', () => {
       await mouse('mouseMoved', x + 20, y)
       await mouse('mouseMoved', past, y)
       held = { x: past, y }
-      return animations()
     }
     await render(four(), '甲')
-    expect(await swap(), '让位').toBeGreaterThan(0)
+    strip().addEventListener('transitionrun', event => {
+      const tab = event.target as HTMLElement
+      if (tab.parentElement === strip() && event.propertyName === 'transform') moved.push(tab.textContent!.replace('页', ''))
+    })
+    await swap()
+    await expect.poll(() => moved, '让位').toEqual(expect.arrayContaining(['乙', '丙']))
     await settled()
+    moved = []
     await release()
-    expect(animations(), '归位').toBeGreaterThan(0)
+    await expect.poll(() => moved, '归位').toContain('甲')
     await settled()
 
     await withReducedMotion(async () => {
       await act(async () => useEditorStore.setState({ tabs: four() }))
+      await settled()
+      moved = []
       const home = box('乙').left
-      expect(await swap()).toBe(0)
+      await swap()
       expect(box('乙').left).toBeLessThan(home - 10)
       await release()
-      expect(animations()).toBe(0)
       expect(order()).not.toBe('甲乙丙丁')
       await atHome(order())
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      expect(moved).toEqual([])
     })
   })
 })
