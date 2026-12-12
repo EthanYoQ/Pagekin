@@ -242,6 +242,27 @@ describe('连续点击', () => {
     await click(name, host!.querySelector(where)!)
     expect(opened()).toBe(2)
   })
+
+  it.each([
+    ['Star', 'official-homepage:open', 3, '.star-strip-go', '.star-strip-go'],
+    ['问卷', 'user-survey:open', 10, '.survey-prompt-link', '.stage-set-row button'],
+  ] as const)('%s：一处还没打开时点另一处不重复打开；打不开后另一处能再点', async (_, channel, finalized, spineButton, aboutButton) => {
+    if (finalized === 10) localStorage.setItem('pagekin:spinePrompt:star-ch3', '{"done":true}')
+    relaunch()
+    await show(finalized, { about: true })
+    const opened = () => invoke.mock.calls.filter(([called]) => called === channel).length
+    const press = (selector: string) => act(async () => host!.querySelector<HTMLButtonElement>(selector)!.click())
+    const about = `.stage-set-rows ${aboutButton}`
+    let finish!: (result: { success: boolean }) => void
+    invoke.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    await press(`.stage-spine-foot ${spineButton}`)
+    await press(about)
+    expect(opened()).toBe(1)
+    await act(async () => finish({ success: false }))
+    await press(about)
+    expect(opened()).toBe(2)
+    await act(async () => finish({ success: false }))
+  })
 })
 
 describe('左栏底部的问卷', () => {
