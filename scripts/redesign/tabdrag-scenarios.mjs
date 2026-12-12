@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 
+import { moveTabKey } from './keys.mjs'
 import * as blueprint from './pages/blueprint.mjs'
 import * as stage from './pages/stage.mjs'
 import { seedStageSample } from './scenarios.mjs'
 
 const names = page => stage.tabList(page).getByRole('tab').allInnerTexts()
 
-const strip = page => page.locator('.stage-tabs').evaluate(element => {
+const strip = page => stage.tabList(page).evaluate(element => {
   const bounds = element.getBoundingClientRect()
   const tabs = [...element.children].map(tab => {
     const rect = tab.getBoundingClientRect()
@@ -32,7 +33,7 @@ export const TABDRAG_SCENARIOS = {
 
     const from = before.indexOf('设定')
     const to = from + 2
-    assert.ok(from >= 0 && to < before.length, `「设定」右边不足两个标签：${before}`)
+    assert.ok(from >= 0 && to + 1 < before.length, `「设定」右边不足三个标签：${before}`)
     const start = await stage.tab(page, '设定').boundingBox()
     const end = await stage.tabList(page).getByRole('tab').nth(to).boundingBox()
     const at = { x: start.x + start.width / 2, y: start.y + start.height / 2 }
@@ -62,7 +63,17 @@ export const TABDRAG_SCENARIOS = {
     const items = await page.getByRole('menuitem').allInnerTexts()
     assert.deepEqual(items.slice(0, after.length).map(item => item.replace('（当前）', '')), after, '标签菜单没有按新顺序')
     await page.keyboard.press('Escape')
-    return { before, during: during.tabs, after, items }
+
+    const focused = []
+    await stage.tab(page, '设定').focus()
+    for (const direction of ['right', 'left']) {
+      await page.keyboard.press(moveTabKey(direction))
+      focused.push({ order: await names(page), focus: await page.evaluate(() => document.activeElement?.textContent) })
+    }
+    const shifted = after.filter(name => name !== '设定')
+    shifted.splice(to + 1, 0, '设定')
+    assert.deepEqual(focused, [{ order: shifted, focus: '设定' }, { order: after, focus: '设定' }], '键盘移一位再移回来，焦点留在标签上')
+    return { before, during: during.tabs, after, items, focused }
   }, after: async ({ page }) => {
     await page.mouse.up()
   } },
