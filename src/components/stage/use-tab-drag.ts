@@ -154,6 +154,7 @@ export function useTabDrag({ tabIds, onSelect, onMove }: {
           phase: 'pressed', pointerId: event.pointerId, tabId, startX: event.clientX,
           grab: event.clientX - event.currentTarget.parentElement!.getBoundingClientRect().left,
         }
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
         onSelect(tabId)
       },
       onPointerMove: onPointer,

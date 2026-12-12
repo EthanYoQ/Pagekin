@@ -463,6 +463,21 @@ describe('拖动标签调整顺序', () => {
     })
   })
 
+  it('键盘切过标签之后用鼠标按别的标签，焦点落在按下的标签上，不出键盘焦点环', async () => {
+    await render(four().map((tab, index) => ({ ...tab, id: `tab-${index}` })), 'tab-0')
+    await act(async () => userEvent.keyboard('{Tab}'))
+    expect(document.activeElement).toBe(label('甲'))
+    await act(async () => userEvent.keyboard('{ArrowRight}'))
+    expect(label('乙').matches(':focus-visible')).toBe(true)
+    await press(label('丁'))
+    expect(document.activeElement).toBe(label('丁'))
+    expect(label('丁').matches(':focus-visible')).toBe(false)
+    await release()
+    expect(label('丁').matches(':focus-visible')).toBe(false)
+    await act(async () => userEvent.keyboard('{ArrowLeft}'))
+    expect(selected()).toBe('丙页')
+  })
+
   describe('正在填写时按下别的标签', () => {
     const chapter = {
       chapterNumber: 1, title: '旧港', role: '发展', purpose: '', keyEvents: '', characters: ['林岚'],
@@ -488,7 +503,7 @@ describe('拖动标签调整顺序', () => {
     }
 
     beforeEach(() => {
-      vi.mocked(window.aiNovelAPI.invoke).mockImplementation(async channel => {
+      vi.mocked(window.aiNovelAPI!.invoke).mockImplementation(async channel => {
         if (channel in replies) return replies[channel]
         throw new Error(`没有准备 ${channel}`)
       })
