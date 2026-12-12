@@ -1,5 +1,5 @@
 # 书童 Pagekin — Arch Linux pacman 包
-# 默认从上游 GitHub 源码构建；本地构建可用 PAGKIN_REPO_URL 覆盖为本地仓库。
+# 默认从上游 GitHub 源码构建；本地构建可用 PAGKIN_REPO_URL / PAGKIN_REF 覆盖。
 
 pkgname=pagekin
 pkgver=1.5.5
@@ -15,8 +15,11 @@ depends=(
 )
 makedepends=('git' 'nodejs>=22.15.0' 'npm')
 options=('!strip' '!debug')
-source=("pagekin::${PAGKIN_REPO_URL:-git+https://github.com/EthanYoQ/Pagekin}#commit=0c8906def9f83a2c534d4cd5f329d5f6dbdbb336")
-sha256sums=('SKIP')
+source=(
+  "pagekin::${PAGKIN_REPO_URL:-git+https://github.com/EthanYoQ/Pagekin}#${PAGKIN_REF:-branch=master}"
+  'pagekin.desktop'
+)
+sha256sums=('SKIP' 'SKIP')
 
 build() {
   cd "$srcdir/pagekin"
@@ -36,7 +39,11 @@ package() {
   # fakeroot 下无法保留属主，仅保留权限与时间戳（cp -a 会因属主报错）
   cp -r -p --no-preserve=ownership,timestamps "release/$pkgver/linux-unpacked/." "$pkgdir/usr/lib/$pkgname/"
   chmod -R u+rwX,go+rX "$pkgdir/usr/lib/$pkgname"
-  chmod 755 "$pkgdir/usr/lib/$pkgname/ai-novel-writer" "$pkgdir/usr/lib/$pkgname/chrome-sandbox"
+  chmod 755 "$pkgdir/usr/lib/$pkgname/ai-novel-writer"
+  # Chromium setuid 沙箱回退：需要 root:root 4755；无用户命名空间时由它提供沙箱。
+  # 若宿主支持非特权用户命名空间，也可去掉 setuid（见 README）。
+  chown root:root "$pkgdir/usr/lib/$pkgname/chrome-sandbox"
+  chmod 4755 "$pkgdir/usr/lib/$pkgname/chrome-sandbox"
 
   # 启动器
   install -dm755 "$pkgdir/usr/bin"
@@ -44,8 +51,8 @@ package() {
     > "$pkgdir/usr/bin/pagekin"
   chmod 755 "$pkgdir/usr/bin/pagekin"
 
-  # 桌面集成
-  install -Dm644 "$startdir/pagekin.desktop" \
+  # 桌面集成（桌面文件来自 source，makepkg --source 生成的源码包也自包含）
+  install -Dm644 "$srcdir/pagekin.desktop" \
     "$pkgdir/usr/share/applications/pagekin.desktop"
   install -Dm644 "$srcdir/pagekin/build/icon.png" \
     "$pkgdir/usr/share/icons/hicolor/512x512/apps/pagekin.png"

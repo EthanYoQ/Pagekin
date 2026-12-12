@@ -1,17 +1,20 @@
 # Pagekin pacman 打包
 
-从源码构建 Arch Linux 的 `.pkg.tar.zst` 安装包。PKGBUILD 默认拉取上游 GitHub 仓库并固定到提交 `0c8906d`；本地构建可用环境变量 `PAGKIN_REPO_URL` 指向本地克隆以节省网络时间。
+从源码构建 Arch Linux 的 `.pkg.tar.zst` 安装包。默认从上游 GitHub 的 `master` 分支构建；可用 `PAGKIN_REPO_URL` / `PAGKIN_REF` 覆盖为本地仓库或固定提交。
 
 ## 构建
 
 ```bash
 cd packaging/pacman
 
-# 从上游 GitHub 构建（通用）
+# 从上游 master 构建（通用）
 makepkg -s
 
+# 固定到某个提交（可复现构建）
+PAGKIN_REF=commit=<提交哈希> makepkg -s
+
 # 从本机已有克隆构建（更快；需先 git clone 并保留 .git）
-PAGKIN_REPO_URL=file:///home/ylxc/Projects/Pagekin makepkg -s
+PAGKIN_REPO_URL=git+file:///path/to/Pagekin PAGKIN_REF=commit=<提交哈希> makepkg -s
 ```
 
 网络较慢时可在调用前导出镜像变量，构建过程会继承：
@@ -21,7 +24,7 @@ export ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/
 export ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/
 ```
 
-产物示例：`pagekin-1.5.5-1-x86_64.pkg.tar.zst`
+产物示例：`pagekin-1.5.5-1-x86_64.pkg.tar.zst`。源码包 `makepkg --source` 也自包含（桌面文件列在 `source` 中）。
 
 ## 安装 / 卸载
 
@@ -29,6 +32,10 @@ export ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-b
 sudo pacman -U pagekin-1.5.5-1-x86_64.pkg.tar.zst
 sudo pacman -Rns pagekin
 ```
+
+## 沙箱前提
+
+包内 `chrome-sandbox` 以 `root:root 4755` 安装，作为 Chromium 的 setuid 沙箱回退：在没有非特权用户命名空间的主机上也能启动。该二进制随包信任，不要自行改成 0755。若宿主支持非特权用户命名空间，可在安装后去掉 setuid 位，Electron 会改用用户命名空间沙箱；两种方式都保持沙箱开启，不要通过 `--no-sandbox` 启动。
 
 ## 包内容
 

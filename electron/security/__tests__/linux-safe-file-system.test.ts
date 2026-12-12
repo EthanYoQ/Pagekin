@@ -1,0 +1,85 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import {
+  captureSecureRootIdentity,
+  createSecureFileSystem,
+  createSecureFileCapability,
+  MAX_TEXT_BYTES,
+} from '../windows-safe-file-system'
+
+const linuxOnly = process.platform === 'linux' ? describe : describe.skip
+
+linuxOnly('Linux 安全文件层', () => {
+  let root: string
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'pagekin-linux-fs-'))
+    fs.mkdirSync(path.join(root, 'nested'))
+    fs.writeFileSync(path.join(root, 'secret.txt'), 'secret', 'utf8')
+  })
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  const capability = (relative: string) => createSecureFileCapability(root, path.join(root, relative))
+  const system = () => createSecureFileSystem({ platform: 'linux' })
+
+  it('拒绝指向根目录之外的符号链接', async () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'pagekin-outside-'))
+    fs.writeFileSync(path.join(outside, 'data.txt'), 'outside', 'utf8')
+    fs.symlinkSync(path.join(outside, 'data.txt'), path.join(root, 'link.txt'))
+    try {
+      await expect(system().readText(capability('link.txt'))).rejects.toThrow(/^SECURE_FS_INVALID_PATH$/)
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true })
+    }
+  })
+
+  it('提交守卫拒绝时不改动目标文件', async () => {
+    const target = path.join(root, 'chapter.txt')
+    fs.writeFileSync(target, 'old content', 'utf8')
+    await expect(system().writeTextAtomically(capability('chapter.txt'), 'new content', () => {
+      throw new Error('lease-revalidation-rejected')
+    })).rejects.toThrow('lease-revalidation-rejected')
+    expect(fs.readFileSync(target, 'utf8')).toBe('old content')
+  })
+
+  it('写入保留目标文件的权限位', async () => {
+    const target = path.join(root, 'private.txt')
+    fs.writeFileSync(target, 'old', 'utf8')
+    fs.chmodSync(target, 0o600)
+    await system().writeTextAtomically(capability('private.txt'), 'new', undefined)
+    expect(fs.statSync(target).mode & 0o777).toBe(0o600)
+  })
+
+  it('读取遵守 maxBytes 限制', async () => {
+    fs.writeFileSync(path.join(root, 'long.txt'), 'x'.repeat(1024), 'utf8')
+    await expect(system().readText(capability('long.txt'), 10)).rejects.toThrow(/^SECURE_FS_FILE_TOO_LARGE$/)
+    expect(await system().readText(capability('long.txt'), 2048)).toHaveLength(1024)
+  })
+
+  it('rename 不覆盖已存在的目标', async () => {
+    fs.writeFileSync(path.join(root, 'a.txt'), 'a', 'utf8')
+    fs.writeFileSync(path.join(root, 'b.txt'), 'b', 'utf8')
+    await expect(system().renameWithoutReplacing(capability('a.txt'), 'b.txt'))
+      .rejects.toThrow(/^SECURE_FS_ALREADY_EXISTS$/)
+    expect(fs.readFileSync(path.join(root, 'a.txt'), 'utf8')).toBe('a')
+    expect(fs.readFileSync(path.join(root, 'b.txt'), 'utf8')).toBe('b')
+  })
+
+  it('根目录身份变化时拒绝操作', async () => {
+    const stale = createSecureFileCapability(root, path.join(root, 'secret.txt'))
+    fs.rmSync(root, { recursive: true, force: true })
+    fs.mkdirSync(root)
+    // 新目录身份不同；仍使用旧 capability
+    expect(captureSecureRootIdentity(root)).not.toEqual(stale.rootIdentity)
+    await expect(system().readText(stale)).rejects.toThrow(/^SECURE_FS_ROOT_CHANGED$/)
+  })
+
+  it('MAX_TEXT_BYTES 常量仍由共享层约束', () => {
+    expect(MAX_TEXT_BYTES).toBeGreaterThan(0)
+  })
+})
