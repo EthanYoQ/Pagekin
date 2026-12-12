@@ -455,6 +455,27 @@ describe('单章视图的主按钮随五种状态变化', () => {
     expect({ oneLine: line.height < 24, sameRow: line.top > button.top && line.bottom < button.bottom }).toEqual({ oneLine: true, sameRow: true })
   })
 
+  it('复验后点「不修改此项」再点「重新选择」：提示跟着审稿报告变，作者自己加的意见不计入', async () => {
+    const draft = backend.addDraft({ status: 'revised' })
+    const review = backend.addReview(draft)
+    backend.addRecheck(draft, review, ['unresolved', 'unknown'])
+    await mount()
+    await openDraft(draft.id)
+    const hint = () => expect.element(page.getByText(/^复验完成：/))
+    await hint().toHaveTextContent('复验完成：1 项未解决，1 项待核实')
+    await click('更多操作')
+    await act(async () => page.getByRole('menuitem', { name: '审稿报告' }).click())
+    const sheet = page.getByRole('complementary', { name: /审稿/ })
+    await act(async () => sheet.getByRole('button', { name: '不修改此项' }).first().click())
+    await expect.element(sheet.getByText('作者选择不修改')).toBeVisible()
+    await hint().toHaveTextContent('复验完成：1 项待核实，1 项不修改')
+    await act(async () => sheet.getByRole('button', { name: '添加我的意见' }).click())
+    await hint().toHaveTextContent('复验完成：1 项待核实，1 项不修改')
+    await act(async () => sheet.getByRole('button', { name: '重新选择' }).click())
+    await expect.element(sheet.getByText('复验：未解决')).toBeVisible()
+    await hint().toHaveTextContent('复验完成：1 项未解决，1 项待核实')
+  })
+
   it('已修稿：主按钮是定稿，确认后以当前正文（含未保存修改）提交定稿', async () => {
     const draft = backend.addDraft({ status: 'revised' })
     await mount()
