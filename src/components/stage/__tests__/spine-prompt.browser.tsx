@@ -201,7 +201,7 @@ describe('能显示提示的最矮窗口', () => {
       expect(inside(strip, foot())).toBe(true)
       expect(inside(settings, host!)).toBe(true)
       expect(settings.getBoundingClientRect().top).toBeGreaterThanOrEqual(strip.getBoundingClientRect().bottom)
-      if (derive === stages) expect(inside(host!.querySelector('.stage-chapter[aria-current="page"]')!, host!.querySelector('.stage-chapters')!)).toBe(true)
+      if (derive === stages || locale !== 'ja-JP') expect(inside(host!.querySelector('.stage-chapter[aria-current="page"]')!, host!.querySelector('.stage-chapters')!)).toBe(true)
     }
     await check()
     await act(async () => foot().querySelector<HTMLButtonElement>('.star-strip-go')!.click())
@@ -287,22 +287,31 @@ describe('连续点击', () => {
   it.each([
     ['Star', 'official-homepage:open', 3, '.star-strip-go', '.star-strip-go'],
     ['问卷', 'user-survey:open', 10, '.survey-prompt-link', '.stage-set-row button'],
-  ] as const)('%s：一处还没打开时点另一处不重复打开；打不开后另一处能再点', async (_, channel, finalized, spineButton, aboutButton) => {
+  ] as const)('%s：关于页还没打开时点左栏，只打开一次，结果两处都收到', async (_, channel, finalized, spineButton, aboutButton) => {
     if (finalized === 10) localStorage.setItem('pagekin:spinePrompt:star-ch3', '{"done":true}')
     relaunch()
     await show(finalized, { about: true })
     const opened = () => invoke.mock.calls.filter(([called]) => called === channel).length
     const press = (selector: string) => act(async () => host!.querySelector<HTMLButtonElement>(selector)!.click())
-    const about = `.stage-set-rows ${aboutButton}`
+    const pressBoth = async () => {
+      await press(`.stage-set-rows ${aboutButton}`)
+      await press(`.stage-spine-foot ${spineButton}`)
+    }
     let finish!: (result: { success: boolean }) => void
     invoke.mockImplementation(() => new Promise(resolve => { finish = resolve }))
-    await press(`.stage-spine-foot ${spineButton}`)
-    await press(about)
+    await pressBoth()
     expect(opened()).toBe(1)
     await act(async () => finish({ success: false }))
-    await press(about)
+    expect(foot().querySelector('[role="alert"]')).not.toBeNull()
+    expect(host!.querySelector('.stage-set-rows [role="alert"]')).not.toBeNull()
+    await pressBoth()
     expect(opened()).toBe(2)
-    await act(async () => finish({ success: false }))
+    await act(async () => finish({ success: true }))
+    expect(slot()).toEqual([])
+    await close()
+    relaunch()
+    await show(finalized)
+    expect(slot()).toEqual([])
   })
 })
 
