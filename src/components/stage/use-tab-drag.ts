@@ -86,20 +86,18 @@ export function useTabDrag({ tabIds, onSelect, onMove }: {
     }
     let frame = 0
     let previous = performance.now()
-    const scrollAtEdge = (now: number) => {
+    const keepUp = (now: number) => {
       const drag = gesture.current
       if (drag?.phase !== 'dragging') return
       const bounds = list.getBoundingClientRect()
       const pull = (drag.x < drag.rightmost ? Math.min(0, drag.x - bounds.left - EDGE_ZONE) : 0)
         + (drag.x > drag.leftmost ? Math.max(0, drag.x - bounds.right + EDGE_ZONE) : 0)
-      if (pull) {
-        list.scrollLeft += clamp(pull / EDGE_ZONE, -1, 1) * EDGE_SPEED * (now - previous)
-        follow()
-      }
+      if (pull) list.scrollLeft += clamp(pull / EDGE_ZONE, -1, 1) * EDGE_SPEED * (now - previous)
+      follow()
       previous = now
-      frame = requestAnimationFrame(scrollAtEdge)
+      frame = requestAnimationFrame(keepUp)
     }
-    frame = requestAnimationFrame(scrollAtEdge)
+    frame = requestAnimationFrame(keepUp)
     window.addEventListener('keydown', onKeyDown, true)
     gesture.current = {
       ...press, phase: 'dragging', tab, x, leftmost: Math.min(press.startX, x), rightmost: Math.max(press.startX, x),
@@ -129,14 +127,15 @@ export function useTabDrag({ tabIds, onSelect, onMove }: {
   const onPointer = (event: PointerEvent<HTMLElement>) => {
     const current = gesture.current
     if (current?.pointerId !== event.pointerId) return
-    if (!(event.buttons & PRIMARY_BUTTON)) {
-      letGo((tabId, target) => flushSync(() => onMove(tabId, target)))
-    } else if (current.phase === 'dragging') {
+    if (current.phase === 'dragging') {
       current.x = event.clientX
       current.leftmost = Math.min(current.leftmost, event.clientX)
       current.rightmost = Math.max(current.rightmost, event.clientX)
       follow()
-    } else if (Math.abs(event.clientX - current.startX) >= DRAG_THRESHOLD) {
+    }
+    if (!(event.buttons & PRIMARY_BUTTON)) {
+      letGo((tabId, target) => flushSync(() => onMove(tabId, target)))
+    } else if (current.phase === 'pressed' && Math.abs(event.clientX - current.startX) >= DRAG_THRESHOLD) {
       start(current, event.currentTarget.parentElement!, event.clientX)
     }
   }
