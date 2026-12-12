@@ -101,7 +101,8 @@ export function withChapterThreadGoals(goals: FrozenChapterGoals, tasks: readonl
       `本章推进或回收线索「${task.title}」（${threadGoalScheduleNote(task.schedule).zhCN}；作者意图：${task.authorIntent}）`,
       `Advance or resolve the thread "${task.title}" in this chapter (${threadGoalScheduleNote(task.schedule).enUS}; author intent: ${task.authorIntent})`),
   }))
-  return Object.freeze({ ...goals, items: Object.freeze([...goals.items, ...threadItems]) })
+  return Object.freeze({ ...goals, coverage: goals.coverage === 'not_configured' ? 'complete' : goals.coverage,
+    items: Object.freeze([...goals.items, ...threadItems]) })
 }
 
 function threadOutcomeLabel(outcome: ChapterThreadOutcome, language: WritingLanguage): string {
@@ -222,6 +223,8 @@ export function normalizeChapterGoalReview(
       evidence, ...(outcome ? { threadOutcome: outcome } : {}),
     }
   })
+  const threadsOnly = goals.coverage === 'complete' && goals.items.every(goal => isChapterThreadGoalId(goal.id))
+  if (threadsOnly && items.every(item => !item.threadOutcome)) invalidCoverage = true
   return { version: 1, chapterNumber: goals.chapterNumber, coverage: invalidCoverage ? 'unknown' : goals.coverage, items }
 }
 
