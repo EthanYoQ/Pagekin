@@ -241,6 +241,7 @@ describe('连续点击', () => {
     await act(async () => finish({ success: false }))
     await click(name, host!.querySelector(where)!)
     expect(opened()).toBe(2)
+    await act(async () => finish({ success: false }))
   })
 
   it.each([
