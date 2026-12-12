@@ -596,6 +596,9 @@ async function linuxAtomicWrite(
     if (temporary && !committed) await fsp.rm(temporary, { force: true }).catch(() => undefined)
     if (staged) await staged.close().catch(() => undefined)
     if (guardRejected) throw error
+    // 带 commitState 的错误（如 rename 后目录 sync 失败）必须原样抛出，
+    // 不能压成 HelperResponse 的 code，否则调用方会误报“未提交”。
+    if (atomicWriteFailureCommitState(error) !== undefined) throw error
     const code = error instanceof Error && /^SECURE_FS_[A-Z0-9_]+$/.test(error.message)
       ? error.message
       : linuxErrorCode(error, 'SECURE_FS_WRITE_FAILED')
