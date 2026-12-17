@@ -45,7 +45,6 @@ import type {
   BlueprintRangeCommitRequest,
 } from '../../../../electron/repositories/blueprint-repository'
 import {
-  blueprintSemanticGenerationContract,
   parseBlueprintSemanticResponseText,
   validateBlueprintSemanticItem,
 } from '../../../shared/blueprint-semantic-contract'
@@ -68,6 +67,7 @@ import {
   isRepairableDirectJsonSyntaxFailure,
   preservesStructuredJsonEvidence,
 } from '../structured-syntax-repair'
+import { buildBlueprintInferenceTask } from '../blueprint-inference-task'
 
 export interface ImportedChapter {
   number: number
@@ -665,7 +665,7 @@ export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
 
 export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> {
   private static readonly MAX_CHAPTERS_PER_OPERATION = 50
-  private static readonly MAX_ITEMS_PER_BATCH = 5
+  private static readonly MAX_ITEMS_PER_BATCH = 3
 
   constructor(
     generationDependencies?: WorkflowGenerationRuntimeDependencies,
@@ -728,57 +728,23 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
     const contract: StructuredBatchContract<ImportedChapter, ChapterBlueprint> = {
       buildTask: ({ items, validatedPrefix }) => {
         activeChapterNumbers = items.map(item => item.number)
-        const source = items.map(chapter => promptLanguageText(
-          writingLanguage,
-          `【${importedChapterHeading(writingLanguage, chapter, context)}】\n${chapter.content.slice(0, 6000)}`,
-          `[${importedChapterHeading(writingLanguage, chapter, context)}]\n${chapter.content.slice(0, 6000)}`,
-        )).join('\n\n')
-        const prior = validatedPrefix.slice(-10)
-          .map(item => promptLanguageText(
-            writingLanguage,
-            `${promptChapterHeading(writingLanguage, item.chapterNumber, item.title)}：${item.keyEvents}`,
-            `${promptChapterHeading(writingLanguage, item.chapterNumber, item.title)} — ${item.keyEvents}`,
-          ))
-          .join('\n') || promptLanguageText(writingLanguage, '（无）', '(none)')
-        const prompt = new ImportPromptBuilder(template, writingLanguage)
-          .withChapterContent(source)
-          .withChapterNumber(items[0]?.number ?? 1)
-          .withChapterTitle(items.map(chapter => importedPromptTitle(chapter, context)).filter(Boolean).join(', '))
-          .withNovelConfigSummary(promptLanguageText(
-            writingLanguage,
-            `${configSummary}\n\n【已验证前缀】\n${prior}`,
-            `${configSummary}\n\n[Previously validated prefix]\n${prior}`,
-          ))
-          .build()
-          + promptLanguageText(
-            writingLanguage,
-            '\n\n【最终不可变输出合同】\n本合同取代上述模板中的任何旧 JSON 示例或字段名，不得沿用缺少字段的旧示例。\n',
-            '\n\n[Final immutable output contract]\nThis contract replaces every older JSON example or field name in the template.\n',
-          )
-          + `${blueprintSemanticGenerationContract(writingLanguage)}\n`
-          + promptLanguageText(
-            writingLanguage,
-            `${blueprintsBeforeGlobal ? '导入蓝图阶段统一由后续全书角色阶段生成完整角色卡，因此每项的 newCharacterCandidates 必须固定返回 []。\n' : ''}本批必须且只能完整返回以下 chapterNumber：${activeChapterNumbers.join('、')}。`,
-            `${blueprintsBeforeGlobal ? 'During import, full character cards are extracted in the dedicated global cast stage, so newCharacterCandidates must always be [] for every item.\n' : ''}Return complete items for exactly these chapterNumber values: ${activeChapterNumbers.join(', ')}.`,
-          )
         callbacks.log(text(
           `  正在推演第 ${activeChapterNumbers[0]}–${activeChapterNumbers.at(-1)} 章...`,
           `  Inferring Chapters ${activeChapterNumbers[0]}–${activeChapterNumbers.at(-1)}...`,
         ))
         callbacks.setProgress(5 + Math.round((validatedPrefix.length / orderedChapters.length) * 80))
-        return {
+        return buildBlueprintInferenceTask({
+          template,
+          writingLanguage,
+          items,
+          previous: validatedPrefix,
+          configSummary,
+          chapterHeading: chapter => importedChapterHeading(writingLanguage, chapter, context),
+          chapterTitle: chapter => importedPromptTitle(chapter, context),
+          activeChapterNumbers,
           purpose: 'import-chapter-blueprints',
-          output: 'structured-data',
-          messages: [
-            {
-              role: 'system',
-              content: composePromptSystemRole({
-                systemRole: template.systemRole || promptLanguageText(writingLanguage, '你是一位专业的小说结构分析师。', 'You are a professional fiction-structure analyst.'),
-              }, writingLanguage),
-            },
-            { role: 'user', content: prompt },
-          ],
-        }
+          blueprintsBeforeGlobal,
+        })
       },
       inputKey: chapter => chapter.number,
       outputKey: blueprint => blueprint.chapterNumber,

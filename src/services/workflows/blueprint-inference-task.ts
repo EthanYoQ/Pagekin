@@ -1,0 +1,79 @@
+import type { GenerationTask } from '../generation/generation-harness'
+import type { WritingLanguage } from '../../shared/writing-language'
+import { blueprintSemanticGenerationContract } from '../../shared/blueprint-semantic-contract'
+import { promptChapterHeading, promptLanguageText } from '../prompt-language'
+import { ImportPromptBuilder } from '../prompts/prompt-builder'
+import { composePromptSystemRole, type PromptTemplate } from '../prompt-templates'
+import type { ChapterBlueprint } from './directory-workflow'
+
+export interface BlueprintInferenceChapter {
+  number: number
+  title: string
+  content: string
+  wordCount: number
+}
+
+export function buildBlueprintInferenceTask(input: {
+  template: PromptTemplate
+  writingLanguage: WritingLanguage
+  items: readonly BlueprintInferenceChapter[]
+  previous: readonly ChapterBlueprint[]
+  configSummary: string
+  chapterHeading: (chapter: BlueprintInferenceChapter) => string
+  chapterTitle: (chapter: BlueprintInferenceChapter) => string
+  activeChapterNumbers: readonly number[]
+  purpose: string
+  blueprintsBeforeGlobal?: boolean
+}): GenerationTask {
+  const { template, writingLanguage, items, previous, configSummary } = input
+  const source = items.map(chapter => promptLanguageText(
+    writingLanguage,
+    `【${input.chapterHeading(chapter)}】\n${chapter.content}`,
+    `[${input.chapterHeading(chapter)}]\n${chapter.content}`,
+  )).join('\n\n')
+  const prior = previous.slice(-10)
+    .map(item => promptLanguageText(
+      writingLanguage,
+      `${promptChapterHeading(writingLanguage, item.chapterNumber, item.title)}：${item.keyEvents}`,
+      `${promptChapterHeading(writingLanguage, item.chapterNumber, item.title)} — ${item.keyEvents}`,
+    ))
+    .join('\n') || promptLanguageText(writingLanguage, '（无）', '(none)')
+  const prompt = new ImportPromptBuilder(template, writingLanguage)
+    .withChapterContent(source)
+    .withChapterNumber(items[0]?.number ?? 1)
+    .withChapterTitle(items.map(input.chapterTitle).filter(Boolean).join(', '))
+    .withNovelConfigSummary(promptLanguageText(
+      writingLanguage,
+      `${configSummary}\n\n【已验证前缀】\n${prior}`,
+      `${configSummary}\n\n[Previously validated prefix]\n${prior}`,
+    ))
+    .build()
+    + promptLanguageText(
+      writingLanguage,
+      '\n\n【最终不可变输出合同】\n本合同取代上述模板中的任何旧 JSON 示例或字段名，不得沿用缺少字段的旧示例。\n',
+      '\n\n[Final immutable output contract]\nThis contract replaces every older JSON example or field name in the template.\n',
+    )
+    + `${blueprintSemanticGenerationContract(writingLanguage)}\n`
+    + promptLanguageText(
+      writingLanguage,
+      `${input.blueprintsBeforeGlobal ? '导入蓝图阶段统一由后续全书角色阶段生成完整角色卡，因此每项的 newCharacterCandidates 必须固定返回 []。\n' : ''}本批必须且只能完整返回以下 chapterNumber：${input.activeChapterNumbers.join('、')}。`,
+      `${input.blueprintsBeforeGlobal ? 'During import, full character cards are extracted in the dedicated global cast stage, so newCharacterCandidates must always be [] for every item.\n' : ''}Return complete items for exactly these chapterNumber values: ${input.activeChapterNumbers.join(', ')}.`,
+    )
+  return {
+    purpose: input.purpose,
+    output: 'structured-data',
+    messages: [
+      {
+        role: 'system',
+        content: composePromptSystemRole({
+          systemRole: template.systemRole || promptLanguageText(
+            writingLanguage,
+            '你是一位专业的小说结构分析师。',
+            'You are a professional fiction-structure analyst.',
+          ),
+        }, writingLanguage),
+      },
+      { role: 'user', content: prompt },
+    ],
+  }
+}

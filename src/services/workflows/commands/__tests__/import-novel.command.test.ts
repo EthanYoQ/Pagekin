@@ -331,7 +331,7 @@ describe('InferBlueprintsPerChapterCommand', () => {
     const { requests, committed } = await inferTitles('author-manuscript',
       ['匿名信', '', '第3章', '第三章的秘密', '## 第五章', '第6章 茶馆', 'Chapter 7', '  河对岸  '])
 
-    expect(requests).toHaveLength(2)
+    expect(requests).toHaveLength(3)
     expect(committed).toEqual(['匿名信', 'AI 拟名2', 'AI 拟名3', '第三章的秘密', 'AI 拟名5', '茶馆', 'AI 拟名7', '河对岸'])
   })
 
@@ -426,9 +426,44 @@ describe('InferBlueprintsPerChapterCommand', () => {
   it('有章名的章发给模型的文字不变：前一批的摘要仍是模型自己的输出', async () => {
     const { requests } = await inferTitles('author-manuscript', ['匿名信', '茶馆', '河对岸', '雨夜', '第5章 卷宗', '口供'])
 
-    expect(requests[0]).toContain('【第5章 第5章 卷宗】')
-    expect(requests[0]).toContain('匿名信, 茶馆, 河对岸, 雨夜, 第5章 卷宗')
+    expect(requests[0]).toContain('匿名信, 茶馆, 河对岸')
+    expect(requests[0]).not.toContain('第5章 卷宗')
+    expect(requests[1]).toContain('【第5章 第5章 卷宗】')
+    expect(requests[1]).toContain('雨夜, 第5章 卷宗, 口供')
     expect(requests[1]).toContain('第1章 AI 拟名1：事件1')
+  })
+
+  it('每批最多 3 章，章节全文发给模型', async () => {
+    const requests: string[] = []
+    stubIpcInvoke(() => { throw new Error('unexpected IPC') })
+    useLLMStore.setState({ defaultModelId: 'model-a' })
+    useFakeModelStream.setState({ generateStream: vi.fn<FakeGenerateStream>(async (messages, streamCallbacks) => {
+      const prompt = messages.map(message => message.content).join('\n')
+      requests.push(prompt)
+      const numbers = /(?:以下 chapterNumber：|these chapterNumber values: )([\d、, ]+)/u.exec(prompt)![1]!.split(/[、,]/u).map(Number)
+      streamCallbacks.onDone?.(JSON.stringify({ blueprints: numbers.map(chapterNumber => ({
+        chapterNumber, title: `第${chapterNumber}章`, role: '发展', purpose: '推进', keyEvents: `事件${chapterNumber}`, characters: ['主角'], relationships: [], suspenseHook: '门外有人',
+      })) }), undefined, 'stop')
+      return `full-text-${requests.length}`
+    }) })
+    const context = createContext()
+    context.data.chapters = [1, 2, 3, 4, 5].map(number => ({
+      number,
+      title: `第${number}章`,
+      content: `${'正文'.repeat(3500)}终章标记${number}`,
+      wordCount: 7000,
+    }))
+    const commit = vi.fn<(request: BlueprintRangeCommitRequest) => Promise<BlueprintRangeCommitReceipt>>().mockRejectedValue(new Error('captured-commit'))
+
+    await expect(new RuntimeInferBlueprintsPerChapterCommand(workflowRuntimeDependencies, commit).execute({ step: {}, context, callbacks }))
+      .rejects.toThrow('captured-commit')
+
+    expect(requests).toHaveLength(2)
+    expect(requests[0]).toContain('终章标记1')
+    expect(requests[0]).toContain('终章标记3')
+    expect(requests[0]).not.toContain('终章标记4')
+    expect(requests[1]).toContain('终章标记4')
+    expect(requests[1]).toContain('终章标记5')
   })
 
   it('fails with the registered code when the provider rejects blueprint inference as too long', async () => {
