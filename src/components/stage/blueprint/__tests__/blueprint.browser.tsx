@@ -20,6 +20,7 @@ import { useLLMStore } from '../../../../stores/llm-store'
 import { useLocaleStore } from '../../../../stores/locale-store'
 import { useStageStore } from '../../../../stores/navigation/stage-store'
 import { useProjectStore } from '../../../../stores/project-store'
+import { useWorkflowStore, type WorkflowDefinition } from '../../../../stores/workflow-store'
 import RunSheet from '../../run/RunSheet'
 import StageBlueprint from '../StageBlueprint'
 
@@ -61,6 +62,7 @@ let exemptionsFail: boolean
 let exemptionWritesFail: boolean
 let projections: unknown[]
 let continuityNodes: ContinuityNode[]
+let finalizedWithoutBlueprint: Array<{ draftId: number; chapterNumber: number; title: string; wordCount: number }>
 
 const BROKEN_NODE: ContinuityNode = {
   eventId: 'relation:add:line', subjectId: 'a', subjectName: '林岚', targetId: 'b', targetName: '守塔人', relationshipId: 'line', aspect: 'relation',
@@ -134,6 +136,7 @@ function installIpc() {
       return { success: true, outcome: 'restored', chapterNumber: 3, draftId: 30, finalizationId: 'fin-3', publicationStatus: 'published' }
     }
     if (channel === 'db:draft-list-all') return []
+    if (channel === 'db:finalized-chapters-without-blueprint') return finalizedWithoutBlueprint
     if (channel === 'db:blueprint-clear-all') {
       stored = []
       return { success: true }
@@ -196,6 +199,7 @@ beforeEach(async () => {
   exemptionWritesFail = false
   projections = []
   continuityNodes = [BROKEN_NODE]
+  finalizedWithoutBlueprint = []
   writableOverride.value = null
   useLocaleStore.setState({ locale: 'zh-CN' })
   useEditorStore.setState({ tabs: [], activeTabId: null, draftLedgers: {} })
@@ -228,6 +232,80 @@ describe('蓝图阶段', () => {
     await renderPage()
     await vi.waitFor(() => expect(calls('generation:find-blueprint-recovery')).toHaveLength(1))
     expect([...calls('generation:list'), ...calls('generation:read-context')]).toEqual([])
+  })
+  it('更多蓝图操作里列出缺蓝图的定稿章和预计模型调用次数，不启动模型', async () => {
+    finalizedWithoutBlueprint = [
+      { draftId: 4, chapterNumber: 4, title: '渡口', wordCount: 500 },
+      { draftId: 5, chapterNumber: 5, title: '旧仓', wordCount: 400 },
+    ]
+    await renderPage()
+    await vi.waitFor(() => expect(calls('db:finalized-chapters-without-blueprint').length).toBeGreaterThan(0))
+    await act(async () => page.getByRole('button', { name: '更多蓝图操作' }).click())
+    const item = page.getByRole('menuitem', { name: '为缺蓝图的定稿章反推蓝图' })
+    await expect.element(item).toBeEnabled()
+    await act(async () => item.click())
+    const dialog = page.getByRole('dialog', { name: '为缺蓝图的定稿章反推蓝图' })
+    await expect.element(dialog).toBeVisible()
+    expect(dialog.element().textContent).toContain('第 4 章')
+    expect(dialog.element().textContent).toContain('渡口')
+    expect(dialog.element().textContent).toContain('第 5 章')
+    expect(dialog.element().textContent).toContain('共 2 章 · 预计 1 次模型调用')
+    expect(calls('generation:begin')).toEqual([])
+  })
+  it('点开始反推后确认窗立即关闭，后台任务继续运行', async () => {
+    finalizedWithoutBlueprint = [{ draftId: 4, chapterNumber: 4, title: '渡口', wordCount: 500 }]
+    await renderPage()
+    await vi.waitFor(() => expect(calls('db:finalized-chapters-without-blueprint').length).toBeGreaterThan(0))
+    await act(async () => page.getByRole('button', { name: '更多蓝图操作' }).click())
+    await act(async () => page.getByRole('menuitem', { name: '为缺蓝图的定稿章反推蓝图' }).click())
+    const dialog = page.getByRole('dialog', { name: '为缺蓝图的定稿章反推蓝图' })
+    await expect.element(dialog).toBeVisible()
+    const store = useWorkflowStore.getState()
+    const original = {
+      startWorkflow: store.startWorkflow,
+      activeRuns: store.activeRuns,
+      history: store.history,
+      getResourceConflict: store.getResourceConflict,
+    }
+    const start = vi.fn(async (definition: WorkflowDefinition) => {
+      useWorkflowStore.setState(state => ({
+        activeRuns: [...state.activeRuns, {
+          id: definition.runId!,
+          projectPath: definition.projectPath,
+          projectSession: definition.projectSession,
+          writingLanguage: 'zh-CN',
+          uiLocale: 'zh-CN',
+          type: definition.type,
+          title: definition.title,
+          status: 'running',
+          currentStepIndex: 0,
+          createdAt: new Date().toISOString(),
+          steps: [],
+        } as never],
+      }))
+      return new Promise<string>(() => {})
+    })
+    useWorkflowStore.setState({
+      startWorkflow: start as never,
+      getResourceConflict: (() => null) as never,
+      activeRuns: [],
+      history: [],
+    })
+    try {
+      await act(async () => page.getByRole('button', { name: '开始反推' }).click())
+      await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull())
+      expect(start).toHaveBeenCalledOnce()
+      expect(useWorkflowStore.getState().activeRuns).toHaveLength(1)
+    } finally {
+      useWorkflowStore.setState(original as never)
+    }
+  })
+  it('没有缺蓝图的定稿章时，反推测蓝图菜单项置灰', async () => {
+    await renderPage()
+    await vi.waitFor(() => expect(calls('db:finalized-chapters-without-blueprint').length).toBeGreaterThan(0))
+    await act(async () => page.getByRole('button', { name: '更多蓝图操作' }).click())
+    await expect.element(page.getByRole('menuitem', { name: '为缺蓝图的定稿章反推蓝图' }))
+      .toBeDisabled()
   })
   it('主按钮是写下一章的拆分按钮，点箭头只出现小弹层', async () => {
     await renderPage()

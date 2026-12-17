@@ -781,6 +781,11 @@ export function registerDatabaseController() {
     return DraftRepository.getMaxFinalizedChapter()
   })
 
+  drafts.handle('db:finalized-chapters-without-blueprint', async (_event, expectedProjectPath: string) => {
+    assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
+    return DraftRepository.listFinalizedWithoutBlueprint()
+  })
+
   drafts.handle('db:draft-authority-sequence', async (_event, expectedProjectPath: string) => {
     assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
     return FinalizedDraftImportRepository.authoritySequence()

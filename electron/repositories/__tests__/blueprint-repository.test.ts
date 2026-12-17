@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRequire } from 'node:module'
 import type BetterSqlite3 from 'better-sqlite3'
 
@@ -776,6 +776,51 @@ describe('BlueprintRepository chapter bridge fields', () => {
     } finally {
       db.close()
     }
+  })
+})
+
+describe('BlueprintRepository fillMissing commits', () => {
+  let db: BetterSqlite3.Database
+  beforeEach(() => {
+    db = createBlueprintDb()
+    vi.mocked(getProjectDb).mockReturnValue(db)
+  })
+  afterEach(() => {
+    db.close()
+  })
+
+  it('keeps an existing blueprint and writes only the missing chapters', () => {
+    BlueprintRepository.upsert({ ...blueprintFor(1), keyEvents: '作者已有蓝图' })
+    const receipt = BlueprintRepository.commitRange({
+      mode: 'replace-range',
+      operationId: 'infer-finalized-blueprints-run-1-3',
+      startChapter: 1,
+      endChapter: 3,
+      fillMissing: true,
+      blueprints: [
+        blueprintFor(1),
+        { ...blueprintFor(2), keyEvents: '反推第 2 章' },
+        { ...blueprintFor(3), keyEvents: '反推第 3 章' },
+      ],
+    })
+
+    expect(BlueprintRepository.getByChapter(1)?.keyEvents).toBe('作者已有蓝图')
+    expect(BlueprintRepository.getByChapter(2)?.keyEvents).toBe('反推第 2 章')
+    expect(BlueprintRepository.getByChapter(3)?.keyEvents).toBe('反推第 3 章')
+    expect(receipt.characterSyncInput.map(item => [item.chapterNumber, item.retainedByFillEmpty === true]))
+      .toEqual([[1, true], [2, false], [3, false]])
+  })
+
+  it('treats the same operation with and without fillMissing as different payloads', () => {
+    const base = {
+      mode: 'replace-range' as const,
+      operationId: 'infer-finalized-blueprints-conflict',
+      startChapter: 1,
+      endChapter: 1,
+      blueprints: [blueprintFor(1)],
+    }
+    BlueprintRepository.commitRange({ ...base, fillMissing: true })
+    expect(() => BlueprintRepository.commitRange(base)).toThrow('BLUEPRINT_OPERATION_CONFLICT')
   })
 })
 

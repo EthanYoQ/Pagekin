@@ -27,6 +27,7 @@ const RUN_STEP_NAMES = {
   'batch.auto-finalize': ['第 {chapter} 章 · 自动定稿与后处理', 'Chapter {chapter} · Auto-finalize and post-process', '第 {chapter} 章・自動で定稿と後処理'],
   'blueprints.read-architecture': ['读取架构', 'Read architecture', '構成を読み込む'],
   'blueprints.generate': ['生成蓝图', 'Generate blueprints', 'ブループリントを生成'],
+  'blueprints.infer-finalized': ['为缺蓝图的定稿章反推蓝图', 'Infer blueprints for finalized chapters without one', 'ブループリントのない定稿章のブループリントを推定'],
   'import.knowledge': ['导入参照文本与构建知识库', 'Import reference text and build the knowledge base', '参照テキストを取り込んでナレッジベースを作成'],
   'import.global': ['反推设定、架构与角色', 'Infer settings, architecture, and characters', '設定・構成・登場人物を推定'],
   'import.style': ['反推文风', 'Infer writing style', '文体を推定'],

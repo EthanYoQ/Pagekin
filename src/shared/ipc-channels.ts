@@ -963,6 +963,7 @@ import type {
 } from './finalized-draft-import'
 import type { AuthorManuscriptImportPreview } from './author-manuscript-import'
 import type { AuthoritativeChapterSequence } from './chapter-sequence'
+import type { FinalizedChapterWithoutBlueprint } from './finalized-blueprint-inference'
 import type {
   ImportGlobalFactsReceipt,
   ImportGlobalFactsRequest,
@@ -1093,6 +1094,7 @@ export interface DatabaseChannels {
   'db:draft-get-latest': { args: [chapterNumber: number, expectedProjectPath: string]; return: DraftMeta | null }
   'db:draft-get-finalized': { args: [chapterNumber: number, expectedProjectPath: string]; return: DraftMeta | null }
   'db:draft-get-max-finalized-chapter': { args: [expectedProjectPath: string]; return: number }
+  'db:finalized-chapters-without-blueprint': { args: [expectedProjectPath: string]; return: FinalizedChapterWithoutBlueprint[] }
   'db:draft-authority-sequence': { args: [expectedProjectPath: string]; return: AuthoritativeChapterSequence }
   'db:draft-export-snapshot': { args: [expectedProjectPath: string]; return: FinalizedDraftExportSnapshot[] }
   'db:draft-export-authority-current': {

@@ -60,6 +60,8 @@ The blueprint page plans the book chapter by chapter. Each chapter states the pr
 
 The main button is "Write chapter N". The small popover next to it holds only the options for this run: which model to use and an optional line of author guidance. To write several chapters in a row, use "Batch write", up to 10 chapters at a time.
 
+In "More blueprint actions", choose "Infer blueprints for finalized chapters without one" to infer blueprints from the finalized text of chapters that are finalized but have no blueprint yet. Up to 3 chapters are inferred per batch and each batch is saved; if it stops, clicking again fills only the rest. Existing blueprints, drafts, and manuscript text are not changed. A usable finalized chapter title is kept; when there is none, the model names the chapter.
+
 ![Blueprint page with chapter 3 "The Fog Bell" selected and the options popover for "Write chapter 3" open](../assets/readme/screens/en/blueprint.webp)
 
 Blueprints get two checks. Neither one blocks writing.

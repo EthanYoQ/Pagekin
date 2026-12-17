@@ -36,6 +36,7 @@ beforeEach(() => {
       chapter_number INTEGER NOT NULL,
       chapter_title TEXT NOT NULL
     );
+    CREATE TABLE blueprints (chapter_number INTEGER PRIMARY KEY);
   `)
   db.prepare('INSERT INTO contents (id, body) VALUES (?, ?)').run(1, '定稿快照正文')
   db.prepare(`
@@ -88,6 +89,36 @@ describe('DraftRepository finalized immutability guard', () => {
     expect(DraftRepository.listAll()).toMatchObject([
       { id: 1, chapterNumber: 1, version: 1, status: 'finalized' },
       { id: 2, chapterNumber: 2, version: 1, status: 'finalized' },
+    ])
+  })
+
+  it('lists finalized chapters without a blueprint using the latest final title', () => {
+    db.prepare('INSERT INTO contents (id, body) VALUES (?, ?)').run(2, '第二章定稿正文')
+    db.prepare('INSERT INTO contents (id, body) VALUES (?, ?)').run(3, '第三章定稿正文')
+    db.prepare(`
+      INSERT INTO finalization_outbox_all (finalization_id, draft_id, chapter_number, chapter_title)
+      VALUES (?, ?, ?, ?)
+    `).run('finalization-2', 2, 2, '第二章定稿')
+    db.prepare(`
+      INSERT INTO finalization_outbox_all (finalization_id, draft_id, chapter_number, chapter_title)
+      VALUES (?, ?, ?, ?)
+    `).run('finalization-3', 3, 2, '第二章改后定稿')
+    db.prepare(`
+      INSERT INTO drafts_all (id, chapter_number, version, status, content_id, word_count)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(2, 2, 1, 'finalized', 2, 7)
+    db.prepare(`
+      INSERT INTO drafts_all (id, chapter_number, version, status, content_id, word_count)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(3, 2, 2, 'finalized', 2, 7)
+    db.prepare(`
+      INSERT INTO drafts_all (id, chapter_number, version, status, content_id, word_count)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(4, 3, 1, 'finalized', 3, 7)
+    db.prepare('INSERT INTO blueprints (chapter_number) VALUES (1), (3)').run()
+
+    expect(DraftRepository.listFinalizedWithoutBlueprint()).toEqual([
+      { draftId: 3, chapterNumber: 2, title: '第二章改后定稿', wordCount: 7 },
     ])
   })
 

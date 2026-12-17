@@ -7,6 +7,7 @@ import { nextDraftVersion } from './draft-version'
 import type { DraftSourceDependency } from '../../src/shared/draft-source-dependency'
 import { RECEIPTED_DRAFT_STATUS_SQL, WORKING_DRAFT_STATUS_SQL, isReceiptedDraftStatus, type DraftStatus } from '../../src/shared/draft-status'
 import { isOpenReopenDraft, reopenedFinal } from '../../src/shared/chapter-reopen'
+import type { FinalizedChapterWithoutBlueprint } from '../../src/shared/finalized-blueprint-inference'
 
 const DRAFT_META_SELECT = `
   SELECT drafts.*, finalization_outbox.chapter_title, finalization_outbox.finalization_id
@@ -471,6 +472,32 @@ export class DraftRepository {
             WHERE status = 'finalized'
         `).get() as { maxChapter: number | null }
         return row?.maxChapter ?? 0
+    }
+
+    static listFinalizedWithoutBlueprint(): FinalizedChapterWithoutBlueprint[] {
+        const db = getProjectDb()
+        if (!db) return []
+        const rows = db.prepare(`
+            ${DRAFT_META_SELECT}
+            WHERE drafts.status = 'finalized'
+              AND NOT EXISTS (
+                SELECT 1 FROM blueprints WHERE blueprints.chapter_number = drafts.chapter_number
+              )
+            ORDER BY drafts.chapter_number ASC, drafts.version DESC, drafts.id DESC
+        `).all() as Record<string, unknown>[]
+        const seen = new Set<number>()
+        const chapters: FinalizedChapterWithoutBlueprint[] = []
+        for (const meta of rowsToMeta(db, rows)) {
+            if (seen.has(meta.chapterNumber)) continue
+            seen.add(meta.chapterNumber)
+            chapters.push({
+                draftId: meta.id,
+                chapterNumber: meta.chapterNumber,
+                title: meta.chapterTitle ?? '',
+                wordCount: meta.wordCount,
+            })
+        }
+        return chapters
     }
 
     static updateStatus(id: number, status: string, wordCount?: number): void {

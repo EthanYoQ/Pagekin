@@ -64,6 +64,7 @@ export interface BlueprintRangeCommitRequest {
     startChapter: number
     endChapter: number
     blueprints: BlueprintData[]
+    fillMissing?: true
 }
 
 export interface BlueprintRangeCommitReceipt {
@@ -222,6 +223,7 @@ function commitPayloadHash(request: BlueprintRangeCommitRequest): string {
         startChapter: request.startChapter,
         endChapter: request.endChapter,
         blueprints: request.blueprints.map(withFilledBlueprintBridge),
+        ...(request.fillMissing ? { fillMissing: true } : {}),
     }))).digest('hex')
 }
 
@@ -658,7 +660,8 @@ export class BlueprintRepository {
             const existingByChapter = new Map((db.prepare(
                 'SELECT * FROM blueprints WHERE chapter_number BETWEEN ? AND ?',
             ).all(request.startChapter, request.endChapter) as BlueprintRow[]).map(row => [row.chapter_number, rowToData(row)] as const))
-            const kept = (chapterNumber: number) => fill === 'fill-empty' && existingByChapter.has(chapterNumber)
+            const keepExisting = fill === 'fill-empty' || request.fillMissing === true
+            const kept = (chapterNumber: number) => keepExisting && existingByChapter.has(chapterNumber)
             const blueprints = request.blueprints.map(blueprint => (
                 kept(blueprint.chapterNumber)
                     ? existingByChapter.get(blueprint.chapterNumber)!

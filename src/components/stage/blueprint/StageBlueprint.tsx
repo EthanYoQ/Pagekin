@@ -23,6 +23,8 @@ import BlueprintPlanList from './BlueprintPlanList'
 import GapNotice, { type GapTrash } from './GapNotice'
 import { useChapterTrash, type ChapterTrash } from '../trash/use-chapter-trash'
 import GenerateBlueprintsDialog from './GenerateBlueprintsDialog'
+import InferFinalizedBlueprintsDialog from './InferFinalizedBlueprintsDialog'
+import { useFinalizedBlueprintInference } from './use-finalized-blueprint-inference'
 import { pluralEn } from '../../../shared/plural-en'
 import type { ChapterGap } from '../../../shared/chapter-sequence'
 
@@ -58,6 +60,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
     }
   }, [continuity.stateCoverage, plan.unsavedChapterNumbers])
   const ai = useBlueprintAiCheck(projectKey, plan.blueprints, effectiveStateCoverage)
+  const inference = useFinalizedBlueprintInference(projectKey)
   const trash = useChapterTrash()
   const { chapters } = useStageView()
   const rows = useMemo(() => new Map(chapters.map(row => [row.number, row])), [chapters])
@@ -69,6 +72,10 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
   const next = plan.nextWritableBlueprint
   const count = plan.blueprints.length
   const selected = plan.selected
+  const inferableFinalized = useMemo(
+    () => inference.chapters.filter(chapter => !plan.blueprints.some(blueprint => blueprint.chapterNumber === chapter.chapterNumber)),
+    [inference.chapters, plan.blueprints],
+  )
   const deleting = ask?.kind === 'delete' ? ask.chapterNumber : null
   const writable = useMemo(() => new Set(plan.writableChapters), [plan.writableChapters])
   const firstUnexplainedGap = plan.chapterGaps.find(gap => gap.cause === 'unexplained')
@@ -148,6 +155,8 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
               { id: 'edit', items: [
                 { id: 'add', label: text('新建章节', 'New chapter', '章を新規作成'), onSelect: plan.addChapter,
                   disabled: !plan.projectDataReady || plan.nextWriteChapter === null || Boolean(plan.authorityError) },
+                { id: 'infer-finalized', label: text('为缺蓝图的定稿章反推蓝图', 'Infer blueprints for finalized chapters without one', 'ブループリントのない定稿章のブループリントを推定'), onSelect: inference.open,
+                  disabled: !plan.projectDataReady || Boolean(plan.authorityError) || inference.running || (!inference.error && (inference.loading || inferableFinalized.length === 0)) },
                 { id: 'save-all', label: text('保存全部', 'Save all', 'すべて保存'), onSelect: () => void plan.saveAll(), disabled: !plan.dirty || plan.saving },
                 { id: 'reload', label: text('重新加载蓝图', 'Reload blueprints', 'ブループリントを再読み込み'), onSelect: () => void plan.reload() },
               ] },
@@ -260,6 +269,17 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
         onClose={() => setGenerateOpen(false)}
         existingCount={count}
         onConfirm={generate}
+      />
+      <InferFinalizedBlueprintsDialog
+        isOpen={inference.dialogOpen}
+        onClose={inference.close}
+        chapters={inferableFinalized}
+        loading={inference.loading}
+        error={inference.error}
+        launching={inference.launching}
+        launchError={inference.launchError}
+        onConfirm={inference.confirm}
+        onRetry={inference.reload}
       />
       <BatchWriteDialog
         isOpen={batchOpen}
