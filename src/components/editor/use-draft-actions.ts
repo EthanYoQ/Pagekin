@@ -36,7 +36,7 @@ import { sameProjectPathKey, sameProjectSessionContext } from '../../shared/proj
 import type { SaveOutcome } from './save-feedback'
 import { forgetMergeChoices, mergeChoicesKey } from './merge-segments'
 import type { EditorInlineAnnotation } from '../../shared/editor-inline-generation'
-import { guardRepairPostProcess } from '../../services/workflow-guards'
+import { guardRegeneratePostProcess, guardRepairPostProcess } from '../../services/workflow-guards'
 import { LatestRequestGate } from '../../shared/latest-request-gate'
 import {
   captureProjectSession,
@@ -574,6 +574,28 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
     }
   }, [currentProject, isChapterBusy, meta, projectKey, projectMatches, text])
 
+  const regeneratePostProcess = useCallback(async () => {
+    const projectSession = captureProjectSession(currentProject)
+    if (!projectMatches || !currentProject || !meta || isChapterBusy || !projectSession || !isProjectSessionPath(projectSession, projectKey)) return
+    try {
+      const guard = await guardRegeneratePostProcess(meta.chapterNumber, projectKey, projectSession)
+      if (!isProjectSessionCurrent(projectSession)) return
+      if (!guard.ok) {
+        toast.error(guard.note ? failureText(currentInterfaceLocale(), { note: guard.note }) : text('无法启动重新生成', 'Could not start regeneration.', '再生成を開始できません。'))
+        return
+      }
+      const { createRegeneratePostProcessWorkflow } = await import('../../services/workflows/chapter-workflow')
+      if (!isProjectSessionCurrent(projectSession)) return
+      useWorkflowStore.getState().startWorkflow(
+        createRegeneratePostProcessWorkflow(meta.chapterNumber, projectSession.projectPath, projectSession),
+        false,
+      )
+    } catch (e) {
+      if (!isProjectSessionCurrent(projectSession)) return
+      toast.error(failureText(currentInterfaceLocale(), titledFailure(note('重新生成启动失败', 'Could not start regeneration.', '再生成を開始できませんでした。'), caughtFailure(e))))
+    }
+  }, [currentProject, isChapterBusy, meta, projectKey, projectMatches, text])
+
   const openPendingRevision = async (rev: RevisionMeta) => {
     const request = mergeReads.current.begin()
     const projectSession = captureProjectSession(currentProject)
@@ -732,7 +754,7 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
     meta, status, isReadonly, isChapterBusy, isDirty, finalizationPublication, finalizationPending, finalizationConflict,
     pendingRevisions, reviews, loaded, reload,
     saving, saveOutcome, currentBodyRef, onBodyChange, save, commitAnnotations,
-    freezeDraftSourceForAI, refine, review, canFinalize, requestFinalize, finalize, retryManuscriptPublication, repairFinalize,
+    freezeDraftSourceForAI, refine, review, canFinalize, requestFinalize, finalize, retryManuscriptPublication, repairFinalize, regeneratePostProcess,
     mergeData, closeMerge, openPendingRevision, completeMerge, discardRevisions,
   }
 }

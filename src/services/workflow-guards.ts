@@ -279,3 +279,31 @@ export async function guardRepairPostProcess(
     ),
   }
 }
+
+export async function guardRegeneratePostProcess(
+  chapterNumber: number,
+  expectedProjectPath?: string,
+  expectedProjectSession?: ProjectSessionContext,
+): Promise<GuardResult> {
+  const captured = captureGuardProject(expectedProjectPath, expectedProjectSession)
+  if (!captured) {
+    return { ok: false, note: catalogNote('error.openOrCreateProjectFirst') }
+  }
+  const finalized = await ipc.invokeWithProjectSession(
+    captured.projectSession,
+    'db:draft-get-finalized',
+    chapterNumber,
+    captured.projectPath,
+  )
+  if (!finalized) {
+    return {
+      ok: false,
+      note: note(
+        '这一章还没有定稿，无法重新生成要点和角色状态。',
+        'This chapter is not finalized yet, so its notes and character state cannot be regenerated.',
+        'この章はまだ定稿されていないため、要点とキャラクター状態を再生成できません。',
+      ),
+    }
+  }
+  return { ok: true }
+}

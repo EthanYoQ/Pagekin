@@ -23,6 +23,7 @@ export type FinalizationGenerationEffect = {
   chapterNotes: string
   factCount: number
   blueprintUpdated: boolean
+  blueprintAuthorEdited?: true
 } | (FinalizedCharacterGenerationReceipt & { success: true; stepKey: 'character_cards' })
 export interface FinalizationGenerationRecovery {
   attemptCount: number
@@ -35,7 +36,7 @@ export interface FinalizationGenerationRecovery {
 }
 export interface FinalizationGenerationChannels {
   'finalization-generation:read': { args: [{ slot: FinalizationGenerationSlot }]; return: FinalizationGenerationRecovery | null }
-  'finalization-generation:begin': { args: [{ slot: FinalizationGenerationSlot; modelId: string; parentRootActionId?: string; retryRunId?: string }]; return: FinalizationGenerationRecovery }
+  'finalization-generation:begin': { args: [{ slot: FinalizationGenerationSlot; modelId: string; parentRootActionId?: string; retryRunId?: string; regenerationToken?: string }]; return: FinalizationGenerationRecovery }
   'finalization-generation:execute': { args: [{ handle: MainGenerationRunHandle; retryOf?: FinalizedCharacterArtifact; recoverFrom?: string }]; return: MainGenerationExecuteReceipt }
   'finalization-generation:commit': { args: [{ handle: MainGenerationRunHandle; artifact: FinalizedCharacterArtifact }]; return: FinalizationGenerationEffect }
   'finalization-generation:cancel': { args: [{ handle: MainGenerationRunHandle }]; return: MainGenerationRunView }

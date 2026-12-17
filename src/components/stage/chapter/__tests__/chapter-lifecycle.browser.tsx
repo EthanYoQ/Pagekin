@@ -36,6 +36,7 @@ const workflows = vi.hoisted(() => ({
   createRefineFromReviewWorkflow: vi.fn(),
   createFinalizeWorkflow: vi.fn(),
   createRepairFinalizeWorkflow: vi.fn(),
+  createRegeneratePostProcessWorkflow: vi.fn(),
 }))
 vi.mock('/src/services/workflows/chapter-workflow.ts', async importOriginal => {
   const actual = await importOriginal<typeof import('../../../../services/workflows/chapter-workflow')>()
@@ -601,6 +602,7 @@ describe('单章视图的主按钮随五种状态变化', () => {
     const items = [...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent?.trim())
     expect(items).toEqual(expect.arrayContaining(['版本历史', '复制本章正文']))
     expect(items.some(item => /删除|定稿…|修稿…/u.test(item ?? ''))).toBe(false)
+    expect(items.some(item => /重新生成要点和角色状态/u.test(item ?? ''))).toBe(false)
     expect(page.getByRole('button', { name: '回到当前稿' }).element()).toBeTruthy()
   })
 
@@ -639,6 +641,26 @@ describe('单章视图的主按钮随五种状态变化', () => {
     await click('重试')
     await vi.waitFor(() => expect(workflows.createRepairFinalizeWorkflow).toHaveBeenCalledTimes(2))
     expect(workflows.createRepairFinalizeWorkflow.mock.calls.map(call => [call[0], call[3]])).toEqual([[3, undefined], [3, 'character_cards']])
+  })
+
+  it('定稿：更多操作里能重新生成要点和角色状态，确认后启动独立工作流', async () => {
+    const draft = backend.addDraft({ status: 'finalized' })
+    await mount()
+    await openDraft(draft.id)
+    await click('更多操作')
+    await act(async () => page.getByRole('menuitem', { name: '重新生成要点和角色状态…' }).click())
+    const dialog = page.getByRole('dialog', { name: '重新生成第 3 章的要点和角色状态？' })
+    await expect.element(dialog).toBeVisible()
+    await expect.element(dialog.getByText('会替换已有的生成结果。')).toBeVisible()
+    await expect.element(dialog.getByText(/不重跑知识库导入和旧版本清理/u)).toBeVisible()
+    await expect.element(dialog.getByText(/你手动改过的蓝图要点不会被覆盖/u)).toBeVisible()
+    await act(async () => dialog.getByRole('button', { name: '开始重新生成' }).click())
+    await vi.waitFor(() => expect(workflows.createRegeneratePostProcessWorkflow).toHaveBeenCalledOnce())
+    expect(workflows.createRegeneratePostProcessWorkflow.mock.calls[0]).toEqual([
+      3, SESSION.projectPath, expect.objectContaining(SESSION),
+    ])
+    await vi.waitFor(() => expect(startWorkflow).toHaveBeenCalledOnce())
+    expect(startWorkflow.mock.calls[0]![0]).toMatchObject({ postProcessRegeneration: { chapterNumber: 3 } })
   })
 
   it.each([

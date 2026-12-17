@@ -14,6 +14,7 @@ export async function runFinalizationGeneration(options: {
   parentRootActionId?: string
   retryOf?: FinalizedCharacterArtifact
   retryRunId?: string
+  regenerationToken?: string
   cancelled: () => boolean
   onHandle?: (handle: MainGenerationRunHandle, modelId: string) => void
 }) {
@@ -40,11 +41,14 @@ export async function runFinalizationGeneration(options: {
   try {
     recovery = await ipc.invokeWithProjectSession(session, 'finalization-generation:read', { slot: options.slot })
     if (recovery) validate(recovery)
-    if (recovery?.effect) return recovery.effect
+    if (recovery?.effect && !options.regenerationToken) return recovery.effect
     if (options.cancelled()) throw new Error('GENERATION_WORKFLOW_CANCELLED')
     recovery = await ipc.invokeWithProjectSession(session, 'finalization-generation:begin', {
-      slot: options.slot, modelId: recovery && recovery.attemptCount > 0 && !options.retryRunId ? recovery.modelId : options.modelId(),
+      slot: options.slot,
+      modelId: options.regenerationToken ? options.modelId()
+        : recovery && recovery.attemptCount > 0 && !options.retryRunId ? recovery.modelId : options.modelId(),
       ...(options.parentRootActionId ? { parentRootActionId: options.parentRootActionId } : {}), ...(options.retryRunId ? { retryRunId: options.retryRunId } : {}),
+      ...(options.regenerationToken ? { regenerationToken: options.regenerationToken } : {}),
     })
     validate(recovery)
     options.onHandle?.(recovery.view.handle, recovery.modelId)

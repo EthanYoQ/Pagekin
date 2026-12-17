@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { WorkflowContext } from '../../../stores/workflow-store'
 import { runPostProcessPipeline } from '../workflow-utils'
 import { globalEventBus } from '../../../shared/event-bus'
-import { POST_PROCESS_INTERRUPTED } from '../../../shared/finalization-step-error'
+import { POST_PROCESS_INTERRUPTED, POST_PROCESS_PREVIOUS_RESULT_RETAINED_PREFIX } from '../../../shared/finalization-step-error'
 import { shown } from '../../../i18n/__tests__/shown-locale'
 import { authorError, failureText } from '../../../i18n/app-errors'
 
@@ -358,5 +358,109 @@ describe('runPostProcessPipeline stopOnFailure', () => {
     } finally {
       unsub()
     }
+  })
+})
+
+describe('runPostProcessPipeline 重新生成', () => {
+  type Row = {
+    id: number; runId: string; stepKey: string; label: string; critical: boolean; ok: boolean
+    errorMsg: string; attemptCount: number; completedAt: string; lastAttemptAt: string
+  }
+
+  it('复用已有记录重跑已成功步骤：失败时记下旧结果仍在，汇总日志也说明', async () => {
+    let rows: Row[] = [{
+      id: 1, runId: 'run-1', stepKey: 'chapter_notes', label: 'Chapter notes', critical: true,
+      ok: true, errorMsg: '', attemptCount: 1, completedAt: '2026-11-21T00:00:00.000Z', lastAttemptAt: '2026-11-21T00:00:00.000Z',
+    }]
+    const invoke = vi.fn(async (channel: string, ...args: unknown[]) => {
+      switch (channel) {
+        case 'db:post-process-get-latest-run':
+          return { id: 'run-1' }
+        case 'db:post-process-get-steps':
+          return rows
+        case 'db:post-process-mark-step-failed': {
+          const [runId, stepKey, errorMsg] = args as [string, string, string]
+          rows = rows.map(row => row.stepKey === stepKey
+            ? { ...row, runId, ok: false, errorMsg, attemptCount: row.attemptCount + 1, completedAt: '' }
+            : row)
+          return { success: true }
+        }
+        default:
+          throw new Error(`Unexpected IPC channel: ${channel}`)
+      }
+    })
+    vi.stubGlobal('window', {
+      aiNovelAPI: {
+        invoke, on: vi.fn(), once: vi.fn(), send: vi.fn(),
+        setZoomLevel: vi.fn(), setZoomFactor: vi.fn(), getZoomLevel: vi.fn(),
+      },
+    })
+    const callbacks = { log: vi.fn(), setProgress: vi.fn(), appendText: vi.fn() }
+    const status = await runPostProcessPipeline(
+      'C:/novel', 'chapter_2_finalize', 'Chapter 2 finalization',
+      [{ key: 'chapter_notes', label: 'Chapter notes', critical: true, executor: async () => { throw new Error('FINALIZATION_GENERATION_INCOMPLETE') } }],
+      callbacks,
+      { retryCount: 0, onlyFailed: true, rerun: ['chapter_notes'], retainPreviousResults: true, cancellation: englishContext(), projectSession },
+    )
+    const retainedError = `${POST_PROCESS_PREVIOUS_RESULT_RETAINED_PREFIX}FINALIZATION_GENERATION_INCOMPLETE`
+    expect(invoke).toHaveBeenCalledWith(
+      'db:post-process-mark-step-failed', 'run-1', 'chapter_notes', retainedError, 'C:/novel', projectSession,
+    )
+    expect(status.steps.chapter_notes).toMatchObject({ ok: false, error: retainedError })
+    expect(vi.mocked(callbacks.log).mock.calls.flat().join('\n'))
+      .toContain('The previous result is still in place. This step did not finish generating. Try again.')
+  })
+
+  it('复用已有记录时先补齐缺失的步骤行，再重跑该步骤', async () => {
+    const rows: Row[] = []
+    const invoke = vi.fn(async (channel: string, ...args: unknown[]) => {
+      switch (channel) {
+        case 'db:post-process-get-latest-run':
+          return { id: 'run-1' }
+        case 'db:post-process-get-steps':
+          return rows
+        case 'db:post-process-ensure-steps': {
+          const incoming = args[1] as Array<{ key: string; label: string; critical: boolean }>
+          for (const step of incoming) {
+            if (!rows.some(row => row.stepKey === step.key)) {
+              rows.push({
+                id: rows.length + 1, runId: 'run-1', stepKey: step.key, label: step.label, critical: step.critical,
+                ok: false, errorMsg: '', attemptCount: 0, completedAt: '', lastAttemptAt: '',
+              })
+            }
+          }
+          return { success: true }
+        }
+        case 'db:post-process-mark-step-ok': {
+          const [, stepKey] = args as [string, string]
+          rows.splice(0, rows.length, ...rows.map(row => row.stepKey === stepKey
+            ? { ...row, ok: true, errorMsg: '', attemptCount: row.attemptCount + 1, completedAt: '2026-11-21T00:00:00.000Z' }
+            : row))
+          return { success: true }
+        }
+        default:
+          throw new Error(`Unexpected IPC channel: ${channel}`)
+      }
+    })
+    vi.stubGlobal('window', {
+      aiNovelAPI: {
+        invoke, on: vi.fn(), once: vi.fn(), send: vi.fn(),
+        setZoomLevel: vi.fn(), setZoomFactor: vi.fn(), getZoomLevel: vi.fn(),
+      },
+    })
+    const executor = vi.fn(async () => undefined)
+    const status = await runPostProcessPipeline(
+      'C:/novel', 'chapter_2_finalize', 'Chapter 2 finalization',
+      [{ key: 'chapter_notes', label: 'Chapter notes', critical: true, executor }],
+      { log: vi.fn(), setProgress: vi.fn(), appendText: vi.fn() },
+      { retryCount: 0, onlyFailed: true, rerun: ['chapter_notes'], cancellation: englishContext(), projectSession },
+    )
+    expect(invoke).toHaveBeenCalledWith(
+      'db:post-process-ensure-steps', 'run-1',
+      [{ key: 'chapter_notes', label: 'Chapter notes', critical: true }],
+      'C:/novel', projectSession,
+    )
+    expect(executor).toHaveBeenCalledOnce()
+    expect(status.steps.chapter_notes.ok).toBe(true)
   })
 })

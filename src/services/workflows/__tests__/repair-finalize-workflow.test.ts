@@ -6,7 +6,7 @@ import { globalEventBus } from '../../../shared/event-bus'
 import type { PostProcessStatus } from '../workflow-utils'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
-import { createChapterWorkflow, createRepairFinalizeWorkflow } from '../chapter-workflow'
+import { createChapterWorkflow, createRegeneratePostProcessWorkflow, createRepairFinalizeWorkflow } from '../chapter-workflow'
 import { shown } from '../../../i18n/__tests__/shown-locale'
 import { shownFailure } from '../../../stores/__tests__/run-failure-expect'
 
@@ -537,5 +537,82 @@ describe('createRepairFinalizeWorkflow', () => {
       status: 'running',
       logs: [],
     }, { ...context(), uiLocale: workflow.uiLocale!, interfaceLocale: shown(workflow.uiLocale!) }, callbacks())).rejects.toThrow(expected)
+  })
+})
+
+describe('createRegeneratePostProcessWorkflow', () => {
+  function installFinalizedSource() {
+    useProjectStore.setState({
+      currentProject: {
+        id: PROJECT_SESSION.projectId,
+        name: 'Regenerate finalize',
+        path: PROJECT_PATH,
+        sessionLease: PROJECT_SESSION.leaseId,
+      } as never,
+    })
+    const invoke = vi.fn(async (channel: string) => {
+      switch (channel) {
+        case 'db:draft-get-finalized':
+          return { id: 17 }
+        case 'db:draft-get-full':
+          return { content: '已定稿正文' }
+        case 'db:continuity-read-source':
+          return finalizedSource('已定稿正文')
+        case 'db:blueprint-get':
+          return { title: '定稿标题', characters: ['林舟'] }
+        default:
+          throw new Error(`unexpected IPC: ${channel}`)
+      }
+    })
+    vi.stubGlobal('window', { aiNovelAPI: { invoke } })
+    return invoke
+  }
+
+  it('只在当前定稿上按顺序重跑两步，并带上本次运行的重新生成令牌与旧结果保留标记', async () => {
+    useLocaleStore.setState({ locale: 'zh-CN' })
+    installFinalizedSource()
+    const workflow = createRegeneratePostProcessWorkflow(3, PROJECT_PATH, PROJECT_SESSION)
+    expect(workflow).toMatchObject({
+      title: '第 3 章 · 重新生成要点和角色状态',
+      postProcessRegeneration: { chapterNumber: 3 },
+      resourceKeys: ['chapter:3', 'character-roster', 'continuity', 'chapter-summary'],
+      readResourceKeys: ['novel-config', 'architecture', 'blueprints'],
+      steps: [{ name: { key: 'chapter.regenerate-post-process' } }],
+      onComplete: { mode: 'open', message: '第3章要点和角色状态已重新生成' },
+    })
+    const activity: string[] = []
+    const step = workflow.steps[0]!
+    await step.executor(
+      { ...step, id: 'regenerate-step', status: 'running', logs: [] },
+      context(),
+      { ...callbacks(), setActivityText: value => { if (value) activity.push(value) } },
+    )
+    expect(postProcess.params).toEqual([expect.objectContaining({
+      chapterNumber: 3,
+      chapterTitle: '定稿标题',
+      draftId: 17,
+      finalizedSource: finalizedSource('已定稿正文').snapshot.source,
+      onlyFailed: true,
+      stepKeys: ['chapter_notes', 'character_cards'],
+      regenerationToken: 'repair-finalize-run',
+      retainPreviousResults: true,
+      chapterEntities: ['林舟'],
+    })])
+    expect(postProcess.params[0]!.retryInvalidResult).toBeUndefined()
+    ;(postProcess.params[0]!.onStepStart as (label: string) => void)('章节剧情要点')
+    expect(activity).toEqual(['第 3 章 · 章节剧情要点'])
+  })
+
+  it('任一步失败：说明哪一步失败，并说明之前的结果仍保留', async () => {
+    useLocaleStore.setState({ locale: 'zh-CN' })
+    installFinalizedSource()
+    postProcess.execute.mockResolvedValue(postProcessStatus(false, true))
+    const workflow = createRegeneratePostProcessWorkflow(3, PROJECT_PATH, PROJECT_SESSION)
+    const step = workflow.steps[0]!
+    await expect(step.executor(
+      { ...step, id: 'regenerate-failed-step', status: 'running', logs: [] },
+      context(),
+      callbacks(),
+    )).rejects.toThrow('重新生成失败：角色状态更新。之前的结果仍保留。')
   })
 })

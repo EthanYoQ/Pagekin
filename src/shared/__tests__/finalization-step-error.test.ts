@@ -1,6 +1,12 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { describeFinalizationStepError, finalizationStepErrorCode, planFinalizationRetry } from '../finalization-step-error'
+import {
+  describeFinalizationStepError,
+  finalizationStepErrorCode,
+  finalizationStepErrorHasRetainedResult,
+  planFinalizationRetry,
+  withRetainedPreviousResultError,
+} from '../finalization-step-error'
 import { appErrorMessage } from '../../i18n/app-errors'
 import { shown } from '../../i18n/__tests__/shown-locale'
 
@@ -85,6 +91,18 @@ describe('定稿后处理步骤错误', () => {
   it('旧版本存下的带 IPC 包装的步骤错误也换成可读说明', () => {
     expect(describeFinalizationStepError("Error invoking remote method 'project-session:invoke': Error: FINALIZATION_GENERATION_INCOMPLETE", zh))
       .toBe(describeFinalizationStepError('FINALIZATION_GENERATION_INCOMPLETE', zh))
+  })
+
+  it('重新生成失败且旧结果仍在：保留错误码与重试规则，说明开头写旧结果仍在', () => {
+    const stored = withRetainedPreviousResultError('FINALIZATION_GENERATION_INCOMPLETE')
+    expect(stored).toContain('FINALIZATION_GENERATION_INCOMPLETE')
+    expect(finalizationStepErrorHasRetainedResult(stored)).toBe(true)
+    expect(finalizationStepErrorCode(stored)).toBe('FINALIZATION_GENERATION_INCOMPLETE')
+    expect(describeFinalizationStepError(stored, zh)).toBe('之前的结果仍在。这一步没生成完。请重试。')
+    expect(describeFinalizationStepError(stored, en)).toMatch(/^The previous result is still in place\. This step did not finish generating\. Try again\.$/)
+    expect(planFinalizationRetry({ chapter_notes: { ok: false, error: stored } }).rows)
+      .toEqual(new Map([['chapter_notes', ['chapter_notes']]]))
+    expect(finalizationStepErrorHasRetainedResult('FINALIZATION_GENERATION_INCOMPLETE')).toBe(false)
   })
 
   it('源变化与模型变化给同一说明，表外错误不在这里说明', () => {

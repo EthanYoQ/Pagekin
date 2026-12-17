@@ -8,7 +8,17 @@ import type { ErrorDisplayLocale, InterfaceLocale } from '../../i18n/types'
 import { currentInterfaceLocale } from '../../stores/locale-store'
 import { globalEventBus } from '../../shared/event-bus'
 import { isWorkflowCancellation, WorkflowCancelledError } from './workflow-cancellation'
-import { describeFinalizationStepError, FINALIZATION_CONTENT_FILTERED, finalizationStepErrorCode, POST_PROCESS_INTERRUPTED, POST_PROCESS_STEP_FAILED } from '../../shared/finalization-step-error'
+import {
+  describeFinalizationStepError,
+  FINALIZATION_CONTENT_FILTERED,
+  finalizationStepErrorCode,
+  finalizationStepErrorHasRetainedResult,
+  POST_PROCESS_INTERRUPTED,
+  POST_PROCESS_STEP_FAILED,
+  retainedResultNote,
+  splitFinalizationStepError,
+  withRetainedPreviousResultError,
+} from '../../shared/finalization-step-error'
 import { postProcessStepName } from '../../shared/run-step-names'
 
 export function finalizationStepErrorMessage(
@@ -17,8 +27,10 @@ export function finalizationStepErrorMessage(
   text: (zhCNText: string, enUSText: string, jaJPText: string) => string,
 ): string {
   const message = error instanceof Error ? error.message : error
-  return (typeof message === 'string' && describeFinalizationStepError(message, text))
-    || displayedErrorMessage(locale, error)
+  const parsed = typeof message === 'string' ? splitFinalizationStepError(message) : undefined
+  const described = parsed ? describeFinalizationStepError(parsed.error, text) : undefined
+  const displayed = described ?? displayedErrorMessage(locale, parsed ? parsed.error : error)
+  return parsed?.retained ? retainedResultNote(text) + displayed : displayed
 }
 
 function invokeForProjectSession<C extends ProjectScopedInvokeChannel>(
@@ -190,6 +202,7 @@ export interface PipelineOptions {
   onlyFailed?: boolean
   rerun?: readonly string[]
   stopOnFailure?: boolean
+  retainPreviousResults?: boolean
   cancellation?: WorkflowContext
   projectSession?: ProjectSessionContext
 }
@@ -255,9 +268,30 @@ export async function runPostProcessPipeline(
 
   const runId = run.id
   try {
-    const runSteps = await invokeForProjectSession(projectSession, 'db:post-process-get-steps', runId, projectPath)
+    let runSteps = await invokeForProjectSession(projectSession, 'db:post-process-get-steps', runId, projectPath)
     assertNotCancelled()
-    const stepMap = new Map((runSteps as unknown as Array<Record<string, unknown>>).map((s) => [s.stepKey, s]))
+    if (onlyFailed) {
+      const present = new Set(runSteps.map(step => step.stepKey))
+      const missing = steps.filter(step => !present.has(step.key))
+      if (missing.length > 0) {
+        const ensured = await invokeForProjectSession(
+          projectSession,
+          'db:post-process-ensure-steps',
+          runId,
+          missing.map(step => ({ key: step.key, label: step.label, critical: step.critical })),
+          projectPath,
+        )
+        if (!ensured.success) {
+          throw authorError(interfaceLocale, titledFallback(
+            note('后处理步骤没准备好', 'The post-processing steps could not be prepared.', '後処理の手順を準備できませんでした。'),
+            ensured.failure,
+          ))
+        }
+        runSteps = await invokeForProjectSession(projectSession, 'db:post-process-get-steps', runId, projectPath)
+        assertNotCancelled()
+      }
+    }
+    const stepMap = new Map(runSteps.map(step => [step.stepKey, step]))
 
     for (const step of steps) {
       assertNotCancelled()
@@ -289,12 +323,15 @@ export async function runPostProcessPipeline(
         globalEventBus.emit('POST_PROCESS_UPDATED', { projectPath, projectSession, scope })
       } else {
         const stepError = result.error || POST_PROCESS_STEP_FAILED
+        const retainsPrevious = options?.retainPreviousResults === true
+          && (existingStep?.ok === true || finalizationStepErrorHasRetainedResult(existingStep?.errorMsg ?? ''))
+        const storedError = retainsPrevious ? withRetainedPreviousResultError(stepError) : stepError
         const markResult = await invokeForProjectSession(
           projectSession,
           'db:post-process-mark-step-failed',
           runId,
           step.key,
-          stepError,
+          storedError,
           projectPath,
         )
         if (!markResult.success) {
@@ -302,7 +339,7 @@ export async function runPostProcessPipeline(
         }
         globalEventBus.emit('POST_PROCESS_UPDATED', { projectPath, projectSession, scope })
         if (stopOnFailure) {
-          const reason = describeFinalizationStepError(stepError, text) ?? failureText(interfaceLocale, result.failure)
+          const reason = describeFinalizationStepError(storedError, text) ?? failureText(interfaceLocale, result.failure)
           throw authorError(interfaceLocale, { note: note('后处理步骤失败：{label} — {reason}', 'Post-processing step failed: {label} — {reason}', '後処理の「{label}」に失敗しました。理由は「{reason}」です。', { label: authorOwned(step.label), reason: authorOwned(reason) }) }, { cause: stepError })
         }
       }

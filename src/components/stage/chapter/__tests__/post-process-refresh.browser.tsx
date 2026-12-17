@@ -226,3 +226,37 @@ it('定稿进行中尚未建出后处理步骤时显示处理中，收到 POST_P
   })
   await vi.waitFor(() => expect(head()).toBe('4 / 4 完成'))
 })
+
+it('重新生成进行中：两个后处理步骤显示处理中，失败重试入口暂时隐藏', async () => {
+  onTestFinished(() => useWorkflowStore.setState({ activeRuns: [] }))
+  backend.state.postProcess = failedWith('FINALIZATION_GENERATION_INCOMPLETE')
+  await render(false)
+  await expect.element(page.getByRole('button', { name: '重试失败步骤' })).toBeVisible()
+  await act(async () => useWorkflowStore.setState({
+    activeRuns: [{
+      id: 'regenerate-run',
+      projectPath: SESSION.projectPath,
+      projectSession: SESSION,
+      type: 'chapter_creation',
+      title: '重新生成要点和角色状态',
+      status: 'running',
+      steps: [],
+      currentStepIndex: 0,
+      createdAt: '',
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      postProcessRegeneration: { chapterNumber: 3 },
+    } as unknown as WorkflowRun],
+  }))
+  await vi.waitFor(() => {
+    expect([...host!.querySelectorAll('.stage-ch-post-detail')].map(node => node.textContent))
+      .toEqual(['处理中', '处理中'])
+  })
+  expect(host!.querySelectorAll('.stage-ch-post button')).toHaveLength(0)
+})
+
+it('重新生成失败且旧结果仍在：失败行说明旧结果仍在', async () => {
+  backend.state.postProcess = failedWith('POST_PROCESS_PREVIOUS_RESULT_RETAINED::FINALIZATION_GENERATION_INCOMPLETE')
+  await render(false)
+  await expect.element(page.getByText('之前的结果仍在。这一步没生成完。请重试。')).toBeVisible()
+})

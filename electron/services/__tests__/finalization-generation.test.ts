@@ -274,7 +274,7 @@ async function refinalizeNotesAfterReopen(blueprintNotesBeforeReopen: string) {
 }
 it('重开再定稿：作者在两次定稿之间改过的章节要点不被新生成的要点覆盖', async () => {
  const { saved, blueprintNotes } = await refinalizeNotesAfterReopen('作者改过的章节要点')
- expect(saved).toMatchObject({ chapterNotes: '林岚再次进入北塔。', blueprintUpdated: false })
+ expect(saved).toMatchObject({ chapterNotes: '林岚再次进入北塔。', blueprintUpdated: false, blueprintAuthorEdited: true })
  expect(blueprintNotes).toBe('作者改过的章节要点')
 })
 it.each([['仍是上次生成的要点', '林岚进入北塔。'], ['作者清空了要点', '']])('重开再定稿：%s时照常写入新要点', async (_case, notes) => {
@@ -1559,5 +1559,127 @@ it('#1371 当前代角色建议在旧摘要行尚未刷新时仍可取消，而�
   proposalBatchId: currentBatch.proposalBatchId,
   expectedRevision: currentBatch.revision,
  })
- expect(cancelled.status).toBe('cancelled')
+  expect(cancelled.status).toBe('cancelled')
+})
+
+it('显式重新生成章节要点：跳过已封存结果，用当前模型另开运行，同一个重新生成令牌只对应一次运行', async () => {
+ const f = await generated('chapter_notes')
+ expect(f.owner.commitFinalizationGeneration(f.commitRequest)).toMatchObject({ chapterNotes: '林岚进入北塔。' })
+ const dispatchNext = (text: string) => f.dispatch.mockImplementationOnce(async (_request, options) => {
+  options.onVisible({ kind: 'delta', text }); return { finishReason: 'stop', usage: null }
+ })
+ dispatchNext('重新生成后的要点')
+ const regen = f.owner.beginFinalizationGeneration({ slot: f.slot, modelId: 'synthetic-b', regenerationToken: 'regen-1' })
+ expect(regen.view.handle.runId).not.toBe(f.recovery.view.handle.runId)
+ expect(regen.view.handle.rootActionId).not.toBe(f.recovery.view.handle.rootActionId)
+ expect(regen.modelId).toBe('synthetic-b')
+ const duplicate = f.owner.beginFinalizationGeneration({ slot: f.slot, modelId: 'synthetic', regenerationToken: 'regen-1' })
+ expect(duplicate.view.handle).toEqual(regen.view.handle)
+ expect(duplicate.modelId).toBe('synthetic-b')
+ const receipt = await f.owner.executeFinalizationGeneration({ handle: regen.view.handle })
+ const committed = f.owner.commitFinalizationGeneration({ handle: regen.view.handle, artifact: f.artifactOf(receipt) })
+ expect(committed).toMatchObject({ chapterNotes: '重新生成后的要点' })
+ expect(f.db.prepare('SELECT notes FROM blueprints').pluck().get()).toBe('重新生成后的要点')
+ expect(f.owner.readFinalizationGeneration({ slot: f.slot })?.effect).toEqual(committed)
+ expect(f.dispatch).toHaveBeenCalledTimes(2)
+ dispatchNext('第二次重新生成后的要点')
+ const again = f.owner.beginFinalizationGeneration({ slot: f.slot, modelId: 'synthetic', regenerationToken: 'regen-2' })
+ expect(again.view.handle.runId).not.toBe(regen.view.handle.runId)
+ const receipt2 = await f.owner.executeFinalizationGeneration({ handle: again.view.handle })
+ expect(f.owner.commitFinalizationGeneration({ handle: again.view.handle, artifact: f.artifactOf(receipt2) }))
+  .toMatchObject({ chapterNotes: '第二次重新生成后的要点' })
+ expect(f.dispatch).toHaveBeenCalledTimes(3)
+})
+
+it('显式重新生成角色状态：旧的待确认建议被新结果替换，作者字段仍不被覆盖', async () => {
+ const f = await generated('chapter_notes')
+ f.owner.commitFinalizationGeneration(f.commitRequest)
+ f.db.prepare('UPDATE characters SET cs_location=?, cs_provenance=? WHERE character_id=?')
+  .run('作者地点', JSON.stringify({ location: { kind: 'author', chapterNumber: 1, revision: 1 } }), f.characterId)
+ const charSlot: FinalizationGenerationSlot = { source: f.slot.source, stepKey: 'character_cards' }
+ const respond = (location: string) => f.dispatch.mockImplementationOnce(async (_request, options) => {
+  options.onVisible({ kind: 'delta', text: f.response([{ characterId: f.characterId, currentState: { location }, evidence: { start: 0, end: prose.length, text: prose } }]) })
+  return { finishReason: 'stop', usage: null }
+ })
+ respond('第一次提议')
+ const first = f.owner.beginFinalizationGeneration({ slot: charSlot, modelId: 'synthetic' })
+ const firstReceipt = await f.owner.executeFinalizationGeneration({ handle: first.view.handle })
+ expect(f.owner.commitFinalizationGeneration({ handle: first.view.handle, artifact: f.artifactOf(firstReceipt) })).toMatchObject({ success: true, stepKey: 'character_cards' })
+ const before = SummaryRepository.listPendingFinalizedCharacterStateCandidates(f.db)
+ expect(before).toHaveLength(1)
+ expect(SummaryRepository.readPendingFinalizedCharacterStateCandidate(1, before[0]!.candidateKey, f.db)).toMatchObject({ field: 'location', value: '第一次提议' })
+ respond('第二次提议')
+ const regen = f.owner.beginFinalizationGeneration({ slot: charSlot, modelId: 'synthetic', regenerationToken: 'char-regen-1' })
+ const regenReceipt = await f.owner.executeFinalizationGeneration({ handle: regen.view.handle })
+ expect(f.owner.commitFinalizationGeneration({ handle: regen.view.handle, artifact: f.artifactOf(regenReceipt) })).toMatchObject({ success: true, stepKey: 'character_cards' })
+ expect(f.db.prepare('SELECT cs_location FROM characters WHERE character_id=?').pluck().get(f.characterId)).toBe('作者地点')
+ const after = SummaryRepository.listPendingFinalizedCharacterStateCandidates(f.db)
+ expect(after).toHaveLength(1)
+ expect(SummaryRepository.readPendingFinalizedCharacterStateCandidate(1, after[0]!.candidateKey, f.db)).toMatchObject({ field: 'location', value: '第二次提议' })
+ expect(after[0]!.candidateKey).not.toBe(before[0]!.candidateKey)
+})
+
+it('显式重新生成角色状态：上一轮待确认的人物提议被新结果替换', async () => {
+ const f = await generated('chapter_notes')
+ f.owner.commitFinalizationGeneration(f.commitRequest)
+ const charSlot: FinalizationGenerationSlot = { source: f.slot.source, stepKey: 'character_cards' }
+ const respondWithNewName = (name: string) => f.dispatch.mockImplementationOnce(async (_request, options) => {
+  options.onVisible({ kind: 'delta', text: JSON.stringify({ updates: [{ name, currentState: { location: '巷口' }, evidence: { start: 0, end: prose.length, text: prose } }] }) })
+  return { finishReason: 'stop', usage: null }
+ })
+ respondWithNewName('神秘人甲')
+ const first = f.owner.beginFinalizationGeneration({ slot: charSlot, modelId: 'synthetic' })
+ const firstReceipt = await f.owner.executeFinalizationGeneration({ handle: first.view.handle })
+ const firstCommit = f.owner.commitFinalizationGeneration({ handle: first.view.handle, artifact: f.artifactOf(firstReceipt) })
+ expect(firstCommit).toMatchObject({ success: true, stepKey: 'character_cards' })
+ const firstBatch = firstCommit.stepKey === 'character_cards' ? firstCommit.proposalBatchId : undefined
+ expect(firstBatch).toBeTruthy()
+ expect(f.owner.characterProposals.listPendingFinalized()).toEqual([expect.objectContaining({ proposalBatchId: firstBatch })])
+ respondWithNewName('神秘人乙')
+ const regen = f.owner.beginFinalizationGeneration({ slot: charSlot, modelId: 'synthetic', regenerationToken: 'char-regen-proposals' })
+ const regenReceipt = await f.owner.executeFinalizationGeneration({ handle: regen.view.handle })
+ const regenCommit = f.owner.commitFinalizationGeneration({ handle: regen.view.handle, artifact: f.artifactOf(regenReceipt) })
+ expect(regenCommit).toMatchObject({ success: true, stepKey: 'character_cards' })
+ const newBatch = regenCommit.stepKey === 'character_cards' ? regenCommit.proposalBatchId : undefined
+ expect(newBatch).toBeTruthy()
+ expect(newBatch).not.toBe(firstBatch)
+ expect(f.owner.characterProposals.listPendingFinalized()).toEqual([expect.objectContaining({ proposalBatchId: newBatch })])
+ expect(f.owner.characterProposals.read(firstBatch!).status).toBe('cancelled')
+})
+
+it('重新生成两步使用同一令牌：要点先换新，角色状态接着在同一个新根里重跑', async () => {
+ const f = await generated('chapter_notes')
+ f.owner.commitFinalizationGeneration(f.commitRequest)
+ const charSlot: FinalizationGenerationSlot = { source: f.slot.source, stepKey: 'character_cards' }
+ f.dispatch.mockImplementationOnce(async (_request, options) => {
+  options.onVisible({ kind: 'delta', text: f.response() }); return { finishReason: 'stop', usage: null }
+ })
+ const firstChar = f.owner.beginFinalizationGeneration({ slot: charSlot, modelId: 'synthetic' })
+ const firstCharReceipt = await f.owner.executeFinalizationGeneration({ handle: firstChar.view.handle })
+ f.owner.commitFinalizationGeneration({ handle: firstChar.view.handle, artifact: f.artifactOf(firstCharReceipt) })
+ const initialRoot = firstChar.view.handle.rootActionId
+
+ f.dispatch.mockImplementationOnce(async (_request, options) => {
+  options.onVisible({ kind: 'delta', text: '两步重跑后的新要点' }); return { finishReason: 'stop', usage: null }
+ })
+ const regenNotes = f.owner.beginFinalizationGeneration({ slot: f.slot, modelId: 'synthetic-b', regenerationToken: 'regen-both' })
+ const notesReceipt = await f.owner.executeFinalizationGeneration({ handle: regenNotes.view.handle })
+ expect(f.owner.commitFinalizationGeneration({ handle: regenNotes.view.handle, artifact: f.artifactOf(notesReceipt) }))
+  .toMatchObject({ chapterNotes: '两步重跑后的新要点' })
+ expect(regenNotes.view.handle.rootActionId).not.toBe(initialRoot)
+
+ f.dispatch.mockImplementationOnce(async (_request, options) => {
+  options.onVisible({ kind: 'delta', text: f.response([{ characterId: f.characterId,
+   currentState: { location: '新地点' }, evidence: { start: 0, end: prose.length, text: prose } }]) })
+  return { finishReason: 'stop', usage: null }
+ })
+ const regenChar = f.owner.beginFinalizationGeneration({ slot: charSlot, modelId: 'synthetic-b', regenerationToken: 'regen-both' })
+ expect(regenChar.view.handle.rootActionId).toBe(regenNotes.view.handle.rootActionId)
+ const charReceipt = await f.owner.executeFinalizationGeneration({ handle: regenChar.view.handle })
+ expect(f.owner.commitFinalizationGeneration({ handle: regenChar.view.handle, artifact: f.artifactOf(charReceipt) }))
+  .toMatchObject({ success: true, stepKey: 'character_cards' })
+ expect(f.db.prepare('SELECT cs_location FROM characters WHERE character_id=?').pluck().get(f.characterId)).toBe('新地点')
+ expect(f.owner.readFinalizationGeneration({ slot: f.slot })?.effect).toMatchObject({ chapterNotes: '两步重跑后的新要点' })
+ expect(f.owner.readFinalizationGeneration({ slot: charSlot })?.effect).toMatchObject({ success: true, stepKey: 'character_cards' })
+  expect(f.dispatch).toHaveBeenCalledTimes(4)
 })

@@ -30,6 +30,7 @@ import {
   runPostProcessPipeline,
   getChapterFinalizeScope,
   getFailedStepLabels,
+  readPostProcessStatus,
   type PostProcessStep,
   type PostProcessStatus,
 } from '../workflow-utils'
@@ -56,6 +57,7 @@ import { currentInterfaceLocale } from '../../../stores/locale-store'
 import type { Locale } from '../../../i18n/types'
 import type { FinalizedCharacterGenerationReceipt } from '../../../shared/finalized-character-generation'
 import {
+  finalizationStepErrorHasRetainedResult,
   finalizationStepErrorCode,
   FINALIZE_POST_PROCESS_STEP_NAMES,
   type FinalizePostProcessStepKey,
@@ -176,6 +178,13 @@ export function buildFinalizePostProcessSteps(
           const effect = await generation.finalizedStage('chapter_notes', context)
           if (effect.stepKey !== 'chapter_notes') throw new Error('FINALIZATION_GENERATION_EFFECT_MISMATCH')
           callbacks.log(workflowUiText(context, `已投影连续性事实：${effect.factCount} 条`, `Projected continuity facts: ${effect.factCount}`))
+          if (effect.blueprintAuthorEdited) {
+            callbacks.log(workflowUiText(
+              context,
+              '蓝图里的本章要点是你手动改过的，已保留；新的要点已写入连续性记录。',
+              'The chapter notes in the blueprint were edited by you and were kept; the new notes were saved in the continuity record.',
+            ))
+          }
           return
         }
         const projectSession = requireWorkflowProjectSession(context)
@@ -336,6 +345,8 @@ export interface RunFinalizePostProcessParams {
   retryInvalidResult?: boolean
   stepKeys?: readonly string[]
   chapterEntities?: readonly string[]
+  regenerationToken?: string
+  retainPreviousResults?: boolean
 }
 
 export class RunFinalizePostProcessCommand extends BaseWorkflowCommand<PostProcessStatus> {
@@ -369,12 +380,25 @@ export class RunFinalizePostProcessCommand extends BaseWorkflowCommand<PostProce
       throw authorError(context.interfaceLocale, { note: note('定稿正文来源收据已失效，后处理未启动', 'The finalized manuscript source receipt is stale, so post-processing was not started.', '参照していた定稿の本文が最新ではないため、後処理を開始しませんでした。') })
     }
     const explicit: Partial<Record<FinalizationStepKey, { retryRunId: string; retryOf?: FinalizedCharacterArtifact }>> = {}
+    const retainedFailedSteps = this.params.regenerationToken === undefined
+      ? new Set(Object.entries((await readPostProcessStatus(
+          this.params.project.path,
+          getChapterFinalizeScope(this.params.chapterNumber),
+          projectSession,
+        ))?.steps ?? {}).flatMap(([key, step]) =>
+          typeof step.error === 'string' && finalizationStepErrorHasRetainedResult(step.error) ? [key] : []))
+      : new Set<string>()
+    const regenerateFromRetained = new Set<string>()
     if (this.params.retryInvalidResult) {
       for (const stepKey of ['chapter_notes', 'character_cards'] as const) {
         if (this.params.stepKeys && !this.params.stepKeys.includes(stepKey)) continue
         const recovery = await ipc.invokeWithProjectSession(projectSession, 'finalization-generation:read', {
           slot: { source: this.params.finalizedSource, stepKey },
         })
+        if (retainedFailedSteps.has(stepKey) && recovery?.effect) {
+          regenerateFromRetained.add(stepKey)
+          continue
+        }
         const latest = recovery?.latestAttempt
         if (!recovery || recovery.effect || !latest || latest.inFlight) continue
         const candidate = (recovery.view.candidates ?? recovery.view.artifacts).at(-1)
@@ -384,21 +408,25 @@ export class RunFinalizePostProcessCommand extends BaseWorkflowCommand<PostProce
       }
     }
     const generation: FinalizePostProcessGeneration = {
-      finalizedStage: (stepKey, generationContext) => runFinalizationGeneration({
-        session: projectSession, slot: { source: this.params.finalizedSource, stepKey },
-        modelId: () => generationContext.generationModelId
-          ?? availableGenerationModelId(useLLMStore.getState().models, generationContext.data.finalizationModelId as string | undefined)
-          ?? routeModelId(stepKey === 'character_cards' ? 'finalized-character-state' : 'finalized-chapter-notes') ?? '',
-        ...(generationContext.data.generationBatchId && generationContext.mainGenerationRootHandle
-          ? { parentRootActionId: generationContext.mainGenerationRootHandle.rootActionId } : {}),
-        ...explicit[stepKey],
-        cancelled: () => generationContext.cancelled,
-        onHandle: (handle, modelId) => {
-          generationContext.mainGenerationRunHandle = Object.freeze({ ...handle })
-          generationContext.data.finalizationModelId ??= modelId
-          useWorkflowStore.getState().recordRunGenerationModel(generationContext.runId, modelId)
-        },
-      }).catch(error => { throw finalizationGenerationError(error) }),
+      finalizedStage: (stepKey, generationContext) => {
+        const regenerate = this.params.regenerationToken !== undefined || regenerateFromRetained.has(stepKey)
+        return runFinalizationGeneration({
+          session: projectSession, slot: { source: this.params.finalizedSource, stepKey },
+          modelId: () => generationContext.generationModelId
+            ?? availableGenerationModelId(useLLMStore.getState().models, generationContext.data.finalizationModelId as string | undefined)
+            ?? routeModelId(stepKey === 'character_cards' ? 'finalized-character-state' : 'finalized-chapter-notes') ?? '',
+          ...(generationContext.data.generationBatchId && generationContext.mainGenerationRootHandle && !regenerate
+            ? { parentRootActionId: generationContext.mainGenerationRootHandle.rootActionId } : {}),
+          ...(regenerate ? {} : explicit[stepKey]),
+          ...(regenerate ? { regenerationToken: this.params.regenerationToken ?? generationContext.runId } : {}),
+          cancelled: () => generationContext.cancelled,
+          onHandle: (handle, modelId) => {
+            generationContext.mainGenerationRunHandle = Object.freeze({ ...handle })
+            generationContext.data.finalizationModelId ??= modelId
+            useWorkflowStore.getState().recordRunGenerationModel(generationContext.runId, modelId)
+          },
+        }).catch(error => { throw finalizationGenerationError(error) })
+      },
       complete: async () => { throw new Error('FINALIZATION_GENERATION_MAIN_REQUIRED') },
     }
     const chapterDrafts = await ipc.invokeWithProjectSession(
@@ -445,6 +473,7 @@ export class RunFinalizePostProcessCommand extends BaseWorkflowCommand<PostProce
         onlyFailed: this.params.onlyFailed,
         rerun: stepKeys,
         finalizedSource: this.params.finalizedSource,
+        retainPreviousResults: this.params.retainPreviousResults,
         cancellation: context,
         projectSession,
       },

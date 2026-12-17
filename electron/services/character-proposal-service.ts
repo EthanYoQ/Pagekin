@@ -214,6 +214,20 @@ export class CharacterProposalService {
       } catch { return [] }
     })
   }
+  cancelPendingFinalizedGeneration(finalizationId: string, keepProposalBatchId?: string): void {
+    for (const summary of this.listPendingFinalized()) {
+      if (!('finalizationId' in summary) || summary.finalizationId !== finalizationId
+        || summary.proposalBatchId === keepProposalBatchId) continue
+      try {
+        const envelope = this.readEnvelope(summary.proposalBatchId)
+        if (envelope.batch.status !== 'pending-approval') continue
+        envelope.batch.status = 'cancelled'
+        this.write(envelope)
+      } catch {
+        // A pending suggestion that can no longer be verified is already hidden by listPendingFinalized.
+      }
+    }
+  }
   readPendingFinalized(proposalBatchId: string): CharacterProposalBatch {
     return this.db.transaction(() => {
       const { envelope, finalizedContext } = this.readEnvelopeWithContext(proposalBatchId)

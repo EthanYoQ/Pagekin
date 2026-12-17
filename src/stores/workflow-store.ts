@@ -120,6 +120,7 @@ export interface WorkflowRun {
   finalizeOutcome?: FinalizeOutcome
   revisionAllSkipped?: boolean
   followUpCycleId?: string
+  postProcessRegeneration?: { chapterNumber: number }
 }
 
 export type WorkflowType =
@@ -199,6 +200,7 @@ export interface WorkflowDefinition {
   backgroundNotice?: BackgroundNotice
   withoutWritingSkills?: true
   followUpCycleId?: string
+  postProcessRegeneration?: { chapterNumber: number }
 }
 
 function isCurrentWorkflowSession(
@@ -386,6 +388,11 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
     const chapterWordsTarget = normalizeChapterWordsTarget(definition.chapterWordsTarget)
     const resourceKeys = normalizeWorkflowResourceKeys(definition.resourceKeys)
     const readResourceKeys = normalizeWorkflowResourceKeys(definition.readResourceKeys)
+    const postProcessRegeneration = definition.postProcessRegeneration
+      && Number.isSafeInteger(definition.postProcessRegeneration.chapterNumber)
+      && definition.postProcessRegeneration.chapterNumber > 0
+      ? { chapterNumber: definition.postProcessRegeneration.chapterNumber }
+      : undefined
     const writingLanguage = resolveWritingLanguage(currentProject?.novelConfig.writingLanguage)
     const uiLocale = definition.uiLocale ?? useLocaleStore.getState().locale
 
@@ -470,6 +477,7 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
       ...(resourceKeys ? { resourceKeys } : {}),
       ...(readResourceKeys ? { readResourceKeys } : {}),
       ...(definition.followUpCycleId ? { followUpCycleId: definition.followUpCycleId } : {}),
+      ...(postProcessRegeneration ? { postProcessRegeneration } : {}),
       type: definition.type,
       title: definition.title,
       status: 'running',

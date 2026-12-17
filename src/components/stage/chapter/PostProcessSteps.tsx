@@ -9,6 +9,11 @@ import { activeInterfaceLocale, useLocaleStore } from '../../../stores/locale-st
 import { useStageStore } from '../../../stores/navigation/stage-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { useWorkflowStore } from '../../../stores/workflow-store'
+import {
+  projectSessionContextFromProject,
+  sameProjectPathKey,
+  sameProjectSessionContext,
+} from '../../../shared/project-session-context'
 import { Button } from '../../ui/Button'
 import { usePostProcessStatus } from '../../ui/use-post-process-status'
 import { isChapterFinalizing } from './chapter-lifecycle'
@@ -34,6 +39,14 @@ export default function PostProcessSteps({ chapterNumber, publication, busy, onR
   const finalizing = useWorkflowStore(s => isChapterFinalizing(s.activeRuns, projectPath, chapterNumber))
   const locked = busy || finalizing
   const { status, loading, steps } = usePostProcessStatus(getChapterFinalizeScope(chapterNumber), locked)
+  const project = useProjectStore(s => s.currentProject)
+  const projectSession = project ? projectSessionContextFromProject(project) : null
+  const regenerationActive = useWorkflowStore(s => s.activeRuns.some(run => (
+    run.postProcessRegeneration?.chapterNumber === chapterNumber
+    && projectSession !== null
+    && sameProjectPathKey(run.projectPath, projectSession.projectPath)
+    && sameProjectSessionContext(run.projectSession, projectSession)
+  )))
   const section = useRef<HTMLElement>(null)
   const requested = useStageStore(s => s.postProcessRequest?.chapterNumber === chapterNumber)
   const hasRows = publication !== undefined || steps.length > 0
@@ -60,14 +73,15 @@ export default function PostProcessSteps({ chapterNumber, publication, busy, onR
       retryLabel: text('重新写入正文', 'Write again', '本文を再度書き込む'),
     }] : []),
     ...steps.map(({ key, step, presentation: shown }) => {
-      const presentation = plan.retired.has(key) ? 'retired' as const : shown
+      const processing = regenerationActive && (key === 'chapter_notes' || key === 'character_cards')
+      const presentation = processing ? 'pending' as const : plan.retired.has(key) ? 'retired' as const : shown
       return {
         key,
         label: postProcessStepName(locale, key, step),
         presentation,
-        detail: stepDetail(presentation, step.error, text, locale),
+        detail: processing ? text('处理中', 'In progress', '処理中') : stepDetail(presentation, step.error, text, locale),
         retry: () => onRetryStep(key),
-        retryable: plan.rows.has(key),
+        retryable: !processing && plan.rows.has(key),
         retryLabel: text('重试', 'Retry', '再試行'),
       }
     }),
@@ -75,7 +89,7 @@ export default function PostProcessSteps({ chapterNumber, publication, busy, onR
   if (!hasRows) return null
   const done = rows.filter(row => row.presentation === 'success').length
   const total = rows.filter(row => row.presentation !== 'retired').length
-  const cardRetry = steps.some(row => row.presentation === 'failed' && plan.card.includes(row.key))
+  const cardRetry = rows.some(row => row.presentation === 'failed' && plan.card.includes(row.key))
 
   return (
     <section ref={section} className="stage-ch-post" aria-label={text('定稿后处理', 'Post-finalization steps', '定稿後処理')}>

@@ -12,7 +12,7 @@ import { sameProjectPathKey } from '../../shared/project-session-context'
 import { FINALIZATION_SHARED_WRITE_RESOURCE_KINDS, type WorkflowResourceClaims } from '../../shared/workflow-resource-claims'
 import { normalizeChapterWordsTarget } from './chapter-creation-parameters'
 import { errorLocaleForRun, localize } from '../../i18n/core'
-import { authorError } from '../../i18n/app-errors'
+import { authorError, writtenNote } from '../../i18n/app-errors'
 import { authorOwned, note } from '../../shared/failure'
 import type { Locale } from '../../i18n/types'
 import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
@@ -517,6 +517,124 @@ export function createRepairFinalizeWorkflow(
       message: text(
         `第${chapterNumber}章后处理修复完成`,
         `Chapter ${chapterNumber} post-processing repair completed`,
+      ),
+    },
+  }
+}
+
+export function createRegeneratePostProcessWorkflow(
+  chapterNumber: number,
+  projectPath: string,
+  sourceProjectSession: ProjectSessionContext,
+): WorkflowDefinition {
+  const uiLocale = chapterWorkflowLocale()
+  const text = (zhCNText: string, enUSText: string, jaJPText: string) => localize(uiLocale, zhCNText, enUSText, jaJPText)
+  return {
+    type: 'chapter_creation',
+    projectPath,
+    projectSession: workflowProjectSession(projectPath, sourceProjectSession, uiLocale),
+    uiLocale,
+    ...finalizeResourceClaims(chapterNumber),
+    withoutWritingSkills: true,
+    postProcessRegeneration: { chapterNumber },
+    title: text(
+      `第 ${chapterNumber} 章 · 重新生成要点和角色状态`,
+      `Chapter ${chapterNumber} · Regenerate notes and character state`,
+      `第 ${chapterNumber} 章・要点とキャラクター状態を再生成`,
+    ),
+    steps: [
+      {
+        name: { key: 'chapter.regenerate-post-process' },
+        executor: async (_step, context, callbacks) => {
+          const { useProjectStore } = await import('../../stores/project-store')
+          const { ipc } = await import('../ipc-client')
+          const { projectSessionContextFromProject, sameProjectSessionContext } = await import('../../shared/project-session-context')
+          const { requireWorkflowProjectSession } = await import('./workflow-project-session')
+          const projectSession = requireWorkflowProjectSession(context)
+          const project = useProjectStore.getState().currentProject
+          if (!project || !sameProjectSessionContext(projectSession, projectSessionContextFromProject(project))) {
+            throw authorError(errorLocaleForRun(uiLocale, currentInterfaceLocale()), { note: note('当前项目已切换，重新生成已停止', 'The project changed, so regeneration was stopped.', 'プロジェクトが切り替わったため、再生成を停止しました。') })
+          }
+
+          const draftMeta = await ipc.invokeWithProjectSession(
+            projectSession,
+            'db:draft-get-finalized',
+            chapterNumber,
+            projectPath,
+          )
+          if (!draftMeta) throw authorError(errorLocaleForRun(uiLocale, currentInterfaceLocale()), { note: note('第 {chapterNumber} 章的定稿记录未获取到', 'The finalized record for Chapter {chapterNumber} could not be found.', '第 {chapterNumber} 章の定稿の記録を取得できませんでした。', { chapterNumber }) })
+          const full = await ipc.invokeWithProjectSession(projectSession, 'db:draft-get-full', draftMeta.id, projectPath)
+          if (!full) throw authorError(errorLocaleForRun(uiLocale, currentInterfaceLocale()), { note: note('正文提取失败: ID={id}', 'Could not read finalized manuscript content: ID={id}', '本文を読み込めませんでした（ID={id}）。', { id: draftMeta.id }) })
+          const finalizedSource = await ipc.invokeWithProjectSession(
+            projectSession,
+            'db:continuity-read-source',
+            draftMeta.id,
+            projectPath,
+          )
+          if (
+            finalizedSource.status !== 'valid'
+            || finalizedSource.snapshot.content !== full.content
+          ) throw authorError(errorLocaleForRun(uiLocale, currentInterfaceLocale()), { note: note('定稿正文来源收据已失效', 'The finalized manuscript source receipt is stale.', '定稿の本文の出所を示す記録が無効になっています。') })
+
+          let chapterEntities: string[] = []
+          const bp = await ignoreFailure(
+            'blueprint unavailable for post-processing regeneration',
+            () => ipc.invokeWithProjectSession(projectSession, 'db:blueprint-get', chapterNumber, projectPath),
+          )
+          if (Array.isArray(bp?.characters)) chapterEntities = bp.characters
+
+          const { RunFinalizePostProcessCommand } = await import('./commands/finalize-chapter.command')
+          const status = await new RunFinalizePostProcessCommand({
+            project,
+            chapterNumber,
+            chapterTitle: chapterTitleOf(bp, finalizedSource.snapshot.chapterTitle),
+            draftContent: full.content,
+            draftId: draftMeta.id,
+            finalizedSource: finalizedSource.snapshot.source,
+            sourceLabel: text(
+              `第${chapterNumber}章定稿（重新生成）`,
+              `Chapter ${chapterNumber} finalized manuscript (regenerated)`,
+              `第${chapterNumber}章定稿（再生成）`,
+            ),
+            onlyFailed: true,
+            stepKeys: ['chapter_notes', 'character_cards'],
+            chapterEntities,
+            regenerationToken: context.runId,
+            retainPreviousResults: true,
+            onStepStart: label => callbacks.setActivityText?.(text(
+              `第 ${chapterNumber} 章 · ${label}`,
+              `Chapter ${chapterNumber} · ${label}`,
+              `第 ${chapterNumber} 章・${label}`,
+            )),
+          }).execute({ step: {}, context, callbacks })
+          context.data[FINALIZE_POST_PROCESS_KEY] = { chapterNumber, steps: status.steps } satisfies FinalizeOutcome
+
+          const { globalEventBus } = await import('../../shared/event-bus')
+          globalEventBus.emit('REFRESH_RESOURCE', {
+            resources: ['fileTree', 'drafts', 'blueprints'],
+            projectPath,
+            projectSession,
+          })
+          const failedSteps = Object.entries(status.steps)
+            .filter(([key, result]) => ['chapter_notes', 'character_cards'].includes(key) && !result.ok)
+          if (failedSteps.length > 0) {
+            const errorLocale = errorLocaleForRun(uiLocale, currentInterfaceLocale())
+            const labels = failedSteps.map(([key, result]) => postProcessStepName(errorLocale, key, result)).join(errorLocale === 'en-US' ? ', ' : '、')
+            throw authorError(errorLocale, { note: writtenNote(localize(errorLocale,
+              `重新生成失败：${labels}。之前的结果仍保留。`,
+              `Regeneration failed: ${labels}. The previous results are still in place.`,
+              `再生成に失敗しました（${labels}）。前回の結果は残っています。`,
+            )) })
+          }
+        },
+      },
+    ],
+    onComplete: {
+      mode: 'open',
+      message: text(
+        `第${chapterNumber}章要点和角色状态已重新生成`,
+        `Chapter ${chapterNumber} notes and character state regenerated`,
+        `第${chapterNumber}章の要点とキャラクター状態を再生成しました`,
       ),
     },
   }

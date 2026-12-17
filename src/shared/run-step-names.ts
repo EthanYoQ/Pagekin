@@ -20,6 +20,7 @@ const RUN_STEP_NAMES = {
   'chapter.review': ['审稿', 'Review chapter', '章をレビュー'],
   'chapter.finalize': ['定稿', 'Finalize chapter', '章を定稿'],
   'chapter.rebuild-post-process': ['重建后处理', 'Rebuild post-processing', '後処理をやり直す'],
+  'chapter.regenerate-post-process': ['重新生成后处理', 'Regenerate post-processing', '後処理を再生成'],
   'chapter.continue-selected-draft': ['继续已选正文', 'Continue the selected draft', '選んだ本文の続きを書く'],
   'chapter.review-again': ['第 {chapter} 章 · 重新审稿', 'Chapter {chapter} · Review again', '第 {chapter} 章・もう一度レビュー'],
   'chapter.recover-review-or-revision': ['第 {chapter} 章 · 恢复审稿或修稿', 'Chapter {chapter} · Recover review or revision', '第 {chapter} 章・レビューまたは改稿を再開'],

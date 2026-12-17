@@ -18,7 +18,7 @@ import { CharacterRepository } from '../../../../../electron/repositories/charac
 import { CharacterRosterRepository, commitCharacterIdentities, refreshCharacterIdentityProjection } from '../../../../../electron/repositories/character-roster-repository'
 import { DraftRepository } from '../../../../../electron/repositories/draft-repository'
 import { PostProcessRepository } from '../../../../../electron/repositories/post-process-repository'
-import { POST_PROCESS_INTERRUPTED, describeFinalizationStepError } from '../../../../shared/finalization-step-error'
+import { POST_PROCESS_INTERRUPTED, describeFinalizationStepError, withRetainedPreviousResultError } from '../../../../shared/finalization-step-error'
 import { ProjectCoreRepository } from '../../../../../electron/repositories/project-core-repository'
 import {
   invalidateContinuityProjectionFrom,
@@ -898,6 +898,34 @@ describe('RunFinalizePostProcessCommand character-state persistence', () => {
     expect(CharacterRepository.getById(characterId)?.currentState?.location).toBe('harbor')
     expect(PostProcessRepository.getLatestRun('chapter_finalize', '2')?.id).toBe(interruptedRun!.id)
     expect(finalizationRunCount()).toBe(runsBeforeRetry + 1)
+  })
+
+  it('retrying a failed regeneration of an already successful step starts a fresh generation instead of reusing the old effect', async () => {
+    const content = 'The brass key changes hands.'
+    insertFinalizedDraft(7, 2, content)
+    const db = getProjectDb()!
+    const finalizationId = 'finalization-7'
+    const contentHash = createHash('sha256').update(content).digest('hex')
+    if (!db.prepare('SELECT 1 FROM character_identity_proposals WHERE proposal_id=?').get(`fcs:${finalizationId}`)) {
+      db.transaction(() => freezeFinalizedCharacterSnapshot(db, { draftId: 7, finalizationId, chapterNumber: 2, contentHash }))()
+    }
+    const initial = await command(content, { stepKeys: ['character_cards'] }).execute({
+      step: {}, context: workflowContext, callbacks: callbacks(),
+    })
+    expect(initial.steps.character_cards).toMatchObject({ ok: true })
+    const runId = PostProcessRepository.getLatestRun('chapter_finalize', '2')!.id
+    PostProcessRepository.markStepFailed(runId, 'character_cards', withRetainedPreviousResultError('FINALIZATION_GENERATION_INCOMPLETE'))
+    selections.length = 0
+
+    const status = await command(content, { onlyFailed: true, stepKeys: ['character_cards'], retryInvalidResult: true }).execute({
+      step: {}, context: workflowContext, callbacks: callbacks(),
+    })
+    expect(status.steps.character_cards).toMatchObject({ ok: true })
+    expect(selections).toMatchObject([{
+      slot: expect.objectContaining({ stepKey: 'character_cards' }),
+      regenerationToken: workflowContext.runId,
+    }])
+    expect(selections[0]).not.toHaveProperty('retryRunId')
   })
 
   it('retries only the selected failed effect using its original candidate without invoking any model again', async () => {

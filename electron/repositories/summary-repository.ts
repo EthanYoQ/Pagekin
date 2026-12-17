@@ -541,7 +541,7 @@ export class SummaryRepository {
   }
 
   static commitFinalizedCharacterStates(context: FinalizedCharacterContext, response: FinalizedCharacterStateResponse, database = getProjectDb(),
-    originProjectId?: string): FinalizedCharacterStateCommitReceipt {
+    originProjectId?: string, options: { replacePending?: boolean } = {}): FinalizedCharacterStateCommitReceipt {
     if (!database) throw new Error('PROJECT_NOT_OPEN')
     const db = database
     return db.transaction(() => {
@@ -551,6 +551,16 @@ export class SummaryRepository {
         characters: value.characters.map(({ fields: _fields, ...character }) => { void _fields; return character }) })
       if (!isDeepStrictEqual(identity(current), identity(context)) || context.characters.some(character => character.fields.some(field =>
         field.characterId !== character.characterId || field.projectId !== context.projectId || field.epoch !== context.epoch))) throw new Error('FINALIZED_CHARACTER_CONTEXT_CHANGED')
+      if (options.replacePending) {
+        const row = currentCharacterStateCandidateRow(db, context.source.draftId)
+        const store = row && parseCharacterStateCandidateStore(row.candidates)
+        if (row && store && (store.pending.length > 0 || store.relationPending.length > 0)) {
+          store.pending = []
+          store.relationPending = []
+          db.prepare("UPDATE summary_snapshots_all SET character_state_candidates=?,created_at=datetime('now') WHERE id=?")
+            .run(JSON.stringify(store), row.id)
+        }
+      }
       const verified = parseFinalizedCharacterStateResponse(JSON.stringify({ updates: response.updates, relations: response.relations.map(({ sourceId, targetId, ...change }) => ({ ...change, source: sourceId, target: targetId })) }), context)
       if (verified.unresolved.length) throw new Error('FINALIZED_CHARACTER_IDENTITY_REQUIRED')
       const receipt: FinalizedCharacterStateCommitReceipt = { applied: 0, unchanged: 0, candidates: [] }

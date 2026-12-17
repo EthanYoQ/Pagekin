@@ -294,6 +294,35 @@ describe('finalized character identities and derived state in the M02 database',
     })
   })
 
+  it('replaces old pending suggestions on regeneration while keeping decided receipts', () => {
+    const f = fixture()
+    f.db.prepare('UPDATE characters SET cs_location=?, cs_power_level=? WHERE character_id=?').run('作者地点', '作者能力', f.ids[0])
+    f.saveNotes()
+    const context = f.context()
+    SummaryRepository.commitFinalizedCharacterStates(context, f.response(context, { location: '旧提议', powerLevel: '旧能力' }), f.db)
+    const pending = SummaryRepository.listPendingFinalizedCharacterStateCandidates(f.db)
+    expect(pending).toHaveLength(2)
+    const location = pending.find(item => item.field === 'location')!
+    const candidate = SummaryRepository.readPendingFinalizedCharacterStateCandidate(1, location.candidateKey, f.db)
+    SummaryRepository.decideFinalizedCharacterStateCandidate({
+      draftId: 1, candidateKey: candidate.candidateKey, characterId: candidate.characterId,
+      field: candidate.field, expectedFieldRevision: candidate.expectedFieldRevision,
+      expectedFieldValueHash: candidate.expectedFieldValueHash, operationId: 'decline-location', decision: 'decline',
+    }, f.db)
+    expect(SummaryRepository.listPendingFinalizedCharacterStateCandidates(f.db)).toEqual([expect.objectContaining({ field: 'powerLevel' })])
+    const next = f.context()
+    SummaryRepository.commitFinalizedCharacterStates(next, f.response(next, { location: '新提议' }), f.db, undefined, { replacePending: true })
+    expect(SummaryRepository.listPendingFinalizedCharacterStateCandidates(f.db)).toEqual([expect.objectContaining({ field: 'location' })])
+    const after = SummaryRepository.readPendingFinalizedCharacterStateCandidate(
+      1, SummaryRepository.listPendingFinalizedCharacterStateCandidates(f.db)[0]!.candidateKey, f.db)
+    expect(after.value).toBe('新提议')
+    expect(JSON.parse(f.db.prepare('SELECT character_state_candidates FROM summary_snapshots WHERE draft_id=1').pluck().get() as string)).toMatchObject({
+      version: 2,
+      pending: [expect.objectContaining({ field: 'location', value: '新提议' })],
+      receipts: [expect.objectContaining({ operationId: 'decline-location', decision: 'decline' })],
+    })
+  })
+
   it('rejects stale source and concurrent author edits without consuming the pending candidate', () => {
     const f = fixture()
     f.db.prepare('UPDATE characters SET cs_location=? WHERE character_id=?').run('作者地点', f.ids[0])

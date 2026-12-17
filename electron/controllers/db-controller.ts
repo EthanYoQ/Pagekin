@@ -125,6 +125,7 @@ const MUTATING_DATABASE_CHANNELS = new Set([
   'db:consistency-exemption-revoke-many',
   'db:continuity-save-finalized',
   'db:post-process-create-run',
+  'db:post-process-ensure-steps',
   'db:post-process-mark-step-ok',
   'db:post-process-mark-step-failed',
   'db:narrative-thread-plan-create',
@@ -1147,6 +1148,17 @@ export function registerDatabaseController() {
   postProcess.handle('db:post-process-get-steps', async (_event, runId: string, expectedProjectPath: string) => {
     assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
     return PostProcessRepository.getSteps(runId)
+  })
+
+  postProcess.handle('db:post-process-ensure-steps', async (
+    _event,
+    runId: string,
+    steps: Array<{ key: string; label: string; critical: boolean }>,
+    expectedProjectPath: string,
+  ) => {
+    assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
+    PostProcessRepository.ensureSteps(runId, steps)
+    return { success: true }
   })
 
   postProcess.handle('db:post-process-mark-step-ok', async (_event, runId: string, stepKey: string, expectedProjectPath: string) => {

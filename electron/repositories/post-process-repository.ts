@@ -175,6 +175,19 @@ export class PostProcessRepository {
         })()
     }
 
+    static ensureSteps(runId: string, steps: ReadonlyArray<{ key: string; label: string; critical: boolean }>): void {
+        const db = getProjectDb()
+        if (!db) throw new Error('PROJECT_NOT_OPEN')
+        const insert = db.prepare(`
+      INSERT INTO post_process_steps (run_id, step_key, label, critical)
+      SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM post_process_steps WHERE run_id = ? AND step_key = ?)
+    `)
+        db.transaction(() => {
+            for (const step of steps) insert.run(runId, step.key, step.label, step.critical ? 1 : 0, runId, step.key)
+            PostProcessRepository._refreshCriticalStatus(runId)
+        })()
+    }
+
     private static _refreshCriticalStatus(runId: string): void {
         const db = getProjectDb()
         if (!db) return

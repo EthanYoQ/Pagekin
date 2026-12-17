@@ -62,7 +62,7 @@ interface LatestReview {
   cycle: ReviewCycleProjection | null
 }
 
-type Ask = 'refine' | 'finalize' | 'delete' | 'discard' | 'reopen' | null
+type Ask = 'refine' | 'finalize' | 'delete' | 'discard' | 'reopen' | 'regenerate-post-process' | null
 
 function recheckSummary(statuses: Array<ReviewFindingStatus | undefined>, text: LocalizedText): string {
   const count = (status: ReviewFindingStatus) => statuses.filter(candidate => candidate === status).length
@@ -397,6 +397,12 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
       ...(canRetitle ? [{ id: 'retitle', label: text('改章名…', 'Rename chapter…', '章タイトルを変更…'), disabled: retitleLocked, onSelect: () => openRetitle(false) }] : []),
       ...(review && !sheetOpen && !focus ? [{ id: 'report', label: text('审稿报告', 'Review report', 'レビューレポート'), onSelect: () => setSheet(true) }] : []),
       ...(proseFind ? [{ id: 'find', label: proseFindLabel(proseFind, text), shortcut: commandLabel('f'), onSelect: proseFind.open }] : []),
+      ...(stage === 'final' ? [{
+        id: 'regenerate-post-process',
+        label: text('重新生成要点和角色状态…', 'Regenerate notes and character state…', '要点とキャラクター状態を再生成…'),
+        disabled: busy,
+        onSelect: () => setAsk('regenerate-post-process'),
+      }] : []),
       { id: 'history', label: text('版本历史', 'Version history', 'バージョン履歴'), onSelect: () => navigate({ kind: 'resource', page: 'history' }) },
       { id: 'copy', label: text('复制本章正文', 'Copy chapter text', 'この章の本文をコピー'), onSelect: copyBody },
     ] },
@@ -665,6 +671,24 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
         </ul>
         {reopening && <ReplacementImpactPreview impact={preview.impact} />}
         {tab.dirty && <Notice tone="info" title={text('还没保存的修改会一并定稿', 'Unsaved edits are included', '未保存の変更も含めて定稿します。')}>{text('定稿以你现在看到的正文为准。', 'Finalization uses the text exactly as you see it now.', '今表示されている本文が定稿になります。')}</Notice>}
+      </InkDialog>
+      <InkDialog
+        open={ask === 'regenerate-post-process'}
+        onOpenChange={open => { if (!open) setAsk(null) }}
+        title={text(`重新生成第 ${chapterNumber} 章的要点和角色状态？`, `Regenerate the notes and character state for Chapter ${chapterNumber}?`, `第${chapterNumber}章の要点とキャラクター状態を再生成しますか？`)}
+        description={text('会用当前「定稿后处理」的模型和提示词，按顺序重新生成「章节剧情要点」和「角色状态更新」。', 'Your current After-finalizing model and prompts will regenerate Chapter plot notes, then Update character state, in that order.', '現在の「定稿後処理」のモデルとプロンプトで、「章のプロット要点」と「キャラクターの状態を更新」を順に再生成します。')}
+        footer={(
+          <>
+            <Button variant="secondary" onClick={() => setAsk(null)}>{text('取消', 'Cancel', 'キャンセル')}</Button>
+            <Button variant="primary" onClick={() => { setAsk(null); void draft.regeneratePostProcess() }}>{text('开始重新生成', 'Regenerate', '再生成を開始')}</Button>
+          </>
+        )}
+      >
+        <ul className="stage-ch-commit">
+          <li><b>{text('会替换已有的生成结果。', 'Existing generated results are replaced.', '生成済みの結果は置き換わります。')}</b>{text('当前定稿已经生成过要点或角色状态时，成功后用新结果替换；某一步失败或取消时，已有结果保留。', 'Results already generated for this final are replaced on success; if a step fails or is cancelled, its previous result is kept.', 'この定稿で生成済みの要点やキャラクター状態は、成功したものから新しい結果に置き換わります。失敗またはキャンセルした手順の前回結果は残ります。')}</li>
+          <li><b>{text('只重新生成这两步。', 'Only these two steps are regenerated.', 'この 2 つの手順だけを再生成します。')}</b>{text('不重跑知识库导入和旧版本清理，其他后处理步骤不受影响。', 'Knowledge-base import and old-version cleanup are not rerun; other post-processing steps are unchanged.', 'ナレッジベースへの取り込みや旧版の整理はやり直しません。ほかの後処理手順は変わりません。')}</li>
+          <li><b>{text('作者保护仍然有效。', 'Author protections still apply.', '作者による保護は有効のままです。')}</b>{text('你手动改过的蓝图要点不会被覆盖；你手改的角色字段、后续章节已更新的字段也不会被强行覆盖。', 'Chapter notes you edited in the blueprint are kept; character fields you edited or that later chapters already updated are not overwritten.', 'ブループリントで手動変更した章の要点、手動で変えたキャラクターの項目、後続の章で更新済みの項目は上書きされません。')}</li>
+        </ul>
       </InkDialog>
       {retitle.state && (
         <RetitleDialog

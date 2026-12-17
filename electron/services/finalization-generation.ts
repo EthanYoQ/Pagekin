@@ -29,12 +29,18 @@ function notesGeneratedAlongReopenChain(db: Database.Database, draftId: number, 
   return undefined
 }
 interface SavedEffect { version: 1; artifact: FinalizedCharacterArtifact; contextHash: string; receipt: FinalizationGenerationEffect; receiptHash: string }
+export function finalizationRegenerationNonce(slot: FinalizationGenerationSlot, token: string): string {
+  return `finalization:${finalizationSlotKey(slot)}:regenerate:${token}`
+}
+export function isFinalizationRegenerationNonce(slot: FinalizationGenerationSlot, nonce: string): boolean {
+  return nonce.startsWith(`finalization:${finalizationSlotKey(slot)}:regenerate:`)
+}
 export class FinalizationGeneration {
   constructor(private readonly db: Database.Database, private readonly runs: GenerationRunRepository, private readonly projectId: string, private readonly characters: CharacterProposalService,
     private readonly transferOrigin: () => string | undefined = () => undefined) {}
   find(slot: FinalizationGenerationSlot): DurableGenerationRun | undefined {
     const key = finalizationSlotKey(slot), nonce = `finalization:${key}`
-    if (this.runs.sealedClaims(click => click.projectId === this.projectId && (click.uiActionNonce === nonce || click.uiActionNonce.startsWith(`${nonce}:retry:`)))) throw new Error('GENERATION_LEDGER_UNREADABLE')
+    if (this.runs.sealedClaims(click => click.projectId === this.projectId && (click.uiActionNonce === nonce || click.uiActionNonce.startsWith(`${nonce}:`)))) throw new Error('GENERATION_LEDGER_UNREADABLE')
     const slotClick = finalizationSlotClick(slot)
     const { hits, unidentified } = runIndexOf(this.db).lookup(click => click.projectId === this.projectId && slotClick(click))
     if (unidentified.some(entry => this.runs.get(entry.runId).binding.sourceManifest?.finalizationGenerationSlotKey === key))
@@ -42,12 +48,32 @@ export class FinalizationGeneration {
     let previous: DurableGenerationRun | undefined
     for (const entry of hits) {
       const run = this.runs.get(entry.runId)
-      if (!isDeepStrictEqual(readFinalizationGenerationContext(run).slot, slot)
-        || previous && (this.effectInForce(previous) || entry.click!.uiActionNonce !== `finalization:${key}:retry:${previous.runId}`))
-        throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')
+      if (!isDeepStrictEqual(readFinalizationGenerationContext(run).slot, slot)) throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')
+      if (previous) {
+        const actionNonce = entry.click!.uiActionNonce
+        const regenerationPrefix = `finalization:${key}:regenerate:`
+        const retry = !this.effectInForce(previous) && actionNonce === `finalization:${key}:retry:${previous.runId}`
+        const regeneration = actionNonce.startsWith(regenerationPrefix) && actionNonce.length > regenerationPrefix.length
+        if (!retry && !regeneration) throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')
+      }
       previous = run
     }
     return previous
+  }
+  findByRegenerationToken(slot: FinalizationGenerationSlot, token: string): DurableGenerationRun | undefined {
+    const nonce = finalizationRegenerationNonce(slot, token)
+    const { hits } = runIndexOf(this.db).lookup(click => click.projectId === this.projectId && click.uiActionNonce === nonce)
+    for (const entry of hits) {
+      const run = this.runs.get(entry.runId)
+      if (isDeepStrictEqual(readFinalizationGenerationContext(run).slot, slot)) return run
+    }
+    return undefined
+  }
+  wasRegenerated(slot: FinalizationGenerationSlot): boolean {
+    const key = finalizationSlotKey(slot)
+    const regenerationPrefix = `finalization:${key}:regenerate:`
+    const { hits } = runIndexOf(this.db).lookup(click => click.projectId === this.projectId && finalizationSlotClick(slot)(click))
+    return hits.some(entry => entry.click!.uiActionNonce.startsWith(regenerationPrefix))
   }
   retryable(run: DurableGenerationRun): boolean {
     if (this.effectInForce(run)) return false
@@ -141,12 +167,16 @@ export class FinalizationGeneration {
         const authorEditedBlueprintNotes = notesLastGenerated !== undefined && blueprintNotes.trim() !== '' && blueprintNotes !== notesLastGenerated
         SummaryRepository.saveFinalizedContinuity({ draftId: source.draftId, chapterNumber: source.chapterNumber, source, chapterNotes, facts, projectionGeneration: context.identity.projectionGeneration }, this.db)
         const blueprintUpdated = !authorEditedBlueprintNotes && BlueprintRepository.updateNotes(source.chapterNumber, chapterNotes, this.db)
-        receipt = { success: true, stepKey: 'chapter_notes', chapterNotes, factCount: facts.length, blueprintUpdated }
+        receipt = { success: true, stepKey: 'chapter_notes', chapterNotes, factCount: facts.length, blueprintUpdated,
+          ...(authorEditedBlueprintNotes ? { blueprintAuthorEdited: true as const } : {}) }
       } else {
         const characterProof = proveFinalizedCharacterGeneration(this.db, this.runs, this.projectId, handle, reference)
-        const applied = SummaryRepository.commitFinalizedCharacterStates(characterProof.context, characterProof.response, this.db, this.transferOrigin())
+        const regenerated = this.wasRegenerated(context.slot)
+        const applied = SummaryRepository.commitFinalizedCharacterStates(characterProof.context, characterProof.response, this.db, this.transferOrigin(),
+          { replacePending: regenerated })
         const batch = characterProof.response.unresolved.some(item => item.displayName.trim())
           ? characters.stage({ kind: 'finalized-generation', handle: characterProof.currentHandle, artifact: reference }) : undefined
+        if (regenerated) characters.cancelPendingFinalizedGeneration(context.slot.source.finalizationId, batch?.proposalBatchId)
         receipt = { success: true, stepKey: 'character_cards', ...applied, unresolved: structuredClone(characterProof.response.unresolved), ...(batch ? { proposalBatchId: batch.proposalBatchId } : {}) }
       }
       const effect: SavedEffect = { version: 1, artifact: structuredClone(reference), contextHash: textHash(JSON.stringify(context)), receipt, receiptHash: textHash(JSON.stringify(receipt)) }

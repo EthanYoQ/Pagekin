@@ -127,15 +127,37 @@ const FINALIZATION_STEP_ERRORS: { code: RegExp; zh: string; en: string; ja: stri
 
 const IPC_PREFIX = /^Error invoking remote method '[^']+': Error: /u
 
-const entryOf = (error: string) => FINALIZATION_STEP_ERRORS.find(item => item.code.test(error.replace(IPC_PREFIX, '')))
+export const POST_PROCESS_PREVIOUS_RESULT_RETAINED_PREFIX = 'POST_PROCESS_PREVIOUS_RESULT_RETAINED::'
+
+export function splitFinalizationStepError(error: string): { error: string; retained: boolean } {
+  const withoutIpc = error.replace(IPC_PREFIX, '')
+  return withoutIpc.startsWith(POST_PROCESS_PREVIOUS_RESULT_RETAINED_PREFIX)
+    ? { error: withoutIpc.slice(POST_PROCESS_PREVIOUS_RESULT_RETAINED_PREFIX.length), retained: true }
+    : { error: withoutIpc, retained: false }
+}
+
+export function withRetainedPreviousResultError(error: string): string {
+  return `${POST_PROCESS_PREVIOUS_RESULT_RETAINED_PREFIX}${splitFinalizationStepError(error).error}`
+}
+
+export function finalizationStepErrorHasRetainedResult(error: string): boolean {
+  return splitFinalizationStepError(error).retained
+}
+
+export function retainedResultNote(text: (zhCNText: string, enUSText: string, jaJPText: string) => string): string {
+  return text('之前的结果仍在。', 'The previous result is still in place. ', '前回の結果は残っています。')
+}
+
+const entryOf = (error: string) => FINALIZATION_STEP_ERRORS.find(item => item.code.test(splitFinalizationStepError(error).error))
 const retryOf = (error: string | undefined): StepRetry => (error && entryOf(error)?.retry) || 'prompt'
 
 export function finalizationStepErrorCode(message: string): string | undefined {
-  return entryOf(message) ? message.replace(IPC_PREFIX, '') : undefined
+  const { error } = splitFinalizationStepError(message)
+  return entryOf(error) ? error : undefined
 }
 
 function detailNames(error: string): string[] {
-  const detail = /^[A-Z][A-Z0-9_]*:(\[.*\])$/su.exec(error.replace(IPC_PREFIX, ''))?.[1]
+  const detail = /^[A-Z][A-Z0-9_]*:(\[.*\])$/su.exec(splitFinalizationStepError(error).error)?.[1]
   if (!detail) return []
   try {
     const parsed: unknown = JSON.parse(detail)
@@ -146,15 +168,17 @@ function detailNames(error: string): string[] {
 }
 
 export function describeFinalizationStepError(error: string, text: (zhCNText: string, enUSText: string, jaJPText: string) => string): string | undefined {
-  const entry = entryOf(error)
+  const { error: normalized, retained } = splitFinalizationStepError(error)
+  const entry = entryOf(normalized)
   if (!entry) return undefined
-  const names = detailNames(error)
+  const names = detailNames(normalized)
   const prompt = entry.retry === 'prompt'
-  return text(
+  const description = text(
     entry.zh.replace('{names}', () => names.map(name => `「${name}」`).join('、')) + (prompt ? '请重试。' : ''),
     (names.length > 1 && entry.enMany ? entry.enMany : entry.en).replace('{names}', () => names.map(name => `“${name}”`).join(', ')) + (prompt ? ' Try again.' : ''),
     entry.ja.replace('{names}', () => names.map(name => `「${name}」`).join('、')) + (prompt ? '再試行してください。' : ''),
   )
+  return (retained ? retainedResultNote(text) : '') + description
 }
 
 const FINALIZE_POST_PROCESS_STEP_KEYS = ['kb_import', 'chapter_notes', 'character_cards', 'remove_replaced_knowledge', 'remove_replaced_manuscripts'] as const
