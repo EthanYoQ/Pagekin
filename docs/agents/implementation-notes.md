@@ -362,6 +362,10 @@
 - `electron/llm/provider-http-failure.ts` 的 `configuredSecrets`：有人把 Key 写在 Base URL 的查询串或账号密码里，服务又会把请求地址抄进报错，所以返回体也要按这些值脱敏。只认名字像 Key 的参数，`api-version` 这类照原样留。
 - `src/components/settings/ModelForm.tsx`：只有用户改字段才清掉测试结果。后台读到上下文窗口时走 `applyChange`，不清，否则刚出来的失败会被自动填表冲掉。
 
+### 重新生成定稿要点与角色状态
+
+- `electron/services/character-proposal-service.ts` 的 `cancelPendingFinalizedGeneration`：`readEnvelope` 抛错就跳过，不中断取消。一条无法再验证的待确认建议本来就被 `listPendingFinalized` 的校验隐藏，不会出现在列表里，也没法被作者确认。
+
 ## 构建、打包与仓库配置
 
 ### `vite.config.ts`

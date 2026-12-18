@@ -602,7 +602,7 @@ describe('单章视图的主按钮随五种状态变化', () => {
     const items = [...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent?.trim())
     expect(items).toEqual(expect.arrayContaining(['版本历史', '复制本章正文']))
     expect(items.some(item => /删除|定稿…|修稿…/u.test(item ?? ''))).toBe(false)
-    expect(items.some(item => /重新生成要点和角色状态/u.test(item ?? ''))).toBe(false)
+    expect(items.some(item => /重新生成章节剧情要点|重新生成角色状态更新/u.test(item ?? ''))).toBe(false)
     expect(page.getByRole('button', { name: '回到当前稿' }).element()).toBeTruthy()
   })
 
@@ -643,24 +643,57 @@ describe('单章视图的主按钮随五种状态变化', () => {
     expect(workflows.createRepairFinalizeWorkflow.mock.calls.map(call => [call[0], call[3]])).toEqual([[3, undefined], [3, 'character_cards']])
   })
 
-  it('定稿：更多操作里能重新生成要点和角色状态，确认后启动独立工作流', async () => {
+  it.each([
+    ['重新生成章节剧情要点…', '重新生成第 3 章的章节剧情要点？', 'chapter_notes', '只重新生成章节剧情要点。'],
+    ['重新生成角色状态更新…', '重新生成第 3 章的角色状态更新？', 'character_cards', '只重新生成角色状态更新。'],
+  ] as const)('定稿：更多操作里的「%s」确认后只重跑对应步骤', async (menuLabel, dialogTitle, stepKey, stepCopy) => {
     const draft = backend.addDraft({ status: 'finalized' })
+    backend.state.postProcess = { steps: [
+      { stepKey: 'chapter_notes', label: '章节剧情要点', ok: true },
+      { stepKey: 'character_cards', label: '角色状态更新', ok: true },
+    ] }
     await mount()
     await openDraft(draft.id)
     await click('更多操作')
-    await act(async () => page.getByRole('menuitem', { name: '重新生成要点和角色状态…' }).click())
-    const dialog = page.getByRole('dialog', { name: '重新生成第 3 章的要点和角色状态？' })
+    const items = [...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent?.trim())
+    expect(items).toEqual(expect.arrayContaining(['重新生成章节剧情要点…', '重新生成角色状态更新…']))
+    await act(async () => page.getByRole('menuitem', { name: menuLabel }).click())
+    const dialog = page.getByRole('dialog', { name: dialogTitle })
     await expect.element(dialog).toBeVisible()
     await expect.element(dialog.getByText('会替换已有的生成结果。')).toBeVisible()
-    await expect.element(dialog.getByText(/不重跑知识库导入和旧版本清理/u)).toBeVisible()
-    await expect.element(dialog.getByText(/你手动改过的蓝图要点不会被覆盖/u)).toBeVisible()
+    await expect.element(dialog.getByText(stepCopy)).toBeVisible()
+    if (stepKey === 'character_cards') await expect.element(dialog.getByText('需要章节剧情要点。')).toBeVisible()
     await act(async () => dialog.getByRole('button', { name: '开始重新生成' }).click())
     await vi.waitFor(() => expect(workflows.createRegeneratePostProcessWorkflow).toHaveBeenCalledOnce())
     expect(workflows.createRegeneratePostProcessWorkflow.mock.calls[0]).toEqual([
-      3, SESSION.projectPath, expect.objectContaining(SESSION),
+      3, SESSION.projectPath, expect.objectContaining(SESSION), stepKey,
     ])
     await vi.waitFor(() => expect(startWorkflow).toHaveBeenCalledOnce())
-    expect(startWorkflow.mock.calls[0]![0]).toMatchObject({ postProcessRegeneration: { chapterNumber: 3 } })
+    expect(startWorkflow.mock.calls[0]![0]).toMatchObject({
+      title: stepKey === 'chapter_notes' ? '第 3 章 · 重新生成章节剧情要点' : '第 3 章 · 重新生成角色状态更新',
+      postProcessRegeneration: { chapterNumber: 3, stepKeys: [stepKey] },
+    })
+  })
+
+  it('定稿：重新生成角色状态前没有可用的章节剧情要点时拒绝并提示', async () => {
+    const draft = backend.addDraft({ status: 'finalized' })
+    backend.state.postProcess = { steps: [
+      { stepKey: 'chapter_notes', label: '章节剧情要点', ok: false, errorMsg: '模型长时间没有响应', attemptCount: 1 },
+    ] }
+    const shown = vi.spyOn(toast, 'error')
+    try {
+      await mount()
+      await openDraft(draft.id)
+      await click('更多操作')
+      await act(async () => page.getByRole('menuitem', { name: '重新生成角色状态更新…' }).click())
+      const dialog = page.getByRole('dialog', { name: '重新生成第 3 章的角色状态更新？' })
+      await act(async () => dialog.getByRole('button', { name: '开始重新生成' }).click())
+      await vi.waitFor(() => expect(shown).toHaveBeenCalledWith(expect.stringContaining('章节剧情要点')))
+      expect(workflows.createRegeneratePostProcessWorkflow).not.toHaveBeenCalled()
+      expect(startWorkflow).not.toHaveBeenCalled()
+    } finally {
+      shown.mockRestore()
+    }
   })
 
   it.each([

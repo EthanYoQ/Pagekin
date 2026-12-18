@@ -224,7 +224,7 @@ export class CharacterProposalService {
         envelope.batch.status = 'cancelled'
         this.write(envelope)
       } catch {
-        // A pending suggestion that can no longer be verified is already hidden by listPendingFinalized.
+        continue
       }
     }
   }

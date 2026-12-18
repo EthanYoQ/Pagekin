@@ -183,6 +183,8 @@ export function describeFinalizationStepError(error: string, text: (zhCNText: st
 
 const FINALIZE_POST_PROCESS_STEP_KEYS = ['kb_import', 'chapter_notes', 'character_cards', 'remove_replaced_knowledge', 'remove_replaced_manuscripts'] as const
 export type FinalizePostProcessStepKey = typeof FINALIZE_POST_PROCESS_STEP_KEYS[number]
+export const REGENERABLE_FINALIZATION_STEP_KEYS = ['chapter_notes', 'character_cards'] as const
+export type RegenerableFinalizationStepKey = typeof REGENERABLE_FINALIZATION_STEP_KEYS[number]
 const CURRENT_STEPS: ReadonlySet<string> = new Set(FINALIZE_POST_PROCESS_STEP_KEYS)
 
 export type ReplacedFinalCleanupStepKey = Extract<FinalizePostProcessStepKey, `remove_replaced_${string}`>

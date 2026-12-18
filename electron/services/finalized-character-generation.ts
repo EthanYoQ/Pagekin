@@ -17,10 +17,10 @@ export class FinalizedCharacterGeneration {
     private readonly scope: { projectId: string; epoch: string }, private readonly assertCurrent: () => void,
     private readonly transferOrigin: () => string | undefined = () => undefined) {}
 
-  readContext(draftId: number) {
+  readContext(draftId: number, options: { currentIdentity?: boolean } = {}) {
     this.assertCurrent()
     if (!Number.isSafeInteger(draftId) || draftId < 1) throw new Error('GENERATION_CHARACTER_DRAFT_INVALID')
-    const context = SummaryRepository.readFinalizedCharacterContext(draftId, this.scope, this.db)
+    const context = SummaryRepository.readFinalizedCharacterContext(draftId, this.scope, this.db, options)
     const contextId = randomUUID()
     if (this.contexts.size >= 64) this.contexts.delete(this.contexts.keys().next().value!)
     this.contexts.set(contextId, structuredClone(context))
@@ -52,7 +52,7 @@ export class FinalizedCharacterGeneration {
     return SummaryRepository.decideFinalizedRelationCandidate(request, this.scope, this.db)
   }
 
-  admit(selection: BeginGenerationRequest): string | undefined {
+  admit(selection: BeginGenerationRequest & { refreshFinalizedCharacterIdentity?: boolean }): string | undefined {
     this.assertCurrent()
     if (selection.operation !== 'finalized-character-state') {
       if (selection.finalizedCharacterContextId) throw new Error('GENERATION_CHARACTER_CONTEXT_INVALID')
@@ -64,7 +64,8 @@ export class FinalizedCharacterGeneration {
       || !isDeepStrictEqual(selection.selectedFinalizedDraftIds, [context.source.draftId])
       || selection.authorInputs?.find(input => input.id === 'finalized-character-context')?.text !== JSON.stringify(context))
       throw new Error('GENERATION_CHARACTER_CONTEXT_REQUIRED')
-    if (!isDeepStrictEqual(context, SummaryRepository.readFinalizedCharacterContext(context.source.draftId, this.scope, this.db)))
+    if (!isDeepStrictEqual(context, SummaryRepository.readFinalizedCharacterContext(context.source.draftId, this.scope, this.db,
+      selection.refreshFinalizedCharacterIdentity ? { currentIdentity: true } : undefined)))
       throw new Error('GENERATION_CHARACTER_CONTEXT_CHANGED')
     return textHash(JSON.stringify(context))
   }

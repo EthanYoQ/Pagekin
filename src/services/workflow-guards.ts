@@ -12,6 +12,7 @@ import { authorError, catalogNote } from '../i18n/app-errors'
 import { authorOwned, note, type AuthorError, type AuthorNote } from '../shared/failure'
 
 import { readPostProcessStatus, getChapterFinalizeScope, getFailedStepLabels } from './workflows/workflow-utils'
+import type { RegenerableFinalizationStepKey } from '../shared/finalization-step-error'
 
 export interface GuardResult {
   ok: boolean
@@ -282,6 +283,7 @@ export async function guardRepairPostProcess(
 
 export async function guardRegeneratePostProcess(
   chapterNumber: number,
+  stepKey: RegenerableFinalizationStepKey,
   expectedProjectPath?: string,
   expectedProjectSession?: ProjectSessionContext,
 ): Promise<GuardResult> {
@@ -298,11 +300,34 @@ export async function guardRegeneratePostProcess(
   if (!finalized) {
     return {
       ok: false,
-      note: note(
-        '这一章还没有定稿，无法重新生成要点和角色状态。',
-        'This chapter is not finalized yet, so its notes and character state cannot be regenerated.',
-        'この章はまだ定稿されていないため、要点とキャラクター状態を再生成できません。',
-      ),
+      note: stepKey === 'chapter_notes'
+        ? note(
+          '这一章还没有定稿，无法重新生成章节剧情要点。',
+          'This chapter is not finalized yet, so its chapter plot notes cannot be regenerated.',
+          'この章はまだ定稿されていないため、章のプロット要点を再生成できません。',
+        )
+        : note(
+          '这一章还没有定稿，无法重新生成角色状态更新。',
+          'This chapter is not finalized yet, so its character state update cannot be regenerated.',
+          'この章はまだ定稿されていないため、キャラクター状態の更新を再生成できません。',
+        ),
+    }
+  }
+  if (stepKey === 'character_cards') {
+    const status = await readPostProcessStatus(
+      captured.projectPath,
+      getChapterFinalizeScope(chapterNumber),
+      captured.projectSession,
+    )
+    if (!status?.steps.chapter_notes?.ok) {
+      return {
+        ok: false,
+        note: note(
+          '缺少章节剧情要点，无法更新角色状态。请先重新生成要点。',
+          'Chapter plot notes are missing, so character state cannot be updated. Regenerate the notes first.',
+          '章のプロット要点がないため、キャラクター状態を更新できません。先に要点を再生成してください。',
+        ),
+      }
     }
   }
   return { ok: true }

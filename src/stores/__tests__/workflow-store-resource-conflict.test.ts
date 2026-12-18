@@ -149,6 +149,22 @@ describe('workflow logical resource single-flight', () => {
     releaseSecond()
     await Promise.all([firstCompletion, secondCompletion])
   })
+
+  it('keeps the selected post-process regeneration step on the active run', async () => {
+    let release!: () => void
+    const executor = vi.fn(() => new Promise<void>((resolve) => { release = resolve }))
+    const completion = useWorkflowStore.getState().startWorkflow({
+      ...definition('Regenerate plot notes', ['chapter:1'], executor),
+      postProcessRegeneration: { chapterNumber: 1, stepKeys: ['chapter_notes'] },
+    })
+    await vi.waitFor(() => expect(executor).toHaveBeenCalledOnce())
+
+    expect(useWorkflowStore.getState().activeRuns[0]?.postProcessRegeneration)
+      .toEqual({ chapterNumber: 1, stepKeys: ['chapter_notes'] })
+
+    release()
+    await completion
+  })
 })
 
 afterEach(() => {

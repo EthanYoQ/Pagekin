@@ -1683,3 +1683,66 @@ it('重新生成两步使用同一令牌：要点先换新，角色状态接着�
  expect(f.owner.readFinalizationGeneration({ slot: charSlot })?.effect).toMatchObject({ success: true, stepKey: 'character_cards' })
   expect(f.dispatch).toHaveBeenCalledTimes(4)
 })
+
+it('手动重新生成角色状态：旧定稿没有冻结角色名录时，使用当前角色名录并在成功后写入', async () => {
+  const f = fixture(async (request, options) => {
+    const purpose = (request as { task?: { purpose?: string } }).task?.purpose ?? ''
+    options.onVisible({ kind: 'delta', text: purpose.includes('finalized-character-state') ? f.response() : '林岚进入北塔。' })
+    return { finishReason: 'stop', usage: null }
+  })
+  const notesSlot = { source: f.prepared.context.source, stepKey: 'chapter_notes' as const }
+  const notes = f.owner.beginFinalizationGeneration({ slot: notesSlot, modelId: 'synthetic' })
+  const notesReceipt = await f.owner.executeFinalizationGeneration({ handle: notes.view.handle })
+  f.owner.commitFinalizationGeneration({ handle: notes.view.handle, artifact: f.artifactOf(notesReceipt) })
+  f.db.prepare("DELETE FROM character_identity_proposals WHERE proposal_id='fcs:finalized-1'").run()
+
+  const charSlot = { source: f.prepared.context.source, stepKey: 'character_cards' as const }
+  const regen = f.owner.beginFinalizationGeneration({ slot: charSlot, modelId: 'synthetic', regenerationToken: 'regen-legacy' })
+  expect(regen.context.identity).toMatchObject({ identityStatus: 'bound' })
+  expect(regen.context.identity.characters.map(character => character.characterId)).toContain(f.characterId)
+  const receipt = await f.owner.executeFinalizationGeneration({ handle: regen.view.handle })
+  expect(f.db.prepare("SELECT 1 FROM character_identity_proposals WHERE proposal_id='fcs:finalized-1'").get()).toBeUndefined()
+
+  expect(f.owner.commitFinalizationGeneration({ handle: regen.view.handle, artifact: f.artifactOf(receipt) }))
+    .toMatchObject({ success: true, stepKey: 'character_cards', applied: 1 })
+  expect(f.db.prepare('SELECT cs_location,cs_updated_at_chapter FROM characters WHERE character_id=?').get(f.characterId))
+    .toEqual({ cs_location: '北塔', cs_updated_at_chapter: 1 })
+  expect(f.db.prepare("SELECT 1 FROM character_identity_proposals WHERE proposal_id='fcs:finalized-1'").get()).toBeTruthy()
+})
+
+it('手动重新生成角色状态：定稿后又新增的角色可以更新，旧快照在提交前不变，成功后补进名录', async () => {
+  const f = fixture(async (request, options) => {
+    const purpose = (request as { task?: { purpose?: string } }).task?.purpose ?? ''
+    options.onVisible({ kind: 'delta', text: purpose.includes('finalized-character-state')
+      ? JSON.stringify({ updates: [{ characterId: 'character-shen', currentState: { location: '船坞' },
+        evidence: { start: 0, end: prose.length, text: prose } }] })
+      : '林岚进入北塔。' })
+    return { finishReason: 'stop', usage: null }
+  })
+  const notesSlot = { source: f.prepared.context.source, stepKey: 'chapter_notes' as const }
+  const notes = f.owner.beginFinalizationGeneration({ slot: notesSlot, modelId: 'synthetic' })
+  const notesReceipt = await f.owner.executeFinalizationGeneration({ handle: notes.view.handle })
+  f.owner.commitFinalizationGeneration({ handle: notes.view.handle, artifact: f.artifactOf(notesReceipt) })
+  f.db.exec("INSERT INTO characters(name,character_id,cs_provenance) VALUES('沈砚','character-shen','{}')")
+
+  const charSlot = { source: f.prepared.context.source, stepKey: 'character_cards' as const }
+  const regen = f.owner.beginFinalizationGeneration({ slot: charSlot, modelId: 'synthetic', regenerationToken: 'regen-new-cast' })
+  expect(regen.context.identity.characters.map(character => character.characterId)).toEqual([f.characterId, 'character-shen'])
+  const receipt = await f.owner.executeFinalizationGeneration({ handle: regen.view.handle })
+  expect(lastUserMessage(f.dispatch.mock.calls.at(-1)![0])).toContain('character-shen')
+  expect(f.db.prepare("SELECT raw_value FROM character_identity_proposals WHERE proposal_id='fcs:finalized-1'").pluck().get())
+    .not.toContain('character-shen')
+  f.db.exec("CREATE TRIGGER reject_state BEFORE UPDATE OF cs_provenance ON characters BEGIN SELECT RAISE(ABORT,'SYNTHETIC_STORAGE_FAILURE'); END")
+  expect(() => f.owner.commitFinalizationGeneration({ handle: regen.view.handle, artifact: f.artifactOf(receipt) }))
+    .toThrow('SYNTHETIC_STORAGE_FAILURE')
+  expect(f.db.prepare("SELECT raw_value FROM character_identity_proposals WHERE proposal_id='fcs:finalized-1'").pluck().get())
+    .not.toContain('character-shen')
+  f.db.exec('DROP TRIGGER reject_state')
+
+  expect(f.owner.commitFinalizationGeneration({ handle: regen.view.handle, artifact: f.artifactOf(receipt) }))
+    .toMatchObject({ success: true, stepKey: 'character_cards', applied: 1 })
+  expect(f.db.prepare('SELECT cs_location,cs_updated_at_chapter FROM characters WHERE character_id=?').get('character-shen'))
+    .toEqual({ cs_location: '船坞', cs_updated_at_chapter: 1 })
+  expect(f.db.prepare("SELECT raw_value FROM character_identity_proposals WHERE proposal_id='fcs:finalized-1'").pluck().get())
+    .toContain('character-shen')
+})

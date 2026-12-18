@@ -30,16 +30,20 @@ export function finalizationNotesBaseline(db: Database.Database, slot: Finalizat
 const immutableIdentity = (context: FinalizedCharacterContext) => ({ ...context, authorRelations: undefined, authorRelationsRevision: undefined, characters: context.characters.map(({ fields: _fields, ...identity }) => { void _fields; return identity }) })
 
 export function captureFinalizationGenerationContext(db: Database.Database, slot: FinalizationGenerationSlot, scope: { projectId: string; epoch: string },
-  writingLanguage: WritingLanguage, template: PromptTemplate, frozen?: FinalizationGenerationContext): FinalizationGenerationContext {
+  writingLanguage: WritingLanguage, template: PromptTemplate, frozen?: FinalizationGenerationContext,
+  refreshCharacterIdentity?: boolean): FinalizationGenerationContext {
   finalizationSlotKey(slot)
-  const identity = SummaryRepository.readFinalizedCharacterContext(slot.source.draftId, frozen?.identity ?? scope, db)
+  const refresh = refreshCharacterIdentity ?? frozen?.refreshCharacterIdentity === true
+  const identity = SummaryRepository.readFinalizedCharacterContext(slot.source.draftId, frozen?.identity ?? scope, db,
+    refresh ? { currentIdentity: true } : undefined)
   if (!isDeepStrictEqual(identity.source, slot.source)) throw new Error('GENERATION_FINALIZATION_SOURCE_CHANGED')
   if (frozen && (!isDeepStrictEqual(slot, frozen.slot) || !isDeepStrictEqual(immutableIdentity(identity), immutableIdentity(frozen.identity)))) throw new Error('GENERATION_FINALIZATION_IDENTITY_CHANGED')
   const row = db.prepare('SELECT chapter_title FROM finalization_outbox WHERE draft_id=?').get(slot.source.draftId) as { chapter_title: string }
   const blueprint = db.prepare('SELECT characters FROM blueprints WHERE chapter_number=?').get(slot.source.chapterNumber) as { characters: string } | undefined
   return { slot: structuredClone(slot), identity: structuredClone(frozen?.identity ?? identity), chapterTitle: row.chapter_title,
     chapterEntities: JSON.parse(blueprint?.characters ?? '[]'), writingLanguage, template: structuredClone(template),
-    notesBaseline: frozen?.notesBaseline ?? finalizationNotesBaseline(db, slot) }
+    notesBaseline: frozen?.notesBaseline ?? finalizationNotesBaseline(db, slot),
+    ...(refresh ? { refreshCharacterIdentity: true as const } : {}) }
 }
 export function readFinalizationGenerationContext(run: DurableGenerationRun): FinalizationGenerationContext {
   const manifest = run.binding.sourceManifest, context = manifest.finalizationGenerationContext as FinalizationGenerationContext | undefined

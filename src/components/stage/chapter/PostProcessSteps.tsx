@@ -8,7 +8,9 @@ import type { ErrorDisplayLocale } from '../../../i18n/types'
 import { activeInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
 import { useStageStore } from '../../../stores/navigation/stage-store'
 import { useProjectStore } from '../../../stores/project-store'
-import { useWorkflowStore } from '../../../stores/workflow-store'
+import { useWorkflowStore, type WorkflowRun } from '../../../stores/workflow-store'
+import type { ProjectSessionContext } from '../../../shared/ipc-channels'
+import { REGENERABLE_FINALIZATION_STEP_KEYS, type RegenerableFinalizationStepKey } from '../../../shared/finalization-step-error'
 import {
   projectSessionContextFromProject,
   sameProjectPathKey,
@@ -23,6 +25,20 @@ function stepDetail(presentation: 'success' | 'pending' | 'failed' | 'retired', 
   if (presentation === 'retired') return text('这一步来自旧版本，现在的定稿流程已不再运行它，无需处理。', 'This step is from an earlier version and is no longer part of finalization. Nothing to do here.', 'このステップは旧バージョンのもので、現在の定稿では実行されません。対応は不要です。')
   if (presentation === 'pending') return text('处理中', 'In progress', '処理中')
   return error ? finalizationStepErrorMessage(locale, error, text) : text('失败', 'Failed', '失敗')
+}
+
+function isRegeneratingStep(
+  runs: readonly WorkflowRun[],
+  chapterNumber: number,
+  projectSession: ProjectSessionContext | null,
+  stepKey: RegenerableFinalizationStepKey,
+): boolean {
+  return projectSession !== null && runs.some(run => (
+    run.postProcessRegeneration?.chapterNumber === chapterNumber
+    && (run.postProcessRegeneration.stepKeys ?? REGENERABLE_FINALIZATION_STEP_KEYS).includes(stepKey)
+    && sameProjectPathKey(run.projectPath, projectSession.projectPath)
+    && sameProjectSessionContext(run.projectSession, projectSession)
+  ))
 }
 
 export default function PostProcessSteps({ chapterNumber, publication, busy, onRetryStep, onRetryFailed, onRetryPublication }: {
@@ -41,12 +57,8 @@ export default function PostProcessSteps({ chapterNumber, publication, busy, onR
   const { status, loading, steps } = usePostProcessStatus(getChapterFinalizeScope(chapterNumber), locked)
   const project = useProjectStore(s => s.currentProject)
   const projectSession = project ? projectSessionContextFromProject(project) : null
-  const regenerationActive = useWorkflowStore(s => s.activeRuns.some(run => (
-    run.postProcessRegeneration?.chapterNumber === chapterNumber
-    && projectSession !== null
-    && sameProjectPathKey(run.projectPath, projectSession.projectPath)
-    && sameProjectSessionContext(run.projectSession, projectSession)
-  )))
+  const regeneratingNotes = useWorkflowStore(s => isRegeneratingStep(s.activeRuns, chapterNumber, projectSession, 'chapter_notes'))
+  const regeneratingCharacterState = useWorkflowStore(s => isRegeneratingStep(s.activeRuns, chapterNumber, projectSession, 'character_cards'))
   const section = useRef<HTMLElement>(null)
   const requested = useStageStore(s => s.postProcessRequest?.chapterNumber === chapterNumber)
   const hasRows = publication !== undefined || steps.length > 0
@@ -73,7 +85,9 @@ export default function PostProcessSteps({ chapterNumber, publication, busy, onR
       retryLabel: text('重新写入正文', 'Write again', '本文を再度書き込む'),
     }] : []),
     ...steps.map(({ key, step, presentation: shown }) => {
-      const processing = regenerationActive && (key === 'chapter_notes' || key === 'character_cards')
+      const processing = key === 'chapter_notes'
+        ? regeneratingNotes
+        : key === 'character_cards' ? regeneratingCharacterState : false
       const presentation = processing ? 'pending' as const : plan.retired.has(key) ? 'retired' as const : shown
       return {
         key,

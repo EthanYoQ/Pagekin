@@ -227,7 +227,7 @@ it('定稿进行中尚未建出后处理步骤时显示处理中，收到 POST_P
   await vi.waitFor(() => expect(head()).toBe('4 / 4 完成'))
 })
 
-it('重新生成进行中：两个后处理步骤显示处理中，失败重试入口暂时隐藏', async () => {
+it('重新生成进行中：只把所选的后处理步骤显示为处理中', async () => {
   onTestFinished(() => useWorkflowStore.setState({ activeRuns: [] }))
   backend.state.postProcess = failedWith('FINALIZATION_GENERATION_INCOMPLETE')
   await render(false)
@@ -238,19 +238,19 @@ it('重新生成进行中：两个后处理步骤显示处理中，失败重试�
       projectPath: SESSION.projectPath,
       projectSession: SESSION,
       type: 'chapter_creation',
-      title: '重新生成要点和角色状态',
+      title: '重新生成角色状态更新',
       status: 'running',
       steps: [],
       currentStepIndex: 0,
       createdAt: '',
       writingLanguage: 'zh-CN',
       uiLocale: 'zh-CN',
-      postProcessRegeneration: { chapterNumber: 3 },
+      postProcessRegeneration: { chapterNumber: 3, stepKeys: ['character_cards'] },
     } as unknown as WorkflowRun],
   }))
   await vi.waitFor(() => {
     expect([...host!.querySelectorAll('.stage-ch-post-detail')].map(node => node.textContent))
-      .toEqual(['处理中', '处理中'])
+      .toEqual(['完成', '处理中'])
   })
   expect(host!.querySelectorAll('.stage-ch-post button')).toHaveLength(0)
 })

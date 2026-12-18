@@ -37,6 +37,7 @@ import type { SaveOutcome } from './save-feedback'
 import { forgetMergeChoices, mergeChoicesKey } from './merge-segments'
 import type { EditorInlineAnnotation } from '../../shared/editor-inline-generation'
 import { guardRegeneratePostProcess, guardRepairPostProcess } from '../../services/workflow-guards'
+import type { RegenerableFinalizationStepKey } from '../../shared/finalization-step-error'
 import { LatestRequestGate } from '../../shared/latest-request-gate'
 import {
   captureProjectSession,
@@ -574,11 +575,11 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
     }
   }, [currentProject, isChapterBusy, meta, projectKey, projectMatches, text])
 
-  const regeneratePostProcess = useCallback(async () => {
+  const regeneratePostProcess = useCallback(async (stepKey: RegenerableFinalizationStepKey) => {
     const projectSession = captureProjectSession(currentProject)
     if (!projectMatches || !currentProject || !meta || isChapterBusy || !projectSession || !isProjectSessionPath(projectSession, projectKey)) return
     try {
-      const guard = await guardRegeneratePostProcess(meta.chapterNumber, projectKey, projectSession)
+      const guard = await guardRegeneratePostProcess(meta.chapterNumber, stepKey, projectKey, projectSession)
       if (!isProjectSessionCurrent(projectSession)) return
       if (!guard.ok) {
         toast.error(guard.note ? failureText(currentInterfaceLocale(), { note: guard.note }) : text('无法启动重新生成', 'Could not start regeneration.', '再生成を開始できません。'))
@@ -587,7 +588,7 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
       const { createRegeneratePostProcessWorkflow } = await import('../../services/workflows/chapter-workflow')
       if (!isProjectSessionCurrent(projectSession)) return
       useWorkflowStore.getState().startWorkflow(
-        createRegeneratePostProcessWorkflow(meta.chapterNumber, projectSession.projectPath, projectSession),
+        createRegeneratePostProcessWorkflow(meta.chapterNumber, projectSession.projectPath, projectSession, stepKey),
         false,
       )
     } catch (e) {

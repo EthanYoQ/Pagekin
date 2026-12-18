@@ -9,6 +9,7 @@ import {
   guardChapterWriting,
   guardCharacterRegeneration,
   guardDirectoryGeneration,
+  guardRegeneratePostProcess,
   guardRepairPostProcess,
 } from '../workflow-guards'
 import { ipc } from '../ipc-client'
@@ -71,6 +72,68 @@ describe('architecture workflow guard locale', () => {
       message: expect.stringContaining('Fill in the core outline or the main character'),
     })
     expect(result.message).not.toMatch(/[\u4e00-\u9fff]/u)
+  })
+})
+
+describe('regenerate post-process guard', () => {
+  function mockRegenerationIpc(options: { finalized?: boolean; notesOk?: boolean | null } = {}) {
+    const { finalized = true, notesOk = true } = options
+    vi.mocked(ipc.invokeWithProjectSession).mockImplementation((async (
+      _session: ProjectSessionContext,
+      channel: string,
+    ) => {
+      if (channel === 'db:draft-get-finalized') return finalized ? { id: 7 } : null
+      if (channel === 'db:post-process-get-latest-run') return notesOk === null ? null : {
+        id: 9, sourceLabel: '第3章定稿', createdAt: '', updatedAt: '', allCriticalPassed: false,
+      }
+      if (channel === 'db:post-process-get-steps') return notesOk === null ? [] : [{
+        stepKey: 'chapter_notes', label: '章节剧情要点', critical: true, ok: notesOk, lastAttemptAt: '', attemptCount: 1,
+      }]
+      throw new Error(`Unexpected channel: ${channel}`)
+    }) as never)
+  }
+
+  beforeEach(() => {
+    vi.mocked(ipc.invokeWithProjectSession).mockReset()
+    useLocaleStore.setState({ locale: 'zh-CN', interfaceLocale: 'zh-CN' })
+  })
+
+  it('chapter plot notes can be regenerated without the post-process status', async () => {
+    mockRegenerationIpc({ notesOk: false })
+
+    expect(displayed(await guardRegeneratePostProcess(3, 'chapter_notes', projectPath, projectSession))).toMatchObject({ ok: true })
+  })
+
+  it('character state requires a successful chapter plot notes step', async () => {
+    mockRegenerationIpc({ notesOk: false })
+    const missing = displayed(await guardRegeneratePostProcess(3, 'character_cards', projectPath, projectSession))
+    expect(missing).toMatchObject({ ok: false })
+    expect(missing.message).toContain('章节剧情要点')
+    expect(missing.message).toContain('无法更新角色状态')
+
+    mockRegenerationIpc({ notesOk: null })
+    expect(displayed(await guardRegeneratePostProcess(3, 'character_cards', projectPath, projectSession))).toMatchObject({ ok: false })
+
+    mockRegenerationIpc({ notesOk: true })
+    expect(displayed(await guardRegeneratePostProcess(3, 'character_cards', projectPath, projectSession))).toMatchObject({ ok: true })
+  })
+
+  it('character state refuses missing chapter plot notes in the shown interface language', async () => {
+    useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'en-US' })
+    mockRegenerationIpc({ notesOk: false })
+
+    const result = displayed(await guardRegeneratePostProcess(3, 'character_cards', projectPath, projectSession))
+
+    expect(result.ok).toBe(false)
+    expect(result.message).toContain('Regenerate the notes first.')
+  })
+
+  it('unfinalized chapters are refused before either regeneration', async () => {
+    mockRegenerationIpc({ finalized: false })
+    expect(displayed(await guardRegeneratePostProcess(3, 'chapter_notes', projectPath, projectSession)))
+      .toMatchObject({ ok: false, message: expect.stringContaining('无法重新生成章节剧情要点') })
+    expect(displayed(await guardRegeneratePostProcess(3, 'character_cards', projectPath, projectSession)))
+      .toMatchObject({ ok: false, message: expect.stringContaining('无法重新生成角色状态更新') })
   })
 })
 

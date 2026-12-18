@@ -38,6 +38,10 @@ import {
   workflowResourceClaimsConflict,
   type WorkflowResourceKind,
 } from '../shared/workflow-resource-claims'
+import {
+  REGENERABLE_FINALIZATION_STEP_KEYS,
+  type RegenerableFinalizationStepKey,
+} from '../shared/finalization-step-error'
 import type { FrozenWritingSkillSnapshot } from '../services/agent/writing-skill-bindings'
 import { freezeWritingSkillsSnapshot } from '../services/agent/writing-skill-bindings'
 import { finalizationGap, stoppedBatchGap, type FinalizeOutcome } from '../shared/finalization-gap'
@@ -120,7 +124,7 @@ export interface WorkflowRun {
   finalizeOutcome?: FinalizeOutcome
   revisionAllSkipped?: boolean
   followUpCycleId?: string
-  postProcessRegeneration?: { chapterNumber: number }
+  postProcessRegeneration?: { chapterNumber: number; stepKeys?: RegenerableFinalizationStepKey[] }
 }
 
 export type WorkflowType =
@@ -200,7 +204,7 @@ export interface WorkflowDefinition {
   backgroundNotice?: BackgroundNotice
   withoutWritingSkills?: true
   followUpCycleId?: string
-  postProcessRegeneration?: { chapterNumber: number }
+  postProcessRegeneration?: { chapterNumber: number; stepKeys?: RegenerableFinalizationStepKey[] }
 }
 
 function isCurrentWorkflowSession(
@@ -388,10 +392,17 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
     const chapterWordsTarget = normalizeChapterWordsTarget(definition.chapterWordsTarget)
     const resourceKeys = normalizeWorkflowResourceKeys(definition.resourceKeys)
     const readResourceKeys = normalizeWorkflowResourceKeys(definition.readResourceKeys)
-    const postProcessRegeneration = definition.postProcessRegeneration
-      && Number.isSafeInteger(definition.postProcessRegeneration.chapterNumber)
-      && definition.postProcessRegeneration.chapterNumber > 0
-      ? { chapterNumber: definition.postProcessRegeneration.chapterNumber }
+    const regeneration = definition.postProcessRegeneration
+    const regenerationStepKeys = regeneration && Array.isArray(regeneration.stepKeys)
+      && regeneration.stepKeys.length > 0
+      && new Set(regeneration.stepKeys).size === regeneration.stepKeys.length
+      && regeneration.stepKeys.every(stepKey => (REGENERABLE_FINALIZATION_STEP_KEYS as readonly string[]).includes(stepKey))
+      ? [...regeneration.stepKeys]
+      : undefined
+    const postProcessRegeneration = regeneration
+      && Number.isSafeInteger(regeneration.chapterNumber)
+      && regeneration.chapterNumber > 0
+      ? { chapterNumber: regeneration.chapterNumber, ...(regenerationStepKeys ? { stepKeys: regenerationStepKeys } : {}) }
       : undefined
     const writingLanguage = resolveWritingLanguage(currentProject?.novelConfig.writingLanguage)
     const uiLocale = definition.uiLocale ?? useLocaleStore.getState().locale

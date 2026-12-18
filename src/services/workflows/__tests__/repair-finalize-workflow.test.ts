@@ -568,17 +568,22 @@ describe('createRegeneratePostProcessWorkflow', () => {
     return invoke
   }
 
-  it('只在当前定稿上按顺序重跑两步，并带上本次运行的重新生成令牌与旧结果保留标记', async () => {
+  it.each([
+    ['chapter_notes', '第 3 章 · 重新生成章节剧情要点', 'chapter.regenerate-chapter-notes', '第3章章节剧情要点已重新生成', '章节剧情要点'],
+    ['character_cards', '第 3 章 · 重新生成角色状态更新', 'chapter.regenerate-character-state', '第3章角色状态更新已重新生成', '角色状态更新'],
+  ] as const)('只重跑所选步骤 %s，并带上本次运行的重新生成令牌与旧结果保留标记', async (
+    stepKey, title, stepNameKey, completeMessage, stepLabel,
+  ) => {
     useLocaleStore.setState({ locale: 'zh-CN' })
     installFinalizedSource()
-    const workflow = createRegeneratePostProcessWorkflow(3, PROJECT_PATH, PROJECT_SESSION)
+    const workflow = createRegeneratePostProcessWorkflow(3, PROJECT_PATH, PROJECT_SESSION, stepKey)
     expect(workflow).toMatchObject({
-      title: '第 3 章 · 重新生成要点和角色状态',
-      postProcessRegeneration: { chapterNumber: 3 },
+      title,
+      postProcessRegeneration: { chapterNumber: 3, stepKeys: [stepKey] },
       resourceKeys: ['chapter:3', 'character-roster', 'continuity', 'chapter-summary'],
       readResourceKeys: ['novel-config', 'architecture', 'blueprints'],
-      steps: [{ name: { key: 'chapter.regenerate-post-process' } }],
-      onComplete: { mode: 'open', message: '第3章要点和角色状态已重新生成' },
+      steps: [{ name: { key: stepNameKey } }],
+      onComplete: { mode: 'open', message: completeMessage },
     })
     const activity: string[] = []
     const step = workflow.steps[0]!
@@ -593,26 +598,32 @@ describe('createRegeneratePostProcessWorkflow', () => {
       draftId: 17,
       finalizedSource: finalizedSource('已定稿正文').snapshot.source,
       onlyFailed: true,
-      stepKeys: ['chapter_notes', 'character_cards'],
+      stepKeys: [stepKey],
       regenerationToken: 'repair-finalize-run',
       retainPreviousResults: true,
       chapterEntities: ['林舟'],
     })])
     expect(postProcess.params[0]!.retryInvalidResult).toBeUndefined()
-    ;(postProcess.params[0]!.onStepStart as (label: string) => void)('章节剧情要点')
-    expect(activity).toEqual(['第 3 章 · 章节剧情要点'])
+    expect(postProcess.params[0]!.sourceLabel).toContain(stepLabel)
+    ;(postProcess.params[0]!.onStepStart as (label: string) => void)(stepLabel)
+    expect(activity).toEqual([`第 3 章 · ${stepLabel}`])
   })
 
-  it('任一步失败：说明哪一步失败，并说明之前的结果仍保留', async () => {
+  it.each([
+    ['chapter_notes', '章节剧情要点', true, false],
+    ['character_cards', '角色状态更新', false, true],
+  ] as const)('只重跑 %s 时失败：只说明这一步，之前的结果仍保留', async (
+    stepKey, stepLabel, characterOk, notesOk,
+  ) => {
     useLocaleStore.setState({ locale: 'zh-CN' })
     installFinalizedSource()
-    postProcess.execute.mockResolvedValue(postProcessStatus(false, true))
-    const workflow = createRegeneratePostProcessWorkflow(3, PROJECT_PATH, PROJECT_SESSION)
+    postProcess.execute.mockResolvedValue(postProcessStatus(characterOk, notesOk))
+    const workflow = createRegeneratePostProcessWorkflow(3, PROJECT_PATH, PROJECT_SESSION, stepKey)
     const step = workflow.steps[0]!
     await expect(step.executor(
       { ...step, id: 'regenerate-failed-step', status: 'running', logs: [] },
       context(),
       callbacks(),
-    )).rejects.toThrow('重新生成失败：角色状态更新。之前的结果仍保留。')
+    )).rejects.toThrow(`重新生成失败：${stepLabel}。之前的结果仍保留。`)
   })
 })

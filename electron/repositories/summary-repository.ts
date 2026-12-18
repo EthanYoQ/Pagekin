@@ -70,6 +70,24 @@ export function freezeFinalizedCharacterSnapshot(db: BetterSqlite3.Database, sou
   db.prepare('INSERT INTO character_identity_proposals(proposal_id,source_key,source_hash,raw_value,candidate_ids_json) VALUES(?,?,?,?,?)')
     .run(`fcs:${source.finalizationId}`, FINALIZED_CHARACTER_SNAPSHOT_KIND, sha256(raw), raw, '[]')
 }
+export function refreshFinalizedCharacterSnapshot(database: BetterSqlite3.Database, identity: FinalizedCharacterContext): void {
+  if (!database.inTransaction) throw new Error('FINALIZED_CHARACTER_TRANSACTION_REQUIRED')
+  if (!hasCharacterIdentitySchema(database)) return
+  const source = readFinalizedSourceFromDb(database, identity.source.draftId)
+  if (!source || !sameSource(source.source, identity.source)) throw new Error('FINALIZED_CHARACTER_SOURCE_CHANGED')
+  if (identity.identityStatus !== 'bound') throw new Error('FINALIZED_CHARACTER_IDENTITY_REQUIRED')
+  const snapshot: FinalizedCharacterSnapshot = { kind: FINALIZED_CHARACTER_SNAPSHOT_KIND,
+    source: structuredClone(identity.source), identityRevision: identity.identityRevision,
+    characters: identity.characters.map(({ characterId, displayNameSnapshot, aliases }) => ({
+      characterId, displayNameSnapshot, aliases: [...aliases],
+    })) }
+  const raw = JSON.stringify(snapshot)
+  database.prepare(`INSERT INTO character_identity_proposals(proposal_id,owner_character_id,source_key,source_hash,raw_value,candidate_ids_json)
+    VALUES(?,NULL,?,?,?,'[]')
+    ON CONFLICT(proposal_id) DO UPDATE SET source_key=excluded.source_key,source_hash=excluded.source_hash,
+      raw_value=excluded.raw_value,candidate_ids_json=excluded.candidate_ids_json`)
+    .run(`fcs:${identity.source.finalizationId}`, FINALIZED_CHARACTER_SNAPSHOT_KIND, sha256(raw), raw)
+}
 
 function normalizedFacts(value: unknown, chapterNumber: number): FinalizedContinuityFact[] {
   if (!Array.isArray(value) || value.length > 12) throw new Error('CONTINUITY_FACTS_INVALID')
@@ -514,7 +532,8 @@ export class SummaryRepository {
     return currentCharacterStateCandidateRow(db, draftId)?.projectionGeneration
   }
 
-  static readFinalizedCharacterContext(draftId: number, scope: ProjectEpoch, database = getProjectDb()): FinalizedCharacterContext {
+  static readFinalizedCharacterContext(draftId: number, scope: ProjectEpoch, database = getProjectDb(),
+    options: { currentIdentity?: boolean } = {}): FinalizedCharacterContext {
     if (!database || !scope.projectId?.trim() || !scope.epoch?.trim()) throw new Error('FINALIZED_CHARACTER_SCOPE_REQUIRED')
     const db = database
     return db.transaction(() => {
@@ -523,18 +542,28 @@ export class SummaryRepository {
       const latest = db.prepare("SELECT id,version FROM drafts WHERE chapter_number=? AND status='finalized' ORDER BY version DESC,id DESC LIMIT 1")
         .get(source.source.chapterNumber) as { id: number; version: number } | undefined
       if (!latest || latest.id !== draftId) throw new Error('FINALIZED_CHARACTER_SOURCE_CHANGED')
-      const frozen = readFrozenCharacterSnapshot(db, source.source)
-      const characters = (frozen?.characters ?? []).map(character => {
+      const currentIdentity = options.currentIdentity === true && hasCharacterIdentitySchema(db)
+      const frozen = currentIdentity ? null : readFrozenCharacterSnapshot(db, source.source)
+      const identityRevision = currentIdentity
+        ? db.prepare("SELECT revision FROM character_identity_meta WHERE id='main'").pluck().get() as number
+        : frozen?.identityRevision ?? 0
+      const charactersRefs = currentIdentity
+        ? (db.prepare('SELECT character_id,name FROM characters WHERE retired=0 ORDER BY character_id').all() as { character_id: string; name: string }[])
+          .map(row => ({ characterId: row.character_id, displayNameSnapshot: row.name,
+            aliases: (db.prepare('SELECT DISTINCT name FROM character_aliases WHERE character_id=? AND valid_from<=? AND (valid_through IS NULL OR valid_through>=?) ORDER BY name')
+              .all(row.character_id, identityRevision, identityRevision) as { name: string }[]).map(alias => alias.name) }))
+        : frozen?.characters ?? []
+      const characters = charactersRefs.map(character => {
         const row = db.prepare('SELECT * FROM characters WHERE character_id=? AND retired=0').get(character.characterId) as Record<string, unknown> | undefined
         if (!row) throw new Error('FINALIZED_CHARACTER_ID_RETIRED')
         return { ...structuredClone(character), fields: CHARACTER_STATE_TEXT_FIELDS.map(field => stateSnapshot(row, field, scope)) }
       })
       const known = new Set(characters.map(character => character.characterId))
-      const authorRelations = frozen ? (db.prepare(`SELECT r.source_character_id AS sourceId,r.target_character_id AS targetId,c.name AS targetName,r.relation
+      const authorRelations = frozen || currentIdentity ? (db.prepare(`SELECT r.source_character_id AS sourceId,r.target_character_id AS targetId,c.name AS targetName,r.relation
         FROM character_relationships r JOIN characters c ON c.character_id=r.target_character_id WHERE c.retired=0 ORDER BY r.relationship_id`).all() as FinalizedAuthorRelation[])
         .filter(relation => known.has(relation.sourceId) && known.has(relation.targetId)) : []
       return { projectId: scope.projectId, epoch: scope.epoch, source: source.source, content: source.content, projectionGeneration: source.projectionGeneration,
-        identityRevision: frozen?.identityRevision ?? 0, identityStatus: frozen ? 'bound' as const : 'legacy' as const,
+        identityRevision, identityStatus: frozen || currentIdentity ? 'bound' as const : 'legacy' as const,
         sourceOrder: { continuityEpoch: `${scope.projectId}:${source.projectionGeneration}`, chapterNumber: source.source.chapterNumber,
           authoritativeFinalizationRevision: latest.version }, characters, authorRelations }
     })()

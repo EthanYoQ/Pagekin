@@ -335,6 +335,7 @@ export interface RunFinalizePostProcessParams {
   project: { path: string }
   chapterNumber: number
   chapterTitle: string
+  draftContent?: string
   draftId: number
   sourceLabel: string
   finalizedSource: FinalizedSourceIdentity

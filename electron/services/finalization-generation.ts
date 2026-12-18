@@ -8,7 +8,7 @@ import { GenerationRunRepository, textHash, type DurableGenerationRun } from '..
 import { runIndexOf } from '../repositories/generation-run-index'
 import { finalizationSlotClick, finalizationSlotKey, readFinalizationGenerationContext, finalizationNotesBaseline } from './finalization-generation-source'
 import { isFinalizedProposalOutdated } from '../repositories/finalized-character-state-helpers'
-import { SummaryRepository } from '../repositories/summary-repository'
+import { SummaryRepository, refreshFinalizedCharacterSnapshot } from '../repositories/summary-repository'
 import { BlueprintRepository } from '../repositories/blueprint-repository'
 import { parseDependencies } from '../repositories/draft-repository'
 import { reopenedFinal } from '../../src/shared/chapter-reopen'
@@ -172,6 +172,7 @@ export class FinalizationGeneration {
       } else {
         const characterProof = proveFinalizedCharacterGeneration(this.db, this.runs, this.projectId, handle, reference)
         const regenerated = this.wasRegenerated(context.slot)
+        if (regenerated && context.identity.identityStatus === 'bound') refreshFinalizedCharacterSnapshot(this.db, context.identity)
         const applied = SummaryRepository.commitFinalizedCharacterStates(characterProof.context, characterProof.response, this.db, this.transferOrigin(),
           { replacePending: regenerated })
         const batch = characterProof.response.unresolved.some(item => item.displayName.trim())

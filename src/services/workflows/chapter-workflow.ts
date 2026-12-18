@@ -20,6 +20,7 @@ import type { FinalizeOutcome } from '../../shared/finalization-gap'
 import { FINALIZE_POST_PROCESS_KEY } from './stage-notice'
 import { postProcessStepName } from '../../shared/run-step-names'
 import type { BlueprintBridge } from '../../shared/blueprint-bridge-fields'
+import type { RegenerableFinalizationStepKey } from '../../shared/finalization-step-error'
 
 export type { DraftStatus }
 
@@ -526,9 +527,11 @@ export function createRegeneratePostProcessWorkflow(
   chapterNumber: number,
   projectPath: string,
   sourceProjectSession: ProjectSessionContext,
+  stepKey: RegenerableFinalizationStepKey,
 ): WorkflowDefinition {
   const uiLocale = chapterWorkflowLocale()
   const text = (zhCNText: string, enUSText: string, jaJPText: string) => localize(uiLocale, zhCNText, enUSText, jaJPText)
+  const notes = stepKey === 'chapter_notes'
   return {
     type: 'chapter_creation',
     projectPath,
@@ -536,15 +539,21 @@ export function createRegeneratePostProcessWorkflow(
     uiLocale,
     ...finalizeResourceClaims(chapterNumber),
     withoutWritingSkills: true,
-    postProcessRegeneration: { chapterNumber },
-    title: text(
-      `第 ${chapterNumber} 章 · 重新生成要点和角色状态`,
-      `Chapter ${chapterNumber} · Regenerate notes and character state`,
-      `第 ${chapterNumber} 章・要点とキャラクター状態を再生成`,
-    ),
+    postProcessRegeneration: { chapterNumber, stepKeys: [stepKey] },
+    title: notes
+      ? text(
+        `第 ${chapterNumber} 章 · 重新生成章节剧情要点`,
+        `Chapter ${chapterNumber} · Regenerate chapter plot notes`,
+        `第 ${chapterNumber} 章・プロット要点を再生成`,
+      )
+      : text(
+        `第 ${chapterNumber} 章 · 重新生成角色状态更新`,
+        `Chapter ${chapterNumber} · Regenerate character state update`,
+        `第 ${chapterNumber} 章・キャラクター状態の更新を再生成`,
+      ),
     steps: [
       {
-        name: { key: 'chapter.regenerate-post-process' },
+        name: { key: notes ? 'chapter.regenerate-chapter-notes' : 'chapter.regenerate-character-state' },
         executor: async (_step, context, callbacks) => {
           const { useProjectStore } = await import('../../stores/project-store')
           const { ipc } = await import('../ipc-client')
@@ -591,13 +600,19 @@ export function createRegeneratePostProcessWorkflow(
             draftContent: full.content,
             draftId: draftMeta.id,
             finalizedSource: finalizedSource.snapshot.source,
-            sourceLabel: text(
-              `第${chapterNumber}章定稿（重新生成）`,
-              `Chapter ${chapterNumber} finalized manuscript (regenerated)`,
-              `第${chapterNumber}章定稿（再生成）`,
-            ),
+            sourceLabel: notes
+              ? text(
+                `第${chapterNumber}章定稿（重新生成章节剧情要点）`,
+                `Chapter ${chapterNumber} finalized manuscript (regenerating chapter plot notes)`,
+                `第${chapterNumber}章定稿（プロット要点を再生成）`,
+              )
+              : text(
+                `第${chapterNumber}章定稿（重新生成角色状态更新）`,
+                `Chapter ${chapterNumber} finalized manuscript (regenerating character state)`,
+                `第${chapterNumber}章定稿（キャラクター状態の更新を再生成）`,
+              ),
             onlyFailed: true,
-            stepKeys: ['chapter_notes', 'character_cards'],
+            stepKeys: [stepKey],
             chapterEntities,
             regenerationToken: context.runId,
             retainPreviousResults: true,
@@ -616,11 +631,11 @@ export function createRegeneratePostProcessWorkflow(
             projectSession,
           })
           const failedSteps = Object.entries(status.steps)
-            .filter(([key, result]) => ['chapter_notes', 'character_cards'].includes(key) && !result.ok)
+            .filter(([key, result]) => key === stepKey && !result.ok)
           if (failedSteps.length > 0) {
             const errorLocale = errorLocaleForRun(uiLocale, currentInterfaceLocale())
             const labels = failedSteps.map(([key, result]) => postProcessStepName(errorLocale, key, result)).join(errorLocale === 'en-US' ? ', ' : '、')
-            throw authorError(errorLocale, { note: writtenNote(localize(errorLocale,
+            throw authorError(errorLocale, { note: writtenNote(text(
               `重新生成失败：${labels}。之前的结果仍保留。`,
               `Regeneration failed: ${labels}. The previous results are still in place.`,
               `再生成に失敗しました（${labels}）。前回の結果は残っています。`,
@@ -631,11 +646,17 @@ export function createRegeneratePostProcessWorkflow(
     ],
     onComplete: {
       mode: 'open',
-      message: text(
-        `第${chapterNumber}章要点和角色状态已重新生成`,
-        `Chapter ${chapterNumber} notes and character state regenerated`,
-        `第${chapterNumber}章の要点とキャラクター状態を再生成しました`,
-      ),
+      message: notes
+        ? text(
+          `第${chapterNumber}章章节剧情要点已重新生成`,
+          `Chapter ${chapterNumber} chapter plot notes regenerated`,
+          `第${chapterNumber}章のプロット要点を再生成しました`,
+        )
+        : text(
+          `第${chapterNumber}章角色状态更新已重新生成`,
+          `Chapter ${chapterNumber} character state update regenerated`,
+          `第${chapterNumber}章のキャラクター状態の更新を再生成しました`,
+        ),
     },
   }
 }

@@ -11,6 +11,7 @@ export interface FinalizationGenerationSlot {
 export interface FinalizationGenerationContext {
   slot: FinalizationGenerationSlot
   identity: FinalizedCharacterContext
+  refreshCharacterIdentity?: true
   chapterTitle: string
   chapterEntities: string[]
   writingLanguage: WritingLanguage
