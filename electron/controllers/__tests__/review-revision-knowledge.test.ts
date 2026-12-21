@@ -7,16 +7,29 @@ import type { MaterialDecisionReceipt } from '../../../src/shared/generation-own
 import type { ReviewRevisionOperation } from '../../../src/shared/review-revision-generation'
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>
-const mocks = vi.hoisted(() => ({ handlers: new Map<string, Handler>(), globalRoot: '', beforeUpgrade: false,
+const mocks = vi.hoisted(() => ({ handlers: new Map<string, Handler>(), globalRoot: '', beforeUpgrade: false, legacyBinding: false,
   embedding: null as null | { protocol: 'openai'; model: { provider: string; baseUrl: string; modelName: string; apiKey: string } }, rerank: { kind: 'none', reason: 'not-configured' } as object }))
 vi.mock('electron', () => ({ ipcMain: { handle: (channel: string, handler: Handler) => mocks.handlers.set(channel, handler) } }))
 vi.mock('../../services/app-data-locator', async importOriginal => ({ ...await importOriginal<typeof import('../../services/app-data-locator')>(), getGlobalDataRoot: () => mocks.globalRoot }))
 vi.mock('../kb-controller', () => ({ getEmbeddingConfig: () => mocks.embedding, getRerankConfig: () => mocks.rerank }))
+vi.mock('../../services/generation-source-binding', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../services/generation-source-binding')>()
+  return { ...actual, buildGenerationSourceBinding: (
+    deps: Parameters<typeof actual.buildGenerationSourceBinding>[0],
+    input: Parameters<typeof actual.buildGenerationSourceBinding>[1],
+    verbatimModelName?: boolean) => {
+      const result = actual.buildGenerationSourceBinding(mocks.legacyBinding
+        ? { ...deps, readBuiltinExpressionConstraints: undefined } : deps, input, verbatimModelName)
+      if (mocks.legacyBinding) delete (result.binding.sourceManifest as Record<string, unknown>).expressionConstraints
+      return result
+    } }
+})
 vi.mock('../../../src/shared/knowledge-query', async importOriginal => {
   const original = await importOriginal<typeof import('../../../src/shared/knowledge-query')>()
   return { ...original, reviewKnowledgeQuery: (materials: Parameters<typeof original.reviewKnowledgeQuery>[0]) =>
     mocks.beforeUpgrade ? null : original.reviewKnowledgeQuery(materials) }
 })
+import { promptCatalog, saveCustomPrompt, deleteCustomPrompt } from '../../../src/services/prompt-templates'
 import { registerGenerationController } from '../generation-controller'
 import { registerDatabaseController } from '../db-controller'
 import { ModelExecutionLeaseRegistry } from '../../services/model-execution-lease'
@@ -75,6 +88,17 @@ function launchApp() {
   vi.stubGlobal('window', { aiNovelAPI: { on: () => () => {}, invoke: async (channel: string, ...args: unknown[]) => {
     if (closed || closeAt === channel) { closed = true; announceClosed(); return new Promise(() => {}) }
     if (channel in stubs) return stubs[channel]
+    if (channel === 'prompt:save-global') {
+      const template = args[0] as { key: string; writingLanguage: string }
+      const target = globalPromptPath(template.key, template.writingLanguage)
+      fs.mkdirSync(path.dirname(target), { recursive: true })
+      fs.writeFileSync(target, JSON.stringify(template, null, 2))
+      return { success: true }
+    }
+    if (channel === 'prompt:delete-global') {
+      fs.rmSync(globalPromptPath(args[0] as string, args[1] as string), { force: true })
+      return { success: true }
+    }
     beforeInvoke(channel)
     if (channel.startsWith('review-revision:commit-')) saveAgain = () => mocks.handlers.get(channel)!({ sender }, ...args)
     const result = await mocks.handlers.get(channel)!({ sender }, ...args)
@@ -185,43 +209,47 @@ const PROMPTS: Record<ReviewRevisionOperation, string> = {
   'refine-from-review': 'c16eaf4487b38f28347a109ab8d35cc2c516fb513fd5c180adb5a56449494537',
 }
 
-const disabledConstraint = { key: 'expression_constraint_empty_summary', writingLanguage: 'zh-CN',
+const disabledConstraint = { key: 'expression_constraint_empty_summary', writingLanguage: 'zh-CN' as const,
   name: '避免空泛总结', description: '运行开始后才改的约束', variables: {}, enabled: false,
   content: '运行开始后才改的约束。' }
-const constraintFile = () => path.join(mocks.globalRoot, 'prompts', `${disabledConstraint.key}.zh-CN.json`)
+const globalPromptPath = (key: string, language: string) => path.join(mocks.globalRoot, 'prompts', `${key}.${language}.json`)
+const constraintFile = () => globalPromptPath(disabledConstraint.key, 'zh-CN')
 
 describe('升级前开出的审修运行，恢复后提示词一字不变（#1312）', () => {
-  it('升级前提示词与恢复后逐字相同，运行开始后改过的约束不进入恢复请求', async () => {
-    const operation = 'refine-draft', globalStub = stubs['prompt:load-global']
+  it('升级前清单没有约束字段；恢复时改过的约束被挡下，撤销后提示词逐字相同', async () => {
+    const operation = 'refine-draft'
     mocks.beforeUpgrade = true
+    mocks.legacyBinding = true
     await finish(operation)
     const preUpgradePrompt = sentPrompt()
     expect(preUpgradePrompt).toContain('【表达约束】')
 
     await stopAt(operation, 'generation:execute')
-    const originalConstraints = structuredClone(manifest().expressionConstraints)
-    expect(originalConstraints).toBeDefined()
+    expect(manifest().expressionConstraints).toBeUndefined()
     const before = savedCount()
-    fs.mkdirSync(path.dirname(constraintFile()), { recursive: true })
-    fs.writeFileSync(constraintFile(), JSON.stringify(disabledConstraint))
-    stubs['prompt:load-global'] = { templates: [disabledConstraint], diagnostics: [] }
+    mocks.legacyBinding = false
+    mocks.beforeUpgrade = false
+    reopenApp()
     try {
-      mocks.beforeUpgrade = false
-      reopenApp()
+      await expect(saveCustomPrompt(disabledConstraint)).resolves.toBe(true)
+      expect(fs.existsSync(constraintFile())).toBe(true)
+      const listing = await promptCatalog.list(undefined, 'zh-CN')
+      expect(listing.prompts.find(item => item.template.key === disabledConstraint.key)).toMatchObject({
+        source: 'global', template: { enabled: false, content: disabledConstraint.content } })
+
       const error = await resume().then(() => undefined, (caught: unknown) => caught)
       expect(displayedErrorMessage(shown('zh-CN'), error)).toBe('没有保存，原稿中途被改过。请打开当前稿再试。')
       expect(requests).toHaveLength(0)
       expect(savedCount()).toBe(before)
 
-      fs.rmSync(constraintFile())
-      stubs['prompt:load-global'] = globalStub
-      getProjectDb()!.prepare("UPDATE generation_runs SET binding_json=json_set(binding_json,'$.sourceManifest.expressionConstraints',json(?)) WHERE run_id=?")
-        .run(JSON.stringify(originalConstraints), handle!.runId)
+      await expect(deleteCustomPrompt(disabledConstraint.key, 'zh-CN')).resolves.toBe(true)
+      expect((await promptCatalog.list(undefined, 'zh-CN')).prompts.find(item => item.template.key === disabledConstraint.key))
+        .toMatchObject({ source: 'builtin' })
       await resume()
       expect(sentPrompt()).toBe(preUpgradePrompt)
       expect(sentPrompt()).not.toContain(disabledConstraint.content)
     } finally {
-      stubs['prompt:load-global'] = globalStub
+      mocks.legacyBinding = false
       if (fs.existsSync(constraintFile())) fs.rmSync(constraintFile())
     }
   })

@@ -931,6 +931,23 @@ describe('expression constraint source snapshots', () => {
         expect(binding.sourceManifest.promptKeys).toEqual(['draft']);
     });
 
+    it('discovers a dotted custom key from the canonical filename grammar', () => {
+        const f = constraintFixture();
+        put(f.deps.globalDataRoot, 'prompts/expression_constraint_user.v1.zh-CN.json',
+            JSON.stringify(customConstraint('expression_constraint_user.v1', '带点号的自定义约束。')));
+        const binding = f.build().binding;
+        expect(constraintsOf(binding).assets.map(item => item.key)).toEqual([constraintKey, 'expression_constraint_user.v1']);
+        expect(constraintsOf(binding).text).toContain('带点号的自定义约束。');
+    });
+
+    it('rejects an unsuffixed legacy constraint filename', () => {
+        const f = constraintFixture();
+        put(f.deps.globalDataRoot, 'prompts/expression_constraint_user_legacy.json',
+            JSON.stringify(customConstraint('expression_constraint_user_legacy', '旧格式约束。')));
+        expect(f.build).toThrow(GenerationPromptInvalidError);
+        expect(f.build).toThrow(expect.objectContaining({ file: 'expression_constraint_user_legacy.json' }));
+    });
+
     it('hashes raw override bytes and detects post-run content and enablement edits on recovery', () => {
         const f = constraintFixture();
         const bytes = JSON.stringify(enabledGlobalConstraint);
@@ -959,6 +976,7 @@ describe('expression constraint source snapshots', () => {
         f.input.operation = 'review-chapter';
         put(f.deps.globalDataRoot, constraintPath, '{损坏的约束');
         put(f.deps.projectStorageRoot, 'prompts/expression_constraint_user_broken.zh-CN.json', '{损坏的自定义约束');
+        put(f.deps.projectStorageRoot, 'prompts/expression_constraint_user_legacy.json', '{}');
         const binding = f.build().binding;
         expect(reader).not.toHaveBeenCalled();
         expect(binding.sourceManifest).not.toHaveProperty('expressionConstraints');

@@ -82,6 +82,21 @@ describe('global prompt app-data persistence', () => {
     })
   })
 
+  it('treats whitespace-only global constraint files as deleted overrides', async () => {
+    const promptsDirectory = path.join(velaHome, 'prompts')
+    fs.mkdirSync(promptsDirectory, { recursive: true })
+    fs.writeFileSync(path.join(promptsDirectory, 'expression_constraint_empty_summary.zh-CN.json'), '  \r\n', 'utf8')
+    fs.writeFileSync(path.join(promptsDirectory, 'draft.zh-CN.json'), '', 'utf8')
+    fs.writeFileSync(path.join(promptsDirectory, 'valid.zh-CN.json'), JSON.stringify({
+      key: 'valid', writingLanguage: 'zh-CN', content: 'still available',
+    }), 'utf8')
+
+    await expect(handler('prompt:load-global')({})).resolves.toEqual({
+      templates: [{ key: 'valid', writingLanguage: 'zh-CN', content: 'still available' }],
+      diagnostics: [],
+    })
+  })
+
   it('reports a missing language marker for a localized prompt filename', async () => {
     const promptsDirectory = path.join(velaHome, 'prompts')
     fs.mkdirSync(promptsDirectory, { recursive: true })

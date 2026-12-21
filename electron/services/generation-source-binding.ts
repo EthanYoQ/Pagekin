@@ -40,6 +40,7 @@ import { plotOutlinePolicy, plotOutlineExpected, plotOutlineConfirmedPrefix, typ
 import { BLUEPRINT_BRIDGE_FIELDS } from '../../src/shared/blueprint-bridge-fields';
 import { BUILTIN_EXPRESSION_CONSTRAINT_KEYS, isExpressionConstraintKey, renderExpressionConstraintBlock } from '../../src/shared/expression-constraints';
 import type { PromptTemplate } from '../../src/services/builtin-prompt-templates';
+import { parsePromptKey } from '../../src/shared/prompt-key';
 export type SafeGenerationModelReceipt = Omit<ModelExecutionLeaseReceipt, 'leaseId' | 'createdAt' | 'expiresAt'>;
 export interface GenerationSourceBindingInput {
     plotOutlineSource?: PlotOutlineSource;
@@ -574,11 +575,17 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
                 fail('GENERATION_ASSET_UNSAFE');
             for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
                 if (entry.isDirectory() || !entry.name.endsWith('.json')) continue;
-                const parsedName = /^(.+?)(?:\.(zh-CN|en-US))?\.json$/.exec(entry.name);
-                if (!parsedName || (parsedName[2] ?? 'zh-CN') !== facts.language || !isExpressionConstraintKey(parsedName[1]!))
+                const parsedName = /^(.+)\.(zh-CN|en-US)\.json$/.exec(entry.name);
+                const legacyKey = entry.name.slice(0, -'.json'.length);
+                if (!parsedName) {
+                    if (isExpressionConstraintKey(legacyKey))
+                        throw new GenerationPromptInvalidError(entry.name);
                     continue;
-                if (!/^[A-Za-z0-9_-]{1,128}$/.test(parsedName[1]!)) fail('GENERATION_ASSET_ID_INVALID');
-                files.push({ scope, root, relative: `prompts/${entry.name}`, key: parsedName[1]! });
+                }
+                const key = parsedName[1]!;
+                if (parsedName[2] !== facts.language || !isExpressionConstraintKey(key)) continue;
+                if (!parsePromptKey(key)) fail('GENERATION_ASSET_ID_INVALID');
+                files.push({ scope, root, relative: `prompts/${entry.name}`, key });
             }
         }
         return files.sort((left, right) => compareCodeUnit(`${left.scope}:${left.relative}`, `${right.scope}:${right.relative}`));
@@ -623,8 +630,10 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
     if (frozenExpressionConstraints)
         for (const winner of frozenExpressionConstraints.winners)
             assets.push({ scope: `expression-constraint:${winner.scope}`, identity: `expression-constraint:${winner.key}:${facts.language}`, hash: winner.hash });
-    if (frozenExpressionConstraints && editorInlineInput && importPrompts.edit_selected_text)
-        importPrompts.edit_selected_text.appliedExpressionConstraints = frozenExpressionConstraints.text;
+    const inlineTemplateResolved = !input.editorInlineContext
+        || Object.hasOwn(input.editorInlineContext.template, 'appliedExpressionConstraints');
+    if (editorInlineInput && importPrompts.edit_selected_text && inlineTemplateResolved)
+        importPrompts.edit_selected_text.appliedExpressionConstraints = frozenExpressionConstraints?.text ?? '';
     const bindingsBytes = observe(deps.projectStorageRoot, 'writing-skills.json', true);
     const bindings = bindingsBytes ? JSON.parse(bindingsBytes.toString('utf8')) : { version: 1, bindings: {} };
     if (bindings.version !== 1 || !bindings.bindings || typeof bindings.bindings !== 'object' || Array.isArray(bindings.bindings))

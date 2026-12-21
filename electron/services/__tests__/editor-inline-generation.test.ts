@@ -495,13 +495,21 @@ const putInlineConstraint = (f: ReturnType<typeof fixture>, constraint = enabled
  fs.mkdirSync(path.dirname(target), { recursive: true })
  fs.writeFileSync(target, JSON.stringify(constraint))
 }
-const inlineTask = (action: 'refine' | 'continue' | 'batch-instruct', filePath?: string) => {
+const putInjectedInlineTemplate = (f: ReturnType<typeof fixture>, injected: string) => {
+ const target = path.join(f.deps.projectStorageRoot, 'prompts/edit_selected_text.zh-CN.json')
+ fs.mkdirSync(path.dirname(target), { recursive: true })
+ fs.writeFileSync(target, JSON.stringify({ key: 'edit_selected_text', writingLanguage: 'zh-CN',
+  content: '固定作者模板 {{edit_instruction}}：{{selected_text}}', systemRole: '写作助手', appliedExpressionConstraints: injected }))
+}
+const inlineTask = (action: 'refine' | 'continue' | 'batch-instruct', filePath?: string, injected?: string) => {
  const f = fixture()
  f.deps.readBuiltinExpressionConstraints = inlineReader
  putInlineConstraint(f)
+ if (injected) putInjectedInlineTemplate(f, injected)
  const editorInput = action === 'batch-instruct' ? { ...batchInput, ...(filePath ? { filePath } : {}) }
   : { ...input, action, ...(filePath ? { filePath } : {}) }
- const context = f.owner.beginEditorInline({ ...request, input: editorInput as never, uiActionNonce: `约束-${action}-${filePath ?? ''}` }).context
+ const context = f.owner.beginEditorInline({ ...request, input: editorInput as never,
+  uiActionNonce: `约束-${action}-${filePath ?? ''}-${injected ?? ''}` }).context
  return { context, task: editorInlineTask(context) }
 }
 describe('表达约束冻结与恢复', () => {
@@ -511,8 +519,23 @@ describe('表达约束冻结与恢复', () => {
   expect(inlineTask('continue', 'ai-novel://core/writingStyle').task.messages[1].content).not.toContain('【表达约束】')
   expect(inlineTask('continue', 'drafts/3-1.md').task.messages[1].content).toContain('【表达约束】')
   expect(inlineTask('refine').context.template.appliedExpressionConstraints).toContain('避免空泛总结')
-  expect(inlineTask('batch-instruct').context.template).not.toHaveProperty('appliedExpressionConstraints')
-  expect(inlineTask('continue', 'ai-novel://core/writingStyle').context.template).not.toHaveProperty('appliedExpressionConstraints')
+  expect(inlineTask('batch-instruct').context.template.appliedExpressionConstraints).toBe('')
+  expect(inlineTask('continue', 'ai-novel://core/writingStyle').context.template.appliedExpressionConstraints).toBe('')
+ })
+ it('excluded editor inputs cannot render a persisted injected constraint field', () => {
+  const injected = '【表达约束】\n不该出现的注入约束。'
+  for (const [action, filePath] of [['batch-instruct', undefined], ['continue', 'ai-novel://core/writingStyle']] as const) {
+   const { context, task } = inlineTask(action, filePath, injected)
+   expect(context.template.appliedExpressionConstraints).toBe('')
+   const sent = task.messages.map(message => message.content).join('\n')
+   expect(sent, `${action}:${filePath ?? ''}`).not.toContain('【表达约束】')
+   expect(sent, `${action}:${filePath ?? ''}`).not.toContain('不该出现的注入约束')
+  }
+  const eligible = inlineTask('refine', undefined, injected)
+  expect(eligible.context.template.appliedExpressionConstraints).toContain('避免空泛总结')
+  expect(eligible.context.template.appliedExpressionConstraints).not.toContain('不该出现的注入约束')
+  expect(eligible.task.messages[1].content).toContain('【表达约束】')
+  expect(eligible.task.messages[1].content).not.toContain('不该出现的注入约束')
  })
  it('renders an empty constraint snapshot as absent', () => {
   const f = fixture()

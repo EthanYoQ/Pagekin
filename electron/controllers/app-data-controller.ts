@@ -356,7 +356,9 @@ export function registerAppDataController(): void {
         const candidatePath = path.join(promptsDirectory, entry.name)
         const canonicalPath = fs.realpathSync.native(candidatePath)
         if (!isContainedPath(fs.realpathSync.native(promptsDirectory), canonicalPath)) continue
-        const parsed = JSON.parse(fs.readFileSync(canonicalPath, 'utf8')) as unknown
+        const content = fs.readFileSync(canonicalPath, 'utf8')
+        if (!content.trim()) continue
+        const parsed = JSON.parse(content) as unknown
         if (!isValidPromptTemplate(parsed)) throw new Error('PROMPT_TEMPLATE_INVALID')
         const filenameKey = path.basename(entry.name, '.json')
         if (promptFilename(parsed) !== filenameKey) throw new Error('PROMPT_FILENAME_MISMATCH')
