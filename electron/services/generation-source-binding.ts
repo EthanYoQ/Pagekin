@@ -74,7 +74,6 @@ export interface GenerationSourceBindingInput {
     graphGenerationContext?: GraphGenerationContext;
     legacyRosterKey?: string;
     legacyRosterContext?: LegacyRosterGenerationContext;
-    preUpgradeExpressionConstraints?: boolean;
     modelReceipt: SafeGenerationModelReceipt;
     policy: Readonly<Record<string, unknown>>;
     outputContract: string | Readonly<Record<string, unknown>>;
@@ -118,7 +117,6 @@ interface ExpressionConstraintSnapshot {
     text: string;
     assets: readonly { key: string; scope: ConstraintScope; enabled: boolean; hash: string }[];
     winners: readonly ConstraintWinner[];
-    defaultState: boolean;
 }
 interface ConstraintCandidate {
     scope: 'global' | 'project';
@@ -622,11 +620,9 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
         expressionConstraints = { language: facts.language,
             text: renderExpressionConstraintBlock(winners.filter(winner => winner.enabled).map(winner => winner.content), facts.language),
             assets: winners.map(({ key, scope, enabled, hash: winnerHash }) => ({ key, scope, enabled, hash: winnerHash })),
-            winners, defaultState: winners.every(winner => winner.scope === 'builtin' && winner.enabled) };
+            winners };
     }
-    // A run minted before constraints existed has no frozen assets; keep it comparable until an author edit appears.
-    const frozenExpressionConstraints = expressionConstraints && !(input.preUpgradeExpressionConstraints && expressionConstraints.defaultState)
-        ? expressionConstraints : undefined;
+    const frozenExpressionConstraints = expressionConstraints;
     if (frozenExpressionConstraints)
         for (const winner of frozenExpressionConstraints.winners)
             assets.push({ scope: `expression-constraint:${winner.scope}`, identity: `expression-constraint:${winner.key}:${facts.language}`, hash: winner.hash });
@@ -751,9 +747,8 @@ export function rebuildGenerationSourceBinding(deps: GenerationSourceBindingDepe
         fail('GENERATION_SOURCE_MANIFEST_INVALID');
     const receipt = modelReceipt ?? manifest.modelReceipt;
     const modelUnchanged = receipt.modelName === manifest.modelReceipt?.modelName;
-    const preUpgradeExpressionConstraints = !Object.hasOwn(manifest, 'expressionConstraints');
     return buildGenerationSourceBinding(deps, { ...manifest, projectId: previous.projectId, epoch: nextEpoch, modelReceipt: receipt,
-        policy: policy ?? manifest.policy, outputContract: outputContract ?? manifest.outputContract, preUpgradeExpressionConstraints },
+        policy: policy ?? manifest.policy, outputContract: outputContract ?? manifest.outputContract },
         modelUnchanged);
 }
 export function compareGenerationSourceBindings(previous: RunBinding, next: RunBinding): boolean {

@@ -14,15 +14,19 @@ vi.mock('../../services/app-data-locator', async importOriginal => ({ ...await i
 vi.mock('../kb-controller', () => ({ getEmbeddingConfig: () => mocks.embedding, getRerankConfig: () => mocks.rerank }))
 vi.mock('../../services/generation-source-binding', async importOriginal => {
   const actual = await importOriginal<typeof import('../../services/generation-source-binding')>()
+  const legacyDeps = (deps: Parameters<typeof actual.buildGenerationSourceBinding>[0]) =>
+    mocks.legacyBinding ? { ...deps, readBuiltinExpressionConstraints: undefined } : deps
+  const withoutConstraintField = (result: ReturnType<typeof actual.buildGenerationSourceBinding>) => {
+    if (mocks.legacyBinding) delete (result.binding.sourceManifest as Record<string, unknown>).expressionConstraints
+    return result
+  }
   return { ...actual, buildGenerationSourceBinding: (
     deps: Parameters<typeof actual.buildGenerationSourceBinding>[0],
     input: Parameters<typeof actual.buildGenerationSourceBinding>[1],
-    verbatimModelName?: boolean) => {
-      const result = actual.buildGenerationSourceBinding(mocks.legacyBinding
-        ? { ...deps, readBuiltinExpressionConstraints: undefined } : deps, input, verbatimModelName)
-      if (mocks.legacyBinding) delete (result.binding.sourceManifest as Record<string, unknown>).expressionConstraints
-      return result
-    } }
+    verbatimModelName?: boolean) =>
+      withoutConstraintField(actual.buildGenerationSourceBinding(legacyDeps(deps), input, verbatimModelName)),
+    rebuildGenerationSourceBinding: (...args: Parameters<typeof actual.rebuildGenerationSourceBinding>) =>
+      withoutConstraintField(actual.rebuildGenerationSourceBinding(legacyDeps(args[0]), args[1], args[2], args[3], args[4], args[5])) }
 })
 vi.mock('../../../src/shared/knowledge-query', async importOriginal => {
   const original = await importOriginal<typeof import('../../../src/shared/knowledge-query')>()
@@ -216,7 +220,7 @@ const globalPromptPath = (key: string, language: string) => path.join(mocks.glob
 const constraintFile = () => globalPromptPath(disabledConstraint.key, 'zh-CN')
 
 describe('升级前开出的审修运行，恢复后提示词一字不变（#1312）', () => {
-  it('升级前清单没有约束字段；恢复时改过的约束被挡下，撤销后提示词逐字相同', async () => {
+  it('升级前清单没有约束字段；默认状态恢复也被现有来源变化保护挡下', async () => {
     const operation = 'refine-draft'
     mocks.beforeUpgrade = true
     mocks.legacyBinding = true
@@ -245,9 +249,11 @@ describe('升级前开出的审修运行，恢复后提示词一字不变（#131
       await expect(deleteCustomPrompt(disabledConstraint.key, 'zh-CN')).resolves.toBe(true)
       expect((await promptCatalog.list(undefined, 'zh-CN')).prompts.find(item => item.template.key === disabledConstraint.key))
         .toMatchObject({ source: 'builtin' })
-      await resume()
-      expect(sentPrompt()).toBe(preUpgradePrompt)
-      expect(sentPrompt()).not.toContain(disabledConstraint.content)
+      const restoredError = await resume().then(() => undefined, (caught: unknown) => caught)
+      expect(displayedErrorMessage(shown('zh-CN'), restoredError)).toBe('没有保存，原稿中途被改过。请打开当前稿再试。')
+      expect(requests).toHaveLength(0)
+      expect(savedCount()).toBe(before)
+      expect(manifest().expressionConstraints).toBeUndefined()
     } finally {
       mocks.legacyBinding = false
       if (fs.existsSync(constraintFile())) fs.rmSync(constraintFile())

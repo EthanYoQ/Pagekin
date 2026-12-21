@@ -6,6 +6,7 @@ import {
   pruneEmptyOptionalPromptSections,
 } from '../prompt-templates'
 import type { WritingLanguage } from '../../shared/writing-language'
+import { supportsExpressionConstraints } from '../../shared/expression-constraints'
 
 export class BasePromptBuilder {
   protected template: PromptTemplate;
@@ -37,7 +38,7 @@ export class BasePromptBuilder {
       result += `\n\n${heading}\n${taskGuidance.trim()}`
     }
 
-    const constraints = this.template.appliedExpressionConstraints?.trim();
+    const constraints = supportsExpressionConstraints(this.template.key) ? this.template.appliedExpressionConstraints?.trim() : '';
     if (constraints) result += `\n\n${constraints}`;
 
     const builtinTemplate = getBuiltinPromptTemplate(this.template.key, this.writingLanguage)

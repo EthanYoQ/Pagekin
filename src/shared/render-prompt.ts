@@ -1,4 +1,5 @@
 import { getBuiltinPromptTemplate, getPromptVariableDescription, pruneEmptyOptionalPromptSections, type PromptTemplate } from '../services/builtin-prompt-templates'
+import { supportsExpressionConstraints } from './expression-constraints'
 import type { WritingLanguage } from './writing-language'
 
 export function appendRequiredPromptContext(
@@ -54,7 +55,7 @@ export function renderPrompt(
   const taskGuidance = renderPromptTaskGuidance(template, variables, writingLanguage)
   if (taskGuidance) content += `\n\n${taskGuidance}`
 
-  const constraints = template.appliedExpressionConstraints?.trim()
+  const constraints = supportsExpressionConstraints(template.key) ? template.appliedExpressionConstraints?.trim() : ''
   if (constraints) content += `\n\n${constraints}`
 
   const builtinTemplate = getBuiltinPromptTemplate(template.key, writingLanguage)

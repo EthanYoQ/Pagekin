@@ -168,6 +168,32 @@ describe('enabled expression constraint resolution', () => {
 })
 
 describe('resolved expression constraint injection', () => {
+  it('cannot render a persisted resolved field from an ineligible override or diverge from the frozen main prompt', async () => {
+    const injected = renderExpressionConstraintBlock(['不该出现的注入约束。'], 'zh-CN')
+    const clean = { ...getBuiltinPromptTemplate('consistency_check', 'zh-CN')!, content: '核对连续性的固定模板' }
+    const bytes = JSON.stringify({ ...clean, appliedExpressionConstraints: injected })
+    const catalog = catalogWith([JSON.parse(bytes) as PromptTemplate])
+    vi.spyOn(promptCatalog, 'resolve').mockImplementation((key, projectSession, language) =>
+      catalog.resolve(key, projectSession, language))
+    const list = vi.spyOn(promptCatalog, 'list').mockResolvedValue({ prompts: [] })
+
+    const template = await resolvePromptTemplate('consistency_check', session, 'zh-CN')
+
+    expect(template).toEqual(clean)
+    expect((await catalog.list(session, 'zh-CN')).prompts.find(item => item.template.key === clean.key)?.template).toEqual(clean)
+    expect(list).not.toHaveBeenCalled()
+    expect(bytes).toContain('不该出现的注入约束。')
+    const frozen = renderPrompt(clean, {}, 'zh-CN')
+    for (const [mode, prompt] of [
+      ['renderPrompt', renderPrompt(template!, {}, 'zh-CN')],
+      ['BasePromptBuilder', new BasePromptBuilder(template!, 'zh-CN').build()],
+    ] as const) {
+      expect(prompt, mode).toBe(frozen)
+      expect(prompt, mode).not.toContain('【表达约束】')
+      expect(prompt, mode).not.toContain('不该出现的注入约束。')
+    }
+  })
+
   it('leaves ineligible prompts without a block and without listing constraints', async () => {
     vi.spyOn(promptCatalog, 'resolve').mockResolvedValue({
       template: getBuiltinPromptTemplate('consistency_check', 'zh-CN')!,

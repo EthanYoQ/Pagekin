@@ -991,7 +991,7 @@ describe('expression constraint source snapshots', () => {
         expect(f.build).toThrow(GenerationPromptInvalidError);
     });
 
-    it('keeps a pre-upgrade binding comparable with its recovery while blocking a post-run constraint edit', () => {
+    it('rejects a genuinely constraint-free legacy eligible binding instead of adopting the default constraint block', () => {
         const f = constraintFixture();
         const preUpgrade = f.build().binding;
         const legacy = buildGenerationSourceBinding({ ...f.deps, readBuiltinExpressionConstraints: undefined },
@@ -999,14 +999,20 @@ describe('expression constraint source snapshots', () => {
         delete (legacy.sourceManifest as Record<string, unknown>).expressionConstraints;
         expect(legacy.sourceManifest).not.toHaveProperty('expressionConstraints');
         expect(legacy.fingerprint.templateHash).not.toBe(preUpgrade.fingerprint.templateHash);
+
         const recovered = rebuildGenerationSourceBinding(f.deps, legacy, 'recovered-epoch').binding;
-        expect(compareGenerationSourceBindings(legacy, recovered)).toBe(true);
-        expect(recovered.sourceManifest).not.toHaveProperty('expressionConstraints');
+        expect(compareGenerationSourceBindings(legacy, recovered)).toBe(false);
+        expect(recovered.fingerprint.templateHash).not.toBe(legacy.fingerprint.templateHash);
+        expect(constraintsOf(recovered).assets).toEqual([{ key: constraintKey, scope: 'builtin', enabled: true,
+            hash: hash(JSON.stringify(getBuiltinPromptTemplate(constraintKey, 'zh-CN')!)) }]);
+        expect(constraintsOf(recovered).text).toContain('不要用抽象概括');
+        expect(legacy.sourceManifest).not.toHaveProperty('expressionConstraints');
+
+        const excluded = buildGenerationSourceBinding(f.deps, { ...f.input, operation: 'review-chapter', epoch: 'legacy-epoch' }).binding;
+        expect(excluded.sourceManifest).not.toHaveProperty('expressionConstraints');
+        expect(compareGenerationSourceBindings(excluded, rebuildGenerationSourceBinding(f.deps, excluded, 'recovered-epoch').binding)).toBe(true);
 
         put(f.deps.globalDataRoot, constraintPath, JSON.stringify({ ...enabledGlobalConstraint, content: '运行开始后才改的约束。' }));
-        const afterEdit = rebuildGenerationSourceBinding(f.deps, legacy, 'recovered-epoch').binding;
-        expect(compareGenerationSourceBindings(legacy, afterEdit)).toBe(false);
-        expect(constraintsOf(afterEdit).text).toContain('运行开始后才改的约束。');
         expect(constraintsOf(preUpgrade).text).not.toContain('运行开始后才改的约束。');
         expect(compareGenerationSourceBindings(preUpgrade, rebuildGenerationSourceBinding(f.deps, preUpgrade, 'recovered-epoch').binding)).toBe(false);
         expect(constraintsOf(rebuildGenerationSourceBinding(f.deps, preUpgrade, 'recovered-epoch').binding).text)

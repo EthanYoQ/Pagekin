@@ -111,7 +111,9 @@ function keepDiagnosticAfterChange(
 }
 
 function setLocalizedTemplate(target: Map<string, PromptTemplate>, template: PromptTemplate): void {
-  target.set(localizedKey(template.key, template.writingLanguage), template)
+  const stored = { ...template }
+  delete stored.appliedExpressionConstraints
+  target.set(localizedKey(stored.key, stored.writingLanguage), stored)
 }
 
 function promptKeyFromFilename(filename: string): string {
