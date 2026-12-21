@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { BUILTIN_EXPRESSION_CONSTRAINT_KEYS } from '../../shared/expression-constraints'
 import { ArchitecturePromptBuilder, ChapterPromptBuilder } from '../prompts/prompt-builder'
 import { pruneEmptyOptionalPromptSections } from '../builtin-prompt-templates'
 import { BUILTIN_PROMPTS, EDITABLE_PROMPT_KEYS, getBuiltinPromptTemplate, renderPrompt } from '../prompt-templates'
@@ -226,6 +227,8 @@ const promptText = (key: string) => {
 
 const compact = (value: string) => value.replace(/\s+/g, '')
 
+const modelBuiltins = BUILTIN_PROMPTS.filter(template => !BUILTIN_EXPRESSION_CONSTRAINT_KEYS.includes(template.key))
+
 const optionalGuidanceLabels = [
   '【作者补充指导】',
   '【作者节奏/风格指导】',
@@ -253,7 +256,7 @@ describe('built-in model-neutral prompt contract', () => {
   })
 
   it('keeps every built-in system role model-neutral and focused on fiction work', () => {
-    for (const template of BUILTIN_PROMPTS) {
+    for (const template of modelBuiltins) {
       const role = template.systemRole ?? ''
       expect(role, `${template.key} must not bind to one provider or prestige identity`).not.toMatch(/Qwen|量化模型|GPT|Claude|DeepSeek|Grok|顶尖|白金|大神|accomplished|top[- ]|web-fiction/i)
       expect(role, `${template.key} should stay focused on writing or structure`).toMatch(/小说|网文|章节|角色|正文|设定|审稿|风格|结构|JSON/)
@@ -264,9 +267,9 @@ describe('built-in model-neutral prompt contract', () => {
   })
 
   it('preserves all built-in prompt keys and variable contracts', () => {
-    expect(BUILTIN_PROMPTS.map((template) => template.key)).toEqual(Object.keys(expectedPromptVariables))
+    expect(modelBuiltins.map((template) => template.key)).toEqual(Object.keys(expectedPromptVariables))
 
-    for (const template of BUILTIN_PROMPTS) {
+    for (const template of modelBuiltins) {
       expect(Object.keys(template.variables), `${template.key} variables`).toEqual(expectedPromptVariables[template.key])
     }
   })

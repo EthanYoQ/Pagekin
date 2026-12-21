@@ -1,5 +1,6 @@
 import type { Locale } from '../i18n/types'
 import { getPlanningMaterialExtractionTemplate } from '../shared/planning-material-prompts'
+import { isExpressionConstraintKey } from '../shared/expression-constraints'
 import { resolveWritingLanguage, type WritingLanguage } from '../shared/writing-language'
 import { CHAPTER_RETITLE_SUPPLEMENT_ZH } from './chapter-retitle-rules'
 import { CHAPTER_TITLE_RULES_ZH } from './chapter-title-rules'
@@ -16,6 +17,9 @@ export interface PromptTemplate {
   taskGuidance?: string
   variables: Record<string, string>
   requiredContextVariables?: readonly string[]
+  enabled?: boolean
+  // 仅解析结果，不写入提示词文件
+  appliedExpressionConstraints?: string
 }
 
 export const EDITABLE_PROMPT_KEYS: string[] = [
@@ -1516,6 +1520,86 @@ ${CHAPTER_RETITLE_SUPPLEMENT_ZH}
 5. currentState 应基于最新章节推断当前状态，而非初始状态
 6. plotStructure 和 narrativePOV 请根据实际叙事特征判断，而非猜测`,
   },
+
+  {
+    writingLanguage: 'zh-CN',
+    key: 'expression_constraint_mechanical_repetition',
+    name: '避免机械重复',
+    description: '内置表达约束：避免连续重复句式、结构和情绪节拍',
+    variables: {},
+    enabled: true,
+    content: '避免连续使用相同的句子开头、排比结构、动作或情绪节拍。重复若没有带来新的信息、阻力、选择或感受，应合并或删去；保留服务于人物口吻、节奏和有意强调的重复。',
+  },
+
+  {
+    writingLanguage: 'zh-CN',
+    key: 'expression_constraint_expository_dialogue',
+    name: '避免台词解说',
+    description: '内置表达约束：避免角色为读者复述共知设定',
+    variables: {},
+    enabled: true,
+    content: '不要让角色为了向读者交代信息而复述彼此都知道的设定、经历或人物关系。台词应符合说话者当下的目的、知识边界、词汇习惯和语气，保留潜台词与自然停顿。',
+  },
+
+  {
+    writingLanguage: 'zh-CN',
+    key: 'expression_constraint_formulaic_ending',
+    name: '避免套路化收束',
+    description: '内置表达约束：避免公式化的段落和章节收束',
+    variables: {},
+    enabled: true,
+    content: '不要用“这一切才刚刚开始”、命运隐喻、空泛哲理或故作深沉的开放句收束段落和章节。按照当前场景与章节要求的结束状态收束，保留有叙事作用的悬念和作者明确选择的开放结局。',
+  },
+
+  {
+    writingLanguage: 'zh-CN',
+    key: 'expression_constraint_empty_summary',
+    name: '避免空泛总结',
+    description: '内置表达约束：避免用抽象概括代替正在发生的场景',
+    variables: {},
+    enabled: true,
+    content: '不要用抽象概括、作者判词或主题结论代替正在发生的场景。让人物的动作、对话、选择和可感知细节承担表达，概括只保留场景衔接所必需的部分。',
+  },
+
+  {
+    writingLanguage: 'zh-CN',
+    key: 'expression_constraint_modifier_stacking',
+    name: '避免修饰堆砌',
+    description: '内置表达约束：避免空泛修饰和比喻连续堆叠',
+    variables: {},
+    enabled: true,
+    content: '避免连续堆叠空泛形容词、程度副词和比喻。比喻或修饰没有增加具体感知、人物视角或叙事信息时应删去，也不要改用同样套路化的身体反应来填补。',
+  },
+
+  {
+    writingLanguage: 'zh-CN',
+    key: 'expression_constraint_static_filler',
+    name: '避免静态填充',
+    description: '内置表达约束：避免静态段落填充篇幅',
+    variables: {},
+    enabled: true,
+    content: '避免连续使用氛围、回忆、内心独白或身体反应填充篇幅，而局面、信息和人物关系没有变化。保留有功能的慢节奏段落，但每一段都应带来动作、信息、选择、压力或后果。',
+  },
+
+  {
+    writingLanguage: 'zh-CN',
+    key: 'expression_constraint_over_explanation',
+    name: '避免过度解释',
+    description: '内置表达约束：避免重复解释已经呈现的动作和关系',
+    variables: {},
+    enabled: true,
+    content: '场景已经呈现动作、对话或关系变化后，不要再向读者解释其动机、意义或情绪含义。只补足理解当前行动所必需的信息，为潜台词和读者推断保留空间。',
+  },
+
+  {
+    writingLanguage: 'zh-CN',
+    key: 'expression_constraint_direct_emotion',
+    name: '避免情绪直说',
+    description: '内置表达约束：避免直接报出情绪名称和套路化身体反应',
+    variables: {},
+    enabled: true,
+    content: '不要反复直接报出情绪名称，或用心跳加速、瞳孔骤缩、呼吸一滞等套路化身体反应代替情绪过程。优先通过符合人物的选择、语言、感知和行动呈现；保留叙述视角确实需要的情绪说明。',
+  },
 ]
 
 const EN_US_ASSISTANT_IDENTITY: Pick<PromptTemplate, 'name' | 'description' | 'systemRole' | 'taskGuidance' | 'content' | 'systemSuffix' | 'variables'> = {
@@ -1547,7 +1631,7 @@ export function getBuiltinPromptTemplate(
   const translated: PromptLanguageTemplate | undefined = EN_US_BUILTIN_PROMPTS[
     key as keyof typeof EN_US_BUILTIN_PROMPTS
   ]
-  if (!translated && isCoreLocalizedBuiltinPromptKey(key)) {
+  if (!translated && (isCoreLocalizedBuiltinPromptKey(key) || isExpressionConstraintKey(key))) {
     throw new Error(`Missing en-US built-in prompt contract: ${key}`)
   }
   return translated ? { ...builtin, ...translated, writingLanguage } : builtin

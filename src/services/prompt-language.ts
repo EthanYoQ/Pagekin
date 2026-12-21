@@ -3,7 +3,9 @@ import { CHAPTER_TITLE_RULES_EN } from './chapter-title-rules'
 import { writingLanguageText, type WritingLanguage } from '../shared/writing-language'
 
 export interface PromptLanguageTemplate {
-  systemRole: string
+  systemRole?: string
+  name?: string
+  description?: string
   content: string
   systemSuffix?: string
 }
@@ -768,6 +770,46 @@ ${CHAPTER_RETITLE_SUPPLEMENT_EN}
 - Separate every paragraph with one blank line and use quotation marks consistently for dialogue.
 - As you approach the target length, close at the chapter's specified ending state and do not exceed the target; never ask the user to continue.
 - Keep character voices distinct and avoid generic paragraph summaries, destiny metaphors, or unrelated philosophical conclusions.`,
+  },
+  expression_constraint_mechanical_repetition: {
+    name: 'Avoid mechanical repetition',
+    description: 'Built-in expression constraint: avoid consecutive repeated phrasing, structures, and emotional beats',
+    content: 'Avoid consecutive sentence openings, parallel structures, gestures, or emotional beats that repeat the same pattern. Compress or remove repetition that adds no new information, pressure, choice, or feeling; preserve repetition that serves voice, rhythm, or deliberate emphasis.',
+  },
+  expression_constraint_expository_dialogue: {
+    name: 'Avoid expository dialogue',
+    description: 'Built-in expression constraint: avoid characters reciting shared facts for the reader',
+    content: "Do not make characters recite worldbuilding, backstory, or relationships they already share merely to inform the reader. Keep dialogue grounded in each speaker's immediate purpose, knowledge, vocabulary, and voice, with room for subtext and natural pauses.",
+  },
+  expression_constraint_formulaic_ending: {
+    name: 'Avoid formulaic endings',
+    description: 'Built-in expression constraint: avoid formulaic paragraph and chapter endings',
+    content: 'Do not close paragraphs or chapters with formulas such as “this is only the beginning,” destiny metaphors, empty philosophy, or ambiguity used as a substitute for resolution. End at the state required by the scene and chapter, while preserving purposeful suspense and an open ending explicitly chosen by the author.',
+  },
+  expression_constraint_empty_summary: {
+    name: 'Avoid empty summary',
+    description: 'Built-in expression constraint: avoid replacing an unfolding scene with abstract summary',
+    content: 'Do not replace an unfolding scene with abstract summary, authorial verdicts, or thematic conclusions. Let action, dialogue, choice, and perceptible detail carry the expression; keep summary only where it is needed to connect scenes.',
+  },
+  expression_constraint_modifier_stacking: {
+    name: 'Avoid stacked modifiers',
+    description: 'Built-in expression constraint: avoid clusters of vague modifiers and similes',
+    content: 'Avoid clusters of vague adjectives, intensifying adverbs, and similes. Remove figurative language that adds no concrete sensation, viewpoint, or narrative information, and do not replace it with equally formulaic physical reactions.',
+  },
+  expression_constraint_static_filler: {
+    name: 'Avoid static filler',
+    description: 'Built-in expression constraint: avoid static passages that fill space',
+    content: 'Avoid consecutive passages of atmosphere, recollection, introspection, or physical reaction that fill space without changing the situation, information, or relationships. Preserve purposeful slow passages, but ensure each paragraph contributes action, information, choice, pressure, or consequence.',
+  },
+  expression_constraint_over_explanation: {
+    name: 'Avoid over-explanation',
+    description: 'Built-in expression constraint: avoid explaining already visible actions and relationships',
+    content: 'After action, dialogue, or a relationship shift is already clear on the page, do not explain its motive, meaning, or emotional significance again. Supply only information needed to understand the present action, leaving room for subtext and reader inference.',
+  },
+  expression_constraint_direct_emotion: {
+    name: 'Avoid direct emotion labels',
+    description: 'Built-in expression constraint: avoid naming emotions and stock physical reactions',
+    content: 'Do not repeatedly name emotions or replace emotional development with stock reactions such as a racing heart, shrinking pupils, or a caught breath. Prefer character-specific choices, speech, perception, and action; retain emotional exposition when the narrative viewpoint genuinely requires it.',
   },
 } satisfies Record<CoreLocalizedBuiltinPromptKey, PromptLanguageTemplate> & Record<string, PromptLanguageTemplate>)
 
