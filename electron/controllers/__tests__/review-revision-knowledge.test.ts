@@ -181,8 +181,8 @@ afterEach(() => {
 
 const PROMPTS: Record<ReviewRevisionOperation, string> = {
   'review-chapter': '1f96ace0e9145f716935658d5c13cbbcf6db02a2a394e563494494732a090814',
-  'refine-draft': 'c156e9ec7203b8e837437f3ea9be43c7dcf9ab21909c40c5c442a72c1f1a8f2b',
-  'refine-from-review': 'd73cba34e9cbdf87a6ee1751fcf23aa72545db481c44cdd66d05a6bcd90681fb',
+  'refine-draft': 'f68fbe6e8ba2ca5df2030a082fb1d7dd77c72b3ee7893e68624d2bb438cd66ac',
+  'refine-from-review': 'c16eaf4487b38f28347a109ab8d35cc2c516fb513fd5c180adb5a56449494537',
 }
 
 describe('升级前开出的审修运行，恢复后提示词一字不变（#1312）', () => {

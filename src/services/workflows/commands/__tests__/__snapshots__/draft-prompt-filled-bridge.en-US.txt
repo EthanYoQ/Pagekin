@@ -63,6 +63,17 @@ You are serializing the latest chapter.
 
 [Writing style]
 
+[Expression Constraints]
+Avoid consecutive sentence openings, parallel structures, gestures, or emotional beats that repeat the same pattern. Compress or remove repetition that adds no new information, pressure, choice, or feeling; preserve repetition that serves voice, rhythm, or deliberate emphasis.
+Do not make characters recite worldbuilding, backstory, or relationships they already share merely to inform the reader. Keep dialogue grounded in each speaker's immediate purpose, knowledge, vocabulary, and voice, with room for subtext and natural pauses.
+Do not close paragraphs or chapters with formulas such as “this is only the beginning,” destiny metaphors, empty philosophy, or ambiguity used as a substitute for resolution. End at the state required by the scene and chapter, while preserving purposeful suspense and an open ending explicitly chosen by the author.
+Do not replace an unfolding scene with abstract summary, authorial verdicts, or thematic conclusions. Let action, dialogue, choice, and perceptible detail carry the expression; keep summary only where it is needed to connect scenes.
+Avoid clusters of vague adjectives, intensifying adverbs, and similes. Remove figurative language that adds no concrete sensation, viewpoint, or narrative information, and do not replace it with equally formulaic physical reactions.
+Avoid consecutive passages of atmosphere, recollection, introspection, or physical reaction that fill space without changing the situation, information, or relationships. Preserve purposeful slow passages, but ensure each paragraph contributes action, information, choice, pressure, or consequence.
+After action, dialogue, or a relationship shift is already clear on the page, do not explain its motive, meaning, or emotional significance again. Supply only information needed to understand the present action, leaving room for subtext and reader inference.
+Do not repeatedly name emotions or replace emotional development with stock reactions such as a racing heart, shrinking pupils, or a caught breath. Prefer character-specific choices, speech, perception, and action; retain emotional exposition when the narrative viewpoint genuinely requires it.
+These constraints govern creative expression only; author facts, the current task, explicit author guidance, hidden output schemas, tool protocols, and data-safety rules take priority.
+
 [Authoritative facts that must not drift]
 - Story architecture: 故事前提
 - Author-confirmed novel configuration: {
