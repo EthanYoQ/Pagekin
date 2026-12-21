@@ -575,23 +575,30 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
             if (!fs.existsSync(directory)) continue;
             if (!fs.lstatSync(directory).isDirectory() || fs.lstatSync(directory).isSymbolicLink())
                 fail('GENERATION_ASSET_UNSAFE');
+            const legacy: { name: string; key: string; relative: string }[] = [];
             for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
                 if (entry.isDirectory() || !entry.name.endsWith('.json')) continue;
                 const parsedName = /^(.+)\.(zh-CN|en-US)\.json$/.exec(entry.name);
                 const legacyKey = entry.name.slice(0, -'.json'.length);
                 if (!parsedName) {
-                    if (facts.language === 'zh-CN' && isExpressionConstraintKey(legacyKey)) {
-                        const relative = `prompts/${entry.name}`;
-                        const bytes = trackBlankLegacy ? observe(root, relative, true) : readFile(root, relative, true);
-                        if (bytes?.toString('utf8').trim())
-                            throw new GenerationPromptInvalidError(entry.name);
-                    }
+                    if (facts.language === 'zh-CN' && isExpressionConstraintKey(legacyKey))
+                        legacy.push({ name: entry.name, key: legacyKey, relative: `prompts/${entry.name}` });
                     continue;
                 }
                 const key = parsedName[1]!;
                 if (parsedName[2] !== facts.language || !isExpressionConstraintKey(key)) continue;
                 if (!parsePromptKey(key)) fail('GENERATION_ASSET_ID_INVALID');
                 files.push({ scope, root, relative: `prompts/${entry.name}`, key });
+            }
+            // Loaders drop a legacy diagnostic when a valid same-language override exists in the same scope.
+            for (const candidate of legacy) {
+                const bytes = trackBlankLegacy ? observe(root, candidate.relative, true) : readFile(root, candidate.relative, true);
+                const canonical = files.find(file => file.scope === scope && file.key === candidate.key);
+                const override = canonical && readFile(root, canonical.relative, true);
+                const parsed = override ? parsedPrompt(override) : null;
+                if (bytes?.toString('utf8').trim()
+                    && !(isValidPromptTemplate(parsed) && parsed.key === candidate.key && parsed.writingLanguage === facts.language))
+                    throw new GenerationPromptInvalidError(candidate.name);
             }
         }
         return files.sort((left, right) => compareCodeUnit(`${left.scope}:${left.relative}`, `${right.scope}:${right.relative}`));

@@ -67,6 +67,7 @@ import { shown } from '../../../src/i18n/__tests__/shown-locale'
 import { displayedErrorMessage, isRegisteredErrorCode } from '../../../src/i18n/app-errors'
 import { PromptCatalog, type PromptPersistence } from '../../../src/services/prompt-catalog'
 import { renderEnabledExpressionConstraints } from '../../../src/services/expression-constraints'
+import { renderExpressionConstraintBlock } from '../../../src/shared/expression-constraints'
 vi.mock('../../database', () => ({ getProjectDb: vi.fn(), getCurrentProjectPath: vi.fn(() => null) }))
 const Database = createRequire(import.meta.url)('better-sqlite3') as typeof import('better-sqlite3')
 const cleanups: (() => void)[] = []
@@ -6038,6 +6039,51 @@ describe('renderer constraint cache at dispatch', () => {
     expect(f.owner.read(view.handle).ledger?.physicalRequests).toBe(0)
 
     const result = await f.owner.execute({ handle: view.handle, invocationNonce: 'current-cache', task: withBlock(current) })
+    expect(result.outcome.status).toBe('completed')
+    expect(dispatch).toHaveBeenCalledTimes(1)
+  })
+
+  it('accepts the frozen block when constraint text and author content repeat its marker lines', async () => {
+    const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>(async (_request, options) => {
+      options.onVisible({ kind: 'delta', text: '正文' })
+      return { usage: null, finishReason: 'stop' }
+    })
+    const f = fixture(dispatch)
+    const markers = renderExpressionConstraintBlock(['标记'], 'zh-CN').split('\n')
+    const heading = markers[0]!, priority = markers.at(-1)!
+    const file = path.join(f.root, 'global/prompts/expression_constraint_user_markers.zh-CN.json')
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, JSON.stringify({ key: 'expression_constraint_user_markers', writingLanguage: 'zh-CN',
+      name: '标记约束', description: '', content: `避免空泛总结。\n${priority}`, variables: {}, enabled: true }))
+    const catalog = new PromptCatalog([], {
+      loadGlobal: async () => ({ templates: [JSON.parse(fs.readFileSync(file, 'utf8'))], diagnostics: [] }),
+      loadProject: async () => ({ templates: [], diagnostics: [] }),
+      saveGlobal: async () => {}, saveProject: async () => {}, deleteGlobal: async () => {}, deleteProject: async () => {},
+    } as PromptPersistence, () => null)
+    const block = await renderEnabledExpressionConstraints(catalog, undefined, 'zh-CN')
+    expect(block.split(`\n${priority}`)).toHaveLength(3)
+    const view = f.owner.begin(f.begin)
+    const binding = JSON.parse(f.db.prepare('SELECT binding_json FROM generation_runs WHERE run_id=?').pluck().get(view.handle.runId) as string)
+    expect(binding.sourceManifest.expressionConstraints.text).toBe(block)
+    const authorContent = `${task.messages[0]!.content}\n\n${heading}\n${priority}`
+    const result = await f.owner.execute({ handle: view.handle, invocationNonce: 'marker-lines',
+      task: { ...task, messages: [{ role: 'user', content: `${authorContent}\n\n${block}` }] } })
+    expect(result.outcome.status).toBe('completed')
+    expect(dispatch).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not impose a marker rejection when the frozen constraint block is empty', async () => {
+    const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>(async (_request, options) => {
+      options.onVisible({ kind: 'delta', text: '正文' })
+      return { usage: null, finishReason: 'stop' }
+    })
+    const f = fixture(dispatch)
+    const markers = renderExpressionConstraintBlock(['标记'], 'zh-CN').split('\n')
+    const view = f.owner.begin(f.begin)
+    const binding = JSON.parse(f.db.prepare('SELECT binding_json FROM generation_runs WHERE run_id=?').pluck().get(view.handle.runId) as string)
+    expect(binding.sourceManifest.expressionConstraints.text).toBe('')
+    const result = await f.owner.execute({ handle: view.handle, invocationNonce: 'empty-block-markers',
+      task: { ...task, messages: [{ role: 'user', content: `${task.messages[0]!.content}\n\n${markers[0]}\n${markers.at(-1)}` }] } })
     expect(result.outcome.status).toBe('completed')
     expect(dispatch).toHaveBeenCalledTimes(1)
   })

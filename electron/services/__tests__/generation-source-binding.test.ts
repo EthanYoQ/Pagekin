@@ -948,6 +948,34 @@ describe('expression constraint source snapshots', () => {
         expect(f.build).toThrow(expect.objectContaining({ file: 'expression_constraint_user_legacy.json' }));
     });
 
+    it('ignores nonblank unsuffixed legacy constraint files when a canonical override exists in the same scope', () => {
+        const f = constraintFixture();
+        const globalOverride = { ...enabledGlobalConstraint, content: '全局后改的约束。' };
+        const projectOverride = { ...enabledGlobalConstraint, content: '项目后改的约束。' };
+        put(f.deps.globalDataRoot, constraintPath, JSON.stringify(globalOverride));
+        put(f.deps.globalDataRoot, 'prompts/expression_constraint_empty_summary.json',
+            JSON.stringify(customConstraint(constraintKey, '全局旧格式约束。')));
+        put(f.deps.projectStorageRoot, constraintPath, JSON.stringify(projectOverride));
+        put(f.deps.projectStorageRoot, 'prompts/expression_constraint_empty_summary.json',
+            JSON.stringify(customConstraint(constraintKey, '项目旧格式约束。')));
+        const binding = f.build().binding;
+        expect(constraintsOf(binding).assets).toEqual([{ key: constraintKey, scope: 'project', enabled: true,
+            hash: hash(JSON.stringify(projectOverride)) }]);
+        expect(constraintsOf(binding).text).toContain('项目后改的约束。');
+        expect(constraintsOf(binding).text).not.toContain('旧格式约束');
+        expect(compareGenerationSourceBindings(binding, rebuildGenerationSourceBinding(f.deps, binding, 'next-epoch').binding)).toBe(true);
+    });
+
+    it('rejects a nonblank unsuffixed legacy constraint file without a valid canonical override in its scope', () => {
+        const f = constraintFixture();
+        put(f.deps.projectStorageRoot, 'prompts/expression_constraint_empty_summary.json',
+            JSON.stringify(customConstraint(constraintKey, '旧格式约束。')));
+        put(f.deps.globalDataRoot, constraintPath, JSON.stringify(enabledGlobalConstraint));
+        expect(f.build).toThrow(GenerationPromptInvalidError);
+        put(f.deps.projectStorageRoot, constraintPath, '  ');
+        expect(f.build).toThrow(GenerationPromptInvalidError);
+    });
+
     it('skips blank unsuffixed legacy constraint files before rejecting their filenames', () => {
         const f = constraintFixture();
         put(f.deps.globalDataRoot, 'prompts/expression_constraint_empty_summary.json', '  \r\n ');
