@@ -35,6 +35,7 @@ import { GenerationDraftEffects, assertGenerationBatchIntent } from './generatio
 import { CharacterProposalService } from './character-proposal-service'
 import { proveCharacterProposal } from './generation-character-proposal-proof'
 import { compareGenerationSourceBindings, EXPRESSION_CONSTRAINT_OPERATIONS, planningBlueprintSourceHash, PROJECT_CORE_NON_SOURCE_COLUMNS, recordedModelName } from './generation-source-binding'
+import { pruneEmptyOptionalPromptSections } from '../../src/services/builtin-prompt-templates'
 import { isKnowledgeQuery } from '../../src/shared/knowledge-query'
 import { knowledgeInPrompt, type GenerationKnowledgeSnapshot, type GenerationKnowledgeSnapshotV2 } from '../../src/shared/generation-knowledge'
 import type { PrepareDraftContextRequest, PreparedDraftContext } from '../../src/shared/generation-owner-contract'
@@ -693,7 +694,8 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     const frozenConstraintText = (run.binding.sourceManifest.expressionConstraints as { text?: string } | undefined)?.text
     if (task.purpose === materialOperation && EXPRESSION_CONSTRAINT_OPERATIONS.includes(materialOperation)
         && frozenConstraintText
-        && !task.messages.filter(message => message.role === 'user').map(message => message.content).join('\n').includes(frozenConstraintText))
+        && !task.messages.filter(message => message.role === 'user').map(message => message.content).join('\n')
+          .includes(pruneEmptyOptionalPromptSections(frozenConstraintText)))
       throw new Error('GENERATION_SOURCE_CHANGED')
     const contract = run.binding.sourceManifest.outputContract
     const composite = contract as { primary?: string; overrides?: { purpose: string; output: string }[] }

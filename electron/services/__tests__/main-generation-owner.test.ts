@@ -68,6 +68,7 @@ import { displayedErrorMessage, isRegisteredErrorCode } from '../../../src/i18n/
 import { PromptCatalog, type PromptPersistence } from '../../../src/services/prompt-catalog'
 import { renderEnabledExpressionConstraints } from '../../../src/services/expression-constraints'
 import { renderExpressionConstraintBlock } from '../../../src/shared/expression-constraints'
+import { BasePromptBuilder } from '../../../src/services/prompts/prompt-builder'
 vi.mock('../../database', () => ({ getProjectDb: vi.fn(), getCurrentProjectPath: vi.fn(() => null) }))
 const Database = createRequire(import.meta.url)('better-sqlite3') as typeof import('better-sqlite3')
 const cleanups: (() => void)[] = []
@@ -6068,6 +6069,36 @@ describe('renderer constraint cache at dispatch', () => {
     const authorContent = `${task.messages[0]!.content}\n\n${heading}\n${priority}`
     const result = await f.owner.execute({ handle: view.handle, invocationNonce: 'marker-lines',
       task: { ...task, messages: [{ role: 'user', content: `${authorContent}\n\n${block}` }] } })
+    expect(result.outcome.status).toBe('completed')
+    expect(dispatch).toHaveBeenCalledTimes(1)
+  })
+
+  it('accepts a frozen block whose repeated newlines were pruned by prompt rendering', async () => {
+    const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>(async (_request, options) => {
+      options.onVisible({ kind: 'delta', text: '正文' })
+      return { usage: null, finishReason: 'stop' }
+    })
+    const f = fixture(dispatch)
+    const content = 'Avoid repetition.\n\n\nUse concrete actions.'
+    const file = path.join(f.root, 'global/prompts/expression_constraint_user_blank_lines.zh-CN.json')
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, JSON.stringify({ key: 'expression_constraint_user_blank_lines', writingLanguage: 'zh-CN',
+      name: '换行约束', description: '', content, variables: {}, enabled: true }))
+    const catalog = new PromptCatalog([], {
+      loadGlobal: async () => ({ templates: [JSON.parse(fs.readFileSync(file, 'utf8'))], diagnostics: [] }),
+      loadProject: async () => ({ templates: [], diagnostics: [] }),
+      saveGlobal: async () => {}, saveProject: async () => {}, deleteGlobal: async () => {}, deleteProject: async () => {},
+    } as PromptPersistence, () => null)
+    const block = await renderEnabledExpressionConstraints(catalog, undefined, 'zh-CN')
+    expect(block).toContain(content)
+    const view = f.owner.begin(f.begin)
+    const binding = JSON.parse(f.db.prepare('SELECT binding_json FROM generation_runs WHERE run_id=?').pluck().get(view.handle.runId) as string)
+    expect(binding.sourceManifest.expressionConstraints.text).toBe(block)
+    const rendered = new BasePromptBuilder({ ...getBuiltinPromptTemplate('first_chapter_draft', 'zh-CN')!, appliedExpressionConstraints: block }, 'zh-CN').build()
+    expect(rendered).toContain('Avoid repetition.\n\nUse concrete actions.')
+    expect(rendered).not.toContain(content)
+    const result = await f.owner.execute({ handle: view.handle, invocationNonce: 'blank-lines',
+      task: { ...task, messages: [{ role: 'user', content: rendered }] } })
     expect(result.outcome.status).toBe('completed')
     expect(dispatch).toHaveBeenCalledTimes(1)
   })

@@ -466,6 +466,52 @@ it('shows the validation message for a loaded custom record without name or desc
   expect(savedTo('global')[0]).toMatchObject({ key: CUSTOM_KEY, name: '补上的名字', description: '' })
 })
 
+it('does not publish a delayed new-constraint save notice in the new language scope', async () => {
+  await openExpressionConstraintsPage()
+  const release = holdNextWrite()
+  await createCustomConstraint('原语言约束', '不要重复报出情绪名称。')
+  await button('保存到项目').click()
+  await vi.waitFor(() => expect(attempts.length).toBe(1))
+  const language = page.getByRole('combobox', { name: '编辑的写作语言' })
+  await language.selectOptions('en-US')
+  settleSettingsLeave(true)
+  await expect.element(language).toHaveValue('en-US')
+  release()
+  await vi.waitFor(() => expect(savedTo('project').length).toBe(1))
+  expect(savedTo('project')[0]).toMatchObject({
+    name: '原语言约束', content: '不要重复报出情绪名称。', writingLanguage: 'zh-CN',
+  })
+  expect(page.getByText('已保存约束').query()).toBeNull()
+  expect(page.getByRole('textbox', { name: '约束名称' }).query()).toBeNull()
+})
+
+it('does not publish a delayed delete-failure notice in the new language scope', async () => {
+  await openExpressionConstraintsPage()
+  await createCustomConstraint('待删除约束', '不要留半条记录。')
+  await button('保存到全局').click()
+  await vi.waitFor(() => expect(savedTo('global').length).toBe(1))
+  const customKey = savedTo('global')[0].key
+  await page.getByRole('button', { name: /待删除约束/ }).click()
+  await button('保存到项目').click()
+  await vi.waitFor(() => expect(savedTo('project').length).toBe(1))
+
+  deleted.length = 0
+  deleteAttempts.length = 0
+  projectDeleteFailures = 1
+  const release = holdNextWrite()
+  await clickDeleteConfirm()
+  await vi.waitFor(() => expect(deleteAttempts.length).toBe(1))
+  const language = page.getByRole('combobox', { name: '编辑的写作语言' })
+  await language.selectOptions('en-US')
+  settleSettingsLeave(true)
+  await expect.element(language).toHaveValue('en-US')
+  release()
+  await vi.waitFor(() => expect(projectDeleteFailures).toBe(0))
+  expect(deleted).toEqual([{ scope: 'global', key: customKey, writingLanguage: 'zh-CN' }])
+  expect(projectFiles.has(filename(customKey, 'zh-CN'))).toBe(true)
+  expect(page.getByText('删除失败').query()).toBeNull()
+})
+
 it('reuses one key when a failed project save is retried', async () => {
   await openExpressionConstraintsPage()
   projectWriteFailures = 1

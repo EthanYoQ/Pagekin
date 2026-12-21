@@ -26,7 +26,7 @@ import { SETTINGS_AREA, SETTINGS_FIELD } from './settings-field'
 
 type ConstraintDraft = { name: string; description: string; content: string; enabled: boolean }
 type NewDraft = { scope: string; key: string; name: string; description: string; content: string }
-type SaveNotice = { type: 'success' | 'error'; msg: string }
+type SaveNotice = { type: 'success' | 'error'; msg: string; scope?: string }
 type ConstraintEdits = {
   scope: string
   expanded: string | null
@@ -93,6 +93,7 @@ export default function ExpressionConstraintSettings() {
     ? languageSelection.writingLanguage
     : projectWritingLanguage
   const scope = `${projectSession?.projectId ?? 'no-project'}:${projectSession?.leaseId ?? 'no-lease'}:${editingLanguage}`
+  const noticeScope = `${projectId ?? 'no-project'}:${projectPath ?? 'no-project'}:${editingLanguage}`
   const [edits, setEdits] = useState<ConstraintEdits>({ scope, expanded: null, drafts: new Map(), notice: null })
   if (edits.scope !== scope) setEdits((prev) => ({ scope, expanded: prev.expanded, drafts: new Map(), notice: null }))
   const settledDrafts = useRef<ConstraintDraft[]>([])
@@ -261,22 +262,22 @@ export default function ExpressionConstraintSettings() {
         <ConstraintForm
           key={scope}
           draft={newDraft}
-          notice={newNotice}
+          notice={newNotice?.scope === noticeScope ? newNotice : null}
           projectSession={projectSession}
           writingLanguage={editingLanguage}
           onEdit={(change) => setNewDraft((prev) => prev && { ...prev, ...change })}
-          setNotice={setNewNotice}
+          setNotice={(notice) => setNewNotice(notice ? { ...notice, scope: noticeScope } : null)}
           onCancel={() => { setNewDraft(null); setNewNotice(null) }}
           onSaved={(submitted) => {
             setNewDraft((prev) => (prev === submitted ? null : prev))
-            const notice: SaveNotice = { type: 'success', msg: text('已保存约束', 'Constraint saved', '制約を保存しました。') }
+            const notice: SaveNotice = { type: 'success', msg: text('已保存约束', 'Constraint saved', '制約を保存しました。'), scope: noticeScope }
             setNewNotice(notice)
             setTimeout(() => setNewNotice((prev) => (prev === notice ? null : prev)), 3000)
             settle(null)
           }}
         />
       )}
-      {newDraft === null && newNotice && <ConstraintNotice notice={newNotice} />}
+      {newDraft === null && newNotice?.scope === noticeScope && <ConstraintNotice notice={newNotice} />}
 
       {rows.map(({ key, builtin, source, effective, draft }) => {
         const isExpanded = edits.expanded === key
@@ -303,7 +304,7 @@ export default function ExpressionConstraintSettings() {
             projectSession={projectSession}
             writingLanguage={editingLanguage}
             onSaved={settle}
-            onDeleteResult={(ok) => setNewNotice(ok ? null : { type: 'error', msg: text('删除失败', 'Delete failed', '削除できませんでした。') })}
+            onDeleteResult={(ok) => setNewNotice(ok ? null : { type: 'error', msg: text('删除失败', 'Delete failed', '削除できませんでした。'), scope: noticeScope })}
           />
         )
       })}
