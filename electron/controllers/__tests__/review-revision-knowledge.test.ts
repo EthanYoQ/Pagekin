@@ -76,6 +76,7 @@ const stubs: Record<string, unknown> = { 'prompt:load-global': { templates: [], 
 const sender = { isDestroyed: () => false, send: () => {} }
 let root: string, session: ProjectSessionContext, handle: MainGenerationRunHandle | undefined
 let replies: string[], requests: { messages: { role: string; content: string }[] }[], closeAt: string | undefined, appClosed: Promise<void>
+let dispatchedTasks: { purpose?: string; expressionConstraintsText?: string }[], rendererConstraintFields: (string | undefined)[]
 let beforeInvoke: (channel: string) => void
 let callbacks: StepCallbacks, knowledgeUse: KnowledgeUse | undefined, urls: string[], saveAgain: () => Promise<unknown>
 
@@ -87,7 +88,7 @@ beforeAll(() => {
 function launchApp() {
   let closed = false, announceClosed = () => {}
   appClosed = new Promise(resolve => { announceClosed = resolve })
-  replies = []; requests = []; urls = []; closeAt = undefined; knowledgeUse = undefined; beforeInvoke = () => {}
+  replies = []; requests = []; urls = []; dispatchedTasks = []; rendererConstraintFields = []; closeAt = undefined; knowledgeUse = undefined; beforeInvoke = () => {}
   callbacks = { log: vi.fn(), setProgress: vi.fn(), appendText: vi.fn(), replaceText: vi.fn(), setKnowledgeUse: use => { knowledgeUse = use } }
   vi.stubGlobal('window', { aiNovelAPI: { on: () => () => {}, invoke: async (channel: string, ...args: unknown[]) => {
     if (closed || closeAt === channel) { closed = true; announceClosed(); return new Promise(() => {}) }
@@ -102,6 +103,12 @@ function launchApp() {
     if (channel === 'prompt:delete-global') {
       fs.rmSync(globalPromptPath(args[0] as string, args[1] as string), { force: true })
       return { success: true }
+    }
+    if (channel === 'generation:execute') {
+      const task = (args[0] as { task: { purpose?: string; expressionConstraintsText?: string } }).task
+      rendererConstraintFields.push(task.expressionConstraintsText)
+      if (mocks.legacyBinding) delete task.expressionConstraintsText
+      dispatchedTasks.push({ ...task })
     }
     beforeInvoke(channel)
     if (channel.startsWith('review-revision:commit-')) saveAgain = () => mocks.handlers.get(channel)!({ sender }, ...args)
@@ -227,6 +234,9 @@ describe('升级前开出的审修运行，恢复后提示词一字不变（#131
     await finish(operation)
     const preUpgradePrompt = sentPrompt()
     expect(preUpgradePrompt).toContain('【表达约束】')
+    expect(rendererConstraintFields.at(-1)).toContain('【表达约束】')
+    expect(dispatchedTasks.at(-1)).toMatchObject({ purpose: 'refine-draft' })
+    expect(dispatchedTasks.at(-1)?.expressionConstraintsText).toBeUndefined()
 
     await stopAt(operation, 'generation:execute')
     expect(manifest().expressionConstraints).toBeUndefined()
@@ -244,6 +254,7 @@ describe('升级前开出的审修运行，恢复后提示词一字不变（#131
       const error = await resume().then(() => undefined, (caught: unknown) => caught)
       expect(displayedErrorMessage(shown('zh-CN'), error)).toBe('没有保存，原稿中途被改过。请打开当前稿再试。')
       expect(requests).toHaveLength(0)
+      expect(dispatchedTasks).toHaveLength(0)
       expect(savedCount()).toBe(before)
 
       await expect(deleteCustomPrompt(disabledConstraint.key, 'zh-CN')).resolves.toBe(true)
