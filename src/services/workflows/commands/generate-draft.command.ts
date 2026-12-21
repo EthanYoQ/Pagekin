@@ -1133,6 +1133,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
             try {
               initialOutcome = await draftingSession.complete({
                 purpose: 'chapter-draft',
+                expressionConstraintsText: template.appliedExpressionConstraints ?? '',
                 budgetDemand: { kind: 'draft-units', writingLanguage, requestedUnits: targetChars, segmentable: false },
                 reasoningStage: 'drafting',
                 output: 'visible-text',

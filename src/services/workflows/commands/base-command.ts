@@ -52,6 +52,7 @@ type WorkflowLLMOptions = {
   reasoningStage?: GenerationReasoningStage
   promptBudget?: PromptBudgetPolicy
   writingSkillStage?: WritingSkillStage
+  expressionConstraintsText?: string
 }
 
 export function injectWritingSkillIntoTask(
@@ -458,6 +459,7 @@ export abstract class BaseWorkflowCommand<TResult = string> {
           { role: 'user', content: prompt },
         ],
         ...(options?.promptBudget ? { promptBudget: options.promptBudget } : {}),
+        ...(options?.expressionConstraintsText !== undefined ? { expressionConstraintsText: options.expressionConstraintsText } : {}),
       }
       const injection = writingSkillStage && context
         ? injectWritingSkillIntoTask(baseTask, context, writingSkillStage)

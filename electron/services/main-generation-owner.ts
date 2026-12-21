@@ -691,11 +691,10 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       }
     }
     // The manifest freezes disk-read constraints; the renderer catalog can still hold an older resolved block.
-    const frozenConstraintText = (run.binding.sourceManifest.expressionConstraints as { text?: string } | undefined)?.text
+    const frozenConstraints = run.binding.sourceManifest.expressionConstraints as { text?: string } | undefined
     if (task.purpose === materialOperation && EXPRESSION_CONSTRAINT_OPERATIONS.includes(materialOperation)
-        && frozenConstraintText
-        && !task.messages.filter(message => message.role === 'user').map(message => message.content).join('\n')
-          .includes(pruneEmptyOptionalPromptSections(frozenConstraintText)))
+        && pruneEmptyOptionalPromptSections(task.expressionConstraintsText ?? '')
+          !== pruneEmptyOptionalPromptSections(frozenConstraints?.text ?? ''))
       throw new Error('GENERATION_SOURCE_CHANGED')
     const contract = run.binding.sourceManifest.outputContract
     const composite = contract as { primary?: string; overrides?: { purpose: string; output: string }[] }

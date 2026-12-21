@@ -3,7 +3,7 @@ import type { ModelProfile } from '../../../src/shared/ipc-channels'
 import type { GenerationTask } from '../../../src/services/generation/generation-harness'
 import type { GenerationBudgetReceipt } from '../../repositories/generation-run-repository'
 import { createModelExecutionLeaseReceipt } from '../model-execution-lease'
-import { batchRootBudget, buildMainGenerationPlan, characterRosterBudget, MAIN_GENERATION_POLICY, newMainGenerationPolicy } from '../main-generation-plan'
+import { assertSemanticGenerationTask, batchRootBudget, buildMainGenerationPlan, characterRosterBudget, MAIN_GENERATION_POLICY, newMainGenerationPolicy } from '../main-generation-plan'
 import { CREATIVE_STRATEGIES } from '../../../src/shared/reasoning-types'
 import type { BeginGenerationRequest } from '../../../src/shared/generation-owner-contract'
 import { settleProviderUsage } from '../generation-run-service'
@@ -219,6 +219,11 @@ describe('main generation physical liability planning without provider calls', (
   })
   it.each(['maxTokens', 'maxOutputTokens', 'thinking', 'thinking_budget', 'plan', 'reservedTokens', 'responseFormat'])('rejects renderer physical control %s', key => {
     expect(() => plan(model(), { ...task, [key]: 1 } as GenerationTask)).toThrow('GENERATION_SEMANTIC_TASK_INVALID')
+  })
+  it('allows the resolved constraint text as an optional string task field', () => {
+    expect(() => plan(model(), { ...task, expressionConstraintsText: '【表达约束】\\n避免空泛总结。' })).not.toThrow()
+    expect(() => plan(model(), { ...task, expressionConstraintsText: '' })).not.toThrow()
+    expect(() => assertSemanticGenerationTask({ ...task, expressionConstraintsText: 1 } as unknown as GenerationTask)).toThrow('GENERATION_SEMANTIC_TASK_INVALID')
   })
   it.each(['https://proxy.example/v1', 'http://api.openai.com/v1', 'https://api.openai.com.evil.example/v1', 'https://api.openai.com:444/v1', 'https://user@api.openai.com/v1'])('does not trust endpoint claims: %s', baseUrl => {
     expect(plan(model({ baseUrl })).usagePolicy.canBoundTotalLiability).toBe(false)

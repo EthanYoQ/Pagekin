@@ -33,7 +33,7 @@ export class RefineDraftCommand extends ReviewRevisionCommand {
 
   protected async generateAndCommit(prepared: PreparedReviewRevisionContext, params: CommandExecuteParams) {
     if (this.recovery?.composition && this.recovery.lastCompositionFinishReason === 'stop') {
-      return this.generateRevision(prepared, params, '', '')
+      return this.generateRevision(prepared, params, '', '', '')
     }
     const frozen = prepared.materials
     const language = frozen.writingLanguage
@@ -87,9 +87,9 @@ export class RefineDraftCommand extends ReviewRevisionCommand {
     if (boundPrompt?.dispatched && boundPrompt.hash !== await this.promptHash(params, prompt)) {
       const legacy = await compose({ projectPath: params.context.projectPath })
       await this.bindMaterialDecision(params, legacy.decision, legacy.prompt)
-      return this.generateRevision(prepared, params, render(legacy.admitted, {}).prompt, systemRole)
+      return this.generateRevision(prepared, params, render(legacy.admitted, {}).prompt, systemRole, template.appliedExpressionConstraints ?? '')
     }
     await this.bindMaterialDecision(params, decision, prompt)
-    return this.generateRevision(prepared, params, prompt, systemRole)
+    return this.generateRevision(prepared, params, prompt, systemRole, template.appliedExpressionConstraints ?? '')
   }
 }

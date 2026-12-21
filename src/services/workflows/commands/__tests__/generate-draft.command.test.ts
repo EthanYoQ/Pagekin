@@ -33,7 +33,8 @@ import type {
 } from '../../../generation/generation-harness'
 import { fakeLeaseModelId, fakeRuntimeDependencies } from './workflow-generation-runtime.fixture'
 import { EN_US_BUILTIN_PROMPTS } from '../../../prompt-language'
-import { BUILTIN_PROMPTS } from '../../../prompt-templates'
+import { BUILTIN_PROMPTS, promptCatalog } from '../../../prompt-templates'
+import { isExpressionConstraintKey } from '../../../../shared/expression-constraints'
 import { composeDraftVisibleContinuation, DRAFT_VISIBLE_TEXT_VERSION, splitDraftReply, type DraftVisibleTextVersion } from '../../../../shared/draft-visible-text'
 import replies from '../../../../shared/__tests__/fixtures/draft-final-start.json'
 import planningReplies from '../../../../shared/__tests__/fixtures/planning-final-start.json'
@@ -5328,6 +5329,26 @@ ${headingPrefix}第3章：潮门
     expect(prompt).not.toMatch(/\{\{(?:chapter_info|future_blueprints|user_guidance)\}\}/u)
     expect(prompt).toContain('第2章 蓝门回声：追查蓝色漆屑与撞击声')
     expect(prompt).toContain('第一章必须以潮湿灯塔开场')
+  })
+
+  it('passes the renderer-resolved constraint block as the semantic task field', async () => {
+    const constraint: typeof BUILTIN_PROMPTS[number] = { key: 'expression_constraint_user_draft_rule', writingLanguage: 'zh-CN',
+      name: '草稿约束', description: '', content: '不要用模板化转折。', variables: {}, enabled: true }
+    vi.spyOn(promptCatalog, 'list').mockResolvedValue({ prompts: [
+      ...BUILTIN_PROMPTS.filter(template => isExpressionConstraintKey(template.key))
+        .map(template => ({ template, source: 'builtin' as const })),
+      { template: constraint, source: 'global' as const },
+    ] })
+    const runtime = fakeOutcomes(outcome(`${'正文'.repeat(2500)}。`, 'stop'))
+    const { context, callbacks, command } = setup({ runtime })
+
+    await command.execute({ step: {}, context, callbacks })
+
+    const request = runtime.complete.mock.calls[0]?.[0] as GenerationTask
+    expect(request.purpose).toBe('chapter-draft')
+    expect(request.expressionConstraintsText).toContain(constraint.content)
+    expect(request.expressionConstraintsText).toContain('【表达约束】')
+    expect(request.messages.find(message => message.role === 'user')?.content).toContain(request.expressionConstraintsText)
   })
 
   it.each(['content_filter', 'error', 'unknown', 'cancelled'] as const)(

@@ -6003,118 +6003,137 @@ describe('main generation owner onRunIdle', () => {
   })
 })
 
-describe('renderer constraint cache at dispatch', () => {
-  it('rejects a stale cached constraint block and accepts the block matching the frozen snapshot', async () => {
-    const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>(async (_request, options) => {
-      options.onVisible({ kind: 'delta', text: '正文' })
-      return { usage: null, finishReason: 'stop' }
-    })
-    const f = fixture(dispatch)
-    const file = path.join(f.root, 'global/prompts/expression_constraint_user_cache.zh-CN.json')
-    const template = (content: string) => ({ key: 'expression_constraint_user_cache', writingLanguage: 'zh-CN',
-      name: '缓存约束', description: '', content, variables: {}, enabled: true })
+describe('renderer constraint dispatch contract', () => {
+  const cacheKey = 'expression_constraint_user_cache'
+  const reply = () => vi.fn<GenerationRunServiceDependencies['dispatch']>(async (_request, options) => {
+    options.onVisible({ kind: 'delta', text: '正文' })
+    return { usage: null, finishReason: 'stop' }
+  })
+  const cacheFixture = () => {
+    const dispatch = reply(), f = fixture(dispatch)
+    const file = path.join(f.root, `global/prompts/${cacheKey}.zh-CN.json`)
     fs.mkdirSync(path.dirname(file), { recursive: true })
-    fs.writeFileSync(file, JSON.stringify(template('缓存里的旧约束。')))
+    const write = (content: string, enabled = true) => fs.writeFileSync(file, JSON.stringify({ key: cacheKey,
+      writingLanguage: 'zh-CN', name: '缓存约束', description: '', content, variables: {}, enabled }))
     const rendererCatalog = () => new PromptCatalog([], {
       loadGlobal: async () => ({ templates: [JSON.parse(fs.readFileSync(file, 'utf8'))], diagnostics: [] }),
       loadProject: async () => ({ templates: [], diagnostics: [] }),
       saveGlobal: async () => {}, saveProject: async () => {}, deleteGlobal: async () => {}, deleteProject: async () => {},
     } as PromptPersistence, () => null)
-    const stale = await renderEnabledExpressionConstraints(rendererCatalog(), undefined, 'zh-CN')
+    const resolvedBlock = () => renderEnabledExpressionConstraints(rendererCatalog(), undefined, 'zh-CN')
+    const begin = () => {
+      const view = f.owner.begin(f.begin)
+      const binding = JSON.parse(f.db.prepare('SELECT binding_json FROM generation_runs WHERE run_id=?').pluck().get(view.handle.runId) as string)
+      return { view, frozen: binding.sourceManifest.expressionConstraints.text as string }
+    }
+    return { f, dispatch, write, resolvedBlock, begin }
+  }
+  const withConstraints = (text: string, prompt = task.messages[0]!.content) => ({ ...task,
+    expressionConstraintsText: text, messages: [{ role: 'user' as const, content: prompt }] })
+
+  it('rejects a stale cached constraint block and accepts the block matching the frozen snapshot', async () => {
+    const { f, dispatch, write, resolvedBlock, begin } = cacheFixture()
+    write('缓存里的旧约束。')
+    const stale = await resolvedBlock()
     expect(stale).toContain('缓存里的旧约束。')
 
-    fs.writeFileSync(file, JSON.stringify(template('磁盘上改过的新约束。')))
-    const current = await renderEnabledExpressionConstraints(rendererCatalog(), undefined, 'zh-CN')
+    write('磁盘上改过的新约束。')
+    const current = await resolvedBlock()
     expect(current).toContain('磁盘上改过的新约束。')
     expect(stale).not.toBe(current)
 
-    const view = f.owner.begin(f.begin)
-    const binding = JSON.parse(f.db.prepare('SELECT binding_json FROM generation_runs WHERE run_id=?').pluck().get(view.handle.runId) as string)
-    expect(binding.sourceManifest.expressionConstraints.text).toBe(current)
-    const withBlock = (block: string) => ({ ...task,
-      messages: [{ role: 'user' as const, content: `${task.messages[0]!.content}\n\n${block}` }] })
-
-    await expect(f.owner.execute({ handle: view.handle, invocationNonce: 'stale-cache', task: withBlock(stale) }))
+    const { view, frozen } = begin()
+    expect(frozen).toBe(current)
+    await expect(f.owner.execute({ handle: view.handle, invocationNonce: 'stale-cache', task: withConstraints(stale) }))
       .rejects.toThrow('GENERATION_SOURCE_CHANGED')
     expect(dispatch).not.toHaveBeenCalled()
     expect(f.owner.read(view.handle).ledger?.physicalRequests).toBe(0)
 
-    const result = await f.owner.execute({ handle: view.handle, invocationNonce: 'current-cache', task: withBlock(current) })
+    const result = await f.owner.execute({ handle: view.handle, invocationNonce: 'current-cache', task: withConstraints(current) })
+    expect(result.outcome.status).toBe('completed')
+    expect(dispatch).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects a stale nonempty block when every disk constraint is disabled', async () => {
+    const { f, dispatch, write, resolvedBlock, begin } = cacheFixture()
+    write('缓存里的旧约束。')
+    const stale = await resolvedBlock()
+    write('作者后来关掉的约束。', false)
+    expect(await resolvedBlock()).toBe('')
+    const { view, frozen } = begin()
+    expect(frozen).toBe('')
+
+    await expect(f.owner.execute({ handle: view.handle, invocationNonce: 'stale-cache',
+      task: withConstraints(stale, `${task.messages[0]!.content}\n\n${stale}`) }))
+      .rejects.toThrow('GENERATION_SOURCE_CHANGED')
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(f.owner.read(view.handle).ledger?.physicalRequests).toBe(0)
+
+    const result = await f.owner.execute({ handle: view.handle, invocationNonce: 'empty-cache',
+      task: withConstraints('', `${task.messages[0]!.content}\n\n${stale}`) })
+    expect(result.outcome.status).toBe('completed')
+    expect(dispatch).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects a stale block even when author material pastes the frozen block', async () => {
+    const { f, dispatch, write, resolvedBlock, begin } = cacheFixture()
+    write('缓存里的旧约束。')
+    const stale = await resolvedBlock()
+    write('磁盘上改过的新约束。')
+    const current = await resolvedBlock()
+    const { view, frozen } = begin()
+    expect(frozen).toBe(current)
+    const pasted = `${task.messages[0]!.content}\n\n${current}\n\n${stale}`
+
+    await expect(f.owner.execute({ handle: view.handle, invocationNonce: 'pasted-stale', task: withConstraints(stale, pasted) }))
+      .rejects.toThrow('GENERATION_SOURCE_CHANGED')
+    expect(dispatch).not.toHaveBeenCalled()
+
+    const result = await f.owner.execute({ handle: view.handle, invocationNonce: 'pasted-current', task: withConstraints(current, pasted) })
     expect(result.outcome.status).toBe('completed')
     expect(dispatch).toHaveBeenCalledTimes(1)
   })
 
   it('accepts the frozen block when constraint text and author content repeat its marker lines', async () => {
-    const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>(async (_request, options) => {
-      options.onVisible({ kind: 'delta', text: '正文' })
-      return { usage: null, finishReason: 'stop' }
-    })
-    const f = fixture(dispatch)
+    const { f, dispatch, write, resolvedBlock, begin } = cacheFixture()
     const markers = renderExpressionConstraintBlock(['标记'], 'zh-CN').split('\n')
     const heading = markers[0]!, priority = markers.at(-1)!
-    const file = path.join(f.root, 'global/prompts/expression_constraint_user_markers.zh-CN.json')
-    fs.mkdirSync(path.dirname(file), { recursive: true })
-    fs.writeFileSync(file, JSON.stringify({ key: 'expression_constraint_user_markers', writingLanguage: 'zh-CN',
-      name: '标记约束', description: '', content: `避免空泛总结。\n${priority}`, variables: {}, enabled: true }))
-    const catalog = new PromptCatalog([], {
-      loadGlobal: async () => ({ templates: [JSON.parse(fs.readFileSync(file, 'utf8'))], diagnostics: [] }),
-      loadProject: async () => ({ templates: [], diagnostics: [] }),
-      saveGlobal: async () => {}, saveProject: async () => {}, deleteGlobal: async () => {}, deleteProject: async () => {},
-    } as PromptPersistence, () => null)
-    const block = await renderEnabledExpressionConstraints(catalog, undefined, 'zh-CN')
+    write(`避免空泛总结。\n${priority}`)
+    const block = await resolvedBlock()
     expect(block.split(`\n${priority}`)).toHaveLength(3)
-    const view = f.owner.begin(f.begin)
-    const binding = JSON.parse(f.db.prepare('SELECT binding_json FROM generation_runs WHERE run_id=?').pluck().get(view.handle.runId) as string)
-    expect(binding.sourceManifest.expressionConstraints.text).toBe(block)
-    const authorContent = `${task.messages[0]!.content}\n\n${heading}\n${priority}`
+    const { view, frozen } = begin()
+    expect(frozen).toBe(block)
+    const authorContent = `${task.messages[0]!.content}\n\n${heading}\n${priority}\n\n${block}`
     const result = await f.owner.execute({ handle: view.handle, invocationNonce: 'marker-lines',
-      task: { ...task, messages: [{ role: 'user', content: `${authorContent}\n\n${block}` }] } })
+      task: withConstraints(block, authorContent) })
     expect(result.outcome.status).toBe('completed')
     expect(dispatch).toHaveBeenCalledTimes(1)
   })
 
   it('accepts a frozen block whose repeated newlines were pruned by prompt rendering', async () => {
-    const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>(async (_request, options) => {
-      options.onVisible({ kind: 'delta', text: '正文' })
-      return { usage: null, finishReason: 'stop' }
-    })
-    const f = fixture(dispatch)
+    const { f, dispatch, write, resolvedBlock, begin } = cacheFixture()
     const content = 'Avoid repetition.\n\n\nUse concrete actions.'
-    const file = path.join(f.root, 'global/prompts/expression_constraint_user_blank_lines.zh-CN.json')
-    fs.mkdirSync(path.dirname(file), { recursive: true })
-    fs.writeFileSync(file, JSON.stringify({ key: 'expression_constraint_user_blank_lines', writingLanguage: 'zh-CN',
-      name: '换行约束', description: '', content, variables: {}, enabled: true }))
-    const catalog = new PromptCatalog([], {
-      loadGlobal: async () => ({ templates: [JSON.parse(fs.readFileSync(file, 'utf8'))], diagnostics: [] }),
-      loadProject: async () => ({ templates: [], diagnostics: [] }),
-      saveGlobal: async () => {}, saveProject: async () => {}, deleteGlobal: async () => {}, deleteProject: async () => {},
-    } as PromptPersistence, () => null)
-    const block = await renderEnabledExpressionConstraints(catalog, undefined, 'zh-CN')
+    write(content)
+    const block = await resolvedBlock()
     expect(block).toContain(content)
-    const view = f.owner.begin(f.begin)
-    const binding = JSON.parse(f.db.prepare('SELECT binding_json FROM generation_runs WHERE run_id=?').pluck().get(view.handle.runId) as string)
-    expect(binding.sourceManifest.expressionConstraints.text).toBe(block)
+    const { view, frozen } = begin()
+    expect(frozen).toBe(block)
     const rendered = new BasePromptBuilder({ ...getBuiltinPromptTemplate('first_chapter_draft', 'zh-CN')!, appliedExpressionConstraints: block }, 'zh-CN').build()
     expect(rendered).toContain('Avoid repetition.\n\nUse concrete actions.')
     expect(rendered).not.toContain(content)
     const result = await f.owner.execute({ handle: view.handle, invocationNonce: 'blank-lines',
-      task: { ...task, messages: [{ role: 'user', content: rendered }] } })
+      task: withConstraints(block, rendered) })
     expect(result.outcome.status).toBe('completed')
     expect(dispatch).toHaveBeenCalledTimes(1)
   })
 
   it('does not impose a marker rejection when the frozen constraint block is empty', async () => {
-    const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>(async (_request, options) => {
-      options.onVisible({ kind: 'delta', text: '正文' })
-      return { usage: null, finishReason: 'stop' }
-    })
-    const f = fixture(dispatch)
+    const { f, dispatch, begin } = cacheFixture()
     const markers = renderExpressionConstraintBlock(['标记'], 'zh-CN').split('\n')
-    const view = f.owner.begin(f.begin)
-    const binding = JSON.parse(f.db.prepare('SELECT binding_json FROM generation_runs WHERE run_id=?').pluck().get(view.handle.runId) as string)
-    expect(binding.sourceManifest.expressionConstraints.text).toBe('')
+    const { view, frozen } = begin()
+    expect(frozen).toBe('')
     const result = await f.owner.execute({ handle: view.handle, invocationNonce: 'empty-block-markers',
-      task: { ...task, messages: [{ role: 'user', content: `${task.messages[0]!.content}\n\n${markers[0]}\n${markers.at(-1)}` }] } })
+      task: withConstraints('', `${task.messages[0]!.content}\n\n${markers[0]}\n${markers.at(-1)}`) })
     expect(result.outcome.status).toBe('completed')
     expect(dispatch).toHaveBeenCalledTimes(1)
   })

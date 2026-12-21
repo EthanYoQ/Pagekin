@@ -202,8 +202,9 @@ export function assertSemanticGenerationTask(task: GenerationTask): void {
     || !Array.isArray(task.messages) || !task.messages.length || task.messages.length > 1024
     || task.messages.some(message => !message || !['system', 'user', 'assistant'].includes(message.role)
       || typeof message.content !== 'string')
-    || Object.keys(task).some(key => !['purpose', 'output', 'messages', 'reasoningStage', 'promptBudget', 'budgetDemand'].includes(key))
-    || task.reasoningStage !== undefined && !REASONING_STAGES.includes(task.reasoningStage)) {
+    || Object.keys(task).some(key => !['purpose', 'output', 'messages', 'reasoningStage', 'promptBudget', 'budgetDemand', 'expressionConstraintsText'].includes(key))
+    || task.reasoningStage !== undefined && !REASONING_STAGES.includes(task.reasoningStage)
+    || task.expressionConstraintsText !== undefined && typeof task.expressionConstraintsText !== 'string') {
     throw new Error('GENERATION_SEMANTIC_TASK_INVALID')
   }
   if (task.budgetDemand !== undefined) {

@@ -205,7 +205,7 @@ export class RefineFromReviewCommand extends ReviewRevisionCommand {
       draftContent: string
       appendContract: (basePrompt: string, confirmation: HumanConfirmedReviewSnapshot) => string
     },
-  ): Promise<{ confirmation: HumanConfirmedReviewSnapshot; prompt: string; systemRole: string }> {
+  ): Promise<{ confirmation: HumanConfirmedReviewSnapshot; prompt: string; systemRole: string; expressionConstraintsText: string }> {
     const frozen = prepared.materials
     const confirmation = frozen.confirmation?.snapshot
     if (!confirmation?.sourceDraft || !hasIncludedReviewItems(confirmation)) {
@@ -255,7 +255,7 @@ export class RefineFromReviewCommand extends ReviewRevisionCommand {
     }
     const { prompt, systemRole } = render(admission.admitted)
     await this.bindMaterialDecision(params, admission.decision, prompt)
-    return { confirmation, prompt, systemRole }
+    return { confirmation, prompt, systemRole, expressionConstraintsText: template.appliedExpressionConstraints ?? '' }
   }
 
   protected async generateAndCommit(
@@ -274,7 +274,7 @@ export class RefineFromReviewCommand extends ReviewRevisionCommand {
     const doc = indexParagraphs(frozen.source.content)
     const numberedDraft = formatNumberedParagraphs(doc)
     let notes: AppliedReviewNote[] = []
-    const { confirmation, prompt, systemRole } = await this.prepareRevisionPrompt(prepared, params, {
+    const { confirmation, prompt, systemRole, expressionConstraintsText } = await this.prepareRevisionPrompt(prepared, params, {
       draftContent: numberedDraft,
       appendContract: (basePrompt, snapshot) => {
         notes = appliedReviewNotes(snapshot)
@@ -311,7 +311,8 @@ export class RefineFromReviewCommand extends ReviewRevisionCommand {
         systemRole,
         params.callbacks,
         { mode: 'replace-structured-output', maxContinuations: REVIEW_REQUESTS_PER_PURPOSE - 1 - used },
-        { responseFormat: { type: 'json_object' }, purpose, reasoningStage: 'review', writingSkillStage: 'refinement' },
+        { responseFormat: { type: 'json_object' }, purpose, reasoningStage: 'review', writingSkillStage: 'refinement',
+          ...(purpose === 'refine-from-review' ? { expressionConstraintsText } : {}) },
         params.context,
       )
     }
@@ -399,13 +400,13 @@ export class RefineFromReviewCommand extends ReviewRevisionCommand {
 
   private async generateLegacyVisibleRevision(prepared: PreparedReviewRevisionContext, params: CommandExecuteParams) {
     if (this.recovery?.composition && this.recovery.lastCompositionFinishReason === 'stop') {
-      return this.generateRevision(prepared, params, '', '')
+      return this.generateRevision(prepared, params, '', '', '')
     }
     const frozen = prepared.materials
-    const { prompt, systemRole } = await this.prepareRevisionPrompt(prepared, params, {
+    const { prompt, systemRole, expressionConstraintsText } = await this.prepareRevisionPrompt(prepared, params, {
       draftContent: frozen.source.content,
       appendContract: basePrompt => appendLegacyCompleteRevisionContract(basePrompt, frozen.source.content, frozen.writingLanguage),
     })
-    return this.generateRevision(prepared, params, prompt, systemRole)
+    return this.generateRevision(prepared, params, prompt, systemRole, expressionConstraintsText)
   }
 }

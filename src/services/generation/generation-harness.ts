@@ -20,6 +20,7 @@ export interface GenerationTask {
   output: GenerationOutput
   messages: readonly GenerationMessage[]
   promptBudget?: PromptBudgetPolicy
+  expressionConstraintsText?: string
   maxTokens?: never
   maxOutputTokens?: never
   responseFormat?: never
