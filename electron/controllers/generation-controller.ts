@@ -13,6 +13,7 @@ import { generationOutputContract } from '../../src/shared/generation-owner-cont
 import type { ModelProfile, ProjectSessionContext } from '../../src/shared/ipc-channels'
 import { isProjectSessionContext } from '../../src/shared/project-session-context'
 import { getBuiltinPromptTemplate } from '../../src/services/builtin-prompt-templates'
+import { BUILTIN_EXPRESSION_CONSTRAINT_KEYS } from '../../src/shared/expression-constraints'
 import { readBuiltinWritingSkill } from '../../src/shared/builtin-writing-skills'
 import { PlotTreeInputLimitError, PlotTreeSourceError, PlotTreeSourceLimitError } from '../../src/shared/plot-tree-generation-pure'
 import { getProjectDb, getCurrentProjectPath, onProjectDatabaseBeforeClose } from '../database'
@@ -151,7 +152,9 @@ export function registerGenerationController(options: {
           const template = getBuiltinPromptTemplate(key, language)
           if (!template) throw new Error('GENERATION_BUILTIN_PROMPT_MISSING')
           return JSON.stringify(template)
-        } }
+        },
+        readBuiltinExpressionConstraints: (language: 'zh-CN' | 'en-US') => BUILTIN_EXPRESSION_CONSTRAINT_KEYS
+          .map(key => getBuiltinPromptTemplate(key, language)!) }
       const owner = createMainGenerationOwner({ database, projectId: captured.projectId, epoch: captured.leaseId,
         assertCurrent: () => { projectAccess.assertCurrentProjectContext(captured, getCurrentProjectPath());
           if (getProjectDb() !== database) throw new Error('GENERATION_DATABASE_CHANGED') },

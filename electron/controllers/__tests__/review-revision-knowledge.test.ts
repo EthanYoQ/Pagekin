@@ -185,7 +185,46 @@ const PROMPTS: Record<ReviewRevisionOperation, string> = {
   'refine-from-review': 'c16eaf4487b38f28347a109ab8d35cc2c516fb513fd5c180adb5a56449494537',
 }
 
+const disabledConstraint = { key: 'expression_constraint_empty_summary', writingLanguage: 'zh-CN',
+  name: '避免空泛总结', description: '运行开始后才改的约束', variables: {}, enabled: false,
+  content: '运行开始后才改的约束。' }
+const constraintFile = () => path.join(mocks.globalRoot, 'prompts', `${disabledConstraint.key}.zh-CN.json`)
+
 describe('升级前开出的审修运行，恢复后提示词一字不变（#1312）', () => {
+  it('升级前提示词与恢复后逐字相同，运行开始后改过的约束不进入恢复请求', async () => {
+    const operation = 'refine-draft', globalStub = stubs['prompt:load-global']
+    mocks.beforeUpgrade = true
+    await finish(operation)
+    const preUpgradePrompt = sentPrompt()
+    expect(preUpgradePrompt).toContain('【表达约束】')
+
+    await stopAt(operation, 'generation:execute')
+    const originalConstraints = structuredClone(manifest().expressionConstraints)
+    expect(originalConstraints).toBeDefined()
+    const before = savedCount()
+    fs.mkdirSync(path.dirname(constraintFile()), { recursive: true })
+    fs.writeFileSync(constraintFile(), JSON.stringify(disabledConstraint))
+    stubs['prompt:load-global'] = { templates: [disabledConstraint], diagnostics: [] }
+    try {
+      mocks.beforeUpgrade = false
+      reopenApp()
+      const error = await resume().then(() => undefined, (caught: unknown) => caught)
+      expect(displayedErrorMessage(shown('zh-CN'), error)).toBe('没有保存，原稿中途被改过。请打开当前稿再试。')
+      expect(requests).toHaveLength(0)
+      expect(savedCount()).toBe(before)
+
+      fs.rmSync(constraintFile())
+      stubs['prompt:load-global'] = globalStub
+      getProjectDb()!.prepare("UPDATE generation_runs SET binding_json=json_set(binding_json,'$.sourceManifest.expressionConstraints',json(?)) WHERE run_id=?")
+        .run(JSON.stringify(originalConstraints), handle!.runId)
+      await resume()
+      expect(sentPrompt()).toBe(preUpgradePrompt)
+      expect(sentPrompt()).not.toContain(disabledConstraint.content)
+    } finally {
+      stubs['prompt:load-global'] = globalStub
+      if (fs.existsSync(constraintFile())) fs.rmSync(constraintFile())
+    }
+  })
   it.each(OPERATIONS.flatMap(operation => [[operation, '还没绑材料收据', 'generation:bind-material-decision'], [operation, '绑了收据还没发出', 'generation:execute']] as const))('%s，%s', async (operation, _kind, channel) => {
     await importMaterial(FERRY)
     mocks.beforeUpgrade = true

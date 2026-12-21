@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { initializeLegacyBaselineSchema } from '../../migrations/baseline-schema';
 import { createLiveRowViews } from '../../../test/helpers/live-row-views';
 import { CURRENT_DESKTOP_SCHEMA_VERSION, getDesktopMigrationRegistry } from '../../migrations/desktop-registry';
@@ -28,6 +28,8 @@ import { createProjectArchiveRoundtripFixture } from '../../../test/desktop/proj
 import { reopenWithContent } from '../../../test/helpers/reopened-draft';
 import { LEGACY_INSTALLED_SKILL_CASES, masterInspectWritingSkillMarkdown, plantLegacyInstalledSkill } from '../../../test/helpers/installed-writing-skill-fixture';
 import { WRITING_SKILL_BUNDLE_MANIFEST, writingSkillBundleManifest } from '../writing-skill-package';
+import { getBuiltinPromptTemplate } from '../../../src/services/builtin-prompt-templates';
+import type { WritingLanguage } from '../../../src/shared/writing-language';
 const Database = createRequire(import.meta.url)('better-sqlite3') as typeof import('better-sqlite3');
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0))
@@ -879,6 +881,121 @@ it('leaves a draft superseded by a newer reviewed version out of the continuity 
     f.db.exec("UPDATE contents SET body='改过的第二版' WHERE id=4");
     expect(f.build().binding.contextSnapshotId).not.toBe(before.binding.contextSnapshotId);
 });
+const constraintKey = 'expression_constraint_empty_summary';
+const constraintPath = `prompts/${constraintKey}.zh-CN.json`;
+const enabledGlobalConstraint = { key: constraintKey, writingLanguage: 'zh-CN', name: '避免空泛总结',
+    description: '内置表达约束', variables: {}, enabled: true, content: '避免空泛总结：用动作和选择呈现。' };
+const builtinExpressionConstraints = (language: WritingLanguage) => [getBuiltinPromptTemplate(constraintKey, language)!];
+const customConstraint = (key: string, content: string) => ({ key, writingLanguage: 'zh-CN', name: key, description: '自定义约束', variables: {}, content });
+type ConstraintSnapshot = { language: string; text: string; assets: readonly { key: string; scope: string; enabled: boolean; hash: string }[] };
+const constraintsOf = (binding: { sourceManifest: Readonly<Record<string, unknown>> }) =>
+    binding.sourceManifest.expressionConstraints as ConstraintSnapshot;
+function constraintFixture() {
+    const f = fixture(true);
+    f.input.operation = 'chapter-draft';
+    f.input.selectedDraftIds = [];
+    const deps = { ...f.deps, readBuiltinExpressionConstraints: builtinExpressionConstraints };
+    return { ...f, deps, build: () => buildGenerationSourceBinding(deps, f.input) };
+}
+describe('expression constraint source snapshots', () => {
+    it('hashes enabled constraint assets and honors the winning disabled project override', () => {
+        const f = constraintFixture();
+        put(f.deps.globalDataRoot, constraintPath, JSON.stringify(enabledGlobalConstraint));
+        const first = f.build();
+        expect(constraintsOf(first.binding).text).toContain('避免空泛总结');
+        expect(constraintsOf(first.binding)).toMatchObject({ language: 'zh-CN', assets: [
+            { key: constraintKey, scope: 'global', enabled: true, hash: hash(JSON.stringify(enabledGlobalConstraint)) }] });
+        expect(first.binding.sourceManifest.promptKeys).toEqual(['draft']);
+        put(f.deps.projectStorageRoot, constraintPath, JSON.stringify({ ...enabledGlobalConstraint, enabled: false }));
+        const disabled = f.build();
+        expect(constraintsOf(disabled.binding).text).toBe('');
+        expect(constraintsOf(disabled.binding).assets).toEqual([
+            { key: constraintKey, scope: 'project', enabled: false, hash: hash(JSON.stringify({ ...enabledGlobalConstraint, enabled: false })) }]);
+        expect(disabled.binding.fingerprint.templateHash).not.toBe(first.binding.fingerprint.templateHash);
+        expect(compareGenerationSourceBindings(first.binding, disabled.binding)).toBe(false);
+    });
+
+    it('discovers custom global and project keys from prompts/*.json in built-in then key order', () => {
+        const f = constraintFixture();
+        put(f.deps.globalDataRoot, 'prompts/expression_constraint_user_a.zh-CN.json', JSON.stringify(customConstraint('expression_constraint_user_a', '全局约束甲。')));
+        put(f.deps.projectStorageRoot, 'prompts/expression_constraint_user_z.zh-CN.json', JSON.stringify(customConstraint('expression_constraint_user_z', '项目约束乙。')));
+        put(f.deps.globalDataRoot, 'prompts/expression_constraint_user_english.en-US.json', JSON.stringify({ ...customConstraint('expression_constraint_user_english', 'ENGLISH_ONLY'), writingLanguage: 'en-US' }));
+        const binding = f.build().binding;
+        expect(constraintsOf(binding).assets.map(item => [item.key, item.scope])).toEqual([
+            [constraintKey, 'builtin'], ['expression_constraint_user_a', 'global'], ['expression_constraint_user_z', 'project']]);
+        const text = constraintsOf(binding).text;
+        expect(text).toContain('全局约束甲。');
+        expect(text).toContain('项目约束乙。');
+        expect(text.indexOf('全局约束甲。')).toBeLessThan(text.indexOf('项目约束乙。'));
+        expect(text).not.toContain('ENGLISH_ONLY');
+        expect(binding.sourceManifest.promptKeys).toEqual(['draft']);
+    });
+
+    it('hashes raw override bytes and detects post-run content and enablement edits on recovery', () => {
+        const f = constraintFixture();
+        const bytes = JSON.stringify(enabledGlobalConstraint);
+        put(f.deps.globalDataRoot, constraintPath, bytes);
+        const original = f.build().binding;
+        const persisted = JSON.parse(JSON.stringify(original)) as typeof original;
+        expect(compareGenerationSourceBindings(persisted, rebuildGenerationSourceBinding(f.deps, persisted, 'next-epoch').binding)).toBe(true);
+        put(f.deps.globalDataRoot, constraintPath, ` ${bytes}`);
+        const whitespace = f.build().binding;
+        expect(constraintsOf(whitespace).text).toBe(constraintsOf(persisted).text);
+        expect(constraintsOf(whitespace).assets[0]?.hash).toBe(hash(` ${bytes}`));
+        expect(compareGenerationSourceBindings(persisted, whitespace)).toBe(false);
+        put(f.deps.globalDataRoot, constraintPath, JSON.stringify({ ...enabledGlobalConstraint, content: '作者后来改的约束。' }));
+        const edited = rebuildGenerationSourceBinding(f.deps, persisted, 'next-epoch').binding;
+        expect(compareGenerationSourceBindings(persisted, edited)).toBe(false);
+        expect(constraintsOf(persisted).text).toContain('避免空泛总结');
+        expect(constraintsOf(edited).text).toContain('作者后来改的约束。');
+        put(f.deps.globalDataRoot, constraintPath, JSON.stringify({ ...enabledGlobalConstraint, enabled: false }));
+        expect(compareGenerationSourceBindings(persisted, rebuildGenerationSourceBinding(f.deps, persisted, 'next-epoch').binding)).toBe(false);
+    });
+
+    it('omits constraint reads for non-prose operations', () => {
+        const f = constraintFixture();
+        const reader = vi.fn(f.deps.readBuiltinExpressionConstraints);
+        f.deps.readBuiltinExpressionConstraints = reader;
+        f.input.operation = 'review-chapter';
+        put(f.deps.globalDataRoot, constraintPath, '{损坏的约束');
+        put(f.deps.projectStorageRoot, 'prompts/expression_constraint_user_broken.zh-CN.json', '{损坏的自定义约束');
+        const binding = f.build().binding;
+        expect(reader).not.toHaveBeenCalled();
+        expect(binding.sourceManifest).not.toHaveProperty('expressionConstraints');
+        expect(binding.sourceManifest.promptKeys).toEqual(['draft']);
+    });
+
+    it('rejects a malformed constraint candidate instead of silently ignoring it', () => {
+        const f = constraintFixture();
+        put(f.deps.projectStorageRoot, 'prompts/expression_constraint_user_bad.zh-CN.json', JSON.stringify({ ...customConstraint('expression_constraint_user_bad', '内容'), enabled: 'yes' }));
+        expect(f.build).toThrow(GenerationPromptInvalidError);
+        put(f.deps.projectStorageRoot, 'prompts/expression_constraint_user_bad.zh-CN.json', JSON.stringify({ ...customConstraint('expression_constraint_user_bad', '内容'), writingLanguage: 'en-US' }));
+        expect(f.build).toThrow(GenerationPromptInvalidError);
+    });
+
+    it('keeps a pre-upgrade binding comparable with its recovery while blocking a post-run constraint edit', () => {
+        const f = constraintFixture();
+        const preUpgrade = f.build().binding;
+        const legacy = buildGenerationSourceBinding({ ...f.deps, readBuiltinExpressionConstraints: undefined },
+            { ...f.input, epoch: 'legacy-epoch' }).binding;
+        delete (legacy.sourceManifest as Record<string, unknown>).expressionConstraints;
+        expect(legacy.sourceManifest).not.toHaveProperty('expressionConstraints');
+        expect(legacy.fingerprint.templateHash).not.toBe(preUpgrade.fingerprint.templateHash);
+        const recovered = rebuildGenerationSourceBinding(f.deps, legacy, 'recovered-epoch').binding;
+        expect(compareGenerationSourceBindings(legacy, recovered)).toBe(true);
+        expect(recovered.sourceManifest).not.toHaveProperty('expressionConstraints');
+
+        put(f.deps.globalDataRoot, constraintPath, JSON.stringify({ ...enabledGlobalConstraint, content: '运行开始后才改的约束。' }));
+        const afterEdit = rebuildGenerationSourceBinding(f.deps, legacy, 'recovered-epoch').binding;
+        expect(compareGenerationSourceBindings(legacy, afterEdit)).toBe(false);
+        expect(constraintsOf(afterEdit).text).toContain('运行开始后才改的约束。');
+        expect(constraintsOf(preUpgrade).text).not.toContain('运行开始后才改的约束。');
+        expect(compareGenerationSourceBindings(preUpgrade, rebuildGenerationSourceBinding(f.deps, preUpgrade, 'recovered-epoch').binding)).toBe(false);
+        expect(constraintsOf(rebuildGenerationSourceBinding(f.deps, preUpgrade, 'recovered-epoch').binding).text)
+            .toContain('运行开始后才改的约束。');
+    });
+});
+
 describe('local model file paths as model names (#594)', () => {
     const pathNames = [
         ['D:\\models\\qwen.gguf', 'qwen.gguf'],

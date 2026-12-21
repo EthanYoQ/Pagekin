@@ -1,11 +1,11 @@
 import { buildEditorInlineContext, editorInlineTask } from '../editor-inline-generation'
-import { composePromptSystemRole, getBuiltinPromptTemplate } from '../../../src/services/builtin-prompt-templates'
+import { composePromptSystemRole, getBuiltinPromptTemplate, type PromptTemplate } from '../../../src/services/builtin-prompt-templates'
 import { editorInlineInsertsAfterSelection, type EditorInlineContext } from '../../../src/shared/editor-inline-generation'
 import { prepareCanonicalStorageFixture } from '../../../test/helpers/canonical-project-fixture'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createMainGenerationOwner } from '../main-generation-owner'
 import { ModelExecutionLeaseRegistry } from '../model-execution-lease'
 import { readMainGenerationPolicy } from '../main-generation-plan'
@@ -37,7 +37,8 @@ function fixture(dispatch?: GenerationRunServiceDependencies['dispatch']) {
   let model: ModelProfile | null = { id: 'synthetic', name: '合成模型', provider: 'openai', protocol: 'openai', modelName: 'gpt-4.1', apiKey: 'synthetic-key', baseUrl: 'https://api.openai.com/v1', temperature: 0.7, maxTokens: 2048, purposes: ['generation'], capabilities: { contextWindowTokens: 32768, maxOutputTokens: 2048, reasoning: false, structuredOutput: true, usage: true } }
   const spy = vi.fn<GenerationRunServiceDependencies['dispatch']>(dispatch ?? (async (_request, options) => { options.onVisible({ kind: 'delta', text: '我会检查。<tool_call>{"name":"read_project_state","arguments":{}}</tool_call>' }); return { finishReason: 'stop', usage: null } }))
   let templateBody='固定作者模板 {{edit_instruction}}：{{selected_text}}'
-  const deps = { db, projectStorageRoot: root, globalDataRoot: root, readBuiltinPrompt: (key: string) => JSON.stringify({key,content:templateBody,systemRole:'写作助手'}) }
+  const deps = { db, projectStorageRoot: root, globalDataRoot: root, readBuiltinPrompt: (key: string) => JSON.stringify({key,content:templateBody,systemRole:'写作助手'}),
+    readBuiltinExpressionConstraints: undefined as undefined | ((language: 'zh-CN' | 'en-US') => readonly PromptTemplate[]) }
   const makeOwner = (epoch: string) => createMainGenerationOwner({ database: db, projectId: 'project', epoch, assertCurrent: () => {}, leases: new ModelExecutionLeaseRegistry({ loadModel: () => model }), loadModel: () => model, dispatch: spy,
     buildBinding: (selection, modelReceipt, policy) => buildGenerationSourceBinding(deps, { ...selection, projectId: 'project', epoch, modelReceipt, policy, outputContract: generationOutputContract(selection) }).binding,
     rebuildBinding: (previous, modelReceipt) => rebuildGenerationSourceBinding(deps, previous, epoch, modelReceipt, readMainGenerationPolicy(previous.sourceManifest.policy)).binding })
@@ -483,4 +484,56 @@ it.each([false, true])('英文设定文档里的续写同样照原文体裁写�
  expect(user).toContain('[Document text before the selection]')
  if (!atEnd) expect(user).toContain('[Document text after the selection]')
  for (const novelish of ['character motivation', 'What the characters hold', 'Chapter text', 'Chapter context']) expect(system + user, novelish).not.toContain(novelish)
+})
+
+const constraintKey = 'expression_constraint_empty_summary'
+const enabledInlineConstraint = { key: constraintKey, writingLanguage: 'zh-CN', name: '避免空泛总结',
+ description: '内置表达约束', variables: {}, enabled: true, content: '避免空泛总结：用动作和选择呈现。' }
+const inlineReader = (language: 'zh-CN' | 'en-US') => [getBuiltinPromptTemplate(constraintKey, language)!]
+const putInlineConstraint = (f: ReturnType<typeof fixture>, constraint = enabledInlineConstraint) => {
+ const target = path.join(f.deps.projectStorageRoot, `prompts/${constraintKey}.zh-CN.json`)
+ fs.mkdirSync(path.dirname(target), { recursive: true })
+ fs.writeFileSync(target, JSON.stringify(constraint))
+}
+const inlineTask = (action: 'refine' | 'continue' | 'batch-instruct', filePath?: string) => {
+ const f = fixture()
+ f.deps.readBuiltinExpressionConstraints = inlineReader
+ putInlineConstraint(f)
+ const editorInput = action === 'batch-instruct' ? { ...batchInput, ...(filePath ? { filePath } : {}) }
+  : { ...input, action, ...(filePath ? { filePath } : {}) }
+ const context = f.owner.beginEditorInline({ ...request, input: editorInput as never, uiActionNonce: `约束-${action}-${filePath ?? ''}` }).context
+ return { context, task: editorInlineTask(context) }
+}
+describe('表达约束冻结与恢复', () => {
+ it('freezes constraints only for eligible editor prose actions', () => {
+  expect(inlineTask('refine').task.messages[1].content).toContain('【表达约束】')
+  expect(inlineTask('batch-instruct').task.messages[1].content).not.toContain('【表达约束】')
+  expect(inlineTask('continue', 'ai-novel://core/writingStyle').task.messages[1].content).not.toContain('【表达约束】')
+  expect(inlineTask('continue', 'drafts/3-1.md').task.messages[1].content).toContain('【表达约束】')
+  expect(inlineTask('refine').context.template.appliedExpressionConstraints).toContain('避免空泛总结')
+  expect(inlineTask('batch-instruct').context.template).not.toHaveProperty('appliedExpressionConstraints')
+  expect(inlineTask('continue', 'ai-novel://core/writingStyle').context.template).not.toHaveProperty('appliedExpressionConstraints')
+ })
+ it('renders an empty constraint snapshot as absent', () => {
+  const f = fixture()
+  f.deps.readBuiltinExpressionConstraints = () => []
+  const context = f.owner.beginEditorInline(request).context
+  expect(context.template.appliedExpressionConstraints).toBe('')
+  expect(editorInlineTask(context).messages[1].content).not.toContain('【表达约束】')
+ })
+ it('重开后不会静默用运行开始后改过的约束', async () => {
+  const f = fixture(replying('林岚停下脚步。', 'stop'))
+  f.deps.readBuiltinExpressionConstraints = inlineReader
+  putInlineConstraint(f)
+  const recovery = f.owner.beginEditorInline(request), handle = recovery.view.handle
+  const frozen = recovery.context.template.appliedExpressionConstraints!
+  expect(frozen).toContain('避免空泛总结')
+  expect(f.owner.readEditorInlineRecovery(handle).sourceStatus).toBe('current')
+  putInlineConstraint(f, { ...enabledInlineConstraint, content: '运行开始后才改的约束。' })
+  const next = f.reopenStorage()
+  expect(next.readEditorInlineRecovery(handle).context.template.appliedExpressionConstraints).toBe(frozen)
+  expect(next.readEditorInlineRecovery(handle).sourceStatus).toBe('conflict')
+  await expect(next.executeEditorInline(handle)).rejects.toThrow('GENERATION_RECOVERY_UNAUTHORIZED')
+  expect(f.spy).not.toHaveBeenCalled()
+ })
 })

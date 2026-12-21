@@ -38,6 +38,8 @@ import { readPortableCurrentAuthority } from './portable-current-authority';
 import { currentCharacterProjection } from './current-character-projection';
 import { plotOutlinePolicy, plotOutlineExpected, plotOutlineConfirmedPrefix, type PlotOutlineSource } from '../../src/shared/plot-outline-contract';
 import { BLUEPRINT_BRIDGE_FIELDS } from '../../src/shared/blueprint-bridge-fields';
+import { BUILTIN_EXPRESSION_CONSTRAINT_KEYS, isExpressionConstraintKey, renderExpressionConstraintBlock } from '../../src/shared/expression-constraints';
+import type { PromptTemplate } from '../../src/services/builtin-prompt-templates';
 export type SafeGenerationModelReceipt = Omit<ModelExecutionLeaseReceipt, 'leaseId' | 'createdAt' | 'expiresAt'>;
 export interface GenerationSourceBindingInput {
     plotOutlineSource?: PlotOutlineSource;
@@ -71,6 +73,7 @@ export interface GenerationSourceBindingInput {
     graphGenerationContext?: GraphGenerationContext;
     legacyRosterKey?: string;
     legacyRosterContext?: LegacyRosterGenerationContext;
+    preUpgradeExpressionConstraints?: boolean;
     modelReceipt: SafeGenerationModelReceipt;
     policy: Readonly<Record<string, unknown>>;
     outputContract: string | Readonly<Record<string, unknown>>;
@@ -82,6 +85,7 @@ export interface GenerationSourceBindingDependencies {
     globalDataRoot: string;
     readBuiltinPrompt: (key: string, language: WritingLanguage) => string;
     readBuiltinSkill?: (name: string, language: WritingLanguage) => string | undefined;
+    readBuiltinExpressionConstraints?: (language: WritingLanguage) => readonly PromptTemplate[];
 }
 export interface GenerationSourceBindingResult {
     binding: RunBinding;
@@ -99,6 +103,28 @@ function parsedPrompt(bytes: Buffer): { key?: unknown; writingLanguage?: unknown
     try { return JSON.parse(bytes.toString('utf8')); } catch { return null; }
 }
 const hash = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
+const EXPRESSION_CONSTRAINT_OPERATIONS: readonly string[] = ['chapter-draft', 'refine-draft', 'refine-from-review'];
+type ConstraintScope = 'builtin' | 'global' | 'project';
+interface ConstraintWinner {
+    key: string;
+    scope: ConstraintScope;
+    enabled: boolean;
+    hash: string;
+    content: string;
+}
+interface ExpressionConstraintSnapshot {
+    language: WritingLanguage;
+    text: string;
+    assets: readonly { key: string; scope: ConstraintScope; enabled: boolean; hash: string }[];
+    winners: readonly ConstraintWinner[];
+    defaultState: boolean;
+}
+interface ConstraintCandidate {
+    scope: 'global' | 'project';
+    root: string;
+    relative: string;
+    key: string;
+}
 function stable(value: unknown): string {
     const sorted = (v: unknown): unknown => Array.isArray(v) ? v.map(sorted) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b)).map(([k, item]) => [k, sorted(item)])) : v;
     return JSON.stringify(sorted(value));
@@ -310,6 +336,9 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
         fail('GENERATION_PROMPT_SELECTION_REQUIRED');
     const agentInput = input.agentInput ? validateAgentGenerationInput(input.agentInput) : undefined;
     const editorInlineInput = input.editorInlineInput ? validateEditorInlineInput(input.editorInlineInput) : undefined;
+    const expressionConstraintEligible = EXPRESSION_CONSTRAINT_OPERATIONS.includes(input.operation)
+        || (input.operation === 'editor-inline' && !!editorInlineInput && editorInlineInput.action !== 'batch-instruct'
+            && !editorInlineInput.filePath?.startsWith('ai-novel://core/'));
     const graphInput = input.graphGenerationInput ? validateGraphGenerationInput(input.graphGenerationInput) : undefined;
     if (input.legacyRosterKey && (input.operation !== 'legacy-character-roster-repair' || !isDeepStrictEqual(input.promptKeys, ['legacy-roster'])
         || input.skillStages.length || input.selectedDraftIds.length || input.selectedFinalizedDraftIds.length || input.chapterNumber !== undefined
@@ -536,6 +565,66 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
         if (agentInput && key === 'assistant_writing_identity') agentPrompt = { selected: selected?.toString('utf8') ?? builtin, builtin };
         if (input.importSlot || editorInlineInput || input.finalizationGenerationSlot) importPrompts[key] = JSON.parse(selected?.toString('utf8') ?? builtin);
     }
+    const expressionConstraintFiles = (): ConstraintCandidate[] => {
+        const files: ConstraintCandidate[] = [];
+        for (const [scope, root] of [['project', deps.projectStorageRoot], ['global', deps.globalDataRoot]] as const) {
+            const directory = path.join(root, 'prompts');
+            if (!fs.existsSync(directory)) continue;
+            if (!fs.lstatSync(directory).isDirectory() || fs.lstatSync(directory).isSymbolicLink())
+                fail('GENERATION_ASSET_UNSAFE');
+            for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+                if (entry.isDirectory() || !entry.name.endsWith('.json')) continue;
+                const parsedName = /^(.+?)(?:\.(zh-CN|en-US))?\.json$/.exec(entry.name);
+                if (!parsedName || (parsedName[2] ?? 'zh-CN') !== facts.language || !isExpressionConstraintKey(parsedName[1]!))
+                    continue;
+                if (!/^[A-Za-z0-9_-]{1,128}$/.test(parsedName[1]!)) fail('GENERATION_ASSET_ID_INVALID');
+                files.push({ scope, root, relative: `prompts/${entry.name}`, key: parsedName[1]! });
+            }
+        }
+        return files.sort((left, right) => compareCodeUnit(`${left.scope}:${left.relative}`, `${right.scope}:${right.relative}`));
+    };
+    const observedExpressionConstraintFiles = expressionConstraintEligible ? expressionConstraintFiles() : [];
+    let expressionConstraints: ExpressionConstraintSnapshot | undefined;
+    if (expressionConstraintEligible) {
+        const builtins = new Map((deps.readBuiltinExpressionConstraints?.(facts.language) ?? [])
+            .filter(template => isValidPromptTemplate(template) && template.writingLanguage === facts.language && isExpressionConstraintKey(template.key))
+            .map(template => [template.key, template] as const));
+        const overrides = new Map<string, Partial<Record<'global' | 'project', ConstraintWinner>>>();
+        for (const candidate of observedExpressionConstraintFiles) {
+            const bytes = observe(candidate.root, candidate.relative, true);
+            if (!bytes?.toString('utf8').trim()) continue;
+            const parsed = parsedPrompt(bytes);
+            if (!isValidPromptTemplate(parsed) || parsed.key !== candidate.key || parsed.writingLanguage !== facts.language)
+                throw new GenerationPromptInvalidError(path.posix.basename(candidate.relative));
+            const layer = overrides.get(candidate.key) ?? {};
+            layer[candidate.scope] = { key: candidate.key, scope: candidate.scope, enabled: parsed.enabled !== false,
+                hash: hash(bytes), content: parsed.content };
+            overrides.set(candidate.key, layer);
+        }
+        const discovered = new Set([...builtins.keys(), ...overrides.keys()]);
+        const keys = [...BUILTIN_EXPRESSION_CONSTRAINT_KEYS.filter(key => discovered.has(key)),
+            ...[...discovered].filter(key => !BUILTIN_EXPRESSION_CONSTRAINT_KEYS.includes(key)).sort(compareCodeUnit)];
+        const winners = keys.map(key => {
+            const layer = overrides.get(key), override = layer?.project ?? layer?.global;
+            if (override) return override;
+            const builtin = builtins.get(key);
+            if (!builtin) fail('GENERATION_ASSET_ID_INVALID');
+            return { key, scope: 'builtin' as const, enabled: builtin.enabled !== false,
+                hash: hash(JSON.stringify(builtin)), content: builtin.content };
+        });
+        expressionConstraints = { language: facts.language,
+            text: renderExpressionConstraintBlock(winners.filter(winner => winner.enabled).map(winner => winner.content), facts.language),
+            assets: winners.map(({ key, scope, enabled, hash: winnerHash }) => ({ key, scope, enabled, hash: winnerHash })),
+            winners, defaultState: winners.every(winner => winner.scope === 'builtin' && winner.enabled) };
+    }
+    // A run minted before constraints existed has no frozen assets; keep it comparable until an author edit appears.
+    const frozenExpressionConstraints = expressionConstraints && !(input.preUpgradeExpressionConstraints && expressionConstraints.defaultState)
+        ? expressionConstraints : undefined;
+    if (frozenExpressionConstraints)
+        for (const winner of frozenExpressionConstraints.winners)
+            assets.push({ scope: `expression-constraint:${winner.scope}`, identity: `expression-constraint:${winner.key}:${facts.language}`, hash: winner.hash });
+    if (frozenExpressionConstraints && editorInlineInput && importPrompts.edit_selected_text)
+        importPrompts.edit_selected_text.appliedExpressionConstraints = frozenExpressionConstraints.text;
     const bindingsBytes = observe(deps.projectStorageRoot, 'writing-skills.json', true);
     const bindings = bindingsBytes ? JSON.parse(bindingsBytes.toString('utf8')) : { version: 1, bindings: {} };
     if (bindings.version !== 1 || !bindings.bindings || typeof bindings.bindings !== 'object' || Array.isArray(bindings.bindings))
@@ -576,6 +665,8 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
             fail('GENERATION_ASSET_CHANGED_DURING_SNAPSHOT');
     }
     if (input.operation === 'chapter-draft' && !isDeepStrictEqual(selectedGuidance, guidanceNames())) fail('GENERATION_ASSET_CHANGED_DURING_SNAPSHOT');
+    if (expressionConstraintEligible && !isDeepStrictEqual(observedExpressionConstraintFiles, expressionConstraintFiles()))
+        fail('GENERATION_ASSET_CHANGED_DURING_SNAPSHOT');
     if (input.knowledgeSnapshot) {
         add('knowledge-selection', 0, stable(input.knowledgeSnapshot), 'unconfirmed-continuity', 'main-verified immutable knowledge selection and source identities');
         for (const source of frozenSources) add(source.sourceId, source.revision, source.text, 'unconfirmed-continuity', 'verified original knowledge passage');
@@ -603,6 +694,8 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
     if (deps.db.pragma('data_version', { simple: true }) !== dataVersion || deps.db.prepare('SELECT total_changes()').pluck().get() !== changes)
         fail('GENERATION_SOURCE_CHANGED_DURING_SNAPSHOT');
     const sourceManifest = { version: 1, ...(input.finalizedCharacterContextHash ? { finalizedCharacterContextHash: input.finalizedCharacterContextHash } : {}), operation: input.operation, ...(input.knowledgeSnapshot ? { knowledgeSnapshot: structuredClone(input.knowledgeSnapshot) } : {}), ...(input.batchId ? { batchId: input.batchId } : {}), ...(input.batchIntent ? { batchIntent: structuredClone(input.batchIntent) } : {}), ...(input.chapterNumber !== undefined ? { chapterNumber: input.chapterNumber } : {}), selectedDraftIds: [...input.selectedDraftIds], selectedFinalizedDraftIds: [...input.selectedFinalizedDraftIds], ...(blueprintChapters.length ? { selectedBlueprintChapterNumbers: [...blueprintChapters] } : {}), promptKeys: [...input.promptKeys], skillStages: [...input.skillStages], ...(authorInputs.length ? { authorInputs } : {}), ...(materialDecision ? { materialDecision, materialDecisionHash } : {}), modelReceipt, policy: input.policy, outputContract: input.outputContract };
+    if (frozenExpressionConstraints) Object.assign(sourceManifest, { expressionConstraints: {
+        language: frozenExpressionConstraints.language, text: frozenExpressionConstraints.text, assets: frozenExpressionConstraints.assets } });
     if (transferAuthority) Object.assign(sourceManifest, { portableTransferAuthority: transferAuthority });
     if (plotOutlineSource) Object.assign(sourceManifest, { plotOutlineSource: structuredClone(plotOutlineSource) });
     if (input.reviewRevisionContext) Object.assign(sourceManifest, { reviewRevisionContext: structuredClone(input.reviewRevisionContext), reviewRevisionContextHash: hash(JSON.stringify(input.reviewRevisionContext)) });
@@ -649,7 +742,9 @@ export function rebuildGenerationSourceBinding(deps: GenerationSourceBindingDepe
         fail('GENERATION_SOURCE_MANIFEST_INVALID');
     const receipt = modelReceipt ?? manifest.modelReceipt;
     const modelUnchanged = receipt.modelName === manifest.modelReceipt?.modelName;
-    return buildGenerationSourceBinding(deps, { ...manifest, projectId: previous.projectId, epoch: nextEpoch, modelReceipt: receipt, policy: policy ?? manifest.policy, outputContract: outputContract ?? manifest.outputContract },
+    const preUpgradeExpressionConstraints = !Object.hasOwn(manifest, 'expressionConstraints');
+    return buildGenerationSourceBinding(deps, { ...manifest, projectId: previous.projectId, epoch: nextEpoch, modelReceipt: receipt,
+        policy: policy ?? manifest.policy, outputContract: outputContract ?? manifest.outputContract, preUpgradeExpressionConstraints },
         modelUnchanged);
 }
 export function compareGenerationSourceBindings(previous: RunBinding, next: RunBinding): boolean {
