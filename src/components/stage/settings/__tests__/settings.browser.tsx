@@ -83,6 +83,7 @@ const dialogButton = (name: string) => [...discardDialog()!.querySelectorAll('bu
 beforeEach(() => {
   win.aiNovelAPI = {
     invoke: async channel => channel === 'config:get' ? {} : channel === 'update:get-state' ? { status: 'disabled', currentVersion: '1.2.2', isReminderDeferred: false }
+      : channel === 'prompt:load-global' ? { templates: [], diagnostics: [] }
       : channel === 'llm:list-models' ? useLLMStore.getState().models : undefined,
     on: () => () => undefined,
   }
@@ -111,7 +112,7 @@ describe('设置页', () => {
     }))
     expect(groups).toEqual([
       { group: '常用', pages: ['AI 模型', '检索模型', '外观'] },
-      { group: '高级', pages: ['分工模型', '网络代理', '提示词模板', '写作 Skills'] },
+      { group: '高级', pages: ['分工模型', '网络代理', '提示词模板', '表达约束', '写作 Skills'] },
       { group: '其他', pages: ['项目备份', '关于与更新'] },
     ])
     expect(heading()).toBe('项目备份')
@@ -120,6 +121,38 @@ describe('设置页', () => {
     await click(byName('关于与更新'))
     expect(useLayoutStore.getState().settingsSection).toBe('about')
     expect(heading()).toBe('关于与更新')
+  })
+
+  it('表达约束紧跟提示词模板，点开后在项目锁内显示新页面', async () => {
+    await mount()
+    const advanced = [...host!.querySelectorAll('nav [role="group"]')][1]
+    expect([...advanced.querySelectorAll('.stage-set-link-name')].map(name => name.textContent))
+      .toEqual(['分工模型', '网络代理', '提示词模板', '表达约束', '写作 Skills'])
+    expect([...host!.querySelector<HTMLSelectElement>('.stage-set-pages')!.querySelectorAll('optgroup')][1]
+      .querySelectorAll('option')).toHaveLength(5)
+
+    await click(byName('表达约束'))
+    expect(useLayoutStore.getState().settingsSection).toBe('constraints')
+    expect(heading()).toBe('表达约束')
+    expect(host!.querySelector('.stage-set-lede')?.textContent)
+      .toBe('集中维护正文中应避开的句式、表达和文风，让 AI 更贴合你的写作习惯。')
+    expect(host!.querySelector('[aria-current="page"]')?.textContent).toBe('表达约束')
+    const lock = host!.querySelector('fieldset.contents')
+    expect(lock).toBeTruthy()
+    await vi.waitFor(() => expect([...lock!.querySelectorAll('button')].some(item => item.textContent?.includes('避免机械重复'))).toBe(true))
+  })
+
+  it.each([
+    { locale: 'zh-CN' as const, copy: 'zh-CN' as const, name: '表达约束', lede: '集中维护正文中应避开的句式、表达和文风，让 AI 更贴合你的写作习惯。' },
+    { locale: 'en-US' as const, copy: 'en-US' as const, name: 'Expression Constraints', lede: 'Define the phrasing, expressions, and style patterns that generated prose should avoid.' },
+    { locale: 'ja-JP' as const, copy: 'en-US' as const, name: '表現の制約', lede: '生成する本文で避けたい言い回し、表現、文体をまとめて管理します。' },
+  ])('表达约束导航与页头按三种界面语言显示（$locale）', async ({ locale, copy, name, lede }) => {
+    useLocaleStore.setState({ interfaceLocale: locale, locale: copy })
+    useLayoutStore.setState({ settingsSection: 'constraints' })
+    await mount()
+    expect([...host!.querySelectorAll('.stage-set-link-name')].map(link => link.textContent)).toContain(name)
+    expect(heading()).toBe(name)
+    expect(host!.querySelector('.stage-set-lede')?.textContent).toBe(lede)
   })
 
   it('设置区窄于 680px：分组导航收成内容上方的一行，只留返回和分组下拉；680px 起是 232px 的侧栏', async () => {
@@ -140,7 +173,7 @@ describe('设置页', () => {
       pages: [...group.querySelectorAll('option')].map(option => option.textContent),
     }))).toEqual([
       { group: '常用', pages: ['AI 模型 · 必需', '检索模型 · 未配置', '外观'] },
-      { group: '高级', pages: ['分工模型', '网络代理', '提示词模板', '写作 Skills'] },
+      { group: '高级', pages: ['分工模型', '网络代理', '提示词模板', '表达约束', '写作 Skills'] },
       { group: '其他', pages: ['项目备份', '关于与更新'] },
     ])
     expect((pages.element() as HTMLSelectElement).value).toBe('llm')

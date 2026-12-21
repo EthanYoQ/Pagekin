@@ -6,6 +6,7 @@ import { useLocaleStore } from '../../../stores/locale-store'
 import ProjectBackupPanel from '../../backups/ProjectBackupPanel'
 import ProjectSettingsLock from '../../settings/ProjectSettingsLock'
 import PromptSettings from '../../settings/PromptSettings'
+import ExpressionConstraintSettings from '../../settings/ExpressionConstraintSettings'
 import SkillSettings from '../../settings/SkillSettings'
 import { leaveSettings, showSettingsPage, settleSettingsLeave, useSettingsLeave, useSettingsLeaveHost, type SettingsLeaveKind } from '../../settings/unsaved-settings'
 import { Button } from '../../ui/Button'
@@ -97,6 +98,8 @@ function PageBody({ page }: { page: SettingsSection }) {
       return <><PageHeader page={page} /><ProxySection /></>
     case 'prompts':
       return <><PageHeader page={page} /><ProjectSettingsLock><PromptSettings /></ProjectSettingsLock></>
+    case 'constraints':
+      return <><PageHeader page={page} /><ProjectSettingsLock><ExpressionConstraintSettings /></ProjectSettingsLock></>
     case 'skills':
       return <><PageHeader page={page} /><SkillSettings /></>
     case 'backup':
