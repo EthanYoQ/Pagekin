@@ -230,7 +230,7 @@ async function captureNativeImportFailure(session) {
 const compareSql = `import json,sqlite3,sys
 old,new,policy_file=sys.argv[1:]
 policy=json.load(open(policy_file,encoding='utf-8'))['tables']
-def conn(p): return sqlite3.connect('file:'+p+'?mode=ro',uri=True)
+def conn(p): return sqlite3.connect('file:'+p+'?mode=rw',uri=True)
 a,b=conn(old),conn(new)
 result={}
 tables=[r[0] for r in a.execute("select name from sqlite_master where type='table' and name not like 'sqlite_%' order by name")]
@@ -280,7 +280,7 @@ function comparisonDatabase(sourceCopy, root) {
   }
   const snapshot = path.join(root, 'sql-comparison.db')
   execFileSync(macMode ? 'python3' : 'python', ['-c', `import sqlite3,sys
-source=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True)
+source=sqlite3.connect('file:'+sys.argv[1]+'?mode=rw',uri=True)
 target=sqlite3.connect(sys.argv[2])
 source.backup(target)
 target.close(); source.close()`, path.join(copied, 'vela.db'), snapshot])
@@ -541,7 +541,7 @@ const editorBody = locator => locator.evaluate(element => Array.from(element.que
 
 function draftBodies(target) {
   return JSON.parse(execFileSync(macMode ? 'python3' : 'python', ['-c', `import json,sqlite3,sys
-db=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True)
+db=sqlite3.connect('file:'+sys.argv[1]+'?mode=rw',uri=True)
 print(json.dumps([r[0] for r in db.execute('select body from contents')]))
 db.close()`, path.join(target, '.ai-novel', 'project.db')], { encoding: 'utf8' }))
 }
@@ -930,7 +930,7 @@ function seedMac() {
   const sourceProjectId = JSON.parse(fs.readFileSync(path.join(source, '.vela', 'project.json'), 'utf8')).projectId
   const databaseSnapshot = comparisonDatabase(source, scratch)
   const facts = JSON.parse(execFileSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', `import json,sqlite3,sys
-db=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True)
+db=sqlite3.connect('file:'+sys.argv[1]+'?mode=rw',uri=True)
 tables=['project_core','contents','drafts','characters','blueprints','reviews','revisions','finalization_outbox']
 rows={table:db.execute('select count(*) from '+table).fetchone()[0] for table in tables}
 assert rows=={'project_core':1,'contents':4,'drafts':2,'characters':2,'blueprints':1,'reviews':1,'revisions':1,'finalization_outbox':1},rows
@@ -948,8 +948,8 @@ db.close()`, databaseSnapshot], { encoding: 'utf8' }))
 
 function inspectMacDatabases(snapshot, target) {
   const result = JSON.parse(execFileSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', `import json,sqlite3,sys
-a=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True)
-b=sqlite3.connect('file:'+sys.argv[2]+'?mode=ro',uri=True)
+a=sqlite3.connect('file:'+sys.argv[1]+'?mode=rw',uri=True)
+b=sqlite3.connect('file:'+sys.argv[2]+'?mode=rw',uri=True)
 tables={'project_core':['id','project_name','characters_arch','core_outline','world_setting'],
  'blueprints':['chapter_number','title','key_events','characters'],
  'characters':['name','role','relationships'],
@@ -979,7 +979,7 @@ a.close(); b.close()`, snapshot, path.join(target, '.ai-novel', 'project.db')], 
 
 function macLlmCalls(target) {
   return Number(execFileSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', `import sqlite3,sys
-db=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True)
+db=sqlite3.connect('file:'+sys.argv[1]+'?mode=rw',uri=True)
 print(db.execute('select count(*) from llm_calls').fetchone()[0])
 db.close()`, path.join(target, '.ai-novel', 'project.db')], { encoding: 'utf8' }).trim())
 }

@@ -59,18 +59,10 @@ const call = <T = { success: boolean }>(channel: string, ...args: unknown[]) => 
 const inWork = <T = { success: boolean }>(channel: string, ...args: unknown[]) => call<T>(channel, ...args, session.projectPath, session)
 const settled = () => new Promise(resolve => { setTimeout(resolve, 700) })
 
-beforeAll(async () => {
-  server = createServer(async (request, response) => {
-    bodies.push(await text(request))
-    response.writeHead(204).end()
-  })
-  await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve) })
-  vi.stubEnv('AI_NOVEL_USAGE_STATS_TEST_ENDPOINT', `http://127.0.0.1:${(server.address() as AddressInfo).port}/report`)
+beforeAll(() => {
   installGlobalDataLocator(globalRoot, 'test-generation', path.join(globalRoot, 'legacy'))
 })
-afterAll(async () => {
-  vi.unstubAllEnvs()
-  await new Promise(resolve => { server.close(resolve) })
+afterAll(() => {
   fs.rmSync(globalRoot, { recursive: true, force: true })
 })
 
@@ -85,7 +77,13 @@ function launch() {
   registerFinalizationController()
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  server = createServer(async (request, response) => {
+    bodies.push(await text(request))
+    response.writeHead(204).end()
+  })
+  await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve) })
+  vi.stubEnv('AI_NOVEL_USAGE_STATS_TEST_ENDPOINT', `http://127.0.0.1:${(server.address() as AddressInfo).port}/report`)
   bodies = []
   electron.locale = 'zh-CN'
   for (const { name } of listTemporaryDirectory(globalRoot)) fs.rmSync(path.join(globalRoot, name), { recursive: true, force: true })
@@ -102,6 +100,8 @@ afterEach(async () => {
   closeProjectDatabase()
   projectAccess.invalidateCurrentSession()
   fs.rmSync(workspace, { recursive: true, force: true })
+  vi.unstubAllEnvs()
+  await new Promise(resolve => { server.close(resolve) })
 })
 
 it('写满特征词的作品从配模型写到定稿，发出的内容里一个特征词也没有', async () => {

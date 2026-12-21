@@ -156,7 +156,12 @@ describe('作品提示词规整（主进程打开时）', () => {
     }
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     await normalizeProjectPrompts(projectRoot, racing)
-    expect(Object.values(snapshot())).toContain(externalEdit)
+    try {
+      expect(Object.values(snapshot())).toContain(externalEdit)
+    } catch (error) {
+      console.error('[prompts] 竞态文件快照', snapshot())
+      throw error
+    }
   })
 
   it('一组备份失败时保留原文件，其他组照常规整', async () => {
