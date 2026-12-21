@@ -255,7 +255,7 @@ describe('built-in model-neutral prompt contract', () => {
     }
   })
 
-  it('keeps every built-in system role model-neutral and focused on fiction work', () => {
+  it('keeps model built-in system roles model-neutral and focused on fiction work', () => {
     for (const template of modelBuiltins) {
       const role = template.systemRole ?? ''
       expect(role, `${template.key} must not bind to one provider or prestige identity`).not.toMatch(/Qwen|量化模型|GPT|Claude|DeepSeek|Grok|顶尖|白金|大神|accomplished|top[- ]|web-fiction/i)
@@ -266,7 +266,7 @@ describe('built-in model-neutral prompt contract', () => {
     }
   })
 
-  it('preserves all built-in prompt keys and variable contracts', () => {
+  it('preserves all model built-in prompt keys and variable contracts', () => {
     expect(modelBuiltins.map((template) => template.key)).toEqual(Object.keys(expectedPromptVariables))
 
     for (const template of modelBuiltins) {

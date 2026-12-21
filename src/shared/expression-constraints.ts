@@ -1,4 +1,4 @@
-import type { WritingLanguage } from './writing-language'
+import { writingLanguageText, type WritingLanguage } from './writing-language'
 
 export const EXPRESSION_CONSTRAINT_PREFIX = 'expression_constraint_'
 
@@ -37,9 +37,11 @@ export function renderExpressionConstraintBlock(
 ): string {
   const entries = contents.map(content => content.trim()).filter(Boolean)
   if (entries.length === 0) return ''
-  const heading = language === 'en-US' ? '[Expression Constraints]' : '【表达约束】'
-  const priority = language === 'en-US'
-    ? 'These constraints govern creative expression only; author facts, the current task, explicit author guidance, hidden output schemas, tool protocols, and data-safety rules take priority.'
-    : '约束只管理创作表达；作者事实、当前任务、作者明确指导、隐藏输出 schema、工具协议和数据安全规则优先。'
+  const heading = writingLanguageText(language, '【表达约束】', '[Expression Constraints]')
+  const priority = writingLanguageText(
+    language,
+    '约束只管理创作表达；作者事实、当前任务、作者明确指导、隐藏输出 schema、工具协议和数据安全规则优先。',
+    'These constraints govern creative expression only; author facts, the current task, explicit author guidance, hidden output schemas, tool protocols, and data-safety rules take priority.',
+  )
   return [heading, ...entries, priority].join('\n')
 }

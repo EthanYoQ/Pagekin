@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { getBuiltinPromptTemplate } from '../builtin-prompt-templates'
+import { BUILTIN_PROMPTS, getBuiltinPromptTemplate, type PromptTemplate } from '../builtin-prompt-templates'
 import {
   BUILTIN_EXPRESSION_CONSTRAINT_KEYS,
   EXPRESSION_CONSTRAINT_PREFIX,
@@ -141,5 +141,27 @@ describe('built-in expression constraints', () => {
     expect(EXPRESSION_CONSTRAINT_PREFIX).toBe('expression_constraint_')
     expect(isExpressionConstraintKey('expression_constraint_user_123')).toBe(true)
     expect(isExpressionConstraintKey('first_chapter_draft')).toBe(false)
+  })
+
+  it('throws for a constraint built-in missing its English overlay', () => {
+    const key = 'expression_constraint_test_missing_overlay'
+    const testOnly: PromptTemplate = {
+      writingLanguage: 'zh-CN',
+      key,
+      name: '测试约束',
+      description: '',
+      content: '测试指令',
+      variables: {},
+      enabled: true,
+    }
+    BUILTIN_PROMPTS.push(testOnly)
+    try {
+      expect(getBuiltinPromptTemplate(key, 'zh-CN')).toMatchObject({ key })
+      expect(() => getBuiltinPromptTemplate(key, 'en-US'))
+        .toThrow(`Missing en-US built-in prompt contract: ${key}`)
+    } finally {
+      BUILTIN_PROMPTS.splice(BUILTIN_PROMPTS.indexOf(testOnly), 1)
+    }
+    expect(BUILTIN_PROMPTS.some(template => template.key === key)).toBe(false)
   })
 })

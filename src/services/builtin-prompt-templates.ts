@@ -18,7 +18,6 @@ export interface PromptTemplate {
   variables: Record<string, string>
   requiredContextVariables?: readonly string[]
   enabled?: boolean
-  // 仅解析结果，不写入提示词文件
   appliedExpressionConstraints?: string
 }
 
