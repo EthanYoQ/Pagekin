@@ -456,6 +456,7 @@ it('reports a partially failed custom deletion and clears both scopes on retry',
 
   await clickDeleteConfirm()
   await vi.waitFor(() => expect(page.getByRole('button', { name: /残留约束/ }).query()).toBeNull())
+  await expect.element(page.getByText('删除失败')).not.toBeInTheDocument()
   expect(deleteAttempts).toHaveLength(2)
   expect(projectFiles.has(filename(customKey, 'zh-CN'))).toBe(false)
 })

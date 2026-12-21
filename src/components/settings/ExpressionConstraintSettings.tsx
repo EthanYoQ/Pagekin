@@ -304,7 +304,7 @@ export default function ExpressionConstraintSettings() {
             projectSession={projectSession}
             writingLanguage={editingLanguage}
             onSaved={settle}
-            onDeleteFailure={() => setNewNotice({ type: 'error', msg: text('删除失败', 'Delete failed', '削除できませんでした。') })}
+            onDeleteResult={(ok) => setNewNotice(ok ? null : { type: 'error', msg: text('删除失败', 'Delete failed', '削除できませんでした。') })}
           />
         )
       })}
@@ -420,7 +420,7 @@ function ConstraintItem({
   projectSession,
   writingLanguage,
   onSaved,
-  onDeleteFailure,
+  onDeleteResult,
 }: {
   constraintKey: string
   builtin: boolean
@@ -435,7 +435,7 @@ function ConstraintItem({
   projectSession: ProjectSessionContext | null
   writingLanguage: WritingLanguage
   onSaved: (submitted: ConstraintDraft | null) => void
-  onDeleteFailure: () => void
+  onDeleteResult: (ok: boolean) => void
 }) {
   const text = useLocaleStore(s => s.text)
   const [saving, setSaving] = useState(false)
@@ -534,15 +534,14 @@ function ConstraintItem({
     ])
     if (operationSession && !isProjectSessionCurrent(operationSession)) {
       setSaving(false)
-      onDeleteFailure()
+      onDeleteResult(false)
       onSaved(null)
       return
     }
     setSaving(false)
+    onDeleteResult(projectDeleted && globalDeleted)
     if (projectDeleted && globalDeleted) {
       setSaveResult({ type: 'success', msg: text('已删除约束', 'Constraint deleted', '制約を削除しました。') })
-    } else {
-      onDeleteFailure()
     }
     onSaved(null)
   }

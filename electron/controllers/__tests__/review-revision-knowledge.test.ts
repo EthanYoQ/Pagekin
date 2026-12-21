@@ -178,7 +178,7 @@ beforeEach(async () => {
   fs.mkdirSync(cache, { recursive: true })
   root = fs.mkdtempSync(path.join(cache, 'r-'))
   mocks.globalRoot = path.join(root, 'global'); fs.mkdirSync(mocks.globalRoot)
-  mocks.beforeUpgrade = false; mocks.embedding = null; mocks.rerank = { kind: 'none', reason: 'not-configured' }
+  mocks.beforeUpgrade = false; mocks.legacyBinding = false; mocks.embedding = null; mocks.rerank = { kind: 'none', reason: 'not-configured' }
   handle = undefined
   launchApp()
   const project = projectAccess.createProject(root, '合成小说')
