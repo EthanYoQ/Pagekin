@@ -25,7 +25,7 @@ import { PromptScopeSaveButtons, PromptSourceBadge } from './PromptScopeControls
 import { SETTINGS_AREA, SETTINGS_FIELD } from './settings-field'
 
 type ConstraintDraft = { name: string; description: string; content: string; enabled: boolean }
-type NewDraft = { name: string; description: string; content: string }
+type NewDraft = { scope: string; key: string; name: string; description: string; content: string }
 type SaveNotice = { type: 'success' | 'error'; msg: string }
 type ConstraintEdits = {
   scope: string
@@ -43,6 +43,9 @@ const draftOf = (template: PromptTemplate): ConstraintDraft => ({
   content: template.content,
   enabled: template.enabled !== false,
 })
+
+const constraintFieldsValid = (draft: Pick<ConstraintDraft, 'name' | 'content'>) =>
+  draft.name.trim().length > 0 && draft.content.trim().length > 0
 
 const templateOf = (key: string, draft: ConstraintDraft, writingLanguage: WritingLanguage): PromptTemplate => ({
   key,
@@ -95,6 +98,10 @@ export default function ExpressionConstraintSettings() {
   const settledDrafts = useRef<ConstraintDraft[]>([])
   const [newDraft, setNewDraft] = useState<NewDraft | null>(null)
   const [newNotice, setNewNotice] = useState<SaveNotice | null>(null)
+  if (newDraft && newDraft.scope !== scope) {
+    setNewDraft(null)
+    setNewNotice(null)
+  }
   const [globalLoadError, setGlobalLoadError] = useState<string | null>(null)
   const [projectLoadError, setProjectLoadError] = useState<{
     projectId: string
@@ -225,7 +232,11 @@ export default function ExpressionConstraintSettings() {
           value={editingLanguage}
           onChange={(event) => {
             const writingLanguage = event.target.value as WritingLanguage
-            leaveSettings(() => setLanguageSelection({ projectId: projectId ?? null, writingLanguage }), undefined, 'switch-language')
+            leaveSettings(() => {
+              setNewDraft(null)
+              setNewNotice(null)
+              setLanguageSelection({ projectId: projectId ?? null, writingLanguage })
+            }, undefined, 'switch-language')
           }}
           className={cn("rounded-md px-2.5 py-1.5 text-xs bg-[var(--paper)] text-[var(--ink)] border border-[var(--rule)]", SETTINGS_FIELD)}
           aria-label={text('编辑的写作语言', 'Writing language to edit', '編集対象の執筆言語')}
@@ -242,13 +253,14 @@ export default function ExpressionConstraintSettings() {
           onClick={() => {
             setEdits((prev) => ({ ...prev, expanded: null }))
             setNewNotice(null)
-            setNewDraft({ name: '', description: '', content: '' })
+            setNewDraft({ scope, key: `expression_constraint_user_${crypto.randomUUID()}`, name: '', description: '', content: '' })
           }}
         >
           {text('新建约束', 'New constraint', '新しい制約')}
         </Button>
       ) : (
         <ConstraintForm
+          key={scope}
           draft={newDraft}
           notice={newNotice}
           projectSession={projectSession}
@@ -292,6 +304,7 @@ export default function ExpressionConstraintSettings() {
             projectSession={projectSession}
             writingLanguage={editingLanguage}
             onSaved={settle}
+            onDeleteFailure={() => setNewNotice({ type: 'error', msg: text('删除失败', 'Delete failed', '削除できませんでした。') })}
           />
         )
       })}
@@ -322,7 +335,7 @@ function ConstraintForm({
   const [saving, setSaving] = useState(false)
 
   const handleSave = async (scope: 'global' | 'project') => {
-    if (!draft.name.trim() || !draft.content.trim()) {
+    if (!constraintFieldsValid(draft)) {
       setNotice({ type: 'error', msg: text('请填写约束名称和约束指令', 'Enter a name and the constraint instruction.', '制約名と制約の指示を入力してください。') })
       return
     }
@@ -330,11 +343,16 @@ function ConstraintForm({
     if (scope === 'project' && (!operationSession || !isProjectSessionCurrent(operationSession))) return
     setSaving(true)
     setNotice(null)
-    const template = templateOf(`expression_constraint_user_${crypto.randomUUID()}`, { ...draft, enabled: true }, writingLanguage)
+    const template = templateOf(draft.key, {
+      name: draft.name, description: draft.description, content: draft.content, enabled: true,
+    }, writingLanguage)
     const ok = operationSession
       ? await saveProjectCustomPrompt(operationSession, template)
       : await saveCustomPrompt(template)
-    if (operationSession && !isProjectSessionCurrent(operationSession)) return
+    if (operationSession && !isProjectSessionCurrent(operationSession)) {
+      setSaving(false)
+      return
+    }
     setSaving(false)
     if (ok) onSaved()
     else setNotice({ type: 'error', msg: text('保存失败', 'Save failed', '保存できませんでした。') })
@@ -402,6 +420,7 @@ function ConstraintItem({
   projectSession,
   writingLanguage,
   onSaved,
+  onDeleteFailure,
 }: {
   constraintKey: string
   builtin: boolean
@@ -416,13 +435,20 @@ function ConstraintItem({
   projectSession: ProjectSessionContext | null
   writingLanguage: WritingLanguage
   onSaved: (submitted: ConstraintDraft | null) => void
+  onDeleteFailure: () => void
 }) {
   const text = useLocaleStore(s => s.text)
   const [saving, setSaving] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const value = draft ?? effective
 
+  const invalidFields = () => setSaveResult({ type: 'error', msg: text('请填写约束名称和约束指令', 'Enter a name and the constraint instruction.', '制約名と制約の指示を入力してください。') })
+
   const handleSaveGlobal = async () => {
+    if (!constraintFieldsValid(value)) {
+      invalidFields()
+      return
+    }
     const submitted = draft
     setSaving(true)
     setSaveResult(null)
@@ -435,13 +461,20 @@ function ConstraintItem({
   }
 
   const handleSaveProject = async () => {
+    if (!constraintFieldsValid(value)) {
+      invalidFields()
+      return
+    }
     if (!projectSession || !isProjectSessionCurrent(projectSession)) return
     const operationSession = projectSession
     const submitted = draft
     setSaving(true)
     setSaveResult(null)
     const ok = await saveProjectCustomPrompt(operationSession, templateOf(constraintKey, value, writingLanguage))
-    if (!isProjectSessionCurrent(operationSession)) return
+    if (!isProjectSessionCurrent(operationSession)) {
+      setSaving(false)
+      return
+    }
     setSaving(false)
     setSaveResult(ok
       ? { type: 'success', msg: text('已保存到当前项目', 'Saved to this project', 'このプロジェクトに保存しました。') }
@@ -455,9 +488,15 @@ function ConstraintItem({
     setSaving(true)
     setSaveResult(null)
     if (operationSession) {
-      if (!isProjectSessionCurrent(operationSession)) return
+      if (!isProjectSessionCurrent(operationSession)) {
+        setSaving(false)
+        return
+      }
       const projectDeleted = await deleteProjectCustomPrompt(operationSession, constraintKey, writingLanguage)
-      if (!isProjectSessionCurrent(operationSession)) return
+      if (!isProjectSessionCurrent(operationSession)) {
+        setSaving(false)
+        return
+      }
       if (!projectDeleted) {
         setSaving(false)
         setSaveResult({ type: 'error', msg: text('恢复默认失败', 'Could not restore the default', 'デフォルトに戻せませんでした。') })
@@ -465,7 +504,10 @@ function ConstraintItem({
       }
     }
     const globalDeleted = await deleteCustomPrompt(constraintKey, writingLanguage)
-    if (operationSession && !isProjectSessionCurrent(operationSession)) return
+    if (operationSession && !isProjectSessionCurrent(operationSession)) {
+      setSaving(false)
+      return
+    }
     if (!globalDeleted) {
       setSaving(false)
       setSaveResult({ type: 'error', msg: text('恢复默认失败', 'Could not restore the default', 'デフォルトに戻せませんでした。') })
@@ -481,19 +523,28 @@ function ConstraintItem({
     const operationSession = projectSession
     setSaving(true)
     setSaveResult(null)
-    const [projectDeleted, globalDeleted] = await Promise.all([
-      operationSession && isProjectSessionCurrent(operationSession)
+    const projectDeletion = !operationSession
+      ? Promise.resolve(true)
+      : isProjectSessionCurrent(operationSession)
         ? deleteProjectCustomPrompt(operationSession, constraintKey, writingLanguage)
-        : true,
+        : Promise.resolve(false)
+    const [projectDeleted, globalDeleted] = await Promise.all([
+      projectDeletion,
       deleteCustomPrompt(constraintKey, writingLanguage),
     ])
-    if (operationSession && !isProjectSessionCurrent(operationSession)) return
+    if (operationSession && !isProjectSessionCurrent(operationSession)) {
+      setSaving(false)
+      onDeleteFailure()
+      onSaved(null)
+      return
+    }
     setSaving(false)
-    const ok = projectDeleted && globalDeleted
-    setSaveResult(ok
-      ? { type: 'success', msg: text('已删除约束', 'Constraint deleted', '制約を削除しました。') }
-      : { type: 'error', msg: text('删除失败', 'Delete failed', '削除できませんでした。') })
-    if (ok) onSaved(null)
+    if (projectDeleted && globalDeleted) {
+      setSaveResult({ type: 'success', msg: text('已删除约束', 'Constraint deleted', '制約を削除しました。') })
+    } else {
+      onDeleteFailure()
+    }
+    onSaved(null)
   }
 
   return (

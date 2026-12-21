@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 
 import type { ProjectData } from '../../../shared/ipc-channels'
 import { BUILTIN_EXPRESSION_CONSTRAINT_KEYS } from '../../../shared/expression-constraints'
-import { setActiveProjectSessionContext } from '../../../shared/project-session-context'
+import { getActiveProjectSessionContext, setActiveProjectSessionContext } from '../../../shared/project-session-context'
 import { getBuiltinPromptTemplate, deleteCustomPrompt, deleteProjectCustomPrompt, saveCustomPrompt, saveProjectCustomPrompt, type PromptTemplate } from '../../../services/prompt-templates'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
@@ -18,6 +18,7 @@ const ROOT = 'C:/novels/lighthouse'
 const SESSION = { projectId: 'lighthouse', projectPath: ROOT, leaseId: 'lease-1' }
 const PROMPTS_DIR = `${ROOT}/.ai-novel/prompts`
 const KEY = 'expression_constraint_empty_summary'
+const CUSTOM_KEY = 'expression_constraint_user_frame'
 const ROW = '避免空泛总结'
 const builtin = getBuiltinPromptTemplate(KEY, 'zh-CN')!
 
@@ -30,8 +31,32 @@ let globalFiles: Map<string, PromptTemplate>
 let projectFiles: Map<string, string>
 let saves: Saved[]
 let deleted: Deleted[]
+let attempts: Saved[]
+let deleteAttempts: Deleted[]
+let projectWriteFailures: number
+let projectDeleteFailures: number
+let writeGate: Promise<void> | null
 
 const filename = (key: string, language: string) => `${key}.${language}.json`
+
+const customTemplate = (name: string, content: string): PromptTemplate => ({
+  key: CUSTOM_KEY, writingLanguage: 'zh-CN', name, description: '自定义说明',
+  content, variables: {}, enabled: true,
+})
+
+function holdNextWrite() {
+  let release!: () => void
+  writeGate = new Promise<void>(done => { release = done })
+  return release
+}
+
+async function passWriteGate() {
+  if (writeGate) {
+    const gate = writeGate
+    writeGate = null
+    await gate
+  }
+}
 
 function seedGlobal(template: PromptTemplate) {
   globalFiles.set(filename(template.key, template.writingLanguage), template)
@@ -76,11 +101,27 @@ function createInvoke() {
       const content = args[1] as string
       const name = target.slice(PROMPTS_DIR.length + 1)
       if (content.trim()) {
-        saves.push({ scope: 'project', template: JSON.parse(content) as PromptTemplate })
-        projectFiles.set(name, content)
+        attempts.push({ scope: 'project', template: JSON.parse(content) as PromptTemplate })
       } else {
         const match = name.match(/^(.+)\.(zh-CN|en-US)\.json$/u)!
-        deleted.push({ scope: 'project', key: match[1], writingLanguage: match[2] })
+        deleteAttempts.push({ scope: 'project', key: match[1], writingLanguage: match[2] })
+      }
+      await passWriteGate()
+      const sentSession = args[3] as { leaseId: string } | undefined
+      if (sentSession && sentSession.leaseId !== getActiveProjectSessionContext()?.leaseId) return { success: false }
+      if (content.trim()) {
+        if (projectWriteFailures > 0) {
+          projectWriteFailures -= 1
+          return { success: false }
+        }
+        saves.push(attempts.at(-1)!)
+        projectFiles.set(name, content)
+      } else {
+        if (projectDeleteFailures > 0) {
+          projectDeleteFailures -= 1
+          return { success: false }
+        }
+        deleted.push(deleteAttempts.at(-1)!)
         projectFiles.delete(name)
       }
       return { success: true }
@@ -95,6 +136,11 @@ beforeEach(() => {
   projectFiles = new Map()
   saves = []
   deleted = []
+  attempts = []
+  deleteAttempts = []
+  projectWriteFailures = 0
+  projectDeleteFailures = 0
+  writeGate = null
   ;(window as unknown as { aiNovelAPI: { invoke: ReturnType<typeof createInvoke>; on: () => () => void } }).aiNovelAPI = {
     invoke: createInvoke(),
     on: () => () => undefined,
@@ -161,6 +207,36 @@ async function confirmDeleteCustomConstraint() {
   const dialog = document.querySelector('[role="dialog"]')!
   ;[...dialog.querySelectorAll('button')].find(item => item.textContent === '删除约束')!.click()
   await vi.waitFor(() => expect(deleted.length).toBeGreaterThanOrEqual(2))
+}
+
+async function clickDeleteConfirm() {
+  await button('删除约束').click()
+  const dialog = document.querySelector('[role="dialog"]')!
+  ;[...dialog.querySelectorAll('button')].find(item => item.textContent === '删除约束')!.click()
+}
+
+function customFrame(): string {
+  const header = [...container!.querySelectorAll('button')].find(item => item.textContent?.includes('项目自定义'))
+  if (!header) return 'no-row'
+  const badge = header.querySelector('span.rounded-full')?.textContent ?? 'no-badge'
+  const content = container!.querySelector<HTMLTextAreaElement>('textarea[aria-label="约束指令"]')?.value
+  return content === undefined ? badge : `${badge}|${content}`
+}
+
+async function paintedFrames(action: () => unknown, until: (frames: string[]) => boolean): Promise<string[]> {
+  const frames: string[] = []
+  let running = true
+  const tick = () => {
+    if (!running) return
+    frames.push(customFrame())
+    requestAnimationFrame(tick)
+  }
+  requestAnimationFrame(tick)
+  await action()
+  await vi.waitFor(() => expect(until(frames)).toBe(true))
+  for (let settle = 0; settle < 5; settle += 1) await new Promise(done => requestAnimationFrame(done))
+  running = false
+  return frames
 }
 
 it('shows built-ins enabled and saves a toggle to the explicitly chosen scope', async () => {
@@ -313,4 +389,181 @@ it('new custom rules require a name and an instruction and stay per writing lang
   await vi.waitFor(() => expect(page.getByRole('button', { name: /只有名字/ }).query()).toBeNull())
   expect(globalFiles.has(filename(customKey, 'zh-CN'))).toBe(true)
   expect(deleted).toEqual([])
+})
+
+it('discards an unsaved new-constraint form when a language switch is confirmed', async () => {
+  await openExpressionConstraintsPage({ project: false })
+  await createCustomConstraint('中文约束', '不要使用模板化转折。')
+  const language = page.getByRole('combobox', { name: '编辑的写作语言' })
+  await language.selectOptions('en-US')
+  expect(useSettingsLeave.getState().kind).toBe('switch-language')
+  settleSettingsLeave(true)
+  await expect.element(language).toHaveValue('en-US')
+  expect(page.getByRole('textbox', { name: '约束名称' }).query()).toBeNull()
+  expect(container!.textContent).not.toContain('不要使用模板化转折。')
+  expect(saves).toEqual([])
+
+  await button('新建约束').click()
+  await expect.element(page.getByRole('textbox', { name: '约束名称' })).toHaveValue('')
+  await expect.element(page.getByRole('textbox', { name: '约束指令' })).toHaveValue('')
+  await page.getByRole('textbox', { name: '约束名称' }).fill('English rule')
+  await page.getByRole('textbox', { name: '约束指令' }).fill('Avoid stock twists.')
+  await button('保存到全局').click()
+  await vi.waitFor(() => expect(savedTo('global').length).toBe(1))
+  expect(savedTo('global')[0]).toMatchObject({ name: 'English rule', content: 'Avoid stock twists.', writingLanguage: 'en-US' })
+  expect(savedTo('global').some(item => item.content.includes('不要使用模板化转折'))).toBe(false)
+})
+
+it('reuses one key when a failed project save is retried', async () => {
+  await openExpressionConstraintsPage()
+  projectWriteFailures = 1
+  await createCustomConstraint('重试约束', '不要重复转折。')
+  await button('保存到项目').click()
+  await expect.element(page.getByText('保存失败')).toBeVisible()
+  expect(saves).toEqual([])
+  expect(attempts).toHaveLength(1)
+  const key = attempts[0].template.key
+
+  await button('保存到项目').click()
+  await vi.waitFor(() => expect(savedTo('project').length).toBe(1))
+  expect(attempts.map(item => item.template.key)).toEqual([key, key])
+  expect(savedTo('project')[0].key).toBe(key)
+  expect([...projectFiles.keys()].filter(name => name.includes('user_'))).toHaveLength(1)
+  await expect.element(page.getByRole('button', { name: /重试约束/ })).toBeVisible()
+})
+
+it('reports a partially failed custom deletion and clears both scopes on retry', async () => {
+  await openExpressionConstraintsPage()
+  await createCustomConstraint('残留约束', '不要留半条记录。')
+  await button('保存到全局').click()
+  await vi.waitFor(() => expect(savedTo('global').length).toBe(1))
+  const customKey = savedTo('global')[0].key
+  await page.getByRole('button', { name: /残留约束/ }).click()
+  await button('保存到项目').click()
+  await vi.waitFor(() => expect(savedTo('project').length).toBe(1))
+
+  deleted.length = 0
+  deleteAttempts.length = 0
+  projectDeleteFailures = 1
+  await clickDeleteConfirm()
+  await expect.element(page.getByText('删除失败')).toBeVisible()
+  expect(deleteAttempts).toEqual([{ scope: 'project', key: customKey, writingLanguage: 'zh-CN' }])
+  expect(deleted).toEqual([{ scope: 'global', key: customKey, writingLanguage: 'zh-CN' }])
+  await vi.waitFor(() => expect(badgeOf('残留约束')).toBe('项目'))
+  expect(projectFiles.has(filename(customKey, 'zh-CN'))).toBe(true)
+  expect(globalFiles.has(filename(customKey, 'zh-CN'))).toBe(false)
+  await expect.element(page.getByRole('button', { name: /残留约束/ })).toBeVisible()
+
+  await clickDeleteConfirm()
+  await vi.waitFor(() => expect(page.getByRole('button', { name: /残留约束/ }).query()).toBeNull())
+  expect(deleteAttempts).toHaveLength(2)
+  expect(projectFiles.has(filename(customKey, 'zh-CN'))).toBe(false)
+})
+
+it('does not report a stale project deletion as a successful two-scope deletion', async () => {
+  await openExpressionConstraintsPage()
+  await createCustomConstraint('会话删除约束', '不要只删一半。')
+  await button('保存到全局').click()
+  await vi.waitFor(() => expect(savedTo('global').length).toBe(1))
+  const customKey = savedTo('global')[0].key
+  await page.getByRole('button', { name: /会话删除约束/ }).click()
+  await button('保存到项目').click()
+  await vi.waitFor(() => expect(savedTo('project').length).toBe(1))
+
+  deleted.length = 0
+  deleteAttempts.length = 0
+  const release = holdNextWrite()
+  await clickDeleteConfirm()
+  await vi.waitFor(() => expect(deleteAttempts.length).toBe(1))
+  setActiveProjectSessionContext({ ...SESSION, leaseId: 'lease-2' })
+  release()
+
+  await expect.element(page.getByText('删除失败')).toBeVisible()
+  expect(page.getByText('已删除约束').query()).toBeNull()
+  expect(deleteAttempts).toEqual([{ scope: 'project', key: customKey, writingLanguage: 'zh-CN' }])
+  expect(deleted).toEqual([{ scope: 'global', key: customKey, writingLanguage: 'zh-CN' }])
+  expect(projectFiles.has(filename(customKey, 'zh-CN'))).toBe(true)
+  expect(globalFiles.has(filename(customKey, 'zh-CN'))).toBe(false)
+
+  await act(async () => root!.unmount())
+  container!.remove()
+  await openExpressionConstraintsPage()
+  await vi.waitFor(() => expect(badgeOf('会话删除约束')).toBe('项目'))
+  await page.getByRole('button', { name: /会话删除约束/ }).click()
+  await expect.element(button('删除约束')).toBeEnabled()
+})
+
+it('requires a name and an instruction when editing an existing custom row', async () => {
+  await openExpressionConstraintsPage({ project: false })
+  await createCustomConstraint('可编辑约束', '不要模板化。')
+  await button('保存到全局').click()
+  await vi.waitFor(() => expect(savedTo('global').length).toBe(1))
+  await page.getByRole('button', { name: /可编辑约束/ }).click()
+
+  const name = page.getByRole('textbox', { name: '约束名称' })
+  await name.fill('   ')
+  await button('保存到全局').click()
+  await expect.element(page.getByText('请填写约束名称和约束指令')).toBeVisible()
+  expect(savedTo('global')).toHaveLength(1)
+
+  await name.fill('改过的名字')
+  await page.getByRole('textbox', { name: '约束指令' }).fill(' ')
+  await button('保存到全局').click()
+  await expect.element(page.getByText('请填写约束名称和约束指令')).toBeVisible()
+  expect(savedTo('global')).toHaveLength(1)
+
+  await page.getByRole('textbox', { name: '约束指令' }).fill('新的指令。')
+  await button('保存到全局').click()
+  await vi.waitFor(() => expect(savedTo('global')).toHaveLength(2))
+  expect(savedTo('global')[1]).toMatchObject({ name: '改过的名字', content: '新的指令。' })
+})
+
+it('keeps a custom row and its editor stable across frames while saving', async () => {
+  await seedOverrides(customTemplate('全局自定义', '全局指令'), customTemplate('项目自定义', '项目指令'))
+  await openExpressionConstraintsPage()
+  await vi.waitFor(() => expect(customFrame()).toBe('项目'))
+  await page.getByRole('button', { name: /项目自定义/ }).click()
+  await expect.element(page.getByRole('textbox', { name: '约束指令' })).toHaveValue('项目指令')
+  await page.getByRole('textbox', { name: '约束指令' }).fill('改过的指令')
+
+  const frames = await paintedFrames(
+    () => button('保存到项目').click(),
+    seen => seen.at(-1) === '项目|改过的指令' && seen.length > 10,
+  )
+  expect(new Set(frames)).toEqual(new Set(['项目|改过的指令']))
+  expect(savedTo('project').at(-1)?.content).toBe('改过的指令')
+})
+
+it('recovers the new form when the project session goes stale during a save', async () => {
+  await openExpressionConstraintsPage()
+  projectWriteFailures = 1
+  const release = holdNextWrite()
+  await createCustomConstraint('会话表单', '会话中的草稿。')
+  await button('保存到项目').click()
+  await vi.waitFor(() => expect(attempts.length).toBe(1))
+  setActiveProjectSessionContext({ ...SESSION, leaseId: 'lease-2' })
+  release()
+
+  await vi.waitFor(() => expect(page.getByText('保存失败').query()).toBeNull())
+  expect(saves).toEqual([])
+  await expect.element(button('保存到项目')).toBeEnabled()
+  await expect.element(page.getByRole('textbox', { name: '约束名称' })).toHaveValue('会话表单')
+})
+
+it('recovers a custom row when the project session goes stale during a save', async () => {
+  await seedOverrides(customTemplate('行会话表单', '会话前的指令'), customTemplate('行会话表单', '会话前的指令'))
+  await openExpressionConstraintsPage()
+  attempts.length = 0
+  await page.getByRole('button', { name: /行会话表单/ }).click()
+  await page.getByRole('textbox', { name: '约束指令' }).fill('会话中的指令。')
+  projectWriteFailures = 1
+  const release = holdNextWrite()
+  await button('保存到项目').click()
+  await vi.waitFor(() => expect(attempts.length).toBe(1))
+  setActiveProjectSessionContext({ ...SESSION, leaseId: 'lease-2' })
+  release()
+
+  await expect.element(button('保存到项目')).toBeEnabled()
+  expect(saves).toEqual([])
+  expect(projectFiles.get(filename(CUSTOM_KEY, 'zh-CN'))).toContain('会话前的指令')
 })
