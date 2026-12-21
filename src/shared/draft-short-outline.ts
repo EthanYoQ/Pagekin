@@ -12,6 +12,7 @@ export function draftShortOutlinePrompt(language: WritingLanguage, sourcePrompt:
 
 export function draftShortOutlineTask(language: WritingLanguage, outlinePrompt: string) {
   return { purpose: DRAFT_SHORT_OUTLINE_PURPOSE, output: 'visible-text' as const, reasoningStage: 'planning' as const,
+    expressionConstraintsText: '',
     budgetDemand: { kind: 'draft-units' as const, writingLanguage: language, requestedUnits: DRAFT_SHORT_OUTLINE_UNITS, segmentable: false },
     messages: [{ role: 'user' as const, content: outlinePrompt }] }
 }

@@ -828,10 +828,10 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
     }
     const chapterExecutionContract = chapterExecutionContractText(writingLanguage, writerChapterInfo)
     const systemRole = `${promptBuilder.getSystemRole()}\n\n${chapterExecutionContract.rules}`
-    const composeInitialPrompt = (materialsText: string, reconciliationBlock: string) => [materialsText, promptBuilder.build(),
-      reconciliationBlock, chapterExecutionContract.authorItems, chapterLengthContract]
-      .filter(Boolean)
-      .join('\n\n')
+    const composeInitialPrompt = (materialsText: string, reconciliationBlock: string, builder: { build(): string } = promptBuilder) =>
+      [materialsText, builder.build(), reconciliationBlock, chapterExecutionContract.authorItems, chapterLengthContract]
+        .filter(Boolean)
+        .join('\n\n')
     const withSkill = (content: string) => injectWritingSkillIntoTask({ purpose: 'chapter-draft', output: 'visible-text',
       messages: [{ role: 'user', content }] }, context, 'drafting').task.messages[0]!.content
     const utf8Units = (text: string) => new TextEncoder().encode(text).length
@@ -908,7 +908,8 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       ))
     }
     const prompt = composeInitialPrompt(chapterMaterials.text, '')
-    const outlinePrompt = draftShortOutlinePrompt(writingLanguage, prompt)
+    const outlinePrompt = draftShortOutlinePrompt(writingLanguage,
+      composeInitialPrompt(chapterMaterials.text, '', promptBuilder.withoutExpressionConstraints()))
     const materialDecision = { ...chapterMaterials.decision, promptHash: await hashAuthorText(withSkill(prompt)),
       ...(!this.resumeHandle ? { shortOutlinePromptHash: await hashAuthorText(withSkill(outlinePrompt)) } : {}) }
     const previousEnding = chapterMaterials.previousEnding
@@ -1201,6 +1202,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
             chapterMaterials: chapterMaterials.text,
             reconciliation: reconciliationBlock,
             writingLanguage,
+            expressionConstraintsText: template.appliedExpressionConstraints ?? '',
             reasoning: initialReasoning,
             onRecoverableCandidate: candidate => { recoverableDraftCandidate = candidate },
           })
@@ -1467,6 +1469,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
     chapterMaterials: string
     reconciliation?: string
     writingLanguage: WritingLanguage
+    expressionConstraintsText: string
     reasoning: boolean
     onRecoverableCandidate(candidate: string): void
   }): Promise<DraftCandidate> {
@@ -1530,7 +1533,8 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
           )
       const authorMaterial = draftAuthorMaterialBlock(params.writingLanguage, params)
       const lengthContract = chapterLengthContractText(params.writingLanguage, params.targetChars)
-      const continuationPrompt = promptLanguageText(
+      const constraints = params.expressionConstraintsText.trim()
+      const continuationPrompt = `${promptLanguageText(
         params.writingLanguage,
         `${recoveryInstruction}请无缝续写当前章节正文。
 
@@ -1563,8 +1567,7 @@ ${lengthContract}
 ${authorMaterial}
 
 [Full existing manuscript for this chapter]
-${visibleDraft}`,
-      )
+${visibleDraft}`)}${constraints ? `\n\n${constraints}` : ''}`
 
       const preview = createDraftStreamPreview(
         params.callbacks.replaceText,
@@ -1577,6 +1580,7 @@ ${visibleDraft}`,
           purpose: recoveryPending
             ? 'chapter-draft-no-progress-recovery'
             : 'chapter-draft-continuation',
+          expressionConstraintsText: params.expressionConstraintsText,
           reasoningStage: 'drafting',
           output: 'visible-text',
           budgetDemand: { kind: 'draft-units', writingLanguage: params.writingLanguage, requestedUnits: Math.max(1, allowance), segmentable: false },

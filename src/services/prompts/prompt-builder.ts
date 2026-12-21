@@ -20,6 +20,12 @@ export class BasePromptBuilder {
     return composePromptSystemRole(this.template, this.writingLanguage)
   }
 
+  public withoutExpressionConstraints(): BasePromptBuilder {
+    const copy = new BasePromptBuilder({ ...this.template, appliedExpressionConstraints: '' }, this.writingLanguage)
+    copy.variables = { ...this.variables }
+    return copy
+  }
+
   public build(): string {
     let result = this.template.content
     for (const [key, value] of Object.entries(this.variables)) {

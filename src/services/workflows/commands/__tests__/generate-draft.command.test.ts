@@ -5331,7 +5331,7 @@ ${headingPrefix}第3章：潮门
     expect(prompt).toContain('第一章必须以潮湿灯塔开场')
   })
 
-  it('passes the renderer-resolved constraint block as the semantic task field', async () => {
+  const rendererConstraint = () => {
     const constraint: typeof BUILTIN_PROMPTS[number] = { key: 'expression_constraint_user_draft_rule', writingLanguage: 'zh-CN',
       name: '草稿约束', description: '', content: '不要用模板化转折。', variables: {}, enabled: true }
     vi.spyOn(promptCatalog, 'list').mockResolvedValue({ prompts: [
@@ -5339,6 +5339,11 @@ ${headingPrefix}第3章：潮门
         .map(template => ({ template, source: 'builtin' as const })),
       { template: constraint, source: 'global' as const },
     ] })
+    return constraint
+  }
+
+  it('keeps constraints only on the main draft: short outline has neither block nor task field', async () => {
+    const constraint = rendererConstraint()
     const runtime = fakeOutcomes(outcome(`${'正文'.repeat(2500)}。`, 'stop'))
     const { context, callbacks, command } = setup({ runtime })
 
@@ -5348,7 +5353,46 @@ ${headingPrefix}第3章：潮门
     expect(request.purpose).toBe('chapter-draft')
     expect(request.expressionConstraintsText).toContain(constraint.content)
     expect(request.expressionConstraintsText).toContain('【表达约束】')
-    expect(request.messages.find(message => message.role === 'user')?.content).toContain(request.expressionConstraintsText)
+    const draftPrompt = request.messages.find(message => message.role === 'user')?.content ?? ''
+    expect(draftPrompt).toContain(request.expressionConstraintsText)
+
+    const outline = runtime.outline.mock.calls[0]?.[0] as GenerationTask
+    expect(outline.purpose).toBe('chapter-draft-short-outline')
+    expect(outline.expressionConstraintsText).toBe('')
+    const outlinePrompt = outline.messages.find(message => message.role === 'user')?.content ?? ''
+    expect(outlinePrompt).not.toContain('【表达约束】')
+    expect(outlinePrompt).not.toContain(constraint.content)
+    expect(outlinePrompt).toContain('只写短细纲，不写正文')
+  })
+
+  it('continuation keeps the constraint block and task field', async () => {
+    const constraint = rendererConstraint()
+    const runtime = fakeOutcomes(outcome('初'.repeat(1000), 'stop', 1), outcome(`${'续'.repeat(900)}。`, 'stop', 2))
+    const { context, callbacks, command } = setup({ runtime, wordsPerChapter: 2000, wordsTarget: 2000 })
+
+    await command.execute({ step: {}, context, callbacks })
+
+    expect(runtime.complete.mock.calls.map(([task]) => task.purpose)).toEqual(['chapter-draft', 'chapter-draft-continuation'])
+    const continuation = runtime.complete.mock.calls[1]![0]
+    expect(continuation.expressionConstraintsText).toContain(constraint.content)
+    const prompt = continuation.messages.at(-1)!.content
+    expect(prompt).toContain(constraint.content)
+    expect(prompt.endsWith(continuation.expressionConstraintsText!)).toBe(true)
+  })
+
+  it('condense has no constraint block and no task field', async () => {
+    const constraint = rendererConstraint()
+    const runtime = fakeOutcomes(outcome(`${'长'.repeat(2700)}。`, 'stop', 1), outcome(`${'缩'.repeat(2000)}。`, 'stop', 2))
+    const { context, callbacks, command } = setup({ runtime, wordsPerChapter: 2000, wordsTarget: 2000 })
+
+    await command.execute({ step: {}, context, callbacks })
+
+    expect(runtime.complete.mock.calls.map(([task]) => task.purpose)).toEqual(['chapter-draft', 'chapter-draft-condense'])
+    const condense = runtime.complete.mock.calls[1]![0]
+    expect(condense.expressionConstraintsText).toBeUndefined()
+    const prompt = condense.messages.at(-1)!.content
+    expect(prompt).not.toContain('【表达约束】')
+    expect(prompt).not.toContain(constraint.content)
   })
 
   it.each(['content_filter', 'error', 'unknown', 'cancelled'] as const)(
