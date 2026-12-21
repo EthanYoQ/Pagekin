@@ -37,6 +37,9 @@ export class BasePromptBuilder {
       result += `\n\n${heading}\n${taskGuidance.trim()}`
     }
 
+    const constraints = this.template.appliedExpressionConstraints?.trim();
+    if (constraints) result += `\n\n${constraints}`;
+
     const builtinTemplate = getBuiltinPromptTemplate(this.template.key, this.writingLanguage)
     const suffix = builtinTemplate?.systemSuffix
     if (suffix) {

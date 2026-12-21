@@ -76,6 +76,32 @@ describe('PromptCatalog lifecycle', () => {
     })
   })
 
+  it('rejects a malformed enabled value instead of listing it as a valid constraint', async () => {
+    const adapter = persistence({
+      loadGlobal: vi.fn(async () => ({
+        templates: [{ ...builtin, key: 'expression_constraint_user_bad', enabled: 'yes' } as unknown as PromptTemplate],
+        diagnostics: [],
+      })),
+    })
+    const catalog = new PromptCatalog([], adapter, () => null)
+
+    expect((await catalog.list()).prompts).toEqual([])
+  })
+
+  it('lists the winning disabled constraint override for the resolver to filter', async () => {
+    const disabled = { ...builtin, key: 'expression_constraint_user_disabled', enabled: false }
+    const adapter = persistence({
+      loadGlobal: vi.fn(async () => ({
+        templates: [{ ...disabled, enabled: true, content: 'global enabled' }],
+        diagnostics: [],
+      })),
+      loadProject: vi.fn(async () => ({ templates: [disabled], diagnostics: [] })),
+    })
+    const catalog = new PromptCatalog([], adapter, () => session)
+
+    expect((await catalog.list(session)).prompts).toEqual([{ template: disabled, source: 'project' }])
+  })
+
   it('hydrates a global override on the first resolve and shares one concurrent load', async () => {
     const globalLoad = deferred<{ templates: PromptTemplate[]; diagnostics: [] }>()
     const adapter = persistence({ loadGlobal: vi.fn(() => globalLoad.promise) })

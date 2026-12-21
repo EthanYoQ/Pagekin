@@ -54,6 +54,9 @@ export function renderPrompt(
   const taskGuidance = renderPromptTaskGuidance(template, variables, writingLanguage)
   if (taskGuidance) content += `\n\n${taskGuidance}`
 
+  const constraints = template.appliedExpressionConstraints?.trim()
+  if (constraints) content += `\n\n${constraints}`
+
   const builtinTemplate = getBuiltinPromptTemplate(template.key, writingLanguage)
   const suffix = builtinTemplate?.systemSuffix
   if (suffix) {
