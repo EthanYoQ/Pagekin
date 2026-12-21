@@ -40,6 +40,10 @@ function snapshot(directory = promptsDirectory, prefix = ''): Record<string, str
   return files
 }
 
+function raceSnapshotError(error: unknown): Error {
+  return new Error(`[prompts] 竞态文件快照 ${JSON.stringify(snapshot())}`, { cause: error })
+}
+
 function recordingFileSystem(failRename?: string) {
   const writes: string[] = []
   const renames: string[] = []
@@ -159,9 +163,21 @@ describe('作品提示词规整（主进程打开时）', () => {
     try {
       expect(Object.values(snapshot())).toContain(externalEdit)
     } catch (error) {
-      console.error('[prompts] 竞态文件快照', snapshot())
-      throw error
+      throw raceSnapshotError(error)
     }
+  })
+
+  it('竞态断言失败时快照仍随错误可见，不受 console.error 静默影响', () => {
+    seed({ 'draft.json': original, 'draft.zh-CN.json': edited })
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const assertion = new Error('外部编辑未被保留')
+    const error = raceSnapshotError(assertion)
+    expect(error.message).toContain('[prompts] 竞态文件快照')
+    expect(error.message).toContain('draft.json')
+    expect(error.message).toContain('draft.zh-CN.json')
+    expect(error.message).toContain('作者原文')
+    expect(error.cause).toBe(assertion)
+    expect(logged).not.toHaveBeenCalled()
   })
 
   it('一组备份失败时保留原文件，其他组照常规整', async () => {

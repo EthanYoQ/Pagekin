@@ -414,6 +414,58 @@ it('discards an unsaved new-constraint form when a language switch is confirmed'
   expect(savedTo('global').some(item => item.content.includes('不要使用模板化转折'))).toBe(false)
 })
 
+it('keeps an unsaved new-constraint form when opening another row', async () => {
+  await openExpressionConstraintsPage()
+  await createCustomConstraint('切换行时的草稿', '切换行时的草稿指令。')
+  await page.getByRole('button', { name: new RegExp(ROW) }).click()
+  await expect.element(page.getByRole('checkbox', { name: /启用/ })).toBeChecked()
+  await expect.element(page.getByRole('textbox', { name: '约束名称' }).first()).toHaveValue('切换行时的草稿')
+  await expect.element(page.getByRole('textbox', { name: '约束指令' }).first()).toHaveValue('切换行时的草稿指令。')
+  expect(button('新建约束').query()).toBeNull()
+  expect(saves).toEqual([])
+
+  await page.getByRole('button', { name: new RegExp(ROW) }).click()
+  await expect.element(page.getByRole('textbox', { name: '约束名称' })).toHaveValue('切换行时的草稿')
+  await button('取消').click()
+  expect(page.getByRole('textbox', { name: '约束名称' }).query()).toBeNull()
+})
+
+it('keeps newer edits in the new-constraint form after the submitted draft is saved', async () => {
+  await openExpressionConstraintsPage()
+  const release = holdNextWrite()
+  await createCustomConstraint('提交时的名字', '提交时的指令。')
+  await button('保存到项目').click()
+  await vi.waitFor(() => expect(attempts.length).toBe(1))
+  await page.getByRole('textbox', { name: '约束名称' }).fill('保存期间改的名字')
+  await page.getByRole('textbox', { name: '约束指令' }).fill('保存期间改的指令。')
+  release()
+  await vi.waitFor(() => expect(savedTo('project').length).toBe(1))
+  expect(savedTo('project')[0]).toMatchObject({ name: '提交时的名字', content: '提交时的指令。' })
+  await expect.element(page.getByRole('textbox', { name: '约束名称' })).toHaveValue('保存期间改的名字')
+  await expect.element(page.getByRole('textbox', { name: '约束指令' })).toHaveValue('保存期间改的指令。')
+  await expect.element(page.getByText('已保存约束')).toBeVisible()
+  expect(attempts).toHaveLength(1)
+})
+
+it('shows the validation message for a loaded custom record without name or description', async () => {
+  await saveCustomPrompt({
+    key: CUSTOM_KEY, writingLanguage: 'zh-CN', content: '没有名字的约束。', variables: {}, enabled: true,
+  } as PromptTemplate)
+  saves.length = 0
+  await openExpressionConstraintsPage({ project: false })
+  await page.getByRole('button', { name: '全局' }).click()
+  await expect.element(page.getByRole('textbox', { name: '约束名称' })).toHaveValue('')
+  await expect.element(page.getByRole('textbox', { name: '说明（可选）' })).toHaveValue('')
+  await button('保存到全局').click()
+  await expect.element(page.getByText('请填写约束名称和约束指令')).toBeVisible()
+  expect(saves).toEqual([])
+
+  await page.getByRole('textbox', { name: '约束名称' }).fill('补上的名字')
+  await button('保存到全局').click()
+  await vi.waitFor(() => expect(savedTo('global').length).toBe(1))
+  expect(savedTo('global')[0]).toMatchObject({ key: CUSTOM_KEY, name: '补上的名字', description: '' })
+})
+
 it('reuses one key when a failed project save is retried', async () => {
   await openExpressionConstraintsPage()
   projectWriteFailures = 1

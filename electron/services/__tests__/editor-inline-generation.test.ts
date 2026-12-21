@@ -519,9 +519,11 @@ const inlineTask = (action: 'refine' | 'continue' | 'batch-instruct', filePath?:
  if (injected) putInjectedInlineTemplate(f, injected)
  const editorInput = action === 'batch-instruct' ? { ...batchInput, ...(filePath ? { filePath } : {}) }
   : { ...input, action, ...(filePath ? { filePath } : {}) }
- const context = f.owner.beginEditorInline({ ...request, input: editorInput as never,
-  uiActionNonce: `约束-${action}-${filePath ?? ''}-${injected ?? ''}` }).context
- return { context, task: editorInlineTask(context) }
+ const recovery = f.owner.beginEditorInline({ ...request, input: editorInput as never,
+  uiActionNonce: `约束-${action}-${filePath ?? ''}-${injected ?? ''}` })
+ const context = recovery.context
+ const binding = JSON.parse(f.db.prepare('SELECT binding_json FROM generation_runs WHERE run_id=?').pluck().get(recovery.view.handle.runId) as string)
+ return { f, context, binding, task: editorInlineTask(context) }
 }
 describe('表达约束冻结与恢复', () => {
  it('freezes constraints only for eligible editor prose actions', () => {
@@ -536,17 +538,39 @@ describe('表达约束冻结与恢复', () => {
  it('excluded editor inputs cannot render a persisted injected constraint field', () => {
   const injected = '【表达约束】\n不该出现的注入约束。'
   for (const [action, filePath] of [['batch-instruct', undefined], ['continue', 'ai-novel://core/writingStyle']] as const) {
-   const { context, task } = inlineTask(action, filePath, injected)
+   const { f, context, binding, task } = inlineTask(action, filePath, injected)
    expect(context.template.appliedExpressionConstraints).toBe('')
    const sent = task.messages.map(message => message.content).join('\n')
    expect(sent, `${action}:${filePath ?? ''}`).not.toContain('【表达约束】')
    expect(sent, `${action}:${filePath ?? ''}`).not.toContain('不该出现的注入约束')
+
+   const frozen = binding.sourceManifest.editorInlineContext as EditorInlineContext
+   delete frozen.template.appliedExpressionConstraints
+   expect(frozen.template).not.toHaveProperty('appliedExpressionConstraints')
+   const rebuilt = rebuildGenerationSourceBinding(f.deps, binding, 'epoch-2', undefined, readMainGenerationPolicy(binding.sourceManifest.policy)).binding
+   const recovered = rebuilt.sourceManifest.editorInlineContext as EditorInlineContext
+   expect(recovered.template).not.toHaveProperty('appliedExpressionConstraints')
+   expect(rebuilt.sourceManifest).not.toHaveProperty('expressionConstraints')
+   const resent = editorInlineTask(recovered).messages.map(message => message.content).join('\n')
+   expect(resent, `${action}:${filePath ?? ''}`).not.toContain('【表达约束】')
+   expect(resent, `${action}:${filePath ?? ''}`).not.toContain('不该出现的注入约束')
   }
   const eligible = inlineTask('refine', undefined, injected)
   expect(eligible.context.template.appliedExpressionConstraints).toContain('避免空泛总结')
   expect(eligible.context.template.appliedExpressionConstraints).not.toContain('不该出现的注入约束')
   expect(eligible.task.messages[1].content).toContain('【表达约束】')
   expect(eligible.task.messages[1].content).not.toContain('不该出现的注入约束')
+ })
+ it('a genuine v1 excluded template stays byte-for-byte free of resolved fields on rebuild', () => {
+  const { f, binding } = inlineTask('batch-instruct')
+  const frozen = binding.sourceManifest.editorInlineContext as EditorInlineContext
+  expect(frozen.template.appliedExpressionConstraints).toBe('')
+  delete frozen.template.appliedExpressionConstraints
+  expect(frozen.template).not.toHaveProperty('appliedExpressionConstraints')
+  const keys = Object.keys(frozen.template).sort()
+  const rebuilt = rebuildGenerationSourceBinding(f.deps, binding, 'epoch-2', undefined, readMainGenerationPolicy(binding.sourceManifest.policy)).binding
+  expect(Object.keys((rebuilt.sourceManifest.editorInlineContext as EditorInlineContext).template).sort()).toEqual(keys)
+  expect(rebuilt.sourceManifest.editorInlineContext).toEqual(frozen)
  })
  it('renders an empty constraint snapshot as absent', () => {
   const f = fixture()

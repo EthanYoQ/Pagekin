@@ -948,6 +948,29 @@ describe('expression constraint source snapshots', () => {
         expect(f.build).toThrow(expect.objectContaining({ file: 'expression_constraint_user_legacy.json' }));
     });
 
+    it('skips blank unsuffixed legacy constraint files before rejecting their filenames', () => {
+        const f = constraintFixture();
+        put(f.deps.globalDataRoot, 'prompts/expression_constraint_empty_summary.json', '  \r\n ');
+        put(f.deps.projectStorageRoot, 'prompts/expression_constraint_user_blank.json', '');
+        const original = f.build().binding;
+        expect(constraintsOf(original).assets).toEqual([{ key: constraintKey, scope: 'builtin', enabled: true,
+            hash: hash(JSON.stringify(getBuiltinPromptTemplate(constraintKey, 'zh-CN')!)) }]);
+        expect(constraintsOf(original).text).toContain('不要用抽象概括');
+        expect(compareGenerationSourceBindings(original, rebuildGenerationSourceBinding(f.deps, original, 'next-epoch').binding)).toBe(true);
+    });
+
+    it('ignores a nonblank unsuffixed legacy constraint file for en-US as the renderer does', () => {
+        const f = constraintFixture();
+        f.db.exec("UPDATE project_core SET writing_language='en-US'");
+        put(f.deps.globalDataRoot, 'prompts/expression_constraint_user_legacy.json',
+            JSON.stringify(customConstraint('expression_constraint_user_legacy', '旧格式约束。')));
+        const binding = f.build().binding;
+        expect(constraintsOf(binding).language).toBe('en-US');
+        expect(constraintsOf(binding).assets).toEqual([{ key: constraintKey, scope: 'builtin', enabled: true,
+            hash: hash(JSON.stringify(getBuiltinPromptTemplate(constraintKey, 'en-US')!)) }]);
+        expect(constraintsOf(binding).text).not.toContain('旧格式约束。');
+    });
+
     it('hashes raw override bytes and detects post-run content and enablement edits on recovery', () => {
         const f = constraintFixture();
         const bytes = JSON.stringify(enabledGlobalConstraint);

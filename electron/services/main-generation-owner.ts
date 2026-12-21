@@ -34,7 +34,8 @@ import { recoveryBridgeOrigins } from '../../src/shared/blueprint-bridge-fields'
 import { GenerationDraftEffects, assertGenerationBatchIntent } from './generation-draft-effects'
 import { CharacterProposalService } from './character-proposal-service'
 import { proveCharacterProposal } from './generation-character-proposal-proof'
-import { compareGenerationSourceBindings, planningBlueprintSourceHash, PROJECT_CORE_NON_SOURCE_COLUMNS, recordedModelName } from './generation-source-binding'
+import { compareGenerationSourceBindings, EXPRESSION_CONSTRAINT_OPERATIONS, planningBlueprintSourceHash, PROJECT_CORE_NON_SOURCE_COLUMNS, recordedModelName } from './generation-source-binding'
+import { expressionConstraintBlockMarkers } from '../../src/shared/expression-constraints'
 import { isKnowledgeQuery } from '../../src/shared/knowledge-query'
 import { knowledgeInPrompt, type GenerationKnowledgeSnapshot, type GenerationKnowledgeSnapshotV2 } from '../../src/shared/generation-knowledge'
 import type { PrepareDraftContextRequest, PreparedDraftContext } from '../../src/shared/generation-owner-contract'
@@ -87,6 +88,14 @@ export type SafeGenerationModelReceipt = Omit<ModelExecutionLeaseReceipt, 'lease
 export function safeGenerationModelReceipt(receipt: ModelExecutionLeaseReceipt): SafeGenerationModelReceipt {
   return { modelId: receipt.modelId, provider: receipt.provider, protocol: receipt.protocol, modelName: receipt.modelName,
     modelRevision: receipt.modelRevision, endpointFingerprint: receipt.endpointFingerprint, capabilityEvidence: structuredClone(receipt.capabilityEvidence) }
+}
+function dispatchedExpressionConstraintBlock(task: GenerationTask, language: 'zh-CN' | 'en-US'): string {
+  const { heading, priority } = expressionConstraintBlockMarkers(language)
+  const content = task.messages.filter(message => message.role === 'user').map(message => message.content).join('\n')
+  const start = content.lastIndexOf(`\n\n${heading}\n`)
+  if (start < 0) return ''
+  const end = content.indexOf(`\n${priority}`, start + 2 + heading.length)
+  return end < 0 ? '' : content.slice(start + 2, end + 1 + priority.length)
 }
 function withFrozenWindowEvidence(current: SafeGenerationModelReceipt, frozen: SafeGenerationModelReceipt): SafeGenerationModelReceipt {
   if (current.modelRevision !== frozen.modelRevision) return current
@@ -689,6 +698,12 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         reconciliationInjected = userPrompt !== null && textHash(userPrompt) !== materialDecision.promptHash
       }
     }
+    // The manifest freezes disk-read constraints; the renderer catalog can still hold an older resolved block.
+    const frozenConstraints = run.binding.sourceManifest.expressionConstraints as { language?: string; text?: string } | undefined
+    if (task.purpose === materialOperation && EXPRESSION_CONSTRAINT_OPERATIONS.includes(materialOperation)
+        && typeof frozenConstraints?.text === 'string'
+        && dispatchedExpressionConstraintBlock(task, frozenConstraints.language === 'en-US' ? 'en-US' : 'zh-CN') !== frozenConstraints.text)
+      throw new Error('GENERATION_SOURCE_CHANGED')
     const contract = run.binding.sourceManifest.outputContract
     const composite = contract as { primary?: string; overrides?: { purpose: string; output: string }[] }
     const expectedOutput = typeof contract === 'string' ? contract : composite.overrides?.find(item => item.purpose === task.purpose)?.output ?? composite.primary

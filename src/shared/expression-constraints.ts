@@ -31,17 +31,23 @@ export function supportsExpressionConstraints(templateKey: string): boolean {
   return EXPRESSION_CONSTRAINT_PROMPT_KEY_SET.has(templateKey)
 }
 
+export function expressionConstraintBlockMarkers(language: WritingLanguage): { heading: string; priority: string } {
+  return {
+    heading: writingLanguageText(language, '【表达约束】', '[Expression Constraints]'),
+    priority: writingLanguageText(
+      language,
+      '约束只管理创作表达；作者事实、当前任务、作者明确指导、隐藏输出 schema、工具协议和数据安全规则优先。',
+      'These constraints govern creative expression only; author facts, the current task, explicit author guidance, hidden output schemas, tool protocols, and data-safety rules take priority.',
+    ),
+  }
+}
+
 export function renderExpressionConstraintBlock(
   contents: readonly string[],
   language: WritingLanguage,
 ): string {
   const entries = contents.map(content => content.trim()).filter(Boolean)
   if (entries.length === 0) return ''
-  const heading = writingLanguageText(language, '【表达约束】', '[Expression Constraints]')
-  const priority = writingLanguageText(
-    language,
-    '约束只管理创作表达；作者事实、当前任务、作者明确指导、隐藏输出 schema、工具协议和数据安全规则优先。',
-    'These constraints govern creative expression only; author facts, the current task, explicit author guidance, hidden output schemas, tool protocols, and data-safety rules take priority.',
-  )
+  const { heading, priority } = expressionConstraintBlockMarkers(language)
   return [heading, ...entries, priority].join('\n')
 }

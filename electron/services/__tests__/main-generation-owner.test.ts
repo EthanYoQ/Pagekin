@@ -65,6 +65,8 @@ import { parseTextBlueprintsStrict } from '../../../src/services/workflows/direc
 import { ProjectCoreRepository, type ProjectCoreSynopsisCommitRequest } from '../../repositories/project-core-repository'
 import { shown } from '../../../src/i18n/__tests__/shown-locale'
 import { displayedErrorMessage, isRegisteredErrorCode } from '../../../src/i18n/app-errors'
+import { PromptCatalog, type PromptPersistence } from '../../../src/services/prompt-catalog'
+import { renderEnabledExpressionConstraints } from '../../../src/services/expression-constraints'
 vi.mock('../../database', () => ({ getProjectDb: vi.fn(), getCurrentProjectPath: vi.fn(() => null) }))
 const Database = createRequire(import.meta.url)('better-sqlite3') as typeof import('better-sqlite3')
 const cleanups: (() => void)[] = []
@@ -5996,5 +5998,47 @@ describe('main generation owner onRunIdle', () => {
     const result = await execution
     expect(result.outcome.status).toBe('incomplete')
     expect(idleStates).toEqual([false])
+  })
+})
+
+describe('renderer constraint cache at dispatch', () => {
+  it('rejects a stale cached constraint block and accepts the block matching the frozen snapshot', async () => {
+    const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>(async (_request, options) => {
+      options.onVisible({ kind: 'delta', text: '正文' })
+      return { usage: null, finishReason: 'stop' }
+    })
+    const f = fixture(dispatch)
+    const file = path.join(f.root, 'global/prompts/expression_constraint_user_cache.zh-CN.json')
+    const template = (content: string) => ({ key: 'expression_constraint_user_cache', writingLanguage: 'zh-CN',
+      name: '缓存约束', description: '', content, variables: {}, enabled: true })
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, JSON.stringify(template('缓存里的旧约束。')))
+    const rendererCatalog = () => new PromptCatalog([], {
+      loadGlobal: async () => ({ templates: [JSON.parse(fs.readFileSync(file, 'utf8'))], diagnostics: [] }),
+      loadProject: async () => ({ templates: [], diagnostics: [] }),
+      saveGlobal: async () => {}, saveProject: async () => {}, deleteGlobal: async () => {}, deleteProject: async () => {},
+    } as PromptPersistence, () => null)
+    const stale = await renderEnabledExpressionConstraints(rendererCatalog(), undefined, 'zh-CN')
+    expect(stale).toContain('缓存里的旧约束。')
+
+    fs.writeFileSync(file, JSON.stringify(template('磁盘上改过的新约束。')))
+    const current = await renderEnabledExpressionConstraints(rendererCatalog(), undefined, 'zh-CN')
+    expect(current).toContain('磁盘上改过的新约束。')
+    expect(stale).not.toBe(current)
+
+    const view = f.owner.begin(f.begin)
+    const binding = JSON.parse(f.db.prepare('SELECT binding_json FROM generation_runs WHERE run_id=?').pluck().get(view.handle.runId) as string)
+    expect(binding.sourceManifest.expressionConstraints.text).toBe(current)
+    const withBlock = (block: string) => ({ ...task,
+      messages: [{ role: 'user' as const, content: `${task.messages[0]!.content}\n\n${block}` }] })
+
+    await expect(f.owner.execute({ handle: view.handle, invocationNonce: 'stale-cache', task: withBlock(stale) }))
+      .rejects.toThrow('GENERATION_SOURCE_CHANGED')
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(f.owner.read(view.handle).ledger?.physicalRequests).toBe(0)
+
+    const result = await f.owner.execute({ handle: view.handle, invocationNonce: 'current-cache', task: withBlock(current) })
+    expect(result.outcome.status).toBe('completed')
+    expect(dispatch).toHaveBeenCalledTimes(1)
   })
 })

@@ -103,7 +103,7 @@ function parsedPrompt(bytes: Buffer): { key?: unknown; writingLanguage?: unknown
     try { return JSON.parse(bytes.toString('utf8')); } catch { return null; }
 }
 const hash = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
-const EXPRESSION_CONSTRAINT_OPERATIONS: readonly string[] = ['chapter-draft', 'refine-draft', 'refine-from-review'];
+export const EXPRESSION_CONSTRAINT_OPERATIONS: readonly string[] = ['chapter-draft', 'refine-draft', 'refine-from-review'];
 type ConstraintScope = 'builtin' | 'global' | 'project';
 interface ConstraintWinner {
     key: string;
@@ -562,9 +562,13 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
         if (selected)
             assets.push({ scope, identity: `prompt:${key}:${facts.language}`, hash: hash(selected) });
         if (agentInput && key === 'assistant_writing_identity') agentPrompt = { selected: selected?.toString('utf8') ?? builtin, builtin };
-        if (input.importSlot || editorInlineInput || input.finalizationGenerationSlot) importPrompts[key] = JSON.parse(selected?.toString('utf8') ?? builtin);
+        if (input.importSlot || editorInlineInput || input.finalizationGenerationSlot) {
+            const parsed = JSON.parse(selected?.toString('utf8') ?? builtin) as PromptTemplate;
+            delete parsed.appliedExpressionConstraints;
+            importPrompts[key] = parsed;
+        }
     }
-    const expressionConstraintFiles = (): ConstraintCandidate[] => {
+    const expressionConstraintFiles = (trackBlankLegacy = false): ConstraintCandidate[] => {
         const files: ConstraintCandidate[] = [];
         for (const [scope, root] of [['project', deps.projectStorageRoot], ['global', deps.globalDataRoot]] as const) {
             const directory = path.join(root, 'prompts');
@@ -576,8 +580,12 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
                 const parsedName = /^(.+)\.(zh-CN|en-US)\.json$/.exec(entry.name);
                 const legacyKey = entry.name.slice(0, -'.json'.length);
                 if (!parsedName) {
-                    if (isExpressionConstraintKey(legacyKey))
-                        throw new GenerationPromptInvalidError(entry.name);
+                    if (facts.language === 'zh-CN' && isExpressionConstraintKey(legacyKey)) {
+                        const relative = `prompts/${entry.name}`;
+                        const bytes = trackBlankLegacy ? observe(root, relative, true) : readFile(root, relative, true);
+                        if (bytes?.toString('utf8').trim())
+                            throw new GenerationPromptInvalidError(entry.name);
+                    }
                     continue;
                 }
                 const key = parsedName[1]!;
@@ -588,7 +596,8 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
         }
         return files.sort((left, right) => compareCodeUnit(`${left.scope}:${left.relative}`, `${right.scope}:${right.relative}`));
     };
-    const observedExpressionConstraintFiles = expressionConstraintEligible ? expressionConstraintFiles() : [];
+    // Only the first discovery adds legacy blank bytes to observed assets; the closing call checks for drift.
+    const observedExpressionConstraintFiles = expressionConstraintEligible ? expressionConstraintFiles(true) : [];
     let expressionConstraints: ExpressionConstraintSnapshot | undefined;
     if (expressionConstraintEligible) {
         const builtins = new Map((deps.readBuiltinExpressionConstraints?.(facts.language) ?? [])

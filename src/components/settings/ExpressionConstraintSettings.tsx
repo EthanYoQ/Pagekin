@@ -38,8 +38,8 @@ const sameDraft = (a: ConstraintDraft, b: ConstraintDraft) =>
   a.name === b.name && a.description === b.description && a.content === b.content && a.enabled === b.enabled
 
 const draftOf = (template: PromptTemplate): ConstraintDraft => ({
-  name: template.name,
-  description: template.description,
+  name: typeof template.name === 'string' ? template.name : '',
+  description: typeof template.description === 'string' ? template.description : '',
   content: template.content,
   enabled: template.enabled !== false,
 })
@@ -185,7 +185,6 @@ export default function ExpressionConstraintSettings() {
 
   const handleToggle = (key: string) => {
     setEdits((prev) => ({ ...prev, expanded: prev.expanded === key ? null : key, notice: null }))
-    setNewDraft(null)
   }
 
   const settle = (submitted: ConstraintDraft | null) => {
@@ -268,8 +267,8 @@ export default function ExpressionConstraintSettings() {
           onEdit={(change) => setNewDraft((prev) => prev && { ...prev, ...change })}
           setNotice={setNewNotice}
           onCancel={() => { setNewDraft(null); setNewNotice(null) }}
-          onSaved={() => {
-            setNewDraft(null)
+          onSaved={(submitted) => {
+            setNewDraft((prev) => (prev === submitted ? null : prev))
             const notice: SaveNotice = { type: 'success', msg: text('已保存约束', 'Constraint saved', '制約を保存しました。') }
             setNewNotice(notice)
             setTimeout(() => setNewNotice((prev) => (prev === notice ? null : prev)), 3000)
@@ -329,7 +328,7 @@ function ConstraintForm({
   onEdit: (change: Partial<NewDraft>) => void
   setNotice: (notice: SaveNotice | null) => void
   onCancel: () => void
-  onSaved: () => void
+  onSaved: (submitted: NewDraft) => void
 }) {
   const text = useLocaleStore(s => s.text)
   const [saving, setSaving] = useState(false)
@@ -341,6 +340,7 @@ function ConstraintForm({
     }
     const operationSession = scope === 'project' ? projectSession : null
     if (scope === 'project' && (!operationSession || !isProjectSessionCurrent(operationSession))) return
+    const submitted = draft
     setSaving(true)
     setNotice(null)
     const template = templateOf(draft.key, {
@@ -354,7 +354,7 @@ function ConstraintForm({
       return
     }
     setSaving(false)
-    if (ok) onSaved()
+    if (ok) onSaved(submitted)
     else setNotice({ type: 'error', msg: text('保存失败', 'Save failed', '保存できませんでした。') })
   }
 
