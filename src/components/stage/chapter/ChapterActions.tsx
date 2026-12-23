@@ -186,6 +186,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
     projectKey,
     initialSnapshot: review?.snapshot ?? null,
     cycle: review?.cycle ?? null,
+    recheckAllowed: stage === 'revised',
     saveDraft: () => draft.save(draft.currentBodyRef.current, true),
   })
   const dims = reviewDimensions(text)
@@ -407,6 +408,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   const more = <Menu label={text('更多操作', 'More actions', 'その他の操作')} icon={<MoreHorizontal size={16} aria-hidden />} groups={moreGroups} />
   const reviewAgain = <Button variant="text" disabled={busy} onClick={startReview}>{text('整章重审', 'Full review', '章全体をレビュー')}</Button>
   const followUpState = useFollowUpState(checklist.cycle)
+  const canRetryRecheck = stage === 'revised' && Boolean(followUpState && followUpRetryable(followUpState))
   const nextRow = chapters.find(row => row.number > chapterNumber)
 
   const recheck = checklist.cycle?.revisionStatus === 'merge-committed' ? checklist.cycle : null
@@ -492,7 +494,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
             <Button variant="primary" disabled={finalizeLocked} onClick={askFinalize}>
               <BadgeCheck size={15} aria-hidden />{text('定稿', 'Finalize', '定稿')}
             </Button>
-            {followUpState && followUpRetryable(followUpState) && (
+            {canRetryRecheck && (
               <Button variant="secondary" disabled={busy || checklist.rechecking} onClick={() => void checklist.retryFollowUp()}>
                 <RotateCcw size={14} aria-hidden />{text('重新复查', 'Retry follow-up review', 'もう一度再確認')}
               </Button>
@@ -552,7 +554,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
     <>
       {!draft.mergeData && <div className="stage-ch-actions stage-ch-actions-sticky">{bar}</div>}
       <div className="stage-ch-notices">
-        {!draft.mergeData && !sheetOpen && checklist.recheckMessage?.kind === 'error' && (
+        {!draft.mergeData && !sheetOpen && canRetryRecheck && checklist.recheckMessage?.kind === 'error' && (
           <Notice tone="danger" title={checklist.recheckMessage.text} />
         )}
         {!draft.mergeData && reopening && (
