@@ -103,7 +103,7 @@ export interface MainGenerationOwnerDependencies {
   leases: ModelExecutionLeaseRegistry
   loadModel: (id: string) => ModelProfile | null
   rememberContextWindow?: (model: ModelProfile, windowTokens: number) => void
-  buildBinding: (selection: BeginGenerationRequest & { knowledgeSnapshot?: GenerationKnowledgeSnapshot; finalizedCharacterContextHash?: string; reviewRevisionContext?: ReviewRevisionContext; editorInlineInput?: EditorInlineInput; editorInlineInputTokens?: number; finalizationGenerationSlot?: FinalizationGenerationSlot; graphGenerationInput?: GraphGenerationInput; graphGenerationKey?: string; legacyRosterKey?: string }, model: SafeGenerationModelReceipt, policy: MainGenerationPolicy) => RunBinding
+  buildBinding: (selection: BeginGenerationRequest & { knowledgeSnapshot?: GenerationKnowledgeSnapshot; finalizedCharacterContextHash?: string; reviewRevisionContext?: ReviewRevisionContext; editorInlineInput?: EditorInlineInput; editorInlineInputTokens?: number; finalizationGenerationSlot?: FinalizationGenerationSlot; graphGenerationInput?: GraphGenerationInput; graphGenerationKey?: string; legacyRosterKey?: string; suppressExpressionConstraints?: boolean }, model: SafeGenerationModelReceipt, policy: MainGenerationPolicy) => RunBinding
   rebuildBinding: (previous: RunBinding, model: SafeGenerationModelReceipt) => RunBinding
   onSnapshot?: (snapshot: MainGenerationSnapshot) => void
   onRunIdle?: () => void
@@ -477,14 +477,14 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     preparations.set(preparationId, { binding, knowledgeSnapshot: structuredClone(knowledgeSnapshot) })
     return { preparationId, knowledgeSnapshot: structuredClone(knowledgeSnapshot), selectedDrafts, materialBudget }
   }
-  const begin = (selection: BeginGenerationRequest & { editorInlineInput?: EditorInlineInput; finalizationGenerationSlot?: FinalizationGenerationSlot; graphGenerationInput?: GraphGenerationInput; graphGenerationKey?: string; legacyRosterKey?: string }, batchInitialization = false, editorInitialization = false, finalizationInitialization = false, graphInitialization = false, legacyInitialization = false): MainGenerationRunView => {
+  const begin = (selection: BeginGenerationRequest & { editorInlineInput?: EditorInlineInput; finalizationGenerationSlot?: FinalizationGenerationSlot; graphGenerationInput?: GraphGenerationInput; graphGenerationKey?: string; legacyRosterKey?: string; suppressExpressionConstraints?: boolean }, batchInitialization = false, editorInitialization = false, finalizationInitialization = false, graphInitialization = false, legacyInitialization = false, legacyConstraintFree = false): MainGenerationRunView => {
     assertCurrent()
     if (!selection || typeof selection.operation !== 'string' || !/^[a-z0-9][a-z0-9:_-]{0,127}$/u.test(selection.operation)
       || !Array.isArray(selection.promptKeys) || selection.promptKeys.length === 0
       || Object.hasOwn(selection, 'parentRootActionId') && (typeof selection.parentRootActionId !== 'string' || !selection.parentRootActionId.trim())
       || selection.replacesRunId !== undefined && !selection.batchId
       || typeof selection.uiActionNonce !== 'string' || !selection.uiActionNonce.trim() || selection.uiActionNonce.length > 256
-      || Object.keys(selection).some(key => !['operation', 'uiActionNonce', 'modelId', 'chapterNumber', 'selectedDraftIds', 'selectedFinalizedDraftIds', 'selectedBlueprintChapterNumbers', 'promptKeys', 'skillStages', 'authorInputs', 'output', 'outputOverrides', 'parentRootActionId', 'continueDirectoryOperationId', 'batchId', 'batchIntent', 'replacesRunId', 'preparationId', 'finalizedCharacterContextId', 'reviewRevisionContextId', 'materialDecision', 'suppressExpressionConstraints', 'importSlot', 'importExecution', ...(editorInitialization ? ['editorInlineInput'] : []), ...(finalizationInitialization ? ['finalizationGenerationSlot'] : []), ...(graphInitialization ? ['graphGenerationInput', 'graphGenerationKey'] : []), ...(legacyInitialization ? ['legacyRosterKey'] : [])].includes(key))) throw new Error('GENERATION_BEGIN_INVALID')
+      || Object.keys(selection).some(key => !['operation', 'uiActionNonce', 'modelId', 'chapterNumber', 'selectedDraftIds', 'selectedFinalizedDraftIds', 'selectedBlueprintChapterNumbers', 'promptKeys', 'skillStages', 'authorInputs', 'output', 'outputOverrides', 'parentRootActionId', 'continueDirectoryOperationId', 'batchId', 'batchIntent', 'replacesRunId', 'preparationId', 'finalizedCharacterContextId', 'reviewRevisionContextId', 'materialDecision', 'importSlot', 'importExecution', ...(editorInitialization ? ['editorInlineInput'] : []), ...(finalizationInitialization ? ['finalizationGenerationSlot'] : []), ...(graphInitialization ? ['graphGenerationInput', 'graphGenerationKey'] : []), ...(legacyInitialization ? ['legacyRosterKey'] : [])].includes(key))) throw new Error('GENERATION_BEGIN_INVALID')
     if (selection.operation === 'editor-inline' && !editorInitialization) throw new Error('GENERATION_EDITOR_ADMISSION_REQUIRED')
     if (['finalized-chapter-notes', 'finalized-character-state'].includes(selection.operation) && !finalizationInitialization) throw new Error('GENERATION_FINALIZATION_ADMISSION_REQUIRED')
     if (Object.values(graphOperations).includes(selection.operation as typeof graphOperations[keyof typeof graphOperations]) && !graphInitialization) throw new Error('GENERATION_GRAPH_ADMISSION_REQUIRED')
@@ -559,18 +559,12 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       if (selection.operation === 'chapter-draft' && selection.preparationId && !selection.materialDecision)
         throw new Error('GENERATION_MATERIAL_DECISION_REQUIRED')
       const frozenKnowledge = prepared?.knowledgeSnapshot ?? reviewRevision?.knowledgeSnapshot
-      const binding = deps.buildBinding({ ...selection, ...(frozenKnowledge ? { knowledgeSnapshot: frozenKnowledge } : {}),
+      const binding = deps.buildBinding({ ...selection, suppressExpressionConstraints: legacyConstraintFree, ...(frozenKnowledge ? { knowledgeSnapshot: frozenKnowledge } : {}),
         ...(finalizedCharacterContextHash ? { finalizedCharacterContextHash } : {}),
         ...(reviewRevision ? { reviewRevisionContext: reviewRevision.context } : {}),
         ...(selection.editorInlineInput ? { editorInlineInputTokens: resolveMaterialBudget(deps.leases.resolve(lease.leaseId), policy.budget.maxOutputPerRequest).inputTokens } : {}) }, safeGenerationModelReceipt(lease), policy)
       if (!isDeepStrictEqual(binding.sourceManifest.policy, policy)) throw new Error('GENERATION_POLICY_BINDING_MISMATCH')
-      const comparisonBinding = prepared && selection.suppressExpressionConstraints
-        ? deps.buildBinding({ ...selection, suppressExpressionConstraints: false, ...(frozenKnowledge ? { knowledgeSnapshot: frozenKnowledge } : {}),
-          ...(finalizedCharacterContextHash ? { finalizedCharacterContextHash } : {}),
-          ...(reviewRevision ? { reviewRevisionContext: reviewRevision.context } : {}),
-          ...(selection.editorInlineInput ? { editorInlineInputTokens: resolveMaterialBudget(deps.leases.resolve(lease.leaseId), policy.budget.maxOutputPerRequest).inputTokens } : {}) }, safeGenerationModelReceipt(lease), policy)
-        : binding
-      if (prepared && !preparationMatches(prepared.binding, comparisonBinding)) throw new Error('GENERATION_DRAFT_PREPARATION_CHANGED')
+      if (prepared && !preparationMatches(prepared.binding, binding)) throw new Error('GENERATION_DRAFT_PREPARATION_CHANGED')
       if (binding.projectId !== deps.projectId || binding.epoch !== deps.epoch) throw new Error('GENERATION_BINDING_INVALID')
       const run = deps.database.transaction(() => {
       if (selection.importSlot) {
@@ -1890,8 +1884,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       if (old.binding.sourceManifest.graphGenerationContext) throw new Error('GENERATION_GRAPH_ADMISSION_REQUIRED')
       if (selection.parentRootActionId || selection.uiActionNonce === repository.budget(old.rootActionId).root.uiActionNonce) throw new Error('GENERATION_RESTART_NEW_NONCE_REQUIRED')
       const continuation = planningContinuation(old)
-      const restartSelection = Object.hasOwn(old.binding.sourceManifest, 'expressionConstraints') ? selection
-        : { ...selection, suppressExpressionConstraints: true }
+      const legacyConstraintFree = !Object.hasOwn(old.binding.sourceManifest, 'expressionConstraints') && !selection.preparationId
       if (continuation) return deps.database.transaction(() => {
         const { uiActionNonce: _nonce, ...restartIntent } = selection
         void _nonce
@@ -1910,12 +1903,12 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
           || scope?.kind === 'architecture' && scope.intent.priorSteps.length
           || selection.continueDirectoryOperationId)
           throw new Error('GENERATION_PLANNING_CONTINUATION_RANGE_CHANGED')
-        const next = begin(restartSelection)
+        const next = begin(selection, false, false, false, false, false, legacyConstraintFree)
         stopRootOf(old, service.cancel)
         repository.recordPlanningContinuation({ kind: 'planning-continuation', sourceHandle: handleOf(old), nextHandle: next.handle, requestHash })
         return next
       }).immediate()
-      const next = begin(restartSelection)
+      const next = begin(selection, false, false, false, false, false, legacyConstraintFree)
       stopRootOf(old, service.cancel)
       return next
     },

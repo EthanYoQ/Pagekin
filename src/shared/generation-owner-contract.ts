@@ -303,7 +303,6 @@ export interface BeginGenerationRequest {
   finalizedCharacterContextId?: string
   reviewRevisionContextId?: string
   materialDecision?: MaterialDecisionReceipt
-  suppressExpressionConstraints?: boolean
 }
 export interface ExecuteGenerationRequest {
   handle: MainGenerationRunHandle

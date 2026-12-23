@@ -5685,19 +5685,26 @@ describe('超长报错里学到真实窗口', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
-  it('旧运行没有约束清单时，带新 preparation 的上下文窗口重试仍能开始', () => {
+  it('旧运行没有约束清单时，带新 preparation 的上下文窗口重试仍能开始', async () => {
     const f = fixture(undefined, false, undefined, undefined, undefined, true)
     const run = f.owner.begin({ ...f.begin, materialDecision: decisionOf(budgetOf(1_048_576)) })
     f.db.prepare("UPDATE generation_runs SET binding_json=json_remove(binding_json,'$.sourceManifest.expressionConstraints') WHERE run_id=?").run(run.handle.runId)
     const prepared = prepareRetry(f, run.handle)
+    const materialDecision: NonNullable<BeginGenerationRequest['materialDecision']> = decisionOf(budgetOf(16_384))
+    delete materialDecision.shortOutlinePromptHash
     const retrySelection = { ...f.begin, uiActionNonce: 'click:legacy-retry', selectedBlueprintChapterNumbers: [1, 2, 3, 4, 5, 6],
-      preparationId: prepared.preparationId, materialDecision: decisionOf(budgetOf(16_384)) }
+      preparationId: prepared.preparationId, materialDecision }
     f.db.prepare("UPDATE project_core SET global_guidance='准备后修改的作者指导'").run()
     expect(() => f.owner.restart(run.handle, retrySelection)).toThrow('GENERATION_DRAFT_PREPARATION_CHANGED')
     f.db.prepare("UPDATE project_core SET global_guidance='保持原文'").run()
     const next = f.owner.restart(run.handle, retrySelection)
     expect(next.handle.runId).not.toBe(run.handle.runId)
-    expect(next.handle).toBeDefined()
+    const binding = JSON.parse(f.db.prepare('SELECT binding_json FROM generation_runs WHERE run_id=?').pluck().get(next.handle.runId) as string)
+    const constraints = binding.sourceManifest.expressionConstraints.text as string
+    expect(constraints).not.toBe('')
+    syntheticStream()
+    await expect(f.owner.execute({ handle: next.handle, invocationNonce: 'legacy-prose', task: { ...task,
+      expressionConstraintsText: constraints, messages: [{ role: 'user', content: base }] } })).resolves.toBeDefined()
   })
 
   function dispatchOutlineThenReject(): GenerationRunServiceDependencies['dispatch'] {
@@ -6152,6 +6159,11 @@ describe('renderer constraint dispatch contract', () => {
       task: withConstraints('', `${task.messages[0]!.content}\n\n${markers[0]}\n${markers.at(-1)}`) })
     expect(result.outcome.status).toBe('completed')
     expect(dispatch).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects a caller-supplied constraint suppression flag for new work', () => {
+    const { f } = cacheFixture()
+    expect(() => f.owner.begin({ ...f.begin, suppressExpressionConstraints: true } as BeginGenerationRequest)).toThrow('GENERATION_BEGIN_INVALID')
   })
 
   it('enforces the frozen block for condense requests', async () => {
