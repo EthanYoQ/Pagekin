@@ -227,17 +227,10 @@ const globalPromptPath = (key: string, language: string) => path.join(mocks.glob
 const constraintFile = () => globalPromptPath(disabledConstraint.key, 'zh-CN')
 
 describe('升级前开出的审修运行，恢复后提示词一字不变（#1312）', () => {
-  it('升级前清单没有约束字段；默认状态恢复也被现有来源变化保护挡下', async () => {
+  it('升级前清单没有约束字段；恢复时保留空约束，不采用升级后的配置', async () => {
     const operation = 'refine-draft'
     mocks.beforeUpgrade = true
     mocks.legacyBinding = true
-    await finish(operation)
-    const preUpgradePrompt = sentPrompt()
-    expect(preUpgradePrompt).toContain('【表达约束】')
-    expect(rendererConstraintFields.at(-1)).toContain('【表达约束】')
-    expect(dispatchedTasks.at(-1)).toMatchObject({ purpose: 'refine-draft' })
-    expect(dispatchedTasks.at(-1)?.expressionConstraintsText).toBeUndefined()
-
     await stopAt(operation, 'generation:execute')
     expect(manifest().expressionConstraints).toBeUndefined()
     const before = savedCount()
@@ -251,22 +244,17 @@ describe('升级前开出的审修运行，恢复后提示词一字不变（#131
       expect(listing.prompts.find(item => item.template.key === disabledConstraint.key)).toMatchObject({
         source: 'global', template: { enabled: false, content: disabledConstraint.content } })
 
-      const error = await resume().then(() => undefined, (caught: unknown) => caught)
-      expect(displayedErrorMessage(shown('zh-CN'), error)).toBe('没有保存，原稿中途被改过。请打开当前稿再试。')
-      expect(requests).toHaveLength(0)
-      expect(dispatchedTasks).toHaveLength(0)
-      expect(savedCount()).toBe(before)
+      await resume()
 
-      await expect(deleteCustomPrompt(disabledConstraint.key, 'zh-CN')).resolves.toBe(true)
-      expect((await promptCatalog.list(undefined, 'zh-CN')).prompts.find(item => item.template.key === disabledConstraint.key))
-        .toMatchObject({ source: 'builtin' })
-      const restoredError = await resume().then(() => undefined, (caught: unknown) => caught)
-      expect(displayedErrorMessage(shown('zh-CN'), restoredError)).toBe('没有保存，原稿中途被改过。请打开当前稿再试。')
-      expect(requests).toHaveLength(0)
-      expect(savedCount()).toBe(before)
+      expect(requests).toHaveLength(1)
+      expect(sentPrompt()).not.toContain('【表达约束】')
+      expect(sentPrompt()).not.toContain(disabledConstraint.content)
+      expect(dispatchedTasks.at(-1)?.expressionConstraintsText).toBe('')
+      expect(savedCount()).toBe(before + 1)
       expect(manifest().expressionConstraints).toBeUndefined()
     } finally {
       mocks.legacyBinding = false
+      await deleteCustomPrompt(disabledConstraint.key, 'zh-CN')
       if (fs.existsSync(constraintFile())) fs.rmSync(constraintFile())
     }
   })

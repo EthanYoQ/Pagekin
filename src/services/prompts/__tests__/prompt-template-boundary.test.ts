@@ -210,5 +210,40 @@ describe('prompt template boundary contracts (#1412)', () => {
         spy.mockRestore()
       }
     })
+
+    it('fails closed when a project expression-constraint key is invalid', async () => {
+      const builtin = getBuiltinPromptTemplate('expression_constraint_empty_summary', 'zh-CN')!
+      const session: ProjectSessionContext = {
+        projectId: 'novel-invalid-constraint-key',
+        leaseId: 'lease-1',
+        projectPath: 'C:/novels/invalid-constraint-key',
+      }
+      const name = 'expression_constraint_user bad.zh-CN.json'
+      const badJson = JSON.stringify({
+        key: 'expression_constraint_user bad', writingLanguage: 'zh-CN', content: '非法 key。',
+      })
+      const spy = vi.spyOn(ipc, 'invokeWithProjectSession').mockImplementation((async (_s: unknown, channel: string) => {
+        if (channel === 'fs:check-exists') return true
+        if (channel === 'fs:list-dir') return [{ name, path: `${session.projectPath}/.ai-novel/prompts/${name}`, isDir: false }]
+        if (channel === 'fs:read-file') return { success: true, content: badJson }
+        throw new Error(`unexpected ${channel}`)
+      }) as never)
+      const adapter: PromptPersistence = {
+        loadGlobal: vi.fn(async () => ({ templates: [], diagnostics: [] })),
+        loadProject: ipcPromptPersistence.loadProject,
+        saveGlobal: vi.fn(async () => {}),
+        saveProject: vi.fn(async () => {}),
+        deleteGlobal: vi.fn(async () => {}),
+        deleteProject: vi.fn(async () => {}),
+      }
+      try {
+        const catalog = new PromptCatalog([builtin], adapter, () => session)
+        const result = await catalog.list(session, 'zh-CN')
+        expect(result.prompts.some(item => item.template.key === 'expression_constraint_user bad')).toBe(false)
+        expect(result.projectError).toMatchObject({ diagnostics: [{ key: 'expression_constraint_user bad', path: `${session.projectPath}/.ai-novel/prompts/${name}` }] })
+      } finally {
+        spy.mockRestore()
+      }
+    })
   })
 })

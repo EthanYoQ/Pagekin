@@ -1,6 +1,8 @@
 import { mapBounded, PROMPT_FILE_READ_CONCURRENCY } from '../shared/bounded-map'
 import { CANONICAL_PROJECT_DIRECTORY } from '../shared/project-format'
 import { isValidPromptTemplate } from '../shared/prompt-template-validity'
+import { isExpressionConstraintKey } from '../shared/expression-constraints'
+import { parsePromptKey } from '../shared/prompt-key'
 import type { PromptLoadDiagnostic, ProjectSessionContext } from '../shared/ipc-channels'
 import { sameProjectSessionContext } from '../shared/project-session-context'
 import { ipc } from './ipc-client'
@@ -378,6 +380,7 @@ export const ipcPromptPersistence: PromptPersistence = {
         if (!result.content.trim()) return {}
         const parsed = JSON.parse(result.content) as PromptTemplate
         if (!isValidPromptTemplate(parsed)) throw new Error('PROMPT_TEMPLATE_INVALID')
+        if (isExpressionConstraintKey(parsed.key) && !parsePromptKey(parsed.key)) throw new Error('PROMPT_TEMPLATE_INVALID')
         const filenameKey = file.name.slice(0, -'.json'.length)
         const expectedFilename = `${parsed.key}.${parsed.writingLanguage}`
         if (expectedFilename !== filenameKey) throw new Error('PROMPT_FILENAME_MISMATCH')

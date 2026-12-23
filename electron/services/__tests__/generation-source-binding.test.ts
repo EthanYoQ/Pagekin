@@ -1061,7 +1061,32 @@ describe('expression constraint source snapshots', () => {
         expect(f.build).toThrow(GenerationPromptInvalidError);
     });
 
-    it('rejects a genuinely constraint-free legacy eligible binding instead of adopting the default constraint block', () => {
+    it('skips a symlinked constraint file as the renderer does', () => {
+        const f = constraintFixture();
+        const outside = path.join(f.deps.globalDataRoot, 'outside.json');
+        const linked = path.join(f.deps.globalDataRoot, 'prompts/expression_constraint_user_link.zh-CN.json');
+        put(f.deps.globalDataRoot, 'outside.json', JSON.stringify(customConstraint('expression_constraint_user_link', '链接约束。')));
+        fs.mkdirSync(path.dirname(linked), { recursive: true });
+        fs.symlinkSync(outside, linked);
+        expect(f.build).not.toThrow();
+        expect(constraintsOf(f.build().binding).text).not.toContain('链接约束。');
+    });
+
+    it('rejects an invalid constraint key and a hard-linked constraint to match settings diagnostics', () => {
+        const f = constraintFixture();
+        put(f.deps.globalDataRoot, 'prompts/expression_constraint_user bad.zh-CN.json',
+            JSON.stringify(customConstraint('expression_constraint_user bad', '非法 key。')));
+        expect(f.build).toThrow('GENERATION_ASSET_ID_INVALID');
+
+        const source = path.join(f.deps.globalDataRoot, 'hard-source.json');
+        const linked = path.join(f.deps.globalDataRoot, 'prompts/expression_constraint_user_hard.zh-CN.json');
+        fs.rmSync(path.join(f.deps.globalDataRoot, 'prompts/expression_constraint_user bad.zh-CN.json'));
+        put(f.deps.globalDataRoot, 'hard-source.json', JSON.stringify(customConstraint('expression_constraint_user_hard', '硬链接约束。')));
+        fs.linkSync(source, linked);
+        expect(f.build).toThrow('GENERATION_ASSET_UNSAFE');
+    });
+
+    it('preserves a genuinely constraint-free legacy eligible binding without adopting new constraints', () => {
         const f = constraintFixture();
         const preUpgrade = f.build().binding;
         const legacy = buildGenerationSourceBinding({ ...f.deps, readBuiltinExpressionConstraints: undefined },
@@ -1070,23 +1095,20 @@ describe('expression constraint source snapshots', () => {
         expect(legacy.sourceManifest).not.toHaveProperty('expressionConstraints');
         expect(legacy.fingerprint.templateHash).not.toBe(preUpgrade.fingerprint.templateHash);
 
+        put(f.deps.globalDataRoot, constraintPath, JSON.stringify({ ...enabledGlobalConstraint, content: '升级后才加的约束。' }));
         const recovered = rebuildGenerationSourceBinding(f.deps, legacy, 'recovered-epoch').binding;
-        expect(compareGenerationSourceBindings(legacy, recovered)).toBe(false);
-        expect(recovered.fingerprint.templateHash).not.toBe(legacy.fingerprint.templateHash);
-        expect(constraintsOf(recovered).assets).toEqual([{ key: constraintKey, scope: 'builtin', enabled: true,
-            hash: hash(JSON.stringify(getBuiltinPromptTemplate(constraintKey, 'zh-CN')!)) }]);
-        expect(constraintsOf(recovered).text).toContain('不要用抽象概括');
-        expect(legacy.sourceManifest).not.toHaveProperty('expressionConstraints');
+        expect(compareGenerationSourceBindings(legacy, recovered)).toBe(true);
+        expect(recovered.sourceManifest).not.toHaveProperty('expressionConstraints');
+        expect(recovered.fingerprint.templateHash).toBe(legacy.fingerprint.templateHash);
 
         const excluded = buildGenerationSourceBinding(f.deps, { ...f.input, operation: 'review-chapter', epoch: 'legacy-epoch' }).binding;
         expect(excluded.sourceManifest).not.toHaveProperty('expressionConstraints');
         expect(compareGenerationSourceBindings(excluded, rebuildGenerationSourceBinding(f.deps, excluded, 'recovered-epoch').binding)).toBe(true);
 
-        put(f.deps.globalDataRoot, constraintPath, JSON.stringify({ ...enabledGlobalConstraint, content: '运行开始后才改的约束。' }));
-        expect(constraintsOf(preUpgrade).text).not.toContain('运行开始后才改的约束。');
+        expect(constraintsOf(preUpgrade).text).not.toContain('升级后才加的约束。');
         expect(compareGenerationSourceBindings(preUpgrade, rebuildGenerationSourceBinding(f.deps, preUpgrade, 'recovered-epoch').binding)).toBe(false);
         expect(constraintsOf(rebuildGenerationSourceBinding(f.deps, preUpgrade, 'recovered-epoch').binding).text)
-            .toContain('运行开始后才改的约束。');
+            .toContain('升级后才加的约束。');
     });
 });
 

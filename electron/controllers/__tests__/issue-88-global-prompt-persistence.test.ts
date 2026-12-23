@@ -280,4 +280,34 @@ describe('global prompt app-data persistence', () => {
     expect(fs.readFileSync(path.join(dir, '.legacy', 'draft.json.1.bak'))).toEqual(Buffer.from(original))
     expect(() => normalizeGlobalPrompts(previous)).not.toThrow()
   })
+
+  it('diagnoses an invalid expression-constraint key', async () => {
+    const dir = path.join(velaHome, 'prompts')
+    fs.mkdirSync(dir, { recursive: true })
+    const name = 'expression_constraint_user bad.zh-CN.json'
+    fs.writeFileSync(path.join(dir, name), JSON.stringify({
+      key: 'expression_constraint_user bad', writingLanguage: 'zh-CN', content: '非法 key。',
+    }))
+
+    await expect(handler('prompt:load-global')({})).resolves.toMatchObject({
+      templates: [],
+      diagnostics: [{ key: 'expression_constraint_user bad', writingLanguage: 'zh-CN', path: name, error: 'PROMPT_TEMPLATE_INVALID' }],
+    })
+  })
+
+  it('diagnoses a hard-linked expression-constraint file', async () => {
+    const dir = path.join(velaHome, 'prompts')
+    fs.mkdirSync(dir, { recursive: true })
+    const source = path.join(velaHome, 'hard-source.json')
+    const name = 'expression_constraint_user_hard.zh-CN.json'
+    fs.writeFileSync(source, JSON.stringify({
+      key: 'expression_constraint_user_hard', writingLanguage: 'zh-CN', content: '硬链接约束。',
+    }))
+    fs.linkSync(source, path.join(dir, name))
+
+    await expect(handler('prompt:load-global')({})).resolves.toMatchObject({
+      templates: [],
+      diagnostics: [{ key: 'expression_constraint_user_hard', writingLanguage: 'zh-CN', path: name, error: 'PROMPT_TEMPLATE_INVALID' }],
+    })
+  })
 })

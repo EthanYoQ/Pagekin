@@ -156,6 +156,7 @@ export interface GenerationRecoveryContext {
   modelId: string
   handle: MainGenerationRunHandle
   operation: string
+  expressionConstraintsText?: string
   chapterNumber?: number
   authorInputs: GenerationAuthorInput[]
   selectedDraftIds: number[]
@@ -302,6 +303,7 @@ export interface BeginGenerationRequest {
   finalizedCharacterContextId?: string
   reviewRevisionContextId?: string
   materialDecision?: MaterialDecisionReceipt
+  suppressExpressionConstraints?: boolean
 }
 export interface ExecuteGenerationRequest {
   handle: MainGenerationRunHandle

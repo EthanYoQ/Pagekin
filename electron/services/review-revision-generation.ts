@@ -488,6 +488,7 @@ export class ReviewRevisionGeneration {
       } catch { canResume = false }
     }
     return { handle: handleOf(run), context: structuredClone(context), modelId: (run.binding.sourceManifest.modelReceipt as { modelId: string }).modelId,
+      expressionConstraintsText: (run.binding.sourceManifest.expressionConstraints as { text?: string } | undefined)?.text ?? '',
       sourceStatus: current ? 'current' : 'conflict', canResume, outputContract, ...(allSkipped ? { allSkipped: true as const } : {}), ...(saved ? { saved } : {}),
       ...(canResume && !saved ? this.resumable(run) : {}), ...(composition ? { composition } : {}),
       lastCompositionFinishReason, ...(latestArtifact ? { latestArtifact, latestArtifactFinishReason } : {}), attemptedPurposes,

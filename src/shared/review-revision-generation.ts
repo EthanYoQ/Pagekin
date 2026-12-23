@@ -164,6 +164,7 @@ export interface ReviewRevisionRecovery {
   sourceStatus: 'current' | 'conflict'
   canResume: boolean
   outputContract?: 'visible-text' | 'structured-data'
+  expressionConstraintsText?: string
   allSkipped?: true
   contextId?: string
   knowledgeSnapshot?: GenerationKnowledgeSnapshotV2

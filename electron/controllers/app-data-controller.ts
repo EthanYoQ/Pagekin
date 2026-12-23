@@ -31,6 +31,7 @@ import { VELA_HOME, writeJsonFile } from '../utils/config-utils'
 import { assertGlobalDataReady } from '../services/app-data-locator'
 import { backupLegacyPrompt } from '../services/prompt-file-normalization'
 import { isValidPromptTemplate } from '../../src/shared/prompt-template-validity'
+import { isExpressionConstraintKey } from '../../src/shared/expression-constraints'
 import { handle } from '../ipc/handle'
 import {
   loadLocalWritingSkill,
@@ -380,10 +381,12 @@ export function registerAppDataController(): void {
         const candidatePath = path.join(promptsDirectory, entry.name)
         const canonicalPath = fs.realpathSync.native(candidatePath)
         if (!isContainedPath(fs.realpathSync.native(promptsDirectory), canonicalPath)) continue
+        if (isExpressionConstraintKey(promptKeyFromFilename(entry.name)) && fs.statSync(canonicalPath).nlink !== 1) throw new Error('PROMPT_TEMPLATE_INVALID')
         const content = fs.readFileSync(canonicalPath, 'utf8')
         if (!content.trim()) continue
         const parsed = JSON.parse(content) as unknown
         if (!isValidPromptTemplate(parsed)) throw new Error('PROMPT_TEMPLATE_INVALID')
+        if (isExpressionConstraintKey(parsed.key) && !parsePromptKey(parsed.key)) throw new Error('PROMPT_TEMPLATE_INVALID')
         const filenameKey = path.basename(entry.name, '.json')
         if (promptFilename(parsed) !== filenameKey) throw new Error('PROMPT_FILENAME_MISMATCH')
         prompts.push(parsed)

@@ -484,7 +484,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       || Object.hasOwn(selection, 'parentRootActionId') && (typeof selection.parentRootActionId !== 'string' || !selection.parentRootActionId.trim())
       || selection.replacesRunId !== undefined && !selection.batchId
       || typeof selection.uiActionNonce !== 'string' || !selection.uiActionNonce.trim() || selection.uiActionNonce.length > 256
-      || Object.keys(selection).some(key => !['operation', 'uiActionNonce', 'modelId', 'chapterNumber', 'selectedDraftIds', 'selectedFinalizedDraftIds', 'selectedBlueprintChapterNumbers', 'promptKeys', 'skillStages', 'authorInputs', 'output', 'outputOverrides', 'parentRootActionId', 'continueDirectoryOperationId', 'batchId', 'batchIntent', 'replacesRunId', 'preparationId', 'finalizedCharacterContextId', 'reviewRevisionContextId', 'materialDecision', 'importSlot', 'importExecution', ...(editorInitialization ? ['editorInlineInput'] : []), ...(finalizationInitialization ? ['finalizationGenerationSlot'] : []), ...(graphInitialization ? ['graphGenerationInput', 'graphGenerationKey'] : []), ...(legacyInitialization ? ['legacyRosterKey'] : [])].includes(key))) throw new Error('GENERATION_BEGIN_INVALID')
+      || Object.keys(selection).some(key => !['operation', 'uiActionNonce', 'modelId', 'chapterNumber', 'selectedDraftIds', 'selectedFinalizedDraftIds', 'selectedBlueprintChapterNumbers', 'promptKeys', 'skillStages', 'authorInputs', 'output', 'outputOverrides', 'parentRootActionId', 'continueDirectoryOperationId', 'batchId', 'batchIntent', 'replacesRunId', 'preparationId', 'finalizedCharacterContextId', 'reviewRevisionContextId', 'materialDecision', 'suppressExpressionConstraints', 'importSlot', 'importExecution', ...(editorInitialization ? ['editorInlineInput'] : []), ...(finalizationInitialization ? ['finalizationGenerationSlot'] : []), ...(graphInitialization ? ['graphGenerationInput', 'graphGenerationKey'] : []), ...(legacyInitialization ? ['legacyRosterKey'] : [])].includes(key))) throw new Error('GENERATION_BEGIN_INVALID')
     if (selection.operation === 'editor-inline' && !editorInitialization) throw new Error('GENERATION_EDITOR_ADMISSION_REQUIRED')
     if (['finalized-chapter-notes', 'finalized-character-state'].includes(selection.operation) && !finalizationInitialization) throw new Error('GENERATION_FINALIZATION_ADMISSION_REQUIRED')
     if (Object.values(graphOperations).includes(selection.operation as typeof graphOperations[keyof typeof graphOperations]) && !graphInitialization) throw new Error('GENERATION_GRAPH_ADMISSION_REQUIRED')
@@ -691,7 +691,9 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       }
     }
     const frozenConstraints = run.binding.sourceManifest.expressionConstraints as { text?: string } | undefined
-    if (task.purpose === materialOperation && EXPRESSION_CONSTRAINT_OPERATIONS.includes(materialOperation)
+    const constraintPurpose = task.purpose === materialOperation || materialOperation === 'chapter-draft'
+      && ['chapter-draft-continuation', 'chapter-draft-no-progress-recovery', 'chapter-draft-condense'].includes(task.purpose)
+    if (constraintPurpose && EXPRESSION_CONSTRAINT_OPERATIONS.includes(materialOperation)
         && pruneEmptyOptionalPromptSections(task.expressionConstraintsText ?? '')
           !== pruneEmptyOptionalPromptSections(frozenConstraints?.text ?? ''))
       throw new Error('GENERATION_SOURCE_CHANGED')
@@ -1068,7 +1070,9 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     })
     const rows = deps.database.prepare('SELECT attempt_id,usage_receipt_json FROM generation_attempts WHERE run_id=? ORDER BY rowid').all(run.runId) as { attempt_id: string; usage_receipt_json: string }[]
     const last = composition ? deps.database.prepare('SELECT attempt_id FROM generation_artifacts WHERE artifact_id=?').pluck().get(composition.artifactIds.at(-1)) as string : undefined
-    return { modelId: modelReceipt(run.binding).modelId, handle: handleOf(run), operation: manifest.operation as string, chapterNumber: manifest.chapterNumber as number | undefined,
+    return { modelId: modelReceipt(run.binding).modelId, handle: handleOf(run), operation: manifest.operation as string,
+      expressionConstraintsText: (manifest.expressionConstraints as { text?: string } | undefined)?.text ?? '',
+      chapterNumber: manifest.chapterNumber as number | undefined,
       ...(plotOutline ? { plotOutline, plotOutlineRecovery: plotOutlineRecovery(run, plotOutline) } : {}),
       ...(continuation ? { planningContinuation: continuation } : {}),
       ...(draft ? { planningDraft: draft } : {}),
@@ -1877,6 +1881,8 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       if (old.binding.sourceManifest.graphGenerationContext) throw new Error('GENERATION_GRAPH_ADMISSION_REQUIRED')
       if (selection.parentRootActionId || selection.uiActionNonce === repository.budget(old.rootActionId).root.uiActionNonce) throw new Error('GENERATION_RESTART_NEW_NONCE_REQUIRED')
       const continuation = planningContinuation(old)
+      const restartSelection = Object.hasOwn(old.binding.sourceManifest, 'expressionConstraints') ? selection
+        : { ...selection, suppressExpressionConstraints: true }
       if (continuation) return deps.database.transaction(() => {
         const { uiActionNonce: _nonce, ...restartIntent } = selection
         void _nonce
@@ -1895,12 +1901,12 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
           || scope?.kind === 'architecture' && scope.intent.priorSteps.length
           || selection.continueDirectoryOperationId)
           throw new Error('GENERATION_PLANNING_CONTINUATION_RANGE_CHANGED')
-        const next = begin(selection)
+        const next = begin(restartSelection)
         stopRootOf(old, service.cancel)
         repository.recordPlanningContinuation({ kind: 'planning-continuation', sourceHandle: handleOf(old), nextHandle: next.handle, requestHash })
         return next
       }).immediate()
-      const next = begin(selection)
+      const next = begin(restartSelection)
       stopRootOf(old, service.cancel)
       return next
     },

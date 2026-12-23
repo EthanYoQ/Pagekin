@@ -35,6 +35,7 @@ import { fakeLeaseModelId, fakeRuntimeDependencies } from './workflow-generation
 import { EN_US_BUILTIN_PROMPTS } from '../../../prompt-language'
 import { BUILTIN_PROMPTS, promptCatalog } from '../../../prompt-templates'
 import { isExpressionConstraintKey } from '../../../../shared/expression-constraints'
+import { renderEnabledExpressionConstraints } from '../../../expression-constraints'
 import { composeDraftVisibleContinuation, DRAFT_VISIBLE_TEXT_VERSION, splitDraftReply, type DraftVisibleTextVersion } from '../../../../shared/draft-visible-text'
 import replies from '../../../../shared/__tests__/fixtures/draft-final-start.json'
 import planningReplies from '../../../../shared/__tests__/fixtures/planning-final-start.json'
@@ -1204,10 +1205,12 @@ describe('GenerateDraftCommand generation runtime boundary', () => {
     expect(f.invoke.mock.calls.some(([channel]) => ['generation:begin', 'generation:execute', 'generation:commit-draft', 'db:draft-create'].includes(channel))).toBe(false)
   })
 
-  async function recoveredKnowledge(writingLanguage: 'zh-CN' | 'en-US', knowledgeSnapshot: GenerationKnowledgeSnapshot, materialAdmission?: MaterialAdmission) {
+  async function recoveredKnowledge(writingLanguage: 'zh-CN' | 'en-US', knowledgeSnapshot: GenerationKnowledgeSnapshot, materialAdmission?: MaterialAdmission,
+    expressionConstraintsText?: string) {
     const handle: MainGenerationRunHandle = { projectId: 'generation-runtime', epoch: 'lease-generation-runtime', rootActionId: '旧根', runId: '旧正文' }
     const hash = (text: string) => createHash('sha256').update(text).digest('hex')
     const prose = writingLanguage === 'zh-CN' ? `${'潮'.repeat(900)}。` : 'The tide rises over the old pier. '.repeat(130)
+    const frozenConstraints = expressionConstraintsText ?? await renderEnabledExpressionConstraints(promptCatalog, undefined, writingLanguage)
     const view: MainGenerationRunView = { handle, status: 'running', nonReplayable: false, artifacts: [] }
     const f = setup({ runtime: fakeOutcomes(), mainDefault: true, resumeHandle: handle, wordsTarget: 900, writingLanguage, narrativeThreads: [threadView(1, '青铜钥匙', 1, 3)] })
     f.context.generationModelId = '合成模型'
@@ -1221,7 +1224,7 @@ describe('GenerateDraftCommand generation runtime boundary', () => {
           { id: 'draft:author-config', text: JSON.stringify(useProjectStore.getState().currentProject!.novelConfig) },
           { id: 'draft:target-units', text: '900' },
         ], selectedDraftIds: [], selectedFinalizedDraftIds: [], selectedBlueprintChapterNumbers: [1, 2, 3, 4, 5, 6],
-        knowledgeSnapshot, materialAdmission,
+        knowledgeSnapshot, materialAdmission, expressionConstraintsText: frozenConstraints,
         composition: null, lastCompositionFinishReason: null, attemptedPurposes: ['chapter-draft-reconcile'],
         draftReconciliation: { artifactIds: ['对账片'], completedOutput: null } }
       if (channel === 'generation:execute') {
@@ -1241,8 +1244,15 @@ describe('GenerateDraftCommand generation runtime boundary', () => {
     const materials = await vi.mocked(assembleChapterMaterials).mock.results[0]!.value as Awaited<ReturnType<typeof assembleChapterMaterials>>
     const prompt = sent.find(task => task.purpose === 'chapter-draft')!.messages.at(-1)!.content
     expect(prompt).toContain(materials.text)
-    return { materials: materials.text, sourceIds: materials.decision.included.map(source => `${source.sourceId}@${source.revision}`), knowledgeUse: setKnowledgeUse.mock.calls.at(-1)![0], logged: vi.mocked(f.callbacks.log).mock.calls.map(([line]) => line) }
+    return { materials: materials.text, sourceIds: materials.decision.included.map(source => `${source.sourceId}@${source.revision}`), knowledgeUse: setKnowledgeUse.mock.calls.at(-1)![0], logged: vi.mocked(f.callbacks.log).mock.calls.map(([line]) => line),
+      prompt, expressionConstraintsText: sent.find(task => task.purpose === 'chapter-draft')!.expressionConstraintsText }
   }
+
+  it('恢复无约束的旧运行时，不采用当前目录里的默认约束', async () => {
+    const recovered = await recoveredKnowledge('zh-CN', oldSnapshot(), undefined, '')
+    expect(recovered.expressionConstraintsText).toBe('')
+    expect(recovered.prompt).not.toContain('【表达约束】')
+  })
 
   const identity = (index: number) => ({ chunkId: `块${index}`, documentId: `档${index}`, chunkIndex: 0, contentHash: '', documentChunkCount: 1, documentChunkSetHash: '' })
   const oldItem = (fileName: string, score: number, text: string, rank: number) => ({ ...identity(rank), fileName, score, text, rank, revision: 3, corpusKind: 'project-knowledge' as const })
@@ -3371,6 +3381,7 @@ ${headingPrefix}第3章：潮门
       f.invoke.mockImplementation(async (channel, ...args) => {
         if (channel === 'generation:read') return view
         if (channel === 'generation:read-context') return { draftSave: { kind: 'absent' }, handle, operation: 'chapter-draft', chapterNumber: 1,
+          expressionConstraintsText: initialTask.expressionConstraintsText,
           authorInputs: planningRuntime.createRuntime.mock.calls[0]![1]!.selection.authorInputs,
           selectedDraftIds: [], selectedFinalizedDraftIds: [], selectedBlueprintChapterNumbers: [1, 2, 3, 4, 5, 6],
           knowledgeSnapshot: { version: 1, state: 'empty', storageState: 'absent', query: '第一章 开端', topK: 5, canonicalRevision: null, documentsRevision: null, items: [] },
@@ -4845,7 +4856,8 @@ ${headingPrefix}第3章：潮门
     expect(zhRule.split(zhPrecedence.heading)).toHaveLength(2)
     expect(condensePrompt).not.toContain(zhPrecedence.heading)
     for (const text of ['压缩全局要求哨兵', '压缩文风哨兵', '压缩必需事件哨兵', draft]) expect(zhRule).not.toContain(text)
-    expect(condensePrompt.endsWith(`【待压缩正文】\n${draft}`)).toBe(true)
+    expect(condensePrompt).toContain(`【待压缩正文】\n${draft}`)
+    expect(condensePrompt.endsWith(condenseTask.expressionConstraintsText!)).toBe(true)
     expect(invoke).toHaveBeenCalledWith(
       'db:draft-create',
       expect.objectContaining({ content: condensed, wordCount: 2000 }),
@@ -5380,7 +5392,7 @@ ${headingPrefix}第3章：潮门
     expect(prompt.endsWith(continuation.expressionConstraintsText!)).toBe(true)
   })
 
-  it('condense has no constraint block and no task field', async () => {
+  it('condense keeps the constraint block and task field', async () => {
     const constraint = rendererConstraint()
     const runtime = fakeOutcomes(outcome(`${'长'.repeat(2700)}。`, 'stop', 1), outcome(`${'缩'.repeat(2000)}。`, 'stop', 2))
     const { context, callbacks, command } = setup({ runtime, wordsPerChapter: 2000, wordsTarget: 2000 })
@@ -5389,10 +5401,11 @@ ${headingPrefix}第3章：潮门
 
     expect(runtime.complete.mock.calls.map(([task]) => task.purpose)).toEqual(['chapter-draft', 'chapter-draft-condense'])
     const condense = runtime.complete.mock.calls[1]![0]
-    expect(condense.expressionConstraintsText).toBeUndefined()
+    expect(condense.expressionConstraintsText).toContain(constraint.content)
     const prompt = condense.messages.at(-1)!.content
-    expect(prompt).not.toContain('【表达约束】')
-    expect(prompt).not.toContain(constraint.content)
+    expect(prompt).toContain('【表达约束】')
+    expect(prompt).toContain(constraint.content)
+    expect(prompt.endsWith(condense.expressionConstraintsText!)).toBe(true)
   })
 
   it.each(['content_filter', 'error', 'unknown', 'cancelled'] as const)(

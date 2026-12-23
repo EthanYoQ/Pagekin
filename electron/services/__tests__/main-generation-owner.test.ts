@@ -6137,4 +6137,21 @@ describe('renderer constraint dispatch contract', () => {
     expect(result.outcome.status).toBe('completed')
     expect(dispatch).toHaveBeenCalledTimes(1)
   })
+
+  it('enforces the frozen block for condense requests', async () => {
+    const { f, dispatch, write, resolvedBlock, begin } = cacheFixture()
+    write('压缩时也要保留的约束。')
+    const current = await resolvedBlock()
+    const { view, frozen } = begin()
+    expect(frozen).toBe(current)
+
+    await expect(f.owner.execute({ handle: view.handle, invocationNonce: 'condense-missing',
+      task: { ...withConstraints(''), purpose: 'chapter-draft-condense' } })).rejects.toThrow('GENERATION_SOURCE_CHANGED')
+    expect(dispatch).not.toHaveBeenCalled()
+
+    const result = await f.owner.execute({ handle: view.handle, invocationNonce: 'condense-current',
+      task: { ...withConstraints(current), purpose: 'chapter-draft-condense' } })
+    expect(result.outcome.status).toBe('completed')
+    expect(dispatch).toHaveBeenCalledTimes(1)
+  })
 })

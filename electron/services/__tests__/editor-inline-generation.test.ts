@@ -323,24 +323,19 @@ it.each([
   selectedText: sel, chapterContext: chapterContext() } as never, language, getBuiltinPromptTemplate('edit_selected_text', language)!)).messages
  expect(createHash('sha256').update(JSON.stringify(messages)).digest('hex')).toBe(hash)
 })
-it('改动前留下的非准入清单重建后仍相等，准入清单不采用默认约束并走来源变化保护', () => {
+it('改动前留下的清单重建后仍相等，不会给旧运行追加默认约束', () => {
  const f = fixture()
  f.deps.readBuiltinExpressionConstraints = inlineReader
  const legacy = JSON.parse(fs.readFileSync('test/fixtures/editor-inline-v1-bindings.json', 'utf8')) as Record<string, Parameters<typeof rebuildGenerationSourceBinding>[1]>
- for (const [name, binding] of Object.entries(legacy)) {
+ for (const binding of Object.values(legacy)) {
   const rebuilt = rebuildGenerationSourceBinding(f.deps, binding, 'epoch-2', undefined, readMainGenerationPolicy(binding.sourceManifest.policy)).binding
   expect(binding.sourceManifest).not.toHaveProperty('expressionConstraints')
   expect(editorInlineInsertsAfterSelection(rebuilt.sourceManifest.editorInlineContext as never), JSON.stringify(binding.sourceManifest.editorInlineInput)).toBe(false)
   expect(rebuilt.sourceManifest.editorInlineContext).not.toHaveProperty('template.appliedExpressionConstraints')
   expect(editorInlineTask(rebuilt.sourceManifest.editorInlineContext as never).messages.map(message => message.content).join('\n')).not.toContain('【表达约束】')
-  if (name === 'batch') {
-   expect(compareGenerationSourceBindings(binding, rebuilt)).toBe(true)
-   expect(rebuilt.sourceManifest).not.toHaveProperty('expressionConstraints')
-  } else {
-   expect(compareGenerationSourceBindings(binding, rebuilt)).toBe(false)
-   expect(rebuilt.fingerprint.templateHash).not.toBe(binding.fingerprint.templateHash)
-   expect((rebuilt.sourceManifest.expressionConstraints as { text: string }).text).toContain('不要用抽象概括')
-  }
+  expect(compareGenerationSourceBindings(binding, rebuilt)).toBe(true)
+  expect(rebuilt.sourceManifest).not.toHaveProperty('expressionConstraints')
+  expect(rebuilt.fingerprint.templateHash).toBe(binding.fingerprint.templateHash)
  }
 })
 

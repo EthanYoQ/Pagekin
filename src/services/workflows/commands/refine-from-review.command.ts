@@ -217,6 +217,7 @@ export class RefineFromReviewCommand extends ReviewRevisionCommand {
     if (!template) {
       throw authorError(params.context.interfaceLocale, { note: note('未找到审稿修复模板', 'The review-based revision template was not found.', 'レビューに基づく改稿用のテンプレートが見つかりません。') })
     }
+    if (this.recovery) template.appliedExpressionConstraints = this.recovery.expressionConstraintsText ?? ''
     const current = { projectId: projectSession.projectId, epoch: projectSession.leaseId }
     const aiReviewSourceId = `review:confirmed:${frozen.confirmation!.reviewSourceId}`
     const render = (admitted: ReviewRevisionMaterialAdmission['admitted']) => {

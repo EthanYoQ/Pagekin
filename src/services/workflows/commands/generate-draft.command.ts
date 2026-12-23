@@ -746,6 +746,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
 
     const template = await resolvePromptTemplate(templateKey, projectSession, writingLanguage)
     if (!template) throw authorError(context.interfaceLocale, { note: note('未找到模板: {templateKey}', 'Template not found: {templateKey}', 'テンプレート「{templateKey}」が見つかりません。', { templateKey: authorOwned(templateKey) }) })
+    if (earlyRecovery) template.appliedExpressionConstraints = earlyRecovery.expressionConstraintsText ?? ''
 
     const writingStyle = novelConfig.writingStyle?.trim() || ''
     const promptOnlyConfigKeys = new Set([
@@ -1229,6 +1230,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
             chapterMaterials: chapterMaterials.text,
             reconciliation: reconciliationBlock,
             writingLanguage,
+            expressionConstraintsText: template.appliedExpressionConstraints ?? '',
           })
           recoverableDraftCandidate = lengthCheckedDraft
           return lengthCheckedDraft
@@ -1697,6 +1699,7 @@ ${visibleDraft}`)}${constraints ? `\n\n${constraints}` : ''}`
     chapterMaterials: string
     reconciliation?: string
     writingLanguage: WritingLanguage
+    expressionConstraintsText: string
   }): Promise<string> {
     const uiText = (zhCNText: string, enUSText: string) => workflowUiText(params.context, zhCNText, enUSText)
     const range = draftTargetUnitRange(params.targetChars)
@@ -1719,7 +1722,8 @@ ${visibleDraft}`)}${constraints ? `\n\n${constraints}` : ''}`
     const ceilUnits = Math.min(range.maximum, Math.max(Math.round(params.targetChars * 1.05), aimUnits + 1))
     const cutUnits = originalUnits - aimUnits
     const cutPercent = Math.round(cutUnits / originalUnits * 100)
-    const condensePrompt = promptLanguageText(
+    const constraints = params.expressionConstraintsText.trim()
+    const condensePrompt = `${promptLanguageText(
       params.writingLanguage,
       `请把下面的本章正文压缩修订到可接受篇幅内，输出修订后的完整正文。
 
@@ -1753,11 +1757,12 @@ ${lengthContract}
 
 [Manuscript to condense]
 ${params.candidate.text}`,
-    )
+    )}${constraints ? `\n\n${constraints}` : ''}`
     let outcome: GenerationOutcome
     try {
       outcome = await params.session.complete({
         purpose: DRAFT_CONDENSE_PURPOSE,
+        expressionConstraintsText: params.expressionConstraintsText,
         reasoningStage: 'drafting',
         output: 'visible-text',
         budgetDemand: { kind: 'draft-units', writingLanguage: params.writingLanguage, requestedUnits: params.targetChars, segmentable: false },

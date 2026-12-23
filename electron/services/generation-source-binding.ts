@@ -86,6 +86,7 @@ export interface GenerationSourceBindingInput {
     policy: Readonly<Record<string, unknown>>;
     outputContract: string | Readonly<Record<string, unknown>>;
     materialDecision?: MaterialDecisionReceipt;
+    suppressExpressionConstraints?: boolean;
 }
 export interface GenerationSourceBindingDependencies {
     db: Database.Database;
@@ -343,9 +344,9 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
         fail('GENERATION_PROMPT_SELECTION_REQUIRED');
     const agentInput = input.agentInput ? validateAgentGenerationInput(input.agentInput) : undefined;
     const editorInlineInput = input.editorInlineInput ? validateEditorInlineInput(input.editorInlineInput) : undefined;
-    const expressionConstraintEligible = EXPRESSION_CONSTRAINT_OPERATIONS.includes(input.operation)
+    const expressionConstraintEligible = !input.suppressExpressionConstraints && (EXPRESSION_CONSTRAINT_OPERATIONS.includes(input.operation)
         || (input.operation === 'editor-inline' && !!editorInlineInput && editorInlineInput.action !== 'batch-instruct'
-            && !editorInlineInput.filePath?.startsWith('ai-novel://core/'));
+            && !editorInlineInput.filePath?.startsWith('ai-novel://core/')));
     const graphInput = input.graphGenerationInput ? validateGraphGenerationInput(input.graphGenerationInput) : undefined;
     if (input.legacyRosterKey && (input.operation !== 'legacy-character-roster-repair' || !isDeepStrictEqual(input.promptKeys, ['legacy-roster'])
         || input.skillStages.length || input.selectedDraftIds.length || input.selectedFinalizedDraftIds.length || input.chapterNumber !== undefined
@@ -585,7 +586,7 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
                 fail('GENERATION_ASSET_UNSAFE');
             const legacy: { name: string; key: string; relative: string }[] = [];
             for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-                if (entry.isDirectory() || !entry.name.endsWith('.json')) continue;
+                if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
                 const parsedName = /^(.+)\.(zh-CN|en-US)\.json$/.exec(entry.name);
                 const legacyKey = entry.name.slice(0, -'.json'.length);
                 if (!parsedName) {
@@ -806,6 +807,7 @@ export function rebuildGenerationSourceBinding(deps: GenerationSourceBindingDepe
     const receipt = modelReceipt ?? manifest.modelReceipt;
     const modelUnchanged = receipt.modelName === manifest.modelReceipt?.modelName;
     return buildGenerationSourceBinding(deps, { ...manifest, projectId: previous.projectId, epoch: nextEpoch, modelReceipt: receipt,
+        suppressExpressionConstraints: !Object.hasOwn(manifest, 'expressionConstraints'),
         policy: policy ?? manifest.policy, outputContract: outputContract ?? manifest.outputContract },
         modelUnchanged);
 }
