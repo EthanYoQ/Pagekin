@@ -243,9 +243,11 @@ describe('升级前开出的审修运行，恢复后提示词一字不变（#131
       const listing = await promptCatalog.list(undefined, 'zh-CN')
       expect(listing.prompts.find(item => item.template.key === disabledConstraint.key)).toMatchObject({
         source: 'global', template: { enabled: false, content: disabledConstraint.content } })
+      const liveConstraintRead = vi.spyOn(promptCatalog, 'list').mockRejectedValue(new Error('PROMPT_FILE_UNREADABLE'))
 
       await resume()
 
+      expect(liveConstraintRead).not.toHaveBeenCalled()
       expect(requests).toHaveLength(1)
       expect(sentPrompt()).not.toContain('【表达约束】')
       expect(sentPrompt()).not.toContain(disabledConstraint.content)

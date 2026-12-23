@@ -111,8 +111,7 @@ function fixture(dispatch?: GenerationRunServiceDependencies['dispatch'], silico
       onRunIdle,
       buildBinding: (selection, modelReceipt, policy) => buildGenerationSourceBinding(sourceDeps, { ...selection, projectId: 'project', epoch: capturedEpoch,
         modelReceipt, policy, outputContract: generationOutputContract(selection) }).binding,
-      rebuildBinding: (previous, modelReceipt, suppressExpressionConstraints) => rebuildGenerationSourceBinding(sourceDeps, previous, capturedEpoch, modelReceipt,
-        readMainGenerationPolicy(previous.sourceManifest.policy), undefined, suppressExpressionConstraints).binding,
+      rebuildBinding: (previous, modelReceipt) => rebuildGenerationSourceBinding(sourceDeps, previous, capturedEpoch, modelReceipt, readMainGenerationPolicy(previous.sourceManifest.policy)).binding,
     })
   }
   const owners = [makeOwner()]
@@ -5691,8 +5690,12 @@ describe('超长报错里学到真实窗口', () => {
     const run = f.owner.begin({ ...f.begin, materialDecision: decisionOf(budgetOf(1_048_576)) })
     f.db.prepare("UPDATE generation_runs SET binding_json=json_remove(binding_json,'$.sourceManifest.expressionConstraints') WHERE run_id=?").run(run.handle.runId)
     const prepared = prepareRetry(f, run.handle)
-    const next = f.owner.restart(run.handle, { ...f.begin, uiActionNonce: 'click:legacy-retry', selectedBlueprintChapterNumbers: [1, 2, 3, 4, 5, 6],
-      preparationId: prepared.preparationId, materialDecision: decisionOf(budgetOf(16_384)) })
+    const retrySelection = { ...f.begin, uiActionNonce: 'click:legacy-retry', selectedBlueprintChapterNumbers: [1, 2, 3, 4, 5, 6],
+      preparationId: prepared.preparationId, materialDecision: decisionOf(budgetOf(16_384)) }
+    f.db.prepare("UPDATE project_core SET global_guidance='准备后修改的作者指导'").run()
+    expect(() => f.owner.restart(run.handle, retrySelection)).toThrow('GENERATION_DRAFT_PREPARATION_CHANGED')
+    f.db.prepare("UPDATE project_core SET global_guidance='保持原文'").run()
+    const next = f.owner.restart(run.handle, retrySelection)
     expect(next.handle.runId).not.toBe(run.handle.runId)
     expect(next.handle).toBeDefined()
   })

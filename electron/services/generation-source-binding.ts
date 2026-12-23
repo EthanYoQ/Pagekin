@@ -651,7 +651,7 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
             assets.push({ scope: `expression-constraint:${winner.scope}`, identity: `expression-constraint:${winner.key}:${facts.language}`, hash: winner.hash });
     const inlineTemplateResolved = !input.editorInlineContext
         || Object.hasOwn(input.editorInlineContext.template, 'appliedExpressionConstraints');
-    if (editorInlineInput && importPrompts.edit_selected_text && inlineTemplateResolved)
+    if (editorInlineInput && importPrompts.edit_selected_text && inlineTemplateResolved && expressionConstraintEligible)
         importPrompts.edit_selected_text.appliedExpressionConstraints = frozenExpressionConstraints?.text ?? '';
     const skills: {
         stage: string;
@@ -798,7 +798,7 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
     const fingerprint = { chapterBriefHash: hash(stable(facts.brief)), authorGuidanceHash: hash(stable(authorInputs.length ? [facts.core, authorInputs] : facts.core)), dependencyHash: hash(stable(materials.filter(item => /^(draft|finalized):/.test(item.ref.sourceId)).map(item => ({ ...item.ref, epoch: undefined })))), contextSnapshotHash: contextHash, templateHash: hash(stable(assets)), skillSnapshotHash: hash(stable(skills)), modelLeaseRevision: hash(stable(modelReceipt)), policyHash: hash(stable(input.policy)), outputContractHash: hash(stable(input.outputContract)) };
     return { binding: { projectId: input.projectId, epoch: input.epoch, fingerprint, contextSnapshotId: context.id, sourceRefs: materials.map(item => item.ref), sourceManifest }, context, materials };
 }
-export function rebuildGenerationSourceBinding(deps: GenerationSourceBindingDependencies, previous: RunBinding, nextEpoch: string, modelReceipt?: SafeGenerationModelReceipt, policy?: Readonly<Record<string, unknown>>, outputContract?: GenerationSourceBindingInput['outputContract'], suppressExpressionConstraints = !Object.hasOwn(previous.sourceManifest, 'expressionConstraints')): GenerationSourceBindingResult {
+export function rebuildGenerationSourceBinding(deps: GenerationSourceBindingDependencies, previous: RunBinding, nextEpoch: string, modelReceipt?: SafeGenerationModelReceipt, policy?: Readonly<Record<string, unknown>>, outputContract?: GenerationSourceBindingInput['outputContract']): GenerationSourceBindingResult {
     const manifest = previous.sourceManifest as unknown as GenerationSourceBindingInput & {
         version: number;
     };
@@ -807,7 +807,7 @@ export function rebuildGenerationSourceBinding(deps: GenerationSourceBindingDepe
     const receipt = modelReceipt ?? manifest.modelReceipt;
     const modelUnchanged = receipt.modelName === manifest.modelReceipt?.modelName;
     return buildGenerationSourceBinding(deps, { ...manifest, projectId: previous.projectId, epoch: nextEpoch, modelReceipt: receipt,
-        suppressExpressionConstraints,
+        suppressExpressionConstraints: !Object.hasOwn(manifest, 'expressionConstraints'),
         policy: policy ?? manifest.policy, outputContract: outputContract ?? manifest.outputContract },
         modelUnchanged);
 }

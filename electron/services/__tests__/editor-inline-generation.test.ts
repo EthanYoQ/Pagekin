@@ -339,6 +339,14 @@ it('改动前留下的清单重建后仍相等，不会给旧运行追加默认�
  }
 })
 
+it.each([['batch-instruct', undefined], ['refine', 'ai-novel://core/world']] as const)('非准入编辑器任务不写入空解析字段，重建后身份不变：%s', (action, filePath) => {
+ const { f, context, binding } = inlineTask(action as 'refine' | 'batch-instruct', filePath)
+ expect(context.template).not.toHaveProperty('appliedExpressionConstraints')
+ const rebuilt = rebuildGenerationSourceBinding(f.deps, binding, 'epoch-2', undefined, readMainGenerationPolicy(binding.sourceManifest.policy)).binding
+ expect(compareGenerationSourceBindings(binding, rebuilt)).toBe(true)
+ expect(rebuilt.sourceManifest.editorInlineContext).not.toHaveProperty('template.appliedExpressionConstraints')
+})
+
 const sel = '林岚推开北塔的门。'
 const chapterDoc = `${'第三十章前文铺垫。'.repeat(8)}${sel}${'门后是长廊。'.repeat(4)}`
 const selFrom = chapterDoc.indexOf(sel)
@@ -527,14 +535,14 @@ describe('表达约束冻结与恢复', () => {
   expect(inlineTask('continue', 'ai-novel://core/writingStyle').task.messages[1].content).not.toContain('【表达约束】')
   expect(inlineTask('continue', 'drafts/3-1.md').task.messages[1].content).toContain('【表达约束】')
   expect(inlineTask('refine').context.template.appliedExpressionConstraints).toContain('避免空泛总结')
-  expect(inlineTask('batch-instruct').context.template.appliedExpressionConstraints).toBe('')
-  expect(inlineTask('continue', 'ai-novel://core/writingStyle').context.template.appliedExpressionConstraints).toBe('')
+  expect(inlineTask('batch-instruct').context.template).not.toHaveProperty('appliedExpressionConstraints')
+  expect(inlineTask('continue', 'ai-novel://core/writingStyle').context.template).not.toHaveProperty('appliedExpressionConstraints')
  })
  it('excluded editor inputs cannot render a persisted injected constraint field', () => {
   const injected = '【表达约束】\n不该出现的注入约束。'
   for (const [action, filePath] of [['batch-instruct', undefined], ['continue', 'ai-novel://core/writingStyle']] as const) {
    const { f, context, binding, task } = inlineTask(action, filePath, injected)
-   expect(context.template.appliedExpressionConstraints).toBe('')
+   expect(context.template).not.toHaveProperty('appliedExpressionConstraints')
    const sent = task.messages.map(message => message.content).join('\n')
    expect(sent, `${action}:${filePath ?? ''}`).not.toContain('【表达约束】')
    expect(sent, `${action}:${filePath ?? ''}`).not.toContain('不该出现的注入约束')
@@ -559,7 +567,7 @@ describe('表达约束冻结与恢复', () => {
  it('a genuine v1 excluded template stays byte-for-byte free of resolved fields on rebuild', () => {
   const { f, binding } = inlineTask('batch-instruct')
   const frozen = binding.sourceManifest.editorInlineContext as EditorInlineContext
-  expect(frozen.template.appliedExpressionConstraints).toBe('')
+  expect(frozen.template).not.toHaveProperty('appliedExpressionConstraints')
   delete frozen.template.appliedExpressionConstraints
   expect(frozen.template).not.toHaveProperty('appliedExpressionConstraints')
   const keys = Object.keys(frozen.template).sort()

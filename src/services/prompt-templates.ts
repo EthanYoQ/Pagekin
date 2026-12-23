@@ -23,6 +23,7 @@ export async function resolvePromptTemplate(
   key: string,
   projectSession: ProjectSessionContext | undefined,
   writingLanguage: WritingLanguage,
+  expressionConstraintsText?: string,
 ): Promise<PromptTemplate | undefined> {
   const language = resolveWritingLanguage(writingLanguage)
   const resolved = await promptCatalog.resolve(key, projectSession, language)
@@ -33,7 +34,7 @@ export async function resolvePromptTemplate(
   if (!template || !supportsExpressionConstraints(template.key)) return template
   return {
     ...template,
-    appliedExpressionConstraints: await renderEnabledExpressionConstraints(promptCatalog, projectSession, language),
+    appliedExpressionConstraints: expressionConstraintsText ?? await renderEnabledExpressionConstraints(promptCatalog, projectSession, language),
   }
 }
 

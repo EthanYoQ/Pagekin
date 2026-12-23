@@ -213,11 +213,11 @@ export class RefineFromReviewCommand extends ReviewRevisionCommand {
     }
     params.callbacks.log(workflowUiText(params.context, '正在根据已确认的审稿项精准修复...', 'Revising from the confirmed review checklist...'))
     const projectSession = requireWorkflowProjectSession(params.context)
-    const template = await resolvePromptTemplate('refine_from_review', projectSession, frozen.writingLanguage)
+    const template = await resolvePromptTemplate('refine_from_review', projectSession, frozen.writingLanguage,
+      this.recovery ? this.recovery.expressionConstraintsText ?? '' : undefined)
     if (!template) {
       throw authorError(params.context.interfaceLocale, { note: note('未找到审稿修复模板', 'The review-based revision template was not found.', 'レビューに基づく改稿用のテンプレートが見つかりません。') })
     }
-    if (this.recovery) template.appliedExpressionConstraints = this.recovery.expressionConstraintsText ?? ''
     const current = { projectId: projectSession.projectId, epoch: projectSession.leaseId }
     const aiReviewSourceId = `review:confirmed:${frozen.confirmation!.reviewSourceId}`
     const render = (admitted: ReviewRevisionMaterialAdmission['admitted']) => {

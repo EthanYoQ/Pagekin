@@ -104,7 +104,7 @@ export interface MainGenerationOwnerDependencies {
   loadModel: (id: string) => ModelProfile | null
   rememberContextWindow?: (model: ModelProfile, windowTokens: number) => void
   buildBinding: (selection: BeginGenerationRequest & { knowledgeSnapshot?: GenerationKnowledgeSnapshot; finalizedCharacterContextHash?: string; reviewRevisionContext?: ReviewRevisionContext; editorInlineInput?: EditorInlineInput; editorInlineInputTokens?: number; finalizationGenerationSlot?: FinalizationGenerationSlot; graphGenerationInput?: GraphGenerationInput; graphGenerationKey?: string; legacyRosterKey?: string }, model: SafeGenerationModelReceipt, policy: MainGenerationPolicy) => RunBinding
-  rebuildBinding: (previous: RunBinding, model: SafeGenerationModelReceipt, suppressExpressionConstraints?: boolean) => RunBinding
+  rebuildBinding: (previous: RunBinding, model: SafeGenerationModelReceipt) => RunBinding
   onSnapshot?: (snapshot: MainGenerationSnapshot) => void
   onRunIdle?: () => void
   onReasoning?: (event: { projectId: string; epoch: string; rootActionId: string; runId: string; attemptId: string; text: string }) => void
@@ -564,9 +564,13 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         ...(reviewRevision ? { reviewRevisionContext: reviewRevision.context } : {}),
         ...(selection.editorInlineInput ? { editorInlineInputTokens: resolveMaterialBudget(deps.leases.resolve(lease.leaseId), policy.budget.maxOutputPerRequest).inputTokens } : {}) }, safeGenerationModelReceipt(lease), policy)
       if (!isDeepStrictEqual(binding.sourceManifest.policy, policy)) throw new Error('GENERATION_POLICY_BINDING_MISMATCH')
-      const comparablePrepared = prepared && selection.suppressExpressionConstraints
-        ? deps.rebuildBinding(prepared.binding, currentModelReceipt(prepared.binding), true) : prepared?.binding
-      if (comparablePrepared && !preparationMatches(comparablePrepared, binding)) throw new Error('GENERATION_DRAFT_PREPARATION_CHANGED')
+      const comparisonBinding = prepared && selection.suppressExpressionConstraints
+        ? deps.buildBinding({ ...selection, suppressExpressionConstraints: false, ...(frozenKnowledge ? { knowledgeSnapshot: frozenKnowledge } : {}),
+          ...(finalizedCharacterContextHash ? { finalizedCharacterContextHash } : {}),
+          ...(reviewRevision ? { reviewRevisionContext: reviewRevision.context } : {}),
+          ...(selection.editorInlineInput ? { editorInlineInputTokens: resolveMaterialBudget(deps.leases.resolve(lease.leaseId), policy.budget.maxOutputPerRequest).inputTokens } : {}) }, safeGenerationModelReceipt(lease), policy)
+        : binding
+      if (prepared && !preparationMatches(prepared.binding, comparisonBinding)) throw new Error('GENERATION_DRAFT_PREPARATION_CHANGED')
       if (binding.projectId !== deps.projectId || binding.epoch !== deps.epoch) throw new Error('GENERATION_BINDING_INVALID')
       const run = deps.database.transaction(() => {
       if (selection.importSlot) {

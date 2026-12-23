@@ -744,9 +744,9 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       }
     })
 
-    const template = await resolvePromptTemplate(templateKey, projectSession, writingLanguage)
+    const template = await resolvePromptTemplate(templateKey, projectSession, writingLanguage,
+      earlyRecovery ? earlyRecovery.expressionConstraintsText ?? '' : undefined)
     if (!template) throw authorError(context.interfaceLocale, { note: note('未找到模板: {templateKey}', 'Template not found: {templateKey}', 'テンプレート「{templateKey}」が見つかりません。', { templateKey: authorOwned(templateKey) }) })
-    if (earlyRecovery) template.appliedExpressionConstraints = earlyRecovery.expressionConstraintsText ?? ''
 
     const writingStyle = novelConfig.writingStyle?.trim() || ''
     const promptOnlyConfigKeys = new Set([

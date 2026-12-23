@@ -39,9 +39,9 @@ export class RefineDraftCommand extends ReviewRevisionCommand {
     const language = frozen.writingLanguage
     params.callbacks.log(workflowUiText(params.context, '正在精修章节...', 'Refining the chapter...'))
     const projectSession = requireWorkflowProjectSession(params.context)
-    const template = await resolvePromptTemplate('refine_chapter', projectSession, language)
+    const template = await resolvePromptTemplate('refine_chapter', projectSession, language,
+      this.recovery ? this.recovery.expressionConstraintsText ?? '' : undefined)
     if (!template) throw authorError(params.context.interfaceLocale, { note: note('未找到修稿模板', 'The revision prompt template was not found.', '改稿用のテンプレートが見つかりません。') })
-    if (this.recovery) template.appliedExpressionConstraints = this.recovery.expressionConstraintsText ?? ''
     const blueprint = frozen.blueprints.find(item => item.chapterNumber === frozen.source.chapterNumber)
     const guidance = frozen.authorInputs.find(input => input.id === 'merged-guidance')?.text || frozen.config.globalGuidance || ''
     const userPrompt = frozen.authorInputs.find(input => input.id === 'user-prompt')?.text || ''
