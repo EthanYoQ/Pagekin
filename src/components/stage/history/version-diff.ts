@@ -1,5 +1,5 @@
 import { diff_match_patch, DIFF_DELETE, DIFF_EQUAL, DIFF_INSERT } from 'diff-match-patch'
-import { countDraftUnits } from '../../../shared/draft-units'
+import { collectDraftUnitSpans } from '../../../shared/draft-units'
 
 export type DiffKind = 'same' | 'added' | 'removed'
 
@@ -19,6 +19,13 @@ export interface ProseDiff {
 
 const KIND: Record<number, DiffKind> = { [DIFF_INSERT]: 'added', [DIFF_DELETE]: 'removed' }
 const MAX_ENCODED_PARAGRAPHS = 0xd7ff
+
+interface EqualRun {
+  oldStart: number
+  oldEnd: number
+  curStart: number
+  curEnd: number
+}
 
 function splitNaturalParagraphs(text: string): string[] {
   const normalized = text.replace(/\r\n?/g, '\n').trim()
@@ -80,6 +87,71 @@ function countChangedParagraphs(older: string, current: string, engine: Instance
   return changed + Math.max(removedInHunk, addedInHunk)
 }
 
+function collectEqualRuns(diffs: ReadonlyArray<readonly [number, string]>): EqualRun[] {
+  const runs: EqualRun[] = []
+  let oldPos = 0
+  let curPos = 0
+  for (const [operation, text] of diffs) {
+    const length = text.length
+    if (length === 0) continue
+    if (operation === DIFF_EQUAL) {
+      const last = runs.at(-1)
+      if (last && last.oldEnd === oldPos && last.curEnd === curPos) {
+        last.oldEnd += length
+        last.curEnd += length
+      } else {
+        runs.push({ oldStart: oldPos, oldEnd: oldPos + length, curStart: curPos, curEnd: curPos + length })
+      }
+      oldPos += length
+      curPos += length
+    } else if (operation === DIFF_DELETE) {
+      oldPos += length
+    } else if (operation === DIFF_INSERT) {
+      curPos += length
+    }
+  }
+  return runs
+}
+
+function countChangedUnits(
+  older: string,
+  current: string,
+  diffs: ReadonlyArray<readonly [number, string]>,
+  engine: InstanceType<typeof diff_match_patch>,
+): { addedUnits: number; removedUnits: number } {
+  const normalizedOlder = older.normalize('NFC')
+  const normalizedCurrent = current.normalize('NFC')
+  let unitDiffs = diffs
+  if (normalizedOlder !== older || normalizedCurrent !== current) {
+    const recomputed = engine.diff_main(normalizedOlder, normalizedCurrent)
+    engine.diff_cleanupSemantic(recomputed)
+    unitDiffs = recomputed
+  }
+  const equalRuns = collectEqualRuns(unitDiffs)
+  const oldSpans = collectDraftUnitSpans(normalizedOlder)
+  const curSpans = collectDraftUnitSpans(normalizedCurrent)
+  let unchanged = 0
+  let runIndex = 0
+  let curIndex = 0
+  for (const [oldStart, oldEnd] of oldSpans) {
+    while (runIndex < equalRuns.length && equalRuns[runIndex]!.oldEnd <= oldStart) runIndex += 1
+    const run = equalRuns[runIndex]
+    if (!run || oldStart < run.oldStart || oldEnd > run.oldEnd) continue
+    const mappedStart = run.curStart + (oldStart - run.oldStart)
+    const mappedEnd = mappedStart + (oldEnd - oldStart)
+    while (curIndex < curSpans.length && curSpans[curIndex]![0] < mappedStart) curIndex += 1
+    const curSpan = curSpans[curIndex]
+    if (curSpan && curSpan[0] === mappedStart && curSpan[1] === mappedEnd) {
+      unchanged += 1
+      curIndex += 1
+    }
+  }
+  return {
+    addedUnits: curSpans.length - unchanged,
+    removedUnits: oldSpans.length - unchanged,
+  }
+}
+
 export function diffProse(older: string, current: string): ProseDiff {
   const engine = new diff_match_patch()
   const diffs = engine.diff_main(older, current)
@@ -87,24 +159,20 @@ export function diffProse(older: string, current: string): ProseDiff {
   const paragraphs: DiffSegment[][] = [[]]
   let added = 0
   let removed = 0
-  let addedUnits = 0
-  let removedUnits = 0
   for (const [operation, text] of diffs) {
     const kind = KIND[operation] ?? 'same'
-    if (kind === 'added') {
-      added += 1
-      addedUnits += countDraftUnits(text)
-    }
-    if (kind === 'removed') {
-      removed += 1
-      removedUnits += countDraftUnits(text)
-    }
+    if (kind === 'added') added += 1
+    if (kind === 'removed') removed += 1
     text.split('\n').forEach((piece, index) => {
       if (index > 0) paragraphs.push([])
       if (piece) paragraphs[paragraphs.length - 1].push({ kind, text: piece })
     })
   }
-  const changedParagraphCount = added + removed === 0 ? 0 : countChangedParagraphs(older, current, engine)
+  const hasChanges = added + removed > 0
+  const changedParagraphCount = hasChanges ? countChangedParagraphs(older, current, engine) : 0
+  const { addedUnits, removedUnits } = hasChanges
+    ? countChangedUnits(older, current, diffs, engine)
+    : { addedUnits: 0, removedUnits: 0 }
   return {
     paragraphs: paragraphs.filter(paragraph => paragraph.length > 0),
     added,

@@ -633,4 +633,29 @@ describe('版本历史', () => {
     await act(async () => { useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'ja-JP' }) })
     await vi.waitFor(() => expect(host!.querySelector('.stage-hist-stats')?.textContent).toContain('1段落を変更 · 2語追加 · 1語削除'))
   })
+
+  it('英文词内拼写与词缀改动在历史对比摘要中按完整单词边界统计', async () => {
+    drafts = [
+      { id: 11, chapterNumber: 3, version: 1, status: 'draft', content: 'The cat slept beside the recharacterization notes.' },
+      { id: 12, chapterNumber: 3, version: 2, status: 'draft', content: 'The cats slept beside the decharacterisation notes.' },
+    ]
+    useProjectStore.setState({
+      currentProject: {
+        id: session.projectId,
+        path: session.projectPath,
+        sessionLease: session.leaseId,
+        name: 'Night Train',
+        novelConfig: { writingLanguage: 'en-US' },
+      } as unknown as ProjectData,
+    })
+    useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'en-US' })
+
+    await act(async () => root!.render(<StageHistory projectKey={session.projectPath} />))
+    await vi.waitFor(() => expect(button(/雨夜车站/)).toBeTruthy())
+    await click(/雨夜车站/)
+    await vi.waitFor(() => expect(button(/Draft v1/)).toBeTruthy())
+    await click(/Draft v1/)
+
+    await vi.waitFor(() => expect(host!.querySelector('.stage-hist-stats')?.textContent).toContain('1 paragraph changed · 2 words added · 2 words removed'))
+  })
 })

@@ -1929,6 +1929,85 @@ describe('恢复前的审稿：主按钮直接是重新审稿（#702）', () => 
     expect(notice.element().closest('.stage-ch-notices')).not.toBeNull()
   })
 
+  it('动作条「重新复查」启动失败后直接定稿：顶部旧报错横幅与侧页提示一并清除，且侧页不摆「重新复查」', async () => {
+    const { draft } = await openFollowUpPending(false)
+    const reply = backend.invoke.getMockImplementation()!
+    backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:draft-get-full') return null
+      return reply(channel, ...args)
+    })
+
+    await click('重新复查')
+    await expect.element(page.getByText('虚拟资源不存在或无法读取', { exact: true })).toBeVisible()
+
+    backend.invoke.mockImplementation(reply)
+    draft.status = 'finalized'
+    await refreshChapter('finalized-after-recheck-error')
+    await expect.element(page.getByText('已定稿，只读')).toBeVisible()
+    expect(page.getByText('虚拟资源不存在或无法读取', { exact: true }).elements()).toEqual([])
+
+    await openReport()
+    expect(page.getByText('虚拟资源不存在或无法读取', { exact: true }).elements()).toEqual([])
+    expect(page.getByRole('button', { name: '重新复查' }).elements()).toEqual([])
+  })
+
+  it('动作条「重新复查」启动失败后 followUpState 脱离可重试态：侧页与顶部均无残留报错，后续回到可复查态也不重现', async () => {
+    const { review } = await openFollowUpPending(false)
+    const reply = backend.invoke.getMockImplementation()!
+    backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:draft-get-full') return null
+      return reply(channel, ...args)
+    })
+
+    await click('重新复查')
+    await expect.element(page.getByText('虚拟资源不存在或无法读取', { exact: true })).toBeVisible()
+
+    backend.invoke.mockImplementation(reply)
+    await act(async () => {
+      useWorkflowStore.setState({
+        history: [{
+          id: `follow-up-unavailable-${review.id}`,
+          followUpCycleId: `cycle-${review.id}`,
+          status: 'failed',
+          failure: { code: 'GENERATION_REVIEW_FOLLOW_UP_UNAVAILABLE' },
+        } as never],
+      })
+    })
+    await vi.waitFor(() => expect(chapterHint()).toBe('这次合并之后又合并过，不再复查它。'))
+    expect(page.getByText('虚拟资源不存在或无法读取', { exact: true }).elements()).toEqual([])
+
+    await openReport()
+    expect(page.getByText('虚拟资源不存在或无法读取', { exact: true }).elements()).toEqual([])
+    expect(page.getByRole('button', { name: '重新复查' }).elements()).toEqual([])
+
+    await act(async () => { useWorkflowStore.setState({ history: [] }) })
+    await vi.waitFor(() => expect(chapterHint()).toBe('还没复查。'))
+    expect(page.getByText('虚拟资源不存在或无法读取', { exact: true }).elements()).toEqual([])
+  })
+
+  it('动作条「重新复查」启动失败后审修周期脱离可重试态：立即清除报错，后续回到可复查态也不重现旧报错', async () => {
+    const { review } = await openFollowUpPending(false)
+    const reply = backend.invoke.getMockImplementation()!
+    backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:draft-get-full') return null
+      return reply(channel, ...args)
+    })
+
+    await click('重新复查')
+    await expect.element(page.getByText('虚拟资源不存在或无法读取', { exact: true })).toBeVisible()
+
+    backend.invoke.mockImplementation(reply)
+    backend.state.cycles.set(review.id, { ...backend.state.cycles.get(review.id)!, ...followUpPending, followUp: 'unchanged' })
+    await refreshChapter('follow-up-unchanged-after-error')
+    await vi.waitFor(() => expect(chapterHint()).toBe('合并没有改动正文，没有复查。'))
+    expect(page.getByText('虚拟资源不存在或无法读取', { exact: true }).elements()).toEqual([])
+
+    backend.state.cycles.set(review.id, { ...backend.state.cycles.get(review.id)!, ...followUpPending, followUp: 'none' })
+    await refreshChapter('follow-up-none-again')
+    await vi.waitFor(() => expect(chapterHint()).toBe('还没复查。'))
+    expect(page.getByText('虚拟资源不存在或无法读取', { exact: true }).elements()).toEqual([])
+  })
+
   it('刷新的读还没回来就重新打开了作品：旧会话读回的循环被丢弃，按新会话读到的摆', async () => {
     const draft = backend.addDraft({ status: 'draft' })
     const review = restoredReview(draft)

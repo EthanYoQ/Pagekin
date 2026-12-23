@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 
 import {
   DRAFT_UNIT_ALGORITHM_VERSION,
+  DRAFT_UNIT_SPAN_PATTERN,
+  collectDraftUnitSpans,
   countDraftUnits,
   draftTargetUnitRange,
   draftUnitName,
@@ -41,6 +43,18 @@ describe('draft unit counting', () => {
   it('defines the inclusive persisted draft target range', () => {
     expect(draftTargetUnitRange(2000)).toEqual({ minimum: 1400, maximum: 2600 })
     expect(() => draftTargetUnitRange(0)).toThrow('DRAFT_TARGET_UNITS_INVALID')
+  })
+
+  it('collects exact NFC draft unit spans aligned with countDraftUnits even after external regex state mutation', () => {
+    const sample = "林岚 don't 26 𠀀!".normalize('NFC')
+    DRAFT_UNIT_SPAN_PATTERN.lastIndex = 7
+    const spans = collectDraftUnitSpans(sample)
+    expect(spans.map(([start, end]) => sample.slice(start, end))).toEqual(['林', '岚', "don't", '2', '6', '𠀀'])
+    expect(spans).toHaveLength(countDraftUnits(sample))
+
+    for (const raw of ['Cafe\u0301 naïve', '... ！😀 🚀', 'cat\'林 do’s', 'recharacterization']) {
+      expect(collectDraftUnitSpans(raw.normalize('NFC'))).toHaveLength(countDraftUnits(raw))
+    }
   })
 })
 

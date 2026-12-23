@@ -195,7 +195,6 @@ export default function CodeMirrorEditor({
   const pendingExternalContentRef = useRef<string | null>(null)
   const latestContentPropRef = useRef(content)
   const charCountHandlerRef = useRef(onCharCountChange)
-  const charCountRevisionRef = useRef(0)
   const charCountTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   useLayoutEffect(() => {
     latestContentPropRef.current = content
@@ -207,20 +206,17 @@ export default function CodeMirrorEditor({
       clearTimeout(charCountTimerRef.current)
       charCountTimerRef.current = null
     }
-    charCountRevisionRef.current += 1
   }, [])
 
   const scheduleCharCount = useCallback((text: string) => {
     cancelScheduledCharCount()
     if (!charCountHandlerRef.current) return
-    const revision = charCountRevisionRef.current
     if (text.length <= LARGE_DOC_CHAR_COUNT_THRESHOLD) {
       charCountHandlerRef.current(countDraftUnits(text))
       return
     }
     charCountTimerRef.current = setTimeout(() => {
       charCountTimerRef.current = null
-      if (revision !== charCountRevisionRef.current) return
       charCountHandlerRef.current?.(countDraftUnits(text))
     }, LARGE_DOC_CHAR_COUNT_DEBOUNCE_MS)
   }, [cancelScheduledCharCount])
@@ -306,8 +302,10 @@ export default function CodeMirrorEditor({
   useLayoutEffect(() => { editableRef.current = editable; draftReadonlyRef.current = draftReadonly; filePathRef.current = filePath }, [editable, draftReadonly, filePath])
   const aiCandidateRef = useRef<{ artifactId: string; textHash: string } | null>(null)
   const inlineRef = useRef<ReturnType<typeof createEditorInlineGeneration> | null>(null)
-  const handleResumeAI = async () => {
+  const handleResumeAI = async (modelId: string) => {
     const sequence = aiRequestSequenceRef.current
+    const inlineToken = crypto.randomUUID()
+    useWorkflowStore.getState().beginInlineGeneration(inlineToken, modelId)
     try {
       const receipt = await inlineRef.current?.execute()
       if (sequence !== aiRequestSequenceRef.current) return
@@ -323,6 +321,8 @@ export default function CodeMirrorEditor({
           fallback: note('原运行未完整完成，结果不可应用', 'The original run did not complete; its result cannot be applied.', '元の実行が未完了のため、結果を適用できません。'),
         }))
       }
+    } finally {
+      useWorkflowStore.getState().endInlineGeneration(inlineToken)
     }
   }
 
@@ -357,7 +357,7 @@ export default function CodeMirrorEditor({
       const coords = view?.coordsAtPos(from)
       setBubblePos({ top: coords?.top ?? 150, left: coords?.left ?? 200, inView: false })
       setBubbleOpen(true)
-      if (resumable) void handleResumeAI()
+      if (resumable) void handleResumeAI(recovery.modelId)
     }).catch(() => {
       if (sequence !== aiRequestSequenceRef.current) return
       const view = editorRef.current?.view

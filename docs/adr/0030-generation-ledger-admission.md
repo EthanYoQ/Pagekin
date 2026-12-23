@@ -405,8 +405,7 @@ S2 第三个 PR 把绑定移出清单后，同一夹具、同一方法（修前�
 - `unidentified`：身份读不出、不知道对不对得上的运行。不含封存的树，那归 sealedClaims 管。
 - `candidateRunIds`：给 `run_id IN (SELECT value FROM json_each(?))` 绑定的参数：身份对上、根没封存的运行。跨记录认运行只看身份键（ADR-0030）。 身份读不出的运行要不要算，由查找方决定：之后逐条按主键读绑定再筛的（列表、可续批次）传 `unidentified: 'include'`； 拿候选直接动手的不传。
 - `keys`：open_key 排在绑定后面，按表读要走绑定的溢出页；按 open_key 排序让查询只扫唯一索引。
-- `entries`：运行只增不删，身份列插入后不变，封存只发生在进门（打开作品、导出与备份前）。所以按句柄缓存已提交的条目，进门封存过就重读， 行数或最大 rowid 变了就补读。事务里读到的行可能随回滚消失、rowid 被重用，只用不存。
-- rowid 到顶以后 SQLite 会挑更小的空号，补读看不到，这时整表重读。
+- `snapshot` / `ensureTracker`：可写连接在事务外安装三个连接级内存 `TEMP TRIGGER`（监听 `generation_runs` 的 `AFTER INSERT`、涉及 `rowid` / `open_key` / `root_action_id` / `run_id` 变化的 `AFTER UPDATE` 与 `AFTER DELETE`），经自定义函数递增单调计数器 `inserted` 与 `mutated`（新插入行的 `rowid <= current.top` 时记入 `mutated`，识别空号重用）。回滚不会倒退内存计数器，仅令下一次查询更保守地重扫，绝不命中过期缓存。同连接在 `sealings`、`PRAGMA data_version`、`inserted`、`mutated` 均未变时直接复用缓存快照；仅 `inserted` 增长且 `mutated` 未变时按 `WHERE rowid > prior.top` 增量补读，其余情形整表重扫。跨连接写入通过 `PRAGMA data_version` 立即使本连接缓存失效。`db.inTransaction` 期间读取的结果只供当次调用使用，不写入快照缓存；只读连接不装触发器，按 `sealings`、`data_version`、行数与最大 `rowid` 校验复用。
 - `all`：run_id 可为 NULL（改坏的库）：按主键读不到，不当候选。
 
 ### `electron/repositories/generation-run-repository.ts`

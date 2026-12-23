@@ -157,6 +157,16 @@ async function dispatchProvider(value: unknown, options: Parameters<GenerationRu
     trusted: plan.trustedUsage && usageEvidence.protocol === model.protocol } : null }
 }
 
+export function parsePendingRunKey(key: unknown): string | undefined {
+  if (typeof key !== 'string') return undefined
+  try {
+    const parsed: unknown = JSON.parse(key)
+    return Array.isArray(parsed) && typeof parsed[0] === 'string' && parsed[0].length > 0 ? parsed[0] : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies) {
   const runtimeFreeze = readPortableRuntimeFreeze(getCurrentProjectPath())
   const repository = new GenerationRunRepository(() => deps.database, Date.now, (table, recordId) => runtimeFreeze.isFrozen(table, recordId))
@@ -164,6 +174,10 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
   const runLeases = new Map<string, string>()
   const volatileReceipts = new Map<string, GenerationExecutionReceipt>()
   const pending = new Map<string, { hash: string; operation: unknown; promise: Promise<MainGenerationExecuteReceipt> }>()
+  const pendingRunIds = () => [...pending.keys()].flatMap(key => {
+    const runId = parsePendingRunKey(key)
+    return runId ? [runId] : []
+  })
   const preparations = new Map<string, { binding: RunBinding; knowledgeSnapshot: GenerationKnowledgeSnapshotV2 }>()
   const learnedWindows = new Map<string, number>()
   let closed = false
@@ -892,7 +906,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     const batch = outline.cursor.kind === 'complete' ? outline.composition?.text.trim() : undefined
     return !!batch && (ProjectCoreRepository.get(deps.database)?.synopsis ?? '').includes(batch)
   }
-  const planningRunInFlight = (runId: string) => [...pending.keys()].some(key => (JSON.parse(key) as [string])[0] === runId) || !!deps.database.prepare(
+  const planningRunInFlight = (runId: string) => [...pending.keys()].some(key => parsePendingRunKey(key) === runId) || !!deps.database.prepare(
     "SELECT 1 FROM generation_attempts WHERE run_id=? AND json_extract(attempt_json,'$.status') IN ('reserved','dispatch-marked') LIMIT 1").get(runId)
   const planningSuperseded = (run: DurableGenerationRun, outline: PlotOutlineProgress | null, remaining: PlanningContinuation['remainingRange']): boolean => {
     if (!remaining) return true
@@ -1265,7 +1279,8 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
   const activeRunSummaries = () => {
     const byRun = new Map<string, { runId: string; operation: string; status: string; inFlight: boolean }>()
     for (const [key, entry] of pending.entries()) {
-      const [runId] = JSON.parse(key) as [string]
+      const runId = parsePendingRunKey(key)
+      if (!runId) continue
       byRun.set(runId, { runId, operation: String(entry.operation), status: 'running', inFlight: true })
     }
     for (const runId of runLeases.keys()) {
@@ -1596,7 +1611,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         if (service.readUnsavedTails().some(tail => repository.receipt(tail.attemptId).run.rootActionId === run.rootActionId)) throw new Error('GENERATION_FINALIZATION_ARTIFACT_INVALID')
         if (!['active', 'paused'].includes(budget.root.status)
           || budget.attempts.some(attempt => ['reserved', 'dispatch-marked'].includes(attempt.status))
-          || [...pending.keys()].some(key => repository.get(JSON.parse(key)[0]).rootActionId === run.rootActionId)) throw new Error('GENERATION_DISPATCH_BLOCKED')
+          || pendingRunIds().some(runId => repository.get(runId).rootActionId === run.rootActionId)) throw new Error('GENERATION_DISPATCH_BLOCKED')
       }
       const explicitExecute = async (invocationNonce: string, assertAvailable: () => void, task: () => GenerationTask) => {
         if (viewOf(run).nonReplayable) {
@@ -1945,31 +1960,11 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     },
     hasActiveRunForModel: (modelId: string): boolean => {
       if (closed || !deps.database.open) return false
-      const pendingRunIds: string[] = []
-      for (const key of pending.keys()) {
-        try {
-          const parsed = JSON.parse(key) as unknown
-          const runId = Array.isArray(parsed) && typeof parsed[0] === 'string' ? parsed[0] : undefined
-          if (runId) pendingRunIds.push(runId)
-        } catch {
-          continue
-        }
-      }
-      return repository.hasActiveRunForModel(modelId, pendingRunIds)
+      return repository.hasActiveRunForModel(modelId, pendingRunIds())
     },
     hasInFlightRunForModel: (modelId: string): boolean => {
       if (closed || !deps.database.open) return false
-      const pendingRunIds: string[] = []
-      for (const key of pending.keys()) {
-        try {
-          const parsed = JSON.parse(key) as unknown
-          const runId = Array.isArray(parsed) && typeof parsed[0] === 'string' ? parsed[0] : undefined
-          if (runId) pendingRunIds.push(runId)
-        } catch {
-          continue
-        }
-      }
-      return repository.hasInFlightRunForModel(modelId, pendingRunIds)
+      return repository.hasInFlightRunForModel(modelId, pendingRunIds())
     },
     suspendForProjectClose: () => {
       preparations.clear()

@@ -140,7 +140,7 @@ beforeEach(async () => {
   useEditorStore.setState({ tabs: [], activeTabId: null, draftLedgers: {} })
   useStageStore.setState({ work: { session: SESSION, architecture: {}, blueprints: [{ chapterNumber: 3, title: BLUEPRINT.title }] }, spineFacts: SESSION, chapterRequest: null, writeRequest: null, sheet: null })
   useLLMStore.setState({ models: [generationModel('glm')], defaultModelId: 'glm', loaded: true })
-  useWorkflowStore.setState({ activeRuns: [], history: [], waitingRuns: {}, startWorkflow: vi.fn(async () => 'chapter-run') as never, addLog: vi.fn() as never, getResourceConflict: (() => null) as never })
+  useWorkflowStore.setState({ activeRuns: [], history: [], waitingRuns: {}, activeInlineModelIds: {}, startWorkflow: vi.fn(async () => 'chapter-run') as never, addLog: vi.fn() as never, getResourceConflict: (() => null) as never })
 })
 
 afterEach(async () => {
@@ -569,5 +569,39 @@ describe('运行侧页「继续原选区任务」', () => {
     await act(async () => page.getByRole('button', { name: '继续原选区任务' }).click())
 
     await expect.element(page.getByRole('toolbar', { name: '选中文字的操作' }).getByText(SUGGESTION)).toBeVisible()
+  })
+
+  it('气泡里续跑期间按恢复运行的模型登记行内生成占用，结束后释放', async () => {
+    let finish!: () => void
+    await interruptedSelectionRun(ORIGINAL, new Promise<void>(resolve => { finish = resolve }))
+    await mount()
+    await openChapter()
+    await act(async () => useStageStore.setState({ sheet: { kind: 'run', tab: 'active' } }))
+
+    await act(async () => page.getByRole('button', { name: '继续原选区任务' }).click())
+
+    await vi.waitFor(() => expect(executions()).toBe(1))
+    expect(Object.values(useWorkflowStore.getState().activeInlineModelIds)).toEqual(['glm'])
+
+    await act(async () => finish())
+    await expect.element(page.getByRole('toolbar', { name: '选中文字的操作' }).getByText(SUGGESTION)).toBeVisible()
+    expect(useWorkflowStore.getState().activeInlineModelIds).toEqual({})
+  })
+
+  it('侧页里直接续跑期间同样按恢复运行的模型登记行内生成占用，结束后释放', async () => {
+    let finish!: () => void
+    await interruptedSelectionRun(ORIGINAL.replace('雨从傍晚', '雪从傍晚'), new Promise<void>(resolve => { finish = resolve }))
+    await mount()
+    await openChapter()
+    await act(async () => useStageStore.setState({ sheet: { kind: 'run', tab: 'active' } }))
+
+    await act(async () => page.getByRole('button', { name: '继续原选区任务' }).click())
+
+    await vi.waitFor(() => expect(executions()).toBe(1))
+    expect(Object.values(useWorkflowStore.getState().activeInlineModelIds)).toEqual(['glm'])
+
+    await act(async () => finish())
+    await expect.element(page.getByRole('article').filter({ hasText: '编辑器选区建议' }).getByText(SUGGESTION)).toBeVisible()
+    expect(useWorkflowStore.getState().activeInlineModelIds).toEqual({})
   })
 })

@@ -90,4 +90,32 @@ describe('diffProse paragraph and unit metrics', () => {
     expect(identical.removedUnits).toBe(0)
     expect(identical.added + identical.removed).toBe(0)
   })
+
+  it('aligns intra-word English character edits to whole-word boundaries without inflating multi-edit words', () => {
+    expect(diffProse('colour', 'color')).toMatchObject({ removedUnits: 1, addedUnits: 1 })
+    expect(diffProse('cat', 'cats')).toMatchObject({ removedUnits: 1, addedUnits: 1 })
+    expect(diffProse('cats', 'cat')).toMatchObject({ removedUnits: 1, addedUnits: 1 })
+    expect(diffProse('walked', 'walking')).toMatchObject({ removedUnits: 1, addedUnits: 1 })
+    expect(diffProse('play', 'replay')).toMatchObject({ removedUnits: 1, addedUnits: 1 })
+    expect(diffProse('replay', 'play')).toMatchObject({ removedUnits: 1, addedUnits: 1 })
+    expect(diffProse("don't", 'do')).toMatchObject({ removedUnits: 1, addedUnits: 1 })
+    expect(diffProse('do', "do's")).toMatchObject({ removedUnits: 1, addedUnits: 1 })
+    expect(diffProse('recharacterization', 'decharacterisation')).toMatchObject({ removedUnits: 1, addedUnits: 1 })
+    expect(
+      diffProse(
+        'The cat slept beside the recharacterization notes.',
+        'The cats slept beside the decharacterisation notes.',
+      ),
+    ).toMatchObject({ changedParagraphCount: 1, removedUnits: 2, addedUnits: 2 })
+  })
+
+  it('counts pure whole-word insertions, deletions, splits, merges, and preserves CJK character counts', () => {
+    expect(diffProse('a', 'a cat')).toMatchObject({ removedUnits: 0, addedUnits: 1 })
+    expect(diffProse('a cat', 'a')).toMatchObject({ removedUnits: 1, addedUnits: 0 })
+    expect(diffProse('cannot', 'can not')).toMatchObject({ removedUnits: 1, addedUnits: 2 })
+    expect(diffProse('can not', 'cannot')).toMatchObject({ removedUnits: 2, addedUnits: 1 })
+    expect(diffProse('林岚', '我')).toMatchObject({ removedUnits: 2, addedUnits: 1 })
+    expect(diffProse('经年的盐', '厚厚一层白霜')).toMatchObject({ removedUnits: 4, addedUnits: 6 })
+    expect(diffProse('林岚 colour 笔记', '我 color 笔记')).toMatchObject({ removedUnits: 3, addedUnits: 2 })
+  })
 })

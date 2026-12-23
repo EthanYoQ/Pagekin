@@ -229,7 +229,7 @@ export default function ReviewSheet({ checklist, subtitle, reportText, onLocateQ
         <Notice
           tone={followUpState === 'unchanged' || followUpState === 'unavailable' ? 'info' : 'warn'}
           title={followUpStateCopy(followUpState, text)}
-          actions={followUpRetryable(followUpState) && (
+          actions={checklist.canRetryFollowUp && followUpState && followUpRetryable(followUpState) && (
             <>
               {followUpState === 'auth' && <Button variant="text" size="sm" onClick={() => navigate({ kind: 'settings', section: 'llm' })}>{text('去设置', 'Open Settings', '設定を開く')}</Button>}
               <Button variant="secondary" size="sm" disabled={checklist.rechecking} onClick={() => void checklist.retryFollowUp()}>

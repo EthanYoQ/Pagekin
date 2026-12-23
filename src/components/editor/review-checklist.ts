@@ -267,6 +267,7 @@ export interface ReviewChecklistInput {
   projectKey: string
   initialSnapshot: HumanConfirmedReviewSnapshot | null
   cycle?: ReviewCycleProjection | null
+  recheckAllowed?: boolean
   saveDraft?: () => Promise<void>
 }
 
@@ -279,6 +280,7 @@ export function useReviewChecklist({
   reviewId,
   initialSnapshot,
   cycle,
+  recheckAllowed = true,
   saveDraft,
 }: ReviewChecklistInput) {
   const text = useLocaleStore(s => s.text)
@@ -302,6 +304,22 @@ export function useReviewChecklist({
   const [processing, setProcessing] = useState(false)
   const [rechecking, setRechecking] = useState(false)
   const [recheckMessage, setRecheckMessage] = useState<{ kind: 'error' | 'success'; text: string } | null>(null)
+  const canRetryFollowUp = Boolean(
+    recheckAllowed
+    && cycle
+    && cycle.revisionStatus === 'merge-committed'
+    && cycle.recheckCount === 0
+    && cycle.recheckDisposition !== 'completed'
+    && cycle.followUp === 'none'
+    && !cycle.restoredHistory
+    && draftPath,
+  )
+  const retryableCycleKey = canRetryFollowUp ? `${cycle!.cycleId}:${draftPath}` : null
+  const [trackedRecheckCycleKey, setTrackedRecheckCycleKey] = useState(retryableCycleKey)
+  if (trackedRecheckCycleKey !== retryableCycleKey) {
+    setTrackedRecheckCycleKey(retryableCycleKey)
+    if (recheckMessage !== null) setRecheckMessage(null)
+  }
   const sourceReviewId = confirmationSourceReviewId(initialSnapshot, reviewId)
   const summary = initialSnapshot?.summary ?? parsedReport.summary
   const goalReview = confirmed?.snapshot.goalReview ?? initialSnapshot?.goalReview ?? parsedReport.goalReview
@@ -686,7 +704,7 @@ export function useReviewChecklist({
   }
 
   const retryFollowUp = async () => {
-    if (!cycle || cycle.revisionStatus !== 'merge-committed' || cycle.recheckCount > 0 || cycle.followUp !== 'none' || cycle.restoredHistory || !draftPath) return
+    if (!canRetryFollowUp || !cycle || !draftPath) return
     const projectSession = captureProjectSession(useProjectStore.getState().currentProject)
     if (!projectSession || !isProjectSessionPath(projectSession, projectKey)) {
       setRecheckMessage({ kind: 'error', text: text(
@@ -746,7 +764,8 @@ export function useReviewChecklist({
 
   return {
     items, authorGuidance, setAuthorGuidance, confirmed, editingChecklist, setEditingChecklist,
-    checklistError, setChecklistError, confirming, processing, rechecking, recheckMessage,
+    checklistError, setChecklistError, confirming, processing, rechecking, canRetryFollowUp,
+    recheckMessage: canRetryFollowUp ? recheckMessage : null,
     summary, goalReview, reportRead, canManageChecklist, cycle, followUp,
     updateItem, markOpen, removeItem, addAuthorItem, confirmChecklist, startConfirmedRevision, retryFollowUp,
   }

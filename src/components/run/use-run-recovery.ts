@@ -262,7 +262,7 @@ export function useRunRecovery(sheet: Extract<StageSheet, { kind: 'run' }>): Run
     }),
     continueEditor: entry => {
       if (!session || !stillCurrent()) return
-      const { view: { handle }, context } = entry.recovery
+      const { view: { handle }, modelId, context } = entry.recovery
       const tab = context.filePath === undefined ? undefined : useEditorStore.getState().tabs.find(tab => tab.projectKey === session.projectPath
         && isChapterViewTab(tab) && tab.filePath === context.filePath && tab.content === context.documentText)
       if (tab && editorReceives(tab, session)) {
@@ -273,11 +273,17 @@ export function useRunRecovery(sheet: Extract<StageSheet, { kind: 'run' }>): Run
         return
       }
       void act(async current => {
-        const receipt = await ipc.invokeWithProjectSession(current, 'editor-inline:execute', { handle })
-        if (!stillCurrent()) return
-        setRefreshTick(value => value + 1)
-        throwIfTerminalProviderFailure(receipt.outcome.receipt)
-        if (isRootBudgetExhaustedFailure(receipt.outcome.receipt.failureCode)) throw new Error(receipt.outcome.receipt.failureCode)
+        const inlineToken = crypto.randomUUID()
+        useWorkflowStore.getState().beginInlineGeneration(inlineToken, modelId)
+        try {
+          const receipt = await ipc.invokeWithProjectSession(current, 'editor-inline:execute', { handle })
+          if (!stillCurrent()) return
+          setRefreshTick(value => value + 1)
+          throwIfTerminalProviderFailure(receipt.outcome.receipt)
+          if (isRootBudgetExhaustedFailure(receipt.outcome.receipt.failureCode)) throw new Error(receipt.outcome.receipt.failureCode)
+        } finally {
+          useWorkflowStore.getState().endInlineGeneration(inlineToken)
+        }
       })
     },
     resumeReview: entry => startRecovery(current => createReviewRevisionRecoveryWorkflow(current, entry.view.handle)),
