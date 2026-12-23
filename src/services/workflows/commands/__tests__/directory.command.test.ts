@@ -70,6 +70,7 @@ function workflowContext(): WorkflowContext {
     },
     writingLanguage: 'zh-CN',
     uiLocale: 'zh-CN', interfaceLocale: shown('zh-CN'),
+    writingSkills: {},
     data: { architecture: '故事前提'.repeat(30) },
     cancelled: false,
   }

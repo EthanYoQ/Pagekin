@@ -302,21 +302,21 @@ describe('writing skill project bindings', () => {
       'user',
       'managed://skills/english-only',
       'managed://skills/english-only/SKILL.md',
-    )!
+    )
     const enScriptSkill = parseSkillMd(
       '---\nname: english-script\ndescription: English script\nlanguage: en-US\n---\nRun scripts/lint.py first.',
       'english-script',
       'user',
       'managed://skills/english-script',
       'managed://skills/english-script/SKILL.md',
-    )!
+    )
     const bilingualSkill = parseSkillMd(
       '---\nname: dual-lang\ndescription: Bilingual prose\nlanguage: bilingual\n---\nKeep prose concrete.',
       'dual-lang',
       'user',
       'managed://skills/dual-lang',
       'managed://skills/dual-lang/SKILL.md',
-    )!
+    )
 
     expect(compatibilityReasons!(enOnlySkill)).toEqual([])
     expect(compatibilityReasons!(enOnlySkill, 'en-US')).toEqual([])

@@ -565,6 +565,9 @@ export function registerAppDataController(): void {
       if (!isContainedPath(canonicalRoot, canonicalDirectory)) {
         throw new Error(text('写作 Skill 目标超出应用目录', 'The writing skill target is outside the app directory', '執筆用Skillの対象がアプリのフォルダー外にあります。'))
       }
+      if (path.basename(canonicalDirectory) !== name) {
+        throw new SkillRejected(wireNote('error.writingSkillNameInvalid'))
+      }
       fs.rmSync(canonicalDirectory, { recursive: true, force: false })
       return { success: true }
     } catch (error) {

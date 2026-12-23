@@ -602,6 +602,7 @@ describe('GenerateDraftCommand generation runtime boundary', () => {
       writingLanguage: options.writingLanguage ?? 'zh-CN',
       uiLocale: options.uiLocale ?? 'zh-CN',
       interfaceLocale: shown(options.interfaceLocale ?? options.uiLocale ?? 'zh-CN'),
+      writingSkills: {},
     } as WorkflowContext
     const callbacks: StepCallbacks = {
       log: vi.fn(),

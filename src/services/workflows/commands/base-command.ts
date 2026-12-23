@@ -59,7 +59,10 @@ export function injectWritingSkillIntoTask(
   context: WorkflowContext,
   stage: WritingSkillStage,
 ): { task: GenerationTask; skillName?: string } {
-  const skill = context.writingSkills?.[stage]
+  if (context.writingSkills === undefined) {
+    throw new Error('WRITING_SKILL_SNAPSHOT_REQUIRED')
+  }
+  const skill = context.writingSkills[stage]
   if (!skill) return { task }
   const userMessageIndex = task.messages.findIndex(message => message.role === 'user')
   if (userMessageIndex < 0) return { task }
@@ -108,6 +111,9 @@ export function injectWritingSkillIntoSession(
   context: WorkflowContext,
   stage: WritingSkillStage,
 ): GenerationSession {
+  if (context.writingSkills === undefined) {
+    throw new Error('WRITING_SKILL_SNAPSHOT_REQUIRED')
+  }
   return {
     complete: (task, options) => session.complete(
       injectWritingSkillIntoTask(task, context, stage).task,
@@ -459,7 +465,7 @@ export abstract class BaseWorkflowCommand<TResult = string> {
         ],
         ...(options?.promptBudget ? { promptBudget: options.promptBudget } : {}),
       }
-      if (writingSkillStage && !context?.writingSkills) {
+      if (writingSkillStage && !context) {
         throw new Error('WRITING_SKILL_SNAPSHOT_REQUIRED')
       }
       const injection = writingSkillStage && context

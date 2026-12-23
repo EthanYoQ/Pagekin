@@ -111,7 +111,7 @@ async function finalPrompt(chapterNumber: number, language: WritingLanguage = 'z
     close: async () => {},
   }) }
   useProjectStore.setState({ currentProject: { id: 'timeline', sessionLease: 'lease', name: 'Timeline', path: projectPath, novelConfig: { writingLanguage: language, wordsPerChapter: 3000 } } as never })
-  const context = { runId: 'timeline-run', projectPath, projectSession: { projectId: 'timeline', leaseId: 'lease', projectPath }, writingLanguage: language, uiLocale: 'zh-CN', data: {}, cancelled: false } as WorkflowContext
+  const context = { runId: 'timeline-run', projectPath, projectSession: { projectId: 'timeline', leaseId: 'lease', projectPath }, writingLanguage: language, uiLocale: 'zh-CN', writingSkills: {}, data: {}, cancelled: false } as WorkflowContext
   await expect(new GenerateDraftCommand({ projectPath, chapterNumber, title: '合成章节', role: 'development', purpose: '推进', keyEvents: '两人重逢', characters: ['林岚'], userGuidance: '', wordsTarget: 100 },
     { dependencies: dependencies as never }).execute({ step: {}, context, callbacks: { log: promptLog, setProgress: vi.fn(), appendText: vi.fn(), replaceText: vi.fn() } })).rejects.toThrow('PROMPT_CAPTURED')
   return prompt
@@ -326,7 +326,7 @@ describe('写第 N 章时提示词里的人物状态和关系按时间线取', (
         throw new Error('PROMPT_CAPTURED')
       }
       useProjectStore.setState({ currentProject: { id: 'timeline', sessionLease: 'lease', name: 'Timeline', path: projectPath, novelConfig: { writingLanguage: 'zh-CN', wordsPerChapter: 3000 } } as never })
-      const context = { runId: 'timeline-run', projectPath, projectSession: { projectId: 'timeline', leaseId: 'lease', projectPath }, writingLanguage: 'zh-CN', uiLocale: 'zh-CN', generationModelId: 'test-model', data: {}, cancelled: false } as WorkflowContext
+      const context = { runId: 'timeline-run', projectPath, projectSession: { projectId: 'timeline', leaseId: 'lease', projectPath }, writingLanguage: 'zh-CN', uiLocale: 'zh-CN', writingSkills: {}, generationModelId: 'test-model', data: {}, cancelled: false } as WorkflowContext
       const result = new GenerateDraftCommand({ projectPath, chapterNumber, title: '合成章节', role: 'development', purpose: '推进', keyEvents: '两人重逢', characters: ['林岚'], userGuidance: '', wordsTarget: 100 })
         .execute({ step: {}, context, callbacks: { log: promptLog, setProgress: vi.fn(), appendText: vi.fn(), replaceText: vi.fn() } })
       return { result, prompt: () => prompt }

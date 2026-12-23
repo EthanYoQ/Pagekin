@@ -127,7 +127,7 @@ async function importedTitles(fileName: string, contents: string | Buffer, chapt
     step: {},
     context: {
       runId: 'parsed-titles', projectPath: session.projectPath, projectSession: session,
-      writingLanguage: 'zh-CN', uiLocale: 'zh-CN', interfaceLocale: shown('zh-CN'), cancelled: false,
+      writingLanguage: 'zh-CN', uiLocale: 'zh-CN', interfaceLocale: shown('zh-CN'), writingSkills: {}, cancelled: false,
       data: { novelConfigSummary: '类型: 悬疑', importRunPurpose: 'author-manuscript', importTitlesRepeat: await importedTitlesRepeat(async after => chapters.filter(({ number }) => number > after)), chapters: chapters.map(({ number, title, content }) => ({ number, title, content, wordCount: 5 })) },
     },
     callbacks: { log: vi.fn(), setProgress: vi.fn(), appendText: vi.fn() },

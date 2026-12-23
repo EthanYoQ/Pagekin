@@ -92,6 +92,7 @@ function blueprintContext(runLocale: Locale, interfaceLocale: InterfaceLocale): 
   return {
     runId: 'blueprint-run', projectPath: session.projectPath, projectSession: session,
     writingLanguage: runLocale, uiLocale: runLocale, interfaceLocale: errorLocaleForRun(runLocale, shown(interfaceLocale)),
+    writingSkills: {},
     data: { novelConfigSummary: 'summary', chapters: [{ number: 1, title: 'One', content: 'The hero leaves home.', wordCount: 4 }] },
     cancelled: false,
   }

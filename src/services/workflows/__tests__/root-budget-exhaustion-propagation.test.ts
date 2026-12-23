@@ -223,6 +223,7 @@ function draftSetup(options: {
     writingLanguage: 'zh-CN',
     uiLocale: 'zh-CN',
     interfaceLocale: shown('zh-CN'),
+    writingSkills: {},
     generationModelId: 'model-a',
     data: {},
     cancelled: false,
