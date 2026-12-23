@@ -67,7 +67,7 @@ import { shown } from '../../../src/i18n/__tests__/shown-locale'
 import { displayedErrorMessage, isRegisteredErrorCode } from '../../../src/i18n/app-errors'
 import { PromptCatalog, type PromptPersistence } from '../../../src/services/prompt-catalog'
 import { renderEnabledExpressionConstraints } from '../../../src/services/expression-constraints'
-import { renderExpressionConstraintBlock } from '../../../src/shared/expression-constraints'
+import { BUILTIN_EXPRESSION_CONSTRAINT_KEYS, renderExpressionConstraintBlock } from '../../../src/shared/expression-constraints'
 import { BasePromptBuilder } from '../../../src/services/prompts/prompt-builder'
 vi.mock('../../database', () => ({ getProjectDb: vi.fn(), getCurrentProjectPath: vi.fn(() => null) }))
 const Database = createRequire(import.meta.url)('better-sqlite3') as typeof import('better-sqlite3')
@@ -78,7 +78,7 @@ const emptyKnowledge = (query: string): GenerationKnowledgeSnapshotV2 => ({ vers
 function fixture(dispatch?: GenerationRunServiceDependencies['dispatch'], silicon = false,
   onReasoning?: (event: { projectId: string; epoch: string; rootActionId: string; runId: string; attemptId: string; text: string }) => void,
   onSnapshot?: import('../main-generation-owner').MainGenerationOwnerDependencies['onSnapshot'],
-  onRunIdle?: import('../main-generation-owner').MainGenerationOwnerDependencies['onRunIdle']) {
+  onRunIdle?: import('../main-generation-owner').MainGenerationOwnerDependencies['onRunIdle'], includeExpressionConstraints = false) {
   const base = path.resolve('.runtime/.cache/novel-quality-modernization/s05-owner-tests')
   fs.mkdirSync(base, { recursive: true })
   const root = fs.mkdtempSync(path.join(base, 'owner-'))
@@ -100,7 +100,8 @@ function fixture(dispatch?: GenerationRunServiceDependencies['dispatch'], silico
   const makeOwner = () => {
     const capturedDb = db, capturedEpoch = epoch
     const sourceDeps = { db: capturedDb, projectStorageRoot, globalDataRoot,
-      readBuiltinPrompt: (key: string, language: 'zh-CN' | 'en-US') => JSON.stringify(getBuiltinPromptTemplate(key, language)), readBuiltinSkill: readBuiltinWritingSkill }
+      readBuiltinPrompt: (key: string, language: 'zh-CN' | 'en-US') => JSON.stringify(getBuiltinPromptTemplate(key, language)), readBuiltinSkill: readBuiltinWritingSkill,
+      ...(includeExpressionConstraints ? { readBuiltinExpressionConstraints: (language: 'zh-CN' | 'en-US') => BUILTIN_EXPRESSION_CONSTRAINT_KEYS.map(key => getBuiltinPromptTemplate(key, language)!) } : {}) }
     return createMainGenerationOwner({ database: capturedDb, projectId: 'project', epoch: capturedEpoch,
       assertCurrent: () => { if (!current || capturedEpoch !== epoch || capturedDb !== db) throw new Error('GENERATION_EPOCH_STALE') },
       leases: new ModelExecutionLeaseRegistry({ loadModel: id => id in others ? others[id]! : model }), loadModel: id => id in others ? others[id]! : modelSource.load(), dispatch,
@@ -110,7 +111,8 @@ function fixture(dispatch?: GenerationRunServiceDependencies['dispatch'], silico
       onRunIdle,
       buildBinding: (selection, modelReceipt, policy) => buildGenerationSourceBinding(sourceDeps, { ...selection, projectId: 'project', epoch: capturedEpoch,
         modelReceipt, policy, outputContract: generationOutputContract(selection) }).binding,
-      rebuildBinding: (previous, modelReceipt) => rebuildGenerationSourceBinding(sourceDeps, previous, capturedEpoch, modelReceipt, readMainGenerationPolicy(previous.sourceManifest.policy)).binding,
+      rebuildBinding: (previous, modelReceipt, suppressExpressionConstraints) => rebuildGenerationSourceBinding(sourceDeps, previous, capturedEpoch, modelReceipt,
+        readMainGenerationPolicy(previous.sourceManifest.policy), undefined, suppressExpressionConstraints).binding,
     })
   }
   const owners = [makeOwner()]
@@ -5682,6 +5684,17 @@ describe('超长报错里学到真实窗口', () => {
     expect(next.handle.runId).not.toBe(run.handle.runId)
     expect(f.owner.listRecovery().drafts.map(item => item.view.handle.runId)).not.toContain(run.handle.runId)
     expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('旧运行没有约束清单时，带新 preparation 的上下文窗口重试仍能开始', () => {
+    const f = fixture(undefined, false, undefined, undefined, undefined, true)
+    const run = f.owner.begin({ ...f.begin, materialDecision: decisionOf(budgetOf(1_048_576)) })
+    f.db.prepare("UPDATE generation_runs SET binding_json=json_remove(binding_json,'$.sourceManifest.expressionConstraints') WHERE run_id=?").run(run.handle.runId)
+    const prepared = prepareRetry(f, run.handle)
+    const next = f.owner.restart(run.handle, { ...f.begin, uiActionNonce: 'click:legacy-retry', selectedBlueprintChapterNumbers: [1, 2, 3, 4, 5, 6],
+      preparationId: prepared.preparationId, materialDecision: decisionOf(budgetOf(16_384)) })
+    expect(next.handle.runId).not.toBe(run.handle.runId)
+    expect(next.handle).toBeDefined()
   })
 
   function dispatchOutlineThenReject(): GenerationRunServiceDependencies['dispatch'] {

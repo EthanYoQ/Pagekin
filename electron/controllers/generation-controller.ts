@@ -169,8 +169,8 @@ export function registerGenerationController(options: {
           projectId: captured.projectId })?.originProjectId,
         buildBinding: (selection, modelReceipt, policy) => buildGenerationSourceBinding(sourceDependencies, { ...selection,
           projectId: captured.projectId, epoch: captured.leaseId, modelReceipt, policy, outputContract: generationOutputContract(selection) }).binding,
-        rebuildBinding: (previous, modelReceipt) => rebuildGenerationSourceBinding(sourceDependencies, previous, captured.leaseId,
-          modelReceipt, readMainGenerationPolicy(previous.sourceManifest.policy)).binding,
+        rebuildBinding: (previous, modelReceipt, suppressExpressionConstraints) => rebuildGenerationSourceBinding(sourceDependencies, previous, captured.leaseId,
+          modelReceipt, readMainGenerationPolicy(previous.sourceManifest.policy), undefined, suppressExpressionConstraints).binding,
         onSnapshot: snapshot => {
           for (const subscriber of subscribers) {
             if (subscriber.isDestroyed()) subscribers.delete(subscriber)

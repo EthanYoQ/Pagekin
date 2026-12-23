@@ -16,6 +16,8 @@ import { useProjectStore } from '../../../../stores/project-store'
 import type { ExpectedDraftSource } from '../../../../shared/ipc-channels'
 import { DEFAULT_CONTEXT_WINDOW_TOKENS, materialBudgetFrom, type MaterialAdmission, type MaterialDecisionReceipt } from '../../../../shared/generation-owner-contract'
 import { buildReviewCycleRecheckReport, recheckCommitPolicy, type ReviewCycleRecheckContext } from '../../../../shared/review-cycle'
+import { promptCatalog } from '../../../prompt-templates'
+import { renderEnabledExpressionConstraints } from '../../../expression-constraints'
 
 const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 type Backend = (channel: string, ...args: unknown[]) => Promise<unknown>
@@ -207,6 +209,7 @@ export class ReviewRevisionRuntimeFixture {
       main.context.mainGenerationRootHandle = handle
       if (!this.recovery) this.recovery = { handle, context: structuredClone(this.prepared!.context), materials: structuredClone(this.prepared!.materials),
         contextId: this.prepared!.contextId, outputContract: main.selection.output,
+        expressionConstraintsText: await renderEnabledExpressionConstraints(promptCatalog, main.context.projectSession, this.prepared!.context.writingLanguage),
         modelId: options.modelId ?? 'model-a', sourceStatus: 'current', canResume: true, attemptedPurposes: [] }
       await main.selection.onRunOpened?.(handle)
       const runtime = await dependencies.createRuntime(options)

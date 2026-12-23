@@ -104,7 +104,7 @@ export interface MainGenerationOwnerDependencies {
   loadModel: (id: string) => ModelProfile | null
   rememberContextWindow?: (model: ModelProfile, windowTokens: number) => void
   buildBinding: (selection: BeginGenerationRequest & { knowledgeSnapshot?: GenerationKnowledgeSnapshot; finalizedCharacterContextHash?: string; reviewRevisionContext?: ReviewRevisionContext; editorInlineInput?: EditorInlineInput; editorInlineInputTokens?: number; finalizationGenerationSlot?: FinalizationGenerationSlot; graphGenerationInput?: GraphGenerationInput; graphGenerationKey?: string; legacyRosterKey?: string }, model: SafeGenerationModelReceipt, policy: MainGenerationPolicy) => RunBinding
-  rebuildBinding: (previous: RunBinding, model: SafeGenerationModelReceipt) => RunBinding
+  rebuildBinding: (previous: RunBinding, model: SafeGenerationModelReceipt, suppressExpressionConstraints?: boolean) => RunBinding
   onSnapshot?: (snapshot: MainGenerationSnapshot) => void
   onRunIdle?: () => void
   onReasoning?: (event: { projectId: string; epoch: string; rootActionId: string; runId: string; attemptId: string; text: string }) => void
@@ -564,7 +564,9 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         ...(reviewRevision ? { reviewRevisionContext: reviewRevision.context } : {}),
         ...(selection.editorInlineInput ? { editorInlineInputTokens: resolveMaterialBudget(deps.leases.resolve(lease.leaseId), policy.budget.maxOutputPerRequest).inputTokens } : {}) }, safeGenerationModelReceipt(lease), policy)
       if (!isDeepStrictEqual(binding.sourceManifest.policy, policy)) throw new Error('GENERATION_POLICY_BINDING_MISMATCH')
-      if (prepared && !preparationMatches(prepared.binding, binding)) throw new Error('GENERATION_DRAFT_PREPARATION_CHANGED')
+      const comparablePrepared = prepared && selection.suppressExpressionConstraints
+        ? deps.rebuildBinding(prepared.binding, currentModelReceipt(prepared.binding), true) : prepared?.binding
+      if (comparablePrepared && !preparationMatches(comparablePrepared, binding)) throw new Error('GENERATION_DRAFT_PREPARATION_CHANGED')
       if (binding.projectId !== deps.projectId || binding.epoch !== deps.epoch) throw new Error('GENERATION_BINDING_INVALID')
       const run = deps.database.transaction(() => {
       if (selection.importSlot) {
@@ -669,7 +671,10 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
           if (task.purpose === 'chapter-draft') {
             const stripped = userPrompt === null ? null : stripDraftShortOutlineBlock(userPrompt, outline.completedOutput)
             if (stripped === null || textHash(stripped) !== materialDecision.promptHash
-              || original && !isDeepStrictEqual(original, task)) throw new Error('GENERATION_MATERIAL_PROMPT_MISMATCH')
+              || original && !isDeepStrictEqual(
+                { ...original, expressionConstraintsText: original.expressionConstraintsText ?? '' },
+                { ...task, expressionConstraintsText: task.expressionConstraintsText ?? '' },
+              )) throw new Error('GENERATION_MATERIAL_PROMPT_MISMATCH')
           } else if (!original || !['chapter-draft-continuation', 'chapter-draft-no-progress-recovery', 'chapter-draft-condense'].includes(task.purpose)
             || !task.messages.some(message => message.role === 'user' && ['zh-CN', 'en-US'].some(language => message.content.includes(draftShortOutlineBlock(language as 'zh-CN' | 'en-US', outline.completedOutput!))))
             || !isDeepStrictEqual(task.messages.filter(message => message.role === 'system'), original.messages.filter(message => message.role === 'system')))

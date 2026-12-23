@@ -3362,13 +3362,18 @@ ${headingPrefix}第3章：潮门
         if (finish === 'cancelled') expect(f.invoke.mock.calls.filter(([channel]) => channel === 'generation:cancel')).toHaveLength(1)
       },
     )
-    it.each(['before-prose', 'after-prose', 'changed-prompt', 'missing-task'] as const)('resumes with the original outline and prompt identity: %s', async state => {
+    it.each(['before-prose', 'after-prose', 'legacy-task', 'changed-prompt', 'missing-task'] as const)('resumes with the original outline and prompt identity: %s', async state => {
       const hash = (text: string) => createHash('sha256').update(text).digest('hex')
       const planningRuntime = fakeOutcomes(outcome('潮'.repeat(900), 'stop'))
       const initial = setup({ runtime: planningRuntime, wordsTarget: 900 })
       await initial.command.execute({ step: {}, context: initial.context, callbacks: initial.callbacks })
       const initialTask = structuredClone(planningRuntime.complete.mock.calls[0]![0])
       if (state === 'changed-prompt') initialTask.messages[1]!.content += '不同的原始提示'
+      if (state === 'legacy-task') {
+        const constraints = initialTask.expressionConstraintsText!
+        initialTask.messages = initialTask.messages.map(message => ({ ...message, content: message.content.replace(`\n\n${constraints}`, '') }))
+        delete initialTask.expressionConstraintsText
+      }
       const handle: MainGenerationRunHandle = { projectId: 'generation-runtime', epoch: 'lease-generation-runtime', rootActionId: 'outline-root', runId: 'outline-run' }
       const f = setup({ runtime: fakeOutcomes(), mainDefault: true, resumeHandle: handle, wordsTarget: 900 })
       f.context.generationModelId = '合成模型'
