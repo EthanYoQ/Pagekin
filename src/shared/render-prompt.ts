@@ -2,10 +2,20 @@ import { getBuiltinPromptTemplate, getPromptVariableDescription, pruneEmptyOptio
 import { supportsExpressionConstraints } from './expression-constraints'
 import type { WritingLanguage } from './writing-language'
 
+const TEMPLATE_PLACEHOLDER_PATTERN = /\{\{([A-Za-z0-9_]+)\}\}/g
+
+export function extractTemplatePlaceholderKeys(templateSegment: string): string[] {
+  const keys = new Set<string>()
+  for (const match of templateSegment.matchAll(new RegExp(TEMPLATE_PLACEHOLDER_PATTERN.source, 'g'))) {
+    if (match[1]) keys.add(match[1])
+  }
+  return [...keys]
+}
+
 export function appendRequiredPromptContext(
   content: string,
   template: PromptTemplate,
-  variables: Record<string, string>,
+  variables: Record<string, string | undefined>,
   writingLanguage: WritingLanguage,
 ): string {
   const builtinTemplate = getBuiltinPromptTemplate(template.key, writingLanguage)
@@ -28,17 +38,23 @@ export function appendRequiredPromptContext(
   return `${content}\n\n${heading}\n${requiredContext.join('\n\n')}`
 }
 
-function fillVariables(text: string, variables: Record<string, string>): string {
-  return text.replace(/\{\{(\w+)\}\}/g, (placeholder, key: string) => Object.hasOwn(variables, key) ? variables[key] : placeholder)
+export function substituteTemplateVariables(
+  templateSegment: string,
+  variables: Record<string, string | undefined>,
+): string {
+  return templateSegment.replace(
+    TEMPLATE_PLACEHOLDER_PATTERN,
+    (placeholder, key: string) => (Object.hasOwn(variables, key) ? (variables[key] ?? '') : placeholder),
+  )
 }
 
 export function renderPromptTaskGuidance(
   template: Pick<PromptTemplate, 'taskGuidance'>,
-  variables: Record<string, string>,
+  variables: Record<string, string | undefined>,
   writingLanguage: WritingLanguage,
 ): string {
   if (!template.taskGuidance?.trim()) return ''
-  const guidance = fillVariables(template.taskGuidance, variables)
+  const guidance = substituteTemplateVariables(template.taskGuidance, variables)
   const heading = writingLanguage === 'en-US'
     ? '[User-defined creative guidance]'
     : '【用户自定义创作指导】'
@@ -47,10 +63,10 @@ export function renderPromptTaskGuidance(
 
 export function renderPrompt(
   template: PromptTemplate,
-  variables: Record<string, string>,
+  variables: Record<string, string | undefined>,
   writingLanguage: WritingLanguage,
 ): string {
-  let content = fillVariables(template.content, variables)
+  let content = substituteTemplateVariables(template.content, variables)
 
   const taskGuidance = renderPromptTaskGuidance(template, variables, writingLanguage)
   if (taskGuidance) content += `\n\n${taskGuidance}`
@@ -61,7 +77,7 @@ export function renderPrompt(
   const builtinTemplate = getBuiltinPromptTemplate(template.key, writingLanguage)
   const suffix = builtinTemplate?.systemSuffix
   if (suffix) {
-    content = content + '\n\n' + fillVariables(suffix, variables)
+    content = content + '\n\n' + substituteTemplateVariables(suffix, variables)
   }
 
   return pruneEmptyOptionalPromptSections(

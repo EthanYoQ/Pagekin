@@ -52,6 +52,7 @@ import {
   type GenerationSession,
   TerminalProviderFailureError,
 } from '../../generation/generation-harness'
+import { isRootBudgetExhaustedFailure } from '../../../shared/generation-contract'
 import { networkFailureNote } from '../../generation/prompt-budget-failure'
 import { draftWriteFailure } from '../../draft-write-failure'
 import { createBoundedCompletionError } from '../bounded-completion'
@@ -1066,6 +1067,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
             callbacks.log(uiText('生成短细纲...', 'Generating a short chapter outline...'))
             outlined = await draftingSession.complete(draftShortOutlineTask(writingLanguage, outlinePrompt), { signal: cancellation.signal })
             logDraftAttempt(callbacks, context, { zhCN: '短细纲', enUS: 'Short outline' }, outlined.receipt)
+            if (isRootBudgetExhaustedFailure(outlined.receipt.failureCode)) throw new Error(outlined.receipt.failureCode)
             if (outlined.status === 'completed' && outlined.finishReason === 'stop' && outlined.content.trim()) {
               shortOutline = keptContent(outlined, DRAFT_SHORT_OUTLINE_PURPOSE)
             } else if (mainOwned) {
@@ -1082,6 +1084,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
             outlined = retried.outcome
             logDraftAttempt(callbacks, context, { zhCN: '短细纲', enUS: 'Short outline' }, outlined.receipt)
             throwIfTerminalProviderFailure(outlined.receipt)
+            if (isRootBudgetExhaustedFailure(outlined.receipt.failureCode)) throw new Error(outlined.receipt.failureCode)
             if (outlined.status === 'completed' && outlined.finishReason === 'stop' && outlined.content.trim()) {
               recovery = await ipc.invokeWithProjectSession(projectSession, 'generation:read-context', { handle: context.mainGenerationRunHandle! })
               if (recovery.draftSave.kind === 'changed') throw new Error('GENERATION_DRAFT_RECEIPT_INVALID')
@@ -1660,7 +1663,7 @@ ${visibleDraft}`)}${constraints ? `\n\n${constraints}` : ''}`
     if (lastFinishReason !== 'stop') {
       const lastFailureCode = lastReceipt?.failureCode
       throw createBoundedCompletionError(lastFinishReason, lastReceipt, params.context.interfaceLocale, {
-        ...(lastFailureCode === 'GENERATION_PROVIDER_FAILED' || lastFailureCode === 'NETWORK_ERROR' ? { code: lastFailureCode } : {}),
+        ...(lastFailureCode === 'GENERATION_PROVIDER_FAILED' || lastFailureCode === 'NETWORK_ERROR' || isRootBudgetExhaustedFailure(lastFailureCode) ? { code: lastFailureCode } : {}),
         ...(lastFinishReason === 'length' ? { note: note(
           '内容太长没写完。请改短一些，或分几次生成。',
           'Too long to finish. Shorten it, or generate it in parts.',
@@ -1777,6 +1780,7 @@ ${params.candidate.text}`,
     this.assertNotCancelled(params.context)
     if (outcome.finishReason === 'cancelled') throw this.createIncompleteCompletionError(params.context, 'cancelled')
     logDraftAttempt(params.callbacks, params.context, { zhCN: '压缩修订', enUS: 'Condense revision' }, outcome.receipt)
+    if (isRootBudgetExhaustedFailure(outcome.receipt.failureCode)) throw new Error(outcome.receipt.failureCode)
     const condensed = sanitizeDraftText(this.stripThinkingTags(completionFromOutcome(outcome, params.compositionVersion).content), params.compositionVersion)
     const units = countDraftUnits(condensed)
     const accepted = outcome.finishReason === 'stop' && units >= range.minimum

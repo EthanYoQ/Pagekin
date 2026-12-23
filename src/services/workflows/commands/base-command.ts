@@ -461,6 +461,9 @@ export abstract class BaseWorkflowCommand<TResult = string> {
         ...(options?.promptBudget ? { promptBudget: options.promptBudget } : {}),
         ...(options?.expressionConstraintsText !== undefined ? { expressionConstraintsText: options.expressionConstraintsText } : {}),
       }
+      if (writingSkillStage && !context?.writingSkills) {
+        throw new Error('WRITING_SKILL_SNAPSHOT_REQUIRED')
+      }
       const injection = writingSkillStage && context
         ? injectWritingSkillIntoTask(baseTask, context, writingSkillStage)
         : { task: baseTask }

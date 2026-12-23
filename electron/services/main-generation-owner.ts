@@ -15,7 +15,7 @@ import { GENERATION_FAILURE_CODES, rootBudgetExhausted, tokenLiability, type Gen
 import { PROVIDER_CONTENT_FILTERED, type ProviderFailureCode } from '../llm/provider-context-length'
 import { DRAFT_RECONCILE_PURPOSE, stripDraftReconciliationBlock, withoutDraftReconciliationArtifacts } from '../../src/shared/draft-reconciliation'
 import { DRAFT_SHORT_OUTLINE_PURPOSE, draftShortOutlineBlock, stripDraftShortOutlineBlock } from '../../src/shared/draft-short-outline'
-import { GenerationRunRepository, textHash, type DurableGenerationRun, type RunBinding, type GenerationExecutionReceipt } from '../repositories/generation-run-repository'
+import { GenerationRunRepository, UNSEALED_ROOT, textHash, type DurableGenerationRun, type RunBinding, type GenerationExecutionReceipt } from '../repositories/generation-run-repository'
 import { candidateRunIds, runIndexOf } from '../repositories/generation-run-index'
 import { isLedgerUnreadable } from '../repositories/generation-ledger-admission'
 import { getCurrentProjectPath } from '../database'
@@ -182,7 +182,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
   const handleOf = (run: DurableGenerationRun): MainGenerationRunHandle => ({ projectId: run.binding.projectId,
     epoch: run.binding.epoch, rootActionId: run.rootActionId, runId: run.runId })
   const rootPolicy = (rootActionId: string): MainGenerationPolicy => {
-    const runId = deps.database.prepare('SELECT run_id FROM generation_runs WHERE root_action_id=? ORDER BY rowid LIMIT 1').pluck().get(rootActionId)
+    const runId = runIndexOf(deps.database).runsOfRoot(rootActionId)[0]?.runId
     if (typeof runId !== 'string') throw new Error('GENERATION_ROOT_MISSING')
     const policy = readMainGenerationPolicy(repository.get(runId).binding.sourceManifest.policy)
     if (policy.version !== MAIN_GENERATION_POLICY.version && !isDeepStrictEqual(policy.budget, repository.frozenBudget(rootActionId))
@@ -834,9 +834,19 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     if (outline?.cursor.kind !== 'complete' || !outline.composition) return false
     return plotOutlineTargetCurrent(run, outline, renderPlotOutlineRange(outline.composition.text, outline.range, outline.sourceExpected))
   }
-  const projectGenerationInFlight = () => [...pending.values()].some(entry => entry.operation !== graphOperations['state-check'])
-    || !!deps.database.prepare(`SELECT 1 FROM generation_attempts a JOIN generation_roots g ON g.root_action_id=a.root_action_id
-      WHERE json_extract(a.attempt_json,'$.status') IN ('reserved','dispatch-marked') AND json_extract(g.action_json,'$.operation') IS NOT ? LIMIT 1`).get(graphOperations['state-check'])
+  const projectGenerationInFlight = () => {
+    if ([...pending.values()].some(entry => entry.operation !== graphOperations['state-check'])) return true
+    const candidateRoots = deps.database.prepare(`SELECT root_action_id FROM generation_roots
+      WHERE ${UNSEALED_ROOT} AND json_extract(action_json,'$.operation') IS NOT ? AND json_extract(action_json,'$.status') IS NOT 'sealed'`)
+      .pluck().all(graphOperations['state-check']) as string[]
+    if (!candidateRoots.length) return false
+    const byRoot = runIndexOf(deps.database).runsOfRoots(candidateRoots)
+    const runIds = [...byRoot.values()].flatMap(entries => entries.map(entry => entry.runId))
+    if (!runIds.length) return false
+    return !!deps.database.prepare(`SELECT 1 FROM generation_attempts
+      WHERE run_id IN (SELECT value FROM json_each(?)) AND json_extract(attempt_json,'$.status') IN ('reserved','dispatch-marked') LIMIT 1`)
+      .get(JSON.stringify(runIds))
+  }
   const planningContinuation = (run: DurableGenerationRun): PlanningContinuation | undefined => {
     if (repository.isPrivatePlanningHistory(run.runId)) return undefined
     const outline = repository.readPlotOutline(run.runId)
@@ -1207,7 +1217,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     if (repository.hasSealedRoot()) list.partial = true
     const batchIds = draftEffects.resumableBatchIds(deps.projectId, () => { list.partial = true })
     if (!batchIds.length) return list
-    const commits = draftEffects.batchCommits()
+    const commits = draftEffects.batchCommitsForRoots(batchIds)
     for (const batchId of batchIds) {
       try {
         const batch = draftEffects.readBatchHistory(batchId, deps.projectId, commits)
@@ -1396,12 +1406,14 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     },
     readLatestContinuityCheck: (): GraphGenerationRecovery | null => {
       assertCurrent()
-      const rows = deps.database.prepare(`SELECT r.run_id FROM generation_runs r JOIN generation_roots g ON g.root_action_id=r.root_action_id
-        WHERE json_extract(g.action_json,'$.projectId')=? AND json_extract(g.action_json,'$.operation')=? ORDER BY r.created_at_ms DESC, r.rowid DESC`)
-        .pluck().all(deps.projectId, graphOperations.continuity) as string[]
+      const rows = newestFirst(candidateRunIds(runIndexOf(deps.database).lookup(click => click.projectId === deps.projectId && click.operation === graphOperations.continuity), { unidentified: 'include' }))
       for (const runId of rows) {
         let recovery: GraphGenerationRecovery
-        try { recovery = graphRecovery(repository.get(runId)) } catch { continue }
+        try {
+          const run = repository.get(runId)
+          if (run.binding.projectId !== deps.projectId || run.binding.sourceManifest?.operation !== graphOperations.continuity) continue
+          recovery = graphRecovery(run)
+        } catch { continue }
         if (recovery.result) return recovery
       }
       return null
@@ -1498,8 +1510,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       if (request.parentRootActionId !== undefined) {
         const root = repository.budget(request.parentRootActionId).root
         if (root.operation !== 'batch-chapters' || root.projectId !== deps.projectId || parentRootActionId && parentRootActionId !== request.parentRootActionId) throw new Error('GENERATION_FINALIZATION_PARENT_INVALID')
-        const rows = deps.database.prepare('SELECT run_id FROM generation_runs WHERE root_action_id=? ORDER BY rowid').all(root.rootActionId) as { run_id: string }[]
-        const runs = rows.map(row => repository.get(row.run_id)), batchRoot = runs.find(run => run.binding.sourceManifest.operation === 'batch-chapters')
+        const runs = runIndexOf(deps.database).runsOfRoot(root.rootActionId).map(entry => repository.get(entry.runId)), batchRoot = runs.find(run => run.binding.sourceManifest.operation === 'batch-chapters')
         const committed = runs.filter(run => run.binding.sourceManifest.operation === 'chapter-draft')
           .map(run => draftEffects.readCommit(run.runId)).find(receipt => receipt?.id === slot.source.draftId)
         if (!batchRoot || !committed || committed.contentHash !== slot.source.contentHash) throw new Error('GENERATION_FINALIZATION_PARENT_INVALID')
@@ -1516,7 +1527,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       const characterStep = slot.stepKey === 'character_cards'
       const view = begin({ operation: characterStep ? 'finalized-character-state' : 'finalized-chapter-notes', uiActionNonce: `finalization:${finalizationSlotKey(slot)}${prior ? `:retry:${prior.runId}` : ''}`,
         modelId: selectedModelId, chapterNumber: slot.source.chapterNumber, selectedDraftIds: [], selectedFinalizedDraftIds: [slot.source.draftId],
-        promptKeys: [characterStep ? 'update_character_cards' : 'generate_chapter_notes'], skillStages: ['review'], output: characterStep ? 'structured-data' : 'visible-text',
+        promptKeys: [characterStep ? 'update_character_cards' : 'generate_chapter_notes'], skillStages: [], output: characterStep ? 'structured-data' : 'visible-text',
         authorInputs: [{ id: 'finalized-character-context', text: JSON.stringify(prepared.context) }],
         ...(characterStep ? { finalizedCharacterContextId: prepared.contextId } : {}), ...(parentRootActionId ? { parentRootActionId } : {}), finalizationGenerationSlot: slot }, false, false, true)
       return finalizationRecovery(repository.get(view.handle.runId))
@@ -1781,8 +1792,10 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     },
     listBatches: () => {
       assertCurrent()
-      const commits = draftEffects.batchCommits()
-      return runSummaries(['batch-chapters']).filter(run => run.batchRoot).flatMap(run => {
+      const batchRuns = runSummaries(['batch-chapters']).filter(run => run.batchRoot)
+      if (!batchRuns.length) return []
+      const commits = draftEffects.batchCommitsForRoots(batchRuns.map(run => run.handle.runId))
+      return batchRuns.flatMap(run => {
         try { return [draftEffects.readBatchHistory(run.handle.runId, deps.projectId, commits)] }
         catch (error) {
           if (isLedgerUnreadable(error)) return []
@@ -1919,6 +1932,20 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         }
       }
       return repository.hasActiveRunForModel(modelId, pendingRunIds)
+    },
+    hasInFlightRunForModel: (modelId: string): boolean => {
+      if (closed || !deps.database.open) return false
+      const pendingRunIds: string[] = []
+      for (const key of pending.keys()) {
+        try {
+          const parsed = JSON.parse(key) as unknown
+          const runId = Array.isArray(parsed) && typeof parsed[0] === 'string' ? parsed[0] : undefined
+          if (runId) pendingRunIds.push(runId)
+        } catch {
+          continue
+        }
+      }
+      return repository.hasInFlightRunForModel(modelId, pendingRunIds)
     },
     suspendForProjectClose: () => {
       preparations.clear()
