@@ -39,6 +39,8 @@ import { buildRecoveryEntries, EMPTY_RECOVERY_SOURCES, type ReviewEntry } from '
 import { buildReviewCycleRecheckReport } from '../../../src/shared/review-cycle'
 import rewrites from '../../../src/shared/__tests__/fixtures/revision-final-start.json'
 import { shown } from '../../../src/i18n/__tests__/shown-locale'
+import { BUILTIN_EXPRESSION_CONSTRAINT_KEYS, renderExpressionConstraintBlock } from '../../../src/shared/expression-constraints'
+import { getBuiltinPromptTemplate } from '../../../src/services/builtin-prompt-templates'
 
 vi.mock('../../database', () => ({ getProjectDb: vi.fn(), getCurrentProjectPath: vi.fn(() => null) }))
 let legacyApp = false
@@ -65,6 +67,9 @@ const cleanup: (() => void)[] = []
 afterEach(() => { legacyApp = false; legacyThreadCoverage = false; for (const dispose of cleanup.splice(0)) dispose(); vi.restoreAllMocks(); vi.unstubAllGlobals(); useProjectStore.setState({ currentProject: null }) })
 const prose = '林岚走进北塔，灯火照亮了石阶。'.repeat(20)
 const revisedProse = prose.replace('灯火', '月光')
+const defaultExpressionConstraintsText = renderExpressionConstraintBlock(
+  BUILTIN_EXPRESSION_CONSTRAINT_KEYS.map(key => getBuiltinPromptTemplate(key, 'zh-CN')!.content), 'zh-CN',
+)
 const report = JSON.stringify({ summary: '检查完成', items: [{ category: '表达', severity: 'warning', description: '补充动作细节', quote: '林岚走进北塔' }] })
 const materialDecision = (prompt: string): NonNullable<BeginGenerationRequest['materialDecision']> => ({
   version: 1, verdict: 'admitted', promptHash: textHash(prompt),
@@ -87,7 +92,8 @@ function fixture(dispatch?: GenerationRunServiceDependencies['dispatch'] | 'prov
   const loadModel = (id: string) => id === model.id ? removed ? null : model : id === 'revision-model'
     ? { ...model, id, modelName: 'gpt-4.1-mini', maxTokens: 1024 } : null
   const spy = vi.fn<GenerationRunServiceDependencies['dispatch']>(typeof dispatch === 'function' ? dispatch : (async (_request, options) => { options.onVisible({ kind: 'delta', text: report }); return { finishReason: 'stop', usage: null } }))
-  const deps = { db, projectStorageRoot: root, globalDataRoot: root, readBuiltinPrompt: () => '冻结的合成提示词' }
+  const deps = { db, projectStorageRoot: root, globalDataRoot: root, readBuiltinPrompt: () => '冻结的合成提示词',
+    readBuiltinExpressionConstraints: (language: 'zh-CN' | 'en-US') => BUILTIN_EXPRESSION_CONSTRAINT_KEYS.map(key => getBuiltinPromptTemplate(key, language)!) }
   const live: { listener?: (payload: unknown) => void } = {}
   const makeOwner = (epoch: string) => createMainGenerationOwner({ database: db, projectId: 'project', epoch, assertCurrent: () => {}, leases: new ModelExecutionLeaseRegistry({ loadModel }), loadModel, ...(dispatch === 'provider' ? {} : { dispatch: spy }), onSnapshot: snapshot => live.listener?.(snapshot),
     buildBinding: (selection, modelReceipt, policy) => buildGenerationSourceBinding(deps, { ...selection, projectId: 'project', epoch, modelReceipt, policy, outputContract: generationOutputContract(selection) }).binding,
@@ -100,7 +106,8 @@ function fixture(dispatch?: GenerationRunServiceDependencies['dispatch'] | 'prov
     const prepared = prepare(operation), begin = selection(prepared), view = owner.begin(begin)
     const prompt = '检查冻结正文'
     owner.bindMaterialDecision(view.handle, materialDecision(prompt))
-    const result = await owner.execute({ handle: view.handle, invocationNonce: 'request', task: { purpose: operation, output: begin.output, messages: [{ role: 'user', content: prompt }] } })
+    const result = await owner.execute({ handle: view.handle, invocationNonce: 'request', task: { purpose: operation, expressionConstraintsText: operation === 'review-chapter' ? '' : defaultExpressionConstraintsText,
+      output: begin.output, messages: [{ role: 'user', content: prompt }] } })
     const artifact = result.run.artifacts.at(-1)!
     return { contextId: prepared.contextId, handle: view.handle, artifact: { artifactId: artifact.artifactId, revision: artifact.revision, textHash: artifact.textHash } }
   }
@@ -811,7 +818,7 @@ describe('review and revision generation through the actual owner and SQLite', (
       coverage: { required: 1, included: 1, complete: true },
       included: [{ sourceId: `review:confirmed:${confirmation.id}`, revision: confirmation.id, contentHash: textHash(brief),
         category: 'author', required: true, units: Buffer.byteLength(brief) }] })
-    await f.owner.execute({ handle: view.handle, invocationNonce: 'fix-1', task: { purpose: 'refine-from-review', output: 'structured-data', messages: [{ role: 'user', content: prompt }] } })
+    await f.owner.execute({ handle: view.handle, invocationNonce: 'fix-1', task: { purpose: 'refine-from-review', expressionConstraintsText: defaultExpressionConstraintsText, output: 'structured-data', messages: [{ role: 'user', content: prompt }] } })
     expect(f.db.prepare('SELECT COUNT(*) FROM generation_attempts').pluck().get()).toBe(2)
     expect(f.db.prepare('SELECT COUNT(DISTINCT root_action_id) FROM generation_runs').pluck().get()).toBe(1)
     const candidate = f.owner.read(view.handle).candidates![0]
@@ -847,7 +854,7 @@ describe('review and revision generation through the actual owner and SQLite', (
         revision: confirmation.id, contentHash: textHash(brief), category: 'author', required: true,
         units: Buffer.byteLength(brief) }] })
     await f.owner.execute({ handle: view.handle, invocationNonce: 'confirmed-cycle-run',
-      task: { purpose: 'refine-from-review', output: 'structured-data', messages: [{ role: 'user', content: prompt }] } })
+      task: { purpose: 'refine-from-review', expressionConstraintsText: defaultExpressionConstraintsText, output: 'structured-data', messages: [{ role: 'user', content: prompt }] } })
     const candidate = f.owner.read(view.handle).candidates![0]
     const commit = { contextId: prepared.contextId, handle: view.handle,
       artifact: { artifactId: candidate.artifactId, revision: candidate.revision, textHash: candidate.textHash } }
@@ -938,7 +945,7 @@ describe('review and revision generation through the actual owner and SQLite', (
         revision: confirmation.id, contentHash: textHash(brief), category: 'author', required: true,
         units: Buffer.byteLength(brief) }] })
     await f.owner.execute({ handle: revisionView.handle, invocationNonce: 'revision-run',
-      task: { purpose: 'refine-from-review', output: 'structured-data', messages: [{ role: 'user', content: '修稿' }] } })
+      task: { purpose: 'refine-from-review', expressionConstraintsText: defaultExpressionConstraintsText, output: 'structured-data', messages: [{ role: 'user', content: '修稿' }] } })
     const revisionArtifact = f.owner.read(revisionView.handle).candidates![0]!
     const savedRevision = f.owner.commitRevision({ contextId: revisionPrepared.contextId, handle: revisionView.handle,
       artifact: { artifactId: revisionArtifact.artifactId, revision: revisionArtifact.revision, textHash: revisionArtifact.textHash } })
@@ -1030,7 +1037,7 @@ describe('review and revision generation through the actual owner and SQLite', (
         revision: confirmation.id, contentHash: textHash(brief), category: 'author', required: true,
         units: Buffer.byteLength(brief) }] })
     await f.owner.execute({ handle: revisionView.handle, invocationNonce: 'revision-run',
-      task: { purpose: 'refine-from-review', output: 'structured-data', messages: [{ role: 'user', content: revisionPrompt }] } })
+      task: { purpose: 'refine-from-review', expressionConstraintsText: defaultExpressionConstraintsText, output: 'structured-data', messages: [{ role: 'user', content: revisionPrompt }] } })
     const revisionArtifact = f.owner.read(revisionView.handle).candidates![0]!
     const savedRevision = f.owner.commitRevision({ contextId: revisionPrepared.contextId, handle: revisionView.handle,
       artifact: { artifactId: revisionArtifact.artifactId, revision: revisionArtifact.revision, textHash: revisionArtifact.textHash } })
@@ -1202,7 +1209,7 @@ describe('review and revision generation through the actual owner and SQLite', (
         revision: confirmation.id, contentHash: textHash(brief), category: 'author', required: true,
         units: Buffer.byteLength(brief) }] })
     await f.owner.execute({ handle: revisionView.handle, invocationNonce: 'revision-run',
-      task: { purpose: 'refine-from-review', output: 'structured-data', messages: [{ role: 'user', content: revisionPrompt }] } })
+      task: { purpose: 'refine-from-review', expressionConstraintsText: defaultExpressionConstraintsText, output: 'structured-data', messages: [{ role: 'user', content: revisionPrompt }] } })
     const revisionArtifact = f.owner.read(revisionView.handle).candidates![0]!
     const savedRevision = f.owner.commitRevision({ contextId: revisionPrepared.contextId, handle: revisionView.handle,
       artifact: { artifactId: revisionArtifact.artifactId, revision: revisionArtifact.revision, textHash: revisionArtifact.textHash } })
@@ -1316,7 +1323,8 @@ describe('review and revision generation through the actual owner and SQLite', (
     const composition = f.owner.composeVisible(request.handle, [request.artifact.artifactId], textHash(revisedProse), 'visible-append-v1')
     const commit = { contextId: request.contextId, handle: request.handle, expectedCompositionHash: composition.textHash }
     const saved = f.owner.commitRevision(commit)
-    const task = { purpose: 'refine-draft', output: 'visible-text' as const, messages: [{ role: 'user' as const, content: '检查冻结正文' }] }
+    const task = { purpose: 'refine-draft', expressionConstraintsText: defaultExpressionConstraintsText,
+      output: 'visible-text' as const, messages: [{ role: 'user' as const, content: '检查冻结正文' }] }
     await expect(f.owner.execute({ handle: request.handle, invocationNonce: 'new-request', task })).rejects.toThrow('GENERATION_REVIEW_ALREADY_SAVED')
     await expect(f.owner.execute({ handle: request.handle, invocationNonce: 'request', task })).resolves.toBeDefined()
     expect(f.spy).toHaveBeenCalledTimes(1)
@@ -1333,7 +1341,7 @@ describe('review and revision generation through the actual owner and SQLite', (
   })
   it('cannot switch a saved composition to another already generated artifact', async () => {
     const f = fixture(async (_request, options) => { options.onVisible({ kind: 'delta', text: revisedProse }); return { finishReason: 'stop', usage: null } }), request = await f.run('refine-draft')
-    const second = await f.owner.execute({ handle: request.handle, invocationNonce: 'second-before-save', task: { purpose: 'refine-draft', output: 'visible-text', messages: [{ role: 'user', content: '另一候选' }] } })
+    const second = await f.owner.execute({ handle: request.handle, invocationNonce: 'second-before-save', task: { purpose: 'refine-draft', expressionConstraintsText: defaultExpressionConstraintsText, output: 'visible-text', messages: [{ role: 'user', content: '另一候选' }] } })
     const secondId = second.run.artifacts.at(-1)!.artifactId
     expect(secondId).not.toBe(request.artifact.artifactId)
     const composition = f.owner.composeVisible(request.handle, [request.artifact.artifactId], textHash(revisedProse), 'visible-append-v1')
@@ -1824,7 +1832,7 @@ describe('修稿停下之后再点一次（#1300）', () => {
     expect(() => s.owner.acknowledgeReviewRevisionNoop(view.handle)).toThrow('GENERATION_REVIEW_COMMIT_INVALID')
     s.f.spy.mockImplementationOnce(async (_req, opts) => { opts.onVisible({ kind: 'delta', text: partialPatch }); return { finishReason: 'stop', usage: null } })
     const exec = await s.owner.execute({ handle: view.handle, invocationNonce: 'partial-skip-1',
-      task: { purpose: 'refine-from-review', output: 'structured-data', messages: [{ role: 'user', content: '按段修' }] } })
+      task: { purpose: 'refine-from-review', expressionConstraintsText: defaultExpressionConstraintsText, output: 'structured-data', messages: [{ role: 'user', content: '按段修' }] } })
     expect(() => s.owner.acknowledgeReviewRevisionNoop(view.handle)).toThrow('GENERATION_REVIEW_COMMIT_INVALID')
     const art = exec.run.artifacts.at(-1)!
     const savedRev = s.owner.commitRevision({ contextId: prepared.contextId, handle: view.handle,
