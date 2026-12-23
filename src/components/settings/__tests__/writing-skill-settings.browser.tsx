@@ -348,4 +348,66 @@ describe('writing skill settings', () => {
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('skills:uninstall-user', 'legacy-dir'))
     expect(invoke).not.toHaveBeenCalledWith('skills:uninstall-user', 'frontmatter-alias')
   })
+
+  it('marks a language-mismatched skill as incompatible in the library when a book is open and compatible when no book is open (#1442)', async () => {
+    await act(async () => root?.unmount())
+    useLocaleStore.setState({ locale: 'zh-CN' })
+    useProjectStore.setState({
+      currentProject: {
+        id: 'zh-book',
+        name: '中文小说',
+        path: 'C:/novels/zh-book',
+        sessionLease: 'zh-book-lease',
+        novelConfig: { writingLanguage: 'zh-CN' },
+      } as never,
+    })
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'skills:list-user') {
+        return [
+          {
+            name: 'english-only',
+            baseDir: 'managed://skills/english-only',
+            filePath: 'managed://skills/english-only/SKILL.md',
+            content: '---\nname: english-only\ndescription: English prose polish\nlanguage: en-US\n---\nPolish English prose.',
+          },
+          {
+            name: 'damaged-en',
+            baseDir: 'managed://skills/damaged-en',
+            filePath: 'managed://skills/damaged-en/SKILL.md',
+            content: '---\nname: damaged-en\ndescription: Damaged English bundle\nlanguage: en-US\n---\nFollow references/voice.md.',
+            bundle: { status: 'damaged' },
+          },
+        ]
+      }
+      return ipcResult(channel)
+    })
+    root = createRoot(container!)
+    await act(async () => root?.render(<SkillSettings />))
+    await vi.waitFor(() => expect(container?.querySelector('button[aria-label="卸载 english-only"]')).not.toBeNull())
+
+    expect(container?.querySelector('option[value="user:english-only"]')).toBeNull()
+
+    const findCard = (label: string) => {
+      const button = container?.querySelector(`button[aria-label="卸载 ${label}"]`)
+      return button?.parentElement ?? null
+    }
+
+    const englishCard = findCard('english-only')
+    expect(englishCard?.textContent).toContain('不兼容')
+    expect(englishCard?.textContent).not.toContain('已损坏')
+    expect(englishCard?.textContent).toContain('目标语言与当前作品写作语言不匹配')
+    expect(englishCard?.querySelector('.text-\\[var\\(--warn\\)\\]')?.textContent).toBe('不兼容')
+
+    const damagedCard = findCard('damaged-en')
+    expect(damagedCard?.textContent).toContain('已损坏')
+    expect(damagedCard?.textContent).toContain('安装的附带文件缺失或已被改动，请卸载后重新导入；目标语言与当前作品写作语言不匹配')
+
+    await act(async () => useProjectStore.setState({ currentProject: null }))
+    await vi.waitFor(() => expect(findCard('english-only')?.textContent).toContain('兼容'))
+    expect(findCard('english-only')?.textContent).not.toContain('不兼容')
+    expect(findCard('english-only')?.textContent).not.toContain('目标语言与当前作品写作语言不匹配')
+    expect(findCard('english-only')?.querySelector('.text-\\[var\\(--ok\\)\\]')?.textContent).toBe('兼容')
+    expect(findCard('damaged-en')?.textContent).toContain('已损坏')
+    expect(findCard('damaged-en')?.textContent).not.toContain('目标语言与当前作品写作语言不匹配')
+  })
 })

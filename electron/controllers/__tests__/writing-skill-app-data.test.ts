@@ -585,4 +585,56 @@ Keep concrete action.`)))
     expect(fs.existsSync(invalidDir)).toBe(false)
     await expect(handler('skills:uninstall-user')({}, '../prompts')).resolves.toMatchObject({ success: false })
   })
+
+  it.runIf(caseInsensitiveFileSystem)(
+    'refuses to uninstall a user skill via a case-mismatched directory alias (#1442)',
+    async () => {
+      await inspectThenInstall()
+      const spacedDir = path.join(velaHome, 'skills', 'my skill')
+      fs.mkdirSync(spacedDir, { recursive: true })
+      fs.writeFileSync(path.join(spacedDir, 'SKILL.md'), '---\nname: spaced\n---\nKeep action concrete.', 'utf8')
+
+      await expect(handler('skills:uninstall-user')({}, 'SAFE-PROSE')).resolves.toMatchObject({
+        success: false,
+        error: expect.stringMatching(/skill name|名称/iu),
+      })
+      expect(fs.existsSync(path.join(velaHome, 'skills', 'safe-prose', 'SKILL.md'))).toBe(true)
+
+      await expect(handler('skills:uninstall-user')({}, 'MY SKILL')).resolves.toMatchObject({
+        success: false,
+        error: expect.stringMatching(/skill name|名称/iu),
+      })
+      expect(fs.existsSync(path.join(spacedDir, 'SKILL.md'))).toBe(true)
+
+      await expect(handler('skills:uninstall-user')({}, 'my skill')).resolves.toEqual({ success: true })
+      expect(fs.existsSync(spacedDir)).toBe(false)
+    },
+  )
+
+  it('refuses to uninstall when canonical directory basename differs from requested name (#1442)', async () => {
+    await inspectThenInstall()
+    const realTarget = path.join(velaHome, 'skills', 'safe-prose')
+    const realExists = fs.existsSync
+    const realLstat = fs.lstatSync
+    const realRealpath = fs.realpathSync.native
+
+    vi.spyOn(fs, 'existsSync').mockImplementation((target: fs.PathLike) => {
+      if (String(target).endsWith(`${path.sep}safe-prose.`)) return realExists(realTarget)
+      return realExists(target)
+    })
+    vi.spyOn(fs, 'lstatSync').mockImplementation(((target: fs.PathLike, options?: fs.StatSyncOptions) => {
+      if (String(target).endsWith(`${path.sep}safe-prose.`)) return realLstat(realTarget, options as never)
+      return realLstat(target, options as never)
+    }) as typeof fs.lstatSync)
+    vi.spyOn(fs.realpathSync, 'native').mockImplementation(((target: fs.PathLike, options?: fs.EncodingOption) => {
+      if (String(target).endsWith(`${path.sep}safe-prose.`)) return realRealpath(realTarget, options as never)
+      return realRealpath(target, options as never)
+    }) as typeof fs.realpathSync.native)
+
+    await expect(handler('skills:uninstall-user')({}, 'safe-prose.')).resolves.toMatchObject({
+      success: false,
+      error: expect.stringMatching(/skill name|名称/iu),
+    })
+    expect(realExists(path.join(realTarget, 'SKILL.md'))).toBe(true)
+  })
 })
