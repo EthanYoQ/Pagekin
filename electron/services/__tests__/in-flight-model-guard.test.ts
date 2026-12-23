@@ -47,8 +47,7 @@ import { generationOutputContract, type BeginGenerationRequest } from '../../../
 import type { ModelProfile } from '../../../src/shared/ipc-channels'
 import { GenerationRunRepository, textHash } from '../../repositories/generation-run-repository'
 import { buildGenerationSourceBinding, rebuildGenerationSourceBinding } from '../generation-source-binding'
-import * as mainGenerationOwnerModule from '../main-generation-owner'
-import { createMainGenerationOwner } from '../main-generation-owner'
+import { createMainGenerationOwner, parsePendingRunKey } from '../main-generation-owner'
 import { readMainGenerationPolicy } from '../main-generation-plan'
 import { ModelExecutionLeaseRegistry } from '../model-execution-lease'
 import type { GenerationRunServiceDependencies } from '../generation-run-service'
@@ -343,15 +342,13 @@ describe('精确在途模型删除门禁 (#1425)', () => {
   })
 
   it('共用 pending 键解析函数对非法 JSON 键失败安全，且 activeRunSummaries 准确区分在途与空闲租约', async () => {
-    const parsePendingRunKey = (mainGenerationOwnerModule as { parsePendingRunKey?: (key: unknown) => string | undefined }).parsePendingRunKey
-    expect(typeof parsePendingRunKey).toBe('function')
-    expect(parsePendingRunKey!(JSON.stringify(['run-42', 'nonce-1']))).toBe('run-42')
-    expect(parsePendingRunKey!('{corrupt-json')).toBeUndefined()
-    expect(parsePendingRunKey!('123')).toBeUndefined()
-    expect(parsePendingRunKey!('[]')).toBeUndefined()
-    expect(parsePendingRunKey!('[null,"nonce"]')).toBeUndefined()
-    expect(parsePendingRunKey!('["","nonce"]')).toBeUndefined()
-    expect(parsePendingRunKey!(null)).toBeUndefined()
+    expect(parsePendingRunKey(JSON.stringify(['run-42', 'nonce-1']))).toBe('run-42')
+    expect(parsePendingRunKey('{corrupt-json')).toBeUndefined()
+    expect(parsePendingRunKey('123')).toBeUndefined()
+    expect(parsePendingRunKey('[]')).toBeUndefined()
+    expect(parsePendingRunKey('[null,"nonce"]')).toBeUndefined()
+    expect(parsePendingRunKey('["","nonce"]')).toBeUndefined()
+    expect(parsePendingRunKey(null)).toBeUndefined()
 
     let releaseDispatch!: () => void
     const dispatched = new Promise<void>(resolve => { releaseDispatch = resolve })

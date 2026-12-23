@@ -1929,7 +1929,7 @@ describe('恢复前的审稿：主按钮直接是重新审稿（#702）', () => 
     expect(notice.element().closest('.stage-ch-notices')).not.toBeNull()
   })
 
-  it('动作条「重新复查」启动失败后直接定稿：顶部旧报错横幅与侧页提示一并清除', async () => {
+  it('动作条「重新复查」启动失败后直接定稿：顶部旧报错横幅与侧页提示一并清除，且侧页不摆「重新复查」', async () => {
     const { draft } = await openFollowUpPending(false)
     const reply = backend.invoke.getMockImplementation()!
     backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
@@ -1947,6 +1947,41 @@ describe('恢复前的审稿：主按钮直接是重新审稿（#702）', () => 
     expect(page.getByText('虚拟资源不存在或无法读取', { exact: true }).elements()).toEqual([])
 
     await openReport()
+    expect(page.getByText('虚拟资源不存在或无法读取', { exact: true }).elements()).toEqual([])
+    expect(page.getByRole('button', { name: '重新复查' }).elements()).toEqual([])
+  })
+
+  it('动作条「重新复查」启动失败后 followUpState 脱离可重试态：侧页与顶部均无残留报错，后续回到可复查态也不重现', async () => {
+    const { review } = await openFollowUpPending(false)
+    const reply = backend.invoke.getMockImplementation()!
+    backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:draft-get-full') return null
+      return reply(channel, ...args)
+    })
+
+    await click('重新复查')
+    await expect.element(page.getByText('虚拟资源不存在或无法读取', { exact: true })).toBeVisible()
+
+    backend.invoke.mockImplementation(reply)
+    await act(async () => {
+      useWorkflowStore.setState({
+        history: [{
+          id: `follow-up-unavailable-${review.id}`,
+          followUpCycleId: `cycle-${review.id}`,
+          status: 'failed',
+          failure: { code: 'GENERATION_REVIEW_FOLLOW_UP_UNAVAILABLE' },
+        } as never],
+      })
+    })
+    await vi.waitFor(() => expect(chapterHint()).toBe('这次合并之后又合并过，不再复查它。'))
+    expect(page.getByText('虚拟资源不存在或无法读取', { exact: true }).elements()).toEqual([])
+
+    await openReport()
+    expect(page.getByText('虚拟资源不存在或无法读取', { exact: true }).elements()).toEqual([])
+    expect(page.getByRole('button', { name: '重新复查' }).elements()).toEqual([])
+
+    await act(async () => { useWorkflowStore.setState({ history: [] }) })
+    await vi.waitFor(() => expect(chapterHint()).toBe('还没复查。'))
     expect(page.getByText('虚拟资源不存在或无法读取', { exact: true }).elements()).toEqual([])
   })
 
