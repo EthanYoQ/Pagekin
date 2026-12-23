@@ -690,7 +690,6 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         reconciliationInjected = userPrompt !== null && textHash(userPrompt) !== materialDecision.promptHash
       }
     }
-    // The manifest freezes disk-read constraints; the renderer catalog can still hold an older resolved block.
     const frozenConstraints = run.binding.sourceManifest.expressionConstraints as { text?: string } | undefined
     if (task.purpose === materialOperation && EXPRESSION_CONSTRAINT_OPERATIONS.includes(materialOperation)
         && pruneEmptyOptionalPromptSections(task.expressionConstraintsText ?? '')

@@ -50,6 +50,8 @@ import { textKnowledgeQuery } from '../../../src/shared/knowledge-query'
 import type { KnowledgeMaterialRole } from '../../../src/shared/knowledge-document-role'
 import { addChunks, getConnection, writeKnowledgeCopy } from '../../vector-store'
 import { knowledgeSourceId, type KnowledgePassage } from '../../../src/shared/generation-knowledge'
+import { BUILTIN_EXPRESSION_CONSTRAINT_KEYS, renderExpressionConstraintBlock } from '../../../src/shared/expression-constraints'
+import { getBuiltinPromptTemplate } from '../../../src/services/builtin-prompt-templates'
 
 const model: ModelProfile = { id: 'fixture', name: '合成模型', provider: 'openai', protocol: 'openai', modelName: 'gpt-4.1',
   baseUrl: 'https://api.openai.com/v1', apiKey: 'synthetic-only', maxTokens: 1024, temperature: 0.7, purposes: ['generation'] }
@@ -58,6 +60,9 @@ let root: string, session: ProjectSessionContext
 let openedProject: ReturnType<typeof projectAccess.createProject>
 const request: BeginGenerationRequest = { operation: 'draft', uiActionNonce: 'click', modelId: 'fixture',
   selectedDraftIds: [], selectedFinalizedDraftIds: [], promptKeys: ['first_chapter_draft'], skillStages: [], output: 'visible-text' }
+const defaultExpressionConstraintsText = renderExpressionConstraintBlock(
+  BUILTIN_EXPRESSION_CONSTRAINT_KEYS.map(key => getBuiltinPromptTemplate(key, 'zh-CN')!.content), 'zh-CN',
+)
 const materialDecision = (prompt = '合成初始提示词', used: readonly KnowledgePassage[] = []): NonNullable<BeginGenerationRequest['materialDecision']> => ({
   version: 1, verdict: 'admitted', promptHash: textHash(prompt),
   capacity: { maxInputUnits: 18_000, methodVersion: 'utf8-bytes-v1', admittedUnits: 12 + used.length },
@@ -136,7 +141,8 @@ describe('generation public IPC with actual project authority and SQLite', () =>
       await expect(ipc.invokeWithProjectSession(session, 'generation:bind-material-decision', { handle: run.handle,
         materialDecision: { ...decision, promptHash: textHash('被替换的提示词') } })).rejects.toThrow('IPC_HANDLER_FAILED'); expectLoggedCode('GENERATION_MATERIAL_DECISION_CONFLICT')
       const result = await ipc.invokeWithProjectSession(session, 'generation:execute', { handle: run.handle, invocationNonce: `实际请求:${op}`, task: {
-        purpose: op, output: isStructuredOp(op) ? 'structured-data' : 'visible-text', messages: [{ role: 'user', content: prompt }],
+        purpose: op, expressionConstraintsText: op === 'review-chapter' ? '' : defaultExpressionConstraintsText,
+        output: isStructuredOp(op) ? 'structured-data' : 'visible-text', messages: [{ role: 'user', content: prompt }],
       } })
       return { run, artifact: result.run.artifacts.at(-1)! }
     }
@@ -414,7 +420,7 @@ describe('generation public IPC with actual project authority and SQLite', () =>
       selectedBlueprintChapterNumbers: [3, 4, 5, 6, 7, 8], preparationId, materialDecision: materialDecision(prompt, used) }
     const write = async () => {
       const run = await invoke('generation:begin', selection)
-      const result = await invoke('generation:execute', { handle: run.handle, invocationNonce: '正文', task: { purpose: 'chapter-draft', output: 'visible-text', messages: [{ role: 'user', content: prompt }] } })
+      const result = await invoke('generation:execute', { handle: run.handle, invocationNonce: '正文', task: { purpose: 'chapter-draft', expressionConstraintsText: defaultExpressionConstraintsText, output: 'visible-text', messages: [{ role: 'user', content: prompt }] } })
       await invoke('generation:compose-visible', run.handle, [result.run.artifacts[0].artifactId], textHash(result.outcome.content), 'draft-visible-v1')
       const save = Object.assign(() => invoke('generation:commit-draft', { handle: save.handle, expectedCompositionHash: textHash(result.outcome.content), chapterNumber: 3, source: 'write' }), { handle: run.handle })
       return save
@@ -553,7 +559,7 @@ describe('generation public IPC with actual project authority and SQLite', () =>
         let mainSide: Promise<unknown> | undefined
         context.requestMainGenerationCancellation = async () => { mainSide = inWindow(run.handle) }
         const executing = ipc.invokeWithProjectSession(session, 'generation:execute', { handle: run.handle, invocationNonce: '正文',
-          task: { purpose: 'chapter-draft', output: 'visible-text', messages: [{ role: 'user', content: '合成初始提示词' }] } })
+          task: { purpose: 'chapter-draft', expressionConstraintsText: defaultExpressionConstraintsText, output: 'visible-text', messages: [{ role: 'user', content: '合成初始提示词' }] } })
         useWorkflowStore.getState().cancelWorkflow('取消窗口')
         await mainSide
         release()
@@ -574,7 +580,7 @@ describe('generation public IPC with actual project authority and SQLite', () =>
     expect(view).toMatchObject({ status: 'cancelled', ledger: { physicalRequests: 0, blockedCode: null } })
     expect(fetch).not.toHaveBeenCalled()
     await expect(invoke('generation:execute', { handle: run.handle, invocationNonce: '取消后再发',
-      task: { purpose: 'chapter-draft', output: 'visible-text', messages: [{ role: 'user', content: '合成初始提示词' }] } }))
+      task: { purpose: 'chapter-draft', expressionConstraintsText: defaultExpressionConstraintsText, output: 'visible-text', messages: [{ role: 'user', content: '合成初始提示词' }] } }))
       .rejects.toThrow('GENERATION_ACTION_CANCELLED')
   })
   it('取消窗口里生成根被真实阻断（没有取消）：运行照常记失败，带原错误码', async () => {
@@ -724,7 +730,7 @@ describe('generation public IPC with actual project authority and SQLite', () =>
     stream('林岚沿旧城门走向灯塔。')
     const { selection } = await prepareDraft()
     const run = await invoke('generation:begin', selection)
-    const result = await invoke('generation:execute', { handle: run.handle, invocationNonce: '正文', task: { purpose: 'chapter-draft',
+    const result = await invoke('generation:execute', { handle: run.handle, invocationNonce: '正文', task: { purpose: 'chapter-draft', expressionConstraintsText: defaultExpressionConstraintsText,
       output: 'visible-text', messages: [{ role: 'user', content: '合成初始提示词' }] } })
     await invoke('generation:compose-visible', run.handle, [result.run.artifacts[0].artifactId], textHash(result.outcome.content), 'draft-visible-v1')
     const commit = { handle: run.handle, expectedCompositionHash: textHash(result.outcome.content), chapterNumber: 1, source: 'write' as const }
@@ -742,7 +748,7 @@ describe('generation public IPC with actual project authority and SQLite', () =>
     const prompt = '保留灯塔设定，继续故事。'
     selection.materialDecision = materialDecision(prompt)
     const run = await invoke('generation:begin', selection)
-    const result = await invoke('generation:execute', { handle: run.handle, invocationNonce: '正文', task: { purpose: 'chapter-draft', output: 'visible-text', messages: [{ role: 'user', content: prompt }] } })
+    const result = await invoke('generation:execute', { handle: run.handle, invocationNonce: '正文', task: { purpose: 'chapter-draft', expressionConstraintsText: defaultExpressionConstraintsText, output: 'visible-text', messages: [{ role: 'user', content: prompt }] } })
     await invoke('generation:compose-visible', run.handle, [result.run.artifacts[0].artifactId], textHash(result.outcome.content), 'draft-visible-v1')
     const commit = { handle: run.handle, expectedCompositionHash: textHash(result.outcome.content), chapterNumber: 1, source: 'write' as const }
     const saved = await invoke('generation:commit-draft', commit)
@@ -764,7 +770,7 @@ describe('generation public IPC with actual project authority and SQLite', () =>
     const fetch = stream('林岚沿旧城门走向灯塔。')
     const { selection } = await prepareDraft()
     const run = await invoke('generation:begin', selection)
-    const execution = { handle: run.handle, invocationNonce: '正文', task: { purpose: 'chapter-draft',
+    const execution = { handle: run.handle, invocationNonce: '正文', task: { purpose: 'chapter-draft', expressionConstraintsText: defaultExpressionConstraintsText,
       output: 'visible-text' as const, messages: [{ role: 'user' as const, content: '合成初始提示词' }] } }
     const result = await invoke('generation:execute', execution)
     await invoke('generation:compose-visible', run.handle, [result.run.artifacts[0].artifactId], textHash(result.outcome.content), 'draft-visible-v1')
@@ -792,7 +798,7 @@ describe('generation public IPC with actual project authority and SQLite', () =>
     const prompt = '根据资料继续故事。'
     selection.materialDecision = materialDecision(prompt, preparation.knowledgeSnapshot.passages)
     const run = await invoke('generation:begin', selection)
-    const result = await invoke('generation:execute', { handle: run.handle, invocationNonce: '正文', task: { purpose: 'chapter-draft', output: 'visible-text', messages: [{ role: 'user', content: prompt }] } })
+    const result = await invoke('generation:execute', { handle: run.handle, invocationNonce: '正文', task: { purpose: 'chapter-draft', expressionConstraintsText: defaultExpressionConstraintsText, output: 'visible-text', messages: [{ role: 'user', content: prompt }] } })
     await invoke('generation:compose-visible', run.handle, [result.run.artifacts[0].artifactId], textHash(result.outcome.content), 'draft-visible-v1')
     const lance = await import('@lancedb/lancedb')
     const connection = await lance.connect(path.join(getProjectDataRoot(session.projectPath), 'lancedb'))

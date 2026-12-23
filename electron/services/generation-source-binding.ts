@@ -598,7 +598,6 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
                 if (!parsePromptKey(key)) fail('GENERATION_ASSET_ID_INVALID');
                 files.push({ scope, root, relative: `prompts/${entry.name}`, key });
             }
-            // Loaders drop a legacy diagnostic when a valid same-language override exists in the same scope.
             for (const candidate of legacy) {
                 const bytes = trackBlankLegacy ? observe(root, candidate.relative, true) : readFile(root, candidate.relative, true);
                 const canonical = files.find(file => file.scope === scope && file.key === candidate.key);
@@ -611,7 +610,6 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
         }
         return files.sort((left, right) => compareCodeUnit(`${left.scope}:${left.relative}`, `${right.scope}:${right.relative}`));
     };
-    // Only the first discovery adds legacy blank bytes to observed assets; the closing call checks for drift.
     const observedExpressionConstraintFiles = expressionConstraintEligible ? expressionConstraintFiles(true) : [];
     let expressionConstraints: ExpressionConstraintSnapshot | undefined;
     if (expressionConstraintEligible) {
