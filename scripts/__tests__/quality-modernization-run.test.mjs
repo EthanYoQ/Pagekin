@@ -335,7 +335,7 @@ test('post-UI baseline uses its native review projection, persisted AI-only conf
       completeWithLease: async request => { requests.push(request); return { content: response, finishReason } }, closeModelExecution: async () => {},
     }) }
     const params = () => ({ context: { runId: 'native-test', projectPath: directory, projectSession: session, writingLanguage: 'zh-CN', uiLocale: 'zh-CN',
-      data: {}, cancelled: false }, callbacks: { log() {}, setProgress() {}, appendText() {} }, step: { id: 'review', title: 'review' } })
+      writingSkills: {}, data: {}, cancelled: false }, callbacks: { log() {}, setProgress() {}, appendText() {} }, step: { id: 'review', title: 'review' } })
     const frozenGoals = native.freezeChapterGoals(1, blueprint.keyEvents)
     assert.deepEqual(frozenGoals.items.map(item => item.id), ['ch1:keyEvents:1'])
     response = JSON.stringify({ summary: '正常首审', items: [{ category: '表达', severity: 'pass', description: '保持原稿' }],
@@ -816,7 +816,7 @@ test.for([
       return owner.commitReview({ contextId: preparedNext.contextId, handle: next.handle,
         artifact: { artifactId: artifact.artifactId, revision: artifact.revision, textHash: artifact.textHash } }).content }
     await command.generateAndCommit(preparedNext, { context: { mainGenerationRunHandle: next.handle, projectPath: directory, projectSession: { projectId: 'project', leaseId: 'epoch', projectPath: directory },
-      writingLanguage: 'zh-CN', uiLocale: 'zh-CN' }, callbacks: { log() {}, appendText() {} } })
+      writingLanguage: 'zh-CN', uiLocale: 'zh-CN', writingSkills: {} }, callbacks: { log() {}, appendText() {} } })
     assert.equal(calls, 4 + Number(Boolean(lengthRecovery)) + (formal ? 2 : 0))
     assert.equal(ReviewRepository.getFull(db.prepare('SELECT MAX(id) FROM reviews').pluck().get(), db).sourceDraft.chapterNumber, 2)
   } finally { owner?.suspendForProjectClose(); db.close(); fs.rmSync(directory, { recursive: true, force: true }) }

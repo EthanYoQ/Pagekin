@@ -54,14 +54,20 @@ type WorkflowLLMOptions = {
   writingSkillStage?: WritingSkillStage
 }
 
+function assertWritingSkillSnapshot(
+  context: WorkflowContext | undefined,
+): asserts context is WorkflowContext & { writingSkills: NonNullable<WorkflowContext['writingSkills']> } {
+  if (!context || context.writingSkills === undefined) {
+    throw new Error('WRITING_SKILL_SNAPSHOT_REQUIRED')
+  }
+}
+
 export function injectWritingSkillIntoTask(
   task: GenerationTask,
   context: WorkflowContext,
   stage: WritingSkillStage,
 ): { task: GenerationTask; skillName?: string } {
-  if (context.writingSkills === undefined) {
-    throw new Error('WRITING_SKILL_SNAPSHOT_REQUIRED')
-  }
+  assertWritingSkillSnapshot(context)
   const skill = context.writingSkills[stage]
   if (!skill) return { task }
   const userMessageIndex = task.messages.findIndex(message => message.role === 'user')
@@ -111,9 +117,7 @@ export function injectWritingSkillIntoSession(
   context: WorkflowContext,
   stage: WritingSkillStage,
 ): GenerationSession {
-  if (context.writingSkills === undefined) {
-    throw new Error('WRITING_SKILL_SNAPSHOT_REQUIRED')
-  }
+  assertWritingSkillSnapshot(context)
   return {
     complete: (task, options) => session.complete(
       injectWritingSkillIntoTask(task, context, stage).task,
@@ -465,12 +469,11 @@ export abstract class BaseWorkflowCommand<TResult = string> {
         ],
         ...(options?.promptBudget ? { promptBudget: options.promptBudget } : {}),
       }
-      if (writingSkillStage && !context) {
-        throw new Error('WRITING_SKILL_SNAPSHOT_REQUIRED')
+      let injection: ReturnType<typeof injectWritingSkillIntoTask> = { task: baseTask }
+      if (writingSkillStage) {
+        assertWritingSkillSnapshot(context)
+        injection = injectWritingSkillIntoTask(baseTask, context, writingSkillStage)
       }
-      const injection = writingSkillStage && context
-        ? injectWritingSkillIntoTask(baseTask, context, writingSkillStage)
-        : { task: baseTask }
       if (injection.skillName && writingSkillStage && !execution.loggedWritingSkillStages.has(writingSkillStage)) {
         execution.loggedWritingSkillStages.add(writingSkillStage)
         callbacks.log(workflowUiText(

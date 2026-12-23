@@ -593,8 +593,7 @@ export default function SkillSettings() {
               skill,
               projectLocked ? undefined : writingLanguage,
             )
-            const effectiveCompatible = skill.writingSkill.compatible
-              && (projectLocked || writingSkillSupportsLanguage(skill.writingSkill.metadata.language, writingLanguage))
+            const effectiveCompatible = skill.writingSkill.compatible && compatibilityReasons.length === 0
             const damaged = compatibilityReasons.includes('bundle-damaged')
             let statusLabel = text('不兼容', 'Incompatible', '非対応')
             if (effectiveCompatible) statusLabel = text('兼容', 'Compatible', '対応')

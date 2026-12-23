@@ -155,10 +155,8 @@ describe('BaseWorkflowCommand writing skill injection', () => {
 
     const complete = vi.fn()
     const session = { budget: {}, complete } as unknown as GenerationSession
-    expect(() => {
-      const injected = injectWritingSkillIntoSession(session, missingSnapshotContext, 'planning')
-      return injected.complete(baseTask)
-    }).toThrow(/^WRITING_SKILL_SNAPSHOT_REQUIRED$/u)
+    expect(() => injectWritingSkillIntoSession(session, missingSnapshotContext, 'planning'))
+      .toThrow(/^WRITING_SKILL_SNAPSHOT_REQUIRED$/u)
     expect(complete).not.toHaveBeenCalled()
 
     const emptySnapshotResult = injectWritingSkillIntoTask(

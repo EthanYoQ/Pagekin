@@ -46,7 +46,7 @@ it.each([['人物设定.txt'], ['foo.txt'], ['人物设定.txt', '人物设定.t
     })
     vi.stubGlobal('window', { aiNovelAPI: { invoke, on: vi.fn(() => () => {}) } })
     await expect(new ExtractPlanningMaterialCharactersCommand(materials).execute({ step: {},
-      context: { runId: '资料动作', projectPath: root, projectSession: session, writingLanguage: 'zh-CN', uiLocale: 'zh-CN', interfaceLocale: shown('zh-CN'), data: {}, cancelled: false },
+      context: { runId: '资料动作', projectPath: root, projectSession: session, writingLanguage: 'zh-CN', uiLocale: 'zh-CN', interfaceLocale: shown('zh-CN'), writingSkills: {}, data: {}, cancelled: false },
       callbacks: { log: vi.fn(), appendText: vi.fn(), setProgress: vi.fn() },
     })).rejects.toThrow('真实来源绑定完成')
     expect(invoke).toHaveBeenCalledOnce()
