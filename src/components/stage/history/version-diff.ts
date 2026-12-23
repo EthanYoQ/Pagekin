@@ -1,4 +1,5 @@
 import { diff_match_patch, DIFF_DELETE, DIFF_EQUAL, DIFF_INSERT } from 'diff-match-patch'
+import { collectDraftUnitSpans } from '../../../shared/draft-units'
 
 export type DiffKind = 'same' | 'added' | 'removed'
 
@@ -18,7 +19,6 @@ export interface ProseDiff {
 
 const KIND: Record<number, DiffKind> = { [DIFF_INSERT]: 'added', [DIFF_DELETE]: 'removed' }
 const MAX_ENCODED_PARAGRAPHS = 0xd7ff
-const DRAFT_UNIT_SPAN_PATTERN = /\p{Script=Han}|(?:(?!\p{Script=Han})\p{L})(?:(?!\p{Script=Han})[\p{L}\p{M}])*(?:['’](?:(?!\p{Script=Han})\p{L})(?:(?!\p{Script=Han})[\p{L}\p{M}])*)*|[^\s\p{P}\p{S}]/gu
 
 interface EqualRun {
   oldStart: number
@@ -85,15 +85,6 @@ function countChangedParagraphs(older: string, current: string, engine: Instance
     }
   }
   return changed + Math.max(removedInHunk, addedInHunk)
-}
-
-function collectDraftUnitSpans(normalizedText: string): Array<readonly [number, number]> {
-  const spans: Array<readonly [number, number]> = []
-  for (const match of normalizedText.matchAll(DRAFT_UNIT_SPAN_PATTERN)) {
-    const start = match.index ?? 0
-    spans.push([start, start + match[0].length])
-  }
-  return spans
 }
 
 function collectEqualRuns(diffs: ReadonlyArray<readonly [number, string]>): EqualRun[] {

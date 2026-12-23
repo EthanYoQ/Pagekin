@@ -764,7 +764,7 @@ export function useReviewChecklist({
 
   return {
     items, authorGuidance, setAuthorGuidance, confirmed, editingChecklist, setEditingChecklist,
-    checklistError, setChecklistError, confirming, processing, rechecking,
+    checklistError, setChecklistError, confirming, processing, rechecking, canRetryFollowUp,
     recheckMessage: canRetryFollowUp ? recheckMessage : null,
     summary, goalReview, reportRead, canManageChecklist, cycle, followUp,
     updateItem, markOpen, removeItem, addAuthorItem, confirmChecklist, startConfirmedRevision, retryFollowUp,
