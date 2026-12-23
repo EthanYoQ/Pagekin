@@ -88,7 +88,6 @@ class SkillRegistryImpl {
       const entries = await ipc.invoke('skills:list-user')
       for (const entry of entries) {
         const skill = parseSkillMd(entry.content, entry.name, 'user', entry.baseDir, entry.filePath, undefined, entry.bundle)
-        if (!skill) continue
         target.set(skill.skillId, skill)
         count++
       }
@@ -168,10 +167,8 @@ class SkillRegistryImpl {
           skillFile,
           projectSession,
         )
-        if (skill) {
-          target.set(skill.skillId, skill)
-          count++
-        }
+        target.set(skill.skillId, skill)
+        count++
       })
       if (outcome === 'project-changed') return count
     }
@@ -236,7 +233,7 @@ export function parseSkillMd(
   filePath: string,
   projectSession?: ProjectSessionContext,
   bundle: InstalledWritingSkillBundle = { status: 'none' },
-): LoadedSkill | null {
+): LoadedSkill {
   const rawWritingSkill = inspectInstalledWritingSkill(raw, bundle, directoryName)
   const validDirectoryName = source === 'builtin' || isValidWritingSkillDirectoryName(directoryName)
   const writingSkill: WritingSkillInspection = validDirectoryName

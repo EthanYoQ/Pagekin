@@ -100,6 +100,20 @@ function languageMismatchError(
   })
 }
 
+export function writingSkillCompatibilityReasons(
+  skill: Pick<LoadedSkill, 'writingSkill'>,
+  writingLanguage?: WritingLanguage,
+): WritingSkillCompatibilityReason[] {
+  const reasons = new Set<WritingSkillCompatibilityReason>(skill.writingSkill.reasons)
+  if (
+    writingLanguage !== undefined
+    && !writingSkillSupportsLanguage(skill.writingSkill.metadata.language, writingLanguage)
+  ) {
+    reasons.add('language-mismatch')
+  }
+  return [...reasons]
+}
+
 export function evaluateWritingSkillBinding(
   skillId: string,
   writingLanguage: WritingLanguage,
@@ -126,16 +140,13 @@ export function evaluateWritingSkillBinding(
     resolvedViaLegacyFrontmatter = true
   }
 
-  const reasons = new Set<WritingSkillCompatibilityReason>(skill.writingSkill.reasons)
-  if (!writingSkillSupportsLanguage(skill.writingSkill.metadata.language, writingLanguage)) {
-    reasons.add('language-mismatch')
-  }
-  if (!skill.writingSkill.compatible || reasons.size > 0) {
+  const reasons = writingSkillCompatibilityReasons(skill, writingLanguage)
+  if (!skill.writingSkill.compatible || reasons.length > 0) {
     return {
       status: 'incompatible',
       boundId: skillId,
       skill,
-      reasons: [...reasons],
+      reasons,
       resolvedViaLegacyFrontmatter,
     }
   }

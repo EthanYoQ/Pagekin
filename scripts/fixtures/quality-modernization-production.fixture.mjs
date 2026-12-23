@@ -1781,7 +1781,7 @@ test('isolated production commands persist the selected phase operations', async
       if (aiReviewedDraft && ['refine', 'final-review'].includes(operationKind) && aiReviewedDraft.selectedCount === 0) continue
       const acceptedPrevious = ['draft', 'review', 'final-review'].includes(operationKind) ? await readAcceptedPredecessor() : null
       currentContext = { runId: randomUUID(), projectPath: project.rootPath, projectSession: session, writingLanguage: 'zh-CN',
-        uiLocale: 'zh-CN', generationModelId: model.id, data: { architecture: authorityText, existingBlueprints: [] }, cancelled: false }
+        uiLocale: 'zh-CN', generationModelId: model.id, writingSkills: {}, data: { architecture: authorityText, existingBlueprints: [] }, cancelled: false }
       const planningBefore = planningRun ? { core: await invoke('db:project-core-get', project.rootPath, session),
         blueprints: db.prepare('SELECT * FROM blueprints ORDER BY chapter_number').all() } : null
       if (planningRun) {

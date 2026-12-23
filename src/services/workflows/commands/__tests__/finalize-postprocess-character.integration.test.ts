@@ -365,6 +365,7 @@ beforeEach(() => {
     projectSession: { projectId: 'test', leaseId: 'lease-test', projectPath },
     writingLanguage: 'en-US',
     uiLocale: 'en-US', interfaceLocale: shown('en-US'),
+    writingSkills: {},
     data: {},
     cancelled: false,
   }

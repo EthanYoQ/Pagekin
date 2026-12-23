@@ -27,6 +27,7 @@ const context: WorkflowContext = {
   projectSession,
   writingLanguage: 'zh-CN',
   uiLocale: 'zh-CN', interfaceLocale: shown('zh-CN'),
+  writingSkills: {},
   data: {},
   cancelled: false,
 }

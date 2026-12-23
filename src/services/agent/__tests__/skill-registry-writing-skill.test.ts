@@ -76,7 +76,7 @@ describe('writing skill registry identity and tool exposure', () => {
       'user',
       'managed://skills/previous-user-skill',
       'managed://skills/previous-user-skill/SKILL.md',
-    )!
+    )
     skillRegistry.clear()
     skillRegistry.register(previous)
     invoke

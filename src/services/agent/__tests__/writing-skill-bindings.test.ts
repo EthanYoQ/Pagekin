@@ -283,4 +283,37 @@ describe('writing skill project bindings', () => {
     const snapshot = await freezeWritingSkillsSnapshot(session, bookLanguage, ['drafting'])
     expect(snapshot.drafting?.skillId).toBe('user:matching-skill')
   })
+
+  it('computes effective compatibility reasons with optional project writing language (#1442)', async () => {
+    const { parseSkillMd } = await import('../skill-registry')
+    const { writingSkillCompatibilityReasons } = await import('../writing-skill-bindings')
+
+    const enOnlySkill = parseSkillMd(
+      '---\nname: english-only\ndescription: English prose\nlanguage: en-US\n---\nKeep prose concrete.',
+      'english-only',
+      'user',
+      'managed://skills/english-only',
+      'managed://skills/english-only/SKILL.md',
+    )
+    const enScriptSkill = parseSkillMd(
+      '---\nname: english-script\ndescription: English script\nlanguage: en-US\n---\nRun scripts/lint.py first.',
+      'english-script',
+      'user',
+      'managed://skills/english-script',
+      'managed://skills/english-script/SKILL.md',
+    )
+    const bilingualSkill = parseSkillMd(
+      '---\nname: dual-lang\ndescription: Bilingual prose\nlanguage: bilingual\n---\nKeep prose concrete.',
+      'dual-lang',
+      'user',
+      'managed://skills/dual-lang',
+      'managed://skills/dual-lang/SKILL.md',
+    )
+
+    expect(writingSkillCompatibilityReasons(enOnlySkill)).toEqual([])
+    expect(writingSkillCompatibilityReasons(enOnlySkill, 'en-US')).toEqual([])
+    expect(writingSkillCompatibilityReasons(enOnlySkill, 'zh-CN')).toEqual(['language-mismatch'])
+    expect(writingSkillCompatibilityReasons(enScriptSkill, 'zh-CN')).toEqual(['script-dependency', 'language-mismatch'])
+    expect(writingSkillCompatibilityReasons(bilingualSkill, 'zh-CN')).toEqual([])
+  })
 })

@@ -24,6 +24,7 @@ import {
   evaluateWritingSkillBinding,
   loadWritingSkillBindings,
   saveWritingSkillBinding,
+  writingSkillCompatibilityReasons,
   type WritingSkillBindingEvaluation,
 } from '../../services/agent/writing-skill-bindings'
 import { Button } from '../ui/Button'
@@ -154,17 +155,25 @@ function diagnoseStageBinding(
     )
     if (invalidDirectoryMatches.length === 1) {
       const skill = invalidDirectoryMatches[0]
-      const reasons = new Set<WritingSkillCompatibilityReason>(skill.writingSkill.reasons)
-      if (!writingSkillSupportsLanguage(skill.writingSkill.metadata.language, writingLanguage)) {
-        reasons.add('language-mismatch')
+      return {
+        status: 'incompatible',
+        boundId,
+        skill,
+        reasons: writingSkillCompatibilityReasons(skill, writingLanguage),
+        resolvedViaLegacyFrontmatter: true,
       }
-      return { status: 'incompatible', boundId, skill, reasons: [...reasons], resolvedViaLegacyFrontmatter: true }
     }
     if (invalidDirectoryMatches.length > 1) {
       return { status: 'ambiguous', boundId, candidates: invalidDirectoryMatches }
     }
   }
   return evaluation
+}
+
+function stageSelectValue(diagnosis: StageBindingDiagnosis): string {
+  if (diagnosis.status === 'valid') return diagnosis.skill.skillId
+  if (diagnosis.status === 'unbound') return ''
+  return diagnosis.boundId
 }
 
 function brokenBindingLabel(diagnosis: BrokenStageBindingDiagnosis, text: LocalizedText): string {
@@ -265,6 +274,7 @@ function CandidateCard({ candidate, busy, onInstall }: {
 export default function SkillSettings() {
   const text = useLocaleStore(state => state.text)
   const project = useProjectStore(state => state.currentProject)
+  const projectLocked = !project
   const projectSession = useMemo(() => projectSessionContextFromProject(project), [project])
   const writingLanguage = resolveWritingLanguage(project?.novelConfig?.writingLanguage)
   const [skills, setSkills] = useState<LoadedSkill[]>([])
@@ -511,11 +521,7 @@ export default function SkillSettings() {
             {WRITING_SKILL_STAGES.map(stage => {
               const diagnosis = stageDiagnoses[stage]
               const broken = diagnosis.status !== 'unbound' && diagnosis.status !== 'valid'
-              const selectValue = diagnosis.status === 'valid'
-                ? diagnosis.skill.skillId
-                : diagnosis.status === 'unbound'
-                  ? ''
-                  : diagnosis.boundId
+              const selectValue = stageSelectValue(diagnosis)
               return (
                 <div key={stage} className="space-y-1.5">
                   <label className="block space-y-1 text-xs text-[var(--ink-2)]">
@@ -583,9 +589,14 @@ export default function SkillSettings() {
               const diagnosis = stageDiagnoses[stage]
               return diagnosis.status === 'valid' && diagnosis.skill.skillId === skill.skillId
             })
-            const damaged = skill.writingSkill.reasons.includes('bundle-damaged')
+            const compatibilityReasons = writingSkillCompatibilityReasons(
+              skill,
+              projectLocked ? undefined : writingLanguage,
+            )
+            const effectiveCompatible = skill.writingSkill.compatible && compatibilityReasons.length === 0
+            const damaged = compatibilityReasons.includes('bundle-damaged')
             let statusLabel = text('不兼容', 'Incompatible', '非対応')
-            if (skill.writingSkill.compatible) statusLabel = text('兼容', 'Compatible', '対応')
+            if (effectiveCompatible) statusLabel = text('兼容', 'Compatible', '対応')
             else if (damaged) statusLabel = text('已损坏', 'Damaged', '破損')
             return (
               <div key={skill.skillId} className="flex items-start gap-3 rounded-[var(--radius-panel)] border border-[var(--rule)] bg-[var(--paper)] px-4 py-3">
@@ -595,14 +606,14 @@ export default function SkillSettings() {
                     <span className="rounded-full bg-[var(--sunken)] px-2 py-0.5 text-[0.68rem] text-[var(--ink-3)]">
                       {text(SOURCE_COPY[skill.source][0], SOURCE_COPY[skill.source][1], SOURCE_COPY[skill.source][2])}
                     </span>
-                    <span className={`text-[0.68rem] ${skill.writingSkill.compatible ? 'text-[var(--ok)]' : 'text-[var(--warn)]'}`}>
+                    <span className={`text-[0.68rem] ${effectiveCompatible ? 'text-[var(--ok)]' : 'text-[var(--warn)]'}`}>
                       {statusLabel}
                     </span>
                   </div>
                   <p className="mt-1 text-xs leading-5 text-[var(--ink-3)]">{localizedSkillDescription(skill, text)}</p>
-                  {!skill.writingSkill.compatible && skill.writingSkill.reasons.length > 0 && (
+                  {!effectiveCompatible && compatibilityReasons.length > 0 && (
                     <p className="mt-1 text-xs leading-5 text-[var(--warn)]">
-                      {formatCompatibilityReasons(skill.writingSkill.reasons, text)}
+                      {formatCompatibilityReasons(compatibilityReasons, text)}
                     </p>
                   )}
                   <div className="mt-1 flex flex-wrap gap-x-4 text-[0.7rem] text-[var(--ink-2)]">

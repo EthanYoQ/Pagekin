@@ -128,4 +128,42 @@ describe('BaseWorkflowCommand writing skill injection', () => {
     })
     expect(callbacks.log).toHaveBeenCalledWith(expect.stringContaining('Scene craft'))
   })
+
+  it('requires an initialized writingSkills snapshot at injectWritingSkillIntoTask and injectWritingSkillIntoSession entry (#1442)', async () => {
+    const { injectWritingSkillIntoSession, injectWritingSkillIntoTask } = await import('../base-command')
+    const baseTask: GenerationTask = {
+      purpose: 'chapter-draft',
+      output: 'visible-text',
+      messages: [
+        { role: 'system', content: 'SYSTEM' },
+        { role: 'user', content: 'USER PROMPT' },
+      ],
+    }
+    const missingSnapshotContext = {
+      runId: 'missing-snapshot-run',
+      projectPath: 'C:/novels/project',
+      projectSession: { projectId: 'project', projectPath: 'C:/novels/project', leaseId: 'lease' },
+      writingLanguage: 'zh-CN' as const,
+      uiLocale: 'zh-CN' as const,
+      interfaceLocale: shown('zh-CN'),
+      data: {},
+      cancelled: false,
+    }
+
+    expect(() => injectWritingSkillIntoTask(baseTask, missingSnapshotContext, 'drafting'))
+      .toThrow(/^WRITING_SKILL_SNAPSHOT_REQUIRED$/u)
+
+    const complete = vi.fn()
+    const session = { budget: {}, complete } as unknown as GenerationSession
+    expect(() => injectWritingSkillIntoSession(session, missingSnapshotContext, 'planning'))
+      .toThrow(/^WRITING_SKILL_SNAPSHOT_REQUIRED$/u)
+    expect(complete).not.toHaveBeenCalled()
+
+    const emptySnapshotResult = injectWritingSkillIntoTask(
+      baseTask,
+      { ...missingSnapshotContext, writingSkills: Object.freeze({}) },
+      'drafting',
+    )
+    expect(emptySnapshotResult).toEqual({ task: baseTask })
+  })
 })

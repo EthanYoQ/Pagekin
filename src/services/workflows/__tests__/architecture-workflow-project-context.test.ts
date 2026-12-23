@@ -116,7 +116,7 @@ describe('architecture workflow project context', () => {
     selectedSteps.splice(0)
     synopsisRange.to = 200
     const context = { runId: 'architecture-run', projectPath: projectSession.projectPath, projectSession,
-      writingLanguage: 'zh-CN' as const, uiLocale: 'zh-CN' as const, interfaceLocale: shown('zh-CN'), data: {}, cancelled: false }
+      writingLanguage: 'zh-CN' as const, uiLocale: 'zh-CN' as const, interfaceLocale: shown('zh-CN'), writingSkills: {}, data: {}, cancelled: false }
     const callbacks = { log: vi.fn(), setProgress: vi.fn(), appendText: vi.fn() }
     await expect(workflow.steps[0].executor({ id: 'premise', name: { key: 'chapter.draft' }, status: 'running', logs: [] }, context, callbacks)).rejects.toThrow('captured-first-begin')
     expect(begins[0].operation).toBe('generate-core-seed')
