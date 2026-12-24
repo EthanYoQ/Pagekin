@@ -588,9 +588,10 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
     expect(summariesSeen[1]).toContain('作者在运行途中保存的新前提')
   })
 
-  it('uses Japanese workflow title, progress logs, and completion copy when interfaceLocale is ja-JP', async () => {
+  it('keeps workflow run records in en-US while rendering author error notes in Japanese when interfaceLocale is ja-JP', async () => {
     useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: 'en-US' })
     const saved = new Set<number>()
+    let draftStatus: 'finalized' | 'draft' = 'finalized'
     mockInvokeWithSession.mockImplementation(async (_session: unknown, channel: string) => {
       if (channel === 'db:project-core-get') {
         return { genre: '悬疑', premise: '霧港時計塔の秘密' }
@@ -617,7 +618,7 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
           chapterNumber: 2,
           chapterTitle: '潮風',
           version: 1,
-          status: 'finalized',
+          status: draftStatus,
           content: '第2章の本文。',
           wordCount: 500,
         }
@@ -630,9 +631,9 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
     })
 
     const definition = createFinalizedBlueprintInferenceWorkflow(PROJECT_PATH, PROJECT_SESSION)
-    expect(definition.title).toBe('ブループリントのない定稿章のブループリントを推定')
+    expect(definition.title).toBe('Infer blueprints for finalized chapters without one')
     expect(definition.uiLocale).toBe('en-US')
-    expect(definition.onComplete?.message).toBe('ブループリントのない定稿章の推定が完了しました。')
+    expect(definition.onComplete?.message).toBe('Missing blueprints for finalized chapters have been inferred.')
 
     const jaContext: WorkflowContext = {
       ...createRunContext(),
@@ -644,14 +645,31 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
       jaContext,
       callbacks,
     )
-    expect(callbacks.log).toHaveBeenCalledWith('ブループリントのない定稿済みの 1 章を 1 回に分けて推定します...')
-    expect(result).toBe('1 章の不足ブループリントを補完しました')
+    expect(callbacks.log).toHaveBeenCalledWith('Inferring missing blueprints for 1 finalized chapter across 1 batch...')
+    expect(result).toBe('Inferred 1 missing chapter blueprint')
 
     const emptyResult = await definition.steps[0]!.executor(
       { id: 'step-ja-2', name: definition.steps[0]!.name, status: 'running', logs: [] },
       jaContext,
       callbacks,
     )
-    expect(emptyResult).toBe('すべての定稿章にブループリントがあります')
+    expect(emptyResult).toBe('All finalized chapters already have blueprints')
+
+    saved.clear()
+    draftStatus = 'draft'
+    await expect(
+      definition.steps[0]!.executor(
+        { id: 'step-ja-changed', name: definition.steps[0]!.name, status: 'running', logs: [] },
+        jaContext,
+        callbacks,
+      ),
+    ).rejects.toThrow('推定中に定稿章が変更されました。ダイアログを開き直してもう一度お試しください。')
+
+    expect(() =>
+      createFinalizedBlueprintInferenceWorkflow(PROJECT_PATH, {
+        ...PROJECT_SESSION,
+        leaseId: 'stale-lease',
+      }),
+    ).toThrow('作品が切り替わったため、ブループリントの推定を開始できませんでした。')
   })
 })

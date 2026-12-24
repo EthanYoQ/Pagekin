@@ -2590,7 +2590,7 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
     }
   })
 
-  it('日文界面下待补章节摘要与启动的工作流标题使用日文文案', async () => {
+  it('日文界面下弹窗显示日文摘要，启动的工作流运行文案保持 en-US 且遵循 activeInterfaceLocale', async () => {
     const startWorkflowSpy = vi.fn<(definition: unknown) => Promise<string>>(async () => 'infer-run-ja')
     useWorkflowStore.setState({
       activeRuns: [],
@@ -2620,12 +2620,19 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
       await expect.element(dialog).not.toHaveTextContent('3 chapters')
       await expect.element(dialog).toHaveTextContent('「规划 128K」の上限に合わせて最大3章ずつ分割')
 
-      await act(async () => dialog.getByRole('button', { name: '推定を開始' }).click())
+      await act(async () => useLocaleStore.setState({ locale: 'zh-CN' }))
+      const zhDialog = page.getByRole('dialog', { name: '为缺蓝图的定稿章反推蓝图' })
+      await expect.element(zhDialog).toHaveTextContent('共 3 章：第 2、4、5 章')
+      await expect.element(zhDialog).not.toHaveTextContent('全3章')
+
+      await act(async () => useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: 'en-US' }))
+      const restoredJaDialog = page.getByRole('dialog', { name: '定稿章の不足ブループリントを推定' })
+      await act(async () => restoredJaDialog.getByRole('button', { name: '推定を開始' }).click())
       await expect.element(page.getByRole('dialog', { name: '定稿章の不足ブループリントを推定' })).not.toBeInTheDocument()
       expect(startWorkflowSpy).toHaveBeenCalledOnce()
       expect(startWorkflowSpy.mock.calls[0]?.[0]).toMatchObject({
         type: 'finalized_blueprint_inference',
-        title: 'ブループリントのない定稿章のブループリントを推定',
+        title: 'Infer blueprints for finalized chapters without one',
         uiLocale: 'en-US',
       })
     } finally {

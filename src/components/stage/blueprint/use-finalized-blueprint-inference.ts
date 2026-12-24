@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { caughtFailure, failureText } from '../../../i18n/app-errors'
-import { copyLocale, errorLocaleForRun } from '../../../i18n/core'
+import { errorLocaleForRun } from '../../../i18n/core'
 import { loadFinalizedChaptersWithoutBlueprint } from '../../../services/finalized-blueprint-inference'
 import type { ChapterBlueprint } from '../../../services/workflows/directory-workflow'
 import { createFinalizedBlueprintInferenceWorkflow } from '../../../services/workflows/finalized-blueprint-inference-workflow'
@@ -187,18 +187,18 @@ export function useFinalizedBlueprintInference({
     if (!session || loading || chapters.length === 0) return
     if (!planningModelId || batchPlan.oversizedChapters.length > 0) return
     setLaunchError(null)
-    const frozenUiLocale = useLocaleStore.getState().interfaceLocale
+    const frozenLocale = useLocaleStore.getState().locale
     try {
       const workflow = createFinalizedBlueprintInferenceWorkflow(
         projectKey,
         session,
-        frozenUiLocale,
+        frozenLocale,
       )
       const conflict = useWorkflowStore.getState().getResourceConflict(workflow)
       if (conflict) {
         setLaunchError(
           failureText(
-            errorLocaleForRun(copyLocale(frozenUiLocale), currentInterfaceLocale()),
+            errorLocaleForRun(frozenLocale, currentInterfaceLocale()),
             workflowResourceConflict(conflict.title),
           ),
         )

@@ -1,8 +1,9 @@
 import type { ProjectCoreData } from '../../../electron/repositories/project-core-repository'
 import { authorError } from '../../i18n/app-errors'
-import { copyLocale, errorLocaleForRun, selectCopy } from '../../i18n/core'
-import type { InterfaceLocale } from '../../i18n/types'
+import { errorLocaleForRun, localize } from '../../i18n/core'
+import type { Locale } from '../../i18n/types'
 import { note } from '../../shared/failure'
+import { pluralEn } from '../../shared/plural-en'
 import {
   FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE,
   blueprintChapterOversizedNote,
@@ -112,9 +113,8 @@ function buildProjectCoreSummary(
 export function createFinalizedBlueprintInferenceWorkflow(
   expectedProjectPath: string,
   sourceProjectSession: ProjectSessionContext,
-  frozenUiLocale: InterfaceLocale = useLocaleStore.getState().interfaceLocale,
+  frozenUiLocale: Locale = useLocaleStore.getState().locale,
 ): WorkflowDefinition {
-  const runCopyLocale = copyLocale(frozenUiLocale)
   const projectAtStart = useProjectStore.getState().currentProject
   const currentProjectSession = projectSessionContextFromProject(projectAtStart)
   if (
@@ -123,20 +123,19 @@ export function createFinalizedBlueprintInferenceWorkflow(
     || !sameProjectPathKey(projectAtStart.path, expectedProjectPath)
     || !sameProjectSessionContext(sourceProjectSession, currentProjectSession)
   ) {
-    throw authorError(errorLocaleForRun(runCopyLocale, currentInterfaceLocale()), {
+    throw authorError(errorLocaleForRun(frozenUiLocale, currentInterfaceLocale()), {
       note: PROJECT_SWITCHED_BEFORE_START_NOTE,
     })
   }
   const projectSession = Object.freeze({ ...sourceProjectSession })
-  const text = (zh: string, en: string, ja: string) => selectCopy(frozenUiLocale, zh, en, ja)
 
   return {
     type: 'finalized_blueprint_inference',
-    uiLocale: runCopyLocale,
-    title: text(
+    uiLocale: frozenUiLocale,
+    title: localize(
+      frozenUiLocale,
       '为缺蓝图的定稿章反推蓝图',
       'Infer blueprints for finalized chapters without one',
-      'ブループリントのない定稿章のブループリントを推定',
     ),
     projectPath: expectedProjectPath,
     projectSession,
@@ -175,10 +174,10 @@ export function createFinalizedBlueprintInferenceWorkflow(
             session,
           )
           if (initialMissing.length === 0) {
-            const doneCopy = text(
+            const doneCopy = localize(
+              frozenUiLocale,
               '所有已定稿章节都已有蓝图',
               'All finalized chapters already have blueprints',
-              'すべての定稿章にブループリントがあります',
             )
             callbacks.log(doneCopy)
             callbacks.setProgress(100)
@@ -212,17 +211,17 @@ export function createFinalizedBlueprintInferenceWorkflow(
             })),
           )
 
-          callbacks.log(text(
+          callbacks.log(localize(
+            frozenUiLocale,
             `准备为 ${initialMissing.length} 章缺蓝图的定稿章分 ${planned.batches.length} 批反推蓝图...`,
-            `Inferring missing blueprints for ${initialMissing.length} finalized ${initialMissing.length === 1 ? 'chapter' : 'chapters'} across ${planned.batches.length} ${planned.batches.length === 1 ? 'batch' : 'batches'}...`,
-            `ブループリントのない定稿済みの ${initialMissing.length} 章を ${planned.batches.length} 回に分けて推定します...`,
+            `Inferring missing blueprints for ${initialMissing.length} finalized ${pluralEn(initialMissing.length, 'chapter')} across ${planned.batches.length} ${pluralEn(planned.batches.length, 'batch', 'batches')}...`,
           ))
           callbacks.setProgress(5)
 
           let inferredCount = 0
           for (let batchIndex = 0; batchIndex < planned.batches.length; batchIndex += 1) {
             if (context.cancelled || context.cancelRequested) {
-              throw new WorkflowCancelledError(text('工作流已取消', 'Workflow was cancelled.', 'ワークフローをキャンセルしました。'))
+              throw new WorkflowCancelledError(localize(frozenUiLocale, '工作流已取消', 'Workflow was cancelled.'))
             }
 
             let savedBlueprints = await ipc.invokeWithProjectSession(
@@ -255,7 +254,7 @@ export function createFinalizedBlueprintInferenceWorkflow(
 
             for (let subIndex = 0; subIndex < subPlan.batches.length; subIndex += 1) {
               if (context.cancelled || context.cancelRequested) {
-                throw new WorkflowCancelledError(text('工作流已取消', 'Workflow was cancelled.', 'ワークフローをキャンセルしました。'))
+                throw new WorkflowCancelledError(localize(frozenUiLocale, '工作流已取消', 'Workflow was cancelled.'))
               }
 
               const novelConfigSummary = await loadRequiredCoreSummary()
@@ -324,7 +323,7 @@ export function createFinalizedBlueprintInferenceWorkflow(
                 inferredCount += addedInSubBatch
               } catch (error) {
                 if (context.cancelled && isWorkflowCancellation(error)) {
-                  throw new WorkflowCancelledError(text('工作流已取消', 'Workflow was cancelled.', 'ワークフローをキャンセルしました。'))
+                  throw new WorkflowCancelledError(localize(frozenUiLocale, '工作流已取消', 'Workflow was cancelled.'))
                 }
                 throw error
               }
@@ -334,20 +333,20 @@ export function createFinalizedBlueprintInferenceWorkflow(
           }
 
           callbacks.setProgress(100)
-          return text(
+          return localize(
+            frozenUiLocale,
             `已补齐 ${inferredCount} 章蓝图`,
-            `Inferred ${inferredCount} missing chapter ${inferredCount === 1 ? 'blueprint' : 'blueprints'}`,
-            `${inferredCount} 章の不足ブループリントを補完しました`,
+            `Inferred ${inferredCount} missing chapter ${pluralEn(inferredCount, 'blueprint')}`,
           )
         },
       },
     ],
     onComplete: {
       mode: 'silent',
-      message: text(
+      message: localize(
+        frozenUiLocale,
         '缺蓝图的定稿章已反推完成。',
         'Missing blueprints for finalized chapters have been inferred.',
-        'ブループリントのない定稿章の推定が完了しました。',
       ),
     },
   }

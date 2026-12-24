@@ -2,7 +2,8 @@ import { RotateCcw, Sparkles, TriangleAlert } from 'lucide-react'
 import { useDraftUnits } from '../../../hooks/useDraftUnits'
 import { FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE } from '../../../shared/finalized-blueprint-inference'
 import { pluralEn } from '../../../shared/plural-en'
-import { useLocaleStore } from '../../../stores/locale-store'
+import type { InterfaceLocale } from '../../../i18n/types'
+import { activeInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
 import { Button } from '../../ui/Button'
 import { Notice } from '../../ui/Notice'
 import { InkDialog } from '../InkDialog'
@@ -12,7 +13,7 @@ const MAX_INLINE_CHAPTER_NUMBERS = 12
 
 function formatChapterNumberSummary(
   chapterNumbers: readonly number[],
-  locale: 'zh-CN' | 'en-US' | 'ja-JP',
+  locale: InterfaceLocale,
 ): string {
   const shown = chapterNumbers.slice(0, MAX_INLINE_CHAPTER_NUMBERS)
   const rest = chapterNumbers.length - shown.length
@@ -39,7 +40,7 @@ export default function InferFinalizedBlueprintsDialog({
 }: {
   inference: FinalizedBlueprintInferenceController
 }) {
-  const interfaceLocale = useLocaleStore(state => state.interfaceLocale)
+  const interfaceLocale = useLocaleStore(activeInterfaceLocale)
   const text = useLocaleStore(state => state.text)
   const draftUnits = useDraftUnits()
   const {

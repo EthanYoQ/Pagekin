@@ -415,9 +415,16 @@ describe('writing skill project bindings', () => {
     })
   })
 
-  it('normalizes NFD frontmatter names on invalid directories when diagnosing and clearing legacy bindings', async () => {
-    const { parseSkillMd } = await import('../skill-registry')
-    const { clearWritingSkillStageBindings, diagnoseStageBinding } = await import('../writing-skill-bindings')
+  it('unifies NFD legacy frontmatter resolution across evaluateWritingSkillBinding, diagnoseStageBinding, saveWritingSkillBinding, and freezeWritingSkillsSnapshot', async () => {
+    const { parseSkillMd, skillRegistry } = await import('../skill-registry')
+    const {
+      clearWritingSkillStageBindings,
+      diagnoseStageBinding,
+      evaluateWritingSkillBinding,
+      freezeWritingSkillsSnapshot,
+      saveWritingSkillBinding,
+      writingSkillCompatibilityReasons,
+    } = await import('../writing-skill-bindings')
 
     const nfdName = 'café'.normalize('NFD')
     const nfcBoundId = `user:${'café'.normalize('NFC')}`
@@ -435,20 +442,66 @@ describe('writing skill project bindings', () => {
       'managed://skills/bad$dir-2',
       'managed://skills/bad$dir-2/SKILL.md',
     )
+    const validDirSkill = parseSkillMd(
+      `---\nname: ${'café'.normalize('NFC')}\ndescription: Valid directory skill\nlanguage: bilingual\n---\nKeep prose vivid.`,
+      'good-dir',
+      'user',
+      'managed://skills/good-dir',
+      'managed://skills/good-dir/SKILL.md',
+    )
 
-    expect(diagnoseStageBinding(nfcBoundId, 'zh-CN', [invalidDirSkill])).toMatchObject({
+    expect(
+      writingSkillCompatibilityReasons({
+        source: 'user',
+        directoryName: 'bad$dir',
+        writingSkill: {
+          ...validDirSkill.writingSkill,
+          reasons: [],
+        },
+      }),
+    ).toContain('invalid-directory-name')
+
+    expect(diagnoseStageBinding(undefined, 'zh-CN', [invalidDirSkill])).toEqual({ status: 'unbound' })
+    expect(evaluateWritingSkillBinding(nfcBoundId, 'zh-CN', [invalidDirSkill])).toMatchObject({
       status: 'incompatible',
       boundId: nfcBoundId,
       skill: invalidDirSkill,
       reasons: expect.arrayContaining(['invalid-directory-name']),
       resolvedViaLegacyFrontmatter: true,
     })
+    expect(diagnoseStageBinding(nfcBoundId, 'zh-CN', [invalidDirSkill])).toEqual(
+      evaluateWritingSkillBinding(nfcBoundId, 'zh-CN', [invalidDirSkill]),
+    )
 
+    expect(evaluateWritingSkillBinding(nfcBoundId, 'zh-CN', [invalidDirSkill, duplicateInvalidDirSkill])).toEqual({
+      status: 'ambiguous',
+      boundId: nfcBoundId,
+      candidates: [invalidDirSkill, duplicateInvalidDirSkill],
+    })
     expect(diagnoseStageBinding(nfcBoundId, 'zh-CN', [invalidDirSkill, duplicateInvalidDirSkill])).toEqual({
       status: 'ambiguous',
       boundId: nfcBoundId,
       candidates: [invalidDirSkill, duplicateInvalidDirSkill],
     })
+
+    expect(evaluateWritingSkillBinding(nfcBoundId, 'zh-CN', [invalidDirSkill, validDirSkill])).toMatchObject({
+      status: 'valid',
+      boundId: nfcBoundId,
+      skill: validDirSkill,
+      resolvedViaLegacyFrontmatter: true,
+    })
+
+    invoke.mockResolvedValue([{
+      name: 'bad$dir',
+      baseDir: 'managed://skills/bad$dir',
+      filePath: 'managed://skills/bad$dir/SKILL.md',
+      content: `---\nname: ${nfdName}\ndescription: Legacy NFD skill\nlanguage: bilingual\n---\nKeep prose concrete.`,
+    }])
+    await skillRegistry.loadAll()
+
+    await expect(
+      saveWritingSkillBinding(session, 'drafting', nfcBoundId, undefined, undefined, 'zh-CN'),
+    ).rejects.toThrow(/incompatible/i)
 
     let persistedContent = JSON.stringify({
       version: 1,
@@ -466,6 +519,10 @@ describe('writing skill project bindings', () => {
       }
       throw new Error(`Unexpected IPC channel ${channel}`)
     })
+
+    await expect(
+      freezeWritingSkillsSnapshot(session, 'zh-CN', ['drafting']),
+    ).rejects.toThrow(/incompatible/i)
 
     const remaining = await clearWritingSkillStageBindings(
       session,
