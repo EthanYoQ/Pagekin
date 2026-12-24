@@ -45,6 +45,7 @@ import type { LegacyRosterGenerationContext } from '../../src/shared/legacy-rost
 import { captureLegacyRosterGenerationContext, legacyRosterGenerationTask } from './legacy-roster-generation-context';
 import { readPortableCurrentAuthority } from './portable-current-authority';
 import { currentCharacterProjection } from './current-character-projection';
+import { DraftRepository } from '../repositories/draft-repository';
 import { plotOutlinePolicy, plotOutlineExpected, plotOutlineConfirmedPrefix, type PlotOutlineSource } from '../../src/shared/plot-outline-contract';
 import { BLUEPRINT_BRIDGE_FIELDS } from '../../src/shared/blueprint-bridge-fields';
 export type SafeGenerationModelReceipt = Omit<ModelExecutionLeaseReceipt, 'leaseId' | 'createdAt' | 'expiresAt'>;
@@ -472,9 +473,19 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
                         content_snapshot: string;
                         content_revision: number;
                     } | undefined;
-                    if (row.status !== 'finalized' || latest !== id || !receipt?.finalization_id || receipt.chapter_number !== row.chapter_number || receipt.content_snapshot !== row.body || receipt.content_hash !== hash(row.body) || !Number.isSafeInteger(receipt.content_revision) || receipt.content_revision < 1)
+                    if (row.status !== 'finalized' || latest !== id)
                         fail('GENERATION_FINALIZED_SOURCE_NOT_CURRENT');
-                    add(`finalized:${id}:${receipt.finalization_id}`, receipt.content_revision, row.body, 'finalized-fact', 'explicit current finalized source');
+                    if (input.operation === 'infer-finalized-blueprints' && DraftRepository.hasOpenReopenDraft(deps.db, row.chapter_number))
+                        fail('GENERATION_FINALIZED_SOURCE_NOT_CURRENT');
+                    if (!receipt && input.operation === 'infer-finalized-blueprints') {
+                        const revision = Number.isSafeInteger(row.version) && row.version >= 1 ? row.version : 1;
+                        add(`finalized:${id}:legacy-finalized:${id}`, revision, row.body, 'finalized-fact', 'explicit current finalized source');
+                    }
+                    else {
+                        if (!receipt?.finalization_id || receipt.chapter_number !== row.chapter_number || receipt.content_snapshot !== row.body || receipt.content_hash !== hash(row.body) || !Number.isSafeInteger(receipt.content_revision) || receipt.content_revision < 1)
+                            fail('GENERATION_FINALIZED_SOURCE_NOT_CURRENT');
+                        add(`finalized:${id}:${receipt.finalization_id}`, receipt.content_revision, row.body, 'finalized-fact', 'explicit current finalized source');
+                    }
                 }
                 else {
                     const latest = deps.db.prepare(`SELECT id FROM drafts WHERE chapter_number=? AND status IN (${CURRENT_DRAFT_STATUS_SQL}) ORDER BY version DESC,id DESC LIMIT 1`).pluck().get(row.chapter_number);

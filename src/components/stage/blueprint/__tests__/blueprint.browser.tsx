@@ -7,6 +7,7 @@ import type { TrashedChapter } from '../../../../shared/chapter-deletion'
 import type { AuthoritativeChapterSequence } from '../../../../shared/chapter-sequence'
 import type { ContinuityNode } from '../../../../shared/character-continuity'
 import type { ConsistencyExemption } from '../../../../shared/consistency-preflight'
+import type { FinalizedChapterWithoutBlueprint } from '../../../../shared/finalized-blueprint-inference'
 import type { ProjectData } from '../../../../shared/ipc-channels'
 import { continuityCheckChapter, continuityFindingKey } from '../../../../shared/blueprint-continuity-check'
 import { globalEventBus } from '../../../../shared/event-bus'
@@ -20,6 +21,7 @@ import { useLLMStore } from '../../../../stores/llm-store'
 import { useLocaleStore } from '../../../../stores/locale-store'
 import { useStageStore } from '../../../../stores/navigation/stage-store'
 import { useProjectStore } from '../../../../stores/project-store'
+import { useWorkflowStore } from '../../../../stores/workflow-store'
 import RunSheet from '../../run/RunSheet'
 import StageBlueprint from '../StageBlueprint'
 
@@ -61,6 +63,7 @@ let exemptionsFail: boolean
 let exemptionWritesFail: boolean
 let projections: unknown[]
 let continuityNodes: ContinuityNode[]
+let finalizedWithoutBlueprint: FinalizedChapterWithoutBlueprint[]
 
 const BROKEN_NODE: ContinuityNode = {
   eventId: 'relation:add:line', subjectId: 'a', subjectName: '林岚', targetId: 'b', targetName: '守塔人', relationshipId: 'line', aspect: 'relation',
@@ -133,6 +136,7 @@ function installIpc() {
       authority = null
       return { success: true, outcome: 'restored', chapterNumber: 3, draftId: 30, finalizationId: 'fin-3', publicationStatus: 'published' }
     }
+    if (channel === 'db:finalized-chapters-without-blueprint') return finalizedWithoutBlueprint
     if (channel === 'db:draft-list-all') return []
     if (channel === 'db:blueprint-clear-all') {
       stored = []
@@ -196,6 +200,7 @@ beforeEach(async () => {
   exemptionWritesFail = false
   projections = []
   continuityNodes = [BROKEN_NODE]
+  finalizedWithoutBlueprint = []
   writableOverride.value = null
   useLocaleStore.setState({ locale: 'zh-CN' })
   useEditorStore.setState({ tabs: [], activeTabId: null, draftLedgers: {} })
@@ -2363,5 +2368,225 @@ describe('单章蓝图的字段直接可读（#702）', () => {
     await act(async () => page.getByRole('button', { name: /^2\D/ }).click())
     await expect.element(page.getByRole('region', { name: '第 2 章蓝图' })).toBeVisible()
     expect(scroller.scrollTop).toBe(0)
+  })
+})
+
+describe('为缺蓝图的定稿章反推蓝图', () => {
+  const originalLlm = useLLMStore.getState()
+  const originalWorkflow = useWorkflowStore.getState()
+
+  beforeEach(() => {
+    useLLMStore.setState({
+      models: [{
+        id: 'plan-128k',
+        name: '规划 128K',
+        provider: 'openai',
+        protocol: 'openai',
+        modelName: 'plan-128k',
+        apiKey: 'k',
+        baseUrl: 'https://api.openai.com/v1',
+        temperature: 0.3,
+        maxTokens: 8192,
+        purposes: ['generation'],
+        capabilities: { contextWindowTokens: 131_072, maxOutputTokens: 8192, reasoning: false, structuredOutput: true, usage: true },
+        capabilitySources: { contextWindowTokens: 'manual' },
+      }],
+      defaultModelId: 'plan-128k',
+      stageModelIds: { planning: 'plan-128k' },
+    })
+  })
+
+  afterEach(() => {
+    useLLMStore.setState(originalLlm)
+    useWorkflowStore.setState(originalWorkflow)
+  })
+
+  it('无缺蓝图定稿章时菜单项禁用且挂载不发额外 IPC；有缺章时启用，未保存蓝图草稿时禁用', async () => {
+    await renderPage()
+    expect(calls('db:finalized-chapters-without-blueprint')).toHaveLength(0)
+
+    await act(async () => page.getByRole('button', { name: '更多蓝图操作' }).click())
+    const disabledItem = page.getByRole('menuitem', { name: '为缺蓝图的定稿章反推蓝图…' })
+    await expect.element(disabledItem).toBeDisabled()
+    await userEvent.keyboard('{Escape}')
+
+    await act(async () => root?.unmount())
+    root = createRoot(container!)
+    stored = [blueprint(1, '旧港')]
+    nextChapter = 5
+    finalizedWithoutBlueprint = [2, 3, 4].map(chapterNumber => ({
+      draftId: 200 + chapterNumber,
+      chapterNumber,
+      title: `定稿名${chapterNumber}`,
+      wordCount: 3200,
+      contentBytes: 9600,
+      contentHash: String(chapterNumber).repeat(64),
+    }))
+    await renderPage()
+    expect(calls('db:finalized-chapters-without-blueprint')).toHaveLength(0)
+
+    await act(async () => page.getByRole('button', { name: '更多蓝图操作' }).click())
+    await expect.element(page.getByRole('menuitem', { name: '为缺蓝图的定稿章反推蓝图…' })).toBeEnabled()
+    await userEvent.keyboard('{Escape}')
+
+    await act(async () => page.getByRole('textbox', { name: '悬念钩子' }).fill('临时未保存改动'))
+    await act(async () => page.getByRole('button', { name: '更多蓝图操作' }).click())
+    await expect.element(page.getByRole('menuitem', { name: '为缺蓝图的定稿章反推蓝图…' })).toBeDisabled()
+  })
+
+  it('确认弹窗展示缺蓝图章号章名与按规划模型窗口动态计算的批次数，单章超上限时提醒并禁用开始，点击开始关闭弹窗并启动工作流', async () => {
+    const startWorkflowSpy = vi.fn<(definition: unknown) => Promise<string>>(async () => 'infer-run-1')
+    useWorkflowStore.setState({
+      activeRuns: [],
+      history: [],
+      startWorkflow: startWorkflowSpy as never,
+      getResourceConflict: (() => null) as never,
+    })
+
+    stored = [blueprint(1, '旧港')]
+    nextChapter = 5
+    finalizedWithoutBlueprint = [
+      { draftId: 202, chapterNumber: 2, title: '北堤夜潮', wordCount: 9000, contentBytes: 27_000, contentHash: '2'.repeat(64) },
+      { draftId: 203, chapterNumber: 3, title: '铜钥齿痕', wordCount: 9000, contentBytes: 27_000, contentHash: '3'.repeat(64) },
+      { draftId: 204, chapterNumber: 4, title: '雾钟停摆', wordCount: 9000, contentBytes: 27_000, contentHash: '4'.repeat(64) },
+    ]
+    await renderPage()
+
+    await act(async () => page.getByRole('button', { name: '更多蓝图操作' }).click())
+    await act(async () => page.getByRole('menuitem', { name: '为缺蓝图的定稿章反推蓝图…' }).click())
+
+    const dialog = page.getByRole('dialog', { name: '为缺蓝图的定稿章反推蓝图' })
+    await expect.element(dialog).toBeVisible()
+    await expect.element(dialog).toHaveTextContent('共 3 章：第 2、3、4 章')
+    await expect.element(dialog).toHaveTextContent('北堤夜潮')
+    await expect.element(dialog).toHaveTextContent('铜钥齿痕')
+    await expect.element(dialog).toHaveTextContent('雾钟停摆')
+    await expect.element(dialog).toHaveTextContent('预计分 1 批请求')
+    await expect.element(dialog).toHaveTextContent('不会覆盖')
+
+    await act(async () => {
+      useLLMStore.setState({
+        models: [{
+          id: 'plan-16k',
+          name: '规划 16K',
+          provider: 'openai',
+          protocol: 'openai',
+          modelName: 'plan-16k',
+          apiKey: 'k',
+          baseUrl: 'https://api.openai.com/v1',
+          temperature: 0.3,
+          maxTokens: 4096,
+          purposes: ['generation'],
+          capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+          capabilitySources: { contextWindowTokens: 'manual' },
+        }],
+        defaultModelId: 'plan-16k',
+        stageModelIds: { planning: 'plan-16k' },
+      })
+    })
+    await expect.element(dialog).toHaveTextContent('预计分 3 批请求')
+    await expect.element(dialog.getByRole('button', { name: '开始反推' })).toBeEnabled()
+
+    await act(async () => {
+      useLLMStore.setState({
+        models: [{
+          id: 'plan-8k',
+          name: '规划 8K',
+          provider: 'openai',
+          protocol: 'openai',
+          modelName: 'plan-8k',
+          apiKey: 'k',
+          baseUrl: 'https://api.openai.com/v1',
+          temperature: 0.3,
+          maxTokens: 2048,
+          purposes: ['generation'],
+          capabilities: { contextWindowTokens: 8_192, maxOutputTokens: 2048, reasoning: false, structuredOutput: true, usage: true },
+          capabilitySources: { contextWindowTokens: 'manual' },
+        }],
+        defaultModelId: 'plan-8k',
+        stageModelIds: { planning: 'plan-8k' },
+      })
+    })
+    await expect.element(dialog).toHaveTextContent('第 2 章超出当前模型上限')
+    expect(dialog.element().querySelector('.stage-bp-infer-flag svg')).not.toBeNull()
+    await expect.element(dialog.getByRole('button', { name: '开始反推' })).toBeDisabled()
+
+    await act(async () => {
+      useLLMStore.setState({
+        models: [{
+          id: 'plan-16k',
+          name: '规划 16K',
+          provider: 'openai',
+          protocol: 'openai',
+          modelName: 'plan-16k',
+          apiKey: 'k',
+          baseUrl: 'https://api.openai.com/v1',
+          temperature: 0.3,
+          maxTokens: 4096,
+          purposes: ['generation'],
+          capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+          capabilitySources: { contextWindowTokens: 'manual' },
+        }],
+        defaultModelId: 'plan-16k',
+        stageModelIds: { planning: 'plan-16k' },
+      })
+    })
+    await act(async () => dialog.getByRole('button', { name: '开始反推' }).click())
+    await expect.element(page.getByRole('dialog', { name: '为缺蓝图的定稿章反推蓝图' })).not.toBeInTheDocument()
+    expect(startWorkflowSpy).toHaveBeenCalledOnce()
+    expect(startWorkflowSpy.mock.calls[0]?.[0]).toMatchObject({
+      type: 'finalized_blueprint_inference',
+      projectPath: PROJECT_PATH,
+      generationModelId: 'plan-16k',
+    })
+    expect(useStageStore.getState().sheet).toMatchObject({ kind: 'run', tab: 'active' })
+  })
+
+  it('尚无任何蓝图但已有定稿章时，空状态保留单一主按钮并提供反推次按钮入口', async () => {
+    stored = []
+    nextChapter = 3
+    finalizedWithoutBlueprint = [
+      { draftId: 101, chapterNumber: 1, title: '雾港钟声', wordCount: 2800, contentBytes: 8400, contentHash: '1'.repeat(64) },
+      { draftId: 102, chapterNumber: 2, title: '潮汐旧档', wordCount: 3100, contentBytes: 9300, contentHash: '2'.repeat(64) },
+    ]
+    await act(async () => root?.render(<div className="paper-ink"><StageBlueprint projectKey={PROJECT_PATH} /></div>))
+    const primary = page.getByRole('button', { name: 'AI 生成蓝图' })
+    const secondary = page.getByRole('button', { name: '为缺蓝图的定稿章反推蓝图…' })
+    await expect.element(primary).toBeVisible()
+    await expect.element(secondary).toBeVisible()
+    expect(primary.element().className).toContain('pi-btn--primary')
+    expect(secondary.element().className).toContain('pi-btn--secondary')
+  })
+
+  it('超过 12 章时中文摘要不重复总章数，并按作品写作语言使用 useDraftUnits 显示词数', async () => {
+    const previousProject = useProjectStore.getState().currentProject!
+    useProjectStore.setState({
+      currentProject: {
+        ...previousProject,
+        novelConfig: { ...previousProject.novelConfig, writingLanguage: 'en-US' },
+      },
+    })
+    try {
+      stored = []
+      nextChapter = 16
+      finalizedWithoutBlueprint = Array.from({ length: 15 }, (_, index) => ({
+        draftId: 501 + index,
+        chapterNumber: index + 1,
+        title: `Chapter ${index + 1}`,
+        wordCount: 1200,
+        contentBytes: 6000,
+        contentHash: String((index % 9) + 1).repeat(64),
+      }))
+      await act(async () => root?.render(<div className="paper-ink"><StageBlueprint projectKey={PROJECT_PATH} /></div>))
+      await act(async () => page.getByRole('button', { name: '为缺蓝图的定稿章反推蓝图…' }).click())
+
+      const dialog = page.getByRole('dialog', { name: '为缺蓝图的定稿章反推蓝图' })
+      await expect.element(dialog).toBeVisible()
+      await expect.element(dialog).toHaveTextContent('共 15 章：第 1、2、3、4、5、6、7、8、9、10、11、12 章及另外 3 章')
+      await expect.element(dialog).not.toHaveTextContent('章等 15 章')
+      await expect.element(dialog).toHaveTextContent('1,200 词')
+    } finally {
+      useProjectStore.setState({ currentProject: previousProject })
+    }
   })
 })

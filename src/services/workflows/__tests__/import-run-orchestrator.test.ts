@@ -762,12 +762,12 @@ describe('ImportRunOrchestrator', () => {
   })
 
   it('checkpoints each blueprint batch and skips the committed prefix on retry', async () => {
-    const { deps, getRun } = harness(12, { stage: 'blueprints' })
+    const { deps, getRun } = harness(8, { stage: 'blueprints' })
     const generated: number[][] = []
     let failOnce = true
     deps.inferBlueprints = vi.fn(async (chapters: ImportRunChapterSnapshot[], _batchId, _run, commit) => {
       generated.push(chapters.map(chapter => chapter.number))
-      if (chapters[0].number === 6 && failOnce) {
+      if (chapters[0].number === 4 && failOnce) {
         failOnce = false
         throw new Error('injected blueprint failure')
       }
@@ -782,8 +782,8 @@ describe('ImportRunOrchestrator', () => {
     await orchestrator.executeStage('run-1', 'blueprints', 'test-runner', { cancelled: false }, callbacks)
 
     expect(generated.filter(numbers => numbers[0] === 1)).toHaveLength(1)
-    expect(generated.filter(numbers => numbers[0] === 6)).toHaveLength(2)
-    expect(generated.at(-1)).toEqual([11, 12])
+    expect(generated.filter(numbers => numbers[0] === 4)).toHaveLength(2)
+    expect(generated.at(-1)).toEqual([7, 8])
     expect(getRun().stage).toBe('refresh')
   })
 
@@ -818,7 +818,7 @@ describe('ImportRunOrchestrator', () => {
 
     await new ImportRunOrchestrator(deps).executeStage('run-1', 'blueprints', 'test-runner', { cancelled: false }, callbacks)
 
-    expect(generated).toEqual([[1, 2], [5, 6, 7, 8]])
+    expect(generated).toEqual([[1, 2], [5, 6, 7], [8]])
     expect(getRun().stage).toBe('refresh')
   })
 
@@ -1221,5 +1221,48 @@ describe('ImportRunOrchestrator failure copy follows the import run locale', () 
       .catch((error: Error) => error)
 
     expect((failure as Error).message).toBe('这个窗口的导入停了，可能换了窗口做。请看「小说拆解与仿写」。')
+  })
+
+  it('replays a validated legacy 5-chapter prepared blueprint receipt before slicing remaining chapters into 3-chapter batches', async () => {
+    const legacyChapters = [1, 2, 3, 4, 5].map(chapter)
+    const legacyBatchId = createImportRunChapterBatchCheckpointId(legacyChapters)
+    const { deps, receipts, getRun } = harness(8, {
+      stage: 'blueprints',
+      completedBatches: {},
+      preparedBlueprintBatches: [legacyBatchId],
+    })
+    receipts.set(`blueprints:${legacyBatchId}`, {
+      schemaVersion: 1,
+      runId: 'run-1',
+      effectNamespace: 'import:reference:run-1',
+      effectKey: `blueprints:${legacyBatchId}`,
+      stage: 'blueprints',
+      batchId: legacyBatchId,
+      kind: 'chapter-blueprint-range',
+      payloadHash: 'f'.repeat(64),
+      state: 'prepared',
+      payload: { blueprints: true },
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    })
+
+    const inferredRanges: number[][] = []
+    deps.inferBlueprints = vi.fn<ImportRunOrchestratorDependencies['inferBlueprints']>(async (batch, _batchId, _run, commit) => {
+      inferredRanges.push(batch.map(item => item.number))
+      await commit({ blueprints: true })
+    })
+
+    await new ImportRunOrchestrator(deps).executeStage(
+      'run-1',
+      'blueprints',
+      'test-runner',
+      { cancelled: false },
+      callbacks,
+    )
+
+    expect(deps.commitEffectReceipt).toHaveBeenCalledWith('run-1', 'blueprints', legacyBatchId, expect.anything())
+    expect(deps.replayCommittedEffect).toHaveBeenCalledTimes(1)
+    expect(inferredRanges).toEqual([[6, 7, 8]])
+    expect(getRun().completedBatches.blueprints).toHaveLength(2)
   })
 })

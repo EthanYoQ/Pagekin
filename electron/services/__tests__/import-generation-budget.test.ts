@@ -17,13 +17,13 @@ function expectedImportRootBudget(chapterCount: number) {
 
 const fixture = (chapterCount: number, dispatch: GenerationRunServiceDependencies['dispatch'] = stop) => importGenerationFixture(cleanup, chapterCount, dispatch)
 
-it('160 章参考小说导入：global、style 与全部 32 批蓝图共用的根按整个导入运行的工作量定额，一次跑完', async () => {
+it('160 章参考小说导入：global、style 与全部 54 批蓝图共用的根按整个导入运行的工作量定额，一次跑完', async () => {
   const f = fixture(160)
   const global = await runGlobal(f)
   const style = await runStyle(f)
   const blueprints = await runBlueprints(f, f.chapters)
   expect(new Set([global, style, ...blueprints].map(handle => (handle as { rootActionId: string }).rootActionId)).size).toBe(1)
-  expect(f.spy).toHaveBeenCalledTimes(34)
+  expect(f.spy).toHaveBeenCalledTimes(56)
   expect(f.db.prepare('SELECT COUNT(*) FROM blueprints').pluck().get()).toBe(160)
   const budget = rootBudget(f, (global as { rootActionId: string }).rootActionId)
   expect(budget).toMatchObject(expectedImportRootBudget(160))

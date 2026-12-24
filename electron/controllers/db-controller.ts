@@ -23,6 +23,7 @@ import { ProjectClearRepository, ProjectClearOptions } from '../repositories/pro
 import {
   BlueprintRepository,
   BlueprintData,
+  type BlueprintMissingFinalizedCommitRequest,
   type BlueprintRangeCommitRequest,
 } from '../repositories/blueprint-repository'
 import { CharacterRepository } from '../repositories/character-repository'
@@ -101,6 +102,7 @@ const MUTATING_DATABASE_CHANNELS = new Set([
   'db:blueprint-upsert',
   'db:blueprint-upsert-many',
   'db:blueprint-commit-range',
+  'db:blueprint-commit-missing',
   'db:blueprint-character-sync-complete',
   'db:blueprint-update-notes',
   'db:blueprint-delete',
@@ -585,6 +587,26 @@ export function registerDatabaseController() {
     return { success: true, receipt }
   })
 
+  blueprints.handle('db:blueprint-commit-missing', async (
+    _event,
+    request: BlueprintMissingFinalizedCommitRequest,
+    expectedProjectPath: string,
+  ) => {
+    assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
+    if (!request.generationRunHandle) {
+      return { success: true, receipt: BlueprintRepository.commitMissingFinalized(request) }
+    }
+    const database = getProjectDb()
+    if (!database) throw new Error('GENERATION_DATABASE_NOT_READY')
+    const commit = () => BlueprintRepository.commitMissingFinalized(
+      request,
+      () => assertGenerationSourcesCurrent(request.generationRunHandle!),
+    )
+    const receipt = database.transaction(() => BlueprintRepository.getCommittedRangeOperation(request.operationId)
+      ? commit() : withGenerationAgentChildEffect(request.generationRunHandle!, commit)).immediate()
+    return { success: true, receipt }
+  })
+
   const roster = {
     handle: (channel: string, handler: ProjectDatabaseHandler) => registerMigratedDatabaseHandler(channel, handler, {
       code: 'CHARACTER_ROSTER_WRITE_FAILED',
@@ -779,6 +801,11 @@ export function registerDatabaseController() {
   drafts.handle('db:draft-get-max-finalized-chapter', async (_event, expectedProjectPath: string) => {
     assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
     return DraftRepository.getMaxFinalizedChapter()
+  })
+
+  drafts.handle('db:finalized-chapters-without-blueprint', async (_event, expectedProjectPath: string) => {
+    assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
+    return DraftRepository.listFinalizedWithoutBlueprint()
   })
 
   drafts.handle('db:draft-authority-sequence', async (_event, expectedProjectPath: string) => {

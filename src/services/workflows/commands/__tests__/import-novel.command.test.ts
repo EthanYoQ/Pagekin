@@ -332,7 +332,7 @@ describe('InferBlueprintsPerChapterCommand', () => {
     const { requests, committed } = await inferTitles('author-manuscript',
       ['匿名信', '', '第3章', '第三章的秘密', '## 第五章', '第6章 茶馆', 'Chapter 7', '  河对岸  '])
 
-    expect(requests).toHaveLength(2)
+    expect(requests).toHaveLength(3)
     expect(committed).toEqual(['匿名信', 'AI 拟名2', 'AI 拟名3', '第三章的秘密', 'AI 拟名5', '茶馆', 'AI 拟名7', '河对岸'])
   })
 
@@ -427,9 +427,164 @@ describe('InferBlueprintsPerChapterCommand', () => {
   it('有章名的章发给模型的文字不变：前一批的摘要仍是模型自己的输出', async () => {
     const { requests } = await inferTitles('author-manuscript', ['匿名信', '茶馆', '河对岸', '雨夜', '第5章 卷宗', '口供'])
 
-    expect(requests[0]).toContain('【第5章 第5章 卷宗】')
-    expect(requests[0]).toContain('匿名信, 茶馆, 河对岸, 雨夜, 第5章 卷宗')
+    expect(requests[0]).toContain('匿名信, 茶馆, 河对岸')
+    expect(requests[0]).not.toContain('第5章 卷宗')
+    expect(requests[1]).toContain('【第5章 第5章 卷宗】')
+    expect(requests[1]).toContain('雨夜, 第5章 卷宗, 口供')
     expect(requests[1]).toContain('第1章 AI 拟名1：事件1')
+  })
+
+  it('超过 10000 字的长章节全文进入提示词不截断，且默认每批最多 3 章', async () => {
+    const requests: string[] = []
+    stubIpcInvoke(() => { throw new Error('unexpected IPC') })
+    const previousModels = useLLMStore.getState().models
+    useLLMStore.setState({
+      defaultModelId: 'model-64k',
+      models: [{
+        id: 'model-64k',
+        name: '64K 模型',
+        provider: 'openai',
+        protocol: 'openai',
+        modelName: 'gpt-4.1',
+        apiKey: 'k',
+        baseUrl: 'https://api.openai.com/v1',
+        temperature: 0.7,
+        maxTokens: 8192,
+        purposes: ['generation'],
+        capabilities: { contextWindowTokens: 65_536, maxOutputTokens: 8192, reasoning: false, structuredOutput: true, usage: true },
+        capabilitySources: { contextWindowTokens: 'manual', maxOutputTokens: 'manual', reasoning: 'manual', structuredOutput: 'manual', usage: 'manual' },
+      }],
+    })
+    try {
+      useFakeModelStream.setState({ generateStream: vi.fn<FakeGenerateStream>(async (messages, streamCallbacks) => {
+        const prompt = messages.map(message => message.content).join('\n')
+        requests.push(prompt)
+        const numbers = /(?:以下 chapterNumber：|these chapterNumber values: )([\d、, ]+)/u.exec(prompt)![1]!.split(/[、,]/u).map(Number)
+        streamCallbacks.onDone?.(JSON.stringify({ blueprints: numbers.map(chapterNumber => ({
+          chapterNumber, title: `第${chapterNumber}章`, role: '发展', purpose: '推进', keyEvents: `事件${chapterNumber}`, characters: ['主角'], relationships: [], suspenseHook: '门外有人',
+        })) }), undefined, 'stop')
+        return `full-text-${requests.length}`
+      }) })
+      const context = createContext()
+      context.data.chapters = [1, 2, 3, 4, 5].map(number => ({
+        number,
+        title: `第${number}章`,
+        content: `${'正文'.repeat(5200)}长章末尾标记${number}`,
+        wordCount: 10406,
+      }))
+      const commit = vi.fn<(request: BlueprintRangeCommitRequest) => Promise<BlueprintRangeCommitReceipt>>().mockRejectedValue(new Error('captured-commit'))
+
+      await expect(new RuntimeInferBlueprintsPerChapterCommand(workflowRuntimeDependencies, commit).execute({ step: {}, context, callbacks }))
+        .rejects.toThrow('captured-commit')
+
+      expect(requests).toHaveLength(2)
+      expect(requests[0]).toContain('长章末尾标记1')
+      expect(requests[0]).toContain('长章末尾标记3')
+      expect(requests[0]).not.toContain('长章末尾标记4')
+      expect(requests[1]).toContain('长章末尾标记4')
+      expect(requests[1]).toContain('长章末尾标记5')
+    } finally {
+      useLLMStore.setState({ models: previousModels })
+    }
+  })
+
+  it('小上下文模型（16K）自动把 3 章长正文缩批为逐章单批调用，并在齐备后一次原子提交', async () => {
+    const requests: string[] = []
+    stubIpcInvoke(() => { throw new Error('unexpected IPC') })
+    const previousModels = useLLMStore.getState().models
+    useLLMStore.setState({
+      defaultModelId: 'model-16k',
+      models: [{
+        id: 'model-16k',
+        name: '16K 模型',
+        provider: 'openai',
+        protocol: 'openai',
+        modelName: 'local-16k',
+        apiKey: 'k',
+        baseUrl: 'https://api.openai.com/v1',
+        temperature: 0.7,
+        maxTokens: 4096,
+        purposes: ['generation'],
+        capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+        capabilitySources: { contextWindowTokens: 'manual', maxOutputTokens: 'manual', reasoning: 'manual', structuredOutput: 'manual', usage: 'manual' },
+      }],
+    })
+    try {
+      useFakeModelStream.setState({ generateStream: vi.fn<FakeGenerateStream>(async (messages, streamCallbacks) => {
+        const prompt = messages.map(message => message.content).join('\n')
+        requests.push(prompt)
+        const numbers = /(?:以下 chapterNumber：|these chapterNumber values: )([\d、, ]+)/u.exec(prompt)![1]!.split(/[、,]/u).map(Number)
+        streamCallbacks.onDone?.(JSON.stringify({ blueprints: numbers.map(chapterNumber => ({
+          chapterNumber, title: `第${chapterNumber}章`, role: '发展', purpose: '推进', keyEvents: `事件${chapterNumber}`, characters: ['主角'], relationships: [], suspenseHook: '门外有人',
+        })) }), undefined, 'stop')
+        return `shrunk-${requests.length}`
+      }) })
+      const context = createContext()
+      context.data.chapters = [1, 2, 3].map(number => ({
+        number,
+        title: `第${number}章`,
+        content: `${'雾港潮汐'.repeat(2250)}尾标${number}`,
+        wordCount: 9003,
+      }))
+      const commit = vi.fn<(request: BlueprintRangeCommitRequest) => Promise<BlueprintRangeCommitReceipt>>().mockRejectedValue(new Error('captured-commit'))
+
+      await expect(new RuntimeInferBlueprintsPerChapterCommand(workflowRuntimeDependencies, commit).execute({ step: {}, context, callbacks }))
+        .rejects.toThrow('captured-commit')
+
+      expect(requests).toHaveLength(3)
+      expect(requests[0]).toContain('尾标1')
+      expect(requests[0]).not.toContain('尾标2')
+      expect(requests[1]).toContain('尾标2')
+      expect(requests[1]).toContain('事件1')
+      expect(requests[2]).toContain('尾标3')
+      expect(requests[2]).toContain('事件2')
+      expect(commit).toHaveBeenCalledOnce()
+      expect(commit.mock.calls[0]![0]).toMatchObject({ startChapter: 1, endChapter: 3 })
+      expect(commit.mock.calls[0]![0].blueprints.map(item => item.chapterNumber)).toEqual([1, 2, 3])
+    } finally {
+      useLLMStore.setState({ models: previousModels })
+    }
+  })
+
+  it('单章全文超过当前模型上下文窗口时前置报错提示切换模型，不截断也不请求模型', async () => {
+    stubIpcInvoke(() => { throw new Error('unexpected IPC') })
+    const previousModels = useLLMStore.getState().models
+    const stream = vi.fn<FakeGenerateStream>()
+    useLLMStore.setState({
+      defaultModelId: 'model-16k',
+      models: [{
+        id: 'model-16k',
+        name: '16K 模型',
+        provider: 'openai',
+        protocol: 'openai',
+        modelName: 'local-16k',
+        apiKey: 'k',
+        baseUrl: 'https://api.openai.com/v1',
+        temperature: 0.7,
+        maxTokens: 4096,
+        purposes: ['generation'],
+        capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+        capabilitySources: { contextWindowTokens: 'manual', maxOutputTokens: 'manual', reasoning: 'manual', structuredOutput: 'manual', usage: 'manual' },
+      }],
+    })
+    try {
+      useFakeModelStream.setState({ generateStream: stream })
+      const context = createContext()
+      context.data.chapters = [{
+        number: 2,
+        title: '超长章',
+        content: '雾港长夜'.repeat(4000),
+        wordCount: 16000,
+      }]
+      const commit = vi.fn<(request: BlueprintRangeCommitRequest) => Promise<BlueprintRangeCommitReceipt>>()
+
+      await expect(new RuntimeInferBlueprintsPerChapterCommand(workflowRuntimeDependencies, commit).execute({ step: {}, context, callbacks }))
+        .rejects.toThrow(/第 2 章.*设置 → AI 模型/)
+      expect(stream).not.toHaveBeenCalled()
+      expect(commit).not.toHaveBeenCalled()
+    } finally {
+      useLLMStore.setState({ models: previousModels })
+    }
   })
 
   it('fails with the registered code when the provider rejects blueprint inference as too long', async () => {

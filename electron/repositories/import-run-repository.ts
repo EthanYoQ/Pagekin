@@ -10,6 +10,7 @@ import {
   assertImportRunEffectReceiptMetadata,
   IMPORT_RUN_EFFECT_RECEIPT_SCHEMA_VERSION,
   IMPORT_RUN_BLUEPRINT_BATCH_SIZE,
+  IMPORT_RUN_LEGACY_BLUEPRINT_BATCH_SIZE,
   IMPORT_RUN_KNOWLEDGE_BATCH_SIZE,
   importStagesFor,
   parseImportRunChapterBatchCheckpointId,
@@ -38,6 +39,7 @@ import type {
 import type { AuthorManuscriptImportPreview } from '../../src/shared/author-manuscript-import'
 import { getCurrentProjectPath, getProjectDb } from '../database'
 import { readPortableRuntimeFreeze } from '../services/portable-runtime-freeze'
+import { GenerationRunRepository } from './generation-run-repository'
 import { runIndexOf } from './generation-run-index'
 import { importSlotClick } from '../services/import-generation-source'
 import type { ImportGenerationSlot } from '../../src/shared/import-generation'
@@ -727,9 +729,31 @@ function persistedProgress(row: ImportRunRow): {
   }
 }
 
+function preparedBlueprintBatches(row: ImportRunRow, completedBlueprintBatches: readonly string[]): string[] {
+  const completedSet = new Set(completedBlueprintBatches)
+  const rows = db().prepare(`
+    SELECT batch_id FROM import_run_receipts
+    WHERE run_id = ? AND stage = 'blueprints' AND state = 'prepared'
+  `).pluck().all(row.id) as string[]
+  return rows
+    .filter(batchId => !completedSet.has(batchId))
+    .sort((left, right) => {
+      const leftParsed = parseImportRunChapterBatchCheckpointId(left)
+      const rightParsed = parseImportRunChapterBatchCheckpointId(right)
+      const startDiff = (leftParsed?.startChapter ?? Number.MAX_SAFE_INTEGER)
+        - (rightParsed?.startChapter ?? Number.MAX_SAFE_INTEGER)
+      if (startDiff !== 0) return startDiff
+      const endDiff = (leftParsed?.endChapter ?? Number.MAX_SAFE_INTEGER)
+        - (rightParsed?.endChapter ?? Number.MAX_SAFE_INTEGER)
+      return endDiff !== 0 ? endDiff : left.localeCompare(right, 'en-US')
+    })
+}
+
 function rowToSnapshot(row: ImportRunRow): ImportRunSnapshot {
   const progress = persistedProgress(row)
   const lastFailure = storedFailure(row.last_error)
+  const completed = completedBatches(row)
+  const preparedBlueprints = preparedBlueprintBatches(row, completed.blueprints ?? [])
   return {
     id: row.id,
     purpose: row.purpose,
@@ -746,7 +770,8 @@ function rowToSnapshot(row: ImportRunRow): ImportRunSnapshot {
     locale: row.locale,
     stage: row.stage,
     status: row.status,
-    completedBatches: completedBatches(row),
+    completedBatches: completed,
+    ...(preparedBlueprints.length > 0 ? { preparedBlueprintBatches: preparedBlueprints } : {}),
     ...(lastFailure ? { lastFailure } : {}),
     resumable: row.resumable === 1,
     cancelRequested: row.cancel_requested === 1,
@@ -1158,7 +1183,15 @@ function checkpointChapterNumbers(row: ImportRunRow, stage: 'knowledge' | 'bluep
   }
 
   const parsed = parseImportRunChapterBatchCheckpointId(batchId)
-  if (!parsed || parsed.contentFingerprintPrefixes.length > IMPORT_RUN_BLUEPRINT_BATCH_SIZE) {
+  const persistedLegacyCheckpoint = (completedBatches(row).blueprints ?? []).includes(batchId)
+    || Boolean(db().prepare(`
+      SELECT 1 FROM import_run_receipts
+      WHERE run_id = ? AND stage = 'blueprints' AND batch_id = ? AND state IN ('prepared', 'committed')
+    `).get(row.id, batchId))
+  const maxBatchSize = persistedLegacyCheckpoint
+    ? IMPORT_RUN_LEGACY_BLUEPRINT_BATCH_SIZE
+    : IMPORT_RUN_BLUEPRINT_BATCH_SIZE
+  if (!parsed || parsed.contentFingerprintPrefixes.length > maxBatchSize) {
     throw new Error('IMPORT_RUN_BATCH_ID_INVALID')
   }
   const chapters = chapterRowsForRange(row.id, parsed.startChapter, parsed.endChapter)
@@ -2675,6 +2708,20 @@ export class ImportRunRepository {
         WHERE id = ?
       `).run(normalizedOwner, epoch, expiresAt, runId)
       if (assertGenerationSources) discardStalePreparedEffects(readRunRow(runId)!, assertGenerationSources)
+      if (db().prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='generation_runs'").get()) {
+        const current = readRunRow(runId)!
+        const completedSet = new Set(completedBatches(current).blueprints ?? [])
+        const freeze = readPortableRuntimeFreeze(getCurrentProjectPath())
+        const runs = new GenerationRunRepository(() => db(), () => now, (table, recordId) => freeze.isFrozen(table, recordId))
+        runs.retireOversizedUnreceiptedImportBlueprintRunsWithinTransaction(
+          runId,
+          IMPORT_RUN_BLUEPRINT_BATCH_SIZE,
+          batchId => completedSet.has(batchId) || Boolean(db().prepare(`
+            SELECT 1 FROM import_run_receipts
+            WHERE run_id = ? AND stage = 'blueprints' AND batch_id = ?
+          `).get(runId, batchId)),
+        )
+      }
       return {
         run: this.get(runId)!,
         execution: { owner: normalizedOwner, epoch, expiresAt },

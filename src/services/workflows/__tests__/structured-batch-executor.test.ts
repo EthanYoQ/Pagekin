@@ -1188,7 +1188,7 @@ describe('StructuredBatchExecutor seam', () => {
     const executor = createStructuredBatchExecutor({
       contract: {
         ...blueprintContract,
-        decode: content => blueprintContract.decode(content.replace(/^```json\s*|\s*```$/gu, '')),
+        decode: (content, items) => blueprintContract.decode(content.replace(/^```json\s*|\s*```$/gu, ''), items),
       },
       session: { complete },
     })
@@ -1429,8 +1429,8 @@ describe('StructuredBatchExecutor seam', () => {
     const executor = createStructuredBatchExecutor({
       contract: {
         ...blueprintContract,
-        decode: content => {
-          const blueprints = blueprintContract.decode(content)
+        decode: (content, items) => {
+          const blueprints = blueprintContract.decode(content, items)
           if (blueprints.some(blueprint => !blueprint.title.trim())) {
             throw new StructuredContractDiagnostic('invalid_value', 'blueprints[0].title')
           }

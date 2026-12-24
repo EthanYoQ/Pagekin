@@ -33,7 +33,7 @@ export interface StructuredBatchContract<TInput, TOutput> {
   }): GenerationTask
   inputKey(input: TInput): StructuredItemKey
   outputKey(output: TOutput): StructuredItemKey
-  decode(content: string): readonly TOutput[]
+  decode(content: string, items: readonly TInput[]): readonly TOutput[]
   validateItem(output: TOutput): string | undefined
   syntaxRepairContract?(input: {
     items: readonly TInput[]
@@ -110,6 +110,7 @@ export type StructuredBatchResult<TOutput> =
 export interface StructuredBatchExecutor<TInput, TOutput> {
   execute(input: {
     items: readonly TInput[]
+    batches?: readonly (readonly TInput[])[]
     limits: StructuredBatchLimits
     signal?: AbortSignal
   }): Promise<StructuredBatchResult<TOutput>>
@@ -422,7 +423,7 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
         }
         let decoded: readonly TOutput[]
         try {
-          decoded = contract.decode(candidateContent)
+          decoded = contract.decode(candidateContent, items)
           if (!Array.isArray(decoded)) throw new TypeError('decoder did not return an array')
         } catch (error) {
           const diagnostic = structuredContractDiagnostic(error)
@@ -548,9 +549,15 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
       }
 
       try {
-        const maxBatchItems = input.limits.maxBatchItems
-        for (let offset = 0; offset < input.items.length; offset += maxBatchItems) {
-          await executeBatch(input.items.slice(offset, offset + maxBatchItems))
+        if (input.batches) {
+          for (const plannedBatch of input.batches) {
+            if (plannedBatch.length > 0) await executeBatch(plannedBatch)
+          }
+        } else {
+          const maxBatchItems = input.limits.maxBatchItems
+          for (let offset = 0; offset < input.items.length; offset += maxBatchItems) {
+            await executeBatch(input.items.slice(offset, offset + maxBatchItems))
+          }
         }
         return { ok: true, items: validated, receipt }
       } catch (error) {

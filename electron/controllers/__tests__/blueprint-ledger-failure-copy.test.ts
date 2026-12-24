@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
   projectPath: 'C:/projects/A',
   accessError: undefined as Error | undefined,
   blueprints: {
-    getAll: vi.fn(), getByChapter: vi.fn(), upsert: vi.fn(), upsertMany: vi.fn(), commitRange: vi.fn(),
+    getAll: vi.fn(), getByChapter: vi.fn(), upsert: vi.fn(), upsertMany: vi.fn(), commitRange: vi.fn(), commitMissingFinalized: vi.fn(),
     getCommittedRangeOperation: vi.fn(), delete: vi.fn(), clearAll: vi.fn(),
   },
   core: { get: vi.fn(), update: vi.fn(), setAiSources: vi.fn(), commitSynopsis: vi.fn() },
@@ -71,6 +71,7 @@ const RAW = /SqliteError|malformed|SQLITE_/u
 const PATH = 'C:/projects/A'
 const BLUEPRINT = { chapterNumber: 3, title: '雾钟', role: '', purpose: '', keyEvents: '', characters: [], suspenseHook: '', userGuidance: '', notes: '' }
 const RANGE = { mode: 'replace-range', operationId: 'op-1', startChapter: 3, endChapter: 3, blueprints: [BLUEPRINT] }
+const MISSING = { operationId: 'op-missing-1', startChapter: 3, endChapter: 3, blueprints: [BLUEPRINT], expectedFinalizedSources: [{ chapterNumber: 3, draftId: 30, contentHash: 'a'.repeat(64) }] }
 const HANDLE = { runId: 'run-1' }
 const SYNOPSIS = { synopsis: '新大纲', expected: { synopsis: '旧大纲' } }
 
@@ -78,6 +79,7 @@ const BLUEPRINT_WRITES = [
   ['db:blueprint-upsert', [BLUEPRINT, PATH], mocks.blueprints.upsert],
   ['db:blueprint-upsert-many', [[BLUEPRINT], PATH], mocks.blueprints.upsertMany],
   ['db:blueprint-commit-range', [RANGE, PATH], mocks.blueprints.commitRange],
+  ['db:blueprint-commit-missing', [MISSING, PATH], mocks.blueprints.commitMissingFinalized],
   ['db:blueprint-delete', [3, PATH], mocks.blueprints.delete],
   ['db:blueprint-clear-all', [PATH], mocks.blueprints.clearAll],
 ] as const
@@ -121,6 +123,7 @@ beforeEach(() => {
   for (const fn of [mocks.stopExports, mocks.closeDatabase, mocks.invalidate, mocks.sourcesCurrent]) fn.mockReset()
   mocks.core.commitSynopsis.mockReturnValue(true)
   mocks.blueprints.commitRange.mockReturnValue({ operationId: 'op-1', snapshot: [] })
+  mocks.blueprints.commitMissingFinalized.mockReturnValue({ operationId: 'op-missing-1', snapshot: [] })
   vi.spyOn(console, 'error').mockImplementation(() => undefined)
   vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 })
@@ -222,6 +225,8 @@ describe('蓝图恢复、作品台账写入与关闭的判定不变', () => {
     mocks.sourcesCurrent.mockImplementation(() => { throw new Error('GENERATION_SOURCE_CHANGED') })
     expect(resultFailure(await received('db:project-core-commit-generated', CORE_WRITES[1][1]))?.code).toBe('GENERATION_SOURCE_CHANGED')
     expect(mocks.core.update).not.toHaveBeenCalled()
+    mocks.blueprints.commitMissingFinalized.mockImplementation(() => { throw new Error('GENERATION_FINALIZED_SOURCE_NOT_CURRENT') })
+    expect(resultFailure(await received('db:blueprint-commit-missing', [MISSING, PATH]))?.code).toBe('GENERATION_FINALIZED_SOURCE_NOT_CURRENT')
   })
 
   it('关闭成功时关库并作废会话，失败时都不做', async () => {
