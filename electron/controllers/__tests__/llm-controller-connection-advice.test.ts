@@ -38,6 +38,9 @@ const WEB_PAGE = '这个 Base URL 打开的是网页，请照服务商的文档�
 const EMPTY_REPLY = '模型没有回复，请换一个模型。'
 const NOT_ENABLED = '订阅已到期，或服务商控制台没放行这个模型，请到控制台处理。'
 const PROVIDER_ERROR = '服务商报错，请检查各栏，填对了就过几分钟再试。'
+const METHOD_NOT_ALLOWED = 'Base URL 路径或调用协议不对，请照文档检查。'
+const SERVER_UNAVAILABLE = '服务商暂时不可用，请稍后再试或换个模型。'
+const PROXY_LOGIN = '代理要求登录，请到「设置 → 网络代理」换成不用登录的。'
 const FREE_MODEL = '免费模型只能在 OpenCode 用，请换付费模型或 Go。'
 
 const TRAINING_BLOCKED = String.raw`{"error":{"type":"invalid_request_error","message":"Every provider serving this model trains on request data. An owner or admin can turn on \"Allow paid endpoints that train on request data\" at https://opencode.ai/console/org_fixture/settings/privacy#training to use it."}}`
@@ -48,8 +51,8 @@ const profile = (protocol: ModelProtocol, changes: Partial<ModelProfile> = {}): 
   baseUrl: 'https://relay.example.com/v1', temperature: 0.7, maxTokens: 8192, purposes: ['generation'], ...changes,
 })
 
-function respondWith(status: number, body: string) {
-  const fetchMock = vi.fn<typeof fetch>(async () => new Response(body, { status }))
+function respondWith(status: number, body: string, headers?: HeadersInit) {
+  const fetchMock = vi.fn<typeof fetch>(async () => new Response(body, { status, headers }))
   vi.stubGlobal('fetch', fetchMock)
   return fetchMock
 }
@@ -72,7 +75,13 @@ describe('连接测试失败时按原因说明（#1250 F1）', () => {
     ['404 带 model_not_found', 404, '{"error":{"code":"model_not_found"}}', MODEL_NOT_FOUND, 'provider'],
     ['404 说模型 does not exist', 404, '{"error":{"message":"The model `gpt-9` does not exist"}}', MODEL_NOT_FOUND, 'provider'],
     ['404 不带', 404, '{"error":"not found"}', ADDRESS_NOT_FOUND, 'provider'],
+    ['405 方法不允许', 405, '{"detail":"Method Not Allowed"}', METHOD_NOT_ALLOWED, 'provider'],
+    ['407 代理要认证', 407, '', PROXY_LOGIN, 'proxy'],
     ['429', 429, '', RATE_LIMITED, 'provider'],
+    ['500 服务商内部故障', 500, '{"error":"internal server error"}', SERVER_UNAVAILABLE, 'provider'],
+    ['502 网关错误', 502, 'Bad Gateway', SERVER_UNAVAILABLE, 'provider'],
+    ['503 服务不可用', 503, 'Service Unavailable', SERVER_UNAVAILABLE, 'provider'],
+    ['504 网关超时', 504, 'Gateway Timeout', SERVER_UNAVAILABLE, 'provider'],
     ['200 网页', 200, PAGE, WEB_PAGE, 'provider'],
   ])('%s', async (_label, status, body, expected, statistic) => {
     for (const protocol of PROTOCOLS) {
@@ -98,11 +107,12 @@ describe('连接测试失败时按原因说明（#1250 F1）', () => {
     ['404 网页', 404, PAGE, WEB_PAGE],
     ['403 网页', 403, PAGE, WEB_PAGE],
     ['401 网页，仍是 Key', 401, PAGE, KEY_REJECTED],
-    ['502 网页是网关故障，不说填了官网', 502, PAGE, PROVIDER_ERROR],
-    ['503 说 load balancer，不算余额', 503, '{"error":"upstream load balancer unavailable"}', PROVIDER_ERROR],
-    ['407 用通用说明', 407, '', PROVIDER_ERROR],
-    ['407 代理认证页，不说填了官网', 407, PAGE, PROVIDER_ERROR],
-    ['503 说容量不足，不算余额', 503, '{"error":"insufficient capacity"}', PROVIDER_ERROR],
+    ['502 网页是网关故障，不说填了官网', 502, PAGE, SERVER_UNAVAILABLE],
+    ['503 说 load balancer，不算余额', 503, '{"error":"upstream load balancer unavailable"}', SERVER_UNAVAILABLE],
+    ['407 说明代理要求登录', 407, '', PROXY_LOGIN],
+    ['407 代理认证页，不说填了官网', 407, PAGE, PROXY_LOGIN],
+    ['405 静态网页路由，按方法与地址路径提示', 405, '<html><head><title>405 Not Allowed</title></head><body>nginx</body></html>', METHOD_NOT_ALLOWED],
+    ['503 说容量不足，不算余额', 503, '{"error":"insufficient capacity"}', SERVER_UNAVAILABLE],
     ['400 说权限不足，不算余额', 400, '{"error":"insufficient permissions"}', PROVIDER_ERROR],
     ['404 的请求路径里模型名含 model，仍是地址', 404, '{"error":"Cannot POST /v1/v1beta/models/my-model:generateContent"}', ADDRESS_NOT_FOUND],
     ['404 说请求路径 does not exist，仍是地址', 404, '{"error":"Route /v1/v1beta/models/my-model:generateContent does not exist"}', ADDRESS_NOT_FOUND],
@@ -129,6 +139,24 @@ describe('连接测试失败时按原因说明（#1250 F1）', () => {
     ['OpenCode Go 里没有这个模型', 400, '{"error":{"type":"server_error","message":"Model no-such-model isn\'t included in OpenCode Go. See the models it includes at https://opencode.ai/console/org_fixture/go"}}', MODEL_NOT_FOUND],
     ['免费模型只说额度用完，没说只能在 OpenCode 里用', 429, '{"type":"error","error":{"type":"FreeUsageLimitError","message":"Free usage limit reached."}}', RATE_LIMITED],
     ['400 说别的东西 does not exist', 400, '{"message":"Project does not exist"}', PROVIDER_ERROR],
+    ['OpenRouter 400 说 is not a valid model ID', 400, '{"error":{"message":"openai/gpt-99 is not a valid model ID","code":400}}', MODEL_NOT_FOUND],
+    ['OpenRouter 404 说 No endpoints found for', 404, '{"error":{"message":"No endpoints found for deepseek/deepseek-v99.","code":404}}', MODEL_NOT_FOUND],
+    ['火山方舟 400 InvalidEndpointOrModel.NotFound', 400, '{"error":{"code":"InvalidEndpointOrModel.NotFound","message":"InvalidEndpointOrModel.NotFound"}}', MODEL_NOT_FOUND],
+    ['火山方舟 404 模型或接入点不存在', 404, '{"error":{"code":"InvalidEndpointOrModel.NotFound","message":"模型或接入点不存在"}}', MODEL_NOT_FOUND],
+    ['火山方舟 400 ModelNotOpen 未开通模型', 400, '{"error":{"code":"ModelNotOpen","message":"Your account has not activated the model doubao-pro. Please activate the model service in the Ark Console."}}', NOT_ENABLED],
+    ['国内服务商 400 中文提示模型暂未开通', 400, '{"error":{"message":"该模型暂未开通，请先在控制台开通模型"}}', NOT_ENABLED],
+    ['Ollama 400 说 model not found, try pulling it first', 400, '{"error":"model \'qwen2.5:99b\' not found, try pulling it first"}', MODEL_NOT_FOUND],
+    ['Ollama 404 双引号模型名 not found', 404, '{"error":"model \\"llama3\\" not found, try pulling it first"}', MODEL_NOT_FOUND],
+    ['硅基流动 400 20012 Model does not exist', 400, '{"code":20012,"message":"Model does not exist. Please check it carefully.","data":null}', MODEL_NOT_FOUND],
+    ['硅基流动 400 Model is not supported', 400, '{"code":20012,"message":"Model is not supported"}', MODEL_NOT_FOUND],
+    ['阿里云百炼 400 InvalidModel', 400, '{"error":{"code":"InvalidModel","message":"Invalid model specified"}}', MODEL_NOT_FOUND],
+    ['DeepSeek/FastAPI 422 body.model 校验不过', 422, '{"detail":[{"type":"literal_error","loc":["body","model"],"msg":"Input should be \'deepseek-chat\' or \'deepseek-reasoner\'"}]}', MODEL_NOT_FOUND],
+    ['Gemini 400 models/xxx is not found', 400, '{"error":{"code":400,"message":"models/gemini-9.9-pro is not found for API version v1beta","status":"INVALID_ARGUMENT"}}', MODEL_NOT_FOUND],
+    ['Gemini 400 Invalid model name', 400, '{"error":{"code":400,"message":"Invalid model name: models/bad","status":"INVALID_ARGUMENT"}}', MODEL_NOT_FOUND],
+    ['Anthropic 400 not_found_error model:', 400, '{"type":"error","error":{"type":"not_found_error","message":"model: claude-9-opus"}}', MODEL_NOT_FOUND],
+    ['LM Studio 400 No models loaded', 400, '{"error":{"message":"No models loaded. Please load a model in the developer page."}}', MODEL_NOT_FOUND],
+    ['400 说 Invalid model parameters 不误判成模型不存在', 400, '{"error":{"message":"Invalid model parameters: top_k must be >= 1"}}', PROVIDER_ERROR],
+    ['400 说模型某个参数 is not supported 不误判成模型不存在', 400, '{"error":{"message":"For model o3-mini, parameter temperature is not supported"}}', PROVIDER_ERROR],
   ])('%s', async (_label, status, body, expected) => {
     respondWith(status, body)
     expect((await testConnection(profile('openai'))).shown).toBe(expected)
@@ -178,8 +206,11 @@ describe('检索模型的连接测试', () => {
     ['余额不足', 402, '{"error":{"message":"Payment required"}}', NO_BALANCE],
     ['订阅到期', 403, '{"error":{"message":"Your OpenCode Go subscription has ended."}}', NOT_ENABLED],
     ['没有这个模型', 404, '{"message":"The model `embed` does not exist"}', MODEL_NOT_FOUND],
+    ['方法不对 405', 405, 'Method Not Allowed', METHOD_NOT_ALLOWED],
+    ['代理要认证 407', 407, '', PROXY_LOGIN],
     ['太频繁', 429, '', RATE_LIMITED],
-    ['说不清原因', 500, '', '检索模型报错（HTTP 500），请检查各栏或过几分钟再试。'],
+    ['服务商故障 500', 500, '', SERVER_UNAVAILABLE],
+    ['说不清原因 400', 400, '', '检索模型报错（HTTP 400），请检查各栏或过几分钟再试。'],
   ])('%s：说明和写作模型一致', async (_label, status, body, expected) => {
     respondWith(status, body)
     const { raw, shown } = await testConnection(profile('openai', { purposes: ['embedding'] }))
@@ -216,7 +247,7 @@ describe('模型回了 200 但没有正文', () => {
 
   it('非 2xx 的空正文仍按状态码说明', async () => {
     respondWith(500, '')
-    expect((await testConnection(profile('openai'))).shown).toBe(PROVIDER_ERROR)
+    expect((await testConnection(profile('openai'))).shown).toBe(SERVER_UNAVAILABLE)
   })
 
   it('gemini 把正文放在思考后面的分块里，算连通', async () => {
@@ -322,5 +353,59 @@ describe('请求地址和服务返回里没有 Key', () => {
     respondWith(400, '{"error":"unknown version 2024-10-21"}')
     const { request } = await testConnection(profile('openai', { baseUrl: 'https://relay.example.com/v1?api-version=2024-10-21' }))
     expect(request?.body).toContain('2024-10-21')
+  })
+})
+
+describe('Base URL 误填网页返回 HTTP 200 HTML（#1446）', () => {
+  const COMMENT_PREFIXED_HTML = '<!-- cloudflare portal -->\n<!doctype html><html><body>Login</body></html>'
+  const SPA_FRAGMENT = '<div id="app">Welcome to SiliconFlow</div>'
+
+  it.each([
+    ['带 HTML 注释前缀的网页', COMMENT_PREFIXED_HTML, undefined],
+    ['Content-Type 为 text/html 的 SPA 片段', SPA_FRAGMENT, { 'content-type': 'text/html; charset=utf-8' }],
+    ['Content-Type 为 text/html 的空壳响应', '', { 'content-type': 'text/html; charset=utf-8' }],
+  ] as const)('四种生成协议收到 200 %s 时均提示填了网页并附上脱敏请求地址', async (_label, body, headers) => {
+    for (const protocol of PROTOCOLS) {
+      respondWith(200, body, headers)
+      const { raw, shown, request } = await testConnection(profile(protocol, { baseUrl: 'https://siliconflow.cn?api_key=secret-query-token' }))
+      expect(shown).toBe(WEB_PAGE)
+      expect(request?.url).toMatch(/^https:\/\/siliconflow\.cn\//u)
+      expect(request?.status).toBe(200)
+      expect(JSON.stringify(raw)).not.toContain('secret-query-token')
+      expect(connectionFailureOf((raw as unknown as { failure: WireFailure }).failure)).toBe('provider')
+    }
+  })
+
+  it.each([
+    ['OpenAI 检索模型', profile('openai', { purposes: ['embedding'], baseUrl: 'https://siliconflow.cn?key=secret-embed-token' }), 'https://siliconflow.cn/embeddings'],
+    ['Gemini 检索模型', profile('gemini', { purposes: ['embedding'], modelName: 'gemini-embedding-001', baseUrl: 'https://siliconflow.cn?key=secret-embed-token' }), 'https://siliconflow.cn/v1beta/models/gemini-embedding-001:batchEmbedContents'],
+    ['重排模型', profile('openai', { purposes: ['rerank'], baseUrl: 'https://siliconflow.cn?key=secret-rerank-token' }), 'https://siliconflow.cn/rerank'],
+  ] as const)('%s 收到 HTTP 200 HTML 时同样提示填了网页并附上脱敏请求地址', async (_label, model, expectedUrl) => {
+    for (const [body, headers] of [[PAGE, undefined], [SPA_FRAGMENT, { 'content-type': 'text/html; charset=utf-8' }]] as const) {
+      respondWith(200, body, headers)
+      const { raw, shown, request } = await testConnection(model)
+      expect(shown).toBe(WEB_PAGE)
+      expect(request).toMatchObject({ url: expectedUrl, status: 200, body })
+      expect(JSON.stringify(raw)).not.toContain('secret-')
+      expect(connectionFailureOf((raw as unknown as { failure: WireFailure }).failure)).toBe('provider')
+    }
+  })
+
+  it('四种生成协议的流式请求收到 HTTP 200 HTML 时同样识别为 LLM_WEB_PAGE 而非空成功或残缺流', async () => {
+    const { LLMFactory } = await import('../../llm/llm-factory')
+    for (const protocol of PROTOCOLS) {
+      for (const [body, headers] of [[PAGE, undefined], [SPA_FRAGMENT, { 'content-type': 'text/html' }]] as const) {
+        respondWith(200, body, headers)
+        const model = profile(protocol, { baseUrl: 'https://openrouter.ai' })
+        const onDone = vi.fn()
+        const onError = vi.fn()
+        await LLMFactory.getProvider(model).generateStream(model, [{ role: 'user', content: 'hello' }], {
+          temperature: 0.7, maxTokens: 64, signal: new AbortController().signal,
+          onChunk: vi.fn(), onDone, onError,
+        })
+        expect(onDone).not.toHaveBeenCalled()
+        expect(onError).toHaveBeenCalledWith('LLM_WEB_PAGE', undefined, undefined)
+      }
+    }
   })
 })
