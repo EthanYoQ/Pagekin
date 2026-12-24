@@ -3,7 +3,8 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ConnectionTestResult, ModelProfile } from '../../../src/shared/ipc-channels'
 import type { ModelProtocol } from '../../../src/shared/model-protocols'
 import type { WireFailure } from '../../../src/shared/failure'
-import { isHtmlWebPage } from '../../llm/connection-advice'
+import { connectionAdvice, isHtmlWebPage } from '../../llm/connection-advice'
+import { postOpenAIChatCompletion } from '../../llm/openai-provider'
 import { connectionFailureOf } from '../../services/usage-stats/events'
 
 type IpcHandler = (...args: unknown[]) => Promise<unknown>
@@ -169,6 +170,20 @@ describe('连接测试失败时按原因说明（#1250 F1）', () => {
     ['400 中文说无效的模型名称仍识别为模型不存在', 400, '{"error":{"message":"无效的模型名称"}}', MODEL_NOT_FOUND],
     ['400 中文说不支持的模型代码仍识别为模型不存在', 400, '{"error":{"message":"不支持的模型代码"}}', MODEL_NOT_FOUND],
     ['400 中文单说不支持的模型仍识别为模型不存在', 400, '{"error":{"message":"不支持的模型"}}', MODEL_NOT_FOUND],
+    ['200 JSON 带 model_not_found 仍识别为模型不存在', 200, '{"error":{"code":"model_not_found","message":"Model does not exist"}}', MODEL_NOT_FOUND],
+    ['400 说 The model is not found 识别为模型不存在', 400, '{"error":{"message":"The model is not found"}}', MODEL_NOT_FOUND],
+    ['400 说 Model foo is not found 识别为模型不存在', 400, '{"error":{"message":"Model foo is not found"}}', MODEL_NOT_FOUND],
+    ['400 说 Model parameter is not found 不误判成模型不存在', 400, '{"error":{"message":"Model parameter is not found"}}', PROVIDER_ERROR],
+    ['400 说 Model gpt-4o is not supported for streaming 不误判成模型不存在', 400, '{"error":{"message":"Model gpt-4o is not supported for streaming"}}', PROVIDER_ERROR],
+    ['400 说 The model o3-mini is not supported with temperature=0 不误判成模型不存在', 400, '{"error":{"message":"The model o3-mini is not supported with temperature=0"}}', PROVIDER_ERROR],
+    ['400 说 Model "o1" is not supported with reasoning_effort=high 不误判成模型不存在', 400, '{"error":{"message":"Model \\"o1\\" is not supported with reasoning_effort=high"}}', PROVIDER_ERROR],
+    ['400 说 The model gpt-4o is not supported on this endpoint 不误判成模型不存在', 400, '{"error":{"message":"The model gpt-4o is not supported on this endpoint"}}', PROVIDER_ERROR],
+    ['400 说 The model is not supported in your region 不误判成模型不存在', 400, '{"error":{"message":"The model is not supported in your region"}}', PROVIDER_ERROR],
+    ['400 说 Model top-p is not supported 不误判成模型不存在', 400, '{"error":{"message":"Model top-p is not supported"}}', PROVIDER_ERROR],
+    ['400 中文说不支持的模型 temperature 不误判成模型不存在', 400, '{"error":{"message":"不支持的模型 temperature"}}', PROVIDER_ERROR],
+    ['400 中文说不支持的模型 top-p 不误判成模型不存在', 400, '{"error":{"message":"不支持的模型 top-p"}}', PROVIDER_ERROR],
+    ['400 中文说不支持的模型：foo 识别为模型不存在', 400, '{"error":{"message":"不支持的模型：foo"}}', MODEL_NOT_FOUND],
+    ['400 中文说无效的模型 gpt-4 识别为模型不存在', 400, '{"error":{"message":"无效的模型 gpt-4"}}', MODEL_NOT_FOUND],
     ['401 即使提及 model not found 仍优先判定为 API Key 不可用', 401, '{"error":{"message":"model \'gpt-4o\' not found for anonymous user"}}', KEY_REJECTED],
     ['405 即使提及 model is not supported 仍优先判定为方法与路径错误', 405, '{"error":{"message":"Model endpoint is not supported for POST"}}', METHOD_NOT_ALLOWED],
     ['503 即使提及 no models loaded 仍判定为服务商暂时不可用', 503, '{"error":{"message":"no models loaded on worker"}}', SERVER_UNAVAILABLE],
@@ -432,6 +447,30 @@ describe('Base URL 误填网页返回 HTTP 200 HTML（#1446）', () => {
     expect(isHtmlWebPage({ status: 200, body: `${'<!--x-->'.repeat(300)}<!doctype html><html></html>` })).toBe(true)
     expect(isHtmlWebPage({ status: 200, body: `${'<?xml version="1.0"?>\n'}${'<!--x-->'.repeat(50)}<html></html>` })).toBe(true)
     expect(isHtmlWebPage({ status: 200, body: '<!-- unclosed comment <!doctype html>' })).toBe(false)
+  })
+
+  it('超长连续 model 文本与长路由路径均线性返回且不误判', async () => {
+    respondWith(400, JSON.stringify({ error: 'modelx'.repeat(16_000) }))
+    expect((await testConnection(profile('openai'))).shown).toBe(PROVIDER_ERROR)
+    expect(connectionAdvice({ status: 404, body: `/${'model'.repeat(16_000)}` })).toBe('error.connectionTestAddressNotFound')
+    expect(connectionAdvice({ status: 404, body: JSON.stringify({ error: `/${'model'.repeat(16_000)}` }) })).toBe('error.connectionTestAddressNotFound')
+  })
+
+  it('postOpenAIChatCompletion 包装非输出上限参数的 400 响应时剔除过期的压缩与长度头并保留 content-type', async () => {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => new Response('<html>Bad Request</html>', {
+      status: 400,
+      statusText: 'Bad Request',
+      headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'content-encoding': 'gzip',
+        'content-length': '999',
+      },
+    })))
+    const res = await postOpenAIChatCompletion(profile('openai'), [{ role: 'user', content: 'hi' }], { temperature: 0.7, maxTokens: 64 }, false)
+    expect(res.status).toBe(400)
+    expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8')
+    expect(res.headers.get('content-encoding')).toBeNull()
+    expect(res.headers.get('content-length')).toBeNull()
   })
 
   it('超过 2500 字符且误标 Content-Type: text/html 的合法 JSON 错误绝不误判为网页', async () => {

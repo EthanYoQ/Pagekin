@@ -108,8 +108,8 @@ describe('main generation provider failure classification', () => {
     expect(providerStreamFailureCode('Error: read ECONNRESET')).toBe('NETWORK_ERROR')
   })
 
-  it.each(everyProvider)('treats a %s HTTP 200 HTML stream with a >1 KB comment banner as a provider failure with STREAM_INVALID diagnostics', async (_name, provider, model) => {
-    const html = `<!--${'x'.repeat(1200)}-->\n<!doctype html><html><body>Portal</body></html>`
+  it.each(everyProvider)('treats a %s HTTP 200 HTML stream with a >4 KB comment banner as a provider failure with STREAM_INVALID diagnostics', async (_name, provider, model) => {
+    const html = `<!--${'x'.repeat(5000)}-->\n<!doctype html><html><body>Portal</body></html>`
     const diagnostics: Array<{ endReason?: string; errorCode?: string }> = []
     const onError = vi.fn()
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, status: 200, body: streamBody(html) }))

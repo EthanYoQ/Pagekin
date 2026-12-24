@@ -171,6 +171,21 @@ describe('embedding batch response contract', () => {
     expect(error.reply).toMatchObject({ status, contentType: 'text/html; charset=utf-8' })
   })
 
+  it('attaches non-enumerable reply metadata when a json()-only response rejects with SyntaxError', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
+      json: async () => { throw new SyntaxError('Unexpected token <') },
+    }))
+
+    const error = await embedOpenAI(['第一段'], model).catch((reason: unknown) => reason) as Record<string, unknown>
+
+    expect(error).toMatchObject({ name: 'EmbeddingResponseValidationError', code: 'EMBEDDING_RESPONSE_INVALID' })
+    expect(Object.keys(error)).not.toContain('reply')
+    expect(error.reply).toEqual({ status: 200, body: '', contentType: 'text/html; charset=utf-8' })
+  })
+
   it('propagates body-read transport failures instead of misreporting them as malformed JSON', async () => {
     const socketClosed = new TypeError('terminated', {
       cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }),

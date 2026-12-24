@@ -111,14 +111,14 @@ describe('连不上时去填代理（#1250 F7）', () => {
     await expect.element(page.getByRole('button', { name: action, exact: true })).toBeVisible()
   })
 
-  it('HTTP 407 代理认证失败时同样提供设置代理按钮', async () => {
+  it('HTTP 407 代理认证失败阻断保存（即使不带 request.status）时，提供「再试一次」与「设置代理」而非聚焦 Base URL', async () => {
     await renderForm('zh-CN', async () => ({
       success: false,
-      failure: { code: 'LLM_CONNECTION_TEST_FAILED', note: catalogNote('error.proxyLoginRequired', { status: 407 }) },
-      request: { url: 'https://api.openai.com/v1/chat/completions', status: 407, body: '' },
+      failure: { code: 'LLM_CONNECTION_TEST_FAILED', note: catalogNote('error.proxyLoginRequired') },
     }))
-    await act(async () => page.getByRole('button', { name: '测试连接' }).click())
+    await act(async () => page.getByRole('button', { name: '保存配置', exact: true }).click())
     await expect.element(page.getByRole('button', { name: '设置代理', exact: true })).toBeVisible()
+    await expect.element(page.getByRole('button', { name: '再试一次', exact: true })).toBeVisible()
   })
 
   it('HTTP 405 方法不允许阻断保存时，点「改一下再试」聚焦 Base URL 输入框而非 API Key', async () => {
