@@ -188,9 +188,9 @@ describe('skill settings broken bindings (#1419)', () => {
       locale: 'zh-CN',
       bindings: { drafting: 'user:bad-dir-skill' },
       userSkills: [{
-        name: 'bad dir',
-        baseDir: 'managed://skills/bad dir',
-        filePath: 'managed://skills/bad dir/SKILL.md',
+        name: 'bad  dir',
+        baseDir: 'managed://skills/bad  dir',
+        filePath: 'managed://skills/bad  dir/SKILL.md',
         content: '---\nname: bad-dir-skill\ndescription: Invalid directory\n---\nKeep prose concrete.',
       }],
     })

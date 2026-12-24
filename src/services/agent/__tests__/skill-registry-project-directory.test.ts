@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -123,5 +124,62 @@ describe('project skill directory loading', () => {
     releaseCheck(true)
     await reload
     expect(skillRegistry.getById('project:scene-voice')).toBeDefined()
+  })
+
+  it('loads a Chinese project skill together with its .pagekin-bundle.json references and flags damaged project bundles', async () => {
+    const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex')
+    const base = 'C:/novels/project-1/.ai-novel/skills'
+    const intactDir = `${base}/金庸武侠-古风润色`
+    const damagedDir = `${base}/损坏项目技能`
+    const refContent = '刀光剑影讲究方位与轻重。'
+    const files: Record<string, string> = {
+      [`${intactDir}/SKILL.md`]: '---\n名称：金庸武侠：古风润色\n语言：中文\n阶段：修稿\n---\n参考 references/武侠词表.md。',
+      [`${intactDir}/.pagekin-bundle.json`]: JSON.stringify({
+        version: 1,
+        files: [{ path: 'references/武侠词表.md', sha256: sha256(refContent) }],
+      }),
+      [`${intactDir}/references/武侠词表.md`]: refContent,
+      [`${damagedDir}/SKILL.md`]: '---\n名称：损坏项目技能\n语言：中文\n---\n参考 references/缺失词表.md。',
+      [`${damagedDir}/.pagekin-bundle.json`]: JSON.stringify({
+        version: 1,
+        files: [{ path: 'references/缺失词表.md', sha256: sha256('原文') }],
+      }),
+      [`${damagedDir}/references/缺失词表.md`]: '被篡改的内容',
+    }
+
+    mocks.invokeWithProjectSession.mockImplementation(async (_session, channel, targetPath: string) => {
+      if (channel === 'fs:check-exists') return targetPath === base
+      if (channel === 'fs:list-dir') {
+        return [
+          { name: '金庸武侠-古风润色', isDir: true, path: intactDir },
+          { name: '损坏项目技能', isDir: true, path: damagedDir },
+        ]
+      }
+      if (channel === 'fs:read-file') {
+        if (Object.hasOwn(files, targetPath)) return { success: true, content: files[targetPath] }
+        return { success: false, content: '', failure: { code: 'PROJECT_FILE_NOT_FOUND' } }
+      }
+      throw new Error(`unexpected channel: ${channel}`)
+    })
+
+    vi.resetModules()
+    const { skillRegistry } = await import('../skill-registry')
+    await skillRegistry.loadAll()
+
+    const intact = skillRegistry.getById('project:金庸武侠-古风润色')
+    expect(intact).toBeDefined()
+    expect(intact?.metadata.name).toBe('金庸武侠：古风润色')
+    expect(intact?.writingSkill).toMatchObject({
+      compatible: true,
+      reasons: [],
+      bundledFiles: ['references/武侠词表.md'],
+    })
+    expect(intact?.content).toContain(refContent)
+
+    const damaged = skillRegistry.getById('project:损坏项目技能')
+    expect(damaged?.writingSkill).toMatchObject({
+      compatible: false,
+      reasons: expect.arrayContaining(['bundle-damaged']),
+    })
   })
 })

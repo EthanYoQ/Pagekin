@@ -9,7 +9,14 @@ import { authorOwned, note } from '../../shared/failure'
 import { useLocaleStore } from '../locale-store'
 import { useProjectStore } from '../project-store'
 import { useWorkflowStore, type WorkflowContext } from '../workflow-store'
-import { createChapterWorkflow, createFinalizeWorkflow, createRepairFinalizeWorkflow } from '../../services/workflows/chapter-workflow'
+import {
+  createChapterWorkflow,
+  createFinalizeWorkflow,
+  createRefineOnlyWorkflow,
+  createRepairFinalizeWorkflow,
+  createReviewOnlyWorkflow,
+} from '../../services/workflows/chapter-workflow'
+import { createArchitectureWorkflow } from '../../services/workflows/architecture-workflow'
 
 const projectPath = 'C:\\novels\\skill-snapshot'
 const projectSession = {
@@ -147,5 +154,45 @@ describe('workflow writing skill snapshot', () => {
     await useWorkflowStore.getState().startWorkflow({ ...definition, steps: [{ name: { key: 'chapter.draft' }, executor }] })
 
     expect(executor).not.toHaveBeenCalled()
+    expect(freezeWritingSkillsSnapshot).toHaveBeenCalledWith(projectSession, 'en-US', ['drafting'])
+  })
+
+  it('freezes only the stages each creative workflow uses so unrelated broken bindings do not block launch', async () => {
+    freezeWritingSkillsSnapshot.mockImplementation(async (_session, _language, stages: readonly string[]) => {
+      if (stages.includes('review')) {
+        throw new Error('Broken review skill binding: user:broken-review')
+      }
+      return Object.freeze({})
+    })
+
+    const archExecutor = vi.fn().mockResolvedValue(undefined)
+    const archDef = createArchitectureWorkflow({ projectPath, projectSession, selectedSteps: ['premise'] })
+    await useWorkflowStore.getState().startWorkflow({ ...archDef, steps: [{ name: { key: 'architecture.premise' }, executor: archExecutor }] })
+    expect(archExecutor).toHaveBeenCalledOnce()
+    expect(freezeWritingSkillsSnapshot).toHaveBeenLastCalledWith(projectSession, 'en-US', ['planning'])
+
+    const refineExecutor = vi.fn().mockResolvedValue(undefined)
+    const refineDef = createRefineOnlyWorkflow({
+      projectPath,
+      chapterNumber: 1,
+      draftPath: 'ai-novel://draft/1',
+      draftContent: '正文',
+      sourceDraft: { id: 1, chapterNumber: 1, version: 1, status: 'draft', contentRevision: 1 },
+    }, projectSession)
+    await useWorkflowStore.getState().startWorkflow({ ...refineDef, steps: [{ name: { key: 'chapter.revise' }, executor: refineExecutor }] })
+    expect(refineExecutor).toHaveBeenCalledOnce()
+    expect(freezeWritingSkillsSnapshot).toHaveBeenLastCalledWith(projectSession, 'en-US', ['refinement'])
+
+    const reviewExecutor = vi.fn().mockResolvedValue(undefined)
+    const reviewDef = createReviewOnlyWorkflow({
+      projectPath,
+      chapterNumber: 1,
+      draftPath: 'ai-novel://draft/1',
+      draftContent: '正文',
+      sourceDraft: { id: 1, chapterNumber: 1, version: 1, status: 'draft', contentRevision: 1 },
+    }, projectSession)
+    await useWorkflowStore.getState().startWorkflow({ ...reviewDef, steps: [{ name: { key: 'chapter.review' }, executor: reviewExecutor }] })
+    expect(reviewExecutor).not.toHaveBeenCalled()
+    expect(freezeWritingSkillsSnapshot).toHaveBeenLastCalledWith(projectSession, 'en-US', ['review'])
   })
 })
