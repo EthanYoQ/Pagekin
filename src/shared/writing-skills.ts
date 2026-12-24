@@ -795,8 +795,8 @@ function decodeUriPart(value: string): string | null {
 }
 
 function safePart(value: string, part: UrlPart, reject: Reject): string {
-  const decoded = decodeUriPart(value)?.normalize('NFC') ?? null
-  if (decoded === null || !isValidGitHubUrlSegment(decoded)) throw reject(part)
+  const decoded = decodeUriPart(value)
+  if (decoded === null || decoded !== decoded.normalize('NFC') || !isValidGitHubUrlSegment(decoded)) throw reject(part)
   return decoded
 }
 

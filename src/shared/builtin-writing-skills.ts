@@ -45,14 +45,77 @@ const BUILTIN_WRITING_SKILL_DEFINITIONS: readonly BuiltinWritingSkillDefinition[
       name: 'natural-prose-refinement',
       displayName: '自然语言润色',
       description: '在修稿阶段减少模板化表达，让动作、感官和句式服务于人物与场景。',
-      version: '1.0.0',
+      version: '1.1.0',
     },
     displayNameEn: 'Natural Prose Refinement',
     descriptionEn: 'Natural prose refinement',
     stage: 'refinement',
     localizedContent: {
-      'zh-CN': '在不改变作者事实和情节结果的前提下润色正文。用有选择的具体动作替代空泛概述，调整句式节奏，保持视角人物的语言质感，并删除元话术和重复的过渡表达。',
-      'en-US': 'Revise the prose without changing author facts or plot outcomes. Replace generic summaries with selective concrete action, vary sentence rhythm, preserve the viewpoint voice, and remove meta commentary and repetitive transitions.',
+      'zh-CN': `# 自然语言润色
+
+以作者已确认的设定事实、明确修稿指导与情节结果为最高边界，不擅自增删关键因果或扭曲人物立场。在此前提下对照八项准则打磨正文，消除模板化生成痕迹，保持视角人物的语言质感：
+
+1. **避免机械重复**：打散连续同构排比、三段式对仗与高频词句复读，随冲突紧缓自然变换长短句与起句主语。
+2. **避免台词解说**：删去角色彼此复述已知背景或替作者宣讲设定的说明性台词，改用试探、回避、停顿与利益交锋承载信息。
+3. **避免套路化收束**：剔除段尾或章末「一切才刚刚开始」「命运的齿轮悄然转动」「风暴即将来临」等公式化收尾，停在具体动作、未决选择或器物细节上。
+4. **避免空泛总结**：删去替读者归纳中心思想、道德升华或阶段感慨的旁白结语，让事件代价与场面反差自行显露分量。
+5. **避免修饰堆砌**：清理连串空泛形容词、副词与脱离视角人物经验的套路比喻，每处只保留最贴合当下感官的一两个准确细节。
+6. **避免静态填充**：压缩无剧情推进、无状态变化、无关系张力的过场寒暄与孤立景物铺陈，让环境描写直接参与人物行动或心理施压。
+7. **避免过度解释**：当动作、停顿或对白已足以传达意图时立即收笔，不再补写「之所以这么做是因为」「这意味着」式的旁白注解。
+8. **避免情绪直说**：少贴「心中五味杂陈」「一股寒意涌上心头」「瞳孔微缩」等泛化情绪标签与套路生理反应，改写为该角色独有的动作失衡、视线回避或失语细节。`,
+      'en-US': `# Natural Prose Refinement
+
+Treat confirmed author facts, explicit revision guidance, and established plot outcomes as the highest boundary; never alter causal facts or character allegiances. Within that boundary, revise the draft against eight prose rules to remove formulaic generation habits while preserving the viewpoint voice:
+
+1. **Mechanical repetition**: Break up consecutive parallel clauses, rule-of-three cadences, and echoed catchphrases; vary sentence length and openings to match scene tension.
+2. **Expository dialogue**: Cut lines where characters lecture each other on shared lore or explain setup for the reader; carry information through friction, deflection, pauses, and subtext.
+3. **Formulaic endings**: Remove canned closing hooks such as "everything was only beginning" or "the storm had just arrived"; end on a concrete action, an unresolved choice, or a physical detail.
+4. **Abstract summary**: Delete narrator wrap-ups that state the theme, moral lesson, or emotional takeaway; let consequences and dramatic contrast carry the weight.
+5. **Modifier piling**: Trim stacked adjectives, adverbs, and generic similes outside the viewpoint character's lived experience; keep one selective, sensory detail that earns its place.
+6. **Static filler**: Cut transitional small talk and detached scenery that neither shift story state nor sharpen interpersonal tension; tie setting details directly to character action or pressure.
+7. **Over-explanation**: Stop once an action, gesture, or silence makes the point; do not append explanatory glosses telling the reader what the beat meant or why it mattered.
+8. **Direct emotion telling**: Replace stock emotion labels and cliche physical ticks (such as "mixed emotions", "a chill ran down the spine", or "pupils constricted") with character-specific hesitation, missteps, or physical restraint.`,
+    },
+  },
+  {
+    metadata: {
+      name: 'ai-trace-review',
+      displayName: 'AI 写作痕迹审阅',
+      description: '在审稿阶段对照 8 类常见 AI 套路痕迹定位草稿原句，并给出贴合人物口吻的改写方向。',
+      version: '1.0.0',
+    },
+    displayNameEn: 'AI Writing Trace Review',
+    descriptionEn: 'Pinpoints 8 common AI writing patterns in the draft with exact quotes and character-grounded rewrite directions.',
+    stage: 'review',
+    localizedContent: {
+      'zh-CN': `# AI 写作痕迹审阅
+
+在严格尊重作者既定事实、人物设定与当前审稿阶段输出格式的前提下，专项排查章节草稿中的模板化 AI 写作痕迹。未出现的类别无需凑数，仅报告草稿中真实存在的典型段落：
+
+1. **机械重复**：连续同构排比、三段式句群重复，或同一修饰词与句式在邻近段落高频复现。
+2. **台词解说**：角色违背身份与当下处境，替作者向熟人解释已知背景或世界观规则。
+3. **套路化收束**：场景末尾依赖「一切才刚刚开始」「命运悄然改写」「夜色依旧深沉」等万能结语收尾。
+4. **空泛总结**：以抽象抒情、主题点题或全知感慨替代具体戏剧冲突与场面落点。
+5. **修饰堆砌**：密集叠加空泛形容词、副词或千篇一律的套路比喻，掩盖真正有效的动作与感官焦点。
+6. **静态填充**：不推动局势变化、不揭示人物关系也不制造压力的无效景物描写与过场对话。
+7. **过度解释**：人物动作或潜台词已经表意清晰，旁白又紧跟一句解释动机、潜台词或象征意义。
+8. **情绪直说**：直接堆砌泛化情绪词或「瞳孔微缩」「倒吸凉气」「心头一震」等高频套路生理反应来替代人物个性化表现。
+
+对每处命中的问题，准确引用草稿中的具体**原句**，点明所属痕迹类别及削弱张力的原因，并结合该角色的身份口吻与场景目标给出具体可执行的改写方向。`,
+      'en-US': `# AI Writing Trace Review
+
+While strictly honoring confirmed author facts, character profiles, and the current review stage's output format, audit the chapter draft for formulaic AI writing traces. Report only patterns that genuinely appear in the draft rather than padding every category:
+
+1. **Mechanical repetition**: Consecutive parallel sentence structures, rule-of-three cadences, or repeated stock phrases clustered across nearby paragraphs.
+2. **Expository dialogue**: Characters stepping out of voice or situation to explain shared background or world rules for the reader's benefit.
+3. **Formulaic endings**: Scene or chapter endings relying on canned cliffhangers such as "this was only the beginning" or generic atmospheric sign-offs.
+4. **Abstract summary**: Narrator commentary that summarizes themes or emotional states instead of letting dramatic action land.
+5. **Modifier piling**: Clusters of generic adjectives, adverbs, or cliche metaphors blurring concrete action and viewpoint perception.
+6. **Static filler**: Scenery blocks or transitional pleasantries that do not shift story state, stakes, or relationship tension.
+7. **Over-explanation**: Intrusive narrator glosses immediately explaining what a clear gesture, pause, or line of subtext just meant.
+8. **Direct emotion telling**: Flat emotion labels or stock physical clichés ("a chill down the spine", "breath hitched", "eyes widened slightly") substituting for character-specific behavior.
+
+For every finding, cite the exact **quote** from the draft, name the trace category and why it weakens the scene, and give an actionable rewrite direction grounded in the character's voice and immediate dramatic goal.`,
     },
   },
   {

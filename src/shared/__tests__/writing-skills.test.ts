@@ -559,6 +559,35 @@ describe('Unicode safe segments, directory slug derivation, and full Chinese wri
     )).toThrow('not-skill-md')
   })
 
+  it('rejects percent-encoded non-NFC GitHub URL segments instead of silently rewriting them to NFC', () => {
+    expect(() => parseGitHubWritingSkillUrl(
+      'https://github.com/e%CC%81/story-skill',
+      problem => new Error(problem),
+    )).toThrow('owner')
+    expect(() => parseGitHubWritingSkillUrl(
+      'https://github.com/acme/e%CC%81',
+      problem => new Error(problem),
+    )).toThrow('repository')
+    expect(() => parseGitHubWritingSkillUrl(
+      'https://github.com/acme/story-skill/blob/e%CC%81/SKILL.md',
+      problem => new Error(problem),
+    )).toThrow('branch')
+    expect(() => parseGitHubWritingSkillUrl(
+      'https://github.com/acme/story-skill/blob/main/e%CC%81/SKILL.md',
+      problem => new Error(problem),
+    )).toThrow('path')
+
+    expect(parseGitHubWritingSkillUrl(
+      'https://github.com/acme/story-skill/blob/%C3%A9/SKILL.md',
+      problem => new Error(problem),
+    )).toMatchObject({
+      owner: 'acme',
+      repo: 'story-skill',
+      ref: '\u00e9',
+      path: 'SKILL.md',
+    })
+  })
+
   it('keeps MAX_WRITING_SKILL_SLUG_LENGTH at 80 for derived slugs while accepting existing 81..128-char ASCII directory names', () => {
     expect(MAX_WRITING_SKILL_SLUG_LENGTH).toBe(80)
     expect(MAX_WRITING_SKILL_DIRECTORY_NAME_LENGTH).toBe(128)
