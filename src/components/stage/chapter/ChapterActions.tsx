@@ -43,7 +43,12 @@ import { useAnchoredLayer } from '../../ui/use-anchored-layer'
 import { useStageView } from '../use-stage-work'
 import { isChapterViewTab, openDraftInChapterView, swapChapterTab } from './chapter-tab-routing'
 import { proseFindLabel } from './prose-find-label'
-import type { ChapterStage } from './chapter-lifecycle'
+import { isChapterFinalizing, type ChapterStage } from './chapter-lifecycle'
+import type { RegenerableFinalizationStepKey } from '../../../shared/finalization-step-error'
+import { getChapterFinalizeScope } from '../../../services/workflows/workflow-utils'
+import { usePostProcessStatus } from '../../ui/use-post-process-status'
+import { usePostProcessRegenerationState } from './use-post-process-regeneration'
+import { useWorkflowStore } from '../../../stores/workflow-store'
 import MergeView from './MergeView'
 import PostProcessSteps from './PostProcessSteps'
 import RetitleDialog from './RetitleDialog'
@@ -206,6 +211,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   const [checkedDims, setCheckedDims] = useState<Record<string, boolean>>(() => Object.fromEntries(dims.map(dim => [dim.key, true])))
   const [reviseModelId, setReviseModelId] = useState<string | null>(null)
   const [ask, setAsk] = useState<Ask>(null)
+  const [askRegen, setAskRegen] = useState<RegenerableFinalizationStepKey | null>(null)
   const [refinePrompt, setRefinePrompt] = useState('')
   const [mergeLater, setMergeLater] = useState(false)
   const reviewOptions = useAnchoredLayer('start')
@@ -474,6 +480,19 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   }
 
   const proseFind = useStageStore(s => s.proseFind)
+  const finalizing = useWorkflowStore(s => isChapterFinalizing(s.activeRuns, projectKey, chapterNumber))
+  const finalPostStatus = usePostProcessStatus(getChapterFinalizeScope(chapterNumber), stage === 'final' ? busy || finalizing : false)
+  const regenState = usePostProcessRegenerationState({
+    chapterNumber,
+    draftId: stage === 'final' ? meta.id : undefined,
+  })
+  const canRegenNotes = stage === 'final'
+    && regenState.sourceValid
+    && Boolean(regenState.recoveries.chapter_notes?.effect || finalPostStatus.status?.steps.chapter_notes?.ok)
+  const canRegenCards = canRegenNotes
+    && Boolean(regenState.recoveries.character_cards?.effect || finalPostStatus.status?.steps.character_cards?.ok)
+  const notesRefreshing = regenState.overlays.chapter_notes?.state === 'running'
+  const cardsRefreshing = regenState.overlays.character_cards?.state === 'running'
   const deleteLabel = reopening ? text('放弃修改…', 'Discard changes…', '変更を破棄…') : text('删除这一稿…', 'Delete this draft…', 'この原稿を削除…')
   const moreGroups: MenuGroupSpec[] = [
     { id: 'chapter', items: [
@@ -485,6 +504,23 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
       { id: 'history', label: text('版本历史', 'Version history', 'バージョン履歴'), onSelect: () => navigate({ kind: 'resource', page: 'history' }) },
       { id: 'copy', label: text('复制本章正文', 'Copy chapter text', 'この章の本文をコピー'), onSelect: copyBody },
     ] },
+    ...(stage === 'final' ? [{
+      id: 'regenerate',
+      items: [
+        {
+          id: 'regenerate-notes',
+          label: text('重新生成章节剧情要点…', 'Regenerate chapter plot notes…', '章のプロット要点を再生成…'),
+          disabled: busy || finalizing || !canRegenNotes || notesRefreshing,
+          onSelect: () => setAskRegen('chapter_notes'),
+        },
+        {
+          id: 'regenerate-cards',
+          label: text('重新生成角色状态更新…', 'Regenerate character state updates…', 'キャラクターの状態更新を再生成…'),
+          disabled: busy || finalizing || !canRegenCards || cardsRefreshing,
+          onSelect: () => setAskRegen('character_cards'),
+        },
+      ],
+    }] : []),
     ...(stage === 'superseded' ? [] : [{ id: 'danger', tone: 'danger' as const, items: stage === 'final'
       ? [{ id: 'delete', label: text('删除正文…', 'Delete manuscript…', '本文を削除…'), disabled: busy, onSelect: () => void deleteManuscript() }]
       : [{ id: 'delete', label: deleteLabel, disabled: busy, onSelect: () => setAsk('delete') }] }]),
@@ -677,11 +713,14 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
       {stage === 'final' && (
         <PostProcessSteps
           chapterNumber={chapterNumber}
+          draftId={meta.id}
           publication={draft.finalizationPublication}
           busy={busy}
           onRetryStep={stepKey => void draft.repairFinalize(stepKey)}
           onRetryFailed={() => void draft.repairFinalize()}
           onRetryPublication={() => void draft.retryManuscriptPublication()}
+          onRetryRefresh={(stepKey, retryRunId) => void draft.regeneratePostProcess(stepKey, retryRunId)}
+          onCancelRefresh={stepKey => draft.cancelPostProcessRegeneration(stepKey)}
         />
       )}
       {draft.mergeData && (
@@ -817,6 +856,40 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
           <li><b>{text('随时可以放弃。', 'You can discard it.', 'いつでも変更を破棄できます。')}</b>{text(`在「更多」里放弃修改，第 ${chapterNumber} 章回到现在的定稿。`, `Choose Discard changes under More to return chapter ${chapterNumber} to its current final.`, `「その他の操作」で変更を破棄すると、第${chapterNumber}章は現在の定稿に戻ります。`)}</li>
         </ul>
       </InkDialog>
+      <InkDialog
+        open={askRegen !== null}
+        onOpenChange={open => { if (!open) setAskRegen(null) }}
+        title={askRegen === 'chapter_notes'
+          ? text('重新生成章节剧情要点？', 'Regenerate chapter plot notes?', '章のプロット要点を再生成しますか？')
+          : text('重新生成角色状态更新？', 'Regenerate character state updates?', 'キャラクターの状態更新を再生成しますか？')}
+        description={askRegen === 'chapter_notes'
+          ? text(
+              '将按当前在册角色名单重新提取本章剧情要点与连续性事实；你手改过的蓝图章节要点会保留。失败或取消时，原有结果不受影响。',
+              'Re-extracts plot notes and continuity facts for this chapter using the current cast; any blueprint notes you edited by hand are kept. If this fails or is cancelled, the existing result stays intact.',
+              '現在の登場人物一覧をもとに、この章のプロット要点と連続性の情報を再抽出します。手動で編集したブループリントの要点は保持され、失敗やキャンセル時も元の結果は変わりません。',
+            )
+          : text(
+              '将按当前在册角色名单重新提取本章角色状态与关系变化，并替换本章未处理的待确认建议；你手填或已确认的角色状态会保留。失败或取消时，原有结果不受影响。',
+              'Re-extracts character state and relationship updates for this chapter using the current cast and replaces undecided suggestions from this chapter; states you wrote or confirmed are kept. If this fails or is cancelled, the existing result stays intact.',
+              '現在の登場人物一覧をもとに、この章の人物の状態と関係の変化を再抽出し、未処理の提案を置き換えます。手動入力や確定済みの状態は保持され、失敗やキャンセル時も元の結果は変わりません。',
+            )}
+        footer={(
+          <>
+            <Button variant="secondary" onClick={() => setAskRegen(null)}>{text('取消', 'Cancel', 'キャンセル')}</Button>
+            <Button
+              variant="primary"
+              disabled={busy || finalizing || (askRegen === 'chapter_notes' ? notesRefreshing : cardsRefreshing)}
+              onClick={() => {
+                const target = askRegen
+                setAskRegen(null)
+                if (target) void draft.regeneratePostProcess(target)
+              }}
+            >
+              {text('开始重新生成', 'Regenerate', '再生成を開始')}
+            </Button>
+          </>
+        )}
+      />
     </>
   )
 }

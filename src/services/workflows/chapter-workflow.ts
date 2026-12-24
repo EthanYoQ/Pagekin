@@ -17,6 +17,7 @@ import { authorOwned, note } from '../../shared/failure'
 import type { Locale } from '../../i18n/types'
 import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
 import type { FinalizeOutcome } from '../../shared/finalization-gap'
+import type { RegenerableFinalizationStepKey } from '../../shared/finalization-step-error'
 import { FINALIZE_POST_PROCESS_KEY } from './stage-notice'
 import { postProcessStepName } from '../../shared/run-step-names'
 import type { BlueprintBridge } from '../../shared/blueprint-bridge-fields'
@@ -115,6 +116,15 @@ const FINALIZE_SHARED_WRITE_RESOURCE_KEYS = Object.freeze([
 export function finalizeResourceClaims(chapterNumber: number): WorkflowResourceClaims {
   return {
     resourceKeys: Object.freeze([workflowResourceKey('chapter', chapterNumber), ...FINALIZE_SHARED_WRITE_RESOURCE_KEYS]),
+    readResourceKeys: CHAPTER_CONTEXT_READ_RESOURCE_KEYS,
+  }
+}
+
+export function regeneratePostProcessResourceClaims(stepKey: RegenerableFinalizationStepKey): WorkflowResourceClaims {
+  return {
+    resourceKeys: stepKey === 'chapter_notes'
+      ? Object.freeze([workflowResourceKey('chapter-summary')])
+      : Object.freeze([workflowResourceKey('character-roster'), workflowResourceKey('continuity')]),
     readResourceKeys: CHAPTER_CONTEXT_READ_RESOURCE_KEYS,
   }
 }
@@ -522,6 +532,168 @@ export function createRepairFinalizeWorkflow(
         `第${chapterNumber}章后处理修复完成`,
         `Chapter ${chapterNumber} post-processing repair completed`,
       ),
+    },
+  }
+}
+
+export interface RegeneratePostProcessParams {
+  chapterNumber: number
+  projectPath: string
+  stepKey: RegenerableFinalizationStepKey
+  retryRunId?: string
+  generationModelId?: string
+}
+
+export function createRegeneratePostProcessWorkflow(
+  params: RegeneratePostProcessParams,
+  sourceProjectSession: ProjectSessionContext,
+): WorkflowDefinition {
+  const uiLocale = chapterWorkflowLocale()
+  const text = (zhCNText: string, enUSText: string) => localize(uiLocale, zhCNText, enUSText)
+  const generationModelId = params.generationModelId?.trim() || undefined
+  const notesStep = params.stepKey === 'chapter_notes'
+  return {
+    type: 'post_process',
+    projectPath: params.projectPath,
+    projectSession: workflowProjectSession(params.projectPath, sourceProjectSession, uiLocale),
+    uiLocale,
+    ...(generationModelId ? { generationModelId } : {}),
+    ...regeneratePostProcessResourceClaims(params.stepKey),
+    postProcessRegeneration: { chapterNumber: params.chapterNumber, stepKey: params.stepKey },
+    withoutWritingSkills: true,
+    title: notesStep
+      ? text(`第 ${params.chapterNumber} 章 · 重新生成章节剧情要点`, `Chapter ${params.chapterNumber} · Regenerate chapter plot notes`)
+      : text(`第 ${params.chapterNumber} 章 · 重新生成角色状态更新`, `Chapter ${params.chapterNumber} · Regenerate character state updates`),
+    steps: [
+      {
+        name: { key: notesStep ? 'chapter.regenerate-chapter-notes' : 'chapter.regenerate-character-state' },
+        executor: async (_step, context, callbacks) => {
+          const { useProjectStore } = await import('../../stores/project-store')
+          const { useLLMStore } = await import('../../stores/llm-store')
+          const { useWorkflowStore } = await import('../../stores/workflow-store')
+          const { projectSessionContextFromProject, sameProjectSessionContext } = await import('../../shared/project-session-context')
+          const { availableGenerationModelId } = await import('../../shared/model-stage-routing')
+          const { finalizationRefreshFailureNote, finalizationStepErrorCode } = await import('../../shared/finalization-step-error')
+          const { routeModelId } = await import('../model-routing')
+          const { runFinalizationGeneration } = await import('../finalization-generation')
+          const { requireWorkflowProjectSession } = await import('./workflow-project-session')
+          const { isWorkflowCancellation, WorkflowCancelledError } = await import('./workflow-cancellation')
+
+          const projectSession = requireWorkflowProjectSession(context)
+          const project = useProjectStore.getState().currentProject
+          const errorLocale = errorLocaleForRun(uiLocale, currentInterfaceLocale())
+          if (!project || !sameProjectSessionContext(projectSession, projectSessionContextFromProject(project))) {
+            throw authorError(errorLocale, {
+              note: note(
+                '当前项目已切换，重新生成已停止。',
+                'The project changed, so regeneration stopped.',
+                'プロジェクトが切り替わったため、再生成を停止しました。',
+              ),
+            })
+          }
+          const draftMeta = await ipc.invokeWithProjectSession(
+            projectSession,
+            'db:draft-get-finalized',
+            params.chapterNumber,
+            params.projectPath,
+          )
+          if (!draftMeta) {
+            throw authorError(errorLocale, {
+              note: note(
+                '第 {chapterNumber} 章尚未定稿，无法重新生成。',
+                'Chapter {chapterNumber} is not finalized yet, so this step cannot be regenerated.',
+                '第{chapterNumber}章はまだ定稿していないため、再生成できません。',
+                { chapterNumber: params.chapterNumber },
+              ),
+            })
+          }
+          const finalizedSource = await ipc.invokeWithProjectSession(
+            projectSession,
+            'db:continuity-read-source',
+            draftMeta.id,
+            params.projectPath,
+          )
+          if (finalizedSource.status !== 'valid') {
+            throw authorError(errorLocale, {
+              note: note(
+                '本章定稿来源收据已失效，原有结果已保留。',
+                'The finalized source receipt is no longer valid; the existing result was kept.',
+                '定稿の出所記録が無効なため、元の結果を保持しました。',
+              ),
+            })
+          }
+
+          const slot = { source: finalizedSource.snapshot.source, stepKey: params.stepKey } as const
+          try {
+            const effect = await runFinalizationGeneration({
+              session: projectSession,
+              slot,
+              refreshMode: true,
+              ...(params.retryRunId ? { retryRunId: params.retryRunId } : {}),
+              modelId: () => {
+                const resolved = context.generationModelId
+                  ?? availableGenerationModelId(useLLMStore.getState().models, undefined)
+                  ?? routeModelId(notesStep ? 'finalized-chapter-notes' : 'finalized-character-state')
+                if (!resolved) throw new Error('GENERATION_MODEL_REQUIRED')
+                return resolved
+              },
+              cancelled: () => context.cancelled,
+              onHandle: (handle, modelId) => {
+                const frozenHandle = Object.freeze({ ...handle })
+                context.mainGenerationRunHandle = frozenHandle
+                context.requestMainGenerationCancellation = async () => {
+                  await ipc.invokeWithProjectSession(projectSession, 'finalization-generation:cancel', { handle: frozenHandle })
+                }
+                useWorkflowStore.getState().recordRunGenerationModel(context.runId, modelId)
+              },
+            })
+
+            if (effect.stepKey === 'character_cards' && effect.proposalBatchId) {
+              context.data.characterProposalBatchId = effect.proposalBatchId
+            }
+
+            const { globalEventBus } = await import('../../shared/event-bus')
+            if (notesStep) {
+              globalEventBus.emit('REFRESH_RESOURCE', {
+                resources: ['blueprints', 'drafts', 'fileTree'],
+                projectPath: params.projectPath,
+                projectSession,
+              })
+              callbacks.log(text(
+                '本章剧情要点与连续性事实已重新生成。',
+                'Chapter plot notes and continuity facts were regenerated.',
+              ))
+            } else {
+              globalEventBus.emit('REFRESH_RESOURCE', {
+                resources: ['characterCards'],
+                projectPath: params.projectPath,
+                projectSession,
+              })
+              callbacks.log(text(
+                '本章角色状态更新已重新生成。',
+                'Character state updates for this chapter were regenerated.',
+              ))
+            }
+          } catch (error) {
+            if (context.cancelled || isWorkflowCancellation(error)) {
+              throw new WorkflowCancelledError(text('工作流已取消', 'Workflow was cancelled.'))
+            }
+            const rawMessage = error instanceof Error ? error.message : String(error)
+            const code = finalizationStepErrorCode(rawMessage) ?? rawMessage
+            const refreshNote = finalizationRefreshFailureNote(code)
+            if (refreshNote) {
+              throw authorError(errorLocale, { note: refreshNote })
+            }
+            throw error
+          }
+        },
+      },
+    ],
+    onComplete: {
+      mode: 'silent',
+      message: notesStep
+        ? text(`第${params.chapterNumber}章剧情要点已重新生成`, `Chapter ${params.chapterNumber} plot notes regenerated`)
+        : text(`第${params.chapterNumber}章角色状态更新已重新生成`, `Chapter ${params.chapterNumber} character state updates regenerated`),
     },
   }
 }

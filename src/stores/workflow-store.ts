@@ -45,6 +45,7 @@ import { FINALIZE_POST_PROCESS_KEY, stageNotice, type BackgroundNotice } from '.
 import { BATCH_STATE_CHECK_FINALIZATION_ID_KEY, triggerBlueprintStateCheck } from '../services/blueprint-state-check'
 import { ipc } from '../services/ipc-client'
 import type { WritingSkillStage } from '../shared/writing-skills'
+import type { RegenerableFinalizationStepKey } from '../shared/finalization-step-error'
 import { runStepName, type RunStepName } from '../shared/run-step-names'
 import type { KnowledgeUse } from '../shared/knowledge-use'
 
@@ -121,6 +122,10 @@ export interface WorkflowRun {
   finalizeOutcome?: FinalizeOutcome
   revisionAllSkipped?: boolean
   followUpCycleId?: string
+  postProcessRegeneration?: {
+    readonly chapterNumber: number
+    readonly stepKey: RegenerableFinalizationStepKey
+  }
 }
 
 export type WorkflowType =
@@ -199,6 +204,10 @@ export interface WorkflowDefinitionBase {
   onComplete?: WorkflowCompleteAction
   backgroundNotice?: BackgroundNotice
   followUpCycleId?: string
+  postProcessRegeneration?: {
+    readonly chapterNumber: number
+    readonly stepKey: RegenerableFinalizationStepKey
+  }
 }
 
 export type WorkflowSkillScope =
@@ -415,6 +424,7 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
         writingLanguage,
         uiLocale,
         ...(definition.followUpCycleId ? { followUpCycleId: definition.followUpCycleId } : {}),
+        ...(definition.postProcessRegeneration ? { postProcessRegeneration: Object.freeze({ ...definition.postProcessRegeneration }) } : {}),
         type: definition.type,
         title: definition.title,
         status: 'failed',
@@ -457,6 +467,7 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
         ...(resourceKeys ? { resourceKeys } : {}),
         ...(readResourceKeys ? { readResourceKeys } : {}),
         ...(definition.followUpCycleId ? { followUpCycleId: definition.followUpCycleId } : {}),
+        ...(definition.postProcessRegeneration ? { postProcessRegeneration: Object.freeze({ ...definition.postProcessRegeneration }) } : {}),
         type: definition.type,
         title: definition.title,
         status: 'failed',

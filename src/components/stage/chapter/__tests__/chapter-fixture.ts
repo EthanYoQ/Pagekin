@@ -3,6 +3,7 @@ import { vi } from 'vitest'
 import type { ReplacementImpact } from '../../../../shared/chapter-reopen'
 import type { ContinuitySuggestionList } from '../../../../shared/blueprint-continuity-suggest'
 import type { DraftSourceDependency } from '../../../../shared/draft-source-dependency'
+import type { FinalizationGenerationRecovery, FinalizationGenerationSlot } from '../../../../shared/finalization-generation'
 import type { ModelProfile, ProjectData } from '../../../../shared/ipc-channels'
 import type { RecoveryCandidate } from '../../../../shared/recovery-candidate'
 import type { ReviewCycleProjection, ReviewFindingStatus } from '../../../../shared/review-cycle'
@@ -68,6 +69,7 @@ export function createChapterBackend() {
     revisions: [] as Revision[],
     cycles: new Map<number, ReviewCycleProjection>(),
     postProcess: null as null | { steps: { stepKey: string; label: string; ok: boolean; errorMsg?: string; attemptCount?: number }[] },
+    finalizationRecoveries: new Map<'chapter_notes' | 'character_cards', FinalizationGenerationRecovery | null>(),
     nextId: 100,
     mergeDisposition: 'required' as 'required' | 'not-required',
     incompleteDeletions: [] as unknown[],
@@ -209,8 +211,33 @@ export function createChapterBackend() {
       case 'db:character-get-all': return [{ id: 1 }]
       case 'llm:list-models': return useLLMStore.getState().models
       case 'db:draft-authority-sequence': return { status: 'continuous', lastChapterNumber: 2, nextChapterNumber: 3, gaps: [], duplicateChapterNumbers: [], authorityFingerprint: 'e'.repeat(64) }
-      case 'db:draft-get-finalized': return { chapterNumber: Number(args[0]) }
+      case 'db:draft-get-finalized': {
+        const finalized = state.drafts.find(draft => draft.chapterNumber === Number(args[0]) && draft.status === 'finalized')
+        return finalized ? meta(finalized) : { chapterNumber: Number(args[0]) }
+      }
       case 'db:draft-get-max-finalized-chapter': return Math.max(0, ...state.drafts.filter(draft => draft.status === 'finalized').map(draft => draft.chapterNumber))
+      case 'db:continuity-read-source': {
+        const draft = byId(args[0])
+        if (!draft || draft.status !== 'finalized') return { status: 'invalid' }
+        return {
+          status: 'valid',
+          snapshot: {
+            source: {
+              draftId: draft.id,
+              finalizationId: `finalization-${draft.id}`,
+              chapterNumber: draft.chapterNumber,
+              contentHash: 'c'.repeat(64),
+            },
+            chapterTitle: draft.chapterTitle ?? state.blueprint?.title ?? '',
+            content: draft.content,
+            projectionGeneration: 0,
+          },
+        }
+      }
+      case 'finalization-generation:read': {
+        const { slot } = args[0] as { slot: FinalizationGenerationSlot }
+        return state.finalizationRecoveries.get(slot.stepKey) ?? null
+      }
       case 'db:continuity-list-before': return []
       case 'fs:read-json': return { success: false }
       case 'fs:write-json': return { success: true }
