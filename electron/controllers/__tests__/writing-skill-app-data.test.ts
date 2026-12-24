@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import zlib from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   LEGACY_INSTALLED_SKILL_CASES,
@@ -15,12 +16,16 @@ type IpcHandler = (...args: unknown[]) => Promise<unknown>
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, IpcHandler>(),
   pickedPaths: [] as string[],
+  currentProjectPath: null as string | null,
 }))
 
 vi.mock('electron', () => ({
   app: { getLocale: () => 'en-US' },
   dialog: { showOpenDialog: vi.fn(async () => ({ canceled: mocks.pickedPaths.length === 0, filePaths: mocks.pickedPaths })) },
   ipcMain: { handle: vi.fn((channel: string, handler: IpcHandler) => mocks.handlers.set(channel, handler)) },
+}))
+vi.mock('../../database', () => ({
+  getCurrentProjectPath: () => mocks.currentProjectPath,
 }))
 vi.mock('../../i18n', () => ({ mainText: (_locale: string, _zh: string, en: string) => en }))
 vi.mock('../../../src/services/ipc-client', () => ({
@@ -118,6 +123,7 @@ describe('writing skill app-data boundary', () => {
     fixtureRoot = velaHome
     pickRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-novel-skill-pick-'))
     mocks.pickedPaths = []
+    mocks.currentProjectPath = null
     velaHome = await (await import('../../services/__tests__/global-data-fixture')).prepareGlobalDataFixture(fixtureRoot)
     vi.stubGlobal('fetch', vi.fn(async () => skillResponse()))
     const { registerAppDataController } = await import('../app-data-controller')
@@ -359,7 +365,6 @@ describe('writing skill app-data boundary', () => {
   it.each([
     ['an oversized SKILL.md', { 'SKILL.md': `---\nname: huge\n---\n${'x'.repeat(65 * 1024)}` }, /64 KiB/u],
     ['a folder without SKILL.md', { 'README.md': 'not a skill' }, /no SKILL\.md/u],
-    ['an invalid skill name', { 'SKILL.md': '---\nname: My Skill\n---\nWrite.' }, /name “My Skill” can’t be used/u],
   ])('rejects %s before anything is written', async (_label, files, message) => {
     const picked = await pickLocal('folder', writeLocalSkill('bad', files))
     expect(picked).toMatchObject({ success: false, error: expect.stringMatching(message) })
@@ -561,7 +566,7 @@ Keep concrete action.`)))
     fs.mkdirSync(legacyDir, { recursive: true })
     fs.writeFileSync(path.join(legacyDir, 'SKILL.md'), '---\nname: foo-alt\ndescription: Legacy mismatch\nstage: drafting\n---\nUse concrete beats.', 'utf8')
 
-    const invalidDir = path.join(velaHome, 'skills', 'my skill')
+    const invalidDir = path.join(velaHome, 'skills', 'bad  dir')
     fs.mkdirSync(invalidDir, { recursive: true })
     fs.writeFileSync(path.join(invalidDir, 'SKILL.md'), '---\nname: valid-name\ndescription: Invalid dir\nstage: drafting\n---\nUse concrete beats.', 'utf8')
 
@@ -572,7 +577,7 @@ Keep concrete action.`)))
     expect(legacy).toMatchObject({ directoryName: 'legacy-foo', metadata: { name: 'foo-alt' } })
     expect(skillRegistry.getById('user:foo-alt')).toBeUndefined()
 
-    const invalid = skillRegistry.listBySource('user').find(entry => entry.directoryName === 'my skill')
+    const invalid = skillRegistry.listBySource('user').find(entry => entry.directoryName === 'bad  dir')
     expect(invalid?.writingSkill).toMatchObject({
       compatible: false,
       reasons: expect.arrayContaining(['invalid-directory-name']),
@@ -636,5 +641,255 @@ Keep concrete action.`)))
       error: expect.stringMatching(/skill name|名称/iu),
     })
     expect(realExists(path.join(realTarget, 'SKILL.md'))).toBe(true)
+  })
+
+  it('inspects dropped local .zip, .txt, and Chinese folder paths via skills:inspect-local-path and derives safe directory slugs', async () => {
+    const crc = (buf: Buffer) => zlib.crc32(buf) >>> 0
+    const makeStoreZip = (items: Array<{ name: string; text: string }>) => {
+      const locals: Buffer[] = []
+      const centrals: Buffer[] = []
+      let offset = 0
+      for (const item of items) {
+        const nameBuf = Buffer.from(item.name, 'utf8')
+        const dataBuf = Buffer.from(item.text, 'utf8')
+        const lh = Buffer.alloc(30)
+        lh.writeUInt32LE(0x04034b50, 0)
+        lh.writeUInt16LE(20, 4)
+        lh.writeUInt16LE(0x0800, 6)
+        lh.writeUInt32LE(crc(dataBuf), 14)
+        lh.writeUInt32LE(dataBuf.length, 18)
+        lh.writeUInt32LE(dataBuf.length, 22)
+        lh.writeUInt16LE(nameBuf.length, 26)
+        locals.push(lh, nameBuf, dataBuf)
+
+        const ch = Buffer.alloc(46)
+        ch.writeUInt32LE(0x02014b50, 0)
+        ch.writeUInt16LE((3 << 8) | 20, 4)
+        ch.writeUInt16LE(20, 6)
+        ch.writeUInt16LE(0x0800, 8)
+        ch.writeUInt32LE(crc(dataBuf), 16)
+        ch.writeUInt32LE(dataBuf.length, 20)
+        ch.writeUInt32LE(dataBuf.length, 24)
+        ch.writeUInt16LE(nameBuf.length, 28)
+        ch.writeUInt32LE(offset, 42)
+        centrals.push(ch, nameBuf)
+        offset += lh.length + nameBuf.length + dataBuf.length
+      }
+      const cd = Buffer.concat(centrals)
+      const eocd = Buffer.alloc(22)
+      eocd.writeUInt32LE(0x06054b50, 0)
+      eocd.writeUInt16LE(items.length, 8)
+      eocd.writeUInt16LE(items.length, 10)
+      eocd.writeUInt32LE(cd.length, 12)
+      eocd.writeUInt32LE(offset, 16)
+      return Buffer.concat([...locals, cd, eocd])
+    }
+
+    const zipFile = path.join(pickRoot, '金庸武侠包.zip')
+    fs.writeFileSync(zipFile, makeStoreZip([
+      {
+        name: '金庸武侠/SKILL.md',
+        text: '---\n名称：金庸武侠：古风润色\n语言：中文\n阶段：修稿\n---\n按 references/武侠词表.md 写，不把配角写成使用完就丢的工具人。',
+      },
+      {
+        name: '金庸武侠/references/武侠词表.md',
+        text: '过招讲究方位、呼吸与兵刃轻重。',
+      },
+    ]))
+
+    const inspectedZip = await handler('skills:inspect-local-path')(rendererEvent, zipFile) as PickResult
+    expect(inspectedZip).toMatchObject({
+      success: true,
+      inspection: {
+        compatible: true,
+        metadata: { name: '金庸武侠：古风润色' },
+        bundledFiles: ['references/武侠词表.md'],
+      },
+    })
+
+    const installedZip = await handler('skills:install-local')(rendererEvent, inspectedZip.inspection!.candidateId) as {
+      success: boolean
+      skill?: { name: string; directoryName?: string; skillId?: string; source: string }
+    }
+    expect(installedZip).toMatchObject({
+      success: true,
+      skill: {
+        name: '金庸武侠：古风润色',
+        directoryName: '金庸武侠-古风润色',
+        skillId: 'user:金庸武侠-古风润色',
+        source: 'user',
+      },
+    })
+    expect(fs.existsSync(path.join(velaHome, 'skills', '金庸武侠-古风润色', '.pagekin-bundle.json'))).toBe(true)
+    expect(fs.readFileSync(path.join(velaHome, 'skills', '金庸武侠-古风润色', 'references', '武侠词表.md'), 'utf8'))
+      .toBe('过招讲究方位、呼吸与兵刃轻重。')
+
+    const shown = await settingsView('user:金庸武侠-古风润色')
+    expect(shown).toMatchObject({
+      directoryName: '金庸武侠-古风润色',
+      skillId: 'user:金庸武侠-古风润色',
+      metadata: { name: '金庸武侠：古风润色' },
+      writingSkill: { compatible: true, bundledFiles: ['references/武侠词表.md'] },
+    })
+
+    const symlinkPath = path.join(pickRoot, 'linked-skill.txt')
+    const realTxt = path.join(pickRoot, '真实技能.txt')
+    fs.writeFileSync(realTxt, '保持句式克制。', 'utf8')
+    const linkedDir = path.join(pickRoot, 'linked-folder')
+    const realFolder = writeLocalSkill('real-folder', { 'SKILL.md': '保持句式克制。' })
+    fs.symlinkSync(realFolder, linkedDir, process.platform === 'win32' ? 'junction' : 'dir')
+    await expect(handler('skills:inspect-local-path')(rendererEvent, linkedDir)).resolves.toMatchObject({
+      success: false,
+      error: expect.stringMatching(/symbolic link/u),
+    })
+    await expect(handler('skills:inspect-local-path')({}, realTxt)).resolves.toMatchObject({
+      success: false,
+    })
+    expect(fs.existsSync(symlinkPath)).toBe(false)
+  })
+
+  it('installs non-SKILL.md Chinese GitHub URLs and supports project-scope install, save-custom, fork deduplication, atomic overwrite, and uninstall-project', async () => {
+    const { projectAccess } = await import('../../services/project-access')
+    const projectParent = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-novel-skill-proj-'))
+    try {
+      const created = projectAccess.createProject(projectParent, '武侠测试书')
+      const lease = projectAccess.beginSession(created)
+      mocks.currentProjectPath = created.rootPath
+      const projectSession = { projectId: created.projectId, projectPath: created.rootPath, leaseId: lease.leaseId }
+      const staleSession = { ...projectSession, leaseId: 'stale-lease' }
+
+      const zhGithubUrl = 'https://github.com/acme/%E5%B0%8F%E8%AF%B4%E6%8A%80%E8%83%BD/blob/main/%E6%AD%A6%E4%BE%A0/%E5%8F%A4%E9%A3%8E%E6%B6%A6%E8%89%B2.md'
+      vi.stubGlobal('fetch', vi.fn(async () => skillResponse(`---
+名称：古风：对话润色
+语言：中文
+阶段：修稿
+---
+少用现代口头语，动作与潜台词并重。`)))
+
+      await expect(handler('skills:inspect-github')({}, zhGithubUrl)).resolves.toMatchObject({
+        success: true,
+        inspection: {
+          compatible: true,
+          metadata: { name: '古风：对话润色', language: 'zh-CN' },
+        },
+      })
+      await expect(handler('skills:install-github')({}, zhGithubUrl, {
+        scope: 'project',
+        projectPath: created.rootPath,
+        projectSession: staleSession,
+      })).resolves.toMatchObject({ success: false })
+
+      await handler('skills:inspect-github')({}, zhGithubUrl)
+      await expect(handler('skills:install-github')({}, zhGithubUrl, {
+        scope: 'project',
+        projectPath: created.rootPath,
+        projectSession,
+      })).resolves.toMatchObject({
+        success: true,
+        skill: {
+          name: '古风：对话润色',
+          directoryName: '古风-对话润色',
+          skillId: 'project:古风-对话润色',
+          source: 'project',
+        },
+      })
+      const projectSkillDir = path.join(created.rootPath, '.ai-novel', 'skills', '古风-对话润色')
+      expect(fs.existsSync(path.join(projectSkillDir, '.pagekin-bundle.json'))).toBe(true)
+      expect(fs.readFileSync(path.join(projectSkillDir, 'SKILL.md'), 'utf8')).toContain('少用现代口头语')
+
+      const folder = writeLocalSkill('项目词表包', {
+        'SKILL.md': '---\n名称：项目武侠词表\n语言：中文\n---\n参考 references/词表.md。',
+        'references/词表.md': '原版词表内容。',
+      })
+      const picked = await handler('skills:inspect-local-path')(rendererEvent, folder) as PickResult
+      await expect(handler('skills:install-local')(rendererEvent, picked.inspection!.candidateId, {
+        scope: 'project',
+        projectPath: created.rootPath,
+        projectSession,
+      })).resolves.toMatchObject({
+        success: true,
+        skill: { directoryName: '项目武侠词表', skillId: 'project:项目武侠词表', source: 'project' },
+      })
+
+      await expect(handler('skills:save-custom')({}, {
+        scope: 'project',
+        directoryName: '项目武侠词表',
+        overwrite: true,
+        markdown: '---\n名称：项目武侠词表\n语言：中文\n---\n更新后的正文，仍参考 references/词表.md。',
+        projectPath: created.rootPath,
+        projectSession,
+      })).resolves.toMatchObject({
+        success: true,
+        skill: { directoryName: '项目武侠词表', skillId: 'project:项目武侠词表', source: 'project' },
+      })
+      expect(fs.readFileSync(path.join(created.rootPath, '.ai-novel', 'skills', '项目武侠词表', 'references', '词表.md'), 'utf8'))
+        .toBe('原版词表内容。')
+
+      const realWrite = fs.writeFileSync
+      const writeSpy = vi.spyOn(fs, 'writeFileSync').mockImplementation((...args: Parameters<typeof fs.writeFileSync>) => {
+        if (String(args[0]).includes('.staging-') && String(args[0]).endsWith('SKILL.md')) {
+          throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
+        }
+        return realWrite(...args)
+      })
+      await expect(handler('skills:save-custom')({}, {
+        scope: 'project',
+        directoryName: '项目武侠词表',
+        overwrite: true,
+        markdown: '---\n名称：项目武侠词表\n---\n这段写入会失败，不应覆盖旧文件。',
+        projectPath: created.rootPath,
+        projectSession,
+      })).resolves.toMatchObject({ success: false })
+      writeSpy.mockRestore()
+      expect(fs.readFileSync(path.join(created.rootPath, '.ai-novel', 'skills', '项目武侠词表', 'SKILL.md'), 'utf8'))
+        .toContain('更新后的正文')
+      expect(fs.readFileSync(path.join(created.rootPath, '.ai-novel', 'skills', '项目武侠词表', 'references', '词表.md'), 'utf8'))
+        .toBe('原版词表内容。')
+
+      await expect(handler('skills:save-custom')({}, {
+        scope: 'user',
+        deduplicateDirectoryName: true,
+        markdown: '---\n名称：古风：派生版\n语言：中文\n---\n派生版第一份。',
+      })).resolves.toMatchObject({
+        success: true,
+        skill: { directoryName: '古风-派生版', skillId: 'user:古风-派生版', source: 'user' },
+      })
+      await expect(handler('skills:save-custom')({}, {
+        scope: 'user',
+        deduplicateDirectoryName: true,
+        markdown: '---\n名称：古风：派生版\n语言：中文\n---\n派生版第二份。',
+      })).resolves.toMatchObject({
+        success: true,
+        skill: { directoryName: '古风-派生版-2', skillId: 'user:古风-派生版-2', source: 'user' },
+      })
+
+      await expect(handler('skills:save-custom')({}, {
+        scope: 'user',
+        markdown: '---\n名称：非法工具技能\n---\n写作前先使用搜索工具查资料。',
+      })).resolves.toMatchObject({ success: false })
+
+      await expect(handler('skills:uninstall-project')({}, {
+        name: '../project.json',
+        projectPath: created.rootPath,
+        projectSession,
+      })).resolves.toMatchObject({ success: false })
+      await expect(handler('skills:uninstall-project')({}, {
+        name: '古风-对话润色',
+        projectPath: created.rootPath,
+        projectSession: staleSession,
+      })).resolves.toMatchObject({ success: false })
+      expect(fs.existsSync(projectSkillDir)).toBe(true)
+
+      await expect(handler('skills:uninstall-project')({}, {
+        name: '古风-对话润色',
+        projectPath: created.rootPath,
+        projectSession,
+      })).resolves.toEqual({ success: true })
+      expect(fs.existsSync(projectSkillDir)).toBe(false)
+    } finally {
+      projectAccess.invalidateCurrentSession()
+      mocks.currentProjectPath = null
+      fs.rmSync(projectParent, { recursive: true, force: true })
+    }
   })
 })

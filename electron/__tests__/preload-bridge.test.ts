@@ -5,6 +5,7 @@ const electron = vi.hoisted(() => ({
   contextBridge: { exposeInMainWorld: vi.fn() },
   ipcRenderer: { invoke: vi.fn(), on: vi.fn(), once: vi.fn(), send: vi.fn(), removeListener: vi.fn() },
   webFrame: { setZoomLevel: vi.fn(), setZoomFactor: vi.fn(), getZoomLevel: vi.fn() },
+  webUtils: { getPathForFile: vi.fn() },
 }))
 vi.mock('electron', () => electron)
 await import('../preload')
@@ -25,5 +26,9 @@ describe('桌面预加载接口', () => {
     electron.ipcRenderer.invoke.mockResolvedValue({ success: true })
     await expect(bridge.invoke('project:open', '合成项目')).resolves.toEqual({ success: true })
     expect(electron.ipcRenderer.invoke).toHaveBeenCalledWith('project:open', '合成项目')
+    const droppedFile = { name: '金庸武侠润色.zip' } as unknown as File
+    electron.webUtils.getPathForFile.mockReturnValue('C:\\drops\\金庸武侠润色.zip')
+    expect(bridge.resolveDroppedFilePath?.(droppedFile)).toBe('C:\\drops\\金庸武侠润色.zip')
+    expect(electron.webUtils.getPathForFile).toHaveBeenCalledWith(droppedFile)
   })
 })
