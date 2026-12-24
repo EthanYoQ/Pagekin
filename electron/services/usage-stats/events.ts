@@ -118,6 +118,7 @@ const RULES: Rules = {
           && (request.operationId.startsWith('import-blueprints-') || request.operationId.startsWith('infer-finalized-blueprints-')))
         ? [WORK_CHANGED, reaching('blueprint_generated')]
         : [WORK_CHANGED],
+  'db:blueprint-commit-missing': (_args, result) => result.success ? [WORK_CHANGED] : [],
   'generation:commit-draft': () => [reaching('first_draft')],
   'db:draft-create': ([draft], result) => result.success && draft.source === 'write' ? [reaching('first_draft')] : [],
   'finalization:commit': (_args, result) => result.committed ? [WORK_CHANGED, reaching('first_finalized')] : [],

@@ -27,7 +27,8 @@ export const MODEL_VALUE_SOURCE_LABELS: Record<ContextWindowSource, readonly [st
 
 const LOCAL_DEFAULT_CONTEXT_WINDOW_TOKENS = 4_096
 
-function normalizeBaseUrl(raw: string): string {
+function normalizeBaseUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
   const trimmed = raw.trim()
   if (!trimmed) return ''
   try {
@@ -43,14 +44,45 @@ function normalizeBaseUrl(raw: string): string {
   }
 }
 
-export function sameModelIdentity(a: Pick<ModelProfile, 'provider' | 'protocol' | 'baseUrl' | 'modelName'>, b: Pick<ModelProfile, 'provider' | 'protocol' | 'baseUrl' | 'modelName'>): boolean {
-  return a.provider === b.provider
-    && a.protocol === b.protocol
-    && a.modelName.trim() === b.modelName.trim()
+export interface ModelIdentityCandidate {
+  provider?: unknown
+  protocol?: unknown
+  baseUrl?: unknown
+  modelName?: unknown
+}
+
+export interface ContextWindowProfile extends ModelIdentityCandidate {
+  capabilities?: ModelProfile['capabilities'] | null
+  capabilitySources?: ModelProfile['capabilitySources']
+  learnedContextWindow?: ModelIdentityCandidate & { tokens?: unknown }
+}
+
+interface ValidModelIdentity {
+  provider?: string
+  protocol?: string
+  baseUrl?: string
+  modelName?: string
+}
+
+function hasValidIdentityFields(candidate: ModelIdentityCandidate | null | undefined): candidate is ValidModelIdentity {
+  return candidate !== null
+    && candidate !== undefined
+    && typeof candidate === 'object'
+    && (candidate.provider === undefined || typeof candidate.provider === 'string')
+    && (candidate.protocol === undefined || typeof candidate.protocol === 'string')
+    && (candidate.baseUrl === undefined || typeof candidate.baseUrl === 'string')
+    && (candidate.modelName === undefined || typeof candidate.modelName === 'string')
+}
+
+export function sameModelIdentity(a: ModelIdentityCandidate, b: ModelIdentityCandidate): boolean {
+  if (!hasValidIdentityFields(a) || !hasValidIdentityFields(b)) return false
+  return (a.provider ?? '') === (b.provider ?? '')
+    && (a.protocol ?? '') === (b.protocol ?? '')
+    && (a.modelName ?? '').trim() === (b.modelName ?? '').trim()
     && normalizeBaseUrl(a.baseUrl) === normalizeBaseUrl(b.baseUrl)
 }
 
-export function resolveContextWindow(model: ModelProfile): ResolvedContextWindow {
+export function resolveContextWindow(model: ContextWindowProfile): ResolvedContextWindow {
   const value = model.capabilities?.contextWindowTokens
   const stored = typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
   const preset = resolveModelProfileBudgetCapabilities(model)?.contextWindowTokens ?? null
@@ -58,7 +90,13 @@ export function resolveContextWindow(model: ModelProfile): ResolvedContextWindow
   const storedSource = recorded === 'endpoint' || recorded === 'preset' ? recorded : !recorded && stored === preset ? 'preset' as const : 'manual' as const
   if (stored !== null && storedSource === 'manual') return { tokens: stored, source: 'manual' }
   const learned = model.learnedContextWindow
-  if (learned && sameModelIdentity(learned, model)) return { tokens: learned.tokens, source: 'learned' }
+  if (
+    learned
+    && typeof learned.tokens === 'number'
+    && Number.isSafeInteger(learned.tokens)
+    && learned.tokens > 0
+    && sameModelIdentity(learned, model)
+  ) return { tokens: learned.tokens, source: 'learned' }
   if (stored !== null) return { tokens: stored, source: storedSource }
   if (preset !== null) return { tokens: preset, source: 'preset' }
   return { tokens: defaultsToLocalWindow(model) ? LOCAL_DEFAULT_CONTEXT_WINDOW_TOKENS : DEFAULT_CONTEXT_WINDOW_TOKENS, source: 'default' }

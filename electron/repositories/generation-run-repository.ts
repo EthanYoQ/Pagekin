@@ -1,3 +1,4 @@
+import { parseImportRunChapterBatchCheckpointId } from '../../src/shared/import-run';
 import { parsePlanningTargetUnits, DEFAULT_PLANNING_TARGET_UNITS } from '../../src/shared/plot-outline-contract';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
@@ -931,6 +932,26 @@ export class GenerationRunRepository {
             const operation = run.binding.sourceManifest.operation;
             if (operation === 'import-blueprints' && !isBatchCommitted({ runId: slot.runId, batchId: slot.batchId })) retire.run(run.runId);
             if (operation === 'import-global-facts' && shouldRetireGlobal({ runId: slot.runId, batchId: slot.batchId })) retire.run(run.runId);
+        }
+    }
+    retireOversizedUnreceiptedImportBlueprintRunsWithinTransaction(
+        importRunId: string,
+        maxBatchSize: number,
+        hasEffectReceipt: (batchId: string) => boolean,
+    ): void {
+        if (!this.db().inTransaction) fail('GENERATION_DIRECTORY_TRANSACTION_REQUIRED');
+        const runs = this.recognizedRuns(
+            click => click.operation === 'import-blueprints',
+            binding => binding.sourceManifest?.operation === 'import-blueprints',
+        );
+        const retire = this.db().prepare(`UPDATE generation_runs SET binding_json=json_set(binding_json,'$."$importRetirement"','legacy-batch-resized') WHERE run_id=?`);
+        for (const run of runs) {
+            if (this.importRetired(run.runId) || this.portableFrozenRoot(run.rootActionId)) continue;
+            const slot = run.binding.sourceManifest.importSlot as { runId?: unknown; stage?: unknown; batchId?: unknown } | undefined;
+            if (slot?.runId !== importRunId || slot?.stage !== 'blueprints' || typeof slot.batchId !== 'string') continue;
+            const parsed = parseImportRunChapterBatchCheckpointId(slot.batchId);
+            if (!parsed || parsed.contentFingerprintPrefixes.length <= maxBatchSize) continue;
+            if (!hasEffectReceipt(slot.batchId)) retire.run(run.runId);
         }
     }
     importRetired(runId: string): boolean {

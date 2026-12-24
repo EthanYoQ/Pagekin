@@ -30,9 +30,9 @@ it('还差一次请求时 models.json 读不出：继续导入报模型设置坏
   const run = '长篇导入'
   fs.writeFileSync(modelsPath, JSON.stringify([model]))
   const { loadModel } = registerLLMController()
-  const f = importGenerationFixture(cleanup, 10)
-  await runGlobal(f); await runStyle(f); await runBlueprints(f, f.chapters.slice(0, 5))
-  const batch = f.chapters.slice(5), slot = blueprintSlot(run, batch)
+  const f = importGenerationFixture(cleanup, 6)
+  await runGlobal(f); await runStyle(f); await runBlueprints(f, f.chapters.slice(0, 3))
+  const batch = f.chapters.slice(3), slot = blueprintSlot(run, batch)
   const request = (ordinal: number) => ({ ordinal, task: { purpose: `import-blueprints:${ordinal}`, output: stageSelection.blueprints.output, messages: [{ role: 'user' as const, content: '推演参考小说' }] } })
   const reopen = (epoch: string) => { fenceProjectSession(f.db); return f.openOwner(epoch, loadModel) }
   const first = reopen('epoch-2')
@@ -62,5 +62,5 @@ it('还差一次请求时 models.json 读不出：继续导入报模型设置坏
   const done = await restored.executeImportGeneration({ execution, handle: recovered, ...request(1) })
   expect(f.spy).toHaveBeenCalledTimes(1)
   commitSlot(f, slot, execution, blueprintEffect(run, batch)(done.run.handle), restored)
-  expect(f.db.prepare('SELECT COUNT(*) FROM blueprints').pluck().get()).toBe(10)
+  expect(f.db.prepare('SELECT COUNT(*) FROM blueprints').pluck().get()).toBe(6)
 }, 60_000)

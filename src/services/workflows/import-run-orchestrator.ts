@@ -532,12 +532,15 @@ export class ImportRunOrchestrator {
   }
 
   private async executeBlueprints(run: ImportRunSnapshot, execution: ImportRunExecutionState, context: ImportRunExecutionContext, callbacks: StepCallbacks) {
-    const committed = (run.completedBatches.blueprints ?? []).flatMap(checkpoint => {
+    const committedIds = run.completedBatches.blueprints ?? []
+    const committedSet = new Set(committedIds)
+    const preparedIds = (run.preparedBlueprintBatches ?? []).filter(checkpoint => !committedSet.has(checkpoint))
+    const checkpointed = [...committedIds, ...preparedIds].flatMap(checkpoint => {
       const range = parseImportRunChapterBatchCheckpointId(checkpoint)
       return range ? [{ checkpoint, range }] : []
     })
     let visited = 0
-    for (const { checkpoint, range } of committed) {
+    for (const { checkpoint, range } of checkpointed) {
       const replayed = await this.replayCheckpointedEffect(run, execution, 'blueprints', checkpoint)
       run = replayed.run
       execution.current = replayed.execution
@@ -546,7 +549,7 @@ export class ImportRunOrchestrator {
       stopIfCancelled(context, run.locale)
     }
     const needsBlueprint = await this.blueprintChapterFilter()
-    const uncommitted = (chapter: ImportRunChapterSnapshot) => !committed
+    const uncommitted = (chapter: ImportRunChapterSnapshot) => !checkpointed
       .some(({ range }) => range.startChapter <= chapter.number && chapter.number <= range.endChapter)
     let after = 0
     let page = await this.dependencies.listChapters(run.id, after, IMPORT_CHAPTER_PAGE_SIZE)

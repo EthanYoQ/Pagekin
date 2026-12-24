@@ -3,6 +3,13 @@ import type { ErrorDisplayLocale } from '../../../i18n/types'
 import { AuthorError, codeOf, note, type Failure } from '../../../shared/failure'
 import { specificWriteFailure } from '../../specific-write-failure'
 import { IMPORT_SLOT_MAX_REQUESTS } from '../../../shared/import-generation'
+import { IMPORT_RUN_BLUEPRINT_BATCH_SIZE } from '../../../shared/import-run'
+import {
+  blueprintChapterOversizedNote,
+  planBlueprintInferenceBatches,
+  utf8ByteLength,
+} from '../../../shared/finalized-blueprint-inference'
+import { resolveOperationContextWindowTokens } from '../../model-routing'
 import { structuredContractDiagnostic } from '../../../shared/structured-contract-diagnostic'
 import type { NovelConfig } from '../../../shared/ipc-channels'
 import type { ImportGenerationContext, ImportGenerationSlot } from '../../../shared/import-generation'
@@ -45,7 +52,6 @@ import type {
   BlueprintRangeCommitRequest,
 } from '../../../../electron/repositories/blueprint-repository'
 import {
-  blueprintSemanticGenerationContract,
   parseBlueprintSemanticResponseText,
   validateBlueprintSemanticItem,
 } from '../../../shared/blueprint-semantic-contract'
@@ -68,6 +74,7 @@ import {
   isRepairableDirectJsonSyntaxFailure,
   preservesStructuredJsonEvidence,
 } from '../structured-syntax-repair'
+import { buildBlueprintInferenceTask } from '../blueprint-inference-task'
 
 export interface ImportedChapter {
   number: number
@@ -665,7 +672,7 @@ export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
 
 export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> {
   private static readonly MAX_CHAPTERS_PER_OPERATION = 50
-  private static readonly MAX_ITEMS_PER_BATCH = 5
+  private static readonly MAX_ITEMS_PER_BATCH = IMPORT_RUN_BLUEPRINT_BATCH_SIZE
 
   constructor(
     generationDependencies?: WorkflowGenerationRuntimeDependencies,
@@ -677,6 +684,23 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
   }
 
   async execute(params: CommandExecuteParams): Promise<void> {
+    if (!params.context.data.importGenerationSlot && Array.isArray(params.context.data.chapters)) {
+      const precheck = planBlueprintInferenceBatches(
+        (params.context.data.chapters as ImportedChapter[]).map(chapter => ({
+          chapterNumber: chapter.number,
+          contentBytes: utf8ByteLength(chapter.content),
+        })),
+        {
+          contextWindowTokens: resolveOperationContextWindowTokens('import-blueprints', params.context.generationModelId),
+          maxBatchSize: InferBlueprintsPerChapterCommand.MAX_ITEMS_PER_BATCH,
+        },
+      )
+      if (precheck.oversizedChapters.length > 0) {
+        throw authorError(params.context.interfaceLocale, {
+          note: blueprintChapterOversizedNote(precheck.oversizedChapters[0]!.chapterNumber),
+        })
+      }
+    }
     return this.executeWithGenerationRuntime(params, () => this.executeWithinGeneration(params), { operation: 'import-blueprints', promptKeys: ['infer_single_chapter_blueprint'], skillStages: ['planning'], output: 'structured-data', ...importGenerationSelection(params.context, 'blueprints') })
   }
 
@@ -716,7 +740,24 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       throw authorError(context.interfaceLocale, { note: catalogNote('error.importBlueprintRangeNotContiguous') })
     }
 
-    const estimatedCalls = Math.ceil(chapters.length / InferBlueprintsPerChapterCommand.MAX_ITEMS_PER_BATCH)
+    const planned = planBlueprintInferenceBatches(
+      orderedChapters.map(chapter => ({
+        chapter,
+        chapterNumber: chapter.number,
+        contentBytes: utf8ByteLength(chapter.content),
+      })),
+      {
+        contextWindowTokens: resolveOperationContextWindowTokens('import-blueprints', context.generationModelId),
+        maxBatchSize: InferBlueprintsPerChapterCommand.MAX_ITEMS_PER_BATCH,
+      },
+    )
+    if (planned.oversizedChapters.length > 0) {
+      throw authorError(context.interfaceLocale, {
+        note: blueprintChapterOversizedNote(planned.oversizedChapters[0]!.chapterNumber),
+      })
+    }
+    const plannedBatches = planned.batches.map(items => items.map(entry => entry.chapter))
+    const estimatedCalls = plannedBatches.length
     callbacks.log(text(
       `开始分批推演蓝图（共 ${chapters.length} 章，预计至多 ${estimatedCalls} 次调用）...`,
       `Inferring blueprints in batches (${chapters.length} ${chapters.length === 1 ? 'chapter' : 'chapters'}; at most ${estimatedCalls} model ${estimatedCalls === 1 ? 'call' : 'calls'})...`,
@@ -724,65 +765,33 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
     callbacks.setProgress(5)
 
     const blueprintsBeforeGlobal = context.data.importBlueprintsBeforeGlobal !== false
-    let activeChapterNumbers: number[] = []
     const contract: StructuredBatchContract<ImportedChapter, ChapterBlueprint> = {
       buildTask: ({ items, validatedPrefix }) => {
-        activeChapterNumbers = items.map(item => item.number)
-        const source = items.map(chapter => promptLanguageText(
-          writingLanguage,
-          `【${importedChapterHeading(writingLanguage, chapter, context)}】\n${chapter.content.slice(0, 6000)}`,
-          `[${importedChapterHeading(writingLanguage, chapter, context)}]\n${chapter.content.slice(0, 6000)}`,
-        )).join('\n\n')
-        const prior = validatedPrefix.slice(-10)
-          .map(item => promptLanguageText(
-            writingLanguage,
-            `${promptChapterHeading(writingLanguage, item.chapterNumber, item.title)}：${item.keyEvents}`,
-            `${promptChapterHeading(writingLanguage, item.chapterNumber, item.title)} — ${item.keyEvents}`,
-          ))
-          .join('\n') || promptLanguageText(writingLanguage, '（无）', '(none)')
-        const prompt = new ImportPromptBuilder(template, writingLanguage)
-          .withChapterContent(source)
-          .withChapterNumber(items[0]?.number ?? 1)
-          .withChapterTitle(items.map(chapter => importedPromptTitle(chapter, context)).filter(Boolean).join(', '))
-          .withNovelConfigSummary(promptLanguageText(
-            writingLanguage,
-            `${configSummary}\n\n【已验证前缀】\n${prior}`,
-            `${configSummary}\n\n[Previously validated prefix]\n${prior}`,
-          ))
-          .build()
-          + promptLanguageText(
-            writingLanguage,
-            '\n\n【最终不可变输出合同】\n本合同取代上述模板中的任何旧 JSON 示例或字段名，不得沿用缺少字段的旧示例。\n',
-            '\n\n[Final immutable output contract]\nThis contract replaces every older JSON example or field name in the template.\n',
-          )
-          + `${blueprintSemanticGenerationContract(writingLanguage)}\n`
-          + promptLanguageText(
-            writingLanguage,
-            `${blueprintsBeforeGlobal ? '导入蓝图阶段统一由后续全书角色阶段生成完整角色卡，因此每项的 newCharacterCandidates 必须固定返回 []。\n' : ''}本批必须且只能完整返回以下 chapterNumber：${activeChapterNumbers.join('、')}。`,
-            `${blueprintsBeforeGlobal ? 'During import, full character cards are extracted in the dedicated global cast stage, so newCharacterCandidates must always be [] for every item.\n' : ''}Return complete items for exactly these chapterNumber values: ${activeChapterNumbers.join(', ')}.`,
-          )
+        const activeChapterNumbers = items.map(item => item.number)
         callbacks.log(text(
           `  正在推演第 ${activeChapterNumbers[0]}–${activeChapterNumbers.at(-1)} 章...`,
           `  Inferring Chapters ${activeChapterNumbers[0]}–${activeChapterNumbers.at(-1)}...`,
         ))
         callbacks.setProgress(5 + Math.round((validatedPrefix.length / orderedChapters.length) * 80))
-        return {
+        return buildBlueprintInferenceTask({
+          template,
+          writingLanguage,
+          items,
+          previous: validatedPrefix,
+          configSummary,
+          chapterHeading: chapter => importedChapterHeading(writingLanguage, chapter, context),
+          chapterTitle: chapter => importedPromptTitle(chapter, context),
+          activeChapterNumbers,
           purpose: 'import-chapter-blueprints',
-          output: 'structured-data',
-          messages: [
-            {
-              role: 'system',
-              content: composePromptSystemRole({
-                systemRole: template.systemRole || promptLanguageText(writingLanguage, '你是一位专业的小说结构分析师。', 'You are a professional fiction-structure analyst.'),
-              }, writingLanguage),
-            },
-            { role: 'user', content: prompt },
-          ],
-        }
+          blueprintsBeforeGlobal,
+        })
       },
       inputKey: chapter => chapter.number,
       outputKey: blueprint => blueprint.chapterNumber,
-      decode: content => parseBlueprintSemanticResponseText(content, activeChapterNumbers)
+      decode: (content, items) => parseBlueprintSemanticResponseText(
+        content,
+        items.map(item => item.number),
+      )
         .map(blueprint => ({
           ...withoutBlueprintBridge(blueprint),
           ...(blueprintsBeforeGlobal ? { newCharacterCandidates: [] } : {}),
@@ -802,6 +811,7 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       onAttempt: receipt => this.reportGenerationPromptBudget(callbacks, receipt),
     }).execute({
       items: orderedChapters,
+      batches: plannedBatches,
       limits: { maxBatchItems: InferBlueprintsPerChapterCommand.MAX_ITEMS_PER_BATCH },
       signal: execution.signal,
     })

@@ -33,7 +33,7 @@ function only(...profiles: ModelProfile[]) {
 
 async function bringTo(f: ImportGenerationFixture, stage: Stage, progress: Progress, slot: ImportGenerationSlot, effect: (handle: unknown) => ReturnType<typeof styleEffect>) {
   if (stage !== 'global') await runGlobal(f)
-  if (stage === 'blueprints') { await runStyle(f); await runBlueprints(f, f.chapters.slice(0, 5)) }
+  if (stage === 'blueprints') { await runStyle(f); await runBlueprints(f, f.chapters.slice(0, 3)) }
   if (progress === '没发过请求') return
   const execution = ImportRunRepository.startOrResume(RUN, '合成执行器').execution
   if (progress === '开了运行没发请求') { openSlot(f, slot, execution); return }
@@ -80,8 +80,8 @@ for (const [label, next] of REPLACEMENTS) {
   it.each([
     ['没发过请求', 1], ['开了运行没发请求', 1], ['已请求未写入', 0], ['已冻结未提交', 0], ['被拒', 1],
   ] as const)(`模型被删、${label}：停在第二批蓝图「%s」时继续导入，这一批发 %i 次请求，后一批用新模型做完`, async (progress, requests) => {
-    const f = importGenerationFixture(cleanup, 15)
-    const stuck = f.chapters.slice(5, 10), last = f.chapters.slice(10)
+    const f = importGenerationFixture(cleanup, 9)
+    const stuck = f.chapters.slice(3, 6), last = f.chapters.slice(6)
     await bringTo(f, 'blueprints', progress, blueprintSlot(RUN, stuck), blueprintEffect(RUN, stuck))
     const owner = reopenWith(f, only(next))
     const execution = resume(owner)
@@ -115,20 +115,20 @@ it.each([
 }, 60_000)
 
 it('没有任何模型时：已请求的一批照样写入，不发请求', async () => {
-  const f = importGenerationFixture(cleanup, 10)
-  const batch = f.chapters.slice(5)
+  const f = importGenerationFixture(cleanup, 6)
+  const batch = f.chapters.slice(3)
   await bringTo(f, 'blueprints', '已请求未写入', blueprintSlot(RUN, batch), blueprintEffect(RUN, batch))
   const owner = reopenWith(f, () => null)
 
   await finishSlot(f, owner, blueprintSlot(RUN, batch), resume(owner), '', blueprintEffect(RUN, batch))
 
   expect(f.spy).not.toHaveBeenCalled()
-  expect(f.db.prepare('SELECT COUNT(*) FROM blueprints').pluck().get()).toBe(10)
+  expect(f.db.prepare('SELECT COUNT(*) FROM blueprints').pluck().get()).toBe(6)
 }, 60_000)
 
 it.each(['已请求未写入', '已冻结未提交'] as const)('模型被删且作品设定也改过：「%s」的结果按来源变化处理，用新模型重跑这一批', async progress => {
-  const f = importGenerationFixture(cleanup, 10)
-  const batch = f.chapters.slice(5)
+  const f = importGenerationFixture(cleanup, 6)
+  const batch = f.chapters.slice(3)
   await bringTo(f, 'blueprints', progress, blueprintSlot(RUN, batch), blueprintEffect(RUN, batch))
   f.db.prepare("UPDATE project_core SET global_guidance='改过' WHERE id='main'").run()
   const owner = reopenWith(f, only(OTHER))
@@ -140,8 +140,8 @@ it.each(['已请求未写入', '已冻结未提交'] as const)('模型被删且�
 }, 60_000)
 
 it('这一批还差请求时模型被删：先报模型缺失，再次打开这一批就用新模型重跑，不卡死', async () => {
-  const f = importGenerationFixture(cleanup, 10)
-  const batch = f.chapters.slice(5), slot = blueprintSlot(RUN, batch)
+  const f = importGenerationFixture(cleanup, 6)
+  const batch = f.chapters.slice(3), slot = blueprintSlot(RUN, batch)
   await bringTo(f, 'blueprints', '已请求未写入', slot, blueprintEffect(RUN, batch))
   const owner = reopenWith(f, only(OTHER))
   const execution = resume(owner)
@@ -157,9 +157,9 @@ it('这一批还差请求时模型被删：先报模型缺失，再次打开这�
 }, 60_000)
 
 it('这一批正在跑、还差请求时模型被删：不重开软件，再打开这一批就用新模型做完', async () => {
-  const f = importGenerationFixture(cleanup, 10)
-  const batch = f.chapters.slice(5), slot = blueprintSlot(RUN, batch)
-  await runGlobal(f); await runStyle(f); await runBlueprints(f, f.chapters.slice(0, 5))
+  const f = importGenerationFixture(cleanup, 6)
+  const batch = f.chapters.slice(3), slot = blueprintSlot(RUN, batch)
+  await runGlobal(f); await runStyle(f); await runBlueprints(f, f.chapters.slice(0, 3))
   let available = only(model, OTHER)
   const owner = reopenWith(f, id => available(id))
   const execution = resume(owner)
@@ -177,8 +177,8 @@ it.each([
   ['更大', 8192, 131072], ['更小', 1024, 16384],
 ] as const)('新模型的输出上限和窗口%s：另开一份预算，和直接用它导入时一样，旧模型的预算与用量不变', async (_label, maxOutputTokens, contextWindowTokens) => {
   const next: ModelProfile = { ...OTHER, maxTokens: maxOutputTokens, capabilities: { ...model.capabilities!, maxOutputTokens, contextWindowTokens } }
-  const f = importGenerationFixture(cleanup, 15)
-  const stuck = f.chapters.slice(5, 10), last = f.chapters.slice(10)
+  const f = importGenerationFixture(cleanup, 9)
+  const stuck = f.chapters.slice(3, 6), last = f.chapters.slice(6)
   await bringTo(f, 'blueprints', '已请求未写入', blueprintSlot(RUN, stuck), blueprintEffect(RUN, stuck))
   const ledgerOf = (rootActionId: string) => f.db.prepare('SELECT a.* FROM generation_attempts a JOIN generation_runs r ON r.run_id=a.run_id WHERE r.root_action_id=? ORDER BY a.rowid').all(rootActionId)
   const owner = reopenWith(f, only(next))
@@ -191,7 +191,7 @@ it.each([
   expect(handle!.rootActionId).not.toBe(old!.rootActionId)
   expect(rootBudget(f, old!.rootActionId)).toEqual(oldBudget)
   expect(ledgerOf(old!.rootActionId)).toEqual(oldLedger)
-  const fresh = importGenerationFixture(cleanup, 15)
+  const fresh = importGenerationFixture(cleanup, 9)
   const direct = fresh.openOwner('epoch-direct', only(next))
   const directHandle = beginSlot(direct, { runId: RUN, stage: 'global', batchId: 'done' }, ImportRunRepository.startOrResume(RUN, '直接导入').execution, next.id)
   expect(rootBudget(f, handle!.rootActionId)).toEqual(rootBudget(fresh, directHandle.rootActionId))
@@ -199,8 +199,8 @@ it.each([
 }, 60_000)
 
 it.each(['没发过请求', '被拒'] as const)('旧模型没删、只换了默认模型：停在「%s」时继续导入仍用原来的模型和预算', async progress => {
-  const f = importGenerationFixture(cleanup, 10)
-  const batch = f.chapters.slice(5)
+  const f = importGenerationFixture(cleanup, 6)
+  const batch = f.chapters.slice(3)
   await bringTo(f, 'blueprints', progress, blueprintSlot(RUN, batch), blueprintEffect(RUN, batch))
   const roots = f.db.prepare('SELECT COUNT(*) FROM generation_roots').pluck().get()
   const owner = reopenWith(f, only(model, OTHER))
@@ -212,8 +212,8 @@ it.each(['没发过请求', '被拒'] as const)('旧模型没删、只换了默�
 }, 60_000)
 
 it('模型被删、还没选新模型就点继续：报缺模型，不留下新运行；选好模型后能做完', async () => {
-  const f = importGenerationFixture(cleanup, 10)
-  const batch = f.chapters.slice(5), slot = blueprintSlot(RUN, batch)
+  const f = importGenerationFixture(cleanup, 6)
+  const batch = f.chapters.slice(3), slot = blueprintSlot(RUN, batch)
   await bringTo(f, 'blueprints', '没发过请求', slot, blueprintEffect(RUN, batch))
   const missing = reopenWith(f, () => null)
   const runs = runRows(f)

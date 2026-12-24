@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
   accessError: undefined as Error | undefined,
   drafts: {
     create: vi.fn(), listByChapter: vi.fn(), listAll: vi.fn(), getMeta: vi.fn(), getFull: vi.fn(),
-    getLatestByChapter: vi.fn(), getFinalizedByChapter: vi.fn(), getMaxFinalizedChapter: vi.fn(),
+    getLatestByChapter: vi.fn(), getFinalizedByChapter: vi.fn(), getMaxFinalizedChapter: vi.fn(), listFinalizedWithoutBlueprint: vi.fn(),
     getNextVersion: vi.fn(), updateStatus: vi.fn(), updateContent: vi.fn(), delete: vi.fn(),
   },
   imports: { commit: vi.fn(), authoritySequence: vi.fn() },
@@ -87,6 +87,7 @@ const READS = [
   ['db:draft-get-latest', [3, PATH], mocks.drafts.getLatestByChapter],
   ['db:draft-get-finalized', [3, PATH], mocks.drafts.getFinalizedByChapter],
   ['db:draft-get-max-finalized-chapter', [PATH], mocks.drafts.getMaxFinalizedChapter],
+  ['db:finalized-chapters-without-blueprint', [PATH], mocks.drafts.listFinalizedWithoutBlueprint],
   ['db:draft-authority-sequence', [PATH], mocks.imports.authoritySequence],
   ['db:draft-export-snapshot', [PATH], mocks.finalization.listAuthoritativeForExport],
   ['db:draft-export-authority-current', [{ receiptId: 'r-1' }, PATH], mocks.finalization.matchesAuthoritativeExportReceipt],

@@ -132,6 +132,7 @@ export type WorkflowType =
   | 'config_generation'
   | 'post_process'
   | 'novel_import'
+  | 'finalized_blueprint_inference'
 
 export type StepExecutor = (
   step: WorkflowStep,

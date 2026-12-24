@@ -12,7 +12,7 @@ import { buildGenerationSourceBinding, rebuildGenerationSourceBinding } from '..
 import { getProjectDb, getCurrentProjectPath } from '../../database'
 import { ImportRunRepository } from '../../repositories/import-run-repository'
 import { generationOutputContract, type BeginGenerationRequest } from '../../../src/shared/generation-owner-contract'
-import { createImportRunChapterBatchCheckpointId, type ImportRunChapterSnapshot, type ImportRunExecutionLease } from '../../../src/shared/import-run'
+import { createImportRunChapterBatchCheckpointId, IMPORT_RUN_BLUEPRINT_BATCH_SIZE, type ImportRunChapterSnapshot, type ImportRunExecutionLease } from '../../../src/shared/import-run'
 import type { ImportGenerationSlot } from '../../../src/shared/import-generation'
 import type { ModelProfile } from '../../../src/shared/ipc-channels'
 import type { GenerationRunServiceDependencies } from '../generation-run-service'
@@ -126,8 +126,8 @@ export async function runStyle(f: ImportGenerationFixture, runId = '长篇导入
 
 export async function runBlueprints(f: ImportGenerationFixture, chapters: readonly ImportRunChapterSnapshot[], runId = '长篇导入', owner = f.owner, executor = '合成执行器') {
   const handles = []
-  for (let offset = 0; offset < chapters.length; offset += 5) {
-    const batch = chapters.slice(offset, offset + 5)
+  for (let offset = 0; offset < chapters.length; offset += IMPORT_RUN_BLUEPRINT_BATCH_SIZE) {
+    const batch = chapters.slice(offset, offset + IMPORT_RUN_BLUEPRINT_BATCH_SIZE)
     const { handle } = await runSlot(f, runId, blueprintSlot(runId, batch), blueprintEffect(runId, batch), owner, executor)
     handles.push(handle)
   }

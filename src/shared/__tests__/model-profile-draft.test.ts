@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { ModelProfile } from '../ipc-channels'
-import { BUILTIN_PRESETS } from '../provider-presets'
+import { BUILTIN_PRESETS, parseHttpEndpoint } from '../provider-presets'
 import { applyModelProfileSelection, clearContextWindowOverride, createModelProfileDraft, DEFAULT_GENERATION_OUTPUT_TOKENS, resolveContextWindow, sameModelIdentity, withLearnedContextWindow } from '../model-profile-draft'
 
 describe('model profile drafts', () => {
@@ -284,6 +284,25 @@ describe('model profile drafts', () => {
       expect(resolveContextWindow(applyModelProfileSelection(manual, { modelName: 'future' }, { contextWindowTokens: 64_000 }))).toEqual({ tokens: 1_000, source: 'manual' })
       expect(resolveContextWindow(applyModelProfileSelection(manual, { modelName: 'other' }, { contextWindowTokens: 64_000 }))).toEqual({ tokens: 64_000, source: 'endpoint' })
       expect(resolveContextWindow(applyModelProfileSelection(manual, { modelName: 'other' }))).toEqual({ tokens: 32_768, source: 'default' })
+    })
+
+    it('残缺或类型损坏的模型档案回退默认窗口，不因缺少 baseUrl 或 modelName 抛错', () => {
+      expect(parseHttpEndpoint(undefined)).toBeNull()
+      expect(parseHttpEndpoint(null)).toBeNull()
+      expect(parseHttpEndpoint(123)).toBeNull()
+      expect(resolveContextWindow({})).toEqual({ tokens: 32_768, source: 'default' })
+      expect(resolveContextWindow({ provider: 'ollama' })).toEqual({ tokens: 4_096, source: 'default' })
+      expect(resolveContextWindow({ baseUrl: 123, modelName: null })).toEqual({ tokens: 32_768, source: 'default' })
+      expect(sameModelIdentity({}, { provider: '', protocol: '', baseUrl: '', modelName: '  ' })).toBe(true)
+      expect(sameModelIdentity({ baseUrl: null }, { baseUrl: '' })).toBe(false)
+      expect(sameModelIdentity({ modelName: 42 }, { modelName: '' })).toBe(false)
+      expect(resolveContextWindow({
+        provider: 'openai',
+        protocol: 'openai',
+        baseUrl: 'https://relay.example/v1',
+        modelName: 'gpt-5',
+        learnedContextWindow: { tokens: 16_384, provider: 'openai', protocol: 'openai', baseUrl: 123, modelName: 'gpt-5' },
+      })).toEqual({ tokens: 32_768, source: 'default' })
     })
   })
 })

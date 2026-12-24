@@ -14,6 +14,7 @@ export const MODEL_STAGE_BY_OPERATION = {
   'planning-material-character-extraction': 'planning',
   'import-global-facts': 'planning',
   'import-blueprints': 'planning',
+  'infer-finalized-blueprints': 'planning',
   'analyze-writing-style': 'planning',
   'legacy-character-roster-repair': 'planning',
   'plot-tree-snapshot': 'planning',

@@ -23,6 +23,8 @@ import BlueprintPlanList from './BlueprintPlanList'
 import GapNotice, { type GapTrash } from './GapNotice'
 import { useChapterTrash, type ChapterTrash } from '../trash/use-chapter-trash'
 import GenerateBlueprintsDialog from './GenerateBlueprintsDialog'
+import InferFinalizedBlueprintsDialog from './InferFinalizedBlueprintsDialog'
+import { useFinalizedBlueprintInference } from './use-finalized-blueprint-inference'
 import { pluralEn } from '../../../shared/plural-en'
 import type { ChapterGap } from '../../../shared/chapter-sequence'
 
@@ -58,6 +60,13 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
     }
   }, [continuity.stateCoverage, plan.unsavedChapterNumbers])
   const ai = useBlueprintAiCheck(projectKey, plan.blueprints, effectiveStateCoverage)
+  const inference = useFinalizedBlueprintInference({
+    projectKey,
+    blueprints: plan.blueprints,
+    unsavedChapterNumbers: plan.unsavedChapterNumbers,
+    nextWriteChapter: plan.nextWriteChapter,
+    chapterGaps: plan.chapterGaps,
+  })
   const trash = useChapterTrash()
   const { chapters } = useStageView()
   const rows = useMemo(() => new Map(chapters.map(row => [row.number, row])), [chapters])
@@ -150,6 +159,20 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
                   disabled: !plan.projectDataReady || plan.nextWriteChapter === null || Boolean(plan.authorityError) },
                 { id: 'save-all', label: text('保存全部', 'Save all', 'すべて保存'), onSelect: () => void plan.saveAll(), disabled: !plan.dirty || plan.saving },
                 { id: 'reload', label: text('重新加载蓝图', 'Reload blueprints', 'ブループリントを再読み込み'), onSelect: () => void plan.reload() },
+                {
+                  id: 'infer-finalized',
+                  label: inference.running
+                    ? text('反推缺蓝图的定稿章中…', 'Inferring missing finalized blueprints…', '定稿章の不足ブループリントを推定中…')
+                    : text('为缺蓝图的定稿章反推蓝图…', 'Infer blueprints for finalized chapters…', '定稿章の不足ブループリントを推定…'),
+                  onSelect: () => void inference.open(),
+                  disabled:
+                    !plan.projectDataReady
+                    || Boolean(plan.authorityError)
+                    || inference.missingChapterNumbers.length === 0
+                    || plan.dirty
+                    || plan.saving
+                    || inference.running,
+                },
               ] },
               { id: 'danger', tone: 'danger', label: text('危险', 'Danger', '危険な操作'), items: [
                 { id: 'clear', label: text('清空全部蓝图…', 'Clear all blueprints…', 'ブループリントをすべて消去…'), onSelect: () => setAsk({ kind: 'clear' }),
@@ -226,10 +249,27 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
           <EmptyState
             icon={<BookOpen aria-hidden />}
             heading={text('还没有章节蓝图', 'No chapter blueprints yet', '章のブループリントはまだありません')}
-            description={text('按情节大纲让 AI 逐章规划；也可以在「更多蓝图操作」里自己新建第一章。',
-              'Let AI plan each chapter from the plot outline, or add the first chapter yourself from “More blueprint actions”.',
-              'プロットのアウトラインに沿ってAIに章ごとの計画を任せるか、「ブループリントのその他の操作」から第1章を自分で作成できます。')}
-            action={generateButton}
+            description={inference.missingChapterNumbers.length > 0
+              ? text('作品已有定稿章节。可以按已定稿正文反推缺失蓝图，或按情节大纲让 AI 逐章规划。',
+                'This book already has finalized chapters. Infer missing blueprints from their finished text, or let AI plan from the plot outline.',
+                'この作品には定稿済みの章があります。定稿済みの本文から不足ブループリントを推定するか、アウトラインからAIに計画させられます。')
+              : text('按情节大纲让 AI 逐章规划；也可以在「更多蓝图操作」里自己新建第一章。',
+                'Let AI plan each chapter from the plot outline, or add the first chapter yourself from “More blueprint actions”.',
+                'プロットのアウトラインに沿ってAIに章ごとの計画を任せるか、「ブループリントのその他の操作」から第1章を自分で作成できます。')}
+            action={inference.missingChapterNumbers.length > 0 ? (
+              <div className="stage-bp-empty-actions">
+                {generateButton}
+                <Button
+                  variant="secondary"
+                  disabled={!plan.projectDataReady || Boolean(plan.authorityError) || plan.dirty || plan.saving || inference.running}
+                  onClick={() => void inference.open()}
+                >
+                  {inference.running
+                    ? text('反推缺蓝图的定稿章中…', 'Inferring missing finalized blueprints…', '定稿章の不足ブループリントを推定中…')
+                    : text('为缺蓝图的定稿章反推蓝图…', 'Infer blueprints for finalized chapters…', '定稿章の不足ブループリントを推定…')}
+                </Button>
+              </div>
+            ) : generateButton}
           />
         </div>
       ) : (
@@ -261,6 +301,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
         existingCount={count}
         onConfirm={generate}
       />
+      <InferFinalizedBlueprintsDialog inference={inference} />
       <BatchWriteDialog
         isOpen={batchOpen}
         startChapterNumber={next?.chapterNumber ?? null}

@@ -54,6 +54,15 @@ export function authorChapterTitle({ number, title }: NumberedTitle, titlesRepea
   return titlesRepeat || isChapterNumber || !chapterTitleFitsFileName(number, name) ? '' : name
 }
 
+export function chapterTitlesAllRepeat(chapters: readonly NumberedTitle[]): boolean {
+  if (chapters.length <= 1) return false
+  const first = withoutChapterNumber(chapters[0]!.title)
+  for (let index = 1; index < chapters.length; index += 1) {
+    if (withoutChapterNumber(chapters[index]!.title) !== first) return false
+  }
+  return true
+}
+
 export async function importedTitlesRepeat(listChapters: (afterChapterNumber: number) => Promise<readonly NumberedTitle[]>): Promise<boolean> {
   let count = 0
   let first = ''
