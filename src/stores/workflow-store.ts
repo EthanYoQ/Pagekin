@@ -498,6 +498,7 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
       ...(resourceKeys ? { resourceKeys } : {}),
       ...(readResourceKeys ? { readResourceKeys } : {}),
       ...(definition.followUpCycleId ? { followUpCycleId: definition.followUpCycleId } : {}),
+      ...(definition.postProcessRegeneration ? { postProcessRegeneration: Object.freeze({ ...definition.postProcessRegeneration }) } : {}),
       type: definition.type,
       title: definition.title,
       status: 'running',

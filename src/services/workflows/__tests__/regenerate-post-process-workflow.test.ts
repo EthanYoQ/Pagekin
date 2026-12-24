@@ -170,6 +170,10 @@ describe('已定稿章节单步重新生成守卫与工作流', () => {
             sourceStatus: 'current',
           }
         case 'finalization-generation:execute':
+          expect(useWorkflowStore.getState().activeRuns[0]?.postProcessRegeneration).toEqual({
+            chapterNumber: 2,
+            stepKey: 'chapter_notes',
+          })
           throw new Error('GENERATION_PROVIDER_AUTH_FAILED')
         case 'db:blueprint-get-all':
           return [{ chapterNumber: 2 }, { chapterNumber: 3 }]

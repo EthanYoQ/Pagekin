@@ -1,4 +1,3 @@
-import { note, type AuthorNote } from './failure'
 import type { StepCopy } from './run-step-names'
 
 type StepRetry = 'prompt' | 'described' | 'never' | { after: string; rerunIfSucceeded?: true }
@@ -164,182 +163,141 @@ export const REGENERABLE_FINALIZATION_STEP_KEYS = ['chapter_notes', 'character_c
 export type RegenerableFinalizationStepKey = typeof REGENERABLE_FINALIZATION_STEP_KEYS[number]
 const CURRENT_STEPS: ReadonlySet<string> = new Set(FINALIZE_POST_PROCESS_STEP_KEYS)
 
-const FINALIZATION_REFRESH_OVERRIDES: readonly { code: RegExp; note: AuthorNote }[] = [
+const FINALIZATION_REFRESH_OVERRIDES = [
   {
     code: /^FINALIZATION_GENERATION_INCOMPLETE$/,
-    note: note(
-      '这一步没生成完。请重试。',
-      'This step did not finish generating. Try again.',
-      'このステップは生成の途中で止まりました。再試行してください。',
-    ),
+    zh: '这一步没生成完。请重试。',
+    en: 'This step did not finish generating. Try again.',
+    ja: 'このステップは生成の途中で止まりました。再試行してください。',
   },
   {
     code: /^FINALIZATION_GENERATION_(ARTIFACT_REQUIRED|OUTCOME_UNKNOWN)$/,
-    note: note(
-      '这一步没拿到结果，原有结果已保留，请重试。',
-      'This step received no result; the existing result was kept. Retry.',
-      '結果を受け取れなかったため、元の結果を保持しました。再試行してください。',
-    ),
+    zh: '这一步没拿到结果，原有结果已保留，请重试。',
+    en: 'This step received no result; the existing result was kept. Retry.',
+    ja: '結果を受け取れなかったため、元の結果を保持しました。再試行してください。',
   },
   {
     code: /^FINALIZATION_GENERATION_RESULT_UNUSABLE$/,
-    note: note(
-      'AI 返回的内容不能用。请重试。',
-      'The AI’s reply could not be used. Try again.',
-      'AI の応答を使えませんでした。再試行してください。',
-    ),
+    zh: 'AI 返回的内容不能用。请重试。',
+    en: 'The AI’s reply could not be used. Try again.',
+    ja: 'AI の応答を使えませんでした。再試行してください。',
   },
   {
     code: /^FINALIZATION_GENERATION_CONTENT_FILTERED$/,
-    note: note(
-      '内容被模型服务拦截。请给「定稿后处理」换模型再重试。',
-      'The model service blocked this content. Change the model for After finalizing, then retry.',
-      'モデルサービスが内容をブロックしました。「定稿後処理」のモデルを変えてから再試行してください。',
-    ),
+    zh: '内容被模型服务拦截。请给「定稿后处理」换模型再重试。',
+    en: 'The model service blocked this content. Change the model for After finalizing, then retry.',
+    ja: 'モデルサービスが内容をブロックしました。「定稿後処理」のモデルを変えてから再試行してください。',
   },
   {
     code: /^GENERATION_FINALIZATION_RECOVERY_UNAVAILABLE$/,
-    note: note(
-      '上次记录不能用了，请重试。',
-      'The previous record cannot be used. Retry.',
-      '前回の記録を使えません。再試行してください。',
-    ),
+    zh: '上次记录不能用了，请重试。',
+    en: 'The previous record cannot be used. Retry.',
+    ja: '前回の記録を使えません。再試行してください。',
   },
   {
     code: /^GENERATION_DISPATCH_BLOCKED$/,
-    note: note(
-      '上一次请求还没结束，请稍后重试。',
-      'The previous request is still running. Retry shortly.',
-      '前回のリクエストが終わっていません。少し待ってから再試行してください。',
-    ),
+    zh: '上一次请求还没结束，请稍后重试。',
+    en: 'The previous request is still running. Retry shortly.',
+    ja: '前回のリクエストが終わっていません。少し待ってから再試行してください。',
   },
   {
     code: /^(ROOT_BUDGET_EXHAUSTED|USAGE_EXCEEDED_RESERVATION)$/,
-    note: note(
-      '本次重算请求次数已达上限，请重试或换模型。',
-      'This regeneration reached its request limit. Retry or change the model.',
-      '今回の再生成はリクエスト上限に達しました。再試行するかモデルを変えてください。',
-    ),
+    zh: '本次重算请求次数已达上限，请重试或换模型。',
+    en: 'This regeneration reached its request limit. Retry or change the model.',
+    ja: '今回の再生成はリクエスト上限に達しました。再試行するかモデルを変えてください。',
   },
   {
     code: /^GENERATION_CONTEXT_LENGTH_EXCEEDED$/,
-    note: note(
-      '内容太长，请为「定稿后处理」换长上下文模型再重试。',
-      'The text is too long. Choose a longer-context model for After finalizing, then retry.',
-      '内容が長すぎます。「定稿後処理」をより長い入力に対応するモデルに変えて再試行してください。',
-    ),
+    zh: '内容太长，请为「定稿后处理」换长上下文模型再重试。',
+    en: 'The text is too long. Choose a longer-context model for After finalizing, then retry.',
+    ja: '内容が長すぎます。「定稿後処理」をより長い入力に対応するモデルに変えて再試行してください。',
   },
   {
     code: /^GENERATION_PROVIDER_AUTH_FAILED$/,
-    note: note(
-      'API Key 无效或没余额，请查设置再重试。',
-      'The API key is invalid or out of credit. Check Settings, then retry.',
-      'API Key が無効か残高不足です。設定を確認してから再試行してください。',
-    ),
+    zh: 'API Key 无效或没余额，请查设置再重试。',
+    en: 'The API key is invalid or out of credit. Check Settings, then retry.',
+    ja: 'API Key が無効か残高不足です。設定を確認してから再試行してください。',
   },
   {
     code: /^(FINALIZATION_GENERATION_SOURCE_CHANGED|GENERATION_FINALIZATION_SOURCE_CHANGED|GENERATION_SOURCE_CHANGED|GENERATION_SOURCE_CHANGED_MODEL|GENERATION_MODEL_CHANGED|GENERATION_FINALIZATION_IDENTITY_CHANGED|FINALIZED_CHARACTER_CONTEXT_CHANGED)$/,
-    note: note(
-      '角色名单或模型设置刚改过，请点重试按最新内容生成。',
-      'The cast or model settings changed during regeneration. Retry to use the latest state.',
-      '再生成中に登場人物またはモデル設定が変わりました。再試行すると最新の内容で生成します。',
-    ),
+    zh: '角色名单或模型设置刚改过，请点重试按最新内容生成。',
+    en: 'The cast or model settings changed during regeneration. Retry to use the latest state.',
+    ja: '再生成中に登場人物またはモデル設定が変わりました。再試行すると最新の内容で生成します。',
   },
   {
     code: /^GENERATION_STORAGE_FAILED$/,
-    note: note(
-      '记录没存下来，请检查磁盘空间后重试。',
-      'The record was not saved. Check disk space, then retry.',
-      '記録を保存できませんでした。ディスクの空きを確認してから再試行してください。',
-    ),
+    zh: '记录没存下来，请检查磁盘空间后重试。',
+    en: 'The record was not saved. Check disk space, then retry.',
+    ja: '記録を保存できませんでした。ディスクの空きを確認してから再試行してください。',
   },
   {
     code: /^GENERATION_FINALIZATION_ARTIFACT_INVALID$/,
-    note: note(
-      '上次重算记录不可用，请重试。',
-      'The previous regeneration record cannot be used. Retry.',
-      '前回の再生成の記録を使えません。再試行してください。',
-    ),
+    zh: '上次重算记录不可用，请重试。',
+    en: 'The previous regeneration record cannot be used. Retry.',
+    ja: '前回の再生成の記録を使えません。再試行してください。',
   },
   {
     code: /^FINALIZED_CHARACTER_SOURCE_CONFLICT$/,
-    note: note(
-      '角色状态没更新，请重试，不行就到角色名单改。',
-      'Character states were not updated. Retry, or edit them on the Cast page.',
-      '人物の状態は更新されませんでした。再試行するか「登場人物一覧」で編集してください。',
-    ),
+    zh: '角色状态没更新，请重试，不行就到角色名单改。',
+    en: 'Character states were not updated. Retry, or edit them on the Cast page.',
+    ja: '人物の状態は更新されませんでした。再試行するか「登場人物一覧」で編集してください。',
   },
   {
     code: /^FINALIZED_CHARACTER_IDENTITY_REQUIRED$/,
-    note: note(
-      '角色名与名单对不上，请重试或给「定稿后处理」换模型。',
-      'The AI’s characters don’t match the cast. Retry, or change the model for After finalizing.',
-      'AI の人物が登場人物一覧と一致しません。再試行するか「定稿後処理」のモデルを変えてください。',
-    ),
+    zh: '角色名与名单对不上，请重试或给「定稿后处理」换模型。',
+    en: 'The AI’s characters don’t match the cast. Retry, or change the model for After finalizing.',
+    ja: 'AI の人物が登場人物一覧と一致しません。再試行するか「定稿後処理」のモデルを変えてください。',
   },
   {
     code: /^FINALIZED_CHARACTER_(UPDATES_INVALID|UPDATE_INVALID|EVIDENCE_MISSING|EVIDENCE_NOT_UNIQUE|EVIDENCE_INVALID|FIELD_INVALID|DUPLICATE_ID)$/,
-    note: note(
-      '角色状态没更新，请重试或给「定稿后处理」换模型。',
-      'Character states were not updated. Retry, or change the model for After finalizing.',
-      '人物の状態は更新されませんでした。再試行するか「定稿後処理」のモデルを変えてください。',
-    ),
+    zh: '角色状态没更新，请重试或给「定稿后处理」换模型。',
+    en: 'Character states were not updated. Retry, or change the model for After finalizing.',
+    ja: '人物の状態は更新されませんでした。再試行するか「定稿後処理」のモデルを変えてください。',
   },
   {
     code: /^FINALIZED_CHARACTER_FIELD_CONFLICT$/,
-    note: note(
-      '角色状态中途变过，没有覆盖，请到角色名单改。',
-      'This character’s state changed in the meantime and was kept. Update it on the Cast page.',
-      '途中で変わった人物の状態は上書きしていません。「登場人物一覧」で変更してください。',
-    ),
+    zh: '角色状态中途变过，没有覆盖，请到角色名单改。',
+    en: 'This character’s state changed in the meantime and was kept. Update it on the Cast page.',
+    ja: '途中で変わった人物の状態は上書きしていません。「登場人物一覧」で変更してください。',
   },
   {
     code: /^FINALIZED_CHARACTER_ID_RETIRED$/,
-    note: note(
-      '有角色刚被移出名单，请点重试按最新名单生成。',
-      'A character was removed from the cast. Retry to regenerate with the latest cast.',
-      '登場人物が一覧から外れました。再試行すると最新の一覧で生成します。',
-    ),
+    zh: '有角色刚被移出名单，请点重试按最新名单生成。',
+    en: 'A character was removed from the cast. Retry to regenerate with the latest cast.',
+    ja: '登場人物が一覧から外れました。再試行すると最新の一覧で生成します。',
   },
   {
     code: /^GENERATION_FINALIZATION_NOTES_CHANGED$/,
-    note: note(
-      '章节要点中途变过，已保留。重试会换成新的，请先复制。',
-      'The chapter notes changed in the meantime and were kept. Retrying replaces them, so copy them first.',
-      '途中で変わった章の要点は残っています。再試行すると置き換わるため、先にコピーしてください。',
-    ),
+    zh: '章节要点中途变过，已保留。重试会换成新的，请先复制。',
+    en: 'The chapter notes changed in the meantime and were kept. Retrying replaces them, so copy them first.',
+    ja: '途中で変わった章の要点は残っています。再試行すると置き換わるため、先にコピーしてください。',
   },
   {
     code: /^GENERATION_FINALIZATION_PREDECESSOR_REQUIRED$/,
-    note: note(
-      '需要先完成「章节剧情要点」。',
-      'Chapter plot notes must finish first.',
-      '先に「章のプロット要点」を完了してください。',
-    ),
+    zh: '需要先完成「章节剧情要点」。',
+    en: 'Chapter plot notes must finish first.',
+    ja: '先に「章のプロット要点」を完了してください。',
   },
   {
     code: /^POST_PROCESS_INTERRUPTED$/,
-    note: note(
-      '这一步中途停了，请重试。',
-      'This step stopped partway. Retry it.',
-      'このステップは途中で止まりました。再試行してください。',
-    ),
+    zh: '这一步中途停了，请重试。',
+    en: 'This step stopped partway. Retry it.',
+    ja: 'このステップは途中で止まりました。再試行してください。',
   },
-]
+] as const
+
+export function findFinalizationRefreshOverride(error: string): (typeof FINALIZATION_REFRESH_OVERRIDES)[number] | undefined {
+  const normalized = error.replace(IPC_PREFIX, '')
+  return FINALIZATION_REFRESH_OVERRIDES.find(item => item.code.test(normalized))
+}
 
 export function describeFinalizationRefreshError(
   error: string,
   text: (zhCNText: string, enUSText: string, jaJPText: string) => string,
 ): string | undefined {
-  const normalized = error.replace(IPC_PREFIX, '')
-  const copy = FINALIZATION_REFRESH_OVERRIDES.find(item => item.code.test(normalized))?.note.copy
-  if (copy) return text(copy.zh, copy.en, copy.ja)
+  const override = findFinalizationRefreshOverride(error)
+  if (override) return text(override.zh, override.en, override.ja)
   return describeFinalizationStepError(error, text)
-}
-
-export function finalizationRefreshFailureNote(error: string): AuthorNote | undefined {
-  const normalized = error.replace(IPC_PREFIX, '')
-  return FINALIZATION_REFRESH_OVERRIDES.find(item => item.code.test(normalized))?.note
 }
 
 export type ReplacedFinalCleanupStepKey = Extract<FinalizePostProcessStepKey, `remove_replaced_${string}`>
