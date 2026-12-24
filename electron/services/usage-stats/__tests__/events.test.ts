@@ -47,12 +47,40 @@ describe('作者发起的才计数', () => {
 
 it('新用户的每一步', async () => {
   const reached = (step: string) => ({ kind: 'reached', step })
+  const workChanged: UsageEvent = { kind: 'work-changed' }
+  const handle = { runId: 'run-1' }
   expect(await eventsFrom('llm:save-model', [{ purposes: ['generation'] }], { success: true })).toEqual([reached('model_configured')])
   expect(await eventsFrom('llm:save-model', [{ purposes: ['embedding'] }], { success: true })).toEqual([])
+  for (const key of ['premise', 'worldbuilding', 'charactersArch', 'synopsis'] as const) {
+    expect(await eventsFrom('db:project-core-commit-generated', [{ data: { [key]: '雾港灯塔' }, generationRunHandle: handle }], { success: true }))
+      .toEqual([workChanged, reached('architecture_generated')])
+  }
+  expect(await eventsFrom('db:project-core-commit-generated', [{ data: { coreOutline: '只有设定', premise: '   ' }, generationRunHandle: handle }], { success: true }))
+    .toEqual([workChanged])
+  expect(await eventsFrom('db:project-core-commit-generated', [{ data: { premise: '雾港灯塔' }, generationRunHandle: handle }], { success: false }))
+    .toEqual([])
+  expect(await eventsFrom('db:project-core-update', [{ premise: '作者手写' }], { success: true })).toEqual([])
+  expect(await eventsFrom('db:project-core-synopsis-commit', [{ synopsis: '第一章大纲', generationRunHandle: handle }], { success: true }))
+    .toEqual([workChanged, reached('architecture_generated')])
+  expect(await eventsFrom('db:project-core-synopsis-commit', [{ synopsis: '   ', generationRunHandle: handle }], { success: true }))
+    .toEqual([workChanged])
+  expect(await eventsFrom('db:project-core-synopsis-commit', [{ synopsis: '恢复稿保存' }], { success: true }))
+    .toEqual([workChanged])
+  expect(await eventsFrom('db:project-core-synopsis-commit', [{ synopsis: '第一章大纲', generationRunHandle: handle }], { success: false }))
+    .toEqual([])
+  expect(await eventsFrom('db:blueprint-commit-range', [{ blueprints: [{ chapterNumber: 1 }], generationRunHandle: handle }], { success: true }))
+    .toEqual([workChanged, reached('blueprint_generated')])
+  expect(await eventsFrom('db:blueprint-commit-range', [{ blueprints: [], generationRunHandle: handle }], { success: true }))
+    .toEqual([workChanged])
+  expect(await eventsFrom('db:blueprint-commit-range', [{ blueprints: [{ chapterNumber: 1 }] }], { success: true }))
+    .toEqual([workChanged])
+  expect(await eventsFrom('db:blueprint-commit-range', [{ blueprints: [{ chapterNumber: 1 }], generationRunHandle: handle }], { success: false }))
+    .toEqual([])
+  expect(await eventsFrom('db:blueprint-upsert', [{ chapterNumber: 1 }], { success: true })).toEqual([])
   expect(await eventsFrom('generation:commit-draft', [{}], {})).toEqual([reached('first_draft')])
   expect(await eventsFrom('db:draft-create', [{ source: 'write' }], { success: true })).toEqual([reached('first_draft')])
   expect(await eventsFrom('db:draft-create', [{ source: 'rewrite' }], { success: true })).toEqual([])
-  expect(await eventsFrom('finalization:commit', [{}], { success: false, committed: true })).toEqual([{ kind: 'work-changed' }, reached('first_finalized')])
+  expect(await eventsFrom('finalization:commit', [{}], { success: false, committed: true })).toEqual([workChanged, reached('first_finalized')])
   expect(await eventsFrom('finalization:commit', [{}], { success: false, committed: false })).toEqual([])
 })
 
@@ -83,28 +111,53 @@ it('记数出错不改变原来的结果', async () => {
 describe('连接测试失败只报类别', () => {
   const http = (status: number) => ({ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.modelRequestHttp', { status }) }) as never
   it.each([
-    [http(401), 'credential'], [http(403), 'credential'], [http(407), 'proxy'], [http(404), 'provider'], [http(500), 'provider'],
-    [{ code: 'PROXY_UNREACHABLE' }, 'proxy'], [{ code: 'CONNECTION_TIMED_OUT' }, 'timeout'], [{ code: 'CONNECTION_REFUSED' }, 'unreachable'],
-    [{ code: 'CONNECTION_HOST_NOT_FOUND' }, 'unreachable'], [{ code: 'CONNECTION_CERTIFICATE_INVALID' }, 'unreachable'],
+    [http(401), 'credential'], [http(402), 'no_balance'], [http(403), 'credential'], [http(404), 'address_not_found'],
+    [http(405), 'address_not_found'], [http(407), 'proxy'], [http(429), 'rate_limited'],
+    [http(500), 'server_error'], [http(501), 'provider'], [http(502), 'server_error'], [http(503), 'server_error'], [http(504), 'server_error'],
+    [http(400), 'provider'], [http(422), 'provider'],
+    [{ code: 'PROXY_UNREACHABLE' }, 'proxy'], [{ code: 'PROXY_LOGIN_REQUIRED' }, 'proxy'],
+    [{ code: 'CONNECTION_TIMED_OUT' }, 'timeout'], [{ code: 'CONNECTION_REFUSED' }, 'unreachable'],
+    [{ code: 'CONNECTION_HOST_NOT_FOUND' }, 'unreachable'], [{ code: 'CONNECTION_INTERRUPTED' }, 'unreachable'],
+    [{ code: 'CONNECTION_CERTIFICATE_INVALID' }, 'unreachable'], [{ code: 'CONNECTION_REDIRECTED' }, 'unreachable'],
+    [{ code: 'MODEL_ENDPOINT_INVALID' }, 'address_not_found'], [{ code: 'EMBEDDING_RESPONSE_INVALID' }, 'provider'],
     [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestTimeout', { seconds: 30 }) }, 'timeout'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.rerankTestTimeout') }, 'timeout'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.rerankTestRequestFailed') }, 'unreachable'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.proxyUnreachable') }, 'proxy'],
     [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.proxyLoginRequired', { status: 407 }) }, 'proxy'],
     [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.proxyLoginRequired') }, 'proxy'],
-    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestWebPage', { status: 200 }) }, 'provider'],
-    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestWebPage') }, 'provider'],
-    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestMethodNotAllowed', { status: 405 }) }, 'provider'],
-    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestMethodNotAllowed') }, 'provider'],
-    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestServerUnavailable', { status: 503 }) }, 'provider'],
-    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestServerUnavailable') }, 'provider'],
-    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestModelNotFound', { status: 422 }) }, 'provider'],
-    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestWebPage', { status: 403 }) }, 'provider'],
-    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestNoBalance', { status: 403 }) }, 'provider'],
-    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestNotEnabled', { status: 403 }) }, 'provider'],
     [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestKeyRejected', { status: 403 }) }, 'credential'],
-    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestAddressNotFound') }, 'provider'],
-    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestOllamaNativeUrl', { baseUrl: 'http://localhost:11434/v1' as never }) }, 'provider'],
-    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestEmbeddingUnsupported') }, 'provider'],
-    [{ code: 'EMBEDDING_RESPONSE_INVALID' }, 'provider'],
     [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestKeyRejected') }, 'credential'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestNoBalance', { status: 403 }) }, 'no_balance'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestNoBalance', { status: 429 }) }, 'no_balance'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestNoBalance', { status: 400 }) }, 'no_balance'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestNoBalance') }, 'no_balance'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestModelNotFound', { status: 400 }) }, 'model_not_found'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestModelNotFound', { status: 404 }) }, 'model_not_found'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestModelNotFound', { status: 422 }) }, 'model_not_found'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestAddressNotFound', { status: 404 }) }, 'address_not_found'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestAddressNotFound') }, 'address_not_found'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestMethodNotAllowed', { status: 405 }) }, 'address_not_found'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestMethodNotAllowed') }, 'address_not_found'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestOllamaNativeUrl', { baseUrl: 'http://localhost:11434/v1' as never }) }, 'address_not_found'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestWebPage', { status: 200 }) }, 'web_page'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestWebPage', { status: 403 }) }, 'web_page'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestWebPage') }, 'web_page'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestRateLimited', { status: 429 }) }, 'rate_limited'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestRateLimited') }, 'rate_limited'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestFreeModelOpenCodeOnly', { status: 429 }) }, 'rate_limited'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestNotEnabled', { status: 400 }) }, 'not_enabled'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestNotEnabled', { status: 403 }) }, 'not_enabled'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestNotEnabled', { status: 404 }) }, 'not_enabled'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestServerUnavailable', { status: 503 }) }, 'server_error'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestServerUnavailable') }, 'server_error'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestEmbeddingUnsupported') }, 'provider'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestEmptyReply', { status: 200 }) }, 'provider'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.rerankTestHttpError', { status: 400 }) }, 'provider'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.rerankTestHttpError') }, 'provider'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.rerankTestInvalidResponse', { status: 200 }) }, 'provider'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.rerankTestInvalidResponse') }, 'provider'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.modelResponseIncomplete', { finishReason: 'length' as never }) }, 'provider'],
     [{ code: 'LLM_CONNECTION_TEST_FAILED' }, 'other'],
   ])('%j → %s', (failure, category) => {
     expect(connectionFailureOf(failure as never)).toBe(category)

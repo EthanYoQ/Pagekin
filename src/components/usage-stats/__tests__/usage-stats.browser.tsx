@@ -17,6 +17,7 @@ import { resetPromptLedger } from '../../star-prompt/__tests__/ledger-fixture'
 import SpinePrompt from '../../star-prompt/SpinePrompt'
 import UsageStatsNotice from '../UsageStatsNotice'
 import UsageStatsRow from '../UsageStatsRow'
+import { CONNECTION_FAILURE_LABELS, NEWCOMER_STEP_LABELS } from '../report-labels'
 import { useUsageStats } from '../usage-stats-store'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -231,14 +232,18 @@ describe('设置里的开关', () => {
     await mount(<UsageStatsRow />)
     await click('查看详细内容')
     const shown = [...host.querySelectorAll('.usage-stats-newcomer')].map(section => section.textContent).join('')
-    for (const item of ['参与', '存好第一个生成模型', '第一次测通生成模型', '写出第一章草稿', '第一次定稿', '密钥问题', '超时', '连不上', '代理问题', '模型服务商出错', '其他']) expect(shown).toContain(item)
+    for (const item of [
+      '参与', '存好第一个生成模型', '第一次测通生成模型', '第一次生成架构', '第一次生成蓝图', '写出第一章草稿', '第一次定稿',
+      '密钥问题', '超时', '连不上', '代理问题', '余额不足', '没有这个模型', '模型地址不对', '地址填成了网页',
+      '请求太频繁或限额', '模型未开通或订阅到期', '服务商暂时不可用', '模型服务商出错', '其他',
+    ]) expect(shown).toContain(item)
   })
 
   it.each([
-    ['zh-CN', '查看详细内容', '发送内容示例', '第一次测通生成模型', '首次连接失败的类别、首次测通生成模型，各最多一次'],
-    ['en-US', 'View details', 'Example of what is sent', 'First successful generation model test', 'the kind of first connection failure and the first successful generation model test are also sent, each at most once'],
-    ['ja-JP', '詳しい内容を見る', '送信内容の例', '生成モデルの接続テストに初めて成功した', '最初の接続失敗の種類、生成モデルの接続テストに初めて成功したことも、それぞれ最大1回送ります'],
-  ] as const)('%s：没参与时预览标成示例，参与后才说是原文；连接失败和测通分开写明', async (interfaceLocale, reveal, example, connected, testReports) => {
+    ['zh-CN', 0, '查看详细内容', '发送内容示例', '第一次测通生成模型', '首次连接失败的类别、首次测通生成模型，各最多一次'],
+    ['en-US', 1, 'View details', 'Example of what is sent', 'First successful generation model test', 'the kind of first connection failure and the first successful generation model test are also sent, each at most once'],
+    ['ja-JP', 2, '詳しい内容を見る', '送信内容の例', '生成モデルの接続テストに初めて成功した', '最初の接続失敗の種類、生成モデルの接続テストに初めて成功したことも、それぞれ最大1回送ります'],
+  ] as const)('%s：没参与时预览标成示例，参与后才说是原文；连接失败和测通分开写明', async (interfaceLocale, labelIndex, reveal, example, connected, testReports) => {
     useLocaleStore.setState({ interfaceLocale, locale: copyLocale(interfaceLocale) })
     const headings = () => [...host.querySelectorAll('.usage-stats-heading')].map(heading => heading.textContent)
     for (const state of ['unasked', 'off'] as const) {
@@ -249,6 +254,10 @@ describe('设置里的开关', () => {
       expect(headings()[0]).toContain(example)
       expect(host.textContent).toContain(connected)
       expect(host.textContent).toContain(testReports)
+      const newcomerShown = [...host.querySelectorAll('.usage-stats-newcomer')].map(section => section.textContent).join('')
+      for (const label of [...Object.values(NEWCOMER_STEP_LABELS), ...Object.values(CONNECTION_FAILURE_LABELS)]) {
+        expect(newcomerShown).toContain(label[labelIndex])
+      }
     }
     view = seen('on')
     useUsageStats.setState(useUsageStats.getInitialState(), true)

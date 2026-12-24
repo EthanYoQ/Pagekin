@@ -110,18 +110,20 @@ describe('不该发的时候一个请求也没有', () => {
 describe('新用户进度', () => {
   it('每一步只发一次，随机号互不相同', async () => {
     const service = await enabled()
-    service.connectionFailed('credential')
+    service.connectionFailed('no_balance')
     service.connectionFailed('timeout')
-    for (const step of ['model_configured', 'first_draft', 'first_finalized', 'first_draft'] as const) service.reached(step)
+    for (const step of ['model_configured', 'architecture_generated', 'blueprint_generated', 'first_draft', 'first_finalized', 'architecture_generated', 'first_draft'] as const) {
+      service.reached(step)
+    }
     await settled()
 
     expect(reports('newcomer_step').map(report => (report.fields as { step: string }).step))
-      .toEqual(['stats_enabled', 'model_configured', 'first_draft', 'first_finalized'])
-    expect(reports('first_connection_failure').map(report => report.fields)).toEqual([{ appVersion: '1.5.6', platform: 'windows', failure: 'credential' }])
-    expect(new Set(reports().map(report => report.id)).size).toBe(5)
-    launch().reached('first_draft')
+      .toEqual(['stats_enabled', 'model_configured', 'architecture_generated', 'blueprint_generated', 'first_draft', 'first_finalized'])
+    expect(reports('first_connection_failure').map(report => report.fields)).toEqual([{ appVersion: '1.5.6', platform: 'windows', failure: 'no_balance' }])
+    expect(new Set(reports().map(report => report.id)).size).toBe(7)
+    launch().reached('blueprint_generated')
     await settled()
-    expect(received).toHaveLength(5)
+    expect(received).toHaveLength(7)
     const view = service.view()
     expect(view).toMatchObject({ lastSentAt: now.toISOString() })
     expect(JSON.stringify((view as { sentNewcomerReports: unknown }).sentNewcomerReports)).not.toContain(received[0]!.report.id)
@@ -143,7 +145,7 @@ describe('新用户进度', () => {
     expect(reports().map(report => acceptUsageReport(report))).toEqual(reports())
   })
 
-  it('1.5.6 留下的记录照常读，没走完的新用户升级后测通才补上这一步', async () => {
+  it('1.5.6 留下的记录照常读，没走完的新用户升级后测通及生成架构与蓝图才补上这几步', async () => {
     choice = 'on'
     fs.writeFileSync(statePath, JSON.stringify({
       enabledMonday: '2026-12-14', newcomer: true, reached: ['stats_enabled', 'first_connection_failure', 'model_configured'], longestWorkChapters: 0,
@@ -153,12 +155,23 @@ describe('新用户进度', () => {
     }))
     const service = launch()
     service.reached('model_connected')
+    service.reached('architecture_generated')
+    service.reached('blueprint_generated')
     await settled()
 
-    expect(reports().map(report => report.fields)).toEqual([{ appVersion: '1.5.6', platform: 'windows', step: 'model_connected' }])
+    expect(reports().map(report => report.fields)).toEqual([
+      { appVersion: '1.5.6', platform: 'windows', step: 'model_connected' },
+      { appVersion: '1.5.6', platform: 'windows', step: 'architecture_generated' },
+      { appVersion: '1.5.6', platform: 'windows', step: 'blueprint_generated' },
+    ])
     expect(service.view()).toMatchObject({
       upcoming: [{ id: '3f0c1f2e-8a4b-4c5d-9e6f-0123456789ab', fields: { usedReview: true } }],
-      sentNewcomerReports: [{ fields: { step: 'model_configured' } }, { fields: { step: 'model_connected' } }],
+      sentNewcomerReports: [
+        { fields: { step: 'model_configured' } },
+        { fields: { step: 'model_connected' } },
+        { fields: { step: 'architecture_generated' } },
+        { fields: { step: 'blueprint_generated' } },
+      ],
     })
   })
 
