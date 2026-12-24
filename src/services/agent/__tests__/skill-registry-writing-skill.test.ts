@@ -44,6 +44,12 @@ describe('writing skill registry identity and tool exposure', () => {
     const skill = skillRegistry.getById('user:scene-voice')
     expect(skill?.writingSkill).toMatchObject({ compatible: true, bundledFiles: ['references/voice.md'] })
     expect(skill?.content).toContain('Stay in close third person.')
+    expect((skill as unknown as { rawMarkdown?: string })?.rawMarkdown).toBe(
+      '---\nname: scene-voice\ndescription: Voice\n---\nFollow references/voice.md.',
+    )
+    expect((skill as unknown as { bundledFiles?: unknown })?.bundledFiles).toEqual([
+      { path: 'references/voice.md', content: 'Stay in close third person.' },
+    ])
   })
 
   it('lists a user skill whose installed reference files were damaged as unbindable', async () => {

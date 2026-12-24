@@ -155,7 +155,12 @@ describe('模型与应用数据控制器失败时作者看不到主进程原文'
 
   it('卸载写作 Skill 时文件被占用，不露系统报错与本机路径', async () => {
     installSkillDirectory('safe-prose')
+    const unlinkSync = fs.unlinkSync
     const rmSync = fs.rmSync
+    vi.spyOn(fs, 'unlinkSync').mockImplementation((target) => {
+      if (String(target).includes('safe-prose')) throw Object.assign(new Error(`EPERM: operation not permitted, unlink '${String(target)}'`), { code: 'EPERM' })
+      return unlinkSync(target)
+    })
     vi.spyOn(fs, 'rmSync').mockImplementation((target, options) => {
       if (String(target).includes('safe-prose')) throw Object.assign(new Error(`EPERM: operation not permitted, rmdir '${String(target)}'`), { code: 'EPERM' })
       return rmSync(target, options)
@@ -256,14 +261,14 @@ describe('模型设置失败时给出登记过的说明', () => {
     ['不是 https', () => inspectGithub('http://github.com/acme/skill'), '只支持 https:// 开头的公开 GitHub 地址。'],
     ['不是 GitHub', () => inspectGithub('https://example.com/acme/skill/SKILL.md'), '只支持 GitHub 的地址，请粘贴 GitHub 上的。'],
     ['指向 issue 页', () => inspectGithub('https://github.com/acme/skill/issues/1'), '请粘贴 Skill 在 GitHub 上的地址。'],
-    ['不指向支持的文本文件', () => inspectGithub('https://github.com/acme/skill/blob/main/package.json'), '地址要指向 SKILL.md 文件，或包含它的文件夹。'],
+    ['不指向支持的文本文件', () => inspectGithub('https://github.com/acme/skill/blob/main/package.json'), '请指向 .md/.txt 或含 SKILL.md 的目录'],
     ...([['用户名', 'https://github.com/%20bad/skill'], ['仓库名', 'https://github.com/acme/%20bad'], ['分支', 'https://github.com/acme/skill/tree/%20bad'], ['路径', 'https://github.com/acme/skill/blob/main/%20bad/SKILL.md']] as const)
       .map(([part, url]) => [`${part}有不支持的字符`, () => inspectGithub(url), `GitHub 地址里的${part}有不支持的字符，请检查地址。`] as const),
     ['没检查就安装 GitHub Skill', () => invoke('skills:install-github', 'https://github.com/acme/never/blob/main/SKILL.md'), '请先点检查，再安装这个 Skill。'],
     ['没检查就安装本机 Skill', () => invoke('skills:install-local', 'missing-candidate'), '请先检查该本机 Writing Skill，再确认安装'],
-    ['文件夹里没有 SKILL.md', () => pickLocal({ 'README.md': 'hello' }), '文件夹根目录里没有 SKILL.md'],
+    ['文件夹里没有 SKILL.md', () => pickLocal({ 'README.md': 'hello' }), '未找到 SKILL.md 或单个 Skill 文本文件'],
     ['SKILL.md 不是 UTF-8 文本', () => pickLocal({ 'SKILL.md': 'x'.repeat(65 * 1024) }), 'SKILL.md 需为 UTF-8 文本，64 KiB 内。'],
-    ['Skill 名称无效', () => pickLocal({ 'SKILL.md': skillMarkdown('bad\u200bname') }), '名称「bad\u200bname」不能用，只能用字母、数字和 . _ -'],
+    ['Skill 名称无效', () => pickLocal({ 'SKILL.md': skillMarkdown('bad\u200bname') }), '名称「bad\u200bname」不可用，请去控制符并限 128 字内。'],
   ]
 
   it.each(skillCases)('写作 Skill：%s', async (_name, fail, zh) => {

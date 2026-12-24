@@ -1,99 +1,70 @@
-import { createHash } from 'node:crypto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+type ProjectStub = {
+  id: string
+  path: string
+  sessionLease: string
+} | null
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
-  invokeWithProjectSession: vi.fn(),
+  listProjectWritingSkills: vi.fn(),
+  currentProject: {
+    id: 'project-1',
+    path: 'C:/novels/project-1',
+    sessionLease: 'lease-1',
+  } as ProjectStub,
 }))
-
-const currentProject = {
-  id: 'project-1',
-  path: 'C:/novels/project-1',
-  sessionLease: 'lease-1',
-}
 
 vi.mock('../../ipc-client', () => ({
   ipc: {
     invoke: mocks.invoke,
-    invokeWithProjectSession: mocks.invokeWithProjectSession,
+    listProjectWritingSkills: mocks.listProjectWritingSkills,
     isElectron: true,
   },
 }))
 
 vi.mock('../../../stores/project-store', () => ({
-  useProjectStore: { getState: () => ({ currentProject }) },
+  useProjectStore: { getState: () => ({ currentProject: mocks.currentProject }) },
 }))
 
-describe('project skill directory loading', () => {
+describe('project skill directory loading via main-process skills:list-project', () => {
   beforeEach(() => {
+    mocks.currentProject = {
+      id: 'project-1',
+      path: 'C:/novels/project-1',
+      sessionLease: 'lease-1',
+    }
     mocks.invoke.mockReset()
     mocks.invoke.mockResolvedValue([])
-    mocks.invokeWithProjectSession.mockReset()
+    mocks.listProjectWritingSkills.mockReset()
+    mocks.listProjectWritingSkills.mockResolvedValue([])
   })
 
-  it('does not list an absent optional project skills directory', async () => {
-    mocks.invokeWithProjectSession.mockImplementation(async (_session, channel) => {
-      if (channel === 'fs:check-exists') return false
-      throw new Error(`unexpected channel: ${channel}`)
-    })
-
+  it('loads project skills in a single main-process listProjectWritingSkills call without renderer fs loops', async () => {
     const { skillRegistry } = await import('../skill-registry')
     await expect(skillRegistry.loadAll()).resolves.toBeUndefined()
 
-    expect(mocks.invokeWithProjectSession).toHaveBeenCalledOnce()
-    expect(mocks.invokeWithProjectSession).toHaveBeenCalledWith(
-      expect.objectContaining({ projectId: 'project-1', leaseId: 'lease-1' }),
-      'fs:check-exists',
-      'C:/novels/project-1/.ai-novel/skills',
-      currentProject.path,
+    expect(mocks.listProjectWritingSkills).toHaveBeenCalledOnce()
+    expect(mocks.listProjectWritingSkills).toHaveBeenCalledWith(
+      'C:/novels/project-1',
+      expect.objectContaining({ projectId: 'project-1', projectPath: 'C:/novels/project-1', leaseId: 'lease-1' }),
     )
-  })
-
-  it('treats a skill directory removed after the existence check as missing', async () => {
-    mocks.invokeWithProjectSession.mockImplementation(async (_session, channel) => {
-      if (channel === 'fs:check-exists') return true
-      if (channel === 'fs:list-dir') throw new Error("Error invoking remote method 'fs:list-dir': Error: PROJECT_FILE_NOT_FOUND")
-      throw new Error(`unexpected channel: ${channel}`)
-    })
-
-    const { skillRegistry } = await import('../skill-registry')
-    await expect(skillRegistry.loadAll()).resolves.toBeUndefined()
   })
 
   it('does not hide project skill directory access failures', async () => {
     const denied = new Error(
-      "Error invoking remote method 'fs:list-dir': Error: EACCES: permission denied",
+      "Error invoking remote method 'skills:list-project': Error: EACCES: permission denied",
     )
-    mocks.invokeWithProjectSession.mockImplementation(async (_session, channel) => {
-      if (channel === 'fs:check-exists') return true
-      if (channel === 'fs:list-dir') throw denied
-      throw new Error(`unexpected channel: ${channel}`)
-    })
+    mocks.listProjectWritingSkills.mockRejectedValueOnce(denied)
 
     const { skillRegistry } = await import('../skill-registry')
-
     await expect(skillRegistry.loadAll()).rejects.toBe(denied)
-  })
-
-  it('lists an existing project skills directory normally', async () => {
-    mocks.invokeWithProjectSession.mockImplementation(async (_session, channel) => {
-      if (channel === 'fs:check-exists') return true
-      if (channel === 'fs:list-dir') return []
-      throw new Error(`unexpected channel: ${channel}`)
-    })
-
-    const { skillRegistry } = await import('../skill-registry')
-    await expect(skillRegistry.loadAll()).resolves.toBeUndefined()
-
-    expect(mocks.invokeWithProjectSession.mock.calls.map(([, channel]) => channel)).toEqual([
-      'fs:check-exists',
-      'fs:list-dir',
-    ])
   })
 
   it('keeps builtin skills available from a cold start when project skill check fails', async () => {
     const err = new Error('PROJECT_FILE_READ_FAILED')
-    mocks.invokeWithProjectSession.mockRejectedValueOnce(err)
+    mocks.listProjectWritingSkills.mockRejectedValueOnce(err)
 
     vi.resetModules()
     const { skillRegistry } = await import('../skill-registry')
@@ -102,65 +73,54 @@ describe('project skill directory loading', () => {
     expect(skillRegistry.listAll().some(skill => skill.skillId === 'builtin:natural-prose-refinement')).toBe(true)
   })
 
-  it('keeps loaded project skills visible while a later reload is still reading the project folder', async () => {
-    let releaseCheck: (exists: boolean) => void = () => {}
-    let holdCheck = false
-    mocks.invokeWithProjectSession.mockImplementation(async (_session, channel) => {
-      if (channel === 'fs:check-exists') return holdCheck ? new Promise<boolean>(resolve => { releaseCheck = resolve }) : true
-      if (channel === 'fs:list-dir') return [{ name: 'scene-voice', isDir: true, path: 'C:/novels/project-1/.ai-novel/skills/scene-voice' }]
-      if (channel === 'fs:read-file') return { success: true, content: '---\nname: scene-voice\ndescription: Steady voice\n---\nKeep the voice steady.' }
-      throw new Error(`unexpected channel: ${channel}`)
-    })
+  it('keeps loaded project skills visible while a later reload is still awaiting skills:list-project', async () => {
+    const entry = {
+      name: 'scene-voice',
+      baseDir: 'C:/novels/project-1/.ai-novel/skills/scene-voice',
+      filePath: 'C:/novels/project-1/.ai-novel/skills/scene-voice/SKILL.md',
+      content: '---\nname: scene-voice\ndescription: Steady voice\n---\nKeep the voice steady.',
+      bundle: { status: 'intact' as const, files: [] },
+    }
+    let releaseList: (entries: typeof entry[]) => void = () => {}
+    let holdList = false
+    mocks.listProjectWritingSkills.mockImplementation(async () => (
+      holdList ? new Promise<typeof entry[]>(resolve => { releaseList = resolve }) : [entry]
+    ))
 
     vi.resetModules()
     const { skillRegistry } = await import('../skill-registry')
     await skillRegistry.loadAll()
     expect(skillRegistry.getById('project:scene-voice')).toBeDefined()
 
-    holdCheck = true
+    holdList = true
     const reload = skillRegistry.loadAll()
-    await vi.waitFor(() => expect(mocks.invokeWithProjectSession.mock.calls.filter(([, channel]) => channel === 'fs:check-exists')).toHaveLength(2))
+    await vi.waitFor(() => expect(mocks.listProjectWritingSkills).toHaveBeenCalledTimes(2))
     expect(skillRegistry.getById('project:scene-voice')).toBeDefined()
-    releaseCheck(true)
+    releaseList([entry])
     await reload
     expect(skillRegistry.getById('project:scene-voice')).toBeDefined()
   })
 
-  it('loads a Chinese project skill together with its .pagekin-bundle.json references and flags damaged project bundles', async () => {
-    const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex')
-    const base = 'C:/novels/project-1/.ai-novel/skills'
-    const intactDir = `${base}/金庸武侠-古风润色`
-    const damagedDir = `${base}/损坏项目技能`
-    const refContent = '刀光剑影讲究方位与轻重。'
-    const files: Record<string, string> = {
-      [`${intactDir}/SKILL.md`]: '---\n名称：金庸武侠：古风润色\n语言：中文\n阶段：修稿\n---\n参考 references/武侠词表.md。',
-      [`${intactDir}/.pagekin-bundle.json`]: JSON.stringify({
-        version: 1,
-        files: [{ path: 'references/武侠词表.md', sha256: sha256(refContent) }],
-      }),
-      [`${intactDir}/references/武侠词表.md`]: refContent,
-      [`${damagedDir}/SKILL.md`]: '---\n名称：损坏项目技能\n语言：中文\n---\n参考 references/缺失词表.md。',
-      [`${damagedDir}/.pagekin-bundle.json`]: JSON.stringify({
-        version: 1,
-        files: [{ path: 'references/缺失词表.md', sha256: sha256('原文') }],
-      }),
-      [`${damagedDir}/references/缺失词表.md`]: '被篡改的内容',
-    }
-
-    mocks.invokeWithProjectSession.mockImplementation(async (_session, channel, targetPath: string) => {
-      if (channel === 'fs:check-exists') return targetPath === base
-      if (channel === 'fs:list-dir') {
-        return [
-          { name: '金庸武侠-古风润色', isDir: true, path: intactDir },
-          { name: '损坏项目技能', isDir: true, path: damagedDir },
-        ]
-      }
-      if (channel === 'fs:read-file') {
-        if (Object.hasOwn(files, targetPath)) return { success: true, content: files[targetPath] }
-        return { success: false, content: '', failure: { code: 'PROJECT_FILE_NOT_FOUND' } }
-      }
-      throw new Error(`unexpected channel: ${channel}`)
-    })
+  it('preserves lossless rawMarkdown and bundledFiles on LoadedSkill and never commits stale project skills after a session switch', async () => {
+    const rawMarkdown = '---\n名称：金庸武侠：古风润色\n语言：中文\n阶段：修稿\n---\n参考 references/武侠词表.md。'
+    const refFile = { path: 'references/武侠词表.md', content: '刀光剑影讲究方位与轻重。' }
+    mocks.listProjectWritingSkills.mockResolvedValueOnce([
+      {
+        name: '金庸武侠-古风润色',
+        baseDir: 'C:/novels/project-1/.ai-novel/skills/金庸武侠-古风润色',
+        filePath: 'C:/novels/project-1/.ai-novel/skills/金庸武侠-古风润色/SKILL.md',
+        content: rawMarkdown,
+        bundle: { status: 'intact', files: [refFile] },
+        bundledFiles: [refFile],
+      },
+      {
+        name: '损坏项目技能',
+        baseDir: 'C:/novels/project-1/.ai-novel/skills/损坏项目技能',
+        filePath: 'C:/novels/project-1/.ai-novel/skills/损坏项目技能/SKILL.md',
+        content: '---\n名称：损坏项目技能\n语言：中文\n---\n参考 references/缺失词表.md。',
+        bundle: { status: 'damaged' },
+      },
+    ])
 
     vi.resetModules()
     const { skillRegistry } = await import('../skill-registry')
@@ -168,18 +128,44 @@ describe('project skill directory loading', () => {
 
     const intact = skillRegistry.getById('project:金庸武侠-古风润色')
     expect(intact).toBeDefined()
-    expect(intact?.metadata.name).toBe('金庸武侠：古风润色')
-    expect(intact?.writingSkill).toMatchObject({
-      compatible: true,
-      reasons: [],
-      bundledFiles: ['references/武侠词表.md'],
-    })
-    expect(intact?.content).toContain(refContent)
+    expect(intact?.rawMarkdown).toBe(rawMarkdown)
+    expect(intact?.rawMarkdown).not.toContain('## references/武侠词表.md')
+    expect(intact?.bundledFiles).toEqual([refFile])
+    expect(intact?.content).toContain(refFile.content)
+
+    const builtin = skillRegistry.getById('builtin:long-form-continuity')
+    expect(builtin?.rawMarkdown).toMatch(/^---\n[\s\S]*\n---\n/u)
+    expect(builtin?.bundledFiles).toEqual([])
 
     const damaged = skillRegistry.getById('project:损坏项目技能')
+    expect(damaged?.bundledFiles).toEqual([])
     expect(damaged?.writingSkill).toMatchObject({
       compatible: false,
       reasons: expect.arrayContaining(['bundle-damaged']),
     })
+
+    let resolveStaleProject!: (entries: unknown[]) => void
+    mocks.listProjectWritingSkills.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveStaleProject = resolve
+    }))
+    skillRegistry.clear()
+    const staleLoad = skillRegistry.loadAll()
+    await vi.waitFor(() => expect(mocks.listProjectWritingSkills).toHaveBeenCalledTimes(2))
+    mocks.currentProject = {
+      id: 'project-2',
+      path: 'C:/novels/project-2',
+      sessionLease: 'lease-2',
+    }
+    resolveStaleProject([
+      {
+        name: '过期项目技能',
+        baseDir: 'C:/novels/project-1/.ai-novel/skills/过期项目技能',
+        filePath: 'C:/novels/project-1/.ai-novel/skills/过期项目技能/SKILL.md',
+        content: '---\n名称：过期项目技能\n---\n不应进入 project-2。',
+        bundle: { status: 'intact', files: [] },
+      },
+    ])
+    await staleLoad
+    expect(skillRegistry.getById('project:过期项目技能')).toBeUndefined()
   })
 })
