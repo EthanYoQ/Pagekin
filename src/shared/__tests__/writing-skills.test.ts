@@ -289,6 +289,8 @@ describe('SKILL.md read on its own, as GitHub imports and skills without a manif
 describe('Unicode safe segments, directory slug derivation, and full Chinese writing skill support', () => {
   it('validates Unicode NFC directory names and scoped skill IDs while rejecting unsafe segments', () => {
     for (const valid of [
+      '侠',
+      'a',
       '去AI味润色',
       '金庸武侠-古风润色',
       '【武侠】古风润色',
@@ -305,8 +307,12 @@ describe('Unicode safe segments, directory slug derivation, and full Chinese wri
       '',
       '.',
       '..',
+      '(',
+      '【',
+      '（',
       '.hidden',
       'safe-prose.',
+      '古风润色⒈',
       ' leading',
       'trailing ',
       'bad  dir',
@@ -315,6 +321,7 @@ describe('Unicode safe segments, directory slug derivation, and full Chinese wri
       '金庸：古风',
       'bad?name',
       'CON',
+      'ＣＯＮ',
       'nul.txt',
       'com1',
       'lpt9',
@@ -322,24 +329,46 @@ describe('Unicode safe segments, directory slug derivation, and full Chinese wri
       'skill\u200bname',
       'skill\u202ename',
       'e\u0301clair',
+      '中'.repeat(67),
+      'a'.repeat(81),
     ]) {
       expect(isValidWritingSkillDirectoryName(invalid), invalid).toBe(false)
       expect(parseWritingSkillId(`user:${invalid}`), invalid).toBeNull()
     }
   })
 
-  it('derives NFC filesystem-safe directory slugs from human-readable Chinese names and deduplicates when asked', () => {
+  it('derives NFC filesystem-safe directory slugs under triple length budgets and NFKC deduplication', () => {
     expect(deriveWritingSkillDirectoryName('金庸武侠：古风润色')).toBe('金庸武侠-古风润色')
+    expect(deriveWritingSkillDirectoryName('古风润色⒈')).toBe('古风润色1')
     expect(deriveWritingSkillDirectoryName('  ///???***  ')).toBe('skill')
     expect(deriveWritingSkillDirectoryName('CON')).toBe('skill-CON')
+    expect(deriveWritingSkillDirectoryName('ＣＯＮ')).toBe('skill-CON')
     expect(deriveWritingSkillDirectoryName('e\u0301clair: prose')).toBe('\u00e9clair-prose')
 
     const longChinese = `${'金庸武侠古风润色'.repeat(15)}：尾缀`
     const truncated = deriveWritingSkillDirectoryName(longChinese)
     expect(Array.from(truncated).length).toBeLessThanOrEqual(80)
+    expect(Buffer.byteLength(truncated, 'utf8')).toBeLessThanOrEqual(200)
     expect(isValidWritingSkillDirectoryName(truncated)).toBe(true)
 
+    const mixedAstralAndHan = `${'\u{10400}'.repeat(40)}${'中'.repeat(40)}`
+    const astralSlug = deriveWritingSkillDirectoryName(mixedAstralAndHan)
+    expect(Array.from(astralSlug).length).toBeLessThanOrEqual(80)
+    expect(astralSlug.length).toBeLessThanOrEqual(128)
+    expect(Buffer.byteLength(astralSlug, 'utf8')).toBeLessThanOrEqual(200)
+    expect(isValidWritingSkillDirectoryName(astralSlug)).toBe(true)
+
+    const supplementaryNearLimit = `${'\u{10400}'.repeat(63)}a`
+    const firstSupp = deriveWritingSkillDirectoryName(supplementaryNearLimit)
+    expect(Buffer.byteLength(firstSupp, 'utf8')).toBeLessThanOrEqual(200)
+    expect(isValidWritingSkillDirectoryName(firstSupp)).toBe(true)
+    const secondSupp = deriveWritingSkillDirectoryName(supplementaryNearLimit, [firstSupp])
+    expect(secondSupp).toMatch(/-2$/u)
+    expect(Buffer.byteLength(secondSupp, 'utf8')).toBeLessThanOrEqual(200)
+    expect(isValidWritingSkillDirectoryName(secondSupp)).toBe(true)
+
     expect(deriveWritingSkillDirectoryName('金庸武侠：古风润色', ['金庸武侠-古风润色'])).toBe('金庸武侠-古风润色-2')
+    expect(deriveWritingSkillDirectoryName('金庸(新修版)', ['金庸（新修版）'])).toBe('金庸(新修版)-2')
     expect(deriveWritingSkillDirectoryName('Scene Voice', ['scene voice', 'scene voice-2'])).toBe('Scene Voice-3')
   })
 
@@ -443,6 +472,56 @@ describe('Unicode safe segments, directory slug derivation, and full Chinese wri
     ])
     expect(parseWritingSkillBundleManifest(JSON.stringify({ version: 1, files: [{ path: '../武侠词表.md', sha256: sha }] }))).toBeNull()
     expect(parseWritingSkillBundleManifest(JSON.stringify({ version: 1, files: [{ path: '.hidden/词表.md', sha256: sha }] }))).toBeNull()
+    expect(parseWritingSkillBundleManifest(JSON.stringify({
+      version: 1,
+      files: [{ path: 'references/词表（一）.md', sha256: sha }, { path: 'references/词表(一).md', sha256: sha }],
+    }))).toBeNull()
+    expect(parseWritingSkillBundleManifest(JSON.stringify({
+      version: 1,
+      files: [{ path: 'references/foo.md', sha256: sha }, { path: 'references/foo.md/bar.md', sha256: sha }],
+    }))).toBeNull()
+
+    const nfkcDedup = inspectLocalWritingSkill(
+      '---\n名称：NFKC去重\n---\n先读 references/词表（一）.md，再读 [同义](references/词表(一).md)。',
+      { readFile: relativePath => relativePath.includes('词表') ? '同一份词表。' : undefined },
+    )
+    expect(nfkcDedup.compatible).toBe(true)
+    expect(nfkcDedup.bundledFiles).toEqual(['references/词表（一）.md'])
+
+    const prefixConflict = inspectLocalWritingSkill(
+      '---\n名称：前缀冲突\n---\n先读 [甲](foo.md)，再读 references/目录冲突.md。',
+      {
+        readFile: (relativePath) => {
+          if (relativePath === 'foo.md') return '文件甲'
+          if (relativePath === 'references/目录冲突.md') return '继续读 [冲突](../foo.md/bar.md)'
+          if (relativePath === 'foo.md/bar.md') return '不可能并存的子文件'
+          return undefined
+        },
+      },
+    )
+    expect(prefixConflict.bundledFiles).toEqual(['foo.md', 'references/目录冲突.md'])
+  })
+
+  it('flags fullwidth-bracket bare reference citations in inspectWritingSkillMarkdown and blocks Chinese or fullwidth-colon capability keys', () => {
+    const fullwidthBare = inspectWritingSkillMarkdown('---\nname: zh-bare-ref\n---\n写作前详见（references/武侠词表.md）。')
+    expect(fullwidthBare.compatible).toBe(false)
+    expect(fullwidthBare.reasons).toContain('relative-reference')
+
+    for (const headerLine of [
+      'allowed-tools：[read_file]',
+      'allowed_tools: [bash]',
+      '工具：[read_file]',
+      '允许工具: bash',
+      'mcp：filesystem',
+      '钩子：hooks/pre.sh',
+      '脚本：scripts/run.py',
+      '子代理：reviewer',
+      '子智能体: reviewer',
+    ]) {
+      const inspected = inspectLocalWritingSkill(`---\n名称：能力拦截测试\n${headerLine}\n---\n正常写作正文。`)
+      expect(inspected.compatible, headerLine).toBe(false)
+      expect(inspected.reasons, headerLine).toContain('tool-dependency')
+    }
   })
 
   it('normalizes GitHub URLs with Chinese path segments and non-SKILL.md markdown or txt filenames', () => {
