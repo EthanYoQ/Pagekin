@@ -1,6 +1,4 @@
-import { isHtmlWebPage } from './connection-advice'
-
-const SSE_HTML_HEAD_LIMIT = 4_096
+import { HTML_PREFIX_LIMIT, isHtmlWebPage } from './connection-advice'
 
 export class SseHtmlGuard {
   private head = ''
@@ -14,8 +12,8 @@ export class SseHtmlGuard {
   }
 
   capture(chunk: string): void {
-    if (this.sawData || this.head.length >= SSE_HTML_HEAD_LIMIT) return
-    this.head += chunk.slice(0, SSE_HTML_HEAD_LIMIT - this.head.length)
+    if (this.sawData || this.head.length >= HTML_PREFIX_LIMIT) return
+    this.head += chunk.slice(0, HTML_PREFIX_LIMIT - this.head.length)
   }
 
   markDataEvent(): void {

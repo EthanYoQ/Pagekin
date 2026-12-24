@@ -106,8 +106,7 @@ export function shownRequestUrl(requestUrl: string, model: Credentials): string 
 const httpReply = (status: number, body: string, model: Credentials) =>
   ({ status, body: shown(withoutKeys(body, model)) })
 
-export function httpFailureOf(status: number, body: string, model: Credentials): { status: number; body: string } {
-  const data = parsedJson(body)
+function httpFailureFromParsed(status: number, body: string, model: Credentials, data: unknown): { status: number; body: string } {
   const error = isRecord(data) ? data.error : undefined
   const detail = errorDetail(error)
   const describes = typeof error === 'string' || typeof error === 'object'
@@ -115,20 +114,35 @@ export function httpFailureOf(status: number, body: string, model: Credentials):
   return httpReply(status, shownDetail, model)
 }
 
-export function requestFailed(status: number, body: string, model: Credentials, contentType?: string): LLMResponse {
+export function httpFailureOf(status: number, body: string, model: Credentials): { status: number; body: string } {
+  return httpFailureFromParsed(status, body, model, parsedJson(body))
+}
+
+function buildFailedResponse(
+  status: number,
+  body: string,
+  httpFailure: { status: number; body: string },
+  contentType?: string,
+  knownJson?: boolean,
+): LLMResponse {
   const failure: LLMResponse = {
     success: false,
     content: '',
     finishReason: 'error',
     error: 'LLM_REQUEST_FAILED',
-    httpFailure: httpFailureOf(status, body, model),
+    httpFailure,
   }
   Object.defineProperty(failure, 'advice', {
-    value: connectionAdvice({ status, body, contentType }),
+    value: connectionAdvice({ status, body, contentType, knownJson }),
     enumerable: false,
     configurable: true,
   })
   return failure
+}
+
+export function requestFailed(status: number, body: string, model: Credentials, contentType?: string, knownJson?: boolean): LLMResponse {
+  const data = parsedJson(body)
+  return buildFailedResponse(status, body, httpFailureFromParsed(status, body, model, data), contentType, knownJson ?? (data !== undefined))
 }
 
 interface ModelAnswer {
@@ -147,7 +161,7 @@ interface ProviderReply {
 export async function readProviderJson(res: Response, model: Credentials): Promise<ProviderReply | { ok: false; failure: LLMResponse }> {
   const body = await res.text()
   const contentType = res.headers?.get?.('content-type') ?? undefined
-  if (res.ok && !body.trim() && !isHtmlWebPage({ status: res.status, body, contentType })) {
+  if (res.ok && !body.trim() && !isHtmlWebPage({ status: res.status, body, contentType, knownJson: false })) {
     return { ok: false, failure: { success: false, content: '', finishReason: 'error', error: 'LLM_RESPONSE_EMPTY', httpFailure: httpReply(res.status, body, model) } }
   }
   const data = parsedJson(body)
@@ -161,7 +175,10 @@ export async function readProviderJson(res: Response, model: Credentials): Promi
     }
     return { ok: true, data, settle }
   }
-  return { ok: false, failure: requestFailed(res.status, body, model, contentType) }
+  return {
+    ok: false,
+    failure: buildFailedResponse(res.status, body, httpFailureFromParsed(res.status, body, model, data), contentType, data !== undefined),
+  }
 }
 
 function errorDetail(value: unknown): string | null {

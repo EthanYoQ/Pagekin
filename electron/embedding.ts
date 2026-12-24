@@ -47,7 +47,7 @@ async function parseEmbeddingJsonResponse(
   try {
     return await res.json() as unknown
   } catch (error) {
-    if (error instanceof SyntaxError) invalidEmbeddingResponse(provider, nonJsonEmbeddingDetails(res.status))
+    if (error instanceof SyntaxError) invalidEmbeddingResponse(provider, nonJsonEmbeddingDetails(res.status), { status: res.status, body: '', contentType })
     throw error
   }
 }

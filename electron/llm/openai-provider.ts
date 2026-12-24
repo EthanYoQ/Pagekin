@@ -113,7 +113,12 @@ export async function postOpenAIChatCompletion(
 
   let responseBody: string
   try { responseBody = await response.text() } catch { return response }
-  if (!upstreamRejectsOutputTokenField(responseBody, sent)) return new Response(responseBody, { status: 400, statusText: response.statusText, headers: response.headers })
+  if (!upstreamRejectsOutputTokenField(responseBody, sent)) {
+    const responseHeaders = new Headers(response.headers)
+    responseHeaders.delete('content-encoding')
+    responseHeaders.delete('content-length')
+    return new Response(responseBody, { status: 400, statusText: response.statusText, headers: responseHeaders })
+  }
 
   opts.signal?.throwIfAborted()
   const otherField = sent === 'max_tokens' ? 'max_completion_tokens' : 'max_tokens'

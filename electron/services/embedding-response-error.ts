@@ -1,5 +1,9 @@
 import type { HttpReplyInput } from '../llm/connection-advice'
 
+export function attachHiddenReply(target: object, reply?: HttpReplyInput): void {
+  if (reply) Object.defineProperty(target, 'reply', { value: reply, enumerable: false, configurable: true })
+}
+
 export class EmbeddingResponseValidationError extends Error {
   readonly code = 'EMBEDDING_RESPONSE_INVALID' as const
   declare readonly reply?: HttpReplyInput
@@ -7,7 +11,7 @@ export class EmbeddingResponseValidationError extends Error {
   constructor(provider: 'OpenAI' | 'Gemini', details: string, reply?: HttpReplyInput) {
     super(`${provider} Embedding 响应无效：${details}`)
     this.name = 'EmbeddingResponseValidationError'
-    if (reply) Object.defineProperty(this, 'reply', { value: reply, enumerable: false, configurable: true })
+    attachHiddenReply(this, reply)
   }
 }
 
@@ -26,6 +30,6 @@ export class EmbeddingRequestError extends Error {
   ) {
     super('EMBEDDING_REQUEST_FAILED')
     this.name = 'EmbeddingRequestError'
-    if (reply) Object.defineProperty(this, 'reply', { value: reply, enumerable: false, configurable: true })
+    attachHiddenReply(this, reply)
   }
 }

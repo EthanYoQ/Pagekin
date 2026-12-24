@@ -49,6 +49,7 @@ const NEXT_STEP_BY_NOTE: Partial<Record<string, NextStep>> = {
   'error.connectionTestMethodNotAllowed': 'baseUrl',
   'error.connectionTestOllamaNativeUrl': 'baseUrl',
   'error.connectionTestWebPage': 'baseUrl',
+  'error.proxyLoginRequired': 'retry',
   'error.connectionTestNoBalance': 'retry',
   'error.connectionTestNotEnabled': 'retry',
   'error.connectionTestRateLimited': 'retry',

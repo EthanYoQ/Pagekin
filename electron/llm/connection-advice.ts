@@ -4,6 +4,7 @@ export interface HttpReplyInput {
   status: number
   body: string
   contentType?: string
+  knownJson?: boolean
 }
 
 interface AdviceRule {
@@ -12,24 +13,28 @@ interface AdviceRule {
   reply?: 'web-page' | RegExp | readonly RegExp[]
 }
 
-const HTML_PREFIX_LIMIT = 8_192
+export const HTML_PREFIX_LIMIT = 8_192
+const ADVICE_BODY_LIMIT = 32_768
 const HTML_DOCUMENT_TAG = /^<(?:!doctype|html|head|body)\b/iu
 const XML_DECLARATION_PREFIX = /^<\?xml\b/iu
 const HTML_CONTENT_TYPE = /\b(?:text\/html|application\/xhtml\+xml)\b/iu
 const HTML_TAG = /<(?:!doctype|!--|\?xml|[a-z][\w:-]*(?:\s|>|\/))/iu
+const URL_OR_ROUTE_TOKEN = /https?:(?:\\\/\\\/|\/\/)[^\s"'`)\]>]+|(^|[\s"'`([<])(?:\\\/|\/)[^\s"'`)\]>]+/giu
 const NO_FUNDS = /(?<![a-z])balance(?![a-z])|insufficient[_ ](?:\w+[_ ])?(?:quota|credits?|funds)|余额|额度不足|欠费/iu
-const MENTIONS_MODEL = /(?<!\/[^\s"]*)models?\b(?!\s+(?:endpoint|route|path|url|api)\b)/iu
-const MODEL_WORD_SOURCE = String.raw`(?<!\/[^\s"]*)models?`
-const SINGULAR_MODEL_SOURCE = String.raw`(?<!\/[^\s"]*)model`
-const MODEL_ID_TOKEN = String.raw`(?:\\?['"\x60][\w./:@-]+\\?['"\x60]|(?=[-\w./:@]*[\d/:-])[\w./:@-]+)`
+const NON_MODEL_TOKEN = String.raw`(?:top[-_]?[pk]|min[-_]?p|max[-_](?:completion[-_])?tokens|temperature|stream(?:ing)?|system|reasoning(?:[-_]effort)?|thinking(?:[-_]budget)?|response[-_]format|(?:presence|frequency|repetition)[-_]penalty|tool[-_]choice|parallel[-_]tool[-_]calls|function[-_]call|service[-_]tier|top[-_]logprobs|logprobs|tools?|functions?|modalities|audio|seed|stop|store|metadata|user|verbosity|endpoints?|routes?|paths?|urls?|apis?|param(?:eter)?s?|options?|config(?:uration)?s?|features?|modes?|fields?|inputs?|outputs?|versions?|services?|accounts?|permissions?|keys?|tokens?|quotas?)`
+const NOT_NON_MODEL_TOKEN = String.raw`(?!\\?['"\x60]?${NON_MODEL_TOKEN}(?:$|[\s\\'"\x60,:;.!?)}\]]))`
+const QUOTED_MODEL_TOKEN = String.raw`\\?['"\x60][\w./:@-]+\\?['"\x60]`
+const MODEL_ID_TOKEN = String.raw`${NOT_NON_MODEL_TOKEN}(?:${QUOTED_MODEL_TOKEN}|[a-z_@]*[\d/.:-][\w./:@-]*)`
+const MODEL_NAME_TOKEN = String.raw`${NOT_NON_MODEL_TOKEN}(?:${QUOTED_MODEL_TOKEN}|[\w./:@-]+)`
+const MENTIONS_MODEL = /\bmodels?\b(?!\s+(?:endpoint|route|path|url|api)\b)/iu
 const NOT_CHINESE = String.raw`[^\p{Script=Han}，。；\r\n]{0,80}`
 
 const NO_SUCH_MODEL_PATTERNS: readonly RegExp[] = [
-  new RegExp(String.raw`${MODEL_WORD_SOURCE}[._ ]?not[_ ]?(?:found|exist)\b`, 'iu'),
-  new RegExp(String.raw`${SINGULAR_MODEL_SOURCE}\b[^\r\n]{0,80}\b(?:does not exist|isn't included in)\b`, 'iu'),
-  /(?<!\/[^\s"]*)models\/[\w./:@'-]+\s+(?:is\s+)?not\s+(?:found|exist)\b/iu,
-  new RegExp(String.raw`${SINGULAR_MODEL_SOURCE}\s+${MODEL_ID_TOKEN}\s+(?:is\s+)?not\s+(?:found|exist)\b`, 'iu'),
-  new RegExp(String.raw`(?:^|["'.:;]\s*)(?:the\s+(?:requested\s+|specified\s+)?)?model(?:\s+${MODEL_ID_TOKEN})?\s+is\s+not\s+supported\b`, 'iu'),
+  /models?[._ ]?not[_ ]?(?:found|exist)\b/iu,
+  new RegExp(String.raw`\bmodel\b(?!\s+${NON_MODEL_TOKEN}\b)[^\r\n]{0,80}\b(?:does not exist|isn't included in)\b`, 'iu'),
+  /\bmodels\/[\w./:@'-]+\s+(?:is\s+)?not\s+(?:found|exist)\b/iu,
+  new RegExp(String.raw`\bmodel(?:\s+${MODEL_NAME_TOKEN})?\s+(?:is\s+)?not\s+(?:found|exist)\b`, 'iu'),
+  new RegExp(String.raw`(?:^|["'.:;]\s*)(?:(?:the|this)\s+(?:requested\s+|specified\s+)?)?model(?:\s+${MODEL_ID_TOKEN})?\s+is\s+not\s+supported\b(?!(?:\s+(?:for|with|on|in|by|when|under|at)\b))`, 'iu'),
   /\b(?:not a valid|invalid|unknown|unrecognized)[_ ]models?(?:\s+(?:id|name|specified))?(?=$|\s*[:.,;'"\x60})\]]|\s+\\?['"\x60])/iu,
   /\bno[_ ]such[_ ]models?\b/iu,
   /\binvalid_?model\b/iu,
@@ -39,8 +44,8 @@ const NO_SUCH_MODEL_PATTERNS: readonly RegExp[] = [
   /"loc"\s*:\s*\[\s*"body"\s*,\s*"model"\s*\]/iu,
   new RegExp(`模型(?:名称|代码|或接入点)?${NOT_CHINESE}不存在`, 'iu'),
   new RegExp(`^(?![\\s\\S]*(?:权限|无权))[\\s\\S]*?(?:没有找到|未找到|找不到)(?:这个|该|名为)?${NOT_CHINESE}的?模型(?!(?:参数|配置|服务|列表|接口|端点|权限))`, 'iu'),
-  /(?:不支持|无效)的模型(?:(?:名称|代码|标识|ID\b)|(?=$|[\s"'`:：，。；！）)】\]]))/iu,
-  /(?:暂?不支持|不支持)(?:该|此|这个)模型(?=$|[\s"'`:：，。；！）)】\]])/iu,
+  new RegExp(String.raw`(?:无效|暂?不支持)的模型(?:(?:名称|代码|标识|ID\b)|(?=$|[，。；：！？,.!?;:"'\x60！）)】\]])|\s+${MODEL_ID_TOKEN})`, 'iu'),
+  /暂?不支持(?:该|此|这个)模型(?=$|[\s"'`:：，。；！？,.!?;！）)】\]])/iu,
 ]
 
 const NOT_ENABLED = /subscription\b.{0,20}\b(?:ended|expired|required)\b|requires global regions/iu
@@ -84,9 +89,9 @@ function isJsonBody(body: string): boolean {
   }
 }
 
-export function isHtmlWebPage({ status, body, contentType }: HttpReplyInput): boolean {
+export function isHtmlWebPage({ status, body, contentType, knownJson }: HttpReplyInput): boolean {
   if (hasHtmlDocumentPrefix(body)) return true
-  if (!HTML_CONTENT_TYPE.test(contentType ?? '') || isJsonBody(body)) return false
+  if (!HTML_CONTENT_TYPE.test(contentType ?? '') || (knownJson ?? isJsonBody(body))) return false
   return (status >= 200 && status < 300) || HTML_TAG.test(body.slice(0, HTML_PREFIX_LIMIT))
 }
 
@@ -102,7 +107,7 @@ const RULES: readonly AdviceRule[] = [
   { advice: 'error.connectionTestNotEnabled', status: is(403), reply: NOT_ENABLED },
   { advice: 'error.connectionTestNotEnabled', status: is(400), reply: TRAINING_NOT_ALLOWED },
   { advice: 'error.connectionTestNotEnabled', status: is(400, 403, 404), reply: MODEL_NOT_ACTIVATED },
-  { advice: 'error.connectionTestModelNotFound', status: is(400, 404, 422), reply: NO_SUCH_MODEL_PATTERNS },
+  { advice: 'error.connectionTestModelNotFound', status: is(200, 400, 404, 422), reply: NO_SUCH_MODEL_PATTERNS },
   { advice: 'error.connectionTestWebPage', status: notServerFault, reply: 'web-page' },
   { advice: 'error.connectionTestKeyRejected', status: is(403) },
   { advice: 'error.connectionTestNoBalance', status: notServerFault, reply: /quota/iu },
@@ -120,7 +125,8 @@ function matchesReply(reply: NonNullable<AdviceRule['reply']>, body: string, web
 export function connectionAdvice(input: HttpReplyInput): MessageKey {
   const { status, body } = input
   const webPage = isHtmlWebPage(input)
+  const text = webPage ? '' : body.slice(0, ADVICE_BODY_LIMIT).replace(URL_OR_ROUTE_TOKEN, '$1 ')
   const matches = ({ status: statusFits, reply }: AdviceRule) => (statusFits?.(status) ?? true)
-    && (reply === undefined || matchesReply(reply, body, webPage))
+    && (reply === undefined || matchesReply(reply, text, webPage))
   return RULES.find(matches)?.advice ?? 'error.modelRequestHttp'
 }

@@ -29,7 +29,7 @@ import { LLMFactory } from '../llm/llm-factory'
 import { createAutoReasoningProbeCoordinator } from '../llm/auto-reasoning-probe'
 import { probeOpenAIReasoning } from '../llm/reasoning-probe'
 import { EmbeddingRequestError, EmbeddingResponseValidationError, type EmbeddingRefusal } from '../services/embedding-response-error'
-import { connectionAdvice } from '../llm/connection-advice'
+import { connectionAdvice, type HttpReplyInput } from '../llm/connection-advice'
 import { httpFailureOf, shownRequestUrl, withoutKeys } from '../llm/provider-http-failure'
 import { resolveGenerationParameters } from '../llm/generation-parameter-policy'
 import { ModelExecutionLeaseRegistry } from '../services/model-execution-lease'
@@ -54,6 +54,8 @@ const RERANK_TEST_NOTES = {
 
 const CONNECTION_TEST_FAILED = 'LLM_CONNECTION_TEST_FAILED'
 const testFailure = (note: WireNote) => ({ success: false as const, failure: { code: CONNECTION_TEST_FAILED, note } satisfies WireFailure })
+const specificAdvice = (advice: MessageKey, fallback: MessageKey): MessageKey =>
+  advice === 'error.modelRequestHttp' ? fallback : advice
 const registered = (error: unknown): FailureCode | undefined => failureCode(registeredErrorCode(error))
 
 const CLOUD_UNREACHABLE = new Set(['CONNECTION_TIMED_OUT', 'CONNECTION_HOST_NOT_FOUND', 'CONNECTION_INTERRUPTED', 'CONNECTION_REFUSED'])
@@ -80,7 +82,7 @@ async function testRerankConnection(model: ModelProfile) {
       const httpFailure = httpFailureOf(error.reply.status, error.reply.body, model)
       const fallback = error.reason === 'invalid-response' ? RERANK_TEST_NOTES['invalid-response'] : RERANK_TEST_NOTES['http-error']
       return {
-        ...testFailure(wireNote(advice === 'error.modelRequestHttp' ? fallback : advice, { status: httpFailure.status })),
+        ...testFailure(wireNote(specificAdvice(advice, fallback), { status: httpFailure.status })),
         ...requestShown(model, httpFailure),
       }
     }
@@ -286,6 +288,26 @@ function rememberContextWindow(snapshot: ModelProfile, windowTokens: number): vo
 const isPreflightFailure = (failure: unknown): boolean =>
   (failure as { code?: unknown } | null)?.code === 'EMBEDDING_OLLAMA_NATIVE_URL'
 
+function embeddingRequestFailure(
+  status: number,
+  refusal: EmbeddingRefusal | undefined,
+  reply: HttpReplyInput | undefined,
+  model: ModelProfile,
+): { result: { success: false; failure: WireFailure }; httpFailure?: LLMResponse['httpFailure'] } {
+  const refused = refusal && failureKey({ code: refusal })
+  const fallback = refused ?? 'error.connectionTestEmbeddingHttp'
+  if (reply) {
+    const httpFailure = httpFailureOf(reply.status, reply.body, model)
+    return {
+      result: testFailure(wireNote(specificAdvice(connectionAdvice(reply), fallback), { status: httpFailure.status })),
+      httpFailure,
+    }
+  }
+  return {
+    result: testFailure(wireNote(specificAdvice(refused ?? connectionAdvice({ status, body: '' }), fallback), { status })),
+  }
+}
+
 function connectionTestFailure(failure: unknown, model: ModelProfile): {
   result: { success: false; failure: WireFailure }
   httpFailure?: LLMResponse['httpFailure']
@@ -299,16 +321,7 @@ function connectionTestFailure(failure: unknown, model: ModelProfile): {
     return { result, httpFailure }
   }
   if (failure instanceof EmbeddingRequestError) {
-    const refused = failure.refusal && failureKey({ code: failure.refusal })
-    if (failure.reply) {
-      const advice = connectionAdvice(failure.reply)
-      const httpFailure = httpFailureOf(failure.reply.status, failure.reply.body, model)
-      const key = advice === 'error.modelRequestHttp' ? (refused ?? 'error.connectionTestEmbeddingHttp') : advice
-      return { result: testFailure(wireNote(key, { status: httpFailure.status })), httpFailure }
-    }
-    const advice = refused ?? connectionAdvice({ status: failure.status, body: '' })
-    const key = advice === 'error.modelRequestHttp' ? 'error.connectionTestEmbeddingHttp' : advice
-    return { result: testFailure(wireNote(key, { status: failure.status })) }
+    return embeddingRequestFailure(failure.status, failure.refusal, failure.reply, model)
   }
   const detail = failure as {
     code?: unknown
@@ -317,11 +330,7 @@ function connectionTestFailure(failure: unknown, model: ModelProfile): {
     suggestedBaseUrl?: unknown
   } | null
   if (detail?.code === 'EMBEDDING_REQUEST_FAILED') {
-    const refused = detail.refusal && failureKey({ code: detail.refusal })
-    const status = Number(detail.status)
-    const advice = refused ?? connectionAdvice({ status, body: '' })
-    const key = advice === 'error.modelRequestHttp' ? 'error.connectionTestEmbeddingHttp' : advice
-    return { result: testFailure(wireNote(key, { status })) }
+    return embeddingRequestFailure(Number(detail.status), detail.refusal, undefined, model)
   }
   if (detail?.code === 'EMBEDDING_OLLAMA_NATIVE_URL' && typeof detail.suggestedBaseUrl === 'string') {
     return { result: testFailure(wireNote('error.connectionTestOllamaNativeUrl', { baseUrl: authorOwned(detail.suggestedBaseUrl) })) }
