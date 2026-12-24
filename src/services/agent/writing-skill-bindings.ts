@@ -119,10 +119,18 @@ function languageMismatchError(
 }
 
 export function writingSkillCompatibilityReasons(
-  skill: Pick<LoadedSkill, 'writingSkill'>,
+  skill: Pick<LoadedSkill, 'writingSkill'> & Partial<Pick<LoadedSkill, 'source' | 'directoryName'>>,
   writingLanguage?: WritingLanguage,
 ): WritingSkillCompatibilityReason[] {
   const reasons = new Set<WritingSkillCompatibilityReason>(skill.writingSkill.reasons)
+  if (
+    skill.source !== undefined
+    && skill.source !== 'builtin'
+    && skill.directoryName !== undefined
+    && !isValidWritingSkillDirectoryName(skill.directoryName)
+  ) {
+    reasons.add('invalid-directory-name')
+  }
   if (
     writingLanguage !== undefined
     && !writingSkillSupportsLanguage(skill.writingSkill.metadata.language, writingLanguage)
@@ -144,10 +152,16 @@ export function evaluateWritingSkillBinding(
   let resolvedViaLegacyFrontmatter = false
   if (!skill) {
     if (parsed.source === 'builtin') return { status: 'missing', boundId: skillId }
-    const candidates = skills.filter(
+    const validCandidates = skills.filter(
       candidate => candidate.source === parsed.source && isValidWritingSkillDirectoryName(candidate.directoryName),
     )
-    const legacy = resolveUniqueLegacyFrontmatterMatch(candidates, candidate => candidate.metadata.name, parsed.name)
+    let legacy = resolveUniqueLegacyFrontmatterMatch(validCandidates, candidate => candidate.metadata.name, parsed.name)
+    if (legacy.status === 'missing') {
+      const invalidCandidates = skills.filter(
+        candidate => candidate.source === parsed.source && !isValidWritingSkillDirectoryName(candidate.directoryName),
+      )
+      legacy = resolveUniqueLegacyFrontmatterMatch(invalidCandidates, candidate => candidate.metadata.name, parsed.name)
+    }
     if (legacy.status === 'ambiguous') {
       return { status: 'ambiguous', boundId: skillId, candidates: legacy.matches }
     }
@@ -159,7 +173,11 @@ export function evaluateWritingSkillBinding(
   }
 
   const reasons = writingSkillCompatibilityReasons(skill, writingLanguage)
-  if (!skill.writingSkill.compatible || reasons.length > 0) {
+  if (
+    (skill.source !== 'builtin' && !isValidWritingSkillDirectoryName(skill.directoryName))
+    || !skill.writingSkill.compatible
+    || reasons.length > 0
+  ) {
     return {
       status: 'incompatible',
       boundId: skillId,
@@ -181,31 +199,7 @@ export function diagnoseStageBinding(
   writingLanguage: WritingLanguage,
   skills: readonly LoadedSkill[],
 ): StageBindingDiagnosis {
-  if (!boundId) return { status: 'unbound' }
-  const evaluation = evaluateWritingSkillBinding(boundId, writingLanguage, skills)
-  if (evaluation.status !== 'missing') return evaluation
-  const parsed = parseWritingSkillId(boundId)
-  if (parsed && parsed.source !== 'builtin') {
-    const invalidDirectoryMatches = skills.filter(
-      candidate => candidate.source === parsed.source
-        && !isValidWritingSkillDirectoryName(candidate.directoryName)
-        && candidate.metadata.name === parsed.name,
-    )
-    if (invalidDirectoryMatches.length === 1) {
-      const skill = invalidDirectoryMatches[0]
-      return {
-        status: 'incompatible',
-        boundId,
-        skill,
-        reasons: writingSkillCompatibilityReasons(skill, writingLanguage),
-        resolvedViaLegacyFrontmatter: true,
-      }
-    }
-    if (invalidDirectoryMatches.length > 1) {
-      return { status: 'ambiguous', boundId, candidates: invalidDirectoryMatches }
-    }
-  }
-  return evaluation
+  return boundId ? evaluateWritingSkillBinding(boundId, writingLanguage, skills) : { status: 'unbound' }
 }
 
 function parseBindings(value: unknown): WritingSkillBindingFile {
