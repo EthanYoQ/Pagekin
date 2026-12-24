@@ -10,6 +10,7 @@ import {
   parseGitHubWritingSkillUrl,
   parseWritingSkillBundleManifest,
   parseWritingSkillId,
+  resolveUniqueLegacyFrontmatterMatch,
   type WritingSkillStage,
 } from '../writing-skills'
 import { LEGACY_INSTALLED_SKILL_CASES, masterInspectWritingSkillMarkdown, masterVisibleFields } from '../../../test/helpers/installed-writing-skill-fixture'
@@ -586,6 +587,12 @@ describe('Unicode safe segments, directory slug derivation, and full Chinese wri
       ref: '\u00e9',
       path: 'SKILL.md',
     })
+
+    expect(resolveUniqueLegacyFrontmatterMatch(
+      [{ dir: 'legacy-cafe', name: 'cafe\u0301' }],
+      item => item.name,
+      'caf\u00e9',
+    )).toEqual({ status: 'matched', item: { dir: 'legacy-cafe', name: 'cafe\u0301' } })
   })
 
   it('keeps MAX_WRITING_SKILL_SLUG_LENGTH at 80 for derived slugs while accepting existing 81..128-char ASCII directory names', () => {

@@ -53,7 +53,7 @@ const BUILTIN_WRITING_SKILL_DEFINITIONS: readonly BuiltinWritingSkillDefinition[
     localizedContent: {
       'zh-CN': `# 自然语言润色
 
-以作者已确认的设定事实、明确修稿指导与情节结果为最高边界，不擅自增删关键因果或扭曲人物立场。在此前提下对照八项准则打磨正文，消除模板化生成痕迹，保持视角人物的语言质感：
+在不改变作者已确认的设定事实、明确修稿指导和情节结果的前提下润色正文，不擅自增删关键因果或扭曲人物立场。对照八项准则消除模板化生成痕迹，保持视角人物的语言质感：
 
 1. **避免机械重复**：打散连续同构排比、三段式对仗与高频词句复读，随冲突紧缓自然变换长短句与起句主语。
 2. **避免台词解说**：删去角色彼此复述已知背景或替作者宣讲设定的说明性台词，改用试探、回避、停顿与利益交锋承载信息。
@@ -65,7 +65,7 @@ const BUILTIN_WRITING_SKILL_DEFINITIONS: readonly BuiltinWritingSkillDefinition[
 8. **避免情绪直说**：少贴「心中五味杂陈」「一股寒意涌上心头」「瞳孔微缩」等泛化情绪标签与套路生理反应，改写为该角色独有的动作失衡、视线回避或失语细节。`,
       'en-US': `# Natural Prose Refinement
 
-Treat confirmed author facts, explicit revision guidance, and established plot outcomes as the highest boundary; never alter causal facts or character allegiances. Within that boundary, revise the draft against eight prose rules to remove formulaic generation habits while preserving the viewpoint voice:
+Revise the prose without changing confirmed author facts, explicit revision guidance, or established plot outcomes; never alter causal facts or character allegiances. Apply eight prose rules to remove formulaic generation habits while preserving the viewpoint voice:
 
 1. **Mechanical repetition**: Break up consecutive parallel clauses, rule-of-three cadences, and echoed catchphrases; vary sentence length and openings to match scene tension.
 2. **Expository dialogue**: Cut lines where characters lecture each other on shared lore or explain setup for the reader; carry information through friction, deflection, pauses, and subtext.

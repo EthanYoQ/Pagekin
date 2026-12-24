@@ -161,10 +161,6 @@ function alreadyInstalledRejection(name: string): SkillRejected {
   return new SkillRejected(wireNote('error.writingSkillAlreadyInstalled', { name: authorOwned(name) }))
 }
 
-function notSelfContainedRejection(reasons: readonly string[]): SkillRejected {
-  return new SkillRejected(wireNote('error.writingSkillNotSelfContained', { reasons: authorOwned(reasons.join(', ')) }))
-}
-
 function skillDirectoryUnderRoot(canonicalRoot: string, name: string): string {
   if (!isValidWritingSkillDirectoryName(name)) {
     throw new SkillRejected(wireNote('error.writingSkillNameInvalid'))
@@ -415,7 +411,7 @@ function writeWritingSkillAtomically(params: {
 }): InstalledWritingSkill {
   const { scope, canonicalRoot, directoryName, inspection, raw, bundledFiles, overwrite } = params
   if (!inspection.compatible) {
-    throw notSelfContainedRejection(inspection.reasons)
+    throw new SkillRejected(wireNote('error.writingSkillNotSelfContained', { reasons: authorOwned(inspection.reasons.join(', ')) }))
   }
   const requestedDirectory = skillDirectoryUnderRoot(canonicalRoot, directoryName)
   const requestedKey = canonicalWritingSkillPathKey(directoryName)
@@ -591,17 +587,14 @@ function validateSuppliedBundledFiles(files: unknown): WritingSkillBundledFile[]
     const segments = normalizedPath.split('/')
     if (
       segments.length === 0
-      || segments.length > MAX_FOLDER_DEPTH + 1
+      || segments.length > MAX_FOLDER_DEPTH
       || segments.some(part => !isValidWritingSkillDirectoryName(part))
       || !WRITING_SKILL_TEXT_EXTENSIONS.some(ext => normalizedPath.toLowerCase().endsWith(ext))
     ) {
       throw packageRejection('SOURCE_INVALID')
     }
-    if (candidate.content.includes('\0')) {
+    if (candidate.content.includes('\0') || Buffer.byteLength(candidate.content, 'utf8') > MAX_WRITING_SKILL_BYTES) {
       throw packageRejection('SKILL_MD_INVALID')
-    }
-    if (Buffer.byteLength(candidate.content, 'utf8') > MAX_WRITING_SKILL_BYTES) {
-      throw new SkillRejected(wireNote('error.writingSkillTooLarge'))
     }
     if (!collisions.tryAddFile(normalizedPath)) {
       throw packageRejection('SOURCE_INVALID')
@@ -833,41 +826,31 @@ export function createWritingSkillStoreService() {
       ) {
         throw new SkillRejected(wireNote('error.writingSkillNameInvalid'))
       }
-      if (request.directoryName !== undefined && !isValidWritingSkillDirectoryName(request.directoryName)) {
-        throw new SkillRejected(wireNote('error.writingSkillNameInvalid'))
-      }
-      if (request.scope !== 'user' && request.scope !== 'project') {
-        throw new Error(text('Skill 作用域无效', 'The writing skill scope is invalid', '執筆用Skillの保存先範囲が無効です。'))
-      }
+
+      const targetScope: InstallWritingSkillOptions = request.scope === 'project'
+        ? { scope: 'project', projectPath: request.projectPath, projectSession: request.projectSession }
+        : { scope: request.scope }
+      const { scope, canonicalRoot } = resolveWritableSkillsScope(targetScope)
 
       let availableBundled: WritingSkillBundledFile[] = []
       if (request.bundledFiles !== undefined) {
         availableBundled = validateSuppliedBundledFiles(request.bundledFiles)
       } else if (request.overwrite === true && typeof request.directoryName === 'string') {
-        const existingRoot = request.scope === 'project'
-          ? ensureOwnedProjectSkillsRoot({
-              projectPath: request.projectPath,
-              projectSession: request.projectSession,
-              createIfMissing: false,
-            })
-          : ensureOwnedUserSkillsRoot({ createIfMissing: false })
-        if (existingRoot) {
-          skillDirectoryUnderRoot(existingRoot, request.directoryName)
-          const existingResolved = resolveSkillDirectoryInRoot(existingRoot, request.directoryName)
-          if (existingResolved.kind === 'symlink' || existingResolved.kind === 'not-directory') {
-            throw packageRejection('SYMLINK')
-          }
-          if (existingResolved.kind === 'outside-root') {
+        skillDirectoryUnderRoot(canonicalRoot, request.directoryName)
+        const existingResolved = resolveSkillDirectoryInRoot(canonicalRoot, request.directoryName)
+        if (existingResolved.kind === 'symlink' || existingResolved.kind === 'not-directory') {
+          throw packageRejection('SYMLINK')
+        }
+        if (existingResolved.kind === 'outside-root') {
+          throw packageRejection('SOURCE_INVALID')
+        }
+        if (existingResolved.kind === 'matched') {
+          const existingBundle = readInstalledWritingSkillBundle(relative => readInstalledSkillFile(existingResolved.canonicalDirectory, relative))
+          if (existingBundle.status === 'damaged') {
             throw packageRejection('SOURCE_INVALID')
           }
-          if (existingResolved.kind === 'matched') {
-            const existingBundle = readInstalledWritingSkillBundle(relative => readInstalledSkillFile(existingResolved.canonicalDirectory, relative))
-            if (existingBundle.status === 'damaged') {
-              throw packageRejection('SOURCE_INVALID')
-            }
-            if (existingBundle.status === 'intact') {
-              availableBundled = existingBundle.files
-            }
+          if (existingBundle.status === 'intact') {
+            availableBundled = existingBundle.files
           }
         }
       }
@@ -878,17 +861,12 @@ export function createWritingSkillStoreService() {
         readFile: relativePath => availableMap.get(canonicalWritingSkillPathKey(relativePath))?.content,
       })
       assertValidHumanReadableSkillName(inspected.metadata.name)
-      if (!inspected.compatible) {
-        throw notSelfContainedRejection(inspected.reasons)
-      }
-
-      const targetScope: InstallWritingSkillOptions = request.scope === 'project'
-        ? { scope: 'project', projectPath: request.projectPath, projectSession: request.projectSession }
-        : { scope: request.scope }
-      const { scope, canonicalRoot } = resolveWritableSkillsScope(targetScope)
 
       let directoryName: string
       if (request.directoryName !== undefined) {
+        if (!isValidWritingSkillDirectoryName(request.directoryName)) {
+          throw new SkillRejected(wireNote('error.writingSkillNameInvalid'))
+        }
         directoryName = request.directoryName
       } else {
         const existingNames = request.deduplicateDirectoryName

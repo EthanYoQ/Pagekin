@@ -611,10 +611,10 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
                                 }
                                 if (!rawBytes) continue;
                                 const rawText = rawBytes.toString('utf8');
-                                const metadataName = inspectInstalledWritingSkill(rawText, { status: 'none' }, normalizedDirName).metadata.name.normalize('NFC');
+                                const metadataName = inspectInstalledWritingSkill(rawText, { status: 'none' }, normalizedDirName).metadata.name;
                                 candidates.push({ directoryName: entry.name, normalizedDirName, frontmatterName: metadataName, raw: rawText });
                             }
-                            const matched = resolveUniqueLegacyFrontmatterMatch(candidates, candidate => candidate.frontmatterName, targetNfc);
+                            const matched = resolveUniqueLegacyFrontmatterMatch(candidates, candidate => candidate.frontmatterName, name);
                             if (matched.status === 'matched') {
                                 resolvedDirectoryName = matched.item.directoryName;
                                 resolvedIdentityName = matched.item.normalizedDirName;

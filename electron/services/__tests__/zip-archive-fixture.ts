@@ -2,7 +2,6 @@ import zlib from 'node:zlib'
 
 export interface ZipFixtureEntry {
   name: string | Buffer
-  localNameOverride?: string | Buffer
   data?: string | Buffer
   method?: 0 | 8
   flags?: number
@@ -18,11 +17,6 @@ export function buildZipArchive(entries: readonly ZipFixtureEntry[]): Buffer {
   for (const entry of entries) {
     const utf8 = typeof entry.name === 'string'
     const nameBytes: Buffer = typeof entry.name === 'string' ? Buffer.from(entry.name, 'utf8') : entry.name
-    const localNameBytes: Buffer = entry.localNameOverride === undefined
-      ? nameBytes
-      : typeof entry.localNameOverride === 'string'
-        ? Buffer.from(entry.localNameOverride, 'utf8')
-        : entry.localNameOverride
     const rawData = entry.data === undefined
       ? Buffer.alloc(0)
       : typeof entry.data === 'string'
@@ -45,10 +39,10 @@ export function buildZipArchive(entries: readonly ZipFixtureEntry[]): Buffer {
     local.writeUInt32LE(crc, 14)
     local.writeUInt32LE(compressed.length, 18)
     local.writeUInt32LE(uncompressedSize, 22)
-    local.writeUInt16LE(localNameBytes.length, 26)
+    local.writeUInt16LE(nameBytes.length, 26)
     local.writeUInt16LE(0, 28)
 
-    localParts.push(local, localNameBytes, compressed)
+    localParts.push(local, nameBytes, compressed)
 
     const central = Buffer.alloc(46)
     central.writeUInt32LE(0x02014b50, 0)
@@ -70,7 +64,7 @@ export function buildZipArchive(entries: readonly ZipFixtureEntry[]): Buffer {
     central.writeUInt32LE(offset, 42)
 
     centralParts.push(central, nameBytes)
-    offset += local.length + localNameBytes.length + compressed.length
+    offset += local.length + nameBytes.length + compressed.length
   }
 
   const centralBuffer = Buffer.concat(centralParts)

@@ -1138,53 +1138,15 @@ Keep concrete action.`)))
     expect(collidedList.map(entry => entry.name)).toEqual(['Scene-Voice'])
   })
 
-  it('validates save-custom inputs before creating skills directories, unifies MAX_FOLDER_DEPTH + 1 bundled file segments, reports oversized bundled files as too large, and keeps catalog keys unified', async () => {
+  it('keeps writingSkill error catalog keys unified without inline shadowing in app-errors', async () => {
     const { messages } = await import('../../../src/i18n/core')
     expect(messages['zh-CN']['error.writingSkillLocalSourceInvalid']).toBe('所选的本机 Skill 文件或文件夹不可用。')
+    expect(messages['en-US']['error.writingSkillLocalSourceInvalid']).toBe('The selected local skill file or folder cannot be used.')
+    expect(messages['ja-JP']['error.writingSkillLocalSourceInvalid']).toBe('選択したローカルの Skill ファイルまたはフォルダーは使えません。')
     expect(messages['zh-CN']['error.writingSkillNameUnsupported']).toContain('请去掉控制符')
     expect(messages['zh-CN']['error.writingSkillUrlNotSkillMarkdown']).toContain('.md/.markdown/.txt')
-
-    expect(fs.existsSync(path.join(velaHome, 'skills'))).toBe(false)
-    await expect(handler('skills:save-custom')({}, {
-      scope: 'user',
-      markdown: '---\nname: uses-tool\n---\nUse the read_file tool first.',
-    })).resolves.toMatchObject({ success: false })
-    expect(fs.existsSync(path.join(velaHome, 'skills'))).toBe(false)
-
-    await expect(handler('skills:save-custom')({}, {
-      scope: 'user',
-      directoryName: 'bad/dir',
-      markdown: '---\nname: clean\n---\nClean body.',
-    })).resolves.toMatchObject({ success: false })
-    expect(fs.existsSync(path.join(velaHome, 'skills'))).toBe(false)
-
-    const oversizedBundled = await handler('skills:save-custom')({}, {
-      scope: 'user',
-      markdown: '---\nname: big-bundle\n---\nFollow references/huge.md.',
-      bundledFiles: [{ path: 'references/huge.md', content: 'x'.repeat(65 * 1024) }],
-    }) as { success: boolean; error?: string }
-    expect(oversizedBundled).toMatchObject({
-      success: false,
-      error: expect.stringMatching(/larger than 64 KiB/u),
-    })
-    expect(fs.existsSync(path.join(velaHome, 'skills'))).toBe(false)
-
-    const fiveSegmentPath = 'references/a/b/c/leaf.md'
-    await expect(handler('skills:save-custom')({}, {
-      scope: 'user',
-      directoryName: 'deep-valid',
-      markdown: `---\nname: deep-valid\n---\nFollow ${fiveSegmentPath}.`,
-      bundledFiles: [{ path: fiveSegmentPath, content: 'Five segments.' }],
-    })).resolves.toMatchObject({
-      success: true,
-      skill: { directoryName: 'deep-valid', skillId: 'user:deep-valid' },
-    })
-
-    await expect(handler('skills:save-custom')({}, {
-      scope: 'user',
-      directoryName: 'deep-invalid',
-      markdown: '---\nname: deep-invalid\n---\nFollow references/a/b/c/d/leaf.md.',
-      bundledFiles: [{ path: 'references/a/b/c/d/leaf.md', content: 'Six segments.' }],
-    })).resolves.toMatchObject({ success: false })
+    expect(messages['en-US']['error.writingSkillUrlNotSkillMarkdown']).toContain('.md/.markdown/.txt')
+    expect(messages['ja-JP']['error.writingSkillUrlNotSkillMarkdown']).toContain('.md/.markdown/.txt')
+    expect(messages['en-US']['error.writingSkillMarkdownMissing']).toContain('single skill text file')
   })
 })

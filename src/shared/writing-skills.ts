@@ -380,7 +380,8 @@ export function resolveUniqueLegacyFrontmatterMatch<T>(
   frontmatterNameOf: (candidate: T) => string,
   targetName: string,
 ): LegacyFrontmatterResolution<T> {
-  const matches = candidates.filter(candidate => frontmatterNameOf(candidate) === targetName)
+  const normalizedTarget = targetName.normalize('NFC')
+  const matches = candidates.filter(candidate => frontmatterNameOf(candidate).normalize('NFC') === normalizedTarget)
   if (matches.length === 1) return { status: 'matched', item: matches[0] }
   if (matches.length > 1) return { status: 'ambiguous', matches }
   return { status: 'missing' }

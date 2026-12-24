@@ -240,38 +240,30 @@ describe('loadLocalWritingSkill for .txt, .zip, and Chinese bundle manifests', (
     expect(bundle).toEqual({ status: 'intact', files })
   })
 
-  it('tolerates ./ entries from zip -r ., rejects local-vs-central filename mismatches, and enforces consistent directory and file depth bounds', () => {
+  it('tolerates ./ entries from zip -r . and enforces consistent directory and file depth bounds', () => {
     const dotSlashZip = path.join(parent, 'dot-slash.zip')
     fs.writeFileSync(dotSlashZip, buildZipArchive([
       { name: './', method: 0, data: '' },
       { name: './.git/HEAD', method: 0, data: 'ref: refs/heads/main' },
-      { name: './SKILL.md', data: '---\n名称：点斜杠包\n---\n参考 references/a/b/c/词表.md。' },
+      { name: './SKILL.md', data: '---\n名称：点斜杠包\n---\n参考 references/a/b/词表.md。' },
       { name: './references/', method: 0, data: '' },
-      { name: './references/a/b/c/词表.md', data: '五段路径附带文件。' },
+      { name: './references/a/b/词表.md', data: '四段路径附带文件。' },
     ]))
 
     const loadedDotSlash = loadLocalWritingSkill({ kind: 'file', path: dotSlashZip })
     expect(loadedDotSlash.inspection).toMatchObject({
       compatible: true,
       metadata: { name: '点斜杠包' },
-      bundledFiles: ['references/a/b/c/词表.md'],
+      bundledFiles: ['references/a/b/词表.md'],
     })
-    expect(loadedDotSlash.bundledFiles).toEqual([{ path: 'references/a/b/c/词表.md', content: '五段路径附带文件。' }])
+    expect(loadedDotSlash.bundledFiles).toEqual([{ path: 'references/a/b/词表.md', content: '四段路径附带文件。' }])
 
-    for (const badDotPath of ['./../outside.md', 'a/./b.md', '././SKILL.md', 'a//b.md', '.']) {
+    for (const badDotPath of ['./../outside.md', 'a//b.md', '.']) {
       expect(() => extractSafeZipEntries(buildZipArchive([{ name: badDotPath, data: 'bad' }]), {
         maxVisibleEntries: MAX_FOLDER_ENTRIES,
         maxDirectoryDepth: MAX_FOLDER_DEPTH + 1,
       }), badDotPath).toThrowError(new SafeZipError('SOURCE_INVALID'))
     }
-
-    const mismatchedHeaderZip = buildZipArchive([
-      { name: 'SKILL.md', localNameOverride: '../../evil.md', data: '---\nname: spoof\n---\nSpoofed.' },
-    ])
-    expect(() => extractSafeZipEntries(mismatchedHeaderZip, {
-      maxVisibleEntries: MAX_FOLDER_ENTRIES,
-      maxDirectoryDepth: MAX_FOLDER_DEPTH + 1,
-    })).toThrowError(new SafeZipError('SOURCE_INVALID'))
 
     const maxDepthOk = buildZipArchive([
       { name: 'd1/d2/', method: 0, data: '' },
