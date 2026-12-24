@@ -71,6 +71,33 @@
 - **豁免按人物加栏目**：写进现有 `consistency_exemptions`，键为 `state:<subjectId>:<aspect>`（关系再加 `:<targetId>`），不按节点集合哈希。同一矛盾在不同次运行引用的节点集合或重新定稿后的节点编号会变化，按人物加栏目保持豁免稳定，且旧版 1.5.6 可无错读取。
 - **全书在途守卫排除后台状态检查**：`projectGenerationInFlight` 在内存 `pending` 与账本 `generation_attempts` 两端都排除 `blueprint-state-check`，避免后台检查在途时阻塞情节大纲恢复稿保存与续写；手动 AI 蓝图检查仍保持原守卫行为。
 
+## 已定稿章节单步重新生成要点与角色状态（2026-12-24，#1422）
+
+已定稿章节支持作者单独发起「重新生成章节剧情要点」（`chapter_notes`）与「重新生成角色状态更新」（`character_cards`）。这两项操作属于在当前权威定稿收据之上发起的可选覆盖刷新，不撤回既有定稿完成态，不推进 `continuity_projection_meta.generation` 连续性水位，也不改动数据库 schema，数据库版本保持 13。
+
+### 已生效定稿基线与可选重算解耦
+
+- **失败或取消不降级完成态。** 章节定稿后处理一旦已有生效结果，即 `chapter_notes` 已写出当前有效的 `summary_snapshots` 行，或 `character_cards` 已完成提交并封存收据，后续手动重算在途、失败或取消时，原有的 `summary_snapshots`、蓝图章节要点、`characters.cs_*`、`character_continuity_events` 以及既有待确认建议全部原样保留。`post_process_runs.all_critical_passed` 与关键步骤已生效判定永不因可选重算在途、失败或取消翻回 `false`。可选重算失败不得触发 `guardChapterWriting` 阻断下一章开写，也不得阻断同章发起或重试 `character_cards`。界面 `PostProcessSteps` 仅展示本次刷新中、刷新失败或已取消的提示与重试入口，并写明已保留原有结果。
+- **单步重算 `chapter_notes` 不使同章或下游状态过期。** 单独重新生成 `chapter_notes` 提交时，在同一事务内原地更新该 `draft_id` 在 `summary_snapshots_all` 中的 `chapter_notes` 与 `continuity_facts`，保留同行的 `character_state_candidates`，不推进连续性水位。蓝图里的章节要点 `blueprints.notes` 已被作者手改过时保留作者文本，未手改时同步更新。
+- **槽位链允许显式重算且前驱只认 `latestInForce`。** `FinalizationGeneration` 允许同一槽位在已有生效运行之后追加显式重算运行，不报 `GENERATION_FINALIZATION_SLOT_CONFLICT`。新重算运行尚未提交生效前，槽位的当前生效运行仍为链上最近一次 `effectInForce` 为真的运行，记为 `latestInForce`。`character_cards` 的前驱校验与父根查找必须读取同一 `source` 下 `notesSlot` 的 `latestInForce`，不得盲取槽位链末尾未生效的在途、失败或取消重算运行，避免误报 `GENERATION_FINALIZATION_PREDECESSOR_REQUIRED`。
+- **重算覆盖身份只认当前运行自身。** 提交时是否执行重算覆盖，包括刷新角色身份快照、替换待确认建议和整章替换派生连续性节点，只由当前被提交运行自身冻结的重算绑定或令牌决定。主进程严禁扫描同槽位历史运行推断重算身份，避免 `wasRegenerated(slot)` 这类槽位历史查询把重算覆盖传染给后续普通重试。
+
+### 角色身份快照与待确认建议的原子替换
+
+- **按当前在册名单构建抽取上下文。** 单独重新生成 `character_cards` 时，生成上下文读取当前在册（`retired = 0`）角色名单、当前显示名、当前有效别名与当前 `character_relationships` 作者关系行，不再沿用定稿当初冻结的旧名单快照。章节定稿后新增、改名或补充别名的角色可直接纳入本次状态与关系抽取。
+- **仅在提交事务内原子刷新 `fcs:<finalizationId>` 与待确认项。** 新运行在途、校验失败或取消时，原有的 `fcs:<finalizationId>` 角色身份快照、`summary_snapshots_all.character_state_candidates` 与既有的 `finalized-generation` 角色提议批次分毫不动。仅当新运行校验通过并进入同一 SQLite 写事务提交时，主进程才原子刷新 `fcs:<finalizationId>` 快照与待确认集合。
+- **刷新快照保留已证明的章节事实引用。** 更新后的 `fcs:<finalizationId>` 快照纳入当前在册角色与有效别名，同时保留本章 `summary_snapshots.continuity_facts` 中既有 `characterRefs` 已证明的角色身份引用（含定稿后退休或改名角色的历史名称映射），避免未重算的本章要点在 `listFinalizedContinuityBefore` 中因快照刷新而被孤立或误判为 `stale`。
+- **替换未决定候选并保留作者决定收据。** 提交事务用本轮新产出的待确认状态候选与派生关系候选，整批替换 `summary_snapshots_all.character_state_candidates` 中归属本 `finalizationId` 且尚未决定的 `pending` 与 `relationPending` 条目，同时将同 `finalizationId` 下仍处于 `pending-approval` 的旧 `finalized-generation` 角色提议批次作废并替换为本轮新批次，本轮无未决新角色出现项时不再保留旧待审批次。作者此前已写入的接受或拒绝收据 `receipts`、按来源与值精确去重的拒绝键 `rejectedCharacterProposalKey`、已 `approved` 或已 `cancelled` 的历史提议批次，以及受保护的角色字段与作者关系行全部保留，不覆盖也不重提。
+
+### 重算中间已定稿章节的整章派生节点替换与状态回退
+
+全书已定稿至第 `M` 章、作者回头单独重新生成第 `k` 章（`1 <= k <= M`）的 `character_cards` 时，主进程严格按本章 `finalizationId` 边界在同一 SQLite 事务内做确定性本地重算，不触发第 `k+1` 章至第 `M` 章的模型重抽取。
+
+- **整章移除旧派生节点并按真实章号写入新节点。** 提交事务先删除 `character_continuity_events` 中归属本 `finalizationId` 的上一轮全部 `derived` 节点，涵盖六个动态状态栏节点与 `derived:${finalizationId}:relation:*` 派生关系节点，再写入本轮新产出的 `derived` 节点。新节点的 `effective_chapter` 固定取第 `k` 章真实章号 `k`，不得被更晚已定稿章节的已有节点章号向上钳制到 `M`。
+- **更晚章节或作者保护拥有当前列时保持 `characters.cs_*` 不变。** 若某动态状态栏当前由生效章 `>= k`（或 `cs_provenance.chapterNumber >= k` 回写保护）的作者或采纳设定、`legacy` 值、死亡保护，或更晚的仍有效定稿章 `m > k` 拥有，`characters.cs_*` 当前列与对应 `cs_provenance` 保持不变，继续代表书末最新状态。此时只要第 `k` 章自身未受同章作者或采纳设定（生效章 `= k`）、回写旧章保护（生效章 `< k` 且 `cs_provenance.chapterNumber >= k`）、`legacy` 值或章开头（`<= k`）死亡保护拦截，本轮新写入的第 `k` 章 `derived` 节点仍在时间线上生效，供第 `k+1` 章至下一个覆盖节点之前的章节按历史读取；第 `k` 章受上述任一保护拦截时则不写第 `k` 章 `derived` 状态节点，非空冲突值转为绑定本 `finalizationId` 的第 `k` 章待确认状态候选。
+- **本 `finalizationId` 拥有当前列时执行更新或遗漏确定性回退。** 若某字段在 `characters.cs_*` 当前仍由本 `finalizationId` 自己拥有，说明后续章节与作者均未改写该栏。本轮重新生成给出新值时，直接将该列更新为本轮新值并推进字段修订号。本轮重新生成不再提及（遗漏）该字段时，包括在同一角色的 `update` 中省略某字段或上一轮曾被本 `finalizationId` 更新的在册角色本轮未出现在 `updates` 中，均不得保留上一轮已作废抽取留下的幽灵旧值，必须沿移除本 `finalizationId` 旧节点后的 `character_continuity_events` 其余仍有效节点（`<= M` 的更早定稿节点或仍生效的作者与采纳节点）确定性回退到最新有效值并恢复对应来源记录，同时单调递增字段修订号；没有任何有效节点时将该列清空为 `''`，并清除 `cs_provenance` 中该栏的派生来源归属。
+- **页头章号与蓝图状态检查从新节点集合自然推导。** 角色页头「第 N 章更新了当前状态」与定稿后自动蓝图状态检查 `blueprint-state-check` 均按各自既有机制直接从更新后的 `character_continuity_events` 节点集合现算。重算替换生成的节点编号变化会在下次检查时自然纳入比对，无需新增存储表或列。
+
 ## 共享层口径（注释清理 #852 第 3 个 PR，src/shared）
 
 ### `src/shared/character-continuity.ts`
