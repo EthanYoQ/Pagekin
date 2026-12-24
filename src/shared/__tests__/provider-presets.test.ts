@@ -7,6 +7,7 @@ import {
   resolveModelProfileCapabilities,
   resolveModelProfileReasoningMapping,
   resolveModelProfileReasoningSource,
+  resolveModelProfileStructuredOutput,
 } from '../provider-presets'
 import { resolveReasoningRequestFingerprint } from '../openai-compatible-endpoint'
 
@@ -434,7 +435,135 @@ describe('provider catalog', () => {
         probedAt: '2026-12-19T12:00:00.000Z',
       },
     }
+    expect(pathlessProbed).toBeDefined()
     expect(resolveModelProfileReasoningSource(pathlessProbed)).toBe('probed')
     expect(resolveModelProfileReasoningSource({ ...pathlessProbed, provider: 'novelai' })).toBe('none')
+  })
+
+  it('scopes Grok 4.5 500K/8192 budget capabilities strictly to the official xAI Chat Completions endpoint', () => {
+    const grok = {
+      provider: 'xai',
+      protocol: 'openai',
+      baseUrl: 'https://api.x.ai/v1',
+      modelName: 'grok-4.5',
+    }
+    expect(resolveModelProfileBudgetCapabilities(grok)).toEqual({
+      contextWindowTokens: 500_000,
+      maxOutputTokens: 8_192,
+    })
+    expect(resolveModelProfileBudgetCapabilities({ ...grok, baseUrl: 'https://api.x.ai/v1/' })).toEqual({
+      contextWindowTokens: 500_000,
+      maxOutputTokens: 8_192,
+    })
+    for (const overrides of [
+      { baseUrl: 'https://proxy.example.test/v1' },
+      { baseUrl: 'https://api.x.ai/v1?proxy=1' },
+      { protocol: 'openai-responses' },
+      { modelName: 'grok-4.5-other' },
+    ]) {
+      expect(resolveModelProfileBudgetCapabilities({ ...grok, ...overrides })).toBeUndefined()
+    }
+  })
+
+  it('preserves BAAI/bge-m3 8192 embedding context window and retired Gemini 2.5 Flash-Lite official thinking-budget ladder', () => {
+    const catalog = createProviderCatalog()
+    const siliconflow = catalog.find(preset => preset.provider === 'siliconflow')
+    expect(siliconflow?.embeddingModels).toContain('BAAI/bge-m3')
+    expect(siliconflow?.embeddingModelCapabilities?.['BAAI/bge-m3']).toEqual({
+      contextWindowTokens: 8_192,
+      maxOutputTokens: 0,
+      reasoning: false,
+      structuredOutput: false,
+      usage: true,
+    })
+
+    const savedFlashLite = {
+      provider: 'gemini',
+      protocol: 'gemini',
+      baseUrl: 'https://generativelanguage.googleapis.com',
+      modelName: 'gemini-2.5-flash-lite',
+    }
+    const budgetCaps = resolveModelProfileBudgetCapabilities(savedFlashLite)
+    const mapping = resolveModelProfileReasoningMapping(savedFlashLite)
+    expect(budgetCaps).toEqual({
+      contextWindowTokens: 1_048_576,
+      maxOutputTokens: 65_536,
+    })
+    expect(mapping).toEqual({
+      adapter: 'gemini-thinking-budget',
+      supportedEfforts: ['off', 'low', 'medium', 'high'],
+      providerValues: { off: 0, low: 1_024, medium: 8_192, high: 24_576 },
+    })
+    const values = mapping!.providerValues as Record<'off' | 'low' | 'medium' | 'high', number>
+    expect(values.off).toBe(0)
+    expect(values.low).toBeLessThan(values.medium)
+    expect(values.medium).toBeLessThan(values.high)
+    expect(values.high).toBeLessThanOrEqual(budgetCaps!.maxOutputTokens)
+  })
+
+  it('keeps Ollama 8192 local operational maxTokens defaults without claiming verified cloud capabilities', () => {
+    const ollama = createProviderCatalog().find(preset => preset.provider === 'ollama')
+    expect(ollama).toMatchObject({
+      provider: 'ollama',
+      baseUrl: 'http://localhost:11434/v1',
+      protocol: 'openai',
+    })
+    expect(ollama?.models.map(model => [model.name, model.maxTokens])).toEqual([
+      ['qwen3-14b-abliterated-novel-q4', 8_192],
+      ['llama3.3', 4_096],
+      ['llama3.2', 4_096],
+      ['qwen2.5', 8_192],
+      ['qwen2.5-coder', 8_192],
+      ['mistral', 4_096],
+      ['phi4', 4_096],
+      ['gemma3', 8_192],
+    ])
+    for (const model of ollama?.models ?? []) {
+      const profile = {
+        provider: 'ollama',
+        protocol: 'openai',
+        baseUrl: 'http://localhost:11434/v1',
+        modelName: model.name,
+      }
+      expect(resolveModelProfileCapabilities(profile)).toBeUndefined()
+      expect(resolveModelProfileBudgetCapabilities(profile)).toBeUndefined()
+      expect(resolveModelProfileStructuredOutput(profile)).toBeUndefined()
+      expect(resolveModelProfileReasoningMapping(profile)).toBeUndefined()
+    }
+  })
+
+  it('accounts for every 8192 preset entry across the built-in provider catalog', () => {
+    const entries: string[] = []
+    for (const preset of createProviderCatalog()) {
+      const inspectModels = (kind: 'model' | 'retiredModel', models = preset.models) => {
+        for (const model of models) {
+          if (model.maxTokens === 8_192) entries.push(`${preset.provider}:${kind}:${model.name}:maxTokens`)
+          if (model.capabilities?.contextWindowTokens === 8_192) entries.push(`${preset.provider}:${kind}:${model.name}:capabilities.contextWindowTokens`)
+          if (model.capabilities?.maxOutputTokens === 8_192) entries.push(`${preset.provider}:${kind}:${model.name}:capabilities.maxOutputTokens`)
+          if (model.budgetCapabilities?.contextWindowTokens === 8_192) entries.push(`${preset.provider}:${kind}:${model.name}:budgetCapabilities.contextWindowTokens`)
+          if (model.budgetCapabilities?.maxOutputTokens === 8_192) entries.push(`${preset.provider}:${kind}:${model.name}:budgetCapabilities.maxOutputTokens`)
+          for (const [effort, value] of Object.entries(model.reasoningMapping?.providerValues ?? {})) {
+            if (value === 8_192) entries.push(`${preset.provider}:${kind}:${model.name}:reasoningMapping.${effort}`)
+          }
+        }
+      }
+      inspectModels('model', preset.models)
+      if (preset.retiredModels) inspectModels('retiredModel', preset.retiredModels)
+      for (const [embeddingName, capabilities] of Object.entries(preset.embeddingModelCapabilities ?? {})) {
+        if (capabilities.contextWindowTokens === 8_192) entries.push(`${preset.provider}:embedding:${embeddingName}:contextWindowTokens`)
+        if (capabilities.maxOutputTokens === 8_192) entries.push(`${preset.provider}:embedding:${embeddingName}:maxOutputTokens`)
+      }
+    }
+
+    expect(entries).toEqual([
+      'xai:model:grok-4.5:maxTokens',
+      'xai:model:grok-4.5:capabilities.maxOutputTokens',
+      'siliconflow:embedding:BAAI/bge-m3:contextWindowTokens',
+      'gemini:retiredModel:gemini-2.5-flash-lite:reasoningMapping.medium',
+      'ollama:model:qwen3-14b-abliterated-novel-q4:maxTokens',
+      'ollama:model:qwen2.5:maxTokens',
+      'ollama:model:qwen2.5-coder:maxTokens',
+      'ollama:model:gemma3:maxTokens',
+    ])
   })
 })
