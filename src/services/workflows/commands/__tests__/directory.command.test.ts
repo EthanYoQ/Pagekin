@@ -1,5 +1,4 @@
 import { fixtureGenerationOutcome } from '../../../../../test/helpers/generation-outcome'
-import { WORKFLOW_GENERATION_BUDGETS } from '../base-command'
 import { TerminalProviderFailureError } from '../../../generation/generation-harness'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -671,7 +670,7 @@ describe('GenerateDirectoryCommand', () => {
     }
     expect(invoke.mock.calls.filter(([channel]) => channel === 'db:blueprint-commit-range'))
       .toHaveLength(1)
-    expect(createRuntime).toHaveBeenCalledWith({ budget: WORKFLOW_GENERATION_BUDGETS.structured }, expect.objectContaining({
+    expect(createRuntime).toHaveBeenCalledWith({}, expect.objectContaining({
       selection: expect.objectContaining({ operation: 'chapter-blueprint-directory', promptKeys: ['chapter_blueprint_chunk'], skillStages: ['planning'], output: 'structured-data' }),
     }))
   })
@@ -700,7 +699,7 @@ describe('GenerateDirectoryCommand', () => {
     expect(result.map(item => item.chapterNumber))
       .toEqual([10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20])
     expect(observedRanges).toEqual([[10, 14], [15, 19], [20, 20]])
-    expect(createRuntime).toHaveBeenCalledWith({ budget: WORKFLOW_GENERATION_BUDGETS.structured }, expect.objectContaining({
+    expect(createRuntime).toHaveBeenCalledWith({}, expect.objectContaining({
       selection: expect.objectContaining({ operation: 'chapter-blueprint-directory', promptKeys: ['chapter_blueprint_chunk'], skillStages: ['planning'], output: 'structured-data' }),
     }))
     expect(invoke.mock.calls.filter(([channel]) => channel === 'db:blueprint-commit-range'))
@@ -1004,7 +1003,7 @@ describe('GenerateDirectoryCommand', () => {
     ))).toBe(true)
     expect(invoke.mock.calls.filter(([channel]) => channel === 'db:blueprint-commit-range'))
       .toHaveLength(1)
-    expect(createRuntime).toHaveBeenCalledWith({ budget: WORKFLOW_GENERATION_BUDGETS.structured }, expect.objectContaining({
+    expect(createRuntime).toHaveBeenCalledWith({}, expect.objectContaining({
       selection: expect.objectContaining({ operation: 'chapter-blueprint-directory', promptKeys: ['chapter_blueprint_chunk'], skillStages: ['planning'], output: 'structured-data' }),
     }))
   })

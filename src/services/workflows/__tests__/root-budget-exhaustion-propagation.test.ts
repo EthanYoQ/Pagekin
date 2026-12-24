@@ -11,7 +11,6 @@ import {
 import { planFinalizationRetry } from '../../../shared/finalization-step-error'
 import { withRetry } from '../workflow-utils'
 import {
-  DRAFT_GENERATION_BUDGET,
   GenerateDraftCommand,
   type GenerateDraftCommandDependencies,
 } from '../commands/generate-draft.command'
@@ -21,10 +20,11 @@ import type { createMainGenerationTransport } from '../../generation/main-genera
 import { createBatchChapterWorkflow } from '../batch-chapter-workflow'
 import { createBatchRecoveryWorkflow } from '../draft-recovery-workflow'
 import { createBoundedCompletionError } from '../bounded-completion'
-import type {
-  GenerationOutcome,
-  GenerationTask,
+import {
+  type GenerationOutcome,
+  type GenerationTask,
 } from '../../generation/generation-harness'
+import { GENERATION_ABSOLUTE_BUDGET_LIMITS } from '../../generation/test-harness'
 import type {
   GenerationRuntime,
   GenerationRuntimeScope,
@@ -123,12 +123,12 @@ function makeOutcome(
     },
     budget: {
       attempt,
-      maxAttempts: DRAFT_GENERATION_BUDGET.maxAttempts,
+      maxAttempts: GENERATION_ABSOLUTE_BUDGET_LIMITS.maxAttempts,
       requestedOutputTokens: 4096,
       cumulativeRequestedOutputTokens: attempt * 4096,
-      maxRequestedOutputTokens: DRAFT_GENERATION_BUDGET.maxRequestedOutputTokens,
-      maxRequestedOutputTokensPerAttempt: DRAFT_GENERATION_BUDGET.maxRequestedOutputTokensPerAttempt,
-      deadlineAt: Date.now() + DRAFT_GENERATION_BUDGET.deadlineMs,
+      maxRequestedOutputTokens: GENERATION_ABSOLUTE_BUDGET_LIMITS.maxRequestedOutputTokens,
+      maxRequestedOutputTokensPerAttempt: GENERATION_ABSOLUTE_BUDGET_LIMITS.maxRequestedOutputTokensPerAttempt,
+      deadlineAt: Date.now() + GENERATION_ABSOLUTE_BUDGET_LIMITS.deadlineMs,
     },
     finishReason,
   })
