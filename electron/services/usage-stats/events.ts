@@ -36,6 +36,20 @@ const FAILURE_BY_NOTE: Readonly<Record<string, ConnectionFailure>> = {
   'error.connectionTestTimeout': 'timeout',
   'error.rerankTestTimeout': 'timeout',
   'error.rerankTestRequestFailed': 'unreachable',
+  'error.proxyUnreachable': 'proxy',
+  'error.proxyLoginRequired': 'proxy',
+  'error.connectionTestKeyRejected': 'credential',
+  'error.connectionTestWebPage': 'provider',
+  'error.connectionTestMethodNotAllowed': 'provider',
+  'error.connectionTestServerUnavailable': 'provider',
+  'error.connectionTestModelNotFound': 'provider',
+  'error.connectionTestNoBalance': 'provider',
+  'error.connectionTestNotEnabled': 'provider',
+  'error.connectionTestFreeModelOpenCodeOnly': 'provider',
+  'error.connectionTestRateLimited': 'provider',
+  'error.connectionTestEmptyReply': 'provider',
+  'error.connectionTestEmbeddingHttp': 'provider',
+  'error.modelRequestHttp': 'provider',
   'error.rerankTestHttpError': 'provider',
   'error.rerankTestInvalidResponse': 'provider',
   'error.modelResponseIncomplete': 'provider',
@@ -45,7 +59,7 @@ export function connectionFailureOf({ code, note }: Pick<WireFailure, 'code' | '
   const status = note?.params && 'status' in note.params ? Number(note.params.status) : undefined
   if (status === 401 || status === 403) return 'credential'
   if (status === 407) return 'proxy'
-  if (status !== undefined) return 'provider'
+  if (status !== undefined && Number.isFinite(status)) return 'provider'
   return FAILURE_BY_CODE[code] ?? (note ? FAILURE_BY_NOTE[note.key] : undefined) ?? 'other'
 }
 

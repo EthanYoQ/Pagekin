@@ -4,13 +4,21 @@ import type { RerankConfig, RerankEndpoint } from '../src/shared/rerank-config'
 const RERANK_TIMEOUT_MS = 10_000
 
 export class RerankError extends Error {
-  constructor(readonly reason: RerankFailure, options?: ErrorOptions, readonly reply?: { status: number; body: string }) {
+  constructor(readonly reason: RerankFailure, options?: ErrorOptions, readonly reply?: { status: number; body: string; contentType?: string }) {
     super(`RERANK_${reason}`, options)
   }
 }
 
-function rerankUrl(baseUrl: string): string {
-  const base = baseUrl.trim().replace(/\/+$/, '')
+export function rerankUrl(baseUrl: string): string {
+  const base = baseUrl.trim().replace(/\/+$/u, '')
+  if (URL.canParse(base)) {
+    const parsed = new URL(base)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      const pathname = parsed.pathname.replace(/\/+$/u, '')
+      parsed.pathname = pathname.endsWith('/rerank') ? pathname : `${pathname}/rerank`
+      return parsed.toString()
+    }
+  }
   return base.endsWith('/rerank') ? base : `${base}/rerank`
 }
 
@@ -40,11 +48,21 @@ export async function requestOrder(query: string, documents: string[], endpoint:
       redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
     })
+    const contentType = response.headers?.get?.('content-type') ?? undefined
     if (!response.ok) {
       const status = response.status
-      throw new RerankError('http-error', undefined, { status, body: await response.text().catch(() => '') })
+      throw new RerankError('http-error', undefined, { status, body: await response.text().catch(() => ''), contentType })
     }
-    body = await response.json().catch((error: unknown) => { throw isTimeout(error) ? error : new RerankError('invalid-response') })
+    if (typeof response.text === 'function') {
+      const text = await response.text().catch((error: unknown) => { throw isTimeout(error) ? error : new RerankError('invalid-response') })
+      try {
+        body = JSON.parse(text) as unknown
+      } catch {
+        throw new RerankError('invalid-response', undefined, { status: response.status, body: text, contentType })
+      }
+    } else {
+      body = await response.json().catch((error: unknown) => { throw isTimeout(error) ? error : new RerankError('invalid-response') })
+    }
   } catch (error) {
     if (error instanceof RerankError) throw error
     throw new RerankError(isTimeout(error) ? 'timeout' : 'request-failed', { cause: error })

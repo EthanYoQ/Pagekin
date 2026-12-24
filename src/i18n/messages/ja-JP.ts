@@ -431,6 +431,8 @@ export const jaJP = {
   'error.connectionTestNoBalance': '残高または利用枠が足りません。チャージするか、別の API Key を使ってください。',
   'error.connectionTestModelNotFound': 'このモデルは見つかりません。別のモデル名にしてください。',
   'error.connectionTestAddressNotFound': 'Base URL が違います。多くは /v1 で終わります。プロバイダーのドキュメントを確認してください。',
+  'error.connectionTestMethodNotAllowed': 'Base URL のパスか通信プロトコルが違います。プロバイダーのドキュメントを確認してください。',
+  'error.connectionTestServerUnavailable': 'プロバイダーが一時的に利用できません。少し待って再試行するか、別のモデルにしてください。',
   'error.connectionTestRateLimited': 'リクエストが多すぎるか、利用枠を使い切りました。1分待つか、利用枠を確認してください。',
   'error.connectionTestWebPage': 'この Base URL は Web ページのものです。プロバイダーのドキュメントにあるものを入力してください。',
   'error.connectionTestEmptyReply': 'モデルから応答がありません。別のモデルにしてください。',

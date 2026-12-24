@@ -1,7 +1,9 @@
 import type { LLMFinishReason, ModelProfile, TokenUsage } from '../../src/shared/ipc-channels'
+import { isHtmlWebPage, type HttpReplyInput } from './connection-advice'
 import type { LLMResponse } from './provider.interface'
 
 const SHOWN_BODY_LIMIT = 2_000
+const replyContentTypes = new WeakMap<{ status: number; body: string }, string>()
 
 type JsonRecord = Record<string, unknown>
 
@@ -102,10 +104,30 @@ export function shownRequestUrl(requestUrl: string, model: Credentials): string 
   return withoutKeys(url.toString(), model)
 }
 
-const httpReply = (status: number, body: string, model: Credentials) => ({ status, body: shown(withoutKeys(body, model)) })
+function rememberContentType(reply: { status: number; body: string }, contentType?: string): { status: number; body: string } {
+  if (contentType) replyContentTypes.set(reply, contentType)
+  return reply
+}
 
-export function requestFailed(status: number, body: string, model: Credentials): LLMResponse {
-  return { success: false, content: '', finishReason: 'error', error: 'LLM_REQUEST_FAILED', httpFailure: httpReply(status, body, model) }
+export function toAdviceInput(reply: { status: number; body: string }): HttpReplyInput {
+  const contentType = replyContentTypes.get(reply)
+  return contentType ? { status: reply.status, body: reply.body, contentType } : reply
+}
+
+const httpReply = (status: number, body: string, model: Credentials, contentType?: string) =>
+  rememberContentType({ status, body: shown(withoutKeys(body, model)) }, contentType)
+
+export function httpFailureOf(status: number, body: string, model: Credentials, contentType?: string): { status: number; body: string } {
+  const data = parsedJson(body)
+  const error = isRecord(data) ? data.error : undefined
+  const detail = errorDetail(error)
+  const describes = typeof error === 'string' || typeof error === 'object'
+  const shownDetail = detail !== null && describes && body.trim().length > SHOWN_BODY_LIMIT ? detail : body
+  return httpReply(status, shownDetail, model, contentType)
+}
+
+export function requestFailed(status: number, body: string, model: Credentials, contentType?: string): LLMResponse {
+  return { success: false, content: '', finishReason: 'error', error: 'LLM_REQUEST_FAILED', httpFailure: httpFailureOf(status, body, model, contentType) }
 }
 
 interface ModelAnswer {
@@ -123,8 +145,9 @@ interface ProviderReply {
 
 export async function readProviderJson(res: Response, model: Credentials): Promise<ProviderReply | { ok: false; failure: LLMResponse }> {
   const body = await res.text()
-  if (res.ok && !body.trim()) {
-    return { ok: false, failure: { success: false, content: '', finishReason: 'error', error: 'LLM_RESPONSE_EMPTY', httpFailure: httpReply(res.status, body, model) } }
+  const contentType = res.headers?.get?.('content-type') ?? undefined
+  if (res.ok && !body.trim() && !isHtmlWebPage({ status: res.status, body, contentType })) {
+    return { ok: false, failure: { success: false, content: '', finishReason: 'error', error: 'LLM_RESPONSE_EMPTY', httpFailure: httpReply(res.status, body, model, contentType) } }
   }
   const data = parsedJson(body)
   const error = isRecord(data) ? data.error : undefined
@@ -133,13 +156,11 @@ export async function readProviderJson(res: Response, model: Credentials): Promi
     const settle = ({ content, finishReason, usage, thinking }: ModelAnswer): LLMResponse => {
       if (finishReason === 'stop' && content.trim()) return { success: true, content, finishReason, usage }
       const error = finishReason === 'stop' ? 'LLM_RESPONSE_EMPTY' : 'LLM_RESPONSE_INCOMPLETE'
-      return { success: false, content, finishReason, thinking, error, usage, httpFailure: httpReply(res.status, body, model) }
+      return { success: false, content, finishReason, thinking, error, usage, httpFailure: httpReply(res.status, body, model, contentType) }
     }
     return { ok: true, data, settle }
   }
-  const describes = typeof error === 'string' || typeof error === 'object'
-  const shownDetail = detail !== null && describes && body.trim().length > SHOWN_BODY_LIMIT ? detail : body
-  return { ok: false, failure: requestFailed(res.status, shownDetail, model) }
+  return { ok: false, failure: requestFailed(res.status, body, model, contentType) }
 }
 
 function errorDetail(value: unknown): string | null {

@@ -3,6 +3,7 @@ import type { LLMFinishReason, ModelProfile, TokenUsage } from '../../src/shared
 import { VisibleStreamFilter } from './visible-stream'
 import { StreamTransportDiagnostics } from './transport-diagnostics'
 import { providerFailureCode } from './provider-context-length'
+import { isHtmlWebPage } from './connection-advice'
 import { readProviderJson } from './provider-http-failure'
 import { modelFetch } from './model-fetch'
 import { opencodeGoHeaders } from './opencode-go'
@@ -201,16 +202,20 @@ export class GeminiProvider implements ILLMProvider {
       }
       transport.streaming()
 
+      const contentType = res.headers?.get?.('content-type') ?? undefined
       const decoder = new TextDecoder()
       let fullText = ''
       let usage: TokenUsage | undefined
       let buffer = ''
+      let sawDataEvent = false
+      let rawHead = ''
       let finishReason: LLMFinishReason = 'unknown'
 
       const processLine = (line: string) => {
         if (!line.startsWith('data: ')) return
         const json = line.slice(6).trim()
         if (!json) return
+        sawDataEvent = true
         let parsed: {
           candidates?: Array<{
             content?: { parts?: Array<{ text?: string; thought?: boolean }> }
@@ -266,14 +271,24 @@ export class GeminiProvider implements ILLMProvider {
         streamEnded = done
         if (done) continue
 
-        buffer += decoder.decode(value, { stream: true })
+        const decoded = decoder.decode(value, { stream: true })
+        if (!sawDataEvent && rawHead.length < 512) rawHead += decoded.slice(0, 512 - rawHead.length)
+        buffer += decoded
         const segments = buffer.split('\n')
         buffer = segments.pop() ?? ''
         for (const line of segments) processLine(line)
       }
 
-      buffer += decoder.decode()
+      const tail = decoder.decode()
+      if (!sawDataEvent && rawHead.length < 512) rawHead += tail.slice(0, 512 - rawHead.length)
+      buffer += tail
       if (buffer.trim()) processLine(buffer)
+
+      if (!sawDataEvent && isHtmlWebPage({ status: res.status ?? 200, body: rawHead, contentType })) {
+        transport.errorCode('STREAM_INVALID')
+        opts.onError('LLM_WEB_PAGE', opts.visibleOnly ? visible.text : undefined, visibleUsage)
+        return
+      }
 
       transport.completed()
       opts.onDone(opts.visibleOnly ? visible.text : fullText, usage, finishReason)
