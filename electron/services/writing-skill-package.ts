@@ -244,7 +244,7 @@ function extractSafeZipEntries(archive: Buffer): Map<string, Buffer> {
 
     if (
       !rawName
-      || /[\x00-\x1f]/u.test(rawName)
+      || /[\p{Cc}\p{Cf}]/u.test(rawName)
       || rawName.startsWith('/')
       || rawName.startsWith('\\')
       || /^[A-Za-z]:/u.test(rawName)

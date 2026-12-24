@@ -9,12 +9,16 @@ import {
   projectSessionContextFromProject,
   sameProjectSessionContext,
 } from '../../shared/project-session-context'
+import { hashAuthorText } from '../../shared/source-ref'
 import type { WritingLanguage } from '../../shared/writing-language'
 import {
   inspectInstalledWritingSkill,
   inspectWritingSkillMarkdown,
   isValidWritingSkillDirectoryName,
+  parseWritingSkillBundleManifest,
+  WRITING_SKILL_BUNDLE_MANIFEST,
   type InstalledWritingSkillBundle,
+  type WritingSkillBundledFile,
   type WritingSkillInspection,
   type WritingSkillSource,
 } from '../../shared/writing-skills'
@@ -159,6 +163,9 @@ class SkillRegistryImpl {
         ) return 'project-changed'
         if (!result.success) return
 
+        const bundleResult = await this.loadProjectSkillBundle(entry.path, projectPath, projectSession)
+        if (bundleResult === 'project-changed') return 'project-changed'
+
         const skill = parseSkillMd(
           result.content,
           entry.name,
@@ -166,6 +173,7 @@ class SkillRegistryImpl {
           entry.path,
           skillFile,
           projectSession,
+          bundleResult,
         )
         target.set(skill.skillId, skill)
         count++
@@ -173,6 +181,46 @@ class SkillRegistryImpl {
       if (outcome === 'project-changed') return count
     }
     return count
+  }
+
+  private async loadProjectSkillBundle(
+    skillDir: string,
+    projectPath: string,
+    projectSession: ProjectSessionContext,
+  ): Promise<InstalledWritingSkillBundle | 'project-changed'> {
+    const isCurrent = () => sameProjectSessionContext(
+      projectSession,
+      projectSessionContextFromProject(useProjectStore.getState().currentProject),
+    )
+    const manifestResult = await ipc.invokeWithProjectSession(
+      projectSession,
+      'fs:read-file',
+      `${skillDir}/${WRITING_SKILL_BUNDLE_MANIFEST}`,
+      projectPath,
+    )
+    if (!isCurrent()) return 'project-changed'
+    if (!manifestResult.success) {
+      return !manifestResult.failure || manifestResult.failure.code === 'PROJECT_FILE_NOT_FOUND'
+        ? { status: 'none' }
+        : { status: 'damaged' }
+    }
+    const entries = parseWritingSkillBundleManifest(manifestResult.content)
+    if (!entries) return { status: 'damaged' }
+    const files: WritingSkillBundledFile[] = []
+    for (const entry of entries) {
+      const fileResult = await ipc.invokeWithProjectSession(
+        projectSession,
+        'fs:read-file',
+        `${skillDir}/${entry.path}`,
+        projectPath,
+      )
+      if (!isCurrent()) return 'project-changed'
+      if (!fileResult.success || await hashAuthorText(fileResult.content) !== entry.sha256) {
+        return { status: 'damaged' }
+      }
+      files.push({ path: entry.path, content: fileResult.content })
+    }
+    return { status: 'intact', files }
   }
 
   loadAll(): Promise<void> {

@@ -198,6 +198,7 @@ export function createChapterWorkflow(
     chapterWordsTarget,
     resourceKeys: [workflowResourceKey('chapter', chapterInfo.chapterNumber)],
     readResourceKeys: CHAPTER_CONTEXT_READ_RESOURCE_KEYS,
+    skillStages: ['drafting'],
     backgroundNotice: { stage: 'draft', chapterNumber: chapterInfo.chapterNumber },
     title: localize(uiLocale,
       `第 ${chapterInfo.chapterNumber} 章 · 写稿`,
@@ -239,6 +240,7 @@ export function createRefineOnlyWorkflow(
     projectSession: workflowProjectSession(params.projectPath, sourceProjectSession),
     uiLocale,
     ...draftAIResourceClaims(params.chapterNumber),
+    skillStages: ['refinement'],
     backgroundNotice: { stage: 'revise', chapterNumber: params.chapterNumber },
     title: localize(uiLocale,
       `第 ${params.chapterNumber} 章 · 修稿`,
@@ -277,6 +279,7 @@ export function createRefineFromReviewWorkflow(
     uiLocale,
     ...(generationModelId ? { generationModelId } : {}),
     ...draftAIResourceClaims(params.chapterNumber),
+    skillStages: ['refinement'],
     backgroundNotice: { stage: 'revise', chapterNumber: params.chapterNumber },
     title: localize(uiLocale,
       `第 ${params.chapterNumber} 章 · 审稿修复`,
@@ -318,6 +321,7 @@ export function createReviewOnlyWorkflow(
     uiLocale,
     ...draftAIResourceClaims(params.chapterNumber),
     ...(params.followUpCycleId ? { followUpCycleId: params.followUpCycleId } : {}),
+    skillStages: ['review'],
     backgroundNotice: { stage: 'review', chapterNumber: params.chapterNumber },
     title: params.followUpCycleId
       ? localize(uiLocale, `第 ${params.chapterNumber} 章 · 复查`, `Chapter ${params.chapterNumber} · Follow-up review`)

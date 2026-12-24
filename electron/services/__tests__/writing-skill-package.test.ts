@@ -29,7 +29,7 @@ function buildZipArchive(entries: readonly ZipFixtureEntry[]): Buffer {
 
   for (const entry of entries) {
     const utf8 = typeof entry.name === 'string'
-    const nameBytes = utf8 ? Buffer.from(entry.name, 'utf8') : entry.name
+    const nameBytes: Buffer = typeof entry.name === 'string' ? Buffer.from(entry.name, 'utf8') : entry.name
     const rawData = entry.data === undefined
       ? Buffer.alloc(0)
       : typeof entry.data === 'string'

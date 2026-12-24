@@ -326,8 +326,8 @@ function parseFrontmatter(raw: string, blockScalars: boolean): { fields: Record<
 
 const LINK_TARGET = /\]\(\s*(<?)([^)\s>]+)/g
 const LINK_DEFINITION = /^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*(<?)([^\s>]+)/gm
-const BARE_REFERENCE = /(?:^|[\s`'"(（【《「『“‘])((?:\$\{skill_dir\}[/\\])?(?:references?|assets?)[/\\][^\s`'")]+)/gim
-const SKILL_DIR_REFERENCE = /\$\{skill_dir\}(?:[/\\][^\s`'")]+)?/gi
+const BARE_REFERENCE = /(?:^|[\s`'"(（【《「『“‘])((?:\$\{skill_dir\}[/\\])?(?:references?|assets?)[/\\][^\s`'")，。、；：！？”’]+)/gim
+const SKILL_DIR_REFERENCE = /\$\{skill_dir\}(?:[/\\][^\s`'")，。、；：！？”’]+)?/gi
 
 const DIRECTORY_REFERENCE = /^(?:\.\.?[/\\]|(?:references?|assets?)[/\\])|\$\{skill_dir\}/i
 const BRACKET_PAIRS: ReadonlyArray<readonly [string, string]> = [

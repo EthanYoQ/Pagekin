@@ -18,6 +18,12 @@
 
 ## 共享层口径（注释清理 #852 第 3 个 PR，src/shared）
 
+### `src/shared/writing-skills.ts`（2026-12-24，#1447 / #1408 扩展）
+
+- Unicode 安全路径段与目录命名：目录名、清单相对路径段与相对引用段先统一按 NFC 规范化校验（`isValidWritingSkillDirectoryName`），允许 Unicode 字母/汉字（`\p{L}`）、数字（`\p{N}`）、常用连接符 `._-`、词间单个 ASCII 空格与常见括号/书名号，严禁 `.`、`..`、首点隐藏段、尾点、首尾空格、连续空格、路径分隔符、控制字符与零宽/双向格式控制符（`\p{Cc}`/`\p{Cf}`）、Windows 保留设备名（含 NFKC 归一后的 `CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`）及非法文件系统字符 `<>:"/\|?*`。GitHub URL 解码路径段（`isValidWritingSkillPathSegment`）在此基础上允许 `.agents`、`.claude` 等隐藏目录段，并支持指向任意 `.md`、`.markdown`、`.txt` 文本文件。
+- 人类可读名称与安装目录名解耦：`metadata.name` 允许保留中文冒号、斜杠等任意非控制字符的人类可读名称（如 `金庸武侠：古风润色`）；安装或新建保存时由纯函数 `deriveWritingSkillDirectoryName(preferredName, existingNames?)` 规整为长度不超过 80 个码点的 NFC 安全目录名，必要时按 `existingNames` 自动追加 `-2`、`-3` 去重。绑定主键仍统一为 `<scope>:<directoryName>`。
+- 中英文 Frontmatter 与精准工具依赖检测：`parseFrontmatter` 兼容 UTF-8 BOM、已知元信息中文键名与全角冒号（`名称`、`显示名称`/`标题`、`描述`/`简介`/`说明`、`语言`、`阶段`/`适用阶段`、`版本`）以及中文语言值（`中文`/`简体中文`/`汉语`/`英文`/`双语`/`中英`）和中文阶段值（`设定`/`规划`/`正文`/`写作`/`审稿`/`修稿`/`润色`）。中文 `tool-dependency` 与 `script-dependency` 检测排除「工具人」「叙事工具」「修辞工具」「日常工具」等文学与器物语境以及「像在运行脚本」的比喻句式，保留对真实 Agent 工具与脚本调用指令的拦截；无安装清单的历史 Skill（`bundle.status === 'none'`）在 `LEGACY_INSTALLED_SKILL_CASES` 上继续保持与对拍基准一致。
+
 ### `src/shared/builtin-writing-skills.ts`
 
 - `whenToUse`：使用场景（用于 Agent 自动匹配）
@@ -27,13 +33,16 @@
 ### `src/shared/ipc-channels.ts`
 
 - `return`：bundle：按安装清单读到的附带文本；没有清单的 Skill 为 none，只看 SKILL.md。
-- `skills:pick-local`：主进程弹出系统对话框选择本机 SKILL.md 或 Skill 文件夹，只读检查后返回候选。
+- `skills:pick-local`：主进程弹出系统对话框选择本机 `.md`/`.markdown`/`.txt`/`.zip` 文件或 Skill 文件夹，只读检查后返回候选。
+- `skills:inspect-local-path`：结合 `preload.ts` 暴露的 `webUtils.getPathForFile` 只读路径解析桥接，只读预检用户拖入的文件、`.zip` 压缩包或文件夹并登记待安装候选。
+- `skills:install-local`、`skills:install-github`、`skills:save-custom`、`skills:uninstall-project`：支持 `user`（全局用户库）与 `project`（当前作品 `.ai-novel/skills/<dir>/`，须校验有效冻结 `projectSession`）双作用域安装、软件内新建/派生/原子覆盖编辑与项目级卸载。
 
 ## 渲染端其余口径（注释清理 #852 第 4 个 PR，src 其余）
 
 ### `src/services/agent/skill-registry.ts`
 
 - Skill 注册中心 管理所有可用的 Skill（基于 SKILL.md 的模块化知识包）。 支持： - 内置 Skill（随 Vela 发布的预设 Skill） - 用户 Skill（用户放在 ~/.vela/skills/ 下的自定义 Skill） - 项目 Skill（放在项目的 .ai-novel/skills/ 下的项目级 Skill） Skill 格式兼容 Cursor 的 SKILL.md 生态。
+- 项目级 `.ai-novel/skills/<dir>/` 与用户级一样读取 `.pagekin-bundle.json` 清单并逐个核对附带文件 SHA-256，构造 `InstalledWritingSkillBundle` 后合并进提示词；清单或附带文件缺失、篡改时统一判为 `bundle-damaged`。
 - `whenToUse`：使用场景（用于 Agent 自动匹配）
 - `skillId`：字段用途：skillId 是稳定的项目绑定键，按它查找，不同于可重名的 metadata name（原文：Stable project-binding key.）
 - `writingSkill`：现行规则：只含提示词的工作流兼容检查，不兼容的包仍然可见但从不注入（原文：Prompt-only workflow compatibility; incompatible packages remain visible but are never injected.）
@@ -43,7 +52,7 @@
 ### `src/stores/workflow-store.ts`
 
 - `writingSkills`：字段用途：启动时冻结的写作 Skill 的安全展示元数据（原文：Safe display metadata for workflow-start-frozen writing skills.）
-- `writingSkills`：现行规则：完整不可变内容在第一步开始前冻结一次（原文：Full immutable content frozen once before the first workflow step starts.）
+- `writingSkills`：现行规则：完整不可变内容在第一步开始前冻结一次；工作流定义通过 `skillStages` 声明实际消费的写作阶段（如规划工作流只冻 `['planning']`，单章或批量初稿只冻 `['drafting']`，审稿只冻 `['review']`，修稿只冻 `['refinement']`，不消费写作 Skill 的后处理与纯入库工作流标记 `withoutWritingSkills: true`），避免无关阶段的失效绑定阻断当前工作流。
 
 ## 主进程口径（注释清理 #852 第 6 个 PR，electron）
 
@@ -54,24 +63,24 @@
 
 ### `electron/controllers/app-data-controller.ts`
 
-- `installUserWritingSkill`：把已确认的候选写入全局用户 Skill 库。GitHub 导入只写 SKILL.md（bundle 为 undefined，与旧版一致）； 本机导入另写并入的附带文件和安装清单，清单为空也写，列表与生成据此只读清单里的文件。
-- 清单先写：安装中途崩溃时目录被判为「已损坏」而不是按旧规则「兼容」却缺了附带内容。
+- `writeWritingSkillAtomically` / `installWritingSkillToScope`：通过同目录临时隐藏目录 `.staging-*` 先写入 `.pagekin-bundle.json`、`SKILL.md` 与并入的附带文件，再原子重命名就位；GitHub 导入、本机导入与 `skills:save-custom` 统一写入 `.pagekin-bundle.json`（无附带文件时 `files: []`）。原地编辑（`overwrite: true`）在未显式传入 `bundledFiles` 时保留既有完好清单中仍被引用的附带文本，并在替换失败时回滚原目录，不丢失既有 Skill。
 - `withoutContent`：回给渲染层的检查结果不带提示词正文，安装时以主进程重新读取的内容为准。
-- `registerAppDataController`：已准入全局 generation 的提示词和用户 Skill 只能由此固定根目录控制器访问；渲染层不接收 任意 app-data 路径，也不借用外部文件授权。
-- `localCandidates`：每个渲染进程最多保留一个待安装的本机候选，新的选择会替换旧的。
+- `registerAppDataController`：已准入全局 generation 的提示词和用户 Skill 由固定应用数据根目录受控访问；项目级 Skill 写入与卸载必须通过 `projectAccess.assertCurrentProjectContext` 校验当前打开作品的有效会话租约，并逐层拒绝符号链接/联接点与越界路径。
+- `localCandidates`：每个渲染进程最多保留一个待安装的本机候选，新的选择或拖拽检查会替换旧的。
 - 确认后须重新获取 GitHub 内容，不信任渲染端提交的检查结果。（原文：Refetch after confirmation. Renderer-provided inspection data is never trusted as install input.）
 - `loaded`：确认后重新读盘，只安装与检查时逐字节相同的内容。
 
 ### `electron/services/generation-source-binding.ts`
 
 - 内置 Skill 与外部导入走同一条写作 Skill 兼容性与语言门禁（2026-12-23，#1414/#1417/#1418 修订，移除 `scope !== 'builtin'` 免检特权）；所有 7 个内置 Skill 的中英文正文均为自包含纯阶段指导，不依赖任何工具调用。
-- 外部写作 Skill（`user` 与 `project`）统一以磁盘目录名作为唯一稳定主键（`user:<directoryName>` / `project:<directoryName>`），不再以 `frontmatter.name` 命名绑定键；对旧 `writing-skills.json` 按 `frontmatter.name` 存下的绑定，仅当当前作用域内存在唯一合法目录匹配该 `frontmatter.name` 时兼容解析，存在重名歧义或无匹配时保持失效态拒绝执行。
+- 外部写作 Skill（`user` 与 `project`）统一以磁盘目录名作为唯一稳定主键（`user:<directoryName>` / `project:<directoryName>`，统一由 `parseWritingSkillId` 校验 NFC Unicode 安全目录段），并且 `user` 与 `project` 两个作用域均调用 `readInstalledWritingSkillBundle` 读取各自 `skills/<resolvedName>/.pagekin-bundle.json` 及清单内附带文件参与兼容性门禁与 `skillSnapshotHash` 计算；同时 `.ainovel` 便携导出原样归档 `.ai-novel/skills/` 下的中文目录、清单与附带文本。对旧 `writing-skills.json` 按 `frontmatter.name` 存下的绑定，仅当当前作用域内存在唯一合法目录匹配该 `frontmatter.name` 时兼容解析，存在重名歧义或无匹配时保持失效态拒绝执行。
 - 目标语言兼容性（`bilingual` 或与作品 `writingLanguage` 一致）在 `evaluateWritingSkillBinding`、保存绑定、冻结快照与主进程源绑定四处共用同一判定函数，异语言绑定在保存与冻结阶段前置拒绝。
 
 ### `electron/services/writing-skill-package.ts`
 
 - `bundledFiles`：并入提示词的附带文件原文，顺序与 inspection.bundledFiles 相同；安装时原样写盘并记入清单。
-- `readTextFile`：读取一个普通 UTF-8 文本文件；链接、非普通文件、超限或非 UTF-8 一律拒绝。
+- `readTextFile` / `decodeUtf8TextBytes`：读取普通 UTF-8 文本（拒绝链接、NUL 二进制伪造文件、单文件超过 64 KiB 或非法 UTF-8）。
+- `loadZipWritingSkill` / `extractSafeZipEntries`：零外部依赖、基于 `node:zlib`（`inflateRawSync` + Store）的内存只读 `.zip` 解析器，支持 UTF-8（含 Bit 11 与 `0x7075` 扩展字段）及 GB18030 文件名，自动定位根目录或唯一顶层子目录下的 `SKILL.md`（若压缩包内仅有单个 `.md`/`.markdown`/`.txt` 文件则按单文件 Skill 导入），严格拦截 Zip Slip（`..`、绝对路径、盘符）、POSIX 符号链接属性、加密包、超过 `MAX_FOLDER_ENTRIES` 条目或 2 MiB 总解压体积及伪造大小头的压缩炸弹，不向磁盘释放任何临时文件。
 - `skillDirectoryFileReader`：按刚选中的 Skill 文件夹读取附带文本。逐段 lstat，路径上任何一段是链接或不是目录都视为不存在。
 - `listFolderFiles`：列出文件夹内的文件（POSIX 相对路径），遇到链接整体拒绝；以点开头的条目（如 .git）不计入。
 - `loadLocalWritingSkill`：读取并检查一个本机 SKILL.md 文件或 Skill 文件夹；只读，不写任何位置。

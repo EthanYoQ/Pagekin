@@ -464,6 +464,7 @@ export function createBatchChapterWorkflow(params: BatchChapterWorkflowParams): 
       workflowResourceKey('blueprints'),
     ],
     completionMode,
+    skillStages: ['drafting'],
     backgroundNotice: { stage: 'batch', startChapter: startChapterNumber, endChapter: endChapterNumber },
     uiLocale,
     title: localeText(uiLocale, `${modeZh} · ${rangeZh}`, `${modeEn} · ${rangeEn}`),

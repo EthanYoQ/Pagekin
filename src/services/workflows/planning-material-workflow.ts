@@ -47,6 +47,7 @@ export function createPlanningMaterialWorkflow(
     projectPath: projectSession.projectPath,
     projectSession,
     uiLocale,
+    withoutWritingSkills: true,
     resourceKeys: [...params.replacements?.values() ?? []].flat().map(({ id }) => workflowResourceKey('knowledge-document', id)),
     steps: [
       {
@@ -109,6 +110,7 @@ export function createPlanningMaterialCharacterExtractionWorkflow(
     generationModelId,
     uiLocale,
     resourceKeys: [workflowResourceKey('character-roster')],
+    skillStages: ['planning'],
     steps: [
       {
         name: { key: 'planning.generate-character-candidates' },

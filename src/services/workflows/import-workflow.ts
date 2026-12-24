@@ -497,6 +497,7 @@ export function createImportWorkflow(params: ImportWorkflowParams): WorkflowDefi
         ...(inference ? contextReadResourceKeys : []),
       ],
       readResourceKeys: inference ? [] : contextReadResourceKeys,
+      ...(inference ? { skillStages: ['planning'] as const } : { withoutWritingSkills: true as const }),
       ...durableCancelHooks,
       steps: [
         importStep(params.run, params.executionOwner, 'author-commit'),
@@ -532,6 +533,7 @@ export function createImportWorkflow(params: ImportWorkflowParams): WorkflowDefi
       workflowResourceKey('character-roster'),
       workflowResourceKey('blueprints'),
     ],
+    skillStages: ['planning'],
     ...durableCancelHooks,
     steps: [
       importStep(params.run, params.executionOwner, 'knowledge'),

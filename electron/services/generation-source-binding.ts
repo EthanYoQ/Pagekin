@@ -10,6 +10,7 @@ import { isValidPromptTemplate } from '../../src/shared/prompt-template-validity
 import {
     inspectInstalledWritingSkill,
     isValidWritingSkillDirectoryName,
+    parseWritingSkillId,
     resolveUniqueLegacyFrontmatterMatch,
     WRITING_SKILL_STAGES,
     writingSkillSupportsLanguage,
@@ -560,17 +561,16 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
                 skills.push({ stage, identity: 'unbound', hash: hash('') });
                 continue;
             }
-            if (typeof id !== 'string' || !/^(builtin|user|project):[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id))
+            const parsedSkill = typeof id === 'string' ? parseWritingSkillId(id) : null;
+            if (!parsedSkill)
                 fail('GENERATION_SKILL_ID_INVALID');
-            const [scope, name] = id.split(':');
-            if (name === '.' || name === '..')
-                fail('GENERATION_SKILL_ID_INVALID');
+            const { source: scope, name } = parsedSkill;
             let resolvedName = name;
             let text: string | undefined;
+            const skillRoot = scope === 'project' ? deps.projectStorageRoot : deps.globalDataRoot;
             if (scope === 'builtin') {
                 text = deps.readBuiltinSkill?.(name, facts.language);
             } else {
-                const skillRoot = scope === 'project' ? deps.projectStorageRoot : deps.globalDataRoot;
                 text = observe(skillRoot, `skills/${name}/SKILL.md`, true)?.toString('utf8');
                 if (text === undefined) {
                     const skillsDirectory = path.join(skillRoot, 'skills');
@@ -602,8 +602,8 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
             }
             if (!text)
                 fail('GENERATION_SKILL_MISSING');
-            const bundle: InstalledWritingSkillBundle = scope === 'user'
-                ? readInstalledWritingSkillBundle(relative => observe(deps.globalDataRoot, `skills/${resolvedName}/${relative}`, true))
+            const bundle: InstalledWritingSkillBundle = scope === 'user' || scope === 'project'
+                ? readInstalledWritingSkillBundle(relative => observe(skillRoot, `skills/${resolvedName}/${relative}`, true))
                 : { status: 'none' };
             if (bundle.status === 'damaged')
                 fail('GENERATION_SKILL_BUNDLE_DAMAGED');

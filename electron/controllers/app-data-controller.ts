@@ -387,17 +387,21 @@ function uninstallWritingSkillFromRoot(canonicalRoot: string, name: string): voi
   fs.rmSync(canonicalDirectory, { recursive: true, force: false })
 }
 
-function validateSuppliedBundledFiles(files: readonly WritingSkillBundledFile[]): WritingSkillBundledFile[] {
+function validateSuppliedBundledFiles(files: unknown): WritingSkillBundledFile[] {
   if (!Array.isArray(files) || files.length > MAX_WRITING_SKILL_BUNDLED_FILES) {
     throw packageRejection('FOLDER_TOO_LARGE')
   }
   const seen = new Set(['skill.md'])
   const validated: WritingSkillBundledFile[] = []
   for (const item of files) {
-    if (!item || typeof item.path !== 'string' || typeof item.content !== 'string') {
+    if (!item || typeof item !== 'object') {
       throw packageRejection('SOURCE_INVALID')
     }
-    const normalizedPath = item.path.normalize('NFC').replace(/\\/gu, '/')
+    const candidate = item as { path?: unknown; content?: unknown }
+    if (typeof candidate.path !== 'string' || typeof candidate.content !== 'string') {
+      throw packageRejection('SOURCE_INVALID')
+    }
+    const normalizedPath = candidate.path.normalize('NFC').replace(/\\/gu, '/')
     const segments = normalizedPath.split('/')
     if (
       segments.length === 0
@@ -407,13 +411,13 @@ function validateSuppliedBundledFiles(files: readonly WritingSkillBundledFile[])
     ) {
       throw packageRejection('SOURCE_INVALID')
     }
-    if (item.content.includes('\0') || Buffer.byteLength(item.content, 'utf8') > MAX_WRITING_SKILL_BYTES) {
+    if (candidate.content.includes('\0') || Buffer.byteLength(candidate.content, 'utf8') > MAX_WRITING_SKILL_BYTES) {
       throw packageRejection('SKILL_MD_INVALID')
     }
     const lower = normalizedPath.toLowerCase()
     if (seen.has(lower)) throw packageRejection('SOURCE_INVALID')
     seen.add(lower)
-    validated.push({ path: normalizedPath, content: item.content.trim() })
+    validated.push({ path: normalizedPath, content: candidate.content.trim() })
   }
   return validated
 }

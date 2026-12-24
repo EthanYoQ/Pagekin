@@ -198,6 +198,7 @@ export interface WorkflowDefinition {
   onCancelledAtBoundary?: (context: WorkflowContext) => void | Promise<void>
   onComplete?: WorkflowCompleteAction
   backgroundNotice?: BackgroundNotice
+  skillStages?: readonly WritingSkillStage[]
   withoutWritingSkills?: true
   followUpCycleId?: string
 }
@@ -547,7 +548,12 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
     )
 
     try {
-      context.writingSkills = definition.withoutWritingSkills ? {} : await freezeWritingSkillsSnapshot(projectSession, writingLanguage)
+      const requestedSkillStages = definition.withoutWritingSkills ? [] : definition.skillStages
+      context.writingSkills = definition.withoutWritingSkills || requestedSkillStages?.length === 0
+        ? Object.freeze({})
+        : requestedSkillStages
+          ? await freezeWritingSkillsSnapshot(projectSession, writingLanguage, requestedSkillStages)
+          : await freezeWritingSkillsSnapshot(projectSession, writingLanguage)
     } catch (error) {
       if (stoppedByCancellation(context, error)) {
         await cancelBeforeFirstStep()
