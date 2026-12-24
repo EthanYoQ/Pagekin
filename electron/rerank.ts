@@ -1,7 +1,6 @@
 import { RERANK_CANDIDATE_COUNT, type KnowledgeRanking, type KnowledgeRankingFallback, type RerankFailure } from '../src/shared/knowledge-ranking'
 import type { RerankConfig, RerankEndpoint } from '../src/shared/rerank-config'
-import type { HttpReplyInput } from './llm/connection-advice'
-import { attachHiddenReply } from './services/embedding-response-error'
+import { attachHiddenReply, type HttpReplyInput } from './llm/connection-advice'
 
 const RERANK_TIMEOUT_MS = 10_000
 

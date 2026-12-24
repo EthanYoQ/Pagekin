@@ -1,5 +1,5 @@
 import type { LLMFinishReason, ModelProfile, TokenUsage } from '../../src/shared/ipc-channels'
-import { connectionAdvice, isHtmlWebPage } from './connection-advice'
+import { connectionAdvice, extractJsonDetail, isHtmlWebPage } from './connection-advice'
 import type { LLMResponse } from './provider.interface'
 
 const SHOWN_BODY_LIMIT = 2_000
@@ -124,6 +124,7 @@ function buildFailedResponse(
   httpFailure: { status: number; body: string },
   contentType?: string,
   knownJson?: boolean,
+  detail?: string,
 ): LLMResponse {
   const failure: LLMResponse = {
     success: false,
@@ -133,7 +134,7 @@ function buildFailedResponse(
     httpFailure,
   }
   Object.defineProperty(failure, 'advice', {
-    value: connectionAdvice({ status, body, contentType, knownJson }),
+    value: connectionAdvice({ status, body, contentType, knownJson, detail }),
     enumerable: false,
     configurable: true,
   })
@@ -142,7 +143,14 @@ function buildFailedResponse(
 
 export function requestFailed(status: number, body: string, model: Credentials, contentType?: string, knownJson?: boolean): LLMResponse {
   const data = parsedJson(body)
-  return buildFailedResponse(status, body, httpFailureFromParsed(status, body, model, data), contentType, knownJson ?? (data !== undefined))
+  return buildFailedResponse(
+    status,
+    body,
+    httpFailureFromParsed(status, body, model, data),
+    contentType,
+    knownJson ?? (data !== undefined),
+    data !== undefined ? (extractJsonDetail(data) ?? '') : undefined,
+  )
 }
 
 interface ModelAnswer {
@@ -177,7 +185,14 @@ export async function readProviderJson(res: Response, model: Credentials): Promi
   }
   return {
     ok: false,
-    failure: buildFailedResponse(res.status, body, httpFailureFromParsed(res.status, body, model, data), contentType, data !== undefined),
+    failure: buildFailedResponse(
+      res.status,
+      body,
+      httpFailureFromParsed(res.status, body, model, data),
+      contentType,
+      data !== undefined,
+      data !== undefined ? (extractJsonDetail(data) ?? '') : undefined,
+    ),
   }
 }
 

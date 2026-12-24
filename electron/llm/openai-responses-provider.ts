@@ -167,7 +167,12 @@ export class OpenAIResponsesProvider implements ILLMProvider {
     if (response.status !== 400 || !sentTemperature) return response
 
     const responseBody = await response.text()
-    if (!rejectsTemperature(responseBody)) return new Response(responseBody, { status: 400, statusText: response.statusText, headers: response.headers })
+    if (!rejectsTemperature(responseBody)) {
+      const responseHeaders = new Headers(response.headers)
+      responseHeaders.delete('content-encoding')
+      responseHeaders.delete('content-length')
+      return new Response(responseBody, { status: 400, statusText: response.statusText, headers: responseHeaders })
+    }
 
     opts.signal?.throwIfAborted()
     const retried = await post(false)

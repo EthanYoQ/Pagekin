@@ -392,6 +392,24 @@ describe('retrieval model connection test', () => {
     expect(result.error).toContain('http://localhost:11434/v1')
     expect(result.error).not.toMatch(/EMBEDDING_|\p{Script=Han}/u)
   })
+
+  it('omits request details when an OpenAI embedding Base URL fails preflight with embedded credentials', async () => {
+    mocks.locale = 'en-US'
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const result = await connectionHandler()({}, {
+        ...retrievalModel,
+        baseUrl: 'https://writer:secret-pw@example.com/v1',
+      }) as Record<string, unknown>
+      expect(result).toMatchObject({ success: false })
+      expect(result).not.toHaveProperty('request')
+      expect(JSON.stringify(result)).not.toContain('secret-pw')
+      expect(fetchMock).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })
 
 describe('generation model connection test failures', () => {

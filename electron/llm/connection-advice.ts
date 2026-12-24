@@ -5,6 +5,11 @@ export interface HttpReplyInput {
   body: string
   contentType?: string
   knownJson?: boolean
+  detail?: string
+}
+
+export function attachHiddenReply(target: object, reply?: HttpReplyInput): void {
+  if (reply) Object.defineProperty(target, 'reply', { value: reply, enumerable: false, configurable: true })
 }
 
 interface AdviceRule {
@@ -28,13 +33,14 @@ const MODEL_ID_TOKEN = String.raw`${NOT_NON_MODEL_TOKEN}(?:${QUOTED_MODEL_TOKEN}
 const MODEL_NAME_TOKEN = String.raw`${NOT_NON_MODEL_TOKEN}(?:${QUOTED_MODEL_TOKEN}|[\w./:@-]+)`
 const MENTIONS_MODEL = /\bmodels?\b(?!\s+(?:endpoint|route|path|url|api)\b)/iu
 const NOT_CHINESE = String.raw`[^\p{Script=Han}，。；\r\n]{0,80}`
+const CN_MODEL_PARAM_NOUN = String.raw`(?:参数|配置|功能|特性|选项|字段|模式|输入|输出)`
 
 const NO_SUCH_MODEL_PATTERNS: readonly RegExp[] = [
   /models?[._ ]?not[_ ]?(?:found|exist)\b/iu,
   new RegExp(String.raw`\bmodel\b(?!\s+${NON_MODEL_TOKEN}\b)[^\r\n]{0,80}\b(?:does not exist|isn't included in)\b`, 'iu'),
   /\bmodels\/[\w./:@'-]+\s+(?:is\s+)?not\s+(?:found|exist)\b/iu,
   new RegExp(String.raw`\bmodel(?:\s+${MODEL_NAME_TOKEN})?\s+(?:is\s+)?not\s+(?:found|exist)\b`, 'iu'),
-  new RegExp(String.raw`(?:^|["'.:;]\s*)(?:(?:the|this)\s+(?:requested\s+|specified\s+)?)?model(?:\s+${MODEL_ID_TOKEN})?\s+is\s+not\s+supported\b(?!(?:\s+(?:for|with|on|in|by|when|under|at)\b))`, 'iu'),
+  new RegExp(String.raw`(?:^|["'.:;]\s*)(?:(?:the|this)\s+(?:requested\s+|specified\s+)?)?model(?:\s+${MODEL_ID_TOKEN})?\s+is\s+not\s+supported\b(?=$|\s*[.,;:"'\x60})\]]|\s+anymore\b)`, 'iu'),
   /\b(?:not a valid|invalid|unknown|unrecognized)[_ ]models?(?:\s+(?:id|name|specified))?(?=$|\s*[:.,;'"\x60})\]]|\s+\\?['"\x60])/iu,
   /\bno[_ ]such[_ ]models?\b/iu,
   /\binvalid_?model\b/iu,
@@ -44,7 +50,7 @@ const NO_SUCH_MODEL_PATTERNS: readonly RegExp[] = [
   /"loc"\s*:\s*\[\s*"body"\s*,\s*"model"\s*\]/iu,
   new RegExp(`模型(?:名称|代码|或接入点)?${NOT_CHINESE}不存在`, 'iu'),
   new RegExp(`^(?![\\s\\S]*(?:权限|无权))[\\s\\S]*?(?:没有找到|未找到|找不到)(?:这个|该|名为)?${NOT_CHINESE}的?模型(?!(?:参数|配置|服务|列表|接口|端点|权限))`, 'iu'),
-  new RegExp(String.raw`(?:无效|暂?不支持)的模型(?:(?:名称|代码|标识|ID\b)|(?=$|[，。；：！？,.!?;:"'\x60！）)】\]])|\s+${MODEL_ID_TOKEN})`, 'iu'),
+  new RegExp(String.raw`(?:无效|暂?不支持)的模型(?!\s*${CN_MODEL_PARAM_NOUN})(?:(?:名称|代码|标识|ID\b)|(?=$|[，。；：！？,.!?;:"'\x60！）)】\]])|(?:\s+|\s*=\s*)${MODEL_NAME_TOKEN}(?![\w./:@-])(?!\s*${CN_MODEL_PARAM_NOUN}))`, 'iu'),
   /暂?不支持(?:该|此|这个)模型(?=$|[\s"'`:：，。；！？,.!?;！）)】\]])/iu,
 ]
 
@@ -78,15 +84,41 @@ function hasHtmlDocumentPrefix(body: string): boolean {
   return HTML_DOCUMENT_TAG.test(prefix.slice(cursor, cursor + 16))
 }
 
-function isJsonBody(body: string): boolean {
+function parseJsonBody(body: string): unknown {
   const trimmed = body.trim()
-  if (!trimmed) return false
+  if (!trimmed) return undefined
   try {
-    JSON.parse(trimmed)
-    return true
+    return JSON.parse(trimmed)
   } catch {
-    return false
+    return undefined
   }
+}
+
+function isJsonBody(body: string): boolean {
+  return parseJsonBody(body) !== undefined
+}
+
+export function extractJsonDetail(data: unknown): string | undefined {
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return undefined
+  const record = data as Record<string, unknown>
+  const parts: string[] = []
+  const error = record.error
+  if (typeof error === 'string') {
+    if (error.trim()) parts.push(error.trim())
+  } else if (typeof error === 'object' && error !== null) {
+    const errMessage = !Array.isArray(error) ? (error as Record<string, unknown>).message : undefined
+    if (typeof errMessage === 'string' && errMessage.trim()) parts.push(errMessage.trim())
+    const serialized = JSON.stringify(error)
+    if (serialized !== '{}' && serialized !== '[]') parts.push(serialized)
+  }
+  if (typeof record.message === 'string' && record.message.trim()) {
+    parts.push(record.message.trim())
+  }
+  if (record.detail !== undefined && record.detail !== null) {
+    const detailText = typeof record.detail === 'string' ? record.detail.trim() : JSON.stringify(record.detail)
+    if (detailText && detailText !== '{}' && detailText !== '[]') parts.push(detailText)
+  }
+  return parts.length > 0 ? parts.join('\n') : undefined
 }
 
 export function isHtmlWebPage({ status, body, contentType, knownJson }: HttpReplyInput): boolean {
@@ -123,9 +155,24 @@ function matchesReply(reply: NonNullable<AdviceRule['reply']>, body: string, web
 }
 
 export function connectionAdvice(input: HttpReplyInput): MessageKey {
-  const { status, body } = input
-  const webPage = isHtmlWebPage(input)
-  const text = webPage ? '' : body.slice(0, ADVICE_BODY_LIMIT).replace(URL_OR_ROUTE_TOKEN, '$1 ')
+  const { status, body, contentType, detail } = input
+  let { knownJson } = input
+  let parsed: unknown
+  if (knownJson === undefined && !hasHtmlDocumentPrefix(body)
+    && (HTML_CONTENT_TYPE.test(contentType ?? '') || (detail === undefined && body.length > ADVICE_BODY_LIMIT))) {
+    parsed = parseJsonBody(body)
+    knownJson = parsed !== undefined
+  }
+  const webPage = isHtmlWebPage({ status, body, contentType, knownJson })
+  let text = ''
+  if (!webPage) {
+    const extracted = detail ?? (
+      body.length > ADVICE_BODY_LIMIT && knownJson
+        ? extractJsonDetail(parsed ?? parseJsonBody(body))
+        : undefined
+    )
+    text = (extracted ? `${extracted}\n${body}` : body).slice(0, ADVICE_BODY_LIMIT).replace(URL_OR_ROUTE_TOKEN, '$1 ')
+  }
   const matches = ({ status: statusFits, reply }: AdviceRule) => (statusFits?.(status) ?? true)
     && (reply === undefined || matchesReply(reply, text, webPage))
   return RULES.find(matches)?.advice ?? 'error.modelRequestHttp'

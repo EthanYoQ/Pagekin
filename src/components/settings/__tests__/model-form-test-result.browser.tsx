@@ -132,6 +132,21 @@ describe('连不上时去填代理（#1250 F7）', () => {
     const baseUrlInput = page.getByPlaceholder('https://api.openai.com').element()
     expect(document.activeElement).toBe(baseUrlInput)
   })
+
+  it.each([
+    ['检索模型 200 非网页无效响应', { code: 'EMBEDDING_RESPONSE_INVALID' as const }],
+    ['重排模型 200 非网页无效响应', { code: 'LLM_CONNECTION_TEST_FAILED' as const, note: catalogNote('error.rerankTestInvalidResponse', { status: 200 }) }],
+  ])('%s附带 HTTP 200 request 明细阻断保存时，点「改一下再试」聚焦 Base URL 输入框而非 API Key', async (_label, failure) => {
+    await renderForm('zh-CN', async () => ({
+      success: false,
+      failure,
+      request: { url: 'https://api.openai.com/v1/embeddings', status: 200, body: 'upstream plain text fault' },
+    }))
+    await act(async () => page.getByRole('button', { name: '保存配置', exact: true }).click())
+    await act(async () => page.getByRole('button', { name: '改一下再试', exact: true }).click())
+    const baseUrlInput = page.getByPlaceholder('https://api.openai.com').element()
+    expect(document.activeElement).toBe(baseUrlInput)
+  })
 })
 
 describe('连接测试结果留在屏幕上（#1250 F1）', () => {

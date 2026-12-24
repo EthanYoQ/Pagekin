@@ -1,8 +1,6 @@
-import type { HttpReplyInput } from '../llm/connection-advice'
+import { attachHiddenReply, type HttpReplyInput } from '../llm/connection-advice'
 
-export function attachHiddenReply(target: object, reply?: HttpReplyInput): void {
-  if (reply) Object.defineProperty(target, 'reply', { value: reply, enumerable: false, configurable: true })
-}
+export { attachHiddenReply }
 
 export class EmbeddingResponseValidationError extends Error {
   readonly code = 'EMBEDDING_RESPONSE_INVALID' as const

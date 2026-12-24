@@ -326,6 +326,29 @@ describe('GeminiProvider', () => {
 
     expect(onDone).toHaveBeenCalledWith('完整', undefined, 'unknown')
   })
+
+  it('rejects a 200 text/html Gemini stream carrying a non-JSON data: line instead of completing empty', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
+      body: { getReader: () => sseReader('<!doctype html>\ndata: not-json\n') },
+    }))
+    const onDone = vi.fn()
+    const onError = vi.fn()
+
+    await new GeminiProvider().generateStream(model, [{ role: 'user', content: '写正文' }], {
+      temperature: 0.2,
+      maxTokens: 512,
+      signal: new AbortController().signal,
+      onChunk: vi.fn(),
+      onDone,
+      onError,
+    })
+
+    expect(onDone).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenCalledWith('LLM_STREAM_INVALID', undefined, undefined)
+  })
 })
 
 describe('Gemini stream transport diagnostics', () => {

@@ -213,7 +213,6 @@ export class GeminiProvider implements ILLMProvider {
         if (!line.startsWith('data: ')) return
         const json = line.slice(6).trim()
         if (!json) return
-        htmlGuard.markDataEvent()
         let parsed: {
           candidates?: Array<{
             content?: { parts?: Array<{ text?: string; thought?: boolean }> }
@@ -224,6 +223,7 @@ export class GeminiProvider implements ILLMProvider {
         try {
           parsed = JSON.parse(json)
           if (opts.visibleOnly) assertVisibleStreamPayload(parsed)
+          htmlGuard.markDataEvent()
         } catch (error) {
           if (!opts.visibleOnly) return
           transport.errorCode(error instanceof Error && error.message === 'LLM_STREAM_PROVIDER_ERROR' ? 'PROVIDER_STREAM_ERROR' : 'STREAM_INVALID')

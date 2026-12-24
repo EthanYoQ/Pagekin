@@ -64,7 +64,7 @@ function nextStep({ failure, request }: Extract<ConnectionTestResult, { success:
   if (failure?.code === 'CONNECTION_TIMED_OUT') return 'retry'
   const status = Number(request?.status ?? failure?.note?.params?.status)
   if ([402, 407, 429].includes(status) || status >= 500) return 'retry'
-  if (request) return request.status === undefined ? 'baseUrl' : 'apiKey'
+  if (request) return request.status === undefined || (request.status >= 200 && request.status < 300) ? 'baseUrl' : 'apiKey'
   return [401, 403].includes(status) ? 'apiKey' : 'baseUrl'
 }
 

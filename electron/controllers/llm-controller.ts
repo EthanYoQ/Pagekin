@@ -287,6 +287,7 @@ function rememberContextWindow(snapshot: ModelProfile, windowTokens: number): vo
 
 const isPreflightFailure = (failure: unknown): boolean =>
   (failure as { code?: unknown } | null)?.code === 'EMBEDDING_OLLAMA_NATIVE_URL'
+  || registered(failure) === MODEL_ENDPOINT_INVALID
 
 function embeddingRequestFailure(
   status: number,

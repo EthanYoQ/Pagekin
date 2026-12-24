@@ -179,9 +179,17 @@ describe('连接测试失败时按原因说明（#1250 F1）', () => {
     ['400 说 Model "o1" is not supported with reasoning_effort=high 不误判成模型不存在', 400, '{"error":{"message":"Model \\"o1\\" is not supported with reasoning_effort=high"}}', PROVIDER_ERROR],
     ['400 说 The model gpt-4o is not supported on this endpoint 不误判成模型不存在', 400, '{"error":{"message":"The model gpt-4o is not supported on this endpoint"}}', PROVIDER_ERROR],
     ['400 说 The model is not supported in your region 不误判成模型不存在', 400, '{"error":{"message":"The model is not supported in your region"}}', PROVIDER_ERROR],
+    ['400 说 model gpt-4o is not supported as an embedding target 不误判成模型不存在', 400, '{"error":{"message":"model gpt-4o is not supported as an embedding target"}}', PROVIDER_ERROR],
+    ['400 说 model gpt-4o is not supported to use tools 不误判成模型不存在', 400, '{"error":{"message":"model gpt-4o is not supported to use tools"}}', PROVIDER_ERROR],
+    ['400 说 Model gpt-9 is not supported anymore 识别为模型不存在', 400, '{"error":{"message":"Model gpt-9 is not supported anymore"}}', MODEL_NOT_FOUND],
     ['400 说 Model top-p is not supported 不误判成模型不存在', 400, '{"error":{"message":"Model top-p is not supported"}}', PROVIDER_ERROR],
+    ['400 中文说不支持的模型参数 不误判成模型不存在', 400, '{"error":{"message":"不支持的模型参数"}}', PROVIDER_ERROR],
+    ['400 中文说不支持的模型=temperature 不误判成模型不存在', 400, '{"error":{"message":"不支持的模型=temperature"}}', PROVIDER_ERROR],
+    ['400 中文说不支持的模型 json 输出 不误判成模型不存在', 400, '{"error":{"message":"不支持的模型 json 输出"}}', PROVIDER_ERROR],
     ['400 中文说不支持的模型 temperature 不误判成模型不存在', 400, '{"error":{"message":"不支持的模型 temperature"}}', PROVIDER_ERROR],
     ['400 中文说不支持的模型 top-p 不误判成模型不存在', 400, '{"error":{"message":"不支持的模型 top-p"}}', PROVIDER_ERROR],
+    ['400 中文说不支持的模型 qwen 识别为模型不存在', 400, '{"error":{"message":"不支持的模型 qwen"}}', MODEL_NOT_FOUND],
+    ['400 中文说不支持的模型=qwen-max 识别为模型不存在', 400, '{"error":{"message":"不支持的模型=qwen-max"}}', MODEL_NOT_FOUND],
     ['400 中文说不支持的模型：foo 识别为模型不存在', 400, '{"error":{"message":"不支持的模型：foo"}}', MODEL_NOT_FOUND],
     ['400 中文说无效的模型 gpt-4 识别为模型不存在', 400, '{"error":{"message":"无效的模型 gpt-4"}}', MODEL_NOT_FOUND],
     ['401 即使提及 model not found 仍优先判定为 API Key 不可用', 401, '{"error":{"message":"model \'gpt-4o\' not found for anonymous user"}}', KEY_REJECTED],
@@ -344,6 +352,10 @@ describe('实际请求地址', () => {
     const badTemperature = await testConnection(profile('openai', { baseUrl: 'https://api.moonshot.cn/v1', modelName: 'kimi-future-preview', temperature: 1.5 }))
     expect(badTemperature.raw).toMatchObject({ success: false })
     expect(badTemperature.raw).not.toHaveProperty('request')
+
+    const userinfoEmbedding = await testConnection(profile('openai', { purposes: ['embedding'], baseUrl: 'https://writer:pw-5c1d8e@example.com/v1' }))
+    expect(userinfoEmbedding.raw).toMatchObject({ success: false })
+    expect(userinfoEmbedding.raw).not.toHaveProperty('request')
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
@@ -379,10 +391,15 @@ describe('请求地址和服务返回里没有 Key', () => {
   })
 
   it('地址里的账号密码不露', async () => {
-    echoUrl()
-    const { raw, request } = await testConnection(profile('openai', { baseUrl: 'https://writer:pw-5c1d8e@relay.example.com/v1' }))
-    expect(request?.url).toBe('https://relay.example.com/v1/chat/completions')
-    expect(JSON.stringify(raw)).not.toContain('pw-5c1d8e')
+    const fetchMock = echoUrl()
+    const generation = await testConnection(profile('openai', { baseUrl: 'https://writer:pw-5c1d8e@example.com/v1' }))
+    expect(generation.raw).not.toHaveProperty('request')
+    expect(JSON.stringify(generation.raw)).not.toContain('pw-5c1d8e')
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    const rerank = await testConnection(profile('openai', { purposes: ['rerank'], baseUrl: 'https://writer:pw-5c1d8e@example.com/v1' }))
+    expect(rerank.request?.url).toBe('https://example.com/v1/rerank')
+    expect(JSON.stringify(rerank.raw)).not.toContain('pw-5c1d8e')
   })
 
   it.each([PROFILE_KEY, 'relay token/7f3a'])('路径里的 Key「%s」换成星号', async apiKey => {
@@ -497,6 +514,30 @@ describe('Base URL 误填网页返回 HTTP 200 HTML（#1446）', () => {
     respondWith(400, largePlainErrorJson, htmlHeader)
     expect((await testConnection(profile('openai', { purposes: ['rerank'] }))).shown)
       .toBe('重排服务报错（HTTP 400），请检查各栏或过几分钟再试。')
+  })
+
+  it('超过 32 KB 的 JSON 错误体即使前置大量填充且误标 Content-Type: text/html 仍提取尾部错误明细归类', async () => {
+    const over32kModelMissingJson = JSON.stringify({
+      pad: 'x'.repeat(32_768),
+      error: { message: 'Model does not exist' },
+    })
+    const htmlHeader = { 'content-type': 'text/html; charset=utf-8' }
+
+    expect(connectionAdvice({
+      status: 400,
+      body: over32kModelMissingJson,
+      contentType: 'text/html',
+    })).toBe('error.connectionTestModelNotFound')
+
+    for (const protocol of PROTOCOLS) {
+      respondWith(400, over32kModelMissingJson, htmlHeader)
+      expect((await testConnection(profile(protocol))).shown).toBe(MODEL_NOT_FOUND)
+    }
+
+    for (const purpose of ['embedding', 'rerank'] as const) {
+      respondWith(400, over32kModelMissingJson, htmlHeader)
+      expect((await testConnection(profile('openai', { purposes: [purpose] }))).shown).toBe(MODEL_NOT_FOUND)
+    }
   })
 
   it('四种生成协议的流式请求收到 HTTP 200 HTML（含超 512 字符注释头）时识别为 LLM_STREAM_INVALID 并发布终态诊断', async () => {
