@@ -2,7 +2,7 @@
 
 `characters.currentState` 继续保存在既有角色表中，但它不是一组来源一致的作者事实。每个动态字段分别记录作者输入、定稿派生或 legacy 来源。作者编辑只改变实际编辑字段的来源；同一状态对象可以同时包含作者值和派生值。升级前无法归属的非空值保留为 legacy，不推断为作者确认，也不由新的章节后处理静默覆盖。
 
-章节后处理只提交模型实际返回的动态字段补丁。派生字段绑定既有定稿收据的 `draftId`、`finalizationId`、章节号和正文哈希；主进程在写入时重查该收据和当前定稿状态。作者值从它生效的那一章起算数，之后定稿的章写出新变化时照常更新（2026-12-17 按 #1349 修订，原为一律保留，见「作者填过的状态怎么更新」）；来源未知的 legacy 值优先保留。人工状态的章节号只说明该输入的已知时点，不使伤势、位置或物品持有成为永久约束。
+章节后处理只提交模型实际返回的动态字段补丁（已生效章节按 `#1422` 单步重算角色状态时，整章替换本章旧派生节点并回退本 `finalizationId` 拥有的遗漏字段）。派生字段绑定既有定稿收据的 `draftId`、`finalizationId`、章节号和正文哈希；主进程在写入时重查该收据和当前定稿状态。作者值从它生效的那一章起算数，之后定稿的章写出新变化时照常更新（2026-12-17 按 #1349 修订，原为一律保留，见「作者填过的状态怎么更新」）；来源未知的 legacy 值优先保留。人工状态的章节号只说明该输入的已知时点，不使伤势、位置或物品持有成为永久约束。
 
 章节摘要与连续性事实继续使用 `summary_snapshots`，不建立第二套角色事实库。新投影绑定同一份定稿收据；引用必须能在该不可变正文中精确定位，但精确定位不证明摘要或陈述在语义上正确。较早章节被删除时不推进水位（2026-11-05 按 [ADR-0025](0025-chapter-trash-soft-delete-and-restore.md) 修订，原为从被删章起推进水位）：被删章自己的投影经 live 视图排除，不进写作提示；后续各章的投影绑定它们自己的正文，照常可信，可能依赖被删章情节的代价在删除确认里交给作者。补写缺口章与从回收站恢复也不推进水位。较早章节被重开稿替换时不推进水位（2026-11-03 按 [ADR-0024](0024-replace-finalized-chapter-via-reopened-draft.md) 修订）：该章自身的投影绑定旧收据，随来源绑定失效；后续各章的派生状态保留，继续进写作提示，它们与新正文可能的冲突由影响提示交给作者。替换后重跑该章的角色状态时，字段当前由后续章的派生值拥有、且那一章的来源仍是权威定稿的，不被覆盖。
 
@@ -73,30 +73,32 @@
 
 ## 已定稿章节单步重新生成要点与角色状态（2026-12-24，#1422）
 
-已定稿章节支持作者单独发起「重新生成章节剧情要点」（`chapter_notes`）与「重新生成角色状态更新」（`character_cards`）。这两项操作属于在当前权威定稿收据之上发起的可选覆盖刷新，不撤回既有定稿完成态，不推进 `continuity_projection_meta.generation` 连续性水位，也不改动数据库 schema，数据库版本保持 13。
+本节为 `#1422` 先行架构契约，紧随本 PR 的实现 PR 按此落地。
 
-### 已生效定稿基线与可选重算解耦
+已定稿章节在后处理生效后，支持作者单独发起「重新生成章节剧情要点」（`chapter_notes`）与「重新生成角色状态更新」（`character_cards`）。这两项操作属于在当前权威定稿收据之上发起的已生效后的可选刷新，不撤回既有定稿完成态，不推进 `continuity_projection_meta.generation` 连续性水位，也不改动数据库表结构，数据库版本保持 13。
 
-- **失败或取消不降级完成态。** 章节定稿后处理一旦已有生效结果，即 `chapter_notes` 已写出当前有效的 `summary_snapshots` 行，或 `character_cards` 已完成提交并封存收据，后续手动重算在途、失败或取消时，原有的 `summary_snapshots`、蓝图章节要点、`characters.cs_*`、`character_continuity_events` 以及既有待确认建议全部原样保留。`post_process_runs.all_critical_passed` 与关键步骤已生效判定永不因可选重算在途、失败或取消翻回 `false`。可选重算失败不得触发 `guardChapterWriting` 阻断下一章开写，也不得阻断同章发起或重试 `character_cards`。界面 `PostProcessSteps` 仅展示本次刷新中、刷新失败或已取消的提示与重试入口，并写明已保留原有结果。
-- **单步重算 `chapter_notes` 不使同章或下游状态过期。** 单独重新生成 `chapter_notes` 提交时，在同一事务内原地更新该 `draft_id` 在 `summary_snapshots_all` 中的 `chapter_notes` 与 `continuity_facts`，保留同行的 `character_state_candidates`，不推进连续性水位。蓝图里的章节要点 `blueprints.notes` 已被作者手改过时保留作者文本，未手改时同步更新。
-- **槽位链允许显式重算且前驱只认 `latestInForce`。** `FinalizationGeneration` 允许同一槽位在已有生效运行之后追加显式重算运行，不报 `GENERATION_FINALIZATION_SLOT_CONFLICT`。新重算运行尚未提交生效前，槽位的当前生效运行仍为链上最近一次 `effectInForce` 为真的运行，记为 `latestInForce`。`character_cards` 的前驱校验与父根查找必须读取同一 `source` 下 `notesSlot` 的 `latestInForce`，不得盲取槽位链末尾未生效的在途、失败或取消重算运行，避免误报 `GENERATION_FINALIZATION_PREDECESSOR_REQUIRED`。
-- **重算覆盖身份只认当前运行自身。** 提交时是否执行重算覆盖，包括刷新角色身份快照、替换待确认建议和整章替换派生连续性节点，只由当前被提交运行自身冻结的重算绑定或令牌决定。主进程严禁扫描同槽位历史运行推断重算身份，避免 `wasRegenerated(slot)` 这类槽位历史查询把重算覆盖传染给后续普通重试。
+### 已生效定稿基线与可选刷新解耦
 
-### 角色身份快照与待确认建议的原子替换
+- **禁改后处理跑批表且失败不降级完成态。** 章节定稿后处理的 `chapter_notes` 已写出当前有效的 `summary_snapshots` 行，或 `character_cards` 已完成提交并封存收据后，该步骤即进入已生效态。后续已生效后的可选刷新不新建 `trigger_source_type = 'chapter_finalize'` 的 `post_process_runs` 行，也不调用 `PostProcessRepository.markStepFailed` 把既有已通过步骤的 `post_process_steps.ok` 置回 `0`。可选刷新在途、失败或取消时，原有的 `summary_snapshots`、蓝图章节要点、`characters.cs_*`、`character_continuity_events` 与既有待确认项全部保持不变。`post_process_runs.all_critical_passed` 保持为真，不会触发 `guardChapterWriting` 阻断下一章开写，也不会阻断同章发起或重试 `character_cards`。`GenerationDraftEffects.postProcessComplete` 保持已完成判定，`characterStateRetrySteps` 也不会把可选刷新失败误算进批量续写的 `characterStatePending`。
+- **叠加层状态由生成账本槽位驱动。** `finalization-generation:read` 返回当前槽位的已生效运行及最近一次未生效刷新尝试。`PostProcessSteps` 仅按该槽位状态叠加展示刷新中、刷新失败或已取消提示、「已保留原有结果」说明与重试入口。
+- **单步刷新 `chapter_notes` 原地更新且不推进水位。** 单独重新生成 `chapter_notes` 提交时，在同一 SQLite 写事务内原地更新该 `draft_id` 在 `summary_snapshots_all` 中的 `chapter_notes` 与 `continuity_facts`，保留同行的 `character_state_candidates`，不推进连续性水位。若 `fcs:<finalizationId>` 存有辅助字段 `preservedCharacterRefs`，本次提交按新 `continuity_facts.characterRefs` 同步更新该字段。蓝图章节要点 `blueprints.notes` 已被作者手改过时保留作者文本，未手改时同步更新。
+- **槽位链追加刷新运行且前驱只认 `latestInForce`。** `FinalizationGeneration` 允许同一槽位在已有生效运行之后追加显式重算运行，不抛 `GENERATION_FINALIZATION_SLOT_CONFLICT`。新运行提交生效前，槽位的当前生效运行仍为链上最近一次 `effectInForce` 为真的运行，记作 `latestInForce`。`character_cards` 的前驱校验必须读取同一 `source` 下 `notesSlot` 的 `latestInForce`，不得读取槽位链末尾尚未生效的在途、失败或已取消刷新运行，避免误报 `GENERATION_FINALIZATION_PREDECESSOR_REQUIRED`。
+- **手动刷新独立开根且按 `retryRunId` 继承重算令牌。** 手动发起的可选刷新在主进程独立开启新的生成根，不挂载到历史 `batch-chapters` 根或已处于 `ROOT_BUDGET_EXHAUSTED` 的旧根下。提交时是否执行重算替换（刷新 `fcs:<finalizationId>`、替换待确认项与整章替换派生节点），只认当前提交运行自身冻结的重算令牌，主进程不扫描同槽位历史运行推断重算身份。作者对失败或已取消的刷新运行传 `retryRunId` 重试时，新运行从 `retryRunId` 直接继承冻结的重算令牌。普通定稿后处理重试不携带该令牌。
 
-- **按当前在册名单构建抽取上下文。** 单独重新生成 `character_cards` 时，生成上下文读取当前在册（`retired = 0`）角色名单、当前显示名、当前有效别名与当前 `character_relationships` 作者关系行，不再沿用定稿当初冻结的旧名单快照。章节定稿后新增、改名或补充别名的角色可直接纳入本次状态与关系抽取。
-- **仅在提交事务内原子刷新 `fcs:<finalizationId>` 与待确认项。** 新运行在途、校验失败或取消时，原有的 `fcs:<finalizationId>` 角色身份快照、`summary_snapshots_all.character_state_candidates` 与既有的 `finalized-generation` 角色提议批次分毫不动。仅当新运行校验通过并进入同一 SQLite 写事务提交时，主进程才原子刷新 `fcs:<finalizationId>` 快照与待确认集合。
-- **刷新快照保留已证明的章节事实引用。** 更新后的 `fcs:<finalizationId>` 快照纳入当前在册角色与有效别名，同时保留本章 `summary_snapshots.continuity_facts` 中既有 `characterRefs` 已证明的角色身份引用（含定稿后退休或改名角色的历史名称映射），避免未重算的本章要点在 `listFinalizedContinuityBefore` 中因快照刷新而被孤立或误判为 `stale`。
-- **替换未决定候选并保留作者决定收据。** 提交事务用本轮新产出的待确认状态候选与派生关系候选，整批替换 `summary_snapshots_all.character_state_candidates` 中归属本 `finalizationId` 且尚未决定的 `pending` 与 `relationPending` 条目，同时将同 `finalizationId` 下仍处于 `pending-approval` 的旧 `finalized-generation` 角色提议批次作废并替换为本轮新批次，本轮无未决新角色出现项时不再保留旧待审批次。作者此前已写入的接受或拒绝收据 `receipts`、按来源与值精确去重的拒绝键 `rejectedCharacterProposalKey`、已 `approved` 或已 `cancelled` 的历史提议批次，以及受保护的角色字段与作者关系行全部保留，不覆盖也不重提。
+### 角色身份快照分离与待确认项原子替换
+
+- **活跃名册只保留当前在册角色。** 单独重新生成 `character_cards` 时，生成上下文读取当前在册（`retired = 0`）角色名单、当前显示名、当前有效别名与当前 `character_relationships` 作者关系行，不再沿用初次定稿冻结的旧名单。定稿后新增、改名或补充别名的角色直接纳入本次抽取。`fcs:<finalizationId>.characters` 始终只存放当前在册角色，保持 `characterId` 与 `displayNameSnapshot` 唯一，绝不塞入已退休角色或同一 `characterId` 的旧名副本。`SummaryRepository.readFinalizedCharacterContext`、候选校验与 `CharacterProposalService.assertFinalizedSourceCurrent` 均只读取该活跃名册。
+- **历史事实引用分离至 `preservedCharacterRefs`。** 新运行在途、校验失败或取消时，原有的 `fcs:<finalizationId>` 快照、`summary_snapshots_all.character_state_candidates` 与既有的 `finalized-generation` 角色提议批次全部保持不变。仅当新运行校验通过并进入同一 SQLite 写事务提交时，主进程才原子刷新 `fcs:<finalizationId>` 与待确认项。若本章尚未重算的 `summary_snapshots.continuity_facts.characterRefs` 引用了定稿后已退休或已改名的历史 `(characterId, displayNameSnapshot)`，刷新事务将其写入 `fcs:<finalizationId>` 的独立可选辅助字段 `preservedCharacterRefs`。该字段仅由 `SummaryRepository.listFinalizedContinuityBefore` 核验历史章节要点引用，不进入 `readFinalizedCharacterContext`，并在本章 `chapter_notes` 重新生成提交时按新引用同步更新。
+- **旧提议批次置为 `cancelled` 并保留 `receipts` 去重回执。** 提交事务将同一 `finalizationId` 下仍处于 `pending-approval` 的旧 `character_identity_proposals` 批次状态更新为 `cancelled`，严禁物理 `DELETE` 该行，以免破坏历史运行 `FinalizationGeneration.sealedEffect` 的回执校验。本轮存在未决新角色出现项时另建新的 `pending-approval` 批次，不存在时不留待审批次。提交事务同时清空 `summary_snapshots_all.character_state_candidates` 中归属本 `finalizationId` 的未决定 `pending` 与 `relationPending` 候选，再按 `receipts` 过滤后写入本轮新候选。`character_state_candidates.receipts` 中按 `candidateKey`（`fcs-state:*` 与 `fcs-relation:*`）记录的历史接受与拒绝去重回执、已 `approved` 或已 `cancelled` 的历史提议批次、受保护角色字段及作者关系行全部保留，不覆盖也不重复提议。
 
 ### 重算中间已定稿章节的整章派生节点替换与状态回退
 
-全书已定稿至第 `M` 章、作者回头单独重新生成第 `k` 章（`1 <= k <= M`）的 `character_cards` 时，主进程严格按本章 `finalizationId` 边界在同一 SQLite 事务内做确定性本地重算，不触发第 `k+1` 章至第 `M` 章的模型重抽取。
+全书已定稿至第 `M` 章、作者回头单独重新生成第 `k` 章（`1 <= k <= M`）的 `character_cards` 时，主进程按本章 `finalizationId` 边界在同一 SQLite 写事务内执行确定性本地重算，不触发第 `k+1` 章至第 `M` 章的模型重抽取。
 
-- **整章移除旧派生节点并按真实章号写入新节点。** 提交事务先删除 `character_continuity_events` 中归属本 `finalizationId` 的上一轮全部 `derived` 节点，涵盖六个动态状态栏节点与 `derived:${finalizationId}:relation:*` 派生关系节点，再写入本轮新产出的 `derived` 节点。新节点的 `effective_chapter` 固定取第 `k` 章真实章号 `k`，不得被更晚已定稿章节的已有节点章号向上钳制到 `M`。
-- **更晚章节或作者保护拥有当前列时保持 `characters.cs_*` 不变。** 若某动态状态栏当前由生效章 `>= k`（或 `cs_provenance.chapterNumber >= k` 回写保护）的作者或采纳设定、`legacy` 值、死亡保护，或更晚的仍有效定稿章 `m > k` 拥有，`characters.cs_*` 当前列与对应 `cs_provenance` 保持不变，继续代表书末最新状态。此时只要第 `k` 章自身未受同章作者或采纳设定（生效章 `= k`）、回写旧章保护（生效章 `< k` 且 `cs_provenance.chapterNumber >= k`）、`legacy` 值或章开头（`<= k`）死亡保护拦截，本轮新写入的第 `k` 章 `derived` 节点仍在时间线上生效，供第 `k+1` 章至下一个覆盖节点之前的章节按历史读取；第 `k` 章受上述任一保护拦截时则不写第 `k` 章 `derived` 状态节点，非空冲突值转为绑定本 `finalizationId` 的第 `k` 章待确认状态候选。
-- **本 `finalizationId` 拥有当前列时执行更新或遗漏确定性回退。** 若某字段在 `characters.cs_*` 当前仍由本 `finalizationId` 自己拥有，说明后续章节与作者均未改写该栏。本轮重新生成给出新值时，直接将该列更新为本轮新值并推进字段修订号。本轮重新生成不再提及（遗漏）该字段时，包括在同一角色的 `update` 中省略某字段或上一轮曾被本 `finalizationId` 更新的在册角色本轮未出现在 `updates` 中，均不得保留上一轮已作废抽取留下的幽灵旧值，必须沿移除本 `finalizationId` 旧节点后的 `character_continuity_events` 其余仍有效节点（`<= M` 的更早定稿节点或仍生效的作者与采纳节点）确定性回退到最新有效值并恢复对应来源记录，同时单调递增字段修订号；没有任何有效节点时将该列清空为 `''`，并清除 `cs_provenance` 中该栏的派生来源归属。
-- **页头章号与蓝图状态检查从新节点集合自然推导。** 角色页头「第 N 章更新了当前状态」与定稿后自动蓝图状态检查 `blueprint-state-check` 均按各自既有机制直接从更新后的 `character_continuity_events` 节点集合现算。重算替换生成的节点编号变化会在下次检查时自然纳入比对，无需新增存储表或列。
+- **整章替换派生节点并保留真实章号与全新 `event_id`。** 提交事务先删除 `character_continuity_events` 中归属本 `finalizationId` 的上一轮全部 `derived` 节点（含六个动态状态栏节点与 `derived:${finalizationId}:relation:*` 派生关系节点），再写入本轮新产出的 `derived` 节点。`character-continuity-repository.ts` 的 `appendNode` 将 `preserveChapter` 扩展至全部 `provenance.kind === 'derived'` 节点。重算第 `k` 章写入的状态与关系节点始终保持 `effective_chapter = k`，不被后续已定稿章节 `> k` 向上钳制到 `M`。新写入的 `derived` 状态节点 `event_id` 纳入单调递增的连续性事件序号 `seq`（或本次重算运行标识）。即便 `characters.cs_*` 当前由更晚章节 `m > k` 拥有、未推进 `cs_provenance[field].revision`，重算替换仍产出全新 `event_id`。
+- **按第 `k` 章时点判定局部保护并与更晚章列归属解耦。** 判定第 `k` 章自身能否写入时间线 `derived` 状态节点时，主进程按第 `k` 章时点检查局部保护，不走 `evaluateFinalizedFieldPatch` 的 `later-source-owns` 短路。第 `k` 章局部保护包含四类情形，分别是生效章 `>= k` 的 `author` 或 `adopted` 设定、保存时点覆盖第 `k` 章的作者回写保护（`cs_provenance[field].chapterNumber >= k`，含生效章 `< k`、`= k`、`> k` 或后续定稿作废后仅余该章号）、未知章号的 `legacy` 值，以及第 `k` 章开头处于死亡保护且新值不是直写死亡。命中任一局部保护时，第 `k` 章不写 `derived` 状态节点。第 `k` 章开头由作者或死亡保护管辖且新值为空白时，同样不写节点也不生成候选。触发第 `k` 章局部保护且新值非空时，若书末当前列 `characters.cs_*` 尚未被更晚的有效定稿章 `m > k` 接管，主进程写入绑定本 `finalizationId` 的第 `k` 章待确认状态候选。若书末当前列已由更晚的有效定稿章 `m > k` 拥有（或由生效章 `>= k` 及 `cs_provenance[field].chapterNumber >= k` 的作者保护、`legacy` 保护或死亡保护持有），`characters.cs_*` 与对应 `cs_provenance` 保持不变。其中书末当前列已由更晚有效定稿章 `m > k` 拥有时，触发第 `k` 章局部保护直接跳过旧章状态候选，避免接受旧章候选把第 `m` 章的书末列回写覆盖。当第 `k` 章未触发局部保护而书末列已由更晚章节拥有时，主进程仅写入 `effective_chapter = k` 的历史 `derived` 节点，供第 `k+1` 章至下一个覆盖节点之前的章节按时间线读取。
+- **本 `finalizationId` 拥有当前列时执行更新或遗漏确定性回退。** 若某字段在 `characters.cs_*` 当前仍由本 `finalizationId` 拥有，且本轮给出未受保护的新值，主进程直接更新该列并递增 `cs_provenance[field].revision`。若同一角色的 `update` 省略该字段，或上一轮由本 `finalizationId` 更新过的在册角色本轮未出现在 `updates` 中，主进程不保留上一轮留下的旧值，也不写空值 `derived` 节点。主进程从移除本 `finalizationId` 旧节点后的剩余有效时间线节点（含 `< k` 的有效 `derived` 节点、仍生效的 `author`、`adopted` 与 `legacy` 节点）中，确定性取最新有效节点回写当前列。回退到更早 `derived` 节点时，主进程关联该稿 `drafts.version`、`summary_snapshots.projection_generation` 与当前权威 `projectId` 重建 `sourceOrder`（`continuityEpoch` 取 `${projectId}:${projectionGeneration}`），并递增 `revision`。回退到 `author`、`adopted` 或 `legacy` 节点时，主进程恢复对应来源种类并保留单调递增的 `revision`。其中 `author` 的回写保护章号取 `MAX(effectiveChapter, 当前有效定稿回写下界)`，带 `authorChapter` 的 `legacy` 节点恢复该作者章号，其余 `legacy` 节点保持 `legacy` 来源。没有任何有效节点时，主进程将该列置为 `''`，并在 `cs_provenance[field]` 中仅保留递增后的 `revision`（清除 `derived` 来源与 `sourceOrder`，不删键归零 `revision`）。主进程同时按该角色剩余有效的派生或作者来源重算 `characters.cs_updated_at_chapter`（无剩余有效来源时置为 `NULL`），防止角色失去全部派生来源后 `readStateUpdatedChapter` 兜底误显「第 `k` 章更新了当前状态」。
+- **页头章号与蓝图状态检查按新 `event_id` 自然收敛。** 角色页头「第 N 章更新了当前状态」从更新后的 `character_continuity_events` 与重算后的 `cs_updated_at_chapter` 现算。`blueprint-state-check` 以 `uiActionNonce = state-check:${finalizationId}` 按 `finalizationId` 幂等复用原次检查运行，单步重算不复用该点击号重跑旧 `finalizationId`。引用已删旧 `event_id` 的历史提醒在 `listStateFindings` 读取时立即自动失效，本轮新产出的 `event_id` 在后续新 `finalizationId` 触发定稿检查时自动纳入比对。
 
 ## 共享层口径（注释清理 #852 第 3 个 PR，src/shared）
 
@@ -117,7 +119,7 @@
 - `derivedRelationRuns`：按 relationshipId 分组，段按章升序。同一章重跑过几次时只认最后写入的说法。
 - `latestNodesBefore`：写第 chapter 章时已经生效的最新节点。传 Infinity 得到当前值。ids 只筛结果里的主语，判断冲突时两个方向的节点都算。 定稿关系返回所在那一段的段首，不是最新一章的节点。 nodes 应来自只含有效节点的读取（派生节点的稿仍是定稿，见 ADR-0024、ADR-0025）。
 - `StateChapterRange`：last 是下一章和蓝图最后一章里较大的那个。
-- `resolveStateEffectiveChapter`：章号不合法时退回下一章。上限挡住手误：节点不早于同系列已有的章，写太大的章号后这个字段之后的改动都会被推到那一章。
+- `resolveStateEffectiveChapter`：章号不合法时退回下一章。上限挡住手误：节点不早于同系列已有的章，写太大的章号后这个字段之后的改动都会被推到那一章。（仅约束作者手填与采纳生效章。`#1422` 落地后，定稿派生节点在 `appendNode` 中按来源章号保留 `effective_chapter`，不向上钳制。）
 - `value`：removed 时是被去掉的旧值，其余时候是节点的值。
 - `replaced`：作者采用定稿发现的关系时被换掉的旧值，这时 node 带着定稿的原文。
 - `foldAdoptedRelations`：采用在事件表里是解除旧行、派生值、作者新值三个节点，作者看到的是一件事。靠同一次操作认定，手工改的不合并。
@@ -232,10 +234,10 @@
 
 ### `electron/repositories/character-continuity-repository.ts`
 
-- `kind: 'derived'`：fieldRevision 进节点号：同一份定稿重跑时模型可能给出新值，那是一个新节点，不是重复。
+- `kind: 'derived'`：fieldRevision 进节点号：同一份定稿重跑时模型可能给出新值，那是一个新节点，不是重复。（`#1422` 落地后，`derived` 状态节点的 `event_id` 还纳入单调递增的连续性事件序号 `seq` 或本次重算运行标识。）
 - `nextChapter`：作者的改动从下一章开始算，下一章指已定稿的最大章之后。
 - `requireTransaction`：业务写入和节点要一起成败，放在写业务列之前检查。
-- `effectiveChapter`：不早于同系列已有节点：否则按章折叠会读到更早写入的值，与当前列分叉。派生关系没有当前列，按章记。
+- `effectiveChapter`：不早于同系列已有节点：否则按章折叠会读到更早写入的值，与当前列分叉。派生关系没有当前列，按章记。（`#1422` 落地后，`appendNode` 将 `preserveChapter` 扩展至全部 `provenance.kind === 'derived'` 节点，重算中间章的状态节点按来源章号保留 `effective_chapter`，不向上钳制。）
 - `writeCharacterStateField`：写 cs_* 值列的唯一入口。返回 false 表示角色已不在名单上，什么也没写。
 - `deleteCharacterRelationship`：删除 character_relationships 的唯一入口。节点的值为空，靠 relationshipId 指出删的是哪一行。
 - `derivedRelationSeries`：派生关系与作者关系行分开记，派生值不会盖掉作者设定。
@@ -256,7 +258,7 @@
 
 ### `electron/repositories/summary-repository.ts`
 
-- `freezeFinalizedCharacterSnapshot`：定稿角色身份回执只读，须与不可变 outbox 在同一事务建索引。（原文：A read-only identity receipt, atomically indexed alongside the immutable outbox.）
+- `freezeFinalizedCharacterSnapshot`：定稿角色身份回执只读，须与不可变 outbox 在同一事务建索引。（原文：A read-only identity receipt, atomically indexed alongside the immutable outbox.）（仅约束初次定稿与普通重试。`#1422` 落地后，已生效章节显式单步重算 `character_cards` 并在提交事务通过校验时，可刷新 `fcs:<finalizationId>` 活跃名册并将历史引用分离至 `preservedCharacterRefs`。）
 - `candidate`：重跑同一份定稿时沿用当初的作者行快照，否则作者后改作废的建议会复活。
 - originProjectId 必须由本项目的便携权威读取入口提供，且仅允许原纪元派生字段推进。（原文：originProjectId must come from readPortableCurrentAuthority for this project; it only lets origin-epoch derived fields advance.）
 - 实体还可能是物件或地点，只有绑定来源的 characterRef 才能证明角色关联。（原文：Entities also include objects and places. A readable tag is not a character association; only a source-bound characterRef is one.）
@@ -345,4 +347,4 @@
 
 ### `src/services/workflows/commands/finalize-chapter.command.ts`
 
-- 模型给出的角色 ID 仅引用原次定稿冻结的身份快照。（原文：Model IDs refer only to the identity snapshot frozen by the original finalization.）
+- 模型给出的角色 ID 仅引用原次定稿冻结的身份快照。（原文：Model IDs refer only to the identity snapshot frozen by the original finalization.）（仅适用初次定稿与普通重试。`#1422` 落地后，显式单步重算 `character_cards` 按当前在册名单抽取，并在提交事务内原子刷新 `fcs:<finalizationId>` 快照。）

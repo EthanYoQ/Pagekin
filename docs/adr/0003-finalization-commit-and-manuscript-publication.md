@@ -34,7 +34,11 @@
 
 ## 已定稿章节单步重新生成后处理（2026-12-24，#1422）
 
-已定稿章节单独重新生成「章节剧情要点」或「角色状态更新」时，已生效定稿基线与可选重算尝试解耦，`post_process_runs.all_critical_passed` 不因可选重算失败或取消翻回 `false`。完整账本与时间线规则见 [ADR-0017](0017-source-bound-character-state-and-continuity.md)「已定稿章节单步重新生成要点与角色状态」。
+本节为 `#1422` 先行架构契约，紧随本 PR 的实现 PR 按此落地。
+
+已定稿章节在后处理生效后单独重新生成「章节剧情要点」（`chapter_notes`）或「角色状态更新」（`character_cards`）时，已生效定稿基线与已生效后的可选刷新解耦。可选刷新不新建 `trigger_source_type = 'chapter_finalize'` 的 `post_process_runs` 行，也不调用 `PostProcessRepository.markStepFailed` 把既有已通过步骤的 `post_process_steps.ok` 置回 `0`。`post_process_runs.all_critical_passed` 保持为真，不会触发 `guardChapterWriting` 阻断下一章开写。`GenerationDraftEffects.postProcessComplete` 保持已完成判定，`characterStateRetrySteps` 也不会因可选刷新失败误标批量续写的 `characterStatePending`。
+
+可选刷新的进行中、失败、已取消状态、「已保留原有结果」提示及重试入口，由主进程生成账本槽位经 `finalization-generation:read`（返回当前槽位的已生效运行及最近一次未生效刷新尝试）驱动，在 `PostProcessSteps` 中作为叠加层展示。完整生成账本、角色快照与时间线替换规则见 [ADR-0017](0017-source-bound-character-state-and-continuity.md)「已定稿章节单步重新生成要点与角色状态」。
 
 ## 共享层口径（注释清理 #852 第 3 个 PR，src/shared）
 
