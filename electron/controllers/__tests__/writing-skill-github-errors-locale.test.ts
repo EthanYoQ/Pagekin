@@ -49,7 +49,7 @@ describe('写作 Skills 的 GitHub 地址报错按界面语言说明（#702）',
     ['不是 GitHub', 'https://example.com/acme/skill/SKILL.md'],
     ['raw 地址不完整', 'https://raw.githubusercontent.com/acme/skill'],
     ['指向 issue 页', 'https://github.com/acme/skill/issues/1'],
-    ['不指向 SKILL.md', 'https://github.com/acme/skill/blob/main/README.md'],
+    ['不指向支持的文本文件', 'https://github.com/acme/skill/blob/main/package.json'],
     ['仓库名含非法字符', 'https://github.com/acme/%20bad/tree/main'],
     ['路径里的 % 编码坏了', 'https://github.com/acme/skill/blob/main/%E0%A4%A/SKILL.md'],
   ])('中文界面：%s 时说中文，不露英文原文', async (_label, url) => {

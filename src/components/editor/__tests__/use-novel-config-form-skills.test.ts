@@ -228,7 +228,7 @@ describe('GenerateFieldCommand planning skill injection (#1415)', () => {
       aiNovelAPI: {
         invoke: vi.fn(async (channel: string, targetPath?: string) => {
           if (channel === 'prompt:load-global') return { templates: [], diagnostics: [] }
-          if (channel === 'skills:list-user') return []
+          if (channel === 'skills:list-user' || channel === 'skills:list-project') return []
           if (channel === 'fs:check-exists') return typeof targetPath === 'string' && targetPath.endsWith('writing-skills.json')
           if (channel === 'fs:read-file') {
             return {

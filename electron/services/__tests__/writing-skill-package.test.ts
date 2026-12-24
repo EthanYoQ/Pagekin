@@ -1,8 +1,18 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { readInstalledSkillFile } from '../writing-skill-package'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  loadLocalWritingSkill,
+  MAX_FOLDER_ENTRIES,
+  MAX_ZIP_ARCHIVE_BYTES,
+  readInstalledSkillFile,
+  readInstalledWritingSkillBundle,
+  WRITING_SKILL_BUNDLE_MANIFEST,
+  writingSkillBundleManifest,
+  WritingSkillPackageError,
+} from '../writing-skill-package'
+import { buildZipArchive } from './zip-archive-fixture'
 
 let parent = ''
 
@@ -24,5 +34,248 @@ describe('readInstalledSkillFile', () => {
 
   it.each(['../outside.md', './voice.md'])('refuses the dot segment in %s', relativePath => {
     expect(() => readInstalledSkillFile(path.join(parent, 'skill'), relativePath)).toThrow('WRITING_SKILL_FILE_UNSAFE')
+  })
+})
+
+describe('loadLocalWritingSkill for .txt, .zip, and Chinese bundle manifests', () => {
+  it('loads a standalone Chinese .txt skill file and derives its fallback name from the filename', () => {
+    const txtPath = path.join(parent, '金庸武侠润色.txt')
+    fs.writeFileSync(txtPath, '---\n语言：中文\n阶段：修稿\n---\n以短促招式与留白传达人物心绪。', 'utf8')
+
+    const loaded = loadLocalWritingSkill({ kind: 'file', path: txtPath })
+    expect(loaded.sourceName).toBe('金庸武侠润色.txt')
+    expect(loaded.bundledFiles).toEqual([])
+    expect(loaded.inspection).toMatchObject({
+      compatible: true,
+      metadata: {
+        name: '金庸武侠润色',
+        language: 'zh-CN',
+        stage: 'refinement',
+      },
+    })
+  })
+
+  it('loads a root-level .zip skill package with deflate and store Chinese reference files', () => {
+    const zipPath = path.join(parent, '武侠包.zip')
+    fs.writeFileSync(zipPath, buildZipArchive([
+      {
+        name: 'SKILL.md',
+        method: 8,
+        data: '---\n名称：金庸武侠：古风润色\n语言：中文\n阶段：修稿\n---\n遵循 references/武侠词表.md 与 [句式](references/古风句式.txt)。',
+      },
+      {
+        name: 'references/武侠词表.md',
+        method: 0,
+        data: '刀光宜敛，忌堆砌形容词。',
+      },
+      {
+        name: 'references/古风句式.txt',
+        method: 8,
+        data: '对话不出现现代网络口头禅。',
+      },
+    ]))
+
+    const loaded = loadLocalWritingSkill({ kind: 'file', path: zipPath })
+    expect(loaded.sourceName).toBe('武侠包.zip')
+    expect(loaded.inspection).toMatchObject({
+      compatible: true,
+      metadata: { name: '金庸武侠：古风润色', language: 'zh-CN', stage: 'refinement' },
+      bundledFiles: ['references/武侠词表.md', 'references/古风句式.txt'],
+    })
+    expect(loaded.bundledFiles).toEqual([
+      { path: 'references/武侠词表.md', content: '刀光宜敛，忌堆砌形容词。' },
+      { path: 'references/古风句式.txt', content: '对话不出现现代网络口头禅。' },
+    ])
+  })
+
+  it('unwraps a single top-level directory inside .zip, ignores __MACOSX and dot files, and reports skipped files', () => {
+    const zipPath = path.join(parent, 'archive.zip')
+    fs.writeFileSync(zipPath, buildZipArchive([
+      { name: '__MACOSX/._SKILL.md', data: 'appledouble' },
+      { name: '去AI味润色/.DS_Store', data: 'finder' },
+      { name: '去AI味润色/SKILL.md', data: '---\n描述：减少套话\n---\n参考 references/高频套话.md。' },
+      { name: '去AI味润色/references/高频套话.md', data: '删掉“空气仿佛凝固了”。' },
+      { name: '去AI味润色/scripts/lint.py', data: 'print(1)' },
+    ]))
+
+    const loaded = loadLocalWritingSkill({ kind: 'file', path: zipPath })
+    expect(loaded.inspection).toMatchObject({
+      compatible: true,
+      metadata: { name: '去AI味润色', description: '减少套话' },
+      bundledFiles: ['references/高频套话.md'],
+    })
+    expect(loaded.skippedFiles).toEqual(['scripts/lint.py'])
+  })
+
+  it('imports a .zip containing only a single .md or .txt file as a single-file skill and decodes GB18030 filenames', () => {
+    const singleTxtZip = path.join(parent, 'single.zip')
+    fs.writeFileSync(singleTxtZip, buildZipArchive([
+      { name: '古风对话打磨.txt', data: '人物对话须贴合身份阶层。' },
+    ]))
+    const single = loadLocalWritingSkill({ kind: 'file', path: singleTxtZip })
+    expect(single.inspection).toMatchObject({
+      compatible: true,
+      metadata: { name: '古风对话打磨' },
+      bundledFiles: [],
+    })
+
+    const gbkZip = path.join(parent, 'gbk.zip')
+    const gbkName = Buffer.from([0xbd, 0xf0, 0xd3, 0xb9, 0x2f, 0x53, 0x4b, 0x49, 0x4c, 0x4c, 0x2e, 0x6d, 0x64])
+    fs.writeFileSync(gbkZip, buildZipArchive([
+      { name: gbkName, flags: 0, data: '保留江湖人物行止气度。' },
+    ]))
+    const gbkLoaded = loadLocalWritingSkill({ kind: 'file', path: gbkZip })
+    expect(gbkLoaded.inspection.metadata.name).toBe('金庸')
+  })
+
+  it.each([
+    ['parent escape ../', [{ name: '../outside.md', data: 'escape' }], 'SOURCE_INVALID'],
+    ['nested escape a/../../outside.md', [{ name: 'a/../../outside.md', data: 'escape' }], 'SOURCE_INVALID'],
+    ['backslash escape ..\\outside.md', [{ name: '..\\outside.md', data: 'escape' }], 'SOURCE_INVALID'],
+    ['absolute POSIX path', [{ name: '/etc/passwd', data: 'escape' }], 'SOURCE_INVALID'],
+    ['Windows drive path', [{ name: 'C:/evil/SKILL.md', data: 'escape' }], 'SOURCE_INVALID'],
+    ['POSIX symlink external attribute', [
+      { name: 'SKILL.md', data: 'Write.' },
+      { name: 'references/link.md', data: '../outside.md', externalAttributes: (0o120777 << 16) >>> 0 },
+    ], 'SYMLINK'],
+    ['DOS reparse point external attribute', [
+      { name: 'SKILL.md', data: 'Write.' },
+      { name: 'references/junction.md', data: 'target', externalAttributes: 0x0400 },
+    ], 'SYMLINK'],
+    ['NFKC duplicate filenames inside .zip', [
+      { name: 'SKILL.md', data: 'Write.' },
+      { name: 'references/词表（一）.md', data: 'one' },
+      { name: 'references/词表(一).md', data: 'two' },
+    ], 'SOURCE_INVALID'],
+    ['file vs parent directory prefix conflict inside .zip', [
+      { name: 'SKILL.md', data: 'Write.' },
+      { name: 'foo.md', data: 'file' },
+      { name: 'foo.md/bar.md', data: 'child' },
+    ], 'SOURCE_INVALID'],
+    ['falsely declared 0-byte deflated entry', [
+      { name: 'SKILL.md', data: 'Write.' },
+      { name: 'README.md', method: 8, data: 'non-empty', uncompressedSizeOverride: 0 },
+    ], 'SOURCE_INVALID'],
+    ['entry count over MAX_FOLDER_ENTRIES', Array.from({ length: MAX_FOLDER_ENTRIES + 2 }, (_, i) => ({
+      name: i === 0 ? 'SKILL.md' : `extra-${i}.md`,
+      data: 'x',
+    })), 'FOLDER_TOO_LARGE'],
+    ['uncompressed total over 2 MiB', [
+      { name: 'SKILL.md', data: 'Write.' },
+      { name: 'assets/huge.bin', data: Buffer.alloc(2 * 1024 * 1024 + 1024, 0x61) },
+    ], 'FOLDER_TOO_LARGE'],
+    ['forged header decompression bomb', [
+      { name: 'SKILL.md', data: Buffer.alloc(128 * 1024, 0x61), uncompressedSizeOverride: 32 },
+    ], 'SOURCE_INVALID'],
+    ['binary NUL byte disguised as SKILL.md', [
+      { name: 'SKILL.md', data: Buffer.from([0x23, 0x20, 0x00, 0x61]) },
+    ], 'SKILL_MD_INVALID'],
+    ['multi-file zip missing SKILL.md', [
+      { name: 'a.md', data: 'one' },
+      { name: 'b.md', data: 'two' },
+    ], 'SKILL_MD_MISSING'],
+  ] as const)('rejects malicious or malformed .zip (%s)', (_label, entries, expectedCode) => {
+    const zipPath = path.join(parent, 'unsafe.zip')
+    fs.writeFileSync(zipPath, buildZipArchive(entries))
+    expect(() => loadLocalWritingSkill({ kind: 'file', path: zipPath })).toThrowError(
+      new WritingSkillPackageError(expectedCode),
+    )
+  })
+
+  it('accepts a valid 0-byte deflated entry and a zipped Git repository with >800 hidden .git entries', () => {
+    const emptyDeflateZip = path.join(parent, 'empty-deflate.zip')
+    fs.writeFileSync(emptyDeflateZip, buildZipArchive([
+      { name: 'SKILL.md', method: 8, data: '---\nname: clean-zip\n---\nKeep scenes active.' },
+      { name: 'README.md', method: 8, data: '' },
+    ]))
+    const loadedEmpty = loadLocalWritingSkill({ kind: 'file', path: emptyDeflateZip })
+    expect(loadedEmpty.inspection.compatible).toBe(true)
+    expect(loadedEmpty.skippedFiles).toEqual(['README.md'])
+
+    const gitRepoZip = path.join(parent, 'git-repo.zip')
+    const gitEntries = Array.from({ length: 950 }, (_, index) => ({
+      name: `武侠仓库/.git/objects/aa/obj-${index}`,
+      method: 0 as const,
+      data: 'x',
+    }))
+    fs.writeFileSync(gitRepoZip, buildZipArchive([
+      ...gitEntries,
+      { name: '武侠仓库/references/', method: 0, data: '' },
+      { name: '武侠仓库/SKILL.md', data: '---\n名称：武侠仓库\n---\n遵循 references/武侠词表.md。' },
+      { name: '武侠仓库/references/武侠词表.md', data: '招式干脆。' },
+    ]))
+    const loadedRepo = loadLocalWritingSkill({ kind: 'file', path: gitRepoZip })
+    expect(loadedRepo.inspection).toMatchObject({
+      compatible: true,
+      metadata: { name: '武侠仓库' },
+      bundledFiles: ['references/武侠词表.md'],
+    })
+  })
+
+  it('normalizes macOS NFD filenames in listFolderFiles so bundled NFD files are not misreported in skippedFiles', () => {
+    const nfdFolder = path.join(parent, 'nfd-folder')
+    fs.mkdirSync(path.join(nfdFolder, 'references'), { recursive: true })
+    fs.writeFileSync(path.join(nfdFolder, 'SKILL.md'), '---\nname: nfd-skill\n---\nFollow references/\u00e9clair.md.', 'utf8')
+    fs.writeFileSync(path.join(nfdFolder, 'references', 'e\u0301clair.md'), 'Crisp pastry prose.', 'utf8')
+    fs.writeFileSync(path.join(nfdFolder, 'n\u0303ote.md'), 'Unreferenced note.', 'utf8')
+
+    const loaded = loadLocalWritingSkill({ kind: 'folder', path: nfdFolder })
+    expect(loaded.inspection).toMatchObject({
+      compatible: true,
+      bundledFiles: ['references/\u00e9clair.md'],
+    })
+    expect(loaded.skippedFiles).toEqual(['\u00f1ote.md'])
+  })
+
+  it('reads an installed skill bundle manifest containing Chinese reference file paths', () => {
+    const skillDir = path.join(parent, '金庸武侠-古风润色')
+    fs.mkdirSync(path.join(skillDir, 'references'), { recursive: true })
+    const files = [{ path: 'references/武侠词表.md', content: '刀剑招式宜精炼。' }]
+    fs.writeFileSync(path.join(skillDir, 'references', '武侠词表.md'), files[0].content, 'utf8')
+    fs.writeFileSync(path.join(skillDir, WRITING_SKILL_BUNDLE_MANIFEST), writingSkillBundleManifest(files), 'utf8')
+
+    const bundle = readInstalledWritingSkillBundle(relative => readInstalledSkillFile(skillDir, relative))
+    expect(bundle).toEqual({ status: 'intact', files })
+  })
+
+  it('enforces MAX_ZIP_ARCHIVE_BYTES via fstatSync and bounded fd reads even if the archive grows after stat', () => {
+    const oversizedZip = path.join(parent, 'oversized.zip')
+    fs.writeFileSync(oversizedZip, Buffer.alloc(MAX_ZIP_ARCHIVE_BYTES + 1024, 0x50))
+
+    expect(() => loadLocalWritingSkill({ kind: 'file', path: oversizedZip })).toThrowError(
+      new WritingSkillPackageError('FOLDER_TOO_LARGE'),
+    )
+
+    const realLstat = fs.lstatSync
+    const realFstat = fs.fstatSync
+    const realRead = fs.readSync
+    let totalReadBytes = 0
+    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((target: fs.PathLike, options?: fs.StatSyncOptions) => {
+      const stat = realLstat(target, options as never)
+      if (String(target) === oversizedZip) {
+        return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { size: 128 })
+      }
+      return stat
+    }) as typeof fs.lstatSync)
+    const fstatSpy = vi.spyOn(fs, 'fstatSync').mockImplementation(((fd: number, options?: fs.StatSyncOptions) => {
+      const stat = realFstat(fd, options as never)
+      return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { size: 128 })
+    }) as typeof fs.fstatSync)
+    const readSpy = vi.spyOn(fs, 'readSync').mockImplementation(((...args: Parameters<typeof fs.readSync>) => {
+      const count = realRead(...args)
+      totalReadBytes += count
+      return count
+    }) as typeof fs.readSync)
+
+    try {
+      expect(() => loadLocalWritingSkill({ kind: 'file', path: oversizedZip })).toThrowError(
+        new WritingSkillPackageError('FOLDER_TOO_LARGE'),
+      )
+      expect(totalReadBytes).toBe(MAX_ZIP_ARCHIVE_BYTES + 1)
+    } finally {
+      readSpy.mockRestore()
+      fstatSpy.mockRestore()
+      lstatSpy.mockRestore()
+    }
   })
 })

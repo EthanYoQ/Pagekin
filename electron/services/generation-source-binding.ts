@@ -10,6 +10,7 @@ import { isValidPromptTemplate } from '../../src/shared/prompt-template-validity
 import {
     inspectInstalledWritingSkill,
     isValidWritingSkillDirectoryName,
+    parseWritingSkillId,
     resolveUniqueLegacyFrontmatterMatch,
     WRITING_SKILL_STAGES,
     writingSkillSupportsLanguage,
@@ -560,58 +561,77 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
                 skills.push({ stage, identity: 'unbound', hash: hash('') });
                 continue;
             }
-            if (typeof id !== 'string' || !/^(builtin|user|project):[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id))
+            const parsedSkill = typeof id === 'string' ? parseWritingSkillId(id) : null;
+            if (!parsedSkill)
                 fail('GENERATION_SKILL_ID_INVALID');
-            const [scope, name] = id.split(':');
-            if (name === '.' || name === '..')
-                fail('GENERATION_SKILL_ID_INVALID');
-            let resolvedName = name;
+            const { source: scope, name } = parsedSkill;
+            let resolvedDirectoryName = name;
+            let resolvedIdentityName = name;
             let text: string | undefined;
+            const skillRoot = scope === 'project' ? deps.projectStorageRoot : deps.globalDataRoot;
             if (scope === 'builtin') {
                 text = deps.readBuiltinSkill?.(name, facts.language);
             } else {
-                const skillRoot = scope === 'project' ? deps.projectStorageRoot : deps.globalDataRoot;
                 text = observe(skillRoot, `skills/${name}/SKILL.md`, true)?.toString('utf8');
-                if (text === undefined) {
-                    const skillsDirectory = path.join(skillRoot, 'skills');
-                    if (fs.existsSync(skillsDirectory)) {
-                        const skillsInfo = fs.lstatSync(skillsDirectory);
-                        if (skillsInfo.isSymbolicLink() || !skillsInfo.isDirectory()) fail('GENERATION_ASSET_UNSAFE');
-                        const candidates: Array<{ directoryName: string; frontmatterName: string; raw: string }> = [];
-                        for (const entry of fs.readdirSync(skillsDirectory, { withFileTypes: true })) {
-                            if (entry.isSymbolicLink() || !entry.isDirectory() || !isValidWritingSkillDirectoryName(entry.name)) continue;
-                            let rawBytes: Buffer | null;
-                            try {
-                                rawBytes = observe(skillRoot, `skills/${entry.name}/SKILL.md`, true);
-                            } catch (error) {
-                                if (error instanceof Error && error.message === 'GENERATION_ASSET_UNSAFE') continue;
-                                throw error;
-                            }
-                            if (!rawBytes) continue;
-                            const rawText = rawBytes.toString('utf8');
-                            const metadataName = inspectInstalledWritingSkill(rawText, { status: 'none' }, entry.name).metadata.name;
-                            candidates.push({ directoryName: entry.name, frontmatterName: metadataName, raw: rawText });
+                const skillsDirectory = path.join(skillRoot, 'skills');
+                if (fs.existsSync(skillsDirectory)) {
+                    const skillsInfo = fs.lstatSync(skillsDirectory);
+                    if (skillsInfo.isSymbolicLink() || !skillsInfo.isDirectory()) fail('GENERATION_ASSET_UNSAFE');
+                    const entries = fs.readdirSync(skillsDirectory, { withFileTypes: true });
+                    const targetNfc = name.normalize('NFC');
+                    const normalizedMatches = entries.filter(entry => !entry.name.startsWith('.') && entry.name.normalize('NFC') === targetNfc);
+                    if (normalizedMatches.length > 1) {
+                        for (const match of normalizedMatches) {
+                            if (match.isSymbolicLink() || !match.isDirectory()) fail('GENERATION_ASSET_UNSAFE');
                         }
-                        const matched = resolveUniqueLegacyFrontmatterMatch(candidates, candidate => candidate.frontmatterName, name);
-                        if (matched.status === 'matched') {
-                            resolvedName = matched.item.directoryName;
-                            text = matched.item.raw;
+                        fail('GENERATION_SKILL_MISSING');
+                    }
+                    if (text === undefined) {
+                        if (normalizedMatches.length === 1) {
+                            const match = normalizedMatches[0];
+                            if (!match || match.isSymbolicLink() || !match.isDirectory()) fail('GENERATION_ASSET_UNSAFE');
+                            resolvedDirectoryName = match.name;
+                            resolvedIdentityName = match.name.normalize('NFC');
+                            text = observe(skillRoot, `skills/${match.name}/SKILL.md`, true)?.toString('utf8');
+                        } else {
+                            const candidates: Array<{ directoryName: string; normalizedDirName: string; frontmatterName: string; raw: string }> = [];
+                            for (const entry of entries) {
+                                const normalizedDirName = entry.name.normalize('NFC');
+                                if (entry.isSymbolicLink() || !entry.isDirectory() || entry.name.startsWith('.') || !isValidWritingSkillDirectoryName(normalizedDirName)) continue;
+                                let rawBytes: Buffer | null;
+                                try {
+                                    rawBytes = observe(skillRoot, `skills/${entry.name}/SKILL.md`, true);
+                                } catch (error) {
+                                    if (error instanceof Error && error.message === 'GENERATION_ASSET_UNSAFE') continue;
+                                    throw error;
+                                }
+                                if (!rawBytes) continue;
+                                const rawText = rawBytes.toString('utf8');
+                                const metadataName = inspectInstalledWritingSkill(rawText, { status: 'none' }, normalizedDirName).metadata.name;
+                                candidates.push({ directoryName: entry.name, normalizedDirName, frontmatterName: metadataName, raw: rawText });
+                            }
+                            const matched = resolveUniqueLegacyFrontmatterMatch(candidates, candidate => candidate.frontmatterName, name);
+                            if (matched.status === 'matched') {
+                                resolvedDirectoryName = matched.item.directoryName;
+                                resolvedIdentityName = matched.item.normalizedDirName;
+                                text = matched.item.raw;
+                            }
                         }
                     }
                 }
             }
             if (!text)
                 fail('GENERATION_SKILL_MISSING');
-            const bundle: InstalledWritingSkillBundle = scope === 'user'
-                ? readInstalledWritingSkillBundle(relative => observe(deps.globalDataRoot, `skills/${resolvedName}/${relative}`, true))
+            const bundle: InstalledWritingSkillBundle = scope === 'user' || scope === 'project'
+                ? readInstalledWritingSkillBundle(relative => observe(skillRoot, `skills/${resolvedDirectoryName}/${relative}`, true))
                 : { status: 'none' };
             if (bundle.status === 'damaged')
                 fail('GENERATION_SKILL_BUNDLE_DAMAGED');
-            const inspected = inspectInstalledWritingSkill(text, bundle, resolvedName);
+            const inspected = inspectInstalledWritingSkill(text, bundle, resolvedIdentityName);
             const bundled = bundle.status === 'intact' ? bundle.files.flatMap(file => [file.path, file.content]) : [];
             if (!inspected.compatible || !writingSkillSupportsLanguage(inspected.metadata.language, facts.language))
                 fail('GENERATION_SKILL_INCOMPATIBLE');
-            skills.push({ stage, identity: `${scope}:${resolvedName}`, hash: hash(bundled.length ? JSON.stringify([text, ...bundled]) : text) });
+            skills.push({ stage, identity: `${scope}:${resolvedIdentityName}`, hash: hash(bundled.length ? JSON.stringify([text, ...bundled]) : text) });
         }
     }
     for (const file of observed) {

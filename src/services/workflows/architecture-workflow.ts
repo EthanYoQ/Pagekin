@@ -197,6 +197,7 @@ export function createArchitectureWorkflow(
       ...(sel.includes('characters') ? [workflowResourceKey('character-roster')] : []),
     ],
     readResourceKeys: [workflowResourceKey('novel-config')],
+    skillStages: ['planning'],
     steps: finalSteps,
     onComplete: { mode: 'silent', message: text('故事架构已生成完成！前往侧边栏「故事架构」查看', 'Story architecture is ready. Open Story Architecture from the sidebar.') },
   }
@@ -222,6 +223,7 @@ export function createConfigGenerationWorkflow(params: ConfigGenerationWorkflowP
     projectPath: params.projectPath,
     projectSession,
     resourceKeys: [workflowResourceKey('novel-config')],
+    skillStages: ['planning'],
     steps: [
       {
         name: { key: 'config.fill' },
@@ -343,6 +345,7 @@ export async function migrateLegacyCharacterRoster(projectPath: string, options:
     projectPath,
     projectSession,
     resourceKeys: [workflowResourceKey('character-roster')],
+    withoutWritingSkills: true,
     steps: [{
       name: { key: 'cast.repair-legacy' },
       executor: async (_step, context, callbacks) => {

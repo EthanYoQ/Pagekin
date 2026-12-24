@@ -38,6 +38,7 @@ function setupScenario(options: {
   invoke.mockReset()
   invoke.mockImplementation(async (channel: string, target?: string, content?: string) => {
     if (channel === 'skills:list-user') return userSkills
+    if (channel === 'skills:list-project') return []
     if (channel === 'fs:list-dir') return []
     if (channel === 'fs:check-exists') return target === BINDING_FILE
     if (channel === 'fs:read-file' && target === BINDING_FILE) {
@@ -188,9 +189,9 @@ describe('skill settings broken bindings (#1419)', () => {
       locale: 'zh-CN',
       bindings: { drafting: 'user:bad-dir-skill' },
       userSkills: [{
-        name: 'bad dir',
-        baseDir: 'managed://skills/bad dir',
-        filePath: 'managed://skills/bad dir/SKILL.md',
+        name: 'bad  dir',
+        baseDir: 'managed://skills/bad  dir',
+        filePath: 'managed://skills/bad  dir/SKILL.md',
         content: '---\nname: bad-dir-skill\ndescription: Invalid directory\n---\nKeep prose concrete.',
       }],
     })

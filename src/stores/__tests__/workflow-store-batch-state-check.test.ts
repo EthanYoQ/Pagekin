@@ -32,7 +32,7 @@ beforeEach(() => {
   vi.stubGlobal('window', {
     aiNovelAPI: {
       invoke: vi.fn(async (channel: string) => {
-        if (channel === 'skills:list-user') return []
+        if (channel === 'skills:list-user' || channel === 'skills:list-project') return []
         if (channel === 'fs:check-exists') return false
         throw new Error(`unexpected ${channel}`)
       }),

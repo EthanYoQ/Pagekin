@@ -252,11 +252,11 @@ describe('workflow launch language seams', () => {
                 }
               case 'prompt:load-global':
                 return { templates: [], diagnostics: [] }
+              case 'skills:list-user':
+              case 'skills:list-project':
+                return []
               case 'fs:check-exists':
                 return false
-              case 'fs:list-dir':
-                if (args[0] === `${currentProject.path}/.ai-novel/skills`) return []
-                throw new Error(`Unexpected IPC channel: ${channel}`)
               case 'db:project-core-commit-generated':
                 expect((args[0] as { generationRunHandle: unknown }).generationRunHandle).toEqual(view?.handle)
                 persistedPremise = String((args[0] as { data: { premise?: string } }).data.premise ?? '')

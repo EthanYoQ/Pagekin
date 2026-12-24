@@ -32,6 +32,7 @@ const localInspection = {
 
 function ipcResult(channel: string) {
   if (channel === 'skills:list-user') return []
+  if (channel === 'skills:list-project') return []
   if (channel === 'fs:list-dir') return []
   if (channel === 'fs:check-exists') return false
   if (channel === 'fs:read-file') return { success: false, content: '', error: 'missing' }
@@ -257,7 +258,7 @@ describe('writing skill settings', () => {
   it('keeps builtin skills listed and shows the error when the project skill folder cannot be checked (#964)', async () => {
     await act(async () => root?.unmount())
     invoke.mockImplementation(async (channel: string) => {
-      if (channel === 'fs:check-exists') throw new Error('PROJECT_FILE_READ_FAILED')
+      if (channel === 'skills:list-project') throw new Error('PROJECT_FILE_READ_FAILED')
       return ipcResult(channel)
     })
     root = createRoot(container!)
@@ -272,6 +273,7 @@ describe('writing skill settings', () => {
   it('removes the project binding of a user skill uninstalled after the first load failed', async () => {
     await act(async () => root?.unmount())
     const bindingFile = 'C:/novels/skill-project/.ai-novel/writing-skills.json'
+    let failFirstProjectList = true
     invoke.mockClear()
     invoke.mockImplementation(async (channel: string, target?: string) => {
       if (channel === 'skills:list-user') return [{
@@ -280,10 +282,14 @@ describe('writing skill settings', () => {
         filePath: 'managed://skills/scene-voice/SKILL.md',
         content: '---\nname: scene-voice\ndescription: Keep a steady narrative voice\n---\nKeep the voice steady.',
       }]
-      if (channel === 'fs:check-exists') {
-        if (target === bindingFile) return true
-        throw new Error('PROJECT_FILE_READ_FAILED')
+      if (channel === 'skills:list-project') {
+        if (failFirstProjectList) {
+          failFirstProjectList = false
+          throw new Error('PROJECT_FILE_READ_FAILED')
+        }
+        return []
       }
+      if (channel === 'fs:check-exists') return target === bindingFile
       if (channel === 'fs:read-file' && target === bindingFile) {
         return { success: true, content: JSON.stringify({ version: 1, bindings: { refinement: 'user:scene-voice' } }) }
       }

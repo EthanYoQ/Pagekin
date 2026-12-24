@@ -46,7 +46,7 @@ export interface BatchChapterWorkflowParams {
   resumeBatchId?: string
 }
 
-export interface BatchChapterWorkflowDefinition extends WorkflowDefinition {
+export type BatchChapterWorkflowDefinition = WorkflowDefinition & {
   generationModelId: string
   chapterWordsTarget: number
   completionMode: BatchChapterCompletionMode
@@ -464,6 +464,7 @@ export function createBatchChapterWorkflow(params: BatchChapterWorkflowParams): 
       workflowResourceKey('blueprints'),
     ],
     completionMode,
+    skillStages: ['drafting'],
     backgroundNotice: { stage: 'batch', startChapter: startChapterNumber, endChapter: endChapterNumber },
     uiLocale,
     title: localeText(uiLocale, `${modeZh} · ${rangeZh}`, `${modeEn} · ${rangeEn}`),

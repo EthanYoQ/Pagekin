@@ -58,7 +58,7 @@ it.each(['arch', 'world'])('%s恢复原运行经过实际launcher确认门，批
  invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
   if (channel === 'legacy-roster:read-source') return source
   if (channel === 'legacy-roster:stage') return batch
-  if (channel === 'skills:list-user') return []
+  if (channel === 'skills:list-user' || channel === 'skills:list-project') return []
   if (channel === 'character-proposal:approve') return { batch: { ...batch, status: 'approved' } }
   return original(channel, ...args)
  })
@@ -81,7 +81,7 @@ it.each(['arch', 'world'])('%s只有明确重新开始才新begin，原read无�
   if (channel === 'legacy-roster:read-source') return source
   if (channel === 'legacy-roster:begin') { stored = { ...stored, sourceStatus: 'current', artifact }; return stored }
   if (channel === 'legacy-roster:stage') return batch
-  if (channel === 'skills:list-user') return []
+  if (channel === 'skills:list-user' || channel === 'skills:list-project') return []
   return original(channel, ...args)
  })
  await act(async () => root.render(entry === 'arch' ? <ArchFileViewer tabId="角色" filePath="ai-novel://core/characters" projectKey={session.projectPath} content="" savedContent="" /> : <StageArchitecture projectKey={session.projectPath} />))

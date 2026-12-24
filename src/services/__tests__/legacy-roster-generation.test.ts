@@ -58,7 +58,7 @@ it('实际launcher暂停等待明确确认，stage不等于正式完成', async 
   if (channel === 'legacy-roster:read-source') return source
   if (channel === 'legacy-roster:read') return stored
   if (channel === 'legacy-roster:stage') return batch
-  if (channel === 'skills:list-user') return []
+  if (channel === 'skills:list-user' || channel === 'skills:list-project') return []
   if (channel === 'fs:check-exists') return false
   throw new Error(channel)
  }); install(invoke)
@@ -73,7 +73,7 @@ it('launcher既有卡模式被改变时拒绝改为模型流程', async () => {
  let reads = 0
  const invoke = vi.fn(async (channel: string) => {
   if (channel === 'legacy-roster:read-source') return ++reads === 1 ? { ...source, snapshot: { ...source.snapshot, migrationState: 'legacy_cards_preserved' } } : source
-  if (channel === 'skills:list-user') return []
+  if (channel === 'skills:list-user' || channel === 'skills:list-project') return []
   if (channel === 'fs:check-exists') return false
   throw new Error(channel)
  }); install(invoke)

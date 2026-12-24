@@ -315,6 +315,7 @@ export function createDirectoryWorkflow(
       workflowResourceKey('novel-config'),
       workflowResourceKey('architecture'),
     ],
+    skillStages: ['planning'],
     steps: [
       {
         name: { key: 'blueprints.read-architecture' },

@@ -90,7 +90,7 @@ async function reviewFailureReason(code: ReceiptCode, diagnostics: GenerationTra
   vi.stubGlobal('window', { aiNovelAPI: { on: vi.fn(() => () => {}), once: vi.fn(), invoke: vi.fn(async (channel: string, ...args: unknown[]) => {
     if (channel === 'prompt:load-global') return { templates: [], diagnostics: [] }
     if (channel === 'fs:check-exists') return false
-    if (channel === 'skills:list-user') return []
+    if (channel === 'skills:list-user' || channel === 'skills:list-project') return []
     return fixture.invoke(channel, ...args)
   }) } })
   useLocaleStore.setState({ interfaceLocale: locale, locale })

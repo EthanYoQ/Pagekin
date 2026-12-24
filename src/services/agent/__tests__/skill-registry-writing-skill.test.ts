@@ -44,6 +44,12 @@ describe('writing skill registry identity and tool exposure', () => {
     const skill = skillRegistry.getById('user:scene-voice')
     expect(skill?.writingSkill).toMatchObject({ compatible: true, bundledFiles: ['references/voice.md'] })
     expect(skill?.content).toContain('Stay in close third person.')
+    expect((skill as unknown as { rawMarkdown?: string })?.rawMarkdown).toBe(
+      '---\nname: scene-voice\ndescription: Voice\n---\nFollow references/voice.md.',
+    )
+    expect((skill as unknown as { bundledFiles?: unknown })?.bundledFiles).toEqual([
+      { path: 'references/voice.md', content: 'Stay in close third person.' },
+    ])
   })
 
   it('lists a user skill whose installed reference files were damaged as unbindable', async () => {
@@ -153,36 +159,59 @@ describe('writing skill registry identity and tool exposure', () => {
     expect(skillRegistry.getById('user:foo-alt')).toBeUndefined()
   })
 
-  it('marks external skills with invalid directory names incompatible without forming bindable ids', async () => {
+  it('forms bindable ids for Chinese and single-space directory names while marking unsafe directory names incompatible', async () => {
     invoke.mockResolvedValue([
       {
         name: '中文技能',
         baseDir: 'managed://skills/中文技能',
         filePath: 'managed://skills/中文技能/SKILL.md',
-        content: '---\nname: valid-frontmatter\ndescription: Non-ASCII folder\nstage: drafting\n---\nKeep action concrete.',
+        content: '---\n名称：金庸武侠：古风润色\n描述：中文目录技能\n阶段：写作\n---\n保持动作具象。',
       },
       {
         name: 'my skill',
         baseDir: 'managed://skills/my skill',
         filePath: 'managed://skills/my skill/SKILL.md',
-        content: '---\nname: space-folder\ndescription: Spaced folder\nstage: drafting\n---\nKeep action concrete.',
+        content: '---\nname: space-folder\ndescription: Single-space folder\nstage: drafting\n---\nKeep action concrete.',
+      },
+      {
+        name: '.hidden-skill',
+        baseDir: 'managed://skills/.hidden-skill',
+        filePath: 'managed://skills/.hidden-skill/SKILL.md',
+        content: '---\nname: hidden-frontmatter\ndescription: Leading dot\nstage: drafting\n---\nKeep action concrete.',
+      },
+      {
+        name: 'bad  dir',
+        baseDir: 'managed://skills/bad  dir',
+        filePath: 'managed://skills/bad  dir/SKILL.md',
+        content: '---\nname: double-space\ndescription: Consecutive spaces\nstage: drafting\n---\nKeep action concrete.',
       },
     ])
 
     const { skillRegistry } = await import('../skill-registry')
     await skillRegistry.loadAll()
 
+    expect(skillRegistry.getById('user:中文技能')).toMatchObject({
+      directoryName: '中文技能',
+      skillId: 'user:中文技能',
+      metadata: { name: '金庸武侠：古风润色' },
+      writingSkill: { compatible: true, reasons: [] },
+    })
+    expect(skillRegistry.getById('user:my skill')).toMatchObject({
+      directoryName: 'my skill',
+      skillId: 'user:my skill',
+      writingSkill: { compatible: true, reasons: [] },
+    })
+
     const userSkills = skillRegistry.listBySource('user')
-    expect(userSkills).toHaveLength(2)
-    for (const dir of ['中文技能', 'my skill']) {
+    for (const dir of ['.hidden-skill', 'bad  dir']) {
       const skill = userSkills.find(entry => entry.directoryName === dir)
       expect(skill, dir).toBeDefined()
       expect(skill?.writingSkill.compatible).toBe(false)
       expect(skill?.writingSkill.reasons).toContain('invalid-directory-name')
       expect(skill?.skillId).not.toMatch(/^(?:builtin|user|project):/u)
     }
-    expect(skillRegistry.getById('user:valid-frontmatter')).toBeUndefined()
-    expect(skillRegistry.getById('user:space-folder')).toBeUndefined()
+    expect(skillRegistry.getById('user:hidden-frontmatter')).toBeUndefined()
+    expect(skillRegistry.getById('user:double-space')).toBeUndefined()
   })
 
 })

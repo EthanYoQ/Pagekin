@@ -172,7 +172,7 @@ function installIpc() {
     if (channel === 'generation:list-directory-progress') return { progress: [], diagnostics: [] }
     if (channel === 'thread:list') return []
     if (channel === 'db:post-process-read') return null
-    if (channel === 'skills:list-user') return []
+    if (channel === 'skills:list-user' || channel === 'skills:list-project') return []
     if (channel === 'fs:check-exists') return false
     throw new Error(`unexpected IPC ${channel}`)
   })

@@ -23,7 +23,8 @@ function stubIpc(failing: Set<'kb_import' | 'chapter_notes' | 'character_cards'>
   const created: Array<{ key: string; label: string; critical: boolean }> = []
   invoke = vi.fn(async (channel: string, ...args: unknown[]) => {
     switch (channel) {
-      case 'skills:list-user': return []
+      case 'skills:list-user':
+      case 'skills:list-project': return []
       case 'fs:check-exists': return false
       case 'prompt:load-global': return { templates: [], diagnostics: [] }
       case 'window:notify-stage': return { shown: true }

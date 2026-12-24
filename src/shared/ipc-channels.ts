@@ -787,32 +787,114 @@ export interface AppPromptLoadReceipt {
   diagnostics: PromptLoadDiagnostic[]
 }
 
+export interface InstalledWritingSkillEntry {
+  name: string
+  content: string
+  baseDir: string
+  filePath: string
+  bundle: import('./writing-skills').InstalledWritingSkillBundle
+  bundledFiles?: import('./writing-skills').WritingSkillBundledFile[]
+}
+
+export interface PickLocalWritingSkillResult {
+  success: boolean
+  cancelled?: boolean
+  inspection?: import('./writing-skills').LocalWritingSkillInspection
+  failure?: Failure
+}
+
+export type WritingSkillScopeTarget =
+  | {
+      scope?: 'user'
+      projectPath?: undefined
+      projectSession?: undefined
+    }
+  | {
+      scope: 'project'
+      projectPath: string
+      projectSession: ProjectSessionContext
+    }
+
+export type InstallWritingSkillOptions = WritingSkillScopeTarget
+
+export type CustomWritingSkillTarget =
+  | {
+      scope: 'user'
+      projectPath?: undefined
+      projectSession?: undefined
+    }
+  | {
+      scope: 'project'
+      projectPath: string
+      projectSession: ProjectSessionContext
+    }
+
+export type CustomWritingSkillSaveMode =
+  | {
+      overwrite: true
+      directoryName: string
+      deduplicateDirectoryName?: false
+    }
+  | {
+      overwrite?: false
+      directoryName: string
+      deduplicateDirectoryName?: false
+    }
+  | {
+      overwrite?: false
+      directoryName?: undefined
+      deduplicateDirectoryName?: boolean
+    }
+
+export type SaveCustomWritingSkillRequest = CustomWritingSkillTarget & CustomWritingSkillSaveMode & {
+  markdown: string
+  bundledFiles?: import('./writing-skills').WritingSkillBundledFile[]
+}
+
+export interface UninstallProjectWritingSkillRequest {
+  name: string
+  projectPath: string
+  projectSession: ProjectSessionContext
+}
+
 export interface AppDataChannels {
   'prompt:load-global': { args: []; return: AppPromptLoadReceipt }
   'prompt:save-global': { args: [template: AppPromptTemplate]; return: { success: boolean; failure?: Failure } }
   'prompt:delete-global': { args: [key: string, writingLanguage: WritingLanguage]; return: { success: boolean; failure?: Failure } }
   'skills:list-user': {
     args: []
-    return: Array<{ name: string; content: string; baseDir: string; filePath: string; bundle: import('./writing-skills').InstalledWritingSkillBundle }>
+    return: InstalledWritingSkillEntry[]
+  }
+  'skills:list-project': {
+    args: [projectPath: string, projectSession?: ProjectSessionContext]
+    return: InstalledWritingSkillEntry[]
   }
   'skills:inspect-github': {
     args: [sourceUrl: string]
     return: { success: boolean; inspection?: import('./writing-skills').RemoteWritingSkillInspection; failure?: Failure }
   }
   'skills:install-github': {
-    args: [sourceUrl: string]
+    args: [sourceUrl: string, options?: InstallWritingSkillOptions]
     return: { success: boolean; skill?: import('./writing-skills').InstalledWritingSkill; failure?: Failure }
   }
   'skills:pick-local': {
     args: [kind: import('./writing-skills').LocalWritingSkillSourceKind]
-    return: { success: boolean; cancelled?: boolean; inspection?: import('./writing-skills').LocalWritingSkillInspection; failure?: Failure }
+    return: PickLocalWritingSkillResult
   }
   'skills:install-local': {
-    args: [candidateId: string]
+    args: [candidateId: string, options?: InstallWritingSkillOptions]
+    return: { success: boolean; skill?: import('./writing-skills').InstalledWritingSkill; failure?: Failure }
+  }
+  'skills:save-custom': {
+    args: [request: SaveCustomWritingSkillRequest]
     return: { success: boolean; skill?: import('./writing-skills').InstalledWritingSkill; failure?: Failure }
   }
   'skills:uninstall-user': {
     args: [name: string]
+    return: { success: boolean; failure?: Failure }
+  }
+  'skills:uninstall-project': {
+    args: [request: UninstallProjectWritingSkillRequest]
     return: { success: boolean; failure?: Failure }
   }
 }

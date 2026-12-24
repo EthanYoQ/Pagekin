@@ -533,7 +533,7 @@ describe('batch-chapter-workflow 写稿与自动定稿双阶段 ROOT_BUDGET_EXHA
     const invoke = vi.fn(async (channel: string, ...args: unknown[]): Promise<unknown> => {
       if (channel === 'fs:check-exists') return false
       if (channel === 'fs:list-dir') return []
-      if (channel === 'skills:list-user') return []
+      if (channel === 'skills:list-user' || channel === 'skills:list-project') return []
       if (channel === 'window:notify-stage') return { shown: false }
       if (channel === 'prompt:load-global') return { templates: [], diagnostics: [] }
       if (channel === 'db:project-core-get') return { premise: '前提', charactersArch: '', worldbuilding: '', synopsis: '' }

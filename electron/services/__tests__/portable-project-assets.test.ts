@@ -46,9 +46,17 @@ describe('production portable project assets', () => {
     const f = fixture()
     fs.mkdirSync(path.join(f.storage, 'prompts'))
     fs.mkdirSync(path.join(f.storage, 'skills', '作者'), { recursive: true })
+    fs.mkdirSync(path.join(f.storage, 'skills', '金庸武侠-古风润色', 'references'), { recursive: true })
+    fs.mkdirSync(path.join(f.storage, 'skills', '.staging-crash-leftover'), { recursive: true })
+    fs.mkdirSync(path.join(f.storage, 'skills', '.backup-crash-leftover'), { recursive: true })
     fs.mkdirSync(path.join(f.storage, 'avatars', 'ignored'), { recursive: true })
     fs.writeFileSync(path.join(f.storage, 'prompts', '章节.json'), '{"提示":"保持雨夜"}')
     fs.writeFileSync(path.join(f.storage, 'skills', '作者', 'SKILL.md'), '保留作者语气。')
+    fs.writeFileSync(path.join(f.storage, 'skills', '金庸武侠-古风润色', '.pagekin-bundle.json'), '{"version":1,"files":[]}\n')
+    fs.writeFileSync(path.join(f.storage, 'skills', '金庸武侠-古风润色', 'SKILL.md'), '保持江湖气度。')
+    fs.writeFileSync(path.join(f.storage, 'skills', '金庸武侠-古风润色', 'references', '武侠词表.md'), '刀剑招式短促有力。')
+    fs.writeFileSync(path.join(f.storage, 'skills', '.staging-crash-leftover', 'SKILL.md'), '崩溃残留暂存目录不应进入便携包。')
+    fs.writeFileSync(path.join(f.storage, 'skills', '.backup-crash-leftover', 'SKILL.md'), '崩溃残留备份目录不应进入便携包。')
     fs.writeFileSync(path.join(f.storage, 'writing-skills.json'), '{"version":1}')
     fs.writeFileSync(path.join(f.storage, 'partial_arch.json'), '{"候选":"未采用"}')
     fs.writeFileSync(path.join(f.storage, 'avatars', 'ignored', 'avatar.png'), 'avatar')
@@ -63,7 +71,13 @@ describe('production portable project assets', () => {
     })
 
     expect(snapshot.files.map(file => file.archivePath)).toEqual([
-      'partial_arch.json', 'prompts/章节.json', 'skills/作者/SKILL.md', 'writing-skills.json',
+      'partial_arch.json',
+      'prompts/章节.json',
+      'skills/作者/SKILL.md',
+      'skills/金庸武侠-古风润色/.pagekin-bundle.json',
+      'skills/金庸武侠-古风润色/SKILL.md',
+      'skills/金庸武侠-古风润色/references/武侠词表.md',
+      'writing-skills.json',
       PORTABLE_KNOWLEDGE_SOURCE_PATH,
     ])
     expect(snapshot.files.some(file => file.archivePath.includes('avatar') || file.archivePath.includes('lancedb'))).toBe(false)

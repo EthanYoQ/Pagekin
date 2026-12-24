@@ -29,6 +29,7 @@ export async function createReviewRevisionRecoveryWorkflow(projectSession: Proje
   return { type: 'chapter_creation', title: runStepName(frozen.uiLocale, name), projectPath: session.projectPath, projectSession: session,
     generationModelId: recovery.modelId, uiLocale: frozen.uiLocale,
     resourceKeys: [workflowResourceKey('chapter', source.chapterNumber)],
+    skillStages: [frozen.operation === 'review-chapter' ? 'review' : 'refinement'],
     backgroundNotice: { stage: frozen.operation === 'review-chapter' ? 'review' : 'revise', chapterNumber: source.chapterNumber },
     ...(followUpCycleId ? { followUpCycleId } : {}),
     steps: [{ name,

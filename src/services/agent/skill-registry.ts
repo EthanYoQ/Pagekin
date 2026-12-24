@@ -1,10 +1,8 @@
-import { getBuiltinWritingSkills } from '../../shared/builtin-writing-skills'
-import { CANONICAL_PROJECT_DIRECTORY } from '../../shared/project-format'
-
+import { getBuiltinWritingSkills, readBuiltinWritingSkill } from '../../shared/builtin-writing-skills'
 import { ipc } from '../ipc-client'
 import { ignoreFailure } from '../../shared/ignore-failure'
 import { useProjectStore } from '../../stores/project-store'
-import type { ProjectSessionContext } from '../../shared/ipc-channels'
+import type { InstalledWritingSkillEntry, ProjectSessionContext } from '../../shared/ipc-channels'
 import {
   projectSessionContextFromProject,
   sameProjectSessionContext,
@@ -15,6 +13,7 @@ import {
   inspectWritingSkillMarkdown,
   isValidWritingSkillDirectoryName,
   type InstalledWritingSkillBundle,
+  type WritingSkillBundledFile,
   type WritingSkillInspection,
   type WritingSkillSource,
 } from '../../shared/writing-skills'
@@ -36,6 +35,8 @@ export interface LoadedSkill {
   metadata: SkillMetadata
   directoryName: string
   content: string
+  readonly rawMarkdown: string
+  readonly bundledFiles: readonly WritingSkillBundledFile[]
   source: SkillSource
   baseDir: string
   filePath: string
@@ -45,13 +46,24 @@ export interface LoadedSkill {
   localizedContent?: Partial<Record<WritingLanguage, string>>
 }
 
-function isMissingProjectSkillDirectory(error: unknown): boolean {
-  const code = error && typeof error === 'object' && 'code' in error
-    ? error.code
-    : undefined
-  if (code === 'ENOENT' || code === 'SECURE_FS_NOT_FOUND') return true
-  const message = error instanceof Error ? error.message : ''
-  return /(?:^|:\s)(?:SECURE_FS_NOT_FOUND|PROJECT_FILE_NOT_FOUND$|ENOENT: no such file or directory(?:,|$))/.test(message)
+const EMPTY_BUNDLED_FILES: readonly WritingSkillBundledFile[] = Object.freeze([])
+
+function currentProjectSession(): ProjectSessionContext | null {
+  return projectSessionContextFromProject(useProjectStore.getState().currentProject)
+}
+
+function sameNullableProjectSession(
+  left: ProjectSessionContext | null,
+  right: ProjectSessionContext | null,
+): boolean {
+  if (left === null && right === null) return true
+  return sameProjectSessionContext(left, right)
+}
+
+function bundleFromEntry(entry: InstalledWritingSkillEntry): InstalledWritingSkillBundle {
+  if (entry.bundle) return entry.bundle
+  if (entry.bundledFiles) return { status: 'intact', files: entry.bundledFiles }
+  return { status: 'none' }
 }
 
 class SkillRegistryImpl {
@@ -87,7 +99,15 @@ class SkillRegistryImpl {
     await ignoreFailure('user skills unavailable', async () => {
       const entries = await ipc.invoke('skills:list-user')
       for (const entry of entries) {
-        const skill = parseSkillMd(entry.content, entry.name, 'user', entry.baseDir, entry.filePath, undefined, entry.bundle)
+        const skill = parseSkillMd(
+          entry.content,
+          entry.name,
+          'user',
+          entry.baseDir,
+          entry.filePath,
+          undefined,
+          bundleFromEntry(entry),
+        )
         target.set(skill.skillId, skill)
         count++
       }
@@ -96,81 +116,30 @@ class SkillRegistryImpl {
   }
 
   private async loadProjectSkills(
-    dir: string,
     projectPath: string,
     projectSession: ProjectSessionContext,
     target: Map<string, LoadedSkill>,
   ): Promise<number> {
-    let count = 0
-    const exists = await ipc.invokeWithProjectSession(
-      projectSession,
-      'fs:check-exists',
-      dir,
-      projectPath,
-    )
-    if (
-      !sameProjectSessionContext(
-        projectSession,
-        projectSessionContextFromProject(useProjectStore.getState().currentProject),
-      )
-    ) return count
-    if (!exists) return count
-
-    let entries
-    try {
-      entries = await ipc.invokeWithProjectSession(
-        projectSession,
-        'fs:list-dir',
-        dir,
-        projectPath,
-      )
-    } catch (error) {
-      if (isMissingProjectSkillDirectory(error)) return count
-      throw error
+    const entries = await ipc.listProjectWritingSkills(projectPath, projectSession)
+    if (!sameProjectSessionContext(projectSession, currentProjectSession())) {
+      return 0
     }
-    if (
-      !sameProjectSessionContext(
-        projectSession,
-        projectSessionContextFromProject(useProjectStore.getState().currentProject),
-      )
-    ) return count
+    let count = 0
     for (const entry of entries) {
-      if (
-        !sameProjectSessionContext(
-          projectSession,
-          projectSessionContextFromProject(useProjectStore.getState().currentProject),
-        )
-      ) return count
-      if (!entry.isDir) continue
-
-      const skillFile = `${entry.path}/SKILL.md`
-      const outcome = await ignoreFailure(`project skill unavailable: ${skillFile}`, async () => {
-        const result = await ipc.invokeWithProjectSession(
-          projectSession,
-          'fs:read-file',
-          skillFile,
-          projectPath,
-        )
-        if (
-          !sameProjectSessionContext(
-            projectSession,
-            projectSessionContextFromProject(useProjectStore.getState().currentProject),
-          )
-        ) return 'project-changed'
-        if (!result.success) return
-
-        const skill = parseSkillMd(
-          result.content,
-          entry.name,
-          'project',
-          entry.path,
-          skillFile,
-          projectSession,
-        )
-        target.set(skill.skillId, skill)
-        count++
-      })
-      if (outcome === 'project-changed') return count
+      if (!sameProjectSessionContext(projectSession, currentProjectSession())) {
+        return count
+      }
+      const skill = parseSkillMd(
+        entry.content,
+        entry.name,
+        'project',
+        entry.baseDir,
+        entry.filePath,
+        projectSession,
+        bundleFromEntry(entry),
+      )
+      target.set(skill.skillId, skill)
+      count++
     }
     return count
   }
@@ -182,9 +151,7 @@ class SkillRegistryImpl {
   }
 
   private async loadAllAtomic(): Promise<void> {
-    const projectSession = projectSessionContextFromProject(
-      useProjectStore.getState().currentProject,
-    )
+    const expectedContext = currentProjectSession()
     const staged = new Map<string, LoadedSkill>()
 
     registerBuiltinSkills({ register: skill => staged.set(skill.skillId, skill) })
@@ -196,25 +163,33 @@ class SkillRegistryImpl {
 
     if (
       ipc.isElectron
-      && projectSession
-      && sameProjectSessionContext(
-        projectSession,
-        projectSessionContextFromProject(useProjectStore.getState().currentProject),
-      )
+      && expectedContext
+      && sameProjectSessionContext(expectedContext, currentProjectSession())
     ) {
-      const projectSkillsDir = `${projectSession.projectPath}/${CANONICAL_PROJECT_DIRECTORY}/skills`
       const projectCount = await this.loadProjectSkills(
-        projectSkillsDir,
-        projectSession.projectPath,
-        projectSession,
+        expectedContext.projectPath,
+        expectedContext,
         staged,
       ).catch((error: unknown) => {
-        this.skills = staged
+        if (sameProjectSessionContext(expectedContext, currentProjectSession())) {
+          this.skills = staged
+        }
         throw error
       })
       if (projectCount > 0) {
         console.log(`[Skills] 加载了 ${projectCount} 个项目 Skill`)
       }
+    }
+
+    if (!sameNullableProjectSession(currentProjectSession(), expectedContext)) {
+      if (this.skills.size === 0) {
+        const nonProject = new Map<string, LoadedSkill>()
+        for (const [id, skill] of staged) {
+          if (skill.source !== 'project') nonProject.set(id, skill)
+        }
+        this.skills = nonProject
+      }
+      return
     }
 
     this.skills = staged
@@ -258,11 +233,16 @@ export function parseSkillMd(
   const skillId = validDirectoryName
     ? `${source}:${directoryName}`
     : `invalid:${source}:${encodeURIComponent(directoryName)}`
+  const bundledFiles = bundle.status === 'intact' && bundle.files.length > 0
+    ? Object.freeze(bundle.files.map(file => Object.freeze({ path: file.path, content: file.content })))
+    : EMPTY_BUNDLED_FILES
 
   return {
     metadata,
     directoryName,
     content: writingSkill.content,
+    rawMarkdown: raw,
+    bundledFiles,
     source,
     baseDir,
     filePath,
@@ -276,11 +256,15 @@ function registerBuiltinSkills(registry: Pick<SkillRegistryImpl, 'register'>): v
   const builtins = getBuiltinWritingSkills()
 
   for (const { metadata, content, writingSkill, localizedContent } of builtins) {
-    const inspected = writingSkill ?? inspectWritingSkillMarkdown(`---\nname: ${metadata.name}\ndescription: ${metadata.description}\n---\n${content}`)
+    const rawMarkdown = readBuiltinWritingSkill(metadata.name, 'zh-CN')
+      ?? `---\nname: ${metadata.name}\ndescription: ${metadata.description}\n---\n${content}`
+    const inspected = writingSkill ?? inspectWritingSkillMarkdown(rawMarkdown)
     registry.register({
       metadata,
       directoryName: metadata.name,
       content,
+      rawMarkdown,
+      bundledFiles: EMPTY_BUNDLED_FILES,
       source: 'builtin',
       baseDir: '',
       filePath: `builtin://${metadata.name}`,

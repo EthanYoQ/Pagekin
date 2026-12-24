@@ -18,7 +18,7 @@ it('预算不足时，运行记录说明请求未发出，失败面板仍显示�
   const projectSession = { projectPath, projectId: 'novel', leaseId: 'lease' }
   useProjectStore.setState({ currentProject: { id: 'novel', path: projectPath, sessionLease: 'lease', novelConfig: {} } as never })
   vi.stubGlobal('window', { aiNovelAPI: { invoke: async (channel: string) => {
-    if (channel === 'skills:list-user') return []
+    if (channel === 'skills:list-user' || channel === 'skills:list-project') return []
     if (channel === 'fs:check-exists') return false
     throw new Error(channel)
   }, on: vi.fn(() => () => {}) } })

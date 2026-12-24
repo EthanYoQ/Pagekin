@@ -696,7 +696,7 @@ describe('作者在一批参照章节导入途中取消（#587）', () => {
         default: throw new Error(`测试未配置桌面调用：${channel}`)
       }
     })
-    vi.stubGlobal('window', { aiNovelAPI: { invoke: vi.fn(async (channel: string) => channel === 'skills:list-user' ? [] : false), on: vi.fn(() => () => {}), once: vi.fn() } })
+    vi.stubGlobal('window', { aiNovelAPI: { invoke: vi.fn(async (channel: string) => (channel === 'skills:list-user' || channel === 'skills:list-project') ? [] : false), on: vi.fn(() => () => {}), once: vi.fn() } })
     useWorkflowStore.setState({ activeRuns: [], history: [], globalLogs: [], waitingRuns: {} })
     try {
       await useWorkflowStore.getState().startWorkflow(createImportWorkflow({ projectPath: session.projectPath, projectSession: session, run: snapshot, executionOwner }))

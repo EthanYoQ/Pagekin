@@ -1,8 +1,13 @@
-import { ipcRenderer, contextBridge, webFrame } from 'electron'
+import { ipcRenderer, contextBridge, webFrame, webUtils } from 'electron'
 import type { AiNovelAPI } from '../src/shared/desktop-api'
+
+const INTERNAL_ONLY_INVOKE_CHANNELS = new Set(['skills:inspect-dropped-path'])
 
 contextBridge.exposeInMainWorld('aiNovelAPI', {
   invoke: (channel: string, ...args: unknown[]) => {
+    if (INTERNAL_ONLY_INVOKE_CHANNELS.has(channel)) {
+      return Promise.reject(new Error(`Channel ${channel} cannot be invoked directly`))
+    }
     return ipcRenderer.invoke(channel, ...args)
   },
 
@@ -30,5 +35,16 @@ contextBridge.exposeInMainWorld('aiNovelAPI', {
   },
   getZoomLevel: () => {
     return webFrame.getZoomLevel()
-  }
+  },
+  inspectDroppedWritingSkill: (file: File) => {
+    let targetPath = ''
+    if (typeof File !== 'undefined' && file instanceof File) {
+      try {
+        targetPath = webUtils.getPathForFile(file)
+      } catch {
+        targetPath = ''
+      }
+    }
+    return ipcRenderer.invoke('skills:inspect-dropped-path', targetPath)
+  },
 } satisfies AiNovelAPI)

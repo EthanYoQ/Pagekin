@@ -1,17 +1,36 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
+import { ignoreFailureSync } from '../../src/shared/ignore-failure'
 import {
+  canonicalWritingSkillPathKey,
+  createWritingSkillPathCollisionSet,
   inspectLocalWritingSkill,
-  MAX_WRITING_SKILL_BUNDLED_FILES,
   MAX_WRITING_SKILL_BYTES,
+  parseWritingSkillBundleManifest,
+  WRITING_SKILL_BUNDLE_MANIFEST,
   WRITING_SKILL_TEXT_EXTENSIONS,
   type InstalledWritingSkillBundle,
   type LocalWritingSkillSourceKind,
   type WritingSkillBundledFile,
   type WritingSkillPackageInspection,
 } from '../../src/shared/writing-skills'
+import {
+  extractSafeZipEntries,
+  MAX_ZIP_ARCHIVE_BYTES,
+  MAX_ZIP_ENTRY_BYTES,
+  MAX_ZIP_RAW_CENTRAL_DIRECTORY_ENTRIES,
+  MAX_ZIP_UNCOMPRESSED_BYTES,
+  SafeZipError,
+} from './safe-zip-reader'
 
+export {
+  MAX_ZIP_ARCHIVE_BYTES,
+  MAX_ZIP_ENTRY_BYTES,
+  MAX_ZIP_RAW_CENTRAL_DIRECTORY_ENTRIES,
+  MAX_ZIP_UNCOMPRESSED_BYTES,
+  WRITING_SKILL_BUNDLE_MANIFEST,
+}
 export const MAX_FOLDER_ENTRIES = 200
 export const MAX_FOLDER_DEPTH = 4
 
@@ -42,16 +61,36 @@ export interface LoadedWritingSkillPackage {
   contentSha256: string
 }
 
-function readTextFile(filePath: string): string | undefined {
-  const info = fs.lstatSync(filePath)
-  if (info.isSymbolicLink() || !info.isFile() || info.size > MAX_WRITING_SKILL_BYTES) return undefined
-  const bytes = fs.readFileSync(filePath)
-  if (bytes.length > MAX_WRITING_SKILL_BYTES || bytes.includes(0)) return undefined
+function decodeUtf8TextBytes(bytes: Uint8Array): string | undefined {
+  if (bytes.byteLength > MAX_WRITING_SKILL_BYTES || bytes.includes(0)) return undefined
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
   } catch {
     return undefined
   }
+}
+
+function readTextFile(filePath: string): string | undefined {
+  const info = fs.lstatSync(filePath)
+  if (info.isSymbolicLink() || !info.isFile() || info.size > MAX_WRITING_SKILL_BYTES) return undefined
+  return decodeUtf8TextBytes(fs.readFileSync(filePath))
+}
+
+function resolveCaseOrNfcChild(directory: string, targetSegment: string): string | undefined {
+  const direct = path.join(directory, targetSegment)
+  if (fs.existsSync(direct)) return direct
+  const wantedNfc = targetSegment.normalize('NFC').toLowerCase()
+  const wantedKey = canonicalWritingSkillPathKey(targetSegment)
+  let nfkcFallback: string | undefined
+  for (const entry of fs.readdirSync(directory)) {
+    if (entry.normalize('NFC').toLowerCase() === wantedNfc) {
+      return path.join(directory, entry)
+    }
+    if (nfkcFallback === undefined && canonicalWritingSkillPathKey(entry) === wantedKey) {
+      nfkcFallback = path.join(directory, entry)
+    }
+  }
+  return nfkcFallback
 }
 
 export function skillDirectoryFileReader(root: string, record?: Map<string, string>) {
@@ -61,11 +100,15 @@ export function skillDirectoryFileReader(root: string, record?: Map<string, stri
     let cursor = root
     try {
       for (const segment of segments.slice(0, -1)) {
-        cursor = path.join(cursor, segment)
+        const child = resolveCaseOrNfcChild(cursor, segment)
+        if (!child) return undefined
+        cursor = child
         const info = fs.lstatSync(cursor)
         if (info.isSymbolicLink() || !info.isDirectory()) return undefined
       }
-      const content = readTextFile(path.join(cursor, segments[segments.length - 1]))
+      const leaf = resolveCaseOrNfcChild(cursor, segments[segments.length - 1])
+      if (!leaf) return undefined
+      const content = readTextFile(leaf)
       if (content !== undefined) record?.set(relativePath, content)
       return content
     } catch {
@@ -76,6 +119,7 @@ export function skillDirectoryFileReader(root: string, record?: Map<string, stri
 
 function listFolderFiles(root: string): string[] {
   const files: string[] = []
+  const collisions = createWritingSkillPathCollisionSet([])
   let visited = 0
   const walk = (directory: string, prefix: string, depth: number) => {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
@@ -83,12 +127,15 @@ function listFolderFiles(root: string): string[] {
       if (++visited > MAX_FOLDER_ENTRIES) throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
       const absolute = path.join(directory, entry.name)
       const info = fs.lstatSync(absolute)
-      const relative = prefix ? `${prefix}/${entry.name}` : entry.name
+      const normalizedEntryName = entry.name.normalize('NFC')
+      const relative = prefix ? `${prefix}/${normalizedEntryName}` : normalizedEntryName
       if (info.isSymbolicLink()) throw new WritingSkillPackageError('SYMLINK')
       if (info.isDirectory()) {
         if (depth >= MAX_FOLDER_DEPTH) throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
+        if (!collisions.tryAddDirectory(relative)) throw new WritingSkillPackageError('SOURCE_INVALID')
         walk(absolute, relative, depth + 1)
       } else {
+        if (!collisions.tryAddFile(relative)) throw new WritingSkillPackageError('SOURCE_INVALID')
         files.push(relative)
       }
     }
@@ -98,8 +145,8 @@ function listFolderFiles(root: string): string[] {
 }
 
 function fileFallbackName(filePath: string): string {
-  const stem = path.basename(filePath, path.extname(filePath))
-  return stem.toLowerCase() === 'skill' ? path.basename(path.dirname(filePath)) : stem
+  const stem = path.basename(filePath, path.extname(filePath)).normalize('NFC')
+  return stem.toLowerCase() === 'skill' ? path.basename(path.dirname(filePath)).normalize('NFC') : stem
 }
 
 function sha256(bytes: Buffer): string {
@@ -108,6 +155,187 @@ function sha256(bytes: Buffer): string {
 
 function packageSha256(raw: string, bundledFiles: readonly WritingSkillBundledFile[]): string {
   return sha256(Buffer.from(JSON.stringify([raw, ...bundledFiles]), 'utf8'))
+}
+
+function assembleSkillPackage(params: {
+  raw: string
+  files: readonly string[]
+  skillFile: string
+  fallbackName: string
+  sourceName: string
+  readCandidateFile: (relativePath: string) => string | undefined
+}): LoadedWritingSkillPackage {
+  const read = new Map<string, string>()
+  const inspection = inspectLocalWritingSkill(params.raw, {
+    fallbackName: params.fallbackName,
+    readFile: (relativePath: string) => {
+      const content = params.readCandidateFile(relativePath)
+      if (content !== undefined) read.set(relativePath, content)
+      return content
+    },
+  })
+  const bundledFiles = inspection.bundledFiles.map(file => ({ path: file, content: read.get(file)! }))
+  const bundledKeys = new Set(inspection.bundledFiles.map(canonicalWritingSkillPathKey))
+  const skillKey = canonicalWritingSkillPathKey(params.skillFile)
+  return {
+    raw: params.raw,
+    inspection,
+    bundledFiles,
+    skippedFiles: params.files.filter((file) => {
+      const key = canonicalWritingSkillPathKey(file)
+      return key !== skillKey && !bundledKeys.has(key)
+    }),
+    sourceName: params.sourceName,
+    contentSha256: packageSha256(params.raw, bundledFiles),
+  }
+}
+
+function inspectVirtualSkillFolder(
+  entries: ReadonlyMap<string, Buffer>,
+  skillFile: string,
+  fallbackName: string,
+  sourceName: string,
+): LoadedWritingSkillPackage {
+  for (const relativePath of entries.keys()) {
+    if (relativePath.split('/').length > MAX_FOLDER_DEPTH) {
+      throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
+    }
+  }
+  const raw = decodeUtf8TextBytes(entries.get(skillFile)!)
+  if (raw === undefined) throw new WritingSkillPackageError('SKILL_MD_INVALID')
+
+  const byKey = new Map<string, Buffer>()
+  for (const [entryPath, bytes] of entries) {
+    byKey.set(canonicalWritingSkillPathKey(entryPath), bytes)
+  }
+  return assembleSkillPackage({
+    raw,
+    files: [...entries.keys()],
+    skillFile,
+    fallbackName,
+    sourceName,
+    readCandidateFile: (relativePath: string) => {
+      if (!WRITING_SKILL_TEXT_EXTENSIONS.some(ext => relativePath.toLowerCase().endsWith(ext))) return undefined
+      const hit = byKey.get(canonicalWritingSkillPathKey(relativePath))
+      return hit ? decodeUtf8TextBytes(hit) : undefined
+    },
+  })
+}
+
+function readBoundedZipArchive(zipPath: string): Buffer {
+  let fd: number
+  try {
+    fd = fs.openSync(zipPath, 'r')
+  } catch {
+    throw new WritingSkillPackageError('SOURCE_INVALID')
+  }
+  try {
+    let stat: fs.Stats
+    try {
+      stat = fs.fstatSync(fd)
+    } catch {
+      throw new WritingSkillPackageError('SOURCE_INVALID')
+    }
+    if (!stat.isFile() || stat.size < 22) {
+      throw new WritingSkillPackageError('SOURCE_INVALID')
+    }
+    if (stat.size > MAX_ZIP_ARCHIVE_BYTES) {
+      throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
+    }
+    const chunks: Buffer[] = []
+    let totalBytes = 0
+    const scratch = Buffer.allocUnsafe(Math.min(65_536, Math.max(stat.size + 1, 4_096)))
+    for (;;) {
+      const remainingBudget = MAX_ZIP_ARCHIVE_BYTES + 1 - totalBytes
+      const toRead = Math.min(scratch.length, remainingBudget)
+      let bytesRead: number
+      try {
+        bytesRead = fs.readSync(fd, scratch, 0, toRead, null)
+      } catch {
+        throw new WritingSkillPackageError('SOURCE_INVALID')
+      }
+      if (bytesRead === 0) break
+      totalBytes += bytesRead
+      if (totalBytes > MAX_ZIP_ARCHIVE_BYTES) {
+        throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
+      }
+      chunks.push(Buffer.from(scratch.subarray(0, bytesRead)))
+    }
+    if (totalBytes < 22) {
+      throw new WritingSkillPackageError('SOURCE_INVALID')
+    }
+    return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, totalBytes)
+  } finally {
+    ignoreFailureSync('Failed to close zip file descriptor', () => fs.closeSync(fd))
+  }
+}
+
+function loadZipWritingSkill(zipPath: string): LoadedWritingSkillPackage {
+  const archive = readBoundedZipArchive(zipPath)
+  let entries: Map<string, Buffer>
+  try {
+    entries = extractSafeZipEntries(archive, {
+      maxVisibleEntries: MAX_FOLDER_ENTRIES,
+      maxDirectoryDepth: MAX_FOLDER_DEPTH + 1,
+    })
+  } catch (error) {
+    if (error instanceof SafeZipError) throw new WritingSkillPackageError(error.code)
+    throw new WritingSkillPackageError('SOURCE_INVALID')
+  }
+  const filePaths = [...entries.keys()]
+  if (filePaths.length === 0) throw new WritingSkillPackageError('SKILL_MD_MISSING')
+  const sourceName = path.basename(zipPath).normalize('NFC')
+  const zipStem = path.basename(zipPath, path.extname(zipPath)).normalize('NFC')
+
+  const rootSkill = filePaths.find(file => canonicalWritingSkillPathKey(file) === 'skill.md')
+  if (rootSkill) {
+    return inspectVirtualSkillFolder(entries, rootSkill, zipStem, sourceName)
+  }
+
+  const firstSegments = filePaths.map(file => file.split('/'))
+  if (
+    firstSegments.every(
+      parts => parts.length >= 2 && canonicalWritingSkillPathKey(parts[0]) === canonicalWritingSkillPathKey(firstSegments[0][0]),
+    )
+  ) {
+    const topDir = firstSegments[0][0]
+    const stripped = new Map<string, Buffer>()
+    for (const [entryPath, bytes] of entries) {
+      const slashIndex = entryPath.indexOf('/')
+      stripped.set(entryPath.slice(slashIndex + 1), bytes)
+    }
+    const nestedSkill = [...stripped.keys()].find(file => canonicalWritingSkillPathKey(file) === 'skill.md')
+    if (nestedSkill) {
+      return inspectVirtualSkillFolder(stripped, nestedSkill, topDir.normalize('NFC'), sourceName)
+    }
+  }
+
+  if (
+    filePaths.length === 1
+    && filePaths[0].split('/').length <= MAX_FOLDER_DEPTH + 1
+    && WRITING_SKILL_TEXT_EXTENSIONS.some(extension => filePaths[0].toLowerCase().endsWith(extension))
+  ) {
+    const onlyPath = filePaths[0]
+    const raw = decodeUtf8TextBytes(entries.get(onlyPath)!)
+    if (raw === undefined) throw new WritingSkillPackageError('SKILL_MD_INVALID')
+    const ext = path.posix.extname(onlyPath)
+    const stem = path.posix.basename(onlyPath, ext).normalize('NFC')
+    const dir = path.posix.dirname(onlyPath)
+    const fallbackName = stem.toLowerCase() === 'skill'
+      ? (dir !== '.' ? path.posix.basename(dir).normalize('NFC') : zipStem)
+      : stem
+    const inspection = inspectLocalWritingSkill(raw, { fallbackName })
+    return {
+      raw,
+      inspection,
+      bundledFiles: [],
+      skippedFiles: [],
+      sourceName,
+      contentSha256: packageSha256(raw, []),
+    }
+  }
+
+  throw new WritingSkillPackageError('SKILL_MD_MISSING')
 }
 
 export function loadLocalWritingSkill(source: WritingSkillSource): LoadedWritingSkillPackage {
@@ -121,7 +349,13 @@ export function loadLocalWritingSkill(source: WritingSkillSource): LoadedWriting
   if (info.isSymbolicLink()) throw new WritingSkillPackageError('SYMLINK')
 
   if (source.kind === 'file') {
-    if (!info.isFile() || !/\.(?:md|markdown)$/i.test(source.path)) throw new WritingSkillPackageError('SOURCE_INVALID')
+    if (!info.isFile()) throw new WritingSkillPackageError('SOURCE_INVALID')
+    if (/\.zip$/iu.test(source.path)) {
+      return loadZipWritingSkill(source.path)
+    }
+    if (!WRITING_SKILL_TEXT_EXTENSIONS.some(extension => source.path.toLowerCase().endsWith(extension))) {
+      throw new WritingSkillPackageError('SOURCE_INVALID')
+    }
     const raw = readTextFile(source.path)
     if (raw === undefined) throw new WritingSkillPackageError('SKILL_MD_INVALID')
     const inspection = inspectLocalWritingSkill(raw, { fallbackName: fileFallbackName(source.path) })
@@ -130,65 +364,32 @@ export function loadLocalWritingSkill(source: WritingSkillSource): LoadedWriting
       inspection,
       bundledFiles: [],
       skippedFiles: [],
-      sourceName: path.basename(source.path),
+      sourceName: path.basename(source.path).normalize('NFC'),
       contentSha256: packageSha256(raw, []),
     }
   }
 
   if (!info.isDirectory()) throw new WritingSkillPackageError('SOURCE_INVALID')
   const files = listFolderFiles(source.path)
-  const skillFile = files.find(file => file.toLowerCase() === 'skill.md')
+  const skillFile = files.find(file => canonicalWritingSkillPathKey(file) === 'skill.md')
   if (!skillFile) throw new WritingSkillPackageError('SKILL_MD_MISSING')
-  const raw = readTextFile(path.join(source.path, skillFile))
+  const resolvedSkillPath = resolveCaseOrNfcChild(source.path, skillFile)
+  const raw = resolvedSkillPath ? readTextFile(resolvedSkillPath) : undefined
   if (raw === undefined) throw new WritingSkillPackageError('SKILL_MD_INVALID')
-  const read = new Map<string, string>()
-  const inspection = inspectLocalWritingSkill(raw, {
-    readFile: skillDirectoryFileReader(source.path, read),
-    fallbackName: path.basename(source.path),
-  })
-  const bundledFiles = inspection.bundledFiles.map(file => ({ path: file, content: read.get(file)! }))
-  const bundledLower = new Set(inspection.bundledFiles.map(file => file.toLowerCase()))
-  return {
+  const reader = skillDirectoryFileReader(source.path)
+  return assembleSkillPackage({
     raw,
-    inspection,
-    bundledFiles,
-    skippedFiles: files.filter(file => file !== skillFile && !bundledLower.has(file.toLowerCase())),
-    sourceName: path.basename(source.path),
-    contentSha256: packageSha256(raw, bundledFiles),
-  }
+    files,
+    skillFile,
+    fallbackName: path.basename(source.path).normalize('NFC'),
+    sourceName: path.basename(source.path).normalize('NFC'),
+    readCandidateFile: reader,
+  })
 }
-
-export const WRITING_SKILL_BUNDLE_MANIFEST = '.pagekin-bundle.json'
 
 export function writingSkillBundleManifest(files: readonly WritingSkillBundledFile[]): string {
   const entries = files.map(file => ({ path: file.path, sha256: sha256(Buffer.from(file.content, 'utf8')) }))
   return `${JSON.stringify({ version: 1, files: entries }, null, 2)}\n`
-}
-
-const MANIFEST_PATH = /^(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+$/
-
-function parseBundleManifest(bytes: Buffer): Array<{ path: string; sha256: string }> | null {
-  let manifest: unknown
-  try {
-    manifest = JSON.parse(bytes.toString('utf8'))
-  } catch {
-    return null
-  }
-  if (!manifest || typeof manifest !== 'object' || (manifest as { version?: unknown }).version !== 1) return null
-  const files = (manifest as { files?: unknown }).files
-  if (!Array.isArray(files) || files.length > MAX_WRITING_SKILL_BUNDLED_FILES) return null
-  const seen = new Set(['skill.md'])
-  const entries: Array<{ path: string; sha256: string }> = []
-  for (const entry of files) {
-    const { path: relative, sha256: digest } = (entry ?? {}) as { path?: unknown; sha256?: unknown }
-    if (typeof relative !== 'string' || typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) return null
-    if (!MANIFEST_PATH.test(relative) || relative.split('/').some(part => part === '.' || part === '..')) return null
-    if (!WRITING_SKILL_TEXT_EXTENSIONS.some(extension => relative.toLowerCase().endsWith(extension))) return null
-    if (seen.has(relative.toLowerCase())) return null
-    seen.add(relative.toLowerCase())
-    entries.push({ path: relative, sha256: digest })
-  }
-  return entries
 }
 
 export function readInstalledWritingSkillBundle(read: (relativePath: string) => Buffer | null): InstalledWritingSkillBundle {
@@ -196,7 +397,7 @@ export function readInstalledWritingSkillBundle(read: (relativePath: string) => 
   try {
     const manifestBytes = read(WRITING_SKILL_BUNDLE_MANIFEST)
     if (manifestBytes === null) return { status: 'none' }
-    const entries = parseBundleManifest(manifestBytes)
+    const entries = parseWritingSkillBundleManifest(manifestBytes.toString('utf8'))
     if (!entries) return damaged
     const files: WritingSkillBundledFile[] = []
     for (const entry of entries) {

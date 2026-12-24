@@ -497,6 +497,28 @@ describe('main rebuilt generation sources', () => {
         put(f.deps.globalDataRoot, 'skills/voice/notes.md', '清单之外的笔记。');
         expect(f.build().binding.fingerprint.skillSnapshotHash).toBe(hash(JSON.stringify([{ hash: hash(JSON.stringify([skill, 'references/voice.md', '第三人称近距离。'])), identity: 'user:voice', stage: 'drafting' }])));
     });
+    it('binds a Chinese project folder Skill together with its .pagekin-bundle.json references and rejects damaged project bundles', () => {
+        const f = fixture();
+        const skill = '---\n名称：金庸武侠：古风润色\n语言：中文\n阶段：写作\n---\n遵循 references/武侠词表.md，不把配角写成使用完就丢的工具人。';
+        const files = [{ path: 'references/武侠词表.md', content: '过招讲究方位与兵刃轻重。' }];
+        put(f.deps.projectStorageRoot, 'writing-skills.json', JSON.stringify({ version: 1, bindings: { drafting: 'project:金庸武侠-古风润色' } }));
+        put(f.deps.projectStorageRoot, 'skills/金庸武侠-古风润色/SKILL.md', skill);
+        put(f.deps.projectStorageRoot, 'skills/金庸武侠-古风润色/references/武侠词表.md', files[0].content);
+        put(f.deps.projectStorageRoot, `skills/金庸武侠-古风润色/${WRITING_SKILL_BUNDLE_MANIFEST}`, writingSkillBundleManifest(files));
+
+        const expectedHash = hash(JSON.stringify([{
+            hash: hash(JSON.stringify([skill, 'references/武侠词表.md', '过招讲究方位与兵刃轻重。'])),
+            identity: 'project:金庸武侠-古风润色',
+            stage: 'drafting',
+        }]));
+        expect(f.build().binding.fingerprint.skillSnapshotHash).toBe(expectedHash);
+
+        put(f.deps.projectStorageRoot, 'skills/金庸武侠-古风润色/notes.md', '清单外文件不改变快照哈希');
+        expect(f.build().binding.fingerprint.skillSnapshotHash).toBe(expectedHash);
+
+        put(f.deps.projectStorageRoot, 'skills/金庸武侠-古风润色/references/武侠词表.md', '被手工改坏但未更新清单哈希');
+        expect(() => f.build()).toThrow('GENERATION_SKILL_BUNDLE_DAMAGED');
+    });
     it.each([
         ['a changed reference file', (directory: string) => fs.writeFileSync(path.join(directory, 'references', 'voice.md'), '第一人称。')],
         ['a deleted reference file', (directory: string) => fs.rmSync(path.join(directory, 'references', 'voice.md'))],
@@ -592,6 +614,30 @@ it('does not fall back to legacy frontmatter scanning when the exact directory S
     put(f.deps.globalDataRoot, 'skills/foo-alt/SKILL.md', '');
     put(f.deps.globalDataRoot, 'skills/legacy-foo/SKILL.md', '---\nname: foo-alt\nlanguage: zh-CN\n---\n保持叙述具体。');
     expect(() => f.build()).toThrow('GENERATION_SKILL_MISSING');
+});
+it('resolves an NFD on-disk skill directory by NFC directory identity before legacy frontmatter aliases and rejects duplicate NFC directories', () => {
+    const f = fixture();
+    const nfdDir = 'cafe\u0301';
+    const nfcId = 'project:caf\u00e9';
+    const skillText = '---\nname: voice\nlanguage: zh-CN\nstage: drafting\n---\n遵循 references/tone.md。';
+    const bundled = [{ path: 'references/tone.md', content: '冷峻克制。' }];
+    put(f.deps.projectStorageRoot, 'writing-skills.json', JSON.stringify({ version: 1, bindings: { drafting: nfcId } }));
+    put(f.deps.projectStorageRoot, `skills/${nfdDir}/SKILL.md`, skillText);
+    put(f.deps.projectStorageRoot, `skills/${nfdDir}/references/tone.md`, bundled[0].content);
+    put(f.deps.projectStorageRoot, `skills/${nfdDir}/${WRITING_SKILL_BUNDLE_MANIFEST}`, writingSkillBundleManifest(bundled));
+
+    const normalizationSensitive = !fs.existsSync(path.join(f.deps.projectStorageRoot, 'skills', 'caf\u00e9', 'SKILL.md'));
+    const expectedHash = hash(JSON.stringify([{
+        hash: hash(JSON.stringify([skillText, 'references/tone.md', '冷峻克制。'])),
+        identity: nfcId,
+        stage: 'drafting',
+    }]));
+    expect(f.build().binding.fingerprint.skillSnapshotHash).toBe(expectedHash);
+
+    if (normalizationSensitive) {
+        put(f.deps.projectStorageRoot, 'skills/caf\u00e9/SKILL.md', skillText);
+        expect(() => f.build()).toThrow('GENERATION_SKILL_MISSING');
+    }
 });
 it('rejects an empty prompt selection before reading assets', () => {
     const f = fixture(); f.input.promptKeys = [];

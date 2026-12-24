@@ -784,7 +784,7 @@ describe('架构页开着时在运行侧页放弃大纲恢复稿（#608）', () 
         if (!dismissalFails) recoveryContext = { ...recoveryContext, planningDraft: { requestedRange: { from: 6, to: 10 }, createdAtMs: 1, standing: 'dismissed' } }
         return new Promise<void>((resolve, reject) => { reply = { resolve, reject } })
       }
-      if (channel === 'db:recovery-candidate-list' || channel === 'skills:list-user') return []
+      if (channel === 'db:recovery-candidate-list' || channel === 'skills:list-user' || channel === 'skills:list-project') return []
       if (channel === 'fs:check-exists') return false
       return fallback(channel, ...args)
     })

@@ -177,7 +177,7 @@ export interface WorkflowCompleteAction {
   openResult?: () => void | Promise<void>
 }
 
-export interface WorkflowDefinition {
+export interface WorkflowDefinitionBase {
   onStarted?: () => void
   runId?: string
   type: WorkflowType
@@ -198,9 +198,20 @@ export interface WorkflowDefinition {
   onCancelledAtBoundary?: (context: WorkflowContext) => void | Promise<void>
   onComplete?: WorkflowCompleteAction
   backgroundNotice?: BackgroundNotice
-  withoutWritingSkills?: true
   followUpCycleId?: string
 }
+
+export type WorkflowSkillScope =
+  | {
+      skillStages?: readonly WritingSkillStage[]
+      withoutWritingSkills?: undefined
+    }
+  | {
+      skillStages?: undefined
+      withoutWritingSkills: true
+    }
+
+export type WorkflowDefinition = WorkflowDefinitionBase & WorkflowSkillScope
 
 function isCurrentWorkflowSession(
   projectPath: string,
@@ -547,7 +558,14 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
     )
 
     try {
-      context.writingSkills = definition.withoutWritingSkills ? {} : await freezeWritingSkillsSnapshot(projectSession, writingLanguage)
+      const requestedSkillStages = definition.withoutWritingSkills ? [] : definition.skillStages
+      if (requestedSkillStages?.length === 0) {
+        context.writingSkills = Object.freeze({})
+      } else if (requestedSkillStages) {
+        context.writingSkills = await freezeWritingSkillsSnapshot(projectSession, writingLanguage, requestedSkillStages)
+      } else {
+        context.writingSkills = await freezeWritingSkillsSnapshot(projectSession, writingLanguage)
+      }
     } catch (error) {
       if (stoppedByCancellation(context, error)) {
         await cancelBeforeFirstStep()

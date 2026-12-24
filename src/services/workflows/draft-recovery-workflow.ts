@@ -67,6 +67,7 @@ export async function createDraftRecoveryWorkflow(
     projectPath: session.projectPath,
     projectSession: session, generationModelId: recovery.modelId, chapterWordsTarget: target,
     resourceKeys: [workflowResourceKey('chapter', info.chapterNumber)],
+    skillStages: ['drafting'],
     backgroundNotice: { stage: 'draft', chapterNumber: Number(info.chapterNumber) },
     steps: [{ name: { key: 'chapter.continue-selected-draft' },
       executor: (step, context, callbacks) => command.execute({ step, context, callbacks }) }],

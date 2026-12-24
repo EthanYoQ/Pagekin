@@ -6,4 +6,5 @@ export interface AiNovelAPI {
   setZoomLevel: (level: number) => void
   setZoomFactor: (factor: number) => void
   getZoomLevel: () => number
+  inspectDroppedWritingSkill: (file: File) => Promise<unknown>
 }

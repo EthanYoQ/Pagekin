@@ -213,7 +213,7 @@ function harnessWith(
       return { success: true }
     }
     if (channel === 'fs:write-file') return { success: true }
-    if (channel === 'skills:list-user') return []
+    if (channel === 'skills:list-user' || channel === 'skills:list-project') return []
     throw new Error(`Unexpected IPC channel: ${channel}`)
   })
   vi.stubGlobal('window', {

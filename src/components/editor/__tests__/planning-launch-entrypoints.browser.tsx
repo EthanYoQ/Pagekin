@@ -40,7 +40,7 @@ beforeEach(() => {
   invoke = vi.fn(async (channel: string) => {
       if (channel === 'config:get') return { outlineTargetUnits: 650 }
       if (channel === 'config:set') return { success: true }
-      if (channel === 'generation:list' || channel === 'skills:list-user') return []
+      if (channel === 'generation:list' || channel === 'skills:list-user' || channel === 'skills:list-project') return []
       if (channel === 'fs:check-exists') return false
       if (channel === 'prompt:load-global') return { templates: [], diagnostics: [] }
       if (channel === 'db:project-core-get') return { premise: '故事前提'.repeat(20), worldbuilding: '世界设定'.repeat(20), synopsis: '', totalChapters: 20 }
