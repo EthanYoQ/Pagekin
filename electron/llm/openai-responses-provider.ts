@@ -4,6 +4,7 @@ import type { LLMFinishReason, ModelProfile, TokenUsage } from '../../src/shared
 import { VisibleStreamFilter } from './visible-stream'
 import { StreamTransportDiagnostics } from './transport-diagnostics'
 import { providerFailureCode } from './provider-context-length'
+import { SseHtmlGuard } from './sse-html-guard'
 import { readProviderJson, requestFailed } from './provider-http-failure'
 import { MAX_STREAM_EVENT_CHARS } from './anthropic-provider'
 import { responsesApiRoot, responsesApiUrl } from '../../src/shared/model-protocols'
@@ -166,7 +167,12 @@ export class OpenAIResponsesProvider implements ILLMProvider {
     if (response.status !== 400 || !sentTemperature) return response
 
     const responseBody = await response.text()
-    if (!rejectsTemperature(responseBody)) return new Response(responseBody, { status: 400, statusText: response.statusText, headers: response.headers })
+    if (!rejectsTemperature(responseBody)) {
+      const responseHeaders = new Headers(response.headers)
+      responseHeaders.delete('content-encoding')
+      responseHeaders.delete('content-length')
+      return new Response(responseBody, { status: 400, statusText: response.statusText, headers: responseHeaders })
+    }
 
     opts.signal?.throwIfAborted()
     const retried = await post(false)
@@ -221,6 +227,7 @@ export class OpenAIResponsesProvider implements ILLMProvider {
       }
       transport.streaming()
 
+      const htmlGuard = new SseHtmlGuard(res)
       const decoder = new TextDecoder()
       let isThinking = false
       let lineBuffer = ''
@@ -283,6 +290,7 @@ export class OpenAIResponsesProvider implements ILLMProvider {
         if (fatalError || finished || opts.signal.aborted) return
         const json = data.trim()
         if (!json) return
+        htmlGuard.markDataEvent()
 
         let parsed: unknown
         try {
@@ -348,6 +356,7 @@ export class OpenAIResponsesProvider implements ILLMProvider {
       }
 
       const processText = (text: string, final = false) => {
+        htmlGuard.capture(text)
         lineBuffer += text
         let consumed = 0
         for (let index = 0; index < lineBuffer.length;) {
@@ -388,6 +397,12 @@ export class OpenAIResponsesProvider implements ILLMProvider {
         transport.errorCode(fatalError === 'LLM_STREAM_PROVIDER_ERROR' ? 'PROVIDER_STREAM_ERROR' : 'STREAM_INVALID')
         protocolError = fatalError
         throw new Error(fatalError)
+      }
+
+      if (!finished && htmlGuard.isHtmlReply()) {
+        transport.errorCode('STREAM_INVALID')
+        protocolError = 'LLM_STREAM_INVALID'
+        throw new Error(protocolError)
       }
 
       if (!finished) {

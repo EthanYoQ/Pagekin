@@ -46,10 +46,14 @@ const NEXT_STEP_BY_NOTE: Partial<Record<string, NextStep>> = {
   'error.connectionTestFreeModelOpenCodeOnly': 'modelName',
   'error.connectionTestEmptyReply': 'modelName',
   'error.connectionTestAddressNotFound': 'baseUrl',
+  'error.connectionTestMethodNotAllowed': 'baseUrl',
+  'error.connectionTestOllamaNativeUrl': 'baseUrl',
   'error.connectionTestWebPage': 'baseUrl',
+  'error.proxyLoginRequired': 'retry',
   'error.connectionTestNoBalance': 'retry',
   'error.connectionTestNotEnabled': 'retry',
   'error.connectionTestRateLimited': 'retry',
+  'error.connectionTestServerUnavailable': 'retry',
   'error.connectionTestTimeout': 'retry',
   'error.rerankTestTimeout': 'retry',
 } satisfies Partial<Record<MessageKey, NextStep>>
@@ -60,7 +64,7 @@ function nextStep({ failure, request }: Extract<ConnectionTestResult, { success:
   if (failure?.code === 'CONNECTION_TIMED_OUT') return 'retry'
   const status = Number(request?.status ?? failure?.note?.params?.status)
   if ([402, 407, 429].includes(status) || status >= 500) return 'retry'
-  if (request) return request.status === undefined ? 'baseUrl' : 'apiKey'
+  if (request) return request.status === undefined || (request.status >= 200 && request.status < 300) ? 'baseUrl' : 'apiKey'
   return [401, 403].includes(status) ? 'apiKey' : 'baseUrl'
 }
 
@@ -81,10 +85,10 @@ const SAME_CAUSE_IN_TEST: Partial<Record<ModelDiscoveryErrorCode, readonly (Mess
   auth: ['error.connectionTestKeyRejected'],
   network: [
     'CONNECTION_REFUSED', 'CONNECTION_HOST_NOT_FOUND', 'CONNECTION_TIMED_OUT', 'CONNECTION_INTERRUPTED', 'CONNECTION_CERTIFICATE_INVALID', 'CONNECTION_REDIRECTED',
-    'error.connectionTestTimeout', 'error.connectionTestRateLimited', 'error.modelRequestHttp',
+    'error.connectionTestTimeout', 'error.connectionTestRateLimited', 'error.connectionTestServerUnavailable', 'error.modelRequestHttp',
   ],
   proxy: ['PROXY_UNREACHABLE'],
-  proxy_login: ['PROXY_LOGIN_REQUIRED'],
+  proxy_login: ['PROXY_LOGIN_REQUIRED', 'error.proxyLoginRequired'],
 }
 
 function failedBecause(test: 'running' | ConnectionTestResult | null): string | undefined {

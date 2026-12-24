@@ -409,6 +409,48 @@ describe('OpenAIResponsesProvider review round 1', () => {
     expect(upstream.requests).toHaveLength(1)
   })
 
+  it('strips stale content-encoding and content-length headers when reconstructing a non-temperature 400 response', async () => {
+    const OriginalResponse = globalThis.Response
+    const reconstructed: Response[] = []
+    const ResponseSpy = new Proxy(OriginalResponse, {
+      construct(target, args, newTarget) {
+        const instance = Reflect.construct(target, args, newTarget) as Response
+        reconstructed.push(instance)
+        return instance
+      },
+    })
+    const upstreamReply = new OriginalResponse('<div id="portal">Bad Request</div>', {
+      status: 400,
+      statusText: 'Bad Request',
+      headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'content-encoding': 'gzip',
+        'content-length': '999',
+      },
+    })
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => upstreamReply))
+    vi.stubGlobal('Response', ResponseSpy)
+    try {
+      const result = await new OpenAIResponsesProvider().generate(
+        { ...profile('https://relay.example.com/v1'), modelName: 'header-strip-model' },
+        [{ role: 'user', content: '写' }],
+        { temperature: 0.7, maxTokens: 64 },
+      )
+      expect(result).toMatchObject({
+        success: false,
+        error: 'LLM_REQUEST_FAILED',
+        advice: 'error.connectionTestWebPage',
+        httpFailure: { status: 400, body: '<div id="portal">Bad Request</div>' },
+      })
+      expect(reconstructed).toHaveLength(1)
+      expect(reconstructed[0]!.headers.get('content-type')).toBe('text/html; charset=utf-8')
+      expect(reconstructed[0]!.headers.get('content-encoding')).toBeNull()
+      expect(reconstructed[0]!.headers.get('content-length')).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('reports a 200 body that is not JSON as the endpoint reply', async () => {
     const upstream = await listen((_req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/html' })

@@ -1,3 +1,4 @@
+import type { MessageKey } from '../../src/i18n/messages/en-US'
 import type {
   LLMFinishReason,
   LLMResponse as SharedLLMResponse,
@@ -8,7 +9,7 @@ import type { ProviderReasoningDirective } from '../../src/shared/reasoning-type
 import type { GenerationTransportDiagnostics } from '../../src/shared/generation-contract'
 import type { ModelProtocol } from '../../src/shared/model-protocols'
 
-export type LLMResponse = SharedLLMResponse
+export type LLMResponse = SharedLLMResponse & { readonly advice?: MessageKey }
 
 export interface LLMGenerateOptions {
   temperature: number | undefined

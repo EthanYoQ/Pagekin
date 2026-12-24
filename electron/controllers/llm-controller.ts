@@ -8,7 +8,8 @@ import {
   DEFAULT_GLOBAL_CONFIG,
 } from '../utils/config-utils'
 import { normalizeModelProfiles, type StoredModelProfile } from '../utils/model-profiles'
-import type { ConnectionTestRequest, GlobalConfig, LLMRequest, LLMResponse, LocalContextWindowRequest, ModelDiscoveryRequest, ModelProfile } from '../../src/shared/ipc-channels'
+import type { ConnectionTestRequest, GlobalConfig, LLMRequest, LocalContextWindowRequest, ModelDiscoveryRequest, ModelProfile } from '../../src/shared/ipc-channels'
+import type { LLMResponse } from '../llm/provider.interface'
 import { failureKey, IPC_HANDLER_FAILED, registeredErrorCode, wireNote } from '../../src/i18n/app-errors'
 import type { MessageKey } from '../../src/i18n/messages/en-US'
 import { authorOwned, failureCode, type FailureCode, type WireFailure, type WireNote } from '../../src/shared/failure'
@@ -16,19 +17,20 @@ import { isReasoningAutoProbeRecord, isReasoningMapping, isReasoningMappingProve
 import { isAutoReasoningProbeEligible, resolveAutoProbeFingerprint, sameReasoningFingerprint } from '../../src/shared/reasoning-auto-probe'
 import { isLocalModelEndpoint, modelHost, resolveModelProfileReasoningSource } from '../../src/shared/provider-presets'
 import { modelProtocolTraits } from '../../src/shared/model-protocols'
-import { MODEL_ENDPOINT_INVALID } from '../../src/shared/model-url'
+import { MODEL_ENDPOINT_INVALID, parseModelUrl } from '../../src/shared/model-url'
 import { embeddingBaseUrlFor } from '../llm/openai-responses-provider'
+import { resolveEmbeddingRequestUrl } from '../embedding'
 import { connectionFailureCode } from '../../src/shared/connection-failure'
 import { sameModelIdentity, withLearnedContextWindow } from '../../src/shared/model-profile-draft'
 import { assignStageModel, availableGenerationModelId, isModelStage, parseStageModelIds, removeModelFromStages } from '../../src/shared/model-stage-routing'
 import type { RerankFailure } from '../../src/shared/knowledge-ranking'
-import { RerankError, requestOrder } from '../rerank'
+import { RerankError, requestOrder, rerankUrl } from '../rerank'
 import { LLMFactory } from '../llm/llm-factory'
 import { createAutoReasoningProbeCoordinator } from '../llm/auto-reasoning-probe'
 import { probeOpenAIReasoning } from '../llm/reasoning-probe'
-import type { EmbeddingRefusal } from '../services/embedding-response-error'
-import { connectionAdvice } from '../llm/connection-advice'
-import { shownRequestUrl, withoutKeys } from '../llm/provider-http-failure'
+import { EmbeddingRequestError, EmbeddingResponseValidationError, type EmbeddingRefusal } from '../services/embedding-response-error'
+import { connectionAdvice, type HttpReplyInput } from '../llm/connection-advice'
+import { httpFailureOf, shownRequestUrl, withoutKeys } from '../llm/provider-http-failure'
 import { resolveGenerationParameters } from '../llm/generation-parameter-policy'
 import { ModelExecutionLeaseRegistry } from '../services/model-execution-lease'
 import { ModelDiscoveryService } from '../services/model-discovery-service'
@@ -52,6 +54,8 @@ const RERANK_TEST_NOTES = {
 
 const CONNECTION_TEST_FAILED = 'LLM_CONNECTION_TEST_FAILED'
 const testFailure = (note: WireNote) => ({ success: false as const, failure: { code: CONNECTION_TEST_FAILED, note } satisfies WireFailure })
+const specificAdvice = (advice: MessageKey, fallback: MessageKey): MessageKey =>
+  advice === 'error.modelRequestHttp' ? fallback : advice
 const registered = (error: unknown): FailureCode | undefined => failureCode(registeredErrorCode(error))
 
 const CLOUD_UNREACHABLE = new Set(['CONNECTION_TIMED_OUT', 'CONNECTION_HOST_NOT_FOUND', 'CONNECTION_INTERRUPTED', 'CONNECTION_REFUSED'])
@@ -75,12 +79,17 @@ async function testRerankConnection(model: ModelProfile) {
     if (!(error instanceof RerankError)) throw error
     if (error.reply) {
       const advice = connectionAdvice(error.reply)
-      return testFailure(wireNote(advice === 'error.modelRequestHttp' ? RERANK_TEST_NOTES['http-error'] : advice, { status: error.reply.status }))
+      const httpFailure = httpFailureOf(error.reply.status, error.reply.body, model)
+      const fallback = error.reason === 'invalid-response' ? RERANK_TEST_NOTES['invalid-response'] : RERANK_TEST_NOTES['http-error']
+      return {
+        ...testFailure(wireNote(specificAdvice(advice, fallback), { status: httpFailure.status })),
+        ...requestShown(model, httpFailure),
+      }
     }
     const connectionFailure = connectionFailureCode(error.cause)
     const code = proxyFailureCode(error.cause) ?? registered(connectionFailure)
     const failed = code ? { success: false as const, failure: { code } satisfies WireFailure } : testFailure(wireNote(RERANK_TEST_NOTES[error.reason]))
-    return { ...failed, ...proxySuggestion(model, error.reason === 'timeout' ? 'CONNECTION_TIMED_OUT' : connectionFailure) }
+    return { ...failed, ...requestShown(model), ...proxySuggestion(model, error.reason === 'timeout' ? 'CONNECTION_TIMED_OUT' : connectionFailure) }
   }
 }
 
@@ -276,33 +285,96 @@ function rememberContextWindow(snapshot: ModelProfile, windowTokens: number): vo
   }
 }
 
-function connectionTestFailure(failure: unknown) {
-  const detail = failure as { code?: unknown; status?: unknown; refusal?: EmbeddingRefusal; suggestedBaseUrl?: unknown } | null
+const isPreflightFailure = (failure: unknown): boolean =>
+  (failure as { code?: unknown } | null)?.code === 'EMBEDDING_OLLAMA_NATIVE_URL'
+  || registered(failure) === MODEL_ENDPOINT_INVALID
+
+function embeddingRequestFailure(
+  status: number,
+  refusal: EmbeddingRefusal | undefined,
+  reply: HttpReplyInput | undefined,
+  model: ModelProfile,
+): { result: { success: false; failure: WireFailure }; httpFailure?: LLMResponse['httpFailure'] } {
+  const refused = refusal && failureKey({ code: refusal })
+  const fallback = refused ?? 'error.connectionTestEmbeddingHttp'
+  if (reply) {
+    const httpFailure = httpFailureOf(reply.status, reply.body, model)
+    return {
+      result: testFailure(wireNote(specificAdvice(connectionAdvice(reply), fallback), { status: httpFailure.status })),
+      httpFailure,
+    }
+  }
+  return {
+    result: testFailure(wireNote(specificAdvice(refused ?? connectionAdvice({ status, body: '' }), fallback), { status })),
+  }
+}
+
+function connectionTestFailure(failure: unknown, model: ModelProfile): {
+  result: { success: false; failure: WireFailure }
+  httpFailure?: LLMResponse['httpFailure']
+} {
+  if (failure instanceof EmbeddingResponseValidationError && failure.reply) {
+    const advice = connectionAdvice(failure.reply)
+    const httpFailure = httpFailureOf(failure.reply.status, failure.reply.body, model)
+    const result = advice === 'error.modelRequestHttp'
+      ? { success: false as const, failure: { code: failure.code } satisfies WireFailure }
+      : testFailure(wireNote(advice, { status: httpFailure.status }))
+    return { result, httpFailure }
+  }
+  if (failure instanceof EmbeddingRequestError) {
+    return embeddingRequestFailure(failure.status, failure.refusal, failure.reply, model)
+  }
+  const detail = failure as {
+    code?: unknown
+    status?: unknown
+    refusal?: EmbeddingRefusal
+    suggestedBaseUrl?: unknown
+  } | null
   if (detail?.code === 'EMBEDDING_REQUEST_FAILED') {
-    const refused = detail.refusal && failureKey({ code: detail.refusal })
-    return testFailure(wireNote(refused ?? 'error.connectionTestEmbeddingHttp', { status: Number(detail.status) }))
+    return embeddingRequestFailure(Number(detail.status), detail.refusal, undefined, model)
   }
   if (detail?.code === 'EMBEDDING_OLLAMA_NATIVE_URL' && typeof detail.suggestedBaseUrl === 'string') {
-    return testFailure(wireNote('error.connectionTestOllamaNativeUrl', { baseUrl: authorOwned(detail.suggestedBaseUrl) }))
+    return { result: testFailure(wireNote('error.connectionTestOllamaNativeUrl', { baseUrl: authorOwned(detail.suggestedBaseUrl) })) }
   }
-  if (registered(failure) === MODEL_ENDPOINT_INVALID) return testFailure(wireNote('error.connectionTestAddressNotFound'))
+  if (registered(failure) === MODEL_ENDPOINT_INVALID) return { result: testFailure(wireNote('error.connectionTestAddressNotFound')) }
   const code = registered(failure) ?? proxyFailureCode(failure) ?? registered(connectionFailureCode(failure))
   if (!code) console.error('[AI Novel Writer] 连接测试失败:', failure)
-  return { success: false as const, failure: { code: code ?? CONNECTION_TEST_FAILED } satisfies WireFailure }
+  return { result: { success: false as const, failure: { code: code ?? CONNECTION_TEST_FAILED } satisfies WireFailure } }
+}
+
+function requestUrlFor(model: ModelProfile): string | null {
+  parseModelUrl(model.baseUrl)
+  if (model.purposes?.includes('rerank')) return rerankUrl(model.baseUrl)
+  if (model.purposes?.includes('embedding')) {
+    const embeddingProtocol = modelProtocolTraits(model.protocol).embedding
+    if (embeddingProtocol === null) return null
+    return resolveEmbeddingRequestUrl(embeddingProtocol, {
+      baseUrl: embeddingBaseUrlFor(model.protocol, model.baseUrl),
+      modelName: model.modelName,
+    })
+  }
+  return LLMFactory.getProvider(model).requestUrl(model)
 }
 
 function requestShown(model: ModelProfile, reply?: LLMResponse['httpFailure']): { request?: ConnectionTestRequest } {
-  if (model.purposes?.includes('rerank') || model.purposes?.includes('embedding')) return {}
   try {
-    return { request: { url: shownRequestUrl(LLMFactory.getProvider(model).requestUrl(model), model), ...reply } }
+    const target = requestUrlFor(model)
+    if (!target) return {}
+    return {
+      request: {
+        url: shownRequestUrl(target, model),
+        ...(reply ? { status: reply.status, body: reply.body } : {}),
+      },
+    }
   } catch {
     return {}
   }
 }
 
-function providerConnectionFailure(response: Extract<LLMResponse, { success: false }>) {
+function providerConnectionFailure(response: Extract<LLMResponse, { success: false }>, model: ModelProfile) {
   if (response.error === 'LLM_REQUEST_FAILED' && response.httpFailure) {
-    return testFailure(wireNote(connectionAdvice(response.httpFailure), { status: response.httpFailure.status }))
+    const key = response.advice ?? connectionAdvice(response.httpFailure)
+    return testFailure(wireNote(key, { status: response.httpFailure.status }))
   }
   if (response.error === 'LLM_RESPONSE_EMPTY' && response.httpFailure) {
     return testFailure(wireNote('error.connectionTestEmptyReply', { status: response.httpFailure.status }))
@@ -310,7 +382,7 @@ function providerConnectionFailure(response: Extract<LLMResponse, { success: fal
   if (response.error === 'LLM_RESPONSE_INCOMPLETE') {
     return testFailure(wireNote('error.modelResponseIncomplete', { finishReason: authorOwned(response.finishReason) }))
   }
-  return connectionTestFailure(response.error)
+  return connectionTestFailure(response.error, model).result
 }
 
 export function registerLLMController(options?: LLMControllerOptions) {
@@ -511,6 +583,7 @@ export function registerLLMController(options?: LLMControllerOptions) {
     const deadline = new AbortController()
     const timer = setTimeout(() => deadline.abort(), timeoutMs)
     const timedOut = () => ({ ...testFailure(wireNote('error.connectionTestTimeout', { seconds: timeoutMs / 1000 })), ...requestShown(model), ...proxySuggestion(model, 'CONNECTION_TIMED_OUT') })
+    let requestAttempted = false
     try {
       if (model.purposes?.includes('rerank')) return await testRerankConnection(model)
 
@@ -521,17 +594,20 @@ export function registerLLMController(options?: LLMControllerOptions) {
         const embeddingProtocol = modelProtocolTraits(model.protocol).embedding
         if (embeddingProtocol === null) return testFailure(wireNote('error.connectionTestEmbeddingUnsupported'))
         const { generateEmbeddings } = await import('../embedding')
+        requestAttempted = true
         await generateEmbeddings(['hello'], embeddingProtocol, { ...model, baseUrl: embeddingBaseUrlFor(model.protocol, model.baseUrl) }, undefined, undefined, deadline.signal)
       } else {
+        const generationParams = resolveGenerationParameters(model, {
+          maxTokens: CONNECTION_TEST_MAX_TOKENS,
+          reasoningStage: 'general',
+          creativeStrategy,
+        })
+        requestAttempted = true
         const res = await provider.generate(
           model,
           messages,
           {
-            ...resolveGenerationParameters(model, {
-              maxTokens: CONNECTION_TEST_MAX_TOKENS,
-              reasoningStage: 'general',
-              creativeStrategy,
-            }),
+            ...generationParams,
             signal: deadline.signal,
           },
         )
@@ -539,12 +615,17 @@ export function registerLLMController(options?: LLMControllerOptions) {
         if (!res.success) {
           return res.finishReason === 'length' && res.thinking
             ? { success: true as const, thinkingOnly: true }
-            : { ...providerConnectionFailure(res), ...requestShown(model, res.httpFailure) }
+            : { ...providerConnectionFailure(res, model), ...requestShown(model, res.httpFailure) }
         }
       }
       return { success: true as const }
     } catch (error) {
-      return deadline.signal.aborted ? timedOut() : { ...connectionTestFailure(error), ...requestShown(model), ...proxySuggestion(model, connectionFailureCode(error)) }
+      if (deadline.signal.aborted) return timedOut()
+      const { result, httpFailure } = connectionTestFailure(error, model)
+      const requestInfo = httpFailure !== undefined || (requestAttempted && !isPreflightFailure(error))
+        ? requestShown(model, httpFailure)
+        : {}
+      return { ...result, ...requestInfo, ...proxySuggestion(model, connectionFailureCode(error)) }
     } finally {
       clearTimeout(timer)
     }

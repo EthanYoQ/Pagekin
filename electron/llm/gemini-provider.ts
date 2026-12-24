@@ -3,6 +3,7 @@ import type { LLMFinishReason, ModelProfile, TokenUsage } from '../../src/shared
 import { VisibleStreamFilter } from './visible-stream'
 import { StreamTransportDiagnostics } from './transport-diagnostics'
 import { providerFailureCode } from './provider-context-length'
+import { SseHtmlGuard } from './sse-html-guard'
 import { readProviderJson } from './provider-http-failure'
 import { modelFetch } from './model-fetch'
 import { opencodeGoHeaders } from './opencode-go'
@@ -201,6 +202,7 @@ export class GeminiProvider implements ILLMProvider {
       }
       transport.streaming()
 
+      const htmlGuard = new SseHtmlGuard(res)
       const decoder = new TextDecoder()
       let fullText = ''
       let usage: TokenUsage | undefined
@@ -221,6 +223,7 @@ export class GeminiProvider implements ILLMProvider {
         try {
           parsed = JSON.parse(json)
           if (opts.visibleOnly) assertVisibleStreamPayload(parsed)
+          htmlGuard.markDataEvent()
         } catch (error) {
           if (!opts.visibleOnly) return
           transport.errorCode(error instanceof Error && error.message === 'LLM_STREAM_PROVIDER_ERROR' ? 'PROVIDER_STREAM_ERROR' : 'STREAM_INVALID')
@@ -266,14 +269,24 @@ export class GeminiProvider implements ILLMProvider {
         streamEnded = done
         if (done) continue
 
-        buffer += decoder.decode(value, { stream: true })
+        const decoded = decoder.decode(value, { stream: true })
+        htmlGuard.capture(decoded)
+        buffer += decoded
         const segments = buffer.split('\n')
         buffer = segments.pop() ?? ''
         for (const line of segments) processLine(line)
       }
 
-      buffer += decoder.decode()
+      const tail = decoder.decode()
+      htmlGuard.capture(tail)
+      buffer += tail
       if (buffer.trim()) processLine(buffer)
+
+      if (htmlGuard.isHtmlReply()) {
+        transport.fail('STREAM_INVALID')
+        opts.onError('LLM_STREAM_INVALID', opts.visibleOnly ? visible.text || undefined : undefined, visibleUsage)
+        return
+      }
 
       transport.completed()
       opts.onDone(opts.visibleOnly ? visible.text : fullText, usage, finishReason)

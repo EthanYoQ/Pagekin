@@ -1,33 +1,54 @@
 import { embeddingBatchSize } from '../src/shared/embedding-options'
-import { localHostOf } from '../src/shared/local-host'
 import { geminiModelUrl } from './llm/gemini-endpoint'
-import { connectionAdvice } from './llm/connection-advice'
+import { connectionAdvice, type HttpReplyInput } from './llm/connection-advice'
+import { buildOpenAIEmbeddingUrl, ollamaOpenAIEmbeddingBaseUrl } from './llm/openai-compatible-endpoint'
 import { modelFetch } from './llm/model-fetch'
 import { EmbeddingRequestError, EmbeddingResponseValidationError, type EmbeddingRefusal } from './services/embedding-response-error'
 import type { MessageKey } from '../src/i18n/messages/en-US'
 
 const EMBEDDING_SILENCE_LIMIT_MS = 30 * 60_000
 const RELEASE_SMOKE_BASE_URL_PREFIX = 'vela-release-smoke://'
+const DEFAULT_OPENAI_EMBEDDING_MODEL = 'text-embedding-3-small'
+const DEFAULT_GEMINI_EMBEDDING_MODEL = 'gemini-embedding-001'
+
+export function resolveEmbeddingRequestUrl(
+  protocol: 'openai' | 'gemini',
+  model: { baseUrl: string; modelName?: string },
+): string {
+  return protocol === 'gemini'
+    ? geminiModelUrl(model.baseUrl, model.modelName || DEFAULT_GEMINI_EMBEDDING_MODEL, 'batchEmbedContents')
+    : buildOpenAIEmbeddingUrl(model.baseUrl)
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
-function invalidEmbeddingResponse(provider: 'OpenAI' | 'Gemini', details: string): never {
-  throw new EmbeddingResponseValidationError(provider, details)
+function invalidEmbeddingResponse(provider: 'OpenAI' | 'Gemini', details: string, reply?: HttpReplyInput): never {
+  throw new EmbeddingResponseValidationError(provider, details, reply)
 }
+
+const nonJsonEmbeddingDetails = (status: number) =>
+  `服务端返回非 JSON 响应（HTTP ${status}；响应体无法解析为 JSON）。请检查 Base URL、网关或鉴权页。`
 
 async function parseEmbeddingJsonResponse(
   provider: 'OpenAI' | 'Gemini',
   res: Response,
 ): Promise<unknown> {
+  const contentType = res.headers?.get?.('content-type') ?? undefined
+  if (typeof res.text === 'function') {
+    const body = await res.text()
+    try {
+      return JSON.parse(body) as unknown
+    } catch {
+      invalidEmbeddingResponse(provider, nonJsonEmbeddingDetails(res.status), { status: res.status, body, contentType })
+    }
+  }
   try {
     return await res.json() as unknown
-  } catch {
-    invalidEmbeddingResponse(
-      provider,
-      `服务端返回非 JSON 响应（HTTP ${res.status}；响应体无法解析为 JSON）。请检查 Base URL、网关或鉴权页。`,
-    )
+  } catch (error) {
+    if (error instanceof SyntaxError) invalidEmbeddingResponse(provider, nonJsonEmbeddingDetails(res.status), { status: res.status, body: '', contentType })
+    throw error
   }
 }
 
@@ -42,10 +63,17 @@ const REFUSALS: Partial<Record<MessageKey, EmbeddingRefusal>> = {
 
 async function embeddingHttpError(provider: 'OpenAI' | 'Gemini', response: Response): Promise<EmbeddingRequestError> {
   const { status } = response
-  const body = await response.text().catch(() => '')
-  const retryAfterSeconds = Number.parseInt(response.headers.get('retry-after') ?? '', 10)
-  return new EmbeddingRequestError(provider, status, REFUSALS[connectionAdvice({ status, body })],
-    retryAfterSeconds > 0 ? retryAfterSeconds * 1000 : undefined)
+  const contentType = response.headers?.get?.('content-type') ?? undefined
+  const body = typeof response.text === 'function' ? await response.text().catch(() => '') : ''
+  const retryAfterSeconds = Number.parseInt(response.headers?.get?.('retry-after') ?? '', 10)
+  const reply: HttpReplyInput = { status, body, contentType }
+  return new EmbeddingRequestError(
+    provider,
+    status,
+    REFUSALS[connectionAdvice(reply)],
+    retryAfterSeconds > 0 ? retryAfterSeconds * 1000 : undefined,
+    reply,
+  )
 }
 
 function validateEmbeddingVectors(
@@ -194,48 +222,6 @@ function releaseSmokeEmbeddings(
   })
 }
 
-const KNOWN_OPENAI_COMPATIBLE_ROOTS = new Set([
-  'https://api.openai.com',
-  'https://api.deepseek.com',
-])
-
-const isLocalOllama = ({ protocol, port, hostname }: URL) => protocol === 'http:' && port === '11434' && localHostOf(hostname) !== null
-
-function ollamaOpenAIEmbeddingBaseUrl(baseUrl: string): string | undefined {
-  try {
-    const parsed = new URL(baseUrl)
-    const pathname = parsed.pathname.replace(/\/+$/, '') || '/'
-    if (
-      !isLocalOllama(parsed)
-      || pathname !== '/api'
-      || parsed.username
-      || parsed.password
-      || parsed.search
-      || parsed.hash
-    ) {
-      return undefined
-    }
-    return `${parsed.protocol}//${parsed.host}/v1`
-  } catch {
-    return undefined
-  }
-}
-
-function buildOpenAIEmbeddingUrl(baseUrl: string): string {
-  const base = baseUrl.replace(/\/+$/, '')
-  if (base.endsWith('/embeddings')) {
-    return base
-  }
-  if (/\/v\d+(?:[a-z0-9.-]*)$/i.test(base)) {
-    return `${base}/embeddings`
-  }
-  const root = URL.canParse(base) ? new URL(base) : null
-  if (KNOWN_OPENAI_COMPATIBLE_ROOTS.has(base.toLowerCase()) || root?.pathname === '/' && isLocalOllama(root)) {
-    return `${base}/v1/embeddings`
-  }
-  return `${base}/embeddings`
-}
-
 export async function embedOpenAI(
   texts: string[],
   model: { baseUrl: string; apiKey: string; modelName?: string },
@@ -245,8 +231,8 @@ export async function embedOpenAI(
   if (ollamaCompatibleBaseUrl) {
     throw Object.assign(new Error('EMBEDDING_OLLAMA_NATIVE_URL'), { code: 'EMBEDDING_OLLAMA_NATIVE_URL', suggestedBaseUrl: ollamaCompatibleBaseUrl })
   }
-  const embeddingModel = model.modelName || 'text-embedding-3-small'
-  const url = buildOpenAIEmbeddingUrl(model.baseUrl)
+  const embeddingModel = model.modelName || DEFAULT_OPENAI_EMBEDDING_MODEL
+  const url = resolveEmbeddingRequestUrl('openai', model)
   const res = await modelFetch(url, {
     method: 'POST',
     headers: {
@@ -273,8 +259,8 @@ export async function embedGemini(
   model: { baseUrl: string; apiKey: string; modelName?: string },
   signal?: AbortSignal,
 ): Promise<number[][]> {
-  const embeddingModel = model.modelName || 'gemini-embedding-001'
-  const url = geminiModelUrl(model.baseUrl, embeddingModel, 'batchEmbedContents')
+  const embeddingModel = model.modelName || DEFAULT_GEMINI_EMBEDDING_MODEL
+  const url = resolveEmbeddingRequestUrl('gemini', model)
   const requests = texts.map((text) => ({
     model: `models/${embeddingModel}`,
     content: { parts: [{ text }] },

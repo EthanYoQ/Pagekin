@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { failureText, resultFailure } from '../../i18n/app-errors'
+import type { MessageKey } from '../../i18n/messages/en-US'
 import type { FailureCode } from '../../shared/failure'
 import type { ConnectionTestRequest, ConnectionTestResult } from '../../shared/ipc-channels'
 import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
@@ -7,6 +8,7 @@ import { Button } from '../ui/Button'
 import { showSettingsPage } from './unsaved-settings'
 
 const PROXY_FAILURES: ReadonlySet<string | undefined> = new Set<FailureCode>(['PROXY_UNREACHABLE', 'PROXY_LOGIN_REQUIRED'])
+const PROXY_NOTES: ReadonlySet<string | undefined> = new Set<MessageKey>(['error.proxyUnreachable', 'error.proxyLoginRequired'])
 
 const revealActions = (actions: HTMLDivElement | null) => actions?.scrollIntoView({ block: 'nearest' })
 
@@ -23,7 +25,7 @@ export function ModelTestResult({ result, actions }: { result: ConnectionTestRes
       </div>
     )
   }
-  const toProxy = result.suggestProxy || PROXY_FAILURES.has(result.failure?.code)
+  const toProxy = result.suggestProxy || PROXY_FAILURES.has(result.failure?.code) || PROXY_NOTES.has(result.failure?.note?.key)
   const reason = failureText(currentInterfaceLocale(), resultFailure(result))
   return (
     <div data-connection-test="failed" className={`${BOX} bg-red-500/10 text-[var(--danger)] border border-red-500/20`}>

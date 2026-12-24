@@ -4,6 +4,7 @@ import type { LLMFinishReason, ModelProfile, TokenUsage } from '../../src/shared
 import { VisibleStreamFilter } from './visible-stream'
 import { StreamTransportDiagnostics } from './transport-diagnostics'
 import { providerFailureCode } from './provider-context-length'
+import { SseHtmlGuard } from './sse-html-guard'
 import { readProviderJson } from './provider-http-failure'
 import { modelFetch } from './model-fetch'
 import { opencodeGoHeaders } from './opencode-go'
@@ -231,6 +232,7 @@ export class AnthropicProvider implements ILLMProvider {
       }
       transport.streaming()
 
+      const htmlGuard = new SseHtmlGuard(res)
       const decoder = new TextDecoder()
       let isThinking = false
       let lineBuffer = ''
@@ -244,6 +246,7 @@ export class AnthropicProvider implements ILLMProvider {
         if (fatalError || sawMessageStop) return
         const json = data.trim()
         if (!json) return
+        htmlGuard.markDataEvent()
 
         let parsed: unknown
         try {
@@ -386,6 +389,7 @@ export class AnthropicProvider implements ILLMProvider {
       }
 
       const processText = (text: string, final = false) => {
+        htmlGuard.capture(text)
         lineBuffer += text
         let consumed = 0
         for (let index = 0; index < lineBuffer.length;) {
@@ -426,6 +430,12 @@ export class AnthropicProvider implements ILLMProvider {
         transport.errorCode(fatalError === 'LLM_STREAM_PROVIDER_ERROR' ? 'PROVIDER_STREAM_ERROR' : 'STREAM_INVALID')
         protocolError = fatalError
         throw new Error(fatalError)
+      }
+
+      if (!sawMessageStop && htmlGuard.isHtmlReply()) {
+        transport.errorCode('STREAM_INVALID')
+        protocolError = 'LLM_STREAM_INVALID'
+        throw new Error(protocolError)
       }
 
       if (!sawMessageStop) {

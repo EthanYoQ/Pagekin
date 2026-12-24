@@ -1,9 +1,15 @@
+import { attachHiddenReply, type HttpReplyInput } from '../llm/connection-advice'
+
+export { attachHiddenReply }
+
 export class EmbeddingResponseValidationError extends Error {
   readonly code = 'EMBEDDING_RESPONSE_INVALID' as const
+  declare readonly reply?: HttpReplyInput
 
-  constructor(provider: 'OpenAI' | 'Gemini', details: string) {
+  constructor(provider: 'OpenAI' | 'Gemini', details: string, reply?: HttpReplyInput) {
     super(`${provider} Embedding 响应无效：${details}`)
     this.name = 'EmbeddingResponseValidationError'
+    attachHiddenReply(this, reply)
   }
 }
 
@@ -11,14 +17,17 @@ export type EmbeddingRefusal = 'EMBEDDING_NO_BALANCE' | 'EMBEDDING_KEY_REJECTED'
 
 export class EmbeddingRequestError extends Error {
   readonly code = 'EMBEDDING_REQUEST_FAILED' as const
+  declare readonly reply?: HttpReplyInput
 
   constructor(
     readonly provider: 'OpenAI' | 'Gemini',
     readonly status: number,
     readonly refusal?: EmbeddingRefusal,
     readonly retryAfterMs?: number,
+    reply?: HttpReplyInput,
   ) {
     super('EMBEDDING_REQUEST_FAILED')
     this.name = 'EmbeddingRequestError'
+    attachHiddenReply(this, reply)
   }
 }

@@ -110,6 +110,43 @@ describe('连不上时去填代理（#1250 F7）', () => {
     await expect.element(page.getByText(hint, { exact: true })).toBeVisible()
     await expect.element(page.getByRole('button', { name: action, exact: true })).toBeVisible()
   })
+
+  it('HTTP 407 代理认证失败阻断保存（即使不带 request.status）时，提供「再试一次」与「设置代理」而非聚焦 Base URL', async () => {
+    await renderForm('zh-CN', async () => ({
+      success: false,
+      failure: { code: 'LLM_CONNECTION_TEST_FAILED', note: catalogNote('error.proxyLoginRequired') },
+    }))
+    await act(async () => page.getByRole('button', { name: '保存配置', exact: true }).click())
+    await expect.element(page.getByRole('button', { name: '设置代理', exact: true })).toBeVisible()
+    await expect.element(page.getByRole('button', { name: '再试一次', exact: true })).toBeVisible()
+  })
+
+  it('HTTP 405 方法不允许阻断保存时，点「改一下再试」聚焦 Base URL 输入框而非 API Key', async () => {
+    await renderForm('zh-CN', async () => ({
+      success: false,
+      failure: { code: 'LLM_CONNECTION_TEST_FAILED', note: catalogNote('error.connectionTestMethodNotAllowed', { status: 405 }) },
+      request: { url: 'https://api.openai.com/v1/chat/completions', status: 405, body: 'Method Not Allowed' },
+    }))
+    await act(async () => page.getByRole('button', { name: '保存配置', exact: true }).click())
+    await act(async () => page.getByRole('button', { name: '改一下再试', exact: true }).click())
+    const baseUrlInput = page.getByPlaceholder('https://api.openai.com').element()
+    expect(document.activeElement).toBe(baseUrlInput)
+  })
+
+  it.each([
+    ['检索模型 200 非网页无效响应', { code: 'EMBEDDING_RESPONSE_INVALID' as const }],
+    ['重排模型 200 非网页无效响应', { code: 'LLM_CONNECTION_TEST_FAILED' as const, note: catalogNote('error.rerankTestInvalidResponse', { status: 200 }) }],
+  ])('%s附带 HTTP 200 request 明细阻断保存时，点「改一下再试」聚焦 Base URL 输入框而非 API Key', async (_label, failure) => {
+    await renderForm('zh-CN', async () => ({
+      success: false,
+      failure,
+      request: { url: 'https://api.openai.com/v1/embeddings', status: 200, body: 'upstream plain text fault' },
+    }))
+    await act(async () => page.getByRole('button', { name: '保存配置', exact: true }).click())
+    await act(async () => page.getByRole('button', { name: '改一下再试', exact: true }).click())
+    const baseUrlInput = page.getByPlaceholder('https://api.openai.com').element()
+    expect(document.activeElement).toBe(baseUrlInput)
+  })
 })
 
 describe('连接测试结果留在屏幕上（#1250 F1）', () => {
@@ -263,8 +300,10 @@ describe('同一个原因在表单里只报一次（#1271）', () => {
     ['测试超时', 'network', { code: 'LLM_CONNECTION_TEST_FAILED', note: catalogNote('error.connectionTestTimeout', { seconds: 30 }) }],
     ['请求太频繁', 'network', { code: 'LLM_CONNECTION_TEST_FAILED', note: catalogNote('error.connectionTestRateLimited', { status: 429 }) }],
     ['服务商出错', 'network', { code: 'LLM_CONNECTION_TEST_FAILED', note: catalogNote('error.modelRequestHttp', { status: 503 }) }],
+    ['服务商暂时不可用 503', 'network', { code: 'LLM_CONNECTION_TEST_FAILED', note: catalogNote('error.connectionTestServerUnavailable', { status: 503 }) }],
     ['代理没开', 'proxy', { code: 'PROXY_UNREACHABLE' }],
     ['代理要求登录', 'proxy_login', { code: 'PROXY_LOGIN_REQUIRED' }],
+    ['HTTP 407 代理要求登录', 'proxy_login', { code: 'LLM_CONNECTION_TEST_FAILED', note: catalogNote('error.proxyLoginRequired', { status: 407 }) }],
   ])('%s：列表和测试是同一个原因，只显示测试那一处', async (_name, reason, failure) => {
     useLLMStore.setState({ discoverModels: async () => ({ success: false, reason }) })
     await renderForm('zh-CN', async () => ({ success: false, failure }))

@@ -34,7 +34,7 @@ vi.mock('../../utils/config-utils', async importOriginal => {
   return { ...real, writeJsonFile: vi.fn(real.writeJsonFile) }
 })
 vi.mock('../../llm/llm-factory', () => ({ LLMFactory: { getProvider: () => ({ generate: mocks.generate }) } }))
-vi.mock('../../embedding', () => ({ generateEmbeddings: mocks.embed }))
+vi.mock('../../embedding', async importOriginal => ({ ...await importOriginal<object>(), generateEmbeddings: mocks.embed }))
 vi.mock('../../rerank', async importOriginal => ({ ...await importOriginal<object>(), requestOrder: mocks.rerank }))
 vi.mock('../../utils/remembered-dialog', () => ({ showOpenDialogInLastDirectory: mocks.pick }))
 
@@ -180,21 +180,27 @@ describe('模型设置失败时给出登记过的说明', () => {
     ...([
       ['timeout', '重排服务超时，请过几分钟再试。', 'The reranking service timed out. Try again in a few minutes.'],
       ['request-failed', '连不上重排服务，请检查 Base URL 和网络。', 'Cannot reach the reranking service. Check the Base URL and your network.'],
-      ['http-error', '重排服务报错（HTTP 500），请检查各栏或过几分钟再试。', 'The reranking service returned an error (HTTP 500). Check each field or try again in a few minutes.'],
+      ['http-error', '重排服务报错（HTTP 400），请检查各栏或过几分钟再试。', 'The reranking service returned an error (HTTP 400). Check each field or try again in a few minutes.'],
       ['invalid-response', '没有返回重排结果，请换一个重排模型。', 'No reranking results came back. Choose another reranking model.'],
-    ] as const).map(([reason, zh, en]) => [`重排 ${reason}`, () => { mocks.rerank.mockRejectedValue(new RerankError(reason, undefined, reason === 'http-error' ? { status: 500, body: '{}' } : undefined)); return testConnection(rerankModel) }, zh, en] as const),
+    ] as const).map(([reason, zh, en]) => [`重排 ${reason}`, () => { mocks.rerank.mockRejectedValue(new RerankError(reason, undefined, reason === 'http-error' ? { status: 400, body: '{}' } : undefined)); return testConnection(rerankModel) }, zh, en] as const),
+    ['重排 HTTP 500', () => { mocks.rerank.mockRejectedValue(new RerankError('http-error', undefined, { status: 500, body: '{}' })); return testConnection(rerankModel) },
+      '服务商暂时不可用，请稍后再试或换个模型。', 'The provider is temporarily unavailable. Try again shortly or switch models.'],
     ['模型 HTTP 401', () => { providerFails({ error: 'LLM_REQUEST_FAILED', httpFailure: { status: 401, body: ' {"error":"invalid key"} ' } }); return testConnection(chatModel) },
       'API Key 不可用，请检查或换一个。',
       'This API key does not work. Check it or use another one.'],
-    ['模型 HTTP 失败没有服务返回', () => { providerFails({ error: 'LLM_REQUEST_FAILED', httpFailure: { status: 500, body: '  ' } }); return testConnection(chatModel) },
+    ['模型 HTTP 失败没有服务返回', () => { providerFails({ error: 'LLM_REQUEST_FAILED', httpFailure: { status: 400, body: '  ' } }); return testConnection(chatModel) },
       '服务商报错，请检查各栏，填对了就过几分钟再试。', 'The provider returned an error. Check each field. If they are right, try again in a few minutes.'],
+    ['模型 HTTP 503 服务商不可用', () => { providerFails({ error: 'LLM_REQUEST_FAILED', httpFailure: { status: 503, body: '  ' } }); return testConnection(chatModel) },
+      '服务商暂时不可用，请稍后再试或换个模型。', 'The provider is temporarily unavailable. Try again shortly or switch models.'],
     ['模型没有正常完成回复', () => { providerFails({ error: 'LLM_RESPONSE_INCOMPLETE', finishReason: 'length' }); return testConnection(chatModel) },
       '模型没说完就停了（length），请换一个模型。', 'The model stopped before finishing (length). Try another model.'],
     ['Anthropic 没有向量接口', () => testConnection({ ...embeddingModel, protocol: 'anthropic' }),
       'Anthropic 协议不能用于检索，请换一种调用协议。',
       'The Anthropic protocol cannot be used for retrieval. Choose another protocol.'],
-    ['向量请求 HTTP 失败', () => { mocks.embed.mockRejectedValue(Object.assign(new Error('EMBEDDING_REQUEST_FAILED'), { code: 'EMBEDDING_REQUEST_FAILED', status: 502 })); return testConnection(embeddingModel) },
-      '检索模型报错（HTTP 502），请检查各栏或过几分钟再试。', 'The retrieval model returned an error (HTTP 502). Check each field or try again in a few minutes.'],
+    ['向量请求 HTTP 失败', () => { mocks.embed.mockRejectedValue(Object.assign(new Error('EMBEDDING_REQUEST_FAILED'), { code: 'EMBEDDING_REQUEST_FAILED', status: 400 })); return testConnection(embeddingModel) },
+      '检索模型报错（HTTP 400），请检查各栏或过几分钟再试。', 'The retrieval model returned an error (HTTP 400). Check each field or try again in a few minutes.'],
+    ['向量请求 HTTP 502 服务商不可用', () => { mocks.embed.mockRejectedValue(Object.assign(new Error('EMBEDDING_REQUEST_FAILED'), { code: 'EMBEDDING_REQUEST_FAILED', status: 502 })); return testConnection(embeddingModel) },
+      '服务商暂时不可用，请稍后再试或换个模型。', 'The provider is temporarily unavailable. Try again shortly or switch models.'],
     ['Ollama 原生地址', () => { mocks.embed.mockRejectedValue(Object.assign(new Error('EMBEDDING_OLLAMA_NATIVE_URL'), { code: 'EMBEDDING_OLLAMA_NATIVE_URL', suggestedBaseUrl: 'http://127.0.0.1:11434/v1' })); return testConnection(embeddingModel) },
       '这个地址不能用，请把 Base URL 改成 http://127.0.0.1:11434/v1。', 'This address does not work. Change the Base URL to http://127.0.0.1:11434/v1.'],
   ]
