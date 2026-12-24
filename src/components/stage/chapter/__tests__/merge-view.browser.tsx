@@ -212,9 +212,13 @@ describe('未改动段落单段与全量展开（#1413）', () => {
     await click('第 1 段未改动')
     await expect.element(firstBtn).toHaveAttribute('aria-expanded', 'true')
     await expect.element(thirdBtn).toHaveAttribute('aria-expanded', 'false')
-    const region = page.getByRole('region', { name: '第 1 段未改动原文' })
-    await expect.element(region).toHaveTextContent('雨从傍晚开始就没有停过。')
-    expect(region.element().querySelector('textarea, input, [contenteditable="true"]')).toBeNull()
+    const panelId = firstBtn.element().getAttribute('aria-controls')
+    expect(panelId).toBeTruthy()
+    const body = host!.querySelector<HTMLElement>(`#${CSS.escape(panelId!)}`)!
+    expect(body).not.toBeNull()
+    expect(body.textContent).toBe('雨从傍晚开始就没有停过。')
+    expect(host!.querySelectorAll('[role="region"]')).toHaveLength(0)
+    expect(body.querySelector('textarea, input, [contenteditable="true"]')).toBeNull()
     expect([...host!.querySelectorAll('.stage-ch-hunk b, .stage-ch-same')].map(node => node.textContent))
       .toEqual(['第 1 段未改动', '第 2 段', '第 3 段未改动', '第 4 段'])
 
@@ -240,8 +244,11 @@ describe('未改动段落单段与全量展开（#1413）', () => {
     await click('展开全部未改动段落')
     await expect.element(page.getByRole('button', { name: '第 1 段未改动', exact: true })).toHaveAttribute('aria-expanded', 'true')
     await expect.element(page.getByRole('button', { name: '第 3 段未改动', exact: true })).toHaveAttribute('aria-expanded', 'true')
-    await expect.element(page.getByRole('region', { name: '第 1 段未改动原文' })).toHaveTextContent('雨从傍晚开始就没有停过。')
-    await expect.element(page.getByRole('region', { name: '第 3 段未改动原文' })).toHaveTextContent('他第三次展开信纸。')
+    expect([...host!.querySelectorAll('.stage-ch-same-body')].map(node => node.textContent)).toEqual([
+      '雨从傍晚开始就没有停过。',
+      '他第三次展开信纸。',
+    ])
+    expect(host!.querySelectorAll('[role="region"]')).toHaveLength(0)
 
     await click('收起未改动段落')
     await expect.element(page.getByRole('button', { name: '第 1 段未改动', exact: true })).toHaveAttribute('aria-expanded', 'false')
@@ -278,6 +285,18 @@ describe('未改动段落单段与全量展开（#1413）', () => {
     await expect.element(page.getByRole('button', { name: '第 1 段未改动', exact: true })).toHaveAttribute('aria-expanded', 'false')
     expect(host!.querySelector('.stage-ch-same-body')).toBeNull()
 
+    await act(async () => root!.render(
+      <MergeView
+        data={{ ...data, choicesKey: 'project-1:9' }}
+        versionLabel="草稿 v1"
+        recheck
+        onComplete={async text => { completed.push(text); return true }}
+        onLater={vi.fn()}
+      />,
+    ))
+    await expect.element(page.getByRole('button', { name: '第 1 段未改动', exact: true })).toHaveAttribute('aria-expanded', 'false')
+    expect(host!.querySelector('.stage-ch-same-body')).toBeNull()
+
     await act(async () => {
       useLocaleStore.setState({ interfaceLocale: 'en-US', locale: 'en-US' })
       root!.render(
@@ -292,7 +311,8 @@ describe('未改动段落单段与全量展开（#1413）', () => {
     })
     await click('Expand all unchanged paragraphs')
     await expect.element(page.getByRole('button', { name: 'Collapse unchanged paragraphs', exact: true })).toBeVisible()
-    await expect.element(page.getByRole('region', { name: 'Paragraph 1 unchanged text' })).toBeVisible()
+    await expect.element(page.getByRole('button', { name: 'Paragraph 1 unchanged', exact: true })).toHaveAttribute('aria-expanded', 'true')
+    expect(host!.querySelectorAll('.stage-ch-same-body')).toHaveLength(2)
 
     await act(async () => {
       useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: 'en-US' })

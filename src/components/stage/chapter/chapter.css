@@ -624,12 +624,7 @@
 
 .stage-ch-same[aria-expanded="true"] {
   color: var(--ink-2);
-  border-left-color: var(--accent-line);
-}
-
-.stage-ch-same:active {
-  background-color: var(--surface-2);
-  transform: scale(0.98);
+  border-left-color: var(--ink-3);
 }
 
 .stage-ch-same-chevron {
@@ -644,15 +639,26 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .stage-ch-same:hover {
-    background-color: var(--surface-2);
+  .stage-ch-same:hover:not(:active) {
+    background-color: var(--wash);
     color: var(--ink);
-    border-left-color: var(--ink-3);
+    border-left-color: var(--ink-2);
   }
 
-  .stage-ch-same:hover .stage-ch-same-chevron {
+  .stage-ch-same:hover:not(:active) .stage-ch-same-chevron {
     color: var(--ink);
   }
+}
+
+.stage-ch-same:active {
+  background-color: var(--wash-strong);
+  color: var(--ink);
+  border-left-color: var(--ink-2);
+  transform: scale(0.98);
+}
+
+.stage-ch-same:active .stage-ch-same-chevron {
+  color: var(--ink);
 }
 
 @media (prefers-reduced-motion: reduce) {

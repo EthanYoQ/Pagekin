@@ -25,11 +25,12 @@ export default function MergeView({ data, versionLabel, recheck, onComplete, onL
   const mergeId = useId()
   const merge = useMergeSegments(data.originalContent, data.modifiedContent, data.choicesKey)
   const [busy, setBusy] = useState(false)
-  const [expansion, setExpansion] = useState<{ choicesKey: string; indices: ReadonlySet<number> }>(() => ({
-    choicesKey: data.choicesKey,
-    indices: EMPTY_EXPANDED,
-  }))
-  const expandedIndices = expansion.choicesKey === data.choicesKey ? expansion.indices : EMPTY_EXPANDED
+  const [trackedChoicesKey, setTrackedChoicesKey] = useState(data.choicesKey)
+  const [expandedIndices, setExpandedIndices] = useState<ReadonlySet<number>>(EMPTY_EXPANDED)
+  if (trackedChoicesKey !== data.choicesKey) {
+    setTrackedChoicesKey(data.choicesKey)
+    if (expandedIndices.size > 0) setExpandedIndices(EMPTY_EXPANDED)
+  }
   const pickOf = (index: number): HunkPick => merge.picks[index] ?? 'original'
   const revisedCount = merge.hunks.filter(hunk => pickOf(hunk.index) === 'revised').length
   const editedCount = merge.hunks.filter(hunk => pickOf(hunk.index) === 'edit').length
@@ -44,20 +45,16 @@ export default function MergeView({ data, versionLabel, recheck, onComplete, onL
   const allUnchangedExpanded = unchangedIndices.length > 0 && unchangedIndices.every(index => expandedIndices.has(index))
 
   const toggleSame = (index: number) => {
-    setExpansion(prev => {
-      const base = prev.choicesKey === data.choicesKey ? prev.indices : EMPTY_EXPANDED
-      const next = new Set(base)
+    setExpandedIndices(prev => {
+      const next = new Set(prev)
       if (next.has(index)) next.delete(index)
       else next.add(index)
-      return { choicesKey: data.choicesKey, indices: next }
+      return next
     })
   }
 
   const toggleAllUnchanged = () => {
-    setExpansion({
-      choicesKey: data.choicesKey,
-      indices: allUnchangedExpanded ? EMPTY_EXPANDED : new Set(unchangedIndices),
-    })
+    setExpandedIndices(allUnchangedExpanded ? EMPTY_EXPANDED : new Set(unchangedIndices))
   }
 
   const complete = async () => {
@@ -148,8 +145,6 @@ export default function MergeView({ data, versionLabel, recheck, onComplete, onL
                   <div
                     id={panelId}
                     className="stage-ch-same-body"
-                    role="region"
-                    aria-label={text(`第 ${paragraph} 段未改动原文`, `Paragraph ${paragraph} unchanged text`, `第${paragraph}段落の未変更本文`)}
                   >
                     {(segment.lines ?? []).join('\n')}
                   </div>

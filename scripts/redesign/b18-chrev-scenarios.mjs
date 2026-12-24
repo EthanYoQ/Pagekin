@@ -9,7 +9,7 @@ import { STAGE_SAMPLE } from './stage-sample.mjs'
 const MERGE_CONTRAST = [
   ['.stage-ch-hunk-col', 4.5],
   ['.stage-ch-hunk-col:not([data-chosen="true"])', 4.5],
-  ['.stage-ch-same', 3],
+  ['.stage-ch-same', 4.5],
   ['.stage-ch-same-body', 4.5],
   ['.stage-ch-merge-legend', 3],
   ['.stage-ch-merge-note', 3],

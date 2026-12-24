@@ -617,6 +617,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
       )}
       {draft.mergeData && (
         <MergeView
+          key={draft.mergeData.choicesKey}
           data={draft.mergeData}
           versionLabel={versionLabel}
           recheck={opened?.recheckOnMerge === true}
