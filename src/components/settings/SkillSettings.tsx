@@ -1,6 +1,21 @@
-import { useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, Download, FileText, FolderOpen, Link2, OctagonAlert, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
-import type { ProjectSessionContext } from '../../shared/ipc-channels'
+import { useEffect, useMemo, useState, type DragEvent } from 'react'
+import {
+  AlertTriangle,
+  Copy,
+  Download,
+  Eye,
+  FilePlus2,
+  FileText,
+  FolderOpen,
+  Link2,
+  OctagonAlert,
+  Pencil,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+  Upload,
+} from 'lucide-react'
+import type { InstallWritingSkillOptions, ProjectSessionContext, SaveCustomWritingSkillRequest } from '../../shared/ipc-channels'
 import { projectSessionContextFromProject, sameProjectSessionContext } from '../../shared/project-session-context'
 import { resolveWritingLanguage, type WritingLanguage } from '../../shared/writing-language'
 import {
@@ -9,10 +24,10 @@ import {
   parseWritingSkillId,
   WRITING_SKILL_STAGES,
   writingSkillSupportsLanguage,
+  type CustomWritingSkillScope,
   type LocalWritingSkillInspection,
   type LocalWritingSkillSourceKind,
   type RemoteWritingSkillInspection,
-  type WritingSkillCompatibilityReason,
   type WritingSkillStage,
 } from '../../shared/writing-skills'
 import type { LocalizedText } from '../../i18n/core'
@@ -33,71 +48,34 @@ import { NativeSelect } from '../ui/NativeSelect'
 import { confirm as confirmAction } from '../ui/Confirm'
 import ProjectSettingsLock from './ProjectSettingsLock'
 import { useUnsavedSettings } from './unsaved-settings'
-import { authorError, displayedErrorMessage, resultFailure, titledFallback } from '../../i18n/app-errors'
+import {
+  authorError,
+  caughtFailure,
+  displayedErrorMessage,
+  failureText,
+  resultFailure,
+  titledFallback,
+} from '../../i18n/app-errors'
 import { note } from '../../shared/failure'
 import { SETTINGS_FIELD } from './settings-field'
 import { cn } from '../../lib/utils'
-
-const STAGE_COPY: Record<WritingSkillStage, readonly [string, string, string]> = {
-  planning: ['设定与规划', 'Planning', '設定と計画'],
-  drafting: ['章节正文', 'Chapter drafting', '章の本文'],
-  review: ['AI 审稿', 'AI review', 'AIレビュー'],
-  refinement: ['修稿与定稿前润色', 'Revision and pre-final polish', '改稿と定稿前の推敲'],
-}
-
-const SOURCE_COPY = {
-  builtin: ['内置', 'Built-in', '組み込み'],
-  user: ['用户', 'User', 'ユーザー'],
-  project: ['项目', 'Project', 'プロジェクト'],
-} as const
-
-const LOCAL_SOURCE_COPY: Record<LocalWritingSkillSourceKind, readonly [string, string, string]> = {
-  folder: ['本机文件夹', 'Local folder', 'ローカルフォルダー'],
-  file: ['本机文件', 'Local file', 'ローカルファイル'],
-}
-
-const REASON_COPY: Record<WritingSkillCompatibilityReason, readonly [string, string, string]> = {
-  'relative-reference': ['引用了未随 Skill 提供的文件', 'References files that are not included with the skill', 'Skill に含まれないファイルへの参照'],
-  'script-dependency': ['依赖脚本', 'Requires scripts', 'スクリプトへの依存'],
-  'hook-dependency': ['依赖 hook', 'Requires hooks', 'hook への依存'],
-  'subagent-dependency': ['依赖子代理', 'Requires subagents', 'サブエージェントへの依存'],
-  'tool-dependency': ['依赖工具调用', 'Requires tool calls', 'ツール呼び出しへの依存'],
-  'content-too-large': ['内容超过 64 KiB', 'Content exceeds 64 KiB', '64 KiBを超える内容'],
-  'bundle-damaged': ['安装的附带文件缺失或已被改动，请卸载后重新导入', 'Installed reference files are missing or changed; uninstall and import the skill again', 'インストールした付属ファイルが見つからないか、変更されています。アンインストールしてから再度インポートしてください。'],
-  'invalid-directory-name': ['目录名包含不支持的字符，仅支持字母、数字、点、下划线和连字符', 'Directory name contains unsupported characters; use only letters, digits, dots, underscores, and hyphens', 'フォルダー名に使用できない文字が含まれています。英数字、ドット、アンダースコア、ハイフンのみ使用できます'],
-  'language-mismatch': ['目标语言与当前作品写作语言不匹配', 'Skill target language does not match the current book writing language', 'スキルの対象言語が現在の作品の執筆言語と一致しません'],
-}
-
-const BUILTIN_SKILL_COPY: Record<string, { name: readonly [string, string]; description: readonly [string, string] }> = {
-  'builtin:long-form-continuity': {
-    name: ['Long-form Continuity and Scene Progression', '長編の連続性と場面展開'],
-    description: ['Preserves author facts, causal chains, character state, and foreshadowing progress during planning and drafting.', '計画と執筆で、作者が定めた事実、因果関係、人物の状態、伏線の進み具合を保ちます。'],
-  },
-  'builtin:natural-prose-refinement': {
-    name: ['Natural Prose Refinement', '自然な文章への推敲'],
-    description: ['Reduces formulaic phrasing during revision so actions, sensory details, and sentence rhythm serve the characters and scene.', '改稿で型どおりの表現を減らし、人物や場面に合った動作、感覚描写、文のリズムに整えます。'],
-  },
-  'builtin:review-chapter': {
-    name: ['Chapter Review', '章のレビュー'],
-    description: ['Reviews a chapter for plot logic, character consistency, pacing, foreshadowing, and prose quality.', '指定した章のプロットの筋道、人物の一貫性、テンポ、伏線のつながりなどを総合的に確認します。'],
-  },
-  'builtin:brainstorm': {
-    name: ['Creative Brainstorming', 'アイデアの発想'],
-    description: ['Generates multiple creative directions and ideas for a chosen topic.', '指定したテーマについてブレインストーミングを行い、複数の方向性やアイデアを提案します。'],
-  },
-  'builtin:character-analysis': {
-    name: ['Character Analysis', '人物分析'],
-    description: ['Analyzes a character\'s personality, motivation, arc, and relationships in depth.', '指定した人物の性格、動機、成長の軌跡、人間関係を掘り下げます。'],
-  },
-  'builtin:continuity-check': {
-    name: ['Continuity Check', '連続性のチェック'],
-    description: ['Checks the novel for continuity and setting inconsistencies, contradictions, and omissions.', '作品の設定と展開の一貫性を確認し、矛盾や抜けを見つけます。'],
-  },
-  'builtin:writing-coach': {
-    name: ['Writing Coach', '執筆コーチ'],
-    description: ['Provides professional writing guidance and suggestions for improving prose.', '執筆技法を指導し、文章を磨くための具体的な改善案を示します。'],
-  },
-}
+import { SkillEditorDialog, SkillScopeSwitch, SkillViewerDialog } from './SkillDialogs'
+import {
+  buildForkedSkillMarkdown,
+  buildNewSkillTemplate,
+  formatBytes,
+  formatCompatibilityReasons,
+  LOCAL_SOURCE_COPY,
+  localizedSkillDescription,
+  localizedSkillLabel,
+  resolvePreferredSkillLanguage,
+  skillLabel,
+  SOURCE_COPY,
+  STAGE_COPY,
+  stageCopy,
+  type SkillEditorState,
+} from './skill-settings-model'
+import './skill-settings.css'
 
 type Bindings = Partial<Record<WritingSkillStage, string>>
 
@@ -107,36 +85,6 @@ type BrokenStageBindingDiagnosis = Exclude<StageBindingDiagnosis, { status: 'unb
 type SkillCandidate =
   | { origin: 'github'; inspection: RemoteWritingSkillInspection }
   | { origin: 'local'; inspection: LocalWritingSkillInspection }
-
-function formatBytes(bytes: number): string {
-  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KiB`
-}
-
-function skillLabel(skill: LoadedSkill): string {
-  return skill.metadata.displayName ?? skill.metadata.name
-}
-
-function localizedSkillLabel(skill: LoadedSkill, text: LocalizedText): string {
-  const copy = BUILTIN_SKILL_COPY[skill.skillId]
-  return copy ? text(skillLabel(skill), copy.name[0], copy.name[1]) : skillLabel(skill)
-}
-
-function localizedSkillDescription(skill: LoadedSkill, text: LocalizedText): string {
-  const copy = BUILTIN_SKILL_COPY[skill.skillId]
-  return copy ? text(skill.metadata.description, copy.description[0], copy.description[1]) : skill.metadata.description
-}
-
-function stageCopy(text: LocalizedText, stage: WritingSkillStage): string {
-  const copy = STAGE_COPY[stage]
-  return text(copy[0], copy[1], copy[2])
-}
-
-function formatCompatibilityReasons(reasons: readonly WritingSkillCompatibilityReason[], text: LocalizedText): string {
-  return reasons.map((reason) => {
-    const copy = REASON_COPY[reason]
-    return copy ? text(copy[0], copy[1], copy[2]) : reason
-  }).join(text('；', '; ', '、'))
-}
 
 function diagnoseStageBinding(
   boundId: string | undefined,
@@ -202,9 +150,25 @@ function brokenBindingReason(diagnosis: BrokenStageBindingDiagnosis, text: Local
   return formatCompatibilityReasons(diagnosis.reasons, text)
 }
 
-function CandidateCard({ candidate, busy, onInstall }: {
+function hasDroppedFilePayload(dataTransfer: DataTransfer | null): boolean {
+  if (!dataTransfer) return false
+  if (dataTransfer.files && dataTransfer.files.length > 0) return true
+  return Array.from(dataTransfer.types ?? []).includes('Files')
+}
+
+function CandidateCard({
+  candidate,
+  busy,
+  installScope,
+  hasOpenProject,
+  onChangeScope,
+  onInstall,
+}: {
   candidate: SkillCandidate
   busy: boolean
+  installScope: CustomWritingSkillScope
+  hasOpenProject: boolean
+  onChangeScope: (scope: CustomWritingSkillScope) => void
   onInstall: () => void
 }) {
   const text = useLocaleStore(state => state.text)
@@ -215,11 +179,11 @@ function CandidateCard({ candidate, busy, onInstall }: {
     : 'GitHub'
   return (
     <div role="group" aria-label={text('待安装的 Skill', 'Skill to install', 'インストール予定の Skill')} className="rounded-[var(--radius-panel)] border border-[var(--rule)] bg-[var(--paper)] px-4 py-3">
-      <div className="flex items-start gap-3">
+      <div className="flex flex-wrap items-start gap-3">
         {inspection.compatible
           ? <ShieldCheck size={17} aria-hidden className="mt-0.5 shrink-0 text-[var(--ok)]" />
           : <AlertTriangle size={17} aria-hidden className="mt-0.5 shrink-0 text-[var(--warn)]" />}
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 basis-56">
           <div className="break-words text-sm font-medium text-[var(--ink)]">{inspection.metadata.name}</div>
           <p className="mt-0.5 break-words text-xs leading-5 text-[var(--ink-3)]">{inspection.metadata.description}</p>
           <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-[var(--ink-2)]">
@@ -255,17 +219,26 @@ function CandidateCard({ candidate, busy, onInstall }: {
             <p role="alert" className="mt-2 text-xs leading-5 text-[var(--warn)]">
               {formatCompatibilityReasons(inspection.reasons, text)}
               {local?.sourceKind === 'file' && inspection.reasons.includes('relative-reference') && text(
-                '。有附带文件时，请用「选择文件夹」导入。',
-                '. If it comes with other files, import it with Choose folder.',
-                '。付属ファイルがある場合は、「フォルダーを選択」でインポートしてください。',
+                '。含附带文件请导入文件夹或 .zip。',
+                '. If it comes with other files, import a folder or .zip archive.',
+                '。付属ファイルがある場合は、フォルダーまたは .zip でインポートしてください。',
               )}
             </p>
           )}
         </div>
-        <Button variant="primary" size="sm" onClick={onInstall} disabled={busy || !inspection.compatible}>
-          <Download size={13} aria-hidden />
-          {text('确认安装', 'Confirm install', 'インストールを確定')}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <SkillScopeSwitch
+            label={text('安装目标作用域', 'Install target scope', 'インストール先の範囲')}
+            value={installScope}
+            hasOpenProject={hasOpenProject}
+            disabled={busy}
+            onChange={onChangeScope}
+          />
+          <Button variant="primary" size="sm" onClick={onInstall} disabled={busy || !inspection.compatible}>
+            <Download size={13} aria-hidden />
+            {text('确认安装', 'Confirm install', 'インストールを確定')}
+          </Button>
+        </div>
       </div>
     </div>
   )
@@ -289,9 +262,19 @@ export default function SkillSettings() {
   }
   const [sourceUrl, setSourceUrl] = useState('')
   const [candidate, setCandidate] = useState<SkillCandidate | null>(null)
+  const [installScope, setInstallScope] = useState<CustomWritingSkillScope>('user')
+  const [dragOver, setDragOver] = useState(false)
+  const [viewedSkill, setViewedSkill] = useState<LoadedSkill | null>(null)
+  const [editor, setEditor] = useState<SkillEditorState | null>(null)
+  const [editorSaving, setEditorSaving] = useState(false)
+  const [editorError, setEditorError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  useUnsavedSettings(sourceUrl.trim() !== '' || candidate !== null)
+
+  const editorDirty = editor !== null && editor.markdown !== editor.initialMarkdown
+  useUnsavedSettings(sourceUrl.trim() !== '' || candidate !== null || editorDirty)
+
+  const effectiveInstallScope: CustomWritingSkillScope = projectSession ? installScope : 'user'
 
   const reload = async (session: ProjectSessionContext | null = projectSession) => {
     try {
@@ -357,20 +340,89 @@ export default function SkillSettings() {
     }
   }
 
-  const installCandidate = async () => {
-    if (!candidate?.inspection.compatible) return
-    const { inspection } = candidate
-    if (!await confirmAction(text(
-      `确认把“${inspection.metadata.name}”安装到全局写作 Skill 库？安装时会重新读取并核对内容。`,
-      `Install “${inspection.metadata.name}” in the global writing skill library? Its content will be read again and verified.`,
-      `「${inspection.metadata.name}」を全体の執筆 Skill ライブラリにインストールしますか？インストール時に内容を再読み込みして照合します。`,
-    ), { title: text('安装写作 Skill', 'Install writing skill', '執筆 Skill をインストール') })) return
+  const inspectDropped = async (file: File) => {
     setBusy(true)
     setError(null)
     try {
+      const result = await ipc.inspectDroppedWritingSkill(file)
+      if (result.success && result.cancelled) return
+      setCandidate(null)
+      if (!result.success || !result.inspection) {
+        setError(failureText(
+          currentInterfaceLocale(),
+          titledFallback(note('Skill 检查失败', 'Skill inspection failed.', 'Skill のチェックに失敗しました。'), resultFailure(result)),
+        ))
+        return
+      }
+      setCandidate({ origin: 'local', inspection: result.inspection })
+    } catch (cause) {
+      setCandidate(null)
+      setError(failureText(
+        currentInterfaceLocale(),
+        titledFallback(note('Skill 检查失败', 'Skill inspection failed.', 'Skill のチェックに失敗しました。'), caughtFailure(cause)),
+      ))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (!hasDroppedFilePayload(event.dataTransfer)) return
+    event.preventDefault()
+    if (busy) return
+    event.dataTransfer.dropEffect = 'copy'
+    if (!dragOver) setDragOver(true)
+  }
+
+  const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return
+    setDragOver(false)
+  }
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    if (!hasDroppedFilePayload(event.dataTransfer)) return
+    event.preventDefault()
+    setDragOver(false)
+    if (busy) return
+    const files = Array.from(event.dataTransfer.files ?? [])
+    if (files.length === 0) return
+    if (files.length > 1) {
+      setCandidate(null)
+      setError(text(
+        '请一次拖入一个文件、压缩包或文件夹。',
+        'Drop one file, archive, or folder at a time.',
+        '一度にドロップできるのは1つのファイル、ZIP、またはフォルダーです。',
+      ))
+      return
+    }
+    void inspectDropped(files[0])
+  }
+
+  const installCandidate = async () => {
+    if (!candidate?.inspection.compatible) return
+    const { inspection } = candidate
+    const targetProject = effectiveInstallScope === 'project' ? projectSession : null
+    const confirmCopy = targetProject
+      ? text(
+          `确认把“${inspection.metadata.name}”安装到当前作品（随项目存档携带）？安装时会重新读取并核对内容。`,
+          `Install “${inspection.metadata.name}” in the current book (carried with project backups)? Its content will be read again and verified.`,
+          `「${inspection.metadata.name}」をこの作品（プロジェクトのバックアップに同梱）にインストールしますか？インストール時に内容を再読み込みして照合します。`,
+        )
+      : text(
+          `确认把“${inspection.metadata.name}”安装到全局写作 Skill 库？安装时会重新读取并核对内容。`,
+          `Install “${inspection.metadata.name}” in the global writing skill library? Its content will be read again and verified.`,
+          `「${inspection.metadata.name}」を全体の執筆 Skill ライブラリにインストールしますか？インストール時に内容を再読み込みして照合します。`,
+        )
+    if (!await confirmAction(confirmCopy, { title: text('安装写作 Skill', 'Install writing skill', '執筆 Skill をインストール') })) return
+    setBusy(true)
+    setError(null)
+    try {
+      const options: InstallWritingSkillOptions | undefined = targetProject
+        ? { scope: 'project', projectPath: targetProject.projectPath, projectSession: targetProject }
+        : undefined
       const result = candidate.origin === 'local'
-        ? await ipc.invoke('skills:install-local', candidate.inspection.candidateId)
-        : await ipc.invoke('skills:install-github', candidate.inspection.sourceUrl)
+        ? await ipc.installLocalWritingSkill(candidate.inspection.candidateId, options)
+        : await ipc.installGitHubWritingSkill(candidate.inspection.sourceUrl, options)
       if (!result.success) throw authorError(currentInterfaceLocale(), titledFallback(note('Skill 安装失败', 'Skill installation failed.', 'Skill をインストールできませんでした。'), resultFailure(result)))
       await reload()
       setCandidate(null)
@@ -402,7 +454,19 @@ export default function SkillSettings() {
     }
   }
 
-  const uninstall = async (skill: LoadedSkill) => {
+  const clearCurrentProjectBindingsForSkill = async (skill: LoadedSkill, session: ProjectSessionContext) => {
+    const { bindings: current } = await loadWritingSkillBindings(session)
+    for (const stage of WRITING_SKILL_STAGES) {
+      const boundId = current[stage]
+      if (!boundId) continue
+      const diagnosed = diagnoseStageBinding(boundId, writingLanguage, skills)
+      const resolvesToSkill = boundId === skill.skillId
+        || ((diagnosed.status === 'valid' || diagnosed.status === 'incompatible') && diagnosed.skill.skillId === skill.skillId)
+      if (resolvesToSkill) await saveWritingSkillBinding(session, stage, null)
+    }
+  }
+
+  const uninstallUserSkill = async (skill: LoadedSkill) => {
     if (skill.source !== 'user') return
     if (!await confirmAction(text(
       `卸载“${skillLabel(skill)}”？当前项目中的绑定也会解除。`,
@@ -413,15 +477,7 @@ export default function SkillSettings() {
     setError(null)
     try {
       if (projectSession) {
-        const { bindings: current } = await loadWritingSkillBindings(projectSession)
-        for (const stage of WRITING_SKILL_STAGES) {
-          const boundId = current[stage]
-          if (!boundId) continue
-          const diagnosed = diagnoseStageBinding(boundId, writingLanguage, skills)
-          const resolvesToSkill = boundId === skill.skillId
-            || ((diagnosed.status === 'valid' || diagnosed.status === 'incompatible') && diagnosed.skill.skillId === skill.skillId)
-          if (resolvesToSkill) await saveWritingSkillBinding(projectSession, stage, null)
-        }
+        await clearCurrentProjectBindingsForSkill(skill, projectSession)
       }
       const result = await ipc.invoke('skills:uninstall-user', skill.directoryName)
       if (!result.success) throw authorError(currentInterfaceLocale(), titledFallback(note('Skill 卸载失败', 'Skill uninstall failed.', 'Skill をアンインストールできませんでした。'), resultFailure(result)))
@@ -430,6 +486,163 @@ export default function SkillSettings() {
       setError(displayedErrorMessage(currentInterfaceLocale(), cause))
     } finally {
       setBusy(false)
+    }
+  }
+
+  const removeProjectSkill = async (skill: LoadedSkill) => {
+    if (skill.source !== 'project' || !projectSession) return
+    if (!await confirmAction(text(
+      `从当前作品删除“${skillLabel(skill)}”？当前项目中的绑定也会解除。`,
+      `Delete “${skillLabel(skill)}” from the current book? Its bindings in the current project will also be removed.`,
+      `この作品から「${skillLabel(skill)}」を削除しますか？このプロジェクトの割り当ても解除されます。`,
+    ), { title: text('删除项目写作 Skill', 'Delete project writing skill', 'プロジェクトの執筆 Skill を削除'), danger: true })) return
+    setBusy(true)
+    setError(null)
+    try {
+      await clearCurrentProjectBindingsForSkill(skill, projectSession)
+      const result = await ipc.uninstallProjectWritingSkill({
+        name: skill.directoryName,
+        projectPath: projectSession.projectPath,
+        projectSession,
+      })
+      if (!result.success) {
+        setError(failureText(
+          currentInterfaceLocale(),
+          titledFallback(note('Skill 删除失败', 'Skill deletion failed.', 'Skill を削除できませんでした。'), resultFailure(result)),
+        ))
+        return
+      }
+      await reload(projectSession)
+    } catch (cause) {
+      setError(failureText(
+        currentInterfaceLocale(),
+        titledFallback(note('Skill 删除失败', 'Skill deletion failed.', 'Skill を削除できませんでした。'), caughtFailure(cause)),
+      ))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const openCreateEditor = () => {
+    const initialMarkdown = buildNewSkillTemplate(resolvePreferredSkillLanguage(writingLanguage, !projectLocked, currentInterfaceLocale()))
+    setViewedSkill(null)
+    setEditorError(null)
+    setEditor({
+      kind: 'create',
+      scope: 'user',
+      initialMarkdown,
+      markdown: initialMarkdown,
+      bundledFiles: [],
+    })
+  }
+
+  const openForkEditor = (skill: LoadedSkill) => {
+    const activeLocale = currentInterfaceLocale()
+    const preferredLanguage = resolvePreferredSkillLanguage(writingLanguage, !projectLocked, activeLocale)
+    const initialMarkdown = buildForkedSkillMarkdown(skill, skills, activeLocale, preferredLanguage, text)
+    const defaultScope: CustomWritingSkillScope = skill.source === 'project' && projectSession ? 'project' : 'user'
+    setViewedSkill(null)
+    setEditorError(null)
+    setEditor({
+      kind: 'fork',
+      sourceSkillId: skill.skillId,
+      scope: defaultScope,
+      initialMarkdown,
+      markdown: initialMarkdown,
+      bundledFiles: [...skill.bundledFiles],
+    })
+  }
+
+  const openEditInPlaceEditor = (skill: LoadedSkill) => {
+    if (skill.source === 'builtin' || !isValidWritingSkillDirectoryName(skill.directoryName)) return
+    setViewedSkill(null)
+    setEditorError(null)
+    setEditor({
+      kind: 'edit',
+      skill,
+      scope: skill.source,
+      initialMarkdown: skill.rawMarkdown,
+      markdown: skill.rawMarkdown,
+      bundledFiles: [...skill.bundledFiles],
+    })
+  }
+
+  const requestCloseEditor = async () => {
+    if (!editor || editorSaving) return
+    if (editor.markdown !== editor.initialMarkdown) {
+      const discard = await confirmAction(
+        text(
+          '放弃当前未保存的 Skill 编辑内容？丢弃后无法恢复。',
+          'Discard your unsaved skill edits? This cannot be undone.',
+          '未保存の Skill 編集内容を破棄しますか？元に戻せません。',
+        ),
+        {
+          title: text('放弃未保存的修改', 'Discard unsaved edits', '未保存の変更を破棄'),
+          confirmText: text('放弃修改', 'Discard', '破棄する'),
+          cancelText: text('继续编辑', 'Keep editing', '編集を続ける'),
+          danger: true,
+        },
+      )
+      if (!discard) return
+    }
+    setEditor(null)
+    setEditorError(null)
+  }
+
+  const saveEditor = async () => {
+    if (!editor || editorSaving) return
+    const targetScope: CustomWritingSkillScope = editor.kind === 'edit'
+      ? editor.scope
+      : (projectSession ? editor.scope : 'user')
+
+    if (targetScope === 'project' && !projectSession) {
+      setEditorError(failureText(
+        currentInterfaceLocale(),
+        { note: note('请先打开作品再保存到当前作品。', 'Open a book before saving to it.', '先に作品を開いてから保存してください。') },
+      ))
+      return
+    }
+
+    const scopeTarget = targetScope === 'project' && projectSession
+      ? { scope: 'project' as const, projectPath: projectSession.projectPath, projectSession }
+      : { scope: 'user' as const }
+
+    const request: SaveCustomWritingSkillRequest = editor.kind === 'edit'
+      ? {
+          ...scopeTarget,
+          overwrite: true,
+          directoryName: editor.skill.directoryName,
+          markdown: editor.markdown,
+          bundledFiles: [...editor.bundledFiles],
+        }
+      : {
+          ...scopeTarget,
+          overwrite: false,
+          deduplicateDirectoryName: true,
+          markdown: editor.markdown,
+          ...(editor.bundledFiles.length > 0 ? { bundledFiles: [...editor.bundledFiles] } : {}),
+        }
+
+    setEditorSaving(true)
+    setEditorError(null)
+    try {
+      const result = await ipc.saveCustomWritingSkill(request)
+      if (!result.success) {
+        setEditorError(failureText(
+          currentInterfaceLocale(),
+          titledFallback(note('Skill 保存失败', 'Skill save failed.', 'Skill を保存できませんでした。'), resultFailure(result)),
+        ))
+        return
+      }
+      await reload(projectSession)
+      setEditor(null)
+    } catch (cause) {
+      setEditorError(failureText(
+        currentInterfaceLocale(),
+        titledFallback(note('Skill 保存失败', 'Skill save failed.', 'Skill を保存できませんでした。'), caughtFailure(cause)),
+      ))
+    } finally {
+      setEditorSaving(false)
     }
   }
 
@@ -443,55 +656,84 @@ export default function SkillSettings() {
   return (
     <div className="flex flex-col gap-5">
       <section className="space-y-3" aria-labelledby="writing-skill-source-title">
-        <div>
-          <h3 id="writing-skill-source-title" className="text-sm font-semibold text-[var(--ink)]">
-            {text('导入写作 Skill', 'Import a writing skill', '執筆 Skill をインポート')}
-          </h3>
-          <p className="mt-1 text-xs leading-5 text-[var(--ink-3)]">
-            {text(
-              '支持单个 SKILL.md，或根目录含 SKILL.md 的文件夹。只并入它和它引用的文本，脚本、hook、子代理和工具调用不会安装。',
-              'A single SKILL.md, or a folder with SKILL.md at its root. Only it and the text it references are merged into the prompt; scripts, hooks, subagents, and tool calls are not installed.',
-              'SKILL.md 単体か、直下に SKILL.md があるフォルダーを選べます。プロンプトに取り込むのは SKILL.md とその参照テキストだけで、スクリプト、hook、サブエージェント、ツール呼び出しはインストールしません。',
-            )}
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1 basis-64">
+            <h3 id="writing-skill-source-title" className="text-sm font-semibold text-[var(--ink)]">
+              {text('导入与创建写作 Skill', 'Import or create a writing skill', '執筆 Skill のインポートと作成')}
+            </h3>
+            <p className="mt-1 text-xs leading-5 text-[var(--ink-3)]">
+              {text(
+                '支持拖入或选择 .md、.markdown、.txt、.zip 与文件夹（支持中文名称与附带参考文本）。只并入纯文本指导，脚本、hook、子代理和工具调用不会安装。',
+                'Drop or choose a .md, .markdown, .txt, .zip archive, or folder (Unicode names and referenced text included). Scripts, hooks, subagents, and tool calls are never installed.',
+                '.md、.markdown、.txt、.zip、またはフォルダーをドロップ・選択できます。プロンプトテキストと参照テキストのみを取り込み、スクリプト、hook、サブエージェント、ツール呼び出しはインストールしません。',
+              )}
+            </p>
+          </div>
+          <Button variant="secondary" size="sm" onClick={openCreateEditor} disabled={busy}>
+            <FilePlus2 size={13} aria-hidden />
+            {text('新建 Skill…', 'New skill…', 'Skill を新規作成…')}
+          </Button>
         </div>
+
         <div className="overflow-hidden rounded-[var(--radius-panel)] border border-[var(--rule)] bg-[var(--paper)]">
-          <div className="flex flex-wrap items-center gap-3 p-4">
-            <FolderOpen size={18} aria-hidden className="shrink-0 text-[var(--ink-2)]" />
-            <div className="min-w-0 flex-1 basis-48">
-              <div className="text-sm font-medium text-[var(--ink)]">{text('本机 Skill', 'Local skill', 'ローカルの Skill')}</div>
-              <p className="mt-0.5 text-xs text-[var(--ink-3)]">
-                {text(
-                  `Skill 文件夹或单个 .md 文件，合并后不超过 ${MAX_WRITING_SKILL_BYTES / 1024} KiB`,
-                  `A skill folder or a single .md file, up to ${MAX_WRITING_SKILL_BYTES / 1024} KiB after merging`,
-                  `Skill フォルダーまたは単一の .md ファイル（結合後の上限：${MAX_WRITING_SKILL_BYTES / 1024} KiB）`,
-                )}
-              </p>
-            </div>
-            <div className="flex gap-2">
-              <Button variant="secondary" size="sm" onClick={() => pickLocal('folder')} disabled={busy}>
-                <FolderOpen size={13} aria-hidden />
-                {text('选择文件夹', 'Choose folder', 'フォルダーを選択')}
-              </Button>
-              <Button variant="secondary" size="sm" onClick={() => pickLocal('file')} disabled={busy}>
-                <FileText size={13} aria-hidden />
-                {text('选择文件', 'Choose file', 'ファイルを選択')}
-              </Button>
+          <div className="p-3">
+            <div
+              data-testid="skill-dropzone"
+              data-drag-over={dragOver ? 'true' : undefined}
+              data-disabled={busy ? 'true' : undefined}
+              onDragEnter={handleDragOver}
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
+              onClick={event => {
+                if (busy || (event.target as HTMLElement).closest('button')) return
+                void pickLocal('file')
+              }}
+              className="skill-dropzone flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
+            >
+              <div className="flex min-w-0 flex-1 basis-56 items-start gap-3">
+                <Upload size={18} aria-hidden className="mt-0.5 shrink-0 text-[var(--ink-2)]" />
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-[var(--ink)]">
+                    {dragOver
+                      ? text('松开以只读检查该 Skill', 'Release to inspect this skill', 'ドロップしてこの Skill を確認')
+                      : text('拖拽文件、.zip 或文件夹到这里，或点击选择', 'Drop a file, .zip, or folder here, or click to choose', 'ファイル、.zip、またはフォルダーをここにドロップするか選択')}
+                  </div>
+                  <p className="mt-0.5 text-xs text-[var(--ink-3)]">
+                    {text(
+                      `支持 SKILL.md、单文件 .md/.txt、.zip 压缩包或文件夹，合并后不超过 ${MAX_WRITING_SKILL_BYTES / 1024} KiB`,
+                      `Supports SKILL.md, standalone .md/.txt, .zip archives, or folders up to ${MAX_WRITING_SKILL_BYTES / 1024} KiB merged`,
+                      `SKILL.md、単体 .md/.txt、.zip、またはフォルダーに対応（結合後の上限：${MAX_WRITING_SKILL_BYTES / 1024} KiB）`,
+                    )}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="secondary" size="sm" onClick={() => pickLocal('file')} disabled={busy}>
+                  <FileText size={13} aria-hidden />
+                  {text('选择文件/压缩包', 'Choose file / ZIP', 'ファイル／ZIPを選択')}
+                </Button>
+                <Button variant="secondary" size="sm" onClick={() => pickLocal('folder')} disabled={busy}>
+                  <FolderOpen size={13} aria-hidden />
+                  {text('选择文件夹', 'Choose folder', 'フォルダーを選択')}
+                </Button>
+              </div>
             </div>
           </div>
-          <div className="space-y-2 border-t border-[var(--rule)] p-4">
+
+          <div className="space-y-2 border-t border-[var(--rule)] px-4 py-3">
             <div className="flex items-center gap-2 text-xs font-medium text-[var(--ink-2)]">
               <Link2 size={13} aria-hidden />
-              {text('从 GitHub 导入', 'Import from GitHub', 'GitHub からインポート')}
+              {text('从 GitHub 导入（支持仓库、目录或任意 .md/.txt 链接）', 'Import from GitHub (repository, folder, or any .md/.txt link)', 'GitHub からインポート（リポジトリ、フォルダー、任意の .md/.txt リンク）')}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <div className="min-w-0 flex-1 basis-48">
                 <Input
                   value={sourceUrl}
                   onChange={event => setSourceUrl(event.target.value)}
-                  placeholder="https://github.com/owner/repository"
+                  placeholder="https://github.com/owner/repository/blob/main/SKILL.md"
                   aria-label={text('GitHub Skill 地址', 'GitHub skill URL', 'GitHub の Skill のURL')}
-                  className={cn("w-full", SETTINGS_FIELD)}
+                  className={cn('w-full', SETTINGS_FIELD)}
                 />
               </div>
               <Button variant="secondary" size="sm" onClick={inspectSource} disabled={busy || !sourceUrl.trim()}>
@@ -501,7 +743,16 @@ export default function SkillSettings() {
             </div>
           </div>
         </div>
-        {candidate && <CandidateCard candidate={candidate} busy={busy} onInstall={installCandidate} />}
+        {candidate && (
+          <CandidateCard
+            candidate={candidate}
+            busy={busy}
+            installScope={effectiveInstallScope}
+            hasOpenProject={projectSession !== null}
+            onChangeScope={setInstallScope}
+            onInstall={installCandidate}
+          />
+        )}
         {error && <p role="alert" className="text-xs text-[var(--danger)]">{error}</p>}
       </section>
 
@@ -598,11 +849,15 @@ export default function SkillSettings() {
             let statusLabel = text('不兼容', 'Incompatible', '非対応')
             if (effectiveCompatible) statusLabel = text('兼容', 'Compatible', '対応')
             else if (damaged) statusLabel = text('已损坏', 'Damaged', '破損')
+            const displayLabel = localizedSkillLabel(skill, text)
+            const rawLabel = skillLabel(skill)
+            const canEditInPlace = skill.source !== 'builtin' && isValidWritingSkillDirectoryName(skill.directoryName)
+
             return (
-              <div key={skill.skillId} className="flex items-start gap-3 rounded-[var(--radius-panel)] border border-[var(--rule)] bg-[var(--paper)] px-4 py-3">
-                <div className="min-w-0 flex-1">
+              <div key={skill.skillId} className="flex flex-wrap items-start gap-2 rounded-[var(--radius-panel)] border border-[var(--rule)] bg-[var(--paper)] px-4 py-3">
+                <div className="min-w-0 flex-1 basis-60">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium text-[var(--ink)]">{localizedSkillLabel(skill, text)}</span>
+                    <span className="text-sm font-medium text-[var(--ink)]">{displayLabel}</span>
                     <span className="rounded-full bg-[var(--sunken)] px-2 py-0.5 text-[0.68rem] text-[var(--ink-3)]">
                       {text(SOURCE_COPY[skill.source][0], SOURCE_COPY[skill.source][1], SOURCE_COPY[skill.source][2])}
                     </span>
@@ -616,15 +871,64 @@ export default function SkillSettings() {
                       {formatCompatibilityReasons(compatibilityReasons, text)}
                     </p>
                   )}
-                  <div className="mt-1 flex flex-wrap gap-x-4 text-[0.7rem] text-[var(--ink-2)]">
+                  <div className="mt-1 flex flex-wrap gap-x-4 gap-y-0.5 text-[0.7rem] text-[var(--ink-2)]">
                     <span>{text('版本', 'Version', 'バージョン')}: {skill.metadata.version ?? '—'}</span>
                     <span>{text('语言', 'Language', '言語')}: {skill.writingSkill.metadata.language}</span>
                     <span>{text('大小', 'Size', 'サイズ')}: {formatBytes(skill.writingSkill.utf8Bytes)}</span>
                     <span>{text('启用阶段', 'Enabled stage', '使用する工程')}: {activeStages.length ? activeStages.map(stage => stageCopy(text, stage)).join(text('、', ', ', '、')) : text('未启用', 'None', '未使用')}</span>
                   </div>
                 </div>
+                <Button
+                  variant="text"
+                  size="sm"
+                  onClick={() => setViewedSkill(skill)}
+                  disabled={busy}
+                  aria-label={text(`查看 ${displayLabel}`, `View ${displayLabel}`, `${displayLabel}を表示`)}
+                >
+                  <Eye size={13} aria-hidden />
+                  {text('查看', 'View', '表示')}
+                </Button>
+                <Button
+                  variant="text"
+                  size="sm"
+                  onClick={() => openForkEditor(skill)}
+                  disabled={busy}
+                  aria-label={text(`复制并编辑 ${displayLabel}…`, `Copy & edit ${displayLabel}…`, `${displayLabel}を複製して編集…`)}
+                >
+                  <Copy size={13} aria-hidden />
+                  {text('复制并编辑…', 'Copy & edit…', '複製して編集…')}
+                </Button>
+                {canEditInPlace && (
+                  <Button
+                    variant="text"
+                    size="sm"
+                    onClick={() => openEditInPlaceEditor(skill)}
+                    disabled={busy}
+                    aria-label={text(`编辑 ${rawLabel}`, `Edit ${rawLabel}`, `${rawLabel}を編集`)}
+                  >
+                    <Pencil size={13} aria-hidden />
+                    {text('编辑…', 'Edit…', '編集…')}
+                  </Button>
+                )}
                 {skill.source === 'user' && (
-                  <Button variant="icon" size="sm" onClick={() => uninstall(skill)} disabled={busy} aria-label={text(`卸载 ${skillLabel(skill)}`, `Uninstall ${skillLabel(skill)}`, `${skillLabel(skill)}をアンインストール`)}>
+                  <Button
+                    variant="icon"
+                    size="sm"
+                    onClick={() => uninstallUserSkill(skill)}
+                    disabled={busy}
+                    aria-label={text(`卸载 ${rawLabel}`, `Uninstall ${rawLabel}`, `${rawLabel}をアンインストール`)}
+                  >
+                    <Trash2 size={14} />
+                  </Button>
+                )}
+                {skill.source === 'project' && (
+                  <Button
+                    variant="icon"
+                    size="sm"
+                    onClick={() => removeProjectSkill(skill)}
+                    disabled={busy || !projectSession}
+                    aria-label={text(`删除 ${rawLabel}`, `Delete ${rawLabel}`, `${rawLabel}を削除`)}
+                  >
                     <Trash2 size={14} />
                   </Button>
                 )}
@@ -633,6 +937,25 @@ export default function SkillSettings() {
           })}
         </section>
       </ProjectSettingsLock>
+
+      <SkillViewerDialog
+        skill={viewedSkill}
+        preferredLanguage={resolvePreferredSkillLanguage(writingLanguage, !projectLocked, currentInterfaceLocale())}
+        onClose={() => setViewedSkill(null)}
+        onFork={openForkEditor}
+        onEdit={openEditInPlaceEditor}
+      />
+
+      <SkillEditorDialog
+        editor={editor}
+        hasOpenProject={projectSession !== null}
+        saving={editorSaving}
+        errorMessage={editorError}
+        onChangeMarkdown={markdown => setEditor(previous => previous ? { ...previous, markdown } : null)}
+        onChangeScope={scope => setEditor(previous => previous && previous.kind !== 'edit' ? { ...previous, scope } : previous)}
+        onRequestClose={() => void requestCloseEditor()}
+        onSave={() => void saveEditor()}
+      />
     </div>
   )
 }
