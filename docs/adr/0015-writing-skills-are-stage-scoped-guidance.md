@@ -20,7 +20,7 @@
 
 ### `src/shared/writing-skills.ts`（2026-12-24，#1447 / #1408 扩展）
 
-- Unicode 安全路径段与目录命名：目录名、清单相对路径段与相对引用段先统一按 NFC 规范化校验（`isValidWritingSkillDirectoryName`），同时强制三重上限（码点数 `<= 80`、UTF-16 码元 `<= 128`、UTF-8 字节 `<= 200`），允许 Unicode 字母/汉字（`\p{L}`）、数字（`\p{N}`）、常用连接符 `._-`、词间单个 ASCII 空格与成对括号/书名号，严禁 `.`、`..`、未闭合单字符开括号、首点隐藏段、尾点（含 NFKC 归一尾点如 `⒈`）、首尾空格、连续空格、路径分隔符、控制字符与零宽/双向格式控制符（`\p{Cc}`/`\p{Cf}`）、Windows 保留设备名（含 NFKC 归一后的全角 `ＣＯＮ`/`CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`）及非法文件系统字符 `<>:"/\|?*`。GitHub URL 解码路径段（`isValidWritingSkillPathSegment`）在此基础上允许 `.agents`、`.claude` 等隐藏目录段，并支持指向任意 `.md`、`.markdown`、`.txt` 文本文件。目录冲突检测与附带文件集合去重统一以 `canonicalWritingSkillPathKey`（逐段 `NFKC + toLowerCase`）为准，同时拒绝附带文件「文件路径 vs 父目录前缀冲突」（如 `foo.md` 与 `foo.md/bar.md`）。
+- Unicode 安全路径段与目录命名：目录名、清单相对路径段与相对引用段严格校验已处于 NFC 的 Unicode 路径段（`isValidWritingSkillDirectoryName`，拒绝非 NFC 字符串），同时强制目录段三重上限（码点数 `<= 128`、UTF-16 码元 `<= 128`、UTF-8 字节 `<= 200`；由名称自动派生目录 slug 时另限制码点数 `<= 80` 以预留去重后缀空间），允许 Unicode 字母/汉字（`\p{L}`）、数字（`\p{N}`）、常用连接符 `._-`、词间单个 ASCII 空格与成对括号/书名号，严禁 `.`、`..`、未闭合单字符开括号、首点隐藏段、尾点（含 NFKC 归一尾点如 `⒈`）、首尾空格、连续空格、路径分隔符、控制字符与零宽/双向格式控制符（`\p{Cc}`/`\p{Cf}`）、Windows 保留设备名（含 NFKC 归一后的全角 `ＣＯＮ`/`CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`）及非法文件系统字符 `<>:"/\|?*`。GitHub URL 解码段（`isValidGitHubUrlSegment` 与 `safePart`）同样要求解码后本身已是 NFC（拒绝非 NFC 百分号编码段而不静默改写远端路径），在此基础上允许 `.agents`、`.claude` 等首点隐藏目录段及远端合法的 Windows 设备同名分支/文件段（如 `aux`），并支持指向任意 `.md`、`.markdown`、`.txt` 文本文件。目录冲突检测与附带文件集合去重统一以 `canonicalWritingSkillPathKey`（逐段 `NFKC + toLowerCase`）为准，同时拒绝附带文件「文件路径 vs 父目录前缀冲突」（如 `foo.md` 与 `foo.md/bar.md`）。
 - 人类可读名称与安装目录名解耦：`metadata.name` 允许保留中文冒号、斜杠等任意非控制字符的人类可读名称（如 `金庸武侠：古风润色`）；安装或新建保存时由纯函数 `deriveWritingSkillDirectoryName(preferredName, existingNames?)` 在扣除后缀三重长度预算的前提下规整为 NFC 安全目录名，必要时按 `existingNames` 的 `canonicalWritingSkillPathKey` 自动追加 `-2`、`-3` 去重。绑定主键仍统一为 `<scope>:<directoryName>`。
 - 中英文 Frontmatter 与精准工具依赖检测：`parseFrontmatter` 兼容 UTF-8 BOM、已知元信息与能力声明的中英文键名及全角冒号（元信息键：`名称`、`显示名称`/`标题`、`描述`/`简介`/`说明`、`语言`、`阶段`/`适用阶段`、`版本`；能力拦截键：`allowed-tools`/`allowed_tools`/`tools`/`工具`/`允许工具`/`mcp`/`hooks`/`钩子`/`scripts`/`脚本`/`sub-agents`/`subagents`/`子代理`/`子智能体`）以及中文语言值（`中文`/`简体中文`/`汉语`/`英文`/`双语`/`中英`）和中文阶段值（`设定`/`规划`/`正文`/`写作`/`审稿`/`修稿`/`润色`）。中文 `tool-dependency` 与 `script-dependency` 检测排除「工具人」「叙事工具」「修辞工具」「日常工具」等文学与器物语境以及「像在运行脚本」的比喻句式，保留对真实 Agent 工具与脚本调用指令的拦截；无安装清单的历史 Skill（`bundle.status === 'none'`）在 `LEGACY_INSTALLED_SKILL_CASES` 上继续保持与对拍基准一致。
 
@@ -35,7 +35,7 @@
 - `return`：bundle：按安装清单读到的附带文本；没有清单的历史 Skill 为 `none`，只看 `SKILL.md`；当 `bundle.status === 'intact'` 且有附带文件时同步附带 `bundledFiles`。
 - `skills:list-user`、`skills:list-project`：由主进程共用同一套 `listInstalledSkillsInRoot` 读取用户级与当前作品 `.ai-novel/skills/`（`createIfMissing: false`，忽略点开头临时目录，名称做 NFC 归一），消除渲染端串行读取循环与 BOM 哈希口径差异。
 - `skills:pick-local`：主进程弹出系统对话框选择本机 `.md`/`.markdown`/`.txt`/`.zip` 文件或 Skill 文件夹，只读检查后返回候选。
-- `inspectDroppedWritingSkill`（`preload.ts` -> 内部通道 `skills:inspect-dropped-path`）：在预加载隔离世界内对真实 `File` 实例调用 `webUtils.getPathForFile` 后直调内部通道（通用 `aiNovelAPI.invoke` 显式拦截该通道，主世界拿不到宿主路径也无法伪造任意路径；主进程额外拒绝空路径与 `VELA_HOME` 应用数据路径）。
+- `inspectDroppedWritingSkill`（`preload.ts` -> 内部通道 `skills:inspect-dropped-path`）：在预加载隔离世界内跳过跨 V8 世界恒为假的 `instanceof File` 预检，对非空对象直接经 `try/catch` 调用 `webUtils.getPathForFile` 后直调内部通道（通用 `aiNovelAPI.invoke` 显式拦截该通道，主世界拿不到宿主路径也无法伪造任意路径；主进程额外拒绝空路径与 `VELA_HOME` 应用数据路径）。
 - `skills:install-local`、`skills:install-github`、`skills:save-custom`、`skills:uninstall-project`：以判别联合契约支持 `user`（全局用户库）与 `project`（当前作品 `.ai-novel/skills/<dir>/`，须校验有效冻结 `projectSession`）双作用域安装、软件内新建/派生/原子覆盖编辑与无写副作用的幂等项目级卸载。
 
 ## 渲染端其余口径（注释清理 #852 第 4 个 PR，src 其余）
@@ -73,7 +73,7 @@
 
 ### `electron/services/generation-source-binding.ts`
 
-- 内置 Skill 与外部导入走同一条写作 Skill 兼容性与语言门禁（2026-12-23，#1414/#1417/#1418 修订，移除 `scope !== 'builtin'` 免检特权）；所有 7 个内置 Skill 的中英文正文均为自包含纯阶段指导，不依赖任何工具调用。
+- 内置 Skill 与外部导入走同一条写作 Skill 兼容性与语言门禁（2026-12-23，#1414/#1417/#1418 修订，移除 `scope !== 'builtin'` 免检特权）；所有 8 个内置 Skill 的中英文正文均为自包含纯阶段指导，不依赖任何工具调用。
 - 外部写作 Skill（`user` 与 `project`）统一以磁盘目录名作为唯一稳定主键（`user:<directoryName>` / `project:<directoryName>`，统一由 `parseWritingSkillId` 校验 NFC Unicode 安全目录段），并且 `user` 与 `project` 两个作用域均调用 `readInstalledWritingSkillBundle` 读取各自 `skills/<resolvedName>/.pagekin-bundle.json` 及清单内附带文件参与兼容性门禁与 `skillSnapshotHash` 计算；同时 `.ainovel` 便携导出原样归档 `.ai-novel/skills/` 下的中文目录、清单与附带文本。对旧 `writing-skills.json` 按 `frontmatter.name` 存下的绑定，仅当当前作用域内存在唯一合法目录匹配该 `frontmatter.name` 时兼容解析，存在重名歧义或无匹配时保持失效态拒绝执行。
 - 目标语言兼容性（`bilingual` 或与作品 `writingLanguage` 一致）在 `evaluateWritingSkillBinding`、保存绑定、冻结快照与主进程源绑定四处共用同一判定函数，异语言绑定在保存与冻结阶段前置拒绝。
 
@@ -81,7 +81,7 @@
 
 - `bundledFiles`：并入提示词的附带文件原文，顺序与 inspection.bundledFiles 相同；安装时原样写盘并记入清单。
 - `readTextFile` / `decodeUtf8TextBytes`：读取普通 UTF-8 文本（拒绝链接、NUL 二进制伪造文件、单文件超过 64 KiB 或非法 UTF-8）。
-- `loadZipWritingSkill` / `extractSafeZipEntries`：零外部依赖、基于 `node:zlib`（`inflateRawSync` 兼容 0 字节 Deflate 流 + Store）的内存只读 `.zip` 解析器，支持 UTF-8（含 Bit 11 与 `0x7075` 扩展字段）及 GB18030 文件名，自动定位根目录或唯一顶层子目录下的 `SKILL.md`（若压缩包内仅有单个 `.md`/`.markdown`/`.txt` 文件则按单文件 Skill 导入），严格拦截 Zip Slip（`..`、绝对路径、盘符）、POSIX 符号链接与 DOS 重解析点属性、加密包、中央目录超过 4096 原始条目或过滤隐藏项/目录后超过 `MAX_FOLDER_ENTRIES` 有效文件、超过 2 MiB 总解压体积、NFKC/父目录前缀路径冲突及伪造大小头的压缩炸弹，不向磁盘释放任何临时文件。
+- `loadZipWritingSkill` / `extractSafeZipEntries`：零外部依赖、基于 `node:zlib`（`inflateRawSync` 兼容 0 字节 Deflate 流 + Store）的内存只读 `.zip` 解析器，支持 UTF-8（含 Bit 11 与 `0x7075` 扩展字段）及 GB18030 文件名，兼容 `zip -r .` 产生的根 `./` 目录项与单层前导 `./` 相对段，核对本地文件头与中央目录原始文件名一致，自动定位根目录或唯一顶层子目录下的 `SKILL.md`（若压缩包内仅有单个 `.md`/`.markdown`/`.txt` 文件则按单文件 Skill 导入），统一目录深度上限 `maxDirectoryDepth` 与文件段数上限 `maxDirectoryDepth + 1`（Skill 目录内附带文件段数上限统一为 `MAX_FOLDER_DEPTH + 1`），严格拦截 Zip Slip（`..`、绝对路径、盘符、空段）、POSIX 符号链接与 DOS 重解析点属性、加密包、中央目录超过 4096 原始条目或过滤隐藏项/目录后超过 `MAX_FOLDER_ENTRIES` 有效文件、超过 2 MiB 总解压体积、NFKC/父目录前缀路径冲突及伪造大小头的压缩炸弹，不向磁盘释放任何临时文件。
 - `skillDirectoryFileReader`：按刚选中的 Skill 文件夹读取附带文本。逐段 lstat，路径上任何一段是链接或不是目录都视为不存在。
 - `listFolderFiles`：列出文件夹内的文件（POSIX 相对路径），遇到链接整体拒绝；以点开头的条目（如 .git）不计入。
 - `loadLocalWritingSkill`：读取并检查一个本机 SKILL.md 文件或 Skill 文件夹；只读，不写任何位置。

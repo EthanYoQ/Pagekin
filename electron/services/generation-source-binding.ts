@@ -590,10 +590,14 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
                         if (normalizedMatches.length === 1) {
                             const match = normalizedMatches[0];
                             if (!match || match.isSymbolicLink() || !match.isDirectory()) fail('GENERATION_ASSET_UNSAFE');
-                            resolvedDirectoryName = match.name;
-                            resolvedIdentityName = match.name.normalize('NFC');
-                            text = observe(skillRoot, `skills/${match.name}/SKILL.md`, true)?.toString('utf8');
-                        } else {
+                            const matchedText = observe(skillRoot, `skills/${match.name}/SKILL.md`, true)?.toString('utf8');
+                            if (matchedText !== undefined) {
+                                resolvedDirectoryName = match.name;
+                                resolvedIdentityName = match.name.normalize('NFC');
+                                text = matchedText;
+                            }
+                        }
+                        if (text === undefined) {
                             const candidates: Array<{ directoryName: string; normalizedDirName: string; frontmatterName: string; raw: string }> = [];
                             for (const entry of entries) {
                                 const normalizedDirName = entry.name.normalize('NFC');
@@ -607,10 +611,10 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
                                 }
                                 if (!rawBytes) continue;
                                 const rawText = rawBytes.toString('utf8');
-                                const metadataName = inspectInstalledWritingSkill(rawText, { status: 'none' }, normalizedDirName).metadata.name;
+                                const metadataName = inspectInstalledWritingSkill(rawText, { status: 'none' }, normalizedDirName).metadata.name.normalize('NFC');
                                 candidates.push({ directoryName: entry.name, normalizedDirName, frontmatterName: metadataName, raw: rawText });
                             }
-                            const matched = resolveUniqueLegacyFrontmatterMatch(candidates, candidate => candidate.frontmatterName, name);
+                            const matched = resolveUniqueLegacyFrontmatterMatch(candidates, candidate => candidate.frontmatterName, targetNfc);
                             if (matched.status === 'matched') {
                                 resolvedDirectoryName = matched.item.directoryName;
                                 resolvedIdentityName = matched.item.normalizedDirName;

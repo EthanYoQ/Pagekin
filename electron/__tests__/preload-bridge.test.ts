@@ -52,6 +52,18 @@ describe('桌面预加载接口', () => {
       'C:\\drops\\金庸武侠润色.zip',
     )
 
+    const crossRealmDroppedFile = Object.assign(Object.create(null), { name: '跨世界拖拽.zip' }) as unknown as File
+    expect(crossRealmDroppedFile instanceof File).toBe(false)
+    electron.webUtils.getPathForFile.mockReset()
+    electron.webUtils.getPathForFile.mockReturnValue('C:\\drops\\跨世界拖拽.zip')
+    electron.ipcRenderer.invoke.mockResolvedValue({ success: true })
+    await expect(bridgeRecord.inspectDroppedWritingSkill!(crossRealmDroppedFile)).resolves.toEqual({ success: true })
+    expect(electron.webUtils.getPathForFile).toHaveBeenCalledWith(crossRealmDroppedFile)
+    expect(electron.ipcRenderer.invoke).toHaveBeenLastCalledWith(
+      'skills:inspect-dropped-path',
+      'C:\\drops\\跨世界拖拽.zip',
+    )
+
     electron.webUtils.getPathForFile.mockReset()
     electron.ipcRenderer.invoke.mockResolvedValue({ success: false })
     await expect(bridgeRecord.inspectDroppedWritingSkill!(null as unknown as File)).resolves.toEqual({ success: false })

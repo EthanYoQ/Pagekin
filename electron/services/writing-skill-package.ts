@@ -197,7 +197,7 @@ function inspectVirtualSkillFolder(
   sourceName: string,
 ): LoadedWritingSkillPackage {
   for (const relativePath of entries.keys()) {
-    if (relativePath.split('/').length > MAX_FOLDER_DEPTH) {
+    if (relativePath.split('/').length > MAX_FOLDER_DEPTH + 1) {
       throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
     }
   }

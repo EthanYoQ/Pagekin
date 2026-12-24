@@ -38,12 +38,12 @@ contextBridge.exposeInMainWorld('aiNovelAPI', {
   },
   inspectDroppedWritingSkill: (file: File) => {
     let targetPath = ''
-    if (typeof File !== 'undefined' && file instanceof File) {
-      try {
+    try {
+      if (file && typeof file === 'object') {
         targetPath = webUtils.getPathForFile(file)
-      } catch {
-        targetPath = ''
       }
+    } catch {
+      targetPath = ''
     }
     return ipcRenderer.invoke('skills:inspect-dropped-path', targetPath)
   },

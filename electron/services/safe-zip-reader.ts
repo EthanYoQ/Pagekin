@@ -143,11 +143,19 @@ export function extractSafeZipEntries(
     }
 
     const normalizedPath = rawName.replace(/\\/gu, '/')
+    if (normalizedPath.includes('//')) throw new SafeZipError('SOURCE_INVALID')
     const isDirectory = normalizedPath.endsWith('/') || (unixMode & 0o170000) === 0o040000
-    const trimmedPath = isDirectory ? normalizedPath.replace(/\/+$/u, '') : normalizedPath
+    const trimmedPath = isDirectory ? normalizedPath.slice(0, normalizedPath.endsWith('/') ? -1 : normalizedPath.length) : normalizedPath
     if (!trimmedPath) throw new SafeZipError('SOURCE_INVALID')
-    const segments = trimmedPath.split('/')
-    if (segments.some(segment => !segment || segment === '.' || segment === '..' || segment.includes(':'))) {
+    const rawSegments = trimmedPath.split('/')
+    if (rawSegments.some(segment => !segment || segment === '..' || segment.includes(':'))) {
+      throw new SafeZipError('SOURCE_INVALID')
+    }
+    if (isDirectory && rawSegments.length === 1 && rawSegments[0] === '.') {
+      continue
+    }
+    const segments = rawSegments[0] === '.' ? rawSegments.slice(1) : rawSegments
+    if (segments.length === 0 || segments.some(segment => segment === '.')) {
       throw new SafeZipError('SOURCE_INVALID')
     }
 
@@ -160,6 +168,9 @@ export function extractSafeZipEntries(
       if (segments.length > options.maxDirectoryDepth) throw new SafeZipError('FOLDER_TOO_LARGE')
       if (!collisions.tryAddDirectory(canonicalRelative)) throw new SafeZipError('SOURCE_INVALID')
       continue
+    }
+    if (segments.length > options.maxDirectoryDepth + 1) {
+      throw new SafeZipError('FOLDER_TOO_LARGE')
     }
 
     if (++visibleFiles > options.maxVisibleEntries) {
@@ -179,9 +190,13 @@ export function extractSafeZipEntries(
     }
     const localNameLen = archive.readUInt16LE(localHeaderOffset + 26)
     const localExtraLen = archive.readUInt16LE(localHeaderOffset + 28)
-    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen
+    const localNameEnd = localHeaderOffset + 30 + localNameLen
+    const dataStart = localNameEnd + localExtraLen
     const dataEnd = dataStart + compressedSize
     if (dataEnd > centralDirOffset) throw new SafeZipError('SOURCE_INVALID')
+    if (!archive.subarray(localHeaderOffset + 30, localNameEnd).equals(nameBytes)) {
+      throw new SafeZipError('SOURCE_INVALID')
+    }
 
     const compressedSlice = archive.subarray(dataStart, dataEnd)
     let uncompressedBytes: Buffer

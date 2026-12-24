@@ -829,64 +829,24 @@ export function reasonOf(error: unknown): Failure | undefined {
 type NoAny<P> = { readonly [K in keyof P]: 0 extends 1 & P[K] ? never : P[K] }
 type NoAnyObject<P> = 0 extends 1 & P ? [paramsAreAny: never] : []
 
-const INLINE_WIRE_NOTES = {
-  'error.writingSkillLocalSourceInvalid': (params?: NoteParams) => note(
-    '所选的本机 Skill 文件或文件夹不可用。',
-    'The selected local skill file or folder cannot be used.',
-    '選択したローカルの Skill ファイルまたはフォルダーは使えません。',
-    params,
-  ),
-  'error.writingSkillNameUnsupported': (params?: NoteParams) => note(
-    '名称「{name}」不可用，请去控制符并限 128 字内。',
-    'The name “{name}” can’t be used. Remove control characters and keep it within 128 characters.',
-    '名前「{name}」は使えません。制御文字を除き、128文字以内にしてください。',
-    params,
-  ),
-  'error.writingSkillUrlNotSkillMarkdown': (params?: NoteParams) => note(
-    '请指向 .md/.txt 或含 SKILL.md 的目录',
-    'The URL must point to a .md/.markdown/.txt file or a folder that contains SKILL.md.',
-    'アドレスは .md/.txt ファイルか、SKILL.md を含むフォルダーを指している必要があります。',
-    params,
-  ),
-  'error.writingSkillMarkdownMissing': (params?: NoteParams) => note(
-    '未找到 SKILL.md 或单个 Skill 文本文件',
-    'The folder or archive has no SKILL.md at its root',
-    'フォルダーまたはアーカイブの最上位に SKILL.md がありません',
-    params,
-  ),
-} as const
-
-export type WireCatalogOrInlineKey = MessageKey | keyof typeof INLINE_WIRE_NOTES
-
-export function wireNote<const P extends NoteParams>(key: WireCatalogOrInlineKey, params?: P & NoAny<P>, ...anyGuard: NoAnyObject<P>): WireNote
-export function wireNote(key: WireCatalogOrInlineKey, params?: NoteParams): WireNote {
+export function wireNote<const P extends NoteParams>(key: MessageKey, params?: P & NoAny<P>, ...anyGuard: NoAnyObject<P>): WireNote
+export function wireNote(key: MessageKey, params?: NoteParams): WireNote {
   return { key: key as string as WireNoteKey, ...(params ? { params } : {}) }
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
-function isInlineWireNoteKey(key: string): key is keyof typeof INLINE_WIRE_NOTES {
-  return Object.hasOwn(INLINE_WIRE_NOTES, key)
-}
-
-const fillsTemplates = (key: string, params: Record<string, unknown>) => {
-  if (isInlineWireNoteKey(key)) {
-    const inlineCopy = INLINE_WIRE_NOTES[key]().copy
-    if (!inlineCopy) return false
-    return [inlineCopy.zh, inlineCopy.en, inlineCopy.ja]
-      .every(template => [...template.matchAll(/\{(\w+)\}/gu)].every(([, name]) => Object.hasOwn(params, name!)))
-  }
-  return Object.values(messages)
-    .every(catalog => [...(catalog[key as MessageKey] ?? '').matchAll(/\{(\w+)\}/gu)].every(([, name]) => Object.hasOwn(params, name!)))
-}
+const fillsTemplates = (key: MessageKey, params: Record<string, unknown>) =>
+  Object.values(messages)
+    .every(catalog => [...(catalog[key] ?? '').matchAll(/\{(\w+)\}/gu)].every(([, name]) => Object.hasOwn(params, name!)))
 
 function wireNoteOf(value: unknown): WireNote | undefined {
   if (!isRecord(value) || typeof value.key !== 'string') return undefined
-  if (!isInlineWireNoteKey(value.key) && !Object.hasOwn(messages['en-US'], value.key)) return undefined
+  if (!Object.hasOwn(messages['en-US'], value.key)) return undefined
   const { params } = value
   if (params !== undefined && !(isRecord(params) && Object.values(params).every(v => typeof v === 'string' || Number.isFinite(v)))) return undefined
-  if (!fillsTemplates(value.key, isRecord(params) ? params : {})) return undefined
+  if (!fillsTemplates(value.key as MessageKey, isRecord(params) ? params : {})) return undefined
   if (Object.keys(value).every(field => field === 'key' || field === 'params')) return value as unknown as WireNote
   return { key: value.key as WireNoteKey, ...(params ? { params: params as WireNote['params'] } : {}) }
 }
@@ -929,10 +889,6 @@ export function wireFailure(value: unknown): Failure | undefined {
   if (!note) {
     if (value.note !== undefined) warnOnce('过 IPC 的说明不合格，只按码说明：', value.note)
     return { code }
-  }
-  const inlineKey: string = note.key
-  if (isInlineWireNoteKey(inlineKey)) {
-    return { code, note: INLINE_WIRE_NOTES[inlineKey](note.params) }
   }
   return { code, note: catalogNote(note.key as string as MessageKey, note.params) }
 }
