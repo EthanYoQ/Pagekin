@@ -1,14 +1,16 @@
 import { act, useLayoutEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setActiveProjectSessionContext } from '../../../shared/project-session-context'
 import {
   makeChapterDraftEphemeralTarget,
   useChapterEphemeralDraftStore,
 } from '../../../stores/chapter-ephemeral-draft-store'
+import { useLLMStore } from '../../../stores/llm-store'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
-import { AI_REVIEW, SESSION, chapterProject, createChapterBackend } from '../../stage/chapter/__tests__/chapter-fixture'
+import { useWorkflowStore } from '../../../stores/workflow-store'
+import { AI_REVIEW, SESSION, chapterProject, createChapterBackend, generationModel } from '../../stage/chapter/__tests__/chapter-fixture'
 import { useReviewChecklist, type ReviewChecklistInput } from '../review-checklist'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -17,6 +19,8 @@ type ChecklistHandle = ReturnType<typeof useReviewChecklist>
 
 const originalLocale = useLocaleStore.getState()
 const originalProject = useProjectStore.getState()
+const originalLLM = useLLMStore.getState()
+const originalWorkflow = useWorkflowStore.getState()
 
 let root: Root
 let host: HTMLDivElement
@@ -28,6 +32,7 @@ beforeEach(() => {
   backend.install()
   useLocaleStore.setState({ interfaceLocale: 'zh-CN', locale: 'zh-CN' })
   useProjectStore.setState({ currentProject: chapterProject() })
+  useLLMStore.setState({ models: [generationModel('grok')], defaultModelId: 'grok', loaded: true })
   setActiveProjectSessionContext(SESSION)
   host = document.createElement('div')
   document.body.append(host)
@@ -35,16 +40,19 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   await act(async () => root.unmount())
   host.remove()
   Reflect.deleteProperty(window, 'aiNovelAPI')
   setActiveProjectSessionContext(null)
   useLocaleStore.setState(originalLocale, true)
   useProjectStore.setState(originalProject, true)
+  useLLMStore.setState(originalLLM, true)
+  useWorkflowStore.setState(originalWorkflow, true)
   useChapterEphemeralDraftStore.getState().clearAllEphemeralDrafts()
 })
 
-describe('useReviewChecklist confirmChecklist 与 setEditingChecklist 暂存同步（#1413）', () => {
+describe('useReviewChecklist 确认快照、在途编辑与删除后重确认契约（#1413）', () => {
   function ChecklistHarness({
     input,
     onChecklist,
@@ -63,15 +71,17 @@ describe('useReviewChecklist confirmChecklist 与 setEditingChecklist 暂存同�
     )
   }
 
-  it('在 confirmChecklist 异步挂起期间调用 setEditingChecklist(false)，确认完成后不会残留被误判已清理的孤儿暂存草稿', async () => {
+  async function mountChecklistWithCreateGate(options?: { gateCreate?: boolean }) {
     const draft = backend.addDraft({ status: 'draft', chapterNumber: 3 })
     const review = backend.addReview(draft, AI_REVIEW)
     const target = makeChapterDraftEphemeralTarget(SESSION, 3, draft.id)!
 
-    let releaseCreate!: () => void
-    const createGate = new Promise<void>(resolve => {
-      releaseCreate = resolve
-    })
+    let releaseCreate = () => {}
+    let createGate = options?.gateCreate === false
+      ? Promise.resolve()
+      : new Promise<void>(resolve => {
+        releaseCreate = resolve
+      })
     let latestResolved = () => {}
     const waitNextLatestRead = () => new Promise<void>(resolve => {
       latestResolved = resolve
@@ -95,154 +105,197 @@ describe('useReviewChecklist confirmChecklist 与 setEditingChecklist 暂存同�
       initialSnapshot: null,
       cycle: backend.state.cycles.get(review.id) ?? null,
     }
-    let currentChecklist!: ChecklistHandle
+    let checklist!: ChecklistHandle
+    const renderChecklist = async () => {
+      const hasEphemeralDraft = useChapterEphemeralDraftStore.getState().getReviewDraft(target, review.id) !== null
+      const latestRead = hasEphemeralDraft ? Promise.resolve() : waitNextLatestRead()
+      await act(async () => {
+        root.render(<ChecklistHarness input={input} onChecklist={value => { checklist = value }} />)
+      })
+      await act(async () => {
+        await latestRead
+      })
+    }
 
-    const initialLatest = waitNextLatestRead()
-    await act(async () => {
-      root.render(<ChecklistHarness input={input} onChecklist={value => { currentChecklist = value }} />)
-    })
-    await act(async () => {
-      await initialLatest
-    })
+    await renderChecklist()
+    return {
+      draft,
+      review,
+      target,
+      input,
+      get checklist() {
+        return checklist
+      },
+      releaseCreate: () => releaseCreate(),
+      remount: async () => {
+        await act(async () => {
+          root.unmount()
+        })
+        root = createRoot(host)
+        await renderChecklist()
+      },
+    }
+  }
+
+  it('confirmChecklist 按 expectedRevision 清理暂存草稿，重挂载后恢复已确认快照且 editingChecklist 为 false', async () => {
+    const fixture = await mountChecklistWithCreateGate()
+
+    expect(fixture.checklist.editingChecklist).toBe(true)
+    expect(fixture.checklist.confirmed).toBeNull()
+    expect(useChapterEphemeralDraftStore.getState().getReviewDraft(fixture.target, fixture.review.id)).toBeNull()
 
     await act(async () => {
-      currentChecklist.updateItem('ai-2', { decision: 'ignore' })
-      currentChecklist.setAuthorGuidance('确认前的修稿指导')
-      currentChecklist.setEditingChecklist(true)
+      fixture.checklist.updateItem('ai-2', { decision: 'ignore' })
+      fixture.checklist.setAuthorGuidance('确认前的修稿指导')
     })
 
-    expect(useChapterEphemeralDraftStore.getState().getReviewDraft(target, review.id)).toMatchObject({
-      reviewSourceId: review.id,
+    expect(useChapterEphemeralDraftStore.getState().getReviewDraft(fixture.target, fixture.review.id)).toMatchObject({
+      reviewSourceId: fixture.review.id,
       overallGuidance: '确认前的修稿指导',
-      editingChecklist: true,
     })
 
     let confirmPromise!: Promise<Awaited<ReturnType<ChecklistHandle['confirmChecklist']>>>
     await act(async () => {
-      confirmPromise = currentChecklist.confirmChecklist()
+      confirmPromise = fixture.checklist.confirmChecklist()
       await Promise.resolve()
     })
-    expect(currentChecklist.confirming).toBe(true)
-
-    await act(async () => {
-      currentChecklist.setEditingChecklist(false)
-    })
-    expect(currentChecklist.editingChecklist).toBe(false)
+    expect(fixture.checklist.confirming).toBe(true)
 
     let confirmedResult: Awaited<ReturnType<ChecklistHandle['confirmChecklist']>> = null
     await act(async () => {
-      releaseCreate()
+      fixture.releaseCreate()
       confirmedResult = await confirmPromise
     })
 
     expect(confirmedResult).not.toBeNull()
-    expect(currentChecklist.confirmed?.reviewSourceId).toBe(confirmedResult!.reviewSourceId)
-    expect(currentChecklist.editingChecklist).toBe(false)
-    expect(useChapterEphemeralDraftStore.getState().getReviewDraft(target, review.id)).toBeNull()
+    expect(fixture.checklist.confirmed?.reviewSourceId).toBe(confirmedResult!.reviewSourceId)
+    expect(fixture.checklist.editingChecklist).toBe(false)
+    expect(useChapterEphemeralDraftStore.getState().getReviewDraft(fixture.target, fixture.review.id)).toBeNull()
     expect(useChapterEphemeralDraftStore.getState().byDraft).toEqual({})
 
-    await act(async () => {
-      root.unmount()
-    })
-    root = createRoot(host)
-    let remountChecklist!: ChecklistHandle
-    const remountLatest = waitNextLatestRead()
-    await act(async () => {
-      root.render(<ChecklistHarness input={input} onChecklist={value => { remountChecklist = value }} />)
-    })
-    await act(async () => {
-      await remountLatest
-    })
-    expect(remountChecklist.confirmed?.reviewSourceId).toBe(confirmedResult!.reviewSourceId)
-    expect(remountChecklist.editingChecklist).toBe(false)
-    expect(remountChecklist.authorGuidance).toBe('确认前的修稿指导')
-    expect(useChapterEphemeralDraftStore.getState().getReviewDraft(target, review.id)).toBeNull()
+    await fixture.remount()
+    expect(fixture.checklist.confirmed?.reviewSourceId).toBe(confirmedResult!.reviewSourceId)
+    expect(fixture.checklist.editingChecklist).toBe(false)
+    expect(fixture.checklist.authorGuidance).toBe('确认前的修稿指导')
+    expect(useChapterEphemeralDraftStore.getState().getReviewDraft(fixture.target, fixture.review.id)).toBeNull()
   })
 
-  it('初始无用户编辑时切 setEditingChecklist(false) 不写暂存且重复调用为 no-op，确认挂起期间重新开启编辑或追加修改仍保留暂存', async () => {
-    const draft = backend.addDraft({ status: 'draft', chapterNumber: 3 })
-    const review = backend.addReview(draft, AI_REVIEW)
-    const target = makeChapterDraftEphemeralTarget(SESSION, 3, draft.id)!
-
-    const input: ReviewChecklistInput = {
-      reportText: review.content,
-      draftPath: `ai-novel://draft/${draft.id}`,
-      draftId: draft.id,
-      chapterNumber: 3,
-      chapterDir: 'ai-novel://draft/ch3',
-      reviewId: review.id,
-      projectKey: SESSION.projectPath,
-      initialSnapshot: null,
-      cycle: backend.state.cycles.get(review.id) ?? null,
-    }
-    let releaseCreate!: () => void
-    const createGate = new Promise<void>(resolve => {
-      releaseCreate = resolve
-    })
-    let latestResolved = () => {}
-    const initialLatest = new Promise<void>(resolve => {
-      latestResolved = resolve
-    })
-    const answer = backend.invoke.getMockImplementation()!
-    backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
-      if (channel === 'db:review-create') await createGate
-      const result = await answer(channel, ...args)
-      if (channel === 'db:review-get-latest') latestResolved()
-      return result
-    })
-
-    let currentChecklist!: ChecklistHandle
+  it('confirmChecklist 异步在途期间编辑条目、新增意见或修改指导会保持 editingChecklist 为 true，保留新暂存并要求重新确认', async () => {
+    const startWorkflow = vi.spyOn(useWorkflowStore.getState(), 'startWorkflow').mockResolvedValue('run-blocked')
+    const fixture = await mountChecklistWithCreateGate()
 
     await act(async () => {
-      root.render(<ChecklistHarness input={input} onChecklist={value => { currentChecklist = value }} />)
-    })
-    await act(async () => {
-      await initialLatest
-    })
-    expect(currentChecklist.editingChecklist).toBe(true)
-
-    await act(async () => {
-      currentChecklist.setEditingChecklist(false)
-    })
-    expect(currentChecklist.editingChecklist).toBe(false)
-    expect(useChapterEphemeralDraftStore.getState().getReviewDraft(target, review.id)).toBeNull()
-
-    const itemsAfterFirstClose = currentChecklist.items
-    await act(async () => {
-      currentChecklist.setEditingChecklist(false)
-    })
-    expect(currentChecklist.items).toBe(itemsAfterFirstClose)
-    expect(currentChecklist.editingChecklist).toBe(false)
-    expect(useChapterEphemeralDraftStore.getState().getReviewDraft(target, review.id)).toBeNull()
-
-    await act(async () => {
-      currentChecklist.setAuthorGuidance('初版指导')
-      currentChecklist.setEditingChecklist(true)
+      fixture.checklist.setAuthorGuidance('初版指导')
     })
 
     let confirmPromise!: Promise<Awaited<ReturnType<ChecklistHandle['confirmChecklist']>>>
     await act(async () => {
-      confirmPromise = currentChecklist.confirmChecklist()
+      confirmPromise = fixture.checklist.confirmChecklist()
       await Promise.resolve()
     })
+    expect(fixture.checklist.confirming).toBe(true)
 
     await act(async () => {
-      currentChecklist.setEditingChecklist(false)
-      currentChecklist.setAuthorGuidance('确认挂起期间追加的指导')
-      currentChecklist.setEditingChecklist(false)
+      fixture.checklist.updateItem('ai-2', { decision: 'ignore' })
+      fixture.checklist.addAuthorItem()
+    })
+    const addedItem = fixture.checklist.items.find(item => item.origin === 'author')!
+    await act(async () => {
+      fixture.checklist.updateItem(addedItem.id, { description: '确认在途期间新增的人工意见' })
+      fixture.checklist.setAuthorGuidance('确认挂起期间追加的指导')
     })
 
     await act(async () => {
-      releaseCreate()
+      fixture.releaseCreate()
       await confirmPromise
     })
 
-    expect(currentChecklist.editingChecklist).toBe(false)
-    expect(currentChecklist.authorGuidance).toBe('确认挂起期间追加的指导')
-    expect(useChapterEphemeralDraftStore.getState().getReviewDraft(target, review.id)).toMatchObject({
-      reviewSourceId: review.id,
+    expect(fixture.checklist.editingChecklist).toBe(true)
+    expect(fixture.checklist.authorGuidance).toBe('确认挂起期间追加的指导')
+    expect(useChapterEphemeralDraftStore.getState().getReviewDraft(fixture.target, fixture.review.id)).toMatchObject({
+      reviewSourceId: fixture.review.id,
       overallGuidance: '确认挂起期间追加的指导',
-      editingChecklist: false,
     })
+
+    let reviseError: string | null = null
+    await act(async () => {
+      reviseError = await fixture.checklist.startConfirmedRevision('grok')
+    })
+    expect(reviseError).toBe('请先确认审稿清单，再修稿。')
+    expect(startWorkflow).not.toHaveBeenCalled()
+
+    await fixture.remount()
+    expect(fixture.checklist.editingChecklist).toBe(true)
+    expect(fixture.checklist.authorGuidance).toBe('确认挂起期间追加的指导')
+    expect(fixture.checklist.items.some(item => item.description === '确认在途期间新增的人工意见')).toBe(true)
+  })
+
+  it('确认后对人工新增条目调用 removeItem 立即将 editingChecklist 置回 true，禁止跳过重确认把已删条目送入修稿', async () => {
+    const startWorkflow = vi.spyOn(useWorkflowStore.getState(), 'startWorkflow').mockResolvedValue('run-refine')
+    const fixture = await mountChecklistWithCreateGate({ gateCreate: false })
+
+    await act(async () => {
+      fixture.checklist.addAuthorItem()
+    })
+    const authorItem = fixture.checklist.items.find(item => item.origin === 'author')!
+    await act(async () => {
+      fixture.checklist.updateItem(authorItem.id, { description: '已决定撤回的人工意见' })
+    })
+
+    let firstConfirmed: Awaited<ReturnType<ChecklistHandle['confirmChecklist']>> = null
+    await act(async () => {
+      firstConfirmed = await fixture.checklist.confirmChecklist()
+    })
+    expect(firstConfirmed).not.toBeNull()
+    expect(firstConfirmed!.snapshot.items.some(item => item.description === '已决定撤回的人工意见')).toBe(true)
+    expect(fixture.checklist.editingChecklist).toBe(false)
+
+    await act(async () => {
+      fixture.checklist.removeItem(authorItem.id)
+    })
+
+    expect(fixture.checklist.items.some(item => item.id === authorItem.id)).toBe(false)
+    expect(fixture.checklist.editingChecklist).toBe(true)
+    expect(useChapterEphemeralDraftStore.getState().getReviewDraft(fixture.target, fixture.review.id)?.items.some(
+      item => item.description === '已决定撤回的人工意见',
+    )).toBe(false)
+
+    let staleReviseError: string | null = null
+    await act(async () => {
+      staleReviseError = await fixture.checklist.startConfirmedRevision('grok')
+    })
+    expect(staleReviseError).toBe('请先确认审稿清单，再修稿。')
+    expect(startWorkflow).not.toHaveBeenCalled()
+
+    let secondConfirmed: Awaited<ReturnType<ChecklistHandle['confirmChecklist']>> = null
+    await act(async () => {
+      secondConfirmed = await fixture.checklist.confirmChecklist()
+    })
+    expect(secondConfirmed).not.toBeNull()
+    expect(secondConfirmed!.reviewSourceId).not.toBe(firstConfirmed!.reviewSourceId)
+    expect(secondConfirmed!.snapshot.items.some(item => item.description === '已决定撤回的人工意见')).toBe(false)
+    expect(fixture.checklist.editingChecklist).toBe(false)
+
+    let freshReviseError: string | null = 'not-run'
+    await act(async () => {
+      freshReviseError = await fixture.checklist.startConfirmedRevision('grok')
+    })
+    expect(freshReviseError).toBeNull()
+    expect(startWorkflow).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      fixture.checklist.updateItem('ai-1', { description: '确认后直接修改条目说明' })
+    })
+    expect(fixture.checklist.editingChecklist).toBe(true)
+
+    await act(async () => {
+      await fixture.checklist.confirmChecklist()
+    })
+    expect(fixture.checklist.editingChecklist).toBe(false)
+
+    await act(async () => {
+      fixture.checklist.setAuthorGuidance('确认后直接补充总体指导')
+    })
+    expect(fixture.checklist.editingChecklist).toBe(true)
   })
 })
