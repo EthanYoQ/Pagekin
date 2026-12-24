@@ -260,3 +260,13 @@
 - `required`：兜底说明按导入运行的语言写，不跟随当前界面语言（interfaceLocale 随 run.locale）。
 - `durableReceipt`：重放须经主进程仓库重算哈希并校验结构，与持久收据不同的渲染端对象必须拒绝。（原文：Re-read through the main-process repository so replay receives the same canonical rehash and schema checks as get/commit, then reject any renderer-side object that differs from that durable receipt.）
 - 取消判定只凭这个码，必须带上。
+
+## 全文反推动态缩批与缺蓝图定稿章补反推（2026-12-24，#1421）
+
+- **全文读取与按模型窗口动态缩批（`src/shared/finalized-blueprint-inference.ts`、`src/shared/import-run.ts`）**：
+  - 导入原稿反推蓝图与已定稿补反推蓝图一律读取章节完整正文，取消 `6000` 字静默截断。
+  - 默认单批最大章数统一收口在 `IMPORT_RUN_BLUEPRINT_BATCH_SIZE = 3`，消除编排器保存点与命令批次错位；已持久化的历史 `5` 章检查点通过 `IMPORT_RUN_LEGACY_BLUEPRINT_BATCH_SIZE = 5` 仅在已提交收据重放时兼容读取，新建检查点一律不超过 `3` 章。
+  - `planBlueprintInferenceBatches` 按所选规划模型 `contextWindowTokens`（预留提示词固定骨架与单章输出余量）将批次从 `3` 章自动缩减至 `2` 或 `1` 章；单章全文仍超出模型输入上限时立即前置报错引导切换模型，绝不截断；确认弹窗的预计批次数与实际执行共用同一纯函数。
+- **事务级只补缺失与定稿源一致性门禁（`db:blueprint-commit-missing`、`BlueprintRepository.commitMissingFinalized`）**：
+  - 在单个 SQLite `immediate` 事务内逐章核对：① `blueprints` 表中已存在的章节一律保留（`retainedByFillEmpty: true`），绝不覆盖作者手写或期间新增的蓝图；② 待写入章节当前权威最新定稿的 `draftId` 与正文 SHA-256 `contentHash` 必须仍与反推启动时冻结的 `expectedFinalizedSources` 完全一致且无在途重开草稿，若定稿章在反推期间被删除、重开或重新定稿，立即以 `GENERATION_FINALIZED_SOURCE_NOT_CURRENT` 原子回滚。
+  - 每批反推前加载该批首章之前已落库的章节蓝图作为前文上下文；判断定稿章名是否全部重复前，先按 `chapterNumber` 仅取最新生效定稿（`version DESC, id DESC`）去重，避免同一章历史重复定稿误触发章名替换。
