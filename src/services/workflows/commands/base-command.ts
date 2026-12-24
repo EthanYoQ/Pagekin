@@ -126,29 +126,6 @@ export function injectWritingSkillIntoSession(
   }
 }
 
-export type WorkflowGenerationIntent = 'structured' | 'text' | 'character-architecture'
-
-export const WORKFLOW_GENERATION_BUDGETS = Object.freeze({
-  structured: Object.freeze({
-    maxAttempts: 16,
-    maxRequestedOutputTokens: 131_072,
-    maxRequestedOutputTokensPerAttempt: 8192,
-    deadlineMs: 10 * 60_000,
-  }),
-  text: Object.freeze({
-    maxAttempts: 8,
-    maxRequestedOutputTokens: 65_536,
-    maxRequestedOutputTokensPerAttempt: 8192,
-    deadlineMs: 20 * 60_000,
-  }),
-  'character-architecture': Object.freeze({
-    maxAttempts: 12,
-    maxRequestedOutputTokens: 98_304,
-    maxRequestedOutputTokensPerAttempt: 8192,
-    deadlineMs: 20 * 60_000,
-  }),
-})
-
 export interface WorkflowGenerationRuntimeDependencies {
   createRuntime(options: CreateGenerationRuntimeOptions, main?: WorkflowMainGenerationRequest): Promise<GenerationRuntime>
 }
@@ -198,7 +175,6 @@ export abstract class BaseWorkflowCommand<TResult = string> {
   abstract execute(params: CommandExecuteParams): Promise<TResult>
 
   protected async executeWithGenerationRuntime<T>(
-    intent: WorkflowGenerationIntent,
     params: CommandExecuteParams,
     operation: () => Promise<T>,
     selection?: WorkflowMainGenerationSelection,
@@ -211,7 +187,6 @@ export abstract class BaseWorkflowCommand<TResult = string> {
     try {
       const generationModelId = params.context.generationModelId?.trim() || undefined
       const runtime = await this.generationDependencies.createRuntime({
-        budget: WORKFLOW_GENERATION_BUDGETS[intent],
         ...(generationModelId ? { modelId: generationModelId } : {}),
       }, selection ? { context: params.context, callbacks: params.callbacks, selection } : undefined)
       return await runtime.execute(async ({ session }) => {

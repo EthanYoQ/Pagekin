@@ -52,7 +52,7 @@ export class RetitleChapterCommand extends BaseWorkflowCommand<string[]> {
       user_guidance: chapter.userGuidance?.trim() || none,
     }
 
-    return this.executeWithGenerationRuntime('structured', params, async () => {
+    return this.executeWithGenerationRuntime(params, async () => {
       const { content, finishReason, receipt } = await this.callLLMResult(
         renderPrompt(template, { ...variables, chapter_content: body }, writingLanguage),
         composePromptSystemRole(template, writingLanguage),

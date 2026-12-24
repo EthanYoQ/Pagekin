@@ -201,7 +201,7 @@ export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
   }
 
   async execute(params: CommandExecuteParams): Promise<void> {
-    return this.executeWithGenerationRuntime('structured', params, () => this.executeWithinGeneration(params), { operation: 'import-global-facts', promptKeys: ['infer_novel_config_with_vectors', 'infer_novel_config'], skillStages: ['planning'], output: 'structured-data', ...importGenerationSelection(params.context, 'global') })
+    return this.executeWithGenerationRuntime(params, () => this.executeWithinGeneration(params), { operation: 'import-global-facts', promptKeys: ['infer_novel_config_with_vectors', 'infer_novel_config'], skillStages: ['planning'], output: 'structured-data', ...importGenerationSelection(params.context, 'global') })
   }
 
   private async decodeImportInferenceWithEndpointRecovery(
@@ -677,7 +677,7 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
   }
 
   async execute(params: CommandExecuteParams): Promise<void> {
-    return this.executeWithGenerationRuntime('structured', params, () => this.executeWithinGeneration(params), { operation: 'import-blueprints', promptKeys: ['infer_single_chapter_blueprint'], skillStages: ['planning'], output: 'structured-data', ...importGenerationSelection(params.context, 'blueprints') })
+    return this.executeWithGenerationRuntime(params, () => this.executeWithinGeneration(params), { operation: 'import-blueprints', promptKeys: ['infer_single_chapter_blueprint'], skillStages: ['planning'], output: 'structured-data', ...importGenerationSelection(params.context, 'blueprints') })
   }
 
   private async executeWithinGeneration({ context, callbacks }: CommandExecuteParams): Promise<void> {

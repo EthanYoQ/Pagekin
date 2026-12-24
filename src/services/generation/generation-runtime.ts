@@ -1,18 +1,13 @@
 import type { FrozenInputFingerprint } from '../../shared/source-ref'
-import type { ProjectSessionContext } from '../../shared/ipc-channels'
-import type { CreativeStrategy } from '../../shared/reasoning-types'
 import type { RootBudget } from '../../shared/generation-contract'
 import { hashAuthorText, isContentHash } from '../../shared/source-ref'
 import {
   GenerationHarnessError,
   throwIfTerminalProviderFailure,
-  type GenerationHarnessPolicy,
   type GenerationOutcome,
   type GenerationTask,
   type GenerationSession,
 } from './generation-harness'
-
-export type GenerationRuntimeBudget = GenerationHarnessPolicy
 
 export interface GenerationRuntimeScope {
   session: GenerationSession
@@ -24,10 +19,8 @@ export interface GenerationRuntime {
 }
 
 export interface CreateGenerationRuntimeOptions {
-  budget: GenerationRuntimeBudget
   modelId?: string
-  projectSession?: ProjectSessionContext
-  creativeStrategy?: CreativeStrategy
+  budget?: never
   policy?: never
   structuredLimits?: never
 }

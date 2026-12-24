@@ -7,6 +7,7 @@ import {
   resolveModelProfileCapabilities,
   resolveModelProfileReasoningMapping,
   resolveModelProfileReasoningSource,
+  resolveModelProfileStructuredOutput,
 } from '../provider-presets'
 import { resolveReasoningRequestFingerprint } from '../openai-compatible-endpoint'
 
@@ -194,6 +195,9 @@ describe('provider catalog', () => {
     const saved = { provider: 'gemini', protocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com', modelName: 'gemini-2.5-flash-lite' }
     expect(resolveModelProfileCapabilities(saved)).toEqual({
       contextWindowTokens: 1_048_576, maxOutputTokens: 65_536, reasoning: true, structuredOutput: true, usage: true,
+    })
+    expect(resolveModelProfileBudgetCapabilities(saved)).toEqual({
+      contextWindowTokens: 1_048_576, maxOutputTokens: 65_536,
     })
     expect(resolveModelProfileReasoningMapping(saved)).toEqual({
       adapter: 'gemini-thinking-budget',
@@ -436,5 +440,65 @@ describe('provider catalog', () => {
     }
     expect(resolveModelProfileReasoningSource(pathlessProbed)).toBe('probed')
     expect(resolveModelProfileReasoningSource({ ...pathlessProbed, provider: 'novelai' })).toBe('none')
+  })
+
+  it('scopes Grok 4.5 500K/8192 budget capabilities strictly to the official xAI Chat Completions endpoint', () => {
+    const grok = {
+      provider: 'xai',
+      protocol: 'openai',
+      baseUrl: 'https://api.x.ai/v1',
+      modelName: 'grok-4.5',
+    }
+    expect(resolveModelProfileBudgetCapabilities(grok)).toEqual({
+      contextWindowTokens: 500_000,
+      maxOutputTokens: 8_192,
+    })
+    expect(resolveModelProfileBudgetCapabilities({ ...grok, baseUrl: 'https://api.x.ai/v1/' })).toEqual({
+      contextWindowTokens: 500_000,
+      maxOutputTokens: 8_192,
+    })
+    for (const overrides of [
+      { baseUrl: 'https://proxy.example.test/v1' },
+      { baseUrl: 'https://api.x.ai/v1?proxy=1' },
+      { protocol: 'openai-responses' },
+      { modelName: 'grok-4.5-other' },
+    ]) {
+      expect(resolveModelProfileBudgetCapabilities({ ...grok, ...overrides })).toBeUndefined()
+    }
+  })
+
+  it('preserves BAAI/bge-m3 8192 embedding context window with zero generative output budget', () => {
+    const siliconflow = createProviderCatalog().find(preset => preset.provider === 'siliconflow')
+    expect(siliconflow?.embeddingModels).toContain('BAAI/bge-m3')
+    expect(siliconflow?.embeddingModelCapabilities?.['BAAI/bge-m3']).toEqual({
+      contextWindowTokens: 8_192,
+      maxOutputTokens: 0,
+      reasoning: false,
+      structuredOutput: false,
+      usage: true,
+    })
+  })
+
+  it('gives Ollama local models positive integer operational maxTokens defaults without claiming verified cloud capabilities', () => {
+    const ollama = createProviderCatalog().find(preset => preset.provider === 'ollama')
+    expect(ollama).toMatchObject({
+      provider: 'ollama',
+      baseUrl: 'http://localhost:11434/v1',
+      protocol: 'openai',
+    })
+    expect(ollama?.models.length).toBeGreaterThan(0)
+    for (const model of ollama?.models ?? []) {
+      expect(Number.isSafeInteger(model.maxTokens) && (model.maxTokens ?? 0) > 0).toBe(true)
+      const profile = {
+        provider: 'ollama',
+        protocol: 'openai',
+        baseUrl: 'http://localhost:11434/v1',
+        modelName: model.name,
+      }
+      expect(resolveModelProfileCapabilities(profile)).toBeUndefined()
+      expect(resolveModelProfileBudgetCapabilities(profile)).toBeUndefined()
+      expect(resolveModelProfileStructuredOutput(profile)).toBeUndefined()
+      expect(resolveModelProfileReasoningMapping(profile)).toBeUndefined()
+    }
   })
 })

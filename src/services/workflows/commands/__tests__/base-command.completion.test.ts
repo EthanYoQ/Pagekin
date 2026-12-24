@@ -3,33 +3,25 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ModelExecutionLeaseReceipt } from '../../../../shared/ipc-channels'
 import type { StepCallbacks, WorkflowContext } from '../../../../stores/workflow-store'
 import type { CompletionPort } from '../../../generation/test-harness'
+import * as baseCommandModule from '../base-command'
 import {
   BaseWorkflowCommand,
-  WORKFLOW_GENERATION_BUDGETS,
   type CommandExecuteParams,
-  type WorkflowGenerationIntent,
   type WorkflowGenerationRuntimeDependencies,
 } from '../base-command'
-import { fakeLeaseModelId, fakeRuntimeDependencies } from './workflow-generation-runtime.fixture'
+import { DEFAULT_TEST_GENERATION_POLICY, fakeLeaseModelId, fakeRuntimeDependencies } from './workflow-generation-runtime.fixture'
 import { useLLMStore } from '../../../../stores/llm-store'
 import { shown } from '../../../../i18n/__tests__/shown-locale'
 
 type ProbeStep =
   | { kind: 'single' }
   | { kind: 'bounded'; contaminateOptions?: boolean }
-  | { kind: 'exhaust'; commit: () => void }
+  | { kind: 'exhaust'; attempts: number; commit: () => void }
 
 class CompletionProbeCommand extends BaseWorkflowCommand<string> {
-  constructor(
-    dependencies?: WorkflowGenerationRuntimeDependencies,
-    private readonly intent: WorkflowGenerationIntent = 'structured',
-  ) {
-    super(dependencies)
-  }
-
   async execute(params: CommandExecuteParams): Promise<string> {
     const step = params.step as ProbeStep
-    return this.executeWithGenerationRuntime(this.intent, params, async () => {
+    return this.executeWithGenerationRuntime(params, async () => {
       if (step.kind === 'single') {
         return this.callLLM(
           '普通 JSON 工作流',
@@ -57,7 +49,7 @@ class CompletionProbeCommand extends BaseWorkflowCommand<string> {
         )
       }
 
-      for (let index = 0; index <= WORKFLOW_GENERATION_BUDGETS.structured.maxAttempts; index += 1) {
+      for (let index = 0; index < step.attempts; index += 1) {
         await this.callLLM(
           `structured request ${index}`,
           'system',
@@ -120,10 +112,28 @@ describe('BaseWorkflowCommand completion boundary', () => {
     expect(invoke).not.toHaveBeenCalled()
   })
 
+  it('does not expose dead renderer WORKFLOW_GENERATION_BUDGETS or forward a renderer budget to createRuntime', async () => {
+    expect('WORKFLOW_GENERATION_BUDGETS' in baseCommandModule).toBe(false)
+    const complete = vi.fn<CompletionPort['complete']>()
+      .mockResolvedValue({ content: '{"ok":true}', finishReason: 'stop' })
+    const fake = fakeRuntimeDependencies(complete, capabilityEvidence)
+    const createRuntime = vi.fn<WorkflowGenerationRuntimeDependencies['createRuntime']>((options, main) => fake.createRuntime(options, main))
+
+    await expect(new CompletionProbeCommand({ createRuntime }).execute({
+      step: { kind: 'single' } satisfies ProbeStep,
+      context: { ...context, generationModelId: 'model-a' },
+      callbacks,
+    })).resolves.toBe('{"ok":true}')
+
+    expect(createRuntime).toHaveBeenCalledWith({ modelId: 'model-a' }, undefined)
+    expect(Object.hasOwn(createRuntime.mock.calls[0]?.[0] ?? {}, 'budget')).toBe(false)
+  })
+
   it.each([
-    { leasedCap: 16_384, expectedRequest: 8192 },
+    { leasedCap: 65_536, expectedRequest: 32_768 },
+    { leasedCap: 16_384, expectedRequest: 16_384 },
     { leasedCap: 8192, expectedRequest: 8192 },
-  ])('keeps ordinary structured requests at $expectedRequest for a $leasedCap-capability lease', async ({ leasedCap, expectedRequest }) => {
+  ])('lets structured requests use up to the main per-request cap ($expectedRequest) for a $leasedCap-capability lease', async ({ leasedCap, expectedRequest }) => {
     const complete = vi.fn<CompletionPort['complete']>()
       .mockResolvedValue({ content: '{"ok":true}', finishReason: 'stop' })
     const dependencies = fakeRuntimeDependencies(complete, { ...capabilityEvidence, maxOutputTokens: leasedCap })
@@ -135,31 +145,6 @@ describe('BaseWorkflowCommand completion boundary', () => {
     })).resolves.toBe('{"ok":true}')
 
     expect(complete.mock.calls[0]?.[0].plan.maxOutputTokens).toBe(expectedRequest)
-    expect(WORKFLOW_GENERATION_BUDGETS.structured.maxRequestedOutputTokens).toBe(131_072)
-  })
-
-  it.each([
-    { leasedCap: 16_384, expectedRequest: 8192 },
-    { leasedCap: 8192, expectedRequest: 8192 },
-  ])('uses the bounded character-architecture policy without exceeding a $leasedCap-capability lease', async ({ leasedCap, expectedRequest }) => {
-    const complete = vi.fn<CompletionPort['complete']>()
-      .mockResolvedValue({ content: '{"ok":true}', finishReason: 'stop' })
-    const dependencies = fakeRuntimeDependencies(complete, { ...capabilityEvidence, maxOutputTokens: leasedCap })
-
-    await new CompletionProbeCommand(dependencies, 'character-architecture').execute({
-      step: { kind: 'single' } satisfies ProbeStep,
-      context,
-      callbacks,
-    })
-
-    expect(complete.mock.calls[0]?.[0].plan.maxOutputTokens).toBe(expectedRequest)
-    expect(WORKFLOW_GENERATION_BUDGETS['character-architecture']).toEqual({
-      maxAttempts: 12,
-      maxRequestedOutputTokens: 98_304,
-      maxRequestedOutputTokensPerAttempt: 8192,
-      deadlineMs: 20 * 60_000,
-    })
-    expect(12 * WORKFLOW_GENERATION_BUDGETS['character-architecture'].maxRequestedOutputTokensPerAttempt).toBe(98_304)
   })
 
   it('keeps ordinary generation single-shot and fail-closed while an unknown model uses its leased cap', async () => {
@@ -253,15 +238,18 @@ describe('BaseWorkflowCommand completion boundary', () => {
     const commit = vi.fn()
     const complete = vi.fn<CompletionPort['complete']>()
       .mockResolvedValue({ content: '{"ok":true}', finishReason: 'stop' })
-    const dependencies = fakeRuntimeDependencies(complete, capabilityEvidence)
+    const dependencies = fakeRuntimeDependencies(complete, capabilityEvidence, {
+      ...DEFAULT_TEST_GENERATION_POLICY,
+      maxAttempts: 4,
+    })
 
     await expect(new CompletionProbeCommand(dependencies).execute({
-      step: { kind: 'exhaust', commit } satisfies ProbeStep,
+      step: { kind: 'exhaust', attempts: 5, commit } satisfies ProbeStep,
       context,
       callbacks,
     })).rejects.toMatchObject({ code: 'ATTEMPT_BUDGET_EXHAUSTED' })
 
-    expect(complete).toHaveBeenCalledTimes(WORKFLOW_GENERATION_BUDGETS.structured.maxAttempts)
+    expect(complete).toHaveBeenCalledTimes(4)
     expect(commit).not.toHaveBeenCalled()
   })
 })
