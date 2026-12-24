@@ -10,6 +10,7 @@ import {
   assertImportRunEffectReceiptMetadata,
   IMPORT_RUN_EFFECT_RECEIPT_SCHEMA_VERSION,
   IMPORT_RUN_BLUEPRINT_BATCH_SIZE,
+  IMPORT_RUN_LEGACY_BLUEPRINT_BATCH_SIZE,
   IMPORT_RUN_KNOWLEDGE_BATCH_SIZE,
   importStagesFor,
   parseImportRunChapterBatchCheckpointId,
@@ -1158,7 +1159,15 @@ function checkpointChapterNumbers(row: ImportRunRow, stage: 'knowledge' | 'bluep
   }
 
   const parsed = parseImportRunChapterBatchCheckpointId(batchId)
-  if (!parsed || parsed.contentFingerprintPrefixes.length > IMPORT_RUN_BLUEPRINT_BATCH_SIZE) {
+  const persistedLegacyCheckpoint = (completedBatches(row).blueprints ?? []).includes(batchId)
+    || Boolean(db().prepare(`
+      SELECT 1 FROM import_run_receipts
+      WHERE run_id = ? AND stage = 'blueprints' AND batch_id = ? AND state = 'committed'
+    `).get(row.id, batchId))
+  const maxBatchSize = persistedLegacyCheckpoint
+    ? IMPORT_RUN_LEGACY_BLUEPRINT_BATCH_SIZE
+    : IMPORT_RUN_BLUEPRINT_BATCH_SIZE
+  if (!parsed || parsed.contentFingerprintPrefixes.length > maxBatchSize) {
     throw new Error('IMPORT_RUN_BATCH_ID_INVALID')
   }
   const chapters = chapterRowsForRange(row.id, parsed.startChapter, parsed.endChapter)

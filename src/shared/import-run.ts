@@ -68,7 +68,8 @@ export type ImportRunEffectKind =
 export type ImportRunEffectReceiptState = 'prepared' | 'committed'
 export const IMPORT_RUN_EFFECT_RECEIPT_SCHEMA_VERSION = 1 as const
 export const IMPORT_RUN_KNOWLEDGE_BATCH_SIZE = 10
-export const IMPORT_RUN_BLUEPRINT_BATCH_SIZE = 5
+export const IMPORT_RUN_BLUEPRINT_BATCH_SIZE = 3
+export const IMPORT_RUN_LEGACY_BLUEPRINT_BATCH_SIZE = 5
 
 export function isImportRunDirectCheckpointStage(stage: unknown): stage is ImportRunDirectCheckpointStage {
   return stage === 'knowledge'

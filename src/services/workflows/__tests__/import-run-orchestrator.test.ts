@@ -762,12 +762,12 @@ describe('ImportRunOrchestrator', () => {
   })
 
   it('checkpoints each blueprint batch and skips the committed prefix on retry', async () => {
-    const { deps, getRun } = harness(12, { stage: 'blueprints' })
+    const { deps, getRun } = harness(8, { stage: 'blueprints' })
     const generated: number[][] = []
     let failOnce = true
     deps.inferBlueprints = vi.fn(async (chapters: ImportRunChapterSnapshot[], _batchId, _run, commit) => {
       generated.push(chapters.map(chapter => chapter.number))
-      if (chapters[0].number === 6 && failOnce) {
+      if (chapters[0].number === 4 && failOnce) {
         failOnce = false
         throw new Error('injected blueprint failure')
       }
@@ -782,8 +782,8 @@ describe('ImportRunOrchestrator', () => {
     await orchestrator.executeStage('run-1', 'blueprints', 'test-runner', { cancelled: false }, callbacks)
 
     expect(generated.filter(numbers => numbers[0] === 1)).toHaveLength(1)
-    expect(generated.filter(numbers => numbers[0] === 6)).toHaveLength(2)
-    expect(generated.at(-1)).toEqual([11, 12])
+    expect(generated.filter(numbers => numbers[0] === 4)).toHaveLength(2)
+    expect(generated.at(-1)).toEqual([7, 8])
     expect(getRun().stage).toBe('refresh')
   })
 
@@ -818,7 +818,7 @@ describe('ImportRunOrchestrator', () => {
 
     await new ImportRunOrchestrator(deps).executeStage('run-1', 'blueprints', 'test-runner', { cancelled: false }, callbacks)
 
-    expect(generated).toEqual([[1, 2], [5, 6, 7, 8]])
+    expect(generated).toEqual([[1, 2], [5, 6, 7], [8]])
     expect(getRun().stage).toBe('refresh')
   })
 

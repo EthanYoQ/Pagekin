@@ -513,7 +513,7 @@ describe('ImportRunOrchestrator with the real import repository', () => {
     }
     await expect(orchestrator.executeStage(runId, 'blueprints', 'renderer-first', { cancelled: false }, callbacks))
       .rejects.toThrow('injected later blueprint model failure')
-    expect(BlueprintRepository.count()).toBe(5)
+    expect(BlueprintRepository.count()).toBe(3)
     BlueprintRepository.clearAll()
 
     await orchestrator.executeStage(runId, 'blueprints', 'renderer-after-clear', { cancelled: false }, callbacks)
@@ -521,7 +521,7 @@ describe('ImportRunOrchestrator with the real import repository', () => {
     expect(ImportRunRepository.get(runId)).toMatchObject({ stage: 'global', status: 'running' })
     expect(BlueprintRepository.getAll()).toEqual(chapterNumbers.map(number => ({ ...blueprint(number), characters: ['Mara'] })))
     expect(BlueprintRepository.listPendingCharacterSyncOperations()).toEqual([])
-    expect(trace.blueprintModelCalls).toEqual([chapterNumbers.slice(0, 5), chapterNumbers.slice(5), chapterNumbers.slice(5)])
+    expect(trace.blueprintModelCalls).toEqual([chapterNumbers.slice(0, 3), chapterNumbers.slice(3), chapterNumbers.slice(3)])
     expect(trace.replayedBlueprintBatches).toHaveLength(1)
   })
 
@@ -659,8 +659,8 @@ describe('ImportRunOrchestrator with the real import repository', () => {
       runId,
       { afterChapterNumber: 0, limit: 100 },
     ).map(item => item.number)
-    const firstBlueprintBatch = assignedChapterNumbers.slice(0, 5)
-    const laterBlueprintBatch = assignedChapterNumbers.slice(5)
+    const firstBlueprintBatch = assignedChapterNumbers.slice(0, 3)
+    const laterBlueprintBatch = assignedChapterNumbers.slice(3)
     const trace: RecoveryTrace = {
       knowledgeCalls: [],
       globalCalls: 0,
@@ -706,7 +706,7 @@ describe('ImportRunOrchestrator with the real import repository', () => {
     expect(BlueprintRepository.getCharacterSyncOperation(
       firstBlueprintEffect.characterSyncOperation.operationId,
     )).toMatchObject({ status: 'completed' })
-    expect(BlueprintRepository.count()).toBe(5)
+    expect(BlueprintRepository.count()).toBe(3)
     expect(trace.knowledgeCalls).toEqual(assignedChapterNumbers)
     expect(trace.globalCalls).toBe(0)
     expect(trace.styleCalls).toBe(1)

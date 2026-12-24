@@ -116,8 +116,11 @@ async function importedTitles(fileName: string, contents: string | Buffer, chapt
   vi.stubGlobal('window', { aiNovelAPI: { invoke: async (channel: string) => channel === 'prompt:load-global' ? { templates: [], diagnostics: [] } : false } })
   const prompts: string[] = []
   useFakeModelStream.setState({ generateStream: async (messages, stream) => {
-    prompts.push(messages.map(message => message.content).join('\n'))
-    stream.onDone?.(JSON.stringify({ blueprints: chapters.map(({ number }) => ({
+    const prompt = messages.map(message => message.content).join('\n')
+    prompts.push(prompt)
+    const active = [...(prompt.match(/本批必须且只能完整返回以下 chapterNumber：((?:\d+)(?:、\d+)*)/u)?.[1] ?? '')
+      .split('、').filter(Boolean).map(Number)]
+    stream.onDone?.(JSON.stringify({ blueprints: active.map(number => ({
       chapterNumber: number, title: `AI 拟名${number}`, role: '发展', purpose: '推进', keyEvents: '事件', characters: ['主角'], relationships: [], suspenseHook: '门外有人',
     })) }), undefined, 'stop')
     return 'parsed-titles'
@@ -132,7 +135,7 @@ async function importedTitles(fileName: string, contents: string | Buffer, chapt
     },
     callbacks: { log: vi.fn(), setProgress: vi.fn(), appendText: vi.fn() },
   })).rejects.toThrow('captured-commit')
-  return { titles: commit.mock.calls[0]![0].blueprints.map(blueprint => blueprint.title), prompt: prompts[0]! }
+  return { titles: commit.mock.calls[0]![0].blueprints.map(blueprint => blueprint.title), prompt: prompts.join('\n') }
 }
 
 it('标题行只有章号，带不带句点、句号、顿号都用 AI 拟的章名', async () => {
