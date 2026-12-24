@@ -537,7 +537,7 @@ it('discards dirty chapter inline annotations while preserving review drafts and
   const store = useChapterEphemeralDraftStore.getState()
   store.syncSession(sessionA)
   store.setInlineAnnotations(dirtyTarget, [{ id: 'a1', from: 0, to: 4, selectedText: '未保存字', instruction: '删掉' }])
-  store.setReviewDraft(dirtyTarget, { reviewSourceId: 501, items: [], overallGuidance: '保留审稿意见', editingChecklist: true })
+  store.setReviewDraft(dirtyTarget, { reviewSourceId: 501, items: [], overallGuidance: '保留审稿意见' })
   store.setInlineAnnotations(cleanTarget, [{ id: 'a2', from: 0, to: 4, selectedText: '已保存字', instruction: '保留' }])
 
   useEditorStore.setState({

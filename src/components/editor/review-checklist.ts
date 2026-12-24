@@ -366,19 +366,11 @@ export function useReviewChecklist({
           snapshot: initialSnapshot,
         }
         : null,
-      editingChecklist: isReadonlyChecklist
-        ? false
-        : (restored?.editingChecklist ?? (!initialSnapshot || !isReviewId(reviewId))),
     }
   }
   const [draftState, setDraftState] = useState(buildChecklistDraftState)
   const [checklistError, setChecklistError] = useState<string | null>(null)
   const editGenerationRef = useRef(0)
-  const persistedDraftRef = useRef<{
-    readonly target: ChapterDraftEphemeralTarget
-    readonly sourceReviewId: number
-    readonly revision: number
-  } | null>(null)
   const slotIdentity: ChecklistSlotIdentity = {
     target: ephemeralTarget,
     projectKey,
@@ -399,26 +391,13 @@ export function useReviewChecklist({
     if (checklistError !== null) setChecklistError(null)
   }
 
-  const { hasUserEdits, items, authorGuidance, confirmed, editingChecklist } = draftState
+  const { hasUserEdits, items, authorGuidance, confirmed } = draftState
+  const editingChecklist = !isReadonlyChecklist && (hasUserEdits || confirmed === null)
 
   const setAuthorGuidance = (value: string) => {
     if (isReadonlyChecklist) return
     editGenerationRef.current += 1
     setDraftState(prev => ({ ...prev, authorGuidance: value, hasUserEdits: true }))
-  }
-
-  const setEditingChecklist = (editing: boolean) => {
-    if (editing && isReadonlyChecklist) return
-    if (editing) editGenerationRef.current += 1
-    setDraftState(prev => (
-      prev.editingChecklist === editing && (!editing || prev.hasUserEdits)
-        ? prev
-        : {
-          ...prev,
-          editingChecklist: editing,
-          ...(editing ? { hasUserEdits: true } : {}),
-        }
-    ))
   }
   const [confirming, setConfirming] = useState(false)
   const [processing, setProcessing] = useState(false)
@@ -452,20 +431,14 @@ export function useReviewChecklist({
     const existing = store.getReviewDraft(ephemeralTarget)
     if (existing && existing.reviewSourceId !== sourceReviewId) {
       store.clearReviewDraft(ephemeralTarget)
-      persistedDraftRef.current = null
     }
     if (!hasUserEdits) return
     store.setReviewDraft(ephemeralTarget, {
       reviewSourceId: sourceReviewId,
       items,
       overallGuidance: authorGuidance,
-      editingChecklist,
     })
-    const savedRevision = store.getReviewDraft(ephemeralTarget, sourceReviewId)?.revision
-    persistedDraftRef.current = savedRevision === undefined
-      ? null
-      : { target: ephemeralTarget, sourceReviewId, revision: savedRevision }
-  }, [authorGuidance, editingChecklist, ephemeralTarget, hasUserEdits, isReadonlyChecklist, items, sourceReviewId])
+  }, [authorGuidance, ephemeralTarget, hasUserEdits, isReadonlyChecklist, items, sourceReviewId])
 
   useEffect(() => {
     if (hasUserEdits || initialSnapshot || !draftPath || !chapterDir || !isReviewId(sourceReviewId)) return
@@ -507,7 +480,6 @@ export function useReviewChecklist({
           content: latestReview.content,
           snapshot: restoredSnapshot,
         },
-        editingChecklist: false,
       })
     })()
 
@@ -539,7 +511,6 @@ export function useReviewChecklist({
     setDraftState(prev => ({
       ...prev,
       hasUserEdits: true,
-      editingChecklist: true,
       items: prev.items.map(item => item.id === itemId && item.follows
         ? {
           ...item,
@@ -627,7 +598,6 @@ export function useReviewChecklist({
     const confirmGeneration = editGenerationRef.current
     const confirmSlotIdentity = slotIdentityRef.current
     const confirmTarget = ephemeralTarget
-    const confirmPersistedDraft = persistedDraftRef.current
     const expectedRevision = confirmTarget
       ? (useChapterEphemeralDraftStore.getState().getReviewDraft(confirmTarget, sourceReviewId)?.revision ?? null)
       : null
@@ -746,19 +716,7 @@ export function useReviewChecklist({
       const sameSlot = sameChecklistSlotIdentity(slotIdentityRef.current, confirmSlotIdentity)
       const unchangedDuringConfirm = editGenerationRef.current === confirmGeneration
       if (confirmTarget && (!sameSlot || unchangedDuringConfirm)) {
-        const latestPersisted = persistedDraftRef.current
-        const clearRevision = sameSlot
-          && unchangedDuringConfirm
-          && latestPersisted !== confirmPersistedDraft
-          && latestPersisted !== null
-          && latestPersisted.sourceReviewId === sourceReviewId
-          && sameChapterDraftEphemeralTarget(latestPersisted.target, confirmTarget)
-          ? latestPersisted.revision
-          : expectedRevision
-        useChapterEphemeralDraftStore.getState().clearReviewDraft(confirmTarget, { expectedRevision: clearRevision })
-        if (sameSlot && unchangedDuringConfirm) {
-          persistedDraftRef.current = null
-        }
+        useChapterEphemeralDraftStore.getState().clearReviewDraft(confirmTarget, { expectedRevision })
       }
       if (!mountedRef.current || !sameSlot) {
         return saved
@@ -766,7 +724,7 @@ export function useReviewChecklist({
       setDraftState(prev => ({
         ...prev,
         confirmed: saved,
-        ...(unchangedDuringConfirm ? { hasUserEdits: false, editingChecklist: false } : {}),
+        ...(unchangedDuringConfirm ? { hasUserEdits: false } : {}),
       }))
       setChecklistError(null)
       return saved
@@ -963,7 +921,7 @@ export function useReviewChecklist({
   }
 
   return {
-    items, authorGuidance, setAuthorGuidance, confirmed, editingChecklist, setEditingChecklist,
+    items, authorGuidance, setAuthorGuidance, confirmed, editingChecklist,
     readOnly: isReadonlyChecklist,
     checklistError, setChecklistError, confirming, processing, rechecking, canRetryFollowUp,
     recheckMessage: canRetryFollowUp ? recheckMessage : null,

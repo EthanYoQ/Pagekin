@@ -182,11 +182,7 @@ export default function ReviewSheet({ checklist, subtitle, reportText, onLocateQ
   const passedItems = rest.filter(item => item.severity === 'pass' && !quotesPreviousChapter(item))
   const count = (severity: EditableReviewItem['severity']) => items.filter(item => item.severity === severity).length
   const tally = (verdict: EditableReviewItem['verdict']) => asked.filter(item => item.verdict === verdict).length
-  const edit = (item: EditableReviewItem, patch: Partial<EditableReviewItem>) => {
-    checklist.updateItem(item.id, patch)
-    checklist.setEditingChecklist(true)
-  }
-  const card = (item: EditableReviewItem) => <IssueCard key={item.id} item={item} checklist={checklist} onLocateQuote={onLocateQuote} onEdit={patch => edit(item, patch)} />
+  const card = (item: EditableReviewItem) => <IssueCard key={item.id} item={item} checklist={checklist} onLocateQuote={onLocateQuote} onEdit={patch => checklist.updateItem(item.id, patch)} />
 
   return (
     <Sheet
@@ -283,7 +279,7 @@ export default function ReviewSheet({ checklist, subtitle, reportText, onLocateQ
       <div className="stage-ch-issues">
         {restActionable.map(card)}
       </div>
-      {!readOnly && <Button variant="text" size="sm" className="stage-ch-add" onClick={() => { checklist.addAuthorItem(); checklist.setEditingChecklist(true) }}>
+      {!readOnly && <Button variant="text" size="sm" className="stage-ch-add" onClick={() => checklist.addAuthorItem()}>
         <Plus size={14} aria-hidden />{text('添加我的意见', 'Add my note', '自分の指摘を追加')}
       </Button>}
       {readOnly ? checklist.authorGuidance && (
@@ -296,7 +292,7 @@ export default function ReviewSheet({ checklist, subtitle, reportText, onLocateQ
           rows={3}
           value={checklist.authorGuidance}
           placeholder={text('例如：优先修复角色动机的前后不一致，保持本章克制的节奏。', 'For example: fix the inconsistent motivation first and keep this chapter’s restrained pace.', '例：人物の動機の食い違いを優先して直し、この章の落ち着いたテンポを保ってください。')}
-          onChange={event => { checklist.setAuthorGuidance(event.target.value); checklist.setEditingChecklist(true) }}
+          onChange={event => checklist.setAuthorGuidance(event.target.value)}
         />
       </details>}
       {checklist.confirmed && !checklist.editingChecklist && (
