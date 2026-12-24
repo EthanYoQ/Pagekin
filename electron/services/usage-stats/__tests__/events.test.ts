@@ -69,19 +69,29 @@ it('新用户的每一步', async () => {
   expect(await eventsFrom('db:project-core-synopsis-commit', [{ synopsis: '第一章大纲', generationRunHandle: handle }], { success: false }))
     .toEqual([])
   expect(await eventsFrom('character-proposal:approve', [{ selections: [{ selectionKey: '1', action: 'create' }] }],
-    { batch: { status: 'approved', source: { kind: 'generation', inputKind: 'architecture', handle, artifacts: [] } }, created: [] }))
+    { batch: { status: 'approved', source: { kind: 'generation', inputKind: 'architecture', handle, artifacts: [] } }, created: [], appliedGeneratedContent: true }))
     .toEqual([workChanged, reached('architecture_generated')])
+  expect(await eventsFrom('character-proposal:approve', [{ selections: [{ selectionKey: '1', action: 'map', characterId: 'char-1' }] }],
+    { batch: { status: 'approved', source: { kind: 'generation', inputKind: 'architecture', handle, artifacts: [] } }, created: [], appliedGeneratedContent: true }))
+    .toEqual([workChanged, reached('architecture_generated')])
+  expect(await eventsFrom('character-proposal:approve', [{ selections: [{ selectionKey: '1', action: 'map', characterId: 'char-1' }] }],
+    { batch: { status: 'approved', source: { kind: 'generation', inputKind: 'architecture', handle, artifacts: [] } }, created: [], appliedGeneratedContent: false }))
+    .toEqual([workChanged])
   expect(await eventsFrom('character-proposal:approve', [{ selections: [{ selectionKey: '1', action: 'keep-unresolved' }] }],
-    { batch: { status: 'approved', source: { kind: 'generation', inputKind: 'architecture', handle, artifacts: [] } }, created: [] }))
+    { batch: { status: 'approved', source: { kind: 'generation', inputKind: 'architecture', handle, artifacts: [] } }, created: [], appliedGeneratedContent: false }))
     .toEqual([workChanged])
   expect(await eventsFrom('character-proposal:approve', [{ selections: [{ selectionKey: '1', action: 'create' }] }],
-    { batch: { status: 'approved', source: { kind: 'generation', inputKind: 'planning-material', handle, artifacts: [] } }, created: [] }))
+    { batch: { status: 'approved', source: { kind: 'generation', inputKind: 'planning-material', handle, artifacts: [] } }, created: [], appliedGeneratedContent: true }))
     .toEqual([workChanged])
   expect(await eventsFrom('character-proposal:approve', [{ selections: [{ selectionKey: '1', action: 'create' }] }],
-    { batch: { status: 'approved', source: { kind: 'finalized-generation', handle, artifact: { artifactId: 'a', revision: 1, textHash: 'h' } } }, created: [] }))
+    { batch: { status: 'approved', source: { kind: 'finalized-generation', handle, artifact: { artifactId: 'a', revision: 1, textHash: 'h' } } }, created: [], appliedGeneratedContent: true }))
     .toEqual([workChanged])
-  expect(await eventsFrom('db:blueprint-commit-range', [{ blueprints: [{ chapterNumber: 1 }], generationRunHandle: handle }], { success: true }))
+  expect(await eventsFrom('db:blueprint-commit-range', [{ operationId: 'directory-run-1-1-5', blueprints: [{ chapterNumber: 1 }], generationRunHandle: handle }], { success: true }))
     .toEqual([workChanged, reached('blueprint_generated')])
+  expect(await eventsFrom('db:blueprint-commit-range', [{ operationId: 'import-blueprints-run-1-1-3', blueprints: [{ chapterNumber: 1 }], generationRunHandle: handle }], { success: true }))
+    .toEqual([workChanged])
+  expect(await eventsFrom('db:blueprint-commit-range', [{ operationId: 'infer-finalized-blueprints-run-1-1-3', blueprints: [{ chapterNumber: 1 }], generationRunHandle: handle }], { success: true }))
+    .toEqual([workChanged])
   expect(await eventsFrom('db:blueprint-commit-range', [{ blueprints: [], generationRunHandle: handle }], { success: true }))
     .toEqual([workChanged])
   expect(await eventsFrom('db:blueprint-commit-range', [{ blueprints: [{ chapterNumber: 1 }] }], { success: true }))

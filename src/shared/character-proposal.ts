@@ -79,7 +79,7 @@ export interface CharacterProposalChannels {
   'character-proposal:read': { args: [{ proposalBatchId: string }]; return: CharacterProposalBatch }
   'character-proposal:list-pending-finalized': { args: []; return: PendingFinalizedCharacterProposalSummary[] }
   'character-proposal:read-pending-finalized': { args: [{ proposalBatchId: string }]; return: CharacterProposalBatch }
-  'character-proposal:approve': { args: [ApproveCharacterProposalRequest]; return: { batch: CharacterProposalBatch; created: { selectionKey: string; characterId: string }[] } }
+  'character-proposal:approve': { args: [ApproveCharacterProposalRequest]; return: { batch: CharacterProposalBatch; created: { selectionKey: string; characterId: string }[]; appliedGeneratedContent?: boolean } }
   'character-proposal:cancel': { args: [CancelCharacterProposalRequest]; return: CharacterProposalBatch }
   'character-identity:read': { args: []; return: CharacterIdentitySnapshot }
 }

@@ -107,11 +107,17 @@ const RULES: Rules = {
     result?.batch?.status !== 'approved' ? []
       : result.batch.source.kind === 'generation'
         && result.batch.source.inputKind === 'architecture'
-        && request.selections.some(selection => selection.action !== 'keep-unresolved')
+        && (result.appliedGeneratedContent ?? request.selections.some(selection => selection.action !== 'keep-unresolved'))
         ? [WORK_CHANGED, reaching('architecture_generated')]
         : [WORK_CHANGED],
   'db:blueprint-commit-range': ([request], result) =>
-    !result.success ? [] : request.generationRunHandle && request.blueprints.length > 0 ? [WORK_CHANGED, reaching('blueprint_generated')] : [WORK_CHANGED],
+    !result.success ? []
+      : request.generationRunHandle
+        && request.blueprints.length > 0
+        && !(typeof request.operationId === 'string'
+          && (request.operationId.startsWith('import-blueprints-') || request.operationId.startsWith('infer-finalized-blueprints-')))
+        ? [WORK_CHANGED, reaching('blueprint_generated')]
+        : [WORK_CHANGED],
   'generation:commit-draft': () => [reaching('first_draft')],
   'db:draft-create': ([draft], result) => result.success && draft.source === 'write' ? [reaching('first_draft')] : [],
   'finalization:commit': (_args, result) => result.committed ? [WORK_CHANGED, reaching('first_finalized')] : [],
