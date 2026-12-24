@@ -124,9 +124,9 @@ export function planBlueprintInferenceBatches<T extends BlueprintInferenceBatchI
 
 export function blueprintChapterOversizedNote(chapterNumber: number): AuthorNote {
   return note(
-    '第 {chapter} 章超模型上限，请到「设置 → AI 模型」换模型。',
-    'Chapter {chapter} exceeds the current model context window. Switch to a longer-context model in Settings > AI Models.',
-    '第{chapter}章が現在のモデルのコンテキスト上限を超えています。「設定 → AIモデル」で上限の大きいモデルに切り替えてください。',
+    '第 {chapter} 章超模型上限，到「设置 → AI 模型」换模型。',
+    'Chapter {chapter} exceeds the current model context window. Switch to a longer-context model in Settings > AI models.',
+    '第{chapter}章が現在のモデルの上限を超えています。「設定 → AIモデル」で上限の大きいモデルに切り替えてください。',
     { chapter: chapterNumber },
   )
 }
