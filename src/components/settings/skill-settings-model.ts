@@ -1,7 +1,9 @@
 import type { LocalizedText } from '../../i18n/core'
 import type { InterfaceLocale } from '../../i18n/types'
 import { getBuiltinWritingSkillCopy, readBuiltinWritingSkill } from '../../shared/builtin-writing-skills'
-import type { ProjectSessionContext } from '../../shared/ipc-channels'
+import { note, type AuthorNote } from '../../shared/failure'
+import type { ProjectSessionContext, SaveCustomWritingSkillRequest } from '../../shared/ipc-channels'
+import { sameProjectSessionContext } from '../../shared/project-session-context'
 import type { WritingLanguage } from '../../shared/writing-language'
 import {
   canonicalWritingSkillPathKey,
@@ -176,6 +178,28 @@ export function removeSkillConfirmCopy(skill: LoadedSkill, isProjectSkill: boole
   }
 }
 
+export function languageMismatchBoundSaveConfirmCopy(
+  skillName: string,
+  boundStages: readonly WritingSkillStage[],
+  text: LocalizedText,
+) {
+  const stageList = boundStages.map(stage => stageCopy(text, stage)).join(text('、', ', ', '、'))
+  return {
+    title: text(
+      '保存后当前阶段绑定将失效',
+      'Stage bindings will become invalid',
+      '保存すると現在の工程割り当てが無効になります',
+    ),
+    message: text(
+      `“${skillName}”的目标语言与当前作品写作语言不匹配。保存后，当前作品已启用的阶段绑定（${stageList}）将失效，需重新选择或清除绑定。仍要保存？`,
+      `“${skillName}” does not match the current book’s writing language. Saving will invalidate its active stage bindings (${stageList}) until you reselect or clear them. Save anyway?`,
+      `「${skillName}」の対象言語がこの作品の執筆言語と一致しません。保存すると割り当て済みの工程（${stageList}）が無効になり、選び直すか解除する必要があります。このまま保存しますか？`,
+    ),
+    confirmText: text('仍要保存', 'Save anyway', 'このまま保存'),
+    cancelText: text('返回修改', 'Keep editing', '編集に戻る'),
+  }
+}
+
 export function collectLegacyBoundStages(
   skillId: string,
   bindings: Partial<Record<WritingSkillStage, string>>,
@@ -196,6 +220,87 @@ export function collectLegacyBoundStages(
     }
   }
   return legacy
+}
+
+export function collectSkillBoundStages(
+  skillId: string,
+  bindings: Partial<Record<WritingSkillStage, string>>,
+  stageDiagnoses: Record<WritingSkillStage, StageBindingDiagnosis>,
+): WritingSkillStage[] {
+  return WRITING_SKILL_STAGES.filter((stage) => {
+    const diagnosis = stageDiagnoses[stage]
+    return bindings[stage] === skillId
+      || ((diagnosis.status === 'valid' || diagnosis.status === 'incompatible') && diagnosis.skill.skillId === skillId)
+  })
+}
+
+export function isStaleProjectViewer(viewed: LoadedSkill | null, session: ProjectSessionContext | null): boolean {
+  return Boolean(viewed && viewed.source === 'project' && !sameProjectSessionContext(viewed.projectSession, session))
+}
+
+export function isStaleCleanProjectEditor(current: SkillEditorState | null, session: ProjectSessionContext | null): boolean {
+  if (!current || current.markdown !== current.initialMarkdown) return false
+  if (current.kind === 'edit') {
+    return current.skill.source === 'project' && !sameProjectSessionContext(current.skill.projectSession, session)
+  }
+  return current.scope === 'project' && !sameProjectSessionContext(current.targetProjectSession, session)
+}
+
+export function resolveEditorSaveTarget(
+  editor: SkillEditorState,
+  hasProjectSession: boolean,
+  liveSession: ProjectSessionContext | null,
+):
+  | { readonly ok: true; readonly scope: CustomWritingSkillScope; readonly projectTarget: ProjectSessionContext | null }
+  | { readonly ok: false; readonly failureNote: AuthorNote } {
+  const scope: CustomWritingSkillScope = editor.kind === 'edit'
+    ? editor.scope
+    : (hasProjectSession ? editor.scope : 'user')
+  if (editor.kind === 'edit' && editor.scope === 'project') {
+    if (!liveSession || !sameProjectSessionContext(editor.skill.projectSession, liveSession)) {
+      return {
+        ok: false,
+        failureNote: note('当前作品已切换，未覆盖新作品。', 'The open book changed, so nothing was overwritten.', '開いている作品が切り替わったため上書きしませんでした。'),
+      }
+    }
+    return { ok: true, scope, projectTarget: editor.skill.projectSession ?? liveSession }
+  }
+  if (editor.kind !== 'edit' && scope === 'project') {
+    if (!liveSession) {
+      return {
+        ok: false,
+        failureNote: note('请先打开作品再保存到当前作品。', 'Open a book before saving to it.', '先に作品を開いてから保存してください。'),
+      }
+    }
+    if (!sameProjectSessionContext(editor.targetProjectSession, liveSession)) {
+      return {
+        ok: false,
+        failureNote: note('当前作品已切换，请重选保存位置。', 'The open book changed; reselect where to save.', '開いている作品が切り替わったため保存先を選び直してください。'),
+      }
+    }
+    return { ok: true, scope, projectTarget: liveSession }
+  }
+  return { ok: true, scope, projectTarget: null }
+}
+
+export function buildSaveCustomSkillRequest(
+  editor: SkillEditorState,
+  scope: CustomWritingSkillScope,
+  projectTarget: ProjectSessionContext | null,
+): SaveCustomWritingSkillRequest {
+  const scopeTarget = scope === 'project' && projectTarget
+    ? { scope: 'project' as const, projectPath: projectTarget.projectPath, projectSession: projectTarget }
+    : { scope: 'user' as const }
+  if (editor.kind === 'edit') {
+    return { ...scopeTarget, overwrite: true, directoryName: editor.skill.directoryName, markdown: editor.markdown }
+  }
+  return {
+    ...scopeTarget,
+    overwrite: false,
+    deduplicateDirectoryName: true,
+    markdown: editor.markdown,
+    ...(editor.bundledFiles.length > 0 ? { bundledFiles: [...editor.bundledFiles] } : {}),
+  }
 }
 
 export function scopeSegmentOptions(
@@ -295,8 +400,10 @@ export function suggestForkSkillName(
 ): string {
   const taken = new Set<string>()
   for (const skill of existingSkills) {
+    const builtinCopy = skill.source === 'builtin' ? getBuiltinWritingSkillCopy(skill.skillId) : undefined
     for (const value of [
       localizedSkillLabel(skill, text),
+      ...(builtinCopy ? builtinCopy.name : []),
       skill.metadata.name,
       skill.metadata.displayName ?? '',
       skill.directoryName,
@@ -313,10 +420,11 @@ export function suggestForkSkillName(
   }
 }
 
-const NAME_KEY_PATTERN = /^\s*(name|名称)\s*([:：])\s*(.*?)\s*$/iu
-const DISPLAY_NAME_KEY_PATTERN = /^\s*(display_name|display-name|显示名称|标题)\s*[:：]\s*(.*?)\s*$/iu
-const DESCRIPTION_KEY_PATTERN = /^\s*(description|描述|简介|说明)\s*([:：])\s*(.*?)\s*$/iu
-const LANGUAGE_KEY_PATTERN = /^\s*(language|语言)\s*([:：])\s*(.*?)\s*$/iu
+const NAME_KEY_PATTERN = /^(name|名称)\s*([:：])\s*(.*?)\s*$/iu
+const DISPLAY_NAME_KEY_PATTERN = /^(display_name|display-name|显示名称|标题)\s*[:：]\s*(.*?)\s*$/iu
+const DESCRIPTION_KEY_PATTERN = /^(description|描述|简介|说明)\s*([:：])\s*(.*?)\s*$/iu
+const LANGUAGE_KEY_PATTERN = /^(language|语言)\s*([:：])\s*(.*?)\s*$/iu
+const PRESERVED_FIELD_PATTERN = /^\s*([^:#：][^:：]*)([:：])\s*(.*?)\s*$/u
 const BLOCK_SCALAR_HEADER_PATTERN = /^[>|][+-0-9]*(?:\s+#.*)?$/u
 
 function consumeBlockScalarContinuations(lines: readonly string[], startIndex: number, rawValue: string): number {
@@ -335,7 +443,14 @@ export function buildForkedSkillMarkdown(
   preferredLanguage: WritingLanguage,
   text: LocalizedText,
 ): string {
-  const suggestedName = suggestForkSkillName(localizedSkillLabel(skill, text), existingSkills, locale, text)
+  const builtinCopy = skill.source === 'builtin' ? getBuiltinWritingSkillCopy(skill.skillId) : undefined
+  const forkBaseLabel = skill.source === 'builtin'
+    ? (builtinCopy
+        ? (preferredLanguage === 'en-US' ? builtinCopy.name[1] : builtinCopy.name[0])
+        : (preferredLanguage === 'en-US' ? skill.metadata.name : skillLabel(skill)))
+    : localizedSkillLabel(skill, text)
+  const forkNameLocale: InterfaceLocale = skill.source === 'builtin' ? preferredLanguage : locale
+  const suggestedName = suggestForkSkillName(forkBaseLabel, existingSkills, forkNameLocale, text)
   const encodedName = formatWritingSkillFrontmatterScalar(suggestedName)
   const raw = resolveSkillRawMarkdown(skill, preferredLanguage).replace(/^\uFEFF/u, '')
   const frontmatterMatch = raw.match(/^---\s*\r?\n([\s\S]*?)\r?\n---(\s*(?:\r?\n|$))/)
@@ -345,7 +460,6 @@ export function buildForkedSkillMarkdown(
 
   const lines = frontmatterMatch[1].split(/\r?\n/)
   const body = raw.slice(frontmatterMatch[0].length).trim()
-  const builtinCopy = skill.source === 'builtin' ? getBuiltinWritingSkillCopy(skill.skillId) : undefined
   const targetDescription = builtinCopy
     ? (preferredLanguage === 'en-US' ? builtinCopy.description[1] : builtinCopy.description[0])
     : undefined
@@ -385,6 +499,13 @@ export function buildForkedSkillMarkdown(
       continue
     }
     nextLines.push(line)
+    const preservedField = line.match(PRESERVED_FIELD_PATTERN)
+    if (preservedField) {
+      const blockEnd = consumeBlockScalarContinuations(lines, index, preservedField[3])
+      while (index < blockEnd) {
+        nextLines.push(lines[++index])
+      }
+    }
   }
 
   if (!replacedName) {

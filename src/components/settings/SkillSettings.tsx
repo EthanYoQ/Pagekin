@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
-import type { InstallWritingSkillOptions, ProjectSessionContext, SaveCustomWritingSkillRequest } from '../../shared/ipc-channels'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { InstallWritingSkillOptions, ProjectSessionContext } from '../../shared/ipc-channels'
 import { projectSessionContextFromProject, sameProjectSessionContext } from '../../shared/project-session-context'
 import { resolveWritingLanguage } from '../../shared/writing-language'
 import {
@@ -14,6 +14,7 @@ import { useProjectStore } from '../../stores/project-store'
 import { ipc } from '../../services/ipc-client'
 import { skillRegistry, type LoadedSkill } from '../../services/agent/skill-registry'
 import {
+  clearWritingSkillStageBindings,
   diagnoseStageBinding,
   loadWritingSkillBindings,
   migrateLegacyStageBindings,
@@ -28,6 +29,7 @@ import {
   failureText,
   reasonOf,
   resultFailure,
+  titledFailure,
   titledFallback,
 } from '../../i18n/app-errors'
 import { note, type Failure } from '../../shared/failure'
@@ -37,10 +39,17 @@ import { SkillLibrarySections } from './SkillLibrarySections'
 import {
   buildForkedSkillMarkdown,
   buildNewSkillTemplate,
+  buildSaveCustomSkillRequest,
   collectLegacyBoundStages,
+  collectSkillBoundStages,
+  evaluateEditorDraft,
   installSkillConfirmCopy,
   isEditableCustomSkill,
+  isStaleCleanProjectEditor,
+  isStaleProjectViewer,
+  languageMismatchBoundSaveConfirmCopy,
   removeSkillConfirmCopy,
+  resolveEditorSaveTarget,
   resolvePreferredSkillLanguage,
   type SkillCandidate,
   type SkillEditorState,
@@ -96,21 +105,25 @@ export default function SkillSettings() {
   const [editorError, setEditorError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const confirmingSaveRef = useRef(false)
 
-  const activeViewedSkill = viewedSkill?.source === 'project' && !sameProjectSessionContext(viewedSkill.projectSession, projectSession)
-    ? null
-    : viewedSkill
-  const activeEditor = (
-    editor?.kind === 'edit'
-    && editor.skill.source === 'project'
-    && !sameProjectSessionContext(editor.skill.projectSession, projectSession)
-    && editor.markdown === editor.initialMarkdown
-  )
-    ? null
-    : editor
+  const activeViewedSkill = isStaleProjectViewer(viewedSkill, projectSession) ? null : viewedSkill
+  const activeEditor = isStaleCleanProjectEditor(editor, projectSession) ? null : editor
   const activeEditorError = activeEditor ? editorError : null
   const editorDirty = activeEditor !== null && activeEditor.markdown !== activeEditor.initialMarkdown
   useUnsavedSettings(sourceUrl.trim() !== '' || candidate !== null || editorDirty)
+
+  useEffect(() => useProjectStore.subscribe((state, previousState) => {
+    const nextSession = projectSessionContextFromProject(state.currentProject)
+    const previousSession = projectSessionContextFromProject(previousState.currentProject)
+    if (sameProjectSessionContext(previousSession, nextSession)) return
+    setViewedSkill(current => (isStaleProjectViewer(current, nextSession) ? null : current))
+    setEditor((current) => {
+      if (!isStaleCleanProjectEditor(current, nextSession)) return current
+      setEditorError(null)
+      return null
+    })
+  }), [])
 
   const effectiveInstallScope: CustomWritingSkillScope = projectSession ? installScope : 'user'
   const visibleSkills = useMemo(
@@ -226,9 +239,20 @@ export default function SkillSettings() {
           titledFallback(note('Skill 安装失败', 'Skill installation failed.', 'Skill をインストールできませんでした。'), resultFailure(result)),
         )
       }
-      await reload(liveProjectSession())
+      const installedFromGithub = candidate.origin === 'github'
       setCandidate(null)
-      if (candidate.origin === 'github') setSourceUrl('')
+      if (installedFromGithub) setSourceUrl('')
+      try {
+        await reload(liveProjectSession())
+      } catch (refreshCause) {
+        setError(failureText(
+          currentInterfaceLocale(),
+          titledFailure(
+            note('Skill 已安装，但刷新列表失败', 'Skill installed, but refreshing the list failed.', 'Skill はインストールされましたが一覧の更新に失敗しました。'),
+            reasonOf(refreshCause),
+          ),
+        ))
+      }
     } catch (cause) {
       setCandidate(null)
       setError(displayedErrorMessage(currentInterfaceLocale(), cause))
@@ -238,7 +262,7 @@ export default function SkillSettings() {
   }
 
   const updateBinding = async (stage: WritingSkillStage, skillId: string) => {
-    if (!projectSession) return
+    if (!projectSession || busy) return
     setBusy(true)
     setError(null)
     try {
@@ -256,39 +280,25 @@ export default function SkillSettings() {
     }
   }
 
-  const clearCurrentProjectBindingsForSkill = async (skill: LoadedSkill, session: ProjectSessionContext): Promise<Failure | null> => {
-    let current: Bindings
+  const clearCurrentProjectBindingsForSkill = async (
+    skill: LoadedSkill,
+    session: ProjectSessionContext,
+    isProjectSkill: boolean,
+  ): Promise<Failure | null> => {
     try {
-      current = (await loadWritingSkillBindings(session)).bindings
+      const nextBindings = await clearWritingSkillStageBindings(session, skill, writingLanguage, visibleSkills)
+      setBindings(session, nextBindings)
+      return null
     } catch (cause) {
-      return titledFallback(
-        note('绑定文件异常，已跳过解绑', 'Binding file is damaged; skipped unbinding.', '割り当てファイルが破損しているため解除をスキップしました。'),
-        reasonOf(cause),
-      )
+      const outerTitle = isProjectSkill
+        ? note('Skill 已删除，但清理阶段绑定失败', 'Skill deleted, but clearing stage bindings failed.', 'Skill は削除されましたが工程割り当ての解除に失敗しました。')
+        : note('Skill 已卸载，但清理阶段绑定失败', 'Skill uninstalled, but clearing stage bindings failed.', 'Skill はアンインストールされましたが工程割り当ての解除に失敗しました。')
+      return titledFailure(outerTitle, reasonOf(cause))
     }
-    const matchesSkill = (item: LoadedSkill) => item.skillId === skill.skillId || (item.source === skill.source && item.directoryName === skill.directoryName)
-    for (const stage of WRITING_SKILL_STAGES) {
-      const boundId = current[stage]
-      if (!boundId) continue
-      const diagnosed = diagnoseStageBinding(boundId, writingLanguage, visibleSkills)
-      const resolvesToSkill = boundId === skill.skillId
-        || ((diagnosed.status === 'valid' || diagnosed.status === 'incompatible') && matchesSkill(diagnosed.skill))
-        || (diagnosed.status === 'ambiguous' && diagnosed.candidates.some(matchesSkill))
-      if (resolvesToSkill) {
-        await saveWritingSkillBinding(session, stage, null)
-        setBindings(session, previous => {
-          if (!(stage in previous)) return previous
-          const next = { ...previous }
-          delete next[stage]
-          return next
-        })
-      }
-    }
-    return null
   }
 
   const removeCustomSkill = async (skill: LoadedSkill) => {
-    if (skill.source === 'builtin') return
+    if (busy || skill.source === 'builtin') return
     const isProjectSkill = skill.source === 'project'
     const targetProject = isProjectSkill ? skill.projectSession ?? null : projectSession
     if (isProjectSkill && (!targetProject || !sameProjectSessionContext(targetProject, liveProjectSession()))) {
@@ -307,27 +317,31 @@ export default function SkillSettings() {
     setError(null)
     const unbindSession = isProjectSkill ? targetProject : activeSession
     try {
-      const unbindWarning = unbindSession ? await clearCurrentProjectBindingsForSkill(skill, unbindSession) : null
-      const result = isProjectSkill && targetProject
-        ? await ipc.uninstallProjectWritingSkill({
-            name: skill.directoryName,
-            projectPath: targetProject.projectPath,
-            projectSession: targetProject,
-          })
-        : await ipc.invoke('skills:uninstall-user', skill.directoryName)
-      if (!result.success) {
-        const fallbackTitle = isProjectSkill
-          ? note('Skill 删除失败', 'Skill deletion failed.', 'Skill を削除できませんでした。')
-          : note('Skill 卸载失败', 'Skill uninstall failed.', 'Skill をアンインストールできませんでした。')
-        throw authorError(currentInterfaceLocale(), titledFallback(fallbackTitle, resultFailure(result)))
+      try {
+        const result = isProjectSkill && targetProject
+          ? await ipc.uninstallProjectWritingSkill({ name: skill.directoryName, projectPath: targetProject.projectPath, projectSession: targetProject })
+          : await ipc.invoke('skills:uninstall-user', skill.directoryName)
+        if (!result.success) {
+          const fallbackTitle = isProjectSkill
+            ? note('Skill 删除失败', 'Skill deletion failed.', 'Skill を削除できませんでした。')
+            : note('Skill 卸载失败', 'Skill uninstall failed.', 'Skill をアンインストールできませんでした。')
+          throw authorError(currentInterfaceLocale(), titledFallback(fallbackTitle, resultFailure(result)))
+        }
+      } catch (cause) {
+        setError(displayedErrorMessage(currentInterfaceLocale(), cause))
+        return
       }
-      await reload(liveProjectSession())
-      if (unbindWarning) setError(failureText(currentInterfaceLocale(), unbindWarning))
-    } catch (cause) {
-      if (unbindSession && sameProjectSessionContext(unbindSession, liveProjectSession())) {
-        await loadWritingSkillBindings(unbindSession).then(loaded => setBindings(unbindSession, loaded.bindings), () => undefined)
+
+      const unbindWarning = unbindSession ? await clearCurrentProjectBindingsForSkill(skill, unbindSession, isProjectSkill) : null
+      try {
+        await reload(liveProjectSession())
+        if (unbindWarning) setError(failureText(currentInterfaceLocale(), unbindWarning))
+      } catch (refreshCause) {
+        const refreshFailedTitle = isProjectSkill
+          ? note('Skill 已删除，但刷新列表失败', 'Skill deleted, but refreshing the list failed.', 'Skill は削除されましたが一覧の更新に失敗しました。')
+          : note('Skill 已卸载，但刷新列表失败', 'Skill uninstalled, but refreshing the list failed.', 'Skill はアンインストールされましたが一覧の更新に失敗しました。')
+        setError(failureText(currentInterfaceLocale(), unbindWarning ?? titledFailure(refreshFailedTitle, reasonOf(refreshCause))))
       }
-      setError(displayedErrorMessage(currentInterfaceLocale(), cause))
     } finally {
       setBusy(false)
     }
@@ -336,20 +350,15 @@ export default function SkillSettings() {
   const preferredSkillLanguage = resolvePreferredSkillLanguage(writingLanguage, !projectLocked, interfaceLocale)
 
   const openCreateEditor = () => {
+    if (busy) return
     const initialMarkdown = buildNewSkillTemplate(resolvePreferredSkillLanguage(writingLanguage, !projectLocked, currentInterfaceLocale()))
     setViewedSkill(null)
     setEditorError(null)
-    setEditor({
-      kind: 'create',
-      scope: 'user',
-      targetProjectSession: projectSession,
-      initialMarkdown,
-      markdown: initialMarkdown,
-      bundledFiles: [],
-    })
+    setEditor({ kind: 'create', scope: 'user', targetProjectSession: projectSession, initialMarkdown, markdown: initialMarkdown, bundledFiles: [] })
   }
 
   const openForkEditor = (skill: LoadedSkill) => {
+    if (busy) return
     if (skill.source === 'project' && !sameProjectSessionContext(skill.projectSession, liveProjectSession())) {
       setError(failureText(currentInterfaceLocale(), { note: BOOK_CHANGED_CANCEL_NOTE }))
       return
@@ -371,21 +380,14 @@ export default function SkillSettings() {
   }
 
   const openEditInPlaceEditor = (skill: LoadedSkill) => {
-    if (!isEditableCustomSkill(skill)) return
+    if (busy || !isEditableCustomSkill(skill)) return
     if (skill.source === 'project' && !sameProjectSessionContext(skill.projectSession, liveProjectSession())) {
       setError(failureText(currentInterfaceLocale(), { note: BOOK_CHANGED_CANCEL_NOTE }))
       return
     }
     setViewedSkill(null)
     setEditorError(null)
-    setEditor({
-      kind: 'edit',
-      skill,
-      scope: skill.source,
-      initialMarkdown: skill.rawMarkdown,
-      markdown: skill.rawMarkdown,
-      bundledFiles: [...skill.bundledFiles],
-    })
+    setEditor({ kind: 'edit', skill, scope: skill.source, initialMarkdown: skill.rawMarkdown, markdown: skill.rawMarkdown, bundledFiles: [...skill.bundledFiles] })
   }
 
   const requestCloseEditor = async () => {
@@ -418,56 +420,57 @@ export default function SkillSettings() {
   )
 
   const saveEditor = async () => {
-    if (!activeEditor || editorSaving) return
+    if (!activeEditor || editorSaving || confirmingSaveRef.current) return
     const currentEditor = activeEditor
-    const activeSession = liveProjectSession()
-    const targetScope: CustomWritingSkillScope = currentEditor.kind === 'edit'
-      ? currentEditor.scope
-      : (projectSession ? currentEditor.scope : 'user')
+    const initialTarget = resolveEditorSaveTarget(currentEditor, projectSession !== null, liveProjectSession())
+    if (!initialTarget.ok) {
+      setEditorError(failureText(currentInterfaceLocale(), { note: initialTarget.failureNote }))
+      return
+    }
 
-    let resolvedProjectTarget: ProjectSessionContext | null = null
-    if (currentEditor.kind === 'edit' && currentEditor.scope === 'project') {
-      if (!activeSession || !sameProjectSessionContext(currentEditor.skill.projectSession, activeSession)) {
-        setEditorError(failureText(currentInterfaceLocale(), {
-          note: note('当前作品已切换，未覆盖新作品。', 'The open book changed, so nothing was overwritten.', '開いている作品が切り替わったため上書きしませんでした。'),
-        }))
-        return
+    const initialLiveSession = liveProjectSession()
+    if (currentEditor.kind === 'edit' && initialLiveSession && sameProjectSessionContext(projectSession, initialLiveSession)) {
+      const boundStages = collectSkillBoundStages(currentEditor.skill.skillId, bindings, stageDiagnoses)
+      if (boundStages.length > 0) {
+        const evaluation = evaluateEditorDraft(
+          currentEditor.markdown,
+          currentEditor.bundledFiles,
+          currentEditor.skill.directoryName,
+          writingLanguage,
+        )
+        if (evaluation.languageMismatch) {
+          const copy = languageMismatchBoundSaveConfirmCopy(
+            evaluation.inspection.metadata.name || currentEditor.skill.metadata.name,
+            boundStages,
+            text,
+          )
+          confirmingSaveRef.current = true
+          let confirmed = false
+          try {
+            confirmed = await confirmAction(copy.message, { title: copy.title, confirmText: copy.confirmText, cancelText: copy.cancelText, danger: true })
+          } finally {
+            confirmingSaveRef.current = false
+          }
+          if (!confirmed) return
+          if (!sameProjectSessionContext(initialLiveSession, liveProjectSession())) {
+            setEditorError(failureText(currentInterfaceLocale(), { note: BOOK_CHANGED_CANCEL_NOTE }))
+            return
+          }
+        }
       }
-      resolvedProjectTarget = currentEditor.skill.projectSession ?? activeSession
-    } else if (currentEditor.kind !== 'edit' && targetScope === 'project') {
-      if (!activeSession) {
-        setEditorError(failureText(currentInterfaceLocale(), {
-          note: note('请先打开作品再保存到当前作品。', 'Open a book before saving to it.', '先に作品を開いてから保存してください。'),
-        }))
-        return
-      }
-      if (!sameProjectSessionContext(currentEditor.targetProjectSession, activeSession)) {
-        setEditorError(failureText(currentInterfaceLocale(), {
-          note: note('当前作品已切换，请重选保存位置。', 'The open book changed; reselect where to save.', '開いている作品が切り替わったため保存先を選び直してください。'),
-        }))
-        return
-      }
-      resolvedProjectTarget = activeSession
+    }
+
+    const activeSession = liveProjectSession()
+    const resolvedTarget = resolveEditorSaveTarget(currentEditor, projectSession !== null, activeSession)
+    if (!resolvedTarget.ok) {
+      setEditorError(failureText(currentInterfaceLocale(), { note: resolvedTarget.failureNote }))
+      return
     }
 
     const legacyBoundByStage = currentEditor.kind === 'edit' && activeSession && sameProjectSessionContext(projectSession, activeSession)
       ? collectLegacyBoundStages(currentEditor.skill.skillId, bindings, stageDiagnoses)
       : {}
-
-    const scopeTarget = targetScope === 'project' && resolvedProjectTarget
-      ? { scope: 'project' as const, projectPath: resolvedProjectTarget.projectPath, projectSession: resolvedProjectTarget }
-      : { scope: 'user' as const }
-
-    const request: SaveCustomWritingSkillRequest = currentEditor.kind === 'edit'
-      ? { ...scopeTarget, overwrite: true, directoryName: currentEditor.skill.directoryName, markdown: currentEditor.markdown }
-      : {
-          ...scopeTarget,
-          overwrite: false,
-          deduplicateDirectoryName: true,
-          markdown: currentEditor.markdown,
-          ...(currentEditor.bundledFiles.length > 0 ? { bundledFiles: [...currentEditor.bundledFiles] } : {}),
-        }
-
+    const request = buildSaveCustomSkillRequest(currentEditor, resolvedTarget.scope, resolvedTarget.projectTarget)
     const saveFailedTitle = note('Skill 保存失败', 'Skill save failed.', 'Skill を保存できませんでした。')
     setEditorSaving(true)
     setEditorError(null)
@@ -488,6 +491,7 @@ export default function SkillSettings() {
 
     if (!saved) return
     const editedSkill = currentEditor.kind === 'edit' ? currentEditor.skill : null
+    setBusy(true)
     setEditor(null)
     setEditorError(null)
     setError(null)
@@ -502,11 +506,13 @@ export default function SkillSettings() {
     } catch (refreshCause) {
       setError(failureText(
         currentInterfaceLocale(),
-        titledFallback(
-          note('Skill 已保存，刷新列表失败', 'Skill saved, but refreshing the list failed.', 'Skill は保存されましたが一覧の更新に失敗しました。'),
+        titledFailure(
+          note('Skill 已保存，但刷新列表失败', 'Skill saved, but refreshing the list failed.', 'Skill は保存されましたが一覧の更新に失敗しました。'),
           reasonOf(refreshCause),
         ),
       ))
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -517,15 +523,11 @@ export default function SkillSettings() {
   const expectedEditorWritingLanguage = useMemo(() => {
     if (!activeEditor || !projectSession) return undefined
     if (activeEditor.scope === 'project') return writingLanguage
-    if (activeEditor.kind === 'edit') {
-      const boundInOpenBook = WRITING_SKILL_STAGES.some((stage) => {
-        const diagnosis = stageDiagnoses[stage]
-        return (diagnosis.status === 'valid' || diagnosis.status === 'incompatible') && diagnosis.skill.skillId === activeEditor.skill.skillId
-      })
-      if (boundInOpenBook) return writingLanguage
+    if (activeEditor.kind === 'edit' && collectSkillBoundStages(activeEditor.skill.skillId, bindings, stageDiagnoses).length > 0) {
+      return writingLanguage
     }
     return undefined
-  }, [activeEditor, projectSession, stageDiagnoses, writingLanguage])
+  }, [activeEditor, bindings, projectSession, stageDiagnoses, writingLanguage])
 
   return (
     <div className="flex flex-col gap-5">
@@ -553,7 +555,7 @@ export default function SkillSettings() {
         selectableSkills={selectableSkills}
         stageDiagnoses={stageDiagnoses}
         onUpdateBinding={(stage, skillId) => void updateBinding(stage, skillId)}
-        onViewSkill={setViewedSkill}
+        onViewSkill={skill => { if (!busy) setViewedSkill(skill) }}
         onForkSkill={openForkEditor}
         onEditSkill={openEditInPlaceEditor}
         onRemoveSkill={skill => void removeCustomSkill(skill)}

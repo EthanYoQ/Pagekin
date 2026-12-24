@@ -6,6 +6,7 @@ import {
 } from '../../shared/project-session-context'
 import { resolveWritingLanguage, type WritingLanguage } from '../../shared/writing-language'
 import {
+  canonicalWritingSkillPathKey,
   isValidWritingSkillDirectoryName,
   isValidWritingSkillId,
   parseWritingSkillId,
@@ -69,9 +70,23 @@ export type StageBindingDiagnosis = { readonly status: 'unbound' } | WritingSkil
 export type BrokenStageBindingDiagnosis = Exclude<StageBindingDiagnosis, { status: 'unbound' | 'valid' }>
 
 const EMPTY_BINDINGS: WritingSkillBindingFile = { version: 1, bindings: {} }
+const bindingMutationQueues = new Map<string, Promise<void>>()
 
 function bindingPath(projectPath: string): string {
   return `${projectPath.replace(/[\\/]$/, '')}/${CANONICAL_PROJECT_DIRECTORY}/writing-skills.json`
+}
+
+function withBindingMutationLock<T>(projectPath: string, task: () => Promise<T>): Promise<T> {
+  const key = canonicalWritingSkillPathKey(bindingPath(projectPath))
+  const previous = bindingMutationQueues.get(key) ?? Promise.resolve()
+  const run = previous.then(task, task)
+  const gate = run.then(() => undefined, () => undefined)
+  bindingMutationQueues.set(key, gate)
+  return run.finally(() => {
+    if (bindingMutationQueues.get(key) === gate) {
+      bindingMutationQueues.delete(key)
+    }
+  })
 }
 
 function resolveBindingWritingLanguage(
@@ -301,23 +316,26 @@ export async function saveWritingSkillBinding(
       }
     }
   }
-  const current = await loadWritingSkillBindings(projectSession)
-  if (signal?.aborted) throw new Error('Writing skill binding was cancelled before commit')
-  const bindings = { ...current.bindings }
-  if (skillId) bindings[stage] = skillId
-  else delete bindings[stage]
-  markSideEffectStarted?.()
-  const result = await ipc.invokeWithProjectSession(
-    projectSession,
-    'fs:write-file',
-    bindingPath(projectSession.projectPath),
-    `${JSON.stringify({ version: 1, bindings }, null, 2)}\n`,
-    projectSession.projectPath,
-  )
-  if (!result.success) {
-    const failure = resultFailure(result)
-    throw failure ? authorError(currentInterfaceLocale(), failure) : new Error('Could not save writing skill bindings')
-  }
+  return withBindingMutationLock(projectSession.projectPath, async () => {
+    if (signal?.aborted) throw new Error('Writing skill binding was cancelled before commit')
+    const current = await loadWritingSkillBindings(projectSession)
+    if (signal?.aborted) throw new Error('Writing skill binding was cancelled before commit')
+    const bindings = { ...current.bindings }
+    if (skillId) bindings[stage] = skillId
+    else delete bindings[stage]
+    markSideEffectStarted?.()
+    const result = await ipc.invokeWithProjectSession(
+      projectSession,
+      'fs:write-file',
+      bindingPath(projectSession.projectPath),
+      `${JSON.stringify({ version: 1, bindings }, null, 2)}\n`,
+      projectSession.projectPath,
+    )
+    if (!result.success) {
+      const failure = resultFailure(result)
+      throw failure ? authorError(currentInterfaceLocale(), failure) : new Error('Could not save writing skill bindings')
+    }
+  })
 }
 
 export async function migrateLegacyStageBindings(
@@ -328,30 +346,74 @@ export async function migrateLegacyStageBindings(
   if (!isValidWritingSkillId(canonicalSkillId)) return null
   const stages = WRITING_SKILL_STAGES.filter(stage => Boolean(legacyBoundByStage[stage]))
   if (stages.length === 0) return null
-  const current = await loadWritingSkillBindings(projectSession)
-  const liveSession = projectSessionContextFromProject(useProjectStore.getState().currentProject)
-  if (!sameProjectSessionContext(projectSession, liveSession)) return null
-  const bindings = { ...current.bindings }
-  let changed = false
-  for (const stage of stages) {
-    if (bindings[stage] === legacyBoundByStage[stage] && bindings[stage] !== canonicalSkillId) {
-      bindings[stage] = canonicalSkillId
-      changed = true
+  return withBindingMutationLock(projectSession.projectPath, async () => {
+    const liveBeforeRead = projectSessionContextFromProject(useProjectStore.getState().currentProject)
+    if (!sameProjectSessionContext(projectSession, liveBeforeRead)) return null
+    const current = await loadWritingSkillBindings(projectSession)
+    const liveSession = projectSessionContextFromProject(useProjectStore.getState().currentProject)
+    if (!sameProjectSessionContext(projectSession, liveSession)) return null
+    const bindings = { ...current.bindings }
+    let changed = false
+    for (const stage of stages) {
+      if (bindings[stage] === legacyBoundByStage[stage] && bindings[stage] !== canonicalSkillId) {
+        bindings[stage] = canonicalSkillId
+        changed = true
+      }
     }
-  }
-  if (!changed) return bindings
-  const result = await ipc.invokeWithProjectSession(
-    projectSession,
-    'fs:write-file',
-    bindingPath(projectSession.projectPath),
-    `${JSON.stringify({ version: 1, bindings }, null, 2)}\n`,
-    projectSession.projectPath,
-  )
-  if (!result.success) {
-    const failure = resultFailure(result)
-    throw failure ? authorError(currentInterfaceLocale(), failure) : new Error('Could not save writing skill bindings')
-  }
-  return bindings
+    if (!changed) return bindings
+    const result = await ipc.invokeWithProjectSession(
+      projectSession,
+      'fs:write-file',
+      bindingPath(projectSession.projectPath),
+      `${JSON.stringify({ version: 1, bindings }, null, 2)}\n`,
+      projectSession.projectPath,
+    )
+    if (!result.success) {
+      const failure = resultFailure(result)
+      throw failure ? authorError(currentInterfaceLocale(), failure) : new Error('Could not save writing skill bindings')
+    }
+    return bindings
+  })
+}
+
+export async function clearWritingSkillStageBindings(
+  projectSession: ProjectSessionContext,
+  skill: Pick<LoadedSkill, 'skillId' | 'source' | 'directoryName'>,
+  writingLanguage: WritingLanguage,
+  skills: readonly LoadedSkill[],
+): Promise<Partial<Record<WritingSkillStage, string>>> {
+  return withBindingMutationLock(projectSession.projectPath, async () => {
+    const current = await loadWritingSkillBindings(projectSession)
+    const matchesSkill = (item: Pick<LoadedSkill, 'skillId' | 'source' | 'directoryName'>) =>
+      item.skillId === skill.skillId || (item.source === skill.source && item.directoryName === skill.directoryName)
+    const bindings = { ...current.bindings }
+    let changed = false
+    for (const stage of WRITING_SKILL_STAGES) {
+      const boundId = bindings[stage]
+      if (!boundId) continue
+      const diagnosed = diagnoseStageBinding(boundId, writingLanguage, skills)
+      const resolvesToSkill = boundId === skill.skillId
+        || ((diagnosed.status === 'valid' || diagnosed.status === 'incompatible') && matchesSkill(diagnosed.skill))
+        || (diagnosed.status === 'ambiguous' && diagnosed.candidates.some(matchesSkill))
+      if (resolvesToSkill) {
+        delete bindings[stage]
+        changed = true
+      }
+    }
+    if (!changed) return bindings
+    const result = await ipc.invokeWithProjectSession(
+      projectSession,
+      'fs:write-file',
+      bindingPath(projectSession.projectPath),
+      `${JSON.stringify({ version: 1, bindings }, null, 2)}\n`,
+      projectSession.projectPath,
+    )
+    if (!result.success) {
+      const failure = resultFailure(result)
+      throw failure ? authorError(currentInterfaceLocale(), failure) : new Error('Could not save writing skill bindings')
+    }
+    return bindings
+  })
 }
 
 export async function freezeWritingSkill(

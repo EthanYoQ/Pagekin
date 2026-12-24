@@ -37,7 +37,7 @@ function builtinLoadedSkills(): LoadedSkill[] {
 }
 
 describe('skill-settings-model fork, block scalar, and editor draft rules', () => {
-  it('rewrites forked builtin skills from bilingual to the actual single-language body and matches description language', () => {
+  it('rewrites forked builtin skills from bilingual to the actual single-language body and aligns name and description language with preferredLanguage', () => {
     const builtins = builtinLoadedSkills()
     const trace = builtins.find(item => item.directoryName === 'ai-trace-review')!
 
@@ -45,19 +45,87 @@ describe('skill-settings-model fork, block scalar, and editor draft rules', () =
     const inspectedZh = inspectLocalWritingSkill(forkedZhOnJaUi)
     expect(inspectedZh.compatible).toBe(true)
     expect(inspectedZh.metadata.language).toBe('zh-CN')
-    expect(inspectedZh.metadata.name).toBe('AI執筆痕跡のレビュー（カスタム）')
+    expect(inspectedZh.metadata.name).toBe('AI 写作痕迹审阅（自定义）')
     expect(inspectedZh.metadata.description).toBe(trace.metadata.description)
     expect(inspectedZh.content).toContain('机械重复')
 
+    const forkedZhOnEnUi = buildForkedSkillMarkdown(trace, builtins, 'en-US', 'zh-CN', textFor('en-US'))
+    expect(inspectLocalWritingSkill(forkedZhOnEnUi).metadata.name).toBe('AI 写作痕迹审阅（自定义）')
+
     const prose = builtins.find(item => item.directoryName === 'natural-prose-refinement')!
-    const forkedEn = buildForkedSkillMarkdown(prose, builtins, 'en-US', 'en-US', textFor('en-US'))
-    const inspectedEn = inspectLocalWritingSkill(forkedEn)
+    const forkedEnOnZhUi = buildForkedSkillMarkdown(prose, builtins, 'zh-CN', 'en-US', textFor('zh-CN'))
+    const inspectedEn = inspectLocalWritingSkill(forkedEnOnZhUi)
     expect(inspectedEn.compatible).toBe(true)
     expect(inspectedEn.metadata.language).toBe('en-US')
     expect(inspectedEn.metadata.name).toBe('Natural Prose Refinement (Custom)')
     expect(inspectedEn.metadata.description).toContain('Reduces formulaic phrasing during revision')
     expect(inspectedEn.content).toContain('Mechanical repetition')
     expect(inspectedEn.content).not.toMatch(/[\u3400-\u9fff]/u)
+  })
+
+  it('preserves unrewritten block-scalar continuation lines verbatim when forking custom skills so indented keys do not truncate or expose tools', () => {
+    const customBlockSkill = parseSkillMd(
+      [
+        '---',
+        'name: Hero Voice',
+        'description: |',
+        '  name: Hero',
+        '  标题：示例',
+        '  tools: sword',
+        '',
+        '  scripts: none',
+        'stage: drafting',
+        '---',
+        'Write concrete scenes.',
+      ].join('\n'),
+      'hero-voice',
+      'user',
+      'managed://skills/hero-voice',
+      'managed://skills/hero-voice/SKILL.md',
+      undefined,
+      { status: 'intact', files: [] },
+    )
+
+    const forked = buildForkedSkillMarkdown(customBlockSkill, [customBlockSkill], 'en-US', 'en-US', textFor('en-US'))
+    expect(forked).toContain('description: |\n  name: Hero\n  标题：示例\n  tools: sword\n\n  scripts: none\nstage: drafting')
+
+    const inspected = inspectLocalWritingSkill(forked)
+    expect(inspected.compatible).toBe(true)
+    expect(inspected.reasons).toEqual([])
+    expect(inspected.metadata.name).toBe('Hero Voice (Custom)')
+    expect(inspected.metadata.displayName).toBeUndefined()
+    expect(inspected.metadata.description).toBe('name: Hero\n标题：示例\ntools: sword\n\nscripts: none')
+
+    const evaluated = evaluateEditorDraft(forked, [])
+    expect(evaluated.canSave).toBe(true)
+    expect(evaluated.reasons).toEqual([])
+
+    const chineseFoldedSkill = parseSkillMd(
+      [
+        '---',
+        '名称：武侠对白',
+        '简介：>',
+        '  名称：配角',
+        '  标题：折行说明',
+        '  工具：折扇',
+        '阶段：正文',
+        '---',
+        '以动作承接对白。',
+      ].join('\n'),
+      'wuxia-dialogue',
+      'project',
+      'C:/novels/book/.ai-novel/skills/wuxia-dialogue',
+      'C:/novels/book/.ai-novel/skills/wuxia-dialogue/SKILL.md',
+      undefined,
+      { status: 'intact', files: [] },
+    )
+
+    const forkedChinese = buildForkedSkillMarkdown(chineseFoldedSkill, [chineseFoldedSkill], 'zh-CN', 'zh-CN', textFor('zh-CN'))
+    const inspectedChinese = inspectLocalWritingSkill(forkedChinese)
+    expect(inspectedChinese.compatible).toBe(true)
+    expect(inspectedChinese.reasons).toEqual([])
+    expect(inspectedChinese.metadata.name).toBe('武侠对白（自定义）')
+    expect(inspectedChinese.metadata.description).toBe('名称：配角 标题：折行说明 工具：折扇')
   })
 
   it('consumes YAML block-scalar continuation lines when removing display_name or replacing name, description, and language', () => {
