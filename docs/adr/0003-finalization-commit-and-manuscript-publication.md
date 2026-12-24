@@ -32,6 +32,14 @@
 - **批次停下后作者改过的角色状态，补这一章时不会被盖掉。** 走 ADR-0017「作者填过的状态怎么更新」的规则：保存时已定稿到这一章，补这一章只给建议，下一章按作者写的写。再往后的章照 ADR-0017 更新。
 - **v1.5.6 停在这里的批次，升级后打开再继续，同样先补这一章。** 反过来退回 v1.5.6，它认不出新版正文的拼接算法版本，这个批次列不出来，只提示部分任务暂时无法读取；正文和定稿都在，回到新版照样能补、能续。
 
+## 已定稿章节单步重新生成后处理（2026-12-24，#1422）
+
+本节为 `#1422` 先行架构契约，紧随本 PR 的实现 PR 按此落地。
+
+已定稿章节在后处理生效后单独重新生成「章节剧情要点」（`chapter_notes`）或「角色状态更新」（`character_cards`）时，已生效定稿基线与可选刷新解耦。可选刷新不新建 `trigger_source_type = 'chapter_finalize'` 的 `post_process_runs` 行，也不调用 `PostProcessRepository.markStepFailed` 把既有已通过步骤的 `post_process_steps.ok` 置回 `0`。`post_process_runs.all_critical_passed` 保持为真，不会触发 `guardChapterWriting` 阻断下一章开写。`GenerationDraftEffects.postProcessComplete` 保持已完成判定，`characterStateRetrySteps` 也不会因可选刷新失败误标批量续写的 `characterStatePending`。
+
+主进程通过 `finalization-generation:read` 返回当前槽位的已生效运行及最近一次未生效刷新尝试。`PostProcessSteps` 据此在叠加层展示刷新中、刷新失败或已取消状态、「已保留原有结果」提示与重试入口。完整生成账本、角色快照与时间线替换规则见 [ADR-0017](0017-source-bound-character-state-and-continuity.md)「已定稿章节单步重新生成要点与角色状态」。
+
 ## 共享层口径（注释清理 #852 第 3 个 PR，src/shared）
 
 ### `src/shared/__tests__/finalization-step-error.test.ts`
@@ -42,7 +50,7 @@
 
 - `notesBaseline`：notesBaseline 是实际的先前派生笔记，只作提交时的比较基线（原文：Actual prior derived notes, used only as a commit-time comparison baseline.）
 - `latestAttempt`：本运行（不是整个 root）最近一次尝试。章节要点与角色状态共用一个 root，作者重试据此判断本运行是否还有在途请求、上次结果能否提交。
-- `finalization-generation:begin`：retryRunId：作者点重试时看到的那次运行。它没有留下可以提交的结果时，主进程在同一 root 另开运行， 按 modelId（作者现在的分工模型）重新生成；有可提交的结果时沿用它。原来的模型已删、又不在批量写作根下时，改为另开一个 root（ADR-0030「原来的模型已删」）。
+- `finalization-generation:begin`：retryRunId：作者点重试时看到的那次运行。它没有留下可以提交的结果时，主进程在同一 root 另开运行， 按 modelId（作者现在的分工模型）重新生成；有可提交的结果时沿用它。原来的模型已删、又不在批量写作根下时，改为另开一个 root（ADR-0030「原来的模型已删」）。（`#1422` 落地后，若 `retryRunId` 指向携带重算令牌的失败或已取消手动刷新运行，且无可提交产物或原刷新根已处于 `ROOT_BUDGET_EXHAUSTED` 及阻断态，主进程按 `modelId` 另开新的独立生成根。）
 - `finalization-generation:execute`：recoverFrom：以最近一次未成功尝试的 attemptId 为幂等键重新请求一次。界面重试改用 begin 的 retryRunId，不再发它。
 
 ### `src/shared/finalization-step-error.ts`
