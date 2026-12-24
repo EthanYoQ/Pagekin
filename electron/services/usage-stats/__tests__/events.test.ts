@@ -68,6 +68,18 @@ it('新用户的每一步', async () => {
     .toEqual([workChanged])
   expect(await eventsFrom('db:project-core-synopsis-commit', [{ synopsis: '第一章大纲', generationRunHandle: handle }], { success: false }))
     .toEqual([])
+  expect(await eventsFrom('character-proposal:approve', [{ selections: [{ selectionKey: '1', action: 'create' }] }],
+    { batch: { status: 'approved', source: { kind: 'generation', inputKind: 'architecture', handle, artifacts: [] } }, created: [] }))
+    .toEqual([workChanged, reached('architecture_generated')])
+  expect(await eventsFrom('character-proposal:approve', [{ selections: [{ selectionKey: '1', action: 'keep-unresolved' }] }],
+    { batch: { status: 'approved', source: { kind: 'generation', inputKind: 'architecture', handle, artifacts: [] } }, created: [] }))
+    .toEqual([workChanged])
+  expect(await eventsFrom('character-proposal:approve', [{ selections: [{ selectionKey: '1', action: 'create' }] }],
+    { batch: { status: 'approved', source: { kind: 'generation', inputKind: 'planning-material', handle, artifacts: [] } }, created: [] }))
+    .toEqual([workChanged])
+  expect(await eventsFrom('character-proposal:approve', [{ selections: [{ selectionKey: '1', action: 'create' }] }],
+    { batch: { status: 'approved', source: { kind: 'finalized-generation', handle, artifact: { artifactId: 'a', revision: 1, textHash: 'h' } } }, created: [] }))
+    .toEqual([workChanged])
   expect(await eventsFrom('db:blueprint-commit-range', [{ blueprints: [{ chapterNumber: 1 }], generationRunHandle: handle }], { success: true }))
     .toEqual([workChanged, reached('blueprint_generated')])
   expect(await eventsFrom('db:blueprint-commit-range', [{ blueprints: [], generationRunHandle: handle }], { success: true }))
@@ -145,7 +157,7 @@ describe('连接测试失败只报类别', () => {
     [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestWebPage') }, 'web_page'],
     [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestRateLimited', { status: 429 }) }, 'rate_limited'],
     [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestRateLimited') }, 'rate_limited'],
-    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestFreeModelOpenCodeOnly', { status: 429 }) }, 'rate_limited'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestFreeModelOpenCodeOnly', { status: 429 }) }, 'not_enabled'],
     [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestNotEnabled', { status: 400 }) }, 'not_enabled'],
     [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestNotEnabled', { status: 403 }) }, 'not_enabled'],
     [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestNotEnabled', { status: 404 }) }, 'not_enabled'],

@@ -49,7 +49,7 @@ const FAILURE_BY_NOTE: Readonly<Record<string, ConnectionFailure>> = {
   'error.connectionTestOllamaNativeUrl': 'address_not_found',
   'error.connectionTestWebPage': 'web_page',
   'error.connectionTestRateLimited': 'rate_limited',
-  'error.connectionTestFreeModelOpenCodeOnly': 'rate_limited',
+  'error.connectionTestFreeModelOpenCodeOnly': 'not_enabled',
   'error.connectionTestNotEnabled': 'not_enabled',
   'error.connectionTestServerUnavailable': 'server_error',
   'error.connectionTestEmbeddingUnsupported': 'provider',
@@ -103,6 +103,13 @@ const RULES: Rules = {
     !result.success ? [] : ARCHITECTURE_KEYS.some(key => Boolean(request.data[key]?.trim())) ? [WORK_CHANGED, reaching('architecture_generated')] : [WORK_CHANGED],
   'db:project-core-synopsis-commit': ([request], result) =>
     !result.success ? [] : request.generationRunHandle && request.synopsis.trim() ? [WORK_CHANGED, reaching('architecture_generated')] : [WORK_CHANGED],
+  'character-proposal:approve': ([request], result) =>
+    result?.batch?.status !== 'approved' ? []
+      : result.batch.source.kind === 'generation'
+        && result.batch.source.inputKind === 'architecture'
+        && request.selections.some(selection => selection.action !== 'keep-unresolved')
+        ? [WORK_CHANGED, reaching('architecture_generated')]
+        : [WORK_CHANGED],
   'db:blueprint-commit-range': ([request], result) =>
     !result.success ? [] : request.generationRunHandle && request.blueprints.length > 0 ? [WORK_CHANGED, reaching('blueprint_generated')] : [WORK_CHANGED],
   'generation:commit-draft': () => [reaching('first_draft')],
