@@ -77,11 +77,16 @@ describe('useReviewChecklist 确认快照、在途编辑与删除后重确认契
     const target = makeChapterDraftEphemeralTarget(SESSION, 3, draft.id)!
 
     let releaseCreate = () => {}
-    const createGate = options?.gateCreate === false
+    let createGate = options?.gateCreate === false
       ? Promise.resolve()
       : new Promise<void>(resolve => {
         releaseCreate = resolve
       })
+    const armCreateGate = () => {
+      createGate = new Promise<void>(resolve => {
+        releaseCreate = resolve
+      })
+    }
     let latestResolved = () => {}
     const waitNextLatestRead = () => new Promise<void>(resolve => {
       latestResolved = resolve
@@ -106,11 +111,17 @@ describe('useReviewChecklist 确认快照、在途编辑与删除后重确认契
       cycle: backend.state.cycles.get(review.id) ?? null,
     }
     let checklist!: ChecklistHandle
-    const renderChecklist = async () => {
-      const hasEphemeralDraft = useChapterEphemeralDraftStore.getState().getReviewDraft(target, review.id) !== null
-      const latestRead = hasEphemeralDraft ? Promise.resolve() : waitNextLatestRead()
+    const renderChecklist = async (nextInput: ReviewChecklistInput = input) => {
+      const nextSourceId = nextInput.reviewId
+      const nextTarget = nextInput.draftId && nextInput.chapterNumber
+        ? makeChapterDraftEphemeralTarget(SESSION, nextInput.chapterNumber, nextInput.draftId)
+        : null
+      const hasEphemeralDraft = nextTarget && nextSourceId
+        ? useChapterEphemeralDraftStore.getState().getReviewDraft(nextTarget, nextSourceId) !== null
+        : false
+      const latestRead = hasEphemeralDraft || nextInput.initialSnapshot ? Promise.resolve() : waitNextLatestRead()
       await act(async () => {
-        root.render(<ChecklistHarness input={input} onChecklist={value => { checklist = value }} />)
+        root.render(<ChecklistHarness input={nextInput} onChecklist={value => { checklist = value }} />)
       })
       await act(async () => {
         await latestRead
@@ -126,7 +137,9 @@ describe('useReviewChecklist 确认快照、在途编辑与删除后重确认契
       get checklist() {
         return checklist
       },
+      armCreateGate,
       releaseCreate: () => releaseCreate(),
+      rerender: renderChecklist,
       remount: async () => {
         await act(async () => {
           root.unmount()
@@ -205,11 +218,14 @@ describe('useReviewChecklist 确认快照、在途编辑与删除后重确认契
       fixture.checklist.setAuthorGuidance('确认挂起期间追加的指导')
     })
 
+    let inFlightConfirmed: Awaited<ReturnType<ChecklistHandle['confirmChecklist']>> = null
     await act(async () => {
       fixture.releaseCreate()
-      await confirmPromise
+      inFlightConfirmed = await confirmPromise
     })
 
+    expect(inFlightConfirmed).toBeNull()
+    expect(fixture.checklist.checklistError).toBe('请先确认审稿清单，再修稿。')
     expect(fixture.checklist.editingChecklist).toBe(true)
     expect(fixture.checklist.authorGuidance).toBe('确认挂起期间追加的指导')
     expect(useChapterEphemeralDraftStore.getState().getReviewDraft(fixture.target, fixture.review.id)).toMatchObject({
@@ -260,28 +276,88 @@ describe('useReviewChecklist 确认快照、在途编辑与删除后重确认契
       item => item.description === '已决定撤回的人工意见',
     )).toBe(false)
 
-    let staleReviseError: string | null = null
+    let staleDefaultReviseError: string | null = null
+    let staleExplicitReviseError: string | null = null
     await act(async () => {
-      staleReviseError = await fixture.checklist.startConfirmedRevision('grok')
+      staleDefaultReviseError = await fixture.checklist.startConfirmedRevision('grok')
+      staleExplicitReviseError = await fixture.checklist.startConfirmedRevision('grok', firstConfirmed)
     })
-    expect(staleReviseError).toBe('请先确认审稿清单，再修稿。')
+    expect(staleDefaultReviseError).toBe('请先确认审稿清单，再修稿。')
+    expect(staleExplicitReviseError).toBe('请先确认审稿清单，再修稿。')
+    expect(startWorkflow).not.toHaveBeenCalled()
+
+    fixture.armCreateGate()
+    let secondInFlightPromise!: Promise<Awaited<ReturnType<ChecklistHandle['confirmChecklist']>>>
+    await act(async () => {
+      secondInFlightPromise = fixture.checklist.confirmChecklist()
+      await Promise.resolve()
+    })
+    expect(fixture.checklist.confirming).toBe(true)
+
+    await act(async () => {
+      fixture.checklist.addAuthorItem()
+    })
+    const transientItem = fixture.checklist.items.find(item => item.origin === 'author')!
+    await act(async () => {
+      fixture.checklist.removeItem(transientItem.id)
+    })
+
+    let secondInFlightResult: Awaited<ReturnType<ChecklistHandle['confirmChecklist']>> = null
+    let staleAfterInFlightError: string | null = null
+    await act(async () => {
+      fixture.releaseCreate()
+      secondInFlightResult = await secondInFlightPromise
+      staleAfterInFlightError = await fixture.checklist.startConfirmedRevision('grok', firstConfirmed)
+    })
+    expect(secondInFlightResult).toBeNull()
+    expect(staleAfterInFlightError).toBe('请先确认审稿清单，再修稿。')
     expect(startWorkflow).not.toHaveBeenCalled()
 
     let secondConfirmed: Awaited<ReturnType<ChecklistHandle['confirmChecklist']>> = null
+    let singleTurnReviseError: string | null = 'not-run'
     await act(async () => {
       secondConfirmed = await fixture.checklist.confirmChecklist()
+      singleTurnReviseError = await fixture.checklist.startConfirmedRevision('grok', secondConfirmed)
     })
     expect(secondConfirmed).not.toBeNull()
     expect(secondConfirmed!.reviewSourceId).not.toBe(firstConfirmed!.reviewSourceId)
     expect(secondConfirmed!.snapshot.items.some(item => item.description === '已决定撤回的人工意见')).toBe(false)
     expect(fixture.checklist.editingChecklist).toBe(false)
-
-    let freshReviseError: string | null = 'not-run'
-    await act(async () => {
-      freshReviseError = await fixture.checklist.startConfirmedRevision('grok')
-    })
-    expect(freshReviseError).toBeNull()
+    expect(singleTurnReviseError).toBeNull()
     expect(startWorkflow).toHaveBeenCalledTimes(1)
+
+    fixture.armCreateGate()
+    let crossSlotConfirmPromise!: Promise<Awaited<ReturnType<ChecklistHandle['confirmChecklist']>>>
+    await act(async () => {
+      crossSlotConfirmPromise = fixture.checklist.confirmChecklist()
+      await Promise.resolve()
+    })
+
+    const otherDraft = backend.addDraft({ status: 'draft', chapterNumber: 4 })
+    const otherReview = backend.addReview(otherDraft, AI_REVIEW)
+    await fixture.rerender({
+      ...fixture.input,
+      reportText: otherReview.content,
+      draftPath: `ai-novel://draft/${otherDraft.id}`,
+      draftId: otherDraft.id,
+      chapterNumber: 4,
+      chapterDir: 'ai-novel://draft/ch4',
+      reviewId: otherReview.id,
+      cycle: backend.state.cycles.get(otherReview.id) ?? null,
+    })
+
+    let crossSlotInFlightConfirmed: Awaited<ReturnType<ChecklistHandle['confirmChecklist']>> = null
+    let crossSlotReviseError: string | null = null
+    await act(async () => {
+      fixture.releaseCreate()
+      crossSlotInFlightConfirmed = await crossSlotConfirmPromise
+      crossSlotReviseError = await fixture.checklist.startConfirmedRevision('grok', secondConfirmed)
+    })
+    expect(crossSlotInFlightConfirmed).toBeNull()
+    expect(crossSlotReviseError).toBe('请先确认审稿清单，再修稿。')
+    expect(startWorkflow).toHaveBeenCalledTimes(1)
+
+    await fixture.rerender(fixture.input)
 
     await act(async () => {
       fixture.checklist.updateItem('ai-1', { description: '确认后直接修改条目说明' })

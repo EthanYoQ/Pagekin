@@ -124,6 +124,7 @@ export function useReviewChecklist({
   const [draftState, setDraftState] = useState(buildChecklistDraftState)
   const [checklistError, setChecklistError] = useState<string | null>(null)
   const editGenerationRef = useRef(0)
+  const confirmSequenceRef = useRef(0)
   const slotIdentity: ChecklistSlotIdentity = {
     target: ephemeralTarget,
     projectKey,
@@ -134,8 +135,24 @@ export function useReviewChecklist({
     readOnly: isReadonlyChecklist,
   }
   const slotIdentityRef = useRef(slotIdentity)
+  const hasUserEditsRef = useRef(draftState.hasUserEdits)
+  const latestConfirmedRef = useRef<{
+    slotIdentity: ChecklistSlotIdentity
+    reviewSourceId: number
+  } | null>(
+    !draftState.hasUserEdits && draftState.confirmed
+      ? { slotIdentity, reviewSourceId: draftState.confirmed.reviewSourceId }
+      : null,
+  )
   useLayoutEffect(() => {
+    const slotChanged = !sameChecklistSlotIdentity(slotIdentityRef.current, slotIdentity)
     slotIdentityRef.current = slotIdentity
+    if (slotChanged) {
+      hasUserEditsRef.current = draftState.hasUserEdits
+      latestConfirmedRef.current = !draftState.hasUserEdits && draftState.confirmed
+        ? { slotIdentity, reviewSourceId: draftState.confirmed.reviewSourceId }
+        : null
+    }
   })
   const [trackedSlotIdentity, setTrackedSlotIdentity] = useState(slotIdentity)
   if (!sameChecklistSlotIdentity(trackedSlotIdentity, slotIdentity)) {
@@ -147,9 +164,15 @@ export function useReviewChecklist({
   const { hasUserEdits, items, authorGuidance, confirmed } = draftState
   const editingChecklist = !isReadonlyChecklist && (hasUserEdits || confirmed === null)
 
+  const markChecklistEdited = () => {
+    editGenerationRef.current += 1
+    hasUserEditsRef.current = true
+    latestConfirmedRef.current = null
+  }
+
   const setAuthorGuidance = (value: string) => {
     if (isReadonlyChecklist) return
-    editGenerationRef.current += 1
+    markChecklistEdited()
     setDraftState(prev => ({ ...prev, authorGuidance: value, hasUserEdits: true }))
   }
   const [confirming, setConfirming] = useState(false)
@@ -200,6 +223,8 @@ export function useReviewChecklist({
     if (!projectSession || !isProjectSessionPath(projectSession, projectKey)) return
 
     const loadGeneration = editGenerationRef.current
+    const loadConfirmSequence = confirmSequenceRef.current
+    const loadSlotIdentity = slotIdentityRef.current
     let cancelled = false
     void (async () => {
       const { parseDraftMeta } = await import('../../services/workflows/chapter-workflow')
@@ -217,13 +242,15 @@ export function useReviewChecklist({
         draftMeta.id,
         projectSession.projectPath,
       )
-      if (cancelled || !isProjectSessionCurrent(projectSession) || !latestReview) return
+      if (cancelled || !mountedRef.current || !isProjectSessionCurrent(projectSession) || !latestReview) return
+      if (!sameChecklistSlotIdentity(slotIdentityRef.current, loadSlotIdentity)) return
 
       const restoredSnapshot = parseHumanConfirmedReviewSnapshot(latestReview.content)
       if (!restoredSnapshot || restoredSnapshot.sourceReviewId !== sourceReviewId) return
       if (ephemeralTarget && useChapterEphemeralDraftStore.getState().getReviewDraft(ephemeralTarget, sourceReviewId)) return
-      if (editGenerationRef.current !== loadGeneration) return
+      if (hasUserEditsRef.current || editGenerationRef.current !== loadGeneration || confirmSequenceRef.current !== loadConfirmSequence) return
 
+      latestConfirmedRef.current = { slotIdentity: loadSlotIdentity, reviewSourceId: latestReview.id }
       setDraftState(prev => prev.hasUserEdits ? prev : {
         ...prev,
         items: editableItemsFromReview([], restoredSnapshot, cycle),
@@ -244,7 +271,7 @@ export function useReviewChecklist({
 
   const updateItem = (itemId: string, patch: Partial<EditableReviewItem>) => {
     if (isReadonlyChecklist) return
-    editGenerationRef.current += 1
+    markChecklistEdited()
     setDraftState(prev => ({
       ...prev,
       hasUserEdits: true,
@@ -255,7 +282,7 @@ export function useReviewChecklist({
 
   const markOpen = (itemId: string) => {
     if (isReadonlyChecklist) return
-    editGenerationRef.current += 1
+    markChecklistEdited()
     setDraftState(prev => ({
       ...prev,
       hasUserEdits: true,
@@ -265,7 +292,7 @@ export function useReviewChecklist({
 
   const removeItem = (itemId: string) => {
     if (isReadonlyChecklist) return
-    editGenerationRef.current += 1
+    markChecklistEdited()
     setDraftState(prev => ({
       ...prev,
       hasUserEdits: true,
@@ -275,7 +302,7 @@ export function useReviewChecklist({
 
   const addAuthorItem = () => {
     if (isReadonlyChecklist) return
-    editGenerationRef.current += 1
+    markChecklistEdited()
     setDraftState(prev => {
       const authorItemCount = prev.items.filter(item => item.origin === 'author').length
       return {
@@ -438,12 +465,30 @@ export function useReviewChecklist({
         useChapterEphemeralDraftStore.getState().clearReviewDraft(confirmTarget, { expectedRevision })
       }
       if (!mountedRef.current || !sameSlot) {
-        return saved
+        return null
       }
+      confirmSequenceRef.current += 1
+      if (!unchangedDuringConfirm) {
+        hasUserEditsRef.current = true
+        latestConfirmedRef.current = null
+        setDraftState(prev => ({
+          ...prev,
+          confirmed: saved,
+          hasUserEdits: true,
+        }))
+        setChecklistError(text(
+          '请先确认审稿清单，再修稿。',
+          'Confirm the review checklist before starting a revision.',
+          'レビューのチェックリストを確定してから改稿を開始してください。',
+        ))
+        return null
+      }
+      hasUserEditsRef.current = false
+      latestConfirmedRef.current = { slotIdentity: confirmSlotIdentity, reviewSourceId: saved.reviewSourceId }
       setDraftState(prev => ({
         ...prev,
         confirmed: saved,
-        ...(unchangedDuringConfirm ? { hasUserEdits: false } : {}),
+        hasUserEdits: false,
       }))
       setChecklistError(null)
       return saved
@@ -459,8 +504,18 @@ export function useReviewChecklist({
     return null
   }
 
+  const isCurrentConfirmedChecklist = (candidate: ConfirmedChecklist | null): candidate is ConfirmedChecklist => {
+    if (!candidate || !mountedRef.current || hasUserEditsRef.current) return false
+    const activeConfirmed = latestConfirmedRef.current
+    return Boolean(
+      activeConfirmed
+      && sameChecklistSlotIdentity(activeConfirmed.slotIdentity, slotIdentityRef.current)
+      && activeConfirmed.reviewSourceId === candidate.reviewSourceId,
+    )
+  }
+
   const startConfirmedRevision = async (generationModelId: string, checklist: ConfirmedChecklist | null = editingChecklist ? null : confirmed): Promise<string | null> => {
-    if (!checklist) {
+    if (!isCurrentConfirmedChecklist(checklist)) {
       return text(
         '请先确认审稿清单，再修稿。',
         'Confirm the review checklist before starting a revision.',
@@ -558,6 +613,13 @@ export function useReviewChecklist({
       const chapterNum = draftMeta.chapterNumber || chapterNumber || 0
       const { useWorkflowStore } = await import('../../stores/workflow-store')
       if (!isProjectSessionCurrent(projectSession)) return null
+      if (!isCurrentConfirmedChecklist(checklist)) {
+        return text(
+          '请先确认审稿清单，再修稿。',
+          'Confirm the review checklist before starting a revision.',
+          'レビューのチェックリストを確定してから改稿を開始してください。',
+        )
+      }
       useWorkflowStore.getState().startWorkflow(createRefineFromReviewWorkflow({
         projectPath: projectSession.projectPath,
         chapterNumber: chapterNum,
