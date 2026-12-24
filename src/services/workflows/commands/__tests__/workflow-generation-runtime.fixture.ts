@@ -3,8 +3,8 @@ import { useLLMStore } from '../../../../stores/llm-store'
 import type { LLMFinishReason, ModelExecutionLeaseReceipt, TokenUsage } from '../../../../shared/ipc-channels'
 import type { CreativeStrategy, GenerationReasoningStage } from '../../../../shared/reasoning-types'
 import type { GenerationRuntime } from '../../../generation/generation-runtime'
-import type { GenerationMessage } from '../../../generation/generation-harness'
-import { createGenerationHarness, type CompletionPort } from '../../../generation/test-harness'
+import type { GenerationMessage, GenerationHarnessPolicy } from '../../../generation/generation-harness'
+import { createGenerationHarness, GENERATION_ABSOLUTE_BUDGET_LIMITS, type CompletionPort } from '../../../generation/test-harness'
 import type { WorkflowGenerationRuntimeDependencies } from '../base-command'
 
 export type FakeGenerateStream = (
@@ -46,6 +46,8 @@ export const DEFAULT_CAPABILITY_EVIDENCE: ModelExecutionLeaseReceipt['capability
   usage: null,
 }
 
+export const DEFAULT_TEST_GENERATION_POLICY: GenerationHarnessPolicy = GENERATION_ABSOLUTE_BUDGET_LIMITS
+
 const fakeLeaseModelIds = new Map<string, string>()
 
 export function fakeLeaseModelId(leaseId: string | null | undefined): string | undefined {
@@ -55,6 +57,7 @@ export function fakeLeaseModelId(leaseId: string | null | undefined): string | u
 export function fakeRuntimeDependencies(
   complete: CompletionPort['complete'],
   capabilityEvidence: ModelExecutionLeaseReceipt['capabilityEvidence'] = DEFAULT_CAPABILITY_EVIDENCE,
+  policy: GenerationHarnessPolicy = DEFAULT_TEST_GENERATION_POLICY,
 ): WorkflowGenerationRuntimeDependencies {
   return {
     async createRuntime(options): Promise<GenerationRuntime> {
@@ -79,8 +82,8 @@ export function fakeRuntimeDependencies(
           }),
         },
         completionPort: { complete },
-        policy: options.budget,
-        creativeStrategy: options.creativeStrategy ?? 'auto',
+        policy,
+        creativeStrategy: 'auto',
       })
       const session = harness.openSession()
       return {
@@ -93,6 +96,7 @@ export function fakeRuntimeDependencies(
 
 export function createWorkflowRuntimeDependencies(
   capabilityEvidence: ModelExecutionLeaseReceipt['capabilityEvidence'] = DEFAULT_CAPABILITY_EVIDENCE,
+  policy: GenerationHarnessPolicy = DEFAULT_TEST_GENERATION_POLICY,
 ): WorkflowGenerationRuntimeDependencies {
   return {
     createRuntime(options) {
@@ -114,7 +118,7 @@ export function createWorkflowRuntimeDependencies(
             responseFormat: request.plan.responseFormat,
           },
         ).catch(reject)
-      }), capabilityEvidence).createRuntime(options)
+      }), capabilityEvidence, policy).createRuntime(options)
     },
   }
 }
