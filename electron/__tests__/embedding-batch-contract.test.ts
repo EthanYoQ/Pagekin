@@ -1,3 +1,4 @@
+import { inspect } from 'node:util'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { embedGemini, embedOpenAI, generateEmbeddings } from '../embedding'
@@ -151,6 +152,41 @@ describe('embedding batch response contract', () => {
     expect((error as Error).message).not.toContain(bodyMarker)
   })
 
+  it.each([
+    ['OpenAI HTTP 401', embedOpenAI, 401],
+    ['Gemini HTTP 401', embedGemini, 401],
+    ['OpenAI HTTP 200 HTML', embedOpenAI, 200],
+  ] as const)('%s error keeps reply non-enumerable so util.inspect never leaks echoed keys', async (_label, embed, status) => {
+    const echoedKey = `sk-${'echoed7f3a'.repeat(3)}`
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(
+      `<!doctype html><html><body>Invalid key ${echoedKey}</body></html>`,
+      { status, headers: { 'content-type': 'text/html; charset=utf-8' } },
+    )))
+
+    const error = await embed(['第一段'], model).catch((reason: unknown) => reason) as Record<string, unknown>
+
+    expect(Object.keys(error)).not.toContain('reply')
+    expect(inspect(error)).not.toContain(echoedKey)
+    expect(inspect(error)).not.toContain('reply')
+    expect(error.reply).toMatchObject({ status, contentType: 'text/html; charset=utf-8' })
+  })
+
+  it('propagates body-read transport failures instead of misreporting them as malformed JSON', async () => {
+    const socketClosed = new TypeError('terminated', {
+      cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }),
+    })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      text: async () => { throw socketClosed },
+    }))
+
+    const error = await embedOpenAI(['第一段'], model).catch((reason: unknown) => reason)
+
+    expect(error).toBe(socketClosed)
+  })
+
   it('rejects a short first OpenAI batch before a later oversized batch can offset the total', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(successfulResponse({
@@ -298,6 +334,7 @@ describe('OpenAI embedding endpoint construction', () => {
     ['a v1 base', 'https://embedding.example/v1', 'https://embedding.example/v1/embeddings'],
     ['a versioned compatible base', 'https://open.bigmodel.cn/api/paas/v4', 'https://open.bigmodel.cn/api/paas/v4/embeddings'],
     ['the OpenAI root', 'https://api.openai.com', 'https://api.openai.com/v1/embeddings'],
+    ['the OpenAI root with surrounding whitespace', '  https://api.openai.com  ', 'https://api.openai.com/v1/embeddings'],
     ['the Ollama root', 'http://localhost:11434', 'http://localhost:11434/v1/embeddings'],
   ])('uses the expected endpoint for %s', async (_name, baseUrl, expectedUrl) => {
     const fetchMock = vi.fn().mockResolvedValue(successfulResponse({

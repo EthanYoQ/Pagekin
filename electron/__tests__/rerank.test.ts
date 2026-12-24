@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { inspect } from 'node:util'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { rankPassages } from '../rerank'
+import { rankPassages, requestOrder, RerankError } from '../rerank'
 import type { RerankConfig } from '../../src/shared/rerank-config'
 
 const passages = ['甲', '乙', '丙', '丁', '戊', '己', '庚'].map(text => ({ text, id: text }))
@@ -97,6 +98,12 @@ describe('rankPassages', () => {
     ['a body without results', () => json({ data: [] }), 'invalid-response'],
     ['a body that is not JSON', () => new Response('<html>'), 'invalid-response'],
     ['an HTTP error', () => json({ message: 'bad key' }, 401), 'http-error'],
+    ['a mid-body socket disconnect', () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'Content-Type': 'application/json' }),
+      text: async () => { throw new TypeError('terminated', { cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }) }) },
+    }) as unknown as Response, 'request-failed'],
     ['a deadline that expired', () => Promise.reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), 'timeout'],
     ['a network failure', () => Promise.reject(new TypeError('fetch failed')), 'request-failed'],
   ])('falls back to the original order and logs only the reason for %s', async (_name, response, reason) => {
@@ -135,5 +142,25 @@ describe('rankPassages', () => {
 
     expect(fetchMock).not.toHaveBeenCalled()
     expect(ranked).toEqual({ items: passages, ranking: { method: 'original', candidateCount: 7, reason: 'top-k-exceeds-candidates' } })
+  })
+
+  it('keeps RerankError.reply non-enumerable while preserving direct reply access and body-read cause', async () => {
+    const echoedKey = `sk-${'rerank9b4c'.repeat(3)}`
+    stubFetch(() => new Response(`{"error":"bad key ${echoedKey}"}`, { status: 401, headers: { 'Content-Type': 'application/json' } }))
+    const httpErr = await requestOrder('查询', ['甲', '乙'], explicit.endpoint, 1).catch((reason: unknown) => reason) as RerankError
+    expect(httpErr).toBeInstanceOf(RerankError)
+    expect(Object.keys(httpErr)).not.toContain('reply')
+    expect(inspect(httpErr)).not.toContain(echoedKey)
+    expect(httpErr.reply).toMatchObject({ status: 401, contentType: 'application/json' })
+
+    const socketReset = new TypeError('terminated', { cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }) })
+    stubFetch(() => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'Content-Type': 'application/json' }),
+      text: async () => { throw socketReset },
+    }) as unknown as Response)
+    const readErr = await requestOrder('查询', ['甲', '乙'], explicit.endpoint, 1).catch((reason: unknown) => reason) as RerankError
+    expect(readErr).toMatchObject({ reason: 'request-failed', cause: socketReset })
   })
 })

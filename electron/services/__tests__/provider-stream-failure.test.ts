@@ -107,4 +107,19 @@ describe('main generation provider failure classification', () => {
     expect(providerStreamFailureCode('TypeError: fetch failed')).toBe('NETWORK_ERROR')
     expect(providerStreamFailureCode('Error: read ECONNRESET')).toBe('NETWORK_ERROR')
   })
+
+  it.each(everyProvider)('treats a %s HTTP 200 HTML stream with a >1 KB comment banner as a provider failure with STREAM_INVALID diagnostics', async (_name, provider, model) => {
+    const html = `<!--${'x'.repeat(1200)}-->\n<!doctype html><html><body>Portal</body></html>`
+    const diagnostics: Array<{ endReason?: string; errorCode?: string }> = []
+    const onError = vi.fn()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, status: 200, body: streamBody(html) }))
+    await provider.generateStream(model, [{ role: 'user', content: 'write' }], {
+      temperature: 0, maxTokens: 64, signal: new AbortController().signal, visibleOnly: true,
+      onDiagnostics: snapshot => diagnostics.push(snapshot),
+      onChunk: vi.fn(), onDone: vi.fn(), onError,
+    })
+    expect(onError).toHaveBeenCalledWith('LLM_STREAM_INVALID', undefined, undefined)
+    expect(providerStreamFailureCode(String(onError.mock.calls[0]![0]))).toBe('GENERATION_PROVIDER_FAILED')
+    expect(diagnostics.at(-1)).toMatchObject({ endReason: 'failed', errorCode: 'STREAM_INVALID' })
+  })
 })

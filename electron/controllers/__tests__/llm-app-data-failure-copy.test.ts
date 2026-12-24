@@ -34,7 +34,7 @@ vi.mock('../../utils/config-utils', async importOriginal => {
   return { ...real, writeJsonFile: vi.fn(real.writeJsonFile) }
 })
 vi.mock('../../llm/llm-factory', () => ({ LLMFactory: { getProvider: () => ({ generate: mocks.generate }) } }))
-vi.mock('../../embedding', () => ({ generateEmbeddings: mocks.embed }))
+vi.mock('../../embedding', async importOriginal => ({ ...await importOriginal<object>(), generateEmbeddings: mocks.embed }))
 vi.mock('../../rerank', async importOriginal => ({ ...await importOriginal<object>(), requestOrder: mocks.rerank }))
 vi.mock('../../utils/remembered-dialog', () => ({ showOpenDialogInLastDirectory: mocks.pick }))
 

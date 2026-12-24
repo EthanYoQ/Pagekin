@@ -484,4 +484,13 @@ describe('probeOpenAIReasoning', () => {
     expect(result.attempts.filter(a => a.axis === 'off').every(a => a.outcome === 'silent-ignore')).toBe(true)
     expect(result.status).toBe('uncontrollable')
   })
+
+  it('reports STREAM_INVALID error instead of inconclusive when baseline returns HTTP 200 HTML', async () => {
+    const baseUrl = await startServer((_body, _req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(`<!--${'x'.repeat(1200)}-->\n<!doctype html><html><body>Login</body></html>`)
+    })
+    const result = await probeOpenAIReasoning(makeModel(baseUrl))
+    expect(result).toEqual({ status: 'error', attempts: [], error: 'STREAM_INVALID' })
+  })
 })

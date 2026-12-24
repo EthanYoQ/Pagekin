@@ -3,6 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ConnectionTestResult, ModelProfile } from '../../../src/shared/ipc-channels'
 import type { ModelProtocol } from '../../../src/shared/model-protocols'
 import type { WireFailure } from '../../../src/shared/failure'
+import { isHtmlWebPage } from '../../llm/connection-advice'
 import { connectionFailureOf } from '../../services/usage-stats/events'
 
 type IpcHandler = (...args: unknown[]) => Promise<unknown>
@@ -157,6 +158,20 @@ describe('连接测试失败时按原因说明（#1250 F1）', () => {
     ['LM Studio 400 No models loaded', 400, '{"error":{"message":"No models loaded. Please load a model in the developer page."}}', MODEL_NOT_FOUND],
     ['400 说 Invalid model parameters 不误判成模型不存在', 400, '{"error":{"message":"Invalid model parameters: top_k must be >= 1"}}', PROVIDER_ERROR],
     ['400 说模型某个参数 is not supported 不误判成模型不存在', 400, '{"error":{"message":"For model o3-mini, parameter temperature is not supported"}}', PROVIDER_ERROR],
+    ['400 说 Streaming on this model is not supported 不误判成模型不存在', 400, '{"error":{"message":"Streaming on this model is not supported"}}', PROVIDER_ERROR],
+    ['400 说 reasoning_effort for model gpt-4o is not supported 不误判成模型不存在', 400, '{"error":{"message":"reasoning_effort for model gpt-4o is not supported"}}', PROVIDER_ERROR],
+    ['400 说 Model temperature is not supported 不误判成模型不存在', 400, '{"error":{"message":"Model temperature is not supported"}}', PROVIDER_ERROR],
+    ['400 说 Models endpoint is not supported 不误判成模型不存在', 400, '{"error":{"message":"Models endpoint is not supported"}}', PROVIDER_ERROR],
+    ['404 说 Models endpoint is not supported 按地址错误处理', 404, '{"error":{"message":"Models endpoint is not supported"}}', ADDRESS_NOT_FOUND],
+    ['400 中文说不支持的模型参数：top_k 不误判成模型不存在', 400, '{"error":{"message":"不支持的模型参数：top_k"}}', PROVIDER_ERROR],
+    ['422 中文说不支持的模型参数 temperature 不误判成模型不存在', 422, '{"error":{"message":"不支持的模型参数 temperature"}}', PROVIDER_ERROR],
+    ['400 中文说无效的模型参数不误判成模型不存在', 400, '{"error":{"message":"无效的模型参数"}}', PROVIDER_ERROR],
+    ['400 中文说无效的模型名称仍识别为模型不存在', 400, '{"error":{"message":"无效的模型名称"}}', MODEL_NOT_FOUND],
+    ['400 中文说不支持的模型代码仍识别为模型不存在', 400, '{"error":{"message":"不支持的模型代码"}}', MODEL_NOT_FOUND],
+    ['400 中文单说不支持的模型仍识别为模型不存在', 400, '{"error":{"message":"不支持的模型"}}', MODEL_NOT_FOUND],
+    ['401 即使提及 model not found 仍优先判定为 API Key 不可用', 401, '{"error":{"message":"model \'gpt-4o\' not found for anonymous user"}}', KEY_REJECTED],
+    ['405 即使提及 model is not supported 仍优先判定为方法与路径错误', 405, '{"error":{"message":"Model endpoint is not supported for POST"}}', METHOD_NOT_ALLOWED],
+    ['503 即使提及 no models loaded 仍判定为服务商暂时不可用', 503, '{"error":{"message":"no models loaded on worker"}}', SERVER_UNAVAILABLE],
   ])('%s', async (_label, status, body, expected) => {
     respondWith(status, body)
     expect((await testConnection(profile('openai'))).shown).toBe(expected)
@@ -303,6 +318,27 @@ describe('实际请求地址', () => {
     expect(raw).toMatchObject({ success: false })
     expect(raw).not.toHaveProperty('request')
   })
+
+  it('本地前置校验失败未发起 HTTP 请求时不附带虚假的实际请求地址', async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+    vi.stubGlobal('fetch', fetchMock)
+    const ollamaNative = await testConnection(profile('openai', { purposes: ['embedding'], baseUrl: 'http://localhost:11434/api' }))
+    expect(ollamaNative.raw).toMatchObject({ success: false })
+    expect(ollamaNative.raw).not.toHaveProperty('request')
+
+    const badTemperature = await testConnection(profile('openai', { baseUrl: 'https://api.moonshot.cn/v1', modelName: 'kimi-future-preview', temperature: 1.5 }))
+    expect(badTemperature.raw).toMatchObject({ success: false })
+    expect(badTemperature.raw).not.toHaveProperty('request')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('检索模型收到非网页的非 JSON HTTP 200 响应时保留脱敏请求与服务返回供排查', async () => {
+    respondWith(200, 'upstream plain text fault', { 'content-type': 'text/plain; charset=utf-8' })
+    const { raw, shown, request } = await testConnection(profile('openai', { purposes: ['embedding'], baseUrl: 'https://relay.example.com/v1?key=secret-embed-token' }))
+    expect(shown).toBe('检索模型的结果不能用，没有写入。请换一个检索模型。')
+    expect(request).toEqual({ url: 'https://relay.example.com/v1/embeddings', status: 200, body: 'upstream plain text fault' })
+    expect(JSON.stringify(raw)).not.toContain('secret-embed-token')
+  })
 })
 
 describe('请求地址和服务返回里没有 Key', () => {
@@ -391,20 +427,57 @@ describe('Base URL 误填网页返回 HTTP 200 HTML（#1446）', () => {
     }
   })
 
-  it('四种生成协议的流式请求收到 HTTP 200 HTML 时同样识别为 LLM_WEB_PAGE 而非空成功或残缺流', async () => {
-    const { LLMFactory } = await import('../../llm/llm-factory')
+  it('大量连续 HTML 注释前缀或未闭合注释可线性扫描判定，不发生回溯卡死', () => {
+    expect(isHtmlWebPage({ status: 200, body: `${'<!--x-->'.repeat(300)}<div id="app">Portal</div>` })).toBe(false)
+    expect(isHtmlWebPage({ status: 200, body: `${'<!--x-->'.repeat(300)}<!doctype html><html></html>` })).toBe(true)
+    expect(isHtmlWebPage({ status: 200, body: `${'<?xml version="1.0"?>\n'}${'<!--x-->'.repeat(50)}<html></html>` })).toBe(true)
+    expect(isHtmlWebPage({ status: 200, body: '<!-- unclosed comment <!doctype html>' })).toBe(false)
+  })
+
+  it('超过 2500 字符且误标 Content-Type: text/html 的合法 JSON 错误绝不误判为网页', async () => {
+    const largeQuotaJson = JSON.stringify({ error: { message: 'quota used up' }, pad: 'x'.repeat(2600) })
+    const largePlainErrorJson = JSON.stringify({ pad: 'x'.repeat(2600), reason: 'upstream rejected payload' })
+    const largeTailModelMissingJson = JSON.stringify({ pad: 'x'.repeat(2600), message: 'Model does not exist' })
+    const htmlHeader = { 'content-type': 'text/html; charset=utf-8' }
+
     for (const protocol of PROTOCOLS) {
-      for (const [body, headers] of [[PAGE, undefined], [SPA_FRAGMENT, { 'content-type': 'text/html' }]] as const) {
+      respondWith(200, largeQuotaJson, htmlHeader)
+      expect((await testConnection(profile(protocol))).shown).toBe(NO_BALANCE)
+
+      respondWith(400, largePlainErrorJson, htmlHeader)
+      expect((await testConnection(profile(protocol))).shown).toBe(PROVIDER_ERROR)
+
+      respondWith(400, largeTailModelMissingJson, htmlHeader)
+      expect((await testConnection(profile(protocol))).shown).toBe(MODEL_NOT_FOUND)
+    }
+
+    respondWith(400, largePlainErrorJson, htmlHeader)
+    expect((await testConnection(profile('openai', { purposes: ['embedding'] }))).shown)
+      .toBe('检索模型报错（HTTP 400），请检查各栏或过几分钟再试。')
+
+    respondWith(400, largePlainErrorJson, htmlHeader)
+    expect((await testConnection(profile('openai', { purposes: ['rerank'] }))).shown)
+      .toBe('重排服务报错（HTTP 400），请检查各栏或过几分钟再试。')
+  })
+
+  it('四种生成协议的流式请求收到 HTTP 200 HTML（含超 512 字符注释头）时识别为 LLM_STREAM_INVALID 并发布终态诊断', async () => {
+    const { LLMFactory } = await import('../../llm/llm-factory')
+    const longBannerHtml = `<!--${'x'.repeat(1200)}-->\n<!doctype html><html><body>Gateway</body></html>`
+    for (const protocol of PROTOCOLS) {
+      for (const [body, headers] of [[PAGE, undefined], [longBannerHtml, undefined], [SPA_FRAGMENT, { 'content-type': 'text/html' }]] as const) {
         respondWith(200, body, headers)
         const model = profile(protocol, { baseUrl: 'https://openrouter.ai' })
         const onDone = vi.fn()
         const onError = vi.fn()
+        const diagnostics: Array<{ endReason?: string; errorCode?: string }> = []
         await LLMFactory.getProvider(model).generateStream(model, [{ role: 'user', content: 'hello' }], {
           temperature: 0.7, maxTokens: 64, signal: new AbortController().signal,
+          onDiagnostics: snapshot => diagnostics.push(snapshot),
           onChunk: vi.fn(), onDone, onError,
         })
         expect(onDone).not.toHaveBeenCalled()
-        expect(onError).toHaveBeenCalledWith('LLM_WEB_PAGE', undefined, undefined)
+        expect(onError).toHaveBeenCalledWith('LLM_STREAM_INVALID', undefined, undefined)
+        expect(diagnostics.at(-1)).toMatchObject({ endReason: 'failed', errorCode: 'STREAM_INVALID' })
       }
     }
   })
