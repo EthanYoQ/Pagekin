@@ -563,6 +563,8 @@
 
 .stage-ch-merge-legend {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: var(--s-4);
   margin: 0 0 var(--s-3);
   font-size: var(--fs-12);
@@ -573,6 +575,10 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+.stage-ch-merge-toggle-same {
+  margin-left: auto;
 }
 
 .stage-ch-swatch {
@@ -592,11 +598,88 @@
   gap: var(--s-3);
 }
 
+.stage-ch-same-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
 .stage-ch-same {
-  padding: 2px 0 2px 10px;
-  border-left: 2px solid var(--rule);
-  font-size: var(--fs-12);
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: var(--s-1);
+  padding: var(--s-1) var(--s-3);
+  border: 0;
+  border-left: 2px solid var(--rule-strong);
+  border-radius: 0 var(--radius) var(--radius) 0;
+  background: transparent;
+  font: 400 var(--fs-12)/1.5 var(--font-ui);
   color: var(--ink-3);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
+    border-left-color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+}
+
+.stage-ch-same[aria-expanded="true"] {
+  color: var(--ink-2);
+  border-left-color: var(--ink-3);
+}
+
+.stage-ch-same-chevron {
+  flex: none;
+  color: var(--ink-3);
+  transition: transform var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.stage-ch-same[aria-expanded="true"] .stage-ch-same-chevron {
+  transform: rotate(90deg);
+  color: var(--ink-2);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .stage-ch-same:hover:not(:active) {
+    background-color: var(--wash);
+    color: var(--ink);
+    border-left-color: var(--ink-2);
+  }
+
+  .stage-ch-same:hover:not(:active) .stage-ch-same-chevron {
+    color: var(--ink);
+  }
+}
+
+.stage-ch-same:active {
+  background-color: var(--wash-strong);
+  color: var(--ink);
+  border-left-color: var(--ink-2);
+  transform: scale(0.98);
+}
+
+.stage-ch-same:active .stage-ch-same-chevron {
+  color: var(--ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stage-ch-same,
+  .stage-ch-same-chevron {
+    transition: none;
+  }
+
+  .stage-ch-same:active {
+    transform: none;
+  }
+}
+
+.stage-ch-same-body {
+  padding: 10px var(--s-3);
+  border-radius: var(--radius-control);
+  background: var(--sunken);
+  font: var(--fs-16)/1.9 var(--font-prose);
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .stage-ch-hunk {

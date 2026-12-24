@@ -1,5 +1,6 @@
 import { draftResourceUri } from '../../../shared/project-paths'
 import type { DraftMeta } from '../../../../electron/repositories/draft-repository'
+import { useChapterEphemeralDraftStore } from '../../../stores/chapter-ephemeral-draft-store'
 import { useDraftStore } from '../../../stores/draft-store'
 import { ipc } from '../../../services/ipc-client'
 import { globalEventBus } from '../../../shared/event-bus'
@@ -56,6 +57,7 @@ export async function deleteDraftVersion({ draft, displayName, projectKey, proje
     toast.error(text(`删除失败\n\n${reason}`, `Delete failed\n\n${reason}`, `削除できませんでした。\n\n${reason}`))
     return false
   }
+  useChapterEphemeralDraftStore.getState().clearDraftEphemeralState(projectSession, draft.id)
   await useDraftStore.getState().loadChapterDrafts(
     draft.chapterNumber,
     projectKey,

@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import '../../../../index.css'
 
 import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
+import { useChapterEphemeralDraftStore } from '../../../../stores/chapter-ephemeral-draft-store'
 import { useDraftStore } from '../../../../stores/draft-store'
 import { useEditorStore } from '../../../../stores/editor-store'
 import { useLLMStore } from '../../../../stores/llm-store'
@@ -40,6 +41,7 @@ async function annotate(line: string, note: string) {
 
 beforeEach(async () => {
   await page.viewport(1280, 900)
+  useChapterEphemeralDraftStore.getState().clearAllEphemeralDrafts()
   backend = createChapterBackend()
   backend.install()
   useLocaleStore.setState({ locale: 'zh-CN' })
@@ -67,6 +69,7 @@ afterEach(async () => {
   useStageStore.setState(original.stage, true)
   useLLMStore.setState(original.llm, true)
   useWorkflowStore.setState(original.workflow, true)
+  useChapterEphemeralDraftStore.getState().clearAllEphemeralDrafts()
 })
 
 const reviewSheet = () => page.getByRole('complementary', { name: /审稿/ })
@@ -297,9 +300,18 @@ it('报告让位后批注随修稿合并收走，回到正文再加批注、用�
   await openChapter({ reviewed: true })
   await annotate('他第三次展开信纸。', '写出信纸上的字')
   const filePath = useEditorStore.getState().tabs.find(tab => tab.id === useEditorStore.getState().activeTabId)!.filePath!
-  await act(async () => { backend.addRevision(backend.state.drafts.at(-1)!); useStageStore.setState({ chapterRequest: { session: SESSION, filePath } }) })
-  await act(async () => page.getByRole('button', { name: '稍后再合并' }).click())
-  await expect.element(page.getByRole('region', { name: '修稿合并' })).not.toBeInTheDocument()
+  await act(async () => { backend.addRevision(backend.state.drafts.at(-1)!, 'refine'); useStageStore.setState({ chapterRequest: { session: SESSION, filePath } }) })
+  const mergeRegion = page.getByRole('region', { name: '修稿合并' })
+  await expect.element(mergeRegion).toBeVisible()
+  await act(async () => mergeRegion.getByRole('button', { name: '稍后再合并' }).click())
+  await expect.element(mergeRegion).not.toBeInTheDocument()
+  await expect.element(dock()).toBeVisible()
+  await act(async () => page.getByRole('button', { name: '打开修稿合并' }).click())
+  await expect.element(mergeRegion).toBeVisible()
+  await act(async () => mergeRegion.getByRole('button', { name: '全部用修稿' }).click())
+  await act(async () => mergeRegion.getByRole('button', { name: '完成合并' }).click())
+  await expect.element(mergeRegion).not.toBeInTheDocument()
+  await expect.element(dock()).not.toBeInTheDocument()
   await expect.element(reviewSheet()).not.toBeInTheDocument()
   await annotate('他第三次展开信纸。', '写出信纸上的字')
 

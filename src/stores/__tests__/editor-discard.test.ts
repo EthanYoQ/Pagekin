@@ -12,8 +12,13 @@ import {
 import type { ChapterBlueprint } from '../../services/workflows/directory-workflow'
 import {
   discardAndCloseEditorTab,
+  discardAllEditorChanges,
   discardCurrentProjectEditorChanges,
 } from '../editor-discard'
+import {
+  makeChapterDraftEphemeralTarget,
+  useChapterEphemeralDraftStore,
+} from '../chapter-ephemeral-draft-store'
 import { useCharacterStore, type CharacterCard } from '../character-store'
 import { useEditorStore } from '../editor-store'
 import { countUnsavedEditorItems, countUnsavedEditorItemsForProject } from '../editor-unsaved'
@@ -121,6 +126,7 @@ beforeEach(() => {
   })
   useEditorStore.setState({ tabs: [], activeTabId: null, draftLedgers: {} })
   useProjectStore.setState({ currentProject: project('A'), loading: false })
+  useChapterEphemeralDraftStore.getState().clearAllEphemeralDrafts()
   useCharacterStore.setState({
     characters: [character('旧名')],
       selectedId: 'id:旧名',
@@ -522,4 +528,49 @@ it('discarding a recovery tab preserves the official blueprint draft and its dir
   discardAndCloseEditorTab('recovery', projectSession('A'))
   expect(useEditorStore.getState().draftLedgers[CHAPTER_CARD_TAB_ID]).toBe(ledger)
   expect(useEditorStore.getState().tabs).toEqual([expect.objectContaining({ id: 'official', dirty: true })])
+})
+
+it('discards dirty chapter inline annotations while preserving review drafts and clean chapter annotations', () => {
+  const sessionA = projectSession('A')
+  const dirtyTarget = makeChapterDraftEphemeralTarget(sessionA, 1, 101)!
+  const cleanTarget = makeChapterDraftEphemeralTarget(sessionA, 2, 102)!
+  const store = useChapterEphemeralDraftStore.getState()
+  store.syncSession(sessionA)
+  store.setInlineAnnotations(dirtyTarget, [{ id: 'a1', from: 0, to: 4, selectedText: '未保存字', instruction: '删掉' }])
+  store.setReviewDraft(dirtyTarget, { reviewSourceId: 501, items: [], overallGuidance: '保留审稿意见', editingChecklist: true })
+  store.setInlineAnnotations(cleanTarget, [{ id: 'a2', from: 0, to: 4, selectedText: '已保存字', instruction: '保留' }])
+
+  useEditorStore.setState({
+    tabs: [
+      { id: 'ch-1', name: '第 1 章', type: 'chapter', filePath: 'ai-novel://draft/101', projectKey: project('A').path, dirty: true },
+      { id: 'ch-2', name: '第 2 章', type: 'chapter', filePath: 'ai-novel://draft/102', projectKey: project('A').path, dirty: false },
+    ],
+    activeTabId: 'ch-1',
+  })
+
+  discardAndCloseEditorTab('ch-1', sessionA)
+  expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(dirtyTarget)).toEqual([])
+  expect(useChapterEphemeralDraftStore.getState().getReviewDraft(dirtyTarget, 501)?.overallGuidance).toBe('保留审稿意见')
+  expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(cleanTarget)).toHaveLength(1)
+
+  store.setInlineAnnotations(dirtyTarget, [{ id: 'a3', from: 0, to: 4, selectedText: '二次脏稿', instruction: '批量清理' }])
+  useEditorStore.setState({
+    tabs: [
+      { id: 'ch-1-again', name: '第 1 章', type: 'chapter', draftId: 101, projectKey: project('A').path, dirty: true },
+      { id: 'ch-2', name: '第 2 章', type: 'chapter', filePath: 'ai-novel://draft/102', projectKey: project('A').path, dirty: false },
+    ],
+    activeTabId: 'ch-1-again',
+  })
+  discardCurrentProjectEditorChanges(project('A').path, sessionA)
+  expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(dirtyTarget)).toEqual([])
+  expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(cleanTarget)).toHaveLength(1)
+
+  useEditorStore.setState({
+    tabs: [
+      { id: 'ch-2-dirty', name: '第 2 章', type: 'chapter', filePath: 'ai-novel://draft/102', projectKey: project('A').path, dirty: true },
+    ],
+    activeTabId: 'ch-2-dirty',
+  })
+  discardAllEditorChanges()
+  expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(cleanTarget)).toEqual([])
 })

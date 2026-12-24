@@ -4,8 +4,10 @@ import {
   parseChapterCardDraftLedger,
   persistChapterCardDraftLedger,
 } from '../components/editor/chapter-card-draft-ledger'
+import { parseResourceUri } from '../shared/project-paths'
+import { useChapterEphemeralDraftStore } from './chapter-ephemeral-draft-store'
 import { useCharacterStore } from './character-store'
-import { useEditorStore } from './editor-store'
+import { useEditorStore, type EditorTab } from './editor-store'
 import { useProjectStore } from './project-store'
 import {
   CHARACTER_DRAFT_TAB,
@@ -29,6 +31,31 @@ function isExpectedProjectSessionCurrent(
       expectedProjectSession,
       projectSessionContextFromProject(useProjectStore.getState().currentProject),
     )
+}
+
+function draftIdOfChapterTab(tab: Pick<EditorTab, 'type' | 'draftId' | 'filePath'>): number | null {
+  if (tab.type !== 'chapter') return null
+  if (typeof tab.draftId === 'number' && Number.isSafeInteger(tab.draftId) && tab.draftId > 0) {
+    return tab.draftId
+  }
+  const parsed = tab.filePath ? parseResourceUri(tab.filePath) : null
+  return parsed?.kind === 'draft' ? parsed.id : null
+}
+
+function clearDirtyChapterTabAnnotations(
+  tabs: readonly EditorTab[],
+  session: ProjectSessionContext | null | undefined,
+  filterBySessionPath = false,
+): void {
+  if (!session) return
+  const ephemeralStore = useChapterEphemeralDraftStore.getState()
+  for (const tab of tabs) {
+    if (filterBySessionPath && tab.projectKey && !sameProjectPathKey(tab.projectKey, session.projectPath)) continue
+    const draftId = draftIdOfChapterTab(tab)
+    if (draftId !== null) {
+      ephemeralStore.clearDraftInlineAnnotations(session, draftId)
+    }
+  }
 }
 
 function discardDirtyTabs(dirtyTabIds: ReadonlySet<string>): void {
@@ -81,6 +108,11 @@ export function discardAndCloseEditorTab(
         useEditorStore.getState(),
         discardChapterCardProjectDraft(ledger, projectKey),
       )
+    } else if (tab.type === 'chapter') {
+      const draftId = draftIdOfChapterTab(tab)
+      if (draftId !== null) {
+        useChapterEphemeralDraftStore.getState().clearDraftInlineAnnotations(expectedProjectSession, draftId)
+      }
     }
   }
 
@@ -92,14 +124,12 @@ export function discardCurrentProjectEditorChanges(
   expectedProjectSession: ProjectSessionContext,
 ): void {
   if (!isExpectedProjectSessionCurrent(projectKey, expectedProjectSession)) return
-  const dirtyTabIds = new Set(
-    useEditorStore.getState().tabs
-      .filter(tab => (
-        tab.dirty
-        && (tab.projectKey === projectKey || tab.projectKey === undefined)
-      ))
-      .map(tab => tab.id),
-  )
+  const dirtyTabs = useEditorStore.getState().tabs.filter(tab => (
+    tab.dirty
+    && (tab.projectKey === projectKey || tab.projectKey === undefined)
+  ))
+  const dirtyTabIds = new Set(dirtyTabs.map(tab => tab.id))
+  clearDirtyChapterTabAnnotations(dirtyTabs, expectedProjectSession)
   useCharacterStore.getState().discardDraft(projectKey, expectedProjectSession)
   useProjectStore.getState().discardNovelConfigDraft(projectKey, expectedProjectSession)
 
@@ -117,9 +147,8 @@ export function discardCurrentProjectEditorChanges(
 
 export function discardAllEditorChanges(): void {
   const editorBeforeDiscard = useEditorStore.getState()
-  const dirtyTabIds = new Set(
-    editorBeforeDiscard.tabs.filter(tab => tab.dirty).map(tab => tab.id),
-  )
+  const dirtyTabs = editorBeforeDiscard.tabs.filter(tab => tab.dirty)
+  const dirtyTabIds = new Set(dirtyTabs.map(tab => tab.id))
   const characterLedger = parseProjectEditorDraftLedger<unknown>(
     editorBeforeDiscard.draftLedgers[CHARACTER_DRAFT_TAB.id],
   )
@@ -165,6 +194,12 @@ export function discardAllEditorChanges(): void {
     ...chapterLedger,
     projects: [],
   })
+
+  clearDirtyChapterTabAnnotations(
+    dirtyTabs,
+    currentProjectSession ?? useChapterEphemeralDraftStore.getState().session,
+    true,
+  )
 
   discardDirtyTabs(dirtyTabIds)
 }

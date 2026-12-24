@@ -3,6 +3,7 @@ import type { ProjectData, ProjectSessionContext } from '../../../shared/ipc-cha
 import type { ChapterDeletionResult } from '../../../shared/chapter-deletion'
 import { globalEventBus } from '../../../shared/event-bus'
 import { ipc } from '../../../services/ipc-client'
+import { useChapterEphemeralDraftStore } from '../../../stores/chapter-ephemeral-draft-store'
 import { useDraftStore } from '../../../stores/draft-store'
 import { useEditorStore } from '../../../stores/editor-store'
 import { currentInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
@@ -119,6 +120,7 @@ async function finishCommittedDeletion(
   result: ChapterDeletionResult,
   config: DeletionSurfaceConfig,
 ): Promise<ChapterDeletionResult | null> {
+  useChapterEphemeralDraftStore.getState().clearChapterEphemeralDrafts(projectSession, input.chapterNumber)
   const editor = useEditorStore.getState()
   const tab = editor.tabs.find(candidate =>
     candidate.projectKey === input.projectPath

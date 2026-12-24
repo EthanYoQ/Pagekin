@@ -4,10 +4,9 @@ import { createPortal, flushSync } from 'react-dom'
 import CodeMirror, { ReactCodeMirrorRef, EditorView, ViewUpdate } from '@uiw/react-codemirror'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { languages } from '@codemirror/language-data'
-import { EditorSelection, EditorState, RangeSetBuilder, StateEffect, StateField, type Extension } from '@codemirror/state'
-import { Decoration, type DecorationSet } from '@codemirror/view'
+import { EditorState, type Extension } from '@codemirror/state'
 import { openSearchPanel, closeSearchPanel, search, searchPanelOpen } from '@codemirror/search'
-import { Sparkles, Bold, Check, MessageSquareText, Trash2, X } from 'lucide-react'
+import { Sparkles, Bold, Check, MessageSquareText } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Button } from '../ui/Button'
 import { paragraphIndent } from './paragraph-indent'
@@ -16,7 +15,7 @@ import type { QuoteLine } from './quote-lines'
 import { useThemeStore } from '../../stores/theme-store'
 import type { MainGenerationRunHandle } from '../../services/generation/generation-runtime'
 import { createEditorInlineGeneration } from '../../services/editor-inline-generation'
-import { EDITOR_INLINE_ANNOTATION_MAX_COUNT, EDITOR_INLINE_INSTRUCTION_MAX_LENGTH, editorInlineInsertsAfterSelection, type EditorContextKind, type EditorInlineAnnotation, type EditorInlineContext, type EditorInlineFixedAction, type EditorInlineRequest } from '../../shared/editor-inline-generation'
+import { EDITOR_INLINE_INSTRUCTION_MAX_LENGTH, editorInlineInsertsAfterSelection, type EditorContextKind, type EditorInlineAnnotation, type EditorInlineContext, type EditorInlineFixedAction, type EditorInlineRequest } from '../../shared/editor-inline-generation'
 import { prepareEditorChapterContext } from '../../services/editor-chapter-context'
 import { continuationInsert } from './continuation-insert'
 import { pluralEn } from '../../shared/plural-en'
@@ -27,6 +26,7 @@ import { editorCanContinue } from '../../shared/recovery-actions'
 import { routeModelId } from '../../services/model-routing'
 import { countDraftUnits } from '../../shared/draft-units'
 import { activeInterfaceLocale, currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
+import { normalizeEditorDocText, type ChapterDraftEphemeralTarget } from '../../stores/chapter-ephemeral-draft-store'
 import { useLayoutStore } from '../../stores/layout-store'
 import { useWorkflowStore } from '../../stores/workflow-store'
 import { caughtFailure, displayedErrorMessage, failureText } from '../../i18n/app-errors'
@@ -36,6 +36,8 @@ import { networkFailureText } from '../../services/generation/prompt-budget-fail
 import { getActiveProjectSessionContext, sameProjectSessionContext } from '../../shared/project-session-context'
 import { livePreview, paperHeadFacet, type PaperHead } from './live-preview'
 import InlineAnnotationReview from './InlineAnnotationReview'
+import EditorAnnotationPanel from './EditorAnnotationPanel'
+import { annotationDecorationField, selectInCenter, useEditorAnnotations } from './use-editor-annotations'
 import { commandKeyLabel, isComposing, isTextEntry } from '../stage/shortcut-keys'
 import { FindPanelHandle } from './find-panel'
 import FindPanel from './FindPanel'
@@ -50,7 +52,7 @@ export type CodeMirrorEditorProps = {
   recoveryHandle?: MainGenerationRunHandle
   recoveryNonce?: number
   onGenerationHandle?: (handle: MainGenerationRunHandle) => void
-  onCommitAnnotations?: (before: string, after: string, annotations: EditorInlineAnnotation[]) => Promise<void>
+  onCommitAnnotations?: (before: string, after: string, annotations: EditorInlineAnnotation[]) => Promise<boolean | void>
   editable?: boolean
   draftReadonly?: boolean
   onChange?: (content: string) => void
@@ -68,18 +70,13 @@ export type CodeMirrorEditorProps = {
   onAnnotationsCleared?: () => void
   onAnnotationRevisionChange?: (revision: AnnotationRevision | null) => void
   chapterAnnotations?: boolean
+  annotationPersistenceTarget?: ChapterDraftEphemeralTarget | null
 }
 
 export type AnnotationRevisionPhase = 'preview' | 'review'
 export type AnnotationRevision = { phase: AnnotationRevisionPhase; reveal?: () => void }
 
 type Label = readonly [string, string, string]
-
-function selectInCenter(view: EditorView, from: number, to: number) {
-  const range = EditorSelection.range(from, to)
-  view.dispatch({ selection: range, effects: EditorView.scrollIntoView(range, { y: 'center' }) })
-  view.focus()
-}
 
 function clampBubbleLeft(centerLeft: number, halfWidth: number): number {
   if (!halfWidth) return centerLeft
@@ -138,18 +135,6 @@ const materialsView = (context: EditorInlineContext, threadsLeftOut = 0) => ({ i
   trimmed: (context.materials?.omitted ?? []).flatMap(item => item.reason === 'budget' ? [item.kind] : []), threadsLeftOut })
 const NO_MATERIALS: ReturnType<typeof materialsView> = { insertsAfter: false, trimmed: [], threadsLeftOut: 0 }
 const actionLabel = (action: EditorInlineRequest['action']): Label => action === 'instruct' ? NOTE_LABEL : action === 'batch-instruct' ? BATCH_NOTE_LABEL : AI_ACTIONS.find(item => item.key === action)!.label
-const setAnnotationDecorations = StateEffect.define<DecorationSet>()
-const annotationDecorationField = StateField.define<DecorationSet>({
-  create: () => Decoration.none,
-  update(decorations, transaction) {
-    const mapped = transaction.docChanged ? decorations.map(transaction.changes) : decorations
-    for (const effect of transaction.effects) {
-      if (effect.is(setAnnotationDecorations)) return effect.value
-    }
-    return mapped
-  },
-  provide: field => EditorView.decorations.from(field),
-})
 
 export default function CodeMirrorEditor({
   ref,
@@ -176,30 +161,53 @@ export default function CodeMirrorEditor({
   onAnnotationsCleared,
   onAnnotationRevisionChange,
   chapterAnnotations = false,
+  annotationPersistenceTarget = null,
 }: CodeMirrorEditorProps) {
+  const persistenceTarget = annotationPersistenceTarget ?? null
   const inkThemeName = useThemeStore(s => s.resolvedTheme)
   const uiText = useLocaleStore(s => s.text)
   const findLocale = useLocaleStore(activeInterfaceLocale)
   const [findPanel, setFindPanel] = useState<FindPanelHandle | null>(null)
   const editorRef = useRef<ReactCodeMirrorRef>(null)
 
-  const lastEmittedContentRef = useRef(content)
-  const [editorContent, setEditorContent] = useState(content)
-  const [noteDraft, setNoteDraft] = useState<string | null>(null)
-  const [noteError, setNoteError] = useState<string | null>(null)
-  const [annotations, setAnnotations] = useState<EditorInlineAnnotation[]>([])
+  const normalizedContent = useMemo(() => normalizeEditorDocText(content), [content])
+  const lastEmittedContentRef = useRef(normalizedContent)
+  const [editorContent, setEditorContent] = useState(normalizedContent)
+  const {
+    annotations,
+    noteDraft,
+    setNoteDraft,
+    noteError,
+    setNoteError,
+    submitNote,
+    cancelNote,
+    removeAnnotation,
+    removeAnnotations,
+    clearAnnotations,
+    locateAnnotation,
+    applyAnnotationDecorations,
+    syncAnnotationsOnDocUpdate,
+    syncAnnotationsOnExternalContent,
+  } = useEditorAnnotations({
+    editorRef,
+    content: normalizedContent,
+    persistenceTarget,
+    uiText,
+    onAnnotationAdded,
+    onAnnotationsCleared,
+  })
   const [inlineReview, setInlineReview] = useState<{ before: string; after: string; annotations: EditorInlineAnnotation[]; sessionKey: string; filePath?: string
     client: ReturnType<typeof createEditorInlineGeneration>; candidate: { artifactId: string; textHash: string } } | null>(null)
   const hasEmittedInitialCount = useRef(false)
   const composingRef = useRef(false)
   const pendingExternalContentRef = useRef<string | null>(null)
-  const latestContentPropRef = useRef(content)
+  const latestContentPropRef = useRef(normalizedContent)
   const charCountHandlerRef = useRef(onCharCountChange)
   const charCountTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   useLayoutEffect(() => {
-    latestContentPropRef.current = content
+    latestContentPropRef.current = normalizedContent
     charCountHandlerRef.current = onCharCountChange
-  }, [content, onCharCountChange])
+  }, [normalizedContent, onCharCountChange])
 
   const cancelScheduledCharCount = useCallback(() => {
     if (charCountTimerRef.current !== null) {
@@ -234,32 +242,32 @@ export default function CodeMirrorEditor({
       pendingExternalContentRef.current = null
       if (pending !== latestContentPropRef.current) return
       lastEmittedContentRef.current = pending
-      setAnnotations([])
+      syncAnnotationsOnExternalContent(pending)
       setNoteDraft(null)
       setEditorContent(pending)
       scheduleCharCount(pending)
     })
-  }, [scheduleCharCount])
+  }, [scheduleCharCount, setNoteDraft, syncAnnotationsOnExternalContent])
 
   useEffect(() => {
     if (!hasEmittedInitialCount.current) {
-      scheduleCharCount(content)
+      scheduleCharCount(normalizedContent)
       hasEmittedInitialCount.current = true
     }
 
-    if (content !== lastEmittedContentRef.current) {
+    if (normalizedContent !== lastEmittedContentRef.current) {
       if (composingRef.current) {
-        pendingExternalContentRef.current = content
+        pendingExternalContentRef.current = normalizedContent
         return
       }
       pendingExternalContentRef.current = null
-      lastEmittedContentRef.current = content
-      setAnnotations([])
+      lastEmittedContentRef.current = normalizedContent
+      syncAnnotationsOnExternalContent(normalizedContent)
       setNoteDraft(null)
-      setEditorContent(content)
-      scheduleCharCount(content)
+      setEditorContent(normalizedContent)
+      scheduleCharCount(normalizedContent)
     }
-  }, [content, scheduleCharCount])
+  }, [normalizedContent, scheduleCharCount, setNoteDraft, syncAnnotationsOnExternalContent])
 
   const [bubbleOpen, setBubbleOpen] = useState(false)
   const [bubblePos, setBubblePos] = useState<BubblePosition>({ top: 0, left: 0, inView: false })
@@ -394,12 +402,6 @@ export default function CodeMirrorEditor({
     onAnnotationRevisionChange?.({ phase: annotationRevision, ...(previewHidden ? { reveal: revealPreview } : {}) })
     return () => onAnnotationRevisionChange?.(null)
   }, [onAnnotationRevisionChange, annotationRevision, previewHidden, revealPreview])
-  const annotated = annotations.length > 0
-  const wasAnnotated = useRef(false)
-  useEffect(() => {
-    if (wasAnnotated.current && !annotated) onAnnotationsCleared?.()
-    wasAnnotated.current = annotated
-  }, [annotated, onAnnotationsCleared])
 
   useEffect(() => () => {
     inlineRef.current?.detach()
@@ -420,13 +422,13 @@ export default function CodeMirrorEditor({
       const changedByAuthor = newText !== lastEmittedContentRef.current
       lastEmittedContentRef.current = newText
       if (changedByAuthor) {
-        setAnnotations(current => current.length === 0 ? current : current.flatMap(annotation => {
-          const from = v.changes.mapPos(annotation.from, 1)
-          const to = v.changes.mapPos(annotation.to, -1)
-          return to > from ? [{ ...annotation, from, to, selectedText: newText.slice(from, to) }] : []
-        }))
+        syncAnnotationsOnDocUpdate(v, newText)
         onChange?.(newText)
         scheduleCharCount(newText)
+      } else {
+        queueMicrotask(() => {
+          if (editorRef.current?.view === v.view) applyAnnotationDecorations(v.view)
+        })
       }
     }
 
@@ -441,7 +443,7 @@ export default function CodeMirrorEditor({
         }
       }
     }
-  }, [onChange, scheduleCharCount, aiResult])
+  }, [applyAnnotationDecorations, onChange, scheduleCharCount, aiResult, setNoteDraft, syncAnnotationsOnDocUpdate])
 
   useEffect(() => {
     if (!bubbleOpen || !selectionRange || !editorRef.current?.view) return;
@@ -556,15 +558,6 @@ export default function CodeMirrorEditor({
     () => paperHeadTitle === null ? null : { title: paperHeadTitle, subtitle: paperHeadSubtitle },
     [paperHeadTitle, paperHeadSubtitle],
   )
-  useEffect(() => {
-    const view = editorRef.current?.view
-    if (!view) return
-    const builder = new RangeSetBuilder<Decoration>()
-    for (const annotation of annotations) {
-      builder.add(annotation.from, annotation.to, Decoration.mark({ class: 'cm-editor-annotation', attributes: { title: annotation.instruction } }))
-    }
-    view.dispatch({ effects: setAnnotationDecorations.of(builder.finish()) })
-  }, [annotations])
 
   const extensions = useMemo(() => {
     const exts: Extension[] = [
@@ -726,56 +719,14 @@ export default function CodeMirrorEditor({
       view.dispatch({
         changes: target.insertsAfter ? continuationInsert(target.documentText, target.to, aiResult, mode === 'prose') : { from: target.from, to: target.to, insert: aiResult }
       })
-      if (target.action === 'batch-instruct') setAnnotations([])
+      if (target.action === 'batch-instruct') {
+        if (target.annotations) removeAnnotations(target.annotations.map(annotation => annotation.id))
+        else clearAnnotations()
+      }
     }
     aiTargetRef.current = null
     setAiResult(null)
     setBubbleOpen(false)
-  }
-
-  const submitNote = () => {
-    const instruction = noteDraft ?? ''
-    const view = editorRef.current?.view
-    if (!instruction.trim() || !selectionRange || !view) return
-    if (annotations.length >= EDITOR_INLINE_ANNOTATION_MAX_COUNT) {
-      setNoteError(uiText(`最多保留 ${EDITOR_INLINE_ANNOTATION_MAX_COUNT} 条批注`, `You can keep up to ${EDITOR_INLINE_ANNOTATION_MAX_COUNT} annotations.`, `注釈は${EDITOR_INLINE_ANNOTATION_MAX_COUNT}件まで保持できます。`))
-      return
-    }
-    if (annotations.some(annotation => selectionRange.from < annotation.to && selectionRange.to > annotation.from)) {
-      setNoteError(uiText('这段正文与已有批注重叠，请先删除重叠批注', 'This passage overlaps an existing annotation. Remove the overlapping annotation first.', 'この箇所にはすでに注釈があります。重なる注釈を先に削除してください。'))
-      return
-    }
-    const annotation: EditorInlineAnnotation = {
-      id: crypto.randomUUID(),
-      ...selectionRange,
-      selectedText: view.state.sliceDoc(selectionRange.from, selectionRange.to),
-      instruction,
-    }
-    setAnnotations([...annotations, annotation].sort((a, b) => a.from - b.from || a.to - b.to))
-    setNoteDraft(null)
-    setNoteError(null)
-    setBubbleOpen(false)
-    onAnnotationAdded?.(annotations.length === 0)
-    view.contentDOM.focus({ preventScroll: true })
-  }
-
-  const cancelNote = () => {
-    setNoteDraft(null)
-    setNoteError(null)
-    editorRef.current?.view?.focus()
-  }
-
-  const removeAnnotation = (id: string) => {
-    setAnnotations(annotations.filter(annotation => annotation.id !== id))
-  }
-
-  const clearAnnotations = () => {
-    setAnnotations([])
-  }
-
-  const locateAnnotation = (annotation: EditorInlineAnnotation) => {
-    const view = editorRef.current?.view
-    if (view) selectInCenter(view, annotation.from, annotation.to)
   }
 
   useImperativeHandle(ref, () => ({
@@ -799,7 +750,7 @@ export default function CodeMirrorEditor({
       const view = editorRef.current?.view
       if (view) openSearchPanel(view)
     },
-  }), [])
+  }), [setNoteDraft])
 
   const handleBatchRevision = () => {
     const view = editorRef.current?.view
@@ -834,32 +785,17 @@ export default function CodeMirrorEditor({
     completionKeymap: mode !== 'prose',
   }), [mode])
 
-  const panelTitle = chapterAnnotations ? uiText('本章批注', 'Chapter annotations', 'この章の注釈') : uiText('批注', 'Annotations', '注釈')
   const annotationPanel = editable && !annotationRevision && !(aiResult !== null && bubbleInSight) && annotations.length > 0 ? (
-    <aside role="region" className="paper-ink cm-annotations" data-theme={inkThemeName} aria-label={panelTitle}>
-      <div className="cm-annotations-head">
-        <div className="cm-selbar-title">
-          <MessageSquareText size={13} aria-hidden="true" />
-          {panelTitle} · {annotations.length}
-        </div>
-        <Button variant="text" size="sm" onClick={clearAnnotations}><Trash2 size={13} aria-hidden="true" />{uiText('清空', 'Clear', 'すべて消去')}</Button>
-      </div>
-      <div className="cm-annotations-list">
-        {annotations.map((annotation, index) => (
-          <article className="cm-annotation" key={annotation.id}>
-            <button type="button" className="cm-annotation-quote" onClick={() => locateAnnotation(annotation)} aria-label={uiText(`定位批注 ${index + 1}`, `Locate annotation ${index + 1}`, `注釈${index + 1}の位置に移動`)}>
-              {annotation.selectedText}
-            </button>
-            <p>{annotation.instruction}</p>
-            <Button variant="icon" size="sm" aria-label={uiText(`删除批注 ${index + 1}`, `Delete annotation ${index + 1}`, `注釈${index + 1}を削除`)} onClick={() => removeAnnotation(annotation.id)}><X size={14} aria-hidden="true" /></Button>
-          </article>
-        ))}
-      </div>
-      <div className="cm-annotations-foot">
-        <span>{uiText('批注只在本次编辑中保留，离开或关闭后清除', 'Annotations last for this editing session and clear when you leave or close.', '注釈は今回の編集でのみ保持されます。画面を離れるか閉じると消去されます。')}</span>
-        <Button variant="primary" size="sm" onClick={handleBatchRevision}><Sparkles size={13} aria-hidden="true" />{uiText(`统一修改（${annotations.length}）`, `Revise all (${annotations.length})`, `一括修正（${annotations.length}件）`)}</Button>
-      </div>
-    </aside>
+    <EditorAnnotationPanel
+      themeName={inkThemeName}
+      chapterAnnotations={chapterAnnotations}
+      persisted={Boolean(persistenceTarget)}
+      annotations={annotations}
+      onClear={clearAnnotations}
+      onLocate={locateAnnotation}
+      onRemove={removeAnnotation}
+      onBatchRevision={handleBatchRevision}
+    />
   ) : null
   const panelBeside = Boolean(annotationPanel && annotationSlot === undefined && !fitContent)
 
@@ -900,6 +836,7 @@ export default function CodeMirrorEditor({
             readOnly={!editable}
             editable={editable}
             basicSetup={cmBasicSetup}
+            onCreateEditor={view => applyAnnotationDecorations(view, annotations)}
             onUpdate={handleUpdate}
           />
         </div>
@@ -915,8 +852,10 @@ export default function CodeMirrorEditor({
           if (!editableRef.current) throw new Error('DRAFT_NOT_EDITABLE')
           if (!run || run.sourceStatus !== 'current' || run.view.status === 'cancelled'
             || !(run.view.candidates ?? run.view.artifacts).some(candidate => candidate.artifactId === inlineReview.candidate.artifactId && candidate.textHash === inlineReview.candidate.textHash && candidate.text === inlineReview.after && candidate.status === 'completed' && candidate.compositionEligible === true)) throw new Error('SOURCE_DRAFT_CHANGED')
-          await onCommitAnnotations(inlineReview.before, after, inlineReview.annotations)
-          setAnnotations([]); setInlineReview(null)
+          const submittedIds = inlineReview.annotations.map(annotation => annotation.id)
+          const committed = await onCommitAnnotations(inlineReview.before, after, inlineReview.annotations)
+          if (committed !== false) removeAnnotations(submittedIds)
+          setInlineReview(null)
         }} />}
       {bubbleOpen && (editable || aiResult !== null) && bubblePos.top !== 0 && (
         <div
@@ -969,7 +908,7 @@ export default function CodeMirrorEditor({
               </div>
             </div>
           ) : noteDraft !== null ? (
-            <form className="cm-selbar-note" onSubmit={(e) => { e.preventDefault(); submitNote() }}>
+            <form className="cm-selbar-note" onSubmit={(e) => { e.preventDefault(); submitNote(selectionRange, () => setBubbleOpen(false)) }}>
               <div className="cm-selbar-title">
                 <MessageSquareText size={13} aria-hidden="true" />
                 {uiText(...ANNOTATE_LABEL)}
@@ -986,7 +925,7 @@ export default function CodeMirrorEditor({
                 onKeyDown={(e) => {
                   if (isComposing(e.nativeEvent)) return
                   if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelNote() }
-                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.stopPropagation(); submitNote() }
+                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.stopPropagation(); submitNote(selectionRange, () => setBubbleOpen(false)) }
                 }}
               />
               {noteError && <p className="cm-selbar-error" role="alert">{noteError}</p>}

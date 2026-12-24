@@ -1,4 +1,5 @@
 import { ipc } from './ipc-client'
+import { useChapterEphemeralDraftStore } from '../stores/chapter-ephemeral-draft-store'
 import { useCharacterStore } from '../stores/character-store'
 import { useDraftStore } from '../stores/draft-store'
 import { useEditorStore, type EditorTab } from '../stores/editor-store'
@@ -158,6 +159,7 @@ export async function clearProjectData(
 
   if (normalized.generatedText) {
     useDraftStore.getState().reset()
+    useChapterEphemeralDraftStore.getState().clearProjectEphemeralDrafts(projectSession)
     globalEventBus.emit('CHAPTER_DELETION_UPDATED', { projectPath, projectSession })
   }
   if (normalized.creativeFields) {

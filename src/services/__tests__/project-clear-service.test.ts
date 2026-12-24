@@ -2,6 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 
 import { clearProjectData } from '../project-clear-service'
 import { ipc } from '../ipc-client'
+import {
+  makeChapterDraftEphemeralTarget,
+  useChapterEphemeralDraftStore,
+} from '../../stores/chapter-ephemeral-draft-store'
 import { useDraftStore } from '../../stores/draft-store'
 import { useEditorStore } from '../../stores/editor-store'
 import { useLocaleStore } from '../../stores/locale-store'
@@ -112,6 +116,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  useChapterEphemeralDraftStore.getState().clearAllEphemeralDrafts()
   setActiveProjectSessionContext(null)
 })
 
@@ -346,4 +351,17 @@ it('preserves planning recovery tabs when clearing saved blueprints', async () =
   ], draftLedgers: {}, closeTab } as never)
   await clearProjectData({ blueprints: true }, projectSession)
   expect(closeTab).toHaveBeenCalledExactlyOnceWith('saved')
+})
+
+it('clears ephemeral chapter drafts when generatedText is cleared, and keeps them when only creativeFields are cleared', async () => {
+  const store = useChapterEphemeralDraftStore.getState()
+  store.syncSession(projectSession)
+  const target = makeChapterDraftEphemeralTarget(projectSession, 3, 101)!
+  store.setInlineAnnotations(target, [{ id: 'ann-1', from: 0, to: 4, selectedText: '正文片段', instruction: '放慢节奏' }])
+
+  await clearProjectData({ creativeFields: true, blueprints: false, generatedText: false }, projectSession)
+  expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target)).toHaveLength(1)
+
+  await clearProjectData({ generatedText: true }, projectSession)
+  expect(useChapterEphemeralDraftStore.getState().byDraft).toEqual({})
 })
