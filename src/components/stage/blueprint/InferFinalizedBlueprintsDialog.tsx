@@ -1,5 +1,6 @@
 import { RotateCcw, Sparkles, TriangleAlert } from 'lucide-react'
 import { useDraftUnits } from '../../../hooks/useDraftUnits'
+import { FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE } from '../../../shared/finalized-blueprint-inference'
 import { pluralEn } from '../../../shared/plural-en'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { Button } from '../../ui/Button'
@@ -38,7 +39,7 @@ export default function InferFinalizedBlueprintsDialog({
 }: {
   inference: FinalizedBlueprintInferenceController
 }) {
-  const locale = useLocaleStore(state => state.locale)
+  const interfaceLocale = useLocaleStore(state => state.interfaceLocale)
   const text = useLocaleStore(state => state.text)
   const draftUnits = useDraftUnits()
   const {
@@ -144,7 +145,7 @@ export default function InferFinalizedBlueprintsDialog({
                   {text('待补章节', 'Missing chapters', '対象となる章')}
                 </span>
                 <strong className="stage-bp-infer-value">
-                  {formatChapterNumberSummary(chapterNumbers, locale)}
+                  {formatChapterNumberSummary(chapterNumbers, interfaceLocale)}
                 </strong>
               </div>
               <div className="stage-bp-infer-stat">
@@ -161,14 +162,14 @@ export default function InferFinalizedBlueprintsDialog({
                 <span className="stage-bp-infer-sub">
                   {planningModelName
                     ? text(
-                        `按「${planningModelName}」上限动态分批，每批最多 3 章`,
-                        `Sized to "${planningModelName}", up to 3 chapters per batch`,
-                        `「${planningModelName}」の上限に合わせて最大3章ずつ分割`,
+                        `按「${planningModelName}」上限动态分批，每批最多 ${FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE} 章`,
+                        `Sized to "${planningModelName}", up to ${FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE} ${pluralEn(FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE, 'chapter')} per batch`,
+                        `「${planningModelName}」の上限に合わせて最大${FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE}章ずつ分割`,
                       )
                     : text(
-                        '按规划模型上限动态分批，每批最多 3 章',
-                        'Sized to the planning model, up to 3 chapters per batch',
-                        '計画モデルの上限に合わせて最大3章ずつ分割',
+                        `按规划模型上限动态分批，每批最多 ${FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE} 章`,
+                        `Sized to the planning model, up to ${FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE} ${pluralEn(FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE, 'chapter')} per batch`,
+                        `計画モデルの上限に合わせて最大${FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE}章ずつ分割`,
                       )}
                 </span>
               </div>

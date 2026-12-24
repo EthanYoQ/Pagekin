@@ -1,7 +1,7 @@
 import type { ProjectCoreData } from '../../../electron/repositories/project-core-repository'
 import { authorError } from '../../i18n/app-errors'
-import { errorLocaleForRun, selectCopy } from '../../i18n/core'
-import type { Locale } from '../../i18n/types'
+import { copyLocale, errorLocaleForRun, selectCopy } from '../../i18n/core'
+import type { InterfaceLocale } from '../../i18n/types'
 import { note } from '../../shared/failure'
 import {
   FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE,
@@ -112,8 +112,9 @@ function buildProjectCoreSummary(
 export function createFinalizedBlueprintInferenceWorkflow(
   expectedProjectPath: string,
   sourceProjectSession: ProjectSessionContext,
-  frozenUiLocale: Locale = useLocaleStore.getState().locale,
+  frozenUiLocale: InterfaceLocale = useLocaleStore.getState().interfaceLocale,
 ): WorkflowDefinition {
+  const runCopyLocale = copyLocale(frozenUiLocale)
   const projectAtStart = useProjectStore.getState().currentProject
   const currentProjectSession = projectSessionContextFromProject(projectAtStart)
   if (
@@ -122,7 +123,7 @@ export function createFinalizedBlueprintInferenceWorkflow(
     || !sameProjectPathKey(projectAtStart.path, expectedProjectPath)
     || !sameProjectSessionContext(sourceProjectSession, currentProjectSession)
   ) {
-    throw authorError(errorLocaleForRun(frozenUiLocale, currentInterfaceLocale()), {
+    throw authorError(errorLocaleForRun(runCopyLocale, currentInterfaceLocale()), {
       note: PROJECT_SWITCHED_BEFORE_START_NOTE,
     })
   }
@@ -131,7 +132,7 @@ export function createFinalizedBlueprintInferenceWorkflow(
 
   return {
     type: 'finalized_blueprint_inference',
-    uiLocale: frozenUiLocale,
+    uiLocale: runCopyLocale,
     title: text(
       '为缺蓝图的定稿章反推蓝图',
       'Infer blueprints for finalized chapters without one',

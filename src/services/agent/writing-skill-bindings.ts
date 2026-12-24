@@ -186,23 +186,25 @@ export function diagnoseStageBinding(
   if (evaluation.status !== 'missing') return evaluation
   const parsed = parseWritingSkillId(boundId)
   if (parsed && parsed.source !== 'builtin') {
-    const invalidDirectoryMatches = skills.filter(
-      candidate => candidate.source === parsed.source
-        && !isValidWritingSkillDirectoryName(candidate.directoryName)
-        && candidate.metadata.name === parsed.name,
+    const invalidDirectoryCandidates = skills.filter(
+      candidate => candidate.source === parsed.source && !isValidWritingSkillDirectoryName(candidate.directoryName),
     )
-    if (invalidDirectoryMatches.length === 1) {
-      const skill = invalidDirectoryMatches[0]
+    const legacy = resolveUniqueLegacyFrontmatterMatch(
+      invalidDirectoryCandidates,
+      candidate => candidate.metadata.name,
+      parsed.name,
+    )
+    if (legacy.status === 'matched') {
       return {
         status: 'incompatible',
         boundId,
-        skill,
-        reasons: writingSkillCompatibilityReasons(skill, writingLanguage),
+        skill: legacy.item,
+        reasons: writingSkillCompatibilityReasons(legacy.item, writingLanguage),
         resolvedViaLegacyFrontmatter: true,
       }
     }
-    if (invalidDirectoryMatches.length > 1) {
-      return { status: 'ambiguous', boundId, candidates: invalidDirectoryMatches }
+    if (legacy.status === 'ambiguous') {
+      return { status: 'ambiguous', boundId, candidates: legacy.matches }
     }
   }
   return evaluation
