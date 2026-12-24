@@ -5,7 +5,7 @@ import type { FinalizedCharacterArtifact } from '../../src/shared/finalized-char
 import type { MainGenerationRunHandle } from '../../src/services/generation/generation-runtime'
 import type { GenerationTask } from '../../src/services/generation/generation-harness'
 import { GenerationRunRepository, textHash, type DurableGenerationRun } from '../repositories/generation-run-repository'
-import { runIndexOf } from '../repositories/generation-run-index'
+import { inNonceChain, runIndexOf } from '../repositories/generation-run-index'
 import { finalizationSlotClick, finalizationSlotKey, readFinalizationGenerationContext, finalizationNotesBaseline } from './finalization-generation-source'
 import { isFinalizedProposalOutdated } from '../repositories/finalized-character-state-helpers'
 import { SummaryRepository } from '../repositories/summary-repository'
@@ -29,25 +29,52 @@ function notesGeneratedAlongReopenChain(db: Database.Database, draftId: number, 
   return undefined
 }
 interface SavedEffect { version: 1; artifact: FinalizedCharacterArtifact; contextHash: string; receipt: FinalizationGenerationEffect; receiptHash: string }
+export interface FinalizationSlotInspection {
+  latest?: DurableGenerationRun
+  latestInForce?: DurableGenerationRun
+  latestNonRefresh?: DurableGenerationRun
+  latestPendingRefresh?: DurableGenerationRun
+}
 export class FinalizationGeneration {
   constructor(private readonly db: Database.Database, private readonly runs: GenerationRunRepository, private readonly projectId: string, private readonly characters: CharacterProposalService,
     private readonly transferOrigin: () => string | undefined = () => undefined) {}
-  find(slot: FinalizationGenerationSlot): DurableGenerationRun | undefined {
+  inspect(slot: FinalizationGenerationSlot): FinalizationSlotInspection {
     const key = finalizationSlotKey(slot), nonce = `finalization:${key}`
-    if (this.runs.sealedClaims(click => click.projectId === this.projectId && (click.uiActionNonce === nonce || click.uiActionNonce.startsWith(`${nonce}:retry:`)))) throw new Error('GENERATION_LEDGER_UNREADABLE')
+    if (this.runs.sealedClaims(click => click.projectId === this.projectId && inNonceChain(nonce)(click))) throw new Error('GENERATION_LEDGER_UNREADABLE')
     const slotClick = finalizationSlotClick(slot)
     const { hits, unidentified } = runIndexOf(this.db).lookup(click => click.projectId === this.projectId && slotClick(click))
     if (unidentified.some(entry => this.runs.get(entry.runId).binding.sourceManifest?.finalizationGenerationSlotKey === key))
       throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')
-    let previous: DurableGenerationRun | undefined
+    let latest: DurableGenerationRun | undefined
+    let latestInForce: DurableGenerationRun | undefined
+    let latestNonRefresh: DurableGenerationRun | undefined
     for (const entry of hits) {
       const run = this.runs.get(entry.runId)
-      if (!isDeepStrictEqual(readFinalizationGenerationContext(run).slot, slot)
-        || previous && (this.effectInForce(previous) || entry.click!.uiActionNonce !== `finalization:${key}:retry:${previous.runId}`))
+      const context = readFinalizationGenerationContext(run)
+      if (!isDeepStrictEqual(context.slot, slot)) throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')
+      const uiNonce = entry.click!.uiActionNonce
+      const isRefresh = context.refreshMode === true
+      if (!latest) {
+        const validFirst = isRefresh ? uiNonce === `${nonce}:refresh` : uiNonce === nonce
+        if (!validFirst) throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')
+      } else if (uiNonce === `${nonce}:refresh:${latest.runId}`) {
+        if (!isRefresh || !this.sealedEffect(latest)) throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')
+      } else if (uiNonce === `${nonce}:retry:${latest.runId}`) {
+        if (this.effectInForce(latest)) throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')
+      } else {
         throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')
-      previous = run
+      }
+      latest = run
+      if (!isRefresh) latestNonRefresh = run
+      if (this.effectInForce(run)) latestInForce = run
     }
-    return previous
+    const latestPendingRefresh = latest && readFinalizationGenerationContext(latest).refreshMode === true && !this.effectInForce(latest)
+      ? latest
+      : undefined
+    return { latest, latestInForce, latestNonRefresh, latestPendingRefresh }
+  }
+  find(slot: FinalizationGenerationSlot): DurableGenerationRun | undefined {
+    return this.inspect(slot).latest
   }
   retryable(run: DurableGenerationRun): boolean {
     if (this.effectInForce(run)) return false
@@ -87,7 +114,7 @@ export class FinalizationGeneration {
         : sealed
     }
     if (sealed.stepKey === 'character_cards' && sealed.proposalBatchId) {
-      const batch = this.characters.read(sealed.proposalBatchId)
+      const batch = this.characters.readSealed(sealed.proposalBatchId)
       if (batch.status === 'pending-approval'
         && isFinalizedProposalOutdated(this.db, context.slot.source.draftId, context.identity.projectionGeneration)) {
         return undefined
@@ -95,7 +122,7 @@ export class FinalizationGeneration {
     }
     return sealed
   }
-  private sealedEffect(run: DurableGenerationRun): FinalizationGenerationEffect | undefined {
+  sealedEffect(run: DurableGenerationRun): FinalizationGenerationEffect | undefined {
     const context = readFinalizationGenerationContext(run)
     const rows = this.db.prepare('SELECT attempt_id,usage_receipt_json FROM generation_attempts WHERE run_id=? ORDER BY rowid').all(run.runId) as { attempt_id: string; usage_receipt_json: string }[]
     const effects = rows.map(row => ({ attemptId: row.attempt_id, effect: JSON.parse(row.usage_receipt_json).finalizationEffect as SavedEffect | undefined })).filter(item => !!item.effect)
@@ -109,7 +136,7 @@ export class FinalizationGeneration {
       const proof = proveFinalizedCharacterGeneration(this.db, this.runs, this.projectId,
         { projectId: this.projectId, epoch: run.binding.epoch, rootActionId: run.rootActionId, runId: run.runId }, saved.artifact)
       if (saved.receipt.proposalBatchId) {
-        const batch = this.characters.read(saved.receipt.proposalBatchId)
+        const batch = this.characters.readSealed(saved.receipt.proposalBatchId)
         if (!isDeepStrictEqual(batch.source, { kind: 'finalized-generation', handle: proof.sourceHandle, artifact: saved.artifact })) throw new Error('GENERATION_FINALIZATION_EFFECT_INVALID')
       }
     }
@@ -139,15 +166,33 @@ export class FinalizationGeneration {
         const notesLastGenerated = notesGeneratedAlongReopenChain(this.db, source.draftId, source.chapterNumber)
         const blueprintNotes = context.notesBaseline.blueprint.notes
         const authorEditedBlueprintNotes = notesLastGenerated !== undefined && blueprintNotes.trim() !== '' && blueprintNotes !== notesLastGenerated
-        SummaryRepository.saveFinalizedContinuity({ draftId: source.draftId, chapterNumber: source.chapterNumber, source, chapterNotes, facts, projectionGeneration: context.identity.projectionGeneration }, this.db)
+        if (context.refreshMode) {
+          SummaryRepository.refreshFinalizedContinuity({ draftId: source.draftId, chapterNumber: source.chapterNumber, source, chapterNotes, facts, projectionGeneration: context.identity.projectionGeneration }, this.db)
+        } else {
+          SummaryRepository.saveFinalizedContinuity({ draftId: source.draftId, chapterNumber: source.chapterNumber, source, chapterNotes, facts, projectionGeneration: context.identity.projectionGeneration }, this.db)
+        }
         const blueprintUpdated = !authorEditedBlueprintNotes && BlueprintRepository.updateNotes(source.chapterNumber, chapterNotes, this.db)
         receipt = { success: true, stepKey: 'chapter_notes', chapterNotes, factCount: facts.length, blueprintUpdated }
       } else {
         const characterProof = proveFinalizedCharacterGeneration(this.db, this.runs, this.projectId, handle, reference)
-        const applied = SummaryRepository.commitFinalizedCharacterStates(characterProof.context, characterProof.response, this.db, this.transferOrigin())
-        const batch = characterProof.response.unresolved.some(item => item.displayName.trim())
-          ? characters.stage({ kind: 'finalized-generation', handle: characterProof.currentHandle, artifact: reference }) : undefined
-        receipt = { success: true, stepKey: 'character_cards', ...applied, unresolved: structuredClone(characterProof.response.unresolved), ...(batch ? { proposalBatchId: batch.proposalBatchId } : {}) }
+        if (context.refreshMode) {
+          const applied = SummaryRepository.commitRefreshedFinalizedCharacterStates(
+            characterProof.context,
+            characterProof.response,
+            this.db,
+            this.transferOrigin(),
+            `${run.runId}:${proof.attemptId}`,
+          )
+          characters.cancelPendingFinalizedForSource(context.slot.source.finalizationId)
+          const batch = characterProof.response.unresolved.some(item => item.displayName.trim())
+            ? characters.stage({ kind: 'finalized-generation', handle: characterProof.currentHandle, artifact: reference }) : undefined
+          receipt = { success: true, stepKey: 'character_cards', ...applied, unresolved: structuredClone(characterProof.response.unresolved), ...(batch ? { proposalBatchId: batch.proposalBatchId } : {}) }
+        } else {
+          const applied = SummaryRepository.commitFinalizedCharacterStates(characterProof.context, characterProof.response, this.db, this.transferOrigin())
+          const batch = characterProof.response.unresolved.some(item => item.displayName.trim())
+            ? characters.stage({ kind: 'finalized-generation', handle: characterProof.currentHandle, artifact: reference }) : undefined
+          receipt = { success: true, stepKey: 'character_cards', ...applied, unresolved: structuredClone(characterProof.response.unresolved), ...(batch ? { proposalBatchId: batch.proposalBatchId } : {}) }
+        }
       }
       const effect: SavedEffect = { version: 1, artifact: structuredClone(reference), contextHash: textHash(JSON.stringify(context)), receipt, receiptHash: textHash(JSON.stringify(receipt)) }
       this.db.prepare('UPDATE generation_attempts SET usage_receipt_json=? WHERE attempt_id=?').run(JSON.stringify({ ...usage, finalizationEffect: effect }), proof.attemptId)

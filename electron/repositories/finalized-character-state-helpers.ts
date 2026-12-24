@@ -23,6 +23,7 @@ export interface FinalizedCharacterSnapshot {
   source: FinalizedSourceIdentity
   identityRevision: number
   characters: Array<FinalizedCharacterReference & { aliases: string[] }>
+  preservedCharacterRefs?: FinalizedCharacterReference[]
 }
 
 export interface CharacterStateCandidateRow {
@@ -96,7 +97,10 @@ export function readFrozenCharacterSnapshot(
     || !Number.isSafeInteger(snapshot.identityRevision) || snapshot.identityRevision < 0 || !Array.isArray(snapshot.characters)
     || new Set(snapshot.characters.map(item => item.characterId)).size !== snapshot.characters.length
     || snapshot.characters.some(item => !item.characterId || typeof item.displayNameSnapshot !== 'string' || !Array.isArray(item.aliases)
-      || item.aliases.some(alias => typeof alias !== 'string'))) throw new Error('FINALIZED_CHARACTER_SNAPSHOT_INVALID')
+      || item.aliases.some(alias => typeof alias !== 'string'))
+    || snapshot.preservedCharacterRefs !== undefined && (!Array.isArray(snapshot.preservedCharacterRefs)
+      || snapshot.preservedCharacterRefs.some(item => !item || typeof item.characterId !== 'string' || !item.characterId.trim()
+        || typeof item.displayNameSnapshot !== 'string' || !item.displayNameSnapshot.trim()))) throw new Error('FINALIZED_CHARACTER_SNAPSHOT_INVALID')
   return snapshot
 }
 

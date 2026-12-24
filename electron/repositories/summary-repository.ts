@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type BetterSqlite3 from 'better-sqlite3'
 import { getProjectDb } from '../database'
+import { isDeathState, writesCausedDeath } from '../../src/shared/character-death-state'
 import type {
   FinalizedAuthorRelation,
   FinalizedCharacterStateCandidate,
@@ -29,12 +31,12 @@ import {
   characterRosterIdentityKey,
   type CharacterStateTextField,
 } from '../../src/shared/character-roster'
-import { derivedRelationRuns, latestNodesBefore, type CharacterRelationNode, type ContinuityNode, type DerivedRelationRun } from '../../src/shared/character-continuity'
+import { derivedRelationRuns, latestNodesBefore, supersedesNode, type CharacterRelationNode, type CharacterStateNode, type ContinuityNode, type DerivedRelationRun } from '../../src/shared/character-continuity'
 import { parseFinalizedCharacterStateResponse } from '../../src/shared/finalized-continuity'
 import { hasCharacterIdentitySchema } from './character-repository'
 import { commitCharacterIdentities, refreshCharacterIdentityProjection, refreshCharacterStateProjection } from './character-roster-repository'
-import { appendDerivedRelationNode, deleteCharacterRelationship, derivedRelationSeries, readCharacterContinuityNodes, readCharacterStateNodes, readContinuityNodesWithCurrentNames, updateCharacterStateMeta, writeCharacterStateField } from './character-continuity-repository'
-import { filterCurrentContinuityNodes } from './derived-continuity-trust'
+import { CHARACTER_STATE_COLUMNS, appendDerivedCharacterStateNode, appendDerivedRelationNode, deleteCharacterRelationship, deleteDerivedContinuityForFinalization, derivedRelationSeries, readCharacterContinuityNodes, readCharacterStateNodes, readContinuityNodesWithCurrentNames, setCharacterStateColumnsAndMeta, updateCharacterStateMeta, writeCharacterStateField } from './character-continuity-repository'
+import { filterCurrentContinuityNodes, isDerivedGenerationCurrent, parseContinuityEpochGeneration, readGenerationTrustContext } from './derived-continuity-trust'
 import {
   activeCharacterRow,
   buildFinalizedCharacterStateCandidate,
@@ -42,6 +44,7 @@ import {
   evaluateFinalizedFieldPatch,
   FINALIZED_CHARACTER_SNAPSHOT_KIND,
   hasUniqueFrozenDisplayName,
+  isAuthoritativeSource,
   readFinalizedNotesStatus,
   readFinalizedSourceFromDb,
   readFrozenCharacterSnapshot,
@@ -51,6 +54,7 @@ import {
   type CharacterStateCandidateRow,
   type FinalizedCharacterSnapshot,
 } from './finalized-character-state-helpers'
+import type { CharacterFieldSnapshot, DerivedSourceOrder } from '../../src/shared/character-identity'
 import type { ProjectEpoch } from '../../src/shared/source-ref'
 import { RECEIPTED_DRAFT_STATUS_SQL } from '../../src/shared/draft-status'
 
@@ -509,9 +513,215 @@ export function invalidateContinuityProjectionFrom(
   `).run(chapterNumber, chapterNumber)
 }
 
+function writeFrozenCharacterSnapshot(db: BetterSqlite3.Database, snapshot: FinalizedCharacterSnapshot): void {
+  const normalized: FinalizedCharacterSnapshot = {
+    kind: FINALIZED_CHARACTER_SNAPSHOT_KIND,
+    source: structuredClone(snapshot.source),
+    identityRevision: snapshot.identityRevision,
+    characters: structuredClone(snapshot.characters),
+    ...(snapshot.preservedCharacterRefs?.length ? { preservedCharacterRefs: structuredClone(snapshot.preservedCharacterRefs) } : {}),
+  }
+  const raw = JSON.stringify(normalized)
+  const proposalId = `fcs:${snapshot.source.finalizationId}`
+  const updated = db.prepare('UPDATE character_identity_proposals SET source_hash=?,raw_value=? WHERE proposal_id=?')
+    .run(sha256(raw), raw, proposalId)
+  if (updated.changes === 0) {
+    db.prepare('INSERT INTO character_identity_proposals(proposal_id,source_key,source_hash,raw_value,candidate_ids_json) VALUES(?,?,?,?,?)')
+      .run(proposalId, FINALIZED_CHARACTER_SNAPSHOT_KIND, sha256(raw), raw, '[]')
+  }
+}
+
+function dedupeCharacterRefs(refs: readonly FinalizedCharacterReference[]): FinalizedCharacterReference[] {
+  const byKey = new Map<string, FinalizedCharacterReference>()
+  for (const ref of refs) {
+    byKey.set(`${ref.characterId}\0${ref.displayNameSnapshot}`, {
+      characterId: ref.characterId,
+      displayNameSnapshot: ref.displayNameSnapshot,
+    })
+  }
+  return [...byKey.values()].sort((left, right) =>
+    left.characterId.localeCompare(right.characterId) || left.displayNameSnapshot.localeCompare(right.displayNameSnapshot),
+  )
+}
+
+function parseProjectGeneration(epoch: string, projectId: string): number | null {
+  if (!projectId || !epoch.startsWith(`${projectId}:`)) return null
+  const suffix = epoch.slice(projectId.length + 1)
+  return /^(0|[1-9][0-9]*)$/u.test(suffix) && Number.isSafeInteger(Number(suffix)) ? Number(suffix) : null
+}
+
+function fallbackFromRemainingNodes(
+  db: BetterSqlite3.Database,
+  projectId: string,
+  chapterNumber: number,
+  nextRevision: number,
+  defaultGeneration: number,
+  fieldNodes: readonly CharacterStateNode[],
+): {
+  value: string
+  provenance: Record<string, unknown>
+  snapshotProvenance: CharacterFieldSnapshot['provenance']
+  sourceOrder?: DerivedSourceOrder
+} {
+  const candidates = fieldNodes.filter(node => node.provenance.kind !== 'derived' || node.effectiveChapter < chapterNumber)
+  let winner: CharacterStateNode | undefined
+  for (const node of candidates) {
+    if (!winner || supersedesNode(node, winner)) winner = node
+  }
+  if (!winner) {
+    return {
+      value: '',
+      provenance: { kind: 'legacy', revision: nextRevision },
+      snapshotProvenance: { kind: 'legacy' },
+    }
+  }
+  if (winner.provenance.kind === 'derived') {
+    const source = structuredClone(winner.provenance.source)
+    const draftVersion = (db.prepare('SELECT version FROM drafts WHERE id=?').pluck().get(source.draftId) as number | undefined) ?? 1
+    const snapGeneration = currentCharacterStateCandidateRow(db, source.draftId)?.projectionGeneration
+      ?? winner.provenance.projectionGeneration
+      ?? defaultGeneration
+    const sourceOrder: DerivedSourceOrder = {
+      continuityEpoch: `${projectId}:${snapGeneration}`,
+      chapterNumber: source.chapterNumber,
+      authoritativeFinalizationRevision: draftVersion,
+    }
+    return {
+      value: winner.value,
+      provenance: { kind: 'derived', source, revision: nextRevision, sourceOrder },
+      snapshotProvenance: { kind: 'derived', source: structuredClone(source) },
+      sourceOrder: structuredClone(sourceOrder),
+    }
+  }
+  if (winner.provenance.kind === 'author') {
+    const chapter = Math.max(winner.effectiveChapter, winner.provenance.saveChapter ?? winner.effectiveChapter)
+    return {
+      value: winner.value,
+      provenance: { kind: 'author', chapterNumber: chapter, revision: nextRevision },
+      snapshotProvenance: { kind: 'author', chapterNumber: chapter },
+    }
+  }
+  if (winner.provenance.kind === 'adopted') {
+    const chapter = winner.provenance.source ? winner.provenance.source.chapterNumber : winner.effectiveChapter
+    return {
+      value: winner.value,
+      provenance: { kind: 'author', chapterNumber: chapter, revision: nextRevision },
+      snapshotProvenance: { kind: 'author', chapterNumber: chapter },
+    }
+  }
+  if (winner.provenance.authorChapter !== undefined) {
+    return {
+      value: winner.value,
+      provenance: { kind: 'author', chapterNumber: winner.provenance.authorChapter, revision: nextRevision },
+      snapshotProvenance: { kind: 'author', chapterNumber: winner.provenance.authorChapter },
+    }
+  }
+  return {
+    value: winner.value,
+    provenance: { kind: 'legacy', revision: nextRevision },
+    snapshotProvenance: { kind: 'legacy' },
+  }
+}
+
+function recomputeCharacterUpdatedAtChapter(
+  db: BetterSqlite3.Database,
+  characterId: string,
+  values: Readonly<Record<CharacterStateTextField, string>>,
+  provenance: Readonly<Record<string, unknown>>,
+): number | null {
+  const afterNodes = filterCurrentContinuityNodes(db, readCharacterStateNodes(db, [characterId]))
+  const chapters: number[] = []
+  for (const node of afterNodes) {
+    if (node.provenance.kind === 'derived') chapters.push(node.provenance.source.chapterNumber)
+    else if (node.provenance.kind === 'author') chapters.push(node.effectiveChapter)
+    else if (node.provenance.kind === 'adopted') chapters.push(node.provenance.source ? node.provenance.source.chapterNumber : node.effectiveChapter)
+    else if (node.provenance.authorChapter !== undefined) chapters.push(node.provenance.authorChapter)
+  }
+  const trust = readGenerationTrustContext(db)
+  for (const field of CHARACTER_STATE_TEXT_FIELDS) {
+    const entry = provenance[field] as { kind?: string; chapterNumber?: number; source?: FinalizedSourceIdentity; sourceOrder?: DerivedSourceOrder } | undefined
+    if (!entry) continue
+    if (entry.kind === 'author' && typeof entry.chapterNumber === 'number' && Number.isSafeInteger(entry.chapterNumber)) {
+      chapters.push(entry.chapterNumber)
+    } else if (entry.kind === 'derived' && entry.source && isAuthoritativeSource(db, entry.source)
+      && isDerivedGenerationCurrent(entry.source, parseContinuityEpochGeneration(entry.sourceOrder?.continuityEpoch), trust)) {
+      chapters.push(entry.source.chapterNumber)
+    }
+  }
+  if (chapters.length > 0) return Math.max(...chapters)
+  return CHARACTER_STATE_TEXT_FIELDS.some(field => values[field] !== '') ? 0 : null
+}
+
 export class SummaryRepository {
   static currentNotesGeneration(draftId: number, db: BetterSqlite3.Database): number | undefined {
     return currentCharacterStateCandidateRow(db, draftId)?.projectionGeneration
+  }
+
+  static readActiveFinalizedCharacterContext(draftId: number, scope: ProjectEpoch, database = getProjectDb()): FinalizedCharacterContext {
+    if (!database || !scope.projectId?.trim() || !scope.epoch?.trim()) throw new Error('FINALIZED_CHARACTER_SCOPE_REQUIRED')
+    const db = database
+    return db.transaction(() => {
+      const source = readFinalizedSourceFromDb(db, draftId)
+      if (!source) throw new Error('FINALIZED_CHARACTER_SOURCE_CHANGED')
+      const latest = db.prepare("SELECT id,version FROM drafts WHERE chapter_number=? AND status='finalized' ORDER BY version DESC,id DESC LIMIT 1")
+        .get(source.source.chapterNumber) as { id: number; version: number } | undefined
+      if (!latest || latest.id !== draftId) throw new Error('FINALIZED_CHARACTER_SOURCE_CHANGED')
+      const notesStatus = readFinalizedNotesStatus(db, draftId)
+      if (notesStatus.kind === 'stale') throw new Error('FINALIZED_CHARACTER_SOURCE_CHANGED')
+      const projectionGeneration = notesStatus.kind === 'current' ? notesStatus.row.projectionGeneration : source.projectionGeneration
+      const frozen = readFrozenCharacterSnapshot(db, source.source)
+      if (!hasCharacterIdentitySchema(db) || !frozen) {
+        return {
+          projectId: scope.projectId,
+          epoch: scope.epoch,
+          source: source.source,
+          content: source.content,
+          projectionGeneration,
+          identityRevision: 0,
+          identityStatus: 'legacy' as const,
+          sourceOrder: {
+            continuityEpoch: `${scope.projectId}:${projectionGeneration}`,
+            chapterNumber: source.source.chapterNumber,
+            authoritativeFinalizationRevision: latest.version,
+          },
+          characters: [],
+          authorRelations: [],
+        }
+      }
+      const identityRevision = db.prepare("SELECT revision FROM character_identity_meta WHERE id='main'").pluck().get() as number
+      const activeRows = db.prepare('SELECT * FROM characters WHERE retired=0 ORDER BY character_id').all() as Record<string, unknown>[]
+      const characters = activeRows.map(row => {
+        const characterId = row.character_id as string
+        const aliases = (db.prepare('SELECT DISTINCT name FROM character_aliases WHERE character_id=? AND valid_from<=? AND (valid_through IS NULL OR valid_through>=?) ORDER BY name')
+          .all(characterId, identityRevision, identityRevision) as { name: string }[]).map(alias => alias.name)
+        return {
+          characterId,
+          displayNameSnapshot: String(row.name ?? ''),
+          aliases,
+          fields: CHARACTER_STATE_TEXT_FIELDS.map(field => stateSnapshot(row, field, scope)),
+        }
+      })
+      const known = new Set(characters.map(character => character.characterId))
+      const authorRelations = (db.prepare(`SELECT r.source_character_id AS sourceId,r.target_character_id AS targetId,c.name AS targetName,r.relation
+        FROM character_relationships r JOIN characters c ON c.character_id=r.target_character_id WHERE c.retired=0 ORDER BY r.relationship_id`).all() as FinalizedAuthorRelation[])
+        .filter(relation => known.has(relation.sourceId) && known.has(relation.targetId))
+      return {
+        projectId: scope.projectId,
+        epoch: scope.epoch,
+        source: source.source,
+        content: source.content,
+        projectionGeneration,
+        identityRevision,
+        identityStatus: 'bound' as const,
+        sourceOrder: {
+          continuityEpoch: `${scope.projectId}:${projectionGeneration}`,
+          chapterNumber: source.source.chapterNumber,
+          authoritativeFinalizationRevision: latest.version,
+        },
+        characters,
+        authorRelations,
+      }
+    })()
   }
 
   static readFinalizedCharacterContext(draftId: number, scope: ProjectEpoch, database = getProjectDb()): FinalizedCharacterContext {
@@ -606,6 +816,337 @@ export class SummaryRepository {
         projectionGeneration: context.projectionGeneration, source: context.source, candidates: receipt.candidates }, db)
       commitDerivedRelations(db, context, verified.relations)
       if (receipt.applied) refreshCharacterStateProjection(db)
+      return receipt
+    }).immediate()
+  }
+
+  static commitRefreshedFinalizedCharacterStates(
+    context: FinalizedCharacterContext,
+    response: FinalizedCharacterStateResponse,
+    database = getProjectDb(),
+    originProjectId?: string,
+    refreshToken: string = randomUUID(),
+  ): FinalizedCharacterStateCommitReceipt {
+    if (!database) throw new Error('PROJECT_NOT_OPEN')
+    const db = database
+    return db.transaction(() => {
+      const current = SummaryRepository.readActiveFinalizedCharacterContext(context.source.draftId, context, db)
+      const identity = (value: FinalizedCharacterContext) => ({
+        source: value.source,
+        content: value.content,
+        projectionGeneration: value.projectionGeneration,
+        identityRevision: value.identityRevision,
+        identityStatus: value.identityStatus,
+        sourceOrder: value.sourceOrder,
+        characters: value.characters.map(({ fields: _fields, ...character }) => { void _fields; return character }),
+      })
+      if (!isDeepStrictEqual(identity(current), identity(context)) || context.characters.some(character => character.fields.some(field =>
+        field.characterId !== character.characterId || field.projectId !== context.projectId || field.epoch !== context.epoch))) {
+        throw new Error('FINALIZED_CHARACTER_CONTEXT_CHANGED')
+      }
+      const verified = parseFinalizedCharacterStateResponse(
+        JSON.stringify({
+          updates: response.updates,
+          relations: response.relations.map(({ sourceId, targetId, ...change }) => ({ ...change, source: sourceId, target: targetId })),
+        }),
+        context,
+      )
+      if (verified.unresolved.length) throw new Error('FINALIZED_CHARACTER_IDENTITY_REQUIRED')
+      const notesRow = requireNotesRow(db, context.source.draftId)
+      if (notesRow.projectionGeneration !== context.projectionGeneration) throw new Error('CONTINUITY_GENERATION_STALE')
+
+      if (hasCharacterIdentitySchema(db) && current.identityStatus === 'bound') {
+        const previousFrozen = readFrozenCharacterSnapshot(db, context.source)
+        const nextCharacters = current.characters.map(character => ({
+          characterId: character.characterId,
+          displayNameSnapshot: character.displayNameSnapshot,
+          aliases: [...character.aliases],
+        }))
+        const rawFacts = db.prepare('SELECT continuity_facts FROM summary_snapshots WHERE id=?').pluck().get(notesRow.id) as string | undefined
+        const existingFacts = rawFacts ? parseFacts(rawFacts, context.source.chapterNumber) : []
+        const previouslyAllowed = new Set(
+          [...(previousFrozen?.characters ?? []), ...(previousFrozen?.preservedCharacterRefs ?? [])]
+            .map(ref => `${ref.characterId}\0${ref.displayNameSnapshot}`),
+        )
+        const nextPreserved = dedupeCharacterRefs(
+          existingFacts.flatMap(fact => fact.characterRefs ?? []).filter(ref =>
+            previouslyAllowed.has(`${ref.characterId}\0${ref.displayNameSnapshot}`)
+            && !nextCharacters.some(character => character.characterId === ref.characterId && character.displayNameSnapshot === ref.displayNameSnapshot),
+          ),
+        )
+        writeFrozenCharacterSnapshot(db, {
+          kind: FINALIZED_CHARACTER_SNAPSHOT_KIND,
+          source: context.source,
+          identityRevision: current.identityRevision,
+          characters: nextCharacters,
+          ...(nextPreserved.length ? { preservedCharacterRefs: nextPreserved } : {}),
+        })
+      }
+
+      deleteDerivedContinuityForFinalization(db, context.source.finalizationId)
+
+      const updatesByCharacter = new Map(verified.updates.map(update => [update.characterId, update]))
+      const chapterNumber = context.source.chapterNumber
+      const trust = readGenerationTrustContext(db)
+      const receipt: FinalizedCharacterStateCommitReceipt = { applied: 0, unchanged: 0, candidates: [] }
+      let stateProjectionDirty = false
+
+      for (const currentCharacter of current.characters) {
+        const captured = context.characters.find(item => item.characterId === currentCharacter.characterId)!
+        const update = updatesByCharacter.get(currentCharacter.characterId)
+        const hasSelfOwnedColumn = currentCharacter.fields.some(field =>
+          field.provenance.kind === 'derived' && field.provenance.source.finalizationId === context.source.finalizationId,
+        )
+        if (!update && !hasSelfOwnedColumn) continue
+
+        const row = db.prepare('SELECT * FROM characters WHERE character_id=? AND retired=0').get(currentCharacter.characterId) as Record<string, unknown> | undefined
+        if (!row) throw new Error('FINALIZED_CHARACTER_CONTEXT_CHANGED')
+        const nextValues = Object.fromEntries(
+          CHARACTER_STATE_TEXT_FIELDS.map(field => [field, String(row[CHARACTER_STATE_COLUMNS[field]] ?? '')]),
+        ) as Record<CharacterStateTextField, string>
+        const nextProvenance = JSON.parse(String(row.cs_provenance || '{}')) as Record<string, unknown>
+        const nodes = filterCurrentContinuityNodes(db, readCharacterStateNodes(db, [currentCharacter.characterId]))
+        const chapterStart = latestNodesBefore(nodes, chapterNumber).states
+        let columnsChanged = false
+
+        for (const field of CHARACTER_STATE_TEXT_FIELDS) {
+          const base = captured.fields.find(item => item.field === field)
+          const actual = currentCharacter.fields.find(item => item.field === field)!
+          if (!base || base.valueHash !== sha256(base.value)) throw new Error('FINALIZED_CHARACTER_CONTEXT_CHANGED')
+
+          const ownedBySelf = actual.provenance.kind === 'derived'
+            && actual.provenance.source.finalizationId === context.source.finalizationId
+          const ownerDraftAuthoritative = actual.provenance.kind === 'derived'
+            && isAuthoritativeSource(db, actual.provenance.source)
+          const ownerGenerationCurrent = actual.provenance.kind !== 'derived'
+            || isDerivedGenerationCurrent(
+              actual.provenance.source,
+              parseContinuityEpochGeneration(actual.sourceOrder?.continuityEpoch),
+              trust,
+            )
+          const ownerAuthoritative = ownerDraftAuthoritative && ownerGenerationCurrent
+          const ownedByLaterAuthoritativeDerived = actual.provenance.kind === 'derived'
+            && !ownedBySelf
+            && ownerAuthoritative
+            && actual.provenance.source.chapterNumber > chapterNumber
+
+          const hasUpdateValue = update !== undefined && Object.hasOwn(update.currentState, field)
+          if (!hasUpdateValue) {
+            if (ownedBySelf) {
+              if (actual.revision !== base.revision || actual.valueHash !== base.valueHash || !isDeepStrictEqual(actual.provenance, base.provenance)) {
+                throw new Error('FINALIZED_CHARACTER_FIELD_CONFLICT')
+              }
+              const fieldNodes = nodes.filter(node => node.aspect === field)
+              const fallback = fallbackFromRemainingNodes(
+                db, context.projectId, chapterNumber, actual.revision + 1, context.projectionGeneration, fieldNodes,
+              )
+              nextValues[field] = fallback.value
+              nextProvenance[field] = fallback.provenance
+              columnsChanged = true
+              stateProjectionDirty = true
+            }
+            continue
+          }
+
+          const value = update!.currentState[field]!
+          const fieldNodes = nodes.filter(node => node.aspect === field)
+          const authorOrAdoptedNodes = fieldNodes.filter(node =>
+            node.provenance.kind === 'author' || node.provenance.kind === 'adopted',
+          )
+          const latestAuthorOrAdopted = [...authorOrAdoptedNodes].sort((left, right) => left.seq - right.seq).at(-1)
+          const before = chapterStart.find(node => node.aspect === field)
+          const authorBefore = before !== undefined && before.provenance.kind !== 'derived'
+          const guardedDeath = field === 'physicalState'
+            && before !== undefined
+            && (authorBefore || authorOrAdoptedNodes.some(node => node.effectiveChapter <= chapterNumber))
+            && (isDeathState(before.value, before.subjectName) || (authorBefore && writesCausedDeath(before.value, before.subjectName)))
+
+          const class1 = authorOrAdoptedNodes.some(node => node.effectiveChapter >= chapterNumber)
+          const class2 = (actual.provenance.kind === 'author' && actual.provenance.chapterNumber >= chapterNumber)
+            || (latestAuthorOrAdopted?.provenance.kind === 'author' && (latestAuthorOrAdopted.provenance.saveChapter ?? 0) >= chapterNumber)
+          const class3 = (actual.provenance.kind === 'legacy' && actual.value !== '')
+            || (before?.provenance.kind === 'legacy' && before.provenance.authorChapter === undefined && before.value !== '')
+          const class4 = guardedDeath && !isDeathState(value, captured.displayNameSnapshot)
+          const locallyProtected = class1 || class2 || class3 || class4
+          const blanksAuthorOrDeath = !value.trim() && (locallyProtected || authorBefore || guardedDeath)
+
+          if (locallyProtected || blanksAuthorOrDeath) {
+            let candidateActual: CharacterFieldSnapshot = actual
+            if (ownedBySelf) {
+              if (actual.revision !== base.revision || actual.valueHash !== base.valueHash || !isDeepStrictEqual(actual.provenance, base.provenance)) {
+                throw new Error('FINALIZED_CHARACTER_FIELD_CONFLICT')
+              }
+              const fallback = fallbackFromRemainingNodes(
+                db, context.projectId, chapterNumber, actual.revision + 1, context.projectionGeneration, fieldNodes,
+              )
+              nextValues[field] = fallback.value
+              nextProvenance[field] = fallback.provenance
+              columnsChanged = true
+              stateProjectionDirty = true
+              candidateActual = {
+                ...actual,
+                revision: actual.revision + 1,
+                value: fallback.value,
+                valueHash: sha256(fallback.value),
+                provenance: fallback.snapshotProvenance,
+                ...(fallback.sourceOrder ? { sourceOrder: fallback.sourceOrder } : { sourceOrder: undefined }),
+              }
+            }
+            if (blanksAuthorOrDeath || ownedByLaterAuthoritativeDerived || (candidateActual.provenance.kind !== 'derived' && value === candidateActual.value)) {
+              receipt.unchanged++
+              continue
+            }
+            receipt.candidates.push(buildFinalizedCharacterStateCandidate({
+              source: context.source,
+              characterId: currentCharacter.characterId,
+              displayName: captured.displayNameSnapshot,
+              field,
+              value,
+              evidence: update!.evidence,
+              actual: candidateActual,
+              rawValue: update,
+              reason: candidateActual.provenance.kind === 'legacy' || (class3 && candidateActual.provenance.kind !== 'author')
+                ? 'legacy-protected'
+                : 'author-protected',
+            }))
+            continue
+          }
+
+          if (ownedByLaterAuthoritativeDerived) {
+            appendDerivedCharacterStateNode(db, {
+              characterId: currentCharacter.characterId,
+              characterName: captured.displayNameSnapshot,
+              field,
+              value,
+              source: context.source,
+              quote: update!.evidence,
+              projectionGeneration: context.projectionGeneration,
+              refreshToken,
+            })
+            receipt.applied++
+            stateProjectionDirty = true
+            continue
+          }
+
+          if (actual.revision !== base.revision || actual.valueHash !== base.valueHash || !isDeepStrictEqual(actual.provenance, base.provenance)) {
+            throw new Error('FINALIZED_CHARACTER_FIELD_CONFLICT')
+          }
+          if (actual.provenance.kind === 'derived') {
+            const prevOrder = actual.sourceOrder
+            if (!prevOrder || prevOrder.chapterNumber !== actual.provenance.source.chapterNumber
+              || !prevOrder.continuityEpoch || !Number.isSafeInteger(prevOrder.authoritativeFinalizationRevision)
+              || prevOrder.authoritativeFinalizationRevision < 1) {
+              throw new Error('FINALIZED_CHARACTER_SOURCE_CONFLICT')
+            }
+            const afterGen = parseProjectGeneration(current.sourceOrder.continuityEpoch, context.projectId)
+            const beforeSameGen = parseProjectGeneration(prevOrder.continuityEpoch, context.projectId)
+            const beforeOriginGen = beforeSameGen === null && originProjectId
+              ? parseProjectGeneration(prevOrder.continuityEpoch, originProjectId)
+              : null
+            const validEpoch = afterGen !== null && (
+              prevOrder.continuityEpoch === current.sourceOrder.continuityEpoch
+              || (beforeSameGen !== null && (!ownerDraftAuthoritative || afterGen >= beforeSameGen))
+              || (beforeOriginGen !== null && afterGen >= beforeOriginGen)
+            )
+            if (!validEpoch || (ownerAuthoritative && prevOrder.chapterNumber === chapterNumber
+              && prevOrder.authoritativeFinalizationRevision > current.sourceOrder.authoritativeFinalizationRevision)) {
+              throw new Error('FINALIZED_CHARACTER_SOURCE_CONFLICT')
+            }
+          }
+
+          const nextRevision = actual.revision + 1
+          appendDerivedCharacterStateNode(db, {
+            characterId: currentCharacter.characterId,
+            characterName: captured.displayNameSnapshot,
+            field,
+            value,
+            source: context.source,
+            quote: update!.evidence,
+            projectionGeneration: context.projectionGeneration,
+            refreshToken: `${refreshToken}:${nextRevision}`,
+          })
+          nextValues[field] = value
+          nextProvenance[field] = {
+            kind: 'derived',
+            source: structuredClone(context.source),
+            revision: nextRevision,
+            sourceOrder: structuredClone(context.sourceOrder),
+          }
+          columnsChanged = true
+          stateProjectionDirty = true
+          receipt.applied++
+        }
+
+        if (columnsChanged) {
+          const updatedAtChapter = recomputeCharacterUpdatedAtChapter(db, currentCharacter.characterId, nextValues, nextProvenance)
+          setCharacterStateColumnsAndMeta(db, {
+            characterId: currentCharacter.characterId,
+            values: nextValues,
+            provenance: nextProvenance,
+            updatedAtChapter,
+          })
+        }
+      }
+
+      const store = parseCharacterStateCandidateStore(notesRow.candidates)
+      const decided = new Set(store.receipts.map(item => item.candidateKey))
+
+      const normalizedStateCandidates = receipt.candidates.length
+        ? normalizeCharacterStateCandidates(db, receipt.candidates, context.source)
+        : []
+      const filteredStateCandidates = normalizedStateCandidates.filter(candidate =>
+        !candidate.candidateKey || !decided.has(candidate.candidateKey),
+      )
+      receipt.candidates = filteredStateCandidates
+
+      const mergedStatePending = new Map<string, FinalizedCharacterStateCandidate>()
+      for (const existing of store.pending) {
+        if (!existing.source || existing.source.finalizationId === context.source.finalizationId) continue
+        mergedStatePending.set(`${existing.characterId ?? `legacy:${characterRosterIdentityKey(existing.characterName)}`}\u0000${existing.field}`, existing)
+      }
+      for (const candidate of filteredStateCandidates) {
+        mergedStatePending.set(`${candidate.characterId ?? `legacy:${characterRosterIdentityKey(candidate.characterName)}`}\u0000${candidate.field}`, candidate)
+      }
+      store.pending = [...mergedStatePending.values()]
+
+      const nameOf = (id: string) => current.characters.find(character => character.characterId === id)!.displayNameSnapshot
+      const previousRelationByKey = new Map(store.relationPending.map(item => [item.candidateKey, item]))
+      const nextRelationPending: FinalizedRelationCandidate[] = store.relationPending.filter(
+        item => item.source.finalizationId !== context.source.finalizationId,
+      )
+      const byPair = new Map(nextRelationPending.map(item => [unorderedPairKey(item.sourceId, item.targetId), item]))
+      for (const { change, matchesAuthor, authorLinesAtExtraction } of oneStatementPerPair(verified.relations, context.authorRelations)) {
+        const names = { sourceName: nameOf(change.sourceId), targetName: nameOf(change.targetId) }
+        appendDerivedRelationNode(db, {
+          ...change,
+          ...names,
+          source: context.source,
+          quote: change.evidence,
+          matchedAuthor: matchesAuthor,
+          projectionGeneration: context.projectionGeneration,
+        })
+        stateProjectionDirty = true
+        if (authorLinesAtExtraction?.length && !matchesAuthor) {
+          const keys = candidateKeysInEitherDirection(context.source, { sourceId: change.sourceId, targetId: change.targetId, relation: change.relation })
+          if (keys.some(key => decided.has(key))) continue
+          const earlier = keys.map(key => previousRelationByKey.get(key)).find(Boolean)
+          byPair.set(unorderedPairKey(change.sourceId, change.targetId), {
+            candidateKey: keys[0]!,
+            source: structuredClone(context.source),
+            sourceId: change.sourceId,
+            targetId: change.targetId,
+            ...names,
+            value: change.relation,
+            evidence: change.evidence,
+            authorLinesAtCreation: earlier?.authorLinesAtCreation ?? authorLinesAtExtraction,
+          })
+        }
+      }
+      store.relationPending = [...byPair.values()]
+      db.prepare("UPDATE summary_snapshots_all SET character_state_candidates=?,created_at=datetime('now') WHERE id=?")
+        .run(JSON.stringify(store), notesRow.id)
+
+      if (receipt.applied || stateProjectionDirty) refreshCharacterStateProjection(db)
       return receipt
     }).immediate()
   }
@@ -815,6 +1356,99 @@ export class SummaryRepository {
     })()
   }
 
+  static refreshFinalizedContinuity(input: SaveFinalizedContinuityRequest, db = getProjectDb()): void {
+    if (!db) throw new Error('PROJECT_NOT_OPEN')
+    const chapterNotes = input.chapterNotes.trim()
+    const normalized = normalizedFacts(input.facts ?? [], input.chapterNumber)
+    const facts = JSON.stringify(normalized)
+    if (
+      !Number.isSafeInteger(input.draftId)
+      || input.draftId < 1
+      || !Number.isSafeInteger(input.chapterNumber)
+      || input.chapterNumber < 1
+      || !Number.isSafeInteger(input.projectionGeneration)
+      || input.projectionGeneration < 0
+      || !chapterNotes
+    ) throw new Error('CONTINUITY_PROJECTION_INVALID')
+
+    db.transaction(() => {
+      const snapshot = readFinalizedSourceFromDb(db, input.draftId)
+      if (!snapshot || !sameSource(snapshot.source, input.source) || input.chapterNumber !== snapshot.source.chapterNumber) {
+        throw new Error('CONTINUITY_SOURCE_STALE')
+      }
+      const notesStatus = readFinalizedNotesStatus(db, input.draftId)
+      if (notesStatus.kind === 'stale') throw new Error('CONTINUITY_GENERATION_STALE')
+      const expectedGeneration = notesStatus.kind === 'current' ? notesStatus.row.projectionGeneration : snapshot.projectionGeneration
+      if (input.projectionGeneration !== expectedGeneration) throw new Error('CONTINUITY_GENERATION_STALE')
+      if (normalized.some(fact => !snapshot.content.includes(fact.evidence))) {
+        throw new Error('CONTINUITY_EVIDENCE_NOT_IN_SOURCE')
+      }
+      if (hasCharacterIdentitySchema(db)) {
+        const frozen = readFrozenCharacterSnapshot(db, snapshot.source)
+        const activeCharacters = db.prepare('SELECT character_id AS characterId, name AS displayNameSnapshot FROM characters WHERE retired=0 ORDER BY character_id')
+          .all() as FinalizedCharacterReference[]
+        if (frozen) {
+          const matchesActiveUnique = (characterId: string, displayName: string) =>
+            activeCharacters.some(character => character.characterId === characterId && character.displayNameSnapshot === displayName)
+            && activeCharacters.filter(character => character.displayNameSnapshot === displayName).length === 1
+          const matchesFrozenUnique = (characterId: string, displayName: string) =>
+            frozen.characters.some(character => character.characterId === characterId && character.displayNameSnapshot === displayName)
+            && frozen.characters.filter(character => character.displayNameSnapshot === displayName).length === 1
+          const matchesPreserved = (characterId: string, displayName: string) =>
+            (frozen.preservedCharacterRefs ?? []).some(ref => ref.characterId === characterId && ref.displayNameSnapshot === displayName)
+          const validRef = (ref: FinalizedCharacterReference) =>
+            matchesActiveUnique(ref.characterId, ref.displayNameSnapshot)
+            || matchesFrozenUnique(ref.characterId, ref.displayNameSnapshot)
+            || matchesPreserved(ref.characterId, ref.displayNameSnapshot)
+
+          for (const fact of normalized) {
+            if (fact.characterRefs?.some(ref => !validRef(ref))) throw new Error('FINALIZED_CHARACTER_IDENTITY_REQUIRED')
+            if (fact.entities.some(entity => {
+              if (!activeCharacters.some(character => character.displayNameSnapshot === entity)) return false
+              const refs = fact.characterRefs?.filter(ref => ref.displayNameSnapshot === entity) ?? []
+              return refs.length !== 1 || !matchesActiveUnique(refs[0]!.characterId, entity)
+            })) throw new Error('FINALIZED_CHARACTER_IDENTITY_REQUIRED')
+          }
+
+          const nextPreserved = dedupeCharacterRefs(
+            normalized.flatMap(fact => fact.characterRefs ?? []).filter(ref =>
+              !frozen.characters.some(character => character.characterId === ref.characterId && character.displayNameSnapshot === ref.displayNameSnapshot),
+            ),
+          )
+          if (nextPreserved.length > 0 || frozen.preservedCharacterRefs !== undefined) {
+            writeFrozenCharacterSnapshot(db, {
+              ...frozen,
+              ...(nextPreserved.length ? { preservedCharacterRefs: nextPreserved } : { preservedCharacterRefs: undefined }),
+            })
+          }
+        }
+      }
+
+      if (notesStatus.kind === 'current') {
+        db.prepare(`
+          UPDATE summary_snapshots_all
+          SET chapter_notes = ?, continuity_facts = ?, created_at = datetime('now')
+          WHERE id = ?
+        `).run(chapterNotes, facts, notesStatus.row.id)
+      } else {
+        db.prepare(`
+          INSERT INTO summary_snapshots_all (
+            draft_id, chapter_number, chapter_notes, continuity_facts,
+            source_finalization_id, source_content_hash, projection_generation
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          input.draftId,
+          input.chapterNumber,
+          chapterNotes,
+          facts,
+          input.source.finalizationId,
+          input.source.contentHash,
+          input.projectionGeneration,
+        )
+      }
+    })()
+  }
+
   static saveFinalizedCharacterStateCandidates(input: SaveFinalizedCharacterStateCandidatesRequest, db = getProjectDb()): void {
     if (!db) throw new Error('PROJECT_NOT_OPEN')
     if (
@@ -936,18 +1570,36 @@ export class SummaryRepository {
       if (hasCharacterIdentitySchema(db) && sourceCurrent) {
         try {
           const frozen = readFrozenCharacterSnapshot(db, source)
-          if (!frozen || facts.some(fact => fact.entities.some(entity => frozen.characters.some(character => character.displayNameSnapshot === entity)
+          const activeNames = new Map(
+            (db.prepare('SELECT character_id, name FROM characters WHERE retired=0').all() as Array<{ character_id: string; name: string }>)
+              .map(character => [character.character_id, character.name]),
+          )
+          const nonRetiredFrozen = frozen?.characters.filter(character => activeNames.has(character.characterId)) ?? []
+          const entityRequiresRef = (fact: FinalizedContinuityFact, entity: string) =>
+            nonRetiredFrozen.some(character =>
+              character.displayNameSnapshot === entity
+              && (fact.characterRefs === undefined
+                || activeNames.get(character.characterId) === entity
+                || fact.characterRefs.some(ref => ref.displayNameSnapshot === entity)),
+            )
+          if (!frozen || facts.some(fact => fact.entities.some(entity => entityRequiresRef(fact, entity)
             && !fact.characterRefs?.some(ref => ref.displayNameSnapshot === entity)))
             || candidates.some(candidate => !candidate.characterId)) identityStatus = 'legacy'
           else {
-            const bound = (characterId: string, displayName: string) => frozen.characters.some(character => character.characterId === characterId
-              && character.displayNameSnapshot === displayName)
+            const boundFrozen = (characterId: string, displayName: string) =>
+              frozen.characters.some(character => character.characterId === characterId && character.displayNameSnapshot === displayName)
               && frozen.characters.filter(character => character.displayNameSnapshot === displayName).length === 1
-            if (facts.some(fact => fact.characterRefs?.some(ref => !bound(ref.characterId, ref.displayNameSnapshot)) || fact.entities.some(entity => {
-              if (!frozen.characters.some(character => character.displayNameSnapshot === entity)) return false
+            const preserved = frozen.preservedCharacterRefs ?? []
+            const boundPreserved = (characterId: string, displayName: string) =>
+              preserved.some(ref => ref.characterId === characterId && ref.displayNameSnapshot === displayName)
+              && preserved.filter(ref => ref.displayNameSnapshot === displayName).length === 1
+            const validFactRef = (characterId: string, displayName: string) =>
+              boundFrozen(characterId, displayName) || boundPreserved(characterId, displayName)
+            if (facts.some(fact => fact.characterRefs?.some(ref => !validFactRef(ref.characterId, ref.displayNameSnapshot)) || fact.entities.some(entity => {
+              if (!entityRequiresRef(fact, entity)) return false
               const refs = fact.characterRefs?.filter(ref => ref.displayNameSnapshot === entity) ?? []
-              return refs.length !== 1 || !bound(refs[0].characterId, entity)
-            })) || candidates.some(candidate => !bound(candidate.characterId!, candidate.characterName))) identityStatus = 'stale'
+              return refs.length !== 1 || !validFactRef(refs[0]!.characterId, entity)
+            })) || candidates.some(candidate => !boundFrozen(candidate.characterId!, candidate.characterName))) identityStatus = 'stale'
           }
         } catch { identityStatus = 'stale' }
       }

@@ -30,20 +30,25 @@ export function finalizationNotesBaseline(db: Database.Database, slot: Finalizat
 const immutableIdentity = (context: FinalizedCharacterContext) => ({ ...context, authorRelations: undefined, authorRelationsRevision: undefined, characters: context.characters.map(({ fields: _fields, ...identity }) => { void _fields; return identity }) })
 
 export function captureFinalizationGenerationContext(db: Database.Database, slot: FinalizationGenerationSlot, scope: { projectId: string; epoch: string },
-  writingLanguage: WritingLanguage, template: PromptTemplate, frozen?: FinalizationGenerationContext): FinalizationGenerationContext {
+  writingLanguage: WritingLanguage, template: PromptTemplate, frozen?: FinalizationGenerationContext, refreshMode = false): FinalizationGenerationContext {
   finalizationSlotKey(slot)
-  const identity = SummaryRepository.readFinalizedCharacterContext(slot.source.draftId, frozen?.identity ?? scope, db)
+  const effectiveRefresh = frozen?.refreshMode === true || refreshMode
+  const identity = effectiveRefresh
+    ? SummaryRepository.readActiveFinalizedCharacterContext(slot.source.draftId, frozen?.identity ?? scope, db)
+    : SummaryRepository.readFinalizedCharacterContext(slot.source.draftId, frozen?.identity ?? scope, db)
   if (!isDeepStrictEqual(identity.source, slot.source)) throw new Error('GENERATION_FINALIZATION_SOURCE_CHANGED')
-  if (frozen && (!isDeepStrictEqual(slot, frozen.slot) || !isDeepStrictEqual(immutableIdentity(identity), immutableIdentity(frozen.identity)))) throw new Error('GENERATION_FINALIZATION_IDENTITY_CHANGED')
+  if (frozen && (!isDeepStrictEqual(slot, frozen.slot) || Boolean(frozen.refreshMode) !== effectiveRefresh || !isDeepStrictEqual(immutableIdentity(identity), immutableIdentity(frozen.identity)))) throw new Error('GENERATION_FINALIZATION_IDENTITY_CHANGED')
   const row = db.prepare('SELECT chapter_title FROM finalization_outbox WHERE draft_id=?').get(slot.source.draftId) as { chapter_title: string }
   const blueprint = db.prepare('SELECT characters FROM blueprints WHERE chapter_number=?').get(slot.source.chapterNumber) as { characters: string } | undefined
   return { slot: structuredClone(slot), identity: structuredClone(frozen?.identity ?? identity), chapterTitle: row.chapter_title,
     chapterEntities: JSON.parse(blueprint?.characters ?? '[]'), writingLanguage, template: structuredClone(template),
-    notesBaseline: frozen?.notesBaseline ?? finalizationNotesBaseline(db, slot) }
+    notesBaseline: frozen?.notesBaseline ?? finalizationNotesBaseline(db, slot),
+    ...(effectiveRefresh ? { refreshMode: true as const } : {}) }
 }
 export function readFinalizationGenerationContext(run: DurableGenerationRun): FinalizationGenerationContext {
   const manifest = run.binding.sourceManifest, context = manifest.finalizationGenerationContext as FinalizationGenerationContext | undefined
   if (!context || textHash(JSON.stringify(context)) !== manifest.finalizationGenerationContextHash
+    || context.refreshMode !== undefined && context.refreshMode !== true
     || finalizationSlotKey(context.slot) !== manifest.finalizationGenerationSlotKey
     || context.identity.projectId !== run.binding.projectId || context.identity.epoch !== manifest.finalizationGenerationOriginEpoch
     || !isDeepStrictEqual(context.slot.source, context.identity.source) || textHash(context.identity.content) !== context.slot.source.contentHash
@@ -60,7 +65,13 @@ export function finalizationGenerationTask(context: FinalizationGenerationContex
     existing_cards_json: JSON.stringify(cards, null, 2) }, context.writingLanguage)
   return { purpose: characters ? 'finalized-character-state' : 'finalized-chapter-notes', reasoningStage: 'extraction', output: characters ? 'structured-data' : 'visible-text',
     messages: [{ role: 'system', content: composePromptSystemRole(context.template, context.writingLanguage) },
-      { role: 'user', content: characters ? [prompt, contract, replacedFinalRestatement(context, originProjectId)].filter(Boolean).join('\n\n') : prompt }] }
+      { role: 'user', content: characters ? [prompt, contract, replacedFinalRestatement(context, originProjectId), refreshChapterRestatement(context)].filter(Boolean).join('\n\n') : prompt }] }
+}
+function refreshChapterRestatement(context: FinalizationGenerationContext): string {
+  if (!context.refreshMode) return ''
+  return context.writingLanguage === 'en-US'
+    ? '[Single-chapter character state regeneration] This run regenerates this finalized chapter\'s character state updates. For every character updated in this chapter\'s prose, include all dynamic fields supported by this chapter\'s prose even when a value matches the existing card; this overrides "list other fields only when the value differs" above. Omit fields that this chapter\'s prose does not support.'
+    : '【本章角色状态重新生成】本次重新提取本章定稿的角色状态更新。对本章正文涉及更新的角色，凡本章正文支持的动态状态栏请完整给出当前值，与现有角色卡相同也要列出，这一条优先于上面的「其余字段只在值不同时列出」；本章正文未体现的字段不要返回。'
 }
 function replacedFinalRestatement(context: FinalizationGenerationContext, originProjectId?: string): string {
   const characters = replacedFinalFields(context.identity, originProjectId)

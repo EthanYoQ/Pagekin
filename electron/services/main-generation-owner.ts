@@ -49,9 +49,11 @@ import { importGenerationSlotKey } from './import-generation-source'
 import type { ApproveCharacterProposalRequest } from '../../src/shared/character-proposal'
 import type { EditorInlineInput, EditorInlineRecovery, EditorInlineGenerationChannels } from '../../src/shared/editor-inline-generation'
 import { validateEditorInlineInput, readEditorInlineContext, readEditorInlineTask } from './editor-inline-generation'
-import type { FinalizationGenerationChannels, FinalizationGenerationSlot, FinalizationGenerationRecovery } from '../../src/shared/finalization-generation'
+import type { FinalizationGenerationChannels, FinalizationGenerationSlot, FinalizationGenerationRecovery, FinalizationGenerationRefreshAttempt } from '../../src/shared/finalization-generation'
+import { FINALIZATION_CONTENT_FILTERED } from '../../src/shared/finalization-step-error'
+import { readFinalizedNotesStatus } from '../repositories/finalized-character-state-helpers'
 import { FinalizationGeneration } from './finalization-generation'
-import { finalizationGenerationTask, finalizationSlotKey, readFinalizationGenerationContext } from './finalization-generation-source'
+import { finalizationGenerationTask, finalizationNotesBaseline, finalizationSlotKey, readFinalizationGenerationContext } from './finalization-generation-source'
 import { proveFinalizedCharacterGeneration } from './finalized-character-generation-proof'
 import { FinalizedCharacterEvidenceError, parseFinalizedCharacterStateResponse, type FinalizedCharacterContext } from '../../src/shared/finalized-continuity'
 import type { GraphGenerationChannels, GraphGenerationInput, GraphGenerationRecovery } from '../../src/shared/graph-generation'
@@ -490,14 +492,14 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     preparations.set(preparationId, { binding, knowledgeSnapshot: structuredClone(knowledgeSnapshot) })
     return { preparationId, knowledgeSnapshot: structuredClone(knowledgeSnapshot), selectedDrafts, materialBudget }
   }
-  const begin = (selection: BeginGenerationRequest & { editorInlineInput?: EditorInlineInput; finalizationGenerationSlot?: FinalizationGenerationSlot; graphGenerationInput?: GraphGenerationInput; graphGenerationKey?: string; legacyRosterKey?: string }, batchInitialization = false, editorInitialization = false, finalizationInitialization = false, graphInitialization = false, legacyInitialization = false): MainGenerationRunView => {
+  const begin = (selection: BeginGenerationRequest & { editorInlineInput?: EditorInlineInput; finalizationGenerationSlot?: FinalizationGenerationSlot; finalizationRefreshMode?: boolean; graphGenerationInput?: GraphGenerationInput; graphGenerationKey?: string; legacyRosterKey?: string }, batchInitialization = false, editorInitialization = false, finalizationInitialization = false, graphInitialization = false, legacyInitialization = false): MainGenerationRunView => {
     assertCurrent()
     if (!selection || typeof selection.operation !== 'string' || !/^[a-z0-9][a-z0-9:_-]{0,127}$/u.test(selection.operation)
       || !Array.isArray(selection.promptKeys) || selection.promptKeys.length === 0
       || Object.hasOwn(selection, 'parentRootActionId') && (typeof selection.parentRootActionId !== 'string' || !selection.parentRootActionId.trim())
       || selection.replacesRunId !== undefined && !selection.batchId
       || typeof selection.uiActionNonce !== 'string' || !selection.uiActionNonce.trim() || selection.uiActionNonce.length > 256
-      || Object.keys(selection).some(key => !['operation', 'uiActionNonce', 'modelId', 'chapterNumber', 'selectedDraftIds', 'selectedFinalizedDraftIds', 'selectedBlueprintChapterNumbers', 'promptKeys', 'skillStages', 'authorInputs', 'output', 'outputOverrides', 'parentRootActionId', 'continueDirectoryOperationId', 'batchId', 'batchIntent', 'replacesRunId', 'preparationId', 'finalizedCharacterContextId', 'reviewRevisionContextId', 'materialDecision', 'importSlot', 'importExecution', ...(editorInitialization ? ['editorInlineInput'] : []), ...(finalizationInitialization ? ['finalizationGenerationSlot'] : []), ...(graphInitialization ? ['graphGenerationInput', 'graphGenerationKey'] : []), ...(legacyInitialization ? ['legacyRosterKey'] : [])].includes(key))) throw new Error('GENERATION_BEGIN_INVALID')
+      || Object.keys(selection).some(key => !['operation', 'uiActionNonce', 'modelId', 'chapterNumber', 'selectedDraftIds', 'selectedFinalizedDraftIds', 'selectedBlueprintChapterNumbers', 'promptKeys', 'skillStages', 'authorInputs', 'output', 'outputOverrides', 'parentRootActionId', 'continueDirectoryOperationId', 'batchId', 'batchIntent', 'replacesRunId', 'preparationId', 'finalizedCharacterContextId', 'reviewRevisionContextId', 'materialDecision', 'importSlot', 'importExecution', ...(editorInitialization ? ['editorInlineInput'] : []), ...(finalizationInitialization ? ['finalizationGenerationSlot', 'finalizationRefreshMode'] : []), ...(graphInitialization ? ['graphGenerationInput', 'graphGenerationKey'] : []), ...(legacyInitialization ? ['legacyRosterKey'] : [])].includes(key))) throw new Error('GENERATION_BEGIN_INVALID')
     if (selection.operation === 'editor-inline' && !editorInitialization) throw new Error('GENERATION_EDITOR_ADMISSION_REQUIRED')
     if (['finalized-chapter-notes', 'finalized-character-state'].includes(selection.operation) && !finalizationInitialization) throw new Error('GENERATION_FINALIZATION_ADMISSION_REQUIRED')
     if (Object.values(graphOperations).includes(selection.operation as typeof graphOperations[keyof typeof graphOperations]) && !graphInitialization) throw new Error('GENERATION_GRAPH_ADMISSION_REQUIRED')
@@ -585,8 +587,13 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         if (existing && !imports.retryable(existing)) return existing
       }
       if (selection.finalizationGenerationSlot) {
+        const slotKey = finalizationSlotKey(selection.finalizationGenerationSlot)
         const existing = finalizations.find(selection.finalizationGenerationSlot)
-        if (existing && !finalizations.retryable(existing) && selection.uiActionNonce !== `finalization:${finalizationSlotKey(selection.finalizationGenerationSlot)}:retry:${existing.runId}`) return existing
+        const appendsToExisting = existing && (
+          selection.uiActionNonce === `finalization:${slotKey}:retry:${existing.runId}`
+          || selection.finalizationRefreshMode === true && selection.uiActionNonce === `finalization:${slotKey}:refresh:${existing.runId}`
+        )
+        if (existing && !finalizations.retryable(existing) && !appendsToExisting) return existing
         if (selection.parentRootActionId) repository.activateRootForCommittedStage(selection.parentRootActionId, binding)
       }
       if (batch) repository.activateRootForCommittedStage(batch.rootHandle.rootActionId, binding)
@@ -1171,8 +1178,11 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     const stage = saved ? 'finalization' : 'drafting', modelId = batch.models[stage]
     if (!deps.loadModel(modelId)) return { stage, chapterNumber, modelId, cause: 'model-missing' }
     const finalizationId = saved?.finalizationId ?? saved?.pendingFinalizationId
+    const slotInspection = saved && finalizationId
+      ? finalizations.inspect({ source: { finalizationId, draftId: saved.draftId, chapterNumber, contentHash: saved.contentHash }, stepKey: pendingCharacters ? 'character_cards' : 'chapter_notes' })
+      : undefined
     const run = !saved ? batch.currentChapterRunHandle && repository.get(batch.currentChapterRunHandle.runId)
-      : finalizationId && finalizations.find({ source: { finalizationId, draftId: saved.draftId, chapterNumber, contentHash: saved.contentHash }, stepKey: pendingCharacters ? 'character_cards' : 'chapter_notes' })
+      : slotInspection && (slotInspection.latestInForce ?? slotInspection.latestNonRefresh)
     if (!run || modelReceipt(run.binding).modelId !== modelId || saved && finalizations.effectInForce(run)) return { stage, chapterNumber, modelId, cause: 'other' }
     const receipt = latestReceipt(run)
     const finishReason = receipt?.result?.finishReason
@@ -1253,15 +1263,70 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     }
     return null
   }
-  const finalizationRecovery = (run: DurableGenerationRun): FinalizationGenerationRecovery => {
+  const finalizationRefreshAttempt = (run: DurableGenerationRun): FinalizationGenerationRefreshAttempt => {
+    assertCurrent()
+    assertModelSettingsReadable(run)
+    const context = readFinalizationGenerationContext(run)
+    const view = viewOf(run)
+    const budget = repository.budget(run.rootActionId)
+    const attempts = runAttempts(run.runId)
+    const receipt = latestReceipt(run)
+    const current = ignoreFailureSync(`Failed to check finalization refresh sources for run ${run.runId}, keeping history readable`, () =>
+      budget.root.status !== 'cancelled' && finishedResultCurrent(run)) ?? false
+    const inFlight = pendingRunIds().includes(run.runId)
+      || budget.attempts.some(attempt => ['reserved', 'dispatch-marked'].includes(attempt.status))
+    const cancelled = view.status === 'cancelled' || budget.root.status === 'cancelled'
+    const running = !cancelled && (inFlight || (attempts.length === 0 && view.status === 'running' && !budget.blockedCode && run.binding.epoch === deps.epoch))
+    const state: FinalizationGenerationRefreshAttempt['state'] = cancelled ? 'cancelled' : running ? 'running' : 'failed'
+    let failureCode: string | null = null
+    if (state === 'failed') {
+      if (receipt?.failureCode) failureCode = receipt.failureCode
+      else if (budget.blockedCode) failureCode = budget.blockedCode
+      else if (receipt?.result?.finishReason === 'content_filter') failureCode = FINALIZATION_CONTENT_FILTERED
+      else if (receipt?.result?.finishReason && receipt.result.finishReason !== 'stop') failureCode = 'FINALIZATION_GENERATION_INCOMPLETE'
+      else if (receipt?.result?.finishReason === 'stop') {
+        const text = receipt.artifact?.text ?? ''
+        if (!text.trim()) failureCode = 'FINALIZATION_GENERATION_RESULT_UNUSABLE'
+        else if (context.slot.stepKey === 'character_cards') {
+          const contractErr = characterContractFailure(text, context.identity)
+          if (contractErr) failureCode = contractErr instanceof SyntaxError ? 'FINALIZED_CHARACTER_UPDATES_INVALID' : contractErr.message
+        }
+      }
+      if (!failureCode && context.slot.stepKey === 'chapter_notes'
+        && !isDeepStrictEqual(finalizationNotesBaseline(deps.database, context.slot), context.notesBaseline)) {
+        failureCode = 'GENERATION_FINALIZATION_NOTES_CHANGED'
+      }
+      if (!failureCode && !current) failureCode = 'GENERATION_SOURCE_CHANGED'
+    }
+    return {
+      view,
+      context,
+      modelId: modelReceipt(run.binding).modelId,
+      sourceStatus: current ? 'current' : 'conflict',
+      attemptCount: attempts.length,
+      state,
+      failureCode,
+      ...(receipt ? {
+        latestAttempt: {
+          attemptId: receipt.attempt.attemptId,
+          inFlight: ['reserved', 'dispatch-marked'].includes(receipt.attempt.status),
+          finishReason: receipt.result?.finishReason ?? null,
+          failureCode: receipt.failureCode ?? null,
+        },
+      } : {}),
+    }
+  }
+  const finalizationRecovery = (run: DurableGenerationRun, latestPendingRefresh?: DurableGenerationRun): FinalizationGenerationRecovery => {
     assertCurrent()
     const context = readFinalizationGenerationContext(run), effect = finalizations.effectInForce(run)
     if (!effect) assertModelSettingsReadable(run)
     const current = ignoreFailureSync(`Failed to check finalization sources for run ${run.runId}, keeping history readable`, () =>
       repository.budget(run.rootActionId).root.status !== 'cancelled' && finishedResultCurrent(run)) ?? false
     const receipt = latestReceipt(run)
+    const latestRefresh = latestPendingRefresh ? finalizationRefreshAttempt(latestPendingRefresh) : undefined
     return { view: viewOf(run), context, modelId: modelReceipt(run.binding).modelId, sourceStatus: current ? 'current' : 'conflict',
       attemptCount: runAttempts(run.runId).length, ...(effect ? { effect } : {}),
+      ...(latestRefresh ? { latestRefresh } : {}),
       ...(receipt ? { latestAttempt: { attemptId: receipt.attempt.attemptId, inFlight: ['reserved', 'dispatch-marked'].includes(receipt.attempt.status),
         finishReason: receipt.result?.finishReason ?? null, failureCode: receipt.failureCode ?? null } } : {}) }
   }
@@ -1529,19 +1594,91 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     readFinalizationGeneration: (request: FinalizationGenerationChannels['finalization-generation:read']['args'][0]) => {
       assertCurrent()
       if (!request || Object.keys(request).some(key => key !== 'slot')) throw new Error('GENERATION_FINALIZATION_SLOT_INVALID')
-      const run = finalizations.find(request.slot)
-      return run ? finalizationRecovery(run) : null
+      const slotState = finalizations.inspect(request.slot)
+      const baseRun = slotState.latestInForce ?? slotState.latestNonRefresh ?? slotState.latestPendingRefresh
+      return baseRun ? finalizationRecovery(baseRun, slotState.latestPendingRefresh) : null
     },
     beginFinalizationGeneration: (request: FinalizationGenerationChannels['finalization-generation:begin']['args'][0]) => {
       assertCurrent()
-      if (!request || Object.keys(request).some(key => !['slot', 'modelId', 'parentRootActionId', 'retryRunId'].includes(key))) throw new Error('GENERATION_FINALIZATION_SLOT_INVALID')
-      const { slot } = request, prior = finalizations.find(slot)
+      if (!request || Object.keys(request).some(key => !['slot', 'modelId', 'parentRootActionId', 'retryRunId', 'refreshMode'].includes(key))
+        || request.refreshMode !== undefined && typeof request.refreshMode !== 'boolean') throw new Error('GENERATION_FINALIZATION_SLOT_INVALID')
+      if (request.refreshMode === true && request.parentRootActionId !== undefined) throw new Error('GENERATION_FINALIZATION_PARENT_INVALID')
+      const { slot } = request
+      const slotKey = finalizationSlotKey(slot)
+      const slotState = finalizations.inspect(slot)
+      const prior = slotState.latest
+      const priorIsRefresh = prior ? readFinalizationGenerationContext(prior).refreshMode === true : false
       const explicitRetry = prior !== undefined && request.retryRunId === prior.runId
-      const authorRetry = explicitRetry && (finalizationRetriesWithNewRun(prior) || finalizationOpen(prior) && finalizationPromptOutdated(prior))
+      if (request.refreshMode === false && explicitRetry && priorIsRefresh) throw new Error('GENERATION_FINALIZATION_SLOT_INVALID')
+      const refreshMode = request.refreshMode === true || (explicitRetry && priorIsRefresh)
+      const siblingState = finalizations.inspect({ source: slot.source, stepKey: slot.stepKey === 'chapter_notes' ? 'character_cards' : 'chapter_notes' })
+      const sibling = siblingState.latestInForce ?? siblingState.latestNonRefresh
+
+      if (refreshMode) {
+        if (!request.modelId) throw new Error('GENERATION_MODEL_REQUIRED')
+        if (slot.stepKey === 'character_cards') {
+          if (sibling && !finalizations.effectInForce(sibling)) throw new Error('GENERATION_FINALIZATION_PREDECESSOR_REQUIRED')
+          if (!sibling && !slotState.latestInForce && readFinalizedNotesStatus(deps.database, slot.source.draftId).kind !== 'current') {
+            throw new Error('GENERATION_FINALIZATION_PREDECESSOR_REQUIRED')
+          }
+        }
+        let uiActionNonce: string
+        if (!prior) {
+          if (readFinalizedNotesStatus(deps.database, slot.source.draftId).kind !== 'current') {
+            throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')
+          }
+          uiActionNonce = `finalization:${slotKey}:refresh`
+        } else if (finalizations.sealedEffect(prior)) {
+          uiActionNonce = `finalization:${slotKey}:refresh:${prior.runId}`
+        } else if (!priorIsRefresh) {
+          throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')
+        } else {
+          const priorBudget = repository.budget(prior.rootActionId)
+          const priorBlocked = Boolean(priorBudget.blockedCode)
+            || rootBudgetExhausted(priorBudget.policy, priorBudget.attempts, priorBudget.activeElapsedMs)
+          const unsentModelRemoved = runAttempts(prior.runId).length === 0 && modelRemoved(prior)
+          const inFlight = !finalizationOpen(prior) || pendingRunIds().includes(prior.runId)
+          if (inFlight) return finalizationRecovery(prior)
+          const hasCommittableCandidate = !priorBlocked
+            && priorBudget.root.status !== 'cancelled'
+            && prior.status !== 'cancelled'
+            && !finalizations.retryable(prior)
+            && !finalizationPromptOutdated(prior)
+            && finishedResultCurrent(prior)
+            && !unsentModelRemoved
+            && (runAttempts(prior.runId).length === 0 || !finalizationRetriesWithNewRun(prior))
+          if (!explicitRetry && hasCommittableCandidate && modelReceipt(prior.binding).modelId === request.modelId) {
+            return finalizationRecovery(prior)
+          }
+          uiActionNonce = `finalization:${slotKey}:retry:${prior.runId}`
+        }
+        const prepared = finalizedCharacters.readContext(slot.source.draftId, { refreshMode: true })
+        if (!isDeepStrictEqual(prepared.context.source, slot.source)) throw new Error('GENERATION_FINALIZATION_SOURCE_CHANGED')
+        const characterStep = slot.stepKey === 'character_cards'
+        const view = begin({
+          operation: characterStep ? 'finalized-character-state' : 'finalized-chapter-notes',
+          uiActionNonce,
+          modelId: request.modelId,
+          chapterNumber: slot.source.chapterNumber,
+          selectedDraftIds: [],
+          selectedFinalizedDraftIds: [slot.source.draftId],
+          promptKeys: [characterStep ? 'update_character_cards' : 'generate_chapter_notes'],
+          skillStages: [],
+          output: characterStep ? 'structured-data' : 'visible-text',
+          authorInputs: [{ id: 'finalized-character-context', text: JSON.stringify(prepared.context) }],
+          ...(characterStep ? { finalizedCharacterContextId: prepared.contextId } : {}),
+          finalizationGenerationSlot: slot,
+          finalizationRefreshMode: true,
+        }, false, false, true)
+        return finalizationRecovery(repository.get(view.handle.runId))
+      }
+
+      if (slotState.latestInForce) return finalizationRecovery(slotState.latestInForce, slotState.latestPendingRefresh)
+      const authorRetry = explicitRetry && (finalizationRetriesWithNewRun(prior!) || finalizationOpen(prior!) && finalizationPromptOutdated(prior!))
       const unsentModelRemoved = !!prior && runAttempts(prior.runId).length === 0 && modelRemoved(prior)
       if (prior && !authorRetry && !finalizations.retryable(prior) && !unsentModelRemoved) return finalizationRecovery(prior)
-      const sibling = finalizations.find({ source: slot.source, stepKey: slot.stepKey === 'chapter_notes' ? 'character_cards' : 'chapter_notes' })
-      const predecessor = prior ?? sibling
+      const nonRefreshPrior = prior && !priorIsRefresh ? prior : undefined
+      const predecessor = nonRefreshPrior ?? sibling
       const modelReplaced = request.parentRootActionId === undefined && !!predecessor && replaceableModelRemoved(predecessor)
       let parentRootActionId = predecessor && repository.budget(predecessor.rootActionId).root.status !== 'cancelled' ? predecessor.rootActionId : undefined
       let selectedModelId = predecessor && !explicitRetry && !modelReplaced ? modelReceipt(predecessor.binding).modelId : request.modelId
@@ -1563,7 +1700,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       const prepared = finalizedCharacters.readContext(slot.source.draftId)
       if (!isDeepStrictEqual(prepared.context.source, slot.source)) throw new Error('GENERATION_FINALIZATION_SOURCE_CHANGED')
       const characterStep = slot.stepKey === 'character_cards'
-      const view = begin({ operation: characterStep ? 'finalized-character-state' : 'finalized-chapter-notes', uiActionNonce: `finalization:${finalizationSlotKey(slot)}${prior ? `:retry:${prior.runId}` : ''}`,
+      const view = begin({ operation: characterStep ? 'finalized-character-state' : 'finalized-chapter-notes', uiActionNonce: `finalization:${slotKey}${prior ? `:retry:${prior.runId}` : ''}`,
         modelId: selectedModelId, chapterNumber: slot.source.chapterNumber, selectedDraftIds: [], selectedFinalizedDraftIds: [slot.source.draftId],
         promptKeys: [characterStep ? 'update_character_cards' : 'generate_chapter_notes'], skillStages: [], output: characterStep ? 'structured-data' : 'visible-text',
         authorInputs: [{ id: 'finalized-character-context', text: JSON.stringify(prepared.context) }],

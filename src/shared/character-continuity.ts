@@ -2,7 +2,7 @@ import { CHARACTER_STATE_TEXT_FIELDS, type CharacterStateTextField } from './cha
 import type { FinalizedCharacterEvidence, FinalizedRelationLine, FinalizedSourceIdentity } from './finalized-continuity'
 
 export type ContinuityProvenance =
-  | { kind: 'author'; operationId: string }
+  | { kind: 'author'; operationId: string; saveChapter?: number }
   | { kind: 'derived'; source: FinalizedSourceIdentity; projectionGeneration?: number }
   | { kind: 'adopted'; operationId: string; source?: FinalizedSourceIdentity }
   | { kind: 'legacy'; authorChapter?: number }

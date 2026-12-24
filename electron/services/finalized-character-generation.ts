@@ -12,18 +12,21 @@ import type { CharacterProposalService } from './character-proposal-service'
 import { proveFinalizedCharacterGeneration } from './finalized-character-generation-proof'
 
 export class FinalizedCharacterGeneration {
-  private readonly contexts = new Map<string, FinalizedCharacterContext>()
+  private readonly contexts = new Map<string, { context: FinalizedCharacterContext; refreshMode: boolean }>()
   constructor(private readonly db: Database.Database, private readonly runs: GenerationRunRepository,
     private readonly scope: { projectId: string; epoch: string }, private readonly assertCurrent: () => void,
     private readonly transferOrigin: () => string | undefined = () => undefined) {}
 
-  readContext(draftId: number) {
+  readContext(draftId: number, options?: { refreshMode?: boolean }) {
     this.assertCurrent()
     if (!Number.isSafeInteger(draftId) || draftId < 1) throw new Error('GENERATION_CHARACTER_DRAFT_INVALID')
-    const context = SummaryRepository.readFinalizedCharacterContext(draftId, this.scope, this.db)
+    const refreshMode = options?.refreshMode === true
+    const context = refreshMode
+      ? SummaryRepository.readActiveFinalizedCharacterContext(draftId, this.scope, this.db)
+      : SummaryRepository.readFinalizedCharacterContext(draftId, this.scope, this.db)
     const contextId = randomUUID()
     if (this.contexts.size >= 64) this.contexts.delete(this.contexts.keys().next().value!)
-    this.contexts.set(contextId, structuredClone(context))
+    this.contexts.set(contextId, { context: structuredClone(context), refreshMode })
     return { contextId, context: structuredClone(context), originProjectId: this.transferOrigin() }
   }
 
@@ -58,13 +61,17 @@ export class FinalizedCharacterGeneration {
       if (selection.finalizedCharacterContextId) throw new Error('GENERATION_CHARACTER_CONTEXT_INVALID')
       return undefined
     }
-    const context = selection.finalizedCharacterContextId && this.contexts.get(selection.finalizedCharacterContextId)
-    if (!context || selection.output !== 'structured-data' || selection.chapterNumber !== context.source.chapterNumber
+    const entry = selection.finalizedCharacterContextId ? this.contexts.get(selection.finalizedCharacterContextId) : undefined
+    const context = entry?.context
+    if (!entry || !context || selection.output !== 'structured-data' || selection.chapterNumber !== context.source.chapterNumber
       || !isDeepStrictEqual(selection.selectedDraftIds, [])
       || !isDeepStrictEqual(selection.selectedFinalizedDraftIds, [context.source.draftId])
       || selection.authorInputs?.find(input => input.id === 'finalized-character-context')?.text !== JSON.stringify(context))
       throw new Error('GENERATION_CHARACTER_CONTEXT_REQUIRED')
-    if (!isDeepStrictEqual(context, SummaryRepository.readFinalizedCharacterContext(context.source.draftId, this.scope, this.db)))
+    const liveContext = entry.refreshMode
+      ? SummaryRepository.readActiveFinalizedCharacterContext(context.source.draftId, this.scope, this.db)
+      : SummaryRepository.readFinalizedCharacterContext(context.source.draftId, this.scope, this.db)
+    if (!isDeepStrictEqual(context, liveContext))
       throw new Error('GENERATION_CHARACTER_CONTEXT_CHANGED')
     return textHash(JSON.stringify(context))
   }
@@ -75,8 +82,9 @@ export class FinalizedCharacterGeneration {
     if (!request || Object.keys(request).some(key => !['contextId', 'handle', 'artifact'].includes(key)))
       throw new Error('GENERATION_CHARACTER_COMMIT_INVALID')
     if (this.runs.get(request.handle.runId).binding.sourceManifest.finalizationGenerationContext) throw new Error('GENERATION_FINALIZATION_ADMISSION_REQUIRED')
-    const context = this.contexts.get(request.contextId)
-    if (!context || request.handle.projectId !== this.scope.projectId || request.handle.epoch !== this.scope.epoch)
+    const entry = this.contexts.get(request.contextId)
+    const context = entry?.context
+    if (!entry || entry.refreshMode || !context || request.handle.projectId !== this.scope.projectId || request.handle.epoch !== this.scope.epoch)
       throw new Error('GENERATION_CHARACTER_CONTEXT_REQUIRED')
     return this.db.transaction(() => {
       assertSources(request.handle)

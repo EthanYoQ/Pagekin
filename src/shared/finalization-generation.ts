@@ -16,6 +16,7 @@ export interface FinalizationGenerationContext {
   writingLanguage: WritingLanguage
   template: PromptTemplate
   notesBaseline: { blueprint: { exists: boolean; notes: string }; continuityHash: string }
+  refreshMode?: true
 }
 export type FinalizationGenerationEffect = {
   success: true
@@ -24,6 +25,16 @@ export type FinalizationGenerationEffect = {
   factCount: number
   blueprintUpdated: boolean
 } | (FinalizedCharacterGenerationReceipt & { success: true; stepKey: 'character_cards' })
+export interface FinalizationGenerationRefreshAttempt {
+  attemptCount: number
+  latestAttempt?: { attemptId: string; inFlight: boolean; finishReason: string | null; failureCode: string | null }
+  view: MainGenerationRunView
+  modelId: string
+  context: FinalizationGenerationContext
+  sourceStatus: 'current' | 'conflict'
+  state: 'running' | 'failed' | 'cancelled'
+  failureCode: string | null
+}
 export interface FinalizationGenerationRecovery {
   attemptCount: number
   latestAttempt?: { attemptId: string; inFlight: boolean; finishReason: string | null; failureCode: string | null }
@@ -32,10 +43,11 @@ export interface FinalizationGenerationRecovery {
   context: FinalizationGenerationContext
   sourceStatus: 'current' | 'conflict'
   effect?: FinalizationGenerationEffect
+  latestRefresh?: FinalizationGenerationRefreshAttempt
 }
 export interface FinalizationGenerationChannels {
   'finalization-generation:read': { args: [{ slot: FinalizationGenerationSlot }]; return: FinalizationGenerationRecovery | null }
-  'finalization-generation:begin': { args: [{ slot: FinalizationGenerationSlot; modelId: string; parentRootActionId?: string; retryRunId?: string }]; return: FinalizationGenerationRecovery }
+  'finalization-generation:begin': { args: [{ slot: FinalizationGenerationSlot; modelId: string; parentRootActionId?: string; retryRunId?: string; refreshMode?: boolean }]; return: FinalizationGenerationRecovery }
   'finalization-generation:execute': { args: [{ handle: MainGenerationRunHandle; retryOf?: FinalizedCharacterArtifact; recoverFrom?: string }]; return: MainGenerationExecuteReceipt }
   'finalization-generation:commit': { args: [{ handle: MainGenerationRunHandle; artifact: FinalizedCharacterArtifact }]; return: FinalizationGenerationEffect }
   'finalization-generation:cancel': { args: [{ handle: MainGenerationRunHandle }]; return: MainGenerationRunView }

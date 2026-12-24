@@ -66,7 +66,7 @@ export class CharacterProposalService {
       throw new Error('CHARACTER_PROPOSAL_SOURCE_CHANGED')
     }
   }
-  private readEnvelopeWithContext(proposalBatchId: string): { envelope: Envelope; finalizedContext: FinalizedCharacterContext | null } {
+  private readEnvelopeWithContext(proposalBatchId: string, requireCurrentFinalizedSource = true): { envelope: Envelope; finalizedContext: FinalizedCharacterContext | null } {
     const row = this.db.prepare('SELECT source_key,source_hash,raw_value FROM character_identity_proposals WHERE proposal_id=?').get(proposalBatchId) as { source_key: string; source_hash: string; raw_value: string } | undefined
     if (!row || row.source_key !== `character-proposal-v1:${this.projectId}` || textHash(row.raw_value) !== row.source_hash) throw new Error('CHARACTER_PROPOSAL_RECEIPT_INVALID')
     let envelope: Envelope
@@ -86,7 +86,7 @@ export class CharacterProposalService {
         && currentProof.provenance && isDeepStrictEqual({ ...envelope.proof, provenance: currentProof.provenance }, currentProof)) envelope.proof = currentProof
       else throw new Error('CHARACTER_PROPOSAL_SOURCE_CHANGED')
     }
-    const finalizedContext = this.assertFinalizedSourceCurrent(envelope)
+    const finalizedContext = requireCurrentFinalizedSource ? this.assertFinalizedSourceCurrent(envelope) : null
     if (envelope.batch.status === 'approved') {
       const receipt = this.db.prepare('SELECT receipt_json FROM character_identity_approvals WHERE operation_id=?').get(envelope.batch.approvalOperationId) as { receipt_json: string } | undefined
       const adoptionRevision = receipt && JSON.parse(receipt.receipt_json).revision as number | undefined
@@ -166,6 +166,26 @@ export class CharacterProposalService {
       }
       return { ...structuredClone(item), resolution }
     })
+  }
+  readSealed(proposalBatchId: string): CharacterProposalBatch {
+    return structuredClone(this.readEnvelopeWithContext(proposalBatchId, false).envelope.batch)
+  }
+  cancelPendingFinalizedForSource(finalizationId: string): void {
+    const rows = this.db.prepare('SELECT proposal_id,source_hash,raw_value FROM character_identity_proposals WHERE source_key=? ORDER BY proposal_id')
+      .all(`character-proposal-v1:${this.projectId}`) as { proposal_id: string; source_hash: string; raw_value: string }[]
+    for (const row of rows) {
+      if (textHash(row.raw_value) !== row.source_hash) throw new Error('CHARACTER_PROPOSAL_RECEIPT_INVALID')
+      let envelope: Envelope
+      try { envelope = JSON.parse(row.raw_value) as Envelope } catch { throw new Error('CHARACTER_PROPOSAL_RECEIPT_INVALID') }
+      if (!envelope || envelope.version !== 1 || envelope.projectId !== this.projectId || !envelope.batch || envelope.batch.proposalBatchId !== row.proposal_id)
+        throw new Error('CHARACTER_PROPOSAL_RECEIPT_INVALID')
+      if (envelope.batch.source?.kind !== 'finalized-generation' || envelope.batch.status !== 'pending-approval') continue
+      const provenance = envelope.proof?.provenance
+      const source = provenance && 'source' in provenance ? provenance.source : undefined
+      if (source?.sourceId !== finalizationId) continue
+      envelope.batch = { ...envelope.batch, status: 'cancelled' }
+      this.write(envelope)
+    }
   }
   read(proposalBatchId: string): CharacterProposalBatch {
     return this.db.transaction(() => {
