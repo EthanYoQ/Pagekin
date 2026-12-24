@@ -27,6 +27,11 @@ import { editorCanContinue } from '../../shared/recovery-actions'
 import { routeModelId } from '../../services/model-routing'
 import { countDraftUnits } from '../../shared/draft-units'
 import { activeInterfaceLocale, currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
+import {
+  sanitizeAnnotationsForDoc,
+  useChapterEphemeralDraftStore,
+  type ChapterDraftEphemeralKey,
+} from '../../stores/chapter-ephemeral-draft-store'
 import { useLayoutStore } from '../../stores/layout-store'
 import { useWorkflowStore } from '../../stores/workflow-store'
 import { caughtFailure, displayedErrorMessage, failureText } from '../../i18n/app-errors'
@@ -68,6 +73,7 @@ export type CodeMirrorEditorProps = {
   onAnnotationsCleared?: () => void
   onAnnotationRevisionChange?: (revision: AnnotationRevision | null) => void
   chapterAnnotations?: boolean
+  annotationPersistenceKey?: ChapterDraftEphemeralKey | null
 }
 
 export type AnnotationRevisionPhase = 'preview' | 'review'
@@ -176,7 +182,9 @@ export default function CodeMirrorEditor({
   onAnnotationsCleared,
   onAnnotationRevisionChange,
   chapterAnnotations = false,
+  annotationPersistenceKey = null,
 }: CodeMirrorEditorProps) {
+  const normalizedPersistenceKey = annotationPersistenceKey ?? null
   const inkThemeName = useThemeStore(s => s.resolvedTheme)
   const uiText = useLocaleStore(s => s.text)
   const findLocale = useLocaleStore(activeInterfaceLocale)
@@ -187,7 +195,20 @@ export default function CodeMirrorEditor({
   const [editorContent, setEditorContent] = useState(content)
   const [noteDraft, setNoteDraft] = useState<string | null>(null)
   const [noteError, setNoteError] = useState<string | null>(null)
-  const [annotations, setAnnotations] = useState<EditorInlineAnnotation[]>([])
+  const [annotations, setAnnotations] = useState<EditorInlineAnnotation[]>(() => (
+    normalizedPersistenceKey
+      ? useChapterEphemeralDraftStore.getState().getInlineAnnotations(normalizedPersistenceKey, content)
+      : []
+  ))
+  const [trackedPersistenceKey, setTrackedPersistenceKey] = useState<ChapterDraftEphemeralKey | null>(normalizedPersistenceKey)
+  if (trackedPersistenceKey !== normalizedPersistenceKey) {
+    setTrackedPersistenceKey(normalizedPersistenceKey)
+    setAnnotations(
+      normalizedPersistenceKey
+        ? useChapterEphemeralDraftStore.getState().getInlineAnnotations(normalizedPersistenceKey, content)
+        : [],
+    )
+  }
   const [inlineReview, setInlineReview] = useState<{ before: string; after: string; annotations: EditorInlineAnnotation[]; sessionKey: string; filePath?: string
     client: ReturnType<typeof createEditorInlineGeneration>; candidate: { artifactId: string; textHash: string } } | null>(null)
   const hasEmittedInitialCount = useRef(false)
@@ -234,12 +255,12 @@ export default function CodeMirrorEditor({
       pendingExternalContentRef.current = null
       if (pending !== latestContentPropRef.current) return
       lastEmittedContentRef.current = pending
-      setAnnotations([])
+      setAnnotations(current => normalizedPersistenceKey ? sanitizeAnnotationsForDoc(current, pending) : [])
       setNoteDraft(null)
       setEditorContent(pending)
       scheduleCharCount(pending)
     })
-  }, [scheduleCharCount])
+  }, [normalizedPersistenceKey, scheduleCharCount])
 
   useEffect(() => {
     if (!hasEmittedInitialCount.current) {
@@ -254,12 +275,17 @@ export default function CodeMirrorEditor({
       }
       pendingExternalContentRef.current = null
       lastEmittedContentRef.current = content
-      setAnnotations([])
+      setAnnotations(current => normalizedPersistenceKey ? sanitizeAnnotationsForDoc(current, content) : [])
       setNoteDraft(null)
       setEditorContent(content)
       scheduleCharCount(content)
     }
-  }, [content, scheduleCharCount])
+  }, [content, normalizedPersistenceKey, scheduleCharCount])
+
+  useEffect(() => {
+    if (!normalizedPersistenceKey) return
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(normalizedPersistenceKey, annotations, editorContent)
+  }, [annotations, editorContent, normalizedPersistenceKey])
 
   const [bubbleOpen, setBubbleOpen] = useState(false)
   const [bubblePos, setBubblePos] = useState<BubblePosition>({ top: 0, left: 0, inView: false })
@@ -556,15 +582,22 @@ export default function CodeMirrorEditor({
     () => paperHeadTitle === null ? null : { title: paperHeadTitle, subtitle: paperHeadSubtitle },
     [paperHeadTitle, paperHeadSubtitle],
   )
-  useEffect(() => {
-    const view = editorRef.current?.view
+  const applyAnnotationDecorations = useCallback((view: EditorView | undefined, list: readonly EditorInlineAnnotation[]) => {
     if (!view) return
+    const safe = sanitizeAnnotationsForDoc(list, view.state.doc.toString())
+    const docLength = view.state.doc.length
     const builder = new RangeSetBuilder<Decoration>()
-    for (const annotation of annotations) {
-      builder.add(annotation.from, annotation.to, Decoration.mark({ class: 'cm-editor-annotation', attributes: { title: annotation.instruction } }))
+    for (const annotation of safe) {
+      if (annotation.from >= 0 && annotation.to <= docLength && annotation.to > annotation.from) {
+        builder.add(annotation.from, annotation.to, Decoration.mark({ class: 'cm-editor-annotation', attributes: { title: annotation.instruction } }))
+      }
     }
     view.dispatch({ effects: setAnnotationDecorations.of(builder.finish()) })
-  }, [annotations])
+  }, [])
+
+  useEffect(() => {
+    applyAnnotationDecorations(editorRef.current?.view, annotations)
+  }, [annotations, applyAnnotationDecorations, editorContent])
 
   const extensions = useMemo(() => {
     const exts: Extension[] = [
@@ -856,7 +889,9 @@ export default function CodeMirrorEditor({
         ))}
       </div>
       <div className="cm-annotations-foot">
-        <span>{uiText('批注只在本次编辑中保留，离开或关闭后清除', 'Annotations last for this editing session and clear when you leave or close.', '注釈は今回の編集でのみ保持されます。画面を離れるか閉じると消去されます。')}</span>
+        <span>{normalizedPersistenceKey
+          ? uiText('切页仍保留，关闭作品后清除', 'Kept across tabs; cleared when you close the book.', '画面を切り替えても保持され、作品を閉じると消去されます。')
+          : uiText('批注只在本次编辑中保留，离开或关闭后清除', 'Annotations last for this editing session and clear when you leave or close.', '注釈は今回の編集でのみ保持されます。画面を離れるか閉じると消去されます。')}</span>
         <Button variant="primary" size="sm" onClick={handleBatchRevision}><Sparkles size={13} aria-hidden="true" />{uiText(`统一修改（${annotations.length}）`, `Revise all (${annotations.length})`, `一括修正（${annotations.length}件）`)}</Button>
       </div>
     </aside>
@@ -900,6 +935,7 @@ export default function CodeMirrorEditor({
             readOnly={!editable}
             editable={editable}
             basicSetup={cmBasicSetup}
+            onCreateEditor={view => applyAnnotationDecorations(view, annotations)}
             onUpdate={handleUpdate}
           />
         </div>
