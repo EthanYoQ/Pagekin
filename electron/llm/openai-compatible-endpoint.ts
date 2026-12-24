@@ -10,7 +10,7 @@ const isLocalOllama = ({ protocol, port, hostname }: URL) => protocol === 'http:
 
 export function ollamaOpenAIEmbeddingBaseUrl(baseUrl: string): string | undefined {
   try {
-    const parsed = new URL(baseUrl)
+    const parsed = new URL(baseUrl.trim())
     const pathname = parsed.pathname.replace(/\/+$/, '') || '/'
     if (
       !isLocalOllama(parsed)
@@ -29,7 +29,7 @@ export function ollamaOpenAIEmbeddingBaseUrl(baseUrl: string): string | undefine
 }
 
 export function buildOpenAIEmbeddingUrl(baseUrl: string): string {
-  const base = baseUrl.replace(/\/+$/, '')
+  const base = baseUrl.trim().replace(/\/+$/, '')
   if (URL.canParse(base)) {
     const parsed = new URL(base)
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {

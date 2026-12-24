@@ -7,7 +7,7 @@ import { VisibleStreamFilter } from './visible-stream'
 import { resolveModelProfileReasoningMapping } from '../../src/shared/provider-presets'
 import { StreamTransportDiagnostics } from './transport-diagnostics'
 import { providerFailureCode } from './provider-context-length'
-import { isHtmlWebPage } from './connection-advice'
+import { SseHtmlGuard } from './sse-html-guard'
 import { readProviderJson } from './provider-http-failure'
 import { modelFetch } from './model-fetch'
 import { opencodeGoHeaders } from './opencode-go'
@@ -211,13 +211,11 @@ export class OpenAIProvider implements ILLMProvider {
       }
       transport.streaming()
 
-      const contentType = res.headers?.get?.('content-type') ?? undefined
+      const htmlGuard = new SseHtmlGuard(res)
       const decoder = new TextDecoder()
       let isThinking = false
       let lineBuffer = ''
       let dataLines: string[] = []
-      let sawDataEvent = false
-      let rawHead = ''
       let sawDone = false
       let finishReason: LLMFinishReason = 'unknown'
       let fatalError: string | null = null
@@ -226,7 +224,7 @@ export class OpenAIProvider implements ILLMProvider {
         if (fatalError || sawDone) return
         const json = data.trim()
         if (!json) return
-        sawDataEvent = true
+        htmlGuard.markDataEvent()
         if (json === '[DONE]') {
           sawDone = true
           return
@@ -363,7 +361,7 @@ export class OpenAIProvider implements ILLMProvider {
       }
 
       const processText = (text: string, final = false) => {
-        if (!sawDataEvent && rawHead.length < 512) rawHead += text.slice(0, 512 - rawHead.length)
+        htmlGuard.capture(text)
         lineBuffer += text
         let consumed = 0
         for (let index = 0; index < lineBuffer.length;) {
@@ -402,9 +400,9 @@ export class OpenAIProvider implements ILLMProvider {
         throw new Error(fatalError)
       }
 
-      if (!sawDone && !sawDataEvent && isHtmlWebPage({ status: res.status ?? 200, body: rawHead, contentType })) {
+      if (!sawDone && htmlGuard.isHtmlReply()) {
         transport.errorCode('STREAM_INVALID')
-        protocolError = 'LLM_WEB_PAGE'
+        protocolError = 'LLM_STREAM_INVALID'
         throw new Error(protocolError)
       }
 

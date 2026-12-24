@@ -1,11 +1,15 @@
 import { RERANK_CANDIDATE_COUNT, type KnowledgeRanking, type KnowledgeRankingFallback, type RerankFailure } from '../src/shared/knowledge-ranking'
 import type { RerankConfig, RerankEndpoint } from '../src/shared/rerank-config'
+import type { HttpReplyInput } from './llm/connection-advice'
 
 const RERANK_TIMEOUT_MS = 10_000
 
 export class RerankError extends Error {
-  constructor(readonly reason: RerankFailure, options?: ErrorOptions, readonly reply?: { status: number; body: string; contentType?: string }) {
+  declare readonly reply?: HttpReplyInput
+
+  constructor(readonly reason: RerankFailure, options?: ErrorOptions, reply?: HttpReplyInput) {
     super(`RERANK_${reason}`, options)
+    if (reply) Object.defineProperty(this, 'reply', { value: reply, enumerable: false, configurable: true })
   }
 }
 
@@ -54,14 +58,17 @@ export async function requestOrder(query: string, documents: string[], endpoint:
       throw new RerankError('http-error', undefined, { status, body: await response.text().catch(() => ''), contentType })
     }
     if (typeof response.text === 'function') {
-      const text = await response.text().catch((error: unknown) => { throw isTimeout(error) ? error : new RerankError('invalid-response') })
+      const text = await response.text()
       try {
         body = JSON.parse(text) as unknown
       } catch {
         throw new RerankError('invalid-response', undefined, { status: response.status, body: text, contentType })
       }
     } else {
-      body = await response.json().catch((error: unknown) => { throw isTimeout(error) ? error : new RerankError('invalid-response') })
+      body = await response.json().catch((error: unknown) => {
+        if (error instanceof SyntaxError) throw new RerankError('invalid-response')
+        throw error
+      })
     }
   } catch (error) {
     if (error instanceof RerankError) throw error

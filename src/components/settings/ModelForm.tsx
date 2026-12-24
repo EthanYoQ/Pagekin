@@ -46,10 +46,13 @@ const NEXT_STEP_BY_NOTE: Partial<Record<string, NextStep>> = {
   'error.connectionTestFreeModelOpenCodeOnly': 'modelName',
   'error.connectionTestEmptyReply': 'modelName',
   'error.connectionTestAddressNotFound': 'baseUrl',
+  'error.connectionTestMethodNotAllowed': 'baseUrl',
+  'error.connectionTestOllamaNativeUrl': 'baseUrl',
   'error.connectionTestWebPage': 'baseUrl',
   'error.connectionTestNoBalance': 'retry',
   'error.connectionTestNotEnabled': 'retry',
   'error.connectionTestRateLimited': 'retry',
+  'error.connectionTestServerUnavailable': 'retry',
   'error.connectionTestTimeout': 'retry',
   'error.rerankTestTimeout': 'retry',
 } satisfies Partial<Record<MessageKey, NextStep>>
@@ -81,10 +84,10 @@ const SAME_CAUSE_IN_TEST: Partial<Record<ModelDiscoveryErrorCode, readonly (Mess
   auth: ['error.connectionTestKeyRejected'],
   network: [
     'CONNECTION_REFUSED', 'CONNECTION_HOST_NOT_FOUND', 'CONNECTION_TIMED_OUT', 'CONNECTION_INTERRUPTED', 'CONNECTION_CERTIFICATE_INVALID', 'CONNECTION_REDIRECTED',
-    'error.connectionTestTimeout', 'error.connectionTestRateLimited', 'error.modelRequestHttp',
+    'error.connectionTestTimeout', 'error.connectionTestRateLimited', 'error.connectionTestServerUnavailable', 'error.modelRequestHttp',
   ],
   proxy: ['PROXY_UNREACHABLE'],
-  proxy_login: ['PROXY_LOGIN_REQUIRED'],
+  proxy_login: ['PROXY_LOGIN_REQUIRED', 'error.proxyLoginRequired'],
 }
 
 function failedBecause(test: 'running' | ConnectionTestResult | null): string | undefined {

@@ -31,6 +31,8 @@ const FAILURE_BY_CODE: Readonly<Record<string, ConnectionFailure>> = {
   CONNECTION_HOST_NOT_FOUND: 'unreachable',
   CONNECTION_INTERRUPTED: 'unreachable',
   CONNECTION_CERTIFICATE_INVALID: 'unreachable',
+  CONNECTION_REDIRECTED: 'unreachable',
+  EMBEDDING_RESPONSE_INVALID: 'provider',
 }
 const FAILURE_BY_NOTE: Readonly<Record<string, ConnectionFailure>> = {
   'error.connectionTestTimeout': 'timeout',
@@ -39,6 +41,9 @@ const FAILURE_BY_NOTE: Readonly<Record<string, ConnectionFailure>> = {
   'error.proxyUnreachable': 'proxy',
   'error.proxyLoginRequired': 'proxy',
   'error.connectionTestKeyRejected': 'credential',
+  'error.connectionTestAddressNotFound': 'provider',
+  'error.connectionTestOllamaNativeUrl': 'provider',
+  'error.connectionTestEmbeddingUnsupported': 'provider',
   'error.connectionTestWebPage': 'provider',
   'error.connectionTestMethodNotAllowed': 'provider',
   'error.connectionTestServerUnavailable': 'provider',
@@ -48,19 +53,18 @@ const FAILURE_BY_NOTE: Readonly<Record<string, ConnectionFailure>> = {
   'error.connectionTestFreeModelOpenCodeOnly': 'provider',
   'error.connectionTestRateLimited': 'provider',
   'error.connectionTestEmptyReply': 'provider',
-  'error.connectionTestEmbeddingHttp': 'provider',
-  'error.modelRequestHttp': 'provider',
-  'error.rerankTestHttpError': 'provider',
   'error.rerankTestInvalidResponse': 'provider',
   'error.modelResponseIncomplete': 'provider',
 }
 
 export function connectionFailureOf({ code, note }: Pick<WireFailure, 'code' | 'note'>): ConnectionFailure {
+  const direct = FAILURE_BY_CODE[code] ?? (note ? FAILURE_BY_NOTE[note.key] : undefined)
+  if (direct) return direct
   const status = note?.params && 'status' in note.params ? Number(note.params.status) : undefined
   if (status === 401 || status === 403) return 'credential'
   if (status === 407) return 'proxy'
   if (status !== undefined && Number.isFinite(status)) return 'provider'
-  return FAILURE_BY_CODE[code] ?? (note ? FAILURE_BY_NOTE[note.key] : undefined) ?? 'other'
+  return 'other'
 }
 
 const testsGeneration = ({ purposes }: ModelProfile) =>

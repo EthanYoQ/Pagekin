@@ -13,6 +13,7 @@ import type {
 import { postOpenAIChatCompletion, serializeOpenAIChatRequestBody } from './openai-provider'
 import { InBandReasoningStream } from './provider.interface'
 import { withoutKeys } from './provider-http-failure'
+import { SseHtmlGuard } from './sse-html-guard'
 import { VisibleStreamFilter } from './visible-stream'
 
 const PROBE_MAX_TOKENS = 512
@@ -262,6 +263,7 @@ async function runProbeCall(
       }
     }
 
+    const htmlGuard = new SseHtmlGuard(response)
     const decoder = new TextDecoder()
     let lineBuffer = ''
     let dataLines: string[] = []
@@ -270,6 +272,7 @@ async function runProbeCall(
       if (abortedEarly || sawDone || streamError) return
       const json = data.trim()
       if (!json) return
+      htmlGuard.markDataEvent()
       if (json === '[DONE]') {
         sawDone = true
         return
@@ -344,6 +347,7 @@ async function runProbeCall(
     }
 
     const processText = (text: string, final = false) => {
+      htmlGuard.capture(text)
       lineBuffer += text
       let consumed = 0
       for (let index = 0; index < lineBuffer.length;) {
@@ -374,6 +378,10 @@ async function runProbeCall(
 
     if (!abortedEarly && !sawDone && !streamError) {
       processText(decoder.decode(), true)
+    }
+
+    if (!abortedEarly && !sawDone && !streamError && htmlGuard.isHtmlReply()) {
+      streamError = 'STREAM_INVALID'
     }
 
     return {
