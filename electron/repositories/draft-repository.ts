@@ -7,6 +7,10 @@ import { nextDraftVersion } from './draft-version'
 import type { DraftSourceDependency } from '../../src/shared/draft-source-dependency'
 import { RECEIPTED_DRAFT_STATUS_SQL, WORKING_DRAFT_STATUS_SQL, isReceiptedDraftStatus, type DraftStatus } from '../../src/shared/draft-status'
 import { isOpenReopenDraft, reopenedFinal } from '../../src/shared/chapter-reopen'
+import type {
+  FinalizedBlueprintSourceExpectation,
+  FinalizedChapterWithoutBlueprint,
+} from '../../src/shared/finalized-blueprint-inference'
 
 const DRAFT_META_SELECT = `
   SELECT drafts.*, finalization_outbox.chapter_title, finalization_outbox.finalization_id
@@ -471,6 +475,95 @@ export class DraftRepository {
             WHERE status = 'finalized'
         `).get() as { maxChapter: number | null }
         return row?.maxChapter ?? 0
+    }
+
+    static listFinalizedWithoutBlueprint(capturedDatabase?: BetterSqlite3.Database): FinalizedChapterWithoutBlueprint[] {
+        const db = capturedDatabase ?? getProjectDb()
+        if (!db) return []
+        const rows = db.prepare(`
+            SELECT drafts.id,
+                   drafts.chapter_number,
+                   drafts.word_count,
+                   contents.body,
+                   finalization_outbox.chapter_title
+            FROM drafts
+            JOIN contents ON contents.id = drafts.content_id
+            LEFT JOIN finalization_outbox ON finalization_outbox.draft_id = drafts.id
+            WHERE drafts.status = 'finalized'
+              AND NOT EXISTS (
+                SELECT 1 FROM blueprints WHERE blueprints.chapter_number = drafts.chapter_number
+              )
+            ORDER BY drafts.chapter_number ASC, drafts.version DESC, drafts.id DESC
+        `).all() as Array<{
+            id: number
+            chapter_number: number
+            word_count: number
+            body: string
+            chapter_title: string | null
+        }>
+        const seen = new Set<number>()
+        const chapters: FinalizedChapterWithoutBlueprint[] = []
+        for (const row of rows) {
+            if (seen.has(row.chapter_number)) continue
+            seen.add(row.chapter_number)
+            if (openReopenDraft(db, row.chapter_number)) continue
+            chapters.push({
+                draftId: row.id,
+                chapterNumber: row.chapter_number,
+                title: typeof row.chapter_title === 'string' ? row.chapter_title.trim() : '',
+                wordCount: row.word_count,
+                contentBytes: Buffer.byteLength(row.body, 'utf8'),
+                contentHash: sha256(row.body),
+            })
+        }
+        return chapters
+    }
+
+    static assertFinalizedSourceCurrent(
+        expectation: FinalizedBlueprintSourceExpectation,
+        capturedDatabase?: BetterSqlite3.Database,
+    ): void {
+        const db = capturedDatabase ?? getProjectDb()
+        if (!db) throw new Error('PROJECT_NOT_OPEN')
+        if (
+            !Number.isSafeInteger(expectation.chapterNumber)
+            || expectation.chapterNumber < 1
+            || !Number.isSafeInteger(expectation.draftId)
+            || expectation.draftId < 1
+            || typeof expectation.contentHash !== 'string'
+            || !/^[a-f0-9]{64}$/u.test(expectation.contentHash)
+        ) {
+            throw new Error('GENERATION_FINALIZED_SOURCE_NOT_CURRENT')
+        }
+        if (openReopenDraft(db, expectation.chapterNumber)) {
+            throw new Error('GENERATION_FINALIZED_SOURCE_NOT_CURRENT')
+        }
+        const latest = db.prepare(`
+            SELECT drafts.id,
+                   contents.body,
+                   finalization_outbox.chapter_number AS outbox_chapter_number,
+                   finalization_outbox.content_hash AS outbox_content_hash
+            FROM drafts
+            JOIN contents ON contents.id = drafts.content_id
+            LEFT JOIN finalization_outbox ON finalization_outbox.draft_id = drafts.id
+            WHERE drafts.chapter_number = ? AND drafts.status = 'finalized'
+            ORDER BY drafts.version DESC, drafts.id DESC
+            LIMIT 1
+        `).get(expectation.chapterNumber) as {
+            id: number
+            body: string
+            outbox_chapter_number: number | null
+            outbox_content_hash: string | null
+        } | undefined
+        if (!latest || latest.id !== expectation.draftId || sha256(latest.body) !== expectation.contentHash) {
+            throw new Error('GENERATION_FINALIZED_SOURCE_NOT_CURRENT')
+        }
+        if (
+            latest.outbox_chapter_number !== null && latest.outbox_chapter_number !== expectation.chapterNumber
+            || latest.outbox_content_hash !== null && latest.outbox_content_hash !== expectation.contentHash
+        ) {
+            throw new Error('GENERATION_FINALIZED_SOURCE_NOT_CURRENT')
+        }
     }
 
     static updateStatus(id: number, status: string, wordCount?: number): void {

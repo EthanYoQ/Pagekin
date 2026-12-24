@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import type BetterSqlite3 from 'better-sqlite3'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -27,6 +28,7 @@ beforeEach(() => {
       source TEXT NOT NULL DEFAULT 'write',
       content_id INTEGER NOT NULL,
       word_count INTEGER NOT NULL,
+      source_dependencies TEXT NOT NULL DEFAULT '[]',
       created_at TEXT NOT NULL DEFAULT '',
       updated_at TEXT NOT NULL DEFAULT ''
     );
@@ -34,8 +36,11 @@ beforeEach(() => {
       finalization_id TEXT PRIMARY KEY,
       draft_id INTEGER NOT NULL UNIQUE,
       chapter_number INTEGER NOT NULL,
-      chapter_title TEXT NOT NULL
+      chapter_title TEXT NOT NULL,
+      content_hash TEXT NOT NULL DEFAULT '',
+      content_snapshot TEXT NOT NULL DEFAULT ''
     );
+    CREATE TABLE blueprints (chapter_number INTEGER PRIMARY KEY);
   `)
   db.prepare('INSERT INTO contents (id, body) VALUES (?, ?)').run(1, '定稿快照正文')
   db.prepare(`
@@ -89,6 +94,74 @@ describe('DraftRepository finalized immutability guard', () => {
       { id: 1, chapterNumber: 1, version: 1, status: 'finalized' },
       { id: 2, chapterNumber: 2, version: 1, status: 'finalized' },
     ])
+  })
+
+  it('lists finalized chapters without a blueprint using the latest finalized draft, UTF-8 byte size, and content hash', () => {
+    const bodyV1 = '第二章旧版定稿正文'
+    const bodyV2 = '第二章改后最新定稿正文'
+    db.prepare('INSERT INTO contents (id, body) VALUES (?, ?)').run(2, bodyV1)
+    db.prepare('INSERT INTO contents (id, body) VALUES (?, ?)').run(3, bodyV2)
+    db.prepare('INSERT INTO contents (id, body) VALUES (?, ?)').run(4, '第三章定稿正文')
+    db.prepare(`
+      INSERT INTO finalization_outbox_all (finalization_id, draft_id, chapter_number, chapter_title)
+      VALUES (?, ?, ?, ?)
+    `).run('finalization-2', 2, 2, '第二章初稿')
+    db.prepare(`
+      INSERT INTO finalization_outbox_all (finalization_id, draft_id, chapter_number, chapter_title)
+      VALUES (?, ?, ?, ?)
+    `).run('finalization-3', 3, 2, '第二章改后定稿')
+    db.prepare(`
+      INSERT INTO drafts_all (id, chapter_number, version, status, content_id, word_count)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(2, 2, 1, 'finalized', 2, 9)
+    db.prepare(`
+      INSERT INTO drafts_all (id, chapter_number, version, status, content_id, word_count)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(3, 2, 2, 'finalized', 3, 11)
+    db.prepare(`
+      INSERT INTO drafts_all (id, chapter_number, version, status, content_id, word_count)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(4, 3, 1, 'finalized', 4, 7)
+    db.prepare('INSERT INTO blueprints (chapter_number) VALUES (1), (3)').run()
+
+    expect(DraftRepository.listFinalizedWithoutBlueprint()).toEqual([
+      {
+        draftId: 3,
+        chapterNumber: 2,
+        title: '第二章改后定稿',
+        wordCount: 11,
+        contentBytes: Buffer.byteLength(bodyV2, 'utf8'),
+        contentHash: createHash('sha256').update(bodyV2, 'utf8').digest('hex'),
+      },
+    ])
+  })
+
+  it('excludes a finalized chapter without a blueprint while an active reopen draft is open', () => {
+    const body = '第二章定稿正文'
+    const hash = createHash('sha256').update(body, 'utf8').digest('hex')
+    db.prepare('INSERT INTO contents (id, body) VALUES (?, ?)').run(2, body)
+    db.prepare('INSERT INTO contents (id, body) VALUES (?, ?)').run(3, '第二章重开修改中')
+    db.prepare(`
+      INSERT INTO finalization_outbox_all (finalization_id, draft_id, chapter_number, chapter_title, content_hash, content_snapshot)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run('finalization-2', 2, 2, '第二章', hash, body)
+    db.prepare(`
+      INSERT INTO drafts_all (id, chapter_number, version, status, content_id, word_count)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(2, 2, 1, 'finalized', 2, 7)
+    db.prepare(`
+      INSERT INTO drafts_all (id, chapter_number, version, status, content_id, word_count, source_dependencies)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(3, 2, 2, 'revised', 3, 8, JSON.stringify([{
+      draftId: 2,
+      contentHash: hash,
+      kind: 'finalized',
+      chapterNumber: 2,
+      finalizationId: 'finalization-2',
+    }]))
+    db.prepare('INSERT INTO blueprints (chapter_number) VALUES (1)').run()
+
+    expect(DraftRepository.listFinalizedWithoutBlueprint()).toEqual([])
   })
 
   it('does not allow a generic content update to silently mutate finalized database fact', () => {

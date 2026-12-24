@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import type BetterSqlite3 from 'better-sqlite3'
 
@@ -818,5 +819,134 @@ describe('updateTitle', () => {
     } finally {
       db.close()
     }
+  })
+})
+
+describe('BlueprintRepository.commitMissingFinalized', () => {
+  const hash = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex')
+  let db: BetterSqlite3.Database
+
+  function seedFinalizedChapter(chapterNumber: number, draftId: number, version: number, body: string) {
+    db.prepare('INSERT INTO contents (id, body) VALUES (?, ?)').run(draftId, body)
+    db.prepare(`
+      INSERT INTO drafts (id, chapter_number, version, status, source, content_id, word_count, source_dependencies)
+      VALUES (?, ?, ?, 'finalized', 'write', ?, ?, '[]')
+    `).run(draftId, chapterNumber, version, draftId, body.length)
+    db.prepare(`
+      INSERT INTO finalization_outbox (finalization_id, draft_id, chapter_number, chapter_title, content_hash, content_snapshot, content_revision)
+      VALUES (?, ?, ?, ?, ?, ?, 1)
+    `).run(`fin-${draftId}`, draftId, chapterNumber, `第${chapterNumber}章`, hash(body), body)
+    return { chapterNumber, draftId, contentHash: hash(body) }
+  }
+
+  beforeEach(() => {
+    db = createBlueprintDb()
+    db.exec(`
+      CREATE TABLE contents (id INTEGER PRIMARY KEY, body TEXT NOT NULL);
+      CREATE TABLE drafts (
+        id INTEGER PRIMARY KEY,
+        chapter_number INTEGER NOT NULL,
+        version INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'write',
+        content_id INTEGER NOT NULL,
+        word_count INTEGER NOT NULL,
+        source_dependencies TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL DEFAULT ''
+      );
+      CREATE TABLE finalization_outbox (
+        finalization_id TEXT PRIMARY KEY,
+        draft_id INTEGER NOT NULL UNIQUE,
+        chapter_number INTEGER NOT NULL,
+        chapter_title TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        content_snapshot TEXT NOT NULL,
+        content_revision INTEGER NOT NULL DEFAULT 1
+      );
+    `)
+    vi.mocked(getProjectDb).mockReturnValue(db)
+  })
+
+  afterEach(() => {
+    db.close()
+  })
+
+  it('keeps existing blueprints untouched, writes only missing chapters, and replays idempotently', () => {
+    const s1 = seedFinalizedChapter(1, 101, 1, '第一章定稿正文')
+    const s2 = seedFinalizedChapter(2, 102, 1, '第二章定稿正文')
+    const s3 = seedFinalizedChapter(3, 103, 1, '第三章定稿正文')
+    BlueprintRepository.upsert({ ...blueprintFor(1), keyEvents: '作者手写第 1 章蓝图' })
+
+    const request = {
+      operationId: 'infer-finalized-blueprints-run-1-3',
+      startChapter: 1,
+      endChapter: 3,
+      expectedFinalizedSources: [s1, s2, s3],
+      blueprints: [
+        { ...blueprintFor(1), keyEvents: '不应覆盖的反推结果' },
+        { ...blueprintFor(2), keyEvents: '反推第 2 章' },
+        { ...blueprintFor(3), keyEvents: '反推第 3 章' },
+      ],
+    }
+    const receipt = BlueprintRepository.commitMissingFinalized(request)
+
+    expect(BlueprintRepository.getByChapter(1)?.keyEvents).toBe('作者手写第 1 章蓝图')
+    expect(BlueprintRepository.getByChapter(2)?.keyEvents).toBe('反推第 2 章')
+    expect(BlueprintRepository.getByChapter(3)?.keyEvents).toBe('反推第 3 章')
+    expect(receipt.characterSyncInput.map(item => [item.chapterNumber, item.retainedByFillEmpty === true]))
+      .toEqual([[1, true], [2, false], [3, false]])
+
+    const replay = BlueprintRepository.commitMissingFinalized(request)
+    expect(replay).toMatchObject({ idempotent: true, payloadHash: receipt.payloadHash })
+
+    expect(() => BlueprintRepository.commitMissingFinalized({
+      ...request,
+      blueprints: [
+        request.blueprints[0]!,
+        { ...request.blueprints[1]!, keyEvents: '篡改载荷' },
+        request.blueprints[2]!,
+      ],
+    })).toThrow('BLUEPRINT_OPERATION_CONFLICT')
+  })
+
+  it.each([
+    ['refinalized to a newer draft version', (s2: { draftId: number; contentHash: string }) => {
+      seedFinalizedChapter(2, s2.draftId + 10, 2, '第二章重新定稿后的新正文')
+    }],
+    ['deleted during inference', (s2: { draftId: number }) => {
+      db.prepare("UPDATE drafts SET status = 'deleted' WHERE id = ?").run(s2.draftId)
+    }],
+    ['reopened for editing during inference', (s2: { draftId: number; contentHash: string }) => {
+      db.prepare('INSERT INTO contents (id, body) VALUES (?, ?)').run(999, '重开编辑草稿')
+      db.prepare(`
+        INSERT INTO drafts (id, chapter_number, version, status, source, content_id, word_count, source_dependencies)
+        VALUES (999, 2, 2, 'revised', 'rewrite', 999, 6, ?)
+      `).run(JSON.stringify([{
+        draftId: s2.draftId,
+        contentHash: s2.contentHash,
+        kind: 'finalized',
+        chapterNumber: 2,
+        finalizationId: `fin-${s2.draftId}`,
+      }]))
+    }],
+  ] as const)('rejects stale finalized inference and rolls back atomically when a chapter was %s', (_label, mutate) => {
+    const s1 = seedFinalizedChapter(1, 201, 1, '第一章定稿正文')
+    const s2 = seedFinalizedChapter(2, 202, 1, '第二章定稿正文')
+    mutate(s2)
+
+    expect(() => BlueprintRepository.commitMissingFinalized({
+      operationId: 'infer-stale-guard',
+      startChapter: 1,
+      endChapter: 2,
+      expectedFinalizedSources: [s1, s2],
+      blueprints: [
+        { ...blueprintFor(1), keyEvents: '反推第 1 章' },
+        { ...blueprintFor(2), keyEvents: '旧正文推出的第 2 章' },
+      ],
+    })).toThrow('GENERATION_FINALIZED_SOURCE_NOT_CURRENT')
+
+    expect(BlueprintRepository.getAll()).toEqual([])
+    expect(db.prepare('SELECT COUNT(*) AS cnt FROM blueprint_commit_operations').get()).toEqual({ cnt: 0 })
   })
 })
