@@ -46,7 +46,7 @@ export interface BatchChapterWorkflowParams {
   resumeBatchId?: string
 }
 
-export interface BatchChapterWorkflowDefinition extends WorkflowDefinition {
+export type BatchChapterWorkflowDefinition = WorkflowDefinition & {
   generationModelId: string
   chapterWordsTarget: number
   completionMode: BatchChapterCompletionMode

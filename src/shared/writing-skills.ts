@@ -100,16 +100,89 @@ export interface WritingSkillBundleManifestEntry {
 
 export const MAX_WRITING_SKILL_BYTES = 64 * 1024
 export const MAX_WRITING_SKILL_DIRECTORY_NAME_LENGTH = 80
+export const MAX_WRITING_SKILL_SEGMENT_UTF16_UNITS = 128
+export const MAX_WRITING_SKILL_SEGMENT_UTF8_BYTES = 200
 export const WRITING_SKILL_BUNDLE_MANIFEST = '.pagekin-bundle.json'
-export const WRITING_SKILL_NAME_PATTERN = /^[\p{L}\p{N}_([（【《「『](?:[\p{L}\p{M}\p{N}._\- ()（）【】《》「」『』·]{0,126}[\p{L}\p{M}\p{N}_\-)\]）】》」』])?$/u
+export const WRITING_SKILL_NAME_PATTERN = /^(?:[\p{L}\p{N}_]|[\p{L}\p{N}_([（【《「『][\p{L}\p{M}\p{N}._\- ()（）【】《》「」『』·]*[\p{L}\p{M}\p{N}_\-)\]）】》」』])$/u
 export const WRITING_SKILL_ID_PATTERN = /^(?:builtin|user|project):.+$/u
 export const WRITING_SKILL_TEXT_EXTENSIONS = ['.md', '.markdown', '.txt'] as const
 export const MAX_WRITING_SKILL_BUNDLED_FILES = 16
 
-const PATH_SEGMENT_PATTERN = /^(?:\.(?=[\p{L}\p{N}_]))?[\p{L}\p{N}_([（【《「『](?:[\p{L}\p{M}\p{N}._\- ()（）【】《》「」『』·]{0,126}[\p{L}\p{M}\p{N}_\-)\]）】》」』])?$/u
+const UTF8_ENCODER = new TextEncoder()
+const PATH_SEGMENT_PATTERN = /^(?:\.(?=[\p{L}\p{N}_]))?(?:[\p{L}\p{N}_]|[\p{L}\p{N}_([（【《「『][\p{L}\p{M}\p{N}._\- ()（）【】《》「」『』·]*[\p{L}\p{M}\p{N}_\-)\]）】》」』])$/u
 const WINDOWS_RESERVED_SEGMENT = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\..*)?$/iu
 const UNSAFE_UNICODE_CONTROL = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}]/u
 const FORBIDDEN_FS_CHARS = /[<>:"/\\|?*]/u
+
+function utf8ByteLength(value: string): number {
+  return UTF8_ENCODER.encode(value).byteLength
+}
+
+export function canonicalWritingSkillPathKey(value: string): string {
+  return value
+    .replace(/\\/gu, '/')
+    .split('/')
+    .map(segment => segment.normalize('NFKC').toLowerCase())
+    .join('/')
+}
+
+export interface WritingSkillPathCollisionSet {
+  hasFile: (relativePath: string) => boolean
+  hasConflict: (relativePath: string) => boolean
+  tryAddFile: (relativePath: string) => boolean
+  tryAddDirectory: (relativePath: string) => boolean
+}
+
+export function createWritingSkillPathCollisionSet(
+  reservedFiles: readonly string[] = ['SKILL.md'],
+): WritingSkillPathCollisionSet {
+  const files = new Set<string>()
+  const directories = new Set<string>()
+  const addAncestors = (segments: readonly string[]) => {
+    for (let index = 1; index < segments.length; index++) {
+      directories.add(segments.slice(0, index).join('/'))
+    }
+  }
+  const hasAncestorFile = (segments: readonly string[]) => {
+    for (let index = 1; index < segments.length; index++) {
+      if (files.has(segments.slice(0, index).join('/'))) return true
+    }
+    return false
+  }
+  const tryAddFile = (relativePath: string): boolean => {
+    const key = canonicalWritingSkillPathKey(relativePath)
+    const segments = key.split('/')
+    if (!key || files.has(key) || directories.has(key) || hasAncestorFile(segments)) {
+      return false
+    }
+    addAncestors(segments)
+    files.add(key)
+    return true
+  }
+  const tryAddDirectory = (relativePath: string): boolean => {
+    const key = canonicalWritingSkillPathKey(relativePath)
+    const segments = key.split('/')
+    if (!key || files.has(key) || hasAncestorFile(segments)) {
+      return false
+    }
+    addAncestors(segments)
+    directories.add(key)
+    return true
+  }
+  for (const reserved of reservedFiles) {
+    tryAddFile(reserved)
+  }
+  return {
+    hasFile: relativePath => files.has(canonicalWritingSkillPathKey(relativePath)),
+    hasConflict: (relativePath) => {
+      const key = canonicalWritingSkillPathKey(relativePath)
+      const segments = key.split('/')
+      return !key || files.has(key) || directories.has(key) || hasAncestorFile(segments)
+    },
+    tryAddFile,
+    tryAddDirectory,
+  }
+}
 
 function hasLoneSurrogate(value: string): boolean {
   for (let index = 0; index < value.length; index++) {
@@ -129,9 +202,11 @@ function passesSafeSegmentChecks(segment: string, allowLeadingDot: boolean): boo
   if (
     typeof segment !== 'string'
     || segment.length === 0
-    || segment.length > 128
+    || segment.length > MAX_WRITING_SKILL_SEGMENT_UTF16_UNITS
     || hasLoneSurrogate(segment)
     || segment !== segment.normalize('NFC')
+    || Array.from(segment).length > MAX_WRITING_SKILL_DIRECTORY_NAME_LENGTH
+    || utf8ByteLength(segment) > MAX_WRITING_SKILL_SEGMENT_UTF8_BYTES
     || segment === '.'
     || segment === '..'
     || segment.includes('  ')
@@ -148,8 +223,9 @@ function passesSafeSegmentChecks(segment: string, allowLeadingDot: boolean): boo
     nfkc
     && nfkc !== '.'
     && nfkc !== '..'
-    && !nfkc.endsWith('.')
-    && !nfkc.endsWith(' ')
+    && (allowLeadingDot || !nfkc.startsWith('.'))
+    && !/^\s/u.test(nfkc)
+    && !/[.\s]$/u.test(nfkc)
     && !FORBIDDEN_FS_CHARS.test(nfkc)
     && !UNSAFE_UNICODE_CONTROL.test(nfkc)
     && !WINDOWS_RESERVED_SEGMENT.test(nfkc),
@@ -170,34 +246,72 @@ function trimSlugEdges(value: string): string {
     .replace(/[.\-\s([（【《「『·]+$/u, '')
 }
 
+function foldNfkcUnsafeSlugCodePoints(value: string): string {
+  let out = ''
+  for (const ch of value) {
+    const nfkc = ch.normalize('NFKC')
+    if (
+      nfkc !== ch
+      && (/[.\s]$/u.test(nfkc) || /^\s/u.test(nfkc) || FORBIDDEN_FS_CHARS.test(nfkc) || UNSAFE_UNICODE_CONTROL.test(nfkc))
+    ) {
+      out += nfkc
+    } else {
+      out += ch
+    }
+  }
+  return out
+}
+
+function trimHeadForSuffix(value: string, suffix = ''): string {
+  const maxCodePoints = Math.max(0, MAX_WRITING_SKILL_DIRECTORY_NAME_LENGTH - Array.from(suffix).length)
+  const maxUtf16 = Math.max(0, MAX_WRITING_SKILL_SEGMENT_UTF16_UNITS - suffix.length)
+  const maxUtf8 = Math.max(0, MAX_WRITING_SKILL_SEGMENT_UTF8_BYTES - utf8ByteLength(suffix))
+  let codePoints = 0
+  let utf16 = 0
+  let utf8 = 0
+  let head = ''
+  for (const ch of value) {
+    const nextCodePoints = codePoints + 1
+    const nextUtf16 = utf16 + ch.length
+    const nextUtf8 = utf8 + utf8ByteLength(ch)
+    if (nextCodePoints > maxCodePoints || nextUtf16 > maxUtf16 || nextUtf8 > maxUtf8) break
+    codePoints = nextCodePoints
+    utf16 = nextUtf16
+    utf8 = nextUtf8
+    head += ch
+  }
+  return trimSlugEdges(head)
+}
+
 export function deriveWritingSkillDirectoryName(
   preferredName: string,
   existingNames?: Iterable<string>,
 ): string {
-  const normalized = (typeof preferredName === 'string' ? preferredName : '')
-    .normalize('NFC')
-    .replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}]+/gu, '')
-    .trim()
+  const normalized = foldNfkcUnsafeSlugCodePoints(
+    (typeof preferredName === 'string' ? preferredName : '')
+      .normalize('NFC')
+      .replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}]+/gu, '')
+      .trim(),
+  )
   let slug = trimSlugEdges(
     normalized
       .replace(/\s*[^\p{L}\p{M}\p{N}._\- ()（）【】《》「」『』·]+\s*/gu, '-')
       .replace(/ {2,}/gu, ' ')
       .replace(/-{2,}/gu, '-'),
   )
-  slug = trimSlugEdges(Array.from(slug).slice(0, MAX_WRITING_SKILL_DIRECTORY_NAME_LENGTH).join(''))
+  slug = trimHeadForSuffix(slug)
   if (slug && (WINDOWS_RESERVED_SEGMENT.test(slug) || WINDOWS_RESERVED_SEGMENT.test(slug.normalize('NFKC')))) {
-    slug = trimSlugEdges(Array.from(`skill-${slug}`).slice(0, MAX_WRITING_SKILL_DIRECTORY_NAME_LENGTH).join(''))
+    slug = trimHeadForSuffix(`skill-${slug.normalize('NFKC')}`)
   }
   const base = slug && isValidWritingSkillDirectoryName(slug) ? slug : 'skill'
   if (!existingNames) return base
-  const taken = new Set(Array.from(existingNames, item => String(item).normalize('NFC').toLowerCase()))
-  if (!taken.has(base.toLowerCase())) return base
+  const taken = new Set(Array.from(existingNames, item => canonicalWritingSkillPathKey(String(item))))
+  if (!taken.has(canonicalWritingSkillPathKey(base))) return base
   for (let index = 2; ; index++) {
     const suffix = `-${index}`
-    const headLimit = Math.max(1, MAX_WRITING_SKILL_DIRECTORY_NAME_LENGTH - suffix.length)
-    const head = trimSlugEdges(Array.from(base).slice(0, headLimit).join('')) || 'skill'
-    const candidate = `${head}${suffix}`
-    if (isValidWritingSkillDirectoryName(candidate) && !taken.has(candidate.toLowerCase())) {
+    const head = trimHeadForSuffix(base, suffix) || 'skill'
+    const candidate = isValidWritingSkillDirectoryName(`${head}${suffix}`) ? `${head}${suffix}` : `skill${suffix}`
+    if (!taken.has(canonicalWritingSkillPathKey(candidate))) {
       return candidate
     }
   }
@@ -213,7 +327,7 @@ export function parseWritingSkillBundleManifest(rawJson: string): WritingSkillBu
   if (!manifest || typeof manifest !== 'object' || (manifest as { version?: unknown }).version !== 1) return null
   const files = (manifest as { files?: unknown }).files
   if (!Array.isArray(files) || files.length > MAX_WRITING_SKILL_BUNDLED_FILES) return null
-  const seen = new Set(['skill.md'])
+  const seen = createWritingSkillPathCollisionSet(['SKILL.md'])
   const entries: WritingSkillBundleManifestEntry[] = []
   for (const entry of files) {
     const { path: relative, sha256: digest } = (entry ?? {}) as { path?: unknown; sha256?: unknown }
@@ -221,8 +335,7 @@ export function parseWritingSkillBundleManifest(rawJson: string): WritingSkillBu
     const segments = relative.split('/')
     if (segments.length === 0 || segments.some(part => !isValidWritingSkillDirectoryName(part))) return null
     if (!WRITING_SKILL_TEXT_EXTENSIONS.some(extension => relative.toLowerCase().endsWith(extension))) return null
-    if (seen.has(relative.toLowerCase())) return null
-    seen.add(relative.toLowerCase())
+    if (!seen.tryAddFile(relative)) return null
     entries.push({ path: relative, sha256: digest })
   }
   return entries
@@ -292,6 +405,20 @@ const FRONTMATTER_KEY_ALIASES: Readonly<Record<string, string>> = {
   '适用阶段': 'stage',
   version: 'version',
   '版本': 'version',
+  'allowed-tools': 'allowed-tools',
+  allowed_tools: 'allowed_tools',
+  tools: 'tools',
+  '工具': 'tools',
+  '允许工具': 'allowed-tools',
+  mcp: 'mcp',
+  hooks: 'hooks',
+  '钩子': 'hooks',
+  scripts: 'scripts',
+  '脚本': 'scripts',
+  'sub-agents': 'sub-agents',
+  subagents: 'subagents',
+  '子代理': 'subagents',
+  '子智能体': 'subagents',
 }
 
 function parseFrontmatter(raw: string, blockScalars: boolean): { fields: Record<string, string>; content: string } {
@@ -324,10 +451,10 @@ function parseFrontmatter(raw: string, blockScalars: boolean): { fields: Record<
   return { fields, content: source.slice(match[0].length).trim() }
 }
 
-const LINK_TARGET = /\]\(\s*(<?)([^)\s>]+)/g
+const LINK_TARGET = /\]\(\s*(<?)((?:[^()\s>]+|\([^()\s>]*\))+)/g
 const LINK_DEFINITION = /^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*(<?)([^\s>]+)/gm
-const BARE_REFERENCE = /(?:^|[\s`'"(（【《「『“‘])((?:\$\{skill_dir\}[/\\])?(?:references?|assets?)[/\\][^\s`'")，。、；：！？”’]+)/gim
-const SKILL_DIR_REFERENCE = /\$\{skill_dir\}(?:[/\\][^\s`'")，。、；：！？”’]+)?/gi
+const BARE_REFERENCE = /(?:^|(?<!\])\(|[\s`'"（【《「『“‘])((?:\$\{skill_dir\}[/\\])?(?:references?|assets?)[/\\](?:[^\s`'"()，。、；：！？”’]+|\([^\s`'"()，。、；：！？”’]*\))+)/gim
+const SKILL_DIR_REFERENCE = /\$\{skill_dir\}(?:[/\\](?:[^\s`'"()，。、；：！？”’]+|\([^\s`'"()，。、；：！？”’]*\))+)?/gi
 
 const DIRECTORY_REFERENCE = /^(?:\.\.?[/\\]|(?:references?|assets?)[/\\])|\$\{skill_dir\}/i
 const BRACKET_PAIRS: ReadonlyArray<readonly [string, string]> = [
@@ -409,7 +536,7 @@ function bundleReferencedFiles(body: string, readFile: WritingSkillFileReader | 
 } {
   const files: WritingSkillBundledFile[] = []
   const unbundled = new Set<string>()
-  const included = new Set(['skill.md'])
+  const included = createWritingSkillPathCollisionSet(['SKILL.md'])
   const queue = referencedPaths(body).map(reference => ({ ...reference, base: [] as string[] }))
   let blocked = false
   while (queue.length) {
@@ -420,10 +547,11 @@ function bundleReferencedFiles(body: string, readFile: WritingSkillFileReader | 
     let bundled: WritingSkillBundledFile | undefined
     let alreadyIncluded = false
     for (const path of candidates) {
-      if (included.has(path.toLowerCase())) {
+      if (included.hasFile(path)) {
         alreadyIncluded = true
         break
       }
+      if (included.hasConflict(path)) continue
       const content = readFile?.(path)
       if (content !== undefined) {
         bundled = { path, content }
@@ -431,14 +559,13 @@ function bundleReferencedFiles(body: string, readFile: WritingSkillFileReader | 
       }
     }
     if (alreadyIncluded) continue
-    if (!bundled || files.length >= MAX_WRITING_SKILL_BUNDLED_FILES) {
+    if (!bundled || files.length >= MAX_WRITING_SKILL_BUNDLED_FILES || !included.tryAddFile(bundled.path)) {
       const shown = reference.replace(/[#?].*$/, '')
       if (blocking) blocked = true
       else if (shown) unbundled.add(shown)
       continue
     }
     files.push({ path: bundled.path, content: bundled.content.trim() })
-    included.add(bundled.path.toLowerCase())
     const directory = bundled.path.split('/').slice(0, -1)
     queue.push(...referencedPaths(bundled.content).map(reference => ({ ...reference, base: directory })))
   }
@@ -534,7 +661,7 @@ function suggestedStage(fields: Record<string, string>, content: string): Writin
 
 function citesSkillDirectory(content: string): boolean {
   return /\]\(\s*(?:\.\.?[/\\]|(?:references?|assets?)[/\\])/i.test(content)
-    || /(?:^|[\s`'"(])(?:references?|assets?)[/\\][^\s`'")]+/im.test(content)
+    || /(?:^|[\s`'"(（【《「『“‘])(?:references?|assets?)[/\\][^\s`'")，。、；：！？”’]+/im.test(content)
     || /\$\{skill_dir\}/i.test(content)
 }
 
@@ -610,8 +737,8 @@ export function inspectInstalledWritingSkill(raw: string, bundle: InstalledWriti
   if (typeof raw !== 'string') throw new Error('SKILL.md content must be text')
   const { fields, content: body } = parseFrontmatter(raw, true)
   const files = bundle.status === 'intact' ? bundle.files.map(file => ({ path: file.path, content: file.content.trim() })) : []
-  const listed = new Map(files.map(file => [file.path.toLowerCase(), file.content]))
-  const references = bundleReferencedFiles(body, relativePath => listed.get(relativePath.toLowerCase()))
+  const listed = new Map(files.map(file => [canonicalWritingSkillPathKey(file.path), file.content]))
+  const references = bundleReferencedFiles(body, relativePath => listed.get(canonicalWritingSkillPathKey(relativePath)))
   const inspection: WritingSkillPackageInspection = {
     ...inspectSkill(raw, { fields, body, files, relativeReference: references.blocked, fallbackName }),
     bundledFiles: files.map(file => file.path),
