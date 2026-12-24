@@ -6,8 +6,10 @@ import { EditorView } from '@codemirror/view'
 import '../../../../index.css'
 
 import { globalEventBus } from '../../../../shared/event-bus'
+import { createHumanConfirmedReviewSnapshot, serializeHumanConfirmedReviewSnapshot } from '../../../../shared/human-confirmed-review'
 import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
-import { useChapterEphemeralDraftStore } from '../../../../stores/chapter-ephemeral-draft-store'
+import { makeChapterDraftEphemeralTarget, useChapterEphemeralDraftStore } from '../../../../stores/chapter-ephemeral-draft-store'
+import { discardCurrentProjectEditorChanges } from '../../../../stores/editor-discard'
 import { useDraftStore } from '../../../../stores/draft-store'
 import { useEditorStore } from '../../../../stores/editor-store'
 import { useLLMStore } from '../../../../stores/llm-store'
@@ -17,8 +19,9 @@ import { useStageStore } from '../../../../stores/navigation/stage-store'
 import { openDraftTab } from '../../../../stores/open-draft-tab'
 import { useProjectStore } from '../../../../stores/project-store'
 import { useWorkflowStore } from '../../../../stores/workflow-store'
+import { itemFinding } from '../../../editor/review-checklist'
 import StageWorkspace from '../../StageWorkspace'
-import { BLUEPRINT, ORIGINAL, SESSION, chapterProject, createChapterBackend, generationModel, reopenOf } from './chapter-fixture'
+import { BLUEPRINT, ORIGINAL, REVISED, SESSION, chapterProject, createChapterBackend, generationModel, reopenOf } from './chapter-fixture'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -512,5 +515,306 @@ describe('审稿修稿意见与未执行行内批注跨页保留（#1413 / #1398
     await act(async () => useEditorStore.getState().setActiveTab(ch3TabId))
     await expect.element(reviewSheet()).toBeVisible()
     await expect.element(reviewSheet().getByRole('textbox', { name: '总体修稿指导' })).toHaveValue('异步确认期间新增的指导。')
+  })
+
+  it('已存在确认快照或在已审稿章节正文打字重渲染时，db:review-get-latest 不重复触发且 byDraft 不无故重写', async () => {
+    const draft = backend.addDraft({ status: 'draft', chapterNumber: 3 })
+    const rawReview = backend.addReview(draft)
+    backend.state.cycles.set(rawReview.id, {
+      cycleId: `cycle-${rawReview.id}`,
+      reviewId: rawReview.id,
+      revisionStatus: 'not-generated',
+      recheckCount: 0,
+      findings: [
+        { findingId: 'finding-0', reviewItemIndex: 0, category: '前后矛盾', kind: 'objective', status: 'unresolved' },
+        { findingId: 'finding-1', reviewItemIndex: 1, category: '节奏', kind: 'literary', status: 'unresolved' },
+      ],
+    })
+    const confirmedSnapshot = createHumanConfirmedReviewSnapshot({
+      sourceReviewId: rawReview.id,
+      sourceDraft: {
+        id: draft.id,
+        chapterNumber: 3,
+        version: draft.version,
+        status: 'draft',
+        content: draft.content,
+      },
+      cycleId: `cycle-${rawReview.id}`,
+      summary: '已确认摘要',
+      authorGuidance: '已落库确认指导',
+      items: [
+        {
+          category: '前后矛盾',
+          severity: 'error',
+          description: '母亲三十年前已离开，此处写她去年还在车站。',
+          findingId: 'finding-0',
+          decision: 'apply',
+          origin: 'ai',
+        },
+      ],
+    })!
+    const answer = backend.invoke.getMockImplementation()!
+    let latestCalls = 0
+    backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:review-get-latest') {
+        latestCalls += 1
+        return {
+          id: rawReview.id + 100,
+          baseDraftId: draft.id,
+          reviewIndex: 2,
+          content: serializeHumanConfirmedReviewSnapshot(confirmedSnapshot),
+          createdAt: '2026-10-12 20:10:00',
+        }
+      }
+      return answer(channel, ...args)
+    })
+
+    await act(async () => { await useDraftStore.getState().loadAllDrafts(SESSION.projectPath, SESSION) })
+    await act(async () => {
+      await openDraftTab(
+        useDraftStore.getState().draftsByChapter[3]!.find(candidate => candidate.id === draft.id)!,
+        '第 3 章',
+        SESSION,
+      )
+    })
+    await expect.element(reviewSheet()).toBeVisible()
+    await expect.element(reviewSheet().getByText('清单已确认，保存为新的不可变快照；原始 AI 审稿没有被修改。')).toBeVisible()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(latestCalls).toBe(1)
+
+    const view = activeEditorView()
+    await act(async () => {
+      view.dispatch({ changes: { from: view.state.doc.length, insert: '\n\n新增一句正文触发重渲染。' } })
+    })
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(latestCalls).toBe(1)
+
+    await act(async () => {
+      reviewSheet().element().querySelector<HTMLElement>('.stage-ch-guidance > summary')!.click()
+    })
+    await act(async () => {
+      await reviewSheet().getByRole('textbox', { name: '总体修稿指导' }).fill('修改一次指导')
+    })
+    const byDraftBeforeTyping = useChapterEphemeralDraftStore.getState().byDraft
+    await act(async () => {
+      view.dispatch({ changes: { from: view.state.doc.length, insert: '又打几个字。' } })
+    })
+    expect(useChapterEphemeralDraftStore.getState().byDraft).toBe(byDraftBeforeTyping)
+  })
+
+  it('confirmChecklist 异步期间切页卸载并重挂载后在新实例中的修改不被旧实例完成回调误清，且作者补充项不误绑 AI findingId', async () => {
+    const draft = backend.addDraft({ status: 'draft', chapterNumber: 3 })
+    const review = backend.addReview(draft)
+    const cycle = {
+      cycleId: `cycle-${review.id}`,
+      reviewId: review.id,
+      revisionStatus: 'not-generated' as const,
+      recheckCount: 0,
+      findings: [
+        { findingId: 'finding-0', reviewItemIndex: 0, category: '前后矛盾', kind: 'objective' as const, status: 'unresolved' as const },
+        { findingId: 'finding-1', reviewItemIndex: 1, category: '节奏', kind: 'literary' as const, status: 'author-waived' as const },
+      ],
+    }
+    backend.state.cycles.set(review.id, cycle)
+
+    expect(itemFinding({
+      id: 'author-1',
+      reviewItemIndex: 1,
+      category: '作者补充',
+      severity: 'warning',
+      description: '自添意见恰好落在索引 1',
+      decision: 'apply',
+      origin: 'author',
+    }, cycle)).toBeUndefined()
+
+    let releaseCreate!: () => void
+    const createGate = new Promise<void>(resolve => { releaseCreate = resolve })
+    const answer = backend.invoke.getMockImplementation()!
+    backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:review-create') await createGate
+      return answer(channel, ...args)
+    })
+
+    await act(async () => { await useDraftStore.getState().loadAllDrafts(SESSION.projectPath, SESSION) })
+    await act(async () => {
+      await openDraftTab(
+        useDraftStore.getState().draftsByChapter[3]!.find(candidate => candidate.id === draft.id)!,
+        '第 3 章',
+        SESSION,
+      )
+    })
+    const ch3TabId = useEditorStore.getState().activeTabId!
+    await expect.element(reviewSheet()).toBeVisible()
+
+    await act(async () => reviewSheet().getByRole('button', { name: '不修改此项' }).click())
+    await act(async () => page.getByRole('button', { name: '确认不修改' }).click())
+
+    await act(async () => navigate({ kind: 'stage', stage: 'setup' }))
+    expect(host.querySelector('.stage-ch')).toBeNull()
+
+    await act(async () => useEditorStore.getState().setActiveTab(ch3TabId))
+    await expect.element(reviewSheet()).toBeVisible()
+    await act(async () => {
+      reviewSheet().element().querySelector<HTMLElement>('.stage-ch-guidance > summary')!.click()
+    })
+    await act(async () => {
+      await reviewSheet().getByRole('textbox', { name: '总体修稿指导' }).fill('重挂载实例 B 新增的指导')
+    })
+
+    await act(async () => { releaseCreate() })
+    await act(async () => navigate({ kind: 'stage', stage: 'setup' }))
+    await act(async () => useEditorStore.getState().setActiveTab(ch3TabId))
+    await expect.element(reviewSheet()).toBeVisible()
+    await expect.element(reviewSheet().getByRole('textbox', { name: '总体修稿指导' })).toHaveValue('重挂载实例 B 新增的指导')
+  })
+
+  it('只读定稿章打开审稿报告时禁用编辑控件，不暴露添加意见、编辑按钮与总体修稿指导输入框', async () => {
+    const finalized = backend.addDraft({
+      status: 'finalized',
+      chapterNumber: 3,
+      version: 1,
+      content: ORIGINAL,
+    })
+    const review = backend.addReview(finalized)
+    backend.state.cycles.set(review.id, {
+      cycleId: `cycle-${review.id}`,
+      reviewId: review.id,
+      revisionStatus: 'not-generated',
+      recheckCount: 0,
+      findings: [
+        { findingId: 'finding-0', reviewItemIndex: 0, category: '前后矛盾', kind: 'objective', status: 'unresolved' },
+        { findingId: 'finding-1', reviewItemIndex: 1, category: '节奏', kind: 'literary', status: 'unresolved' },
+      ],
+    })
+    await act(async () => { await useDraftStore.getState().loadAllDrafts(SESSION.projectPath, SESSION) })
+    await act(async () => {
+      await openDraftTab(
+        useDraftStore.getState().draftsByChapter[3]!.find(candidate => candidate.id === finalized.id)!,
+        '第 3 章',
+        SESSION,
+      )
+    })
+    await expect.element(page.getByText('已定稿，只读')).toBeVisible()
+    await act(async () => page.getByRole('button', { name: '更多操作' }).click())
+    await act(async () => page.getByRole('menuitem', { name: '审稿报告' }).click())
+    await expect.element(reviewSheet()).toBeVisible()
+    expect(reviewSheet().getByRole('checkbox').elements()).toEqual([])
+    expect(reviewSheet().getByRole('button', { name: '编辑' }).elements()).toEqual([])
+    expect(reviewSheet().getByRole('button', { name: '不修改此项' }).elements()).toEqual([])
+    expect(reviewSheet().getByRole('button', { name: '添加我的意见' }).elements()).toEqual([])
+    expect(reviewSheet().getByRole('textbox', { name: '总体修稿指导' }).elements()).toEqual([])
+  })
+
+  it('已挂载固定页签外部放弃清理同步、MergeView 稍后合并保留而完成合并清理、版本切换失败保留批注及 CRLF 外部同步不冲掉批注', async () => {
+    const crlfDoc = [
+      '雨从傍晚开始就没有停过。',
+      '最后一班列车晚点了十七分钟。',
+      '他第三次展开信纸。',
+    ].join('\r\n\r\n')
+    const draft = backend.addDraft({ status: 'draft', chapterNumber: 3, version: 1, content: crlfDoc })
+    const v2 = backend.addDraft({ status: 'draft', chapterNumber: 3, version: 2, content: '第二稿内容。' })
+    const target = makeChapterDraftEphemeralTarget(SESSION, 3, draft.id)!
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(target, [{
+      id: 'pre-crlf',
+      from: 0,
+      to: 12,
+      selectedText: '雨从傍晚开始就没有停过。',
+      instruction: '预存 CRLF 首段批注',
+    }], crlfDoc)
+
+    await act(async () => { await useDraftStore.getState().loadAllDrafts(SESSION.projectPath, SESSION) })
+    await act(async () => {
+      await openDraftTab(
+        useDraftStore.getState().draftsByChapter[3]!.find(candidate => candidate.id === draft.id)!,
+        '第 3 章',
+        SESSION,
+      )
+    })
+    const ch3TabId = useEditorStore.getState().activeTabId!
+    await expect.element(dock()).toBeVisible()
+    await expect.element(dock().getByText('预存 CRLF 首段批注')).toBeVisible()
+    expect(host.querySelectorAll('.cm-editor-annotation')).toHaveLength(1)
+    expect(useEditorStore.getState().tabs.find(tab => tab.id === ch3TabId)?.dirty).toBeFalsy()
+
+    const updatedCrlfDoc = [
+      '雨从傍晚开始就没有停过。',
+      '最后一班列车晚点了二十分钟。',
+      '他第三次展开信纸。',
+    ].join('\r\n\r\n')
+    draft.content = updatedCrlfDoc
+    await act(async () => {
+      useEditorStore.getState().syncTabContent(ch3TabId, updatedCrlfDoc)
+    })
+    await expect.element(dock().getByText('预存 CRLF 首段批注')).toBeVisible()
+    expect(host.querySelectorAll('.cm-editor-annotation')).toHaveLength(1)
+
+    await act(async () => {
+      useEditorStore.setState(state => ({
+        tabs: state.tabs.map(tab => tab.id === ch3TabId ? { ...tab, pinned: true } : tab),
+      }))
+    })
+    let view = activeEditorView()
+    await act(async () => {
+      view.dispatch({ changes: { from: view.state.doc.length, insert: '\n\n未保存脏段落。' } })
+    })
+
+    const answer = backend.invoke.getMockImplementation()!
+    backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:draft-get-full' && args[0] === v2.id) {
+        throw new Error('READ_DEST_DRAFT_FAILED')
+      }
+      return answer(channel, ...args)
+    })
+    await act(async () => page.getByRole('button', { name: /本章版本：/ }).click())
+    await act(async () => page.getByRole('menuitemradio', { name: /草稿 v2/ }).click())
+    await act(async () => page.getByRole('dialog', { name: '切换前保存修改？' }).getByRole('button', { name: '放弃修改并切换' }).click())
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target)).toHaveLength(1)
+    await expect.element(dock().getByText('预存 CRLF 首段批注')).toBeVisible()
+    backend.invoke.mockImplementation(answer)
+
+    await act(async () => {
+      discardCurrentProjectEditorChanges(SESSION.projectPath, SESSION)
+    })
+    await expect.element(dock()).not.toBeInTheDocument()
+    expect(host.querySelectorAll('.cm-editor-annotation')).toHaveLength(0)
+
+    view = activeEditorView()
+    await act(async () => {
+      view.dispatch({ changes: { from: view.state.doc.length, insert: '按键不再复活旧批注。' } })
+    })
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target)).toEqual([])
+    await expect.element(dock()).not.toBeInTheDocument()
+
+    await act(async () => {
+      draft.content = ORIGINAL
+      useEditorStore.getState().syncTabContent(ch3TabId, ORIGINAL)
+    })
+    await annotate('雨从傍晚开始就没有停过。', '合并前保留批注')
+    await expect.element(dock().getByText('合并前保留批注')).toBeVisible()
+
+    backend.addRevision(draft, REVISED)
+    await act(async () => {
+      globalEventBus.emit('WORKFLOW_COMPLETE', {
+        type: 'refine',
+        projectPath: SESSION.projectPath,
+        projectSession: SESSION,
+        runId: 'rev-1',
+      })
+    })
+    const mergeRegion = page.getByRole('region', { name: '修稿合并' })
+    await expect.element(mergeRegion).toBeVisible()
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target)).toHaveLength(1)
+
+    await act(async () => mergeRegion.getByRole('button', { name: '稍后再合并' }).click())
+    await expect.element(dock().getByText('合并前保留批注')).toBeVisible()
+    expect(host.querySelectorAll('.cm-editor-annotation')).toHaveLength(1)
+
+    await act(async () => page.getByRole('button', { name: '打开修稿合并' }).click())
+    await expect.element(mergeRegion).toBeVisible()
+    await act(async () => mergeRegion.getByRole('button', { name: '全部用修稿' }).click())
+    await act(async () => mergeRegion.getByRole('button', { name: '完成合并' }).click())
+    await expect.element(mergeRegion).not.toBeInTheDocument()
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target)).toEqual([])
+    await expect.element(dock()).not.toBeInTheDocument()
   })
 })

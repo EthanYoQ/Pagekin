@@ -102,6 +102,7 @@ describe('chapter-ephemeral-draft-store', () => {
     const restoredReview = useChapterEphemeralDraftStore.getState().getReviewDraft(target, 201)
     expect(restoredReview).toEqual({
       reviewSourceId: 201,
+      revision: 1,
       items: SAMPLE_ITEMS,
       overallGuidance: '保持克制语气',
       editingChecklist: true,
@@ -109,11 +110,45 @@ describe('chapter-ephemeral-draft-store', () => {
     expect('customItems' in (restoredReview ?? {})).toBe(false)
     expect(useChapterEphemeralDraftStore.getState().getReviewDraft(target, 202)).toBeNull()
 
+    const beforeNoopByDraft = useChapterEphemeralDraftStore.getState().byDraft
+    useChapterEphemeralDraftStore.getState().setReviewDraft(target, {
+      reviewSourceId: 201,
+      items: SAMPLE_ITEMS,
+      overallGuidance: '保持克制语气',
+      editingChecklist: true,
+    })
+    expect(useChapterEphemeralDraftStore.getState().byDraft).toBe(beforeNoopByDraft)
+    expect(useChapterEphemeralDraftStore.getState().getReviewDraft(target, 201)).toMatchObject({ revision: 1 })
+
+    useChapterEphemeralDraftStore.getState().setReviewDraft(target, {
+      reviewSourceId: 201,
+      items: SAMPLE_ITEMS,
+      overallGuidance: '调整后的克制语气',
+      editingChecklist: true,
+    })
+    expect(useChapterEphemeralDraftStore.getState().getReviewDraft(target, 201)).toMatchObject({
+      revision: 2,
+      overallGuidance: '调整后的克制语气',
+    })
+
+    const clearWithRevision = useChapterEphemeralDraftStore.getState().clearReviewDraft as (
+      t: typeof target,
+      options?: { expectedRevision?: number | null },
+    ) => void
+    clearWithRevision(target, { expectedRevision: 1 })
+    expect(useChapterEphemeralDraftStore.getState().getReviewDraft(target, 201)).not.toBeNull()
+    clearWithRevision(target, { expectedRevision: null })
+    expect(useChapterEphemeralDraftStore.getState().getReviewDraft(target, 201)).not.toBeNull()
+
+    const wrongChapterTarget = makeChapterDraftEphemeralTarget(SESSION_A, 9, 101)!
+    useChapterEphemeralDraftStore.getState().clearInlineAnnotations(wrongChapterTarget)
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target)).toHaveLength(2)
+
     useChapterEphemeralDraftStore.getState().clearDraftInlineAnnotations(SESSION_A, 101)
     expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target)).toEqual([])
     expect(useChapterEphemeralDraftStore.getState().getReviewDraft(target, 201)).not.toBeNull()
 
-    useChapterEphemeralDraftStore.getState().clearReviewDraft(target)
+    clearWithRevision(target, { expectedRevision: 2 })
     expect(useChapterEphemeralDraftStore.getState().byDraft).toEqual({})
   })
 
@@ -212,5 +247,12 @@ describe('chapter-ephemeral-draft-store', () => {
     useChapterEphemeralDraftStore.getState().syncSession(null)
     expect(useChapterEphemeralDraftStore.getState().session).toBeNull()
     expect(useChapterEphemeralDraftStore.getState().byDraft).toEqual({})
+
+    setActiveProjectSessionContext(null)
+    globalEventBus.emit('PROJECT_CHANGED', {
+      projectPath: SESSION_B.projectPath,
+      projectSession: SESSION_B,
+    })
+    expect(useChapterEphemeralDraftStore.getState().session).toBeNull()
   })
 })
