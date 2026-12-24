@@ -226,13 +226,6 @@ function createDraftStreamPreview(
   }
 }
 
-export const DRAFT_GENERATION_BUDGET = Object.freeze({
-  maxAttempts: 9,
-  maxRequestedOutputTokens: 32_768,
-  maxRequestedOutputTokensPerAttempt: 8192,
-  deadlineMs: 20 * 60_000,
-})
-
 export interface GenerateDraftCommandDependencies {
   createRuntime(options: CreateGenerationRuntimeOptions, mainRequest?: WorkflowMainGenerationRequest): Promise<GenerationRuntime>
 }
@@ -971,7 +964,6 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
           acknowledgedReplaced = priorSave.composition?.replacedReplies ?? []
         } else {
         runtime = await this.dependencies.createRuntime({
-          budget: DRAFT_GENERATION_BUDGET,
           ...(generationModelId ? { modelId: generationModelId } : {}),
         }, { context, callbacks: mainCallbacks, selection: {
           operation: 'chapter-draft', chapterNumber: this.chapterInfo.chapterNumber,

@@ -40,8 +40,8 @@ import planningReplies from '../../../../shared/__tests__/fixtures/planning-fina
 import { stripDraftShortOutlineBlock } from '../../../../shared/draft-short-outline'
 import { parseDraftReconciliation, renderDraftReconciliationBlock } from '../../../../shared/draft-reconciliation'
 import { appendVisibleTextContinuation } from '../../bounded-completion'
+import * as generateDraftModule from '../generate-draft.command'
 import {
-  DRAFT_GENERATION_BUDGET,
   GenerateDraftCommand,
   countDraftUnits,
   previousChapterEnding,
@@ -252,12 +252,12 @@ function outcome(
     },
     budget: {
       attempt,
-      maxAttempts: DRAFT_GENERATION_BUDGET.maxAttempts,
+      maxAttempts: 32,
       requestedOutputTokens,
       cumulativeRequestedOutputTokens: attempt * requestedOutputTokens,
-      maxRequestedOutputTokens: DRAFT_GENERATION_BUDGET.maxRequestedOutputTokens,
-      maxRequestedOutputTokensPerAttempt: DRAFT_GENERATION_BUDGET.maxRequestedOutputTokensPerAttempt,
-      deadlineAt: Date.now() + DRAFT_GENERATION_BUDGET.deadlineMs,
+      maxRequestedOutputTokens: 2_097_152,
+      maxRequestedOutputTokensPerAttempt: 32_768,
+      deadlineAt: Date.now() + 3_600_000,
     },
     finishReason,
   })
@@ -1481,7 +1481,7 @@ ${heading}${sourced}`)
       budgetDiagnostics: [{ attemptId: '失败尝试', requestedOutputTokens: 2048, reservedTokens: 2048,
         actualState: 'unknown', actual: null, finishReason: scenario.finishReason,
         failureCode: scenario.failureCode, reasons: [] }],
-      ledger: { policy: DRAFT_GENERATION_BUDGET as never, tokenLiability: 2048, physicalRequests: 1,
+      ledger: { policy: { maxPhysicalRequests: 32, maxTokenLiability: 2_097_152, maxOutputPerRequest: 32_768, maxActiveElapsedMs: 3_600_000 }, tokenLiability: 2048, physicalRequests: 1,
         activeElapsedMs: 100, blockedCode: null } }
     const original = f.invoke.getMockImplementation()!
     f.invoke.mockImplementation(async (channel, ...args) => {
@@ -2248,16 +2248,17 @@ ${heading}${sourced}`)
 
     await expect(command.execute({ step: {}, context, callbacks })).resolves.toContain('续')
 
+    expect('DRAFT_GENERATION_BUDGET' in generateDraftModule).toBe(false)
     expect(completeWithLease).toHaveBeenCalledTimes(3)
     const leaseIds = completeWithLease.mock.calls.map(([request]) => request.modelExecutionLeaseId)
     expect(fakeLeaseModelId(leaseIds[0])).toBe('model-a')
     expect(leaseIds).toEqual([leaseIds[0], leaseIds[0], leaseIds[0]])
     expect(completeWithLease.mock.calls.map(([request]) => request.plan.maxOutputTokens)).toEqual([
-      8192,
-      8192,
-      8192,
+      32_768,
+      32_768,
+      32_768,
     ])
-    expect(createRuntime).toHaveBeenCalledWith({ budget: DRAFT_GENERATION_BUDGET }, expect.objectContaining({
+    expect(createRuntime).toHaveBeenCalledWith({}, expect.objectContaining({
       context, callbacks: expect.objectContaining({ replaceText: expect.any(Function) }), selection: expect.objectContaining({ operation: 'chapter-draft', output: 'visible-text' }),
     }))
     expect(invoke).toHaveBeenCalledWith(
@@ -2276,7 +2277,6 @@ ${heading}${sourced}`)
     await expect(command.execute({ step: {}, context, callbacks })).resolves.toContain('正文')
 
     expect(runtime.createRuntime).toHaveBeenCalledWith({
-      budget: DRAFT_GENERATION_BUDGET,
       modelId: 'grok-selected-model',
     }, expect.objectContaining({
       context, callbacks: expect.objectContaining({ replaceText: expect.any(Function) }), selection: expect.objectContaining({ operation: 'chapter-draft', output: 'visible-text' }),

@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { CompletionPort } from '../../../generation/test-harness'
-import { WORKFLOW_GENERATION_BUDGETS } from '../base-command'
 import { fakeRuntimeDependencies } from './workflow-generation-runtime.fixture'
 
 describe('fake workflow generation runtime', () => {
@@ -9,7 +8,7 @@ describe('fake workflow generation runtime', () => {
     const dependencies = fakeRuntimeDependencies(complete)
 
     for (let index = 0; index < 2; index += 1) {
-      const runtime = await dependencies.createRuntime({ budget: WORKFLOW_GENERATION_BUDGETS.structured, modelId: 'same-model' })
+      const runtime = await dependencies.createRuntime({ modelId: 'same-model' })
       await runtime.execute(({ session }) => session.complete({
         purpose: 'fixture-lease-probe',
         output: 'structured-data',

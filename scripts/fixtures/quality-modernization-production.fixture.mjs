@@ -1096,8 +1096,13 @@ test('isolated production commands persist the selected phase operations', async
     const draftRecovery = recoveryPolicy ? { policy: recoveryPolicy, arm: target.arm,
       protocolRevision: request.protocolRevision, targetUnits: chapter.targetUnits } : null
     if (recoveryPolicy) {
-      const { DRAFT_GENERATION_BUDGET } = await load('src/services/workflows/commands/generate-draft.command.ts')
-      assert.equal(recoveryPolicy.maxAttempts + Number(Boolean(request.attemptPolicy?.shortOutline)), DRAFT_GENERATION_BUDGET.maxAttempts, 'DRAFT_RECOVERY_BUDGET_MISMATCH')
+      if (candidate) {
+        const { MAIN_GENERATION_POLICY } = await load('electron/services/main-generation-plan.ts')
+        assert.ok(recoveryPolicy.maxAttempts + Number(Boolean(request.attemptPolicy?.shortOutline)) <= MAIN_GENERATION_POLICY.budget.maxPhysicalRequests, 'DRAFT_RECOVERY_BUDGET_MISMATCH')
+      } else {
+        const { DRAFT_GENERATION_BUDGET } = await load('src/services/workflows/commands/generate-draft.command.ts')
+        assert.equal(recoveryPolicy.maxAttempts + Number(Boolean(request.attemptPolicy?.shortOutline)), DRAFT_GENERATION_BUDGET.maxAttempts, 'DRAFT_RECOVERY_BUDGET_MISMATCH')
+      }
     }
     const { parseFinalizedCharacterStateResponse } = continuityRun ? await load('src/shared/finalized-continuity.ts') : {}
     const beforeOperationDispatch = createOperationDispatchGate({ repairPolicy, draftCondense, draftRecovery, structuredRecovery,

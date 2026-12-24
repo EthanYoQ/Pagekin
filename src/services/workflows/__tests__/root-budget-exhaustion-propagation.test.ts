@@ -11,7 +11,6 @@ import {
 import { planFinalizationRetry } from '../../../shared/finalization-step-error'
 import { withRetry } from '../workflow-utils'
 import {
-  DRAFT_GENERATION_BUDGET,
   GenerateDraftCommand,
   type GenerateDraftCommandDependencies,
 } from '../commands/generate-draft.command'
@@ -123,12 +122,12 @@ function makeOutcome(
     },
     budget: {
       attempt,
-      maxAttempts: DRAFT_GENERATION_BUDGET.maxAttempts,
+      maxAttempts: 32,
       requestedOutputTokens: 4096,
       cumulativeRequestedOutputTokens: attempt * 4096,
-      maxRequestedOutputTokens: DRAFT_GENERATION_BUDGET.maxRequestedOutputTokens,
-      maxRequestedOutputTokensPerAttempt: DRAFT_GENERATION_BUDGET.maxRequestedOutputTokensPerAttempt,
-      deadlineAt: Date.now() + DRAFT_GENERATION_BUDGET.deadlineMs,
+      maxRequestedOutputTokens: 2_097_152,
+      maxRequestedOutputTokensPerAttempt: 32_768,
+      deadlineAt: Date.now() + 3_600_000,
     },
     finishReason,
   })
