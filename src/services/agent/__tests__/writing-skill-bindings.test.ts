@@ -414,4 +414,71 @@ describe('writing skill project bindings', () => {
       },
     })
   })
+
+  it('normalizes NFD frontmatter names on invalid directories when diagnosing and clearing legacy bindings', async () => {
+    const { parseSkillMd } = await import('../skill-registry')
+    const { clearWritingSkillStageBindings, diagnoseStageBinding } = await import('../writing-skill-bindings')
+
+    const nfdName = 'café'.normalize('NFD')
+    const nfcBoundId = `user:${'café'.normalize('NFC')}`
+    const invalidDirSkill = parseSkillMd(
+      `---\nname: ${nfdName}\ndescription: Legacy NFD skill\nlanguage: bilingual\n---\nKeep prose concrete.`,
+      'bad$dir',
+      'user',
+      'managed://skills/bad$dir',
+      'managed://skills/bad$dir/SKILL.md',
+    )
+    const duplicateInvalidDirSkill = parseSkillMd(
+      `---\nname: ${'café'.normalize('NFC')}\ndescription: Duplicate invalid skill\nlanguage: bilingual\n---\nKeep prose sharp.`,
+      'bad$dir-2',
+      'user',
+      'managed://skills/bad$dir-2',
+      'managed://skills/bad$dir-2/SKILL.md',
+    )
+
+    expect(diagnoseStageBinding(nfcBoundId, 'zh-CN', [invalidDirSkill])).toMatchObject({
+      status: 'incompatible',
+      boundId: nfcBoundId,
+      skill: invalidDirSkill,
+      reasons: expect.arrayContaining(['invalid-directory-name']),
+      resolvedViaLegacyFrontmatter: true,
+    })
+
+    expect(diagnoseStageBinding(nfcBoundId, 'zh-CN', [invalidDirSkill, duplicateInvalidDirSkill])).toEqual({
+      status: 'ambiguous',
+      boundId: nfcBoundId,
+      candidates: [invalidDirSkill, duplicateInvalidDirSkill],
+    })
+
+    let persistedContent = JSON.stringify({
+      version: 1,
+      bindings: {
+        drafting: nfcBoundId,
+        planning: 'builtin:long-form-continuity',
+      },
+    })
+    invokeWithProjectSession.mockImplementation(async (_session, channel: string, _target?: string, content?: string) => {
+      if (channel === 'fs:check-exists') return true
+      if (channel === 'fs:read-file') return { success: true, content: persistedContent }
+      if (channel === 'fs:write-file' && typeof content === 'string') {
+        persistedContent = content
+        return { success: true }
+      }
+      throw new Error(`Unexpected IPC channel ${channel}`)
+    })
+
+    const remaining = await clearWritingSkillStageBindings(
+      session,
+      invalidDirSkill,
+      'zh-CN',
+      [invalidDirSkill],
+    )
+    expect(remaining).toEqual({ planning: 'builtin:long-form-continuity' })
+    expect(JSON.parse(persistedContent)).toEqual({
+      version: 1,
+      bindings: {
+        planning: 'builtin:long-form-continuity',
+      },
+    })
+  })
 })

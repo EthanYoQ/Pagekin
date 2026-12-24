@@ -2589,4 +2589,47 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
       useProjectStore.setState({ currentProject: previousProject })
     }
   })
+
+  it('日文界面下待补章节摘要与启动的工作流标题使用日文文案', async () => {
+    const startWorkflowSpy = vi.fn<(definition: unknown) => Promise<string>>(async () => 'infer-run-ja')
+    useWorkflowStore.setState({
+      activeRuns: [],
+      history: [],
+      startWorkflow: startWorkflowSpy as never,
+      getResourceConflict: (() => null) as never,
+    })
+    useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: 'en-US' })
+    try {
+      stored = [blueprint(1, '旧港'), blueprint(3, '潮位')]
+      nextChapter = 6
+      finalizedWithoutBlueprint = [2, 4, 5].map(chapterNumber => ({
+        draftId: 600 + chapterNumber,
+        chapterNumber,
+        title: `第${chapterNumber}話`,
+        wordCount: 2400,
+        contentBytes: 7200,
+        contentHash: String(chapterNumber).repeat(64),
+      }))
+      await act(async () => root?.render(<div className="paper-ink"><StageBlueprint projectKey={PROJECT_PATH} /></div>))
+      await act(async () => page.getByRole('button', { name: 'ブループリントのその他の操作' }).click())
+      await act(async () => page.getByRole('menuitem', { name: '定稿章の不足ブループリントを推定…' }).click())
+
+      const dialog = page.getByRole('dialog', { name: '定稿章の不足ブループリントを推定' })
+      await expect.element(dialog).toBeVisible()
+      await expect.element(dialog).toHaveTextContent('全3章：第2、4、5章')
+      await expect.element(dialog).not.toHaveTextContent('3 chapters')
+      await expect.element(dialog).toHaveTextContent('「规划 128K」の上限に合わせて最大3章ずつ分割')
+
+      await act(async () => dialog.getByRole('button', { name: '推定を開始' }).click())
+      await expect.element(page.getByRole('dialog', { name: '定稿章の不足ブループリントを推定' })).not.toBeInTheDocument()
+      expect(startWorkflowSpy).toHaveBeenCalledOnce()
+      expect(startWorkflowSpy.mock.calls[0]?.[0]).toMatchObject({
+        type: 'finalized_blueprint_inference',
+        title: 'ブループリントのない定稿章のブループリントを推定',
+        uiLocale: 'en-US',
+      })
+    } finally {
+      useLocaleStore.setState({ interfaceLocale: 'zh-CN', locale: 'zh-CN' })
+    }
+  })
 })
