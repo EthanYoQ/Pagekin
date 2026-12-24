@@ -1,4 +1,4 @@
-import { ipcRenderer, contextBridge, webFrame } from 'electron'
+import { ipcRenderer, contextBridge, webFrame, webUtils } from 'electron'
 import type { AiNovelAPI } from '../src/shared/desktop-api'
 
 contextBridge.exposeInMainWorld('aiNovelAPI', {
@@ -30,5 +30,8 @@ contextBridge.exposeInMainWorld('aiNovelAPI', {
   },
   getZoomLevel: () => {
     return webFrame.getZoomLevel()
-  }
+  },
+  resolveDroppedFilePath: (file: File) => {
+    return webUtils.getPathForFile(file)
+  },
 } satisfies AiNovelAPI)

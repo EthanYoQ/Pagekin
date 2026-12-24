@@ -139,5 +139,9 @@ export const ipc = {
 
   getZoomLevel: () => {
     return getAPI().getZoomLevel()
-  }
+  },
+
+  resolveDroppedFilePath: (file: File): string => {
+    return getAPI().resolveDroppedFilePath?.(file) ?? ''
+  },
 }

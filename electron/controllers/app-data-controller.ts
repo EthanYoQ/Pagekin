@@ -5,17 +5,29 @@ import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { app } from 'electron'
 import { showOpenDialogInLastDirectory } from '../utils/remembered-dialog'
-import type { AppPromptLoadReceipt, AppPromptTemplate } from '../../src/shared/ipc-channels'
+import type {
+  AppPromptLoadReceipt,
+  AppPromptTemplate,
+  InstallWritingSkillOptions,
+  SaveCustomWritingSkillRequest,
+  UninstallProjectWritingSkillRequest,
+} from '../../src/shared/ipc-channels'
+import { CANONICAL_PROJECT_DIRECTORY } from '../../src/shared/project-format'
 import { IPC_HANDLER_FAILED, registeredErrorCode, wireNote } from '../../src/i18n/app-errors'
 import type { MessageKey } from '../../src/i18n/messages/en-US'
 import { authorOwned, failureCode, type WireFailure, type WireNote } from '../../src/shared/failure'
 import type { WritingLanguage } from '../../src/shared/writing-language'
 import {
+  deriveWritingSkillDirectoryName,
+  inspectLocalWritingSkill,
   inspectWritingSkillMarkdown,
   isValidWritingSkillDirectoryName,
+  isValidWritingSkillPathSegment,
+  MAX_WRITING_SKILL_BUNDLED_FILES,
   MAX_WRITING_SKILL_BYTES,
   parseGitHubWritingSkillUrl,
-  WRITING_SKILL_NAME_PATTERN,
+  WRITING_SKILL_TEXT_EXTENSIONS,
+  type CustomWritingSkillScope,
   type InstalledWritingSkill,
   type InstalledWritingSkillBundle,
   type LocalWritingSkillInspection,
@@ -27,8 +39,11 @@ import {
   type GitHubSkillUrlProblem,
 } from '../../src/shared/writing-skills'
 import { mainText } from '../i18n'
+import { getCurrentProjectPath } from '../database'
 import { VELA_HOME, writeJsonFile } from '../utils/config-utils'
+import { assertRequiredExpectedProjectPath } from '../utils/project-context'
 import { assertGlobalDataReady } from '../services/app-data-locator'
+import { projectAccess } from '../services/project-access'
 import { backupLegacyPrompt } from '../services/prompt-file-normalization'
 import { isValidPromptTemplate } from '../../src/shared/prompt-template-validity'
 import { handle } from '../ipc/handle'
@@ -102,19 +117,32 @@ function validSender(event: SkillEvent): boolean {
     && typeof event.sender.isDestroyed === 'function' && !event.sender.isDestroyed())
 }
 
-function writingSkillDirectory(name: string): string {
+function isValidHumanReadableSkillName(name: string): boolean {
+  if (typeof name !== 'string') return false
+  const trimmed = name.trim()
+  return trimmed.length > 0
+    && Array.from(trimmed).length <= 128
+    && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(trimmed)
+}
+
+function assertValidHumanReadableSkillName(name: string): void {
+  if (!isValidHumanReadableSkillName(name)) {
+    throw new SkillRejected(wireNote('error.writingSkillNameUnsupported', { name: authorOwned(name) }))
+  }
+}
+
+function skillDirectoryUnderRoot(canonicalRoot: string, name: string): string {
   if (!isValidWritingSkillDirectoryName(name)) {
     throw new SkillRejected(wireNote('error.writingSkillNameInvalid'))
   }
-  const root = path.join(VELA_HOME, 'skills')
-  const candidate = path.resolve(root, name)
-  if (!isContainedPath(root, candidate)) {
-    throw new Error(text('写作 Skill 目标超出应用目录', 'The writing skill target is outside the app directory', '執筆用Skillの対象がアプリのフォルダー外にあります。'))
+  const candidate = path.resolve(canonicalRoot, name)
+  if (!isContainedPath(canonicalRoot, candidate) || candidate === path.resolve(canonicalRoot)) {
+    throw new Error(text('写作 Skill 目标超出允许目录', 'The writing skill target is outside the allowed directory', '執筆用Skillの対象が許可されたフォルダー外にあります。'))
   }
   return candidate
 }
 
-function uninstallSkillDirectory(name: string): string {
+function validateUninstallSkillDirectoryName(canonicalRoot: string, name: string): string {
   if (
     typeof name !== 'string'
     || !name
@@ -125,10 +153,9 @@ function uninstallSkillDirectory(name: string): string {
   ) {
     throw new SkillRejected(wireNote('error.writingSkillNameInvalid'))
   }
-  const root = path.join(VELA_HOME, 'skills')
-  const candidate = path.resolve(root, name)
-  if (!isContainedPath(root, candidate) || candidate === path.resolve(root)) {
-    throw new Error(text('写作 Skill 目标超出应用目录', 'The writing skill target is outside the app directory', '執筆用Skillの対象がアプリのフォルダー外にあります。'))
+  const candidate = path.resolve(canonicalRoot, name)
+  if (!isContainedPath(canonicalRoot, candidate) || candidate === path.resolve(canonicalRoot)) {
+    throw new Error(text('写作 Skill 目标超出允许目录', 'The writing skill target is outside the allowed directory', '執筆用Skillの対象が許可されたフォルダー外にあります。'))
   }
   return candidate
 }
@@ -160,33 +187,50 @@ function ensureOwnedSkillsRoot(): string {
   return canonicalRoot
 }
 
-function ensureOwnedSkillTarget(name: string): { directory: string; filePath: string } {
-  const canonicalRoot = ensureOwnedSkillsRoot()
-  const requestedDirectory = writingSkillDirectory(name)
-  if (fs.existsSync(requestedDirectory)) {
-    const directoryInfo = fs.lstatSync(requestedDirectory)
-    if (directoryInfo.isSymbolicLink() || !directoryInfo.isDirectory()) {
-      throw new Error(text('拒绝写入链接或非目录 Skill 目标', 'Refusing to write to a linked or non-directory skill target', 'Skillの保存先がリンクかフォルダー以外のため、書き込めません。'))
+function ensureOwnedProjectSkillsRoot(options: Pick<InstallWritingSkillOptions, 'projectPath' | 'projectSession'>): string {
+  const active = projectAccess.assertCurrentProjectContext(options.projectSession, getCurrentProjectPath())
+  assertRequiredExpectedProjectPath(active.rootPath, options.projectPath)
+  const canonicalProjectRoot = fs.realpathSync.native(active.rootPath)
+  const projectDataDir = path.join(canonicalProjectRoot, CANONICAL_PROJECT_DIRECTORY)
+  if (!fs.existsSync(projectDataDir)) {
+    throw new Error('PROJECT_ROOT_REQUIRED')
+  }
+  const dataInfo = fs.lstatSync(projectDataDir)
+  if (dataInfo.isSymbolicLink() || !dataInfo.isDirectory()) {
+    throw new Error('PROJECT_DIRECTORY_UNSAFE')
+  }
+  const canonicalDataDir = fs.realpathSync.native(projectDataDir)
+  if (!isContainedPath(canonicalProjectRoot, canonicalDataDir)) {
+    throw new Error('PROJECT_DIRECTORY_UNSAFE')
+  }
+  const skillsRoot = path.join(canonicalDataDir, 'skills')
+  if (fs.existsSync(skillsRoot)) {
+    const rootInfo = fs.lstatSync(skillsRoot)
+    if (rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) {
+      throw new Error('PROJECT_DIRECTORY_UNSAFE')
     }
   } else {
-    fs.mkdirSync(requestedDirectory)
+    fs.mkdirSync(skillsRoot)
   }
-  const directory = fs.realpathSync.native(requestedDirectory)
-  if (!isContainedPath(canonicalRoot, directory)) {
-    throw new Error(text('写作 Skill 目标超出应用目录', 'The writing skill target is outside the app directory', '執筆用Skillの対象がアプリのフォルダー外にあります。'))
+  const canonicalSkillsRoot = fs.realpathSync.native(skillsRoot)
+  if (!isContainedPath(canonicalDataDir, canonicalSkillsRoot)) {
+    throw new Error('PROJECT_DIRECTORY_UNSAFE')
   }
-  const filePath = path.join(directory, 'SKILL.md')
-  if (fs.existsSync(filePath)) {
-    const fileInfo = fs.lstatSync(filePath)
-    if (fileInfo.isSymbolicLink() || !fileInfo.isFile()) {
-      throw new Error(text('拒绝覆盖链接或非文件 SKILL.md', 'Refusing to overwrite a linked or non-file SKILL.md', 'SKILL.mdがリンクか通常のファイル以外のため、上書きできません。'))
-    }
-    const canonicalFile = fs.realpathSync.native(filePath)
-    if (!isContainedPath(directory, canonicalFile)) {
-      throw new Error(text('SKILL.md 超出 Skill 目录', 'SKILL.md is outside its skill directory', 'SKILL.mdがSkillフォルダー外にあります。'))
-    }
+  return canonicalSkillsRoot
+}
+
+function resolveTargetSkillsScope(options?: InstallWritingSkillOptions): {
+  scope: CustomWritingSkillScope
+  canonicalRoot: string
+} {
+  const scope = options?.scope ?? 'user'
+  if (scope === 'user') {
+    return { scope: 'user', canonicalRoot: ensureOwnedSkillsRoot() }
   }
-  return { directory, filePath }
+  if (scope === 'project') {
+    return { scope: 'project', canonicalRoot: ensureOwnedProjectSkillsRoot(options ?? {}) }
+  }
+  throw new Error(text('Skill 作用域无效', 'The writing skill scope is invalid', '執筆用Skillの保存先範囲が無効です。'))
 }
 
 function packageRejection(code: WritingSkillPackageErrorCode): SkillRejected {
@@ -211,53 +255,167 @@ function loadLocalSkillOrThrow(source: WritingSkillSource) {
     console.error('[skills] reading a local writing skill failed', error)
     throw packageRejection('SOURCE_INVALID')
   }
-  const { name } = loaded.inspection.metadata
-  if (!WRITING_SKILL_NAME_PATTERN.test(name)) {
-    throw new SkillRejected(wireNote('error.writingSkillNameUnsupported', { name: authorOwned(name) }))
-  }
+  assertValidHumanReadableSkillName(loaded.inspection.metadata.name)
   return loaded
 }
 
-function installUserWritingSkill(
-  inspection: Pick<WritingSkillInspection, 'metadata' | 'compatible' | 'reasons' | 'utf8Bytes'>,
-  raw: string,
-  bundle?: readonly WritingSkillBundledFile[],
-): InstalledWritingSkill {
+function writeWritingSkillAtomically(params: {
+  scope: CustomWritingSkillScope
+  canonicalRoot: string
+  directoryName: string
+  inspection: Pick<WritingSkillInspection, 'metadata' | 'compatible' | 'reasons' | 'utf8Bytes'>
+  raw: string
+  bundledFiles: readonly WritingSkillBundledFile[]
+  overwrite: boolean
+}): InstalledWritingSkill {
+  const { scope, canonicalRoot, directoryName, inspection, raw, bundledFiles, overwrite } = params
   if (!inspection.compatible) {
     throw new SkillRejected(wireNote('error.writingSkillNotSelfContained', { reasons: authorOwned(inspection.reasons.join(', ')) }))
   }
-  const requestedDirectory = writingSkillDirectory(inspection.metadata.name)
-  if (fs.existsSync(requestedDirectory)) {
-    throw new SkillRejected(wireNote('error.writingSkillAlreadyInstalled', { name: authorOwned(inspection.metadata.name) }))
-  }
-  const { directory, filePath } = ensureOwnedSkillTarget(inspection.metadata.name)
-  try {
-    if (bundle) {
-      fs.writeFileSync(path.join(directory, WRITING_SKILL_BUNDLE_MANIFEST), writingSkillBundleManifest(bundle), { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+  const requestedDirectory = skillDirectoryUnderRoot(canonicalRoot, directoryName)
+  const exists = fs.existsSync(requestedDirectory)
+  if (exists) {
+    const directoryInfo = fs.lstatSync(requestedDirectory)
+    if (directoryInfo.isSymbolicLink() || !directoryInfo.isDirectory()) {
+      throw new Error(text('拒绝写入链接或非目录 Skill 目标', 'Refusing to write to a linked or non-directory skill target', 'Skillの保存先がリンクかフォルダー以外のため、書き込めません。'))
     }
-    fs.writeFileSync(filePath, raw, { encoding: 'utf8', mode: 0o600 })
-    for (const { path: relativePath, content } of bundle ?? []) {
-      const target = path.resolve(directory, ...relativePath.split('/'))
-      if (!isContainedPath(directory, target) || target === directory) {
+    const canonicalExisting = fs.realpathSync.native(requestedDirectory)
+    if (!isContainedPath(canonicalRoot, canonicalExisting) || path.basename(canonicalExisting) !== directoryName) {
+      throw new SkillRejected(wireNote('error.writingSkillNameInvalid'))
+    }
+    const existingSkillFile = path.join(canonicalExisting, 'SKILL.md')
+    if (fs.existsSync(existingSkillFile)) {
+      const fileInfo = fs.lstatSync(existingSkillFile)
+      if (fileInfo.isSymbolicLink() || !fileInfo.isFile()) {
+        throw new Error(text('拒绝覆盖链接或非文件 SKILL.md', 'Refusing to overwrite a linked or non-file SKILL.md', 'SKILL.mdがリンクか通常のファイル以外のため、上書きできません。'))
+      }
+    }
+    if (!overwrite) {
+      throw new SkillRejected(wireNote('error.writingSkillAlreadyInstalled', { name: authorOwned(directoryName) }))
+    }
+  }
+
+  const stagingDir = path.join(canonicalRoot, `.staging-${randomUUID()}`)
+  fs.mkdirSync(stagingDir, { mode: 0o700 })
+  try {
+    fs.writeFileSync(
+      path.join(stagingDir, WRITING_SKILL_BUNDLE_MANIFEST),
+      writingSkillBundleManifest(bundledFiles),
+      { encoding: 'utf8', mode: 0o600, flag: 'wx' },
+    )
+    fs.writeFileSync(path.join(stagingDir, 'SKILL.md'), raw, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+    for (const { path: relativePath, content } of bundledFiles) {
+      const target = path.resolve(stagingDir, ...relativePath.split('/'))
+      if (!isContainedPath(stagingDir, target) || target === stagingDir) {
         throw new Error(text('附带文件超出 Skill 目录', 'A bundled file is outside its skill directory', '付属ファイルがSkillフォルダー外にあります。'))
       }
       fs.mkdirSync(path.dirname(target), { recursive: true })
       fs.writeFileSync(target, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
     }
+
+    if (!exists) {
+      fs.renameSync(stagingDir, requestedDirectory)
+    } else {
+      const backupDir = path.join(canonicalRoot, `.backup-${randomUUID()}`)
+      fs.renameSync(requestedDirectory, backupDir)
+      try {
+        fs.renameSync(stagingDir, requestedDirectory)
+      } catch (renameError) {
+        try {
+          if (!fs.existsSync(requestedDirectory) && fs.existsSync(backupDir)) {
+            fs.renameSync(backupDir, requestedDirectory)
+          }
+        } catch (restoreError) {
+          console.error('[skills] restoring previous skill directory failed', restoreError)
+        }
+        throw renameError
+      } finally {
+        fs.rmSync(backupDir, { recursive: true, force: true })
+      }
+    }
   } catch (error) {
-    fs.rmSync(directory, { recursive: true, force: true })
+    fs.rmSync(stagingDir, { recursive: true, force: true })
     if (typeof (error as NodeJS.ErrnoException)?.code !== 'string') throw error
-    console.error('[skills] writing skill install failed', error)
+    console.error('[skills] writing skill write failed', error)
     throw new SkillRejected(wireNote('error.writingSkillWriteFailed'))
   }
+
   return {
     name: inspection.metadata.name,
-    source: 'user',
+    directoryName,
+    skillId: `${scope}:${directoryName}`,
+    source: scope,
     version: inspection.metadata.version,
     language: inspection.metadata.language,
     compatible: true,
     utf8Bytes: inspection.utf8Bytes,
   }
+}
+
+function installWritingSkillToScope(
+  inspection: Pick<WritingSkillInspection, 'metadata' | 'compatible' | 'reasons' | 'utf8Bytes'>,
+  raw: string,
+  bundledFiles: readonly WritingSkillBundledFile[],
+  options?: InstallWritingSkillOptions,
+): InstalledWritingSkill {
+  const { scope, canonicalRoot } = resolveTargetSkillsScope(options)
+  const directoryName = deriveWritingSkillDirectoryName(inspection.metadata.name)
+  return writeWritingSkillAtomically({
+    scope,
+    canonicalRoot,
+    directoryName,
+    inspection,
+    raw,
+    bundledFiles,
+    overwrite: false,
+  })
+}
+
+function uninstallWritingSkillFromRoot(canonicalRoot: string, name: string): void {
+  const directory = validateUninstallSkillDirectoryName(canonicalRoot, name)
+  if (!fs.existsSync(directory)) return
+  if (fs.lstatSync(directory).isSymbolicLink()) {
+    throw new Error(text('拒绝删除符号链接 Skill', 'Refusing to delete a symlinked skill', 'シンボリックリンクのSkillは削除できません。'))
+  }
+  const canonicalDirectory = fs.realpathSync.native(directory)
+  if (!isContainedPath(canonicalRoot, canonicalDirectory)) {
+    throw new Error(text('写作 Skill 目标超出允许目录', 'The writing skill target is outside the allowed directory', '執筆用Skillの対象が許可されたフォルダー外にあります。'))
+  }
+  if (path.basename(canonicalDirectory) !== name) {
+    throw new SkillRejected(wireNote('error.writingSkillNameInvalid'))
+  }
+  fs.rmSync(canonicalDirectory, { recursive: true, force: false })
+}
+
+function validateSuppliedBundledFiles(files: readonly WritingSkillBundledFile[]): WritingSkillBundledFile[] {
+  if (!Array.isArray(files) || files.length > MAX_WRITING_SKILL_BUNDLED_FILES) {
+    throw packageRejection('FOLDER_TOO_LARGE')
+  }
+  const seen = new Set(['skill.md'])
+  const validated: WritingSkillBundledFile[] = []
+  for (const item of files) {
+    if (!item || typeof item.path !== 'string' || typeof item.content !== 'string') {
+      throw packageRejection('SOURCE_INVALID')
+    }
+    const normalizedPath = item.path.normalize('NFC').replace(/\\/gu, '/')
+    const segments = normalizedPath.split('/')
+    if (
+      segments.length === 0
+      || segments.length > MAX_FOLDER_DEPTH
+      || segments.some(part => !isValidWritingSkillDirectoryName(part))
+      || !WRITING_SKILL_TEXT_EXTENSIONS.some(ext => normalizedPath.toLowerCase().endsWith(ext))
+    ) {
+      throw packageRejection('SOURCE_INVALID')
+    }
+    if (item.content.includes('\0') || Buffer.byteLength(item.content, 'utf8') > MAX_WRITING_SKILL_BYTES) {
+      throw packageRejection('SKILL_MD_INVALID')
+    }
+    const lower = normalizedPath.toLowerCase()
+    if (seen.has(lower)) throw packageRejection('SOURCE_INVALID')
+    seen.add(lower)
+    validated.push({ path: normalizedPath, content: item.content.trim() })
+  }
+  return validated
 }
 
 function withoutContent(inspection: WritingSkillPackageInspection): Omit<WritingSkillPackageInspection, 'content'> {
@@ -304,23 +462,38 @@ async function fetchGitHubWritingSkill(sourceUrl: string): Promise<{
       new SkillRejected(wireNote('error.writingSkillRepositoryNotFound')),
     )
     const repository = parseJsonOrUndefined(body, 'GitHub skill repository metadata is not JSON') as { default_branch?: unknown } | undefined
-    if (typeof repository?.default_branch !== 'string' || !WRITING_SKILL_NAME_PATTERN.test(repository.default_branch)) {
+    if (
+      typeof repository?.default_branch !== 'string'
+      || !isValidWritingSkillPathSegment(repository.default_branch.normalize('NFC'))
+    ) {
       throw new SkillRejected(wireNote('error.writingSkillDefaultBranchUnreadable'))
     }
-    ref = repository.default_branch
+    ref = repository.default_branch.normalize('NFC')
   }
 
   const resolvedUrl = githubRawUrl(location.owner, location.repo, ref, location.path)
   const raw = await githubGet(resolvedUrl, 'text/plain', new SkillRejected(wireNote('error.writingSkillMarkdownNotFound')))
   if (Buffer.byteLength(raw, 'utf8') > MAX_WRITING_SKILL_BYTES) throw tooLarge()
   const inspected = inspectWritingSkillMarkdown(raw)
-  const validName = isValidWritingSkillDirectoryName(inspected.metadata.name)
+  const ext = path.posix.extname(location.path)
+  const stem = path.posix.basename(location.path, ext)
+  const dir = path.posix.dirname(location.path)
+  const fallbackFromUrl = stem.toLowerCase() !== 'skill'
+    ? stem
+    : (dir !== '.' ? path.posix.basename(dir) : location.repo)
+  const effectiveName = inspected.metadata.name === 'unnamed-writing-skill' && fallbackFromUrl
+    ? fallbackFromUrl
+    : inspected.metadata.name
+  const metadata = effectiveName === inspected.metadata.name
+    ? inspected.metadata
+    : { ...inspected.metadata, name: effectiveName }
+  const validName = isValidHumanReadableSkillName(metadata.name)
   const reasons = validName || inspected.reasons.includes('invalid-directory-name')
     ? inspected.reasons
     : [...inspected.reasons, 'invalid-directory-name' as const]
   const contentSha256 = createHash('sha256').update(raw, 'utf8').digest('hex')
   const publicInspection = {
-    metadata: inspected.metadata,
+    metadata,
     compatible: inspected.compatible && validName,
     reasons,
     suggestedStage: inspected.suggestedStage,
@@ -478,7 +651,21 @@ export function registerAppDataController(): void {
     }
   })
 
-  handle('skills:install-github', async (_event, sourceUrl: string) => {
+  const inspectLocalCandidate = (senderId: number, source: WritingSkillSource): LocalWritingSkillInspection => {
+    const loaded = loadLocalSkillOrThrow(source)
+    const candidateId = randomUUID()
+    localCandidates.set(senderId, { candidateId, source, contentSha256: loaded.contentSha256 })
+    return {
+      ...withoutContent(loaded.inspection),
+      candidateId,
+      sourceKind: source.kind,
+      sourceName: loaded.sourceName,
+      contentSha256: loaded.contentSha256,
+      skippedFiles: loaded.skippedFiles,
+    }
+  }
+
+  handle('skills:install-github', async (_event, sourceUrl: string, options?: InstallWritingSkillOptions) => {
     try {
       if (typeof sourceUrl !== 'string' || sourceUrl.length > 2_048) {
         throw new SkillRejected(wireNote('error.writingSkillGithubUrlInvalid'))
@@ -495,7 +682,7 @@ export function registerAppDataController(): void {
       ) {
         throw new SkillRejected(wireNote('error.writingSkillChangedAfterInspection'))
       }
-      return { success: true, skill: installUserWritingSkill(inspection, raw) }
+      return { success: true, skill: installWritingSkillToScope(inspection, raw, [], options) }
     } catch (error) {
       return { success: false, failure: appDataFailure(error) }
     }
@@ -508,32 +695,47 @@ export function registerAppDataController(): void {
       const selection = await showOpenDialogInLastDirectory('writing-skill', kind === 'folder'
         ? { title: text('选择 Skill 文件夹', 'Choose a skill folder', 'Skillフォルダーを選択'), properties: ['openDirectory'] }
         : {
-            title: text('选择 SKILL.md 文件', 'Choose a SKILL.md file', 'SKILL.mdファイルを選択'),
+            title: text('选择写作 Skill 文件或压缩包', 'Choose a writing skill file or zip', '執筆SkillファイルまたはZIPを選択'),
             properties: ['openFile'],
-            filters: [{ name: 'Markdown', extensions: ['md', 'markdown'] }],
+            filters: [{
+              name: text('写作 Skill 文件', 'Writing Skill files', '執筆Skillファイル'),
+              extensions: ['md', 'markdown', 'txt', 'zip'],
+            }],
           })
       if (selection.canceled || selection.filePaths.length === 0) return { success: true, cancelled: true }
       localCandidates.delete(event.sender.id)
       if (selection.filePaths.length !== 1) throw new Error(text('请只选择一项', 'Choose exactly one item', '1件だけ選んでください。'))
-      const source = { kind, path: selection.filePaths[0] }
-      const loaded = loadLocalSkillOrThrow(source)
-      const candidateId = randomUUID()
-      localCandidates.set(event.sender.id, { candidateId, source, contentSha256: loaded.contentSha256 })
-      const inspection: LocalWritingSkillInspection = {
-        ...withoutContent(loaded.inspection),
-        candidateId,
-        sourceKind: kind,
-        sourceName: loaded.sourceName,
-        contentSha256: loaded.contentSha256,
-        skippedFiles: loaded.skippedFiles,
-      }
+      const inspection = inspectLocalCandidate(event.sender.id, { kind, path: selection.filePaths[0] })
       return { success: true, cancelled: false, inspection }
     } catch (error) {
       return { success: false, failure: appDataFailure(error) }
     }
   })
 
-  handle('skills:install-local', async (event: SkillEvent, candidateId: string) => {
+  handle('skills:inspect-local-path', async (event: SkillEvent, targetPath: string) => {
+    try {
+      if (!validSender(event)) throw new Error(text('请求来源无效', 'The request sender is invalid', 'リクエストの送信元が無効です。'))
+      localCandidates.delete(event.sender.id)
+      if (typeof targetPath !== 'string' || !targetPath.trim() || !path.isAbsolute(targetPath)) {
+        throw packageRejection('SOURCE_INVALID')
+      }
+      let info: fs.Stats
+      try {
+        info = fs.lstatSync(targetPath)
+      } catch {
+        throw packageRejection('SOURCE_INVALID')
+      }
+      if (info.isSymbolicLink()) throw packageRejection('SYMLINK')
+      if (!info.isDirectory() && !info.isFile()) throw packageRejection('SOURCE_INVALID')
+      const kind: LocalWritingSkillSourceKind = info.isDirectory() ? 'folder' : 'file'
+      const inspection = inspectLocalCandidate(event.sender.id, { kind, path: targetPath })
+      return { success: true, inspection }
+    } catch (error) {
+      return { success: false, failure: appDataFailure(error) }
+    }
+  })
+
+  handle('skills:install-local', async (event: SkillEvent, candidateId: string, options?: InstallWritingSkillOptions) => {
     try {
       if (!validSender(event)) throw new Error(text('请求来源无效', 'The request sender is invalid', 'リクエストの送信元が無効です。'))
       const pending = localCandidates.get(event.sender.id)
@@ -545,7 +747,96 @@ export function registerAppDataController(): void {
       if (loaded.contentSha256 !== pending.contentSha256) {
         throw new SkillRejected(wireNote('error.writingSkillChangedAfterInspection'))
       }
-      return { success: true, skill: installUserWritingSkill(loaded.inspection, loaded.raw, loaded.bundledFiles) }
+      return {
+        success: true,
+        skill: installWritingSkillToScope(loaded.inspection, loaded.raw, loaded.bundledFiles, options),
+      }
+    } catch (error) {
+      return { success: false, failure: appDataFailure(error) }
+    }
+  })
+
+  handle('skills:save-custom', async (_event, request: SaveCustomWritingSkillRequest) => {
+    try {
+      if (!request || typeof request !== 'object' || typeof request.markdown !== 'string') {
+        throw packageRejection('SKILL_MD_INVALID')
+      }
+      if (!request.markdown.trim()) {
+        throw packageRejection('SKILL_MD_INVALID')
+      }
+      if (Buffer.byteLength(request.markdown, 'utf8') > MAX_WRITING_SKILL_BYTES || request.markdown.includes('\0')) {
+        throw new SkillRejected(
+          Buffer.byteLength(request.markdown, 'utf8') > MAX_WRITING_SKILL_BYTES
+            ? wireNote('error.writingSkillTooLarge')
+            : wireNote('error.writingSkillMarkdownInvalid'),
+        )
+      }
+      const { scope, canonicalRoot } = resolveTargetSkillsScope({
+        scope: request.scope,
+        projectPath: request.projectPath,
+        projectSession: request.projectSession,
+      })
+
+      let availableBundled: WritingSkillBundledFile[] = []
+      if (request.bundledFiles !== undefined) {
+        availableBundled = validateSuppliedBundledFiles(request.bundledFiles)
+      } else if (request.overwrite === true && typeof request.directoryName === 'string') {
+        const existingTarget = skillDirectoryUnderRoot(canonicalRoot, request.directoryName)
+        if (fs.existsSync(existingTarget)) {
+          const info = fs.lstatSync(existingTarget)
+          if (info.isSymbolicLink() || !info.isDirectory()) {
+            throw packageRejection('SYMLINK')
+          }
+          const canonicalExisting = fs.realpathSync.native(existingTarget)
+          if (!isContainedPath(canonicalRoot, canonicalExisting)) {
+            throw packageRejection('SOURCE_INVALID')
+          }
+          const existingBundle = readInstalledWritingSkillBundle(relative => readInstalledSkillFile(canonicalExisting, relative))
+          if (existingBundle.status === 'damaged') {
+            throw packageRejection('SOURCE_INVALID')
+          }
+          if (existingBundle.status === 'intact') {
+            availableBundled = existingBundle.files
+          }
+        }
+      }
+
+      const availableMap = new Map(availableBundled.map(file => [file.path.toLowerCase(), file]))
+      const inspected = inspectLocalWritingSkill(request.markdown, {
+        fallbackName: request.directoryName,
+        readFile: relativePath => availableMap.get(relativePath.normalize('NFC').toLowerCase())?.content,
+      })
+      assertValidHumanReadableSkillName(inspected.metadata.name)
+
+      let directoryName: string
+      if (request.directoryName !== undefined) {
+        if (!isValidWritingSkillDirectoryName(request.directoryName)) {
+          throw new SkillRejected(wireNote('error.writingSkillNameInvalid'))
+        }
+        directoryName = request.directoryName
+      } else {
+        const existingNames = request.deduplicateDirectoryName
+          ? fs.readdirSync(canonicalRoot, { withFileTypes: true })
+            .filter(entry => entry.isDirectory() && !entry.isSymbolicLink() && !entry.name.startsWith('.'))
+            .map(entry => entry.name)
+          : undefined
+        directoryName = deriveWritingSkillDirectoryName(inspected.metadata.name, existingNames)
+      }
+
+      const referencedBundled = inspected.bundledFiles
+        .map(relativePath => availableMap.get(relativePath.toLowerCase()))
+        .filter((item): item is WritingSkillBundledFile => item !== undefined)
+
+      const skill = writeWritingSkillAtomically({
+        scope,
+        canonicalRoot,
+        directoryName,
+        inspection: inspected,
+        raw: request.markdown,
+        bundledFiles: referencedBundled,
+        overwrite: request.overwrite === true,
+      })
+      return { success: true, skill }
     } catch (error) {
       return { success: false, failure: appDataFailure(error) }
     }
@@ -553,22 +844,27 @@ export function registerAppDataController(): void {
 
   handle('skills:uninstall-user', async (_event, name: string) => {
     try {
-      const directory = uninstallSkillDirectory(name)
+      validateUninstallSkillDirectoryName(path.join(VELA_HOME, 'skills'), name)
       const skillsRoot = path.join(VELA_HOME, 'skills')
       if (!fs.existsSync(skillsRoot)) return { success: true }
       const canonicalRoot = ensureOwnedSkillsRoot()
-      if (!fs.existsSync(directory)) return { success: true }
-      if (fs.lstatSync(directory).isSymbolicLink()) {
-        throw new Error(text('拒绝删除符号链接 Skill', 'Refusing to delete a symlinked skill', 'シンボリックリンクのSkillは削除できません。'))
-      }
-      const canonicalDirectory = fs.realpathSync.native(directory)
-      if (!isContainedPath(canonicalRoot, canonicalDirectory)) {
-        throw new Error(text('写作 Skill 目标超出应用目录', 'The writing skill target is outside the app directory', '執筆用Skillの対象がアプリのフォルダー外にあります。'))
-      }
-      if (path.basename(canonicalDirectory) !== name) {
+      uninstallWritingSkillFromRoot(canonicalRoot, name)
+      return { success: true }
+    } catch (error) {
+      return { success: false, failure: appDataFailure(error) }
+    }
+  })
+
+  handle('skills:uninstall-project', async (_event, request: UninstallProjectWritingSkillRequest) => {
+    try {
+      if (!request || typeof request !== 'object') {
         throw new SkillRejected(wireNote('error.writingSkillNameInvalid'))
       }
-      fs.rmSync(canonicalDirectory, { recursive: true, force: false })
+      const canonicalRoot = ensureOwnedProjectSkillsRoot({
+        projectPath: request.projectPath,
+        projectSession: request.projectSession,
+      })
+      uninstallWritingSkillFromRoot(canonicalRoot, request.name)
       return { success: true }
     } catch (error) {
       return { success: false, failure: appDataFailure(error) }
