@@ -545,6 +545,14 @@ describe('Unicode safe segments, directory slug derivation, and full Chinese wri
       path: '.agents/skills/去AI味.txt',
     })
 
+    const auxBranchUrl = 'https://github.com/acme/skills/blob/aux/aux.skill.md'
+    expect(parseGitHubWritingSkillUrl(auxBranchUrl, problem => new Error(problem))).toMatchObject({
+      owner: 'acme',
+      repo: 'skills',
+      ref: 'aux',
+      path: 'aux.skill.md',
+    })
+
     expect(() => parseGitHubWritingSkillUrl(
       'https://github.com/acme/story-skill/blob/main/package.json',
       problem => new Error(problem),

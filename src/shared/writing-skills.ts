@@ -199,7 +199,11 @@ function hasLoneSurrogate(value: string): boolean {
   return false
 }
 
-function passesSafeSegmentChecks(segment: string, allowLeadingDot: boolean): boolean {
+function passesSafeSegmentChecks(
+  segment: string,
+  allowLeadingDot: boolean,
+  rejectWindowsDeviceNames = true,
+): boolean {
   if (
     typeof segment !== 'string'
     || segment.length === 0
@@ -215,7 +219,7 @@ function passesSafeSegmentChecks(segment: string, allowLeadingDot: boolean): boo
     || segment.endsWith(' ')
     || UNSAFE_UNICODE_CONTROL.test(segment)
     || FORBIDDEN_FS_CHARS.test(segment)
-    || WINDOWS_RESERVED_SEGMENT.test(segment)
+    || (rejectWindowsDeviceNames && WINDOWS_RESERVED_SEGMENT.test(segment))
   ) return false
   const pattern = allowLeadingDot ? PATH_SEGMENT_PATTERN : WRITING_SKILL_NAME_PATTERN
   if (!pattern.test(segment)) return false
@@ -229,16 +233,20 @@ function passesSafeSegmentChecks(segment: string, allowLeadingDot: boolean): boo
     && !/[.\s]$/u.test(nfkc)
     && !FORBIDDEN_FS_CHARS.test(nfkc)
     && !UNSAFE_UNICODE_CONTROL.test(nfkc)
-    && !WINDOWS_RESERVED_SEGMENT.test(nfkc),
+    && (!rejectWindowsDeviceNames || !WINDOWS_RESERVED_SEGMENT.test(nfkc)),
   )
 }
 
 export function isValidWritingSkillDirectoryName(name: string): boolean {
-  return passesSafeSegmentChecks(name, false)
+  return passesSafeSegmentChecks(name, false, true)
 }
 
 export function isValidWritingSkillPathSegment(segment: string): boolean {
-  return passesSafeSegmentChecks(segment, true)
+  return passesSafeSegmentChecks(segment, true, true)
+}
+
+function isValidGitHubUrlSegment(segment: string): boolean {
+  return passesSafeSegmentChecks(segment, true, false)
 }
 
 function trimSlugEdges(value: string): string {
@@ -788,7 +796,7 @@ function decodeUriPart(value: string): string | null {
 
 function safePart(value: string, part: UrlPart, reject: Reject): string {
   const decoded = decodeUriPart(value)?.normalize('NFC') ?? null
-  if (decoded === null || !isValidWritingSkillPathSegment(decoded)) throw reject(part)
+  if (decoded === null || !isValidGitHubUrlSegment(decoded)) throw reject(part)
   return decoded
 }
 

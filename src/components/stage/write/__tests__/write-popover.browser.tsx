@@ -277,7 +277,7 @@ function expectedLaunch(changes: { generationModelId: string; userGuidance: stri
     session: SESSION,
     options: { generationModelId },
     fields: { type: 'chapter_creation', projectPath: PROJECT_PATH, uiLocale: 'zh-CN', generationModelId, chapterWordsTarget: 2600,
-      resourceKeys: ['chapter:5'], readResourceKeys: ['novel-config', 'architecture', 'blueprints'], title: '第 5 章 · 写稿',
+      resourceKeys: ['chapter:5'], readResourceKeys: ['novel-config', 'architecture', 'blueprints'], skillStages: ['drafting'], title: '第 5 章 · 写稿',
       backgroundNotice: { stage: 'draft', chapterNumber: 5 } },
     projectSession: SESSION,
     steps: [{ key: 'chapter.draft' }],
