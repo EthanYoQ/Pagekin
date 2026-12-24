@@ -374,6 +374,11 @@ export function useReviewChecklist({
   const [draftState, setDraftState] = useState(buildChecklistDraftState)
   const [checklistError, setChecklistError] = useState<string | null>(null)
   const editGenerationRef = useRef(0)
+  const persistedDraftRef = useRef<{
+    readonly target: ChapterDraftEphemeralTarget
+    readonly sourceReviewId: number
+    readonly revision: number
+  } | null>(null)
   const slotIdentity: ChecklistSlotIdentity = {
     target: ephemeralTarget,
     projectKey,
@@ -405,11 +410,15 @@ export function useReviewChecklist({
   const setEditingChecklist = (editing: boolean) => {
     if (editing && isReadonlyChecklist) return
     if (editing) editGenerationRef.current += 1
-    setDraftState(prev => ({
-      ...prev,
-      editingChecklist: editing,
-      ...(editing ? { hasUserEdits: true } : {}),
-    }))
+    setDraftState(prev => (
+      prev.editingChecklist === editing && (!editing || prev.hasUserEdits)
+        ? prev
+        : {
+          ...prev,
+          editingChecklist: editing,
+          ...(editing ? { hasUserEdits: true } : {}),
+        }
+    ))
   }
   const [confirming, setConfirming] = useState(false)
   const [processing, setProcessing] = useState(false)
@@ -443,6 +452,7 @@ export function useReviewChecklist({
     const existing = store.getReviewDraft(ephemeralTarget)
     if (existing && existing.reviewSourceId !== sourceReviewId) {
       store.clearReviewDraft(ephemeralTarget)
+      persistedDraftRef.current = null
     }
     if (!hasUserEdits) return
     store.setReviewDraft(ephemeralTarget, {
@@ -451,6 +461,10 @@ export function useReviewChecklist({
       overallGuidance: authorGuidance,
       editingChecklist,
     })
+    const savedRevision = store.getReviewDraft(ephemeralTarget, sourceReviewId)?.revision
+    persistedDraftRef.current = savedRevision === undefined
+      ? null
+      : { target: ephemeralTarget, sourceReviewId, revision: savedRevision }
   }, [authorGuidance, editingChecklist, ephemeralTarget, hasUserEdits, isReadonlyChecklist, items, sourceReviewId])
 
   useEffect(() => {
@@ -613,6 +627,7 @@ export function useReviewChecklist({
     const confirmGeneration = editGenerationRef.current
     const confirmSlotIdentity = slotIdentityRef.current
     const confirmTarget = ephemeralTarget
+    const confirmPersistedDraft = persistedDraftRef.current
     const expectedRevision = confirmTarget
       ? (useChapterEphemeralDraftStore.getState().getReviewDraft(confirmTarget, sourceReviewId)?.revision ?? null)
       : null
@@ -728,13 +743,26 @@ export function useReviewChecklist({
       }
 
       const saved = { reviewSourceId: createResult.id, content, snapshot }
-      if (confirmTarget) {
-        useChapterEphemeralDraftStore.getState().clearReviewDraft(confirmTarget, { expectedRevision })
+      const sameSlot = sameChecklistSlotIdentity(slotIdentityRef.current, confirmSlotIdentity)
+      const unchangedDuringConfirm = editGenerationRef.current === confirmGeneration
+      if (confirmTarget && (!sameSlot || unchangedDuringConfirm)) {
+        const latestPersisted = persistedDraftRef.current
+        const clearRevision = sameSlot
+          && unchangedDuringConfirm
+          && latestPersisted !== confirmPersistedDraft
+          && latestPersisted !== null
+          && latestPersisted.sourceReviewId === sourceReviewId
+          && sameChapterDraftEphemeralTarget(latestPersisted.target, confirmTarget)
+          ? latestPersisted.revision
+          : expectedRevision
+        useChapterEphemeralDraftStore.getState().clearReviewDraft(confirmTarget, { expectedRevision: clearRevision })
+        if (sameSlot && unchangedDuringConfirm) {
+          persistedDraftRef.current = null
+        }
       }
-      if (!mountedRef.current || !sameChecklistSlotIdentity(slotIdentityRef.current, confirmSlotIdentity)) {
+      if (!mountedRef.current || !sameSlot) {
         return saved
       }
-      const unchangedDuringConfirm = editGenerationRef.current === confirmGeneration
       setDraftState(prev => ({
         ...prev,
         confirmed: saved,
