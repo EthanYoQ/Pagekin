@@ -668,7 +668,7 @@ export class GenerateConfigCommand extends BaseWorkflowCommand<string> {
     assertArchitectureProjectSessionCurrent(requireWorkflowProjectSession(params.context), params.context)
     const { novelConfig, aiSources } = useProjectStore.getState().currentProject!
     const expectedConfig = structuredClone(novelConfig)
-    return this.executeWithGenerationRuntime('structured', params, () => this.executeWithinGeneration(params, expectedConfig, aiSources), {
+    return this.executeWithGenerationRuntime(params, () => this.executeWithinGeneration(params, expectedConfig, aiSources), {
       authorInputs: [{ id: 'config:author-config', text: JSON.stringify(expectedConfig) }, { id: 'config:author-idea', text: this.idea }, { id: 'config:requested-size', text: JSON.stringify({ totalChapters: this.totalChapters, wordsPerChapter: this.wordsPerChapter }) }],
       operation: 'generate-global-config', promptKeys: ['generate_global_config'], skillStages: ['planning'], output: 'structured-data',
       outputOverrides: [{ purpose: 'generate-global-guidance-replacement', output: 'visible-text' }],
@@ -852,7 +852,7 @@ export class GenerateCoreSeedCommand extends BaseWorkflowCommand<string> {
 
   async execute(params: CommandExecuteParams): Promise<string> {
     assertArchitectureProjectSessionCurrent(requireWorkflowProjectSession(params.context), params.context)
-    return this.showingReplacedReplies(params, 'generate-core-seed', shown => this.executeWithGenerationRuntime('text', shown, () => this.executeWithinGeneration(shown), {
+    return this.showingReplacedReplies(params, 'generate-core-seed', shown => this.executeWithGenerationRuntime(shown, () => this.executeWithinGeneration(shown), {
       authorInputs: stepAuthorInputs(params.context, 'premise', this.snapshot),
       operation: 'generate-core-seed', promptKeys: ['premise'], skillStages: ['planning'], output: 'visible-text',
     }))
@@ -946,7 +946,7 @@ export class GenerateCharactersCommand extends BaseWorkflowCommand<string> {
 
   async execute(params: CommandExecuteParams): Promise<string> {
     assertArchitectureProjectSessionCurrent(requireWorkflowProjectSession(params.context), params.context)
-    return this.executeWithGenerationRuntime('character-architecture', params, () => this.executeWithinGeneration(params), {
+    return this.executeWithGenerationRuntime(params, () => this.executeWithinGeneration(params), {
       authorInputs: stepAuthorInputs(params.context, 'characters', this.snapshot),
       operation: 'character-architecture', promptKeys: ['character_dynamics'], skillStages: ['planning'], output: 'structured-data',
     })
@@ -1239,7 +1239,7 @@ export class GenerateWorldBuildingCommand extends BaseWorkflowCommand<string> {
   async execute(params: CommandExecuteParams): Promise<string> {
     assertArchitectureProjectSessionCurrent(requireWorkflowProjectSession(params.context), params.context)
     if (this.options.resumeWorldBuilding && !this.options.resumeHandle) throw authorError(params.context.interfaceLocale, { note: note('旧候选没有持久运行记录，仍可查看或复制；请明确重新开始生成。', 'This legacy candidate has no persistent run record. It remains available to view or copy; explicitly restart generation.', '以前の候補には保存済みの実行記録がありません。候補は閲覧・コピーできますが、生成するには最初からやり直してください。') })
-    return this.showingReplacedReplies(params, 'generate-world-building', shown => this.executeWithGenerationRuntime('text', shown, () => this.executeWithinGeneration(shown), {
+    return this.showingReplacedReplies(params, 'generate-world-building', shown => this.executeWithGenerationRuntime(shown, () => this.executeWithinGeneration(shown), {
       authorInputs: stepAuthorInputs(params.context, 'worldbuilding', this.snapshot, null, this.options.resumeWorldBuilding),
       operation: 'generate-world-building', promptKeys: ['world_building'], skillStages: ['planning'], output: 'visible-text',
       ...(this.options.resumeWorldBuilding ? { resumeHandle: this.options.resumeHandle } : {}),
@@ -1544,7 +1544,7 @@ export class GeneratePlotArchitectureCommand extends BaseWorkflowCommand<string>
   async execute(params: CommandExecuteParams): Promise<string> {
     assertArchitectureProjectSessionCurrent(requireWorkflowProjectSession(params.context), params.context)
     if (this.options.resumeSynopsis && !this.options.resumeHandle) throw authorError(params.context.interfaceLocale, { note: note('旧候选没有持久运行记录，仍可查看或复制；请明确重新开始生成。', 'This legacy candidate has no persistent run record. It remains available to view or copy; explicitly restart generation.', '以前の候補には保存済みの実行記録がありません。候補は閲覧・コピーできますが、生成するには最初からやり直してください。') })
-    return this.showingReplacedReplies(params, 'generate-plot-outline', shown => this.executeWithGenerationRuntime('text', shown, () => this.executeWithinGeneration(shown), {
+    return this.showingReplacedReplies(params, 'generate-plot-outline', shown => this.executeWithGenerationRuntime(shown, () => this.executeWithinGeneration(shown), {
       authorInputs: stepAuthorInputs(params.context, 'synopsis', this.snapshot, this.options.synopsisRange, this.options.resumeSynopsis),
       operation: 'generate-plot-outline', promptKeys: ['synopsis'], skillStages: ['planning'], output: 'visible-text',
       ...(this.options.resumeSynopsis ? { resumeHandle: this.options.resumeHandle } : {}),

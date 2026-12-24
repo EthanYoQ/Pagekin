@@ -9,7 +9,7 @@ import {
   decodeRecoveredImportInference,
   importRecoveryBatches,
 } from '../import-inference-contract'
-import { createWorkflowRuntimeDependencies, DEFAULT_CAPABILITY_EVIDENCE, useFakeModelStream, workflowRuntimeDependencies, type FakeGenerateStream } from './workflow-generation-runtime.fixture'
+import { createWorkflowRuntimeDependencies, DEFAULT_CAPABILITY_EVIDENCE, DEFAULT_TEST_GENERATION_POLICY, useFakeModelStream, workflowRuntimeDependencies, type FakeGenerateStream } from './workflow-generation-runtime.fixture'
 import type { WorkflowGenerationRuntimeDependencies } from '../base-command'
 import { shown } from '../../../../i18n/__tests__/shown-locale'
 
@@ -432,8 +432,12 @@ describe('InferGlobalSettingsCommand relationship endpoint recovery', () => {
     const initial = { ...validInference(), otherCharacters: others.map(name => ({ name, role: 'minor', note: '原稿人物' })) }
     const deltas = Array.from({ length: 20 }, (_, batch) => ({ characterCards: others.slice(batch * 5, batch * 5 + 5).map(name => card(name, 'minor')) }))
     const generateStream = respondWith([initial, ...deltas])
+    const boundedDependencies = createWorkflowRuntimeDependencies(DEFAULT_CAPABILITY_EVIDENCE, {
+      ...DEFAULT_TEST_GENERATION_POLICY,
+      maxAttempts: 16,
+    })
 
-    await new InferGlobalSettingsCommand().execute({ step: {}, context: createContext(), callbacks })
+    await new RuntimeInferGlobalSettingsCommand(boundedDependencies).execute({ step: {}, context: createContext(), callbacks })
 
     expect(generateStream).toHaveBeenCalledTimes(16)
     expect(committedEntries(invoke)).toHaveLength(3 + 75)
@@ -444,7 +448,7 @@ describe('InferGlobalSettingsCommand relationship endpoint recovery', () => {
     const base = createWorkflowRuntimeDependencies({ ...DEFAULT_CAPABILITY_EVIDENCE, maxOutputTokens: 4096 })
     const mainOwnedRoot: WorkflowGenerationRuntimeDependencies = {
       async createRuntime(options, main) {
-        const runtime = await base.createRuntime({ ...options, budget: { ...options.budget, maxAttempts: 32, maxRequestedOutputTokens: 32 * 4096 } }, main)
+        const runtime = await base.createRuntime(options, main)
         let ordinal = 0
         return {
           ...runtime,

@@ -29,7 +29,7 @@ describe('BaseWorkflowCommand writing skill injection', () => {
     const { BaseWorkflowCommand } = await import('../base-command')
     class Probe extends BaseWorkflowCommand<string> {
       async execute(params: CommandExecuteParams) {
-        return this.executeWithGenerationRuntime('text', params, () => this.callLLM(
+        return this.executeWithGenerationRuntime(params, () => this.callLLM(
           'ANALYZE STYLE',
           'SYSTEM',
           params.callbacks,
@@ -93,7 +93,7 @@ describe('BaseWorkflowCommand writing skill injection', () => {
     const { BaseWorkflowCommand } = await import('../base-command')
     class Probe extends BaseWorkflowCommand<string> {
       async execute(params: CommandExecuteParams) {
-        return this.executeWithGenerationRuntime('text', params, () => this.callLLM(
+        return this.executeWithGenerationRuntime(params, () => this.callLLM(
           'AUTHOR FACTS\nOUTPUT CONTRACT',
           'HIDDEN SYSTEM CONTRACT',
           params.callbacks,

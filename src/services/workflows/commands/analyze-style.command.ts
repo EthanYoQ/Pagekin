@@ -40,7 +40,7 @@ export class AnalyzeWritingStyleCommand extends BaseWorkflowCommand<string> {
 
   private async analyze(params: CommandExecuteParams): Promise<string> {
     const selection = importGenerationSelection(params.context, 'style')
-    if (selection) return this.executeWithGenerationRuntime('text', params, () => this.executeWithinGeneration(params, true), { operation: 'analyze-writing-style', promptKeys: ['analyze_writing_style'], skillStages: [], output: 'visible-text', ...selection })
+    if (selection) return this.executeWithGenerationRuntime(params, () => this.executeWithinGeneration(params, true), { operation: 'analyze-writing-style', promptKeys: ['analyze_writing_style'], skillStages: [], output: 'visible-text', ...selection })
     return this.executeWithinGeneration(params)
   }
 
@@ -174,7 +174,7 @@ export class AnalyzeWritingStyleCommand extends BaseWorkflowCommand<string> {
       return cleanResult
     }
     if (importRuntime) return generate()
-    return this.executeWithGenerationRuntime('text', { context, callbacks, step }, generate, { operation: 'analyze-writing-style', promptKeys: ['analyze_writing_style'], skillStages: [], output: 'visible-text', selectedFinalizedDraftIds, authorInputs })
+    return this.executeWithGenerationRuntime({ context, callbacks, step }, generate, { operation: 'analyze-writing-style', promptKeys: ['analyze_writing_style'], skillStages: [], output: 'visible-text', selectedFinalizedDraftIds, authorInputs })
   }
 
   private collectAuthorInputs(): { id: string; text: string }[] {

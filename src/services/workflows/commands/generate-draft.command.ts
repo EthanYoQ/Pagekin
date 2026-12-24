@@ -9,7 +9,7 @@ import { DEFAULT_MATERIAL_ADMISSION } from '../../../shared/generation-owner-con
 import { DRAFT_SHORT_OUTLINE_PURPOSE, DRAFT_SHORT_OUTLINE_UNITS, draftShortOutlinePrompt, draftShortOutlineBlock, draftShortOutlineTask } from '../../../shared/draft-short-outline'
 import { isWorkflowCancellation, WorkflowCancelledError } from '../workflow-cancellation'
 export { sanitizeDraftText } from '../../../shared/draft-visible-text'
-import { createWorkflowMainGenerationRuntime, type WorkflowMainGenerationRequest } from '../workflow-main-generation'
+import { createWorkflowMainGenerationRuntime } from '../workflow-main-generation'
 import type { MainGenerationRunHandle } from '../../generation/generation-runtime'
 import { formatResourceUri } from '../../../shared/project-paths'
 import { chapterTabName } from '../../../shared/chapter-label'
@@ -20,6 +20,7 @@ import {
   keepReceiptFailuresOnCancel,
   type CommandExecuteParams,
   type LLMCompletion,
+  type WorkflowGenerationRuntimeDependencies,
 } from './base-command'
 import { routeModelId } from '../../model-routing'
 import { useProjectStore } from '../../../stores/project-store'
@@ -40,10 +41,7 @@ import {
 } from '../../../shared/project-paths'
 import type { ChapterInfo } from '../chapter-workflow'
 import { normalizeChapterWordsTarget } from '../chapter-creation-parameters'
-import {
-  type CreateGenerationRuntimeOptions,
-  type GenerationRuntime,
-} from '../../generation/generation-runtime'
+import type { GenerationRuntime } from '../../generation/generation-runtime'
 import {
   isTerminalProviderFailure,
   throwIfTerminalProviderFailure,
@@ -226,16 +224,7 @@ function createDraftStreamPreview(
   }
 }
 
-export const DRAFT_GENERATION_BUDGET = Object.freeze({
-  maxAttempts: 9,
-  maxRequestedOutputTokens: 32_768,
-  maxRequestedOutputTokensPerAttempt: 8192,
-  deadlineMs: 20 * 60_000,
-})
-
-export interface GenerateDraftCommandDependencies {
-  createRuntime(options: CreateGenerationRuntimeOptions, mainRequest?: WorkflowMainGenerationRequest): Promise<GenerationRuntime>
-}
+export type GenerateDraftCommandDependencies = WorkflowGenerationRuntimeDependencies
 
 export interface GenerateDraftCommandOptions {
   readonly selectedCandidateDrafts?: readonly SelectedCandidateDraft[]
@@ -971,7 +960,6 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
           acknowledgedReplaced = priorSave.composition?.replacedReplies ?? []
         } else {
         runtime = await this.dependencies.createRuntime({
-          budget: DRAFT_GENERATION_BUDGET,
           ...(generationModelId ? { modelId: generationModelId } : {}),
         }, { context, callbacks: mainCallbacks, selection: {
           operation: 'chapter-draft', chapterNumber: this.chapterInfo.chapterNumber,

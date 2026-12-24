@@ -69,7 +69,7 @@ export class GenerateFieldCommand extends BaseWorkflowCommand<string> {
       novelConfig: currentProject.novelConfig,
       aiSources: currentProject.aiSources,
     })
-    return this.executeWithGenerationRuntime('text', params, () => this.executeWithinGeneration(params, expectedInput), {
+    return this.executeWithGenerationRuntime(params, () => this.executeWithinGeneration(params, expectedInput), {
       authorInputs: [{ id: 'field:author-config', text: JSON.stringify(expectedInput.novelConfig) }],
       operation: FIELD_OPERATIONS[this.fieldKey], promptKeys: ['generate_novel_config_field'], skillStages: ['planning'], output: 'visible-text',
     })
