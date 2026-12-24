@@ -482,18 +482,20 @@ export const BUILTIN_PRESETS: ProviderPreset[] = createProviderCatalog()
 
 const LOCAL_PROVIDERS = new Set(['ollama', 'lmstudio'])
 
-export const isLocalProvider = (provider: string): boolean => LOCAL_PROVIDERS.has(provider)
+export const isLocalProvider = (provider: unknown): boolean =>
+  typeof provider === 'string' && LOCAL_PROVIDERS.has(provider)
 
-export function parseHttpEndpoint(baseUrl: string): URL | null {
+export function parseHttpEndpoint(baseUrl: unknown): URL | null {
+  if (typeof baseUrl !== 'string') return null
   const trimmed = baseUrl.trim()
   if (!URL.canParse(trimmed)) return null
   const endpoint = new URL(trimmed)
   return endpoint.protocol === 'http:' || endpoint.protocol === 'https:' ? endpoint : null
 }
 
-interface ModelEndpoint { provider: string, baseUrl: string }
+interface ModelEndpoint { provider?: unknown, baseUrl?: unknown }
 
-export const modelHost = (baseUrl: string) => localHostOf(parseHttpEndpoint(baseUrl)?.hostname ?? '')
+export const modelHost = (baseUrl: unknown) => localHostOf(parseHttpEndpoint(baseUrl)?.hostname ?? '')
 
 export function isLocalModelEndpoint({ provider, baseUrl }: ModelEndpoint): boolean {
   return isLocalProvider(provider) || modelHost(baseUrl) !== null
@@ -503,8 +505,8 @@ export function defaultsToLocalWindow({ provider, baseUrl }: ModelEndpoint): boo
   return isLocalProvider(provider) || modelHost(baseUrl) === 'this-machine'
 }
 
-export function hasRequiredApiKey(model: { provider: string, baseUrl: string, apiKey: string }): boolean {
-  return Boolean(model.apiKey.trim()) || isLocalModelEndpoint(model)
+export function hasRequiredApiKey(model: { provider?: unknown, baseUrl?: unknown, apiKey?: unknown }): boolean {
+  return Boolean(typeof model.apiKey === 'string' && model.apiKey.trim()) || isLocalModelEndpoint(model)
 }
 
 function normalizedOfficialBaseUrl(value: unknown): string | null {
