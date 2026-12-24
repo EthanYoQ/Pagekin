@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest'
+import * as writingSkills from '../writing-skills'
 import {
+  inspectInstalledWritingSkill,
   inspectLocalWritingSkill,
   inspectWritingSkillMarkdown,
+  isValidWritingSkillDirectoryName,
   parseGitHubWritingSkillUrl,
+  parseWritingSkillId,
   type WritingSkillStage,
 } from '../writing-skills'
 import { LEGACY_INSTALLED_SKILL_CASES, masterInspectWritingSkillMarkdown, masterVisibleFields } from '../../../test/helpers/installed-writing-skill-fixture'
@@ -103,7 +107,6 @@ Follow references/voice.md and [forms](FORMS.md).`, { readFile: relativePath => 
     ['a parent-directory escape', 'Read [secret](../secret.md).'],
     ['a non-text file', 'Use assets/cover.png as the mood board.'],
     ['a bare skill directory variable', 'Look inside ${SKILL_DIR} first.'],
-    ['a non-ASCII file name', '先读 references/风格.md。'],
   ])('keeps a skill that cites %s incompatible', (_label, body) => {
     const result = inspectLocalWritingSkill(`---\nname: cites\n---\n${body}`, {
       readFile: relativePath => relativePath.includes('missing') ? undefined : 'any text',
@@ -279,5 +282,204 @@ Follow the [voice rules][voice] and the [tone][].
 describe('SKILL.md read on its own, as GitHub imports and skills without a manifest are', () => {
   it.each(LEGACY_INSTALLED_SKILL_CASES)('inspects exactly as master did: $label', ({ skill }) => {
     expect(masterVisibleFields(inspectWritingSkillMarkdown(skill))).toEqual(masterInspectWritingSkillMarkdown(skill))
+  })
+})
+
+describe('Unicode safe segments, directory slug derivation, and full Chinese writing skill support', () => {
+  const deriveSlug = (preferred: string, existing?: Iterable<string>) => {
+    const fn = (writingSkills as unknown as {
+      deriveWritingSkillDirectoryName?: (name: string, existingNames?: Iterable<string>) => string
+    }).deriveWritingSkillDirectoryName
+    expect(fn).toBeTypeOf('function')
+    return fn!(preferred, existing)
+  }
+
+  const parseManifest = (raw: string) => {
+    const fn = (writingSkills as unknown as {
+      parseWritingSkillBundleManifest?: (json: string) => Array<{ path: string; sha256: string }> | null
+    }).parseWritingSkillBundleManifest
+    expect(fn).toBeTypeOf('function')
+    return fn!(raw)
+  }
+
+  it('validates Unicode NFC directory names and scoped skill IDs while rejecting unsafe segments', () => {
+    for (const valid of [
+      '去AI味润色',
+      '金庸武侠-古风润色',
+      '【武侠】古风润色',
+      '金庸（新修版）',
+      'my skill',
+      'scene-craft_1.2',
+    ]) {
+      expect(isValidWritingSkillDirectoryName(valid), valid).toBe(true)
+      expect(parseWritingSkillId(`user:${valid}`), valid).toEqual({ source: 'user', name: valid })
+      expect(parseWritingSkillId(`project:${valid}`), valid).toEqual({ source: 'project', name: valid })
+    }
+
+    for (const invalid of [
+      '',
+      '.',
+      '..',
+      '.hidden',
+      'safe-prose.',
+      ' leading',
+      'trailing ',
+      'bad  dir',
+      'a/b',
+      'a\\b',
+      '金庸：古风',
+      'bad?name',
+      'CON',
+      'nul.txt',
+      'com1',
+      'lpt9',
+      'COM\u00b9',
+      'skill\u200bname',
+      'skill\u202ename',
+      'e\u0301clair',
+    ]) {
+      expect(isValidWritingSkillDirectoryName(invalid), invalid).toBe(false)
+      expect(parseWritingSkillId(`user:${invalid}`), invalid).toBeNull()
+    }
+  })
+
+  it('derives NFC filesystem-safe directory slugs from human-readable Chinese names and deduplicates when asked', () => {
+    expect(deriveSlug('金庸武侠：古风润色')).toBe('金庸武侠-古风润色')
+    expect(deriveSlug('  ///???***  ')).toBe('skill')
+    expect(deriveSlug('CON')).toBe('skill-CON')
+    expect(deriveSlug('e\u0301clair: prose')).toBe('\u00e9clair-prose')
+
+    const longChinese = `${'金庸武侠古风润色'.repeat(15)}：尾缀`
+    const truncated = deriveSlug(longChinese)
+    expect(Array.from(truncated).length).toBeLessThanOrEqual(80)
+    expect(isValidWritingSkillDirectoryName(truncated)).toBe(true)
+
+    expect(deriveSlug('金庸武侠：古风润色', ['金庸武侠-古风润色'])).toBe('金庸武侠-古风润色-2')
+    expect(deriveSlug('Scene Voice', ['scene voice', 'scene voice-2'])).toBe('Scene Voice-3')
+  })
+
+  it('parses UTF-8 BOM, Chinese frontmatter keys with fullwidth colons, and Chinese language and stage values', () => {
+    const inspected = inspectLocalWritingSkill(`\uFEFF---
+名称：金庸武侠：古风润色
+显示名称：金庸古风润色
+简介：用克制古风动作与潜台词打磨武侠章节
+语言：简体中文
+阶段：修稿
+版本：1.2.0
+---
+以招式蓄势与人物进退写心理变化。`)
+
+    expect(inspected).toMatchObject({
+      compatible: true,
+      reasons: [],
+      suggestedStage: 'refinement',
+      metadata: {
+        name: '金庸武侠：古风润色',
+        displayName: '金庸古风润色',
+        description: '用克制古风动作与潜台词打磨武侠章节',
+        language: 'zh-CN',
+        stage: 'refinement',
+        version: '1.2.0',
+      },
+    })
+
+    expect(inspectLocalWritingSkill('---\n语言: 英文\n适用阶段: 设定与规划\n---\nKeep outline causal.').metadata).toMatchObject({
+      language: 'en-US',
+      stage: 'planning',
+    })
+    expect(inspectLocalWritingSkill('---\n语言: 中英\n阶段: AI 审稿\n---\n审阅因果链。').metadata).toMatchObject({
+      language: 'bilingual',
+      stage: 'review',
+    })
+    expect(inspectLocalWritingSkill('---\n语言: 汉语\n阶段: 章节正文\n---\n推进场景冲突。').metadata).toMatchObject({
+      language: 'zh-CN',
+      stage: 'drafting',
+    })
+  })
+
+  it('does not misclassify Chinese craft metaphors like 工具人 or 叙事工具 as tool-dependency while still catching real tool instructions', () => {
+    const craftProse = inspectInstalledWritingSkill(`---
+名称：去AI味叙事打磨
+语言：中文
+阶段：修稿
+---
+1. 绝不要把配角写成使用完就丢的工具人，每个人物都要有自己的利益算计。
+2. 善用环境冷暖对比，使用意象与留白作为叙事工具，使用白描等修辞工具克制煽情。
+3. 写市井段落时，让角色自然使用日常工具与随身工具做事，避免人物对话像在运行固定脚本一样生硬。`, { status: 'intact', files: [] }, '去AI味叙事打磨')
+
+    expect(craftProse.compatible).toBe(true)
+    expect(craftProse.reasons).toEqual([])
+
+    for (const agentToolText of [
+      '写作前先使用搜索工具检索资料。',
+      '先调用 read_file 工具读取大纲。',
+      '请使用 MCP 工具查询角色设定。',
+      '调用外部工具完成校验。',
+    ]) {
+      const unsafe = inspectInstalledWritingSkill(`---\nname: agent-tool\n---\n${agentToolText}`, { status: 'intact', files: [] })
+      expect(unsafe.compatible, agentToolText).toBe(false)
+      expect(unsafe.reasons, agentToolText).toContain('tool-dependency')
+    }
+  })
+
+  it('bundles Chinese relative reference files (.md and .txt) and validates Unicode bundle manifests', () => {
+    const files: Record<string, string> = {
+      'references/武侠词表.md': '刀剑相击宜短促。另见（references/古风句式.txt）。',
+      'references/古风句式.txt': '少用现代心理学术语。',
+    }
+    const result = inspectLocalWritingSkill(`---
+名称：武侠动作
+---
+先读 references/武侠词表.md。`, {
+      readFile: relativePath => files[relativePath],
+    })
+
+    expect(result).toMatchObject({
+      compatible: true,
+      reasons: [],
+      bundledFiles: ['references/武侠词表.md', 'references/古风句式.txt'],
+    })
+    expect(result.content).toContain('刀剑相击宜短促。')
+    expect(result.content).toContain('少用现代心理学术语。')
+
+    const missingChinese = inspectLocalWritingSkill('---\nname: cites-zh\n---\n先读 references/缺失词表.md。', {
+      readFile: () => undefined,
+    })
+    expect(missingChinese.compatible).toBe(false)
+    expect(missingChinese.reasons).toContain('relative-reference')
+
+    const sha = 'a'.repeat(64)
+    expect(parseManifest(JSON.stringify({
+      version: 1,
+      files: [{ path: 'references/武侠词表.md', sha256: sha }, { path: 'references/古风句式.txt', sha256: sha }],
+    }))).toEqual([
+      { path: 'references/武侠词表.md', sha256: sha },
+      { path: 'references/古风句式.txt', sha256: sha },
+    ])
+    expect(parseManifest(JSON.stringify({ version: 1, files: [{ path: '../武侠词表.md', sha256: sha }] }))).toBeNull()
+    expect(parseManifest(JSON.stringify({ version: 1, files: [{ path: '.hidden/词表.md', sha256: sha }] }))).toBeNull()
+  })
+
+  it('normalizes GitHub URLs with Chinese path segments and non-SKILL.md markdown or txt filenames', () => {
+    const encoded = 'https://github.com/acme/%E5%B0%8F%E8%AF%B4%E6%8A%80%E8%83%BD/blob/main/%E6%AD%A6%E4%BE%A0/%E9%87%91%E5%BA%B8%E6%B6%A6%E8%89%B2.md'
+    expect(parseGitHubWritingSkillUrl(encoded, problem => new Error(problem))).toMatchObject({
+      owner: 'acme',
+      repo: '小说技能',
+      ref: 'main',
+      path: '武侠/金庸润色.md',
+    })
+
+    const rawTxt = 'https://raw.githubusercontent.com/acme/skills/main/.agents/skills/%E5%8E%BBAI%E5%91%B3.txt'
+    expect(parseGitHubWritingSkillUrl(rawTxt, problem => new Error(problem))).toMatchObject({
+      owner: 'acme',
+      repo: 'skills',
+      ref: 'main',
+      path: '.agents/skills/去AI味.txt',
+    })
+
+    expect(() => parseGitHubWritingSkillUrl(
+      'https://github.com/acme/story-skill/blob/main/package.json',
+      problem => new Error(problem),
+    )).toThrow('not-skill-md')
   })
 })
