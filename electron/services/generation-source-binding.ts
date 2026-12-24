@@ -579,7 +579,8 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
                         if (skillsInfo.isSymbolicLink() || !skillsInfo.isDirectory()) fail('GENERATION_ASSET_UNSAFE');
                         const candidates: Array<{ directoryName: string; frontmatterName: string; raw: string }> = [];
                         for (const entry of fs.readdirSync(skillsDirectory, { withFileTypes: true })) {
-                            if (entry.isSymbolicLink() || !entry.isDirectory() || !isValidWritingSkillDirectoryName(entry.name)) continue;
+                            const normalizedDirName = entry.name.normalize('NFC');
+                            if (entry.isSymbolicLink() || !entry.isDirectory() || entry.name.startsWith('.') || !isValidWritingSkillDirectoryName(normalizedDirName)) continue;
                             let rawBytes: Buffer | null;
                             try {
                                 rawBytes = observe(skillRoot, `skills/${entry.name}/SKILL.md`, true);
@@ -589,7 +590,7 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
                             }
                             if (!rawBytes) continue;
                             const rawText = rawBytes.toString('utf8');
-                            const metadataName = inspectInstalledWritingSkill(rawText, { status: 'none' }, entry.name).metadata.name;
+                            const metadataName = inspectInstalledWritingSkill(rawText, { status: 'none' }, normalizedDirName).metadata.name;
                             candidates.push({ directoryName: entry.name, frontmatterName: metadataName, raw: rawText });
                         }
                         const matched = resolveUniqueLegacyFrontmatterMatch(candidates, candidate => candidate.frontmatterName, name);

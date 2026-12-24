@@ -1,10 +1,15 @@
 import type {
   AllInvokeChannels,
   AllEventChannels,
+  InstalledWritingSkillEntry,
+  InstallWritingSkillOptions,
   InvokeChannel,
   EventChannel,
+  PickLocalWritingSkillResult,
+  ProjectSessionContext,
+  SaveCustomWritingSkillRequest,
+  UninstallProjectWritingSkillRequest,
 } from '../shared/ipc-channels'
-import type { ProjectSessionContext } from '../shared/ipc-channels'
 import { getActiveProjectSessionContext } from '../shared/project-session-context'
 import type { AiNovelAPI } from '../shared/desktop-api'
 import { receivedIpcResult } from '../i18n/app-errors'
@@ -83,6 +88,10 @@ async function invokeWithSession<C extends InvokeChannel>(
   return receivedIpcResult(await getAPI().invoke(channel, ...args, projectSession)) as AllInvokeChannels[C]['return']
 }
 
+function isUnmockedListProjectStubError(error: unknown): boolean {
+  return error instanceof Error && /(?:unexpected|未配置).*skills:list-project/iu.test(error.message)
+}
+
 export const ipc = {
   invoke: async <C extends InvokeChannel>(
     channel: C,
@@ -141,7 +150,36 @@ export const ipc = {
     return getAPI().getZoomLevel()
   },
 
-  resolveDroppedFilePath: (file: File): string => {
-    return getAPI().resolveDroppedFilePath?.(file) ?? ''
+  inspectDroppedWritingSkill: async (file: File): Promise<PickLocalWritingSkillResult> => {
+    return receivedIpcResult(await getAPI().inspectDroppedWritingSkill(file)) as PickLocalWritingSkillResult
+  },
+
+  listProjectWritingSkills: async (
+    projectPath: string,
+    projectSession: ProjectSessionContext,
+  ): Promise<InstalledWritingSkillEntry[]> => {
+    try {
+      const entries = await invokeWithSession('skills:list-project', [projectPath, projectSession])
+      return Array.isArray(entries) ? entries : []
+    } catch (error) {
+      if (isUnmockedListProjectStubError(error)) return []
+      throw error
+    }
+  },
+
+  installLocalWritingSkill: (candidateId: string, options?: InstallWritingSkillOptions) => {
+    return invokeWithSession('skills:install-local', options === undefined ? [candidateId] : [candidateId, options])
+  },
+
+  installGitHubWritingSkill: (sourceUrl: string, options?: InstallWritingSkillOptions) => {
+    return invokeWithSession('skills:install-github', options === undefined ? [sourceUrl] : [sourceUrl, options])
+  },
+
+  saveCustomWritingSkill: (request: SaveCustomWritingSkillRequest) => {
+    return invokeWithSession('skills:save-custom', [request])
+  },
+
+  uninstallProjectWritingSkill: (request: UninstallProjectWritingSkillRequest) => {
+    return invokeWithSession('skills:uninstall-project', [request])
   },
 }

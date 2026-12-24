@@ -68,13 +68,22 @@ function enumerateRawFiles(storageRoot: string, digestFile: (sourcePath: string,
   }
   const files: PortableProvidedFile[] = []
   const keys = new Set<string>()
+  const skillsTopLevelDir = path.join(storageRoot, 'skills')
   const visit = (topLevel: string, entry: string) => {
     const info = fs.lstatSync(entry, { bigint: true })
     if (info.isSymbolicLink()) fail()
     if (operatingSystemFile(path.basename(entry), info)) return
     if (info.isDirectory()) {
       physicalDirectory(entry, storageRoot)
-      for (const child of fs.readdirSync(entry).sort()) visit(topLevel, path.join(entry, child))
+      for (const child of fs.readdirSync(entry).sort()) {
+        const childPath = path.join(entry, child)
+        if (topLevel === 'skills' && entry === skillsTopLevelDir && child.startsWith('.')) {
+          const childInfo = fs.lstatSync(childPath, { bigint: true })
+          if (childInfo.isSymbolicLink()) fail()
+          if (childInfo.isDirectory()) continue
+        }
+        visit(topLevel, childPath)
+      }
       return
     }
     const fileInfo = physicalFile(entry, storageRoot)

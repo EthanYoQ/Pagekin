@@ -787,21 +787,68 @@ export interface AppPromptLoadReceipt {
   diagnostics: PromptLoadDiagnostic[]
 }
 
-export interface InstallWritingSkillOptions {
-  scope?: import('./writing-skills').CustomWritingSkillScope
-  projectPath?: string
-  projectSession?: ProjectSessionContext
+export interface InstalledWritingSkillEntry {
+  name: string
+  content: string
+  baseDir: string
+  filePath: string
+  bundle: import('./writing-skills').InstalledWritingSkillBundle
+  bundledFiles?: import('./writing-skills').WritingSkillBundledFile[]
 }
 
-export interface SaveCustomWritingSkillRequest {
-  scope: import('./writing-skills').CustomWritingSkillScope
+export interface PickLocalWritingSkillResult {
+  success: boolean
+  cancelled?: boolean
+  inspection?: import('./writing-skills').LocalWritingSkillInspection
+  failure?: Failure
+}
+
+export type WritingSkillScopeTarget =
+  | {
+      scope?: 'user'
+      projectPath?: undefined
+      projectSession?: undefined
+    }
+  | {
+      scope: 'project'
+      projectPath: string
+      projectSession: ProjectSessionContext
+    }
+
+export type InstallWritingSkillOptions = WritingSkillScopeTarget
+
+export type CustomWritingSkillTarget =
+  | {
+      scope: 'user'
+      projectPath?: undefined
+      projectSession?: undefined
+    }
+  | {
+      scope: 'project'
+      projectPath: string
+      projectSession: ProjectSessionContext
+    }
+
+export type CustomWritingSkillSaveMode =
+  | {
+      overwrite: true
+      directoryName: string
+      deduplicateDirectoryName?: false
+    }
+  | {
+      overwrite?: false
+      directoryName: string
+      deduplicateDirectoryName?: false
+    }
+  | {
+      overwrite?: false
+      directoryName?: undefined
+      deduplicateDirectoryName?: boolean
+    }
+
+export type SaveCustomWritingSkillRequest = CustomWritingSkillTarget & CustomWritingSkillSaveMode & {
   markdown: string
-  directoryName?: string
-  overwrite?: boolean
-  deduplicateDirectoryName?: boolean
   bundledFiles?: import('./writing-skills').WritingSkillBundledFile[]
-  projectPath?: string
-  projectSession?: ProjectSessionContext
 }
 
 export interface UninstallProjectWritingSkillRequest {
@@ -816,7 +863,11 @@ export interface AppDataChannels {
   'prompt:delete-global': { args: [key: string, writingLanguage: WritingLanguage]; return: { success: boolean; failure?: Failure } }
   'skills:list-user': {
     args: []
-    return: Array<{ name: string; content: string; baseDir: string; filePath: string; bundle: import('./writing-skills').InstalledWritingSkillBundle }>
+    return: InstalledWritingSkillEntry[]
+  }
+  'skills:list-project': {
+    args: [projectPath: string, projectSession?: ProjectSessionContext]
+    return: InstalledWritingSkillEntry[]
   }
   'skills:inspect-github': {
     args: [sourceUrl: string]
@@ -828,11 +879,7 @@ export interface AppDataChannels {
   }
   'skills:pick-local': {
     args: [kind: import('./writing-skills').LocalWritingSkillSourceKind]
-    return: { success: boolean; cancelled?: boolean; inspection?: import('./writing-skills').LocalWritingSkillInspection; failure?: Failure }
-  }
-  'skills:inspect-local-path': {
-    args: [targetPath: string]
-    return: { success: boolean; inspection?: import('./writing-skills').LocalWritingSkillInspection; failure?: Failure }
+    return: PickLocalWritingSkillResult
   }
   'skills:install-local': {
     args: [candidateId: string, options?: InstallWritingSkillOptions]
