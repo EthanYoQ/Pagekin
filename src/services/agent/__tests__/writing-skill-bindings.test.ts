@@ -4,13 +4,14 @@ import { useLocaleStore } from '../../../stores/locale-store'
 
 const invokeWithProjectSession = vi.fn()
 const invoke = vi.fn()
+let mockCurrentProject: unknown = null
 
 vi.mock('../../ipc-client', () => ({
   ipc: { invoke, invokeWithProjectSession },
 }))
 
 vi.mock('../../../stores/project-store', () => ({
-  useProjectStore: { getState: () => ({ currentProject: null }) },
+  useProjectStore: { getState: () => ({ currentProject: mockCurrentProject }) },
 }))
 
 const session: ProjectSessionContext = {
@@ -21,6 +22,7 @@ const session: ProjectSessionContext = {
 
 describe('writing skill project bindings', () => {
   beforeEach(() => {
+    mockCurrentProject = null
     useLocaleStore.setState({ locale: 'en-US' })
     invoke.mockReset()
     invoke.mockResolvedValue([])
@@ -315,5 +317,101 @@ describe('writing skill project bindings', () => {
     expect(writingSkillCompatibilityReasons(enOnlySkill, 'zh-CN')).toEqual(['language-mismatch'])
     expect(writingSkillCompatibilityReasons(enScriptSkill, 'zh-CN')).toEqual(['script-dependency', 'language-mismatch'])
     expect(writingSkillCompatibilityReasons(bilingualSkill, 'zh-CN')).toEqual([])
+  })
+
+  it('serializes concurrent migration, stage binding, and batch unbind writes so unrelated stages are never overwritten', async () => {
+    mockCurrentProject = {
+      id: session.projectId,
+      path: session.projectPath,
+      sessionLease: session.leaseId,
+      novelConfig: { writingLanguage: 'zh-CN' },
+    }
+    invoke.mockResolvedValue([
+      {
+        name: 'legacy-dir',
+        baseDir: 'managed://skills/legacy-dir',
+        filePath: 'managed://skills/legacy-dir/SKILL.md',
+        content: '---\nname: renamed-skill\ndescription: Migrated skill\nlanguage: bilingual\n---\nKeep prose concrete.',
+      },
+      {
+        name: 'temp-review',
+        baseDir: 'managed://skills/temp-review',
+        filePath: 'managed://skills/temp-review/SKILL.md',
+        content: '---\nname: temp-review\ndescription: Review rule\nlanguage: bilingual\n---\nAudit pacing.',
+      },
+    ])
+
+    const { skillRegistry } = await import('../skill-registry')
+    const {
+      clearWritingSkillStageBindings,
+      migrateLegacyStageBindings,
+      saveWritingSkillBinding,
+    } = await import('../writing-skill-bindings')
+    await skillRegistry.loadAll()
+
+    let persistedContent = JSON.stringify({
+      version: 1,
+      bindings: {
+        drafting: 'user:old-alias',
+        review: 'user:temp-review',
+      },
+    })
+    let releaseFirstRead: (() => void) | null = null
+    let readCount = 0
+    const firstReadEntered = new Promise<void>((resolve) => {
+      invokeWithProjectSession.mockImplementation(async (_session, channel: string, _target?: string, content?: string) => {
+        if (channel === 'fs:check-exists') return true
+        if (channel === 'fs:read-file') {
+          readCount++
+          if (readCount === 1) {
+            await new Promise<void>((release) => {
+              releaseFirstRead = release
+              resolve()
+            })
+          }
+          return { success: true, content: persistedContent }
+        }
+        if (channel === 'fs:write-file' && typeof content === 'string') {
+          persistedContent = content
+          return { success: true }
+        }
+        throw new Error(`Unexpected IPC channel ${channel}`)
+      })
+    })
+
+    const migrationPromise = migrateLegacyStageBindings(
+      session,
+      { drafting: 'user:old-alias' },
+      'user:legacy-dir',
+    )
+    await firstReadEntered
+
+    const savePlanningPromise = saveWritingSkillBinding(
+      session,
+      'planning',
+      'builtin:long-form-continuity',
+      undefined,
+      undefined,
+      'zh-CN',
+    )
+    const clearReviewPromise = clearWritingSkillStageBindings(
+      session,
+      { skillId: 'user:temp-review', source: 'user', directoryName: 'temp-review' },
+      'zh-CN',
+      skillRegistry.listAll(),
+    )
+
+    expect(readCount).toBe(1)
+    releaseFirstRead!()
+
+    await Promise.all([migrationPromise, savePlanningPromise, clearReviewPromise])
+
+    expect(JSON.parse(persistedContent)).toEqual({
+      version: 1,
+      bindings: {
+        drafting: 'user:legacy-dir',
+        planning: 'builtin:long-form-continuity',
+      },
+    })
   })
 })

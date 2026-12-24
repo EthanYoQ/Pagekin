@@ -215,6 +215,8 @@
   color: var(--ink-2); font: inherit; font-size: var(--fs-12); cursor: pointer; }
 .pi-seg-item[aria-pressed="true"] { background: var(--paper); color: var(--ink); box-shadow: var(--shadow-seg); font-weight: 500; }
 .pi-seg-item[aria-pressed="true"]:focus-visible { box-shadow: var(--focus-ring), var(--shadow-seg); }
+.pi-seg-item:disabled { color: var(--ink-3); cursor: not-allowed; }
+.pi-seg-item[aria-pressed="true"]:disabled { background: var(--wash); color: var(--ink-3); box-shadow: none; }
 
 .pi-check { position: relative; display: inline-flex; align-items: center; gap: var(--s-2); cursor: pointer; color: var(--ink); }
 .pi-check-input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }

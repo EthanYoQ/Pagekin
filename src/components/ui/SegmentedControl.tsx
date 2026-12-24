@@ -3,6 +3,7 @@ import { useRef, type KeyboardEvent } from 'react'
 export interface SegmentOption<T extends string> {
   value: T
   label: string
+  disabled?: boolean
 }
 
 interface SegmentedControlProps<T extends string> {
@@ -23,15 +24,22 @@ const KEYS: Record<string, (index: number, count: number) => number> = {
 
 export function SegmentedControl<T extends string>({ label, options, value, onChange }: SegmentedControlProps<T>) {
   const buttons = useRef<(HTMLButtonElement | null)[]>([])
-  const selected = Math.max(0, options.findIndex(option => option.value === value))
+  const enabledIndices = options.flatMap((option, index) => option.disabled ? [] : [index])
+  const selectedIndex = options.findIndex(option => option.value === value)
+  const focusableIndex = selectedIndex >= 0 && !options[selectedIndex].disabled
+    ? selectedIndex
+    : (enabledIndices[0] ?? -1)
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const move = KEYS[event.key]
     if (!move || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    if (enabledIndices.length <= 1) return
     event.preventDefault()
-    const next = move(selected, options.length)
-    onChange(options[next].value)
-    buttons.current[next]?.focus()
+    const currentPos = Math.max(0, enabledIndices.indexOf(focusableIndex))
+    const nextPos = move(currentPos, enabledIndices.length)
+    const nextIndex = enabledIndices[nextPos]
+    onChange(options[nextIndex].value)
+    buttons.current[nextIndex]?.focus()
   }
 
   return (
@@ -43,8 +51,9 @@ export function SegmentedControl<T extends string>({ label, options, value, onCh
           type="button"
           className="pi-seg-item"
           aria-pressed={option.value === value}
-          tabIndex={index === selected ? 0 : -1}
-          onClick={() => onChange(option.value)}
+          disabled={option.disabled}
+          tabIndex={index === focusableIndex ? 0 : -1}
+          onClick={() => { if (!option.disabled) onChange(option.value) }}
         >
           {option.label}
         </button>

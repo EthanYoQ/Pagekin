@@ -217,12 +217,12 @@ describe('writing skill registry identity and tool exposure', () => {
 })
 
 
-it('pure builtin data keeps all seven skills bilingual, self-contained, and under 8192 bytes', async () => {
+it('pure builtin data keeps all eight skills bilingual, self-contained, and under 8192 bytes', async () => {
   invoke.mockResolvedValue([])
   const { skillRegistry } = await import('../skill-registry')
   await skillRegistry.loadAll()
   const data = getBuiltinWritingSkills()
-  expect(data).toHaveLength(7)
+  expect(data).toHaveLength(8)
   const legacyToolPattern = /\b(?:read_drafts|read_architecture|read_project_state|read_characters|list_chapters)\b/u
   for (const entry of data) {
     expect(entry.writingSkill?.compatible, entry.metadata.name).toBe(true)
@@ -246,6 +246,48 @@ it('pure builtin data keeps all seven skills bilingual, self-contained, and unde
       }
     }
   }
+
+  const proseRefinement = skillRegistry.getById('builtin:natural-prose-refinement')
+  expect(proseRefinement).toMatchObject({
+    metadata: { version: '1.1.0', displayName: '自然语言润色' },
+    writingSkill: { suggestedStage: 'refinement', compatible: true },
+  })
+  const proseZh = readBuiltinWritingSkill('natural-prose-refinement', 'zh-CN')!
+  const proseEn = readBuiltinWritingSkill('natural-prose-refinement', 'en-US')!
+  for (const ruleHeading of ['机械重复', '台词解说', '套路化收束', '空泛总结', '修饰堆砌', '静态填充', '过度解释', '情绪直说']) {
+    expect(proseZh).toContain(ruleHeading)
+  }
+  for (const ruleHeading of [
+    'Mechanical repetition',
+    'Expository dialogue',
+    'Formulaic endings',
+    'Abstract summary',
+    'Modifier piling',
+    'Static filler',
+    'Over-explanation',
+    'Direct emotion telling',
+  ]) {
+    expect(proseEn).toContain(ruleHeading)
+  }
+
+  const traceReview = skillRegistry.getById('builtin:ai-trace-review')
+  expect(traceReview).toMatchObject({
+    metadata: {
+      name: 'ai-trace-review',
+      displayName: 'AI 写作痕迹审阅',
+      version: '1.0.0',
+    },
+    writingSkill: {
+      suggestedStage: 'review',
+      compatible: true,
+      metadata: { displayName: 'AI Writing Trace Review', stage: 'review' },
+    },
+  })
+  const traceZh = readBuiltinWritingSkill('ai-trace-review', 'zh-CN')!
+  const traceEn = readBuiltinWritingSkill('ai-trace-review', 'en-US')!
+  expect(traceZh).toContain('原句')
+  expect(traceEn.toLowerCase()).toContain('quote')
+
   data[0].content = '被修改的副本'
   expect(getBuiltinWritingSkills()[0].content).not.toBe(data[0].content)
   expect(readBuiltinWritingSkill('不存在', 'zh-CN')).toBeUndefined()

@@ -146,18 +146,24 @@ export function extractSafeZipEntries(
     const isDirectory = normalizedPath.endsWith('/') || (unixMode & 0o170000) === 0o040000
     const trimmedPath = isDirectory ? normalizedPath.replace(/\/+$/u, '') : normalizedPath
     if (!trimmedPath) throw new SafeZipError('SOURCE_INVALID')
-    const segments = trimmedPath.split('/')
-    if (segments.some(segment => !segment || segment === '.' || segment === '..' || segment.includes(':'))) {
+    const rawSegments = trimmedPath.split('/')
+    if (rawSegments.some(segment => !segment || segment === '..' || segment.includes(':'))) {
       throw new SafeZipError('SOURCE_INVALID')
     }
-
+    const segments = rawSegments.filter(segment => segment !== '.')
+    if (segments.length === 0) {
+      if (isDirectory) continue
+      throw new SafeZipError('SOURCE_INVALID')
+    }
     if (segments[0] === '__MACOSX' || segments.some(segment => segment.startsWith('.'))) {
       continue
+    }
+    if ((isDirectory ? segments.length : segments.length - 1) > options.maxDirectoryDepth) {
+      throw new SafeZipError('FOLDER_TOO_LARGE')
     }
 
     const canonicalRelative = segments.join('/')
     if (isDirectory) {
-      if (segments.length > options.maxDirectoryDepth) throw new SafeZipError('FOLDER_TOO_LARGE')
       if (!collisions.tryAddDirectory(canonicalRelative)) throw new SafeZipError('SOURCE_INVALID')
       continue
     }

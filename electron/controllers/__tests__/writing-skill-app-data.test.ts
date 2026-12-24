@@ -369,7 +369,7 @@ describe('writing skill app-data boundary', () => {
 
   it.each([
     ['an oversized SKILL.md', { 'SKILL.md': `---\nname: huge\n---\n${'x'.repeat(65 * 1024)}` }, /64 KiB/u],
-    ['a folder without SKILL.md', { 'README.md': 'not a skill' }, /no SKILL\.md/u],
+    ['a folder without SKILL.md', { 'README.md': 'not a skill' }, /Folders require a root SKILL\.md/u],
   ])('rejects %s before anything is written', async (_label, files, message) => {
     const picked = await pickLocal('folder', writeLocalSkill('bad', files))
     expect(picked).toMatchObject({ success: false, error: expect.stringMatching(message) })
@@ -1136,5 +1136,17 @@ Keep concrete action.`)))
     fs.writeFileSync(path.join(asciiParenDir, 'SKILL.md'), '---\n名称：武侠乙\n---\n乙。', 'utf8')
     const collidedList = await handler('skills:list-user')({}) as Array<{ name: string }>
     expect(collidedList.map(entry => entry.name)).toEqual(['Scene-Voice'])
+  })
+
+  it('keeps writingSkill error catalog keys unified without inline shadowing in app-errors', async () => {
+    const { messages } = await import('../../../src/i18n/core')
+    expect(messages['zh-CN']['error.writingSkillLocalSourceInvalid']).toBe('所选的本机 Skill 文件或文件夹不可用。')
+    expect(messages['en-US']['error.writingSkillLocalSourceInvalid']).toBe('The selected local skill file or folder cannot be used.')
+    expect(messages['ja-JP']['error.writingSkillLocalSourceInvalid']).toBe('選択したローカルの Skill ファイルまたはフォルダーは使えません。')
+    expect(messages['zh-CN']['error.writingSkillNameUnsupported']).toContain('请去掉控制符')
+    expect(messages['zh-CN']['error.writingSkillUrlNotSkillMarkdown']).toContain('.md/.markdown/.txt')
+    expect(messages['en-US']['error.writingSkillUrlNotSkillMarkdown']).toContain('.md/.markdown/.txt')
+    expect(messages['ja-JP']['error.writingSkillUrlNotSkillMarkdown']).toContain('.md/.markdown/.txt')
+    expect(messages['en-US']['error.writingSkillMarkdownMissing']).toContain('single skill text file')
   })
 })

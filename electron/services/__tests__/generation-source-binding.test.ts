@@ -615,6 +615,19 @@ it('does not fall back to legacy frontmatter scanning when the exact directory S
     put(f.deps.globalDataRoot, 'skills/legacy-foo/SKILL.md', '---\nname: foo-alt\nlanguage: zh-CN\n---\n保持叙述具体。');
     expect(() => f.build()).toThrow('GENERATION_SKILL_MISSING');
 });
+it('falls through to NFC-normalized legacy frontmatter alias scanning when a matching directory has no SKILL.md', () => {
+    const f = fixture();
+    put(f.deps.projectStorageRoot, 'writing-skills.json', JSON.stringify({ version: 1, bindings: { drafting: 'user:caf\u00e9' } }));
+    fs.mkdirSync(path.join(f.deps.globalDataRoot, 'skills/caf\u00e9'), { recursive: true });
+    const skillText = '---\nname: cafe\u0301\nlanguage: zh-CN\n---\n保持叙述具体。';
+    put(f.deps.globalDataRoot, 'skills/legacy-cafe/SKILL.md', skillText);
+    const resolved = f.build();
+    expect(resolved.binding.fingerprint.skillSnapshotHash).toBe(hash(JSON.stringify([{
+        hash: hash(skillText),
+        identity: 'user:legacy-cafe',
+        stage: 'drafting',
+    }])));
+});
 it('resolves an NFD on-disk skill directory by NFC directory identity before legacy frontmatter aliases and rejects duplicate NFC directories', () => {
     const f = fixture();
     const nfdDir = 'cafe\u0301';

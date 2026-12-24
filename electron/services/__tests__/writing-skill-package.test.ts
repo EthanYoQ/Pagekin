@@ -4,6 +4,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   loadLocalWritingSkill,
+  MAX_FOLDER_DEPTH,
   MAX_FOLDER_ENTRIES,
   MAX_ZIP_ARCHIVE_BYTES,
   readInstalledSkillFile,
@@ -12,6 +13,7 @@ import {
   writingSkillBundleManifest,
   WritingSkillPackageError,
 } from '../writing-skill-package'
+import { extractSafeZipEntries, SafeZipError } from '../safe-zip-reader'
 import { buildZipArchive } from './zip-archive-fixture'
 
 let parent = ''
@@ -200,6 +202,9 @@ describe('loadLocalWritingSkill for .txt, .zip, and Chinese bundle manifests', (
     }))
     fs.writeFileSync(gitRepoZip, buildZipArchive([
       ...gitEntries,
+      { name: '武侠仓库/.git/logs/refs/remotes/origin/feat/wuxia/deep-branch/', method: 0, data: '' },
+      { name: '武侠仓库/.git/logs/refs/remotes/origin/feat/wuxia/deep-branch/history', method: 0, data: 'reflog' },
+      { name: '__MACOSX/武侠仓库/a/b/c/d/e/f/._SKILL.md', method: 0, data: 'appledouble' },
       { name: '武侠仓库/references/', method: 0, data: '' },
       { name: '武侠仓库/SKILL.md', data: '---\n名称：武侠仓库\n---\n遵循 references/武侠词表.md。' },
       { name: '武侠仓库/references/武侠词表.md', data: '招式干脆。' },
@@ -236,6 +241,46 @@ describe('loadLocalWritingSkill for .txt, .zip, and Chinese bundle manifests', (
 
     const bundle = readInstalledWritingSkillBundle(relative => readInstalledSkillFile(skillDir, relative))
     expect(bundle).toEqual({ status: 'intact', files })
+  })
+
+  it('tolerates ./ entries from zip -r . and enforces consistent directory and file depth bounds', () => {
+    const dotSlashZip = path.join(parent, 'dot-slash.zip')
+    fs.writeFileSync(dotSlashZip, buildZipArchive([
+      { name: './', method: 0, data: '' },
+      { name: './.git/HEAD', method: 0, data: 'ref: refs/heads/main' },
+      { name: './SKILL.md', data: '---\n名称：点斜杠包\n---\n参考 references/a/b/词表.md。' },
+      { name: './references/', method: 0, data: '' },
+      { name: './references/a/b/词表.md', data: '四段路径附带文件。' },
+    ]))
+
+    const loadedDotSlash = loadLocalWritingSkill({ kind: 'file', path: dotSlashZip })
+    expect(loadedDotSlash.inspection).toMatchObject({
+      compatible: true,
+      metadata: { name: '点斜杠包' },
+      bundledFiles: ['references/a/b/词表.md'],
+    })
+    expect(loadedDotSlash.bundledFiles).toEqual([{ path: 'references/a/b/词表.md', content: '四段路径附带文件。' }])
+
+    for (const badDotPath of ['./../outside.md', 'a//b.md', '.']) {
+      expect(() => extractSafeZipEntries(buildZipArchive([{ name: badDotPath, data: 'bad' }]), {
+        maxVisibleEntries: MAX_FOLDER_ENTRIES,
+        maxDirectoryDepth: MAX_FOLDER_DEPTH + 1,
+      }), badDotPath).toThrowError(new SafeZipError('SOURCE_INVALID'))
+    }
+
+    const maxDepthOk = buildZipArchive([
+      { name: 'd1/d2/', method: 0, data: '' },
+      { name: 'd1/d2/file.md', data: 'ok' },
+    ])
+    expect([...extractSafeZipEntries(maxDepthOk, { maxVisibleEntries: 10, maxDirectoryDepth: 2 }).keys()]).toEqual(['d1/d2/file.md'])
+
+    const dirTooDeep = buildZipArchive([{ name: 'd1/d2/d3/', method: 0, data: '' }])
+    expect(() => extractSafeZipEntries(dirTooDeep, { maxVisibleEntries: 10, maxDirectoryDepth: 2 }))
+      .toThrowError(new SafeZipError('FOLDER_TOO_LARGE'))
+
+    const fileTooDeep = buildZipArchive([{ name: 'd1/d2/d3/file.md', data: 'too deep' }])
+    expect(() => extractSafeZipEntries(fileTooDeep, { maxVisibleEntries: 10, maxDirectoryDepth: 2 }))
+      .toThrowError(new SafeZipError('FOLDER_TOO_LARGE'))
   })
 
   it('enforces MAX_ZIP_ARCHIVE_BYTES via fstatSync and bounded fd reads even if the archive grows after stat', () => {

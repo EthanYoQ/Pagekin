@@ -1,0 +1,53 @@
+.skill-dropzone {
+  border: 1px dashed var(--rule-strong);
+  border-radius: var(--radius-lg);
+  background-color: var(--paper);
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.skill-dropzone[data-drag-over="true"] {
+  background-color: var(--accent-soft);
+  border-color: var(--accent-line);
+  border-style: solid;
+}
+
+.skill-dropzone[data-disabled="true"] {
+  background-color: var(--wash);
+  border-color: var(--rule);
+}
+
+.skill-dialog {
+  width: min(680px, calc(100vw - 48px));
+  max-height: calc(100vh - 72px);
+}
+
+.skill-editor-textarea {
+  width: 100%;
+  height: auto;
+  min-height: 260px;
+  padding: var(--s-3);
+  font: 400 var(--fs-12)/1.65 var(--font-ui);
+  resize: vertical;
+}
+
+.skill-viewer-pre {
+  margin: 0;
+  max-height: 360px;
+  overflow: auto;
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-control);
+  background: var(--sunken);
+  color: var(--ink);
+  font: 400 var(--fs-12)/1.65 var(--font-ui);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skill-dropzone {
+    transition: none;
+  }
+}
