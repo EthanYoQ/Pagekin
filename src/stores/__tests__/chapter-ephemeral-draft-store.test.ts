@@ -1,12 +1,39 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { globalEventBus } from '../../shared/event-bus'
 import type { EditorInlineAnnotation } from '../../shared/editor-inline-generation'
+import type { ProjectSessionContext } from '../../shared/ipc-channels'
+import { setActiveProjectSessionContext } from '../../shared/project-session-context'
 import {
-  makeChapterDraftEphemeralKey,
+  makeChapterDraftEphemeralTarget,
+  sameChapterDraftEphemeralTarget,
   sanitizeAnnotationsForDoc,
   useChapterEphemeralDraftStore,
   type EphemeralReviewItem,
 } from '../chapter-ephemeral-draft-store'
+
+const SESSION_A: ProjectSessionContext = Object.freeze({
+  projectId: 'book-a',
+  leaseId: 'lease-1',
+  projectPath: 'C:/Novels/BookA',
+})
+
+const SESSION_A_WIN: ProjectSessionContext = Object.freeze({
+  projectId: 'book-a',
+  leaseId: 'lease-1',
+  projectPath: 'c:\\novels\\booka\\',
+})
+
+const SESSION_A_NEW_LEASE: ProjectSessionContext = Object.freeze({
+  projectId: 'book-a',
+  leaseId: 'lease-2',
+  projectPath: 'C:/Novels/BookA',
+})
+
+const SESSION_B: ProjectSessionContext = Object.freeze({
+  projectId: 'book-b',
+  leaseId: 'lease-b',
+  projectPath: 'C:/Novels/BookB',
+})
 
 const SAMPLE_ITEMS: EphemeralReviewItem[] = [
   {
@@ -32,52 +59,76 @@ const SAMPLE_ITEMS: EphemeralReviewItem[] = [
 
 const SAMPLE_ANNOTATIONS: EditorInlineAnnotation[] = [
   { id: 'ann-1', from: 0, to: 4, selectedText: '雨从傍晚', instruction: '放慢节奏' },
-  { id: 'ann-2', from: 10, to: 18, selectedText: '他第三次展开信纸', instruction: '写出字迹' },
+  { id: 'ann-2', from: 11, to: 19, selectedText: '他第三次展开信纸', instruction: '写出字迹' },
 ]
 
 describe('chapter-ephemeral-draft-store', () => {
   beforeEach(() => {
+    setActiveProjectSessionContext(null)
     useChapterEphemeralDraftStore.getState().clearAllEphemeralDrafts()
   })
 
-  it('按规范化作品路径、正整数章号与 draftId 生成主键，非法参数返回 null', () => {
-    const winKey = makeChapterDraftEphemeralKey('C:\\Novels\\BookA\\', 3, 101)
-    const slashKey = makeChapterDraftEphemeralKey('c:/novels/booka', 3, 101)
-    expect(winKey).not.toBeNull()
-    expect(winKey).toBe(slashKey)
-    expect(makeChapterDraftEphemeralKey('', 3, 101)).toBeNull()
-    expect(makeChapterDraftEphemeralKey('C:/Novels/BookA', 0, 101)).toBeNull()
-    expect(makeChapterDraftEphemeralKey('C:/Novels/BookA', 3, undefined)).toBeNull()
-    expect(makeChapterDraftEphemeralKey('C:/Novels/BookA', 3, -5)).toBeNull()
+  it('按 ProjectSessionContext、正整数章号与 draftId 构造目标，等价路径同租约判定相等，非法参数返回 null', () => {
+    const winTarget = makeChapterDraftEphemeralTarget(SESSION_A_WIN, 3, 101)
+    const slashTarget = makeChapterDraftEphemeralTarget(SESSION_A, 3, 101)
+    const newLeaseTarget = makeChapterDraftEphemeralTarget(SESSION_A_NEW_LEASE, 3, 101)
+
+    expect(winTarget).not.toBeNull()
+    expect(sameChapterDraftEphemeralTarget(null, null)).toBe(true)
+    expect(sameChapterDraftEphemeralTarget(null, undefined)).toBe(true)
+    expect(sameChapterDraftEphemeralTarget(winTarget, null)).toBe(false)
+    expect(sameChapterDraftEphemeralTarget(winTarget, slashTarget)).toBe(true)
+    expect(sameChapterDraftEphemeralTarget(slashTarget, newLeaseTarget)).toBe(false)
+    expect(makeChapterDraftEphemeralTarget(null, 3, 101)).toBeNull()
+    expect(makeChapterDraftEphemeralTarget({ ...SESSION_A, projectPath: '   ' }, 3, 101)).toBeNull()
+    expect(makeChapterDraftEphemeralTarget(SESSION_A, 0, 101)).toBeNull()
+    expect(makeChapterDraftEphemeralTarget(SESSION_A, 3, undefined)).toBeNull()
+    expect(makeChapterDraftEphemeralTarget(SESSION_A, 3, -5)).toBeNull()
   })
 
-  it('分槽保存审稿清单草稿与行内批注，互不覆盖，且按 reviewSourceId 隔离新旧审稿报告', () => {
-    const key = makeChapterDraftEphemeralKey('C:/Novels/BookA', 3, 101)!
+  it('在 byDraft 槽位内分存审稿清单草稿与行内批注，互不覆盖，按 reviewSourceId 隔离且不含冗余 customItems', () => {
     const store = useChapterEphemeralDraftStore.getState()
-    store.setReviewDraft(key, {
+    store.syncSession(SESSION_A)
+    const target = makeChapterDraftEphemeralTarget(SESSION_A, 3, 101)!
+
+    store.setReviewDraft(target, {
       reviewSourceId: 201,
       items: SAMPLE_ITEMS,
       overallGuidance: '保持克制语气',
       editingChecklist: true,
     })
-    store.setInlineAnnotations(key, SAMPLE_ANNOTATIONS, '雨从傍晚开始没停过。他第三次展开信纸。')
+    store.setInlineAnnotations(target, SAMPLE_ANNOTATIONS, '雨从傍晚开始没停过。\n他第三次展开信纸。')
 
-    const restoredReview = useChapterEphemeralDraftStore.getState().getReviewDraft(key, 201)
+    const restoredReview = useChapterEphemeralDraftStore.getState().getReviewDraft(target, 201)
     expect(restoredReview).toEqual({
       reviewSourceId: 201,
       items: SAMPLE_ITEMS,
-      customItems: [SAMPLE_ITEMS[1]],
       overallGuidance: '保持克制语气',
       editingChecklist: true,
     })
-    expect(useChapterEphemeralDraftStore.getState().getReviewDraft(key, 202)).toBeNull()
+    expect('customItems' in (restoredReview ?? {})).toBe(false)
+    expect(useChapterEphemeralDraftStore.getState().getReviewDraft(target, 202)).toBeNull()
 
-    useChapterEphemeralDraftStore.getState().clearReviewDraft(key)
-    expect(useChapterEphemeralDraftStore.getState().getReviewDraft(key)).toBeNull()
-    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(key)).toEqual(SAMPLE_ANNOTATIONS)
+    useChapterEphemeralDraftStore.getState().clearDraftInlineAnnotations(SESSION_A, 101)
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target)).toEqual([])
+    expect(useChapterEphemeralDraftStore.getState().getReviewDraft(target, 201)).not.toBeNull()
+
+    useChapterEphemeralDraftStore.getState().clearReviewDraft(target)
+    expect(useChapterEphemeralDraftStore.getState().byDraft).toEqual({})
   })
 
-  it('正文缩短或清空时安全裁剪部分越界锚点、丢弃完全越界或重叠项，不留越界坐标', () => {
+  it('CRLF 文本先按 LF 规范化再校验段落身份：外部换文或放弃脏稿后不把旧坐标错挂到无关句子上，尾部截断安全裁剪', () => {
+    const crlfDoc = '雨从傍晚开始没停过。\r\n\r\n他第三次展开信纸。'
+    const lfAnnotations: EditorInlineAnnotation[] = [
+      { id: 'crlf-2', from: 12, to: 21, selectedText: '他第三次展开信纸。', instruction: '保持 LF 偏移精确对齐' },
+    ]
+    expect(sanitizeAnnotationsForDoc(lfAnnotations, crlfDoc)).toEqual([
+      { id: 'crlf-2', from: 12, to: 21, selectedText: '他第三次展开信纸。', instruction: '保持 LF 偏移精确对齐' },
+    ])
+
+    const replacedDoc = '站台上的挂钟停在十一点半。\n\n远处传来汽笛声。'
+    expect(sanitizeAnnotationsForDoc(lfAnnotations, replacedDoc)).toEqual([])
+
     const raw: EditorInlineAnnotation[] = [
       { id: 'keep', from: 0, to: 4, selectedText: '雨从傍晚', instruction: '保留' },
       { id: 'overlap', from: 2, to: 6, selectedText: '傍晚开始', instruction: '重叠丢弃' },
@@ -92,49 +143,74 @@ describe('chapter-ephemeral-draft-store', () => {
     expect(sanitizeAnnotationsForDoc(raw, '')).toEqual([])
   })
 
-  it('定稿完成事件、切换新 draftId、切换作品或关闭作品时清理对应暂存槽位', () => {
-    const ch3Draft1 = makeChapterDraftEphemeralKey('C:/Novels/BookA', 3, 101)!
-    const ch3Draft2 = makeChapterDraftEphemeralKey('C:/Novels/BookA', 3, 102)!
-    const ch4Draft1 = makeChapterDraftEphemeralKey('C:/Novels/BookA', 4, 103)!
-    const otherBook = makeChapterDraftEphemeralKey('C:/Novels/BookB', 1, 201)!
+  it('校验会话租约隔离：非活跃作品或旧租约读写/定稿事件不污染当前会话，重开同路径新租约或关闭作品时整表清空', () => {
+    const ch3Draft1 = makeChapterDraftEphemeralTarget(SESSION_A, 3, 101)!
+    const ch3Draft2 = makeChapterDraftEphemeralTarget(SESSION_A, 3, 102)!
+    const ch4Draft1 = makeChapterDraftEphemeralTarget(SESSION_A, 4, 103)!
+    const staleLeaseTarget = makeChapterDraftEphemeralTarget(SESSION_A_NEW_LEASE, 3, 101)!
+    const otherBookTarget = makeChapterDraftEphemeralTarget(SESSION_B, 1, 201)!
     const store = useChapterEphemeralDraftStore.getState()
 
-    store.syncActiveProjectPath('C:/Novels/BookA')
-    for (const key of [ch3Draft1, ch3Draft2, ch4Draft1]) {
-      store.setReviewDraft(key, { reviewSourceId: 300, items: SAMPLE_ITEMS, overallGuidance: '指导', editingChecklist: true })
-      store.setInlineAnnotations(key, [SAMPLE_ANNOTATIONS[0]!])
+    store.syncSession(SESSION_A)
+    setActiveProjectSessionContext(SESSION_A)
+    for (const target of [ch3Draft1, ch3Draft2, ch4Draft1]) {
+      store.setReviewDraft(target, { reviewSourceId: 300, items: SAMPLE_ITEMS, overallGuidance: '指导', editingChecklist: true })
+      store.setInlineAnnotations(target, [SAMPLE_ANNOTATIONS[0]!])
     }
 
-    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(otherBook)).toEqual([])
+    store.setInlineAnnotations(otherBookTarget, [SAMPLE_ANNOTATIONS[0]!])
+    store.setInlineAnnotations(staleLeaseTarget, [SAMPLE_ANNOTATIONS[0]!])
+    expect(Object.keys(useChapterEphemeralDraftStore.getState().byDraft)).toEqual(['101', '102', '103'])
+
+    globalEventBus.emit('FINALIZE_COMPLETE', {
+      tabId: 'tab-3',
+      chapterNumber: 3,
+      chapterTitle: '雨夜车站',
+      projectPath: SESSION_A.projectPath,
+      projectSession: SESSION_A_NEW_LEASE,
+      draftId: 102,
+      finalizationId: 'fin-stale',
+      contentHash: 'a'.repeat(64),
+      contentRevision: 1,
+      snapshotContent: '旧租约定稿事件',
+      publicationStatus: 'published',
+    })
+    expect(useChapterEphemeralDraftStore.getState().getReviewDraft(ch3Draft1, 300)).not.toBeNull()
 
     globalEventBus.emit('FINALIZE_COMPLETE', {
       tabId: 'tab-3',
       chapterNumber: 3,
       chapterTitle: '雨夜车站',
       projectPath: 'c:\\novels\\booka',
-      projectSession: { projectId: 'book-a', leaseId: 'lease-1', projectPath: 'C:/Novels/BookA' },
+      projectSession: SESSION_A_WIN,
       draftId: 102,
       finalizationId: 'fin-3',
-      contentHash: 'a'.repeat(64),
+      contentHash: 'b'.repeat(64),
       contentRevision: 1,
       snapshotContent: '定稿正文',
       publicationStatus: 'published',
     })
-
     expect(useChapterEphemeralDraftStore.getState().getReviewDraft(ch3Draft1)).toBeNull()
     expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(ch3Draft1)).toEqual([])
     expect(useChapterEphemeralDraftStore.getState().getReviewDraft(ch3Draft2)).toBeNull()
-    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(ch3Draft2)).toEqual([])
     expect(useChapterEphemeralDraftStore.getState().getReviewDraft(ch4Draft1, 300)).not.toBeNull()
     expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(ch4Draft1)).toHaveLength(1)
 
-    useChapterEphemeralDraftStore.getState().syncActiveProjectPath('C:/Novels/BookB')
-    expect(useChapterEphemeralDraftStore.getState().getReviewDraft(ch4Draft1)).toBeNull()
-    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(ch4Draft1)).toEqual([])
+    globalEventBus.emit('PROJECT_CHANGED', {
+      projectPath: SESSION_B.projectPath,
+      projectSession: SESSION_B,
+    })
+    expect(useChapterEphemeralDraftStore.getState().getReviewDraft(ch4Draft1, 300)).not.toBeNull()
 
-    useChapterEphemeralDraftStore.getState().setInlineAnnotations(otherBook, [SAMPLE_ANNOTATIONS[0]!])
-    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(otherBook)).toHaveLength(1)
-    useChapterEphemeralDraftStore.getState().syncActiveProjectPath(null)
-    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(otherBook)).toEqual([])
+    useChapterEphemeralDraftStore.getState().syncSession(SESSION_A_NEW_LEASE)
+    expect(useChapterEphemeralDraftStore.getState().byDraft).toEqual({})
+
+    const newLeaseCh4 = makeChapterDraftEphemeralTarget(SESSION_A_NEW_LEASE, 4, 103)!
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(newLeaseCh4, [SAMPLE_ANNOTATIONS[0]!])
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(newLeaseCh4)).toHaveLength(1)
+
+    useChapterEphemeralDraftStore.getState().syncSession(null)
+    expect(useChapterEphemeralDraftStore.getState().session).toBeNull()
+    expect(useChapterEphemeralDraftStore.getState().byDraft).toEqual({})
   })
 })

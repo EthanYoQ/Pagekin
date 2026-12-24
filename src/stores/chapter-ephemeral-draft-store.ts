@@ -2,8 +2,16 @@ import { create } from 'zustand'
 import { EDITOR_INLINE_ANNOTATION_MAX_COUNT, type EditorInlineAnnotation } from '../shared/editor-inline-generation'
 import { globalEventBus } from '../shared/event-bus'
 import type { HumanConfirmedReviewItem } from '../shared/human-confirmed-review'
-import { projectPathKey } from '../shared/project-session-context'
+import type { ProjectSessionContext } from '../shared/ipc-channels'
+import {
+  getActiveProjectSessionContext,
+  isProjectSessionContext,
+  projectPathKey,
+  projectSessionContextFromProject,
+  sameProjectSessionContext,
+} from '../shared/project-session-context'
 import type { ReviewFindingStatus } from '../shared/review-cycle'
+import { useProjectStore } from './project-store'
 
 export type EphemeralReviewSeverity = 'error' | 'warning' | 'pass' | 'unknown'
 
@@ -14,55 +22,113 @@ export interface EphemeralReviewItem extends HumanConfirmedReviewItem {
   findingStatus?: ReviewFindingStatus
 }
 
-export type ChapterDraftEphemeralKey = string & { readonly __brand: 'ChapterDraftEphemeralKey' }
-
 export interface EphemeralReviewChecklistDraft {
   readonly reviewSourceId: number
   readonly items: readonly EphemeralReviewItem[]
-  readonly customItems: readonly EphemeralReviewItem[]
   readonly overallGuidance: string
   readonly editingChecklist: boolean
 }
 
-export interface EphemeralReviewChecklistInput {
-  readonly reviewSourceId: number
-  readonly items: readonly EphemeralReviewItem[]
-  readonly overallGuidance: string
-  readonly editingChecklist: boolean
+export interface DraftEphemeralSlot {
+  readonly chapterNumber: number
+  readonly review?: EphemeralReviewChecklistDraft
+  readonly annotations?: readonly EditorInlineAnnotation[]
+}
+
+export interface ChapterDraftEphemeralTarget {
+  readonly session: ProjectSessionContext
+  readonly chapterNumber: number
+  readonly draftId: number
 }
 
 export interface ChapterEphemeralDraftState {
-  activeProjectKey: string | null
-  reviewDrafts: Readonly<Record<string, EphemeralReviewChecklistDraft>>
-  inlineAnnotations: Readonly<Record<string, readonly EditorInlineAnnotation[]>>
-  getReviewDraft: (key: ChapterDraftEphemeralKey | null | undefined, expectedReviewSourceId?: number) => EphemeralReviewChecklistDraft | null
-  setReviewDraft: (key: ChapterDraftEphemeralKey | null | undefined, input: EphemeralReviewChecklistInput) => void
-  clearReviewDraft: (key: ChapterDraftEphemeralKey | null | undefined) => void
-  getInlineAnnotations: (key: ChapterDraftEphemeralKey | null | undefined, docText?: string) => EditorInlineAnnotation[]
-  setInlineAnnotations: (key: ChapterDraftEphemeralKey | null | undefined, annotations: readonly EditorInlineAnnotation[], docText?: string) => void
-  clearInlineAnnotations: (key: ChapterDraftEphemeralKey | null | undefined) => void
-  clearDraftEphemeralState: (key: ChapterDraftEphemeralKey | null | undefined) => void
-  clearChapterEphemeralDrafts: (projectPath: string | null | undefined, chapterNumber: number) => void
-  clearProjectEphemeralDrafts: (projectPath: string | null | undefined) => void
-  syncActiveProjectPath: (projectPath: string | null | undefined) => void
+  session: ProjectSessionContext | null
+  byDraft: Readonly<Record<number, DraftEphemeralSlot>>
+  syncSession: (next: ProjectSessionContext | null | undefined) => void
+  getReviewDraft: (
+    target: ChapterDraftEphemeralTarget | null | undefined,
+    expectedReviewSourceId?: number,
+  ) => EphemeralReviewChecklistDraft | null
+  setReviewDraft: (
+    target: ChapterDraftEphemeralTarget | null | undefined,
+    input: EphemeralReviewChecklistDraft,
+  ) => void
+  clearReviewDraft: (target: ChapterDraftEphemeralTarget | null | undefined) => void
+  getInlineAnnotations: (
+    target: ChapterDraftEphemeralTarget | null | undefined,
+    rawDocText?: string,
+  ) => EditorInlineAnnotation[]
+  setInlineAnnotations: (
+    target: ChapterDraftEphemeralTarget | null | undefined,
+    annotations: readonly EditorInlineAnnotation[],
+    rawDocText?: string,
+  ) => void
+  clearInlineAnnotations: (target: ChapterDraftEphemeralTarget | null | undefined) => void
+  clearDraftInlineAnnotations: (
+    session: ProjectSessionContext | null | undefined,
+    draftId: number | null | undefined,
+  ) => void
+  clearDraftEphemeralState: (
+    session: ProjectSessionContext | null | undefined,
+    draftId: number | null | undefined,
+  ) => void
+  clearChapterEphemeralDrafts: (
+    session: ProjectSessionContext | null | undefined,
+    chapterNumber: number,
+  ) => void
+  clearProjectEphemeralDrafts: (session: ProjectSessionContext | null | undefined) => void
   clearAllEphemeralDrafts: () => void
 }
 
-export function isChapterDraftEphemeralKey(value: string): value is ChapterDraftEphemeralKey {
-  return /^[^\r\n]+::ch:[1-9]\d*::draft:[1-9]\d*$/u.test(value)
+function isPositiveSafeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
 }
 
-export function makeChapterDraftEphemeralKey(
-  projectPath: string | null | undefined,
+function normalizeSession(
+  session: ProjectSessionContext | null | undefined,
+): ProjectSessionContext | null {
+  if (!isProjectSessionContext(session) || !projectPathKey(session.projectPath)) return null
+  return Object.freeze({
+    projectId: session.projectId,
+    leaseId: session.leaseId,
+    projectPath: session.projectPath,
+  })
+}
+
+function readLiveStoreSession(): ProjectSessionContext | null {
+  const currentProject = typeof useProjectStore.getState === 'function'
+    ? useProjectStore.getState()?.currentProject
+    : null
+  return projectSessionContextFromProject(currentProject)
+}
+
+export function makeChapterDraftEphemeralTarget(
+  session: ProjectSessionContext | null | undefined,
   chapterNumber: number | null | undefined,
   draftId: number | null | undefined,
-): ChapterDraftEphemeralKey | null {
-  const normalizedProject = projectPathKey(projectPath)
-  if (!normalizedProject) return null
-  if (typeof chapterNumber !== 'number' || !Number.isSafeInteger(chapterNumber) || chapterNumber <= 0) return null
-  if (typeof draftId !== 'number' || !Number.isSafeInteger(draftId) || draftId <= 0) return null
-  const candidate = `${normalizedProject}::ch:${chapterNumber}::draft:${draftId}`
-  return isChapterDraftEphemeralKey(candidate) ? candidate : null
+): ChapterDraftEphemeralTarget | null {
+  const normalizedSession = normalizeSession(session)
+  if (!normalizedSession) return null
+  if (!isPositiveSafeInteger(chapterNumber) || !isPositiveSafeInteger(draftId)) return null
+  return Object.freeze({
+    session: normalizedSession,
+    chapterNumber,
+    draftId,
+  })
+}
+
+export function sameChapterDraftEphemeralTarget(
+  left: ChapterDraftEphemeralTarget | null | undefined,
+  right: ChapterDraftEphemeralTarget | null | undefined,
+): boolean {
+  if (!left || !right) return (left ?? null) === (right ?? null)
+  return left.draftId === right.draftId
+    && left.chapterNumber === right.chapterNumber
+    && sameProjectSessionContext(left.session, right.session)
+}
+
+export function normalizeEditorDocText(rawDocText: string): string {
+  return rawDocText.includes('\r') ? rawDocText.replace(/\r\n?/g, '\n') : rawDocText
 }
 
 function cloneReviewItem(item: EphemeralReviewItem): EphemeralReviewItem {
@@ -72,26 +138,45 @@ function cloneReviewItem(item: EphemeralReviewItem): EphemeralReviewItem {
   }
 }
 
-function omitMatchingKeys<T>(
-  record: Readonly<Record<string, T>>,
-  shouldOmit: (key: string) => boolean,
-): Readonly<Record<string, T>> {
+function updateDraftSlot(
+  byDraft: Readonly<Record<number, DraftEphemeralSlot>>,
+  draftId: number,
+  nextSlot: DraftEphemeralSlot | null,
+): Readonly<Record<number, DraftEphemeralSlot>> {
+  const hasContent = Boolean(
+    nextSlot && (nextSlot.review !== undefined || (nextSlot.annotations && nextSlot.annotations.length > 0)),
+  )
+  if (!hasContent) {
+    if (!(draftId in byDraft)) return byDraft
+    const copy = { ...byDraft }
+    delete copy[draftId]
+    return copy
+  }
+  return { ...byDraft, [draftId]: nextSlot! }
+}
+
+function omitDraftsWhere(
+  byDraft: Readonly<Record<number, DraftEphemeralSlot>>,
+  predicate: (draftId: number, slot: DraftEphemeralSlot) => boolean,
+): Readonly<Record<number, DraftEphemeralSlot>> {
   let changed = false
-  const next: Record<string, T> = {}
-  for (const [key, value] of Object.entries(record)) {
-    if (shouldOmit(key)) {
+  const next: Record<number, DraftEphemeralSlot> = {}
+  for (const [rawId, slot] of Object.entries(byDraft)) {
+    const draftId = Number(rawId)
+    if (predicate(draftId, slot)) {
       changed = true
     } else {
-      next[key] = value
+      next[draftId] = slot
     }
   }
-  return changed ? next : record
+  return changed ? next : byDraft
 }
 
 export function sanitizeAnnotationsForDoc(
   annotations: readonly EditorInlineAnnotation[],
-  docText: string,
+  rawDocText: string,
 ): EditorInlineAnnotation[] {
+  const docText = normalizeEditorDocText(rawDocText)
   const docLength = docText.length
   if (docLength === 0 || annotations.length === 0) return []
   const candidates: EditorInlineAnnotation[] = []
@@ -102,18 +187,25 @@ export function sanitizeAnnotationsForDoc(
       || !Number.isInteger(annotation.from)
       || typeof annotation.to !== 'number'
       || !Number.isInteger(annotation.to)
+      || typeof annotation.selectedText !== 'string'
       || typeof annotation.instruction !== 'string'
       || !annotation.instruction.trim()
     ) continue
-    if (annotation.from >= docLength || annotation.to <= 0) continue
-    const from = Math.max(0, Math.min(annotation.from, docLength))
-    const to = Math.max(0, Math.min(annotation.to, docLength))
+    if (annotation.from < 0 || annotation.from >= docLength || annotation.to <= annotation.from) continue
+    const expectedText = normalizeEditorDocText(annotation.selectedText)
+    if (!expectedText) continue
+    const from = annotation.from
+    const to = Math.min(annotation.to, docLength)
     if (to <= from) continue
+    const actual = docText.slice(from, to)
+    const matchesText = actual === expectedText
+      || (to === docLength && annotation.to > docLength && expectedText.startsWith(actual))
+    if (!matchesText) continue
     candidates.push({
       id: annotation.id,
       from,
       to,
-      selectedText: docText.slice(from, to),
+      selectedText: actual,
       instruction: annotation.instruction,
     })
   }
@@ -130,135 +222,175 @@ export function sanitizeAnnotationsForDoc(
 }
 
 export const useChapterEphemeralDraftStore = create<ChapterEphemeralDraftState>()((set, get) => ({
-  activeProjectKey: null,
-  reviewDrafts: {},
-  inlineAnnotations: {},
+  session: null,
+  byDraft: {},
 
-  getReviewDraft: (key, expectedReviewSourceId) => {
-    if (!key) return null
-    const draft = get().reviewDrafts[key]
-    if (!draft) return null
-    if (expectedReviewSourceId !== undefined && draft.reviewSourceId !== expectedReviewSourceId) return null
-    const items = draft.items.map(cloneReviewItem)
+  syncSession: (next) => {
+    const normalized = normalizeSession(next)
+    const current = get()
+    if (!normalized) {
+      if (current.session === null && Object.keys(current.byDraft).length === 0) return
+      set({ session: null, byDraft: {} })
+      return
+    }
+    if (sameProjectSessionContext(current.session, normalized)) return
+    set({ session: normalized, byDraft: {} })
+  },
+
+  getReviewDraft: (target, expectedReviewSourceId) => {
+    if (!target) return null
+    const state = get()
+    if (!sameProjectSessionContext(state.session, target.session)) return null
+    const slot = state.byDraft[target.draftId]
+    if (!slot || slot.chapterNumber !== target.chapterNumber || !slot.review) return null
+    if (expectedReviewSourceId !== undefined && slot.review.reviewSourceId !== expectedReviewSourceId) return null
     return {
-      reviewSourceId: draft.reviewSourceId,
-      items,
-      customItems: items.filter(item => item.origin === 'author'),
-      overallGuidance: draft.overallGuidance,
-      editingChecklist: draft.editingChecklist,
+      reviewSourceId: slot.review.reviewSourceId,
+      items: slot.review.items.map(cloneReviewItem),
+      overallGuidance: slot.review.overallGuidance,
+      editingChecklist: slot.review.editingChecklist,
     }
   },
 
-  setReviewDraft: (key, input) => {
-    if (!key || !Number.isSafeInteger(input.reviewSourceId) || input.reviewSourceId <= 0) return
-    const items = input.items.map(cloneReviewItem)
-    const entry: EphemeralReviewChecklistDraft = {
+  setReviewDraft: (target, input) => {
+    if (!target || !isPositiveSafeInteger(input.reviewSourceId)) return
+    if (!sameProjectSessionContext(get().session, target.session)) return
+    const review: EphemeralReviewChecklistDraft = {
       reviewSourceId: input.reviewSourceId,
-      items,
-      customItems: items.filter(item => item.origin === 'author'),
+      items: input.items.map(cloneReviewItem),
       overallGuidance: input.overallGuidance,
       editingChecklist: input.editingChecklist,
     }
-    set(state => ({
-      reviewDrafts: { ...state.reviewDrafts, [key]: entry },
-    }))
+    set(state => {
+      if (!sameProjectSessionContext(state.session, target.session)) return state
+      const existing = state.byDraft[target.draftId]
+      const preservedAnnotations = existing?.chapterNumber === target.chapterNumber
+        ? existing.annotations
+        : undefined
+      return {
+        byDraft: updateDraftSlot(state.byDraft, target.draftId, {
+          chapterNumber: target.chapterNumber,
+          review,
+          ...(preservedAnnotations ? { annotations: preservedAnnotations } : {}),
+        }),
+      }
+    })
   },
 
-  clearReviewDraft: (key) => {
-    if (!key || !(key in get().reviewDrafts)) return
-    set(state => ({
-      reviewDrafts: omitMatchingKeys(state.reviewDrafts, candidate => candidate === key),
-    }))
+  clearReviewDraft: (target) => {
+    if (!target || !sameProjectSessionContext(get().session, target.session)) return
+    set(state => {
+      if (!sameProjectSessionContext(state.session, target.session)) return state
+      const existing = state.byDraft[target.draftId]
+      if (!existing || existing.chapterNumber !== target.chapterNumber || !existing.review) return state
+      return {
+        byDraft: updateDraftSlot(state.byDraft, target.draftId, {
+          chapterNumber: existing.chapterNumber,
+          ...(existing.annotations ? { annotations: existing.annotations } : {}),
+        }),
+      }
+    })
   },
 
-  getInlineAnnotations: (key, docText) => {
-    if (!key) return []
-    const stored = get().inlineAnnotations[key]
-    if (!stored || stored.length === 0) return []
-    return docText !== undefined
-      ? sanitizeAnnotationsForDoc(stored, docText)
-      : stored.map(item => ({ ...item }))
+  getInlineAnnotations: (target, rawDocText) => {
+    if (!target) return []
+    const state = get()
+    if (!sameProjectSessionContext(state.session, target.session)) return []
+    const slot = state.byDraft[target.draftId]
+    if (!slot || slot.chapterNumber !== target.chapterNumber || !slot.annotations?.length) return []
+    return rawDocText !== undefined
+      ? sanitizeAnnotationsForDoc(slot.annotations, rawDocText)
+      : slot.annotations.map(item => ({ ...item }))
   },
 
-  setInlineAnnotations: (key, annotations, docText) => {
-    if (!key) return
-    const next = docText !== undefined
-      ? sanitizeAnnotationsForDoc(annotations, docText)
+  setInlineAnnotations: (target, annotations, rawDocText) => {
+    if (!target || !sameProjectSessionContext(get().session, target.session)) return
+    const next = rawDocText !== undefined
+      ? sanitizeAnnotationsForDoc(annotations, rawDocText)
       : annotations.map(item => ({ ...item }))
-    if (next.length === 0) {
-      if (!(key in get().inlineAnnotations)) return
-      set(state => ({
-        inlineAnnotations: omitMatchingKeys(state.inlineAnnotations, candidate => candidate === key),
-      }))
-      return
-    }
-    set(state => ({
-      inlineAnnotations: { ...state.inlineAnnotations, [key]: next },
-    }))
+    set(state => {
+      if (!sameProjectSessionContext(state.session, target.session)) return state
+      const existing = state.byDraft[target.draftId]
+      const preservedReview = existing?.chapterNumber === target.chapterNumber
+        ? existing.review
+        : undefined
+      return {
+        byDraft: updateDraftSlot(state.byDraft, target.draftId, {
+          chapterNumber: target.chapterNumber,
+          ...(preservedReview ? { review: preservedReview } : {}),
+          ...(next.length > 0 ? { annotations: next } : {}),
+        }),
+      }
+    })
   },
 
-  clearInlineAnnotations: (key) => {
-    if (!key || !(key in get().inlineAnnotations)) return
-    set(state => ({
-      inlineAnnotations: omitMatchingKeys(state.inlineAnnotations, candidate => candidate === key),
-    }))
+  clearInlineAnnotations: (target) => {
+    if (!target) return
+    get().clearDraftInlineAnnotations(target.session, target.draftId)
   },
 
-  clearDraftEphemeralState: (key) => {
-    if (!key) return
-    set(state => ({
-      reviewDrafts: omitMatchingKeys(state.reviewDrafts, candidate => candidate === key),
-      inlineAnnotations: omitMatchingKeys(state.inlineAnnotations, candidate => candidate === key),
-    }))
+  clearDraftInlineAnnotations: (session, draftId) => {
+    if (!session || !isPositiveSafeInteger(draftId)) return
+    if (!sameProjectSessionContext(get().session, session)) return
+    set(state => {
+      if (!sameProjectSessionContext(state.session, session)) return state
+      const existing = state.byDraft[draftId]
+      if (!existing?.annotations) return state
+      return {
+        byDraft: updateDraftSlot(state.byDraft, draftId, {
+          chapterNumber: existing.chapterNumber,
+          ...(existing.review ? { review: existing.review } : {}),
+        }),
+      }
+    })
   },
 
-  clearChapterEphemeralDrafts: (projectPath, chapterNumber) => {
-    const normalizedProject = projectPathKey(projectPath)
-    if (!normalizedProject || !Number.isSafeInteger(chapterNumber) || chapterNumber <= 0) return
-    const prefix = `${normalizedProject}::ch:${chapterNumber}::draft:`
-    set(state => ({
-      reviewDrafts: omitMatchingKeys(state.reviewDrafts, key => key.startsWith(prefix)),
-      inlineAnnotations: omitMatchingKeys(state.inlineAnnotations, key => key.startsWith(prefix)),
-    }))
+  clearDraftEphemeralState: (session, draftId) => {
+    if (!session || !isPositiveSafeInteger(draftId)) return
+    if (!sameProjectSessionContext(get().session, session)) return
+    set(state => {
+      if (!sameProjectSessionContext(state.session, session) || !(draftId in state.byDraft)) return state
+      return { byDraft: updateDraftSlot(state.byDraft, draftId, null) }
+    })
   },
 
-  clearProjectEphemeralDrafts: (projectPath) => {
-    const normalizedProject = projectPathKey(projectPath)
-    if (!normalizedProject) return
-    const prefix = `${normalizedProject}::ch:`
-    set(state => ({
-      reviewDrafts: omitMatchingKeys(state.reviewDrafts, key => key.startsWith(prefix)),
-      inlineAnnotations: omitMatchingKeys(state.inlineAnnotations, key => key.startsWith(prefix)),
-    }))
+  clearChapterEphemeralDrafts: (session, chapterNumber) => {
+    if (!session || !isPositiveSafeInteger(chapterNumber)) return
+    if (!sameProjectSessionContext(get().session, session)) return
+    set(state => {
+      if (!sameProjectSessionContext(state.session, session)) return state
+      const byDraft = omitDraftsWhere(state.byDraft, (_draftId, slot) => slot.chapterNumber === chapterNumber)
+      return byDraft === state.byDraft ? state : { byDraft }
+    })
   },
 
-  syncActiveProjectPath: (projectPath) => {
-    const normalizedProject = projectPathKey(projectPath)
-    if (!normalizedProject) {
-      set({ activeProjectKey: null, reviewDrafts: {}, inlineAnnotations: {} })
-      return
-    }
-    const prefix = `${normalizedProject}::ch:`
-    set(state => ({
-      activeProjectKey: normalizedProject,
-      reviewDrafts: state.activeProjectKey === normalizedProject
-        ? state.reviewDrafts
-        : omitMatchingKeys(state.reviewDrafts, key => !key.startsWith(prefix)),
-      inlineAnnotations: state.activeProjectKey === normalizedProject
-        ? state.inlineAnnotations
-        : omitMatchingKeys(state.inlineAnnotations, key => !key.startsWith(prefix)),
-    }))
+  clearProjectEphemeralDrafts: (session) => {
+    if (!session || !sameProjectSessionContext(get().session, session)) return
+    set(state => {
+      if (!sameProjectSessionContext(state.session, session) || Object.keys(state.byDraft).length === 0) return state
+      return { byDraft: {} }
+    })
   },
 
   clearAllEphemeralDrafts: () => {
-    set({ activeProjectKey: null, reviewDrafts: {}, inlineAnnotations: {} })
+    set({ session: readLiveStoreSession(), byDraft: {} })
   },
 }))
 
-globalEventBus.on('FINALIZE_COMPLETE', ({ projectPath, chapterNumber }) => {
-  useChapterEphemeralDraftStore.getState().clearChapterEphemeralDrafts(projectPath, chapterNumber)
+if (typeof useProjectStore.subscribe === 'function') {
+  useProjectStore.subscribe((state) => {
+    useChapterEphemeralDraftStore.getState().syncSession(
+      projectSessionContextFromProject(state.currentProject),
+    )
+  })
+}
+
+globalEventBus.on('FINALIZE_COMPLETE', ({ chapterNumber, projectSession }) => {
+  useChapterEphemeralDraftStore.getState().clearChapterEphemeralDrafts(projectSession, chapterNumber)
 })
 
-globalEventBus.on('PROJECT_CHANGED', ({ projectPath }) => {
-  useChapterEphemeralDraftStore.getState().syncActiveProjectPath(projectPath)
+globalEventBus.on('PROJECT_CHANGED', ({ projectSession }) => {
+  const live = readLiveStoreSession() ?? getActiveProjectSessionContext()
+  if (live && !sameProjectSessionContext(live, projectSession)) return
+  useChapterEphemeralDraftStore.getState().syncSession(projectSession)
 })

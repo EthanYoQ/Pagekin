@@ -5,8 +5,9 @@ import { useEffect, useState, type KeyboardEvent } from 'react'
 import { ChevronDown } from 'lucide-react'
 import type { DraftMeta } from '../../../../electron/repositories/draft-repository'
 import { DRAFT_STATUS_INFO } from '../../../shared/draft-status'
-import { sameProjectSessionContext } from '../../../shared/project-session-context'
+import { sameProjectPathKey, sameProjectSessionContext } from '../../../shared/project-session-context'
 import { sqliteTime } from '../../../shared/sqlite-time'
+import { useChapterEphemeralDraftStore } from '../../../stores/chapter-ephemeral-draft-store'
 import { useDraftStore } from '../../../stores/draft-store'
 import { useEditorStore, type EditorTab } from '../../../stores/editor-store'
 import { useLocaleStore } from '../../../stores/locale-store'
@@ -83,6 +84,11 @@ export default function VersionSwitcher({ tab, current, label, title, disabled, 
       if (save) {
         await onSave()
         if (useEditorStore.getState().tabs.find(candidate => candidate.id === tab.id)?.dirty) return
+      } else {
+        const projectSession = captureProjectSession(useProjectStore.getState().currentProject)
+        if (projectSession && tab.projectKey && sameProjectPathKey(projectSession.projectPath, tab.projectKey)) {
+          useChapterEphemeralDraftStore.getState().clearDraftInlineAnnotations(projectSession, current.id)
+        }
       }
       setPending(null)
       await swapTo(draft, !save)

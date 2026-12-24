@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { BadgeCheck, MoreHorizontal, PencilLine, RotateCcw, Search, Sparkles } from 'lucide-react'
 import type { ReviewCycleProjection, ReviewFindingStatus } from '../../../shared/review-cycle'
@@ -20,14 +20,14 @@ import { openChapterPlan } from '../../../stores/navigation/stage-navigation'
 import { useStageStore } from '../../../stores/navigation/stage-store'
 import { deriveChapters, type ChapterFacts } from '../../../stores/navigation/stage-progress'
 import { fetchChapterDrafts, useDraftStore } from '../../../stores/draft-store'
-import { makeChapterDraftEphemeralKey, useChapterEphemeralDraftStore } from '../../../stores/chapter-ephemeral-draft-store'
+import { makeChapterDraftEphemeralTarget, useChapterEphemeralDraftStore } from '../../../stores/chapter-ephemeral-draft-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { includedCount, itemFinding, shownFindingStatus, useReviewChecklist } from '../../editor/review-checklist'
 import type { AnnotationRevision } from '../../editor/CodeMirrorEditor'
 import { reviewDimensions, type useDraftActions } from '../../editor/use-draft-actions'
 import { deleteDraftVersion } from '../../panels/sidebar/draft-deletion'
 import { deleteFinalizedChapter } from '../../panels/sidebar/finalized-chapter-deletion'
-import { captureProjectSession, isProjectSessionCurrent } from '../../project-session-gate'
+import { captureProjectSession, isProjectSessionCurrent, isProjectSessionPath } from '../../project-session-gate'
 import { Button } from '../../ui/Button'
 import { Check } from '../../ui/Check'
 import { DangerConfirm } from '../../ui/DangerConfirm'
@@ -178,7 +178,12 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   const filePath = tab.filePath!
   const projectKey = tab.projectKey!
   const meta = draft.meta!
-  const ephemeralKey = makeChapterDraftEphemeralKey(projectKey, chapterNumber, meta.id)
+  const currentSession = captureProjectSession(useProjectStore(s => s.currentProject))
+  const activeSession = currentSession && isProjectSessionPath(currentSession, projectKey) ? currentSession : null
+  const ephemeralTarget = useMemo(
+    () => makeChapterDraftEphemeralTarget(activeSession, chapterNumber, meta.id),
+    [activeSession, chapterNumber, meta.id],
+  )
   const cycle = review?.cycle ?? null
   const followUpState = useFollowUpState(cycle)
   const canRetryRecheck = stage === 'revised' && Boolean(followUpState && followUpRetryable(followUpState))
@@ -192,6 +197,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
     projectKey,
     initialSnapshot: review?.snapshot ?? null,
     cycle,
+    readonly: draft.isReadonly,
     recheckAllowed: canRetryRecheck,
     saveDraft: () => draft.save(draft.currentBodyRef.current, true),
   })
@@ -214,12 +220,20 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   useEffect(() => {
     if (defaulted.current || !review || stage !== 'reviewed') return
     defaulted.current = true
+    const currentSheet = useStageStore.getState().sheet
+    if (currentSheet?.kind === 'run') return
     const hasPendingAnnotations = Boolean(
-      ephemeralKey && useChapterEphemeralDraftStore.getState().getInlineAnnotations(ephemeralKey).length > 0,
+      ephemeralTarget
+      && useChapterEphemeralDraftStore.getState().getInlineAnnotations(ephemeralTarget, tab.content ?? '').length > 0,
     )
-    if (hasPendingAnnotations && useStageStore.getState().sheet === null) return
-    if (useStageStore.getState().sheet?.kind !== 'run') useStageStore.setState({ sheet: { kind: 'review', filePath } })
-  }, [ephemeralKey, review, stage, filePath])
+    if (hasPendingAnnotations) {
+      if (currentSheet?.kind === 'review' && currentSheet.filePath !== filePath) {
+        useStageStore.setState({ sheet: null })
+      }
+      if (useStageStore.getState().sheet === null) return
+    }
+    useStageStore.setState({ sheet: { kind: 'review', filePath } })
+  }, [ephemeralTarget, review, stage, filePath, tab.content])
   const included = includedCount(checklist.items)
   const restored = checklist.cycle?.restoredHistory === true
   const restoredHint = t('error.generationReviewRestoredHistory')
@@ -344,7 +358,6 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
     const displayName = `${chapterLabel(chapterNumber, text)} v${meta.version}`
     const doneMessage = reopening ? text(`已放弃修改，${chapterLabel(chapterNumber, text)}回到原定稿`, `Changes discarded. ${chapterLabel(chapterNumber, text)} is back to its final.`, `変更を破棄し、${chapterLabel(chapterNumber, text)}を元の定稿に戻しました。`) : undefined
     if (!await deleteDraftVersion({ draft: meta, displayName, projectKey, project, doneMessage })) return
-    useChapterEphemeralDraftStore.getState().clearDraftEphemeralState(ephemeralKey)
     const session = captureProjectSession(useProjectStore.getState().currentProject)
     if (!session) return
     const [row] = deriveChapters({
@@ -377,7 +390,9 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
       if (!result.success) throw authorErrorOr(currentInterfaceLocale(), resultFailure(result), catalogNote('error.unregisteredCode'))
       const reopened = (await fetchChapterDrafts(chapterNumber, session)).find(candidate => candidate.id === result.draftId)
       if (!isProjectSessionCurrent(session) || !reopened) return
-      useChapterEphemeralDraftStore.getState().clearChapterEphemeralDrafts(projectKey, chapterNumber)
+      if (result.created) {
+        useChapterEphemeralDraftStore.getState().clearChapterEphemeralDrafts(session, chapterNumber)
+      }
       globalEventBus.emit('REFRESH_RESOURCE', { resources: ['drafts'], projectPath: session.projectPath, projectSession: session })
       if (!result.created) toast.info(text('这一章已有一份重开稿，已打开它。', 'This chapter already has a reopened draft. It is open now.', 'この章には開き直した原稿があるため、その原稿を開きました。'))
       await swapChapterTab(tab.id, () => openDraftInChapterView(reopened, title, session), { before })
@@ -399,7 +414,6 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
       surface: 'manuscript',
     })
     if (!useEditorStore.getState().tabs.some(candidate => candidate.id === tab.id)) {
-      useChapterEphemeralDraftStore.getState().clearChapterEphemeralDrafts(projectKey, chapterNumber)
       navigate({ kind: 'chapter', chapterNumber })
     }
   }

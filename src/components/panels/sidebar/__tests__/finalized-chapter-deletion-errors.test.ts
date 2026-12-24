@@ -19,7 +19,12 @@ vi.mock('../../../project-session-gate', () => ({
 }))
 
 import { globalEventBus } from '../../../../shared/event-bus'
+import {
+  makeChapterDraftEphemeralTarget,
+  useChapterEphemeralDraftStore,
+} from '../../../../stores/chapter-ephemeral-draft-store'
 import { useLocaleStore } from '../../../../stores/locale-store'
+import { deleteDraftVersion } from '../draft-deletion'
 import { deleteFinalizedChapter } from '../finalized-chapter-deletion'
 
 const originalLocale = useLocaleStore.getState().locale
@@ -34,7 +39,10 @@ const input = {
 }
 
 beforeEach(() => { vi.clearAllMocks() })
-afterEach(() => { useLocaleStore.setState({ locale: originalLocale }) })
+afterEach(() => {
+  useLocaleStore.setState({ locale: originalLocale })
+  useChapterEphemeralDraftStore.getState().clearAllEphemeralDrafts()
+})
 
 describe('删除定稿失败时的说明', () => {
   it.each([
@@ -125,6 +133,71 @@ describe('删除定稿章成功后的说明（#564）', () => {
     mocks.invoke.mockResolvedValue({ committed: true, success: true, operation: { legacyKnowledgeAuthorization: 'not_required' } })
     try { await deleteFinalizedChapter(input) } finally { off() }
     expect(refreshed.mock.calls[0]?.[0].resources).toContain('characterCards')
+  })
+
+  it('侧栏删除定稿章或单稿版本成功后清理对应章节/草稿的会话暂存状态', async () => {
+    const session = { projectId: 'p1', projectPath: 'C:/novels/book', leaseId: 'lease-1' }
+    const store = useChapterEphemeralDraftStore.getState()
+    store.syncSession(session)
+    const ch3Draft7 = makeChapterDraftEphemeralTarget(session, 3, 7)!
+    const ch3Draft8 = makeChapterDraftEphemeralTarget(session, 3, 8)!
+    const ch4Draft9 = makeChapterDraftEphemeralTarget(session, 4, 9)!
+    store.setInlineAnnotations(ch3Draft7, [{ id: 'a7', from: 0, to: 2, selectedText: '正文', instruction: '修' }])
+    store.setInlineAnnotations(ch3Draft8, [{ id: 'a8', from: 0, to: 2, selectedText: '重开', instruction: '修' }])
+    store.setInlineAnnotations(ch4Draft9, [{ id: 'a9', from: 0, to: 2, selectedText: '下章', instruction: '修' }])
+
+    mocks.invoke.mockImplementation(async (_s: unknown, channel: string) => (
+      channel === 'db:draft-delete' ? { success: true } : []
+    ))
+    const deletedDraft = await deleteDraftVersion({
+      draft: {
+        id: 8,
+        chapterNumber: 3,
+        version: 2,
+        status: 'draft',
+        source: 'write',
+        contentId: 8,
+        wordCount: 100,
+        finalizationId: null,
+        createdAt: '',
+        updatedAt: '',
+        sourceDependencies: [],
+        dependenciesStale: false,
+      },
+      displayName: '第3章 v2',
+      projectKey: session.projectPath,
+      project: {
+        ...input.project,
+        name: '测试作品',
+        novelConfig: {
+          genre: '悬疑',
+          subGenre: '',
+          targetAudience: '成人',
+          totalChapters: 12,
+          wordsPerChapter: 3000,
+          plotStructure: 'three_act',
+          narrativePOV: 'third_limited',
+          coreOutline: '',
+          worldSetting: '',
+          goldenFinger: '',
+          protagonistProfile: '',
+          globalGuidance: '',
+        },
+        characterStates: '',
+        createdAt: '',
+        updatedAt: '',
+      },
+    })
+    expect(deletedDraft).toBe(true)
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(ch3Draft8)).toEqual([])
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(ch3Draft7)).toHaveLength(1)
+
+    mocks.invoke.mockImplementation(async (_s: unknown, channel: string) => (
+      channel === 'chapter:delete-finalized' ? { committed: true, success: true, operation: { legacyKnowledgeAuthorization: 'not_required' } } : []
+    ))
+    await deleteFinalizedChapter(input)
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(ch3Draft7)).toEqual([])
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(ch4Draft9)).toHaveLength(1)
   })
 
   it.each([

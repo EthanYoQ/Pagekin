@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { page } from 'vitest/browser'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { EditorView } from '@codemirror/view'
 import '../../../../index.css'
 
 import { globalEventBus } from '../../../../shared/event-bus'
@@ -17,7 +18,7 @@ import { openDraftTab } from '../../../../stores/open-draft-tab'
 import { useProjectStore } from '../../../../stores/project-store'
 import { useWorkflowStore } from '../../../../stores/workflow-store'
 import StageWorkspace from '../../StageWorkspace'
-import { BLUEPRINT, ORIGINAL, SESSION, chapterProject, createChapterBackend, generationModel } from './chapter-fixture'
+import { BLUEPRINT, ORIGINAL, SESSION, chapterProject, createChapterBackend, generationModel, reopenOf } from './chapter-fixture'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -58,6 +59,13 @@ async function annotate(line: string, note: string) {
 
 const reviewSheet = () => page.getByRole('complementary', { name: /审稿/ })
 const dock = () => page.getByRole('region', { name: '本章批注' })
+const activeEditorView = () => {
+  const dom = host.querySelector<HTMLElement>('.cm-editor')
+  if (!dom) throw new Error('CodeMirror editor not mounted')
+  const view = EditorView.findFromDOM(dom)
+  if (!view) throw new Error('CodeMirror EditorView unavailable')
+  return view
+}
 
 beforeEach(async () => {
   await page.viewport(1280, 900)
@@ -181,11 +189,11 @@ describe('审稿修稿意见与未执行行内批注跨页保留（#1413 / #1398
 
     await act(async () => useEditorStore.getState().setActiveTab(ch4TabId))
     await annotate('第四章空站台只有风声。', '删除前测试清理')
-    expect(Object.keys(useChapterEphemeralDraftStore.getState().inlineAnnotations)).toHaveLength(2)
+    expect(Object.keys(useChapterEphemeralDraftStore.getState().byDraft)).toHaveLength(2)
     await act(async () => page.getByRole('button', { name: '更多操作' }).click())
     await act(async () => page.getByRole('menuitem', { name: '删除这一稿…' }).click())
     await act(async () => page.getByRole('dialog', { name: `删除第 4 章 v${ch4.draft.version}？` }).getByRole('button', { name: '删除这一稿' }).click())
-    expect(Object.keys(useChapterEphemeralDraftStore.getState().inlineAnnotations)).toHaveLength(1)
+    expect(Object.keys(useChapterEphemeralDraftStore.getState().byDraft)).toHaveLength(1)
   })
 
   it('批注执行提交、定稿或关闭作品时清理暂存批注，切回后不会幽灵残留', async () => {
@@ -230,7 +238,7 @@ describe('审稿修稿意见与未执行行内批注跨页保留（#1413 / #1398
 
     await annotate('雨从傍晚开始就没有停过。', '写出雨声')
     await expect.element(dock()).toBeVisible()
-    expect(Object.keys(useChapterEphemeralDraftStore.getState().inlineAnnotations)).toHaveLength(1)
+    expect(Object.keys(useChapterEphemeralDraftStore.getState().byDraft)).toHaveLength(1)
 
     await act(async () => {
       draft.status = 'finalized'
@@ -248,14 +256,261 @@ describe('审稿修稿意见与未执行行内批注跨页保留（#1413 / #1398
         publicationStatus: 'published',
       })
     })
-    expect(useChapterEphemeralDraftStore.getState().inlineAnnotations).toEqual({})
+    expect(useChapterEphemeralDraftStore.getState().byDraft).toEqual({})
 
     await openChapter(4, { reviewed: false, content: '第四章空站台只有风声。' })
     await annotate('第四章空站台只有风声。', '补充风向细节')
-    expect(Object.keys(useChapterEphemeralDraftStore.getState().inlineAnnotations)).toHaveLength(1)
+    expect(Object.keys(useChapterEphemeralDraftStore.getState().byDraft)).toHaveLength(1)
 
     await act(async () => useProjectStore.setState({ currentProject: null }))
-    expect(useChapterEphemeralDraftStore.getState().inlineAnnotations).toEqual({})
-    expect(useChapterEphemeralDraftStore.getState().reviewDrafts).toEqual({})
+    expect(useChapterEphemeralDraftStore.getState().session).toBeNull()
+    expect(useChapterEphemeralDraftStore.getState().byDraft).toEqual({})
+  })
+
+  it('含 CRLF 文本恢复批注 selectedText 无偏移，且编辑器内打字新增段落后打批注切页往返完整保留', async () => {
+    const crlfContent = [
+      '雨从傍晚开始就没有停过。',
+      '最后一班列车晚点了十七分钟。',
+      '他第三次展开信纸。',
+    ].join('\r\n\r\n')
+    await openChapter(3, { reviewed: false, content: crlfContent })
+    const ch3TabId = useEditorStore.getState().activeTabId!
+
+    await annotate('他第三次展开信纸。', '写出信纸上的字迹')
+    await act(async () => navigate({ kind: 'stage', stage: 'setup' }))
+    await act(async () => useEditorStore.getState().setActiveTab(ch3TabId))
+    await expect.element(dock().getByRole('button', { name: '定位批注 1' })).toHaveTextContent('他第三次展开信纸。')
+
+    const view = activeEditorView()
+    await act(async () => {
+      view.dispatch({ changes: { from: view.state.doc.length, insert: '\n\n守塔人把煤油灯吹灭了。' } })
+    })
+    await annotate('守塔人把煤油灯吹灭了。', '补出风吹门缝的声音')
+    await expect.element(page.getByText('本章批注 · 2')).toBeVisible()
+
+    await act(async () => navigate({ kind: 'stage', stage: 'setup' }))
+    expect(host.querySelector('.stage-ch')).toBeNull()
+
+    await act(async () => useEditorStore.getState().setActiveTab(ch3TabId))
+    await expect.element(dock()).toBeVisible()
+    await expect.element(page.getByText('本章批注 · 2')).toBeVisible()
+    await expect.element(dock().getByRole('button', { name: '定位批注 1' })).toHaveTextContent('他第三次展开信纸。')
+    await expect.element(dock().getByRole('button', { name: '定位批注 2' })).toHaveTextContent('守塔人把煤油灯吹灭了。')
+    await expect.element(dock().getByText('补出风吹门缝的声音')).toBeVisible()
+    expect([...host.querySelectorAll('.cm-editor-annotation')].map(node => node.textContent)).toEqual([
+      '他第三次展开信纸。',
+      '守塔人把煤油灯吹灭了。',
+    ])
+  })
+
+  it('放弃未保存修改切换版本后再切回原稿：旧脏稿批注被清理，绝不错挂到原稿无关句子上', async () => {
+    const v1 = backend.addDraft({
+      status: 'draft',
+      chapterNumber: 3,
+      version: 1,
+      content: '雨从傍晚开始就没有停过。\n\n最后一班列车晚点了十七分钟。',
+    })
+    backend.addDraft({
+      status: 'draft',
+      chapterNumber: 3,
+      version: 2,
+      content: '第二稿从车站钟楼写起。',
+    })
+    await act(async () => { await useDraftStore.getState().loadAllDrafts(SESSION.projectPath, SESSION) })
+    await act(async () => {
+      await openDraftTab(
+        useDraftStore.getState().draftsByChapter[3]!.find(candidate => candidate.id === v1.id)!,
+        '第 3 章',
+        SESSION,
+      )
+    })
+
+    const view = activeEditorView()
+    await act(async () => {
+      view.dispatch({ changes: { from: 0, to: 12, insert: '站台上的挂钟停在十一点半。' } })
+    })
+    await annotate('站台上的挂钟停在十一点半。', '强化时间压迫感')
+    await expect.element(page.getByText('本章批注 · 1')).toBeVisible()
+
+    await act(async () => page.getByRole('button', { name: /本章版本：/ }).click())
+    await act(async () => page.getByRole('menuitemradio', { name: /草稿 v2/ }).click())
+    await act(async () => page.getByRole('dialog', { name: '切换前保存修改？' }).getByRole('button', { name: '放弃修改并切换' }).click())
+    await expect.element(page.getByText('第二稿从车站钟楼写起。')).toBeVisible()
+    await expect.element(dock()).not.toBeInTheDocument()
+
+    await act(async () => page.getByRole('button', { name: /本章版本：/ }).click())
+    await act(async () => page.getByRole('menuitemradio', { name: /草稿 v1/ }).click())
+    await expect.element(page.getByText('雨从傍晚开始就没有停过。')).toBeVisible()
+    await expect.element(dock()).not.toBeInTheDocument()
+    expect(host.querySelectorAll('.cm-editor-annotation')).toHaveLength(0)
+  })
+
+  it('从另一开着审稿侧页的已审稿章切回带未执行批注的已审稿章时，右侧让位显示本章批注栏', async () => {
+    await openChapter(3, { reviewed: true })
+    const ch3TabId = useEditorStore.getState().activeTabId!
+    await annotate('雨从傍晚开始就没有停过。', '放慢起笔节奏')
+    await expect.element(dock()).toBeVisible()
+    await expect.element(reviewSheet()).not.toBeInTheDocument()
+
+    await openChapter(4, { reviewed: true, content: '第四章空站台只有风声。' })
+    await expect.element(reviewSheet()).toBeVisible()
+    await expect.element(dock()).not.toBeInTheDocument()
+
+    await act(async () => useEditorStore.getState().setActiveTab(ch3TabId))
+    await expect.element(dock()).toBeVisible()
+    await expect.element(page.getByText('本章批注 · 1')).toBeVisible()
+    await expect.element(reviewSheet()).not.toBeInTheDocument()
+  })
+
+  it('重新打开定稿章复用既有重开稿（created: false）时保留该重开稿上的未提交批注', async () => {
+    const finalized = backend.addDraft({
+      status: 'finalized',
+      chapterNumber: 3,
+      version: 1,
+      content: ORIGINAL,
+    })
+    const reopened = backend.addDraft({
+      status: 'draft',
+      chapterNumber: 3,
+      version: 2,
+      content: ORIGINAL,
+      ...reopenOf(finalized),
+    })
+    await act(async () => { await useDraftStore.getState().loadAllDrafts(SESSION.projectPath, SESSION) })
+    await act(async () => {
+      await openDraftTab(
+        useDraftStore.getState().draftsByChapter[3]!.find(candidate => candidate.id === reopened.id)!,
+        '第 3 章 v2',
+        SESSION,
+      )
+    })
+    const reopenedTabId = useEditorStore.getState().activeTabId!
+    await annotate('雨从傍晚开始就没有停过。', '重开稿未提交批注')
+    await expect.element(page.getByText('本章批注 · 1')).toBeVisible()
+    await act(async () => useEditorStore.getState().closeTab(reopenedTabId))
+
+    await act(async () => {
+      useDraftStore.setState(state => ({
+        draftsByChapter: {
+          ...state.draftsByChapter,
+          3: state.draftsByChapter[3]!.filter(candidate => candidate.id === finalized.id),
+        },
+      }))
+      await openDraftTab(
+        useDraftStore.getState().draftsByChapter[3]![0]!,
+        '第 3 章',
+        SESSION,
+      )
+    })
+    await act(async () => page.getByRole('button', { name: '重新打开修改' }).click())
+    await act(async () => page.getByRole('dialog', { name: '重新打开第 3 章？' }).getByRole('button', { name: '重新打开' }).click())
+
+    await expect.element(dock()).toBeVisible()
+    await expect.element(page.getByText('本章批注 · 1')).toBeVisible()
+    await expect.element(dock().getByText('重开稿未提交批注')).toBeVisible()
+  })
+
+  it('确认不修改后继续重新勾选 author-waived 条目并填写指导，切页往返后原样保留', async () => {
+    const draft = backend.addDraft({ status: 'draft', chapterNumber: 3 })
+    const review = backend.addReview(draft)
+    backend.state.cycles.set(review.id, {
+      cycleId: `cycle-${review.id}`,
+      reviewId: review.id,
+      revisionStatus: 'not-generated',
+      recheckCount: 0,
+      findings: [
+        { findingId: 'finding-0', reviewItemIndex: 0, category: '前后矛盾', kind: 'objective', status: 'unresolved' },
+        { findingId: 'finding-1', reviewItemIndex: 1, category: '节奏', kind: 'literary', status: 'author-waived' },
+      ],
+    })
+    await act(async () => { await useDraftStore.getState().loadAllDrafts(SESSION.projectPath, SESSION) })
+    await act(async () => {
+      await openDraftTab(
+        useDraftStore.getState().draftsByChapter[3]!.find(candidate => candidate.id === draft.id)!,
+        '第 3 章',
+        SESSION,
+      )
+    })
+    const ch3TabId = useEditorStore.getState().activeTabId!
+    await expect.element(reviewSheet()).toBeVisible()
+    await expect.element(page.getByRole('button', { name: '按 1 项意见修稿' })).toBeVisible()
+
+    await act(async () => reviewSheet().getByRole('button', { name: '不修改此项' }).click())
+    await expect.element(page.getByRole('button', { name: '确认不修改' })).toBeVisible()
+    await act(async () => page.getByRole('button', { name: '确认不修改' }).click())
+    await expect.element(reviewSheet().getByText('清单已确认，保存为新的不可变快照；原始 AI 审稿没有被修改。')).toBeVisible()
+
+    await act(async () => reviewSheet().getByRole('checkbox', { name: /晚点与道歉两句信息重叠/ }).element().closest('label')!.click())
+    await act(async () => reviewSheet().element().querySelector<HTMLElement>('.stage-ch-guidance > summary')!.click())
+    await act(async () => reviewSheet().getByRole('textbox', { name: '总体修稿指导' }).fill('还是把晚点那句删精炼些。'))
+    await expect.element(page.getByRole('button', { name: '按 1 项意见修稿' })).toBeVisible()
+
+    await act(async () => navigate({ kind: 'stage', stage: 'setup' }))
+    expect(host.querySelector('.stage-ch')).toBeNull()
+
+    await act(async () => useEditorStore.getState().setActiveTab(ch3TabId))
+    await expect.element(reviewSheet()).toBeVisible()
+    await expect.element(page.getByRole('button', { name: '按 1 项意见修稿' })).toBeVisible()
+    await expect.element(reviewSheet().getByRole('checkbox', { name: /晚点与道歉两句信息重叠/ })).toBeChecked()
+    await expect.element(reviewSheet().getByRole('textbox', { name: '总体修稿指导' })).toHaveValue('还是把晚点那句删精炼些。')
+  })
+
+  it('confirmChecklist 异步期间的新修改不被完成回调误清，且挂载非当前作品的残留标签不会清空活跃作品暂存', async () => {
+    const draft = backend.addDraft({ status: 'draft', chapterNumber: 3 })
+    const review = backend.addReview(draft)
+    backend.state.cycles.set(review.id, {
+      cycleId: `cycle-${review.id}`,
+      reviewId: review.id,
+      revisionStatus: 'not-generated',
+      recheckCount: 0,
+      findings: [
+        { findingId: 'finding-0', reviewItemIndex: 0, category: '前后矛盾', kind: 'objective', status: 'unresolved' },
+        { findingId: 'finding-1', reviewItemIndex: 1, category: '节奏', kind: 'literary', status: 'author-waived' },
+      ],
+    })
+    let releaseCreate!: () => void
+    const createGate = new Promise<void>(resolve => { releaseCreate = resolve })
+    const answer = backend.invoke.getMockImplementation()!
+    backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:review-create') await createGate
+      return answer(channel, ...args)
+    })
+
+    await act(async () => { await useDraftStore.getState().loadAllDrafts(SESSION.projectPath, SESSION) })
+    await act(async () => {
+      await openDraftTab(
+        useDraftStore.getState().draftsByChapter[3]!.find(candidate => candidate.id === draft.id)!,
+        '第 3 章',
+        SESSION,
+      )
+    })
+    const ch3TabId = useEditorStore.getState().activeTabId!
+    await expect.element(reviewSheet()).toBeVisible()
+
+    await act(async () => reviewSheet().getByRole('button', { name: '不修改此项' }).click())
+    await act(async () => page.getByRole('button', { name: '确认不修改' }).click())
+
+    await act(async () => {
+      reviewSheet().element().querySelector<HTMLElement>('.stage-ch-guidance > summary')!.click()
+    })
+    await act(async () => {
+      await reviewSheet().getByRole('textbox', { name: '总体修稿指导' }).fill('异步确认期间新增的指导。')
+    })
+    await act(async () => { releaseCreate() })
+
+    await act(async () => {
+      useEditorStore.getState().openFile({
+        id: 'foreign-chapter',
+        name: '其他作品章节',
+        type: 'chapter',
+        filePath: 'ai-novel://draft/999',
+        chapterNumber: 1,
+        projectKey: 'C:\\novels\\other-book',
+        content: '其他作品内容',
+      })
+    })
+    await act(async () => useEditorStore.getState().setActiveTab(ch3TabId))
+    await expect.element(reviewSheet()).toBeVisible()
+    await expect.element(reviewSheet().getByRole('textbox', { name: '总体修稿指导' })).toHaveValue('异步确认期间新增的指导。')
   })
 })
