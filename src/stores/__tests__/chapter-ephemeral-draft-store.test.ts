@@ -95,7 +95,6 @@ describe('chapter-ephemeral-draft-store', () => {
       reviewSourceId: 201,
       items: SAMPLE_ITEMS,
       overallGuidance: '保持克制语气',
-      editingChecklist: true,
     })
     store.setInlineAnnotations(target, SAMPLE_ANNOTATIONS, '雨从傍晚开始没停过。\n他第三次展开信纸。')
 
@@ -105,7 +104,6 @@ describe('chapter-ephemeral-draft-store', () => {
       revision: 1,
       items: SAMPLE_ITEMS,
       overallGuidance: '保持克制语气',
-      editingChecklist: true,
     })
     expect('customItems' in (restoredReview ?? {})).toBe(false)
     expect(useChapterEphemeralDraftStore.getState().getReviewDraft(target, 202)).toBeNull()
@@ -115,7 +113,6 @@ describe('chapter-ephemeral-draft-store', () => {
       reviewSourceId: 201,
       items: SAMPLE_ITEMS,
       overallGuidance: '保持克制语气',
-      editingChecklist: true,
     })
     expect(useChapterEphemeralDraftStore.getState().byDraft).toBe(beforeNoopByDraft)
     expect(useChapterEphemeralDraftStore.getState().getReviewDraft(target, 201)).toMatchObject({ revision: 1 })
@@ -124,7 +121,6 @@ describe('chapter-ephemeral-draft-store', () => {
       reviewSourceId: 201,
       items: SAMPLE_ITEMS,
       overallGuidance: '调整后的克制语气',
-      editingChecklist: true,
     })
     expect(useChapterEphemeralDraftStore.getState().getReviewDraft(target, 201)).toMatchObject({
       revision: 2,
@@ -200,7 +196,7 @@ describe('chapter-ephemeral-draft-store', () => {
     store.syncSession(SESSION_A)
     setActiveProjectSessionContext(SESSION_A)
     for (const target of [ch3Draft1, ch3Draft2, ch4Draft1]) {
-      store.setReviewDraft(target, { reviewSourceId: 300, items: SAMPLE_ITEMS, overallGuidance: '指导', editingChecklist: true })
+      store.setReviewDraft(target, { reviewSourceId: 300, items: SAMPLE_ITEMS, overallGuidance: '指导' })
       store.setInlineAnnotations(target, [SAMPLE_ANNOTATIONS[0]!])
     }
 

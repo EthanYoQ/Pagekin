@@ -28,7 +28,6 @@ export interface EphemeralReviewChecklistDraftInput {
   readonly reviewSourceId: number
   readonly items: readonly EphemeralReviewItem[]
   readonly overallGuidance: string
-  readonly editingChecklist: boolean
 }
 
 export interface EphemeralReviewChecklistDraft extends EphemeralReviewChecklistDraftInput {
@@ -234,7 +233,6 @@ function sameReviewDraftContent(
 ): boolean {
   return left.reviewSourceId === right.reviewSourceId
     && left.overallGuidance === right.overallGuidance
-    && left.editingChecklist === right.editingChecklist
     && left.items.length === right.items.length
     && left.items.every((item, index) => sameReviewItem(item, right.items[index]!))
 }
@@ -367,7 +365,6 @@ export const useChapterEphemeralDraftStore = create<ChapterEphemeralDraftState>(
         revision: slot.review.revision,
         items: slot.review.items.map(cloneReviewItem),
         overallGuidance: slot.review.overallGuidance,
-        editingChecklist: slot.review.editingChecklist,
       }
     },
 
@@ -385,7 +382,6 @@ export const useChapterEphemeralDraftStore = create<ChapterEphemeralDraftState>(
           revision: nextReviewRevision,
           items: input.items.map(cloneReviewItem),
           overallGuidance: input.overallGuidance,
-          editingChecklist: input.editingChecklist,
         }
         const preservedAnnotations = sameChapter ? existing?.annotations : undefined
         return updateDraftSlot(byDraft, target.draftId, {

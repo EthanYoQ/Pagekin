@@ -71,6 +71,7 @@ const notificationCallNames = new Set([
 const enhancedCoverageFiles = new Set([
   'src/components/editor/use-chapter-blueprints.ts',
   'src/components/editor/review-checklist.ts',
+  'src/components/editor/review-checklist-model.ts',
   'src/services/project-service.ts',
   'src/services/workflows/architecture-workflow.ts',
 ])

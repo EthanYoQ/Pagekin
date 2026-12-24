@@ -1010,4 +1010,111 @@ describe('审稿修稿意见与未执行行内批注跨页保留（#1413 / #1398
       [...host.querySelectorAll('.cm-editor-annotation')].map(node => node.textContent),
     ).toContain('站台尽头的信号灯亮了。')
   })
+
+  it('章节 A 确认不修改或启动修稿异步挂起期间切到章节 B，释放后绝不覆盖或关闭章节 B 的审稿抽屉', async () => {
+    const draft3 = backend.addDraft({ status: 'draft', chapterNumber: 3 })
+    const review3 = backend.addReview(draft3)
+    backend.state.cycles.set(review3.id, {
+      cycleId: `cycle-${review3.id}`,
+      reviewId: review3.id,
+      revisionStatus: 'not-generated',
+      recheckCount: 0,
+      findings: [
+        { findingId: 'finding-0', reviewItemIndex: 0, category: '前后矛盾', kind: 'objective', status: 'unresolved' },
+        { findingId: 'finding-1', reviewItemIndex: 1, category: '节奏', kind: 'literary', status: 'author-waived' },
+      ],
+    })
+    const draft4 = backend.addDraft({ status: 'draft', chapterNumber: 4, content: '第四章空站台只有风声。' })
+    backend.addReview(draft4)
+
+    let holdCh3WaiverCreate = true
+    let markCh3CreateEntered!: () => void
+    const ch3CreateEntered = new Promise<void>(resolve => { markCh3CreateEntered = resolve })
+    let releaseCh3Create!: () => void
+    const ch3CreateGate = new Promise<void>(resolve => { releaseCh3Create = resolve })
+    let armRevisePhase = false
+    let reviseCreateFinished = false
+    let markCh3ReviseReadEntered!: () => void
+    const ch3ReviseReadEntered = new Promise<void>(resolve => { markCh3ReviseReadEntered = resolve })
+    let releaseCh3ReviseRead!: () => void
+    const ch3ReviseReadGate = new Promise<void>(resolve => { releaseCh3ReviseRead = resolve })
+    const answer = backend.invoke.getMockImplementation()!
+    backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:review-create' && (args[0] as { baseDraftId?: number })?.baseDraftId === draft3.id) {
+        if (holdCh3WaiverCreate) {
+          holdCh3WaiverCreate = false
+          markCh3CreateEntered()
+          await ch3CreateGate
+        }
+        const created = await answer(channel, ...args)
+        if (armRevisePhase) reviseCreateFinished = true
+        return created
+      }
+      if (channel === 'db:draft-get-full' && args[0] === draft3.id && armRevisePhase && reviseCreateFinished) {
+        armRevisePhase = false
+        markCh3ReviseReadEntered()
+        await ch3ReviseReadGate
+      }
+      return answer(channel, ...args)
+    })
+
+    await act(async () => { await useDraftStore.getState().loadAllDrafts(SESSION.projectPath, SESSION) })
+    await act(async () => {
+      await openDraftTab(
+        useDraftStore.getState().draftsByChapter[3]!.find(candidate => candidate.id === draft3.id)!,
+        '第 3 章',
+        SESSION,
+      )
+    })
+    const ch3TabId = useEditorStore.getState().activeTabId!
+    await expect.element(reviewSheet()).toBeVisible()
+
+    await act(async () => reviewSheet().getByRole('button', { name: '不修改此项' }).click())
+    await act(async () => {
+      await page.getByRole('button', { name: '确认不修改' }).click()
+      await ch3CreateEntered
+    })
+
+    await act(async () => {
+      await openDraftTab(
+        useDraftStore.getState().draftsByChapter[4]!.find(candidate => candidate.id === draft4.id)!,
+        '第 4 章',
+        SESSION,
+      )
+    })
+    const ch4TabId = useEditorStore.getState().activeTabId!
+    const ch4ExpectedSheet = { kind: 'review' as const, filePath: `ai-novel://draft/${draft4.id}` }
+    await expect.element(reviewSheet()).toBeVisible()
+    expect(useStageStore.getState().sheet).toEqual(ch4ExpectedSheet)
+
+    await act(async () => {
+      releaseCh3Create()
+      await Promise.resolve()
+    })
+    expect(useStageStore.getState().sheet).toEqual(ch4ExpectedSheet)
+    await expect.element(reviewSheet()).toBeVisible()
+
+    await act(async () => useEditorStore.getState().setActiveTab(ch3TabId))
+    await expect.element(reviewSheet()).toBeVisible()
+    await act(async () => reviewSheet().getByRole('checkbox', { name: /晚点与道歉两句信息重叠/ }).element().closest('label')!.click())
+    await expect.element(page.getByRole('button', { name: '按 1 项意见修稿' })).toBeVisible()
+
+    armRevisePhase = true
+    await act(async () => {
+      await page.getByRole('button', { name: '按 1 项意见修稿' }).click()
+      await ch3ReviseReadEntered
+    })
+    await act(async () => {
+      useEditorStore.getState().setActiveTab(ch4TabId)
+      useStageStore.setState({ sheet: ch4ExpectedSheet })
+    })
+    expect(useStageStore.getState().sheet).toEqual(ch4ExpectedSheet)
+
+    await act(async () => {
+      releaseCh3ReviseRead()
+      await Promise.resolve()
+    })
+    expect(useStageStore.getState().sheet).toEqual(ch4ExpectedSheet)
+    await expect.element(reviewSheet()).toBeVisible()
+  })
 })
