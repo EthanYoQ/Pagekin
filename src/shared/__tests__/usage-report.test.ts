@@ -52,8 +52,35 @@ describe('acceptUsageReport', () => {
     expect(acceptUsageReport(report)).toEqual(report)
   })
 
-  it.each(['stats_enabled', 'model_configured', 'model_connected', 'first_draft', 'first_finalized'])('收下新用户的 %s', name => {
+  it.each([
+    'stats_enabled',
+    'model_configured',
+    'model_connected',
+    'architecture_generated',
+    'blueprint_generated',
+    'first_draft',
+    'first_finalized',
+  ] as const)('收下新用户的 %s', name => {
     const report = { ...step, fields: { ...step.fields, step: name } }
+    expect(acceptUsageReport(report)).toEqual(report)
+  })
+
+  it.each([
+    'credential',
+    'timeout',
+    'unreachable',
+    'proxy',
+    'no_balance',
+    'model_not_found',
+    'address_not_found',
+    'web_page',
+    'rate_limited',
+    'not_enabled',
+    'server_error',
+    'provider',
+    'other',
+  ] as const)('收下首次连接失败的 %s', category => {
+    const report = { ...failure, fields: { ...failure.fields, failure: category } }
     expect(acceptUsageReport(report)).toEqual(report)
   })
 

@@ -32,6 +32,7 @@ const FAILURE_BY_CODE: Readonly<Record<string, ConnectionFailure>> = {
   CONNECTION_INTERRUPTED: 'unreachable',
   CONNECTION_CERTIFICATE_INVALID: 'unreachable',
   CONNECTION_REDIRECTED: 'unreachable',
+  MODEL_ENDPOINT_INVALID: 'address_not_found',
   EMBEDDING_RESPONSE_INVALID: 'provider',
 }
 const FAILURE_BY_NOTE: Readonly<Record<string, ConnectionFailure>> = {
@@ -41,34 +42,44 @@ const FAILURE_BY_NOTE: Readonly<Record<string, ConnectionFailure>> = {
   'error.proxyUnreachable': 'proxy',
   'error.proxyLoginRequired': 'proxy',
   'error.connectionTestKeyRejected': 'credential',
-  'error.connectionTestAddressNotFound': 'provider',
-  'error.connectionTestOllamaNativeUrl': 'provider',
+  'error.connectionTestNoBalance': 'no_balance',
+  'error.connectionTestModelNotFound': 'model_not_found',
+  'error.connectionTestAddressNotFound': 'address_not_found',
+  'error.connectionTestMethodNotAllowed': 'address_not_found',
+  'error.connectionTestOllamaNativeUrl': 'address_not_found',
+  'error.connectionTestWebPage': 'web_page',
+  'error.connectionTestRateLimited': 'rate_limited',
+  'error.connectionTestFreeModelOpenCodeOnly': 'not_enabled',
+  'error.connectionTestNotEnabled': 'not_enabled',
+  'error.connectionTestServerUnavailable': 'server_error',
   'error.connectionTestEmbeddingUnsupported': 'provider',
-  'error.connectionTestWebPage': 'provider',
-  'error.connectionTestMethodNotAllowed': 'provider',
-  'error.connectionTestServerUnavailable': 'provider',
-  'error.connectionTestModelNotFound': 'provider',
-  'error.connectionTestNoBalance': 'provider',
-  'error.connectionTestNotEnabled': 'provider',
-  'error.connectionTestFreeModelOpenCodeOnly': 'provider',
-  'error.connectionTestRateLimited': 'provider',
   'error.connectionTestEmptyReply': 'provider',
+  'error.rerankTestHttpError': 'provider',
   'error.rerankTestInvalidResponse': 'provider',
   'error.modelResponseIncomplete': 'provider',
+}
+const FAILURE_BY_STATUS: Readonly<Record<number, ConnectionFailure>> = {
+  401: 'credential',
+  402: 'no_balance',
+  403: 'credential',
+  404: 'address_not_found',
+  405: 'address_not_found',
+  407: 'proxy',
+  429: 'rate_limited',
 }
 
 export function connectionFailureOf({ code, note }: Pick<WireFailure, 'code' | 'note'>): ConnectionFailure {
   const direct = FAILURE_BY_CODE[code] ?? (note ? FAILURE_BY_NOTE[note.key] : undefined)
   if (direct) return direct
   const status = note?.params && 'status' in note.params ? Number(note.params.status) : undefined
-  if (status === 401 || status === 403) return 'credential'
-  if (status === 407) return 'proxy'
-  if (status !== undefined && Number.isFinite(status)) return 'provider'
-  return 'other'
+  if (status === undefined || !Number.isFinite(status)) return 'other'
+  if (status === 500 || (status >= 502 && status < 600)) return 'server_error'
+  return FAILURE_BY_STATUS[status] ?? 'provider'
 }
 
 const testsGeneration = ({ purposes }: ModelProfile) =>
   purposes.includes('generation') && !purposes.includes('embedding') && !purposes.includes('rerank')
+const ARCHITECTURE_KEYS = ['premise', 'worldbuilding', 'charactersArch', 'synopsis'] as const
 
 const RULES: Rules = {
   'generation:begin': ([request]) => request.operation === 'chapter-draft' && !request.batchId ? [using('usedSingleChapter')] : [],
@@ -88,6 +99,25 @@ const RULES: Rules = {
     if (result.success) return testsGeneration(model) ? [reaching('model_connected')] : []
     return result.failure ? [{ kind: 'connection-failed', failure: connectionFailureOf(result.failure as WireFailure) }] : []
   },
+  'db:project-core-commit-generated': ([request], result) =>
+    !result.success ? [] : ARCHITECTURE_KEYS.some(key => Boolean(request.data[key]?.trim())) ? [WORK_CHANGED, reaching('architecture_generated')] : [WORK_CHANGED],
+  'db:project-core-synopsis-commit': ([request], result) =>
+    !result.success ? [] : request.generationRunHandle && request.synopsis.trim() ? [WORK_CHANGED, reaching('architecture_generated')] : [WORK_CHANGED],
+  'character-proposal:approve': ([request], result) =>
+    result?.batch?.status !== 'approved' ? []
+      : result.batch.source.kind === 'generation'
+        && result.batch.source.inputKind === 'architecture'
+        && (result.appliedGeneratedContent ?? request.selections.some(selection => selection.action !== 'keep-unresolved'))
+        ? [WORK_CHANGED, reaching('architecture_generated')]
+        : [WORK_CHANGED],
+  'db:blueprint-commit-range': ([request], result) =>
+    !result.success ? []
+      : request.generationRunHandle
+        && request.blueprints.length > 0
+        && !(typeof request.operationId === 'string'
+          && (request.operationId.startsWith('import-blueprints-') || request.operationId.startsWith('infer-finalized-blueprints-')))
+        ? [WORK_CHANGED, reaching('blueprint_generated')]
+        : [WORK_CHANGED],
   'generation:commit-draft': () => [reaching('first_draft')],
   'db:draft-create': ([draft], result) => result.success && draft.source === 'write' ? [reaching('first_draft')] : [],
   'finalization:commit': (_args, result) => result.committed ? [WORK_CHANGED, reaching('first_finalized')] : [],

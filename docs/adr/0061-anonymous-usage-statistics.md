@@ -32,6 +32,7 @@
 - **回复怎么处理**：204 作废随机号；410 永久停发，配置里的 `usageStats` 记成 `stopped`，重启和开关都不能恢复，排着队的其余报告不再发；429、5xx、断网、超时和没约定的回复，下次启动原样重发；其他 4xx 丢弃。同一份报告每次启动只试一次，一份一份依次发。每周报告只留最近一份没发出去的；一直开着没重启，过完一周也会发。
 - **设置随周存下**：版本、系统和模型设置记在当周的记录里，升级后才发的上一周仍报当时的版本。
 - **关闭或停止后立刻删除本机文件**，关闭时还会掐断正在发的请求。文件被占用删不掉时，回到窗口或下次启动时再删；是作者自己关闭的，界面照实提示。关了再开不再当新用户。
+- **细化首次连接失败类别并补上架构与蓝图两步，2026-12-24，#1448。** `first_connection_failure` 的 `failure` 在保留 `credential`、`timeout`、`unreachable`、`proxy`、`provider`、`other` 的同时，按 `connectionAdvice` 与 HTTP 状态码细分出 `no_balance`、`model_not_found`、`address_not_found`、`web_page`、`rate_limited`、`not_enabled`、`server_error` 七类，`connectionFailureOf` 先查错误码与说明键再回退到状态码。`newcomer_step` 的 `step` 增加 `architecture_generated` 与 `blueprint_generated`，只在从设定往后 AI 生成架构（前提、世界观、采纳生成的角色架构与生成大纲）或生成章节蓝图成功落库时记一次，作者手改与导入已有原稿反推都不算。「查看详细内容」在参与前列出全部新旧选项。这次只扩充格式 1 的枚举，不升格式版本，按上文规则先部署并核验 Cloudflare Worker 接收端兼容新旧枚举，再合入客户端改动。
 
 ## 测试怎么连
 

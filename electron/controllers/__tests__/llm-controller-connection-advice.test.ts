@@ -72,19 +72,19 @@ afterEach(() => vi.unstubAllGlobals())
 describe('连接测试失败时按原因说明（#1250 F1）', () => {
   it.each([
     ['401', 401, '{"error":"invalid api key"}', KEY_REJECTED, 'credential'],
-    ['402', 402, '{"error":{"message":"Insufficient Balance"}}', NO_BALANCE, 'provider'],
+    ['402', 402, '{"error":{"message":"Insufficient Balance"}}', NO_BALANCE, 'no_balance'],
     ['403', 403, '{"error":"forbidden"}', KEY_REJECTED, 'credential'],
-    ['404 带 model_not_found', 404, '{"error":{"code":"model_not_found"}}', MODEL_NOT_FOUND, 'provider'],
-    ['404 说模型 does not exist', 404, '{"error":{"message":"The model `gpt-9` does not exist"}}', MODEL_NOT_FOUND, 'provider'],
-    ['404 不带', 404, '{"error":"not found"}', ADDRESS_NOT_FOUND, 'provider'],
-    ['405 方法不允许', 405, '{"detail":"Method Not Allowed"}', METHOD_NOT_ALLOWED, 'provider'],
+    ['404 带 model_not_found', 404, '{"error":{"code":"model_not_found"}}', MODEL_NOT_FOUND, 'model_not_found'],
+    ['404 说模型 does not exist', 404, '{"error":{"message":"The model `gpt-9` does not exist"}}', MODEL_NOT_FOUND, 'model_not_found'],
+    ['404 不带', 404, '{"error":"not found"}', ADDRESS_NOT_FOUND, 'address_not_found'],
+    ['405 方法不允许', 405, '{"detail":"Method Not Allowed"}', METHOD_NOT_ALLOWED, 'address_not_found'],
     ['407 代理要认证', 407, '', PROXY_LOGIN, 'proxy'],
-    ['429', 429, '', RATE_LIMITED, 'provider'],
-    ['500 服务商内部故障', 500, '{"error":"internal server error"}', SERVER_UNAVAILABLE, 'provider'],
-    ['502 网关错误', 502, 'Bad Gateway', SERVER_UNAVAILABLE, 'provider'],
-    ['503 服务不可用', 503, 'Service Unavailable', SERVER_UNAVAILABLE, 'provider'],
-    ['504 网关超时', 504, 'Gateway Timeout', SERVER_UNAVAILABLE, 'provider'],
-    ['200 网页', 200, PAGE, WEB_PAGE, 'provider'],
+    ['429', 429, '', RATE_LIMITED, 'rate_limited'],
+    ['500 服务商内部故障', 500, '{"error":"internal server error"}', SERVER_UNAVAILABLE, 'server_error'],
+    ['502 网关错误', 502, 'Bad Gateway', SERVER_UNAVAILABLE, 'server_error'],
+    ['503 服务不可用', 503, 'Service Unavailable', SERVER_UNAVAILABLE, 'server_error'],
+    ['504 网关超时', 504, 'Gateway Timeout', SERVER_UNAVAILABLE, 'server_error'],
+    ['200 网页', 200, PAGE, WEB_PAGE, 'web_page'],
   ])('%s', async (_label, status, body, expected, statistic) => {
     for (const protocol of PROTOCOLS) {
       respondWith(status, body)
@@ -440,7 +440,7 @@ describe('Base URL 误填网页返回 HTTP 200 HTML（#1446）', () => {
       expect(request?.url).toMatch(/^https:\/\/siliconflow\.cn\//u)
       expect(request?.status).toBe(200)
       expect(JSON.stringify(raw)).not.toContain('secret-query-token')
-      expect(connectionFailureOf((raw as unknown as { failure: WireFailure }).failure)).toBe('provider')
+      expect(connectionFailureOf((raw as unknown as { failure: WireFailure }).failure)).toBe('web_page')
     }
   })
 
@@ -455,7 +455,7 @@ describe('Base URL 误填网页返回 HTTP 200 HTML（#1446）', () => {
       expect(shown).toBe(WEB_PAGE)
       expect(request).toMatchObject({ url: expectedUrl, status: 200, body })
       expect(JSON.stringify(raw)).not.toContain('secret-')
-      expect(connectionFailureOf((raw as unknown as { failure: WireFailure }).failure)).toBe('provider')
+      expect(connectionFailureOf((raw as unknown as { failure: WireFailure }).failure)).toBe('web_page')
     }
   })
 

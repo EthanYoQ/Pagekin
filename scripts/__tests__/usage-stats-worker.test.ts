@@ -39,6 +39,10 @@ const step = (reached: UsageReportFields<'newcomer_step'>['step'] = 'model_confi
   formatVersion: 1, kind: 'newcomer_step', id: reportId(),
   fields: { appVersion: '1.5.6', platform: 'windows', step: reached },
 })
+const connectionFailure = (failure: UsageReportFields<'first_connection_failure'>['failure'] = 'credential'): UsageReport => ({
+  formatVersion: 1, kind: 'first_connection_failure', id: reportId(),
+  fields: { appVersion: '1.5.6', platform: 'windows', failure },
+})
 
 describe.each([['源码', sourceWorker], ['打包后的单文件', bundledWorker]])('统计接收端：%s', (_name, worker) => {
   let database: InstanceType<typeof Database>
@@ -94,11 +98,44 @@ describe.each([['源码', sourceWorker], ['打包后的单文件', bundledWorker
     expect(rows()).toMatchObject([{ id: report.id, fields: JSON.stringify(report.fields) }])
   })
 
-  it('收下新用户第一次测通模型的报告', async () => {
-    const report = step('model_connected')
+  it.each([
+    'stats_enabled',
+    'model_configured',
+    'model_connected',
+    'architecture_generated',
+    'blueprint_generated',
+    'first_draft',
+    'first_finalized',
+  ] as const)('收下新用户进度 %s 的报告', reached => {
+    const report = step(reached)
 
-    expect((await send(report)).status).toBe(204)
-    expect(rows()).toMatchObject([{ id: report.id, fields: JSON.stringify(report.fields) }])
+    return send(report).then(response => {
+      expect(response.status).toBe(204)
+      expect(rows()).toMatchObject([{ id: report.id, kind: 'newcomer_step', format_version: 1, fields: JSON.stringify(report.fields) }])
+    })
+  })
+
+  it.each([
+    'credential',
+    'timeout',
+    'unreachable',
+    'proxy',
+    'no_balance',
+    'model_not_found',
+    'address_not_found',
+    'web_page',
+    'rate_limited',
+    'not_enabled',
+    'server_error',
+    'provider',
+    'other',
+  ] as const)('收下首次连接失败 %s 的报告', category => {
+    const report = connectionFailure(category)
+
+    return send(report).then(response => {
+      expect(response.status).toBe(204)
+      expect(rows()).toMatchObject([{ id: report.id, kind: 'first_connection_failure', format_version: 1, fields: JSON.stringify(report.fields) }])
+    })
   })
 
   it('不读请求头和来源信息，不发出任何请求，也不打印', async () => {
@@ -286,10 +323,21 @@ describe('汇总导出', () => {
     expect(find(cells, { ...batch, value: 'true' })).toEqual([10])
   })
 
-  it('新用户进度按保留期内的总数给出', () => {
-    const csv = toCsv(summarize([...times(23, () => step('model_configured')), ...times(12, () => step('model_connected'))]))
+  it('新用户进度与首次连接失败按保留期内的总数给出', () => {
+    const csv = toCsv(summarize([
+      ...times(23, () => step('model_configured')),
+      ...times(12, () => step('model_connected')),
+      ...times(15, () => step('architecture_generated')),
+      ...times(11, () => step('blueprint_generated')),
+      ...times(18, () => connectionFailure('model_not_found')),
+      ...times(10, () => connectionFailure('provider')),
+    ]))
     expect(csv).toContain('all,newcomer_step,retained,step,model_configured,20\n')
     expect(csv).toContain('all,newcomer_step,retained,step,model_connected,10\n')
+    expect(csv).toContain('all,newcomer_step,retained,step,architecture_generated,10\n')
+    expect(csv).toContain('all,newcomer_step,retained,step,blueprint_generated,10\n')
+    expect(csv).toContain('all,first_connection_failure,retained,failure,model_not_found,10\n')
+    expect(csv).toContain('all,first_connection_failure,retained,failure,provider,10\n')
     expect(csv).not.toContain('00000000-')
   })
 })

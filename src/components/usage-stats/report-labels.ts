@@ -52,6 +52,8 @@ export const NEWCOMER_STEP_LABELS: Record<UsageReportFields<'newcomer_step'>['st
   stats_enabled: ['参与', 'Joined', '参加した'],
   model_configured: ['存好第一个生成模型', 'Saved the first generation model', '最初の生成モデルを保存した'],
   model_connected: ['第一次测通生成模型', 'First successful generation model test', '生成モデルの接続テストに初めて成功した'],
+  architecture_generated: ['第一次生成架构', 'Generated the first architecture', '初めて構成を生成した'],
+  blueprint_generated: ['第一次生成蓝图', 'Generated the first blueprints', '初めて章の設計図を生成した'],
   first_draft: ['写出第一章草稿', 'Wrote the first chapter draft', '最初の章の下書きを書いた'],
   first_finalized: ['第一次定稿', 'Finalized the first chapter', '最初の定稿をした'],
 }
@@ -61,6 +63,13 @@ export const CONNECTION_FAILURE_LABELS: Record<UsageReportFields<'first_connecti
   timeout: ['超时', 'Timeout', 'タイムアウト'],
   unreachable: ['连不上', 'Unreachable', '接続できない'],
   proxy: ['代理问题', 'Proxy problem', 'プロキシの問題'],
+  no_balance: ['余额不足', 'Not enough balance', '残高不足'],
+  model_not_found: ['没有这个模型', 'Model not found', 'モデルが見つからない'],
+  address_not_found: ['模型地址不对', 'Wrong model address', 'モデルのアドレスが違う'],
+  web_page: ['地址填成了网页', 'Address opens a web page', 'アドレスがWebページになっている'],
+  rate_limited: ['请求太频繁或限额', 'Rate limit or quota reached', 'リクエスト過多または利用枠の上限'],
+  not_enabled: ['模型未开通或订阅到期', 'Model not enabled or subscription ended', 'モデルが未許可または契約終了'],
+  server_error: ['服务商暂时不可用', 'Provider temporarily unavailable', '提供元が一時的に利用できない'],
   provider: ['模型服务商出错', 'Model provider error', 'モデルの提供元のエラー'],
   other: ['其他', 'Other', 'その他'],
 }

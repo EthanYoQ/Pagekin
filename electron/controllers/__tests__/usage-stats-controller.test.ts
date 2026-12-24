@@ -188,6 +188,23 @@ it('写满特征词的作品从配模型写到定稿，发出的内容里一个�
   })
 })
 
+it('连接测试遇到填错的模型地址时报 address_not_found 且不带任何原地址字符', async () => {
+  launch()
+  expect(await call('usage-stats:choose', true)).toEqual({ success: true })
+  const invalidModel = {
+    id: SECRET, name: SECRET, provider: 'custom', protocol: 'openai', modelName: SECRET, apiKey: SECRET_KEY,
+    baseUrl: SECRET, temperature: 0.7, maxTokens: 4096, purposes: ['generation'],
+  }
+  expect(await call('llm:test-connection', invalidModel)).toMatchObject({ success: false })
+  await vi.waitFor(() => expect(bodies.map(body => JSON.parse(body).kind)).toEqual(['newcomer_step', 'first_connection_failure']), 10_000)
+  for (const body of bodies) {
+    expect(body).not.toContain(SECRET_KEY)
+    for (const character of SECRET) expect(body).not.toContain(character)
+    expect(acceptUsageReport(JSON.parse(body))).toEqual(JSON.parse(body))
+  }
+  expect(JSON.parse(bodies[1]!).fields.failure).toBe('address_not_found')
+})
+
 it('清空过的提示词不算，保存了新的才算', async () => {
   launch()
   await call('usage-stats:choose', true)

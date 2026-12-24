@@ -31,6 +31,7 @@ interface Envelope {
   batch: CharacterProposalBatch
   decision?: ApproveCharacterProposalRequest
   created?: { selectionKey: string; characterId: string }[]
+  appliedGeneratedContent?: boolean
   approvalProof?: { payloadHash: string; receiptHash: string }
   authorEditProof?: { payloadHash: string; receiptHash: string }
 }
@@ -296,7 +297,7 @@ export class CharacterProposalService {
       return structuredClone(envelope.batch)
     }).immediate()
   }
-  approve(request: ApproveCharacterProposalRequest): { batch: CharacterProposalBatch; created: { selectionKey: string; characterId: string }[] } {
+  approve(request: ApproveCharacterProposalRequest): { batch: CharacterProposalBatch; created: { selectionKey: string; characterId: string }[]; appliedGeneratedContent: boolean } {
     if (!request || !nonempty(request.operationId) || request.operationId.length > 256 || !Array.isArray(request.selections)
       || Object.keys(request).some(key => !['proposalBatchId', 'expectedRevision', 'operationId', 'selections', 'relationships', 'edits'].includes(key))) throw new Error('CHARACTER_APPROVAL_INVALID')
     return this.db.transaction(() => {
@@ -322,7 +323,11 @@ export class CharacterProposalService {
       const decision = edits ? { ...request, edits } : request
       if (batch.status === 'approved') {
         if (!isDeepStrictEqual(envelope.decision, decision)) throw new Error('CHARACTER_APPROVAL_NONCE_CONFLICT')
-        return { batch: structuredClone(batch), created: structuredClone(envelope.created ?? []) }
+        return {
+          batch: structuredClone(batch),
+          created: structuredClone(envelope.created ?? []),
+          appliedGeneratedContent: Boolean(envelope.appliedGeneratedContent ?? envelope.created?.length),
+        }
       }
       if (batch.status !== 'pending-approval') throw new Error('CHARACTER_PROPOSAL_CANCELLED')
       if (batch.source.kind !== 'legacy-roster-generation' && !['ready', 'empty'].includes(CharacterRosterRepository.read(this.db).status))
@@ -472,15 +477,20 @@ export class CharacterProposalService {
         })
       }
       refreshCharacterIdentityProjection(this.db)
+      const appliedGeneratedContent = Boolean(
+        identityRequest.creations.length
+        || identityRequest.changes.length
+        || identityRequest.relationships.length,
+      )
       envelope.batch = { ...batch, status: 'approved', revision: finalRevision, approvalOperationId: request.operationId }
-      envelope.decision = structuredClone(decision); envelope.created = receipt.created
+      envelope.decision = structuredClone(decision); envelope.created = receipt.created; envelope.appliedGeneratedContent = appliedGeneratedContent
       if (batch.source.kind === 'legacy-roster-generation') {
         const row = this.db.prepare('SELECT payload_hash,receipt_json FROM character_identity_approvals WHERE operation_id=?').get(request.operationId) as { payload_hash: string; receipt_json: string } | undefined
         if (!row) throw new Error('CHARACTER_PROPOSAL_APPROVAL_INVALID')
         envelope.approvalProof = { payloadHash: row.payload_hash, receiptHash: textHash(row.receipt_json) }
       }
       this.write(envelope)
-      return { batch: structuredClone(envelope.batch), created: structuredClone(receipt.created) }
+      return { batch: structuredClone(envelope.batch), created: structuredClone(receipt.created), appliedGeneratedContent }
     }).immediate()
   }
   identitySnapshot(): CharacterIdentitySnapshot {

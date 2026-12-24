@@ -830,6 +830,7 @@ describe('#1399 bilingual v2 empty detail normalization and main-process proof a
         ],
       })
       expect(rerunApproved.batch.status).toBe('approved')
+      expect(rerunApproved.appliedGeneratedContent).toBe(true)
 
       const linRow = f.db.prepare('SELECT background, appearance, motivation FROM characters WHERE character_id = ?').get(linZhouId) as {
         background: string
@@ -841,6 +842,28 @@ describe('#1399 bilingual v2 empty detail normalization and main-process proof a
       expect(linRow.appearance).toBe('Weathered coat and lantern')
       expect(f.db.prepare('SELECT notes FROM characters WHERE character_id = ?').pluck().get(suWanId))
         .toBe('Keeps the harbor archive ledger')
+
+      const unchangedRun = f.addRun({
+        nonce: 'nonce-3',
+        manifestText: JSON.stringify({ slots }),
+        detailText: JSON.stringify({ entries: rerunEntries }),
+        authorConfig,
+      })
+      const unchangedBatch = service.stage(unchangedRun.source)
+      const unchangedRequest = {
+        proposalBatchId: unchangedBatch.proposalBatchId,
+        expectedRevision: unchangedBatch.revision,
+        operationId: `adopt-unchanged-${writingLanguage}`,
+        selections: [
+          { selectionKey: 'slot-1', action: 'map' as const, characterId: linZhouId },
+          { selectionKey: 'slot-2', action: 'map' as const, characterId: suWanId },
+          { selectionKey: 'slot-3', action: 'map' as const, characterId: guYanId },
+        ],
+      }
+      const unchangedApproved = service.approve(unchangedRequest)
+      expect(unchangedApproved.batch.status).toBe('approved')
+      expect(unchangedApproved.appliedGeneratedContent).toBe(false)
+      expect(service.approve(unchangedRequest).appliedGeneratedContent).toBe(false)
     },
   )
 
