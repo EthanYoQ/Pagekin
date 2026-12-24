@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   deriveWritingSkillDirectoryName,
+  formatWritingSkillFrontmatterScalar,
   inspectInstalledWritingSkill,
   inspectLocalWritingSkill,
   inspectWritingSkillMarkdown,
   isValidWritingSkillDirectoryName,
+  isValidWritingSkillHumanName,
   MAX_WRITING_SKILL_DIRECTORY_NAME_LENGTH,
   MAX_WRITING_SKILL_SLUG_LENGTH,
   parseGitHubWritingSkillUrl,
@@ -625,4 +627,31 @@ describe('Unicode safe segments, directory slug derivation, and full Chinese wri
     expect(result.content).toContain('Fast note.')
     expect(result.content).toContain('括号内编号保留。')
   }, 500)
+
+  it('round-trips quoted frontmatter scalars containing double quotes, single quotes, and backslashes and validates 128-codepoint human names', () => {
+    for (const sample of [
+      'Writer "Voice" (Custom)',
+      "Writer's Voice (Custom)",
+      'Writer\'s "Voice" \\ Draft (Custom)',
+      '金庸武侠："古风"对白（自定义）',
+    ]) {
+      const encoded = formatWritingSkillFrontmatterScalar(sample)
+      const markdown = `---\nname: ${encoded}\ndescription: ${encoded}\n---\nKeep prose concrete.`
+      expect(inspectWritingSkillMarkdown(markdown).metadata).toMatchObject({
+        name: sample,
+        description: sample,
+      })
+      expect(inspectLocalWritingSkill(markdown).metadata).toMatchObject({
+        name: sample,
+        description: sample,
+      })
+    }
+
+    expect(formatWritingSkillFrontmatterScalar('Writer "Voice" (Custom)')).toBe('\'Writer "Voice" (Custom)\'')
+    expect(isValidWritingSkillHumanName('金庸武侠：古风润色')).toBe(true)
+    expect(isValidWritingSkillHumanName('a'.repeat(128))).toBe(true)
+    expect(isValidWritingSkillHumanName('a'.repeat(129))).toBe(false)
+    expect(isValidWritingSkillHumanName('   ')).toBe(false)
+    expect(isValidWritingSkillHumanName('bad\u200bname')).toBe(false)
+  })
 })

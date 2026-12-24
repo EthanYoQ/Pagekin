@@ -155,12 +155,11 @@ export function extractSafeZipEntries(
       if (isDirectory) continue
       throw new SafeZipError('SOURCE_INVALID')
     }
-    if ((isDirectory ? segments.length : segments.length - 1) > options.maxDirectoryDepth) {
-      throw new SafeZipError('FOLDER_TOO_LARGE')
-    }
-
     if (segments[0] === '__MACOSX' || segments.some(segment => segment.startsWith('.'))) {
       continue
+    }
+    if ((isDirectory ? segments.length : segments.length - 1) > options.maxDirectoryDepth) {
+      throw new SafeZipError('FOLDER_TOO_LARGE')
     }
 
     const canonicalRelative = segments.join('/')

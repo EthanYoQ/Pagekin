@@ -262,7 +262,7 @@ export const zhCN = {
   'error.writingSkillLocalSourceInvalid': '所选的本机 Skill 文件或文件夹不可用。',
   'error.writingSkillSourceUnreadable': '无法读取所选的文件或文件夹',
   'error.writingSkillSymlink': 'Skill 中包含符号链接或快捷方式，已拒绝导入',
-  'error.writingSkillMarkdownMissing': '未找到 SKILL.md 或单个 Skill 文本文件。',
+  'error.writingSkillMarkdownMissing': '文件夹需含 SKILL.md，压缩包可放单个文本文件。',
   'error.writingSkillMarkdownInvalid': 'SKILL.md 需为 UTF-8 文本，64 KiB 内。',
   'error.writingSkillFolderTooLarge': '文件夹内文件过多或层级过深（最多 {entries} 项、{depth} 层）',
   'error.writingSkillNameUnsupported': '名称「{name}」不可用，请去掉控制符并限 128 字内。',

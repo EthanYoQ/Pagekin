@@ -1,5 +1,6 @@
 import type { WritingLanguage } from './writing-language'
 import {
+  formatWritingSkillFrontmatterScalar,
   inspectWritingSkillMarkdown,
   type WritingSkillInspection,
   type WritingSkillStage,
@@ -19,9 +20,16 @@ export interface BuiltinSkillMetadata {
 interface BuiltinWritingSkillDefinition {
   metadata: BuiltinSkillMetadata
   displayNameEn: string
+  displayNameJa: string
   descriptionEn: string
+  descriptionJa: string
   stage: WritingSkillStage
   localizedContent: Record<WritingLanguage, string>
+}
+
+export interface BuiltinWritingSkillLocalizedCopy {
+  readonly name: readonly [string, string, string]
+  readonly description: readonly [string, string, string]
 }
 
 const BUILTIN_WRITING_SKILL_DEFINITIONS: readonly BuiltinWritingSkillDefinition[] = [
@@ -33,7 +41,9 @@ const BUILTIN_WRITING_SKILL_DEFINITIONS: readonly BuiltinWritingSkillDefinition[
       version: '1.0.0',
     },
     displayNameEn: 'Long-form Continuity and Scene Progression',
-    descriptionEn: 'Long-form continuity and scene progression',
+    displayNameJa: '長編の連続性と場面展開',
+    descriptionEn: 'Preserves author facts, causal chains, character state, and foreshadowing progress during planning and drafting.',
+    descriptionJa: '計画と執筆で、作者が定めた事実、因果関係、人物の状態、伏線の進み具合を保ちます。',
     stage: 'planning',
     localizedContent: {
       'zh-CN': '以作者已经确认的事实为最高依据。持续核对因果链、角色状态和未回收的叙事线索。每个场景围绕角色的主动选择、选择的代价，以及故事状态发生的具体变化展开。',
@@ -48,7 +58,9 @@ const BUILTIN_WRITING_SKILL_DEFINITIONS: readonly BuiltinWritingSkillDefinition[
       version: '1.1.0',
     },
     displayNameEn: 'Natural Prose Refinement',
-    descriptionEn: 'Natural prose refinement',
+    displayNameJa: '自然な文章への推敲',
+    descriptionEn: 'Reduces formulaic phrasing during revision so actions, sensory details, and sentence rhythm serve the characters and scene.',
+    descriptionJa: '改稿で型どおりの表現を減らし、人物や場面に合った動作、感覚描写、文のリズムに整えます。',
     stage: 'refinement',
     localizedContent: {
       'zh-CN': `# 自然语言润色
@@ -85,7 +97,9 @@ Revise the prose without changing confirmed author facts, explicit revision guid
       version: '1.0.0',
     },
     displayNameEn: 'AI Writing Trace Review',
+    displayNameJa: 'AI執筆痕跡のレビュー',
     descriptionEn: 'Pinpoints 8 common AI writing patterns in the draft with exact quotes and character-grounded rewrite directions.',
+    descriptionJa: '草稿からAI特有の8種の定型表現を具体的な箇所ごと見つけ、人物の語り口に合った書き換えの方向性を示します。',
     stage: 'review',
     localizedContent: {
       'zh-CN': `# AI 写作痕迹审阅
@@ -125,7 +139,9 @@ For every finding, cite the exact **quote** from the draft, name the trace categ
       description: '对指定章节进行全面的质量审阅，包括剧情逻辑、角色一致性、节奏感、伏笔呼应等多个维度。',
     },
     displayNameEn: 'Chapter Review',
+    displayNameJa: '章のレビュー',
     descriptionEn: 'Reviews a chapter for plot logic, character consistency, pacing, foreshadowing, and prose quality.',
+    descriptionJa: '指定した章のプロットの筋道、人物の一貫性、テンポ、伏線のつながりなどを総合的に確認します。',
     stage: 'review',
     localizedContent: {
       'zh-CN': `# 章节审阅
@@ -187,7 +203,9 @@ For each dimension, provide a 1-5 rating, specific evidence from the draft, and 
       description: '针对指定话题进行创意脑暴，生成多个创意方向和灵感。',
     },
     displayNameEn: 'Creative Brainstorming',
+    displayNameJa: 'アイデアの発想',
     descriptionEn: 'Generates multiple creative directions and ideas for a chosen topic.',
+    descriptionJa: '指定したテーマについてブレインストーミングを行い、複数の方向性やアイデアを提案します。',
     stage: 'planning',
     localizedContent: {
       'zh-CN': `# 创意脑暴
@@ -219,7 +237,9 @@ Provide at least five genuinely distinct directions. For each direction, include
       description: '深入分析指定角色的性格、动机、角色弧、人物关系等。',
     },
     displayNameEn: 'Character Analysis',
+    displayNameJa: '人物分析',
     descriptionEn: 'Analyzes a character\'s personality, motivation, arc, and relationships in depth.',
+    descriptionJa: '指定した人物の性格、動機、成長の軌跡、人間関係を掘り下げます。',
     stage: 'planning',
     localizedContent: {
       'zh-CN': `# 角色深度分析
@@ -253,7 +273,9 @@ Analyze the target character strictly from the provided character profiles, stor
       description: '检查小说中的设定一致性和连续性问题，发现矛盾和遗漏。',
     },
     displayNameEn: 'Continuity Check',
+    displayNameJa: '連続性のチェック',
     descriptionEn: 'Checks the novel for continuity and setting inconsistencies, contradictions, and omissions.',
+    descriptionJa: '作品の設定と展開の一貫性を確認し、矛盾や抜けを見つけます。',
     stage: 'review',
     localizedContent: {
       'zh-CN': `# 连续性与一致性检查
@@ -289,7 +311,9 @@ Present findings in a clear table or structured list, labeling each item as crit
       description: '提供专业的写作技巧指导和文笔改善建议。',
     },
     displayNameEn: 'Writing Coach',
+    displayNameJa: '執筆コーチ',
     descriptionEn: 'Provides professional writing guidance and suggestions for improving prose.',
+    descriptionJa: '執筆技法を指導し、文章を磨くための具体的な改善案を示します。',
     stage: 'refinement',
     localizedContent: {
       'zh-CN': `# 写作教练
@@ -334,9 +358,24 @@ function formatBuiltinWritingSkillMarkdown(
   }
   const frontmatter = Object.entries(fields)
     .filter(([, value]) => value !== undefined)
-    .map(([key, value]) => `${key}: ${JSON.stringify(value)}`)
+    .map(([key, value]) => `${key}: ${formatWritingSkillFrontmatterScalar(value!)}`)
     .join('\n')
   return `---\n${frontmatter}\n---\n${definition.localizedContent[language]}`
+}
+
+const BUILTIN_COPY_BY_NAME = new Map<string, BuiltinWritingSkillLocalizedCopy>(
+  BUILTIN_WRITING_SKILL_DEFINITIONS.map(definition => [
+    definition.metadata.name,
+    {
+      name: [definition.metadata.displayName ?? definition.metadata.name, definition.displayNameEn, definition.displayNameJa],
+      description: [definition.metadata.description, definition.descriptionEn, definition.descriptionJa],
+    },
+  ]),
+)
+
+export function getBuiltinWritingSkillCopy(skillIdOrName: string): BuiltinWritingSkillLocalizedCopy | undefined {
+  const key = skillIdOrName.startsWith('builtin:') ? skillIdOrName.slice('builtin:'.length) : skillIdOrName
+  return BUILTIN_COPY_BY_NAME.get(key)
 }
 
 function inspectBuiltinWritingSkill(definition: BuiltinWritingSkillDefinition): WritingSkillInspection {

@@ -1,19 +1,33 @@
 import type { LocalizedText } from '../../i18n/core'
 import type { InterfaceLocale } from '../../i18n/types'
-import { readBuiltinWritingSkill } from '../../shared/builtin-writing-skills'
+import { getBuiltinWritingSkillCopy, readBuiltinWritingSkill } from '../../shared/builtin-writing-skills'
+import type { ProjectSessionContext } from '../../shared/ipc-channels'
 import type { WritingLanguage } from '../../shared/writing-language'
 import {
   canonicalWritingSkillPathKey,
+  formatWritingSkillFrontmatterScalar,
   inspectLocalWritingSkill,
+  isValidWritingSkillDirectoryName,
+  isValidWritingSkillHumanName,
   MAX_WRITING_SKILL_BYTES,
+  MAX_WRITING_SKILL_HUMAN_NAME_LENGTH,
+  WRITING_SKILL_STAGES,
+  writingSkillSupportsLanguage,
   type CustomWritingSkillScope,
+  type LocalWritingSkillInspection,
   type LocalWritingSkillSourceKind,
+  type RemoteWritingSkillInspection,
   type WritingSkillBundledFile,
   type WritingSkillCompatibilityReason,
   type WritingSkillPackageInspection,
   type WritingSkillStage,
 } from '../../shared/writing-skills'
 import type { LoadedSkill } from '../../services/agent/skill-registry'
+import type {
+  BrokenStageBindingDiagnosis,
+  StageBindingDiagnosis,
+} from '../../services/agent/writing-skill-bindings'
+import type { SegmentOption } from '../ui/SegmentedControl'
 
 export const STAGE_COPY: Record<WritingSkillStage, readonly [string, string, string]> = {
   planning: ['设定与规划', 'Planning', '設定と計画'],
@@ -50,45 +64,17 @@ export const REASON_COPY: Record<WritingSkillCompatibilityReason, readonly [stri
   'language-mismatch': ['目标语言与当前作品写作语言不匹配', 'Skill target language does not match the current book writing language', 'スキルの対象言語が現在の作品の執筆言語と一致しません'],
 }
 
-export const BUILTIN_SKILL_COPY: Record<string, { name: readonly [string, string]; description: readonly [string, string] }> = {
-  'builtin:long-form-continuity': {
-    name: ['Long-form Continuity and Scene Progression', '長編の連続性と場面展開'],
-    description: ['Preserves author facts, causal chains, character state, and foreshadowing progress during planning and drafting.', '計画と執筆で、作者が定めた事実、因果関係、人物の状態、伏線の進み具合を保ちます。'],
-  },
-  'builtin:natural-prose-refinement': {
-    name: ['Natural Prose Refinement', '自然な文章への推敲'],
-    description: ['Reduces formulaic phrasing during revision so actions, sensory details, and sentence rhythm serve the characters and scene.', '改稿で型どおりの表現を減らし、人物や場面に合った動作、感覚描写、文のリズムに整えます。'],
-  },
-  'builtin:ai-trace-review': {
-    name: ['AI Writing Trace Review', 'AI執筆痕跡のレビュー'],
-    description: ['Pinpoints 8 common AI writing patterns in the draft with exact quotes and character-grounded rewrite directions.', '草稿からAI特有の8種の定型表現を具体的な箇所ごと見つけ、人物の語り口に合った書き換えの方向性を示します。'],
-  },
-  'builtin:review-chapter': {
-    name: ['Chapter Review', '章のレビュー'],
-    description: ['Reviews a chapter for plot logic, character consistency, pacing, foreshadowing, and prose quality.', '指定した章のプロットの筋道、人物の一貫性、テンポ、伏線のつながりなどを総合的に確認します。'],
-  },
-  'builtin:brainstorm': {
-    name: ['Creative Brainstorming', 'アイデアの発想'],
-    description: ['Generates multiple creative directions and ideas for a chosen topic.', '指定したテーマについてブレインストーミングを行い、複数の方向性やアイデアを提案します。'],
-  },
-  'builtin:character-analysis': {
-    name: ['Character Analysis', '人物分析'],
-    description: ['Analyzes a character\'s personality, motivation, arc, and relationships in depth.', '指定した人物の性格、動機、成長の軌跡、人間関係を掘り下げます。'],
-  },
-  'builtin:continuity-check': {
-    name: ['Continuity Check', '連続性のチェック'],
-    description: ['Checks the novel for continuity and setting inconsistencies, contradictions, and omissions.', '作品の設定と展開の一貫性を確認し、矛盾や抜けを見つけます。'],
-  },
-  'builtin:writing-coach': {
-    name: ['Writing Coach', '執筆コーチ'],
-    description: ['Provides professional writing guidance and suggestions for improving prose.', '執筆技法を指導し、文章を磨くための具体的な改善案を示します。'],
-  },
-}
+export type SkillCandidate =
+  | { origin: 'github'; inspection: RemoteWritingSkillInspection }
+  | { origin: 'local'; inspection: LocalWritingSkillInspection }
+
+export type { BrokenStageBindingDiagnosis, StageBindingDiagnosis }
 
 export type SkillEditorState =
   | {
       readonly kind: 'create'
       readonly scope: CustomWritingSkillScope
+      readonly targetProjectSession: ProjectSessionContext | null
       readonly initialMarkdown: string
       readonly markdown: string
       readonly bundledFiles: readonly WritingSkillBundledFile[]
@@ -97,6 +83,7 @@ export type SkillEditorState =
       readonly kind: 'fork'
       readonly sourceSkillId: string
       readonly scope: CustomWritingSkillScope
+      readonly targetProjectSession: ProjectSessionContext | null
       readonly initialMarkdown: string
       readonly markdown: string
       readonly bundledFiles: readonly WritingSkillBundledFile[]
@@ -133,13 +120,93 @@ export function skillLabel(skill: LoadedSkill): string {
 }
 
 export function localizedSkillLabel(skill: LoadedSkill, text: LocalizedText): string {
-  const copy = BUILTIN_SKILL_COPY[skill.skillId]
-  return copy ? text(skillLabel(skill), copy.name[0], copy.name[1]) : skillLabel(skill)
+  const copy = skill.source === 'builtin' ? getBuiltinWritingSkillCopy(skill.skillId) : undefined
+  return copy ? text(copy.name[0], copy.name[1], copy.name[2]) : skillLabel(skill)
 }
 
 export function localizedSkillDescription(skill: LoadedSkill, text: LocalizedText): string {
-  const copy = BUILTIN_SKILL_COPY[skill.skillId]
-  return copy ? text(skill.metadata.description, copy.description[0], copy.description[1]) : skill.metadata.description
+  const copy = skill.source === 'builtin' ? getBuiltinWritingSkillCopy(skill.skillId) : undefined
+  return copy ? text(copy.description[0], copy.description[1], copy.description[2]) : skill.metadata.description
+}
+
+export function isEditableCustomSkill(
+  skill: LoadedSkill,
+): skill is LoadedSkill & { source: CustomWritingSkillScope } {
+  return skill.source !== 'builtin'
+    && isValidWritingSkillDirectoryName(skill.directoryName)
+    && !skill.writingSkill.reasons.includes('bundle-damaged')
+}
+
+export const canEditWritingSkillInPlace = isEditableCustomSkill
+
+export function installSkillConfirmCopy(name: string, isProjectScope: boolean, text: LocalizedText) {
+  return {
+    title: text('安装写作 Skill', 'Install writing skill', '執筆 Skill をインストール'),
+    message: isProjectScope
+      ? text(
+          `确认把“${name}”安装到当前作品（随项目存档携带）？安装时会重新读取并核对内容。`,
+          `Install “${name}” in the current book (carried with project backups)? Its content will be read again and verified.`,
+          `「${name}」をこの作品（プロジェクトのバックアップに同梱）にインストールしますか？インストール時に内容を再読み込みして照合します。`,
+        )
+      : text(
+          `确认把“${name}”安装到全局写作 Skill 库？安装时会重新读取并核对内容。`,
+          `Install “${name}” in the global writing skill library? Its content will be read again and verified.`,
+          `「${name}」を全体の執筆 Skill ライブラリにインストールしますか？インストール時に内容を再読み込みして照合します。`,
+        ),
+  }
+}
+
+export function removeSkillConfirmCopy(skill: LoadedSkill, isProjectSkill: boolean, text: LocalizedText) {
+  const label = skillLabel(skill)
+  return {
+    title: isProjectSkill
+      ? text('删除项目写作 Skill', 'Delete project writing skill', 'プロジェクトの執筆 Skill を削除')
+      : text('卸载写作 Skill', 'Uninstall writing skill', '執筆 Skill をアンインストール'),
+    message: isProjectSkill
+      ? text(
+          `从当前作品删除“${label}”？当前项目中的绑定也会解除。`,
+          `Delete “${label}” from the current book? Its bindings in the current project will also be removed.`,
+          `この作品から「${label}」を削除しますか？このプロジェクトの割り当ても解除されます。`,
+        )
+      : text(
+          `卸载“${label}”？当前项目中的绑定也会解除。`,
+          `Uninstall “${label}”? Its bindings in the current project will also be removed.`,
+          `「${label}」をアンインストールしますか？このプロジェクトの割り当ても解除されます。`,
+        ),
+  }
+}
+
+export function collectLegacyBoundStages(
+  skillId: string,
+  bindings: Partial<Record<WritingSkillStage, string>>,
+  stageDiagnoses: Record<WritingSkillStage, StageBindingDiagnosis>,
+): Partial<Record<WritingSkillStage, string>> {
+  const legacy: Partial<Record<WritingSkillStage, string>> = {}
+  for (const stage of WRITING_SKILL_STAGES) {
+    const boundId = bindings[stage]
+    const diagnosed = stageDiagnoses[stage]
+    if (
+      boundId
+      && boundId !== skillId
+      && (diagnosed.status === 'valid' || diagnosed.status === 'incompatible')
+      && diagnosed.resolvedViaLegacyFrontmatter
+      && diagnosed.skill.skillId === skillId
+    ) {
+      legacy[stage] = boundId
+    }
+  }
+  return legacy
+}
+
+export function scopeSegmentOptions(
+  text: LocalizedText,
+  hasOpenProject: boolean,
+  disabled = false,
+): readonly SegmentOption<CustomWritingSkillScope>[] {
+  return [
+    { value: 'user', label: text(SCOPE_COPY.user[0], SCOPE_COPY.user[1], SCOPE_COPY.user[2]), disabled },
+    { value: 'project', label: text(SCOPE_COPY.project[0], SCOPE_COPY.project[1], SCOPE_COPY.project[2]), disabled: disabled || !hasOpenProject },
+  ]
 }
 
 export function stageCopy(text: LocalizedText, stage: WritingSkillStage): string {
@@ -152,6 +219,38 @@ export function formatCompatibilityReasons(reasons: readonly WritingSkillCompati
     const copy = REASON_COPY[reason]
     return copy ? text(copy[0], copy[1], copy[2]) : reason
   }).join(text('；', '; ', '、'))
+}
+
+export function stageSelectValue(diagnosis: StageBindingDiagnosis): string {
+  if (diagnosis.status === 'valid') return diagnosis.skill.skillId
+  if (diagnosis.status === 'unbound') return ''
+  return diagnosis.boundId
+}
+
+export function brokenBindingLabel(diagnosis: BrokenStageBindingDiagnosis, text: LocalizedText): string {
+  const name = diagnosis.status === 'incompatible'
+    ? localizedSkillLabel(diagnosis.skill, text)
+    : diagnosis.boundId
+  return text(`${name}（已失效）`, `${name} (Invalid)`, `${name}（無効）`)
+}
+
+export function brokenBindingReason(diagnosis: BrokenStageBindingDiagnosis, text: LocalizedText): string {
+  if (diagnosis.status === 'missing') {
+    return text(
+      `未找到已绑定的 Skill「${diagnosis.boundId}」，可能已被删除或卸载。`,
+      `Bound skill “${diagnosis.boundId}” was not found. It may have been deleted or uninstalled.`,
+      `割り当てられた Skill「${diagnosis.boundId}」が見つかりません。削除またはアンインストールされた可能性があります。`,
+    )
+  }
+  if (diagnosis.status === 'ambiguous') {
+    const directories = diagnosis.candidates.map(candidate => candidate.directoryName).join(text('、', ', ', '、'))
+    return text(
+      `旧绑定「${diagnosis.boundId}」同时匹配到多个目录（${directories}），无法确定使用哪一个。`,
+      `Legacy binding “${diagnosis.boundId}” matches multiple folders (${directories}) and cannot be resolved.`,
+      `旧割り当て「${diagnosis.boundId}」が複数のフォルダー（${directories}）に一致するため特定できません。`,
+    )
+  }
+  return formatCompatibilityReasons(diagnosis.reasons, text)
 }
 
 export function resolvePreferredSkillLanguage(
@@ -170,14 +269,22 @@ export function resolveSkillRawMarkdown(skill: LoadedSkill, preferredLanguage: W
   return skill.rawMarkdown
 }
 
-function formatCustomNameCandidate(baseLabel: string, locale: InterfaceLocale, index: number): string {
+function customNameSuffix(locale: InterfaceLocale, index: number): string {
   if (locale === 'en-US') {
-    return index === 1 ? `${baseLabel} (Custom)` : `${baseLabel} (Custom ${index})`
+    return index === 1 ? ' (Custom)' : ` (Custom ${index})`
   }
   if (locale === 'ja-JP') {
-    return index === 1 ? `${baseLabel}（カスタム）` : `${baseLabel}（カスタム ${index}）`
+    return index === 1 ? '（カスタム）' : `（カスタム ${index}）`
   }
-  return index === 1 ? `${baseLabel}（自定义）` : `${baseLabel}（自定义 ${index}）`
+  return index === 1 ? '（自定义）' : `（自定义 ${index}）`
+}
+
+function formatCustomNameCandidate(baseLabel: string, locale: InterfaceLocale, index: number): string {
+  const suffix = customNameSuffix(locale, index)
+  const sanitized = baseLabel.replace(/[\p{Cc}\p{Cf}\p{Cs}]+/gu, ' ').replace(/\s+/gu, ' ').trim() || 'Skill'
+  const maxBaseCodePoints = Math.max(1, MAX_WRITING_SKILL_HUMAN_NAME_LENGTH - Array.from(suffix).length)
+  const clampedHead = Array.from(sanitized).slice(0, maxBaseCodePoints).join('').trimEnd() || 'Skill'
+  return `${clampedHead}${suffix}`
 }
 
 export function suggestForkSkillName(
@@ -198,18 +305,28 @@ export function suggestForkSkillName(
       if (trimmed) taken.add(canonicalWritingSkillPathKey(trimmed))
     }
   }
-  const trimmedBase = baseLabel.trim() || 'Skill'
   for (let index = 1; ; index++) {
-    const candidate = formatCustomNameCandidate(trimmedBase, locale, index)
+    const candidate = formatCustomNameCandidate(baseLabel, locale, index)
     if (!taken.has(canonicalWritingSkillPathKey(candidate))) {
       return candidate
     }
   }
 }
 
-const NAME_KEY_PATTERN = /^\s*(name|名称)\s*([:：]).*$/iu
-const DISPLAY_NAME_KEY_PATTERN = /^\s*(display_name|display-name|显示名称|标题)\s*[:：].*$/iu
-const DESCRIPTION_KEY_PATTERN = /^\s*(description|描述|简介|说明)\s*([:：]).*$/iu
+const NAME_KEY_PATTERN = /^\s*(name|名称)\s*([:：])\s*(.*?)\s*$/iu
+const DISPLAY_NAME_KEY_PATTERN = /^\s*(display_name|display-name|显示名称|标题)\s*[:：]\s*(.*?)\s*$/iu
+const DESCRIPTION_KEY_PATTERN = /^\s*(description|描述|简介|说明)\s*([:：])\s*(.*?)\s*$/iu
+const LANGUAGE_KEY_PATTERN = /^\s*(language|语言)\s*([:：])\s*(.*?)\s*$/iu
+const BLOCK_SCALAR_HEADER_PATTERN = /^[>|][+-0-9]*(?:\s+#.*)?$/u
+
+function consumeBlockScalarContinuations(lines: readonly string[], startIndex: number, rawValue: string): number {
+  if (!BLOCK_SCALAR_HEADER_PATTERN.test(rawValue.trim())) return startIndex
+  let cursor = startIndex
+  while (cursor + 1 < lines.length && (/^\s+\S/u.test(lines[cursor + 1]) || !lines[cursor + 1].trim())) {
+    cursor++
+  }
+  return cursor
+}
 
 export function buildForkedSkillMarkdown(
   skill: LoadedSkill,
@@ -219,38 +336,62 @@ export function buildForkedSkillMarkdown(
   text: LocalizedText,
 ): string {
   const suggestedName = suggestForkSkillName(localizedSkillLabel(skill, text), existingSkills, locale, text)
+  const encodedName = formatWritingSkillFrontmatterScalar(suggestedName)
   const raw = resolveSkillRawMarkdown(skill, preferredLanguage).replace(/^\uFEFF/u, '')
   const frontmatterMatch = raw.match(/^---\s*\r?\n([\s\S]*?)\r?\n---(\s*(?:\r?\n|$))/)
   if (!frontmatterMatch) {
-    return `---\nname: ${JSON.stringify(suggestedName)}\n---\n\n${raw.trim()}`
+    return `---\nname: ${encodedName}\n---\n\n${raw.trim()}`
   }
 
   const lines = frontmatterMatch[1].split(/\r?\n/)
   const body = raw.slice(frontmatterMatch[0].length).trim()
-  const localizedDescription = skill.source === 'builtin' ? localizedSkillDescription(skill, text) : undefined
+  const builtinCopy = skill.source === 'builtin' ? getBuiltinWritingSkillCopy(skill.skillId) : undefined
+  const targetDescription = builtinCopy
+    ? (preferredLanguage === 'en-US' ? builtinCopy.description[1] : builtinCopy.description[0])
+    : undefined
+  const targetLanguage = skill.source === 'builtin' ? preferredLanguage : undefined
   let replacedName = false
+  let replacedLanguage = false
   const nextLines: string[] = []
 
-  for (const line of lines) {
-    if (DISPLAY_NAME_KEY_PATTERN.test(line)) {
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index]
+    const displayNameMatch = line.match(DISPLAY_NAME_KEY_PATTERN)
+    if (displayNameMatch) {
+      index = consumeBlockScalarContinuations(lines, index, displayNameMatch[2])
       continue
     }
     const nameMatch = line.match(NAME_KEY_PATTERN)
     if (nameMatch) {
       const separator = nameMatch[2] === '：' ? '：' : ': '
-      nextLines.push(`${nameMatch[1]}${separator}${JSON.stringify(suggestedName)}`)
+      nextLines.push(`${nameMatch[1]}${separator}${encodedName}`)
       replacedName = true
+      index = consumeBlockScalarContinuations(lines, index, nameMatch[3])
       continue
     }
-    if (localizedDescription !== undefined && DESCRIPTION_KEY_PATTERN.test(line)) {
-      nextLines.push(`description: ${JSON.stringify(localizedDescription)}`)
+    const descriptionMatch = targetDescription !== undefined ? line.match(DESCRIPTION_KEY_PATTERN) : null
+    if (descriptionMatch && targetDescription !== undefined) {
+      const separator = descriptionMatch[2] === '：' ? '：' : ': '
+      nextLines.push(`${descriptionMatch[1]}${separator}${formatWritingSkillFrontmatterScalar(targetDescription)}`)
+      index = consumeBlockScalarContinuations(lines, index, descriptionMatch[3])
+      continue
+    }
+    const languageMatch = targetLanguage !== undefined ? line.match(LANGUAGE_KEY_PATTERN) : null
+    if (languageMatch && targetLanguage !== undefined) {
+      const separator = languageMatch[2] === '：' ? '：' : ': '
+      nextLines.push(`${languageMatch[1]}${separator}${formatWritingSkillFrontmatterScalar(targetLanguage)}`)
+      replacedLanguage = true
+      index = consumeBlockScalarContinuations(lines, index, languageMatch[3])
       continue
     }
     nextLines.push(line)
   }
 
   if (!replacedName) {
-    nextLines.unshift(`name: ${JSON.stringify(suggestedName)}`)
+    nextLines.unshift(`name: ${encodedName}`)
+  }
+  if (targetLanguage !== undefined && !replacedLanguage) {
+    nextLines.push(`language: ${formatWritingSkillFrontmatterScalar(targetLanguage)}`)
   }
 
   return `---\n${nextLines.join('\n')}\n---\n${body ? `\n${body}` : ''}`
@@ -277,16 +418,11 @@ stage: "drafting"
 以作者已确认的设定与剧情事实为准。通过具体动作、停顿与对话潜台词推进场景，避免空泛概括。`
 }
 
-function isValidHumanReadableSkillName(name: string): boolean {
-  const trimmed = name.trim()
-  return trimmed.length > 0
-    && Array.from(trimmed).length <= 128
-    && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(trimmed)
-}
-
 export interface EvaluatedSkillEditorDraft {
   readonly empty: boolean
   readonly hasNullByte: boolean
+  readonly invalidName: boolean
+  readonly languageMismatch: boolean
   readonly rawUtf8Bytes: number
   readonly effectiveUtf8Bytes: number
   readonly overLimit: boolean
@@ -299,6 +435,7 @@ export function evaluateEditorDraft(
   markdown: string,
   bundledFiles: readonly WritingSkillBundledFile[],
   fallbackDirectoryName?: string,
+  expectedWritingLanguage?: WritingLanguage,
 ): EvaluatedSkillEditorDraft {
   const empty = !markdown.trim()
   const hasNullByte = markdown.includes('\0')
@@ -310,16 +447,22 @@ export function evaluateEditorDraft(
   const rawUtf8Bytes = UTF8_ENCODER.encode(markdown).byteLength
   const effectiveUtf8Bytes = Math.max(rawUtf8Bytes, inspection.utf8Bytes)
   const overLimit = effectiveUtf8Bytes > MAX_WRITING_SKILL_BYTES
-  const validName = isValidHumanReadableSkillName(inspection.metadata.name)
+  const validName = isValidWritingSkillHumanName(inspection.metadata.name)
+  const invalidName = !empty && !validName
+  const languageMismatch = !empty
+    && expectedWritingLanguage !== undefined
+    && !writingSkillSupportsLanguage(inspection.metadata.language, expectedWritingLanguage)
   const reasonSet = new Set<WritingSkillCompatibilityReason>(inspection.reasons)
   if (overLimit) reasonSet.add('content-too-large')
-  if (!empty && !validName) reasonSet.add('invalid-directory-name')
+  if (languageMismatch) reasonSet.add('language-mismatch')
   const reasons = [...reasonSet]
   const canSave = !empty && !hasNullByte && !overLimit && validName && inspection.compatible
 
   return {
     empty,
     hasNullByte,
+    invalidName,
+    languageMismatch,
     rawUtf8Bytes,
     effectiveUtf8Bytes,
     overLimit,

@@ -2,18 +2,9 @@
   border: 1px dashed var(--rule-strong);
   border-radius: var(--radius-lg);
   background-color: var(--paper);
-  cursor: pointer;
   transition:
     background-color var(--dur-fast) var(--ease),
-    border-color var(--dur-fast) var(--ease),
-    box-shadow var(--dur-fast) var(--ease);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .skill-dropzone:hover:not([data-disabled="true"], [data-drag-over="true"]) {
-    background-color: var(--surface);
-    border-color: var(--edge);
-  }
+    border-color var(--dur-fast) var(--ease);
 }
 
 .skill-dropzone[data-drag-over="true"] {
@@ -25,30 +16,11 @@
 .skill-dropzone[data-disabled="true"] {
   background-color: var(--wash);
   border-color: var(--rule);
-  cursor: not-allowed;
-}
-
-.skill-scope-item {
-  transition:
-    background-color var(--dur-fast) var(--ease),
-    color var(--dur-fast) var(--ease),
-    box-shadow var(--dur-fast) var(--ease);
-}
-
-.skill-scope-item:disabled {
-  color: var(--ink-3);
-  cursor: not-allowed;
 }
 
 .skill-dialog {
   width: min(680px, calc(100vw - 48px));
   max-height: calc(100vh - 72px);
-  background: var(--layer);
-  animation: skill-dialog-enter var(--dur) var(--ease);
-}
-
-.skill-dialog[data-state="closed"] {
-  animation: skill-dialog-exit var(--dur-fast) var(--ease) forwards;
 }
 
 .skill-editor-textarea {
@@ -56,7 +28,7 @@
   height: auto;
   min-height: 260px;
   padding: var(--s-3);
-  font: 400 var(--fs-12)/1.65 var(--font-mono);
+  font: 400 var(--fs-12)/1.65 var(--font-ui);
   resize: vertical;
 }
 
@@ -69,39 +41,13 @@
   border-radius: var(--radius-control);
   background: var(--sunken);
   color: var(--ink);
-  font: 400 var(--fs-12)/1.65 var(--font-mono);
+  font: 400 var(--fs-12)/1.65 var(--font-ui);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-@keyframes skill-dialog-enter {
-  from {
-    opacity: 0;
-    transform: translate(-50%, calc(-50% + 6px)) scale(.985);
-  }
-  to {
-    opacity: 1;
-    transform: translate(-50%, -50%) scale(1);
-  }
-}
-
-@keyframes skill-dialog-exit {
-  from {
-    opacity: 1;
-    transform: translate(-50%, -50%) scale(1);
-  }
-  to {
-    opacity: 0;
-    transform: translate(-50%, calc(-50% + 4px)) scale(.99);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .skill-dropzone,
-  .skill-scope-item,
-  .skill-dialog,
-  .skill-dialog[data-state="closed"] {
-    animation: none;
+  .skill-dropzone {
     transition: none;
   }
 }

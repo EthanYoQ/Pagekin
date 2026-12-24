@@ -262,7 +262,7 @@ export const jaJP = {
   'error.writingSkillLocalSourceInvalid': '選択したローカルの Skill ファイルまたはフォルダーは使えません。',
   'error.writingSkillSourceUnreadable': '選んだファイルまたはフォルダーを読み込めません',
   'error.writingSkillSymlink': 'Skill にシンボリックリンクまたはショートカットが含まれているため、インポートしませんでした',
-  'error.writingSkillMarkdownMissing': 'フォルダーまたはアーカイブに SKILL.md や単一の Skill テキストファイルがありません。',
+  'error.writingSkillMarkdownMissing': 'フォルダー直下に SKILL.md が必要です。ZIP には単一のテキストファイルを入れられます。',
   'error.writingSkillMarkdownInvalid': 'SKILL.md は 64 KiB 以下の UTF-8 テキストにしてください。',
   'error.writingSkillFolderTooLarge': 'フォルダー内の項目が多すぎるか、階層が深すぎます（最大 {entries} 項目、{depth} 階層）',
   'error.writingSkillNameUnsupported': '名前「{name}」は使えません。制御文字を除き、128文字以内にしてください。',

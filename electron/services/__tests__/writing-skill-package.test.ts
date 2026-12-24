@@ -202,6 +202,9 @@ describe('loadLocalWritingSkill for .txt, .zip, and Chinese bundle manifests', (
     }))
     fs.writeFileSync(gitRepoZip, buildZipArchive([
       ...gitEntries,
+      { name: '武侠仓库/.git/logs/refs/remotes/origin/feat/wuxia/deep-branch/', method: 0, data: '' },
+      { name: '武侠仓库/.git/logs/refs/remotes/origin/feat/wuxia/deep-branch/history', method: 0, data: 'reflog' },
+      { name: '__MACOSX/武侠仓库/a/b/c/d/e/f/._SKILL.md', method: 0, data: 'appledouble' },
       { name: '武侠仓库/references/', method: 0, data: '' },
       { name: '武侠仓库/SKILL.md', data: '---\n名称：武侠仓库\n---\n遵循 references/武侠词表.md。' },
       { name: '武侠仓库/references/武侠词表.md', data: '招式干脆。' },

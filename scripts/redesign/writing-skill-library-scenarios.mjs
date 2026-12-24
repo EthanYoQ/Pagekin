@@ -133,6 +133,8 @@ export const WRITING_SKILL_LIBRARY_SCENARIOS = {
       await textarea.waitFor({ state: 'visible' })
       const editorMarkdown = await textarea.inputValue()
       assert.ok(editorMarkdown.includes('AI 写作痕迹审阅（自定义）'), '派生编辑器自动生成不重名自定义名称')
+      assert.ok(editorMarkdown.includes('language: "zh-CN"'), '派生内置 Skill 按实际单语正文写入 language: "zh-CN"')
+      await editor.getByText('语言: zh-CN', { exact: true }).waitFor({ state: 'visible' })
       const expectedCounter = expectedByteBudget(editorMarkdown)
       await editor.getByText(expectedCounter, { exact: true }).waitFor({ state: 'visible' })
       assert.deepEqual(await contrastFailures(page, SKILL_CONTRAST), [], '在线编辑弹窗对比度应满足纸墨标准')

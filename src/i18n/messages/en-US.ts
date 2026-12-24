@@ -260,7 +260,7 @@ export const enUS = {
   'error.writingSkillLocalSourceInvalid': 'The selected local skill file or folder cannot be used.',
   'error.writingSkillSourceUnreadable': 'The selected file or folder cannot be read',
   'error.writingSkillSymlink': 'The skill contains a symbolic link or junction and was rejected',
-  'error.writingSkillMarkdownMissing': 'The folder or archive has no SKILL.md or single skill text file.',
+  'error.writingSkillMarkdownMissing': 'Folders require a root SKILL.md; ZIP archives may contain a single skill text file.',
   'error.writingSkillMarkdownInvalid': 'SKILL.md must be UTF-8 text of 64 KiB or less.',
   'error.writingSkillFolderTooLarge': 'The folder has too many entries or levels (up to {entries} entries, {depth} levels)',
   'error.writingSkillNameUnsupported': 'The name “{name}” can’t be used. Remove control characters and keep it within 128 characters.',

@@ -100,6 +100,7 @@ export interface WritingSkillBundleManifestEntry {
 
 export const MAX_WRITING_SKILL_BYTES = 64 * 1024
 export const MAX_WRITING_SKILL_SLUG_LENGTH = 80
+export const MAX_WRITING_SKILL_HUMAN_NAME_LENGTH = 128
 export const MAX_WRITING_SKILL_DIRECTORY_NAME_LENGTH = 128
 export const MAX_WRITING_SKILL_SEGMENT_UTF16_UNITS = 128
 export const MAX_WRITING_SKILL_SEGMENT_UTF8_BYTES = 200
@@ -239,6 +240,21 @@ function passesSafeSegmentChecks(
 
 export function isValidWritingSkillDirectoryName(name: string): boolean {
   return passesSafeSegmentChecks(name, false, true)
+}
+
+export function isValidWritingSkillHumanName(name: string): boolean {
+  if (typeof name !== 'string') return false
+  const trimmed = name.trim()
+  return trimmed.length > 0
+    && Array.from(trimmed).length <= MAX_WRITING_SKILL_HUMAN_NAME_LENGTH
+    && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(trimmed)
+}
+
+export function formatWritingSkillFrontmatterScalar(value: string): string {
+  const cleaned = value.replace(/\r?\n/gu, ' ').trim()
+  if (!cleaned.includes('"') && !cleaned.includes('\\')) return `"${cleaned}"`
+  if (!cleaned.includes("'")) return `'${cleaned}'`
+  return `"${cleaned.replace(/\\/gu, '\\\\').replace(/"/gu, '\\"')}"`
 }
 
 export function isValidWritingSkillPathSegment(segment: string): boolean {
@@ -389,11 +405,12 @@ export function resolveUniqueLegacyFrontmatterMatch<T>(
 
 function unquote(value: string): string {
   const trimmed = value.trim()
-  if (
-    trimmed.length >= 2
-    && ((trimmed.startsWith('"') && trimmed.endsWith('"'))
-      || (trimmed.startsWith("'") && trimmed.endsWith("'")))
-  ) return trimmed.slice(1, -1)
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed.slice(1, -1).replace(/\\(["\\])/gu, '$1')
+  }
+  if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    return trimmed.slice(1, -1)
+  }
   return trimmed
 }
 
@@ -445,7 +462,7 @@ function parseFrontmatter(raw: string, blockScalars: boolean): { fields: Record<
     const aliased = Object.hasOwn(FRONTMATTER_KEY_ALIASES, rawKey) ? FRONTMATTER_KEY_ALIASES[rawKey] : undefined
     if (separator === '：' && !aliased) continue
     const key = aliased ?? rawKey
-    const blockStyle = blockScalars ? field[3].match(/^([>|])[+-]?$/)?.[1] : undefined
+    const blockStyle = blockScalars ? field[3].match(/^([>|])[+-0-9]*(?:\s+#.*)?$/u)?.[1] : undefined
     if (!blockStyle) {
       fields[key] = unquote(field[3])
       continue

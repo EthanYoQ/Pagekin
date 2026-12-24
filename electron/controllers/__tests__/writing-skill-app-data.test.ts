@@ -369,7 +369,7 @@ describe('writing skill app-data boundary', () => {
 
   it.each([
     ['an oversized SKILL.md', { 'SKILL.md': `---\nname: huge\n---\n${'x'.repeat(65 * 1024)}` }, /64 KiB/u],
-    ['a folder without SKILL.md', { 'README.md': 'not a skill' }, /no SKILL\.md/u],
+    ['a folder without SKILL.md', { 'README.md': 'not a skill' }, /Folders require a root SKILL\.md/u],
   ])('rejects %s before anything is written', async (_label, files, message) => {
     const picked = await pickLocal('folder', writeLocalSkill('bad', files))
     expect(picked).toMatchObject({ success: false, error: expect.stringMatching(message) })

@@ -65,6 +65,9 @@ export type WritingSkillBindingEvaluation =
       readonly resolvedViaLegacyFrontmatter: boolean
     }
 
+export type StageBindingDiagnosis = { readonly status: 'unbound' } | WritingSkillBindingEvaluation
+export type BrokenStageBindingDiagnosis = Exclude<StageBindingDiagnosis, { status: 'unbound' | 'valid' }>
+
 const EMPTY_BINDINGS: WritingSkillBindingFile = { version: 1, bindings: {} }
 
 function bindingPath(projectPath: string): string {
@@ -156,6 +159,38 @@ export function evaluateWritingSkillBinding(
     skill,
     resolvedViaLegacyFrontmatter,
   }
+}
+
+export function diagnoseStageBinding(
+  boundId: string | undefined,
+  writingLanguage: WritingLanguage,
+  skills: readonly LoadedSkill[],
+): StageBindingDiagnosis {
+  if (!boundId) return { status: 'unbound' }
+  const evaluation = evaluateWritingSkillBinding(boundId, writingLanguage, skills)
+  if (evaluation.status !== 'missing') return evaluation
+  const parsed = parseWritingSkillId(boundId)
+  if (parsed && parsed.source !== 'builtin') {
+    const invalidDirectoryMatches = skills.filter(
+      candidate => candidate.source === parsed.source
+        && !isValidWritingSkillDirectoryName(candidate.directoryName)
+        && candidate.metadata.name === parsed.name,
+    )
+    if (invalidDirectoryMatches.length === 1) {
+      const skill = invalidDirectoryMatches[0]
+      return {
+        status: 'incompatible',
+        boundId,
+        skill,
+        reasons: writingSkillCompatibilityReasons(skill, writingLanguage),
+        resolvedViaLegacyFrontmatter: true,
+      }
+    }
+    if (invalidDirectoryMatches.length > 1) {
+      return { status: 'ambiguous', boundId, candidates: invalidDirectoryMatches }
+    }
+  }
+  return evaluation
 }
 
 function parseBindings(value: unknown): WritingSkillBindingFile {
@@ -283,6 +318,40 @@ export async function saveWritingSkillBinding(
     const failure = resultFailure(result)
     throw failure ? authorError(currentInterfaceLocale(), failure) : new Error('Could not save writing skill bindings')
   }
+}
+
+export async function migrateLegacyStageBindings(
+  projectSession: ProjectSessionContext,
+  legacyBoundByStage: Partial<Record<WritingSkillStage, string>>,
+  canonicalSkillId: string,
+): Promise<Partial<Record<WritingSkillStage, string>> | null> {
+  if (!isValidWritingSkillId(canonicalSkillId)) return null
+  const stages = WRITING_SKILL_STAGES.filter(stage => Boolean(legacyBoundByStage[stage]))
+  if (stages.length === 0) return null
+  const current = await loadWritingSkillBindings(projectSession)
+  const liveSession = projectSessionContextFromProject(useProjectStore.getState().currentProject)
+  if (!sameProjectSessionContext(projectSession, liveSession)) return null
+  const bindings = { ...current.bindings }
+  let changed = false
+  for (const stage of stages) {
+    if (bindings[stage] === legacyBoundByStage[stage] && bindings[stage] !== canonicalSkillId) {
+      bindings[stage] = canonicalSkillId
+      changed = true
+    }
+  }
+  if (!changed) return bindings
+  const result = await ipc.invokeWithProjectSession(
+    projectSession,
+    'fs:write-file',
+    bindingPath(projectSession.projectPath),
+    `${JSON.stringify({ version: 1, bindings }, null, 2)}\n`,
+    projectSession.projectPath,
+  )
+  if (!result.success) {
+    const failure = resultFailure(result)
+    throw failure ? authorError(currentInterfaceLocale(), failure) : new Error('Could not save writing skill bindings')
+  }
+  return bindings
 }
 
 export async function freezeWritingSkill(

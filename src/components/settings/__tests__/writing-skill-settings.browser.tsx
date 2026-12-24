@@ -543,6 +543,8 @@ describe('writing skill settings', () => {
     await expect.element(textarea).toBeVisible()
     const forkedValue = (textarea.element() as HTMLTextAreaElement).value
     expect(forkedValue).toContain('Natural Prose Refinement (Custom)')
+    expect(forkedValue).toContain('language: "zh-CN"')
+    expect(forkedValue).not.toContain('language: "bilingual"')
     await expect.element(editor.getByText(/\/ 64 KiB/u)).toBeVisible()
 
     await act(async () => {
@@ -642,6 +644,10 @@ describe('writing skill settings', () => {
     await expect.element(editor.getByText(/Retained reference files:\s*references\/voice\.md/u)).toBeVisible()
     const textarea = editor.getByLabelText('SKILL.md content')
     await act(async () => {
+      await textarea.fill('---\nname: bundled-voice\ndescription: Updated voice bundle\n---\nNo bundled file cited now.')
+    })
+    await expect.element(editor.getByText(/Unreferenced in SKILL\.md and dropped on save:\s*references\/voice\.md/u)).toBeVisible()
+    await act(async () => {
       await textarea.fill('---\nname: bundled-voice\ndescription: Updated voice bundle\n---\nFollow references/voice.md closely.')
       await editor.getByRole('button', { name: 'Save skill' }).click()
     })
@@ -652,10 +658,11 @@ describe('writing skill settings', () => {
         scope: 'user',
         overwrite: true,
         directoryName: 'bundled-voice',
-        bundledFiles: [{ path: 'references/voice.md', content: 'Close third person.' }],
         markdown: expect.stringContaining('Follow references/voice.md closely.'),
       }),
     ))
+    const savedOverwritePayload = invoke.mock.calls.find(([channel]) => channel === 'skills:save-custom')?.[1] as { bundledFiles?: unknown } | undefined
+    expect(savedOverwritePayload?.bundledFiles).toBeUndefined()
     expect(persistedBindings.drafting).toBe('user:bundled-voice')
 
     await act(async () => page.getByRole('button', { name: 'Delete book-audit' }).click())
@@ -675,5 +682,236 @@ describe('writing skill settings', () => {
     ))
     expect(persistedBindings.review).toBeUndefined()
     expect(persistedBindings.drafting).toBe('user:bundled-voice')
+  })
+
+  it('forbids in-place editing on a damaged bundle while still allowing viewing and uninstalling', async () => {
+    await act(async () => root?.unmount())
+    invoke.mockImplementation(async (channel: string) => channel === 'skills:list-user'
+      ? [{
+          name: 'damaged-voice',
+          baseDir: 'managed://skills/damaged-voice',
+          filePath: 'managed://skills/damaged-voice/SKILL.md',
+          content: '---\nname: damaged-voice\ndescription: Damaged bundle\n---\nFollow references/voice.md.',
+          bundle: { status: 'damaged' },
+        }]
+      : ipcResult(channel))
+    root = createRoot(container!)
+    await act(async () => root?.render(<SkillSettings />))
+    await vi.waitFor(() => expect(container?.querySelector('button[aria-label="Uninstall damaged-voice"]')).not.toBeNull())
+
+    expect(container?.querySelector('button[aria-label="Edit damaged-voice"]')).toBeNull()
+    await act(async () => page.getByRole('button', { name: 'View damaged-voice' }).click())
+    const viewer = page.getByRole('dialog')
+    await expect.element(viewer).toBeVisible()
+    expect(viewer.getByRole('button', { name: 'Edit…', exact: true }).query()).toBeNull()
+  })
+
+  it('hides stale project skills immediately when switching books, closes project viewer, and blocks cross-book overwrite', async () => {
+    await act(async () => root?.unmount())
+    let resolveBookBList: (entries: unknown[]) => void = () => {}
+    invoke.mockClear()
+    invoke.mockImplementation(async (channel: string, projectPath?: string) => {
+      if (channel === 'skills:list-project') {
+        if (projectPath === 'C:/novels/skill-project') {
+          return [{
+            name: 'book-a-rule',
+            baseDir: 'C:/novels/skill-project/.ai-novel/skills/book-a-rule',
+            filePath: 'C:/novels/skill-project/.ai-novel/skills/book-a-rule/SKILL.md',
+            content: '---\nname: book-a-rule\ndescription: Only for book A\n---\nKeep book A tone.',
+            bundle: { status: 'intact', files: [] },
+          }]
+        }
+        return new Promise(resolve => { resolveBookBList = resolve })
+      }
+      return ipcResult(channel)
+    })
+
+    root = createRoot(container!)
+    try {
+      await act(async () => root?.render(<SkillSettings />))
+      await vi.waitFor(() => expect(container?.querySelector('button[aria-label="Edit book-a-rule"]')).not.toBeNull())
+
+      await act(async () => page.getByRole('button', { name: 'Edit book-a-rule', exact: true }).click())
+      const editor = page.getByRole('dialog')
+      const textarea = editor.getByLabelText('SKILL.md content')
+      await act(async () => {
+        await textarea.fill('---\nname: book-a-rule\ndescription: Dirty edit\n---\nEdited while switching books.')
+      })
+
+      await act(async () => useProjectStore.setState({
+        currentProject: {
+          id: 'book-b',
+          name: 'Book B',
+          path: 'C:/novels/book-b',
+          sessionLease: 'book-b-lease',
+          novelConfig: {},
+        } as never,
+      }))
+
+      expect(container?.querySelector('button[aria-label="Delete book-a-rule"]')).toBeNull()
+      expect(container?.querySelector('option[value="project:book-a-rule"]')).toBeNull()
+
+      await act(async () => editor.getByRole('button', { name: 'Save skill' }).click())
+      expect(invoke).not.toHaveBeenCalledWith('skills:save-custom', expect.anything())
+      await expect.element(editor.getByText(/open book changed/iu)).toBeVisible()
+    } finally {
+      resolveBookBList([])
+    }
+  })
+
+  it('closes the editor when saveCustomWritingSkill succeeds even if reload throws on a corrupted binding file', async () => {
+    const bindingFile = 'C:/novels/skill-project/.ai-novel/writing-skills.json'
+    let failBindingsAfterSave = false
+    invoke.mockImplementation(async (channel: string, target?: string) => {
+      if (channel === 'skills:save-custom') {
+        failBindingsAfterSave = true
+        return {
+          success: true,
+          skill: {
+            name: 'Custom Writing Guide',
+            directoryName: 'Custom Writing Guide',
+            skillId: 'user:Custom Writing Guide',
+            source: 'user',
+            language: 'zh-CN',
+            compatible: true,
+            utf8Bytes: 120,
+          },
+        }
+      }
+      if (channel === 'fs:check-exists' && target === bindingFile) return failBindingsAfterSave
+      if (channel === 'fs:read-file' && target === bindingFile && failBindingsAfterSave) {
+        return { success: true, content: '{not-valid-json' }
+      }
+      return ipcResult(channel)
+    })
+
+    await act(async () => page.getByRole('button', { name: 'New skill…' }).click())
+    const editor = page.getByRole('dialog')
+    await expect.element(editor).toBeVisible()
+    await act(async () => editor.getByRole('button', { name: 'Save skill' }).click())
+
+    await vi.waitFor(() => expect(page.getByRole('dialog').query()).toBeNull())
+    expect(invoke.mock.calls.filter(([channel]) => channel === 'skills:save-custom')).toHaveLength(1)
+    await expect.element(page.getByRole('alert')).toHaveTextContent(/binding file is damaged|refresh/iu)
+  })
+
+  it('syncs cleared bindings in the UI when project deletion fails and tolerates a corrupted binding file during uninstall', async () => {
+    await act(async () => root?.unmount())
+    const bindingFile = 'C:/novels/skill-project/.ai-novel/writing-skills.json'
+    let persistedContent = JSON.stringify({ version: 1, bindings: { review: 'project:book-audit' } })
+    invoke.mockClear()
+    invoke.mockImplementation(async (channel: string, target?: string, content?: string) => {
+      if (channel === 'skills:list-user') {
+        return [{
+          name: 'user-voice',
+          baseDir: 'managed://skills/user-voice',
+          filePath: 'managed://skills/user-voice/SKILL.md',
+          content: '---\nname: user-voice\ndescription: User voice\n---\nKeep voice steady.',
+        }]
+      }
+      if (channel === 'skills:list-project') {
+        return [{
+          name: 'book-audit',
+          baseDir: 'C:/novels/skill-project/.ai-novel/skills/book-audit',
+          filePath: 'C:/novels/skill-project/.ai-novel/skills/book-audit/SKILL.md',
+          content: '---\nname: book-audit\ndescription: Project review rule\nstage: review\n---\nCheck chapter hooks.',
+          bundle: { status: 'intact', files: [] },
+        }]
+      }
+      if (channel === 'fs:check-exists') return target === bindingFile
+      if (channel === 'fs:read-file' && target === bindingFile) {
+        return { success: true, content: persistedContent }
+      }
+      if (channel === 'fs:write-file' && target === bindingFile && typeof content === 'string') {
+        persistedContent = content
+        return { success: true }
+      }
+      if (channel === 'skills:uninstall-project') {
+        return { success: false, failure: { code: 'WRITING_SKILL_REJECTED', note: { key: 'error.writingSkillWriteFailed' } } }
+      }
+      if (channel === 'skills:uninstall-user') return { success: true }
+      return ipcResult(channel)
+    })
+
+    root = createRoot(container!)
+    await act(async () => root?.render(<SkillSettings />))
+    const reviewSelect = () => container!.querySelector<HTMLSelectElement>('select[aria-label="AI review skill"]')!
+    await vi.waitFor(() => expect(reviewSelect().value).toBe('project:book-audit'))
+
+    await act(async () => page.getByRole('button', { name: 'Delete book-audit' }).click())
+    await act(async () => page.getByRole('dialog').getByRole('button', { name: 'Confirm' }).click())
+
+    await vi.waitFor(() => expect(reviewSelect().value).toBe(''))
+    await expect.element(page.getByRole('alert')).toBeVisible()
+
+    persistedContent = '{corrupted-json'
+    await act(async () => page.getByRole('button', { name: 'Uninstall user-voice' }).click())
+    await act(async () => page.getByRole('dialog').getByRole('button', { name: 'Confirm' }).click())
+
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('skills:uninstall-user', 'user-voice'))
+  })
+
+  it('migrates legacy frontmatter-alias bindings to canonical directory IDs on in-place rename and warns on live book language mismatch', async () => {
+    await act(async () => root?.unmount())
+    const bindingFile = 'C:/novels/skill-project/.ai-novel/writing-skills.json'
+    let currentFrontmatterName = 'frontmatter-alias'
+    let persistedBindings: Record<string, string> = { drafting: 'user:frontmatter-alias' }
+    invoke.mockClear()
+    invoke.mockImplementation(async (channel: string, target?: string, content?: string) => {
+      if (channel === 'skills:list-user') {
+        return [{
+          name: 'legacy-dir',
+          baseDir: 'managed://skills/legacy-dir',
+          filePath: 'managed://skills/legacy-dir/SKILL.md',
+          content: `---\nname: "${currentFrontmatterName}"\ndescription: Legacy bound skill\nlanguage: bilingual\n---\nKeep prose concrete.`,
+        }]
+      }
+      if (channel === 'fs:check-exists') return target === bindingFile
+      if (channel === 'fs:read-file' && target === bindingFile) {
+        return { success: true, content: JSON.stringify({ version: 1, bindings: persistedBindings }) }
+      }
+      if (channel === 'fs:write-file' && target === bindingFile && typeof content === 'string') {
+        persistedBindings = (JSON.parse(content) as { bindings: Record<string, string> }).bindings
+        return { success: true }
+      }
+      if (channel === 'skills:save-custom') {
+        currentFrontmatterName = 'renamed-voice'
+        return {
+          success: true,
+          skill: {
+            name: 'renamed-voice',
+            directoryName: 'legacy-dir',
+            skillId: 'user:legacy-dir',
+            source: 'user',
+            language: 'bilingual',
+            compatible: true,
+            utf8Bytes: 128,
+          },
+        }
+      }
+      return ipcResult(channel)
+    })
+
+    root = createRoot(container!)
+    await act(async () => root?.render(<SkillSettings />))
+    const draftingSelect = () => container!.querySelector<HTMLSelectElement>('select[aria-label="Chapter drafting skill"]')!
+    await vi.waitFor(() => expect(draftingSelect().value).toBe('user:legacy-dir'))
+
+    await act(async () => page.getByRole('button', { name: 'Edit frontmatter-alias', exact: true }).click())
+    const editor = page.getByRole('dialog')
+    const textarea = editor.getByLabelText('SKILL.md content')
+    await act(async () => {
+      await textarea.fill('---\nname: "renamed-voice"\nlanguage: en-US\n---\nKeep prose concrete.')
+    })
+    await expect.element(editor.getByText(/Skill target language does not match the current book writing language/u)).toBeVisible()
+
+    await act(async () => {
+      await textarea.fill('---\nname: "renamed-voice"\nlanguage: bilingual\n---\nKeep prose concrete.')
+      await editor.getByRole('button', { name: 'Save skill' }).click()
+    })
+
+    await vi.waitFor(() => expect(persistedBindings.drafting).toBe('user:legacy-dir'))
+    await vi.waitFor(() => expect(draftingSelect().value).toBe('user:legacy-dir'))
+    expect(page.getByRole('alert', { name: 'Chapter drafting invalid binding' }).query()).toBeNull()
   })
 })
