@@ -31,7 +31,8 @@ beforeEach(() => {
   const stored = (key: unknown) => storedSteps.find(step => step.stepKey === key)!
   invoke = vi.fn(async (channel: string, ...args: unknown[]) => {
     switch (channel) {
-      case 'skills:list-user': return []
+      case 'skills:list-user':
+      case 'skills:list-project': return []
       case 'fs:check-exists': return false
       case 'db:post-process-get-latest-run': return null
       case 'db:post-process-create-run':

@@ -62,7 +62,7 @@ async function importStopsAtGenerationBegin(rejection: string, options: { runLoc
     }
   })
   setInterface(options.interfaceLocale)
-  vi.stubGlobal('window', { aiNovelAPI: { invoke: vi.fn(async (channel: string) => channel === 'skills:list-user' ? [] : false), on: vi.fn(() => () => {}), once: vi.fn() } })
+  vi.stubGlobal('window', { aiNovelAPI: { invoke: vi.fn(async (channel: string) => (channel === 'skills:list-user' || channel === 'skills:list-project') ? [] : false), on: vi.fn(() => () => {}), once: vi.fn() } })
   try {
     await useWorkflowStore.getState().startWorkflow(createImportWorkflow({ projectPath: session.projectPath, projectSession: session, run: snapshot, executionOwner: 'test-import-executor' }))
   } finally {

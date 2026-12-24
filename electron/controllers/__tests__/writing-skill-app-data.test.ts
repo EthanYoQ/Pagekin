@@ -1075,4 +1075,66 @@ Keep concrete action.`)))
       fs.rmSync(projectParent, { recursive: true, force: true })
     }
   })
+
+  it('resolves legacy NFD directories for uninstall and atomic overwrite, excludes NFKC/case collisions in listings, and rejects case-variant overwrite with alreadyInstalled', async () => {
+    const { writingSkillBundleManifest } = await import('../../services/writing-skill-package')
+    const userSkillsRoot = path.join(velaHome, 'skills')
+    const nfdName = 'cafe\u0301'
+    const nfcName = 'caf\u00e9'
+    const nfdDir = path.join(userSkillsRoot, nfdName)
+    fs.mkdirSync(path.join(nfdDir, 'references'), { recursive: true })
+    const bundled = [{ path: 'references/tone.md', content: 'Dry cadence.' }]
+    fs.writeFileSync(path.join(nfdDir, 'SKILL.md'), '---\nname: voice\n---\nFollow references/tone.md.', 'utf8')
+    fs.writeFileSync(path.join(nfdDir, 'references', 'tone.md'), bundled[0].content, 'utf8')
+    fs.writeFileSync(path.join(nfdDir, '.pagekin-bundle.json'), writingSkillBundleManifest(bundled), 'utf8')
+
+    const initialList = await handler('skills:list-user')({}) as Array<{ name: string }>
+    expect(initialList.map(entry => entry.name)).toEqual([nfcName])
+
+    await expect(handler('skills:save-custom')({}, {
+      scope: 'user',
+      directoryName: nfcName,
+      overwrite: true,
+      markdown: '---\nname: voice\n---\nUpdated rules, still following references/tone.md.',
+    })).resolves.toMatchObject({
+      success: true,
+      skill: { directoryName: nfcName, skillId: `user:${nfcName}` },
+    })
+
+    const entriesAfterOverwrite = fs.readdirSync(userSkillsRoot).filter(entry => !entry.startsWith('.'))
+    expect(entriesAfterOverwrite).toEqual([nfcName])
+    expect(fs.readFileSync(path.join(userSkillsRoot, nfcName, 'references', 'tone.md'), 'utf8')).toBe('Dry cadence.')
+
+    await expect(handler('skills:uninstall-user')({}, nfcName)).resolves.toEqual({ success: true })
+    expect(fs.readdirSync(userSkillsRoot).filter(entry => !entry.startsWith('.'))).toEqual([])
+
+    fs.mkdirSync(nfdDir, { recursive: true })
+    fs.writeFileSync(path.join(nfdDir, 'SKILL.md'), '---\nname: voice\n---\nLegacy NFD.', 'utf8')
+    await expect(handler('skills:uninstall-user')({}, nfcName)).resolves.toEqual({ success: true })
+    expect(fs.readdirSync(userSkillsRoot).filter(entry => !entry.startsWith('.'))).toEqual([])
+
+    await expect(handler('skills:save-custom')({}, {
+      scope: 'user',
+      directoryName: 'Scene-Voice',
+      markdown: '---\nname: Scene-Voice\n---\nUpper-case install.',
+    })).resolves.toMatchObject({ success: true })
+    await expect(handler('skills:save-custom')({}, {
+      scope: 'user',
+      directoryName: 'scene-voice',
+      overwrite: true,
+      markdown: '---\nname: scene-voice\n---\nCase-variant overwrite attempt.',
+    })).resolves.toMatchObject({
+      success: false,
+      error: expect.stringMatching(/(?:already installed|已安装).*Scene-Voice/iu),
+    })
+
+    const fullwidthDir = path.join(userSkillsRoot, '武侠（一）')
+    const asciiParenDir = path.join(userSkillsRoot, '武侠(一)')
+    fs.mkdirSync(fullwidthDir, { recursive: true })
+    fs.mkdirSync(asciiParenDir, { recursive: true })
+    fs.writeFileSync(path.join(fullwidthDir, 'SKILL.md'), '---\n名称：武侠甲\n---\n甲。', 'utf8')
+    fs.writeFileSync(path.join(asciiParenDir, 'SKILL.md'), '---\n名称：武侠乙\n---\n乙。', 'utf8')
+    const collidedList = await handler('skills:list-user')({}) as Array<{ name: string }>
+    expect(collidedList.map(entry => entry.name)).toEqual(['Scene-Voice'])
+  })
 })

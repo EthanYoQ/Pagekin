@@ -1551,7 +1551,7 @@ describe('蓝图页开着时在运行侧页放弃蓝图恢复稿（#608）', () 
         if (!dismissalFails) open = open.filter(item => item.handle.runId !== runId)
         return new Promise<void>((resolve, reject) => { reply = { resolve, reject } })
       }
-      if (channel === 'db:recovery-candidate-list' || channel === 'skills:list-user') return []
+      if (channel === 'db:recovery-candidate-list' || channel === 'skills:list-user' || channel === 'skills:list-project') return []
       if (channel === 'fs:check-exists') return false
       return fallback(channel, ...args)
     })

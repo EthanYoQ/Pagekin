@@ -26,7 +26,7 @@ const recoveredAction = (operation: 'review-chapter' | 'refine-draft') => {
 
 beforeEach(() => {
   invoke = vi.fn(async (channel: string) => {
-    if (channel === 'skills:list-user') return []
+    if (channel === 'skills:list-user' || channel === 'skills:list-project') return []
     if (channel === 'fs:check-exists') return false
     if (channel === 'window:notify-stage') return { shown: true }
     if (channel === 'generation:read-context') return draftRecovery

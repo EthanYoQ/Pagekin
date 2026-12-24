@@ -537,7 +537,7 @@ describe('generation public IPC with actual project authority and SQLite', () =>
     vi.stubGlobal('window', { aiNovelAPI: { invoke: async (channel: string, ...args: unknown[]) => {
       const handler = mocks.handlers.get(channel)
       if (handler) return handler({ sender }, ...args)
-      return channel === 'skills:list-user' ? [] : false
+      return (channel === 'skills:list-user' || channel === 'skills:list-project') ? [] : false
     }, on: () => () => {}, once: () => {} } })
     useLocaleStore.setState({ locale: 'zh-CN', initialized: true })
     useProjectStore.setState({ currentProject: { id: session.projectId, name: '合成小说', path: session.projectPath, sessionLease: session.leaseId, novelConfig: {} } as never })

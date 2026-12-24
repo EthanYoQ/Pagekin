@@ -13,7 +13,7 @@ const sentence = '代理 127.0.0.1:7890 连不上，请在设置里检查代理�
 beforeEach(() => {
   vi.stubGlobal('window', { aiNovelAPI: {
     invoke: vi.fn(async (channel: string) => {
-      if (channel === 'skills:list-user') return []
+      if (channel === 'skills:list-user' || channel === 'skills:list-project') return []
       if (channel === 'fs:check-exists') return false
       throw new Error(`unexpected ${channel}`)
     }),
@@ -70,7 +70,7 @@ it('认不出的失败存下来没有 note', async () => {
 describe('写作 Skill 快照加载失败', () => {
   async function snapshotFailedRun(bindings: (channel: string) => unknown): Promise<WorkflowRun> {
     vi.stubGlobal('window', { aiNovelAPI: { invoke: vi.fn(async (channel: string, path?: unknown) => {
-      if (channel === 'skills:list-user') return []
+      if (channel === 'skills:list-user' || channel === 'skills:list-project') return []
       return typeof path === 'string' && path.endsWith('writing-skills.json') ? bindings(channel) : false
     }), on: vi.fn(() => () => {}), once: vi.fn() } })
     const runId = await useWorkflowStore.getState().startWorkflow({

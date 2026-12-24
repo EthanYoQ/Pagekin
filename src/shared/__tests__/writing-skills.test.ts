@@ -5,6 +5,8 @@ import {
   inspectLocalWritingSkill,
   inspectWritingSkillMarkdown,
   isValidWritingSkillDirectoryName,
+  MAX_WRITING_SKILL_DIRECTORY_NAME_LENGTH,
+  MAX_WRITING_SKILL_SLUG_LENGTH,
   parseGitHubWritingSkillUrl,
   parseWritingSkillBundleManifest,
   parseWritingSkillId,
@@ -297,6 +299,8 @@ describe('Unicode safe segments, directory slug derivation, and full Chinese wri
       '金庸（新修版）',
       'my skill',
       'scene-craft_1.2',
+      'a'.repeat(81),
+      'a'.repeat(128),
     ]) {
       expect(isValidWritingSkillDirectoryName(valid), valid).toBe(true)
       expect(parseWritingSkillId(`user:${valid}`), valid).toEqual({ source: 'user', name: valid })
@@ -330,7 +334,7 @@ describe('Unicode safe segments, directory slug derivation, and full Chinese wri
       'skill\u202ename',
       'e\u0301clair',
       '中'.repeat(67),
-      'a'.repeat(81),
+      'a'.repeat(129),
     ]) {
       expect(isValidWritingSkillDirectoryName(invalid), invalid).toBe(false)
       expect(parseWritingSkillId(`user:${invalid}`), invalid).toBeNull()
@@ -546,4 +550,35 @@ describe('Unicode safe segments, directory slug derivation, and full Chinese wri
       problem => new Error(problem),
     )).toThrow('not-skill-md')
   })
+
+  it('keeps MAX_WRITING_SKILL_SLUG_LENGTH at 80 for derived slugs while accepting existing 81..128-char ASCII directory names', () => {
+    expect(MAX_WRITING_SKILL_SLUG_LENGTH).toBe(80)
+    expect(MAX_WRITING_SKILL_DIRECTORY_NAME_LENGTH).toBe(128)
+    const legacy81 = 'a'.repeat(81)
+    expect(isValidWritingSkillDirectoryName(legacy81)).toBe(true)
+    expect(parseWritingSkillId(`user:${legacy81}`)).toEqual({ source: 'user', name: legacy81 })
+    expect(parseWritingSkillId(`project:${legacy81}`)).toEqual({ source: 'project', name: legacy81 })
+    expect(deriveWritingSkillDirectoryName('a'.repeat(120))).toHaveLength(80)
+  })
+
+  it('strips 65000 trailing closing brackets in linear time without stalling reference extraction', () => {
+    const reads: string[] = []
+    const result = inspectLocalWritingSkill(
+      `---\nname: linear-brackets\n---\nFollow references/note.md${']'.repeat(65_000)} and （references/词表(1).md）】。`,
+      {
+        readFile: (relativePath) => {
+          reads.push(relativePath)
+          if (relativePath === 'references/note.md') return 'Fast note.'
+          if (relativePath === 'references/词表(1).md') return '括号内编号保留。'
+          return undefined
+        },
+      },
+    )
+
+    expect(reads).toEqual(['references/note.md', 'references/词表(1).md'])
+    expect(result.compatible).toBe(true)
+    expect(result.bundledFiles).toEqual(['references/note.md', 'references/词表(1).md'])
+    expect(result.content).toContain('Fast note.')
+    expect(result.content).toContain('括号内编号保留。')
+  }, 500)
 })

@@ -149,7 +149,7 @@ beforeEach(async () => {
     if (channel === 'db:blueprint-character-sync-list-pending') return []
     if (channel === 'generation:list-directory-progress') return { progress: [], diagnostics: [] }
     if (channel === 'db:post-process-read') return null
-    if (channel === 'skills:list-user') return []
+    if (channel === 'skills:list-user' || channel === 'skills:list-project') return []
     if (channel === 'fs:check-exists') return false
     return baseInvoke(channel, ...args)
   })

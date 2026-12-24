@@ -73,10 +73,10 @@ describe('production portable project assets', () => {
     expect(snapshot.files.map(file => file.archivePath)).toEqual([
       'partial_arch.json',
       'prompts/章节.json',
-      'skills/金庸武侠-古风润色/.pagekin-bundle.json',
-      'skills/金庸武侠-古风润色/references/武侠词表.md',
-      'skills/金庸武侠-古风润色/SKILL.md',
       'skills/作者/SKILL.md',
+      'skills/金庸武侠-古风润色/.pagekin-bundle.json',
+      'skills/金庸武侠-古风润色/SKILL.md',
+      'skills/金庸武侠-古风润色/references/武侠词表.md',
       'writing-skills.json',
       PORTABLE_KNOWLEDGE_SOURCE_PATH,
     ])

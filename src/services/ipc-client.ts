@@ -88,10 +88,6 @@ async function invokeWithSession<C extends InvokeChannel>(
   return receivedIpcResult(await getAPI().invoke(channel, ...args, projectSession)) as AllInvokeChannels[C]['return']
 }
 
-function isUnmockedListProjectStubError(error: unknown): boolean {
-  return error instanceof Error && /(?:unexpected|未配置).*skills:list-project/iu.test(error.message)
-}
-
 export const ipc = {
   invoke: async <C extends InvokeChannel>(
     channel: C,
@@ -158,13 +154,8 @@ export const ipc = {
     projectPath: string,
     projectSession: ProjectSessionContext,
   ): Promise<InstalledWritingSkillEntry[]> => {
-    try {
-      const entries = await invokeWithSession('skills:list-project', [projectPath, projectSession])
-      return Array.isArray(entries) ? entries : []
-    } catch (error) {
-      if (isUnmockedListProjectStubError(error)) return []
-      throw error
-    }
+    const entries = await invokeWithSession('skills:list-project', [projectPath, projectSession])
+    return Array.isArray(entries) ? entries : []
   },
 
   installLocalWritingSkill: (candidateId: string, options?: InstallWritingSkillOptions) => {

@@ -16,6 +16,7 @@ import {
   getPortableFieldPolicy,
   listPortableFieldPolicyKeys,
   parsePortableProjectManifest,
+  portablePathKey,
 } from '../portable-project-format'
 
 const require = createRequire(import.meta.url)
@@ -297,23 +298,38 @@ describe('portable manifest v1', () => {
     }))).toThrow('PORTABLE_PATH_UNSAFE')
   })
 
-  it('normalize前拒绝孤立或配对surrogate，避免与replacement character碰撞', () => {
-    const entry = (path: string) => ({ path, byteSize: 1, sha256: 'a'.repeat(64), disposition: 'author-content' })
-    expect(() => parsePortableProjectManifest(manifest({
-      entries: [entry('assets/\uD800.txt'), entry('assets/\uFFFD.txt')],
-      declaredUncompressedBytes: 2,
+  it('normalize前拒绝孤立surrogate，同时放行合法补充平面UTF-16代理对', () => {
+    const entry = (path: string) => ({ path, byteSize: 1, sha256: 'a'.repeat(64), disposition: 'skill' })
+    for (const lone of [
+      'assets/\uD800.txt',
+      'skills/\uD800/SKILL.md',
+      'skills/\uDC00/SKILL.md',
+      'skills/\uDC00\uD800/SKILL.md',
+    ]) {
+      expect(() => portablePathKey(lone), lone).toThrow('PORTABLE_PATH_UNSAFE')
+      expect(() => parsePortableProjectManifest(manifest({
+        entries: [entry(lone)],
+        declaredUncompressedBytes: 1,
+        declaredCompressedBytes: 1,
+      })), lone).toThrow('PORTABLE_PATH_UNSAFE')
+    }
+
+    expect(portablePathKey('skills/𠮷野/SKILL.md')).toBe('skills/𠮷野/skill.md')
+    expect(portablePathKey('skills/𠮷野/references/𠮟咤.md')).toBe('skills/𠮷野/references/𠮟咤.md')
+    const parsedSupplementary = parsePortableProjectManifest(manifest({
+      entries: [
+        entry('skills/𠮷野/SKILL.md'),
+        entry('skills/𠮷野/references/𠮟咤.md'),
+        { path: 'assets/\uFFFD.txt', byteSize: 1, sha256: 'a'.repeat(64), disposition: 'author-content' },
+      ],
+      declaredUncompressedBytes: 3,
       declaredCompressedBytes: 1,
-    }))).toThrow('PORTABLE_PATH_UNSAFE')
-    expect(() => parsePortableProjectManifest(manifest({
-      entries: [entry('assets/😀.txt')],
-      declaredUncompressedBytes: 1,
-      declaredCompressedBytes: 1,
-    }))).toThrow('PORTABLE_PATH_UNSAFE')
-    expect(parsePortableProjectManifest(manifest({
-      entries: [entry('assets/\uFFFD.txt')],
-      declaredUncompressedBytes: 1,
-      declaredCompressedBytes: 1,
-    })).entries[0]!.path).toBe('assets/\uFFFD.txt')
+    }))
+    expect(parsedSupplementary.entries.map(item => item.path)).toEqual([
+      'skills/𠮷野/SKILL.md',
+      'skills/𠮷野/references/𠮟咤.md',
+      'assets/\uFFFD.txt',
+    ])
   })
 
   it.each([

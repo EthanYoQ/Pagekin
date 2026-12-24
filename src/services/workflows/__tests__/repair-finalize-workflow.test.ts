@@ -215,7 +215,8 @@ describe('createRepairFinalizeWorkflow', () => {
     })
     const invoke = vi.fn(async (channel: string) => {
       switch (channel) {
-        case 'skills:list-user': return []
+        case 'skills:list-user':
+        case 'skills:list-project': return []
         case 'fs:check-exists': return false
         case 'db:draft-get-finalized': return { id: 17 }
         case 'db:draft-get-full': return { content: '已定稿正文' }

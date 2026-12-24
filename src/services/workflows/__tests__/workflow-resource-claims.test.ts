@@ -116,7 +116,7 @@ beforeEach(() => {
           expect(useWorkflowStore.getState().activeRuns[0]?.resourceKeys).toContain('character-roster')
           return { success: true, snapshot: { renderedMarkdown: '合成既有角色卡的只读图谱' } }
         }
-        if (channel === 'skills:list-user') return []
+        if (channel === 'skills:list-user' || channel === 'skills:list-project') return []
         if (channel === 'fs:check-exists') return false
         throw new Error(`测试未配置桌面调用：${channel}`)
       }),

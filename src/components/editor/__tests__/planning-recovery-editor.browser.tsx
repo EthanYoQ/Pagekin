@@ -78,7 +78,7 @@ beforeEach(() => {
     if (channel === 'generation:list-recovery') return { planning: showCandidate ? [context] : [], editors: [], reviews: [], batches: [], drafts: [], partial: false }
     if (channel === 'generation:find-blueprint-recovery') return showCandidate && context.blueprintRecovery ? context : null
     if (channel === 'db:recovery-candidate-list') return []
-    if (channel === 'skills:list-user' || channel === 'db:blueprint-get-all') return []
+    if (channel === 'skills:list-user' || channel === 'skills:list-project' || channel === 'db:blueprint-get-all') return []
     if (channel === 'fs:check-exists') return false
     if (channel === 'fs:read-json') return { success: true, data: showCandidate ? { synopsis_incomplete: true, synopsis_generation_handle: handle } : {} }
     if (channel === 'prompt:load-global') return { templates: [], diagnostics: [] }

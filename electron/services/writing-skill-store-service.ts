@@ -283,10 +283,77 @@ function resolveWritableSkillsScope(options?: InstallWritingSkillOptions): {
   throw new Error(text('Skill 作用域无效', 'The writing skill scope is invalid', '執筆用Skillの保存先範囲が無効です。'))
 }
 
+type ResolvedSkillDirectory =
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'ambiguous' }
+  | { readonly kind: 'symlink' }
+  | { readonly kind: 'not-directory' }
+  | { readonly kind: 'outside-root' }
+  | { readonly kind: 'alias-mismatch'; readonly canonicalDirectory: string; readonly diskBasename: string }
+  | { readonly kind: 'matched'; readonly entryPath: string; readonly canonicalDirectory: string; readonly diskBasename: string }
+
+function tryLstatSync(targetPath: string): fs.Stats | null {
+  try {
+    return fs.lstatSync(targetPath)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+}
+
+function inspectExistingSkillDirectoryEntry(
+  canonicalRoot: string,
+  entryPath: string,
+  targetNfc: string,
+): Exclude<ResolvedSkillDirectory, { readonly kind: 'missing' } | { readonly kind: 'ambiguous' }> {
+  const info = fs.lstatSync(entryPath)
+  if (info.isSymbolicLink()) return { kind: 'symlink' }
+  if (!info.isDirectory()) return { kind: 'not-directory' }
+  const canonicalDirectory = fs.realpathSync.native(entryPath)
+  if (!isContainedPath(canonicalRoot, canonicalDirectory)) return { kind: 'outside-root' }
+  const diskBasename = path.basename(canonicalDirectory)
+  if (diskBasename.normalize('NFC') !== targetNfc) {
+    return { kind: 'alias-mismatch', canonicalDirectory, diskBasename }
+  }
+  return { kind: 'matched', entryPath, canonicalDirectory, diskBasename }
+}
+
+function resolveSkillDirectoryInRoot(canonicalRoot: string, name: string): ResolvedSkillDirectory {
+  const directPath = path.resolve(canonicalRoot, name)
+  if (!isContainedPath(canonicalRoot, directPath) || directPath === path.resolve(canonicalRoot)) {
+    return { kind: 'outside-root' }
+  }
+  const targetNfc = name.normalize('NFC')
+  const nfcSiblings = fs.readdirSync(canonicalRoot, { withFileTypes: true })
+    .filter(entry => !entry.name.startsWith('.') && entry.name.normalize('NFC') === targetNfc)
+  if (nfcSiblings.length > 1) {
+    for (const sibling of nfcSiblings) {
+      if (sibling.isSymbolicLink()) return { kind: 'symlink' }
+    }
+    return { kind: 'ambiguous' }
+  }
+  if (fs.existsSync(directPath) || tryLstatSync(directPath) !== null) {
+    return inspectExistingSkillDirectoryEntry(canonicalRoot, directPath, targetNfc)
+  }
+  if (nfcSiblings.length === 0) return { kind: 'missing' }
+  const siblingPath = path.resolve(canonicalRoot, nfcSiblings[0].name)
+  if (!isContainedPath(canonicalRoot, siblingPath) || siblingPath === path.resolve(canonicalRoot)) {
+    return { kind: 'outside-root' }
+  }
+  return inspectExistingSkillDirectoryEntry(canonicalRoot, siblingPath, targetNfc)
+}
+
 export function listInstalledSkillsInRoot(canonicalSkillsDirectory: string): InstalledWritingSkillEntry[] {
+  const directoryEntries = fs.readdirSync(canonicalSkillsDirectory, { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && !entry.isSymbolicLink() && !entry.name.startsWith('.'))
+  const keyCounts = new Map<string, number>()
+  for (const entry of directoryEntries) {
+    const key = canonicalWritingSkillPathKey(entry.name)
+    keyCounts.set(key, (keyCounts.get(key) ?? 0) + 1)
+  }
   const skills: InstalledWritingSkillEntry[] = []
-  for (const entry of fs.readdirSync(canonicalSkillsDirectory, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith('.')) continue
+  for (const entry of directoryEntries) {
+    if ((keyCounts.get(canonicalWritingSkillPathKey(entry.name)) ?? 0) > 1) continue
     ignoreFailureSync(`Failed to read installed skill ${entry.name}`, () => {
       const baseDir = fs.realpathSync.native(path.join(canonicalSkillsDirectory, entry.name))
       if (!isContainedPath(canonicalSkillsDirectory, baseDir)) return
@@ -347,20 +414,31 @@ function writeWritingSkillAtomically(params: {
   }
   const requestedDirectory = skillDirectoryUnderRoot(canonicalRoot, directoryName)
   const requestedKey = canonicalWritingSkillPathKey(directoryName)
-  const exists = fs.existsSync(requestedDirectory)
-  let canonicalExisting: string | undefined
+  const resolved = resolveSkillDirectoryInRoot(canonicalRoot, directoryName)
 
-  if (exists) {
-    const directoryInfo = fs.lstatSync(requestedDirectory)
-    if (directoryInfo.isSymbolicLink() || !directoryInfo.isDirectory()) {
-      throw new Error(text('拒绝写入链接或非目录 Skill 目标', 'Refusing to write to a linked or non-directory skill target', 'Skillの保存先がリンクかフォルダー以外のため、書き込めません。'))
+  if (resolved.kind === 'symlink' || resolved.kind === 'not-directory') {
+    throw new Error(text('拒绝写入链接或非目录 Skill 目标', 'Refusing to write to a linked or non-directory skill target', 'Skillの保存先がリンクかフォルダー以外のため、書き込めません。'))
+  }
+  if (resolved.kind === 'outside-root') {
+    throw new SkillRejected(wireNote('error.writingSkillNameInvalid'))
+  }
+  if (resolved.kind === 'alias-mismatch') {
+    throw alreadyInstalledRejection(resolved.diskBasename.normalize('NFC'))
+  }
+  if (resolved.kind === 'ambiguous') {
+    throw alreadyInstalledRejection(directoryName)
+  }
+
+  let matchedEntryPath: string | undefined
+  let canonicalExisting: string | undefined
+  if (resolved.kind === 'matched') {
+    if (!overwrite) {
+      throw alreadyInstalledRejection(directoryName)
     }
-    canonicalExisting = fs.realpathSync.native(requestedDirectory)
-    if (!isContainedPath(canonicalRoot, canonicalExisting)) {
-      throw new SkillRejected(wireNote('error.writingSkillNameInvalid'))
-    }
+    matchedEntryPath = resolved.entryPath
+    canonicalExisting = resolved.canonicalDirectory
     const existingSkillFile = path.join(canonicalExisting, 'SKILL.md')
-    if (fs.existsSync(existingSkillFile)) {
+    if (fs.existsSync(existingSkillFile) || tryLstatSync(existingSkillFile) !== null) {
       const fileInfo = fs.lstatSync(existingSkillFile)
       if (fileInfo.isSymbolicLink() || !fileInfo.isFile()) {
         throw new Error(text('拒绝覆盖链接或非文件 SKILL.md', 'Refusing to overwrite a linked or non-file SKILL.md', 'SKILL.mdがリンクか通常のファイル以外のため、上書きできません。'))
@@ -386,15 +464,6 @@ function writeWritingSkillAtomically(params: {
     }
   }
 
-  if (exists) {
-    if (!overwrite) {
-      throw alreadyInstalledRejection(directoryName)
-    }
-    if (path.basename(canonicalExisting!).normalize('NFC') !== directoryName) {
-      throw new SkillRejected(wireNote('error.writingSkillNameInvalid'))
-    }
-  }
-
   const stagingDir = path.join(canonicalRoot, `.staging-${randomUUID()}`)
   fs.mkdirSync(stagingDir, { mode: 0o700 })
   let stagingCommitted = false
@@ -414,19 +483,19 @@ function writeWritingSkillAtomically(params: {
       fs.writeFileSync(target, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
     }
 
-    if (!exists) {
+    if (!matchedEntryPath) {
       fs.renameSync(stagingDir, requestedDirectory)
       stagingCommitted = true
     } else {
       const backupDir = path.join(canonicalRoot, `.backup-${randomUUID()}`)
-      fs.renameSync(requestedDirectory, backupDir)
+      fs.renameSync(matchedEntryPath, backupDir)
       try {
         fs.renameSync(stagingDir, requestedDirectory)
         stagingCommitted = true
       } catch (renameError) {
         try {
-          if (!fs.existsSync(requestedDirectory) && fs.existsSync(backupDir)) {
-            fs.renameSync(backupDir, requestedDirectory)
+          if (!fs.existsSync(matchedEntryPath) && !fs.existsSync(requestedDirectory) && fs.existsSync(backupDir)) {
+            fs.renameSync(backupDir, matchedEntryPath)
           }
         } catch (restoreError) {
           console.error('[skills] restoring previous skill directory failed; backup retained', restoreError)
@@ -484,19 +553,19 @@ function installWritingSkillToScope(
 }
 
 function uninstallWritingSkillFromRoot(canonicalRoot: string, name: string): void {
-  const directory = validateUninstallSkillDirectoryName(canonicalRoot, name)
-  if (!fs.existsSync(directory)) return
-  if (fs.lstatSync(directory).isSymbolicLink()) {
+  validateUninstallSkillDirectoryName(canonicalRoot, name)
+  const resolved = resolveSkillDirectoryInRoot(canonicalRoot, name)
+  if (resolved.kind === 'missing') return
+  if (resolved.kind === 'symlink') {
     throw new Error(text('拒绝删除符号链接 Skill', 'Refusing to delete a symlinked skill', 'シンボリックリンクのSkillは削除できません。'))
   }
-  const canonicalDirectory = fs.realpathSync.native(directory)
-  if (!isContainedPath(canonicalRoot, canonicalDirectory)) {
+  if (resolved.kind === 'outside-root') {
     throw new Error(text('写作 Skill 目标超出允许目录', 'The writing skill target is outside the allowed directory', '執筆用Skillの対象が許可されたフォルダー外にあります。'))
   }
-  if (path.basename(canonicalDirectory).normalize('NFC') !== name.normalize('NFC') || path.basename(canonicalDirectory) !== name && path.basename(canonicalDirectory).normalize('NFC') !== name) {
+  if (resolved.kind === 'not-directory' || resolved.kind === 'alias-mismatch' || resolved.kind === 'ambiguous') {
     throw new SkillRejected(wireNote('error.writingSkillNameInvalid'))
   }
-  removeOwnedSkillDirectorySync(canonicalDirectory)
+  removeOwnedSkillDirectorySync(resolved.canonicalDirectory)
 }
 
 function validateSuppliedBundledFiles(files: unknown): WritingSkillBundledFile[] {
@@ -766,17 +835,16 @@ export function createWritingSkillStoreService() {
       if (request.bundledFiles !== undefined) {
         availableBundled = validateSuppliedBundledFiles(request.bundledFiles)
       } else if (request.overwrite === true && typeof request.directoryName === 'string') {
-        const existingTarget = skillDirectoryUnderRoot(canonicalRoot, request.directoryName)
-        if (fs.existsSync(existingTarget)) {
-          const info = fs.lstatSync(existingTarget)
-          if (info.isSymbolicLink() || !info.isDirectory()) {
-            throw packageRejection('SYMLINK')
-          }
-          const canonicalExisting = fs.realpathSync.native(existingTarget)
-          if (!isContainedPath(canonicalRoot, canonicalExisting)) {
-            throw packageRejection('SOURCE_INVALID')
-          }
-          const existingBundle = readInstalledWritingSkillBundle(relative => readInstalledSkillFile(canonicalExisting, relative))
+        skillDirectoryUnderRoot(canonicalRoot, request.directoryName)
+        const existingResolved = resolveSkillDirectoryInRoot(canonicalRoot, request.directoryName)
+        if (existingResolved.kind === 'symlink' || existingResolved.kind === 'not-directory') {
+          throw packageRejection('SYMLINK')
+        }
+        if (existingResolved.kind === 'outside-root') {
+          throw packageRejection('SOURCE_INVALID')
+        }
+        if (existingResolved.kind === 'matched') {
+          const existingBundle = readInstalledWritingSkillBundle(relative => readInstalledSkillFile(existingResolved.canonicalDirectory, relative))
           if (existingBundle.status === 'damaged') {
             throw packageRejection('SOURCE_INVALID')
           }

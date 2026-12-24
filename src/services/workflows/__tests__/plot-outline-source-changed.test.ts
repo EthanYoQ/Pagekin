@@ -45,7 +45,7 @@ function arrangeOutlineRejectedAtChapter7(rejection: string, lastChapterDone = f
     if (channel === 'generation:execute') return execute()
     if (channel === 'db:project-core-synopsis-commit') return commit()
     if (channel === 'prompt:load-global') return { templates: [], diagnostics: [] }
-    if (channel === 'skills:list-user') return []
+    if (channel === 'skills:list-user' || channel === 'skills:list-project') return []
     if (channel === 'fs:check-exists') return false
     if (channel === 'fs:read-json') return { success: true, data: {} }
     if (channel === 'fs:write-file' || channel === 'fs:write-json') return { success: true }

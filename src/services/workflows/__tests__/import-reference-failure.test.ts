@@ -56,7 +56,7 @@ async function importTwoChapters(reply: object, options: { runLocale?: Locale; i
   })
   const shownLocale = options.interfaceLocale ?? 'zh-CN'
   useLocaleStore.setState({ locale: copyLocale(shownLocale), interfaceLocale: shownLocale })
-  vi.stubGlobal('window', { aiNovelAPI: { invoke: vi.fn(async (channel: string) => channel === 'skills:list-user' ? [] : false), on: vi.fn(() => () => {}), once: vi.fn() } })
+  vi.stubGlobal('window', { aiNovelAPI: { invoke: vi.fn(async (channel: string) => (channel === 'skills:list-user' || channel === 'skills:list-project') ? [] : false), on: vi.fn(() => () => {}), once: vi.fn() } })
   try {
     await useWorkflowStore.getState().startWorkflow(createImportWorkflow({ projectPath: session.projectPath, projectSession: session, run: snapshot, executionOwner }))
   } finally {

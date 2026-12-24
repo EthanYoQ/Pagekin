@@ -210,10 +210,18 @@ const COUNT_KEY = /^[a-z][a-z0-9_.-]{0,63}$/u
 const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/iu
 const INVALID_WINDOWS_SEGMENT = /[<>:"|?*]/u
 
-function containsSurrogateCodeUnit(value: string): boolean {
+function containsLoneSurrogate(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) {
     const codeUnit = value.charCodeAt(index)
-    if (codeUnit >= 0xd800 && codeUnit <= 0xdfff) return true
+    if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
+      const next = value.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        index += 1
+        continue
+      }
+      return true
+    }
+    if (codeUnit >= 0xdc00 && codeUnit <= 0xdfff) return true
   }
   return false
 }
@@ -253,7 +261,7 @@ export function assertManuscriptFileName(value: string): void {
 }
 
 export function portablePathKey(value: unknown, maxPathBytes = DEFAULT_PORTABLE_ARCHIVE_LIMITS.maxPathBytes): string {
-  if (typeof value !== 'string' || value.length === 0 || containsSurrogateCodeUnit(value)
+  if (typeof value !== 'string' || value.length === 0 || containsLoneSurrogate(value)
     || Buffer.byteLength(value, 'utf8') > maxPathBytes) {
     formatError('PORTABLE_PATH_UNSAFE')
   }

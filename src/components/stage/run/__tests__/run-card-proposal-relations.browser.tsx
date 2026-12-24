@@ -47,7 +47,7 @@ beforeEach(async () => {
   invoke = vi.fn(async (channel: string) => {
     if (channel === 'character-identity:read') return { characters: roster }
     if (channel === 'character-proposal:approve') return { batch: { ...batch, status: 'approved', revision: 2 }, created: [] }
-    if (channel === 'skills:list-user') return []
+    if (channel === 'skills:list-user' || channel === 'skills:list-project') return []
     if (channel === 'fs:check-exists') return false
     throw new Error(`测试未配置桌面调用：${channel}`)
   })

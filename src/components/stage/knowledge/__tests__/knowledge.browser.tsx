@@ -1314,7 +1314,7 @@ describe('导入同名资料', () => {
       if (channel === 'fs:grant-read-file') return { success: true, content: args[0] === 'same' ? '车站另一份档案' : '新的' }
       if (channel === 'kb:planning-import-conflicts') return [{ materialIndex: 1, fileName: '车站档案.md', documents: [{ id: 'station', contentHash: 'station-1', importedAt: '2026-12-15T06:03:00.000Z', edited }] }]
       if (channel === 'kb:import-planning-text') return importText(String(args[1]), args[3] as Array<{ id: string }>)
-      if (channel === 'skills:list-user') return []
+      if (channel === 'skills:list-user' || channel === 'skills:list-project') return []
       if (channel === 'fs:check-exists') return false
       return plain(channel, ...args)
     })

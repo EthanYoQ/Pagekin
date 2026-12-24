@@ -99,7 +99,8 @@ export interface WritingSkillBundleManifestEntry {
 }
 
 export const MAX_WRITING_SKILL_BYTES = 64 * 1024
-export const MAX_WRITING_SKILL_DIRECTORY_NAME_LENGTH = 80
+export const MAX_WRITING_SKILL_SLUG_LENGTH = 80
+export const MAX_WRITING_SKILL_DIRECTORY_NAME_LENGTH = 128
 export const MAX_WRITING_SKILL_SEGMENT_UTF16_UNITS = 128
 export const MAX_WRITING_SKILL_SEGMENT_UTF8_BYTES = 200
 export const WRITING_SKILL_BUNDLE_MANIFEST = '.pagekin-bundle.json'
@@ -263,7 +264,7 @@ function foldNfkcUnsafeSlugCodePoints(value: string): string {
 }
 
 function trimHeadForSuffix(value: string, suffix = ''): string {
-  const maxCodePoints = Math.max(0, MAX_WRITING_SKILL_DIRECTORY_NAME_LENGTH - Array.from(suffix).length)
+  const maxCodePoints = Math.max(0, MAX_WRITING_SKILL_SLUG_LENGTH - Array.from(suffix).length)
   const maxUtf16 = Math.max(0, MAX_WRITING_SKILL_SEGMENT_UTF16_UNITS - suffix.length)
   const maxUtf8 = Math.max(0, MAX_WRITING_SKILL_SEGMENT_UTF8_BYTES - utf8ByteLength(suffix))
   let codePoints = 0
@@ -466,23 +467,47 @@ const BRACKET_PAIRS: ReadonlyArray<readonly [string, string]> = [
   ['「', '」'],
   ['『', '』'],
 ]
+const OPEN_BRACKET_PAIR_INDEX = new Map<string, number>(
+  BRACKET_PAIRS.map(([open], index) => [open, index]),
+)
+const CLOSE_BRACKET_PAIR_INDEX = new Map<string, number>(
+  BRACKET_PAIRS.map(([, close], index) => [close, index]),
+)
+const TRAILING_REFERENCE_PUNCTUATION = new Set([
+  '.', ',', ';', ':', '!', '?', '。', '，', '、', '；', '：', '！', '？', '”', '’',
+])
 
 function stripTrailingReferencePunctuation(value: string): string {
-  let result = value
-  for (;;) {
-    const trimmed = result.replace(/[.,;:!?。，、；：！？”’]+$/u, '')
-    let next = trimmed
-    for (const [open, close] of BRACKET_PAIRS) {
-      while (next.endsWith(close)) {
-        const opens = next.split(open).length - 1
-        const closes = next.split(close).length - 1
-        if (closes <= opens) break
-        next = next.slice(0, -close.length)
-      }
+  const openCounts = new Array<number>(BRACKET_PAIRS.length).fill(0)
+  const closeCounts = new Array<number>(BRACKET_PAIRS.length).fill(0)
+  for (let index = 0; index < value.length; index++) {
+    const ch = value[index] ?? ''
+    const openPair = OPEN_BRACKET_PAIR_INDEX.get(ch)
+    if (openPair !== undefined) {
+      openCounts[openPair] = (openCounts[openPair] ?? 0) + 1
+      continue
     }
-    if (next === result) return result
-    result = next
+    const closePair = CLOSE_BRACKET_PAIR_INDEX.get(ch)
+    if (closePair !== undefined) {
+      closeCounts[closePair] = (closeCounts[closePair] ?? 0) + 1
+    }
   }
+  let end = value.length
+  while (end > 0) {
+    const ch = value[end - 1] ?? ''
+    if (TRAILING_REFERENCE_PUNCTUATION.has(ch)) {
+      end--
+      continue
+    }
+    const closePair = CLOSE_BRACKET_PAIR_INDEX.get(ch)
+    if (closePair !== undefined && (closeCounts[closePair] ?? 0) > (openCounts[closePair] ?? 0)) {
+      closeCounts[closePair] = (closeCounts[closePair] ?? 0) - 1
+      end--
+      continue
+    }
+    break
+  }
+  return end === value.length ? value : value.slice(0, end)
 }
 
 interface SkillReference {

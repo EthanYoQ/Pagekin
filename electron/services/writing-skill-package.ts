@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
+import { ignoreFailureSync } from '../../src/shared/ignore-failure'
 import {
   canonicalWritingSkillPathKey,
   createWritingSkillPathCollisionSet,
@@ -221,15 +222,56 @@ function inspectVirtualSkillFolder(
   })
 }
 
-function loadZipWritingSkill(zipPath: string, info: fs.Stats): LoadedWritingSkillPackage {
-  if (!info.isFile() || info.size < 22) throw new WritingSkillPackageError('SOURCE_INVALID')
-  if (info.size > MAX_ZIP_ARCHIVE_BYTES) throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
-  let archive: Buffer
+function readBoundedZipArchive(zipPath: string): Buffer {
+  let fd: number
   try {
-    archive = fs.readFileSync(zipPath)
+    fd = fs.openSync(zipPath, 'r')
   } catch {
     throw new WritingSkillPackageError('SOURCE_INVALID')
   }
+  try {
+    let stat: fs.Stats
+    try {
+      stat = fs.fstatSync(fd)
+    } catch {
+      throw new WritingSkillPackageError('SOURCE_INVALID')
+    }
+    if (!stat.isFile() || stat.size < 22) {
+      throw new WritingSkillPackageError('SOURCE_INVALID')
+    }
+    if (stat.size > MAX_ZIP_ARCHIVE_BYTES) {
+      throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
+    }
+    const chunks: Buffer[] = []
+    let totalBytes = 0
+    const scratch = Buffer.allocUnsafe(Math.min(65_536, Math.max(stat.size + 1, 4_096)))
+    for (;;) {
+      const remainingBudget = MAX_ZIP_ARCHIVE_BYTES + 1 - totalBytes
+      const toRead = Math.min(scratch.length, remainingBudget)
+      let bytesRead: number
+      try {
+        bytesRead = fs.readSync(fd, scratch, 0, toRead, null)
+      } catch {
+        throw new WritingSkillPackageError('SOURCE_INVALID')
+      }
+      if (bytesRead === 0) break
+      totalBytes += bytesRead
+      if (totalBytes > MAX_ZIP_ARCHIVE_BYTES) {
+        throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
+      }
+      chunks.push(Buffer.from(scratch.subarray(0, bytesRead)))
+    }
+    if (totalBytes < 22) {
+      throw new WritingSkillPackageError('SOURCE_INVALID')
+    }
+    return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, totalBytes)
+  } finally {
+    ignoreFailureSync('Failed to close zip file descriptor', () => fs.closeSync(fd))
+  }
+}
+
+function loadZipWritingSkill(zipPath: string): LoadedWritingSkillPackage {
+  const archive = readBoundedZipArchive(zipPath)
   let entries: Map<string, Buffer>
   try {
     entries = extractSafeZipEntries(archive, {
@@ -309,7 +351,7 @@ export function loadLocalWritingSkill(source: WritingSkillSource): LoadedWriting
   if (source.kind === 'file') {
     if (!info.isFile()) throw new WritingSkillPackageError('SOURCE_INVALID')
     if (/\.zip$/iu.test(source.path)) {
-      return loadZipWritingSkill(source.path, info)
+      return loadZipWritingSkill(source.path)
     }
     if (!WRITING_SKILL_TEXT_EXTENSIONS.some(extension => source.path.toLowerCase().endsWith(extension))) {
       throw new WritingSkillPackageError('SOURCE_INVALID')

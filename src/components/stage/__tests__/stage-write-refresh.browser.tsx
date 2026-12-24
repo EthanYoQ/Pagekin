@@ -75,7 +75,8 @@ beforeEach(async () => {
       case 'fs:read-json': return { success: false }
       case 'db:revision-list':
       case 'db:review-list':
-      case 'skills:list-user': return []
+      case 'skills:list-user':
+      case 'skills:list-project': return []
       case 'fs:check-exists': return false
       case 'window:notify-stage': return undefined
       default: throw new Error(`unexpected IPC ${channel}`)

@@ -615,6 +615,30 @@ it('does not fall back to legacy frontmatter scanning when the exact directory S
     put(f.deps.globalDataRoot, 'skills/legacy-foo/SKILL.md', '---\nname: foo-alt\nlanguage: zh-CN\n---\n保持叙述具体。');
     expect(() => f.build()).toThrow('GENERATION_SKILL_MISSING');
 });
+it('resolves an NFD on-disk skill directory by NFC directory identity before legacy frontmatter aliases and rejects duplicate NFC directories', () => {
+    const f = fixture();
+    const nfdDir = 'cafe\u0301';
+    const nfcId = 'project:caf\u00e9';
+    const skillText = '---\nname: voice\nlanguage: zh-CN\nstage: drafting\n---\n遵循 references/tone.md。';
+    const bundled = [{ path: 'references/tone.md', content: '冷峻克制。' }];
+    put(f.deps.projectStorageRoot, 'writing-skills.json', JSON.stringify({ version: 1, bindings: { drafting: nfcId } }));
+    put(f.deps.projectStorageRoot, `skills/${nfdDir}/SKILL.md`, skillText);
+    put(f.deps.projectStorageRoot, `skills/${nfdDir}/references/tone.md`, bundled[0].content);
+    put(f.deps.projectStorageRoot, `skills/${nfdDir}/${WRITING_SKILL_BUNDLE_MANIFEST}`, writingSkillBundleManifest(bundled));
+
+    const normalizationSensitive = !fs.existsSync(path.join(f.deps.projectStorageRoot, 'skills', 'caf\u00e9', 'SKILL.md'));
+    const expectedHash = hash(JSON.stringify([{
+        hash: hash(JSON.stringify([skillText, 'references/tone.md', '冷峻克制。'])),
+        identity: nfcId,
+        stage: 'drafting',
+    }]));
+    expect(f.build().binding.fingerprint.skillSnapshotHash).toBe(expectedHash);
+
+    if (normalizationSensitive) {
+        put(f.deps.projectStorageRoot, 'skills/caf\u00e9/SKILL.md', skillText);
+        expect(() => f.build()).toThrow('GENERATION_SKILL_MISSING');
+    }
+});
 it('rejects an empty prompt selection before reading assets', () => {
     const f = fixture(); f.input.promptKeys = [];
     f.deps.readBuiltinPrompt = () => { throw new Error('MUST_NOT_READ'); };

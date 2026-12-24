@@ -1892,7 +1892,7 @@ describe('GenerateDirectoryCommand：作者点了取消，批次随后失败（�
 
   async function runDirectory(count: number, complete: (attempt: number, cancelRun: () => void) => ReturnType<GenerationSession['complete']>) {
     const invoke = stubIpcInvoke(successfulCommitHandler({
-      other: channel => channel === 'skills:list-user' ? [] : channel === 'fs:check-exists' ? false : undefined,
+      other: channel => (channel === 'skills:list-user' || channel === 'skills:list-project') ? [] : channel === 'fs:check-exists' ? false : undefined,
     }))
     let attempt = 0
     const cancelRun = () => useWorkflowStore.getState().cancelWorkflow(RUN_ID)

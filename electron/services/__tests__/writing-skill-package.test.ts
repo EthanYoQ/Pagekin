@@ -1,10 +1,11 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   loadLocalWritingSkill,
   MAX_FOLDER_ENTRIES,
+  MAX_ZIP_ARCHIVE_BYTES,
   readInstalledSkillFile,
   readInstalledWritingSkillBundle,
   WRITING_SKILL_BUNDLE_MANIFEST,
@@ -235,5 +236,46 @@ describe('loadLocalWritingSkill for .txt, .zip, and Chinese bundle manifests', (
 
     const bundle = readInstalledWritingSkillBundle(relative => readInstalledSkillFile(skillDir, relative))
     expect(bundle).toEqual({ status: 'intact', files })
+  })
+
+  it('enforces MAX_ZIP_ARCHIVE_BYTES via fstatSync and bounded fd reads even if the archive grows after stat', () => {
+    const oversizedZip = path.join(parent, 'oversized.zip')
+    fs.writeFileSync(oversizedZip, Buffer.alloc(MAX_ZIP_ARCHIVE_BYTES + 1024, 0x50))
+
+    expect(() => loadLocalWritingSkill({ kind: 'file', path: oversizedZip })).toThrowError(
+      new WritingSkillPackageError('FOLDER_TOO_LARGE'),
+    )
+
+    const realLstat = fs.lstatSync
+    const realFstat = fs.fstatSync
+    const realRead = fs.readSync
+    let totalReadBytes = 0
+    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((target: fs.PathLike, options?: fs.StatSyncOptions) => {
+      const stat = realLstat(target, options as never)
+      if (String(target) === oversizedZip) {
+        return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { size: 128 })
+      }
+      return stat
+    }) as typeof fs.lstatSync)
+    const fstatSpy = vi.spyOn(fs, 'fstatSync').mockImplementation(((fd: number, options?: fs.StatSyncOptions) => {
+      const stat = realFstat(fd, options as never)
+      return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { size: 128 })
+    }) as typeof fs.fstatSync)
+    const readSpy = vi.spyOn(fs, 'readSync').mockImplementation(((...args: Parameters<typeof fs.readSync>) => {
+      const count = realRead(...args)
+      totalReadBytes += count
+      return count
+    }) as typeof fs.readSync)
+
+    try {
+      expect(() => loadLocalWritingSkill({ kind: 'file', path: oversizedZip })).toThrowError(
+        new WritingSkillPackageError('FOLDER_TOO_LARGE'),
+      )
+      expect(totalReadBytes).toBe(MAX_ZIP_ARCHIVE_BYTES + 1)
+    } finally {
+      readSpy.mockRestore()
+      fstatSpy.mockRestore()
+      lstatSpy.mockRestore()
+    }
   })
 })

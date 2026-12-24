@@ -40,7 +40,7 @@ beforeEach(() => {
   stored = candidate
   invoke = vi.fn(async (channel: string, ...args: unknown[]) => {
     if (channel === 'db:recovery-candidate-list') return [stored]
-    if (channel === 'generation:list-batches' || channel === 'generation:list' || channel === 'skills:list-user') return []
+    if (channel === 'generation:list-batches' || channel === 'generation:list' || channel === 'skills:list-user' || channel === 'skills:list-project') return []
     if (channel === 'fs:check-exists') return false
     if (channel === 'db:recovery-candidate-update') {
       if (!stored.sourceCurrent) return { success: false, failure: { code: 'RECOVERY_CANDIDATE_SOURCE_CHANGED' } }

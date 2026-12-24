@@ -103,7 +103,9 @@ function enumerateRawFiles(storageRoot: string, digestFile: (sourcePath: string,
       visit(name, entry)
     }
   }
-  return files.sort((left, right) => left.archivePath.localeCompare(right.archivePath))
+  return files.sort((left, right) => (
+    left.archivePath < right.archivePath ? -1 : left.archivePath > right.archivePath ? 1 : 0
+  ))
 }
 
 export function createPortableProjectAssetProvider(): PortableAssetProvider {

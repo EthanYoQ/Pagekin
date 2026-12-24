@@ -122,7 +122,7 @@ export function extractSafeZipEntries(
     const unixMode = (externalAttrs >>> 16) & 0xffff
     if (
       (unixMode & 0o170000) === 0o120000
-      || (unixMode === 0 && (externalAttrs & 0x0400) !== 0)
+      || (externalAttrs & 0x0400) !== 0
     ) {
       throw new SafeZipError('SYMLINK')
     }
