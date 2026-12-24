@@ -77,7 +77,7 @@ describe('useReviewChecklist 确认快照、在途编辑与删除后重确认契
     const target = makeChapterDraftEphemeralTarget(SESSION, 3, draft.id)!
 
     let releaseCreate = () => {}
-    let createGate = options?.gateCreate === false
+    const createGate = options?.gateCreate === false
       ? Promise.resolve()
       : new Promise<void>(resolve => {
         releaseCreate = resolve
