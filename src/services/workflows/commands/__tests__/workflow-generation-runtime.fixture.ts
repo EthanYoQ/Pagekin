@@ -83,7 +83,7 @@ export function fakeRuntimeDependencies(
         },
         completionPort: { complete },
         policy,
-        creativeStrategy: options.creativeStrategy ?? 'auto',
+        creativeStrategy: 'auto',
       })
       const session = harness.openSession()
       return {

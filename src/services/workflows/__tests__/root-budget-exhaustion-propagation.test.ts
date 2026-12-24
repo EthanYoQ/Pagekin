@@ -20,10 +20,11 @@ import type { createMainGenerationTransport } from '../../generation/main-genera
 import { createBatchChapterWorkflow } from '../batch-chapter-workflow'
 import { createBatchRecoveryWorkflow } from '../draft-recovery-workflow'
 import { createBoundedCompletionError } from '../bounded-completion'
-import type {
-  GenerationOutcome,
-  GenerationTask,
+import {
+  type GenerationOutcome,
+  type GenerationTask,
 } from '../../generation/generation-harness'
+import { GENERATION_ABSOLUTE_BUDGET_LIMITS } from '../../generation/test-harness'
 import type {
   GenerationRuntime,
   GenerationRuntimeScope,
@@ -122,12 +123,12 @@ function makeOutcome(
     },
     budget: {
       attempt,
-      maxAttempts: 32,
+      maxAttempts: GENERATION_ABSOLUTE_BUDGET_LIMITS.maxAttempts,
       requestedOutputTokens: 4096,
       cumulativeRequestedOutputTokens: attempt * 4096,
-      maxRequestedOutputTokens: 2_097_152,
-      maxRequestedOutputTokensPerAttempt: 32_768,
-      deadlineAt: Date.now() + 3_600_000,
+      maxRequestedOutputTokens: GENERATION_ABSOLUTE_BUDGET_LIMITS.maxRequestedOutputTokens,
+      maxRequestedOutputTokensPerAttempt: GENERATION_ABSOLUTE_BUDGET_LIMITS.maxRequestedOutputTokensPerAttempt,
+      deadlineAt: Date.now() + GENERATION_ABSOLUTE_BUDGET_LIMITS.deadlineMs,
     },
     finishReason,
   })

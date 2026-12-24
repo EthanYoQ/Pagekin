@@ -242,7 +242,7 @@ export abstract class ReviewRevisionCommand extends BaseWorkflowCommand<string> 
             },
           }
         : effectiveParams
-      return this.executeWithGenerationRuntime('text', runtimeParams, async () => {
+      return this.executeWithGenerationRuntime(runtimeParams, async () => {
         const outcome = await this.generateAndCommit(prepared, runtimeParams)
         return settleOutcome(effectiveParams, outcome)
       }, {

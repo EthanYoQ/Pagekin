@@ -9,7 +9,7 @@ import { DEFAULT_MATERIAL_ADMISSION } from '../../../shared/generation-owner-con
 import { DRAFT_SHORT_OUTLINE_PURPOSE, DRAFT_SHORT_OUTLINE_UNITS, draftShortOutlinePrompt, draftShortOutlineBlock, draftShortOutlineTask } from '../../../shared/draft-short-outline'
 import { isWorkflowCancellation, WorkflowCancelledError } from '../workflow-cancellation'
 export { sanitizeDraftText } from '../../../shared/draft-visible-text'
-import { createWorkflowMainGenerationRuntime, type WorkflowMainGenerationRequest } from '../workflow-main-generation'
+import { createWorkflowMainGenerationRuntime } from '../workflow-main-generation'
 import type { MainGenerationRunHandle } from '../../generation/generation-runtime'
 import { formatResourceUri } from '../../../shared/project-paths'
 import { chapterTabName } from '../../../shared/chapter-label'
@@ -20,6 +20,7 @@ import {
   keepReceiptFailuresOnCancel,
   type CommandExecuteParams,
   type LLMCompletion,
+  type WorkflowGenerationRuntimeDependencies,
 } from './base-command'
 import { routeModelId } from '../../model-routing'
 import { useProjectStore } from '../../../stores/project-store'
@@ -40,10 +41,7 @@ import {
 } from '../../../shared/project-paths'
 import type { ChapterInfo } from '../chapter-workflow'
 import { normalizeChapterWordsTarget } from '../chapter-creation-parameters'
-import {
-  type CreateGenerationRuntimeOptions,
-  type GenerationRuntime,
-} from '../../generation/generation-runtime'
+import type { GenerationRuntime } from '../../generation/generation-runtime'
 import {
   isTerminalProviderFailure,
   throwIfTerminalProviderFailure,
@@ -226,9 +224,7 @@ function createDraftStreamPreview(
   }
 }
 
-export interface GenerateDraftCommandDependencies {
-  createRuntime(options: CreateGenerationRuntimeOptions, mainRequest?: WorkflowMainGenerationRequest): Promise<GenerationRuntime>
-}
+export type GenerateDraftCommandDependencies = WorkflowGenerationRuntimeDependencies
 
 export interface GenerateDraftCommandOptions {
   readonly selectedCandidateDrafts?: readonly SelectedCandidateDraft[]

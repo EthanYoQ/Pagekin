@@ -67,7 +67,7 @@ describe('BaseWorkflowCommand writingSkillStage snapshot guard (#1415)', () => {
     }))
     class Probe extends BaseWorkflowCommand<string> {
       async execute(params: CommandExecuteParams) {
-        return this.executeWithGenerationRuntime('text', params, () => this.callLLM(
+        return this.executeWithGenerationRuntime(params, () => this.callLLM(
           'FIELD PROMPT',
           'SYSTEM',
           params.callbacks,
@@ -94,7 +94,7 @@ describe('BaseWorkflowCommand writingSkillStage snapshot guard (#1415)', () => {
     }))
     class ProbeWithoutContext extends BaseWorkflowCommand<string> {
       async execute(params: CommandExecuteParams) {
-        return this.executeWithGenerationRuntime('text', params, () => this.callLLM(
+        return this.executeWithGenerationRuntime(params, () => this.callLLM(
           'FIELD PROMPT',
           'SYSTEM',
           params.callbacks,
@@ -120,7 +120,7 @@ describe('BaseWorkflowCommand writingSkillStage snapshot guard (#1415)', () => {
     }))
     class Probe extends BaseWorkflowCommand<string> {
       async execute(params: CommandExecuteParams) {
-        return this.executeWithGenerationRuntime('text', params, () => this.callLLM(
+        return this.executeWithGenerationRuntime(params, () => this.callLLM(
           'FIELD PROMPT',
           'SYSTEM',
           params.callbacks,

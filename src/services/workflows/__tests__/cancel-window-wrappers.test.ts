@@ -77,7 +77,7 @@ async function runOneStep(executor: (context: WorkflowContext, callbacks: StepCa
 
 class OneCompletionCommand extends BaseWorkflowCommand<string> {
   async execute(params: CommandExecuteParams): Promise<string> {
-    return this.executeWithGenerationRuntime('text', params, async () => (
+    return this.executeWithGenerationRuntime(params, async () => (
       await this.callLLMResult('写第 5 章', 'system', params.callbacks, undefined, params.context)
     ).content)
   }
@@ -118,13 +118,13 @@ describe('callLLMResult：作者点了取消', () => {
 
 class SingleShotCommand extends BaseWorkflowCommand<string> {
   async execute(params: CommandExecuteParams): Promise<string> {
-    return this.executeWithGenerationRuntime('text', params, () => this.callLLM('写第 5 章', 'system', params.callbacks, undefined, params.context))
+    return this.executeWithGenerationRuntime(params, () => this.callLLM('写第 5 章', 'system', params.callbacks, undefined, params.context))
   }
 }
 
 class BoundedCommand extends BaseWorkflowCommand<string> {
   async execute(params: CommandExecuteParams): Promise<string> {
-    return this.executeWithGenerationRuntime('text', params, () => this.callLLMWithBoundedCompletion('写第 5 章', 'system', params.callbacks,
+    return this.executeWithGenerationRuntime(params, () => this.callLLMWithBoundedCompletion('写第 5 章', 'system', params.callbacks,
       { mode: 'append-visible-text', maxContinuations: 2 }, undefined, params.context))
   }
 }

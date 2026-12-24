@@ -445,10 +445,7 @@ describe('InferGlobalSettingsCommand relationship endpoint recovery', () => {
   })
 
   it('stops at the 32-request import slot ceiling when the root allows more, and still commits the accepted cards', async () => {
-    const base = createWorkflowRuntimeDependencies(
-      { ...DEFAULT_CAPABILITY_EVIDENCE, maxOutputTokens: 4096 },
-      { ...DEFAULT_TEST_GENERATION_POLICY, maxAttempts: 32, maxRequestedOutputTokens: 32 * 4096 },
-    )
+    const base = createWorkflowRuntimeDependencies({ ...DEFAULT_CAPABILITY_EVIDENCE, maxOutputTokens: 4096 })
     const mainOwnedRoot: WorkflowGenerationRuntimeDependencies = {
       async createRuntime(options, main) {
         const runtime = await base.createRuntime(options, main)

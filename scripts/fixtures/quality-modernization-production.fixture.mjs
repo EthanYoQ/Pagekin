@@ -1098,6 +1098,7 @@ test('isolated production commands persist the selected phase operations', async
     if (recoveryPolicy) {
       if (candidate) {
         const { MAIN_GENERATION_POLICY } = await load('electron/services/main-generation-plan.ts')
+        assert.equal(recoveryPolicy.maxAttempts, 8, 'DRAFT_RECOVERY_BUDGET_MISMATCH')
         assert.ok(recoveryPolicy.maxAttempts + Number(Boolean(request.attemptPolicy?.shortOutline)) <= MAIN_GENERATION_POLICY.budget.maxPhysicalRequests, 'DRAFT_RECOVERY_BUDGET_MISMATCH')
       } else {
         const { DRAFT_GENERATION_BUDGET } = await load('src/services/workflows/commands/generate-draft.command.ts')

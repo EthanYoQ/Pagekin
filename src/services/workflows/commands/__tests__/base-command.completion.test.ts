@@ -7,7 +7,6 @@ import * as baseCommandModule from '../base-command'
 import {
   BaseWorkflowCommand,
   type CommandExecuteParams,
-  type WorkflowGenerationIntent,
   type WorkflowGenerationRuntimeDependencies,
 } from '../base-command'
 import { DEFAULT_TEST_GENERATION_POLICY, fakeLeaseModelId, fakeRuntimeDependencies } from './workflow-generation-runtime.fixture'
@@ -20,16 +19,9 @@ type ProbeStep =
   | { kind: 'exhaust'; attempts: number; commit: () => void }
 
 class CompletionProbeCommand extends BaseWorkflowCommand<string> {
-  constructor(
-    dependencies?: WorkflowGenerationRuntimeDependencies,
-    private readonly intent: WorkflowGenerationIntent = 'structured',
-  ) {
-    super(dependencies)
-  }
-
   async execute(params: CommandExecuteParams): Promise<string> {
     const step = params.step as ProbeStep
-    return this.executeWithGenerationRuntime(this.intent, params, async () => {
+    return this.executeWithGenerationRuntime(params, async () => {
       if (step.kind === 'single') {
         return this.callLLM(
           '普通 JSON 工作流',
@@ -151,23 +143,6 @@ describe('BaseWorkflowCommand completion boundary', () => {
       context,
       callbacks,
     })).resolves.toBe('{"ok":true}')
-
-    expect(complete.mock.calls[0]?.[0].plan.maxOutputTokens).toBe(expectedRequest)
-  })
-
-  it.each([
-    { leasedCap: 16_384, expectedRequest: 16_384 },
-    { leasedCap: 8192, expectedRequest: 8192 },
-  ])('does not clamp character-architecture requests to a dead 8192 ceiling on a $leasedCap-capability lease', async ({ leasedCap, expectedRequest }) => {
-    const complete = vi.fn<CompletionPort['complete']>()
-      .mockResolvedValue({ content: '{"ok":true}', finishReason: 'stop' })
-    const dependencies = fakeRuntimeDependencies(complete, { ...capabilityEvidence, maxOutputTokens: leasedCap })
-
-    await new CompletionProbeCommand(dependencies, 'character-architecture').execute({
-      step: { kind: 'single' } satisfies ProbeStep,
-      context,
-      callbacks,
-    })
 
     expect(complete.mock.calls[0]?.[0].plan.maxOutputTokens).toBe(expectedRequest)
   })

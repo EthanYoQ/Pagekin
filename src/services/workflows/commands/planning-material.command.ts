@@ -48,7 +48,7 @@ export class ExtractPlanningMaterialCharactersCommand extends BaseWorkflowComman
   }
 
   async execute(params: CommandExecuteParams): Promise<string> {
-    return this.executeWithGenerationRuntime('structured', params, () => this.executeWithinGeneration(params), {
+    return this.executeWithGenerationRuntime(params, () => this.executeWithinGeneration(params), {
       operation: 'planning-material-character-extraction', promptKeys: ['planning_material_character_extraction'], skillStages: ['planning'], output: 'structured-data',
       onRunOpened: async handle => { params.context.data.planningMaterialGenerationHandle = Object.freeze({ ...handle }) },
       authorInputs: this.materials.map((material, index) => ({ id: `planning-material:${index}`, text: JSON.stringify({ fileName: material.fileName, text: material.text }) })),

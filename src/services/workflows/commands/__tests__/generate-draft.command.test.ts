@@ -25,7 +25,7 @@ import {
   type MainGenerationRunHandle,
   type MainGenerationRunView,
 } from '../../../generation/generation-runtime'
-import type { CompletionPort } from '../../../generation/test-harness'
+import { GENERATION_ABSOLUTE_BUDGET_LIMITS, type CompletionPort } from '../../../generation/test-harness'
 import type {
   GenerationAttemptReceipt,
   GenerationOutcome,
@@ -252,12 +252,12 @@ function outcome(
     },
     budget: {
       attempt,
-      maxAttempts: 32,
+      maxAttempts: GENERATION_ABSOLUTE_BUDGET_LIMITS.maxAttempts,
       requestedOutputTokens,
       cumulativeRequestedOutputTokens: attempt * requestedOutputTokens,
-      maxRequestedOutputTokens: 2_097_152,
-      maxRequestedOutputTokensPerAttempt: 32_768,
-      deadlineAt: Date.now() + 3_600_000,
+      maxRequestedOutputTokens: GENERATION_ABSOLUTE_BUDGET_LIMITS.maxRequestedOutputTokens,
+      maxRequestedOutputTokensPerAttempt: GENERATION_ABSOLUTE_BUDGET_LIMITS.maxRequestedOutputTokensPerAttempt,
+      deadlineAt: Date.now() + GENERATION_ABSOLUTE_BUDGET_LIMITS.deadlineMs,
     },
     finishReason,
   })
@@ -1481,7 +1481,7 @@ ${heading}${sourced}`)
       budgetDiagnostics: [{ attemptId: '失败尝试', requestedOutputTokens: 2048, reservedTokens: 2048,
         actualState: 'unknown', actual: null, finishReason: scenario.finishReason,
         failureCode: scenario.failureCode, reasons: [] }],
-      ledger: { policy: { maxPhysicalRequests: 32, maxTokenLiability: 2_097_152, maxOutputPerRequest: 32_768, maxActiveElapsedMs: 3_600_000 }, tokenLiability: 2048, physicalRequests: 1,
+      ledger: { policy: { maxPhysicalRequests: GENERATION_ABSOLUTE_BUDGET_LIMITS.maxAttempts, maxTokenLiability: GENERATION_ABSOLUTE_BUDGET_LIMITS.maxRequestedOutputTokens, maxOutputPerRequest: GENERATION_ABSOLUTE_BUDGET_LIMITS.maxRequestedOutputTokensPerAttempt, maxActiveElapsedMs: GENERATION_ABSOLUTE_BUDGET_LIMITS.deadlineMs }, tokenLiability: 2048, physicalRequests: 1,
         activeElapsedMs: 100, blockedCode: null } }
     const original = f.invoke.getMockImplementation()!
     f.invoke.mockImplementation(async (channel, ...args) => {
@@ -2254,9 +2254,9 @@ ${heading}${sourced}`)
     expect(fakeLeaseModelId(leaseIds[0])).toBe('model-a')
     expect(leaseIds).toEqual([leaseIds[0], leaseIds[0], leaseIds[0]])
     expect(completeWithLease.mock.calls.map(([request]) => request.plan.maxOutputTokens)).toEqual([
-      32_768,
-      32_768,
-      32_768,
+      GENERATION_ABSOLUTE_BUDGET_LIMITS.maxRequestedOutputTokensPerAttempt,
+      GENERATION_ABSOLUTE_BUDGET_LIMITS.maxRequestedOutputTokensPerAttempt,
+      GENERATION_ABSOLUTE_BUDGET_LIMITS.maxRequestedOutputTokensPerAttempt,
     ])
     expect(createRuntime).toHaveBeenCalledWith({}, expect.objectContaining({
       context, callbacks: expect.objectContaining({ replaceText: expect.any(Function) }), selection: expect.objectContaining({ operation: 'chapter-draft', output: 'visible-text' }),

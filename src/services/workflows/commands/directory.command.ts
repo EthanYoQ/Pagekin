@@ -317,7 +317,7 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
     const titleRules = promptLanguageText(writingLanguage, CHAPTER_TITLE_RULES_ZH, CHAPTER_TITLE_RULES_EN)
     let activeRange = { startChapter, endChapter }
 
-    return this.executeWithGenerationRuntime('structured', { context, callbacks, step }, async () => {
+    return this.executeWithGenerationRuntime({ context, callbacks, step }, async () => {
     const settled = settledBridgesOf(await loadDirectoryBlueprints(expectedProjectPath, projectSession))
     const bridgeContract = (validatedPrefix: readonly ChapterBlueprint[], items: readonly number[]) => {
       const before = items[0]! - 1

@@ -42,7 +42,7 @@ export interface DefaultModelSource {
 
 export const GENERATION_ABSOLUTE_BUDGET_LIMITS = Object.freeze({
   maxAttempts: 32,
-  maxRequestedOutputTokens: 147_456,
+  maxRequestedOutputTokens: 2_097_152,
   maxRequestedOutputTokensPerAttempt: 32_768,
   deadlineMs: 60 * 60_000,
 })

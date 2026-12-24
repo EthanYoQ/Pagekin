@@ -126,8 +126,6 @@ export function injectWritingSkillIntoSession(
   }
 }
 
-export type WorkflowGenerationIntent = 'structured' | 'text' | 'character-architecture'
-
 export interface WorkflowGenerationRuntimeDependencies {
   createRuntime(options: CreateGenerationRuntimeOptions, main?: WorkflowMainGenerationRequest): Promise<GenerationRuntime>
 }
@@ -177,7 +175,6 @@ export abstract class BaseWorkflowCommand<TResult = string> {
   abstract execute(params: CommandExecuteParams): Promise<TResult>
 
   protected async executeWithGenerationRuntime<T>(
-    _intent: WorkflowGenerationIntent,
     params: CommandExecuteParams,
     operation: () => Promise<T>,
     selection?: WorkflowMainGenerationSelection,
