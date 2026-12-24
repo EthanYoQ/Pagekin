@@ -52,7 +52,7 @@ export type CodeMirrorEditorProps = {
   recoveryHandle?: MainGenerationRunHandle
   recoveryNonce?: number
   onGenerationHandle?: (handle: MainGenerationRunHandle) => void
-  onCommitAnnotations?: (before: string, after: string, annotations: EditorInlineAnnotation[]) => Promise<void>
+  onCommitAnnotations?: (before: string, after: string, annotations: EditorInlineAnnotation[]) => Promise<boolean | void>
   editable?: boolean
   draftReadonly?: boolean
   onChange?: (content: string) => void
@@ -182,6 +182,7 @@ export default function CodeMirrorEditor({
     submitNote,
     cancelNote,
     removeAnnotation,
+    removeAnnotations,
     clearAnnotations,
     locateAnnotation,
     applyAnnotationDecorations,
@@ -718,7 +719,10 @@ export default function CodeMirrorEditor({
       view.dispatch({
         changes: target.insertsAfter ? continuationInsert(target.documentText, target.to, aiResult, mode === 'prose') : { from: target.from, to: target.to, insert: aiResult }
       })
-      if (target.action === 'batch-instruct') clearAnnotations()
+      if (target.action === 'batch-instruct') {
+        if (target.annotations) removeAnnotations(target.annotations.map(annotation => annotation.id))
+        else clearAnnotations()
+      }
     }
     aiTargetRef.current = null
     setAiResult(null)
@@ -848,8 +852,10 @@ export default function CodeMirrorEditor({
           if (!editableRef.current) throw new Error('DRAFT_NOT_EDITABLE')
           if (!run || run.sourceStatus !== 'current' || run.view.status === 'cancelled'
             || !(run.view.candidates ?? run.view.artifacts).some(candidate => candidate.artifactId === inlineReview.candidate.artifactId && candidate.textHash === inlineReview.candidate.textHash && candidate.text === inlineReview.after && candidate.status === 'completed' && candidate.compositionEligible === true)) throw new Error('SOURCE_DRAFT_CHANGED')
-          await onCommitAnnotations(inlineReview.before, after, inlineReview.annotations)
-          clearAnnotations(); setInlineReview(null)
+          const submittedIds = inlineReview.annotations.map(annotation => annotation.id)
+          const committed = await onCommitAnnotations(inlineReview.before, after, inlineReview.annotations)
+          if (committed !== false) removeAnnotations(submittedIds)
+          setInlineReview(null)
         }} />}
       {bubbleOpen && (editable || aiResult !== null) && bubblePos.top !== 0 && (
         <div

@@ -265,9 +265,13 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
                 chapterAnnotations
                 annotationPersistenceTarget={!draft.isReadonly ? ephemeralTarget : null}
                 onCommitAnnotations={async (before, after, annotations) => {
-                  await draft.commitAnnotations(before, after, annotations)
-                  if (ephemeralTarget) useChapterEphemeralDraftStore.getState().clearInlineAnnotations(ephemeralTarget)
+                  const submittedIds = annotations.map(annotation => annotation.id)
+                  const committed = await draft.commitAnnotations(before, after, annotations)
+                  if (committed && ephemeralTarget) {
+                    useChapterEphemeralDraftStore.getState().removeInlineAnnotations(ephemeralTarget, submittedIds)
+                  }
                   setAnnotationHistoryRevision(value => value + 1)
+                  return committed
                 }}
               />
               {draft.meta && <AnnotationRevisionHistory draftId={draft.meta.id} projectKey={projectKey} refresh={annotationHistoryRevision} />}

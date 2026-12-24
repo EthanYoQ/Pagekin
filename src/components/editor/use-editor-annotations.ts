@@ -242,11 +242,26 @@ export function useEditorAnnotations({
     editorRef.current?.view?.focus()
   }, [editorRef])
 
+  const removeAnnotations = useCallback((ids: readonly string[]) => {
+    if (ids.length === 0) return
+    const idSet = new Set(ids)
+    const target = persistenceTargetRef.current
+    if (target) {
+      useChapterEphemeralDraftStore.getState().removeInlineAnnotations(target, ids)
+      lastSelfPersistedRef.current = readPersistedAnnotationsSlot(
+        useChapterEphemeralDraftStore.getState(),
+        target,
+      )
+    }
+    const next = annotationsRef.current.filter(annotation => !idSet.has(annotation.id))
+    if (next.length === annotationsRef.current.length) return
+    annotationsRef.current = next
+    setAnnotations(next)
+  }, [])
+
   const removeAnnotation = useCallback((id: string) => {
-    const docText = editorRef.current?.view?.state.doc.toString() ?? contentRef.current
-    const next = annotationsRef.current.filter(annotation => annotation.id !== id)
-    commitAnnotations(next, docText)
-  }, [commitAnnotations, editorRef])
+    removeAnnotations([id])
+  }, [removeAnnotations])
 
   const clearAnnotations = useCallback(() => {
     annotationsRef.current = []
@@ -270,6 +285,7 @@ export function useEditorAnnotations({
     submitNote,
     cancelNote,
     removeAnnotation,
+    removeAnnotations,
     clearAnnotations,
     locateAnnotation,
     applyAnnotationDecorations,

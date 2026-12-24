@@ -140,6 +140,21 @@ describe('chapter-ephemeral-draft-store', () => {
     useChapterEphemeralDraftStore.getState().clearInlineAnnotations(wrongChapterTarget)
     expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target)).toHaveLength(2)
 
+    useChapterEphemeralDraftStore.getState().removeInlineAnnotations(wrongChapterTarget, ['ann-1'])
+    useChapterEphemeralDraftStore.getState().removeInlineAnnotations(target, [])
+    useChapterEphemeralDraftStore.getState().removeInlineAnnotations(target, ['missing-id'])
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target)).toHaveLength(2)
+
+    useChapterEphemeralDraftStore.getState().removeInlineAnnotations(target, ['ann-1'])
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target)).toEqual([SAMPLE_ANNOTATIONS[1]!])
+    expect(useChapterEphemeralDraftStore.getState().getReviewDraft(target, 201)).not.toBeNull()
+
+    const annotationOnlyTarget = makeChapterDraftEphemeralTarget(SESSION_A, 4, 104)!
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(annotationOnlyTarget, [SAMPLE_ANNOTATIONS[0]!])
+    expect(useChapterEphemeralDraftStore.getState().byDraft[104]).toBeDefined()
+    useChapterEphemeralDraftStore.getState().removeInlineAnnotations(annotationOnlyTarget, ['ann-1'])
+    expect(useChapterEphemeralDraftStore.getState().byDraft[104]).toBeUndefined()
+
     useChapterEphemeralDraftStore.getState().clearDraftInlineAnnotations(SESSION_A, 101)
     expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target)).toEqual([])
     expect(useChapterEphemeralDraftStore.getState().getReviewDraft(target, 201)).not.toBeNull()

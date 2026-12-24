@@ -27,7 +27,7 @@ import type { ReviewMeta } from '../../../electron/repositories/review-repositor
 import { isRevisionSourceCurrent, refreshChapterFacts } from '../../stores/navigation/chapter-facts'
 import { readResourceContent } from '../../services/resource-protocol'
 import { markRestoredPublished, restoredPublicationKey, useRestoredPublicationStore } from '../../stores/restored-publication-store'
-import { useChapterEphemeralDraftStore } from '../../stores/chapter-ephemeral-draft-store'
+import { normalizeEditorDocText, useChapterEphemeralDraftStore } from '../../stores/chapter-ephemeral-draft-store'
 import { ipc } from '../../services/ipc-client'
 import { retryFinalizationPublication } from '../../services/finalization-client'
 import { captureFinalizationSnapshot } from '../../services/finalization-snapshot'
@@ -312,7 +312,7 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
     useEditorStore.getState().updateTabContent(tabId, body)
   }
 
-  const annotationCommitRef = useRef<Promise<void> | null>(null)
+  const annotationCommitRef = useRef<Promise<boolean> | null>(null)
 
   const save = async (draftContent: string, propagateFailure = false) => {
     await annotationCommitRef.current?.catch(() => undefined)
@@ -368,20 +368,32 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
   const annotationTab = () => useEditorStore.getState().tabs.find(
     tab => tab.id === tabId && tab.projectKey === projectKey && (tab.draftId === undefined || tab.draftId === meta?.id),
   )
-  const commitAnnotations = (before: string, after: string, annotations: EditorInlineAnnotation[]) => {
+  const commitAnnotations = (before: string, after: string, annotations: EditorInlineAnnotation[]): Promise<boolean> => {
     const run = (async () => {
       const projectSession = captureProjectSession(useProjectStore.getState().currentProject)
       const savedTab = annotationTab()
-      if (!projectSession || !isProjectSessionPath(projectSession, projectKey) || !meta || !savedTab || typeof savedTab.savedContent !== 'string' || savedTab.content !== before) throw new Error('SOURCE_DRAFT_CHANGED')
+      if (
+        !projectSession
+        || !isProjectSessionPath(projectSession, projectKey)
+        || !meta
+        || !savedTab
+        || typeof savedTab.savedContent !== 'string'
+        || typeof savedTab.content !== 'string'
+        || normalizeEditorDocText(savedTab.content) !== before
+      ) {
+        throw new Error('SOURCE_DRAFT_CHANGED')
+      }
       const result = await ipc.invokeWithProjectSession(projectSession, 'db:annotation-commit', { draftId: meta.id, expectedSaved: savedTab.savedContent, before, after, annotations }, projectSession.projectPath)
       if (!result.success) throw new Error(resultFailure(result)?.code ?? 'ANNOTATION_COMMIT_FAILED')
-      if (!isProjectSessionCurrent(projectSession)) return
+      if (!isProjectSessionCurrent(projectSession)) return false
       if (pendingRevisions.length > 0 || status === 'revised') reload()
       const current = annotationTab()
-      if (!current || current.content !== before) return
+      if (!current || typeof current.content !== 'string' || normalizeEditorDocText(current.content) !== before) return false
       onBodyChange(after)
       const updated = annotationTab()
-      if (updated) useEditorStore.getState().settleTabSave(tabId, { content: after, contentRevision: updated.contentRevision ?? 0 })
+      if (!updated) return false
+      useEditorStore.getState().settleTabSave(tabId, { content: after, contentRevision: updated.contentRevision ?? 0 })
+      return true
     })()
     annotationCommitRef.current = run
     return run.finally(() => { if (annotationCommitRef.current === run) annotationCommitRef.current = null })

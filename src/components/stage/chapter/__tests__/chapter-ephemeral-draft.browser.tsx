@@ -815,4 +815,199 @@ describe('审稿修稿意见与未执行行内批注跨页保留（#1413 / #1398
     expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target)).toEqual([])
     await expect.element(dock()).not.toBeInTheDocument()
   })
+
+  it('未编辑的 CRLF 草稿直接统一修改并接受全部可正常落库且落定页签状态', async () => {
+    const answer = backend.invoke.getMockImplementation()!
+    let recovery: { view: object; modelId: string; sourceStatus: string; context: object } | null = null
+    const crlfOriginal = '雨从傍晚开始就没有停过。\r\n\r\n他第三次展开信纸。'
+    const lfBefore = '雨从傍晚开始就没有停过。\n\n他第三次展开信纸。'
+    const lfAfterCrlf = '雨从傍晚开始就没有停过。\n\n他第三次展开信纸，上面写着归期。'
+    backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'editor-inline:begin') {
+        const input = (args[0] as { input: { documentText: string } }).input
+        const documentHash = Array.from(
+          new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input.documentText))),
+          byte => byte.toString(16).padStart(2, '0'),
+        ).join('')
+        const handle = { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'root', runId: 'batch-crlf' }
+        recovery = {
+          view: { handle, status: 'running', artifacts: [] },
+          modelId: 'grok',
+          sourceStatus: 'current',
+          context: { ...input, kind: 'author-draft', documentHash },
+        }
+        return recovery
+      }
+      if (channel === 'editor-inline:execute') {
+        const run = {
+          ...recovery!.view,
+          status: 'completed',
+          artifacts: [{
+            ...(recovery!.view as { handle: object }).handle,
+            artifactId: 'proof',
+            textHash: 'proof-hash',
+            text: lfAfterCrlf,
+            status: 'completed',
+            compositionEligible: true,
+          }],
+        }
+        recovery = { ...recovery!, view: run }
+        return {
+          run,
+          sourceStatus: 'current',
+          outcome: { status: 'completed', content: lfAfterCrlf, finishReason: 'stop', receipt: { finishReason: 'stop' } },
+        }
+      }
+      if (channel === 'editor-inline:read-recovery') return recovery
+      if (channel === 'editor-inline:delivered') return undefined
+      if (channel === 'db:annotation-commit') {
+        const { draftId, expectedSaved, after } = args[0] as { draftId: number; expectedSaved: string; after: string }
+        const targetDraft = backend.state.drafts.find(candidate => candidate.id === draftId)!
+        if (targetDraft.content !== expectedSaved) throw new Error('SOURCE_DRAFT_CHANGED')
+        Object.assign(targetDraft, { content: after })
+        return { success: true }
+      }
+      return answer(channel, ...args)
+    })
+
+    const { draft } = await openChapter(3, { reviewed: false, content: crlfOriginal })
+    const ch3TabId = useEditorStore.getState().activeTabId!
+    const target = makeChapterDraftEphemeralTarget(SESSION, 3, draft.id)!
+
+    await annotate('他第三次展开信纸。', '补出信纸字迹')
+    await act(async () => page.getByRole('button', { name: '统一修改（1）' }).click())
+    const review = page.getByRole('region', { name: '批注修改对比' })
+    await expect.element(review).toBeVisible()
+    await act(async () => review.getByRole('button', { name: '接受全部' }).click())
+    await expect.element(dock()).not.toBeInTheDocument()
+    const commitCalls = backend.invoke.mock.calls.filter(([channel]) => channel === 'db:annotation-commit')
+    expect(commitCalls).toHaveLength(1)
+    expect(commitCalls[0]![1]).toMatchObject({
+      draftId: draft.id,
+      expectedSaved: crlfOriginal,
+      before: lfBefore,
+      after: lfAfterCrlf,
+    })
+    expect(activeEditorView().state.doc.toString()).toBe(lfAfterCrlf)
+    expect(useEditorStore.getState().tabs.find(tab => tab.id === ch3TabId)).toMatchObject({
+      content: lfAfterCrlf,
+      savedContent: lfAfterCrlf,
+      dirty: false,
+    })
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target)).toEqual([])
+  })
+
+  it('db:annotation-commit 在途期间切页重挂：未改文新增批注仅消费已提交项并保留新批注，改文新增批注返回 false 不清空新批注', async () => {
+    const answer = backend.invoke.getMockImplementation()!
+    let recovery: { view: object; modelId: string; sourceStatus: string; context: object } | null = null
+    let nextGeneratedText = ''
+    let holdCommit: Promise<void> | null = null
+    backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'editor-inline:begin') {
+        const input = (args[0] as { input: { documentText: string } }).input
+        const documentHash = Array.from(
+          new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input.documentText))),
+          byte => byte.toString(16).padStart(2, '0'),
+        ).join('')
+        const handle = { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'root', runId: 'batch-late' }
+        recovery = {
+          view: { handle, status: 'running', artifacts: [] },
+          modelId: 'grok',
+          sourceStatus: 'current',
+          context: { ...input, kind: 'author-draft', documentHash },
+        }
+        return recovery
+      }
+      if (channel === 'editor-inline:execute') {
+        const run = {
+          ...recovery!.view,
+          status: 'completed',
+          artifacts: [{
+            ...(recovery!.view as { handle: object }).handle,
+            artifactId: 'proof',
+            textHash: 'proof-hash',
+            text: nextGeneratedText,
+            status: 'completed',
+            compositionEligible: true,
+          }],
+        }
+        recovery = { ...recovery!, view: run }
+        return {
+          run,
+          sourceStatus: 'current',
+          outcome: { status: 'completed', content: nextGeneratedText, finishReason: 'stop', receipt: { finishReason: 'stop' } },
+        }
+      }
+      if (channel === 'editor-inline:read-recovery') return recovery
+      if (channel === 'editor-inline:delivered') return undefined
+      if (channel === 'db:annotation-commit') {
+        const { draftId, expectedSaved, after } = args[0] as { draftId: number; expectedSaved: string; after: string }
+        const targetDraft = backend.state.drafts.find(candidate => candidate.id === draftId)!
+        if (targetDraft.content !== expectedSaved) throw new Error('SOURCE_DRAFT_CHANGED')
+        Object.assign(targetDraft, { content: after })
+        await holdCommit
+        return { success: true }
+      }
+      return answer(channel, ...args)
+    })
+
+    const { draft } = await openChapter(3, { reviewed: false })
+    const ch3TabId = useEditorStore.getState().activeTabId!
+    const target = makeChapterDraftEphemeralTarget(SESSION, 3, draft.id)!
+
+    let releaseSameBodyCommit!: () => void
+    holdCommit = new Promise(resolve => { releaseSameBodyCommit = resolve })
+    const firstAfter = ORIGINAL.replace('他第三次展开信纸。', '他第三次展开信纸，上面写着归期。')
+    nextGeneratedText = firstAfter
+    await annotate('他第三次展开信纸。', '已提交首轮批注')
+    await act(async () => page.getByRole('button', { name: '统一修改（1）' }).click())
+    const review = page.getByRole('region', { name: '批注修改对比' })
+    await expect.element(review).toBeVisible()
+    await act(async () => review.getByRole('button', { name: '接受全部' }).click())
+
+    await act(async () => navigate({ kind: 'stage', stage: 'setup' }))
+    expect(host.querySelector('.stage-ch')).toBeNull()
+    await act(async () => useEditorStore.getState().setActiveTab(ch3TabId))
+    await annotate('雨从傍晚开始就没有停过。', '未改文重挂新增批注')
+    await expect.element(page.getByText('本章批注 · 2')).toBeVisible()
+
+    await act(async () => { releaseSameBodyCommit() })
+    await expect.element(page.getByText('本章批注 · 1')).toBeVisible()
+    expect(activeEditorView().state.doc.toString()).toBe(firstAfter)
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target).map(item => item.instruction)).toEqual([
+      '未改文重挂新增批注',
+    ])
+
+    let releaseEditedBodyCommit!: () => void
+    holdCommit = new Promise(resolve => { releaseEditedBodyCommit = resolve })
+    nextGeneratedText = firstAfter.replace('雨从傍晚开始就没有停过。', '雨在午夜渐渐停了。')
+    await act(async () => page.getByRole('button', { name: '统一修改（1）' }).click())
+    await expect.element(review).toBeVisible()
+    await act(async () => review.getByRole('button', { name: '接受全部' }).click())
+
+    await act(async () => navigate({ kind: 'stage', stage: 'setup' }))
+    expect(host.querySelector('.stage-ch')).toBeNull()
+
+    await act(async () => useEditorStore.getState().setActiveTab(ch3TabId))
+    const replacementView = activeEditorView()
+    await act(async () => {
+      replacementView.dispatch({
+        changes: { from: replacementView.state.doc.length, insert: '\n\n站台尽头的信号灯亮了。' },
+      })
+    })
+    await annotate('站台尽头的信号灯亮了。', '重挂改文后新增批注')
+    await expect.element(dock().getByText('重挂改文后新增批注')).toBeVisible()
+
+    await act(async () => { releaseEditedBodyCommit() })
+    await new Promise(resolve => setTimeout(resolve, 30))
+
+    expect(activeEditorView().state.doc.toString()).toContain('站台尽头的信号灯亮了。')
+    await expect.element(dock().getByText('重挂改文后新增批注')).toBeVisible()
+    expect(
+      useChapterEphemeralDraftStore.getState().getInlineAnnotations(target).map(item => item.instruction),
+    ).toContain('重挂改文后新增批注')
+    expect(
+      [...host.querySelectorAll('.cm-editor-annotation')].map(node => node.textContent),
+    ).toContain('站台尽头的信号灯亮了。')
+  })
 })

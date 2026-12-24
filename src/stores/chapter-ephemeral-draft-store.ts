@@ -83,6 +83,10 @@ export interface ChapterEphemeralDraftState {
     annotations: readonly EditorInlineAnnotation[],
     rawDocText?: string,
   ) => void
+  removeInlineAnnotations: (
+    target: ChapterDraftEphemeralTarget | null | undefined,
+    annotationIds: readonly string[],
+  ) => void
   clearInlineAnnotations: (target: ChapterDraftEphemeralTarget | null | undefined) => void
   clearDraftInlineAnnotations: (
     session: ProjectSessionContext | null | undefined,
@@ -432,6 +436,24 @@ export const useChapterEphemeralDraftStore = create<ChapterEphemeralDraftState>(
           chapterNumber: target.chapterNumber,
           ...(preservedReview ? { review: preservedReview } : {}),
           ...(next.length > 0 ? { annotations: next } : {}),
+        })
+      })
+    },
+
+    removeInlineAnnotations: (target, annotationIds) => {
+      if (!target || annotationIds.length === 0) return
+      const idSet = new Set(annotationIds)
+      mutateIfSession(target.session, byDraft => {
+        const existing = byDraft[target.draftId]
+        if (!existing || existing.chapterNumber !== target.chapterNumber || !existing.annotations?.length) {
+          return byDraft
+        }
+        const remaining = existing.annotations.filter(annotation => !idSet.has(annotation.id))
+        if (remaining.length === existing.annotations.length) return byDraft
+        return updateDraftSlot(byDraft, target.draftId, {
+          chapterNumber: existing.chapterNumber,
+          ...(existing.review ? { review: existing.review } : {}),
+          ...(remaining.length > 0 ? { annotations: remaining } : {}),
         })
       })
     },
