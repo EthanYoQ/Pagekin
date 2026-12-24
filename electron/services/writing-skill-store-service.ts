@@ -11,7 +11,8 @@ import type {
   UninstallProjectWritingSkillRequest,
 } from '../../src/shared/ipc-channels'
 import { CANONICAL_PROJECT_DIRECTORY } from '../../src/shared/project-format'
-import { wireNote, type WireCatalogOrInlineKey } from '../../src/i18n/app-errors'
+import { wireNote } from '../../src/i18n/app-errors'
+import type { MessageKey } from '../../src/i18n/core'
 import { authorOwned, type WireNote } from '../../src/shared/failure'
 import {
   canonicalWritingSkillPathKey,
@@ -20,6 +21,7 @@ import {
   inspectInstalledWritingSkill,
   inspectLocalWritingSkill,
   isValidWritingSkillDirectoryName,
+  isValidWritingSkillHumanName,
   isValidWritingSkillPathSegment,
   MAX_WRITING_SKILL_BUNDLED_FILES,
   MAX_WRITING_SKILL_BYTES,
@@ -74,7 +76,7 @@ const URL_PROBLEM_NOTES = {
   repository: 'error.writingSkillUrlRepositoryUnsupported',
   branch: 'error.writingSkillUrlBranchUnsupported',
   path: 'error.writingSkillUrlPathUnsupported',
-} as const satisfies Record<GitHubSkillUrlProblem, WireCatalogOrInlineKey>
+} as const satisfies Record<GitHubSkillUrlProblem, MessageKey>
 
 export function isContainedPath(rootPath: string, candidatePath: string): boolean {
   const relative = path.relative(rootPath, candidatePath)
@@ -142,16 +144,8 @@ export function removeOwnedSkillDirectorySync(dirPath: string): void {
   fs.rmdirSync(dirPath)
 }
 
-function isValidHumanReadableSkillName(name: string): boolean {
-  if (typeof name !== 'string') return false
-  const trimmed = name.trim()
-  return trimmed.length > 0
-    && Array.from(trimmed).length <= 128
-    && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(trimmed)
-}
-
 function assertValidHumanReadableSkillName(name: string): void {
-  if (!isValidHumanReadableSkillName(name)) {
+  if (!isValidWritingSkillHumanName(name)) {
     throw new SkillRejected(wireNote('error.writingSkillNameUnsupported', { name: authorOwned(name) }))
   }
 }
@@ -382,7 +376,7 @@ function packageRejection(code: WritingSkillPackageErrorCode): SkillRejected {
     SYMLINK: 'error.writingSkillSymlink',
     SKILL_MD_MISSING: 'error.writingSkillMarkdownMissing',
     SKILL_MD_INVALID: 'error.writingSkillMarkdownInvalid',
-  } as const satisfies Record<Exclude<WritingSkillPackageErrorCode, 'FOLDER_TOO_LARGE'>, WireCatalogOrInlineKey>
+  } as const satisfies Record<Exclude<WritingSkillPackageErrorCode, 'FOLDER_TOO_LARGE'>, MessageKey>
   return new SkillRejected(wireNote(keys[code]))
 }
 
@@ -666,7 +660,7 @@ async function fetchGitHubWritingSkill(sourceUrl: string): Promise<{
     ? stem
     : (dir !== '.' ? path.posix.basename(dir) : location.repo)
   const inspected = inspectInstalledWritingSkill(raw, { status: 'intact', files: [] }, fallbackFromUrl)
-  const validName = isValidHumanReadableSkillName(inspected.metadata.name)
+  const validName = isValidWritingSkillHumanName(inspected.metadata.name)
   const reasons = validName || inspected.reasons.includes('invalid-directory-name')
     ? inspected.reasons
     : [...inspected.reasons, 'invalid-directory-name' as const]

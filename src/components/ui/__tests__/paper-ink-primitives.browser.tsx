@@ -874,6 +874,42 @@ describe('SegmentedControl 与 Check', () => {
     ;(document.activeElement as HTMLElement).blur()
     await shot('rd1-seg')
   })
+
+  it('SegmentedControl 支持单选项 disabled：不用 opacity、字色退为 --ink-3，方向键与 Home/End 跳过禁用项', async () => {
+    function DisabledSegHarness() {
+      const [scope, setScope] = useState<'global' | 'project' | 'team'>('global')
+      return (
+        <SegmentedControl
+          label="保存作用域"
+          options={[
+            { value: 'global', label: '全局库' },
+            { value: 'project', label: '当前作品', disabled: true },
+            { value: 'team', label: '便携归档' },
+          ]}
+          value={scope}
+          onChange={setScope}
+        />
+      )
+    }
+    const container = await mount(<DisabledSegHarness />, 'light')
+    const segments = [...container.querySelectorAll<HTMLButtonElement>('.pi-seg button')]
+    expect(segments[1].disabled).toBe(true)
+    expect(getComputedStyle(segments[1]).opacity).toBe('1')
+    expect(getComputedStyle(segments[1]).color).toBe(tokenColor(container, '--ink-3'))
+
+    await act(async () => segments[1].click())
+    expect(segments.map(s => s.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false'])
+
+    await userEvent.tab()
+    expect(focused()).toBe(segments[0])
+    await userEvent.keyboard('{ArrowRight}')
+    expect(focused()).toBe(segments[2])
+    expect(segments.map(s => s.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'true'])
+
+    await userEvent.keyboard('{ArrowLeft}')
+    expect(focused()).toBe(segments[0])
+    expect(segments.map(s => s.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false'])
+  })
 })
 
 describe('禁用的勾选与输入框', () => {

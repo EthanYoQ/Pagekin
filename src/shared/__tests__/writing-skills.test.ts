@@ -1,15 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import {
   deriveWritingSkillDirectoryName,
+  formatWritingSkillFrontmatterScalar,
   inspectInstalledWritingSkill,
   inspectLocalWritingSkill,
   inspectWritingSkillMarkdown,
   isValidWritingSkillDirectoryName,
+  isValidWritingSkillHumanName,
   MAX_WRITING_SKILL_DIRECTORY_NAME_LENGTH,
   MAX_WRITING_SKILL_SLUG_LENGTH,
   parseGitHubWritingSkillUrl,
   parseWritingSkillBundleManifest,
   parseWritingSkillId,
+  resolveUniqueLegacyFrontmatterMatch,
   type WritingSkillStage,
 } from '../writing-skills'
 import { LEGACY_INSTALLED_SKILL_CASES, masterInspectWritingSkillMarkdown, masterVisibleFields } from '../../../test/helpers/installed-writing-skill-fixture'
@@ -559,6 +562,41 @@ describe('Unicode safe segments, directory slug derivation, and full Chinese wri
     )).toThrow('not-skill-md')
   })
 
+  it('rejects percent-encoded non-NFC GitHub URL segments instead of silently rewriting them to NFC', () => {
+    expect(() => parseGitHubWritingSkillUrl(
+      'https://github.com/e%CC%81/story-skill',
+      problem => new Error(problem),
+    )).toThrow('owner')
+    expect(() => parseGitHubWritingSkillUrl(
+      'https://github.com/acme/e%CC%81',
+      problem => new Error(problem),
+    )).toThrow('repository')
+    expect(() => parseGitHubWritingSkillUrl(
+      'https://github.com/acme/story-skill/blob/e%CC%81/SKILL.md',
+      problem => new Error(problem),
+    )).toThrow('branch')
+    expect(() => parseGitHubWritingSkillUrl(
+      'https://github.com/acme/story-skill/blob/main/e%CC%81/SKILL.md',
+      problem => new Error(problem),
+    )).toThrow('path')
+
+    expect(parseGitHubWritingSkillUrl(
+      'https://github.com/acme/story-skill/blob/%C3%A9/SKILL.md',
+      problem => new Error(problem),
+    )).toMatchObject({
+      owner: 'acme',
+      repo: 'story-skill',
+      ref: '\u00e9',
+      path: 'SKILL.md',
+    })
+
+    expect(resolveUniqueLegacyFrontmatterMatch(
+      [{ dir: 'legacy-cafe', name: 'cafe\u0301' }],
+      item => item.name,
+      'caf\u00e9',
+    )).toEqual({ status: 'matched', item: { dir: 'legacy-cafe', name: 'cafe\u0301' } })
+  })
+
   it('keeps MAX_WRITING_SKILL_SLUG_LENGTH at 80 for derived slugs while accepting existing 81..128-char ASCII directory names', () => {
     expect(MAX_WRITING_SKILL_SLUG_LENGTH).toBe(80)
     expect(MAX_WRITING_SKILL_DIRECTORY_NAME_LENGTH).toBe(128)
@@ -589,4 +627,31 @@ describe('Unicode safe segments, directory slug derivation, and full Chinese wri
     expect(result.content).toContain('Fast note.')
     expect(result.content).toContain('括号内编号保留。')
   }, 500)
+
+  it('round-trips quoted frontmatter scalars containing double quotes, single quotes, and backslashes and validates 128-codepoint human names', () => {
+    for (const sample of [
+      'Writer "Voice" (Custom)',
+      "Writer's Voice (Custom)",
+      'Writer\'s "Voice" \\ Draft (Custom)',
+      '金庸武侠："古风"对白（自定义）',
+    ]) {
+      const encoded = formatWritingSkillFrontmatterScalar(sample)
+      const markdown = `---\nname: ${encoded}\ndescription: ${encoded}\n---\nKeep prose concrete.`
+      expect(inspectWritingSkillMarkdown(markdown).metadata).toMatchObject({
+        name: sample,
+        description: sample,
+      })
+      expect(inspectLocalWritingSkill(markdown).metadata).toMatchObject({
+        name: sample,
+        description: sample,
+      })
+    }
+
+    expect(formatWritingSkillFrontmatterScalar('Writer "Voice" (Custom)')).toBe('\'Writer "Voice" (Custom)\'')
+    expect(isValidWritingSkillHumanName('金庸武侠：古风润色')).toBe(true)
+    expect(isValidWritingSkillHumanName('a'.repeat(128))).toBe(true)
+    expect(isValidWritingSkillHumanName('a'.repeat(129))).toBe(false)
+    expect(isValidWritingSkillHumanName('   ')).toBe(false)
+    expect(isValidWritingSkillHumanName('bad\u200bname')).toBe(false)
+  })
 })
