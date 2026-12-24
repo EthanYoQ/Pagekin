@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { BadgeCheck, MoreHorizontal, PencilLine, RotateCcw, Search, Sparkles } from 'lucide-react'
 import type { ReviewCycleProjection, ReviewFindingStatus } from '../../../shared/review-cycle'
@@ -20,14 +20,14 @@ import { openChapterPlan } from '../../../stores/navigation/stage-navigation'
 import { useStageStore } from '../../../stores/navigation/stage-store'
 import { deriveChapters, type ChapterFacts } from '../../../stores/navigation/stage-progress'
 import { fetchChapterDrafts, useDraftStore } from '../../../stores/draft-store'
-import { makeChapterDraftEphemeralTarget, useChapterEphemeralDraftStore } from '../../../stores/chapter-ephemeral-draft-store'
+import { useChapterDraftEphemeralTarget, useChapterEphemeralDraftStore } from '../../../stores/chapter-ephemeral-draft-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { includedCount, itemFinding, shownFindingStatus, useReviewChecklist } from '../../editor/review-checklist'
 import type { AnnotationRevision } from '../../editor/CodeMirrorEditor'
 import { reviewDimensions, type useDraftActions } from '../../editor/use-draft-actions'
 import { deleteDraftVersion } from '../../panels/sidebar/draft-deletion'
 import { deleteFinalizedChapter } from '../../panels/sidebar/finalized-chapter-deletion'
-import { captureProjectSession, isProjectSessionCurrent, isProjectSessionPath } from '../../project-session-gate'
+import { captureProjectSession, isProjectSessionCurrent } from '../../project-session-gate'
 import { Button } from '../../ui/Button'
 import { Check } from '../../ui/Check'
 import { DangerConfirm } from '../../ui/DangerConfirm'
@@ -178,12 +178,11 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   const filePath = tab.filePath!
   const projectKey = tab.projectKey!
   const meta = draft.meta!
-  const currentSession = captureProjectSession(useProjectStore(s => s.currentProject))
-  const activeSession = currentSession && isProjectSessionPath(currentSession, projectKey) ? currentSession : null
-  const ephemeralTarget = useMemo(
-    () => makeChapterDraftEphemeralTarget(activeSession, chapterNumber, meta.id),
-    [activeSession, chapterNumber, meta.id],
-  )
+  const ephemeralTarget = useChapterDraftEphemeralTarget({
+    projectKey,
+    chapterNumber,
+    draftId: meta.id,
+  })
   const cycle = review?.cycle ?? null
   const followUpState = useFollowUpState(cycle)
   const canRetryRecheck = stage === 'revised' && Boolean(followUpState && followUpRetryable(followUpState))
@@ -230,7 +229,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
       if (currentSheet?.kind === 'review' && currentSheet.filePath !== filePath) {
         useStageStore.setState({ sheet: null })
       }
-      if (useStageStore.getState().sheet === null) return
+      return
     }
     useStageStore.setState({ sheet: { kind: 'review', filePath } })
   }, [ephemeralTarget, review, stage, filePath, tab.content])
@@ -631,7 +630,6 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
       )}
       {draft.mergeData && (
         <MergeView
-          key={draft.mergeData.choicesKey}
           data={draft.mergeData}
           versionLabel={versionLabel}
           recheck={opened?.recheckOnMerge === true}

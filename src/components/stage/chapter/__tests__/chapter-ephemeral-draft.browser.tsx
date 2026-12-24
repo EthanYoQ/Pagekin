@@ -21,7 +21,7 @@ import { useProjectStore } from '../../../../stores/project-store'
 import { useWorkflowStore } from '../../../../stores/workflow-store'
 import { itemFinding } from '../../../editor/review-checklist'
 import StageWorkspace from '../../StageWorkspace'
-import { BLUEPRINT, ORIGINAL, REVISED, SESSION, chapterProject, createChapterBackend, generationModel, reopenOf } from './chapter-fixture'
+import { BLUEPRINT, ORIGINAL, SESSION, chapterProject, createChapterBackend, generationModel, reopenOf } from './chapter-fixture'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -590,9 +590,6 @@ describe('审稿修稿意见与未执行行内批注跨页保留（#1413 / #1398
     expect(latestCalls).toBe(1)
 
     await act(async () => {
-      reviewSheet().element().querySelector<HTMLElement>('.stage-ch-guidance > summary')!.click()
-    })
-    await act(async () => {
       await reviewSheet().getByRole('textbox', { name: '总体修稿指导' }).fill('修改一次指导')
     })
     const byDraftBeforeTyping = useChapterEphemeralDraftStore.getState().byDraft
@@ -609,7 +606,7 @@ describe('审稿修稿意见与未执行行内批注跨页保留（#1413 / #1398
       cycleId: `cycle-${review.id}`,
       reviewId: review.id,
       revisionStatus: 'not-generated' as const,
-      recheckCount: 0,
+      recheckCount: 0 as const,
       findings: [
         { findingId: 'finding-0', reviewItemIndex: 0, category: '前后矛盾', kind: 'objective' as const, status: 'unresolved' as const },
         { findingId: 'finding-1', reviewItemIndex: 1, category: '节奏', kind: 'literary' as const, status: 'author-waived' as const },
@@ -788,11 +785,12 @@ describe('审稿修稿意见与未执行行内批注跨页保留（#1413 / #1398
     await act(async () => {
       draft.content = ORIGINAL
       useEditorStore.getState().syncTabContent(ch3TabId, ORIGINAL)
+      useEditorStore.getState().markTabSaved(ch3TabId, ORIGINAL)
     })
     await annotate('雨从傍晚开始就没有停过。', '合并前保留批注')
     await expect.element(dock().getByText('合并前保留批注')).toBeVisible()
 
-    backend.addRevision(draft, REVISED)
+    backend.addRevision(draft, 'refine')
     await act(async () => {
       globalEventBus.emit('WORKFLOW_COMPLETE', {
         type: 'refine',

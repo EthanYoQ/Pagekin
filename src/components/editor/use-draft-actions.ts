@@ -27,6 +27,7 @@ import type { ReviewMeta } from '../../../electron/repositories/review-repositor
 import { isRevisionSourceCurrent, refreshChapterFacts } from '../../stores/navigation/chapter-facts'
 import { readResourceContent } from '../../services/resource-protocol'
 import { markRestoredPublished, restoredPublicationKey, useRestoredPublicationStore } from '../../stores/restored-publication-store'
+import { useChapterEphemeralDraftStore } from '../../stores/chapter-ephemeral-draft-store'
 import { ipc } from '../../services/ipc-client'
 import { retryFinalizationPublication } from '../../services/finalization-client'
 import { captureFinalizationSnapshot } from '../../services/finalization-snapshot'
@@ -764,6 +765,7 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
 
       if (!isProjectSessionCurrent(projectSession)) return false
       if (result.success) {
+        useChapterEphemeralDraftStore.getState().clearDraftInlineAnnotations(projectSession, meta.id)
         closeMerge()
         forgetMergeChoices(mergeData.choicesKey)
         setMeta(prev => prev ? { ...prev, status: 'revised' } : prev)

@@ -42,6 +42,22 @@ function draftIdOfChapterTab(tab: Pick<EditorTab, 'type' | 'draftId' | 'filePath
   return parsed?.kind === 'draft' ? parsed.id : null
 }
 
+function clearDirtyChapterTabAnnotations(
+  tabs: readonly EditorTab[],
+  session: ProjectSessionContext | null | undefined,
+  filterBySessionPath = false,
+): void {
+  if (!session) return
+  const ephemeralStore = useChapterEphemeralDraftStore.getState()
+  for (const tab of tabs) {
+    if (filterBySessionPath && tab.projectKey && !sameProjectPathKey(tab.projectKey, session.projectPath)) continue
+    const draftId = draftIdOfChapterTab(tab)
+    if (draftId !== null) {
+      ephemeralStore.clearDraftInlineAnnotations(session, draftId)
+    }
+  }
+}
+
 function discardDirtyTabs(dirtyTabIds: ReadonlySet<string>): void {
   useEditorStore.setState((state) => {
     const tabs = state.tabs
@@ -113,12 +129,7 @@ export function discardCurrentProjectEditorChanges(
     && (tab.projectKey === projectKey || tab.projectKey === undefined)
   ))
   const dirtyTabIds = new Set(dirtyTabs.map(tab => tab.id))
-  for (const tab of dirtyTabs) {
-    const draftId = draftIdOfChapterTab(tab)
-    if (draftId !== null) {
-      useChapterEphemeralDraftStore.getState().clearDraftInlineAnnotations(expectedProjectSession, draftId)
-    }
-  }
+  clearDirtyChapterTabAnnotations(dirtyTabs, expectedProjectSession)
   useCharacterStore.getState().discardDraft(projectKey, expectedProjectSession)
   useProjectStore.getState().discardNovelConfigDraft(projectKey, expectedProjectSession)
 
@@ -184,17 +195,11 @@ export function discardAllEditorChanges(): void {
     projects: [],
   })
 
-  const ephemeralStore = useChapterEphemeralDraftStore.getState()
-  const ephemeralSession = currentProjectSession ?? ephemeralStore.session
-  if (ephemeralSession) {
-    for (const tab of dirtyTabs) {
-      if (tab.projectKey && !sameProjectPathKey(tab.projectKey, ephemeralSession.projectPath)) continue
-      const draftId = draftIdOfChapterTab(tab)
-      if (draftId !== null) {
-        ephemeralStore.clearDraftInlineAnnotations(ephemeralSession, draftId)
-      }
-    }
-  }
+  clearDirtyChapterTabAnnotations(
+    dirtyTabs,
+    currentProjectSession ?? useChapterEphemeralDraftStore.getState().session,
+    true,
+  )
 
   discardDirtyTabs(dirtyTabIds)
 }

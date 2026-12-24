@@ -13,8 +13,10 @@ import { availableGenerationModelId } from '../../services/chapter-write-launch'
 import type { ExpectedDraftSource } from '../../shared/ipc-channels'
 import { parseResourceUri } from '../../shared/project-paths'
 import {
-  makeChapterDraftEphemeralTarget,
+  sameChapterDraftEphemeralTarget,
+  useChapterDraftEphemeralTarget,
   useChapterEphemeralDraftStore,
+  type ChapterDraftEphemeralTarget,
   type EphemeralReviewItem,
 } from '../../stores/chapter-ephemeral-draft-store'
 import { parseChapterGoalReview, type ChapterGoalReview } from '../../shared/chapter-goal-review'
@@ -259,6 +261,28 @@ export function reviewSession(reportText: string, reviewId: number | undefined, 
   return { snapshot, sessionKey }
 }
 
+interface ChecklistSlotIdentity {
+  readonly target: ChapterDraftEphemeralTarget | null
+  readonly projectKey: string
+  readonly chapterNumber: number | undefined
+  readonly draftId: number | undefined
+  readonly sourceReviewId: number | undefined
+  readonly reviewId: number | undefined
+  readonly readOnly: boolean
+}
+
+function sameChecklistSlotIdentity(left: ChecklistSlotIdentity, right: ChecklistSlotIdentity): boolean {
+  return sameChapterDraftEphemeralTarget(left.target, right.target)
+    && (left.target !== null || (
+      left.projectKey === right.projectKey
+      && left.chapterNumber === right.chapterNumber
+      && left.draftId === right.draftId
+    ))
+    && left.sourceReviewId === right.sourceReviewId
+    && left.reviewId === right.reviewId
+    && left.readOnly === right.readOnly
+}
+
 function refreshEditableItemsWithCycle(
   items: readonly EditableReviewItem[],
   cycle?: ReviewCycleProjection | null,
@@ -268,7 +292,7 @@ function refreshEditableItemsWithCycle(
     return {
       ...item,
       ...(item.findingId || !finding?.findingId ? {} : { findingId: finding.findingId }),
-      findingStatus: item.decision === 'waive' ? 'author-waived' : finding?.status ?? item.findingStatus,
+      findingStatus: shownFindingStatus(item, finding),
     }
   })
 }
@@ -309,17 +333,22 @@ export function useReviewChecklist({
     [reportText, fallbackCategory],
   )
   const sourceReviewId = confirmationSourceReviewId(initialSnapshot, reviewId)
-  const currentProject = useProjectStore(s => s.currentProject)
-  const currentSession = captureProjectSession(currentProject)
-  const activeSession = currentSession && isProjectSessionPath(currentSession, projectKey) ? currentSession : null
   const parsedDraftUri = draftPath ? parseResourceUri(draftPath) : null
   const resolvedDraftId = draftId ?? (parsedDraftUri?.kind === 'draft' ? parsedDraftUri.id : undefined)
   const isReadonlyChecklist = readonly || cycle?.restoredHistory === true
-  const canPersistEphemeral = Boolean(!isReadonlyChecklist && activeSession && isReviewId(sourceReviewId))
-  const ephemeralTarget = useMemo(
-    () => (canPersistEphemeral ? makeChapterDraftEphemeralTarget(activeSession, chapterNumber, resolvedDraftId) : null),
-    [activeSession, canPersistEphemeral, chapterNumber, resolvedDraftId],
-  )
+  const ephemeralTarget = useChapterDraftEphemeralTarget({
+    projectKey,
+    chapterNumber,
+    draftId: resolvedDraftId,
+    enabled: !isReadonlyChecklist && isReviewId(sourceReviewId),
+  })
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const buildChecklistDraftState = () => {
     const restored = ephemeralTarget && isReviewId(sourceReviewId)
       ? useChapterEphemeralDraftStore.getState().getReviewDraft(ephemeralTarget, sourceReviewId)
@@ -337,21 +366,29 @@ export function useReviewChecklist({
           snapshot: initialSnapshot,
         }
         : null,
-      editingChecklist: restored?.editingChecklist ?? (!initialSnapshot || !isReviewId(reviewId)),
+      editingChecklist: isReadonlyChecklist
+        ? false
+        : (restored?.editingChecklist ?? (!initialSnapshot || !isReviewId(reviewId))),
     }
   }
   const [draftState, setDraftState] = useState(buildChecklistDraftState)
   const [checklistError, setChecklistError] = useState<string | null>(null)
   const editGenerationRef = useRef(0)
-  const slotIdentity = ephemeralTarget
-    ? `${ephemeralTarget.session.projectId}:${ephemeralTarget.session.leaseId}:${ephemeralTarget.chapterNumber}:${ephemeralTarget.draftId}::${String(sourceReviewId ?? '')}::${String(reviewId ?? '')}`
-    : `transient:${projectKey}:${String(chapterNumber ?? '')}:${String(resolvedDraftId ?? '')}::${String(sourceReviewId ?? '')}::${String(reviewId ?? '')}`
+  const slotIdentity: ChecklistSlotIdentity = {
+    target: ephemeralTarget,
+    projectKey,
+    chapterNumber,
+    draftId: resolvedDraftId,
+    sourceReviewId,
+    reviewId,
+    readOnly: isReadonlyChecklist,
+  }
   const slotIdentityRef = useRef(slotIdentity)
   useLayoutEffect(() => {
     slotIdentityRef.current = slotIdentity
-  }, [slotIdentity])
+  })
   const [trackedSlotIdentity, setTrackedSlotIdentity] = useState(slotIdentity)
-  if (trackedSlotIdentity !== slotIdentity) {
+  if (!sameChecklistSlotIdentity(trackedSlotIdentity, slotIdentity)) {
     setTrackedSlotIdentity(slotIdentity)
     setDraftState(buildChecklistDraftState())
     if (checklistError !== null) setChecklistError(null)
@@ -575,6 +612,10 @@ export function useReviewChecklist({
 
     const confirmGeneration = editGenerationRef.current
     const confirmSlotIdentity = slotIdentityRef.current
+    const confirmTarget = ephemeralTarget
+    const expectedRevision = confirmTarget
+      ? (useChapterEphemeralDraftStore.getState().getReviewDraft(confirmTarget, sourceReviewId)?.revision ?? null)
+      : null
     setConfirming(true)
     try {
       const { parseDraftMeta } = await import('../../services/workflows/chapter-workflow')
@@ -687,11 +728,13 @@ export function useReviewChecklist({
       }
 
       const saved = { reviewSourceId: createResult.id, content, snapshot }
-      if (slotIdentityRef.current !== confirmSlotIdentity) return saved
-      const unchangedDuringConfirm = editGenerationRef.current === confirmGeneration
-      if (unchangedDuringConfirm) {
-        useChapterEphemeralDraftStore.getState().clearReviewDraft(ephemeralTarget)
+      if (confirmTarget) {
+        useChapterEphemeralDraftStore.getState().clearReviewDraft(confirmTarget, { expectedRevision })
       }
+      if (!mountedRef.current || !sameChecklistSlotIdentity(slotIdentityRef.current, confirmSlotIdentity)) {
+        return saved
+      }
+      const unchangedDuringConfirm = editGenerationRef.current === confirmGeneration
       setDraftState(prev => ({
         ...prev,
         confirmed: saved,
@@ -700,13 +743,13 @@ export function useReviewChecklist({
       setChecklistError(null)
       return saved
     } catch (error) {
-      if (!isProjectSessionCurrent(projectSession)) return null
+      if (!mountedRef.current || !isProjectSessionCurrent(projectSession)) return null
       setChecklistError(failureText(currentInterfaceLocale(), titledFallback(
         note('确认审稿清单时发生错误。', 'An error occurred while confirming the review checklist.', 'レビューのチェックリストの確認中にエラーが発生しました。'),
         caughtFailure(error),
       )))
     } finally {
-      if (isProjectSessionCurrent(projectSession)) setConfirming(false)
+      if (mountedRef.current && isProjectSessionCurrent(projectSession)) setConfirming(false)
     }
     return null
   }
@@ -893,6 +936,7 @@ export function useReviewChecklist({
 
   return {
     items, authorGuidance, setAuthorGuidance, confirmed, editingChecklist, setEditingChecklist,
+    readOnly: isReadonlyChecklist,
     checklistError, setChecklistError, confirming, processing, rechecking, canRetryFollowUp,
     recheckMessage: canRetryFollowUp ? recheckMessage : null,
     summary, goalReview, reportRead, canManageChecklist, cycle, followUp,
@@ -935,7 +979,7 @@ export function severityCopy(
 export function itemFinding(item: EditableReviewItem, cycle: ReviewCycleProjection | null | undefined): ReviewCycleFindingProjection | undefined {
   return cycle?.findings.find(candidate => item.findingId
     ? candidate.findingId === item.findingId
-    : candidate.reviewItemIndex === item.reviewItemIndex)
+    : item.origin === 'ai' && candidate.reviewItemIndex === item.reviewItemIndex)
 }
 
 export function shownFindingStatus(item: EditableReviewItem | undefined, finding: ReviewCycleFindingProjection | undefined): ReviewFindingStatus | undefined {

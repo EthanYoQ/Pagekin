@@ -4,7 +4,7 @@ import { chapterTitleOf } from '../../../shared/chapter-label'
 import { DRAFT_STATUS_INFO } from '../../../shared/draft-status'
 import { countDraftUnits } from '../../../shared/draft-units'
 import { formatResourceUri, parseResourceUri } from '../../../shared/project-paths'
-import { makeChapterDraftEphemeralTarget, useChapterEphemeralDraftStore } from '../../../stores/chapter-ephemeral-draft-store'
+import { useChapterDraftEphemeralTarget, useChapterEphemeralDraftStore } from '../../../stores/chapter-ephemeral-draft-store'
 import type { EditorTab } from '../../../stores/editor-store'
 import { readResourceContent } from '../../../services/resource-protocol'
 import { useLocaleStore } from '../../../stores/locale-store'
@@ -100,15 +100,18 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
   const chapterNumber = draft.meta?.chapterNumber ?? tab.chapterNumber
   const parsedFileUri = parseResourceUri(filePath)
   const resolvedDraftId = draft.meta?.id ?? tab.draftId ?? (parsedFileUri?.kind === 'draft' ? parsedFileUri.id : undefined)
-  const activeSession = session && isProjectSessionPath(session, projectKey) ? session : null
-  const ephemeralTarget = useMemo(
-    () => makeChapterDraftEphemeralTarget(activeSession, chapterNumber, resolvedDraftId),
-    [activeSession, chapterNumber, resolvedDraftId],
-  )
+  const ephemeralTarget = useChapterDraftEphemeralTarget({
+    projectKey,
+    chapterNumber,
+    draftId: resolvedDraftId,
+  })
   const { blueprint } = useChapterBlueprint(chapterNumber, projectKey)
   const latest = useShownReview(draft.reviews, projectKey,
     `${draft.status}:${draft.pendingRevisions.map(revision => revision.id).join(',')}`)
-  const review = reviewSession(latest?.content ?? '', latest?.id, projectKey)
+  const review = useMemo(
+    () => reviewSession(latest?.content ?? '', latest?.id, projectKey),
+    [latest?.content, latest?.id, projectKey],
+  )
   const [charCount, setCharCount] = useState(() => countDraftUnits(tab.content ?? ''))
   const [annotationHistoryRevision, setAnnotationHistoryRevision] = useState(0)
   const target = useProjectStore(s => s.currentProject?.novelConfig.wordsPerChapter) || 0
@@ -125,16 +128,13 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
     : null
 
   useEffect(() => {
-    if (draft.mergeData && ephemeralTarget) {
-      useChapterEphemeralDraftStore.getState().clearInlineAnnotations(ephemeralTarget)
+    if (draft.loaded && draft.isReadonly && ephemeralTarget) {
+      useChapterEphemeralDraftStore.getState().clearDraftEphemeralState(
+        ephemeralTarget.session,
+        ephemeralTarget.draftId,
+      )
     }
-  }, [draft.mergeData, ephemeralTarget])
-
-  useEffect(() => {
-    if (draft.loaded && draft.isReadonly && activeSession && resolvedDraftId !== undefined) {
-      useChapterEphemeralDraftStore.getState().clearDraftEphemeralState(activeSession, resolvedDraftId)
-    }
-  }, [activeSession, draft.isReadonly, draft.loaded, resolvedDraftId])
+  }, [draft.isReadonly, draft.loaded, ephemeralTarget])
 
   const { reload } = draft
   useEffect(() => {

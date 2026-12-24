@@ -76,11 +76,11 @@ function IssueCard({ item, checklist, onLocateQuote, onEdit }: {
   const [editing, setEditing] = useState(item.origin === 'author')
   const copy = severityCopy(item.severity, text)
   const isPass = item.severity === 'pass'
-  const readOnly = isPass || checklist.cycle?.restoredHistory === true
+  const readOnly = isPass || checklist.readOnly
   const showFields = editing && !readOnly
   const finding = itemFinding(item, checklist.cycle)
   const canWaive = item.origin === 'ai' && Boolean(item.findingId ?? finding?.findingId) && finding?.status !== 'resolved'
-  const markable = judged(item) && (item.verdict === 'fixed' || item.verdict === 'unsure') && !checklist.cycle?.restoredHistory
+  const markable = judged(item) && (item.verdict === 'fixed' || item.verdict === 'unsure') && !checklist.readOnly
   const markOpen = <Button variant="text" size="sm" onClick={() => checklist.markOpen(item.id)}>{text('标为没改好', 'Mark as not fixed', '直っていないにする')}</Button>
   const tag = quotesPreviousChapter(item) || item.verdict === 'fixed' ? item.category : `${copy.label} · ${item.category}`
   const body = (
@@ -169,7 +169,7 @@ export default function ReviewSheet({ checklist, subtitle, reportText, onLocateQ
   const { items, cycle, followUp } = checklist
   const followUpState = useFollowUpState(cycle)
   const failureReason = useFollowUpFailureReason(cycle, useLocaleStore(activeInterfaceLocale))
-  const readOnly = cycle?.restoredHistory === true
+  const readOnly = checklist.readOnly
   const actionable = items.filter(item => item.severity !== 'pass')
   const verdictOrder = { open: 0, unsure: 1, fixed: 2, skipped: 3 } as const
   const asked = followUp ? items.filter(judged).sort((a, b) => verdictOrder[a.verdict!] - verdictOrder[b.verdict!]) : []

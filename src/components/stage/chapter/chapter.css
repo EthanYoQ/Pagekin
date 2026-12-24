@@ -619,7 +619,7 @@
   text-align: left;
   cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
-    border-color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+    border-left-color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
 
 .stage-ch-same[aria-expanded="true"] {

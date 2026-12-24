@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 
+import { runsStarted, waitRunDone } from './i686-scenarios.mjs'
 import * as chapterView from './pages/chapter-view.mjs'
-import * as runSheet from './pages/run-sheet.mjs'
 import * as stage from './pages/stage.mjs'
 import { contrastFailures, firstLine, seedStageSample } from './scenarios.mjs'
 import { STAGE_SAMPLE } from './stage-sample.mjs'
@@ -14,24 +14,6 @@ const MERGE_CONTRAST = [
   ['.stage-ch-merge-legend', 3],
   ['.stage-ch-merge-note', 3],
 ]
-
-async function openChapterFromAnyStage(page, chapterNumber) {
-  if (!await stage.chapterList(page).isVisible()) {
-    await stage.stageButton(page, '正文').click()
-    await stage.chapterList(page).waitFor({ state: 'visible' })
-  }
-  await chapterView.open(page, chapterNumber)
-}
-
-async function waitRunFinished(page) {
-  if (await runSheet.sheet(page).isVisible()) {
-    await runSheet.waitForRunDone(page)
-    return
-  }
-  const running = '.stage-capsule:not([data-tone="ok"], [data-kind="gap"])'
-  await stage.root(page).locator(running).waitFor({ state: 'visible', timeout: 15_000 }).catch(() => {})
-  await stage.root(page).locator(running).waitFor({ state: 'detached', timeout: 90_000 })
-}
 
 export const B18_CHREV_SCENARIOS = {
   'b18-chrev': {
@@ -49,30 +31,33 @@ export const B18_CHREV_SCENARIOS = {
 
       const sheet = chapterView.reviewSheet(page)
       await sheet.waitFor({ state: 'visible' })
+      const reviewing = await runsStarted(page)
       await chapterView.view(page).getByRole('button', { name: '整章重审', exact: true }).click()
-      await waitRunFinished(page)
+      await waitRunDone(page, reviewing)
       await sheet.waitFor({ state: 'visible' })
+      await sheet.getByText('核对钟声提前一刻与潮位的关系。', { exact: true }).waitFor({ state: 'visible' })
       const customNote = '守塔人的咳嗽声要提前到第二段呼应潮位。'
       const guidance = '保持本章冷峻克制的叙事节奏。'
       await sheet.getByRole('button', { name: '添加我的意见' }).click()
       await sheet.getByRole('textbox', { name: '审稿问题' }).fill(customNote)
       await sheet.locator('.stage-ch-guidance > summary').click()
       await sheet.getByRole('textbox', { name: '总体修稿指导' }).fill(guidance)
-      const totalActionable = await sheet.getByRole('checkbox').count()
+      assert.equal(await sheet.getByRole('checkbox').count(), 4)
       assert.equal(await chapterView.reviseButton(page).innerText(), '按 2 项意见修稿')
-      assert.equal(await sheet.locator('.stage-ch-sheet-count').innerText(), `2 / ${totalActionable}`)
+      assert.equal(await sheet.locator('.stage-ch-sheet-count').innerText(), '2 / 4')
 
       await stage.stageButton(page, '设定').click()
       await stage.setupOutline(page).waitFor({ state: 'visible' })
-      await openChapterFromAnyStage(page, 3)
+      await stage.openChapter(page, 3)
       await sheet.waitFor({ state: 'visible' })
+      assert.equal(await sheet.getByRole('checkbox').count(), 4)
       assert.equal(await chapterView.reviseButton(page).innerText(), '按 2 项意见修稿')
-      assert.equal(await sheet.locator('.stage-ch-sheet-count').innerText(), `2 / ${totalActionable}`)
+      assert.equal(await sheet.locator('.stage-ch-sheet-count').innerText(), '2 / 4')
       assert.equal(await sheet.getByRole('textbox', { name: '审稿问题' }).inputValue(), customNote)
       assert.equal(await sheet.getByRole('textbox', { name: '总体修稿指导' }).inputValue(), guidance)
       await shoot('b18-chrev-review-preserved')
 
-      await openChapterFromAnyStage(page, 4)
+      await stage.openChapter(page, 4)
       const prose4 = chapterView.prose(page)
       const first4 = firstLine(STAGE_SAMPLE.drafts[4].text)
       await prose4.getByText(first4).first().waitFor({ state: 'visible' })
@@ -87,7 +72,7 @@ export const B18_CHREV_SCENARIOS = {
 
       await stage.stageButton(page, '设定').click()
       await stage.setupOutline(page).waitFor({ state: 'visible' })
-      await openChapterFromAnyStage(page, 4)
+      await stage.openChapter(page, 4)
       await dock.waitFor({ state: 'visible' })
       assert.equal(await dock.getByText('本章批注 · 1').count(), 1)
       assert.equal(await dock.getByText('放慢雾气漫上窗玻璃的细节描写').count(), 1)
@@ -95,15 +80,19 @@ export const B18_CHREV_SCENARIOS = {
       assert.equal(await prose4.locator('.cm-editor-annotation').count(), 1)
       await shoot('b18-chrev-annotation-preserved')
 
-      await openChapterFromAnyStage(page, 3)
+      await stage.openChapter(page, 3)
       await sheet.waitFor({ state: 'visible' })
       assert.equal(await chapterView.reviseButton(page).innerText(), '按 2 项意见修稿')
+      const revising = await runsStarted(page)
       await chapterView.reviseButton(page).click()
       const merge = chapterView.merge(page)
       await merge.waitFor({ state: 'visible', timeout: 60_000 })
+      await waitRunDone(page, revising)
 
+      const totalChapter3Paragraphs = STAGE_SAMPLE.drafts[3].text.split('\n\n').filter(paragraph => paragraph.trim()).length
+      const expectedUnchangedParagraphs = totalChapter3Paragraphs - 1
       await merge.getByRole('button', { name: '展开全部未改动段落', exact: true }).click()
-      assert.equal(await merge.locator('.stage-ch-same-body').count(), 5)
+      assert.equal(await merge.locator('.stage-ch-same-body').count(), expectedUnchangedParagraphs)
       await merge.getByRole('button', { name: '收起未改动段落', exact: true }).click()
       assert.equal(await merge.locator('.stage-ch-same-body').count(), 0)
 
@@ -120,9 +109,9 @@ export const B18_CHREV_SCENARIOS = {
       assert.deepEqual(await contrastFailures(page, MERGE_CONTRAST), [], '合并视图展开未改动段落对比度不足')
 
       return {
-        reviewIncluded: `2 / ${totalActionable}`,
+        reviewIncluded: '2 / 4',
         annotationsPreserved: 1,
-        totalUnchangedParagraphs: 5,
+        totalUnchangedParagraphs: expectedUnchangedParagraphs,
         expandedInShot: [1],
         hunks: 1,
         revisedChosen: 1,

@@ -26,7 +26,7 @@ import { editorCanContinue } from '../../shared/recovery-actions'
 import { routeModelId } from '../../services/model-routing'
 import { countDraftUnits } from '../../shared/draft-units'
 import { activeInterfaceLocale, currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
-import type { ChapterDraftEphemeralTarget } from '../../stores/chapter-ephemeral-draft-store'
+import { normalizeEditorDocText, type ChapterDraftEphemeralTarget } from '../../stores/chapter-ephemeral-draft-store'
 import { useLayoutStore } from '../../stores/layout-store'
 import { useWorkflowStore } from '../../stores/workflow-store'
 import { caughtFailure, displayedErrorMessage, failureText } from '../../i18n/app-errors'
@@ -170,8 +170,9 @@ export default function CodeMirrorEditor({
   const [findPanel, setFindPanel] = useState<FindPanelHandle | null>(null)
   const editorRef = useRef<ReactCodeMirrorRef>(null)
 
-  const lastEmittedContentRef = useRef(content)
-  const [editorContent, setEditorContent] = useState(content)
+  const normalizedContent = useMemo(() => normalizeEditorDocText(content), [content])
+  const lastEmittedContentRef = useRef(normalizedContent)
+  const [editorContent, setEditorContent] = useState(normalizedContent)
   const {
     annotations,
     noteDraft,
@@ -188,7 +189,7 @@ export default function CodeMirrorEditor({
     syncAnnotationsOnExternalContent,
   } = useEditorAnnotations({
     editorRef,
-    content,
+    content: normalizedContent,
     persistenceTarget,
     uiText,
     onAnnotationAdded,
@@ -199,13 +200,13 @@ export default function CodeMirrorEditor({
   const hasEmittedInitialCount = useRef(false)
   const composingRef = useRef(false)
   const pendingExternalContentRef = useRef<string | null>(null)
-  const latestContentPropRef = useRef(content)
+  const latestContentPropRef = useRef(normalizedContent)
   const charCountHandlerRef = useRef(onCharCountChange)
   const charCountTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   useLayoutEffect(() => {
-    latestContentPropRef.current = content
+    latestContentPropRef.current = normalizedContent
     charCountHandlerRef.current = onCharCountChange
-  }, [content, onCharCountChange])
+  }, [normalizedContent, onCharCountChange])
 
   const cancelScheduledCharCount = useCallback(() => {
     if (charCountTimerRef.current !== null) {
@@ -249,23 +250,23 @@ export default function CodeMirrorEditor({
 
   useEffect(() => {
     if (!hasEmittedInitialCount.current) {
-      scheduleCharCount(content)
+      scheduleCharCount(normalizedContent)
       hasEmittedInitialCount.current = true
     }
 
-    if (content !== lastEmittedContentRef.current) {
+    if (normalizedContent !== lastEmittedContentRef.current) {
       if (composingRef.current) {
-        pendingExternalContentRef.current = content
+        pendingExternalContentRef.current = normalizedContent
         return
       }
       pendingExternalContentRef.current = null
-      lastEmittedContentRef.current = content
-      syncAnnotationsOnExternalContent(content)
+      lastEmittedContentRef.current = normalizedContent
+      syncAnnotationsOnExternalContent(normalizedContent)
       setNoteDraft(null)
-      setEditorContent(content)
-      scheduleCharCount(content)
+      setEditorContent(normalizedContent)
+      scheduleCharCount(normalizedContent)
     }
-  }, [content, scheduleCharCount, setNoteDraft, syncAnnotationsOnExternalContent])
+  }, [normalizedContent, scheduleCharCount, setNoteDraft, syncAnnotationsOnExternalContent])
 
   const [bubbleOpen, setBubbleOpen] = useState(false)
   const [bubblePos, setBubblePos] = useState<BubblePosition>({ top: 0, left: 0, inView: false })
@@ -423,6 +424,10 @@ export default function CodeMirrorEditor({
         syncAnnotationsOnDocUpdate(v, newText)
         onChange?.(newText)
         scheduleCharCount(newText)
+      } else {
+        queueMicrotask(() => {
+          if (editorRef.current?.view === v.view) applyAnnotationDecorations(v.view)
+        })
       }
     }
 
@@ -437,7 +442,7 @@ export default function CodeMirrorEditor({
         }
       }
     }
-  }, [onChange, scheduleCharCount, aiResult, setNoteDraft, syncAnnotationsOnDocUpdate])
+  }, [applyAnnotationDecorations, onChange, scheduleCharCount, aiResult, setNoteDraft, syncAnnotationsOnDocUpdate])
 
   useEffect(() => {
     if (!bubbleOpen || !selectionRange || !editorRef.current?.view) return;

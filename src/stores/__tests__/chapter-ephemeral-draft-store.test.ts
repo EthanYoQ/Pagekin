@@ -131,13 +131,9 @@ describe('chapter-ephemeral-draft-store', () => {
       overallGuidance: '调整后的克制语气',
     })
 
-    const clearWithRevision = useChapterEphemeralDraftStore.getState().clearReviewDraft as (
-      t: typeof target,
-      options?: { expectedRevision?: number | null },
-    ) => void
-    clearWithRevision(target, { expectedRevision: 1 })
+    useChapterEphemeralDraftStore.getState().clearReviewDraft(target, { expectedRevision: 1 })
     expect(useChapterEphemeralDraftStore.getState().getReviewDraft(target, 201)).not.toBeNull()
-    clearWithRevision(target, { expectedRevision: null })
+    useChapterEphemeralDraftStore.getState().clearReviewDraft(target, { expectedRevision: null })
     expect(useChapterEphemeralDraftStore.getState().getReviewDraft(target, 201)).not.toBeNull()
 
     const wrongChapterTarget = makeChapterDraftEphemeralTarget(SESSION_A, 9, 101)!
@@ -148,7 +144,7 @@ describe('chapter-ephemeral-draft-store', () => {
     expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target)).toEqual([])
     expect(useChapterEphemeralDraftStore.getState().getReviewDraft(target, 201)).not.toBeNull()
 
-    clearWithRevision(target, { expectedRevision: 2 })
+    useChapterEphemeralDraftStore.getState().clearReviewDraft(target, { expectedRevision: 2 })
     expect(useChapterEphemeralDraftStore.getState().byDraft).toEqual({})
   })
 

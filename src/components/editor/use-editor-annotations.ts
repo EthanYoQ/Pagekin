@@ -4,11 +4,13 @@ import { EditorSelection, RangeSetBuilder, StateEffect, StateField } from '@code
 import type { ReactCodeMirrorRef } from '@uiw/react-codemirror'
 import type { LocalizedText } from '../../i18n/core'
 import { EDITOR_INLINE_ANNOTATION_MAX_COUNT, type EditorInlineAnnotation } from '../../shared/editor-inline-generation'
+import { sameProjectSessionContext } from '../../shared/project-session-context'
 import {
   sameChapterDraftEphemeralTarget,
   sanitizeAnnotationsForDoc,
   useChapterEphemeralDraftStore,
   type ChapterDraftEphemeralTarget,
+  type ChapterEphemeralDraftState,
 } from '../../stores/chapter-ephemeral-draft-store'
 
 const setAnnotationDecorations = StateEffect.define<DecorationSet>()
@@ -34,6 +36,16 @@ export function selectInCenter(view: EditorView, from: number, to: number): void
   view.focus()
 }
 
+function readPersistedAnnotationsSlot(
+  state: Pick<ChapterEphemeralDraftState, 'session' | 'byDraft'>,
+  target: ChapterDraftEphemeralTarget | null,
+): readonly EditorInlineAnnotation[] | null {
+  if (!target || !sameProjectSessionContext(state.session, target.session)) return null
+  const slot = state.byDraft[target.draftId]
+  if (!slot || slot.chapterNumber !== target.chapterNumber) return null
+  return slot.annotations ?? null
+}
+
 export interface UseEditorAnnotationsOptions {
   editorRef: RefObject<ReactCodeMirrorRef | null>
   content: string
@@ -53,6 +65,9 @@ export function useEditorAnnotations({
 }: UseEditorAnnotationsOptions) {
   const [noteDraft, setNoteDraft] = useState<string | null>(null)
   const [noteError, setNoteError] = useState<string | null>(null)
+  const persistedAnnotations = useChapterEphemeralDraftStore(
+    state => readPersistedAnnotationsSlot(state, persistenceTarget),
+  )
   const [annotations, setAnnotations] = useState<EditorInlineAnnotation[]>(() => (
     persistenceTarget
       ? useChapterEphemeralDraftStore.getState().getInlineAnnotations(persistenceTarget, content)
@@ -71,27 +86,12 @@ export function useEditorAnnotations({
   const annotationsRef = useRef(annotations)
   const persistenceTargetRef = useRef(persistenceTarget)
   const contentRef = useRef(content)
+  const lastSelfPersistedRef = useRef<readonly EditorInlineAnnotation[] | null>(persistedAnnotations)
   useLayoutEffect(() => {
     annotationsRef.current = annotations
     persistenceTargetRef.current = persistenceTarget
     contentRef.current = content
   }, [annotations, persistenceTarget, content])
-
-  const commitAnnotations = useCallback((
-    next: EditorInlineAnnotation[],
-    authoritativeDocText: string,
-  ) => {
-    const target = persistenceTargetRef.current
-    const normalized = target ? sanitizeAnnotationsForDoc(next, authoritativeDocText) : next
-    annotationsRef.current = normalized
-    setAnnotations(normalized)
-    if (!target) return
-    if (normalized.length === 0) {
-      useChapterEphemeralDraftStore.getState().clearInlineAnnotations(target)
-    } else {
-      useChapterEphemeralDraftStore.getState().setInlineAnnotations(target, normalized, authoritativeDocText)
-    }
-  }, [])
 
   const applyAnnotationDecorations = useCallback((
     view: EditorView | undefined,
@@ -111,6 +111,43 @@ export function useEditorAnnotations({
       }
     }
     view.dispatch({ effects: setAnnotationDecorations.of(builder.finish()) })
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!persistenceTarget) {
+      lastSelfPersistedRef.current = null
+      return
+    }
+    if (persistedAnnotations === lastSelfPersistedRef.current) return
+    lastSelfPersistedRef.current = persistedAnnotations
+    const docText = editorRef.current?.view?.state.doc.toString() ?? contentRef.current
+    const reconciled = persistedAnnotations
+      ? sanitizeAnnotationsForDoc(persistedAnnotations, docText)
+      : []
+    annotationsRef.current = reconciled
+    setAnnotations(reconciled)
+    applyAnnotationDecorations(editorRef.current?.view, reconciled)
+  }, [applyAnnotationDecorations, editorRef, persistedAnnotations, persistenceTarget])
+
+  const commitAnnotations = useCallback((
+    next: EditorInlineAnnotation[],
+    authoritativeDocText: string,
+  ) => {
+    const target = persistenceTargetRef.current
+    const normalized = target ? sanitizeAnnotationsForDoc(next, authoritativeDocText) : next
+    annotationsRef.current = normalized
+    setAnnotations(normalized)
+    if (!target) return
+    const store = useChapterEphemeralDraftStore.getState()
+    if (normalized.length === 0) {
+      store.clearInlineAnnotations(target)
+    } else {
+      store.setInlineAnnotations(target, normalized, authoritativeDocText)
+    }
+    lastSelfPersistedRef.current = readPersistedAnnotationsSlot(
+      useChapterEphemeralDraftStore.getState(),
+      target,
+    )
   }, [])
 
   useEffect(() => {
@@ -214,6 +251,7 @@ export function useEditorAnnotations({
   const clearAnnotations = useCallback(() => {
     annotationsRef.current = []
     setAnnotations([])
+    lastSelfPersistedRef.current = null
     const target = persistenceTargetRef.current
     if (target) useChapterEphemeralDraftStore.getState().clearInlineAnnotations(target)
   }, [])

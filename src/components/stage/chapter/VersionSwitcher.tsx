@@ -55,11 +55,15 @@ export default function VersionSwitcher({ tab, current, label, title, disabled, 
     if (open) layerRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus()
   }, [open, layerRef])
 
-  const swapTo = (draft: DraftMeta, allowDiscardDirty = false) => whileSwitching(async () => {
-    const projectSession = captureProjectSession(useProjectStore.getState().currentProject)
-    if (!projectSession) return
-    await swapChapterTab(tab.id, () => openDraftInChapterView(draft, title, projectSession), { allowDiscardDirty })
-  })
+  const swapTo = async (draft: DraftMeta, allowDiscardDirty = false): Promise<boolean> => {
+    let discarded = false
+    await whileSwitching(async () => {
+      const projectSession = captureProjectSession(useProjectStore.getState().currentProject)
+      if (!projectSession) return
+      discarded = await swapChapterTab(tab.id, () => openDraftInChapterView(draft, title, projectSession), { allowDiscardDirty })
+    })
+    return discarded
+  }
 
   const choose = (draft: DraftMeta) => {
     close(true)
@@ -84,14 +88,19 @@ export default function VersionSwitcher({ tab, current, label, title, disabled, 
       if (save) {
         await onSave()
         if (useEditorStore.getState().tabs.find(candidate => candidate.id === tab.id)?.dirty) return
-      } else {
+      }
+      setPending(null)
+      const discarded = await swapTo(draft, !save)
+      if (
+        !save
+        && discarded
+        && !useEditorStore.getState().tabs.some(candidate => candidate.id === tab.id && candidate.dirty)
+      ) {
         const projectSession = captureProjectSession(useProjectStore.getState().currentProject)
         if (projectSession && tab.projectKey && sameProjectPathKey(projectSession.projectPath, tab.projectKey)) {
           useChapterEphemeralDraftStore.getState().clearDraftInlineAnnotations(projectSession, current.id)
         }
       }
-      setPending(null)
-      await swapTo(draft, !save)
     })
     setBusy(false)
   }

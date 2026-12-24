@@ -52,13 +52,13 @@ export async function swapChapterTab(
   tabId: string,
   open: () => Promise<boolean> | boolean,
   options: SwapChapterTabOptions = {},
-): Promise<void> {
+): Promise<boolean> {
   const tabs = useEditorStore.getState().tabs
   const index = tabs.findIndex(tab => tab.id === tabId)
   const before = options.before ?? tabs[index]?.content
-  if (!(await open())) return
+  if (!(await open())) return false
   const opened = useEditorStore.getState().activeTabId
-  if (!opened || opened === tabId) return
+  if (!opened || opened === tabId) return false
   const old = useEditorStore.getState().tabs.find(tab => tab.id === tabId)
   const changedWhileSwitching = Boolean(old?.dirty && old.content !== before)
   if (old?.finalizationConflict || (old?.dirty && (!options.allowDiscardDirty || changedWhileSwitching))) {
@@ -66,17 +66,20 @@ export async function swapChapterTab(
       const text = useLocaleStore.getState().text
       toast.warning(text('原来那一稿在切换时又有了修改，它的标签留着，请保存后再关闭。', 'The previous draft changed while switching, so its tab stays open. Save it before closing.', '切り替え中に元の原稿が変更されたため、タブを開いたままにしました。保存してから閉じてください。'))
     }
-    return
+    return false
   }
   useEditorStore.getState().closeTab(tabId)
-  if (index < 0) return
-  useEditorStore.setState(state => {
-    const tab = state.tabs.find(candidate => candidate.id === opened)
-    if (!tab) return state
-    const rest = state.tabs.filter(candidate => candidate !== tab)
-    rest.splice(Math.min(index, rest.length), 0, tab)
-    return { tabs: rest, activeTabId: opened }
-  })
+  const closed = !useEditorStore.getState().tabs.some(candidate => candidate.id === tabId)
+  if (closed && index >= 0) {
+    useEditorStore.setState(state => {
+      const tab = state.tabs.find(candidate => candidate.id === opened)
+      if (!tab) return state
+      const rest = state.tabs.filter(candidate => candidate !== tab)
+      rest.splice(Math.min(index, rest.length), 0, tab)
+      return { tabs: rest, activeTabId: opened }
+    })
+  }
+  return closed
 }
 
 export function openDraftInChapterView(draft: DraftMeta, title: string, session: ProjectSessionContext): Promise<boolean> {
