@@ -25,8 +25,13 @@ vi.mock('../commands/infer-finalized-blueprints.command', async (importOriginal)
   return {
     ...actual,
     InferFinalizedBlueprintsCommand: class {
+      constructor(
+        _deps?: unknown,
+        _commit?: unknown,
+        private readonly batchInput?: import('../commands/infer-finalized-blueprints.command').FinalizedBlueprintBatchInput,
+      ) {}
       async execute(params: { context: WorkflowContext; callbacks: StepCallbacks }) {
-        return executeBatchMock(params)
+        return executeBatchMock({ ...params, batchInput: this.batchInput })
       }
     },
   }
@@ -203,9 +208,15 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
     })
 
     const observedBatches: Array<{ chapters: number[]; priorChapters: number[] }> = []
-    executeBatchMock.mockImplementation(async ({ context }: { context: WorkflowContext }) => {
-      const batchChapters = (context.data.chapters as Array<{ number: number }>).map(c => c.number)
-      const priorChapters = (context.data.existingBlueprints as BlueprintData[]).map(b => b.chapterNumber)
+    executeBatchMock.mockImplementation(async ({
+      context,
+      batchInput,
+    }: {
+      context: WorkflowContext
+      batchInput?: import('../commands/infer-finalized-blueprints.command').FinalizedBlueprintBatchInput
+    }) => {
+      const batchChapters = (batchInput?.chapters ?? []).map(c => c.number)
+      const priorChapters = (batchInput?.existingBlueprints ?? []).map(b => b.chapterNumber)
       observedBatches.push({ chapters: batchChapters, priorChapters })
       context.mainGenerationRootHandle = {
         projectId: PROJECT_SESSION.projectId,
@@ -333,8 +344,12 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
     })
 
     let capturedRepeatFlag: unknown
-    executeBatchMock.mockImplementation(async ({ context }: { context: WorkflowContext }) => {
-      capturedRepeatFlag = context.data.finalizedBlueprintTitlesRepeat
+    executeBatchMock.mockImplementation(async ({
+      batchInput,
+    }: {
+      batchInput?: import('../commands/infer-finalized-blueprints.command').FinalizedBlueprintBatchInput
+    }) => {
+      capturedRepeatFlag = batchInput?.finalizedBlueprintTitlesRepeat === true
       return { chapterNumbers: [1], characterSyncInput: [] }
     })
 
@@ -397,9 +412,13 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
     const batchesRun: number[][] = []
     let observedRepeat = false
     const firstRunContext = createRunContext()
-    executeBatchMock.mockImplementation(async ({ context }: { context: WorkflowContext }) => {
-      observedRepeat = context.data.finalizedBlueprintTitlesRepeat === true
-      const nums = (context.data.chapters as Array<{ number: number }>).map(c => c.number)
+    executeBatchMock.mockImplementation(async ({
+      batchInput,
+    }: {
+      batchInput?: import('../commands/infer-finalized-blueprints.command').FinalizedBlueprintBatchInput
+    }) => {
+      observedRepeat = batchInput?.finalizedBlueprintTitlesRepeat === true
+      const nums = (batchInput?.chapters ?? []).map(c => c.number)
       batchesRun.push(nums)
       for (const n of nums) saved.add(n)
       firstRunContext.cancelled = true
@@ -422,8 +441,12 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
     expect(batchesRun).toEqual([[1, 2, 3]])
     expect([...saved]).toEqual([1, 2, 3])
 
-    executeBatchMock.mockImplementation(async ({ context }: { context: WorkflowContext }) => {
-      const nums = (context.data.chapters as Array<{ number: number }>).map(c => c.number)
+    executeBatchMock.mockImplementation(async ({
+      batchInput,
+    }: {
+      batchInput?: import('../commands/infer-finalized-blueprints.command').FinalizedBlueprintBatchInput
+    }) => {
+      const nums = (batchInput?.chapters ?? []).map(c => c.number)
       batchesRun.push(nums)
       for (const n of nums) saved.add(n)
       return {
@@ -441,11 +464,14 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
     expect(batchesRun).toEqual([[1, 2, 3], [4]])
   })
 
-  it('rejects upfront before calling any command when project_core is missing or all core setting fields are empty', async () => {
+  it.each([
+    ['all empty', '   '],
+    ['default genre only without substantive setting/architecture fields', '悬疑'],
+  ] as const)('rejects upfront before calling any command when project_core is %s', async (_label, genre) => {
     mockInvokeWithSession.mockImplementation(async (_session: unknown, channel: string) => {
       if (channel === 'db:project-core-get') {
         return {
-          genre: '   ',
+          genre,
           premise: '',
           worldbuilding: '',
           charactersArch: '',
@@ -479,5 +505,85 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
       ),
     ).rejects.toThrow(/设定/)
     expect(executeBatchMock).not.toHaveBeenCalled()
+  })
+
+  it('re-reads db:project-core-get before each batch, avoids O(B*N) finalized-chapters-without-blueprint re-hashing, and stops if settings are cleared mid-run', async () => {
+    const saved = new Set<number>([1, 3])
+    let currentPremise = '第一批使用的初始前提'
+    let missingQueryCount = 0
+
+    mockInvokeWithSession.mockImplementation(async (_session: unknown, channel: string, ...args: unknown[]) => {
+      if (channel === 'db:project-core-get') {
+        return { genre: '悬疑', premise: currentPremise }
+      }
+      if (channel === 'db:finalized-chapters-without-blueprint') {
+        missingQueryCount += 1
+        return [2, 4, 6].map(chapterNumber => ({
+          draftId: 500 + chapterNumber,
+          chapterNumber,
+          title: `第${chapterNumber}章`,
+          wordCount: 400,
+          contentBytes: 1200,
+          contentHash: String(chapterNumber).repeat(64),
+        }))
+      }
+      if (channel === 'db:blueprint-get-all') {
+        return [...saved].sort((a, b) => a - b).map(savedBlueprint)
+      }
+      if (channel === 'db:draft-list-all') {
+        return [1, 2, 3, 4, 6].map(chapterNumber => ({
+          id: 500 + chapterNumber,
+          chapterNumber,
+          chapterTitle: `第${chapterNumber}章`,
+          version: 1,
+          status: 'finalized',
+        }))
+      }
+      if (channel === 'db:draft-get-full') {
+        const draftId = args[0] as number
+        const chapterNumber = draftId - 500
+        return {
+          id: draftId,
+          chapterNumber,
+          chapterTitle: `第${chapterNumber}章`,
+          version: 1,
+          status: 'finalized',
+          content: `第${chapterNumber}章正文`,
+          wordCount: 400,
+        }
+      }
+      throw new Error(`unexpected channel ${channel}`)
+    })
+
+    const summariesSeen: string[] = []
+    executeBatchMock.mockImplementation(async ({
+      batchInput,
+    }: {
+      batchInput?: import('../commands/infer-finalized-blueprints.command').FinalizedBlueprintBatchInput
+    }) => {
+      summariesSeen.push(batchInput?.novelConfigSummary ?? '')
+      const nums = (batchInput?.chapters ?? []).map(c => c.number)
+      for (const n of nums) saved.add(n)
+      if (nums[0] === 2) currentPremise = '作者在运行途中保存的新前提'
+      if (nums[0] === 4) currentPremise = '   '
+      return {
+        chapterNumbers: nums,
+        characterSyncInput: nums.map(savedBlueprint),
+      }
+    })
+
+    const definition = createFinalizedBlueprintInferenceWorkflow(PROJECT_PATH, PROJECT_SESSION, 'zh-CN')
+    await expect(
+      definition.steps[0]!.executor(
+        { id: 'step-1', name: definition.steps[0]!.name, status: 'running', logs: [] },
+        createRunContext(),
+        callbacks,
+      ),
+    ).rejects.toThrow(/设定/)
+
+    expect(missingQueryCount).toBe(1)
+    expect(summariesSeen).toHaveLength(2)
+    expect(summariesSeen[0]).toContain('第一批使用的初始前提')
+    expect(summariesSeen[1]).toContain('作者在运行途中保存的新前提')
   })
 })

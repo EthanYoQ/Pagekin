@@ -477,6 +477,10 @@ export class DraftRepository {
         return row?.maxChapter ?? 0
     }
 
+    static hasOpenReopenDraft(db: BetterSqlite3.Database, chapterNumber: number): boolean {
+        return openReopenDraft(db, chapterNumber) !== null
+    }
+
     static listFinalizedWithoutBlueprint(capturedDatabase?: BetterSqlite3.Database): FinalizedChapterWithoutBlueprint[] {
         const db = capturedDatabase ?? getProjectDb()
         if (!db) return []

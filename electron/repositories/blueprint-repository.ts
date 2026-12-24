@@ -15,29 +15,13 @@ import type { FinalizedBlueprintSourceExpectation } from '../../src/shared/final
 import { DraftRepository } from './draft-repository'
 
 export interface BlueprintRow {
-    chapter_number: number
-    title: string
-    role: string | null
-    purpose: string | null
-    key_events: string | null
-    characters: string | null
-    suspense_hook: string | null
-    user_guidance: string | null
-    start_state: string
-    end_state: string
-    must_avoid: string
-    pov_character: string
-    notes: string | null
-    notes_updated_at: string | null
-    created_at: string
-    updated_at: string
+    chapter_number: number; title: string; role: string | null; purpose: string | null; key_events: string | null
+    characters: string | null; suspense_hook: string | null; user_guidance: string | null
+    start_state: string; end_state: string; must_avoid: string; pov_character: string
+    notes: string | null; notes_updated_at: string | null; created_at: string; updated_at: string
 }
 
-export interface BlueprintRelationshipHint {
-    from: string
-    to: string
-    relation: string
-}
+export interface BlueprintRelationshipHint { from: string; to: string; relation: string }
 
 export interface BlueprintData extends BlueprintBridge {
     chapterNumber: number
@@ -49,6 +33,7 @@ export interface BlueprintData extends BlueprintBridge {
     newCharacterCandidates?: BlueprintNewCharacterCandidate[]
     relationshipHints?: unknown
     retainedByFillEmpty?: true
+    inferredFromFinalized?: true
     suspenseHook: string
     userGuidance: string
     notes: string
@@ -120,26 +105,14 @@ export interface BlueprintCharacterSyncOperation {
 }
 
 interface BlueprintCommitOperationRow {
-    operation_id: string
-    payload_hash: string
-    mode: BlueprintRangeCommitMode
-    start_chapter: number
-    end_chapter: number
-    character_sync_input: string
+    operation_id: string; payload_hash: string; mode: BlueprintRangeCommitMode
+    start_chapter: number; end_chapter: number; character_sync_input: string
 }
 
 interface BlueprintCharacterSyncOperationRow {
-    operation_id: string
-    blueprint_commit_operation_id: string
-    blueprint_commit_payload_hash: string
-    status: 'pending' | 'completed'
-    start_chapter: number
-    end_chapter: number
-    character_sync_input: string
-    completion_receipt: string | null
-    created_at: string
-    updated_at: string
-    completed_at: string | null
+    operation_id: string; blueprint_commit_operation_id: string; blueprint_commit_payload_hash: string
+    status: 'pending' | 'completed'; start_chapter: number; end_chapter: number; character_sync_input: string
+    completion_receipt: string | null; created_at: string; updated_at: string; completed_at: string | null
 }
 
 function parseCharacters(raw: string | null): string[] {
@@ -173,20 +146,11 @@ function ensureBlueprintCommitSchema(db: NonNullable<ReturnType<typeof getProjec
     ensureBaselineBlueprintTables(db)
     db.exec(`
       INSERT OR IGNORE INTO blueprint_character_sync_operations (
-        operation_id,
-        blueprint_commit_operation_id,
-        blueprint_commit_payload_hash,
-        start_chapter,
-        end_chapter,
-        character_sync_input
+        operation_id, blueprint_commit_operation_id, blueprint_commit_payload_hash,
+        start_chapter, end_chapter, character_sync_input
       )
-      SELECT
-        'blueprint-sync-' || operation_id,
-        operation_id,
-        payload_hash,
-        start_chapter,
-        end_chapter,
-        character_sync_input
+      SELECT 'blueprint-sync-' || operation_id, operation_id, payload_hash,
+             start_chapter, end_chapter, character_sync_input
       FROM blueprint_commit_operations;
     `)
 }
@@ -251,25 +215,12 @@ function commitMissingFinalizedPayloadHash(request: BlueprintMissingFinalizedCom
 function assertExactRange(request: BlueprintRangeCommitRequest): void {
     const { operationId, startChapter, endChapter, blueprints } = request
     if (!operationId.trim()) throw new Error('BLUEPRINT_OPERATION_ID_REQUIRED')
-    if (request.mode !== 'full' && request.mode !== 'replace-range') {
-        throw new Error('BLUEPRINT_COMMIT_MODE_INVALID')
-    }
-    if (
-        !Number.isInteger(startChapter)
-        || !Number.isInteger(endChapter)
-        || startChapter < 1
-        || endChapter < startChapter
-    ) {
+    if (request.mode !== 'full' && request.mode !== 'replace-range') throw new Error('BLUEPRINT_COMMIT_MODE_INVALID')
+    if (!Number.isInteger(startChapter) || !Number.isInteger(endChapter) || startChapter < 1 || endChapter < startChapter) {
         throw new Error('BLUEPRINT_COMMIT_RANGE_INVALID')
     }
-    if (request.mode === 'full' && startChapter !== 1) {
-        throw new Error('BLUEPRINT_COMMIT_RANGE_INVALID')
-    }
-
-    const expectedNumbers = Array.from(
-        { length: endChapter - startChapter + 1 },
-        (_, index) => startChapter + index,
-    )
+    if (request.mode === 'full' && startChapter !== 1) throw new Error('BLUEPRINT_COMMIT_RANGE_INVALID')
+    const expectedNumbers = Array.from({ length: endChapter - startChapter + 1 }, (_, index) => startChapter + index)
     const actualNumbers = blueprints.map(item => item.chapterNumber)
     if (
         actualNumbers.length !== expectedNumbers.length
@@ -281,11 +232,8 @@ function assertExactRange(request: BlueprintRangeCommitRequest): void {
 }
 
 function readRange(db: NonNullable<ReturnType<typeof getProjectDb>>, startChapter: number, endChapter: number): BlueprintData[] {
-    return (db.prepare(`
-      SELECT * FROM blueprints
-      WHERE chapter_number BETWEEN ? AND ?
-      ORDER BY chapter_number ASC
-    `).all(startChapter, endChapter) as BlueprintRow[]).map(rowToData)
+    return (db.prepare('SELECT * FROM blueprints WHERE chapter_number BETWEEN ? AND ? ORDER BY chapter_number ASC')
+        .all(startChapter, endChapter) as BlueprintRow[]).map(rowToData)
 }
 
 function readExactRange(
@@ -303,10 +251,7 @@ function committedOperationReceipt(
     idempotent: boolean,
 ): BlueprintRangeCommitReceipt {
     const characterSyncInput = readCharacterSyncInput(operation)
-    const snapshot = snapshotWithCharacterSyncFacts(
-        readRange(db, operation.start_chapter, operation.end_chapter),
-        characterSyncInput,
-    )
+    const snapshot = snapshotWithCharacterSyncFacts(readRange(db, operation.start_chapter, operation.end_chapter), characterSyncInput)
     const characterSyncOperation = readCharacterSyncOperation(db, characterSyncOperationId(operation.operation_id))
     if (!characterSyncOperation) throw new Error('BLUEPRINT_CHARACTER_SYNC_OPERATION_MISSING')
     assertAuthoritativeCharacterSyncCompletion(db, characterSyncOperation)
@@ -324,52 +269,28 @@ function committedOperationReceipt(
     }
 }
 
+function parseSyncInput(serialized: string, errorCode: string): BlueprintData[] {
+    let parsed: unknown
+    try { parsed = JSON.parse(serialized) } catch { throw new Error(errorCode) }
+    if (!Array.isArray(parsed)) throw new Error(errorCode)
+    return parsed as BlueprintData[]
+}
+
 function readCharacterSyncInput(row: BlueprintCommitOperationRow): BlueprintData[] {
-    let parsed: unknown
-    try {
-        parsed = JSON.parse(row.character_sync_input)
-    } catch {
-        throw new Error('BLUEPRINT_COMMIT_RECEIPT_INVALID')
-    }
-    if (!Array.isArray(parsed)) throw new Error('BLUEPRINT_COMMIT_RECEIPT_INVALID')
-    return parsed as BlueprintData[]
+    return parseSyncInput(row.character_sync_input, 'BLUEPRINT_COMMIT_RECEIPT_INVALID')
 }
 
-function parseCharacterSyncInput(serialized: string): BlueprintData[] {
-    let parsed: unknown
-    try {
-        parsed = JSON.parse(serialized)
-    } catch {
-        throw new Error('BLUEPRINT_CHARACTER_SYNC_INPUT_INVALID')
-    }
-    if (!Array.isArray(parsed)) throw new Error('BLUEPRINT_CHARACTER_SYNC_INPUT_INVALID')
-    return parsed as BlueprintData[]
-}
-
-function parseCompletionReceipt(
-    serialized: string | null,
-): BlueprintCharacterSyncCompletionReceipt | undefined {
+function parseCompletionReceipt(serialized: string | null): BlueprintCharacterSyncCompletionReceipt | undefined {
     if (serialized === null) return undefined
     let parsed: unknown
-    try {
-        parsed = JSON.parse(serialized)
-    } catch {
-        throw new Error('BLUEPRINT_CHARACTER_SYNC_RECEIPT_INVALID')
-    }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error('BLUEPRINT_CHARACTER_SYNC_RECEIPT_INVALID')
-    }
+    try { parsed = JSON.parse(serialized) } catch { throw new Error('BLUEPRINT_CHARACTER_SYNC_RECEIPT_INVALID') }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('BLUEPRINT_CHARACTER_SYNC_RECEIPT_INVALID')
     return parsed as BlueprintCharacterSyncCompletionReceipt
 }
 
-function rowToCharacterSyncOperation(
-    row: BlueprintCharacterSyncOperationRow,
-): BlueprintCharacterSyncOperation {
+function rowToCharacterSyncOperation(row: BlueprintCharacterSyncOperationRow): BlueprintCharacterSyncOperation {
     const completionReceipt = parseCompletionReceipt(row.completion_receipt)
-    if (row.status === 'pending' && completionReceipt) {
-        throw new Error('BLUEPRINT_CHARACTER_SYNC_STATE_INVALID')
-    }
-    if (row.status === 'completed' && !completionReceipt) {
+    if ((row.status === 'pending' && completionReceipt) || (row.status === 'completed' && !completionReceipt)) {
         throw new Error('BLUEPRINT_CHARACTER_SYNC_STATE_INVALID')
     }
     return {
@@ -379,7 +300,7 @@ function rowToCharacterSyncOperation(
         status: row.status,
         startChapter: row.start_chapter,
         endChapter: row.end_chapter,
-        characterSyncInput: parseCharacterSyncInput(row.character_sync_input),
+        characterSyncInput: parseSyncInput(row.character_sync_input, 'BLUEPRINT_CHARACTER_SYNC_INPUT_INVALID'),
         ...(completionReceipt ? { completionReceipt } : {}),
         createdAt: row.created_at,
         updatedAt: row.updated_at,
@@ -387,26 +308,16 @@ function rowToCharacterSyncOperation(
     }
 }
 
+const CHARACTER_SYNC_SELECT = `
+  SELECT operation_id, blueprint_commit_operation_id, blueprint_commit_payload_hash, status,
+         start_chapter, end_chapter, character_sync_input, completion_receipt, created_at, updated_at, completed_at
+  FROM blueprint_character_sync_operations`
+
 function readCharacterSyncOperation(
     db: NonNullable<ReturnType<typeof getProjectDb>>,
     operationId: string,
 ): BlueprintCharacterSyncOperation | null {
-    const row = db.prepare(`
-      SELECT
-        operation_id,
-        blueprint_commit_operation_id,
-        blueprint_commit_payload_hash,
-        status,
-        start_chapter,
-        end_chapter,
-        character_sync_input,
-        completion_receipt,
-        created_at,
-        updated_at,
-        completed_at
-      FROM blueprint_character_sync_operations
-      WHERE operation_id = ?
-    `).get(operationId) as BlueprintCharacterSyncOperationRow | undefined
+    const row = db.prepare(`${CHARACTER_SYNC_SELECT} WHERE operation_id = ?`).get(operationId) as BlueprintCharacterSyncOperationRow | undefined
     return row ? rowToCharacterSyncOperation(row) : null
 }
 
@@ -414,6 +325,27 @@ function authoritativeCharacterSyncCompletionReceipt(
     db: NonNullable<ReturnType<typeof getProjectDb>>,
     operation: BlueprintCharacterSyncOperation,
 ): BlueprintCharacterSyncCompletionReceipt {
+    if (
+        operation.characterSyncInput.length > 0
+        && operation.characterSyncInput.every(
+            item => item.inferredFromFinalized === true && (item.newCharacterCandidates?.length ?? 0) === 0,
+        )
+    ) {
+        const committed = db.prepare(
+            'SELECT payload_hash, character_sync_input FROM blueprint_commit_operations WHERE operation_id = ?',
+        ).get(operation.blueprintCommitOperationId) as Pick<BlueprintCommitOperationRow, 'payload_hash' | 'character_sync_input'> | undefined
+        if (
+            committed
+            && committed.payload_hash === operation.blueprintCommitPayloadHash
+            && committed.character_sync_input === JSON.stringify(operation.characterSyncInput)
+        ) {
+            return {
+                blueprintCommitOperationId: operation.blueprintCommitOperationId,
+                operationId: operation.operationId,
+                status: 'already-satisfied',
+            }
+        }
+    }
     const proposalReceipt = findCharacterProposalEvidence(db, { kind: 'directory', operationId: operation.operationId },
       (projectId, source) => proveCharacterProposal(db, new GenerationRunRepository(() => db), projectId, source, false, () => {}))
     return { blueprintCommitOperationId: operation.blueprintCommitOperationId, operationId: operation.operationId, status: 'proposal-staged', proposalReceipt }
@@ -484,13 +416,129 @@ function planningContent(blueprint: BlueprintData): BlueprintData {
     return { ...blueprint, notes: '', notesUpdatedAt: '' }
 }
 
+function commitRangeTransaction(options: {
+    db: NonNullable<ReturnType<typeof getProjectDb>>
+    request: BlueprintRangeCommitRequest
+    payloadHash: string
+    fill: 'replace' | 'fill-empty' | 'missing-finalized'
+    bridgeOrigins?: ReadonlyMap<number, BridgeOrigins>
+    assertGenerationSources?: () => void
+    onMissingChapters?: (kept: (chapterNumber: number) => boolean) => void
+    reuseOuterTransaction?: boolean
+}): BlueprintRangeCommitReceipt {
+    const { db, request, payloadHash, fill, bridgeOrigins = new Map(), assertGenerationSources, onMissingChapters } = options
+    ensureBlueprintCommitSchema(db)
+    const tx = db.transaction(() => {
+        const existingOperation = db.prepare(`
+          SELECT operation_id, payload_hash, mode, start_chapter, end_chapter, character_sync_input
+          FROM blueprint_commit_operations WHERE operation_id = ?
+        `).get(request.operationId) as BlueprintCommitOperationRow | undefined
+        if (existingOperation) {
+            if (existingOperation.payload_hash !== payloadHash) throw new Error('BLUEPRINT_OPERATION_CONFLICT')
+            return committedOperationReceipt(db, existingOperation, true)
+        }
+
+        assertGenerationSources?.()
+        if (request.mode === 'full') {
+            db.prepare('DELETE FROM blueprints WHERE chapter_number < ? OR chapter_number > ?')
+                .run(request.startChapter, request.endChapter)
+        }
+        const existingByChapter = new Map((db.prepare(
+            'SELECT * FROM blueprints WHERE chapter_number BETWEEN ? AND ?',
+        ).all(request.startChapter, request.endChapter) as BlueprintRow[]).map(row => [row.chapter_number, rowToData(row)] as const))
+        const kept = (chapterNumber: number) => fill !== 'replace' && existingByChapter.has(chapterNumber)
+        onMissingChapters?.(kept)
+
+        const missingFinalized = fill === 'missing-finalized'
+        const blueprints = request.blueprints.map((blueprint) => {
+            if (kept(blueprint.chapterNumber)) return existingByChapter.get(blueprint.chapterNumber)!
+            const normalized = missingFinalized ? { ...blueprint, newCharacterCandidates: [] } : blueprint
+            const existing = missingFinalized ? undefined : existingByChapter.get(blueprint.chapterNumber)
+            return withExistingAuthorFields(normalized, existing, bridgeOrigins.get(blueprint.chapterNumber))
+        })
+        for (const blueprint of blueprints) {
+            if (!kept(blueprint.chapterNumber)) BlueprintRepository.upsert(blueprint, db)
+        }
+
+        const persisted = readExactRange(db, request)
+        const expectedByChapter = new Map(blueprints.map(blueprint => [blueprint.chapterNumber, blueprint] as const))
+        for (const saved of persisted) {
+            const expected = expectedByChapter.get(saved.chapterNumber)
+            if (!expected || !samePersistedBlueprint(saved, expected)) throw new Error('BLUEPRINT_COMMIT_READ_BACK_FAILED')
+        }
+
+        const characterSyncInput = blueprints.map((blueprint) => {
+            if (kept(blueprint.chapterNumber)) {
+                return {
+                    ...blueprint,
+                    retainedByFillEmpty: true as const,
+                    ...(missingFinalized ? { inferredFromFinalized: true as const } : {}),
+                }
+            }
+            return missingFinalized
+                ? { ...blueprint, newCharacterCandidates: [], inferredFromFinalized: true as const }
+                : blueprint
+        })
+        const syncInputJson = JSON.stringify(characterSyncInput)
+        db.prepare(`
+          INSERT INTO blueprint_commit_operations (
+            operation_id, payload_hash, mode, start_chapter, end_chapter, character_sync_input
+          ) VALUES (?, ?, ?, ?, ?, ?)
+        `).run(request.operationId, payloadHash, request.mode, request.startChapter, request.endChapter, syncInputJson)
+
+        const syncOperationId = characterSyncOperationId(request.operationId)
+        if (missingFinalized) {
+            const completionReceipt: BlueprintCharacterSyncCompletionReceipt = {
+                blueprintCommitOperationId: request.operationId,
+                operationId: syncOperationId,
+                status: 'already-satisfied',
+            }
+            db.prepare(`
+              INSERT INTO blueprint_character_sync_operations (
+                operation_id, blueprint_commit_operation_id, blueprint_commit_payload_hash,
+                status, start_chapter, end_chapter, character_sync_input, completion_receipt, completed_at
+              ) VALUES (?, ?, ?, 'completed', ?, ?, ?, ?, datetime('now'))
+            `).run(
+                syncOperationId,
+                request.operationId,
+                payloadHash,
+                request.startChapter,
+                request.endChapter,
+                syncInputJson,
+                JSON.stringify(canonicalize(completionReceipt)),
+            )
+        } else {
+            db.prepare(`
+              INSERT INTO blueprint_character_sync_operations (
+                operation_id, blueprint_commit_operation_id, blueprint_commit_payload_hash,
+                start_chapter, end_chapter, character_sync_input
+              ) VALUES (?, ?, ?, ?, ?, ?)
+            `).run(syncOperationId, request.operationId, payloadHash, request.startChapter, request.endChapter, syncInputJson)
+        }
+
+        const snapshot = snapshotWithCharacterSyncFacts(persisted, characterSyncInput)
+        const characterSyncOperation = readCharacterSyncOperation(db, syncOperationId)
+        if (!characterSyncOperation) throw new Error('BLUEPRINT_CHARACTER_SYNC_OPERATION_MISSING')
+        assertAuthoritativeCharacterSyncCompletion(db, characterSyncOperation)
+        return {
+            mode: request.mode,
+            operationId: request.operationId,
+            payloadHash,
+            idempotent: false,
+            startChapter: request.startChapter,
+            endChapter: request.endChapter,
+            chapterNumbers: snapshot.map(blueprint => blueprint.chapterNumber),
+            snapshot,
+            characterSyncInput,
+            characterSyncOperation,
+        }
+    })
+    return options.reuseOuterTransaction && db.inTransaction ? tx() : tx.immediate()
+}
+
 export class BlueprintRepository {
     static getAll(db = requireProjectDb()): BlueprintData[] {
-
-        const rows = db.prepare(
-            'SELECT * FROM blueprints ORDER BY chapter_number ASC'
-        ).all() as BlueprintRow[]
-
+        const rows = db.prepare('SELECT * FROM blueprints ORDER BY chapter_number ASC').all() as BlueprintRow[]
         return rows.map(rowToData)
     }
 
@@ -571,71 +619,39 @@ export class BlueprintRepository {
     }
 
     static getByChapter(chapterNumber: number): BlueprintData | null {
-        const db = requireProjectDb()
-
-        const row = db.prepare(
-            'SELECT * FROM blueprints WHERE chapter_number = ?'
-        ).get(chapterNumber) as BlueprintRow | undefined
-
+        const row = requireProjectDb().prepare('SELECT * FROM blueprints WHERE chapter_number = ?').get(chapterNumber) as BlueprintRow | undefined
         return row ? rowToData(row) : null
     }
 
     static count(): number {
-        const db = requireProjectDb()
-
-        const row = db.prepare(
-            'SELECT COUNT(*) as cnt FROM blueprints'
-        ).get() as { cnt: number }
-
-        return row.cnt
+        return (requireProjectDb().prepare('SELECT COUNT(*) as cnt FROM blueprints').get() as { cnt: number }).cnt
     }
 
     static upsert(data: BlueprintData, db = requireProjectDb()): void {
-
         db.prepare(`
-      INSERT INTO blueprints (
-        chapter_number, title, role, purpose, key_events, characters,
-        suspense_hook, user_guidance, start_state, end_state, must_avoid, pov_character, notes, notes_updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(chapter_number) DO UPDATE SET
-        title = excluded.title,
-        role = excluded.role,
-        purpose = excluded.purpose,
-        key_events = excluded.key_events,
-        characters = excluded.characters,
-        suspense_hook = excluded.suspense_hook,
-        user_guidance = excluded.user_guidance,
-        start_state = excluded.start_state,
-        end_state = excluded.end_state,
-        must_avoid = excluded.must_avoid,
-        pov_character = excluded.pov_character,
-        notes = excluded.notes,
-        notes_updated_at = excluded.notes_updated_at,
-        updated_at = datetime('now')
-    `).run(
-            data.chapterNumber,
-            data.title,
-            data.role,
-            data.purpose,
-            data.keyEvents,
-            JSON.stringify(data.characters),
-            data.suspenseHook,
-            data.userGuidance,
+          INSERT INTO blueprints (
+            chapter_number, title, role, purpose, key_events, characters,
+            suspense_hook, user_guidance, start_state, end_state, must_avoid, pov_character, notes, notes_updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(chapter_number) DO UPDATE SET
+            title = excluded.title, role = excluded.role, purpose = excluded.purpose, key_events = excluded.key_events,
+            characters = excluded.characters, suspense_hook = excluded.suspense_hook, user_guidance = excluded.user_guidance,
+            start_state = excluded.start_state, end_state = excluded.end_state, must_avoid = excluded.must_avoid,
+            pov_character = excluded.pov_character, notes = excluded.notes, notes_updated_at = excluded.notes_updated_at,
+            updated_at = datetime('now')
+        `).run(
+            data.chapterNumber, data.title, data.role, data.purpose, data.keyEvents, JSON.stringify(data.characters),
+            data.suspenseHook, data.userGuidance,
             ...BLUEPRINT_BRIDGE_FIELDS.map(({ key }) => filledBlueprintBridge(data)[key] ?? ''),
-            data.notes,
-            data.notesUpdatedAt,
+            data.notes, data.notesUpdatedAt,
         )
     }
 
     static upsertMany(items: BlueprintData[]): void {
         const db = requireProjectDb()
-
-        const tx = db.transaction(() => {
-            for (const item of items) {
-                BlueprintRepository.upsert(item)
-            }
-        })
-        tx()
+        db.transaction(() => {
+            for (const item of items) BlueprintRepository.upsert(item, db)
+        })()
     }
 
     static getCommittedRangeOperation(operationId: string, db = requireProjectDb()): BlueprintRangeCommitReceipt | null {
@@ -662,9 +678,7 @@ export class BlueprintRepository {
             blueprints: request.blueprints,
         }
         assertExactRange(rangeRequest)
-        if (!Array.isArray(request.expectedFinalizedSources)) {
-            throw new Error('BLUEPRINT_COMMIT_RANGE_INCOMPLETE')
-        }
+        if (!Array.isArray(request.expectedFinalizedSources)) throw new Error('BLUEPRINT_COMMIT_RANGE_INCOMPLETE')
         const expectedNumbers = Array.from(
             { length: request.endChapter - request.startChapter + 1 },
             (_, index) => request.startChapter + index,
@@ -679,102 +693,21 @@ export class BlueprintRepository {
         ) {
             throw new Error('BLUEPRINT_COMMIT_RANGE_INCOMPLETE')
         }
-        ensureBlueprintCommitSchema(db)
-        const payloadHash = commitMissingFinalizedPayloadHash(request)
-        const tx = db.transaction(() => {
-            const existingOperation = db.prepare(`
-              SELECT operation_id, payload_hash, mode, start_chapter, end_chapter, character_sync_input
-              FROM blueprint_commit_operations
-              WHERE operation_id = ?
-            `).get(request.operationId) as BlueprintCommitOperationRow | undefined
-            if (existingOperation) {
-                if (existingOperation.payload_hash !== payloadHash) {
-                    throw new Error('BLUEPRINT_OPERATION_CONFLICT')
+        return commitRangeTransaction({
+            db,
+            request: rangeRequest,
+            payloadHash: commitMissingFinalizedPayloadHash(request),
+            fill: 'missing-finalized',
+            assertGenerationSources,
+            reuseOuterTransaction: true,
+            onMissingChapters: (kept) => {
+                for (const chapterNumber of expectedNumbers) {
+                    if (!kept(chapterNumber)) {
+                        DraftRepository.assertFinalizedSourceCurrent(sourceByChapter.get(chapterNumber)!, db)
+                    }
                 }
-                return committedOperationReceipt(db, existingOperation, true)
-            }
-
-            assertGenerationSources?.()
-            const existingByChapter = new Map((db.prepare(
-                'SELECT * FROM blueprints WHERE chapter_number BETWEEN ? AND ?',
-            ).all(request.startChapter, request.endChapter) as BlueprintRow[]).map(row => [row.chapter_number, rowToData(row)] as const))
-            const kept = (chapterNumber: number) => existingByChapter.has(chapterNumber)
-            for (const chapterNumber of expectedNumbers) {
-                if (!kept(chapterNumber)) {
-                    DraftRepository.assertFinalizedSourceCurrent(sourceByChapter.get(chapterNumber)!, db)
-                }
-            }
-            const blueprints = request.blueprints.map(blueprint => (
-                kept(blueprint.chapterNumber)
-                    ? existingByChapter.get(blueprint.chapterNumber)!
-                    : withExistingAuthorFields(blueprint, undefined, undefined)
-            ))
-            for (const blueprint of blueprints) {
-                if (!kept(blueprint.chapterNumber)) BlueprintRepository.upsert(blueprint, db)
-            }
-
-            const persisted = readExactRange(db, rangeRequest)
-            const expectedByChapter = new Map(
-                blueprints.map(blueprint => [blueprint.chapterNumber, blueprint] as const),
-            )
-            for (const saved of persisted) {
-                const expected = expectedByChapter.get(saved.chapterNumber)
-                if (!expected || !samePersistedBlueprint(saved, expected)) {
-                    throw new Error('BLUEPRINT_COMMIT_READ_BACK_FAILED')
-                }
-            }
-
-            const characterSyncInput = blueprints.map(blueprint => (
-                kept(blueprint.chapterNumber) ? { ...blueprint, retainedByFillEmpty: true as const } : blueprint
-            ))
-            db.prepare(`
-              INSERT INTO blueprint_commit_operations (
-                operation_id, payload_hash, mode, start_chapter, end_chapter, character_sync_input
-              ) VALUES (?, ?, ?, ?, ?, ?)
-            `).run(
-                request.operationId,
-                payloadHash,
-                rangeRequest.mode,
-                request.startChapter,
-                request.endChapter,
-                JSON.stringify(characterSyncInput),
-            )
-            const syncOperationId = characterSyncOperationId(request.operationId)
-            db.prepare(`
-              INSERT INTO blueprint_character_sync_operations (
-                operation_id,
-                blueprint_commit_operation_id,
-                blueprint_commit_payload_hash,
-                start_chapter,
-                end_chapter,
-                character_sync_input
-              ) VALUES (?, ?, ?, ?, ?, ?)
-            `).run(
-                syncOperationId,
-                request.operationId,
-                payloadHash,
-                request.startChapter,
-                request.endChapter,
-                JSON.stringify(characterSyncInput),
-            )
-            const snapshot = snapshotWithCharacterSyncFacts(persisted, characterSyncInput)
-            const characterSyncOperation = readCharacterSyncOperation(db, syncOperationId)
-            if (!characterSyncOperation) throw new Error('BLUEPRINT_CHARACTER_SYNC_OPERATION_MISSING')
-
-            return {
-                mode: rangeRequest.mode,
-                operationId: request.operationId,
-                payloadHash,
-                idempotent: false,
-                startChapter: request.startChapter,
-                endChapter: request.endChapter,
-                chapterNumbers: snapshot.map(blueprint => blueprint.chapterNumber),
-                snapshot,
-                characterSyncInput,
-                characterSyncOperation,
-            }
+            },
         })
-        return db.inTransaction ? tx() : tx.immediate()
     }
 
     static commitRange(
@@ -785,103 +718,14 @@ export class BlueprintRepository {
         bridgeOrigins: ReadonlyMap<number, BridgeOrigins> = new Map(),
     ): BlueprintRangeCommitReceipt {
         assertExactRange(request)
-        ensureBlueprintCommitSchema(db)
-        const payloadHash = commitPayloadHash(request)
-        const tx = db.transaction(() => {
-            const existingOperation = db.prepare(`
-              SELECT operation_id, payload_hash, mode, start_chapter, end_chapter, character_sync_input
-              FROM blueprint_commit_operations
-              WHERE operation_id = ?
-            `).get(request.operationId) as BlueprintCommitOperationRow | undefined
-            if (existingOperation) {
-                if (existingOperation.payload_hash !== payloadHash) {
-                    throw new Error('BLUEPRINT_OPERATION_CONFLICT')
-                }
-                return committedOperationReceipt(db, existingOperation, true)
-            }
-
-            assertGenerationSources?.()
-            if (request.mode === 'full') {
-                db.prepare(
-                    'DELETE FROM blueprints WHERE chapter_number < ? OR chapter_number > ?',
-                ).run(request.startChapter, request.endChapter)
-            }
-            const existingByChapter = new Map((db.prepare(
-                'SELECT * FROM blueprints WHERE chapter_number BETWEEN ? AND ?',
-            ).all(request.startChapter, request.endChapter) as BlueprintRow[]).map(row => [row.chapter_number, rowToData(row)] as const))
-            const kept = (chapterNumber: number) => fill === 'fill-empty' && existingByChapter.has(chapterNumber)
-            const blueprints = request.blueprints.map(blueprint => (
-                kept(blueprint.chapterNumber)
-                    ? existingByChapter.get(blueprint.chapterNumber)!
-                    : withExistingAuthorFields(blueprint, existingByChapter.get(blueprint.chapterNumber), bridgeOrigins.get(blueprint.chapterNumber))
-            ))
-            for (const blueprint of blueprints) {
-                if (!kept(blueprint.chapterNumber)) BlueprintRepository.upsert(blueprint, db)
-            }
-
-            const persisted = readExactRange(db, request)
-
-            const expectedByChapter = new Map(
-                blueprints.map(blueprint => [blueprint.chapterNumber, blueprint] as const),
-            )
-            for (const saved of persisted) {
-                const expected = expectedByChapter.get(saved.chapterNumber)
-                if (!expected || !samePersistedBlueprint(saved, expected)) {
-                    throw new Error('BLUEPRINT_COMMIT_READ_BACK_FAILED')
-                }
-            }
-
-            const characterSyncInput = blueprints.map(blueprint => (
-                kept(blueprint.chapterNumber) ? { ...blueprint, retainedByFillEmpty: true as const } : blueprint
-            ))
-            db.prepare(`
-              INSERT INTO blueprint_commit_operations (
-                operation_id, payload_hash, mode, start_chapter, end_chapter, character_sync_input
-              ) VALUES (?, ?, ?, ?, ?, ?)
-            `).run(
-                request.operationId,
-                payloadHash,
-                request.mode,
-                request.startChapter,
-                request.endChapter,
-                JSON.stringify(characterSyncInput),
-            )
-            const syncOperationId = characterSyncOperationId(request.operationId)
-            db.prepare(`
-              INSERT INTO blueprint_character_sync_operations (
-                operation_id,
-                blueprint_commit_operation_id,
-                blueprint_commit_payload_hash,
-                start_chapter,
-                end_chapter,
-                character_sync_input
-              ) VALUES (?, ?, ?, ?, ?, ?)
-            `).run(
-                syncOperationId,
-                request.operationId,
-                payloadHash,
-                request.startChapter,
-                request.endChapter,
-                JSON.stringify(characterSyncInput),
-            )
-            const snapshot = snapshotWithCharacterSyncFacts(persisted, characterSyncInput)
-            const characterSyncOperation = readCharacterSyncOperation(db, syncOperationId)
-            if (!characterSyncOperation) throw new Error('BLUEPRINT_CHARACTER_SYNC_OPERATION_MISSING')
-
-            return {
-                mode: request.mode,
-                operationId: request.operationId,
-                payloadHash,
-                idempotent: false,
-                startChapter: request.startChapter,
-                endChapter: request.endChapter,
-                chapterNumbers: snapshot.map(blueprint => blueprint.chapterNumber),
-                snapshot,
-                characterSyncInput,
-                characterSyncOperation,
-            }
+        return commitRangeTransaction({
+            db,
+            request,
+            payloadHash: commitPayloadHash(request),
+            fill,
+            bridgeOrigins,
+            assertGenerationSources,
         })
-        return tx.immediate()
     }
 
     static fillMissingChapters(blueprints: readonly BlueprintData[], db = requireProjectDb()): void {
@@ -894,23 +738,9 @@ export class BlueprintRepository {
     static listPendingCharacterSyncOperations(): BlueprintCharacterSyncOperation[] {
         const db = requireProjectDb()
         ensureBlueprintCommitSchema(db)
-        const rows = db.prepare(`
-          SELECT
-            operation_id,
-            blueprint_commit_operation_id,
-            blueprint_commit_payload_hash,
-            status,
-            start_chapter,
-            end_chapter,
-            character_sync_input,
-            completion_receipt,
-            created_at,
-            updated_at,
-            completed_at
-          FROM blueprint_character_sync_operations
-          WHERE status = 'pending'
-          ORDER BY created_at ASC, operation_id ASC
-        `).all() as BlueprintCharacterSyncOperationRow[]
+        const rows = db.prepare(
+            `${CHARACTER_SYNC_SELECT} WHERE status = 'pending' ORDER BY created_at ASC, operation_id ASC`,
+        ).all() as BlueprintCharacterSyncOperationRow[]
         return rows.map(rowToCharacterSyncOperation)
     }
 
@@ -958,34 +788,21 @@ export class BlueprintRepository {
     }
 
     static delete(chapterNumber: number): void {
-        const db = requireProjectDb()
-
-        db.prepare('DELETE FROM blueprints WHERE chapter_number = ?').run(chapterNumber)
+        requireProjectDb().prepare('DELETE FROM blueprints WHERE chapter_number = ?').run(chapterNumber)
     }
 
     static clearAll(): void {
         const db = requireProjectDb()
-        const tx = db.transaction(() => {
-            clearBlueprintFactsWithinTransaction(db)
-        })
-        tx()
+        db.transaction(() => clearBlueprintFactsWithinTransaction(db))()
     }
 
     static updateTitle(chapterNumber: number, expectedTitle: string, title: string, db = requireProjectDb()): boolean {
-        return db.prepare(`
-      UPDATE blueprints
-      SET title = ?, updated_at = datetime('now')
-      WHERE chapter_number = ? AND title = ?
-    `).run(title, chapterNumber, expectedTitle).changes > 0
+        return db.prepare("UPDATE blueprints SET title = ?, updated_at = datetime('now') WHERE chapter_number = ? AND title = ?")
+            .run(title, chapterNumber, expectedTitle).changes > 0
     }
 
     static updateNotes(chapterNumber: number, notes: string, db = requireProjectDb()): boolean {
-
-        const result = db.prepare(`
-      UPDATE blueprints
-      SET notes = ?, notes_updated_at = datetime('now'), updated_at = datetime('now')
-      WHERE chapter_number = ?
-    `).run(notes, chapterNumber)
-        return result.changes > 0
+        return db.prepare("UPDATE blueprints SET notes = ?, notes_updated_at = datetime('now'), updated_at = datetime('now') WHERE chapter_number = ?")
+            .run(notes, chapterNumber).changes > 0
     }
 }

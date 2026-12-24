@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
 import { IMPORT_RUN_BLUEPRINT_BATCH_SIZE } from '../../../src/shared/import-run'
 import { fenceProjectSession } from '../../database'
@@ -411,4 +412,163 @@ it.each(SOURCE_CHANGES)('#1135 0 次请求的未提交批次在%s改变后，「
   commitSlot(f, slot, resumedExecution, blueprintEffect(RUN, secondBatch)(newHandle))
   expect(f.spy).toHaveBeenCalledTimes(1)
   expect(blueprintChapters(f)).toEqual(f.chapters.map(chapter => chapter.number))
+}, 60_000)
+
+function canonicalizeJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalizeJson)
+  if (!value || typeof value !== 'object') return value
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .filter(([, entry]) => entry !== undefined)
+      .sort(([left], [right]) => left.localeCompare(right, 'en-US'))
+      .map(([key, entry]) => [key, canonicalizeJson(entry)]),
+  )
+}
+
+function seedLegacyFiveChapterReceipt(
+  f: ImportGenerationFixture,
+  batch: readonly (typeof f.chapters)[number][],
+  handle: ReturnType<typeof openSlot>,
+  state: 'prepared' | 'committed',
+) {
+  const slot = blueprintSlot(RUN, batch)
+  const effect = blueprintEffect(RUN, batch)(handle)
+  const payloadJson = JSON.stringify(canonicalizeJson(effect.payload))
+  const actualPayloadHash = createHash('sha256').update(payloadJson, 'utf8').digest('hex')
+  let effectReceiptJson: string | null = null
+  if (state === 'committed') {
+    const committed = BlueprintRepository.commitRange(
+      effect.payload as unknown as Parameters<typeof BlueprintRepository.commitRange>[0],
+      undefined,
+      undefined,
+      'fill-empty',
+    )
+    effectReceiptJson = JSON.stringify(committed)
+  }
+  f.db.prepare(`
+    INSERT INTO import_run_receipts (
+      run_id, schema_version, effect_namespace, effect_key, stage, batch_id, kind, state, payload_json, payload_hash, effect_receipt_json
+    ) VALUES (?, 1, ?, ?, 'blueprints', ?, 'chapter-blueprint-range', ?, ?, ?, ?)
+  `).run(
+    RUN,
+    `import:reference:${RUN}`,
+    effect.effectKey,
+    slot.batchId,
+    state,
+    payloadJson,
+    actualPayloadHash,
+    effectReceiptJson,
+  )
+  f.db.prepare(`
+    INSERT INTO import_effect_ledger (
+      run_id, stage, batch_id, effect_namespace, effect_key, state, evidence_kind, diagnostic_code
+    ) VALUES (?, 'blueprints', ?, ?, ?, ?, 'receipt', ?)
+  `).run(
+    RUN,
+    slot.batchId,
+    `import:reference:${RUN}`,
+    effect.effectKey,
+    state === 'committed' ? 'complete' : 'partial',
+    state === 'committed' ? '' : 'EFFECT_PREPARED_NOT_COMMITTED',
+  )
+  return slot
+}
+
+it('5 章→3 章升级兼容 ①：历史已 committed 的 5 章蓝图收据原样重放，剩余章节按 3 章新批次续跑完成', async () => {
+  const f = importGenerationFixture(cleanup, 8)
+  await runGlobal(f)
+  await runStyle(f)
+  const execution = ImportRunRepository.startOrResume(RUN, '合成执行器').execution
+  const legacyBatch = f.chapters.slice(0, 5)
+  const { handle, receipt } = generateSlot(f, blueprintSlot(RUN, legacyBatch), execution)
+  expect((await receipt).outcome.status).toBe('completed')
+  const legacySlot = seedLegacyFiveChapterReceipt(f, legacyBatch, handle, 'committed')
+
+  fenceProjectSession(f.db)
+  const owner = f.openOwner('epoch-upgrade-1')
+  f.spy.mockClear()
+  const resumed = ImportRunRepository.startOrResume(RUN, '升级后继续', Date.now(), undefined, (h, s) => owner.assertImportGenerationSources(h, s, true)).execution
+  const replayed = ImportRunRepository.commitEffectReceipt(RUN, 'blueprints', legacySlot.batchId, resumed, Date.now(), (h, s) => owner.assertImportGenerationSources(h, s, true))
+  expect(replayed.receipt.state).toBe('committed')
+
+  const remaining = f.chapters.slice(5)
+  const nextSlot = blueprintSlot(RUN, remaining)
+  const nextGen = generateSlot(f, nextSlot, resumed, owner)
+  expect((await nextGen.receipt).outcome.status).toBe('completed')
+  commitSlot(f, nextSlot, resumed, blueprintEffect(RUN, remaining)(nextGen.handle), owner)
+  ImportRunRepository.advanceStage(RUN, 'blueprints', 'refresh', resumed)
+
+  expect(f.spy).toHaveBeenCalledTimes(1)
+  expect(blueprintChapters(f)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+  expect(verifyM04ImportEffectLedger(f.db)).toBe(true)
+}, 60_000)
+
+it('5 章→3 章升级兼容 ②：历史有效 prepared 的 5 章蓝图收据在升级后直接重放提交不重调模型，剩余章节按 3 章切批', async () => {
+  const f = importGenerationFixture(cleanup, 8)
+  await runGlobal(f)
+  await runStyle(f)
+  const execution = ImportRunRepository.startOrResume(RUN, '合成执行器').execution
+  const legacyBatch = f.chapters.slice(0, 5)
+  const { handle, receipt } = generateSlot(f, blueprintSlot(RUN, legacyBatch), execution)
+  expect((await receipt).outcome.status).toBe('completed')
+  const legacySlot = seedLegacyFiveChapterReceipt(f, legacyBatch, handle, 'prepared')
+
+  fenceProjectSession(f.db)
+  const owner = f.openOwner('epoch-upgrade-2')
+  f.spy.mockClear()
+  const started = ImportRunRepository.startOrResume(RUN, '升级后继续', Date.now(), undefined, (h, s) => owner.assertImportGenerationSources(h, s, true))
+  expect(started.run.preparedBlueprintBatches).toEqual([legacySlot.batchId])
+
+  const committed = ImportRunRepository.commitEffectReceipt(RUN, 'blueprints', legacySlot.batchId, started.execution, Date.now(), (h, s) => owner.assertImportGenerationSources(h, s, true))
+  expect(committed.receipt.state).toBe('committed')
+  expect(f.spy).not.toHaveBeenCalled()
+
+  const remaining = f.chapters.slice(5)
+  const nextSlot = blueprintSlot(RUN, remaining)
+  const nextGen = generateSlot(f, nextSlot, started.execution, owner)
+  expect((await nextGen.receipt).outcome.status).toBe('completed')
+  commitSlot(f, nextSlot, started.execution, blueprintEffect(RUN, remaining)(nextGen.handle), owner)
+  ImportRunRepository.advanceStage(RUN, 'blueprints', 'refresh', started.execution)
+
+  expect(f.spy).toHaveBeenCalledTimes(1)
+  expect(blueprintChapters(f)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+  expect(verifyM04ImportEffectLedger(f.db)).toBe(true)
+}, 60_000)
+
+it.each([
+  ['未 prepared 的 5 章旧槽位', false],
+  ['因设定变更失效被丢弃 prepared 收据的 5 章旧槽位', true],
+] as const)('5 章→3 章升级兼容 ③：%s在 startOrResume 时自动退役，按 3 章重切续跑不报 GENERATION_IMPORT_PREVIOUS_EFFECT_REQUIRED', async (_label, wasPrepared) => {
+  const f = importGenerationFixture(cleanup, 5)
+  await runGlobal(f)
+  await runStyle(f)
+  const execution = ImportRunRepository.startOrResume(RUN, '合成执行器').execution
+  const legacyBatch = f.chapters.slice(0, 5)
+  const { handle: legacyHandle, receipt } = generateSlot(f, blueprintSlot(RUN, legacyBatch), execution)
+  expect((await receipt).outcome.status).toBe('completed')
+  if (wasPrepared) {
+    seedLegacyFiveChapterReceipt(f, legacyBatch, legacyHandle, 'prepared')
+    f.db.prepare("UPDATE project_core SET global_guidance='升级后作者改过设定' WHERE id='main'").run()
+  }
+
+  fenceProjectSession(f.db)
+  const owner = f.openOwner('epoch-upgrade-3')
+  f.spy.mockClear()
+  const started = ImportRunRepository.startOrResume(RUN, '升级后继续', Date.now(), undefined, (h, s) => owner.assertImportGenerationSources(h, s, true))
+  expect(started.run.preparedBlueprintBatches).toBeUndefined()
+  expect(
+    f.db.prepare(`SELECT json_extract(binding_json,'$."$importRetirement"') FROM generation_runs WHERE run_id=?`).pluck().get(legacyHandle.runId),
+  ).toBe('legacy-batch-resized')
+
+  for (const batch of [f.chapters.slice(0, 3), f.chapters.slice(3, 5)]) {
+    const slot = blueprintSlot(RUN, batch)
+    const gen = generateSlot(f, slot, started.execution, owner)
+    expect((await gen.receipt).outcome.status).toBe('completed')
+    commitSlot(f, slot, started.execution, blueprintEffect(RUN, batch)(gen.handle), owner)
+  }
+  ImportRunRepository.advanceStage(RUN, 'blueprints', 'refresh', started.execution)
+
+  expect(f.spy).toHaveBeenCalledTimes(2)
+  expect(blueprintChapters(f)).toEqual([1, 2, 3, 4, 5])
+  expect(verifyM04ImportEffectLedger(f.db)).toBe(true)
 }, 60_000)

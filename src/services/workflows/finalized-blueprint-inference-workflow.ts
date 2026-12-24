@@ -3,6 +3,12 @@ import { authorError } from '../../i18n/app-errors'
 import { errorLocaleForRun, selectCopy } from '../../i18n/core'
 import type { Locale } from '../../i18n/types'
 import { note } from '../../shared/failure'
+import {
+  FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE,
+  blueprintChapterOversizedNote,
+  latestFinalizedDraftPerChapter,
+  planBlueprintInferenceBatches,
+} from '../../shared/finalized-blueprint-inference'
 import type { ProjectSessionContext } from '../../shared/ipc-channels'
 import {
   projectSessionContextFromProject,
@@ -14,13 +20,7 @@ import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-stor
 import { useProjectStore } from '../../stores/project-store'
 import { workflowResourceKey, type WorkflowContext, type WorkflowDefinition } from '../../stores/workflow-store'
 import { chapterTitlesAllRepeat } from '../chapter-retitle-rules'
-import {
-  FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE,
-  blueprintChapterOversizedNote,
-  latestFinalizedDraftPerChapter,
-  loadFinalizedChaptersWithoutBlueprint,
-  planBlueprintInferenceBatches,
-} from '../finalized-blueprint-inference'
+import { loadFinalizedChaptersWithoutBlueprint } from '../finalized-blueprint-inference'
 import { ipc } from '../ipc-client'
 import { resolveOperationContextWindowTokens } from '../model-routing'
 import { promptLanguageText } from '../prompt-language'
@@ -47,15 +47,10 @@ const FINALIZED_SOURCE_CHANGED_NOTE = note(
 
 function runBatchWithIndependentGenerationRoot<T>(
   context: WorkflowContext,
-  batchInput: FinalizedBlueprintBatchInput,
   run: () => Promise<T>,
 ): Promise<T> {
   context.mainGenerationRootHandle = undefined
   context.mainGenerationRunHandle = undefined
-  context.data.novelConfigSummary = batchInput.novelConfigSummary
-  context.data.existingBlueprints = batchInput.existingBlueprints ?? []
-  context.data.finalizedBlueprintTitlesRepeat = batchInput.finalizedBlueprintTitlesRepeat === true
-  context.data.chapters = batchInput.chapters
   return run()
 }
 
@@ -72,6 +67,18 @@ function buildProjectCoreSummary(
   const charactersArch = core.charactersArch?.trim() ?? ''
   const protagonistProfile = core.protagonistProfile?.trim() ?? ''
   const synopsis = core.synopsis?.trim() ?? ''
+
+  if (
+    !premise
+    && !coreOutline
+    && !worldbuilding
+    && !worldSetting
+    && !charactersArch
+    && !protagonistProfile
+    && !synopsis
+  ) {
+    return null
+  }
 
   const lines: string[] = []
   if (genre) {
@@ -147,15 +154,20 @@ export function createFinalizedBlueprintInferenceWorkflow(
         executor: async (step, context, callbacks) => {
           const session = requireWorkflowProjectSession(context)
           const writingLanguage = workflowWritingLanguage(context)
-          const core = await ipc.invokeWithProjectSession(
-            session,
-            'db:project-core-get',
-            expectedProjectPath,
-          )
-          const novelConfigSummary = buildProjectCoreSummary(core, writingLanguage)
-          if (!novelConfigSummary) {
-            throw authorError(context.interfaceLocale, { note: EMPTY_PROJECT_CORE_NOTE })
+          const loadRequiredCoreSummary = async (): Promise<string> => {
+            const core = await ipc.invokeWithProjectSession(
+              session,
+              'db:project-core-get',
+              expectedProjectPath,
+            )
+            const summary = buildProjectCoreSummary(core, writingLanguage)
+            if (!summary) {
+              throw authorError(context.interfaceLocale, { note: EMPTY_PROJECT_CORE_NOTE })
+            }
+            return summary
           }
+
+          await loadRequiredCoreSummary()
 
           const initialMissing = await loadFinalizedChaptersWithoutBlueprint(
             expectedProjectPath,
@@ -212,16 +224,15 @@ export function createFinalizedBlueprintInferenceWorkflow(
               throw new WorkflowCancelledError(text('工作流已取消', 'Workflow was cancelled.', 'ワークフローをキャンセルしました。'))
             }
 
-            const currentMissing = await loadFinalizedChaptersWithoutBlueprint(
-              expectedProjectPath,
+            let savedBlueprints = await ipc.invokeWithProjectSession(
               session,
+              'db:blueprint-get-all',
+              expectedProjectPath,
             )
-            const currentByChapter = new Map(
-              currentMissing.map(chapter => [chapter.chapterNumber, chapter] as const),
+            const savedChapters = new Set(savedBlueprints.map(blueprint => blueprint.chapterNumber))
+            const remainingInBatch = planned.batches[batchIndex]!.filter(
+              target => !savedChapters.has(target.chapterNumber),
             )
-            const remainingInBatch = planned.batches[batchIndex]!
-              .map(target => currentByChapter.get(target.chapterNumber))
-              .filter((target): target is NonNullable<typeof target> => target !== undefined)
 
             if (remainingInBatch.length === 0) {
               callbacks.setProgress(5 + Math.round(((batchIndex + 1) / planned.batches.length) * 90))
@@ -241,17 +252,21 @@ export function createFinalizedBlueprintInferenceWorkflow(
               })
             }
 
-            for (const subBatch of subPlan.batches) {
+            for (let subIndex = 0; subIndex < subPlan.batches.length; subIndex += 1) {
               if (context.cancelled || context.cancelRequested) {
                 throw new WorkflowCancelledError(text('工作流已取消', 'Workflow was cancelled.', 'ワークフローをキャンセルしました。'))
               }
 
+              const novelConfigSummary = await loadRequiredCoreSummary()
+              if (subIndex > 0) {
+                savedBlueprints = await ipc.invokeWithProjectSession(
+                  session,
+                  'db:blueprint-get-all',
+                  expectedProjectPath,
+                )
+              }
+              const subBatch = subPlan.batches[subIndex]!
               const firstChapterNumber = subBatch[0]!.chapterNumber
-              const savedBlueprints = await ipc.invokeWithProjectSession(
-                session,
-                'db:blueprint-get-all',
-                expectedProjectPath,
-              )
               const priorBlueprints = savedBlueprints
                 .filter(blueprint => blueprint.chapterNumber < firstChapterNumber)
                 .sort((left, right) => left.chapterNumber - right.chapterNumber)
@@ -280,6 +295,7 @@ export function createFinalizedBlueprintInferenceWorkflow(
                   title: fullDraft.chapterTitle || item.title,
                   content: fullDraft.content,
                   wordCount: fullDraft.wordCount,
+                  contentBytes: item.contentBytes,
                   contentHash: item.contentHash,
                 })
               }
@@ -294,7 +310,6 @@ export function createFinalizedBlueprintInferenceWorkflow(
               try {
                 const receipt = await runBatchWithIndependentGenerationRoot(
                   context,
-                  batchInput,
                   () =>
                     new InferFinalizedBlueprintsCommand(undefined, undefined, batchInput).execute({
                       step,

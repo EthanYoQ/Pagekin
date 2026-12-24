@@ -21,7 +21,7 @@ const DIALOG_CONTRAST = [
   ['.stage-bp-infer-label', 4.5],
   ['.stage-bp-infer-title', 4.5],
   ['.stage-bp-infer-meta', 4.5],
-  ['.stage-bp-infer-no', 3],
+  ['.stage-bp-infer-no', 4.5],
 ]
 
 function buildLongProse(seed, targetChars, tailMarker = '') {

@@ -910,6 +910,46 @@ describe('BlueprintRepository.commitMissingFinalized', () => {
     })).toThrow('BLUEPRINT_OPERATION_CONFLICT')
   })
 
+  it('strips non-empty newCharacterCandidates to [] and stages zero character_identity_proposals rows', () => {
+    db.exec(`
+      CREATE TABLE character_identity_proposals (
+        proposal_id TEXT PRIMARY KEY,
+        owner_character_id TEXT,
+        source_key TEXT NOT NULL,
+        source_hash TEXT NOT NULL,
+        raw_value TEXT NOT NULL,
+        candidate_ids_json TEXT NOT NULL
+      );
+    `)
+    const s1 = seedFinalizedChapter(1, 151, 1, '第一章定稿正文')
+    const receipt = BlueprintRepository.commitMissingFinalized({
+      operationId: 'infer-finalized-strip-candidates-1',
+      startChapter: 1,
+      endChapter: 1,
+      expectedFinalizedSources: [s1],
+      blueprints: [
+        {
+          ...blueprintFor(1),
+          characters: ['林岚', '幽灵新角色'],
+          newCharacterCandidates: [{ name: '幽灵新角色', role: 'supporting' }],
+        },
+      ],
+    })
+
+    expect(receipt.snapshot[0]?.newCharacterCandidates).toEqual([])
+    expect(receipt.characterSyncInput[0]?.newCharacterCandidates).toEqual([])
+    expect(receipt.characterSyncOperation.status).toBe('completed')
+    expect(receipt.characterSyncOperation.completionReceipt).toEqual({
+      blueprintCommitOperationId: 'infer-finalized-strip-candidates-1',
+      operationId: 'blueprint-sync-infer-finalized-strip-candidates-1',
+      status: 'already-satisfied',
+    })
+    expect(BlueprintRepository.listPendingCharacterSyncOperations()).toEqual([])
+    expect(BlueprintRepository.completeCharacterSyncOperation(receipt.characterSyncOperation.operationId).status)
+      .toBe('completed')
+    expect(db.prepare('SELECT COUNT(*) AS cnt FROM character_identity_proposals').get()).toEqual({ cnt: 0 })
+  })
+
   it.each([
     ['refinalized to a newer draft version', (s2: { draftId: number; contentHash: string }) => {
       seedFinalizedChapter(2, s2.draftId + 10, 2, '第二章重新定稿后的新正文')

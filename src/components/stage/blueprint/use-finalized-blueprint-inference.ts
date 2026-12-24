@@ -1,19 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { caughtFailure, failureText } from '../../../i18n/app-errors'
 import { errorLocaleForRun } from '../../../i18n/core'
+import { loadFinalizedChaptersWithoutBlueprint } from '../../../services/finalized-blueprint-inference'
+import type { ChapterBlueprint } from '../../../services/workflows/directory-workflow'
+import { createFinalizedBlueprintInferenceWorkflow } from '../../../services/workflows/finalized-blueprint-inference-workflow'
+import type { ChapterGap } from '../../../shared/chapter-sequence'
+import { globalEventBus } from '../../../shared/event-bus'
 import {
   FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE,
-  loadFinalizedChaptersWithoutBlueprint,
   missingFinalizedBlueprintChapterNumbers,
   planBlueprintInferenceBatches,
   type BlueprintInferenceBatchPlan,
   type FinalizedChapterWithoutBlueprint,
-} from '../../../services/finalized-blueprint-inference'
-import type { ChapterBlueprint } from '../../../services/workflows/directory-workflow'
-import { createFinalizedBlueprintInferenceWorkflow } from '../../../services/workflows/finalized-blueprint-inference-workflow'
-import type { ChapterGap } from '../../../shared/chapter-sequence'
+} from '../../../shared/finalized-blueprint-inference'
 import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../../../shared/generation-owner-contract'
-import { globalEventBus } from '../../../shared/event-bus'
 import { LatestRequestGate } from '../../../shared/latest-request-gate'
 import { resolveContextWindow } from '../../../shared/model-profile-draft'
 import { isGenerationModel, routeStageModel } from '../../../shared/model-stage-routing'
@@ -40,7 +40,6 @@ export interface UseFinalizedBlueprintInferenceParams {
 export interface FinalizedBlueprintInferenceController {
   isOpen: boolean
   loading: boolean
-  starting: boolean
   running: boolean
   missingChapterNumbers: readonly number[]
   chapters: readonly FinalizedChapterWithoutBlueprint[]
@@ -52,7 +51,7 @@ export interface FinalizedBlueprintInferenceController {
   open: () => Promise<void>
   close: () => void
   reload: () => Promise<void>
-  start: () => Promise<void>
+  start: () => void
   openModelSettings: () => void
 }
 
@@ -65,7 +64,6 @@ export function useFinalizedBlueprintInference({
 }: UseFinalizedBlueprintInferenceParams): FinalizedBlueprintInferenceController {
   const [isOpen, setIsOpen] = useState(false)
   const [loading, setLoading] = useState(false)
-  const [starting, setStarting] = useState(false)
   const [chapters, setChapters] = useState<FinalizedChapterWithoutBlueprint[]>([])
   const [loadError, setLoadError] = useState<string | null>(null)
   const [launchError, setLaunchError] = useState<string | null>(null)
@@ -154,10 +152,9 @@ export function useFinalizedBlueprintInference({
   }, [reload])
 
   const close = useCallback(() => {
-    if (starting) return
     setIsOpen(false)
     setLaunchError(null)
-  }, [starting])
+  }, [])
 
   useEffect(() => {
     if (!isOpen) return
@@ -185,11 +182,10 @@ export function useFinalizedBlueprintInference({
     })
   }, [])
 
-  const start = useCallback(async () => {
+  const start = useCallback(() => {
     const session = currentSession()
-    if (!session || starting || loading || chapters.length === 0) return
+    if (!session || loading || chapters.length === 0) return
     if (!planningModelId || batchPlan.oversizedChapters.length > 0) return
-    setStarting(true)
     setLaunchError(null)
     const frozenLocale = useLocaleStore.getState().locale
     try {
@@ -218,15 +214,12 @@ export function useFinalizedBlueprintInference({
     } catch (error) {
       if (!isProjectSessionCurrent(session)) return
       setLaunchError(failureText(currentInterfaceLocale(), caughtFailure(error)))
-    } finally {
-      if (isProjectSessionCurrent(session)) setStarting(false)
     }
-  }, [batchPlan.oversizedChapters.length, chapters.length, currentSession, loading, planningModelId, projectKey, starting])
+  }, [batchPlan.oversizedChapters.length, chapters.length, currentSession, loading, planningModelId, projectKey])
 
   return {
     isOpen,
     loading,
-    starting,
     running,
     missingChapterNumbers,
     chapters,

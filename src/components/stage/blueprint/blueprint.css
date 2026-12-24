@@ -610,9 +610,9 @@
   flex-direction: column;
   gap: var(--s-3);
   padding: var(--s-3) var(--s-4);
-  border: 1px solid var(--rule-strong);
+  border: 1px solid var(--rule);
   border-radius: var(--radius-lg);
-  background: var(--sunken);
+  background: var(--surface);
 }
 
 .stage-bp-infer-stat {
@@ -662,7 +662,7 @@
 
 .stage-bp-infer-no {
   font: italic var(--fs-16)/1 var(--font-num);
-  color: var(--ink-3);
+  color: var(--ink-2);
 }
 
 .stage-bp-infer-title {
@@ -678,11 +678,16 @@
   color: var(--ink-3);
 }
 
-.stage-bp-infer-badge {
-  padding: 2px var(--s-2);
-  border-radius: var(--radius-pill);
-  background: var(--warn-soft);
-  font-size: var(--fs-11);
+.stage-bp-infer-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  font-size: var(--fs-12);
+  color: var(--ink-2);
+}
+
+.stage-bp-infer-flag-icon {
+  flex: none;
   color: var(--warn);
 }
 

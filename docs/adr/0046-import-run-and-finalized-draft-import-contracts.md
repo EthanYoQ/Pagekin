@@ -265,8 +265,9 @@
 
 - **全文读取与按模型窗口动态缩批（`src/shared/finalized-blueprint-inference.ts`、`src/shared/import-run.ts`）**：
   - 导入原稿反推蓝图与已定稿补反推蓝图一律读取章节完整正文，取消 `6000` 字静默截断。
-  - 默认单批最大章数统一收口在 `IMPORT_RUN_BLUEPRINT_BATCH_SIZE = 3`，消除编排器保存点与命令批次错位；已持久化的历史 `5` 章检查点通过 `IMPORT_RUN_LEGACY_BLUEPRINT_BATCH_SIZE = 5` 仅在已提交收据重放时兼容读取，新建检查点一律不超过 `3` 章。
+  - 默认单批最大章数统一收口在 `IMPORT_RUN_BLUEPRINT_BATCH_SIZE = 3`，消除编排器保存点与命令批次错位；升级前已持久化的历史 `4–5` 章蓝图收据（含 `committed` 及源校验仍有效的 `prepared` 收据）通过 `IMPORT_RUN_LEGACY_BLUEPRINT_BATCH_SIZE = 5` 原样重放提交，未落盘收据（或因源/模型变更失效被丢弃 `prepared` 收据）的历史 `> 3` 章 `import-blueprints` 生成槽位在 `startOrResume` 事务内自动标记 `$importRetirement = 'legacy-batch-resized'` 退役后再按 `3` 章重切，新建检查点一律不超过 `3` 章。
   - `planBlueprintInferenceBatches` 按所选规划模型 `contextWindowTokens`（预留提示词固定骨架与单章输出余量）将批次从 `3` 章自动缩减至 `2` 或 `1` 章；单章全文仍超出模型输入上限时立即前置报错引导切换模型，绝不截断；确认弹窗的预计批次数与实际执行共用同一纯函数。
 - **事务级只补缺失与定稿源一致性门禁（`db:blueprint-commit-missing`、`BlueprintRepository.commitMissingFinalized`）**：
-  - 在单个 SQLite `immediate` 事务内逐章核对：① `blueprints` 表中已存在的章节一律保留（`retainedByFillEmpty: true`），绝不覆盖作者手写或期间新增的蓝图；② 待写入章节当前权威最新定稿的 `draftId` 与正文 SHA-256 `contentHash` 必须仍与反推启动时冻结的 `expectedFinalizedSources` 完全一致且无在途重开草稿，若定稿章在反推期间被删除、重开或重新定稿，立即以 `GENERATION_FINALIZED_SOURCE_NOT_CURRENT` 原子回滚。
-  - 每批反推前加载该批首章之前已落库的章节蓝图作为前文上下文；判断定稿章名是否全部重复前，先按 `chapterNumber` 仅取最新生效定稿（`version DESC, id DESC`）去重，避免同一章历史重复定稿误触发章名替换。
+  - 在单个 SQLite `immediate` 事务内逐章核对：① `blueprints` 表中已存在的章节一律保留（`retainedByFillEmpty: true`），绝不覆盖作者手写或期间新增的蓝图；② 待写入章节当前权威最新定稿的 `draftId` 与正文 SHA-256 `contentHash` 必须仍与反推启动时冻结的 `expectedFinalizedSources` 完全一致且无在途重开草稿，若定稿章在反推期间被删除、重开或重新定稿，立即以 `GENERATION_FINALIZED_SOURCE_NOT_CURRENT` 原子回滚；主进程源绑定在 `infer-finalized-blueprints` 下同步兼容无 `finalization_outbox` 行的历史权威 `legacy-finalized` 定稿章。
+  - 已定稿章节的角色提取归属定稿后处理（`finalized-generation`），补缺反推命令与 `BlueprintRepository.commitMissingFinalized` 一律抑制并剥离 `newCharacterCandidates: []`，同步操作在同事务内以 `already-satisfied` 完成，不在 `directory` 通道暂存无溯源角色提案。
+  - 每批反推前重读作品实质核心设定与该批首章之前已落库的章节蓝图作为上下文；判断定稿章名是否全部重复前，先按 `chapterNumber` 仅取最新生效定稿（`version DESC, id DESC`）去重，避免同一章历史重复定稿误触发章名替换。

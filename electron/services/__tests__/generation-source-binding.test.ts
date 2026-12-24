@@ -981,3 +981,65 @@ describe('local model file paths as model names (#594)', () => {
         expect(() => f.build()).toThrow('GENERATION_METADATA_PRIVATE_PATH');
     });
 });
+describe('legacy-finalized chapters without finalization_outbox row (#1421)', () => {
+    it('binds, rebuilds, and commits missing finalized blueprints end-to-end without an outbox row while rejecting reopened or mutated drafts', async () => {
+        const { DraftRepository } = await import('../../repositories/draft-repository');
+        const { BlueprintRepository } = await import('../../repositories/blueprint-repository');
+        const f = fixture(true);
+        f.db.exec('DELETE FROM finalization_outbox_all; DELETE FROM blueprints');
+        const missing = DraftRepository.listFinalizedWithoutBlueprint(f.db);
+        expect(missing).toEqual([
+            expect.objectContaining({ draftId: 3, chapterNumber: 1, contentHash: hash('已定稿原文') }),
+        ]);
+
+        const inferInput: GenerationSourceBindingInput = {
+            ...f.input,
+            operation: 'infer-finalized-blueprints',
+            chapterNumber: undefined,
+            selectedDraftIds: [],
+            selectedFinalizedDraftIds: [3],
+            promptKeys: ['infer_single_chapter_blueprint'],
+            skillStages: ['planning'],
+            outputContract: 'structured-data',
+        };
+        const bound = buildGenerationSourceBinding(f.deps, inferInput);
+        expect(bound.materials.find(item => item.ref.sourceId === 'finalized:3:legacy-finalized:3')?.text).toBe('已定稿原文');
+        const rebuilt = rebuildGenerationSourceBinding(f.deps, bound.binding, 'epoch-2');
+        expect(compareGenerationSourceBindings(bound.binding, rebuilt.binding)).toBe(true);
+
+        const committed = BlueprintRepository.commitMissingFinalized(
+            {
+                operationId: 'infer-legacy-finalized-1',
+                startChapter: 1,
+                endChapter: 1,
+                expectedFinalizedSources: [{ chapterNumber: 1, draftId: 3, contentHash: missing[0]!.contentHash }],
+                blueprints: [{
+                    chapterNumber: 1,
+                    title: '旧书第一章',
+                    role: '开篇',
+                    purpose: '引入人物',
+                    keyEvents: '旧书第一章事件',
+                    characters: ['林岚'],
+                    suspenseHook: '钟声',
+                    userGuidance: '',
+                    notes: '',
+                    notesUpdatedAt: '',
+                }],
+            },
+            () => {
+                const current = rebuildGenerationSourceBinding(f.deps, bound.binding, 'epoch-commit').binding;
+                if (!compareGenerationSourceBindings(bound.binding, current)) throw new Error('GENERATION_SOURCE_CHANGED');
+            },
+            f.db,
+        );
+        expect(committed.chapterNumbers).toEqual([1]);
+        expect(BlueprintRepository.getAll(f.db)[0]?.title).toBe('旧书第一章');
+
+        f.db.prepare("INSERT INTO contents(id,body) VALUES(99,'重开修改中')").run();
+        f.db.prepare(`
+          INSERT INTO drafts_all(id,chapter_number,version,status,source,content_id,source_dependencies)
+          VALUES(99,1,2,'revised','rewrite',99,?)
+        `).run(JSON.stringify([{ draftId: 3, contentHash: hash('已定稿原文'), kind: 'legacy-finalized', chapterNumber: 1 }]));
+        expect(() => buildGenerationSourceBinding(f.deps, inferInput)).toThrow('GENERATION_FINALIZED_SOURCE_NOT_CURRENT');
+    });
+});

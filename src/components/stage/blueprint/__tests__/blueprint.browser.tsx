@@ -2508,6 +2508,7 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
       })
     })
     await expect.element(dialog).toHaveTextContent('第 2 章超出当前模型上限')
+    expect(dialog.element().querySelector('.stage-bp-infer-flag svg')).not.toBeNull()
     await expect.element(dialog.getByRole('button', { name: '开始反推' })).toBeDisabled()
 
     await act(async () => {
@@ -2555,5 +2556,37 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
     await expect.element(secondary).toBeVisible()
     expect(primary.element().className).toContain('pi-btn--primary')
     expect(secondary.element().className).toContain('pi-btn--secondary')
+  })
+
+  it('超过 12 章时中文摘要不重复总章数，并按作品写作语言使用 useDraftUnits 显示词数', async () => {
+    const previousProject = useProjectStore.getState().currentProject!
+    useProjectStore.setState({
+      currentProject: {
+        ...previousProject,
+        novelConfig: { ...previousProject.novelConfig, writingLanguage: 'en-US' },
+      },
+    })
+    try {
+      stored = []
+      nextChapter = 16
+      finalizedWithoutBlueprint = Array.from({ length: 15 }, (_, index) => ({
+        draftId: 501 + index,
+        chapterNumber: index + 1,
+        title: `Chapter ${index + 1}`,
+        wordCount: 1200,
+        contentBytes: 6000,
+        contentHash: String((index % 9) + 1).repeat(64),
+      }))
+      await act(async () => root?.render(<div className="paper-ink"><StageBlueprint projectKey={PROJECT_PATH} /></div>))
+      await act(async () => page.getByRole('button', { name: '为缺蓝图的定稿章反推蓝图…' }).click())
+
+      const dialog = page.getByRole('dialog', { name: '为缺蓝图的定稿章反推蓝图' })
+      await expect.element(dialog).toBeVisible()
+      await expect.element(dialog).toHaveTextContent('共 15 章：第 1、2、3、4、5、6、7、8、9、10、11、12 章及另外 3 章')
+      await expect.element(dialog).not.toHaveTextContent('章等 15 章')
+      await expect.element(dialog).toHaveTextContent('1,200 词')
+    } finally {
+      useProjectStore.setState({ currentProject: previousProject })
+    }
   })
 })

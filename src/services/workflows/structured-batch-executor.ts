@@ -33,7 +33,7 @@ export interface StructuredBatchContract<TInput, TOutput> {
   }): GenerationTask
   inputKey(input: TInput): StructuredItemKey
   outputKey(output: TOutput): StructuredItemKey
-  decode(content: string): readonly TOutput[]
+  decode(content: string, items: readonly TInput[]): readonly TOutput[]
   validateItem(output: TOutput): string | undefined
   syntaxRepairContract?(input: {
     items: readonly TInput[]
@@ -423,7 +423,7 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
         }
         let decoded: readonly TOutput[]
         try {
-          decoded = contract.decode(candidateContent)
+          decoded = contract.decode(candidateContent, items)
           if (!Array.isArray(decoded)) throw new TypeError('decoder did not return an array')
         } catch (error) {
           const diagnostic = structuredContractDiagnostic(error)

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { codeOf } from '../../../../shared/failure'
+import { globalEventBus } from '../../../../shared/event-bus'
 import { receivedIpcResult } from '../../../../i18n/app-errors'
 import { shown } from '../../../../i18n/__tests__/shown-locale'
 import { useLLMStore } from '../../../../stores/llm-store'
@@ -12,7 +13,10 @@ import type {
   BlueprintRangeCommitReceipt,
   BlueprintData,
 } from '../../../../../electron/repositories/blueprint-repository'
-import { InferFinalizedBlueprintsCommand as RuntimeInferFinalizedBlueprintsCommand } from '../infer-finalized-blueprints.command'
+import {
+  InferFinalizedBlueprintsCommand as RuntimeInferFinalizedBlueprintsCommand,
+  type FinalizedBlueprintBatchInput,
+} from '../infer-finalized-blueprints.command'
 import { useFakeModelStream, workflowRuntimeDependencies } from './workflow-generation-runtime.fixture'
 
 const { mockInvoke, mockInvokeWithSession } = vi.hoisted(() => ({
@@ -28,8 +32,8 @@ vi.mock('../../../ipc-client', () => ({
 }))
 
 class InferFinalizedBlueprintsCommand extends RuntimeInferFinalizedBlueprintsCommand {
-  constructor() {
-    super(workflowRuntimeDependencies)
+  constructor(batchInput: FinalizedBlueprintBatchInput) {
+    super(workflowRuntimeDependencies, undefined, batchInput)
   }
 }
 
@@ -86,6 +90,28 @@ function modelBlueprintPayload(chapterNumbers: readonly number[]) {
   })
 }
 
+function defaultBatchInput(): FinalizedBlueprintBatchInput {
+  return {
+    novelConfigSummary: '类型: 悬疑\n核心前提: 雾港钟楼失踪案',
+    existingBlueprints: [
+      {
+        ...blueprintItem(1, '雾港钟声'),
+        keyEvents: '第一章钟楼停摆并留下铜钥匙',
+      },
+    ],
+    chapters: [
+      {
+        draftId: 202,
+        number: 2,
+        title: '潮汐旧档',
+        content: '潮水退去后，沈砚在旧档案室翻出三十年前的值夜记录。',
+        wordCount: 25,
+        contentHash: 'a'.repeat(64),
+      },
+    ],
+  }
+}
+
 function createContext(): WorkflowContext {
   return {
     runId: 'run-finalized-bpinf',
@@ -95,25 +121,7 @@ function createContext(): WorkflowContext {
     uiLocale: 'zh-CN',
     interfaceLocale: shown('zh-CN'),
     writingSkills: {},
-    data: {
-      novelConfigSummary: '类型: 悬疑\n核心前提: 雾港钟楼失踪案',
-      existingBlueprints: [
-        {
-          ...blueprintItem(1, '雾港钟声'),
-          keyEvents: '第一章钟楼停摆并留下铜钥匙',
-        },
-      ],
-      chapters: [
-        {
-          draftId: 202,
-          number: 2,
-          title: '潮汐旧档',
-          content: '潮水退去后，沈砚在旧档案室翻出三十年前的值夜记录。',
-          wordCount: 25,
-          contentHash: 'a'.repeat(64),
-        },
-      ],
-    },
+    data: {},
     cancelled: false,
   }
 }
@@ -262,18 +270,21 @@ describe('InferFinalizedBlueprintsCommand', () => {
     })
 
     const context = createContext()
-    context.data.chapters = [
-      {
-        draftId: 202,
-        number: 2,
-        title: '潮汐旧档',
-        content: fullBody,
-        wordCount: fullBody.length,
-        contentHash: 'f'.repeat(64),
-      },
-    ]
+    const batchInput: FinalizedBlueprintBatchInput = {
+      ...defaultBatchInput(),
+      chapters: [
+        {
+          draftId: 202,
+          number: 2,
+          title: '潮汐旧档',
+          content: fullBody,
+          wordCount: fullBody.length,
+          contentHash: 'f'.repeat(64),
+        },
+      ],
+    }
 
-    const receipt = await new InferFinalizedBlueprintsCommand().execute({
+    const receipt = await new InferFinalizedBlueprintsCommand(batchInput).execute({
       step: {},
       context,
       callbacks,
@@ -282,6 +293,7 @@ describe('InferFinalizedBlueprintsCommand', () => {
     expect(seenPrompts).toHaveLength(1)
     expect(seenPrompts[0]).toContain(tailMarker)
     expect(seenPrompts[0]).toContain('第一章钟楼停摆并留下铜钥匙')
+    expect(seenPrompts[0]).toContain('newCharacterCandidates 必须固定返回 []')
     expect(capturedCommit).toBeDefined()
     expect(capturedCommit?.expectedFinalizedSources).toEqual([
       { chapterNumber: 2, draftId: 202, contentHash: 'f'.repeat(64) },
@@ -352,17 +364,20 @@ describe('InferFinalizedBlueprintsCommand', () => {
 
     const mediumBody = '海雾在灯塔下盘旋不散。'.repeat(750)
     const context = createContext()
-    context.data.finalizedBlueprintTitlesRepeat = true
-    context.data.chapters = [2, 3, 4].map(number => ({
-      draftId: 200 + number,
-      number,
-      title: '重复章名',
-      content: mediumBody,
-      wordCount: mediumBody.length,
-      contentHash: String(number).repeat(64),
-    }))
+    const batchInput: FinalizedBlueprintBatchInput = {
+      ...defaultBatchInput(),
+      finalizedBlueprintTitlesRepeat: true,
+      chapters: [2, 3, 4].map(number => ({
+        draftId: 200 + number,
+        number,
+        title: '重复章名',
+        content: mediumBody,
+        wordCount: mediumBody.length,
+        contentHash: String(number).repeat(64),
+      })),
+    }
 
-    await new InferFinalizedBlueprintsCommand().execute({ step: {}, context, callbacks })
+    await new InferFinalizedBlueprintsCommand(batchInput).execute({ step: {}, context, callbacks })
 
     expect(requestedBatches).toEqual([[2], [3], [4]])
     expect(capturedCommit?.blueprints.map(bp => bp.title)).toEqual([
@@ -399,19 +414,22 @@ describe('InferFinalizedBlueprintsCommand', () => {
 
     const context = createContext()
     const oversizedBody = '超长章节完整正文绝不截断。'.repeat(1500)
-    context.data.chapters = [
-      {
-        draftId: 205,
-        number: 5,
-        title: '长夜',
-        content: oversizedBody,
-        wordCount: oversizedBody.length,
-        contentHash: '5'.repeat(64),
-      },
-    ]
+    const batchInput: FinalizedBlueprintBatchInput = {
+      ...defaultBatchInput(),
+      chapters: [
+        {
+          draftId: 205,
+          number: 5,
+          title: '长夜',
+          content: oversizedBody,
+          wordCount: oversizedBody.length,
+          contentHash: '5'.repeat(64),
+        },
+      ],
+    }
 
     await expect(
-      new InferFinalizedBlueprintsCommand().execute({ step: {}, context, callbacks }),
+      new InferFinalizedBlueprintsCommand(batchInput).execute({ step: {}, context, callbacks }),
     ).rejects.toThrow(/第 5 章.*设置 → AI 模型/)
     expect(modelSpy).not.toHaveBeenCalled()
   })
@@ -421,10 +439,13 @@ describe('InferFinalizedBlueprintsCommand', () => {
     useFakeModelStream.setState({ generateStream: modelSpy })
 
     const context = createContext()
-    context.data.novelConfigSummary = '   '
+    const batchInput: FinalizedBlueprintBatchInput = {
+      ...defaultBatchInput(),
+      novelConfigSummary: '   ',
+    }
 
     await expect(
-      new InferFinalizedBlueprintsCommand().execute({ step: {}, context, callbacks }),
+      new InferFinalizedBlueprintsCommand(batchInput).execute({ step: {}, context, callbacks }),
     ).rejects.toThrow(/设定/)
     expect(modelSpy).not.toHaveBeenCalled()
   })
@@ -455,7 +476,7 @@ describe('InferFinalizedBlueprintsCommand', () => {
     const context = createContext()
     let caught: unknown
     try {
-      await new InferFinalizedBlueprintsCommand().execute({ step: {}, context, callbacks })
+      await new InferFinalizedBlueprintsCommand(defaultBatchInput()).execute({ step: {}, context, callbacks })
     } catch (error) {
       caught = error
     }
@@ -463,5 +484,60 @@ describe('InferFinalizedBlueprintsCommand', () => {
     expect(caught).toBeInstanceOf(Error)
     const failure = (caught as { failure?: Parameters<typeof codeOf>[0] }).failure
     expect(failure && codeOf(failure)).toBe(failureCode)
+  })
+
+  it('strips non-empty model newCharacterCandidates to [] and emits blueprints refresh before character sync can throw', async () => {
+    useFakeModelStream.setState({
+      generateStream: async (_messages, streamCallbacks) => {
+        const reply = JSON.stringify({
+          blueprints: [{
+            chapterNumber: 2,
+            title: '模型拟名2',
+            role: '推进',
+            purpose: '推进第 2 章主线',
+            keyEvents: '第 2 章关键事件',
+            characters: ['沈砚', '新出场看门人'],
+            newCharacterCandidates: [{ name: '新出场看门人', role: 'supporting' }],
+            relationshipHints: [],
+            suspenseHook: '第 2 章悬念',
+          }],
+        })
+        streamCallbacks.onDone?.(reply, undefined, 'stop')
+        return reply
+      },
+    })
+
+    let capturedCommit: BlueprintMissingFinalizedCommitRequest | undefined
+    const refreshes: string[][] = []
+    const offRefresh = globalEventBus.on('REFRESH_RESOURCE', payload => {
+      refreshes.push([...payload.resources])
+    })
+
+    try {
+      mockInvokeWithSession.mockImplementation(async (_session: unknown, channel: string, ...args: unknown[]) => {
+        if (channel === 'fs:check-exists') return false
+        if (channel === 'db:blueprint-commit-missing') {
+          capturedCommit = args[0] as BlueprintMissingFinalizedCommitRequest
+          return { success: true, receipt: makeCommitReceipt(capturedCommit) }
+        }
+        if (channel === 'db:blueprint-character-sync-get') {
+          throw new Error('CHARACTER_ROSTER_WRITE_FAILED')
+        }
+        throw new Error(`unexpected channel ${channel}`)
+      })
+
+      await expect(
+        new InferFinalizedBlueprintsCommand(defaultBatchInput()).execute({
+          step: {},
+          context: createContext(),
+          callbacks,
+        }),
+      ).rejects.toThrow(/角色卡没有改动/)
+
+      expect(capturedCommit?.blueprints[0]?.newCharacterCandidates).toEqual([])
+      expect(refreshes).toEqual([['fileTree', 'blueprints']])
+    } finally {
+      offRefresh()
+    }
   })
 })

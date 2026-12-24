@@ -51,6 +51,7 @@ export interface FinalizedChapterForBlueprintInference {
   title: string
   content: string
   wordCount: number
+  contentBytes?: number
   contentHash: string
 }
 
@@ -124,7 +125,7 @@ function planContiguousFinalizedSubBatches(
     orderedChapters.map(chapter => ({
       chapter,
       chapterNumber: chapter.number,
-      contentBytes: utf8ByteLength(chapter.content),
+      contentBytes: chapter.contentBytes ?? utf8ByteLength(chapter.content),
     })),
     {
       contextWindowTokens: resolveOperationContextWindowTokens(
@@ -157,15 +158,13 @@ export class InferFinalizedBlueprintsCommand extends BaseWorkflowCommand<Bluepri
 
   async execute(params: CommandExecuteParams): Promise<BlueprintRangeCommitReceipt> {
     const { context } = params
-    const rawSummary = this.batchInput?.novelConfigSummary ?? context.data.novelConfigSummary
-    const configSummary = typeof rawSummary === 'string' ? rawSummary.trim() : ''
+    const configSummary = this.batchInput?.novelConfigSummary.trim() ?? ''
     if (!configSummary) {
       throw authorError(context.interfaceLocale, { note: EMPTY_PROJECT_CORE_NOTE })
     }
 
     const rawChapters = this.batchInput?.chapters
-      ?? (context.data.chapters as FinalizedChapterForBlueprintInference[] | undefined)
-    if (!Array.isArray(rawChapters) || rawChapters.length === 0) {
+    if (!rawChapters || rawChapters.length === 0) {
       throw authorError(context.interfaceLocale, { note: NO_CHAPTERS_NOTE })
     }
 
@@ -181,7 +180,7 @@ export class InferFinalizedBlueprintsCommand extends BaseWorkflowCommand<Bluepri
       throw authorError(context.interfaceLocale, { note: RANGE_INVALID_NOTE })
     }
 
-    planContiguousFinalizedSubBatches(
+    const plannedBatches = planContiguousFinalizedSubBatches(
       orderedChapters,
       context.generationModelId,
       context.interfaceLocale,
@@ -189,7 +188,7 @@ export class InferFinalizedBlueprintsCommand extends BaseWorkflowCommand<Bluepri
 
     return this.executeWithGenerationRuntime(
       params,
-      () => this.executeWithinGeneration(params, orderedChapters, configSummary),
+      () => this.executeWithinGeneration(params, orderedChapters, plannedBatches, configSummary),
       {
         operation: 'infer-finalized-blueprints',
         promptKeys: ['infer_single_chapter_blueprint'],
@@ -204,6 +203,7 @@ export class InferFinalizedBlueprintsCommand extends BaseWorkflowCommand<Bluepri
   private async executeWithinGeneration(
     { context, callbacks }: CommandExecuteParams,
     orderedChapters: readonly FinalizedChapterForBlueprintInference[],
+    plannedBatches: readonly (readonly FinalizedChapterForBlueprintInference[])[],
     configSummary: string,
   ): Promise<BlueprintRangeCommitReceipt> {
     const projectSession = requireWorkflowProjectSession(context)
@@ -228,24 +228,14 @@ export class InferFinalizedBlueprintsCommand extends BaseWorkflowCommand<Bluepri
 
     const startChapter = orderedChapters[0]!.number
     const endChapter = orderedChapters.at(-1)!.number
-    const plannedBatches = planContiguousFinalizedSubBatches(
-      orderedChapters,
-      context.generationModelId,
-      context.interfaceLocale,
-    )
-    const priorBlueprints = this.batchInput?.existingBlueprints
-      ?? (Array.isArray(context.data.existingBlueprints)
-        ? (context.data.existingBlueprints as readonly ChapterBlueprint[])
-        : [])
-    const titlesRepeat = (this.batchInput?.finalizedBlueprintTitlesRepeat
-      ?? context.data.finalizedBlueprintTitlesRepeat) === true
+    const priorBlueprints = this.batchInput?.existingBlueprints ?? []
+    const titlesRepeat = this.batchInput?.finalizedBlueprintTitlesRepeat === true
     const promptTitle = (chapter: FinalizedChapterForBlueprintInference): string =>
       authorChapterTitle(chapter, titlesRepeat) ? chapter.title : ''
 
-    let activeChapterNumbers: number[] = []
     const contract: StructuredBatchContract<FinalizedChapterForBlueprintInference, ChapterBlueprint> = {
       buildTask: ({ items, validatedPrefix }) => {
-        activeChapterNumbers = items.map(item => item.number)
+        const activeChapterNumbers = items.map(item => item.number)
         const rangeLabel = activeChapterNumbers.length === 1
           ? `${activeChapterNumbers[0]}`
           : `${activeChapterNumbers[0]}–${activeChapterNumbers.at(-1)}`
@@ -264,13 +254,18 @@ export class InferFinalizedBlueprintsCommand extends BaseWorkflowCommand<Bluepri
           chapterTitle: promptTitle,
           activeChapterNumbers,
           purpose: 'infer-finalized-chapter-blueprints',
+          blueprintsBeforeGlobal: true,
         })
       },
       inputKey: chapter => chapter.number,
       outputKey: blueprint => blueprint.chapterNumber,
-      decode: content =>
-        parseBlueprintSemanticResponseText(content, activeChapterNumbers).map(blueprint => ({
+      decode: (content, items) =>
+        parseBlueprintSemanticResponseText(
+          content,
+          items.map(item => item.number),
+        ).map(blueprint => ({
           ...withoutBlueprintBridge(blueprint),
+          newCharacterCandidates: [],
           userGuidance: '',
           notes: '',
           notesUpdatedAt: '',
@@ -328,6 +323,7 @@ export class InferFinalizedBlueprintsCommand extends BaseWorkflowCommand<Bluepri
       blueprints: batch.items.map(blueprint => ({
         ...blueprint,
         title: authorTitles.get(blueprint.chapterNumber) || blueprint.title,
+        newCharacterCandidates: [],
       })),
     }
 
@@ -355,6 +351,8 @@ export class InferFinalizedBlueprintsCommand extends BaseWorkflowCommand<Bluepri
     }
 
     context.data.blueprintCommitReceipt = commitReceipt
+    this.notifyRefresh(['fileTree', 'blueprints'], context.projectPath, projectSession)
+
     try {
       const syncReceipt = await retryDirectoryCharacterSync(
         commitReceipt.characterSyncOperation.operationId,
@@ -383,7 +381,6 @@ export class InferFinalizedBlueprintsCommand extends BaseWorkflowCommand<Bluepri
         ? `Chapters ${startChapter}–${endChapter} saved: ${addedCount} added, ${retainedCount} existing kept`
         : `Saved blueprints for Chapters ${startChapter}–${endChapter} (${addedCount})`,
     ))
-    this.notifyRefresh(['fileTree', 'blueprints'], context.projectPath, projectSession)
     return commitReceipt
   }
 }

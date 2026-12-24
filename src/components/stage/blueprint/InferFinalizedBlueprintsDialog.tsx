@@ -1,4 +1,5 @@
-import { RotateCcw, Sparkles } from 'lucide-react'
+import { RotateCcw, Sparkles, TriangleAlert } from 'lucide-react'
+import { useDraftUnits } from '../../../hooks/useDraftUnits'
 import { pluralEn } from '../../../shared/plural-en'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { Button } from '../../ui/Button'
@@ -28,7 +29,7 @@ function formatChapterNumberSummary(
   }
   const list = shown.join('、')
   return rest > 0
-    ? `共 ${chapterNumbers.length} 章：第 ${list} 章等 ${chapterNumbers.length} 章`
+    ? `共 ${chapterNumbers.length} 章：第 ${list} 章及另外 ${rest} 章`
     : `共 ${chapterNumbers.length} 章：第 ${list} 章`
 }
 
@@ -39,10 +40,10 @@ export default function InferFinalizedBlueprintsDialog({
 }) {
   const locale = useLocaleStore(state => state.locale)
   const text = useLocaleStore(state => state.text)
+  const draftUnits = useDraftUnits()
   const {
     isOpen,
     loading,
-    starting,
     chapters,
     batchPlan,
     planningModelId,
@@ -57,7 +58,6 @@ export default function InferFinalizedBlueprintsDialog({
   const batchCount = batchPlan.batches.length
   const canStart =
     !loading
-    && !starting
     && !loadError
     && chapters.length > 0
     && Boolean(planningModelId)
@@ -75,25 +75,22 @@ export default function InferFinalizedBlueprintsDialog({
         '定稿章の不足ブループリントを推定',
       )}
       description={text(
-        '按已定稿章节的完整正文逐批反推蓝图。仅补齐缺失蓝图，不会覆盖任何已有蓝图，逐批自动保存。',
-        'Infer blueprints batch by batch from the full text of finalized chapters. Only missing blueprints are filled, existing blueprints are never overwritten, and each batch is saved automatically.',
-        '定稿済みの章の全文からバッチごとにブループリントを推定します。不足分のみを補い、既存のブループリントは上書きせず、バッチごとに自動保存します。',
+        '从已定稿全文补齐缺失蓝图，不会覆盖已有蓝图，逐批自动保存。',
+        'Fill missing blueprints from the full finalized chapters without overwriting existing ones. Saved batch by batch.',
+        '定稿全文から不足分のみを補完します。既存のブループリントは上書きせず、バッチごとに自動保存します。',
       )}
       footer={(
         <>
-          <Button variant="secondary" disabled={starting} onClick={inference.close}>
+          <Button variant="secondary" onClick={inference.close}>
             {text('取消', 'Cancel', 'キャンセル')}
           </Button>
           <Button
             variant="primary"
             disabled={!canStart}
-            aria-busy={starting || undefined}
-            onClick={() => void inference.start()}
+            onClick={inference.start}
           >
             <Sparkles size={15} aria-hidden />
-            {starting
-              ? text('启动中…', 'Starting…', '起動中…')
-              : text('开始反推', 'Start inference', '推定を開始')}
+            {text('开始反推', 'Start inference', '推定を開始')}
           </Button>
         </>
       )}
@@ -164,14 +161,14 @@ export default function InferFinalizedBlueprintsDialog({
                 <span className="stage-bp-infer-sub">
                   {planningModelName
                     ? text(
-                        `按「${planningModelName}」上限动态分批，每批最多 3 章，读取完整正文`,
-                        `Sized dynamically for "${planningModelName}", up to 3 chapters per batch, reading full text`,
-                        `「${planningModelName}」の上限に合わせて最大3章ずつ全文を読み込みます`,
+                        `按「${planningModelName}」上限动态分批，每批最多 3 章`,
+                        `Sized to "${planningModelName}", up to 3 chapters per batch`,
+                        `「${planningModelName}」の上限に合わせて最大3章ずつ分割`,
                       )
                     : text(
-                        '按规划模型上限动态分批，每批最多 3 章，读取完整正文',
-                        'Sized dynamically to the planning model, up to 3 chapters per batch, reading full text',
-                        '計画モデルの上限に合わせて最大3章ずつ全文を読み込みます',
+                        '按规划模型上限动态分批，每批最多 3 章',
+                        'Sized to the planning model, up to 3 chapters per batch',
+                        '計画モデルの上限に合わせて最大3章ずつ分割',
                       )}
                 </span>
               </div>
@@ -193,14 +190,16 @@ export default function InferFinalizedBlueprintsDialog({
                     <span className="stage-bp-infer-no">{chapter.chapterNumber}</span>
                     <span className="stage-bp-infer-title">{titleText}</span>
                     <span className="stage-bp-infer-meta">
-                      {text(
-                        `${chapter.wordCount.toLocaleString('zh-CN')} 字`,
-                        `${chapter.wordCount.toLocaleString('en-US')} ${pluralEn(chapter.wordCount, 'word')}`,
-                        `${chapter.wordCount.toLocaleString('ja-JP')} 字`,
-                      )}
+                      {draftUnits.amount(chapter.wordCount)}
                     </span>
                     {oversized && (
-                      <span className="stage-bp-infer-badge">
+                      <span className="stage-bp-infer-flag">
+                        <TriangleAlert
+                          size={13}
+                          strokeWidth={1.75}
+                          className="stage-bp-infer-flag-icon"
+                          aria-hidden
+                        />
                         {text('超上限', 'Too long', '上限超過')}
                       </span>
                     )}
@@ -248,9 +247,9 @@ export default function InferFinalizedBlueprintsDialog({
             )}
           >
             {text(
-              '不截断正文，请到「设置 → AI 模型」切换模型。',
-              'Pagekin never truncates chapter text. Switch to a longer-context planning model in Settings > AI models.',
-              '本文は切り詰められません。「設定 → AIモデル」で上限の大きい計画モデルに切り替えてください。',
+              '请到「设置 → AI 模型」切换上限更大的规划模型。',
+              'Switch to a longer-context planning model in Settings > AI models.',
+              '「設定 → AIモデル」で上限の大きい計画モデルに切り替えてください。',
             )}
           </Notice>
         )}

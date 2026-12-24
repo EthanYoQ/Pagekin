@@ -320,6 +320,7 @@ export interface ImportRunSnapshot {
   stage: ImportRunStage
   status: ImportRunStatus
   completedBatches: Partial<Record<ImportRunStage, string[]>>
+  preparedBlueprintBatches?: string[]
   lastFailure?: WireFailure
   resumable: boolean
   cancelRequested: boolean

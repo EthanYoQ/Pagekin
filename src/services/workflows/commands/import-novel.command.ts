@@ -765,10 +765,9 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
     callbacks.setProgress(5)
 
     const blueprintsBeforeGlobal = context.data.importBlueprintsBeforeGlobal !== false
-    let activeChapterNumbers: number[] = []
     const contract: StructuredBatchContract<ImportedChapter, ChapterBlueprint> = {
       buildTask: ({ items, validatedPrefix }) => {
-        activeChapterNumbers = items.map(item => item.number)
+        const activeChapterNumbers = items.map(item => item.number)
         callbacks.log(text(
           `  正在推演第 ${activeChapterNumbers[0]}–${activeChapterNumbers.at(-1)} 章...`,
           `  Inferring Chapters ${activeChapterNumbers[0]}–${activeChapterNumbers.at(-1)}...`,
@@ -789,7 +788,10 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       },
       inputKey: chapter => chapter.number,
       outputKey: blueprint => blueprint.chapterNumber,
-      decode: content => parseBlueprintSemanticResponseText(content, activeChapterNumbers)
+      decode: (content, items) => parseBlueprintSemanticResponseText(
+        content,
+        items.map(item => item.number),
+      )
         .map(blueprint => ({
           ...withoutBlueprintBridge(blueprint),
           ...(blueprintsBeforeGlobal ? { newCharacterCandidates: [] } : {}),
