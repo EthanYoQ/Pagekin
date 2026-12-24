@@ -12,8 +12,8 @@ import {
 import type { WritingLanguage } from '../../shared/writing-language'
 import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
 import { useProjectStore } from '../../stores/project-store'
-import { workflowResourceKey, type WorkflowDefinition } from '../../stores/workflow-store'
-import { importedTitlesRepeat } from '../chapter-retitle-rules'
+import { workflowResourceKey, type WorkflowContext, type WorkflowDefinition } from '../../stores/workflow-store'
+import { chapterTitlesAllRepeat } from '../chapter-retitle-rules'
 import {
   FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE,
   blueprintChapterOversizedNote,
@@ -27,6 +27,7 @@ import { promptLanguageText } from '../prompt-language'
 import {
   EMPTY_PROJECT_CORE_NOTE,
   InferFinalizedBlueprintsCommand,
+  type FinalizedBlueprintBatchInput,
   type FinalizedChapterForBlueprintInference,
 } from './commands/infer-finalized-blueprints.command'
 import { isWorkflowCancellation, WorkflowCancelledError } from './workflow-cancellation'
@@ -43,6 +44,20 @@ const FINALIZED_SOURCE_CHANGED_NOTE = note(
   'A finalized chapter changed during inference. Reopen the dialog and try again.',
   '推定中に定稿章が変更されました。ダイアログを開き直してもう一度お試しください。',
 )
+
+function runBatchWithIndependentGenerationRoot<T>(
+  context: WorkflowContext,
+  batchInput: FinalizedBlueprintBatchInput,
+  run: () => Promise<T>,
+): Promise<T> {
+  context.mainGenerationRootHandle = undefined
+  context.mainGenerationRunHandle = undefined
+  context.data.novelConfigSummary = batchInput.novelConfigSummary
+  context.data.existingBlueprints = batchInput.existingBlueprints ?? []
+  context.data.finalizedBlueprintTitlesRepeat = batchInput.finalizedBlueprintTitlesRepeat === true
+  context.data.chapters = batchInput.chapters
+  return run()
+}
 
 function buildProjectCoreSummary(
   core: Partial<ProjectCoreData> | null | undefined,
@@ -177,13 +192,11 @@ export function createFinalizedBlueprintInferenceWorkflow(
             expectedProjectPath,
           )
           const latestFinalized = latestFinalizedDraftPerChapter(allDrafts)
-          const finalizedBlueprintTitlesRepeat = await importedTitlesRepeat(async after =>
-            after === 0
-              ? latestFinalized.map(draft => ({
-                  number: draft.chapterNumber,
-                  title: draft.chapterTitle ?? '',
-                }))
-              : [],
+          const finalizedBlueprintTitlesRepeat = chapterTitlesAllRepeat(
+            latestFinalized.map(draft => ({
+              number: draft.chapterNumber,
+              title: draft.chapterTitle ?? '',
+            })),
           )
 
           callbacks.log(text(
@@ -271,19 +284,24 @@ export function createFinalizedBlueprintInferenceWorkflow(
                 })
               }
 
-              context.mainGenerationRootHandle = undefined
-              context.mainGenerationRunHandle = undefined
-              context.data.novelConfigSummary = novelConfigSummary
-              context.data.existingBlueprints = priorBlueprints
-              context.data.finalizedBlueprintTitlesRepeat = finalizedBlueprintTitlesRepeat
-              context.data.chapters = loadedChapters
+              const batchInput: FinalizedBlueprintBatchInput = {
+                novelConfigSummary,
+                existingBlueprints: priorBlueprints,
+                finalizedBlueprintTitlesRepeat,
+                chapters: loadedChapters,
+              }
 
               try {
-                const receipt = await new InferFinalizedBlueprintsCommand().execute({
-                  step,
+                const receipt = await runBatchWithIndependentGenerationRoot(
                   context,
-                  callbacks,
-                })
+                  batchInput,
+                  () =>
+                    new InferFinalizedBlueprintsCommand(undefined, undefined, batchInput).execute({
+                      step,
+                      context,
+                      callbacks,
+                    }),
+                )
                 const addedInSubBatch = receipt.characterSyncInput.filter(
                   entry => entry.retainedByFillEmpty !== true,
                 ).length

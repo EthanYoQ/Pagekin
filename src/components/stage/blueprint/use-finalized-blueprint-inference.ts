@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { displayedErrorMessage, failureText } from '../../../i18n/app-errors'
+import { caughtFailure, failureText } from '../../../i18n/app-errors'
 import { errorLocaleForRun } from '../../../i18n/core'
 import {
   FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE,
@@ -139,7 +139,7 @@ export function useFinalizedBlueprintInference({
       setChapters(loaded)
     } catch (error) {
       if (!isProjectSessionCurrent(session) || !loadGateRef.current.isLatest(ticket)) return
-      setLoadError(displayedErrorMessage(currentInterfaceLocale(), error))
+      setLoadError(failureText(currentInterfaceLocale(), caughtFailure(error)))
     } finally {
       if (isProjectSessionCurrent(session) && loadGateRef.current.isLatest(ticket)) {
         setLoading(false)
@@ -217,7 +217,7 @@ export function useFinalizedBlueprintInference({
       setIsOpen(false)
     } catch (error) {
       if (!isProjectSessionCurrent(session)) return
-      setLaunchError(displayedErrorMessage(currentInterfaceLocale(), error))
+      setLaunchError(failureText(currentInterfaceLocale(), caughtFailure(error)))
     } finally {
       if (isProjectSessionCurrent(session)) setStarting(false)
     }

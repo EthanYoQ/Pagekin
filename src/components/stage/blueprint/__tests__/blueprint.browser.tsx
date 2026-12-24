@@ -2388,7 +2388,7 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
         temperature: 0.3,
         maxTokens: 8192,
         purposes: ['generation'],
-        capabilities: { contextWindowTokens: 131_072 },
+        capabilities: { contextWindowTokens: 131_072, maxOutputTokens: 8192, reasoning: false, structuredOutput: true, usage: true },
         capabilitySources: { contextWindowTokens: 'manual' },
       }],
       defaultModelId: 'plan-128k',
@@ -2435,7 +2435,7 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
   })
 
   it('确认弹窗展示缺蓝图章号章名与按规划模型窗口动态计算的批次数，单章超上限时提醒并禁用开始，点击开始关闭弹窗并启动工作流', async () => {
-    const startWorkflowSpy = vi.fn(async () => 'infer-run-1')
+    const startWorkflowSpy = vi.fn<(definition: unknown) => Promise<string>>(async () => 'infer-run-1')
     useWorkflowStore.setState({
       activeRuns: [],
       history: [],
@@ -2477,7 +2477,7 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
           temperature: 0.3,
           maxTokens: 4096,
           purposes: ['generation'],
-          capabilities: { contextWindowTokens: 16_384 },
+          capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
           capabilitySources: { contextWindowTokens: 'manual' },
         }],
         defaultModelId: 'plan-16k',
@@ -2500,7 +2500,7 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
           temperature: 0.3,
           maxTokens: 2048,
           purposes: ['generation'],
-          capabilities: { contextWindowTokens: 8_192 },
+          capabilities: { contextWindowTokens: 8_192, maxOutputTokens: 2048, reasoning: false, structuredOutput: true, usage: true },
           capabilitySources: { contextWindowTokens: 'manual' },
         }],
         defaultModelId: 'plan-8k',
@@ -2523,7 +2523,7 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
           temperature: 0.3,
           maxTokens: 4096,
           purposes: ['generation'],
-          capabilities: { contextWindowTokens: 16_384 },
+          capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
           capabilitySources: { contextWindowTokens: 'manual' },
         }],
         defaultModelId: 'plan-16k',

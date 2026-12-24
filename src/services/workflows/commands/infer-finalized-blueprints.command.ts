@@ -54,6 +54,13 @@ export interface FinalizedChapterForBlueprintInference {
   contentHash: string
 }
 
+export interface FinalizedBlueprintBatchInput {
+  readonly novelConfigSummary: string
+  readonly chapters: readonly FinalizedChapterForBlueprintInference[]
+  readonly existingBlueprints?: readonly ChapterBlueprint[]
+  readonly finalizedBlueprintTitlesRepeat?: boolean
+}
+
 export const EMPTY_PROJECT_CORE_NOTE = note(
   '作品设定为空，请先在「设定」或「架构」填写。',
   'Project core settings are empty. Fill in Settings or Architecture first.',
@@ -108,6 +115,33 @@ const CHARACTER_SYNC_FAILED_NOTE = note(
   'ブループリントは保存されましたが、人物提案を同期できませんでした。同期を再試行してください。',
 )
 
+function planContiguousFinalizedSubBatches(
+  orderedChapters: readonly FinalizedChapterForBlueprintInference[],
+  generationModelId: string | undefined,
+  interfaceLocale: CommandExecuteParams['context']['interfaceLocale'],
+): FinalizedChapterForBlueprintInference[][] {
+  const planned = planBlueprintInferenceBatches(
+    orderedChapters.map(chapter => ({
+      chapter,
+      chapterNumber: chapter.number,
+      contentBytes: utf8ByteLength(chapter.content),
+    })),
+    {
+      contextWindowTokens: resolveOperationContextWindowTokens(
+        'infer-finalized-blueprints',
+        generationModelId,
+      ),
+      maxBatchSize: InferFinalizedBlueprintsCommand.MAX_ITEMS_PER_BATCH,
+    },
+  )
+  if (planned.oversizedChapters.length > 0) {
+    throw authorError(interfaceLocale, {
+      note: blueprintChapterOversizedNote(planned.oversizedChapters[0]!.chapterNumber),
+    })
+  }
+  return planned.batches.map(items => items.map(entry => entry.chapter))
+}
+
 export class InferFinalizedBlueprintsCommand extends BaseWorkflowCommand<BlueprintRangeCommitReceipt> {
   static readonly MAX_ITEMS_PER_BATCH = FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE
 
@@ -116,20 +150,21 @@ export class InferFinalizedBlueprintsCommand extends BaseWorkflowCommand<Bluepri
     private readonly commitMissingBlueprints?: (
       request: BlueprintMissingFinalizedCommitRequest,
     ) => Promise<BlueprintRangeCommitReceipt>,
+    private readonly batchInput?: FinalizedBlueprintBatchInput,
   ) {
     super(generationDependencies)
   }
 
   async execute(params: CommandExecuteParams): Promise<BlueprintRangeCommitReceipt> {
     const { context } = params
-    const configSummary = typeof context.data.novelConfigSummary === 'string'
-      ? context.data.novelConfigSummary.trim()
-      : ''
+    const rawSummary = this.batchInput?.novelConfigSummary ?? context.data.novelConfigSummary
+    const configSummary = typeof rawSummary === 'string' ? rawSummary.trim() : ''
     if (!configSummary) {
       throw authorError(context.interfaceLocale, { note: EMPTY_PROJECT_CORE_NOTE })
     }
 
-    const rawChapters = context.data.chapters as FinalizedChapterForBlueprintInference[] | undefined
+    const rawChapters = this.batchInput?.chapters
+      ?? (context.data.chapters as FinalizedChapterForBlueprintInference[] | undefined)
     if (!Array.isArray(rawChapters) || rawChapters.length === 0) {
       throw authorError(context.interfaceLocale, { note: NO_CHAPTERS_NOTE })
     }
@@ -146,25 +181,11 @@ export class InferFinalizedBlueprintsCommand extends BaseWorkflowCommand<Bluepri
       throw authorError(context.interfaceLocale, { note: RANGE_INVALID_NOTE })
     }
 
-    const precheck = planBlueprintInferenceBatches(
-      orderedChapters.map(chapter => ({
-        chapter,
-        chapterNumber: chapter.number,
-        contentBytes: utf8ByteLength(chapter.content),
-      })),
-      {
-        contextWindowTokens: resolveOperationContextWindowTokens(
-          'infer-finalized-blueprints',
-          context.generationModelId,
-        ),
-        maxBatchSize: InferFinalizedBlueprintsCommand.MAX_ITEMS_PER_BATCH,
-      },
+    planContiguousFinalizedSubBatches(
+      orderedChapters,
+      context.generationModelId,
+      context.interfaceLocale,
     )
-    if (precheck.oversizedChapters.length > 0) {
-      throw authorError(context.interfaceLocale, {
-        note: blueprintChapterOversizedNote(precheck.oversizedChapters[0]!.chapterNumber),
-      })
-    }
 
     return this.executeWithGenerationRuntime(
       params,
@@ -207,31 +228,17 @@ export class InferFinalizedBlueprintsCommand extends BaseWorkflowCommand<Bluepri
 
     const startChapter = orderedChapters[0]!.number
     const endChapter = orderedChapters.at(-1)!.number
-    const planned = planBlueprintInferenceBatches(
-      orderedChapters.map(chapter => ({
-        chapter,
-        chapterNumber: chapter.number,
-        contentBytes: utf8ByteLength(chapter.content),
-      })),
-      {
-        contextWindowTokens: resolveOperationContextWindowTokens(
-          'infer-finalized-blueprints',
-          context.generationModelId,
-        ),
-        maxBatchSize: InferFinalizedBlueprintsCommand.MAX_ITEMS_PER_BATCH,
-      },
+    const plannedBatches = planContiguousFinalizedSubBatches(
+      orderedChapters,
+      context.generationModelId,
+      context.interfaceLocale,
     )
-    if (planned.oversizedChapters.length > 0) {
-      throw authorError(context.interfaceLocale, {
-        note: blueprintChapterOversizedNote(planned.oversizedChapters[0]!.chapterNumber),
-      })
-    }
-
-    const plannedBatches = planned.batches.map(items => items.map(entry => entry.chapter))
-    const priorBlueprints = Array.isArray(context.data.existingBlueprints)
-      ? (context.data.existingBlueprints as readonly ChapterBlueprint[])
-      : []
-    const titlesRepeat = context.data.finalizedBlueprintTitlesRepeat === true
+    const priorBlueprints = this.batchInput?.existingBlueprints
+      ?? (Array.isArray(context.data.existingBlueprints)
+        ? (context.data.existingBlueprints as readonly ChapterBlueprint[])
+        : [])
+    const titlesRepeat = (this.batchInput?.finalizedBlueprintTitlesRepeat
+      ?? context.data.finalizedBlueprintTitlesRepeat) === true
     const promptTitle = (chapter: FinalizedChapterForBlueprintInference): string =>
       authorChapterTitle(chapter, titlesRepeat) ? chapter.title : ''
 

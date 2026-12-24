@@ -12,14 +12,18 @@ import type {
   BlueprintRangeCommitReceipt,
   BlueprintData,
 } from '../../../../../electron/repositories/blueprint-repository'
-import { ipc } from '../../../ipc-client'
 import { InferFinalizedBlueprintsCommand as RuntimeInferFinalizedBlueprintsCommand } from '../infer-finalized-blueprints.command'
 import { useFakeModelStream, workflowRuntimeDependencies } from './workflow-generation-runtime.fixture'
 
+const { mockInvoke, mockInvokeWithSession } = vi.hoisted(() => ({
+  mockInvoke: vi.fn(),
+  mockInvokeWithSession: vi.fn(),
+}))
+
 vi.mock('../../../ipc-client', () => ({
   ipc: {
-    invoke: vi.fn(),
-    invokeWithProjectSession: vi.fn(),
+    invoke: mockInvoke,
+    invokeWithProjectSession: mockInvokeWithSession,
   },
 }))
 
@@ -144,7 +148,7 @@ function makeCommitReceipt(
       characterSyncInput,
       createdAt: '2026-12-24T00:00:00Z',
       updatedAt: '2026-12-24T00:00:00Z',
-      completedAt: null,
+      completedAt: undefined,
     },
   }
 }
@@ -152,7 +156,7 @@ function makeCommitReceipt(
 describe('InferFinalizedBlueprintsCommand', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    vi.mocked(ipc.invoke).mockImplementation(async (channel) => {
+    mockInvoke.mockImplementation(async (channel: string) => {
       if (channel === 'prompt:load-global') return []
       throw new Error(`unexpected invoke channel ${channel}`)
     })
@@ -163,10 +167,11 @@ describe('InferFinalizedBlueprintsCommand', () => {
           id: 'plan-128k',
           name: 'Plan 128K',
           provider: 'openai',
+          protocol: 'openai',
           apiKey: 'k',
           baseUrl: 'https://api.openai.com/v1',
           modelName: 'plan-128k',
-          capabilities: { contextWindowTokens: 131_072 },
+          capabilities: { contextWindowTokens: 131_072, maxOutputTokens: 8192, reasoning: false, structuredOutput: true, usage: true },
           capabilitySources: { contextWindowTokens: 'manual' },
           maxTokens: 8192,
           temperature: 0.3,
@@ -182,15 +187,17 @@ describe('InferFinalizedBlueprintsCommand', () => {
         sessionLease: PROJECT_SESSION.leaseId,
         name: '雾港档案',
         path: PROJECT_PATH,
+        characterStates: '',
         createdAt: '2026-12-24T00:00:00Z',
         updatedAt: '2026-12-24T00:00:00Z',
         novelConfig: {
-          title: '雾港档案',
           genre: '悬疑',
           subGenre: '',
           targetAudience: '',
           totalChapters: 20,
           wordsPerChapter: 3000,
+          plotStructure: 'three_act',
+          narrativePOV: 'third_limited',
           goldenFinger: '',
           writingStyle: '',
           globalGuidance: '',
@@ -229,7 +236,7 @@ describe('InferFinalizedBlueprintsCommand', () => {
     })
 
     let capturedCommit: BlueprintMissingFinalizedCommitRequest | undefined
-    vi.mocked(ipc.invokeWithProjectSession).mockImplementation(async (_session, channel, ...args) => {
+    mockInvokeWithSession.mockImplementation(async (_session: unknown, channel: string, ...args: unknown[]) => {
       if (channel === 'fs:check-exists') return false
       if (channel === 'db:blueprint-commit-missing') {
         capturedCommit = args[0] as BlueprintMissingFinalizedCommitRequest
@@ -290,10 +297,11 @@ describe('InferFinalizedBlueprintsCommand', () => {
           id: 'plan-16k',
           name: 'Plan 16K',
           provider: 'openai',
+          protocol: 'openai',
           apiKey: 'k',
           baseUrl: 'https://api.openai.com/v1',
           modelName: 'plan-16k',
-          capabilities: { contextWindowTokens: 16_384 },
+          capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
           capabilitySources: { contextWindowTokens: 'manual' },
           maxTokens: 4096,
           temperature: 0.3,
@@ -318,7 +326,7 @@ describe('InferFinalizedBlueprintsCommand', () => {
     })
 
     let capturedCommit: BlueprintMissingFinalizedCommitRequest | undefined
-    vi.mocked(ipc.invokeWithProjectSession).mockImplementation(async (_session, channel, ...args) => {
+    mockInvokeWithSession.mockImplementation(async (_session: unknown, channel: string, ...args: unknown[]) => {
       if (channel === 'fs:check-exists') return false
       if (channel === 'db:blueprint-commit-missing') {
         capturedCommit = args[0] as BlueprintMissingFinalizedCommitRequest
@@ -371,10 +379,11 @@ describe('InferFinalizedBlueprintsCommand', () => {
           id: 'plan-16k',
           name: 'Plan 16K',
           provider: 'openai',
+          protocol: 'openai',
           apiKey: 'k',
           baseUrl: 'https://api.openai.com/v1',
           modelName: 'plan-16k',
-          capabilities: { contextWindowTokens: 16_384 },
+          capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
           capabilitySources: { contextWindowTokens: 'manual' },
           maxTokens: 4096,
           temperature: 0.3,
@@ -432,7 +441,7 @@ describe('InferFinalizedBlueprintsCommand', () => {
       },
     })
 
-    vi.mocked(ipc.invokeWithProjectSession).mockImplementation(async (_session, channel) => {
+    mockInvokeWithSession.mockImplementation(async (_session: unknown, channel: string) => {
       if (channel === 'fs:check-exists') return false
       if (channel === 'db:blueprint-commit-missing') {
         return receivedIpcResult({

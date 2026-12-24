@@ -33,6 +33,7 @@ export interface BlueprintInferenceBatchPlan<T extends BlueprintInferenceBatchIt
 export const FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE = IMPORT_RUN_BLUEPRINT_BATCH_SIZE
 export const BLUEPRINT_INFERENCE_PROMPT_OVERHEAD_TOKENS = 2_048
 export const BLUEPRINT_INFERENCE_OUTPUT_TOKENS_PER_CHAPTER = 1_024
+const ESTIMATED_UTF8_BYTES_PER_10_TOKENS = 27
 
 const utf8Encoder = new TextEncoder()
 
@@ -41,7 +42,7 @@ export function utf8ByteLength(value: string): number {
 }
 
 export function estimateBlueprintChapterTokens(contentBytes: number): number {
-  return Math.max(1, Math.ceil((Math.max(0, contentBytes) * 10) / 27))
+  return Math.max(1, Math.ceil((Math.max(0, contentBytes) * 10) / ESTIMATED_UTF8_BYTES_PER_10_TOKENS))
 }
 
 function normalizeContextWindowTokens(contextWindowTokens: number | null | undefined): number {

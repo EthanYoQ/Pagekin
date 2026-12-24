@@ -134,7 +134,7 @@ export default function InferFinalizedBlueprintsDialog({
             )}
           >
             {text(
-              '缺蓝图的章节可能正在重开修改，请先完成定稿后再反推蓝图。',
+              '缺蓝图的章节正在重开修改，请先定稿再反推。',
               'Chapters without blueprints may currently be reopened for editing. Finalize them first.',
               'ブループリントのない章が再編集中の可能性があります。先に定稿を完了してください。',
             )}
@@ -226,7 +226,7 @@ export default function InferFinalizedBlueprintsDialog({
             )}
           >
             {text(
-              '请到「设置 → AI 模型」添加或指定规划模型后再反推。',
+              '请到「设置 → AI 模型」添加或指定规划模型。',
               'Add or assign a planning model in Settings > AI models first.',
               '先に「設定 → AIモデル」でモデルを追加または指定してください。',
             )}
@@ -248,7 +248,7 @@ export default function InferFinalizedBlueprintsDialog({
             )}
           >
             {text(
-              '书童不会截断章节正文。请到「设置 → AI 模型」切换上限更大的规划模型。',
+              '不截断正文，请到「设置 → AI 模型」切换模型。',
               'Pagekin never truncates chapter text. Switch to a longer-context planning model in Settings > AI models.',
               '本文は切り詰められません。「設定 → AIモデル」で上限の大きい計画モデルに切り替えてください。',
             )}

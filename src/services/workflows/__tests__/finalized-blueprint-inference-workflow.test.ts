@@ -6,15 +6,17 @@ import { useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
 import type { StepCallbacks, WorkflowContext } from '../../../stores/workflow-store'
 import type { BlueprintData } from '../../../../electron/repositories/blueprint-repository'
-import { ipc } from '../../ipc-client'
 import { createFinalizedBlueprintInferenceWorkflow } from '../finalized-blueprint-inference-workflow'
 
-const executeBatchMock = vi.fn()
+const { executeBatchMock, mockInvokeWithSession } = vi.hoisted(() => ({
+  executeBatchMock: vi.fn(),
+  mockInvokeWithSession: vi.fn(),
+}))
 
 vi.mock('../../ipc-client', () => ({
   ipc: {
     invoke: vi.fn(),
-    invokeWithProjectSession: vi.fn(),
+    invokeWithProjectSession: mockInvokeWithSession,
   },
 }))
 
@@ -88,10 +90,11 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
           id: 'plan-128k',
           name: 'Plan 128K',
           provider: 'openai',
+          protocol: 'openai',
           apiKey: 'k',
           baseUrl: 'https://api.openai.com/v1',
           modelName: 'plan-128k',
-          capabilities: { contextWindowTokens: 131_072 },
+          capabilities: { contextWindowTokens: 131_072, maxOutputTokens: 8192, reasoning: false, structuredOutput: true, usage: true },
           capabilitySources: { contextWindowTokens: 'manual' },
           maxTokens: 8192,
           temperature: 0.3,
@@ -107,15 +110,17 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
         sessionLease: PROJECT_SESSION.leaseId,
         name: '雾港档案',
         path: PROJECT_PATH,
+        characterStates: '',
         createdAt: '2026-12-24T00:00:00Z',
         updatedAt: '2026-12-24T00:00:00Z',
         novelConfig: {
-          title: '雾港档案',
           genre: '悬疑',
           subGenre: '',
           targetAudience: '',
           totalChapters: 25,
           wordsPerChapter: 3000,
+          plotStructure: 'three_act',
+          narrativePOV: 'third_limited',
           goldenFinger: '',
           writingStyle: '',
           globalGuidance: '',
@@ -153,7 +158,7 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
           contentHash: String(chapterNumber).repeat(64),
         }))
 
-    vi.mocked(ipc.invokeWithProjectSession).mockImplementation(async (_session, channel, ...args) => {
+    mockInvokeWithSession.mockImplementation(async (_session: unknown, channel: string, ...args: unknown[]) => {
       if (channel === 'db:project-core-get') {
         return {
           genre: '悬疑',
@@ -233,7 +238,7 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
 
     dbBlueprints.clear()
     for (let n = 1; n <= 19; n += 1) dbBlueprints.set(n, savedBlueprint(n))
-    vi.mocked(ipc.invokeWithProjectSession).mockImplementation(async (_session, channel) => {
+    mockInvokeWithSession.mockImplementation(async (_session: unknown, channel: string) => {
       if (channel === 'db:project-core-get') {
         return { genre: '悬疑', premise: '雾港钟楼的秘密' }
       }
@@ -290,7 +295,7 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
   })
 
   it('deduplicates historical finalized drafts of the same chapter so refinalization does not falsely mark titles as repeated', async () => {
-    vi.mocked(ipc.invokeWithProjectSession).mockImplementation(async (_session, channel) => {
+    mockInvokeWithSession.mockImplementation(async (_session: unknown, channel: string) => {
       if (channel === 'db:project-core-get') {
         return { genre: '悬疑', coreOutline: '核心大纲已填写' }
       }
@@ -345,7 +350,7 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
 
   it('marks titles as repeated when two distinct finalized chapters share the same title, and supports mid-run cancellation + resumption', async () => {
     const saved = new Set<number>()
-    vi.mocked(ipc.invokeWithProjectSession).mockImplementation(async (_session, channel, ...args) => {
+    mockInvokeWithSession.mockImplementation(async (_session: unknown, channel: string, ...args: unknown[]) => {
       if (channel === 'db:project-core-get') {
         return { genre: '悬疑', premise: '雾港钟楼谜案' }
       }
@@ -437,7 +442,7 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
   })
 
   it('rejects upfront before calling any command when project_core is missing or all core setting fields are empty', async () => {
-    vi.mocked(ipc.invokeWithProjectSession).mockImplementation(async (_session, channel) => {
+    mockInvokeWithSession.mockImplementation(async (_session: unknown, channel: string) => {
       if (channel === 'db:project-core-get') {
         return {
           genre: '   ',
