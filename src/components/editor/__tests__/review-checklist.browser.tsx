@@ -1,6 +1,10 @@
 import { act, useLayoutEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  createHumanConfirmedReviewSnapshot,
+  serializeHumanConfirmedReviewSnapshot,
+} from '../../../shared/human-confirmed-review'
 import { setActiveProjectSessionContext } from '../../../shared/project-session-context'
 import {
   makeChapterDraftEphemeralTarget,
@@ -225,6 +229,7 @@ describe('useReviewChecklist 确认快照、在途编辑与删除后重确认契
     })
 
     expect(inFlightConfirmed).toBeNull()
+    expect(fixture.checklist.confirmed).toBeNull()
     expect(fixture.checklist.checklistError).toBe('请先确认审稿清单，再修稿。')
     expect(fixture.checklist.editingChecklist).toBe(true)
     expect(fixture.checklist.authorGuidance).toBe('确认挂起期间追加的指导')
@@ -373,5 +378,227 @@ describe('useReviewChecklist 确认快照、在途编辑与删除后重确认契
       fixture.checklist.setAuthorGuidance('确认后直接补充总体指导')
     })
     expect(fixture.checklist.editingChecklist).toBe(true)
+  })
+
+  it('写库前发生编辑或切槽位会中止 db:review-create，并发新确认 C2 不被旧请求污染，且阻断 db:review-get-latest 晚到分裂', async () => {
+    const startWorkflow = vi.spyOn(useWorkflowStore.getState(), 'startWorkflow').mockResolvedValue('run-c2')
+    const draftA = backend.addDraft({ status: 'draft', chapterNumber: 3 })
+    const reviewA = backend.addReview(draftA, AI_REVIEW)
+    const draftB = backend.addDraft({ status: 'draft', chapterNumber: 4 })
+    const reviewB = backend.addReview(draftB, AI_REVIEW)
+
+    const staleSnapshot = createHumanConfirmedReviewSnapshot({
+      sourceReviewId: reviewA.id,
+      sourceDraft: {
+        id: draftA.id,
+        chapterNumber: 3,
+        version: draftA.version,
+        status: 'draft',
+        content: draftA.content,
+      },
+      summary: '旧确认摘要',
+      authorGuidance: '过期历史指导',
+      items: [
+        {
+          category: '前后矛盾',
+          severity: 'error',
+          description: '历史确认条目',
+          decision: 'apply',
+          origin: 'ai',
+        },
+      ],
+    })!
+
+    let holdLatest = true
+    let releaseLatest!: () => void
+    const latestGate = new Promise<void>(resolve => { releaseLatest = resolve })
+    let holdNextIndex = false
+    let markNextIndexEntered = () => {}
+    let releaseNextIndex!: () => void
+    let nextIndexGate = Promise.resolve()
+    const armNextIndexGate = () => {
+      holdNextIndex = true
+      nextIndexGate = new Promise<void>(resolve => { releaseNextIndex = resolve })
+      return new Promise<void>(resolve => { markNextIndexEntered = resolve })
+    }
+    let holdFirstCreate = false
+    let markFirstCreateEntered = () => {}
+    let releaseFirstCreate!: () => void
+    let firstCreateGate = Promise.resolve()
+    const armFirstCreateGate = () => {
+      holdFirstCreate = true
+      firstCreateGate = new Promise<void>(resolve => { releaseFirstCreate = resolve })
+      return new Promise<void>(resolve => { markFirstCreateEntered = resolve })
+    }
+
+    const answer = backend.invoke.getMockImplementation()!
+    backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:review-get-latest' && args[0] === draftA.id && holdLatest) {
+        holdLatest = false
+        await latestGate
+        return {
+          id: reviewA.id + 500,
+          baseDraftId: draftA.id,
+          reviewIndex: 2,
+          content: serializeHumanConfirmedReviewSnapshot(staleSnapshot),
+          createdAt: '2026-10-12 20:00:00',
+        }
+      }
+      if (channel === 'db:review-next-index' && holdNextIndex) {
+        holdNextIndex = false
+        markNextIndexEntered()
+        await nextIndexGate
+      }
+      if (channel === 'db:review-create' && holdFirstCreate) {
+        holdFirstCreate = false
+        const created = await answer(channel, ...args)
+        markFirstCreateEntered()
+        await firstCreateGate
+        return created
+      }
+      return answer(channel, ...args)
+    })
+
+    const inputA: ReviewChecklistInput = {
+      reportText: reviewA.content,
+      draftPath: `ai-novel://draft/${draftA.id}`,
+      draftId: draftA.id,
+      chapterNumber: 3,
+      chapterDir: 'ai-novel://draft/ch3',
+      reviewId: reviewA.id,
+      projectKey: SESSION.projectPath,
+      initialSnapshot: null,
+      cycle: backend.state.cycles.get(reviewA.id) ?? null,
+    }
+    const inputB: ReviewChecklistInput = {
+      reportText: reviewB.content,
+      draftPath: `ai-novel://draft/${draftB.id}`,
+      draftId: draftB.id,
+      chapterNumber: 4,
+      chapterDir: 'ai-novel://draft/ch4',
+      reviewId: reviewB.id,
+      projectKey: SESSION.projectPath,
+      initialSnapshot: null,
+      cycle: backend.state.cycles.get(reviewB.id) ?? null,
+    }
+
+    let checklist!: ChecklistHandle
+    await act(async () => {
+      root.render(<ChecklistHarness input={inputA} onChecklist={value => { checklist = value }} />)
+    })
+
+    const firstCreateEntered = armFirstCreateGate()
+    let initialConfirmPromise!: Promise<Awaited<ReturnType<ChecklistHandle['confirmChecklist']>>>
+    await act(async () => {
+      initialConfirmPromise = checklist.confirmChecklist()
+      await firstCreateEntered
+    })
+    await act(async () => {
+      releaseLatest()
+      await Promise.resolve()
+    })
+    let initialSaved: Awaited<ReturnType<ChecklistHandle['confirmChecklist']>> = null
+    await act(async () => {
+      releaseFirstCreate()
+      initialSaved = await initialConfirmPromise
+    })
+    expect(initialSaved).not.toBeNull()
+    expect(checklist.authorGuidance).toBe('')
+    expect(checklist.confirmed?.reviewSourceId).toBe(initialSaved!.reviewSourceId)
+    expect(checklist.editingChecklist).toBe(false)
+    expect(backend.writes('db:review-create')).toHaveLength(1)
+
+    await act(async () => {
+      checklist.setAuthorGuidance('准备确认第一版')
+    })
+    const editNextIndexEntered = armNextIndexGate()
+    let editBeforeWritePromise!: Promise<Awaited<ReturnType<ChecklistHandle['confirmChecklist']>>>
+    await act(async () => {
+      editBeforeWritePromise = checklist.confirmChecklist()
+      await editNextIndexEntered
+    })
+    expect(checklist.confirming).toBe(true)
+
+    await act(async () => {
+      checklist.setAuthorGuidance('写库前又改了指导')
+    })
+    let editBeforeWriteResult: Awaited<ReturnType<ChecklistHandle['confirmChecklist']>> = null
+    await act(async () => {
+      releaseNextIndex()
+      editBeforeWriteResult = await editBeforeWritePromise
+    })
+    expect(editBeforeWriteResult).toBeNull()
+    expect(backend.writes('db:review-create')).toHaveLength(1)
+    expect(checklist.checklistError).toBe('请先确认审稿清单，再修稿。')
+    expect(checklist.confirming).toBe(false)
+
+    const slotNextIndexEntered = armNextIndexGate()
+    let slotSwitchPromise!: Promise<Awaited<ReturnType<ChecklistHandle['confirmChecklist']>>>
+    await act(async () => {
+      slotSwitchPromise = checklist.confirmChecklist()
+      await slotNextIndexEntered
+    })
+    expect(checklist.confirming).toBe(true)
+
+    await act(async () => {
+      root.render(<ChecklistHarness input={inputB} onChecklist={value => { checklist = value }} />)
+    })
+    expect(checklist.confirming).toBe(false)
+    expect(checklist.checklistError).toBeNull()
+
+    const originalDraftAContent = draftA.content
+    draftA.content = '槽位 A 已失活且源草稿变化'
+    let slotSwitchResult: Awaited<ReturnType<ChecklistHandle['confirmChecklist']>> = null
+    await act(async () => {
+      releaseNextIndex()
+      slotSwitchResult = await slotSwitchPromise
+    })
+    expect(slotSwitchResult).toBeNull()
+    expect(backend.writes('db:review-create')).toHaveLength(1)
+    expect(checklist.checklistError).toBeNull()
+    expect(checklist.confirming).toBe(false)
+    draftA.content = originalDraftAContent
+
+    await act(async () => {
+      root.render(<ChecklistHarness input={inputA} onChecklist={value => { checklist = value }} />)
+    })
+    await act(async () => {
+      checklist.setAuthorGuidance('C1 待取代指导')
+    })
+    const c1CreateEntered = armFirstCreateGate()
+    let c1Promise!: Promise<Awaited<ReturnType<ChecklistHandle['confirmChecklist']>>>
+    await act(async () => {
+      c1Promise = checklist.confirmChecklist()
+      await c1CreateEntered
+    })
+    expect(checklist.confirming).toBe(true)
+
+    await act(async () => {
+      checklist.setAuthorGuidance('C2 最终生效指导')
+    })
+    let c2Saved: Awaited<ReturnType<ChecklistHandle['confirmChecklist']>> = null
+    await act(async () => {
+      c2Saved = await checklist.confirmChecklist()
+    })
+    expect(c2Saved).not.toBeNull()
+    expect(checklist.confirmed?.reviewSourceId).toBe(c2Saved!.reviewSourceId)
+    expect(checklist.editingChecklist).toBe(false)
+    expect(checklist.confirming).toBe(false)
+
+    let c1Result: Awaited<ReturnType<ChecklistHandle['confirmChecklist']>> = null
+    let reviseOmittedArgError: string | null = 'not-run'
+    await act(async () => {
+      releaseFirstCreate()
+      c1Result = await c1Promise
+      reviseOmittedArgError = await checklist.startConfirmedRevision('grok')
+    })
+    expect(c1Result).toBeNull()
+    expect(checklist.confirmed?.reviewSourceId).toBe(c2Saved!.reviewSourceId)
+    expect(checklist.authorGuidance).toBe('C2 最终生效指导')
+    expect(checklist.editingChecklist).toBe(false)
+    expect(checklist.checklistError).toBeNull()
+    expect(checklist.confirming).toBe(false)
+    expect(reviseOmittedArgError).toBeNull()
+    expect(startWorkflow).toHaveBeenCalledTimes(1)
   })
 })

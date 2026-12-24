@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { BadgeCheck, MoreHorizontal, PencilLine, RotateCcw, Search, Sparkles } from 'lucide-react'
 import type { ReviewCycleProjection, ReviewFindingStatus } from '../../../shared/review-cycle'
@@ -12,13 +12,15 @@ import { displayedErrorMessage, resultFailure, authorErrorOr, catalogNote } from
 import { routeStageModel } from '../../../shared/model-stage-routing'
 import { countDraftUnits } from '../../../shared/draft-units'
 import { isGenerationModel, preferredGenerationModelId } from '../../../services/chapter-write-launch'
+import type { ProjectSessionContext } from '../../../shared/ipc-channels'
 import { useEditorStore, type EditorTab } from '../../../stores/editor-store'
+import { useLayoutStore } from '../../../stores/layout-store'
 import { useLLMStore } from '../../../stores/llm-store'
 import { currentInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
 import { navigate } from '../../../stores/navigation/navigation-intents'
 import { openChapterPlan } from '../../../stores/navigation/stage-navigation'
 import { useStageStore } from '../../../stores/navigation/stage-store'
-import { deriveChapters, type ChapterFacts } from '../../../stores/navigation/stage-progress'
+import { deriveChapters, locate, type ChapterFacts } from '../../../stores/navigation/stage-progress'
 import { fetchChapterDrafts, useDraftStore } from '../../../stores/draft-store'
 import { useChapterDraftEphemeralTarget, useChapterEphemeralDraftStore } from '../../../stores/chapter-ephemeral-draft-store'
 import { useProjectStore } from '../../../stores/project-store'
@@ -39,7 +41,7 @@ import { commandLabel } from '../shortcut-keys'
 import SplitAction from '../write/SplitAction'
 import { useAnchoredLayer } from '../../ui/use-anchored-layer'
 import { useStageView } from '../use-stage-work'
-import { openDraftInChapterView, swapChapterTab } from './chapter-tab-routing'
+import { isChapterViewTab, openDraftInChapterView, swapChapterTab } from './chapter-tab-routing'
 import { proseFindLabel } from './prose-find-label'
 import type { ChapterStage } from './chapter-lifecycle'
 import MergeView from './MergeView'
@@ -209,11 +211,58 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   const reviewOptions = useAnchoredLayer('start')
   const reviseOptions = useAnchoredLayer('start')
 
+  const mountedRef = useRef(true)
+  const liveFilePathRef = useRef(filePath)
+  const liveTabIdRef = useRef(tab.id)
+  useLayoutEffect(() => {
+    liveFilePathRef.current = filePath
+    liveTabIdRef.current = tab.id
+  }, [filePath, tab.id])
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  const isChapterViewCurrent = (
+    session: ProjectSessionContext | null,
+    targetFilePath: string,
+    targetTabId: string,
+  ): boolean => {
+    if (
+      !mountedRef.current
+      || liveFilePathRef.current !== targetFilePath
+      || liveTabIdRef.current !== targetTabId
+      || !isProjectSessionCurrent(session)
+    ) {
+      return false
+    }
+    const { sidebarView, settingsOpen } = useLayoutStore.getState()
+    if (sidebarView !== 'project' || settingsOpen) return false
+    const editor = useEditorStore.getState()
+    if (editor.activeTabId !== targetTabId) return false
+    const activeTab = editor.tabs.find(candidate => candidate.id === targetTabId)
+    const location = locate(activeTab)
+    return Boolean(
+      activeTab
+      && activeTab.filePath === targetFilePath
+      && isChapterViewTab(activeTab)
+      && location?.kind === 'stage'
+      && location.stage === 'manuscript',
+    )
+  }
+
   const reviewSheet = useStageStore(s => s.sheet?.kind === 'review' && s.sheet.filePath === filePath)
   const sheetOpen = Boolean(review) && !focus && reviewSheet
   const setSheet = (open: boolean) => {
-    if (open) useStageStore.setState({ sheet: { kind: 'review', filePath } })
-    else if (useStageStore.getState().sheet?.kind === 'review') useStageStore.setState({ sheet: null })
+    if (open) {
+      useStageStore.setState({ sheet: { kind: 'review', filePath } })
+      return
+    }
+    const current = useStageStore.getState().sheet
+    if (current?.kind === 'review' && current.filePath === filePath) {
+      useStageStore.setState({ sheet: null })
+    }
   }
   const defaulted = useRef(false)
   useEffect(() => {
@@ -304,15 +353,19 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
       setSheet(true)
       return
     }
+    const targetFilePath = filePath
+    const targetTabId = tab.id
     const session = captureProjectSession(useProjectStore.getState().currentProject)
-    const confirmed = checklist.editingChecklist || !checklist.confirmed ? await checklist.confirmChecklist() : checklist.confirmed
-    if (!isProjectSessionCurrent(session)) return
+    const confirmed = checklist.editingChecklist || !checklist.confirmed
+      ? await checklist.confirmChecklist()
+      : checklist.confirmed
+    if (!isChapterViewCurrent(session, targetFilePath, targetTabId)) return
     if (!confirmed) {
       setSheet(true)
       return
     }
     const error = await checklist.startConfirmedRevision(selectedReviseModel, confirmed)
-    if (!isProjectSessionCurrent(session)) return
+    if (!isChapterViewCurrent(session, targetFilePath, targetTabId)) return
     if (error) {
       checklist.setChecklistError(error)
       setSheet(true)
@@ -340,9 +393,12 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
     critical, toVerify, finalizeHint, followUpHint, nothingToReviseHint, text,
   })
   const confirmWaiver = async () => {
+    const targetFilePath = filePath
+    const targetTabId = tab.id
     const session = captureProjectSession(useProjectStore.getState().currentProject)
     const confirmed = await checklist.confirmChecklist()
-    if (isProjectSessionCurrent(session) && !confirmed) setSheet(true)
+    if (!isChapterViewCurrent(session, targetFilePath, targetTabId)) return
+    if (!confirmed) setSheet(true)
   }
 
   const copyBody = () => {
