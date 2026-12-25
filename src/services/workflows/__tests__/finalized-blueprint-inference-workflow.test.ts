@@ -54,6 +54,7 @@ const originalModels = useLLMStore.getState().models
 const originalDefaultModelId = useLLMStore.getState().defaultModelId
 const originalStageModelIds = useLLMStore.getState().stageModelIds
 const originalLocale = useLocaleStore.getState().locale
+const originalInterfaceLocale = useLocaleStore.getState().interfaceLocale
 const originalProject = useProjectStore.getState().currentProject
 
 function savedBlueprint(chapterNumber: number): BlueprintData {
@@ -88,7 +89,7 @@ function createRunContext(): WorkflowContext {
 describe('createFinalizedBlueprintInferenceWorkflow', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    useLocaleStore.setState({ locale: 'zh-CN' })
+    useLocaleStore.setState({ interfaceLocale: 'zh-CN', locale: 'zh-CN' })
     useLLMStore.setState({
       models: [
         {
@@ -143,7 +144,7 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
       defaultModelId: originalDefaultModelId,
       stageModelIds: originalStageModelIds,
     })
-    useLocaleStore.setState({ locale: originalLocale })
+    useLocaleStore.setState({ interfaceLocale: originalInterfaceLocale, locale: originalLocale })
     useProjectStore.setState({ currentProject: originalProject })
   })
 
@@ -585,5 +586,90 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
     expect(summariesSeen).toHaveLength(2)
     expect(summariesSeen[0]).toContain('第一批使用的初始前提')
     expect(summariesSeen[1]).toContain('作者在运行途中保存的新前提')
+  })
+
+  it('keeps workflow run records in en-US while rendering author error notes in Japanese when interfaceLocale is ja-JP', async () => {
+    useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: 'en-US' })
+    const saved = new Set<number>()
+    let draftStatus: 'finalized' | 'draft' = 'finalized'
+    mockInvokeWithSession.mockImplementation(async (_session: unknown, channel: string) => {
+      if (channel === 'db:project-core-get') {
+        return { genre: '悬疑', premise: '霧港時計塔の秘密' }
+      }
+      if (channel === 'db:finalized-chapters-without-blueprint') {
+        return saved.has(2)
+          ? []
+          : [{
+              draftId: 702,
+              chapterNumber: 2,
+              title: '潮風',
+              wordCount: 500,
+              contentBytes: 1500,
+              contentHash: '2'.repeat(64),
+            }]
+      }
+      if (channel === 'db:blueprint-get-all') return []
+      if (channel === 'db:draft-list-all') {
+        return [{ id: 702, chapterNumber: 2, chapterTitle: '潮風', version: 1, status: 'finalized' }]
+      }
+      if (channel === 'db:draft-get-full') {
+        return {
+          id: 702,
+          chapterNumber: 2,
+          chapterTitle: '潮風',
+          version: 1,
+          status: draftStatus,
+          content: '第2章の本文。',
+          wordCount: 500,
+        }
+      }
+      throw new Error(`unexpected channel ${channel}`)
+    })
+    executeBatchMock.mockImplementation(async () => {
+      saved.add(2)
+      return { chapterNumbers: [2], characterSyncInput: [savedBlueprint(2)] }
+    })
+
+    const definition = createFinalizedBlueprintInferenceWorkflow(PROJECT_PATH, PROJECT_SESSION)
+    expect(definition.title).toBe('Infer blueprints for finalized chapters without one')
+    expect(definition.uiLocale).toBe('en-US')
+    expect(definition.onComplete?.message).toBe('Missing blueprints for finalized chapters have been inferred.')
+
+    const jaContext: WorkflowContext = {
+      ...createRunContext(),
+      uiLocale: 'en-US',
+      interfaceLocale: shown('ja-JP'),
+    }
+    const result = await definition.steps[0]!.executor(
+      { id: 'step-ja-1', name: definition.steps[0]!.name, status: 'running', logs: [] },
+      jaContext,
+      callbacks,
+    )
+    expect(callbacks.log).toHaveBeenCalledWith('Inferring missing blueprints for 1 finalized chapter across 1 batch...')
+    expect(result).toBe('Inferred 1 missing chapter blueprint')
+
+    const emptyResult = await definition.steps[0]!.executor(
+      { id: 'step-ja-2', name: definition.steps[0]!.name, status: 'running', logs: [] },
+      jaContext,
+      callbacks,
+    )
+    expect(emptyResult).toBe('All finalized chapters already have blueprints')
+
+    saved.clear()
+    draftStatus = 'draft'
+    await expect(
+      definition.steps[0]!.executor(
+        { id: 'step-ja-changed', name: definition.steps[0]!.name, status: 'running', logs: [] },
+        jaContext,
+        callbacks,
+      ),
+    ).rejects.toThrow('推定中に定稿章が変更されました。ダイアログを開き直してもう一度お試しください。')
+
+    expect(() =>
+      createFinalizedBlueprintInferenceWorkflow(PROJECT_PATH, {
+        ...PROJECT_SESSION,
+        leaseId: 'stale-lease',
+      }),
+    ).toThrow('作品が切り替わったため、ブループリントの推定を開始できませんでした。')
   })
 })
