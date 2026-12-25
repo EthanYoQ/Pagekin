@@ -683,8 +683,8 @@ export class SummaryRepository {
       }
       const generation = (db.prepare("SELECT generation FROM continuity_projection_meta WHERE id = 'main'").get() as { generation: number }).generation
       if (input.projectionGeneration !== generation) throw new Error('CONTINUITY_GENERATION_STALE')
-      if (identities && (identities.factsCharacters !== undefined || identities.preservedCharacterRefs !== undefined)) {
-        writeFrozenCharacterSnapshot(db, { ...identities, preservedCharacterRefs: undefined, factsCharacters: undefined })
+      if (identities && (identities.factsCharacters !== undefined || identities.preservedCharacterRefs !== undefined || identities.factsLegacyUnbound !== undefined)) {
+        writeFrozenCharacterSnapshot(db, { ...identities, preservedCharacterRefs: undefined, factsCharacters: undefined, factsLegacyUnbound: undefined })
       }
       const updated = db.prepare(`
         UPDATE summary_snapshots_all
@@ -841,7 +841,7 @@ export class SummaryRepository {
           const factsRoster = rawFactsRoster.filter(character => activeNames.has(character.characterId))
           const entityRequiresRef = (entity: string) =>
             factsRoster.some(character => character.displayNameSnapshot === entity)
-          if (!frozen || facts.some(fact => fact.entities.some(entity => entityRequiresRef(entity)
+          if (!frozen || frozen.factsLegacyUnbound === true || facts.some(fact => fact.entities.some(entity => entityRequiresRef(entity)
             && !fact.characterRefs?.some(ref => ref.displayNameSnapshot === entity)))
             || candidates.some(candidate => !candidate.characterId)) identityStatus = 'legacy'
           else {

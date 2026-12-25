@@ -1349,6 +1349,46 @@ describe('ADR-0017 #1422 已定稿章节单步重新生成', () => {
     expect(repairedFrozen?.preservedCharacterRefs).toBeUndefined()
   })
 
+  it('无 fcs 历史定稿章含未绑定实体事实时，改名后仅单刷 character_cards 维持 legacy 不误抬升为 current，直至刷新 chapter_notes 后清除', async () => {
+    const f = createBookFixture()
+    const s1 = f.finalizeChapter(1)
+    const notesSlot: FinalizationGenerationSlot = { source: s1, stepKey: 'chapter_notes' }
+    const cardsSlot: FinalizationGenerationSlot = { source: s1, stepKey: 'character_cards' }
+    await f.runSlot(notesSlot, '林岚走进北塔，握住青铜钥匙。')
+    await f.runSlot(cardsSlot, JSON.stringify({ updates: [] }))
+    f.db.prepare('DELETE FROM character_identity_proposals WHERE proposal_id=?').run(`fcs:${s1.finalizationId}`)
+    f.db.prepare('UPDATE summary_snapshots_all SET continuity_facts=? WHERE draft_id=1').run(JSON.stringify([{
+      category: 'character-state',
+      entities: ['林岚'],
+      statement: '林岚已身亡',
+      sourceChapter: 1,
+      evidence: '林岚走进北塔，握住青铜钥匙。',
+    }]))
+    expect(SummaryRepository.listFinalizedContinuityBefore(2, f.db)[0]).toMatchObject({ sourceStatus: 'legacy' })
+
+    const roster = CharacterRosterRepository.read(f.db)
+    commitAuthorCharacterRoster(f.db, {
+      schemaVersion: CHARACTER_ROSTER_SCHEMA_VERSION,
+      intent: 'manual_edit',
+      operationId: 'rename-lan-legacy-unbound',
+      expectedRevision: roster.revision,
+      expectedIdentityRevision: roster.identityRevision!,
+      entries: roster.entries.map(entry => entry.characterId === 'char-lan' ? { ...entry, name: '林昭' } : entry),
+    }, { projectId: 'project', epoch: 'epoch' }, () => {})
+
+    await f.runSlot(cardsSlot, JSON.stringify({ updates: [] }), { refreshMode: true, modelId: 'model-b' })
+    expect(readFrozenCharacterSnapshot(f.db, s1)?.factsLegacyUnbound).toBe(true)
+    expect(SummaryRepository.listFinalizedContinuityBefore(2, f.db)[0]).toMatchObject({ sourceStatus: 'legacy' })
+
+    await f.runSlot(cardsSlot, JSON.stringify({ updates: [] }), { refreshMode: true, modelId: 'model-b' })
+    expect(readFrozenCharacterSnapshot(f.db, s1)?.factsLegacyUnbound).toBe(true)
+    expect(SummaryRepository.listFinalizedContinuityBefore(2, f.db)[0]).toMatchObject({ sourceStatus: 'legacy' })
+
+    await f.runSlot(notesSlot, '林岚走进北塔，握住青铜钥匙。', { refreshMode: true, modelId: 'model-b' })
+    expect(readFrozenCharacterSnapshot(f.db, s1)?.factsLegacyUnbound).toBeUndefined()
+    expect(SummaryRepository.listFinalizedContinuityBefore(2, f.db)[0]).toMatchObject({ sourceStatus: 'current' })
+  })
+
   it('末章作废留下失效 cs_provenance 时，重算早章不覆盖也不清空仍在生效的中间章权威状态；水位失效旧列归属不阻断前序章单步刷新', async () => {
     const f = createBookFixture()
     const s1 = f.finalizeChapter(1)

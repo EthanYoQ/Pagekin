@@ -92,6 +92,7 @@ export function writeFrozenCharacterSnapshot(db: BetterSqlite3.Database, snapsho
     characters: structuredClone(snapshot.characters),
     ...(snapshot.preservedCharacterRefs?.length ? { preservedCharacterRefs: structuredClone(snapshot.preservedCharacterRefs) } : {}),
     ...(factsCharacters !== undefined ? { factsCharacters } : {}),
+    ...(snapshot.factsLegacyUnbound === true ? { factsLegacyUnbound: true as const } : {}),
   }
   const raw = JSON.stringify(normalized)
   const proposalId = `fcs:${snapshot.source.finalizationId}`
@@ -346,6 +347,7 @@ export function refreshFinalizedContinuityInDb(
         writeFrozenCharacterSnapshot(db, {
           ...frozen,
           factsCharacters,
+          factsLegacyUnbound: undefined,
           ...(nextPreserved.length ? { preservedCharacterRefs: nextPreserved } : { preservedCharacterRefs: undefined }),
         })
       } else {
@@ -486,6 +488,9 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
           displayNameSnapshot,
         })))
         : undefined
+      const factsLegacyUnbound = previousFrozen
+        ? previousFrozen.factsLegacyUnbound
+        : (existingFacts.some(fact => fact.entities.length > 0 && fact.characterRefs === undefined) ? true as const : undefined)
       writeFrozenCharacterSnapshot(db, {
         kind: FINALIZED_CHARACTER_SNAPSHOT_KIND,
         source: context.source,
@@ -493,6 +498,7 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
         characters: nextCharacters,
         ...(nextPreserved.length ? { preservedCharacterRefs: nextPreserved } : {}),
         ...(factsCharacters !== undefined ? { factsCharacters } : {}),
+        ...(factsLegacyUnbound ? { factsLegacyUnbound } : {}),
       })
     }
 
