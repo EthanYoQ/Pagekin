@@ -490,7 +490,9 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
         : undefined
       const factsLegacyUnbound = previousFrozen
         ? previousFrozen.factsLegacyUnbound
-        : (existingFacts.some(fact => fact.entities.length > 0 && fact.characterRefs === undefined) ? true as const : undefined)
+        : (existingFacts.some(fact =>
+          fact.entities.some(entity => !fact.characterRefs?.some(ref => ref.displayNameSnapshot === entity)),
+        ) ? true as const : undefined)
       writeFrozenCharacterSnapshot(db, {
         kind: FINALIZED_CHARACTER_SNAPSHOT_KIND,
         source: context.source,

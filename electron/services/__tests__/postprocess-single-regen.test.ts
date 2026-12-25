@@ -1387,6 +1387,71 @@ describe('ADR-0017 #1422 已定稿章节单步重新生成', () => {
     await f.runSlot(notesSlot, '林岚走进北塔，握住青铜钥匙。', { refreshMode: true, modelId: 'model-b' })
     expect(readFrozenCharacterSnapshot(f.db, s1)?.factsLegacyUnbound).toBeUndefined()
     expect(SummaryRepository.listFinalizedContinuityBefore(2, f.db)[0]).toMatchObject({ sourceStatus: 'current' })
+
+    const fEmpty = createBookFixture()
+    const sEmpty = fEmpty.finalizeChapter(1)
+    const emptyNotesSlot: FinalizationGenerationSlot = { source: sEmpty, stepKey: 'chapter_notes' }
+    const emptyCardsSlot: FinalizationGenerationSlot = { source: sEmpty, stepKey: 'character_cards' }
+    await fEmpty.runSlot(emptyNotesSlot, '林岚走进北塔，握住青铜钥匙。')
+    await fEmpty.runSlot(emptyCardsSlot, JSON.stringify({ updates: [] }))
+    fEmpty.db.prepare('DELETE FROM character_identity_proposals WHERE proposal_id=?').run(`fcs:${sEmpty.finalizationId}`)
+    invalidateContinuityProjectionFrom(fEmpty.db, 1)
+    await fEmpty.runSlot(emptyNotesSlot, '林岚走进北塔，握住青铜钥匙。', { modelId: 'model-b' })
+    const storedEmptyFacts = JSON.parse(
+      String((fEmpty.db.prepare('SELECT continuity_facts FROM summary_snapshots_all WHERE draft_id=1').get() as { continuity_facts: string }).continuity_facts),
+    ) as Array<{ entities: string[]; characterRefs?: unknown[] }>
+    expect(storedEmptyFacts.some(fact => fact.entities.includes('林岚') && Array.isArray(fact.characterRefs) && fact.characterRefs.length === 0)).toBe(true)
+    expect(SummaryRepository.listFinalizedContinuityBefore(2, fEmpty.db)[0]).toMatchObject({ sourceStatus: 'legacy' })
+
+    const rosterEmpty = CharacterRosterRepository.read(fEmpty.db)
+    commitAuthorCharacterRoster(fEmpty.db, {
+      schemaVersion: CHARACTER_ROSTER_SCHEMA_VERSION,
+      intent: 'manual_edit',
+      operationId: 'rename-lan-legacy-empty-refs',
+      expectedRevision: rosterEmpty.revision,
+      expectedIdentityRevision: rosterEmpty.identityRevision!,
+      entries: rosterEmpty.entries.map(entry => entry.characterId === 'char-lan' ? { ...entry, name: '林昭' } : entry),
+    }, { projectId: 'project', epoch: 'epoch' }, () => {})
+
+    await fEmpty.runSlot(emptyCardsSlot, JSON.stringify({ updates: [] }), { refreshMode: true, modelId: 'model-b' })
+    expect(readFrozenCharacterSnapshot(fEmpty.db, sEmpty)?.factsLegacyUnbound).toBe(true)
+    expect(SummaryRepository.listFinalizedContinuityBefore(2, fEmpty.db)[0]).toMatchObject({ sourceStatus: 'legacy' })
+
+    invalidateContinuityProjectionFrom(fEmpty.db, 1)
+    await fEmpty.runSlot(emptyNotesSlot, '林岚走进北塔，握住青铜钥匙。', { modelId: 'model-c' })
+    expect(readFrozenCharacterSnapshot(fEmpty.db, sEmpty)?.factsLegacyUnbound).toBeUndefined()
+    expect(SummaryRepository.listFinalizedContinuityBefore(2, fEmpty.db)[0]).toMatchObject({ sourceStatus: 'current' })
+
+    const fPartial = createBookFixture()
+    const sPartial = fPartial.finalizeChapter(1)
+    const partialNotesSlot: FinalizationGenerationSlot = { source: sPartial, stepKey: 'chapter_notes' }
+    const partialCardsSlot: FinalizationGenerationSlot = { source: sPartial, stepKey: 'character_cards' }
+    await fPartial.runSlot(partialNotesSlot, '林岚走进北塔，握住青铜钥匙。')
+    await fPartial.runSlot(partialCardsSlot, JSON.stringify({ updates: [] }))
+    fPartial.db.prepare('DELETE FROM character_identity_proposals WHERE proposal_id=?').run(`fcs:${sPartial.finalizationId}`)
+    fPartial.db.prepare('UPDATE summary_snapshots_all SET continuity_facts=? WHERE draft_id=1').run(JSON.stringify([{
+      category: 'character-state',
+      entities: ['林岚', '沈砚'],
+      characterRefs: [{ characterId: 'char-shen', displayNameSnapshot: '沈砚' }],
+      statement: '林岚与沈砚曾在北塔碰面',
+      sourceChapter: 1,
+      evidence: '林岚走进北塔，握住青铜钥匙。',
+    }]))
+    expect(SummaryRepository.listFinalizedContinuityBefore(2, fPartial.db)[0]).toMatchObject({ sourceStatus: 'legacy' })
+
+    const rosterPartial = CharacterRosterRepository.read(fPartial.db)
+    commitAuthorCharacterRoster(fPartial.db, {
+      schemaVersion: CHARACTER_ROSTER_SCHEMA_VERSION,
+      intent: 'manual_edit',
+      operationId: 'rename-lan-legacy-partial-refs',
+      expectedRevision: rosterPartial.revision,
+      expectedIdentityRevision: rosterPartial.identityRevision!,
+      entries: rosterPartial.entries.map(entry => entry.characterId === 'char-lan' ? { ...entry, name: '林昭' } : entry),
+    }, { projectId: 'project', epoch: 'epoch' }, () => {})
+
+    await fPartial.runSlot(partialCardsSlot, JSON.stringify({ updates: [] }), { refreshMode: true, modelId: 'model-b' })
+    expect(readFrozenCharacterSnapshot(fPartial.db, sPartial)?.factsLegacyUnbound).toBe(true)
+    expect(SummaryRepository.listFinalizedContinuityBefore(2, fPartial.db)[0]).toMatchObject({ sourceStatus: 'legacy' })
   })
 
   it('末章作废留下失效 cs_provenance 时，重算早章不覆盖也不清空仍在生效的中间章权威状态；水位失效旧列归属不阻断前序章单步刷新', async () => {
