@@ -692,9 +692,55 @@ it('characters英文项目缺evidence修复消息为英文',async()=>{
  const repair=lastUserMessage(f.dispatch.mock.calls[1]![0])
  expect(repair).toContain('At least one update had no evidence object')
  expect(repair).toContain('instead of returning an empty list because evidence was missing')
+ expect(repair).toContain('only the other fields that actually changed')
  expect(repair).toContain('remove newCharacters')
  expect(repair).not.toContain('never join sentences across paragraphs or blank lines')
  expect(repair).not.toMatch(/[一-鿿]/)
+})
+
+it.each([undefined, 'en-US'] as const)('characters单步刷新模式缺evidence修复消息要求保留正文支持的全部动态状态栏（含与角色卡相同值）：%s', async writingLanguage => {
+ const f = fixture(undefined, { content: splitProse, writingLanguage })
+ const notesSlot: FinalizationGenerationSlot = { source: f.prepared.context.source, stepKey: 'chapter_notes' }
+ const slot: FinalizationGenerationSlot = { source: f.prepared.context.source, stepKey: 'character_cards' }
+ f.dispatch.mockImplementationOnce(async (_request, options) => {
+  options.onVisible({ kind: 'delta', text: '# Notes' })
+  return { finishReason: 'stop', usage: null }
+ })
+ const notesRun = f.owner.beginFinalizationGeneration({ slot: notesSlot, modelId: 'synthetic' })
+ const notesExec = await f.owner.executeFinalizationGeneration({ handle: notesRun.view.handle })
+ f.owner.commitFinalizationGeneration({ handle: notesRun.view.handle, artifact: f.artifactOf(notesExec) })
+
+ f.dispatch.mockImplementationOnce(async (_request, options) => {
+  options.onVisible({ kind: 'delta', text: '{"updates":[]}' })
+  return { finishReason: 'stop', usage: null }
+ })
+ const base = f.owner.beginFinalizationGeneration({ slot, modelId: 'synthetic' })
+ const baseExec = await f.owner.executeFinalizationGeneration({ handle: base.view.handle })
+ f.owner.commitFinalizationGeneration({ handle: base.view.handle, artifact: f.artifactOf(baseExec) })
+
+ for (const reply of [templateShaped, single]) {
+  f.dispatch.mockImplementationOnce(async (_request, options) => {
+   const value = reply(f.characterId)
+   options.onVisible({ kind: 'delta', text: typeof value === 'string' ? value : JSON.stringify(value) })
+   return { finishReason: 'stop', usage: null }
+  })
+ }
+ const refresh = f.owner.beginFinalizationGeneration({ slot, modelId: 'synthetic', refreshMode: true })
+ const refreshExec = await f.owner.executeFinalizationGeneration({ handle: refresh.view.handle })
+ const repair = lastUserMessage(f.dispatch.mock.calls[3]![0])
+ if (writingLanguage === 'en-US') {
+  expect(repair).toContain('At least one update had no evidence object')
+  expect(repair).toContain('all dynamic state fields supported by this chapter')
+  expect(repair).toContain('even when a value matches the existing character card')
+  expect(repair).not.toContain('only the other fields that actually changed')
+  expect(repair).not.toMatch(/[一-鿿]/)
+ } else {
+  expect(repair).toContain('上一份回答的更新项缺少 evidence')
+  expect(repair).toContain('本章正文支持的全部动态状态栏')
+  expect(repair).toContain('与现有角色卡相同时也要保留')
+  expect(repair).not.toContain('其余只保留实际变化的字段')
+ }
+ expect(f.owner.commitFinalizationGeneration({ handle: refresh.view.handle, artifact: f.artifactOf(refreshExec) })).toMatchObject({ success: true, applied: 1 })
 })
 
 it('characters缺evidence三次仍封顶拒写',async()=>{

@@ -24,6 +24,8 @@ import type { ModelProfile } from '../../../src/shared/ipc-channels'
 import type { GenerationRunServiceDependencies } from '../generation-run-service'
 import type { MainGenerationExecuteReceipt } from '../../../src/services/generation/generation-runtime'
 import type { FinalizationGenerationSlot } from '../../../src/shared/finalization-generation'
+import { canRegenerateFinalizationStep } from '../../../src/shared/finalization-generation'
+import { describeFinalizationRefreshError } from '../../../src/shared/finalization-step-error'
 import type { FinalizedSourceIdentity } from '../../../src/shared/finalized-continuity'
 
 vi.mock('../../database', async importOriginal => ({ ...await importOriginal<typeof import('../../database')>(), getProjectDb: vi.fn() }))
@@ -970,5 +972,351 @@ describe('ADR-0017 #1422 已定稿章节单步重新生成', () => {
       stepKey: 'chapter_notes',
       chapterNotes: '水位推进后正常修复第一章要点：林岚走进北塔。',
     })
+  })
+
+  it('无账本历史定稿章首次单步刷新失败或取消后保持可重试，且提交冲突只读推断 CONTINUITY_GENERATION_STALE 与 FINALIZED_CHARACTER_FIELD_CONFLICT', async () => {
+    const f = createBookFixture()
+    const s1 = f.finalizeChapter(1)
+    SummaryRepository.saveFinalizedContinuity({
+      draftId: s1.draftId,
+      chapterNumber: 1,
+      source: s1,
+      chapterNotes: '升级前旧章要点：林岚走进北塔。',
+      facts: [{
+        category: 'plot',
+        entities: ['林岚'],
+        characterRefs: [{ characterId: 'char-lan', displayNameSnapshot: '林岚' }],
+        statement: '林岚走进北塔',
+        sourceChapter: 1,
+        evidence: '林岚走进北塔，握住青铜钥匙。',
+      }],
+      projectionGeneration: 0,
+    }, f.db)
+
+    const notesSlot: FinalizationGenerationSlot = { source: s1, stepKey: 'chapter_notes' }
+    const cardsSlot: FinalizationGenerationSlot = { source: s1, stepKey: 'character_cards' }
+    expect(f.owner.readFinalizationGeneration({ slot: notesSlot })).toBeNull()
+    expect(canRegenerateFinalizationStep(null, true)).toBe(true)
+
+    f.setReply(() => { throw new Error('GENERATION_PROVIDER_AUTH_FAILED') })
+    const firstFailedNotes = f.owner.beginFinalizationGeneration({ slot: notesSlot, modelId: 'model-b', refreshMode: true })
+    const failedExec = await f.owner.executeFinalizationGeneration({ handle: firstFailedNotes.view.handle })
+    expect(failedExec.outcome.status).toBe('incomplete')
+
+    const afterFailedNotes = f.owner.readFinalizationGeneration({ slot: notesSlot })
+    expect(afterFailedNotes?.effect).toBeUndefined()
+    expect(afterFailedNotes?.context.refreshMode).toBe(true)
+    expect(afterFailedNotes?.latestRefresh).toMatchObject({ state: 'failed', failureCode: 'GENERATION_PROVIDER_AUTH_FAILED' })
+    expect(canRegenerateFinalizationStep(afterFailedNotes, true)).toBe(true)
+
+    const firstCancelledCards = f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'model-b', refreshMode: true })
+    f.owner.cancelFinalizationGeneration({ handle: firstCancelledCards.view.handle })
+    const afterCancelledCards = f.owner.readFinalizationGeneration({ slot: cardsSlot })
+    expect(afterCancelledCards?.effect).toBeUndefined()
+    expect(afterCancelledCards?.context.refreshMode).toBe(true)
+    expect(afterCancelledCards?.latestRefresh).toMatchObject({ state: 'cancelled' })
+    expect(canRegenerateFinalizationStep(afterCancelledCards, true)).toBe(true)
+
+    const retriedCards = await f.runSlot(cardsSlot, JSON.stringify({
+      updates: [{
+        characterId: 'char-lan',
+        currentState: { location: '北塔一层', recentEvents: '走进北塔' },
+        evidence: evidenceOf(CHAPTER_PROSE[1], '林岚走进北塔，握住青铜钥匙。'),
+      }],
+    }), { refreshMode: true, modelId: 'model-b', retryRunId: firstCancelledCards.view.handle.runId })
+    expect(retriedCards.effect).toMatchObject({ stepKey: 'character_cards', applied: 2 })
+
+    f.setReply(() => JSON.stringify({
+      updates: [{
+        characterId: 'char-lan',
+        currentState: { location: '北塔二层', recentEvents: '继续登塔' },
+        evidence: evidenceOf(CHAPTER_PROSE[1], '林岚走进北塔，握住青铜钥匙。'),
+      }],
+    }))
+    const conflictRun = f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'model-b', refreshMode: true })
+    const conflictExec = await f.owner.executeFinalizationGeneration({ handle: conflictRun.view.handle })
+    f.db.prepare('UPDATE characters SET cs_location=? WHERE character_id=?').run('并发篡改地点', 'char-lan')
+    expect(() => f.owner.commitFinalizationGeneration({
+      handle: conflictRun.view.handle,
+      artifact: f.artifactOf(conflictExec),
+    })).toThrow('FINALIZED_CHARACTER_FIELD_CONFLICT')
+    expect(f.owner.readFinalizationGeneration({ slot: cardsSlot })?.latestRefresh).toMatchObject({
+      state: 'failed',
+      failureCode: 'FINALIZED_CHARACTER_FIELD_CONFLICT',
+    })
+
+    f.db.prepare('UPDATE characters SET cs_location=? WHERE character_id=?').run('北塔一层', 'char-lan')
+    const staleRun = f.owner.beginFinalizationGeneration({
+      slot: cardsSlot,
+      modelId: 'model-b',
+      refreshMode: true,
+      retryRunId: conflictRun.view.handle.runId,
+    })
+    const staleExec = await f.owner.executeFinalizationGeneration({ handle: staleRun.view.handle })
+    f.db.prepare('UPDATE summary_snapshots_all SET projection_generation = 9 WHERE draft_id = 1').run()
+    f.db.prepare("UPDATE continuity_projection_meta SET generation = 9 WHERE id = 'main'").run()
+    expect(() => f.owner.commitFinalizationGeneration({
+      handle: staleRun.view.handle,
+      artifact: f.artifactOf(staleExec),
+    })).toThrow(/GENERATION_FINALIZATION_IDENTITY_CHANGED|CONTINUITY_GENERATION_STALE/)
+    expect(f.owner.readFinalizationGeneration({ slot: cardsSlot })?.latestRefresh).toMatchObject({
+      state: 'failed',
+      failureCode: 'CONTINUITY_GENERATION_STALE',
+    })
+    invalidateContinuityProjectionFrom(f.db, 1)
+    expect(f.owner.readFinalizationGeneration({ slot: cardsSlot })?.latestRefresh).toMatchObject({
+      state: 'failed',
+      failureCode: 'CONTINUITY_GENERATION_STALE',
+    })
+    expect(describeFinalizationRefreshError('CONTINUITY_GENERATION_STALE', (zh: string) => zh)).toContain('章节剧情要点')
+  })
+
+  it('factsCharacterIds 与无 fcs 历史章快照补写：拦截在册角色空 characterRefs，新角色复用普通名词无论旧事实有无 characterRefs 均不误降级，无 fcs 旧章单刷与改名续刷保持 current', async () => {
+    const f = createBookFixture()
+    const s1 = f.finalizeChapter(1)
+    const notesSlot: FinalizationGenerationSlot = { source: s1, stepKey: 'chapter_notes' }
+    const cardsSlot: FinalizationGenerationSlot = { source: s1, stepKey: 'character_cards' }
+
+    await f.runSlot(notesSlot, '林岚走进北塔，握住青铜钥匙。沈砚站在石阶下守望。')
+    await f.runSlot(cardsSlot, JSON.stringify({ updates: [] }))
+
+    f.db.prepare('UPDATE summary_snapshots_all SET continuity_facts=? WHERE draft_id=1').run(JSON.stringify([{
+      category: 'character-state',
+      entities: ['林岚'],
+      characterRefs: [],
+      statement: '林岚已身亡',
+      sourceChapter: 1,
+      evidence: '林岚走进北塔，握住青铜钥匙。',
+    }]))
+    expect(SummaryRepository.listFinalizedContinuityBefore(2, f.db)[0]).toMatchObject({ sourceStatus: 'legacy' })
+
+    f.db.prepare('UPDATE summary_snapshots_all SET continuity_facts=? WHERE draft_id=1').run(JSON.stringify([
+      {
+        category: 'plot',
+        entities: ['北塔石门'],
+        statement: '北塔石门紧闭',
+        sourceChapter: 1,
+        evidence: '林岚走进北塔，握住青铜钥匙。',
+      },
+      {
+        category: 'plot',
+        entities: ['沈砚', '北塔石门'],
+        characterRefs: [{ characterId: 'char-shen', displayNameSnapshot: '沈砚' }],
+        statement: '沈砚守在北塔石门外',
+        sourceChapter: 1,
+        evidence: '沈砚站在石阶下守望。',
+      },
+    ]))
+    expect(SummaryRepository.listFinalizedContinuityBefore(2, f.db)[0]).toMatchObject({ sourceStatus: 'current' })
+
+    const rosterBeforeDoor = CharacterRosterRepository.read(f.db)
+    commitAuthorCharacterRoster(f.db, {
+      schemaVersion: CHARACTER_ROSTER_SCHEMA_VERSION,
+      intent: 'manual_edit',
+      operationId: 'add-door-and-qin-and-zhou',
+      expectedRevision: rosterBeforeDoor.revision,
+      expectedIdentityRevision: rosterBeforeDoor.identityRevision!,
+      entries: [
+        ...rosterBeforeDoor.entries,
+        {
+          characterId: 'draft:55555555-5555-4555-8555-555555555555',
+          name: '北塔石门',
+          role: 'minor',
+          gender: '', age: '', appearance: '', personality: '', background: '', abilities: '', motivation: '', arc: '', notes: '',
+          relationships: [],
+        },
+        {
+          characterId: 'draft:66666666-6666-4666-8666-666666666666',
+          name: '秦川',
+          role: 'supporting',
+          gender: '', age: '', appearance: '', personality: '', background: '', abilities: '', motivation: '', arc: '', notes: '',
+          relationships: [],
+        },
+      ],
+    }, { projectId: 'project', epoch: 'epoch' }, () => {})
+
+    await f.runSlot(cardsSlot, JSON.stringify({ updates: [] }), { refreshMode: true, modelId: 'model-b' })
+    expect(readFrozenCharacterSnapshot(f.db, s1)?.factsCharacterIds).toEqual(['char-lan', 'char-shen'])
+    expect(SummaryRepository.listFinalizedContinuityBefore(2, f.db)[0]).toMatchObject({ sourceStatus: 'current' })
+
+    const s2 = f.finalizeChapter(2)
+    const notesSlot2: FinalizationGenerationSlot = { source: s2, stepKey: 'chapter_notes' }
+    const cardsSlot2: FinalizationGenerationSlot = { source: s2, stepKey: 'character_cards' }
+    await f.runSlot(notesSlot2, '林岚登上中庭。沈砚离开石阶前往西廊。')
+    await f.runSlot(cardsSlot2, JSON.stringify({ updates: [] }))
+
+    const qinId = (CharacterRosterRepository.read(f.db).entries.find(e => e.name === '秦川')!).characterId!
+    f.db.prepare('UPDATE summary_snapshots_all SET continuity_facts=? WHERE draft_id=2').run(JSON.stringify([{
+      category: 'plot',
+      entities: ['林岚', '秦川'],
+      characterRefs: [
+        { characterId: 'char-lan', displayNameSnapshot: '林岚' },
+        { characterId: qinId, displayNameSnapshot: '秦川' },
+      ],
+      statement: '林岚与秦川先后经过中庭',
+      sourceChapter: 2,
+      evidence: '林岚登上中庭，收起青铜钥匙。',
+    }]))
+    f.db.prepare('DELETE FROM character_identity_proposals WHERE proposal_id=?').run(`fcs:${s2.finalizationId}`)
+
+    const rosterBeforeRetireAndRename = CharacterRosterRepository.read(f.db)
+    commitAuthorCharacterRoster(f.db, {
+      schemaVersion: CHARACTER_ROSTER_SCHEMA_VERSION,
+      intent: 'manual_edit',
+      operationId: 'retire-qin-and-rename-lan',
+      expectedRevision: rosterBeforeRetireAndRename.revision,
+      expectedIdentityRevision: rosterBeforeRetireAndRename.identityRevision!,
+      entries: rosterBeforeRetireAndRename.entries
+        .filter(entry => entry.characterId !== qinId)
+        .map(entry => entry.characterId === 'char-lan' ? { ...entry, name: '林青' } : entry),
+    }, { projectId: 'project', epoch: 'epoch' }, () => {})
+
+    await f.runSlot(cardsSlot2, JSON.stringify({ updates: [] }), { refreshMode: true, modelId: 'model-b' })
+    expect(readFrozenCharacterSnapshot(f.db, s2)?.preservedCharacterRefs).toEqual(expect.arrayContaining([
+      { characterId: 'char-lan', displayNameSnapshot: '林岚' },
+      { characterId: qinId, displayNameSnapshot: '秦川' },
+    ]))
+    expect(readFrozenCharacterSnapshot(f.db, s2)?.factsCharacterIds).toBeUndefined()
+    expect(SummaryRepository.listFinalizedContinuityBefore(3, f.db).find(item => item.chapterNumber === 2)).toMatchObject({
+      sourceStatus: 'current',
+    })
+
+    const s3 = f.finalizeChapter(3)
+    const notesSlot3: FinalizationGenerationSlot = { source: s3, stepKey: 'chapter_notes' }
+    const cardsSlot3: FinalizationGenerationSlot = { source: s3, stepKey: 'character_cards' }
+    await f.runSlot(notesSlot3, '塔顶群山。')
+    await f.runSlot(cardsSlot3, JSON.stringify({ updates: [] }))
+    f.db.prepare('DELETE FROM character_identity_proposals WHERE proposal_id=?').run(`fcs:${s3.finalizationId}`)
+    expect(SummaryRepository.listFinalizedContinuityBefore(4, f.db).find(item => item.chapterNumber === 3)).toMatchObject({
+      sourceStatus: 'legacy',
+    })
+
+    const rosterForCh3 = CharacterRosterRepository.read(f.db)
+    commitAuthorCharacterRoster(f.db, {
+      schemaVersion: CHARACTER_ROSTER_SCHEMA_VERSION,
+      intent: 'manual_edit',
+      operationId: 'add-guqing',
+      expectedRevision: rosterForCh3.revision,
+      expectedIdentityRevision: rosterForCh3.identityRevision!,
+      entries: [
+        ...rosterForCh3.entries,
+        {
+          characterId: 'draft:77777777-7777-4777-8777-777777777777',
+          name: '顾青',
+          role: 'supporting',
+          gender: '', age: '', appearance: '', personality: '', background: '', abilities: '', motivation: '', arc: '', notes: '',
+          relationships: [],
+        },
+      ],
+    }, { projectId: 'project', epoch: 'epoch' }, () => {})
+
+    await f.runSlot(notesSlot3, '顾青在塔顶等候多时。', { refreshMode: true, modelId: 'model-b' })
+    expect(SummaryRepository.listFinalizedContinuityBefore(4, f.db).find(item => item.chapterNumber === 3)).toMatchObject({
+      sourceStatus: 'current',
+    })
+
+    const rosterRenameGu = CharacterRosterRepository.read(f.db)
+    commitAuthorCharacterRoster(f.db, {
+      schemaVersion: CHARACTER_ROSTER_SCHEMA_VERSION,
+      intent: 'manual_edit',
+      operationId: 'rename-guqing',
+      expectedRevision: rosterRenameGu.revision,
+      expectedIdentityRevision: rosterRenameGu.identityRevision!,
+      entries: rosterRenameGu.entries.map(entry => entry.name === '顾青' ? { ...entry, name: '顾长青' } : entry),
+    }, { projectId: 'project', epoch: 'epoch' }, () => {})
+
+    await f.runSlot(cardsSlot3, JSON.stringify({ updates: [] }), { refreshMode: true, modelId: 'model-b' })
+    expect(SummaryRepository.listFinalizedContinuityBefore(4, f.db).find(item => item.chapterNumber === 3)).toMatchObject({
+      sourceStatus: 'current',
+    })
+  })
+
+  it('末章作废留下失效 cs_provenance 时，重算早章不覆盖也不清空仍在生效的中间章权威状态；水位失效旧列归属不阻断前序章单步刷新', async () => {
+    const f = createBookFixture()
+    const s1 = f.finalizeChapter(1)
+    const s2 = f.finalizeChapter(2)
+    const s3 = f.finalizeChapter(3)
+
+    await f.runSlot({ source: s1, stepKey: 'chapter_notes' }, '林岚走进北塔。')
+    await f.runSlot({ source: s1, stepKey: 'character_cards' }, JSON.stringify({
+      updates: [{
+        characterId: 'char-lan',
+        currentState: { location: '北塔', recentEvents: '第1章进北塔' },
+        evidence: evidenceOf(CHAPTER_PROSE[1], '林岚走进北塔，握住青铜钥匙。'),
+      }],
+    }))
+    await f.runSlot({ source: s2, stepKey: 'chapter_notes' }, '林岚登上中庭。')
+    await f.runSlot({ source: s2, stepKey: 'character_cards' }, JSON.stringify({
+      updates: [{
+        characterId: 'char-lan',
+        currentState: { location: '中庭', keyItems: '青铜钥匙', recentEvents: '第2章登中庭' },
+        evidence: evidenceOf(CHAPTER_PROSE[2], '林岚登上中庭，收起青铜钥匙。'),
+      }],
+    }))
+    await f.runSlot({ source: s3, stepKey: 'chapter_notes' }, '林岚抵达塔顶。')
+    await f.runSlot({ source: s3, stepKey: 'character_cards' }, JSON.stringify({
+      updates: [{
+        characterId: 'char-lan',
+        currentState: { location: '塔顶', recentEvents: '第3章抵达塔顶' },
+        evidence: evidenceOf(CHAPTER_PROSE[3], '林岚抵达塔顶，俯瞰群山。'),
+      }],
+    }))
+
+    f.db.prepare("UPDATE drafts_all SET status='archived' WHERE id=3").run()
+
+    await f.runSlot({ source: s1, stepKey: 'character_cards' }, JSON.stringify({
+      updates: [{
+        characterId: 'char-lan',
+        currentState: { location: '北塔一层', recentEvents: '第1章重算' },
+        evidence: evidenceOf(CHAPTER_PROSE[1], '林岚走进北塔，握住青铜钥匙。'),
+      }],
+    }), { refreshMode: true, modelId: 'model-b' })
+
+    expect(f.db.prepare('SELECT cs_location FROM characters WHERE character_id=?').pluck().get('char-lan')).not.toBe('北塔一层')
+    const currentStates = latestNodesBefore(SummaryRepository.readContinuityNodesForWriting(['char-lan'], f.db), 4).states
+    expect(currentStates.find(node => node.aspect === 'location')?.value).toBe('中庭')
+    const beforeCh2States = latestNodesBefore(SummaryRepository.readContinuityNodesForWriting(['char-lan'], f.db), 2).states
+    expect(beforeCh2States.find(node => node.aspect === 'location')?.value).toBe('北塔一层')
+
+    const corruptProv = JSON.parse(f.db.prepare('SELECT cs_provenance FROM characters WHERE character_id=?').pluck().get('char-lan') as string) as Record<string, unknown>
+    corruptProv.location = {
+      kind: 'derived',
+      source: s1,
+      revision: 5,
+      sourceOrder: { continuityEpoch: 'project:0', chapterNumber: 1, authoritativeFinalizationRevision: 1 },
+    }
+    f.db.prepare('UPDATE characters SET cs_location=?, cs_provenance=? WHERE character_id=?')
+      .run('北塔一层', JSON.stringify(corruptProv), 'char-lan')
+
+    await f.runSlot({ source: s1, stepKey: 'character_cards' }, JSON.stringify({ updates: [] }), {
+      refreshMode: true,
+      modelId: 'model-b',
+    })
+    expect(f.db.prepare('SELECT cs_location FROM characters WHERE character_id=?').pluck().get('char-lan')).toBe('中庭')
+
+    f.db.prepare("UPDATE drafts_all SET status='finalized' WHERE id=3").run()
+    f.db.prepare('UPDATE summary_snapshots_all SET projection_generation=0 WHERE draft_id=3').run()
+    f.db.prepare("UPDATE continuity_projection_meta SET generation=2, stale_from_chapter=3 WHERE id='main'").run()
+    const provWithInvalidatedHigherEpoch = JSON.parse(
+      f.db.prepare('SELECT cs_provenance FROM characters WHERE character_id=?').pluck().get('char-lan') as string,
+    ) as Record<string, unknown>
+    provWithInvalidatedHigherEpoch.keyItems = {
+      kind: 'derived',
+      source: s3,
+      revision: 6,
+      sourceOrder: { continuityEpoch: 'project:1', chapterNumber: 3, authoritativeFinalizationRevision: 1 },
+    }
+    f.db.prepare('UPDATE characters SET cs_key_items=?, cs_provenance=? WHERE character_id=?')
+      .run('作废塔顶旧物', JSON.stringify(provWithInvalidatedHigherEpoch), 'char-lan')
+
+    const refreshedCh2 = await f.runSlot({ source: s2, stepKey: 'character_cards' }, JSON.stringify({
+      updates: [{
+        characterId: 'char-lan',
+        currentState: { location: '中庭西侧', keyItems: '中庭青铜钥匙', recentEvents: '第2章重刷' },
+        evidence: evidenceOf(CHAPTER_PROSE[2], '林岚登上中庭，收起青铜钥匙。'),
+      }],
+    }), { refreshMode: true, modelId: 'model-b' })
+    expect(refreshedCh2.effect).toMatchObject({ stepKey: 'character_cards', applied: 3 })
+    expect(f.db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get('char-lan')).toBe('中庭青铜钥匙')
   })
 })

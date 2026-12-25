@@ -10,7 +10,6 @@ import type {
   PendingFinalizedCharacterStateCandidateSummary,
   FinalizedCharacterStateResponse,
   FinalizedCharacterStateCommitReceipt,
-  FinalizedContinuityFact,
   FinalizedRelationCandidate,
   FinalizedRelationChange,
   FinalizedRelationDecisionRequest,
@@ -855,11 +854,11 @@ export class SummaryRepository {
               .map(character => [character.character_id, character.name]),
           )
           const nonRetiredFrozen = frozen?.characters.filter(character => activeNames.has(character.characterId)) ?? []
-          const entityRequiresRef = (fact: FinalizedContinuityFact, entity: string) =>
-            fact.characterRefs === undefined
-              ? nonRetiredFrozen.some(character => character.displayNameSnapshot === entity)
-              : fact.characterRefs.some(ref => ref.displayNameSnapshot === entity)
-          if (!frozen || facts.some(fact => fact.entities.some(entity => entityRequiresRef(fact, entity)
+          const factsIdSet = frozen?.factsCharacterIds ? new Set(frozen.factsCharacterIds) : undefined
+          const factsRoster = nonRetiredFrozen.filter(character => !factsIdSet || factsIdSet.has(character.characterId))
+          const entityRequiresRef = (entity: string) =>
+            factsRoster.some(character => character.displayNameSnapshot === entity)
+          if (!frozen || facts.some(fact => fact.entities.some(entity => entityRequiresRef(entity)
             && !fact.characterRefs?.some(ref => ref.displayNameSnapshot === entity)))
             || candidates.some(candidate => !candidate.characterId)) identityStatus = 'legacy'
           else {
@@ -873,7 +872,7 @@ export class SummaryRepository {
             const validFactRef = (characterId: string, displayName: string) =>
               boundFrozen(characterId, displayName) || boundPreserved(characterId, displayName)
             if (facts.some(fact => fact.characterRefs?.some(ref => !validFactRef(ref.characterId, ref.displayNameSnapshot)) || fact.entities.some(entity => {
-              if (!entityRequiresRef(fact, entity)) return false
+              if (!entityRequiresRef(entity)) return false
               const refs = fact.characterRefs?.filter(ref => ref.displayNameSnapshot === entity) ?? []
               return refs.length !== 1 || !validFactRef(refs[0]!.characterId, entity)
             })) || candidates.some(candidate => !boundFrozen(candidate.characterId!, candidate.characterName))) identityStatus = 'stale'

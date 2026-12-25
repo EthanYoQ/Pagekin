@@ -27,7 +27,12 @@ import {
 import { inNonceChain, runIndexOf } from '../repositories/generation-run-index'
 import { refreshCharacterStateProjection } from '../repositories/character-roster-repository'
 import { finalizationSlotClick, finalizationSlotKey, readFinalizationGenerationContext, finalizationNotesBaseline } from './finalization-generation-source'
-import { isFinalizedProposalOutdated, readFinalizedNotesStatus } from '../repositories/finalized-character-state-helpers'
+import {
+  activeCharacterRow,
+  isFinalizedProposalOutdated,
+  readFinalizedNotesStatus,
+  stateSnapshot,
+} from '../repositories/finalized-character-state-helpers'
 import { SummaryRepository } from '../repositories/summary-repository'
 import { BlueprintRepository } from '../repositories/blueprint-repository'
 import { parseDependencies } from '../repositories/draft-repository'
@@ -221,6 +226,46 @@ export class FinalizationGeneration {
     if (!failureCode && context.slot.stepKey === 'chapter_notes'
       && !isDeepStrictEqual(finalizationNotesBaseline(this.db, context.slot), context.notesBaseline)) {
       failureCode = 'GENERATION_FINALIZATION_NOTES_CHANGED'
+    }
+    if (!failureCode && context.slot.stepKey === 'character_cards') {
+      const notesStatus = readFinalizedNotesStatus(this.db, context.slot.source.draftId)
+      if (notesStatus.kind === 'stale'
+        || (notesStatus.kind === 'current' && notesStatus.row.projectionGeneration !== context.identity.projectionGeneration)) {
+        failureCode = 'CONTINUITY_GENERATION_STALE'
+      } else if (attemptCount > 0) {
+        const hasFieldConflict = ignoreFailureSync(
+          `Failed to inspect character field conflict for run ${run.runId}`,
+          () => {
+            const parsedUpdates = receipt?.result?.finishReason === 'stop' && receipt.artifact?.text
+              ? parseFinalizedCharacterStateResponse(receipt.artifact.text, context.identity).updates
+              : []
+            const updatedByChar = new Map(parsedUpdates.map(item => [item.characterId, item]))
+            return context.identity.characters.some(character => {
+              const row = activeCharacterRow(this.db, character.characterId)
+              if (!row) return false
+              const update = updatedByChar.get(character.characterId)
+              return character.fields.some(base => {
+                const actual = stateSnapshot(row, base.field, context.identity)
+                const changed = actual.revision !== base.revision
+                  || actual.valueHash !== base.valueHash
+                  || !isDeepStrictEqual(actual.provenance, base.provenance)
+                if (!changed) return false
+                const baseOwnedBySelf = base.provenance.kind === 'derived'
+                  && base.provenance.source.finalizationId === context.slot.source.finalizationId
+                const actualOwnedBySelf = actual.provenance.kind === 'derived'
+                  && actual.provenance.source.finalizationId === context.slot.source.finalizationId
+                if (baseOwnedBySelf || actualOwnedBySelf) return true
+                if (!update || !Object.hasOwn(update.currentState, base.field)) return false
+                if (actual.provenance.kind === 'author' && actual.provenance.chapterNumber >= context.slot.source.chapterNumber) return false
+                if (actual.provenance.kind === 'legacy' && actual.value !== '') return false
+                if (actual.provenance.kind === 'derived' && actual.provenance.source.chapterNumber > context.slot.source.chapterNumber) return false
+                return true
+              })
+            })
+          },
+        ) ?? false
+        if (hasFieldConflict) failureCode = 'FINALIZED_CHARACTER_FIELD_CONFLICT'
+      }
     }
     if (!failureCode && !current) failureCode = 'GENERATION_SOURCE_CHANGED'
     if (!failureCode && attemptCount === 0) failureCode = POST_PROCESS_INTERRUPTED

@@ -1604,7 +1604,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         ?? outcomeOf(volatileReceipts.get(attempt.attemptId) ?? repository.receipt(attempt.attemptId), { purpose: attempt.purpose })
       const failureOf = (text: string) => characterContractFailure(text, context.identity)
       const repairTask = (invalidText: string | undefined, ordinal: number | string, error?: Error): GenerationTask =>
-        buildFinalizationRepairTask(initialTask, context.writingLanguage, invalidText, ordinal, error)
+        buildFinalizationRepairTask(initialTask, context.writingLanguage, invalidText, ordinal, error, context.refreshMode === true)
       const assertRootIdle = () => {
         const budget = repository.budget(run.rootActionId)
         if (budget.blockedCode) throw new Error(budget.blockedCode)

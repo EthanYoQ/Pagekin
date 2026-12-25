@@ -728,7 +728,13 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
           onRetryFailed={() => void draft.repairFinalize()}
           onRetryPublication={() => void draft.retryManuscriptPublication()}
           onRetryRefresh={(stepKey, retryRunId) => void draft.regeneratePostProcess(stepKey, retryRunId)}
-          onCancelRefresh={stepKey => draft.cancelPostProcessRegeneration(stepKey)}
+          onCancelRefresh={stepKey => {
+            const recovered = regenState.recoveries[stepKey]?.latestRefresh
+            void draft.cancelPostProcessRegeneration(stepKey, {
+              recoveredHandle: recovered?.state === 'running' ? recovered.view.handle : undefined,
+              onCancelled: regenState.reload,
+            })
+          }}
         />
       )}
       {draft.mergeData && (

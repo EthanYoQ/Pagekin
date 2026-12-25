@@ -48,7 +48,10 @@ export function canRegenerateFinalizationStep(
   stepOk: boolean | undefined,
 ): boolean {
   if (recovery === undefined) return false
-  return recovery === null ? Boolean(stepOk) : Boolean(recovery.effect)
+  if (recovery === null || (recovery.context.refreshMode === true && !recovery.effect)) {
+    return Boolean(stepOk)
+  }
+  return Boolean(recovery.effect)
 }
 export interface FinalizationGenerationChannels {
   'finalization-generation:read': { args: [{ slot: FinalizationGenerationSlot }]; return: FinalizationGenerationRecovery | null }

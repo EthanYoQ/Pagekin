@@ -361,4 +361,137 @@ describe('已定稿章节单步重新生成菜单与叠加态展示', () => {
     await act(async () => page.getByRole('button', { name: '取消' }).click())
     expect(cancelWorkflow).toHaveBeenCalledWith('active-cards-regen')
   })
+
+  it('无账本旧章首次刷新失败后菜单保持可用且点击重试通过守卫；恢复态运行中刷新可点击取消并通过 IPC 收口，忽略异租约残留 activeRuns', async () => {
+    const finalized = backend.addDraft({ status: 'finalized', chapterNumber: 3 })
+    backend.state.postProcess = {
+      steps: [
+        { stepKey: 'kb_import', label: '导入知识库', ok: true },
+        { stepKey: 'chapter_notes', label: '章节剧情要点', ok: true },
+        { stepKey: 'character_cards', label: '角色状态更新', ok: true },
+      ],
+    }
+    const source = {
+      draftId: finalized.id,
+      finalizationId: `finalization-${finalized.id}`,
+      chapterNumber: 3,
+      contentHash: 'c'.repeat(64),
+    }
+    const notesSlot: FinalizationGenerationSlot = { source, stepKey: 'chapter_notes' }
+    const cardsSlot: FinalizationGenerationSlot = { source, stepKey: 'character_cards' }
+    const notesPendingView = {
+      handle: { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'root-legacy-notes-1', runId: 'legacy-failed-notes-run' },
+      status: 'failed' as const,
+      operation: 'finalized-chapter-notes' as const,
+      nonReplayable: true,
+      ledger: {} as never,
+      artifacts: [],
+    }
+    const notesPendingContext = {
+      slot: notesSlot,
+      identity: {} as never,
+      chapterTitle: BLUEPRINT.title,
+      chapterEntities: [],
+      writingLanguage: 'zh-CN' as const,
+      template: {} as never,
+      notesBaseline: { blueprint: { exists: true, notes: '' }, continuityHash: 'd'.repeat(64) },
+      refreshMode: true as const,
+    }
+    backend.state.finalizationRecoveries.set('chapter_notes', {
+      attemptCount: 1,
+      view: notesPendingView,
+      modelId: 'glm',
+      context: notesPendingContext,
+      sourceStatus: 'current',
+      latestRefresh: {
+        attemptCount: 1,
+        view: notesPendingView,
+        modelId: 'glm',
+        context: notesPendingContext,
+        sourceStatus: 'current',
+        state: 'failed',
+        failureCode: 'GENERATION_PROVIDER_AUTH_FAILED',
+      },
+    })
+
+    const cardsRunningView = {
+      handle: { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'root-recovered-cards', runId: 'recovered-running-cards-run' },
+      status: 'running' as const,
+      operation: 'finalized-character-state' as const,
+      nonReplayable: false,
+      ledger: {} as never,
+      artifacts: [],
+    }
+    const cardsContext = {
+      slot: cardsSlot,
+      identity: {} as never,
+      chapterTitle: BLUEPRINT.title,
+      chapterEntities: [],
+      writingLanguage: 'zh-CN' as const,
+      template: {} as never,
+      notesBaseline: { blueprint: { exists: true, notes: '' }, continuityHash: 'd'.repeat(64) },
+      refreshMode: true as const,
+    }
+    backend.state.finalizationRecoveries.set('character_cards', {
+      attemptCount: 1,
+      view: cardsRunningView,
+      modelId: 'glm',
+      context: cardsContext,
+      sourceStatus: 'current',
+      latestRefresh: {
+        attemptCount: 1,
+        view: cardsRunningView,
+        modelId: 'glm',
+        context: cardsContext,
+        sourceStatus: 'current',
+        state: 'running',
+      },
+    })
+
+    useWorkflowStore.setState({
+      activeRuns: [{
+        id: 'stale-lease-notes-run',
+        projectPath: SESSION.projectPath,
+        projectSession: { ...SESSION, leaseId: 'other-stale-lease' },
+        writingLanguage: 'zh-CN',
+        uiLocale: 'zh-CN',
+        type: 'post_process',
+        title: '旧会话残留刷新',
+        status: 'running',
+        steps: [],
+        currentStepIndex: 0,
+        createdAt: '',
+        postProcessRegeneration: { chapterNumber: 3, stepKey: 'chapter_notes' },
+      }],
+    })
+
+    await mount()
+    await openDraft(finalized.id)
+
+    await expect.element(page.getByText(/API Key 无效或没余额/)).toBeVisible()
+    await expect.element(page.getByText(/正在重新生成… · 已保留原有结果/)).toBeVisible()
+
+    await act(async () => page.getByRole('button', { name: '更多操作' }).click())
+    const regenNotesMenu = page.getByRole('menuitem', { name: '重新生成章节剧情要点…' })
+    await expect.element(regenNotesMenu).toBeVisible()
+    expect((regenNotesMenu.element() as HTMLButtonElement).disabled).toBe(false)
+    await act(async () => page.getByRole('button', { name: '更多操作' }).click())
+
+    await act(async () => page.getByRole('button', { name: '取消' }).click())
+    await vi.waitFor(() => expect(backend.writes('finalization-generation:cancel')).toEqual([
+      [{ handle: cardsRunningView.handle }, SESSION],
+    ]))
+    await expect.element(page.getByText(/已取消重新生成 · 已保留原有结果/)).toBeVisible()
+
+    const retryButtons = page.getByRole('button', { name: '重试' })
+    await act(async () => retryButtons.first().click())
+    await vi.waitFor(() => expect(workflows.createRegeneratePostProcessWorkflow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        chapterNumber: 3,
+        stepKey: 'chapter_notes',
+        retryRunId: 'legacy-failed-notes-run',
+      }),
+      SESSION,
+    ))
+  })
 })

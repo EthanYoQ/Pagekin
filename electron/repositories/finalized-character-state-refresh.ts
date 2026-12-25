@@ -72,12 +72,16 @@ import {
 } from './finalized-character-state-helpers'
 
 export function writeFrozenCharacterSnapshot(db: BetterSqlite3.Database, snapshot: FinalizedCharacterSnapshot): void {
+  const factsCharacterIds = snapshot.factsCharacterIds !== undefined
+    ? [...new Set(snapshot.factsCharacterIds.filter((id): id is string => typeof id === 'string' && Boolean(id.trim())).map(id => id.trim()))]
+    : undefined
   const normalized: FinalizedCharacterSnapshot = {
     kind: FINALIZED_CHARACTER_SNAPSHOT_KIND,
     source: structuredClone(snapshot.source),
     identityRevision: snapshot.identityRevision,
     characters: structuredClone(snapshot.characters),
     ...(snapshot.preservedCharacterRefs?.length ? { preservedCharacterRefs: structuredClone(snapshot.preservedCharacterRefs) } : {}),
+    ...(factsCharacterIds !== undefined ? { factsCharacterIds } : {}),
   }
   const raw = JSON.stringify(normalized)
   const proposalId = `fcs:${snapshot.source.finalizationId}`
@@ -105,7 +109,6 @@ export function dedupeCharacterRefs(refs: readonly FinalizedCharacterReference[]
 function fallbackFromRemainingNodes(
   db: BetterSqlite3.Database,
   projectId: string,
-  chapterNumber: number,
   nextRevision: number,
   defaultGeneration: number,
   fieldNodes: readonly CharacterStateNode[],
@@ -115,7 +118,9 @@ function fallbackFromRemainingNodes(
   snapshotProvenance: CharacterFieldSnapshot['provenance']
   sourceOrder?: DerivedSourceOrder
 } {
-  const candidates = fieldNodes.filter(node => node.provenance.kind !== 'derived' || node.effectiveChapter < chapterNumber)
+  const candidates = fieldNodes.filter(node =>
+    node.provenance.kind !== 'derived' || isAuthoritativeSource(db, node.provenance.source),
+  )
   let winner: CharacterStateNode | undefined
   for (const node of candidates) {
     if (!winner || supersedesNode(node, winner)) winner = node
@@ -318,18 +323,39 @@ export function refreshFinalizedContinuityInDb(
         })) throw new Error('FINALIZED_CHARACTER_IDENTITY_REQUIRED')
       }
 
+      const factsCharacterIds = activeCharacters.map(character => character.characterId)
       if (frozen) {
         const nextPreserved = dedupeCharacterRefs(
           normalized.flatMap(fact => fact.characterRefs ?? []).filter(ref =>
             !matchesFrozenUnique(ref.characterId, ref.displayNameSnapshot),
           ),
         )
-        if (nextPreserved.length > 0 || frozen.preservedCharacterRefs !== undefined) {
-          writeFrozenCharacterSnapshot(db, {
-            ...frozen,
-            ...(nextPreserved.length ? { preservedCharacterRefs: nextPreserved } : { preservedCharacterRefs: undefined }),
-          })
-        }
+        writeFrozenCharacterSnapshot(db, {
+          ...frozen,
+          factsCharacterIds,
+          ...(nextPreserved.length ? { preservedCharacterRefs: nextPreserved } : { preservedCharacterRefs: undefined }),
+        })
+      } else {
+        const identityRevision = db.prepare("SELECT revision FROM character_identity_meta WHERE id='main'").pluck().get() as number
+        const characters = activeCharacters.map(character => ({
+          characterId: character.characterId,
+          displayNameSnapshot: character.displayNameSnapshot,
+          aliases: (db.prepare('SELECT DISTINCT name FROM character_aliases WHERE character_id=? AND valid_from<=? AND (valid_through IS NULL OR valid_through>=?) ORDER BY name')
+            .all(character.characterId, identityRevision, identityRevision) as { name: string }[]).map(alias => alias.name),
+        }))
+        const nextPreserved = dedupeCharacterRefs(
+          normalized.flatMap(fact => fact.characterRefs ?? []).filter(ref =>
+            !matchesActiveUnique(ref.characterId, ref.displayNameSnapshot),
+          ),
+        )
+        writeFrozenCharacterSnapshot(db, {
+          kind: FINALIZED_CHARACTER_SNAPSHOT_KIND,
+          source: snapshot.source,
+          identityRevision,
+          characters,
+          ...(nextPreserved.length ? { preservedCharacterRefs: nextPreserved } : {}),
+          factsCharacterIds,
+        })
       }
     }
 
@@ -410,22 +436,47 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
         && nextCharacters.filter(character => character.displayNameSnapshot === displayName).length === 1
       const rawFacts = db.prepare('SELECT continuity_facts FROM summary_snapshots WHERE id=?').pluck().get(notesRow.id) as string | undefined
       const existingFacts = rawFacts ? parseFacts(rawFacts, context.source.chapterNumber) : []
-      const previouslyAllowed = new Set(
-        [...(previousFrozen?.characters ?? []), ...(previousFrozen?.preservedCharacterRefs ?? [])]
-          .map(ref => `${ref.characterId}\0${ref.displayNameSnapshot}`),
-      )
-      const nextPreserved = dedupeCharacterRefs(
-        existingFacts.flatMap(fact => fact.characterRefs ?? []).filter(ref =>
-          previouslyAllowed.has(`${ref.characterId}\0${ref.displayNameSnapshot}`)
-          && !matchesNextUnique(ref.characterId, ref.displayNameSnapshot),
-        ),
-      )
+      const existingRefs = existingFacts.flatMap(fact => fact.characterRefs ?? [])
+      let nextPreserved: FinalizedCharacterReference[]
+      if (previousFrozen) {
+        const previouslyAllowed = new Set(
+          [...previousFrozen.characters, ...(previousFrozen.preservedCharacterRefs ?? [])]
+            .map(ref => `${ref.characterId}\0${ref.displayNameSnapshot}`),
+        )
+        nextPreserved = dedupeCharacterRefs(
+          existingRefs.filter(ref =>
+            previouslyAllowed.has(`${ref.characterId}\0${ref.displayNameSnapshot}`)
+            && !matchesNextUnique(ref.characterId, ref.displayNameSnapshot),
+          ),
+        )
+      } else {
+        const knownCharacterIds = new Set(
+          db.prepare('SELECT character_id FROM characters').pluck().all() as string[],
+        )
+        const idsByDisplayName = new Map<string, Set<string>>()
+        for (const ref of existingRefs) {
+          const set = idsByDisplayName.get(ref.displayNameSnapshot) ?? new Set<string>()
+          set.add(ref.characterId)
+          idsByDisplayName.set(ref.displayNameSnapshot, set)
+        }
+        nextPreserved = dedupeCharacterRefs(
+          existingRefs.filter(ref =>
+            knownCharacterIds.has(ref.characterId)
+            && idsByDisplayName.get(ref.displayNameSnapshot)?.size === 1
+            && !matchesNextUnique(ref.characterId, ref.displayNameSnapshot),
+          ),
+        )
+      }
+      const factsCharacterIds = previousFrozen
+        ? (previousFrozen.factsCharacterIds ?? previousFrozen.characters.map(character => character.characterId))
+        : undefined
       writeFrozenCharacterSnapshot(db, {
         kind: FINALIZED_CHARACTER_SNAPSHOT_KIND,
         source: context.source,
         identityRevision: current.identityRevision,
         characters: nextCharacters,
         ...(nextPreserved.length ? { preservedCharacterRefs: nextPreserved } : {}),
+        ...(factsCharacterIds !== undefined ? { factsCharacterIds } : {}),
       })
     }
 
@@ -455,6 +506,7 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
       let columnsChanged = false
 
       for (const field of CHARACTER_STATE_TEXT_FIELDS) {
+        const fieldNodes = nodes.filter(node => node.aspect === field)
         const base = captured.fields.find(item => item.field === field)
         const actual = currentCharacter.fields.find(item => item.field === field)!
         if (!base || base.valueHash !== sha256(base.value)) throw new Error('FINALIZED_CHARACTER_CONTEXT_CHANGED')
@@ -470,10 +522,16 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
             trust,
           )
         const ownerAuthoritative = ownerDraftAuthoritative && ownerGenerationCurrent
-        const ownedByLaterAuthoritativeDerived = actual.provenance.kind === 'derived'
+        const ownedByLaterAuthoritativeDerived = (
+          actual.provenance.kind === 'derived'
           && !ownedBySelf
           && ownerAuthoritative
           && actual.provenance.source.chapterNumber > chapterNumber
+        ) || fieldNodes.some(node =>
+          node.provenance.kind === 'derived'
+          && node.effectiveChapter > chapterNumber
+          && isAuthoritativeSource(db, node.provenance.source),
+        )
 
         const hasUpdateValue = update !== undefined && Object.hasOwn(update.currentState, field)
         if (!hasUpdateValue) {
@@ -481,9 +539,8 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
             if (actual.revision !== base.revision || actual.valueHash !== base.valueHash || !isDeepStrictEqual(actual.provenance, base.provenance)) {
               throw new Error('FINALIZED_CHARACTER_FIELD_CONFLICT')
             }
-            const fieldNodes = nodes.filter(node => node.aspect === field)
             const fallback = fallbackFromRemainingNodes(
-              db, context.projectId, chapterNumber, actual.revision + 1, context.projectionGeneration, fieldNodes,
+              db, context.projectId, actual.revision + 1, context.projectionGeneration, fieldNodes,
             )
             nextValues[field] = fallback.value
             nextProvenance[field] = fallback.provenance
@@ -494,7 +551,6 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
         }
 
         const value = update!.currentState[field]!
-        const fieldNodes = nodes.filter(node => node.aspect === field)
         const authoredChapterNodes = fieldNodes.filter(node =>
           node.provenance.kind === 'author'
           || node.provenance.kind === 'adopted'
@@ -527,7 +583,7 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
               throw new Error('FINALIZED_CHARACTER_FIELD_CONFLICT')
             }
             const fallback = fallbackFromRemainingNodes(
-              db, context.projectId, chapterNumber, actual.revision + 1, context.projectionGeneration, fieldNodes,
+              db, context.projectId, actual.revision + 1, context.projectionGeneration, fieldNodes,
             )
             nextValues[field] = fallback.value
             nextProvenance[field] = fallback.provenance
@@ -596,7 +652,7 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
             context.projectId,
             prevOrder.continuityEpoch,
             current.sourceOrder.continuityEpoch,
-            { originProjectId, ownerDraftAuthoritative },
+            { originProjectId, ownerDraftAuthoritative: ownerAuthoritative },
           )
           if (
             !validEpoch

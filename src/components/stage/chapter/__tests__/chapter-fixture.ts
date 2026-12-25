@@ -238,6 +238,27 @@ export function createChapterBackend() {
         const { slot } = args[0] as { slot: FinalizationGenerationSlot }
         return state.finalizationRecoveries.get(slot.stepKey) ?? null
       }
+      case 'finalization-generation:cancel': {
+        const { handle } = args[0] as { handle: { runId: string } }
+        for (const [stepKey, recovery] of state.finalizationRecoveries.entries()) {
+          if (recovery?.latestRefresh?.view.handle.runId === handle.runId) {
+            const cancelledView = { ...recovery.latestRefresh.view, status: 'cancelled' as const }
+            const { failureCode: _drop, ...refreshBase } = recovery.latestRefresh as typeof recovery.latestRefresh & { failureCode?: unknown }
+            void _drop
+            state.finalizationRecoveries.set(stepKey, {
+              ...recovery,
+              ...(recovery.view.handle.runId === handle.runId ? { view: cancelledView } : {}),
+              latestRefresh: {
+                ...refreshBase,
+                view: cancelledView,
+                state: 'cancelled',
+              },
+            })
+            return cancelledView
+          }
+        }
+        return { handle, status: 'cancelled', operation: 'finalized-character-state', nonReplayable: true, ledger: {}, artifacts: [] }
+      }
       case 'db:continuity-list-before': return []
       case 'fs:read-json': return { success: false }
       case 'fs:write-json': return { success: true }

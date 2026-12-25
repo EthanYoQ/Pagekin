@@ -40,10 +40,12 @@ export function usePostProcessRegenerationState(options: {
 
   const activeByStep = useMemo(() => {
     const projectPath = project?.path
+    const currentSession = captureProjectSession(project)
     const map: Partial<Record<RegenerableFinalizationStepKey, { runId: string; cancelling: boolean }>> = {}
     if (!projectPath) return map
     for (const run of activeRuns) {
       if (!sameProjectPathKey(run.projectPath, projectPath)) continue
+      if (currentSession && run.projectSession && !sameProjectSessionContext(currentSession, run.projectSession)) continue
       if (run.postProcessRegeneration?.chapterNumber !== chapterNumber) continue
       map[run.postProcessRegeneration.stepKey] = {
         runId: run.id,
@@ -51,7 +53,7 @@ export function usePostProcessRegenerationState(options: {
       }
     }
     return map
-  }, [activeRuns, chapterNumber, project?.path])
+  }, [activeRuns, chapterNumber, project])
 
   const activeSignature = `${activeByStep.chapter_notes?.runId ?? ''}:${activeByStep.chapter_notes?.cancelling ?? ''}|${activeByStep.character_cards?.runId ?? ''}:${activeByStep.character_cards?.cancelling ?? ''}`
 
@@ -125,7 +127,7 @@ export function usePostProcessRegenerationState(options: {
       const latestRefresh = current.recoveries[stepKey]?.latestRefresh
       if (!latestRefresh) continue
       if (latestRefresh.state === 'running') {
-        result[stepKey] = { state: 'running' }
+        result[stepKey] = { state: 'running', runId: latestRefresh.view.handle.runId }
       } else if (latestRefresh.state === 'cancelled') {
         result[stepKey] = { state: 'cancelled', retryRunId: latestRefresh.view.handle.runId }
       } else {
