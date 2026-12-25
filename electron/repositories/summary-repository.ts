@@ -82,6 +82,7 @@ import {
   commitRefreshedFinalizedCharacterStatesInDb,
   readActiveFinalizedCharacterContextFromDb,
   refreshFinalizedContinuityInDb,
+  writeFrozenCharacterSnapshot,
 } from './finalized-character-state-refresh'
 import type { ProjectEpoch } from '../../src/shared/source-ref'
 import { RECEIPTED_DRAFT_STATUS_SQL } from '../../src/shared/draft-status'
@@ -665,8 +666,9 @@ export class SummaryRepository {
 
     db.transaction(() => {
       const snapshot = assertContinuitySourceAndEvidence(db, input, normalized)
+      let identities: FinalizedCharacterSnapshot | null = null
       if (hasCharacterIdentitySchema(db)) {
-        const identities = readFrozenCharacterSnapshot(db, snapshot.source)
+        identities = readFrozenCharacterSnapshot(db, snapshot.source)
         for (const fact of normalized) {
           if (fact.characterRefs?.some(ref => !identities?.characters.some(character => character.characterId === ref.characterId
             && character.displayNameSnapshot === ref.displayNameSnapshot))) throw new Error('FINALIZED_CHARACTER_IDENTITY_REQUIRED')
@@ -679,42 +681,24 @@ export class SummaryRepository {
           })) throw new Error('FINALIZED_CHARACTER_IDENTITY_REQUIRED')
         }
       }
-      const generation = (db.prepare(`
-        SELECT generation FROM continuity_projection_meta WHERE id = 'main'
-      `).get() as { generation: number }).generation
-      if (input.projectionGeneration !== generation) {
-        throw new Error('CONTINUITY_GENERATION_STALE')
+      const generation = (db.prepare("SELECT generation FROM continuity_projection_meta WHERE id = 'main'").get() as { generation: number }).generation
+      if (input.projectionGeneration !== generation) throw new Error('CONTINUITY_GENERATION_STALE')
+      if (identities && (identities.factsCharacters !== undefined || identities.preservedCharacterRefs !== undefined)) {
+        writeFrozenCharacterSnapshot(db, { ...identities, preservedCharacterRefs: undefined, factsCharacters: undefined })
       }
       const updated = db.prepare(`
         UPDATE summary_snapshots_all
         SET chapter_number = ?, chapter_notes = ?, continuity_facts = ?,
-            source_finalization_id = ?, source_content_hash = ?, projection_generation = ?,
-            created_at = datetime('now')
+            source_finalization_id = ?, source_content_hash = ?, projection_generation = ?, created_at = datetime('now')
         WHERE draft_id = ?
-      `).run(
-        input.chapterNumber,
-        chapterNotes,
-        factsJson,
-        input.source.finalizationId,
-        input.source.contentHash,
-        input.projectionGeneration,
-        input.draftId,
-      )
+      `).run(input.chapterNumber, chapterNotes, factsJson, input.source.finalizationId, input.source.contentHash, input.projectionGeneration, input.draftId)
       if (updated.changes === 0) {
         db.prepare(`
           INSERT INTO summary_snapshots_all (
             draft_id, chapter_number, chapter_notes, continuity_facts,
             source_finalization_id, source_content_hash, projection_generation
           ) VALUES (?, ?, ?, ?, ?, ?, ?)
-        `).run(
-          input.draftId,
-          input.chapterNumber,
-          chapterNotes,
-          factsJson,
-          input.source.finalizationId,
-          input.source.contentHash,
-          input.projectionGeneration,
-        )
+        `).run(input.draftId, input.chapterNumber, chapterNotes, factsJson, input.source.finalizationId, input.source.contentHash, input.projectionGeneration)
       }
     })()
   }

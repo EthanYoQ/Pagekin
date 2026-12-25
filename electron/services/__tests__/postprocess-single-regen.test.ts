@@ -1296,6 +1296,59 @@ describe('ADR-0017 #1422 已定稿章节单步重新生成', () => {
     expect(SummaryRepository.listFinalizedContinuityBefore(2, f2.db)[0]).toMatchObject({ sourceStatus: 'current' })
   })
 
+  it('水位失效后普通修复 saveFinalizedContinuity 清除单步刷新遗留的 factsCharacters 与 preservedCharacterRefs，不把刚修复的章节降级为 legacy', async () => {
+    const f = createBookFixture()
+    const s1 = f.finalizeChapter(1)
+    const s2 = f.finalizeChapter(2)
+    await f.runSlot({ source: s1, stepKey: 'chapter_notes' }, '林岚走进北塔，握住青铜钥匙。')
+    await f.runSlot({ source: s1, stepKey: 'character_cards' }, JSON.stringify({ updates: [] }))
+    await f.runSlot({ source: s2, stepKey: 'chapter_notes' }, '林岚登上中庭，收起青铜钥匙。')
+    await f.runSlot({ source: s2, stepKey: 'character_cards' }, JSON.stringify({ updates: [] }))
+    expect(SummaryRepository.listFinalizedContinuityBefore(3, f.db).find(item => item.chapterNumber === 2)).toMatchObject({
+      sourceStatus: 'current',
+    })
+
+    const roster = CharacterRosterRepository.read(f.db)
+    commitAuthorCharacterRoster(f.db, {
+      schemaVersion: CHARACTER_ROSTER_SCHEMA_VERSION,
+      intent: 'manual_edit',
+      operationId: 'rename-lan-for-watermark-repair',
+      expectedRevision: roster.revision,
+      expectedIdentityRevision: roster.identityRevision!,
+      entries: roster.entries.map(entry => entry.characterId === 'char-lan' ? { ...entry, name: '林昭' } : entry),
+    }, { projectId: 'project', epoch: 'epoch' }, () => {})
+
+    await f.runSlot({ source: s2, stepKey: 'character_cards' }, JSON.stringify({ updates: [] }), {
+      refreshMode: true,
+      modelId: 'model-b',
+    })
+    expect(readFrozenCharacterSnapshot(f.db, s2)?.factsCharacters).toEqual([
+      { characterId: 'char-lan', displayNameSnapshot: '林岚' },
+      { characterId: 'char-shen', displayNameSnapshot: '沈砚' },
+    ])
+    expect(readFrozenCharacterSnapshot(f.db, s2)?.preservedCharacterRefs).toEqual([
+      { characterId: 'char-lan', displayNameSnapshot: '林岚' },
+    ])
+    expect(SummaryRepository.listFinalizedContinuityBefore(3, f.db).find(item => item.chapterNumber === 2)).toMatchObject({
+      sourceStatus: 'current',
+    })
+
+    invalidateContinuityProjectionFrom(f.db, 2)
+    expect(SummaryRepository.listFinalizedContinuityBefore(3, f.db).find(item => item.chapterNumber === 2)).toMatchObject({
+      sourceStatus: 'stale',
+    })
+
+    await f.runSlot({ source: s2, stepKey: 'chapter_notes' }, '林岚登上中庭，收起青铜钥匙。', {
+      modelId: 'model-b',
+    })
+    expect(SummaryRepository.listFinalizedContinuityBefore(3, f.db).find(item => item.chapterNumber === 2)).toMatchObject({
+      sourceStatus: 'current',
+    })
+    const repairedFrozen = readFrozenCharacterSnapshot(f.db, s2)
+    expect(repairedFrozen?.factsCharacters).toBeUndefined()
+    expect(repairedFrozen?.preservedCharacterRefs).toBeUndefined()
+  })
+
   it('末章作废留下失效 cs_provenance 时，重算早章不覆盖也不清空仍在生效的中间章权威状态；水位失效旧列归属不阻断前序章单步刷新', async () => {
     const f = createBookFixture()
     const s1 = f.finalizeChapter(1)
