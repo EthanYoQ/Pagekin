@@ -12,6 +12,8 @@ import { authorError, catalogNote } from '../i18n/app-errors'
 import { authorOwned, note, type AuthorError, type AuthorNote } from '../shared/failure'
 
 import { readPostProcessStatus, getChapterFinalizeScope, getFailedStepLabels } from './workflows/workflow-utils'
+import { canRegenerateFinalizationStep } from '../shared/finalization-generation'
+import type { RegenerableFinalizationStepKey } from '../shared/finalization-step-error'
 
 export interface GuardResult {
   ok: boolean
@@ -278,4 +280,87 @@ export async function guardRepairPostProcess(
       { chapterNumber },
     ),
   }
+}
+
+export async function guardRegeneratePostProcess(
+  chapterNumber: number,
+  stepKey: RegenerableFinalizationStepKey,
+  expectedProjectPath?: string,
+  expectedProjectSession?: ProjectSessionContext,
+): Promise<GuardResult> {
+  const captured = captureGuardProject(expectedProjectPath, expectedProjectSession)
+  if (!captured) {
+    return { ok: false, note: catalogNote('error.openOrCreateProjectFirst') }
+  }
+  const { projectPath, projectSession } = captured
+  const finalizedDraft = await ipc.invokeWithProjectSession(
+    projectSession,
+    'db:draft-get-finalized',
+    chapterNumber,
+    projectPath,
+  )
+  if (!finalizedDraft) {
+    return {
+      ok: false,
+      note: note(
+        '第 {chapterNumber} 章尚未定稿，无法重新生成。',
+        'Chapter {chapterNumber} is not finalized yet, so this step cannot be regenerated.',
+        '第{chapterNumber}章はまだ定稿していないため、再生成できません。',
+        { chapterNumber },
+      ),
+    }
+  }
+  const sourceRead = await ipc.invokeWithProjectSession(
+    projectSession,
+    'db:continuity-read-source',
+    finalizedDraft.id,
+    projectPath,
+  )
+  if (sourceRead.status !== 'valid') {
+    return {
+      ok: false,
+      note: note(
+        '本章缺少定稿来源收据，请重开修改后再定稿。',
+        'This chapter has no valid finalization receipt. Reopen and finalize it first.',
+        'この章には有効な定稿記録がありません。開き直して定稿してください。',
+      ),
+    }
+  }
+  const { source } = sourceRead.snapshot
+  const [status, notesRecovery, cardsRecovery] = await Promise.all([
+    readPostProcessStatus(projectPath, getChapterFinalizeScope(chapterNumber), projectSession),
+    ipc.invokeWithProjectSession(projectSession, 'finalization-generation:read', {
+      slot: { source, stepKey: 'chapter_notes' },
+    }),
+    stepKey === 'character_cards'
+      ? ipc.invokeWithProjectSession(projectSession, 'finalization-generation:read', {
+          slot: { source, stepKey: 'character_cards' },
+        })
+      : Promise.resolve(null),
+  ])
+  const notesReady = canRegenerateFinalizationStep(notesRecovery, status?.steps.chapter_notes?.ok)
+  if (!notesReady) {
+    return {
+      ok: false,
+      note: note(
+        '请先在定稿后处理卡片完成「章节剧情要点」。',
+        'Finish Chapter plot notes in After finalization first.',
+        '先に「定稿後処理」で「章のプロット要点」を完了してください。',
+      ),
+    }
+  }
+  if (stepKey === 'character_cards') {
+    const cardsReady = canRegenerateFinalizationStep(cardsRecovery, status?.steps.character_cards?.ok)
+    if (!cardsReady) {
+      return {
+        ok: false,
+        note: note(
+          '请先在定稿后处理卡片完成「角色状态更新」。',
+          'Finish Update character state in After finalization first.',
+          '先に「定稿後処理」で「キャラクターの状態を更新」を完了してください。',
+        ),
+      }
+    }
+  }
+  return { ok: true }
 }

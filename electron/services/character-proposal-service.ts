@@ -66,7 +66,7 @@ export class CharacterProposalService {
       throw new Error('CHARACTER_PROPOSAL_SOURCE_CHANGED')
     }
   }
-  private readEnvelopeWithContext(proposalBatchId: string): { envelope: Envelope; finalizedContext: FinalizedCharacterContext | null } {
+  private readEnvelopeWithContext(proposalBatchId: string, requireCurrentFinalizedSource = true): { envelope: Envelope; finalizedContext: FinalizedCharacterContext | null } {
     const row = this.db.prepare('SELECT source_key,source_hash,raw_value FROM character_identity_proposals WHERE proposal_id=?').get(proposalBatchId) as { source_key: string; source_hash: string; raw_value: string } | undefined
     if (!row || row.source_key !== `character-proposal-v1:${this.projectId}` || textHash(row.raw_value) !== row.source_hash) throw new Error('CHARACTER_PROPOSAL_RECEIPT_INVALID')
     let envelope: Envelope
@@ -86,7 +86,7 @@ export class CharacterProposalService {
         && currentProof.provenance && isDeepStrictEqual({ ...envelope.proof, provenance: currentProof.provenance }, currentProof)) envelope.proof = currentProof
       else throw new Error('CHARACTER_PROPOSAL_SOURCE_CHANGED')
     }
-    const finalizedContext = this.assertFinalizedSourceCurrent(envelope)
+    const finalizedContext = requireCurrentFinalizedSource ? this.assertFinalizedSourceCurrent(envelope) : null
     if (envelope.batch.status === 'approved') {
       const receipt = this.db.prepare('SELECT receipt_json FROM character_identity_approvals WHERE operation_id=?').get(envelope.batch.approvalOperationId) as { receipt_json: string } | undefined
       const adoptionRevision = receipt && JSON.parse(receipt.receipt_json).revision as number | undefined
@@ -166,6 +166,29 @@ export class CharacterProposalService {
       }
       return { ...structuredClone(item), resolution }
     })
+  }
+  readSealed(proposalBatchId: string): CharacterProposalBatch {
+    return structuredClone(this.readEnvelopeWithContext(proposalBatchId, false).envelope.batch)
+  }
+  cancelPendingFinalizedForSource(finalizationId: string): boolean {
+    const rows = this.db.prepare('SELECT proposal_id,source_hash,raw_value FROM character_identity_proposals WHERE source_key=? ORDER BY proposal_id')
+      .all(`character-proposal-v1:${this.projectId}`) as { proposal_id: string; source_hash: string; raw_value: string }[]
+    let cancelled = false
+    for (const row of rows) {
+      if (textHash(row.raw_value) !== row.source_hash) throw new Error('CHARACTER_PROPOSAL_RECEIPT_INVALID')
+      let envelope: Envelope
+      try { envelope = JSON.parse(row.raw_value) as Envelope } catch { throw new Error('CHARACTER_PROPOSAL_RECEIPT_INVALID') }
+      if (!envelope || envelope.version !== 1 || envelope.projectId !== this.projectId || !envelope.batch || envelope.batch.proposalBatchId !== row.proposal_id)
+        throw new Error('CHARACTER_PROPOSAL_RECEIPT_INVALID')
+      if (envelope.batch.source?.kind !== 'finalized-generation' || envelope.batch.status !== 'pending-approval') continue
+      const provenance = envelope.proof?.provenance
+      const source = provenance && 'source' in provenance ? provenance.source : undefined
+      if (source?.sourceId !== finalizationId) continue
+      envelope.batch = { ...envelope.batch, status: 'cancelled' }
+      this.write(envelope)
+      cancelled = true
+    }
+    return cancelled
   }
   read(proposalBatchId: string): CharacterProposalBatch {
     return this.db.transaction(() => {
@@ -454,8 +477,9 @@ export class CharacterProposalService {
           .get(authorRequest.approval.operationId) as { payload_hash: string; receipt_json: string }
         envelope.authorEditProof = { payloadHash: authorReceipt.payload_hash, receiptHash: textHash(authorReceipt.receipt_json) }
       }
+      let importStates = { applied: 0, skipped: 0 }
       if (batch.source.kind === 'import') {
-        applyImportProposalCharacterStates(this.db, {
+        importStates = applyImportProposalCharacterStates(this.db, {
           projectId: this.projectId,
           originProjectId: this.transferOrigin(),
           operationId: request.operationId,
@@ -464,8 +488,9 @@ export class CharacterProposalService {
           created: receipt.created,
         })
       }
+      let finalizedStates = { applied: 0, skipped: 0 }
       if (batch.source.kind === 'finalized-generation' && finalizedContext) {
-        applyFinalizedProposalCharacterStates(this.db, {
+        finalizedStates = applyFinalizedProposalCharacterStates(this.db, {
           projectId: this.projectId,
           originProjectId: this.transferOrigin(),
           operationId: request.operationId,
@@ -480,7 +505,9 @@ export class CharacterProposalService {
       const appliedGeneratedContent = Boolean(
         identityRequest.creations.length
         || identityRequest.changes.length
-        || identityRequest.relationships.length,
+        || identityRequest.relationships.length
+        || finalizedStates.applied > 0
+        || importStates.applied > 0,
       )
       envelope.batch = { ...batch, status: 'approved', revision: finalRevision, approvalOperationId: request.operationId }
       envelope.decision = structuredClone(decision); envelope.created = receipt.created; envelope.appliedGeneratedContent = appliedGeneratedContent

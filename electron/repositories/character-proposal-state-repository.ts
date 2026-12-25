@@ -13,6 +13,7 @@ import {
   buildFinalizedCharacterStateCandidate,
   evaluateFinalizedFieldPatch,
   hasUniqueFrozenDisplayName,
+  parseStoredCharacterStateProvenance,
   readFinalizedProposalNotesStatus,
   readFrozenCharacterSnapshot,
   stateSnapshot,
@@ -64,7 +65,7 @@ export interface ApplyImportProposalStatesInput {
 export function applyImportProposalCharacterStates(
   db: BetterSqlite3.Database,
   input: ApplyImportProposalStatesInput,
-): void {
+): { applied: number; skipped: number } {
   const { projectId, originProjectId, operationId, items, selections, created } = input
   const updatesByCharacter = new Map<string, {
     action: 'create' | 'map'
@@ -82,16 +83,18 @@ export function applyImportProposalCharacterStates(
     updatesByCharacter.set(characterId, existing)
   }
 
-  if (!updatesByCharacter.size) return
+  if (!updatesByCharacter.size) return { applied: 0, skipped: 0 }
   const hasMap = [...updatesByCharacter.values()].some(entry => entry.action === 'map')
   const projectedById = hasMap
     ? new Map(currentCharacterProjection(db, projectId, originProjectId).map(row => [String(row.character_id), row]))
     : null
+  let applied = 0
+  let skipped = 0
 
   for (const [characterId, { action, fields }] of updatesByCharacter) {
     const row = activeCharacterRow(db, characterId)
     if (!row) continue
-    const provenance = JSON.parse(String(row.cs_provenance || '{}')) as Record<string, { kind?: string; revision?: number; [key: string]: unknown }>
+    const provenance = parseStoredCharacterStateProvenance(String(row.cs_provenance || '{}'))
     const projectedRow = action === 'map' ? projectedById?.get(characterId) : undefined
     const projectedProvenance = projectedRow
       ? JSON.parse(String(projectedRow.cs_provenance || '{}')) as Record<string, { kind?: string }>
@@ -110,7 +113,10 @@ export function applyImportProposalCharacterStates(
         const hasAuthorCleared = nodes.some(node => node.aspect === field
           && (node.provenance.kind === 'author' || node.provenance.kind === 'adopted')
           && node.effectiveChapter > 0)
-        if (projectedValue.trim().length > 0 || hasTrustedDerived || isLegacyRaw || hasAuthorCleared) continue
+        if (projectedValue.trim().length > 0 || hasTrustedDerived || isLegacyRaw || hasAuthorCleared) {
+          skipped++
+          continue
+        }
       }
       const prevRevision = Number.isSafeInteger(provenance[field]?.revision) ? Number(provenance[field]!.revision) : 0
       if (!writeCharacterStateField(db, {
@@ -119,13 +125,19 @@ export function applyImportProposalCharacterStates(
         field,
         value: fields[field]!,
         origin: { kind: 'adopted', operationId, effectiveChapter: IMPORT_BASELINE_CHAPTER },
-      })) continue
+      })) {
+        skipped++
+        continue
+      }
       provenance[field] = { kind: 'author', chapterNumber: IMPORT_BASELINE_CHAPTER, revision: prevRevision + 1 }
+      applied++
       changed = true
     }
 
     if (changed) updateCharacterStateMeta(db, characterId, provenance, IMPORT_BASELINE_CHAPTER)
   }
+
+  return { applied, skipped }
 }
 
 export interface ApplyFinalizedProposalStatesInput {
@@ -180,7 +192,7 @@ export function applyFinalizedProposalCharacterStates(
     const characterRow = activeCharacterRow(db, characterId)
     if (!characterRow) continue
     const characterName = String(characterRow.name)
-    const provenance = JSON.parse(String(characterRow.cs_provenance || '{}')) as Record<string, unknown>
+    const provenance = parseStoredCharacterStateProvenance(String(characterRow.cs_provenance || '{}'))
     const nodes = filterCurrentContinuityNodes(db, readCharacterStateNodes(db, [characterId]))
     const chapterStart = latestNodesBefore(nodes, source.chapterNumber).states
     const uniqueFrozenCharacter = notesRow && frozen ? hasUniqueFrozenDisplayName(frozen, characterId) : null

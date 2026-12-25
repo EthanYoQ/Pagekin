@@ -1,8 +1,14 @@
 import type { LocalizedText } from '../../../i18n/core'
 import { useEffect, useRef } from 'react'
-import { RefreshCw } from 'lucide-react'
+import { OctagonAlert, RefreshCw, RotateCcw } from 'lucide-react'
+import { catalogNote, failureText, reasonOf } from '../../../i18n/app-errors'
 import { finalizationStepErrorMessage, getChapterFinalizeScope } from '../../../services/workflows/workflow-utils'
-import { planFinalizationRetry } from '../../../shared/finalization-step-error'
+import {
+  describeFinalizationRefreshError,
+  isRegenerableFinalizationStep,
+  planFinalizationRetry,
+  type RegenerableFinalizationStepKey,
+} from '../../../shared/finalization-step-error'
 import { postProcessStepName } from '../../../shared/run-step-names'
 import type { ErrorDisplayLocale } from '../../../i18n/types'
 import { activeInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
@@ -10,8 +16,9 @@ import { useStageStore } from '../../../stores/navigation/stage-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { useWorkflowStore } from '../../../stores/workflow-store'
 import { Button } from '../../ui/Button'
-import { usePostProcessStatus } from '../../ui/use-post-process-status'
+import { usePostProcessStatus, type PostProcessStatusSnapshot } from '../../ui/use-post-process-status'
 import { isChapterFinalizing } from './chapter-lifecycle'
+import { usePostProcessRegenerationState, type StepRefreshOverlay } from './use-post-process-regeneration'
 
 function stepDetail(presentation: 'success' | 'pending' | 'failed' | 'retired', error: string | undefined, text: LocalizedText, locale: ErrorDisplayLocale): string {
   if (presentation === 'success') return text('完成', 'Done', '完了')
@@ -20,20 +27,142 @@ function stepDetail(presentation: 'success' | 'pending' | 'failed' | 'retired', 
   return error ? finalizationStepErrorMessage(locale, error, text) : text('失败', 'Failed', '失敗')
 }
 
-export default function PostProcessSteps({ chapterNumber, publication, busy, onRetryStep, onRetryFailed, onRetryPublication }: {
+function refreshFailureDetail(failureCode: string | null, text: LocalizedText, locale: ErrorDisplayLocale): string {
+  if (!failureCode) {
+    return text(
+      '重新生成未完成，已保留原有结果。',
+      'Regeneration did not finish; existing result kept.',
+      '再生成を完了できませんでした。元の結果は保持されています。',
+    )
+  }
+  const rawReason = describeFinalizationRefreshError(failureCode, text)
+    ?? failureText(locale, reasonOf(failureCode) ?? { note: catalogNote('error.unregisteredCode') })
+  const reason = /[。！？；.!?;]$/u.test(rawReason)
+    ? rawReason
+    : text(`${rawReason}。`, `${rawReason}.`, `${rawReason}。`)
+  return text(
+    `重新生成未完成：${reason}已保留原有结果。`,
+    `Regeneration did not finish: ${reason} Existing result kept.`,
+    `再生成を完了できませんでした：${reason}元の結果は保持されています。`,
+  )
+}
+
+function StepRefreshBar({
+  refresh,
+  locked,
+  text,
+  locale,
+  onRetryRefresh,
+  onCancelRefresh,
+}: {
+  refresh: StepRefreshOverlay & { stepKey: RegenerableFinalizationStepKey }
+  locked: boolean
+  text: LocalizedText
+  locale: ErrorDisplayLocale
+  onRetryRefresh?: (stepKey: RegenerableFinalizationStepKey, retryRunId?: string) => void
+  onCancelRefresh?: (stepKey: RegenerableFinalizationStepKey) => void
+}) {
+  return (
+    <div className="stage-ch-post-refresh" data-refresh-state={refresh.state}>
+      {refresh.state === 'running' ? (
+        <>
+          <RefreshCw size={13} strokeWidth={1.75} className="stage-ch-post-spin" aria-hidden />
+          <span className="stage-ch-post-refresh-text">
+            {refresh.cancelling
+              ? text('正在取消重新生成… · 已保留原有结果', 'Cancelling regeneration… · Existing result kept', '再生成をキャンセル中…・元の結果は保持されています')
+              : text('正在重新生成… · 已保留原有结果', 'Regenerating… · Existing result kept', '再生成中…・元の結果は保持されています')}
+          </span>
+          {refresh.runId && onCancelRefresh && (
+            <Button
+              variant="text"
+              size="sm"
+              disabled={Boolean(refresh.cancelling)}
+              onClick={() => onCancelRefresh(refresh.stepKey)}
+            >
+              {text('取消', 'Cancel', 'キャンセル')}
+            </Button>
+          )}
+        </>
+      ) : refresh.state === 'cancelled' ? (
+        <>
+          <RotateCcw size={13} strokeWidth={1.75} className="stage-ch-post-refresh-icon" aria-hidden />
+          <span className="stage-ch-post-refresh-text">
+            {text('已取消重新生成 · 已保留原有结果', 'Regeneration cancelled · Existing result kept', '再生成をキャンセルしました・元の結果は保持されています')}
+          </span>
+          {onRetryRefresh && (
+            <Button
+              variant="text"
+              size="sm"
+              disabled={locked}
+              onClick={() => onRetryRefresh(refresh.stepKey, refresh.retryRunId)}
+            >
+              {text('重试', 'Retry', '再試行')}
+            </Button>
+          )}
+        </>
+      ) : (
+        <>
+          <OctagonAlert size={13} strokeWidth={1.75} className="stage-ch-post-refresh-icon" aria-hidden />
+          <span className="stage-ch-post-refresh-text">
+            {refreshFailureDetail(refresh.failureCode, text, locale)}
+          </span>
+          {onRetryRefresh && (
+            <Button
+              variant="text"
+              size="sm"
+              disabled={locked}
+              onClick={() => onRetryRefresh(refresh.stepKey, refresh.retryRunId)}
+            >
+              {text('重试', 'Retry', '再試行')}
+            </Button>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
+export default function PostProcessSteps({
+  chapterNumber,
+  draftId,
+  publication,
+  busy,
+  postProcessStatus,
+  overlays: preloadedOverlays,
+  onRetryStep,
+  onRetryFailed,
+  onRetryPublication,
+  onRetryRefresh,
+  onCancelRefresh,
+}: {
   chapterNumber: number
+  draftId?: number
   publication: 'pending' | 'published' | undefined
   busy: boolean
+  postProcessStatus?: PostProcessStatusSnapshot
+  overlays?: Partial<Record<RegenerableFinalizationStepKey, StepRefreshOverlay>>
   onRetryStep: (stepKey: string) => void
   onRetryFailed: () => void
   onRetryPublication: () => void
+  onRetryRefresh?: (stepKey: RegenerableFinalizationStepKey, retryRunId?: string) => void
+  onCancelRefresh?: (stepKey: RegenerableFinalizationStepKey) => void
 }) {
   const text = useLocaleStore(s => s.text)
   const locale = useLocaleStore(activeInterfaceLocale)
   const projectPath = useProjectStore(s => s.currentProject?.path)
   const finalizing = useWorkflowStore(s => isChapterFinalizing(s.activeRuns, projectPath, chapterNumber))
   const locked = busy || finalizing
-  const { status, loading, steps } = usePostProcessStatus(getChapterFinalizeScope(chapterNumber), locked)
+  const fallbackPostStatus = usePostProcessStatus(
+    getChapterFinalizeScope(chapterNumber),
+    locked,
+    postProcessStatus === undefined,
+  )
+  const { status, loading, steps } = postProcessStatus ?? fallbackPostStatus
+  const fallbackRegen = usePostProcessRegenerationState({
+    chapterNumber,
+    draftId: preloadedOverlays === undefined ? draftId : undefined,
+  })
+  const overlays = preloadedOverlays ?? fallbackRegen.overlays
   const section = useRef<HTMLElement>(null)
   const requested = useStageStore(s => s.postProcessRequest?.chapterNumber === chapterNumber)
   const hasRows = publication !== undefined || steps.length > 0
@@ -47,7 +176,16 @@ export default function PostProcessSteps({ chapterNumber, publication, busy, onR
   if (loading && !publication) return null
 
   const plan = planFinalizationRetry(status?.steps ?? {})
-  const rows = [
+  const rows: Array<{
+    key: string
+    label: string
+    presentation: 'success' | 'pending' | 'failed' | 'retired'
+    detail: string
+    retry: () => void
+    retryable: boolean
+    retryLabel: string
+    refresh?: StepRefreshOverlay & { stepKey: RegenerableFinalizationStepKey }
+  }> = [
     ...(publication ? [{
       key: 'publication',
       label: text('正文文件', 'Manuscript file', '本文ファイル'),
@@ -61,6 +199,7 @@ export default function PostProcessSteps({ chapterNumber, publication, busy, onR
     }] : []),
     ...steps.map(({ key, step, presentation: shown }) => {
       const presentation = plan.retired.has(key) ? 'retired' as const : shown
+      const overlay = isRegenerableFinalizationStep(key) ? overlays[key] : undefined
       return {
         key,
         label: postProcessStepName(locale, key, step),
@@ -69,6 +208,7 @@ export default function PostProcessSteps({ chapterNumber, publication, busy, onR
         retry: () => onRetryStep(key),
         retryable: plan.rows.has(key),
         retryLabel: text('重试', 'Retry', '再試行'),
+        ...(overlay && isRegenerableFinalizationStep(key) ? { refresh: { ...overlay, stepKey: key } } : {}),
       }
     }),
   ]
@@ -94,11 +234,21 @@ export default function PostProcessSteps({ chapterNumber, publication, busy, onR
       </div>
       <ol className="stage-ch-post-steps">
         {rows.map(row => (
-          <li key={row.key} className="stage-ch-post-step" data-state={row.presentation}>
+          <li key={row.key} className="stage-ch-post-step" data-state={row.presentation} data-refresh={row.refresh?.state}>
             <b>{row.label}</b>
             <span className="stage-ch-post-detail">{row.detail}</span>
             {row.presentation === 'failed' && row.retryable && (
               <Button variant="text" size="sm" disabled={locked} onClick={row.retry}>{row.retryLabel}</Button>
+            )}
+            {row.refresh && (
+              <StepRefreshBar
+                refresh={row.refresh}
+                locked={locked}
+                text={text}
+                locale={locale}
+                onRetryRefresh={onRetryRefresh}
+                onCancelRefresh={onCancelRefresh}
+              />
             )}
           </li>
         ))}

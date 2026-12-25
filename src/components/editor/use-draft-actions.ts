@@ -37,7 +37,9 @@ import { sameProjectPathKey, sameProjectSessionContext } from '../../shared/proj
 import type { SaveOutcome } from './save-feedback'
 import { forgetMergeChoices, mergeChoicesKey } from './merge-segments'
 import type { EditorInlineAnnotation } from '../../shared/editor-inline-generation'
-import { guardRepairPostProcess } from '../../services/workflow-guards'
+import type { MainGenerationRunHandle } from '../../services/generation/generation-runtime'
+import type { RegenerableFinalizationStepKey } from '../../shared/finalization-step-error'
+import { guardRegeneratePostProcess, guardRepairPostProcess } from '../../services/workflow-guards'
 import { LatestRequestGate } from '../../shared/latest-request-gate'
 import {
   captureProjectSession,
@@ -669,6 +671,81 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
     }
   }, [currentProject, isChapterBusy, meta, projectKey, projectMatches, text])
 
+  const regeneratePostProcess = useCallback(async (stepKey: RegenerableFinalizationStepKey, retryRunId?: string) => {
+    const projectSession = captureProjectSession(currentProject)
+    if (!projectMatches || !currentProject || !meta || isChapterBusy || !projectSession || !isProjectSessionPath(projectSession, projectKey)) return
+    try {
+      const guard = await guardRegeneratePostProcess(meta.chapterNumber, stepKey, projectKey, projectSession)
+      if (!isProjectSessionCurrent(projectSession)) return
+      if (!guard.ok) {
+        toast.error(guard.note ? failureText(currentInterfaceLocale(), { note: guard.note }) : text('无法启动重新生成', 'Could not start regeneration.', '再生成を開始できません。'))
+        return
+      }
+      const { createRegeneratePostProcessWorkflow } = await import('../../services/workflows/chapter-workflow')
+      if (!isProjectSessionCurrent(projectSession)) return
+      const definition = createRegeneratePostProcessWorkflow({
+        chapterNumber: meta.chapterNumber,
+        projectPath: projectSession.projectPath,
+        stepKey,
+        ...(retryRunId ? { retryRunId } : {}),
+      }, projectSession)
+      const conflict = useWorkflowStore.getState().getResourceConflict(definition)
+      if (conflict) {
+        toast.warning(text(
+          `「${conflict.title}」正在运行，请等它完成后再试。`,
+          `“${conflict.title}” is running. Wait for it to finish and try again.`,
+          `「${conflict.title}」が実行中です。完了してからお試しください。`,
+        ))
+        return
+      }
+      void useWorkflowStore.getState().startWorkflow(definition, false)
+    } catch (e) {
+      if (!isProjectSessionCurrent(projectSession)) return
+      toast.error(failureText(currentInterfaceLocale(), titledFailure(note('重新生成启动失败', 'Could not start regeneration.', '再生成を開始できませんでした。'), caughtFailure(e))))
+    }
+  }, [currentProject, isChapterBusy, meta, projectKey, projectMatches, text])
+
+  const cancelPostProcessRegeneration = useCallback(async (
+    stepKey: RegenerableFinalizationStepKey,
+    options?: {
+      recoveredHandle?: MainGenerationRunHandle
+      onCancelled?: () => void | Promise<void>
+    },
+  ) => {
+    if (!meta) return
+    const projectSession = captureProjectSession(currentProject)
+    const active = useWorkflowStore.getState().activeRuns.find(run =>
+      sameProjectPathKey(run.projectPath, projectKey)
+      && (!projectSession || !run.projectSession || sameProjectSessionContext(projectSession, run.projectSession))
+      && run.postProcessRegeneration?.chapterNumber === meta.chapterNumber
+      && run.postProcessRegeneration.stepKey === stepKey,
+    )
+    if (active) {
+      useWorkflowStore.getState().cancelWorkflow(active.id)
+      return
+    }
+    if (!projectMatches || !currentProject || !projectSession || !isProjectSessionPath(projectSession, projectKey)) return
+    try {
+      let handle = options?.recoveredHandle
+      if (!handle) {
+        const sourceRead = await ipc.invokeWithProjectSession(projectSession, 'db:continuity-read-source', meta.id, projectSession.projectPath)
+        if (!isProjectSessionCurrent(projectSession) || sourceRead.status !== 'valid') return
+        const recovery = await ipc.invokeWithProjectSession(projectSession, 'finalization-generation:read', {
+          slot: { source: sourceRead.snapshot.source, stepKey },
+        })
+        if (!isProjectSessionCurrent(projectSession)) return
+        handle = recovery?.latestRefresh?.state === 'running' ? recovery.latestRefresh.view.handle : undefined
+      }
+      if (!handle) return
+      await ipc.invokeWithProjectSession(projectSession, 'finalization-generation:cancel', { handle })
+      if (!isProjectSessionCurrent(projectSession)) return
+      await options?.onCancelled?.()
+    } catch (e) {
+      if (!isProjectSessionCurrent(projectSession)) return
+      toast.error(failureText(currentInterfaceLocale(), titledFailure(note('取消重新生成失败', 'Could not cancel regeneration.', '再生成をキャンセルできませんでした。'), caughtFailure(e))))
+    }
+  }, [currentProject, meta, projectKey, projectMatches])
+
   const openPendingRevision = async (rev: RevisionMeta) => {
     const request = mergeReads.current.begin()
     const projectSession = captureProjectSession(currentProject)
@@ -829,6 +906,7 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
     pendingRevisions, reviews, loaded, reload,
     saving, saveOutcome, currentBodyRef, onBodyChange, save, commitAnnotations,
     freezeDraftSourceForAI, refine, review, canFinalize, requestFinalize, finalize, retryManuscriptPublication, repairFinalize,
+    regeneratePostProcess, cancelPostProcessRegeneration,
     mergeData, closeMerge, openPendingRevision, completeMerge, discardRevisions,
   }
 }

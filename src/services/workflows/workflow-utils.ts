@@ -3,13 +3,25 @@ import type { AllInvokeChannels, ProjectSessionContext } from '../../shared/ipc-
 import { ipc, type ProjectScopedInvokeChannel } from '../ipc-client'
 import { copyLocale, errorLocaleForRun, localize } from '../../i18n/core'
 import { authorError, displayedErrorMessage, errorCodeOf, failureText, reasonOf, resultFailure, titledFallback } from '../../i18n/app-errors'
-import { authorOwned, note, type Failure } from '../../shared/failure'
+import { authorOwned, note, type AuthorNote, type Failure } from '../../shared/failure'
 import type { ErrorDisplayLocale, InterfaceLocale } from '../../i18n/types'
 import { currentInterfaceLocale } from '../../stores/locale-store'
 import { globalEventBus } from '../../shared/event-bus'
 import { isWorkflowCancellation, WorkflowCancelledError } from './workflow-cancellation'
-import { describeFinalizationStepError, FINALIZATION_CONTENT_FILTERED, finalizationStepErrorCode, POST_PROCESS_INTERRUPTED, POST_PROCESS_STEP_FAILED } from '../../shared/finalization-step-error'
+import {
+  describeFinalizationStepError,
+  FINALIZATION_CONTENT_FILTERED,
+  finalizationStepErrorCode,
+  findFinalizationRefreshOverride,
+  POST_PROCESS_INTERRUPTED,
+  POST_PROCESS_STEP_FAILED,
+} from '../../shared/finalization-step-error'
 import { postProcessStepName } from '../../shared/run-step-names'
+
+export function finalizationRefreshFailureNote(error: string): AuthorNote | undefined {
+  const item = findFinalizationRefreshOverride(error)
+  return item ? note(item.zh, item.en, item.ja) : undefined
+}
 
 export function finalizationStepErrorMessage(
   locale: ErrorDisplayLocale,

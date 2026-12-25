@@ -75,6 +75,7 @@ export interface GenerationSourceBindingInput {
     editorInlineContext?: EditorInlineContext;
     editorInlineOriginEpoch?: string;
     finalizationGenerationSlot?: FinalizationGenerationSlot;
+    finalizationRefreshMode?: boolean;
     finalizationGenerationContext?: FinalizationGenerationContext;
     graphGenerationInput?: GraphGenerationInput;
     graphGenerationKey?: string;
@@ -669,7 +670,7 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
     const agentContext = agentInput && agentPrompt ? buildAgentGenerationContext(agentInput, facts.core, facts.language, agentPrompt.selected, agentPrompt.builtin) : undefined;
     const editorInlineContext = editorInlineInput ? buildEditorInlineContext(editorInlineInput, facts.language, importPrompts.edit_selected_text!, input.editorInlineInputTokens, input.editorInlineContext) : undefined;
     const finalizationContext = input.finalizationGenerationSlot ? captureFinalizationGenerationContext(deps.db, input.finalizationGenerationSlot, input, facts.language,
-        importPrompts[input.finalizationGenerationSlot.stepKey === 'chapter_notes' ? 'generate_chapter_notes' : 'update_character_cards']!, input.finalizationGenerationContext) : undefined;
+        importPrompts[input.finalizationGenerationSlot.stepKey === 'chapter_notes' ? 'generate_chapter_notes' : 'update_character_cards']!, input.finalizationGenerationContext, input.finalizationRefreshMode === true) : undefined;
     if (finalizationContext) add('finalization-generation-context', 0, JSON.stringify(finalizationContext), 'finalized-fact', 'main captured finalization identity, original field baselines and selected prompt');
     if (editorInlineContext) add('editor-inline:author-draft', 0, JSON.stringify(editorInlineContext), 'author-constraint', 'explicit unsaved author manuscript and UTF16 selection; not a canonical document');
     for (const block of editorInlineContext?.materials?.included ?? [])

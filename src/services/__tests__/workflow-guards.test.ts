@@ -9,8 +9,10 @@ import {
   guardChapterWriting,
   guardCharacterRegeneration,
   guardDirectoryGeneration,
+  guardRegeneratePostProcess,
   guardRepairPostProcess,
 } from '../workflow-guards'
+import { canRegenerateFinalizationStep } from '../../shared/finalization-generation'
 import { ipc } from '../ipc-client'
 
 vi.mock('../ipc-client', () => ({
@@ -323,5 +325,115 @@ describe('写第 3 章前第 2 章没准备好时，提示指向现在能点到�
     expect(result.message).toMatch(/(?:Open|Finalize) chapter 2 in Manuscript/u)
     expect(result.message).not.toMatch(/\bDrafts\b/u)
     if (state === 'post-process-failed') expect(result.message).toContain('fix these unfinished steps')
+  })
+})
+
+describe('单步重新生成守卫：无账本历史定稿章首次刷新失败/取消后保留可重试准入（#1422）', () => {
+  const source = {
+    draftId: 12,
+    finalizationId: 'legacy-finalized-3',
+    chapterNumber: 3,
+    contentHash: 'c'.repeat(64),
+  }
+
+  function makePendingFirstRefresh(stepKey: 'chapter_notes' | 'character_cards', state: 'failed' | 'cancelled') {
+    const slot = { source, stepKey }
+    const snapshot = {
+      attemptCount: state === 'failed' ? 1 : 0,
+      view: {
+        handle: { projectId: projectSession.projectId, epoch: projectSession.leaseId, rootActionId: `root-${stepKey}`, runId: `refresh-${stepKey}` },
+        status: state,
+        operation: stepKey === 'chapter_notes' ? 'finalized-chapter-notes' : 'finalized-character-state',
+        nonReplayable: true,
+        ledger: {},
+        artifacts: [],
+      },
+      modelId: 'glm',
+      context: { slot, refreshMode: true as const },
+      sourceStatus: 'current' as const,
+    }
+    return {
+      ...snapshot,
+      latestRefresh: state === 'failed'
+        ? { ...snapshot, state: 'failed' as const, failureCode: 'GENERATION_PROVIDER_AUTH_FAILED' }
+        : { ...snapshot, state: 'cancelled' as const },
+    }
+  }
+
+  afterEach(() => vi.mocked(ipc.invokeWithProjectSession).mockReset())
+
+  it.each(['failed', 'cancelled'] as const)('无账本历史定稿章首次刷新 %s 后，canRegenerateFinalizationStep 与 guardRegeneratePostProcess 保持放行', async state => {
+    const notesPending = makePendingFirstRefresh('chapter_notes', state)
+    const cardsPending = makePendingFirstRefresh('character_cards', state)
+    expect(canRegenerateFinalizationStep(notesPending as never, true)).toBe(true)
+    expect(canRegenerateFinalizationStep(cardsPending as never, true)).toBe(true)
+    expect(canRegenerateFinalizationStep(notesPending as never, false)).toBe(false)
+
+    vi.mocked(ipc.invokeWithProjectSession).mockImplementation((async (_session: unknown, channel: unknown, arg?: unknown) => {
+      switch (channel) {
+        case 'db:draft-get-finalized':
+          return { id: 12, chapterNumber: 3, status: 'finalized', version: 1 }
+        case 'db:continuity-read-source':
+          return { status: 'valid', snapshot: { source, chapterTitle: '第3章', content: '正文', projectionGeneration: 0 } }
+        case 'db:post-process-get-latest-run':
+          return { id: 'pp-legacy-3', sourceLabel: '第3章定稿', allCriticalPassed: true, createdAt: '', updatedAt: '' }
+        case 'db:post-process-get-steps':
+          return [
+            { stepKey: 'kb_import', label: '导入知识库', critical: true, ok: true, errorMsg: '', lastAttemptAt: '', attemptCount: 1 },
+            { stepKey: 'chapter_notes', label: '章节剧情要点', critical: true, ok: true, errorMsg: '', lastAttemptAt: '', attemptCount: 1 },
+            { stepKey: 'character_cards', label: '角色状态更新', critical: false, ok: true, errorMsg: '', lastAttemptAt: '', attemptCount: 1 },
+          ]
+        case 'finalization-generation:read': {
+          const stepKey = (arg as { slot: { stepKey: 'chapter_notes' | 'character_cards' } }).slot.stepKey
+          return stepKey === 'chapter_notes' ? notesPending : cardsPending
+        }
+        default:
+          throw new Error(`unexpected IPC: ${String(channel)}`)
+      }
+    }) as never)
+
+    await expect(guardRegeneratePostProcess(3, 'chapter_notes', projectPath, projectSession)).resolves.toEqual({ ok: true })
+    await expect(guardRegeneratePostProcess(3, 'character_cards', projectPath, projectSession)).resolves.toEqual({ ok: true })
+  })
+
+  it('现代账本章水位失效（refreshMode === undefined 且 effect === undefined）时仍严格拒绝刷新', async () => {
+    const staleModernRecovery = {
+      attemptCount: 1,
+      view: {
+        handle: { projectId: projectSession.projectId, epoch: projectSession.leaseId, rootActionId: 'root-modern', runId: 'modern-base' },
+        status: 'running',
+        operation: 'finalized-chapter-notes',
+        nonReplayable: true,
+        ledger: {},
+        artifacts: [],
+      },
+      modelId: 'glm',
+      context: { slot: { source, stepKey: 'chapter_notes' as const } },
+      sourceStatus: 'conflict' as const,
+    }
+    expect(canRegenerateFinalizationStep(staleModernRecovery as never, true)).toBe(false)
+
+    vi.mocked(ipc.invokeWithProjectSession).mockImplementation((async (_session: unknown, channel: unknown) => {
+      switch (channel) {
+        case 'db:draft-get-finalized':
+          return { id: 12, chapterNumber: 3, status: 'finalized', version: 1 }
+        case 'db:continuity-read-source':
+          return { status: 'valid', snapshot: { source, chapterTitle: '第3章', content: '正文', projectionGeneration: 1 } }
+        case 'db:post-process-get-latest-run':
+          return { id: 'pp-modern-3', sourceLabel: '第3章定稿', allCriticalPassed: true, createdAt: '', updatedAt: '' }
+        case 'db:post-process-get-steps':
+          return [
+            { stepKey: 'chapter_notes', label: '章节剧情要点', critical: true, ok: true, errorMsg: '', lastAttemptAt: '', attemptCount: 1 },
+            { stepKey: 'character_cards', label: '角色状态更新', critical: false, ok: true, errorMsg: '', lastAttemptAt: '', attemptCount: 1 },
+          ]
+        case 'finalization-generation:read':
+          return staleModernRecovery
+        default:
+          throw new Error(`unexpected IPC: ${String(channel)}`)
+      }
+    }) as never)
+
+    const blocked = await guardRegeneratePostProcess(3, 'chapter_notes', projectPath, projectSession)
+    expect(blocked.ok).toBe(false)
   })
 })

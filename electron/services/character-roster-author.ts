@@ -129,8 +129,9 @@ export function commitAuthorCharacterRoster(db: Database.Database, candidate: Ch
         if (changed.length || state.updatedAtChapter !== oldState?.updatedAtChapter) {
           const provenance = JSON.parse(storedProvenance.get(id) as string | null || '{}') as Record<string, CharacterStateFieldProvenance & { revision?: number }>
           for (const field of changed) {
-            provenance[field] = { kind: 'author', chapterNumber: Math.max(state.updatedAtChapter, lastFinalizedChapter), revision: (provenance[field]?.revision ?? 0) + 1 }
-            writeCharacterStateField(db, { characterId: id, characterName: entry.name, field, value: state[field], origin: { kind: 'author', operationId: approvalId, effectiveChapter } })
+            const saveChapter = Math.max(state.updatedAtChapter, lastFinalizedChapter)
+            provenance[field] = { kind: 'author', chapterNumber: saveChapter, revision: (provenance[field]?.revision ?? 0) + 1 }
+            writeCharacterStateField(db, { characterId: id, characterName: entry.name, field, value: state[field], origin: { kind: 'author', operationId: approvalId, effectiveChapter, saveChapter } })
           }
           db.prepare('UPDATE characters SET cs_updated_at_chapter=?,cs_provenance=? WHERE character_id=?').run(state.updatedAtChapter, JSON.stringify(provenance), id)
         }

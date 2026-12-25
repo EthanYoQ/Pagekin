@@ -610,4 +610,61 @@ describe('finalized-generation character proposal currentState preservation (#13
     expect(JSON.parse(String(projected.cs_provenance)).location).toMatchObject({ kind: 'author', chapterNumber: 3 })
     expect(readCharacterContinuityTimeline(f.db, linId).nodes.some(node => node.aspect === 'recentEvents')).toBe(false)
   })
+
+  it('reports appliedGeneratedContent=true when a pure-map finalized-generation or import proposal writes character currentState (#32)', async () => {
+    const f = createCharacterProposalStateFixture(cleanup, {
+      chapters: [{ chapterNumber: 1, title: '第一章', prose: '林岚潜入东楼暗室。', withSummarySnapshot: true }],
+      initialCharacters: [{ name: '林岚', role: 'protagonist' }],
+    })
+    const linId = f.seededIds.get('林岚')!
+
+    const { service: importService, batch: importBatch } = f.stageImportProposal('import-pure-map-state-only', [
+      {
+        ...importEntry('林岚', {
+          location: '旧港起点',
+          powerLevel: '',
+          physicalState: '',
+          mentalState: '',
+          keyItems: '',
+          recentEvents: '',
+          updatedAtChapter: 0,
+        }),
+        gender: '',
+        age: '',
+        appearance: '',
+        personality: '',
+        background: '',
+        abilities: '',
+        motivation: '',
+        arc: '',
+        notes: '',
+      },
+    ])
+    const importRequest = {
+      proposalBatchId: importBatch.proposalBatchId,
+      expectedRevision: importBatch.revision,
+      operationId: 'approve-import-pure-map-state-only',
+      selections: [{ selectionKey: importBatch.items[0]!.selectionKey, action: 'map' as const, characterId: linId }],
+    }
+    const importApproved = importService.approve(importRequest)
+    expect(importApproved.created).toEqual([])
+    expect(importApproved.appliedGeneratedContent).toBe(true)
+    expect(currentCharacterProjection(f.db, 'project').find(row => row.character_id === linId)?.cs_location).toBe('旧港起点')
+    expect(importService.approve(importRequest).appliedGeneratedContent).toBe(true)
+
+    const r1 = await f.runFinalizedExtraction(f.chapters[0]!, {
+      updates: [{ name: '林岚', currentState: { location: '东楼暗室', recentEvents: '潜入东楼暗室' }, evidence: { text: '林岚潜入东楼暗室。' } }],
+    })
+    const batch = f.owner.characterProposals.read(r1.proposalBatchId!)
+    const finalizedRequest = {
+      proposalBatchId: batch.proposalBatchId,
+      expectedRevision: batch.revision,
+      operationId: 'approve-finalized-pure-map-state-only',
+      selections: [{ selectionKey: batch.items[0]!.selectionKey, action: 'map' as const, characterId: linId }],
+    }
+    const finalizedApproved = f.owner.approveCharacterProposal(finalizedRequest)
+    expect(finalizedApproved.created).toEqual([])
+    expect(finalizedApproved.appliedGeneratedContent).toBe(true)
+    expect(f.owner.approveCharacterProposal(finalizedRequest).appliedGeneratedContent).toBe(true)
+  })
 })
