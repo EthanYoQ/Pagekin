@@ -619,15 +619,26 @@ describe('finalized-generation character proposal currentState preservation (#13
     const linId = f.seededIds.get('林岚')!
 
     const { service: importService, batch: importBatch } = f.stageImportProposal('import-pure-map-state-only', [
-      importEntry('林岚', {
-        location: '旧港起点',
-        powerLevel: '',
-        physicalState: '',
-        mentalState: '',
-        keyItems: '',
-        recentEvents: '',
-        updatedAtChapter: 0,
-      }),
+      {
+        ...importEntry('林岚', {
+          location: '旧港起点',
+          powerLevel: '',
+          physicalState: '',
+          mentalState: '',
+          keyItems: '',
+          recentEvents: '',
+          updatedAtChapter: 0,
+        }),
+        gender: '',
+        age: '',
+        appearance: '',
+        personality: '',
+        background: '',
+        abilities: '',
+        motivation: '',
+        arc: '',
+        notes: '',
+      },
     ])
     const importRequest = {
       proposalBatchId: importBatch.proposalBatchId,
@@ -638,6 +649,7 @@ describe('finalized-generation character proposal currentState preservation (#13
     const importApproved = importService.approve(importRequest)
     expect(importApproved.created).toEqual([])
     expect(importApproved.appliedGeneratedContent).toBe(true)
+    expect(currentCharacterProjection(f.db, 'project').find(row => row.character_id === linId)?.cs_location).toBe('旧港起点')
     expect(importService.approve(importRequest).appliedGeneratedContent).toBe(true)
 
     const r1 = await f.runFinalizedExtraction(f.chapters[0]!, {

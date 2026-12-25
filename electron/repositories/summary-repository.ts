@@ -853,9 +853,8 @@ export class SummaryRepository {
             (db.prepare('SELECT character_id, name FROM characters WHERE retired=0').all() as Array<{ character_id: string; name: string }>)
               .map(character => [character.character_id, character.name]),
           )
-          const nonRetiredFrozen = frozen?.characters.filter(character => activeNames.has(character.characterId)) ?? []
-          const factsIdSet = frozen?.factsCharacterIds ? new Set(frozen.factsCharacterIds) : undefined
-          const factsRoster = nonRetiredFrozen.filter(character => !factsIdSet || factsIdSet.has(character.characterId))
+          const rawFactsRoster = frozen?.factsCharacters ?? frozen?.characters ?? []
+          const factsRoster = rawFactsRoster.filter(character => activeNames.has(character.characterId))
           const entityRequiresRef = (entity: string) =>
             factsRoster.some(character => character.displayNameSnapshot === entity)
           if (!frozen || facts.some(fact => fact.entities.some(entity => entityRequiresRef(entity)

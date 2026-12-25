@@ -72,16 +72,26 @@ import {
 } from './finalized-character-state-helpers'
 
 export function writeFrozenCharacterSnapshot(db: BetterSqlite3.Database, snapshot: FinalizedCharacterSnapshot): void {
-  const factsCharacterIds = snapshot.factsCharacterIds !== undefined
-    ? [...new Set(snapshot.factsCharacterIds.filter((id): id is string => typeof id === 'string' && Boolean(id.trim())).map(id => id.trim()))]
-    : undefined
+  let factsCharacters: FinalizedCharacterReference[] | undefined
+  if (snapshot.factsCharacters !== undefined) {
+    const seen = new Set<string>()
+    factsCharacters = []
+    for (const item of snapshot.factsCharacters) {
+      if (!item || typeof item.characterId !== 'string' || typeof item.displayNameSnapshot !== 'string') continue
+      const characterId = item.characterId.trim()
+      const displayNameSnapshot = item.displayNameSnapshot.trim()
+      if (!characterId || !displayNameSnapshot || seen.has(characterId)) continue
+      seen.add(characterId)
+      factsCharacters.push({ characterId, displayNameSnapshot })
+    }
+  }
   const normalized: FinalizedCharacterSnapshot = {
     kind: FINALIZED_CHARACTER_SNAPSHOT_KIND,
     source: structuredClone(snapshot.source),
     identityRevision: snapshot.identityRevision,
     characters: structuredClone(snapshot.characters),
     ...(snapshot.preservedCharacterRefs?.length ? { preservedCharacterRefs: structuredClone(snapshot.preservedCharacterRefs) } : {}),
-    ...(factsCharacterIds !== undefined ? { factsCharacterIds } : {}),
+    ...(factsCharacters !== undefined ? { factsCharacters } : {}),
   }
   const raw = JSON.stringify(normalized)
   const proposalId = `fcs:${snapshot.source.finalizationId}`
@@ -323,7 +333,10 @@ export function refreshFinalizedContinuityInDb(
         })) throw new Error('FINALIZED_CHARACTER_IDENTITY_REQUIRED')
       }
 
-      const factsCharacterIds = activeCharacters.map(character => character.characterId)
+      const factsCharacters = activeCharacters.map(({ characterId, displayNameSnapshot }) => ({
+        characterId,
+        displayNameSnapshot,
+      }))
       if (frozen) {
         const nextPreserved = dedupeCharacterRefs(
           normalized.flatMap(fact => fact.characterRefs ?? []).filter(ref =>
@@ -332,7 +345,7 @@ export function refreshFinalizedContinuityInDb(
         )
         writeFrozenCharacterSnapshot(db, {
           ...frozen,
-          factsCharacterIds,
+          factsCharacters,
           ...(nextPreserved.length ? { preservedCharacterRefs: nextPreserved } : { preservedCharacterRefs: undefined }),
         })
       } else {
@@ -354,7 +367,7 @@ export function refreshFinalizedContinuityInDb(
           identityRevision,
           characters,
           ...(nextPreserved.length ? { preservedCharacterRefs: nextPreserved } : {}),
-          factsCharacterIds,
+          factsCharacters,
         })
       }
     }
@@ -467,8 +480,11 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
           ),
         )
       }
-      const factsCharacterIds = previousFrozen
-        ? (previousFrozen.factsCharacterIds ?? previousFrozen.characters.map(character => character.characterId))
+      const factsCharacters = previousFrozen
+        ? (previousFrozen.factsCharacters ?? previousFrozen.characters.map(({ characterId, displayNameSnapshot }) => ({
+          characterId,
+          displayNameSnapshot,
+        })))
         : undefined
       writeFrozenCharacterSnapshot(db, {
         kind: FINALIZED_CHARACTER_SNAPSHOT_KIND,
@@ -476,7 +492,7 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
         identityRevision: current.identityRevision,
         characters: nextCharacters,
         ...(nextPreserved.length ? { preservedCharacterRefs: nextPreserved } : {}),
-        ...(factsCharacterIds !== undefined ? { factsCharacterIds } : {}),
+        ...(factsCharacters !== undefined ? { factsCharacters } : {}),
       })
     }
 

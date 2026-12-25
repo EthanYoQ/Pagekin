@@ -1071,7 +1071,7 @@ describe('ADR-0017 #1422 已定稿章节单步重新生成', () => {
     expect(describeFinalizationRefreshError('CONTINUITY_GENERATION_STALE', (zh: string) => zh)).toContain('章节剧情要点')
   })
 
-  it('factsCharacterIds 与无 fcs 历史章快照补写：拦截在册角色空 characterRefs，新角色复用普通名词无论旧事实有无 characterRefs 均不误降级，无 fcs 旧章单刷与改名续刷保持 current', async () => {
+  it('factsCharacters 与无 fcs 历史章快照补写：拦截在册角色空 characterRefs，新角色复用普通名词无论旧事实有无 characterRefs 均不误降级，无 fcs 旧章单刷与改名续刷保持 current', async () => {
     const f = createBookFixture()
     const s1 = f.finalizeChapter(1)
     const notesSlot: FinalizationGenerationSlot = { source: s1, stepKey: 'chapter_notes' }
@@ -1136,7 +1136,10 @@ describe('ADR-0017 #1422 已定稿章节单步重新生成', () => {
     }, { projectId: 'project', epoch: 'epoch' }, () => {})
 
     await f.runSlot(cardsSlot, JSON.stringify({ updates: [] }), { refreshMode: true, modelId: 'model-b' })
-    expect(readFrozenCharacterSnapshot(f.db, s1)?.factsCharacterIds).toEqual(['char-lan', 'char-shen'])
+    expect(readFrozenCharacterSnapshot(f.db, s1)?.factsCharacters).toEqual([
+      { characterId: 'char-lan', displayNameSnapshot: '林岚' },
+      { characterId: 'char-shen', displayNameSnapshot: '沈砚' },
+    ])
     expect(SummaryRepository.listFinalizedContinuityBefore(2, f.db)[0]).toMatchObject({ sourceStatus: 'current' })
 
     const s2 = f.finalizeChapter(2)
@@ -1176,7 +1179,7 @@ describe('ADR-0017 #1422 已定稿章节单步重新生成', () => {
       { characterId: 'char-lan', displayNameSnapshot: '林岚' },
       { characterId: qinId, displayNameSnapshot: '秦川' },
     ]))
-    expect(readFrozenCharacterSnapshot(f.db, s2)?.factsCharacterIds).toBeUndefined()
+    expect(readFrozenCharacterSnapshot(f.db, s2)?.factsCharacters).toBeUndefined()
     expect(SummaryRepository.listFinalizedContinuityBefore(3, f.db).find(item => item.chapterNumber === 2)).toMatchObject({
       sourceStatus: 'current',
     })
@@ -1229,6 +1232,68 @@ describe('ADR-0017 #1422 已定稿章节单步重新生成', () => {
     expect(SummaryRepository.listFinalizedContinuityBefore(4, f.db).find(item => item.chapterNumber === 3)).toMatchObject({
       sourceStatus: 'current',
     })
+  })
+
+  it('factsCharacters 保留抽取时点姓名快照：角色改名后先单刷要点或改名为旧非角色词后先单刷角色卡均保持 current，同时拦截新名缺绑定事实', async () => {
+    const f = createBookFixture()
+    const s1 = f.finalizeChapter(1)
+    const notesSlot1: FinalizationGenerationSlot = { source: s1, stepKey: 'chapter_notes' }
+    const cardsSlot1: FinalizationGenerationSlot = { source: s1, stepKey: 'character_cards' }
+    await f.runSlot(notesSlot1, '林岚走进北塔，握住青铜钥匙。')
+    await f.runSlot(cardsSlot1, JSON.stringify({ updates: [] }))
+    expect(SummaryRepository.listFinalizedContinuityBefore(2, f.db)[0]).toMatchObject({ sourceStatus: 'current' })
+
+    const rosterA = CharacterRosterRepository.read(f.db)
+    commitAuthorCharacterRoster(f.db, {
+      schemaVersion: CHARACTER_ROSTER_SCHEMA_VERSION,
+      intent: 'manual_edit',
+      operationId: 'rename-lan-to-linzhao',
+      expectedRevision: rosterA.revision,
+      expectedIdentityRevision: rosterA.identityRevision!,
+      entries: rosterA.entries.map(entry => entry.characterId === 'char-lan' ? { ...entry, name: '林昭' } : entry),
+    }, { projectId: 'project', epoch: 'epoch' }, () => {})
+
+    await f.runSlot(notesSlot1, '林岚走进北塔，握住青铜钥匙。', { refreshMode: true, modelId: 'model-b' })
+    expect(SummaryRepository.listFinalizedContinuityBefore(2, f.db)[0]).toMatchObject({ sourceStatus: 'current' })
+
+    f.db.prepare('UPDATE summary_snapshots_all SET continuity_facts=? WHERE draft_id=1').run(JSON.stringify([{
+      category: 'character-state',
+      entities: ['林昭'],
+      characterRefs: [],
+      statement: '林昭已身亡',
+      sourceChapter: 1,
+      evidence: '林岚走进北塔，握住青铜钥匙。',
+    }]))
+    expect(SummaryRepository.listFinalizedContinuityBefore(2, f.db)[0]).toMatchObject({ sourceStatus: 'legacy' })
+
+    const f2 = createBookFixture()
+    const ch1 = f2.finalizeChapter(1)
+    const notesSlotB: FinalizationGenerationSlot = { source: ch1, stepKey: 'chapter_notes' }
+    const cardsSlotB: FinalizationGenerationSlot = { source: ch1, stepKey: 'character_cards' }
+    await f2.runSlot(notesSlotB, '林岚走进北塔，握住青铜钥匙。')
+    await f2.runSlot(cardsSlotB, JSON.stringify({ updates: [] }))
+    f2.db.prepare('UPDATE summary_snapshots_all SET continuity_facts=? WHERE draft_id=1').run(JSON.stringify([{
+      category: 'plot',
+      entities: ['秦川'],
+      characterRefs: [],
+      statement: '秦川旧事未解',
+      sourceChapter: 1,
+      evidence: '林岚走进北塔，握住青铜钥匙。',
+    }]))
+    expect(SummaryRepository.listFinalizedContinuityBefore(2, f2.db)[0]).toMatchObject({ sourceStatus: 'current' })
+
+    const rosterB = CharacterRosterRepository.read(f2.db)
+    commitAuthorCharacterRoster(f2.db, {
+      schemaVersion: CHARACTER_ROSTER_SCHEMA_VERSION,
+      intent: 'manual_edit',
+      operationId: 'rename-lan-to-qinchuan',
+      expectedRevision: rosterB.revision,
+      expectedIdentityRevision: rosterB.identityRevision!,
+      entries: rosterB.entries.map(entry => entry.characterId === 'char-lan' ? { ...entry, name: '秦川' } : entry),
+    }, { projectId: 'project', epoch: 'epoch' }, () => {})
+
+    await f2.runSlot(cardsSlotB, JSON.stringify({ updates: [] }), { refreshMode: true, modelId: 'model-b' })
+    expect(SummaryRepository.listFinalizedContinuityBefore(2, f2.db)[0]).toMatchObject({ sourceStatus: 'current' })
   })
 
   it('末章作废留下失效 cs_provenance 时，重算早章不覆盖也不清空仍在生效的中间章权威状态；水位失效旧列归属不阻断前序章单步刷新', async () => {
