@@ -26,7 +26,7 @@ export function usePostProcessRegenerationState(options: {
   const project = useProjectStore(s => s.currentProject)
   const activeRuns = useWorkflowStore(s => s.activeRuns)
   const latestHistory = useWorkflowStore(s => s.history[0])
-  const scopeKey = `${project?.path ?? ''}:${draftId ?? ''}`
+  const scopeKey = `${project?.path ?? ''}:${project?.sessionLease ?? ''}:${draftId ?? ''}`
   const [snapshot, setSnapshot] = useState<{
     key: string
     sourceValid: boolean
@@ -60,7 +60,7 @@ export function usePostProcessRegenerationState(options: {
     if (draftId === undefined) return
     const session = captureProjectSession(project)
     if (!session) return
-    const key = `${session.projectPath}:${draftId}`
+    const key = `${session.projectPath}:${session.leaseId}:${draftId}`
     try {
       const sourceRead = await ipc.invokeWithProjectSession(session, 'db:continuity-read-source', draftId, session.projectPath)
       if (!gate.current.isLatest(token) || !isProjectSessionCurrent(session)) return

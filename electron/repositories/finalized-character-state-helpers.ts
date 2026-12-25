@@ -3,13 +3,25 @@ import type BetterSqlite3 from 'better-sqlite3'
 import { isDeathState, writesCausedDeath } from '../../src/shared/character-death-state'
 import { decideDerivedPatch, type CharacterFieldSnapshot, type DerivedSourceOrder } from '../../src/shared/character-identity'
 import type { CharacterStateNode } from '../../src/shared/character-continuity'
-import type { CharacterStateFieldProvenance, CharacterStateTextField } from '../../src/shared/character-roster'
+import {
+  CHARACTER_STATE_TEXT_FIELDS,
+  characterRosterIdentityKey,
+  type CharacterStateFieldProvenance,
+  type CharacterStateTextField,
+} from '../../src/shared/character-roster'
 import type {
+  FinalizedAuthorRelation,
+  FinalizedCharacterContext,
   FinalizedCharacterEvidence,
   FinalizedCharacterReference,
   FinalizedCharacterStateCandidate,
+  FinalizedCharacterStateDecisionReceipt,
+  FinalizedContinuityFact,
+  FinalizedRelationCandidate,
+  FinalizedRelationChange,
   FinalizedSourceIdentity,
   FinalizedSourceSnapshot,
+  SaveFinalizedContinuityRequest,
 } from '../../src/shared/finalized-continuity'
 import type { ProjectEpoch } from '../../src/shared/source-ref'
 import { CHARACTER_STATE_COLUMNS } from './character-continuity-repository'
@@ -17,6 +29,15 @@ import { isDerivedGenerationCurrent, parseContinuityEpochGeneration, readGenerat
 import { hasCharacterIdentitySchema } from './character-repository'
 
 export const FINALIZED_CHARACTER_SNAPSHOT_KIND = 'finalized-character-snapshot:v1'
+const FACT_CATEGORIES = new Set(['character-state', 'timeline', 'open-thread', 'plot'])
+export const CHARACTER_STATE_FIELDS = new Set<string>(CHARACTER_STATE_TEXT_FIELDS)
+
+export type StoredCharacterFieldProvenance =
+  | { kind: 'author'; chapterNumber: number; revision?: number }
+  | { kind: 'derived'; source: FinalizedSourceIdentity; revision?: number; sourceOrder?: DerivedSourceOrder }
+  | { kind: 'legacy'; revision?: number }
+
+export type StoredCharacterStateProvenanceMap = Partial<Record<CharacterStateTextField, StoredCharacterFieldProvenance>>
 
 export interface FinalizedCharacterSnapshot {
   kind: typeof FINALIZED_CHARACTER_SNAPSHOT_KIND
@@ -60,6 +81,18 @@ export interface FieldPatchEvaluationInput {
   chapterStart: readonly CharacterStateNode[]
 }
 
+export type StoredCharacterStateDecision = Omit<FinalizedCharacterStateDecisionReceipt, 'idempotent'> & {
+  authorLinesBefore?: string[]
+  authorLinesAfter?: string[]
+}
+
+export interface CharacterStateCandidateStore {
+  version: 2
+  pending: FinalizedCharacterStateCandidate[]
+  relationPending: FinalizedRelationCandidate[]
+  receipts: StoredCharacterStateDecision[]
+}
+
 export function sha256(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex')
 }
@@ -69,6 +102,87 @@ export function sameSource(left: FinalizedSourceIdentity, right: FinalizedSource
     && left.finalizationId === right.finalizationId
     && left.chapterNumber === right.chapterNumber
     && left.contentHash === right.contentHash
+}
+
+export function isFinalizedSource(value: unknown): value is FinalizedSourceIdentity {
+  if (!value || typeof value !== 'object') return false
+  const source = value as Record<string, unknown>
+  return Number.isSafeInteger(source.draftId) && (source.draftId as number) > 0
+    && Number.isSafeInteger(source.chapterNumber) && (source.chapterNumber as number) > 0
+    && typeof source.finalizationId === 'string' && Boolean(source.finalizationId)
+    && typeof source.contentHash === 'string' && /^[a-f0-9]{64}$/u.test(source.contentHash)
+}
+
+export function canonicalizeAuthorRelations(
+  relations: readonly FinalizedAuthorRelation[] | undefined,
+): FinalizedAuthorRelation[] {
+  return [...(relations ?? [])]
+    .map(item => ({
+      sourceId: item.sourceId,
+      targetId: item.targetId,
+      targetName: item.targetName,
+      relation: item.relation,
+    }))
+    .sort((left, right) =>
+      left.sourceId.localeCompare(right.sourceId)
+      || left.targetId.localeCompare(right.targetId)
+      || left.relation.localeCompare(right.relation)
+      || left.targetName.localeCompare(right.targetName),
+    )
+}
+
+export function queryAuthorRelationsForCharacters(
+  db: BetterSqlite3.Database,
+  knownIds: ReadonlySet<string>,
+): FinalizedAuthorRelation[] {
+  if (knownIds.size === 0) return []
+  return (db.prepare(`SELECT r.source_character_id AS sourceId,r.target_character_id AS targetId,c.name AS targetName,r.relation
+    FROM character_relationships r JOIN characters c ON c.character_id=r.target_character_id WHERE c.retired=0 ORDER BY r.relationship_id`).all() as FinalizedAuthorRelation[])
+    .filter(relation => knownIds.has(relation.sourceId) && knownIds.has(relation.targetId))
+}
+
+export function parseStoredCharacterStateProvenance(rawJson: string): StoredCharacterStateProvenanceMap {
+  const parsed = JSON.parse(rawJson || '{}') as unknown
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+  const record = parsed as Record<string, unknown>
+  const result: StoredCharacterStateProvenanceMap = {}
+  for (const field of CHARACTER_STATE_TEXT_FIELDS) {
+    if (!Object.hasOwn(record, field) || record[field] === undefined) continue
+    const rawEntry = record[field]
+    if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
+      result[field] = { kind: 'legacy' }
+      continue
+    }
+    const entry = rawEntry as Record<string, unknown>
+    const hasRevision = entry.revision !== undefined
+    if (hasRevision && (!Number.isSafeInteger(entry.revision) || (entry.revision as number) < 0)) {
+      throw new Error('FINALIZED_CHARACTER_FIELD_REVISION_INVALID')
+    }
+    const revision = hasRevision ? (entry.revision as number) : undefined
+    if (entry.kind === 'derived' && entry.source && typeof entry.source === 'object') {
+      const sourceOrder = entry.sourceOrder && typeof entry.sourceOrder === 'object'
+        ? structuredClone(entry.sourceOrder as DerivedSourceOrder)
+        : undefined
+      result[field] = {
+        kind: 'derived',
+        source: structuredClone(entry.source as FinalizedSourceIdentity),
+        ...(revision !== undefined ? { revision } : {}),
+        ...(sourceOrder ? { sourceOrder } : {}),
+      }
+    } else if (entry.kind === 'author' && typeof entry.chapterNumber === 'number') {
+      result[field] = {
+        kind: 'author',
+        chapterNumber: entry.chapterNumber,
+        ...(revision !== undefined ? { revision } : {}),
+      }
+    } else {
+      result[field] = {
+        kind: 'legacy',
+        ...(revision !== undefined ? { revision } : {}),
+      }
+    }
+  }
+  return result
 }
 
 export function characterStateCandidateKey(
@@ -119,7 +233,7 @@ export function stateSnapshot(
   field: CharacterStateTextField,
   scope: ProjectEpoch,
 ): CharacterFieldSnapshot {
-  const provenance = JSON.parse(String(row.cs_provenance || '{}')) as Record<string, CharacterStateFieldProvenance & { revision?: number; sourceOrder?: DerivedSourceOrder }>
+  const provenance = parseStoredCharacterStateProvenance(String(row.cs_provenance || '{}'))
   const stored = provenance[field]
   const fieldProvenance: CharacterStateFieldProvenance = stored?.kind === 'derived'
     ? { kind: 'derived', source: structuredClone(stored.source) }
@@ -136,7 +250,7 @@ export function stateSnapshot(
     value,
     valueHash: sha256(value),
     provenance: fieldProvenance,
-    ...(stored?.sourceOrder ? { sourceOrder: structuredClone(stored.sourceOrder) } : {}),
+    ...(stored?.kind === 'derived' && stored.sourceOrder ? { sourceOrder: structuredClone(stored.sourceOrder) } : {}),
   }
 }
 
@@ -220,6 +334,18 @@ export function readFinalizedSourceFromDb(
   }
 }
 
+export function readVerifiedFinalizedChapterSource(
+  db: BetterSqlite3.Database,
+  draftId: number,
+): { snapshot: FinalizedSourceSnapshot; latestVersion: number } {
+  const snapshot = readFinalizedSourceFromDb(db, draftId)
+  if (!snapshot) throw new Error('FINALIZED_CHARACTER_SOURCE_CHANGED')
+  const latest = db.prepare("SELECT id,version FROM drafts WHERE chapter_number=? AND status='finalized' ORDER BY version DESC,id DESC LIMIT 1")
+    .get(snapshot.source.chapterNumber) as { id: number; version: number } | undefined
+  if (!latest || latest.id !== draftId) throw new Error('FINALIZED_CHARACTER_SOURCE_CHANGED')
+  return { snapshot, latestVersion: latest.version }
+}
+
 export function isAuthoritativeSource(db: BetterSqlite3.Database, source: FinalizedSourceIdentity): boolean {
   const current = readFinalizedSourceFromDb(db, source.draftId)
   return current !== null && sameSource(current.source, source)
@@ -301,6 +427,259 @@ export function readFinalizedProposalNotesStatus(
   const watermark = readAuthoritativeFinalizedWatermark(db, draftId)
   if (!watermark || isWatermarkProposalOutdated(watermark, proposalGeneration)) return { kind: 'stale' }
   return evaluateSummarySnapshotRow(readSummarySnapshotRow(db, draftId), watermark)
+}
+
+export function currentCharacterStateCandidateRow(db: BetterSqlite3.Database, draftId: number): CharacterStateCandidateRow | undefined {
+  const status = readFinalizedNotesStatus(db, draftId)
+  return status.kind === 'current' ? status.row : undefined
+}
+
+export function requireNotesRow(db: BetterSqlite3.Database, draftId: number): CharacterStateCandidateRow {
+  const row = currentCharacterStateCandidateRow(db, draftId)
+  if (!row) throw new Error('GENERATION_FINALIZATION_PREDECESSOR_REQUIRED')
+  return row
+}
+
+export function normalizedFacts(value: unknown, chapterNumber: number): FinalizedContinuityFact[] {
+  if (!Array.isArray(value) || value.length > 12) throw new Error('CONTINUITY_FACTS_INVALID')
+  return value.map((input) => {
+    if (!input || typeof input !== 'object') throw new Error('CONTINUITY_FACTS_INVALID')
+    const fact = input as Record<string, unknown>
+    const entities = Array.isArray(fact.entities)
+      ? fact.entities.map(entity => typeof entity === 'string' ? entity.trim() : '')
+      : []
+    const statement = typeof fact.statement === 'string' ? fact.statement.trim() : ''
+    const evidence = typeof fact.evidence === 'string' ? fact.evidence.trim() : ''
+    if (
+      !FACT_CATEGORIES.has(String(fact.category))
+      || fact.sourceChapter !== chapterNumber
+      || entities.length > 8
+      || entities.some(entity => !entity || entity.length > 80)
+      || !statement
+      || !evidence
+    ) throw new Error('CONTINUITY_FACTS_INVALID')
+    return {
+      category: fact.category as FinalizedContinuityFact['category'],
+      entities: [...new Set(entities)],
+      statement,
+      sourceChapter: chapterNumber,
+      evidence,
+      ...(Array.isArray(fact.characterRefs) ? { characterRefs: fact.characterRefs.map(entry => {
+        const ref = entry as FinalizedCharacterReference
+        if (!ref || typeof ref.characterId !== 'string' || !ref.characterId.trim() || typeof ref.displayNameSnapshot !== 'string'
+          || !entities.includes(ref.displayNameSnapshot)) throw new Error('CONTINUITY_CHARACTER_REF_INVALID')
+        return { characterId: ref.characterId, displayNameSnapshot: ref.displayNameSnapshot }
+      }) } : {}),
+    }
+  })
+}
+
+export function parseFacts(value: string, chapterNumber: number): FinalizedContinuityFact[] {
+  try {
+    return normalizedFacts(JSON.parse(value) as unknown, chapterNumber)
+  } catch {
+    return []
+  }
+}
+
+export function parseCharacterStateCandidates(value: string): FinalizedCharacterStateCandidate[] {
+  try {
+    const parsed = JSON.parse(value) as unknown
+    const pending = Array.isArray(parsed) ? parsed
+      : parsed && typeof parsed === 'object' && (parsed as Record<string, unknown>).version === 2
+        && Array.isArray((parsed as Record<string, unknown>).pending)
+        ? (parsed as { pending: unknown[] }).pending : []
+    return pending.flatMap((input) => {
+      if (!input || typeof input !== 'object') return []
+      const candidate = input as Record<string, unknown>
+      const boundKeys = ['candidateKey', 'source', 'expectedFieldRevision', 'expectedFieldValueHash']
+      const hasBoundMetadata = boundKeys.some(key => Object.prototype.hasOwnProperty.call(candidate, key))
+      const hasValidBoundMetadata = typeof candidate.candidateKey === 'string' && Boolean(candidate.candidateKey)
+        && isFinalizedSource(candidate.source)
+        && Number.isSafeInteger(candidate.expectedFieldRevision) && (candidate.expectedFieldRevision as number) >= 0
+        && typeof candidate.expectedFieldValueHash === 'string' && /^[a-f0-9]{64}$/u.test(candidate.expectedFieldValueHash)
+      if (hasBoundMetadata && !hasValidBoundMetadata) return []
+      return typeof candidate.characterName === 'string'
+        && Boolean(candidate.characterName.trim())
+        && CHARACTER_STATE_FIELDS.has(String(candidate.field))
+        && typeof candidate.value === 'string'
+        ? [{
+            ...(typeof candidate.characterId === 'string' && candidate.characterId ? { characterId: candidate.characterId } : {}),
+            characterName: candidate.characterName.trim(),
+            field: candidate.field as CharacterStateTextField,
+            value: isFinalizedSource(candidate.source) ? candidate.value : candidate.value.trim(),
+            ...(candidate.evidence ? { evidence: candidate.evidence as FinalizedCharacterStateCandidate['evidence'] } : {}),
+            ...(typeof candidate.selectionKey === 'string' ? { selectionKey: candidate.selectionKey } : {}),
+            ...(typeof candidate.displayName === 'string' ? { displayName: candidate.displayName } : {}),
+            ...(candidate.rawValue !== undefined ? { rawValue: structuredClone(candidate.rawValue) } : {}),
+            ...(candidate.reason === 'author-protected' || candidate.reason === 'legacy-protected' ? { reason: candidate.reason } : {}),
+            ...(typeof candidate.candidateKey === 'string' ? { candidateKey: candidate.candidateKey } : {}),
+            ...(isFinalizedSource(candidate.source) ? { source: structuredClone(candidate.source) } : {}),
+            ...(Number.isSafeInteger(candidate.expectedFieldRevision) && (candidate.expectedFieldRevision as number) >= 0
+              ? { expectedFieldRevision: candidate.expectedFieldRevision as number } : {}),
+            ...(typeof candidate.expectedFieldValueHash === 'string' ? { expectedFieldValueHash: candidate.expectedFieldValueHash } : {}),
+          }]
+        : []
+    })
+  } catch {
+    return []
+  }
+}
+
+const isAuthorLines = (value: unknown): value is string[] => Array.isArray(value) && value.every(line => typeof line === 'string')
+
+function isRelationCandidate(value: unknown): value is FinalizedRelationCandidate {
+  if (!value || typeof value !== 'object') return false
+  const candidate = value as Record<string, unknown>
+  return ['candidateKey', 'sourceId', 'sourceName', 'targetId', 'targetName', 'value'].every(key => typeof candidate[key] === 'string' && candidate[key])
+    && isFinalizedSource(candidate.source) && !!candidate.evidence && typeof candidate.evidence === 'object'
+}
+
+export function parseCharacterStateCandidateStore(value: string): CharacterStateCandidateStore {
+  try {
+    const parsed = JSON.parse(value) as unknown
+    if (Array.isArray(parsed)) return { version: 2, pending: parseCharacterStateCandidates(value), relationPending: [], receipts: [] }
+    if (!parsed || typeof parsed !== 'object' || (parsed as Record<string, unknown>).version !== 2
+      || !Array.isArray((parsed as Record<string, unknown>).pending)
+      || !Array.isArray((parsed as Record<string, unknown>).receipts)) return { version: 2, pending: [], relationPending: [], receipts: [] }
+    const pending = parseCharacterStateCandidates(value)
+    const storedRelations = (parsed as Record<string, unknown>).relationPending
+    const relationPending = Array.isArray(storedRelations) ? storedRelations.filter(isRelationCandidate) : []
+    const receipts = (parsed as { receipts: unknown[] }).receipts.flatMap(input => {
+      if (!input || typeof input !== 'object') return []
+      const receipt = input as Record<string, unknown>
+      return typeof receipt.candidateKey === 'string' && receipt.candidateKey
+        && typeof receipt.operationId === 'string' && receipt.operationId
+        && typeof receipt.payloadHash === 'string' && /^[a-f0-9]{64}$/u.test(receipt.payloadHash)
+        && (receipt.decision === 'accept' || receipt.decision === 'decline')
+        && isFinalizedSource(receipt.source)
+        ? [{ candidateKey: receipt.candidateKey, operationId: receipt.operationId, payloadHash: receipt.payloadHash,
+            decision: receipt.decision as StoredCharacterStateDecision['decision'], source: structuredClone(receipt.source),
+            ...(isAuthorLines(receipt.authorLinesBefore) && isAuthorLines(receipt.authorLinesAfter)
+              ? { authorLinesBefore: [...receipt.authorLinesBefore], authorLinesAfter: [...receipt.authorLinesAfter] } : {}) }]
+        : []
+    })
+    return { version: 2, pending, relationPending, receipts }
+  } catch {
+    return { version: 2, pending: [], relationPending: [], receipts: [] }
+  }
+}
+
+export function normalizeCharacterStateCandidates(
+  db: BetterSqlite3.Database,
+  value: unknown,
+  source?: FinalizedSourceIdentity,
+): FinalizedCharacterStateCandidate[] {
+  if (!Array.isArray(value) || value.length > 1_000) throw new Error('CONTINUITY_CHARACTER_STATE_CANDIDATES_INVALID')
+  if (hasCharacterIdentitySchema(db)) {
+    const frozen = source && readFrozenCharacterSnapshot(db, source)
+    if (!frozen) throw new Error('FINALIZED_CHARACTER_SNAPSHOT_REQUIRED')
+    return value.map((candidate: FinalizedCharacterStateCandidate) => {
+      const character = candidate.characterId ? hasUniqueFrozenDisplayName(frozen, candidate.characterId) : null
+      if (!character || candidate.characterName !== character.displayNameSnapshot || !CHARACTER_STATE_FIELDS.has(candidate.field)
+        || typeof candidate.value !== 'string') throw new Error('FINALIZED_CHARACTER_IDENTITY_REQUIRED')
+      const evidence = candidate.evidence
+      const snapshot = readFinalizedSourceFromDb(db, source!.draftId)
+      if (!evidence || !snapshot || !Number.isSafeInteger(evidence.start) || !Number.isSafeInteger(evidence.end)
+        || evidence.start < 0 || evidence.end <= evidence.start || evidence.end > snapshot.content.length
+        || snapshot.content.slice(evidence.start, evidence.end) !== evidence.text) throw new Error('FINALIZED_CHARACTER_EVIDENCE_INVALID')
+      if (!db.prepare('SELECT 1 FROM characters WHERE character_id=? AND retired=0').get(character.characterId)) throw new Error('FINALIZED_CHARACTER_ID_RETIRED')
+      return structuredClone(candidate)
+    })
+  }
+  const byIdentity = new Map<string, string>()
+  for (const { name } of db.prepare('SELECT name FROM characters').all() as Array<{ name: string }>) {
+    const identity = characterRosterIdentityKey(name)
+    if (!identity || byIdentity.has(identity)) throw new Error('CONTINUITY_ROSTER_NAME_CONFLICT')
+    byIdentity.set(identity, name)
+  }
+  const normalized = new Map<string, FinalizedCharacterStateCandidate>()
+  for (const input of value as FinalizedCharacterStateCandidate[]) {
+    if (!input || typeof input !== 'object') throw new Error('CONTINUITY_CHARACTER_STATE_CANDIDATES_INVALID')
+    const characterName = typeof input.characterName === 'string' ? input.characterName.trim() : ''
+    const storedName = byIdentity.get(characterRosterIdentityKey(characterName))
+    if (!storedName || !CHARACTER_STATE_FIELDS.has(String(input.field)) || typeof input.value !== 'string') {
+      throw new Error('CONTINUITY_CHARACTER_STATE_CANDIDATES_INVALID')
+    }
+    const candidate = {
+      characterName: storedName,
+      field: input.field as CharacterStateTextField,
+      value: input.value.trim(),
+    }
+    normalized.set(`${characterRosterIdentityKey(candidate.characterName)}\u0000${candidate.field}`, candidate)
+  }
+  return [...normalized.values()]
+}
+
+export const unorderedPairKey = (left: string, right: string) => JSON.stringify([left, right].sort())
+
+export type RelationStatement = Pick<FinalizedRelationChange, 'sourceId' | 'targetId' | 'relation'>
+
+export function relationCandidateKey(source: FinalizedSourceIdentity, change: RelationStatement): string {
+  return `fcs-relation:${sha256(JSON.stringify([source.draftId, source.finalizationId, source.contentHash, change.sourceId, change.targetId, sha256(change.relation)]))}`
+}
+
+export const candidateKeysInEitherDirection = (source: FinalizedSourceIdentity, change: RelationStatement) =>
+  [relationCandidateKey(source, change), relationCandidateKey(source, { ...change, sourceId: change.targetId, targetId: change.sourceId })]
+
+export interface PairStatement {
+  change: FinalizedRelationChange
+  matchesAuthor: boolean
+  authorLinesAtExtraction: string[] | undefined
+}
+
+export function oneStatementPerPair(
+  changes: readonly FinalizedRelationChange[],
+  authorRelations: FinalizedCharacterContext['authorRelations'],
+): PairStatement[] {
+  const statements = new Map<string, PairStatement>()
+  for (const change of changes) {
+    const pair = unorderedPairKey(change.sourceId, change.targetId)
+    const authorAtExtraction = authorRelations?.filter(line => unorderedPairKey(line.sourceId, line.targetId) === pair)
+    const matchesAuthor = Boolean(authorAtExtraction?.some(line => line.relation === change.relation))
+    const earlierDisagreesWithAuthor = statements.get(pair)?.matchesAuthor === false
+    if (matchesAuthor && earlierDisagreesWithAuthor) continue
+    statements.set(pair, {
+      change,
+      matchesAuthor,
+      authorLinesAtExtraction: authorAtExtraction?.map(line => JSON.stringify([line.sourceId, line.targetId, line.relation])).sort(),
+    })
+  }
+  return [...statements.values()]
+}
+
+export function prepareValidatedContinuityWrite(input: SaveFinalizedContinuityRequest): {
+  chapterNotes: string
+  normalized: FinalizedContinuityFact[]
+  factsJson: string
+} {
+  const chapterNotes = input.chapterNotes.trim()
+  const normalized = normalizedFacts(input.facts ?? [], input.chapterNumber)
+  if (
+    !Number.isSafeInteger(input.draftId)
+    || input.draftId < 1
+    || !Number.isSafeInteger(input.chapterNumber)
+    || input.chapterNumber < 1
+    || !Number.isSafeInteger(input.projectionGeneration)
+    || input.projectionGeneration < 0
+    || !chapterNotes
+  ) throw new Error('CONTINUITY_PROJECTION_INVALID')
+  return { chapterNotes, normalized, factsJson: JSON.stringify(normalized) }
+}
+
+export function assertContinuitySourceAndEvidence(
+  db: BetterSqlite3.Database,
+  input: SaveFinalizedContinuityRequest,
+  normalized: readonly FinalizedContinuityFact[],
+): FinalizedSourceSnapshot {
+  const snapshot = readFinalizedSourceFromDb(db, input.draftId)
+  if (!snapshot || !sameSource(snapshot.source, input.source) || input.chapterNumber !== snapshot.source.chapterNumber) {
+    throw new Error('CONTINUITY_SOURCE_STALE')
+  }
+  if (normalized.some(fact => !snapshot.content.includes(fact.evidence))) {
+    throw new Error('CONTINUITY_EVIDENCE_NOT_IN_SOURCE')
+  }
+  return snapshot
 }
 
 export function evaluateFinalizedFieldPatch(

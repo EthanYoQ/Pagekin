@@ -44,6 +44,7 @@ import { useStageView } from '../use-stage-work'
 import { isChapterViewTab, openDraftInChapterView, swapChapterTab } from './chapter-tab-routing'
 import { proseFindLabel } from './prose-find-label'
 import { isChapterFinalizing, type ChapterStage } from './chapter-lifecycle'
+import { canRegenerateFinalizationStep } from '../../../shared/finalization-generation'
 import type { RegenerableFinalizationStepKey } from '../../../shared/finalization-step-error'
 import { getChapterFinalizeScope } from '../../../services/workflows/workflow-utils'
 import { usePostProcessStatus } from '../../ui/use-post-process-status'
@@ -481,16 +482,21 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
 
   const proseFind = useStageStore(s => s.proseFind)
   const finalizing = useWorkflowStore(s => isChapterFinalizing(s.activeRuns, projectKey, chapterNumber))
-  const finalPostStatus = usePostProcessStatus(getChapterFinalizeScope(chapterNumber), stage === 'final' ? busy || finalizing : false)
+  const isFinalStage = stage === 'final'
+  const finalPostStatus = usePostProcessStatus(
+    getChapterFinalizeScope(chapterNumber),
+    isFinalStage ? busy || finalizing : false,
+    isFinalStage,
+  )
   const regenState = usePostProcessRegenerationState({
     chapterNumber,
-    draftId: stage === 'final' ? meta.id : undefined,
+    draftId: isFinalStage ? meta.id : undefined,
   })
-  const canRegenNotes = stage === 'final'
+  const canRegenNotes = isFinalStage
     && regenState.sourceValid
-    && Boolean(regenState.recoveries.chapter_notes?.effect || finalPostStatus.status?.steps.chapter_notes?.ok)
+    && canRegenerateFinalizationStep(regenState.recoveries.chapter_notes, finalPostStatus.status?.steps.chapter_notes?.ok)
   const canRegenCards = canRegenNotes
-    && Boolean(regenState.recoveries.character_cards?.effect || finalPostStatus.status?.steps.character_cards?.ok)
+    && canRegenerateFinalizationStep(regenState.recoveries.character_cards, finalPostStatus.status?.steps.character_cards?.ok)
   const notesRefreshing = regenState.overlays.chapter_notes?.state === 'running'
   const cardsRefreshing = regenState.overlays.character_cards?.state === 'running'
   const deleteLabel = reopening ? text('放弃修改…', 'Discard changes…', '変更を破棄…') : text('删除这一稿…', 'Delete this draft…', 'この原稿を削除…')
@@ -710,12 +716,14 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
           </Notice>
         )}
       </div>
-      {stage === 'final' && (
+      {isFinalStage && (
         <PostProcessSteps
           chapterNumber={chapterNumber}
           draftId={meta.id}
           publication={draft.finalizationPublication}
           busy={busy}
+          postProcessStatus={finalPostStatus}
+          overlays={regenState.overlays}
           onRetryStep={stepKey => void draft.repairFinalize(stepKey)}
           onRetryFailed={() => void draft.repairFinalize()}
           onRetryPublication={() => void draft.retryManuscriptPublication()}

@@ -507,8 +507,7 @@
   color: var(--ink-2);
 }
 
-.stage-ch-post-refresh[data-refresh-state="failed"] {
-  background: var(--danger-soft);
+.stage-ch-post-refresh[data-refresh-state="failed"] .stage-ch-post-refresh-icon {
   color: var(--danger);
 }
 

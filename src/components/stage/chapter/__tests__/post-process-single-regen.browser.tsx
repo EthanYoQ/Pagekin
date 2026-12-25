@@ -104,6 +104,7 @@ describe('已定稿章节单步重新生成菜单与叠加态展示', () => {
     const workingDraft = backend.addDraft({ status: 'draft', chapterNumber: 2 })
     await mount()
     await openDraft(workingDraft.id)
+    expect(backend.state.calls.some(call => call.channel === 'db:post-process-get-latest-run')).toBe(false)
     await act(async () => page.getByRole('button', { name: '更多操作' }).click())
     expect(document.body.textContent).not.toContain('重新生成章节剧情要点')
     expect(document.body.textContent).not.toContain('重新生成角色状态更新')
@@ -119,6 +120,7 @@ describe('已定稿章节单步重新生成菜单与叠加态展示', () => {
     }
     await openDraft(finalized.id)
     await expect.element(page.getByText('3 / 3 完成')).toBeVisible()
+    expect(backend.state.calls.filter(call => call.channel === 'db:post-process-get-latest-run')).toHaveLength(1)
 
     await act(async () => page.getByRole('button', { name: '更多操作' }).click())
     await expect.element(page.getByRole('menuitem', { name: '重新生成章节剧情要点…' })).toBeVisible()
@@ -235,7 +237,6 @@ describe('已定稿章节单步重新生成菜单与叠加态展示', () => {
           },
           sourceStatus: 'current',
           state: 'cancelled',
-          failureCode: null,
         },
       ),
     )
@@ -259,5 +260,105 @@ describe('已定稿章节单步重新生成菜单与叠加态展示', () => {
       }),
       SESSION,
     ))
+  })
+
+  it('基线步骤因中断未记 ok 但已封存 effect 时仍显示叠加态；运行中可取消，OUTCOME_UNKNOWN 失败文案不重复保留句且无句后半角空格', async () => {
+    const cancelWorkflow = vi.fn()
+    useWorkflowStore.setState({ cancelWorkflow: cancelWorkflow as never })
+
+    const finalized = backend.addDraft({ status: 'finalized', chapterNumber: 3 })
+    backend.state.postProcess = {
+      steps: [
+        { stepKey: 'kb_import', label: '导入知识库', ok: true },
+        { stepKey: 'chapter_notes', label: '章节剧情要点', ok: false, attemptCount: 1, errorMsg: 'POST_PROCESS_INTERRUPTED' },
+        { stepKey: 'character_cards', label: '角色状态更新', ok: true },
+      ],
+    }
+    const source = {
+      draftId: finalized.id,
+      finalizationId: `finalization-${finalized.id}`,
+      chapterNumber: 3,
+      contentHash: 'c'.repeat(64),
+    }
+    const notesSlot: FinalizationGenerationSlot = { source, stepKey: 'chapter_notes' }
+    const cardsSlot: FinalizationGenerationSlot = { source, stepKey: 'character_cards' }
+    const baseView = (stepKey: 'chapter_notes' | 'character_cards') => ({
+      handle: { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'root-base', runId: `base-${stepKey}` },
+      status: 'running' as const,
+      operation: stepKey === 'chapter_notes' ? 'finalized-chapter-notes' : 'finalized-character-state',
+      nonReplayable: true,
+      ledger: {} as never,
+      artifacts: [],
+    })
+    const baseContext = (slot: FinalizationGenerationSlot) => ({
+      slot,
+      identity: {} as never,
+      chapterTitle: BLUEPRINT.title,
+      chapterEntities: [],
+      writingLanguage: 'zh-CN' as const,
+      template: {} as never,
+      notesBaseline: { blueprint: { exists: true, notes: '' }, continuityHash: 'd'.repeat(64) },
+    })
+
+    backend.state.finalizationRecoveries.set('chapter_notes', {
+      attemptCount: 1,
+      view: baseView('chapter_notes'),
+      modelId: 'glm',
+      context: baseContext(notesSlot),
+      sourceStatus: 'current',
+      effect: { success: true, stepKey: 'chapter_notes', chapterNotes: '已封存要点', factCount: 1, blueprintUpdated: true },
+      latestRefresh: {
+        attemptCount: 1,
+        view: {
+          ...baseView('chapter_notes'),
+          handle: { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'root-refresh-notes', runId: 'refresh-unknown-notes' },
+          status: 'failed',
+        },
+        modelId: 'glm',
+        context: { ...baseContext(notesSlot), refreshMode: true },
+        sourceStatus: 'current',
+        state: 'failed',
+        failureCode: 'FINALIZATION_GENERATION_OUTCOME_UNKNOWN',
+      },
+    })
+    backend.state.finalizationRecoveries.set('character_cards', {
+      attemptCount: 1,
+      view: baseView('character_cards'),
+      modelId: 'glm',
+      context: baseContext(cardsSlot),
+      sourceStatus: 'current',
+      effect: { success: true, stepKey: 'character_cards', applied: 1, unchanged: 0, candidates: [], unresolved: [] },
+    })
+    useWorkflowStore.setState({
+      activeRuns: [{
+        id: 'active-cards-regen',
+        projectPath: SESSION.projectPath,
+        projectSession: SESSION,
+        writingLanguage: 'zh-CN',
+        uiLocale: 'zh-CN',
+        type: 'post_process',
+        title: '第 3 章 · 重新生成角色状态更新',
+        status: 'running',
+        steps: [],
+        currentStepIndex: 0,
+        createdAt: '',
+        postProcessRegeneration: { chapterNumber: 3, stepKey: 'character_cards' },
+      }],
+    })
+
+    await mount()
+    await openDraft(finalized.id)
+
+    await expect.element(page.getByText('2 / 3 完成')).toBeVisible()
+    const failedOverlay = host!.querySelector('[data-refresh-state="failed"]')
+    expect(failedOverlay).not.toBeNull()
+    expect(failedOverlay!.querySelector('svg.lucide-octagon-alert')).not.toBeNull()
+    const failedText = failedOverlay!.querySelector('.stage-ch-post-refresh-text')!.textContent!
+    expect(failedText).toBe('重新生成未完成：这一步没拿到结果，请重试。已保留原有结果。')
+    expect(failedText.match(/已保留原有结果/gu)).toHaveLength(1)
+    expect(failedText).not.toContain('。 ')
+
+    await act(async () => page.getByRole('button', { name: '取消' }).click())
+    expect(cancelWorkflow).toHaveBeenCalledWith('active-cards-regen')
   })
 })

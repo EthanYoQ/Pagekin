@@ -47,15 +47,27 @@ const sameProvenance = (a: CharacterStateFieldProvenance, b: CharacterStateField
   a.kind === 'legacy' && b.kind === 'legacy'
   || a.kind === 'author' && b.kind === 'author' && a.chapterNumber === b.chapterNumber
   || a.kind === 'derived' && b.kind === 'derived' && sameSource(a.source, b.source)
-function advancesProjectContinuity(projectId: string, previous: string, current: string, originProjectId?: string): boolean {
-  const generation = (epoch: string, project: string) => {
-    if (!project || !epoch.startsWith(`${project}:`)) return null
-    const value = epoch.slice(project.length + 1)
-    return /^(0|[1-9][0-9]*)$/u.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null
-  }
-  const after = generation(current, projectId), before = generation(previous, projectId)
-  const fromOrigin = before === null && originProjectId ? generation(previous, originProjectId) : null
+export function parseProjectContinuityGeneration(epoch: string, projectId: string): number | null {
+  if (!projectId || !epoch.startsWith(`${projectId}:`)) return null
+  const value = epoch.slice(projectId.length + 1)
+  return /^(0|[1-9][0-9]*)$/u.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null
+}
+export function advancesProjectContinuity(projectId: string, previous: string, current: string, originProjectId?: string): boolean {
+  const after = parseProjectContinuityGeneration(current, projectId)
+  const before = parseProjectContinuityGeneration(previous, projectId)
+  const fromOrigin = before === null && originProjectId ? parseProjectContinuityGeneration(previous, originProjectId) : null
   return after !== null && (before !== null && after > before || fromOrigin !== null && after >= fromOrigin)
+}
+export function canRefreshDerivedContinuityEpoch(
+  projectId: string,
+  previous: string,
+  current: string,
+  options: { originProjectId?: string; ownerDraftAuthoritative: boolean },
+): boolean {
+  const after = parseProjectContinuityGeneration(current, projectId)
+  if (after === null) return false
+  if (previous === current || advancesProjectContinuity(projectId, previous, current, options.originProjectId)) return true
+  return !options.ownerDraftAuthoritative && parseProjectContinuityGeneration(previous, projectId) !== null
 }
 export type DerivedPatchDecision = 'apply-derived' | 'already-applied' | 'proposal-required' | 'later-source-owns' | 'source-conflict' | 'field-conflict'
 export function decideDerivedPatch(current: CharacterFieldSnapshot, patch: DerivedCharacterPatch,

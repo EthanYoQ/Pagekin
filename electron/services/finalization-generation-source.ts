@@ -1,12 +1,13 @@
 import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
 import type { FinalizationGenerationContext, FinalizationGenerationSlot } from '../../src/shared/finalization-generation'
-import { finalizedCharacterOutputContract, finalizedCharacterPromptCards, replacedFinalFields, type FinalizedCharacterContext } from '../../src/shared/finalized-continuity'
+import { FinalizedCharacterEvidenceError, finalizedCharacterOutputContract, finalizedCharacterPromptCards, replacedFinalFields, type FinalizedCharacterContext } from '../../src/shared/finalized-continuity'
 import { composePromptSystemRole, type PromptTemplate } from '../../src/services/builtin-prompt-templates'
 import { renderPrompt } from '../../src/shared/render-prompt'
 import type { GenerationTask } from '../../src/services/generation/generation-harness'
 import type { WritingLanguage } from '../../src/shared/writing-language'
 import { SummaryRepository } from '../repositories/summary-repository'
+import { canonicalizeAuthorRelations } from '../repositories/finalized-character-state-helpers'
 import { textHash, type DurableGenerationRun } from '../repositories/generation-run-repository'
 import { inNonceChain, type GenerationClick } from '../repositories/generation-run-index'
 
@@ -27,7 +28,12 @@ export function finalizationNotesBaseline(db: Database.Database, slot: Finalizat
   const rows = db.prepare('SELECT chapter_number,chapter_notes,continuity_facts,source_finalization_id,source_content_hash,projection_generation FROM summary_snapshots WHERE draft_id=? ORDER BY id').all(slot.source.draftId)
   return { blueprint: { exists: !!blueprint, notes: blueprint?.notes ?? '' }, continuityHash: textHash(JSON.stringify(rows)) }
 }
-const immutableIdentity = (context: FinalizedCharacterContext) => ({ ...context, authorRelations: undefined, authorRelationsRevision: undefined, characters: context.characters.map(({ fields: _fields, ...identity }) => { void _fields; return identity }) })
+const immutableIdentity = (context: FinalizedCharacterContext, includeAuthorRelations: boolean) => ({
+  ...context,
+  authorRelations: includeAuthorRelations ? canonicalizeAuthorRelations(context.authorRelations) : undefined,
+  authorRelationsRevision: undefined,
+  characters: context.characters.map(({ fields: _fields, ...identity }) => { void _fields; return identity }),
+})
 
 export function captureFinalizationGenerationContext(db: Database.Database, slot: FinalizationGenerationSlot, scope: { projectId: string; epoch: string },
   writingLanguage: WritingLanguage, template: PromptTemplate, frozen?: FinalizationGenerationContext, refreshMode = false): FinalizationGenerationContext {
@@ -37,7 +43,7 @@ export function captureFinalizationGenerationContext(db: Database.Database, slot
     ? SummaryRepository.readActiveFinalizedCharacterContext(slot.source.draftId, frozen?.identity ?? scope, db)
     : SummaryRepository.readFinalizedCharacterContext(slot.source.draftId, frozen?.identity ?? scope, db)
   if (!isDeepStrictEqual(identity.source, slot.source)) throw new Error('GENERATION_FINALIZATION_SOURCE_CHANGED')
-  if (frozen && (!isDeepStrictEqual(slot, frozen.slot) || Boolean(frozen.refreshMode) !== effectiveRefresh || !isDeepStrictEqual(immutableIdentity(identity), immutableIdentity(frozen.identity)))) throw new Error('GENERATION_FINALIZATION_IDENTITY_CHANGED')
+  if (frozen && (!isDeepStrictEqual(slot, frozen.slot) || Boolean(frozen.refreshMode) !== effectiveRefresh || !isDeepStrictEqual(immutableIdentity(identity, effectiveRefresh), immutableIdentity(frozen.identity, effectiveRefresh)))) throw new Error('GENERATION_FINALIZATION_IDENTITY_CHANGED')
   const row = db.prepare('SELECT chapter_title FROM finalization_outbox WHERE draft_id=?').get(slot.source.draftId) as { chapter_title: string }
   const blueprint = db.prepare('SELECT characters FROM blueprints WHERE chapter_number=?').get(slot.source.chapterNumber) as { characters: string } | undefined
   return { slot: structuredClone(slot), identity: structuredClone(frozen?.identity ?? identity), chapterTitle: row.chapter_title,
@@ -83,4 +89,49 @@ function replacedFinalRestatement(context: FinalizationGenerationContext, origin
   ...characters.map(character => en
     ? `- ${character.name} (characterId: ${character.characterId}): ${character.fields.join(', ')}`
     : `- ${character.name}（characterId：${character.characterId}）：${character.fields.join('、')}`)].join('\n')
+}
+export function buildFinalizationRepairTask(
+  initialTask: GenerationTask,
+  writingLanguage: WritingLanguage,
+  invalidText: string | undefined,
+  ordinal: number | string,
+  error?: Error,
+): GenerationTask {
+  if (error instanceof SyntaxError) {
+    const formatNote = writingLanguage === 'en-US'
+      ? '[Format problem in the previous response] The previous response was not valid JSON and could not be parsed. Regenerate the complete JSON object according to the requirements above, and do not reuse the previous wording.'
+      : '【上次回答的格式问题】上次返回的内容不是合法 JSON，程序无法解析。请按以上要求重新生成完整的 JSON 对象，不要沿用上次的写法。'
+    return {
+      ...initialTask,
+      purpose: `${initialTask.purpose}:repair:${ordinal}`,
+      messages: initialTask.messages.map((message, index, all) =>
+        index === all.length - 1 ? { ...message, content: `${message.content}\n\n${formatNote}` } : message),
+    }
+  }
+  const code = error?.message ?? ''
+  const repairKind = code === 'FINALIZED_CHARACTER_EVIDENCE_MISSING' ? 'evidence-missing' : code.startsWith('FINALIZED_CHARACTER_EVIDENCE_') ? 'evidence-span' : 'generic'
+  const detail = error instanceof FinalizedCharacterEvidenceError ? writingLanguage === 'en-US'
+    ? ` updates[${error.updateIndex}].evidence.text: ${error.reason === 'no-exact-match' ? '0 exact matches' : error.reason === 'multiple-exact-matches' ? 'at least 2 exact matches' : error.reason === 'missing' ? 'evidence is missing' : 'start/end do not match the exact source span'}.`
+    : `updates[${error.updateIndex}].evidence.text：${error.reason === 'no-exact-match' ? '精确匹配 0 次' : error.reason === 'multiple-exact-matches' ? '精确匹配至少 2 次' : error.reason === 'missing' ? '缺少 evidence' : 'start/end 与精确原文片段不符'}。` : ''
+  const english = writingLanguage === 'en-US'
+  const guidance = repairKind === 'generic' ? '' : repairKind === 'evidence-missing' ? english
+    ? ' At least one update had no evidence object. Keep the supported updates from the preceding response instead of returning an empty list because evidence was missing. Give every update an evidence.text copied as one contiguous, verbatim span of the frozen chapter, and omit start/end so the program calculates them. For a person who has an existing character card, use that card\'s characterId rather than a name alone. Keep recentEvents in every update and only the other fields that actually changed, and remove newCharacters.'
+    : '上一份回答的更新项缺少 evidence。请保留上一份回答中有正文支持的更新，不要因缺少 evidence 而返回空列表：每项都必须填写逐字复制的单一连续原文 evidence.text，省略 start/end，由程序计算；现有角色卡中的人物必须填写其 characterId，不能只写 name；每项保留 recentEvents，其余只保留实际变化的字段；删除 newCharacters。'
+    : english
+      ? ' The evidence.text was not one contiguous, verbatim span of the frozen chapter that occurs exactly once, or its start/end did not match. Copy a single contiguous span verbatim; never join sentences across paragraphs or blank lines, and do not alter punctuation or whitespace. Quote only one sentence; do not rewrite recentEvents to fit a quote: it must still state the latest state of this character at the end of the chapter (when later prose corrects, withdraws, or postpones an earlier plan, follow the last correction), and the evidence must be the one sentence that directly supports that latest state; if that sentence appears more than once, extend it with adjacent text into a longer contiguous span that is unique, and omit start/end so the program calculates them.'
+      : '上一份回答的 evidence.text 不是冻结正文中单一连续、只出现一次的逐字片段，或 start/end 与正文不符。只能逐字复制一段连续原文；不得跨段落或空行拼接多句，不得删改标点或空白。请只引用一句；不要为了迁就引用而改写 recentEvents：它仍须写本章结束时该角色的最新状态（正文后文更正、撤回或推迟前文安排时，以最后的更正为准），evidence 选直接支持这一最新状态的那一句；若该句在正文中不唯一，扩展为包含相邻文字的更长连续片段。省略 start/end，由程序计算。'
+  return invalidText === undefined ? initialTask : {
+    ...initialTask,
+    purpose: `${initialTask.purpose}:repair:${ordinal}`,
+    messages: [
+      ...initialTask.messages,
+      { role: 'assistant', content: invalidText },
+      {
+        role: 'user',
+        content: english
+          ? `The preceding response does not satisfy the required ${repairKind === 'generic' ? 'JSON structure or exact source evidence' : 'exact source evidence'}.${guidance}${detail} Return a corrected JSON object using only the original frozen source and character IDs. Do not change or invent evidence. Return {"updates":[]} when there is no supported update.`
+          : `${repairKind === 'generic' ? '上一份回答未满足要求的 JSON 结构或原文证据校验。' : guidance}${detail}请仅依据原始冻结正文和角色 ID 返回修正后的 JSON 对象，不得改写或虚构证据。没有可靠更新时返回 {"updates":[]}。`,
+      },
+    ],
+  }
 }

@@ -632,8 +632,7 @@ export function createRegeneratePostProcessWorkflow(
               refreshMode: true,
               ...(params.retryRunId ? { retryRunId: params.retryRunId } : {}),
               modelId: () => {
-                const resolved = context.generationModelId
-                  ?? availableGenerationModelId(useLLMStore.getState().models, undefined)
+                const resolved = availableGenerationModelId(useLLMStore.getState().models, context.generationModelId)
                   ?? routeModelId(notesStep ? 'finalized-chapter-notes' : 'finalized-character-state')
                 if (!resolved) throw new Error('GENERATION_MODEL_REQUIRED')
                 return resolved

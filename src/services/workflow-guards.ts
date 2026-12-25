@@ -12,6 +12,7 @@ import { authorError, catalogNote } from '../i18n/app-errors'
 import { authorOwned, note, type AuthorError, type AuthorNote } from '../shared/failure'
 
 import { readPostProcessStatus, getChapterFinalizeScope, getFailedStepLabels } from './workflows/workflow-utils'
+import { canRegenerateFinalizationStep } from '../shared/finalization-generation'
 import type { RegenerableFinalizationStepKey } from '../shared/finalization-step-error'
 
 export interface GuardResult {
@@ -337,7 +338,7 @@ export async function guardRegeneratePostProcess(
         })
       : Promise.resolve(null),
   ])
-  const notesReady = Boolean(notesRecovery?.effect || status?.steps.chapter_notes?.ok)
+  const notesReady = canRegenerateFinalizationStep(notesRecovery, status?.steps.chapter_notes?.ok)
   if (!notesReady) {
     return {
       ok: false,
@@ -349,7 +350,7 @@ export async function guardRegeneratePostProcess(
     }
   }
   if (stepKey === 'character_cards') {
-    const cardsReady = Boolean(cardsRecovery?.effect || status?.steps.character_cards?.ok)
+    const cardsReady = canRegenerateFinalizationStep(cardsRecovery, status?.steps.character_cards?.ok)
     if (!cardsReady) {
       return {
         ok: false,

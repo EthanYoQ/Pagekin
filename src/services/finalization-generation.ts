@@ -20,11 +20,17 @@ export async function runFinalizationGeneration(options: {
   onHandle?: (handle: MainGenerationRunHandle, modelId: string) => void
 }) {
   const session = Object.freeze({ ...options.session })
-  let recovery: FinalizationGenerationRecovery | null = null
-  let cancelPromise: Promise<unknown> | undefined
+  let cancellableHandle: MainGenerationRunHandle | null = null
+  const cancelByRunId = new Map<string, Promise<unknown>>()
   const cancel = () => {
-    if (recovery && !cancelPromise) cancelPromise = ipc.invokeWithProjectSession(session, 'finalization-generation:cancel', { handle: recovery.view.handle })
-    return cancelPromise
+    if (!cancellableHandle) return undefined
+    const targetHandle = cancellableHandle
+    let pending = cancelByRunId.get(targetHandle.runId)
+    if (!pending) {
+      pending = ipc.invokeWithProjectSession(session, 'finalization-generation:cancel', { handle: targetHandle })
+      cancelByRunId.set(targetHandle.runId, pending)
+    }
+    return pending
   }
   const validate = (value: FinalizationGenerationRecovery) => {
     const actual = value.context.slot
@@ -34,31 +40,35 @@ export async function runFinalizationGeneration(options: {
   }
   const timer = setInterval(() => {
     if (!options.cancelled()) return
+    const targetHandle = cancellableHandle
     const pending = cancel()
-    if (!pending) return
+    if (!pending || !targetHandle) return
     clearInterval(timer)
-    void ignoreFailure(`Failed to cancel finalization generation for run ${recovery!.view.handle.runId}`, () => pending)
+    void ignoreFailure(`Failed to cancel finalization generation for run ${targetHandle.runId}`, () => pending)
   }, 25)
   try {
-    recovery = await ipc.invokeWithProjectSession(session, 'finalization-generation:read', { slot: options.slot })
-    if (recovery) validate(recovery)
-    if (!options.refreshMode && recovery?.effect) return recovery.effect
+    const existing = await ipc.invokeWithProjectSession(session, 'finalization-generation:read', { slot: options.slot })
+    if (existing) validate(existing)
+    if (!options.refreshMode && existing?.effect) return existing.effect
     if (options.cancelled()) throw new Error('GENERATION_WORKFLOW_CANCELLED')
     const retryRunId = options.retryRunId ?? (
-      options.refreshMode && recovery?.latestRefresh && recovery.latestRefresh.state !== 'running'
-        ? recovery.latestRefresh.view.handle.runId
+      options.refreshMode && existing?.latestRefresh && existing.latestRefresh.state !== 'running'
+        ? existing.latestRefresh.view.handle.runId
         : undefined
     )
-    recovery = await ipc.invokeWithProjectSession(session, 'finalization-generation:begin', {
+    const recovery = await ipc.invokeWithProjectSession(session, 'finalization-generation:begin', {
       slot: options.slot,
       modelId: options.refreshMode
         ? options.modelId()
-        : recovery && recovery.attemptCount > 0 && !retryRunId ? recovery.modelId : options.modelId(),
+        : existing && existing.attemptCount > 0 && !retryRunId ? existing.modelId : options.modelId(),
       ...(options.parentRootActionId ? { parentRootActionId: options.parentRootActionId } : {}),
       ...(retryRunId ? { retryRunId } : {}),
       ...(options.refreshMode ? { refreshMode: true } : {}),
     })
     validate(recovery)
+    if (!recovery.effect) {
+      cancellableHandle = Object.freeze({ ...recovery.view.handle })
+    }
     options.onHandle?.(recovery.view.handle, recovery.modelId)
     if (options.cancelled()) { await cancel(); throw new Error('GENERATION_WORKFLOW_CANCELLED') }
     if (recovery.effect) return recovery.effect
@@ -93,5 +103,8 @@ export async function runFinalizationGeneration(options: {
     return await ipc.invokeWithProjectSession(session, 'finalization-generation:commit', { handle: recovery.view.handle,
       artifact: { artifactId: candidate.artifactId, revision: candidate.revision, textHash: candidate.textHash },
     })
-  } finally { clearInterval(timer); await cancelPromise }
+  } finally {
+    clearInterval(timer)
+    await Promise.all([...cancelByRunId.values()])
+  }
 }

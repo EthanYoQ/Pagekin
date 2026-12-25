@@ -1,12 +1,13 @@
 import type { MainGenerationRunHandle, MainGenerationRunView, MainGenerationExecuteReceipt } from '../services/generation/generation-runtime'
 import type { FinalizedCharacterContext, FinalizedSourceIdentity } from './finalized-continuity'
 import type { FinalizedCharacterArtifact, FinalizedCharacterGenerationReceipt } from './finalized-character-generation'
+import type { RegenerableFinalizationStepKey } from './finalization-step-error'
 import type { PromptTemplate } from '../services/builtin-prompt-templates'
 import type { WritingLanguage } from './writing-language'
 
 export interface FinalizationGenerationSlot {
   source: FinalizedSourceIdentity
-  stepKey: 'chapter_notes' | 'character_cards'
+  stepKey: RegenerableFinalizationStepKey
 }
 export interface FinalizationGenerationContext {
   slot: FinalizationGenerationSlot
@@ -25,25 +26,29 @@ export type FinalizationGenerationEffect = {
   factCount: number
   blueprintUpdated: boolean
 } | (FinalizedCharacterGenerationReceipt & { success: true; stepKey: 'character_cards' })
-export interface FinalizationGenerationRefreshAttempt {
+export interface FinalizationGenerationRunSnapshot {
   attemptCount: number
   latestAttempt?: { attemptId: string; inFlight: boolean; finishReason: string | null; failureCode: string | null }
   view: MainGenerationRunView
   modelId: string
   context: FinalizationGenerationContext
   sourceStatus: 'current' | 'conflict'
-  state: 'running' | 'failed' | 'cancelled'
-  failureCode: string | null
 }
-export interface FinalizationGenerationRecovery {
-  attemptCount: number
-  latestAttempt?: { attemptId: string; inFlight: boolean; finishReason: string | null; failureCode: string | null }
-  view: MainGenerationRunView
-  modelId: string
-  context: FinalizationGenerationContext
-  sourceStatus: 'current' | 'conflict'
+export type FinalizationGenerationRefreshAttempt = FinalizationGenerationRunSnapshot & (
+  | { state: 'running'; failureCode?: never }
+  | { state: 'cancelled'; failureCode?: never }
+  | { state: 'failed'; failureCode: string | null }
+)
+export interface FinalizationGenerationRecovery extends FinalizationGenerationRunSnapshot {
   effect?: FinalizationGenerationEffect
   latestRefresh?: FinalizationGenerationRefreshAttempt
+}
+export function canRegenerateFinalizationStep(
+  recovery: FinalizationGenerationRecovery | null | undefined,
+  stepOk: boolean | undefined,
+): boolean {
+  if (recovery === undefined) return false
+  return recovery === null ? Boolean(stepOk) : Boolean(recovery.effect)
 }
 export interface FinalizationGenerationChannels {
   'finalization-generation:read': { args: [{ slot: FinalizationGenerationSlot }]; return: FinalizationGenerationRecovery | null }

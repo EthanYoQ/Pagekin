@@ -9,13 +9,24 @@ export const POST_PROCESS_STEP_FAILED = 'POST_PROCESS_STEP_FAILED'
 
 export const FINALIZATION_CONTENT_FILTERED = 'FINALIZATION_GENERATION_CONTENT_FILTERED'
 
-const FINALIZATION_STEP_ERRORS: { code: RegExp; zh: string; en: string; ja: string; enMany?: string; retry: StepRetry }[] = [
+const REFRESH_SOURCE_OR_CAST_CHANGED = {
+  zh: '角色名单或模型设置刚改过，请点重试按最新内容生成。',
+  en: 'The cast or model settings changed during regeneration. Retry to use the latest state.',
+  ja: '再生成中に登場人物またはモデル設定が変わりました。再試行すると最新の内容で生成します。',
+} as const
+
+const FINALIZATION_STEP_ERRORS = [
   { code: /^FINALIZATION_GENERATION_INCOMPLETE$/, retry: 'prompt',
     zh: '这一步没生成完。', en: 'This step did not finish generating.',
     ja: 'このステップは生成の途中で止まりました。' },
   { code: /^FINALIZATION_GENERATION_(ARTIFACT_REQUIRED|OUTCOME_UNKNOWN)$/, retry: 'prompt',
     zh: '定稿已保存，这一步没拿到结果。', en: 'The chapter is final, but this step got no result.',
-    ja: '定稿は保存済みですが、このステップの結果を受け取れませんでした。' },
+    ja: '定稿は保存済みですが、このステップの結果を受け取れませんでした。',
+    refresh: {
+      zh: '这一步没拿到结果，请重试。',
+      en: 'This step received no result. Retry.',
+      ja: 'このステップの結果を受け取れませんでした。再試行してください。',
+    } },
   { code: /^FINALIZATION_GENERATION_RESULT_UNUSABLE$/, retry: 'prompt',
     zh: 'AI 返回的内容不能用。', en: 'The AI’s reply could not be used.',
     ja: 'AI の応答を使えませんでした。' },
@@ -32,49 +43,101 @@ const FINALIZATION_STEP_ERRORS: { code: RegExp; zh: string; en: string; ja: stri
   { code: /^GENERATION_CONTEXT_LENGTH_EXCEEDED$/, retry: 'never',
     zh: '内容太长。请给「定稿后处理」换上下文更长的模型，再重新定稿。',
     en: 'The text is too long; retrying won’t help. Choose a model with a longer context for After finalizing, then finalize again.',
-    ja: '内容が長すぎるため、再試行しても変わりません。「定稿後処理」を、より長い入力に対応するモデルに変えてから定稿し直してください。' },
+    ja: '内容が長すぎるため、再試行しても変わりません。「定稿後処理」を、より長い入力に対応するモデルに変えてから定稿し直してください。',
+    refresh: {
+      zh: '内容太长，请为「定稿后处理」换长上下文模型再重试。',
+      en: 'The text is too long. Choose a longer-context model for After finalizing, then retry.',
+      ja: '内容が長すぎます。「定稿後処理」をより長い入力に対応するモデルに変えて再試行してください。',
+    } },
   { code: /^GENERATION_PROVIDER_AUTH_FAILED$/, retry: 'described',
     zh: '定稿已保存。API Key 无效或没余额，请查设置再重试。',
     en: 'The chapter is final. The API key is invalid or the account is out of credit. Check Settings, then retry.',
-    ja: '定稿は保存済みです。API Key が無効か、残高が足りません。設定で確認してから再試行してください。' },
+    ja: '定稿は保存済みです。API Key が無効か、残高が足りません。設定で確認してから再試行してください。',
+    refresh: {
+      zh: 'API Key 无效或没余额，请查设置再重试。',
+      en: 'The API key is invalid or out of credit. Check Settings, then retry.',
+      ja: 'API Key が無効か残高不足です。設定を確認してから再試行してください。',
+    } },
   { code: /^(ROOT_BUDGET_EXHAUSTED|USAGE_EXCEEDED_RESERVATION)$/, retry: 'never',
     zh: '这次的请求额度用完了，重试没用。请重新定稿。',
     en: 'This run’s request limit is used up; retrying won’t help. Finalize the chapter again.',
-    ja: '今回のリクエスト枠を使い切ったため、再試行しても変わりません。定稿し直してください。' },
+    ja: '今回のリクエスト枠を使い切ったため、再試行しても変わりません。定稿し直してください。',
+    refresh: {
+      zh: '本次重算请求次数已达上限，请重试或换模型。',
+      en: 'This regeneration reached its request limit. Retry or change the model.',
+      ja: '今回の再生成はリクエスト上限に達しました。再試行するかモデルを変えてください。',
+    } },
   { code: /^(FINALIZATION_GENERATION_SOURCE_CHANGED|GENERATION_FINALIZATION_SOURCE_CHANGED|GENERATION_SOURCE_CHANGED|GENERATION_SOURCE_CHANGED_MODEL|GENERATION_MODEL_CHANGED)$/, retry: 'never',
     zh: '定稿或模型设置改过，请重新定稿本章。', en: 'The final text or model settings changed. Finalize this chapter again.',
-    ja: '定稿かモデル設定が変わりました。この章を定稿し直してください。' },
+    ja: '定稿かモデル設定が変わりました。この章を定稿し直してください。',
+    refresh: REFRESH_SOURCE_OR_CAST_CHANGED },
   { code: /^GENERATION_STORAGE_FAILED$/, retry: 'never',
     zh: '记录没存下来。请检查磁盘空间，再重新定稿本章。',
     en: 'The record was not saved. Check disk space, then finalize this chapter again.',
-    ja: '記録を保存できませんでした。ディスクの空きを確認し、この章を定稿し直してください。' },
+    ja: '記録を保存できませんでした。ディスクの空きを確認し、この章を定稿し直してください。',
+    refresh: {
+      zh: '记录没存下来，请检查磁盘空间后重试。',
+      en: 'The record was not saved. Check disk space, then retry.',
+      ja: '記録を保存できませんでした。ディスクの空きを確認してから再試行してください。',
+    } },
   { code: /^GENERATION_FINALIZATION_ARTIFACT_INVALID$/, retry: 'never',
     zh: '旧记录不能用了，请重新定稿本章。', en: 'The old record can’t be used. Finalize this chapter again.',
-    ja: '以前の記録を使えません。この章を定稿し直してください。' },
+    ja: '以前の記録を使えません。この章を定稿し直してください。',
+    refresh: {
+      zh: '上次重算记录不可用，请重试。',
+      en: 'The previous regeneration record cannot be used. Retry.',
+      ja: '前回の再生成の記録を使えません。再試行してください。',
+    } },
   { code: /^FINALIZED_CHARACTER_SOURCE_CONFLICT$/, retry: 'described',
     zh: '定稿已保存，角色状态没更新。请重试，不行就到角色名单改。',
     en: 'The chapter is final, but character states were not updated. Retry, or edit them on the Cast page.',
-    ja: '定稿は保存済みですが、人物の状態は未更新です。再試行するか、「登場人物一覧」で編集してください。' },
+    ja: '定稿は保存済みですが、人物の状態は未更新です。再試行するか、「登場人物一覧」で編集してください。',
+    refresh: {
+      zh: '角色状态没更新，请重试，不行就到角色名单改。',
+      en: 'Character states were not updated. Retry, or edit them on the Cast page.',
+      ja: '人物の状態は更新されませんでした。再試行するか「登場人物一覧」で編集してください。',
+    } },
   { code: /^FINALIZED_CHARACTER_IDENTITY_REQUIRED$/, retry: 'described',
     zh: '定稿已保存，角色名对不上。请重试，或给「定稿后处理」换模型。',
     en: 'The chapter is final, but the AI’s characters don’t match the cast. Retry, or change the model for After finalizing.',
-    ja: '定稿は保存済みですが、AI の返した人物が登場人物一覧と一致しません。再試行するか、「定稿後処理」のモデルを変えてください。' },
+    ja: '定稿は保存済みですが、AI の返した人物が登場人物一覧と一致しません。再試行するか、「定稿後処理」のモデルを変えてください。',
+    refresh: {
+      zh: '角色名与名单对不上，请重试或给「定稿后处理」换模型。',
+      en: 'The AI’s characters don’t match the cast. Retry, or change the model for After finalizing.',
+      ja: 'AI の人物が登場人物一覧と一致しません。再試行するか「定稿後処理」のモデルを変えてください。',
+    } },
   { code: /^FINALIZED_CHARACTER_(UPDATES_INVALID|UPDATE_INVALID|EVIDENCE_MISSING|EVIDENCE_NOT_UNIQUE|EVIDENCE_INVALID|FIELD_INVALID|DUPLICATE_ID)$/, retry: 'described',
     zh: '定稿已保存，角色没更新。请重试，或给「定稿后处理」换模型。',
     en: 'The chapter is final, but character states were not updated. Retry, or change the model for After finalizing.',
-    ja: '定稿は保存済みですが、人物の状態は未更新です。再試行するか、「定稿後処理」のモデルを変えてください。' },
+    ja: '定稿は保存済みですが、人物の状態は未更新です。再試行するか、「定稿後処理」のモデルを変えてください。',
+    refresh: {
+      zh: '角色状态没更新，请重试或给「定稿后处理」换模型。',
+      en: 'Character states were not updated. Retry, or change the model for After finalizing.',
+      ja: '人物の状態は更新されませんでした。再試行するか「定稿後処理」のモデルを変えてください。',
+    } },
   { code: /^FINALIZED_CHARACTER_FIELD_CONFLICT$/, retry: 'never',
     zh: '定稿已保存。角色状态中途变过，没有覆盖，请到角色名单改。',
     en: 'The chapter is final. This character’s state changed in the meantime, so it was kept. Update it on the Cast page.',
-    ja: '定稿は保存済みです。途中で変わった人物の状態は上書きしていません。「登場人物一覧」で変更してください。' },
+    ja: '定稿は保存済みです。途中で変わった人物の状態は上書きしていません。「登場人物一覧」で変更してください。',
+    refresh: {
+      zh: '角色状态中途变过，没有覆盖，请到角色名单改。',
+      en: 'This character’s state changed in the meantime and was kept. Update it on the Cast page.',
+      ja: '途中で変わった人物の状態は上書きしていません。「登場人物一覧」で変更してください。',
+    } },
   { code: /^(GENERATION_FINALIZATION_IDENTITY_CHANGED|FINALIZED_CHARACTER_CONTEXT_CHANGED)$/, retry: 'never',
     zh: '定稿已保存，这一步没写入，别的章变了。请重新定稿本章。',
     en: 'The chapter is final, but this step was not saved because another chapter changed. Finalize this chapter again.',
-    ja: '定稿は保存済みですが、別の章が変わったため、このステップは保存していません。この章を定稿し直してください。' },
+    ja: '定稿は保存済みですが、別の章が変わったため、このステップは保存していません。この章を定稿し直してください。',
+    refresh: REFRESH_SOURCE_OR_CAST_CHANGED },
   { code: /^FINALIZED_CHARACTER_ID_RETIRED$/, retry: 'never',
     zh: '定稿已保存，这一步没写入，有角色被删了。请重新定稿本章。',
     en: 'The chapter is final, but this step was not saved because one of its characters was deleted. Finalize this chapter again.',
-    ja: '定稿は保存済みですが、登場人物が削除されたため、このステップは保存していません。この章を定稿し直してください。' },
+    ja: '定稿は保存済みですが、登場人物が削除されたため、このステップは保存していません。この章を定稿し直してください。',
+    refresh: {
+      zh: '有角色刚被移出名单，请点重试按最新名单生成。',
+      en: 'A character was removed from the cast. Retry to regenerate with the latest cast.',
+      ja: '登場人物が一覧から外れました。再試行すると最新の一覧で生成します。',
+    } },
   { code: /^GENERATION_FINALIZATION_NOTES_CHANGED$/, retry: 'described',
     zh: '章节要点中途变过，已保留。重试会换成新的，请先复制。',
     en: 'The chapter notes changed in the meantime and were kept. Retrying replaces them, so copy them first.',
@@ -123,7 +186,7 @@ const FINALIZATION_STEP_ERRORS: { code: RegExp; zh: string; en: string; ja: stri
     zh: '这一章恢复后还没进知识库，请重试。',
     en: 'This restored chapter is not in the knowledge base yet. Retry to add it.',
     ja: '復元した章がまだナレッジベースにありません。再試行してください。' },
-]
+] as const
 
 const IPC_PREFIX = /^Error invoking remote method '[^']+': Error: /u
 
@@ -145,16 +208,44 @@ function detailNames(error: string): string[] {
   }
 }
 
+function formatStepEntry(entry: (typeof FINALIZATION_STEP_ERRORS)[number], error: string): { zh: string; en: string; ja: string } {
+  const names = detailNames(error)
+  const prompt = entry.retry === 'prompt'
+  const enBase = names.length > 1 && 'enMany' in entry ? entry.enMany : entry.en
+  return {
+    zh: entry.zh.replace('{names}', () => names.map(name => `「${name}」`).join('、')) + (prompt ? '请重试。' : ''),
+    en: enBase.replace('{names}', () => names.map(name => `“${name}”`).join(', ')) + (prompt ? ' Try again.' : ''),
+    ja: entry.ja.replace('{names}', () => names.map(name => `「${name}」`).join('、')) + (prompt ? '再試行してください。' : ''),
+  }
+}
+
 export function describeFinalizationStepError(error: string, text: (zhCNText: string, enUSText: string, jaJPText: string) => string): string | undefined {
   const entry = entryOf(error)
   if (!entry) return undefined
-  const names = detailNames(error)
-  const prompt = entry.retry === 'prompt'
-  return text(
-    entry.zh.replace('{names}', () => names.map(name => `「${name}」`).join('、')) + (prompt ? '请重试。' : ''),
-    (names.length > 1 && entry.enMany ? entry.enMany : entry.en).replace('{names}', () => names.map(name => `“${name}”`).join(', ')) + (prompt ? ' Try again.' : ''),
-    entry.ja.replace('{names}', () => names.map(name => `「${name}」`).join('、')) + (prompt ? '再試行してください。' : ''),
-  )
+  const copy = formatStepEntry(entry, error)
+  return text(copy.zh, copy.en, copy.ja)
+}
+
+export function findFinalizationRefreshOverride(error: string) {
+  const entry = entryOf(error)
+  if (!entry || 'enMany' in entry) return undefined
+  if ('refresh' in entry) return entry.refresh
+  if (entry.retry === 'prompt') {
+    return {
+      zh: `${entry.zh}请重试。` as const,
+      en: `${entry.en} Try again.` as const,
+      ja: `${entry.ja}再試行してください。` as const,
+    }
+  }
+  return { zh: entry.zh, en: entry.en, ja: entry.ja }
+}
+
+export function describeFinalizationRefreshError(
+  error: string,
+  text: (zhCNText: string, enUSText: string, jaJPText: string) => string,
+): string | undefined {
+  const copy = findFinalizationRefreshOverride(error)
+  return copy ? text(copy.zh, copy.en, copy.ja) : describeFinalizationStepError(error, text)
 }
 
 const FINALIZE_POST_PROCESS_STEP_KEYS = ['kb_import', 'chapter_notes', 'character_cards', 'remove_replaced_knowledge', 'remove_replaced_manuscripts'] as const
@@ -162,142 +253,10 @@ export type FinalizePostProcessStepKey = typeof FINALIZE_POST_PROCESS_STEP_KEYS[
 export const REGENERABLE_FINALIZATION_STEP_KEYS = ['chapter_notes', 'character_cards'] as const
 export type RegenerableFinalizationStepKey = typeof REGENERABLE_FINALIZATION_STEP_KEYS[number]
 const CURRENT_STEPS: ReadonlySet<string> = new Set(FINALIZE_POST_PROCESS_STEP_KEYS)
+const REGENERABLE_STEPS: ReadonlySet<string> = new Set(REGENERABLE_FINALIZATION_STEP_KEYS)
 
-const FINALIZATION_REFRESH_OVERRIDES = [
-  {
-    code: /^FINALIZATION_GENERATION_INCOMPLETE$/,
-    zh: '这一步没生成完。请重试。',
-    en: 'This step did not finish generating. Try again.',
-    ja: 'このステップは生成の途中で止まりました。再試行してください。',
-  },
-  {
-    code: /^FINALIZATION_GENERATION_(ARTIFACT_REQUIRED|OUTCOME_UNKNOWN)$/,
-    zh: '这一步没拿到结果，原有结果已保留，请重试。',
-    en: 'This step received no result; the existing result was kept. Retry.',
-    ja: '結果を受け取れなかったため、元の結果を保持しました。再試行してください。',
-  },
-  {
-    code: /^FINALIZATION_GENERATION_RESULT_UNUSABLE$/,
-    zh: 'AI 返回的内容不能用。请重试。',
-    en: 'The AI’s reply could not be used. Try again.',
-    ja: 'AI の応答を使えませんでした。再試行してください。',
-  },
-  {
-    code: /^FINALIZATION_GENERATION_CONTENT_FILTERED$/,
-    zh: '内容被模型服务拦截。请给「定稿后处理」换模型再重试。',
-    en: 'The model service blocked this content. Change the model for After finalizing, then retry.',
-    ja: 'モデルサービスが内容をブロックしました。「定稿後処理」のモデルを変えてから再試行してください。',
-  },
-  {
-    code: /^GENERATION_FINALIZATION_RECOVERY_UNAVAILABLE$/,
-    zh: '上次记录不能用了，请重试。',
-    en: 'The previous record cannot be used. Retry.',
-    ja: '前回の記録を使えません。再試行してください。',
-  },
-  {
-    code: /^GENERATION_DISPATCH_BLOCKED$/,
-    zh: '上一次请求还没结束，请稍后重试。',
-    en: 'The previous request is still running. Retry shortly.',
-    ja: '前回のリクエストが終わっていません。少し待ってから再試行してください。',
-  },
-  {
-    code: /^(ROOT_BUDGET_EXHAUSTED|USAGE_EXCEEDED_RESERVATION)$/,
-    zh: '本次重算请求次数已达上限，请重试或换模型。',
-    en: 'This regeneration reached its request limit. Retry or change the model.',
-    ja: '今回の再生成はリクエスト上限に達しました。再試行するかモデルを変えてください。',
-  },
-  {
-    code: /^GENERATION_CONTEXT_LENGTH_EXCEEDED$/,
-    zh: '内容太长，请为「定稿后处理」换长上下文模型再重试。',
-    en: 'The text is too long. Choose a longer-context model for After finalizing, then retry.',
-    ja: '内容が長すぎます。「定稿後処理」をより長い入力に対応するモデルに変えて再試行してください。',
-  },
-  {
-    code: /^GENERATION_PROVIDER_AUTH_FAILED$/,
-    zh: 'API Key 无效或没余额，请查设置再重试。',
-    en: 'The API key is invalid or out of credit. Check Settings, then retry.',
-    ja: 'API Key が無効か残高不足です。設定を確認してから再試行してください。',
-  },
-  {
-    code: /^(FINALIZATION_GENERATION_SOURCE_CHANGED|GENERATION_FINALIZATION_SOURCE_CHANGED|GENERATION_SOURCE_CHANGED|GENERATION_SOURCE_CHANGED_MODEL|GENERATION_MODEL_CHANGED|GENERATION_FINALIZATION_IDENTITY_CHANGED|FINALIZED_CHARACTER_CONTEXT_CHANGED)$/,
-    zh: '角色名单或模型设置刚改过，请点重试按最新内容生成。',
-    en: 'The cast or model settings changed during regeneration. Retry to use the latest state.',
-    ja: '再生成中に登場人物またはモデル設定が変わりました。再試行すると最新の内容で生成します。',
-  },
-  {
-    code: /^GENERATION_STORAGE_FAILED$/,
-    zh: '记录没存下来，请检查磁盘空间后重试。',
-    en: 'The record was not saved. Check disk space, then retry.',
-    ja: '記録を保存できませんでした。ディスクの空きを確認してから再試行してください。',
-  },
-  {
-    code: /^GENERATION_FINALIZATION_ARTIFACT_INVALID$/,
-    zh: '上次重算记录不可用，请重试。',
-    en: 'The previous regeneration record cannot be used. Retry.',
-    ja: '前回の再生成の記録を使えません。再試行してください。',
-  },
-  {
-    code: /^FINALIZED_CHARACTER_SOURCE_CONFLICT$/,
-    zh: '角色状态没更新，请重试，不行就到角色名单改。',
-    en: 'Character states were not updated. Retry, or edit them on the Cast page.',
-    ja: '人物の状態は更新されませんでした。再試行するか「登場人物一覧」で編集してください。',
-  },
-  {
-    code: /^FINALIZED_CHARACTER_IDENTITY_REQUIRED$/,
-    zh: '角色名与名单对不上，请重试或给「定稿后处理」换模型。',
-    en: 'The AI’s characters don’t match the cast. Retry, or change the model for After finalizing.',
-    ja: 'AI の人物が登場人物一覧と一致しません。再試行するか「定稿後処理」のモデルを変えてください。',
-  },
-  {
-    code: /^FINALIZED_CHARACTER_(UPDATES_INVALID|UPDATE_INVALID|EVIDENCE_MISSING|EVIDENCE_NOT_UNIQUE|EVIDENCE_INVALID|FIELD_INVALID|DUPLICATE_ID)$/,
-    zh: '角色状态没更新，请重试或给「定稿后处理」换模型。',
-    en: 'Character states were not updated. Retry, or change the model for After finalizing.',
-    ja: '人物の状態は更新されませんでした。再試行するか「定稿後処理」のモデルを変えてください。',
-  },
-  {
-    code: /^FINALIZED_CHARACTER_FIELD_CONFLICT$/,
-    zh: '角色状态中途变过，没有覆盖，请到角色名单改。',
-    en: 'This character’s state changed in the meantime and was kept. Update it on the Cast page.',
-    ja: '途中で変わった人物の状態は上書きしていません。「登場人物一覧」で変更してください。',
-  },
-  {
-    code: /^FINALIZED_CHARACTER_ID_RETIRED$/,
-    zh: '有角色刚被移出名单，请点重试按最新名单生成。',
-    en: 'A character was removed from the cast. Retry to regenerate with the latest cast.',
-    ja: '登場人物が一覧から外れました。再試行すると最新の一覧で生成します。',
-  },
-  {
-    code: /^GENERATION_FINALIZATION_NOTES_CHANGED$/,
-    zh: '章节要点中途变过，已保留。重试会换成新的，请先复制。',
-    en: 'The chapter notes changed in the meantime and were kept. Retrying replaces them, so copy them first.',
-    ja: '途中で変わった章の要点は残っています。再試行すると置き換わるため、先にコピーしてください。',
-  },
-  {
-    code: /^GENERATION_FINALIZATION_PREDECESSOR_REQUIRED$/,
-    zh: '需要先完成「章节剧情要点」。',
-    en: 'Chapter plot notes must finish first.',
-    ja: '先に「章のプロット要点」を完了してください。',
-  },
-  {
-    code: /^POST_PROCESS_INTERRUPTED$/,
-    zh: '这一步中途停了，请重试。',
-    en: 'This step stopped partway. Retry it.',
-    ja: 'このステップは途中で止まりました。再試行してください。',
-  },
-] as const
-
-export function findFinalizationRefreshOverride(error: string): (typeof FINALIZATION_REFRESH_OVERRIDES)[number] | undefined {
-  const normalized = error.replace(IPC_PREFIX, '')
-  return FINALIZATION_REFRESH_OVERRIDES.find(item => item.code.test(normalized))
-}
-
-export function describeFinalizationRefreshError(
-  error: string,
-  text: (zhCNText: string, enUSText: string, jaJPText: string) => string,
-): string | undefined {
-  const override = findFinalizationRefreshOverride(error)
-  if (override) return text(override.zh, override.en, override.ja)
-  return describeFinalizationStepError(error, text)
+export function isRegenerableFinalizationStep(key: string): key is RegenerableFinalizationStepKey {
+  return REGENERABLE_STEPS.has(key)
 }
 
 export type ReplacedFinalCleanupStepKey = Extract<FinalizePostProcessStepKey, `remove_replaced_${string}`>

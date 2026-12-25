@@ -6,6 +6,7 @@ import { CHARACTER_STATE_TEXT_FIELDS, type CharacterStateTextField } from '../..
 import { WORKING_DRAFT_STATUS_SQL } from '../../src/shared/draft-status'
 import type { FinalizedCharacterEvidence, FinalizedSourceIdentity } from '../../src/shared/finalized-continuity'
 import { isDerivedContinuityNodeCurrent, readGenerationTrustContext } from './derived-continuity-trust'
+import type { StoredCharacterStateProvenanceMap } from './finalized-character-state-helpers'
 
 export const CHARACTER_STATE_COLUMNS: Readonly<Record<CharacterStateTextField, string>> = Object.freeze({
   location: 'cs_location', powerLevel: 'cs_power_level', physicalState: 'cs_physical_state',
@@ -16,7 +17,7 @@ export type StateWriteOrigin =
   | { kind: 'author'; operationId: string; effectiveChapter: number; saveChapter?: number }
   | { kind: 'adopted'; operationId: string; source: FinalizedSourceIdentity; quote?: FinalizedCharacterEvidence; effectiveChapter?: never }
   | { kind: 'adopted'; operationId: string; effectiveChapter: number; source?: never; quote?: never }
-  | { kind: 'derived'; source: FinalizedSourceIdentity; quote: FinalizedCharacterEvidence; fieldRevision: number; projectionGeneration?: number; refreshToken?: string }
+  | { kind: 'derived'; source: FinalizedSourceIdentity; quote: FinalizedCharacterEvidence; fieldRevision: number; projectionGeneration?: number }
 
 export interface CharacterStateWrite {
   characterId: string
@@ -98,12 +99,10 @@ function stateNodePlacement(write: CharacterStateWrite): Pick<NodeWrite, 'eventI
             evidence: origin.quote ? { quote: origin.quote } : {} }
         : { eventId: `adopted:${origin.operationId}:${characterId}:${field}`, effectiveChapter: origin.effectiveChapter,
             provenance: { kind: 'adopted', operationId: origin.operationId }, draftId: null, evidence: {} }
-    case 'derived': {
-      const suffix = origin.refreshToken ? `${origin.refreshToken}:${origin.fieldRevision}` : String(origin.fieldRevision)
-      return { eventId: `derived:${origin.source.finalizationId}:${characterId}:${field}:${suffix}`, effectiveChapter: origin.source.chapterNumber,
+    case 'derived':
+      return { eventId: `derived:${origin.source.finalizationId}:${characterId}:${field}:${origin.fieldRevision}`, effectiveChapter: origin.source.chapterNumber,
         provenance: { kind: 'derived', source: origin.source, ...(origin.projectionGeneration !== undefined ? { projectionGeneration: origin.projectionGeneration } : {}) },
         draftId: origin.source.draftId, evidence: { quote: origin.quote } }
-    }
   }
 }
 
@@ -118,7 +117,7 @@ export function writeCharacterStateField(db: BetterSqlite3.Database, write: Char
 export function updateCharacterStateMeta(
   db: BetterSqlite3.Database,
   characterId: string,
-  provenance: Readonly<Record<string, unknown>>,
+  provenance: StoredCharacterStateProvenanceMap,
   updatedChapter: number,
 ): void {
   requireTransaction(db)
@@ -132,11 +131,12 @@ export function updateCharacterStateMeta(
 export function deleteDerivedContinuityForFinalization(
   db: BetterSqlite3.Database,
   finalizationId: string,
-): void {
+): boolean {
   requireTransaction(db)
-  db.prepare(`DELETE FROM character_continuity_events
+  const result = db.prepare(`DELETE FROM character_continuity_events
     WHERE json_extract(provenance_json,'$.kind')='derived'
       AND json_extract(provenance_json,'$.source.finalizationId')=?`).run(finalizationId)
+  return result.changes > 0
 }
 
 export function appendDerivedCharacterStateNode(
@@ -179,7 +179,7 @@ export function setCharacterStateColumnsAndMeta(
   input: {
     characterId: string
     values: Readonly<Record<CharacterStateTextField, string>>
-    provenance: Readonly<Record<string, unknown>>
+    provenance: StoredCharacterStateProvenanceMap
     updatedAtChapter: number | null
   },
 ): void {

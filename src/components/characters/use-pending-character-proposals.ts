@@ -17,6 +17,7 @@ export interface OpenCharacterProposal {
 }
 
 export function usePendingCharacterProposals(session: ProjectSessionContext) {
+  const rosterLoads = useCharacterStore(state => state.rosterLoads)
   const rosterRevision = useCharacterStore(state => state.rosterRevision)
   const [summaries, setSummaries] = useState<PendingFinalizedCharacterProposalSummary[]>([])
   const [open, setOpen] = useState<OpenCharacterProposal | null>(null)
@@ -38,7 +39,7 @@ export function usePendingCharacterProposals(session: ProjectSessionContext) {
   useEffect(() => {
     const timer = window.setTimeout(() => { void loadSummaries() }, 0)
     return () => window.clearTimeout(timer)
-  }, [loadSummaries, rosterRevision])
+  }, [loadSummaries, rosterLoads, rosterRevision])
 
   async function read(summary: PendingFinalizedCharacterProposalSummary) {
     setBusy(true); setError(''); setOpen(null)

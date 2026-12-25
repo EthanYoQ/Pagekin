@@ -11,7 +11,7 @@ import { generationOutputContract, tightenMaterialBudget, type GenerationAuthorI
 import type { MainGenerationExecuteReceipt, MainGenerationRunHandle, MainGenerationRunSummary, MainGenerationRunView, MainGenerationSnapshot } from '../../src/services/generation/generation-runtime'
 import type { ModelProfile, ModelExecutionLeaseReceipt, LLMFinishReason } from '../../src/shared/ipc-channels'
 import type { CreativeStrategy } from '../../src/shared/reasoning-types'
-import { GENERATION_FAILURE_CODES, rootBudgetExhausted, tokenLiability, type GenerationFailureCode } from '../../src/shared/generation-contract'
+import { GENERATION_FAILURE_CODES, tokenLiability, type GenerationFailureCode } from '../../src/shared/generation-contract'
 import { PROVIDER_CONTENT_FILTERED, type ProviderFailureCode } from '../llm/provider-context-length'
 import { DRAFT_RECONCILE_PURPOSE, stripDraftReconciliationBlock, withoutDraftReconciliationArtifacts } from '../../src/shared/draft-reconciliation'
 import { DRAFT_SHORT_OUTLINE_PURPOSE, draftShortOutlineBlock, stripDraftShortOutlineBlock } from '../../src/shared/draft-short-outline'
@@ -49,13 +49,10 @@ import { importGenerationSlotKey } from './import-generation-source'
 import type { ApproveCharacterProposalRequest } from '../../src/shared/character-proposal'
 import type { EditorInlineInput, EditorInlineRecovery, EditorInlineGenerationChannels } from '../../src/shared/editor-inline-generation'
 import { validateEditorInlineInput, readEditorInlineContext, readEditorInlineTask } from './editor-inline-generation'
-import type { FinalizationGenerationChannels, FinalizationGenerationSlot, FinalizationGenerationRecovery, FinalizationGenerationRefreshAttempt } from '../../src/shared/finalization-generation'
-import { FINALIZATION_CONTENT_FILTERED } from '../../src/shared/finalization-step-error'
-import { readFinalizedNotesStatus } from '../repositories/finalized-character-state-helpers'
-import { FinalizationGeneration } from './finalization-generation'
-import { finalizationGenerationTask, finalizationNotesBaseline, finalizationSlotKey, readFinalizationGenerationContext } from './finalization-generation-source'
+import type { FinalizationGenerationChannels, FinalizationGenerationSlot, FinalizationGenerationRecovery } from '../../src/shared/finalization-generation'
+import { FinalizationGeneration, characterContractFailure } from './finalization-generation'
+import { buildFinalizationRepairTask, finalizationGenerationTask, finalizationSlotKey, readFinalizationGenerationContext } from './finalization-generation-source'
 import { proveFinalizedCharacterGeneration } from './finalized-character-generation-proof'
-import { FinalizedCharacterEvidenceError, parseFinalizedCharacterStateResponse, type FinalizedCharacterContext } from '../../src/shared/finalized-continuity'
 import type { GraphGenerationChannels, GraphGenerationInput, GraphGenerationRecovery } from '../../src/shared/graph-generation'
 import { GraphGeneration, readStateCheckRuns } from './graph-generation'
 import { SummaryRepository } from '../repositories/summary-repository'
@@ -1263,59 +1260,6 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     }
     return null
   }
-  const finalizationRefreshAttempt = (run: DurableGenerationRun): FinalizationGenerationRefreshAttempt => {
-    assertCurrent()
-    assertModelSettingsReadable(run)
-    const context = readFinalizationGenerationContext(run)
-    const view = viewOf(run)
-    const budget = repository.budget(run.rootActionId)
-    const attempts = runAttempts(run.runId)
-    const receipt = latestReceipt(run)
-    const current = ignoreFailureSync(`Failed to check finalization refresh sources for run ${run.runId}, keeping history readable`, () =>
-      budget.root.status !== 'cancelled' && finishedResultCurrent(run)) ?? false
-    const inFlight = pendingRunIds().includes(run.runId)
-      || budget.attempts.some(attempt => ['reserved', 'dispatch-marked'].includes(attempt.status))
-    const cancelled = view.status === 'cancelled' || budget.root.status === 'cancelled'
-    const running = !cancelled && (inFlight || (attempts.length === 0 && view.status === 'running' && !budget.blockedCode && run.binding.epoch === deps.epoch))
-    const state: FinalizationGenerationRefreshAttempt['state'] = cancelled ? 'cancelled' : running ? 'running' : 'failed'
-    let failureCode: string | null = null
-    if (state === 'failed') {
-      if (receipt?.failureCode) failureCode = receipt.failureCode
-      else if (budget.blockedCode) failureCode = budget.blockedCode
-      else if (receipt?.result?.finishReason === 'content_filter') failureCode = FINALIZATION_CONTENT_FILTERED
-      else if (receipt?.result?.finishReason && receipt.result.finishReason !== 'stop') failureCode = 'FINALIZATION_GENERATION_INCOMPLETE'
-      else if (receipt?.result?.finishReason === 'stop') {
-        const text = receipt.artifact?.text ?? ''
-        if (!text.trim()) failureCode = 'FINALIZATION_GENERATION_RESULT_UNUSABLE'
-        else if (context.slot.stepKey === 'character_cards') {
-          const contractErr = characterContractFailure(text, context.identity)
-          if (contractErr) failureCode = contractErr instanceof SyntaxError ? 'FINALIZED_CHARACTER_UPDATES_INVALID' : contractErr.message
-        }
-      }
-      if (!failureCode && context.slot.stepKey === 'chapter_notes'
-        && !isDeepStrictEqual(finalizationNotesBaseline(deps.database, context.slot), context.notesBaseline)) {
-        failureCode = 'GENERATION_FINALIZATION_NOTES_CHANGED'
-      }
-      if (!failureCode && !current) failureCode = 'GENERATION_SOURCE_CHANGED'
-    }
-    return {
-      view,
-      context,
-      modelId: modelReceipt(run.binding).modelId,
-      sourceStatus: current ? 'current' : 'conflict',
-      attemptCount: attempts.length,
-      state,
-      failureCode,
-      ...(receipt ? {
-        latestAttempt: {
-          attemptId: receipt.attempt.attemptId,
-          inFlight: ['reserved', 'dispatch-marked'].includes(receipt.attempt.status),
-          finishReason: receipt.result?.finishReason ?? null,
-          failureCode: receipt.failureCode ?? null,
-        },
-      } : {}),
-    }
-  }
   const finalizationRecovery = (run: DurableGenerationRun, latestPendingRefresh?: DurableGenerationRun): FinalizationGenerationRecovery => {
     assertCurrent()
     const context = readFinalizationGenerationContext(run), effect = finalizations.effectInForce(run)
@@ -1323,7 +1267,17 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     const current = ignoreFailureSync(`Failed to check finalization sources for run ${run.runId}, keeping history readable`, () =>
       repository.budget(run.rootActionId).root.status !== 'cancelled' && finishedResultCurrent(run)) ?? false
     const receipt = latestReceipt(run)
-    const latestRefresh = latestPendingRefresh ? finalizationRefreshAttempt(latestPendingRefresh) : undefined
+    const latestRefresh = latestPendingRefresh
+      ? finalizations.refreshAttempt(latestPendingRefresh, {
+          assertModelSettingsReadable,
+          viewOf,
+          modelIdOf: target => modelReceipt(target.binding).modelId,
+          attemptCount: targetRunId => runAttempts(targetRunId).length,
+          latestReceipt,
+          finishedResultCurrent,
+          pendingRunIds,
+        })
+      : undefined
     return { view: viewOf(run), context, modelId: modelReceipt(run.binding).modelId, sourceStatus: current ? 'current' : 'conflict',
       attemptCount: runAttempts(run.runId).length, ...(effect ? { effect } : {}),
       ...(latestRefresh ? { latestRefresh } : {}),
@@ -1356,12 +1310,6 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       }
     }
     return [...byRun.values()]
-  }
-  const characterContractFailure = (text: string, identity: FinalizedCharacterContext): Error | undefined => {
-    try { parseFinalizedCharacterStateResponse(text, identity); return undefined } catch (error) {
-      if (error instanceof SyntaxError || error instanceof Error && /^FINALIZED_CHARACTER_(UPDATES_INVALID|UPDATE_INVALID|EVIDENCE_MISSING|EVIDENCE_NOT_UNIQUE|EVIDENCE_INVALID|FIELD_INVALID|IDENTITY_REQUIRED|DUPLICATE_ID)$/.test(error.message)) return error
-      throw error
-    }
   }
   const finalizationOpen = (run: DurableGenerationRun): boolean => !finalizations.effectInForce(run)
     && !repository.budget(run.rootActionId).attempts.some(attempt => ['reserved', 'dispatch-marked'].includes(attempt.status))
@@ -1600,111 +1548,50 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     },
     beginFinalizationGeneration: (request: FinalizationGenerationChannels['finalization-generation:begin']['args'][0]) => {
       assertCurrent()
-      if (!request || Object.keys(request).some(key => !['slot', 'modelId', 'parentRootActionId', 'retryRunId', 'refreshMode'].includes(key))
-        || request.refreshMode !== undefined && typeof request.refreshMode !== 'boolean') throw new Error('GENERATION_FINALIZATION_SLOT_INVALID')
-      if (request.refreshMode === true && request.parentRootActionId !== undefined) throw new Error('GENERATION_FINALIZATION_PARENT_INVALID')
+      const plan = finalizations.planBegin(request, {
+        attemptCount: targetRunId => runAttempts(targetRunId).length,
+        pendingRunIds,
+        modelIdOf: target => modelReceipt(target.binding).modelId,
+        modelRemoved,
+        replaceableModelRemoved,
+        finalizationOpen,
+        finalizationPromptOutdated,
+        finalizationRetriesWithNewRun,
+        finishedResultCurrent,
+        validateExplicitBatchParent: (requestedRootId, slot, inferredRootId) => {
+          const root = repository.budget(requestedRootId).root
+          if (root.operation !== 'batch-chapters' || root.projectId !== deps.projectId || (inferredRootId && inferredRootId !== requestedRootId)) {
+            throw new Error('GENERATION_FINALIZATION_PARENT_INVALID')
+          }
+          const runs = runIndexOf(deps.database).runsOfRoot(root.rootActionId).map(entry => repository.get(entry.runId))
+          const batchRoot = runs.find(run => run.binding.sourceManifest.operation === 'batch-chapters')
+          const committed = runs.filter(run => run.binding.sourceManifest.operation === 'chapter-draft')
+            .map(run => draftEffects.readCommit(run.runId)).find(receipt => receipt?.id === slot.source.draftId)
+          if (!batchRoot || !committed || committed.contentHash !== slot.source.contentHash) throw new Error('GENERATION_FINALIZATION_PARENT_INVALID')
+          return { parentRootActionId: root.rootActionId, selectedModelId: draftEffects.batchModels(batchRoot).finalization }
+        },
+      })
+      if (plan.kind === 'reuse') return finalizationRecovery(plan.run, plan.latestPendingRefresh)
       const { slot } = request
-      const slotKey = finalizationSlotKey(slot)
-      const slotState = finalizations.inspect(slot)
-      const prior = slotState.latest
-      const priorIsRefresh = prior ? readFinalizationGenerationContext(prior).refreshMode === true : false
-      const explicitRetry = prior !== undefined && request.retryRunId === prior.runId
-      if (request.refreshMode === false && explicitRetry && priorIsRefresh) throw new Error('GENERATION_FINALIZATION_SLOT_INVALID')
-      const refreshMode = request.refreshMode === true || (explicitRetry && priorIsRefresh)
-      const siblingState = finalizations.inspect({ source: slot.source, stepKey: slot.stepKey === 'chapter_notes' ? 'character_cards' : 'chapter_notes' })
-      const sibling = siblingState.latestInForce ?? siblingState.latestNonRefresh
-
-      if (refreshMode) {
-        if (!request.modelId) throw new Error('GENERATION_MODEL_REQUIRED')
-        if (slot.stepKey === 'character_cards') {
-          if (sibling && !finalizations.effectInForce(sibling)) throw new Error('GENERATION_FINALIZATION_PREDECESSOR_REQUIRED')
-          if (!sibling && !slotState.latestInForce && readFinalizedNotesStatus(deps.database, slot.source.draftId).kind !== 'current') {
-            throw new Error('GENERATION_FINALIZATION_PREDECESSOR_REQUIRED')
-          }
-        }
-        let uiActionNonce: string
-        if (!prior) {
-          if (readFinalizedNotesStatus(deps.database, slot.source.draftId).kind !== 'current') {
-            throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')
-          }
-          uiActionNonce = `finalization:${slotKey}:refresh`
-        } else if (finalizations.sealedEffect(prior)) {
-          uiActionNonce = `finalization:${slotKey}:refresh:${prior.runId}`
-        } else if (!priorIsRefresh) {
-          throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')
-        } else {
-          const priorBudget = repository.budget(prior.rootActionId)
-          const priorBlocked = Boolean(priorBudget.blockedCode)
-            || rootBudgetExhausted(priorBudget.policy, priorBudget.attempts, priorBudget.activeElapsedMs)
-          const unsentModelRemoved = runAttempts(prior.runId).length === 0 && modelRemoved(prior)
-          const inFlight = !finalizationOpen(prior) || pendingRunIds().includes(prior.runId)
-          if (inFlight) return finalizationRecovery(prior)
-          const hasCommittableCandidate = !priorBlocked
-            && priorBudget.root.status !== 'cancelled'
-            && prior.status !== 'cancelled'
-            && !finalizations.retryable(prior)
-            && !finalizationPromptOutdated(prior)
-            && finishedResultCurrent(prior)
-            && !unsentModelRemoved
-            && (runAttempts(prior.runId).length === 0 || !finalizationRetriesWithNewRun(prior))
-          if (!explicitRetry && hasCommittableCandidate && modelReceipt(prior.binding).modelId === request.modelId) {
-            return finalizationRecovery(prior)
-          }
-          uiActionNonce = `finalization:${slotKey}:retry:${prior.runId}`
-        }
-        const prepared = finalizedCharacters.readContext(slot.source.draftId, { refreshMode: true })
-        if (!isDeepStrictEqual(prepared.context.source, slot.source)) throw new Error('GENERATION_FINALIZATION_SOURCE_CHANGED')
-        const characterStep = slot.stepKey === 'character_cards'
-        const view = begin({
-          operation: characterStep ? 'finalized-character-state' : 'finalized-chapter-notes',
-          uiActionNonce,
-          modelId: request.modelId,
-          chapterNumber: slot.source.chapterNumber,
-          selectedDraftIds: [],
-          selectedFinalizedDraftIds: [slot.source.draftId],
-          promptKeys: [characterStep ? 'update_character_cards' : 'generate_chapter_notes'],
-          skillStages: [],
-          output: characterStep ? 'structured-data' : 'visible-text',
-          authorInputs: [{ id: 'finalized-character-context', text: JSON.stringify(prepared.context) }],
-          ...(characterStep ? { finalizedCharacterContextId: prepared.contextId } : {}),
-          finalizationGenerationSlot: slot,
-          finalizationRefreshMode: true,
-        }, false, false, true)
-        return finalizationRecovery(repository.get(view.handle.runId))
-      }
-
-      if (slotState.latestInForce) return finalizationRecovery(slotState.latestInForce, slotState.latestPendingRefresh)
-      const authorRetry = explicitRetry && (finalizationRetriesWithNewRun(prior!) || finalizationOpen(prior!) && finalizationPromptOutdated(prior!))
-      const unsentModelRemoved = !!prior && runAttempts(prior.runId).length === 0 && modelRemoved(prior)
-      if (prior && !authorRetry && !finalizations.retryable(prior) && !unsentModelRemoved) return finalizationRecovery(prior)
-      const nonRefreshPrior = prior && !priorIsRefresh ? prior : undefined
-      const predecessor = nonRefreshPrior ?? sibling
-      const modelReplaced = request.parentRootActionId === undefined && !!predecessor && replaceableModelRemoved(predecessor)
-      let parentRootActionId = predecessor && repository.budget(predecessor.rootActionId).root.status !== 'cancelled' ? predecessor.rootActionId : undefined
-      let selectedModelId = predecessor && !explicitRetry && !modelReplaced ? modelReceipt(predecessor.binding).modelId : request.modelId
-      if (request.parentRootActionId !== undefined) {
-        const root = repository.budget(request.parentRootActionId).root
-        if (root.operation !== 'batch-chapters' || root.projectId !== deps.projectId || parentRootActionId && parentRootActionId !== request.parentRootActionId) throw new Error('GENERATION_FINALIZATION_PARENT_INVALID')
-        const runs = runIndexOf(deps.database).runsOfRoot(root.rootActionId).map(entry => repository.get(entry.runId)), batchRoot = runs.find(run => run.binding.sourceManifest.operation === 'batch-chapters')
-        const committed = runs.filter(run => run.binding.sourceManifest.operation === 'chapter-draft')
-          .map(run => draftEffects.readCommit(run.runId)).find(receipt => receipt?.id === slot.source.draftId)
-        if (!batchRoot || !committed || committed.contentHash !== slot.source.contentHash) throw new Error('GENERATION_FINALIZATION_PARENT_INVALID')
-        parentRootActionId = root.rootActionId; selectedModelId = draftEffects.batchModels(batchRoot).finalization
-      }
-      const target = (authorRetry || modelReplaced || unsentModelRemoved) && parentRootActionId ? repository.budget(parentRootActionId) : undefined
-      const blockedCode = target && (target.blockedCode ?? (rootBudgetExhausted(target.policy, target.attempts, target.activeElapsedMs) ? 'ROOT_BUDGET_EXHAUSTED' : null))
-      if (blockedCode) throw new Error(blockedCode)
-      if (modelReplaced) parentRootActionId = undefined
-      if (!selectedModelId) throw new Error('GENERATION_MODEL_REQUIRED')
-      if (slot.stepKey === 'character_cards' && sibling && !finalizations.effectInForce(sibling)) throw new Error('GENERATION_FINALIZATION_PREDECESSOR_REQUIRED')
-      const prepared = finalizedCharacters.readContext(slot.source.draftId)
+      const prepared = finalizedCharacters.readContext(slot.source.draftId, plan.refreshMode ? { refreshMode: true } : undefined)
       if (!isDeepStrictEqual(prepared.context.source, slot.source)) throw new Error('GENERATION_FINALIZATION_SOURCE_CHANGED')
       const characterStep = slot.stepKey === 'character_cards'
-      const view = begin({ operation: characterStep ? 'finalized-character-state' : 'finalized-chapter-notes', uiActionNonce: `finalization:${slotKey}${prior ? `:retry:${prior.runId}` : ''}`,
-        modelId: selectedModelId, chapterNumber: slot.source.chapterNumber, selectedDraftIds: [], selectedFinalizedDraftIds: [slot.source.draftId],
-        promptKeys: [characterStep ? 'update_character_cards' : 'generate_chapter_notes'], skillStages: [], output: characterStep ? 'structured-data' : 'visible-text',
+      const view = begin({
+        operation: characterStep ? 'finalized-character-state' : 'finalized-chapter-notes',
+        uiActionNonce: plan.uiActionNonce,
+        modelId: plan.selectedModelId,
+        chapterNumber: slot.source.chapterNumber,
+        selectedDraftIds: [],
+        selectedFinalizedDraftIds: [slot.source.draftId],
+        promptKeys: [characterStep ? 'update_character_cards' : 'generate_chapter_notes'],
+        skillStages: [],
+        output: characterStep ? 'structured-data' : 'visible-text',
         authorInputs: [{ id: 'finalized-character-context', text: JSON.stringify(prepared.context) }],
-        ...(characterStep ? { finalizedCharacterContextId: prepared.contextId } : {}), ...(parentRootActionId ? { parentRootActionId } : {}), finalizationGenerationSlot: slot }, false, false, true)
+        ...(characterStep ? { finalizedCharacterContextId: prepared.contextId } : {}),
+        ...(plan.parentRootActionId ? { parentRootActionId: plan.parentRootActionId } : {}),
+        finalizationGenerationSlot: slot,
+        ...(plan.refreshMode ? { finalizationRefreshMode: true } : {}),
+      }, false, false, true)
       return finalizationRecovery(repository.get(view.handle.runId))
     },
     executeFinalizationGeneration: async (request: FinalizationGenerationChannels['finalization-generation:execute']['args'][0]) => {
@@ -1716,32 +1603,8 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       const replay = (attempt: ReturnType<typeof runAttempts>[number]) => pending.get(JSON.stringify([run.runId, attempt.invocationNonce]))?.promise
         ?? outcomeOf(volatileReceipts.get(attempt.attemptId) ?? repository.receipt(attempt.attemptId), { purpose: attempt.purpose })
       const failureOf = (text: string) => characterContractFailure(text, context.identity)
-      const regenerateTask = (ordinal: number | string): GenerationTask => {
-        const note = context.writingLanguage === 'en-US'
-          ? '[Format problem in the previous response] The previous response was not valid JSON and could not be parsed. Regenerate the complete JSON object according to the requirements above, and do not reuse the previous wording.'
-          : '【上次回答的格式问题】上次返回的内容不是合法 JSON，程序无法解析。请按以上要求重新生成完整的 JSON 对象，不要沿用上次的写法。'
-        return { ...initialTask, purpose: `${initialTask.purpose}:repair:${ordinal}`,
-          messages: initialTask.messages.map((message, index, all) => index === all.length - 1 ? { ...message, content: `${message.content}\n\n${note}` } : message) }
-      }
-      const repairTask = (invalidText: string | undefined, ordinal: number | string, error?: Error): GenerationTask => {
-        if (error instanceof SyntaxError) return regenerateTask(ordinal)
-        const code = error?.message ?? ''
-        const repairKind = code === 'FINALIZED_CHARACTER_EVIDENCE_MISSING' ? 'evidence-missing' : code.startsWith('FINALIZED_CHARACTER_EVIDENCE_') ? 'evidence-span' : 'generic'
-        const detail = error instanceof FinalizedCharacterEvidenceError ? context.writingLanguage === 'en-US'
-          ? ` updates[${error.updateIndex}].evidence.text: ${error.reason === 'no-exact-match' ? '0 exact matches' : error.reason === 'multiple-exact-matches' ? 'at least 2 exact matches' : error.reason === 'missing' ? 'evidence is missing' : 'start/end do not match the exact source span'}.`
-          : `updates[${error.updateIndex}].evidence.text：${error.reason === 'no-exact-match' ? '精确匹配 0 次' : error.reason === 'multiple-exact-matches' ? '精确匹配至少 2 次' : error.reason === 'missing' ? '缺少 evidence' : 'start/end 与精确原文片段不符'}。` : ''
-        const english = context.writingLanguage === 'en-US'
-        const guidance = repairKind === 'generic' ? '' : repairKind === 'evidence-missing' ? english
-          ? ' At least one update had no evidence object. Keep the supported updates from the preceding response instead of returning an empty list because evidence was missing. Give every update an evidence.text copied as one contiguous, verbatim span of the frozen chapter, and omit start/end so the program calculates them. For a person who has an existing character card, use that card\'s characterId rather than a name alone. Keep recentEvents in every update and only the other fields that actually changed, and remove newCharacters.'
-          : '上一份回答的更新项缺少 evidence。请保留上一份回答中有正文支持的更新，不要因缺少 evidence 而返回空列表：每项都必须填写逐字复制的单一连续原文 evidence.text，省略 start/end，由程序计算；现有角色卡中的人物必须填写其 characterId，不能只写 name；每项保留 recentEvents，其余只保留实际变化的字段；删除 newCharacters。'
-          : english
-            ? ' The evidence.text was not one contiguous, verbatim span of the frozen chapter that occurs exactly once, or its start/end did not match. Copy a single contiguous span verbatim; never join sentences across paragraphs or blank lines, and do not alter punctuation or whitespace. Quote only one sentence; do not rewrite recentEvents to fit a quote: it must still state the latest state of this character at the end of the chapter (when later prose corrects, withdraws, or postpones an earlier plan, follow the last correction), and the evidence must be the one sentence that directly supports that latest state; if that sentence appears more than once, extend it with adjacent text into a longer contiguous span that is unique, and omit start/end so the program calculates them.'
-            : '上一份回答的 evidence.text 不是冻结正文中单一连续、只出现一次的逐字片段，或 start/end 与正文不符。只能逐字复制一段连续原文；不得跨段落或空行拼接多句，不得删改标点或空白。请只引用一句；不要为了迁就引用而改写 recentEvents：它仍须写本章结束时该角色的最新状态（正文后文更正、撤回或推迟前文安排时，以最后的更正为准），evidence 选直接支持这一最新状态的那一句；若该句在正文中不唯一，扩展为包含相邻文字的更长连续片段。省略 start/end，由程序计算。'
-        return invalidText === undefined ? initialTask : { ...initialTask, purpose: `${initialTask.purpose}:repair:${ordinal}`,
-          messages: [...initialTask.messages, { role: 'assistant', content: invalidText }, { role: 'user', content: english
-            ? `The preceding response does not satisfy the required ${repairKind === 'generic' ? 'JSON structure or exact source evidence' : 'exact source evidence'}.${guidance}${detail} Return a corrected JSON object using only the original frozen source and character IDs. Do not change or invent evidence. Return {"updates":[]} when there is no supported update.`
-            : `${repairKind === 'generic' ? '上一份回答未满足要求的 JSON 结构或原文证据校验。' : guidance}${detail}请仅依据原始冻结正文和角色 ID 返回修正后的 JSON 对象，不得改写或虚构证据。没有可靠更新时返回 {"updates":[]}。` }] }
-      }
+      const repairTask = (invalidText: string | undefined, ordinal: number | string, error?: Error): GenerationTask =>
+        buildFinalizationRepairTask(initialTask, context.writingLanguage, invalidText, ordinal, error)
       const assertRootIdle = () => {
         const budget = repository.budget(run.rootActionId)
         if (budget.blockedCode) throw new Error(budget.blockedCode)
@@ -1842,7 +1705,9 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       assertCurrent()
       if (!request || Object.keys(request).some(key => key !== 'handle')) throw new Error('GENERATION_FINALIZATION_REQUEST_INVALID')
       const run = finalizations.require(request.handle)
-      service.cancel(run.rootActionId)
+      if (!finalizations.sealedEffect(run)) {
+        service.cancel(run.rootActionId)
+      }
       return viewOf(repository.get(run.runId))
     },
     readEditorInlineRecovery,
