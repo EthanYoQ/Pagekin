@@ -130,3 +130,36 @@ describe('ProjectCoreRepository synopsis compare-and-set', () => {
     })).toBe(true)
   })
 })
+
+describe('ProjectCoreRepository story secrets', () => {
+  let db: Database.Database
+
+  beforeEach(() => {
+    db = new Database(':memory:')
+    db.exec(`
+      CREATE TABLE project_core (
+        id TEXT PRIMARY KEY,
+        story_secrets TEXT,
+        updated_at TEXT
+      );
+      INSERT INTO project_core (id, story_secrets, updated_at) VALUES ('main', '[]', 'before');
+    `)
+    vi.mocked(getProjectDb).mockReturnValue(db)
+  })
+
+  afterEach(() => db.close())
+
+  it.each([null, '', '  ', '[]'])('treats empty persisted story_secrets=%j as an empty list', (raw) => {
+    db.prepare("UPDATE project_core SET story_secrets = ? WHERE id = 'main'").run(raw)
+    expect(ProjectCoreRepository.getStorySecrets(db)).toEqual([])
+  })
+
+  it.each([
+    ['malformed JSON', '{not-json'],
+    ['non-array JSON', '{"id":"sec-1"}'],
+    ['invalid secret item', '[{"id":"","title":"坏数据","truth":"无效","visibility":"nobody","knownByCharacterIds":[],"revealChapter":null,"revealedInFinalizedChapter":null}]'],
+  ])('throws STORY_SECRETS_INVALID on corrupt persisted story_secrets (%s)', (_label, raw) => {
+    db.prepare("UPDATE project_core SET story_secrets = ? WHERE id = 'main'").run(raw)
+    expect(() => ProjectCoreRepository.getStorySecrets(db)).toThrow('STORY_SECRETS_INVALID')
+  })
+})

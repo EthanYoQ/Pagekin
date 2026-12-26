@@ -7,7 +7,7 @@ import {
 } from '../../src/shared/writing-language'
 import { resolveNarrativeThreadDormantThreshold } from '../../src/shared/narrative-thread'
 import { parseAiSources, type AiSources } from '../../src/shared/novel-config-ai-sources'
-import { parseStorySecrets, validateStorySecrets, type StorySecret } from '../../src/shared/story-secrets'
+import { validateStorySecrets, type StorySecret } from '../../src/shared/story-secrets'
 
 export interface ProjectCoreRow {
     id: string
@@ -143,8 +143,19 @@ export class ProjectCoreRepository {
 
     static getStorySecrets(db = getProjectDb()): StorySecret[] {
         if (!db) return []
-        const row = db.prepare("SELECT story_secrets FROM project_core WHERE id = 'main'").get() as { story_secrets: string } | undefined
-        return parseStorySecrets(row?.story_secrets)
+        const row = db.prepare("SELECT story_secrets FROM project_core WHERE id = 'main'").get() as { story_secrets: unknown } | undefined
+        const raw = row?.story_secrets
+        if (raw === null || raw === undefined) return []
+        if (typeof raw !== 'string') throw new Error('STORY_SECRETS_INVALID')
+        const trimmed = raw.trim()
+        if (trimmed === '' || trimmed === '[]') return []
+        let parsed: unknown
+        try {
+            parsed = JSON.parse(trimmed)
+        } catch {
+            throw new Error('STORY_SECRETS_INVALID')
+        }
+        return validateStorySecrets(parsed)
     }
 
     static setStorySecrets(secrets: readonly StorySecret[], db = getProjectDb()): StorySecret[] {

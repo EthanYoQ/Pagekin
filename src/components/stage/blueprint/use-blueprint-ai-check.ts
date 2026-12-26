@@ -59,6 +59,15 @@ function sameCheckNode(left: ContinuityCheckNode | undefined, right: ContinuityC
     && left.untilChapter === right.untilChapter
 }
 
+function sameCheckNodeList(
+  current: ReadonlyMap<string, ContinuityCheckNode> | null,
+  expected: readonly ContinuityCheckNode[],
+): boolean | null {
+  if (current === null) return null
+  if (current.size !== expected.length) return false
+  return expected.every(node => sameCheckNode(current.get(node.eventId), node))
+}
+
 export function useBlueprintAiCheck(
   projectKey: string,
   blueprints: readonly ChapterBlueprint[],
@@ -80,6 +89,7 @@ export function useBlueprintAiCheck(
   const [busy, setBusy] = useState(false)
   const checked = useRef(false)
   const reportReads = useRef(new LatestRequestGate())
+  const epistemicReads = useRef(new LatestRequestGate())
   const shownRun = useRef<ContinuityReport['handle'] | null>(null)
   const mounted = useRef(false)
   useEffect(() => {
@@ -96,6 +106,7 @@ export function useBlueprintAiCheck(
   }, [])
 
   const readEpistemicSources = useCallback(async (session: ProjectSessionContext, applies: () => boolean) => {
+    const request = epistemicReads.current.begin()
     const [rawSecrets, loadedThreads, loadedRoster] = await Promise.all([
       ignoreFailure('story secrets unavailable for continuity staleness check', () =>
         ipc.invokeWithProjectSession(session, 'db:story-secrets-get', session.projectPath)),
@@ -104,12 +115,12 @@ export function useBlueprintAiCheck(
       ignoreFailure('character roster unavailable for continuity staleness check', () =>
         ipc.invokeWithProjectSession(session, 'db:character-roster-read', session.projectPath)),
     ])
-    if (!applies()) return
-    if (rawSecrets !== undefined) setStorySecrets(parseStorySecrets(rawSecrets))
-    if (Array.isArray(loadedThreads)) setThreads(loadedThreads)
-    if (loadedRoster && (loadedRoster.status === 'ready' || loadedRoster.status === 'empty')) {
-      setCharacters(loadedRoster.entries)
-    }
+    if (!applies() || !epistemicReads.current.isLatest(request)) return
+    setStorySecrets(rawSecrets !== undefined ? parseStorySecrets(rawSecrets) : null)
+    setThreads(Array.isArray(loadedThreads) ? loadedThreads : null)
+    setCharacters(loadedRoster && (loadedRoster.status === 'ready' || loadedRoster.status === 'empty')
+      ? loadedRoster.entries
+      : null)
   }, [])
 
   const recoverLatest = useCallback((session: ProjectSessionContext, applies: () => boolean, keepShown: boolean) => {
@@ -243,8 +254,15 @@ export function useBlueprintAiCheck(
     const timelineUnchanged = timeline === null ? null
       : JSON.stringify(selectContinuityCheckScope(checkedChapters, timeline, Infinity).nodes) === JSON.stringify(reportTimelineNodes)
     if (timelineUnchanged === false) return true
-    return report.sourceStatus === 'conflict' && (timelineUnchanged === null || [...report.chapters.keys()].every(unchanged))
-  }, [report, timeline, unchanged])
+    const reportSecretNodes = [...report.nodes.values()].filter(node => node.aspect === 'story_secret')
+    const secretsUnchanged = sameCheckNodeList(currentSecretNodes, reportSecretNodes)
+    if (secretsUnchanged === false) return true
+    const reportThreadNodes = [...report.nodes.values()].filter(node => node.aspect === 'narrative_thread')
+    const threadsUnchanged = sameCheckNodeList(currentThreadNodes, reportThreadNodes)
+    if (threadsUnchanged === false) return true
+    const sourcesUnknown = timelineUnchanged === null || secretsUnchanged === null || threadsUnchanged === null
+    return report.sourceStatus === 'conflict' && (sourcesUnknown || [...report.chapters.keys()].every(unchanged))
+  }, [report, timeline, currentSecretNodes, currentThreadNodes, unchanged])
 
   const { findings, coveredChapters, hadStaleCitedNode } = useMemo(() => {
     if (!report || stale) {
@@ -259,11 +277,11 @@ export function useBlueprintAiCheck(
         return Number.isSafeInteger(bpChapter) && unchanged(bpChapter)
       }
       if (eventId.startsWith('secret:')) {
-        if (currentSecretNodes === null) return true
+        if (currentSecretNodes === null) return false
         return sameCheckNode(currentSecretNodes.get(eventId), report.nodes.get(eventId))
       }
       if (eventId.startsWith('thread:')) {
-        if (currentThreadNodes === null) return true
+        if (currentThreadNodes === null) return false
         return sameCheckNode(currentThreadNodes.get(eventId), report.nodes.get(eventId))
       }
       return true
@@ -330,6 +348,8 @@ export function useBlueprintAiCheck(
     && report !== null
     && !stale
     && !hadStaleCitedNode
+    && currentSecretNodes !== null
+    && currentThreadNodes !== null
     && [...report.chapters.keys()].every(unchanged)
     && findings.length === 0
     && coveredChapters.length === 0

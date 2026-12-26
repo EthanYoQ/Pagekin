@@ -112,7 +112,7 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
   }
 
   const startAdd = () => {
-    if (!canMutate) return
+    if (!canMutate || draft !== null) return
     setExpanded(true)
     setFormError(null)
     clearError()
@@ -120,7 +120,7 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
   }
 
   const startEdit = (secret: StorySecret) => {
-    if (!canMutate) return
+    if (!canMutate || draft !== null) return
     setExpanded(true)
     setFormError(null)
     clearError()
@@ -186,10 +186,9 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
   }
 
   const removeSecret = async (secretId: string) => {
-    if (!canMutate) return
+    if (!canMutate || draft !== null) return
     const nextList = secrets.filter(item => item.id !== secretId)
-    const ok = await saveSecrets(nextList)
-    if (ok && draft?.id === secretId) updateDraft(null)
+    await saveSecrets(nextList)
   }
 
   let countText: string
@@ -284,7 +283,7 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
                       <Button
                         variant="text"
                         size="sm"
-                        disabled={!canMutate}
+                        disabled={!canMutate || draft !== null}
                         aria-label={text(`编辑秘密「${secret.title}」`, `Edit secret “${secret.title}”`, `秘密「${secret.title}」を編集`)}
                         onClick={() => startEdit(secret)}
                       >
@@ -294,7 +293,7 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
                       <Button
                         variant="text"
                         size="sm"
-                        disabled={!canMutate}
+                        disabled={!canMutate || draft !== null}
                         aria-label={text(`删除秘密「${secret.title}」`, `Delete secret “${secret.title}”`, `秘密「${secret.title}」を削除`)}
                         onClick={() => void removeSecret(secret.id)}
                       >

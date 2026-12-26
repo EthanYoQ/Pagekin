@@ -6,6 +6,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import type { ProjectData } from '../../../../shared/ipc-channels'
 import type { CharacterRosterEntry } from '../../../../shared/character-roster'
 import type { StorySecret } from '../../../../shared/story-secrets'
+import { globalEventBus } from '../../../../shared/event-bus'
 import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
 import { EMPTY_CARD } from '../../../../stores/character-store'
 import { useLocaleStore } from '../../../../stores/locale-store'
@@ -139,6 +140,8 @@ describe('故事秘密与角色知情视图', () => {
     await expect.element(toggle).toHaveAttribute('aria-expanded', 'true')
 
     await act(async () => page.getByRole('button', { name: '添加秘密' }).click())
+    expect(page.getByRole('button', { name: '编辑秘密「旧案密匣」' }).element().hasAttribute('disabled')).toBe(true)
+    expect(page.getByRole('button', { name: '删除秘密「旧案密匣」' }).element().hasAttribute('disabled')).toBe(true)
     await act(async () => page.getByRole('textbox', { name: '秘密标题' }).fill('沈舟是内鬼'))
     await act(async () => page.getByRole('textbox', { name: '真实情况' }).fill('沈舟暗中将密钥交给了黑潮会。'))
     await act(async () => page.getByRole('button', { name: '仅指定角色知晓' }).click())
@@ -174,6 +177,7 @@ describe('故事秘密与角色知情视图', () => {
     await expect.element(page.getByText('沈舟是内鬼').first()).toBeVisible()
     await expect.element(page.getByText('计划第 12 章揭晓').first()).toBeVisible()
     expect(storedSecrets).toHaveLength(2)
+    expect(invoke.mock.calls.filter(([channel]) => channel === 'db:story-secrets-get')).toHaveLength(2)
 
     await expect.element(page.getByText('视角禁区（1）')).toBeVisible()
     await act(async () => page.getByRole('button', { name: '删除秘密「沈舟是内鬼」' }).click())
@@ -245,5 +249,46 @@ describe('故事秘密与角色知情视图', () => {
       </div>,
     ))
     await expect.element(page.getByRole('button', { name: /故事秘密与信息差/ })).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('保存期间并发触发角色名册刷新时，保存失败错误不会被吞掉且草稿保留', async () => {
+    await act(async () => root?.render(
+      <div className="paper-ink">
+        <StorySecretsSection projectKey={PROJECT_PATH} />
+      </div>,
+    ))
+
+    await act(async () => page.getByRole('button', { name: /故事秘密与信息差/ }).click())
+    await act(async () => page.getByRole('button', { name: '添加秘密' }).click())
+    await act(async () => page.getByRole('textbox', { name: '秘密标题' }).fill('并发失败秘密'))
+    await act(async () => page.getByRole('textbox', { name: '真实情况' }).fill('保存将被数据库忙拦截。'))
+
+    let rejectSave!: () => void
+    const baseImpl = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:story-secrets-save') {
+        await new Promise<void>(resolve => { rejectSave = resolve })
+        return { success: false, failure: { code: 'STORY_SECRETS_INVALID' } }
+      }
+      return baseImpl(channel, ...args)
+    })
+
+    await act(async () => {
+      await page.getByRole('button', { name: '保存秘密' }).click()
+    })
+    await vi.waitFor(() => expect(rejectSave).toBeTypeOf('function'))
+
+    await act(async () => {
+      globalEventBus.emit('REFRESH_RESOURCE', {
+        resources: ['characterCards'],
+        projectPath: PROJECT_PATH,
+        projectSession: SESSION,
+      })
+    })
+    await vi.waitFor(() => expect(invoke.mock.calls.filter(([channel]) => channel === 'db:character-roster-read').length).toBeGreaterThanOrEqual(2))
+
+    await act(async () => rejectSave())
+    await expect.element(page.getByRole('alert')).toBeVisible()
+    await expect.element(page.getByRole('textbox', { name: '秘密标题' })).toHaveValue('并发失败秘密')
   })
 })

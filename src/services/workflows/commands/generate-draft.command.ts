@@ -1,6 +1,6 @@
 import { chapterTimeContinuity } from '../../../shared/chapter-time-continuity'
 import { ignoreFailure } from '../../../shared/ignore-failure'
-import { formatEpistemicStorySecretsBlock, parseStorySecrets, type StorySecret } from '../../../shared/story-secrets'
+import { escapePromptTag, formatEpistemicStorySecretsBlock, parseStorySecrets, type StorySecret } from '../../../shared/story-secrets'
 import { authorError, displayedErrorMessage, resultFailure, titledFallback } from '../../../i18n/app-errors'
 import { selectCopy } from '../../../i18n/core'
 import { authorOwned, note } from '../../../shared/failure'
@@ -256,8 +256,14 @@ function recordedCharacterTimeline(authorInputs: readonly { id: string; text: st
 
 function threadTaskLines(tasks: readonly ChapterThreadTask[]): { zhCN: string[]; enUS: string[] } {
   return {
-    zhCN: tasks.map(task => `- 本章推进或回收：${task.title}（${threadScheduleNote(task.schedule).zhCN}；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：${task.authorIntent}</director_foreshadowing_only>）`),
-    enUS: tasks.map(task => `- Advance or resolve in this chapter: ${task.title} (${threadScheduleNote(task.schedule).enUS}; <director_foreshadowing_only>director-only foreshadowing intent; characters must not know or state before reveal: ${task.authorIntent}</director_foreshadowing_only>)`),
+    zhCN: tasks.map(task => {
+      const intent = escapePromptTag(task.authorIntent, 'director_foreshadowing_only')
+      return `- 本章推进或回收：${task.title}（${threadScheduleNote(task.schedule).zhCN}；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：${intent}</director_foreshadowing_only>）`
+    }),
+    enUS: tasks.map(task => {
+      const intent = escapePromptTag(task.authorIntent, 'director_foreshadowing_only')
+      return `- Advance or resolve in this chapter: ${task.title} (${threadScheduleNote(task.schedule).enUS}; <director_foreshadowing_only>director-only foreshadowing intent; characters must not know or state before reveal: ${intent}</director_foreshadowing_only>)`
+    }),
   }
 }
 

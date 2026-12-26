@@ -241,3 +241,31 @@ it('公开秘密与已揭晓秘密不生成 epistemic 节点，且位置别名 e
     droppedFindings: 1,
   })
 })
+
+it('已揭晓秘密不占 4096 token 预算，不会挤掉候选章节覆盖', () => {
+  const revealedSecrets = Array.from({ length: 20 }, (_, index) => ({
+    id: `sec-revealed-${index + 1}`,
+    title: `旧卷秘密${index + 1}`,
+    truth: '已揭晓的历史真相详情。'.repeat(25),
+    visibility: 'nobody' as const,
+    knownByCharacterIds: [],
+    revealChapter: 10,
+    revealedInFinalizedChapter: 5,
+  }))
+  const candidateChapters = [15, 16, 17, 18].map(chapterNumber => ({
+    ...chapter(chapterNumber, `第${chapterNumber}章推进调查`),
+    povCharacter: '林岚',
+    notesUpdatedAt: '',
+  }))
+  const scope = selectContinuityCheckScope(
+    candidateChapters,
+    [],
+    4_096,
+    {
+      includeBlueprintNodes: true,
+      secrets: revealedSecrets,
+    },
+  )
+  expect(scope.chapters.map(item => item.chapterNumber)).toEqual([15, 16, 17, 18])
+  expect(scope.nodes.filter(item => item.aspect === 'story_secret')).toEqual([])
+})

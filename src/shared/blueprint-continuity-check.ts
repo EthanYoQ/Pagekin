@@ -244,12 +244,18 @@ export function selectContinuityCheckScope(
   const chapters: ContinuityCheckChapter[] = []
   const kept = new Map<string, ContinuityCheckNode>()
   const inForce: { chapterNumber: number; ids: Set<string> }[] = []
+  const candidateChapters = [...blueprints]
+    .sort((left, right) => left.chapterNumber - right.chapterNumber)
+    .map(continuityCheckChapter)
   const baseEpistemic = epistemic
-    ? buildEpistemicCheckNodes([], { secrets: epistemic.secrets, threads: epistemic.threads, characters: epistemic.characters }, writingLanguage)
+    ? buildEpistemicCheckNodes(
+        candidateChapters,
+        { secrets: epistemic.secrets, threads: epistemic.threads, characters: epistemic.characters },
+        writingLanguage,
+      )
     : []
   let bytes = baseEpistemic.reduce((sum, node) => sum + utf8Bytes(node), 0)
-  for (const blueprint of [...blueprints].sort((left, right) => left.chapterNumber - right.chapterNumber)) {
-    const chapter = continuityCheckChapter(blueprint)
+  for (const chapter of candidateChapters) {
     const current = nodesInForce(nodes, chapter.chapterNumber)
     const fresh = current.filter(node => !kept.has(node.eventId)).map(continuityCheckNode)
     const blueprintNodeBytes = epistemic?.includeBlueprintNodes

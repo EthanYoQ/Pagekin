@@ -27,6 +27,7 @@ type DraftListener = () => void
 const listeners = new Set<SecretsListener>()
 const draftListeners = new Set<DraftListener>()
 const retainedDrafts = new Map<string, { leaseId: string; draft: SecretDraft }>()
+let emittingSelfRefresh = false
 
 function draftKey(projectKey: string): string {
   return projectPathKey(projectKey) ?? projectKey
@@ -100,7 +101,8 @@ interface StorySecretsState {
   characters: CharacterRosterEntry[]
   status: StorySecretsStatus
   saving: boolean
-  error: string | null
+  loadError: string | null
+  saveError: string | null
 }
 
 function emptyState(scopeKey: string, hasSession: boolean): StorySecretsState {
@@ -110,7 +112,8 @@ function emptyState(scopeKey: string, hasSession: boolean): StorySecretsState {
     characters: [],
     status: hasSession ? 'loading' : 'idle',
     saving: false,
-    error: null,
+    loadError: null,
+    saveError: null,
   }
 }
 
@@ -125,7 +128,8 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
   }, [projectKey])
 
   const [state, setState] = useState<StorySecretsState>(() => emptyState(scopeKey, currentSession() !== null))
-  const requestSeqRef = useRef(0)
+  const loadSeqRef = useRef(0)
+  const saveSeqRef = useRef(0)
   const activeRef = useRef(false)
 
   const current = state.scopeKey === scopeKey ? state : emptyState(scopeKey, currentSession() !== null)
@@ -136,13 +140,13 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
     isMounted: () => boolean,
     markLoading: boolean,
   ) => {
-    const seq = ++requestSeqRef.current
-    const applies = () => isMounted() && isProjectSessionCurrent(session) && requestSeqRef.current === seq
+    const seq = ++loadSeqRef.current
+    const applies = () => isMounted() && isProjectSessionCurrent(session) && loadSeqRef.current === seq
     if (markLoading) {
       setState(previous => ({
         ...(previous.scopeKey === targetScopeKey ? previous : emptyState(targetScopeKey, true)),
         status: 'loading',
-        error: null,
+        loadError: null,
       }))
     }
     const secretsPromise = ipc.invokeWithProjectSession(session, 'db:story-secrets-get', session.projectPath)
@@ -168,7 +172,7 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
             ...base,
             characters: nextCharacters,
             status: 'error',
-            error: failureText(currentInterfaceLocale(), caughtFailure(secretsResult.caught)),
+            loadError: failureText(currentInterfaceLocale(), caughtFailure(secretsResult.caught)),
           }
         }
         return {
@@ -176,7 +180,7 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
           secrets: secretsResult.value,
           characters: nextCharacters,
           status: 'ready',
-          error: null,
+          loadError: null,
         }
       })
     })
@@ -184,7 +188,8 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
 
   useEffect(() => {
     activeRef.current = true
-    requestSeqRef.current += 1
+    loadSeqRef.current += 1
+    saveSeqRef.current += 1
     const session = currentSession()
     if (!session) {
       return () => {
@@ -198,19 +203,22 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
     const normalizedKey = projectPathKey(projectKey) ?? projectKey
     const onBroadcast: SecretsListener = (targetKey, leaseId, nextSecrets) => {
       if (!isEffectMounted() || targetKey !== normalizedKey || leaseId !== session.leaseId) return
-      requestSeqRef.current += 1
+      loadSeqRef.current += 1
       setState(previous => ({
         ...(previous.scopeKey === scopeKey ? previous : emptyState(scopeKey, true)),
         secrets: nextSecrets,
         status: 'ready',
-        error: null,
+        loadError: null,
       }))
     }
     listeners.add(onBroadcast)
     const unsubscribe = globalEventBus.on('REFRESH_RESOURCE', ({ projectSession, resources }) => {
+      if (emittingSelfRefresh) return
       if (!isEffectMounted() || !isProjectSessionCurrent(session) || !isProjectSessionCurrent(projectSession)) return
-      if (resources.some(kind => kind === 'all' || kind === 'storySecrets' || (includeCharacters && kind === 'characterCards'))) {
-        loadForSession(session, scopeKey, isEffectMounted, true)
+      const refreshSecrets = resources.some(kind => kind === 'all' || kind === 'storySecrets')
+      const refreshCharacters = includeCharacters && resources.includes('characterCards')
+      if (refreshSecrets || refreshCharacters) {
+        loadForSession(session, scopeKey, isEffectMounted, refreshSecrets)
       }
     })
     return () => {
@@ -230,69 +238,75 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
   const saveSecrets = useCallback(async (nextSecrets: StorySecret[]): Promise<boolean> => {
     const session = currentSession()
     if (!session || current.status !== 'ready') return false
-    const seq = ++requestSeqRef.current
+    const saveSeq = ++saveSeqRef.current
     setState(previous => ({
       ...(previous.scopeKey === scopeKey ? previous : emptyState(scopeKey, true)),
       saving: true,
-      error: null,
+      saveError: null,
     }))
     try {
       const result = await ipc.invokeWithProjectSession(session, 'db:story-secrets-save', nextSecrets, session.projectPath)
       if (!isProjectSessionCurrent(session)) return false
       if (!result.success) {
-        if (requestSeqRef.current === seq) {
+        if (saveSeqRef.current === saveSeq) {
           setState(previous => ({
             ...(previous.scopeKey === scopeKey ? previous : emptyState(scopeKey, true)),
             saving: false,
-            error: failureText(currentInterfaceLocale(), resultFailure(result)),
+            saveError: failureText(currentInterfaceLocale(), resultFailure(result)),
           }))
         }
         return false
       }
       const persisted = result.secrets ?? nextSecrets
-      if (requestSeqRef.current === seq) {
+      loadSeqRef.current += 1
+      if (saveSeqRef.current === saveSeq) {
         setState(previous => ({
           ...(previous.scopeKey === scopeKey ? previous : emptyState(scopeKey, true)),
           secrets: persisted,
           status: 'ready',
           saving: false,
-          error: null,
+          loadError: null,
+          saveError: null,
         }))
       }
       broadcastSecrets(projectKey, session.leaseId, persisted)
-      globalEventBus.emit('REFRESH_RESOURCE', {
-        resources: ['storySecrets'],
-        projectPath: session.projectPath,
-        projectSession: session,
-      })
+      emittingSelfRefresh = true
+      try {
+        globalEventBus.emit('REFRESH_RESOURCE', {
+          resources: ['storySecrets'],
+          projectPath: session.projectPath,
+          projectSession: session,
+        })
+      } finally {
+        emittingSelfRefresh = false
+      }
       return true
     } catch (caught) {
-      if (isProjectSessionCurrent(session) && requestSeqRef.current === seq) {
+      if (isProjectSessionCurrent(session) && saveSeqRef.current === saveSeq) {
         setState(previous => ({
           ...(previous.scopeKey === scopeKey ? previous : emptyState(scopeKey, true)),
           saving: false,
-          error: failureText(currentInterfaceLocale(), caughtFailure(caught)),
+          saveError: failureText(currentInterfaceLocale(), caughtFailure(caught)),
         }))
       }
       return false
     } finally {
-      if (isProjectSessionCurrent(session)) {
+      if (isProjectSessionCurrent(session) && saveSeqRef.current === saveSeq) {
         setState(previous => (previous.scopeKey === scopeKey && previous.saving ? { ...previous, saving: false } : previous))
       }
     }
   }, [current.status, currentSession, projectKey, scopeKey])
 
   const clearError = useCallback(() => {
-    setState(previous => (previous.scopeKey === scopeKey ? { ...previous, error: null } : previous))
+    setState(previous => (previous.scopeKey === scopeKey ? { ...previous, loadError: null, saveError: null } : previous))
   }, [scopeKey])
 
   return {
     secrets: current.secrets,
     characters: current.characters,
     status: current.status,
-    loading: current.status === 'loading',
     saving: current.saving,
-    error: current.error,
+    error: current.status === 'error' ? current.loadError : current.saveError,
     reload,
     saveSecrets,
     clearError,

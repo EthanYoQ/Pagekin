@@ -2322,6 +2322,126 @@ describe('AI 检查（蓝图正文对照时间线）', () => {
     await expect.element(page.getByText('Basis: From chapter 1, 林岚’s relation to 守塔人 is “决裂”')).toBeVisible()
     await expect.element(page.getByText('AI check reached chapter 3. These chapters conflict with the timeline.')).toBeVisible()
   })
+
+  it('秘密或线索读取失败时不放行引用 secret:/thread: 的旧结论，静默无问题报告在秘密变更后失效', async () => {
+    nodes = []
+    let failSecrets = false
+    let failThreads = false
+    let secrets = [{
+      id: 'sec-mole',
+      title: '守塔人是内鬼',
+      truth: '守塔人已将密钥交给黑潮会。',
+      visibility: 'nobody' as const,
+      knownByCharacterIds: [] as string[],
+      revealChapter: 10,
+      revealedInFinalizedChapter: null,
+    }]
+    const threads = [{
+      id: 7,
+      title: '北塔密谋',
+      type: '暗线',
+      targetStartChapter: 8,
+      targetEndChapter: 12,
+      authorIntent: '第10章揭示幕后主使。',
+      status: 'planned' as const,
+      dormantChapters: 0,
+      overdue: false,
+      events: [],
+      createdAt: '',
+      updatedAt: '',
+    }]
+    const secretNode = {
+      eventId: 'secret:sec-mole',
+      since: { zhCN: '故事秘密设定', enUS: 'story secret setup' },
+      fromChapter: 1,
+      untilChapter: 10,
+      subjectName: '守塔人是内鬼',
+      aspect: 'story_secret' as const,
+      targetName: '无人知晓',
+      value: '守塔人已将密钥交给黑潮会。（计划第10章揭晓）',
+    }
+    const threadNode = {
+      eventId: 'thread:7',
+      since: { zhCN: '叙事线索（第8–12章）', enUS: 'narrative thread (Ch.8–12)' },
+      fromChapter: 1,
+      subjectName: '北塔密谋',
+      aspect: 'narrative_thread' as const,
+      targetName: 'Ch.8-12',
+      value: '目标第8–12章；暗线意图：第10章揭示幕后主使。',
+    }
+    latest = {
+      ...checked([]),
+      context: { ...recovery({}).context, nodes: [secretNode, threadNode] },
+      result: {
+        kind: 'continuity',
+        checkedThroughChapter: 3,
+        droppedFindings: 0,
+        findings: [
+          { chapterNumber: 2, eventIds: ['secret:sec-mole'], points: [{ category: 'epistemic_leak', issue: '秘密越界提示', suggestion: '延后揭晓' }] },
+          { chapterNumber: 2, eventIds: ['thread:7'], points: [{ category: 'epistemic_leak', issue: '暗线越界提示', suggestion: '延后推进' }] },
+        ],
+      },
+    }
+    read = {
+      ...checked([]),
+      context: { ...recovery({}).context, nodes: [secretNode, threadNode] },
+    }
+    const base = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:story-secrets-get') {
+        if (failSecrets) throw new Error('STORY_SECRETS_INVALID')
+        return secrets
+      }
+      if (channel === 'db:narrative-thread-list') {
+        if (failThreads) throw new Error('SQLITE_BUSY')
+        return threads
+      }
+      return base(channel, ...args)
+    })
+
+    await renderPage(2)
+    await expect.element(page.getByText('秘密越界提示')).toBeVisible()
+    await expect.element(page.getByText('暗线越界提示')).toBeVisible()
+
+    failSecrets = true
+    await act(async () => globalEventBus.emit('REFRESH_RESOURCE', {
+      resources: ['storySecrets'],
+      projectPath: PROJECT_PATH,
+      projectSession: SESSION,
+    }))
+    await vi.waitFor(() => expect(page.getByText('秘密越界提示').query()).toBeNull())
+    await expect.element(page.getByText('暗线越界提示')).toBeVisible()
+
+    failSecrets = false
+    failThreads = true
+    await act(async () => globalEventBus.emit('REFRESH_RESOURCE', {
+      resources: ['drafts'],
+      projectPath: PROJECT_PATH,
+      projectSession: SESSION,
+    }))
+    await vi.waitFor(() => expect(page.getByText('暗线越界提示').query()).toBeNull())
+    await expect.element(page.getByText('秘密越界提示')).toBeVisible()
+
+    failThreads = false
+    await check()
+    await expect.element(page.getByText('没发现和时间线矛盾的地方。检查到第 3 章。')).toBeVisible()
+
+    secrets = [...secrets, {
+      id: 'sec-new',
+      title: '新增暗线秘密',
+      truth: '港口钟声是暗号。',
+      visibility: 'nobody',
+      knownByCharacterIds: [],
+      revealChapter: 9,
+      revealedInFinalizedChapter: null,
+    }]
+    await act(async () => globalEventBus.emit('REFRESH_RESOURCE', {
+      resources: ['storySecrets'],
+      projectPath: PROJECT_PATH,
+      projectSession: SESSION,
+    }))
+    await vi.waitFor(() => expect(page.getByText('没发现和时间线矛盾的地方。检查到第 3 章。').query()).toBeNull())
+  })
 })
 
 describe('单章蓝图的字段直接可读（#702）', () => {

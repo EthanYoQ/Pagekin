@@ -194,14 +194,14 @@ function taskRange(task: GenerationTask): [number, number] {
 }
 
 function stubIpcInvoke(handler: (channel: string, ...args: unknown[]) => unknown) {
-  const invoke = vi.fn((channel: string, ...args: unknown[]) => Promise.resolve(
-    channel === 'prompt:load-global' ? { templates: [], diagnostics: [] }
-      : channel === 'fs:check-exists' && String(args[0]).endsWith('/.ai-novel/prompts') ? false
-        : channel === 'db:draft-authority-sequence' ? authoritySequenceResult
-        : channel === 'db:character-continuity-preflight-nodes' ? continuityNodes
-        : channel === 'db:story-secrets-get' ? []
-        : handler(channel, ...args),
-  ))
+  const invoke = vi.fn((channel: string, ...args: unknown[]) => {
+    if (channel === 'prompt:load-global') return Promise.resolve({ templates: [], diagnostics: [] })
+    if (channel === 'fs:check-exists' && String(args[0]).endsWith('/.ai-novel/prompts')) return Promise.resolve(false)
+    if (channel === 'db:draft-authority-sequence') return Promise.resolve(authoritySequenceResult)
+    if (channel === 'db:character-continuity-preflight-nodes') return Promise.resolve(continuityNodes)
+    if (channel === 'db:story-secrets-get') return Promise.resolve([])
+    return Promise.resolve(handler(channel, ...args))
+  })
   vi.stubGlobal('window', {
     aiNovelAPI: {
       invoke,
