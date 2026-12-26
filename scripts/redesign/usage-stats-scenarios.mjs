@@ -159,10 +159,16 @@ export const USAGE_STATS_SCENARIOS = {
     assert.equal(received[1].body, received[0].body, '原样重发')
     assertClean(received[0])
     const { fields, ...envelope } = JSON.parse(received[0].body)
+    assert.equal(envelope.formatVersion, 2)
     assert.deepEqual({ ...envelope, ...fields, week: null }, { ...Object.assign({}, ...shown), week: null }, '发出的就是「查看详细内容」里显示的')
     const used = Object.keys(fields).filter(name => fields[name] === true).sort()
     assert.deepEqual(used, ['hasArchitecture', 'hasBlueprint', 'hasImportedManuscript', 'usedReview', 'usedRevision', 'usedSingleChapter'])
     assert.equal(fields.longestWorkChapters, '1-9')
+    assert.equal(fields.weekly_finalized_chapters, '1_2')
+    assert.equal(fields.weekly_furthest_stage, 'finalized')
+    assert.equal(fields.revision_outcome, 'mostly_applied')
+    assert.equal(fields.primary_work_mode, 'manuscript_continuation')
+    assert.equal(fields.dominant_generation_failure, 'none')
     return { headers: received[0].headers, fields }
   } },
 

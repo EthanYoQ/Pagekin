@@ -68,6 +68,7 @@ beforeEach(async () => {
       recoveries.set(recovery.view.handle.runId, recovery)
       return recovery
     }
+    if (channel === 'usage-stats:mark-used') return undefined
     if (channel === 'editor-inline:read-recovery') return recoveries.get((args[0] as { handle: { runId: string } }).handle.runId)
     if (channel === 'generation:read') return { handle: args[0], status: 'running', artifacts: [] }
     if (channel === 'editor-inline:cancel') return { handle: (args[0] as { handle: object }).handle, status: 'cancelled', artifacts: [] }
@@ -1326,5 +1327,53 @@ describe('章内选区生成带本章材料', () => {
 
     await expect.element(page.getByText('没有可用模型，请到「设置 → AI 模型」添加或设为默认。')).toBeVisible()
     expect(invoke.mock.calls.filter(([channel]) => channel === 'editor-inline:begin')).toHaveLength(1)
+  })
+
+  it('#1470：行内 AI 采纳与放弃通过 usage-stats:mark-used 只传封闭枚举不带正文', async () => {
+    deferStream = true
+    await act(async () => root.render(<CodeMirrorEditor content="雾港灯塔" mode="prose" />))
+    await selectLine('雾港灯塔')
+    await act(async () => page.getByRole('button', { name: '润色' }).click())
+    await act(async () => listeners.get('llm:stream-done')?.({ requestId: pendingRequestId!, fullText: '雨夜灯塔', finishReason: 'stop' } as never))
+    await act(async () => page.getByRole('button', { name: '取消' }).click())
+
+    await selectLine('雾港灯塔')
+    await act(async () => page.getByRole('button', { name: '润色' }).click())
+    await act(async () => listeners.get('llm:stream-done')?.({ requestId: pendingRequestId!, fullText: '雾夜灯塔', finishReason: 'stop' } as never))
+    await act(async () => page.getByRole('button', { name: '替换' }).click())
+
+    const marked = invoke.mock.calls.filter(([channel]) => channel === 'usage-stats:mark-used').map(([, ...rest]) => rest)
+    expect(marked).toEqual([['inlineAiDismissed'], ['inlineAiAccepted']])
+  })
+
+  it('#1470：批注审阅取消与提交上报对应封闭枚举，出错取消不上报放弃', async () => {
+    deferStream = true
+    const onCommitAnnotations = vi.fn(async () => {})
+    await act(async () => root.render(<CodeMirrorEditor content="林岚走进北塔" mode="prose" onCommitAnnotations={onCommitAnnotations} />))
+    await selectLine('林岚走进北塔')
+    await act(async () => page.getByRole('button', { name: '添加批注' }).click())
+    await act(async () => page.getByRole('textbox', { name: '批注意见' }).fill('改成第一人称'))
+    await act(async () => page.getByRole('button', { name: '添加批注' }).click())
+    await act(async () => page.getByRole('button', { name: '统一修改（1）' }).click())
+    await act(async () => listeners.get('llm:stream-done')?.({ requestId: pendingRequestId!, fullText: '我走进北塔', finishReason: 'stop' } as never))
+    await act(async () => page.getByRole('button', { name: '取消' }).click())
+
+    await act(async () => page.getByRole('button', { name: '统一修改（1）' }).click())
+    await act(async () => listeners.get('llm:stream-done')?.({ requestId: pendingRequestId!, fullText: '我步入北塔', finishReason: 'stop' } as never))
+    await act(async () => page.getByRole('button', { name: '接受全部' }).click())
+    await expect.poll(() => onCommitAnnotations.mock.calls.length).toBe(1)
+
+    const answer = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'editor-inline:execute') throw new Error("Error invoking remote method 'editor-inline:execute': Error: NETWORK_ERROR")
+      return answer(channel, ...args)
+    })
+    await selectLine('林岚走进北塔')
+    await act(async () => page.getByRole('button', { name: '润色' }).click())
+    await expect.element(page.getByRole('alert')).toBeVisible()
+    await act(async () => page.getByRole('button', { name: '取消' }).click())
+
+    const marked = invoke.mock.calls.filter(([channel]) => channel === 'usage-stats:mark-used').map(([, ...rest]) => rest)
+    expect(marked).toEqual([['inlineAiDismissed'], ['inlineAiAccepted']])
   })
 })

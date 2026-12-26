@@ -164,6 +164,7 @@ it('写满特征词的作品从配模型写到定稿，发出的内容里一个�
     chapterTitle: SECRET, content: SECRET, contentRevision: 0 }, session)
   await call('usage-stats:mark-used', SECRET)
   await call('usage-stats:mark-used', 'usedExport')
+  await call('usage-stats:mark-used', 'inlineAiAccepted')
   const preview = await vi.waitFor(async () => {
     const view = await call<Extract<UsageStatsView, { upcoming: unknown }>>('usage-stats:read')
     expect(view).toMatchObject({ state: 'on', upcoming: [{ fields: { hasCustomPrompts: true } }] })
@@ -173,7 +174,7 @@ it('写满特征词的作品从配模型写到定稿，发出的内容里一个�
   vi.setSystemTime(new Date(2026, 11, 22, 10))
   launch()
   await vi.waitFor(() => expect(bodies.map(body => JSON.parse(body).kind)).toEqual([
-    'newcomer_step', 'newcomer_step', 'first_connection_failure', 'newcomer_step', 'newcomer_step', 'weekly']), 10_000)
+    'newcomer_step', 'newcomer_step', 'first_connection_failure', 'newcomer_step', 'newcomer_step', 'newcomer_step', 'weekly']), 10_000)
   for (const body of bodies) {
     expect(body).not.toContain(SECRET_KEY)
     for (const character of SECRET) expect(body).not.toContain(character)
@@ -181,11 +182,69 @@ it('写满特征词的作品从配模型写到定稿，发出的内容里一个�
   }
   expect(fs.readFileSync(statePath, 'utf8')).not.toContain(SECRET)
   expect(JSON.parse(bodies[2]!).fields.failure).toBe('unreachable')
-  expect(JSON.parse(bodies[5]!)).toEqual(preview.upcoming.at(-1))
-  expect(JSON.parse(bodies[5]!).fields).toMatchObject({
+  expect(JSON.parse(bodies[3]!).fields.step).toBe('first_project_manuscript')
+  expect(JSON.parse(bodies[6]!)).toEqual(preview.upcoming.at(-1))
+  expect(JSON.parse(bodies[6]!).fields).toMatchObject({
     week: '2026-W51', longestWorkChapters: '1-9', modelEndpoint: 'local', usedExport: true, usedKnowledgeSearch: false,
     hasArchitecture: true, hasImportedManuscript: true, hasImitation: false, hasBlueprint: false, hasCustomPrompts: true, hasWritingSkills: false,
+    primary_work_mode: 'manuscript_continuation', weekly_finalized_chapters: '1_2', longest_work_chars_bucket: 'under_30k',
+    writing_skill_tier: 'none', weekly_furthest_stage: 'finalized', inline_ai_outcome: 'mostly_accepted', import_outcome: 'completed',
   })
+})
+
+it('新建空项目后直接导入仿写或原稿不会污染成 mixed，纯原创项目写作后触发 first_project_original', async () => {
+  launch()
+  expect(await call('usage-stats:choose', true)).toEqual({ success: true })
+  ipcMain.handle('project:create', async () => ({ success: true }))
+  await call('project:create')
+  await inWork('db:draft-import-finalized-batch', {
+    operationId: randomUUID(),
+    chapters: [{ chapterNumber: 1, title: '原稿', content: '正文', wordCount: 2 }],
+  })
+  const viewAfterImport = await call<Extract<UsageStatsView, { upcoming: unknown }>>('usage-stats:read')
+  expect(viewAfterImport.upcoming.at(-1)!.fields).toMatchObject({
+    primary_work_mode: 'manuscript_continuation',
+    longest_work_chars_bucket: 'none',
+  })
+
+  await call('usage-stats:choose', false)
+  for (const { name } of listTemporaryDirectory(globalRoot)) fs.rmSync(path.join(globalRoot, name), { recursive: true, force: true })
+  closeProjectDatabase()
+  projectAccess.invalidateCurrentSession()
+  const freshLease = projectAccess.beginSession(projectAccess.createProject(workspace, '原创书'))
+  session = { projectId: freshLease.projectId, leaseId: freshLease.leaseId, projectPath: freshLease.rootPath }
+  openCanonicalProjectFixture(freshLease.rootPath)
+  bodies = []
+  launch()
+  expect(await call('usage-stats:choose', true)).toEqual({ success: true })
+  await inWork('db:draft-create', { chapterNumber: 1, version: 1, source: 'write', content: '第一章正文', wordCount: 5 })
+  await vi.waitFor(() => {
+    const steps = bodies.map(body => JSON.parse(body)).filter(item => item.kind === 'newcomer_step').map(item => item.fields.step)
+    expect(steps).toContain('first_project_original')
+  }, 10_000)
+  const originalView = await call<Extract<UsageStatsView, { upcoming: unknown }>>('usage-stats:read')
+  expect(originalView.upcoming.at(-1)!.fields).toMatchObject({ primary_work_mode: 'original' })
+})
+
+it('重复重放同一章 finalization:commit 不重复增加 weekly_finalized_chapters', async () => {
+  launch()
+  expect(await call('usage-stats:choose', true)).toEqual({ success: true })
+  const { id: draftId } = await inWork<{ id: number }>('db:draft-create', { chapterNumber: 1, version: 1, source: 'write', content: '正文', wordCount: 2 })
+  const snapshot = {
+    tabId: 'tab-1',
+    projectPath: session.projectPath,
+    projectSession: session,
+    draftId,
+    chapterNumber: 1,
+    chapterTitle: '第一章',
+    content: '正文',
+    contentRevision: 0,
+  }
+  await call('finalization:commit', snapshot, session)
+  await call('finalization:commit', snapshot, session)
+  await call('finalization:commit', snapshot, session)
+  const view = await call<Extract<UsageStatsView, { upcoming: unknown }>>('usage-stats:read')
+  expect(view.upcoming.at(-1)!.fields).toMatchObject({ weekly_finalized_chapters: '1_2' })
 })
 
 it('连接测试遇到填错的模型地址时报 address_not_found 且不带任何原地址字符', async () => {

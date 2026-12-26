@@ -8,19 +8,21 @@ import { writeJsonFile } from '../../utils/config-utils'
 import { retryWhileWindowsFileBusy } from '../../utils/windows-file-busy-retry'
 import {
   answered,
-  connectionFailed,
+  applyUsageEvents,
   enabledState,
   openedAt,
   parseUsageState,
   reachedStep,
   sawWork,
-  used,
   weeklyReport,
   type ConnectionFailure,
   type NewcomerStep,
   type Possession,
+  type UsageEvent,
   type UsageProfile,
   type UsageState,
+  type WorkSampleExtra,
+  type WorkSampleSnapshot,
 } from './state'
 
 export type UsageStatsChoice = 'on' | 'off' | 'stopped' | 'unasked' | 'unavailable'
@@ -86,22 +88,29 @@ export class UsageStatsService {
     else this.update(state => state)
   }
 
-  used(feature: UsedFeature): void {
-    this.update(state => used(state, feature))
+  record(events: readonly UsageEvent[], workSample?: WorkSampleSnapshot): void {
+    if (events.length === 0 && !workSample) return
+    this.update(state => {
+      const next = applyUsageEvents(state, events, randomUUID)
+      return workSample ? sawWork(next, workSample.has, workSample.finalizedChapters, workSample.extra) : next
+    })
+    if (events.some(event => event.kind === 'reached' || event.kind === 'connection-failed')) this.sendQueued()
   }
 
-  sawWork(has: readonly Possession[], finalizedChapters: number): void {
-    this.update(state => sawWork(state, has, finalizedChapters))
+  used(feature: UsedFeature): void {
+    this.record([{ kind: 'used', feature }])
+  }
+
+  sawWork(has: readonly Possession[], finalizedChapters: number, extra?: WorkSampleExtra): void {
+    this.record([], { has, finalizedChapters, extra })
   }
 
   reached(step: NewcomerStep): void {
-    this.update(state => reachedStep(state, step, randomUUID))
-    this.sendQueued()
+    this.record([{ kind: 'reached', step }])
   }
 
   connectionFailed(failure: ConnectionFailure): void {
-    this.update(state => connectionFailed(state, failure, randomUUID))
-    this.sendQueued()
+    this.record([{ kind: 'connection-failed', failure }])
   }
 
   choose(enabled: boolean): Failure | null {
