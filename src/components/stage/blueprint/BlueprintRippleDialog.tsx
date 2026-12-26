@@ -68,10 +68,6 @@ function BlueprintRippleDialogSession({
   const defaultModelId = useLLMStore(s => s.defaultModelId)
   const planningModelId = useLLMStore(s => routeStageModel('planning', s).modelId)
 
-  const chapterNumbers = useMemo(
-    () => blueprints.map(item => item.chapterNumber).sort((left, right) => left - right),
-    [blueprints],
-  )
   const [startChapter, setStartChapter] = useState(initialStart)
   const [endChapter, setEndChapter] = useState(initialEnd)
   const [instruction, setInstruction] = useState('')
@@ -82,19 +78,35 @@ function BlueprintRippleDialogSession({
   const [error, setError] = useState<string | null>(null)
   const [preview, setPreview] = useState<PreviewState | null>(null)
   const [appliedOverrides, setAppliedOverrides] = useState<Readonly<Record<number, { baseHash: string; patch: BlueprintRipplePatchFields }>>>({})
+  const [freshBlueprints, setFreshBlueprints] = useState<{
+    propSnapshot: readonly ChapterBlueprint[]
+    items: readonly ChapterBlueprint[]
+  } | null>(null)
+  const mountedRef = useRef(true)
   const abortRef = useRef<AbortController | null>(null)
 
+  const baseBlueprints = freshBlueprints && freshBlueprints.propSnapshot === blueprints
+    ? freshBlueprints.items
+    : blueprints
+
+  const chapterNumbers = useMemo(
+    () => baseBlueprints.map(item => item.chapterNumber).sort((left, right) => left - right),
+    [baseBlueprints],
+  )
+
   const effectiveBlueprints = useMemo(
-    () => blueprints.map(item => {
+    () => baseBlueprints.map(item => {
       const override = appliedOverrides[item.chapterNumber]
       if (!override || blueprintRippleHash(item) !== override.baseHash) return item
       return applyRipplePatchToBlueprint(item, override.patch)
     }),
-    [blueprints, appliedOverrides],
+    [baseBlueprints, appliedOverrides],
   )
 
   useEffect(() => {
+    mountedRef.current = true
     return () => {
+      mountedRef.current = false
       abortRef.current?.abort()
       abortRef.current = null
     }
@@ -174,7 +186,7 @@ function BlueprintRippleDialogSession({
 
   const handleRangeChange = (nextStart: number, nextEnd: number) => {
     const adjustedEnd = nextEnd < nextStart ? nextStart : nextEnd
-    const nextEditable = blueprints
+    const nextEditable = baseBlueprints
       .filter(item => item.chapterNumber >= nextStart && item.chapterNumber <= adjustedEnd && !finalizedChapters.has(item.chapterNumber))
       .map(item => item.chapterNumber)
     setStartChapter(nextStart)
@@ -196,6 +208,12 @@ function BlueprintRippleDialogSession({
     abortRef.current = controller
     setBusyMode('generating')
     setError(null)
+    const isActiveGeneration = () => (
+      mountedRef.current
+      && abortRef.current === controller
+      && !controller.signal.aborted
+      && isProjectSessionCurrent(session)
+    )
     try {
       const nextResult = await runBlueprintRipplePatch({
         projectKey,
@@ -209,19 +227,20 @@ function BlueprintRippleDialogSession({
         modelId: effectiveModelId,
         signal: controller.signal,
       })
-      if (!isProjectSessionCurrent(session)) return
+      if (!isActiveGeneration()) return
       setPreview({
         result: nextResult,
         checkedChapters: new Set(nextResult.proposals.map(item => item.chapterNumber)),
         chapterStatus: Object.fromEntries(nextResult.proposals.map(item => [item.chapterNumber, 'pending' as const])),
       })
     } catch (caught) {
-      if (isProjectSessionCurrent(session)) {
+      if (isActiveGeneration()) {
         setError(failureText(currentInterfaceLocale(), caughtFailure(caught)))
       }
     } finally {
+      const active = isActiveGeneration()
       if (abortRef.current === controller) abortRef.current = null
-      if (isProjectSessionCurrent(session)) setBusyMode('idle')
+      if (active) setBusyMode('idle')
     }
   }
 
@@ -238,7 +257,7 @@ function BlueprintRippleDialogSession({
         patch: proposal.after,
       }))
       const response = await ipc.invokeWithProjectSession(session, 'db:blueprint-apply-ripple-patch', items, projectKey)
-      if (!isProjectSessionCurrent(session)) return
+      if (!mountedRef.current || !isProjectSessionCurrent(session)) return
       if (!response.success || !response.result) {
         setError(failureText(currentInterfaceLocale(), resultFailure(response)))
         return
@@ -275,12 +294,19 @@ function BlueprintRippleDialogSession({
           projectSession: session,
         })
       }
+      if (staleChapters.length > 0) {
+        const latestBlueprints = await ipc.invokeWithProjectSession(session, 'db:blueprint-get-all', session.projectPath)
+        if (!mountedRef.current || !isProjectSessionCurrent(session)) return
+        const sorted = [...latestBlueprints].sort((left, right) => left.chapterNumber - right.chapterNumber)
+        setFreshBlueprints({ propSnapshot: blueprints, items: sorted })
+        setAppliedOverrides({})
+      }
     } catch (caught) {
-      if (isProjectSessionCurrent(session)) {
+      if (mountedRef.current && isProjectSessionCurrent(session)) {
         setError(failureText(currentInterfaceLocale(), caughtFailure(caught)))
       }
     } finally {
-      if (isProjectSessionCurrent(session)) setBusyMode('idle')
+      if (mountedRef.current && isProjectSessionCurrent(session)) setBusyMode('idle')
     }
   }
 
@@ -319,59 +345,55 @@ function BlueprintRippleDialogSession({
     seamAfter ? text(`第 ${seamAfter.chapterNumber} 章`, `Chapter ${seamAfter.chapterNumber}`, `第${seamAfter.chapterNumber}章`) : null,
   ].filter(Boolean).join(listSeparator)
 
-  const renderFooter = () => {
-    if (preview) {
-      const applyLabel = applying
-        ? text('写入中…', 'Applying…', '適用中…')
-        : text(
-          `全部接受已勾选（${selectedPending.length} 章）`,
-          `Apply ${selectedPending.length} selected ${pluralEn(selectedPending.length, 'chapter')}`,
-          `選択した${selectedPending.length}章をすべて適用`,
-        )
-      return (
-        <>
-          <Button variant="text" disabled={applying} onClick={() => { setPreview(null); setError(null) }}>
-            {text('返回调整', 'Back', '条件を変更')}
-          </Button>
-          <Button variant="secondary" disabled={applying} onClick={onClose}>
-            {text('关闭', 'Close', '閉じる')}
-          </Button>
-          {pendingProposals.length > 0 && (
-            <Button
-              variant="primary"
-              disabled={applying || selectedPending.length === 0}
-              aria-busy={applying || undefined}
-              onClick={() => void applyProposals(selectedPending)}
-            >
-              {applyLabel}
-            </Button>
-          )}
-        </>
-      )
-    }
-    const generateIcon = generating
-      ? <LoaderCircle size={14} className="stage-update-spin" aria-hidden="true" />
-      : <Sparkles size={14} aria-hidden="true" />
-    const generateLabel = generating
-      ? text('生成微调预览中…', 'Generating preview…', 'プレビュー生成中…')
-      : text('生成微调预览', 'Generate preview', 'プレビュー生成')
-    return (
-      <>
-        <Button variant="secondary" disabled={generating} onClick={onClose}>
-          {text('取消', 'Cancel', 'キャンセル')}
-        </Button>
+  const applyLabel = applying
+    ? text('写入中…', 'Applying…', '適用中…')
+    : text(
+      `全部接受已勾选（${selectedPending.length} 章）`,
+      `Apply ${selectedPending.length} selected ${pluralEn(selectedPending.length, 'chapter')}`,
+      `選択した${selectedPending.length}章をすべて適用`,
+    )
+  const generateIcon = generating
+    ? <LoaderCircle size={14} className="stage-update-spin" aria-hidden="true" />
+    : <Sparkles size={14} aria-hidden="true" />
+  const generateLabel = generating
+    ? text('生成微调预览中…', 'Generating preview…', 'プレビュー生成中…')
+    : text('生成微调预览', 'Generate preview', 'プレビュー生成')
+
+  const footer = preview ? (
+    <>
+      <Button variant="text" disabled={applying} onClick={() => { setPreview(null); setError(null) }}>
+        {text('返回调整', 'Back', '条件を変更')}
+      </Button>
+      <Button variant="secondary" disabled={applying} onClick={onClose}>
+        {text('关闭', 'Close', '閉じる')}
+      </Button>
+      {pendingProposals.length > 0 && (
         <Button
           variant="primary"
-          disabled={!canGenerate}
-          aria-busy={generating || undefined}
-          onClick={() => void handleGenerate()}
+          disabled={applying || selectedPending.length === 0}
+          aria-busy={applying || undefined}
+          onClick={() => void applyProposals(selectedPending)}
         >
-          {generateIcon}
-          {generateLabel}
+          {applyLabel}
         </Button>
-      </>
-    )
-  }
+      )}
+    </>
+  ) : (
+    <>
+      <Button variant="secondary" disabled={generating} onClick={onClose}>
+        {text('取消', 'Cancel', 'キャンセル')}
+      </Button>
+      <Button
+        variant="primary"
+        disabled={!canGenerate}
+        aria-busy={generating || undefined}
+        onClick={() => void handleGenerate()}
+      >
+        {generateIcon}
+        {generateLabel}
+      </Button>
+    </>
+  )
 
   return (
     <InkDialog
@@ -383,7 +405,7 @@ function BlueprintRippleDialogSession({
         `Adjust up to ${MAX_BLUEPRINT_RIPPLE_CHAPTERS} ${pluralEn(MAX_BLUEPRINT_RIPPLE_CHAPTERS, 'chapter')} per batch using adjacent chapters as read-only seam anchors. Review diffs before applying.`,
         `1回に最大${MAX_BLUEPRINT_RIPPLE_CHAPTERS}章まで調整できます。前後の章を読み取り専用の接続点として参照し、差分確認後に反映します。`,
       )}
-      footer={renderFooter()}
+      footer={footer}
     >
       <div className="stage-ripple">
         {preview ? (

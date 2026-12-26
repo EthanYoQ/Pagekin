@@ -64,6 +64,26 @@ function EmptyProposalsNotice({ result }: { result: BlueprintRipplePatchResult }
   )
 }
 
+function PartialDiscardedNotice() {
+  const text = useLocaleStore(s => s.text)
+  return (
+    <Notice
+      tone="warn"
+      title={text(
+        '已自动忽略部分无效或受保护的改动',
+        'Some invalid or protected AI edits were ignored',
+        '無効または保護対象の一部の変更を無視しました',
+      )}
+    >
+      {text(
+        '已过滤只读、锁定或无效改动，以下仅展示剩余有效建议。',
+        'Some chapters or fields were filtered out because they are read-only, locked, or invalid. Remaining valid proposals are shown below.',
+        '読み取り専用・固定済み・形式無効の章や項目を除外しました。残りの有効な提案のみ下に表示しています。',
+      )}
+    </Notice>
+  )
+}
+
 function ProposalCard({
   proposal,
   status,
@@ -162,6 +182,7 @@ export function BlueprintRipplePreview({
   onShiftNextBatch,
 }: BlueprintRipplePreviewProps) {
   const text = useLocaleStore(s => s.text)
+  const hasDiscardedEdits = result.droppedChapters > 0 || result.invalidFieldsDropped > 0
   const nextBatchAction = hasNextBatch ? (
     <Button variant="secondary" size="sm" disabled={applying} onClick={onShiftNextBatch}>
       {text('顺延微调下一批', 'Patch next batch', '次の範囲を続けて調整')}
@@ -185,21 +206,24 @@ export function BlueprintRipplePreview({
       {result.proposals.length === 0 ? (
         <EmptyProposalsNotice result={result} />
       ) : (
-        <ul className="stage-ripple-list">
-          {result.proposals.map(proposal => (
-            <ProposalCard
-              key={proposal.chapterNumber}
-              proposal={proposal}
-              status={chapterStatus[proposal.chapterNumber] ?? 'pending'}
-              checked={checkedChapters.has(proposal.chapterNumber)}
-              hasDraft={draftedChapters.has(proposal.chapterNumber)}
-              applying={applying}
-              listSeparator={listSeparator}
-              onToggleChecked={checked => onToggleChecked(proposal.chapterNumber, checked)}
-              onApplyOne={() => onApplyOne(proposal)}
-            />
-          ))}
-        </ul>
+        <>
+          {hasDiscardedEdits && <PartialDiscardedNotice />}
+          <ul className="stage-ripple-list">
+            {result.proposals.map(proposal => (
+              <ProposalCard
+                key={proposal.chapterNumber}
+                proposal={proposal}
+                status={chapterStatus[proposal.chapterNumber] ?? 'pending'}
+                checked={checkedChapters.has(proposal.chapterNumber)}
+                hasDraft={draftedChapters.has(proposal.chapterNumber)}
+                applying={applying}
+                listSeparator={listSeparator}
+                onToggleChecked={checked => onToggleChecked(proposal.chapterNumber, checked)}
+                onApplyOne={() => onApplyOne(proposal)}
+              />
+            ))}
+          </ul>
+        </>
       )}
     </div>
   )

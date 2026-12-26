@@ -12,7 +12,7 @@ import { setActiveProjectSessionContext } from '../../../../shared/project-sessi
 import { blueprintRippleHash, type BlueprintRippleApplyItem, type BlueprintRipplePatchResult } from '../../../../shared/blueprint-ripple-patch'
 import type { ChapterBlueprint } from '../../../../services/workflows/directory-workflow'
 import { PatchFieldCommand, type PatchFieldParams, type PatchFieldResult } from '../../../../services/workflows/commands/patch-field.command'
-import { BlueprintRipplePatchCommand } from '../../../../services/workflows/commands/blueprint-ripple-patch.command'
+import { BlueprintRipplePatchCommand, type BlueprintRipplePatchCommandParams } from '../../../../services/workflows/commands/blueprint-ripple-patch.command'
 import { EMPTY_CARD, useCharacterStore, type CharacterCard } from '../../../../stores/character-store'
 import { useDraftStore } from '../../../../stores/draft-store'
 import { useEditorStore } from '../../../../stores/editor-store'
@@ -350,10 +350,12 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
     await expect.element(dialog.getByRole('button', { name: '顺延微调下一批' })).toBeVisible()
     expect(document.querySelector('.stage-ripple ins')).toBeTruthy()
 
+    const fetchesBeforeApply = invoke.mock.calls.filter(([channel]) => channel === 'db:blueprint-get-all').length
     await userEvent.click(dialog.getByRole('button', { name: /全部接受已勾选/ }))
     expect(appliedCalls).toHaveLength(1)
     expect(appliedCalls[0]?.map(item => item.chapterNumber)).toEqual([11, 12])
     await expect.element(dialog.getByText('已接受，蓝图已更新。').first()).toBeVisible()
+    await vi.waitFor(() => expect(invoke.mock.calls.filter(([channel]) => channel === 'db:blueprint-get-all').length).toBe(fetchesBeforeApply + 1))
 
     await userEvent.click(dialog.getByRole('button', { name: '关闭' }))
 
@@ -436,41 +438,50 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
     expect(useCharacterStore.getState().characters[1]?.appearance).toBe('')
   })
 
-  it('BlueprintRippleDialog：全 stale CAS 拒绝自动刷新蓝图、无效字段输出报警告、锁死单章/全字段有守卫且不发生双重重载', async () => {
-    let blueprintFetchCount = 0
+  it('BlueprintRippleDialog：stale CAS 拒绝先刷新本地蓝图再开放重试、部分过滤仍提示警告、锁死单章/全字段有守卫', async () => {
     let returnAllStale = true
+    let holdNextParentReload = false
+    let resolveParentReload: (() => void) | null = null
     const baseInvoke = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
     invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
-      if (channel === 'db:blueprint-get-all') blueprintFetchCount += 1
+      if (channel === 'db:blueprint-get-all' && holdNextParentReload) {
+        holdNextParentReload = false
+        await new Promise<void>(resolve => { resolveParentReload = resolve })
+        return storedBlueprints
+      }
       if (channel === 'db:blueprint-apply-ripple-patch' && returnAllStale) {
         const items = args[0] as BlueprintRippleApplyItem[]
         storedBlueprints = storedBlueprints.map(item =>
           item.chapterNumber === 11 ? { ...item, keyEvents: '数据库已更新的最新冲突' } : item,
         )
+        holdNextParentReload = true
         return { success: true, result: { appliedChapters: [], staleChapters: items.map(item => item.chapterNumber) } }
       }
       return baseInvoke(channel, ...args)
     })
 
-    let mode: 'normal' | 'invalid' = 'normal'
-    vi.mocked(BlueprintRipplePatchCommand).mockImplementation(function () {
+    let mode: 'normal' | 'invalid' | 'partial' = 'normal'
+    const capturedParams: BlueprintRipplePatchCommandParams[] = []
+    vi.mocked(BlueprintRipplePatchCommand).mockImplementation(function (params: BlueprintRipplePatchCommandParams) {
+      capturedParams.push(params)
       return {
         execute: async (): Promise<BlueprintRipplePatchResult> => {
           if (mode === 'invalid') {
             return { proposals: [], droppedChapters: 0, invalidFieldsDropped: 1, downstreamImpactWarning: null }
           }
+          const ch11 = params.allBlueprints.find(item => item.chapterNumber === 11)!
           return {
             proposals: [
               {
                 chapterNumber: 11,
-                baseBlueprintHash: blueprintRippleHash(storedBlueprints.find(item => item.chapterNumber === 11)!),
+                baseBlueprintHash: blueprintRippleHash(ch11),
                 reason: '微调第11章',
-                before: { keyEvents: '第11章发生旧冲突' },
+                before: { keyEvents: ch11.keyEvents },
                 after: { keyEvents: '第11章新冲突' },
               },
             ],
-            droppedChapters: 0,
-            invalidFieldsDropped: 0,
+            droppedChapters: mode === 'partial' ? 1 : 0,
+            invalidFieldsDropped: mode === 'partial' ? 1 : 0,
             downstreamImpactWarning: '请顺延检查后续章节。',
           }
         },
@@ -506,13 +517,32 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
     await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
     await expect.element(dialog.getByText('AI 返回了无效或受保护的改动，已全部忽略')).toBeVisible()
 
+    mode = 'partial'
+    await userEvent.click(dialog.getByRole('button', { name: '返回调整' }))
+    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    await expect.element(dialog.getByText('已自动忽略部分无效或受保护的改动')).toBeVisible()
+    await expect.element(dialog.getByText('微调第11章')).toBeVisible()
+
     mode = 'normal'
     await userEvent.click(dialog.getByRole('button', { name: '返回调整' }))
     await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
-    const fetchesBeforeStaleApply = blueprintFetchCount
+    const oldCh11Hash = blueprintRippleHash(capturedParams.at(-1)!.allBlueprints.find(item => item.chapterNumber === 11)!)
+
     await userEvent.click(dialog.getByRole('button', { name: '接受本章' }))
     await expect.element(dialog.getByText('蓝图已变动，未写入。请重新生成。')).toBeVisible()
-    await vi.waitFor(() => expect(blueprintFetchCount).toBe(fetchesBeforeStaleApply + 1))
+    await expect.element(dialog.getByRole('button', { name: '返回调整' })).toBeEnabled()
+
+    await userEvent.click(dialog.getByRole('button', { name: '返回调整' }))
+    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    const refreshedCh11 = capturedParams.at(-1)!.allBlueprints.find(item => item.chapterNumber === 11)!
+    expect(refreshedCh11.keyEvents).toBe('数据库已更新的最新冲突')
+    expect(blueprintRippleHash(refreshedCh11)).not.toBe(oldCh11Hash)
+    expect(blueprintRippleHash(refreshedCh11)).toBe(blueprintRippleHash(storedBlueprints.find(item => item.chapterNumber === 11)!))
+
+    await act(async () => {
+      resolveParentReload?.()
+      await Promise.resolve()
+    })
 
     returnAllStale = false
     await userEvent.click(dialog.getByRole('button', { name: '顺延微调下一批' }))

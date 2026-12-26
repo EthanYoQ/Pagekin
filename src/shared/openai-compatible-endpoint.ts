@@ -1,8 +1,6 @@
 import { parseModelUrl } from './model-url'
 import { sha256Hex } from './sha256'
 
-export { sha256Hex }
-
 export function resolveOpenAIChatCompletionsUrl(baseUrl: string, provider: string): string {
   const endpoint = parseModelUrl(baseUrl)
   const configuredPath = endpoint.pathname.replace(/\/+$/u, '')
