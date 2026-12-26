@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { discardChangesThenRequestInstall } from '../../components/updates/update-install-discard'
 import type { UnsavedEdits } from '../../shared/unsaved-edits'
+import { useChapterEphemeralDraftStore, makeChapterDraftEphemeralTarget } from '../chapter-ephemeral-draft-store'
 import { useCharacterStore } from '../character-store'
 import { useEditorStore } from '../editor-store'
 import { useProjectStore } from '../project-store'
@@ -39,9 +40,11 @@ beforeEach(() => {
   })
   useProjectStore.setState({ currentProject: null })
   useEditorStore.setState({ tabs: [], activeTabId: null, draftLedgers: {} })
+  useChapterEphemeralDraftStore.getState().clearAllEphemeralDrafts()
 })
 afterEach(() => {
   stopUnsavedEditsMirror()
+  useChapterEphemeralDraftStore.getState().clearAllEphemeralDrafts()
   vi.useRealTimers()
 })
 
@@ -202,5 +205,46 @@ describe('未保存内容随编辑写到本机', () => {
     finishRemoval()
     await installing
     expect(requestInstall).toHaveBeenCalledOnce()
+  })
+
+  it('干净草稿新增批注 3 秒防抖落盘，删除全部批注后立即刷新并删文件；切离作品时不误删原作品批注留存', async () => {
+    await claim()
+    openDraft(BOOK, 3)
+    useChapterEphemeralDraftStore.getState().syncSession(BOOK)
+    const target = makeChapterDraftEphemeralTarget(BOOK, 3, 3)!
+    const annotation = { id: 'ann-1', from: 0, to: 2, selectedText: '原文', instruction: '扩写细节' }
+
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(target, [annotation], '原文')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(stored.book).toBeNull()
+
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(stored.book).toEqual({
+      version: 1,
+      tabs: [],
+      ledgers: [],
+      chapterAnnotations: [{
+        draftId: 3,
+        chapterNumber: 3,
+        docText: '原文',
+        savedContent: '原文',
+        annotations: [annotation],
+      }],
+    })
+
+    useChapterEphemeralDraftStore.getState().syncSession(OTHER)
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(stored.book?.chapterAnnotations).toHaveLength(1)
+
+    useChapterEphemeralDraftStore.getState().syncSession(BOOK)
+    useChapterEphemeralDraftStore.getState().restoreInlineAnnotations(target, {
+      annotations: [annotation],
+      docText: '原文',
+      savedContent: '原文',
+    })
+    await vi.advanceTimersByTimeAsync(3_000)
+    useChapterEphemeralDraftStore.getState().clearInlineAnnotations(target)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(stored.book).toBeNull()
   })
 })

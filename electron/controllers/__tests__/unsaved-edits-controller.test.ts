@@ -115,6 +115,25 @@ describe('未保存内容的本机留存', () => {
     expect(listTemporaryDirectory(storage).map(entry => entry.name)).toEqual([`${OTHER_BOOK}.json`])
   })
 
+  it('关窗放行时若留存里仅剩未执行批注（无未保存页签或账本），保留留存文件以便下次启动恢复', async () => {
+    const onlyAnnotations: UnsavedEdits = {
+      version: 1,
+      tabs: [],
+      ledgers: [],
+      chapterAnnotations: [{
+        draftId: 3,
+        chapterNumber: 3,
+        docText: '原文',
+        savedContent: '原文',
+        annotations: [{ id: 'a1', from: 0, to: 2, selectedText: '原文', instruction: '润色' }],
+      }],
+    }
+    const window = openWindow()
+    await window.write(BOOK, onlyAnnotations)
+    await window.answerClose('proceed')
+    expect(await openWindow().read(BOOK)).toEqual(onlyAnnotations)
+  })
+
   it('作者取消关窗时留存不动，还能接着写', async () => {
     const window = openWindow()
     await window.write(BOOK, edits('一段'))

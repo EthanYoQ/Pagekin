@@ -4,7 +4,7 @@ import { EditorSelection, RangeSetBuilder, StateEffect, StateField } from '@code
 import type { ReactCodeMirrorRef } from '@uiw/react-codemirror'
 import type { LocalizedText } from '../../i18n/core'
 import { EDITOR_INLINE_ANNOTATION_MAX_COUNT, type EditorInlineAnnotation } from '../../shared/editor-inline-generation'
-import { sameProjectSessionContext } from '../../shared/project-session-context'
+import { sameProjectPathKey, sameProjectSessionContext } from '../../shared/project-session-context'
 import {
   sameChapterDraftEphemeralTarget,
   sanitizeAnnotationsForDoc,
@@ -12,6 +12,7 @@ import {
   type ChapterDraftEphemeralTarget,
   type ChapterEphemeralDraftState,
 } from '../../stores/chapter-ephemeral-draft-store'
+import { useEditorStore } from '../../stores/editor-store'
 
 const setAnnotationDecorations = StateEffect.define<DecorationSet>()
 
@@ -142,7 +143,13 @@ export function useEditorAnnotations({
     if (normalized.length === 0) {
       store.clearInlineAnnotations(target)
     } else {
-      store.setInlineAnnotations(target, normalized, authoritativeDocText)
+      const uri = `ai-novel://draft/${target.draftId}`
+      const tab = useEditorStore.getState().tabs.find(candidate => (
+        candidate.projectKey !== undefined
+        && sameProjectPathKey(candidate.projectKey, target.session.projectPath)
+        && (candidate.draftId === target.draftId || candidate.filePath === uri)
+      ))
+      store.setInlineAnnotations(target, normalized, authoritativeDocText, tab?.savedContent)
     }
     lastSelfPersistedRef.current = readPersistedAnnotationsSlot(
       useChapterEphemeralDraftStore.getState(),

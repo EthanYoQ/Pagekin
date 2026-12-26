@@ -4,6 +4,7 @@ import { isChapterViewTab, isProseDocumentTab } from '../../components/stage/cha
 import { translate } from '../../i18n/core'
 import type { ProjectData } from '../../shared/ipc-channels'
 import { buildUnsavedEdits, type LedgerEntry, type UnsavedEdits } from '../../shared/unsaved-edits'
+import { makeChapterDraftEphemeralTarget, useChapterEphemeralDraftStore } from '../chapter-ephemeral-draft-store'
 import { saveDirtyEditorChangesForExit, useEditorStore } from '../editor-store'
 import { useLocaleStore } from '../locale-store'
 import { readUnsavedEditsToRestore, restoreUnsavedEdits } from '../unsaved-edits-restore'
@@ -36,6 +37,7 @@ beforeEach(() => {
   })
   useLocaleStore.setState({ locale: 'zh-CN', text: translate.bind(null, 'zh-CN') as never })
   useEditorStore.setState({ tabs: [], activeTabId: null, draftLedgers: {} })
+  useChapterEphemeralDraftStore.getState().clearAllEphemeralDrafts()
 })
 
 describe('把留存放回编辑器', () => {
@@ -148,5 +150,91 @@ describe('把留存放回编辑器', () => {
     useEditorStore.getState().openFile({ id: uri, name: '第 3 章', type: 'chapter', filePath: uri, content: '正在写的', savedContent: '旧', dirty: true, projectKey: SESSION.projectPath })
     await restore({ tabs: [{ kind: 'resource', uri, name: '第 3 章', content: '上次没存的', savedContent: '旧' }] })
     expect(useEditorStore.getState().tabs.map(tab => tab.content)).toEqual(['正在写的', '上次没存的'])
+  })
+
+  it('干净草稿仅有未执行批注：重开后直接回填到章节临时批注槽位，不额外开脏页签', async () => {
+    const doc = '雨从傍晚开始没停过。\n\n他第三次展开信纸。'
+    const ann = { id: 'a1', from: 0, to: 10, selectedText: '雨从傍晚开始没停过。', instruction: '放慢起笔节奏' }
+    saved['db:draft-get-full'] = { id: 3, chapterNumber: 3, status: 'draft', content: doc }
+
+    await restore({
+      chapterAnnotations: [{ draftId: 3, chapterNumber: 3, docText: doc, savedContent: doc, annotations: [ann] }],
+    })
+
+    const target = makeChapterDraftEphemeralTarget(SESSION, 3, 3)!
+    expect(useEditorStore.getState().tabs).toEqual([])
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target, doc)).toEqual([ann])
+    expect(useChapterEphemeralDraftStore.getState().getStaleAnnotationWarning(target)).toBeNull()
+  })
+
+  it('脏草稿加批注跨重启恢复：同时接回脏页签与全部批注', async () => {
+    const savedDoc = '雨从傍晚开始没停过。'
+    const dirtyDoc = '雨从傍晚开始没停过。\n\n他第三次展开信纸。'
+    const ann = { id: 'a2', from: dirtyDoc.indexOf('他第三次展开信纸。'), to: dirtyDoc.length, selectedText: '他第三次展开信纸。', instruction: '补出字迹' }
+    saved['db:draft-get-full'] = { id: 3, chapterNumber: 3, status: 'draft', content: savedDoc }
+
+    await restore({
+      tabs: [{ kind: 'resource', uri: 'ai-novel://draft/3', name: '第 3 章', content: dirtyDoc, savedContent: savedDoc }],
+      chapterAnnotations: [{ draftId: 3, chapterNumber: 3, docText: dirtyDoc, savedContent: savedDoc, annotations: [ann] }],
+    })
+
+    const target = makeChapterDraftEphemeralTarget(SESSION, 3, 3)!
+    expect(useEditorStore.getState().tabs).toEqual([
+      expect.objectContaining({ filePath: 'ai-novel://draft/3', content: dirtyDoc, savedContent: savedDoc, dirty: true }),
+    ])
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target, dirtyDoc)).toEqual([ann])
+  })
+
+  it('外部改稿导致部分批注失效：可唯一重锚的回填，失效的记录警告并打开只读未保存副本，不静默丢弃', async () => {
+    const oldDoc = '雨从傍晚开始没停过。\n\n他第三次展开信纸。'
+    const externalDoc = '新增开场。\n\n雨从傍晚开始没停过。\n\n信纸已被彻底烧毁。'
+    const a1 = { id: 'a1', from: 0, to: 10, selectedText: '雨从傍晚开始没停过。', instruction: '放慢节奏' }
+    const a2 = { id: 'a2', from: oldDoc.indexOf('他第三次展开信纸。'), to: oldDoc.length, selectedText: '他第三次展开信纸。', instruction: '写出字迹' }
+    saved['db:draft-get-full'] = { id: 3, chapterNumber: 3, status: 'draft', content: externalDoc }
+
+    await restore({
+      chapterAnnotations: [{ draftId: 3, chapterNumber: 3, docText: oldDoc, savedContent: oldDoc, annotations: [a1, a2] }],
+    })
+
+    const target = makeChapterDraftEphemeralTarget(SESSION, 3, 3)!
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target, externalDoc)).toEqual([{
+      ...a1,
+      from: externalDoc.indexOf('雨从傍晚开始没停过。'),
+      to: externalDoc.indexOf('雨从傍晚开始没停过。') + 10,
+    }])
+    expect(useChapterEphemeralDraftStore.getState().getStaleAnnotationWarning(target)).toEqual({
+      invalidatedCount: 1,
+      snippets: ['他第三次展开信纸。'],
+    })
+    expect(useEditorStore.getState().tabs).toEqual([
+      expect.objectContaining({
+        name: '第 3 章 · 批注 · 未保存副本',
+        unsavedCopy: true,
+        dirty: true,
+        content: expect.stringContaining('他第三次展开信纸。'),
+      }),
+    ])
+    expect(useEditorStore.getState().tabs[0]?.content).toContain('写出字迹')
+  })
+
+  it('原稿已定稿时，未执行批注打开为只读未保存副本，不回填到编辑器', async () => {
+    const doc = '雨从傍晚开始没停过。'
+    const a1 = { id: 'a1', from: 0, to: 10, selectedText: '雨从傍晚开始没停过。', instruction: '放慢节奏' }
+    saved['db:draft-get-full'] = { id: 3, chapterNumber: 3, status: 'finalized', content: doc }
+
+    await restore({
+      chapterAnnotations: [{ draftId: 3, chapterNumber: 3, docText: doc, savedContent: doc, annotations: [a1] }],
+    })
+
+    const target = makeChapterDraftEphemeralTarget(SESSION, 3, 3)!
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target, doc)).toEqual([])
+    expect(useEditorStore.getState().tabs).toEqual([
+      expect.objectContaining({
+        name: '第 3 章 · 批注 · 未保存副本',
+        unsavedCopy: true,
+        dirty: true,
+        content: expect.stringContaining('放慢节奏'),
+      }),
+    ])
   })
 })

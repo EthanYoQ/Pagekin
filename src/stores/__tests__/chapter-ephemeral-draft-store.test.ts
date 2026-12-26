@@ -262,4 +262,53 @@ describe('chapter-ephemeral-draft-store', () => {
     })
     expect(useChapterEphemeralDraftStore.getState().session).toBeNull()
   })
+
+  it('槽位同步保存 annotationDocText、annotationSavedContent 与 staleAnnotationWarning，审稿草稿更新不覆盖且可独立关闭警告', () => {
+    const store = useChapterEphemeralDraftStore.getState()
+    store.syncSession(SESSION_A)
+    const target = makeChapterDraftEphemeralTarget(SESSION_A, 3, 101)!
+    const doc = '雨从傍晚开始没停过。\n他第三次展开信纸。'
+
+    store.restoreInlineAnnotations(target, {
+      annotations: [SAMPLE_ANNOTATIONS[0]!],
+      docText: doc,
+      savedContent: '原始已存正文',
+      staleWarning: { invalidatedCount: 1, snippets: ['他第三次展开信纸'] },
+    })
+
+    const slot = useChapterEphemeralDraftStore.getState().byDraft[101]
+    expect(slot?.annotationDocText).toBe(doc)
+    expect(slot?.annotationSavedContent).toBe('原始已存正文')
+    expect(useChapterEphemeralDraftStore.getState().getStaleAnnotationWarning(target)).toEqual({
+      invalidatedCount: 1,
+      snippets: ['他第三次展开信纸'],
+    })
+
+    store.setReviewDraft(target, {
+      reviewSourceId: 301,
+      items: SAMPLE_ITEMS,
+      overallGuidance: '保持克制',
+    })
+    expect(useChapterEphemeralDraftStore.getState().byDraft[101]).toMatchObject({
+      annotationDocText: doc,
+      annotationSavedContent: '原始已存正文',
+      staleAnnotationWarning: { invalidatedCount: 1, snippets: ['他第三次展开信纸'] },
+    })
+
+    store.removeInlineAnnotations(target, ['ann-1'])
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target)).toEqual([])
+    expect(useChapterEphemeralDraftStore.getState().getStaleAnnotationWarning(target)).toEqual({
+      invalidatedCount: 1,
+      snippets: ['他第三次展开信纸'],
+    })
+
+    store.clearReviewDraft(target)
+    expect(useChapterEphemeralDraftStore.getState().byDraft[101]?.staleAnnotationWarning).toEqual({
+      invalidatedCount: 1,
+      snippets: ['他第三次展开信纸'],
+    })
+
+    store.clearStaleAnnotationWarning(target)
+    expect(useChapterEphemeralDraftStore.getState().byDraft[101]).toBeUndefined()
+  })
 })

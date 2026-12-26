@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { buildUnsavedEdits, LEDGER_KEYS, ledgerEntries, planRestore, type EditorTabSource, type SavedWork, type UnsavedEdits, type UnsavedLedger, type UnsavedTab } from '../unsaved-edits'
+import { buildUnsavedEdits, LEDGER_KEYS, ledgerEntries, planRestore, type ChapterAnnotationsSource, type EditorTabSource, type SavedWork, type UnsavedChapterAnnotations, type UnsavedEdits, type UnsavedLedger, type UnsavedTab } from '../unsaved-edits'
 
 const BOOK = 'C:\\novels\\灯塔'
 const prose: EditorTabSource = {
@@ -8,14 +8,15 @@ const prose: EditorTabSource = {
 }
 const ledger = (...projects: object[]) => JSON.stringify({ version: 1, projects })
 
-function build({ tabs = [], draftLedgers = {}, keys = [BOOK], rosterRevisions = new Map() }: {
+function build({ tabs = [], draftLedgers = {}, keys = [BOOK], rosterRevisions = new Map(), chapterAnnotations = [] }: {
   tabs?: EditorTabSource[]
   draftLedgers?: Record<string, string>
   keys?: string[]
   rosterRevisions?: Parameters<typeof buildUnsavedEdits>[0]['rosterRevisions']
+  chapterAnnotations?: ChapterAnnotationsSource[]
 }) {
   const ledgers = Object.fromEntries(LEDGER_KEYS.map(key => [key, draftLedgers[key] ? ledgerEntries(key, draftLedgers[key]) : []]))
-  return buildUnsavedEdits({ projectKeys: new Set(keys), tabs, ledgers, rosterRevisions })
+  return buildUnsavedEdits({ projectKeys: new Set(keys), tabs, ledgers, rosterRevisions, chapterAnnotations })
 }
 
 describe('未保存内容的留存范围', () => {
@@ -78,6 +79,46 @@ describe('未保存内容的留存范围', () => {
     expect(edits?.tabs.map(tab => tab.content)).toEqual(['改过的正文', '副本里改的正文'])
     expect(edits?.ledgers.map(({ entry }) => entry.draftValue)).toEqual([2, 3])
   })
+
+  it('干净草稿仅有未执行批注时也写入 chapterAnnotations，并剔除作品路径；无批注时省略该字段', () => {
+    const withoutAnnotations = build({ tabs: [prose] })
+    expect(withoutAnnotations).not.toBeNull()
+    expect('chapterAnnotations' in withoutAnnotations!).toBe(false)
+
+    const edits = build({
+      chapterAnnotations: [
+        {
+          projectKey: BOOK,
+          draftId: 3,
+          chapterNumber: 3,
+          docText: '雨从傍晚开始没停过。\n\n他第三次展开信纸。',
+          savedContent: '雨从傍晚开始没停过。\n\n他第三次展开信纸。',
+          annotations: [{ id: 'a1', from: 0, to: 10, selectedText: '雨从傍晚开始没停过。', instruction: '放慢节奏' }],
+        },
+        {
+          projectKey: 'C:\\novels\\别的书',
+          draftId: 4,
+          chapterNumber: 4,
+          docText: '别的书正文',
+          savedContent: '别的书正文',
+          annotations: [{ id: 'a2', from: 0, to: 5, selectedText: '别的书正文', instruction: '不该进入当前书' }],
+        },
+      ],
+    })
+    expect(edits).toEqual({
+      version: 1,
+      tabs: [],
+      ledgers: [],
+      chapterAnnotations: [{
+        draftId: 3,
+        chapterNumber: 3,
+        docText: '雨从傍晚开始没停过。\n\n他第三次展开信纸。',
+        savedContent: '雨从傍晚开始没停过。\n\n他第三次展开信纸。',
+        annotations: [{ id: 'a1', from: 0, to: 10, selectedText: '雨从傍晚开始没停过。', instruction: '放慢节奏' }],
+      }],
+    })
+    expect(JSON.stringify(edits)).not.toContain('novels')
+  })
 })
 
 describe('重新打开时怎么处理留存', () => {
@@ -135,5 +176,108 @@ describe('重新打开时怎么处理留存', () => {
     const plan = planRestore(edits({ ledgers: [ledger] }), work)
     expect(plan.ledgers).toEqual(outcome === 'reconnect' ? [ledger] : [])
     expect(plan.changedLedgers).toEqual(outcome === 'copy' ? [ledger] : [])
+  })
+
+  const doc = '雨从傍晚开始没停过。\n\n灯火晃了一下。\n\n他第三次展开信纸。\n\n灯火晃了一下。'
+  const ann1 = { id: 'a1', from: 0, to: 10, selectedText: '雨从傍晚开始没停过。', instruction: '放慢节奏' }
+  const ann2 = { id: 'a2', from: doc.indexOf('他第三次展开信纸。'), to: doc.indexOf('他第三次展开信纸。') + 9, selectedText: '他第三次展开信纸。', instruction: '补出字迹' }
+  const annAmbiguous = { id: 'a3', from: doc.indexOf('灯火晃了一下。'), to: doc.indexOf('灯火晃了一下。') + 7, selectedText: '灯火晃了一下。', instruction: '改写第一处灯光' }
+  const chapterAnno = (overrides: Partial<UnsavedChapterAnnotations> = {}): UnsavedChapterAnnotations => ({
+    draftId: 3,
+    chapterNumber: 3,
+    docText: doc,
+    savedContent: doc,
+    annotations: [ann1, ann2],
+    ...overrides,
+  })
+
+  it('正文未变且可编辑时直接还原批注，无失效警告也无副本', () => {
+    const plan = planRestore(edits({ chapterAnnotations: [chapterAnno()] }), resource(doc))
+    expect(plan.chapterAnnotations).toEqual([{
+      draftId: 3,
+      chapterNumber: 3,
+      docText: doc,
+      savedContent: doc,
+      annotations: [ann1, ann2],
+    }])
+    expect(plan.annotationCopies).toEqual([])
+  })
+
+  it('脏草稿与批注并存且原稿未变时，按接回后的脏正文还原批注', () => {
+    const dirtyDoc = `${doc}\n\n新加的一句。`
+    const annDirty = { id: 'a-dirty', from: dirtyDoc.indexOf('新加的一句。'), to: dirtyDoc.length, selectedText: '新加的一句。', instruction: '润色收尾' }
+    const plan = planRestore(
+      edits({
+        tabs: [{ kind: 'resource', uri, name: '第 3 章', content: dirtyDoc, savedContent: doc }],
+        chapterAnnotations: [chapterAnno({ docText: dirtyDoc, savedContent: doc, annotations: [ann1, annDirty] })],
+      }),
+      resource(doc),
+    )
+    expect(plan.tabs).toHaveLength(1)
+    expect(plan.tabs[0]?.kind).toBe('resource')
+    expect(plan.chapterAnnotations).toEqual([{
+      draftId: 3,
+      chapterNumber: 3,
+      docText: dirtyDoc,
+      savedContent: doc,
+      annotations: [ann1, annDirty],
+    }])
+    expect(plan.annotationCopies).toEqual([])
+  })
+
+  it('外部改动正文时：唯一匹配的批注重锚保留，原文已改或重复歧义的批注记录失效警告并生成只读副本', () => {
+    const externallyEdited = '新增前奏段落。\n\n雨从傍晚开始没停过。\n\n灯火晃了一下。\n\n信纸已被雨淋透。\n\n灯火晃了一下。'
+    const plan = planRestore(
+      edits({ chapterAnnotations: [chapterAnno({ annotations: [ann1, annAmbiguous, ann2] })] }),
+      resource(externallyEdited),
+    )
+    expect(plan.chapterAnnotations).toEqual([{
+      draftId: 3,
+      chapterNumber: 3,
+      docText: externallyEdited,
+      savedContent: externallyEdited,
+      annotations: [{
+        ...ann1,
+        from: externallyEdited.indexOf('雨从傍晚开始没停过。'),
+        to: externallyEdited.indexOf('雨从傍晚开始没停过。') + 10,
+      }],
+      staleWarning: {
+        invalidatedCount: 2,
+        snippets: ['灯火晃了一下。', '他第三次展开信纸。'],
+      },
+    }])
+    expect(plan.annotationCopies).toEqual([{
+      draftId: 3,
+      chapterNumber: 3,
+      reason: 'drifted',
+      annotations: [annAmbiguous, ann2],
+    }])
+  })
+
+  it('原稿已定稿或已删除时，全部未执行批注转为只读未保存副本，不回填到编辑器', () => {
+    for (const work of [resource(doc, false), saved()]) {
+      const plan = planRestore(edits({ chapterAnnotations: [chapterAnno()] }), work)
+      expect(plan.chapterAnnotations).toEqual([])
+      expect(plan.annotationCopies).toEqual([{
+        draftId: 3,
+        chapterNumber: 3,
+        reason: 'unavailable',
+        annotations: [ann1, ann2],
+      }])
+    }
+  })
+
+  it.each([
+    ['不是数组', 'bad'],
+    ['草稿编号非法', [{ draftId: 0, chapterNumber: 3, docText: doc, savedContent: doc, annotations: [ann1] }]],
+    ['章号非法', [{ draftId: 3, chapterNumber: -1, docText: doc, savedContent: doc, annotations: [ann1] }]],
+    ['docText 非字符串', [{ draftId: 3, chapterNumber: 3, docText: 123, savedContent: doc, annotations: [ann1] }]],
+    ['savedContent 非字符串', [{ draftId: 3, chapterNumber: 3, docText: doc, savedContent: null, annotations: [ann1] }]],
+    ['annotations 非数组', [{ draftId: 3, chapterNumber: 3, docText: doc, savedContent: doc, annotations: {} }]],
+    ['批注区间倒置', [{ draftId: 3, chapterNumber: 3, docText: doc, savedContent: doc, annotations: [{ ...ann1, from: 5, to: 5 }] }]],
+    ['批注指令为空', [{ draftId: 3, chapterNumber: 3, docText: doc, savedContent: doc, annotations: [{ ...ann1, instruction: '   ' }] }]],
+    ['批注选段为空', [{ draftId: 3, chapterNumber: 3, docText: doc, savedContent: doc, annotations: [{ ...ann1, selectedText: '' }] }]],
+  ] as const)('损坏的 chapterAnnotations（%s）抛错以便归类 damaged', (_name, bad) => {
+    expect(() => planRestore(edits({ chapterAnnotations: bad as never }), resource(doc))).toThrow()
   })
 })

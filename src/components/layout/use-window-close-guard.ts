@@ -4,6 +4,7 @@ import { useWorkflowStore } from '../../stores/workflow-store'
 import { saveDirtyEditorChangesForExit, useEditorStore } from '../../stores/editor-store'
 import { countUnsavedEditorItems } from '../../stores/editor-unsaved'
 import { discardAllEditorChanges } from '../../stores/editor-discard'
+import { flushUnsavedEdits } from '../../stores/unsaved-edits-mirror'
 import { sameProjectPathKey } from '../../shared/project-session-context'
 import { ipc } from '../../services/ipc-client'
 import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
@@ -44,6 +45,7 @@ export function useWindowCloseGuard() {
     }
     const editor = useEditorStore.getState()
     if (countUnsavedEditorItems(editor.tabs, editor.draftLedgers) === 0) {
+      void flushUnsavedEdits()
       void ipc.invoke('window:resolve-close', requestId, 'proceed').then(result => {
         if (!result.success) console.error('[WindowCloseGuard] 退出请求已失效')
       }).catch(error => console.error('[WindowCloseGuard] 退出请求失败:', error))
@@ -93,6 +95,7 @@ export function useWindowCloseGuard() {
     setExitError(null)
     try {
       await saveDirtyEditorChangesForExit(useProjectStore.getState().currentProject?.path)
+      await flushUnsavedEdits()
       const result = await ipc.invoke('window:resolve-close', request.requestId, 'proceed')
       if (!result.success) throw authorError(currentInterfaceLocale(), { note: note('退出请求已失效，请重试', 'The exit request expired. Try again.', '終了の要求が無効になりました。もう一度お試しください。') })
     } catch (error) {

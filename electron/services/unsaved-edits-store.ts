@@ -71,11 +71,29 @@ export function writeUnsavedEdits(renderer: WebContents, projectId: string, edit
   return true
 }
 
+function keepsOnlyChapterAnnotations(filePath: string): boolean {
+  const content = readIfExists(filePath)
+  if (content === null) return false
+  const parsed = parseJsonOrUndefined(content, '关窗时未保存内容的留存不是完整的 JSON') as Partial<UnsavedEdits> | null | undefined
+  return Boolean(
+    parsed?.version === 1
+    && Array.isArray(parsed.tabs)
+    && parsed.tabs.length === 0
+    && Array.isArray(parsed.ledgers)
+    && parsed.ledgers.length === 0
+    && Array.isArray(parsed.chapterAnnotations)
+    && parsed.chapterAnnotations.length > 0,
+  )
+}
+
 export function settleUnsavedEditsOnClose(renderer: WebContents): void {
   const claims = claimsOf(renderer)
   claims.closing = true
   for (const projectId of claims.projectIds) {
-    ignoreFailureSync('关窗时没能删除未保存内容的留存', () => removeEdits(projectId))
+    ignoreFailureSync('关窗时没能删除未保存内容的留存', () => {
+      const filePath = editsPath(projectId)
+      if (!keepsOnlyChapterAnnotations(filePath)) removeEdits(projectId)
+    })
   }
 }
 

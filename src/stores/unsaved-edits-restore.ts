@@ -7,10 +7,22 @@ import { readCoreContent } from '../services/resource-protocol'
 import { loadDirectoryBlueprints } from '../services/workflows/directory-workflow'
 import { DRAFT_STATUS_INFO, type DraftStatus } from '../shared/draft-status'
 import { parseResourceUri, resourceWriteAllowed } from '../shared/project-paths'
-import { LEDGER_KEYS, ledgerEntries, planRestore, type LedgerKey, type RosterRevisions, type SavedWork, type UnsavedEdits, type UnsavedEditsProblem, type UnsavedTab } from '../shared/unsaved-edits'
+import {
+  LEDGER_KEYS,
+  ledgerEntries,
+  planRestore,
+  validateChapterAnnotations,
+  type LedgerKey,
+  type RosterRevisions,
+  type SavedWork,
+  type UnsavedEdits,
+  type UnsavedEditsProblem,
+  type UnsavedTab,
+} from '../shared/unsaved-edits'
+import { makeChapterDraftEphemeralTarget, useChapterEphemeralDraftStore } from './chapter-ephemeral-draft-store'
 import { useEditorStore, type EditorTab } from './editor-store'
 import { useLocaleStore } from './locale-store'
-import { ledgerCopyText, unsavedCopyName } from './unsaved-copy-text'
+import { chapterAnnotationCopyName, chapterAnnotationCopyText, ledgerCopyText, unsavedCopyName } from './unsaved-copy-text'
 import { claimUnsavedEdits } from './unsaved-edits-mirror'
 
 interface SavedResource {
@@ -52,9 +64,13 @@ function unreadable(error: unknown): 'unreadable' {
 function restoreProblem(edits: UnsavedEdits, error: unknown): UnsavedEditsProblem {
   const { text } = useLocaleStore.getState()
   try {
-    planRestore(edits, { resources: new Map(), openLedgers: new Set() })
+    const plan = planRestore(edits, { resources: new Map(), openLedgers: new Set() })
     edits.tabs.forEach(tab => unsavedCopyName(tab.name, text))
     edits.ledgers.forEach(ledger => ledgerCopyText(ledger, text))
+    plan.annotationCopies.forEach(copy => {
+      chapterAnnotationCopyName(copy.chapterNumber, text)
+      chapterAnnotationCopyText(copy, text)
+    })
   } catch (damage) {
     console.error('[UnsavedEdits] 留存的内容不完整，改名保留:', damage)
     return 'damaged'
@@ -70,7 +86,11 @@ export async function readUnsavedEditsToRestore(project: ProjectData, session: P
 }
 
 async function readSavedWork(edits: UnsavedEdits, project: ProjectData, session: ProjectSessionContext): Promise<UnsavedEditsToRestore> {
-  const uris = [...new Set(edits.tabs.flatMap(tab => tab.kind === 'resource' ? [tab.uri] : []))]
+  const validatedAnnotations = validateChapterAnnotations(edits.chapterAnnotations)
+  const uris = [...new Set([
+    ...edits.tabs.flatMap(tab => tab.kind === 'resource' ? [tab.uri] : []),
+    ...validatedAnnotations.map(item => `ai-novel://draft/${item.draftId}`),
+  ])]
   const resources = new Map((await Promise.all(uris.map(async uri => {
     const resource = await orCopy(readSavedResource(uri, session))
     return resource ? [[uri, resource] as const] : []
@@ -159,7 +179,12 @@ function putBack(pending: UnsavedEditsToRestore): RestoredEdits {
     const content = ledgerCopyText(ledger, text)
     return content ? [{ kind: 'copy', name: LEDGER_PAGES[ledger.key](text), content }] : []
   })
-  const tabs = [...plan.tabs, ...copies].map(tab => restoredTab(tab, pending))
+  const annotationCopies: UnsavedTab[] = plan.annotationCopies.map(copy => ({
+    kind: 'copy',
+    name: chapterAnnotationCopyName(copy.chapterNumber, text),
+    content: chapterAnnotationCopyText(copy, text),
+  }))
+  const tabs = [...plan.tabs, ...copies, ...annotationCopies].map(tab => restoredTab(tab, pending))
   for (const { key, entry } of plan.ledgers) {
     editor.setDraftLedger(key, JSON.stringify({ version: 1, projects: [...entries(key), { ...entry, projectKey }] }))
   }
@@ -167,6 +192,21 @@ function putBack(pending: UnsavedEditsToRestore): RestoredEdits {
     config: plan.ledgers.find(({ key }) => key === 'config')?.entry.draftValue as NovelConfig | undefined,
     rosterRevisions: plan.ledgers.flatMap(ledger => ledger.key === 'character-editor-drafts' ? [ledger.revisions] : [])[0],
     openTabs: () => {
+      if (plan.chapterAnnotations.length > 0) {
+        const ephemeral = useChapterEphemeralDraftStore.getState()
+        ephemeral.syncSession(pending.session)
+        for (const item of plan.chapterAnnotations) {
+          const target = makeChapterDraftEphemeralTarget(pending.session, item.chapterNumber, item.draftId)
+          if (target) {
+            ephemeral.restoreInlineAnnotations(target, {
+              annotations: item.annotations,
+              docText: item.docText,
+              savedContent: item.savedContent,
+              ...(item.staleWarning ? { staleWarning: item.staleWarning } : {}),
+            })
+          }
+        }
+      }
       const opened = tabs.map(tab => {
         useEditorStore.getState().openFile(tab)
         return useEditorStore.getState().activeTabId

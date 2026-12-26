@@ -128,6 +128,9 @@ describe('留存文件坏了以后，崩溃保护照常', () => {
     ['原来的蓝图里有空值', blueprints([null])],
     ['没写改过哪几章', withLedger({ key: 'chapter-card-editor', entry: { blueprints: [{ chapterNumber: 2, title: '我的题' }], savedBlueprints: [] } })],
     ['改过的章号是文字', withLedger({ key: 'chapter-card-editor', entry: { blueprints: [{ chapterNumber: 2, title: '我的题' }], dirtyChapterNumbers: ['2'], savedBlueprints: [] } })],
+    ['批注列表不是数组', JSON.stringify({ version: 1, tabs: [], ledgers: [], chapterAnnotations: 'bad' })],
+    ['批注草稿编号非法', JSON.stringify({ version: 1, tabs: [], ledgers: [], chapterAnnotations: [{ draftId: 0, chapterNumber: 3, docText: '原文', savedContent: '原文', annotations: [] }] })],
+    ['批注偏移非法', JSON.stringify({ version: 1, tabs: [], ledgers: [], chapterAnnotations: [{ draftId: 3, chapterNumber: 3, docText: '原文', savedContent: '原文', annotations: [{ id: 'a1', from: 2, to: 1, selectedText: '原文', instruction: '改' }] }] })],
   ])('%s：坏文件原样改名留下，提示一次，新写的在再次崩溃后接回', async (_name, damaged) => {
     store(damaged)
     expect(await open()).toEqual([DAMAGED])
