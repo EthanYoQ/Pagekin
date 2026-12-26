@@ -1556,6 +1556,120 @@ Keep concrete action.`)))
       expectedContentSha256: entryFe!.contentSha256,
       markdown: '---\nname: raw-byte-hash\n---\nClean UTF-8 repair.',
     })).resolves.toMatchObject({ success: true })
+
+    const { writingSkillBundleManifest } = await import('../../services/writing-skill-package')
+    const managedRaceDir = path.join(velaHome, 'skills', 'managed-bundle-race')
+    fs.mkdirSync(path.join(managedRaceDir, 'references'), { recursive: true })
+    fs.mkdirSync(path.join(managedRaceDir, 'dropped-only'), { recursive: true })
+    const managedRaceSkillMd = '---\nname: managed-bundle-race\n---\nFollow references/voice.md and dropped-only/old.md.'
+    const managedRaceFiles = [
+      { path: 'references/voice.md', content: 'Original kept voice.' },
+      { path: 'dropped-only/old.md', content: 'Original dropped rule.' },
+    ]
+    const managedManifestJson = writingSkillBundleManifest(managedRaceFiles)
+    fs.writeFileSync(path.join(managedRaceDir, 'SKILL.md'), managedRaceSkillMd, 'utf8')
+    fs.writeFileSync(path.join(managedRaceDir, 'references', 'voice.md'), managedRaceFiles[0].content, 'utf8')
+    fs.writeFileSync(path.join(managedRaceDir, 'dropped-only', 'old.md'), managedRaceFiles[1].content, 'utf8')
+    fs.writeFileSync(path.join(managedRaceDir, '.pagekin-bundle.json'), managedManifestJson, 'utf8')
+
+    let injectedKeptEdit = false
+    const keptSpy = vi.spyOn(fs, 'renameSync').mockImplementation((oldPath, newPath) => {
+      if (!injectedKeptEdit && String(newPath).includes('.backup-')) {
+        injectedKeptEdit = true
+        fs.writeFileSync(path.join(String(oldPath), 'references', 'voice.md'), 'Externally edited kept voice.', 'utf8')
+      }
+      return realRename(oldPath, newPath)
+    })
+    try {
+      await expect(handler('skills:save-custom')({}, {
+        scope: 'user',
+        directoryName: 'managed-bundle-race',
+        overwrite: true,
+        expectedContentSha256: sha256Text(managedRaceSkillMd),
+        markdown: '---\nname: managed-bundle-race\n---\nUpdated body citing references/voice.md.',
+      })).resolves.toMatchObject({
+        success: false,
+        error: 'This skill was modified or deleted on disk. Reload and try again.',
+      })
+    } finally {
+      keptSpy.mockRestore()
+    }
+    expect(fs.readFileSync(path.join(managedRaceDir, 'references', 'voice.md'), 'utf8')).toBe('Externally edited kept voice.')
+    fs.writeFileSync(path.join(managedRaceDir, 'references', 'voice.md'), managedRaceFiles[0].content, 'utf8')
+
+    let injectedDroppedEdit = false
+    const droppedSpy = vi.spyOn(fs, 'renameSync').mockImplementation((oldPath, newPath) => {
+      if (!injectedDroppedEdit && String(newPath).includes('.backup-')) {
+        injectedDroppedEdit = true
+        fs.writeFileSync(path.join(String(oldPath), 'dropped-only', 'old.md'), 'Externally edited dropped rule.', 'utf8')
+      }
+      return realRename(oldPath, newPath)
+    })
+    try {
+      await expect(handler('skills:save-custom')({}, {
+        scope: 'user',
+        directoryName: 'managed-bundle-race',
+        overwrite: true,
+        expectedContentSha256: sha256Text(managedRaceSkillMd),
+        markdown: '---\nname: managed-bundle-race\n---\nUpdated body dropping old reference, citing references/voice.md.',
+      })).resolves.toMatchObject({
+        success: false,
+        error: 'This skill was modified or deleted on disk. Reload and try again.',
+      })
+    } finally {
+      droppedSpy.mockRestore()
+    }
+    expect(fs.readFileSync(path.join(managedRaceDir, 'dropped-only', 'old.md'), 'utf8')).toBe('Externally edited dropped rule.')
+    fs.writeFileSync(path.join(managedRaceDir, 'dropped-only', 'old.md'), managedRaceFiles[1].content, 'utf8')
+
+    let injectedManifestEdit = false
+    const manifestSpy = vi.spyOn(fs, 'renameSync').mockImplementation((oldPath, newPath) => {
+      if (!injectedManifestEdit && String(newPath).includes('.backup-')) {
+        injectedManifestEdit = true
+        fs.writeFileSync(path.join(String(oldPath), '.pagekin-bundle.json'), `${managedManifestJson}\n`, 'utf8')
+      }
+      return realRename(oldPath, newPath)
+    })
+    try {
+      await expect(handler('skills:save-custom')({}, {
+        scope: 'user',
+        directoryName: 'managed-bundle-race',
+        overwrite: true,
+        expectedContentSha256: sha256Text(managedRaceSkillMd),
+        markdown: '---\nname: managed-bundle-race\n---\nUpdated body citing references/voice.md.',
+      })).resolves.toMatchObject({
+        success: false,
+        error: 'This skill was modified or deleted on disk. Reload and try again.',
+      })
+    } finally {
+      manifestSpy.mockRestore()
+    }
+    expect(fs.readFileSync(path.join(managedRaceDir, '.pagekin-bundle.json'), 'utf8')).toBe(`${managedManifestJson}\n`)
+
+    let injectedLegacyManifest = false
+    const legacyManifestSpy = vi.spyOn(fs, 'renameSync').mockImplementation((oldPath, newPath) => {
+      if (!injectedLegacyManifest && String(newPath).includes('.backup-')) {
+        injectedLegacyManifest = true
+        fs.writeFileSync(path.join(String(oldPath), '.pagekin-bundle.json'), writingSkillBundleManifest([]), 'utf8')
+      }
+      return realRename(oldPath, newPath)
+    })
+    try {
+      await expect(handler('skills:save-custom')({}, {
+        scope: 'user',
+        directoryName: 'legacy-parity',
+        overwrite: true,
+        expectedContentSha256: sha256Text(legacyInitial),
+        markdown: '---\nname: legacy-parity\n---\nClean updated legacy body.',
+      })).resolves.toMatchObject({
+        success: false,
+        error: 'This skill was modified or deleted on disk. Reload and try again.',
+      })
+    } finally {
+      legacyManifestSpy.mockRestore()
+    }
+    expect(fs.existsSync(path.join(legacyParityDir, '.pagekin-bundle.json'))).toBe(true)
+    expect(fs.readFileSync(path.join(legacyParityDir, 'SKILL.md'), 'utf8')).toBe(legacyInitial)
   })
 
   it('keeps writingSkill error catalog keys unified without inline shadowing in app-errors', async () => {

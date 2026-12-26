@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   copyUnmanagedSkillEntriesToStagingSync,
   hashInstalledSkillMarkdownSync,
+  hashManagedBundleSnapshotSync,
   hashUnmanagedSkillEntriesSync,
   loadLocalWritingSkill,
   MAX_FOLDER_DEPTH,
@@ -14,6 +15,7 @@ import {
   MAX_ZIP_ARCHIVE_BYTES,
   readInstalledSkillFile,
   readInstalledWritingSkillBundle,
+  readInstalledWritingSkillBundleSnapshotSync,
   WRITING_SKILL_BUNDLE_MANIFEST,
   writingSkillBundleManifest,
   WritingSkillPackageError,
@@ -394,6 +396,114 @@ describe('copyUnmanagedSkillEntriesToStagingSync', () => {
     )
   })
 
+  it('preserves source file mode bits, propagates staging closeSync failures, and rejects ELOOP or inode swaps', () => {
+    const modeExisting = path.join(parent, 'mode-existing')
+    const modeStaging = path.join(parent, 'mode-staging')
+    fs.mkdirSync(modeExisting, { recursive: true })
+    fs.mkdirSync(modeStaging, { recursive: true })
+    const scriptPath = path.join(modeExisting, 'run.sh')
+    fs.writeFileSync(scriptPath, '#!/bin/sh\necho hi\n', 'utf8')
+
+    const realFstat = fs.fstatSync
+    const realOpen = fs.openSync
+    const observedDestModes: Array<number | string | null | undefined> = []
+    const fstatSpy = vi.spyOn(fs, 'fstatSync').mockImplementation(((fd: number, options?: fs.StatSyncOptions) => {
+      const stat = realFstat(fd, options as never)
+      return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { mode: (stat.mode & ~0o777) | 0o755 })
+    }) as typeof fs.fstatSync)
+    const openSpy = vi.spyOn(fs, 'openSync').mockImplementation(((target: fs.PathLike, flags?: fs.OpenMode, mode?: fs.Mode | null) => {
+      if (String(target) === path.join(modeStaging, 'run.sh')) {
+        observedDestModes.push(mode)
+      }
+      return realOpen(target, flags as never, mode as never)
+    }) as typeof fs.openSync)
+    try {
+      copyUnmanagedSkillEntriesToStagingSync({
+        existingDirectory: modeExisting,
+        stagingDirectory: modeStaging,
+        managedPaths: [],
+      })
+      expect(observedDestModes).toEqual([0o755])
+      if (process.platform !== 'win32') {
+        expect(fs.statSync(path.join(modeStaging, 'run.sh')).mode & 0o777).toBe(0o755)
+      }
+    } finally {
+      openSpy.mockRestore()
+      fstatSpy.mockRestore()
+    }
+
+    const closeFailStaging = path.join(parent, 'close-fail-staging')
+    fs.mkdirSync(closeFailStaging, { recursive: true })
+    const realClose = fs.closeSync
+    let destFdToFail: number | undefined
+    const captureOpenSpy = vi.spyOn(fs, 'openSync').mockImplementation(((target: fs.PathLike, flags?: fs.OpenMode, mode?: fs.Mode | null) => {
+      const fd = realOpen(target, flags as never, mode as never)
+      if (String(target) === path.join(closeFailStaging, 'run.sh')) {
+        destFdToFail = fd
+      }
+      return fd
+    }) as typeof fs.openSync)
+    const closeSpy = vi.spyOn(fs, 'closeSync').mockImplementation((fd: number) => {
+      if (destFdToFail !== undefined && fd === destFdToFail) {
+        realClose(fd)
+        throw Object.assign(new Error('EIO: delayed write flush failed'), { code: 'EIO' })
+      }
+      return realClose(fd)
+    })
+    try {
+      expect(() => copyUnmanagedSkillEntriesToStagingSync({
+        existingDirectory: modeExisting,
+        stagingDirectory: closeFailStaging,
+        managedPaths: [],
+      })).toThrow(/EIO: delayed write flush failed/u)
+    } finally {
+      closeSpy.mockRestore()
+      captureOpenSpy.mockRestore()
+    }
+
+    const eloopOpenSpy = vi.spyOn(fs, 'openSync').mockImplementation(((target: fs.PathLike, flags?: fs.OpenMode, mode?: fs.Mode | null) => {
+      if (String(target) === scriptPath) {
+        throw Object.assign(new Error('ELOOP'), { code: 'ELOOP' })
+      }
+      return realOpen(target, flags as never, mode as never)
+    }) as typeof fs.openSync)
+    try {
+      expect(() => hashUnmanagedSkillEntriesSync(modeExisting, [])).toThrowError(new WritingSkillPackageError('SYMLINK'))
+    } finally {
+      eloopOpenSpy.mockRestore()
+    }
+
+    const swappedInoSpy = vi.spyOn(fs, 'fstatSync').mockImplementation(((fd: number, options?: fs.StatSyncOptions) => {
+      const stat = realFstat(fd, options as never)
+      return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { ino: stat.ino + 999 })
+    }) as typeof fs.fstatSync)
+    try {
+      expect(() => hashUnmanagedSkillEntriesSync(modeExisting, [])).toThrowError(new WritingSkillPackageError('SYMLINK'))
+    } finally {
+      swappedInoSpy.mockRestore()
+    }
+  })
+
+  it('snapshots and revalidates managed bundle manifests and files consistently', () => {
+    const bundleDir = path.join(parent, 'managed-snapshot')
+    fs.mkdirSync(path.join(bundleDir, 'references'), { recursive: true })
+    const files = [
+      { path: 'references/a.md', content: 'Alpha.' },
+      { path: 'references/b.md', content: 'Beta.' },
+    ]
+    fs.writeFileSync(path.join(bundleDir, 'references', 'a.md'), files[0].content, 'utf8')
+    fs.writeFileSync(path.join(bundleDir, 'references', 'b.md'), files[1].content, 'utf8')
+    fs.writeFileSync(path.join(bundleDir, WRITING_SKILL_BUNDLE_MANIFEST), writingSkillBundleManifest(files), 'utf8')
+
+    const snapshot = readInstalledWritingSkillBundleSnapshotSync(bundleDir)
+    expect(snapshot.bundle).toEqual({ status: 'intact', files })
+    expect(snapshot.hasManifest).toBe(true)
+    expect(hashManagedBundleSnapshotSync(bundleDir, snapshot.managedPaths, true)).toBe(snapshot.managedTreeSha256)
+
+    fs.writeFileSync(path.join(bundleDir, 'references', 'b.md'), 'Beta edited.', 'utf8')
+    expect(hashManagedBundleSnapshotSync(bundleDir, snapshot.managedPaths, true)).not.toBe(snapshot.managedTreeSha256)
+  })
+
   it('rejects symlinks and excessive depth or entry counts fail-closed', () => {
     const symlinkExisting = path.join(parent, 'symlink-existing')
     const symlinkStaging = path.join(parent, 'symlink-staging')
@@ -567,5 +677,18 @@ describe('hashInstalledSkillMarkdownSync', () => {
     const hashFe = hashInstalledSkillMarkdownSync(malformedDir)
     expect(hashFe).toBe(createHash('sha256').update(rawFe).digest('hex'))
     expect(hashFe).not.toBe(hashFf)
+
+    const realOpen = fs.openSync
+    const eloopSpy = vi.spyOn(fs, 'openSync').mockImplementation(((target: fs.PathLike, flags?: fs.OpenMode, mode?: fs.Mode | null) => {
+      if (String(target) === path.join(malformedDir, 'SKILL.md')) {
+        throw Object.assign(new Error('ELOOP'), { code: 'ELOOP' })
+      }
+      return realOpen(target, flags as never, mode as never)
+    }) as typeof fs.openSync)
+    try {
+      expect(() => hashInstalledSkillMarkdownSync(malformedDir)).toThrowError(new WritingSkillPackageError('SYMLINK'))
+    } finally {
+      eloopSpy.mockRestore()
+    }
   })
 })

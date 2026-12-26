@@ -42,21 +42,25 @@ import { mainText } from '../i18n'
 import { getCurrentProjectPath } from '../database'
 import { VELA_HOME } from '../utils/config-utils'
 import { assertRequiredExpectedProjectPath } from '../utils/project-context'
+import { retryWhileWindowsFileBusy } from '../utils/windows-file-busy-retry'
 import { assertGlobalDataReady } from './app-data-locator'
 import { projectAccess } from './project-access'
 import {
   copyUnmanagedSkillEntriesToStagingSync,
   hashInstalledSkillMarkdownSync,
-  hashUnmanagedSkillEntriesSync,
   loadLocalWritingSkill,
   MAX_FOLDER_DEPTH,
   MAX_FOLDER_ENTRIES,
   readInstalledSkillFile,
   readInstalledWritingSkillBundle,
+  readInstalledWritingSkillBundleSnapshotSync,
   removeOwnedSkillDirectorySync,
+  verifyPreservedSkillBackupSync,
   WRITING_SKILL_BUNDLE_MANIFEST,
   writingSkillBundleManifest,
   WritingSkillPackageError,
+  type ManagedBundleSnapshot,
+  type PreservedSkillBackupExpectation,
   type WritingSkillPackageErrorCode,
   type WritingSkillSource,
 } from './writing-skill-package'
@@ -64,6 +68,7 @@ import {
 export { removeOwnedSkillDirectorySync }
 
 const EXPECTED_CONTENT_SHA256_PATTERN = /^[a-f0-9]{64}$/u
+const renameDirectorySync = (from: string, to: string) => retryWhileWindowsFileBusy(() => fs.renameSync(from, to))
 
 function text(zhCNText: string, enUSText: string, jaJPText: string): string {
   return mainText(app.getLocale(), zhCNText, enUSText, jaJPText)
@@ -382,18 +387,13 @@ function assertExistingSkillMatchesExpected(
   }
 }
 
-function assertUnmanagedTreeMatchesExpected(
+function assertPreservedBackupMatchesExpected(
   directory: string,
-  managedPaths: readonly string[],
-  expectedUnmanagedTreeSha256: string,
+  expected: PreservedSkillBackupExpectation,
 ): void {
-  let currentHash: string
   try {
-    currentHash = hashUnmanagedSkillEntriesSync(directory, managedPaths)
+    verifyPreservedSkillBackupSync(directory, expected)
   } catch {
-    throw new SkillRejected(wireNote('error.writingSkillChangedExternally'))
-  }
-  if (currentHash !== expectedUnmanagedTreeSha256) {
     throw new SkillRejected(wireNote('error.writingSkillChangedExternally'))
   }
 }
@@ -449,8 +449,7 @@ function writeWritingSkillAtomically(params: {
   bundledFiles: readonly WritingSkillBundledFile[]
   overwrite: boolean
   expectedContentSha256?: string
-  preserveUnmanaged?: boolean
-  previousManagedPaths?: readonly string[]
+  expectedManagedSnapshot?: Pick<ManagedBundleSnapshot, 'hasManifest' | 'managedPaths' | 'managedTreeSha256'>
   writeBundleManifest?: boolean
 }): InstalledWritingSkill {
   const {
@@ -462,8 +461,7 @@ function writeWritingSkillAtomically(params: {
     bundledFiles,
     overwrite,
     expectedContentSha256,
-    preserveUnmanaged = false,
-    previousManagedPaths = [],
+    expectedManagedSnapshot,
     writeBundleManifest = true,
   } = params
   if (!inspection.compatible) {
@@ -497,15 +495,22 @@ function writeWritingSkillAtomically(params: {
       fs.mkdirSync(path.dirname(target), { recursive: true })
       fs.writeFileSync(target, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
     }
-    const unmanagedManagedPaths = [...bundledFiles.map(file => file.path), ...previousManagedPaths]
-    let expectedUnmanagedTreeSha256: string | undefined
-    if (preserveUnmanaged && matchedEntryPath) {
+    const unmanagedManagedPaths = [...bundledFiles.map(file => file.path), ...(expectedManagedSnapshot?.managedPaths ?? [])]
+    let backupExpectation: PreservedSkillBackupExpectation | undefined
+    if (expectedManagedSnapshot && matchedEntryPath) {
       try {
-        expectedUnmanagedTreeSha256 = copyUnmanagedSkillEntriesToStagingSync({
+        const { unmanagedTreeSha256 } = copyUnmanagedSkillEntriesToStagingSync({
           existingDirectory: matchedEntryPath,
           stagingDirectory: stagingDir,
           managedPaths: unmanagedManagedPaths,
-        }).unmanagedTreeSha256
+        })
+        backupExpectation = {
+          unmanagedManagedPaths,
+          unmanagedTreeSha256,
+          managedPaths: expectedManagedSnapshot.managedPaths,
+          hasManifest: expectedManagedSnapshot.hasManifest,
+          managedTreeSha256: expectedManagedSnapshot.managedTreeSha256,
+        }
       } catch (error) {
         if (error instanceof WritingSkillPackageError) throw packageRejection(error.code)
         throw error
@@ -513,7 +518,7 @@ function writeWritingSkillAtomically(params: {
     }
 
     if (!matchedEntryPath) {
-      fs.renameSync(stagingDir, requestedDirectory)
+      renameDirectorySync(stagingDir, requestedDirectory)
       stagingCommitted = true
     } else {
       const preRenameInfo = tryLstatSync(matchedEntryPath)
@@ -526,18 +531,18 @@ function writeWritingSkillAtomically(params: {
       }
       assertExistingSkillMatchesExpected(preRenameCanonical, expectedContentSha256)
       const backupDir = path.join(canonicalRoot, `.backup-${randomUUID()}`)
-      fs.renameSync(matchedEntryPath, backupDir)
+      renameDirectorySync(matchedEntryPath, backupDir)
       try {
         assertExistingSkillMatchesExpected(backupDir, expectedContentSha256)
-        if (expectedUnmanagedTreeSha256 !== undefined) {
-          assertUnmanagedTreeMatchesExpected(backupDir, unmanagedManagedPaths, expectedUnmanagedTreeSha256)
+        if (backupExpectation) {
+          assertPreservedBackupMatchesExpected(backupDir, backupExpectation)
         }
-        fs.renameSync(stagingDir, requestedDirectory)
+        renameDirectorySync(stagingDir, requestedDirectory)
         stagingCommitted = true
       } catch (renameError) {
         try {
           if (tryLstatSync(matchedEntryPath) === null && tryLstatSync(requestedDirectory) === null && tryLstatSync(backupDir) !== null) {
-            fs.renameSync(backupDir, matchedEntryPath)
+            renameDirectorySync(backupDir, matchedEntryPath)
           }
         } catch (restoreError) {
           console.error('[skills] restoring previous skill directory failed; backup retained', restoreError)
@@ -890,8 +895,8 @@ export function createWritingSkillStoreService() {
 
       const preserveUnmanaged = request.overwrite === true && request.bundledFiles === undefined
       let availableBundled: WritingSkillBundledFile[] = []
-      let previousManagedPaths: string[] = []
       let existingBundleStatus: 'none' | 'intact' = 'none'
+      let expectedManagedSnapshot: ManagedBundleSnapshot | undefined
       if (request.bundledFiles !== undefined) {
         availableBundled = validateSuppliedBundledFiles(request.bundledFiles)
       }
@@ -899,12 +904,12 @@ export function createWritingSkillStoreService() {
         skillDirectoryUnderRoot(canonicalRoot, request.directoryName)
         const existingCanonicalDir = resolveWriteTargetInRoot(canonicalRoot, request.directoryName, true, expectedContentSha256).canonicalExisting
         if (preserveUnmanaged && existingCanonicalDir) {
-          const existingBundle = readInstalledWritingSkillBundle(relative => readInstalledSkillFile(existingCanonicalDir, relative))
-          if (existingBundle.status === 'damaged') throw packageRejection('SOURCE_INVALID')
-          if (existingBundle.status === 'intact') {
+          const snapshot = readInstalledWritingSkillBundleSnapshotSync(existingCanonicalDir)
+          if (snapshot.bundle.status === 'damaged') throw packageRejection('SOURCE_INVALID')
+          expectedManagedSnapshot = snapshot
+          if (snapshot.bundle.status === 'intact') {
             existingBundleStatus = 'intact'
-            availableBundled = existingBundle.files
-            previousManagedPaths = existingBundle.files.map(file => file.path)
+            availableBundled = snapshot.bundle.files
           }
         }
       }
@@ -954,8 +959,7 @@ export function createWritingSkillStoreService() {
         bundledFiles: referencedBundled,
         overwrite: request.overwrite === true,
         expectedContentSha256,
-        preserveUnmanaged,
-        previousManagedPaths,
+        expectedManagedSnapshot,
         writeBundleManifest,
       })
     },
