@@ -77,8 +77,8 @@ function setProjectAnnotations(
   projectId: string,
   entries: readonly ChapterAnnotationsSource[],
 ): void {
+  annotationsByProject.delete(projectPath)
   if (entries.length > 0) annotationsByProject.set(projectPath, { projectId, entries })
-  else annotationsByProject.delete(projectPath)
 }
 
 function clearAnnotationsForProjectId(projectId: string): void {
@@ -88,11 +88,25 @@ function clearAnnotationsForProjectId(projectId: string): void {
 }
 
 function annotationsForProjectId(projectId: string): ChapterAnnotationsSource[] {
-  const result: ChapterAnnotationsSource[] = []
-  for (const record of annotationsByProject.values()) {
-    if (record.projectId === projectId) result.push(...record.entries)
+  const byDraftId = new Map<number, ChapterAnnotationsSource>()
+  const livePath = useChapterEphemeralDraftStore.getState().session?.projectPath
+  let liveEntries: readonly ChapterAnnotationsSource[] | undefined
+  for (const [key, record] of annotationsByProject.entries()) {
+    if (record.projectId !== projectId) continue
+    if (livePath && sameProjectPathKey(key, livePath)) {
+      liveEntries = record.entries
+      continue
+    }
+    for (const item of record.entries) {
+      if (item.annotations.length > 0) byDraftId.set(item.draftId, item)
+    }
   }
-  return result
+  if (liveEntries) {
+    for (const item of liveEntries) {
+      if (item.annotations.length > 0) byDraftId.set(item.draftId, item)
+    }
+  }
+  return [...byDraftId.values()]
 }
 
 function rememberSessionAnnotations(): void {
@@ -155,9 +169,10 @@ function writeProjectEdits(projectId: string, edits: UnsavedEdits | null): Promi
   return write.done
 }
 
-function writeProject(projectId: string): Promise<boolean> {
+function writeProject(projectId: string, excludingPath?: string): Promise<boolean> {
   const { tabs } = useEditorStore.getState()
   const claimedKeys = projectKeysOf(projectId)
+  if (excludingPath !== undefined) claimedKeys.delete(excludingPath)
   const chapterAnnotations = annotationsForProjectId(projectId)
   const allKeys = new Set(claimedKeys)
   for (const item of chapterAnnotations) allKeys.add(item.projectKey)
@@ -179,15 +194,27 @@ function writeProject(projectId: string): Promise<boolean> {
 }
 
 function survivingAnnotationsAfterDiscardForProjectId(projectId: string): ChapterAnnotationsSource[] {
-  const result: ChapterAnnotationsSource[] = []
-  for (const [key, record] of annotationsByProject.entries()) {
-    if (record.projectId !== projectId) continue
+  const byDraftId = new Map<number, ChapterAnnotationsSource>()
+  const livePath = useChapterEphemeralDraftStore.getState().session?.projectPath
+  let liveRecord: [string, CachedProjectAnnotations] | undefined
+  const collect = (key: string, record: CachedProjectAnnotations) => {
     const dirtyIds = dirtyChapterDraftIds(key)
     for (const item of record.entries) {
-      if (!dirtyIds.has(item.draftId) && item.annotations.length > 0) result.push(item)
+      if (item.annotations.length === 0) continue
+      if (dirtyIds.has(item.draftId)) byDraftId.delete(item.draftId)
+      else byDraftId.set(item.draftId, item)
     }
   }
-  return result
+  for (const [key, record] of annotationsByProject.entries()) {
+    if (record.projectId !== projectId) continue
+    if (livePath && sameProjectPathKey(key, livePath)) {
+      liveRecord = [key, record]
+      continue
+    }
+    collect(key, record)
+  }
+  if (liveRecord) collect(liveRecord[0], liveRecord[1])
+  return [...byDraftId.values()]
 }
 
 export function hasPendingChapterAnnotations(): boolean {
@@ -214,7 +241,7 @@ export async function flushUnsavedEdits(): Promise<boolean> {
   nextWrite = undefined
   rememberRosterRevisions()
   rememberSessionAnnotations()
-  const results = await Promise.all([...new Set(projectIdByKey.values())].map(writeProject))
+  const results = await Promise.all([...new Set(projectIdByKey.values())].map(projectId => writeProject(projectId)))
   return results.every(Boolean)
 }
 
@@ -273,10 +300,34 @@ export function getRetainedChapterAnnotationsForReopen(
   session: ProjectSessionContext,
   options?: { excludeDirtyTabs?: boolean },
 ): UnsavedChapterAnnotations[] {
-  const entries = retainedAnnotationsForPath(session.projectPath)
-  const excluded = options?.excludeDirtyTabs ? dirtyChapterDraftIds(session.projectPath) : null
+  const seenDraftIds = new Set<number>()
+  const entries: ChapterAnnotationsSource[] = []
+  for (const item of retainedAnnotationsForPath(session.projectPath)) {
+    if (item.annotations.length === 0 || seenDraftIds.has(item.draftId)) continue
+    seenDraftIds.add(item.draftId)
+    entries.push(item)
+  }
+  for (const item of annotationsForProjectId(session.projectId)) {
+    if (sameProjectPathKey(item.projectKey, session.projectPath)) continue
+    if (item.annotations.length === 0 || seenDraftIds.has(item.draftId)) continue
+    seenDraftIds.add(item.draftId)
+    entries.push(item)
+  }
+  const excludeDirty = Boolean(options?.excludeDirtyTabs)
+  const sessionDirty = excludeDirty ? dirtyChapterDraftIds(session.projectPath) : null
+  const dirtyByKey = new Map<string, Set<number>>()
+  const isExcluded = (item: ChapterAnnotationsSource): boolean => {
+    if (!excludeDirty) return false
+    if (sessionDirty?.has(item.draftId)) return true
+    let keyDirty = dirtyByKey.get(item.projectKey)
+    if (!keyDirty) {
+      keyDirty = dirtyChapterDraftIds(item.projectKey)
+      dirtyByKey.set(item.projectKey, keyDirty)
+    }
+    return keyDirty.has(item.draftId)
+  }
   return entries.flatMap(item => {
-    if (excluded?.has(item.draftId) || item.annotations.length === 0) return []
+    if (isExcluded(item)) return []
     return [{
       draftId: item.draftId,
       chapterNumber: item.chapterNumber,
@@ -331,29 +382,46 @@ export function releaseUnsavedEditsProject(session: ProjectSessionContext): Prom
   return releasing
 }
 
-export function discardDeletedUnsavedEditsProject(session: ProjectSessionContext): Promise<void> {
+export function discardDeletedUnsavedEditsProject(session: ProjectSessionContext): Promise<boolean> {
   const { projectId, projectPath } = session
   useChapterEphemeralDraftStore.getState().clearProjectEphemeralDrafts(session)
   annotationsByProject.delete(projectPath)
   rosterRevisions.delete(projectPath)
-  if (projectIdByKey.get(projectPath) !== projectId) return Promise.resolve()
+  if (projectIdByKey.get(projectPath) !== projectId) return Promise.resolve(true)
   const releaseVersion = claimVersions.get(projectPath) ?? 0
-  projectIdByKey.delete(projectPath)
   if (hasOtherClaimedPath(projectId, projectPath)) {
-    return writeProject(projectId).then(() => undefined)
+    const discarding = writeProject(projectId, projectPath).then((ok) => {
+      if (!ok) return false
+      if ((claimVersions.get(projectPath) ?? 0) === releaseVersion && projectIdByKey.get(projectPath) === projectId) {
+        projectIdByKey.delete(projectPath)
+      }
+      return true
+    }).finally(() => {
+      if (pendingReleases.get(projectId) === discarding) pendingReleases.delete(projectId)
+    })
+    pendingReleases.set(projectId, discarding)
+    return discarding
   }
   clearAnnotationsForProjectId(projectId)
-  const discarding = writeProjectEdits(projectId, null).then(async () => {
-    if ((claimVersions.get(projectPath) ?? 0) !== releaseVersion) return
-    if (hasOtherClaimedPath(projectId, projectPath)) return
+  const discarding = writeProjectEdits(projectId, null).then(async (ok) => {
+    if (!ok) return false
+    if ((claimVersions.get(projectPath) ?? 0) !== releaseVersion || projectIdByKey.get(projectPath) !== projectId) {
+      return true
+    }
+    if (hasOtherClaimedPath(projectId, projectPath)) {
+      projectIdByKey.delete(projectPath)
+      return true
+    }
     try {
       await ipc.invoke('unsaved-edits:release', projectId)
-      if ((claimVersions.get(projectPath) ?? 0) !== releaseVersion) return
-      if (!hasOtherClaimedPath(projectId, projectPath)) {
-        writes.delete(projectId)
+      if ((claimVersions.get(projectPath) ?? 0) === releaseVersion && projectIdByKey.get(projectPath) === projectId) {
+        projectIdByKey.delete(projectPath)
+        if (!hasOtherClaimedPath(projectId, projectPath)) writes.delete(projectId)
       }
+      return true
     } catch (error) {
       console.error('[UnsavedEdits] 清理已删作品留存接管失败:', error)
+      return false
     }
   }).finally(() => {
     if (pendingReleases.get(projectId) === discarding) pendingReleases.delete(projectId)

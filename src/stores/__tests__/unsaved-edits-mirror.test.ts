@@ -8,6 +8,7 @@ import { useEditorStore } from '../editor-store'
 import { useProjectStore } from '../project-store'
 import {
   claimUnsavedEdits,
+  discardDeletedUnsavedEditsProject,
   flushUnsavedEdits,
   flushUnsavedEditsForDiscardExit,
   getRetainedChapterAnnotationsForReopen,
@@ -444,5 +445,154 @@ describe('未保存内容随编辑写到本机', () => {
       savedContent: '原文',
       annotations: [{ id: 'ann-copy', from: 0, to: 2, selectedText: '原文', instruction: '副本批注' }],
     }])
+  })
+
+  it('discardDeletedUnsavedEditsProject 清理写盘失败时不释放接管，后续 flush 会重试删除留存', async () => {
+    await claim(BOOK)
+    openDraft(BOOK, 3)
+    useChapterEphemeralDraftStore.getState().syncSession(BOOK)
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      makeChapterDraftEphemeralTarget(BOOK, 3, 3)!,
+      [{ id: 'ann-del', from: 0, to: 2, selectedText: '原文', instruction: '删除前已有留存' }],
+      '原文',
+      '原文',
+    )
+    await expect(flushUnsavedEdits()).resolves.toBe(true)
+    expect(stored.book?.chapterAnnotations).toHaveLength(1)
+
+    let failWrite = true
+    invoke.mockImplementation(async (channel: string, projectId: string, edits: UnsavedEdits | null) => {
+      if (channel === 'unsaved-edits:write' && failWrite) return { success: false }
+      if (channel === 'unsaved-edits:write') stored[projectId] = edits
+      return { success: true }
+    })
+
+    await expect(discardDeletedUnsavedEditsProject(BOOK)).resolves.toBe(false)
+    expect(invoke).not.toHaveBeenCalledWith('unsaved-edits:release', BOOK.projectId)
+    expect(hasPendingChapterAnnotations()).toBe(false)
+    expect(stored.book?.chapterAnnotations).toHaveLength(1)
+
+    failWrite = false
+    const writeCallsBeforeRetry = writes()
+    await expect(flushUnsavedEdits()).resolves.toBe(true)
+    expect(writes()).toBe(writeCallsBeforeRetry + 1)
+    expect(invoke).toHaveBeenLastCalledWith('unsaved-edits:write', BOOK.projectId, null)
+    expect(stored.book).toBeNull()
+  })
+
+  it('同 projectId 存在另一已接管路径时，discardDeletedUnsavedEditsProject 立即排除已删路径并在写失败后保留重试能力', async () => {
+    await claim(BOOK)
+    const bookTab = openDraft(BOOK, 3)
+    useEditorStore.getState().updateTabContent(bookTab, '要删掉的未保存正文')
+    useChapterEphemeralDraftStore.getState().syncSession(BOOK)
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      makeChapterDraftEphemeralTarget(BOOK, 3, 3)!,
+      [{ id: 'ann-book', from: 0, to: 9, selectedText: '要删掉的未保存正文', instruction: '要删掉' }],
+      '要删掉的未保存正文',
+      '原文',
+    )
+
+    await claim(COPY)
+    openDraft(COPY, 4)
+    useChapterEphemeralDraftStore.getState().syncSession(COPY)
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      makeChapterDraftEphemeralTarget(COPY, 4, 4)!,
+      [{ id: 'ann-copy', from: 0, to: 2, selectedText: '原文', instruction: '副本保留' }],
+      '原文',
+      '原文',
+    )
+    await expect(flushUnsavedEdits()).resolves.toBe(true)
+
+    let failWrite = true
+    const attemptedPayloads: Array<UnsavedEdits | null> = []
+    invoke.mockImplementation(async (channel: string, projectId: string, edits: UnsavedEdits | null) => {
+      if (channel === 'unsaved-edits:write') {
+        attemptedPayloads.push(edits)
+        if (failWrite) return { success: false }
+        stored[projectId] = edits
+      }
+      return { success: true }
+    })
+
+    await expect(discardDeletedUnsavedEditsProject(BOOK)).resolves.toBe(false)
+    expect(invoke).not.toHaveBeenCalledWith('unsaved-edits:release', BOOK.projectId)
+    expect(attemptedPayloads).toEqual([{
+      version: 1,
+      tabs: [],
+      ledgers: [],
+      chapterAnnotations: [{
+        draftId: 4,
+        chapterNumber: 4,
+        docText: '原文',
+        savedContent: '原文',
+        annotations: [{ id: 'ann-copy', from: 0, to: 2, selectedText: '原文', instruction: '副本保留' }],
+      }],
+    }])
+
+    useEditorStore.getState().clearProjectTabs(BOOK.projectPath)
+    failWrite = false
+    await expect(flushUnsavedEdits()).resolves.toBe(true)
+    expect(stored.book?.tabs).toEqual([])
+    expect(stored.book?.chapterAnnotations).toEqual([{
+      draftId: 4,
+      chapterNumber: 4,
+      docText: '原文',
+      savedContent: '原文',
+      annotations: [{ id: 'ann-copy', from: 0, to: 2, selectedText: '原文', instruction: '副本保留' }],
+    }])
+  })
+
+  it('同 projectId 副本重开取回批注时包含另一路径留存，按 draftId 去重并过滤两路径脏章', async () => {
+    await claim(BOOK)
+    const dirtyBookTab = openDraft(BOOK, 3)
+    useEditorStore.getState().updateTabContent(dirtyBookTab, '原目录脏稿')
+    openDraft(BOOK, 4)
+    openDraft(BOOK, 5)
+    useChapterEphemeralDraftStore.getState().syncSession(BOOK)
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      makeChapterDraftEphemeralTarget(BOOK, 3, 3)!,
+      [{ id: 'ann-a-dirty', from: 0, to: 5, selectedText: '原目录脏稿', instruction: '脏章批注' }],
+      '原目录脏稿',
+      '原文',
+    )
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      makeChapterDraftEphemeralTarget(BOOK, 4, 4)!,
+      [{ id: 'ann-a-clean', from: 0, to: 2, selectedText: '原文', instruction: '原目录干净章' }],
+      '原文',
+      '原文',
+    )
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      makeChapterDraftEphemeralTarget(BOOK, 5, 5)!,
+      [{ id: 'ann-a-dup', from: 0, to: 2, selectedText: '原文', instruction: '旧版本' }],
+      '原文',
+      '原文',
+    )
+
+    await claim(COPY)
+    openDraft(COPY, 5)
+    useChapterEphemeralDraftStore.getState().syncSession(COPY)
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      makeChapterDraftEphemeralTarget(COPY, 5, 5)!,
+      [{ id: 'ann-c-own', from: 0, to: 2, selectedText: '原文', instruction: '副本优先' }],
+      '原文',
+      '原文',
+    )
+
+    expect(getRetainedChapterAnnotationsForReopen(COPY, { excludeDirtyTabs: true })).toEqual([
+      {
+        draftId: 5,
+        chapterNumber: 5,
+        docText: '原文',
+        savedContent: '原文',
+        annotations: [{ id: 'ann-c-own', from: 0, to: 2, selectedText: '原文', instruction: '副本优先' }],
+      },
+      {
+        draftId: 4,
+        chapterNumber: 4,
+        docText: '原文',
+        savedContent: '原文',
+        annotations: [{ id: 'ann-a-clean', from: 0, to: 2, selectedText: '原文', instruction: '原目录干净章' }],
+      },
+    ])
   })
 })
