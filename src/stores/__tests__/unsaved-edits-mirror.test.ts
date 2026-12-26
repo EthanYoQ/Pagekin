@@ -530,6 +530,7 @@ describe('未保存内容随编辑写到本机', () => {
     }])
 
     useEditorStore.getState().clearProjectTabs(BOOK.projectPath)
+    await vi.advanceTimersByTimeAsync(0)
     failWrite = false
     await expect(flushUnsavedEdits()).resolves.toBe(true)
     expect(stored.book?.tabs).toEqual([])
