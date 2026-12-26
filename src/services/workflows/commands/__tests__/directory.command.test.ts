@@ -199,6 +199,7 @@ function stubIpcInvoke(handler: (channel: string, ...args: unknown[]) => unknown
       : channel === 'fs:check-exists' && String(args[0]).endsWith('/.ai-novel/prompts') ? false
         : channel === 'db:draft-authority-sequence' ? authoritySequenceResult
         : channel === 'db:character-continuity-preflight-nodes' ? continuityNodes
+        : channel === 'db:story-secrets-get' ? []
         : handler(channel, ...args),
   ))
   vi.stubGlobal('window', {

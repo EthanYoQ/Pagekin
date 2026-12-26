@@ -3,10 +3,11 @@ import type { ProjectSessionContext } from '../../shared/ipc-channels'
 import type { WritingLanguage } from '../../shared/writing-language'
 import { promptLanguageText } from '../prompt-language'
 import { pluralEn } from '../../shared/plural-en'
-import { CHARACTER_STATE_TEXT_FIELDS, type CharacterRosterEntry } from '../../shared/character-roster'
+import { CHARACTER_STATE_TEXT_FIELDS, type CharacterRosterEntry, type CharacterRosterSnapshot } from '../../shared/character-roster'
 import { selectActiveCast } from '../../shared/character-context-selection'
 import { characterTimelinePromptLines, type CharacterTimelinePromptLines } from '../../shared/character-timeline-prompt'
 import { isChapterThreadTaskSchedule, narrativeThreadSchedule, type ChapterThreadTask, type NarrativeThreadView } from '../../shared/narrative-thread'
+import { escapePromptTag } from '../../shared/story-secrets'
 
 const ACTIVE_THREAD_CONTEXT_MAX_CHARS = 1200
 const ACTIVE_THREAD_CONTEXT_MAX_ITEMS = 6
@@ -51,10 +52,11 @@ export async function readCharacterProfiles(
   relevantCharacterNames: readonly string[],
   recordedTimeline: CharacterTimelinePromptLines | undefined,
   mentionTexts: readonly string[] = [],
+  preloadedRoster?: CharacterRosterSnapshot,
 ): Promise<CharacterProfilesRead> {
   const unavailable = (text: string, rosterRevision?: number): CharacterProfilesRead => ({ text, timeline: {}, timelineUnits: 0, timelineUnavailable: false, rosterRevision, unavailable: true })
   try {
-    const roster = await ipc.invokeWithProjectSession(projectSession, 'db:character-roster-read', projectPath)
+    const roster = preloadedRoster ?? await ipc.invokeWithProjectSession(projectSession, 'db:character-roster-read', projectPath)
     if (roster.status !== 'ready' && roster.status !== 'empty') {
       return unavailable(promptLanguageText(
         writingLanguage,
@@ -178,10 +180,11 @@ export function activeNarrativeThreadBlock(
         `; established fact (source Chapter ${source.chapterNumber}: ${source.evidence})`,
       )
       : promptLanguageText(writingLanguage, '；尚未在正文显露', '; not yet revealed in prose')
+    const safeIntent = escapePromptTag(thread.authorIntent, 'director_foreshadowing_only')
     const directorIntent = promptLanguageText(
       writingLanguage,
-      `<director_foreshadowing_only>仅导演暗线意图，未揭晓前人物不得知晓或说破：${thread.authorIntent}</director_foreshadowing_only>`,
-      `<director_foreshadowing_only>director-only foreshadowing intent; characters must not know or state before reveal: ${thread.authorIntent}</director_foreshadowing_only>`,
+      `<director_foreshadowing_only>仅导演暗线意图，未揭晓前人物不得知晓或说破：${safeIntent}</director_foreshadowing_only>`,
+      `<director_foreshadowing_only>director-only foreshadowing intent; characters must not know or state before reveal: ${safeIntent}</director_foreshadowing_only>`,
     )
     const line = promptLanguageText(
       writingLanguage,

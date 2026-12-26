@@ -182,3 +182,62 @@ it('0 定稿时间线时可合成 secret/thread/bp 节点并校验 epistemic_lea
   })
   expect(isChapterAsChecked(scope.chapters[0]!, { ...scope.chapters[0]!, povCharacter: '沈舟', notesUpdatedAt: '' })).toBe(false)
 })
+
+it('公开秘密与已揭晓秘密不生成 epistemic 节点，且位置别名 eN 不得映射到合成节点', () => {
+  const scope = selectContinuityCheckScope(
+    [
+      { ...chapter(5, '第5章事件'), povCharacter: '林岚', notesUpdatedAt: '' },
+      { ...chapter(6, '第6章事件'), povCharacter: '林岚', notesUpdatedAt: '' },
+    ],
+    [],
+    100_000,
+    {
+      includeBlueprintNodes: true,
+      characters: [{ characterId: 'c-shen', name: '沈舟' }],
+      secrets: [
+        {
+          id: 'sec-public',
+          title: '公开秘密',
+          truth: '所有人早已知道。',
+          visibility: 'public',
+          knownByCharacterIds: [],
+          revealChapter: null,
+          revealedInFinalizedChapter: null,
+        },
+        {
+          id: 'sec-revealed',
+          title: '已揭晓秘密',
+          truth: '第3章已揭晓。',
+          visibility: 'nobody',
+          knownByCharacterIds: [],
+          revealChapter: 10,
+          revealedInFinalizedChapter: 3,
+        },
+        {
+          id: 'sec-active',
+          title: '未揭晓秘密',
+          truth: '第12章才揭晓。',
+          visibility: 'selected',
+          knownByCharacterIds: ['c-shen'],
+          revealChapter: 12,
+          revealedInFinalizedChapter: null,
+        },
+      ],
+    },
+  )
+  expect(scope.nodes.map(item => item.eventId)).toEqual(['secret:sec-active', 'bp:5', 'bp:6'])
+  const rejectedPositional = parseBlueprintContinuityCheck(
+    JSON.stringify({
+      findings: [
+        { chapterNumber: 5, eventIds: ['e1'], category: 'epistemic_leak', issue: '误用位置别名', suggestion: '应丢弃' },
+      ],
+    }),
+    scope.chapters,
+    scope.nodes,
+  )
+  expect(rejectedPositional).toEqual({
+    checkedThroughChapter: 6,
+    findings: [],
+    droppedFindings: 1,
+  })
+})

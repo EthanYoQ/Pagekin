@@ -1,5 +1,5 @@
 import { Eye, Lock } from 'lucide-react'
-import { isStorySecretKnownByCharacter } from '../../../shared/story-secrets'
+import { isStorySecretKnownByCharacter, type StorySecret } from '../../../shared/story-secrets'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { navigate } from '../../../stores/navigation/navigation-intents'
 import { Button } from '../../ui/Button'
@@ -15,15 +15,22 @@ export default function CharacterSecretsSummary({
   characterName: string
 }) {
   const text = useLocaleStore(s => s.text)
-  const { secrets } = useStorySecrets(projectKey)
+  const { secrets, status } = useStorySecrets(projectKey)
 
-  if (secrets.length === 0 || !characterId) return null
+  if (status !== 'ready' || secrets.length === 0 || !characterId) return null
 
   const known = secrets.filter(secret => isStorySecretKnownByCharacter(secret, characterId))
   const unknown = secrets.filter(secret => !isStorySecretKnownByCharacter(secret, characterId))
 
-  const knownLabel = (visibility: 'nobody' | 'selected' | 'public') => {
-    if (visibility === 'public') return text('已公开', 'Public', '公開済み')
+  const knownLabel = (secret: StorySecret) => {
+    if (secret.visibility === 'public') return text('已公开', 'Public', '公開済み')
+    if (secret.revealedInFinalizedChapter !== null) {
+      return text(
+        `第 ${secret.revealedInFinalizedChapter} 章已揭晓`,
+        `Revealed Ch. ${secret.revealedInFinalizedChapter}`,
+        `第${secret.revealedInFinalizedChapter}章で公開済み`,
+      )
+    }
     return text('知情者', 'Informed', '関係者')
   }
 
@@ -63,7 +70,7 @@ export default function CharacterSecretsSummary({
               {known.map(secret => (
                 <li key={secret.id} className="cast-secrets-item">
                   <span className="cast-secrets-item-title">{secret.title}</span>
-                  <span className="cast-secrets-item-meta">{knownLabel(secret.visibility)}</span>
+                  <span className="cast-secrets-item-meta">{knownLabel(secret)}</span>
                 </li>
               ))}
             </ul>

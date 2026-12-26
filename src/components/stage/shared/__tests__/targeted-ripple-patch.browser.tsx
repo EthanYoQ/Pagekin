@@ -149,6 +149,8 @@ beforeEach(async () => {
     if (channel === 'db:continuity-list-before') return []
     if (channel === 'db:blueprint-relationship-hints') return {}
     if (channel === 'db:character-continuity-preflight-nodes') return []
+    if (channel === 'db:story-secrets-get') return []
+    if (channel === 'db:narrative-thread-list') return []
     if (channel === 'db:draft-list-finalized-without-blueprint') return []
     if (channel === 'db:draft-trash-list') return []
     if (channel === 'db:character-get-all') return []

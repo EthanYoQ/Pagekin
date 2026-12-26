@@ -112,6 +112,7 @@ beforeEach(async () => {
     }
     if (channel === 'character-avatar:read-batch') return { success: true, avatars: [] }
     if (channel === 'db:project-core-get') return null
+    if (channel === 'db:story-secrets-get') return []
     throw new Error(`未配置调用：${channel}`)
   })
   Object.defineProperty(window, 'aiNovelAPI', { configurable: true, value: { invoke, on: () => () => {} } })

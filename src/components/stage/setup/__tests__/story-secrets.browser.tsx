@@ -4,12 +4,14 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
 import type { ProjectData } from '../../../../shared/ipc-channels'
+import type { CharacterRosterEntry } from '../../../../shared/character-roster'
 import type { StorySecret } from '../../../../shared/story-secrets'
 import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
 import { EMPTY_CARD } from '../../../../stores/character-store'
 import { useLocaleStore } from '../../../../stores/locale-store'
 import { useProjectStore } from '../../../../stores/project-store'
 import StorySecretsSection from '../StorySecretsSection'
+import { clearRetainedStorySecretDrafts } from '../use-story-secrets'
 import CharacterSecretsSummary from '../../characters/CharacterSecretsSummary'
 
 const PROJECT_PATH = 'C:\\novels\\epistemic-secrets'
@@ -21,9 +23,11 @@ const originalProject = useProjectStore.getState()
 let root: Root | undefined
 let container: HTMLDivElement | undefined
 let storedSecrets: StorySecret[]
+let failGet: boolean
+let rosterEntries: CharacterRosterEntry[]
 let invoke: ReturnType<typeof vi.fn>
 
-function project(): ProjectData {
+function project(overrides: Partial<ProjectData> = {}): ProjectData {
   return {
     id: SESSION.projectId,
     sessionLease: SESSION.leaseId,
@@ -46,12 +50,16 @@ function project(): ProjectData {
     characterStates: '',
     createdAt: '',
     updatedAt: '',
+    ...overrides,
   }
 }
 
 function installIpc() {
   invoke = vi.fn(async (channel: string, ...args: unknown[]) => {
-    if (channel === 'db:story-secrets-get') return storedSecrets
+    if (channel === 'db:story-secrets-get') {
+      if (failGet) throw new Error('SQLITE_BUSY')
+      return storedSecrets
+    }
     if (channel === 'db:story-secrets-save') {
       storedSecrets = args[0] as StorySecret[]
       return { success: true, secrets: storedSecrets }
@@ -61,10 +69,7 @@ function installIpc() {
         revision: 1,
         identityRevision: 1,
         status: 'ready',
-        entries: [
-          { ...EMPTY_CARD, characterId: 'c-lin', name: '林岚', relationships: [] },
-          { ...EMPTY_CARD, characterId: 'c-shen', name: '沈舟', relationships: [] },
-        ],
+        entries: rosterEntries,
       }
     }
     throw new Error(`unexpected IPC ${channel}`)
@@ -77,6 +82,12 @@ function installIpc() {
 
 beforeEach(() => {
   storedSecrets = []
+  failGet = false
+  rosterEntries = [
+    { ...EMPTY_CARD, characterId: 'c-lin', name: '林岚', relationships: [] },
+    { ...EMPTY_CARD, characterId: 'c-shen', name: '沈舟', relationships: [] },
+  ]
+  clearRetainedStorySecretDrafts()
   useLocaleStore.setState({ locale: 'zh-CN', interfaceLocale: 'zh-CN' })
   useProjectStore.setState({ currentProject: project() })
   setActiveProjectSessionContext(SESSION)
@@ -91,13 +102,23 @@ afterEach(async () => {
   container?.remove()
   root = undefined
   container = undefined
+  clearRetainedStorySecretDrafts()
   Reflect.deleteProperty(window, 'aiNovelAPI')
   setActiveProjectSessionContext(null)
   useProjectStore.setState(originalProject)
 })
 
 describe('故事秘密与角色知情视图', () => {
-  it('空列表默认折叠，展开后可新增、编辑与删除秘密，并在角色知情视图按角色过滤', async () => {
+  it('空列表和已有秘密默认均折叠，展开后可新增、严格校验章号、禁用保存中输入并删除，角色视图识别已定稿揭晓', async () => {
+    storedSecrets = [{
+      id: 'sec-existing',
+      title: '旧案密匣',
+      truth: '灯室下方藏着旧船账簿。',
+      visibility: 'nobody',
+      knownByCharacterIds: [],
+      revealChapter: 8,
+      revealedInFinalizedChapter: 3,
+    }]
     await act(async () => root?.render(
       <div className="paper-ink">
         <StorySecretsSection projectKey={PROJECT_PATH} />
@@ -107,7 +128,12 @@ describe('故事秘密与角色知情视图', () => {
 
     const toggle = page.getByRole('button', { name: /故事秘密与信息差/ })
     await expect.element(toggle).toHaveAttribute('aria-expanded', 'false')
-    expect(page.getByText('秘密知情视图').query()).toBeNull()
+    await expect.element(page.getByText('1 条')).toBeVisible()
+
+    await expect.element(page.getByText('秘密知情视图')).toBeVisible()
+    await expect.element(page.getByText('已知真相（1）')).toBeVisible()
+    await expect.element(page.getByText('第 3 章已揭晓')).toBeVisible()
+    await expect.element(page.getByText('视角禁区（0）')).toBeVisible()
 
     await act(async () => toggle.click())
     await expect.element(toggle).toHaveAttribute('aria-expanded', 'true')
@@ -117,24 +143,107 @@ describe('故事秘密与角色知情视图', () => {
     await act(async () => page.getByRole('textbox', { name: '真实情况' }).fill('沈舟暗中将密钥交给了黑潮会。'))
     await act(async () => page.getByRole('button', { name: '仅指定角色知晓' }).click())
     await act(async () => page.getByRole('button', { name: '沈舟', exact: true }).click())
-    await act(async () => page.getByLabelText('计划揭晓章号（可选）').fill('12'))
-    await act(async () => page.getByRole('button', { name: '保存秘密' }).click())
 
-    await expect.element(page.getByText('沈舟是内鬼').first()).toBeVisible()
-    await expect.element(page.getByText('计划第 12 章揭晓').first()).toBeVisible()
-    expect(storedSecrets).toHaveLength(1)
-    expect(storedSecrets[0]).toMatchObject({
-      title: '沈舟是内鬼',
-      visibility: 'selected',
-      knownByCharacterIds: ['c-shen'],
-      revealChapter: 12,
+    await act(async () => page.getByLabelText('计划揭晓章号（可选）').fill('1.5'))
+    await act(async () => page.getByRole('button', { name: '保存秘密' }).click())
+    await expect.element(page.getByText('计划揭晓章号须为大于 0 的整数。')).toBeVisible()
+
+    await act(async () => page.getByLabelText('计划揭晓章号（可选）').fill('1e2'))
+    await act(async () => page.getByRole('button', { name: '保存秘密' }).click())
+    await expect.element(page.getByText('计划揭晓章号须为大于 0 的整数。')).toBeVisible()
+
+    await act(async () => page.getByLabelText('计划揭晓章号（可选）').fill('12'))
+    let finishSave!: () => void
+    const originalSave = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+    invoke.mockImplementationOnce(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:story-secrets-save') {
+        await new Promise<void>(resolve => { finishSave = resolve })
+        storedSecrets = args[0] as StorySecret[]
+        return { success: true, secrets: storedSecrets }
+      }
+      return originalSave(channel, ...args)
     })
 
-    await expect.element(page.getByText('秘密知情视图')).toBeVisible()
-    await expect.element(page.getByText('已知真相（0）')).toBeVisible()
-    await expect.element(page.getByText('视角禁区（1）')).toBeVisible()
+    await act(async () => {
+      await page.getByRole('button', { name: '保存秘密' }).click()
+    })
+    await vi.waitFor(() => expect(page.getByRole('textbox', { name: '秘密标题' }).element().hasAttribute('disabled')).toBe(true))
+    expect(page.getByRole('textbox', { name: '真实情况' }).element().hasAttribute('disabled')).toBe(true)
 
+    await act(async () => finishSave())
+    await expect.element(page.getByText('沈舟是内鬼').first()).toBeVisible()
+    await expect.element(page.getByText('计划第 12 章揭晓').first()).toBeVisible()
+    expect(storedSecrets).toHaveLength(2)
+
+    await expect.element(page.getByText('视角禁区（1）')).toBeVisible()
     await act(async () => page.getByRole('button', { name: '删除秘密「沈舟是内鬼」' }).click())
-    await vi.waitFor(() => expect(storedSecrets).toHaveLength(0))
+    await vi.waitFor(() => expect(storedSecrets).toHaveLength(1))
+  })
+
+  it('初始读取失败时展示错误提示与重试按钮并阻断写入，重试成功后恢复可用', async () => {
+    failGet = true
+    await act(async () => root?.render(
+      <div className="paper-ink">
+        <StorySecretsSection projectKey={PROJECT_PATH} />
+      </div>,
+    ))
+
+    const toggle = page.getByRole('button', { name: /故事秘密与信息差/ })
+    await act(async () => toggle.click())
+    await expect.element(page.getByText('故事秘密读取失败')).toBeVisible()
+    expect(page.getByRole('button', { name: '添加秘密' }).element().hasAttribute('disabled')).toBe(true)
+
+    failGet = false
+    await act(async () => page.getByRole('button', { name: '重试' }).click())
+    await vi.waitFor(() => expect(page.getByRole('button', { name: '添加秘密' }).element().hasAttribute('disabled')).toBe(false))
+  })
+
+  it('切换标签卸载重挂时保留未保存秘密草稿，关闭项目后清空，并限制最多选择 50 名知情角色', async () => {
+    rosterEntries = Array.from({ length: 52 }, (_, index) => ({
+      ...EMPTY_CARD,
+      characterId: `c-${index + 1}`,
+      name: `角色${index + 1}`,
+      relationships: [],
+    }))
+    await act(async () => root?.render(
+      <div className="paper-ink">
+        <StorySecretsSection projectKey={PROJECT_PATH} />
+      </div>,
+    ))
+
+    await act(async () => page.getByRole('button', { name: /故事秘密与信息差/ }).click())
+    await act(async () => page.getByRole('button', { name: '添加秘密' }).click())
+    await act(async () => page.getByRole('textbox', { name: '秘密标题' }).fill('切页保留草稿'))
+    await act(async () => page.getByRole('button', { name: '仅指定角色知晓' }).click())
+    for (let index = 1; index <= 50; index += 1) {
+      await act(async () => page.getByRole('button', { name: `角色${index}`, exact: true }).click())
+    }
+    expect(page.getByRole('button', { name: '角色51', exact: true }).element().hasAttribute('disabled')).toBe(true)
+
+    await act(async () => root?.render(<div className="paper-ink" />))
+    await act(async () => root?.render(
+      <div className="paper-ink">
+        <StorySecretsSection projectKey={PROJECT_PATH} />
+      </div>,
+    ))
+
+    await expect.element(page.getByRole('button', { name: /故事秘密与信息差/ })).toHaveAttribute('aria-expanded', 'true')
+    await expect.element(page.getByRole('textbox', { name: '秘密标题' })).toHaveValue('切页保留草稿')
+
+    await act(async () => {
+      useProjectStore.setState({ currentProject: null })
+      setActiveProjectSessionContext(null)
+    })
+    await act(async () => root?.render(<div className="paper-ink" />))
+    await act(async () => {
+      useProjectStore.setState({ currentProject: project({ sessionLease: 'new-lease' }) })
+      setActiveProjectSessionContext({ ...SESSION, leaseId: 'new-lease' })
+    })
+    await act(async () => root?.render(
+      <div className="paper-ink">
+        <StorySecretsSection projectKey={PROJECT_PATH} />
+      </div>,
+    ))
+    await expect.element(page.getByRole('button', { name: /故事秘密与信息差/ })).toHaveAttribute('aria-expanded', 'false')
   })
 })

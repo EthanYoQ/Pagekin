@@ -124,6 +124,7 @@ async function seedZeroFinalizedBook(context) {
 }
 
 function installEpistemicFakeHandler(fake) {
+  const observedPrompts = []
   fake.setScenarioRequestHandler((request, response) => {
     if (request.method !== 'POST' || request.url !== '/v1/chat/completions') return false
     void (async () => {
@@ -131,8 +132,14 @@ function installEpistemicFakeHandler(fake) {
       const prompt = (body.messages ?? [])
         .map(message => (typeof message.content === 'string' ? message.content : JSON.stringify(message.content)))
         .join('\n')
+      observedPrompts.push(prompt)
       const secretMatch = /"id":"(secret:[^"]+)"/u.exec(prompt)
-      const citedId = secretMatch ? secretMatch[1] : 'bp:2'
+      if (!secretMatch || !prompt.includes('守塔人是黑潮会内鬼') || !prompt.includes('"target":"守塔人"')) {
+        response.writeHead(500, { 'Content-Type': 'application/json' })
+          .end(JSON.stringify({ error: { message: 'Missing saved story_secret node or visibility scope in prompt' } }))
+        return
+      }
+      const citedId = secretMatch[1]
       const content = JSON.stringify({
         findings: [{
           chapterNumber: 2,
@@ -154,6 +161,7 @@ function installEpistemicFakeHandler(fake) {
     })()
     return true
   })
+  return observedPrompts
 }
 
 export const B19_EPISTEMIC_SCENARIOS = {
@@ -161,14 +169,16 @@ export const B19_EPISTEMIC_SCENARIOS = {
     model: true,
     setup: seedZeroFinalizedBook,
     run: async ({ page, fake, shoot }) => {
-      installEpistemicFakeHandler(fake)
+      const observedPrompts = installEpistemicFakeHandler(fake)
       const root = stage.root(page)
 
       await stage.stageButton(page, '设定').click()
       const secretsToggle = root.getByRole('button', { name: /故事秘密与信息差/ })
       await secretsToggle.waitFor({ state: 'visible', timeout: 15_000 })
       await secretsToggle.scrollIntoViewIfNeeded()
+      assert.equal(await secretsToggle.getAttribute('aria-expanded'), 'false')
       await secretsToggle.click()
+      assert.equal(await secretsToggle.getAttribute('aria-expanded'), 'true')
 
       await root.getByRole('button', { name: '添加秘密' }).click()
       await root.getByRole('textbox', { name: '秘密标题' }).fill('守塔人是黑潮会内鬼')
@@ -189,6 +199,7 @@ export const B19_EPISTEMIC_SCENARIOS = {
       await aiCheckBtn.click()
       await root.getByText('视角越界').waitFor({ state: 'visible', timeout: 20_000 })
       await root.getByText('第 2 章让不知情的林岚提前说破守塔人将密钥交给黑潮会。').waitFor({ state: 'visible', timeout: 10_000 })
+      assert.ok(observedPrompts.some(prompt => prompt.includes('守塔人是黑潮会内鬼') && prompt.includes('"target":"守塔人"')))
       await shoot('b19-epistemic-2-check')
 
       await root.getByRole('button', { name: '带入微调…' }).click()

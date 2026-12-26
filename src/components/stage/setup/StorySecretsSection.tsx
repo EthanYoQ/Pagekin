@@ -1,6 +1,7 @@
 import { useId, useState } from 'react'
 import { ChevronDown, ChevronRight, Eye, Lock, Pencil, Plus, Trash2, Users } from 'lucide-react'
 import {
+  MAX_STORY_SECRET_KNOWN_BY,
   MAX_STORY_SECRET_TITLE_CHARS,
   MAX_STORY_SECRET_TRUTH_CHARS,
   type StorySecret,
@@ -8,19 +9,17 @@ import {
 } from '../../../shared/story-secrets'
 import { pluralEn } from '../../../shared/plural-en'
 import { useLocaleStore } from '../../../stores/locale-store'
+import { useProjectStore } from '../../../stores/project-store'
 import { randomUUID } from '../../../utils/id'
 import { Button } from '../../ui/Button'
+import { Notice } from '../../ui/Notice'
 import { SegmentedControl } from '../../ui/SegmentedControl'
-import { useStorySecrets } from './use-story-secrets'
-
-interface SecretDraft {
-  id: string | null
-  title: string
-  truth: string
-  visibility: StorySecretVisibility
-  knownByCharacterIds: string[]
-  revealChapter: string
-}
+import {
+  getRetainedStorySecretDraft,
+  setRetainedStorySecretDraft,
+  useStorySecrets,
+  type SecretDraft,
+} from './use-story-secrets'
 
 function emptyDraft(): SecretDraft {
   return {
@@ -45,14 +44,34 @@ function draftFromSecret(secret: StorySecret): SecretDraft {
 }
 
 export default function StorySecretsSection({ projectKey }: { projectKey: string }) {
+  const sessionLease = useProjectStore(s => s.currentProject?.sessionLease)
+  return (
+    <StorySecretsPanel
+      key={`${projectKey}\0${sessionLease ?? ''}`}
+      projectKey={projectKey}
+      sessionLease={sessionLease}
+    />
+  )
+}
+
+function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; sessionLease: string | undefined }) {
   const text = useLocaleStore(s => s.text)
-  const { secrets, characters, saving, error, saveSecrets, clearError } = useStorySecrets(projectKey, { includeCharacters: true })
-  const [expandedOverride, setExpandedOverride] = useState<boolean | null>(null)
-  const [draft, setDraft] = useState<SecretDraft | null>(null)
+  const { secrets, characters, status, saving, error, reload, saveSecrets, clearError } = useStorySecrets(projectKey, { includeCharacters: true })
+  const [draft, setDraftState] = useState<SecretDraft | null>(() => getRetainedStorySecretDraft(projectKey, sessionLease))
+  const [expanded, setExpanded] = useState<boolean>(() => getRetainedStorySecretDraft(projectKey, sessionLease) !== null)
   const [formError, setFormError] = useState<string | null>(null)
   const baseId = useId()
 
-  const expanded = expandedOverride ?? secrets.length > 0
+  const updateDraft = (updater: SecretDraft | null | ((current: SecretDraft | null) => SecretDraft | null)) => {
+    setDraftState(current => {
+      const next = typeof updater === 'function' ? updater(current) : updater
+      setRetainedStorySecretDraft(projectKey, sessionLease, next)
+      return next
+    })
+  }
+
+  const ready = status === 'ready'
+  const canMutate = ready && !saving
   const characterNameById = new Map(
     characters
       .filter(entry => Boolean(entry.characterId))
@@ -71,16 +90,20 @@ export default function StorySecretsSection({ projectKey }: { projectKey: string
     return <Eye size={12} aria-hidden="true" />
   }
 
-  const visibilityOptions: Array<{ value: StorySecretVisibility; label: string }> = [
-    { value: 'nobody', label: text('无人知晓', 'Nobody', '誰も知らない') },
-    { value: 'selected', label: text('仅指定角色知晓', 'Selected cast', '指定人物のみ') },
-    { value: 'public', label: text('已公开', 'Public', '公開済み') },
+  const visibilityOptions: Array<{ value: StorySecretVisibility; label: string; disabled: boolean }> = [
+    { value: 'nobody', label: text('无人知晓', 'Nobody', '誰も知らない'), disabled: saving },
+    { value: 'selected', label: text('仅指定角色知晓', 'Selected cast', '指定人物のみ'), disabled: saving },
+    { value: 'public', label: text('已公开', 'Public', '公開済み'), disabled: saving },
   ]
 
   const toggleCharacter = (characterId: string) => {
-    setDraft(current => {
+    if (saving) return
+    updateDraft(current => {
       if (!current) return null
       const exists = current.knownByCharacterIds.includes(characterId)
+      if (!exists && current.knownByCharacterIds.length >= MAX_STORY_SECRET_KNOWN_BY) {
+        return current
+      }
       const nextIds = exists
         ? current.knownByCharacterIds.filter(id => id !== characterId)
         : [...current.knownByCharacterIds, characterId]
@@ -89,27 +112,30 @@ export default function StorySecretsSection({ projectKey }: { projectKey: string
   }
 
   const startAdd = () => {
-    setExpandedOverride(true)
+    if (!canMutate) return
+    setExpanded(true)
     setFormError(null)
     clearError()
-    setDraft(emptyDraft())
+    updateDraft(emptyDraft())
   }
 
   const startEdit = (secret: StorySecret) => {
-    setExpandedOverride(true)
+    if (!canMutate) return
+    setExpanded(true)
     setFormError(null)
     clearError()
-    setDraft(draftFromSecret(secret))
+    updateDraft(draftFromSecret(secret))
   }
 
   const cancelDraft = () => {
-    setDraft(null)
+    if (saving) return
+    updateDraft(null)
     setFormError(null)
     clearError()
   }
 
   const submitDraft = async () => {
-    if (!draft || saving) return
+    if (!draft || !canMutate) return
     const title = draft.title.trim()
     const truth = draft.truth.trim()
     if (!title || !truth) {
@@ -117,13 +143,26 @@ export default function StorySecretsSection({ projectKey }: { projectKey: string
       return
     }
     let revealChapter: number | null = null
-    if (draft.revealChapter.trim()) {
-      const parsed = Number.parseInt(draft.revealChapter.trim(), 10)
+    const rawReveal = draft.revealChapter.trim()
+    if (rawReveal) {
+      if (!/^\d+$/u.test(rawReveal)) {
+        setFormError(text('计划揭晓章号须为大于 0 的整数。', 'Reveal chapter must be a positive whole number.', '明かす章は1以上の整数で入力してください。'))
+        return
+      }
+      const parsed = Number(rawReveal)
       if (!Number.isSafeInteger(parsed) || parsed < 1) {
         setFormError(text('计划揭晓章号须为大于 0 的整数。', 'Reveal chapter must be a positive whole number.', '明かす章は1以上の整数で入力してください。'))
         return
       }
       revealChapter = parsed
+    }
+    if (draft.visibility === 'selected' && draft.knownByCharacterIds.length > MAX_STORY_SECRET_KNOWN_BY) {
+      setFormError(text(
+        `单条秘密最多选择 ${MAX_STORY_SECRET_KNOWN_BY} 位知情角色。`,
+        `Choose at most ${MAX_STORY_SECRET_KNOWN_BY} informed ${pluralEn(MAX_STORY_SECRET_KNOWN_BY, 'character')} per secret.`,
+        `1つの秘密につき選択できる人物は最大${MAX_STORY_SECRET_KNOWN_BY}人です。`,
+      ))
+      return
     }
     const existing = draft.id ? secrets.find(item => item.id === draft.id) : undefined
     const nextEntry: StorySecret = {
@@ -143,19 +182,29 @@ export default function StorySecretsSection({ projectKey }: { projectKey: string
     }
     setFormError(null)
     const ok = await saveSecrets(nextList)
-    if (ok) setDraft(null)
+    if (ok) updateDraft(null)
   }
 
   const removeSecret = async (secretId: string) => {
-    if (saving) return
+    if (!canMutate) return
     const nextList = secrets.filter(item => item.id !== secretId)
     const ok = await saveSecrets(nextList)
-    if (ok && draft?.id === secretId) setDraft(null)
+    if (ok && draft?.id === secretId) updateDraft(null)
   }
 
-  const countText = secrets.length === 0
-    ? text('可选 · 未设', 'Optional · None', '任意 · 未設定')
-    : text(`${secrets.length} 条`, `${secrets.length} ${pluralEn(secrets.length, 'secret')}`, `${secrets.length}件`)
+  let countText: string
+  if (status === 'loading') {
+    countText = text('读取中…', 'Loading…', '読み込み中…')
+  } else if (status === 'error') {
+    countText = text('读取失败', 'Unavailable', '読み込み失敗')
+  } else if (secrets.length === 0) {
+    countText = text('可选 · 未设', 'Optional · None', '任意 · 未設定')
+  } else {
+    countText = text(`${secrets.length} 条`, `${secrets.length} ${pluralEn(secrets.length, 'secret')}`, `${secrets.length}件`)
+  }
+
+  const selectedCount = draft?.knownByCharacterIds.length ?? 0
+  const atKnowerLimit = selectedCount >= MAX_STORY_SECRET_KNOWN_BY
 
   return (
     <section className="stage-setup-secrets" aria-labelledby={`${baseId}-heading`}>
@@ -164,7 +213,7 @@ export default function StorySecretsSection({ projectKey }: { projectKey: string
         className="stage-setup-secrets-toggle pi-focusable"
         aria-expanded={expanded}
         aria-controls={`${baseId}-panel`}
-        onClick={() => setExpandedOverride(!expanded)}
+        onClick={() => setExpanded(current => !current)}
       >
         <span className="stage-setup-secrets-chevron" aria-hidden="true">
           {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
@@ -187,14 +236,34 @@ export default function StorySecretsSection({ projectKey }: { projectKey: string
               )}
             </p>
             {!draft && (
-              <Button variant="secondary" size="sm" disabled={saving} onClick={startAdd}>
+              <Button variant="secondary" size="sm" disabled={!canMutate} onClick={startAdd}>
                 <Plus size={14} aria-hidden="true" />
                 {text('添加秘密', 'Add secret', '秘密を追加')}
               </Button>
             )}
           </div>
 
-          {error && <p className="stage-setup-error" role="alert">{error}</p>}
+          {status === 'loading' && (
+            <p className="stage-setup-field-note" role="status">
+              {text('正在读取故事秘密…', 'Loading story secrets…', '物語の秘密を読み込み中…')}
+            </p>
+          )}
+
+          {status === 'error' && (
+            <Notice
+              tone="danger"
+              title={text('故事秘密读取失败', 'Could not load story secrets', '物語の秘密を読み込めませんでした')}
+              actions={(
+                <Button variant="secondary" size="sm" onClick={reload}>
+                  {text('重试', 'Retry', '再試行')}
+                </Button>
+              )}
+            >
+              {error}
+            </Notice>
+          )}
+
+          {status === 'ready' && error && <p className="stage-setup-error" role="alert">{error}</p>}
 
           {secrets.length > 0 && (
             <ul className="stage-secrets-list">
@@ -215,7 +284,7 @@ export default function StorySecretsSection({ projectKey }: { projectKey: string
                       <Button
                         variant="text"
                         size="sm"
-                        disabled={saving}
+                        disabled={!canMutate}
                         aria-label={text(`编辑秘密「${secret.title}」`, `Edit secret “${secret.title}”`, `秘密「${secret.title}」を編集`)}
                         onClick={() => startEdit(secret)}
                       >
@@ -225,7 +294,7 @@ export default function StorySecretsSection({ projectKey }: { projectKey: string
                       <Button
                         variant="text"
                         size="sm"
-                        disabled={saving}
+                        disabled={!canMutate}
                         aria-label={text(`删除秘密「${secret.title}」`, `Delete secret “${secret.title}”`, `秘密「${secret.title}」を削除`)}
                         onClick={() => void removeSecret(secret.id)}
                       >
@@ -263,10 +332,11 @@ export default function StorySecretsSection({ projectKey }: { projectKey: string
                 <input
                   id={`${baseId}-title`}
                   className="pi-input"
+                  disabled={saving}
                   maxLength={MAX_STORY_SECRET_TITLE_CHARS}
                   value={draft.title}
                   placeholder={text('如：沈舟是黑潮会内鬼', 'e.g. Shen Zhou is the mole', '例：沈舟は内通者である')}
-                  onChange={event => setDraft(current => current ? { ...current, title: event.target.value } : null)}
+                  onChange={event => updateDraft(current => current ? { ...current, title: event.target.value } : null)}
                 />
               </div>
 
@@ -278,10 +348,11 @@ export default function StorySecretsSection({ projectKey }: { projectKey: string
                   id={`${baseId}-truth`}
                   className="pi-input stage-secret-textarea"
                   rows={2}
+                  disabled={saving}
                   maxLength={MAX_STORY_SECRET_TRUTH_CHARS}
                   value={draft.truth}
                   placeholder={text('写明完整真相，便于 AI 在未揭晓前避开剧透。', 'State the full truth so AI avoids spoiling it early.', '未公開のうちにネタバレしないよう真相を具体的に書いてください。')}
-                  onChange={event => setDraft(current => current ? { ...current, truth: event.target.value } : null)}
+                  onChange={event => updateDraft(current => current ? { ...current, truth: event.target.value } : null)}
                 />
               </div>
 
@@ -292,7 +363,10 @@ export default function StorySecretsSection({ projectKey }: { projectKey: string
                     label={text('知情范围', 'Visibility', '公開範囲')}
                     options={visibilityOptions}
                     value={draft.visibility}
-                    onChange={value => setDraft(current => current ? { ...current, visibility: value } : null)}
+                    onChange={value => {
+                      if (saving) return
+                      updateDraft(current => current ? { ...current, visibility: value } : null)
+                    }}
                   />
                 </div>
 
@@ -303,29 +377,37 @@ export default function StorySecretsSection({ projectKey }: { projectKey: string
                   <input
                     id={`${baseId}-reveal`}
                     className="pi-input stage-secret-reveal-input"
-                    type="number"
+                    type="text"
                     inputMode="numeric"
-                    min={1}
+                    disabled={saving}
                     value={draft.revealChapter}
                     placeholder={text('如：12', 'e.g. 12', '例：12')}
-                    onChange={event => setDraft(current => current ? { ...current, revealChapter: event.target.value } : null)}
+                    onChange={event => updateDraft(current => current ? { ...current, revealChapter: event.target.value } : null)}
                   />
                 </div>
               </div>
 
               {draft.visibility === 'selected' && (
                 <div className="stage-secret-form-row">
-                  <span className="stage-setup-label">{text('选择知情角色', 'Characters who know', '真相を知る人物')}</span>
+                  <span className="stage-setup-label">
+                    {text(
+                      `选择知情角色（已选 ${selectedCount}/${MAX_STORY_SECRET_KNOWN_BY}）`,
+                      `Characters who know (${selectedCount}/${MAX_STORY_SECRET_KNOWN_BY})`,
+                      `真相を知る人物（${selectedCount}/${MAX_STORY_SECRET_KNOWN_BY}）`,
+                    )}
+                  </span>
                   {characters.length > 0 ? (
                     <div className="stage-secret-char-picker" role="group" aria-label={text('选择知情角色', 'Characters who know', '真相を知る人物')}>
                       {characters.map(character => {
                         const id = character.characterId!
                         const selected = draft.knownByCharacterIds.includes(id)
+                        const pillDisabled = saving || (!selected && atKnowerLimit)
                         return (
                           <button
                             key={id}
                             type="button"
                             className="stage-secret-char-pill pi-focusable"
+                            disabled={pillDisabled}
                             aria-pressed={selected}
                             onClick={() => toggleCharacter(id)}
                           >
@@ -348,7 +430,7 @@ export default function StorySecretsSection({ projectKey }: { projectKey: string
                 <Button variant="text" size="sm" disabled={saving} onClick={cancelDraft}>
                   {text('取消', 'Cancel', 'キャンセル')}
                 </Button>
-                <Button variant="secondary" size="sm" disabled={saving} onClick={() => void submitDraft()}>
+                <Button variant="secondary" size="sm" disabled={!canMutate} onClick={() => void submitDraft()}>
                   {saving ? text('保存中…', 'Saving…', '保存中…') : text('保存秘密', 'Save secret', '秘密を保存')}
                 </Button>
               </div>

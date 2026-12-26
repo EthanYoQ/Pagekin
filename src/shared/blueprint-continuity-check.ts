@@ -178,8 +178,13 @@ export function buildEpistemicCheckNodes(
   writingLanguage: WritingLanguage = 'zh-CN',
 ): ContinuityCheckNode[] {
   const synthesized: ContinuityCheckNode[] = []
+  const minChapter = chapters.length > 0
+    ? Math.min(...chapters.map(chapter => chapter.chapterNumber))
+    : undefined
   for (const secret of epistemic.secrets ?? []) {
+    if (secret.visibility === 'public') continue
     const untilChapter = secretUntilChapter(secret)
+    if (minChapter !== undefined && untilChapter !== undefined && untilChapter <= minChapter) continue
     const scope = storySecretKnownScopeLabel(secret, writingLanguage, epistemic.characters)
     const revealNote = secret.revealChapter !== null
       ? writingLanguageText(writingLanguage, `（计划第${secret.revealChapter}章揭晓）`, ` (planned reveal Ch.${secret.revealChapter})`)
@@ -272,11 +277,6 @@ export function selectContinuityCheckScope(
 
 export const promptId = (index: number) => `e${index + 1}`
 
-export function continuityNodePromptId(node: ContinuityCheckNode, classicIndex: number): string {
-  if (isEpistemicCheckNode(node)) return node.eventId
-  return promptId(classicIndex)
-}
-
 export function continuityTimeline(nodes: readonly ContinuityCheckNode[]) {
   let classicIndex = 0
   return nodes.map(node => {
@@ -367,13 +367,12 @@ export function parseBlueprintContinuityCheck(
   const checked = new Set(chapters.map(chapter => chapter.chapterNumber))
   const byId = new Map<string, ContinuityCheckNode>()
   let classicIndex = 0
-  nodes.forEach((node, index) => {
+  nodes.forEach(node => {
     if (isEpistemicCheckNode(node)) {
       byId.set(node.eventId, node)
     } else {
       byId.set(promptId(classicIndex++), node)
     }
-    if (!byId.has(promptId(index))) byId.set(promptId(index), node)
   })
   const findings = new Map<string, ContinuityCheckFinding>()
   let droppedFindings = 0

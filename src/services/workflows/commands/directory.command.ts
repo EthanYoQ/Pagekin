@@ -33,7 +33,7 @@ import {
 } from '../../../shared/blueprint-semantic-contract'
 import { settledBridgesOf, withSettledBridge } from '../../../shared/blueprint-bridge-fields'
 import { ignoreFailure } from '../../../shared/ignore-failure'
-import { formatBlueprintStorySecretsBlock, parseStorySecrets } from '../../../shared/story-secrets'
+import { formatBlueprintStorySecretsBlock, parseStorySecrets, type StorySecret } from '../../../shared/story-secrets'
 import { requireWorkflowProjectSession, workflowUiText, workflowWritingLanguage } from '../workflow-project-session'
 import { promptChapterHeading, promptLanguageText } from '../../prompt-language'
 import { retryDirectoryCharacterSync } from '../directory-character-sync-recovery'
@@ -318,8 +318,18 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
     const characterStatesText = characterStates.length ? JSON.stringify(characterStates) : ''
     context.data.directoryCharacterStates = characterStatesText
 
-    const storySecrets = parseStorySecrets(await ignoreFailure('story secrets unavailable for directory', () =>
-      ipc.invokeWithProjectSession(projectSession, 'db:story-secrets-get', expectedProjectPath)))
+    let storySecrets: StorySecret[]
+    try {
+      storySecrets = parseStorySecrets(await ipc.invokeWithProjectSession(projectSession, 'db:story-secrets-get', expectedProjectPath))
+    } catch {
+      throw authorError(context.interfaceLocale, {
+        note: note(
+          '无法读取故事秘密，原蓝图没变。请重试或检查作品文件。',
+          'Could not read story secrets; your blueprints are unchanged. Try again or check the project files.',
+          '物語の秘密を読み込めなかったため、ブループリントは元のままです。もう一度お試しいただくか、作品ファイルを確認してください。',
+        ),
+      })
+    }
     const secretCharacters = storySecrets.length > 0
       ? (await ignoreFailure('character roster unavailable for directory secrets', () =>
           ipc.invokeWithProjectSession(projectSession, 'db:character-roster-read', expectedProjectPath)))?.entries

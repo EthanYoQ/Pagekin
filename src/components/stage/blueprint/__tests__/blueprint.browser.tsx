@@ -118,6 +118,8 @@ function installIpc() {
       if (nodesFail) throw new Error('nodes unavailable')
       return continuityNodes
     }
+    if (channel === 'db:story-secrets-get') return []
+    if (channel === 'db:narrative-thread-list') return []
     if (channel === 'db:consistency-exemption-save') {
       if (exemptionWritesFail) throw new Error('SQLITE_BUSY')
       exemptions = [...exemptions, { stableFactKey: String(args[0]), reason: String(args[1]), revoked: false, chapterNumber: args[2] as number | null }]
@@ -2154,6 +2156,21 @@ describe('AI 检查（蓝图正文对照时间线）', () => {
 
   it('0 定稿且没有时间线节点时按钮仍可点，可显示视角越界标签并带入局部微调弹窗', async () => {
     nodes = []
+    const baseImpl = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:story-secrets-get') {
+        return [{
+          id: 'sec-1',
+          title: '沈舟是内鬼',
+          truth: '沈舟已将密钥交给黑潮会。',
+          visibility: 'nobody',
+          knownByCharacterIds: [],
+          revealChapter: 10,
+          revealedInFinalizedChapter: null,
+        }]
+      }
+      return baseImpl(channel, ...args)
+    })
     read = {
       ...checked([]),
       context: {
@@ -2166,7 +2183,7 @@ describe('AI 检查（蓝图正文对照时间线）', () => {
           subjectName: '沈舟是内鬼',
           aspect: 'story_secret',
           targetName: '无人知晓',
-          value: '沈舟已将密钥交给黑潮会。',
+          value: '沈舟已将密钥交给黑潮会。（计划第10章揭晓）',
         }],
       },
       result: {
@@ -2905,5 +2922,85 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
     await expect.element(dialog).toBeVisible()
     await expect.element(dialog).toHaveTextContent('预计分 2 批请求')
     await expect.element(dialog.getByRole('button', { name: '开始反推' })).toBeEnabled()
+  })
+
+  it('引用 bp:N 或 secret:... 的 AI 结论在被引用章节或秘密修改后自动隐藏', async () => {
+    continuityNodes = []
+    let secrets = [{
+      id: 'sec-mole',
+      title: '守塔人是内鬼',
+      truth: '守塔人已将密钥交给黑潮会。',
+      visibility: 'nobody' as const,
+      knownByCharacterIds: [] as string[],
+      revealChapter: 10,
+      revealedInFinalizedChapter: null,
+    }]
+    stored = [blueprint(1, '旧港'), blueprint(2, '北堤对质'), blueprint(10, '第10章揭晓')]
+    const bp10Node = {
+      eventId: 'bp:10',
+      since: { zhCN: '第 10 章蓝图', enUS: 'chapter 10 blueprint' },
+      fromChapter: 1,
+      subjectName: '第 10 章',
+      aspect: 'blueprint_plan' as const,
+      value: '标题：第10章揭晓；事件：事件',
+    }
+    const secretNode = {
+      eventId: 'secret:sec-mole',
+      since: { zhCN: '故事秘密设定', enUS: 'story secret setup' },
+      fromChapter: 1,
+      untilChapter: 10,
+      subjectName: '守塔人是内鬼',
+      aspect: 'story_secret' as const,
+      targetName: '无人知晓',
+      value: '守塔人已将密钥交给黑潮会。（计划第10章揭晓）',
+    }
+    const reportPayload = {
+      view: {
+        handle: { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'r-ep', runId: 'run-ep' },
+        operation: 'blueprint-continuity-check',
+        status: 'completed',
+      },
+      modelId: 'grok',
+      sourceStatus: 'current',
+      context: {
+        kind: 'continuity',
+        writingLanguage: 'zh-CN',
+        chapters: stored.map(continuityCheckChapter),
+        nodes: [bp10Node, secretNode],
+      },
+      result: {
+        kind: 'continuity',
+        checkedThroughChapter: 10,
+        droppedFindings: 0,
+        findings: [
+          { chapterNumber: 2, eventIds: ['bp:10'], points: [{ category: 'epistemic_leak', issue: '提前泄露第 10 章揭晓点', suggestion: '延后揭晓' }] },
+          { chapterNumber: 2, eventIds: ['secret:sec-mole'], points: [{ category: 'epistemic_leak', issue: '提前泄露守塔人秘密', suggestion: '改为试探' }] },
+        ],
+      },
+    }
+    const base = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'graph-generation:latest-continuity') return reportPayload
+      if (channel === 'db:story-secrets-get') return secrets
+      if (channel === 'db:narrative-thread-list') return []
+      return base(channel, ...args)
+    })
+
+    await renderPage(2)
+    await expect.element(page.getByText('提前泄露第 10 章揭晓点')).toBeVisible()
+    await expect.element(page.getByText('提前泄露守塔人秘密')).toBeVisible()
+
+    stored = stored.map(item => item.chapterNumber === 10 ? { ...item, keyEvents: '改写后的第10章事件' } : item)
+    await refreshBlueprints()
+    await vi.waitFor(() => expect(page.getByText('提前泄露第 10 章揭晓点').query()).toBeNull())
+    await expect.element(page.getByText('提前泄露守塔人秘密')).toBeVisible()
+
+    secrets = [{ ...secrets[0]!, truth: '改写后的真相' }]
+    await act(async () => globalEventBus.emit('REFRESH_RESOURCE', {
+      resources: ['storySecrets'],
+      projectPath: PROJECT_PATH,
+      projectSession: SESSION,
+    }))
+    await vi.waitFor(() => expect(page.getByText('提前泄露守塔人秘密').query()).toBeNull())
   })
 })

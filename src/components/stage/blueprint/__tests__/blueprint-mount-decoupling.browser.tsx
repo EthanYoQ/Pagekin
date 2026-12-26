@@ -123,6 +123,9 @@ beforeEach(async () => {
     if (channel === 'graph-generation:state-findings') return stateFindingsGate.promise
     if (channel === 'graph-generation:latest-continuity') return latestContinuityGate.promise
     if (channel === 'db:character-continuity-preflight-nodes') return []
+    if (channel === 'db:story-secrets-get') return []
+    if (channel === 'db:narrative-thread-list') return []
+    if (channel === 'db:character-roster-read') return { revision: 1, identityRevision: 1, status: 'empty', entries: [] }
     if (channel === 'db:consistency-exemption-list') return []
     if (channel === 'db:blueprint-relationship-hints') return {}
     if (channel === 'db:continuity-list-before') return []

@@ -394,6 +394,16 @@ describe('GenerateDraftCommand generation runtime boundary', () => {
     interfaceLocale?: 'ja-JP'
     chapterNumber?: number
     threadTasks?: unknown[]
+    storySecrets?: Array<{
+      id: string
+      title: string
+      truth: string
+      visibility: 'nobody' | 'selected' | 'public'
+      knownByCharacterIds: string[]
+      revealChapter: number | null
+      revealedInFinalizedChapter: number | null
+    }>
+    storySecretsError?: Error
     bridge?: BlueprintBridge
     characters?: string[]
     characterAliases?: Array<{ name: string; characterId: string }>
@@ -509,6 +519,10 @@ describe('GenerateDraftCommand generation runtime boundary', () => {
         }
       }
       if (channel === 'db:narrative-thread-list-relevant') return options.narrativeThreads ?? []
+      if (channel === 'db:story-secrets-get') {
+        if (options.storySecretsError) throw options.storySecretsError
+        return options.storySecrets ?? []
+      }
       if (channel === 'db:draft-get-finalized') {
         return options.previousFinalizedContent ? { id: 77 } : null
       }
@@ -5538,6 +5552,53 @@ ${headingPrefix}第3章：潮门
     const { invoke, context, callbacks, command } = setup({ runtime })
 
     await expect(command.execute({ step: {}, context, callbacks })).rejects.toThrow('lease unavailable')
+    expectNoDraftPersistence(invoke)
+  })
+
+  it('carries <epistemic_forbidden_knowledge> into continuation and condense requests', async () => {
+    const runtime = fakeOutcomes(
+      outcome(`${'初段剧情展开。'.repeat(70)}`, 'length', 1),
+      outcome(`${'续写后超出上限的段落。'.repeat(160)}`, 'stop', 2),
+      outcome(`${'压缩后达标正文。'.repeat(130)}`, 'stop', 3),
+    )
+    const { context, callbacks, command } = setup({
+      runtime,
+      wordsPerChapter: 1000,
+      wordsTarget: 1000,
+      storySecrets: [{
+        id: 'sec-mole',
+        title: '守塔人是内鬼',
+        truth: '守塔人已将密钥交给黑潮会。',
+        visibility: 'nobody',
+        knownByCharacterIds: [],
+        revealChapter: 10,
+        revealedInFinalizedChapter: null,
+      }],
+    })
+
+    await command.execute({ step: {}, context, callbacks })
+    expect(runtime.complete).toHaveBeenCalledTimes(3)
+    const prompts = runtime.complete.mock.calls.map(([task]) =>
+      task.messages
+        .map(message => message.content)
+        .join('\n'),
+    )
+    expect(prompts[0]).toContain('<epistemic_forbidden_knowledge>')
+    expect(prompts[1]).toContain('<epistemic_forbidden_knowledge>')
+    expect(prompts[1]).toContain('守塔人是内鬼')
+    expect(prompts[2]).toContain('<epistemic_forbidden_knowledge>')
+    expect(prompts[2]).toContain('守塔人是内鬼')
+  })
+
+  it('fails drafting cleanly instead of silently stripping constraints when db:story-secrets-get rejects', async () => {
+    const runtime = fakeOutcomes(outcome(`${'正文'.repeat(1000)}。`, 'stop'))
+    const { invoke, context, callbacks, command } = setup({
+      runtime,
+      storySecretsError: new Error('SQLITE_BUSY'),
+    })
+
+    await expect(command.execute({ step: {}, context, callbacks })).rejects.toThrow('无法读取故事秘密')
+    expect(runtime.complete).not.toHaveBeenCalled()
     expectNoDraftPersistence(invoke)
   })
 })

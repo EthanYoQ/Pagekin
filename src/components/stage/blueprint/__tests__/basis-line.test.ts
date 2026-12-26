@@ -25,4 +25,18 @@ describe('basisLine in the Japanese interface', () => {
   it('writes the state field in Japanese', () => {
     expect(basisLine(nodeFor({ kind: 'author', operationId: 'op' }, 'physicalState'), japanese)).toBe('第8章から、林岚の身体の状態は「决裂」')
   })
+
+  it('localizes blueprint_plan prefix in Japanese without Chinese text and uses sentence case in English', () => {
+    const bpNode: ContinuityCheckNode = {
+      eventId: 'bp:10',
+      since: { zhCN: '第 10 章蓝图', enUS: 'chapter 10 blueprint' },
+      fromChapter: 1,
+      subjectName: '林岚',
+      aspect: 'blueprint_plan',
+      value: '灯室对峙',
+    }
+    expect(basisLine(bpNode, japanese)).toBe('第10章ブループリント（林岚）：灯室对峙')
+    expect(basisLine(bpNode, selectCopy.bind(null, 'en-US'))).toBe('Chapter 10 blueprint (林岚): 灯室对峙')
+    expect(basisLine(bpNode, selectCopy.bind(null, 'zh-CN'))).toBe('第 10 章蓝图（林岚）：灯室对峙')
+  })
 })

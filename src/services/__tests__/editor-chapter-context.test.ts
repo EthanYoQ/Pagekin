@@ -21,6 +21,7 @@ function bridge(handlers: Record<string, (...args: unknown[]) => unknown>) {
 }
 const reads = {
   'db:blueprint-get': () => blueprint,
+  'db:story-secrets-get': () => [],
   'db:character-roster-read': () => ({ status: 'ready', entries: [card], aliases: [] }),
   'db:narrative-thread-list-relevant': () => [thread],
   'db:draft-get-finalized': () => ({ id: 29 }),
@@ -102,8 +103,8 @@ it('蓝图填了本章起点、终点、不要写、视角人物时，续写的�
   expect(empty).toBe('标题：北塔\n本章目的：找钥匙\n关键事件：林岚在北塔找到钥匙\n出场人物：林岚\n作者微操：别让周砚出场')
 })
 
-it('线索意图带导演暗线隔离包裹，故事秘密按视角拆分已知事实与视角禁区', async () => {
-  bridge({
+it('线索意图带导演暗线隔离包裹，故事秘密独立成块按视角拆分已知事实与视角禁区', async () => {
+  const invoke = bridge({
     ...reads,
     'db:blueprint-get': () => ({ ...blueprint, chapterNumber: 4, povCharacter: '林岚' }),
     'db:character-roster-read': () => ({ status: 'ready', entries: [{ ...card, characterId: 'c-lin' }, { name: '沈舟', characterId: 'c-shen', role: 'antagonist', currentState: {} }], aliases: [] }),
@@ -121,11 +122,39 @@ it('线索意图带导演暗线隔离包裹，故事秘密按视角拆分已知�
     precedingChars: 0,
   })).context
   const threadsText = context.blocks.find(block => block.kind === 'threads')?.text ?? ''
-  const blueprintText = context.blocks.find(block => block.kind === 'blueprint')?.text ?? ''
+  const secretsBlock = context.blocks.find(block => block.kind === 'secrets')
   expect(threadsText).toContain('<director_foreshadowing_only>')
   expect(threadsText).toContain('钥匙要有交代')
-  expect(blueprintText).toContain('【当前视角已知真相】')
-  expect(blueprintText).toContain('林岚藏有印章')
-  expect(blueprintText).toContain('<epistemic_forbidden_knowledge>')
-  expect(blueprintText).toContain('沈舟是内鬼')
+  expect(secretsBlock?.required).toBe(true)
+  expect(secretsBlock?.text).toContain('【当前视角已知真相】')
+  expect(secretsBlock?.text).toContain('林岚藏有印章')
+  expect(secretsBlock?.text).toContain('<epistemic_forbidden_knowledge>')
+  expect(secretsBlock?.text).toContain('沈舟是内鬼')
+  expect(invoke.mock.calls.filter(([channel]) => channel === 'db:character-roster-read')).toHaveLength(1)
+})
+
+it('故事秘密读取失败记入 unreadable，蓝图读取失败仍保留故事秘密约束且无 POV 时仍解析角色名', async () => {
+  bridge({ ...reads, 'db:story-secrets-get': () => { throw new Error('SQLITE_BUSY') } })
+  const failedSecrets = await prepare('continue')
+  expect(failedSecrets.unreadable).toContain('secrets')
+
+  const invoke = bridge({
+    ...reads,
+    'db:blueprint-get': () => { throw new Error('SQLITE_BUSY') },
+    'db:character-roster-read': () => ({
+      status: 'ready',
+      entries: [{ ...card, characterId: 'c-lin' }, { name: '沈舟', characterId: 'c-shen', role: 'antagonist', currentState: {} }],
+      aliases: [],
+    }),
+    'db:story-secrets-get': () => [
+      { id: 's-forbid', title: '沈舟是内鬼', truth: '沈舟暗中勾结黑潮会。', visibility: 'selected', knownByCharacterIds: ['c-shen'], revealChapter: 40, revealedInFinalizedChapter: null },
+    ],
+  })
+  const failedBlueprint = await prepare('continue')
+  expect(failedBlueprint.unreadable).toContain('blueprint')
+  const secretsText = failedBlueprint.blocks.find(block => block.kind === 'secrets')?.text ?? ''
+  expect(secretsText).toContain('<epistemic_forbidden_knowledge>')
+  expect(secretsText).toContain('知情范围：沈舟')
+  expect(secretsText).not.toContain('c-shen')
+  expect(invoke.mock.calls.filter(([channel]) => channel === 'db:character-roster-read')).toHaveLength(1)
 })

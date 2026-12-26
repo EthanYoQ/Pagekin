@@ -7,11 +7,14 @@ import { localizeNovelConfigFacts } from '../shared/novel-config-localization'
 import { EDITOR_CONTEXT_PLAN, EDITOR_CONTEXT_PREVIOUS_ENDING_BELOW, type EditorContextBlock, type EditorContextReadKind,
   type EditorInlineChapterContext, type EditorInlineRequest } from '../shared/editor-inline-generation'
 import type { NovelConfig, ProjectSessionContext } from '../shared/ipc-channels'
+import type { CharacterRosterSnapshot } from '../shared/character-roster'
 import type { WritingLanguage } from '../shared/writing-language'
 import { BLUEPRINT_BRIDGE_FIELDS } from '../shared/blueprint-bridge-fields'
 import { formatEpistemicStorySecretsBlock, parseStorySecrets, type EpistemicCharacterRef, type StorySecret } from '../shared/story-secrets'
 
 type Read = { text: string } | 'unreadable'
+type SecretsLoadResult = { status: 'ok'; secrets: StorySecret[] } | { status: 'unreadable' }
+type RosterLoadResult = { status: 'ok'; roster: CharacterRosterSnapshot } | { status: 'unreadable' }
 
 export async function prepareEditorChapterContext(request: {
   session: ProjectSessionContext
@@ -26,30 +29,30 @@ export async function prepareEditorChapterContext(request: {
   const say = (zh: string, en: string) => promptLanguageText(language, zh, en)
   const wanted = new Map(EDITOR_CONTEXT_PLAN[request.action].flatMap(entry => 'maxChars' in entry ? [] : [[entry.kind, entry.required] as const]))
   let threadsLeftOut = 0
-  const blueprint = wanted.has('blueprint') || wanted.has('characters') || wanted.has('threads')
-    ? await ignoreFailure('chapter blueprint unavailable', () =>
-      ipc.invokeWithProjectSession(session, 'db:blueprint-get', chapterNumber, path)) : null
-  const storySecrets: StorySecret[] = wanted.has('blueprint') || wanted.has('threads')
-    ? parseStorySecrets(await ignoreFailure('story secrets unavailable', () =>
-      ipc.invokeWithProjectSession(session, 'db:story-secrets-get', path)))
-    : []
+  const needsBlueprint = wanted.has('blueprint') || wanted.has('characters') || wanted.has('threads') || wanted.has('secrets')
+  const needsSecrets = wanted.has('secrets')
+  const needsRoster = wanted.has('characters') || needsSecrets
+  const [blueprint, secretsLoad, rosterLoad] = await Promise.all([
+    needsBlueprint
+      ? ignoreFailure('chapter blueprint unavailable', () =>
+          ipc.invokeWithProjectSession(session, 'db:blueprint-get', chapterNumber, path))
+      : Promise.resolve(null),
+    needsSecrets
+      ? ipc.invokeWithProjectSession(session, 'db:story-secrets-get', path)
+          .then((raw): SecretsLoadResult => ({ status: 'ok', secrets: parseStorySecrets(raw) }))
+          .catch((): SecretsLoadResult => ({ status: 'unreadable' }))
+      : Promise.resolve<SecretsLoadResult>({ status: 'ok', secrets: [] }),
+    needsRoster
+      ? ipc.invokeWithProjectSession(session, 'db:character-roster-read', path)
+          .then((roster): RosterLoadResult => ({ status: 'ok', roster }))
+          .catch((): RosterLoadResult => ({ status: 'unreadable' }))
+      : Promise.resolve<RosterLoadResult | null>(null),
+  ])
   const names = blueprint?.characters ?? []
-  let rosterEntriesForSecrets: readonly EpistemicCharacterRef[] | undefined
-  if (storySecrets.length > 0 && blueprint?.povCharacter?.trim()) {
-    const roster = await ignoreFailure('character roster unavailable for story secrets', () =>
-      ipc.invokeWithProjectSession(session, 'db:character-roster-read', path))
-    if (roster && (roster.status === 'ready' || roster.status === 'empty')) {
-      rosterEntriesForSecrets = roster.entries
-    }
-  }
-  const epistemicSecretsText = storySecrets.length > 0
-    ? formatEpistemicStorySecretsBlock(storySecrets, {
-        chapterNumber,
-        povCharacterName: blueprint?.povCharacter,
-        characters: rosterEntriesForSecrets,
-        writingLanguage: language,
-      }).combinedText
-    : ''
+  const rosterEntriesForSecrets: readonly EpistemicCharacterRef[] | undefined =
+    rosterLoad?.status === 'ok' && (rosterLoad.roster.status === 'ready' || rosterLoad.roster.status === 'empty')
+      ? rosterLoad.roster.entries
+      : undefined
   let previousEndingPromise: Promise<Read> | null = null
   const readPreviousEnding = (): Promise<Read> => {
     if (chapterNumber <= 1 || request.precedingChars >= EDITOR_CONTEXT_PREVIOUS_ENDING_BELOW) {
@@ -84,14 +87,28 @@ export async function prepareEditorChapterContext(request: {
         [say('悬念钩子', 'Hook'), blueprint.suspenseHook], [say('作者微操', 'Author guidance'), blueprint.userGuidance],
         ...BLUEPRINT_BRIDGE_FIELDS.map(({ key, contract }) => [say(contract.zhCN, contract.enUS), blueprint[key]]),
       ].filter(([, value]) => value?.trim()).map(([label, value]) => `${label}${say('：', ': ')}${value!.trim()}`).join('\n')
-      return { text: [blueprintText, epistemicSecretsText].filter(Boolean).join('\n\n') }
+      return { text: blueprintText }
+    },
+    secrets: async () => {
+      if (secretsLoad.status === 'unreadable') return 'unreadable'
+      if (secretsLoad.secrets.length === 0) return { text: '' }
+      return {
+        text: formatEpistemicStorySecretsBlock(secretsLoad.secrets, {
+          chapterNumber,
+          povCharacterName: blueprint?.povCharacter,
+          characters: rosterEntriesForSecrets,
+          writingLanguage: language,
+        }).combinedText,
+      }
     },
     characters: async () => {
+      if (rosterLoad?.status === 'unreadable') return 'unreadable'
       const profileNames = [...names, blueprint?.povCharacter?.trim() ?? ''].filter(Boolean)
       const previousRead = await readPreviousEnding()
       const previousEndingText = previousRead === 'unreadable' ? '' : previousRead.text
       const mentionTexts = blueprintCastMentionTexts(blueprint, previousEndingText)
-      const read = await readCharacterProfiles(path, session, language, chapterNumber, profileNames, undefined, mentionTexts)
+      const preloadedRoster = rosterLoad?.status === 'ok' ? rosterLoad.roster : undefined
+      const read = await readCharacterProfiles(path, session, language, chapterNumber, profileNames, undefined, mentionTexts, preloadedRoster)
       return read.unavailable ? 'unreadable' : { text: read.text }
     },
     threads: async () => {

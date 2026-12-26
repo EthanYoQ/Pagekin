@@ -208,6 +208,7 @@ function systemRole(context: EditorInlineContext): Pick<PromptTemplate, 'systemR
 const materialLabels: Record<EditorContextKind, readonly [string, string]> = {
   style: ['【文风、视角与全局要求】', '[Style, point of view, and global requirements]'],
   blueprint: ['【本章蓝图】', '[Chapter plan]'],
+  secrets: ['【故事秘密与视角禁区】', '[Story secrets and epistemic boundaries]'],
   characters: ['【出场人物（截至本章）】', '[Characters as of this chapter]'],
   threads: ['【相关活跃线索（截至本章）】', '[Relevant active threads as of this chapter]'],
   'previous-ending': ['【上一章结尾】', '[End of the previous chapter]'],

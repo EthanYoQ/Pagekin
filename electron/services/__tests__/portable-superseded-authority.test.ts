@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { closeProjectDatabase, createProjectDatabase, getProjectDb, initProjectDatabase } from '../../database'
+import { LATEST_SCHEMA_VERSION } from '../../migrations/registry'
 import { BlueprintRepository } from '../../repositories/blueprint-repository'
 import { FinalizationRepository } from '../../repositories/finalization-repository'
 import { createCanonicalProjectManifest } from '../../../src/shared/project-format'
@@ -130,7 +131,7 @@ describe('备份恢复的项目替换一章定稿', { timeout: 60_000 }, () => {
   it.each([7, 8])('收据记 schema %i 的导入作品升到当前版本后，转移授权仍可读', async version => {
     const { restored } = await restoredProject(`v${version}-receipt`)
     const file = path.join(restored.root, '.ai-novel', 'portable-transfer-authority.json')
-    expect(JSON.parse(fs.readFileSync(file, 'utf8')).sourceSchemaVersion).toBe(14)
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).sourceSchemaVersion).toBe(LATEST_SCHEMA_VERSION)
     fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), sourceSchemaVersion: version }))
     expect(currentAuthority(restored)).not.toBeNull()
   })

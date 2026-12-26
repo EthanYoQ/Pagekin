@@ -418,6 +418,7 @@
 }
 
 .stage-setup-secrets {
+  container-type: inline-size;
   padding-top: var(--s-4);
   border-top: 1px solid var(--rule);
 }

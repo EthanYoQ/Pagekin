@@ -1,6 +1,7 @@
 import type { ContinuityCheckChapter, ContinuityCheckNode, ContinuityCheckResult } from '../shared/blueprint-continuity-check'
 import type { GraphGenerationRecovery } from '../shared/graph-generation'
 import type { ProjectSessionContext } from '../shared/ipc-channels'
+import type { WritingLanguage } from '../shared/writing-language'
 import type { MainGenerationRunHandle } from './generation/generation-runtime'
 import { throwIfLastAttemptTerminal } from './generation/generation-harness'
 import { createGraphGeneration } from './graph-generation'
@@ -9,6 +10,7 @@ import { ipc } from './ipc-client'
 export interface ContinuityReport {
   handle: MainGenerationRunHandle
   sourceStatus: GraphGenerationRecovery['sourceStatus']
+  writingLanguage?: WritingLanguage
   chapters: ReadonlyMap<number, ContinuityCheckChapter>
   nodes: ReadonlyMap<string, ContinuityCheckNode>
   result: ContinuityCheckResult
@@ -24,6 +26,7 @@ function reportOf(recovery: GraphGenerationRecovery): ContinuityReport | null {
   return {
     handle: recovery.view.handle,
     sourceStatus: recovery.sourceStatus,
+    writingLanguage: recovery.context.writingLanguage,
     chapters: new Map(recovery.context.chapters.map(chapter => [chapter.chapterNumber, chapter])),
     nodes: new Map(recovery.context.nodes.map(node => [node.eventId, node])),
     result: recovery.result,

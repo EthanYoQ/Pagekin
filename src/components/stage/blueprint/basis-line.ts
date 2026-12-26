@@ -21,10 +21,16 @@ export function basisLine(node: ContinuityCheckNode, text: LocalizedText): strin
     )
   }
   if (node.aspect === 'blueprint_plan') {
+    const chapter = /^bp:(\d+)$/u.exec(node.eventId)?.[1]
+    const zhPrefix = chapter ? `第 ${chapter} 章蓝图` : node.since.zhCN
+    const enPrefix = chapter
+      ? `Chapter ${chapter} blueprint`
+      : node.since.enUS.charAt(0).toUpperCase() + node.since.enUS.slice(1)
+    const jaPrefix = chapter ? `第${chapter}章ブループリント` : continuitySinceJa(node.since.zhCN)
     return text(
-      `${node.since.zhCN}（${node.subjectName}）：${node.value}`,
-      `${node.since.enUS} (${node.subjectName}): ${node.value}`,
-      `${node.since.zhCN}（${node.subjectName}）：${node.value}`,
+      `${zhPrefix}（${node.subjectName}）：${node.value}`,
+      `${enPrefix} (${node.subjectName}): ${node.value}`,
+      `${jaPrefix}（${node.subjectName}）：${node.value}`,
     )
   }
   const { zhCN, enUS } = node.since

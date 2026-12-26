@@ -139,6 +139,8 @@ function installIpc() {
     if (channel === 'db:draft-list-all' || channel === 'db:draft-list') return []
     if (channel === 'db:draft-get-finalized') return { id: 1, chapterNumber: 1, version: 1, status: 'finalized', wordCount: 2000 }
     if (channel === 'db:narrative-thread-list') return []
+    if (channel === 'db:story-secrets-get') return []
+    if (channel === 'db:character-roster-read') return { revision: 1, identityRevision: 1, status: 'empty', entries: [] }
     if (channel === 'db:post-process-get-latest-run') return null
     if (channel === 'db:post-process-get-steps') return []
     if (channel === 'generation:find-blueprint-recovery') return null

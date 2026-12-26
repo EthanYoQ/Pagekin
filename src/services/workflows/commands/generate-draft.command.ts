@@ -1,6 +1,6 @@
 import { chapterTimeContinuity } from '../../../shared/chapter-time-continuity'
 import { ignoreFailure } from '../../../shared/ignore-failure'
-import { formatEpistemicStorySecretsBlock, parseStorySecrets } from '../../../shared/story-secrets'
+import { formatEpistemicStorySecretsBlock, parseStorySecrets, type StorySecret } from '../../../shared/story-secrets'
 import { authorError, displayedErrorMessage, resultFailure, titledFallback } from '../../../i18n/app-errors'
 import { selectCopy } from '../../../i18n/core'
 import { authorOwned, note } from '../../../shared/failure'
@@ -432,8 +432,10 @@ function draftAuthorMaterialBlock(writingLanguage: WritingLanguage, material: {
   novelConfigFacts: string
   chapterMaterials: string
   reconciliation?: string
+  epistemicSecrets?: string
 }): string {
   const reconciliation = material.reconciliation ? `${material.reconciliation}\n\n` : ''
+  const epistemicSecrets = material.epistemicSecrets ? `\n\n${material.epistemicSecrets}` : ''
   return promptLanguageText(
     writingLanguage,
     `【本章蓝图】
@@ -454,7 +456,7 @@ ${material.novelConfigFacts}
 
 ${material.chapterMaterials}
 
-${reconciliation}${chapterExecutionContractText(writingLanguage, material.chapterInfo).authorItems}`,
+${reconciliation}${chapterExecutionContractText(writingLanguage, material.chapterInfo).authorItems}${epistemicSecrets}`,
     `[Current chapter blueprint]
 ${JSON.stringify(material.chapterInfo, null, 2)}
 
@@ -473,7 +475,7 @@ ${material.novelConfigFacts}
 
 ${material.chapterMaterials}
 
-${reconciliation}${chapterExecutionContractText(writingLanguage, material.chapterInfo).authorItems}`,
+${reconciliation}${chapterExecutionContractText(writingLanguage, material.chapterInfo).authorItems}${epistemicSecrets}`,
   )
 }
 
@@ -766,8 +768,18 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
     }
     const activeThreads = activeNarrativeThreadBlock(threadsAtStart !== undefined ? threadsAtStart ?? []
       : await listRelevantNarrativeThreads(expectedProjectPath, projectSession, this.chapterInfo) ?? [], this.chapterInfo.chapterNumber, writingLanguage)
-    const storySecrets = parseStorySecrets(await ignoreFailure('story secrets unavailable for drafting', () =>
-      ipc.invokeWithProjectSession(projectSession, 'db:story-secrets-get', expectedProjectPath)))
+    let storySecrets: StorySecret[]
+    try {
+      storySecrets = parseStorySecrets(await ipc.invokeWithProjectSession(projectSession, 'db:story-secrets-get', expectedProjectPath))
+    } catch {
+      throw authorError(context.interfaceLocale, {
+        note: note(
+          '无法读取故事秘密，本次没有生成。请重试或检查作品文件。',
+          'Could not read story secrets, so nothing was generated. Try again or check the project files.',
+          '物語の秘密を読み込めなかったため、生成していません。もう一度お試しいただくか、作品ファイルを確認してください。',
+        ),
+      })
+    }
     const epistemicSecrets = formatEpistemicStorySecretsBlock(storySecrets, {
       chapterNumber: this.chapterInfo.chapterNumber,
       povCharacterName: this.chapterInfo.povCharacter,
@@ -1171,6 +1183,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
             novelConfigFacts: novelConfigFactsJson,
             chapterMaterials: chapterMaterials.text,
             reconciliation: reconciliationBlock,
+            epistemicSecrets: epistemicSecrets.combinedText,
             writingLanguage,
             reasoning: initialReasoning,
             onRecoverableCandidate: candidate => { recoverableDraftCandidate = candidate },
@@ -1194,6 +1207,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
             novelConfigFacts: novelConfigFactsJson,
             chapterMaterials: chapterMaterials.text,
             reconciliation: reconciliationBlock,
+            epistemicSecrets: epistemicSecrets.combinedText,
             writingLanguage,
           })
           recoverableDraftCandidate = lengthCheckedDraft
@@ -1437,6 +1451,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
     novelConfigFacts: string
     chapterMaterials: string
     reconciliation?: string
+    epistemicSecrets?: string
     writingLanguage: WritingLanguage
     reasoning: boolean
     onRecoverableCandidate(candidate: string): void
@@ -1660,6 +1675,7 @@ ${visibleDraft}`,
     novelConfigFacts: string
     chapterMaterials: string
     reconciliation?: string
+    epistemicSecrets?: string
     writingLanguage: WritingLanguage
   }): Promise<string> {
     const uiText = (zhCNText: string, enUSText: string) => workflowUiText(params.context, zhCNText, enUSText)

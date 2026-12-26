@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { closeProjectDatabase, getProjectDb } from '../../database'
+import { LATEST_SCHEMA_VERSION } from '../../migrations/registry'
 import { openCanonicalProjectFixture as initProjectDatabase } from '../../../test/helpers/canonical-project-fixture'
 import { ImportRunRepository } from '../../repositories/import-run-repository'
 import { BlueprintRepository, type BlueprintData } from '../../repositories/blueprint-repository'
@@ -125,7 +126,7 @@ describe('#1370 Form 2A stage order, CastIndex, aliases persistence, and rename 
     expect(importStagesFor(prepared.run!)).toEqual(['knowledge', 'style', 'blueprints', 'global', 'refresh', 'completed'])
     expect(prepared.run?.completedBatches).toEqual({})
     expect(verifyM04ImportEffectLedger(getProjectDb()!)).toBe(true)
-    expect(getProjectDb()!.pragma('user_version', { simple: true })).toBe(14)
+    expect(getProjectDb()!.pragma('user_version', { simple: true })).toBe(LATEST_SCHEMA_VERSION)
 
     const execution = ImportRunRepository.startOrResume('form2a-ref-run', 'runner-1').execution
     for (const item of chapters) {
