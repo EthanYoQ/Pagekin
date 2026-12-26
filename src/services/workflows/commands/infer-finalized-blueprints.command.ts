@@ -27,7 +27,7 @@ import { authorChapterTitle } from '../../chapter-retitle-rules'
 import { ipc } from '../../ipc-client'
 import { resolveOperationContextWindowTokens } from '../../model-routing'
 import { promptChapterHeading } from '../../prompt-language'
-import { resolvePromptTemplate } from '../../prompt-templates'
+import { resolvePromptTemplate, type PromptTemplate } from '../../prompt-templates'
 import { specificWriteFailure } from '../../specific-write-failure'
 import {
   buildBlueprintInferenceTask,
@@ -187,44 +187,8 @@ export class InferFinalizedBlueprintsCommand extends BaseWorkflowCommand<Bluepri
       throw authorError(context.interfaceLocale, { note: RANGE_INVALID_NOTE })
     }
 
-    const writingLanguage = workflowWritingLanguage(context)
-    const priorBlueprints = [...(this.batchInput?.existingBlueprints ?? [])].sort(
-      (left, right) => left.chapterNumber - right.chapterNumber,
-    )
-    planContiguousFinalizedSubBatches(
-      orderedChapters,
-      context.generationModelId,
-      context.interfaceLocale,
-      createBlueprintInferenceBudgetEstimator({
-        configSummary,
-        savedBlueprints: priorBlueprints,
-        planningSkillContent: context.writingSkills?.planning?.content,
-        writingLanguage,
-      }),
-    )
-
-    return this.executeWithGenerationRuntime(
-      params,
-      () => this.executeWithinGeneration(params, orderedChapters, configSummary),
-      {
-        operation: 'infer-finalized-blueprints',
-        promptKeys: ['infer_single_chapter_blueprint'],
-        skillStages: ['planning'],
-        output: 'structured-data',
-        selectedFinalizedDraftIds: orderedChapters.map(chapter => chapter.draftId),
-        retryNonce: `batch:${startChapter}-${endChapter}`,
-      },
-    )
-  }
-
-  private async executeWithinGeneration(
-    { context, callbacks }: CommandExecuteParams,
-    orderedChapters: readonly FinalizedChapterForBlueprintInference[],
-    configSummary: string,
-  ): Promise<BlueprintRangeCommitReceipt> {
     const projectSession = requireWorkflowProjectSession(context)
     const writingLanguage = workflowWritingLanguage(context)
-    const text = (zhCNText: string, enUSText: string) => workflowUiText(context, zhCNText, enUSText)
     const project = useProjectStore.getState().currentProject
     if (
       !project
@@ -240,6 +204,52 @@ export class InferFinalizedBlueprintsCommand extends BaseWorkflowCommand<Bluepri
     )
     if (!template) {
       throw authorError(context.interfaceLocale, { note: TEMPLATE_MISSING_NOTE })
+    }
+
+    planContiguousFinalizedSubBatches(
+      orderedChapters,
+      context.generationModelId,
+      context.interfaceLocale,
+      createBlueprintInferenceBudgetEstimator({
+        configSummary,
+        savedBlueprints: this.batchInput?.existingBlueprints,
+        planningSkillContent: context.writingSkills?.planning?.content,
+        templateContent: template.content,
+        taskGuidance: template.taskGuidance,
+        systemRole: template.systemRole,
+        writingLanguage,
+      }),
+    )
+
+    return this.executeWithGenerationRuntime(
+      params,
+      () => this.executeWithinGeneration(params, orderedChapters, configSummary, template),
+      {
+        operation: 'infer-finalized-blueprints',
+        promptKeys: ['infer_single_chapter_blueprint'],
+        skillStages: ['planning'],
+        output: 'structured-data',
+        selectedFinalizedDraftIds: orderedChapters.map(chapter => chapter.draftId),
+        retryNonce: `batch:${startChapter}-${endChapter}`,
+      },
+    )
+  }
+
+  private async executeWithinGeneration(
+    { context, callbacks }: CommandExecuteParams,
+    orderedChapters: readonly FinalizedChapterForBlueprintInference[],
+    configSummary: string,
+    template: PromptTemplate,
+  ): Promise<BlueprintRangeCommitReceipt> {
+    const projectSession = requireWorkflowProjectSession(context)
+    const writingLanguage = workflowWritingLanguage(context)
+    const text = (zhCNText: string, enUSText: string) => workflowUiText(context, zhCNText, enUSText)
+    const project = useProjectStore.getState().currentProject
+    if (
+      !project
+      || !sameProjectSessionContext(projectSession, projectSessionContextFromProject(project))
+    ) {
+      throw authorError(context.interfaceLocale, { note: PROJECT_CHANGED_NOTE })
     }
 
     const startChapter = orderedChapters[0]!.number

@@ -102,13 +102,15 @@ function computeInvariantPromptOverhead(input: {
     renderedGuidance,
     CHAPTER_CONTENT_PLACEHOLDER,
   )
-  const novelConfigSummaryOccurrences = Math.max(
-    1,
-    (input.templateContent ? templateConfigCount : 1) + guidanceConfigCount,
-  )
+  const hasTemplateContent = typeof input.templateContent === 'string' && input.templateContent.length > 0
+  const novelConfigSummaryOccurrences = hasTemplateContent
+    ? templateConfigCount + guidanceConfigCount
+    : 1 + guidanceConfigCount
   const chapterByteMultiplier = Math.max(
     1,
-    (input.templateContent ? templateChapterCount : 1) + guidanceChapterCount,
+    hasTemplateContent
+      ? templateChapterCount + guidanceChapterCount
+      : 1 + guidanceChapterCount,
   )
   const rawTemplateBytes = utf8ByteLength(input.templateContent ?? '')
     + utf8ByteLength(renderedGuidance)
@@ -183,22 +185,6 @@ export function createBlueprintInferenceBudgetEstimator(
       return invariant.baseBytes + invariant.novelConfigSummaryOccurrences * previousBytes
     },
   }
-}
-
-export function estimateBlueprintInferenceExtraPromptBytes(input: {
-  configSummary?: string
-  previous?: readonly ChapterBlueprint[]
-  planningSkillContent?: string
-  templateContent?: string
-  taskGuidance?: string
-  systemRole?: string
-  writingLanguage?: WritingLanguage
-}): number {
-  const writingLanguage = input.writingLanguage ?? 'zh-CN'
-  const invariant = computeInvariantPromptOverhead(input)
-  const priorText = formatPriorBlueprints(input.previous ?? [], writingLanguage)
-  const previousBytes = priorText ? utf8ByteLength(priorText) : 0
-  return invariant.baseBytes + invariant.novelConfigSummaryOccurrences * previousBytes
 }
 
 export function buildBlueprintInferenceTask<TChapter extends BlueprintInferenceChapter>(input: {
