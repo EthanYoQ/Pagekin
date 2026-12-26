@@ -7,6 +7,7 @@ import {
   mapAnchorRange,
   resolveAnchorBubblePosition,
   resolveBubbleOffscreenMode,
+  resolveRevealAnchor,
   selectionBubbleTop,
   visibleBubbleTop,
 } from '../use-editor-bubble-position'
@@ -185,5 +186,27 @@ describe('use-editor-bubble-position helpers', () => {
     expect(mapAnchorRange({ from: 250, to: 300 }, changes, 80)).toEqual({ from: 80, to: 80 })
     expect(mapPos).toHaveBeenCalledWith(100, 1)
     expect(mapPos).toHaveBeenCalledWith(100, -1)
+  })
+
+  it('prefers the latest mapped anchor on reveal and falls back to annotations or target range when cleared', () => {
+    const annotations = [
+      { id: 'a', from: 120, to: 160, selectedText: '前段', instruction: '改前段' },
+    ]
+    expect(resolveRevealAnchor({ from: 540, to: 580 }, { from: 0, to: 400 }, annotations, 900)).toEqual({
+      from: 540,
+      to: 580,
+    })
+    expect(resolveRevealAnchor({ from: 950, to: 1100 }, { from: 0, to: 400 }, annotations, 600)).toEqual({
+      from: 600,
+      to: 600,
+    })
+    expect(resolveRevealAnchor(null, { from: 0, to: 400 }, annotations, 900)).toEqual({
+      from: 120,
+      to: 160,
+    })
+    expect(resolveRevealAnchor(null, { from: 20, to: 80 }, undefined, 900)).toEqual({
+      from: 20,
+      to: 80,
+    })
   })
 })

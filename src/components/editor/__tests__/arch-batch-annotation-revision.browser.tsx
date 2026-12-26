@@ -655,4 +655,44 @@ describe('ArchFileViewer long-document batch annotation revision (#1480)', () =>
     expect(view.state.selection.main.from).toBe(secondFrom)
     expect(view.state.selection.main.to).toBe(secondTo)
   })
+
+  it('scrolls to the mapped anchor offset when clicking reveal after inserting text above the annotation during active AI', async () => {
+    const { view, scroller, from: originalFrom } = await annotateBottomParagraph()
+
+    await act(async () => page.getByRole('button', { name: '统一修改（1）' }).click())
+    await nextFrames()
+    await nextFrames()
+
+    const insertedPrefix = `${Array.from(
+      { length: 180 },
+      (_, index) => `前置新增第 ${index + 1} 段：潮汐日志补录港口水位与夜航风向记录。`,
+    ).join('\n\n')}\n\n`
+    const mappedFrom = originalFrom + insertedPrefix.length
+
+    await act(async () => {
+      view.dispatch({ changes: { from: 0, to: 0, insert: insertedPrefix } })
+    })
+    await nextFrames()
+    expect(view.state.doc.toString().indexOf(TARGET_PARAGRAPH)).toBe(mappedFrom)
+
+    await scrollEditorTo(0)
+    await vi.waitFor(() => expect(host.querySelector<HTMLElement>('.cm-selbar')?.dataset.pinned).toBe('true'))
+    await expect.element(page.getByRole('button', { name: '回到预览' })).toBeVisible()
+
+    await act(async () => page.getByRole('button', { name: '回到预览' }).click())
+    await nextFrames()
+    await nextFrames()
+
+    const scrollerRect = scroller.getBoundingClientRect()
+    await vi.waitFor(() => {
+      const mappedCoords = view.coordsAtPos(mappedFrom)
+      expect(mappedCoords).not.toBeNull()
+      expect(mappedCoords!.top).toBeGreaterThanOrEqual(scrollerRect.top)
+      expect(mappedCoords!.bottom).toBeLessThanOrEqual(scrollerRect.bottom)
+    })
+    const staleCoords = view.coordsAtPos(originalFrom)
+    expect(staleCoords === null || staleCoords.bottom < scrollerRect.top).toBe(true)
+    await vi.waitFor(() => expect(host.querySelector<HTMLElement>('.cm-selbar')?.dataset.pinned).toBeUndefined())
+    await expect.element(page.getByRole('button', { name: '回到预览' })).not.toBeInTheDocument()
+  })
 })

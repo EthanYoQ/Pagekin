@@ -134,6 +134,16 @@ export function firstAnnotationRange(
   return clampAnchorRange({ from: earliest.from, to: earliest.to }, docLength)
 }
 
+export function resolveRevealAnchor(
+  current: BubbleAnchorRange | null,
+  fallback: BubbleAnchorRange,
+  annotations: readonly EditorInlineAnnotation[] | undefined,
+  docLength: number,
+): BubbleAnchorRange {
+  if (current) return clampAnchorRange(current, docLength)
+  return firstAnnotationRange(annotations, docLength) ?? clampAnchorRange(fallback, docLength)
+}
+
 export function scrollAnchorIntoViewIfNeeded(
   view: EditorView,
   pos: number,
@@ -239,10 +249,16 @@ export function useEditorBubblePosition({
   stickyTopInset,
 }: UseEditorBubblePositionOptions) {
   const [bubbleOpen, setBubbleOpen] = useState(false)
-  const [selectionRange, setSelectionRange] = useState<BubbleAnchorRange | null>(null)
+  const [selectionRange, setSelectionRangeState] = useState<BubbleAnchorRange | null>(null)
+  const selectionRangeRef = useRef<BubbleAnchorRange | null>(null)
   const [bubblePos, setBubblePos] = useState<BubblePosition>(CLOSED_BUBBLE_POSITION)
   const [bubbleSize, setBubbleSize] = useState({ width: 0, height: 0 })
   const pendingScrollRafRef = useRef(0)
+
+  const setSelectionRange = useCallback((next: BubbleAnchorRange | null) => {
+    selectionRangeRef.current = next
+    setSelectionRangeState(next)
+  }, [])
 
   const cancelPendingScroll = useCallback(() => {
     if (pendingScrollRafRef.current) {
@@ -255,9 +271,10 @@ export function useEditorBubblePosition({
 
   const closeBubble = useCallback(() => {
     cancelPendingScroll()
+    setSelectionRange(null)
     setBubbleOpen(false)
     setBubblePos(CLOSED_BUBBLE_POSITION)
-  }, [cancelPendingScroll])
+  }, [cancelPendingScroll, setSelectionRange])
 
   const schedulePostLayoutScroll = useCallback((view: EditorView, pos: number) => {
     cancelPendingScroll()
@@ -292,18 +309,18 @@ export function useEditorBubblePosition({
     setSelectionRange(anchorRange)
     setBubbleOpen(true)
     return targetRange
-  }, [editorRef, fitContent, schedulePostLayoutScroll, stickyTopInset])
+  }, [editorRef, fitContent, schedulePostLayoutScroll, setSelectionRange, stickyTopInset])
 
   const revealAnchor = useCallback((fallback: BubbleAnchorRange, annotations?: readonly EditorInlineAnnotation[]) => {
     const view = editorRef.current?.view
     if (!view) return
     const docLength = view.state.doc.length
-    const anchor = firstAnnotationRange(annotations, docLength) ?? clampAnchorRange(fallback, docLength)
+    const anchor = resolveRevealAnchor(selectionRangeRef.current, fallback, annotations, docLength)
     setSelectionRange(anchor)
     view.dispatch({ effects: EditorView.scrollIntoView(anchor.from, { y: 'center' }) })
     schedulePostLayoutScroll(view, anchor.from)
     setBubbleOpen(true)
-  }, [editorRef, schedulePostLayoutScroll])
+  }, [editorRef, schedulePostLayoutScroll, setSelectionRange])
 
   const openAtAnchor = useCallback((range: BubbleAnchorRange, inView: boolean) => {
     const view = editorRef.current?.view
@@ -320,7 +337,7 @@ export function useEditorBubblePosition({
       parked: false,
     })
     setBubbleOpen(true)
-  }, [editorRef])
+  }, [editorRef, setSelectionRange])
 
   const openAtCursor = useCallback(() => {
     const view = editorRef.current?.view
@@ -338,10 +355,11 @@ export function useEditorBubblePosition({
   }, [editorRef])
 
   const mapSelectionRange = useCallback((changes: PositionMapper, docLength: number) => {
-    setSelectionRange(current => {
-      if (!current) return null
-      return mapAnchorRange(current, changes, docLength)
-    })
+    const current = selectionRangeRef.current
+    if (!current) return
+    const mapped = mapAnchorRange(current, changes, docLength)
+    selectionRangeRef.current = mapped
+    setSelectionRangeState(mapped)
   }, [])
 
   useEffect(() => {
