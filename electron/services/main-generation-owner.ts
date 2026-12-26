@@ -46,7 +46,7 @@ import { AgentGeneration } from './agent-generation'
 import { ImportGeneration, importSlotNonce } from './import-generation'
 import { IMPORT_SLOT_MAX_REQUESTS, type ImportGenerationSlot } from '../../src/shared/import-generation'
 import { importGenerationSlotKey } from './import-generation-source'
-import type { ApproveCharacterProposalRequest } from '../../src/shared/character-proposal'
+import type { ApproveCharacterProposalRequest, ResolveFinalizedCharacterGroupRequest } from '../../src/shared/character-proposal'
 import type { EditorInlineInput, EditorInlineRecovery, EditorInlineGenerationChannels } from '../../src/shared/editor-inline-generation'
 import { validateEditorInlineInput, readEditorInlineContext, readEditorInlineTask } from './editor-inline-generation'
 import type { FinalizationGenerationChannels, FinalizationGenerationSlot, FinalizationGenerationRecovery } from '../../src/shared/finalization-generation'
@@ -1813,6 +1813,10 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
           : typeof directoryOperation === 'string' ? repository.readDirectoryProgress(directoryOperation)?.sourceHandle : undefined
         return handle ? agents.withChildEffect(handle, () => characters.approve(request)) : characters.approve(request)
       }).immediate()
+    },
+    resolveFinalizedCharacterGroup: (request: ResolveFinalizedCharacterGroupRequest) => {
+      assertCurrent()
+      return characters.resolveFinalizedGroup(request)
     },
     readFinalizedCharacterContext: (draftId: number) => finalizedCharacters.readContext(draftId),
     commitFinalizedCharacterStates: (request: FinalizedCharacterGenerationCommit) => finalizedCharacters.commit(request, characters, assertSourcesCurrent),

@@ -48,12 +48,16 @@ function lookupCharacterRoleAlias(key: string): CharacterRole | undefined {
     : undefined
 }
 
-export function normalizeCharacterRole(value: unknown): CharacterRole {
-  if (typeof value !== 'string') return 'supporting'
+export function tryNormalizeCharacterRole(value: unknown): CharacterRole | undefined {
+  if (typeof value !== 'string') return undefined
   const candidate = value.trim()
+  if (!candidate) return undefined
   return lookupCharacterRoleAlias(candidate)
     ?? lookupCharacterRoleAlias(candidate.toLowerCase())
-    ?? 'supporting'
+}
+
+export function normalizeCharacterRole(value: unknown): CharacterRole {
+  return tryNormalizeCharacterRole(value) ?? 'supporting'
 }
 
 export function getCharacterRoleLabels(value: unknown): CharacterRoleLabels {

@@ -3,7 +3,6 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseFinalizedCharacterStateResponse, type FinalizedCharacterContext } from '../../../src/shared/finalized-continuity'
-import type { CharacterProposalService } from '../character-proposal-service'
 import { listPendingFinalizedProposalNamesByChapter } from '../character-proposal-service'
 import { CharacterRosterRepository, commitCharacterIdentities, refreshCharacterIdentityProjection } from '../../repositories/character-roster-repository'
 import { readCharacterContinuityTimeline, writeCharacterStateField } from '../../repositories/character-continuity-repository'
@@ -62,25 +61,7 @@ describe('finalized-generation grouped character proposals & lossless chronologi
       batchIds.push(receipt.proposalBatchId!)
     }
 
-    const service = f.owner.characterProposals as CharacterProposalService & {
-      listPendingFinalizedGroups: () => Array<{
-        groupKey: string
-        displayName: string
-        firstChapter: number
-        lastChapter: number
-        chapterCount: number
-        mergedProfile: Record<string, string | undefined>
-        occurrences: Array<{ proposalBatchId: string; selectionKey: string; chapterNumber: number }>
-      }>
-      resolveFinalizedGroup: (req: unknown) => {
-        action: string
-        characterId?: string
-        resolvedCount: number
-        appliedStates: number
-        revision: number
-      }
-    }
-
+    const service = f.owner.characterProposals
     const groups = service.listPendingFinalizedGroups()
     expect(groups.map(g => [g.displayName, g.firstChapter, g.lastChapter, g.chapterCount])).toEqual([
       ['王掌柜', 1, 10, 10],
@@ -98,16 +79,18 @@ describe('finalized-generation grouped character proposals & lossless chronologi
     })
 
     const snapshotBefore = service.identitySnapshot()
-    const resolved = service.resolveFinalizedGroup({
+    const resolveReq = {
       operationId: 'resolve-wang-group-create',
       expectedRevision: snapshotBefore.revision,
       items: wangGroup.occurrences.map(o => ({ proposalBatchId: o.proposalBatchId, selectionKey: o.selectionKey })),
-      action: 'create',
+      action: 'create' as const,
       fields: { name: '王掌柜', ...wangGroup.mergedProfile },
-    })
+    }
+    const resolved = f.owner.resolveFinalizedCharacterGroup(resolveReq)
     expect(resolved.action).toBe('create')
     expect(resolved.characterId).toBeTruthy()
     expect(resolved.resolvedCount).toBe(10)
+    expect(f.owner.resolveFinalizedCharacterGroup(resolveReq).characterId).toBe(resolved.characterId)
 
     const wangId = resolved.characterId!
     const roster = CharacterRosterRepository.read(f.db)
@@ -233,20 +216,12 @@ describe('finalized-generation grouped character proposals & lossless chronologi
       refreshCharacterIdentityProjection(f.db)
     })()
 
-    const service = f.owner.characterProposals as CharacterProposalService & {
-      listPendingFinalizedGroups: () => Array<{
-        displayName: string
-        mergedProfile: Record<string, string | undefined>
-        occurrences: Array<{ proposalBatchId: string; selectionKey: string; chapterNumber: number }>
-      }>
-      resolveFinalizedGroup: (req: unknown) => { action: string; characterId?: string; resolvedCount: number; appliedStates: number }
-    }
-
+    const service = f.owner.characterProposals
     const [laoWangGroup] = service.listPendingFinalizedGroups()
     expect(laoWangGroup?.displayName).toBe('老王')
     expect(laoWangGroup?.occurrences).toHaveLength(10)
 
-    service.resolveFinalizedGroup({
+    f.owner.resolveFinalizedCharacterGroup({
       operationId: 'map-laowang-to-wang',
       expectedRevision: service.identitySnapshot().revision,
       items: laoWangGroup!.occurrences.map(o => ({ proposalBatchId: o.proposalBatchId, selectionKey: o.selectionKey })),
@@ -307,12 +282,9 @@ describe('finalized-generation grouped character proposals & lossless chronologi
       })
     }
 
-    const service = f.owner.characterProposals as CharacterProposalService & {
-      listPendingFinalizedGroups: () => Array<{ occurrences: Array<{ proposalBatchId: string; selectionKey: string }> }>
-      resolveFinalizedGroup: (req: unknown) => unknown
-    }
+    const service = f.owner.characterProposals
     const [group] = service.listPendingFinalizedGroups()
-    service.resolveFinalizedGroup({
+    f.owner.resolveFinalizedCharacterGroup({
       operationId: 'map-no-notes-historical',
       expectedRevision: service.identitySnapshot().revision,
       items: group!.occurrences.map(o => ({ proposalBatchId: o.proposalBatchId, selectionKey: o.selectionKey })),

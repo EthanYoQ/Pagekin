@@ -1,13 +1,33 @@
 import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
-import type { ApproveCharacterProposalRequest, CancelCharacterProposalRequest, CharacterIdentitySnapshot, CharacterProposalBatch, CharacterProposalItem, CharacterProposalSource, CharacterStaticFields, PendingFinalizedCharacterProposalSummary } from '../../src/shared/character-proposal'
-import { directoryProposalChapter } from '../../src/shared/character-proposal'
+import {
+  characterProposalItemDecisionStatus,
+  directoryProposalChapter,
+  type ApproveCharacterProposalRequest,
+  type CancelCharacterProposalRequest,
+  type CharacterIdentitySnapshot,
+  type CharacterProposalBatch,
+  type CharacterProposalItem,
+  type CharacterProposalItemDecision,
+  type CharacterProposalSource,
+  type CharacterStaticFields,
+  type PendingFinalizedCharacterGroup,
+  type PendingFinalizedCharacterOccurrence,
+  type PendingFinalizedCharacterProposalSummary,
+  type ResolveFinalizedCharacterGroupRequest,
+  type ResolveFinalizedCharacterGroupResult,
+} from '../../src/shared/character-proposal'
 import { resolveScopedCharacterIdentity, type CharacterStaticProvenance } from '../../src/shared/character-identity'
 import { CHARACTER_ROLES } from '../../src/shared/character-role'
 import { characterRosterIdentityKey, normalizeCharacterAliases } from '../../src/shared/character-roster'
-import { extractProposalAliases, hasAdoptedCharacterProposalSelection } from '../../src/shared/character-proposal-state'
-import type { FinalizedCharacterContext } from '../../src/shared/finalized-continuity'
-import { applyFinalizedProposalCharacterStates, applyImportProposalCharacterStates } from '../repositories/character-proposal-state-repository'
+import { extractProposalAliases, extractProposalStatePreview, hasAdoptedCharacterProposalSelection } from '../../src/shared/character-proposal-state'
+import { FINALIZED_NEW_CHARACTER_PROFILE_FIELDS, type FinalizedCharacterContext } from '../../src/shared/finalized-continuity'
+import {
+  applyFinalizedProposalCharacterStates,
+  applyFinalizedProposalCharacterStatesAcrossChapters,
+  applyImportProposalCharacterStates,
+  type FinalizedProposalChapterReplayEntry,
+} from '../repositories/character-proposal-state-repository'
 import { isFinalizedProposalOutdated, readFinalizedProposalNotesStatus } from '../repositories/finalized-character-state-helpers'
 import { CharacterRosterRepository, commitCharacterIdentities, refreshCharacterIdentityProjection, type CharacterIdentityCommitRequest } from '../repositories/character-roster-repository'
 import { GenerationRunRepository, textHash } from '../repositories/generation-run-repository'
@@ -34,8 +54,21 @@ interface Envelope {
   appliedGeneratedContent?: boolean
   approvalProof?: { payloadHash: string; receiptHash: string }
   authorEditProof?: { payloadHash: string; receiptHash: string }
+  lastApproval?: {
+    operationId: string
+    revision: number
+    decision: ApproveCharacterProposalRequest
+    created?: { selectionKey: string; characterId: string }[]
+    appliedGeneratedContent?: boolean
+  }
+  partialReceipts?: Record<string, {
+    decision: ApproveCharacterProposalRequest
+    created: { selectionKey: string; characterId: string }[]
+    appliedGeneratedContent: boolean
+  }>
 }
 const fields = ['name', 'role', 'gender', 'age', 'appearance', 'personality', 'background', 'abilities', 'motivation', 'arc', 'notes'] as const
+const mutableStaticFields = ['role', 'gender', 'age', 'appearance', 'personality', 'background', 'abilities', 'motivation', 'arc', 'notes'] as const
 const nonempty = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0
 
 export class CharacterProposalService {
@@ -209,34 +242,125 @@ export class CharacterProposalService {
   listPendingFinalized(): PendingFinalizedCharacterProposalSummary[] {
     const rows = this.db.prepare('SELECT proposal_id FROM character_identity_proposals WHERE source_key=? ORDER BY proposal_id')
       .all(`character-proposal-v1:${this.projectId}`) as { proposal_id: string }[]
-    return rows.flatMap(({ proposal_id }): PendingFinalizedCharacterProposalSummary[] => {
+    const other: PendingFinalizedCharacterProposalSummary[] = []
+    const finalizedSummaries: Array<Extract<PendingFinalizedCharacterProposalSummary, { finalizationId: string }>> = []
+    for (const { proposal_id } of rows) {
       try {
         const envelope = this.readEnvelope(proposal_id), provenance = envelope.proof.provenance
         const source = provenance && 'source' in provenance ? provenance.source : undefined
-        if (envelope.batch.status !== 'pending-approval' || !source) return []
+        if (envelope.batch.status !== 'pending-approval' || !source) continue
         if (envelope.batch.source.kind === 'import') {
           const purpose = this.importPurpose(envelope.batch.source.operationId)
-          return [{ proposalBatchId: proposal_id, revision: envelope.batch.revision, importOperationId: envelope.batch.source.operationId,
-            itemCount: envelope.batch.items.length, ...(purpose ? { importPurpose: purpose } : {}) }]
+          other.push({ proposalBatchId: proposal_id, revision: envelope.batch.revision, importOperationId: envelope.batch.source.operationId,
+            itemCount: envelope.batch.items.length, ...(purpose ? { importPurpose: purpose } : {}) })
+          continue
         }
         if (envelope.batch.source.kind === 'directory') {
-          if (!envelope.batch.items.length) return []
+          if (!envelope.batch.items.length) continue
           this.sourceProof(envelope.batch.source, true, envelope.architectureDerivationVersion ?? 1)
           assertDirectoryBlueprintsUnchanged(this.db, envelope.batch.source.operationId)
           const chapters = envelope.batch.items.map(item => directoryProposalChapter(item.selectionKey))
-          return [{ proposalBatchId: proposal_id, revision: envelope.batch.revision,
-            blueprintChapters: { from: Math.min(...chapters), to: Math.max(...chapters) }, itemCount: envelope.batch.items.length }]
+          other.push({ proposalBatchId: proposal_id, revision: envelope.batch.revision,
+            blueprintChapters: { from: Math.min(...chapters), to: Math.max(...chapters) }, itemCount: envelope.batch.items.length })
+          continue
         }
-        if (envelope.batch.source.kind !== 'finalized-generation') return []
+        if (envelope.batch.source.kind !== 'finalized-generation') continue
+        const pendingItems = envelope.batch.items.filter(item =>
+          characterProposalItemDecisionStatus(envelope.batch, item.selectionKey) === 'pending',
+        )
+        if (!pendingItems.length) continue
         const finalized = this.db.prepare('SELECT f.draft_id AS draftId, d.chapter_number AS chapterNumber FROM finalization_outbox f JOIN drafts d ON d.id=f.draft_id WHERE f.finalization_id=?')
           .get(source.sourceId) as { draftId: number; chapterNumber: number } | undefined
-        if (!finalized) return []
+        if (!finalized) continue
         const proposalGeneration = this.readFinalizedProposalGeneration(envelope.batch.source)
-        if (readFinalizedProposalNotesStatus(this.db, finalized.draftId, proposalGeneration).kind === 'stale') return []
-        return [{ proposalBatchId: proposal_id, revision: envelope.batch.revision, finalizationId: source.sourceId, chapterNumber: finalized.chapterNumber,
-          characterNames: envelope.batch.items.map(item => item.fields.name) }]
-      } catch { return [] }
-    })
+        if (readFinalizedProposalNotesStatus(this.db, finalized.draftId, proposalGeneration).kind === 'stale') continue
+        finalizedSummaries.push({ proposalBatchId: proposal_id, revision: envelope.batch.revision, finalizationId: source.sourceId, chapterNumber: finalized.chapterNumber,
+          characterNames: pendingItems.map(item => item.fields.name) })
+      } catch { continue }
+    }
+    finalizedSummaries.sort((a, b) => a.chapterNumber - b.chapterNumber || a.proposalBatchId.localeCompare(b.proposalBatchId, 'en-US'))
+    return [...other, ...finalizedSummaries]
+  }
+  listPendingFinalizedGroups(): PendingFinalizedCharacterGroup[] {
+    const rows = this.db.prepare('SELECT proposal_id FROM character_identity_proposals WHERE source_key=? ORDER BY proposal_id')
+      .all(`character-proposal-v1:${this.projectId}`) as { proposal_id: string }[]
+    const snapshot = this.identitySnapshot()
+    const occurrencesByGroup = new Map<string, PendingFinalizedCharacterOccurrence[]>()
+    for (const { proposal_id } of rows) {
+      try {
+        const envelope = this.readEnvelope(proposal_id), provenance = envelope.proof.provenance
+        const source = provenance && 'source' in provenance ? provenance.source : undefined
+        if (envelope.batch.status !== 'pending-approval' || envelope.batch.source.kind !== 'finalized-generation' || !source) continue
+        const finalized = this.db.prepare('SELECT f.draft_id AS draftId, d.chapter_number AS chapterNumber FROM finalization_outbox f JOIN drafts d ON d.id=f.draft_id WHERE f.finalization_id=?')
+          .get(source.sourceId) as { draftId: number; chapterNumber: number } | undefined
+        if (!finalized) continue
+        const proposalGeneration = this.readFinalizedProposalGeneration(envelope.batch.source)
+        if (readFinalizedProposalNotesStatus(this.db, finalized.draftId, proposalGeneration).kind === 'stale') continue
+        const resolvedItems = this.resolveItems(envelope.proof, snapshot)
+        for (const item of resolvedItems) {
+          if (characterProposalItemDecisionStatus(envelope.batch, item.selectionKey) !== 'pending') continue
+          const groupKey = characterRosterIdentityKey(item.fields.name)
+          if (!groupKey) continue
+          const preview = extractProposalStatePreview('finalized-generation', item.rawValue)
+          const candidateIds = item.resolution.status === 'resolved' ? [item.resolution.characterId] : item.resolution.candidateIds
+          const list = occurrencesByGroup.get(groupKey) ?? []
+          list.push({
+            proposalBatchId: proposal_id,
+            revision: snapshot.revision,
+            selectionKey: item.selectionKey,
+            finalizationId: source.sourceId,
+            chapterNumber: finalized.chapterNumber,
+            displayName: item.fields.name,
+            fields: structuredClone(item.fields),
+            currentState: preview ? structuredClone(preview.fields) : {},
+            ...(preview?.evidenceText ? { evidenceText: preview.evidenceText } : {}),
+            candidateIds: [...candidateIds],
+          })
+          occurrencesByGroup.set(groupKey, list)
+        }
+      } catch { continue }
+    }
+    const groups: PendingFinalizedCharacterGroup[] = []
+    for (const [groupKey, list] of occurrencesByGroup) {
+      list.sort((a, b) =>
+        a.chapterNumber - b.chapterNumber
+        || a.proposalBatchId.localeCompare(b.proposalBatchId, 'en-US')
+        || a.selectionKey.localeCompare(b.selectionKey, 'en-US'),
+      )
+      const mergedProfile: Partial<Omit<CharacterStaticFields, 'name'>> = {}
+      const candidateSet = new Set<string>()
+      const chapterSet = new Set<number>()
+      for (const occurrence of list) {
+        chapterSet.add(occurrence.chapterNumber)
+        for (const id of occurrence.candidateIds) candidateSet.add(id)
+        for (const field of FINALIZED_NEW_CHARACTER_PROFILE_FIELDS) {
+          if (field === 'role') {
+            if (!mergedProfile.role && occurrence.fields.role) mergedProfile.role = occurrence.fields.role
+          } else {
+            const val = occurrence.fields[field]
+            if (!mergedProfile[field] && typeof val === 'string' && val.trim()) {
+              mergedProfile[field] = val.trim()
+            }
+          }
+        }
+      }
+      groups.push({
+        groupKey,
+        displayName: list[0]!.displayName,
+        firstChapter: list[0]!.chapterNumber,
+        lastChapter: list.at(-1)!.chapterNumber,
+        chapterCount: chapterSet.size,
+        candidateIds: [...candidateSet].sort(),
+        mergedProfile,
+        occurrences: list,
+      })
+    }
+    groups.sort((a, b) =>
+      a.firstChapter - b.firstChapter
+      || a.displayName.localeCompare(b.displayName, 'zh-CN')
+      || a.groupKey.localeCompare(b.groupKey, 'en-US'),
+    )
+    return groups
   }
   readPendingFinalized(proposalBatchId: string): CharacterProposalBatch {
     return this.db.transaction(() => {
@@ -315,6 +439,27 @@ export class CharacterProposalService {
         if (!finalizedContext || isFinalizedProposalOutdated(this.db, finalizedContext.source.draftId, proposalGeneration)) {
           throw new Error('CHARACTER_PROPOSAL_SOURCE_CHANGED')
         }
+        if (envelope.lastApproval) {
+          const resolvedAt = new Date().toISOString()
+          const nextItemDecisions: Record<string, CharacterProposalItemDecision> = { ...(envelope.batch.itemDecisions ?? {}) }
+          for (const item of envelope.batch.items) {
+            if (characterProposalItemDecisionStatus(envelope.batch, item.selectionKey) === 'pending') {
+              nextItemDecisions[item.selectionKey] = { status: 'rejected', resolvedAt }
+            }
+          }
+          envelope.batch = {
+            ...envelope.batch,
+            status: 'approved',
+            revision: envelope.lastApproval.revision,
+            approvalOperationId: envelope.lastApproval.operationId,
+            itemDecisions: nextItemDecisions,
+          }
+          envelope.decision = envelope.lastApproval.decision
+          envelope.created = envelope.lastApproval.created
+          envelope.appliedGeneratedContent = envelope.lastApproval.appliedGeneratedContent
+          this.write(envelope)
+          return structuredClone(envelope.batch)
+        }
       }
       envelope.batch.status = 'cancelled'; this.write(envelope)
       return structuredClone(envelope.batch)
@@ -344,6 +489,15 @@ export class CharacterProposalService {
           .map(key => [key, edit.fields[key]])) as Partial<CharacterStaticFields> }
       }).sort((a, b) => a.selectionKey.localeCompare(b.selectionKey, 'en-US'))
       const decision = edits ? { ...request, edits } : request
+      if (batch.source.kind === 'finalized-generation' && envelope.partialReceipts?.[request.operationId]) {
+        const saved = envelope.partialReceipts[request.operationId]!
+        if (!isDeepStrictEqual(saved.decision, decision)) throw new Error('CHARACTER_APPROVAL_NONCE_CONFLICT')
+        return {
+          batch: structuredClone(batch),
+          created: structuredClone(saved.created),
+          appliedGeneratedContent: saved.appliedGeneratedContent,
+        }
+      }
       if (batch.status === 'approved') {
         if (!isDeepStrictEqual(envelope.decision, decision)) throw new Error('CHARACTER_APPROVAL_NONCE_CONFLICT')
         return {
@@ -359,7 +513,19 @@ export class CharacterProposalService {
       const proof = this.sourceProof(batch.source, true, envelope.architectureDerivationVersion ?? 1)
       if (batch.source.kind === 'directory') assertDirectoryBlueprintsUnchanged(this.db, batch.source.operationId)
       if (!proof.provenance || !['generated', 'derived'].includes(proof.provenance.kind)) throw new Error('CHARACTER_PROPOSAL_PROVENANCE_REQUIRED')
-      if (request.selections.length !== byKey.size || new Set(request.selections.map(item => item.selectionKey)).size !== byKey.size) throw new Error('CHARACTER_APPROVAL_SELECTION_INVALID')
+      const pendingKeys = batch.source.kind === 'finalized-generation'
+        ? new Set(batch.items.filter(item => characterProposalItemDecisionStatus(batch, item.selectionKey) === 'pending').map(item => item.selectionKey))
+        : new Set(byKey.keys())
+      const selectionKeySet = new Set(request.selections.map(item => item.selectionKey))
+      const validSelectionCoverage = selectionKeySet.size === request.selections.length
+        && (
+          (request.selections.length === byKey.size && request.selections.every(item => byKey.has(item.selectionKey)))
+          || (batch.source.kind === 'finalized-generation' && request.selections.length === pendingKeys.size && request.selections.every(item => pendingKeys.has(item.selectionKey)))
+        )
+      if (!validSelectionCoverage) throw new Error('CHARACTER_APPROVAL_SELECTION_INVALID')
+      if (batch.source.kind === 'finalized-generation' && request.selections.some(selection => selection.action !== 'keep-unresolved' && !pendingKeys.has(selection.selectionKey))) {
+        throw new Error('CHARACTER_APPROVAL_SELECTION_INVALID')
+      }
       if (edits?.some(edit => !request.selections.some(selection => selection.selectionKey === edit.selectionKey && selection.action !== 'keep-unresolved')))
         throw new Error('CHARACTER_PROPOSAL_EDIT_INVALID')
       if ((batch.source.kind === 'legacy-roster-generation' || batch.source.kind === 'finalized-generation')
@@ -424,9 +590,34 @@ export class CharacterProposalService {
             aliases: mergedAliases,
           })
         }
-        if (selection.action === 'map' && batch.source.kind === 'finalized-generation'
-          && !this.identitySnapshot().characters.some(character => character.characterId === selection.characterId && !character.retired))
-          throw new Error('CHARACTER_ID_UNKNOWN')
+        if (selection.action === 'map' && batch.source.kind === 'finalized-generation') {
+          const existing = existingCharacters.find(character => character.characterId === selection.characterId && !character.retired)
+          if (!existing) throw new Error('CHARACTER_ID_UNKNOWN')
+          const fillEmpty: Partial<CharacterStaticFields> = {}
+          for (const key of FINALIZED_NEW_CHARACTER_PROFILE_FIELDS) {
+            const candidateValue = item.fields[key]
+            const currentValue = existing.fields[key] ?? ''
+            if (typeof candidateValue === 'string' && candidateValue.trim() && !currentValue.trim()) {
+              if (key === 'role') fillEmpty.role = candidateValue as CharacterStaticFields['role']
+              else fillEmpty[key] = candidateValue.trim()
+            }
+          }
+          if (Object.keys(fillEmpty).length > 0) {
+            const existingChange = mapChangesByCharacterId.get(selection.characterId)
+            const mergedFields: Record<string, string> = { ...(existingChange?.fields ?? {}) }
+            for (const [key, value] of Object.entries(fillEmpty)) {
+              if (typeof value === 'string' && !(typeof mergedFields[key] === 'string' && mergedFields[key].trim())) {
+                mergedFields[key] = value
+              }
+            }
+            mapChangesByCharacterId.set(selection.characterId, {
+              characterId: selection.characterId,
+              primaryName: existing.fields.name,
+              fields: mergedFields as Partial<CharacterStaticFields>,
+              aliases: existingChange?.aliases ?? [],
+            })
+          }
+        }
       }
       for (const merged of mapChangesByCharacterId.values()) {
         if (Object.keys(merged.fields).length || merged.aliases.length) {
@@ -509,6 +700,64 @@ export class CharacterProposalService {
         || finalizedStates.applied > 0
         || importStates.applied > 0,
       )
+      if (batch.source.kind === 'finalized-generation') {
+        const resolvedAt = new Date().toISOString()
+        const nextItemDecisions: Record<string, CharacterProposalItemDecision> = { ...(batch.itemDecisions ?? {}) }
+        for (const selection of request.selections) {
+          if (selection.action === 'keep-unresolved') continue
+          const resolvedCharacterId = selection.action === 'map'
+            ? selection.characterId
+            : receipt.created.find(item => item.selectionKey === selection.selectionKey)?.characterId
+          nextItemDecisions[selection.selectionKey] = {
+            status: 'approved',
+            ...(resolvedCharacterId ? { resolvedCharacterId } : {}),
+            resolvedAt,
+            resolvedOperationId: request.operationId,
+          }
+        }
+        const hasPendingRemaining = batch.items.some(item =>
+          (nextItemDecisions[item.selectionKey]?.status ?? 'pending') === 'pending',
+        )
+        if (hasPendingRemaining) {
+          const freshSnapshot = this.identitySnapshot()
+          envelope.batch = {
+            ...batch,
+            status: 'pending-approval',
+            revision: finalRevision,
+            items: this.resolveItems(envelope.proof, freshSnapshot),
+            itemDecisions: nextItemDecisions,
+          }
+          envelope.lastApproval = {
+            operationId: request.operationId,
+            revision: finalRevision,
+            decision: structuredClone(decision),
+            created: receipt.created,
+            appliedGeneratedContent,
+          }
+          envelope.partialReceipts = {
+            ...(envelope.partialReceipts ?? {}),
+            [request.operationId]: {
+              decision: structuredClone(decision),
+              created: receipt.created,
+              appliedGeneratedContent,
+            },
+          }
+          this.write(envelope)
+          return { batch: structuredClone(envelope.batch), created: structuredClone(receipt.created), appliedGeneratedContent }
+        }
+        envelope.batch = {
+          ...batch,
+          status: 'approved',
+          revision: finalRevision,
+          approvalOperationId: request.operationId,
+          ...(batch.itemDecisions ? { itemDecisions: nextItemDecisions } : {}),
+        }
+        envelope.decision = structuredClone(decision)
+        envelope.created = receipt.created
+        envelope.appliedGeneratedContent = appliedGeneratedContent
+        this.write(envelope)
+        return { batch: structuredClone(envelope.batch), created: structuredClone(receipt.created), appliedGeneratedContent }
+      }
       envelope.batch = { ...batch, status: 'approved', revision: finalRevision, approvalOperationId: request.operationId }
       envelope.decision = structuredClone(decision); envelope.created = receipt.created; envelope.appliedGeneratedContent = appliedGeneratedContent
       if (batch.source.kind === 'legacy-roster-generation') {
@@ -518,6 +767,296 @@ export class CharacterProposalService {
       }
       this.write(envelope)
       return { batch: structuredClone(envelope.batch), created: structuredClone(receipt.created), appliedGeneratedContent }
+    }).immediate()
+  }
+  resolveFinalizedGroup(request: ResolveFinalizedCharacterGroupRequest): ResolveFinalizedCharacterGroupResult {
+    if (!request || !nonempty(request.operationId) || request.operationId.length > 256
+      || !Number.isSafeInteger(request.expectedRevision)
+      || !Array.isArray(request.items) || request.items.length === 0
+      || !['create', 'map', 'reject'].includes(request.action)) {
+      throw new Error('CHARACTER_APPROVAL_INVALID')
+    }
+    const seenRefs = new Set<string>()
+    for (const ref of request.items) {
+      if (!ref || !nonempty(ref.proposalBatchId) || !nonempty(ref.selectionKey)) throw new Error('CHARACTER_APPROVAL_SELECTION_INVALID')
+      const key = `${ref.proposalBatchId}\u0000${ref.selectionKey}`
+      if (seenRefs.has(key)) throw new Error('CHARACTER_APPROVAL_SELECTION_INVALID')
+      seenRefs.add(key)
+    }
+    return this.db.transaction(() => {
+      if (request.action !== 'reject' && !['ready', 'empty'].includes(CharacterRosterRepository.read(this.db).status)) {
+        throw new Error('CHARACTER_AUTHOR_ROSTER_NOT_READY')
+      }
+      const byBatchId = new Map<string, {
+        envelope: Envelope
+        finalizedContext: FinalizedCharacterContext
+        proposalGeneration: number | undefined
+        selectionKeys: string[]
+      }>()
+      const orderedEntries: Array<{
+        proposalBatchId: string
+        selectionKey: string
+        chapterNumber: number
+        item: CharacterProposalItem
+        envelope: Envelope
+        finalizedContext: FinalizedCharacterContext
+        proposalGeneration: number | undefined
+      }> = []
+
+      for (const ref of request.items) {
+        let entry = byBatchId.get(ref.proposalBatchId)
+        if (!entry) {
+          const { envelope, finalizedContext } = this.readEnvelopeWithContext(ref.proposalBatchId)
+          if (envelope.batch.source.kind !== 'finalized-generation' || !finalizedContext) {
+            throw new Error('CHARACTER_PROPOSAL_NOT_PENDING_FINALIZED')
+          }
+          const proposalGeneration = this.readFinalizedProposalGeneration(envelope.batch.source)
+          if (readFinalizedProposalNotesStatus(this.db, finalizedContext.source.draftId, proposalGeneration).kind === 'stale') {
+            throw new Error('CHARACTER_PROPOSAL_SOURCE_CHANGED')
+          }
+          entry = { envelope, finalizedContext, proposalGeneration, selectionKeys: [] }
+          byBatchId.set(ref.proposalBatchId, entry)
+        }
+        const item = entry.envelope.batch.items.find(candidate => candidate.selectionKey === ref.selectionKey)
+        if (!item) throw new Error('CHARACTER_APPROVAL_SELECTION_INVALID')
+        entry.selectionKeys.push(ref.selectionKey)
+        orderedEntries.push({
+          proposalBatchId: ref.proposalBatchId,
+          selectionKey: ref.selectionKey,
+          chapterNumber: entry.finalizedContext.source.chapterNumber,
+          item,
+          envelope: entry.envelope,
+          finalizedContext: entry.finalizedContext,
+          proposalGeneration: entry.proposalGeneration,
+        })
+      }
+
+      const allReplayMatch = orderedEntries.every(({ envelope, selectionKey }) =>
+        envelope.batch.itemDecisions?.[selectionKey]?.resolvedOperationId === request.operationId,
+      )
+      if (allReplayMatch) {
+        const firstDecision = orderedEntries[0]!.envelope.batch.itemDecisions![orderedEntries[0]!.selectionKey]!
+        const expectedStatus = request.action === 'reject' ? 'rejected' : 'approved'
+        if (firstDecision.status !== expectedStatus) throw new Error('CHARACTER_APPROVAL_NONCE_CONFLICT')
+        return {
+          action: request.action,
+          ...(firstDecision.resolvedCharacterId ? { characterId: firstDecision.resolvedCharacterId } : {}),
+          resolvedCount: orderedEntries.length,
+          appliedStates: 0,
+          revision: this.revision(),
+        }
+      }
+
+      if (this.revision() !== request.expectedRevision) throw new Error('CHARACTER_ID_REVISION_CONFLICT')
+
+      for (const { envelope, selectionKey } of orderedEntries) {
+        if (envelope.batch.status !== 'pending-approval') throw new Error('CHARACTER_PROPOSAL_ALREADY_APPROVED')
+        if (characterProposalItemDecisionStatus(envelope.batch, selectionKey) !== 'pending') {
+          throw new Error('CHARACTER_PROPOSAL_ALREADY_APPROVED')
+        }
+      }
+
+      for (const { envelope } of byBatchId.values()) {
+        const proof = this.sourceProof(envelope.batch.source, true, 1)
+        if (!proof.provenance || !['generated', 'derived'].includes(proof.provenance.kind)) {
+          throw new Error('CHARACTER_PROPOSAL_PROVENANCE_REQUIRED')
+        }
+      }
+
+      orderedEntries.sort((a, b) =>
+        a.chapterNumber - b.chapterNumber
+        || a.proposalBatchId.localeCompare(b.proposalBatchId, 'en-US')
+        || a.selectionKey.localeCompare(b.selectionKey, 'en-US'),
+      )
+
+      const resolvedAt = new Date().toISOString()
+
+      if (request.action === 'reject') {
+        for (const { envelope, selectionKeys } of byBatchId.values()) {
+          const nextItemDecisions: Record<string, CharacterProposalItemDecision> = { ...(envelope.batch.itemDecisions ?? {}) }
+          for (const key of selectionKeys) {
+            nextItemDecisions[key] = { status: 'rejected', resolvedAt, resolvedOperationId: request.operationId }
+          }
+          const hasPendingRemaining = envelope.batch.items.some(item =>
+            (nextItemDecisions[item.selectionKey]?.status ?? 'pending') === 'pending',
+          )
+          if (hasPendingRemaining) {
+            envelope.batch = { ...envelope.batch, itemDecisions: nextItemDecisions }
+          } else if (envelope.lastApproval) {
+            envelope.batch = {
+              ...envelope.batch,
+              status: 'approved',
+              revision: envelope.lastApproval.revision,
+              approvalOperationId: envelope.lastApproval.operationId,
+              itemDecisions: nextItemDecisions,
+            }
+            envelope.decision = envelope.lastApproval.decision
+            envelope.created = envelope.lastApproval.created
+            envelope.appliedGeneratedContent = envelope.lastApproval.appliedGeneratedContent
+          } else {
+            envelope.batch = { ...envelope.batch, status: 'cancelled', itemDecisions: nextItemDecisions }
+          }
+          this.write(envelope)
+        }
+        return { action: 'reject' as const, resolvedCount: orderedEntries.length, appliedStates: 0, revision: this.revision() }
+      }
+
+      const earliest = orderedEntries[0]!
+      const primaryProvenance = earliest.envelope.proof.provenance
+      if (!primaryProvenance || !['generated', 'derived'].includes(primaryProvenance.kind)) {
+        throw new Error('CHARACTER_PROPOSAL_PROVENANCE_REQUIRED')
+      }
+      const identityRequest: CharacterIdentityCommitRequest = {
+        approval: {
+          operationId: request.operationId,
+          expectedRevision: request.expectedRevision,
+          source: primaryProvenance,
+          action: 'adopt-import',
+        },
+        changes: [],
+        creations: [],
+        retireIds: [],
+        relationships: [],
+        resolutions: [],
+      }
+
+      if (request.action === 'create') {
+        if (!request.fields || typeof request.fields !== 'object' || !nonempty(request.fields.name)) {
+          throw new Error('CHARACTER_FIELDS_INVALID')
+        }
+        const cleanFields: CharacterStaticFields = { name: request.fields.name.trim() }
+        for (const key of mutableStaticFields) {
+          const value = request.fields[key]
+          if (value === undefined || value === '') continue
+          if (typeof value !== 'string') throw new Error('CHARACTER_FIELDS_INVALID')
+          const trimmed = value.trim()
+          if (!trimmed) continue
+          if (key === 'role') {
+            if (!CHARACTER_ROLES.includes(trimmed as typeof CHARACTER_ROLES[number])) throw new Error('CHARACTER_FIELDS_INVALID')
+            cleanFields.role = trimmed as CharacterStaticFields['role']
+          } else {
+            cleanFields[key] = trimmed
+          }
+        }
+        identityRequest.creations.push({ selectionKey: 'group:create', fields: cleanFields })
+      } else {
+        const existing = this.identitySnapshot().characters.find(c => c.characterId === request.characterId && !c.retired)
+        if (!existing) throw new Error('CHARACTER_ID_UNKNOWN')
+        const fillEmpty: Partial<CharacterStaticFields> = {}
+        if (request.fields) {
+          for (const key of mutableStaticFields) {
+            const value = request.fields[key]
+            if (value === undefined || value === '') continue
+            if (typeof value !== 'string') throw new Error('CHARACTER_FIELDS_INVALID')
+            const trimmed = value.trim()
+            if (!trimmed) continue
+            if (key === 'role' && !CHARACTER_ROLES.includes(trimmed as typeof CHARACTER_ROLES[number])) {
+              throw new Error('CHARACTER_FIELDS_INVALID')
+            }
+            const currentValue = existing.fields[key] ?? ''
+            if (!currentValue.trim()) {
+              if (key === 'role') fillEmpty.role = trimmed as CharacterStaticFields['role']
+              else fillEmpty[key] = trimmed
+            }
+          }
+        }
+        const aliasSource = request.addAlias ? (request.aliasName ?? earliest.item.fields.name).trim() : ''
+        const aliases = aliasSource ? (normalizeCharacterAliases([aliasSource], existing.fields.name) ?? []) : []
+        if (Object.keys(fillEmpty).length > 0 || aliases.length > 0) {
+          identityRequest.changes.push({
+            characterId: request.characterId,
+            fields: fillEmpty,
+            ...(aliases.length ? { aliases } : {}),
+          })
+        }
+      }
+
+      const frozenRequest = JSON.stringify(identityRequest)
+      const receipt = commitCharacterIdentities(this.db, identityRequest, candidate => JSON.stringify(candidate) === frozenRequest)
+      const targetCharacterId = request.action === 'create' ? receipt.created[0]!.characterId : request.characterId
+
+      const chapterReplays: FinalizedProposalChapterReplayEntry[] = []
+      for (const { envelope, finalizedContext, proposalGeneration, selectionKeys } of byBatchId.values()) {
+        const keySet = new Set(selectionKeys)
+        const selectedItems = envelope.batch.items.filter(item => keySet.has(item.selectionKey))
+        chapterReplays.push({
+          context: finalizedContext,
+          proposalGeneration,
+          items: selectedItems,
+          selections: selectedItems.map(item => ({ selectionKey: item.selectionKey, action: 'map' as const, characterId: targetCharacterId })),
+          created: [],
+        })
+      }
+
+      const stateResult = applyFinalizedProposalCharacterStatesAcrossChapters(this.db, {
+        projectId: this.projectId,
+        originProjectId: this.transferOrigin(),
+        operationId: request.operationId,
+        chapters: chapterReplays,
+      })
+
+      refreshCharacterIdentityProjection(this.db)
+      const freshSnapshot = this.identitySnapshot()
+
+      for (const { envelope, selectionKeys } of byBatchId.values()) {
+        const nextItemDecisions: Record<string, CharacterProposalItemDecision> = { ...(envelope.batch.itemDecisions ?? {}) }
+        for (const key of selectionKeys) {
+          nextItemDecisions[key] = {
+            status: 'approved',
+            resolvedCharacterId: targetCharacterId,
+            resolvedAt,
+            resolvedOperationId: request.operationId,
+          }
+        }
+        const syntheticDecision: ApproveCharacterProposalRequest = {
+          proposalBatchId: envelope.batch.proposalBatchId,
+          expectedRevision: request.expectedRevision,
+          operationId: request.operationId,
+          selections: selectionKeys.map(selectionKey => ({ selectionKey, action: 'map' as const, characterId: targetCharacterId })),
+        }
+        const createdList = request.action === 'create'
+          ? [{ selectionKey: selectionKeys[0]!, characterId: targetCharacterId }]
+          : []
+        const hasPendingRemaining = envelope.batch.items.some(item =>
+          (nextItemDecisions[item.selectionKey]?.status ?? 'pending') === 'pending',
+        )
+        if (hasPendingRemaining) {
+          envelope.batch = {
+            ...envelope.batch,
+            status: 'pending-approval',
+            revision: receipt.revision,
+            items: this.resolveItems(envelope.proof, freshSnapshot),
+            itemDecisions: nextItemDecisions,
+          }
+          envelope.lastApproval = {
+            operationId: request.operationId,
+            revision: receipt.revision,
+            decision: syntheticDecision,
+            created: createdList,
+            appliedGeneratedContent: true,
+          }
+        } else {
+          envelope.batch = {
+            ...envelope.batch,
+            status: 'approved',
+            revision: receipt.revision,
+            approvalOperationId: request.operationId,
+            itemDecisions: nextItemDecisions,
+          }
+          envelope.decision = syntheticDecision
+          envelope.created = createdList
+          envelope.appliedGeneratedContent = true
+        }
+        this.write(envelope)
+      }
+
+      return {
+        action: request.action,
+        characterId: targetCharacterId,
+        resolvedCount: orderedEntries.length,
+        appliedStates: stateResult.applied,
+        revision: receipt.revision,
+      }
     }).immediate()
   }
   identitySnapshot(): CharacterIdentitySnapshot {
@@ -581,6 +1120,7 @@ export function listPendingFinalizedProposalNamesByChapter(
       unresolvedByChapter.set(authoritative.chapterNumber, names)
     }
     for (const item of envelope.batch.items ?? []) {
+      if (characterProposalItemDecisionStatus(envelope.batch, item.selectionKey) !== 'pending') continue
       const name = typeof item.fields?.name === 'string' ? item.fields.name.trim() : ''
       if (name) names.add(name)
     }

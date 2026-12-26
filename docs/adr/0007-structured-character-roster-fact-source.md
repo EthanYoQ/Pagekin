@@ -196,6 +196,7 @@
 - 提议来源与持久封装使用同一 JSON 表示，可选字段的省略方式也要一致。（原文：The source and durable envelope share one JSON representation, including omitted optional fields.）
 - 提出它的蓝图或生成来源变了，接受必然失败；这里抛错就不列出。
 - 定稿里的历史显示名不能授权覆盖作者后来改过的角色名。（原文：A finalized occurrence carries a historical display label, not permission to rename an existing identity.）
+- 2026-12-26 按 #1471 修订：`finalized-generation` 批次在 `CharacterProposalBatch.itemDecisions` 中跟踪单条提议决策状态，支持跨批次按规范名聚合（`listPendingFinalizedGroups` / `resolveFinalizedGroup`）新建合并、归入已有角色并可选经 `commitCharacterIdentities` 写入次级别名及 `fill-empty` 轻量静态初稿、拆分为逐章处理及单项忽略，绝不误关闭同批其他待确认人物，亦不改变 `character_identity_proposals` 表列或旧库 `proof` 哈希。
 - `findCharacterProposalEvidence`：提议证据必须精确匹配持久来源，不能用最近的同名角色或提议替代。（原文：Find an exact durable source, never a latest-name or latest-proposal fallback.）
 
 ### `electron/services/character-roster-author.ts`

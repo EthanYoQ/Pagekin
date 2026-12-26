@@ -110,6 +110,8 @@ const RULES: Rules = {
         && (result.appliedGeneratedContent ?? request.selections.some(selection => selection.action !== 'keep-unresolved'))
         ? [WORK_CHANGED, reaching('architecture_generated')]
         : [WORK_CHANGED],
+  'character-proposal:resolve-finalized-group': (_args, result) =>
+    result && result.action !== 'reject' ? [WORK_CHANGED] : [],
   'db:blueprint-commit-range': ([request], result) =>
     !result.success ? []
       : request.generationRunHandle

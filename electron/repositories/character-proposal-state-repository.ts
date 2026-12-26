@@ -1,18 +1,27 @@
 import type BetterSqlite3 from 'better-sqlite3'
+import { isDeathState, writesCausedDeath } from '../../src/shared/character-death-state'
 import type { CharacterProposalDecision, CharacterProposalItem } from '../../src/shared/character-proposal'
 import { extractFinalizedProposalStateForApproval, extractImportProposalCurrentState } from '../../src/shared/character-proposal-state'
 import { CHARACTER_STATE_TEXT_FIELDS, type CharacterStateTextField } from '../../src/shared/character-roster'
-import { latestNodesBefore } from '../../src/shared/character-continuity'
+import { latestNodesBefore, type CharacterStateNode } from '../../src/shared/character-continuity'
 import type { DerivedSourceOrder } from '../../src/shared/character-identity'
 import type { FinalizedCharacterContext, FinalizedCharacterEvidence, FinalizedCharacterStateCandidate } from '../../src/shared/finalized-continuity'
 import { currentCharacterProjection } from '../services/current-character-projection'
-import { CHARACTER_STATE_COLUMNS, readCharacterStateNodes, updateCharacterStateMeta, writeCharacterStateField } from './character-continuity-repository'
+import {
+  CHARACTER_STATE_COLUMNS,
+  appendAdoptedCharacterStateNode,
+  appendDerivedCharacterStateNode,
+  readCharacterStateNodes,
+  updateCharacterStateMeta,
+  writeCharacterStateField,
+} from './character-continuity-repository'
 import { filterCurrentContinuityNodes } from './derived-continuity-trust'
 import {
   activeCharacterRow,
   buildFinalizedCharacterStateCandidate,
   evaluateFinalizedFieldPatch,
   hasUniqueFrozenDisplayName,
+  isAuthoritativeSource,
   parseStoredCharacterStateProvenance,
   readFinalizedProposalNotesStatus,
   readFrozenCharacterSnapshot,
@@ -151,6 +160,72 @@ export interface ApplyFinalizedProposalStatesInput {
   created: readonly CreatedSelection[]
 }
 
+function hasRecordedChapterStateNode(
+  nodes: readonly CharacterStateNode[],
+  field: CharacterStateTextField,
+  chapterNumber: number,
+  finalizationId: string,
+  value: string,
+): boolean {
+  return nodes.some(node =>
+    node.aspect === field
+    && node.effectiveChapter === chapterNumber
+    && (
+      (node.provenance.kind === 'derived' && node.provenance.source.finalizationId === finalizationId && node.value === value)
+      || (node.provenance.kind === 'adopted' && node.provenance.source?.finalizationId === finalizationId && node.value === value)
+    ),
+  )
+}
+
+function canBackfillHistoricalTimelineNode(
+  db: BetterSqlite3.Database,
+  input: {
+    field: CharacterStateTextField
+    value: string
+    characterName: string
+    chapterNumber: number
+    actual: ReturnType<typeof stateSnapshot>
+    nodes: readonly CharacterStateNode[]
+    chapterStart: readonly CharacterStateNode[]
+  },
+): boolean {
+  const { field, value, characterName, chapterNumber, actual, nodes, chapterStart } = input
+  if (!value.trim()) return false
+  const fieldNodes = nodes.filter(node => node.aspect === field)
+  const hasSameChapterAuthor = fieldNodes.some(node =>
+    (node.provenance.kind === 'author' || node.provenance.kind === 'adopted'
+      || (node.provenance.kind === 'legacy' && node.provenance.authorChapter !== undefined))
+    && node.effectiveChapter === chapterNumber,
+  )
+  if (hasSameChapterAuthor) return false
+  const hasUnknownChapterLegacy = (actual.provenance.kind === 'legacy' && actual.value !== '')
+    || (chapterStart.some(node => node.aspect === field && node.provenance.kind === 'legacy'
+      && node.provenance.authorChapter === undefined && node.value !== ''))
+  if (hasUnknownChapterLegacy) return false
+  const before = chapterStart.find(node => node.aspect === field)
+  const authorBefore = before !== undefined && before.provenance.kind !== 'derived'
+  const guardedDeath = field === 'physicalState'
+    && before !== undefined
+    && (authorBefore || fieldNodes.some(node =>
+      (node.provenance.kind === 'author' || node.provenance.kind === 'adopted') && node.effectiveChapter <= chapterNumber,
+    ))
+    && (isDeathState(before.value, before.subjectName) || (authorBefore && writesCausedDeath(before.value, before.subjectName)))
+  if (guardedDeath && !isDeathState(value, characterName)) return false
+  const hasStrictlyLaterAuthor = (actual.provenance.kind === 'author' && actual.provenance.chapterNumber > chapterNumber)
+    || fieldNodes.some(node =>
+      (node.provenance.kind === 'author' || node.provenance.kind === 'adopted') && node.effectiveChapter > chapterNumber,
+    )
+  const hasStrictlyLaterDerived = (actual.provenance.kind === 'derived'
+    && actual.provenance.source.chapterNumber > chapterNumber
+    && isAuthoritativeSource(db, actual.provenance.source))
+    || fieldNodes.some(node =>
+      node.provenance.kind === 'derived'
+      && node.effectiveChapter > chapterNumber
+      && isAuthoritativeSource(db, node.provenance.source),
+    )
+  return hasStrictlyLaterAuthor || hasStrictlyLaterDerived
+}
+
 export function applyFinalizedProposalCharacterStates(
   db: BetterSqlite3.Database,
   input: ApplyFinalizedProposalStatesInput,
@@ -214,9 +289,48 @@ export function applyFinalizedProposalCharacterStates(
         chapterStart,
       })
       if (outcome.kind === 'field-conflict') throw new Error('FINALIZED_CHARACTER_FIELD_CONFLICT')
-      if (outcome.kind === 'unchanged' || outcome.kind === 'source-conflict') { skipped++; continue }
-      if (outcome.kind === 'candidate') {
-        if (uniqueFrozenCharacter) {
+      if (outcome.kind === 'source-conflict') { skipped++; continue }
+      if (outcome.kind === 'unchanged' || outcome.kind === 'candidate') {
+        const shouldBackfill = canBackfillHistoricalTimelineNode(db, {
+          field,
+          value: entry.value,
+          characterName,
+          chapterNumber: source.chapterNumber,
+          actual,
+          nodes,
+          chapterStart,
+        })
+        if (shouldBackfill) {
+          if (!hasRecordedChapterStateNode(nodes, field, source.chapterNumber, source.finalizationId, entry.value)) {
+            if (notesRow) {
+              appendDerivedCharacterStateNode(db, {
+                characterId,
+                characterName,
+                field,
+                value: entry.value,
+                source,
+                quote: entry.evidence,
+                projectionGeneration: notesRow.projectionGeneration,
+                refreshToken: `proposal:${operationId}`,
+              })
+            } else {
+              appendAdoptedCharacterStateNode(db, {
+                characterId,
+                characterName,
+                field,
+                value: entry.value,
+                operationId,
+                source,
+                quote: entry.evidence,
+              })
+            }
+            applied++
+          } else {
+            skipped++
+          }
+          continue
+        }
+        if (outcome.kind === 'candidate' && uniqueFrozenCharacter) {
           candidates.push(buildFinalizedCharacterStateCandidate({
             source,
             characterId,
@@ -258,7 +372,7 @@ export function applyFinalizedProposalCharacterStates(
           characterName,
           field,
           value: entry.value,
-          origin: { kind: 'adopted', operationId, source, quote: entry.evidence },
+          origin: { kind: 'adopted', operationId, source, quote: entry.evidence, preserveChapter: true },
         })
         provenance[field] = {
           kind: 'author',
@@ -281,6 +395,49 @@ export function applyFinalizedProposalCharacterStates(
       source,
       candidates,
     }, db)
+  }
+  return { applied, skipped }
+}
+
+export interface FinalizedProposalChapterReplayEntry {
+  context: FinalizedCharacterContext
+  proposalGeneration?: number
+  items: readonly CharacterProposalItem[]
+  selections: readonly CharacterProposalDecision[]
+  created: readonly CreatedSelection[]
+}
+
+export interface ApplyFinalizedProposalStatesAcrossChaptersInput {
+  projectId: string
+  originProjectId?: string
+  operationId: string
+  chapters: readonly FinalizedProposalChapterReplayEntry[]
+}
+
+export function applyFinalizedProposalCharacterStatesAcrossChapters(
+  db: BetterSqlite3.Database,
+  input: ApplyFinalizedProposalStatesAcrossChaptersInput,
+): { applied: number; skipped: number } {
+  if (!db.inTransaction) throw new Error('FINALIZED_CHARACTER_TRANSACTION_REQUIRED')
+  const sorted = [...input.chapters].sort((a, b) =>
+    a.context.source.chapterNumber - b.context.source.chapterNumber
+    || a.context.source.finalizationId.localeCompare(b.context.source.finalizationId, 'en-US'),
+  )
+  let applied = 0
+  let skipped = 0
+  for (const entry of sorted) {
+    const receipt = applyFinalizedProposalCharacterStates(db, {
+      projectId: input.projectId,
+      originProjectId: input.originProjectId,
+      operationId: input.operationId,
+      context: entry.context,
+      proposalGeneration: entry.proposalGeneration,
+      items: entry.items,
+      selections: entry.selections,
+      created: entry.created,
+    })
+    applied += receipt.applied
+    skipped += receipt.skipped
   }
   return { applied, skipped }
 }
