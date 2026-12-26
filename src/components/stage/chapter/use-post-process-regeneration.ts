@@ -11,7 +11,7 @@ import { captureProjectSession, isProjectSessionCurrent } from '../../project-se
 
 export type StepRefreshOverlay =
   | { state: 'running'; runId?: string; cancelling?: boolean }
-  | { state: 'failed'; failureCode: string | null; retryRunId: string }
+  | { state: 'failed'; failureCode: string | null; retryRunId?: string }
   | { state: 'cancelled'; retryRunId: string }
 
 type RecoveriesByStep = Partial<Record<RegenerableFinalizationStepKey, FinalizationGenerationRecovery | null>>
@@ -134,7 +134,7 @@ export function usePostProcessRegenerationState(options: {
         result[stepKey] = {
           state: 'failed',
           failureCode: latestRefresh.failureCode,
-          retryRunId: latestRefresh.view.handle.runId,
+          ...(latestRefresh.failureCode !== null ? { retryRunId: latestRefresh.view.handle.runId } : {}),
         }
       }
     }

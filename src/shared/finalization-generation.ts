@@ -48,7 +48,7 @@ export function canRegenerateFinalizationStep(
   stepOk: boolean | undefined,
 ): boolean {
   if (recovery === undefined) return false
-  if (recovery === null || (recovery.context.refreshMode === true && !recovery.effect)) {
+  if (recovery === null || (recovery.context.refreshMode === true && !recovery.effect && recovery.latestRefresh !== undefined)) {
     return Boolean(stepOk)
   }
   return Boolean(recovery.effect)

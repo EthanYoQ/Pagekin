@@ -494,4 +494,72 @@ describe('已定稿章节单步重新生成菜单与叠加态展示', () => {
       SESSION,
     ))
   })
+
+  it('已完成待提交的刷新失败态（failureCode === null）点击重试不携带 retryRunId，交由主进程直接复用已完成候选', async () => {
+    const finalized = backend.addDraft({ status: 'finalized', chapterNumber: 3 })
+    backend.state.postProcess = {
+      steps: [
+        { stepKey: 'kb_import', label: '导入知识库', ok: true },
+        { stepKey: 'chapter_notes', label: '章节剧情要点', ok: true },
+        { stepKey: 'character_cards', label: '角色状态更新', ok: true },
+      ],
+    }
+    const source = {
+      draftId: finalized.id,
+      finalizationId: `finalization-${finalized.id}`,
+      chapterNumber: 3,
+      contentHash: 'c'.repeat(64),
+    }
+    const notesSlot: FinalizationGenerationSlot = { source, stepKey: 'chapter_notes' }
+    const baseContext = {
+      slot: notesSlot,
+      identity: {} as never,
+      chapterTitle: BLUEPRINT.title,
+      chapterEntities: [],
+      writingLanguage: 'zh-CN' as const,
+      template: {} as never,
+      notesBaseline: { blueprint: { exists: true, notes: '' }, continuityHash: 'd'.repeat(64) },
+    }
+    backend.state.finalizationRecoveries.set('chapter_notes', {
+      attemptCount: 1,
+      view: {
+        handle: { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'root-base', runId: 'base-notes' },
+        status: 'completed',
+        operation: 'finalized-chapter-notes',
+        nonReplayable: true,
+        ledger: {} as never,
+        artifacts: [],
+      },
+      modelId: 'glm',
+      context: baseContext,
+      sourceStatus: 'current',
+      effect: { success: true, stepKey: 'chapter_notes', chapterNotes: '已有要点', factCount: 1, blueprintUpdated: true },
+      latestRefresh: {
+        attemptCount: 1,
+        view: {
+          handle: { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'root-refresh-commit', runId: 'completed-uncommitted-notes-run' },
+          status: 'completed',
+          operation: 'finalized-chapter-notes',
+          nonReplayable: true,
+          ledger: {} as never,
+          artifacts: [],
+        },
+        modelId: 'glm',
+        context: { ...baseContext, refreshMode: true },
+        sourceStatus: 'current',
+        state: 'failed',
+        failureCode: null,
+      },
+    })
+
+    await mount()
+    await openDraft(finalized.id)
+
+    await expect.element(page.getByText('重新生成未完成，已保留原有结果。')).toBeVisible()
+    await act(async () => page.getByRole('button', { name: '重试' }).click())
+    await vi.waitFor(() => expect(workflows.createRegeneratePostProcessWorkflow).toHaveBeenCalledTimes(1))
+    const callArg = workflows.createRegeneratePostProcessWorkflow.mock.calls[0]?.[0] as Record<string, unknown>
+    expect(callArg).toMatchObject({ chapterNumber: 3, stepKey: 'chapter_notes' })
+    expect(callArg.retryRunId).toBeUndefined()
+  })
 })

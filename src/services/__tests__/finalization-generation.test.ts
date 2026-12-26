@@ -177,3 +177,45 @@ it.each([[0, '新模型'], [1, '原模型']])('恢复的运行发过 %s 次请�
  await expect(runFinalizationGeneration(setup(invoke))).resolves.toEqual(effect)
  expect(begin).toHaveBeenCalledWith({ slot, modelId })
 })
+it('刷新候选已完成但提交中断（failureCode 为 null）时，不自动派生 retryRunId，直接复用已有候选零次重发提交', async () => {
+ const refreshHandle = { ...handle, rootActionId: '刷新根', runId: '已完成待提交刷新' }
+ const refreshView = { ...view, handle: refreshHandle, artifacts: [{ ...candidate, ...refreshHandle }] }
+ const refreshContext = { slot, refreshMode: true as const }
+ const begin = vi.fn()
+ const invoke = vi.fn(async (channel: string, request: unknown) => {
+  if (channel === 'finalization-generation:read') {
+   return {
+    ...stored,
+    effect,
+    latestRefresh: {
+     attemptCount: 1,
+     view: refreshView,
+     modelId: '新模型',
+     context: refreshContext,
+     sourceStatus: 'current',
+     state: 'failed',
+     failureCode: null,
+    },
+   }
+  }
+  if (channel === 'finalization-generation:begin') {
+   begin(request)
+   return { attemptCount: 1, view: refreshView, modelId: '新模型', context: refreshContext, sourceStatus: 'current' }
+  }
+  if (channel === 'finalization-generation:commit') {
+   expect(request).toEqual({
+    handle: refreshHandle,
+    artifact: { artifactId: candidate.artifactId, revision: candidate.revision, textHash: candidate.textHash },
+   })
+   return effect
+  }
+  throw new Error(`unexpected channel: ${channel}`)
+ })
+ await expect(runFinalizationGeneration({ ...setup(invoke), refreshMode: true })).resolves.toEqual(effect)
+ expect(begin).toHaveBeenCalledWith({ slot, modelId: '新模型', refreshMode: true })
+ expect(invoke.mock.calls.map(([channel]) => channel)).toEqual([
+  'finalization-generation:read',
+  'finalization-generation:begin',
+  'finalization-generation:commit',
+ ])
+})

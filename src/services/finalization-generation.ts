@@ -52,7 +52,10 @@ export async function runFinalizationGeneration(options: {
     if (!options.refreshMode && existing?.effect) return existing.effect
     if (options.cancelled()) throw new Error('GENERATION_WORKFLOW_CANCELLED')
     const retryRunId = options.retryRunId ?? (
-      options.refreshMode && existing?.latestRefresh && existing.latestRefresh.state !== 'running'
+      options.refreshMode
+      && existing?.latestRefresh
+      && existing.latestRefresh.state !== 'running'
+      && !(existing.latestRefresh.state === 'failed' && existing.latestRefresh.failureCode === null)
         ? existing.latestRefresh.view.handle.runId
         : undefined
     )

@@ -107,6 +107,7 @@ export interface FinalizationRefreshAttemptHelpers {
   attemptCount: (runId: string) => number
   latestReceipt: (run: DurableGenerationRun) => GenerationExecutionReceipt | undefined
   finishedResultCurrent: (run: DurableGenerationRun) => boolean
+  finalizationPromptOutdated: (run: DurableGenerationRun) => boolean
   pendingRunIds: () => readonly string[]
 }
 
@@ -169,9 +170,11 @@ export class FinalizationGeneration {
       }
       latest = run
       if (!isRefresh) latestNonRefresh = run
-      if (this.effectInForce(run)) latestInForce = run
+      const inForce = this.effectInForce(run)
+      if (inForce) latestInForce = run
+      else if (this.sealedEffect(run)) latestInForce = undefined
     }
-    const latestPendingRefresh = latest && readFinalizationGenerationContext(latest).refreshMode === true && !this.effectInForce(latest)
+    const latestPendingRefresh = latest && readFinalizationGenerationContext(latest).refreshMode === true && !this.sealedEffect(latest)
       ? latest
       : undefined
     return { latest, latestInForce, latestNonRefresh, latestPendingRefresh }
@@ -268,6 +271,7 @@ export class FinalizationGeneration {
       }
     }
     if (!failureCode && !current) failureCode = 'GENERATION_SOURCE_CHANGED'
+    if (!failureCode && helpers.finalizationPromptOutdated(run)) failureCode = 'GENERATION_SOURCE_CHANGED'
     if (!failureCode && attemptCount === 0) failureCode = POST_PROCESS_INTERRUPTED
     return { ...snapshot, state: 'failed', failureCode }
   }
@@ -287,9 +291,10 @@ export class FinalizationGeneration {
     const slotState = this.inspect(slot)
     const prior = slotState.latest
     const priorIsRefresh = prior ? readFinalizationGenerationContext(prior).refreshMode === true : false
+    const priorIsUnsealedRefresh = prior !== undefined && priorIsRefresh && !this.sealedEffect(prior)
     const explicitRetry = prior !== undefined && request.retryRunId === prior.runId
-    if (request.refreshMode === false && explicitRetry && priorIsRefresh) throw new Error('GENERATION_FINALIZATION_SLOT_INVALID')
-    const refreshMode = request.refreshMode === true || (explicitRetry && priorIsRefresh)
+    if (request.refreshMode === false && explicitRetry && priorIsUnsealedRefresh) throw new Error('GENERATION_FINALIZATION_SLOT_INVALID')
+    const refreshMode = request.refreshMode === true || (request.refreshMode !== false && explicitRetry && priorIsUnsealedRefresh)
     const siblingState = this.inspect({ source: slot.source, stepKey: slot.stepKey === 'chapter_notes' ? 'character_cards' : 'chapter_notes' })
     const sibling = siblingState.latestInForce ?? siblingState.latestNonRefresh
 
@@ -324,8 +329,6 @@ export class FinalizationGeneration {
         if (!explicitRetry) {
           const priorBudget = this.runs.budget(prior.rootActionId)
           const priorBlocked = Boolean(priorBudget.blockedCode)
-            || rootBudgetExhausted(priorBudget.policy, priorBudget.attempts, priorBudget.activeElapsedMs)
-          const unsentModelRemoved = helpers.attemptCount(prior.runId) === 0 && helpers.modelRemoved(prior)
           const priorCurrent = ignoreFailureSync(
             `Failed to check finalization refresh candidate reuse for run ${prior.runId}, opening a fresh run`,
             () => helpers.finishedResultCurrent(prior),
@@ -336,8 +339,8 @@ export class FinalizationGeneration {
             && !this.retryable(prior)
             && !helpers.finalizationPromptOutdated(prior)
             && priorCurrent
-            && !unsentModelRemoved
-            && (helpers.attemptCount(prior.runId) === 0 || !helpers.finalizationRetriesWithNewRun(prior))
+            && helpers.attemptCount(prior.runId) > 0
+            && !helpers.finalizationRetriesWithNewRun(prior)
           if (hasCommittableCandidate && helpers.modelIdOf(prior) === request.modelId) {
             return { kind: 'reuse', run: prior }
           }
@@ -363,7 +366,7 @@ export class FinalizationGeneration {
     if (nonRefreshPrior && !authorRetry && !this.retryable(nonRefreshPrior) && !unsentModelRemoved) {
       return { kind: 'reuse', run: nonRefreshPrior }
     }
-    const predecessor = nonRefreshPrior ?? slotState.latestNonRefresh ?? sibling
+    const predecessor = nonRefreshPrior ?? slotState.latestNonRefresh ?? siblingState.latestNonRefresh
     const modelReplaced = request.parentRootActionId === undefined && Boolean(predecessor) && helpers.replaceableModelRemoved(predecessor!)
     let parentRootActionId = predecessor && this.runs.budget(predecessor.rootActionId).root.status !== 'cancelled' ? predecessor.rootActionId : undefined
     let selectedModelId = predecessor && !explicitRetry && !modelReplaced ? helpers.modelIdOf(predecessor) : request.modelId
