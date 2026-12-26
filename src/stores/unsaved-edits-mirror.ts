@@ -230,10 +230,7 @@ async function flushProjectForNormalMode(projectId: string): Promise<boolean> {
     const version = projectVersions.get(projectId) ?? 0
     const ok = await writeProjectEdits(projectId, null)
     if (!ok) return false
-    if ((projectVersions.get(projectId) ?? 0) !== version || hasClaimedPathForProjectId(projectId)) {
-      unsettledDeleteIds.delete(projectId)
-      return true
-    }
+    if ((projectVersions.get(projectId) ?? 0) !== version || hasClaimedPathForProjectId(projectId)) return true
     return finishUnsettledDelete(projectId, version)
   }
   const retryRelease = unsettledReleaseIds.has(projectId) && !hasClaimedPathForProjectId(projectId)
@@ -257,10 +254,7 @@ async function flushProjectForDiscardMode(projectId: string): Promise<boolean> {
     const version = projectVersions.get(projectId) ?? 0
     const ok = await writeProjectEdits(projectId, null)
     if (!ok) return false
-    if ((projectVersions.get(projectId) ?? 0) !== version || hasClaimedPathForProjectId(projectId)) {
-      unsettledDeleteIds.delete(projectId)
-      return true
-    }
+    if ((projectVersions.get(projectId) ?? 0) !== version || hasClaimedPathForProjectId(projectId)) return true
     return finishUnsettledDelete(projectId, version)
   }
   const retryRelease = unsettledReleaseIds.has(projectId) && !hasClaimedPathForProjectId(projectId)
@@ -397,12 +391,11 @@ export function releaseUnsavedEditsProject(session: ProjectSessionContext): Prom
   unsettledReleaseIds.add(projectId)
   const releasing = writeProject(projectId).then(async (ok) => {
     if (!ok) return false
-    if ((projectVersions.get(projectId) ?? 0) !== version || hasClaimedPathForProjectId(projectId)) {
-      unsettledReleaseIds.delete(projectId)
-      return true
-    }
-    if (unsettledDeleteIds.has(projectId)) {
-      unsettledReleaseIds.delete(projectId)
+    if (
+      (projectVersions.get(projectId) ?? 0) !== version
+      || hasClaimedPathForProjectId(projectId)
+      || unsettledDeleteIds.has(projectId)
+    ) {
       return true
     }
     return finishUnsettledRelease(projectId, version)
@@ -442,10 +435,7 @@ export function discardDeletedUnsavedEditsProject(session: ProjectSessionContext
   unsettledDeleteIds.add(projectId)
   const discarding = writeProjectEdits(projectId, null).then(async (ok) => {
     if (!ok) return false
-    if ((projectVersions.get(projectId) ?? 0) !== version || hasClaimedPathForProjectId(projectId)) {
-      unsettledDeleteIds.delete(projectId)
-      return true
-    }
+    if ((projectVersions.get(projectId) ?? 0) !== version || hasClaimedPathForProjectId(projectId)) return true
     return finishUnsettledDelete(projectId, version)
   }).finally(() => {
     if (pendingReleases.get(projectId) === discarding) pendingReleases.delete(projectId)

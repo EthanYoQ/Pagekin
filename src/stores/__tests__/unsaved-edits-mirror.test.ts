@@ -44,8 +44,8 @@ beforeEach(() => {
   vi.useFakeTimers()
   stored = {}
   invoke.mockReset()
-  invoke.mockImplementation(async (_channel: string, projectId: string, edits: UnsavedEdits | null) => {
-    stored[projectId] = edits
+  invoke.mockImplementation(async (channel: string, projectId: string, edits: UnsavedEdits | null) => {
+    if (channel === 'unsaved-edits:write') stored[projectId] = edits
     return { success: true }
   })
   useProjectStore.setState({ currentProject: null })
@@ -723,5 +723,128 @@ describe('未保存内容随编辑写到本机', () => {
     expect(hasPendingChapterAnnotations()).toBe(false)
     expect(hasSurvivingCleanChapterAnnotationsOnDiscard()).toBe(false)
     expect(getRetainedChapterAnnotationsForReopen(BOOK)).toEqual([])
+  })
+
+  it('旧释放写盘在途期间同 projectId 重新接管并再次释放失败，旧回调晚到不会取消新释放重试', async () => {
+    const annA = { id: 'ann-race-a', from: 0, to: 2, selectedText: '原文', instruction: '旧会话批注' }
+    const annC = { id: 'ann-race-c', from: 0, to: 2, selectedText: '原文', instruction: '新会话批注' }
+
+    await claim(BOOK)
+    openDraft(BOOK, 3)
+    useChapterEphemeralDraftStore.getState().syncSession(BOOK)
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      makeChapterDraftEphemeralTarget(BOOK, 3, 3)!,
+      [annA],
+      '原文',
+      '原文',
+    )
+
+    let resolveFirstRelease!: (value: { success: boolean }) => void
+    invoke.mockImplementationOnce((_channel, projectId: string, edits: UnsavedEdits | null) => new Promise(resolve => {
+      resolveFirstRelease = (value) => {
+        if (value.success) stored[projectId] = edits
+        resolve(value)
+      }
+    }))
+
+    const firstRelease = releaseUnsavedEditsProject(BOOK)
+    useChapterEphemeralDraftStore.getState().syncSession(null)
+
+    openDraft(COPY, 3)
+    useChapterEphemeralDraftStore.getState().syncSession(COPY)
+    const copyTarget = makeChapterDraftEphemeralTarget(COPY, 3, 3)!
+    await claim(COPY)
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(copyTarget, [annC], '原文', '原文')
+
+    invoke.mockImplementationOnce(async () => ({ success: false }))
+    await expect(releaseUnsavedEditsProject(COPY)).resolves.toBe(false)
+    useChapterEphemeralDraftStore.getState().syncSession(null)
+
+    resolveFirstRelease({ success: true })
+    await expect(firstRelease).resolves.toBe(true)
+
+    expect(hasPendingChapterAnnotations()).toBe(true)
+    expect(invoke).not.toHaveBeenCalledWith('unsaved-edits:release', BOOK.projectId)
+
+    const callsBeforeRetry = invoke.mock.calls.length
+    await expect(flushUnsavedEdits()).resolves.toBe(true)
+    expect(invoke.mock.calls.slice(callsBeforeRetry)).toEqual([
+      ['unsaved-edits:write', BOOK.projectId, {
+        version: 1,
+        tabs: [],
+        ledgers: [],
+        chapterAnnotations: [{
+          draftId: 3,
+          chapterNumber: 3,
+          docText: '原文',
+          savedContent: '原文',
+          annotations: [annC],
+        }],
+      }],
+      ['unsaved-edits:release', BOOK.projectId],
+    ])
+    expect(stored.book?.chapterAnnotations).toEqual([{
+      draftId: 3,
+      chapterNumber: 3,
+      docText: '原文',
+      savedContent: '原文',
+      annotations: [annC],
+    }])
+    expect(hasPendingChapterAnnotations()).toBe(false)
+  })
+
+  it('旧删除写盘在途期间同 projectId 重新接管并再次删除失败，旧回调晚到不会取消新删除重试', async () => {
+    const annA = { id: 'ann-del-race-a', from: 0, to: 2, selectedText: '原文', instruction: '删除前旧批注' }
+    const annC = { id: 'ann-del-race-c', from: 0, to: 2, selectedText: '原文', instruction: '重开后新批注' }
+
+    await claim(BOOK)
+    openDraft(BOOK, 3)
+    useChapterEphemeralDraftStore.getState().syncSession(BOOK)
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      makeChapterDraftEphemeralTarget(BOOK, 3, 3)!,
+      [annA],
+      '原文',
+      '原文',
+    )
+    await expect(flushUnsavedEdits()).resolves.toBe(true)
+    expect(stored.book?.chapterAnnotations).toHaveLength(1)
+
+    let resolveFirstDelete!: (value: { success: boolean }) => void
+    invoke.mockImplementationOnce(() => new Promise(resolve => {
+      resolveFirstDelete = resolve
+    }))
+
+    const firstDelete = discardDeletedUnsavedEditsProject(BOOK)
+
+    openDraft(COPY, 3)
+    useChapterEphemeralDraftStore.getState().syncSession(COPY)
+    const copyTarget = makeChapterDraftEphemeralTarget(COPY, 3, 3)!
+    await claim(COPY)
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(copyTarget, [annC], '原文', '原文')
+    await expect(flushUnsavedEdits()).resolves.toBe(true)
+    expect(stored.book?.chapterAnnotations).toEqual([{
+      draftId: 3,
+      chapterNumber: 3,
+      docText: '原文',
+      savedContent: '原文',
+      annotations: [annC],
+    }])
+
+    invoke.mockImplementationOnce(async () => ({ success: false }))
+    await expect(discardDeletedUnsavedEditsProject(COPY)).resolves.toBe(false)
+
+    resolveFirstDelete({ success: true })
+    await expect(firstDelete).resolves.toBe(true)
+
+    expect(invoke).not.toHaveBeenCalledWith('unsaved-edits:release', BOOK.projectId)
+    expect(stored.book?.chapterAnnotations).toHaveLength(1)
+
+    const callsBeforeRetry = invoke.mock.calls.length
+    await expect(flushUnsavedEdits()).resolves.toBe(true)
+    expect(invoke.mock.calls.slice(callsBeforeRetry)).toEqual([
+      ['unsaved-edits:write', BOOK.projectId, null],
+      ['unsaved-edits:release', BOOK.projectId],
+    ])
+    expect(stored.book).toBeNull()
   })
 })
