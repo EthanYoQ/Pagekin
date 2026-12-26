@@ -1081,7 +1081,7 @@ describe('流程脊与单章视图同一个阶段', () => {
     await mountWithSpine()
     await openDraft(draft.id)
     await expect.element(page.getByRole('button', { name: '按 2 项意见修稿' })).toBeVisible()
-    await expect.element(page.getByRole('button', { name: '整章重审' })).toBeVisible()
+    await expect.element(page.getByRole('article').getByRole('button', { name: '整章重审' })).toBeVisible()
     await expect.element(page.getByRole('button', { name: '完成合并' })).not.toBeInTheDocument()
     await expect.element(spineRow()).toHaveTextContent('已审稿')
     await expect.element(page.getByText('有 1 份修稿不能再合并')).toBeVisible()
@@ -2088,7 +2088,7 @@ describe('审稿后编辑或润色再按意见修稿（#1462）', () => {
     expect(params.userRefinePrompt).not.toContain('第 2 章写明母亲在他出生前离开。')
   })
 
-  it('审稿后已勾选意见对应原文全部改动且无补充指导：自动保存后在发模型前拦截并提示「整章重审」，0 次 LLM 调用', async () => {
+  it('审稿后已勾选意见对应原文全部改动：按钮显示「按 0 项意见修稿」并禁用与底栏 0 / 1 一致，补写总体指导后立即可「按补充指导修稿」', async () => {
     const draft = backend.addDraft({ status: 'draft' })
     backend.addReview(draft)
     await mount()
@@ -2101,14 +2101,85 @@ describe('审稿后编辑或润色再按意见修稿（#1462）', () => {
     })
     expect(activeTab()?.dirty).toBe(true)
 
-    await click('按 1 项意见修稿')
-    await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent ?? '').toContain('整章重审'))
+    await expect.element(page.getByText('0 / 2')).toBeVisible()
+    await expect.element(page.getByRole('button', { name: '按 0 项意见修稿' })).toBeDisabled()
+    expect(page.getByRole('button', { name: '按 1 项意见修稿' }).elements()).toEqual([])
+    expect(document.querySelector('.stage-ch-hint')?.textContent).toContain('所选意见对应原文已改动，请补充指导或点「整章重审」')
+    expect(page.getByRole('button', { name: '重新审稿' }).elements()).toEqual([])
+    expect(page.getByRole('button', { name: '整章重审' }).elements().length).toBeGreaterThanOrEqual(2)
+
+    await act(async () => {
+      document.querySelector<HTMLElement>('.stage-ch-guidance summary')!.click()
+    })
+    await act(async () => {
+      await userEvent.fill(page.getByRole('textbox', { name: '总体修稿指导' }), '收紧站台氛围并保留最新结尾句。')
+    })
+
+    await expect.element(page.getByRole('button', { name: '按补充指导修稿' })).toBeEnabled()
+    expect(document.querySelector('.stage-ch-hint')?.textContent).toContain('修稿结果会以差异给你确认')
+    expect(document.querySelector('.stage-ch-hint')?.textContent).not.toContain('至少勾选一项意见')
+
+    await click('按补充指导修稿')
+    await vi.waitFor(() => expect(workflows.createRefineOnlyWorkflow).toHaveBeenCalledOnce())
     expect(activeTab()?.dirty).toBe(false)
-    expect(backend.writes('db:draft-update-content')).toHaveLength(1)
     expect(backend.writes('db:review-create')).toEqual([])
-    expect(workflows.createRefineOnlyWorkflow).not.toHaveBeenCalled()
-    expect(workflows.createRefineFromReviewWorkflow).not.toHaveBeenCalled()
-    expect(startWorkflow).not.toHaveBeenCalled()
+    const [params] = workflows.createRefineOnlyWorkflow.mock.calls[0]
+    expect(params.draftContent).toBe(POLISHED)
+    expect(params.userRefinePrompt).toContain('收紧站台氛围并保留最新结尾句。')
+  })
+
+  it('审稿后正文改动且全通过审稿（all-pass）填写补充指导：主按钮切换为「按补充指导修稿」并走 refine-draft', async () => {
+    const draft = backend.addDraft({ status: 'draft' })
+    backend.addReview(draft, JSON.stringify({
+      summary: '整体通过。',
+      items: [{ category: '措辞', severity: 'pass', description: '语言自然。' }],
+    }))
+    await mount()
+    await openDraft(draft.id)
+    await expect.element(page.getByRole('button', { name: '定稿' })).toBeVisible()
+
+    await act(async () => {
+      useEditorStore.getState().updateTabContent(activeTab()!.id, POLISHED)
+    })
+    await act(async () => {
+      document.querySelector<HTMLElement>('.stage-ch-guidance summary')!.click()
+    })
+    await act(async () => {
+      await userEvent.fill(page.getByRole('textbox', { name: '总体修稿指导' }), '进一步加强雨夜压迫感。')
+    })
+
+    await expect.element(page.getByRole('button', { name: '按补充指导修稿' })).toBeEnabled()
+    expect(document.querySelector('.stage-ch-hint')?.textContent).not.toContain('至少勾选一项意见')
+    await click('按补充指导修稿')
+
+    await vi.waitFor(() => expect(workflows.createRefineOnlyWorkflow).toHaveBeenCalledOnce())
+    expect(backend.writes('db:review-create')).toEqual([])
+    expect(workflows.createRefineOnlyWorkflow.mock.calls[0][0].userRefinePrompt).toContain('进一步加强雨夜压迫感。')
+  })
+
+  it('审稿后正文改动且取消全部勾选但填了补充指导：主按钮启用「按补充指导修稿」且不显示「至少勾选一项意见」', async () => {
+    const draft = backend.addDraft({ status: 'draft' })
+    backend.addReview(draft)
+    await mount()
+    await openDraft(draft.id)
+    await toggle(/第 2 章写明母亲在他出生前离开/)
+    await toggle(/晚点与道歉两句信息重叠/)
+    await expect.element(page.getByRole('button', { name: '按 0 项意见修稿' })).toBeDisabled()
+    expect(document.querySelector('.stage-ch-hint')?.textContent).toContain('至少勾选一项意见')
+
+    await act(async () => {
+      useEditorStore.getState().updateTabContent(activeTab()!.id, POLISHED)
+    })
+    await act(async () => {
+      document.querySelector<HTMLElement>('.stage-ch-guidance summary')!.click()
+    })
+    await act(async () => {
+      await userEvent.fill(page.getByRole('textbox', { name: '总体修稿指导' }), '只精简前两段对白。')
+    })
+
+    await expect.element(page.getByRole('button', { name: '按补充指导修稿' })).toBeEnabled()
+    expect(document.querySelector('.stage-ch-hint')?.textContent).toContain('修稿结果会以差异给你确认')
+    expect(document.querySelector('.stage-ch-hint')?.textContent).not.toContain('至少勾选一项意见')
   })
 
   it('审稿后未保存修改自动保存失败：中止修稿、保留未保存态与报错，0 次 LLM 调用', async () => {

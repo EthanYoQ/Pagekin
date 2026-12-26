@@ -234,11 +234,27 @@ export function hasIncludedReviewWork(snapshot: HumanConfirmedReviewSnapshot): b
   return hasIncludedReviewItems(snapshot) || Boolean(snapshot.authorGuidance.trim())
 }
 
-export function renderHumanConfirmedReviewBrief(
-  snapshot: HumanConfirmedReviewSnapshot,
+export interface ReviewBriefItem {
+  readonly category: string
+  readonly severity: string
+  readonly description: string
+  readonly quote?: string
+  readonly sourceChapter?: number
+  readonly origin: HumanConfirmedReviewOrigin
+  readonly authorReopened?: true
+}
+
+export interface ReviewBriefOptions {
+  readonly itemsHeadingZh?: string
+  readonly itemsHeadingEn?: string
+}
+
+export function renderReviewItemsBrief(
+  appliedItems: readonly ReviewBriefItem[],
+  authorGuidance: string,
   writingLanguage: WritingLanguage,
+  options?: ReviewBriefOptions,
 ): string {
-  const appliedItems = snapshot.items.filter(item => item.decision === 'apply')
   const sections: string[] = []
 
   if (appliedItems.some(item => item.origin === 'ai')) {
@@ -259,16 +275,23 @@ export function renderHumanConfirmedReviewBrief(
     sections.push([
       writingLanguageText(
         writingLanguage,
-        '【已确认纳入本次修稿的审稿项】',
-        '[Confirmed review items included in this revision]',
+        options?.itemsHeadingZh ?? '【已确认纳入本次修稿的审稿项】',
+        options?.itemsHeadingEn ?? '[Confirmed review items included in this revision]',
       ),
       ...appliedItems.map((item, index) => {
-        const quote = item.quote?.trim()
-          ? writingLanguageText(
-              writingLanguage,
-              `\n  相关原文：${item.quote.trim()}`,
-              `\n  Source excerpt: ${item.quote.trim()}`,
-            )
+        const quoteText = item.quote?.trim()
+        const quote = quoteText
+          ? item.sourceChapter !== undefined
+            ? writingLanguageText(
+                writingLanguage,
+                `\n  第 ${item.sourceChapter} 章前文依据：${quoteText}`,
+                `\n  Chapter ${item.sourceChapter} evidence: ${quoteText}`,
+              )
+            : writingLanguageText(
+                writingLanguage,
+                `\n  相关原文：${quoteText}`,
+                `\n  Source excerpt: ${quoteText}`,
+              )
           : ''
         const origin = writingLanguageText(writingLanguage,
           item.origin === 'author' ? '作者亲写' : 'AI 意见', item.origin === 'author' ? 'Author-written' : 'AI suggestion')
@@ -282,14 +305,25 @@ export function renderHumanConfirmedReviewBrief(
     ].join('\n'))
   }
 
-  const authorGuidance = snapshot.authorGuidance.trim()
-  if (authorGuidance) {
+  const trimmedGuidance = authorGuidance.trim()
+  if (trimmedGuidance) {
     sections.push(writingLanguageText(
       writingLanguage,
-      `【作者补充修稿指导】\n${authorGuidance}`,
-      `[Confirmed author guidance]\n${authorGuidance}`,
+      `【作者补充修稿指导】\n${trimmedGuidance}`,
+      `[Confirmed author guidance]\n${trimmedGuidance}`,
     ))
   }
 
   return sections.join('\n\n')
+}
+
+export function renderHumanConfirmedReviewBrief(
+  snapshot: HumanConfirmedReviewSnapshot,
+  writingLanguage: WritingLanguage,
+): string {
+  return renderReviewItemsBrief(
+    snapshot.items.filter(item => item.decision === 'apply'),
+    snapshot.authorGuidance,
+    writingLanguage,
+  )
 }

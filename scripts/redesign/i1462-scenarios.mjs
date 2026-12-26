@@ -76,6 +76,7 @@ export const I1462_SCENARIOS = {
       await page.keyboard.insertText(DRAFT_B)
 
       await sheet.getByText('正文在审稿后有改动', { exact: true }).waitFor({ state: 'visible', timeout: 15_000 })
+      await sheet.getByRole('button', { name: '整章重审', exact: true }).waitFor({ state: 'visible', timeout: 15_000 })
       await sheet.getByText('原文已改动', { exact: true }).waitFor({ state: 'visible', timeout: 15_000 })
       const dismissToast = page.getByRole('button', { name: '忽略', exact: true })
       if (await dismissToast.isVisible().catch(() => false)) await dismissToast.click()

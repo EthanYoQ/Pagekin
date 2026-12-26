@@ -125,4 +125,78 @@ describe('post-review-drift 纯判定与修稿指令生成', () => {
     expect(en).toContain('Keep the polished ending.')
     expect(en).not.toContain('第 2 章写明母亲在他出生前离开。')
   })
+
+  it('formatPostReviewRefinePrompt 区分前章 sourceChapter 依据、保留 unknown 待核实边界并正确标注作者亲写与重开项', () => {
+    const draftB = `${DRAFT_A}\n\n窗外起风了。`
+    const mixedItems: PostReviewCheckItem[] = [
+      {
+        id: 'preflight-1',
+        category: '确定性一致性预检',
+        severity: 'error',
+        description: '第 2 章已写明钟塔钥匙丢失。',
+        quote: '第 2 章原文：钥匙掉进了港湾。',
+        sourceChapter: 2,
+        stableFactKey: 'prop:tower-key',
+        decision: 'apply',
+        origin: 'ai',
+      },
+      {
+        id: 'unknown-1',
+        category: '本章目标',
+        severity: 'unknown',
+        description: '相册是否留给守塔人尚待核实。',
+        decision: 'apply',
+        origin: 'ai',
+      },
+      {
+        id: 'reopened-1',
+        category: '节奏',
+        severity: 'warning',
+        description: '收尾仍偏拖沓。',
+        quote: '他第三次展开信纸。',
+        authorReopened: true,
+        decision: 'apply',
+        origin: 'ai',
+      },
+      {
+        id: 'author-1',
+        category: '作者补充',
+        severity: 'warning',
+        description: '保留海风声的氛围。',
+        decision: 'apply',
+        origin: 'author',
+      },
+    ]
+    const assessed = assessPostReviewDrift(DRAFT_A, draftB, mixedItems)
+    expect(assessed.survivingApplied.map(entry => entry.item.id)).toEqual([
+      'preflight-1',
+      'unknown-1',
+      'reopened-1',
+      'author-1',
+    ])
+
+    const zh = formatPostReviewRefinePrompt({
+      survivingItems: assessed.survivingApplied,
+      authorGuidance: '',
+      writingLanguage: 'zh-CN',
+    })
+    expect(zh).toContain('【待核实项处理边界】')
+    expect(zh).toContain('第 2 章前文依据：第 2 章原文：钥匙掉进了港湾。')
+    expect(zh).not.toContain('相关原文：第 2 章原文：钥匙掉进了港湾。')
+    expect(zh).toContain('相关原文：他第三次展开信纸。')
+    expect(zh).toContain('[作者亲写]')
+    expect(zh).toContain('作者标为没改好')
+
+    const en = formatPostReviewRefinePrompt({
+      survivingItems: assessed.survivingApplied,
+      authorGuidance: '',
+      writingLanguage: 'en-US',
+    })
+    expect(en).toContain('[Unverified item boundary]')
+    expect(en).toContain('Chapter 2 evidence: 第 2 章原文：钥匙掉进了港湾。')
+    expect(en).not.toContain('Current excerpt:')
+    expect(en).toContain('Source excerpt: 他第三次展开信纸。')
+    expect(en).toContain('[Author-written]')
+    expect(en).toContain('Author marked not fixed')
+  })
 })

@@ -125,7 +125,7 @@ function IssueCard({ item, checklist, onLocateQuote, onEdit }: {
           <textarea
             className="pi-input stage-ch-textarea"
             aria-label={text('审稿问题', 'Review issue', 'レビューの指摘')}
-            aria-invalid={item.origin === 'author' && !item.description.trim() || undefined}
+            aria-invalid={(item.origin === 'author' || item.decision === 'apply') && !item.description.trim() || undefined}
             rows={3}
             value={item.description}
             placeholder={item.origin === 'author' ? text('写下要在这次修稿里解决的问题', 'Describe what this revision should fix', '今回の改稿で解決したい問題を記入してください。') : undefined}
@@ -234,7 +234,7 @@ export default function ReviewSheet({ checklist, subtitle, reportText, onLocateQ
           title={text('正文在审稿后有改动', 'Draft edited after review', 'レビュー後に本文が変更されました')}
           actions={onReviewAgain && (
             <Button variant="secondary" size="sm" disabled={reviewBusy} onClick={onReviewAgain}>
-              <RotateCcw size={13} aria-hidden />{text('重新审稿', 'Re-review', '再レビュー')}
+              <RotateCcw size={13} aria-hidden />{text('整章重审', 'Full review', '章全体をレビュー')}
             </Button>
           )}
         >
