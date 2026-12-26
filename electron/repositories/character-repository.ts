@@ -7,10 +7,13 @@ import {
     normalizeCharacterRole,
     type CharacterRole,
 } from '../../src/shared/character-role'
-import type {
-    CharacterRosterCharacterState,
-    CharacterStateFieldProvenance,
-    CharacterStateTextField,
+import {
+    DEFAULT_CHARACTER_CONTEXT_INCLUSION,
+    isCharacterContextInclusion,
+    type CharacterContextInclusion,
+    type CharacterRosterCharacterState,
+    type CharacterStateFieldProvenance,
+    type CharacterStateTextField,
 } from '../../src/shared/character-roster'
 
 export type CharacterStateData = CharacterRosterCharacterState
@@ -30,6 +33,8 @@ function parseProvenance(value: unknown): Partial<Record<CharacterStateTextField
 export interface CharacterData {
     characterId?: string
     name: string
+    aliases?: string[]
+    contextInclusion?: CharacterContextInclusion
     role: CharacterRole
     gender: string
     age: string
@@ -51,9 +56,14 @@ export interface CharacterRenameData {
 }
 
 function rowToData(row: Record<string, unknown>): CharacterData {
+    const contextInclusion = isCharacterContextInclusion(row.context_inclusion)
+        && row.context_inclusion !== DEFAULT_CHARACTER_CONTEXT_INCLUSION
+        ? row.context_inclusion
+        : undefined
     const data: CharacterData = {
         ...(typeof row.character_id === 'string' ? { characterId: row.character_id } : {}),
         name: row.name as string,
+        ...(contextInclusion ? { contextInclusion } : {}),
         role: normalizeCharacterRole(row.role),
         gender: (row.gender as string) || '',
         age: (row.age as string) || '',

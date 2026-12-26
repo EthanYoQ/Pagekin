@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto'
 import { resolveStateEffectiveChapter } from '../../src/shared/character-continuity'
 import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
-import { CHARACTER_ROSTER_SCHEMA_VERSION, CHARACTER_STATE_TEXT_FIELDS,
+import { CHARACTER_ROSTER_SCHEMA_VERSION, CHARACTER_STATE_TEXT_FIELDS, DEFAULT_CHARACTER_CONTEXT_INCLUSION,
+  isCharacterContextInclusion, normalizeCharacterAliases,
   type CharacterRosterCommitRequest, type CharacterRosterCommitReceipt, type CharacterRosterEntry,
   type CharacterRosterCharacterState, type CharacterStateFieldProvenance } from '../../src/shared/character-roster'
 import { CharacterRosterRepository, commitCharacterIdentities, normalizeAuthorRosterEntry,
@@ -30,6 +31,17 @@ function normalize(candidate: CharacterRosterCommitRequest): AuthorRequest {
     const entry = normalizeAuthorRosterEntry(raw) as AuthorEntry
     entry.characterId = raw.characterId
     for (const field of fields) if (typeof raw[field] === 'string') Object.assign(entry, { [field]: raw[field] })
+    if (raw.aliases !== undefined) {
+      if (!Array.isArray(raw.aliases) || raw.aliases.some(item => typeof item !== 'string')) throw new Error('CHARACTER_AUTHOR_ENTRY_INVALID')
+      const normalizedAliases = normalizeCharacterAliases(raw.aliases, entry.name)
+      if (normalizedAliases) entry.aliases = normalizedAliases
+      else delete entry.aliases
+    }
+    if (raw.contextInclusion !== undefined) {
+      if (!isCharacterContextInclusion(raw.contextInclusion)) throw new Error('CHARACTER_AUTHOR_ENTRY_INVALID')
+      if (raw.contextInclusion !== DEFAULT_CHARACTER_CONTEXT_INCLUSION) entry.contextInclusion = raw.contextInclusion
+      else delete entry.contextInclusion
+    }
     if (raw.legacyRelationshipNotes !== undefined) {
       if (typeof raw.legacyRelationshipNotes !== 'string') throw new Error('CHARACTER_AUTHOR_ENTRY_INVALID')
       entry.legacyRelationshipNotes = raw.legacyRelationshipNotes
@@ -91,9 +103,29 @@ export function commitAuthorCharacterRoster(db: Database.Database, candidate: Ch
     }
     for (const entry of request.entries) {
       const before = original.get(entry.characterId)
-      const changed = Object.fromEntries(fields.filter(field => !before || before[field] !== entry[field]).map(field => [field, entry[field]]))
-      if (!before) identity.creations.push({ selectionKey: entry.characterId, fields: { ...changed, name: entry.name } })
-      else if (Object.keys(changed).length) identity.changes.push({ characterId: entry.characterId, fields: changed })
+      const changed: Record<string, string> = Object.fromEntries(fields.filter(field => !before || before[field] !== entry[field]).map(field => [field, entry[field]]))
+      const beforeInclusion = before?.contextInclusion ?? DEFAULT_CHARACTER_CONTEXT_INCLUSION
+      const nextInclusion = entry.contextInclusion ?? DEFAULT_CHARACTER_CONTEXT_INCLUSION
+      if (!before) {
+        if (nextInclusion !== DEFAULT_CHARACTER_CONTEXT_INCLUSION) changed.contextInclusion = nextInclusion
+        identity.creations.push({
+          selectionKey: entry.characterId,
+          fields: { ...changed, name: entry.name },
+          ...(entry.aliases?.length ? { aliases: entry.aliases } : {}),
+        })
+      } else {
+        if (beforeInclusion !== nextInclusion) changed.contextInclusion = nextInclusion
+        const beforeAliases = [...(before.aliases ?? [])].sort()
+        const nextAliases = [...(entry.aliases ?? [])].sort()
+        const aliasesChanged = !isDeepStrictEqual(beforeAliases, nextAliases)
+        if (Object.keys(changed).length || aliasesChanged) {
+          identity.changes.push({
+            characterId: entry.characterId,
+            fields: changed,
+            ...(aliasesChanged ? { aliases: entry.aliases ?? [], replaceAliases: true } : {}),
+          })
+        }
+      }
     }
     const existingRelations = db.prepare(`SELECT r.relationship_id,r.source_character_id,r.target_character_id,r.relation,a.name AS source_name,b.name AS target_name FROM character_relationships r
       JOIN characters a ON a.character_id=r.source_character_id JOIN characters b ON b.character_id=r.target_character_id WHERE a.retired=0 AND b.retired=0`).all() as {
@@ -145,6 +177,8 @@ export function commitAuthorCharacterRoster(db: Database.Database, candidate: Ch
       const observed = snapshot.entries.find(item => item.characterId === (created.get(entry.characterId) ?? entry.characterId))
       const expectedRelations = entry.relationships.map(relation => ({ ...relation, targetCharacterId: created.get(relation.targetCharacterId!) ?? relation.targetCharacterId }))
       if (!observed || fields.some(field => observed[field] !== entry[field])
+        || (observed.contextInclusion ?? DEFAULT_CHARACTER_CONTEXT_INCLUSION) !== (entry.contextInclusion ?? DEFAULT_CHARACTER_CONTEXT_INCLUSION)
+        || !isDeepStrictEqual([...(observed.aliases ?? [])].sort(), [...(entry.aliases ?? [])].sort())
         || !isDeepStrictEqual(new Set(observed.relationships.map(relation => relationKey(observed.characterId!, relation.targetCharacterId!, relation.relation))),
           new Set(expectedRelations.map(relation => relationKey(observed.characterId!, relation.targetCharacterId!, relation.relation))))) throw new Error('CHARACTER_AUTHOR_READBACK_FAILED')
       const expectedState: CharacterRosterCharacterState | undefined = entry.currentState ?? original.get(entry.characterId)?.currentState

@@ -290,3 +290,9 @@
 ### `src/services/workflows/source-selection.ts`
 
 - `characterId`：角色来源身份；未知来源不得被洗成 author。
+
+## 别名管理（B07）与出场带入策略（E01）（2026-12-26，#1472，Refs #279）
+
+- **次级别名编辑与退役（B07）**：`CharacterRosterEntry` 与 `CharacterData` 暴露可选 `aliases?: string[]`（仅包含不等于当前主名的有效次级别名）。作者在角色基础设定页增删别名并经 `commitAuthorCharacterRoster` 提交时，新增别名在规范化去重后以 `valid_from = nextRevision` 写入 `character_aliases`，被作者移除的旧次级别名通过 `replaceAliases: true` 经 `UPDATE character_aliases SET valid_through = current WHERE character_id = ? AND name = ? AND valid_through IS NULL` 退役，不物理删除历史别名行；跨批次提议归入已有角色（`adopt-import`）仍保持增量追加语义（不设 `replaceAliases`）。角色名册搜索栏同时匹配主名与当前有效别名。
+- **出场带入策略与 `fact_hash` 零破坏兼容（E01，M13）**：`characters` 表经 M13（schema 14）新增 `context_inclusion TEXT NOT NULL DEFAULT 'on_mention' CHECK(context_inclusion IN ('always', 'on_mention', 'never'))`，对应三段式界面策略「按出场自动带入」（`on_mention`）/「每章常驻」（`always`）/「仅手动指定」（`never`）。`identityProjectionEntries` 在 `aliases` 为空时省略 `aliases` 键、在 `contextInclusion === 'on_mention'` 时省略 `contextInclusion` 键，确保旧库升级至 M13 后既有 `character_roster_meta.fact_hash` 与 `'ready'` 状态零漂移。
+- **本地确定性出场角色池（`src/shared/character-context-selection.ts`）**：写稿（`readCharacterProfiles` / `GenerateDraftCommand`）、编辑器上下文（`prepareEditorChapterContext`）与审修上下文（`captureReviewRevisionContext`）统一使用纯函数 `selectActiveCast`，按 `(explicitBlueprintCharacters \ {never}) ∪ {always} ∪ (on_mention 且主名或 >= 2 字有效别名命中本章蓝图字段或上章尾段，额外自动带入上限 +8 人)` 选择活跃角色，零额外模型调用。

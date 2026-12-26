@@ -2,11 +2,15 @@ import { createHash, randomUUID as randomUUIDForIdentity } from 'node:crypto'
 import type BetterSqlite3 from 'better-sqlite3'
 
 import {
+  CHARACTER_CONTEXT_INCLUSIONS,
   CHARACTER_ROSTER_ROLES,
   CHARACTER_ROSTER_SCHEMA_VERSION,
   CHARACTER_STATE_TEXT_FIELDS,
+  DEFAULT_CHARACTER_CONTEXT_INCLUSION,
   characterRosterIdentityKey,
+  isCharacterContextInclusion,
   normalizeCharacterAliases,
+  type CharacterContextInclusion,
   type CharacterRosterCharacterState,
   type CharacterRosterEntry,
   type CharacterRosterMigrationState,
@@ -170,8 +174,26 @@ function normalizeEntry(
   const legacyRelationshipNotes = allowLegacyRelationshipNotes && typeof value.legacyRelationshipNotes === 'string'
     ? value.legacyRelationshipNotes.trim()
     : undefined
+  let aliases: string[] | undefined
+  if (Object.hasOwn(value, 'aliases') && value.aliases !== undefined) {
+    if (!Array.isArray(value.aliases) || value.aliases.some(item => typeof item !== 'string')) {
+      throw new Error('CHARACTER_ROSTER_ENTRY_INVALID')
+    }
+    aliases = normalizeCharacterAliases(value.aliases, name)
+  }
+  let contextInclusion: CharacterContextInclusion | undefined
+  if (Object.hasOwn(value, 'contextInclusion') && value.contextInclusion !== undefined) {
+    if (!isCharacterContextInclusion(value.contextInclusion)) {
+      throw new Error('CHARACTER_ROSTER_CONTEXT_INCLUSION_INVALID')
+    }
+    if (value.contextInclusion !== DEFAULT_CHARACTER_CONTEXT_INCLUSION) {
+      contextInclusion = value.contextInclusion
+    }
+  }
   return {
     name,
+    ...(aliases ? { aliases } : {}),
+    ...(contextInclusion ? { contextInclusion } : {}),
     role: value.role,
     gender: requiredText(value.gender),
     age: requiredTextOrFiniteNumber(value.age),
@@ -212,27 +234,41 @@ export function normalizeAuthorRosterEntry(value: unknown): CharacterRosterEntry
 
 function canonicalEntries(entries: CharacterRosterEntry[]): CharacterRosterEntry[] {
   return [...entries]
-    .map(entry => ({
-      ...entry,
-      relationships: [...entry.relationships].sort((left, right) => (
-        compareText(left.target, right.target) || compareText(left.relation, right.relation)
-      )),
-    }))
+    .map(entry => {
+      const { aliases: rawAliases, contextInclusion: rawInclusion, ...rest } = entry
+      const aliases = rawAliases?.length ? [...rawAliases].sort(compareText) : undefined
+      const contextInclusion = rawInclusion && rawInclusion !== DEFAULT_CHARACTER_CONTEXT_INCLUSION ? rawInclusion : undefined
+      return {
+        ...rest,
+        ...(aliases ? { aliases } : {}),
+        ...(contextInclusion ? { contextInclusion } : {}),
+        relationships: [...entry.relationships].sort((left, right) => (
+          compareText(left.target, right.target) || compareText(left.relation, right.relation)
+        )),
+      }
+    })
     .sort((left, right) => compareText(left.name, right.name))
 }
 
 function canonicalIdentityEntries(entries: CharacterRosterEntry[]): CharacterRosterEntry[] {
   return [...entries]
-    .map(entry => ({
-      ...entry,
-      relationships: [...entry.relationships]
-        .map(relationship => ({ ...relationship }))
-        .sort((left, right) => (
-          compareText(left.targetCharacterId ?? '', right.targetCharacterId ?? '')
-          || compareText(left.target, right.target)
-          || compareText(left.relation, right.relation)
-        )),
-    }))
+    .map(entry => {
+      const { aliases: rawAliases, contextInclusion: rawInclusion, ...rest } = entry
+      const aliases = rawAliases?.length ? [...rawAliases].sort(compareText) : undefined
+      const contextInclusion = rawInclusion && rawInclusion !== DEFAULT_CHARACTER_CONTEXT_INCLUSION ? rawInclusion : undefined
+      return {
+        ...rest,
+        ...(aliases ? { aliases } : {}),
+        ...(contextInclusion ? { contextInclusion } : {}),
+        relationships: [...entry.relationships]
+          .map(relationship => ({ ...relationship }))
+          .sort((left, right) => (
+            compareText(left.targetCharacterId ?? '', right.targetCharacterId ?? '')
+            || compareText(left.target, right.target)
+            || compareText(left.relation, right.relation)
+          )),
+      }
+    })
     .sort((left, right) => (
       compareText(left.characterId ?? '', right.characterId ?? '')
       || compareText(left.name, right.name)
@@ -261,8 +297,14 @@ function entryFromCharacter(character: CharacterData): CharacterRosterEntry {
   const relationships = hasStructuredRelationships
     ? JSON.parse(character.relationships) as CharacterRosterRelationship[]
     : []
+  const aliases = normalizeCharacterAliases(character.aliases, character.name)
+  const contextInclusion = character.contextInclusion && character.contextInclusion !== DEFAULT_CHARACTER_CONTEXT_INCLUSION
+    ? character.contextInclusion
+    : undefined
   return {
     name: character.name,
+    ...(aliases ? { aliases } : {}),
+    ...(contextInclusion ? { contextInclusion } : {}),
     role: character.role,
     gender: character.gender,
     age: character.age,
@@ -385,11 +427,26 @@ function deriveRosterStatus(
 function identityProjectionEntries(db: BetterSqlite3.Database, includeIds = false): CharacterRosterEntry[] {
   const relationships = db.prepare(`SELECT r.source_character_id,r.target_character_id,c.name,r.relation FROM character_relationships r
     JOIN characters c ON c.character_id=r.target_character_id WHERE c.retired=0 ORDER BY r.relationship_id`).all() as { source_character_id: string; target_character_id: string; name: string; relation: string }[]
+  const activeAliasRows = db.prepare(`SELECT a.character_id,a.name FROM character_aliases a
+    JOIN characters c ON c.character_id=a.character_id WHERE c.retired=0 AND a.valid_through IS NULL ORDER BY a.name`).all() as { character_id: string; name: string }[]
+  const aliasesByCharacter = new Map<string, string[]>()
+  for (const row of activeAliasRows) {
+    const list = aliasesByCharacter.get(row.character_id) ?? []
+    list.push(row.name)
+    aliasesByCharacter.set(row.character_id, list)
+  }
   const activeIds = new Set((db.prepare('SELECT character_id FROM characters WHERE retired=0').all() as { character_id: string }[]).map(row => row.character_id))
-  return sortedEntries(CharacterRepository.getAll(db).filter(character => activeIds.has(character.characterId!)).map(character => ({ ...entryFromCharacter(character),
-    ...(includeIds ? { characterId: character.characterId } : {}),
-    relationships: relationships.filter(item => item.source_character_id === character.characterId).map(item => ({ target: item.name, relation: item.relation,
-      ...(includeIds ? { targetCharacterId: item.target_character_id } : {}) })) })))
+  return sortedEntries(CharacterRepository.getAll(db).filter(character => activeIds.has(character.characterId!)).map(character => {
+    const secondaryAliases = normalizeCharacterAliases(aliasesByCharacter.get(character.characterId!) ?? [], character.name)
+    const entry = entryFromCharacter(character)
+    return {
+      ...entry,
+      ...(secondaryAliases ? { aliases: secondaryAliases } : {}),
+      ...(includeIds ? { characterId: character.characterId } : {}),
+      relationships: relationships.filter(item => item.source_character_id === character.characterId).map(item => ({ target: item.name, relation: item.relation,
+        ...(includeIds ? { targetCharacterId: item.target_character_id } : {}) })),
+    }
+  }))
 }
 export function clearLegacyCharacterArchitecture(db: BetterSqlite3.Database): void {
   if (!db.inTransaction) throw new Error('CHARACTER_ID_TRANSACTION_REQUIRED')
@@ -456,8 +513,9 @@ export class CharacterRosterRepository {
 
 export interface CharacterIdentityChange {
   characterId: string
-  fields: Partial<Pick<CharacterData, 'name' | 'role' | 'gender' | 'age' | 'appearance' | 'personality' | 'background' | 'abilities' | 'motivation' | 'arc' | 'notes'>>
+  fields: Partial<Pick<CharacterData, 'name' | 'role' | 'gender' | 'age' | 'appearance' | 'personality' | 'background' | 'abilities' | 'motivation' | 'arc' | 'notes' | 'contextInclusion'>>
   aliases?: string[]
+  replaceAliases?: boolean
 }
 export interface CharacterIdentityCommitRequest {
   approval: import('../../src/shared/character-identity').CharacterApproval
@@ -509,9 +567,13 @@ export function commitCharacterIdentities(
     const source = JSON.stringify(attributedSource)
     if (request.resolutions.length && request.approval.action !== 'confirm-identity') throw new Error('CHARACTER_ID_CONFIRMATION_REQUIRED')
     const created: CharacterIdentityCommitReceipt['created'] = []
-    const allowed = new Set(['name', 'role', 'gender', 'age', 'appearance', 'personality', 'background', 'abilities', 'motivation', 'arc', 'notes'])
+    const allowed = new Set(['name', 'role', 'gender', 'age', 'appearance', 'personality', 'background', 'abilities', 'motivation', 'arc', 'notes', 'contextInclusion'])
+    const columnOf = (key: string) => key === 'contextInclusion' ? 'context_inclusion' : key
     const validateFields = (fields: CharacterIdentityChange['fields']) => {
-      for (const [key, value] of Object.entries(fields)) if (!allowed.has(key) || typeof value !== 'string' || key === 'name' && !value.trim()) throw new Error('CHARACTER_FIELDS_INVALID')
+      for (const [key, value] of Object.entries(fields)) {
+        if (!allowed.has(key) || typeof value !== 'string' || (key === 'name' && !value.trim())) throw new Error('CHARACTER_FIELDS_INVALID')
+        if (key === 'contextInclusion' && !(CHARACTER_CONTEXT_INCLUSIONS as readonly string[]).includes(value)) throw new Error('CHARACTER_FIELDS_INVALID')
+      }
     }
     const validateAliases = (aliases: string[] | undefined, primaryName: string): string[] => {
       if (aliases === undefined) return []
@@ -533,6 +595,16 @@ export function commitCharacterIdentities(
         db.prepare('INSERT INTO character_aliases VALUES(?,?,?,?,NULL)').run(characterId, alias, aliasSourceKey, revision)
       }
     }
+    const retireRemovedSecondaryAliases = (characterId: string, primaryName: string, desiredAliases: readonly string[]) => {
+      const primaryKey = characterRosterIdentityKey(primaryName)
+      const desiredKeys = new Set(desiredAliases.map(characterRosterIdentityKey))
+      const activeNames = db.prepare('SELECT DISTINCT name FROM character_aliases WHERE character_id=? AND valid_through IS NULL').pluck().all(characterId) as string[]
+      for (const existingName of activeNames) {
+        const key = characterRosterIdentityKey(existingName)
+        if (key === primaryKey || desiredKeys.has(key)) continue
+        db.prepare('UPDATE character_aliases SET valid_through=? WHERE character_id=? AND name=? AND valid_through IS NULL').run(current, characterId, existingName)
+      }
+    }
     const unique = (ids: string[]) => { if (ids.some(id => !id) || new Set(ids).size !== ids.length) throw new Error('CHARACTER_ID_DUPLICATE') }
     unique(request.changes.map(change => change.characterId)); unique(request.creations.map(creation => creation.selectionKey)); unique(request.retireIds)
     if (request.retireIds.some(id => request.changes.some(change => change.characterId === id))) throw new Error('CHARACTER_ID_CONFLICT')
@@ -546,7 +618,7 @@ export function commitCharacterIdentities(
       if (typeof creation.fields.name !== 'string' || !creation.fields.name.trim()) throw new Error('CHARACTER_FIELDS_INVALID')
       const secondaryAliases = validateAliases(creation.aliases, creation.fields.name)
       const id = randomUUIDForIdentity(), keys = Object.keys(creation.fields)
-      db.prepare(`INSERT INTO characters(character_id,static_provenance,identity_revision,${keys.join(',')}) VALUES(?,?,?,${keys.map(() => '?').join(',')})`).run(id, source, revision, ...Object.values(creation.fields))
+      db.prepare(`INSERT INTO characters(character_id,static_provenance,identity_revision,${keys.map(columnOf).join(',')}) VALUES(?,?,?,${keys.map(() => '?').join(',')})`).run(id, source, revision, ...Object.values(creation.fields))
       db.prepare('INSERT INTO character_aliases VALUES(?,?,?,?,NULL)').run(id, creation.fields.name, request.approval.operationId, revision)
       insertSecondaryAliases(id, creation.fields.name, secondaryAliases)
       created.push({ selectionKey: creation.selectionKey, characterId: id })
@@ -559,12 +631,15 @@ export function commitCharacterIdentities(
       if (keys.length) {
         const prior = JSON.parse(row.static_provenance as string) as Record<string, unknown>
         const provenance = { ...prior, fields: { ...(prior.fields as Record<string, unknown> | undefined), ...Object.fromEntries(keys.map(key => [key, attributedSource])) } }
-        db.prepare(`UPDATE characters SET ${keys.map(key => `${key}=?`).join(',')},static_provenance=?,identity_revision=? WHERE character_id=?`).run(...Object.values(change.fields), JSON.stringify(provenance), revision, change.characterId)
+        db.prepare(`UPDATE characters SET ${keys.map(key => `${columnOf(key)}=?`).join(',')},static_provenance=?,identity_revision=? WHERE character_id=?`).run(...Object.values(change.fields), JSON.stringify(provenance), revision, change.characterId)
       }
       if (change.fields.name !== undefined && change.fields.name !== row.name) {
         db.prepare('UPDATE character_aliases SET valid_through=? WHERE character_id=? AND name=? AND valid_through IS NULL').run(current, change.characterId, row.name)
         const activeNew = db.prepare('SELECT 1 FROM character_aliases WHERE character_id=? AND name=? AND valid_through IS NULL').get(change.characterId, change.fields.name)
         if (!activeNew) db.prepare('INSERT INTO character_aliases VALUES(?,?,?,?,NULL)').run(change.characterId, change.fields.name, request.approval.operationId, revision)
+      }
+      if (change.replaceAliases === true && change.aliases !== undefined) {
+        retireRemovedSecondaryAliases(change.characterId, primaryName, secondaryAliases)
       }
       insertSecondaryAliases(change.characterId, primaryName, secondaryAliases)
     }

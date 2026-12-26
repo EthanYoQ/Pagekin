@@ -1,7 +1,9 @@
 import type { CharacterData } from '../../electron/repositories/character-repository'
-import type {
-  CharacterRosterEntry,
-  CharacterRosterRelationship,
+import {
+  DEFAULT_CHARACTER_CONTEXT_INCLUSION,
+  normalizeCharacterAliases,
+  type CharacterRosterEntry,
+  type CharacterRosterRelationship,
 } from '../shared/character-roster'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -35,9 +37,16 @@ function parseStructuredRelationships(value: string): CharacterRosterRelationshi
 
 export function characterRosterEntryFromCard(card: CharacterData): CharacterRosterEntry {
   const relationships = parseStructuredRelationships(card.relationships)
+  const name = card.name.trim()
+  const aliases = normalizeCharacterAliases(card.aliases, name)
+  const contextInclusion = card.contextInclusion && card.contextInclusion !== DEFAULT_CHARACTER_CONTEXT_INCLUSION
+    ? card.contextInclusion
+    : undefined
   return {
     characterId: card.characterId,
-    name: card.name.trim(),
+    name,
+    ...(aliases ? { aliases } : {}),
+    ...(contextInclusion ? { contextInclusion } : {}),
     role: card.role,
     gender: card.gender,
     age: card.age,
@@ -57,9 +66,15 @@ export function characterRosterEntryFromCard(card: CharacterData): CharacterRost
 }
 
 export function characterCardFromRosterEntry(entry: CharacterRosterEntry): CharacterData {
+  const aliases = normalizeCharacterAliases(entry.aliases, entry.name)
+  const contextInclusion = entry.contextInclusion && entry.contextInclusion !== DEFAULT_CHARACTER_CONTEXT_INCLUSION
+    ? entry.contextInclusion
+    : undefined
   return {
     characterId: entry.characterId,
     name: entry.name,
+    ...(aliases ? { aliases } : {}),
+    ...(contextInclusion ? { contextInclusion } : {}),
     role: entry.role,
     gender: entry.gender,
     age: entry.age,
