@@ -7,7 +7,7 @@ import {
   loadFinalizedChaptersWithoutBlueprint,
   type BlueprintInferencePromptOverheadContext,
 } from '../../../services/finalized-blueprint-inference'
-import { estimateBlueprintInferenceExtraPromptBytes } from '../../../services/workflows/blueprint-inference-task'
+import { createBlueprintInferenceBudgetEstimator } from '../../../services/workflows/blueprint-inference-task'
 import type { ChapterBlueprint } from '../../../services/workflows/directory-workflow'
 import { createFinalizedBlueprintInferenceWorkflow } from '../../../services/workflows/finalized-blueprint-inference-workflow'
 import type { ChapterGap } from '../../../shared/chapter-sequence'
@@ -149,25 +149,29 @@ export function useFinalizedBlueprintInference({
     }
   }, [defaultModelId, models, stageModelIds])
 
+  const budgetEstimator = useMemo(
+    () =>
+      createBlueprintInferenceBudgetEstimator({
+        configSummary: promptOverheadContext.configSummary,
+        savedBlueprints,
+        planningSkillContent: promptOverheadContext.planningSkillContent,
+        templateContent: promptOverheadContext.templateContent,
+        taskGuidance: promptOverheadContext.taskGuidance,
+        systemRole: promptOverheadContext.systemRole,
+        writingLanguage,
+      }),
+    [promptOverheadContext, savedBlueprints, writingLanguage],
+  )
+
   const batchPlan = useMemo(
     () =>
       planBlueprintInferenceBatches(chapters, {
         contextWindowTokens,
         maxBatchSize: FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE,
-        extraPromptBytesForBatch: firstChapterNumber =>
-          estimateBlueprintInferenceExtraPromptBytes({
-            configSummary: promptOverheadContext.configSummary,
-            previous: savedBlueprints.filter(
-              blueprint => blueprint.chapterNumber < firstChapterNumber,
-            ),
-            planningSkillContent: promptOverheadContext.planningSkillContent,
-            templateContent: promptOverheadContext.templateContent,
-            taskGuidance: promptOverheadContext.taskGuidance,
-            systemRole: promptOverheadContext.systemRole,
-            writingLanguage,
-          }),
+        extraPromptBytesForBatch: budgetEstimator.extraPromptBytesForBatch,
+        chapterByteMultiplier: budgetEstimator.chapterByteMultiplier,
       }),
-    [chapters, contextWindowTokens, promptOverheadContext, savedBlueprints, writingLanguage],
+    [budgetEstimator, chapters, contextWindowTokens],
   )
 
   const currentSession = useCallback(() => {

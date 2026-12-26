@@ -68,6 +68,7 @@ export function planBlueprintInferenceBatches<T extends BlueprintInferenceBatchI
     maxBatchSize?: number
     extraPromptBytes?: number
     extraPromptBytesForBatch?: (firstChapterNumber: number) => number
+    chapterByteMultiplier?: number
   },
 ): BlueprintInferenceBatchPlan<T> {
   const contextWindowTokens = normalizeContextWindowTokens(options?.contextWindowTokens)
@@ -76,6 +77,11 @@ export function planBlueprintInferenceBatches<T extends BlueprintInferenceBatchI
     && options.maxBatchSize >= 1
     ? options.maxBatchSize
     : FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE
+  const chapterByteMultiplier = typeof options?.chapterByteMultiplier === 'number'
+    && Number.isFinite(options.chapterByteMultiplier)
+    && options.chapterByteMultiplier > 1
+    ? options.chapterByteMultiplier
+    : 1
   const extraPromptBytesForBatch = options?.extraPromptBytesForBatch
   const promptOverheadTokensFor = (firstChapterNumber: number): number => {
     const extraBytes = extraPromptBytesForBatch
@@ -110,7 +116,9 @@ export function planBlueprintInferenceBatches<T extends BlueprintInferenceBatchI
   }
 
   for (const chapter of sorted) {
-    const chapterTokens = estimateBlueprintChapterTokens(chapter.contentBytes)
+    const chapterTokens = estimateBlueprintChapterTokens(
+      Math.ceil(chapter.contentBytes * chapterByteMultiplier),
+    )
     const chapterOverheadTokens = promptOverheadTokensFor(chapter.chapterNumber)
     const chapterMaxSingleInputTokens = maxSingleInputTokensFor(chapterOverheadTokens)
     if (extraPromptBytesForBatch) {

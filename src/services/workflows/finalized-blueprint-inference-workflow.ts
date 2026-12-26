@@ -27,7 +27,7 @@ import {
 import { ipc } from '../ipc-client'
 import { resolveOperationContextWindowTokens } from '../model-routing'
 import { resolvePromptTemplate, type PromptTemplate } from '../prompt-templates'
-import { estimateBlueprintInferenceExtraPromptBytes } from './blueprint-inference-task'
+import { createBlueprintInferenceBudgetEstimator } from './blueprint-inference-task'
 import type { ChapterBlueprint } from './directory-workflow'
 import {
   EMPTY_PROJECT_CORE_NOTE,
@@ -153,23 +153,19 @@ export function createFinalizedBlueprintInferenceWorkflow(
           )
           const template = await resolveInferenceTemplateSafely(session, writingLanguage)
           const planningSkillContent = context.writingSkills?.planning?.content
-          const extraPromptBytesFor = (
+          const createEstimator = (
             configSummary: string,
-            sortedBlueprints: readonly ChapterBlueprint[],
-          ) => (firstChapterNumber: number) => estimateBlueprintInferenceExtraPromptBytes({
+            savedBlueprints: readonly ChapterBlueprint[],
+          ) => createBlueprintInferenceBudgetEstimator({
             configSummary,
-            previous: sortedBlueprints.filter(
-              blueprint => blueprint.chapterNumber < firstChapterNumber,
-            ),
+            savedBlueprints,
             planningSkillContent,
             templateContent: template?.content,
             taskGuidance: template?.taskGuidance,
             systemRole: template?.systemRole,
             writingLanguage,
           })
-          const sortedInitialBlueprints = [...initialSavedBlueprints].sort(
-            (left, right) => left.chapterNumber - right.chapterNumber,
-          )
+          const initialEstimator = createEstimator(initialConfigSummary, initialSavedBlueprints)
 
           const contextWindowTokens = resolveOperationContextWindowTokens(
             'infer-finalized-blueprints',
@@ -178,7 +174,8 @@ export function createFinalizedBlueprintInferenceWorkflow(
           const planned = planBlueprintInferenceBatches(initialMissing, {
             contextWindowTokens,
             maxBatchSize: FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE,
-            extraPromptBytesForBatch: extraPromptBytesFor(initialConfigSummary, sortedInitialBlueprints),
+            extraPromptBytesForBatch: initialEstimator.extraPromptBytesForBatch,
+            chapterByteMultiplier: initialEstimator.chapterByteMultiplier,
           })
           if (planned.oversizedChapters.length > 0) {
             throw authorError(context.interfaceLocale, {
@@ -232,9 +229,9 @@ export function createFinalizedBlueprintInferenceWorkflow(
             const batchConfigSummary = batchIndex === 0
               ? initialConfigSummary
               : await loadRequiredCoreSummary()
-            const sortedSavedBlueprints = [...savedBlueprints].sort(
-              (left, right) => left.chapterNumber - right.chapterNumber,
-            )
+            const subEstimator = batchIndex === 0
+              ? initialEstimator
+              : createEstimator(batchConfigSummary, savedBlueprints)
 
             const subPlan = planBlueprintInferenceBatches(remainingInBatch, {
               contextWindowTokens: resolveOperationContextWindowTokens(
@@ -242,7 +239,8 @@ export function createFinalizedBlueprintInferenceWorkflow(
                 context.generationModelId,
               ),
               maxBatchSize: FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE,
-              extraPromptBytesForBatch: extraPromptBytesFor(batchConfigSummary, sortedSavedBlueprints),
+              extraPromptBytesForBatch: subEstimator.extraPromptBytesForBatch,
+              chapterByteMultiplier: subEstimator.chapterByteMultiplier,
             })
             if (subPlan.oversizedChapters.length > 0) {
               throw authorError(context.interfaceLocale, {

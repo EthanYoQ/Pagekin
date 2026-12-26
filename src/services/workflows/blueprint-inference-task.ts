@@ -8,6 +8,11 @@ import { composePromptSystemRole, type PromptTemplate } from '../prompt-template
 import type { ChapterBlueprint } from './directory-workflow'
 
 const TEMPLATE_BASE_OVERHEAD_BYTES = 4096
+const NOVEL_CONFIG_SUMMARY_PLACEHOLDER = '{{novel_config_summary}}'
+const CHAPTER_CONTENT_PLACEHOLDER = '{{chapter_content}}'
+const NOVEL_CONFIG_SUMMARY_PLACEHOLDER_BYTES = utf8ByteLength(NOVEL_CONFIG_SUMMARY_PLACEHOLDER)
+const CHAPTER_CONTENT_PLACEHOLDER_BYTES = utf8ByteLength(CHAPTER_CONTENT_PLACEHOLDER)
+const MAX_PRIOR_BLUEPRINTS = 10
 
 export interface BlueprintInferenceChapter {
   number: number
@@ -16,8 +21,34 @@ export interface BlueprintInferenceChapter {
   wordCount: number
 }
 
+export interface BlueprintInferenceBudgetEstimatorInput {
+  configSummary?: string
+  savedBlueprints?: readonly ChapterBlueprint[]
+  planningSkillContent?: string
+  templateContent?: string
+  taskGuidance?: string
+  systemRole?: string
+  writingLanguage?: WritingLanguage
+}
+
+export interface BlueprintInferenceBudgetEstimator {
+  readonly chapterByteMultiplier: number
+  extraPromptBytesForBatch(firstChapterNumber: number): number
+}
+
 function priorBlueprintSummary(item: ChapterBlueprint): string {
   return item.keyEvents.trim() || item.purpose.trim() || (item.endState ?? '').trim()
+}
+
+function formatPriorBlueprintLine(
+  item: ChapterBlueprint,
+  writingLanguage: WritingLanguage,
+): string {
+  return promptLanguageText(
+    writingLanguage,
+    `${promptChapterHeading(writingLanguage, item.chapterNumber, item.title)}：${priorBlueprintSummary(item)}`,
+    `${promptChapterHeading(writingLanguage, item.chapterNumber, item.title)} — ${priorBlueprintSummary(item)}`,
+  )
 }
 
 function formatPriorBlueprints(
@@ -25,13 +56,133 @@ function formatPriorBlueprints(
   writingLanguage: WritingLanguage,
 ): string {
   return previous
-    .slice(-10)
-    .map(item => promptLanguageText(
-      writingLanguage,
-      `${promptChapterHeading(writingLanguage, item.chapterNumber, item.title)}：${priorBlueprintSummary(item)}`,
-      `${promptChapterHeading(writingLanguage, item.chapterNumber, item.title)} — ${priorBlueprintSummary(item)}`,
-    ))
+    .slice(-MAX_PRIOR_BLUEPRINTS)
+    .map(item => formatPriorBlueprintLine(item, writingLanguage))
     .join('\n')
+}
+
+function countPlaceholderOccurrences(text: string | undefined, placeholder: string): number {
+  if (!text) return 0
+  let count = 0
+  for (
+    let index = text.indexOf(placeholder);
+    index !== -1;
+    index = text.indexOf(placeholder, index + placeholder.length)
+  ) {
+    count += 1
+  }
+  return count
+}
+
+function computeInvariantPromptOverhead(input: {
+  configSummary?: string
+  planningSkillContent?: string
+  templateContent?: string
+  taskGuidance?: string
+  systemRole?: string
+}): {
+  readonly baseBytes: number
+  readonly novelConfigSummaryOccurrences: number
+  readonly chapterByteMultiplier: number
+} {
+  const renderedGuidance = input.taskGuidance?.trim() ? input.taskGuidance : ''
+  const templateConfigCount = countPlaceholderOccurrences(
+    input.templateContent,
+    NOVEL_CONFIG_SUMMARY_PLACEHOLDER,
+  )
+  const guidanceConfigCount = countPlaceholderOccurrences(
+    renderedGuidance,
+    NOVEL_CONFIG_SUMMARY_PLACEHOLDER,
+  )
+  const templateChapterCount = countPlaceholderOccurrences(
+    input.templateContent,
+    CHAPTER_CONTENT_PLACEHOLDER,
+  )
+  const guidanceChapterCount = countPlaceholderOccurrences(
+    renderedGuidance,
+    CHAPTER_CONTENT_PLACEHOLDER,
+  )
+  const novelConfigSummaryOccurrences = Math.max(
+    1,
+    (input.templateContent ? templateConfigCount : 1) + guidanceConfigCount,
+  )
+  const chapterByteMultiplier = Math.max(
+    1,
+    (input.templateContent ? templateChapterCount : 1) + guidanceChapterCount,
+  )
+  const rawTemplateBytes = utf8ByteLength(input.templateContent ?? '')
+    + utf8ByteLength(renderedGuidance)
+    + utf8ByteLength(input.systemRole ?? '')
+  const literalTemplateBytes = Math.max(
+    0,
+    rawTemplateBytes
+      - (templateConfigCount + guidanceConfigCount) * NOVEL_CONFIG_SUMMARY_PLACEHOLDER_BYTES
+      - (templateChapterCount + guidanceChapterCount) * CHAPTER_CONTENT_PLACEHOLDER_BYTES,
+  )
+  const extraTemplateBytes = Math.max(0, literalTemplateBytes - TEMPLATE_BASE_OVERHEAD_BYTES)
+  const configBytes = input.configSummary ? utf8ByteLength(input.configSummary) : 0
+  const skillBytes = input.planningSkillContent ? utf8ByteLength(input.planningSkillContent) : 0
+  return {
+    baseBytes: novelConfigSummaryOccurrences * configBytes + skillBytes + extraTemplateBytes,
+    novelConfigSummaryOccurrences,
+    chapterByteMultiplier,
+  }
+}
+
+function countPriorBlueprints(
+  sortedBlueprints: readonly ChapterBlueprint[],
+  firstChapterNumber: number,
+): number {
+  let low = 0
+  let high = sortedBlueprints.length
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (sortedBlueprints[mid]!.chapterNumber < firstChapterNumber) {
+      low = mid + 1
+    } else {
+      high = mid
+    }
+  }
+  return low
+}
+
+export function createBlueprintInferenceBudgetEstimator(
+  input: BlueprintInferenceBudgetEstimatorInput,
+): BlueprintInferenceBudgetEstimator {
+  const writingLanguage = input.writingLanguage ?? 'zh-CN'
+  const invariant = computeInvariantPromptOverhead(input)
+  const sortedBlueprints = [...(input.savedBlueprints ?? [])].sort(
+    (left, right) => left.chapterNumber - right.chapterNumber,
+  )
+  const lineByteCache = new Map<number, number>()
+  const priorBytesByCount = new Map<number, number>()
+
+  const priorBytesForCount = (count: number): number => {
+    if (count <= 0) return 0
+    const cached = priorBytesByCount.get(count)
+    if (cached !== undefined) return cached
+    const start = Math.max(0, count - MAX_PRIOR_BLUEPRINTS)
+    let totalBytes = count - start - 1
+    for (let index = start; index < count; index += 1) {
+      let lineBytes = lineByteCache.get(index)
+      if (lineBytes === undefined) {
+        lineBytes = utf8ByteLength(formatPriorBlueprintLine(sortedBlueprints[index]!, writingLanguage))
+        lineByteCache.set(index, lineBytes)
+      }
+      totalBytes += lineBytes
+    }
+    priorBytesByCount.set(count, totalBytes)
+    return totalBytes
+  }
+
+  return {
+    chapterByteMultiplier: invariant.chapterByteMultiplier,
+    extraPromptBytesForBatch: (firstChapterNumber: number): number => {
+      const priorCount = countPriorBlueprints(sortedBlueprints, firstChapterNumber)
+      const previousBytes = priorBytesForCount(priorCount)
+      return invariant.baseBytes + invariant.novelConfigSummaryOccurrences * previousBytes
+    },
+  }
 }
 
 export function estimateBlueprintInferenceExtraPromptBytes(input: {
@@ -44,15 +195,10 @@ export function estimateBlueprintInferenceExtraPromptBytes(input: {
   writingLanguage?: WritingLanguage
 }): number {
   const writingLanguage = input.writingLanguage ?? 'zh-CN'
-  const configBytes = input.configSummary ? utf8ByteLength(input.configSummary) : 0
+  const invariant = computeInvariantPromptOverhead(input)
   const priorText = formatPriorBlueprints(input.previous ?? [], writingLanguage)
   const previousBytes = priorText ? utf8ByteLength(priorText) : 0
-  const skillBytes = input.planningSkillContent ? utf8ByteLength(input.planningSkillContent) : 0
-  const templateBytes = utf8ByteLength(
-    `${input.templateContent ?? ''}${input.taskGuidance ?? ''}${input.systemRole ?? ''}`,
-  )
-  const extraTemplateBytes = Math.max(0, templateBytes - TEMPLATE_BASE_OVERHEAD_BYTES)
-  return configBytes + previousBytes + skillBytes + extraTemplateBytes
+  return invariant.baseBytes + invariant.novelConfigSummaryOccurrences * previousBytes
 }
 
 export function buildBlueprintInferenceTask<TChapter extends BlueprintInferenceChapter>(input: {
