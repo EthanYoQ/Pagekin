@@ -361,15 +361,21 @@ export function applyFinalizedProposalCharacterStates(
         }
       } else {
         keyItemsDelta = undefined
-        resolvedValue = resolveKeyItemsUpdateValue({
+        const priorChapterDelta = field === 'keyItems' ? sameFinalizationKeyItemsNode?.keyItemsDelta : undefined
+        const baseExplicit = resolveKeyItemsUpdateValue({
           nodes,
           chapterNumber: source.chapterNumber,
           actual,
           explicitValue: entry.value,
         })
+        resolvedValue = priorChapterDelta?.length
+          ? applyKeyItemsDelta(baseExplicit, priorChapterDelta)
+          : baseExplicit
       }
       const hasDelta = Boolean(keyItemsDelta?.length)
-      const allowEmptyValue = Boolean(entry.allowEmptyValue) || deltaAllowsEmptyKeyItems(keyItemsDelta ?? incomingKeyItemsDelta)
+      const allowEmptyValue = Boolean(entry.allowEmptyValue) || deltaAllowsEmptyKeyItems(
+        keyItemsDelta ?? incomingKeyItemsDelta ?? (field === 'keyItems' ? sameFinalizationKeyItemsNode?.keyItemsDelta : undefined),
+      )
       const outcome = evaluateFinalizedFieldPatch(db, {
         displayName: characterName,
         value: resolvedValue,

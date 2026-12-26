@@ -94,4 +94,14 @@ describe('character-key-items-merge', () => {
       { op: 'acquire', item: 'Ring (Gold)' },
     ])).toBe('Ring (Gold), "Ring (Gold)"')
   })
+
+  it('基线含同名前缀不同括号详情或引号与非引号同形项时，无关增量不折叠基线', () => {
+    expect(applyKeyItemsDelta('Ring (Gold), Ring (Silver), Torch', [
+      { op: 'acquire', item: 'Map' },
+    ])).toBe('Ring (Gold), Ring (Silver), Torch, Map')
+
+    expect(applyKeyItemsDelta('"Ring (Gold)", Ring (Gold)', [
+      { op: 'acquire', item: 'Map' },
+    ])).toBe('"Ring (Gold)", Ring (Gold), Map')
+  })
 })

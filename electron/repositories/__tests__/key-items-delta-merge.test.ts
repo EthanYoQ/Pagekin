@@ -1071,4 +1071,81 @@ describe('keyItems 确定性增量合并与幂等重算', () => {
       expect(result.ch2Latest?.keyItemsDelta).toBeUndefined()
     }
   })
+
+  it('同章先批准 delta 提案再分次批准显式快照提案，保留先前的 delta 合并结果并维持快照重放边界', () => {
+    const { db, lin, finalize } = setupBook()
+    const ch2 = 'Traveler picked up Sword and cataloged Key.'
+    finalize(2, 2, ch2)
+    const ctx2 = SummaryRepository.readFinalizedCharacterContext(2, scope, db)
+    const parsed2 = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [
+        {
+          name: 'Traveler A',
+          currentState: { recentEvents: 'picked up Sword' },
+          keyItemsDelta: [{ op: 'acquire', item: 'Sword' }],
+          evidence: { text: ch2 },
+        },
+        {
+          name: 'Traveler B',
+          currentState: { keyItems: 'Key', recentEvents: 'cataloged Key' },
+          evidence: { text: ch2 },
+        },
+      ],
+    }), ctx2)
+    const items2 = parsed2.unresolved.map(entry => ({
+      selectionKey: entry.selectionKey,
+      sourceId: ctx2.source.finalizationId,
+      fields: { name: entry.displayName },
+      relationships: [],
+      resolution: { status: 'unresolved' as const, candidateIds: entry.candidateIds },
+      rawValue: { ...((entry.rawValue as Record<string, unknown>) ?? {}), evidence: entry.evidence },
+    }))
+
+    db.transaction(() => {
+      applyFinalizedProposalCharacterStates(db, {
+        projectId: scope.projectId,
+        operationId: 'approve-seq-delta-first',
+        context: ctx2,
+        items: items2,
+        selections: [
+          { selectionKey: 'update:0', action: 'map', characterId: lin },
+          { selectionKey: 'update:1', action: 'keep-unresolved' },
+        ],
+        created: [],
+      })
+    })()
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('Sword')
+
+    db.transaction(() => {
+      applyFinalizedProposalCharacterStates(db, {
+        projectId: scope.projectId,
+        operationId: 'approve-seq-explicit-second',
+        context: ctx2,
+        items: items2,
+        selections: [{ selectionKey: 'update:1', action: 'map', characterId: lin }],
+        created: [],
+      })
+    })()
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('Key, Sword')
+
+    const ch2Latest = readCharacterStateNodes(db, [lin])
+      .filter(node => node.aspect === 'keyItems' && node.effectiveChapter === 2)
+      .sort((a, b) => a.seq - b.seq)
+      .at(-1)
+    expect(ch2Latest?.value).toBe('Key, Sword')
+    expect(ch2Latest?.keyItemsDelta).toBeUndefined()
+
+    const ch1 = 'Lin carried Compass.'
+    finalize(1, 1, ch1)
+    const ctx1 = SummaryRepository.readFinalizedCharacterContext(1, scope, db)
+    SummaryRepository.commitFinalizedCharacterStates(ctx1, parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: 'carried Compass' },
+        keyItemsDelta: [{ op: 'acquire', item: 'Compass' }],
+        evidence: { text: ch1 },
+      }],
+    }), ctx1), db)
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('Key, Sword')
+  })
 })

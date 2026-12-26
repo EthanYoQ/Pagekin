@@ -216,6 +216,10 @@ function formatEntry(entry: InventoryItem, chinese: boolean): string {
   return chinese ? `${formattedItem}（${entry.detail}）` : `${formattedItem} (${entry.detail})`
 }
 
+function baselineIdentity(entry: InventoryItem): string {
+  return entry.quoted ? `q:${entry.key}` : `u:${entry.rawKey}`
+}
+
 export function applyKeyItemsDelta(
   baseline: string,
   deltas: readonly CharacterKeyItemDelta[],
@@ -224,7 +228,8 @@ export function applyKeyItemsDelta(
   for (const token of splitTopLevelItems(baseline)) {
     const parsed = parseInventoryEntry(token)
     if (!parsed) continue
-    const existing = entries.findIndex(item => item.key === parsed.key)
+    const parsedIdentity = baselineIdentity(parsed)
+    const existing = entries.findIndex(item => baselineIdentity(item) === parsedIdentity)
     if (existing >= 0) entries[existing] = parsed
     else entries.push(parsed)
   }
