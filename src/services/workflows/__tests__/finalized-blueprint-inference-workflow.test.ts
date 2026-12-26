@@ -989,4 +989,71 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
       { chapters: [12], priorTail: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
     ])
   })
+
+  it('keeps older surviving saved blueprints (2-11) when an even earlier missing chapter (1) will not enter chapter 12 rolling window', async () => {
+    useLLMStore.setState({
+      models: [
+        {
+          id: 'plan-16k',
+          name: 'Plan 16K',
+          provider: 'openai',
+          protocol: 'openai',
+          apiKey: 'k',
+          baseUrl: 'https://api.openai.com/v1',
+          modelName: 'plan-16k',
+          capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+          capabilitySources: { contextWindowTokens: 'manual' },
+          maxTokens: 4096,
+          temperature: 0.3,
+          purposes: ['generation'],
+        },
+      ],
+      defaultModelId: 'plan-16k',
+      stageModelIds: { planning: 'plan-16k' },
+    })
+
+    const saved = [
+      { ...savedBlueprint(2), keyEvents: '第二章极长前序蓝图摘要。'.repeat(650) },
+      ...Array.from({ length: 9 }, (_, index) => savedBlueprint(3 + index)),
+    ]
+    const ch1Body = '第一章短正文。'.repeat(120)
+    const ch12Body = '第十二章较长正文内容。'.repeat(750)
+    mockInvokeWithSession.mockImplementation(async (_session: unknown, channel: string) => {
+      if (channel === 'db:project-core-get') {
+        return { genre: '悬疑', premise: '雾港钟楼的秘密。' }
+      }
+      if (channel === 'db:finalized-chapters-without-blueprint') {
+        return [
+          {
+            draftId: 101,
+            chapterNumber: 1,
+            title: '第一章',
+            wordCount: ch1Body.length,
+            contentBytes: Buffer.byteLength(ch1Body, 'utf8'),
+            contentHash: '1'.repeat(64),
+          },
+          {
+            draftId: 112,
+            chapterNumber: 12,
+            title: '第十二章',
+            wordCount: ch12Body.length,
+            contentBytes: Buffer.byteLength(ch12Body, 'utf8'),
+            contentHash: '2'.repeat(64),
+          },
+        ]
+      }
+      if (channel === 'db:blueprint-get-all') return saved
+      throw new Error(`unexpected channel ${channel}`)
+    })
+
+    const definition = createFinalizedBlueprintInferenceWorkflow(PROJECT_PATH, PROJECT_SESSION, 'zh-CN')
+    await expect(
+      definition.steps[0]!.executor(
+        { id: 'step-keep-surviving', name: definition.steps[0]!.name, status: 'running', logs: [] },
+        createRunContext(),
+        callbacks,
+      ),
+    ).rejects.toThrow(/第 12 章.*设置 → AI 模型/)
+    expect(executeBatchMock).not.toHaveBeenCalled()
+  })
 })

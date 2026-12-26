@@ -800,7 +800,23 @@ describe('InferFinalizedBlueprintsCommand', () => {
       expect(estimator.extraPromptBytesForBatch(16)).toBe(expectedAt16)
       expect(estimator.extraPromptBytesForBatch(20)).toBe(expectedAt16)
       expect(estimator.extraPromptBytesForBatch(21)).toBe(expectedAt16)
+      expect(estimator.extraPromptBytesForBatch(12, Number.NaN)).toBe(baseExpected)
+      expect(estimator.extraPromptBytesForBatch(12, -3)).toBe(baseExpected)
     }
+
+    const laterSavedEstimator = createBlueprintInferenceBudgetEstimator({
+      configSummary: '短设定。',
+      savedBlueprints: Array.from({ length: 10 }, (_, index) => ({
+        ...blueprintItem(11 + index, `章${11 + index}`),
+        keyEvents: `第${11 + index}章事件摘要。`.repeat(30),
+      })),
+      writingLanguage: 'zh-CN',
+    })
+    const plannedEarlierAndLater = laterSavedEstimator.forPlannedChapters([
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 21,
+    ])
+    expect(plannedEarlierAndLater(21)).toBe(laterSavedEstimator.extraPromptBytesForBatch(21, 10))
+    expect(plannedEarlierAndLater(1)).toBe(laterSavedEstimator.extraPromptBytesForBatch(1, 0))
   })
 
   it('rejects upfront when novelConfigSummary is empty instead of fabricating placeholder settings', async () => {

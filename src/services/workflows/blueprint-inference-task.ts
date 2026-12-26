@@ -166,6 +166,13 @@ function countPriorBlueprints(
   return low
 }
 
+function normalizePriorBlueprintLimit(value: number | undefined): number {
+  if (value === undefined) return MAX_PRIOR_BLUEPRINTS
+  if (Number.isNaN(value) || value <= 0) return 0
+  if (!Number.isFinite(value)) return MAX_PRIOR_BLUEPRINTS
+  return Math.min(MAX_PRIOR_BLUEPRINTS, Math.floor(value))
+}
+
 export function createBlueprintInferenceBudgetEstimator(
   input: BlueprintInferenceBudgetEstimatorInput,
 ): BlueprintInferenceBudgetEstimator {
@@ -178,8 +185,8 @@ export function createBlueprintInferenceBudgetEstimator(
   const priorBytesByWindow = new Map<number, number>()
 
   const priorBytesForWindow = (count: number, maxPriorBlueprints: number): number => {
-    const limit = Math.max(0, Math.min(MAX_PRIOR_BLUEPRINTS, Math.floor(maxPriorBlueprints)))
-    if (count <= 0 || limit <= 0) return 0
+    const limit = normalizePriorBlueprintLimit(maxPriorBlueprints)
+    if (count <= 0 || !(limit > 0)) return 0
     const cacheKey = count * (MAX_PRIOR_BLUEPRINTS + 1) + limit
     const cached = priorBytesByWindow.get(cacheKey)
     if (cached !== undefined) return cached
@@ -199,13 +206,14 @@ export function createBlueprintInferenceBudgetEstimator(
 
   const extraPromptBytesForBatch = (
     firstChapterNumber: number,
-    maxPriorBlueprints: number = MAX_PRIOR_BLUEPRINTS,
+    maxPriorBlueprints?: number,
   ): number => {
-    if (invariant.novelConfigSummaryOccurrences <= 0 || maxPriorBlueprints <= 0) {
+    const limit = normalizePriorBlueprintLimit(maxPriorBlueprints)
+    if (invariant.novelConfigSummaryOccurrences <= 0 || !(limit > 0)) {
       return invariant.baseBytes
     }
     const priorCount = countPriorBlueprints(sortedBlueprints, firstChapterNumber)
-    const previousBytes = priorBytesForWindow(priorCount, maxPriorBlueprints)
+    const previousBytes = priorBytesForWindow(priorCount, limit)
     return invariant.baseBytes + invariant.novelConfigSummaryOccurrences * previousBytes
   }
 
@@ -214,11 +222,28 @@ export function createBlueprintInferenceBudgetEstimator(
   ): ((firstChapterNumber: number) => number) => {
     const sortedPlanned = [...new Set(plannedChapterNumbers)].sort((left, right) => left - right)
     return (firstChapterNumber: number) => {
+      const priorCount = countPriorBlueprints(sortedBlueprints, firstChapterNumber)
       const earlierPlannedCount = countNumbersBefore(sortedPlanned, firstChapterNumber)
-      return extraPromptBytesForBatch(
-        firstChapterNumber,
-        Math.max(0, MAX_PRIOR_BLUEPRINTS - earlierPlannedCount),
-      )
+      let savedIndex = priorCount - 1
+      let plannedIndex = earlierPlannedCount - 1
+      let slots = 0
+      let survivingSaved = 0
+      while (slots < MAX_PRIOR_BLUEPRINTS && (savedIndex >= 0 || plannedIndex >= 0)) {
+        const savedChapter = savedIndex >= 0 ? sortedBlueprints[savedIndex]!.chapterNumber : -Infinity
+        const plannedChapter = plannedIndex >= 0 ? sortedPlanned[plannedIndex]! : -Infinity
+        if (savedChapter > plannedChapter) {
+          survivingSaved += 1
+          savedIndex -= 1
+        } else if (plannedChapter > savedChapter) {
+          plannedIndex -= 1
+        } else {
+          survivingSaved += 1
+          savedIndex -= 1
+          plannedIndex -= 1
+        }
+        slots += 1
+      }
+      return extraPromptBytesForBatch(firstChapterNumber, survivingSaved)
     }
   }
 
