@@ -423,4 +423,121 @@ describe('关窗时的退出确认', () => {
     ])
     expect(invoke).toHaveBeenCalledWith('window:resolve-close', 'close-discard-clean', 'proceed')
   })
+
+  it('放弃并退出时若干净章批注写盘失败，点重试仍走放弃刷盘不混入脏页签，且允许再次点放弃强退', async () => {
+    const session = { projectId: 'native-exit', leaseId: 'native-exit-lease', projectPath: PROJECT }
+    claimUnsavedEdits(session)
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('unsaved-edits:write', 'native-exit', null))
+    invoke.mockClear()
+
+    useEditorStore.setState({
+      tabs: [
+        {
+          id: 'ai-novel://draft/3',
+          name: '第 3 章',
+          type: 'chapter',
+          filePath: 'ai-novel://draft/3',
+          draftId: 3,
+          chapterNumber: 3,
+          projectKey: PROJECT,
+          content: '脏正文',
+          savedContent: '原文',
+          dirty: true,
+        },
+      ],
+    })
+    useChapterEphemeralDraftStore.getState().syncSession(session)
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      makeChapterDraftEphemeralTarget(session, 3, 3)!,
+      [{ id: 'ann-dirty', from: 0, to: 3, selectedText: '脏正文', instruction: '放弃' }],
+      '脏正文',
+      '原文',
+    )
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      makeChapterDraftEphemeralTarget(session, 4, 4)!,
+      [{ id: 'ann-clean', from: 0, to: 2, selectedText: '原文', instruction: '保留' }],
+      '原文',
+      '原文',
+    )
+
+    let failWrite = true
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'unsaved-edits:write' && failWrite) return { success: false }
+      return { success: true }
+    })
+
+    await act(async () => root.render(<GuardedExit />))
+    await act(async () => closeRequested?.({ requestId: 'close-discard-retry' }))
+    await act(async () => page.getByRole('button', { name: '放弃并退出' }).click())
+
+    await expect.element(page.getByText('未执行批注留存失败')).toBeVisible()
+    expect(invoke).not.toHaveBeenCalledWith('window:resolve-close', 'close-discard-retry', 'proceed')
+    expect(useEditorStore.getState().tabs[0]?.dirty).toBe(true)
+
+    failWrite = false
+    await act(async () => page.getByRole('button', { name: '重试并退出' }).click())
+
+    const writeCalls = invoke.mock.calls.filter(([channel]) => channel === 'unsaved-edits:write')
+    expect(writeCalls.at(-1)).toEqual([
+      'unsaved-edits:write',
+      'native-exit',
+      {
+        version: 1,
+        tabs: [],
+        ledgers: [],
+        chapterAnnotations: [{
+          draftId: 4,
+          chapterNumber: 4,
+          docText: '原文',
+          savedContent: '原文',
+          annotations: [{ id: 'ann-clean', from: 0, to: 2, selectedText: '原文', instruction: '保留' }],
+        }],
+      },
+    ])
+    expect(invoke).toHaveBeenCalledWith('window:resolve-close', 'close-discard-retry', 'proceed')
+    expect(useEditorStore.getState().tabs.some(tab => tab.dirty)).toBe(false)
+    await expect.element(page.getByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('放弃并退出写盘持续失败时，再次点放弃并退出可直接放行不被卡死', async () => {
+    const session = { projectId: 'native-exit', leaseId: 'native-exit-lease', projectPath: PROJECT }
+    claimUnsavedEdits(session)
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('unsaved-edits:write', 'native-exit', null))
+    invoke.mockClear()
+
+    useEditorStore.setState({
+      tabs: [{
+        id: 'ai-novel://draft/3',
+        name: '第 3 章',
+        type: 'chapter',
+        filePath: 'ai-novel://draft/3',
+        draftId: 3,
+        chapterNumber: 3,
+        projectKey: PROJECT,
+        content: '脏正文',
+        savedContent: '原文',
+        dirty: true,
+      }],
+    })
+    useChapterEphemeralDraftStore.getState().syncSession(session)
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      makeChapterDraftEphemeralTarget(session, 4, 4)!,
+      [{ id: 'ann-clean', from: 0, to: 2, selectedText: '原文', instruction: '保留' }],
+      '原文',
+      '原文',
+    )
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'unsaved-edits:write') return { success: false }
+      return { success: true }
+    })
+
+    await act(async () => root.render(<GuardedExit />))
+    await act(async () => closeRequested?.({ requestId: 'close-discard-force' }))
+    await act(async () => page.getByRole('button', { name: '放弃并退出' }).click())
+    await expect.element(page.getByText('未执行批注留存失败')).toBeVisible()
+
+    await act(async () => page.getByRole('button', { name: '放弃并退出' }).click())
+    expect(invoke).toHaveBeenCalledWith('window:resolve-close', 'close-discard-force', 'proceed')
+    expect(useEditorStore.getState().tabs.some(tab => tab.dirty)).toBe(false)
+  })
 })

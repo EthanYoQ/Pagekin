@@ -126,6 +126,7 @@ function validateAnnotation(
 export function validateChapterAnnotations(raw: unknown): UnsavedChapterAnnotations[] {
   if (raw === undefined) return []
   if (!Array.isArray(raw)) throw new Error('UNSAVED_EDITS_CHAPTER_ANNOTATIONS_INVALID')
+  const seenIdsByDraft = new Map<number, Set<string>>()
   return raw.map(entry => {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
       throw new Error('UNSAVED_EDITS_CHAPTER_ANNOTATIONS_INVALID')
@@ -141,7 +142,11 @@ export function validateChapterAnnotations(raw: unknown): UnsavedChapterAnnotati
       throw new Error('UNSAVED_EDITS_CHAPTER_ANNOTATIONS_INVALID')
     }
     const normalizedDocText = normalizeLineEndings(docText)
-    const seenIds = new Set<string>()
+    let seenIds = seenIdsByDraft.get(draftId)
+    if (!seenIds) {
+      seenIds = new Set<string>()
+      seenIdsByDraft.set(draftId, seenIds)
+    }
     return {
       draftId,
       chapterNumber,

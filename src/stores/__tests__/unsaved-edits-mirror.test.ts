@@ -10,6 +10,10 @@ import {
   claimUnsavedEdits,
   flushUnsavedEdits,
   flushUnsavedEditsForDiscardExit,
+  getRetainedChapterAnnotationsForReopen,
+  hasPendingChapterAnnotations,
+  hasSurvivingCleanChapterAnnotationsOnDiscard,
+  releaseUnsavedEditsProject,
   stopUnsavedEditsMirror,
 } from '../unsaved-edits-mirror'
 
@@ -338,5 +342,107 @@ describe('未保存内容随编辑写到本机', () => {
         annotations: [{ id: 'ann-clean', from: 0, to: 2, selectedText: '原文', instruction: '干净章要保留' }],
       }],
     })
+  })
+
+  it('releaseUnsavedEditsProject 写盘失败时保留登记与批注缓存，后续 flush 会重试写盘', async () => {
+    await claim(BOOK)
+    openDraft(BOOK, 3)
+    useChapterEphemeralDraftStore.getState().syncSession(BOOK)
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      makeChapterDraftEphemeralTarget(BOOK, 3, 3)!,
+      [{ id: 'ann-retry', from: 0, to: 2, selectedText: '原文', instruction: '重试补写' }],
+      '原文',
+      '原文',
+    )
+
+    let failWrite = true
+    invoke.mockImplementation(async (channel: string, projectId: string, edits: UnsavedEdits | null) => {
+      if (channel === 'unsaved-edits:write' && failWrite) return { success: false }
+      if (channel === 'unsaved-edits:write') stored[projectId] = edits
+      return { success: true }
+    })
+
+    await expect(releaseUnsavedEditsProject(BOOK)).resolves.toBe(false)
+    useChapterEphemeralDraftStore.getState().syncSession(null)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(stored.book).toBeNull()
+    expect(hasPendingChapterAnnotations()).toBe(true)
+    expect(hasSurvivingCleanChapterAnnotationsOnDiscard()).toBe(true)
+    expect(invoke).not.toHaveBeenCalledWith('unsaved-edits:release', BOOK.projectId)
+
+    failWrite = false
+    await expect(flushUnsavedEdits()).resolves.toBe(true)
+    expect(stored.book?.chapterAnnotations).toEqual([{
+      draftId: 3,
+      chapterNumber: 3,
+      docText: '原文',
+      savedContent: '原文',
+      annotations: [{ id: 'ann-retry', from: 0, to: 2, selectedText: '原文', instruction: '重试补写' }],
+    }])
+  })
+
+  it('releaseUnsavedEditsProject 在途期间同路径重新接管时，旧释放不会撤销新接管或清掉批注', async () => {
+    await claim(BOOK)
+    openDraft(BOOK, 3)
+    useChapterEphemeralDraftStore.getState().syncSession(BOOK)
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      makeChapterDraftEphemeralTarget(BOOK, 3, 3)!,
+      [{ id: 'ann-reclaim', from: 0, to: 2, selectedText: '原文', instruction: '保留' }],
+      '原文',
+      '原文',
+    )
+
+    let resolveWrite!: (value: { success: boolean }) => void
+    invoke.mockImplementationOnce((_channel, projectId: string, edits: UnsavedEdits | null) => new Promise(resolve => {
+      resolveWrite = (value) => {
+        if (value.success) stored[projectId] = edits
+        resolve(value)
+      }
+    }))
+
+    const releasing = releaseUnsavedEditsProject(BOOK)
+    claimUnsavedEdits(BOOK)
+    resolveWrite({ success: true })
+    await expect(releasing).resolves.toBe(true)
+    expect(invoke).not.toHaveBeenCalledWith('unsaved-edits:release', BOOK.projectId)
+    expect(hasPendingChapterAnnotations()).toBe(true)
+  })
+
+  it('同编号副本释放但原路径仍接管时，后续 flush 不丢副本批注且重开副本可取回', async () => {
+    await claim(BOOK)
+    useEditorStore.getState().updateTabContent(openDraft(BOOK, 3), '原作品未保存正文')
+    await vi.advanceTimersByTimeAsync(3_000)
+
+    await claim(COPY)
+    openDraft(COPY, 4)
+    useChapterEphemeralDraftStore.getState().syncSession(COPY)
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      makeChapterDraftEphemeralTarget(COPY, 4, 4)!,
+      [{ id: 'ann-copy', from: 0, to: 2, selectedText: '原文', instruction: '副本批注' }],
+      '原文',
+      '原文',
+    )
+    useChapterEphemeralDraftStore.getState().syncSession(null)
+
+    await expect(releaseUnsavedEditsProject(COPY)).resolves.toBe(true)
+    expect(invoke).not.toHaveBeenCalledWith('unsaved-edits:release', COPY.projectId)
+
+    await claim(OTHER)
+    await expect(flushUnsavedEdits()).resolves.toBe(true)
+    expect(stored.book?.tabs.map(tab => tab.content)).toEqual(['原作品未保存正文'])
+    expect(stored.book?.chapterAnnotations).toEqual([{
+      draftId: 4,
+      chapterNumber: 4,
+      docText: '原文',
+      savedContent: '原文',
+      annotations: [{ id: 'ann-copy', from: 0, to: 2, selectedText: '原文', instruction: '副本批注' }],
+    }])
+    expect(getRetainedChapterAnnotationsForReopen(COPY)).toEqual([{
+      draftId: 4,
+      chapterNumber: 4,
+      docText: '原文',
+      savedContent: '原文',
+      annotations: [{ id: 'ann-copy', from: 0, to: 2, selectedText: '原文', instruction: '副本批注' }],
+    }])
   })
 })

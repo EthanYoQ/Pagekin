@@ -19,7 +19,7 @@ import { note } from '../../shared/failure'
 export interface ExitRequest {
   requestId: string
   workflowBlocked?: boolean
-  annotationFlushFailed?: boolean
+  annotationFlushFailed?: 'save' | 'discard'
 }
 
 function annotationFlushFailureNote() {
@@ -81,7 +81,7 @@ export function useWindowCloseGuard() {
         const flushed = await flushUnsavedEdits()
         if (!flushed && hasPendingChapterAnnotations()) {
           setExitError(annotationFlushFailureMessage())
-          setExitRequest({ requestId, annotationFlushFailed: true })
+          setExitRequest({ requestId, annotationFlushFailed: 'save' })
           return
         }
         try {
@@ -114,29 +114,42 @@ export function useWindowCloseGuard() {
     }
   }
 
-  const discardAndExit = async () => {
-    const request = exitRequest
-    if (!request || request.workflowBlocked || exitBusy) return
-    setExitBusy(true)
-    setExitError(null)
+  const proceedAfterDiscardFlush = async (requestId: string) => {
     let preparedDiscardFlush = false
     try {
-      if (!request.annotationFlushFailed) {
-        const survivingCleanAnnotations = hasSurvivingCleanChapterAnnotationsOnDiscard()
-        const flushed = await flushUnsavedEditsForDiscardExit()
-        preparedDiscardFlush = true
-        if (!flushed && survivingCleanAnnotations) {
-          setExitRequest({ requestId: request.requestId, annotationFlushFailed: true })
-          setExitError(annotationFlushFailureMessage())
-          return
-        }
+      const survivingCleanAnnotations = hasSurvivingCleanChapterAnnotationsOnDiscard()
+      const flushed = await flushUnsavedEditsForDiscardExit()
+      preparedDiscardFlush = flushed
+      if (!flushed && survivingCleanAnnotations) {
+        setExitRequest({ requestId, annotationFlushFailed: 'discard' })
+        setExitError(annotationFlushFailureMessage())
+        return
       }
-      const result = await ipc.invoke('window:resolve-close', request.requestId, 'proceed')
+      const result = await ipc.invoke('window:resolve-close', requestId, 'proceed')
       if (!result.success) throw expiredExitRequestError()
       discardAllEditorChanges()
       setExitRequest(null)
     } catch (error) {
       if (preparedDiscardFlush) void flushUnsavedEdits()
+      throw error
+    }
+  }
+
+  const discardAndExit = async () => {
+    const request = exitRequest
+    if (!request || request.workflowBlocked || exitBusy) return
+    setExitBusy(true)
+    setExitError(null)
+    try {
+      if (!request.annotationFlushFailed) {
+        await proceedAfterDiscardFlush(request.requestId)
+        return
+      }
+      const result = await ipc.invoke('window:resolve-close', request.requestId, 'proceed')
+      if (!result.success) throw expiredExitRequestError()
+      if (request.annotationFlushFailed === 'discard') discardAllEditorChanges()
+      setExitRequest(null)
+    } catch (error) {
       setExitError(displayedErrorMessage(currentInterfaceLocale(), error))
     } finally {
       setExitBusy(false)
@@ -149,12 +162,16 @@ export function useWindowCloseGuard() {
     setExitBusy(true)
     setExitError(null)
     try {
+      if (request.annotationFlushFailed === 'discard') {
+        await proceedAfterDiscardFlush(request.requestId)
+        return
+      }
       if (!request.annotationFlushFailed) {
         await saveDirtyEditorChangesForExit(useProjectStore.getState().currentProject?.path)
       }
       const flushed = await flushUnsavedEdits()
       if (!flushed && hasPendingChapterAnnotations()) {
-        setExitRequest({ requestId: request.requestId, annotationFlushFailed: true })
+        setExitRequest({ requestId: request.requestId, annotationFlushFailed: 'save' })
         throw annotationFlushFailureError()
       }
       const result = await ipc.invoke('window:resolve-close', request.requestId, 'proceed')

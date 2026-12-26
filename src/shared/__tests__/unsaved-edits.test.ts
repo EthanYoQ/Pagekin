@@ -278,6 +278,10 @@ describe('重新打开时怎么处理留存', () => {
     ['批注区间越界', [{ draftId: 3, chapterNumber: 3, docText: 'cat', savedContent: 'cat', annotations: [{ id: 'a-oob', from: 44, to: 47, selectedText: 'cat', instruction: '修辞' }] }]],
     ['批注选段与区间正文不符', [{ draftId: 3, chapterNumber: 3, docText: 'cat Alice', savedContent: 'cat Alice', annotations: [{ id: 'a-mismatch', from: 0, to: 3, selectedText: 'dog', instruction: '修辞' }] }]],
     ['同稿批注编号重复', [{ draftId: 3, chapterNumber: 3, docText: doc, savedContent: doc, annotations: [ann1, { ...ann2, id: ann1.id }] }]],
+    ['跨条目同稿批注编号重复', [
+      { draftId: 3, chapterNumber: 3, docText: doc, savedContent: doc, annotations: [ann1] },
+      { draftId: 3, chapterNumber: 3, docText: doc, savedContent: doc, annotations: [{ ...ann2, id: ann1.id }] },
+    ]],
     ['批注指令为空', [{ draftId: 3, chapterNumber: 3, docText: doc, savedContent: doc, annotations: [{ ...ann1, instruction: '   ' }] }]],
     ['批注选段为空', [{ draftId: 3, chapterNumber: 3, docText: doc, savedContent: doc, annotations: [{ ...ann1, selectedText: '' }] }]],
   ] as const)('损坏的 chapterAnnotations（%s）抛错以便归类 damaged', (_name, bad) => {
