@@ -109,7 +109,7 @@ export function extractProposalStatePreview(
     if (!isRecord(rawValue) || !isRecord(rawValue.currentState)) return null
     const fields = extractNonEmptyStateFields(rawValue.currentState, false)
     const keyItemsDelta = safeParseKeyItemsDelta(rawValue.keyItemsDelta)
-    if (keyItemsDelta?.length && (!fields.keyItems || keyItemsDelta.some(delta => delta.op === 'remove' || delta.op === 'consume'))) {
+    if (keyItemsDelta?.length) {
       const preview = formatKeyItemsDeltaPreview(keyItemsDelta)
       if (preview) fields.keyItems = preview
     }

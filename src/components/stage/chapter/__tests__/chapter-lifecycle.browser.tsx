@@ -2228,4 +2228,44 @@ describe('审稿后编辑或润色再按意见修稿（#1462）', () => {
     expect(workflows.createRefineOnlyWorkflow).not.toHaveBeenCalled()
     expect(backend.writes('db:review-create')).toHaveLength(1)
   })
+
+  it('审稿意见全部标为不修改且正文在审后改动时：不渲染必然失败的「确认不修改」，引导「整章重审」且支持补写指导或撤销恢复', async () => {
+    const draft = backend.addDraft({ status: 'draft' })
+    const review = backend.addReview(draft)
+    backend.state.cycles.set(review.id, {
+      ...backend.state.cycles.get(review.id)!,
+      findings: [0, 1].map(index => ({ findingId: `finding-${index}`, reviewItemIndex: index, category: '', kind: 'literary' as const, status: 'unverified' as const })),
+    })
+    await mount()
+    await openDraft(draft.id)
+    for (let left = 2; left > 0; left--) await act(async () => page.getByRole('button', { name: '不修改此项' }).first().click())
+    await expect.element(page.getByRole('button', { name: '确认不修改', exact: true })).toBeVisible()
+
+    await act(async () => {
+      useEditorStore.getState().updateTabContent(activeTab()!.id, POLISHED)
+    })
+
+    expect(page.getByRole('button', { name: '确认不修改', exact: true }).elements()).toEqual([])
+    const actionBar = document.querySelector('.stage-ch-actions')!
+    const primaryFullReview = [...actionBar.querySelectorAll('button')].find(btn => btn.textContent?.trim() === '整章重审')
+    expect(primaryFullReview).not.toBeUndefined()
+    expect(primaryFullReview?.disabled).toBe(false)
+    expect(document.querySelector('.stage-ch-hint')?.textContent).toContain('整章重审')
+
+    await act(async () => {
+      document.querySelector<HTMLElement>('.stage-ch-guidance summary')!.click()
+    })
+    await act(async () => {
+      await userEvent.fill(page.getByRole('textbox', { name: '总体修稿指导' }), '按新结尾润色衔接。')
+    })
+    await expect.element(page.getByRole('button', { name: '按补充指导修稿' })).toBeEnabled()
+
+    await act(async () => {
+      await userEvent.fill(page.getByRole('textbox', { name: '总体修稿指导' }), '')
+    })
+    await act(async () => {
+      useEditorStore.getState().updateTabContent(activeTab()!.id, ORIGINAL)
+    })
+    await expect.element(page.getByRole('button', { name: '确认不修改', exact: true })).toBeVisible()
+  })
 })

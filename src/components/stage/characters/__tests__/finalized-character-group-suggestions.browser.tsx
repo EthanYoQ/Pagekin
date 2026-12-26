@@ -295,7 +295,9 @@ it('拆分为逐章处理时单章提交后保持拆分模式并保留其余章�
 
   const applyCh2Btn = [...preservedCh2Card.querySelectorAll('button')].find(b => b.textContent?.includes('确认本章'))!
   await act(async () => { applyCh2Btn.click() })
-  await waitUntil(() => expect(host.querySelectorAll('.cast-group-split-item')).toHaveLength(1))
+  await waitUntil(() => expect(host.querySelectorAll('.cast-group-split-item')).toHaveLength(0))
+  expect(host.textContent).toContain('首次出场 第 3 章 · 共 1 章动态证据')
+  expect(host.textContent).not.toContain('返回合并视图')
 
   const splitCalls = calls('character-proposal:resolve-finalized-group') as ResolveFinalizedCharacterGroupRequest[]
   expect(splitCalls).toHaveLength(2)
@@ -416,4 +418,162 @@ it('在英文与日文界面下渲染对应聚合文案', async () => {
     root.render(<CharacterSuggestions key="ja" />)
   })
   await waitUntil(() => expect(host.textContent).toContain('王掌柜 · 初登場 第1章 · 全3章の状態記録'))
+})
+
+it('拆分模式提交部分章节后重置合并视图表单并在仅剩 1 章时自动退出拆分模式', async () => {
+  groups = [
+    {
+      groupKey: '王掌柜',
+      displayName: '王掌柜',
+      firstChapter: 3,
+      lastChapter: 4,
+      chapterCount: 2,
+      candidateIds: [],
+      mergedProfile: { role: 'supporting', background: '第3章背景' },
+      occurrences: [
+        {
+          proposalBatchId: 'cpb:ch3',
+          revision: 2,
+          selectionKey: 'update:0',
+          finalizationId: 'f-3',
+          chapterNumber: 3,
+          displayName: '王掌柜',
+          fields: { name: '王掌柜', role: 'supporting', background: '第3章背景' },
+          currentState: { location: '当铺', recentEvents: '收下铜铃' },
+          evidenceText: '王掌柜在当铺收下铜铃。',
+          candidateIds: [],
+        },
+        {
+          proposalBatchId: 'cpb:ch4',
+          revision: 2,
+          selectionKey: 'update:0',
+          finalizationId: 'f-4',
+          chapterNumber: 4,
+          displayName: '王掌柜',
+          fields: { name: '王掌柜', appearance: '灰袍' },
+          currentState: { location: '北码头', recentEvents: '夜会船东' },
+          evidenceText: '王掌柜在北码头夜会船东。',
+          candidateIds: [],
+        },
+      ],
+    },
+  ]
+  const baseImpl = invoke.getMockImplementation()!
+  invoke.mockImplementation(async (channel: string, payload?: unknown) => {
+    if (channel === 'character-proposal:resolve-finalized-group') {
+      const req = payload as ResolveFinalizedCharacterGroupRequest
+      revision += 1
+      roster = [...roster, { characterId: 'new-wang', name: '王掌柜', role: 'supporting' }]
+      groups = [
+        {
+          groupKey: '王掌柜',
+          displayName: '王掌柜',
+          firstChapter: 4,
+          lastChapter: 4,
+          chapterCount: 1,
+          candidateIds: ['new-wang'],
+          mergedProfile: { appearance: '灰袍' },
+          occurrences: [groups[0]!.occurrences[1]!],
+        },
+      ]
+      return { action: req.action, characterId: 'new-wang', resolvedCount: 1, appliedStates: 1, revision }
+    }
+    return baseImpl(channel, payload)
+  })
+  await act(async () => root.render(<CharacterSuggestions key="split-reset" />))
+  await waitUntil(() => expect(host.textContent).toContain('王掌柜 · 首次出场 第 3 章 · 共 2 章动态证据'))
+
+  await act(async () => { host.querySelector('.cast-suggestion button')!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+  await waitUntil(() => expect(host.textContent).toContain('拆分为逐章处理'))
+  const splitBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('拆分为逐章处理'))!
+  await act(async () => { splitBtn.click() })
+  await waitUntil(() => expect(host.querySelectorAll('.cast-group-split-item')).toHaveLength(2))
+
+  const ch3Card = host.querySelector('.cast-group-split-item[data-chapter="3"]')!
+  const applyCh3Btn = [...ch3Card.querySelectorAll('button')].find(b => b.textContent?.includes('确认本章'))!
+  await act(async () => { applyCh3Btn.click() })
+
+  await waitUntil(() => expect(host.querySelectorAll('.cast-group-split-item')).toHaveLength(0))
+  expect(host.textContent).toContain('首次出场 第 4 章 · 共 1 章动态证据')
+  expect(host.textContent).toContain('已有匹配角色：王掌柜')
+  const targetSelect = host.querySelector<HTMLSelectElement>('select[aria-label="归入目标角色：王掌柜"]')!
+  expect(targetSelect.value).toBe('new-wang')
+  expect(host.textContent).toContain('灰袍')
+  expect(host.textContent).not.toContain('第3章背景')
+})
+
+it('拆分模式所选归入目标被外部移除后禁用确认本章，绝不静默退化为新建角色', async () => {
+  await act(async () => { host.querySelector('.cast-suggestion button')!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+  await waitUntil(() => expect(host.textContent).toContain('拆分为逐章处理'))
+  const splitBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('拆分为逐章处理'))!
+  await act(async () => { splitBtn.click() })
+  await waitUntil(() => expect(host.querySelectorAll('.cast-group-split-item')).toHaveLength(3))
+
+  const ch2Card = host.querySelector('.cast-group-split-item[data-chapter="2"]')!
+  const ch2Select = ch2Card.querySelector<HTMLSelectElement>('select')!
+  await act(async () => {
+    ch2Select.value = 'map:heroine'
+    ch2Select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  const applyCh2Btn = [...ch2Card.querySelectorAll('button')].find(b => b.textContent?.includes('确认本章'))!
+  expect(applyCh2Btn.disabled).toBe(false)
+
+  roster = []
+  revision = 3
+  await act(async () => {
+    useCharacterStore.setState(state => ({ rosterRevision: (state.rosterRevision ?? 0) + 1 }))
+  })
+
+  await waitUntil(() => {
+    const refreshedCard = host.querySelector('.cast-group-split-item[data-chapter="2"]')!
+    const refreshedBtn = [...refreshedCard.querySelectorAll('button')].find(b => b.textContent?.includes('确认本章'))!
+    expect(refreshedBtn.disabled).toBe(true)
+  })
+  const refreshedCard = host.querySelector('.cast-group-split-item[data-chapter="2"]')!
+  expect(refreshedCard.textContent).toContain('原目标角色已移除，请重新选择')
+  expect(calls('character-proposal:resolve-finalized-group')).toHaveLength(0)
+})
+
+it('面板打开期间后台保存角色推进 rosterRevision 时，原地刷新 identities 与 revision 避免版本冲突，分组已消失时自动收起', async () => {
+  await act(async () => { host.querySelector('.cast-suggestion button')!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+  await waitUntil(() => expect(host.textContent).toContain('轻量档案初稿（可微调）'))
+
+  roster = [
+    ...roster,
+    { characterId: 'mentor', name: '陈师父', role: 'supporting' },
+  ]
+  revision = 5
+  await act(async () => {
+    useCharacterStore.setState(state => ({ rosterRevision: (state.rosterRevision ?? 0) + 1 }))
+  })
+
+  const mapTab = [...host.querySelectorAll('button')].find(b => b.textContent === '归入已有角色')!
+  await act(async () => { mapTab.click() })
+  await waitUntil(() => expect(host.textContent).toContain('陈师父'))
+
+  const targetSelect = host.querySelector<HTMLSelectElement>('select[aria-label="归入目标角色：王掌柜"]')!
+  await act(async () => {
+    targetSelect.value = 'mentor'
+    targetSelect.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  const mergeBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('归入并合并 3 章状态'))!
+  await act(async () => { mergeBtn.click() })
+  await waitUntil(() => expect(calls('character-proposal:resolve-finalized-group')).toHaveLength(1))
+
+  expect(calls('character-proposal:resolve-finalized-group')[0]).toMatchObject({
+    action: 'map',
+    characterId: 'mentor',
+    expectedRevision: 5,
+  })
+
+  await waitUntil(() => expect(host.textContent).toContain('李捕头 · 首次出场 第 3 章 · 共 1 章动态证据'))
+  await act(async () => { host.querySelector('.cast-suggestion button')!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+  await waitUntil(() => expect(host.querySelector('.cast-group-panel')).not.toBeNull())
+
+  groups = []
+  revision = 6
+  await act(async () => {
+    useCharacterStore.setState(state => ({ rosterLoads: state.rosterLoads + 1 }))
+  })
+  await waitUntil(() => expect(host.querySelector('.cast-group-panel')).toBeNull())
 })

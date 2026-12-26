@@ -88,7 +88,7 @@ function recheckSummary(statuses: Array<ReviewFindingStatus | undefined>, text: 
   return text(`复验完成：${counts.join('，')}`, `Recheck: ${counts.join(', ')}`, `再検証：${counts.join('、')}`)
 }
 
-type ReviewedPrimary = 'restored' | 'confirm-waived' | 'finalize' | 'revise'
+type ReviewedPrimary = 'restored' | 'full-review' | 'confirm-waived' | 'finalize' | 'revise'
 
 interface ReviewedActionPlan {
   primary: ReviewedPrimary
@@ -108,6 +108,7 @@ function planReviewedActions(input: {
   effectiveIncluded: number
   drifted: boolean
   hasAuthorGuidance: boolean
+  guidanceOnlyRevision: boolean
   waived: boolean
   critical: number
   toVerify: number
@@ -118,10 +119,10 @@ function planReviewedActions(input: {
 }): ReviewedActionPlan {
   const {
     restored, restoredHint, confirmWaived, followUp, nothingToRevise, included, effectiveIncluded,
-    drifted, hasAuthorGuidance, waived, critical, toVerify, finalizeHint, followUpHint, nothingToReviseHint, text,
+    drifted, hasAuthorGuidance, guidanceOnlyRevision, waived, critical, toVerify, finalizeHint, followUpHint, nothingToReviseHint, text,
   } = input
-  const guidanceOnlyRevision = drifted && effectiveIncluded === 0 && hasAuthorGuidance
   const allSelectedInvalidated = drifted && included > 0 && effectiveIncluded === 0 && !hasAuthorGuidance
+  const waivedDrifted = drifted && included === 0 && waived && !hasAuthorGuidance
   const okTone = followUp && critical === 0 && toVerify === 0
   if (restored) return { primary: 'restored', secondaryFinalize: false, finalizeInBar: false, hint: restoredHint, okTone: false }
   if (guidanceOnlyRevision) {
@@ -139,6 +140,17 @@ function planReviewedActions(input: {
       secondaryFinalize: followUp,
       finalizeInBar: followUp,
       hint: text('所选意见对应原文已改动，请补充指导或点「整章重审」', 'Selected quotes changed; add guidance or choose Full review', '選んだ引用箇所が変更されました。方針を足すか「章全体をレビュー」を押してください。'),
+      okTone: false,
+    }
+  }
+  if (waivedDrifted) {
+    return {
+      primary: 'full-review',
+      secondaryFinalize: followUp,
+      finalizeInBar: followUp,
+      hint: finalizeHint ?? (followUp
+        ? text('正文在审稿后已改动，无法确认旧审稿；可直接定稿或点「整章重审」', 'The text changed after review, so this old review cannot be confirmed. Finalize or choose Full review.', 'レビュー後に本文が変更されたため、このレビューは確定できません。定稿するか「章全体をレビュー」を選んでください。')
+        : text('正文在审稿后已改动，无法确认旧审稿；请点「整章重审」，或在「更多」里定稿', 'The text changed after review, so this old review cannot be confirmed. Choose Full review, or finalize from More.', 'レビュー後に本文が変更されたため、このレビューは確定できません。「章全体をレビュー」を選ぶか、「その他の操作」から定稿してください。')),
       okTone: false,
     }
   }
@@ -325,11 +337,14 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   const effectiveIncluded = drifted ? survivingIncluded : included
   const hasAuthorGuidance = Boolean(checklist.authorGuidance.trim())
   const guidanceOnlyRevision = drifted && effectiveIncluded === 0 && hasAuthorGuidance
-  const reviseActionLabel = guidanceOnlyRevision
-    ? text('按补充指导修稿', 'Revise with guidance', '方針をもとに改稿')
-    : checklist.followUp
-      ? text('按勾选修稿', 'Revise checked notes', '選んだ指摘で改稿')
-      : text(`按 ${effectiveIncluded} 项意见修稿`, `Revise with ${effectiveIncluded} ${pluralEn(effectiveIncluded, 'note')}`, `${effectiveIncluded}件の指摘をもとに改稿`)
+  let reviseActionLabel: string
+  if (guidanceOnlyRevision) {
+    reviseActionLabel = text('按补充指导修稿', 'Revise with guidance', '方針をもとに改稿')
+  } else if (checklist.followUp) {
+    reviseActionLabel = text('按勾选修稿', 'Revise checked notes', '選んだ指摘で改稿')
+  } else {
+    reviseActionLabel = text(`按 ${effectiveIncluded} 项意见修稿`, `Revise with ${effectiveIncluded} ${pluralEn(effectiveIncluded, 'note')}`, `${effectiveIncluded}件の指摘をもとに改稿`)
+  }
   const restored = checklist.cycle?.restoredHistory === true
   const restoredHint = t('error.generationReviewRestoredHistory')
   const busy = draft.isChapterBusy || switching
@@ -416,7 +431,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   }
 
   const waived = checklist.items.some(item => item.decision === 'waive')
-  const confirmWaived = included === 0 && waived && (checklist.editingChecklist || !checklist.confirmed)
+  const confirmWaived = !drifted && included === 0 && waived && (checklist.editingChecklist || !checklist.confirmed)
   const followUp = checklist.followUp
   const nothingToRevise = checklist.reportRead && included === 0 && !waived && (followUp || !checklist.items.some(item => item.severity === 'error' || item.severity === 'warning'))
   const toVerify = checklist.items.filter(item => item.severity === 'unknown' && item.decision !== 'waive').length
@@ -431,7 +446,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
     : text('这次审稿没有需要修改的意见，可以直接定稿', 'This review found nothing to revise. You can finalize now.', '今回のレビューに修正の指摘はありません。そのまま定稿できます。')
   const reviewedPlan = planReviewedActions({
     restored, restoredHint, confirmWaived, followUp, nothingToRevise, included, effectiveIncluded,
-    drifted, hasAuthorGuidance, waived, critical, toVerify, finalizeHint, followUpHint, nothingToReviseHint, text,
+    drifted, hasAuthorGuidance, guidanceOnlyRevision, waived, critical, toVerify, finalizeHint, followUpHint, nothingToReviseHint, text,
   })
   const confirmWaiver = async () => {
     const targetFilePath = filePath
@@ -593,9 +608,12 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
           </>
         )
       case 'reviewed':
-        if (reviewedPlan.primary === 'restored') return (
+        if (reviewedPlan.primary === 'restored' || reviewedPlan.primary === 'full-review') return (
           <>
             <Button variant="primary" disabled={busy} onClick={startReview}><Search size={15} aria-hidden />{text('整章重审', 'Full review', '章全体をレビュー')}</Button>
+            {reviewedPlan.secondaryFinalize && (
+              <Button variant="secondary" disabled={finalizeLocked} onClick={askFinalize}>{text('定稿', 'Finalize', '定稿')}</Button>
+            )}
             {more}
             <span className="stage-ch-hint">{lockHint ?? reviewedPlan.hint}</span>
           </>

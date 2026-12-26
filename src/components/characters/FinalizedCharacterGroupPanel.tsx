@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { ChevronRight, Layers, Split } from 'lucide-react'
+import type { LocalizedText } from '../../i18n/core'
 import type {
   CharacterStaticFields,
   PendingFinalizedCharacterGroup,
@@ -52,6 +53,33 @@ function summarizeOccurrence(occ: PendingFinalizedCharacterOccurrence): string {
   return occ.evidenceText ?? ''
 }
 
+function initialDraftProfile(group: PendingFinalizedCharacterGroup): Record<ProfileTextKey, string> {
+  return {
+    gender: group.mergedProfile.gender ?? '',
+    age: group.mergedProfile.age ?? '',
+    appearance: group.mergedProfile.appearance ?? '',
+    personality: group.mergedProfile.personality ?? '',
+    background: group.mergedProfile.background ?? '',
+  }
+}
+
+function profileFieldClass(span: 'normal' | 'span2' | 'wide'): string {
+  if (span === 'wide') return 'pi-field cast-group-field cast-group-field-wide'
+  if (span === 'span2') return 'pi-field cast-group-field cast-group-field-span2'
+  return 'pi-field cast-group-field'
+}
+
+function confirmActionLabel(mode: 'create' | 'map', chapterCount: number, text: LocalizedText): string {
+  if (mode === 'create') {
+    return chapterCount > 1
+      ? text(`新建并合并 ${chapterCount} 章状态`, `Create & merge ${chapterCount} ${pluralEn(chapterCount, 'chapter')}`, `作成して${chapterCount}章分を統合`)
+      : text('新建角色', 'Create character', '人物を作成')
+  }
+  return chapterCount > 1
+    ? text(`归入并合并 ${chapterCount} 章状态`, `Merge ${chapterCount} ${pluralEn(chapterCount, 'chapter')}`, `${chapterCount}章分を統合`)
+    : text('归入已有角色', 'Merge into character', '既存人物に統合')
+}
+
 export function FinalizedCharacterGroupPanel({
   group,
   identities,
@@ -66,22 +94,29 @@ export function FinalizedCharacterGroupPanel({
     return text(zhCN, enUS, jaJP)
   }
 
+  const occurrenceSignature = `${group.groupKey}|${group.occurrences.map(occ => `${occ.proposalBatchId}:${occ.selectionKey}`).join('|')}`
   const singleMatchedId = group.candidateIds.length === 1 && identities.some(i => i.characterId === group.candidateIds[0])
     ? group.candidateIds[0]!
     : ''
+  const [trackedSignature, setTrackedSignature] = useState(occurrenceSignature)
   const [splitMode, setSplitMode] = useState(false)
   const [mode, setMode] = useState<'create' | 'map'>(singleMatchedId ? 'map' : 'create')
   const [targetId, setTargetId] = useState(singleMatchedId || identities[0]?.characterId || '')
   const [addAlias, setAddAlias] = useState(true)
   const [draftName, setDraftName] = useState(group.displayName)
   const [draftRole, setDraftRole] = useState<CharacterRole | ''>(group.mergedProfile.role ?? '')
-  const [draftProfile, setDraftProfile] = useState<Record<ProfileTextKey, string>>({
-    gender: group.mergedProfile.gender ?? '',
-    age: group.mergedProfile.age ?? '',
-    appearance: group.mergedProfile.appearance ?? '',
-    personality: group.mergedProfile.personality ?? '',
-    background: group.mergedProfile.background ?? '',
-  })
+  const [draftProfile, setDraftProfile] = useState<Record<ProfileTextKey, string>>(() => initialDraftProfile(group))
+
+  if (trackedSignature !== occurrenceSignature) {
+    setTrackedSignature(occurrenceSignature)
+    if (group.occurrences.length <= 1 && splitMode) setSplitMode(false)
+    setMode(singleMatchedId ? 'map' : 'create')
+    setTargetId(singleMatchedId || identities[0]?.characterId || '')
+    setAddAlias(true)
+    setDraftName(group.displayName)
+    setDraftRole(group.mergedProfile.role ?? '')
+    setDraftProfile(initialDraftProfile(group))
+  }
 
   const matchedNames = group.candidateIds.length > 0
     ? identities.filter(i => group.candidateIds.includes(i.characterId)).map(i => i.name)
@@ -230,7 +265,7 @@ export function FinalizedCharacterGroupPanel({
                 {PROFILE_TEXT_FIELDS.map(([key, zh, en, ja, span]) => (
                   <label
                     key={key}
-                    className={`pi-field cast-group-field${span === 'wide' ? ' cast-group-field-wide' : span === 'span2' ? ' cast-group-field-span2' : ''}`}
+                    className={profileFieldClass(span)}
                   >
                     <span>{text(zh, en, ja)}</span>
                     <input
@@ -255,6 +290,11 @@ export function FinalizedCharacterGroupPanel({
                   value={targetId}
                   onChange={event => setTargetId(event.target.value)}
                 >
+                  {targetId && !selectedTarget && (
+                    <option value={targetId} disabled>
+                      {text('原目标角色已移除，请重新选择', 'Selected target was removed; choose another character', '選択先の人物は削除されました。別の人物を選んでください')}
+                    </option>
+                  )}
                   {identities.map(identity => (
                     <option key={identity.characterId} value={identity.characterId}>
                       {formatIdentityOptionLabel(identity, roleLabel, { includeSuffix: true })}
@@ -340,13 +380,7 @@ export function FinalizedCharacterGroupPanel({
               disabled={disabled || (mode === 'create' ? !draftName.trim() : !selectedTarget)}
               onClick={handleConfirm}
             >
-              {mode === 'create'
-                ? group.chapterCount > 1
-                  ? text(`新建并合并 ${group.chapterCount} 章状态`, `Create & merge ${group.chapterCount} ${pluralEn(group.chapterCount, 'chapter')}`, `作成して${group.chapterCount}章分を統合`)
-                  : text('新建角色', 'Create character', '人物を作成')
-                : group.chapterCount > 1
-                  ? text(`归入并合并 ${group.chapterCount} 章状态`, `Merge ${group.chapterCount} ${pluralEn(group.chapterCount, 'chapter')}`, `${group.chapterCount}章分を統合`)
-                  : text('归入已有角色', 'Merge into character', '既存人物に統合')}
+              {confirmActionLabel(mode, group.chapterCount, text)}
             </Button>
           </div>
         </>

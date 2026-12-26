@@ -32,4 +32,13 @@ describe('character-proposal-state preview', () => {
 
     expect(preview?.fields.keyItems).toBe('铜钥匙（刻字）')
   })
+
+  it('同时携带 currentState.keyItems 与 keyItemsDelta 时，预览优先派生自 keyItemsDelta 而非旧字段', () => {
+    const preview = extractProposalStatePreview('finalized-generation', {
+      currentState: { keyItems: '旧罗盘', recentEvents: '拾到铜钥匙' },
+      keyItemsDelta: [{ op: 'acquire', item: '铜钥匙' }],
+    })
+
+    expect(preview?.fields.keyItems).toBe('铜钥匙')
+  })
 })

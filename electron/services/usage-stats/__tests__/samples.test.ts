@@ -117,6 +117,34 @@ describe('writing_skill_tier 区分 builtin_only / custom_single / custom_bundle
       writingSkillTier: 'builtin_only',
     })
   })
+
+  it('用户 skills 或 prompts 目录不可读时安全回退不抛错，且未变更时复用层级缓存并在目录变更后立即失效', () => {
+    writeSkill(globalRoot, 'single-style', [])
+    const skillsDir = path.join(globalRoot, 'skills')
+    const readdirSpy = vi.spyOn(fs, 'readdirSync')
+
+    expect(currentSettings().writingSkillTier).toBe('custom_single')
+    const skillsCallsFirst = readdirSpy.mock.calls.filter(([dir]) => String(dir) === skillsDir).length
+    expect(skillsCallsFirst).toBe(1)
+
+    expect(currentSettings().writingSkillTier).toBe('custom_single')
+    const skillsCallsSecond = readdirSpy.mock.calls.filter(([dir]) => String(dir) === skillsDir).length
+    expect(skillsCallsSecond).toBe(1)
+
+    writeSkill(globalRoot, 'bundle-style', [{ path: 'references/tone.md', content: '语调说明' }])
+    const bumped = new Date(Date.now() + 2_000)
+    fs.utimesSync(skillsDir, bumped, bumped)
+    expect(currentSettings().writingSkillTier).toBe('custom_bundle')
+    const skillsCallsThird = readdirSpy.mock.calls.filter(([dir]) => String(dir) === skillsDir).length
+    expect(skillsCallsThird).toBe(2)
+
+    fs.mkdirSync(path.join(globalRoot, 'prompts'), { recursive: true })
+    const accessErr = Object.assign(new Error('permission denied'), { code: 'EACCES' })
+    const bumpedAgain = new Date(Date.now() + 4_000)
+    fs.utimesSync(skillsDir, bumpedAgain, bumpedAgain)
+    readdirSpy.mockImplementation(() => { throw accessErr })
+    expect(currentSettings()).toMatchObject({ has: [], writingSkillTier: 'none' })
+  })
 })
 
 describe('sampleWork 采集字数与创作模式', () => {

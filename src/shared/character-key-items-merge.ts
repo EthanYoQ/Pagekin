@@ -251,17 +251,21 @@ export function applyKeyItemsDelta(
     }
     if (index >= 0) {
       const matched = entries[index]!
-      const nextItem = matchedByLegacyRaw ? item : matched.item
-      const nextDetail = matchedByLegacyRaw
-        ? delta.detail
-        : delta.detail !== undefined
-          ? delta.detail
-          : matched.detail
+      const nextItem = matched.item
+      const nextKey = matched.key
+      let nextDetail: string | undefined
+      if (matchedByLegacyRaw) {
+        nextDetail = delta.detail
+      } else if (delta.detail !== undefined) {
+        nextDetail = delta.detail
+      } else {
+        nextDetail = matched.detail
+      }
       entries[index] = {
         item: nextItem,
         ...(nextDetail ? { detail: nextDetail } : {}),
-        key,
-        rawKey: nextDetail ? normalizeParenRawKey(`${nextItem} (${nextDetail})`) : key,
+        key: nextKey,
+        rawKey: nextDetail ? normalizeParenRawKey(`${nextItem} (${nextDetail})`) : nextKey,
         quoted: needsQuoting(nextItem),
       }
     } else {

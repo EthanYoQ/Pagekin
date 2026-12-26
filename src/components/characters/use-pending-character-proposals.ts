@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ipc } from '../../services/ipc-client'
 import { adoptedRelationships, createCharacterProposalChoices, type CharacterProposalChoices } from '../../services/character-proposal-choices'
 import type {
@@ -14,6 +14,14 @@ import { appErrorMessage } from '../../i18n/app-errors'
 import { isProjectSessionCurrent } from '../project-session-gate'
 
 const failureText = (cause: unknown) => appErrorMessage(currentInterfaceLocale(), cause)
+
+function activeIdentitiesFromSnapshot(snapshot: {
+  characters: readonly { characterId: string; retired: boolean; fields: { name: string; role?: string } }[]
+}): { characterId: string; name: string; role?: string }[] {
+  return snapshot.characters
+    .filter(character => !character.retired)
+    .map(character => ({ characterId: character.characterId, name: character.fields.name, role: character.fields.role }))
+}
 
 export interface OpenCharacterProposal {
   batch: CharacterProposalBatch
@@ -42,6 +50,13 @@ export function usePendingCharacterProposals(session: ProjectSessionContext) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const pendingApproveOpRef = useRef<{ key: string; operationId: string } | null>(null)
+  const openGroupRef = useRef<OpenFinalizedCharacterGroup | null>(openGroup)
+  const resolvingGroupRef = useRef(false)
+  const groupRequestSeqRef = useRef(0)
+
+  useLayoutEffect(() => {
+    openGroupRef.current = openGroup
+  }, [openGroup])
 
   const loadSummaries = useCallback(async (failure = '') => {
     if (!isProjectSessionCurrent(session)) return
@@ -68,11 +83,48 @@ export function usePendingCharacterProposals(session: ProjectSessionContext) {
   }, [session])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => { void loadSummaries() }, 0)
-    return () => window.clearTimeout(timer)
-  }, [loadSummaries, rosterLoads, rosterRevision])
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        const nextGroups = await loadSummaries()
+        if (cancelled || !isProjectSessionCurrent(session) || resolvingGroupRef.current) return
+        const current = openGroupRef.current
+        if (!current) return
+        const activeGroupKey = current.group.groupKey
+        const seq = groupRequestSeqRef.current
+        if (nextGroups !== undefined) {
+          const matched = nextGroups.find(item => item.groupKey === activeGroupKey)
+          if (!matched) {
+            setOpenGroup(prev => (prev?.group.groupKey === activeGroupKey ? null : prev))
+            return
+          }
+        }
+        try {
+          const snapshot = await ipc.invokeWithProjectSession(session, 'character-identity:read')
+          if (cancelled || !isProjectSessionCurrent(session) || resolvingGroupRef.current || groupRequestSeqRef.current !== seq) return
+          const saved = activeIdentitiesFromSnapshot(snapshot)
+          const matched = nextGroups?.find(item => item.groupKey === activeGroupKey)
+          setOpenGroup(prev => {
+            if (!prev || prev.group.groupKey !== activeGroupKey) return prev
+            return {
+              group: matched ?? prev.group,
+              identities: saved,
+              revision: snapshot.revision,
+            }
+          })
+        } catch (cause) {
+          if (!cancelled && isProjectSessionCurrent(session)) setError(failureText(cause))
+        }
+      })()
+    }, 0)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [loadSummaries, rosterLoads, rosterRevision, session])
 
   async function read(summary: PendingFinalizedCharacterProposalSummary) {
+    groupRequestSeqRef.current += 1
     setBusy(true); setError(''); setOpen(null); setOpenGroup(null)
     try {
       const [next, snapshot] = await Promise.all([
@@ -80,8 +132,7 @@ export function usePendingCharacterProposals(session: ProjectSessionContext) {
         ipc.invokeWithProjectSession(session, 'character-identity:read'),
       ])
       if (!isProjectSessionCurrent(session)) return
-      const saved = snapshot.characters.filter(character => !character.retired)
-        .map(character => ({ characterId: character.characterId, name: character.fields.name, role: character.fields.role }))
+      const saved = activeIdentitiesFromSnapshot(snapshot)
       setOpen({
         batch: next,
         choices: createCharacterProposalChoices(next, saved),
@@ -95,12 +146,12 @@ export function usePendingCharacterProposals(session: ProjectSessionContext) {
   }
 
   async function readGroup(group: PendingFinalizedCharacterGroup) {
+    const seq = ++groupRequestSeqRef.current
     setBusy(true); setError(''); setOpen(null); setOpenGroup(null)
     try {
       const snapshot = await ipc.invokeWithProjectSession(session, 'character-identity:read')
-      if (!isProjectSessionCurrent(session)) return
-      const saved = snapshot.characters.filter(character => !character.retired)
-        .map(character => ({ characterId: character.characterId, name: character.fields.name, role: character.fields.role }))
+      if (!isProjectSessionCurrent(session) || groupRequestSeqRef.current !== seq) return
+      const saved = activeIdentitiesFromSnapshot(snapshot)
       setOpenGroup({ group, identities: saved, revision: snapshot.revision })
     } catch (cause) {
       if (isProjectSessionCurrent(session)) setError(failureText(cause))
@@ -160,6 +211,8 @@ export function usePendingCharacterProposals(session: ProjectSessionContext) {
   async function resolveGroup(input: ResolveFinalizedGroupInput) {
     if (!openGroup || busy) return
     const currentGroup = openGroup.group
+    const seq = ++groupRequestSeqRef.current
+    resolvingGroupRef.current = true
     setBusy(true); setError('')
     try {
       const request: ResolveFinalizedCharacterGroupRequest = {
@@ -173,13 +226,12 @@ export function usePendingCharacterProposals(session: ProjectSessionContext) {
         await useCharacterStore.getState().load(session.projectPath, session)
       }
       const nextGroups = await loadSummaries()
-      if (!isProjectSessionCurrent(session)) return
+      if (!isProjectSessionCurrent(session) || groupRequestSeqRef.current !== seq) return
       const remaining = nextGroups?.find(item => item.groupKey === currentGroup.groupKey)
       if (remaining && input.items.length < currentGroup.occurrences.length) {
         const snapshot = await ipc.invokeWithProjectSession(session, 'character-identity:read')
-        if (!isProjectSessionCurrent(session)) return
-        const saved = snapshot.characters.filter(character => !character.retired)
-          .map(character => ({ characterId: character.characterId, name: character.fields.name, role: character.fields.role }))
+        if (!isProjectSessionCurrent(session) || groupRequestSeqRef.current !== seq) return
+        const saved = activeIdentitiesFromSnapshot(snapshot)
         setOpenGroup({ group: remaining, identities: saved, revision: snapshot.revision })
       } else {
         setOpenGroup(null)
@@ -189,11 +241,13 @@ export function usePendingCharacterProposals(session: ProjectSessionContext) {
       setOpenGroup(null)
       await loadSummaries(failureText(cause))
     } finally {
+      resolvingGroupRef.current = false
       if (isProjectSessionCurrent(session)) setBusy(false)
     }
   }
 
   function later() {
+    groupRequestSeqRef.current += 1
     setOpen(null)
     setOpenGroup(null)
   }

@@ -44,9 +44,26 @@ function modelEndpoint(): UsageProfile['modelEndpoint'] {
   return local.size === 0 ? 'none' : local.has(true) ? 'local' : 'cloud'
 }
 
+const USER_SKILLS_TIER_CACHE_TTL_MS = 5_000
+
+interface UserSkillsTierCache {
+  directory: string
+  mtimeMs: number
+  ctimeMs: number
+  ino: number
+  checkedAt: number
+  tier: WritingSkillTier
+}
+
+let userSkillsTierCache: UserSkillsTierCache | null = null
+
 function globalFolderHas(folder: string, matches: (entry: fs.Dirent) => boolean): boolean {
   const directory = path.join(VELA_HOME, folder)
-  return fs.existsSync(directory) && fs.readdirSync(directory, { withFileTypes: true }).some(matches)
+  try {
+    return fs.existsSync(directory) && fs.readdirSync(directory, { withFileTypes: true }).some(matches)
+  } catch {
+    return false
+  }
 }
 
 function classifySkillManifestTier(manifestText: string | null): WritingSkillTier {
@@ -76,14 +93,42 @@ function inspectUserSkillDirTier(skillDir: string): WritingSkillTier {
 }
 
 function inspectInstalledUserSkillsTier(directory: string): WritingSkillTier {
-  if (!fs.existsSync(directory)) return 'none'
-  let tier: WritingSkillTier = 'none'
-  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith('.')) continue
-    tier = maxWritingSkillTier(tier, inspectUserSkillDirTier(path.join(directory, entry.name)))
-    if (tier === 'custom_bundle') return tier
+  try {
+    const dirStat = fs.statSync(directory)
+    if (!dirStat.isDirectory()) {
+      userSkillsTierCache = null
+      return 'none'
+    }
+    const now = Date.now()
+    if (
+      userSkillsTierCache
+      && userSkillsTierCache.directory === directory
+      && userSkillsTierCache.mtimeMs === dirStat.mtimeMs
+      && userSkillsTierCache.ctimeMs === dirStat.ctimeMs
+      && userSkillsTierCache.ino === dirStat.ino
+      && now - userSkillsTierCache.checkedAt < USER_SKILLS_TIER_CACHE_TTL_MS
+    ) {
+      return userSkillsTierCache.tier
+    }
+    let tier: WritingSkillTier = 'none'
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith('.')) continue
+      tier = maxWritingSkillTier(tier, inspectUserSkillDirTier(path.join(directory, entry.name)))
+      if (tier === 'custom_bundle') break
+    }
+    userSkillsTierCache = {
+      directory,
+      mtimeMs: dirStat.mtimeMs,
+      ctimeMs: dirStat.ctimeMs,
+      ino: dirStat.ino,
+      checkedAt: now,
+      tier,
+    }
+    return tier
+  } catch {
+    userSkillsTierCache = null
+    return 'none'
   }
-  return tier
 }
 
 async function inspectProjectSkillDirTier(
