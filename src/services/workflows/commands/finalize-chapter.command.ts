@@ -4,7 +4,7 @@ import { runFinalizationGeneration } from '../../finalization-generation'
 import { routeModelId } from '../../model-routing'
 import { useLLMStore } from '../../../stores/llm-store'
 import { availableGenerationModelId } from '../../../shared/model-stage-routing'
-import type { FinalizationGenerationEffect } from '../../../shared/finalization-generation'
+import { isReusableCompletedRefresh, type FinalizationGenerationEffect } from '../../../shared/finalization-generation'
 import { buildFinalizedContinuityFacts } from '../../../shared/finalized-continuity-facts'
 import { WorkflowCancelledError } from '../workflow-cancellation'
 export { buildFinalizedContinuityFacts } from '../../../shared/finalized-continuity-facts'
@@ -381,9 +381,7 @@ export class RunFinalizePostProcessCommand extends BaseWorkflowCommand<PostProce
         const usable = !latest.failureCode && latest.finishReason === 'stop' && candidate?.status === 'completed' && candidate.compositionEligible
         if (
           recovery.latestRefresh?.view.handle.runId === recovery.view.handle.runId
-          && recovery.latestRefresh.state === 'failed'
-          && recovery.latestRefresh.failureCode === null
-          && usable
+          && isReusableCompletedRefresh(recovery.latestRefresh)
         ) {
           explicit[stepKey] = { refreshMode: true }
         } else {

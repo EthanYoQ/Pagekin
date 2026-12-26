@@ -112,7 +112,22 @@ export interface FinalizationRefreshAttemptHelpers {
   pendingRunIds: () => readonly string[]
 }
 
+function hasLatestCompletedCandidate(
+  view: MainGenerationRunView,
+  receipt: GenerationExecutionReceipt | undefined,
+): boolean {
+  if (!receipt || receipt.failureCode || receipt.result?.finishReason !== 'stop' || !receipt.artifact?.text.trim()) {
+    return false
+  }
+  const latestCandidate = (view.candidates ?? view.artifacts).at(-1)
+  return latestCandidate?.artifactId === receipt.artifact.artifactId
+    && latestCandidate.status === 'completed'
+    && latestCandidate.compositionEligible === true
+}
+
 export interface FinalizationBeginPlanHelpers {
+  viewOf: (run: DurableGenerationRun) => MainGenerationRunView
+  latestReceipt: (run: DurableGenerationRun) => GenerationExecutionReceipt | undefined
   attemptCount: (runId: string) => number
   pendingRunIds: () => readonly string[]
   modelIdOf: (run: DurableGenerationRun) => string
@@ -229,10 +244,9 @@ export class FinalizationGeneration {
     else if (receipt?.result?.finishReason === 'content_filter') failureCode = FINALIZATION_CONTENT_FILTERED
     else if (receipt?.result?.finishReason && receipt.result.finishReason !== 'stop') failureCode = 'FINALIZATION_GENERATION_INCOMPLETE'
     else if (receipt?.result?.finishReason === 'stop') {
-      const text = receipt.artifact?.text ?? ''
-      if (!text.trim()) failureCode = 'FINALIZATION_GENERATION_RESULT_UNUSABLE'
+      if (!hasLatestCompletedCandidate(view, receipt)) failureCode = 'FINALIZATION_GENERATION_RESULT_UNUSABLE'
       else if (context.slot.stepKey === 'character_cards') {
-        const contractErr = characterContractFailure(text, context.identity)
+        const contractErr = characterContractFailure(receipt.artifact!.text, context.identity)
         if (contractErr) failureCode = contractErr instanceof SyntaxError ? 'FINALIZED_CHARACTER_UPDATES_INVALID' : contractErr.message
       }
     }
@@ -282,7 +296,7 @@ export class FinalizationGeneration {
     }
     if (!failureCode && !current) failureCode = 'GENERATION_SOURCE_CHANGED'
     if (!failureCode && helpers.finalizationPromptOutdated(run)) failureCode = 'GENERATION_SOURCE_CHANGED'
-    if (!failureCode && attemptCount === 0) failureCode = POST_PROCESS_INTERRUPTED
+    if (!failureCode && (attemptCount === 0 || !receipt?.result?.finishReason)) failureCode = POST_PROCESS_INTERRUPTED
     return { ...snapshot, state: 'failed', failureCode }
   }
 
@@ -304,7 +318,7 @@ export class FinalizationGeneration {
     const priorIsPendingRefresh = prior !== undefined && slotState.latestPendingRefresh?.runId === prior.runId
     const explicitRetry = prior !== undefined && request.retryRunId === prior.runId
     if (request.refreshMode === false && explicitRetry && priorIsPendingRefresh) throw new Error('GENERATION_FINALIZATION_SLOT_INVALID')
-    const refreshMode = request.refreshMode === true || (request.refreshMode !== false && explicitRetry && priorIsPendingRefresh)
+    const refreshMode = request.refreshMode === true || (explicitRetry && priorIsPendingRefresh)
     const siblingState = this.inspect({ source: slot.source, stepKey: slot.stepKey === 'chapter_notes' ? 'character_cards' : 'chapter_notes' })
     const sibling = siblingState.latestInForce ?? siblingState.latestNonRefresh
 
@@ -343,6 +357,8 @@ export class FinalizationGeneration {
             `Failed to check finalization refresh candidate reuse for run ${prior.runId}, opening a fresh run`,
             () => helpers.finishedResultCurrent(prior),
           ) ?? false
+          const priorView = helpers.viewOf(prior)
+          const priorReceipt = helpers.latestReceipt(prior)
           const hasCommittableCandidate = !priorBlocked
             && priorBudget.root.status !== 'cancelled'
             && prior.status !== 'cancelled'
@@ -350,8 +366,9 @@ export class FinalizationGeneration {
             && !helpers.finalizationPromptOutdated(prior)
             && priorCurrent
             && helpers.attemptCount(prior.runId) > 0
+            && hasLatestCompletedCandidate(priorView, priorReceipt)
             && !helpers.finalizationRetriesWithNewRun(prior)
-          if (hasCommittableCandidate && helpers.modelIdOf(prior) === request.modelId) {
+          if (hasCommittableCandidate) {
             return { kind: 'reuse', run: prior }
           }
         }

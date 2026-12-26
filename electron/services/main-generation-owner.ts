@@ -1554,6 +1554,8 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     beginFinalizationGeneration: (request: FinalizationGenerationChannels['finalization-generation:begin']['args'][0]) => {
       assertCurrent()
       const plan = finalizations.planBegin(request, {
+        viewOf,
+        latestReceipt,
         attemptCount: targetRunId => runAttempts(targetRunId).length,
         pendingRunIds,
         modelIdOf: target => modelReceipt(target.binding).modelId,

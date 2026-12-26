@@ -1,7 +1,11 @@
 import { ipc } from './ipc-client'
 import { ignoreFailure } from '../shared/ignore-failure'
 import type { ProjectSessionContext } from '../shared/ipc-channels'
-import type { FinalizationGenerationSlot, FinalizationGenerationRecovery } from '../shared/finalization-generation'
+import {
+  refreshRetryRunId,
+  type FinalizationGenerationSlot,
+  type FinalizationGenerationRecovery,
+} from '../shared/finalization-generation'
 import { FINALIZATION_CONTENT_FILTERED } from '../shared/finalization-step-error'
 import type { FinalizedCharacterArtifact } from '../shared/finalized-character-generation'
 import type { MainGenerationRunHandle } from './generation/generation-runtime'
@@ -51,24 +55,11 @@ export async function runFinalizationGeneration(options: {
     if (existing) validate(existing)
     if (!options.refreshMode && existing?.effect) return existing.effect
     if (options.cancelled()) throw new Error('GENERATION_WORKFLOW_CANCELLED')
-    const reusingCompletedRefresh = Boolean(
-      options.refreshMode
-      && !options.retryRunId
-      && existing?.latestRefresh?.state === 'failed'
-      && existing.latestRefresh.failureCode === null,
-    )
-    const retryRunId = options.retryRunId ?? (
-      options.refreshMode
-      && existing?.latestRefresh
-      && existing.latestRefresh.state !== 'running'
-      && !reusingCompletedRefresh
-        ? existing.latestRefresh.view.handle.runId
-        : undefined
-    )
+    const retryRunId = options.retryRunId ?? (options.refreshMode ? refreshRetryRunId(existing) : undefined)
     const recovery = await ipc.invokeWithProjectSession(session, 'finalization-generation:begin', {
       slot: options.slot,
       modelId: options.refreshMode
-        ? (reusingCompletedRefresh && existing?.latestRefresh?.modelId ? existing.latestRefresh.modelId : options.modelId())
+        ? options.modelId()
         : existing && existing.attemptCount > 0 && !retryRunId ? existing.modelId : options.modelId(),
       ...(options.parentRootActionId ? { parentRootActionId: options.parentRootActionId } : {}),
       ...(retryRunId ? { retryRunId } : {}),
