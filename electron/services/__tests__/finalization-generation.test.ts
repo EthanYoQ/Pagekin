@@ -1894,3 +1894,46 @@ it('#1463 finishReason 为 stop 但最新候选被丢弃不可用时，refreshAt
  expect(fresh.view.handle.runId).not.toBe(refresh.view.handle.runId)
  expect(fresh.modelId).toBe('synthetic-b')
 })
+
+it('#1463 character_cards 已完成待提交刷新出现角色字段冲突时，省略 retryRunId 直接调用 begin 也不复用冲突候选，按请求模型另开新运行', async () => {
+ let stage: 'notes' | 'cards' = 'notes'
+ const f = fixture(async (_req, opts) => {
+  opts.onVisible({ kind: 'delta', text: stage === 'notes' ? '林岚走进北塔。' : f.response() })
+  return { finishReason: 'stop', usage: null }
+ })
+ const notesSlot: FinalizationGenerationSlot = { source: f.prepared.context.source, stepKey: 'chapter_notes' }
+ const cardsSlot: FinalizationGenerationSlot = { source: f.prepared.context.source, stepKey: 'character_cards' }
+
+ const baseNotes = f.owner.beginFinalizationGeneration({ slot: notesSlot, modelId: 'synthetic' })
+ const baseNotesExec = await f.owner.executeFinalizationGeneration({ handle: baseNotes.view.handle })
+ f.owner.commitFinalizationGeneration({ handle: baseNotes.view.handle, artifact: f.artifactOf(baseNotesExec) })
+
+ stage = 'cards'
+ const baseCards = f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'synthetic' })
+ const baseCardsExec = await f.owner.executeFinalizationGeneration({ handle: baseCards.view.handle })
+ f.owner.commitFinalizationGeneration({ handle: baseCards.view.handle, artifact: f.artifactOf(baseCardsExec) })
+
+ const refresh = f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'synthetic', refreshMode: true })
+ await f.owner.executeFinalizationGeneration({ handle: refresh.view.handle })
+
+ f.db.prepare('UPDATE characters SET cs_location=? WHERE character_id=?').run('作者运行中修改', f.characterId)
+
+ const readConflicted = f.owner.readFinalizationGeneration({ slot: cardsSlot })
+ expect(readConflicted?.latestRefresh).toMatchObject({
+  state: 'failed',
+  failureCode: 'FINALIZED_CHARACTER_FIELD_CONFLICT',
+  sourceStatus: 'current',
+  attemptCount: 1,
+ })
+ expect(isReusableCompletedRefresh(readConflicted?.latestRefresh)).toBe(false)
+ expect(refreshRetryRunId(readConflicted)).toBe(refresh.view.handle.runId)
+
+ const fresh = f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'synthetic-b', refreshMode: true })
+ expect(fresh.view.handle.runId).not.toBe(refresh.view.handle.runId)
+ expect(fresh.modelId).toBe('synthetic-b')
+ expect(fresh.context.refreshMode).toBe(true)
+
+ const freshExec = await f.owner.executeFinalizationGeneration({ handle: fresh.view.handle })
+ expect(f.owner.commitFinalizationGeneration({ handle: fresh.view.handle, artifact: f.artifactOf(freshExec) }))
+  .toMatchObject({ success: true, stepKey: 'character_cards', applied: 1 })
+})
