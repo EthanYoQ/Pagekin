@@ -1,0 +1,377 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act } from 'react'
+import { page, userEvent } from 'vitest/browser'
+import { createRoot, type Root } from 'react-dom/client'
+import type { StoreApi } from 'zustand'
+
+import '../../../../index.css'
+import '../../../../styles/paper-ink/index.css'
+import '../../stage.css'
+import type { NovelConfig, ProjectData } from '../../../../shared/ipc-channels'
+import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
+import { blueprintRippleHash, type BlueprintRippleApplyItem, type BlueprintRipplePatchResult } from '../../../../shared/blueprint-ripple-patch'
+import type { ChapterBlueprint } from '../../../../services/workflows/directory-workflow'
+import { PatchFieldCommand, type PatchFieldParams, type PatchFieldResult } from '../../../../services/workflows/commands/patch-field.command'
+import { BlueprintRipplePatchCommand } from '../../../../services/workflows/commands/blueprint-ripple-patch.command'
+import { EMPTY_CARD, useCharacterStore, type CharacterCard } from '../../../../stores/character-store'
+import { useDraftStore } from '../../../../stores/draft-store'
+import { useEditorStore } from '../../../../stores/editor-store'
+import { useLLMStore } from '../../../../stores/llm-store'
+import { useLocaleStore } from '../../../../stores/locale-store'
+import { useProjectStore } from '../../../../stores/project-store'
+import { useStageStore } from '../../../../stores/navigation/stage-store'
+import { useWorkflowStore } from '../../../../stores/workflow-store'
+import StageSetup from '../../setup/StageSetup'
+import StageCharacters from '../../characters/StageCharacters'
+import StageBlueprint from '../../blueprint/StageBlueprint'
+import { resizeViewport } from '../../../ui/__tests__/viewport'
+
+vi.mock('../../../../services/workflows/commands/patch-field.command', () => ({ PatchFieldCommand: vi.fn() }))
+vi.mock('../../../../services/workflows/commands/blueprint-ripple-patch.command', () => ({ BlueprintRipplePatchCommand: vi.fn() }))
+
+;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+function snapshot<T>(store: StoreApi<T>): () => void {
+  const state = store.getState()
+  return () => store.setState(state, true)
+}
+
+const restores = [
+  useProjectStore, useLLMStore, useEditorStore, useWorkflowStore, useLocaleStore, useCharacterStore, useStageStore, useDraftStore,
+].map(store => snapshot(store as StoreApi<unknown>))
+
+const PATH = 'C:\\novels\\b19-ripple'
+const SESSION = { projectId: 'b19-ripple', leaseId: 'lease-ripple', projectPath: PATH }
+
+const BASE_CONFIG: NovelConfig = {
+  coreOutline: '灯塔守望者林舟追查十年前沉船真相。',
+  genre: '悬疑',
+  subGenre: '孤岛推理',
+  targetAudience: '成年读者',
+  totalChapters: 20,
+  wordsPerChapter: 3000,
+  worldSetting: '雾港终年大雾，海上信号时断时续。',
+  goldenFinger: '',
+  protagonistProfile: '林舟，三十岁，退役海图测绘员。',
+  globalGuidance: '禁止全知剧透。',
+  writingStyle: '克制冷峻。',
+  referenceWorks: '',
+  narrativePOV: 'third_limited',
+  plotStructure: 'three_act',
+  writingLanguage: 'zh-CN',
+}
+
+let root: Root | undefined
+let host: HTMLDivElement | undefined
+let invoke: ReturnType<typeof vi.fn>
+let storedBlueprints: ChapterBlueprint[]
+let appliedCalls: BlueprintRippleApplyItem[][]
+
+function blueprint(chapterNumber: number): ChapterBlueprint {
+  return {
+    chapterNumber,
+    title: `第${chapterNumber}章 旧标题`,
+    role: '发展',
+    purpose: `推进第${chapterNumber}章旧目标`,
+    keyEvents: `第${chapterNumber}章发生旧冲突`,
+    characters: ['林舟', '苏晚'],
+    suspenseHook: `第${chapterNumber}章旧悬念`,
+    startState: `第${chapterNumber}章旧起点`,
+    endState: `第${chapterNumber}章旧终点`,
+    mustAvoid: '',
+    povCharacter: '林舟',
+    userGuidance: '',
+    notes: '',
+    notesUpdatedAt: '',
+  }
+}
+
+async function mount(node: React.ReactNode) {
+  host = document.createElement('div')
+  host.className = 'paper-ink stage-shell'
+  host.style.cssText = 'width: 100%; height: 100vh; display: flex; flex-direction: column; overflow: hidden;'
+  document.body.append(host)
+  root = createRoot(host)
+  await act(async () => root!.render(node))
+}
+
+beforeEach(async () => {
+  await resizeViewport(1280, 900)
+  storedBlueprints = [10, 11, 12, 13, 14, 15, 16].map(blueprint)
+  appliedCalls = []
+  useLocaleStore.setState({ interfaceLocale: 'zh-CN', locale: 'zh-CN' })
+  useLLMStore.setState({
+    loaded: true,
+    models: [{ id: 'model-plan', name: '规划模型', modelName: 'plan-1', purposes: ['generation'] }] as never,
+    defaultModelId: 'model-plan',
+    stageModelIds: { planning: 'model-plan' },
+  })
+  setActiveProjectSessionContext(SESSION)
+  useProjectStore.setState({
+    currentProject: {
+      id: SESSION.projectId,
+      sessionLease: SESSION.leaseId,
+      name: '雾港',
+      path: PATH,
+      novelConfig: { ...BASE_CONFIG },
+    } as unknown as ProjectData,
+    saveProject: vi.fn(async () => true),
+  })
+  useEditorStore.setState({ tabs: [], activeTabId: null, draftLedgers: {} })
+  useWorkflowStore.setState({ activeRuns: [], history: [], waitingRuns: {}, globalLogs: [] })
+  useStageStore.setState({
+    work: {
+      session: SESSION,
+      architecture: {},
+      blueprints: storedBlueprints.map(({ chapterNumber, title }) => ({ chapterNumber, title })),
+    },
+    spineFacts: SESSION,
+  } as never)
+  useDraftStore.setState({ draftsByChapter: {}, dataProjectSession: SESSION, loading: false } as never)
+
+  invoke = vi.fn(async (channel: string, ...args: unknown[]) => {
+    if (channel === 'writing-skill:list-active') return []
+    if (channel === 'db:blueprint-get-all') return storedBlueprints
+    if (channel === 'db:draft-authority-sequence') {
+      return {
+        status: 'continuous',
+        lastChapterNumber: 10,
+        nextChapterNumber: 11,
+        gaps: [],
+        duplicateChapterNumbers: [],
+        authorityFingerprint: 'a'.repeat(64),
+      }
+    }
+    if (channel === 'generation:find-blueprint-recovery') return null
+    if (channel === 'graph-generation:latest-continuity') return null
+    if (channel === 'graph-generation:state-findings') return []
+    if (channel === 'db:consistency-exemption-list') return []
+    if (channel === 'db:continuity-list-before') return []
+    if (channel === 'db:blueprint-relationship-hints') return {}
+    if (channel === 'db:character-continuity-preflight-nodes') return []
+    if (channel === 'db:draft-list-finalized-without-blueprint') return []
+    if (channel === 'db:draft-trash-list') return []
+    if (channel === 'db:character-get-all') return []
+    if (channel === 'db:character-continuity-timeline') return { nodes: [], relations: [], unfinalizedChapters: [], stateUpdatedChapter: 0, chapterRange: { next: 1, last: 1 } }
+    if (channel === 'finalized-character:list-relation-candidates') return []
+    if (channel === 'character-proposal:list-pending-finalized') return []
+    if (channel === 'character-proposal:list-pending-finalized-groups') return []
+    if (channel === 'finalized-character:list-state-candidates') return []
+    if (channel === 'character-avatar:read-batch') return { success: true, avatars: [] }
+    if (channel === 'db:project-core-get') return null
+    if (channel === 'db:blueprint-apply-ripple-patch') {
+      const items = args[0] as BlueprintRippleApplyItem[]
+      appliedCalls.push(items)
+      storedBlueprints = storedBlueprints.map(item => {
+        const matched = items.find(patchItem => patchItem.chapterNumber === item.chapterNumber)
+        return matched ? { ...item, ...matched.patch } : item
+      })
+      return { success: true, result: { appliedChapters: items.map(item => item.chapterNumber), staleChapters: [] } }
+    }
+    return null
+  })
+  Object.defineProperty(window, 'aiNovelAPI', { configurable: true, value: { invoke, on: () => () => {} } })
+})
+
+afterEach(async () => {
+  await act(async () => root?.unmount())
+  host?.remove()
+  root = undefined
+  host = undefined
+  setActiveProjectSessionContext(null)
+  for (const restore of restores) restore()
+  vi.restoreAllMocks()
+})
+
+describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', () => {
+  it('StageSetup：非空设定栏支持 AI 微调红绿 diff 预览、防中途改稿覆盖，采用后仅更新草稿与 aiSources', async () => {
+    vi.mocked(PatchFieldCommand).mockImplementation(function (params: PatchFieldParams) {
+      return {
+        execute: async (): Promise<PatchFieldResult> => ({
+          patchedText: `${params.target.currentValue}港务局封锁灯塔通道。`,
+          summary: '补充港务局封锁细节',
+        }),
+      }
+    } as never)
+
+    await mount(<StageSetup projectKey={PATH} />)
+
+    const worldRow = [...host!.querySelectorAll('.stage-setup-row')].find(row => row.querySelector('label')?.textContent === '世界观')!
+    const goldenRow = [...host!.querySelectorAll('.stage-setup-row')].find(row => row.querySelector('label')?.textContent === '金手指')!
+    expect(worldRow.textContent).toContain('AI 微调…')
+    expect(goldenRow.textContent).not.toContain('AI 微调…')
+
+    await userEvent.click(worldRow.querySelector('button[aria-label*="AI 微调"]')!)
+    const popover = page.getByRole('dialog', { name: /AI 微调「世界观」/ })
+    await expect.element(popover).toBeVisible()
+    await userEvent.fill(popover.getByRole('textbox'), '加入港务局封锁灯塔的设定')
+    await userEvent.click(popover.getByRole('button', { name: '生成预览' }))
+
+    await expect.element(popover.getByText('港务局封锁灯塔通道。')).toBeVisible()
+    expect(document.querySelector('.stage-field-patch-pop ins')?.textContent).toBe('港务局封锁灯塔通道。')
+
+    const worldTextarea = worldRow.querySelector('textarea')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(worldTextarea, '作者中途手动改写世界观。')
+      worldTextarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await expect.element(popover.getByRole('alert')).toBeVisible()
+    await expect.element(popover.getByRole('button', { name: '采用修改' })).toBeDisabled()
+
+    await userEvent.click(popover.getByRole('button', { name: '重新生成预览' }))
+    await expect.element(popover.getByRole('button', { name: '采用修改' })).toBeEnabled()
+    await userEvent.click(popover.getByRole('button', { name: '采用修改' }))
+
+    expect(useProjectStore.getState().currentProject?.novelConfig.worldSetting).toBe('作者中途手动改写世界观。港务局封锁灯塔通道。')
+    expect(useProjectStore.getState().currentProject?.aiSources?.worldSetting?.kind).toBe('expanded')
+    expect(useProjectStore.getState().saveProject).not.toHaveBeenCalled()
+  })
+
+  it('CharacterProfile：空静态栏显示 AI 补全（C09），非空栏显示 AI 微调，预览采用后仅标脏不自动落盘', async () => {
+    const saveAll = vi.fn(async () => undefined)
+    const linzhou: CharacterCard = {
+      ...EMPTY_CARD,
+      characterId: 'c-lin',
+      name: '林舟',
+      role: 'protagonist',
+      appearance: '',
+      personality: '冷静克制',
+    }
+    useCharacterStore.setState({
+      characters: [linzhou],
+      selectedId: 'c-lin',
+      dataProjectKey: PATH,
+      dataProjectSession: SESSION,
+      loadingProjectKey: null,
+      lastError: null,
+      saving: false,
+      identityBusy: false,
+      saveAll,
+    })
+
+    vi.mocked(PatchFieldCommand).mockImplementation(function (params: PatchFieldParams) {
+      return {
+        execute: async (): Promise<PatchFieldResult> => ({
+          patchedText: params.target.currentValue
+            ? '表面冷静克制，面对失踪案却容易偏执。'
+            : '左眉留有旧疤，常穿褪色深蓝风衣。',
+          summary: params.target.currentValue ? '增加反差性格' : '补全外貌',
+        }),
+      }
+    } as never)
+
+    await mount(<StageCharacters projectKey={PATH} />)
+
+    const expandBtn = page.getByRole('button', { name: 'AI 补全「外貌」' })
+    const patchBtn = page.getByRole('button', { name: 'AI 微调「性格」' })
+    await expect.element(expandBtn).toBeVisible()
+    await expect.element(patchBtn).toBeVisible()
+
+    await userEvent.click(expandBtn)
+    const expandPop = page.getByRole('dialog', { name: /AI 补全「外貌」/ })
+    await userEvent.click(expandPop.getByRole('button', { name: '生成预览' }))
+    await expect.element(expandPop.getByText('左眉留有旧疤，常穿褪色深蓝风衣。')).toBeVisible()
+    expect(document.querySelector('.stage-field-patch-pop ins')?.textContent).toBe('左眉留有旧疤，常穿褪色深蓝风衣。')
+    await userEvent.click(expandPop.getByRole('button', { name: '采用修改' }))
+
+    expect(useCharacterStore.getState().characters[0]?.appearance).toBe('左眉留有旧疤，常穿褪色深蓝风衣。')
+    expect(saveAll).not.toHaveBeenCalled()
+
+    await userEvent.click(patchBtn)
+    const patchPop = page.getByRole('dialog', { name: /AI 微调「性格」/ })
+    await userEvent.fill(patchPop.getByRole('textbox'), '加入偏执反差')
+    await userEvent.click(patchPop.getByRole('button', { name: '生成预览' }))
+    await expect.element(patchPop.getByText('增加反差性格')).toBeVisible()
+    expect(document.querySelector('.stage-field-patch-pop ins')).toBeTruthy()
+    await userEvent.click(patchPop.getByRole('button', { name: '采用修改' }))
+
+    expect(useCharacterStore.getState().characters[0]?.personality).toBe('表面冷静克制，面对失踪案却容易偏执。')
+    expect(saveAll).not.toHaveBeenCalled()
+  })
+
+  it('StageBlueprint：支持第 11–15 章区间联动微调、草稿提醒、越界提醒、接受落库，以及已定稿与未保存草稿拦截', async () => {
+    useStageStore.setState({
+      work: {
+        session: SESSION,
+        architecture: {},
+        blueprints: storedBlueprints.map(({ chapterNumber, title }) => ({ chapterNumber, title })),
+      },
+      spineFacts: SESSION,
+    } as never)
+    useDraftStore.setState({
+      dataProjectSession: SESSION,
+      loading: false,
+      draftsByChapter: {
+        10: [{ id: 100, chapterNumber: 10, version: 1, status: 'finalized', updatedAt: '2026-12-01' }],
+        12: [{ id: 120, chapterNumber: 12, version: 1, status: 'draft', updatedAt: '2026-12-02' }],
+      },
+    } as never)
+
+    vi.mocked(BlueprintRipplePatchCommand).mockImplementation(function () {
+      return {
+        execute: async (): Promise<BlueprintRipplePatchResult> => ({
+          proposals: [
+            {
+              chapterNumber: 11,
+              baseBlueprintHash: blueprintRippleHash(storedBlueprints.find(item => item.chapterNumber === 11)!),
+              reason: '延后身份暴露',
+              before: { keyEvents: '第11章发生旧冲突' },
+              after: { keyEvents: '第11章隐瞒身份潜入灯塔' },
+            },
+            {
+              chapterNumber: 12,
+              baseBlueprintHash: blueprintRippleHash(storedBlueprints.find(item => item.chapterNumber === 12)!),
+              reason: '补齐中段铺垫',
+              before: { characters: ['林舟', '苏晚'] },
+              after: { characters: ['林舟', '苏晚', '老周'] },
+            },
+          ],
+          droppedChapters: 0,
+          downstreamImpactWarning: '第 15 章提前触发封锁，请检查第 16 章衔接。',
+        }),
+      }
+    } as never)
+
+    await mount(<StageBlueprint projectKey={PATH} initialChapterNumber={11} />)
+    await expect.element(page.getByRole('button', { name: '按指令局部微调…' })).toBeVisible()
+    await expect.element(page.getByRole('button', { name: '按指令微调本章…' })).toBeVisible()
+
+    await userEvent.click(page.getByRole('button', { name: '按指令局部微调…' }))
+    const dialog = page.getByRole('dialog', { name: '按指令局部微调蓝图' })
+    await expect.element(dialog).toBeVisible()
+    await expect.element(dialog.getByText('只读接缝锚点：第 10 章、第 16 章')).toBeVisible()
+
+    await userEvent.fill(dialog.getByRole('textbox', { name: '微调指令' }), '把第11章暴露身份推迟到第15章')
+    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+
+    await expect.element(dialog.getByText('第 12 章已有草稿，蓝图改了正文不会跟着变。')).toBeVisible()
+    await expect.element(dialog.getByText('第 15 章提前触发封锁，请检查第 16 章衔接。')).toBeVisible()
+    await expect.element(dialog.getByRole('button', { name: '顺延微调下一批' })).toBeVisible()
+    expect(document.querySelector('.stage-ripple ins')).toBeTruthy()
+
+    await userEvent.click(dialog.getByRole('button', { name: /全部接受已勾选/ }))
+    expect(appliedCalls).toHaveLength(1)
+    expect(appliedCalls[0]?.map(item => item.chapterNumber)).toEqual([11, 12])
+    await expect.element(dialog.getByText('已接受，蓝图已更新。').first()).toBeVisible()
+
+    await userEvent.click(dialog.getByRole('button', { name: '关闭' }))
+
+    await userEvent.click(host!.querySelectorAll<HTMLButtonElement>('.stage-bp-plan-item')[0]!)
+    expect(host!.textContent).not.toContain('按指令微调本章…')
+
+    await userEvent.click(page.getByRole('button', { name: '按指令局部微调…' }))
+    const finalizedDialog = page.getByRole('dialog', { name: '按指令局部微调蓝图' })
+    await userEvent.selectOptions(finalizedDialog.getByLabelText('起始章'), '10')
+    await userEvent.selectOptions(finalizedDialog.getByLabelText('结束章'), '10')
+    await expect.element(finalizedDialog.getByText('所选区间全部已定稿')).toBeVisible()
+    await expect.element(finalizedDialog.getByRole('button', { name: '生成微调预览' })).toBeDisabled()
+    await userEvent.click(finalizedDialog.getByRole('button', { name: '取消' }))
+
+    await userEvent.click(host!.querySelectorAll<HTMLButtonElement>('.stage-bp-plan-item')[1]!)
+    await userEvent.fill(page.getByLabelText('章节标题'), '未保存的新标题')
+    await userEvent.click(page.getByRole('button', { name: '按指令局部微调…' }))
+    const blockedDialog = page.getByRole('dialog', { name: '按指令局部微调蓝图' })
+    await expect.element(blockedDialog.getByText('区间内有未保存蓝图草稿')).toBeVisible()
+    await expect.element(blockedDialog.getByRole('button', { name: '生成微调预览' })).toBeDisabled()
+  })
+})

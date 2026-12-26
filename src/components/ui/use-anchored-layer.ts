@@ -63,7 +63,8 @@ export function useAnchoredLayer(align: 'start' | 'end'): {
     const onFocusIn = (event: FocusEvent) => {
       if (!inside(event.target)) close(false)
     }
-    const onScroll = () => {
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && layer.contains(event.target)) return
       const now = anchor.getBoundingClientRect()
       if (now.top !== placedAt.current?.top || now.left !== placedAt.current?.left) close(false)
     }

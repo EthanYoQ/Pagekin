@@ -70,6 +70,12 @@
   gap: var(--s-3);
 }
 
+.stage-setup-outline-acts {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+}
+
 .stage-setup-label {
   font-size: var(--fs-12);
   font-weight: 500;
@@ -309,7 +315,9 @@
 .stage-setup-row-act {
   min-width: 76px;
   display: flex;
+  align-items: center;
   justify-content: flex-end;
+  gap: var(--s-1);
 }
 
 .stage-shell .stage-setup-row .stage-setup-ai {

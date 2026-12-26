@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
-import { Check, ChevronRight, MoreHorizontal, Pencil, X } from 'lucide-react'
+import { Check, ChevronRight, MoreHorizontal, Pencil, WandSparkles, X } from 'lucide-react'
 import type { ChapterBlueprint } from '../../../services/workflows/directory-workflow'
 import { BLUEPRINT_BRIDGE_FIELDS, hasBlueprintBridge } from '../../../shared/blueprint-bridge-fields'
 import { chapterRoleOptions, chapterRoleSelectValue } from '../../../shared/chapter-role'
@@ -21,6 +21,7 @@ interface BlueprintCardProps {
   onField: <K extends EditableChapterBlueprintField>(key: K, value: ChapterBlueprint[K]) => void
   onSave: () => void
   onDelete: () => void
+  onRipplePatch?: () => void
 }
 
 const LATIN_WORD = /^\p{Script=Latin}[\p{Script=Latin}\p{M}\p{N}.'’·-]*$/u
@@ -31,7 +32,7 @@ const splitNames = (typed: string) => typed.split(/[,，、;；]/u).flatMap(part
     ? [...names.slice(0, -1), `${names.at(-1)} ${word}`] : [...names, word], [])
 })
 
-export default function BlueprintCard({ blueprint, previous, row, saving, onField, onSave, onDelete }: BlueprintCardProps) {
+export default function BlueprintCard({ blueprint, previous, row, saving, onField, onSave, onDelete, onRipplePatch }: BlueprintCardProps) {
   const text = useLocaleStore(s => s.text)
   const [draft, setDraft] = useState({ chapter: blueprint.chapterNumber, name: '' })
   const person = draft.chapter === blueprint.chapterNumber ? draft.name : ''
@@ -65,6 +66,11 @@ export default function BlueprintCard({ blueprint, previous, row, saving, onFiel
         <div className="stage-bp-card-bar">
           <span className="stage-bp-card-status">{text('正文', 'Manuscript', '本文')} · {text(...status)}</span>
           <span className="stage-bp-card-gap" />
+          {!row?.hasFinal && onRipplePatch && (
+            <Button variant="text" size="sm" disabled={saving} onClick={onRipplePatch}>
+              <WandSparkles size={13} aria-hidden />{text('按指令微调本章…', 'Patch this chapter…', 'この章を指示で微調整…')}
+            </Button>
+          )}
           <Button variant="secondary" size="sm" disabled={saving} aria-busy={saving || undefined} onClick={onSave}>
             {saving ? text('保存中…', 'Saving…', '保存中…') : text('保存此章', 'Save chapter', 'この章を保存')}
           </Button>
