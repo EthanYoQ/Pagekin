@@ -754,17 +754,21 @@ export function registerDatabaseController() {
     }
   })
 
+  const VALID_DRAFT_SOURCES = new Set<string>(['write', 'rewrite', 'author'])
+
   drafts.handle('db:draft-create', async (_event, params: {
     chapterNumber: number
     version: number
-    source: 'write' | 'rewrite'
+    source: 'write' | 'rewrite' | 'author'
     content: string
     wordCount: number
     sourceDependencies?: DraftSourceDependency[]
   }, expectedProjectPath: string) => {
     assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
+    if (!params || !VALID_DRAFT_SOURCES.has(params.source)) throw new Error('DRAFT_SOURCE_INVALID')
     const id = DraftRepository.create(params)
     if (params.source === 'write') recordWriting({ kind: 'ai-draft', key: `${projectAccess.captureCurrentSession()?.projectId}:draft:${id}`, content: params.content })
+    else if (params.source === 'author' && params.content.length > 0) recordWriting({ kind: 'author-edit', before: '', after: params.content })
     return { success: true, id }
   })
 

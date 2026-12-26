@@ -228,4 +228,17 @@ describe('草稿写入、版本与定稿权威判定不变', () => {
     expect(mocks.finalizedDeletion).toHaveBeenCalledTimes(1)
     expect(mocks.toast.error).not.toHaveBeenCalled()
   })
+
+  it('作者手写起笔通道接受 author 来源并拒绝非法来源', async () => {
+    mocks.drafts.create.mockReturnValue(52)
+    const authorCreate = { chapterNumber: 3, version: 1, source: 'author', content: '', wordCount: 0 }
+    expect(await received('db:draft-create', [authorCreate, PATH])).toEqual({ success: true, id: 52 })
+    expect(mocks.drafts.create).toHaveBeenCalledWith(authorCreate)
+
+    mocks.drafts.create.mockClear()
+    const invalid = await received('db:draft-create', [{ ...authorCreate, source: 'unknown' }, PATH])
+    expect(invalid.success).toBe(false)
+    expect(mocks.drafts.create).not.toHaveBeenCalled()
+    expect(JSON.stringify(invalid)).not.toMatch(/DRAFT_SOURCE_INVALID/u)
+  })
 })
