@@ -9,11 +9,11 @@ on:
   workflow_dispatch:
     inputs:
       machines:
-        description: 'Windows test machines (1 for a same-commit timing baseline)'
+        description: 'Windows unit test legs (1 for unsharded baseline, 4 for plain shards, 9 for isolated heavy + 7 shards)'
         type: choice
         required: true
-        default: '8'
-        options: ['1', '4', '8']
+        default: '9'
+        options: ['1', '4', '9']
 
 permissions:
   contents: read
@@ -62,7 +62,7 @@ jobs:
           node "$RUNNER_TEMP/check-baseline-shrink.mjs" HEAD^1
 
   desktop-tests:
-    name: Windows tests (${{ matrix.shard }}/${{ strategy.job-total }})
+    name: Windows tests (${{ matrix.unit }})
     needs: changes
     if: ${{ github.event_name != 'push' && needs.changes.outputs.docs_only != 'true' }}
     runs-on: windows-2022
@@ -70,13 +70,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.machines == '1' && '[1]' || inputs.machines == '4' && '[1,2,3,4]' || '[1,2,3,4,5,6,7,8]') }}
+        unit: ${{ fromJSON(inputs.machines == '1' && '["1/1"]' || inputs.machines == '4' && '["1/4","2/4","3/4","4/4"]' || '["heavy-1","heavy-2","1/7","2/7","3/7","4/7","5/7","6/7","7/7"]') }}
     defaults:
       run:
         shell: pwsh
     env:
       CI: 'true'
-      TEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+      TEST_SHARD: ${{ matrix.unit }}
       pnpm_config_package_import_method: copy
 
     steps:
@@ -137,7 +137,7 @@ jobs:
         id: desktop-unit-tests
         run: |
           "started=$([DateTime]::UtcNow.ToString('o'))" >> $env:GITHUB_OUTPUT
-          pnpm test --reporter=default --reporter=./scripts/vitest-worker-diagnostics.cjs --fileParallelism=false --shard=$env:TEST_SHARD --reporter=json --outputFile.json=$env:UNIT_REPORT
+          node scripts/pr-ci-unit-shard.mjs run $env:TEST_SHARD $env:UNIT_REPORT
           exit $LASTEXITCODE
 
       - name: Read Windows application failure metadata
@@ -149,36 +149,7 @@ jobs:
       - name: Record unit test coverage and counts
         if: ${{ always() && steps.desktop-unit-tests.outputs.started != '' }}
         run: |
-          @'
-          const fs = require('node:fs');
-          const path = require('node:path');
-          if (!fs.existsSync(process.env.UNIT_REPORT)) {
-            console.error('Missing unit test report: ' + process.env.UNIT_REPORT);
-            process.exit(1);
-          }
-          const report = JSON.parse(fs.readFileSync(process.env.UNIT_REPORT, 'utf8'));
-          for (const suite of report.testResults) {
-            const counts = {};
-            for (const test of suite.assertionResults) counts[test.status] = (counts[test.status] || 0) + 1;
-            console.log('CI_UNIT_FILE=' + JSON.stringify({
-              file: path.relative(process.cwd(), suite.name).split(path.sep).join('/'),
-              status: suite.status, tests: suite.assertionResults.length, counts,
-            }));
-          }
-          const result = {
-            testedCommit: process.env.TESTED_COMMIT, shard: process.env.TEST_SHARD,
-            files: report.testResults.length, tests: report.numTotalTests,
-            passed: report.numPassedTests, failed: report.numFailedTests,
-            pending: report.numPendingTests, todo: report.numTodoTests, success: report.success,
-          };
-          console.log('CI_UNIT_RESULT=' + JSON.stringify(result));
-          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-            `Commit ${result.testedCommit}, shard ${result.shard}: ${result.files} files, ${result.tests} tests, ${result.passed} passed, ${result.failed} failed, ${result.pending} pending, ${result.todo} todo.\n`);
-          if (result.files < 1 || result.tests < 1) {
-            console.error('Empty unit test shard: ' + result.shard);
-            process.exit(1);
-          }
-          '@ | node
+          node scripts/pr-ci-unit-shard.mjs record $env:TEST_SHARD $env:UNIT_REPORT
           exit $LASTEXITCODE
 
   desktop-checks:
