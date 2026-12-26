@@ -242,16 +242,22 @@ export function hasFollowUpMark(item: Pick<EditableReviewItem, 'verdict' | 'chan
   return item.verdict !== undefined || item.change !== undefined
 }
 
-export function matchesReviewSource(
-  source: ExpectedDraftSource,
+export function matchesReviewSourceIdentity(
+  source: Pick<ExpectedDraftSource, 'id' | 'chapterNumber' | 'version' | 'status'>,
   draft: { id: number; chapterNumber: number; version: number; status: string },
-  content: string,
 ): boolean {
   return source.id === draft.id
     && source.chapterNumber === draft.chapterNumber
     && source.version === draft.version
     && source.status === draft.status
-    && source.content === content
+}
+
+export function matchesReviewSource(
+  source: ExpectedDraftSource,
+  draft: { id: number; chapterNumber: number; version: number; status: string },
+  content: string,
+): boolean {
+  return matchesReviewSourceIdentity(source, draft) && source.content === content
 }
 
 export function reviewSession(reportText: string, reviewId: number | undefined, projectKey: string) {

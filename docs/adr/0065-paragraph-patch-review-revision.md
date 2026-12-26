@@ -30,6 +30,11 @@
 
 - **保留旧协议回放**：`src/shared/draft-visible-text.ts` 与 `src/shared/generation-owner-contract.ts` 继续保留 `visible-append-v1`。升级前已经产出的旧运行仍走原有可见文本回放、完整度校验与 `isNoopRevision` 判定，不被新的段落补丁校验阻断。
 
+### 审后正文改动分流边界（#1462，2026-12-26）
+
+- **段落补丁契约仅作用于 `B === A` 的 `refine-from-review`**：段落补丁协议依赖 `confirmation.snapshot` 与 `review_cycles` 绑定到同一份源稿 `A`（详见 ADR-0031 决定 12）。当作者在审稿后对正文做了行内润色、扩写、续写或手改使已保存正文变为 `B !== A` 时，点击按意见修稿会先自动保存 `B`，经 `src/shared/post-review-drift.ts` 过滤出在 `B` 中仍可唯一定位或无引文的存活意见，并改走既有 `refine-draft`（`visible-text` + `visible-append-v1`）链路，将存活意见与作者补充指导作为高优先级指令作用于 `B`。
+- **理由**：不往 `A` 的 `review_cycles` 写入 `B` 的内容或新增白名单外字段，既避免 `M03` 校验与便携导出失败，也能让审后局部改稿无摩擦衔接 `MergeView` 差异合并。
+
 ## 后果
 
 - 局部修稿不再意外改动无关段落，全角缩进和原始换行得以保留。

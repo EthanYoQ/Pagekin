@@ -81,6 +81,14 @@
     - 与合并和复查衔接：`db:revision-get-full` 按 `review_cycles.revision_id` 唯一索引 O(1) 读出 `skippedNotes` 透传给 `MergeView`；合并后复查（`#1374`）在 `FollowUpAsk` 上增加可选字段 `skipReason?: string`（`isReviewFollowUp` 兼容旧数据），由 `followUpOf` 透传上一轮修稿的未改理由，提示复查模型独立核对原文与作者设定。
     - 实测退回 v1.5.6（`a9cc37d93`，2026-12-19）：库版本仍为 13，作品、已合并正文、待合并按段修稿均正常打开与读取；若在 v1.5.6 尝试合并新版未合并的 `patchVersion: 1` 修稿，因旧版 `ReviewCycleRepository.commitMergedRevision` 调旧 `verifyM03ReviewCycleById` 不认 `patchVersion: 1`，事务以 `REVIEW_CYCLE_CONFLICT` 干净回滚（原稿与待合并正文均不损坏，作者可复制或切回新版合并）；在 v1.5.6 导出本地存档时仅省略含 `patchVersion: 1` 的审修循环并完整保留已合并正文与待合并修稿正文；含 `patchVersion: 1` 的新版存档在 v1.5.6 恢复按预期报 `MIGRATION_VERIFICATION_FAILED` 被拒；切回新版重开后 `skippedNotes` 保留、待合并修稿正常合并、全部 M03 循环校验通过。
 
+12. **审稿后作者再次润色或改稿（`B !== A`）时自动保存并分流至 `refine-draft`，保持 `M03` 证明不变式不变（#1462，2026-12-26）。**
+    - 起因：审稿后作者常先用行内润色、扩写、续写或手改调整局部正文，再点「按 N 项意见修稿」。若直接把 `B` 塞入绑定 `A` 的 `review_cycles`，会破坏 `ReviewCycleRepository.validateAuthorConfirmation`、`captureReviewRevisionContext`、`ReviewRevisionGeneration.parent`、M03 `verifyCycle` 与 `project-archive-service` 键白名单对 `source_content === review.source_content` 的严格等价证明；而未保存时直接读库又会误读旧稿 `A` 并浪费模型调用。
+    - 边界与分流：
+      - 触发确认清单、确认不修改或按意见修稿前，若当前编辑器标签存在未保存修改（`tab.dirty === true`），强制先执行 `saveDraft()`；保存失败或保存期间再次变脏时立即中止，0 次模型调用。
+      - `B === A` 时保持原有 `M03` `refine-from-review` 路径（写入不可变确认快照并挂入 `review_cycles`），证明结构、库版本、导出白名单与账本契约零改动。
+      - `B !== A`（同一草稿同版本同状态仅正文变化）时，绝不往 `A` 的 `review_cycles` 写入确认快照或扩展白名单外字段；由纯模块 `src/shared/post-review-drift.ts` 结合 `createQuoteLocator` 评估已勾选意见在 `B` 中的引文存活状态：无引文全局项、跨章预检项或引文仍可在 `B` 中唯一定位的意见归为存活，引文已消失或不再唯一的意见标为「原文已改动」并跳过。
+      - 存活意见为 0 且无作者补充指导时，在调用模型前拦截并提示「所选意见对应原文已改动，请点「整章重审」。」（0 次模型调用）；存在存活意见或补充指导时，将存活意见、锚定引文与作者指导结构化组装为 `user-prompt`，基于已保存正文 `B` 走既有 `refine-draft` 链路提交绑定到 `B` 的待合并修稿，并在 `MergeView` 中干净展示针对 `B` 的差异，完整保留作者审后润色成果与 `A` 的既有 `M03` 证明。
+
 ## 后果
 
 - 证明体积（112 章夹具截取前文，待审章 3000 字，无预检命中）：
