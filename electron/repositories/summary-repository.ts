@@ -25,6 +25,7 @@ import {
   CHARACTER_STATE_TEXT_FIELDS,
   characterRosterIdentityKey,
 } from '../../src/shared/character-roster'
+import { applyKeyItemsDelta } from '../../src/shared/character-key-items-merge'
 import {
   derivedRelationRuns,
   latestNodesBefore,
@@ -42,6 +43,8 @@ import {
   readCharacterContinuityNodes,
   readCharacterStateNodes,
   readContinuityNodesWithCurrentNames,
+  replayDerivedKeyItemsAfterChapter,
+  resolvePreChapterKeyItems,
   updateCharacterStateMeta,
   writeCharacterStateField,
 } from './character-continuity-repository'
@@ -364,7 +367,13 @@ export class SummaryRepository {
       const characters = (frozen?.characters ?? []).map(character => {
         const row = db.prepare('SELECT * FROM characters WHERE character_id=? AND retired=0').get(character.characterId) as Record<string, unknown> | undefined
         if (!row) throw new Error('FINALIZED_CHARACTER_ID_RETIRED')
-        return { ...structuredClone(character), fields: CHARACTER_STATE_TEXT_FIELDS.map(field => stateSnapshot(row, field, scope)) }
+        const stateNodes = filterCurrentContinuityNodes(db, readCharacterStateNodes(db, [character.characterId]))
+        const preChapterKeyItems = resolvePreChapterKeyItems(stateNodes, snapshot.source.chapterNumber)
+        return {
+          ...structuredClone(character),
+          fields: CHARACTER_STATE_TEXT_FIELDS.map(field => stateSnapshot(row, field, scope)),
+          ...(preChapterKeyItems !== undefined ? { preChapterKeyItems } : {}),
+        }
       })
       const known = new Set(characters.map(character => character.characterId))
       const authorRelations = frozen ? queryAuthorRelationsForCharacters(db, known) : []
@@ -404,7 +413,11 @@ export class SummaryRepository {
         identityRevision: value.identityRevision,
         identityStatus: value.identityStatus,
         sourceOrder: value.sourceOrder,
-        characters: value.characters.map(({ fields: _fields, ...character }) => { void _fields; return character }),
+        characters: value.characters.map(({ fields: _fields, preChapterKeyItems: _preChapterKeyItems, ...character }) => {
+          void _fields
+          void _preChapterKeyItems
+          return character
+        }),
       })
       if (!isDeepStrictEqual(identity(current), identity(context)) || context.characters.some(character => character.fields.some(field =>
         field.characterId !== character.characterId || field.projectId !== context.projectId || field.epoch !== context.epoch))) {
@@ -427,11 +440,16 @@ export class SummaryRepository {
         const nodes = filterCurrentContinuityNodes(db, readCharacterStateNodes(db, [update.characterId]))
         const chapterStart = latestNodesBefore(nodes, context.source.chapterNumber).states
         let changed = false
+        let keyItemsChanged = false
         for (const field of CHARACTER_STATE_TEXT_FIELDS) {
-          if (!Object.hasOwn(update.currentState, field)) continue
+          const keyItemsDelta = field === 'keyItems' ? update.keyItemsDelta : undefined
+          const hasDelta = Boolean(keyItemsDelta?.length)
+          if (!Object.hasOwn(update.currentState, field) && !hasDelta) continue
           const base = captured.fields.find(item => item.field === field), actual = currentCharacter.fields.find(item => item.field === field)!
           if (!base || base.valueHash !== sha256(base.value)) throw new Error('FINALIZED_CHARACTER_CONTEXT_CHANGED')
-          const value = update.currentState[field]!
+          const value = hasDelta
+            ? applyKeyItemsDelta(resolvePreChapterKeyItems(nodes, context.source.chapterNumber, actual.value) ?? '', keyItemsDelta!)
+            : update.currentState[field]!
           const outcome = evaluateFinalizedFieldPatch(db, {
             displayName: captured.displayNameSnapshot,
             value,
@@ -471,6 +489,7 @@ export class SummaryRepository {
               quote: update.evidence,
               fieldRevision: actual.revision + 1,
               projectionGeneration: context.projectionGeneration,
+              ...(hasDelta ? { keyItemsDelta } : {}),
             },
           })
           provenance[field] = {
@@ -480,8 +499,17 @@ export class SummaryRepository {
             sourceOrder: structuredClone(context.sourceOrder),
           }
           receipt.applied++; changed = true
+          if (field === 'keyItems') keyItemsChanged = true
         }
         if (changed) updateCharacterStateMeta(db, update.characterId, provenance, context.source.chapterNumber)
+        if (keyItemsChanged) {
+          replayDerivedKeyItemsAfterChapter(db, {
+            characterId: update.characterId,
+            characterName: captured.displayNameSnapshot,
+            afterChapter: context.source.chapterNumber,
+            replayToken: context.source.finalizationId,
+          })
+        }
       }
       if (receipt.candidates.length) {
         SummaryRepository.saveFinalizedCharacterStateCandidates({

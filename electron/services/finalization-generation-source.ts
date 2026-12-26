@@ -32,7 +32,11 @@ const immutableIdentity = (context: FinalizedCharacterContext, includeAuthorRela
   ...context,
   authorRelations: includeAuthorRelations ? canonicalizeAuthorRelations(context.authorRelations) : undefined,
   authorRelationsRevision: undefined,
-  characters: context.characters.map(({ fields: _fields, ...identity }) => { void _fields; return identity }),
+  characters: context.characters.map(({ fields: _fields, preChapterKeyItems: _preChapterKeyItems, ...identity }) => {
+    void _fields
+    void _preChapterKeyItems
+    return identity
+  }),
 })
 
 export function captureFinalizationGenerationContext(db: Database.Database, slot: FinalizationGenerationSlot, scope: { projectId: string; epoch: string },

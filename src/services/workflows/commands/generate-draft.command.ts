@@ -67,6 +67,7 @@ import {
   assembleChapterMaterials,
   authorKnowledgeText,
   ChapterMaterialCapacityError,
+  previousChapterEnding,
   type ChapterMaterialAssembly,
   type ChapterMaterialReference,
   type FinalizedMaterialSource,
@@ -88,6 +89,8 @@ const CROSS_CHAPTER_REUSE_ENGLISH_NGRAM_CHARS = 20
 const CROSS_CHAPTER_REUSE_LONG_RUN_CHARS = 80
 const STREAM_PREVIEW_INTERVAL_MS = 250
 
+const SYNOPSIS_FALLBACK_MAX_CHARS = 1200
+
 type ChapterHeading = Readonly<{
   lineIndex: number
   from: number
@@ -95,27 +98,72 @@ type ChapterHeading = Readonly<{
   markdownLevel: number
 }>
 
+function clipSynopsisFallback(text: string): string {
+  const trimmed = text.trim()
+  const chars = [...trimmed]
+  return chars.length <= SYNOPSIS_FALLBACK_MAX_CHARS
+    ? trimmed
+    : chars.slice(0, SYNOPSIS_FALLBACK_MAX_CHARS).join('').trimEnd()
+}
+
 function parseChapterHeading(line: string, lineIndex: number): ChapterHeading | null {
-  const match = /^\s*(?:(#{1,6})[\t ]+)?(?:第\s*([1-9]\d*)(?:\s*[–—-]\s*([1-9]\d*))?\s*章|Chapters?[\t ]+([1-9]\d*)(?:[\t ]*[–—-][\t ]*([1-9]\d*))?)(?=[\t ]*(?:[:：.．—-]|$))/iu.exec(line)
-  if (!match) return null
-  if (!match[1] && !/^[\t ]*[:：]\s*\S/u.test(line.slice(match[0].length))) return null
-  const from = Number(match[2] ?? match[4])
-  const to = Number(match[3] ?? match[5] ?? from)
-  return {
-    lineIndex,
-    from,
-    to,
-    markdownLevel: match[1]?.length ?? 0,
+  const direct = /^\s*(?:(#{1,6})[\t ]+)?(?:第\s*([1-9]\d*)(?:\s*[–—~～至到-]\s*(?:第\s*)?([1-9]\d*))?\s*章|Chapters?[\t ]+([1-9]\d*)(?:[\t ]*(?:[–—~-]|to)[\t ]*([1-9]\d*))?)(?=[\t ]*(?:[:：.．—-]|$))/iu.exec(line)
+  if (direct) {
+    if (!direct[1] && !/^[\t ]*[:：]\s*\S/u.test(line.slice(direct[0].length))) return null
+    const from = Number(direct[2] ?? direct[4])
+    const to = Number(direct[3] ?? direct[5] ?? from)
+    return {
+      lineIndex,
+      from,
+      to,
+      markdownLevel: direct[1]?.length ?? 0,
+    }
   }
+
+  const markdownHeading = /^\s*(#{1,6})[\t ]+(.+)$/u.exec(line)
+  if (!markdownHeading) return null
+  const headingText = markdownHeading[2]!
+  const zhRange = /(?:第\s*)?([1-9]\d*)\s*(?:[-–—~～至到])\s*(?:第\s*)?([1-9]\d*)\s*章/u.exec(headingText)
+  if (zhRange) {
+    return {
+      lineIndex,
+      from: Number(zhRange[1]),
+      to: Number(zhRange[2]),
+      markdownLevel: markdownHeading[1]!.length,
+    }
+  }
+  const zhParenSingle = /[（(]\s*第\s*([1-9]\d*)\s*章\s*[）)]/u.exec(headingText)
+  if (zhParenSingle) {
+    const chapter = Number(zhParenSingle[1])
+    return {
+      lineIndex,
+      from: chapter,
+      to: chapter,
+      markdownLevel: markdownHeading[1]!.length,
+    }
+  }
+  const enRange = /(?:Chapters?|Ch\.?)[\t ]+([1-9]\d*)(?:[\t ]*(?:[-–—~]|to)[\t ]*([1-9]\d*))?/iu.exec(headingText)
+  if (enRange) {
+    const from = Number(enRange[1])
+    const to = Number(enRange[2] ?? from)
+    return {
+      lineIndex,
+      from,
+      to,
+      markdownLevel: markdownHeading[1]!.length,
+    }
+  }
+  return null
 }
 
 export function synopsisForDraftChapter(synopsis: string, chapterNumber: number): string {
-  if (/^\s*(?:`{3,}|~{3,})/mu.test(synopsis)) return synopsis.trim()
-  const lines = synopsis.trim().split(/\r?\n/u)
+  const trimmed = synopsis.trim()
+  if (/^\s*(?:`{3,}|~{3,})/mu.test(trimmed)) return clipSynopsisFallback(trimmed)
+  const lines = trimmed.split(/\r?\n/u)
   const headings = lines
     .map((line, lineIndex) => parseChapterHeading(line, lineIndex))
     .filter((heading): heading is ChapterHeading => heading !== null)
-  if (headings.length < 2) return synopsis.trim()
+  if (headings.length < 2) return clipSynopsisFallback(trimmed)
 
   const firstLevel = headings[0]!.markdownLevel
   const hasConsistentHeadingStyle = headings.every(heading => heading.markdownLevel === firstLevel)
@@ -123,9 +171,14 @@ export function synopsisForDraftChapter(synopsis: string, chapterNumber: number)
     heading.from <= heading.to
     && (index === 0 || heading.from > headings[index - 1]!.to)
   ))
+  if (!hasConsistentHeadingStyle || !hasStrictChapterOrder) {
+    return clipSynopsisFallback(trimmed)
+  }
+
   const currentHeadings = headings.filter(heading => heading.from <= chapterNumber && chapterNumber <= heading.to)
-  if (!hasConsistentHeadingStyle || !hasStrictChapterOrder || currentHeadings.length !== 1) {
-    return synopsis.trim()
+  if (currentHeadings.length !== 1) {
+    const overviewBeforeFirstHeading = lines.slice(0, headings[0]!.lineIndex).join('\n').trim()
+    return clipSynopsisFallback(overviewBeforeFirstHeading || trimmed)
   }
 
   const headingsByLine = new Map(headings.map(heading => [heading.lineIndex, heading]))
@@ -644,6 +697,43 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       ))
     }
     if (defaultMain) context.generationModelId = workflowGenerationModelId(context) || routeModelId('chapter-draft') || undefined
+    let previousEndingForCast = ''
+    if (this.chapterInfo.chapterNumber > 1) {
+      const previousCandidate = this.selectedCandidateDrafts.find(
+        item => item.chapterNumber === this.chapterInfo.chapterNumber - 1 && item.content.trim(),
+      )
+      if (previousCandidate) {
+        previousEndingForCast = previousChapterEnding(previousCandidate.content)
+      } else {
+        await ignoreFailure('previous finalized chapter ending unavailable for cast selection', async () => {
+          const meta = await ipc.invokeWithProjectSession(
+            projectSession,
+            'db:draft-get-finalized',
+            this.chapterInfo.chapterNumber - 1,
+            expectedProjectPath,
+          )
+          const sourceRead = meta
+            ? await ipc.invokeWithProjectSession(projectSession, 'db:continuity-read-source', meta.id, expectedProjectPath)
+            : null
+          const previousContent = sourceRead?.status === 'valid'
+            ? sourceRead.snapshot.content
+            : sourceRead?.status === 'legacy'
+              ? sourceRead.content
+              : ''
+          if (previousContent.trim()) previousEndingForCast = previousChapterEnding(previousContent)
+        })
+      }
+    }
+    const castMentionTexts = [
+      this.chapterInfo.title ?? '',
+      this.chapterInfo.purpose ?? '',
+      this.chapterInfo.keyEvents ?? '',
+      this.chapterInfo.startState ?? '',
+      this.chapterInfo.endState ?? '',
+      this.chapterInfo.suspenseHook ?? '',
+      this.chapterInfo.userGuidance ?? '',
+      previousEndingForCast,
+    ]
     const prepareFromCurrentRoster = async () => {
       const characterMaterial = await readCharacterProfiles(
         expectedProjectPath,
@@ -652,6 +742,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
         this.chapterInfo.chapterNumber,
         [...this.chapterInfo.characters, this.chapterInfo.povCharacter ?? ''],
         this.resumeHandle ? recordedCharacterTimeline(earlyRecovery?.authorInputs ?? []) : undefined,
+        castMentionTexts,
       )
       const authorInputs = [{ id: 'draft:chapter-info', text: JSON.stringify(writerChapterInfo) },
         { id: 'draft:author-config', text: JSON.stringify(novelConfig) },
@@ -702,6 +793,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       projectSession,
       this.chapterInfo.chapterNumber,
       authoredConfigFacts,
+      writingLanguage,
     )
     const projectPrompts = await this.readProjectPrompts(
       expectedProjectPath,
@@ -1782,12 +1874,22 @@ ${params.candidate.text}`,
     projectSession: ProjectSessionContext,
     chapterNumber: number,
     authoredConfigFacts: readonly string[],
+    writingLanguage: WritingLanguage,
   ): Promise<string> {
     const core = await ipc.invokeWithProjectSession(projectSession, 'db:project-core-get', projectPath)
     const duplicates = exactParagraphs(authoredConfigFacts)
     const parts: string[] = []
     if (core?.premise) parts.push(withoutExactParagraphDuplicates(core.premise, duplicates))
-    if (core?.worldbuilding) parts.push(withoutExactParagraphDuplicates(core.worldbuilding, duplicates))
+    if (core?.worldbuilding) {
+      const worldText = withoutExactParagraphDuplicates(core.worldbuilding, duplicates)
+      if (worldText) {
+        parts.push(promptLanguageText(
+          writingLanguage,
+          `【世界客观设定（世界存在不等于角色当前已持有或已知情，角色实际持有物与数值以角色状态卡唯一为准）】\n${worldText}`,
+          `[Objective world lore (world existence does not mean a character currently possesses or knows it; actual character inventory and stats come solely from their character state card)]\n${worldText}`,
+        ))
+      }
+    }
     if (core?.synopsis) {
       parts.push(withoutExactParagraphDuplicates(
         synopsisForDraftChapter(core.synopsis, chapterNumber),

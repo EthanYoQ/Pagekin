@@ -45,8 +45,27 @@ export async function prepareEditorChapterContext(request: {
     ].filter(([, value]) => value?.trim()).map(([label, value]) => `${label}${say('：', ': ')}${value!.trim()}`).join('\n') },
     characters: async () => {
       const profileNames = [...names, blueprint?.povCharacter?.trim() ?? ''].filter(Boolean)
-      if (!profileNames.length) return { text: '' }
-      const read = await readCharacterProfiles(path, session, language, chapterNumber, profileNames, undefined)
+      let previousEndingText = ''
+      if (chapterNumber > 1 && request.precedingChars < EDITOR_CONTEXT_PREVIOUS_ENDING_BELOW) {
+        await ignoreFailure('previous finalized chapter ending unavailable for editor cast selection', async () => {
+          const meta = await ipc.invokeWithProjectSession(session, 'db:draft-get-finalized', chapterNumber - 1, path)
+          const full = meta ? await ipc.invokeWithProjectSession(session, 'db:draft-get-full', meta.id, path) : null
+          if (full?.content?.trim()) previousEndingText = previousChapterEnding(full.content)
+        })
+      }
+      const mentionTexts = blueprint
+        ? [
+            blueprint.title ?? '',
+            blueprint.purpose ?? '',
+            blueprint.keyEvents ?? '',
+            blueprint.startState ?? '',
+            blueprint.endState ?? '',
+            blueprint.suspenseHook ?? '',
+            blueprint.userGuidance ?? '',
+            previousEndingText,
+          ]
+        : [previousEndingText]
+      const read = await readCharacterProfiles(path, session, language, chapterNumber, profileNames, undefined, mentionTexts)
       return read.unavailable ? 'unreadable' : { text: read.text }
     },
     threads: async () => {

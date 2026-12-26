@@ -1,4 +1,5 @@
 import { CHARACTER_STATE_TEXT_FIELDS, type CharacterStateTextField } from './character-roster'
+import { parseKeyItemsDelta, type CharacterKeyItemDelta } from './character-key-items-merge'
 import { tryNormalizeCharacterRole, type CharacterRole } from './character-role'
 import { decideDerivedPatch, type CharacterFieldSnapshot, type DerivedSourceOrder } from './character-identity'
 import { isFinalizedSourceIdentity, type ProjectEpoch } from './source-ref'
@@ -115,6 +116,7 @@ export interface FinalizedCharacterContext extends ProjectEpoch {
   characters: Array<FinalizedCharacterReference & {
     aliases: string[]
     fields: CharacterFieldSnapshot[]
+    preChapterKeyItems?: string
   }>
   authorRelations?: FinalizedAuthorRelation[]
 }
@@ -134,7 +136,13 @@ export function finalizedCharacterPromptCards(context: FinalizedCharacterContext
       .map(item => ({ targetId: item.targetId, target: item.targetName, relation: item.relation })) ?? []
     return { characterId: character.characterId, name: character.displayNameSnapshot, aliases: character.aliases,
       fields: character.fields.filter(field => !(field.field === 'recentEvents' && fromReplacedFinal(context, character.characterId, field, originProjectId)))
-        .map(field => ({ field: field.field, value: field.value, provenance: field.provenance })),
+        .map(field => ({
+          field: field.field,
+          value: field.field === 'keyItems' && character.preChapterKeyItems !== undefined
+            ? character.preChapterKeyItems
+            : field.value,
+          provenance: field.provenance,
+        })),
       ...(relationships.length ? { relationships } : {}) }
   })
 }
@@ -201,6 +209,7 @@ export type FinalizedCharacterStateValues = Partial<Record<CharacterStateTextFie
 export interface FinalizedCharacterStateUpdate {
   characterId: string
   currentState: FinalizedCharacterStateValues
+  keyItemsDelta?: CharacterKeyItemDelta[]
   evidence: FinalizedCharacterEvidence
 }
 export interface FinalizedCharacterStateOccurrence {
@@ -209,6 +218,7 @@ export interface FinalizedCharacterStateOccurrence {
   originalText: string
   candidateIds: string[]
   currentState: FinalizedCharacterStateValues
+  keyItemsDelta?: CharacterKeyItemDelta[]
   evidence: FinalizedCharacterEvidence
   newCharacterProfile?: FinalizedNewCharacterProfile
   rawValue: unknown
@@ -322,7 +332,8 @@ export function parseFinalizedCharacterStateResponse(content: string, context: F
       if (typeof input.currentState[field] !== 'string') throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
       currentState[field] = input.currentState[field]
     }
-    if (!Object.keys(currentState).length || Object.hasOwn(input.currentState, 'updatedAtChapter') && input.currentState.updatedAtChapter !== context.source.chapterNumber) {
+    const keyItemsDelta = parseKeyItemsDelta(input.keyItemsDelta)
+    if ((!Object.keys(currentState).length && !keyItemsDelta) || Object.hasOwn(input.currentState, 'updatedAtChapter') && input.currentState.updatedAtChapter !== context.source.chapterNumber) {
       throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
     }
     const characterId = typeof input.characterId === 'string' ? input.characterId : ''
@@ -335,20 +346,20 @@ export function parseFinalizedCharacterStateResponse(content: string, context: F
       result.unresolved.push({ selectionKey: `update:${index}`, displayName: originalText.trim() ? originalText : character?.displayNameSnapshot ?? originalText, originalText,
         candidateIds: context.characters.filter(item => item.characterId === characterId || sharedLabel && item.displayNameSnapshot === character?.displayNameSnapshot
           || item.displayNameSnapshot === originalText || item.aliases.includes(originalText)).map(item => item.characterId),
-        currentState, evidence: exactEvidence, ...(newCharacterProfile ? { newCharacterProfile } : {}), rawValue: structuredClone(input),
+        currentState, ...(keyItemsDelta ? { keyItemsDelta } : {}), evidence: exactEvidence, ...(newCharacterProfile ? { newCharacterProfile } : {}), rawValue: structuredClone(input),
         reason: context.identityStatus === 'legacy' ? 'legacy' : sharedLabel ? 'ambiguous' : characterId ? 'unknown-id' : 'name-only' })
       continue
     }
     if (seen.has(characterId)) throw new Error('FINALIZED_CHARACTER_DUPLICATE_ID')
     seen.add(characterId)
-    result.updates.push({ characterId, currentState, evidence: exactEvidence })
+    result.updates.push({ characterId, currentState, ...(keyItemsDelta ? { keyItemsDelta } : {}), evidence: exactEvidence })
   }
   return result
 }
 
 const STATE_OUTPUT_CONTRACT = {
-  'en-US': '[Final output contract: this overrides the [JSON output contract] above] Do not copy that example: its newCharacters list and full-field layout do not apply. A person with an existing character card must use that card\'s exact characterId, and every update must include evidence. Every update must include recentEvents (this character\'s latest state at the end of the chapter, within 50 words). The recentEvents of each update states the latest state of this character at the end of the chapter: when later prose corrects, withdraws, or postpones an earlier plan, follow the last correction and prioritize that correction and its current conditions over a more prominent earlier event; do not write the superseded plan or describe a still-pending plan as executed. Without a correction, retain this character\'s relevant event or still-pending plan. Do not apply another character\'s change of plan to this character; evidence quotes the one sentence that directly supports that latest state. List other fields only when the value differs from the existing card and matches the field (location is only the place the chapter prose explicitly states the character is currently in, never an event or progress; when the prose only states a plan, a decision, or an intention to go somewhere, the character is still where they were and must not be written as en route or arrived; when the prose states no clear change of place, do not list location). Return one JSON object: {"updates":[{"characterId":"exact ID from the frozen list","currentState":{"recentEvents":"this chapter\'s event","location":"new place"},"evidence":{"text":"exact source quote"}}]}. Copy a quote that occurs exactly once in the unmodified chapter; its offsets will be calculated. If you supply start/end, they must be exact JS UTF-16 offsets. evidence.text must be one contiguous, verbatim span of the frozen chapter that occurs exactly once; never join sentences across paragraphs or blank lines, and do not alter punctuation or whitespace. If unsure of the position, omit start/end and let the program calculate them. Only supplied dynamic fields are proposed. Do not infer identity from a name. Unknown or ambiguous people use name without characterId and remain proposals. Only for newly introduced named people not in the existing roster (without characterId), you may attach an optional newCharacterProfile object (role, gender, age, appearance, personality, background; total text within 100 characters; use null for any field not stated in the prose; never invent details; omit newCharacterProfile for existing characters). Do not return author provenance.',
-  'zh-CN': '【最终输出合同，覆盖上文【输出格式（JSON）】】不得照抄上文示例：其中的 newCharacters 与全字段写法不适用；现有角色卡中的人物必须使用其精确 characterId，每个 update 都必须含 evidence；每个 update 必须填写 recentEvents（本章结束时该角色的最新状态，50字以内）；每个 update 的 recentEvents 写本章结束时该角色的最新状态：正文后文更正、撤回或推迟了前文安排时，以最后的更正为准，优先保留该更正及当前条件，不得被更显著的旧事件挤掉；不写已被更正的旧安排，也不把仍待执行的计划写成已执行。没有更正时，保留该角色有关事件或仍待执行的安排；不得将其他角色的安排变化套到该角色；evidence 引用直接支持该最新状态的一句。其余字段只在值与现有角色卡不同且名实相符时列出（location 只写正文明确写出的人物当前所在地点，不写事件或进度；正文只写了计划、决定或打算前往某处时，人物仍在原处，不得写成“前往途中”“已到达”；正文没有明确写出地点变化时不要列出 location）。只返回一个 JSON 对象：{"updates":[{"characterId":"冻结名单中的精确ID","currentState":{"recentEvents":"本章事件","location":"新地点"},"evidence":{"text":"原文精确引用"}}]}。引用必须在未改写正文中仅出现一次，位置由程序精确计算；若提供 start/end，必须是准确的 JS UTF-16 位置。evidence.text 必须是冻结正文中单一连续、逐字、只出现一次的片段；不得跨段落或空行拼接多句，不得删改标点或空白；不确定位置时省略 start/end，由程序计算。只提议明确返回的动态字段；不可凭名字推断身份。未知或歧义人物只返回 name、不填 characterId，保留为待确认提议。仅对尚未入库的新出场命名人物（无 characterId），可附加可选字段 newCharacterProfile（含 role、gender、age、appearance、personality、background，总长不超过 100 字，正文未提及填 null，禁止编造；已入库角色不得输出 newCharacterProfile）。不得输出作者来源。',
+  'en-US': '[Final output contract: this overrides the [JSON output contract] above] Do not copy that example: its newCharacters list and full-field layout do not apply. A person with an existing character card must use that card\'s exact characterId, and every update must include evidence. Every update must include recentEvents (this character\'s latest state at the end of the chapter, within 50 words). The recentEvents of each update states the latest state of this character at the end of the chapter: when later prose corrects, withdraws, or postpones an earlier plan, follow the last correction and prioritize that correction and its current conditions over a more prominent earlier event; do not write the superseded plan or describe a still-pending plan as executed. Without a correction, retain this character\'s relevant event or still-pending plan. Do not apply another character\'s change of plan to this character; evidence quotes the one sentence that directly supports that latest state. List other fields only when the value differs from the existing card and matches the field (location is only the place the chapter prose explicitly states the character is currently in, never an event or progress; when the prose only states a plan, a decision, or an intention to go somewhere, the character is still where they were and must not be written as en route or arrived; when the prose states no clear change of place, do not list location). For inventory or key item changes, prefer returning keyItemsDelta on the update object as [{"op":"acquire|consume|update|remove","item":"item name","detail":"optional quantity or status"}] containing only items gained, used, updated, or lost in this chapter; never drop untouched items from earlier chapters, and omit currentState.keyItems when keyItemsDelta is supplied. Return one JSON object: {"updates":[{"characterId":"exact ID from the frozen list","currentState":{"recentEvents":"this chapter\'s event","location":"new place"},"keyItemsDelta":[{"op":"acquire","item":"brass key"}],"evidence":{"text":"exact source quote"}}]}. Copy a quote that occurs exactly once in the unmodified chapter; its offsets will be calculated. If you supply start/end, they must be exact JS UTF-16 offsets. evidence.text must be one contiguous, verbatim span of the frozen chapter that occurs exactly once; never join sentences across paragraphs or blank lines, and do not alter punctuation or whitespace. If unsure of the position, omit start/end and let the program calculate them. Only supplied dynamic fields are proposed. Do not infer identity from a name. Unknown or ambiguous people use name without characterId and remain proposals. Only for newly introduced named people not in the existing roster (without characterId), you may attach an optional newCharacterProfile object (role, gender, age, appearance, personality, background; total text within 100 characters; use null for any field not stated in the prose; never invent details; omit newCharacterProfile for existing characters). Do not return author provenance.',
+  'zh-CN': '【最终输出合同，覆盖上文【输出格式（JSON）】】不得照抄上文示例：其中的 newCharacters 与全字段写法不适用；现有角色卡中的人物必须使用其精确 characterId，每个 update 都必须含 evidence；每个 update 必须填写 recentEvents（本章结束时该角色的最新状态，50字以内）；每个 update 的 recentEvents 写本章结束时该角色的最新状态：正文后文更正、撤回或推迟了前文安排时，以最后的更正为准，优先保留该更正及当前条件，不得被更显著的旧事件挤掉；不写已被更正的旧安排，也不把仍待执行的计划写成已执行。没有更正时，保留该角色有关事件或仍待执行的安排；不得将其他角色的安排变化套到该角色；evidence 引用直接支持该最新状态的一句。其余字段只在值与现有角色卡不同且名实相符时列出（location 只写正文明确写出的人物当前所在地点，不写事件或进度；正文只写了计划、决定或打算前往某处时，人物仍在原处，不得写成“前往途中”“已到达”；正文没有明确写出地点变化时不要列出 location）。关键物品或资源发生变化时，优先在 update 同级返回 keyItemsDelta：[{"op":"acquire|consume|update|remove","item":"物品名","detail":"可选数量或状态"}]，只写本章新增、消耗、变动或失去的物品，未提及的前章物品由程序自动保留，返回 keyItemsDelta 时可省略 currentState.keyItems。只返回一个 JSON 对象：{"updates":[{"characterId":"冻结名单中的精确ID","currentState":{"recentEvents":"本章事件","location":"新地点"},"keyItemsDelta":[{"op":"acquire","item":"铜钥匙"}],"evidence":{"text":"原文精确引用"}}]}。引用必须在未改写正文中仅出现一次，位置由程序精确计算；若提供 start/end，必须是准确的 JS UTF-16 位置。evidence.text 必须是冻结正文中单一连续、逐字、只出现一次的片段；不得跨段落或空行拼接多句，不得删改标点或空白；不确定位置时省略 start/end，由程序计算。只提议明确返回的动态字段；不可凭名字推断身份。未知或歧义人物只返回 name、不填 characterId，保留为待确认提议。仅对尚未入库的新出场命名人物（无 characterId），可附加可选字段 newCharacterProfile（含 role、gender、age、appearance、personality、background，总长不超过 100 字，正文未提及填 null，禁止编造；已入库角色不得输出 newCharacterProfile）。不得输出作者来源。',
 } as const
 const RELATION_OUTPUT_CONTRACT = {
   'en-US': 'Also add a relations array to the same JSON object. List only relationships the prose explicitly shows actually changed in this chapter (allied, broke with, became mentor, fell in love, reconciled). Format: {"updates":[...],"relations":[{"source":"characterId of the character","target":"characterId of the other character","relation":"the relationship after the change, within 6 words","evidence":{"text":"exact source quote"}}]}. relationships on each existing card are what the author has set; do not list one this chapter leaves unchanged, and do not list people merely sharing a scene, talking, or cooperating once. When the relationship after the change is the same relationship as one the author set between these two (in either direction), for example after reconciling back to it, copy the author\'s wording exactly as relation, even past the word limit above, without shortening, rephrasing or adding words. source and target must both be characterIds from the frozen list; leave out anyone not on it. The evidence rules above apply. If no relationship changed, return "relations":[].',

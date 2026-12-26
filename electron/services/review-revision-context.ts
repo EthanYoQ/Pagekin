@@ -11,6 +11,7 @@ import { writtenChapterThreadTasks, type ChapterThreadTask } from '../../src/sha
 import { findBlueprintContinuityRisks, frozenDeathFactFindings, type BlueprintForPreflight, type ConsistencyFinding } from '../../src/shared/consistency-preflight'
 import type { FinalizedContinuityProjection } from '../../src/shared/finalized-continuity'
 import { CHARACTER_STATE_TEXT_FIELDS } from '../../src/shared/character-roster'
+import { selectActiveCast } from '../../src/shared/character-context-selection'
 import { firstVisibleChapter, latestNodesBefore } from '../../src/shared/character-continuity'
 import { readCharacterStateNodes } from '../repositories/character-continuity-repository'
 import { CURRENT_DRAFT_STATUS_SQL } from '../../src/shared/draft-status'
@@ -173,7 +174,29 @@ export function captureReviewRevisionContext(db: Database.Database, request: Pre
           contentHash: dependency.contentHash, provenance: 'generated' } }
     }
     const activeIds = new Set((db.prepare('SELECT character_id FROM characters WHERE retired=0').all() as { character_id: string }[]).map(row => row.character_id))
-    const authorCards = CharacterRepository.getAll(db).filter(card => card.characterId && activeIds.has(card.characterId))
+    const allActiveCards = CharacterRepository.getAll(db).filter(card => card.characterId && activeIds.has(card.characterId))
+    const previousHistory = predecessor?.content ?? history.find(item => item.chapterNumber === source.chapterNumber - 1)?.content ?? ''
+    const previousEndingText = previousHistory.trim().slice(-800)
+    const selectedCards = currentBlueprint
+      ? selectActiveCast({
+          entries: allActiveCards,
+          explicitNames: [...currentBlueprint.characters, currentBlueprint.povCharacter ?? ''],
+          mentionTexts: [
+            currentBlueprint.title ?? '',
+            currentBlueprint.purpose ?? '',
+            currentBlueprint.keyEvents ?? '',
+            currentBlueprint.startState ?? '',
+            currentBlueprint.endState ?? '',
+            currentBlueprint.suspenseHook ?? '',
+            currentBlueprint.userGuidance ?? '',
+            previousEndingText,
+            source.content,
+          ],
+        })
+      : []
+    const authorCards = currentBlueprint && (currentBlueprint.characters.length > 0 || selectedCards.length > 0)
+      ? selectedCards
+      : allActiveCards.filter(card => card.contextInclusion !== 'never')
     const authorStates = new Map(latestNodesBefore(readCharacterStateNodes(db, authorCards.map(card => card.characterId!)), source.chapterNumber).states
       .filter(node => node.provenance.kind === 'author' || node.provenance.kind === 'adopted' || (node.provenance.kind === 'legacy' && node.provenance.authorChapter !== undefined))
       .map(node => [JSON.stringify([node.subjectId, node.aspect]), node]))

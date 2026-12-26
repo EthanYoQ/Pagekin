@@ -1,0 +1,138 @@
+import { describe, expect, it } from 'vitest'
+import { characterTimelinePromptLines } from '../character-timeline-prompt'
+import type { ContinuityNode } from '../character-continuity'
+import { synopsisForDraftChapter } from '../../services/workflows/commands/generate-draft.command'
+
+const HASH = 'a'.repeat(64)
+
+function derivedNode(
+  aspect: 'keyItems' | 'powerLevel' | 'location' | 'physicalState' | 'mentalState' | 'recentEvents',
+  chapter: number,
+  value: string,
+  quoteText: string,
+  seq: number,
+): ContinuityNode {
+  return {
+    eventId: `derived-${aspect}-${chapter}-${seq}`,
+    subjectId: 'char-lin',
+    subjectName: '林舟',
+    aspect,
+    value,
+    effectiveChapter: chapter,
+    provenance: {
+      kind: 'derived',
+      source: {
+        draftId: chapter,
+        finalizationId: `final-${chapter}`,
+        chapterNumber: chapter,
+        contentHash: HASH,
+      },
+    },
+    draftId: chapter,
+    seq,
+    quote: { start: 0, end: quoteText.length, text: quoteText },
+  }
+}
+
+function relationNode(targetId: string, targetName: string, value: string, chapter: number, seq: number): ContinuityNode {
+  return {
+    eventId: `rel-${targetId}-${seq}`,
+    subjectId: 'char-lin',
+    subjectName: '林舟',
+    targetId,
+    targetName,
+    aspect: 'relation',
+    value,
+    effectiveChapter: chapter,
+    provenance: { kind: 'author', operationId: `op-${seq}` },
+    draftId: null,
+    seq,
+    quote: null,
+    relationshipId: `r-${targetId}`,
+  }
+}
+
+describe('百章角色状态提示词与大纲截取防泄漏回归', () => {
+  it('derived 状态节点保留 node.value，且 6 条静态关系不会挤出 25 章前的 keyItems 与 powerLevel，keyItems 上限放宽至 400 字', () => {
+    const longItems = Array.from({ length: 12 }, (_, index) => `法宝${index + 1}（玄铁铭文第${index + 1}阶）`).join('、')
+    expect([...longItems].length).toBeGreaterThan(140)
+    expect([...longItems].length).toBeLessThan(400)
+
+    const nodes: ContinuityNode[] = [
+      derivedNode('keyItems', 10, longItems, '林舟将新得法宝收入囊中。', 1),
+      derivedNode('powerLevel', 12, '筑基后期（灵力充盈）', '丹田气旋再进一层。', 2),
+      derivedNode('location', 35, '雾隐渡码头', '林舟在雾隐渡下了船。', 3),
+      derivedNode('physicalState', 35, '左臂已愈', '纱布拆下后已无大碍。', 4),
+      derivedNode('mentalState', 35, '警惕暗流', '他留神着栈桥尽头。', 5),
+      derivedNode('recentEvents', 35, '与守塔人接头并拿到旧账册', '守塔人递来一本旧账册。', 6),
+      relationNode('c-1', '苏晚', '盟友', 30, 7),
+      relationNode('c-2', '周砚', '宿敌', 29, 8),
+      relationNode('c-3', '陈九', '线人', 28, 9),
+      relationNode('c-4', '沈砚', '师兄', 27, 10),
+      relationNode('c-5', '顾城', '债主', 26, 11),
+      relationNode('c-6', '老周', '旧识', 25, 12),
+    ]
+
+    const lines = characterTimelinePromptLines({
+      nodes,
+      chapter: 36,
+      characterIds: ['char-lin', 'c-6'],
+      currentNames: new Map([
+        ['char-lin', '林舟'],
+        ['c-1', '苏晚'],
+        ['c-2', '周砚'],
+        ['c-3', '陈九'],
+        ['c-4', '沈砚'],
+        ['c-5', '顾城'],
+        ['c-6', '老周'],
+      ]),
+      language: 'zh-CN',
+    })['char-lin'] ?? []
+
+    const keyItemsLine = lines.find(line => line.includes('关键物品'))
+    const powerLine = lines.find(line => line.includes('实力'))
+    const relationLines = lines.filter(line => line.includes('关系'))
+
+    expect(keyItemsLine).toBeDefined()
+    expect(keyItemsLine).toContain(longItems)
+    expect(keyItemsLine).toContain('林舟将新得法宝收入囊中。')
+    expect(powerLine).toContain('筑基后期（灵力充盈）')
+    expect(relationLines).toHaveLength(5)
+    expect(relationLines.some(line => line.includes('老周'))).toBe(true)
+  })
+
+  it('synopsisForDraftChapter 命中中文幕/卷/篇区间标题，且未命中时不回退灌入第 61-100 章剧透', () => {
+    const synopsis = [
+      '# 全书总纲',
+      '潮门只能由守钟人后代开启。',
+      '',
+      '## 第一幕：起势（第1-30章）',
+      '第1至30章在旧港查明失船旧案。',
+      '',
+      '## 第二卷 破局（第31~60章）',
+      '第31至60章深入北塔夺回铜钥。',
+      '',
+      '## 第三篇：终局（61至100章）',
+      '第61至100章揭晓终极幕后黑手就是守塔人。',
+    ].join('\n')
+
+    const ch12 = synopsisForDraftChapter(synopsis, 12)
+    expect(ch12).toContain('潮门只能由守钟人后代开启')
+    expect(ch12).toContain('第一幕：起势')
+    expect(ch12).not.toContain('深入北塔夺回铜钥')
+    expect(ch12).not.toContain('终极幕后黑手就是守塔人')
+
+    const ch45 = synopsisForDraftChapter(synopsis, 45)
+    expect(ch45).toContain('第二卷 破局')
+    expect(ch45).not.toContain('终极幕后黑手就是守塔人')
+
+    const ch105 = synopsisForDraftChapter(synopsis, 105)
+    expect(ch105).toContain('潮门只能由守钟人后代开启')
+    expect(ch105).not.toContain('终极幕后黑手就是守塔人')
+
+    const unstructuredLong = `# 总纲\n${'第一幕旧港往事。'.repeat(180)}\n终局剧透：幕后黑手是守塔人。`
+    const projectedLong = synopsisForDraftChapter(unstructuredLong, 5)
+    expect([...projectedLong].length).toBeLessThanOrEqual(1200)
+    expect(projectedLong).not.toContain('终局剧透：幕后黑手是守塔人')
+  })
+})

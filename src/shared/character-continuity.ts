@@ -1,4 +1,5 @@
 import { CHARACTER_STATE_TEXT_FIELDS, type CharacterStateTextField } from './character-roster'
+import type { CharacterKeyItemDelta } from './character-key-items-merge'
 import type { FinalizedCharacterEvidence, FinalizedRelationLine, FinalizedSourceIdentity } from './finalized-continuity'
 
 export type ContinuityProvenance =
@@ -18,7 +19,10 @@ interface ContinuityNodeBase {
   seq: number
   quote: FinalizedCharacterEvidence | null
 }
-export interface CharacterStateNode extends ContinuityNodeBase { aspect: CharacterStateTextField }
+export interface CharacterStateNode extends ContinuityNodeBase {
+  aspect: CharacterStateTextField
+  keyItemsDelta?: CharacterKeyItemDelta[]
+}
 export interface CharacterRelationNode extends ContinuityNodeBase {
   aspect: 'relation'
   targetId: string
