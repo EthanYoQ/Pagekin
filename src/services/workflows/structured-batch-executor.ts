@@ -250,6 +250,13 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
         try {
           outcome = await session.complete(task, { signal: input.signal })
         } catch (error) {
+          if (error instanceof PromptBudgetExceededError && items.length > 1) {
+            const mid = Math.ceil(items.length / 2)
+            receipt.splitCount += 1
+            await executeBatch(items.slice(0, mid))
+            await executeBatch(items.slice(mid))
+            return
+          }
           const match = error instanceof Error ? /TASK_BUDGET_SCOPE_SPLIT_REQUIRED:(\d+)(?:\b|$)/u.exec(error.message) : null
           const selected = match ? Number(match[1]) : 0
           if (Number.isSafeInteger(selected) && selected > 0 && selected < items.length) {
@@ -351,6 +358,14 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
                 { signal: input.signal },
               )
             } catch (error) {
+              if (error instanceof PromptBudgetExceededError && items.length > 1) {
+                repairUsed = false
+                const mid = Math.ceil(items.length / 2)
+                receipt.splitCount += 1
+                await executeBatch(items.slice(0, mid))
+                await executeBatch(items.slice(mid))
+                return
+              }
               const split = error instanceof Error ? /TASK_BUDGET_SCOPE_SPLIT_REQUIRED:(\d+)(?:\b|$)/u.exec(error.message) : null
               const selected = split ? Number(split[1]) : 0
               if (Number.isSafeInteger(selected) && selected > 0 && selected < items.length) {

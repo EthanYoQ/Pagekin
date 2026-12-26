@@ -229,6 +229,68 @@ describe('StructuredBatchExecutor seam', () => {
     expect(promptBudgetError).not.toHaveProperty('receipt')
   })
 
+  it('splits multi-item batches on PromptBudgetExceededError using ceil(length/2) and rethrows when single item still exceeds budget', async () => {
+    const makeBudgetError = () => new PromptBudgetExceededError({
+      totalUtf8Bytes: 24_000,
+      limitUtf8Bytes: 16_384,
+      reservedOutputTokens: 4096,
+      sections: [{ sectionName: 'chapter-content', utf8Bytes: 22_000 }],
+      modelId: 'test-model',
+      errorCode: 'PROMPT_BUDGET_EXHAUSTED',
+    })
+    const seenBatches: number[][] = []
+    let attempt = 0
+    const complete = vi.fn<GenerationSession['complete']>(async task => {
+      const { items } = taskPayload(task)
+      seenBatches.push([...items])
+      if (items.length > 1) throw makeBudgetError()
+      attempt += 1
+      return batchOutcome(blueprintJson(items), attempt, 100, attempt * 100, 'stop')
+    })
+
+    const executor = createStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: { complete },
+    })
+    const result = await executor.execute({
+      items: [1, 2, 3],
+      batches: [[1, 2, 3]],
+      limits: { maxBatchItems: 3 },
+    })
+
+    expect(result).toMatchObject({
+      ok: true,
+      items: [
+        { chapterNumber: 1, title: '第1章' },
+        { chapterNumber: 2, title: '第2章' },
+        { chapterNumber: 3, title: '第3章' },
+      ],
+      receipt: { calls: 3, splitCount: 2 },
+    })
+    expect(seenBatches).toEqual([[1, 2, 3], [1, 2], [1], [2], [3]])
+
+    const failingError = makeBudgetError()
+    const failingSeen: number[][] = []
+    const failingComplete = vi.fn<GenerationSession['complete']>(async task => {
+      const { items } = taskPayload(task)
+      failingSeen.push([...items])
+      if (items.length > 1 || items[0] === 2) throw failingError
+      return batchOutcome(blueprintJson(items), 1, 100, 100, 'stop')
+    })
+
+    await expect(
+      createStructuredBatchExecutor({
+        contract: blueprintContract,
+        session: { complete: failingComplete },
+      }).execute({
+        items: [1, 2],
+        batches: [[1, 2]],
+        limits: { maxBatchItems: 2 },
+      }),
+    ).rejects.toBe(failingError)
+    expect(failingSeen).toEqual([[1, 2], [1], [2]])
+  })
+
   it('uses the eleven-chapter planner budget for recursive splits plus bounded compact singles', async () => {
     let compactFallbackUsed = false
     const physicalComplete = vi.fn(async (request: Parameters<NonNullable<Parameters<typeof createGenerationHarness>[0]['completionPort']['complete']>>[0]) => {

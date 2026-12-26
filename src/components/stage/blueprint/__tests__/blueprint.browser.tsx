@@ -2639,4 +2639,46 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
       useLocaleStore.setState({ interfaceLocale: 'zh-CN', locale: 'zh-CN' })
     }
   })
+
+  it('反推确认弹窗计算预计批次数时计入作品设定与前序蓝图等非正文提示词开销', async () => {
+    useLLMStore.setState({
+      models: [{
+        id: 'plan-16k',
+        name: '规划 16K',
+        provider: 'openai',
+        protocol: 'openai',
+        modelName: 'plan-16k',
+        apiKey: 'k',
+        baseUrl: 'https://api.openai.com/v1',
+        temperature: 0.3,
+        maxTokens: 4096,
+        purposes: ['generation'],
+        capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+        capabilitySources: { contextWindowTokens: 'manual' },
+      }],
+      defaultModelId: 'plan-16k',
+      stageModelIds: { planning: 'plan-16k' },
+    })
+
+    projectCore = { premise: '详尽世界观与人物设定。'.repeat(650) }
+    stored = [blueprint(1, '旧港')]
+    nextChapter = 5
+    const chapterBytes = new TextEncoder().encode('海雾漫过石堤。'.repeat(400)).byteLength
+    finalizedWithoutBlueprint = [2, 3, 4].map(chapterNumber => ({
+      draftId: 800 + chapterNumber,
+      chapterNumber,
+      title: `第${chapterNumber}章`,
+      wordCount: 2800,
+      contentBytes: chapterBytes,
+      contentHash: String(chapterNumber).repeat(64),
+    }))
+    await renderPage()
+
+    await act(async () => page.getByRole('button', { name: '更多蓝图操作' }).click())
+    await act(async () => page.getByRole('menuitem', { name: '为缺蓝图的定稿章反推蓝图…' }).click())
+
+    const dialog = page.getByRole('dialog', { name: '为缺蓝图的定稿章反推蓝图' })
+    await expect.element(dialog).toBeVisible()
+    await expect.element(dialog).toHaveTextContent('预计分 3 批请求')
+  })
 })

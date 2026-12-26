@@ -58,6 +58,7 @@ export function planBlueprintInferenceBatches<T extends BlueprintInferenceBatchI
   options?: {
     contextWindowTokens?: number | null
     maxBatchSize?: number
+    extraPromptBytes?: number
   },
 ): BlueprintInferenceBatchPlan<T> {
   const contextWindowTokens = normalizeContextWindowTokens(options?.contextWindowTokens)
@@ -66,10 +67,16 @@ export function planBlueprintInferenceBatches<T extends BlueprintInferenceBatchI
     && options.maxBatchSize >= 1
     ? options.maxBatchSize
     : FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE
+  const extraOverheadTokens = typeof options?.extraPromptBytes === 'number'
+    && Number.isFinite(options.extraPromptBytes)
+    && options.extraPromptBytes > 0
+    ? estimateBlueprintChapterTokens(Math.ceil(options.extraPromptBytes))
+    : 0
+  const promptOverheadTokens = BLUEPRINT_INFERENCE_PROMPT_OVERHEAD_TOKENS + extraOverheadTokens
   const maxSingleChapterInputTokens = Math.max(
     0,
     contextWindowTokens
-      - BLUEPRINT_INFERENCE_PROMPT_OVERHEAD_TOKENS
+      - promptOverheadTokens
       - BLUEPRINT_INFERENCE_OUTPUT_TOKENS_PER_CHAPTER,
   )
 
@@ -103,7 +110,7 @@ export function planBlueprintInferenceBatches<T extends BlueprintInferenceBatchI
       flush()
     }
     const nextCount = current.length + 1
-    const nextTotalTokens = BLUEPRINT_INFERENCE_PROMPT_OVERHEAD_TOKENS
+    const nextTotalTokens = promptOverheadTokens
       + nextCount * BLUEPRINT_INFERENCE_OUTPUT_TOKENS_PER_CHAPTER
       + currentInputTokens
       + chapterTokens

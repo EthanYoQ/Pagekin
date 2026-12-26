@@ -1,10 +1,13 @@
 import type { GenerationTask } from '../generation/generation-harness'
 import type { WritingLanguage } from '../../shared/writing-language'
 import { blueprintSemanticGenerationContract } from '../../shared/blueprint-semantic-contract'
+import { utf8ByteLength } from '../../shared/finalized-blueprint-inference'
 import { promptChapterHeading, promptLanguageText } from '../prompt-language'
 import { ImportPromptBuilder } from '../prompts/prompt-builder'
 import { composePromptSystemRole, type PromptTemplate } from '../prompt-templates'
 import type { ChapterBlueprint } from './directory-workflow'
+
+const TEMPLATE_BASE_OVERHEAD_BYTES = 4096
 
 export interface BlueprintInferenceChapter {
   number: number
@@ -15,6 +18,25 @@ export interface BlueprintInferenceChapter {
 
 function priorBlueprintSummary(item: ChapterBlueprint): string {
   return item.keyEvents.trim() || item.purpose.trim() || (item.endState ?? '').trim()
+}
+
+export function estimateBlueprintInferenceExtraPromptBytes(input: {
+  configSummary?: string
+  previous?: readonly ChapterBlueprint[]
+  planningSkillContent?: string
+  templateContent?: string
+  systemRole?: string
+}): number {
+  const configBytes = input.configSummary ? utf8ByteLength(input.configSummary) : 0
+  const priorText = (input.previous ?? [])
+    .slice(-10)
+    .map(item => `${promptChapterHeading('zh-CN', item.chapterNumber, item.title)}：${priorBlueprintSummary(item)}`)
+    .join('\n')
+  const previousBytes = priorText ? utf8ByteLength(priorText) : 0
+  const skillBytes = input.planningSkillContent ? utf8ByteLength(input.planningSkillContent) : 0
+  const templateBytes = utf8ByteLength(`${input.templateContent ?? ''}${input.systemRole ?? ''}`)
+  const extraTemplateBytes = Math.max(0, templateBytes - TEMPLATE_BASE_OVERHEAD_BYTES)
+  return configBytes + previousBytes + skillBytes + extraTemplateBytes
 }
 
 export function buildBlueprintInferenceTask<TChapter extends BlueprintInferenceChapter>(input: {

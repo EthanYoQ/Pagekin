@@ -672,4 +672,113 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
       }),
     ).toThrow('作品が切り替わったため、ブループリントの推定を開始できませんでした。')
   })
+
+  it('shrinks planned batches when project_core summary and frozen planning skill consume context budget', async () => {
+    useLLMStore.setState({
+      models: [
+        {
+          id: 'plan-16k',
+          name: 'Plan 16K',
+          provider: 'openai',
+          protocol: 'openai',
+          apiKey: 'k',
+          baseUrl: 'https://api.openai.com/v1',
+          modelName: 'plan-16k',
+          capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+          capabilitySources: { contextWindowTokens: 'manual' },
+          maxTokens: 4096,
+          temperature: 0.3,
+          purposes: ['generation'],
+        },
+      ],
+      defaultModelId: 'plan-16k',
+      stageModelIds: { planning: 'plan-16k' },
+    })
+
+    const bodyBytes = Buffer.byteLength('海雾漫过石堤。'.repeat(400), 'utf8')
+    const saved = new Set<number>()
+    mockInvokeWithSession.mockImplementation(async (_session: unknown, channel: string, ...args: unknown[]) => {
+      if (channel === 'db:project-core-get') {
+        return {
+          genre: '悬疑',
+          premise: '详尽世界观与人物设定。'.repeat(300),
+        }
+      }
+      if (channel === 'db:finalized-chapters-without-blueprint') {
+        return [1, 2, 3].map(chapterNumber => ({
+          draftId: 900 + chapterNumber,
+          chapterNumber,
+          title: `第${chapterNumber}章`,
+          wordCount: 2800,
+          contentBytes: bodyBytes,
+          contentHash: String(chapterNumber).repeat(64),
+        }))
+      }
+      if (channel === 'db:blueprint-get-all') {
+        return [...saved].sort((a, b) => a - b).map(savedBlueprint)
+      }
+      if (channel === 'db:draft-list-all') {
+        return [1, 2, 3].map(chapterNumber => ({
+          id: 900 + chapterNumber,
+          chapterNumber,
+          chapterTitle: `第${chapterNumber}章`,
+          version: 1,
+          status: 'finalized',
+        }))
+      }
+      if (channel === 'db:draft-get-full') {
+        const draftId = args[0] as number
+        const chapterNumber = draftId - 900
+        return {
+          id: draftId,
+          chapterNumber,
+          chapterTitle: `第${chapterNumber}章`,
+          version: 1,
+          status: 'finalized',
+          content: '海雾漫过石堤。'.repeat(400),
+          wordCount: 2800,
+        }
+      }
+      throw new Error(`unexpected channel ${channel}`)
+    })
+
+    const observedBatches: number[][] = []
+    executeBatchMock.mockImplementation(async ({
+      batchInput,
+    }: {
+      batchInput?: import('../commands/infer-finalized-blueprints.command').FinalizedBlueprintBatchInput
+    }) => {
+      const nums = (batchInput?.chapters ?? []).map(c => c.number)
+      observedBatches.push(nums)
+      for (const n of nums) saved.add(n)
+      return {
+        chapterNumbers: nums,
+        characterSyncInput: nums.map(savedBlueprint),
+      }
+    })
+
+    const skillContent = '细密结构分析规则。'.repeat(500)
+    const contextWithSkill: WorkflowContext = {
+      ...createRunContext(),
+      writingSkills: Object.freeze({
+        planning: Object.freeze({
+          skillId: 'user:dense-outline-skill',
+          name: 'Dense Outline Skill',
+          stage: 'planning',
+          source: 'user',
+          writingLanguage: 'zh-CN',
+          content: skillContent,
+          utf8Bytes: Buffer.byteLength(skillContent, 'utf8'),
+        }),
+      }),
+    }
+
+    const definition = createFinalizedBlueprintInferenceWorkflow(PROJECT_PATH, PROJECT_SESSION, 'zh-CN')
+    await definition.steps[0]!.executor(
+      { id: 'step-overhead', name: definition.steps[0]!.name, status: 'running', logs: [] },
+      contextWithSkill,
+      callbacks,
+    )
+    expect(observedBatches).toEqual([[1], [2], [3]])
+  })
 })

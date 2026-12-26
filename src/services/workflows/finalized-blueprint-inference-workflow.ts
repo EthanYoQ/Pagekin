@@ -25,6 +25,8 @@ import { loadFinalizedChaptersWithoutBlueprint } from '../finalized-blueprint-in
 import { ipc } from '../ipc-client'
 import { resolveOperationContextWindowTokens } from '../model-routing'
 import { promptLanguageText } from '../prompt-language'
+import { resolvePromptTemplate, type PromptTemplate } from '../prompt-templates'
+import { estimateBlueprintInferenceExtraPromptBytes } from './blueprint-inference-task'
 import {
   EMPTY_PROJECT_CORE_NOTE,
   InferFinalizedBlueprintsCommand,
@@ -55,7 +57,18 @@ function runBatchWithIndependentGenerationRoot<T>(
   return run()
 }
 
-function buildProjectCoreSummary(
+async function resolveInferenceTemplateSafely(
+  projectSession: ProjectSessionContext,
+  writingLanguage: WritingLanguage,
+): Promise<PromptTemplate | undefined> {
+  try {
+    return await resolvePromptTemplate('infer_single_chapter_blueprint', projectSession, writingLanguage)
+  } catch {
+    return undefined
+  }
+}
+
+export function buildProjectCoreSummary(
   core: Partial<ProjectCoreData> | null | undefined,
   writingLanguage: WritingLanguage,
 ): string | null {
@@ -167,7 +180,7 @@ export function createFinalizedBlueprintInferenceWorkflow(
             return summary
           }
 
-          await loadRequiredCoreSummary()
+          const initialConfigSummary = await loadRequiredCoreSummary()
 
           const initialMissing = await loadFinalizedChaptersWithoutBlueprint(
             expectedProjectPath,
@@ -184,6 +197,23 @@ export function createFinalizedBlueprintInferenceWorkflow(
             return doneCopy
           }
 
+          const initialSavedBlueprints = await ipc.invokeWithProjectSession(
+            session,
+            'db:blueprint-get-all',
+            expectedProjectPath,
+          )
+          const template = await resolveInferenceTemplateSafely(session, writingLanguage)
+          const planningSkillContent = context.writingSkills?.planning?.content
+          const initialExtraPromptBytes = estimateBlueprintInferenceExtraPromptBytes({
+            configSummary: initialConfigSummary,
+            previous: [...initialSavedBlueprints].sort(
+              (left, right) => left.chapterNumber - right.chapterNumber,
+            ),
+            planningSkillContent,
+            templateContent: template?.content,
+            systemRole: template?.systemRole,
+          })
+
           const contextWindowTokens = resolveOperationContextWindowTokens(
             'infer-finalized-blueprints',
             context.generationModelId,
@@ -191,6 +221,7 @@ export function createFinalizedBlueprintInferenceWorkflow(
           const planned = planBlueprintInferenceBatches(initialMissing, {
             contextWindowTokens,
             maxBatchSize: FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE,
+            extraPromptBytes: initialExtraPromptBytes,
           })
           if (planned.oversizedChapters.length > 0) {
             throw authorError(context.interfaceLocale, {
@@ -239,12 +270,24 @@ export function createFinalizedBlueprintInferenceWorkflow(
               continue
             }
 
+            const batchConfigSummary = await loadRequiredCoreSummary()
+            const subExtraPromptBytes = estimateBlueprintInferenceExtraPromptBytes({
+              configSummary: batchConfigSummary,
+              previous: savedBlueprints
+                .filter(blueprint => blueprint.chapterNumber < remainingInBatch[0]!.chapterNumber)
+                .sort((left, right) => left.chapterNumber - right.chapterNumber),
+              planningSkillContent,
+              templateContent: template?.content,
+              systemRole: template?.systemRole,
+            })
+
             const subPlan = planBlueprintInferenceBatches(remainingInBatch, {
               contextWindowTokens: resolveOperationContextWindowTokens(
                 'infer-finalized-blueprints',
                 context.generationModelId,
               ),
               maxBatchSize: FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE,
+              extraPromptBytes: subExtraPromptBytes,
             })
             if (subPlan.oversizedChapters.length > 0) {
               throw authorError(context.interfaceLocale, {
@@ -257,7 +300,9 @@ export function createFinalizedBlueprintInferenceWorkflow(
                 throw new WorkflowCancelledError(localize(frozenUiLocale, '工作流已取消', 'Workflow was cancelled.'))
               }
 
-              const novelConfigSummary = await loadRequiredCoreSummary()
+              const novelConfigSummary = subIndex === 0
+                ? batchConfigSummary
+                : await loadRequiredCoreSummary()
               if (subIndex > 0) {
                 savedBlueprints = await ipc.invokeWithProjectSession(
                   session,

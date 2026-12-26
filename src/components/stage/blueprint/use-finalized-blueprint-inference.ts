@@ -1,9 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { caughtFailure, failureText } from '../../../i18n/app-errors'
 import { errorLocaleForRun } from '../../../i18n/core'
+import { skillRegistry } from '../../../services/agent/skill-registry'
+import {
+  evaluateWritingSkillBinding,
+  loadWritingSkillBindings,
+} from '../../../services/agent/writing-skill-bindings'
 import { loadFinalizedChaptersWithoutBlueprint } from '../../../services/finalized-blueprint-inference'
+import { ipc } from '../../../services/ipc-client'
+import { resolvePromptTemplate } from '../../../services/prompt-templates'
+import { estimateBlueprintInferenceExtraPromptBytes } from '../../../services/workflows/blueprint-inference-task'
 import type { ChapterBlueprint } from '../../../services/workflows/directory-workflow'
-import { createFinalizedBlueprintInferenceWorkflow } from '../../../services/workflows/finalized-blueprint-inference-workflow'
+import {
+  buildProjectCoreSummary,
+  createFinalizedBlueprintInferenceWorkflow,
+} from '../../../services/workflows/finalized-blueprint-inference-workflow'
 import type { ChapterGap } from '../../../shared/chapter-sequence'
 import { globalEventBus } from '../../../shared/event-bus'
 import {
@@ -14,10 +25,12 @@ import {
   type FinalizedChapterWithoutBlueprint,
 } from '../../../shared/finalized-blueprint-inference'
 import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../../../shared/generation-owner-contract'
+import type { ProjectSessionContext } from '../../../shared/ipc-channels'
 import { LatestRequestGate } from '../../../shared/latest-request-gate'
 import { resolveContextWindow } from '../../../shared/model-profile-draft'
 import { isGenerationModel, routeStageModel } from '../../../shared/model-stage-routing'
 import { sameProjectPathKey } from '../../../shared/project-session-context'
+import { resolveWritingLanguage } from '../../../shared/writing-language'
 import { useLLMStore } from '../../../stores/llm-store'
 import { currentInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
 import { navigate } from '../../../stores/navigation/navigation-intents'
@@ -55,6 +68,73 @@ export interface FinalizedBlueprintInferenceController {
   openModelSettings: () => void
 }
 
+interface PromptOverheadContext {
+  readonly configSummary: string
+  readonly planningSkillContent: string
+  readonly templateContent: string
+  readonly systemRole: string
+}
+
+const EMPTY_PROMPT_OVERHEAD_CONTEXT: PromptOverheadContext = {
+  configSummary: '',
+  planningSkillContent: '',
+  templateContent: '',
+  systemRole: '',
+}
+
+async function readPromptOverheadContextSafely(
+  projectKey: string,
+  session: ProjectSessionContext,
+): Promise<PromptOverheadContext> {
+  const writingLanguage = resolveWritingLanguage(
+    useProjectStore.getState().currentProject?.novelConfig?.writingLanguage,
+  )
+
+  let configSummary = ''
+  try {
+    const core = await ipc.invokeWithProjectSession(session, 'db:project-core-get', projectKey)
+    configSummary = buildProjectCoreSummary(core, writingLanguage) ?? ''
+  } catch {
+    configSummary = ''
+  }
+
+  let planningSkillContent = ''
+  try {
+    const { bindings } = await loadWritingSkillBindings(session)
+    if (bindings.planning) {
+      if (skillRegistry.listAll().length === 0) {
+        await skillRegistry.loadAll()
+      }
+      const evaluation = evaluateWritingSkillBinding(bindings.planning, writingLanguage)
+      if (evaluation.status === 'valid') {
+        planningSkillContent = evaluation.skill.localizedContent?.[writingLanguage] ?? evaluation.skill.content
+      }
+    }
+  } catch {
+    planningSkillContent = ''
+  }
+
+  let templateContent = ''
+  let systemRole = ''
+  try {
+    const template = await resolvePromptTemplate('infer_single_chapter_blueprint', session, writingLanguage)
+    if (template) {
+      templateContent = template.content
+      systemRole = template.systemRole ?? ''
+    }
+  } catch {
+    templateContent = ''
+    systemRole = ''
+  }
+
+  return {
+    configSummary,
+    planningSkillContent,
+    templateContent,
+    systemRole,
+  }
+}
+
 export function useFinalizedBlueprintInference({
   projectKey,
   blueprints,
@@ -65,6 +145,9 @@ export function useFinalizedBlueprintInference({
   const [isOpen, setIsOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [chapters, setChapters] = useState<FinalizedChapterWithoutBlueprint[]>([])
+  const [promptOverheadContext, setPromptOverheadContext] = useState<PromptOverheadContext>(
+    EMPTY_PROMPT_OVERHEAD_CONTEXT,
+  )
   const [loadError, setLoadError] = useState<string | null>(null)
   const [launchError, setLaunchError] = useState<string | null>(null)
   const loadGateRef = useRef(new LatestRequestGate())
@@ -111,13 +194,28 @@ export function useFinalizedBlueprintInference({
     }
   }, [defaultModelId, models, stageModelIds])
 
+  const extraPromptBytes = useMemo(
+    () =>
+      estimateBlueprintInferenceExtraPromptBytes({
+        configSummary: promptOverheadContext.configSummary,
+        previous: blueprints
+          .filter(blueprint => !unsavedChapterNumbers.has(blueprint.chapterNumber))
+          .sort((left, right) => left.chapterNumber - right.chapterNumber),
+        planningSkillContent: promptOverheadContext.planningSkillContent,
+        templateContent: promptOverheadContext.templateContent,
+        systemRole: promptOverheadContext.systemRole,
+      }),
+    [blueprints, promptOverheadContext, unsavedChapterNumbers],
+  )
+
   const batchPlan = useMemo(
     () =>
       planBlueprintInferenceBatches(chapters, {
         contextWindowTokens,
         maxBatchSize: FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE,
+        extraPromptBytes,
       }),
-    [chapters, contextWindowTokens],
+    [chapters, contextWindowTokens, extraPromptBytes],
   )
 
   const currentSession = useCallback(() => {
@@ -132,9 +230,13 @@ export function useFinalizedBlueprintInference({
     setLoading(true)
     setLoadError(null)
     try {
-      const loaded = await loadFinalizedChaptersWithoutBlueprint(projectKey, session)
+      const [loaded, overheadContext] = await Promise.all([
+        loadFinalizedChaptersWithoutBlueprint(projectKey, session),
+        readPromptOverheadContextSafely(projectKey, session),
+      ])
       if (!isProjectSessionCurrent(session) || !loadGateRef.current.isLatest(ticket)) return
       setChapters(loaded)
+      setPromptOverheadContext(overheadContext)
     } catch (error) {
       if (!isProjectSessionCurrent(session) || !loadGateRef.current.isLatest(ticket)) return
       setLoadError(failureText(currentInterfaceLocale(), caughtFailure(error)))

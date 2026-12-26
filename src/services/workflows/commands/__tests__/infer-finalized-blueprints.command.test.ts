@@ -434,6 +434,118 @@ describe('InferFinalizedBlueprintsCommand', () => {
     expect(modelSpy).not.toHaveBeenCalled()
   })
 
+  it('accounts for large configSummary, prior blueprints, and planning writing skill overhead when sizing or rejecting batches', async () => {
+    useLLMStore.setState({
+      models: [
+        {
+          id: 'plan-16k',
+          name: 'Plan 16K',
+          provider: 'openai',
+          protocol: 'openai',
+          apiKey: 'k',
+          baseUrl: 'https://api.openai.com/v1',
+          modelName: 'plan-16k',
+          capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+          capabilitySources: { contextWindowTokens: 'manual' },
+          maxTokens: 4096,
+          temperature: 0.3,
+          purposes: ['generation'],
+        },
+      ],
+      defaultModelId: 'plan-16k',
+      stageModelIds: { planning: 'plan-16k' },
+    })
+
+    const requestedBatches: number[][] = []
+    useFakeModelStream.setState({
+      generateStream: async (messages, streamCallbacks) => {
+        const prompt = messages.map(m => m.content).join('\n')
+        const match = /本批必须且只能完整返回以下 chapterNumber：([\d、]+)。/u.exec(prompt)
+        const nums = (match?.[1] ?? '').split('、').filter(Boolean).map(Number)
+        requestedBatches.push(nums)
+        const reply = modelBlueprintPayload(nums)
+        streamCallbacks.onDone?.(reply, undefined, 'stop')
+        return reply
+      },
+    })
+
+    let capturedCommit: BlueprintMissingFinalizedCommitRequest | undefined
+    mockInvokeWithSession.mockImplementation(async (_session: unknown, channel: string, ...args: unknown[]) => {
+      if (channel === 'fs:check-exists') return false
+      if (channel === 'db:blueprint-commit-missing') {
+        capturedCommit = args[0] as BlueprintMissingFinalizedCommitRequest
+        return { success: true, receipt: makeCommitReceipt(capturedCommit) }
+      }
+      if (channel === 'db:blueprint-character-sync-get') {
+        return {
+          operationId: args[0] as string,
+          blueprintCommitOperationId: capturedCommit?.operationId ?? 'op',
+          blueprintCommitPayloadHash: 'b'.repeat(64),
+          status: 'completed',
+          startChapter: 2,
+          endChapter: 4,
+          characterSyncInput: [],
+          completionReceipt: { proposalBatchId: 'batch-1', stagedCandidateCount: 0 },
+          createdAt: '2026-12-24T00:00:00Z',
+          updatedAt: '2026-12-24T00:00:00Z',
+          completedAt: '2026-12-24T00:00:00Z',
+        }
+      }
+      throw new Error(`unexpected channel ${channel}`)
+    })
+
+    const shortBody = '海雾漫过石堤。'.repeat(400)
+    const contextWithSkill: WorkflowContext = {
+      ...createContext(),
+      writingSkills: Object.freeze({
+        planning: Object.freeze({
+          skillId: 'user:dense-outline-skill',
+          name: 'Dense Outline Skill',
+          stage: 'planning',
+          source: 'user',
+          writingLanguage: 'zh-CN',
+          content: '细密结构分析规则。'.repeat(500),
+          utf8Bytes: Buffer.byteLength('细密结构分析规则。'.repeat(500), 'utf8'),
+        }),
+      }),
+    }
+    const batchInput: FinalizedBlueprintBatchInput = {
+      ...defaultBatchInput(),
+      novelConfigSummary: '详尽世界观与人物设定。'.repeat(300),
+      chapters: [2, 3, 4].map(number => ({
+        draftId: 200 + number,
+        number,
+        title: `第${number}章`,
+        content: shortBody,
+        wordCount: shortBody.length,
+        contentHash: String(number).repeat(64),
+      })),
+    }
+
+    await new InferFinalizedBlueprintsCommand(batchInput).execute({
+      step: {},
+      context: contextWithSkill,
+      callbacks,
+    })
+    expect(requestedBatches).toEqual([[2], [3], [4]])
+
+    const modelSpy = vi.fn()
+    useFakeModelStream.setState({ generateStream: modelSpy })
+    const hugeConfigInput: FinalizedBlueprintBatchInput = {
+      ...batchInput,
+      novelConfigSummary: '超大设定文档。'.repeat(2000),
+      chapters: [batchInput.chapters[0]!],
+    }
+    await expect(
+      new InferFinalizedBlueprintsCommand(hugeConfigInput).execute({
+        step: {},
+        context: contextWithSkill,
+        callbacks,
+      }),
+    ).rejects.toThrow(/第 2 章.*设置 → AI 模型/)
+    expect(modelSpy).not.toHaveBeenCalled()
+  })
+
   it('rejects upfront when novelConfigSummary is empty instead of fabricating placeholder settings', async () => {
     const modelSpy = vi.fn()
     useFakeModelStream.setState({ generateStream: modelSpy })
