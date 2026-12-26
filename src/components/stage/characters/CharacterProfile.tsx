@@ -19,6 +19,10 @@ import { EmptyState } from '../../ui/EmptyState'
 import { Menu } from '../../ui/Menu'
 import { SegmentedControl } from '../../ui/SegmentedControl'
 import { pluralEn } from '../../../shared/plural-en'
+import type { CharacterPatchField } from '../../../services/workflows/commands/patch-field.command'
+import { useModelMissing } from '../use-model-missing'
+import SingleFieldPatchPopover from '../shared/SingleFieldPatchPopover'
+import { runPatchField } from '../shared/run-targeted-patch'
 import FinalizedRelations from './FinalizedRelations'
 import CharacterTimeline, { StateChapterNote } from './CharacterTimeline'
 import { survivingState, useCharacterTimeline } from './use-character-timeline'
@@ -26,13 +30,23 @@ import { survivingState, useCharacterTimeline } from './use-character-timeline'
 type ProfileView = 'edit' | 'state' | 'graph'
 type TextField = Exclude<keyof CharacterCard, 'name' | 'characterId' | 'role' | 'currentState' | 'aliases' | 'contextInclusion'>
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: (id: string) => ReactNode }) {
+const PATCHABLE_CHARACTER_FIELDS: Readonly<Partial<Record<TextField, readonly [string, string]>>> = {
+  appearance: ['外貌', 'Appearance'],
+  personality: ['性格', 'Personality'],
+  background: ['背景', 'Background'],
+  abilities: ['能力', 'Abilities'],
+  motivation: ['动机', 'Motivation'],
+  arc: ['成长轨迹', 'Character arc'],
+}
+
+function Field({ label, hint, action, children }: { label: string; hint?: string; action?: ReactNode; children: (id: string) => ReactNode }) {
   const id = useId()
   return (
     <div className="cast-field">
       <div className="cast-field-label">
         <label htmlFor={id}>{label}</label>
         {hint && <span className="cast-field-hint">{hint}</span>}
+        {action}
       </div>
       {children(id)}
     </div>
@@ -42,6 +56,8 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
 export default function CharacterProfile({ projectKey }: { projectKey: string }) {
   const text = useLocaleStore(s => s.text)
   const profile = useCharacterProfile(projectKey)
+  const modelMissing = useModelMissing('planning')
+  const aiReason = modelMissing ? text('先到「设置 → AI 模型」配置', 'Set one up in Settings > AI models first', '先に「設定 → AIモデル」で設定してください。') : null
   const currentDerivedFields = useCharacterStore(s => s.currentDerivedFields)
   const { characters, selectedId, selectedCard: card, dataReady, identityBusy } = profile
   const [view, setView] = useState<ProfileView>('edit')
@@ -115,14 +131,50 @@ export default function CharacterProfile({ projectKey }: { projectKey: string })
     else await profile.deleteAll(session)
   }
 
-  const textArea = (field: TextField, label: string, rows: number, hint?: string) => (
-    <Field label={label} hint={hint}>
-      {id => (
-        <textarea id={id} className="pi-input cast-input cast-textarea" rows={rows}
-          value={card?.[field] ?? ''} onChange={event => profile.updateCurrentField(selectedId!, field, event.target.value)} />
-      )}
-    </Field>
-  )
+  const textArea = (field: TextField, label: string, rows: number, hint?: string) => {
+    const patchLabel = PATCHABLE_CHARACTER_FIELDS[field]
+    const currentValue = card?.[field] ?? ''
+    const mode = currentValue.trim() ? 'patch' : 'expand'
+    const popoverKey = `${projectKey}:${selectedId ?? ''}:${field}`
+    let action: ReactNode
+    if (patchLabel && card && selectedId) {
+      action = (
+        <SingleFieldPatchPopover
+          key={popoverKey}
+          targetKey={popoverKey}
+          mode={mode}
+          fieldLabel={label}
+          currentValue={currentValue}
+          disabled={identityBusy || profile.saving}
+          disabledReason={aiReason}
+          onGenerate={(instruction, modelId, signal) => runPatchField({
+            projectKey,
+            instruction,
+            modelId,
+            signal,
+            target: {
+              scope: 'character',
+              fieldKey: field as CharacterPatchField,
+              fieldLabel: patchLabel,
+              currentValue,
+              character: card,
+              novelName: profile.currentProject?.name ?? '',
+              novelConfig: profile.currentProject?.novelConfig,
+            },
+          })}
+          onAccept={patchedText => profile.updateCurrentField(selectedId, field, patchedText)}
+        />
+      )
+    }
+    return (
+      <Field label={label} hint={hint} action={action}>
+        {id => (
+          <textarea id={id} className="pi-input cast-input cast-textarea" rows={rows}
+            value={currentValue} onChange={event => profile.updateCurrentField(selectedId!, field, event.target.value)} />
+        )}
+      </Field>
+    )
+  }
 
   const viewOptions = [
     { value: 'edit' as const, label: text('基础设定', 'Profile', '基本設定') },

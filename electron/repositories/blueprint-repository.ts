@@ -12,6 +12,14 @@ import { importBlueprintBatchCommitted, prepareImportsForBlueprintClearWithinTra
 import type { BlueprintNewCharacterCandidate } from '../../src/shared/blueprint-semantic-contract'
 import { BLUEPRINT_BRIDGE_FIELDS, filledBlueprintBridge, withFilledBlueprintBridge, withSettledBridge, type BlueprintBridge, type BridgeOrigins } from '../../src/shared/blueprint-bridge-fields'
 import type { FinalizedBlueprintSourceExpectation } from '../../src/shared/finalized-blueprint-inference'
+import {
+    MAX_BLUEPRINT_RIPPLE_CHAPTERS,
+    applyRipplePatchToBlueprint,
+    blueprintRippleHash,
+    validateRipplePatchPayload,
+    type BlueprintRippleApplyItem,
+    type BlueprintRippleApplyResult,
+} from '../../src/shared/blueprint-ripple-patch'
 import { DraftRepository } from './draft-repository'
 
 export interface BlueprintRow {
@@ -804,5 +812,58 @@ export class BlueprintRepository {
     static updateNotes(chapterNumber: number, notes: string, db = requireProjectDb()): boolean {
         return db.prepare("UPDATE blueprints SET notes = ?, notes_updated_at = datetime('now'), updated_at = datetime('now') WHERE chapter_number = ?")
             .run(notes, chapterNumber).changes > 0
+    }
+
+    static applyRipplePatches(
+        requests: readonly BlueprintRippleApplyItem[],
+        db = requireProjectDb(),
+    ): BlueprintRippleApplyResult {
+        if (!Array.isArray(requests) || requests.length > MAX_BLUEPRINT_RIPPLE_CHAPTERS) {
+            throw new Error('BLUEPRINT_RIPPLE_APPLY_INVALID')
+        }
+        const validated: Array<{ chapterNumber: number; baseBlueprintHash: string; patch: ReturnType<typeof validateRipplePatchPayload> & object }> = []
+        const seen = new Set<number>()
+        for (const item of requests) {
+            if (
+                !item
+                || !Number.isInteger(item.chapterNumber)
+                || item.chapterNumber < 1
+                || typeof item.baseBlueprintHash !== 'string'
+                || !item.baseBlueprintHash.trim()
+                || seen.has(item.chapterNumber)
+            ) {
+                throw new Error('BLUEPRINT_RIPPLE_APPLY_INVALID')
+            }
+            const validatedPatch = validateRipplePatchPayload(item.patch)
+            if (!validatedPatch) throw new Error('BLUEPRINT_RIPPLE_APPLY_INVALID')
+            seen.add(item.chapterNumber)
+            validated.push({
+                chapterNumber: item.chapterNumber,
+                baseBlueprintHash: item.baseBlueprintHash,
+                patch: validatedPatch,
+            })
+        }
+        return db.transaction(() => {
+            const readBlueprint = db.prepare('SELECT * FROM blueprints WHERE chapter_number = ?')
+            const hasFinalized = db.prepare("SELECT 1 FROM drafts WHERE chapter_number = ? AND status = 'finalized'")
+            const appliedChapters: number[] = []
+            const staleChapters: number[] = []
+            for (const item of validated) {
+                const row = readBlueprint.get(item.chapterNumber) as BlueprintRow | undefined
+                if (!row || hasFinalized.get(item.chapterNumber)) {
+                    staleChapters.push(item.chapterNumber)
+                    continue
+                }
+                const current = rowToData(row)
+                if (blueprintRippleHash(current) !== item.baseBlueprintHash) {
+                    staleChapters.push(item.chapterNumber)
+                    continue
+                }
+                const merged = applyRipplePatchToBlueprint(current, item.patch)
+                BlueprintRepository.upsert(merged, db)
+                appliedChapters.push(item.chapterNumber)
+            }
+            return { appliedChapters, staleChapters }
+        }).immediate()
     }
 }

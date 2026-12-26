@@ -1,5 +1,5 @@
 import type { LocalizedText } from '../../../i18n/core'
-import { Fragment, useMemo } from 'react'
+import { Fragment } from 'react'
 import { BLUEPRINT_PATCH_FIELDS, type BlueprintPatchField, type ContinuitySuggestionView } from '../../../shared/blueprint-continuity-suggest'
 import { useEditorStore } from '../../../stores/editor-store'
 import { useLocaleStore } from '../../../stores/locale-store'
@@ -7,7 +7,7 @@ import { CHAPTER_CARD_TAB_ID, getChapterCardProjectDraft, parseChapterCardDraftL
 import { Button } from '../../ui/Button'
 import { Notice } from '../../ui/Notice'
 import { basisLine } from '../blueprint/basis-line'
-import { diffProse } from '../history/version-diff'
+import { FieldDiff } from '../shared/FieldDiff'
 import { useStageView } from '../use-stage-work'
 import type { LaterBlueprintCheck } from './use-later-blueprint-check'
 
@@ -17,21 +17,6 @@ const FIELD_LABELS: Record<BlueprintPatchField, readonly [string, string, string
   purpose: ['本章目的', 'Purpose', 'この章の目的'],
   keyEvents: ['关键事件', 'Key events', '主な出来事'],
   suspenseHook: ['悬念钩子', 'Hook', '次への引き'],
-}
-
-function FieldDiff({ before, after }: { before: string; after: string }) {
-  const diff = useMemo(() => diffProse(before, after), [before, after])
-  return (
-    <>
-      {diff.paragraphs.map((paragraph, index) => (
-        <p key={index}>
-          {paragraph.map((segment, part) => segment.kind === 'added'
-            ? <ins key={part}>{segment.text}</ins>
-            : segment.kind === 'removed' ? <del key={part}>{segment.text}</del> : <span key={part}>{segment.text}</span>)}
-        </p>
-      ))}
-    </>
-  )
 }
 
 function statusLine(card: ContinuitySuggestionView, text: LocalizedText): string | null {

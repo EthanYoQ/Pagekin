@@ -52,6 +52,7 @@ type WorkflowLLMOptions = {
   reasoningStage?: GenerationReasoningStage
   promptBudget?: PromptBudgetPolicy
   writingSkillStage?: WritingSkillStage
+  preserveRawStructuredOutput?: boolean
 }
 
 function assertWritingSkillSnapshot(
@@ -461,8 +462,9 @@ export abstract class BaseWorkflowCommand<TResult = string> {
       this.reportGenerationPromptBudget(callbacks, outcome.receipt)
       this.assertNotCancelled(context)
       const { kept } = splitDraftReply({ text: outcome.content, finalStart: outcome.receipt.visibleArtifact?.finalStart }, baseTask.purpose)
-      const content = this.stripThinkingTags(kept)
-      if (!execution.mainOwned) callbacks.appendText(content)
+      const visibleContent = this.stripThinkingTags(kept)
+      const content = options?.preserveRawStructuredOutput ? kept : visibleContent
+      if (!execution.mainOwned) callbacks.appendText(visibleContent)
       if (options?.writingSkillStage !== 'review') callbacks.setProgress(90)
       return {
         content,

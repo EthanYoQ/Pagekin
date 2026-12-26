@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { BookOpen, ListChecks, MoreHorizontal, ScanSearch, Sparkles } from 'lucide-react'
+import { BookOpen, ListChecks, MoreHorizontal, ScanSearch, Sparkles, WandSparkles } from 'lucide-react'
 import { blueprintWritePrefill } from '../../../services/chapter-write-launch'
 import type { DirectoryWorkflowParams } from '../../../services/workflows/directory-workflow'
 import { useLocaleStore } from '../../../stores/locale-store'
@@ -20,6 +20,8 @@ import { BlueprintAiSummary } from './BlueprintAiCheckParts'
 import BatchWriteDialog from './BatchWriteDialog'
 import BlueprintCard from './BlueprintCard'
 import BlueprintPlanList from './BlueprintPlanList'
+import { defaultRippleBatchRange } from '../../../shared/blueprint-ripple-patch'
+import BlueprintRippleDialog from './BlueprintRippleDialog'
 import GapNotice, { type GapTrash } from './GapNotice'
 import { useChapterTrash, type ChapterTrash } from '../trash/use-chapter-trash'
 import GenerateBlueprintsDialog from './GenerateBlueprintsDialog'
@@ -73,7 +75,19 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
   const writeRequest = useStageStore(s => s.writeRequest)
   const [generateOpen, setGenerateOpen] = useState(false)
   const [batchOpen, setBatchOpen] = useState(false)
+  const [rippleRange, setRippleRange] = useState<{ start: number; end: number } | null>(null)
   const [ask, setAsk] = useState<Ask | null>(null)
+
+  const finalizedChapters = useMemo(() => new Set(chapters.filter(row => row.hasFinal).map(row => row.number)), [chapters])
+  const draftedChapters = useMemo(() => new Set(chapters.filter(row => row.draft && row.draft.status !== 'finalized').map(row => row.number)), [chapters])
+
+  const openToolbarRipple = () => {
+    const range = defaultRippleBatchRange(
+      plan.blueprints.map(item => item.chapterNumber),
+      selected?.chapterNumber,
+    )
+    if (range) setRippleRange(range)
+  }
 
   const next = plan.nextWritableBlueprint
   const count = plan.blueprints.length
@@ -190,6 +204,11 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
               <ScanSearch size={15} aria-hidden />{ai.status.kind === 'running' ? text('检查中…', 'Checking…', 'チェック中…') : text('AI 检查', 'AI check', 'AIチェック')}
             </Button>
           )}
+          {count > 0 && (
+            <Button variant="secondary" disabled={!plan.projectDataReady || plan.saving} onClick={openToolbarRipple}>
+              <WandSparkles size={15} aria-hidden />{text('按指令局部微调…', 'Ripple patch…', '指示で部分調整…')}
+            </Button>
+          )}
           {count > 0 && generateButton}
           {next && (
             <Button variant="secondary" onClick={() => setBatchOpen(true)}>
@@ -290,6 +309,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
               onField={plan.updateField}
               onSave={() => void plan.saveOne()}
               onDelete={() => setAsk({ kind: 'delete', chapterNumber: selected.chapterNumber })}
+              onRipplePatch={() => setRippleRange({ start: selected.chapterNumber, end: selected.chapterNumber })}
             />
           )}
         </div>
@@ -307,6 +327,19 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
         startChapterNumber={next?.chapterNumber ?? null}
         onClose={() => setBatchOpen(false)}
       />
+      {rippleRange && (
+        <BlueprintRippleDialog
+          open
+          onClose={() => setRippleRange(null)}
+          projectKey={projectKey}
+          blueprints={plan.blueprints}
+          initialStart={rippleRange.start}
+          initialEnd={rippleRange.end}
+          finalizedChapters={finalizedChapters}
+          draftedChapters={draftedChapters}
+          unsavedChapterNumbers={plan.unsavedChapterNumbers}
+        />
+      )}
 
       <DangerConfirm
         open={ask?.kind === 'overwrite'}

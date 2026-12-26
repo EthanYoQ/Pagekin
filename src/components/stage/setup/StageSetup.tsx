@@ -9,7 +9,7 @@ import {
   resolveNarrativeThreadDormantThreshold,
 } from '../../../shared/narrative-thread'
 import { resolveWritingLanguage, type WritingLanguage } from '../../../shared/writing-language'
-import { aiSourceOf, configText, type AiSources } from '../../../shared/novel-config-ai-sources'
+import { AI_SOURCE_FIELDS, aiSourceOf, configText, recordAiSources, type AiSources } from '../../../shared/novel-config-ai-sources'
 import { sameProjectPathKey } from '../../../shared/project-session-context'
 import type { GeneratableField } from '../../../services/workflows/commands/generate-field.command'
 import { useEditorStore } from '../../../stores/editor-store'
@@ -22,7 +22,7 @@ import { useWorkflowStore } from '../../../stores/workflow-store'
 import { configFieldsToExpand, startConfigGeneration } from '../../dialogs/config-generation'
 import { AUDIENCE_EN, AUDIENCE_JA, GENRE_EN, GENRE_JA } from '../../editor/novel-config-labels'
 import { NOVEL_GENRES, novelConfigSessionKey, useNovelConfigForm } from '../../editor/use-novel-config-form'
-import { captureProjectSession } from '../../project-session-gate'
+import { captureProjectSession, isProjectSessionPath } from '../../project-session-gate'
 import { Button } from '../../ui/Button'
 import { InkDialog } from '../InkDialog'
 import ModelMissingNotice from '../ModelMissingNotice'
@@ -30,6 +30,8 @@ import { commandLabel } from '../shortcut-keys'
 import { useModelMissing } from '../use-model-missing'
 import { ONE_MISSING_HINT, POV_OPTIONS, REQUIRED_NAMES, SHEET_FIELDS, STRUCTURE_OPTIONS, type SheetField } from './setup-fields'
 import { pluralEn } from '../../../shared/plural-en'
+import SingleFieldPatchPopover from '../shared/SingleFieldPatchPopover'
+import { runPatchField } from '../shared/run-targeted-patch'
 
 type Form = ReturnType<typeof useNovelConfigForm>
 type SheetMark = 'empty' | 'ai-filled' | 'ai-expanded' | null
@@ -139,12 +141,32 @@ function SheetMarkLabel({ mark }: { mark: SheetMark }) {
   )
 }
 
-function SheetRow({ field, config, aiSources, form, aiReason }: { field: SheetField; config: NovelConfig; aiSources: AiSources | undefined; form: Form; aiReason: string | null }) {
+function SheetRow({
+  projectKey,
+  field,
+  config,
+  aiSources,
+  form,
+  aiReason,
+  onPatchGenerate,
+  onPatchAccept,
+}: {
+  projectKey: string
+  field: SheetField
+  config: NovelConfig
+  aiSources: AiSources | undefined
+  form: Form
+  aiReason: string | null
+  onPatchGenerate: (fieldKey: GeneratableField, label: readonly [string, string], instruction: string, modelId: string | null, signal?: AbortSignal) => ReturnType<typeof runPatchField>
+  onPatchAccept: (fieldKey: GeneratableField, patchedText: string) => void
+}) {
   const text = useLocaleStore(s => s.text)
   const controlId = useId()
   const descId = useId()
   const name = text(...field.name)
+  const value = configText(config[field.id])
   const mark = sheetMark(config, aiSources, field.id)
+  const popoverKey = `${projectKey}:${field.aiField ?? field.id}`
   return (
     <div className="stage-setup-row" data-empty={mark === 'empty' || undefined}>
       <div className="stage-setup-row-side">
@@ -152,12 +174,26 @@ function SheetRow({ field, config, aiSources, form, aiReason }: { field: SheetFi
         <SheetMarkLabel mark={mark} />
       </div>
       <div className="stage-setup-row-main">
-        <textarea id={controlId} className="stage-setup-row-input" rows={1} value={configText(config[field.id])}
+        <textarea id={controlId} className="stage-setup-row-input" rows={1} value={value}
           placeholder={text(...field.placeholder)} aria-describedby={descId} onChange={event => form.update(field.id, event.target.value)} />
         <p id={descId} className="stage-setup-row-desc">{text(...field.desc)}</p>
         {field.aiField && <GenerateError field={field.aiField} label={name} form={form} />}
       </div>
       <div className="stage-setup-row-act">
+        {field.aiField && value.trim() !== '' && (
+          <SingleFieldPatchPopover
+            key={popoverKey}
+            targetKey={popoverKey}
+            mode="patch"
+            fieldLabel={name}
+            currentValue={value}
+            disabled={form.generatingField !== null}
+            disabledReason={aiReason}
+            triggerClassName="stage-setup-ai"
+            onGenerate={(instruction, modelId, signal) => onPatchGenerate(field.aiField!, [field.name[0], field.name[1]], instruction, modelId, signal)}
+            onAccept={patchedText => onPatchAccept(field.aiField!, patchedText)}
+          />
+        )}
         {field.aiField && <AiButton field={field.aiField} label={name} form={form} disabledReason={aiReason} />}
       </div>
     </div>
@@ -237,6 +273,35 @@ function SetupSession({ projectKey }: { projectKey: string }) {
     const session = captureProjectSession(useProjectStore.getState().currentProject)
     if (!session) return
     if (startConfigGeneration({ idea: outline, projectSession: session, onGenerated: form.applyGeneratedTo(session) })) setExpandFields(null)
+  }
+  const handlePatchGenerate = (
+    fieldKey: GeneratableField,
+    label: readonly [string, string],
+    instruction: string,
+    modelId: string | null,
+    signal?: AbortSignal,
+  ) => runPatchField({
+    projectKey,
+    instruction,
+    modelId,
+    signal,
+    target: {
+      scope: 'config',
+      fieldKey,
+      fieldLabel: label,
+      currentValue: configText(config[fieldKey]),
+      novelName: useProjectStore.getState().currentProject?.name ?? '',
+      novelConfig: config,
+    },
+  })
+  const handlePatchAccept = (fieldKey: GeneratableField, patchedText: string) => {
+    const session = captureProjectSession(useProjectStore.getState().currentProject)
+    if (!session || !isProjectSessionPath(session, projectKey)) return
+    form.update(fieldKey, patchedText)
+    if ((AI_SOURCE_FIELDS as readonly string[]).includes(fieldKey)) {
+      const nextSources = recordAiSources(config, aiSources, { [fieldKey]: patchedText })
+      useProjectStore.getState().setAiSources(nextSources, session)
+    }
   }
   const requestFill = () => {
     const fields = configFieldsToExpand(config, text)
@@ -351,13 +416,41 @@ function SetupSession({ projectKey }: { projectKey: string }) {
               <h2 id={`${baseId}-sheet`} className="stage-setup-sheet-title">{text('设定细则', 'Details', '作品設定の詳細')}</h2>
               <span className="stage-setup-sheet-count" role="status">{sheetCount}</span>
             </div>
-            {SHEET_FIELDS.map(field => <SheetRow key={field.id} field={field} config={config} aiSources={aiSources} form={form} aiReason={aiReason} />)}
+            {SHEET_FIELDS.map(field => (
+              <SheetRow
+                key={field.id}
+                projectKey={projectKey}
+                field={field}
+                config={config}
+                aiSources={aiSources}
+                form={form}
+                aiReason={aiReason}
+                onPatchGenerate={handlePatchGenerate}
+                onPatchAccept={handlePatchAccept}
+              />
+            ))}
           </section>
 
           <section className="stage-setup-outline" data-missing={isMissing('coreOutline') || undefined}>
             <div className="stage-setup-outline-head">
               <RequiredLabel htmlFor={baseId} name={text('核心大纲', 'Core outline', 'コアアウトライン')} missing={isMissing('coreOutline')} alert={alert('coreOutline')} />
-              <AiButton field="coreOutline" label={text('核心大纲', 'Core outline', 'コアアウトライン')} form={form} disabledReason={aiReason} />
+              <div className="stage-setup-outline-acts">
+                {outline.trim() !== '' && (
+                  <SingleFieldPatchPopover
+                    key={`${projectKey}:coreOutline`}
+                    targetKey={`${projectKey}:coreOutline`}
+                    mode="patch"
+                    fieldLabel={text('核心大纲', 'Core outline', 'コアアウトライン')}
+                    currentValue={outline}
+                    disabled={form.generatingField !== null}
+                    disabledReason={aiReason}
+                    triggerClassName="stage-setup-ai"
+                    onGenerate={(instruction, modelId, signal) => handlePatchGenerate('coreOutline', ['核心大纲', 'Core outline'], instruction, modelId, signal)}
+                    onAccept={patchedText => handlePatchAccept('coreOutline', patchedText)}
+                  />
+                )}
+                <AiButton field="coreOutline" label={text('核心大纲', 'Core outline', 'コアアウトライン')} form={form} disabledReason={aiReason} />
+              </div>
             </div>
             <textarea
               id={baseId}

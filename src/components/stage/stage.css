@@ -1,3 +1,5 @@
+@import './shared/field-diff.css';
+@import './shared/field-patch.css';
 @import './styles/stage-shell.css';
 @import './styles/stage-topbar.css';
 @import './styles/stage-spine.css';
@@ -12,6 +14,7 @@
 @import './architecture/architecture.css';
 @import './characters/characters.css';
 @import './blueprint/blueprint.css';
+@import './blueprint/blueprint-ripple.css';
 @import './write/write-popover.css';
 @import './chapter/chapter.css';
 @import './history/history.css';

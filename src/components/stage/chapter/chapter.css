@@ -1535,17 +1535,6 @@
   color: var(--ink);
 }
 
-.stage-ch-suggest-fields ins {
-  text-decoration: none;
-  background: var(--ok-soft);
-  box-shadow: inset 0 -1.5px 0 var(--ok);
-}
-
-.stage-ch-suggest-fields del {
-  color: var(--ink-3);
-  text-decoration-color: var(--danger);
-}
-
 .stage-ch-suggest-card .stage-ch-suggest-note,
 .stage-ch-suggest-hint {
   margin-top: var(--s-2);

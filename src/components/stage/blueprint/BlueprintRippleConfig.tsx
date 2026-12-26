@@ -1,0 +1,251 @@
+import { useId } from 'react'
+import { Lock } from 'lucide-react'
+import {
+  BLUEPRINT_RIPPLE_FIELDS,
+  MAX_BLUEPRINT_RIPPLE_CHAPTERS,
+  type BlueprintRippleField,
+} from '../../../shared/blueprint-ripple-patch'
+import { pluralEn } from '../../../shared/plural-en'
+import { useLocaleStore } from '../../../stores/locale-store'
+import { Check } from '../../ui/Check'
+import { Notice } from '../../ui/Notice'
+import { StageModelSelect, type StageModelOption } from '../shared/StageModelSelect'
+import { RIPPLE_FIELD_LABELS } from './blueprint-ripple-labels'
+
+export interface BlueprintRippleConfigProps {
+  chapterNumbers: readonly number[]
+  startChapter: number
+  endChapter: number
+  rangeCount: number
+  seamText: string
+  rangeExceeded: boolean
+  unsavedInRange: readonly number[]
+  finalizedInRange: readonly number[]
+  editableInRange: readonly number[]
+  allFinalized: boolean
+  allChaptersLocked: boolean
+  allFieldsLocked: boolean
+  instruction: string
+  effectiveModelId: string | null
+  generationModels: readonly StageModelOption[]
+  defaultModelId: string | null
+  lockedChapters: ReadonlySet<number>
+  lockedFields: ReadonlySet<BlueprintRippleField>
+  generating: boolean
+  error: string | null
+  onRangeChange: (start: number, end: number) => void
+  onModelChange: (modelId: string | null) => void
+  onInstructionChange: (value: string) => void
+  onToggleLockedChapter: (chapterNumber: number) => void
+  onToggleLockedField: (field: BlueprintRippleField) => void
+}
+
+export function BlueprintRippleConfig({
+  chapterNumbers,
+  startChapter,
+  endChapter,
+  rangeCount,
+  seamText,
+  rangeExceeded,
+  unsavedInRange,
+  finalizedInRange,
+  editableInRange,
+  allFinalized,
+  allChaptersLocked,
+  allFieldsLocked,
+  instruction,
+  effectiveModelId,
+  generationModels,
+  defaultModelId,
+  lockedChapters,
+  lockedFields,
+  generating,
+  error,
+  onRangeChange,
+  onModelChange,
+  onInstructionChange,
+  onToggleLockedChapter,
+  onToggleLockedField,
+}: BlueprintRippleConfigProps) {
+  const text = useLocaleStore(s => s.text)
+  const ids = { start: useId(), end: useId(), model: useId(), instruction: useId() }
+
+  return (
+    <div className="stage-ripple-config">
+      <div className="stage-ripple-range-row">
+        <div className="pi-field">
+          <label htmlFor={ids.start}>{text('起始章', 'From chapter', '開始章')}</label>
+          <select
+            id={ids.start}
+            className="pi-input"
+            value={startChapter}
+            disabled={generating}
+            onChange={event => onRangeChange(Number(event.target.value), endChapter)}
+          >
+            {chapterNumbers.map(chapter => (
+              <option key={chapter} value={chapter}>
+                {text(`第 ${chapter} 章`, `Chapter ${chapter}`, `第${chapter}章`)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="pi-field">
+          <label htmlFor={ids.end}>{text('结束章', 'To chapter', '終了章')}</label>
+          <select
+            id={ids.end}
+            className="pi-input"
+            value={endChapter}
+            disabled={generating}
+            onChange={event => onRangeChange(startChapter, Number(event.target.value))}
+          >
+            {chapterNumbers.filter(chapter => chapter >= startChapter).map(chapter => (
+              <option key={chapter} value={chapter}>
+                {text(`第 ${chapter} 章`, `Chapter ${chapter}`, `第${chapter}章`)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <StageModelSelect
+          id={ids.model}
+          value={effectiveModelId}
+          models={generationModels}
+          defaultModelId={defaultModelId}
+          disabled={generating}
+          onChange={onModelChange}
+        />
+      </div>
+
+      <div className="stage-ripple-meta">
+        <span>
+          {text(
+            `本次共 ${rangeCount} 章（上限 ${MAX_BLUEPRINT_RIPPLE_CHAPTERS} 章）`,
+            `${rangeCount} ${pluralEn(rangeCount, 'chapter')} selected (max ${MAX_BLUEPRINT_RIPPLE_CHAPTERS})`,
+            `選択中：${rangeCount}章（上限${MAX_BLUEPRINT_RIPPLE_CHAPTERS}章）`,
+          )}
+        </span>
+        {seamText && (
+          <span>
+            {text(`只读接缝锚点：${seamText}`, `Read-only seam anchors: ${seamText}`, `読み取り専用の接続点：${seamText}`)}
+          </span>
+        )}
+      </div>
+
+      {rangeExceeded && (
+        <Notice
+          tone="warn"
+          title={text(`区间超过 ${MAX_BLUEPRINT_RIPPLE_CHAPTERS} 章上限`, `Range exceeds the ${MAX_BLUEPRINT_RIPPLE_CHAPTERS}-chapter limit`, `${MAX_BLUEPRINT_RIPPLE_CHAPTERS}章の上限を超えています`)}
+        >
+          {text('请缩小起始与结束章范围，或分批顺延微调。', 'Narrow the range or adjust in batches.', '範囲を狭めるか、複数回に分けて調整してください。')}
+        </Notice>
+      )}
+
+      {unsavedInRange.length > 0 && (
+        <Notice
+          tone="warn"
+          title={text('区间内有未保存蓝图草稿', 'Unsaved blueprint edits in range', '選択範囲に未保存のブループリントがあります')}
+        >
+          {text(
+            `第 ${unsavedInRange.join('、')} 章有未保存修改，请先保存或放弃后再微调。`,
+            `Save or discard unsaved changes in ${pluralEn(unsavedInRange.length, 'chapter')} ${unsavedInRange.join(', ')} first.`,
+            `第${unsavedInRange.join('、')}章の未保存変更を先に保存または破棄してください。`,
+          )}
+        </Notice>
+      )}
+
+      {allFinalized && (
+        <Notice
+          tone="warn"
+          title={text('所选区间全部已定稿', 'All chapters in range are finalized', '選択範囲の章はすべて定稿済みです')}
+        >
+          {text('已定稿章蓝图只读，请调整区间避开已定稿章。', 'Finalized chapters are read-only. Adjust the range to avoid finalized chapters.', '定稿済みの章のブループリントは読み取り専用です。定稿済みの章を避けて範囲を調整してください。')}
+        </Notice>
+      )}
+
+      {!allFinalized && finalizedInRange.length > 0 && (
+        <Notice
+          tone="info"
+          title={text(
+            `第 ${finalizedInRange.join('、')} 章已定稿，将自动作为只读锚点`,
+            `Finalized ${pluralEn(finalizedInRange.length, 'chapter')} ${finalizedInRange.join(', ')} kept read-only`,
+            `定稿済みの第${finalizedInRange.join('、')}章は読み取り専用として保持します`,
+          )}
+        />
+      )}
+
+      {allChaptersLocked && (
+        <Notice
+          tone="warn"
+          title={text('区间内可编辑章已全部锁定', 'All editable chapters in range are locked', '選択範囲の編集可能な章がすべて固定されています')}
+        >
+          {text('请至少取消锁定一章后再生成微调预览。', 'Unlock at least one chapter before generating a preview.', 'プレビューを生成する前に、少なくとも1章の固定を解除してください。')}
+        </Notice>
+      )}
+
+      {allFieldsLocked && (
+        <Notice
+          tone="warn"
+          title={text('所有可微调字段已全部锁定', 'All patchable fields are locked', '調整可能な項目がすべて固定されています')}
+        >
+          {text('请至少取消锁定一个字段后再生成微调预览。', 'Unlock at least one field before generating a preview.', 'プレビューを生成する前に、少なくとも1項目の固定を解除してください。')}
+        </Notice>
+      )}
+
+      <div className="pi-field">
+        <label htmlFor={ids.instruction}>{text('微调指令', 'Adjustment instruction', '調整の指示')}</label>
+        <textarea
+          id={ids.instruction}
+          className="pi-input stage-ripple-instruction"
+          rows={3}
+          value={instruction}
+          disabled={generating}
+          placeholder={text(
+            '用一句话说明希望怎么改，如：把第 11 章暴露身份推迟到第 15 章，并补齐中间铺垫',
+            'Describe the change in one sentence, e.g. delay the identity reveal from ch. 11 to ch. 15 and add setup',
+            '1文で指示を書いてください（例：第11章の正体発覚を第15章へ遅らせ、途中の伏線を補う）',
+          )}
+          onChange={event => onInstructionChange(event.target.value)}
+        />
+      </div>
+
+      {editableInRange.length > 1 && (
+        <div className="stage-ripple-locks">
+          <span className="stage-ripple-lock-title">
+            <Lock size={12} aria-hidden="true" />
+            {text('锁定不改的章（可选）', 'Lock chapters (optional)', '変更しない章を固定（任意）')}
+          </span>
+          <div className="stage-ripple-chips">
+            {editableInRange.map(chapter => (
+              <Check
+                key={chapter}
+                checked={lockedChapters.has(chapter)}
+                disabled={generating}
+                onChange={() => onToggleLockedChapter(chapter)}
+                label={text(`第 ${chapter} 章`, `Ch. ${chapter}`, `第${chapter}章`)}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="stage-ripple-locks">
+        <span className="stage-ripple-lock-title">
+          <Lock size={12} aria-hidden="true" />
+          {text('锁定不改的字段（可选）', 'Lock fields (optional)', '変更しない項目を固定（任意）')}
+        </span>
+        <div className="stage-ripple-chips">
+          {BLUEPRINT_RIPPLE_FIELDS.map(field => (
+            <Check
+              key={field}
+              checked={lockedFields.has(field)}
+              disabled={generating}
+              onChange={() => onToggleLockedField(field)}
+              label={text(...RIPPLE_FIELD_LABELS[field])}
+            />
+          ))}
+        </div>
+      </div>
+
+      {error && <p className="stage-ripple-error" role="alert">{error}</p>}
+    </div>
+  )
+}

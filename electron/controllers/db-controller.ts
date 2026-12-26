@@ -26,6 +26,7 @@ import {
   type BlueprintMissingFinalizedCommitRequest,
   type BlueprintRangeCommitRequest,
 } from '../repositories/blueprint-repository'
+import type { BlueprintRippleApplyItem } from '../../src/shared/blueprint-ripple-patch'
 import { CharacterRepository } from '../repositories/character-repository'
 import { commitAuthorCharacterRoster } from '../services/character-roster-author'
 import { readCharacterContinuityTimeline } from '../repositories/character-continuity-repository'
@@ -106,6 +107,7 @@ const MUTATING_DATABASE_CHANNELS = new Set([
   'db:blueprint-commit-missing',
   'db:blueprint-character-sync-complete',
   'db:blueprint-update-notes',
+  'db:blueprint-apply-ripple-patch',
   'db:blueprint-delete',
   'db:blueprint-clear-all',
   'db:character-roster-commit',
@@ -647,6 +649,12 @@ export function registerDatabaseController() {
   unexplained.handle('db:blueprint-update-notes', async (_event, _chapterNumber: number, _notes: string, expectedProjectPath: string) => {
     assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
     throw new Error('GENERATION_FINALIZATION_ADMISSION_REQUIRED')
+  })
+
+  blueprints.handle('db:blueprint-apply-ripple-patch', async (_event, items: BlueprintRippleApplyItem[], expectedProjectPath: string) => {
+    assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
+    const result = BlueprintRepository.applyRipplePatches(items)
+    return { success: true, result }
   })
 
   blueprints.handle('db:blueprint-delete', async (_event, chapterNumber: number, expectedProjectPath: string) => {
