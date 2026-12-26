@@ -3,10 +3,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { chapterTitleOf } from '../../../shared/chapter-label'
 import { DRAFT_STATUS_INFO } from '../../../shared/draft-status'
 import { countDraftUnits } from '../../../shared/draft-units'
-import { formatResourceUri, parseResourceUri } from '../../../shared/project-paths'
+import { parseResourceUri } from '../../../shared/project-paths'
 import { useChapterDraftEphemeralTarget, useChapterEphemeralDraftStore } from '../../../stores/chapter-ephemeral-draft-store'
 import type { EditorTab } from '../../../stores/editor-store'
-import { readResourceContent } from '../../../services/resource-protocol'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { chapterPhase } from '../../../stores/navigation/stage-progress'
 import { useStageStore, type StageSheet } from '../../../stores/navigation/stage-store'
@@ -32,7 +31,7 @@ import VersionSwitcher from './VersionSwitcher'
 import AnnotationRevisionHistory from './AnnotationRevisionHistory'
 import { useDraftUnits } from '../../../hooks/useDraftUnits'
 
-interface ShownReview { key: string; id: number; content: string; cycle: ReviewCycleProjection | null }
+interface ShownReview { key: string; id: number; content: string; sourceContent: string | null; cycle: ReviewCycleProjection | null }
 
 function useShownReview(reviews: readonly ReviewMeta[], projectKey: string, refreshKey: string) {
   const key = reviews.map(review => review.id).join(',')
@@ -46,20 +45,23 @@ function useShownReview(reviews: readonly ReviewMeta[], projectKey: string, refr
     void (async () => {
       let shown: Omit<ShownReview, 'key'> | null = null
       for (const entry of [...reviews].reverse()) {
-        const content = await readResourceContent(formatResourceUri({ kind: 'review', id: entry.id }), session).catch(() => '')
+        const full = await ipc.invokeWithProjectSession(session, 'db:review-get-full', entry.id, session.projectPath).catch(() => null)
         if (!live()) return
-        const cycleReviewId = confirmationSourceReviewId(parseHumanConfirmedReviewSnapshot(content), entry.id)
+        const content = full?.content ?? ''
+        const snapshot = parseHumanConfirmedReviewSnapshot(content)
+        const sourceContent = full?.sourceDraft?.content ?? snapshot?.sourceDraft?.content ?? null
+        const cycleReviewId = confirmationSourceReviewId(snapshot, entry.id)
         const cycle = await ignoreFailure('review cycle unavailable', () =>
           ipc.invokeWithProjectSession(session, 'db:review-cycle-get', cycleReviewId, session.projectPath))
         if (!live()) return
         if (cycle === undefined) {
-          const fallback = shown ?? { id: entry.id, content, cycle: null }
+          const fallback = shown ?? { id: entry.id, content, sourceContent, cycle: null }
           setReport(previous => previous?.id === entry.id ? { ...previous, key } : { key, ...fallback })
           return
         }
-        shown ??= { id: entry.id, content, cycle }
+        shown ??= { id: entry.id, content, sourceContent, cycle }
         if (cycle) {
-          shown = { id: entry.id, content, cycle }
+          shown = { id: entry.id, content, sourceContent, cycle }
           break
         }
       }
@@ -211,7 +213,7 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
               blueprintTitle={blueprint?.title}
               draft={draft}
               facts={facts}
-              review={latest ? { report: latest.content, reviewId: latest.id, snapshot: review.snapshot, cycle: latest.cycle } : null}
+              review={latest ? { report: latest.content, reviewId: latest.id, sourceContent: latest.sourceContent, snapshot: review.snapshot, cycle: latest.cycle } : null}
               focus={focus}
               annotation={annotationRevision}
               onLocateQuote={covered ? undefined : (passage, line) => proseRef.current?.locate(passage, line) ?? false}

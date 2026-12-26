@@ -11,6 +11,7 @@ import {
   useChapterEphemeralDraftStore,
 } from '../../../stores/chapter-ephemeral-draft-store'
 import { useLLMStore } from '../../../stores/llm-store'
+import { useEditorStore } from '../../../stores/editor-store'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { useWorkflowStore } from '../../../stores/workflow-store'
@@ -25,6 +26,7 @@ const originalLocale = useLocaleStore.getState()
 const originalProject = useProjectStore.getState()
 const originalLLM = useLLMStore.getState()
 const originalWorkflow = useWorkflowStore.getState()
+const originalEditor = useEditorStore.getState()
 
 let root: Root
 let host: HTMLDivElement
@@ -34,6 +36,7 @@ beforeEach(() => {
   useChapterEphemeralDraftStore.getState().clearAllEphemeralDrafts()
   backend = createChapterBackend()
   backend.install()
+  useEditorStore.setState({ tabs: [], activeTabId: null, draftLedgers: {} })
   useLocaleStore.setState({ interfaceLocale: 'zh-CN', locale: 'zh-CN' })
   useProjectStore.setState({ currentProject: chapterProject() })
   useLLMStore.setState({ models: [generationModel('grok')], defaultModelId: 'grok', loaded: true })
@@ -53,6 +56,7 @@ afterEach(async () => {
   useProjectStore.setState(originalProject, true)
   useLLMStore.setState(originalLLM, true)
   useWorkflowStore.setState(originalWorkflow, true)
+  useEditorStore.setState(originalEditor, true)
   useChapterEphemeralDraftStore.getState().clearAllEphemeralDrafts()
 })
 
@@ -600,5 +604,308 @@ describe('useReviewChecklist 确认快照、在途编辑与删除后重确认契
     expect(checklist.confirming).toBe(false)
     expect(reviseOmittedArgError).toBeNull()
     expect(startWorkflow).toHaveBeenCalledTimes(1)
+  })
+
+  it('confirmChecklist 与 startConfirmedRevision 在编辑器有未保存修改时先自动保存，保存失败则中止且不写库或启动修稿（#1462）', async () => {
+    const startWorkflow = vi.spyOn(useWorkflowStore.getState(), 'startWorkflow').mockResolvedValue('run-autosave')
+    const draft = backend.addDraft({ status: 'draft', chapterNumber: 3 })
+    const review = backend.addReview(draft, AI_REVIEW)
+    const draftPath = `ai-novel://draft/${draft.id}`
+    useEditorStore.setState({
+      tabs: [
+        {
+          id: 'tab-review-shadow',
+          name: '审稿报告',
+          type: 'review-report',
+          filePath: draftPath,
+          projectKey: SESSION.projectPath,
+          draftId: draft.id,
+          content: draft.content,
+          savedContent: draft.content,
+          dirty: false,
+        },
+        {
+          id: 'tab-autosave',
+          name: '第 3 章',
+          type: 'chapter',
+          filePath: draftPath,
+          projectKey: SESSION.projectPath,
+          draftId: draft.id,
+          content: draft.content,
+          savedContent: draft.content,
+          dirty: true,
+        },
+      ],
+      activeTabId: 'tab-autosave',
+    })
+
+    let failSave = true
+    const saveDraft = vi.fn(async () => {
+      if (failSave) throw new Error('disk full')
+      useEditorStore.setState(state => ({
+        tabs: state.tabs.map(tab => tab.id === 'tab-autosave' ? { ...tab, dirty: false } : tab),
+      }))
+    })
+
+    let checklist!: ChecklistHandle
+    const input: ReviewChecklistInput = {
+      reportText: review.content,
+      draftPath,
+      draftId: draft.id,
+      chapterNumber: 3,
+      chapterDir: 'ai-novel://draft/ch3',
+      reviewId: review.id,
+      projectKey: SESSION.projectPath,
+      initialSnapshot: null,
+      cycle: backend.state.cycles.get(review.id) ?? null,
+      saveDraft,
+    }
+    await act(async () => {
+      root.render(<ChecklistHarness input={input} onChecklist={value => { checklist = value }} />)
+    })
+
+    let failedConfirm: Awaited<ReturnType<ChecklistHandle['confirmChecklist']>> = null
+    await act(async () => {
+      failedConfirm = await checklist.confirmChecklist()
+    })
+    expect(saveDraft).toHaveBeenCalledTimes(1)
+    expect(failedConfirm).toBeNull()
+    expect(checklist.checklistError).toContain('未确认清单')
+    expect(checklist.checklistError).not.toContain('未启动修稿')
+    expect(backend.writes('db:review-create')).toEqual([])
+
+    failSave = false
+    let okConfirm: Awaited<ReturnType<ChecklistHandle['confirmChecklist']>> = null
+    await act(async () => {
+      okConfirm = await checklist.confirmChecklist()
+    })
+    expect(saveDraft).toHaveBeenCalledTimes(2)
+    expect(okConfirm).not.toBeNull()
+    expect(useEditorStore.getState().tabs.find(tab => tab.id === 'tab-autosave')?.dirty).toBe(false)
+
+    useEditorStore.setState(state => ({
+      tabs: state.tabs.map(tab => tab.id === 'tab-autosave' ? { ...tab, dirty: true } : tab),
+    }))
+    let reviseErr: string | null = 'init'
+    await act(async () => {
+      reviseErr = await checklist.startConfirmedRevision('grok', okConfirm)
+    })
+    expect(saveDraft).toHaveBeenCalledTimes(3)
+    expect(reviseErr).toBeNull()
+    expect(startWorkflow).toHaveBeenCalledTimes(1)
+  })
+
+  it('runRevision 在 B === A 时单次读取并直接确认启动 M03，不重复读库也不闪烁 processing（#1462）', async () => {
+    const startWorkflow = vi.spyOn(useWorkflowStore.getState(), 'startWorkflow').mockResolvedValue('run-m03')
+    const draft = backend.addDraft({ status: 'draft', chapterNumber: 3 })
+    const review = backend.addReview(draft, AI_REVIEW)
+    const draftPath = `ai-novel://draft/${draft.id}`
+    useEditorStore.setState({
+      tabs: [{
+        id: 'tab-m03',
+        name: '第 3 章',
+        type: 'chapter',
+        filePath: draftPath,
+        projectKey: SESSION.projectPath,
+        draftId: draft.id,
+        content: draft.content,
+        savedContent: draft.content,
+        dirty: false,
+      }],
+      activeTabId: 'tab-m03',
+    })
+
+    const processingTrace: boolean[] = []
+    let checklist!: ChecklistHandle
+    const input: ReviewChecklistInput = {
+      reportText: review.content,
+      draftPath,
+      draftId: draft.id,
+      chapterNumber: 3,
+      chapterDir: 'ai-novel://draft/ch3',
+      reviewId: review.id,
+      reviewSourceContent: draft.content,
+      currentDraftContent: draft.content,
+      projectKey: SESSION.projectPath,
+      initialSnapshot: null,
+      cycle: backend.state.cycles.get(review.id) ?? null,
+    }
+    await act(async () => {
+      root.render(
+        <ChecklistHarness
+          input={input}
+          onChecklist={value => {
+            checklist = value
+            processingTrace.push(value.processing)
+          }}
+        />,
+      )
+    })
+
+    await vi.waitFor(() => {
+      expect(backend.state.calls.some(call => call.channel === 'db:review-get-latest')).toBe(true)
+    })
+    backend.state.calls.length = 0
+    processingTrace.length = 0
+    let outcome!: Awaited<ReturnType<ChecklistHandle['runRevision']>>
+    await act(async () => {
+      outcome = await checklist.runRevision('grok')
+    })
+
+    expect(outcome).toEqual({ started: true, error: null })
+    expect(startWorkflow).toHaveBeenCalledTimes(1)
+    expect(backend.state.calls.filter(call => call.channel === 'db:review-get-full')).toHaveLength(1)
+    expect(backend.state.calls.filter(call => call.channel === 'db:draft-get-meta')).toHaveLength(1)
+    expect(backend.writes('db:review-create')).toHaveLength(1)
+    expect(processingTrace.filter((value, index) => value && index > 0 && processingTrace[index - 1] === false).length).toBeLessThanOrEqual(1)
+    expect(checklist.processing).toBe(false)
+  })
+
+  it('runRevision 在静默中止、B2 在途改存、资源冲突、空 AI 意见与全失效时均返回 started: false 且不误启工作流（#1462）', async () => {
+    const startWorkflow = vi.spyOn(useWorkflowStore.getState(), 'startWorkflow').mockResolvedValue('run-drift')
+    const draft = backend.addDraft({ status: 'draft', chapterNumber: 3 })
+    const review = backend.addReview(draft, AI_REVIEW)
+    const draftPath = `ai-novel://draft/${draft.id}`
+    const draftB1 = draft.content.replace(
+      '他想起母亲说过，这座车站在三十年前就该拆了。',
+      '他望着站牌上滑落的雨水。',
+    )
+    const draftB2 = `${draftB1}\n\n远处的汽笛响了一声。`
+
+    useEditorStore.setState({
+      tabs: [{
+        id: 'tab-drift',
+        name: '第 3 章',
+        type: 'chapter',
+        filePath: draftPath,
+        projectKey: SESSION.projectPath,
+        draftId: draft.id,
+        content: draftB1,
+        savedContent: draftB1,
+        dirty: false,
+        contentRevision: 1,
+      }],
+      activeTabId: 'tab-drift',
+    })
+    draft.content = draftB1
+
+    let checklist!: ChecklistHandle
+    const makeInput = (overrides?: Partial<ReviewChecklistInput>): ReviewChecklistInput => ({
+      reportText: review.content,
+      draftPath,
+      draftId: draft.id,
+      chapterNumber: 3,
+      chapterDir: 'ai-novel://draft/ch3',
+      reviewId: review.id,
+      reviewSourceContent: review.source.content,
+      currentDraftContent: draftB1,
+      projectKey: SESSION.projectPath,
+      initialSnapshot: null,
+      cycle: backend.state.cycles.get(review.id) ?? null,
+      ...overrides,
+    })
+
+    await act(async () => {
+      root.render(<ChecklistHarness input={makeInput()} onChecklist={value => { checklist = value }} />)
+    })
+
+    const originalInvoke = backend.invoke.getMockImplementation()!
+    let releaseRead = () => {}
+    let readEntered = () => {}
+    const readGate = new Promise<void>(resolve => { releaseRead = resolve })
+    const waitRead = new Promise<void>(resolve => { readEntered = resolve })
+    backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:review-get-full') {
+        readEntered()
+        await readGate
+      }
+      return originalInvoke(channel, ...args)
+    })
+
+    let abortedPromise!: Promise<Awaited<ReturnType<ChecklistHandle['runRevision']>>>
+    await act(async () => {
+      abortedPromise = checklist.runRevision('grok')
+      await waitRead
+    })
+    await act(async () => {
+      root.render(<ChecklistHarness input={makeInput({ draftId: draft.id + 999 })} onChecklist={value => { checklist = value }} />)
+    })
+    let abortedOutcome!: Awaited<ReturnType<ChecklistHandle['runRevision']>>
+    await act(async () => {
+      releaseRead()
+      abortedOutcome = await abortedPromise
+    })
+    expect(abortedOutcome).toEqual({ started: false, error: null })
+    expect(startWorkflow).not.toHaveBeenCalled()
+
+    backend.invoke.mockImplementation(originalInvoke)
+    await act(async () => {
+      root.render(<ChecklistHarness input={makeInput()} onChecklist={value => { checklist = value }} />)
+    })
+
+    backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      const result = await originalInvoke(channel, ...args)
+      if (channel === 'db:review-get-full') {
+        useEditorStore.setState(state => ({
+          tabs: state.tabs.map(tab => tab.id === 'tab-drift'
+            ? { ...tab, content: draftB2, savedContent: draftB2, dirty: false, contentRevision: 2 }
+            : tab),
+        }))
+      }
+      return result
+    })
+    let midEditOutcome!: Awaited<ReturnType<ChecklistHandle['runRevision']>>
+    await act(async () => {
+      midEditOutcome = await checklist.runRevision('grok')
+    })
+    expect(midEditOutcome.started).toBe(false)
+    expect(midEditOutcome.error).toContain('准备期间已变化')
+    expect(startWorkflow).not.toHaveBeenCalled()
+
+    backend.invoke.mockImplementation(originalInvoke)
+    useEditorStore.setState(state => ({
+      tabs: state.tabs.map(tab => tab.id === 'tab-drift'
+        ? { ...tab, content: draftB1, savedContent: draftB1, dirty: false, contentRevision: 1 }
+        : tab),
+    }))
+
+    const conflictSpy = vi.spyOn(useWorkflowStore.getState(), 'getResourceConflict').mockReturnValue({
+      id: 'batch-1',
+      type: 'batch_generate',
+      title: '批量生成第 3 章',
+      status: 'running',
+      projectPath: SESSION.projectPath,
+    } as never)
+    let conflictOutcome!: Awaited<ReturnType<ChecklistHandle['runRevision']>>
+    await act(async () => {
+      conflictOutcome = await checklist.runRevision('grok')
+    })
+    expect(conflictOutcome.started).toBe(false)
+    expect(conflictOutcome.error).toContain('批量创作正占用本章')
+    expect(startWorkflow).not.toHaveBeenCalled()
+    conflictSpy.mockRestore()
+
+    const survivingAiItem = checklist.items.find(item => item.description.includes('晚点与道歉'))!
+    await act(async () => {
+      checklist.updateItem(survivingAiItem.id, { description: '   ' })
+    })
+    let blankAiOutcome!: Awaited<ReturnType<ChecklistHandle['runRevision']>>
+    await act(async () => {
+      blankAiOutcome = await checklist.runRevision('grok')
+    })
+    expect(blankAiOutcome.started).toBe(false)
+    expect(blankAiOutcome.error).toContain('未填写')
+    expect(startWorkflow).not.toHaveBeenCalled()
+
+    await act(async () => {
+      checklist.updateItem(survivingAiItem.id, { description: '晚点与道歉两句信息重叠。', decision: 'ignore' })
+    })
+    let allInvalidatedOutcome!: Awaited<ReturnType<ChecklistHandle['runRevision']>>
+    await act(async () => {
+      allInvalidatedOutcome = await checklist.runRevision('grok')
+    })
+    expect(allInvalidatedOutcome.started).toBe(false)
+    expect(allInvalidatedOutcome.error).toContain('整章重审')
+    expect(startWorkflow).not.toHaveBeenCalled()
   })
 })

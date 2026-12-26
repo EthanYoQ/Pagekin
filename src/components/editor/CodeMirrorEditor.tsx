@@ -29,6 +29,7 @@ import { activeInterfaceLocale, currentInterfaceLocale, useLocaleStore } from '.
 import { normalizeEditorDocText, type ChapterDraftEphemeralTarget } from '../../stores/chapter-ephemeral-draft-store'
 import { useLayoutStore } from '../../stores/layout-store'
 import { useWorkflowStore } from '../../stores/workflow-store'
+import { markUsed } from '../usage-stats/usage-stats-store'
 import { caughtFailure, displayedErrorMessage, failureText } from '../../i18n/app-errors'
 import { note } from '../../shared/failure'
 import { isTerminalProviderFailure } from '../../services/generation/generation-harness'
@@ -719,6 +720,7 @@ export default function CodeMirrorEditor({
       view.dispatch({
         changes: target.insertsAfter ? continuationInsert(target.documentText, target.to, aiResult, mode === 'prose') : { from: target.from, to: target.to, insert: aiResult }
       })
+      markUsed('inlineAiAccepted')
       if (target.action === 'batch-instruct') {
         if (target.annotations) removeAnnotations(target.annotations.map(annotation => annotation.id))
         else clearAnnotations()
@@ -763,6 +765,7 @@ export default function CodeMirrorEditor({
   }
 
   const handleRejectAI = () => {
+    if (aiResult && aiError === null) markUsed('inlineAiDismissed')
     const client = inlineRef.current
     if (client) void ignoreFailure('inline generation cancellation failed', () => client.cancel())
     aiRequestSequenceRef.current += 1
@@ -845,7 +848,7 @@ export default function CodeMirrorEditor({
       {findPanel && createPortal(<FindPanel panel={findPanel} />, findPanel.dom)}
 
       {inlineReview && onCommitAnnotations && <InlineAnnotationReview before={inlineReview.before} after={inlineReview.after} annotations={inlineReview.annotations}
-        onCancel={() => setInlineReview(null)} onCommit={async after => {
+        onCancel={() => { markUsed('inlineAiDismissed'); setInlineReview(null) }} onCommit={async after => {
           if (filePath !== inlineReview.filePath || inlineReview.sessionKey !== JSON.stringify(getActiveProjectSessionContext()) || editorRef.current?.view?.state.doc.toString() !== inlineReview.before) throw new Error('SOURCE_DRAFT_CHANGED')
           const run = await ignoreFailure('inline review run unavailable', () => inlineReview.client.read())
           if (draftReadonlyRef.current) throw new Error('DRAFT_NOT_WRITABLE')
@@ -854,7 +857,10 @@ export default function CodeMirrorEditor({
             || !(run.view.candidates ?? run.view.artifacts).some(candidate => candidate.artifactId === inlineReview.candidate.artifactId && candidate.textHash === inlineReview.candidate.textHash && candidate.text === inlineReview.after && candidate.status === 'completed' && candidate.compositionEligible === true)) throw new Error('SOURCE_DRAFT_CHANGED')
           const submittedIds = inlineReview.annotations.map(annotation => annotation.id)
           const committed = await onCommitAnnotations(inlineReview.before, after, inlineReview.annotations)
-          if (committed !== false) removeAnnotations(submittedIds)
+          if (committed !== false) {
+            removeAnnotations(submittedIds)
+            markUsed('inlineAiAccepted')
+          }
           setInlineReview(null)
         }} />}
       {bubbleOpen && (editable || aiResult !== null) && bubblePos.top !== 0 && (

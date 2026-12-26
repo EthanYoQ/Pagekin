@@ -35,6 +35,7 @@ export interface FinalizationRetryRequest {
 export interface FinalizationResult {
   success: boolean
   committed: boolean
+  replayed?: boolean
   finalizationId?: string
   contentHash?: string
   contentRevision?: number
@@ -113,7 +114,7 @@ export class FinalizationService {
             error: 'FINALIZATION_COMMIT_CONFLICT',
           }
         }
-        return this.publishCommitted(request.projectRoot, existing)
+        return { ...(await this.publishCommitted(request.projectRoot, existing)), replayed: true }
       }
       const target = resolveManuscriptTarget({
         projectRoot: request.projectRoot,

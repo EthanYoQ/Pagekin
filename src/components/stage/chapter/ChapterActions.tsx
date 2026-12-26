@@ -7,6 +7,7 @@ import { reopenFinalizedChapter } from '../../../services/chapter-reopen'
 import type { HumanConfirmedReviewSnapshot } from '../../../shared/human-confirmed-review'
 import { chapterLabel } from '../../../shared/chapter-label'
 import { isOpenReopenDraft } from '../../../shared/chapter-reopen'
+import { pluralEn } from '../../../shared/plural-en'
 import { globalEventBus } from '../../../shared/event-bus'
 import { displayedErrorMessage, resultFailure, authorErrorOr, catalogNote } from '../../../i18n/app-errors'
 import { routeStageModel } from '../../../shared/model-stage-routing'
@@ -67,6 +68,7 @@ type DraftActions = ReturnType<typeof useDraftActions>
 interface LatestReview {
   report: string
   reviewId: number
+  sourceContent: string | null
   snapshot: HumanConfirmedReviewSnapshot | null
   cycle: ReviewCycleProjection | null
 }
@@ -103,6 +105,9 @@ function planReviewedActions(input: {
   followUp: boolean
   nothingToRevise: boolean
   included: number
+  effectiveIncluded: number
+  drifted: boolean
+  hasAuthorGuidance: boolean
   waived: boolean
   critical: number
   toVerify: number
@@ -111,9 +116,32 @@ function planReviewedActions(input: {
   nothingToReviseHint: string
   text: LocalizedText
 }): ReviewedActionPlan {
-  const { restored, restoredHint, confirmWaived, followUp, nothingToRevise, included, waived, critical, toVerify, finalizeHint, followUpHint, nothingToReviseHint, text } = input
+  const {
+    restored, restoredHint, confirmWaived, followUp, nothingToRevise, included, effectiveIncluded,
+    drifted, hasAuthorGuidance, waived, critical, toVerify, finalizeHint, followUpHint, nothingToReviseHint, text,
+  } = input
+  const guidanceOnlyRevision = drifted && effectiveIncluded === 0 && hasAuthorGuidance
+  const allSelectedInvalidated = drifted && included > 0 && effectiveIncluded === 0 && !hasAuthorGuidance
   const okTone = followUp && critical === 0 && toVerify === 0
   if (restored) return { primary: 'restored', secondaryFinalize: false, finalizeInBar: false, hint: restoredHint, okTone: false }
+  if (guidanceOnlyRevision) {
+    return {
+      primary: 'revise',
+      secondaryFinalize: followUp,
+      finalizeInBar: followUp,
+      hint: text('修稿结果会以差异给你确认，不会直接覆盖', 'You confirm the revision as a diff; nothing is overwritten', '改稿の差分を確認できます。本文は自動で上書きされません。'),
+      okTone: false,
+    }
+  }
+  if (allSelectedInvalidated) {
+    return {
+      primary: 'revise',
+      secondaryFinalize: followUp,
+      finalizeInBar: followUp,
+      hint: text('所选意见对应原文已改动，请补充指导或点「整章重审」', 'Selected quotes changed; add guidance or choose Full review', '選んだ引用箇所が変更されました。方針を足すか「章全体をレビュー」を押してください。'),
+      okTone: false,
+    }
+  }
   if (confirmWaived) {
     return {
       primary: 'confirm-waived',
@@ -125,15 +153,15 @@ function planReviewedActions(input: {
   }
   if (followUp) {
     return {
-      primary: included === 0 ? 'finalize' : 'revise',
-      secondaryFinalize: included > 0,
+      primary: effectiveIncluded === 0 ? 'finalize' : 'revise',
+      secondaryFinalize: effectiveIncluded > 0,
       finalizeInBar: true,
       hint: finalizeHint ?? followUpHint,
       okTone,
     }
   }
   if (nothingToRevise) return { primary: 'finalize', secondaryFinalize: false, finalizeInBar: true, hint: finalizeHint ?? nothingToReviseHint, okTone: false }
-  if (included > 0) {
+  if (effectiveIncluded > 0) {
     return {
       primary: 'revise',
       secondaryFinalize: false,
@@ -201,6 +229,8 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
     chapterNumber,
     chapterDir: `ai-novel://draft/ch${chapterNumber}`,
     reviewId: review?.reviewId,
+    reviewSourceContent: review?.sourceContent ?? null,
+    currentDraftContent: tab.content ?? '',
     projectKey,
     initialSnapshot: review?.snapshot ?? null,
     cycle,
@@ -290,6 +320,16 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
     useStageStore.setState({ sheet: { kind: 'review', filePath } })
   }, [ephemeralTarget, review, stage, filePath, tab.content])
   const included = includedCount(checklist.items)
+  const drifted = !checklist.readOnly && checklist.drift.drifted
+  const survivingIncluded = checklist.drift.survivingApplied.length
+  const effectiveIncluded = drifted ? survivingIncluded : included
+  const hasAuthorGuidance = Boolean(checklist.authorGuidance.trim())
+  const guidanceOnlyRevision = drifted && effectiveIncluded === 0 && hasAuthorGuidance
+  const reviseActionLabel = guidanceOnlyRevision
+    ? text('按补充指导修稿', 'Revise with guidance', '方針をもとに改稿')
+    : checklist.followUp
+      ? text('按勾选修稿', 'Revise checked notes', '選んだ指摘で改稿')
+      : text(`按 ${effectiveIncluded} 项意见修稿`, `Revise with ${effectiveIncluded} ${pluralEn(effectiveIncluded, 'note')}`, `${effectiveIncluded}件の指摘をもとに改稿`)
   const restored = checklist.cycle?.restoredHistory === true
   const restoredHint = t('error.generationReviewRestoredHistory')
   const busy = draft.isChapterBusy || switching
@@ -363,18 +403,12 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
     const targetFilePath = filePath
     const targetTabId = tab.id
     const session = captureProjectSession(useProjectStore.getState().currentProject)
-    const confirmed = checklist.editingChecklist || !checklist.confirmed
-      ? await checklist.confirmChecklist()
-      : checklist.confirmed
+    const outcome = await checklist.runRevision(selectedReviseModel, {
+      isViewCurrent: () => isChapterViewCurrent(session, targetFilePath, targetTabId),
+    })
     if (!isChapterViewCurrent(session, targetFilePath, targetTabId)) return
-    if (!confirmed) {
-      setSheet(true)
-      return
-    }
-    const error = await checklist.startConfirmedRevision(selectedReviseModel, confirmed)
-    if (!isChapterViewCurrent(session, targetFilePath, targetTabId)) return
-    if (error) {
-      checklist.setChecklistError(error)
+    if (!outcome.started) {
+      if (outcome.error) checklist.setChecklistError(outcome.error)
       setSheet(true)
     } else {
       setSheet(false)
@@ -396,8 +430,8 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
     ? text(`这次审稿没有需要修改的意见，有 ${toVerify} 项待你核实，看过再定稿`, `This review found nothing to revise. ${toVerify} ${toVerify === 1 ? 'item needs' : 'items need'} your check before you finalize.`, `今回のレビューに修正の指摘はありません。要確認の${toVerify}件を確認してから定稿してください。`)
     : text('这次审稿没有需要修改的意见，可以直接定稿', 'This review found nothing to revise. You can finalize now.', '今回のレビューに修正の指摘はありません。そのまま定稿できます。')
   const reviewedPlan = planReviewedActions({
-    restored, restoredHint, confirmWaived, followUp, nothingToRevise, included, waived,
-    critical, toVerify, finalizeHint, followUpHint, nothingToReviseHint, text,
+    restored, restoredHint, confirmWaived, followUp, nothingToRevise, included, effectiveIncluded,
+    drifted, hasAuthorGuidance, waived, critical, toVerify, finalizeHint, followUpHint, nothingToReviseHint, text,
   })
   const confirmWaiver = async () => {
     const targetFilePath = filePath
@@ -579,9 +613,9 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
             ) : <SplitAction
               layer={reviseOptions}
               popoverClassName="stage-ch-options"
-              label={followUp ? text('按勾选修稿', 'Revise checked notes', '選んだ指摘で改稿') : text(`按 ${included} 项意见修稿`, `Revise with ${included} ${included === 1 ? 'note' : 'notes'}`, `${included}件の指摘をもとに改稿`)}
+              label={reviseActionLabel}
               icon={<Sparkles size={15} aria-hidden />}
-              disabled={reviseLocked || included === 0 || checklist.confirming || checklist.processing}
+              disabled={reviseLocked || (effectiveIncluded === 0 && !guidanceOnlyRevision) || checklist.confirming || checklist.processing}
               onRun={() => void revise()}
               optionsLabel={text('修稿选项', 'Revision options', '改稿オプション')}
             >
@@ -751,6 +785,8 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
           checklist={checklist}
           reportText={review.report}
           onLocateQuote={onLocateQuote}
+          onReviewAgain={startReview}
+          reviewBusy={busy}
           subtitle={checklist.followUp
             ? text(`第 ${chapterNumber} 章 · 合并后自动复查`, `Chapter ${chapterNumber} · Automatic follow-up after merge`, `第${chapterNumber}章 · マージ後の自動再確認`)
             : text(`基于草稿 v${meta.version}`, `Based on draft v${meta.version}`, `草稿 v${meta.version}をもとに作成`)}

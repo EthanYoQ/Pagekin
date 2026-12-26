@@ -1,8 +1,15 @@
 import type { Failure } from './failure'
 import type { UsageReport, UsageReportFields } from './usage-report'
 
-export type UsedFeature = Extract<keyof UsageReportFields<'weekly'>, `used${string}`>
-export type ScreenMarkedFeature = Extract<UsedFeature, 'usedKnowledgeSearch' | 'usedExport'>
+type WeeklyFields = UsageReportFields<'weekly'>
+export type BooleanUsedFeature = {
+  [Key in keyof WeeklyFields]: Key extends `used${string}` ? (WeeklyFields[Key] extends boolean ? Key : never) : never
+}[keyof WeeklyFields]
+export type YesNoUsedFeature = {
+  [Key in keyof WeeklyFields]: Key extends `used_${string}` ? (WeeklyFields[Key] extends 'yes' | 'no' ? Key : never) : never
+}[keyof WeeklyFields]
+export type UsedFeature = BooleanUsedFeature | YesNoUsedFeature
+export type ScreenMarkedFeature = 'usedKnowledgeSearch' | 'usedExport' | 'inlineAiAccepted' | 'inlineAiDismissed'
 
 export interface SentUsageReport {
   readonly fields: UsageReport['fields']

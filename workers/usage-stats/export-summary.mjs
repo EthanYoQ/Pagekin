@@ -15,8 +15,8 @@ const cells = (segment, condition) => `
 
 const oneLine = sql => sql.replace(/\s+/g, ' ').trim()
 
-export const SUMMARY_SQL = oneLine(`${cells('all', '1')}
-  UNION ALL ${cells('ten_plus_chapters', "json_extract(r.fields, '$.longestWorkChapters') NOT IN ('0', '1-9')")}
+export const SUMMARY_SQL = oneLine(`${cells('all', 'r.format_version IN (1, 2)')}
+  UNION ALL ${cells('ten_plus_chapters', "r.format_version IN (1, 2) AND json_extract(r.fields, '$.longestWorkChapters') NOT IN ('0', '1-9')")}
   ORDER BY 1, 2, 3, 4, 5`)
 export const OLDEST_WEEK_SQL = 'SELECT min(received_week) AS oldest_received_week FROM reports'
 
