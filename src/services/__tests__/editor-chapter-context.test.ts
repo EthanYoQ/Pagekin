@@ -133,10 +133,12 @@ it('线索意图带导演暗线隔离包裹，故事秘密独立成块按视角�
   expect(invoke.mock.calls.filter(([channel]) => channel === 'db:character-roster-read')).toHaveLength(1)
 })
 
-it('故事秘密读取失败记入 unreadable，蓝图读取失败仍保留故事秘密约束且无 POV 时仍解析角色名', async () => {
+it('故事秘密读取失败或格式损坏时直接阻断生成，蓝图读取失败仍保留故事秘密约束且无 POV 时仍解析角色名', async () => {
   bridge({ ...reads, 'db:story-secrets-get': () => { throw new Error('SQLITE_BUSY') } })
-  const failedSecrets = await prepare('continue')
-  expect(failedSecrets.unreadable).toContain('secrets')
+  await expect(prepare('continue')).rejects.toThrow('无法读取故事秘密，本次没有生成。')
+
+  bridge({ ...reads, 'db:story-secrets-get': () => 'bad' })
+  await expect(prepare('continue')).rejects.toThrow('无法读取故事秘密，本次没有生成。')
 
   const invoke = bridge({
     ...reads,

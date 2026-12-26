@@ -1,3 +1,4 @@
+import { isRetiredSecondaryAlias } from './character-context-selection'
 import { writingLanguageText, type WritingLanguage } from './writing-language'
 
 export type StorySecretVisibility = 'nobody' | 'selected' | 'public'
@@ -173,15 +174,6 @@ export function validateStorySecrets(raw: unknown): StorySecret[] {
     result.push(normalized)
   }
   return result
-}
-
-function isRetiredSecondaryAlias(alias: EpistemicHistoricalAlias): boolean {
-  return (
-    alias.validThrough !== undefined
-    && alias.validThrough !== null
-    && typeof alias.sourceKey === 'string'
-    && alias.sourceKey.startsWith('alias:')
-  )
 }
 
 function resolvePovCharacterId(

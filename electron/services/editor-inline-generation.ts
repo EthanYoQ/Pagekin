@@ -54,7 +54,7 @@ function validChapterContext(input: EditorInlineInput): boolean {
     seen.add(block.kind)
   }
   for (const kind of context.unreadable) {
-    if (!readable.has(kind) || seen.has(kind)) return false
+    if (kind === 'secrets' || !readable.has(kind) || seen.has(kind)) return false
     seen.add(kind)
   }
   return true

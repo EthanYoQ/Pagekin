@@ -21,9 +21,18 @@ import {
   type SecretDraft,
 } from './use-story-secrets'
 
-function emptyDraft(): SecretDraft {
+function createUniqueSecretId(existingIds: ReadonlySet<string>): string {
+  let candidate = ''
+  do {
+    candidate = `secret-${randomUUID()}`
+  } while (existingIds.has(candidate))
+  return candidate
+}
+
+function emptyDraft(existingIds: ReadonlySet<string>): SecretDraft {
   return {
-    id: null,
+    mode: 'create',
+    id: createUniqueSecretId(existingIds),
     title: '',
     truth: '',
     visibility: 'nobody',
@@ -34,6 +43,7 @@ function emptyDraft(): SecretDraft {
 
 function draftFromSecret(secret: StorySecret): SecretDraft {
   return {
+    mode: 'edit',
     id: secret.id,
     title: secret.title,
     truth: secret.truth,
@@ -108,7 +118,7 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
     setExpanded(true)
     setFormError(null)
     clearError()
-    updateDraft(emptyDraft())
+    updateDraft(emptyDraft(new Set(secrets.map(item => item.id))))
   }
 
   const startEdit = (secret: StorySecret) => {
@@ -156,26 +166,37 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
       ))
       return
     }
-    const entryId = draft.id ?? `secret-${randomUUID().slice(0, 8)}`
-    if (!draft.id) {
-      updateDraft(current => (current ? { ...current, id: entryId } : null))
-    }
-    const existing = secrets.find(item => item.id === entryId)
-    const nextEntry: StorySecret = {
-      id: entryId,
-      title,
-      truth,
-      visibility: draft.visibility,
-      knownByCharacterIds: draft.visibility === 'selected' ? [...draft.knownByCharacterIds] : [],
-      revealChapter,
-      revealedInFinalizedChapter: existing?.revealedInFinalizedChapter ?? null,
-    }
-    const isExisting = secrets.some(item => item.id === entryId)
     let nextList: StorySecret[]
-    if (isExisting) {
-      nextList = secrets.map(item => (item.id === entryId ? nextEntry : item))
-    } else {
+    if (draft.mode === 'create') {
+      const existingIds = new Set(secrets.map(item => item.id))
+      const entryId = existingIds.has(draft.id) ? createUniqueSecretId(existingIds) : draft.id
+      if (entryId !== draft.id) {
+        updateDraft(current => (current ? { ...current, id: entryId } : null))
+      }
+      const nextEntry: StorySecret = {
+        id: entryId,
+        title,
+        truth,
+        visibility: draft.visibility,
+        knownByCharacterIds: draft.visibility === 'selected' ? [...draft.knownByCharacterIds] : [],
+        revealChapter,
+        revealedInFinalizedChapter: null,
+      }
       nextList = [...secrets, nextEntry]
+    } else {
+      const existing = secrets.find(item => item.id === draft.id)
+      const nextEntry: StorySecret = {
+        id: draft.id,
+        title,
+        truth,
+        visibility: draft.visibility,
+        knownByCharacterIds: draft.visibility === 'selected' ? [...draft.knownByCharacterIds] : [],
+        revealChapter,
+        revealedInFinalizedChapter: existing?.revealedInFinalizedChapter ?? null,
+      }
+      nextList = existing
+        ? secrets.map(item => (item.id === draft.id ? nextEntry : item))
+        : [...secrets, nextEntry]
     }
     setFormError(null)
     const ok = await saveSecrets(nextList)

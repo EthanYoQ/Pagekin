@@ -13,7 +13,8 @@ import { captureProjectSession, isProjectSessionCurrent, isProjectSessionPath } 
 export type StorySecretsStatus = 'idle' | 'loading' | 'ready' | 'error'
 
 export interface SecretDraft {
-  id: string | null
+  mode: 'create' | 'edit'
+  id: string
   title: string
   truth: string
   visibility: StorySecretVisibility

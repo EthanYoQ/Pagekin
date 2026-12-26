@@ -10,10 +10,12 @@ import type { NovelConfig, ProjectSessionContext } from '../shared/ipc-channels'
 import type { CharacterRosterSnapshot } from '../shared/character-roster'
 import type { WritingLanguage } from '../shared/writing-language'
 import { BLUEPRINT_BRIDGE_FIELDS } from '../shared/blueprint-bridge-fields'
-import { formatEpistemicStorySecretsBlock, parseStorySecrets, type EpistemicCharacterRef, type StorySecret } from '../shared/story-secrets'
+import { formatEpistemicStorySecretsBlock, validateStorySecrets, type EpistemicCharacterRef, type StorySecret } from '../shared/story-secrets'
+import { authorError } from '../i18n/app-errors'
+import { note } from '../shared/failure'
+import { currentInterfaceLocale } from '../stores/locale-store'
 
 type Read = { text: string } | 'unreadable'
-type SecretsLoadResult = { status: 'ok'; secrets: StorySecret[] } | { status: 'unreadable' }
 type RosterLoadResult = { status: 'ok'; roster: CharacterRosterSnapshot } | { status: 'unreadable' }
 
 export async function prepareEditorChapterContext(request: {
@@ -32,16 +34,24 @@ export async function prepareEditorChapterContext(request: {
   const needsBlueprint = wanted.has('blueprint') || wanted.has('characters') || wanted.has('threads') || wanted.has('secrets')
   const needsSecrets = wanted.has('secrets')
   const needsRoster = wanted.has('characters') || needsSecrets
-  const [blueprint, secretsLoad, rosterLoad] = await Promise.all([
+  const [blueprint, secrets, rosterLoad] = await Promise.all([
     needsBlueprint
       ? ignoreFailure('chapter blueprint unavailable', () =>
           ipc.invokeWithProjectSession(session, 'db:blueprint-get', chapterNumber, path))
       : Promise.resolve(null),
     needsSecrets
       ? ipc.invokeWithProjectSession(session, 'db:story-secrets-get', path)
-          .then((raw): SecretsLoadResult => ({ status: 'ok', secrets: parseStorySecrets(raw) }))
-          .catch((): SecretsLoadResult => ({ status: 'unreadable' }))
-      : Promise.resolve<SecretsLoadResult>({ status: 'ok', secrets: [] }),
+          .then(raw => validateStorySecrets(raw))
+          .catch(cause => {
+            throw authorError(currentInterfaceLocale(), {
+              note: note(
+                '无法读取故事秘密，本次没有生成。请重试或检查作品文件。',
+                'Could not read story secrets, so nothing was generated. Try again or check the project files.',
+                '物語の秘密を読み込めなかったため、生成していません。もう一度お試しいただくか、作品ファイルを確認してください。',
+              ),
+            }, { cause })
+          })
+      : Promise.resolve<StorySecret[]>([]),
     needsRoster
       ? ipc.invokeWithProjectSession(session, 'db:character-roster-read', path)
           .then((roster): RosterLoadResult => ({ status: 'ok', roster }))
@@ -91,10 +101,9 @@ export async function prepareEditorChapterContext(request: {
       return { text: blueprintText }
     },
     secrets: async () => {
-      if (secretsLoad.status === 'unreadable') return 'unreadable'
-      if (secretsLoad.secrets.length === 0) return { text: '' }
+      if (secrets.length === 0) return { text: '' }
       return {
-        text: formatEpistemicStorySecretsBlock(secretsLoad.secrets, {
+        text: formatEpistemicStorySecretsBlock(secrets, {
           chapterNumber,
           povCharacterName: blueprint?.povCharacter,
           characters: rosterEntriesForSecrets,

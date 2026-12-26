@@ -12,7 +12,7 @@ import { EMPTY_CARD } from '../../../../stores/character-store'
 import { useLocaleStore } from '../../../../stores/locale-store'
 import { useProjectStore } from '../../../../stores/project-store'
 import StorySecretsSection from '../StorySecretsSection'
-import { clearRetainedStorySecretDrafts } from '../use-story-secrets'
+import { clearRetainedStorySecretDrafts, setRetainedStorySecretDraft } from '../use-story-secrets'
 import CharacterSecretsSummary from '../../characters/CharacterSecretsSummary'
 
 const PROJECT_PATH = 'C:\\novels\\epistemic-secrets'
@@ -177,6 +177,7 @@ describe('故事秘密与角色知情视图', () => {
     await expect.element(page.getByText('沈舟是内鬼').first()).toBeVisible()
     await expect.element(page.getByText('计划第 12 章揭晓').first()).toBeVisible()
     expect(storedSecrets).toHaveLength(2)
+    expect(storedSecrets[1]?.id).toMatch(/^secret-[0-9a-f-]{36}$/iu)
     expect(invoke.mock.calls.filter(([channel]) => channel === 'db:story-secrets-get')).toHaveLength(2)
 
     await expect.element(page.getByText('视角禁区（1）')).toBeVisible()
@@ -413,5 +414,48 @@ describe('故事秘密与角色知情视图', () => {
       </div>,
     ))
     await expect.element(page.getByRole('button', { name: /故事秘密与信息差/ })).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('新建模式草稿 ID 与已有已揭晓秘密碰撞时，生成全新唯一 ID 追加保存且保留原秘密不动', async () => {
+    const existingSecret: StorySecret = {
+      id: 'sec-existing',
+      title: '旧案密匣',
+      truth: '灯室下方藏着旧船账簿。',
+      visibility: 'nobody',
+      knownByCharacterIds: [],
+      revealChapter: 8,
+      revealedInFinalizedChapter: 3,
+    }
+    storedSecrets = [existingSecret]
+    setRetainedStorySecretDraft(PROJECT_PATH, SESSION.leaseId, {
+      mode: 'create',
+      id: 'sec-existing',
+      title: '新发现的密道',
+      truth: '北塔地下另有通往码头的暗渠。',
+      visibility: 'selected',
+      knownByCharacterIds: ['c-shen'],
+      revealChapter: '15',
+    })
+    await act(async () => root?.render(
+      <div className="paper-ink">
+        <StorySecretsSection projectKey={PROJECT_PATH} />
+      </div>,
+    ))
+
+    await expect.element(page.getByRole('textbox', { name: '秘密标题' })).toHaveValue('新发现的密道')
+    await act(async () => page.getByRole('button', { name: '保存秘密' }).click())
+
+    await vi.waitFor(() => expect(storedSecrets).toHaveLength(2))
+    expect(storedSecrets[0]).toEqual(existingSecret)
+    expect(storedSecrets[1]?.id).not.toBe('sec-existing')
+    expect(storedSecrets[1]?.id).toMatch(/^secret-[0-9a-f-]{36}$/iu)
+    expect(storedSecrets[1]).toMatchObject({
+      title: '新发现的密道',
+      truth: '北塔地下另有通往码头的暗渠。',
+      visibility: 'selected',
+      knownByCharacterIds: ['c-shen'],
+      revealChapter: 15,
+      revealedInFinalizedChapter: null,
+    })
   })
 })
