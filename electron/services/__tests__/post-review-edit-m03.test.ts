@@ -225,7 +225,7 @@ describe('审稿后正文改动（B !== A）走 refine-draft 保持 M03 与便�
     }, db, 'project-1462')
     expect(merged.status).toBe('revised')
 
-    expect(() => verifyM03ReviewCycleById(db, cycleRow.cycle_id)).not.toThrow()
+    expect(verifyM03ReviewCycleById(db, cycleRow.cycle_id)).toBe(true)
     const inspection = inspectM03ReviewCycles(db)
     expect(inspection.structureOk).toBe(true)
     expect(inspection.unprovable).toEqual([])

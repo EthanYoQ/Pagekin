@@ -403,7 +403,9 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
     const targetFilePath = filePath
     const targetTabId = tab.id
     const session = captureProjectSession(useProjectStore.getState().currentProject)
-    const outcome = await checklist.runRevision(selectedReviseModel)
+    const outcome = await checklist.runRevision(selectedReviseModel, {
+      isViewCurrent: () => isChapterViewCurrent(session, targetFilePath, targetTabId),
+    })
     if (!isChapterViewCurrent(session, targetFilePath, targetTabId)) return
     if (!outcome.started) {
       if (outcome.error) checklist.setChecklistError(outcome.error)

@@ -523,7 +523,10 @@ export function useReviewChecklist({
     }
   }
 
-  const runRevision = async (generationModelId: string): Promise<RevisionLaunchResult> => {
+  const runRevision = async (
+    generationModelId: string,
+    options?: { isViewCurrent?: () => boolean },
+  ): Promise<RevisionLaunchResult> => {
     const fail = (error: string | null): RevisionLaunchResult => ({ started: false, error })
     if (isReadonlyChecklist) return fail(null)
     const ready = validateChecklistActionPreconditions({
@@ -552,6 +555,7 @@ export function useReviewChecklist({
       && sameChecklistSlotIdentity(slotIdentityRef.current, runSlotIdentity)
       && processingSequenceRef.current === runRequestId
       && confirmSequenceRef.current === confirmRequestId
+      && (!options?.isViewCurrent || options.isViewCurrent())
     )
     const hasChecklistChanged = () => editGenerationRef.current !== startGeneration
     setProcessing(true)
