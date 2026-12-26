@@ -12,8 +12,8 @@ on:
         description: 'Windows test machines (1 for a same-commit timing baseline)'
         type: choice
         required: true
-        default: '4'
-        options: ['1', '4']
+        default: '8'
+        options: ['1', '4', '8']
 
 permissions:
   contents: read
@@ -66,11 +66,11 @@ jobs:
     needs: changes
     if: ${{ github.event_name != 'push' && needs.changes.outputs.docs_only != 'true' }}
     runs-on: windows-2022
-    timeout-minutes: 45
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.machines == '1' && '[1]' || '[1,2,3,4]') }}
+        shard: ${{ fromJSON(inputs.machines == '1' && '[1]' || inputs.machines == '4' && '[1,2,3,4]' || '[1,2,3,4,5,6,7,8]') }}
     defaults:
       run:
         shell: pwsh
@@ -128,22 +128,6 @@ jobs:
       - name: Run dependency build scripts
         run: pnpm rebuild
 
-      - name: Type-check
-        if: ${{ matrix.shard == 1 }}
-        run: pnpm run typecheck
-
-      - name: Lint
-        if: ${{ matrix.shard == 1 }}
-        run: pnpm run lint
-
-      - name: Check that code has no explanatory comments
-        if: ${{ matrix.shard == 1 }}
-        run: node scripts/check-comments.mjs
-
-      - name: Check translation coverage
-        if: ${{ matrix.shard == 1 }}
-        run: pnpm run check:i18n
-
       - name: Resolve Windows test temp directory
         run: |
           node -e "const fs = require('node:fs'); const os = require('node:os'); const original = os.tmpdir(); const physical = fs.realpathSync.native(original); fs.appendFileSync(process.env.GITHUB_ENV, 'TEMP=' + physical + '\nTMP=' + physical + '\n'); console.log('tempAlias=' + (physical.toLocaleLowerCase('en-US') !== original.toLocaleLowerCase('en-US')))"
@@ -168,6 +152,10 @@ jobs:
           @'
           const fs = require('node:fs');
           const path = require('node:path');
+          if (!fs.existsSync(process.env.UNIT_REPORT)) {
+            console.error('Missing unit test report: ' + process.env.UNIT_REPORT);
+            process.exit(1);
+          }
           const report = JSON.parse(fs.readFileSync(process.env.UNIT_REPORT, 'utf8'));
           for (const suite of report.testResults) {
             const counts = {};
@@ -186,20 +174,148 @@ jobs:
           console.log('CI_UNIT_RESULT=' + JSON.stringify(result));
           fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
             `Commit ${result.testedCommit}, shard ${result.shard}: ${result.files} files, ${result.tests} tests, ${result.passed} passed, ${result.failed} failed, ${result.pending} pending, ${result.todo} todo.\n`);
+          if (result.files < 1 || result.tests < 1) {
+            console.error('Empty unit test shard: ' + result.shard);
+            process.exit(1);
+          }
           '@ | node
           exit $LASTEXITCODE
 
-      - name: Install Playwright Chromium
-        if: ${{ matrix.shard == 1 }}
-        run: pnpm exec playwright install chromium
+  desktop-checks:
+    name: Windows checks and build
+    needs: changes
+    if: ${{ github.event_name != 'push' && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: windows-2022
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CI: 'true'
+      pnpm_config_package_import_method: copy
 
-      - name: Run renderer browser tests
-        if: ${{ matrix.shard == 1 }}
-        run: pnpm run test:browser
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda
+        with:
+          version: 11.11.0
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.23.1
+
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Type-check renderer
+        run: pnpm run typecheck
+
+      - name: Type-check Electron main
+        run: node node_modules/typescript/bin/tsc -p tsconfig.node.json --noEmit
+
+      - name: Lint
+        run: pnpm run lint
+
+      - name: Check that code has no explanatory comments
+        run: node scripts/check-comments.mjs
+
+      - name: Check translation coverage
+        run: pnpm run check:i18n
 
       - name: Compile renderer and Electron sources
-        if: ${{ matrix.shard == 1 }}
         run: pnpm run build
+
+  desktop-browser-tests:
+    name: Windows browser tests (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: changes
+    if: ${{ github.event_name != 'push' && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: windows-2022
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.machines == '1' && '[1]' || inputs.machines == '4' && '[1,2]' || '[1,2,3]') }}
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CI: 'true'
+      BROWSER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+      pnpm_config_package_import_method: copy
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda
+        with:
+          version: 11.11.0
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.23.1
+
+      - name: Record tested browser commit
+        run: |
+          $testedCommit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "TESTED_COMMIT=$testedCommit" >> $env:GITHUB_ENV
+          "BROWSER_REPORT=$env:RUNNER_TEMP/desktop-browser-results.json" >> $env:GITHUB_ENV
+          Write-Output "CI_TESTED_COMMIT=$testedCommit"
+
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install chromium
+
+      - name: Resolve Windows browser temp directory
+        run: |
+          node -e "const fs = require('node:fs'); const os = require('node:os'); const original = os.tmpdir(); const physical = fs.realpathSync.native(original); fs.appendFileSync(process.env.GITHUB_ENV, 'TEMP=' + physical + '\nTMP=' + physical + '\n'); console.log('tempAlias=' + (physical.toLocaleLowerCase('en-US') !== original.toLocaleLowerCase('en-US')))"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run renderer browser test shard
+        id: desktop-browser-tests
+        run: |
+          "started=$([DateTime]::UtcNow.ToString('o'))" >> $env:GITHUB_OUTPUT
+          node node_modules/vitest/vitest.mjs run --config vitest.browser.config.ts --shard=$env:BROWSER_SHARD --reporter=default --reporter=json --outputFile.json=$env:BROWSER_REPORT
+          exit $LASTEXITCODE
+
+      - name: Record browser test counts
+        if: ${{ always() && steps.desktop-browser-tests.outputs.started != '' }}
+        run: |
+          @'
+          const fs = require('node:fs');
+          if (!fs.existsSync(process.env.BROWSER_REPORT)) {
+            console.error('Missing browser test report: ' + process.env.BROWSER_REPORT);
+            process.exit(1);
+          }
+          const report = JSON.parse(fs.readFileSync(process.env.BROWSER_REPORT, 'utf8'));
+          const result = {
+            testedCommit: process.env.TESTED_COMMIT, shard: process.env.BROWSER_SHARD,
+            files: report.testResults.length, tests: report.numTotalTests,
+            passed: report.numPassedTests, failed: report.numFailedTests,
+            pending: report.numPendingTests, todo: report.numTodoTests, success: report.success,
+          };
+          console.log('CI_BROWSER_RESULT=' + JSON.stringify(result));
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+            `Commit ${result.testedCommit}, browser shard ${result.shard}: ${result.files} files, ${result.tests} tests, ${result.passed} passed, ${result.failed} failed, ${result.pending} pending, ${result.todo} todo.\n`);
+          if (result.files < 1 || result.tests < 1) {
+            console.error('Empty browser test shard: ' + result.shard);
+            process.exit(1);
+          }
+          '@ | node
+          exit $LASTEXITCODE
 
   linux-tests:
     name: Linux tests
@@ -267,20 +383,22 @@ jobs:
   desktop:
     name: Desktop PR CI (Windows)
     if: ${{ always() && github.event_name != 'push' }}
-    needs: [changes, desktop-tests, linux-tests, docs-tests]
+    needs: [changes, desktop-tests, desktop-checks, desktop-browser-tests, linux-tests, docs-tests]
     runs-on: ubuntu-latest
     steps:
-      - name: Require the Windows shards and Linux tests to pass unless the PR only changes docs
+      - name: Require all PR checks and shards to pass unless the PR only changes docs
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           SHARD_RESULT: ${{ needs.desktop-tests.result }}
+          CHECKS_RESULT: ${{ needs.desktop-checks.result }}
+          BROWSER_RESULT: ${{ needs.desktop-browser-tests.result }}
           LINUX_RESULT: ${{ needs.linux-tests.result }}
           DOCS_TESTS_RESULT: ${{ needs.docs-tests.result }}
         run: |
-          echo "changes=$CHANGES_RESULT docs_only=$DOCS_ONLY shards=$SHARD_RESULT linux=$LINUX_RESULT docs_tests=$DOCS_TESTS_RESULT"
-          test "$SHARD_RESULT" = success && test "$LINUX_RESULT" = success && exit 0
-          test "$CHANGES_RESULT" = success && test "$DOCS_ONLY" = true && test "$SHARD_RESULT" = skipped && test "$LINUX_RESULT" = skipped && test "$DOCS_TESTS_RESULT" = success
+          echo "changes=$CHANGES_RESULT docs_only=$DOCS_ONLY shards=$SHARD_RESULT checks=$CHECKS_RESULT browser=$BROWSER_RESULT linux=$LINUX_RESULT docs_tests=$DOCS_TESTS_RESULT"
+          test "$CHANGES_RESULT" = success && test "$SHARD_RESULT" = success && test "$CHECKS_RESULT" = success && test "$BROWSER_RESULT" = success && test "$LINUX_RESULT" = success && exit 0
+          test "$CHANGES_RESULT" = success && test "$DOCS_ONLY" = true && test "$SHARD_RESULT" = skipped && test "$CHECKS_RESULT" = skipped && test "$BROWSER_RESULT" = skipped && test "$LINUX_RESULT" = skipped && test "$DOCS_TESTS_RESULT" = success
 
   master-guards:
     name: Master guard tests
