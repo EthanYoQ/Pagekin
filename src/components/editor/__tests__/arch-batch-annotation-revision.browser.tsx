@@ -260,6 +260,10 @@ describe('ArchFileViewer long-document batch annotation revision (#1480)', () =>
 
     await expect.element(toolbar.getByRole('button', { name: '替换' })).toBeEnabled()
     await expect.element(page.getByText('批注修改已生成，请在预览中确认')).toBeVisible()
+    const previewBox = host.querySelector<HTMLElement>('.cm-selbar')!.getBoundingClientRect()
+    const replaceBox = toolbar.getByRole('button', { name: '替换' }).element().getBoundingClientRect()
+    expect(replaceBox.bottom).toBeLessThanOrEqual(previewBox.bottom + 1)
+    expect(replaceBox.top).toBeGreaterThanOrEqual(previewBox.top)
 
     await act(async () => page.getByRole('button', { name: '回到预览' }).click())
     await nextFrames()

@@ -14,7 +14,7 @@ import { CORE_FIELD_MAP, parseCoreField } from '../../services/resource-protocol
 import { appErrorMessage, authorError } from '../../i18n/app-errors'
 import { toast } from '../ui/Toast'
 import { CharacterCardImportButton } from '../characters/CharacterCardImportButton'
-import CodeMirrorEditor from './CodeMirrorEditor'
+import CodeMirrorEditor, { type AnnotationRevision } from './CodeMirrorEditor'
 import { SaveFeedback, type SaveOutcome } from './save-feedback'
 import { useProjectStore } from '../../stores/project-store'
 import { activeInterfaceLocale, currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
@@ -66,6 +66,22 @@ const ARCH_META: Record<ArchStepKey, { iconName: string; view: readonly [string,
 
 function castTextForView(markdown: string): string {
   return markdown.replace(/^# (?:角色图谱|Character graph)\n+/u, '')
+}
+
+function annotationRevisionBannerText(
+  revision: AnnotationRevision,
+  text: (zh: string, en: string, ja: string) => string,
+): string {
+  if (revision.phase === 'review') {
+    return text('批注修改待确认，请在下方逐处审阅', 'Annotation changes ready to review below', '注釈の修正案を下の画面で確認できます')
+  }
+  if (revision.status === 'loading') {
+    return text('正在根据批注统一修改…', 'Revising from annotations…', '注釈をもとに一括修正中…')
+  }
+  if (revision.status === 'error') {
+    return text('批注修改结果仅可复制', 'Revision can only be copied', '修正結果はコピーのみ可能です')
+  }
+  return text('批注修改已生成，请在预览中确认', 'Revision ready. Confirm in preview.', '修正案ができました。プレビューで確認してください')
 }
 
 function detectStepKey(filePath: string): ArchStepKey | null {
@@ -163,6 +179,7 @@ function ArchFileViewerSession({
   } = useCharacterRosterRepair({ projectKey, enabled: isCharacterProjection })
 
   const [charCount, setCharCount] = useState(0)
+  const [annotationRevision, setAnnotationRevision] = useState<AnnotationRevision | null>(null)
 
   const [isDirty, setIsDirty] = useState(initialContent !== initialSavedContent)
   const visibleBlockedMessage = projectMatches
@@ -536,6 +553,7 @@ function ArchFileViewerSession({
       onChange={isCharacterProjection ? undefined : handleChange}
       onSave={isCharacterProjection ? undefined : handleSave}
       onCharCountChange={setCharCount}
+      onAnnotationRevisionChange={isCharacterProjection ? undefined : setAnnotationRevision}
       hideStatusBar
       placeholder={text(
         '尚未生成内容，点击右上角「AI 生成」或直接在此编辑...',
@@ -718,6 +736,36 @@ function ArchFileViewerSession({
               title={text('旧草稿可先复制；点击后明确放弃并加载当前的角色名单全文', 'Copy the legacy draft first; this explicitly discards it and loads the current cast text.', '古い草稿は先にコピーできます。続けると古い草稿を破棄し、現在の登場人物一覧の全文を読み込みます。')}
             >
               {text('放弃旧草稿并加载投影', 'Discard draft and load projection', '古い草稿を破棄して登場人物一覧の全文を読み込む')}
+            </Button>
+          )}
+        </div>
+      )}
+
+      {!isCharacterProjection && annotationRevision && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 px-3 py-1.5 text-xs flex-shrink-0"
+          style={{
+            color: annotationRevision.status === 'error' ? 'var(--warn)' : 'var(--ink-2)',
+            backgroundColor: 'var(--surface)',
+            borderBottom: '1px solid var(--rule-strong)',
+          }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {annotationRevision.status === 'loading'
+              ? <Loader2 size={13} className="flex-shrink-0 animate-spin" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+              : annotationRevision.status === 'error'
+                ? <AlertTriangle size={13} className="flex-shrink-0" style={{ color: 'var(--warn)' }} aria-hidden="true" />
+                : <Sparkles size={13} className="flex-shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />}
+            <span className="truncate">{annotationRevisionBannerText(annotationRevision, text)}</span>
+          </div>
+          {(annotationRevision.reveal ?? annotationRevision.focusPreview) && (
+            <Button
+              variant="text"
+              size="sm"
+              onClick={annotationRevision.reveal ?? annotationRevision.focusPreview}
+            >
+              {text('回到预览', 'Back to preview', 'プレビューに戻る')}
             </Button>
           )}
         </div>

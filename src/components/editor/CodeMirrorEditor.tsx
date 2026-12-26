@@ -1,6 +1,6 @@
 import { ignoreFailure } from '../../shared/ignore-failure'
 import { useState, useRef, useEffect, useEffectEvent, useCallback, useImperativeHandle, useMemo, useLayoutEffect, type Ref } from 'react'
-import { createPortal, flushSync } from 'react-dom'
+import { createPortal } from 'react-dom'
 import CodeMirror, { ReactCodeMirrorRef, EditorView, ViewUpdate } from '@uiw/react-codemirror'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { languages } from '@codemirror/language-data'
@@ -39,6 +39,7 @@ import { livePreview, paperHeadFacet, type PaperHead } from './live-preview'
 import InlineAnnotationReview from './InlineAnnotationReview'
 import EditorAnnotationPanel from './EditorAnnotationPanel'
 import { annotationDecorationField, selectInCenter, useEditorAnnotations } from './use-editor-annotations'
+import { firstAnnotationRange, useEditorBubblePosition } from './use-editor-bubble-position'
 import { commandKeyLabel, isComposing, isTextEntry } from '../stage/shortcut-keys'
 import { FindPanelHandle } from './find-panel'
 import FindPanel from './FindPanel'
@@ -75,42 +76,18 @@ export type CodeMirrorEditorProps = {
 }
 
 export type AnnotationRevisionPhase = 'preview' | 'review'
-export type AnnotationRevision = { phase: AnnotationRevisionPhase; reveal?: () => void }
+export type AnnotationRevisionStatus = 'loading' | 'ready' | 'error'
+export type AnnotationRevision = {
+  phase: AnnotationRevisionPhase
+  status?: AnnotationRevisionStatus
+  reveal?: () => void
+  focusPreview?: () => void
+}
 
 type Label = readonly [string, string, string]
 
-function clampBubbleLeft(centerLeft: number, halfWidth: number): number {
-  if (!halfWidth) return centerLeft
-  return Math.min(Math.max(centerLeft, halfWidth + 8), window.innerWidth - halfWidth - 8)
-}
-
-function clampBubbleTop(bottom: number, height: number): number {
-  return Math.max(bottom, height + 8)
-}
-
-const FIND_GAP = 8
 const LARGE_DOC_CHAR_COUNT_THRESHOLD = 20_000
 const LARGE_DOC_CHAR_COUNT_DEBOUNCE_MS = 150
-interface BubbleObstacle { top: number; bottom: number; panelBottom: number }
-interface BubblePosition { top: number; left: number; inView: boolean; beside?: BubbleObstacle }
-
-function bubbleTopBesideFind({ top, bottom, panelBottom }: BubbleObstacle, height: number): number {
-  const above = top - 5
-  if (above - height >= panelBottom) return above
-  const highest = panelBottom + FIND_GAP + height
-  const below = Math.max(bottom + 5 + height, highest)
-  return below <= window.innerHeight - FIND_GAP ? below : Math.min(highest, window.innerHeight - FIND_GAP)
-}
-
-function visibleBubbleTop({ top, inView, beside }: BubblePosition, height: number): number {
-  if (!inView) return top
-  return beside ? bubbleTopBesideFind(beside, height) : clampBubbleTop(top, height)
-}
-
-function selectionBubbleTop(top: number, bottom: number, viewRect: DOMRect): number {
-  const anchor = top - 5
-  return anchor < viewRect.top + 45 ? Math.min(viewRect.top + 45, bottom - 10) : anchor
-}
 
 const NO_PHRASES: Record<string, string> = {}
 const FIND_PHRASES: Partial<Record<string, Record<string, string>>> = {
@@ -175,28 +152,10 @@ export default function CodeMirrorEditor({
   const lastEmittedContentRef = useRef(normalizedContent)
   const [editorContent, setEditorContent] = useState(normalizedContent)
   const {
-    annotations,
-    noteDraft,
-    setNoteDraft,
-    noteError,
-    setNoteError,
-    submitNote,
-    cancelNote,
-    removeAnnotation,
-    removeAnnotations,
-    clearAnnotations,
-    locateAnnotation,
-    applyAnnotationDecorations,
-    syncAnnotationsOnDocUpdate,
-    syncAnnotationsOnExternalContent,
-  } = useEditorAnnotations({
-    editorRef,
-    content: normalizedContent,
-    persistenceTarget,
-    uiText,
-    onAnnotationAdded,
-    onAnnotationsCleared,
-  })
+    annotations, noteDraft, setNoteDraft, noteError, setNoteError, submitNote, cancelNote,
+    removeAnnotation, removeAnnotations, clearAnnotations, locateAnnotation,
+    applyAnnotationDecorations, syncAnnotationsOnDocUpdate, syncAnnotationsOnExternalContent,
+  } = useEditorAnnotations({ editorRef, content: normalizedContent, persistenceTarget, uiText, onAnnotationAdded, onAnnotationsCleared })
   const [inlineReview, setInlineReview] = useState<{ before: string; after: string; annotations: EditorInlineAnnotation[]; sessionKey: string; filePath?: string
     client: ReturnType<typeof createEditorInlineGeneration>; candidate: { artifactId: string; textHash: string } } | null>(null)
   const hasEmittedInitialCount = useRef(false)
@@ -270,26 +229,21 @@ export default function CodeMirrorEditor({
     }
   }, [normalizedContent, scheduleCharCount, setNoteDraft, syncAnnotationsOnExternalContent])
 
-  const [bubbleOpen, setBubbleOpen] = useState(false)
-  const [bubblePos, setBubblePos] = useState<BubblePosition>({ top: 0, left: 0, inView: false })
   const [aiResult, setAiResult] = useState<string | null>(null)
   const [aiError, setAiError] = useState<string | null>(null)
   const [copyFailedFor, setCopyFailedFor] = useState<string | null>(null)
   const [activeAIAction, setActiveAIAction] = useState<EditorInlineRequest['action'] | null>(null)
   const [activeNote, setActiveNote] = useState<string | null>(null)
-  const [bubbleSize, setBubbleSize] = useState({ width: 0, height: 0 })
-  const bubbleRef = useCallback((node: HTMLDivElement | null) => {
-    if (!node) return
-    const measure = () => setBubbleSize(size => size.width === node.offsetWidth && size.height === node.offsetHeight ? size : { width: node.offsetWidth, height: node.offsetHeight })
-    measure()
-    const observer = new ResizeObserver(() => flushSync(measure))
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [])
-  const bubbleLeft = clampBubbleLeft(bubblePos.left, bubbleSize.width / 2)
-  const bubbleTop = visibleBubbleTop(bubblePos, bubbleSize.height)
   const [loadingDots, setLoadingDots] = useState('.')
-  const [selectionRange, setSelectionRange] = useState<{ from: number, to: number } | null>(null)
+  const {
+    bubbleOpen, setBubbleOpen, selectionRange, setSelectionRange, bubblePos, setBubblePos,
+    bubbleRef, bubbleLeft, bubbleTop, bubbleInSight, bubblePinned, anchorBatchRevision, revealAnchor,
+  } = useEditorBubblePosition({
+    editorRef,
+    fitContent,
+    findPanel,
+    keepVisibleWhenOffscreen: !fitContent && (aiResult !== null || aiError !== null),
+  })
   const aiRequestSequenceRef = useRef(0)
   const aiTargetRef = useRef<{
     requestSequence: number
@@ -358,12 +312,15 @@ export default function CodeMirrorEditor({
       setActiveAIAction(target.action)
       setActiveNote(target.action === 'instruct' ? target.instruction : target.action === 'batch-instruct' ? uiText(`共 ${target.annotations.length} 条批注`, `${target.annotations.length} annotations`, `注釈は全${target.annotations.length}件`) : null)
       const view = editorRef.current?.view
-      const from = Math.min(target.from, view?.state.doc.length ?? 0)
-      const to = Math.min(target.to, view?.state.doc.length ?? 0)
-      setSelectionRange({ from, to })
-      view?.dispatch({ selection: { anchor: from, head: to }, effects: EditorView.scrollIntoView(from, { y: 'center' }) })
+      const docLength = view?.state.doc.length ?? 0
+      const fallbackRange = { from: Math.min(target.from, docLength), to: Math.min(target.to, docLength) }
+      const anchor = target.action === 'batch-instruct'
+        ? (firstAnnotationRange(target.annotations, docLength) ?? fallbackRange)
+        : fallbackRange
+      setSelectionRange(anchor)
+      view?.dispatch({ selection: { anchor: anchor.from, head: anchor.to }, effects: EditorView.scrollIntoView(anchor.from, { y: 'center' }) })
       view?.focus()
-      const coords = view?.coordsAtPos(from)
+      const coords = view?.coordsAtPos(anchor.from)
       setBubblePos({ top: coords?.top ?? 150, left: coords?.left ?? 200, inView: false })
       setBubbleOpen(true)
       if (resumable) void handleResumeAI(recovery.modelId)
@@ -385,24 +342,27 @@ export default function CodeMirrorEditor({
   const previewShown = bubbleOpen && bubblePos.inView && !!aiResult && !settingsOpen
   useEffect(() => { if (previewShown) inlineRef.current?.delivered() }, [previewShown, aiResult])
   useEffect(() => { if (!settingsOpen) inlineReview?.client.delivered() }, [settingsOpen, inlineReview])
-  const bubbleInSight = bubbleOpen && bubblePos.inView
   const batchPending = activeAIAction === 'batch-instruct' && aiResult !== null && !(aiResult === '' && aiError !== null)
   const annotationRevision: AnnotationRevisionPhase | null = inlineReview ? 'review' : batchPending ? 'preview' : null
+  const annotationRevisionStatus: AnnotationRevisionStatus | undefined = inlineReview
+    ? 'ready'
+    : !batchPending ? undefined : aiError !== null ? 'error' : aiResult === '' ? 'loading' : 'ready'
   const revealPreview = useCallback(() => {
-    const view = editorRef.current?.view
     const target = aiTargetRef.current
-    if (!view || !target) return
-    const range = { from: Math.min(target.from, view.state.doc.length), to: Math.min(target.to, view.state.doc.length) }
-    setSelectionRange(range)
-    view.dispatch({ selection: { anchor: range.from }, effects: EditorView.scrollIntoView(range.from, { y: 'start' }) })
-    setBubbleOpen(true)
-  }, [])
-  const previewHidden = annotationRevision === 'preview' && !bubbleInSight
+    if (!target) return
+    revealAnchor({ from: target.from, to: target.to }, target.annotations)
+  }, [revealAnchor])
+  const previewHidden = annotationRevision === 'preview' && (!bubbleInSight || bubblePinned)
   useEffect(() => {
     if (!annotationRevision) return
-    onAnnotationRevisionChange?.({ phase: annotationRevision, ...(previewHidden ? { reveal: revealPreview } : {}) })
+    onAnnotationRevisionChange?.({
+      phase: annotationRevision,
+      status: annotationRevisionStatus,
+      ...(previewHidden ? { reveal: revealPreview } : {}),
+      ...(annotationRevision === 'preview' ? { focusPreview: revealPreview } : {}),
+    })
     return () => onAnnotationRevisionChange?.(null)
-  }, [onAnnotationRevisionChange, annotationRevision, previewHidden, revealPreview])
+  }, [onAnnotationRevisionChange, annotationRevision, annotationRevisionStatus, previewHidden, revealPreview])
 
   useEffect(() => () => {
     inlineRef.current?.detach()
@@ -444,113 +404,31 @@ export default function CodeMirrorEditor({
         }
       }
     }
-  }, [applyAnnotationDecorations, onChange, scheduleCharCount, aiResult, setNoteDraft, syncAnnotationsOnDocUpdate])
-
-  useEffect(() => {
-    if (!bubbleOpen || !selectionRange || !editorRef.current?.view) return;
-
-    const view = editorRef.current.view;
-    const scrollDOM = fitContent ? scrollParentOf(view.dom) ?? view.scrollDOM : view.scrollDOM;
-
-    let rafId: number;
-
-    const besideFind = (top: number, bottom: number) => findPanel ? { top, bottom, panelBottom: findPanel.dom.getBoundingClientRect().bottom } : undefined
-
-    const updatePosition = () => {
-      const sel = window.getSelection()
-      if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
-        const start = view.coordsAtPos(selectionRange.from)
-        if (!start) {
-          setBubbleOpen(false)
-          return
-        }
-        const viewRect = scrollDOM.getBoundingClientRect()
-        const bottom = view.coordsAtPos(selectionRange.to, -1)?.bottom ?? Infinity
-        const inView = bottom >= viewRect.top && start.top <= viewRect.bottom
-        setBubblePos({ top: inView ? selectionBubbleTop(start.top, bottom, viewRect) : start.top, left: start.left, inView, beside: besideFind(start.top, bottom) })
-        return
-      }
-
-      const range = sel.getRangeAt(0)
-      const rect = range.getBoundingClientRect()
-      const viewRect = scrollDOM.getBoundingClientRect()
-
-      if (rect.bottom < viewRect.top || rect.top > viewRect.bottom || rect.width === 0) {
-        setBubbleOpen(false)
-        return
-      }
-
-      setBubblePos({ top: selectionBubbleTop(rect.top, rect.bottom, viewRect), left: rect.left + rect.width / 2, inView: true, beside: besideFind(rect.top, rect.bottom) })
-    }
-
-    const onScrollOrResize = () => {
-      if (rafId) cancelAnimationFrame(rafId)
-      rafId = requestAnimationFrame(updatePosition)
-    }
-
-    scrollDOM.addEventListener('scroll', onScrollOrResize, { passive: true })
-    window.addEventListener('resize', onScrollOrResize, { passive: true })
-
-    rafId = requestAnimationFrame(updatePosition)
-
-    return () => {
-      scrollDOM.removeEventListener('scroll', onScrollOrResize)
-      window.removeEventListener('resize', onScrollOrResize)
-      if (rafId) cancelAnimationFrame(rafId)
-    }
-  }, [bubbleOpen, selectionRange, fitContent, findPanel])
+  }, [applyAnnotationDecorations, onChange, scheduleCharCount, aiResult, setBubbleOpen, setSelectionRange, setNoteDraft, syncAnnotationsOnDocUpdate])
 
   const cmTheme = useMemo(() => EditorView.theme({
-    "&": {
-      height: "100%",
-      fontSize: mode === 'prose' ? "16px" : "14px",
-      backgroundColor: "transparent",
-      fontFamily: (mode === 'prose' || mode === 'document') ? "var(--font-writing)" : "inherit"
-    },
-    ".cm-scroller": {
-      overflow: "auto",
-      paddingBottom: "100px",
-      cursor: "text",
-      fontFamily: (mode === 'prose' || mode === 'document') ? "var(--font-writing)" : "inherit"
-    },
-    ".cm-content": {
-      width: "100%",
-      maxWidth: "800px",
-      margin: "0 auto",
-      padding: "40px",
-      lineHeight: "1.8",
-      color: "var(--ink)",
-      cursor: "text",
-    },
-    "&.cm-focused": { outline: "none" },
-    ".cm-cursor": { borderLeftColor: "var(--accent)", borderLeftWidth: "2px" },
-    ".cm-activeLine": { backgroundColor: "transparent" },
-    ".cm-selectionBackground": { backgroundColor: "var(--accent-soft) !important" },
-    "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, &.cm-focused .cm-selectionBackground": { backgroundColor: "var(--accent-track) !important" },
-    "::selection": { backgroundColor: "var(--accent-track)" },
-    ".cm-editor-annotation": { backgroundColor: "var(--sunken)", borderBottom: "2px solid var(--accent)" },
-    ".cm-line": { padding: "0" },
-    ".cm-placeholder": { color: "var(--ink-3)" },
-    ".cm-lp-paperhead": {
-      padding: "8px 0 28px",
-      textAlign: "center",
-      color: "var(--ink)",
-      fontFamily: "var(--font-writing)",
-    },
-    ".cm-lp-paperhead h2": { margin: "0", fontSize: "1.65em", fontWeight: "600" },
-    ".cm-lp-paperhead-sub": { marginTop: "6px", fontSize: "0.8em", color: "var(--ink-3)" },
-    ".cm-lp-h": { fontWeight: "600", lineHeight: "1.5" },
-    ".cm-lp-h1": { fontSize: "1.5em" },
-    ".cm-lp-h2": { fontSize: "1.3em" },
-    ".cm-lp-h3": { fontSize: "1.15em" },
-    ".cm-lp-strong": { fontWeight: "700" },
-    ".cm-lp-em": { fontStyle: "italic" },
-    ".cm-lp-dropcap-char": {
-      color: "var(--accent)",
-      fontSize: "2.4em",
-      fontWeight: "600",
-      lineHeight: "0.8",
-    },
+    '&': { height: '100%', fontSize: mode === 'prose' ? '16px' : '14px', backgroundColor: 'transparent', fontFamily: (mode === 'prose' || mode === 'document') ? 'var(--font-writing)' : 'inherit' },
+    '.cm-scroller': { overflow: 'auto', paddingBottom: '100px', cursor: 'text', fontFamily: (mode === 'prose' || mode === 'document') ? 'var(--font-writing)' : 'inherit' },
+    '.cm-content': { width: '100%', maxWidth: '800px', margin: '0 auto', padding: '40px', lineHeight: '1.8', color: 'var(--ink)', cursor: 'text' },
+    '&.cm-focused': { outline: 'none' },
+    '.cm-cursor': { borderLeftColor: 'var(--accent)', borderLeftWidth: '2px' },
+    '.cm-activeLine': { backgroundColor: 'transparent' },
+    '.cm-selectionBackground': { backgroundColor: 'var(--accent-soft) !important' },
+    '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, &.cm-focused .cm-selectionBackground': { backgroundColor: 'var(--accent-track) !important' },
+    '::selection': { backgroundColor: 'var(--accent-track)' },
+    '.cm-editor-annotation': { backgroundColor: 'var(--sunken)', borderBottom: '2px solid var(--accent)' },
+    '.cm-line': { padding: '0' },
+    '.cm-placeholder': { color: 'var(--ink-3)' },
+    '.cm-lp-paperhead': { padding: '8px 0 28px', textAlign: 'center', color: 'var(--ink)', fontFamily: 'var(--font-writing)' },
+    '.cm-lp-paperhead h2': { margin: '0', fontSize: '1.65em', fontWeight: '600' },
+    '.cm-lp-paperhead-sub': { marginTop: '6px', fontSize: '0.8em', color: 'var(--ink-3)' },
+    '.cm-lp-h': { fontWeight: '600', lineHeight: '1.5' },
+    '.cm-lp-h1': { fontSize: '1.5em' },
+    '.cm-lp-h2': { fontSize: '1.3em' },
+    '.cm-lp-h3': { fontSize: '1.15em' },
+    '.cm-lp-strong': { fontWeight: '700' },
+    '.cm-lp-em': { fontStyle: 'italic' },
+    '.cm-lp-dropcap-char': { color: 'var(--accent)', fontSize: '2.4em', fontWeight: '600', lineHeight: '0.8' },
   }), [mode])
 
   const paperHeadTitle = paperHead?.title ?? null
@@ -755,13 +633,10 @@ export default function CodeMirrorEditor({
   }), [setNoteDraft])
 
   const handleBatchRevision = () => {
-    const view = editorRef.current?.view
     const current = annotations.map(annotation => ({ ...annotation }))
-    if (!view || current.length === 0) return
-    const range = { from: 0, to: view.state.doc.length }
-    setSelectionRange(range)
-    setBubbleOpen(true)
-    void handleAIAction({ action: 'batch-instruct', annotations: current }, range)
+    const targetRange = anchorBatchRevision(current)
+    if (!targetRange) return
+    void handleAIAction({ action: 'batch-instruct', annotations: current }, targetRange)
   }
 
   const handleRejectAI = () => {
@@ -776,16 +651,9 @@ export default function CodeMirrorEditor({
   }
 
   const cmBasicSetup = useMemo(() => ({
-    lineNumbers: false,
-    foldGutter: false,
-    dropCursor: false,
-    allowMultipleSelections: false,
-    indentOnInput: false,
-    highlightActiveLine: false,
-    highlightActiveLineGutter: false,
-    searchKeymap: true,
-    autocompletion: mode !== 'prose',
-    completionKeymap: mode !== 'prose',
+    lineNumbers: false, foldGutter: false, dropCursor: false, allowMultipleSelections: false,
+    indentOnInput: false, highlightActiveLine: false, highlightActiveLineGutter: false,
+    searchKeymap: true, autocompletion: mode !== 'prose', completionKeymap: mode !== 'prose',
   }), [mode])
 
   const annotationPanel = editable && !annotationRevision && !(aiResult !== null && bubbleInSight) && annotations.length > 0 ? (
@@ -871,6 +739,7 @@ export default function CodeMirrorEditor({
           className="paper-ink cm-selbar"
           data-theme={inkThemeName}
           data-preview={aiResult !== null || undefined}
+          data-pinned={bubblePinned || undefined}
           style={{ top: bubbleTop, left: bubbleLeft }}
           onMouseDown={(e) => { if (!(e.target instanceof HTMLTextAreaElement)) e.preventDefault() }}
         >
@@ -981,12 +850,4 @@ export default function CodeMirrorEditor({
       {annotationPanel && annotationSlot !== null && (annotationSlot ? createPortal(annotationPanel, annotationSlot) : annotationPanel)}
     </div>
   )
-}
-
-function scrollParentOf(element: HTMLElement): HTMLElement | null {
-  for (let node = element.parentElement; node; node = node.parentElement) {
-    const overflow = getComputedStyle(node).overflowY
-    if (overflow === 'auto' || overflow === 'scroll') return node
-  }
-  return null
 }
