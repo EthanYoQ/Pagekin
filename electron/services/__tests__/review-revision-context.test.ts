@@ -610,4 +610,23 @@ describe('审修上下文角色别名加载与蓝图空出场保护', () => {
     const captured = f.capture()
     expect(captured.characterStates).toBe('（暂无）')
   })
+
+  it('存在本章蓝图且角色未被点名或提及，但其备注含本章必现标记时仍保留该必现目标并排除 never 角色', () => {
+    const f = fixture()
+    f.db.prepare('INSERT INTO characters(character_id,name,role,context_inclusion,notes,cs_updated_at_chapter,cs_location,cs_provenance) VALUES(?,?,?,?,?,1,?,?)')
+      .run('lin', '林岚', 'protagonist', 'on_mention', '【第2章必现】林岚看见铜钥匙', '北塔', JSON.stringify({ location: { kind: 'author', chapterNumber: 1 } }))
+    f.db.prepare('INSERT INTO characters(character_id,name,role,context_inclusion,notes) VALUES(?,?,?,?,?)')
+      .run('future', '顾城', 'supporting', 'on_mention', '【第3章必现】顾城登船')
+    f.db.prepare('INSERT INTO characters(character_id,name,role,context_inclusion,notes) VALUES(?,?,?,?,?)')
+      .run('excluded', '路人', 'minor', 'never', '【第2章必现】路人甲出场')
+    insertContinuityBaseline(f.db)
+    f.db.prepare('INSERT INTO blueprints(chapter_number,title,characters,key_events) VALUES(2,?,?,?)')
+      .run('空镜', '[]', '海面起雾')
+
+    const captured = f.capture()
+    expect(captured.frozenGoals.items.map(item => item.text)).toEqual(['海面起雾', '林岚看见铜钥匙'])
+    expect(captured.characterStates).toContain('林岚')
+    expect(captured.characterStates).not.toContain('顾城')
+    expect(captured.characterStates).not.toContain('路人')
+  })
 })

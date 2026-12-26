@@ -230,44 +230,53 @@ export function normalizeAuthorRosterEntry(value: unknown): CharacterRosterEntry
   return normalizeEntry({ ...value, relationships: [] }, true)
 }
 
-function canonicalEntryCore(
+function canonicalEntryWithRelationships(
   entry: CharacterRosterEntry,
+  relationships: CharacterRosterRelationship[],
   includeAliases: boolean,
-): Omit<CharacterRosterEntry, 'relationships'> {
-  const { aliases: rawAliases, contextInclusion: rawInclusion, relationships: _relationships, ...rest } = entry
-  void _relationships
-  const aliases = includeAliases && rawAliases?.length ? [...rawAliases].sort(compareText) : undefined
-  const contextInclusion = storedCharacterContextInclusion(rawInclusion)
-  return {
-    ...rest,
-    ...(aliases ? { aliases } : {}),
-    ...(contextInclusion ? { contextInclusion } : {}),
+): CharacterRosterEntry {
+  const canonical: CharacterRosterEntry = {
+    ...entry,
+    relationships,
   }
+  const aliases = includeAliases && entry.aliases?.length
+    ? [...entry.aliases].sort(compareText)
+    : undefined
+  if (aliases) canonical.aliases = aliases
+  else delete canonical.aliases
+
+  const contextInclusion = storedCharacterContextInclusion(entry.contextInclusion)
+  if (contextInclusion) canonical.contextInclusion = contextInclusion
+  else delete canonical.contextInclusion
+
+  return canonical
 }
 
 function canonicalEntries(entries: CharacterRosterEntry[]): CharacterRosterEntry[] {
   return [...entries]
-    .map(entry => ({
-      ...canonicalEntryCore(entry, false),
-      relationships: [...entry.relationships].sort((left, right) => (
+    .map(entry => canonicalEntryWithRelationships(
+      entry,
+      [...entry.relationships].sort((left, right) => (
         compareText(left.target, right.target) || compareText(left.relation, right.relation)
       )),
-    }))
+      false,
+    ))
     .sort((left, right) => compareText(left.name, right.name))
 }
 
 function canonicalIdentityEntries(entries: CharacterRosterEntry[]): CharacterRosterEntry[] {
   return [...entries]
-    .map(entry => ({
-      ...canonicalEntryCore(entry, true),
-      relationships: [...entry.relationships]
+    .map(entry => canonicalEntryWithRelationships(
+      entry,
+      [...entry.relationships]
         .map(relationship => ({ ...relationship }))
         .sort((left, right) => (
           compareText(left.targetCharacterId ?? '', right.targetCharacterId ?? '')
           || compareText(left.target, right.target)
           || compareText(left.relation, right.relation)
         )),
-    }))
+      true,
+    ))
     .sort((left, right) => (
       compareText(left.characterId ?? '', right.characterId ?? '')
       || compareText(left.name, right.name)

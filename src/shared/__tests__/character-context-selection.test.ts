@@ -65,4 +65,37 @@ describe('selectActiveCast (E01 出场带入策略与按名/别名自动带入)'
 
     expect(result.map(item => item.characterId)).toEqual(['c-old', 'c-alice'])
   })
+
+  it('忽略已退役次级别名，避免与另一角色主名重名时互相抵消或误选旧角色，但保留改名前历史主名', () => {
+    const entries: SelectableCharacter[] = [
+      { characterId: 'c-a', name: '林舟', contextInclusion: 'on_mention' },
+      { characterId: 'c-b', name: '青霜', contextInclusion: 'on_mention' },
+    ]
+    const historicalAliases = [
+      { characterId: 'c-a', name: '青霜', sourceKey: 'alias:author', validThrough: 2 },
+      { characterId: 'c-a', name: '旧外号', sourceKey: 'alias:import', validThrough: 2 },
+      { characterId: 'c-a', name: '林小舟', sourceKey: 'seed', validThrough: 1 },
+    ]
+
+    const resolvedPrimary = selectActiveCast({
+      entries,
+      explicitNames: ['青霜'],
+      historicalAliases,
+    })
+    expect(resolvedPrimary.map(item => item.characterId)).toEqual(['c-b'])
+
+    const retiredOnly = selectActiveCast({
+      entries,
+      explicitNames: ['旧外号'],
+      historicalAliases,
+    })
+    expect(retiredOnly).toEqual([])
+
+    const formerPrimary = selectActiveCast({
+      entries,
+      explicitNames: ['林小舟'],
+      historicalAliases,
+    })
+    expect(formerPrimary.map(item => item.characterId)).toEqual(['c-a'])
+  })
 })

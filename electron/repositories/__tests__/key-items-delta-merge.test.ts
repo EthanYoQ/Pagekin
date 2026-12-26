@@ -381,6 +381,201 @@ describe('keyItems 确定性增量合并与幂等重算', () => {
     expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('青霜剑、铜钥匙')
   })
 
+  it('同章多条未解析提案同批或分次归入同一角色时，累加保留全部 keyItemsDelta 且后续重放不丢失', () => {
+    const { db, lin, finalize } = setupBook()
+    const ch2 = '黑衣人拾起青霜剑，随后又从暗格取出铜钥匙。'
+    finalize(2, 2, ch2)
+    const ctx2 = SummaryRepository.readFinalizedCharacterContext(2, scope, db)
+    const parsed = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [
+        {
+          name: '黑衣人',
+          currentState: { recentEvents: '拾起青霜剑' },
+          keyItemsDelta: [{ op: 'acquire', item: '青霜剑' }],
+          evidence: { text: ch2 },
+        },
+        {
+          name: '暗格访客',
+          currentState: { recentEvents: '取出铜钥匙' },
+          keyItemsDelta: [{ op: 'acquire', item: '铜钥匙' }],
+          evidence: { text: ch2 },
+        },
+      ],
+    }), ctx2)
+    expect(parsed.unresolved).toHaveLength(2)
+
+    const items = parsed.unresolved.map(entry => ({
+      selectionKey: entry.selectionKey,
+      sourceId: ctx2.source.finalizationId,
+      fields: { name: entry.displayName },
+      relationships: [],
+      resolution: { status: 'unresolved' as const, candidateIds: entry.candidateIds },
+      rawValue: {
+        ...((entry.rawValue as Record<string, unknown>) ?? {}),
+        evidence: entry.evidence,
+      },
+    }))
+
+    db.transaction(() => {
+      applyFinalizedProposalCharacterStates(db, {
+        projectId: scope.projectId,
+        operationId: 'approve-same-batch-two-deltas',
+        context: ctx2,
+        items,
+        selections: [
+          { selectionKey: 'update:0', action: 'map', characterId: lin },
+          { selectionKey: 'update:1', action: 'map', characterId: lin },
+        ],
+        created: [],
+      })
+    })()
+
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('青霜剑、铜钥匙')
+
+    const ch3 = '渡口客先收下铁盾，随后再添一块火折子。'
+    finalize(3, 3, ch3)
+    const ctx3 = SummaryRepository.readFinalizedCharacterContext(3, scope, db)
+    const parsed3 = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [
+        {
+          name: '渡口客甲',
+          currentState: { recentEvents: '收下铁盾' },
+          keyItemsDelta: [{ op: 'acquire', item: '铁盾' }],
+          evidence: { text: ch3 },
+        },
+        {
+          name: '渡口客乙',
+          currentState: { recentEvents: '添置火折子' },
+          keyItemsDelta: [{ op: 'acquire', item: '火折子' }],
+          evidence: { text: ch3 },
+        },
+      ],
+    }), ctx3)
+    const items3 = parsed3.unresolved.map(entry => ({
+      selectionKey: entry.selectionKey,
+      sourceId: ctx3.source.finalizationId,
+      fields: { name: entry.displayName },
+      relationships: [],
+      resolution: { status: 'unresolved' as const, candidateIds: entry.candidateIds },
+      rawValue: {
+        ...((entry.rawValue as Record<string, unknown>) ?? {}),
+        evidence: entry.evidence,
+      },
+    }))
+
+    db.transaction(() => {
+      applyFinalizedProposalCharacterStates(db, {
+        projectId: scope.projectId,
+        operationId: 'approve-seq-first',
+        context: ctx3,
+        items: items3,
+        selections: [
+          { selectionKey: 'update:0', action: 'map', characterId: lin },
+          { selectionKey: 'update:1', action: 'keep-unresolved' },
+        ],
+        created: [],
+      })
+    })()
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('青霜剑、铜钥匙、铁盾')
+
+    db.transaction(() => {
+      applyFinalizedProposalCharacterStates(db, {
+        projectId: scope.projectId,
+        operationId: 'approve-seq-second',
+        context: ctx3,
+        items: items3,
+        selections: [
+          { selectionKey: 'update:1', action: 'map', characterId: lin },
+        ],
+        created: [],
+      })
+    })()
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('青霜剑、铜钥匙、铁盾、火折子')
+
+    const ch1 = '林舟在开篇带上了旧罗盘。'
+    finalize(1, 1, ch1)
+    const ctx1 = SummaryRepository.readFinalizedCharacterContext(1, scope, db)
+    SummaryRepository.commitFinalizedCharacterStates(ctx1, parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: '带上旧罗盘' },
+        keyItemsDelta: [{ op: 'acquire', item: '旧罗盘' }],
+        evidence: { text: ch1 },
+      }],
+    }), ctx1), db)
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('旧罗盘、青霜剑、铜钥匙、铁盾、火折子')
+  })
+
+  it('迟到低章 later-source-owns + keyItemsDelta 连续重试 3 次保持幂等，不插重复事件且不抛 UNIQUE constraint failed', () => {
+    const replayChanged = setupBook()
+    const ch1 = '林舟在船舱捡起青霜剑。'
+    const ch2 = '林舟在渡口拿到铜钥匙。'
+    replayChanged.finalize(1, 1, ch1)
+    replayChanged.finalize(2, 2, ch2)
+    const ctx1Changed = SummaryRepository.readFinalizedCharacterContext(1, scope, replayChanged.db)
+    const ctx2Changed = SummaryRepository.readFinalizedCharacterContext(2, scope, replayChanged.db)
+    SummaryRepository.commitFinalizedCharacterStates(ctx2Changed, parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: replayChanged.lin,
+        currentState: { recentEvents: '拿到铜钥匙' },
+        keyItemsDelta: [{ op: 'acquire', item: '铜钥匙' }],
+        evidence: { text: ch2 },
+      }],
+    }), ctx2Changed), replayChanged.db)
+
+    const res1Changed = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: replayChanged.lin,
+        currentState: { recentEvents: '捡起青霜剑' },
+        keyItemsDelta: [{ op: 'acquire', item: '青霜剑' }],
+        evidence: { text: ch1 },
+      }],
+    }), ctx1Changed)
+    const r1 = SummaryRepository.commitFinalizedCharacterStates(ctx1Changed, res1Changed, replayChanged.db)
+    const countAfterFirst = readCharacterContinuityNodes(replayChanged.db, [replayChanged.lin]).filter(node => node.aspect === 'keyItems').length
+    const r2 = SummaryRepository.commitFinalizedCharacterStates(ctx1Changed, res1Changed, replayChanged.db)
+    const r3 = SummaryRepository.commitFinalizedCharacterStates(ctx1Changed, res1Changed, replayChanged.db)
+    const countAfterThird = readCharacterContinuityNodes(replayChanged.db, [replayChanged.lin]).filter(node => node.aspect === 'keyItems').length
+
+    expect(r1.applied).toBe(1)
+    expect(r2.applied).toBe(0)
+    expect(r3.applied).toBe(0)
+    expect(countAfterThird).toBe(countAfterFirst)
+    expect(replayChanged.db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(replayChanged.lin)).toBe('青霜剑、铜钥匙')
+
+    const replayUnchanged = setupBook()
+    replayUnchanged.finalize(1, 1, ch1)
+    replayUnchanged.finalize(2, 2, ch2)
+    const ctx1Unchanged = SummaryRepository.readFinalizedCharacterContext(1, scope, replayUnchanged.db)
+    const ctx2Unchanged = SummaryRepository.readFinalizedCharacterContext(2, scope, replayUnchanged.db)
+    SummaryRepository.commitFinalizedCharacterStates(ctx2Unchanged, parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: replayUnchanged.lin,
+        currentState: { keyItems: '青霜剑、铜钥匙', recentEvents: '整理行囊' },
+        evidence: { text: ch2 },
+      }],
+    }), ctx2Unchanged), replayUnchanged.db)
+
+    const res1Unchanged = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: replayUnchanged.lin,
+        currentState: { recentEvents: '捡起青霜剑' },
+        keyItemsDelta: [{ op: 'acquire', item: '青霜剑' }],
+        evidence: { text: ch1 },
+      }],
+    }), ctx1Unchanged)
+    const u1 = SummaryRepository.commitFinalizedCharacterStates(ctx1Unchanged, res1Unchanged, replayUnchanged.db)
+    const unchangedCountAfterFirst = readCharacterContinuityNodes(replayUnchanged.db, [replayUnchanged.lin]).filter(node => node.aspect === 'keyItems').length
+    const u2 = SummaryRepository.commitFinalizedCharacterStates(ctx1Unchanged, res1Unchanged, replayUnchanged.db)
+    const u3 = SummaryRepository.commitFinalizedCharacterStates(ctx1Unchanged, res1Unchanged, replayUnchanged.db)
+    const unchangedCountAfterThird = readCharacterContinuityNodes(replayUnchanged.db, [replayUnchanged.lin]).filter(node => node.aspect === 'keyItems').length
+
+    expect(u1.applied).toBe(1)
+    expect(u2.applied).toBe(0)
+    expect(u3.applied).toBe(0)
+    expect(unchangedCountAfterThird).toBe(unchangedCountAfterFirst)
+  })
+
   it('作者修改次级别名大小写及将主名改为已有别名大小写变体都能成功保存且无残留冲突行', () => {
     const { db, lin } = setupBook()
     let read = CharacterRosterRepository.read(db)

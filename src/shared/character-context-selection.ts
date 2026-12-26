@@ -25,11 +25,18 @@ export interface BlueprintMentionFields {
   userGuidance?: string | null
 }
 
+export interface SelectActiveCastHistoricalAlias {
+  characterId: string
+  name: string
+  sourceKey?: string
+  validThrough?: number | null
+}
+
 export interface SelectActiveCastInput<T extends SelectableCharacter> {
   entries: readonly T[]
   explicitNames: readonly string[]
   mentionTexts?: readonly string[]
-  historicalAliases?: ReadonlyArray<{ characterId: string; name: string }>
+  historicalAliases?: readonly SelectActiveCastHistoricalAlias[]
   maxAutoMentioned?: number
 }
 
@@ -78,6 +85,15 @@ function matchesMention(corpus: string, corpusLower: string, rawTerm: string): b
   return corpus.includes(term)
 }
 
+function isRetiredSecondaryAlias(alias: SelectActiveCastHistoricalAlias): boolean {
+  return (
+    alias.validThrough !== undefined
+    && alias.validThrough !== null
+    && typeof alias.sourceKey === 'string'
+    && alias.sourceKey.startsWith('alias:')
+  )
+}
+
 export function selectActiveCast<T extends SelectableCharacter>(input: SelectActiveCastInput<T>): T[] {
   const maxAuto = input.maxAutoMentioned ?? MAX_AUTO_MENTIONED_CHARACTERS
   const selected = new Set<T>()
@@ -85,6 +101,7 @@ export function selectActiveCast<T extends SelectableCharacter>(input: SelectAct
   const aliasesByEntry = new Map<T, string[]>(
     input.entries.map(entry => [entry, normalizeCharacterAliases(entry.aliases, entry.name) ?? []]),
   )
+  const activeHistoricalAliases = (input.historicalAliases ?? []).filter(alias => !isRetiredSecondaryAlias(alias))
 
   const relevantNames = new Set(
     input.explicitNames
@@ -99,7 +116,7 @@ export function selectActiveCast<T extends SelectableCharacter>(input: SelectAct
       if ((aliasesByEntry.get(card) ?? []).includes(name)) return true
       return Boolean(
         card.characterId
-        && input.historicalAliases?.some(alias => alias.name === name && alias.characterId === card.characterId),
+        && activeHistoricalAliases.some(alias => alias.name === name && alias.characterId === card.characterId),
       )
     })
     const candidates = aliased.length === 0 ? named : named.length === 0 && aliased.length === 1 ? aliased : []

@@ -187,9 +187,18 @@ export function captureReviewRevisionContext(db: Database.Database, request: Pre
           historicalAliases,
         })
       : []
+    const eligibleActiveCards = allActiveCards.filter(card => card.contextInclusion !== 'never')
+    const selectedCardIds = new Set(selectedCards.map(card => card.characterId))
+    const hasCurrentChapterHardGoal = (notes: string): boolean =>
+      freezeChapterGoals(source.chapterNumber, '', [notes]).items.length > 0
     const authorCards = currentBlueprint
-      ? selectedCards
-      : allActiveCards.filter(card => card.contextInclusion !== 'never')
+      ? [
+          ...selectedCards,
+          ...eligibleActiveCards.filter(card =>
+            !selectedCardIds.has(card.characterId) && hasCurrentChapterHardGoal(card.notes),
+          ),
+        ]
+      : eligibleActiveCards
     const authorStates = new Map(latestNodesBefore(readCharacterStateNodes(db, authorCards.map(card => card.characterId!)), source.chapterNumber).states
       .filter(node => node.provenance.kind === 'author' || node.provenance.kind === 'adopted' || (node.provenance.kind === 'legacy' && node.provenance.authorChapter !== undefined))
       .map(node => [JSON.stringify([node.subjectId, node.aspect]), node]))

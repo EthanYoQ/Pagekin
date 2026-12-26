@@ -5,7 +5,7 @@ import { extractFinalizedProposalStateForApproval, extractImportProposalCurrentS
 import { CHARACTER_STATE_TEXT_FIELDS, type CharacterStateTextField } from '../../src/shared/character-roster'
 import { latestNodesBefore, type CharacterStateNode } from '../../src/shared/character-continuity'
 import type { DerivedSourceOrder } from '../../src/shared/character-identity'
-import type { CharacterKeyItemDelta } from '../../src/shared/character-key-items-merge'
+import { applyKeyItemsDelta, type CharacterKeyItemDelta } from '../../src/shared/character-key-items-merge'
 import type { FinalizedCharacterContext, FinalizedCharacterEvidence, FinalizedCharacterStateCandidate } from '../../src/shared/finalized-continuity'
 import { currentCharacterProjection } from '../services/current-character-projection'
 import {
@@ -32,6 +32,7 @@ import {
   parseStoredCharacterStateProvenance,
   readFinalizedProposalNotesStatus,
   readFrozenCharacterSnapshot,
+  sameSource,
   stateSnapshot,
 } from './finalized-character-state-helpers'
 import { SummaryRepository } from './summary-repository'
@@ -244,6 +245,7 @@ export function applyFinalizedProposalCharacterStates(
     const extracted = extractFinalizedProposalStateForApproval(item.rawValue, content)
     if (!extracted) continue
     const patch = patchesByCharacter.get(characterId) ?? {}
+    const previousKeyItemsDelta = patch.keyItems?.keyItemsDelta
     for (const field of CHARACTER_STATE_TEXT_FIELDS) {
       if (!Object.hasOwn(extracted.currentState, field)) continue
       patch[field] = { value: extracted.currentState[field]!, evidence: extracted.evidence }
@@ -251,7 +253,7 @@ export function applyFinalizedProposalCharacterStates(
     if (extracted.keyItemsDelta?.length) {
       patch.keyItems = {
         ...(patch.keyItems?.value !== undefined ? { value: patch.keyItems.value } : {}),
-        keyItemsDelta: extracted.keyItemsDelta,
+        keyItemsDelta: [...(previousKeyItemsDelta ?? []), ...extracted.keyItemsDelta],
         evidence: extracted.evidence,
       }
     }
@@ -283,16 +285,37 @@ export function applyFinalizedProposalCharacterStates(
     for (const field of CHARACTER_STATE_TEXT_FIELDS) {
       if (!Object.hasOwn(fields, field)) continue
       const entry = fields[field]!
-      const keyItemsDelta = field === 'keyItems' ? entry.keyItemsDelta : undefined
-      const hasDelta = Boolean(keyItemsDelta?.length)
+      const incomingKeyItemsDelta = field === 'keyItems' ? entry.keyItemsDelta : undefined
+      const hasIncomingDelta = Boolean(incomingKeyItemsDelta?.length)
       const actual = stateSnapshot(characterRow, field, { projectId, epoch })
-      const resolvedValue = resolveKeyItemsUpdateValue({
-        nodes,
-        chapterNumber: source.chapterNumber,
-        actual,
-        explicitValue: entry.value,
-        keyItemsDelta,
-      })
+      const sameFinalizationKeyItemsNode = field === 'keyItems' && hasIncomingDelta
+        ? nodes
+          .filter(node =>
+            node.aspect === 'keyItems'
+            && node.effectiveChapter === source.chapterNumber
+            && (
+              (node.provenance.kind === 'derived' && node.provenance.source.finalizationId === source.finalizationId)
+              || (node.provenance.kind === 'adopted' && node.provenance.source?.finalizationId === source.finalizationId)
+            ),
+          )
+          .sort((left, right) => left.seq - right.seq)
+          .at(-1)
+        : undefined
+      const keyItemsDelta = sameFinalizationKeyItemsNode?.keyItemsDelta?.length && incomingKeyItemsDelta?.length
+        ? [...sameFinalizationKeyItemsNode.keyItemsDelta, ...incomingKeyItemsDelta]
+        : incomingKeyItemsDelta
+      const hasDelta = Boolean(keyItemsDelta?.length)
+      const resolvedValue = sameFinalizationKeyItemsNode && incomingKeyItemsDelta?.length
+        ? applyKeyItemsDelta(sameFinalizationKeyItemsNode.value, incomingKeyItemsDelta)
+        : field === 'keyItems' && incomingKeyItemsDelta?.length && actual.provenance.kind === 'derived' && sameSource(actual.provenance.source, source)
+          ? applyKeyItemsDelta(actual.value, incomingKeyItemsDelta)
+          : resolveKeyItemsUpdateValue({
+              nodes,
+              chapterNumber: source.chapterNumber,
+              actual,
+              explicitValue: entry.value,
+              keyItemsDelta,
+            })
       const allowEmptyValue = deltaAllowsEmptyKeyItems(keyItemsDelta)
       const outcome = evaluateFinalizedFieldPatch(db, {
         displayName: characterName,

@@ -17,6 +17,7 @@ interface InventoryItem {
   item: string
   detail?: string
   key: string
+  rawKey: string
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -52,7 +53,25 @@ function splitTopLevelItems(raw: string): string[] {
   const parts: string[] = []
   let current = ''
   let depth = 0
+  let inQuotes = false
+  let escaped = false
   for (const char of raw) {
+    if (inQuotes) {
+      current += char
+      if (escaped) {
+        escaped = false
+      } else if (char === '\\') {
+        escaped = true
+      } else if (char === '"') {
+        inQuotes = false
+      }
+      continue
+    }
+    if (char === '"' && current.trim() === '') {
+      inQuotes = true
+      current += char
+      continue
+    }
     if (char === '（' || char === '(' || char === '【' || char === '[') {
       depth += 1
       current += char
@@ -80,17 +99,62 @@ function normalizeItemKey(item: string): string {
   return item.trim().replace(/\s+/gu, ' ').toLocaleLowerCase('en-US')
 }
 
+function hasUnbalancedDelimiters(value: string): boolean {
+  let depth = 0
+  for (const char of value) {
+    if (char === '（' || char === '(' || char === '【' || char === '[') depth += 1
+    else if (char === '）' || char === ')' || char === '】' || char === ']') {
+      depth -= 1
+      if (depth < 0) return true
+    }
+  }
+  return depth !== 0
+}
+
+function needsQuoting(item: string): boolean {
+  return /[、，,;；\r\n"]/u.test(item) || /[。]$/u.test(item) || hasUnbalancedDelimiters(item)
+}
+
+function quoteItemName(item: string): string {
+  return `"${item.replace(/\\/gu, '\\\\').replace(/"/gu, '\\"')}"`
+}
+
+function unquoteItemName(quoted: string): string {
+  return quoted.replace(/\\(["\\])/gu, '$1')
+}
+
 function parseInventoryEntry(token: string): InventoryItem | null {
-  const cleaned = token.trim().replace(/[。；;]+$/u, '').trim()
+  const trimmed = token.trim()
+  if (!trimmed) return null
+  const quotedMatch = /^"((?:\\.|[^"\\])*)"(?:\s*[（(]([^）)]+)[）)])?[。；;]*$/u.exec(trimmed)
+  if (quotedMatch) {
+    const item = unquoteItemName(quotedMatch[1]!).trim()
+    if (!item || EMPTY_PLACEHOLDERS.has(item.toLocaleLowerCase('en-US'))) return null
+    const detail = quotedMatch[2]?.trim() || undefined
+    const key = normalizeItemKey(item)
+    return {
+      item,
+      ...(detail ? { detail } : {}),
+      key,
+      rawKey: detail ? normalizeItemKey(`${item} (${detail})`) : key,
+    }
+  }
+  const cleaned = trimmed.replace(/[。；;]+$/u, '').trim()
   if (!cleaned || EMPTY_PLACEHOLDERS.has(cleaned.toLocaleLowerCase('en-US'))) return null
   const match = /^(.+?)\s*[（(]([^）)]+)[）)]$/u.exec(cleaned)
   if (match) {
     const item = match[1]!.trim()
     const detail = match[2]!.trim()
     if (!item) return null
-    return { item, ...(detail ? { detail } : {}), key: normalizeItemKey(item) }
+    return {
+      item,
+      ...(detail ? { detail } : {}),
+      key: normalizeItemKey(item),
+      rawKey: normalizeItemKey(cleaned),
+    }
   }
-  return { item: cleaned, key: normalizeItemKey(cleaned) }
+  const key = normalizeItemKey(cleaned)
+  return { item: cleaned, key, rawKey: key }
 }
 
 function preferChineseFormatting(baseline: string, entries: readonly InventoryItem[]): boolean {
@@ -99,8 +163,9 @@ function preferChineseFormatting(baseline: string, entries: readonly InventoryIt
 }
 
 function formatEntry(entry: InventoryItem, chinese: boolean): string {
-  if (!entry.detail) return entry.item
-  return chinese ? `${entry.item}（${entry.detail}）` : `${entry.item} (${entry.detail})`
+  const formattedItem = needsQuoting(entry.item) ? quoteItemName(entry.item) : entry.item
+  if (!entry.detail) return formattedItem
+  return chinese ? `${formattedItem}（${entry.detail}）` : `${formattedItem} (${entry.detail})`
 }
 
 export function applyKeyItemsDelta(
@@ -111,7 +176,7 @@ export function applyKeyItemsDelta(
   for (const token of splitTopLevelItems(baseline)) {
     const parsed = parseInventoryEntry(token)
     if (!parsed) continue
-    const existing = entries.findIndex(item => item.key === parsed.key)
+    const existing = entries.findIndex(item => item.rawKey === parsed.rawKey)
     if (existing >= 0) entries[existing] = parsed
     else entries.push(parsed)
   }
@@ -120,22 +185,33 @@ export function applyKeyItemsDelta(
     const item = delta.item.trim()
     if (!item) continue
     const key = normalizeItemKey(item)
-    const index = entries.findIndex(entry => entry.key === key)
+    const rawIndex = entries.findIndex(entry => entry.rawKey === key)
+    const index = rawIndex >= 0 ? rawIndex : entries.findIndex(entry => entry.key === key)
     if (delta.op === 'consume' || delta.op === 'remove') {
       if (index >= 0) entries.splice(index, 1)
       continue
     }
     if (index >= 0) {
+      const matched = entries[index]!
+      const matchedByRawName = rawIndex >= 0 && matched.key !== key
+      const nextItem = matchedByRawName ? item : matched.item
+      const nextDetail = matchedByRawName
+        ? delta.detail
+        : delta.detail !== undefined
+          ? delta.detail
+          : matched.detail
       entries[index] = {
-        item: entries[index]!.item,
-        ...(delta.detail !== undefined ? { detail: delta.detail } : entries[index]!.detail ? { detail: entries[index]!.detail } : {}),
+        item: nextItem,
+        ...(nextDetail ? { detail: nextDetail } : {}),
         key,
+        rawKey: nextDetail ? normalizeItemKey(`${nextItem} (${nextDetail})`) : key,
       }
     } else {
       entries.push({
         item,
         ...(delta.detail ? { detail: delta.detail } : {}),
         key,
+        rawKey: delta.detail ? normalizeItemKey(`${item} (${delta.detail})`) : key,
       })
     }
   }

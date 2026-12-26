@@ -300,6 +300,24 @@ export class SummaryRepository {
               })
               const blanksAuthor = !value.trim() && !allowEmptyValue && protection.authorBefore
               if (!protection.locallyProtectedAtChapter && !blanksAuthor) {
+                const alreadyRecorded = nodes.some(node =>
+                  node.aspect === 'keyItems'
+                  && node.effectiveChapter === context.source.chapterNumber
+                  && node.provenance.kind === 'derived'
+                  && node.provenance.source.finalizationId === context.source.finalizationId
+                  && node.value === value
+                  && isDeepStrictEqual(node.keyItemsDelta, keyItemsDelta),
+                )
+                if (alreadyRecorded) {
+                  receipt.unchanged++
+                  continue
+                }
+                const sameFinalizationCount = nodes.filter(node =>
+                  node.aspect === 'keyItems'
+                  && node.effectiveChapter === context.source.chapterNumber
+                  && node.provenance.kind === 'derived'
+                  && node.provenance.source.finalizationId === context.source.finalizationId,
+                ).length
                 const appended = appendDerivedCharacterStateNode(db, {
                   characterId: update.characterId,
                   characterName: captured.displayNameSnapshot,
@@ -309,7 +327,7 @@ export class SummaryRepository {
                   quote: update.evidence,
                   projectionGeneration: context.projectionGeneration,
                   keyItemsDelta,
-                  refreshToken: `historical:${context.source.finalizationId}:${actual.revision + 1}`,
+                  refreshToken: `historical:${context.source.finalizationId}:${context.projectionGeneration}:${sameFinalizationCount + 1}`,
                 })
                 if (appended) {
                   receipt.applied++

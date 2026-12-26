@@ -7,6 +7,14 @@ type ChapterHeading = Readonly<{
   markdownLevel: number
 }>
 
+type OutlineHeading =
+  | (ChapterHeading & { ranged: true })
+  | Readonly<{
+      lineIndex: number
+      markdownLevel: number
+      ranged: false
+    }>
+
 function clipSynopsisFallback(text: string): string {
   const trimmed = text.trim()
   const chars = [...trimmed]
@@ -16,7 +24,7 @@ function clipSynopsisFallback(text: string): string {
 }
 
 function parseChapterHeading(line: string, lineIndex: number): ChapterHeading | null {
-  const direct = /^\s*(?:(#{1,6})[\t ]+)?(?:第\s*([1-9]\d*)(?:\s*[–—~～至到-]\s*(?:第\s*)?([1-9]\d*))?\s*章|Chapters?[\t ]+([1-9]\d*)(?:[\t ]*(?:[–—~-]|to)[\t ]*([1-9]\d*))?)(?=[\t ]*(?:[:：.．—-]|$))/iu.exec(line)
+  const direct = /^\s*(?:(#{1,6})[\t ]+)?(?:第\s*([1-9]\d*)(?:\s*[–—~～至到-]\s*(?:第\s*)?([1-9]\d*))?\s*章|Chapters?[\t ]+([1-9]\d*)(?:[\t ]*(?:[–—~-]|to)[\t ]*([1-9]\d*))?)(?=[\t ]*(?:[:：.．—–\-（(]|$)|[\t ]+\S)/iu.exec(line)
   if (direct) {
     if (!direct[1] && !/^[\t ]*[:：]\s*\S/u.test(line.slice(direct[0].length))) return null
     const from = Number(direct[2] ?? direct[4])
@@ -51,7 +59,7 @@ function parseChapterHeading(line: string, lineIndex: number): ChapterHeading | 
       markdownLevel: markdownHeading[1]!.length,
     }
   }
-  const enRange = /(?:Chapters?|Ch\.?)[\t ]+([1-9]\d*)(?:[\t ]*(?:[-–—~]|to)[\t ]*([1-9]\d*))?/iu.exec(headingText)
+  const enRange = /(?<![A-Za-z0-9])(?:Chapters?|Ch\.?)[\t ]+([1-9]\d*)(?:[\t ]*(?:[-–—~]|to)[\t ]*([1-9]\d*))?(?![A-Za-z0-9])/iu.exec(headingText)
   if (enRange) {
     const from = Number(enRange[1])
     const to = Number(enRange[2] ?? from)
@@ -65,7 +73,10 @@ function parseChapterHeading(line: string, lineIndex: number): ChapterHeading | 
   return null
 }
 
-function isValidHeadingHierarchy(headings: readonly ChapterHeading[]): boolean {
+function isValidHeadingHierarchy(
+  headings: readonly ChapterHeading[],
+  outlineHeadings: readonly OutlineHeading[],
+): boolean {
   if (headings.some(heading => heading.from > heading.to)) return false
   const hasPlain = headings.some(heading => heading.markdownLevel === 0)
   if (hasPlain) {
@@ -73,16 +84,26 @@ function isValidHeadingHierarchy(headings: readonly ChapterHeading[]): boolean {
     return headings.every((heading, index) => index === 0 || heading.from > headings[index - 1]!.to)
   }
 
-  const stack: ChapterHeading[] = []
+  const stack: Array<{ lineIndex: number; markdownLevel: number; range: Pick<ChapterHeading, 'from' | 'to'> | null }> = []
   const lastSiblingByParent = new Map<number, ChapterHeading>()
-  for (const heading of headings) {
+  for (const heading of outlineHeadings) {
     while (stack.length > 0 && stack[stack.length - 1]!.markdownLevel >= heading.markdownLevel) {
       stack.pop()
     }
-    const parent = stack.length > 0 ? stack[stack.length - 1]! : null
-    if (parent && (heading.from < parent.from || heading.to > parent.to)) {
-      return false
+    if (!heading.ranged) {
+      stack.push({ lineIndex: heading.lineIndex, markdownLevel: heading.markdownLevel, range: null })
+      continue
     }
+    for (let index = stack.length - 1; index >= 0; index -= 1) {
+      const ancestor = stack[index]!
+      if (ancestor.range) {
+        if (heading.from < ancestor.range.from || heading.to > ancestor.range.to) {
+          return false
+        }
+        break
+      }
+    }
+    const parent = stack.length > 0 ? stack[stack.length - 1]! : null
     const parentKey = parent ? parent.lineIndex : -1
     const previousSibling = lastSiblingByParent.get(parentKey)
     if (previousSibling) {
@@ -90,7 +111,7 @@ function isValidHeadingHierarchy(headings: readonly ChapterHeading[]): boolean {
       if (heading.from <= previousSibling.to) return false
     }
     lastSiblingByParent.set(parentKey, heading)
-    stack.push(heading)
+    stack.push({ lineIndex: heading.lineIndex, markdownLevel: heading.markdownLevel, range: heading })
   }
   return true
 }
@@ -99,9 +120,27 @@ export function synopsisForDraftChapter(synopsis: string, chapterNumber: number)
   const trimmed = synopsis.trim()
   if (/^\s*(?:`{3,}|~{3,})/mu.test(trimmed)) return clipSynopsisFallback(trimmed)
   const lines = trimmed.split(/\r?\n/u)
-  const headings = lines
-    .map((line, lineIndex) => parseChapterHeading(line, lineIndex))
-    .filter((heading): heading is ChapterHeading => heading !== null)
+  const outlineHeadings: OutlineHeading[] = []
+  const headings: ChapterHeading[] = []
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const line = lines[lineIndex]!
+    const chapterHeading = parseChapterHeading(line, lineIndex)
+    if (chapterHeading) {
+      headings.push(chapterHeading)
+      if (chapterHeading.markdownLevel > 0) {
+        outlineHeadings.push({ ...chapterHeading, ranged: true })
+      }
+      continue
+    }
+    const markdownHeading = /^\s*(#{1,6})[\t ]+/u.exec(line)
+    if (markdownHeading) {
+      outlineHeadings.push({
+        lineIndex,
+        markdownLevel: markdownHeading[1]!.length,
+        ranged: false,
+      })
+    }
+  }
   if (headings.length === 0) return clipSynopsisFallback(trimmed)
 
   if (headings.length === 1) {
@@ -112,7 +151,7 @@ export function synopsisForDraftChapter(synopsis: string, chapterNumber: number)
     return clipSynopsisFallback(overviewBeforeOnly)
   }
 
-  if (!isValidHeadingHierarchy(headings)) {
+  if (!isValidHeadingHierarchy(headings, outlineHeadings)) {
     return clipSynopsisFallback(trimmed)
   }
 

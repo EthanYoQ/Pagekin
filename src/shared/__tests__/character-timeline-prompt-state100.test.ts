@@ -188,4 +188,56 @@ describe('百章角色状态提示词与大纲截取防泄漏回归', () => {
     const longSingleChapter = `## 第1章：完整长章\n${'原事实。'.repeat(400)}尾部硬事实：归还钥匙。`
     expect(synopsisForDraftChapter(longSingleChapter, 1)).toContain('尾部硬事实：归还钥匙。')
   })
+
+  it('synopsisForDraftChapter 要求英文词边界、识别空格分隔分章标题并把普通 Markdown 标题视作范围边界', () => {
+    const marchOutline = '## March 2026\nThe harbor freezes before the bell rings.'
+    expect(synopsisForDraftChapter(marchOutline, 1)).toBe(marchOutline)
+
+    const englishActs = [
+      '## Act I (Chapters 1-30)',
+      'Harbor inquiry begins.',
+      '## Act II (Chapters 31-60)',
+      'Future spoiler about the lighthouse keeper.',
+    ].join('\n')
+    const enCh5 = synopsisForDraftChapter(englishActs, 5)
+    expect(enCh5).toContain('Harbor inquiry begins.')
+    expect(enCh5).not.toContain('Future spoiler')
+
+    const spaceSeparatedZh = [
+      '## 第一卷（第1-100章）',
+      '总纲说明。',
+      ...Array.from({ length: 100 }, (_, i) => `### 第${i + 1}章 ${i === 0 ? '起点' : i === 94 ? '决战' : `节点${i + 1}`}\n第${i + 1}章事件内容。`),
+    ].join('\n')
+    const zhCh95 = synopsisForDraftChapter(spaceSeparatedZh, 95)
+    expect(zhCh95).toContain('总纲说明')
+    expect(zhCh95).toContain('### 第95章 决战')
+    expect(zhCh95).toContain('第95章事件内容')
+    expect(zhCh95).not.toContain('第20章事件内容')
+    expect(zhCh95).not.toContain('### 第1章 起点')
+
+    const spaceSeparatedEn = [
+      '## Part I (Chapters 1-10)',
+      '### Chapter 1 Opening',
+      'Opening beat.',
+      '### Chapter 9 Climax',
+      'Climax beat.',
+    ].join('\n')
+    const enCh9 = synopsisForDraftChapter(spaceSeparatedEn, 9)
+    expect(enCh9).toContain('Climax beat.')
+    expect(enCh9).not.toContain('Opening beat.')
+
+    const nonRangedBoundary = [
+      '# Part I (Chapters 1-10)',
+      '## Chapter 1: Opening',
+      'Opening details. '.repeat(120),
+      '# Part II',
+      '## Chapter 11: Return',
+      'Chapter 11 return payload.',
+    ].join('\n')
+    const ch11 = synopsisForDraftChapter(nonRangedBoundary, 11)
+    expect(ch11).toContain('# Part II')
+    expect(ch11).toContain('## Chapter 11: Return')
+    expect(ch11).toContain('Chapter 11 return payload.')
+    expect(ch11).not.toContain('Opening details.')
+  })
 })

@@ -39,4 +39,24 @@ describe('character-key-items-merge', () => {
     const removed = applyKeyItemsDelta(acquired, [{ op: 'remove', item: 'ring' }])
     expect(removed).toBe(longBaseline)
   })
+
+  it('物品名包含括号或逗号时 acquire 后 remove 与 update 可精确往返不残留', () => {
+    const withParens = applyKeyItemsDelta('', [{ op: 'acquire', item: 'Ring (Gold)' }])
+    expect(withParens).toBe('Ring (Gold)')
+    expect(applyKeyItemsDelta(withParens, [{ op: 'remove', item: 'Ring (Gold)' }])).toBe('')
+
+    const withParensAndPlain = applyKeyItemsDelta('Ring', [{ op: 'acquire', item: 'Ring (Gold)' }])
+    expect(applyKeyItemsDelta(withParensAndPlain, [{ op: 'remove', item: 'Ring (Gold)' }])).toBe('Ring')
+
+    const updatedParens = applyKeyItemsDelta(withParens, [{ op: 'update', item: 'Ring (Gold)', detail: 'cracked' }])
+    expect(updatedParens).toBe('Ring (Gold) (cracked)')
+    expect(applyKeyItemsDelta(updatedParens, [{ op: 'remove', item: 'Ring (Gold)' }])).toBe('')
+
+    const withComma = applyKeyItemsDelta('', [{ op: 'acquire', item: 'Blade, ancient' }])
+    expect(applyKeyItemsDelta(withComma, [{ op: 'remove', item: 'Blade, ancient' }])).toBe('')
+
+    const withCommaAndTorch = applyKeyItemsDelta('Torch', [{ op: 'acquire', item: 'Blade, ancient' }])
+    const updatedComma = applyKeyItemsDelta(withCommaAndTorch, [{ op: 'update', item: 'Blade, ancient', detail: 'sharp' }])
+    expect(applyKeyItemsDelta(updatedComma, [{ op: 'remove', item: 'Blade, ancient' }])).toBe('Torch')
+  })
 })

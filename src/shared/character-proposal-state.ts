@@ -27,9 +27,14 @@ function safeParseKeyItemsDelta(raw: unknown): CharacterKeyItemDelta[] | undefin
 }
 
 function formatKeyItemsDeltaPreview(deltas: readonly CharacterKeyItemDelta[]): string {
-  const acquiredOrUpdated = applyKeyItemsDelta('', deltas)
-  if (acquiredOrUpdated) return acquiredOrUpdated
-  return deltas.map(delta => delta.detail ? `${delta.op}: ${delta.item} (${delta.detail})` : `${delta.op}: ${delta.item}`).join(', ')
+  const hasDestructiveOp = deltas.some(delta => delta.op === 'remove' || delta.op === 'consume')
+  if (!hasDestructiveOp) {
+    const acquiredOrUpdated = applyKeyItemsDelta('', deltas)
+    if (acquiredOrUpdated) return acquiredOrUpdated
+  }
+  return deltas
+    .map(delta => (delta.detail ? `${delta.op}: ${delta.item} (${delta.detail})` : `${delta.op}: ${delta.item}`))
+    .join(', ')
 }
 
 export function isPlaceholderStateValue(value: string): boolean {
@@ -104,7 +109,7 @@ export function extractProposalStatePreview(
     if (!isRecord(rawValue) || !isRecord(rawValue.currentState)) return null
     const fields = extractNonEmptyStateFields(rawValue.currentState, false)
     const keyItemsDelta = safeParseKeyItemsDelta(rawValue.keyItemsDelta)
-    if (keyItemsDelta?.length && !fields.keyItems) {
+    if (keyItemsDelta?.length && (!fields.keyItems || keyItemsDelta.some(delta => delta.op === 'remove' || delta.op === 'consume'))) {
       const preview = formatKeyItemsDeltaPreview(keyItemsDelta)
       if (preview) fields.keyItems = preview
     }
