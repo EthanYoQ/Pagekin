@@ -52,11 +52,21 @@ export function SplitOccurrenceCard({
   onResolve(input: ResolveFinalizedGroupInput): void
 }) {
   const text = useLocaleStore(s => s.text)
-  const initialTarget = occ.candidateIds.length === 1 && identities.some(i => i.characterId === occ.candidateIds[0])
+  const defaultActionValue = occ.candidateIds.length === 1 && identities.some(i => i.characterId === occ.candidateIds[0])
     ? `map:${occ.candidateIds[0]}`
     : 'create'
-  const [actionValue, setActionValue] = useState(initialTarget)
+  const [trackedDefaultAction, setTrackedDefaultAction] = useState(defaultActionValue)
+  const [selectionTouched, setSelectionTouched] = useState(false)
+  const [actionValue, setActionValue] = useState(defaultActionValue)
   const [addAlias, setAddAlias] = useState(true)
+
+  if (trackedDefaultAction !== defaultActionValue) {
+    setTrackedDefaultAction(defaultActionValue)
+    if (!selectionTouched) {
+      setActionValue(defaultActionValue)
+      setAddAlias(true)
+    }
+  }
 
   const mappedId = actionValue.startsWith('map:') ? actionValue.slice(4) : ''
   const mappedTarget = mappedId ? identities.find(i => i.characterId === mappedId) : undefined
@@ -75,7 +85,10 @@ export function SplitOccurrenceCard({
           aria-label={text(`第 ${occ.chapterNumber} 章处理方式：${occ.displayName}`, `Chapter ${occ.chapterNumber} action: ${occ.displayName}`, `第${occ.chapterNumber}章の処理：${occ.displayName}`)}
           disabled={disabled}
           value={actionValue}
-          onChange={event => setActionValue(event.target.value)}
+          onChange={event => {
+            setSelectionTouched(true)
+            setActionValue(event.target.value)
+          }}
         >
           {missingMapTarget && (
             <option value={actionValue} disabled>

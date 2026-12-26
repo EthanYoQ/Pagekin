@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { ipc } from '../../services/ipc-client'
 import { adoptedRelationships, createCharacterProposalChoices, type CharacterProposalChoices } from '../../services/character-proposal-choices'
 import type {
+  CharacterIdentitySnapshot,
   CharacterProposalBatch,
   PendingFinalizedCharacterGroup,
   PendingFinalizedCharacterProposalSummary,
@@ -14,6 +15,14 @@ import { appErrorMessage, errorCodeOf } from '../../i18n/app-errors'
 import { isProjectSessionCurrent } from '../project-session-gate'
 
 const failureText = (cause: unknown) => appErrorMessage(currentInterfaceLocale(), cause)
+const MAX_GROUP_SNAPSHOT_RETRIES = 2
+
+function groupMatchesSnapshotRevision(
+  group: PendingFinalizedCharacterGroup,
+  revision: number,
+): boolean {
+  return group.occurrences.length > 0 && group.occurrences.every(occ => occ.revision === revision)
+}
 
 function currentRosterKey(): string {
   const { rosterLoads, rosterRevision } = useCharacterStore.getState()
@@ -109,42 +118,67 @@ export function usePendingCharacterProposals(session: ProjectSessionContext) {
       syncedListRosterKeyRef.current = `${activeSessionKey}|${listRosterKey}`
       setGroups(nextGroups)
     }
-    const effectiveGroups = nextGroups ?? groupsRef.current
     if (pendingResult.status === 'fulfilled' && Array.isArray(pendingResult.value)) {
-      setSummaries(
-        effectiveGroups.length > 0
-          ? pendingResult.value.filter(item => item.finalizationId === undefined)
-          : pendingResult.value,
-      )
+      if (nextGroups !== undefined) {
+        setSummaries(
+          nextGroups.length > 0
+            ? pendingResult.value.filter(item => item.finalizationId === undefined)
+            : pendingResult.value,
+        )
+      } else {
+        const coveredBatchIds = new Set(
+          groupsRef.current.flatMap(group => group.occurrences.map(occ => occ.proposalBatchId)),
+        )
+        setSummaries(
+          pendingResult.value.filter(item => item.finalizationId === undefined || !coveredBatchIds.has(item.proposalBatchId)),
+        )
+      }
     }
     setError(failure || loadFailure)
     return nextGroups
   }, [])
 
-  const syncOpenGroupInPlace = useCallback(async (
+  const readConsistentGroupSnapshot = useCallback(async (
     activeSession: ProjectSessionContext,
-    activeGroupKey: string,
-    nextGroups: PendingFinalizedCharacterGroup[] | undefined,
+    groupKey: string,
+    seq: number,
+    requestedRosterKey: string,
+    initialGroups: PendingFinalizedCharacterGroup[] | undefined,
+    initialSnapshot: CharacterIdentitySnapshot | undefined,
     isStillCurrent: () => boolean,
-  ): Promise<'synced' | 'closed' | 'aborted'> => {
-    const matched = nextGroups?.find(item => item.groupKey === activeGroupKey)
-    if (nextGroups !== undefined && !matched) {
-      setOpenGroup(prev => (prev?.group.groupKey === activeGroupKey ? null : prev))
-      return 'closed'
-    }
-    const snapshot = await ipc.invokeWithProjectSession(activeSession, 'character-identity:read')
-    if (!isStillCurrent()) return 'aborted'
-    const saved = activeIdentitiesFromSnapshot(snapshot)
-    setOpenGroup(prev => {
-      if (!prev || prev.group.groupKey !== activeGroupKey) return prev
-      return {
-        group: matched ?? prev.group,
-        identities: saved,
-        revision: snapshot.revision,
+    failure = '',
+  ): Promise<
+    | { status: 'aborted' }
+    | { status: 'closed' }
+    | { status: 'load-failed' }
+    | { status: 'mismatch' }
+    | { status: 'ready'; group: PendingFinalizedCharacterGroup; identities: { characterId: string; name: string; role?: string }[]; revision: number }
+  > => {
+    let currentGroups = initialGroups
+    let currentSnapshot = initialSnapshot
+    for (let attempt = 0; attempt <= MAX_GROUP_SNAPSHOT_RETRIES; attempt += 1) {
+      if (attempt > 0) {
+        currentGroups = await loadSummaries(seq, failure, requestedRosterKey)
+        if (!isStillCurrent()) return { status: 'aborted' }
+        currentSnapshot = undefined
       }
-    })
-    return 'synced'
-  }, [])
+      if (currentGroups === undefined) return { status: 'load-failed' }
+      const matched = currentGroups.find(item => item.groupKey === groupKey)
+      if (!matched) return { status: 'closed' }
+      const snapshot = currentSnapshot ?? await ipc.invokeWithProjectSession(activeSession, 'character-identity:read')
+      if (!isStillCurrent()) return { status: 'aborted' }
+      if (groupMatchesSnapshotRevision(matched, snapshot.revision)) {
+        return {
+          status: 'ready',
+          group: matched,
+          identities: activeIdentitiesFromSnapshot(snapshot),
+          revision: snapshot.revision,
+        }
+      }
+      currentSnapshot = undefined
+    }
+    return { status: 'mismatch' }
+  }, [loadSummaries])
 
   const refreshOpenGroup = useCallback(async (
     activeGroupKey: string,
@@ -166,18 +200,31 @@ export function usePendingCharacterProposals(session: ProjectSessionContext) {
     try {
       const nextGroups = await loadSummaries(seq, '', requestedRosterKey)
       if (!isStillCurrent()) return
-      if (nextGroups === undefined) {
-        onSettled?.()
-        return
-      }
-      const outcome = await syncOpenGroupInPlace(activeSession, activeGroupKey, nextGroups, isStillCurrent)
-      if (outcome !== 'aborted' && isStillCurrent()) {
-        if (outcome === 'closed') {
-          attemptedSyncKeyRef.current = `list:${activeSessionKey}|${requestedRosterKey}`
-        }
+      const outcome = await readConsistentGroupSnapshot(
+        activeSession,
+        activeGroupKey,
+        seq,
+        requestedRosterKey,
+        nextGroups,
+        undefined,
+        isStillCurrent,
+      )
+      if (outcome.status === 'aborted' || !isStillCurrent()) return
+      if (outcome.status === 'closed') {
+        setOpenGroup(prev => (prev?.group.groupKey === activeGroupKey ? null : prev))
+        attemptedSyncKeyRef.current = `list:${activeSessionKey}|${requestedRosterKey}`
         setSyncedRosterKey(requestedRosterKey)
-        onSettled?.()
+      } else if (outcome.status === 'ready') {
+        setOpenGroup(prev => (
+          prev && prev.group.groupKey === activeGroupKey
+            ? { group: outcome.group, identities: outcome.identities, revision: outcome.revision }
+            : prev
+        ))
+        setSyncedRosterKey(requestedRosterKey)
+      } else if (outcome.status === 'mismatch') {
+        setError(failureText(new Error('CHARACTER_ID_REVISION_CONFLICT')))
       }
+      onSettled?.()
     } catch (cause) {
       if (isStillCurrent()) {
         setError(failureText(cause))
@@ -188,7 +235,7 @@ export function usePendingCharacterProposals(session: ProjectSessionContext) {
         setRefreshingGroup(false)
       }
     }
-  }, [loadSummaries, syncOpenGroupInPlace])
+  }, [loadSummaries, readConsistentGroupSnapshot])
 
   useEffect(() => {
     if (actionBusy || resolvingGroupRef.current) return
@@ -258,44 +305,49 @@ export function usePendingCharacterProposals(session: ProjectSessionContext) {
     const requestedRosterKey = currentRosterKey()
     const expectedListKey = `${activeSessionKey}|${requestedRosterKey}`
     const seq = ++groupRequestSeqRef.current
+    const isStillCurrent = () => isProjectSessionCurrent(activeSession) && groupRequestSeqRef.current === seq
     attemptedSyncKeyRef.current = ''
     setRefreshingGroup(false)
     setActionBusy(true); setError(''); setOpen(null); setOpenGroup(null)
     try {
+      let initialGroups: PendingFinalizedCharacterGroup[] | undefined
+      let initialSnapshot: CharacterIdentitySnapshot | undefined
       if (syncedListRosterKeyRef.current === expectedListKey) {
-        const snapshot = await ipc.invokeWithProjectSession(activeSession, 'character-identity:read')
-        if (!isProjectSessionCurrent(activeSession) || groupRequestSeqRef.current !== seq) return
-        const saved = activeIdentitiesFromSnapshot(snapshot)
-        setSyncedRosterKey(requestedRosterKey)
-        setOpenGroup({ group, identities: saved, revision: snapshot.revision })
-        return
+        initialGroups = groupsRef.current
+      } else {
+        const [groupsResult, snapshotResult] = await Promise.allSettled([
+          loadSummaries(seq, '', requestedRosterKey),
+          ipc.invokeWithProjectSession(activeSession, 'character-identity:read'),
+        ])
+        if (!isStillCurrent()) return
+        if (snapshotResult.status === 'rejected') throw snapshotResult.reason
+        initialGroups = groupsResult.status === 'fulfilled' ? groupsResult.value : undefined
+        initialSnapshot = snapshotResult.value
       }
-      const [groupsResult, snapshotResult] = await Promise.allSettled([
-        loadSummaries(seq, '', requestedRosterKey),
-        ipc.invokeWithProjectSession(activeSession, 'character-identity:read'),
-      ])
-      if (!isProjectSessionCurrent(activeSession) || groupRequestSeqRef.current !== seq) return
-      if (snapshotResult.status === 'rejected') throw snapshotResult.reason
-      const nextGroups = groupsResult.status === 'fulfilled' ? groupsResult.value : undefined
-      if (nextGroups === undefined) {
+      const outcome = await readConsistentGroupSnapshot(
+        activeSession,
+        group.groupKey,
+        seq,
+        requestedRosterKey,
+        initialGroups,
+        initialSnapshot,
+        isStillCurrent,
+      )
+      if (outcome.status === 'aborted' || !isStillCurrent()) return
+      if (outcome.status !== 'ready') {
         attemptedSyncKeyRef.current = `list:${activeSessionKey}|${requestedRosterKey}`
+        if (outcome.status === 'mismatch') setError(failureText(new Error('CHARACTER_ID_REVISION_CONFLICT')))
         return
       }
-      const matched = nextGroups.find(item => item.groupKey === group.groupKey)
-      if (!matched) {
-        attemptedSyncKeyRef.current = `list:${activeSessionKey}|${requestedRosterKey}`
-        return
-      }
-      const saved = activeIdentitiesFromSnapshot(snapshotResult.value)
       setSyncedRosterKey(requestedRosterKey)
-      setOpenGroup({ group: matched, identities: saved, revision: snapshotResult.value.revision })
+      setOpenGroup({ group: outcome.group, identities: outcome.identities, revision: outcome.revision })
     } catch (cause) {
-      if (isProjectSessionCurrent(activeSession) && groupRequestSeqRef.current === seq) {
+      if (isStillCurrent()) {
         attemptedSyncKeyRef.current = `list:${activeSessionKey}|${currentRosterKey()}`
         setError(failureText(cause))
       }
     } finally {
-      if (isProjectSessionCurrent(activeSession) && groupRequestSeqRef.current === seq) setActionBusy(false)
+      if (isStillCurrent()) setActionBusy(false)
     }
   }
 
@@ -377,15 +429,34 @@ export function usePendingCharacterProposals(session: ProjectSessionContext) {
       }
       const requestedRosterKey = currentRosterKey()
       const nextGroups = await loadSummaries(seq, '', requestedRosterKey)
-      if (!isProjectSessionCurrent(activeSession) || groupRequestSeqRef.current !== seq) return
+      const isStillCurrent = () => isProjectSessionCurrent(activeSession) && groupRequestSeqRef.current === seq
+      if (!isStillCurrent()) return
       const remaining = nextGroups?.find(item => item.groupKey === currentGroup.groupKey)
       if (remaining && input.items.length < currentGroup.occurrences.length) {
-        const snapshot = await ipc.invokeWithProjectSession(activeSession, 'character-identity:read')
-        if (!isProjectSessionCurrent(activeSession) || groupRequestSeqRef.current !== seq) return
-        const saved = activeIdentitiesFromSnapshot(snapshot)
-        attemptedSyncKeyRef.current = ''
-        setSyncedRosterKey(requestedRosterKey)
-        setOpenGroup({ group: remaining, identities: saved, revision: snapshot.revision })
+        const outcome = await readConsistentGroupSnapshot(
+          activeSession,
+          currentGroup.groupKey,
+          seq,
+          requestedRosterKey,
+          nextGroups,
+          undefined,
+          isStillCurrent,
+        )
+        if (outcome.status === 'aborted' || !isStillCurrent()) return
+        if (outcome.status === 'ready') {
+          attemptedSyncKeyRef.current = ''
+          setSyncedRosterKey(requestedRosterKey)
+          setOpenGroup({ group: outcome.group, identities: outcome.identities, revision: outcome.revision })
+        } else if (outcome.status === 'closed') {
+          attemptedSyncKeyRef.current = `list:${activeSessionKey}|${requestedRosterKey}`
+          setOpenGroup(null)
+        } else {
+          attemptedSyncKeyRef.current = `group:${activeSessionKey}|${currentGroup.groupKey}|${requestedRosterKey}`
+          setSyncedRosterKey('')
+          if (outcome.status === 'mismatch') {
+            setError(failureText(new Error('CHARACTER_ID_REVISION_CONFLICT')))
+          }
+        }
       } else {
         attemptedSyncKeyRef.current = `list:${activeSessionKey}|${requestedRosterKey}`
         setOpenGroup(null)
@@ -401,17 +472,36 @@ export function usePendingCharacterProposals(session: ProjectSessionContext) {
         const isStillCurrent = () => isProjectSessionCurrent(activeSession) && groupRequestSeqRef.current === seq
         if (!isStillCurrent()) return
         try {
-          if (nextGroups !== undefined) {
-            const outcome = await syncOpenGroupInPlace(activeSession, currentGroup.groupKey, nextGroups, isStillCurrent)
-            if (outcome !== 'aborted' && isStillCurrent()) {
-              if (outcome === 'closed') {
-                attemptedSyncKeyRef.current = `list:${activeSessionKey}|${requestedRosterKey}`
-              }
-              setSyncedRosterKey(requestedRosterKey)
-            }
+          const outcome = await readConsistentGroupSnapshot(
+            activeSession,
+            currentGroup.groupKey,
+            seq,
+            requestedRosterKey,
+            nextGroups,
+            undefined,
+            isStillCurrent,
+            failure,
+          )
+          if (outcome.status === 'aborted' || !isStillCurrent()) return
+          if (outcome.status === 'closed') {
+            setOpenGroup(prev => (prev?.group.groupKey === currentGroup.groupKey ? null : prev))
+            attemptedSyncKeyRef.current = `list:${activeSessionKey}|${requestedRosterKey}`
+            setSyncedRosterKey(requestedRosterKey)
+          } else if (outcome.status === 'ready') {
+            setOpenGroup(prev => (
+              prev && prev.group.groupKey === currentGroup.groupKey
+                ? { group: outcome.group, identities: outcome.identities, revision: outcome.revision }
+                : prev
+            ))
+            setSyncedRosterKey(requestedRosterKey)
+          } else {
+            attemptedSyncKeyRef.current = `group:${activeSessionKey}|${currentGroup.groupKey}|${requestedRosterKey}`
           }
         } catch (refreshCause) {
-          if (isStillCurrent()) setError(failureText(refreshCause))
+          if (isStillCurrent()) {
+            attemptedSyncKeyRef.current = `group:${activeSessionKey}|${currentGroup.groupKey}|${requestedRosterKey}`
+            setError(failureText(refreshCause))
+          }
         }
       } else {
         const requestedRosterKey = currentRosterKey()
