@@ -138,7 +138,9 @@ function planContiguousFinalizedSubBatches(
         generationModelId,
       ),
       maxBatchSize: InferFinalizedBlueprintsCommand.MAX_ITEMS_PER_BATCH,
-      extraPromptBytesForBatch: estimator.extraPromptBytesForBatch,
+      extraPromptBytesForBatch: estimator.forPlannedChapters(
+        orderedChapters.map(chapter => chapter.number),
+      ),
       chapterByteMultiplier: estimator.chapterByteMultiplier,
     },
   )

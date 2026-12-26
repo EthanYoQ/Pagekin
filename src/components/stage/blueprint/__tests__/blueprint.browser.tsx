@@ -2822,4 +2822,61 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
     await expect.element(dialog).toBeVisible()
     await expect.element(dialog).toHaveTextContent('预计分 3 批请求')
   })
+
+  it('反推确认弹窗在 10 章滚动前缀会被前序缺章顶掉旧蓝图时不误判后章超限', async () => {
+    useLLMStore.setState({
+      models: [{
+        id: 'plan-16k',
+        name: '规划 16K',
+        provider: 'openai',
+        protocol: 'openai',
+        modelName: 'plan-16k',
+        apiKey: 'k',
+        baseUrl: 'https://api.openai.com/v1',
+        temperature: 0.3,
+        maxTokens: 4096,
+        purposes: ['generation'],
+        capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+        capabilitySources: { contextWindowTokens: 'manual' },
+      }],
+      defaultModelId: 'plan-16k',
+      stageModelIds: { planning: 'plan-16k' },
+    })
+
+    projectCore = { premise: '雾港钟楼的秘密。' }
+    stored = [
+      { ...blueprint(1, '第一章'), keyEvents: '第一章极长前序蓝图摘要。'.repeat(650) },
+      ...Array.from({ length: 9 }, (_, index) => blueprint(2 + index, `第${2 + index}章`)),
+    ]
+    nextChapter = 13
+    const ch11Bytes = new TextEncoder().encode('第十一章短正文。'.repeat(120)).byteLength
+    const ch12Bytes = new TextEncoder().encode('第十二章较长正文内容。'.repeat(750)).byteLength
+    finalizedWithoutBlueprint = [
+      {
+        draftId: 911,
+        chapterNumber: 11,
+        title: '第十一章',
+        wordCount: 960,
+        contentBytes: ch11Bytes,
+        contentHash: '1'.repeat(64),
+      },
+      {
+        draftId: 912,
+        chapterNumber: 12,
+        title: '第十二章',
+        wordCount: 7500,
+        contentBytes: ch12Bytes,
+        contentHash: '2'.repeat(64),
+      },
+    ]
+    await renderPage()
+
+    await act(async () => page.getByRole('button', { name: '更多蓝图操作' }).click())
+    await act(async () => page.getByRole('menuitem', { name: '为缺蓝图的定稿章反推蓝图…' }).click())
+
+    const dialog = page.getByRole('dialog', { name: '为缺蓝图的定稿章反推蓝图' })
+    await expect.element(dialog).toBeVisible()
+    await expect.element(dialog).toHaveTextContent('预计分 2 批请求')
+    await expect.element(dialog.getByRole('button', { name: '开始反推' })).toBeEnabled()
+  })
 })

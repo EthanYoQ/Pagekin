@@ -872,4 +872,121 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
     expect(coreReadCount).toBe(1)
     expect(blueprintReadCount).toBe(1)
   })
+
+  it('accounts for earlier missing chapters evicting old blueprints from the 10-slot rolling window before checking later chapters', async () => {
+    useLLMStore.setState({
+      models: [
+        {
+          id: 'plan-16k',
+          name: 'Plan 16K',
+          provider: 'openai',
+          protocol: 'openai',
+          apiKey: 'k',
+          baseUrl: 'https://api.openai.com/v1',
+          modelName: 'plan-16k',
+          capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+          capabilitySources: { contextWindowTokens: 'manual' },
+          maxTokens: 4096,
+          temperature: 0.3,
+          purposes: ['generation'],
+        },
+      ],
+      defaultModelId: 'plan-16k',
+      stageModelIds: { planning: 'plan-16k' },
+    })
+
+    const dbBlueprints = new Map<number, BlueprintData>()
+    dbBlueprints.set(1, {
+      ...savedBlueprint(1),
+      keyEvents: '第一章极长前序蓝图摘要。'.repeat(650),
+    })
+    for (let n = 2; n <= 10; n += 1) {
+      dbBlueprints.set(n, savedBlueprint(n))
+    }
+
+    const ch11Body = '第十一章短正文。'.repeat(120)
+    const ch12Body = '第十二章较长正文内容。'.repeat(750)
+    mockInvokeWithSession.mockImplementation(async (_session: unknown, channel: string, ...args: unknown[]) => {
+      if (channel === 'db:project-core-get') {
+        return { genre: '悬疑', premise: '雾港钟楼的秘密。' }
+      }
+      if (channel === 'db:finalized-chapters-without-blueprint') {
+        return [
+          {
+            draftId: 111,
+            chapterNumber: 11,
+            title: '第十一章',
+            wordCount: ch11Body.length,
+            contentBytes: Buffer.byteLength(ch11Body, 'utf8'),
+            contentHash: '1'.repeat(64),
+          },
+          {
+            draftId: 112,
+            chapterNumber: 12,
+            title: '第十二章',
+            wordCount: ch12Body.length,
+            contentBytes: Buffer.byteLength(ch12Body, 'utf8'),
+            contentHash: '2'.repeat(64),
+          },
+        ]
+      }
+      if (channel === 'db:blueprint-get-all') {
+        return [...dbBlueprints.values()].sort((left, right) => left.chapterNumber - right.chapterNumber)
+      }
+      if (channel === 'db:draft-list-all') {
+        return Array.from({ length: 12 }, (_, index) => ({
+          id: 101 + index,
+          chapterNumber: index + 1,
+          chapterTitle: `第${index + 1}章`,
+          version: 1,
+          status: 'finalized',
+        }))
+      }
+      if (channel === 'db:draft-get-full') {
+        const draftId = args[0] as number
+        const chapterNumber = draftId - 100
+        const content = chapterNumber === 11 ? ch11Body : ch12Body
+        return {
+          id: draftId,
+          chapterNumber,
+          chapterTitle: `第${chapterNumber}章`,
+          version: 1,
+          status: 'finalized',
+          content,
+          wordCount: content.length,
+        }
+      }
+      throw new Error(`unexpected channel ${channel}`)
+    })
+
+    const observed: Array<{ chapters: number[]; priorTail: number[] }> = []
+    executeBatchMock.mockImplementation(async ({
+      batchInput,
+    }: {
+      batchInput?: import('../commands/infer-finalized-blueprints.command').FinalizedBlueprintBatchInput
+    }) => {
+      const chapters = (batchInput?.chapters ?? []).map(chapter => chapter.number)
+      const priorTail = (batchInput?.existingBlueprints ?? []).slice(-10).map(bp => bp.chapterNumber)
+      observed.push({ chapters, priorTail })
+      for (const chapterNumber of chapters) {
+        dbBlueprints.set(chapterNumber, savedBlueprint(chapterNumber))
+      }
+      return {
+        chapterNumbers: chapters,
+        characterSyncInput: chapters.map(savedBlueprint),
+      }
+    })
+
+    const definition = createFinalizedBlueprintInferenceWorkflow(PROJECT_PATH, PROJECT_SESSION, 'zh-CN')
+    await definition.steps[0]!.executor(
+      { id: 'step-rolling-evict', name: definition.steps[0]!.name, status: 'running', logs: [] },
+      createRunContext(),
+      callbacks,
+    )
+
+    expect(observed).toEqual([
+      { chapters: [11], priorTail: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] },
+      { chapters: [12], priorTail: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
+    ])
+  })
 })

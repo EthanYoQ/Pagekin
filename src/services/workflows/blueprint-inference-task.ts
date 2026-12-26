@@ -33,7 +33,8 @@ export interface BlueprintInferenceBudgetEstimatorInput {
 
 export interface BlueprintInferenceBudgetEstimator {
   readonly chapterByteMultiplier: number
-  extraPromptBytesForBatch(firstChapterNumber: number): number
+  extraPromptBytesForBatch(firstChapterNumber: number, maxPriorBlueprints?: number): number
+  forPlannedChapters(plannedChapterNumbers: readonly number[]): (firstChapterNumber: number) => number
 }
 
 function priorBlueprintSummary(item: ChapterBlueprint): string {
@@ -131,6 +132,23 @@ function computeInvariantPromptOverhead(input: {
   }
 }
 
+function countNumbersBefore(
+  sortedNumbers: readonly number[],
+  target: number,
+): number {
+  let low = 0
+  let high = sortedNumbers.length
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (sortedNumbers[mid]! < target) {
+      low = mid + 1
+    } else {
+      high = mid
+    }
+  }
+  return low
+}
+
 function countPriorBlueprints(
   sortedBlueprints: readonly ChapterBlueprint[],
   firstChapterNumber: number,
@@ -157,13 +175,15 @@ export function createBlueprintInferenceBudgetEstimator(
     (left, right) => left.chapterNumber - right.chapterNumber,
   )
   const lineByteCache = new Map<number, number>()
-  const priorBytesByCount = new Map<number, number>()
+  const priorBytesByWindow = new Map<number, number>()
 
-  const priorBytesForCount = (count: number): number => {
-    if (count <= 0) return 0
-    const cached = priorBytesByCount.get(count)
+  const priorBytesForWindow = (count: number, maxPriorBlueprints: number): number => {
+    const limit = Math.max(0, Math.min(MAX_PRIOR_BLUEPRINTS, Math.floor(maxPriorBlueprints)))
+    if (count <= 0 || limit <= 0) return 0
+    const cacheKey = count * (MAX_PRIOR_BLUEPRINTS + 1) + limit
+    const cached = priorBytesByWindow.get(cacheKey)
     if (cached !== undefined) return cached
-    const start = Math.max(0, count - MAX_PRIOR_BLUEPRINTS)
+    const start = Math.max(0, count - limit)
     let totalBytes = count - start - 1
     for (let index = start; index < count; index += 1) {
       let lineBytes = lineByteCache.get(index)
@@ -173,17 +193,39 @@ export function createBlueprintInferenceBudgetEstimator(
       }
       totalBytes += lineBytes
     }
-    priorBytesByCount.set(count, totalBytes)
+    priorBytesByWindow.set(cacheKey, totalBytes)
     return totalBytes
+  }
+
+  const extraPromptBytesForBatch = (
+    firstChapterNumber: number,
+    maxPriorBlueprints: number = MAX_PRIOR_BLUEPRINTS,
+  ): number => {
+    if (invariant.novelConfigSummaryOccurrences <= 0 || maxPriorBlueprints <= 0) {
+      return invariant.baseBytes
+    }
+    const priorCount = countPriorBlueprints(sortedBlueprints, firstChapterNumber)
+    const previousBytes = priorBytesForWindow(priorCount, maxPriorBlueprints)
+    return invariant.baseBytes + invariant.novelConfigSummaryOccurrences * previousBytes
+  }
+
+  const forPlannedChapters = (
+    plannedChapterNumbers: readonly number[],
+  ): ((firstChapterNumber: number) => number) => {
+    const sortedPlanned = [...new Set(plannedChapterNumbers)].sort((left, right) => left - right)
+    return (firstChapterNumber: number) => {
+      const earlierPlannedCount = countNumbersBefore(sortedPlanned, firstChapterNumber)
+      return extraPromptBytesForBatch(
+        firstChapterNumber,
+        Math.max(0, MAX_PRIOR_BLUEPRINTS - earlierPlannedCount),
+      )
+    }
   }
 
   return {
     chapterByteMultiplier: invariant.chapterByteMultiplier,
-    extraPromptBytesForBatch: (firstChapterNumber: number): number => {
-      const priorCount = countPriorBlueprints(sortedBlueprints, firstChapterNumber)
-      const previousBytes = priorBytesForCount(priorCount)
-      return invariant.baseBytes + invariant.novelConfigSummaryOccurrences * previousBytes
-    },
+    extraPromptBytesForBatch,
+    forPlannedChapters,
   }
 }
 

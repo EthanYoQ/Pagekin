@@ -174,7 +174,9 @@ export function createFinalizedBlueprintInferenceWorkflow(
           const planned = planBlueprintInferenceBatches(initialMissing, {
             contextWindowTokens,
             maxBatchSize: FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE,
-            extraPromptBytesForBatch: initialEstimator.extraPromptBytesForBatch,
+            extraPromptBytesForBatch: initialEstimator.forPlannedChapters(
+              initialMissing.map(chapter => chapter.chapterNumber),
+            ),
             chapterByteMultiplier: initialEstimator.chapterByteMultiplier,
           })
           if (planned.oversizedChapters.length > 0) {
@@ -239,7 +241,9 @@ export function createFinalizedBlueprintInferenceWorkflow(
                 context.generationModelId,
               ),
               maxBatchSize: FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE,
-              extraPromptBytesForBatch: subEstimator.extraPromptBytesForBatch,
+              extraPromptBytesForBatch: subEstimator.forPlannedChapters(
+                remainingInBatch.map(chapter => chapter.chapterNumber),
+              ),
               chapterByteMultiplier: subEstimator.chapterByteMultiplier,
             })
             if (subPlan.oversizedChapters.length > 0) {

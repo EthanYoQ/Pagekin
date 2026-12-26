@@ -168,7 +168,9 @@ export function useFinalizedBlueprintInference({
       planBlueprintInferenceBatches(chapters, {
         contextWindowTokens,
         maxBatchSize: FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE,
-        extraPromptBytesForBatch: budgetEstimator.extraPromptBytesForBatch,
+        extraPromptBytesForBatch: budgetEstimator.forPlannedChapters(
+          chapters.map(chapter => chapter.chapterNumber),
+        ),
         chapterByteMultiplier: budgetEstimator.chapterByteMultiplier,
       }),
     [budgetEstimator, chapters, contextWindowTokens],
