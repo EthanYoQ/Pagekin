@@ -22,11 +22,29 @@ import { useUsageStats } from '../usage-stats-store'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const weekly = { formatVersion: 1, kind: 'weekly', id: '11111111-2222-4333-8444-555555555555', fields: {
-  week: '2026-W51', appVersion: '1.5.6', platform: 'windows', statsAge: 'week_1', daysOpened: '2-3', longestWorkChapters: '10-49', modelEndpoint: 'cloud',
+const weeklyV1 = { formatVersion: 1, kind: 'weekly', id: '00000000-2222-4333-8444-555555555555', fields: {
+  week: '2026-W50', appVersion: '1.5.6', platform: 'windows', statsAge: 'week_1', daysOpened: '2-3', longestWorkChapters: '10-49', modelEndpoint: 'cloud',
   usedSingleChapter: true, usedBatchWriting: false, usedSelectionAi: false, usedAnnotationRewrite: false, usedReview: true, usedRevision: false,
   usedKnowledgeSearch: false, usedKnowledgeImport: false, usedPlotTree: false, usedExport: false, usedReopenFinalized: false, usedCloudBackup: false,
   hasArchitecture: true, hasBlueprint: true, hasImitation: false, hasImportedManuscript: false, hasStageModels: false, hasCustomPrompts: false, hasWritingSkills: false,
+} } satisfies UsageReport
+const weekly = { formatVersion: 2, kind: 'weekly', id: '11111111-2222-4333-8444-555555555555', fields: {
+  ...weeklyV1.fields,
+  week: '2026-W51',
+  primary_work_mode: 'original',
+  weekly_finalized_chapters: '1_2',
+  longest_work_chars_bucket: '30k_100k',
+  writing_skill_tier: 'custom_single',
+  used_continuity_check: 'yes',
+  used_foreshadowing: 'no',
+  used_blueprint_inference: 'no',
+  used_postprocess_regen: 'no',
+  weekly_furthest_stage: 'review',
+  revision_outcome: 'mostly_applied',
+  inline_ai_outcome: 'mostly_accepted',
+  dominant_inline_action: 'polish',
+  dominant_generation_failure: 'none',
+  import_outcome: 'none',
 } } satisfies UsageReport
 const seen = (state: 'unasked' | 'on' | 'off' | 'stopped', rest: Partial<Extract<UsageStatsView, { state: 'on' | 'off' | 'unasked' | 'stopped' }>> = {}): UsageStatsView =>
   ({ state, upcoming: [weekly], sentNewcomerReports: [], lastSentAt: null, ...rest })
@@ -218,7 +236,7 @@ describe('设置里的开关', () => {
     await mount(<UsageStatsRow />)
     await click('查看详细内容')
     const shown = host.querySelector('.usage-stats-contents')!.textContent!
-    for (const [name, value] of [...Object.entries(weekly.fields), ['formatVersion', 1], ['kind', 'weekly'], ['id', weekly.id]]) {
+    for (const [name, value] of [...Object.entries(weekly.fields), ['formatVersion', 2], ['kind', 'weekly'], ['id', weekly.id]]) {
       expect(shown).toContain(`${JSON.stringify(name)}: ${JSON.stringify(value)}`)
     }
     expect(shown).toContain('"step": "first_draft"')
@@ -233,10 +251,23 @@ describe('设置里的开关', () => {
     await click('查看详细内容')
     const shown = [...host.querySelectorAll('.usage-stats-newcomer')].map(section => section.textContent).join('')
     for (const item of [
-      '参与', '存好第一个生成模型', '第一次测通生成模型', '第一次生成架构', '第一次生成蓝图', '写出第一章草稿', '第一次定稿',
+      '参与', '存好第一个生成模型', '第一次测通生成模型', '首部作品采用原创模式', '首部作品采用拆书仿写模式', '首部作品采用导入原稿续写模式',
+      '第一次生成架构', '第一次生成蓝图', '写出第一章草稿', '第一次定稿',
       '密钥问题', '超时', '连不上', '代理问题', '余额不足', '没有这个模型', '模型地址不对', '地址填成了网页',
       '请求太频繁或限额', '模型未开通或订阅到期', '服务商暂时不可用', '模型服务商出错', '其他',
     ]) expect(shown).toContain(item)
+  })
+
+  it('同时展示待发的旧版格式 1 outbox 与新版格式 2 周报', async () => {
+    view = seen('on', { upcoming: [weeklyV1, weekly] })
+    await mount(<UsageStatsRow />)
+    await click('查看详细内容')
+    const shown = host.querySelector('.usage-stats-contents')!.textContent!
+    expect(shown).toContain('"formatVersion": 1')
+    expect(shown).toContain('"formatVersion": 2')
+    expect(shown).toContain('"primary_work_mode": "original"')
+    expect(shown).toContain('主要创作模式')
+    expect(shown).toContain('写作 Skills 层级')
   })
 
   it.each([

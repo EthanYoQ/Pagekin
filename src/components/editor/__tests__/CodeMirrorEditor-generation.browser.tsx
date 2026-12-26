@@ -68,6 +68,7 @@ beforeEach(async () => {
       recoveries.set(recovery.view.handle.runId, recovery)
       return recovery
     }
+    if (channel === 'usage-stats:mark-used') return undefined
     if (channel === 'editor-inline:read-recovery') return recoveries.get((args[0] as { handle: { runId: string } }).handle.runId)
     if (channel === 'generation:read') return { handle: args[0], status: 'running', artifacts: [] }
     if (channel === 'editor-inline:cancel') return { handle: (args[0] as { handle: object }).handle, status: 'cancelled', artifacts: [] }
@@ -1326,5 +1327,22 @@ describe('章内选区生成带本章材料', () => {
 
     await expect.element(page.getByText('没有可用模型，请到「设置 → AI 模型」添加或设为默认。')).toBeVisible()
     expect(invoke.mock.calls.filter(([channel]) => channel === 'editor-inline:begin')).toHaveLength(1)
+  })
+
+  it('#1470：行内 AI 采纳与放弃通过 usage-stats:mark-used 只传封闭枚举不带正文', async () => {
+    deferStream = true
+    await act(async () => root.render(<CodeMirrorEditor content="雾港灯塔" mode="prose" />))
+    await selectLine('雾港灯塔')
+    await act(async () => page.getByRole('button', { name: '润色' }).click())
+    await act(async () => listeners.get('llm:stream-done')?.({ requestId: pendingRequestId!, fullText: '雨夜灯塔', finishReason: 'stop' } as never))
+    await act(async () => page.getByRole('button', { name: '取消' }).click())
+
+    await selectLine('雾港灯塔')
+    await act(async () => page.getByRole('button', { name: '润色' }).click())
+    await act(async () => listeners.get('llm:stream-done')?.({ requestId: pendingRequestId!, fullText: '雾夜灯塔', finishReason: 'stop' } as never))
+    await act(async () => page.getByRole('button', { name: '替换' }).click())
+
+    const marked = invoke.mock.calls.filter(([channel]) => channel === 'usage-stats:mark-used').map(([, ...rest]) => rest)
+    expect(marked).toEqual([['inlineAiDismissed'], ['inlineAiAccepted']])
   })
 })

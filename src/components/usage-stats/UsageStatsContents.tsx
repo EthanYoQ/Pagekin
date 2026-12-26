@@ -9,12 +9,15 @@ type AvailableView = Exclude<UsageStatsView, { state: 'unavailable' }>
 
 function ReportRows({ values, labels }: { values: Readonly<Record<string, unknown>>; labels: Labels }) {
   const text = useLocaleStore(s => s.text)
-  return Object.entries(values).map(([name, value]) => (
-    <div key={name} className="usage-stats-field">
-      <dt>{text(...labels[name]!)}</dt>
-      <dd><code>{`${JSON.stringify(name)}: ${JSON.stringify(value)}`}</code></dd>
-    </div>
-  ))
+  return Object.entries(values).map(([name, value]) => {
+    const label = labels[name]
+    return (
+      <div key={name} className="usage-stats-field">
+        <dt>{label ? text(...label) : name}</dt>
+        <dd><code>{`${JSON.stringify(name)}: ${JSON.stringify(value)}`}</code></dd>
+      </div>
+    )
+  })
 }
 
 function Report({ report: { fields, ...envelope } }: { report: UsageReport }) {
