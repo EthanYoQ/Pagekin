@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
+import { StringDecoder } from 'node:string_decoder'
 import { ignoreFailureSync } from '../../src/shared/ignore-failure'
 import {
   canonicalWritingSkillPathKey,
@@ -33,6 +34,7 @@ export {
 }
 export const MAX_FOLDER_ENTRIES = 200
 export const MAX_FOLDER_DEPTH = 4
+export const MAX_UNMANAGED_COPY_BYTES = 16 * 1024 * 1024
 
 export type WritingSkillPackageErrorCode =
   | 'SOURCE_INVALID'
@@ -72,7 +74,7 @@ function decodeUtf8TextBytes(bytes: Uint8Array): string | undefined {
 
 function readTextFile(filePath: string): string | undefined {
   const info = fs.lstatSync(filePath)
-  if (info.isSymbolicLink() || !info.isFile() || info.size > MAX_WRITING_SKILL_BYTES) return undefined
+  if (info.isSymbolicLink() || !info.isFile() || info.nlink !== 1 || info.size > MAX_WRITING_SKILL_BYTES) return undefined
   return decodeUtf8TextBytes(fs.readFileSync(filePath))
 }
 
@@ -432,17 +434,168 @@ export function readInstalledSkillFile(root: string, relativePath: string): Buff
   return fs.readFileSync(cursor)
 }
 
+function unlinkSymbolicLinkOrJunctionSync(linkPath: string): void {
+  try {
+    fs.unlinkSync(linkPath)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'EPERM' || code === 'EISDIR') {
+      fs.rmdirSync(linkPath)
+      return
+    }
+    throw error
+  }
+}
+
+function removeDirectoryContentsWithoutFollowingLinksSync(directoryPath: string): void {
+  for (const entryName of fs.readdirSync(directoryPath)) {
+    const childPath = path.join(directoryPath, entryName)
+    const childStat = fs.lstatSync(childPath)
+    if (childStat.isSymbolicLink()) {
+      unlinkSymbolicLinkOrJunctionSync(childPath)
+    } else if (childStat.isDirectory()) {
+      removeDirectoryContentsWithoutFollowingLinksSync(childPath)
+      fs.rmdirSync(childPath)
+    } else {
+      fs.unlinkSync(childPath)
+    }
+  }
+}
+
+export function removeOwnedSkillDirectorySync(dirPath: string): void {
+  let topStat: fs.Stats
+  try {
+    topStat = fs.lstatSync(dirPath)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
+  }
+  if (topStat.isSymbolicLink() || !topStat.isDirectory()) {
+    throw new Error('WRITING_SKILL_FILE_UNSAFE')
+  }
+  removeDirectoryContentsWithoutFollowingLinksSync(dirPath)
+  fs.rmdirSync(dirPath)
+}
+
+export function hashInstalledSkillMarkdownSync(skillDirectory: string): string {
+  let dirInfo: fs.Stats
+  try {
+    dirInfo = fs.lstatSync(skillDirectory)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new WritingSkillPackageError('SKILL_MD_MISSING')
+    throw error
+  }
+  if (dirInfo.isSymbolicLink()) throw new WritingSkillPackageError('SYMLINK')
+  if (!dirInfo.isDirectory()) throw new WritingSkillPackageError('SOURCE_INVALID')
+
+  const skillFilePath = path.join(skillDirectory, 'SKILL.md')
+  let fileInfo: fs.Stats
+  try {
+    fileInfo = fs.lstatSync(skillFilePath)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new WritingSkillPackageError('SKILL_MD_MISSING')
+    throw error
+  }
+  if (fileInfo.isSymbolicLink()) throw new WritingSkillPackageError('SYMLINK')
+  if (!fileInfo.isFile()) throw new WritingSkillPackageError('SOURCE_INVALID')
+  if (fileInfo.nlink !== 1) throw new WritingSkillPackageError('SYMLINK')
+  if (fileInfo.size > MAX_UNMANAGED_COPY_BYTES) throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
+
+  let fd: number
+  try {
+    fd = fs.openSync(skillFilePath, 'r')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new WritingSkillPackageError('SKILL_MD_MISSING')
+    throw error
+  }
+  try {
+    const fdInfo = fs.fstatSync(fd)
+    if (!fdInfo.isFile()) throw new WritingSkillPackageError('SOURCE_INVALID')
+    if (fdInfo.nlink !== 1) throw new WritingSkillPackageError('SYMLINK')
+    if (fdInfo.size > MAX_UNMANAGED_COPY_BYTES) throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
+
+    const hash = createHash('sha256')
+    const decoder = new StringDecoder('utf8')
+    const chunk = Buffer.allocUnsafe(65_536)
+    let totalBytes = 0
+    for (;;) {
+      const remaining = MAX_UNMANAGED_COPY_BYTES + 1 - totalBytes
+      const bytesRead = fs.readSync(fd, chunk, 0, Math.min(chunk.length, remaining), null)
+      if (bytesRead === 0) break
+      totalBytes += bytesRead
+      if (totalBytes > MAX_UNMANAGED_COPY_BYTES) throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
+      hash.update(decoder.write(chunk.subarray(0, bytesRead)), 'utf8')
+    }
+    hash.update(decoder.end(), 'utf8')
+    return hash.digest('hex')
+  } finally {
+    ignoreFailureSync('Failed to close skill markdown descriptor', () => fs.closeSync(fd))
+  }
+}
+
+function copyBoundedRegularFileSync(sourcePath: string, destPath: string, remainingBytes: number): number {
+  let srcFd: number
+  try {
+    srcFd = fs.openSync(sourcePath, 'r')
+  } catch {
+    throw new WritingSkillPackageError('SOURCE_INVALID')
+  }
+  let dstFd: number | undefined
+  try {
+    const fdInfo = fs.fstatSync(srcFd)
+    if (!fdInfo.isFile()) throw new WritingSkillPackageError('SOURCE_INVALID')
+    if (fdInfo.nlink !== 1) throw new WritingSkillPackageError('SYMLINK')
+    if (fdInfo.size > remainingBytes) throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
+
+    fs.mkdirSync(path.dirname(destPath), { recursive: true })
+    dstFd = fs.openSync(destPath, 'wx', 0o600)
+    const chunk = Buffer.allocUnsafe(65_536)
+    let copied = 0
+    for (;;) {
+      const budget = remainingBytes + 1 - copied
+      const bytesRead = fs.readSync(srcFd, chunk, 0, Math.min(chunk.length, budget), null)
+      if (bytesRead === 0) break
+      copied += bytesRead
+      if (copied > remainingBytes) throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
+      let written = 0
+      while (written < bytesRead) {
+        written += fs.writeSync(dstFd, chunk, written, bytesRead - written)
+      }
+    }
+    return copied
+  } finally {
+    if (dstFd !== undefined) {
+      const fdToClose = dstFd
+      ignoreFailureSync('Failed to close staging destination file descriptor', () => fs.closeSync(fdToClose))
+    }
+    ignoreFailureSync('Failed to close unmanaged source file descriptor', () => fs.closeSync(srcFd))
+  }
+}
+
 export function copyUnmanagedSkillEntriesToStagingSync(options: {
   existingDirectory: string
   stagingDirectory: string
   managedPaths: Iterable<string>
 }): void {
+  let rootInfo: fs.Stats
+  try {
+    rootInfo = fs.lstatSync(options.existingDirectory)
+  } catch {
+    throw new WritingSkillPackageError('SOURCE_INVALID')
+  }
+  if (rootInfo.isSymbolicLink()) throw new WritingSkillPackageError('SYMLINK')
+  if (!rootInfo.isDirectory()) throw new WritingSkillPackageError('SOURCE_INVALID')
+
   const reserved = ['SKILL.md', WRITING_SKILL_BUNDLE_MANIFEST, ...options.managedPaths]
+  const exactManagedPaths = new Set(reserved.map(item => item.normalize('NFC')))
+  const canonicalManagedKeys = new Set(reserved.map(canonicalWritingSkillPathKey))
+  const seenManagedCanonicalKeys = new Set<string>()
+  const seenDirectoriesByKey = new Map<string, string>()
   const collisionSet = createWritingSkillPathCollisionSet(reserved)
-  const managedFileKeys = new Set(reserved.map(canonicalWritingSkillPathKey))
   const skillKey = canonicalWritingSkillPathKey('SKILL.md')
   const manifestKey = canonicalWritingSkillPathKey(WRITING_SKILL_BUNDLE_MANIFEST)
   let visited = 0
+  let copiedBytes = 0
 
   const walk = (currentDirectory: string, prefix: string, depth: number): boolean => {
     const entries = fs.readdirSync(currentDirectory, { withFileTypes: true })
@@ -451,29 +604,46 @@ export function copyUnmanagedSkillEntriesToStagingSync(options: {
     for (const entry of entries) {
       const sourcePath = path.join(currentDirectory, entry.name)
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name
-      const relativeKey = canonicalWritingSkillPathKey(relative)
+      const normalizedRelative = relative.normalize('NFC')
+      const relativeKey = canonicalWritingSkillPathKey(normalizedRelative)
       const info = fs.lstatSync(sourcePath)
       if (info.isSymbolicLink()) throw new WritingSkillPackageError('SYMLINK')
-      if (depth === 1 && info.isFile() && (relativeKey === skillKey || relativeKey === manifestKey)) {
+      if (info.isFile()) {
+        if (info.nlink !== 1) throw new WritingSkillPackageError('SYMLINK')
+        if (canonicalManagedKeys.has(relativeKey)) {
+          if (!exactManagedPaths.has(normalizedRelative) || seenManagedCanonicalKeys.has(relativeKey)) {
+            throw new WritingSkillPackageError('SOURCE_INVALID')
+          }
+          seenManagedCanonicalKeys.add(relativeKey)
+          if (depth === 1 && (relativeKey === skillKey || relativeKey === manifestKey)) {
+            continue
+          }
+          if (++visited > MAX_FOLDER_ENTRIES) throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
+          continue
+        }
+        if (++visited > MAX_FOLDER_ENTRIES) throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
+        if (!collisionSet.tryAddFile(normalizedRelative)) throw new WritingSkillPackageError('SOURCE_INVALID')
+        if (copiedBytes + info.size > MAX_UNMANAGED_COPY_BYTES) {
+          throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
+        }
+        const destPath = path.join(options.stagingDirectory, ...relative.split('/'))
+        copiedBytes += copyBoundedRegularFileSync(sourcePath, destPath, MAX_UNMANAGED_COPY_BYTES - copiedBytes)
+        hasUnmanaged = true
         continue
       }
       if (++visited > MAX_FOLDER_ENTRIES) throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
       if (info.isDirectory()) {
         if (depth >= MAX_FOLDER_DEPTH) throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
-        if (!collisionSet.tryAddDirectory(relative)) throw new WritingSkillPackageError('SOURCE_INVALID')
+        const seenDir = seenDirectoriesByKey.get(relativeKey)
+        if (seenDir !== undefined && seenDir !== normalizedRelative) {
+          throw new WritingSkillPackageError('SOURCE_INVALID')
+        }
+        if (!collisionSet.tryAddDirectory(normalizedRelative)) throw new WritingSkillPackageError('SOURCE_INVALID')
+        seenDirectoriesByKey.set(relativeKey, normalizedRelative)
         if (walk(sourcePath, relative, depth + 1)) {
           fs.mkdirSync(path.join(options.stagingDirectory, ...relative.split('/')), { recursive: true })
           hasUnmanaged = true
         }
-        continue
-      }
-      if (info.isFile()) {
-        if (managedFileKeys.has(relativeKey)) continue
-        if (!collisionSet.tryAddFile(relative)) throw new WritingSkillPackageError('SOURCE_INVALID')
-        const destPath = path.join(options.stagingDirectory, ...relative.split('/'))
-        fs.mkdirSync(path.dirname(destPath), { recursive: true })
-        fs.copyFileSync(sourcePath, destPath, fs.constants.COPYFILE_EXCL)
-        hasUnmanaged = true
         continue
       }
       throw new WritingSkillPackageError('SOURCE_INVALID')

@@ -297,7 +297,7 @@ export function buildSaveCustomSkillRequest(
       overwrite: true,
       directoryName: editor.skill.directoryName,
       markdown: editor.markdown,
-      expectedMarkdown: editor.initialMarkdown,
+      ...(editor.skill.contentSha256 ? { expectedContentSha256: editor.skill.contentSha256 } : {}),
     }
   }
   return {

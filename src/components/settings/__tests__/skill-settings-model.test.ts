@@ -209,9 +209,10 @@ describe('skill-settings-model fork, block scalar, and editor draft rules', () =
     expect(mismatchedBookDraft.reasons).toContain('language-mismatch')
   })
 
-  it('includes expectedMarkdown from initialMarkdown only for in-place edit requests (C5)', () => {
+  it('includes expectedContentSha256 from skill.contentSha256 only for in-place edit requests (C5)', () => {
     const original = '---\nname: voice-guide\n---\nOriginal rules.'
     const edited = '---\nname: voice-guide\n---\nEdited rules.'
+    const sha = 'a'.repeat(64)
     const skill = parseSkillMd(
       original,
       'voice-guide',
@@ -220,6 +221,7 @@ describe('skill-settings-model fork, block scalar, and editor draft rules', () =
       'managed://skills/voice-guide/SKILL.md',
       undefined,
       { status: 'intact', files: [] },
+      sha,
     )
 
     const editRequest = buildSaveCustomSkillRequest(
@@ -239,8 +241,29 @@ describe('skill-settings-model fork, block scalar, and editor draft rules', () =
       overwrite: true,
       directoryName: 'voice-guide',
       markdown: edited,
-      expectedMarkdown: original,
+      expectedContentSha256: sha,
     })
+
+    const skillWithoutHash = parseSkillMd(
+      original,
+      'voice-guide',
+      'user',
+      'managed://skills/voice-guide',
+      'managed://skills/voice-guide/SKILL.md',
+    )
+    const editWithoutHash = buildSaveCustomSkillRequest(
+      {
+        kind: 'edit',
+        skill: skillWithoutHash,
+        scope: 'user',
+        initialMarkdown: original,
+        markdown: edited,
+        bundledFiles: [],
+      },
+      'user',
+      null,
+    )
+    expect(editWithoutHash).not.toHaveProperty('expectedContentSha256')
 
     const createRequest = buildSaveCustomSkillRequest(
       {
@@ -254,6 +277,6 @@ describe('skill-settings-model fork, block scalar, and editor draft rules', () =
       'user',
       null,
     )
-    expect(createRequest).not.toHaveProperty('expectedMarkdown')
+    expect(createRequest).not.toHaveProperty('expectedContentSha256')
   })
 })

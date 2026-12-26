@@ -30,11 +30,13 @@ describe('writing skill registry identity and tool exposure', () => {
   })
 
   it('loads a user folder skill as one bindable prompt with its cited references merged', async () => {
+    const contentSha256 = 'b'.repeat(64)
     invoke.mockResolvedValue([{
       name: 'scene-voice',
       baseDir: 'managed://skills/scene-voice',
       filePath: 'managed://skills/scene-voice/SKILL.md',
       content: '---\nname: scene-voice\ndescription: Voice\n---\nFollow references/voice.md.',
+      contentSha256,
       bundle: { status: 'intact', files: [{ path: 'references/voice.md', content: 'Stay in close third person.' }] },
     }])
 
@@ -44,6 +46,7 @@ describe('writing skill registry identity and tool exposure', () => {
     const skill = skillRegistry.getById('user:scene-voice')
     expect(skill?.writingSkill).toMatchObject({ compatible: true, bundledFiles: ['references/voice.md'] })
     expect(skill?.content).toContain('Stay in close third person.')
+    expect(skill?.contentSha256).toBe(contentSha256)
     expect((skill as unknown as { rawMarkdown?: string })?.rawMarkdown).toBe(
       '---\nname: scene-voice\ndescription: Voice\n---\nFollow references/voice.md.',
     )

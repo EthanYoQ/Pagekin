@@ -1,12 +1,15 @@
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   copyUnmanagedSkillEntriesToStagingSync,
+  hashInstalledSkillMarkdownSync,
   loadLocalWritingSkill,
   MAX_FOLDER_DEPTH,
   MAX_FOLDER_ENTRIES,
+  MAX_UNMANAGED_COPY_BYTES,
   MAX_ZIP_ARCHIVE_BYTES,
   readInstalledSkillFile,
   readInstalledWritingSkillBundle,
@@ -392,5 +395,141 @@ describe('copyUnmanagedSkillEntriesToStagingSync', () => {
       stagingDirectory: deepStaging,
       managedPaths: [],
     })).toThrowError(new WritingSkillPackageError('FOLDER_TOO_LARGE'))
+  })
+
+  it('rejects hard links, symlinked root directory, unmanaged byte cap overflow, and canonical-key aliases without dropping files', () => {
+    const hardLinkExisting = path.join(parent, 'hardlink-existing')
+    const hardLinkStaging = path.join(parent, 'hardlink-staging')
+    fs.mkdirSync(hardLinkExisting, { recursive: true })
+    fs.mkdirSync(hardLinkStaging, { recursive: true })
+    const outsideSecret = path.join(parent, 'outside-secret.txt')
+    fs.writeFileSync(outsideSecret, 'secret', 'utf8')
+    fs.linkSync(outsideSecret, path.join(hardLinkExisting, 'linked-note.txt'))
+
+    expect(() => copyUnmanagedSkillEntriesToStagingSync({
+      existingDirectory: hardLinkExisting,
+      stagingDirectory: hardLinkStaging,
+      managedPaths: [],
+    })).toThrowError(new WritingSkillPackageError('SYMLINK'))
+
+    const hardLinkFolder = path.join(parent, 'hardlink-import-folder')
+    fs.mkdirSync(path.join(hardLinkFolder, 'references'), { recursive: true })
+    fs.writeFileSync(path.join(hardLinkFolder, 'SKILL.md'), '---\nname: hardlink-import\n---\nFollow references/voice.md.', 'utf8')
+    fs.linkSync(outsideSecret, path.join(hardLinkFolder, 'references', 'voice.md'))
+    expect(loadLocalWritingSkill({ kind: 'folder', path: hardLinkFolder }).inspection).toMatchObject({
+      compatible: false,
+      reasons: expect.arrayContaining(['relative-reference']),
+    })
+
+    const rootTarget = path.join(parent, 'root-target')
+    const rootLink = path.join(parent, 'root-link')
+    fs.mkdirSync(rootTarget, { recursive: true })
+    fs.symlinkSync(rootTarget, rootLink, process.platform === 'win32' ? 'junction' : 'dir')
+    expect(() => copyUnmanagedSkillEntriesToStagingSync({
+      existingDirectory: rootLink,
+      stagingDirectory: path.join(parent, 'root-link-staging'),
+      managedPaths: [],
+    })).toThrowError(new WritingSkillPackageError('SYMLINK'))
+
+    const rootFile = path.join(parent, 'root-file.txt')
+    fs.writeFileSync(rootFile, 'not a dir', 'utf8')
+    expect(() => copyUnmanagedSkillEntriesToStagingSync({
+      existingDirectory: rootFile,
+      stagingDirectory: path.join(parent, 'root-file-staging'),
+      managedPaths: [],
+    })).toThrowError(new WritingSkillPackageError('SOURCE_INVALID'))
+
+    const hugeExisting = path.join(parent, 'huge-existing')
+    const hugeStaging = path.join(parent, 'huge-staging')
+    fs.mkdirSync(hugeExisting, { recursive: true })
+    fs.mkdirSync(hugeStaging, { recursive: true })
+    const hugeFile = path.join(hugeExisting, 'huge.bin')
+    fs.writeFileSync(hugeFile, 'small')
+    const realLstat = fs.lstatSync
+    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((target: fs.PathLike, options?: fs.StatSyncOptions) => {
+      const stat = realLstat(target, options as never)
+      if (String(target) === hugeFile) {
+        return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { size: MAX_UNMANAGED_COPY_BYTES + 1 })
+      }
+      return stat
+    }) as typeof fs.lstatSync)
+    try {
+      expect(() => copyUnmanagedSkillEntriesToStagingSync({
+        existingDirectory: hugeExisting,
+        stagingDirectory: hugeStaging,
+        managedPaths: [],
+      })).toThrowError(new WritingSkillPackageError('FOLDER_TOO_LARGE'))
+      expect(fs.existsSync(path.join(hugeStaging, 'huge.bin'))).toBe(false)
+    } finally {
+      lstatSpy.mockRestore()
+    }
+
+    const nfkcManagedExisting = path.join(parent, 'nfkc-managed-existing')
+    const nfkcManagedStaging = path.join(parent, 'nfkc-managed-staging')
+    fs.mkdirSync(path.join(nfkcManagedExisting, 'references'), { recursive: true })
+    fs.mkdirSync(nfkcManagedStaging, { recursive: true })
+    fs.writeFileSync(path.join(nfkcManagedExisting, 'SKILL.md'), 'skill', 'utf8')
+    fs.writeFileSync(path.join(nfkcManagedExisting, 'references', 'voice.md'), 'managed', 'utf8')
+    fs.writeFileSync(path.join(nfkcManagedExisting, 'references', 'ｖｏｉｃｅ.md'), 'unmanaged nfkc sibling', 'utf8')
+    expect(() => copyUnmanagedSkillEntriesToStagingSync({
+      existingDirectory: nfkcManagedExisting,
+      stagingDirectory: nfkcManagedStaging,
+      managedPaths: ['references/voice.md'],
+    })).toThrowError(new WritingSkillPackageError('SOURCE_INVALID'))
+
+    const caseAliasExisting = path.join(parent, 'case-alias-existing')
+    const caseAliasStaging = path.join(parent, 'case-alias-staging')
+    fs.mkdirSync(path.join(caseAliasExisting, 'references'), { recursive: true })
+    fs.mkdirSync(caseAliasStaging, { recursive: true })
+    fs.writeFileSync(path.join(caseAliasExisting, 'SKILL.md'), 'skill', 'utf8')
+    fs.writeFileSync(path.join(caseAliasExisting, 'references', 'Voice.md'), 'distinct cased sibling', 'utf8')
+    expect(() => copyUnmanagedSkillEntriesToStagingSync({
+      existingDirectory: caseAliasExisting,
+      stagingDirectory: caseAliasStaging,
+      managedPaths: ['references/voice.md'],
+    })).toThrowError(new WritingSkillPackageError('SOURCE_INVALID'))
+
+    const rootAliasExisting = path.join(parent, 'root-alias-existing')
+    const rootAliasStaging = path.join(parent, 'root-alias-staging')
+    fs.mkdirSync(rootAliasExisting, { recursive: true })
+    fs.mkdirSync(rootAliasStaging, { recursive: true })
+    fs.writeFileSync(path.join(rootAliasExisting, 'SKILL.md'), 'real', 'utf8')
+    fs.writeFileSync(path.join(rootAliasExisting, 'ＳＫＩＬＬ.md'), 'nfkc root sibling', 'utf8')
+    expect(() => copyUnmanagedSkillEntriesToStagingSync({
+      existingDirectory: rootAliasExisting,
+      stagingDirectory: rootAliasStaging,
+      managedPaths: [],
+    })).toThrowError(new WritingSkillPackageError('SOURCE_INVALID'))
+
+    const lowerRootExisting = path.join(parent, 'lower-root-existing')
+    const lowerRootStaging = path.join(parent, 'lower-root-staging')
+    fs.mkdirSync(lowerRootExisting, { recursive: true })
+    fs.mkdirSync(lowerRootStaging, { recursive: true })
+    fs.writeFileSync(path.join(lowerRootExisting, 'skill.md'), 'lowercase alias', 'utf8')
+    expect(() => copyUnmanagedSkillEntriesToStagingSync({
+      existingDirectory: lowerRootExisting,
+      stagingDirectory: lowerRootStaging,
+      managedPaths: [],
+    })).toThrowError(new WritingSkillPackageError('SOURCE_INVALID'))
+  })
+})
+
+describe('hashInstalledSkillMarkdownSync', () => {
+  it('hashes oversized and NUL-containing SKILL.md consistently with UTF-8 sha256 while rejecting hard links and missing files', () => {
+    const oversizedDir = path.join(parent, 'oversized-skill')
+    fs.mkdirSync(oversizedDir, { recursive: true })
+    const oversizedText = `---\nname: huge\n---\n${'文'.repeat(30_000)}\0tail`
+    fs.writeFileSync(path.join(oversizedDir, 'SKILL.md'), oversizedText, 'utf8')
+    const expected = createHash('sha256').update(oversizedText, 'utf8').digest('hex')
+    expect(hashInstalledSkillMarkdownSync(oversizedDir)).toBe(expected)
+
+    const linkedDir = path.join(parent, 'linked-skill-md')
+    fs.mkdirSync(linkedDir, { recursive: true })
+    fs.linkSync(path.join(oversizedDir, 'SKILL.md'), path.join(linkedDir, 'SKILL.md'))
+    expect(() => hashInstalledSkillMarkdownSync(linkedDir)).toThrowError(new WritingSkillPackageError('SYMLINK'))
+
+    const emptyDir = path.join(parent, 'missing-skill-md')
+    fs.mkdirSync(emptyDir, { recursive: true })
+    expect(() => hashInstalledSkillMarkdownSync(emptyDir)).toThrowError(new WritingSkillPackageError('SKILL_MD_MISSING'))
   })
 })

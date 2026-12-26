@@ -596,6 +596,7 @@ describe('writing skill settings', () => {
           baseDir: 'managed://skills/bundled-voice',
           filePath: 'managed://skills/bundled-voice/SKILL.md',
           content: '---\nname: bundled-voice\ndescription: Voice bundle\n---\nFollow references/voice.md.',
+          contentSha256: 'c'.repeat(64),
           bundle: { status: 'intact', files: [{ path: 'references/voice.md', content: 'Close third person.' }] },
           bundledFiles: [{ path: 'references/voice.md', content: 'Close third person.' }],
         }]
@@ -658,7 +659,7 @@ describe('writing skill settings', () => {
         scope: 'user',
         overwrite: true,
         directoryName: 'bundled-voice',
-        expectedMarkdown: '---\nname: bundled-voice\ndescription: Voice bundle\n---\nFollow references/voice.md.',
+        expectedContentSha256: 'c'.repeat(64),
         markdown: expect.stringContaining('Follow references/voice.md closely.'),
       }),
     ))
@@ -1048,9 +1049,10 @@ describe('writing skill settings', () => {
     await expect.element(page.getByRole('alert', { name: 'Chapter drafting invalid binding' })).toBeVisible()
   })
 
-  it('passes expectedMarkdown on in-place edits and keeps the editor open with an error when the skill changed on disk (C5)', async () => {
+  it('passes expectedContentSha256 on in-place edits and keeps the editor open with an error when the skill changed on disk (C5)', async () => {
     await act(async () => root?.unmount())
     const initialContent = '---\nname: external-race\ndescription: Guarded\n---\nOriginal text.'
+    const initialSha256 = 'd'.repeat(64)
     invoke.mockClear()
     invoke.mockImplementation(async (channel: string) => {
       if (channel === 'skills:list-user') {
@@ -1059,6 +1061,7 @@ describe('writing skill settings', () => {
           baseDir: 'managed://skills/external-race',
           filePath: 'managed://skills/external-race/SKILL.md',
           content: initialContent,
+          contentSha256: initialSha256,
           bundle: { status: 'intact', files: [] },
         }]
       }
@@ -1088,7 +1091,7 @@ describe('writing skill settings', () => {
         scope: 'user',
         overwrite: true,
         directoryName: 'external-race',
-        expectedMarkdown: initialContent,
+        expectedContentSha256: initialSha256,
       }),
     ))
     await expect.element(editor).toBeVisible()

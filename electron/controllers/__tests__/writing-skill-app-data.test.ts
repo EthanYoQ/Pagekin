@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -1138,8 +1139,9 @@ Keep concrete action.`)))
     expect(collidedList.map(entry => entry.name)).toEqual(['Scene-Voice'])
   })
 
-  it('preserves unmanaged files and empty subdirectories during in-place edits while dropping unreferenced managed bundle files and rejecting inner symlinks (C4)', async () => {
+  it('preserves unmanaged files without silently adopting them during in-place edits while dropping unreferenced managed bundle files and rejecting hard links, aliases, and symlinks (C4)', async () => {
     const { writingSkillBundleManifest } = await import('../../services/writing-skill-package')
+    const sha256 = (value: string) => createHash('sha256').update(value, 'utf8').digest('hex')
     const managedDir = path.join(velaHome, 'skills', 'managed-keep')
     fs.mkdirSync(path.join(managedDir, 'references'), { recursive: true })
     fs.mkdirSync(path.join(managedDir, 'dropped-only'), { recursive: true })
@@ -1157,12 +1159,13 @@ Keep concrete action.`)))
     fs.writeFileSync(path.join(managedDir, 'README.md'), '# Skill README\nKeep me.', 'utf8')
     fs.writeFileSync(path.join(managedDir, 'examples', 'script.py'), 'print("hello")\n', 'utf8')
 
+    const withReadmeLink = '---\nname: managed-keep\n---\nFollow references/voice.md only. See [说明](README.md).'
     await expect(handler('skills:save-custom')({}, {
       scope: 'user',
       directoryName: 'managed-keep',
       overwrite: true,
-      expectedMarkdown: initialManaged,
-      markdown: '---\nname: managed-keep\n---\nFollow references/voice.md only.',
+      expectedContentSha256: sha256(initialManaged),
+      markdown: withReadmeLink,
     })).resolves.toMatchObject({ success: true })
 
     expect(fs.readFileSync(path.join(managedDir, 'README.md'), 'utf8')).toBe('# Skill README\nKeep me.')
@@ -1171,6 +1174,20 @@ Keep concrete action.`)))
     expect(fs.readFileSync(path.join(managedDir, 'references', 'voice.md'), 'utf8')).toBe('Keep dialogue crisp.')
     expect(fs.existsSync(path.join(managedDir, 'dropped-only', 'old.md'))).toBe(false)
     expect(fs.existsSync(path.join(managedDir, 'dropped-only'))).toBe(false)
+    const manifestAfterLink = JSON.parse(fs.readFileSync(path.join(managedDir, '.pagekin-bundle.json'), 'utf8')) as {
+      files: Array<{ path: string }>
+    }
+    expect(manifestAfterLink.files.map(file => file.path)).toEqual(['references/voice.md'])
+
+    const withoutReadmeLink = '---\nname: managed-keep\n---\nFollow references/voice.md only.'
+    await expect(handler('skills:save-custom')({}, {
+      scope: 'user',
+      directoryName: 'managed-keep',
+      overwrite: true,
+      expectedContentSha256: sha256(withReadmeLink),
+      markdown: withoutReadmeLink,
+    })).resolves.toMatchObject({ success: true })
+    expect(fs.readFileSync(path.join(managedDir, 'README.md'), 'utf8')).toBe('# Skill README\nKeep me.')
 
     const legacyDir = path.join(velaHome, 'skills', 'legacy-manual')
     fs.mkdirSync(path.join(legacyDir, 'references'), { recursive: true })
@@ -1186,7 +1203,7 @@ Keep concrete action.`)))
       scope: 'user',
       directoryName: 'legacy-manual',
       overwrite: true,
-      expectedMarkdown: legacyV1,
+      expectedContentSha256: sha256(legacyV1),
       markdown: legacyV2,
     })).resolves.toMatchObject({ success: true })
 
@@ -1199,43 +1216,73 @@ Keep concrete action.`)))
       scope: 'user',
       directoryName: 'legacy-manual',
       overwrite: true,
-      expectedMarkdown: legacyV2,
+      expectedContentSha256: sha256(legacyV2),
       markdown: '---\nname: legacy-manual\n---\nNow cite references/guide.md.',
-    })).resolves.toMatchObject({ success: true })
-
-    expect(fs.existsSync(path.join(legacyDir, '.pagekin-bundle.json'))).toBe(true)
+    })).resolves.toMatchObject({ success: false })
+    expect(fs.existsSync(path.join(legacyDir, '.pagekin-bundle.json'))).toBe(false)
+    expect(fs.readFileSync(path.join(legacyDir, 'SKILL.md'), 'utf8')).toBe(legacyV2)
     expect(fs.readFileSync(path.join(legacyDir, 'references', 'guide.md'), 'utf8')).toBe('Legacy guide text.')
-    expect(fs.readFileSync(path.join(legacyDir, 'README.md'), 'utf8')).toBe('Manual README')
-    expect(fs.readFileSync(path.join(legacyDir, 'examples', 'script.py'), 'utf8')).toBe('x = 1\n')
+
+    const nfkcAliasPath = path.join(managedDir, 'references', 'ｖｏｉｃｅ.md')
+    fs.writeFileSync(nfkcAliasPath, 'Keep distinct unmanaged alias.', 'utf8')
+    await expect(handler('skills:save-custom')({}, {
+      scope: 'user',
+      directoryName: 'managed-keep',
+      overwrite: true,
+      expectedContentSha256: sha256(withoutReadmeLink),
+      markdown: '---\nname: managed-keep\n---\nShould reject canonical alias.',
+    })).resolves.toMatchObject({ success: false })
+    expect(fs.readFileSync(nfkcAliasPath, 'utf8')).toBe('Keep distinct unmanaged alias.')
+    fs.rmSync(nfkcAliasPath)
 
     const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-novel-c4-symlink-'))
     try {
-      fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'outside', 'utf8')
+      const outsideSecret = path.join(outsideDir, 'secret.txt')
+      fs.writeFileSync(outsideSecret, 'outside', 'utf8')
+      const hardLinkPath = path.join(managedDir, 'hardlinked-note.txt')
+      fs.linkSync(outsideSecret, hardLinkPath)
+      await expect(handler('skills:save-custom')({}, {
+        scope: 'user',
+        directoryName: 'managed-keep',
+        overwrite: true,
+        expectedContentSha256: sha256(withoutReadmeLink),
+        markdown: '---\nname: managed-keep\n---\nShould fail closed on hard link.',
+      })).resolves.toMatchObject({
+        success: false,
+        error: expect.stringMatching(/symbolic link/iu),
+      })
+      fs.rmSync(hardLinkPath)
+
       fs.symlinkSync(outsideDir, path.join(managedDir, 'linked-extra'), process.platform === 'win32' ? 'junction' : 'dir')
 
       await expect(handler('skills:save-custom')({}, {
         scope: 'user',
         directoryName: 'managed-keep',
         overwrite: true,
+        expectedContentSha256: sha256(withoutReadmeLink),
         markdown: '---\nname: managed-keep\n---\nShould fail closed on inner symlink.',
       })).resolves.toMatchObject({
         success: false,
         error: expect.stringMatching(/symbolic link/iu),
       })
-      expect(fs.readFileSync(path.join(managedDir, 'SKILL.md'), 'utf8')).toContain('Follow references/voice.md only.')
+      expect(fs.readFileSync(path.join(managedDir, 'SKILL.md'), 'utf8')).toBe(withoutReadmeLink)
       expect(fs.readFileSync(path.join(managedDir, 'README.md'), 'utf8')).toBe('# Skill README\nKeep me.')
     } finally {
       fs.rmSync(outsideDir, { recursive: true, force: true })
     }
   })
 
-  it('rejects stale expectedMarkdown edits and overwrite on externally deleted skill directories (C5)', async () => {
+  it('guards in-place edits with expectedContentSha256 including post-rename TOCTOU recovery, hard-link rejection, and repairing oversized or NUL-byte skills (C5)', async () => {
+    const sha256 = (value: string) => createHash('sha256').update(value, 'utf8').digest('hex')
     const initialMarkdown = '---\nname: concurrency-guard\n---\nVersion one.'
     await expect(handler('skills:save-custom')({}, {
       scope: 'user',
       directoryName: 'concurrency-guard',
       markdown: initialMarkdown,
     })).resolves.toMatchObject({ success: true })
+
+    const listedInitial = await handler('skills:list-user')({}) as Array<{ name: string; contentSha256?: string }>
+    expect(listedInitial.find(item => item.name === 'concurrency-guard')?.contentSha256).toBe(sha256(initialMarkdown))
 
     const skillDir = path.join(velaHome, 'skills', 'concurrency-guard')
     const externalEdit = '---\nname: concurrency-guard\n---\nModified externally.'
@@ -1245,7 +1292,7 @@ Keep concrete action.`)))
       scope: 'user',
       directoryName: 'concurrency-guard',
       overwrite: true,
-      expectedMarkdown: initialMarkdown,
+      expectedContentSha256: sha256(initialMarkdown),
       markdown: '---\nname: concurrency-guard\n---\nStale editor overwrite.',
     })).resolves.toMatchObject({
       success: false,
@@ -1257,7 +1304,7 @@ Keep concrete action.`)))
       scope: 'user',
       directoryName: 'concurrency-guard',
       overwrite: true,
-      expectedMarkdown: 'bad\0markdown',
+      expectedContentSha256: 'not-a-valid-sha256',
       markdown: '---\nname: concurrency-guard\n---\nInvalid expected.',
     })).resolves.toMatchObject({ success: false })
 
@@ -1275,7 +1322,7 @@ Keep concrete action.`)))
         scope: 'user',
         directoryName: 'concurrency-guard',
         overwrite: true,
-        expectedMarkdown: externalEdit,
+        expectedContentSha256: sha256(externalEdit),
         markdown: '---\nname: concurrency-guard\n---\nLost race edit.',
       })).resolves.toMatchObject({
         success: false,
@@ -1286,12 +1333,72 @@ Keep concrete action.`)))
     }
     expect(fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8')).toBe(racingExternalEdit)
 
+    const midSwapExternalEdit = '---\nname: concurrency-guard\n---\nChanged right before backup rename.'
+    const realRename = fs.renameSync
+    let injectedMidSwap = false
+    const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((oldPath, newPath) => {
+      if (!injectedMidSwap && String(newPath).includes('.backup-')) {
+        injectedMidSwap = true
+        realWriteFile(path.join(String(oldPath), 'SKILL.md'), midSwapExternalEdit, 'utf8')
+      }
+      return realRename(oldPath, newPath)
+    })
+    try {
+      await expect(handler('skills:save-custom')({}, {
+        scope: 'user',
+        directoryName: 'concurrency-guard',
+        overwrite: true,
+        expectedContentSha256: sha256(racingExternalEdit),
+        markdown: '---\nname: concurrency-guard\n---\nMust abort after backup verification.',
+      })).resolves.toMatchObject({
+        success: false,
+        error: 'This skill was modified or deleted on disk. Reload and try again.',
+      })
+    } finally {
+      renameSpy.mockRestore()
+    }
+    expect(fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8')).toBe(midSwapExternalEdit)
+    expect(fs.readdirSync(path.join(velaHome, 'skills')).some(name => name.startsWith('.backup-'))).toBe(false)
+
+    const oversizedSkillDir = path.join(velaHome, 'skills', 'oversized-repair')
+    fs.mkdirSync(oversizedSkillDir, { recursive: true })
+    const oversizedOriginal = `---\nname: oversized-repair\n---\n${'a'.repeat(70 * 1024)}\0trailing`
+    fs.writeFileSync(path.join(oversizedSkillDir, 'SKILL.md'), oversizedOriginal, 'utf8')
+    const listedOversized = await handler('skills:list-user')({}) as Array<{ name: string; contentSha256?: string }>
+    const oversizedEntry = listedOversized.find(item => item.name === 'oversized-repair')
+    expect(oversizedEntry?.contentSha256).toBe(sha256(oversizedOriginal))
+
+    const repairedMarkdown = '---\nname: oversized-repair\n---\nTrimmed below 64 KiB cleanly.'
+    await expect(handler('skills:save-custom')({}, {
+      scope: 'user',
+      directoryName: 'oversized-repair',
+      overwrite: true,
+      expectedContentSha256: oversizedEntry!.contentSha256,
+      markdown: repairedMarkdown,
+    })).resolves.toMatchObject({ success: true })
+    expect(fs.readFileSync(path.join(oversizedSkillDir, 'SKILL.md'), 'utf8')).toBe(repairedMarkdown)
+
+    const hardLinkedOutside = path.join(pickRoot, 'external-skill.md')
+    fs.writeFileSync(hardLinkedOutside, midSwapExternalEdit, 'utf8')
+    fs.rmSync(path.join(skillDir, 'SKILL.md'))
+    fs.linkSync(hardLinkedOutside, path.join(skillDir, 'SKILL.md'))
+    await expect(handler('skills:save-custom')({}, {
+      scope: 'user',
+      directoryName: 'concurrency-guard',
+      overwrite: true,
+      expectedContentSha256: sha256(midSwapExternalEdit),
+      markdown: '---\nname: concurrency-guard\n---\nReject hard-linked SKILL.md cleanly.',
+    })).resolves.toMatchObject({
+      success: false,
+      error: expect.stringMatching(/symbolic link/iu),
+    })
+
     fs.rmSync(skillDir, { recursive: true, force: true })
     await expect(handler('skills:save-custom')({}, {
       scope: 'user',
       directoryName: 'concurrency-guard',
       overwrite: true,
-      expectedMarkdown: racingExternalEdit,
+      expectedContentSha256: sha256(midSwapExternalEdit),
       markdown: '---\nname: concurrency-guard\n---\nMust not resurrect deleted dir.',
     })).resolves.toMatchObject({
       success: false,

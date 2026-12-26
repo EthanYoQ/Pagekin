@@ -36,6 +36,7 @@ export interface LoadedSkill {
   directoryName: string
   content: string
   readonly rawMarkdown: string
+  readonly contentSha256?: string
   readonly bundledFiles: readonly WritingSkillBundledFile[]
   source: SkillSource
   baseDir: string
@@ -107,6 +108,7 @@ class SkillRegistryImpl {
           entry.filePath,
           undefined,
           bundleFromEntry(entry),
+          entry.contentSha256,
         )
         target.set(skill.skillId, skill)
         count++
@@ -137,6 +139,7 @@ class SkillRegistryImpl {
         entry.filePath,
         projectSession,
         bundleFromEntry(entry),
+        entry.contentSha256,
       )
       target.set(skill.skillId, skill)
       count++
@@ -208,6 +211,7 @@ export function parseSkillMd(
   filePath: string,
   projectSession?: ProjectSessionContext,
   bundle: InstalledWritingSkillBundle = { status: 'none' },
+  contentSha256?: string,
 ): LoadedSkill {
   const rawWritingSkill = inspectInstalledWritingSkill(raw, bundle, directoryName)
   const validDirectoryName = source === 'builtin' || isValidWritingSkillDirectoryName(directoryName)
@@ -242,6 +246,7 @@ export function parseSkillMd(
     directoryName,
     content: writingSkill.content,
     rawMarkdown: raw,
+    ...(contentSha256 ? { contentSha256 } : {}),
     bundledFiles,
     source,
     baseDir,

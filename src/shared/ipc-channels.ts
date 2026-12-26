@@ -790,6 +790,7 @@ export interface AppPromptLoadReceipt {
 export interface InstalledWritingSkillEntry {
   name: string
   content: string
+  contentSha256?: string
   baseDir: string
   filePath: string
   bundle: import('./writing-skills').InstalledWritingSkillBundle
@@ -834,7 +835,7 @@ export type CustomWritingSkillSaveMode =
       overwrite: true
       directoryName: string
       deduplicateDirectoryName?: false
-      expectedMarkdown?: string
+      expectedContentSha256?: string
     }
   | {
       overwrite?: false
