@@ -278,8 +278,7 @@ const RULES: Rules = {
   'dialog:select-novel-files': ([request], result) => {
     if (!result?.success) return []
     const purpose = typeof request === 'string' ? request : request?.purpose
-    if (purpose === 'reference') return [WORK_CHANGED, reaching('first_project_imitation')]
-    if (purpose === 'author-manuscript') return [WORK_CHANGED, reaching('first_project_manuscript')]
+    if (purpose === 'reference' || purpose === 'author-manuscript') return [WORK_CHANGED]
     return []
   },
   'db:import-run-prepare-inspection': ([request], result) => {

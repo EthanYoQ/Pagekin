@@ -1148,4 +1148,121 @@ describe('keyItems 确定性增量合并与幂等重算', () => {
     }), ctx1), db)
     expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('Key, Sword')
   })
+
+  it('存在多章派生 keyItemsDelta（含旧基线衍生节点）时，作者以更早 stateEffectiveChapter 保存 keyItems 成功落库且不破坏中间章时间线', () => {
+    const { db, lin, finalize, saveAuthorKeyItems } = setupBook()
+    const ch2 = '林舟在茶馆拾到铜钥匙。'
+    const ch3 = '林舟在渡口拿到渡船令牌。'
+    finalize(2, 2, ch2)
+    finalize(3, 3, ch3)
+
+    const ctx2 = SummaryRepository.readFinalizedCharacterContext(2, scope, db)
+    SummaryRepository.commitFinalizedCharacterStates(ctx2, parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: '拾到铜钥匙' },
+        keyItemsDelta: [{ op: 'acquire', item: '铜钥匙' }],
+        evidence: { text: ch2 },
+      }],
+    }), ctx2), db)
+
+    const ch2Event = db.prepare(`SELECT provenance_json, draft_id FROM character_continuity_events
+      WHERE subject_id=? AND aspect='keyItems' AND effective_chapter=2 ORDER BY rowid DESC LIMIT 1`).get(lin) as { provenance_json: string; draft_id: number }
+    db.prepare(`INSERT INTO character_continuity_events(event_id,subject_id,subject_name,target_id,target_name,aspect,value,effective_chapter,provenance_json,draft_id,evidence_json)
+      VALUES(?,?,?,NULL,NULL,'keyItems',?,2,?,?,?)`).run(
+      `derived:${ctx2.source.finalizationId}:${lin}:keyItems:legacy-seeded`,
+      lin,
+      '林舟',
+      '旧罗盘、铜钥匙',
+      ch2Event.provenance_json,
+      ch2Event.draft_id,
+      JSON.stringify({ quote: ch2, keyItemsDelta: [{ op: 'acquire', item: '铜钥匙' }], seq: 2 }),
+    )
+    db.prepare('UPDATE characters SET cs_key_items=? WHERE character_id=?').run('旧罗盘、铜钥匙', lin)
+    db.transaction(() => refreshCharacterIdentityProjection(db))()
+
+    const ctx3 = SummaryRepository.readFinalizedCharacterContext(3, scope, db)
+    SummaryRepository.commitFinalizedCharacterStates(ctx3, parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: '拿到渡船令牌' },
+        keyItemsDelta: [{ op: 'acquire', item: '渡船令牌' }],
+        evidence: { text: ch3 },
+      }],
+    }), ctx3), db)
+
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('旧罗盘、铜钥匙、渡船令牌')
+
+    expect(() => saveAuthorKeyItems('作者锁定清单', 1)).not.toThrow()
+
+    const row = db.prepare('SELECT cs_key_items, cs_provenance FROM characters WHERE character_id=?').get(lin) as { cs_key_items: string; cs_provenance: string }
+    expect(row.cs_key_items).toBe('作者锁定清单')
+    expect(JSON.parse(row.cs_provenance).keyItems.kind).toBe('author')
+
+    const ch2Nodes = readCharacterStateNodes(db, [lin])
+      .filter(node => node.aspect === 'keyItems' && node.effectiveChapter === 2)
+      .sort((a, b) => a.seq - b.seq)
+    expect(ch2Nodes).toHaveLength(2)
+    expect(ch2Nodes.at(-1)?.value).toBe('旧罗盘、铜钥匙')
+  })
+
+  it('同章两条待确认提案分次审批 update(长剑（受损）, 已修复) 与 remove(长剑（受损）) 时，共享旧名映射并清空库存', () => {
+    const { db, lin, finalize, saveAuthorKeyItems } = setupBook()
+    saveAuthorKeyItems('长剑（受损）', 1)
+
+    const ch2 = '黑衣人修好了受损的长剑，随后在渡口弃剑而去。'
+    finalize(2, 2, ch2)
+    const ctx2 = SummaryRepository.readFinalizedCharacterContext(2, scope, db)
+    const parsed2 = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [
+        {
+          name: '黑衣人甲',
+          currentState: { recentEvents: '修好受损长剑' },
+          keyItemsDelta: [{ op: 'update', item: '长剑（受损）', detail: '已修复' }],
+          evidence: { text: ch2 },
+        },
+        {
+          name: '黑衣人乙',
+          currentState: { recentEvents: '弃剑而去' },
+          keyItemsDelta: [{ op: 'remove', item: '长剑（受损）' }],
+          evidence: { text: ch2 },
+        },
+      ],
+    }), ctx2)
+    const items2 = parsed2.unresolved.map(entry => ({
+      selectionKey: entry.selectionKey,
+      sourceId: ctx2.source.finalizationId,
+      fields: { name: entry.displayName },
+      relationships: [],
+      resolution: { status: 'unresolved' as const, candidateIds: entry.candidateIds },
+      rawValue: { ...((entry.rawValue as Record<string, unknown>) ?? {}), evidence: entry.evidence },
+    }))
+
+    db.transaction(() => {
+      applyFinalizedProposalCharacterStates(db, {
+        projectId: scope.projectId,
+        operationId: 'approve-legacy-update-first',
+        context: ctx2,
+        items: items2,
+        selections: [
+          { selectionKey: 'update:0', action: 'map', characterId: lin },
+          { selectionKey: 'update:1', action: 'keep-unresolved' },
+        ],
+        created: [],
+      })
+    })()
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('长剑（已修复）')
+
+    db.transaction(() => {
+      applyFinalizedProposalCharacterStates(db, {
+        projectId: scope.projectId,
+        operationId: 'approve-legacy-remove-second',
+        context: ctx2,
+        items: items2,
+        selections: [{ selectionKey: 'update:1', action: 'map', characterId: lin }],
+        created: [],
+      })
+    })()
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('')
+  })
 })

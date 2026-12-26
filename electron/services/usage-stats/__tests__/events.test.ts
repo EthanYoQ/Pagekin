@@ -319,6 +319,27 @@ describe('FORMAT_2 观测与异常归桶', () => {
     expect(await eventsFrom('editor-inline:begin', [{ input: { action: 'refine' } }], {}))
       .toContainEqual({ kind: 'inline-action', action: 'polish' })
   })
+
+  it('dialog:select-novel-files 只触发 work-changed 不提前锁定仿写或原稿里程碑，实际导入通道才上报里程碑', async () => {
+    const workChanged: UsageEvent = { kind: 'work-changed' }
+    expect(await eventsFrom('dialog:select-novel-files', [{ purpose: 'reference' }], { success: true }))
+      .toEqual([workChanged])
+    expect(await eventsFrom('dialog:select-novel-files', [{ purpose: 'author-manuscript' }], { success: true }))
+      .toEqual([workChanged])
+    expect(await eventsFrom('dialog:select-novel-files', ['reference'], { success: true }))
+      .toEqual([workChanged])
+    expect(await eventsFrom('dialog:select-novel-files', [{ purpose: 'reference' }], { success: false }))
+      .toEqual([])
+
+    expect(await eventsFrom('db:import-run-prepare-inspection', [{ purpose: 'reference' }], { success: true }))
+      .toEqual([workChanged, { kind: 'reached', step: 'first_project_imitation' }])
+    expect(await eventsFrom('db:import-run-prepare-inspection', [{ purpose: 'author-manuscript' }], { success: true }))
+      .toEqual([workChanged, { kind: 'reached', step: 'first_project_manuscript' }])
+    expect(await eventsFrom('db:import-run-start-resume', [{}], { success: true, start: { run: { purpose: 'reference' } } }))
+      .toEqual([workChanged, { kind: 'reached', step: 'first_project_imitation' }])
+    expect(await eventsFrom('db:draft-import-finalized-batch', [{}], { success: true }))
+      .toEqual([workChanged, { kind: 'reached', step: 'first_project_manuscript' }, { kind: 'import-outcome', outcome: 'completed' }])
+  })
 })
 
 describe('连接测试失败只报类别', () => {

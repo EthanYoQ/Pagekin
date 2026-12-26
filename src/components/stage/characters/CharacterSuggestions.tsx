@@ -70,28 +70,35 @@ function SessionSuggestions({ session }: { session: ProjectSessionContext }) {
   const [collapsed, setCollapsed] = useState(false)
   const count = proposals.groups.length + proposals.summaries.length + states.summaries.length + relations.candidates.length
   const busy = proposals.busy || states.busy || relations.busy
+  const reloadBusy = proposals.reloading || states.busy || relations.busy
   const failed = Boolean(proposals.error || states.error || relations.error)
-  if (count === 0 && !failed) return null
-  const reload = () => { void proposals.reload(); void states.reload(); void relations.reload() }
   const proposalPanelOpen = Boolean(proposals.open || proposals.openGroup)
+  const hasVisibleItems = count > 0 || proposalPanelOpen
+  if (!hasVisibleItems && !failed) return null
+  const reload = () => { void proposals.reload(); void states.reload(); void relations.reload() }
+  const noticeCount = count > 0 ? count : 1
+  const noticeTitle = hasVisibleItems
+    ? text(`${noticeCount} 项待处理的角色建议`, `${noticeCount} pending character ${pluralEn(noticeCount, 'suggestion')}`, `人物に関する未処理の提案：${noticeCount}件`)
+    : text('角色建议读取失败', 'Could not read character suggestions', '人物に関する提案を読み込めませんでした。')
+  const noticeBody = hasVisibleItems
+    ? text('来自定稿、导入和蓝图。接受前不会改动角色名单。', 'From finalized chapters, imports, and blueprints. Nothing changes in the cast until you accept.', '定稿、インポート、ブループリントからの提案です。採用するまで登場人物一覧は変わりません。')
+    : text('定稿、导入和蓝图留下的角色建议这次没读出来，可以重新读取。', 'The suggestions from finalized chapters, imports, and blueprints could not be read this time. You can read them again.', '定稿、インポート、ブループリントからの人物案を読み込めませんでした。再読み込みできます。')
 
   return (
     <div className="cast-suggestions" role="region" aria-label={text('待处理的角色建议', 'Pending character suggestions', '人物に関する未処理の提案')}>
       <Notice
         tone={failed ? 'warn' : 'info'}
-        title={count > 0 ? text(`${count} 项待处理的角色建议`, `${count} pending character ${pluralEn(count, 'suggestion')}`, `人物に関する未処理の提案：${count}件`) : text('角色建议读取失败', 'Could not read character suggestions', '人物に関する提案を読み込めませんでした。')}
-        actions={count > 0 ? (
+        title={noticeTitle}
+        actions={hasVisibleItems ? (
           <Button variant="text" size="sm" aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}>
             {collapsed ? text('展开', 'Show', '展開') : text('收起', 'Hide', '折りたたむ')}
             {collapsed ? <ChevronDown size={14} aria-hidden /> : <ChevronUp size={14} aria-hidden />}
           </Button>
-        ) : <Button variant="secondary" size="sm" onClick={reload}>{text('重新读取', 'Read again', '再読み込み')}</Button>}
+        ) : <Button variant="secondary" size="sm" disabled={reloadBusy} onClick={reload}>{text('重新读取', 'Read again', '再読み込み')}</Button>}
       >
-        {count > 0
-          ? text('来自定稿、导入和蓝图。接受前不会改动角色名单。', 'From finalized chapters, imports, and blueprints. Nothing changes in the cast until you accept.', '定稿、インポート、ブループリントからの提案です。採用するまで登場人物一覧は変わりません。')
-          : text('定稿、导入和蓝图留下的角色建议这次没读出来，可以重新读取。', 'The suggestions from finalized chapters, imports, and blueprints could not be read this time. You can read them again.', '定稿、インポート、ブループリントからの人物案を読み込めませんでした。再読み込みできます。')}
+        {noticeBody}
       </Notice>
-      {count > 0 && !collapsed && (
+      {hasVisibleItems && !collapsed && (
         <ul className="cast-suggestion-list">
           {!proposalPanelOpen && proposals.groups.map(group => {
             const title = finalizedGroupTitle(group, text)
@@ -113,6 +120,7 @@ function SessionSuggestions({ session }: { session: ProjectSessionContext }) {
                 group={proposals.openGroup.group}
                 identities={proposals.openGroup.identities}
                 disabled={busy}
+                laterDisabled={reloadBusy}
                 onResolve={input => { void proposals.resolveGroup(input) }}
                 onLater={proposals.later}
               />
@@ -202,10 +210,10 @@ function SessionSuggestions({ session }: { session: ProjectSessionContext }) {
           )}
         </ul>
       )}
-      {count > 0 && failed && (
+      {hasVisibleItems && failed && (
         <div role="alert" className="cast-suggestion cast-suggestion-error">
           <span className="cast-suggestion-text">{text('有一部分角色建议这次没读出来或没处理完，可以重新读取。', 'Some character suggestions could not be read or handled this time. You can read them again.', '人物に関する一部の提案で読み込みまたは処理が完了しませんでした。再読み込みできます。')}</span>
-          <Button variant="text" size="sm" disabled={busy} onClick={reload}>{text('重新读取', 'Read again', '再読み込み')}</Button>
+          <Button variant="text" size="sm" disabled={reloadBusy} onClick={reload}>{text('重新读取', 'Read again', '再読み込み')}</Button>
         </div>
       )}
     </div>

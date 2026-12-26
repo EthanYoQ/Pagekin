@@ -104,4 +104,35 @@ describe('character-key-items-merge', () => {
       { op: 'acquire', item: 'Map' },
     ])).toBe('"Ring (Gold)", Ring (Gold), Map')
   })
+
+  it('update 命中无引号括号旧项时保留基础物品名与 key，不套引号且后续可按基础名 remove', () => {
+    const updated = applyKeyItemsDelta('长剑（受损）、玉佩', [
+      { op: 'update', item: '长剑（受损）', detail: '已修复' },
+    ])
+    expect(updated).toBe('长剑（已修复）、玉佩')
+    expect(applyKeyItemsDelta(updated, [{ op: 'remove', item: '长剑' }])).toBe('玉佩')
+
+    const clearedDetail = applyKeyItemsDelta('长剑（受损）、玉佩', [
+      { op: 'update', item: '长剑（受损）' },
+    ])
+    expect(clearedDetail).toBe('长剑、玉佩')
+    expect(applyKeyItemsDelta(clearedDetail, [{ op: 'remove', item: '长剑' }])).toBe('玉佩')
+  })
+
+  it('同批 update 命中旧括号原名后，后续继续引用旧括号原名的 remove、consume 与重复 update 仍命中同一物品', () => {
+    expect(applyKeyItemsDelta('长剑（受损）', [
+      { op: 'update', item: '长剑（受损）', detail: '已修复' },
+      { op: 'remove', item: '长剑（受损）' },
+    ])).toBe('')
+
+    expect(applyKeyItemsDelta('长剑（受损）、玉佩', [
+      { op: 'update', item: '长剑（受损）', detail: '已修复' },
+      { op: 'consume', item: '长剑（受损）' },
+    ])).toBe('玉佩')
+
+    expect(applyKeyItemsDelta('长剑（受损）、玉佩', [
+      { op: 'update', item: '长剑（受损）', detail: '已修复' },
+      { op: 'update', item: '长剑（受损）', detail: '铭文强化' },
+    ])).toBe('长剑（铭文强化）、玉佩')
+  })
 })

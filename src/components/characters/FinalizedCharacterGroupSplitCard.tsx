@@ -52,14 +52,24 @@ export function SplitOccurrenceCard({
   onResolve(input: ResolveFinalizedGroupInput): void
 }) {
   const text = useLocaleStore(s => s.text)
-  const initialTarget = occ.candidateIds.length === 1 && identities.some(i => i.characterId === occ.candidateIds[0])
+  const defaultActionValue = occ.candidateIds.length === 1 && identities.some(i => i.characterId === occ.candidateIds[0])
     ? `map:${occ.candidateIds[0]}`
     : 'create'
-  const [actionValue, setActionValue] = useState(initialTarget)
+  const [trackedDefaultAction, setTrackedDefaultAction] = useState(defaultActionValue)
+  const [selectionTouched, setSelectionTouched] = useState(false)
+  const [actionValue, setActionValue] = useState(defaultActionValue)
   const [addAlias, setAddAlias] = useState(true)
+
+  if (trackedDefaultAction !== defaultActionValue) {
+    setTrackedDefaultAction(defaultActionValue)
+    if (!selectionTouched) {
+      setActionValue(defaultActionValue)
+    }
+  }
 
   const mappedId = actionValue.startsWith('map:') ? actionValue.slice(4) : ''
   const mappedTarget = mappedId ? identities.find(i => i.characterId === mappedId) : undefined
+  const missingMapTarget = actionValue.startsWith('map:') && !mappedTarget
   const aliasEligible = canAddGroupAlias(occ.displayName, mappedTarget)
   const itemRef: FinalizedProposalItemRef = { proposalBatchId: occ.proposalBatchId, selectionKey: occ.selectionKey }
 
@@ -74,8 +84,16 @@ export function SplitOccurrenceCard({
           aria-label={text(`第 ${occ.chapterNumber} 章处理方式：${occ.displayName}`, `Chapter ${occ.chapterNumber} action: ${occ.displayName}`, `第${occ.chapterNumber}章の処理：${occ.displayName}`)}
           disabled={disabled}
           value={actionValue}
-          onChange={event => setActionValue(event.target.value)}
+          onChange={event => {
+            setSelectionTouched(true)
+            setActionValue(event.target.value)
+          }}
         >
+          {missingMapTarget && (
+            <option value={actionValue} disabled>
+              {text('原目标角色已移除，请重新选择', 'Selected target was removed; choose another action', '選択先の人物は削除されました。別の操作を選んでください')}
+            </option>
+          )}
           <option value="create">{text('新建独立角色', 'Create separate character', '新しい人物として作成')}</option>
           {identities.map(identity => (
             <option key={identity.characterId} value={`map:${identity.characterId}`}>
@@ -103,7 +121,7 @@ export function SplitOccurrenceCard({
           <Button
             variant="secondary"
             size="sm"
-            disabled={disabled}
+            disabled={disabled || missingMapTarget}
             onClick={() => {
               if (mappedTarget) {
                 onResolve(buildMapGroupInput({
@@ -113,7 +131,7 @@ export function SplitOccurrenceCard({
                   addAlias,
                   fields: extractMutableProfileFields(occ.fields),
                 }))
-              } else {
+              } else if (actionValue === 'create') {
                 onResolve({
                   action: 'create',
                   items: [itemRef],

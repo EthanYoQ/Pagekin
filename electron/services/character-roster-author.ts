@@ -9,7 +9,6 @@ import { CharacterRosterRepository, commitCharacterIdentities, normalizeAuthorRo
   refreshCharacterIdentityProjection, type CharacterIdentityCommitRequest } from '../repositories/character-roster-repository'
 import { hasCharacterIdentitySchema } from '../repositories/character-repository'
 import { deleteCharacterRelationship, readStateChapterRange, writeCharacterStateField } from '../repositories/character-continuity-repository'
-import { replayKeyItemsAfterChapter } from '../repositories/character-key-items-replay'
 
 const fields = ['name', 'role', 'gender', 'age', 'appearance', 'personality', 'background', 'abilities', 'motivation', 'arc', 'notes'] as const
 const draftId = /^draft:[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/iu
@@ -154,14 +153,6 @@ export function commitAuthorCharacterRoster(db: Database.Database, candidate: Ch
             const nextFieldRevision = (provenance[field]?.revision ?? 0) + 1
             provenance[field] = { kind: 'author', chapterNumber: saveChapter, revision: nextFieldRevision }
             writeCharacterStateField(db, { characterId: id, characterName: entry.name, field, value: state[field], origin: { kind: 'author', operationId: approvalId, effectiveChapter, saveChapter } })
-            if (field === 'keyItems') {
-              replayKeyItemsAfterChapter(db, {
-                characterId: id,
-                characterName: entry.name,
-                afterChapter: effectiveChapter,
-                tokenPrefix: `${approvalId}:${nextFieldRevision}`,
-              })
-            }
           }
           db.prepare('UPDATE characters SET cs_updated_at_chapter=?,cs_provenance=? WHERE character_id=?').run(state.updatedAtChapter, JSON.stringify(provenance), id)
         }

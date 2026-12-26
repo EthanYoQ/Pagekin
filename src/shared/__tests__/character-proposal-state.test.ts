@@ -24,12 +24,37 @@ describe('character-proposal-state preview', () => {
     expect(consumePreview?.fields.keyItems).toBe('consume: 回春丹, acquire: 铜钥匙 (刻字)')
   })
 
-  it('仅含 acquire 或 update 时沿用简洁清单预览', () => {
+  it('仅含 acquire 时沿用简洁清单预览', () => {
     const preview = extractProposalStatePreview('finalized-generation', {
       currentState: {},
       keyItemsDelta: [{ op: 'acquire', item: '铜钥匙', detail: '刻字' }],
     })
 
     expect(preview?.fields.keyItems).toBe('铜钥匙（刻字）')
+  })
+
+  it('同时携带 currentState.keyItems 与 keyItemsDelta 时，预览优先派生自 keyItemsDelta 而非旧字段', () => {
+    const preview = extractProposalStatePreview('finalized-generation', {
+      currentState: { keyItems: '旧罗盘', recentEvents: '拾到铜钥匙' },
+      keyItemsDelta: [{ op: 'acquire', item: '铜钥匙' }],
+    })
+
+    expect(preview?.fields.keyItems).toBe('铜钥匙')
+  })
+
+  it('含 update 增量时显式展示 update 操作，不把无基线更新误格式化为新增字面量', () => {
+    const legacyUpdatePreview = extractProposalStatePreview('finalized-generation', {
+      currentState: { keyItems: '长剑（已修复）' },
+      keyItemsDelta: [{ op: 'update', item: '长剑（受损）', detail: '已修复' }],
+    })
+
+    expect(legacyUpdatePreview?.fields.keyItems).toBe('update: 长剑（受损） (已修复)')
+
+    const plainUpdatePreview = extractProposalStatePreview('finalized-generation', {
+      currentState: { keyItems: '银两（30两）' },
+      keyItemsDelta: [{ op: 'update', item: '银两', detail: '30两' }],
+    })
+
+    expect(plainUpdatePreview?.fields.keyItems).toBe('update: 银两 (30两)')
   })
 })
