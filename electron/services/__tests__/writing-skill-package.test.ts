@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   copyUnmanagedSkillEntriesToStagingSync,
   hashInstalledSkillMarkdownSync,
+  hashUnmanagedSkillEntriesSync,
   loadLocalWritingSkill,
   MAX_FOLDER_DEPTH,
   MAX_FOLDER_ENTRIES,
@@ -353,11 +354,16 @@ describe('copyUnmanagedSkillEntriesToStagingSync', () => {
     fs.writeFileSync(path.join(staging, WRITING_SKILL_BUNDLE_MANIFEST), '{"version":1,"files":[]}\n', 'utf8')
     fs.writeFileSync(path.join(staging, 'references', 'kept.md'), 'new kept', 'utf8')
 
-    copyUnmanagedSkillEntriesToStagingSync({
+    const copyResult = copyUnmanagedSkillEntriesToStagingSync({
       existingDirectory: existing,
       stagingDirectory: staging,
       managedPaths: ['references/kept.md', 'dropped-dir/old.md'],
     })
+
+    expect(copyResult.unmanagedTreeSha256).toMatch(/^[a-f0-9]{64}$/u)
+    expect(hashUnmanagedSkillEntriesSync(existing, ['references/kept.md', 'dropped-dir/old.md'])).toBe(
+      copyResult.unmanagedTreeSha256,
+    )
 
     expect(fs.readFileSync(path.join(staging, 'SKILL.md'), 'utf8')).toBe('new skill')
     expect(fs.readFileSync(path.join(staging, 'references', 'kept.md'), 'utf8')).toBe('new kept')
@@ -368,6 +374,24 @@ describe('copyUnmanagedSkillEntriesToStagingSync', () => {
     expect(fs.existsSync(path.join(staging, 'empty-dir'))).toBe(true)
     expect(fs.existsSync(path.join(staging, 'dropped-dir', 'old.md'))).toBe(false)
     expect(fs.existsSync(path.join(staging, 'dropped-dir'))).toBe(false)
+
+    fs.writeFileSync(path.join(existing, 'README.md'), '# README edited', 'utf8')
+    expect(hashUnmanagedSkillEntriesSync(existing, ['references/kept.md', 'dropped-dir/old.md'])).not.toBe(
+      copyResult.unmanagedTreeSha256,
+    )
+    fs.writeFileSync(path.join(existing, 'README.md'), '# README', 'utf8')
+    expect(hashUnmanagedSkillEntriesSync(existing, ['references/kept.md', 'dropped-dir/old.md'])).toBe(
+      copyResult.unmanagedTreeSha256,
+    )
+    fs.writeFileSync(path.join(existing, 'added.txt'), 'extra', 'utf8')
+    expect(hashUnmanagedSkillEntriesSync(existing, ['references/kept.md', 'dropped-dir/old.md'])).not.toBe(
+      copyResult.unmanagedTreeSha256,
+    )
+    fs.rmSync(path.join(existing, 'added.txt'))
+    fs.rmdirSync(path.join(existing, 'empty-dir'))
+    expect(hashUnmanagedSkillEntriesSync(existing, ['references/kept.md', 'dropped-dir/old.md'])).not.toBe(
+      copyResult.unmanagedTreeSha256,
+    )
   })
 
   it('rejects symlinks and excessive depth or entry counts fail-closed', () => {
@@ -531,5 +555,17 @@ describe('hashInstalledSkillMarkdownSync', () => {
     const emptyDir = path.join(parent, 'missing-skill-md')
     fs.mkdirSync(emptyDir, { recursive: true })
     expect(() => hashInstalledSkillMarkdownSync(emptyDir)).toThrowError(new WritingSkillPackageError('SKILL_MD_MISSING'))
+
+    const malformedDir = path.join(parent, 'malformed-utf8-skill')
+    fs.mkdirSync(malformedDir, { recursive: true })
+    const rawFf = Buffer.concat([Buffer.from('---\nname: raw-bytes\n---\n', 'utf8'), Buffer.from([0xff])])
+    const rawFe = Buffer.concat([Buffer.from('---\nname: raw-bytes\n---\n', 'utf8'), Buffer.from([0xfe])])
+    fs.writeFileSync(path.join(malformedDir, 'SKILL.md'), rawFf)
+    const hashFf = hashInstalledSkillMarkdownSync(malformedDir)
+    expect(hashFf).toBe(createHash('sha256').update(rawFf).digest('hex'))
+    fs.writeFileSync(path.join(malformedDir, 'SKILL.md'), rawFe)
+    const hashFe = hashInstalledSkillMarkdownSync(malformedDir)
+    expect(hashFe).toBe(createHash('sha256').update(rawFe).digest('hex'))
+    expect(hashFe).not.toBe(hashFf)
   })
 })

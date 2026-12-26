@@ -20,6 +20,7 @@ import {
   deriveWritingSkillDirectoryName,
   inspectInstalledWritingSkill,
   inspectLocalWritingSkill,
+  inspectWritingSkillMarkdown,
   isValidWritingSkillDirectoryName,
   isValidWritingSkillHumanName,
   isValidWritingSkillPathSegment,
@@ -46,6 +47,7 @@ import { projectAccess } from './project-access'
 import {
   copyUnmanagedSkillEntriesToStagingSync,
   hashInstalledSkillMarkdownSync,
+  hashUnmanagedSkillEntriesSync,
   loadLocalWritingSkill,
   MAX_FOLDER_DEPTH,
   MAX_FOLDER_ENTRIES,
@@ -317,12 +319,13 @@ export function listInstalledSkillsInRoot(canonicalSkillsDirectory: string): Ins
       if (!isContainedPath(canonicalSkillsDirectory, baseDir)) return
       const filePath = fs.realpathSync.native(path.join(baseDir, 'SKILL.md'))
       if (!isContainedPath(baseDir, filePath) || !fs.statSync(filePath).isFile()) return
-      const content = fs.readFileSync(filePath, 'utf8')
+      const rawBytes = fs.readFileSync(filePath)
+      const content = rawBytes.toString('utf8')
       const bundle = readInstalledWritingSkillBundle(relativePath => readInstalledSkillFile(baseDir, relativePath))
       skills.push({
         name: entry.name.normalize('NFC'),
         content,
-        contentSha256: createHash('sha256').update(content, 'utf8').digest('hex'),
+        contentSha256: createHash('sha256').update(rawBytes).digest('hex'),
         baseDir,
         filePath,
         bundle,
@@ -375,6 +378,22 @@ function assertExistingSkillMatchesExpected(
     throw error
   }
   if (expectedContentSha256 !== undefined && currentHash !== expectedContentSha256) {
+    throw new SkillRejected(wireNote('error.writingSkillChangedExternally'))
+  }
+}
+
+function assertUnmanagedTreeMatchesExpected(
+  directory: string,
+  managedPaths: readonly string[],
+  expectedUnmanagedTreeSha256: string,
+): void {
+  let currentHash: string
+  try {
+    currentHash = hashUnmanagedSkillEntriesSync(directory, managedPaths)
+  } catch {
+    throw new SkillRejected(wireNote('error.writingSkillChangedExternally'))
+  }
+  if (currentHash !== expectedUnmanagedTreeSha256) {
     throw new SkillRejected(wireNote('error.writingSkillChangedExternally'))
   }
 }
@@ -478,13 +497,15 @@ function writeWritingSkillAtomically(params: {
       fs.mkdirSync(path.dirname(target), { recursive: true })
       fs.writeFileSync(target, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
     }
+    const unmanagedManagedPaths = [...bundledFiles.map(file => file.path), ...previousManagedPaths]
+    let expectedUnmanagedTreeSha256: string | undefined
     if (preserveUnmanaged && matchedEntryPath) {
       try {
-        copyUnmanagedSkillEntriesToStagingSync({
+        expectedUnmanagedTreeSha256 = copyUnmanagedSkillEntriesToStagingSync({
           existingDirectory: matchedEntryPath,
           stagingDirectory: stagingDir,
-          managedPaths: [...bundledFiles.map(file => file.path), ...previousManagedPaths],
-        })
+          managedPaths: unmanagedManagedPaths,
+        }).unmanagedTreeSha256
       } catch (error) {
         if (error instanceof WritingSkillPackageError) throw packageRejection(error.code)
         throw error
@@ -508,6 +529,9 @@ function writeWritingSkillAtomically(params: {
       fs.renameSync(matchedEntryPath, backupDir)
       try {
         assertExistingSkillMatchesExpected(backupDir, expectedContentSha256)
+        if (expectedUnmanagedTreeSha256 !== undefined) {
+          assertUnmanagedTreeMatchesExpected(backupDir, unmanagedManagedPaths, expectedUnmanagedTreeSha256)
+        }
         fs.renameSync(stagingDir, requestedDirectory)
         stagingCommitted = true
       } catch (renameError) {
@@ -885,11 +909,20 @@ export function createWritingSkillStoreService() {
         }
       }
 
+      const preserveLegacyWithoutManifest = preserveUnmanaged && existingBundleStatus === 'none'
       const availableMap = new Map(availableBundled.map(file => [canonicalWritingSkillPathKey(file.path), file]))
-      const inspected = inspectLocalWritingSkill(request.markdown, {
-        fallbackName: request.directoryName,
-        readFile: relativePath => availableMap.get(canonicalWritingSkillPathKey(relativePath))?.content,
-      })
+      let inspected: WritingSkillInspection
+      let inspectedBundledPaths: readonly string[] = []
+      if (preserveLegacyWithoutManifest) {
+        inspected = inspectWritingSkillMarkdown(request.markdown)
+      } else {
+        const packageInspection = inspectLocalWritingSkill(request.markdown, {
+          fallbackName: request.directoryName,
+          readFile: relativePath => availableMap.get(canonicalWritingSkillPathKey(relativePath))?.content,
+        })
+        inspected = packageInspection
+        inspectedBundledPaths = packageInspection.bundledFiles
+      }
       assertValidHumanReadableSkillName(inspected.metadata.name)
 
       let directoryName: string
@@ -907,12 +940,10 @@ export function createWritingSkillStoreService() {
         directoryName = deriveWritingSkillDirectoryName(inspected.metadata.name, existingNames)
       }
 
-      const referencedBundled = inspected.bundledFiles
+      const referencedBundled = inspectedBundledPaths
         .map(relativePath => availableMap.get(canonicalWritingSkillPathKey(relativePath)))
         .filter((item): item is WritingSkillBundledFile => item !== undefined)
-      const writeBundleManifest = request.overwrite !== true
-        || request.bundledFiles !== undefined
-        || existingBundleStatus === 'intact'
+      const writeBundleManifest = !preserveLegacyWithoutManifest
 
       return writeWritingSkillAtomically({
         scope,

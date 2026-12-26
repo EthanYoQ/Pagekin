@@ -1,7 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
-import { StringDecoder } from 'node:string_decoder'
 import { ignoreFailureSync } from '../../src/shared/ignore-failure'
 import {
   canonicalWritingSkillPathKey,
@@ -515,7 +514,6 @@ export function hashInstalledSkillMarkdownSync(skillDirectory: string): string {
     if (fdInfo.size > MAX_UNMANAGED_COPY_BYTES) throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
 
     const hash = createHash('sha256')
-    const decoder = new StringDecoder('utf8')
     const chunk = Buffer.allocUnsafe(65_536)
     let totalBytes = 0
     for (;;) {
@@ -524,16 +522,19 @@ export function hashInstalledSkillMarkdownSync(skillDirectory: string): string {
       if (bytesRead === 0) break
       totalBytes += bytesRead
       if (totalBytes > MAX_UNMANAGED_COPY_BYTES) throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
-      hash.update(decoder.write(chunk.subarray(0, bytesRead)), 'utf8')
+      hash.update(chunk.subarray(0, bytesRead))
     }
-    hash.update(decoder.end(), 'utf8')
     return hash.digest('hex')
   } finally {
     ignoreFailureSync('Failed to close skill markdown descriptor', () => fs.closeSync(fd))
   }
 }
 
-function copyBoundedRegularFileSync(sourcePath: string, destPath: string, remainingBytes: number): number {
+function readOrCopyBoundedRegularFileSync(
+  sourcePath: string,
+  destPath: string | undefined,
+  remainingBytes: number,
+): { bytes: number; sha256: string } {
   let srcFd: number
   try {
     srcFd = fs.openSync(sourcePath, 'r')
@@ -547,8 +548,11 @@ function copyBoundedRegularFileSync(sourcePath: string, destPath: string, remain
     if (fdInfo.nlink !== 1) throw new WritingSkillPackageError('SYMLINK')
     if (fdInfo.size > remainingBytes) throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
 
-    fs.mkdirSync(path.dirname(destPath), { recursive: true })
-    dstFd = fs.openSync(destPath, 'wx', 0o600)
+    if (destPath !== undefined) {
+      fs.mkdirSync(path.dirname(destPath), { recursive: true })
+      dstFd = fs.openSync(destPath, 'wx', 0o600)
+    }
+    const fileHash = createHash('sha256')
     const chunk = Buffer.allocUnsafe(65_536)
     let copied = 0
     for (;;) {
@@ -557,12 +561,15 @@ function copyBoundedRegularFileSync(sourcePath: string, destPath: string, remain
       if (bytesRead === 0) break
       copied += bytesRead
       if (copied > remainingBytes) throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
-      let written = 0
-      while (written < bytesRead) {
-        written += fs.writeSync(dstFd, chunk, written, bytesRead - written)
+      fileHash.update(chunk.subarray(0, bytesRead))
+      if (dstFd !== undefined) {
+        let written = 0
+        while (written < bytesRead) {
+          written += fs.writeSync(dstFd, chunk, written, bytesRead - written)
+        }
       }
     }
-    return copied
+    return { bytes: copied, sha256: fileHash.digest('hex') }
   } finally {
     if (dstFd !== undefined) {
       const fdToClose = dstFd
@@ -572,11 +579,11 @@ function copyBoundedRegularFileSync(sourcePath: string, destPath: string, remain
   }
 }
 
-export function copyUnmanagedSkillEntriesToStagingSync(options: {
+function walkUnmanagedSkillEntriesSync(options: {
   existingDirectory: string
-  stagingDirectory: string
+  stagingDirectory?: string
   managedPaths: Iterable<string>
-}): void {
+}): { unmanagedTreeSha256: string } {
   let rootInfo: fs.Stats
   try {
     rootInfo = fs.lstatSync(options.existingDirectory)
@@ -594,6 +601,7 @@ export function copyUnmanagedSkillEntriesToStagingSync(options: {
   const collisionSet = createWritingSkillPathCollisionSet(reserved)
   const skillKey = canonicalWritingSkillPathKey('SKILL.md')
   const manifestKey = canonicalWritingSkillPathKey(WRITING_SKILL_BUNDLE_MANIFEST)
+  const snapshotRecords: Array<readonly [kind: 'dir' | 'file', relative: string, sha256: string]> = []
   let visited = 0
   let copiedBytes = 0
 
@@ -626,8 +634,16 @@ export function copyUnmanagedSkillEntriesToStagingSync(options: {
         if (copiedBytes + info.size > MAX_UNMANAGED_COPY_BYTES) {
           throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
         }
-        const destPath = path.join(options.stagingDirectory, ...relative.split('/'))
-        copiedBytes += copyBoundedRegularFileSync(sourcePath, destPath, MAX_UNMANAGED_COPY_BYTES - copiedBytes)
+        const destPath = options.stagingDirectory !== undefined
+          ? path.join(options.stagingDirectory, ...relative.split('/'))
+          : undefined
+        const fileResult = readOrCopyBoundedRegularFileSync(
+          sourcePath,
+          destPath,
+          MAX_UNMANAGED_COPY_BYTES - copiedBytes,
+        )
+        copiedBytes += fileResult.bytes
+        snapshotRecords.push(['file', relative, fileResult.sha256])
         hasUnmanaged = true
         continue
       }
@@ -641,7 +657,10 @@ export function copyUnmanagedSkillEntriesToStagingSync(options: {
         if (!collisionSet.tryAddDirectory(normalizedRelative)) throw new WritingSkillPackageError('SOURCE_INVALID')
         seenDirectoriesByKey.set(relativeKey, normalizedRelative)
         if (walk(sourcePath, relative, depth + 1)) {
-          fs.mkdirSync(path.join(options.stagingDirectory, ...relative.split('/')), { recursive: true })
+          if (options.stagingDirectory !== undefined) {
+            fs.mkdirSync(path.join(options.stagingDirectory, ...relative.split('/')), { recursive: true })
+          }
+          snapshotRecords.push(['dir', relative, ''])
           hasUnmanaged = true
         }
         continue
@@ -652,4 +671,34 @@ export function copyUnmanagedSkillEntriesToStagingSync(options: {
   }
 
   walk(options.existingDirectory, '', 1)
+  snapshotRecords.sort((left, right) => (
+    left[1] < right[1]
+      ? -1
+      : left[1] > right[1]
+        ? 1
+        : (left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0)
+  ))
+  return {
+    unmanagedTreeSha256: createHash('sha256')
+      .update(JSON.stringify(snapshotRecords), 'utf8')
+      .digest('hex'),
+  }
+}
+
+export function copyUnmanagedSkillEntriesToStagingSync(options: {
+  existingDirectory: string
+  stagingDirectory: string
+  managedPaths: Iterable<string>
+}): { unmanagedTreeSha256: string } {
+  return walkUnmanagedSkillEntriesSync(options)
+}
+
+export function hashUnmanagedSkillEntriesSync(
+  directory: string,
+  managedPaths: Iterable<string>,
+): string {
+  return walkUnmanagedSkillEntriesSync({
+    existingDirectory: directory,
+    managedPaths,
+  }).unmanagedTreeSha256
 }

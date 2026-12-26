@@ -1418,6 +1418,146 @@ Keep concrete action.`)))
     expect(fs.existsSync(path.join(velaHome, 'skills', 'never-existed'))).toBe(false)
   })
 
+  it('revalidates unmanaged files in backup before commit, matches legacy manifest-free inspection parity, and hashes raw SKILL.md bytes', async () => {
+    const { inspectInstalledWritingSkill } = await import('../../../src/shared/writing-skills')
+    const sha256Bytes = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
+    const sha256Text = (value: string) => sha256Bytes(Buffer.from(value, 'utf8'))
+
+    const raceDir = path.join(velaHome, 'skills', 'unmanaged-race')
+    fs.mkdirSync(raceDir, { recursive: true })
+    const raceSkillMd = '---\nname: unmanaged-race\n---\nKeep dialogue natural.'
+    fs.writeFileSync(path.join(raceDir, 'SKILL.md'), raceSkillMd, 'utf8')
+    fs.writeFileSync(path.join(raceDir, 'README.md'), 'Initial README', 'utf8')
+
+    const realRename = fs.renameSync
+    let injectedModify = false
+    const modifySpy = vi.spyOn(fs, 'renameSync').mockImplementation((oldPath, newPath) => {
+      if (!injectedModify && String(newPath).includes('.backup-')) {
+        injectedModify = true
+        fs.writeFileSync(path.join(String(oldPath), 'README.md'), 'Edited externally mid-save', 'utf8')
+        fs.writeFileSync(path.join(String(oldPath), 'added-mid-save.txt'), 'Brand new unmanaged file', 'utf8')
+      }
+      return realRename(oldPath, newPath)
+    })
+    try {
+      await expect(handler('skills:save-custom')({}, {
+        scope: 'user',
+        directoryName: 'unmanaged-race',
+        overwrite: true,
+        expectedContentSha256: sha256Text(raceSkillMd),
+        markdown: '---\nname: unmanaged-race\n---\nUpdated dialogue rules.',
+      })).resolves.toMatchObject({
+        success: false,
+        error: 'This skill was modified or deleted on disk. Reload and try again.',
+      })
+    } finally {
+      modifySpy.mockRestore()
+    }
+    expect(fs.readFileSync(path.join(raceDir, 'SKILL.md'), 'utf8')).toBe(raceSkillMd)
+    expect(fs.readFileSync(path.join(raceDir, 'README.md'), 'utf8')).toBe('Edited externally mid-save')
+    expect(fs.readFileSync(path.join(raceDir, 'added-mid-save.txt'), 'utf8')).toBe('Brand new unmanaged file')
+    expect(fs.readdirSync(path.join(velaHome, 'skills')).some(name => name.startsWith('.backup-') || name.startsWith('.staging-'))).toBe(false)
+
+    const outsideTarget = path.join(pickRoot, 'mid-swap-outside.txt')
+    fs.writeFileSync(outsideTarget, 'outside secret', 'utf8')
+    let injectedHardLink = false
+    const linkSpy = vi.spyOn(fs, 'renameSync').mockImplementation((oldPath, newPath) => {
+      if (!injectedHardLink && String(newPath).includes('.backup-')) {
+        injectedHardLink = true
+        fs.linkSync(outsideTarget, path.join(String(oldPath), 'hardlinked-mid-save.txt'))
+      }
+      return realRename(oldPath, newPath)
+    })
+    try {
+      await expect(handler('skills:save-custom')({}, {
+        scope: 'user',
+        directoryName: 'unmanaged-race',
+        overwrite: true,
+        expectedContentSha256: sha256Text(raceSkillMd),
+        markdown: '---\nname: unmanaged-race\n---\nMust abort on mid-swap hard link.',
+      })).resolves.toMatchObject({
+        success: false,
+        error: 'This skill was modified or deleted on disk. Reload and try again.',
+      })
+    } finally {
+      linkSpy.mockRestore()
+    }
+    expect(fs.existsSync(path.join(raceDir, 'hardlinked-mid-save.txt'))).toBe(true)
+    expect(fs.readFileSync(path.join(raceDir, 'SKILL.md'), 'utf8')).toBe(raceSkillMd)
+
+    const legacyParityDir = path.join(velaHome, 'skills', 'legacy-parity')
+    fs.mkdirSync(legacyParityDir, { recursive: true })
+    const legacyInitial = '---\nname: legacy-parity\n---\nInitial legacy body.'
+    fs.writeFileSync(path.join(legacyParityDir, 'SKILL.md'), legacyInitial, 'utf8')
+    const selfRelativeMarkdown = '---\nname: legacy-parity\n---\nSee [this](./SKILL.md#tips).'
+    const reloadInspection = inspectInstalledWritingSkill(selfRelativeMarkdown, { status: 'none' }, 'legacy-parity')
+    expect(reloadInspection.compatible).toBe(false)
+    expect(reloadInspection.reasons).toContain('relative-reference')
+
+    await expect(handler('skills:save-custom')({}, {
+      scope: 'user',
+      directoryName: 'legacy-parity',
+      overwrite: true,
+      expectedContentSha256: sha256Text(legacyInitial),
+      markdown: selfRelativeMarkdown,
+    })).resolves.toMatchObject({ success: false })
+    expect(fs.existsSync(path.join(legacyParityDir, '.pagekin-bundle.json'))).toBe(false)
+    expect(fs.readFileSync(path.join(legacyParityDir, 'SKILL.md'), 'utf8')).toBe(legacyInitial)
+
+    const manifestedParityDir = path.join(velaHome, 'skills', 'manifested-parity')
+    await expect(handler('skills:save-custom')({}, {
+      scope: 'user',
+      directoryName: 'manifested-parity',
+      markdown: '---\nname: manifested-parity\n---\nInitial manifested body.',
+    })).resolves.toMatchObject({ success: true })
+    const manifestedInitial = fs.readFileSync(path.join(manifestedParityDir, 'SKILL.md'), 'utf8')
+    const manifestedSelfRelative = '---\nname: manifested-parity\n---\nSee [this](./SKILL.md#tips).'
+    expect(inspectInstalledWritingSkill(manifestedSelfRelative, { status: 'intact', files: [] }, 'manifested-parity').compatible).toBe(true)
+    await expect(handler('skills:save-custom')({}, {
+      scope: 'user',
+      directoryName: 'manifested-parity',
+      overwrite: true,
+      expectedContentSha256: sha256Text(manifestedInitial),
+      markdown: manifestedSelfRelative,
+    })).resolves.toMatchObject({ success: true })
+
+    const rawBytesDir = path.join(velaHome, 'skills', 'raw-byte-hash')
+    fs.mkdirSync(rawBytesDir, { recursive: true })
+    const bytesFf = Buffer.concat([Buffer.from('---\nname: raw-byte-hash\n---\nByte ', 'utf8'), Buffer.from([0xff])])
+    const bytesFe = Buffer.concat([Buffer.from('---\nname: raw-byte-hash\n---\nByte ', 'utf8'), Buffer.from([0xfe])])
+    fs.writeFileSync(path.join(rawBytesDir, 'SKILL.md'), bytesFf)
+
+    const listFf = await handler('skills:list-user')({}) as Array<{ name: string; contentSha256?: string }>
+    const entryFf = listFf.find(item => item.name === 'raw-byte-hash')
+    expect(entryFf?.contentSha256).toBe(sha256Bytes(bytesFf))
+
+    fs.writeFileSync(path.join(rawBytesDir, 'SKILL.md'), bytesFe)
+    const listFe = await handler('skills:list-user')({}) as Array<{ name: string; contentSha256?: string }>
+    const entryFe = listFe.find(item => item.name === 'raw-byte-hash')
+    expect(entryFe?.contentSha256).toBe(sha256Bytes(bytesFe))
+    expect(entryFe?.contentSha256).not.toBe(entryFf?.contentSha256)
+
+    await expect(handler('skills:save-custom')({}, {
+      scope: 'user',
+      directoryName: 'raw-byte-hash',
+      overwrite: true,
+      expectedContentSha256: entryFf!.contentSha256,
+      markdown: '---\nname: raw-byte-hash\n---\nClean UTF-8 repair.',
+    })).resolves.toMatchObject({
+      success: false,
+      error: 'This skill was modified or deleted on disk. Reload and try again.',
+    })
+    expect(fs.readFileSync(path.join(rawBytesDir, 'SKILL.md')).equals(bytesFe)).toBe(true)
+
+    await expect(handler('skills:save-custom')({}, {
+      scope: 'user',
+      directoryName: 'raw-byte-hash',
+      overwrite: true,
+      expectedContentSha256: entryFe!.contentSha256,
+      markdown: '---\nname: raw-byte-hash\n---\nClean UTF-8 repair.',
+    })).resolves.toMatchObject({ success: true })
+  })
+
   it('keeps writingSkill error catalog keys unified without inline shadowing in app-errors', async () => {
     const { messages } = await import('../../../src/i18n/core')
     expect(messages['zh-CN']['error.writingSkillLocalSourceInvalid']).toBe('所选的本机 Skill 文件或文件夹不可用。')

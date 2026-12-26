@@ -144,6 +144,7 @@ export function SkillEditorDialog({
           editor.bundledFiles,
           editor.kind === 'edit' ? editor.skill.directoryName : undefined,
           expectedWritingLanguage,
+          editor.kind === 'edit' && editor.skill.bundleStatus === 'none',
         )
       : null,
     [editor, expectedWritingLanguage],

@@ -37,6 +37,7 @@ export interface LoadedSkill {
   content: string
   readonly rawMarkdown: string
   readonly contentSha256?: string
+  readonly bundleStatus?: InstalledWritingSkillBundle['status']
   readonly bundledFiles: readonly WritingSkillBundledFile[]
   source: SkillSource
   baseDir: string
@@ -247,6 +248,7 @@ export function parseSkillMd(
     content: writingSkill.content,
     rawMarkdown: raw,
     ...(contentSha256 ? { contentSha256 } : {}),
+    bundleStatus: bundle.status,
     bundledFiles,
     source,
     baseDir,

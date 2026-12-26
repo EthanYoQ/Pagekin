@@ -2,7 +2,12 @@ import { describe, expect, it, vi } from 'vitest'
 import { selectCopy, type LocalizedText } from '../../../i18n/core'
 import type { InterfaceLocale } from '../../../i18n/types'
 import { getBuiltinWritingSkills, readBuiltinWritingSkill } from '../../../shared/builtin-writing-skills'
-import { inspectLocalWritingSkill, inspectWritingSkillMarkdown, isValidWritingSkillHumanName } from '../../../shared/writing-skills'
+import {
+  inspectInstalledWritingSkill,
+  inspectLocalWritingSkill,
+  inspectWritingSkillMarkdown,
+  isValidWritingSkillHumanName,
+} from '../../../shared/writing-skills'
 
 vi.mock('../../../services/ipc-client', () => ({ ipc: { isElectron: false, invoke: vi.fn() } }))
 vi.mock('../../../stores/project-store', () => ({
@@ -207,6 +212,18 @@ describe('skill-settings-model fork, block scalar, and editor draft rules', () =
     expect(mismatchedBookDraft.canSave).toBe(true)
     expect(mismatchedBookDraft.languageMismatch).toBe(true)
     expect(mismatchedBookDraft.reasons).toContain('language-mismatch')
+
+    const selfRelativeMarkdown = '---\nname: legacy-note\n---\nSee [this](./SKILL.md#tips).'
+    const legacyDraft = evaluateEditorDraft(selfRelativeMarkdown, [], 'legacy-note', undefined, true)
+    const legacyReload = inspectInstalledWritingSkill(selfRelativeMarkdown, { status: 'none' }, 'legacy-note')
+    expect(legacyDraft.canSave).toBe(false)
+    expect(legacyDraft.inspection.compatible).toBe(legacyReload.compatible)
+    expect(legacyDraft.reasons).toEqual(legacyReload.reasons)
+
+    const manifestedDraft = evaluateEditorDraft(selfRelativeMarkdown, [], 'legacy-note', undefined, false)
+    const manifestedReload = inspectInstalledWritingSkill(selfRelativeMarkdown, { status: 'intact', files: [] }, 'legacy-note')
+    expect(manifestedDraft.canSave).toBe(true)
+    expect(manifestedDraft.inspection.compatible).toBe(manifestedReload.compatible)
   })
 
   it('includes expectedContentSha256 from skill.contentSha256 only for in-place edit requests (C5)', () => {
