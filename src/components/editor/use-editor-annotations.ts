@@ -4,10 +4,11 @@ import { EditorSelection, RangeSetBuilder, StateEffect, StateField } from '@code
 import type { ReactCodeMirrorRef } from '@uiw/react-codemirror'
 import type { LocalizedText } from '../../i18n/core'
 import { EDITOR_INLINE_ANNOTATION_MAX_COUNT, type EditorInlineAnnotation } from '../../shared/editor-inline-generation'
-import { sameProjectPathKey, sameProjectSessionContext } from '../../shared/project-session-context'
 import {
+  findChapterDraftTab,
   sameChapterDraftEphemeralTarget,
   sanitizeAnnotationsForDoc,
+  selectDraftEphemeralSlot,
   useChapterEphemeralDraftStore,
   type ChapterDraftEphemeralTarget,
   type ChapterEphemeralDraftState,
@@ -41,10 +42,7 @@ function readPersistedAnnotationsSlot(
   state: Pick<ChapterEphemeralDraftState, 'session' | 'byDraft'>,
   target: ChapterDraftEphemeralTarget | null,
 ): readonly EditorInlineAnnotation[] | null {
-  if (!target || !sameProjectSessionContext(state.session, target.session)) return null
-  const slot = state.byDraft[target.draftId]
-  if (!slot || slot.chapterNumber !== target.chapterNumber) return null
-  return slot.annotations ?? null
+  return selectDraftEphemeralSlot(state, target)?.annotations ?? null
 }
 
 export interface UseEditorAnnotationsOptions {
@@ -143,12 +141,11 @@ export function useEditorAnnotations({
     if (normalized.length === 0) {
       store.clearInlineAnnotations(target)
     } else {
-      const uri = `ai-novel://draft/${target.draftId}`
-      const tab = useEditorStore.getState().tabs.find(candidate => (
-        candidate.projectKey !== undefined
-        && sameProjectPathKey(candidate.projectKey, target.session.projectPath)
-        && (candidate.draftId === target.draftId || candidate.filePath === uri)
-      ))
+      const tab = findChapterDraftTab(
+        useEditorStore.getState().tabs,
+        target.session.projectPath,
+        target.draftId,
+      )
       store.setInlineAnnotations(target, normalized, authoritativeDocText, tab?.savedContent)
     }
     lastSelfPersistedRef.current = readPersistedAnnotationsSlot(

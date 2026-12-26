@@ -1,17 +1,44 @@
 import { useRef, useState } from 'react'
 import { MessageSquareText, Sparkles, Trash2, X } from 'lucide-react'
+import type { LocalizedText } from '../../i18n/core'
 import type { EditorInlineAnnotation } from '../../shared/editor-inline-generation'
+import type { ProjectSessionContext } from '../../shared/ipc-channels'
 import { pluralEn } from '../../shared/plural-en'
-import { parseResourceUri } from '../../shared/project-paths'
+import { sameProjectPathKey } from '../../shared/project-session-context'
 import type { StaleAnnotationWarning } from '../../shared/unsaved-edits'
-import { makeChapterDraftEphemeralTarget, useChapterEphemeralDraftStore } from '../../stores/chapter-ephemeral-draft-store'
-import { useEditorStore } from '../../stores/editor-store'
+import {
+  draftIdOfChapterTab,
+  makeChapterDraftEphemeralTarget,
+  useChapterEphemeralDraftStore,
+} from '../../stores/chapter-ephemeral-draft-store'
+import { useEditorStore, type EditorTab } from '../../stores/editor-store'
 import { useLocaleStore } from '../../stores/locale-store'
 import { Button } from '../ui/Button'
 import { InlineConfirm } from '../ui/InlineConfirm'
 import { Notice } from '../ui/Notice'
 
 const MAX_WARNING_SNIPPETS = 3
+
+function formatStaleSnippets(snippets: readonly string[], uiText: LocalizedText): string {
+  const visible = snippets.slice(0, MAX_WARNING_SNIPPETS)
+  if (visible.length === 0) return ''
+  const joined = visible
+    .map(snippet => uiText(`「${snippet}」`, `“${snippet}”`, `「${snippet}」`))
+    .join(uiText('、', ', ', '、'))
+  const extraCount = snippets.length - visible.length
+  if (extraCount <= 0) return joined
+  return `${joined}${uiText(` 等 ${snippets.length} 处`, ` and ${extraCount} more`, ` ほか${extraCount}件`)}`
+}
+
+function tabMatchesSession(
+  session: ProjectSessionContext | null,
+  tab: Pick<EditorTab, 'projectKey' | 'projectSessionLease'> | undefined,
+): session is ProjectSessionContext {
+  if (!session || !tab?.projectKey) return false
+  if (!sameProjectPathKey(session.projectPath, tab.projectKey)) return false
+  if (tab.projectSessionLease !== undefined && tab.projectSessionLease !== session.leaseId) return false
+  return true
+}
 
 export interface StaleAnnotationNoticeProps {
   warning: StaleAnnotationWarning
@@ -21,11 +48,7 @@ export interface StaleAnnotationNoticeProps {
 export function StaleAnnotationNotice({ warning, onDismiss }: StaleAnnotationNoticeProps) {
   const uiText = useLocaleStore(s => s.text)
   const count = warning.invalidatedCount
-  const visibleSnippets = warning.snippets.slice(0, MAX_WARNING_SNIPPETS)
-  const extraCount = warning.snippets.length - visibleSnippets.length
-  const snippetSummary = visibleSnippets.length > 0
-    ? `${visibleSnippets.map(snippet => uiText(`「${snippet}」`, `“${snippet}”`, `「${snippet}」`)).join(uiText('、', ', ', '、'))}${extraCount > 0 ? uiText(` 等 ${warning.snippets.length} 处`, ` and ${extraCount} more`, ` ほか${extraCount}件`) : ''}`
-    : ''
+  const snippetSummary = formatStaleSnippets(warning.snippets, uiText)
 
   return (
     <Notice
@@ -83,24 +106,26 @@ export default function EditorAnnotationPanel({
   onBatchRevision,
 }: EditorAnnotationPanelProps) {
   const uiText = useLocaleStore(s => s.text)
-  const [confirmingClear, setConfirmingClear] = useState(false)
+  const [confirmingKey, setConfirmingKey] = useState<string | null>(null)
   const clearTriggerRef = useRef<HTMLButtonElement>(null)
   const activeTab = useEditorStore(state => (
     state.activeTabId ? state.tabs.find(tab => tab.id === state.activeTabId) : undefined
   ))
-  const parsedUri = activeTab?.filePath ? parseResourceUri(activeTab.filePath) : null
-  const activeDraftId = activeTab?.type === 'chapter'
-    ? (activeTab.draftId ?? (parsedUri?.kind === 'draft' ? parsedUri.id : undefined))
-    : undefined
+  const activeDraftId = draftIdOfChapterTab(activeTab)
   const storeWarning = useChapterEphemeralDraftStore(state => {
-    if (staleWarning !== undefined || !chapterAnnotations || !persisted || activeDraftId === undefined) return null
+    if (staleWarning !== undefined || !chapterAnnotations || !persisted || activeDraftId === null) return null
+    if (!tabMatchesSession(state.session, activeTab)) return null
     const slot = state.byDraft[activeDraftId]
     if (!slot || (activeTab?.chapterNumber !== undefined && slot.chapterNumber !== activeTab.chapterNumber)) return null
     return slot.staleAnnotationWarning ?? null
   })
   const resolvedWarning = staleWarning !== undefined ? staleWarning : storeWarning
   const needsConfirmClear = annotations.length >= 2
-  const showClearConfirm = confirmingClear && needsConfirmClear
+  const currentConfirmKey = `${activeTab?.id ?? ''}:${activeDraftId ?? ''}`
+  if (confirmingKey !== null && (!needsConfirmClear || confirmingKey !== currentConfirmKey)) {
+    setConfirmingKey(null)
+  }
+  const showClearConfirm = needsConfirmClear && confirmingKey === currentConfirmKey
 
   const panelTitle = chapterAnnotations
     ? uiText('本章批注', 'Chapter annotations', 'この章の注釈')
@@ -111,17 +136,19 @@ export default function EditorAnnotationPanel({
       onDismissStaleWarning()
       return
     }
-    if (activeDraftId === undefined) return
+    if (activeDraftId === null) return
     const state = useChapterEphemeralDraftStore.getState()
+    if (!tabMatchesSession(state.session, activeTab)) return
     const slot = state.byDraft[activeDraftId]
-    if (!state.session || !slot) return
+    if (!slot) return
+    if (activeTab?.chapterNumber !== undefined && slot.chapterNumber !== activeTab.chapterNumber) return
     const target = makeChapterDraftEphemeralTarget(state.session, slot.chapterNumber, activeDraftId)
     if (target) state.clearStaleAnnotationWarning(target)
   }
 
   const handleClearClick = () => {
     if (needsConfirmClear) {
-      setConfirmingClear(true)
+      setConfirmingKey(currentConfirmKey)
       return
     }
     onClear()
@@ -158,10 +185,10 @@ export default function EditorAnnotationPanel({
             confirmLabel={uiText('确认清空', 'Clear all', 'すべて消去')}
             cancelLabel={uiText('取消', 'Cancel', 'キャンセル')}
             onConfirm={() => {
-              setConfirmingClear(false)
+              setConfirmingKey(null)
               onClear()
             }}
-            onCancel={() => setConfirmingClear(false)}
+            onCancel={() => setConfirmingKey(null)}
             returnFocusRef={clearTriggerRef}
           />
         </div>
@@ -187,7 +214,10 @@ export default function EditorAnnotationPanel({
               variant="icon"
               size="sm"
               aria-label={uiText(`删除批注 ${index + 1}`, `Delete annotation ${index + 1}`, `注釈${index + 1}を削除`)}
-              onClick={() => onRemove(annotation.id)}
+              onClick={() => {
+                setConfirmingKey(null)
+                onRemove(annotation.id)
+              }}
             >
               <X size={14} aria-hidden="true" />
             </Button>

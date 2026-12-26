@@ -4,7 +4,12 @@ import { chapterTitleOf } from '../../../shared/chapter-label'
 import { DRAFT_STATUS_INFO } from '../../../shared/draft-status'
 import { countDraftUnits } from '../../../shared/draft-units'
 import { parseResourceUri } from '../../../shared/project-paths'
-import { useChapterDraftEphemeralTarget, useChapterEphemeralDraftStore } from '../../../stores/chapter-ephemeral-draft-store'
+import {
+  sanitizeAnnotationsForDoc,
+  selectDraftEphemeralSlot,
+  useChapterDraftEphemeralTarget,
+  useChapterEphemeralDraftStore,
+} from '../../../stores/chapter-ephemeral-draft-store'
 import type { EditorTab } from '../../../stores/editor-store'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { chapterPhase } from '../../../stores/navigation/stage-progress'
@@ -181,16 +186,13 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
       : text(`${labelZh} v${draft.meta.version} · ${units}`, `${labelEn} v${draft.meta.version} · ${units}`, `${labelJa} v${draft.meta.version} · ${units}`)
   const editable = !draft.isReadonly && !draft.isChapterBusy
   const proseEditable = editable && !switching
-  const staleAnnotationWarning = useChapterEphemeralDraftStore(state => {
-    if (!ephemeralTarget || !sameProjectSessionContext(state.session, ephemeralTarget.session)) return null
-    const slot = state.byDraft[ephemeralTarget.draftId]
-    if (!slot || slot.chapterNumber !== ephemeralTarget.chapterNumber) return null
-    return slot.staleAnnotationWarning ?? null
-  })
+  const staleAnnotationWarning = useChapterEphemeralDraftStore(
+    state => selectDraftEphemeralSlot(state, ephemeralTarget)?.staleAnnotationWarning ?? null,
+  )
   const hasPendingAnnotations = useChapterEphemeralDraftStore(state => {
-    if (!ephemeralTarget || !sameProjectSessionContext(state.session, ephemeralTarget.session)) return false
-    const slot = state.byDraft[ephemeralTarget.draftId]
-    return Boolean(slot && slot.chapterNumber === ephemeralTarget.chapterNumber && slot.annotations?.length)
+    const annotations = selectDraftEphemeralSlot(state, ephemeralTarget)?.annotations
+    if (!annotations?.length) return false
+    return sanitizeAnnotationsForDoc(annotations, tab.content ?? '').length > 0
   })
   const showChapterStaleNotice = Boolean(
     staleAnnotationWarning

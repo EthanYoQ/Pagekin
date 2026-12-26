@@ -6,7 +6,12 @@ import { useChapterEphemeralDraftStore, makeChapterDraftEphemeralTarget } from '
 import { useCharacterStore } from '../character-store'
 import { useEditorStore } from '../editor-store'
 import { useProjectStore } from '../project-store'
-import { claimUnsavedEdits, stopUnsavedEditsMirror } from '../unsaved-edits-mirror'
+import {
+  claimUnsavedEdits,
+  flushUnsavedEdits,
+  flushUnsavedEditsForDiscardExit,
+  stopUnsavedEditsMirror,
+} from '../unsaved-edits-mirror'
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }))
 vi.mock('../../services/ipc-client', () => ({ ipc: { invoke, invokeWithProjectSession: vi.fn() } }))
@@ -246,5 +251,92 @@ describe('未保存内容随编辑写到本机', () => {
     useChapterEphemeralDraftStore.getState().clearInlineAnnotations(target)
     await vi.advanceTimersByTimeAsync(0)
     expect(stored.book).toBeNull()
+  })
+
+  it('flushUnsavedEdits 在写盘失败或被拒绝时返回 false，成功时返回 true', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await claim()
+    openDraft(BOOK, 3)
+    useChapterEphemeralDraftStore.getState().syncSession(BOOK)
+    const target = makeChapterDraftEphemeralTarget(BOOK, 3, 3)!
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      target,
+      [{ id: 'ann-fail', from: 0, to: 2, selectedText: '原文', instruction: '修改' }],
+      '原文',
+    )
+    invoke.mockRejectedValueOnce(new Error('ENOSPC'))
+    await expect(flushUnsavedEdits()).resolves.toBe(false)
+
+    invoke.mockResolvedValueOnce({ success: false })
+    await expect(flushUnsavedEdits()).resolves.toBe(false)
+
+    await expect(flushUnsavedEdits()).resolves.toBe(true)
+    expect(stored.book?.chapterAnnotations).toHaveLength(1)
+    logged.mockRestore()
+  })
+
+  it('会话切换清除共享防抖定时器时，同时刷出其他已接管作品的待写修改', async () => {
+    await claim(BOOK)
+    await claim(OTHER)
+    const otherTab = openDraft(OTHER, 5)
+    useEditorStore.getState().updateTabContent(otherTab, '另一本书防抖中的新字')
+    openDraft(BOOK, 3)
+    useChapterEphemeralDraftStore.getState().syncSession(BOOK)
+    const target = makeChapterDraftEphemeralTarget(BOOK, 3, 3)!
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      target,
+      [{ id: 'ann-a', from: 0, to: 2, selectedText: '原文', instruction: '补细节' }],
+      '原文',
+    )
+
+    useChapterEphemeralDraftStore.getState().syncSession(OTHER)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(stored.book?.chapterAnnotations).toHaveLength(1)
+    expect(stored.other?.tabs.map(tab => tab.content)).toEqual(['另一本书防抖中的新字'])
+  })
+
+  it('放弃退出刷盘不受 3 秒防抖影响：删掉脏章批注与只读副本标签，只保留干净章批注', async () => {
+    await claim(BOOK)
+    const dirtyTab = openDraft(BOOK, 3)
+    openDraft(BOOK, 4)
+    useEditorStore.getState().openFile({
+      id: 'unsaved-copy:1',
+      name: '第 2 章 · 未保存副本',
+      type: 'chapter',
+      content: '旧副本',
+      dirty: true,
+      unsavedCopy: true,
+      projectKey: BOOK.projectPath,
+    })
+    useChapterEphemeralDraftStore.getState().syncSession(BOOK)
+    const dirtyTarget = makeChapterDraftEphemeralTarget(BOOK, 3, 3)!
+    const cleanTarget = makeChapterDraftEphemeralTarget(BOOK, 4, 4)!
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      dirtyTarget,
+      [{ id: 'ann-dirty', from: 0, to: 2, selectedText: '原文', instruction: '要随脏稿放弃' }],
+      '原文',
+    )
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      cleanTarget,
+      [{ id: 'ann-clean', from: 0, to: 2, selectedText: '原文', instruction: '干净章要保留' }],
+      '原文',
+    )
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(stored.book?.chapterAnnotations).toHaveLength(2)
+
+    useEditorStore.getState().updateTabContent(dirtyTab, '3 秒内刚改的脏正文')
+    await expect(flushUnsavedEditsForDiscardExit()).resolves.toBe(true)
+    expect(stored.book).toEqual({
+      version: 1,
+      tabs: [],
+      ledgers: [],
+      chapterAnnotations: [{
+        draftId: 4,
+        chapterNumber: 4,
+        docText: '原文',
+        savedContent: '原文',
+        annotations: [{ id: 'ann-clean', from: 0, to: 2, selectedText: '原文', instruction: '干净章要保留' }],
+      }],
+    })
   })
 })

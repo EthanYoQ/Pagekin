@@ -43,6 +43,7 @@ export interface UnsavedEditsChannels {
   'unsaved-edits:read': { args: [projectId: string]; return: UnsavedEdits | Exclude<UnsavedEditsProblem, 'unreadable'> | null }
   'unsaved-edits:set-aside': { args: [projectId: string]; return: void }
   'unsaved-edits:write': { args: [projectId: string, edits: UnsavedEdits | null]; return: { success: boolean } }
+  'unsaved-edits:release': { args: [projectId: string]; return: void }
 }
 
 export interface EditorTabSource {
@@ -71,7 +72,7 @@ export type LedgerKey = typeof LEDGER_KEYS[number]
 const LEDGER_TAB_TYPES: ReadonlySet<string> = new Set(['character', 'config', 'chapter-card'])
 const STALE_SNIPPET_MAX_CHARS = 32
 
-function normalizeLineEndings(text: string): string {
+export function normalizeLineEndings(text: string): string {
   return text.includes('\r') ? text.replace(/\r\n?/g, '\n') : text
 }
 
@@ -87,7 +88,11 @@ function snippetOf(selectedText: string): string {
     : collapsed
 }
 
-function validateAnnotation(raw: unknown): EditorInlineAnnotation {
+function validateAnnotation(
+  raw: unknown,
+  normalizedDocText: string,
+  seenIds: Set<string>,
+): EditorInlineAnnotation {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('UNSAVED_EDITS_CHAPTER_ANNOTATIONS_INVALID')
   }
@@ -95,6 +100,7 @@ function validateAnnotation(raw: unknown): EditorInlineAnnotation {
   if (
     typeof id !== 'string'
     || !id.trim()
+    || seenIds.has(id)
     || typeof selectedText !== 'string'
     || selectedText.length === 0
     || typeof instruction !== 'string'
@@ -105,9 +111,15 @@ function validateAnnotation(raw: unknown): EditorInlineAnnotation {
     || typeof to !== 'number'
     || !Number.isSafeInteger(to)
     || to <= from
+    || to > normalizedDocText.length
   ) {
     throw new Error('UNSAVED_EDITS_CHAPTER_ANNOTATIONS_INVALID')
   }
+  const normalizedSelected = normalizeLineEndings(selectedText)
+  if (!normalizedSelected || normalizedDocText.slice(from, to) !== normalizedSelected) {
+    throw new Error('UNSAVED_EDITS_CHAPTER_ANNOTATIONS_INVALID')
+  }
+  seenIds.add(id)
   return { id, from, to, selectedText, instruction }
 }
 
@@ -128,21 +140,33 @@ export function validateChapterAnnotations(raw: unknown): UnsavedChapterAnnotati
     ) {
       throw new Error('UNSAVED_EDITS_CHAPTER_ANNOTATIONS_INVALID')
     }
+    const normalizedDocText = normalizeLineEndings(docText)
+    const seenIds = new Set<string>()
     return {
       draftId,
       chapterNumber,
       docText,
       savedContent,
-      annotations: annotations.map(validateAnnotation),
+      annotations: annotations.map(annotation => validateAnnotation(annotation, normalizedDocText, seenIds)),
     }
   })
 }
 
+function uniqueIndexOf(haystack: string, needle: string): number {
+  const first = haystack.indexOf(needle)
+  if (first === -1) return -1
+  return haystack.indexOf(needle, first + 1) === -1 ? first : -1
+}
+
 function reanchorAnnotations(
   annotations: readonly EditorInlineAnnotation[],
+  sourceDocText: string,
   targetDocText: string,
 ): { kept: EditorInlineAnnotation[]; invalidated: EditorInlineAnnotation[] } {
-  const docLength = targetDocText.length
+  const normalizedSource = normalizeLineEndings(sourceDocText)
+  const normalizedTarget = normalizeLineEndings(targetDocText)
+  const unchangedDoc = normalizedTarget === normalizedSource
+  const docLength = normalizedTarget.length
   const matched: Array<{ index: number; annotation: EditorInlineAnnotation; original: EditorInlineAnnotation }> = []
   const invalidatedByIndex = new Map<number, EditorInlineAnnotation>()
 
@@ -153,9 +177,10 @@ function reanchorAnnotations(
       return
     }
     if (
-      annotation.from >= 0
+      unchangedDoc
+      && annotation.from >= 0
       && annotation.to <= docLength
-      && targetDocText.slice(annotation.from, annotation.to) === expected
+      && normalizedTarget.slice(annotation.from, annotation.to) === expected
     ) {
       matched.push({
         index,
@@ -170,20 +195,23 @@ function reanchorAnnotations(
       })
       return
     }
-    const first = targetDocText.indexOf(expected)
-    if (first !== -1 && targetDocText.indexOf(expected, first + 1) === -1) {
-      matched.push({
-        index,
-        annotation: {
-          id: annotation.id,
-          from: first,
-          to: first + expected.length,
-          selectedText: expected,
-          instruction: annotation.instruction,
-        },
-        original: annotation,
-      })
-      return
+    if (!unchangedDoc) {
+      const sourceUnique = uniqueIndexOf(normalizedSource, expected)
+      const targetUnique = sourceUnique !== -1 ? uniqueIndexOf(normalizedTarget, expected) : -1
+      if (targetUnique !== -1) {
+        matched.push({
+          index,
+          annotation: {
+            id: annotation.id,
+            from: targetUnique,
+            to: targetUnique + expected.length,
+            selectedText: expected,
+            instruction: annotation.instruction,
+          },
+          original: annotation,
+        })
+        return
+      }
     }
     invalidatedByIndex.set(index, { ...annotation })
   })
@@ -334,10 +362,62 @@ function ledgerState(ledger: UnsavedLedger, saved: SavedWork): { alreadySaved: b
   }
 }
 
+interface EditableAnnotationResolution {
+  target: { docText: string; savedContent: string } | null
+  rejectedEditable: { docText: string; savedContent: string } | null
+}
+
+function resolveEditableAnnotationTarget(
+  draftId: number,
+  uri: string,
+  reconnectedAnnotations: ReadonlySet<number>,
+  reconnectedTabs: ReadonlyMap<string, { content: string; savedContent: string }>,
+  rejectedDraftTabs: ReadonlySet<string>,
+  saved: SavedWork,
+): EditableAnnotationResolution {
+  if (reconnectedAnnotations.has(draftId)) {
+    return { target: null, rejectedEditable: null }
+  }
+  const restoredDraft = reconnectedTabs.get(uri)
+  if (restoredDraft) {
+    return {
+      target: {
+        docText: normalizeLineEndings(restoredDraft.content),
+        savedContent: restoredDraft.savedContent,
+      },
+      rejectedEditable: null,
+    }
+  }
+  const current = saved.resources.get(uri)
+  if (rejectedDraftTabs.has(uri)) {
+    if (current?.editable === true) {
+      return {
+        target: null,
+        rejectedEditable: {
+          docText: normalizeLineEndings(current.content),
+          savedContent: current.content,
+        },
+      }
+    }
+    return { target: null, rejectedEditable: null }
+  }
+  if (current?.editable === true) {
+    return {
+      target: {
+        docText: normalizeLineEndings(current.content),
+        savedContent: current.content,
+      },
+      rejectedEditable: null,
+    }
+  }
+  return { target: null, rejectedEditable: null }
+}
+
 export function planRestore(edits: UnsavedEdits, saved: SavedWork): RestorePlan {
   const validatedAnnotations = validateChapterAnnotations(edits.chapterAnnotations)
   const reconnected = new Set<string>()
   const reconnectedTabs = new Map<string, { content: string; savedContent: string }>()
+  const rejectedDraftTabs = new Set<string>()
   const reconnect = (key: string, allowed: boolean) => {
     if (!allowed || reconnected.has(key)) return false
     reconnected.add(key)
@@ -351,6 +431,7 @@ export function planRestore(edits: UnsavedEdits, saved: SavedWork): RestorePlan 
       reconnectedTabs.set(tab.uri, { content: tab.content, savedContent: tab.savedContent })
       return [tab]
     }
+    rejectedDraftTabs.add(tab.uri)
     return [{ kind: 'copy', name: tab.name, content: tab.content }]
   })
   const plan: RestorePlan = { tabs, ledgers: [], changedLedgers: [], chapterAnnotations: [], annotationCopies: [] }
@@ -365,36 +446,57 @@ export function planRestore(edits: UnsavedEdits, saved: SavedWork): RestorePlan 
   for (const item of validatedAnnotations) {
     if (item.annotations.length === 0) continue
     const uri = `ai-novel://draft/${item.draftId}`
-    const current = saved.resources.get(uri)
-    const restoredDraft = reconnectedTabs.get(uri)
-    const editableTarget = !reconnectedAnnotations.has(item.draftId)
-      ? restoredDraft
-        ? { docText: normalizeLineEndings(restoredDraft.content), savedContent: restoredDraft.savedContent }
-        : current?.editable === true
-          ? { docText: normalizeLineEndings(current.content), savedContent: current.content }
-          : null
-      : null
+    const { target, rejectedEditable } = resolveEditableAnnotationTarget(
+      item.draftId,
+      uri,
+      reconnectedAnnotations,
+      reconnectedTabs,
+      rejectedDraftTabs,
+      saved,
+    )
 
-    if (!editableTarget) {
-      plan.annotationCopies.push({
-        draftId: item.draftId,
-        chapterNumber: item.chapterNumber,
-        reason: 'unavailable',
-        annotations: item.annotations.map(annotation => ({ ...annotation })),
-      })
+    if (!target) {
+      const copied = item.annotations.map(annotation => ({ ...annotation }))
+      if (rejectedEditable) {
+        reconnectedAnnotations.add(item.draftId)
+        plan.chapterAnnotations.push({
+          draftId: item.draftId,
+          chapterNumber: item.chapterNumber,
+          docText: rejectedEditable.docText,
+          savedContent: rejectedEditable.savedContent,
+          annotations: [],
+          staleWarning: {
+            invalidatedCount: copied.length,
+            snippets: copied.map(annotation => snippetOf(annotation.selectedText)),
+          },
+        })
+        plan.annotationCopies.push({
+          draftId: item.draftId,
+          chapterNumber: item.chapterNumber,
+          reason: 'drifted',
+          annotations: copied,
+        })
+      } else {
+        plan.annotationCopies.push({
+          draftId: item.draftId,
+          chapterNumber: item.chapterNumber,
+          reason: 'unavailable',
+          annotations: copied,
+        })
+      }
       continue
     }
 
     reconnectedAnnotations.add(item.draftId)
-    const { kept, invalidated } = reanchorAnnotations(item.annotations, editableTarget.docText)
+    const { kept, invalidated } = reanchorAnnotations(item.annotations, item.docText, target.docText)
     const staleWarning = invalidated.length > 0
       ? { invalidatedCount: invalidated.length, snippets: invalidated.map(annotation => snippetOf(annotation.selectedText)) }
       : undefined
     plan.chapterAnnotations.push({
       draftId: item.draftId,
       chapterNumber: item.chapterNumber,
-      docText: editableTarget.docText,
-      savedContent: editableTarget.savedContent,
+      docText: target.docText,
+      savedContent: target.savedContent,
       annotations: kept,
       ...(staleWarning ? { staleWarning } : {}),
     })

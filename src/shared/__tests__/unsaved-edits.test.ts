@@ -275,9 +275,101 @@ describe('重新打开时怎么处理留存', () => {
     ['savedContent 非字符串', [{ draftId: 3, chapterNumber: 3, docText: doc, savedContent: null, annotations: [ann1] }]],
     ['annotations 非数组', [{ draftId: 3, chapterNumber: 3, docText: doc, savedContent: doc, annotations: {} }]],
     ['批注区间倒置', [{ draftId: 3, chapterNumber: 3, docText: doc, savedContent: doc, annotations: [{ ...ann1, from: 5, to: 5 }] }]],
+    ['批注区间越界', [{ draftId: 3, chapterNumber: 3, docText: 'cat', savedContent: 'cat', annotations: [{ id: 'a-oob', from: 44, to: 47, selectedText: 'cat', instruction: '修辞' }] }]],
+    ['批注选段与区间正文不符', [{ draftId: 3, chapterNumber: 3, docText: 'cat Alice', savedContent: 'cat Alice', annotations: [{ id: 'a-mismatch', from: 0, to: 3, selectedText: 'dog', instruction: '修辞' }] }]],
+    ['同稿批注编号重复', [{ draftId: 3, chapterNumber: 3, docText: doc, savedContent: doc, annotations: [ann1, { ...ann2, id: ann1.id }] }]],
     ['批注指令为空', [{ draftId: 3, chapterNumber: 3, docText: doc, savedContent: doc, annotations: [{ ...ann1, instruction: '   ' }] }]],
     ['批注选段为空', [{ draftId: 3, chapterNumber: 3, docText: doc, savedContent: doc, annotations: [{ ...ann1, selectedText: '' }] }]],
   ] as const)('损坏的 chapterAnnotations（%s）抛错以便归类 damaged', (_name, bad) => {
     expect(() => planRestore(edits({ chapterAnnotations: bad as never }), resource(doc))).toThrow()
+  })
+
+  it('外部改动引入重复选段时不使用原偏移捷径，防止错位挂到另一处', () => {
+    const sourceDoc = 'cat Alice'
+    const driftedDoc = 'cat Bob cat Alice'
+    const noteOnCat = { id: 'a-cat', from: 0, to: 3, selectedText: 'cat', instruction: '把 Alice 的猫改成黑猫' }
+    const plan = planRestore(
+      edits({ chapterAnnotations: [chapterAnno({ docText: sourceDoc, savedContent: sourceDoc, annotations: [noteOnCat] })] }),
+      resource(driftedDoc),
+    )
+    expect(plan.chapterAnnotations).toEqual([{
+      draftId: 3,
+      chapterNumber: 3,
+      docText: driftedDoc,
+      savedContent: driftedDoc,
+      annotations: [],
+      staleWarning: { invalidatedCount: 1, snippets: ['cat'] },
+    }])
+    expect(plan.annotationCopies).toEqual([{
+      draftId: 3,
+      chapterNumber: 3,
+      reason: 'drifted',
+      annotations: [noteOnCat],
+    }])
+  })
+
+  it('外部删除重复选段的第一处时，原第一处批注绝不跳挂到第二处，双条同选段也不张冠李戴', () => {
+    const sourceDoc = '灯火晃了一下。\n\n他走进屋子。\n\n灯火晃了一下。'
+    const deletedFirst = '他走进屋子。\n\n灯火晃了一下。'
+    const secondStart = sourceDoc.lastIndexOf('灯火晃了一下。')
+    const firstNote = { id: 'a-first', from: 0, to: 7, selectedText: '灯火晃了一下。', instruction: '改开头灯光' }
+    const secondNote = { id: 'a-second', from: secondStart, to: secondStart + 7, selectedText: '灯火晃了一下。', instruction: '改结尾灯光' }
+
+    const singlePlan = planRestore(
+      edits({ chapterAnnotations: [chapterAnno({ docText: sourceDoc, savedContent: sourceDoc, annotations: [firstNote] })] }),
+      resource(deletedFirst),
+    )
+    expect(singlePlan.chapterAnnotations[0]?.annotations).toEqual([])
+    expect(singlePlan.annotationCopies).toEqual([{
+      draftId: 3,
+      chapterNumber: 3,
+      reason: 'drifted',
+      annotations: [firstNote],
+    }])
+
+    const dualPlan = planRestore(
+      edits({ chapterAnnotations: [chapterAnno({ docText: sourceDoc, savedContent: sourceDoc, annotations: [firstNote, secondNote] })] }),
+      resource(deletedFirst),
+    )
+    expect(dualPlan.chapterAnnotations[0]?.annotations).toEqual([])
+    expect(dualPlan.chapterAnnotations[0]?.staleWarning).toEqual({
+      invalidatedCount: 2,
+      snippets: ['灯火晃了一下。', '灯火晃了一下。'],
+    })
+    expect(dualPlan.annotationCopies).toEqual([{
+      draftId: 3,
+      chapterNumber: 3,
+      reason: 'drifted',
+      annotations: [firstNote, secondNote],
+    }])
+  })
+
+  it('脏草稿因外部改稿无法接回而转为只读副本时，其批注不挂到外部新版本上，改为失效提示与只读副本', () => {
+    const baseDoc = '雨从傍晚开始没停过。\n\n旧第二段。'
+    const dirtyDoc = '雨从傍晚开始没停过。\n\n作者未保存的第二段。'
+    const externalDoc = '雨从傍晚开始没停过。\n\n别处改写的第二段。'
+    const note = { id: 'a-keep', from: 0, to: 10, selectedText: '雨从傍晚开始没停过。', instruction: '配合我未保存的第二段调整节奏' }
+    const plan = planRestore(
+      edits({
+        tabs: [{ kind: 'resource', uri, name: '第 3 章', content: dirtyDoc, savedContent: baseDoc }],
+        chapterAnnotations: [chapterAnno({ docText: dirtyDoc, savedContent: baseDoc, annotations: [note] })],
+      }),
+      resource(externalDoc),
+    )
+    expect(plan.tabs).toEqual([{ kind: 'copy', name: '第 3 章', content: dirtyDoc }])
+    expect(plan.chapterAnnotations).toEqual([{
+      draftId: 3,
+      chapterNumber: 3,
+      docText: externalDoc,
+      savedContent: externalDoc,
+      annotations: [],
+      staleWarning: { invalidatedCount: 1, snippets: ['雨从傍晚开始没停过。'] },
+    }])
+    expect(plan.annotationCopies).toEqual([{
+      draftId: 3,
+      chapterNumber: 3,
+      reason: 'drifted',
+      annotations: [note],
+    }])
   })
 })

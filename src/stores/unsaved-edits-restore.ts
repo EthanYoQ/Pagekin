@@ -23,7 +23,11 @@ import { makeChapterDraftEphemeralTarget, useChapterEphemeralDraftStore } from '
 import { useEditorStore, type EditorTab } from './editor-store'
 import { useLocaleStore } from './locale-store'
 import { chapterAnnotationCopyName, chapterAnnotationCopyText, ledgerCopyText, unsavedCopyName } from './unsaved-copy-text'
-import { claimUnsavedEdits } from './unsaved-edits-mirror'
+import {
+  claimUnsavedEdits,
+  getRetainedChapterAnnotationsForReopen,
+  waitForPendingUnsavedEditsRelease,
+} from './unsaved-edits-mirror'
 
 interface SavedResource {
   content: string
@@ -78,10 +82,27 @@ function restoreProblem(edits: UnsavedEdits, error: unknown): UnsavedEditsProble
   return unreadable(error)
 }
 
-export async function readUnsavedEditsToRestore(project: ProjectData, session: ProjectSessionContext): Promise<UnsavedEditsToRestore | UnsavedEditsProblem> {
+export interface ReadUnsavedEditsOptions {
+  excludeDirtyTabsOnReopen?: boolean
+}
+
+export async function readUnsavedEditsToRestore(
+  project: ProjectData,
+  session: ProjectSessionContext,
+  options?: ReadUnsavedEditsOptions,
+): Promise<UnsavedEditsToRestore | UnsavedEditsProblem> {
+  await waitForPendingUnsavedEditsRelease(session.projectId)
   const stored = await ipc.invoke('unsaved-edits:read', session.projectId).catch(unreadable)
   if (typeof stored === 'string') return stored
-  const edits = stored ?? { version: 1, tabs: [], ledgers: [] }
+  const fallbackAnnotations = stored === null
+    ? getRetainedChapterAnnotationsForReopen(session, { excludeDirtyTabs: Boolean(options?.excludeDirtyTabsOnReopen) })
+    : []
+  const edits: UnsavedEdits = stored ?? {
+    version: 1,
+    tabs: [],
+    ledgers: [],
+    ...(fallbackAnnotations.length > 0 ? { chapterAnnotations: fallbackAnnotations } : {}),
+  }
   return readSavedWork(edits, project, session).catch(error => restoreProblem(edits, error))
 }
 

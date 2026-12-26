@@ -12,15 +12,30 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
 interface RendererClaims {
   projectIds: Set<string>
+  onlyAnnotationsProjects: Set<string>
   closing: boolean
 }
 
 const claimsByRenderer = new WeakMap<WebContents, RendererClaims>()
 
 function claimsOf(renderer: WebContents): RendererClaims {
-  const claims = claimsByRenderer.get(renderer) ?? { projectIds: new Set<string>(), closing: false }
+  const claims = claimsByRenderer.get(renderer) ?? {
+    projectIds: new Set<string>(),
+    onlyAnnotationsProjects: new Set<string>(),
+    closing: false,
+  }
   claimsByRenderer.set(renderer, claims)
   return claims
+}
+
+function isOnlyChapterAnnotations(edits: UnsavedEdits | null): boolean {
+  return Boolean(
+    edits
+    && edits.tabs.length === 0
+    && edits.ledgers.length === 0
+    && Array.isArray(edits.chapterAnnotations)
+    && edits.chapterAnnotations.some(item => Array.isArray(item.annotations) && item.annotations.length > 0),
+  )
 }
 
 function editsPath(projectId: string): string {
@@ -68,31 +83,26 @@ export function writeUnsavedEdits(renderer: WebContents, projectId: string, edit
   }
   if (edits) writeJsonFile(filePath, edits)
   else removeEdits(projectId)
+  if (isOnlyChapterAnnotations(edits)) claims.onlyAnnotationsProjects.add(projectId)
+  else claims.onlyAnnotationsProjects.delete(projectId)
   return true
 }
 
-function keepsOnlyChapterAnnotations(filePath: string): boolean {
-  const content = readIfExists(filePath)
-  if (content === null) return false
-  const parsed = parseJsonOrUndefined(content, '关窗时未保存内容的留存不是完整的 JSON') as Partial<UnsavedEdits> | null | undefined
-  return Boolean(
-    parsed?.version === 1
-    && Array.isArray(parsed.tabs)
-    && parsed.tabs.length === 0
-    && Array.isArray(parsed.ledgers)
-    && parsed.ledgers.length === 0
-    && Array.isArray(parsed.chapterAnnotations)
-    && parsed.chapterAnnotations.length > 0,
-  )
+export function releaseUnsavedEdits(renderer: WebContents, projectId: string): void {
+  editsPath(projectId)
+  const claims = claimsByRenderer.get(renderer)
+  if (!claims) return
+  claims.projectIds.delete(projectId)
+  claims.onlyAnnotationsProjects.delete(projectId)
 }
 
 export function settleUnsavedEditsOnClose(renderer: WebContents): void {
   const claims = claimsOf(renderer)
   claims.closing = true
   for (const projectId of claims.projectIds) {
+    if (claims.onlyAnnotationsProjects.has(projectId)) continue
     ignoreFailureSync('关窗时没能删除未保存内容的留存', () => {
-      const filePath = editsPath(projectId)
-      if (!keepsOnlyChapterAnnotations(filePath)) removeEdits(projectId)
+      removeEdits(projectId)
     })
   }
 }

@@ -722,16 +722,30 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
         if (!sameRendererProject(rendererProject, get().currentProject)) return false
         const { land } = await import('./navigation/stage-navigation')
         const { claimRestoredEdits, readUnsavedEditsToRestore, restoreUnsavedEdits } = await import('./unsaved-edits-restore')
+        const { prepareProjectUnloadAnnotations, releaseUnsavedEditsProject } = await import('./unsaved-edits-mirror')
+        const rendererSession = projectSessionContextFromProject(rendererProject)
         const partialLoadWarnings: string[] = []
-        const unsaved = await readUnsavedEditsToRestore(result.project, openedProjectSession)
+        const unsaved = await readUnsavedEditsToRestore(result.project, openedProjectSession, {
+          excludeDirtyTabsOnReopen: Boolean(
+            preparedTransition?.decision === 'discard'
+            && rendererSession
+            && rendererSession.projectId === openedProjectSession.projectId,
+          ),
+        })
         if (!isLatestRequest() || !sameRendererProject(rendererProject, get().currentProject)) return false
         if (rendererProject && openingTransition && !isPreparedProjectTransitionCurrent(rendererProject, openingTransition)) {
           await stopForNewEdits()
           return false
         }
+        if (rendererSession) {
+          prepareProjectUnloadAnnotations(rendererSession, preparedTransition?.decision === 'discard')
+        }
         if (rendererProjectPath) {
           useEditorStore.getState().clearProjectTabs(rendererProjectPath)
         }
+        const releasing = rendererSession && rendererSession.projectId !== openedProjectSession.projectId
+          ? releaseUnsavedEditsProject(rendererSession)
+          : undefined
         const restoredEdits = restoreUnsavedEdits(unsaved)
         set((state) => ({
           currentProject: { ...result.project!, novelConfig: restoredEdits.config ?? (preparedTransition?.decision === 'discard'
@@ -742,7 +756,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
         restoredEdits.openTabs()
         const claiming = claimRestoredEdits(openedProjectSession, restoredEdits)
         land()
-        const problem = await claiming
+        const [problem] = await Promise.all([claiming, releasing])
         if (problem) partialLoadWarnings.push(useLocaleStore.getState().t(UNSAVED_EDITS_NOTICES[problem]))
         try {
           await get().loadRecentProjects()
@@ -1237,6 +1251,8 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
           projectSession,
           projectSessionContextFromProject(get().currentProject),
         )) return false
+        const { prepareProjectUnloadAnnotations, releaseUnsavedEditsProject } = await import('./unsaved-edits-mirror')
+        prepareProjectUnloadAnnotations(projectSession, preparedTransition.decision === 'discard')
         set({ currentProject: null })
         try {
           await callProjectClosed(projectPath)
@@ -1247,6 +1263,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
             { title: projectText('项目已关闭，界面清理未完成', 'Project closed with editor cleanup incomplete', 'プロジェクトは閉じましたが、画面の片付けが完了していません') },
           )
         }
+        await releaseUnsavedEditsProject(projectSession)
         return true
       } catch (error) {
         console.error('[project-store.closeProject] 关闭失败:', error)

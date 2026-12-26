@@ -4,8 +4,7 @@ import {
   parseChapterCardDraftLedger,
   persistChapterCardDraftLedger,
 } from '../components/editor/chapter-card-draft-ledger'
-import { parseResourceUri } from '../shared/project-paths'
-import { useChapterEphemeralDraftStore } from './chapter-ephemeral-draft-store'
+import { draftIdOfChapterTab, useChapterEphemeralDraftStore } from './chapter-ephemeral-draft-store'
 import { useCharacterStore } from './character-store'
 import { useEditorStore, type EditorTab } from './editor-store'
 import { useProjectStore } from './project-store'
@@ -31,15 +30,6 @@ function isExpectedProjectSessionCurrent(
       expectedProjectSession,
       projectSessionContextFromProject(useProjectStore.getState().currentProject),
     )
-}
-
-function draftIdOfChapterTab(tab: Pick<EditorTab, 'type' | 'draftId' | 'filePath'>): number | null {
-  if (tab.type !== 'chapter') return null
-  if (typeof tab.draftId === 'number' && Number.isSafeInteger(tab.draftId) && tab.draftId > 0) {
-    return tab.draftId
-  }
-  const parsed = tab.filePath ? parseResourceUri(tab.filePath) : null
-  return parsed?.kind === 'draft' ? parsed.id : null
 }
 
 function clearDirtyChapterTabAnnotations(

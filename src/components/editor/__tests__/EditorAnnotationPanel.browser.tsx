@@ -5,6 +5,11 @@ import { createRoot, type Root } from 'react-dom/client'
 import '../../../index.css'
 
 import type { EditorInlineAnnotation } from '../../../shared/editor-inline-generation'
+import {
+  makeChapterDraftEphemeralTarget,
+  useChapterEphemeralDraftStore,
+} from '../../../stores/chapter-ephemeral-draft-store'
+import { useEditorStore } from '../../../stores/editor-store'
 import { useLocaleStore } from '../../../stores/locale-store'
 import EditorAnnotationPanel from '../EditorAnnotationPanel'
 
@@ -35,6 +40,8 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+  useEditorStore.setState({ tabs: [], activeTabId: null })
+  useChapterEphemeralDraftStore.getState().clearAllEphemeralDrafts()
 })
 
 describe('EditorAnnotationPanel', () => {
@@ -110,5 +117,105 @@ describe('EditorAnnotationPanel', () => {
     await act(async () => page.getByRole('button', { name: '清空…' }).click())
     await act(async () => page.getByRole('group', { name: '清空后这 2 条批注无法恢复。' }).getByRole('button', { name: '确认清空' }).click())
     expect(onClearMulti).toHaveBeenCalledOnce()
+  })
+
+  it('展开清空确认后删减到 1 条再加回 2 条，或切换草稿页签时，确认框不会自动重新弹出', async () => {
+    const onRemove = vi.fn()
+    useEditorStore.setState({
+      tabs: [{ id: 'tab-3', name: '第 3 章', type: 'chapter', draftId: 3, chapterNumber: 3 }],
+      activeTabId: 'tab-3',
+    })
+    const renderPanel = (list: EditorInlineAnnotation[]) => act(async () => root.render(
+      <EditorAnnotationPanel
+        themeName="light"
+        chapterAnnotations
+        persisted
+        annotations={list}
+        onClear={vi.fn()}
+        onLocate={vi.fn()}
+        onRemove={onRemove}
+        onBatchRevision={vi.fn()}
+      />,
+    ))
+
+    await renderPanel(TWO_ANNOTATIONS)
+    await act(async () => page.getByRole('button', { name: '清空…' }).click())
+    await expect.element(page.getByRole('group', { name: '清空后这 2 条批注无法恢复。' })).toBeVisible()
+
+    await act(async () => page.getByRole('button', { name: '删除批注 1' }).click())
+    expect(onRemove).toHaveBeenCalledWith('a1')
+    await renderPanel(ONE_ANNOTATION)
+    await renderPanel(TWO_ANNOTATIONS)
+    await expect.element(page.getByRole('group', { name: '清空后这 2 条批注无法恢复。' })).not.toBeInTheDocument()
+
+    await act(async () => page.getByRole('button', { name: '清空…' }).click())
+    await expect.element(page.getByRole('group', { name: '清空后这 2 条批注无法恢复。' })).toBeVisible()
+    await act(async () => {
+      useEditorStore.setState({
+        tabs: [
+          { id: 'tab-3', name: '第 3 章', type: 'chapter', draftId: 3, chapterNumber: 3 },
+          { id: 'tab-4', name: '第 4 章', type: 'chapter', draftId: 4, chapterNumber: 4 },
+        ],
+        activeTabId: 'tab-4',
+      })
+    })
+    await expect.element(page.getByRole('group', { name: '清空后这 2 条批注无法恢复。' })).not.toBeInTheDocument()
+  })
+
+  it('从 store 回退读取失效警告时校验作品路径与会话租约，跨作品不串读也不误清', async () => {
+    const sessionA = { projectId: 'book-a', leaseId: 'lease-a', projectPath: 'C:\\novels\\A' }
+    const targetA = makeChapterDraftEphemeralTarget(sessionA, 3, 301)!
+    useChapterEphemeralDraftStore.getState().syncSession(sessionA)
+    useChapterEphemeralDraftStore.getState().restoreInlineAnnotations(targetA, {
+      annotations: ONE_ANNOTATION,
+      docText: '雨从傍晚开始没停过。',
+      savedContent: '雨从傍晚开始没停过。',
+      staleWarning: { invalidatedCount: 1, snippets: ['作品 A 的旧句'] },
+    })
+
+    useEditorStore.setState({
+      tabs: [{
+        id: 'foreign-tab',
+        name: '第 3 章',
+        type: 'chapter',
+        draftId: 301,
+        chapterNumber: 3,
+        projectKey: 'C:\\novels\\B',
+        projectSessionLease: 'lease-b',
+      }],
+      activeTabId: 'foreign-tab',
+    })
+    await act(async () => root.render(
+      <EditorAnnotationPanel
+        themeName="light"
+        chapterAnnotations
+        persisted
+        annotations={ONE_ANNOTATION}
+        onClear={vi.fn()}
+        onLocate={vi.fn()}
+        onRemove={vi.fn()}
+        onBatchRevision={vi.fn()}
+      />,
+    ))
+    await expect.element(page.getByRole('status')).not.toBeInTheDocument()
+
+    await act(async () => {
+      useEditorStore.setState({
+        tabs: [{
+          id: 'own-tab',
+          name: '第 3 章',
+          type: 'chapter',
+          draftId: 301,
+          chapterNumber: 3,
+          projectKey: 'c:/novels/a/',
+          projectSessionLease: 'lease-a',
+        }],
+        activeTabId: 'own-tab',
+      })
+    })
+    await expect.element(page.getByRole('status')).toHaveTextContent('作品 A 的旧句')
+
+    await act(async () => page.getByRole('status').getByRole('button', { name: '知道了' }).click())
+    expect(useChapterEphemeralDraftStore.getState().getStaleAnnotationWarning(targetA)).toBeNull()
   })
 })
