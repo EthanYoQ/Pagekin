@@ -688,4 +688,25 @@ describe('审修上下文角色别名加载与蓝图空出场保护', () => {
     const afterMutation = captureReviewRevisionContext(f.db, f.request, PROJECT_ID, legacyFrozen)
     expect(afterMutation.frozen).not.toEqual(legacyFrozen)
   })
+
+  it('已选中角色被改为 contextInclusion never 后重捕获不会回退命中旧 v2 上下文并排除该角色状态', () => {
+    const f = fixture()
+    f.db.prepare('INSERT INTO characters(character_id,name,role,context_inclusion,cs_updated_at_chapter,cs_location,cs_provenance) VALUES(?,?,?,?,1,?,?)')
+      .run('lin', '林岚', 'protagonist', 'on_mention', '北塔', JSON.stringify({ location: { kind: 'author', chapterNumber: 1 } }))
+    f.db.prepare('INSERT INTO characters(character_id,name,role,context_inclusion,cs_updated_at_chapter,cs_location,cs_provenance) VALUES(?,?,?,?,1,?,?)')
+      .run('gu', '顾城', 'supporting', 'on_mention', '南港', JSON.stringify({ location: { kind: 'author', chapterNumber: 1 } }))
+    insertContinuityBaseline(f.db)
+    f.db.prepare('INSERT INTO blueprints(chapter_number,title,characters,key_events) VALUES(2,?,?,?)')
+      .run('会面', JSON.stringify(['林岚', '顾城']), '林岚与顾城登上北塔')
+
+    const initial = captureReviewRevisionContext(f.db, f.request, PROJECT_ID)
+    expect(initial.materials.characterStates).toContain('林岚')
+    expect(initial.materials.characterStates).toContain('顾城')
+
+    f.db.prepare("UPDATE characters SET context_inclusion='never' WHERE character_id='gu'").run()
+    const recaptured = captureReviewRevisionContext(f.db, f.request, PROJECT_ID, initial.frozen)
+    expect(recaptured.frozen).not.toEqual(initial.frozen)
+    expect(recaptured.materials.characterStates).toContain('林岚')
+    expect(recaptured.materials.characterStates).not.toContain('顾城')
+  })
 })

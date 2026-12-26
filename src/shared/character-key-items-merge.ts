@@ -18,6 +18,7 @@ interface InventoryItem {
   detail?: string
   key: string
   rawKey: string
+  quoted?: boolean
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -100,7 +101,7 @@ function normalizeItemKey(item: string): string {
 }
 
 function normalizeParenRawKey(value: string): string {
-  return normalizeItemKey(value.replace(/\s*（\s*/gu, ' (').replace(/\s*）\s*/gu, ')'))
+  return normalizeItemKey(value.replace(/\s*[（(]\s*/gu, ' (').replace(/\s*[）)]\s*/gu, ')'))
 }
 
 function needsQuoting(item: string): boolean {
@@ -115,38 +116,93 @@ function unquoteItemName(quoted: string): string {
   return quoted.replace(/\\(["\\])/gu, '$1')
 }
 
+function extractSingleBalancedParenGroup(value: string): string | null {
+  if (!value.length) return null
+  const first = value[0]
+  if (first !== '(' && first !== '（') return null
+  let depth = 0
+  for (let i = 0; i < value.length; i += 1) {
+    const char = value[i]
+    if (char === '(' || char === '（') {
+      depth += 1
+    } else if (char === ')' || char === '）') {
+      depth -= 1
+      if (depth === 0) {
+        if (i !== value.length - 1) return null
+        return value.slice(1, -1).trim()
+      }
+      if (depth < 0) return null
+    }
+  }
+  return null
+}
+
+function splitTrailingDetail(value: string): { item: string; detail: string } | null {
+  if (!value.endsWith(')') && !value.endsWith('）')) return null
+  let depth = 0
+  for (let i = value.length - 1; i >= 0; i -= 1) {
+    const char = value[i]
+    if (char === ')' || char === '）') {
+      depth += 1
+    } else if (char === '(' || char === '（') {
+      depth -= 1
+      if (depth === 0) {
+        if (i === 0) return null
+        const item = value.slice(0, i).trim()
+        const detail = value.slice(i + 1, -1).trim()
+        if (!item || !detail) return null
+        return { item, detail }
+      }
+    }
+  }
+  return null
+}
+
 function parseInventoryEntry(token: string): InventoryItem | null {
   const trimmed = token.trim()
   if (!trimmed) return null
-  const quotedMatch = /^"((?:\\.|[^"\\])*)"(?:\s*[（(]([^）)]+)[）)])?[。；;]*$/u.exec(trimmed)
-  if (quotedMatch) {
-    const item = unquoteItemName(quotedMatch[1]!).trim()
-    if (!item || EMPTY_PLACEHOLDERS.has(item.toLocaleLowerCase('en-US'))) return null
-    const detail = quotedMatch[2]?.trim() || undefined
-    const key = normalizeItemKey(item)
-    return {
-      item,
-      ...(detail ? { detail } : {}),
-      key,
-      rawKey: detail ? normalizeItemKey(`${item} (${detail})`) : key,
+  if (trimmed.startsWith('"')) {
+    const quotedMatch = /^"((?:\\.|[^"\\])*)"/u.exec(trimmed)
+    if (quotedMatch) {
+      const item = unquoteItemName(quotedMatch[1]!).trim()
+      const suffix = trimmed.slice(quotedMatch[0].length).replace(/[。；;]+$/u, '').trim()
+      let detail: string | undefined
+      let validQuoted = true
+      if (suffix) {
+        const extracted = extractSingleBalancedParenGroup(suffix)
+        if (extracted === null) {
+          validQuoted = false
+        } else if (extracted) {
+          detail = extracted
+        }
+      }
+      if (validQuoted) {
+        if (!item || EMPTY_PLACEHOLDERS.has(item.toLocaleLowerCase('en-US'))) return null
+        const key = normalizeItemKey(item)
+        return {
+          item,
+          ...(detail ? { detail } : {}),
+          key,
+          rawKey: detail ? normalizeParenRawKey(`${item} (${detail})`) : key,
+          quoted: true,
+        }
+      }
     }
   }
   const cleaned = trimmed.replace(/[。；;]+$/u, '').trim()
   if (!cleaned || EMPTY_PLACEHOLDERS.has(cleaned.toLocaleLowerCase('en-US'))) return null
-  const match = /^(.+?)\s*[（(]([^）)]+)[）)]$/u.exec(cleaned)
-  if (match) {
-    const item = match[1]!.trim()
-    const detail = match[2]!.trim()
-    if (!item) return null
+  const split = splitTrailingDetail(cleaned)
+  if (split) {
     return {
-      item,
-      ...(detail ? { detail } : {}),
-      key: normalizeItemKey(item),
+      item: split.item,
+      ...(split.detail ? { detail: split.detail } : {}),
+      key: normalizeItemKey(split.item),
       rawKey: normalizeParenRawKey(cleaned),
+      quoted: false,
     }
   }
   const key = normalizeItemKey(cleaned)
-  return { item: cleaned, key, rawKey: key }
+  return { item: cleaned, key, rawKey: key, quoted: false }
 }
 
 function preferChineseFormatting(baseline: string, entries: readonly InventoryItem[]): boolean {
@@ -168,7 +224,7 @@ export function applyKeyItemsDelta(
   for (const token of splitTopLevelItems(baseline)) {
     const parsed = parseInventoryEntry(token)
     if (!parsed) continue
-    const existing = entries.findIndex(item => item.rawKey === parsed.rawKey)
+    const existing = entries.findIndex(item => item.key === parsed.key)
     if (existing >= 0) entries[existing] = parsed
     else entries.push(parsed)
   }
@@ -178,22 +234,20 @@ export function applyKeyItemsDelta(
     if (!item) continue
     const key = normalizeItemKey(item)
     const parenRawKey = normalizeParenRawKey(item)
-    const exactRawIndex = entries.findIndex(entry => entry.rawKey === key)
-    const rawIndex = exactRawIndex >= 0
-      ? exactRawIndex
-      : parenRawKey !== key
-        ? entries.findIndex(entry => entry.rawKey === parenRawKey)
-        : -1
-    const index = rawIndex >= 0 ? rawIndex : entries.findIndex(entry => entry.key === key)
+    const keyIndex = entries.findIndex(entry => entry.key === key)
+    const legacyRawIndex = keyIndex < 0
+      ? entries.findIndex(entry => !entry.quoted && (entry.rawKey === key || entry.rawKey === parenRawKey))
+      : -1
+    const index = keyIndex >= 0 ? keyIndex : legacyRawIndex
+    const matchedByLegacyRaw = keyIndex < 0 && legacyRawIndex >= 0
     if (delta.op === 'consume' || delta.op === 'remove') {
       if (index >= 0) entries.splice(index, 1)
       continue
     }
     if (index >= 0) {
       const matched = entries[index]!
-      const matchedByRawName = rawIndex >= 0 && matched.key !== key
-      const nextItem = matchedByRawName ? item : matched.item
-      const nextDetail = matchedByRawName
+      const nextItem = matchedByLegacyRaw ? item : matched.item
+      const nextDetail = matchedByLegacyRaw
         ? delta.detail
         : delta.detail !== undefined
           ? delta.detail
@@ -202,14 +256,16 @@ export function applyKeyItemsDelta(
         item: nextItem,
         ...(nextDetail ? { detail: nextDetail } : {}),
         key,
-        rawKey: nextDetail ? normalizeItemKey(`${nextItem} (${nextDetail})`) : key,
+        rawKey: nextDetail ? normalizeParenRawKey(`${nextItem} (${nextDetail})`) : key,
+        quoted: needsQuoting(nextItem),
       }
     } else {
       entries.push({
         item,
         ...(delta.detail ? { detail: delta.detail } : {}),
         key,
-        rawKey: delta.detail ? normalizeItemKey(`${item} (${delta.detail})`) : key,
+        rawKey: delta.detail ? normalizeParenRawKey(`${item} (${delta.detail})`) : key,
+        quoted: needsQuoting(item),
       })
     }
   }

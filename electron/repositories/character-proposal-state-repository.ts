@@ -243,6 +243,7 @@ export function applyFinalizedProposalCharacterStates(
   const patchesByCharacter = new Map<string, Partial<Record<CharacterStateTextField, {
     value?: string
     keyItemsDelta?: CharacterKeyItemDelta[]
+    allowEmptyValue?: boolean
     evidence: FinalizedCharacterEvidence
   }>>>()
 
@@ -256,23 +257,32 @@ export function applyFinalizedProposalCharacterStates(
     }
     const hasExplicitKeyItems = Object.hasOwn(extracted.currentState, 'keyItems')
     const hasIncomingKeyItemsDelta = Boolean(extracted.keyItemsDelta?.length)
-    if (hasExplicitKeyItems) {
-      const explicitValue = extracted.currentState.keyItems!
-      patch.keyItems = {
-        value: hasIncomingKeyItemsDelta
-          ? applyKeyItemsDelta(explicitValue, extracted.keyItemsDelta!)
-          : explicitValue,
-        evidence: extracted.evidence,
-      }
-    } else if (hasIncomingKeyItemsDelta) {
+    if (hasIncomingKeyItemsDelta) {
       if (patch.keyItems?.value !== undefined) {
         patch.keyItems = {
           value: applyKeyItemsDelta(patch.keyItems.value, extracted.keyItemsDelta!),
+          allowEmptyValue: Boolean(patch.keyItems.allowEmptyValue) || deltaAllowsEmptyKeyItems(extracted.keyItemsDelta),
+          evidence: extracted.evidence,
+        }
+      } else {
+        const nextDelta = [...(patch.keyItems?.keyItemsDelta ?? []), ...extracted.keyItemsDelta!]
+        patch.keyItems = {
+          keyItemsDelta: nextDelta,
+          allowEmptyValue: deltaAllowsEmptyKeyItems(nextDelta),
+          evidence: extracted.evidence,
+        }
+      }
+    } else if (hasExplicitKeyItems) {
+      const explicitValue = extracted.currentState.keyItems!
+      if (patch.keyItems?.keyItemsDelta?.length) {
+        patch.keyItems = {
+          value: applyKeyItemsDelta(explicitValue, patch.keyItems.keyItemsDelta),
+          allowEmptyValue: Boolean(patch.keyItems.allowEmptyValue) || deltaAllowsEmptyKeyItems(patch.keyItems.keyItemsDelta),
           evidence: extracted.evidence,
         }
       } else {
         patch.keyItems = {
-          keyItemsDelta: [...(patch.keyItems?.keyItemsDelta ?? []), ...extracted.keyItemsDelta!],
+          value: explicitValue,
           evidence: extracted.evidence,
         }
       }
@@ -352,7 +362,7 @@ export function applyFinalizedProposalCharacterStates(
         })
       }
       const hasDelta = Boolean(keyItemsDelta?.length)
-      const allowEmptyValue = deltaAllowsEmptyKeyItems(keyItemsDelta ?? incomingKeyItemsDelta)
+      const allowEmptyValue = Boolean(entry.allowEmptyValue) || deltaAllowsEmptyKeyItems(keyItemsDelta ?? incomingKeyItemsDelta)
       const outcome = evaluateFinalizedFieldPatch(db, {
         displayName: characterName,
         value: resolvedValue,

@@ -818,4 +818,196 @@ describe('keyItems 确定性增量合并与幂等重算', () => {
     expect(ch1Latest?.value).toBe('A')
     expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('A, C')
   })
+
+  it('单条提案同时携带 currentState.keyItems 与 keyItemsDelta 时保留 delta 语义并在早章迟到定稿后正确重放', () => {
+    const { db, lin, finalize } = setupBook()
+    const ch2 = '黑衣人在渡口收下铜钥匙。'
+    finalize(2, 2, ch2)
+    const ctx2 = SummaryRepository.readFinalizedCharacterContext(2, scope, db)
+    const parsed2 = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        name: '黑衣人',
+        currentState: { keyItems: '铜钥匙', recentEvents: '收下铜钥匙' },
+        keyItemsDelta: [{ op: 'acquire', item: '铜钥匙' }],
+        evidence: { text: ch2 },
+      }],
+    }), ctx2)
+    const items2 = parsed2.unresolved.map(entry => ({
+      selectionKey: entry.selectionKey,
+      sourceId: ctx2.source.finalizationId,
+      fields: { name: entry.displayName },
+      relationships: [],
+      resolution: { status: 'unresolved' as const, candidateIds: entry.candidateIds },
+      rawValue: { ...((entry.rawValue as Record<string, unknown>) ?? {}), evidence: entry.evidence },
+    }))
+
+    db.transaction(() => {
+      applyFinalizedProposalCharacterStates(db, {
+        projectId: scope.projectId,
+        operationId: 'approve-dual-field-proposal',
+        context: ctx2,
+        items: items2,
+        selections: [{ selectionKey: 'update:0', action: 'map', characterId: lin }],
+        created: [],
+      })
+    })()
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('铜钥匙')
+
+    const ch1 = '林舟在船舱里拾到旧罗盘。'
+    finalize(1, 1, ch1)
+    const ctx1 = SummaryRepository.readFinalizedCharacterContext(1, scope, db)
+    SummaryRepository.commitFinalizedCharacterStates(ctx1, parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: '拾到旧罗盘' },
+        keyItemsDelta: [{ op: 'acquire', item: '旧罗盘' }],
+        evidence: { text: ch1 },
+      }],
+    }), ctx1), db)
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('旧罗盘、铜钥匙')
+  })
+
+  it('同批 [delta, explicit] 与 [explicit, delta] 归入同一角色结果一致且均维持快照重放边界', () => {
+    const runOrder = (deltaFirst: boolean) => {
+      const { db, lin, finalize } = setupBook()
+      const ch2 = '神秘人整理古籍并接过铜钥匙。'
+      finalize(2, 2, ch2)
+      const ctx2 = SummaryRepository.readFinalizedCharacterContext(2, scope, db)
+      const deltaUpdate = {
+        name: '神秘人甲',
+        currentState: { recentEvents: '接过铜钥匙' },
+        keyItemsDelta: [{ op: 'acquire' as const, item: '铜钥匙' }],
+        evidence: { text: ch2 },
+      }
+      const explicitUpdate = {
+        name: '神秘人乙',
+        currentState: { keyItems: '古籍', recentEvents: '整理古籍' },
+        evidence: { text: ch2 },
+      }
+      const parsed2 = parseFinalizedCharacterStateResponse(JSON.stringify({
+        updates: deltaFirst ? [deltaUpdate, explicitUpdate] : [explicitUpdate, deltaUpdate],
+      }), ctx2)
+      const items2 = parsed2.unresolved.map(entry => ({
+        selectionKey: entry.selectionKey,
+        sourceId: ctx2.source.finalizationId,
+        fields: { name: entry.displayName },
+        relationships: [],
+        resolution: { status: 'unresolved' as const, candidateIds: entry.candidateIds },
+        rawValue: { ...((entry.rawValue as Record<string, unknown>) ?? {}), evidence: entry.evidence },
+      }))
+
+      db.transaction(() => {
+        applyFinalizedProposalCharacterStates(db, {
+          projectId: scope.projectId,
+          operationId: deltaFirst ? 'approve-delta-first' : 'approve-explicit-first',
+          context: ctx2,
+          items: items2,
+          selections: [
+            { selectionKey: 'update:0', action: 'map', characterId: lin },
+            { selectionKey: 'update:1', action: 'map', characterId: lin },
+          ],
+          created: [],
+        })
+      })()
+      const afterCh2 = db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin) as string
+
+      const ch1 = '林舟在开篇带着旧罗盘。'
+      finalize(1, 1, ch1)
+      const ctx1 = SummaryRepository.readFinalizedCharacterContext(1, scope, db)
+      SummaryRepository.commitFinalizedCharacterStates(ctx1, parseFinalizedCharacterStateResponse(JSON.stringify({
+        updates: [{
+          characterId: lin,
+          currentState: { recentEvents: '带着旧罗盘' },
+          keyItemsDelta: [{ op: 'acquire', item: '旧罗盘' }],
+          evidence: { text: ch1 },
+        }],
+      }), ctx1), db)
+      const afterLateCh1 = db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin) as string
+      return { afterCh2, afterLateCh1 }
+    }
+
+    const deltaFirstResult = runOrder(true)
+    const explicitFirstResult = runOrder(false)
+    expect(deltaFirstResult.afterCh2).toBe('古籍、铜钥匙')
+    expect(explicitFirstResult.afterCh2).toBe('古籍、铜钥匙')
+    expect(deltaFirstResult.afterLateCh1).toBe('古籍、铜钥匙')
+    expect(explicitFirstResult.afterLateCh1).toBe('古籍、铜钥匙')
+  })
+
+  it('同批 [explicit Sword, consume Sword] 既能清空早章作者库存，也能在更高章已持有当前状态时成功回填历史空节点', () => {
+    const runConsumeBatch = (withLaterOwner: boolean) => {
+      const { db, lin, finalize, saveAuthorKeyItems } = setupBook()
+      saveAuthorKeyItems('Sword', 1)
+      const ch2 = 'Traveler drew Sword and shattered Sword.'
+      finalize(2, 2, ch2)
+
+      if (withLaterOwner) {
+        const ch3 = 'Lin received Shield.'
+        finalize(3, 3, ch3)
+        const ctx3 = SummaryRepository.readFinalizedCharacterContext(3, scope, db)
+        SummaryRepository.commitFinalizedCharacterStates(ctx3, parseFinalizedCharacterStateResponse(JSON.stringify({
+          updates: [{
+            characterId: lin,
+            currentState: { recentEvents: 'received Shield' },
+            keyItemsDelta: [{ op: 'acquire', item: 'Shield' }],
+            evidence: { text: ch3 },
+          }],
+        }), ctx3), db)
+      }
+
+      const ctx2 = SummaryRepository.readFinalizedCharacterContext(2, scope, db)
+      const parsed2 = parseFinalizedCharacterStateResponse(JSON.stringify({
+        updates: [
+          {
+            name: 'Traveler A',
+            currentState: { keyItems: 'Sword', recentEvents: 'drew Sword' },
+            evidence: { text: ch2 },
+          },
+          {
+            name: 'Traveler B',
+            currentState: { recentEvents: 'shattered Sword' },
+            keyItemsDelta: [{ op: 'consume', item: 'Sword' }],
+            evidence: { text: ch2 },
+          },
+        ],
+      }), ctx2)
+      const items2 = parsed2.unresolved.map(entry => ({
+        selectionKey: entry.selectionKey,
+        sourceId: ctx2.source.finalizationId,
+        fields: { name: entry.displayName },
+        relationships: [],
+        resolution: { status: 'unresolved' as const, candidateIds: entry.candidateIds },
+        rawValue: { ...((entry.rawValue as Record<string, unknown>) ?? {}), evidence: entry.evidence },
+      }))
+
+      const receipt = db.transaction(() => applyFinalizedProposalCharacterStates(db, {
+        projectId: scope.projectId,
+        operationId: withLaterOwner ? 'approve-backfill-empty' : 'approve-clear-author',
+        context: ctx2,
+        items: items2,
+        selections: [
+          { selectionKey: 'update:0', action: 'map', characterId: lin },
+          { selectionKey: 'update:1', action: 'map', characterId: lin },
+        ],
+        created: [],
+      }))()
+
+      const currentKeyItems = db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin) as string
+      const ch2Latest = readCharacterContinuityNodes(db, [lin])
+        .filter(node => node.aspect === 'keyItems' && node.effectiveChapter === 2)
+        .sort((a, b) => a.seq - b.seq)
+        .at(-1)
+      return { receipt, currentKeyItems, ch2Latest }
+    }
+
+    const directClear = runConsumeBatch(false)
+    expect(directClear.receipt.applied).toBeGreaterThanOrEqual(1)
+    expect(directClear.currentKeyItems).toBe('')
+    expect(directClear.ch2Latest?.value).toBe('')
+
+    const historicalBackfill = runConsumeBatch(true)
+    expect(historicalBackfill.receipt.applied).toBeGreaterThanOrEqual(1)
+    expect(historicalBackfill.ch2Latest?.value).toBe('')
+    expect(historicalBackfill.currentKeyItems).toBe('Shield')
+  })
 })

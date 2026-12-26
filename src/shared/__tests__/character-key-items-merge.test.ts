@@ -69,4 +69,19 @@ describe('character-key-items-merge', () => {
     const updatedComma = applyKeyItemsDelta(withCommaAndTorch, [{ op: 'update', item: 'Blade, ancient', detail: 'sharp' }])
     expect(applyKeyItemsDelta(updatedComma, [{ op: 'remove', item: 'Blade, ancient' }])).toBe('Torch')
   })
+
+  it('带引号的括号字面量与同名带括号详情物品并存时不互相覆写，且旧无引号括号与嵌套括号详情可准确移除', () => {
+    const step1 = applyKeyItemsDelta('', [{ op: 'acquire', item: 'Ring (Gold)' }])
+    const step2 = applyKeyItemsDelta(step1, [{ op: 'acquire', item: 'Ring', detail: 'Gold' }])
+    const step3 = applyKeyItemsDelta(step2, [{ op: 'acquire', item: '铜钥匙' }])
+    expect(applyKeyItemsDelta(step3, [{ op: 'remove', item: 'Ring (Gold)' }])).toBe('Ring（Gold）、铜钥匙')
+
+    const legacyEnglish = applyKeyItemsDelta('Ring(Gold), Torch', [{ op: 'acquire', item: 'Map' }])
+    expect(applyKeyItemsDelta(legacyEnglish, [{ op: 'remove', item: 'Ring(Gold)' }])).toBe('Torch, Map')
+    expect(applyKeyItemsDelta('长剑(受损)、铜钥匙', [{ op: 'remove', item: '长剑（受损）' }])).toBe('铜钥匙')
+    expect(applyKeyItemsDelta('长剑（受损）、铜钥匙', [{ op: 'remove', item: '长剑(受损)' }])).toBe('铜钥匙')
+
+    expect(applyKeyItemsDelta('Ring (a(b)), Torch', [{ op: 'remove', item: 'Ring' }])).toBe('Torch')
+    expect(applyKeyItemsDelta('铜钥匙（a(b)）、玉佩', [{ op: 'remove', item: '铜钥匙' }])).toBe('玉佩')
+  })
 })

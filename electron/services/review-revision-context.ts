@@ -238,9 +238,9 @@ export function captureReviewRevisionContext(
       persisted?.version === 2
       && typeof persisted.inputHash === 'string'
       && frozen.inputHash !== persisted.inputHash
-      && authorCards.length !== allActiveCards.length
+      && authorCards.length !== eligibleActiveCards.length
     ) {
-      const legacyMaterials = buildMaterials(allActiveCards)
+      const legacyMaterials = buildMaterials(eligibleActiveCards)
       const legacyFrozen = reviewRevisionContextV2(legacyMaterials, textHash(JSON.stringify(legacyMaterials)))
       if (isDeepStrictEqual(persisted, legacyFrozen)) {
         return { frozen: legacyFrozen, materials: legacyMaterials }
