@@ -3,6 +3,7 @@ import { page } from 'vitest/browser'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { EditorView } from '@codemirror/view'
+import { openSearchPanel } from '@codemirror/search'
 import '../../../index.css'
 
 import { setActiveProjectSessionContext } from '../../../shared/project-session-context'
@@ -13,6 +14,7 @@ import { useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { useWorkflowStore } from '../../../stores/workflow-store'
 import ArchFileViewer from '../ArchFileViewer'
+import CodeMirrorEditor from '../CodeMirrorEditor'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -39,12 +41,18 @@ const LONG_WORLDBUILDING = Array.from(
 const TARGET_PARAGRAPH = '第 318 段设定：群岛以潮汐历计年，钟楼在每次大潮前响三声，港内船队据此起锚，夜航灯塔按四更轮换值守。'
 const REVISED_PARAGRAPH = '第 318 段设定：群岛以潮汐历计年，北堤钟楼在大潮前鸣响三声青铜钟，港内船队据此起锚，夜航灯塔按四更轮换值守。'
 
-type FinishFn = (data: { fullText: string; finishReason: string; failureCode?: string }) => void
+type FinishFn = (data: {
+  fullText: string
+  finishReason: string
+  failureCode?: string
+  sourceStatus?: 'current' | 'changed'
+}) => void
 
 let host: HTMLDivElement
 let root: Root
 let invoke: ReturnType<typeof vi.fn>
 let finishExecution: FinishFn | null
+let extraOmitted: { kind: 'characters' | 'threads' | 'previous-ending'; reason: 'budget' }[]
 
 const originalLocale = useLocaleStore.getState()
 const originalProject = useProjectStore.getState()
@@ -68,12 +76,11 @@ const scrollEditorTo = async (scrollTop: number) => {
   await nextFrames()
 }
 
-const annotateBottomParagraph = async () => {
-  const scroller = host.querySelector<HTMLElement>('.cm-scroller')!
+const addAnnotationAtParagraph = async (paragraph: string, noteText: string, expectedCount: number) => {
   const view = getEditorView()
-
-  const from = LONG_WORLDBUILDING.indexOf(TARGET_PARAGRAPH)
-  const to = from + TARGET_PARAGRAPH.length
+  const doc = view.state.doc.toString()
+  const from = doc.indexOf(paragraph)
+  const to = from + paragraph.length
   await act(async () => {
     view.focus()
     view.dispatch({
@@ -85,9 +92,19 @@ const annotateBottomParagraph = async () => {
   await nextFrames()
   await expect.element(page.getByRole('button', { name: '添加批注' })).toBeVisible()
   await act(async () => page.getByRole('button', { name: '添加批注' }).click())
-  await act(async () => page.getByRole('textbox', { name: '批注意见' }).fill('写明钟楼位于北堤且为青铜钟'))
+  await act(async () => page.getByRole('textbox', { name: '批注意见' }).fill(noteText))
   await act(async () => page.getByRole('button', { name: '添加批注' }).last().click())
-  await expect.element(page.getByRole('button', { name: '统一修改（1）' })).toBeVisible()
+  await expect.element(page.getByRole('button', { name: `统一修改（${expectedCount}）` })).toBeVisible()
+  return { view, from, to }
+}
+
+const annotateBottomParagraph = async () => {
+  const scroller = host.querySelector<HTMLElement>('.cm-scroller')!
+  const { view, from, to } = await addAnnotationAtParagraph(
+    TARGET_PARAGRAPH,
+    '写明钟楼位于北堤且为青铜钟',
+    1,
+  )
 
   await act(async () => {
     view.dispatch({ selection: { anchor: to } })
@@ -102,6 +119,7 @@ beforeEach(async () => {
   await page.viewport(1200, 768)
   window.getSelection()?.removeAllRanges()
   finishExecution = null
+  extraOmitted = []
   useLocaleStore.setState({ locale: 'zh-CN', interfaceLocale: 'zh-CN', initialized: true })
   useProjectStore.setState({ currentProject: project, loading: false })
   setActiveProjectSessionContext({
@@ -145,7 +163,12 @@ beforeEach(async () => {
         view: { handle, status: 'running', artifacts: [] },
         modelId: 'editor-model',
         sourceStatus: 'current',
-        context: { ...input, kind: 'author-draft', documentHash: hash },
+        context: {
+          ...input,
+          kind: 'author-draft',
+          documentHash: hash,
+          ...(extraOmitted.length > 0 ? { materials: { included: [], omitted: extraOmitted } } : {}),
+        },
       }
       recoveries.set(handle.runId, recovery)
       return recovery
@@ -166,9 +189,10 @@ beforeEach(async () => {
           const run = { handle, status: artifact.status, artifacts: [artifact] }
           const stored = recoveries.get(handle.runId)!
           stored.view = run
+          stored.sourceStatus = data.sourceStatus ?? 'current'
           resolve({
             run,
-            sourceStatus: 'current',
+            sourceStatus: stored.sourceStatus,
             outcome: {
               status: ok ? 'completed' : 'incomplete',
               content: data.fullText,
@@ -242,7 +266,8 @@ describe('ArchFileViewer long-document batch annotation revision (#1480)', () =>
     await expect.element(toolbar).toBeVisible()
     await expect.element(toolbar.getByText('正在生成', { exact: false })).toBeVisible()
     await expect.element(page.getByText('正在根据批注统一修改…')).toBeVisible()
-    await expect.element(page.getByRole('button', { name: '回到预览' })).toBeVisible()
+    expect(host.querySelector<HTMLElement>('.cm-selbar')?.dataset.pinned).toBeUndefined()
+    await expect.element(page.getByRole('button', { name: '回到预览' })).not.toBeInTheDocument()
 
     const barRect = host.querySelector<HTMLElement>('.cm-selbar')!.getBoundingClientRect()
     expect(barRect.top).toBeGreaterThanOrEqual(0)
@@ -250,6 +275,8 @@ describe('ArchFileViewer long-document batch annotation revision (#1480)', () =>
 
     await scrollEditorTo(0)
     await expect.element(toolbar).toBeVisible()
+    await vi.waitFor(() => expect(host.querySelector<HTMLElement>('.cm-selbar')?.dataset.pinned).toBe('true'))
+    await expect.element(page.getByRole('button', { name: '回到预览' })).toBeVisible()
     const pinnedRect = host.querySelector<HTMLElement>('.cm-selbar')!.getBoundingClientRect()
     expect(pinnedRect.top).toBeGreaterThanOrEqual(0)
     expect(pinnedRect.bottom).toBeLessThanOrEqual(window.innerHeight)
@@ -269,6 +296,8 @@ describe('ArchFileViewer long-document batch annotation revision (#1480)', () =>
     await nextFrames()
     await nextFrames()
     expect(scroller.scrollTop).toBeGreaterThan(0)
+    await vi.waitFor(() => expect(host.querySelector<HTMLElement>('.cm-selbar')?.dataset.pinned).toBeUndefined())
+    await expect.element(page.getByRole('button', { name: '回到预览' })).not.toBeInTheDocument()
 
     await act(async () => toolbar.getByRole('button', { name: '替换' }).click())
     await vi.waitFor(() => expect(view.state.doc.toString()).toContain(REVISED_PARAGRAPH))
@@ -308,7 +337,173 @@ describe('ArchFileViewer long-document batch annotation revision (#1480)', () =>
 
     await scrollEditorTo(0)
     await expect.element(toolbar).toBeVisible()
+    await vi.waitFor(() => expect(host.querySelector<HTMLElement>('.cm-selbar')?.dataset.pinned).toBe('true'))
     await expect.element(toolbar.getByRole('alert')).toBeVisible()
+  })
+
+  it('does not throw when the document shrinks below the stored batch anchor while preview is open', async () => {
+    const uncaught: unknown[] = []
+    const onError = (event: ErrorEvent) => uncaught.push(event.error ?? event.message)
+    window.addEventListener('error', onError)
+    try {
+      const { view } = await annotateBottomParagraph()
+
+      await act(async () => page.getByRole('button', { name: '统一修改（1）' }).click())
+      await nextFrames()
+
+      await act(async () => {
+        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '极短重写正文。' } })
+      })
+      await nextFrames()
+
+      await act(async () => finishExecution?.({ fullText: REVISED_PARAGRAPH, finishReason: 'stop' }))
+      await nextFrames()
+      await scrollEditorTo(0)
+      window.dispatchEvent(new Event('resize'))
+      await nextFrames()
+
+      expect(uncaught).toEqual([])
+      await expect.element(page.getByText('批注修改结果仅可复制')).toBeVisible()
+      await expect.element(page.getByRole('toolbar', { name: '选中文字的操作' })).toBeVisible()
+    } finally {
+      window.removeEventListener('error', onError)
+    }
+  })
+
+  it('anchors batch revision on the earliest annotation even when a later annotation stays selected', async () => {
+    const firstParagraph = '第 1 段设定：群岛以潮汐历计年，钟楼在每次大潮前响三声，港内船队据此起锚，夜航灯塔按四更轮换值守。'
+    const laterParagraph = '第 5 段设定：群岛以潮汐历计年，钟楼在每次大潮前响三声，港内船队据此起锚，夜航灯塔按四更轮换值守。'
+
+    const { view, from: firstFrom } = await addAnnotationAtParagraph(firstParagraph, '先改第一段', 1)
+    const { from: laterFrom } = await addAnnotationAtParagraph(laterParagraph, '再改第五段', 2)
+    await scrollEditorTo(0)
+
+    const firstCoords = view.coordsAtPos(firstFrom)!
+    const laterCoords = view.coordsAtPos(laterFrom)!
+    expect(laterCoords.top - firstCoords.top).toBeGreaterThan(80)
+
+    await act(async () => page.getByRole('button', { name: '统一修改（2）' }).click())
+    await nextFrames()
+    await nextFrames()
+
+    const barRect = host.querySelector<HTMLElement>('.cm-selbar')!.getBoundingClientRect()
+    const distanceToFirst = Math.abs(barRect.bottom - firstCoords.top)
+    const distanceToLater = Math.abs(barRect.bottom - laterCoords.top)
+    expect(distanceToFirst).toBeLessThan(distanceToLater)
+  })
+
+  it('keeps a pinned preview bubble below an open FindPanel without overlapping it', async () => {
+    const { view } = await annotateBottomParagraph()
+
+    await act(async () => page.getByRole('button', { name: '统一修改（1）' }).click())
+    await nextFrames()
+    await scrollEditorTo(0)
+    await vi.waitFor(() => expect(host.querySelector<HTMLElement>('.cm-selbar')?.dataset.pinned).toBe('true'))
+
+    await act(async () => {
+      openSearchPanel(view)
+    })
+    await nextFrames()
+    await nextFrames()
+
+    const findPanel = host.querySelector<HTMLElement>('.cm-panels-top')!
+    const pinnedBar = host.querySelector<HTMLElement>('.cm-selbar[data-pinned="true"]')!
+    expect(findPanel).not.toBeNull()
+    expect(pinnedBar).not.toBeNull()
+    expect(pinnedBar.getBoundingClientRect().top).toBeGreaterThanOrEqual(findPanel.getBoundingClientRect().bottom - 1)
+  })
+
+  it('keeps preview action buttons unclipped when context warnings, note, and stacked errors overflow', async () => {
+    extraOmitted = [
+      { kind: 'characters', reason: 'budget' },
+      { kind: 'threads', reason: 'budget' },
+      { kind: 'previous-ending', reason: 'budget' },
+    ]
+    await annotateBottomParagraph()
+
+    await act(async () => page.getByRole('button', { name: '统一修改（1）' }).click())
+    await nextFrames()
+    const longResult = Array.from({ length: 12 }, (_, idx) => `第 ${idx + 1} 行改写内容：${REVISED_PARAGRAPH}`).join('\n')
+    await act(async () => finishExecution?.({
+      fullText: longResult,
+      finishReason: 'stop',
+      sourceStatus: 'changed',
+    }))
+    await nextFrames()
+
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(new Error('denied'))
+    const toolbar = page.getByRole('toolbar', { name: '选中文字的操作' })
+    await act(async () => toolbar.getByRole('button', { name: '复制' }).click())
+    await nextFrames()
+    writeText.mockRestore()
+
+    await expect.element(toolbar.getByRole('note')).toBeVisible()
+    await expect.element(toolbar.getByText('复制失败')).toBeVisible()
+
+    const previewBox = host.querySelector<HTMLElement>('.cm-selbar-preview')!.getBoundingClientRect()
+    const bodyEl = host.querySelector<HTMLElement>('.cm-selbar-body')!
+    const actionsBox = host.querySelector<HTMLElement>('.cm-selbar-actions')!.getBoundingClientRect()
+    const cancelBox = toolbar.getByRole('button', { name: '取消' }).element().getBoundingClientRect()
+    expect(bodyEl.scrollHeight).toBeGreaterThan(bodyEl.clientHeight)
+    expect(actionsBox.bottom).toBeLessThanOrEqual(previewBox.bottom + 1)
+    expect(cancelBox.bottom).toBeLessThanOrEqual(previewBox.bottom + 1)
+    expect(cancelBox.top).toBeGreaterThanOrEqual(previewBox.top)
+  })
+
+  it('parks an active AI preview offscreen in a fitContent editor without soft-locking on return', async () => {
+    await act(async () => root.unmount())
+    const longChapter = Array.from(
+      { length: 240 },
+      (_, index) => `第 ${index + 1} 段正文：夜雾沿着河岸低垂，渡口灯笼在风中微微摇晃。`,
+    ).join('\n\n')
+    root = createRoot(host)
+    await act(async () => root.render(
+      <div data-testid="fit-scroller" style={{ height: 320, overflow: 'auto' }}>
+        <CodeMirrorEditor content={longChapter} mode="prose" fitContent />
+      </div>,
+    ))
+    await nextFrames()
+
+    const scroller = host.querySelector<HTMLElement>('[data-testid="fit-scroller"]')!
+    const view = getEditorView()
+    const firstLine = view.state.doc.line(1)
+    await act(async () => {
+      view.focus()
+      view.dispatch({ selection: { anchor: firstLine.from, head: firstLine.to } })
+    })
+    await nextFrames()
+    await expect.element(page.getByRole('button', { name: '润色' })).toBeVisible()
+    await act(async () => page.getByRole('button', { name: '润色' }).click())
+    await nextFrames()
+
+    await act(async () => {
+      scroller.scrollTop = scroller.scrollHeight
+      scroller.dispatchEvent(new Event('scroll'))
+    })
+    await nextFrames()
+    await nextFrames()
+    await vi.waitFor(() => {
+      const coords = view.coordsAtPos(0)
+      expect(coords === null || coords.bottom < scroller.getBoundingClientRect().top).toBe(true)
+    })
+    expect(host.querySelector('.cm-selbar')).toBeNull()
+
+    await act(async () => finishExecution?.({ fullText: '第 1 段润色结果：夜雾沉在河面上。', finishReason: 'stop' }))
+    await nextFrames()
+    expect(host.querySelector('.cm-selbar')).toBeNull()
+    expect(invoke.mock.calls.filter(([channel]) => channel === 'editor-inline:delivered')).toHaveLength(0)
+
+    await act(async () => {
+      scroller.scrollTop = 0
+      scroller.dispatchEvent(new Event('scroll'))
+    })
+    await nextFrames()
+    await nextFrames()
+
+    const toolbar = page.getByRole('toolbar', { name: '选中文字的操作' })
+    await expect.element(toolbar).toBeVisible()
+    await expect.element(toolbar.getByText('第 1 段润色结果：夜雾沉在河面上。')).toBeVisible()
+    await vi.waitFor(() => expect(invoke.mock.calls.filter(([channel]) => channel === 'editor-inline:delivered')).toHaveLength(1))
   })
 
   it('still hides the plain selection menu when scrolled out of view without active AI', async () => {

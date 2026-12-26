@@ -1254,6 +1254,15 @@
   overflow: hidden;
 }
 
+.cm-selbar-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
 .cm-selbar-title {
   flex: none;
   display: flex;
@@ -1268,9 +1277,7 @@
 }
 
 .cm-selbar-text {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
+  flex: none;
   margin: 0;
   font: var(--fs-14)/1.8 var(--font-prose);
   color: var(--ink);
@@ -1317,6 +1324,7 @@
 }
 
 .cm-selbar-hint {
+  flex: none;
   margin-right: auto;
   font-size: var(--fs-12);
   color: var(--ink-3);

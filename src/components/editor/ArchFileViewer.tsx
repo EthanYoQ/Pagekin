@@ -68,20 +68,45 @@ function castTextForView(markdown: string): string {
   return markdown.replace(/^# (?:角色图谱|Character graph)\n+/u, '')
 }
 
-function annotationRevisionBannerText(
+type AnnotationBannerDescriptor = {
+  tone: 'accent' | 'warn'
+  icon: 'loading' | 'copy-only' | 'ready'
+  label: string
+}
+
+function annotationRevisionBanner(
   revision: AnnotationRevision,
   text: (zh: string, en: string, ja: string) => string,
-): string {
-  if (revision.phase === 'review') {
-    return text('批注修改待确认，请在下方逐处审阅', 'Annotation changes ready to review below', '注釈の修正案を下の画面で確認できます')
-  }
+): AnnotationBannerDescriptor {
   if (revision.status === 'loading') {
-    return text('正在根据批注统一修改…', 'Revising from annotations…', '注釈をもとに一括修正中…')
+    return {
+      tone: 'accent',
+      icon: 'loading',
+      label: text('正在根据批注统一修改…', 'Revising from annotations…', '注釈をもとに一括修正中…'),
+    }
   }
-  if (revision.status === 'error') {
-    return text('批注修改结果仅可复制', 'Revision can only be copied', '修正結果はコピーのみ可能です')
+  if (revision.status === 'copy-only') {
+    return {
+      tone: 'warn',
+      icon: 'copy-only',
+      label: text('批注修改结果仅可复制', 'Revision can only be copied', '修正結果はコピーのみ可能です'),
+    }
   }
-  return text('批注修改已生成，请在预览中确认', 'Revision ready. Confirm in preview.', '修正案ができました。プレビューで確認してください')
+  return {
+    tone: 'accent',
+    icon: 'ready',
+    label: text('批注修改已生成，请在预览中确认', 'Revision ready. Confirm in preview.', '修正案ができました。プレビューで確認してください'),
+  }
+}
+
+function renderAnnotationBannerIcon(icon: AnnotationBannerDescriptor['icon']) {
+  if (icon === 'loading') {
+    return <Loader2 size={13} className="flex-shrink-0 animate-spin" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+  }
+  if (icon === 'copy-only') {
+    return <AlertTriangle size={13} className="flex-shrink-0" style={{ color: 'var(--warn)' }} aria-hidden="true" />
+  }
+  return <Sparkles size={13} className="flex-shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
 }
 
 function detectStepKey(filePath: string): ArchStepKey | null {
@@ -563,6 +588,31 @@ function ArchFileViewerSession({
     />
   )
 
+  const annotationBanner = !isCharacterProjection && annotationRevision
+    ? annotationRevisionBanner(annotationRevision, text)
+    : null
+  const annotationRevisionBannerNode = annotationBanner && annotationRevision ? (
+    <div
+      role="status"
+      className="flex items-center justify-between gap-3 px-3 py-2 text-xs flex-shrink-0"
+      style={{
+        color: annotationBanner.tone === 'warn' ? 'var(--warn)' : 'var(--ink-2)',
+        backgroundColor: 'var(--surface)',
+        borderBottom: '1px solid var(--rule-strong)',
+      }}
+    >
+      <div className="flex items-center gap-2 min-w-0">
+        {renderAnnotationBannerIcon(annotationBanner.icon)}
+        <span className="truncate">{annotationBanner.label}</span>
+      </div>
+      {annotationRevision.reveal && (
+        <Button variant="text" size="sm" onClick={annotationRevision.reveal}>
+          {text('回到预览', 'Back to preview', 'プレビューに戻る')}
+        </Button>
+      )}
+    </div>
+  ) : null
+
   if (recovery) {
     const view = outlineRecoveryView(recovery, recoveryTab?.planningSaveSnapshot?.status, interfaceLocale, text, planningTarget)
     const editable = view.phase === 'editable' && projectMatches
@@ -585,6 +635,7 @@ function ArchFileViewerSession({
           </Button>
         )}
         notices={<>
+          {editable && annotationRevisionBannerNode}
           {visibleBlockedMessage && <Notice tone="warn" title={visibleBlockedMessage} />}
           <Notice tone={view.notice.tone} title={view.notice.title}>
             {view.notice.lines.map(line => <p key={line}>{line}</p>)}
@@ -741,35 +792,7 @@ function ArchFileViewerSession({
         </div>
       )}
 
-      {!isCharacterProjection && annotationRevision && (
-        <div
-          role="status"
-          className="flex items-center justify-between gap-3 px-3 py-1.5 text-xs flex-shrink-0"
-          style={{
-            color: annotationRevision.status === 'error' ? 'var(--warn)' : 'var(--ink-2)',
-            backgroundColor: 'var(--surface)',
-            borderBottom: '1px solid var(--rule-strong)',
-          }}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {annotationRevision.status === 'loading'
-              ? <Loader2 size={13} className="flex-shrink-0 animate-spin" style={{ color: 'var(--accent)' }} aria-hidden="true" />
-              : annotationRevision.status === 'error'
-                ? <AlertTriangle size={13} className="flex-shrink-0" style={{ color: 'var(--warn)' }} aria-hidden="true" />
-                : <Sparkles size={13} className="flex-shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />}
-            <span className="truncate">{annotationRevisionBannerText(annotationRevision, text)}</span>
-          </div>
-          {(annotationRevision.reveal ?? annotationRevision.focusPreview) && (
-            <Button
-              variant="text"
-              size="sm"
-              onClick={annotationRevision.reveal ?? annotationRevision.focusPreview}
-            >
-              {text('回到预览', 'Back to preview', 'プレビューに戻る')}
-            </Button>
-          )}
-        </div>
-      )}
+      {annotationRevisionBannerNode}
 
       {visibleBlockedMessage && (
         <div
