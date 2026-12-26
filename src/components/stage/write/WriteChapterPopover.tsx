@@ -61,6 +61,7 @@ export default function WriteChapterPopover({ chapterNumber, blueprint, label, a
   const [starting, setStarting] = useState(false)
   const mountedRef = useRef(true)
   const launchAbortRef = useRef<AbortController | null>(null)
+  const cancelEpochRef = useRef(0)
   const modelFieldId = useId()
   const guidanceFieldId = useId()
   const hintFieldId = useId()
@@ -79,6 +80,7 @@ export default function WriteChapterPopover({ chapterNumber, blueprint, label, a
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      cancelEpochRef.current += 1
       launchAbortRef.current?.abort()
     }
   }, [])
@@ -86,6 +88,7 @@ export default function WriteChapterPopover({ chapterNumber, blueprint, label, a
   const { cancel: cancelProcessing } = processing
   useEffect(() => {
     if (!disabled) return
+    cancelEpochRef.current += 1
     launchAbortRef.current?.abort()
     cancelProcessing()
     if (open) close(false)
@@ -112,7 +115,7 @@ export default function WriteChapterPopover({ chapterNumber, blueprint, label, a
   const start = async (ignoreFindingsOnce: boolean, expected?: ProjectSessionContext) => {
     const project = useProjectStore.getState().currentProject
     const session = captureProjectSession(project)
-    if (!session || busy || disabled || (expected && !isProjectSessionCurrent(expected))) return
+    if (!session || busy || disabled || !mountedRef.current || latest.current.disabled || (expected && !isProjectSessionCurrent(expected))) return
     if (modelError) {
       setMessage(null)
       show()
@@ -187,7 +190,7 @@ export default function WriteChapterPopover({ chapterNumber, blueprint, label, a
 
   const changeArrangement = async (fallback: AuthorNote, call: (session: ProjectSessionContext) => Promise<{ success: boolean; failure?: Failure }>) => {
     const session = captureProjectSession(useProjectStore.getState().currentProject)
-    if (!session || busy) return null
+    if (!session || busy || !mountedRef.current || latest.current.disabled) return null
     setBusy(true)
     setMessage(null)
     try {
@@ -199,15 +202,19 @@ export default function WriteChapterPopover({ chapterNumber, blueprint, label, a
       if (isProjectSessionCurrent(session)) setMessage(displayedErrorMessage(currentInterfaceLocale(), error))
       return null
     } finally {
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
 
   const saveArrangement = async (finding: PreflightFinding, scope: ExemptionScope) => {
+    const epoch = cancelEpochRef.current
     const saved = await changeArrangement(note('保存一致性安排失败', 'Could not save the consistency arrangement.', '一貫性の扱いを保存できませんでした。'),
       session => saveFindingExemption(session, finding, scope, text, preflight?.exemptions))
-    if (saved) {
+    if (!saved) return
+    if (isProjectSessionCurrent(saved)) {
       globalEventBus.emit('STATE_CHECK_UPDATED', { projectSession: saved })
+    }
+    if (mountedRef.current && !latest.current.disabled && cancelEpochRef.current === epoch) {
       await start(false, saved)
     }
   }
