@@ -1,9 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { projectPathKey } from '../shared/project-session-context'
 
-export type ChapterStartReservationKind = 'author' | 'write'
-
-const reservations = new Map<string, ChapterStartReservationKind>()
+const reservations = new Set<string>()
 const listeners = new Set<() => void>()
 
 function reservationKey(projectPath: string, chapterNumber: number): string {
@@ -14,21 +12,13 @@ function emit(): void {
   for (const listener of listeners) listener()
 }
 
-export function getChapterStartReservation(
-  projectPath: string,
-  chapterNumber: number,
-): ChapterStartReservationKind | null {
-  return reservations.get(reservationKey(projectPath, chapterNumber)) ?? null
-}
-
 export function tryReserveChapterStart(
   projectPath: string,
   chapterNumber: number,
-  kind: ChapterStartReservationKind,
 ): (() => void) | null {
   const key = reservationKey(projectPath, chapterNumber)
   if (reservations.has(key)) return null
-  reservations.set(key, kind)
+  reservations.add(key)
   emit()
   let released = false
   return () => {

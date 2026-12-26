@@ -60,7 +60,7 @@ export async function createAuthorDraft({
     explainChapterOccupied(conflict, chapterNumber, 'start', text, true)
     return false
   }
-  const releaseReservation = tryReserveChapterStart(session.projectPath, chapterNumber, 'author')
+  const releaseReservation = tryReserveChapterStart(session.projectPath, chapterNumber)
   if (!releaseReservation) {
     toast.warning(text(
       '这一章正在启动写作，请稍候。',

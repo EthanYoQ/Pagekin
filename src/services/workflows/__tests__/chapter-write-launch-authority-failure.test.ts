@@ -58,7 +58,7 @@ it('从蓝图打开的写章弹层把悬念钩子带进表单', async () => {
 it('本章正被作者起笔占住时阻止同时启动 AI 写作，释放后恢复', async () => {
   invoke.mockClear()
   const { tryReserveChapterStart } = await import('../../chapter-start-reservation')
-  const release = tryReserveChapterStart(session.projectPath, 2, 'author')
+  const release = tryReserveChapterStart(session.projectPath, 2)
   expect(release).not.toBeNull()
   try {
     const blocked = await launchChapterWrite({
@@ -85,4 +85,47 @@ it('本章正被作者起笔占住时阻止同时启动 AI 写作，释放后恢
   })
   expect(afterRelease.kind).toBe('authority-error')
   expect(invoke).toHaveBeenCalledTimes(1)
+})
+
+it('启动信号在异步读取期间中止时立即释放章节启动锁，旧调用恢复后返回 stale 且不再继续', async () => {
+  invoke.mockClear()
+  const { setActiveProjectSessionContext } = await import('../../../shared/project-session-context')
+  const { tryReserveChapterStart } = await import('../../chapter-start-reservation')
+  setActiveProjectSessionContext(session)
+  let resolveAuthority!: (value: unknown) => void
+  invoke.mockImplementationOnce(() => new Promise(resolve => { resolveAuthority = resolve }))
+
+  try {
+    const controller = new AbortController()
+    const pendingLaunch = launchChapterWrite({
+      session,
+      form: chapterWriteFormFromPrefill({ chapterNumber: 2 }, 2000),
+      generationModelId: 'writer',
+      wordsPerChapter: 2000,
+      ignoreFindingsOnce: false,
+      locale: 'zh-CN',
+      signal: controller.signal,
+    })
+
+    expect(tryReserveChapterStart(session.projectPath, 2)).toBeNull()
+
+    controller.abort()
+
+    const reacquired = tryReserveChapterStart(session.projectPath, 2)
+    expect(reacquired).not.toBeNull()
+    reacquired?.()
+
+    resolveAuthority({
+      status: 'continuous',
+      lastChapterNumber: 1,
+      nextChapterNumber: 2,
+      gaps: [],
+      duplicateChapterNumbers: [],
+      authorityFingerprint: 'a'.repeat(64),
+    })
+    expect(await pendingLaunch).toEqual({ kind: 'stale' })
+    expect(invoke).toHaveBeenCalledTimes(1)
+  } finally {
+    setActiveProjectSessionContext(null)
+  }
 })

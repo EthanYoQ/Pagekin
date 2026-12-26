@@ -841,6 +841,21 @@ describe('写作此章弹层', () => {
     expect(startWorkflow).not.toHaveBeenCalled()
   })
 
+  it('排队期间进入禁用态（如手动起笔开始）：立即取消排队，解除禁用且整理完也不会自动开写', async () => {
+    processingChapterFour()
+    await render(<WriteChapterPopover chapterNumber={5} blueprint={blueprintWritePrefill(BLUEPRINT)} label="写第 5 章" />)
+    await act(async () => page.getByRole('button', { name: '写第 5 章' }).click())
+    await expect.element(queuedNote()).toBeVisible()
+
+    await render(<WriteChapterPopover chapterNumber={5} blueprint={blueprintWritePrefill(BLUEPRINT)} label="写第 5 章" disabled />)
+    await expect.element(queuedNote()).not.toBeInTheDocument()
+
+    await render(<WriteChapterPopover chapterNumber={5} blueprint={blueprintWritePrefill(BLUEPRINT)} label="写第 5 章" disabled={false} />)
+    await finishChapterFour('done')
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(startWorkflow).not.toHaveBeenCalled()
+  })
+
   it('排队后作者在运行里取消了上一章的整理：不开写，提示消失', async () => {
     processingChapterFour()
     await render(<WriteChapterPopover chapterNumber={5} blueprint={blueprintWritePrefill(BLUEPRINT)} label="写第 5 章" />)

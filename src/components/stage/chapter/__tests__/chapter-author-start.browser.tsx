@@ -338,7 +338,7 @@ describe('自己起笔与空正文守卫', () => {
     backend.state.laterBlueprints = [{ ...BLUEPRINT, chapterNumber: 4, title: '第四章' }]
     await act(async () => openChapterPlan(4, '第四章', SESSION))
     await expect.element(page.getByRole('button', { name: '自己起笔', exact: true })).toBeEnabled()
-    const releaseWrite = tryReserveChapterStart(SESSION.projectPath, 4, 'write')
+    const releaseWrite = tryReserveChapterStart(SESSION.projectPath, 4)
     try {
       await expect.element(page.getByRole('button', { name: '自己起笔', exact: true })).toBeDisabled()
     } finally {

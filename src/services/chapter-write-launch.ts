@@ -145,7 +145,8 @@ export async function launchChapterWrite({
   }
 
   const targetChapter = Number(form.chapterNumber) || 1
-  const releaseReservation = tryReserveChapterStart(projectPath, targetChapter, 'write')
+  if (signal?.aborted) return { kind: 'stale' }
+  const releaseReservation = tryReserveChapterStart(projectPath, targetChapter)
   if (!releaseReservation) {
     return {
       kind: 'blocked',
@@ -156,6 +157,8 @@ export async function launchChapterWrite({
       ),
     }
   }
+  const onAbort = () => { releaseReservation() }
+  signal?.addEventListener('abort', onAbort, { once: true })
   try {
     let chapters: WritableChapters
     let unfinalizedBlocker: number | null
@@ -237,6 +240,7 @@ export async function launchChapterWrite({
     void useWorkflowStore.getState().startWorkflow(workflow, false)
     return { kind: 'started' }
   } finally {
+    signal?.removeEventListener('abort', onAbort)
     releaseReservation()
   }
 }

@@ -70,9 +70,9 @@ export default function WriteChapterPopover({ chapterNumber, blueprint, label, a
   const modelError = generationModelError(models, selectedModelId)
   if (modelError && message === modelError) setMessage(null)
   const userGuidance = guidance ?? blueprint.userGuidance
-  const latest = useRef({ blueprint, userGuidance, knowledgeHint, selectedModelId })
+  const latest = useRef({ blueprint, userGuidance, knowledgeHint, selectedModelId, disabled })
   useEffect(() => {
-    latest.current = { blueprint, userGuidance, knowledgeHint, selectedModelId }
+    latest.current = { blueprint, userGuidance, knowledgeHint, selectedModelId, disabled }
   })
 
   useEffect(() => {
@@ -83,9 +83,13 @@ export default function WriteChapterPopover({ chapterNumber, blueprint, label, a
     }
   }, [])
 
+  const { cancel: cancelProcessing } = processing
   useEffect(() => {
-    if (disabled && open) close(false)
-  }, [disabled, open, close])
+    if (!disabled) return
+    launchAbortRef.current?.abort()
+    cancelProcessing()
+    if (open) close(false)
+  }, [disabled, open, close, cancelProcessing])
 
   useEffect(() => {
     if (writeRequest?.chapterNumber !== chapterNumber) return
@@ -138,11 +142,11 @@ export default function WriteChapterPopover({ chapterNumber, blueprint, label, a
       }
       let outcome = await launch()
       while (outcome.kind === 'processing') {
-        if (!mountedRef.current) return
+        if (!mountedRef.current || latest.current.disabled || launchAbort.signal.aborted) return
         setMessage(null)
         close(false)
         const waited = await processing.waitFor(session, outcome.chapterNumber)
-        if (!waited || !mountedRef.current) return
+        if (!waited || !mountedRef.current || latest.current.disabled || launchAbort.signal.aborted) return
         if ('unfinished' in waited) {
           setMessage(failureText(currentInterfaceLocale(), { note: waited.unfinished }))
           show()
@@ -150,7 +154,7 @@ export default function WriteChapterPopover({ chapterNumber, blueprint, label, a
         }
         outcome = await launch(waited.signal)
       }
-      if (!mountedRef.current) return
+      if (!mountedRef.current || latest.current.disabled || launchAbort.signal.aborted) return
       switch (outcome.kind) {
         case 'stale':
           return
