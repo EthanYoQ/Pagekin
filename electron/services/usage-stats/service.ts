@@ -10,17 +10,31 @@ import {
   answered,
   connectionFailed,
   enabledState,
+  finalizedChapter,
   openedAt,
   parseUsageState,
+  reachedStage,
   reachedStep,
+  recordedGenerationFailure,
+  recordedImportOutcome,
+  recordedInlineAction,
+  recordedInlineOutcome,
+  recordedRevisionOutcome,
   sawWork,
   used,
   weeklyReport,
   type ConnectionFailure,
+  type GenerationFailureBucket,
+  type ImportOutcomeKind,
+  type InlineActionBucket,
+  type InlineOutcomeEvent,
   type NewcomerStep,
   type Possession,
+  type RevisionOutcomeEvent,
   type UsageProfile,
   type UsageState,
+  type WeeklyFurthestStage,
+  type WorkSampleExtra,
 } from './state'
 
 export type UsageStatsChoice = 'on' | 'off' | 'stopped' | 'unasked' | 'unavailable'
@@ -90,8 +104,36 @@ export class UsageStatsService {
     this.update(state => used(state, feature))
   }
 
-  sawWork(has: readonly Possession[], finalizedChapters: number): void {
-    this.update(state => sawWork(state, has, finalizedChapters))
+  sawWork(has: readonly Possession[], finalizedChapters: number, extra?: WorkSampleExtra): void {
+    this.update(state => sawWork(state, has, finalizedChapters, extra))
+  }
+
+  finalizedChapter(): void {
+    this.update(state => finalizedChapter(state))
+  }
+
+  reachedStage(stage: WeeklyFurthestStage): void {
+    this.update(state => reachedStage(state, stage))
+  }
+
+  recordedRevisionOutcome(outcome: RevisionOutcomeEvent): void {
+    this.update(state => recordedRevisionOutcome(state, outcome))
+  }
+
+  recordedInlineOutcome(outcome: InlineOutcomeEvent): void {
+    this.update(state => recordedInlineOutcome(state, outcome))
+  }
+
+  recordedInlineAction(action: InlineActionBucket): void {
+    this.update(state => recordedInlineAction(state, action))
+  }
+
+  recordedGenerationFailure(failure: GenerationFailureBucket): void {
+    this.update(state => recordedGenerationFailure(state, failure))
+  }
+
+  recordedImportOutcome(outcome: ImportOutcomeKind): void {
+    this.update(state => recordedImportOutcome(state, outcome))
   }
 
   reached(step: NewcomerStep): void {

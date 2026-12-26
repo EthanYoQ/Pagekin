@@ -15,8 +15,9 @@ import { updateGlobalConfig } from '../utils/config-utils'
 
 const COLLECTING_DAYS = 365
 
-const SCREEN_MARKED: readonly ScreenMarkedFeature[] = ['usedKnowledgeSearch', 'usedExport']
+const SCREEN_MARKED: readonly ScreenMarkedFeature[] = ['usedKnowledgeSearch', 'usedExport', 'inlineAiAccepted', 'inlineAiDismissed']
 const USAGE_STATS_CHANNELS = ['usage-stats:read', 'usage-stats:choose', 'usage-stats:mark-used'] as const
+const ORIGINAL_TRIGGER_STEPS = new Set(['architecture_generated', 'blueprint_generated', 'first_draft'])
 
 let disposeActiveController: (() => void) | null = null
 
@@ -60,28 +61,48 @@ export function registerUsageStatsController(): () => void {
 
   const sampleOpenWork = () => {
     const database = service.collecting() ? getProjectDb() : null
-    if (!database) return
-    const { has, finalizedChapters } = sampleWork(database)
-    service.sawWork(has, finalizedChapters)
+    if (!database) return null
+    const sample = sampleWork(database)
+    service.sawWork(sample.has, sample.finalizedChapters, {
+      finalizedChars: sample.finalizedChars,
+      workModes: sample.workModes,
+    })
+    return sample
   }
   const sampleCustomization = () => {
     const projectRoot = service.collecting() ? getCurrentProjectPath() : null
-    if (projectRoot) void ignoreFailure('作品的提示词和 Skill 设置没有读到', async () => service.sawWork(await sampleWorkCustomization(projectRoot), 0))
+    if (projectRoot) {
+      void ignoreFailure('作品的提示词和 Skill 设置没有读到', async () => {
+        const custom = await sampleWorkCustomization(projectRoot)
+        service.sawWork(custom.has, 0, { writingSkillTier: custom.writingSkillTier })
+      })
+    }
   }
   const onEvent = (event: UsageEvent) => {
     switch (event.kind) {
       case 'used': service.used(event.feature); break
       case 'reached': service.reached(event.step); break
       case 'connection-failed': service.connectionFailed(event.failure); break
+      case 'finalized-chapter': service.finalizedChapter(); break
+      case 'stage': service.reachedStage(event.stage); break
+      case 'revision-outcome': service.recordedRevisionOutcome(event.outcome); break
+      case 'inline-action': service.recordedInlineAction(event.action); break
+      case 'generation-failed': service.recordedGenerationFailure(event.failure); break
+      case 'import-outcome': service.recordedImportOutcome(event.outcome); break
       case 'work-changed': break
     }
-    sampleOpenWork()
+    const sample = sampleOpenWork()
+    if (sample && event.kind === 'reached' && ORIGINAL_TRIGGER_STEPS.has(event.step)) {
+      if (sample.workModes.length === 1 && sample.workModes[0] === 'original') {
+        service.reached('first_project_original')
+      }
+    }
     sampleCustomization()
   }
 
   const unobserveUsage = observeUsage(ipcMain, onEvent)
-  const onBeforeClose = () => { quietly(sampleOpenWork) }
-  const onBeforeQuit = () => { quietly(sampleOpenWork) }
+  const onBeforeClose = () => { quietly(() => { sampleOpenWork() }) }
+  const onBeforeQuit = () => { quietly(() => { sampleOpenWork() }) }
   const onWindowFocus = () => { quietly(() => { service.opened(); sampleOpenWork() }) }
   const unwatchDatabaseClose = onProjectDatabaseBeforeClose(onBeforeClose)
   app.on('before-quit', onBeforeQuit)
@@ -100,7 +121,12 @@ export function registerUsageStatsController(): () => void {
     }
   })
   handle('usage-stats:mark-used', async (_event, feature: ScreenMarkedFeature) => {
-    if (SCREEN_MARKED.includes(feature)) quietly(() => onEvent({ kind: 'used', feature }))
+    if (!SCREEN_MARKED.includes(feature)) return
+    quietly(() => {
+      if (feature === 'inlineAiAccepted') service.recordedInlineOutcome('accepted')
+      else if (feature === 'inlineAiDismissed') service.recordedInlineOutcome('dismissed')
+      else onEvent({ kind: 'used', feature })
+    })
   })
 
   let disposed = false

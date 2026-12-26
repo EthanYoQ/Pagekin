@@ -35,12 +35,35 @@ const weekly = (fields: Record<string, unknown> = {}) => ({
     ...fields,
   },
 })
-const step = (reached: UsageReportFields<'newcomer_step'>['step'] = 'model_configured'): UsageReport => ({
-  formatVersion: 1, kind: 'newcomer_step', id: reportId(),
-  fields: { appVersion: '1.5.6', platform: 'windows', step: reached },
+const weeklyV2 = (fields: Record<string, unknown> = {}) => ({
+  formatVersion: 2,
+  kind: 'weekly',
+  id: reportId(),
+  fields: {
+    ...weekly().fields,
+    primary_work_mode: 'original',
+    weekly_finalized_chapters: '1_2',
+    longest_work_chars_bucket: '30k_100k',
+    writing_skill_tier: 'custom_bundle',
+    used_continuity_check: 'yes',
+    used_foreshadowing: 'yes',
+    used_blueprint_inference: 'no',
+    used_postprocess_regen: 'no',
+    weekly_furthest_stage: 'finalized',
+    revision_outcome: 'mostly_applied',
+    inline_ai_outcome: 'mostly_accepted',
+    dominant_inline_action: 'polish',
+    dominant_generation_failure: 'none',
+    import_outcome: 'completed',
+    ...fields,
+  },
 })
-const connectionFailure = (failure: UsageReportFields<'first_connection_failure'>['failure'] = 'credential'): UsageReport => ({
-  formatVersion: 1, kind: 'first_connection_failure', id: reportId(),
+const step = (reached: UsageReportFields<'newcomer_step'>['step'] = 'model_configured', formatVersion: 1 | 2 = 1): UsageReport => ({
+  formatVersion, kind: 'newcomer_step', id: reportId(),
+  fields: { appVersion: '1.5.6', platform: 'windows', step: reached },
+} as UsageReport)
+const connectionFailure = (failure: UsageReportFields<'first_connection_failure'>['failure'] = 'credential', formatVersion: 1 | 2 = 1): UsageReport => ({
+  formatVersion, kind: 'first_connection_failure', id: reportId(),
   fields: { appVersion: '1.5.6', platform: 'windows', failure },
 })
 
@@ -96,6 +119,28 @@ describe.each([['源码', sourceWorker], ['打包后的单文件', bundledWorker
 
     expect((await send(report)).status).toBe(204)
     expect(rows()).toMatchObject([{ id: report.id, fields: JSON.stringify(report.fields) }])
+  })
+
+  it('同时兼容收下格式 1 与格式 2 报告，各自记录 format_version 并拒收混用字段', async () => {
+    const v1 = weekly()
+    const v2 = weeklyV2()
+    const v2Step = step('first_project_imitation', 2)
+    const v2Failure = connectionFailure('rate_limited', 2)
+
+    expect((await send(v1)).status).toBe(204)
+    expect((await send(v2)).status).toBe(204)
+    expect((await send(v2Step)).status).toBe(204)
+    expect((await send(v2Failure)).status).toBe(204)
+    expect((await send({ ...v1, formatVersion: 2 })).status).toBe(400)
+    expect((await send({ ...v2, formatVersion: 1 })).status).toBe(400)
+    expect((await send({ ...v2Step, formatVersion: 1 })).status).toBe(400)
+
+    expect(rows()).toEqual(expect.arrayContaining([
+      { id: v1.id, received_week: '2026-W50', kind: 'weekly', format_version: 1, fields: JSON.stringify(v1.fields) },
+      { id: v2.id, received_week: '2026-W50', kind: 'weekly', format_version: 2, fields: JSON.stringify(v2.fields) },
+      { id: v2Step.id, received_week: '2026-W50', kind: 'newcomer_step', format_version: 2, fields: JSON.stringify(v2Step.fields) },
+      { id: v2Failure.id, received_week: '2026-W50', kind: 'first_connection_failure', format_version: 2, fields: JSON.stringify(v2Failure.fields) },
+    ]))
   })
 
   it.each([
@@ -281,11 +326,11 @@ it('带着登录运行的 wrangler 都写死同一个版本', () => {
 })
 
 describe('汇总导出', () => {
-  const summarize = (reports: { kind: string; fields: Record<string, unknown> }[]) => {
+  const summarize = (reports: { formatVersion?: number; kind: string; fields: Record<string, unknown> }[]) => {
     const database = new Database(':memory:')
     database.exec(repositoryFile('schema.sql'))
-    const insert = database.prepare('INSERT INTO reports VALUES (?, ?, ?, 1, ?)')
-    for (const { kind, fields } of reports) insert.run(reportId(), '2026-W50', kind, JSON.stringify(fields))
+    const insert = database.prepare('INSERT INTO reports VALUES (?, ?, ?, ?, ?)')
+    for (const { formatVersion = 1, kind, fields } of reports) insert.run(reportId(), '2026-W50', kind, formatVersion, JSON.stringify(fields))
     const result = database.prepare(SUMMARY_SQL).all() as Record<string, unknown>[]
     database.close()
     return result
@@ -339,5 +384,21 @@ describe('汇总导出', () => {
     expect(csv).toContain('all,first_connection_failure,retained,failure,model_not_found,10\n')
     expect(csv).toContain('all,first_connection_failure,retained,failure,provider,10\n')
     expect(csv).not.toContain('00000000-')
+  })
+
+  it('混合汇总 format_version 1 与 2，并导出格式 2 新增字段且遵守满 10 向下取整十', () => {
+    const cells = summarize([
+      ...times(6, () => weekly({ usedExport: true, longestWorkChapters: '50-99' })),
+      ...times(11, () => weeklyV2({ usedExport: true, longestWorkChapters: '50-99', writing_skill_tier: 'custom_bundle', primary_work_mode: 'original' })),
+      ...times(9, () => weeklyV2({ writing_skill_tier: 'custom_single', primary_work_mode: 'imitation' })),
+      ...times(12, () => step('first_project_original', 2)),
+    ])
+    const csv = toCsv(cells)
+    expect(csv).toContain('all,weekly,2026-W50,usedExport,true,10\n')
+    expect(csv).toContain('all,weekly,2026-W50,writing_skill_tier,custom_bundle,10\n')
+    expect(csv).toContain('ten_plus_chapters,weekly,2026-W50,primary_work_mode,original,10\n')
+    expect(csv).toContain('all,newcomer_step,retained,step,first_project_original,10\n')
+    expect(csv).not.toContain('custom_single')
+    expect(csv).not.toContain('imitation')
   })
 })

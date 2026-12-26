@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { wireNote } from '../../../../src/i18n/app-errors'
+import type { UsedFeature } from '../../../../src/shared/usage-stats'
+import { TaskBudgetPreflightError } from '../../main-generation-plan'
 import { connectionFailureOf, observeUsage, type UsageEvent } from '../events'
 
 type Listener = (event: unknown, ...args: unknown[]) => Promise<unknown>
@@ -13,22 +15,32 @@ async function eventsFrom(channel: string, args: unknown[], result: unknown): Pr
   expect(await handlers.get(channel)!({}, ...args)).toBe(result)
   return events
 }
-const used = (feature: string) => ({ kind: 'used', feature })
+
+async function eventsFromRejection(channel: string, args: unknown[], error: unknown): Promise<UsageEvent[]> {
+  const handlers = new Map<string, Listener>()
+  const events: UsageEvent[] = []
+  const ipc = { handle: (name: string, listener: Listener) => { handlers.set(name, listener) } }
+  observeUsage(ipc as never, event => events.push(event))
+  ipc.handle(channel, async () => { throw error })
+  await expect(handlers.get(channel)!({}, ...args)).rejects.toBe(error)
+  return events
+}
+const used = (feature: UsedFeature): UsageEvent => ({ kind: 'used', feature })
 
 describe('作者发起的才计数', () => {
-  it.each<[string, string, unknown[], unknown, string]>([
-    ['单章写作', 'generation:begin', [{ operation: 'chapter-draft' }], {}, 'usedSingleChapter'],
-    ['批量创作', 'generation:begin-batch', [{}], {}, 'usedBatchWriting'],
-    ['选区 AI', 'editor-inline:begin', [{ input: { action: 'refine' } }], {}, 'usedSelectionAi'],
-    ['批注改写', 'editor-inline:begin', [{ input: { action: 'batch-instruct' } }], {}, 'usedAnnotationRewrite'],
-    ['审稿', 'review-revision:prepare', [{ operation: 'review-chapter' }], { context: {} }, 'usedReview'],
-    ['修稿', 'review-revision:prepare', [{ operation: 'refine-from-review' }], { context: {} }, 'usedRevision'],
-    ['导入资料', 'kb:import-planning-text', ['正文'], { success: true }, 'usedKnowledgeImport'],
-    ['情节树', 'graph-generation:begin', [{ input: { kind: 'plot' } }], {}, 'usedPlotTree'],
-    ['重新打开定稿', 'chapter:reopen', [{}], { success: true }, 'usedReopenFinalized'],
-    ['云备份', 'cloud-backup:backup', [{}], { success: true }, 'usedCloudBackup'],
-  ])('%s', async (_case, channel, args, result, feature) => {
-    expect(await eventsFrom(channel, args, result)).toEqual([used(feature)])
+  it.each<[string, string, unknown[], unknown, UsageEvent[]]>([
+    ['单章写作', 'generation:begin', [{ operation: 'chapter-draft' }], {}, [used('usedSingleChapter')]],
+    ['批量创作', 'generation:begin-batch', [{}], {}, [used('usedBatchWriting')]],
+    ['选区 AI', 'editor-inline:begin', [{ input: { action: 'refine' } }], {}, [used('usedSelectionAi'), { kind: 'inline-action', action: 'polish' }]],
+    ['批注改写', 'editor-inline:begin', [{ input: { action: 'batch-instruct' } }], {}, [used('usedAnnotationRewrite'), { kind: 'inline-action', action: 'rewrite' }]],
+    ['审稿', 'review-revision:prepare', [{ operation: 'review-chapter' }], { context: {} }, [used('usedReview')]],
+    ['修稿', 'review-revision:prepare', [{ operation: 'refine-from-review' }], { context: {} }, [used('usedRevision')]],
+    ['导入资料', 'kb:import-planning-text', ['正文'], { success: true }, [used('usedKnowledgeImport')]],
+    ['情节树', 'graph-generation:begin', [{ input: { kind: 'plot' } }], {}, [used('usedPlotTree')]],
+    ['重新打开定稿', 'chapter:reopen', [{}], { success: true }, [used('usedReopenFinalized')]],
+    ['云备份', 'cloud-backup:backup', [{}], { success: true }, [used('usedCloudBackup')]],
+  ])('%s', async (_case, channel, args, result, expected) => {
+    expect(await eventsFrom(channel, args, result)).toEqual(expected)
   })
 
   it.each<[string, string, unknown[], unknown]>([
@@ -47,21 +59,23 @@ describe('作者发起的才计数', () => {
 
 it('新用户的每一步', async () => {
   const reached = (step: string) => ({ kind: 'reached', step })
+  const atStage = (stage: string) => ({ kind: 'stage', stage })
   const workChanged: UsageEvent = { kind: 'work-changed' }
   const handle = { runId: 'run-1' }
   expect(await eventsFrom('llm:save-model', [{ purposes: ['generation'] }], { success: true })).toEqual([reached('model_configured')])
   expect(await eventsFrom('llm:save-model', [{ purposes: ['embedding'] }], { success: true })).toEqual([])
   for (const key of ['premise', 'worldbuilding', 'charactersArch', 'synopsis'] as const) {
+    const expectedStage = key === 'charactersArch' ? 'characters' : 'outline'
     expect(await eventsFrom('db:project-core-commit-generated', [{ data: { [key]: '雾港灯塔' }, generationRunHandle: handle }], { success: true }))
-      .toEqual([workChanged, reached('architecture_generated')])
+      .toEqual([workChanged, atStage(expectedStage), reached('architecture_generated')])
   }
   expect(await eventsFrom('db:project-core-commit-generated', [{ data: { coreOutline: '只有设定', premise: '   ' }, generationRunHandle: handle }], { success: true }))
     .toEqual([workChanged])
   expect(await eventsFrom('db:project-core-commit-generated', [{ data: { premise: '雾港灯塔' }, generationRunHandle: handle }], { success: false }))
     .toEqual([])
-  expect(await eventsFrom('db:project-core-update', [{ premise: '作者手写' }], { success: true })).toEqual([])
+  expect(await eventsFrom('db:project-core-update', [{ premise: '作者手写' }], { success: true })).toEqual([atStage('setup')])
   expect(await eventsFrom('db:project-core-synopsis-commit', [{ synopsis: '第一章大纲', generationRunHandle: handle }], { success: true }))
-    .toEqual([workChanged, reached('architecture_generated')])
+    .toEqual([workChanged, atStage('outline'), reached('architecture_generated')])
   expect(await eventsFrom('db:project-core-synopsis-commit', [{ synopsis: '   ', generationRunHandle: handle }], { success: true }))
     .toEqual([workChanged])
   expect(await eventsFrom('db:project-core-synopsis-commit', [{ synopsis: '恢复稿保存' }], { success: true }))
@@ -70,43 +84,43 @@ it('新用户的每一步', async () => {
     .toEqual([])
   expect(await eventsFrom('character-proposal:approve', [{ selections: [{ selectionKey: '1', action: 'create' }] }],
     { batch: { status: 'approved', source: { kind: 'generation', inputKind: 'architecture', handle, artifacts: [] } }, created: [], appliedGeneratedContent: true }))
-    .toEqual([workChanged, reached('architecture_generated')])
+    .toEqual([workChanged, atStage('characters'), reached('architecture_generated')])
   expect(await eventsFrom('character-proposal:approve', [{ selections: [{ selectionKey: '1', action: 'map', characterId: 'char-1' }] }],
     { batch: { status: 'approved', source: { kind: 'generation', inputKind: 'architecture', handle, artifacts: [] } }, created: [], appliedGeneratedContent: true }))
-    .toEqual([workChanged, reached('architecture_generated')])
+    .toEqual([workChanged, atStage('characters'), reached('architecture_generated')])
   expect(await eventsFrom('character-proposal:approve', [{ selections: [{ selectionKey: '1', action: 'map', characterId: 'char-1' }] }],
     { batch: { status: 'approved', source: { kind: 'generation', inputKind: 'architecture', handle, artifacts: [] } }, created: [], appliedGeneratedContent: false }))
-    .toEqual([workChanged])
+    .toEqual([workChanged, atStage('characters')])
   expect(await eventsFrom('character-proposal:approve', [{ selections: [{ selectionKey: '1', action: 'keep-unresolved' }] }],
     { batch: { status: 'approved', source: { kind: 'generation', inputKind: 'architecture', handle, artifacts: [] } }, created: [], appliedGeneratedContent: false }))
-    .toEqual([workChanged])
+    .toEqual([workChanged, atStage('characters')])
   expect(await eventsFrom('character-proposal:approve', [{ selections: [{ selectionKey: '1', action: 'create' }] }],
     { batch: { status: 'approved', source: { kind: 'generation', inputKind: 'planning-material', handle, artifacts: [] } }, created: [], appliedGeneratedContent: true }))
-    .toEqual([workChanged])
+    .toEqual([workChanged, atStage('characters')])
   expect(await eventsFrom('character-proposal:approve', [{ selections: [{ selectionKey: '1', action: 'create' }] }],
     { batch: { status: 'approved', source: { kind: 'finalized-generation', handle, artifact: { artifactId: 'a', revision: 1, textHash: 'h' } } }, created: [], appliedGeneratedContent: true }))
-    .toEqual([workChanged])
+    .toEqual([workChanged, atStage('characters')])
   expect(await eventsFrom('db:blueprint-commit-range', [{ operationId: 'directory-run-1-1-5', blueprints: [{ chapterNumber: 1 }], generationRunHandle: handle }], { success: true }))
-    .toEqual([workChanged, reached('blueprint_generated')])
+    .toEqual([workChanged, atStage('blueprint'), reached('blueprint_generated')])
   expect(await eventsFrom('db:blueprint-commit-range', [{ operationId: 'import-blueprints-run-1-1-3', blueprints: [{ chapterNumber: 1 }], generationRunHandle: handle }], { success: true }))
-    .toEqual([workChanged])
+    .toEqual([workChanged, atStage('blueprint')])
   expect(await eventsFrom('db:blueprint-commit-range', [{ operationId: 'infer-finalized-blueprints-run-1-1-3', blueprints: [{ chapterNumber: 1 }], generationRunHandle: handle }], { success: true }))
-    .toEqual([workChanged])
+    .toEqual([workChanged, atStage('blueprint'), used('used_blueprint_inference')])
   expect(await eventsFrom('db:blueprint-commit-range', [{ blueprints: [], generationRunHandle: handle }], { success: true }))
     .toEqual([workChanged])
   expect(await eventsFrom('db:blueprint-commit-range', [{ blueprints: [{ chapterNumber: 1 }] }], { success: true }))
-    .toEqual([workChanged])
+    .toEqual([workChanged, atStage('blueprint')])
   expect(await eventsFrom('db:blueprint-commit-range', [{ blueprints: [{ chapterNumber: 1 }], generationRunHandle: handle }], { success: false }))
     .toEqual([])
   expect(await eventsFrom('db:blueprint-commit-missing', [{ operationId: 'infer-finalized-blueprints-run-1-2-2', blueprints: [{ chapterNumber: 2 }], generationRunHandle: handle }], { success: true }))
-    .toEqual([workChanged])
+    .toEqual([workChanged, used('used_blueprint_inference')])
   expect(await eventsFrom('db:blueprint-commit-missing', [{ operationId: 'infer-finalized-blueprints-run-1-2-2', blueprints: [{ chapterNumber: 2 }], generationRunHandle: handle }], { success: false }))
     .toEqual([])
-  expect(await eventsFrom('db:blueprint-upsert', [{ chapterNumber: 1 }], { success: true })).toEqual([])
-  expect(await eventsFrom('generation:commit-draft', [{}], {})).toEqual([reached('first_draft')])
-  expect(await eventsFrom('db:draft-create', [{ source: 'write' }], { success: true })).toEqual([reached('first_draft')])
+  expect(await eventsFrom('db:blueprint-upsert', [{ chapterNumber: 1 }], { success: true })).toEqual([atStage('blueprint')])
+  expect(await eventsFrom('generation:commit-draft', [{}], {})).toEqual([atStage('draft'), reached('first_draft')])
+  expect(await eventsFrom('db:draft-create', [{ source: 'write' }], { success: true })).toEqual([atStage('draft'), reached('first_draft')])
   expect(await eventsFrom('db:draft-create', [{ source: 'rewrite' }], { success: true })).toEqual([])
-  expect(await eventsFrom('finalization:commit', [{}], { success: false, committed: true })).toEqual([workChanged, reached('first_finalized')])
+  expect(await eventsFrom('finalization:commit', [{}], { success: false, committed: true })).toEqual([workChanged, { kind: 'finalized-chapter' }, reached('first_finalized')])
   expect(await eventsFrom('finalization:commit', [{}], { success: false, committed: false })).toEqual([])
 })
 
@@ -132,6 +146,63 @@ it('记数出错不改变原来的结果', async () => {
   expect(await eventsFrom('editor-inline:begin', [], {})).toEqual([])
   expect(warn).toHaveBeenCalledOnce()
   warn.mockRestore()
+})
+
+describe('FORMAT_2 观测与异常归桶', () => {
+  it('捕获预检抛错与来源冲突异常并归桶后原样重抛，取消异常不归桶', async () => {
+    expect(await eventsFromRejection('generation:execute', [{}], new Error('GENERATION_CONTEXT_LENGTH_EXCEEDED')))
+      .toEqual([{ kind: 'generation-failed', failure: 'context_overflow' }])
+    expect(await eventsFromRejection('generation:execute', [{}], new TaskBudgetPreflightError({ selectedQuantity: 2 } as never)))
+      .toEqual([{ kind: 'generation-failed', failure: 'context_overflow' }])
+    expect(await eventsFromRejection('generation:begin', [{ operation: 'chapter-draft' }], new Error('GENERATION_SOURCE_CHANGED')))
+      .toEqual([{ kind: 'generation-failed', failure: 'source_changed' }])
+    expect(await eventsFromRejection('generation:execute', [{}], new Error('GENERATION_PROVIDER_AUTH_FAILED')))
+      .toEqual([{ kind: 'generation-failed', failure: 'auth_or_endpoint' }])
+    expect(await eventsFromRejection('generation:execute', [{}], new Error('GENERATION_CANCELLED')))
+      .toEqual([])
+    expect(await eventsFromRejection('graph-generation:begin', [{ input: { kind: 'state-check', finalizationId: 'f1' } }], new Error('GENERATION_GRAPH_STATE_CHECK_NOTHING_NEW')))
+      .toEqual([])
+  })
+
+  it('从返回结果中识别 run.status === failed 并忽略 cancelled', async () => {
+    expect(await eventsFrom('generation:execute', [{}], {
+      run: { status: 'failed', budgetDiagnostics: [{ failureCode: 'NETWORK_ERROR' }] },
+      outcome: { status: 'incomplete', finishReason: 'error', receipt: { failureCode: 'NETWORK_ERROR' } },
+    })).toEqual([{ kind: 'generation-failed', failure: 'timeout_or_network' }])
+
+    expect(await eventsFrom('generation:execute', [{}], {
+      run: { status: 'failed' },
+      outcome: { status: 'incomplete', finishReason: 'error', receipt: { failureCode: 'ROOT_BUDGET_EXHAUSTED' } },
+    })).toEqual([{ kind: 'generation-failed', failure: 'rate_limit_or_quota' }])
+
+    expect(await eventsFrom('generation:execute', [{}], {
+      run: { status: 'cancelled' },
+      outcome: { status: 'incomplete', finishReason: 'cancelled', receipt: {} },
+    })).toEqual([])
+  })
+
+  it('观测连续性检查、伏笔、蓝图反推、定稿后处理重生成、审修结果、拆书结果与行内动作', async () => {
+    expect(await eventsFrom('graph-generation:begin', [{ input: { kind: 'continuity' } }], {}))
+      .toContainEqual(used('used_continuity_check'))
+    expect(await eventsFrom('db:narrative-thread-plan-create', [{}], { success: true }))
+      .toContainEqual(used('used_foreshadowing'))
+    expect(await eventsFrom('generation:begin', [{ operation: 'infer-finalized-blueprints' }], {}))
+      .toContainEqual(used('used_blueprint_inference'))
+    expect(await eventsFrom('finalization-generation:begin', [{ refreshMode: true }], {}))
+      .toContainEqual(used('used_postprocess_regen'))
+    expect(await eventsFrom('finalization-generation:begin', [{ refreshMode: false }], {}))
+      .toEqual([])
+    expect(await eventsFrom('db:revision-merge', [{}], { success: true, receipt: { idempotent: false } }))
+      .toContainEqual({ kind: 'revision-outcome', outcome: 'applied' })
+    expect(await eventsFrom('db:revision-mark-discarded', [1], { success: true }))
+      .toContainEqual({ kind: 'revision-outcome', outcome: 'discarded' })
+    expect(await eventsFrom('db:import-run-complete', ['r1'], { success: true }))
+      .toContainEqual({ kind: 'import-outcome', outcome: 'completed' })
+    expect(await eventsFrom('db:import-run-fail', ['r1'], { success: true }))
+      .toContainEqual({ kind: 'import-outcome', outcome: 'failed_or_abandoned' })
+    expect(await eventsFrom('editor-inline:begin', [{ input: { action: 'refine' } }], {}))
+      .toContainEqual({ kind: 'inline-action', action: 'polish' })
+  })
 })
 
 describe('连接测试失败只报类别', () => {

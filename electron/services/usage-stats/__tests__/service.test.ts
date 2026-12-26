@@ -569,3 +569,152 @@ it('释放后 choose 不会修改配置、删记录或发请求', async () => {
   expect(fs.readFileSync(statePath, 'utf8')).toBe(before)
   expect(received).toEqual([])
 })
+
+describe('FORMAT_2 迁移与新指标分桶', () => {
+  it('无损迁移旧版 v1 usage-stats.json，保留 enabledMonday、longestWorkChapters、sentNewcomerReports 与待发 v1 outbox', async () => {
+    choice = 'on'
+    const queuedV1 = {
+      formatVersion: 1,
+      kind: 'newcomer_step',
+      id: '22222222-3333-4444-8555-666666666666',
+      fields: { appVersion: '1.5.6', platform: 'windows', step: 'model_configured' },
+    }
+    fs.writeFileSync(statePath, JSON.stringify({
+      enabledMonday: '2026-11-30',
+      newcomer: true,
+      reached: ['stats_enabled', 'model_configured'],
+      longestWorkChapters: 88,
+      week: {
+        monday: '2026-12-14',
+        id: '3f0c1f2e-8a4b-4c5d-9e6f-0123456789ab',
+        days: ['2026-12-14'],
+        used: ['usedReview'],
+        has: ['hasBlueprint'],
+        profile: { appVersion: '1.5.6', platform: 'windows', modelEndpoint: 'cloud', has: ['hasStageModels'] },
+      },
+      outbox: [queuedV1],
+      sentNewcomerReports: [{ fields: { appVersion: '1.5.6', platform: 'windows', step: 'stats_enabled' }, sentAt: '2026-11-30T02:00:00.000Z' }],
+      lastSentAt: '2026-11-30T02:00:00.000Z',
+    }))
+
+    const service = launch()
+    await settled()
+
+    expect(reports()).toEqual([queuedV1])
+    const view = service.view() as Extract<UsageStatsView, { upcoming: unknown }>
+    expect(view.sentNewcomerReports).toEqual([
+      { fields: { appVersion: '1.5.6', platform: 'windows', step: 'stats_enabled' }, sentAt: '2026-11-30T02:00:00.000Z' },
+      { fields: { appVersion: '1.5.6', platform: 'windows', step: 'model_configured' }, sentAt: now.toISOString() },
+    ])
+    expect(view.upcoming).toHaveLength(1)
+    expect(view.upcoming[0]).toMatchObject({
+      formatVersion: 2,
+      kind: 'weekly',
+      id: '3f0c1f2e-8a4b-4c5d-9e6f-0123456789ab',
+      fields: {
+        statsAge: 'weeks_2_4',
+        longestWorkChapters: '50-99',
+        usedReview: true,
+        hasBlueprint: true,
+        primary_work_mode: 'none',
+        weekly_finalized_chapters: '0',
+        longest_work_chars_bucket: 'none',
+        writing_skill_tier: 'none',
+        used_continuity_check: 'no',
+        used_foreshadowing: 'no',
+        used_blueprint_inference: 'no',
+        used_postprocess_regen: 'no',
+        weekly_furthest_stage: 'none',
+        revision_outcome: 'none',
+        inline_ai_outcome: 'none',
+        dominant_inline_action: 'none',
+        dominant_generation_failure: 'none',
+        import_outcome: 'none',
+      },
+    })
+  })
+
+  it('首书模式节点互斥，只发第一次触发的模式', async () => {
+    const service = await enabled()
+    service.reached('first_project_imitation')
+    service.reached('first_project_original')
+    service.reached('first_project_manuscript')
+    await settled()
+    expect(reports('newcomer_step').map(report => (report.fields as { step: string }).step))
+      .toEqual(['stats_enabled', 'first_project_imitation'])
+  })
+
+  it('周报正确分桶所有 FORMAT_2 新增指标并在跨周时重置当周计数、保留最长字数', async () => {
+    newcomer = false
+    profile = { appVersion: '1.5.6', platform: 'windows', modelEndpoint: 'cloud', has: ['hasWritingSkills'], writingSkillTier: 'custom_bundle' }
+    const service = await enabled()
+    service.sawWork(['hasArchitecture'], 40, { finalizedChars: 120_000, workModes: ['original'], writingSkillTier: 'custom_single' })
+    service.sawWork(['hasImitation'], 10, { finalizedChars: 20_000, workModes: ['imitation'] })
+    service.finalizedChapter()
+    service.finalizedChapter()
+    service.finalizedChapter()
+    service.used('used_continuity_check')
+    service.used('used_foreshadowing')
+    service.used('used_blueprint_inference')
+    service.used('used_postprocess_regen')
+    service.reachedStage('draft')
+    service.reachedStage('finalized')
+    service.reachedStage('outline')
+    service.recordedRevisionOutcome('applied')
+    service.recordedRevisionOutcome('applied')
+    service.recordedRevisionOutcome('applied')
+    service.recordedRevisionOutcome('discarded')
+    service.recordedInlineOutcome('accepted')
+    service.recordedInlineOutcome('dismissed')
+    service.recordedInlineAction('expand')
+    service.recordedInlineAction('expand')
+    service.recordedInlineAction('polish')
+    service.recordedGenerationFailure('context_overflow')
+    service.recordedGenerationFailure('context_overflow')
+    service.recordedGenerationFailure('source_changed')
+    service.recordedImportOutcome('failed_or_abandoned')
+    service.recordedImportOutcome('completed')
+
+    weekLater()
+    launch()
+    await settled()
+
+    expect(reports()[0]).toMatchObject({
+      formatVersion: 2,
+      kind: 'weekly',
+      fields: {
+        primary_work_mode: 'mixed',
+        weekly_finalized_chapters: '3_5',
+        longest_work_chars_bucket: '100k_300k',
+        writing_skill_tier: 'custom_bundle',
+        used_continuity_check: 'yes',
+        used_foreshadowing: 'yes',
+        used_blueprint_inference: 'yes',
+        used_postprocess_regen: 'yes',
+        weekly_furthest_stage: 'finalized',
+        revision_outcome: 'mostly_applied',
+        inline_ai_outcome: 'mixed',
+        dominant_inline_action: 'expand',
+        dominant_generation_failure: 'context_overflow',
+        import_outcome: 'completed',
+      },
+    })
+
+    weekLater()
+    launch()
+    await settled()
+    expect(reports()[1]?.fields).toMatchObject({
+      primary_work_mode: 'none',
+      weekly_finalized_chapters: '0',
+      longest_work_chars_bucket: '100k_300k',
+      writing_skill_tier: 'custom_bundle',
+      used_continuity_check: 'no',
+      weekly_furthest_stage: 'none',
+      revision_outcome: 'none',
+      inline_ai_outcome: 'none',
+      dominant_inline_action: 'none',
+      dominant_generation_failure: 'none',
+      import_outcome: 'none',
+    })
+  })
+})

@@ -164,6 +164,7 @@ it('写满特征词的作品从配模型写到定稿，发出的内容里一个�
     chapterTitle: SECRET, content: SECRET, contentRevision: 0 }, session)
   await call('usage-stats:mark-used', SECRET)
   await call('usage-stats:mark-used', 'usedExport')
+  await call('usage-stats:mark-used', 'inlineAiAccepted')
   const preview = await vi.waitFor(async () => {
     const view = await call<Extract<UsageStatsView, { upcoming: unknown }>>('usage-stats:read')
     expect(view).toMatchObject({ state: 'on', upcoming: [{ fields: { hasCustomPrompts: true } }] })
@@ -173,7 +174,7 @@ it('写满特征词的作品从配模型写到定稿，发出的内容里一个�
   vi.setSystemTime(new Date(2026, 11, 22, 10))
   launch()
   await vi.waitFor(() => expect(bodies.map(body => JSON.parse(body).kind)).toEqual([
-    'newcomer_step', 'newcomer_step', 'first_connection_failure', 'newcomer_step', 'newcomer_step', 'weekly']), 10_000)
+    'newcomer_step', 'newcomer_step', 'first_connection_failure', 'newcomer_step', 'newcomer_step', 'newcomer_step', 'weekly']), 10_000)
   for (const body of bodies) {
     expect(body).not.toContain(SECRET_KEY)
     for (const character of SECRET) expect(body).not.toContain(character)
@@ -181,10 +182,13 @@ it('写满特征词的作品从配模型写到定稿，发出的内容里一个�
   }
   expect(fs.readFileSync(statePath, 'utf8')).not.toContain(SECRET)
   expect(JSON.parse(bodies[2]!).fields.failure).toBe('unreachable')
-  expect(JSON.parse(bodies[5]!)).toEqual(preview.upcoming.at(-1))
-  expect(JSON.parse(bodies[5]!).fields).toMatchObject({
+  expect(JSON.parse(bodies[3]!).fields.step).toBe('first_project_manuscript')
+  expect(JSON.parse(bodies[6]!)).toEqual(preview.upcoming.at(-1))
+  expect(JSON.parse(bodies[6]!).fields).toMatchObject({
     week: '2026-W51', longestWorkChapters: '1-9', modelEndpoint: 'local', usedExport: true, usedKnowledgeSearch: false,
     hasArchitecture: true, hasImportedManuscript: true, hasImitation: false, hasBlueprint: false, hasCustomPrompts: true, hasWritingSkills: false,
+    primary_work_mode: 'mixed', weekly_finalized_chapters: '1_2', longest_work_chars_bucket: 'under_30k',
+    writing_skill_tier: 'none', weekly_furthest_stage: 'finalized', inline_ai_outcome: 'mostly_accepted', import_outcome: 'completed',
   })
 })
 
