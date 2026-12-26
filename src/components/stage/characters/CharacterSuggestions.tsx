@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { ChevronDown, ChevronUp, Eye } from 'lucide-react'
 import type { LocalizedText } from '../../../i18n/core'
-import type { PendingFinalizedCharacterProposalSummary } from '../../../shared/character-proposal'
+import type { PendingFinalizedCharacterGroup, PendingFinalizedCharacterProposalSummary } from '../../../shared/character-proposal'
 import { hasAdoptedCharacterProposalSelection } from '../../../shared/character-proposal-state'
 import type { PendingFinalizedRelationCandidate } from '../../../shared/finalized-continuity'
 import type { ProjectSessionContext } from '../../../shared/ipc-channels'
@@ -9,6 +9,7 @@ import { pluralEn } from '../../../shared/plural-en'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { CharacterProposalSelectionPanel } from '../../characters/CharacterProposalSelectionPanel'
+import { FinalizedCharacterGroupPanel } from '../../characters/FinalizedCharacterGroupPanel'
 import { usePendingCharacterProposals } from '../../characters/use-pending-character-proposals'
 import { usePendingRelationCandidates } from '../../characters/use-pending-relation-candidates'
 import { STATE_FIELD_LABELS, usePendingStateCandidates } from '../../characters/use-pending-state-candidates'
@@ -42,6 +43,14 @@ function decisionLabels(summary: PendingFinalizedCharacterProposalSummary, text:
   return { kind: text('定稿角色', 'Finalized', '定稿の人物'), title: finalizedTitle(summary.chapterNumber, summary.characterNames, text), review: text('检查定稿角色决策', 'Review finalized character decision', '定稿の人物案を確認') }
 }
 
+function finalizedGroupTitle(group: PendingFinalizedCharacterGroup, text: LocalizedText): string {
+  return text(
+    `${group.displayName} · 首次出场 第 ${group.firstChapter} 章 · 共 ${group.chapterCount} 章动态证据`,
+    `${group.displayName} · First appears Ch. ${group.firstChapter} · ${group.chapterCount} ${pluralEn(group.chapterCount, 'chapter')} of state evidence`,
+    `${group.displayName} · 初登場 第${group.firstChapter}章 · 全${group.chapterCount}章の状態記録`,
+  )
+}
+
 function relationTitle({ sourceName, targetName, source }: PendingFinalizedRelationCandidate, text: LocalizedText): string {
   return `${sourceName} → ${targetName} · ${text(`第 ${source.chapterNumber} 章`, `Chapter ${source.chapterNumber}`, `第${source.chapterNumber}章`)}`
 }
@@ -59,11 +68,12 @@ function SessionSuggestions({ session }: { session: ProjectSessionContext }) {
   const relations = usePendingRelationCandidates(session)
   const hasUnsavedRelationships = useUnsavedRelationships(session.projectPath)
   const [collapsed, setCollapsed] = useState(false)
-  const count = proposals.summaries.length + states.summaries.length + relations.candidates.length
+  const count = proposals.groups.length + proposals.summaries.length + states.summaries.length + relations.candidates.length
   const busy = proposals.busy || states.busy || relations.busy
   const failed = Boolean(proposals.error || states.error || relations.error)
   if (count === 0 && !failed) return null
   const reload = () => { void proposals.reload(); void states.reload(); void relations.reload() }
+  const proposalPanelOpen = Boolean(proposals.open || proposals.openGroup)
 
   return (
     <div className="cast-suggestions" role="region" aria-label={text('待处理的角色建议', 'Pending character suggestions', '人物に関する未処理の提案')}>
@@ -83,7 +93,32 @@ function SessionSuggestions({ session }: { session: ProjectSessionContext }) {
       </Notice>
       {count > 0 && !collapsed && (
         <ul className="cast-suggestion-list">
-          {!proposals.open && proposals.summaries.map(summary => {
+          {!proposalPanelOpen && proposals.groups.map(group => {
+            const title = finalizedGroupTitle(group, text)
+            const reviewLabel = text('检查定稿角色决策', 'Review finalized character decision', '定稿の人物案を確認')
+            return (
+              <li key={group.groupKey} className="cast-suggestion" data-kind="decision" data-group-key={group.groupKey}>
+                <span className="cast-suggestion-kind">{text('定稿角色', 'Finalized', '定稿の人物')}</span>
+                <span className="cast-suggestion-text">{title}</span>
+                <Button variant="text" size="sm" disabled={busy} aria-label={`${reviewLabel}${text('：', ': ', '：')}${title}`} onClick={() => { void proposals.readGroup(group) }}>
+                  <Eye size={14} aria-hidden />{text('检查', 'Review', '確認')}
+                </Button>
+              </li>
+            )
+          })}
+          {proposals.openGroup && (
+            <li className="cast-suggestion cast-suggestion-open" data-kind="decision" data-group-key={proposals.openGroup.group.groupKey}>
+              <FinalizedCharacterGroupPanel
+                key={proposals.openGroup.group.groupKey}
+                group={proposals.openGroup.group}
+                identities={proposals.openGroup.identities}
+                disabled={busy}
+                onResolve={input => { void proposals.resolveGroup(input) }}
+                onLater={proposals.later}
+              />
+            </li>
+          )}
+          {!proposalPanelOpen && proposals.summaries.map(summary => {
             const labels = decisionLabels(summary, text)
             return (
               <li key={summary.proposalBatchId} className="cast-suggestion" data-kind="decision">

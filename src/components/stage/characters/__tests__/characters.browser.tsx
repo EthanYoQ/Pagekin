@@ -97,6 +97,7 @@ beforeEach(async () => {
     if (channel === 'finalized-character:list-relation-candidates') return []
     if (channel === 'character-proposal:list-pending-finalized') return Array.from({ length: pendingDecisions }, (_, index) =>
       ({ proposalBatchId: `cpb-${index}`, revision: 1, finalizationId: `final-${index}`, chapterNumber: 1, characterNames: ['灰棉袄女子'] }))
+    if (channel === 'character-proposal:list-pending-finalized-groups') return []
     if (channel === 'finalized-character:list-state-candidates') return pendingStates.map(candidate => ({
       draftId: 7, candidateKey: candidate.candidateKey, finalizationId: 'final-7',
       characterId: candidate.characterId, characterName: candidate.characterName, field: candidate.field }))

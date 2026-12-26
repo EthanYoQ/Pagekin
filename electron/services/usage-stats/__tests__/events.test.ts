@@ -101,6 +101,15 @@ it('新用户的每一步', async () => {
   expect(await eventsFrom('character-proposal:approve', [{ selections: [{ selectionKey: '1', action: 'create' }] }],
     { batch: { status: 'approved', source: { kind: 'finalized-generation', handle, artifact: { artifactId: 'a', revision: 1, textHash: 'h' } } }, created: [], appliedGeneratedContent: true }))
     .toEqual([workChanged, atStage('characters')])
+  expect(await eventsFrom('character-proposal:resolve-finalized-group', [{ action: 'create' }],
+    { action: 'create', characterId: 'char-1', resolvedCount: 1, appliedStates: 1, revision: 2 }))
+    .toEqual([workChanged, atStage('characters')])
+  expect(await eventsFrom('character-proposal:resolve-finalized-group', [{ action: 'map' }],
+    { action: 'map', characterId: 'char-1', resolvedCount: 2, appliedStates: 2, revision: 3 }))
+    .toEqual([workChanged, atStage('characters')])
+  expect(await eventsFrom('character-proposal:resolve-finalized-group', [{ action: 'reject' }],
+    { action: 'reject', resolvedCount: 1, appliedStates: 0, revision: 4 }))
+    .toEqual([])
   expect(await eventsFrom('db:blueprint-commit-range', [{ operationId: 'directory-run-1-1-5', blueprints: [{ chapterNumber: 1 }], generationRunHandle: handle }], { success: true }))
     .toEqual([workChanged, atStage('blueprint'), reached('blueprint_generated')])
   expect(await eventsFrom('db:blueprint-commit-range', [{ operationId: 'import-blueprints-run-1-1-3', blueprints: [{ chapterNumber: 1 }], generationRunHandle: handle }], { success: true }))

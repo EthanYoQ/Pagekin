@@ -314,6 +314,8 @@ const RULES: Rules = {
         && (result.appliedGeneratedContent ?? request.selections.some(selection => selection.action !== 'keep-unresolved'))
         ? [WORK_CHANGED, atStage('characters'), reaching('architecture_generated')]
         : [WORK_CHANGED, atStage('characters')],
+  'character-proposal:resolve-finalized-group': (_args, result) =>
+    result && result.action !== 'reject' ? [WORK_CHANGED, atStage('characters')] : [],
   'db:character-roster-commit': (_args, result) => result.success ? [atStage('characters')] : [],
   'db:blueprint-commit-range': ([request], result) => {
     if (!result.success) return []

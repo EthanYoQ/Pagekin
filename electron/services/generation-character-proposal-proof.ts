@@ -121,8 +121,11 @@ export function proveCharacterProposal(db: Database.Database, runs: GenerationRu
     const proof = proveFinalizedCharacterGeneration(db, runs, projectId, source.handle, source.artifact)
     if (forWrite) assertSources(proof.currentHandle)
     const items = proof.response.unresolved.filter(item => item.displayName.trim()).map(item => ({
-      selectionKey: item.selectionKey, sourceId: `${proof.context.source.finalizationId}:${source.artifact.artifactId}:${item.selectionKey}`,
-      fields: { name: item.displayName }, relationships: [], rawValue: structuredClone(item),
+      selectionKey: item.selectionKey,
+      sourceId: `${proof.context.source.finalizationId}:${source.artifact.artifactId}:${item.selectionKey}`,
+      fields: item.reason !== 'ambiguous' && item.newCharacterProfile ? { name: item.displayName, ...item.newCharacterProfile } : { name: item.displayName },
+      relationships: [],
+      rawValue: structuredClone(item),
     }))
     const canonicalSource = proof.stableFinalizationSource ? { kind: source.kind, handle: proof.sourceHandle,
       artifact: { artifactId: source.artifact.artifactId, revision: source.artifact.revision, textHash: source.artifact.textHash } } : source

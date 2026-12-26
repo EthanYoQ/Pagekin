@@ -1,6 +1,7 @@
 import type { MainGenerationRunHandle } from '../services/generation/generation-runtime'
 import type { CharacterStaticProvenance, ScopedCharacterResolution } from './character-identity'
 import type { CharacterRole } from './character-role'
+import type { CharacterStateTextField } from './character-roster'
 import type { ImportPurpose } from './import-run'
 
 export interface CharacterStaticFields {
@@ -37,6 +38,15 @@ export interface CharacterProposalItem {
   rawValue?: unknown
   resolution: ScopedCharacterResolution
 }
+export type CharacterProposalItemDecisionStatus = 'pending' | 'approved' | 'rejected'
+
+export interface CharacterProposalItemDecision {
+  status: CharacterProposalItemDecisionStatus
+  resolvedCharacterId?: string
+  resolvedAt?: string
+  resolvedOperationId?: string
+}
+
 export interface CharacterProposalBatch {
   proposalBatchId: string
   revision: number
@@ -44,6 +54,18 @@ export interface CharacterProposalBatch {
   items: CharacterProposalItem[]
   source: CharacterProposalSource
   approvalOperationId?: string
+  itemDecisions?: Record<string, CharacterProposalItemDecision>
+}
+
+export function characterProposalItemDecisionStatus(
+  batch: Pick<CharacterProposalBatch, 'status' | 'itemDecisions'>,
+  selectionKey: string,
+): CharacterProposalItemDecisionStatus {
+  const explicit = batch.itemDecisions?.[selectionKey]?.status
+  if (explicit) return explicit
+  if (batch.status === 'pending-approval') return 'pending'
+  if (batch.status === 'cancelled') return 'rejected'
+  return 'approved'
 }
 export type CharacterProposalDecision =
   | { selectionKey: string; action: 'create' }
@@ -74,12 +96,76 @@ export interface CharacterIdentitySnapshot {
   aliases: { characterId: string; name: string; sourceKey: string; validFrom: number; validThrough: number | null }[]
   relationships: { relationshipId: string; sourceCharacterId: string; targetCharacterId: string; relation: string }[]
 }
+export interface PendingFinalizedCharacterOccurrence {
+  proposalBatchId: string
+  revision: number
+  selectionKey: string
+  finalizationId: string
+  chapterNumber: number
+  displayName: string
+  fields: CharacterStaticFields
+  currentState: Partial<Record<CharacterStateTextField, string>>
+  evidenceText?: string
+  candidateIds: string[]
+}
+
+export interface PendingFinalizedCharacterGroup {
+  groupKey: string
+  displayName: string
+  firstChapter: number
+  lastChapter: number
+  chapterCount: number
+  candidateIds: string[]
+  mergedProfile: Partial<Omit<CharacterStaticFields, 'name'>>
+  occurrences: PendingFinalizedCharacterOccurrence[]
+}
+
+export interface FinalizedProposalItemRef {
+  proposalBatchId: string
+  selectionKey: string
+}
+
+export type ResolveFinalizedCharacterGroupRequest =
+  | {
+      operationId: string
+      expectedRevision: number
+      items: FinalizedProposalItemRef[]
+      action: 'create'
+      fields: CharacterStaticFields
+    }
+  | {
+      operationId: string
+      expectedRevision: number
+      items: FinalizedProposalItemRef[]
+      action: 'map'
+      characterId: string
+      addAlias?: boolean
+      aliasName?: string
+      fields?: Partial<Omit<CharacterStaticFields, 'name'>>
+    }
+  | {
+      operationId: string
+      expectedRevision: number
+      items: FinalizedProposalItemRef[]
+      action: 'reject'
+    }
+
+export interface ResolveFinalizedCharacterGroupResult {
+  action: 'create' | 'map' | 'reject'
+  characterId?: string
+  resolvedCount: number
+  appliedStates: number
+  revision: number
+}
+
 export interface CharacterProposalChannels {
   'character-proposal:stage': { args: [{ source: CharacterProposalSource }]; return: CharacterProposalBatch }
   'character-proposal:read': { args: [{ proposalBatchId: string }]; return: CharacterProposalBatch }
   'character-proposal:list-pending-finalized': { args: []; return: PendingFinalizedCharacterProposalSummary[] }
+  'character-proposal:list-pending-finalized-groups': { args: []; return: PendingFinalizedCharacterGroup[] }
   'character-proposal:read-pending-finalized': { args: [{ proposalBatchId: string }]; return: CharacterProposalBatch }
   'character-proposal:approve': { args: [ApproveCharacterProposalRequest]; return: { batch: CharacterProposalBatch; created: { selectionKey: string; characterId: string }[]; appliedGeneratedContent?: boolean } }
+  'character-proposal:resolve-finalized-group': { args: [ResolveFinalizedCharacterGroupRequest]; return: ResolveFinalizedCharacterGroupResult }
   'character-proposal:cancel': { args: [CancelCharacterProposalRequest]; return: CharacterProposalBatch }
   'character-identity:read': { args: []; return: CharacterIdentitySnapshot }
 }

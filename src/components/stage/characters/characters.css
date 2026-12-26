@@ -17,6 +17,10 @@
   overflow: auto;
 }
 
+.cast-suggestions:has(.cast-suggestion-open) {
+  max-height: 72%;
+}
+
 .cast-suggestion-list {
   display: flex;
   flex-direction: column;

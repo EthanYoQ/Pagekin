@@ -1,4 +1,4 @@
-import type { ApproveCharacterProposalRequest, CharacterProposalBatch } from './character-proposal'
+import { characterProposalItemDecisionStatus, type ApproveCharacterProposalRequest, type CharacterProposalBatch } from './character-proposal'
 import { extractProposalAliases } from './character-proposal-state'
 import { getCharacterRoleLabels } from './character-role'
 
@@ -8,13 +8,19 @@ const hasStaticProfile = (fields: CharacterProposalBatch['items'][number]['field
   Object.entries(fields).some(([key, value]) => key !== 'name' && typeof value === 'string' && value.trim().length > 0)
 
 export function defaultCharacterProposalSelections(batch: CharacterProposalBatch) {
-  return batch.items.map(item => item.resolution.status === 'resolved'
-    ? { selectionKey: item.selectionKey, action: 'map' as const, characterId: item.resolution.characterId }
-    : batch.source.kind === 'finalized-generation' && !hasStaticProfile(item.fields)
-      ? { selectionKey: item.selectionKey, action: 'keep-unresolved' as const }
-      : item.resolution.status === 'unresolved' && item.resolution.candidateIds.length === 0
-        ? { selectionKey: item.selectionKey, action: 'create' as const }
-        : { selectionKey: item.selectionKey, action: 'keep-unresolved' as const })
+  return batch.items.map(item => {
+    if (batch.source.kind === 'finalized-generation'
+      && characterProposalItemDecisionStatus(batch, item.selectionKey) !== 'pending') {
+      return { selectionKey: item.selectionKey, action: 'keep-unresolved' as const }
+    }
+    return item.resolution.status === 'resolved'
+      ? { selectionKey: item.selectionKey, action: 'map' as const, characterId: item.resolution.characterId }
+      : batch.source.kind === 'finalized-generation' && !hasStaticProfile(item.fields)
+        ? { selectionKey: item.selectionKey, action: 'keep-unresolved' as const }
+        : item.resolution.status === 'unresolved' && item.resolution.candidateIds.length === 0
+          ? { selectionKey: item.selectionKey, action: 'create' as const }
+          : { selectionKey: item.selectionKey, action: 'keep-unresolved' as const }
+  })
 }
 type Identity = { characterId: string; name: string; role?: string }
 type Relationship = NonNullable<ApproveCharacterProposalRequest['relationships']>[number]

@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type BetterSqlite3 from 'better-sqlite3'
-import { isDeathState, writesCausedDeath } from '../../src/shared/character-death-state'
 import {
   canRefreshDerivedContinuityEpoch,
   type CharacterFieldSnapshot,
@@ -51,6 +50,8 @@ import {
   candidateKeysInEitherDirection,
   canonicalizeAuthorRelations,
   currentCharacterStateCandidateRow,
+  evaluateFinalizedLocalChapterProtection,
+  hasLaterAuthoritativeDerivedOwner,
   isAuthoritativeSource,
   normalizeCharacterStateCandidates,
   oneStatementPerPair,
@@ -546,16 +547,13 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
             trust,
           )
         const ownerAuthoritative = ownerDraftAuthoritative && ownerGenerationCurrent
-        const ownedByLaterAuthoritativeDerived = (
-          actual.provenance.kind === 'derived'
-          && !ownedBySelf
-          && ownerAuthoritative
-          && actual.provenance.source.chapterNumber > chapterNumber
-        ) || fieldNodes.some(node =>
-          node.provenance.kind === 'derived'
-          && node.effectiveChapter > chapterNumber
-          && isAuthoritativeSource(db, node.provenance.source),
-        )
+        const ownedByLaterAuthoritativeDerived = hasLaterAuthoritativeDerivedOwner(db, {
+          actual,
+          fieldNodes,
+          chapterNumber,
+          excludeFinalizationId: context.source.finalizationId,
+          trust,
+        })
 
         const hasUpdateValue = update !== undefined && Object.hasOwn(update.currentState, field)
         if (!hasUpdateValue) {
@@ -575,32 +573,18 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
         }
 
         const value = update!.currentState[field]!
-        const authoredChapterNodes = fieldNodes.filter(node =>
-          node.provenance.kind === 'author'
-          || node.provenance.kind === 'adopted'
-          || (node.provenance.kind === 'legacy' && node.provenance.authorChapter !== undefined),
-        )
-        const authorOrAdoptedNodes = fieldNodes.filter(node =>
-          node.provenance.kind === 'author' || node.provenance.kind === 'adopted',
-        )
-        const latestAuthorOrAdopted = [...authorOrAdoptedNodes].sort((left, right) => left.seq - right.seq).at(-1)
-        const before = chapterStart.find(node => node.aspect === field)
-        const authorBefore = before !== undefined && before.provenance.kind !== 'derived'
-        const guardedDeath = field === 'physicalState'
-          && before !== undefined
-          && (authorBefore || authoredChapterNodes.some(node => node.effectiveChapter <= chapterNumber))
-          && (isDeathState(before.value, before.subjectName) || (authorBefore && writesCausedDeath(before.value, before.subjectName)))
+        const protection = evaluateFinalizedLocalChapterProtection({
+          field,
+          value,
+          displayName: captured.displayNameSnapshot,
+          chapterNumber,
+          actual,
+          nodes,
+          chapterStart,
+        })
+        const blanksAuthorOrDeath = !value.trim() && (protection.locallyProtected || protection.authorBefore || protection.guardedDeath)
 
-        const class1 = authoredChapterNodes.some(node => node.effectiveChapter >= chapterNumber)
-        const class2 = (actual.provenance.kind === 'author' && actual.provenance.chapterNumber >= chapterNumber)
-          || (latestAuthorOrAdopted?.provenance.kind === 'author' && (latestAuthorOrAdopted.provenance.saveChapter ?? 0) >= chapterNumber)
-        const class3 = (actual.provenance.kind === 'legacy' && actual.value !== '')
-          || (before?.provenance.kind === 'legacy' && before.provenance.authorChapter === undefined && before.value !== '')
-        const class4 = guardedDeath && !isDeathState(value, captured.displayNameSnapshot)
-        const locallyProtected = class1 || class2 || class3 || class4
-        const blanksAuthorOrDeath = !value.trim() && (locallyProtected || authorBefore || guardedDeath)
-
-        if (locallyProtected || blanksAuthorOrDeath) {
+        if (protection.locallyProtected || blanksAuthorOrDeath) {
           let candidateActual: CharacterFieldSnapshot = actual
           if (ownedBySelf) {
             if (actual.revision !== base.revision || actual.valueHash !== base.valueHash || !isDeepStrictEqual(actual.provenance, base.provenance)) {
@@ -635,7 +619,7 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
             evidence: update!.evidence,
             actual: candidateActual,
             rawValue: update,
-            reason: candidateActual.provenance.kind === 'legacy' || (class3 && candidateActual.provenance.kind !== 'author')
+            reason: candidateActual.provenance.kind === 'legacy' || (protection.hasUnknownChapterLegacy && candidateActual.provenance.kind !== 'author')
               ? 'legacy-protected'
               : 'author-protected',
           }))

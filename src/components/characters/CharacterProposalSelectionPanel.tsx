@@ -1,5 +1,10 @@
 import type { LocalizedText } from '../../i18n/core'
-import { directoryProposalChapter, type CharacterProposalBatch, type CharacterProposalItem } from '../../shared/character-proposal'
+import {
+  characterProposalItemDecisionStatus,
+  directoryProposalChapter,
+  type CharacterProposalBatch,
+  type CharacterProposalItem,
+} from '../../shared/character-proposal'
 import { extractProposalAliases, extractProposalStatePreview, type ProposalStatePreview } from '../../shared/character-proposal-state'
 import { CHARACTER_STATE_TEXT_FIELDS } from '../../shared/character-roster'
 import { CHARACTER_ROLES, getCharacterRoleLabels } from '../../shared/character-role'
@@ -93,8 +98,12 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
   return <section className="space-y-3" aria-label={text('批量选择角色采用方式', 'Choose character adoption in one batch', 'キャラクター候補の採用方法を一括で選択')}>
     <p className="text-xs text-[var(--ink-2)]">{text('同名或共享别名不会自动合并。可选择对应角色、新建或暂不采用；最后一次确认统一保存。', 'Matching names or shared aliases are not merged automatically. Choose a character, create one, or keep unresolved, then confirm the batch once.', '名前や別名が一致しても、自動では統合されません。既存の人物に紐づける、新規作成する、または採用を保留できます。最後にまとめて確定すると保存されます。')}</p>
     {batch.items.map(item => {
+      const itemStatus = batch.source.kind === 'finalized-generation'
+        ? characterProposalItemDecisionStatus(batch, item.selectionKey)
+        : 'pending'
+      const itemResolved = itemStatus !== 'pending'
       const choice = choices.selections.find(value => value.selectionKey === item.selectionKey)
-      const editable = batch.source.kind === 'generation' && batch.source.inputKind === 'planning-material'
+      const editable = !itemResolved && batch.source.kind === 'generation' && batch.source.inputKind === 'planning-material'
       const edit = choices.edits?.find(value => value.selectionKey === item.selectionKey)
       const updateField = (field: string, value: string) => {
         const changed = { ...edit?.fields } as Record<string, string>
@@ -111,7 +120,16 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
         ? identities.filter(identity => candidateIds.includes(identity.characterId)).map(identity => identity.name)
         : []
       return <div className="block space-y-2" key={item.selectionKey}>
-        <span>{item.fields.name} · {roleLabel(item.fields.role) ?? text('角色候选', 'Character candidate', 'キャラクター候補')}</span>
+        <span>
+          {item.fields.name} · {roleLabel(item.fields.role) ?? text('角色候选', 'Character candidate', 'キャラクター候補')}
+          {itemResolved && (
+            <span className="ml-2 text-xs text-[var(--ink-3)]">
+              {itemStatus === 'approved'
+                ? text('（已采用）', ' (Adopted)', '（採用済み）')
+                : text('（已忽略）', ' (Ignored)', '（無視済み）')}
+            </span>
+          )}
+        </span>
         <span className="block text-xs text-[var(--ink-2)]">{proposalItemSubtitle(batch, item, sourceChapter, text)}</span>
         {aliases.length > 0 && (
           <div className="flex flex-wrap items-center gap-1 text-xs text-[var(--ink-3)]">
@@ -139,8 +157,8 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
             text={text}
           />
         )}
-        <NativeSelect aria-label={text(`采用方式：${item.fields.name} · ${item.selectionKey}`, `Adoption: ${item.fields.name} · ${item.selectionKey}`, `採用方法：${item.fields.name} · ${item.selectionKey}`)} disabled={disabled || batch.status !== 'pending-approval'}
-          value={choice?.action === 'map' ? `map:${choice.characterId}` : choice?.action ?? 'keep-unresolved'}
+        <NativeSelect aria-label={text(`采用方式：${item.fields.name} · ${item.selectionKey}`, `Adoption: ${item.fields.name} · ${item.selectionKey}`, `採用方法：${item.fields.name} · ${item.selectionKey}`)} disabled={disabled || batch.status !== 'pending-approval' || itemResolved}
+          value={itemResolved ? 'keep-unresolved' : choice?.action === 'map' ? `map:${choice.characterId}` : choice?.action ?? 'keep-unresolved'}
           onChange={event => {
             const value = event.target.value
             const selection = value.startsWith('map:')

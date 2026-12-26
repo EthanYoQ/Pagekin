@@ -1175,7 +1175,7 @@ severity 取值：error=严重的上述客观问题，强烈建议修复；warni
 
 【任务要求】
 1. 在 \`updates\` 中只列出本章状态有变化的角色。现有角色卡中的人物填写其精确 \`characterId\`。
-2. 本章新出场的重要角色（不要包含路人或已死无后续影响的龙套）也写进 \`updates\`，只填 \`name\`、不填 \`characterId\`，作为待确认提议。
+2. 本章新出场的重要角色（不要包含路人或已死无后续影响的龙套）也写进 \`updates\`，只填 \`name\`、不填 \`characterId\`，作为待确认提议；仅对尚未入库的新出场命名人物，可附带可选 \`newCharacterProfile\`（含 \`role\`、\`gender\`、\`age\`、\`appearance\`、\`personality\`、\`background\`，总长不超过 100 字，正文未提及填 \`null\`，禁止编造；已入库角色不要输出 \`newCharacterProfile\`）。
 3. \`currentState\` 字段说明（recentEvents 必填，其余字段只在与现有角色卡不同时填写）：
    - location: 当前所在位置/阵营（字符串）
    - powerLevel: 修为境界/能力等级（字符串）
@@ -1200,6 +1200,14 @@ severity 取值：error=严重的上述客观问题，强烈建议修复；warni
       "name": "新出场角色的名字",
       "currentState": {
         "recentEvents": "..."
+      },
+      "newCharacterProfile": {
+        "role": "supporting",
+        "gender": null,
+        "age": null,
+        "appearance": null,
+        "personality": null,
+        "background": "正文中明确提及的简短背景"
       },
       "evidence": { "text": "本章正文中逐字复制的一句" }
     }
