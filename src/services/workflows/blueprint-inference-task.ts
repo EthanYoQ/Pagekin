@@ -1,10 +1,18 @@
 import type { GenerationTask } from '../generation/generation-harness'
 import type { WritingLanguage } from '../../shared/writing-language'
 import { blueprintSemanticGenerationContract } from '../../shared/blueprint-semantic-contract'
+import { utf8ByteLength } from '../../shared/finalized-blueprint-inference'
 import { promptChapterHeading, promptLanguageText } from '../prompt-language'
 import { ImportPromptBuilder } from '../prompts/prompt-builder'
 import { composePromptSystemRole, type PromptTemplate } from '../prompt-templates'
 import type { ChapterBlueprint } from './directory-workflow'
+
+const TEMPLATE_BASE_OVERHEAD_BYTES = 4096
+const NOVEL_CONFIG_SUMMARY_PLACEHOLDER = '{{novel_config_summary}}'
+const CHAPTER_CONTENT_PLACEHOLDER = '{{chapter_content}}'
+const NOVEL_CONFIG_SUMMARY_PLACEHOLDER_BYTES = utf8ByteLength(NOVEL_CONFIG_SUMMARY_PLACEHOLDER)
+const CHAPTER_CONTENT_PLACEHOLDER_BYTES = utf8ByteLength(CHAPTER_CONTENT_PLACEHOLDER)
+const MAX_PRIOR_BLUEPRINTS = 10
 
 export interface BlueprintInferenceChapter {
   number: number
@@ -13,8 +21,237 @@ export interface BlueprintInferenceChapter {
   wordCount: number
 }
 
+export interface BlueprintInferenceBudgetEstimatorInput {
+  configSummary?: string
+  savedBlueprints?: readonly ChapterBlueprint[]
+  planningSkillContent?: string
+  templateContent?: string
+  taskGuidance?: string
+  systemRole?: string
+  writingLanguage?: WritingLanguage
+}
+
+export interface BlueprintInferenceBudgetEstimator {
+  readonly chapterByteMultiplier: number
+  extraPromptBytesForBatch(firstChapterNumber: number, maxPriorBlueprints?: number): number
+  forPlannedChapters(plannedChapterNumbers: readonly number[]): (firstChapterNumber: number) => number
+}
+
 function priorBlueprintSummary(item: ChapterBlueprint): string {
   return item.keyEvents.trim() || item.purpose.trim() || (item.endState ?? '').trim()
+}
+
+function formatPriorBlueprintLine(
+  item: ChapterBlueprint,
+  writingLanguage: WritingLanguage,
+): string {
+  return promptLanguageText(
+    writingLanguage,
+    `${promptChapterHeading(writingLanguage, item.chapterNumber, item.title)}：${priorBlueprintSummary(item)}`,
+    `${promptChapterHeading(writingLanguage, item.chapterNumber, item.title)} — ${priorBlueprintSummary(item)}`,
+  )
+}
+
+function formatPriorBlueprints(
+  previous: readonly ChapterBlueprint[],
+  writingLanguage: WritingLanguage,
+): string {
+  return previous
+    .slice(-MAX_PRIOR_BLUEPRINTS)
+    .map(item => formatPriorBlueprintLine(item, writingLanguage))
+    .join('\n')
+}
+
+function countPlaceholderOccurrences(text: string | undefined, placeholder: string): number {
+  if (!text) return 0
+  let count = 0
+  for (
+    let index = text.indexOf(placeholder);
+    index !== -1;
+    index = text.indexOf(placeholder, index + placeholder.length)
+  ) {
+    count += 1
+  }
+  return count
+}
+
+function computeInvariantPromptOverhead(input: {
+  configSummary?: string
+  planningSkillContent?: string
+  templateContent?: string
+  taskGuidance?: string
+  systemRole?: string
+}): {
+  readonly baseBytes: number
+  readonly novelConfigSummaryOccurrences: number
+  readonly chapterByteMultiplier: number
+} {
+  const renderedGuidance = input.taskGuidance?.trim() ? input.taskGuidance : ''
+  const templateConfigCount = countPlaceholderOccurrences(
+    input.templateContent,
+    NOVEL_CONFIG_SUMMARY_PLACEHOLDER,
+  )
+  const guidanceConfigCount = countPlaceholderOccurrences(
+    renderedGuidance,
+    NOVEL_CONFIG_SUMMARY_PLACEHOLDER,
+  )
+  const templateChapterCount = countPlaceholderOccurrences(
+    input.templateContent,
+    CHAPTER_CONTENT_PLACEHOLDER,
+  )
+  const guidanceChapterCount = countPlaceholderOccurrences(
+    renderedGuidance,
+    CHAPTER_CONTENT_PLACEHOLDER,
+  )
+  const hasTemplateContent = typeof input.templateContent === 'string' && input.templateContent.length > 0
+  const novelConfigSummaryOccurrences = hasTemplateContent
+    ? templateConfigCount + guidanceConfigCount
+    : 1 + guidanceConfigCount
+  const chapterByteMultiplier = Math.max(
+    1,
+    hasTemplateContent
+      ? templateChapterCount + guidanceChapterCount
+      : 1 + guidanceChapterCount,
+  )
+  const rawTemplateBytes = utf8ByteLength(input.templateContent ?? '')
+    + utf8ByteLength(renderedGuidance)
+    + utf8ByteLength(input.systemRole ?? '')
+  const literalTemplateBytes = Math.max(
+    0,
+    rawTemplateBytes
+      - (templateConfigCount + guidanceConfigCount) * NOVEL_CONFIG_SUMMARY_PLACEHOLDER_BYTES
+      - (templateChapterCount + guidanceChapterCount) * CHAPTER_CONTENT_PLACEHOLDER_BYTES,
+  )
+  const extraTemplateBytes = Math.max(0, literalTemplateBytes - TEMPLATE_BASE_OVERHEAD_BYTES)
+  const configBytes = input.configSummary ? utf8ByteLength(input.configSummary) : 0
+  const skillBytes = input.planningSkillContent ? utf8ByteLength(input.planningSkillContent) : 0
+  return {
+    baseBytes: novelConfigSummaryOccurrences * configBytes + skillBytes + extraTemplateBytes,
+    novelConfigSummaryOccurrences,
+    chapterByteMultiplier,
+  }
+}
+
+function countNumbersBefore(
+  sortedNumbers: readonly number[],
+  target: number,
+): number {
+  let low = 0
+  let high = sortedNumbers.length
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (sortedNumbers[mid]! < target) {
+      low = mid + 1
+    } else {
+      high = mid
+    }
+  }
+  return low
+}
+
+function countPriorBlueprints(
+  sortedBlueprints: readonly ChapterBlueprint[],
+  firstChapterNumber: number,
+): number {
+  let low = 0
+  let high = sortedBlueprints.length
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (sortedBlueprints[mid]!.chapterNumber < firstChapterNumber) {
+      low = mid + 1
+    } else {
+      high = mid
+    }
+  }
+  return low
+}
+
+function normalizePriorBlueprintLimit(value: number | undefined): number {
+  if (value === undefined) return MAX_PRIOR_BLUEPRINTS
+  if (Number.isNaN(value) || value <= 0) return 0
+  if (!Number.isFinite(value)) return MAX_PRIOR_BLUEPRINTS
+  return Math.min(MAX_PRIOR_BLUEPRINTS, Math.floor(value))
+}
+
+export function createBlueprintInferenceBudgetEstimator(
+  input: BlueprintInferenceBudgetEstimatorInput,
+): BlueprintInferenceBudgetEstimator {
+  const writingLanguage = input.writingLanguage ?? 'zh-CN'
+  const invariant = computeInvariantPromptOverhead(input)
+  const sortedBlueprints = [...(input.savedBlueprints ?? [])].sort(
+    (left, right) => left.chapterNumber - right.chapterNumber,
+  )
+  const lineByteCache = new Map<number, number>()
+  const priorBytesByWindow = new Map<number, number>()
+
+  const priorBytesForWindow = (count: number, maxPriorBlueprints: number): number => {
+    const limit = normalizePriorBlueprintLimit(maxPriorBlueprints)
+    if (count <= 0 || !(limit > 0)) return 0
+    const cacheKey = count * (MAX_PRIOR_BLUEPRINTS + 1) + limit
+    const cached = priorBytesByWindow.get(cacheKey)
+    if (cached !== undefined) return cached
+    const start = Math.max(0, count - limit)
+    let totalBytes = count - start - 1
+    for (let index = start; index < count; index += 1) {
+      let lineBytes = lineByteCache.get(index)
+      if (lineBytes === undefined) {
+        lineBytes = utf8ByteLength(formatPriorBlueprintLine(sortedBlueprints[index]!, writingLanguage))
+        lineByteCache.set(index, lineBytes)
+      }
+      totalBytes += lineBytes
+    }
+    priorBytesByWindow.set(cacheKey, totalBytes)
+    return totalBytes
+  }
+
+  const extraPromptBytesForBatch = (
+    firstChapterNumber: number,
+    maxPriorBlueprints?: number,
+  ): number => {
+    const limit = normalizePriorBlueprintLimit(maxPriorBlueprints)
+    if (invariant.novelConfigSummaryOccurrences <= 0 || !(limit > 0)) {
+      return invariant.baseBytes
+    }
+    const priorCount = countPriorBlueprints(sortedBlueprints, firstChapterNumber)
+    const previousBytes = priorBytesForWindow(priorCount, limit)
+    return invariant.baseBytes + invariant.novelConfigSummaryOccurrences * previousBytes
+  }
+
+  const forPlannedChapters = (
+    plannedChapterNumbers: readonly number[],
+  ): ((firstChapterNumber: number) => number) => {
+    const sortedPlanned = [...new Set(plannedChapterNumbers)].sort((left, right) => left - right)
+    return (firstChapterNumber: number) => {
+      const priorCount = countPriorBlueprints(sortedBlueprints, firstChapterNumber)
+      const earlierPlannedCount = countNumbersBefore(sortedPlanned, firstChapterNumber)
+      let savedIndex = priorCount - 1
+      let plannedIndex = earlierPlannedCount - 1
+      let slots = 0
+      let survivingSaved = 0
+      while (slots < MAX_PRIOR_BLUEPRINTS && (savedIndex >= 0 || plannedIndex >= 0)) {
+        const savedChapter = savedIndex >= 0 ? sortedBlueprints[savedIndex]!.chapterNumber : -Infinity
+        const plannedChapter = plannedIndex >= 0 ? sortedPlanned[plannedIndex]! : -Infinity
+        if (savedChapter > plannedChapter) {
+          survivingSaved += 1
+          savedIndex -= 1
+        } else if (plannedChapter > savedChapter) {
+          plannedIndex -= 1
+        } else {
+          survivingSaved += 1
+          savedIndex -= 1
+          plannedIndex -= 1
+        }
+        slots += 1
+      }
+      return extraPromptBytesForBatch(firstChapterNumber, survivingSaved)
+    }
+  }
+
+  return {
+    chapterByteMultiplier: invariant.chapterByteMultiplier,
+    extraPromptBytesForBatch,
+    forPlannedChapters,
+  }
 }
 
 export function buildBlueprintInferenceTask<TChapter extends BlueprintInferenceChapter>(input: {
@@ -35,13 +272,8 @@ export function buildBlueprintInferenceTask<TChapter extends BlueprintInferenceC
     `【${input.chapterHeading(chapter)}】\n${chapter.content}`,
     `[${input.chapterHeading(chapter)}]\n${chapter.content}`,
   )).join('\n\n')
-  const prior = previous.slice(-10)
-    .map(item => promptLanguageText(
-      writingLanguage,
-      `${promptChapterHeading(writingLanguage, item.chapterNumber, item.title)}：${priorBlueprintSummary(item)}`,
-      `${promptChapterHeading(writingLanguage, item.chapterNumber, item.title)} — ${priorBlueprintSummary(item)}`,
-    ))
-    .join('\n') || promptLanguageText(writingLanguage, '（无）', '(none)')
+  const prior = formatPriorBlueprints(previous, writingLanguage)
+    || promptLanguageText(writingLanguage, '（无）', '(none)')
   const prompt = new ImportPromptBuilder(template, writingLanguage)
     .withChapterContent(source)
     .withChapterNumber(items[0]?.number ?? 1)

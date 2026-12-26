@@ -13,6 +13,8 @@ import type {
   BlueprintRangeCommitReceipt,
   BlueprintData,
 } from '../../../../../electron/repositories/blueprint-repository'
+import * as promptTemplates from '../../../prompt-templates'
+import { createBlueprintInferenceBudgetEstimator } from '../../blueprint-inference-task'
 import {
   InferFinalizedBlueprintsCommand as RuntimeInferFinalizedBlueprintsCommand,
   type FinalizedBlueprintBatchInput,
@@ -432,6 +434,389 @@ describe('InferFinalizedBlueprintsCommand', () => {
       new InferFinalizedBlueprintsCommand(batchInput).execute({ step: {}, context, callbacks }),
     ).rejects.toThrow(/第 5 章.*设置 → AI 模型/)
     expect(modelSpy).not.toHaveBeenCalled()
+  })
+
+  it('accounts for large configSummary, prior blueprints, and planning writing skill overhead when sizing or rejecting batches', async () => {
+    useLLMStore.setState({
+      models: [
+        {
+          id: 'plan-16k',
+          name: 'Plan 16K',
+          provider: 'openai',
+          protocol: 'openai',
+          apiKey: 'k',
+          baseUrl: 'https://api.openai.com/v1',
+          modelName: 'plan-16k',
+          capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+          capabilitySources: { contextWindowTokens: 'manual' },
+          maxTokens: 4096,
+          temperature: 0.3,
+          purposes: ['generation'],
+        },
+      ],
+      defaultModelId: 'plan-16k',
+      stageModelIds: { planning: 'plan-16k' },
+    })
+
+    const requestedBatches: number[][] = []
+    useFakeModelStream.setState({
+      generateStream: async (messages, streamCallbacks) => {
+        const prompt = messages.map(m => m.content).join('\n')
+        const match = /本批必须且只能完整返回以下 chapterNumber：([\d、]+)。/u.exec(prompt)
+        const nums = (match?.[1] ?? '').split('、').filter(Boolean).map(Number)
+        requestedBatches.push(nums)
+        const reply = modelBlueprintPayload(nums)
+        streamCallbacks.onDone?.(reply, undefined, 'stop')
+        return reply
+      },
+    })
+
+    let capturedCommit: BlueprintMissingFinalizedCommitRequest | undefined
+    mockInvokeWithSession.mockImplementation(async (_session: unknown, channel: string, ...args: unknown[]) => {
+      if (channel === 'fs:check-exists') return false
+      if (channel === 'db:blueprint-commit-missing') {
+        capturedCommit = args[0] as BlueprintMissingFinalizedCommitRequest
+        return { success: true, receipt: makeCommitReceipt(capturedCommit) }
+      }
+      if (channel === 'db:blueprint-character-sync-get') {
+        return {
+          operationId: args[0] as string,
+          blueprintCommitOperationId: capturedCommit?.operationId ?? 'op',
+          blueprintCommitPayloadHash: 'b'.repeat(64),
+          status: 'completed',
+          startChapter: 2,
+          endChapter: 4,
+          characterSyncInput: [],
+          completionReceipt: { proposalBatchId: 'batch-1', stagedCandidateCount: 0 },
+          createdAt: '2026-12-24T00:00:00Z',
+          updatedAt: '2026-12-24T00:00:00Z',
+          completedAt: '2026-12-24T00:00:00Z',
+        }
+      }
+      throw new Error(`unexpected channel ${channel}`)
+    })
+
+    const shortBody = '海雾漫过石堤。'.repeat(400)
+    const contextWithSkill: WorkflowContext = {
+      ...createContext(),
+      writingSkills: Object.freeze({
+        planning: Object.freeze({
+          skillId: 'user:dense-outline-skill',
+          name: 'Dense Outline Skill',
+          stage: 'planning',
+          source: 'user',
+          writingLanguage: 'zh-CN',
+          content: '细密结构分析规则。'.repeat(500),
+          utf8Bytes: Buffer.byteLength('细密结构分析规则。'.repeat(500), 'utf8'),
+        }),
+      }),
+    }
+    const batchInput: FinalizedBlueprintBatchInput = {
+      ...defaultBatchInput(),
+      novelConfigSummary: '详尽世界观与人物设定。'.repeat(300),
+      chapters: [2, 3, 4].map(number => ({
+        draftId: 200 + number,
+        number,
+        title: `第${number}章`,
+        content: shortBody,
+        wordCount: shortBody.length,
+        contentHash: String(number).repeat(64),
+      })),
+    }
+
+    await new InferFinalizedBlueprintsCommand(batchInput).execute({
+      step: {},
+      context: contextWithSkill,
+      callbacks,
+    })
+    expect(requestedBatches).toEqual([[2], [3], [4]])
+
+    const modelSpy = vi.fn()
+    useFakeModelStream.setState({ generateStream: modelSpy })
+    const hugeConfigInput: FinalizedBlueprintBatchInput = {
+      ...batchInput,
+      novelConfigSummary: '超大设定文档。'.repeat(2000),
+      chapters: [batchInput.chapters[0]!],
+    }
+    await expect(
+      new InferFinalizedBlueprintsCommand(hugeConfigInput).execute({
+        step: {},
+        context: contextWithSkill,
+        callbacks,
+      }),
+    ).rejects.toThrow(/第 2 章.*设置 → AI 模型/)
+    expect(modelSpy).not.toHaveBeenCalled()
+
+    const createRuntimeSpy = vi.fn()
+    await expect(
+      new RuntimeInferFinalizedBlueprintsCommand(
+        { createRuntime: createRuntimeSpy },
+        undefined,
+        hugeConfigInput,
+      ).execute({
+        step: {},
+        context: contextWithSkill,
+        callbacks,
+      }),
+    ).rejects.toThrow(/第 2 章.*设置 → AI 模型/)
+    expect(createRuntimeSpy).not.toHaveBeenCalled()
+
+    requestedBatches.length = 0
+    const resolveTemplateSpy = vi.spyOn(promptTemplates, 'resolvePromptTemplate').mockResolvedValueOnce({
+      key: 'infer_single_chapter_blueprint',
+      name: 'infer',
+      description: 'infer',
+      writingLanguage: 'zh-CN',
+      content: '{{chapter_content}} {{novel_config_summary}}',
+      taskGuidance: '必须逐条核验伏笔与时间线一致性。'.repeat(650),
+      variables: { chapter_content: 'chapter_content', novel_config_summary: 'novel_config_summary' },
+    })
+    useFakeModelStream.setState({
+      generateStream: async (messages, streamCallbacks) => {
+        const prompt = messages.map(m => m.content).join('\n')
+        const match = /本批必须且只能完整返回以下 chapterNumber：([\d、]+)。/u.exec(prompt)
+        const nums = (match?.[1] ?? '').split('、').filter(Boolean).map(Number)
+        requestedBatches.push(nums)
+        const reply = modelBlueprintPayload(nums)
+        streamCallbacks.onDone?.(reply, undefined, 'stop')
+        return reply
+      },
+    })
+    try {
+      await new InferFinalizedBlueprintsCommand({
+        ...defaultBatchInput(),
+        chapters: [2, 3, 4].map(number => ({
+          draftId: 200 + number,
+          number,
+          title: `第${number}章`,
+          content: shortBody,
+          wordCount: shortBody.length,
+          contentHash: String(number).repeat(64),
+        })),
+      }).execute({
+        step: {},
+        context: createContext(),
+        callbacks,
+      })
+    } finally {
+      resolveTemplateSpy.mockRestore()
+    }
+    expect(requestedBatches).toEqual([[2], [3], [4]])
+  })
+
+  it('accounts for repeated {{novel_config_summary}} and {{chapter_content}} in custom taskGuidance and matches precomputed estimator exactly', async () => {
+    useLLMStore.setState({
+      models: [
+        {
+          id: 'plan-16k',
+          name: 'Plan 16K',
+          provider: 'openai',
+          protocol: 'openai',
+          apiKey: 'k',
+          baseUrl: 'https://api.openai.com/v1',
+          modelName: 'plan-16k',
+          capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+          capabilitySources: { contextWindowTokens: 'manual' },
+          maxTokens: 4096,
+          temperature: 0.3,
+          purposes: ['generation'],
+        },
+      ],
+      defaultModelId: 'plan-16k',
+      stageModelIds: { planning: 'plan-16k' },
+    })
+
+    const mediumConfig = '详尽世界观与人物设定。'.repeat(550)
+    const mediumBody = '雾港潮汐拍打灯塔石阶。'.repeat(700)
+    const modelSpy = vi.fn()
+    useFakeModelStream.setState({ generateStream: modelSpy })
+
+    const guidanceConfigSpy = vi.spyOn(promptTemplates, 'resolvePromptTemplate').mockResolvedValueOnce({
+      key: 'infer_single_chapter_blueprint',
+      name: 'infer',
+      description: 'infer',
+      writingLanguage: 'zh-CN',
+      content: '{{novel_config_summary}}\n{{chapter_content}}',
+      taskGuidance: '再次对照设定：{{novel_config_summary}}',
+      variables: { chapter_content: 'chapter_content', novel_config_summary: 'novel_config_summary' },
+    })
+    try {
+      await expect(
+        new InferFinalizedBlueprintsCommand({
+          ...defaultBatchInput(),
+          novelConfigSummary: mediumConfig,
+          chapters: [{
+            draftId: 202,
+            number: 2,
+            title: '潮汐旧档',
+            content: mediumBody,
+            wordCount: mediumBody.length,
+            contentHash: '2'.repeat(64),
+          }],
+        }).execute({ step: {}, context: createContext(), callbacks }),
+      ).rejects.toThrow(/第 2 章.*设置 → AI 模型/)
+    } finally {
+      guidanceConfigSpy.mockRestore()
+    }
+    expect(modelSpy).not.toHaveBeenCalled()
+
+    const guidanceChapterSpy = vi.spyOn(promptTemplates, 'resolvePromptTemplate').mockResolvedValueOnce({
+      key: 'infer_single_chapter_blueprint',
+      name: 'infer',
+      description: 'infer',
+      writingLanguage: 'zh-CN',
+      content: '{{novel_config_summary}}\n{{chapter_content}}',
+      taskGuidance: '逐句核验原文：{{chapter_content}}',
+      variables: { chapter_content: 'chapter_content', novel_config_summary: 'novel_config_summary' },
+    })
+    try {
+      await expect(
+        new InferFinalizedBlueprintsCommand({
+          ...defaultBatchInput(),
+          chapters: [{
+            draftId: 202,
+            number: 2,
+            title: '潮汐旧档',
+            content: mediumBody,
+            wordCount: mediumBody.length,
+            contentHash: '2'.repeat(64),
+          }],
+        }).execute({ step: {}, context: createContext(), callbacks }),
+      ).rejects.toThrow(/第 2 章.*设置 → AI 模型/)
+    } finally {
+      guidanceChapterSpy.mockRestore()
+    }
+    expect(modelSpy).not.toHaveBeenCalled()
+
+    const omittedConfigEstimator = createBlueprintInferenceBudgetEstimator({
+      configSummary: '超大设定文档。'.repeat(2000),
+      savedBlueprints: [1, 2, 3].map(n => ({
+        ...blueprintItem(n, `章${n}`),
+        keyEvents: `第${n}章超长蓝图事件。`.repeat(300),
+      })),
+      templateContent: '只看正文：\n{{chapter_content}}',
+      writingLanguage: 'zh-CN',
+    })
+    expect(omittedConfigEstimator.chapterByteMultiplier).toBe(1)
+    expect(omittedConfigEstimator.extraPromptBytesForBatch(1)).toBe(0)
+    expect(omittedConfigEstimator.extraPromptBytesForBatch(4)).toBe(0)
+
+    const omittedConfigSpy = vi.spyOn(promptTemplates, 'resolvePromptTemplate').mockResolvedValueOnce({
+      key: 'infer_single_chapter_blueprint',
+      name: 'legacy-custom',
+      description: 'legacy-custom',
+      writingLanguage: 'zh-CN',
+      content: '仅根据本章正文提炼蓝图：\n{{chapter_content}}',
+      variables: { chapter_content: 'chapter_content' },
+    })
+    const omittedModelSpy = vi.fn(async (_messages, streamCallbacks: { onDone?: (text: string, usage: undefined, reason: 'stop') => void }) => {
+      const reply = modelBlueprintPayload([2])
+      streamCallbacks.onDone?.(reply, undefined, 'stop')
+      return reply
+    })
+    useFakeModelStream.setState({ generateStream: omittedModelSpy })
+    let capturedOmittedCommit: BlueprintMissingFinalizedCommitRequest | undefined
+    mockInvokeWithSession.mockImplementation(async (_session: unknown, channel: string, ...args: unknown[]) => {
+      if (channel === 'fs:check-exists') return false
+      if (channel === 'db:blueprint-commit-missing') {
+        capturedOmittedCommit = args[0] as BlueprintMissingFinalizedCommitRequest
+        return { success: true, receipt: makeCommitReceipt(capturedOmittedCommit) }
+      }
+      if (channel === 'db:blueprint-character-sync-get') {
+        return {
+          operationId: args[0] as string,
+          blueprintCommitOperationId: capturedOmittedCommit?.operationId ?? 'op',
+          blueprintCommitPayloadHash: 'b'.repeat(64),
+          status: 'completed',
+          startChapter: 2,
+          endChapter: 2,
+          characterSyncInput: [],
+          completionReceipt: { proposalBatchId: 'batch-1', stagedCandidateCount: 0 },
+          createdAt: '2026-12-24T00:00:00Z',
+          updatedAt: '2026-12-24T00:00:00Z',
+          completedAt: '2026-12-24T00:00:00Z',
+        }
+      }
+      throw new Error(`unexpected channel ${channel}`)
+    })
+    try {
+      const receipt = await new InferFinalizedBlueprintsCommand({
+        ...defaultBatchInput(),
+        novelConfigSummary: '超大设定文档。'.repeat(2000),
+        chapters: [{
+          draftId: 202,
+          number: 2,
+          title: '潮汐旧档',
+          content: '潮水退去后的简短正文。'.repeat(40),
+          wordCount: 440,
+          contentHash: '2'.repeat(64),
+        }],
+      }).execute({ step: {}, context: createContext(), callbacks })
+      expect(receipt.chapterNumbers).toEqual([2])
+      expect(omittedModelSpy).toHaveBeenCalledOnce()
+    } finally {
+      omittedConfigSpy.mockRestore()
+    }
+
+    const savedBlueprints = [15, 2, 12, 1, 9, 4, 14, 7, 11, 3, 6, 13, 5, 8, 10].map(n => ({
+      ...blueprintItem(n, `章${n}`),
+      keyEvents: `第${n}章关键事件`.repeat(n),
+    }))
+    for (const writingLanguage of ['zh-CN', 'en-US'] as const) {
+      const templateContent = '{{novel_config_summary}}\n{{chapter_content}}'
+      const taskGuidance = '复核 {{novel_config_summary}} 与 {{chapter_content}}'
+      const skillContent = '细密结构分析规则。'.repeat(50)
+      const estimator = createBlueprintInferenceBudgetEstimator({
+        configSummary: mediumConfig,
+        savedBlueprints,
+        planningSkillContent: skillContent,
+        templateContent,
+        taskGuidance,
+        systemRole: '系统角色设定',
+        writingLanguage,
+      })
+      expect(estimator.chapterByteMultiplier).toBe(2)
+
+      const configBytes = Buffer.byteLength(mediumConfig, 'utf8')
+      const skillBytes = Buffer.byteLength(skillContent, 'utf8')
+      const baseExpected = 2 * configBytes + skillBytes
+      expect(estimator.extraPromptBytesForBatch(1)).toBe(baseExpected)
+
+      const prior5Lines = [1, 2, 3, 4].map(n =>
+        writingLanguage === 'zh-CN'
+          ? `第${n}章 章${n}：${`第${n}章关键事件`.repeat(n)}`
+          : `Chapter ${n}: 章${n} — ${`第${n}章关键事件`.repeat(n)}`,
+      ).join('\n')
+      expect(estimator.extraPromptBytesForBatch(5)).toBe(
+        baseExpected + 2 * Buffer.byteLength(prior5Lines, 'utf8'),
+      )
+
+      const prior16Lines = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map(n =>
+        writingLanguage === 'zh-CN'
+          ? `第${n}章 章${n}：${`第${n}章关键事件`.repeat(n)}`
+          : `Chapter ${n}: 章${n} — ${`第${n}章关键事件`.repeat(n)}`,
+      ).join('\n')
+      const expectedAt16 = baseExpected + 2 * Buffer.byteLength(prior16Lines, 'utf8')
+      expect(estimator.extraPromptBytesForBatch(16)).toBe(expectedAt16)
+      expect(estimator.extraPromptBytesForBatch(20)).toBe(expectedAt16)
+      expect(estimator.extraPromptBytesForBatch(21)).toBe(expectedAt16)
+      expect(estimator.extraPromptBytesForBatch(12, Number.NaN)).toBe(baseExpected)
+      expect(estimator.extraPromptBytesForBatch(12, -3)).toBe(baseExpected)
+    }
+
+    const laterSavedEstimator = createBlueprintInferenceBudgetEstimator({
+      configSummary: '短设定。',
+      savedBlueprints: Array.from({ length: 10 }, (_, index) => ({
+        ...blueprintItem(11 + index, `章${11 + index}`),
+        keyEvents: `第${11 + index}章事件摘要。`.repeat(30),
+      })),
+      writingLanguage: 'zh-CN',
+    })
+    const plannedEarlierAndLater = laterSavedEstimator.forPlannedChapters([
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 21,
+    ])
+    expect(plannedEarlierAndLater(21)).toBe(laterSavedEstimator.extraPromptBytesForBatch(21, 10))
+    expect(plannedEarlierAndLater(1)).toBe(laterSavedEstimator.extraPromptBytesForBatch(1, 0))
   })
 
   it('rejects upfront when novelConfigSummary is empty instead of fabricating placeholder settings', async () => {

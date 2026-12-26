@@ -14,6 +14,7 @@ import { globalEventBus } from '../../../../shared/event-bus'
 import { translate } from '../../../../i18n/core'
 import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
 import { disposeProjectService, initProjectService } from '../../../../services/project-service'
+import { skillRegistry } from '../../../../services/agent/skill-registry'
 import type { ChapterBlueprint } from '../../../../services/workflows/directory-workflow'
 import { editorSaveHandler, useEditorStore } from '../../../../stores/editor-store'
 import { EMPTY_CARD, useCharacterStore } from '../../../../stores/character-store'
@@ -2638,5 +2639,244 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
     } finally {
       useLocaleStore.setState({ interfaceLocale: 'zh-CN', locale: 'zh-CN' })
     }
+  })
+
+  it('反推确认弹窗计算预计批次数时计入作品设定与前序蓝图等非正文提示词开销', async () => {
+    useLLMStore.setState({
+      models: [{
+        id: 'plan-16k',
+        name: '规划 16K',
+        provider: 'openai',
+        protocol: 'openai',
+        modelName: 'plan-16k',
+        apiKey: 'k',
+        baseUrl: 'https://api.openai.com/v1',
+        temperature: 0.3,
+        maxTokens: 4096,
+        purposes: ['generation'],
+        capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+        capabilitySources: { contextWindowTokens: 'manual' },
+      }],
+      defaultModelId: 'plan-16k',
+      stageModelIds: { planning: 'plan-16k' },
+    })
+
+    projectCore = { premise: '详尽世界观与人物设定。'.repeat(650) }
+    stored = [blueprint(1, '旧港')]
+    nextChapter = 5
+    const chapterBytes = new TextEncoder().encode('海雾漫过石堤。'.repeat(400)).byteLength
+    finalizedWithoutBlueprint = [2, 3, 4].map(chapterNumber => ({
+      draftId: 800 + chapterNumber,
+      chapterNumber,
+      title: `第${chapterNumber}章`,
+      wordCount: 2800,
+      contentBytes: chapterBytes,
+      contentHash: String(chapterNumber).repeat(64),
+    }))
+    await renderPage()
+
+    await act(async () => page.getByRole('button', { name: '更多蓝图操作' }).click())
+    await act(async () => page.getByRole('menuitem', { name: '为缺蓝图的定稿章反推蓝图…' }).click())
+
+    const dialog = page.getByRole('dialog', { name: '为缺蓝图的定稿章反推蓝图' })
+    await expect.element(dialog).toBeVisible()
+    await expect.element(dialog).toHaveTextContent('预计分 3 批请求')
+  })
+
+  it('反推确认弹窗不把后序第 50-59 章的超长蓝图计入第 1 章预算', async () => {
+    useLLMStore.setState({
+      models: [{
+        id: 'plan-16k',
+        name: '规划 16K',
+        provider: 'openai',
+        protocol: 'openai',
+        modelName: 'plan-16k',
+        apiKey: 'k',
+        baseUrl: 'https://api.openai.com/v1',
+        temperature: 0.3,
+        maxTokens: 4096,
+        purposes: ['generation'],
+        capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+        capabilitySources: { contextWindowTokens: 'manual' },
+      }],
+      defaultModelId: 'plan-16k',
+      stageModelIds: { planning: 'plan-16k' },
+    })
+
+    projectCore = { premise: '雾港钟楼的秘密。' }
+    stored = Array.from({ length: 10 }, (_, index) => ({
+      ...blueprint(50 + index, `后章${50 + index}`),
+      keyEvents: `第${50 + index}章超长后序蓝图摘要。`.repeat(150),
+    }))
+    nextChapter = 60
+    const chapter1Bytes = new TextEncoder().encode('第一章正文内容。'.repeat(600)).byteLength
+    finalizedWithoutBlueprint = [{
+      draftId: 801,
+      chapterNumber: 1,
+      title: '第一章',
+      wordCount: 4800,
+      contentBytes: chapter1Bytes,
+      contentHash: '1'.repeat(64),
+    }]
+    await renderPage()
+
+    await act(async () => page.getByRole('button', { name: '更多蓝图操作' }).click())
+    await act(async () => page.getByRole('menuitem', { name: '为缺蓝图的定稿章反推蓝图…' }).click())
+
+    const dialog = page.getByRole('dialog', { name: '为缺蓝图的定稿章反推蓝图' })
+    await expect.element(dialog).toBeVisible()
+    await expect.element(dialog).toHaveTextContent('预计分 1 批请求')
+    await expect.element(dialog.getByRole('button', { name: '开始反推' })).toBeEnabled()
+  })
+
+  it('切换作品后重新加载规划 Skill 并刷新反推弹窗的预计批次数', async () => {
+    useLLMStore.setState({
+      models: [{
+        id: 'plan-16k',
+        name: '规划 16K',
+        provider: 'openai',
+        protocol: 'openai',
+        modelName: 'plan-16k',
+        apiKey: 'k',
+        baseUrl: 'https://api.openai.com/v1',
+        temperature: 0.3,
+        maxTokens: 4096,
+        purposes: ['generation'],
+        capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+        capabilitySources: { contextWindowTokens: 'manual' },
+      }],
+      defaultModelId: 'plan-16k',
+      stageModelIds: { planning: 'plan-16k' },
+    })
+
+    const projectBPath = 'C:\\novels\\stage-blueprint-b'
+    const sessionB = { projectId: 'stage-blueprint-b', leaseId: 'stage-blueprint-b-lease', projectPath: projectBPath }
+    const longSkillMarkdown = [
+      '---',
+      'name: dense-plan',
+      'description: dense planning rules',
+      'kind: writing',
+      'stages: [planning]',
+      'language: zh-CN',
+      '---',
+      '细密结构分析规则。'.repeat(1200),
+    ].join('\n')
+
+    const fallback = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'fs:check-exists') {
+        return typeof args[0] === 'string' && args[0].includes('stage-blueprint-b') && args[0].endsWith('writing-skills.json')
+      }
+      if (channel === 'fs:read-file') {
+        return { success: true, content: JSON.stringify({ version: 1, bindings: { planning: 'project:dense-plan' } }) }
+      }
+      if (channel === 'skills:list-user') return []
+      if (channel === 'skills:list-project') {
+        const current = useProjectStore.getState().currentProject
+        if (current?.id === sessionB.projectId) {
+          return [{
+            name: 'dense-plan',
+            baseDir: `${projectBPath}/.ai-novel/skills/dense-plan`,
+            filePath: `${projectBPath}/.ai-novel/skills/dense-plan/SKILL.md`,
+            content: longSkillMarkdown,
+          }]
+        }
+        return []
+      }
+      return fallback(channel, ...args)
+    })
+
+    await skillRegistry.loadAll()
+    expect(skillRegistry.listAll().length).toBeGreaterThan(0)
+
+    projectCore = { premise: '短设定。' }
+    stored = [blueprint(1, '旧港')]
+    nextChapter = 5
+    const chapterBytes = new TextEncoder().encode('海雾漫过石堤。'.repeat(400)).byteLength
+    finalizedWithoutBlueprint = [2, 3, 4].map(chapterNumber => ({
+      draftId: 900 + chapterNumber,
+      chapterNumber,
+      title: `第${chapterNumber}章`,
+      wordCount: 2800,
+      contentBytes: chapterBytes,
+      contentHash: String(chapterNumber).repeat(64),
+    }))
+
+    useProjectStore.setState({
+      currentProject: {
+        ...project(),
+        id: sessionB.projectId,
+        sessionLease: sessionB.leaseId,
+        path: projectBPath,
+        name: '作品B',
+      },
+    })
+    setActiveProjectSessionContext(sessionB)
+    await act(async () => root?.render(<div className="paper-ink"><StageBlueprint projectKey={projectBPath} /></div>))
+    await expect.element(page.getByRole('complementary', { name: '章节规划' })).toBeVisible()
+
+    await act(async () => page.getByRole('button', { name: '更多蓝图操作' }).click())
+    await act(async () => page.getByRole('menuitem', { name: '为缺蓝图的定稿章反推蓝图…' }).click())
+
+    const dialog = page.getByRole('dialog', { name: '为缺蓝图的定稿章反推蓝图' })
+    await expect.element(dialog).toBeVisible()
+    await expect.element(dialog).toHaveTextContent('预计分 3 批请求')
+  })
+
+  it('反推确认弹窗在 10 章滚动前缀会被前序缺章顶掉旧蓝图时不误判后章超限', async () => {
+    useLLMStore.setState({
+      models: [{
+        id: 'plan-16k',
+        name: '规划 16K',
+        provider: 'openai',
+        protocol: 'openai',
+        modelName: 'plan-16k',
+        apiKey: 'k',
+        baseUrl: 'https://api.openai.com/v1',
+        temperature: 0.3,
+        maxTokens: 4096,
+        purposes: ['generation'],
+        capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+        capabilitySources: { contextWindowTokens: 'manual' },
+      }],
+      defaultModelId: 'plan-16k',
+      stageModelIds: { planning: 'plan-16k' },
+    })
+
+    projectCore = { premise: '雾港钟楼的秘密。' }
+    stored = [
+      { ...blueprint(1, '第一章'), keyEvents: '第一章极长前序蓝图摘要。'.repeat(650) },
+      ...Array.from({ length: 9 }, (_, index) => blueprint(2 + index, `第${2 + index}章`)),
+    ]
+    nextChapter = 13
+    const ch11Bytes = new TextEncoder().encode('第十一章短正文。'.repeat(120)).byteLength
+    const ch12Bytes = new TextEncoder().encode('第十二章较长正文内容。'.repeat(750)).byteLength
+    finalizedWithoutBlueprint = [
+      {
+        draftId: 911,
+        chapterNumber: 11,
+        title: '第十一章',
+        wordCount: 960,
+        contentBytes: ch11Bytes,
+        contentHash: '1'.repeat(64),
+      },
+      {
+        draftId: 912,
+        chapterNumber: 12,
+        title: '第十二章',
+        wordCount: 7500,
+        contentBytes: ch12Bytes,
+        contentHash: '2'.repeat(64),
+      },
+    ]
+    await renderPage()
+
+    await act(async () => page.getByRole('button', { name: '更多蓝图操作' }).click())
+    await act(async () => page.getByRole('menuitem', { name: '为缺蓝图的定稿章反推蓝图…' }).click())
+
+    const dialog = page.getByRole('dialog', { name: '为缺蓝图的定稿章反推蓝图' })
+    await expect.element(dialog).toBeVisible()
+    await expect.element(dialog).toHaveTextContent('预计分 2 批请求')
+    await expect.element(dialog.getByRole('button', { name: '开始反推' })).toBeEnabled()
   })
 })

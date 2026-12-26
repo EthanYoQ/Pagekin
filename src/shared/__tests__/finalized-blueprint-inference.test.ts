@@ -49,6 +49,73 @@ describe('blueprint inference batching & finalized chapter domain rules', () => 
     expect(plan.oversizedChapters.map(item => item.chapterNumber)).toEqual([2])
   })
 
+  it('shrinks batches and flags oversized chapters when extraPromptBytes consumes context budget', () => {
+    const chapters = [1, 2, 3].map(chapterNumber => ({
+      chapterNumber,
+      contentBytes: utf8ByteLength('雾港潮汐'.repeat(700)),
+    }))
+    const baseline = planBlueprintInferenceBatches(chapters, { contextWindowTokens: 16_384 })
+    expect(baseline.batches.map(batch => batch.length)).toEqual([3])
+    expect(baseline.oversizedChapters).toEqual([])
+
+    const tightened = planBlueprintInferenceBatches(chapters, {
+      contextWindowTokens: 16_384,
+      extraPromptBytes: 18_000,
+    })
+    expect(tightened.batches.map(batch => batch.length)).toEqual([1, 1, 1])
+    expect(tightened.oversizedChapters).toEqual([])
+
+    const oversized = planBlueprintInferenceBatches(chapters, {
+      contextWindowTokens: 16_384,
+      extraPromptBytes: 30_000,
+    })
+    expect(oversized.oversizedChapters.map(item => item.chapterNumber)).toEqual([1, 2, 3])
+    expect(oversized.maxSingleChapterInputTokens).toBeLessThan(baseline.maxSingleChapterInputTokens)
+
+    for (const ignored of [0, -100, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(planBlueprintInferenceBatches(chapters, {
+        contextWindowTokens: 16_384,
+        extraPromptBytes: ignored,
+      })).toEqual(baseline)
+    }
+  })
+
+  it('evaluates extraPromptBytesForBatch per chapter/batch so later overhead does not penalize earlier chapters', () => {
+    const chapters = [
+      { chapterNumber: 1, contentBytes: utf8ByteLength('雾港潮汐'.repeat(1500)) },
+      { chapterNumber: 50, contentBytes: utf8ByteLength('雾港潮汐'.repeat(1500)) },
+    ]
+    const plan = planBlueprintInferenceBatches(chapters, {
+      contextWindowTokens: 16_384,
+      extraPromptBytesForBatch: firstChapterNumber => (firstChapterNumber >= 50 ? 28_000 : 0),
+    })
+    expect(plan.oversizedChapters.map(item => item.chapterNumber)).toEqual([50])
+    expect(plan.batches.map(batch => batch.map(item => item.chapterNumber))).toEqual([[1], [50]])
+  })
+
+  it('scales chapter byte weight when chapterByteMultiplier > 1 and ignores non-positive/non-finite multipliers', () => {
+    const chapters = [1, 2].map(chapterNumber => ({
+      chapterNumber,
+      contentBytes: utf8ByteLength('雾港潮汐'.repeat(1600)),
+    }))
+    const baseline = planBlueprintInferenceBatches(chapters, { contextWindowTokens: 16_384 })
+    expect(baseline.oversizedChapters).toEqual([])
+    expect(baseline.batches.map(batch => batch.length)).toEqual([1, 1])
+
+    const doubled = planBlueprintInferenceBatches(chapters, {
+      contextWindowTokens: 16_384,
+      chapterByteMultiplier: 2,
+    })
+    expect(doubled.oversizedChapters.map(item => item.chapterNumber)).toEqual([1, 2])
+
+    for (const ignored of [0, -2, 1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(planBlueprintInferenceBatches(chapters, {
+        contextWindowTokens: 16_384,
+        chapterByteMultiplier: ignored,
+      })).toEqual(baseline)
+    }
+  })
+
   it('deduplicates multiple historical finalized drafts per chapter keeping only the latest (version, id)', () => {
     expect(latestFinalizedDraftPerChapter([])).toEqual([])
     const latest = latestFinalizedDraftPerChapter([

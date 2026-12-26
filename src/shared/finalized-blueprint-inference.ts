@@ -53,11 +53,22 @@ function normalizeContextWindowTokens(contextWindowTokens: number | null | undef
     : DEFAULT_CONTEXT_WINDOW_TOKENS
 }
 
+function normalizeExtraOverheadTokens(extraPromptBytes: number | undefined): number {
+  return typeof extraPromptBytes === 'number'
+    && Number.isFinite(extraPromptBytes)
+    && extraPromptBytes > 0
+    ? estimateBlueprintChapterTokens(Math.ceil(extraPromptBytes))
+    : 0
+}
+
 export function planBlueprintInferenceBatches<T extends BlueprintInferenceBatchItem>(
   chapters: readonly T[],
   options?: {
     contextWindowTokens?: number | null
     maxBatchSize?: number
+    extraPromptBytes?: number
+    extraPromptBytesForBatch?: (firstChapterNumber: number) => number
+    chapterByteMultiplier?: number
   },
 ): BlueprintInferenceBatchPlan<T> {
   const contextWindowTokens = normalizeContextWindowTokens(options?.contextWindowTokens)
@@ -66,18 +77,35 @@ export function planBlueprintInferenceBatches<T extends BlueprintInferenceBatchI
     && options.maxBatchSize >= 1
     ? options.maxBatchSize
     : FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE
-  const maxSingleChapterInputTokens = Math.max(
-    0,
-    contextWindowTokens
-      - BLUEPRINT_INFERENCE_PROMPT_OVERHEAD_TOKENS
-      - BLUEPRINT_INFERENCE_OUTPUT_TOKENS_PER_CHAPTER,
-  )
+  const chapterByteMultiplier = typeof options?.chapterByteMultiplier === 'number'
+    && Number.isFinite(options.chapterByteMultiplier)
+    && options.chapterByteMultiplier > 1
+    ? options.chapterByteMultiplier
+    : 1
+  const extraPromptBytesForBatch = options?.extraPromptBytesForBatch
+  const promptOverheadTokensFor = (firstChapterNumber: number): number => {
+    const extraBytes = extraPromptBytesForBatch
+      ? extraPromptBytesForBatch(firstChapterNumber)
+      : options?.extraPromptBytes
+    return BLUEPRINT_INFERENCE_PROMPT_OVERHEAD_TOKENS + normalizeExtraOverheadTokens(extraBytes)
+  }
+  const maxSingleInputTokensFor = (promptOverheadTokens: number): number =>
+    Math.max(
+      0,
+      contextWindowTokens
+        - promptOverheadTokens
+        - BLUEPRINT_INFERENCE_OUTPUT_TOKENS_PER_CHAPTER,
+    )
 
   const sorted = [...chapters].sort((left, right) => left.chapterNumber - right.chapterNumber)
   const batches: T[][] = []
   const oversizedChapters: T[] = []
   let current: T[] = []
   let currentInputTokens = 0
+  let maxSingleChapterInputTokens = extraPromptBytesForBatch
+    ? maxSingleInputTokensFor(BLUEPRINT_INFERENCE_PROMPT_OVERHEAD_TOKENS + normalizeExtraOverheadTokens(options?.extraPromptBytes))
+    : maxSingleInputTokensFor(promptOverheadTokensFor(0))
+  let hasObservedChapter = false
 
   const flush = () => {
     if (current.length > 0) {
@@ -88,12 +116,22 @@ export function planBlueprintInferenceBatches<T extends BlueprintInferenceBatchI
   }
 
   for (const chapter of sorted) {
-    const chapterTokens = estimateBlueprintChapterTokens(chapter.contentBytes)
+    const chapterTokens = estimateBlueprintChapterTokens(
+      Math.ceil(chapter.contentBytes * chapterByteMultiplier),
+    )
+    const chapterOverheadTokens = promptOverheadTokensFor(chapter.chapterNumber)
+    const chapterMaxSingleInputTokens = maxSingleInputTokensFor(chapterOverheadTokens)
+    if (extraPromptBytesForBatch) {
+      maxSingleChapterInputTokens = hasObservedChapter
+        ? Math.min(maxSingleChapterInputTokens, chapterMaxSingleInputTokens)
+        : chapterMaxSingleInputTokens
+      hasObservedChapter = true
+    }
     const previous = current.at(-1)
     if (previous && chapter.chapterNumber !== previous.chapterNumber + 1) {
       flush()
     }
-    if (chapterTokens > maxSingleChapterInputTokens) {
+    if (chapterTokens > chapterMaxSingleInputTokens) {
       flush()
       oversizedChapters.push(chapter)
       batches.push([chapter])
@@ -102,8 +140,11 @@ export function planBlueprintInferenceBatches<T extends BlueprintInferenceBatchI
     if (current.length >= maxBatchSize) {
       flush()
     }
+    const batchOverheadTokens = current.length > 0
+      ? promptOverheadTokensFor(current[0]!.chapterNumber)
+      : chapterOverheadTokens
     const nextCount = current.length + 1
-    const nextTotalTokens = BLUEPRINT_INFERENCE_PROMPT_OVERHEAD_TOKENS
+    const nextTotalTokens = batchOverheadTokens
       + nextCount * BLUEPRINT_INFERENCE_OUTPUT_TOKENS_PER_CHAPTER
       + currentInputTokens
       + chapterTokens

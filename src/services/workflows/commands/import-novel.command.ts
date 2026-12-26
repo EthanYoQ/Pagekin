@@ -808,6 +808,7 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       contract,
       session: planningSession,
       writingLanguage,
+      allowPostDispatchContextLengthSplit: false,
       onAttempt: receipt => this.reportGenerationPromptBudget(callbacks, receipt),
     }).execute({
       items: orderedChapters,

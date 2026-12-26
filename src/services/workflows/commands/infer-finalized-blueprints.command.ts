@@ -27,9 +27,13 @@ import { authorChapterTitle } from '../../chapter-retitle-rules'
 import { ipc } from '../../ipc-client'
 import { resolveOperationContextWindowTokens } from '../../model-routing'
 import { promptChapterHeading } from '../../prompt-language'
-import { resolvePromptTemplate } from '../../prompt-templates'
+import { resolvePromptTemplate, type PromptTemplate } from '../../prompt-templates'
 import { specificWriteFailure } from '../../specific-write-failure'
-import { buildBlueprintInferenceTask } from '../blueprint-inference-task'
+import {
+  buildBlueprintInferenceTask,
+  createBlueprintInferenceBudgetEstimator,
+  type BlueprintInferenceBudgetEstimator,
+} from '../blueprint-inference-task'
 import { retryDirectoryCharacterSync } from '../directory-character-sync-recovery'
 import type { ChapterBlueprint } from '../directory-workflow'
 import { createStructuredBatchExecutor, type StructuredBatchContract } from '../structured-batch-executor'
@@ -120,6 +124,7 @@ function planContiguousFinalizedSubBatches(
   orderedChapters: readonly FinalizedChapterForBlueprintInference[],
   generationModelId: string | undefined,
   interfaceLocale: CommandExecuteParams['context']['interfaceLocale'],
+  estimator: BlueprintInferenceBudgetEstimator,
 ): FinalizedChapterForBlueprintInference[][] {
   const planned = planBlueprintInferenceBatches(
     orderedChapters.map(chapter => ({
@@ -133,6 +138,10 @@ function planContiguousFinalizedSubBatches(
         generationModelId,
       ),
       maxBatchSize: InferFinalizedBlueprintsCommand.MAX_ITEMS_PER_BATCH,
+      extraPromptBytesForBatch: estimator.forPlannedChapters(
+        orderedChapters.map(chapter => chapter.number),
+      ),
+      chapterByteMultiplier: estimator.chapterByteMultiplier,
     },
   )
   if (planned.oversizedChapters.length > 0) {
@@ -180,35 +189,8 @@ export class InferFinalizedBlueprintsCommand extends BaseWorkflowCommand<Bluepri
       throw authorError(context.interfaceLocale, { note: RANGE_INVALID_NOTE })
     }
 
-    const plannedBatches = planContiguousFinalizedSubBatches(
-      orderedChapters,
-      context.generationModelId,
-      context.interfaceLocale,
-    )
-
-    return this.executeWithGenerationRuntime(
-      params,
-      () => this.executeWithinGeneration(params, orderedChapters, plannedBatches, configSummary),
-      {
-        operation: 'infer-finalized-blueprints',
-        promptKeys: ['infer_single_chapter_blueprint'],
-        skillStages: ['planning'],
-        output: 'structured-data',
-        selectedFinalizedDraftIds: orderedChapters.map(chapter => chapter.draftId),
-        retryNonce: `batch:${startChapter}-${endChapter}`,
-      },
-    )
-  }
-
-  private async executeWithinGeneration(
-    { context, callbacks }: CommandExecuteParams,
-    orderedChapters: readonly FinalizedChapterForBlueprintInference[],
-    plannedBatches: readonly (readonly FinalizedChapterForBlueprintInference[])[],
-    configSummary: string,
-  ): Promise<BlueprintRangeCommitReceipt> {
     const projectSession = requireWorkflowProjectSession(context)
     const writingLanguage = workflowWritingLanguage(context)
-    const text = (zhCNText: string, enUSText: string) => workflowUiText(context, zhCNText, enUSText)
     const project = useProjectStore.getState().currentProject
     if (
       !project
@@ -226,9 +208,71 @@ export class InferFinalizedBlueprintsCommand extends BaseWorkflowCommand<Bluepri
       throw authorError(context.interfaceLocale, { note: TEMPLATE_MISSING_NOTE })
     }
 
+    planContiguousFinalizedSubBatches(
+      orderedChapters,
+      context.generationModelId,
+      context.interfaceLocale,
+      createBlueprintInferenceBudgetEstimator({
+        configSummary,
+        savedBlueprints: this.batchInput?.existingBlueprints,
+        planningSkillContent: context.writingSkills?.planning?.content,
+        templateContent: template.content,
+        taskGuidance: template.taskGuidance,
+        systemRole: template.systemRole,
+        writingLanguage,
+      }),
+    )
+
+    return this.executeWithGenerationRuntime(
+      params,
+      () => this.executeWithinGeneration(params, orderedChapters, configSummary, template),
+      {
+        operation: 'infer-finalized-blueprints',
+        promptKeys: ['infer_single_chapter_blueprint'],
+        skillStages: ['planning'],
+        output: 'structured-data',
+        selectedFinalizedDraftIds: orderedChapters.map(chapter => chapter.draftId),
+        retryNonce: `batch:${startChapter}-${endChapter}`,
+      },
+    )
+  }
+
+  private async executeWithinGeneration(
+    { context, callbacks }: CommandExecuteParams,
+    orderedChapters: readonly FinalizedChapterForBlueprintInference[],
+    configSummary: string,
+    template: PromptTemplate,
+  ): Promise<BlueprintRangeCommitReceipt> {
+    const projectSession = requireWorkflowProjectSession(context)
+    const writingLanguage = workflowWritingLanguage(context)
+    const text = (zhCNText: string, enUSText: string) => workflowUiText(context, zhCNText, enUSText)
+    const project = useProjectStore.getState().currentProject
+    if (
+      !project
+      || !sameProjectSessionContext(projectSession, projectSessionContextFromProject(project))
+    ) {
+      throw authorError(context.interfaceLocale, { note: PROJECT_CHANGED_NOTE })
+    }
+
     const startChapter = orderedChapters[0]!.number
     const endChapter = orderedChapters.at(-1)!.number
-    const priorBlueprints = this.batchInput?.existingBlueprints ?? []
+    const priorBlueprints = [...(this.batchInput?.existingBlueprints ?? [])].sort(
+      (left, right) => left.chapterNumber - right.chapterNumber,
+    )
+    const plannedBatches = planContiguousFinalizedSubBatches(
+      orderedChapters,
+      context.generationModelId,
+      context.interfaceLocale,
+      createBlueprintInferenceBudgetEstimator({
+        configSummary,
+        savedBlueprints: priorBlueprints,
+        planningSkillContent: context.writingSkills?.planning?.content,
+        templateContent: template.content,
+        taskGuidance: template.taskGuidance,
+        systemRole: template.systemRole,
+        writingLanguage,
+      }),
+    )
     const titlesRepeat = this.batchInput?.finalizedBlueprintTitlesRepeat === true
     const promptTitle = (chapter: FinalizedChapterForBlueprintInference): string =>
       authorChapterTitle(chapter, titlesRepeat) ? chapter.title : ''
@@ -247,7 +291,10 @@ export class InferFinalizedBlueprintsCommand extends BaseWorkflowCommand<Bluepri
           template,
           writingLanguage,
           items,
-          previous: [...priorBlueprints, ...validatedPrefix],
+          previous: [
+            ...priorBlueprints.filter(blueprint => blueprint.chapterNumber < items[0]!.number),
+            ...validatedPrefix,
+          ],
           configSummary,
           chapterHeading: chapter =>
             promptChapterHeading(writingLanguage, chapter.number, promptTitle(chapter)),

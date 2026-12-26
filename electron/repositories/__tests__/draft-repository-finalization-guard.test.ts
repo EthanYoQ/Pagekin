@@ -164,6 +164,127 @@ describe('DraftRepository finalized immutability guard', () => {
     expect(DraftRepository.listFinalizedWithoutBlueprint()).toEqual([])
   })
 
+  it('streams chapter bodies one by one and batches reopen checks across many multi-version chapters', () => {
+    const insertContent = db.prepare('INSERT INTO contents (id, body) VALUES (?, ?)')
+    const insertDraft = db.prepare(`
+      INSERT INTO drafts_all (id, chapter_number, version, status, content_id, word_count, source_dependencies)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `)
+    const insertOutbox = db.prepare(`
+      INSERT INTO finalization_outbox_all (finalization_id, draft_id, chapter_number, chapter_title, content_hash, content_snapshot)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `)
+
+    db.prepare('INSERT INTO blueprints (chapter_number) VALUES (1)').run()
+
+    let nextId = 10
+    const expected: Array<{
+      draftId: number
+      chapterNumber: number
+      title: string
+      wordCount: number
+      contentBytes: number
+      contentHash: string
+    }> = []
+
+    for (let chapter = 2; chapter <= 21; chapter += 1) {
+      const oldBody = `第${chapter}章旧版定稿`.repeat(10)
+      const oldId = nextId++
+      insertContent.run(oldId, oldBody)
+      insertDraft.run(oldId, chapter, 1, 'finalized', oldId, oldBody.length, '[]')
+      insertOutbox.run(`fin-${oldId}`, oldId, chapter, `旧名${chapter}`, createHash('sha256').update(oldBody, 'utf8').digest('hex'), oldBody)
+
+      const latestBody = `第${chapter}章最新定稿正文`.repeat(10)
+      const latestHash = createHash('sha256').update(latestBody, 'utf8').digest('hex')
+      const latestId = nextId++
+      insertContent.run(latestId, latestBody)
+      insertDraft.run(latestId, chapter, 2, 'finalized', latestId, latestBody.length, '[]')
+      insertOutbox.run(`fin-${latestId}`, latestId, chapter, `新名${chapter}`, latestHash, latestBody)
+
+      if (chapter === 5 || chapter === 12) {
+        db.prepare('INSERT INTO blueprints (chapter_number) VALUES (?)').run(chapter)
+        continue
+      }
+
+      if (chapter === 7 || chapter === 15) {
+        const reopenId = nextId++
+        insertContent.run(reopenId, `第${chapter}章重开草稿`)
+        insertDraft.run(reopenId, chapter, 3, 'revised', reopenId, 12, JSON.stringify([{
+          draftId: latestId,
+          contentHash: latestHash,
+          kind: 'finalized',
+          chapterNumber: chapter,
+          finalizationId: `fin-${latestId}`,
+        }]))
+        continue
+      }
+
+      if (chapter === 9) {
+        const staleReopenId = nextId++
+        insertContent.run(staleReopenId, '第9章过期重开草稿')
+        insertDraft.run(staleReopenId, chapter, 3, 'revised', staleReopenId, 12, JSON.stringify([{
+          draftId: oldId,
+          contentHash: createHash('sha256').update(oldBody, 'utf8').digest('hex'),
+          kind: 'finalized',
+          chapterNumber: chapter,
+          finalizationId: `fin-${oldId}`,
+        }]))
+      }
+
+      expected.push({
+        draftId: latestId,
+        chapterNumber: chapter,
+        title: `新名${chapter}`,
+        wordCount: latestBody.length,
+        contentBytes: Buffer.byteLength(latestBody, 'utf8'),
+        contentHash: latestHash,
+      })
+    }
+
+    const executedSql: string[] = []
+    let bodyReads = 0
+    let dependencyBodyAllCalls = 0
+    let dependencyBodyIterateCalls = 0
+    const originalPrepare = db.prepare.bind(db)
+    const prepareSpy = vi.spyOn(db, 'prepare').mockImplementation(((sql: string) => {
+      executedSql.push(sql)
+      const stmt = originalPrepare(sql)
+      if (/^\s*SELECT\s+body\s+FROM\s+contents\s+WHERE\s+id\s*=\s*\?\s*$/iu.test(sql)) {
+        const originalGet = stmt.get.bind(stmt)
+        stmt.get = ((...args: unknown[]) => {
+          bodyReads += 1
+          return originalGet(...args)
+        }) as typeof stmt.get
+      } else if (/\bcontents\.body\b/iu.test(sql)) {
+        const originalAll = stmt.all.bind(stmt)
+        stmt.all = ((...args: unknown[]) => {
+          dependencyBodyAllCalls += 1
+          return originalAll(...args)
+        }) as typeof stmt.all
+        const originalIterate = stmt.iterate.bind(stmt)
+        stmt.iterate = ((...args: unknown[]) => {
+          dependencyBodyIterateCalls += 1
+          return originalIterate(...args)
+        }) as typeof stmt.iterate
+      }
+      return stmt
+    }) as typeof db.prepare)
+
+    try {
+      const actual = DraftRepository.listFinalizedWithoutBlueprint()
+      expect(actual).toEqual(expected)
+      expect(actual).toHaveLength(16)
+      expect(executedSql[0]).not.toMatch(/contents\.body/iu)
+      expect(executedSql.filter(sql => /WHERE\s+chapter_number\s*=\s*\?/iu.test(sql))).toHaveLength(0)
+      expect(executedSql.filter(sql => /WHERE\s+chapter_number\s+IN\s*\(/iu.test(sql))).toHaveLength(1)
+      expect(dependencyBodyAllCalls).toBe(0)
+      expect(dependencyBodyIterateCalls).toBeGreaterThanOrEqual(1)
+      expect(bodyReads).toBe(expected.length)
+    } finally {
+      prepareSpy.mockRestore()
+    }
+  })
+
   it('does not allow a generic content update to silently mutate finalized database fact', () => {
     expect(() => DraftRepository.updateContent(1, '后续编辑正文', 6))
       .toThrow('DRAFT_FINALIZED_READ_ONLY')

@@ -55,6 +55,52 @@ const TERMINAL_FAILURE_REASONS: Readonly<Record<TerminalProviderFailureCode, Str
   GENERATION_PROVIDER_AUTH_FAILED: 'authentication',
 }
 
+const PRE_DISPATCH_PROMPT_BUDGET_ERROR_CODES: ReadonlySet<string> = new Set([
+  'PROMPT_BUDGET_EXHAUSTED',
+])
+
+const POST_DISPATCH_CONTEXT_LENGTH_ERROR_CODES: ReadonlySet<string> = new Set([
+  'GENERATION_CONTEXT_LENGTH_EXCEEDED',
+  'LLM_CONTEXT_LENGTH_EXCEEDED',
+])
+
+function isPreDispatchPromptBudgetError(error: unknown): boolean {
+  if (error instanceof PromptBudgetExceededError) return true
+  if (error instanceof GenerationHarnessError) {
+    return error.code === 'PROMPT_BUDGET_EXHAUSTED'
+  }
+  const code = errorCodeOf(error)
+  return code !== undefined && PRE_DISPATCH_PROMPT_BUDGET_ERROR_CODES.has(code)
+}
+
+function isPostDispatchContextLengthError(error: unknown): boolean {
+  if (error instanceof TerminalProviderFailureError) {
+    return error.code === 'GENERATION_CONTEXT_LENGTH_EXCEEDED'
+  }
+  if (error instanceof GenerationAttemptError) {
+    return error.receipt.failureCode === 'GENERATION_CONTEXT_LENGTH_EXCEEDED'
+  }
+  const code = errorCodeOf(error)
+  return code !== undefined && POST_DISPATCH_CONTEXT_LENGTH_ERROR_CODES.has(code)
+}
+
+function resolveBudgetSplitPoint(
+  error: unknown,
+  itemCount: number,
+  allowPostDispatchContextLengthSplit: boolean,
+): number | null {
+  if (itemCount <= 1) return null
+  if (
+    isPreDispatchPromptBudgetError(error)
+    || (allowPostDispatchContextLengthSplit && isPostDispatchContextLengthError(error))
+  ) {
+    return Math.floor(itemCount / 2)
+  }
+  const match = error instanceof Error ? /TASK_BUDGET_SCOPE_SPLIT_REQUIRED:(\d+)(?:\b|$)/u.exec(error.message) : null
+  const selected = match ? Number(match[1]) : 0
+  return Number.isSafeInteger(selected) && selected > 0 && selected < itemCount ? selected : null
+}
+
 export interface StructuredBatchLimits {
   maxBatchItems: number
   maxCompactSingleFallbacks?: number
@@ -133,9 +179,11 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
   contract: StructuredBatchContract<TInput, TOutput>
   session: Pick<GenerationSession, 'complete'>
   writingLanguage: WritingLanguage
+  allowPostDispatchContextLengthSplit?: boolean
   onAttempt?: (receipt: GenerationAttemptReceipt) => void
 }): StructuredBatchExecutor<TInput, TOutput> {
   const { contract, session, writingLanguage } = dependencies
+  const allowPostDispatchContextLengthSplit = dependencies.allowPostDispatchContextLengthSplit ?? true
 
   class ExecutionFailure extends Error {
     constructor(readonly failure: StructuredBatchFailure) {
@@ -169,6 +217,32 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
         receipt.calls = attemptReceipts.length
         receipt.requestedTokens += attempt.budget.requestedOutputTokens
         dependencies.onAttempt?.(attempt)
+      }
+      const splitBatch = async (
+        items: readonly TInput[],
+        splitAt: number,
+      ): Promise<void> => {
+        receipt.splitCount += 1
+        await executeBatch(items.slice(0, splitAt))
+        await executeBatch(items.slice(splitAt))
+      }
+      const trySplitOnBudgetError = async (
+        error: unknown,
+        items: readonly TInput[],
+        resetRepair: boolean,
+      ): Promise<boolean> => {
+        const splitAt = resolveBudgetSplitPoint(
+          error,
+          items.length,
+          allowPostDispatchContextLengthSplit,
+        )
+        if (splitAt === null) return false
+        if (error instanceof TerminalProviderFailureError || error instanceof GenerationAttemptError) {
+          recordAttempt(error.receipt)
+        }
+        if (resetRepair) repairUsed = false
+        await splitBatch(items, splitAt)
+        return true
       }
 
       if (!Number.isInteger(input.limits.maxBatchItems) || input.limits.maxBatchItems < 1) {
@@ -250,14 +324,7 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
         try {
           outcome = await session.complete(task, { signal: input.signal })
         } catch (error) {
-          const match = error instanceof Error ? /TASK_BUDGET_SCOPE_SPLIT_REQUIRED:(\d+)(?:\b|$)/u.exec(error.message) : null
-          const selected = match ? Number(match[1]) : 0
-          if (Number.isSafeInteger(selected) && selected > 0 && selected < items.length) {
-            receipt.splitCount += 1
-            await executeBatch(items.slice(0, selected))
-            await executeBatch(items.slice(selected))
-            return
-          }
+          if (await trySplitOnBudgetError(error, items, false)) return
           throw error
         }
         recordAttempt(outcome.receipt)
@@ -351,15 +418,7 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
                 { signal: input.signal },
               )
             } catch (error) {
-              const split = error instanceof Error ? /TASK_BUDGET_SCOPE_SPLIT_REQUIRED:(\d+)(?:\b|$)/u.exec(error.message) : null
-              const selected = split ? Number(split[1]) : 0
-              if (Number.isSafeInteger(selected) && selected > 0 && selected < items.length) {
-                repairUsed = false
-                receipt.splitCount += 1
-                await executeBatch(items.slice(0, selected))
-                await executeBatch(items.slice(selected))
-                return
-              }
+              if (await trySplitOnBudgetError(error, items, true)) return
               throw error
             }
             recordAttempt(repaired.receipt)
