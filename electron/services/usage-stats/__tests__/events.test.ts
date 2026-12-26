@@ -208,6 +208,30 @@ describe('FORMAT_2 观测与异常归桶', () => {
 
     expect(await eventsFrom('generation:execute', [{}], {
       run: { status: 'running' },
+      outcome: {
+        status: 'incomplete',
+        finishReason: 'error',
+        receipt: {
+          failureCode: 'ROOT_BUDGET_EXHAUSTED',
+          diagnostics: { phase: 'stream', endReason: 'cancelled' },
+        },
+      },
+    })).toEqual([{ kind: 'generation-failed', failure: 'timeout_or_network' }])
+
+    expect(await eventsFrom('generation:execute', [{}], {
+      run: { status: 'running' },
+      outcome: {
+        status: 'incomplete',
+        finishReason: 'error',
+        receipt: {
+          failureCode: 'GENERATION_STORAGE_FAILED',
+          diagnostics: { phase: 'stream', endReason: 'cancelled' },
+        },
+      },
+    })).toEqual([{ kind: 'generation-failed', failure: 'other' }])
+
+    expect(await eventsFrom('generation:execute', [{}], {
+      run: { status: 'running' },
       outcome: { status: 'incomplete', finishReason: 'error', receipt: { failureCode: 'ROOT_BUDGET_EXHAUSTED' } },
     })).toEqual([{ kind: 'generation-failed', failure: 'timeout_or_network' }])
 
@@ -237,9 +261,31 @@ describe('FORMAT_2 观测与异常归桶', () => {
     })).toEqual([])
 
     expect(await eventsFrom('generation:execute', [{}], {
+      run: { status: 'running' },
+      outcome: { status: 'incomplete', finishReason: 'error', receipt: { failureCode: 'GENERATION_CANCELLED', diagnostics: { endReason: 'cancelled' } } },
+    })).toEqual([])
+
+    expect(await eventsFrom('generation:execute', [{}], {
+      run: { status: 'paused' },
+      outcome: { status: 'incomplete', finishReason: 'error', receipt: {} },
+    })).toEqual([])
+
+    expect(await eventsFrom('generation:execute', [{}], {
       run: { status: 'cancelled' },
       outcome: { status: 'incomplete', finishReason: 'cancelled', receipt: {} },
     })).toEqual([])
+
+    expect(await eventsFromRejection('generation:execute', [{}], new GenerationAttemptError(
+      'PROVIDER_REQUEST_FAILED',
+      'failed',
+      { purpose: 'draft', failureCode: 'ROOT_BUDGET_EXHAUSTED', finishReason: 'error', diagnostics: { endReason: 'cancelled' } } as never,
+    ))).toEqual([{ kind: 'generation-failed', failure: 'timeout_or_network' }])
+
+    expect(await eventsFromRejection('generation:execute', [{}], new GenerationAttemptError(
+      'PROVIDER_REQUEST_FAILED',
+      'failed',
+      { purpose: 'draft', finishReason: 'error', diagnostics: { endReason: 'cancelled' } } as never,
+    ))).toEqual([])
   })
 
   it('观测连续性检查、伏笔、蓝图反推、定稿后处理重生成、审修结果、拆书结果与行内动作', async () => {

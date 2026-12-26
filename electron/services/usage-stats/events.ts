@@ -153,6 +153,9 @@ export function generationFailureBucketOf(
   return 'other'
 }
 
+const isExplicitNonCancelledCode = (value: string | undefined): value is string =>
+  Boolean(value && !IGNORED_FAILURE_PATTERN.test(value.trim()))
+
 function generationFailureFromError(error: unknown): GenerationFailureBucket | null {
   if (error instanceof TaskBudgetPreflightError) return 'context_overflow'
   const record = asRecord(error)
@@ -163,13 +166,17 @@ function generationFailureFromError(error: unknown): GenerationFailureBucket | n
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
   const receipt = asRecord(record?.receipt)
   const diagnostics = asRecord(receipt?.diagnostics)
-  if (diagnostics?.endReason === 'cancelled') return null
   const finishReason = typeof receipt?.finishReason === 'string' ? receipt.finishReason : undefined
   const httpStatus = typeof diagnostics?.httpStatus === 'number' ? diagnostics.httpStatus : undefined
-  const receiptFailureCode = (typeof receipt?.failureCode === 'string' ? receipt.failureCode : undefined)
+  const explicitReceiptCode = typeof receipt?.failureCode === 'string' && receipt.failureCode.trim().length > 0
+    ? receipt.failureCode
+    : undefined
+  const specificCode = code && code !== 'PROVIDER_REQUEST_FAILED' ? code : undefined
+  const hasExplicitNonCancelledFailure = isExplicitNonCancelledCode(specificCode) || isExplicitNonCancelledCode(explicitReceiptCode)
+  if (diagnostics?.endReason === 'cancelled' && !hasExplicitNonCancelledFailure) return null
+  const receiptFailureCode = explicitReceiptCode
     ?? (typeof diagnostics?.errorCode === 'string' ? diagnostics.errorCode : undefined)
     ?? (typeof diagnostics?.causeCode === 'string' ? diagnostics.causeCode : undefined)
-  const specificCode = code && code !== 'PROVIDER_REQUEST_FAILED' ? code : undefined
   return generationFailureBucketOf(specificCode ?? receiptFailureCode ?? (code || message), { httpStatus, finishReason })
 }
 
@@ -184,11 +191,15 @@ function generationFailureFromResult(result: unknown): GenerationFailureBucket |
   const outcomeStatus = typeof outcome?.status === 'string' ? outcome.status : undefined
   const finishReason = typeof outcome?.finishReason === 'string' ? outcome.finishReason : undefined
   const endReason = typeof diagnostics?.endReason === 'string' ? diagnostics.endReason : undefined
-  if (status === 'cancelled' || finishReason === 'cancelled' || endReason === 'cancelled') return null
-
   const receiptFailureCode = typeof receipt?.failureCode === 'string' && receipt.failureCode.trim().length > 0
     ? receipt.failureCode
     : undefined
+  const hasExplicitNonCancelledFailure = isExplicitNonCancelledCode(receiptFailureCode)
+  if (
+    status === 'cancelled'
+    || finishReason === 'cancelled'
+    || ((status === 'paused' || endReason === 'cancelled') && !hasExplicitNonCancelledFailure)
+  ) return null
   const isIncompleteFailure = outcomeStatus === 'incomplete' && (
     Boolean(receiptFailureCode)
     || finishReason === 'error'
