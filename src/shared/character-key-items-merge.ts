@@ -99,20 +99,12 @@ function normalizeItemKey(item: string): string {
   return item.trim().replace(/\s+/gu, ' ').toLocaleLowerCase('en-US')
 }
 
-function hasUnbalancedDelimiters(value: string): boolean {
-  let depth = 0
-  for (const char of value) {
-    if (char === '（' || char === '(' || char === '【' || char === '[') depth += 1
-    else if (char === '）' || char === ')' || char === '】' || char === ']') {
-      depth -= 1
-      if (depth < 0) return true
-    }
-  }
-  return depth !== 0
+function normalizeParenRawKey(value: string): string {
+  return normalizeItemKey(value.replace(/\s*（\s*/gu, ' (').replace(/\s*）\s*/gu, ')'))
 }
 
 function needsQuoting(item: string): boolean {
-  return /[、，,;；\r\n"]/u.test(item) || /[。]$/u.test(item) || hasUnbalancedDelimiters(item)
+  return /[、，,;；\r\n"()（）【】[\]]/u.test(item) || /[。]$/u.test(item)
 }
 
 function quoteItemName(item: string): string {
@@ -150,7 +142,7 @@ function parseInventoryEntry(token: string): InventoryItem | null {
       item,
       ...(detail ? { detail } : {}),
       key: normalizeItemKey(item),
-      rawKey: normalizeItemKey(cleaned),
+      rawKey: normalizeParenRawKey(cleaned),
     }
   }
   const key = normalizeItemKey(cleaned)
@@ -185,7 +177,13 @@ export function applyKeyItemsDelta(
     const item = delta.item.trim()
     if (!item) continue
     const key = normalizeItemKey(item)
-    const rawIndex = entries.findIndex(entry => entry.rawKey === key)
+    const parenRawKey = normalizeParenRawKey(item)
+    const exactRawIndex = entries.findIndex(entry => entry.rawKey === key)
+    const rawIndex = exactRawIndex >= 0
+      ? exactRawIndex
+      : parenRawKey !== key
+        ? entries.findIndex(entry => entry.rawKey === parenRawKey)
+        : -1
     const index = rawIndex >= 0 ? rawIndex : entries.findIndex(entry => entry.key === key)
     if (delta.op === 'consume' || delta.op === 'remove') {
       if (index >= 0) entries.splice(index, 1)

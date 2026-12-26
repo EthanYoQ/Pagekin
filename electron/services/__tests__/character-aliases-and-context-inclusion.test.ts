@@ -5,8 +5,10 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { prepareCanonicalStorageFixture } from '../../../test/helpers/canonical-project-fixture'
 import {
   CharacterRosterRepository,
+  readActiveCharacterAliases,
   refreshCharacterIdentityProjection,
 } from '../../repositories/character-roster-repository'
+import { selectActiveCast } from '../../../src/shared/character-context-selection'
 import { commitAuthorCharacterRoster } from '../character-roster-author'
 import {
   normalizeCharacterContextInclusion,
@@ -97,5 +99,32 @@ describe('B07 角色别名管理与 E01 出场带入策略', () => {
     ;(req.entries[0] as unknown as { contextInclusion: string }).contextInclusion = 'invalid'
     expect(() => commitAuthorCharacterRoster(f.db, req, scope, () => {})).toThrow('CHARACTER_ROSTER_CONTEXT_INCLUSION_INVALID')
     expect(normalizeCharacterContextInclusion(CharacterRosterRepository.read(f.db).entries[0]?.contextInclusion)).toBe('on_mention')
+  })
+
+  it('次级别名先晋升为主名、再改名退役后，仍作为历史主名被 selectActiveCast 匹配', () => {
+    const f = fixture()
+    const seedReq = f.request('promote-alias-seed')
+    seedReq.entries[0]!.name = 'Alex'
+    seedReq.entries[0]!.aliases = ['Old']
+    commitAuthorCharacterRoster(f.db, seedReq, scope, () => {})
+
+    const promoteReq = f.request('promote-alias-to-primary')
+    promoteReq.entries[0]!.name = 'Old'
+    promoteReq.entries[0]!.aliases = undefined
+    commitAuthorCharacterRoster(f.db, promoteReq, scope, () => {})
+
+    const renameReq = f.request('rename-promoted-primary-to-new')
+    renameReq.entries[0]!.name = 'New'
+    const finalSaved = commitAuthorCharacterRoster(f.db, renameReq, scope, () => {})
+
+    const aliases = readActiveCharacterAliases(f.db)
+    expect(aliases.some(alias => alias.name === 'Old' && !alias.sourceKey.startsWith('alias:'))).toBe(true)
+
+    const selected = selectActiveCast({
+      entries: finalSaved.snapshot.entries,
+      explicitNames: ['Old'],
+      historicalAliases: aliases,
+    })
+    expect(selected.map(entry => entry.characterId)).toEqual(['char-lin'])
   })
 })

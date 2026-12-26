@@ -622,4 +622,200 @@ describe('keyItems 确定性增量合并与幂等重算', () => {
     const activeAliasRows = db.prepare('SELECT name FROM character_aliases WHERE character_id=? AND valid_through IS NULL').pluck().all(lin) as string[]
     expect(activeAliasRows).toEqual(['old'])
   })
+
+  it('同章显式整串快照叠加提案 delta 后保留快照重放边界，迟到早章重放不抹掉原物品', () => {
+    const { db, lin, finalize } = setupBook()
+    const ch2 = '林舟整理行囊中的古籍，神秘人递来一把铜钥匙。'
+    finalize(2, 2, ch2)
+    const ctx2 = SummaryRepository.readFinalizedCharacterContext(2, scope, db)
+    SummaryRepository.commitFinalizedCharacterStates(ctx2, parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { keyItems: '古籍', recentEvents: '整理古籍' },
+        evidence: { text: ch2 },
+      }],
+    }), ctx2), db)
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('古籍')
+
+    const parsedProp = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        name: '神秘人',
+        currentState: { recentEvents: '递来铜钥匙' },
+        keyItemsDelta: [{ op: 'acquire', item: '铜钥匙' }],
+        evidence: { text: ch2 },
+      }],
+    }), ctx2)
+    const propItems = parsedProp.unresolved.map(entry => ({
+      selectionKey: entry.selectionKey,
+      sourceId: ctx2.source.finalizationId,
+      fields: { name: entry.displayName },
+      relationships: [],
+      resolution: { status: 'unresolved' as const, candidateIds: entry.candidateIds },
+      rawValue: { ...((entry.rawValue as Record<string, unknown>) ?? {}), evidence: entry.evidence },
+    }))
+    db.transaction(() => {
+      applyFinalizedProposalCharacterStates(db, {
+        projectId: scope.projectId,
+        operationId: 'approve-snapshot-plus-delta',
+        context: ctx2,
+        items: propItems,
+        selections: [{ selectionKey: 'update:0', action: 'map', characterId: lin }],
+        created: [],
+      })
+    })()
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('古籍、铜钥匙')
+
+    const ch1 = '林舟在船舱里拾到一枚旧罗盘。'
+    finalize(1, 1, ch1)
+    const ctx1 = SummaryRepository.readFinalizedCharacterContext(1, scope, db)
+    SummaryRepository.commitFinalizedCharacterStates(ctx1, parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: '拾到旧罗盘' },
+        keyItemsDelta: [{ op: 'acquire', item: '旧罗盘' }],
+        evidence: { text: ch1 },
+      }],
+    }), ctx1), db)
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('古籍、铜钥匙')
+  })
+
+  it('同章二次提案追加 remove delta 且当章文本暂未变化时仍落盘 delta，迟到早章重放正确移除物品', () => {
+    const { db, lin, finalize } = setupBook()
+    const ch2 = '旅人甲拾起铜钥匙，旅人乙丢弃青霜剑。'
+    finalize(2, 2, ch2)
+    const ctx2 = SummaryRepository.readFinalizedCharacterContext(2, scope, db)
+    const parsed2 = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [
+        {
+          name: '旅人甲',
+          currentState: { recentEvents: '拾起铜钥匙' },
+          keyItemsDelta: [{ op: 'acquire', item: '铜钥匙' }],
+          evidence: { text: ch2 },
+        },
+        {
+          name: '旅人乙',
+          currentState: { recentEvents: '丢弃青霜剑' },
+          keyItemsDelta: [{ op: 'remove', item: '青霜剑' }],
+          evidence: { text: ch2 },
+        },
+      ],
+    }), ctx2)
+    const items2 = parsed2.unresolved.map(entry => ({
+      selectionKey: entry.selectionKey,
+      sourceId: ctx2.source.finalizationId,
+      fields: { name: entry.displayName },
+      relationships: [],
+      resolution: { status: 'unresolved' as const, candidateIds: entry.candidateIds },
+      rawValue: { ...((entry.rawValue as Record<string, unknown>) ?? {}), evidence: entry.evidence },
+    }))
+
+    db.transaction(() => {
+      applyFinalizedProposalCharacterStates(db, {
+        projectId: scope.projectId,
+        operationId: 'approve-ch2-acquire',
+        context: ctx2,
+        items: items2,
+        selections: [
+          { selectionKey: 'update:0', action: 'map', characterId: lin },
+          { selectionKey: 'update:1', action: 'keep-unresolved' },
+        ],
+        created: [],
+      })
+    })()
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('铜钥匙')
+
+    const secondReceipt = db.transaction(() => applyFinalizedProposalCharacterStates(db, {
+      projectId: scope.projectId,
+      operationId: 'approve-ch2-remove-unchanged-text',
+      context: ctx2,
+      items: items2,
+      selections: [{ selectionKey: 'update:1', action: 'map', characterId: lin }],
+      created: [],
+    }))()
+    expect(secondReceipt.applied).toBeGreaterThanOrEqual(1)
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('铜钥匙')
+
+    const ch1 = '林舟在起程前背上青霜剑。'
+    finalize(1, 1, ch1)
+    const ctx1 = SummaryRepository.readFinalizedCharacterContext(1, scope, db)
+    SummaryRepository.commitFinalizedCharacterStates(ctx1, parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: '背上青霜剑' },
+        keyItemsDelta: [{ op: 'acquire', item: '青霜剑' }],
+        evidence: { text: ch1 },
+      }],
+    }), ctx1), db)
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('铜钥匙')
+  })
+
+  it('高章持有当前状态时对历史早章连续批准 acquire A -> acquire B -> remove B，最新节点收敛回 A 并正确重放', () => {
+    const { db, lin, finalize } = setupBook()
+    const ch1 = '无名客甲拿到A，无名客乙拿到B，无名客丙丢掉B。'
+    const ch3 = '林舟在第三章领到C。'
+    finalize(1, 1, ch1)
+    finalize(3, 3, ch3)
+
+    const ctx3 = SummaryRepository.readFinalizedCharacterContext(3, scope, db)
+    SummaryRepository.commitFinalizedCharacterStates(ctx3, parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: '领到C' },
+        keyItemsDelta: [{ op: 'acquire', item: 'C' }],
+        evidence: { text: ch3 },
+      }],
+    }), ctx3), db)
+
+    const ctx1 = SummaryRepository.readFinalizedCharacterContext(1, scope, db)
+    const parsed1 = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [
+        {
+          name: '无名客甲',
+          currentState: { recentEvents: '拿到A' },
+          keyItemsDelta: [{ op: 'acquire', item: 'A' }],
+          evidence: { text: ch1 },
+        },
+        {
+          name: '无名客乙',
+          currentState: { recentEvents: '拿到B' },
+          keyItemsDelta: [{ op: 'acquire', item: 'B' }],
+          evidence: { text: ch1 },
+        },
+        {
+          name: '无名客丙',
+          currentState: { recentEvents: '丢掉B' },
+          keyItemsDelta: [{ op: 'remove', item: 'B' }],
+          evidence: { text: ch1 },
+        },
+      ],
+    }), ctx1)
+    const items1 = parsed1.unresolved.map(entry => ({
+      selectionKey: entry.selectionKey,
+      sourceId: ctx1.source.finalizationId,
+      fields: { name: entry.displayName },
+      relationships: [],
+      resolution: { status: 'unresolved' as const, candidateIds: entry.candidateIds },
+      rawValue: { ...((entry.rawValue as Record<string, unknown>) ?? {}), evidence: entry.evidence },
+    }))
+
+    for (const [idx, opId] of ['hist-acquire-a', 'hist-acquire-b', 'hist-remove-b'].entries()) {
+      db.transaction(() => {
+        applyFinalizedProposalCharacterStates(db, {
+          projectId: scope.projectId,
+          operationId: opId,
+          context: ctx1,
+          items: items1,
+          selections: [{ selectionKey: `update:${idx}`, action: 'map', characterId: lin }],
+          created: [],
+        })
+      })()
+    }
+
+    const ch1Latest = readCharacterContinuityNodes(db, [lin])
+      .filter(node => node.aspect === 'keyItems' && node.effectiveChapter === 1)
+      .sort((a, b) => a.seq - b.seq)
+      .at(-1)
+    expect(ch1Latest?.value).toBe('A')
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('A, C')
+  })
 })

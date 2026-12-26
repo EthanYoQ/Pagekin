@@ -641,6 +641,7 @@ export function commitCharacterIdentities(
             db.prepare('UPDATE character_aliases SET valid_through=? WHERE character_id=? AND name=? AND valid_through IS NULL').run(current, change.characterId, existingName)
           }
         }
+        db.prepare("UPDATE character_aliases SET valid_through=? WHERE character_id=? AND name=? AND valid_through IS NULL AND source_key LIKE 'alias:%'").run(current, change.characterId, change.fields.name)
         const activeNew = db.prepare('SELECT 1 FROM character_aliases WHERE character_id=? AND name=? AND valid_through IS NULL').get(change.characterId, change.fields.name)
         if (!activeNew) db.prepare('INSERT INTO character_aliases VALUES(?,?,?,?,NULL)').run(change.characterId, change.fields.name, request.approval.operationId, revision)
       }

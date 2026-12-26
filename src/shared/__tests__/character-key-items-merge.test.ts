@@ -42,15 +42,25 @@ describe('character-key-items-merge', () => {
 
   it('物品名包含括号或逗号时 acquire 后 remove 与 update 可精确往返不残留', () => {
     const withParens = applyKeyItemsDelta('', [{ op: 'acquire', item: 'Ring (Gold)' }])
-    expect(withParens).toBe('Ring (Gold)')
+    expect(withParens).toBe('"Ring (Gold)"')
     expect(applyKeyItemsDelta(withParens, [{ op: 'remove', item: 'Ring (Gold)' }])).toBe('')
 
-    const withParensAndPlain = applyKeyItemsDelta('Ring', [{ op: 'acquire', item: 'Ring (Gold)' }])
-    expect(applyKeyItemsDelta(withParensAndPlain, [{ op: 'remove', item: 'Ring (Gold)' }])).toBe('Ring')
+    const withParensThenPlain = applyKeyItemsDelta(withParens, [{ op: 'acquire', item: 'Ring' }])
+    expect(applyKeyItemsDelta(withParensThenPlain, [{ op: 'remove', item: 'Ring (Gold)' }])).toBe('Ring')
+
+    const withParensThenZh = applyKeyItemsDelta(withParens, [{ op: 'acquire', item: '铜钥匙' }])
+    expect(applyKeyItemsDelta(withParensThenZh, [{ op: 'remove', item: 'Ring (Gold)' }])).toBe('铜钥匙')
+
+    const tightParens = applyKeyItemsDelta('', [{ op: 'acquire', item: 'Ring(Gold)' }])
+    const tightParensThenTorch = applyKeyItemsDelta(tightParens, [{ op: 'acquire', item: 'Torch' }])
+    expect(applyKeyItemsDelta(tightParensThenTorch, [{ op: 'remove', item: 'Ring(Gold)' }])).toBe('Torch')
 
     const updatedParens = applyKeyItemsDelta(withParens, [{ op: 'update', item: 'Ring (Gold)', detail: 'cracked' }])
-    expect(updatedParens).toBe('Ring (Gold) (cracked)')
+    expect(updatedParens).toBe('"Ring (Gold)" (cracked)')
     expect(applyKeyItemsDelta(updatedParens, [{ op: 'remove', item: 'Ring (Gold)' }])).toBe('')
+
+    expect(applyKeyItemsDelta('长剑（受损）、铜钥匙', [{ op: 'remove', item: '长剑（受损）' }])).toBe('铜钥匙')
+    expect(applyKeyItemsDelta('长剑（受损）、铜钥匙', [{ op: 'remove', item: '长剑 (受损)' }])).toBe('铜钥匙')
 
     const withComma = applyKeyItemsDelta('', [{ op: 'acquire', item: 'Blade, ancient' }])
     expect(applyKeyItemsDelta(withComma, [{ op: 'remove', item: 'Blade, ancient' }])).toBe('')
