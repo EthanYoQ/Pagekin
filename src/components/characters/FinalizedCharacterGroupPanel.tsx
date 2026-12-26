@@ -124,7 +124,7 @@ export function FinalizedCharacterGroupPanel({
     let targetUpdated = false
     if (trackedSingleMatchedId !== singleMatchedId) {
       setTrackedSingleMatchedId(singleMatchedId)
-      if (!trackedSingleMatchedId && singleMatchedId && !selectionTouched) {
+      if (singleMatchedId && !selectionTouched) {
         setMode('map')
         setTargetId(singleMatchedId)
         targetUpdated = true
