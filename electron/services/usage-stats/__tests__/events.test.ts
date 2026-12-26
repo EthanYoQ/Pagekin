@@ -129,6 +129,7 @@ it('新用户的每一步', async () => {
   expect(await eventsFrom('db:blueprint-upsert', [{ chapterNumber: 1 }], { success: true })).toEqual([atStage('blueprint')])
   expect(await eventsFrom('generation:commit-draft', [{}], {})).toEqual([atStage('draft'), reached('first_draft')])
   expect(await eventsFrom('db:draft-create', [{ source: 'write' }], { success: true })).toEqual([atStage('draft'), reached('first_draft')])
+  expect(await eventsFrom('db:draft-create', [{ source: 'author' }], { success: true })).toEqual([atStage('draft'), reached('first_draft')])
   expect(await eventsFrom('db:draft-create', [{ source: 'rewrite' }], { success: true })).toEqual([])
   expect(await eventsFrom('finalization:commit', [{}], { success: false, committed: true })).toEqual([workChanged, { kind: 'finalized-chapter' }, reached('first_finalized')])
   expect(await eventsFrom('finalization:commit', [{}], { success: true, committed: true, replayed: true })).toEqual([workChanged, reached('first_finalized')])

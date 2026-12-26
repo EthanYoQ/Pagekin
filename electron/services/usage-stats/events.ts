@@ -333,7 +333,7 @@ const RULES: Rules = {
   'db:blueprint-upsert': (_args, result) => result.success ? [atStage('blueprint')] : [],
   'db:blueprint-apply-ripple-patch': (_args, result) => result.success && (result.result?.appliedChapters.length ?? 0) > 0 ? [atStage('blueprint')] : [],
   'generation:commit-draft': () => [atStage('draft'), reaching('first_draft')],
-  'db:draft-create': ([draft], result) => result.success && draft.source === 'write' ? [atStage('draft'), reaching('first_draft')] : [],
+  'db:draft-create': ([draft], result) => result.success && (draft.source === 'write' || draft.source === 'author') ? [atStage('draft'), reaching('first_draft')] : [],
   'finalization:commit': (_args, result) => !result.committed ? []
     : result.replayed ? [WORK_CHANGED, reaching('first_finalized')]
     : [WORK_CHANGED, { kind: 'finalized-chapter' }, reaching('first_finalized')],

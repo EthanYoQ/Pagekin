@@ -87,6 +87,33 @@ describe('保存与生成通道把字数记进今日统计', () => {
     expect(today()).toMatchObject({ author: 0, ai: 3100 })
   })
 
+  it('作者自己起笔建空稿不记 AI，后续手写保存与定稿全部记作者字数；带初始正文建稿记作者字数', async () => {
+    const empty = await call('db:draft-create', { chapterNumber: 1, version: 1, source: 'author', content: '', wordCount: 0 }) as { success: boolean; id: number }
+    expect(empty.success).toBe(true)
+    expect(fs.existsSync(statsPath)).toBe(false)
+    expect(today()).toMatchObject({ author: 0, ai: 0 })
+
+    await expect(call('db:draft-update-content', empty.id, text(500), 500)).resolves.toEqual({ success: true })
+    expect(today()).toMatchObject({ author: 500, ai: 0 })
+
+    const finalized = await handlers.get('finalization:commit')!({}, {
+      tabId: 'tab-author',
+      projectPath: session.projectPath,
+      projectSession: { ...session },
+      draftId: empty.id,
+      chapterNumber: 1,
+      chapterTitle: '手写第一章',
+      content: text(700),
+      contentRevision: 1,
+    }, { ...session }) as { committed: boolean }
+    expect(finalized.committed).toBe(true)
+    expect(today()).toMatchObject({ author: 700, ai: 0 })
+
+    const prefilled = await call('db:draft-create', { chapterNumber: 2, version: 1, source: 'author', content: text(300), wordCount: 300 }) as { success: boolean; id: number }
+    expect(prefilled.success).toBe(true)
+    expect(today()).toMatchObject({ author: 1000, ai: 0 })
+  })
+
   it('修稿合并记合并前后差，重复提交同一合并不再计', async () => {
     const draftId = DraftRepository.create({ chapterNumber: 1, source: 'write', content: text(3000), wordCount: 3000 })
     const revision = RevisionRepository.replacePending({

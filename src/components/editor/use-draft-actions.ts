@@ -4,12 +4,11 @@ import { formatResourceUri, parseResourceUri, resourceWriteAllowed } from '../..
 import type { RevisionSkippedNote } from '../../shared/paragraph-revision'
 import { useProjectStore } from '../../stores/project-store'
 import { registerEditorExitSaveHandler, useEditorStore, type EditorTab } from '../../stores/editor-store'
-import { useWorkflowStore, workflowResourceKey, type WorkflowDefinition, type WorkflowRun } from '../../stores/workflow-store'
+import { useWorkflowStore, workflowResourceKey, type WorkflowDefinition } from '../../stores/workflow-store'
 import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
-import { navigate } from '../../stores/navigation/navigation-intents'
 import { toast } from '../ui/Toast'
-import { actionToast, type ActionToastAction } from '../ui/ActionToast'
-import { chapterLabel, chapterTitleOf } from '../../shared/chapter-label'
+import { explainChapterOccupied, type OccupiedAction } from '../stage/chapter/chapter-occupied'
+import { chapterTitleOf } from '../../shared/chapter-label'
 import { authorError, caughtFailure, failureText, reasonOf, resultFailure, titledFailure, titledFallback } from '../../i18n/app-errors'
 import { draftWriteFailure } from '../../services/draft-write-failure'
 import { note, type Failure } from '../../shared/failure'
@@ -58,76 +57,24 @@ export function reviewDimensions(text: LocalizedText) {
   ]
 }
 
-type OccupiedAction = 'finalize' | 'review' | 'refine'
+type DraftBlankAction = Exclude<OccupiedAction, 'start'>
 
-const OCCUPIED_ACTION_VERB: Record<OccupiedAction, readonly [string, string, string]> = {
-  finalize: ['定稿', 'finalize', '定稿'],
-  review: ['审稿', 'review', 'レビュー'],
-  refine: ['修稿', 'revise', '改稿'],
-}
-
-type Occupier = 'cancelling' | 'run' | 'batch-chapter' | 'paused-batch-chapter' | 'batch-shared' | 'paused-batch-shared'
-
-function occupierOf(run: WorkflowRun, chapterNumber: number): Occupier {
-  if (run.status === 'cancelling') return 'cancelling'
-  if (run.type !== 'batch_generate') return 'run'
-  const holds = run.resourceKeys?.includes(workflowResourceKey('chapter', chapterNumber)) ? 'chapter' : 'shared'
-  return run.status === 'paused' ? `paused-batch-${holds}` : `batch-${holds}`
-}
-
-const OCCUPIED_REASON: Record<Occupier, (title: string, verbZh: string, verbEn: string, verbJa: string) => readonly [string, string, string]> = {
-  'cancelling': (title, verbZh, verbEn, verbJa) => [
-    `「${title}」正在取消，${verbZh}要等它停下。`,
-    `“${title}” is being cancelled. Wait for it to stop before you ${verbEn}.`,
-    `「${title}」のキャンセル中です。${verbJa}する前に、停止するまでお待ちください。`,
+const BLANK_DRAFT_WARNING: Record<DraftBlankAction, readonly [string, string, string]> = {
+  review: [
+    '正文还是空白，写下内容后再审稿',
+    'Write some text before reviewing.',
+    '本文を書いてからレビューしてください。',
   ],
-  'run': (title, verbZh, verbEn, verbJa) => [
-    `「${title}」还在进行，等它结束后再${verbZh}。`,
-    `“${title}” is still running. ${verbEn[0].toUpperCase()}${verbEn.slice(1)} after it finishes.`,
-    `「${title}」は実行中です。終了後に${verbJa}できます。`,
+  refine: [
+    '正文还是空白，写下内容后再修稿',
+    'Write some text before revising.',
+    '本文を書いてから改稿してください。',
   ],
-  'batch-chapter': (title, verbZh, verbEn, verbJa) => [
-    `批量创作「${title}」正在进行，占着这一章。取消批量创作后就能${verbZh}，已写好的草稿都会保留。`,
-    `The batch “${title}” is running and holds this chapter. Cancel the batch to ${verbEn} now; drafts already written are kept.`,
-    `一括執筆「${title}」がこの章を使用中です。一括執筆をキャンセルすると${verbJa}でき、執筆済みの草稿は保持されます。`,
+  finalize: [
+    '正文还是空白，写下内容后再定稿',
+    'Write some text before finalizing.',
+    '本文を書いてから定稿してください。',
   ],
-  'paused-batch-chapter': (title, verbZh, verbEn, verbJa) => [
-    `批量创作「${title}」已暂停，但还占着这一章。取消批量创作后就能${verbZh}，已写好的草稿都会保留。`,
-    `The batch “${title}” is paused but still holds this chapter. Cancel the batch to ${verbEn} now; drafts already written are kept.`,
-    `一括執筆「${title}」は一時停止中ですが、この章を使用しています。一括執筆をキャンセルすると${verbJa}でき、執筆済みの草稿は保持されます。`,
-  ],
-  'batch-shared': (title, verbZh, verbEn, verbJa) => [
-    `批量创作「${title}」占着角色状态和章节要点，暂时不能${verbZh}这一章。等它结束或取消它就能${verbZh}，草稿不会丢。`,
-    `The batch “${title}” is using the character states and chapter notes, so you can’t ${verbEn} this chapter yet. Wait for it to finish or cancel it; drafts are kept.`,
-    `一括執筆「${title}」が人物の状態と章の要点を使用中のため、この章を${verbJa}できません。終了を待つかキャンセルすると${verbJa}でき、草稿は保持されます。`,
-  ],
-  'paused-batch-shared': (title, verbZh, verbEn, verbJa) => [
-    `批量创作「${title}」已暂停，但仍占着角色状态和章节要点，暂时不能${verbZh}这一章。取消它就能${verbZh}，草稿不会丢。`,
-    `The batch “${title}” is paused but still holds the character states and chapter notes, so you can’t ${verbEn} this chapter yet. Cancel it to ${verbEn}; drafts are kept.`,
-    `一時停止中の一括執筆「${title}」が人物の状態と章の要点を使用しているため、この章を${verbJa}できません。一括執筆をキャンセルすると${verbJa}でき、草稿は保持されます。`,
-  ],
-}
-
-function explainChapterOccupied(run: WorkflowRun, chapterNumber: number, action: OccupiedAction, text: LocalizedText, draftSaved: boolean) {
-  const [verbZh, verbEn, verbJa] = OCCUPIED_ACTION_VERB[action]
-  const chapter = chapterLabel(chapterNumber, text)
-  const occupier = occupierOf(run, chapterNumber)
-  const cancellable = occupier !== 'cancelling' && occupier !== 'run'
-  const reason = text(...OCCUPIED_REASON[occupier](run.title, verbZh, verbEn, verbJa))
-  const actions: ActionToastAction[] = [
-    ...(cancellable ? [{ label: text('取消批量创作', 'Cancel batch', '一括執筆をキャンセル'), onClick: () => useWorkflowStore.getState().cancelWorkflow(run.id) }] : []),
-    { label: text('查看运行', 'Open run', '実行状況を見る'), variant: 'ghost', onClick: () => navigate({ kind: 'run', facet: 'output', runId: run.id }) },
-  ]
-  actionToast.show({
-    type: 'warning',
-    message: text(
-      `${chapter}还不能${verbZh}\n\n${draftSaved ? '' : '正文保持原样。'}${reason}`,
-      `You can’t ${verbEn} ${chapter} yet\n\n${draftSaved ? '' : 'The draft is unchanged. '}${reason}`,
-      `${chapter}はまだ${verbJa}できません。\n\n${draftSaved ? '' : '本文はそのままです。'}${reason}`,
-    ),
-    actions,
-    duration: 12000,
-  })
 }
 
 export interface MergeData {
@@ -484,9 +431,23 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
     && run.resourceKeys?.includes(workflowResourceKey('chapter', chapterNumber)),
   )
 
+  const warnBlankContent = (action: DraftBlankAction, content: string): boolean => {
+    if (content.trim().length > 0) return false
+    toast.warning(text(...BLANK_DRAFT_WARNING[action]))
+    return true
+  }
+
+  const warnIfBlankDraft = (action: DraftBlankAction): boolean => {
+    const targetTab = useEditorStore.getState().tabs.find(
+      tab => tab.id === tabId && tab.projectKey === projectKey,
+    )
+    return warnBlankContent(action, targetTab?.content ?? currentBodyRef.current)
+  }
+
   const refine = async (userRefinePrompt: string) => {
     const projectSession = captureProjectSession(currentProject)
     if (!projectMatches || !currentProject || !meta || !projectSession || !isProjectSessionPath(projectSession, projectKey)) return
+    if (warnIfBlankDraft('refine')) return
     try {
       if (explainIfOccupied({ projectPath: projectSession.projectPath, ...draftAIResourceClaims(meta.chapterNumber) }, 'refine')) return
       const source = await freezeDraftSourceForAI(projectSession)
@@ -514,6 +475,7 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
   const review = async (reviewFocus: string | undefined) => {
     const projectSession = captureProjectSession(currentProject)
     if (!projectMatches || !currentProject || !meta || !projectSession || !isProjectSessionPath(projectSession, projectKey)) return
+    if (warnIfBlankDraft('review')) return
     try {
       if (explainIfOccupied({ projectPath: projectSession.projectPath, ...draftAIResourceClaims(meta.chapterNumber) }, 'review')) return
       const source = await freezeDraftSourceForAI(projectSession)
@@ -541,6 +503,7 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
   const canFinalize = Boolean(projectMatches && currentProject && meta && (!isChapterBusy || followUpRunId) && !finalizationConflict && !finalizationPending)
 
   const requestFinalize = (openConfirm: () => void) => {
+    if (warnIfBlankDraft('finalize')) return
     if (meta) {
       const ignore = new Set(liveChapterFollowUpRuns(meta.chapterNumber).map(run => run.id))
       if (followUpRunId) ignore.add(followUpRunId)
@@ -561,6 +524,7 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
   const finalize = async (confirmedTitle: string): Promise<string | undefined> => {
     const projectSession = captureProjectSession(currentProject)
     if (!canFinalize || !currentProject || !meta || !projectSession || !isProjectSessionPath(projectSession, projectKey)) return
+    if (warnIfBlankDraft('finalize')) return
     try {
       const [{ createFinalizeWorkflow }, blueprint] = await Promise.all([
         import('../../services/workflows/chapter-workflow'),
@@ -586,6 +550,7 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
         chapterTitle,
       })
       if (!isProjectSessionCurrent(projectSession)) return
+      if (warnBlankContent('finalize', snapshot.content)) return
       const activeFollowUps = liveChapterFollowUpRuns(meta.chapterNumber)
       const ignore = new Set(activeFollowUps.map(run => run.id))
       if (followUpRunId) ignore.add(followUpRunId)
@@ -905,7 +870,7 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
     meta, status, isReadonly, isChapterBusy, isDirty, finalizationPublication, finalizationPending, finalizationConflict,
     pendingRevisions, reviews, loaded, reload,
     saving, saveOutcome, currentBodyRef, onBodyChange, save, commitAnnotations,
-    freezeDraftSourceForAI, refine, review, canFinalize, requestFinalize, finalize, retryManuscriptPublication, repairFinalize,
+    freezeDraftSourceForAI, warnIfBlankDraft, refine, review, canFinalize, requestFinalize, finalize, retryManuscriptPublication, repairFinalize,
     regeneratePostProcess, cancelPostProcessRegeneration,
     mergeData, closeMerge, openPendingRevision, completeMerge, discardRevisions,
   }

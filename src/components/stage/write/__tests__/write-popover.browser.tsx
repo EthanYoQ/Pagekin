@@ -841,6 +841,21 @@ describe('写作此章弹层', () => {
     expect(startWorkflow).not.toHaveBeenCalled()
   })
 
+  it('排队期间进入禁用态（如手动起笔开始）：立即取消排队，解除禁用且整理完也不会自动开写', async () => {
+    processingChapterFour()
+    await render(<WriteChapterPopover chapterNumber={5} blueprint={blueprintWritePrefill(BLUEPRINT)} label="写第 5 章" />)
+    await act(async () => page.getByRole('button', { name: '写第 5 章' }).click())
+    await expect.element(queuedNote()).toBeVisible()
+
+    await render(<WriteChapterPopover chapterNumber={5} blueprint={blueprintWritePrefill(BLUEPRINT)} label="写第 5 章" disabled />)
+    await expect.element(queuedNote()).not.toBeInTheDocument()
+
+    await render(<WriteChapterPopover chapterNumber={5} blueprint={blueprintWritePrefill(BLUEPRINT)} label="写第 5 章" disabled={false} />)
+    await finishChapterFour('done')
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(startWorkflow).not.toHaveBeenCalled()
+  })
+
   it('排队后作者在运行里取消了上一章的整理：不开写，提示消失', async () => {
     processingChapterFour()
     await render(<WriteChapterPopover chapterNumber={5} blueprint={blueprintWritePrefill(BLUEPRINT)} label="写第 5 章" />)
@@ -1285,6 +1300,27 @@ describe('写作此章弹层', () => {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
     expect(createChapterWorkflow).not.toHaveBeenCalled()
     expect(startWorkflow).not.toHaveBeenCalled()
+  })
+
+  it('保存安排期间进入禁用态（即使随后解除禁用）：保存成功后也不自动启动写作', async () => {
+    continuityProjections = DEAD_KEEPER
+    let finishSave: (result: { success: boolean }) => void = () => {}
+    exemptionSave = () => new Promise(resolve => { finishSave = resolve })
+    await render(<WriteChapterPopover chapterNumber={5} blueprint={blueprintWritePrefill(BLUEPRINT)} label="写第 5 章" />)
+    await act(async () => page.getByRole('button', { name: '写第 5 章' }).click())
+    const popover = page.getByRole('dialog', { name: '本次写作选项' })
+    await act(async () => popover.getByRole('button', { name: '这是有意安排' }).click())
+
+    await render(<WriteChapterPopover chapterNumber={5} blueprint={blueprintWritePrefill(BLUEPRINT)} label="写第 5 章" disabled />)
+    expect(popover.query()).toBeNull()
+    await render(<WriteChapterPopover chapterNumber={5} blueprint={blueprintWritePrefill(BLUEPRINT)} label="写第 5 章" disabled={false} />)
+
+    await act(async () => finishSave({ success: true }))
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
+    expect(exemptions).toMatchObject([{ revoked: false, chapterNumber: 5 }])
+    expect(createChapterWorkflow).not.toHaveBeenCalled()
+    expect(startWorkflow).not.toHaveBeenCalled()
+    await expect.element(page.getByRole('button', { name: '写第 5 章' })).toBeEnabled()
   })
 
   it('批量创作的预检里保存安排失败也写明原因，保存中不可再点', async () => {
