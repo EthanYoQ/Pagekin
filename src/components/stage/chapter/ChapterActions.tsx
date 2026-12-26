@@ -409,8 +409,13 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   }, [stage, pending, switching, mergeData, mergeLater, openRevision])
 
   const startReview = () => void draft.review(dims.filter(dim => checkedDims[dim.key]).map(dim => dim.promptLabel).join('、') || undefined)
+  const retryFollowUp = () => {
+    if (draft.warnIfBlankDraft('review')) return
+    void checklist.retryFollowUp()
+  }
 
   const revise = async () => {
+    if (draft.warnIfBlankDraft('refine')) return
     if (!selectedReviseModel) {
       checklist.setChecklistError(t('error.generationModelMissing'))
       setSheet(true)
@@ -553,7 +558,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   const deleteLabel = reopening ? text('放弃修改…', 'Discard changes…', '変更を破棄…') : text('删除这一稿…', 'Delete this draft…', 'この原稿を削除…')
   const moreGroups: MenuGroupSpec[] = [
     { id: 'chapter', items: [
-      ...(editable ? [{ id: 'refine', label: text('直接修稿…', 'Revise directly…', '直接改稿…'), disabled: reviseLocked, onSelect: () => { setRefinePrompt(''); setAsk('refine') } }] : []),
+      ...(editable ? [{ id: 'refine', label: text('直接修稿…', 'Revise directly…', '直接改稿…'), disabled: reviseLocked, onSelect: () => { if (!draft.warnIfBlankDraft('refine')) { setRefinePrompt(''); setAsk('refine') } } }] : []),
       ...(editable && stage !== 'revised' && !(stage === 'reviewed' && reviewedPlan.finalizeInBar) ? [{ id: 'finalize', label: text('定稿…', 'Finalize…', '定稿…'), disabled: finalizeLocked, onSelect: askFinalize }] : []),
       ...(canRetitle ? [{ id: 'retitle', label: text('改章名…', 'Rename chapter…', '章タイトルを変更…'), disabled: retitleLocked, onSelect: () => openRetitle(false) }] : []),
       ...(review && !sheetOpen && !focus ? [{ id: 'report', label: text('审稿报告', 'Review report', 'レビューレポート'), onSelect: () => setSheet(true) }] : []),
@@ -673,7 +678,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
               <BadgeCheck size={15} aria-hidden />{text('定稿', 'Finalize', '定稿')}
             </Button>
             {canRetryRecheck && (
-              <Button variant="secondary" disabled={busy || checklist.rechecking} onClick={() => void checklist.retryFollowUp()}>
+              <Button variant="secondary" disabled={busy || checklist.rechecking} onClick={retryFollowUp}>
                 <RotateCcw size={14} aria-hidden />{text('重新复查', 'Retry follow-up review', 'もう一度再確認')}
               </Button>
             )}
@@ -806,6 +811,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
           reportText={review.report}
           onLocateQuote={onLocateQuote}
           onReviewAgain={startReview}
+          onRetryFollowUp={retryFollowUp}
           reviewBusy={busy}
           subtitle={checklist.followUp
             ? text(`第 ${chapterNumber} 章 · 合并后自动复查`, `Chapter ${chapterNumber} · Automatic follow-up after merge`, `第${chapterNumber}章 · マージ後の自動再確認`)

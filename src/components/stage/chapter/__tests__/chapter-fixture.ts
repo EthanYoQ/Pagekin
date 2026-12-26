@@ -3,6 +3,8 @@ import { vi } from 'vitest'
 import type { ReplacementImpact } from '../../../../shared/chapter-reopen'
 import type { ContinuitySuggestionList } from '../../../../shared/blueprint-continuity-suggest'
 import type { DraftSourceDependency } from '../../../../shared/draft-source-dependency'
+import type { DraftSource } from '../../../../shared/draft-source'
+import { WORKING_DRAFT_STATUSES } from '../../../../shared/draft-status'
 import type { FinalizationGenerationRecovery, FinalizationGenerationSlot } from '../../../../shared/finalization-generation'
 import type { ModelProfile, ProjectData } from '../../../../shared/ipc-channels'
 import type { RecoveryCandidate } from '../../../../shared/recovery-candidate'
@@ -52,7 +54,7 @@ export const AI_REVIEW = JSON.stringify({
 type Status = 'draft' | 'revised' | 'finalized' | 'superseded' | 'archived'
 
 interface Draft {
-  id: number; chapterNumber: number; version: number; status: Status; content: string; createdAt: string; updatedAt: string
+  id: number; chapterNumber: number; version: number; status: Status; source?: DraftSource; content: string; createdAt: string; updatedAt: string
   sourceDependencies?: DraftSourceDependency[]; dependenciesStale?: boolean; chapterTitle?: string
 }
 interface Review { id: number; baseDraftId: number; reviewIndex: number; content: string; source: Draft; createdAt: string }
@@ -91,7 +93,7 @@ export function createChapterBackend() {
     return `2026-10-13 21:${String(Math.floor(state.clock / 60)).padStart(2, '0')}:${String(state.clock % 60).padStart(2, '0')}`
   }
   const meta = (draft: Draft) => ({
-    id: draft.id, chapterNumber: draft.chapterNumber, version: draft.version, status: draft.status, source: 'write',
+    id: draft.id, chapterNumber: draft.chapterNumber, version: draft.version, status: draft.status, source: draft.source ?? 'write',
     wordCount: draft.content.length, createdAt: draft.createdAt, updatedAt: draft.updatedAt,
     sourceDependencies: draft.sourceDependencies ?? [], dependenciesStale: draft.dependenciesStale ?? false, ...(draft.chapterTitle ? { chapterTitle: draft.chapterTitle } : {}),
   })
@@ -120,6 +122,29 @@ export function createChapterBackend() {
       case 'db:draft-list-all': return state.drafts.map(meta)
       case 'db:annotation-history-list': return []
       case 'db:draft-get-full': { const draft = byId(args[0]); return draft ? { ...meta(draft), content: draft.content } : null }
+      case 'db:draft-create': {
+        const params = args[0] as { chapterNumber: number; version?: number; source: DraftSource; content: string; wordCount: number; sourceDependencies?: DraftSourceDependency[] }
+        if (
+          params.source === 'author'
+          && state.drafts.some(draft => draft.chapterNumber === params.chapterNumber && (WORKING_DRAFT_STATUSES as readonly string[]).includes(draft.status))
+        ) {
+          return { success: false, failure: { code: 'DRAFT_AUTHOR_WORKING_EXISTS' } }
+        }
+        const existingVersions = state.drafts.filter(draft => draft.chapterNumber === params.chapterNumber).map(draft => draft.version)
+        const nextVersion = existingVersions.length > 0 ? Math.max(...existingVersions) + 1 : 1
+        const createdAt = now()
+        const draft = addDraft({
+          chapterNumber: params.chapterNumber,
+          version: nextVersion,
+          status: 'draft',
+          source: params.source,
+          content: params.content,
+          createdAt,
+          updatedAt: createdAt,
+          sourceDependencies: params.sourceDependencies,
+        })
+        return { success: true, id: draft.id }
+      }
       case 'db:draft-update-content': {
         const draft = byId(args[0])
         if (draft) Object.assign(draft, { content: String(args[1]), updatedAt: now() })

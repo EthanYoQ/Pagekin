@@ -245,4 +245,39 @@ describe('FinalizeChapterCommand blueprint character fallback', () => {
     expect(visibleLogs).toContain('Chapter 3 creation workflow fully completed')
     expect(visibleLogs).not.toMatch(/开始定稿与后处理分析|定稿内容已提交到|创作全流程彻底完成/u)
   })
+
+  it('rejects whitespace-only finalization snapshots before committing', async () => {
+    finalizationClient.commitFinalizationSnapshot.mockClear()
+    const command = new FinalizeChapterCommand({
+      chapterNumber: 3,
+      draftPath: 'ai-novel://draft/33',
+      draftContent: '   \n\t  ',
+      chapterInfo: {
+        projectPath: PROJECT_PATH,
+        chapterNumber: 3,
+        title: '钟楼真相',
+        role: '高潮',
+        purpose: '揭露真相',
+        keyEvents: '韩峥死亡',
+        characters: [],
+      },
+      snapshot: Object.freeze({
+        tabId: 'tab-33',
+        projectPath: PROJECT_PATH,
+        projectSession: PROJECT_SESSION,
+        draftId: 33,
+        chapterNumber: 3,
+        chapterTitle: '钟楼真相',
+        content: '   \n\t  ',
+        contentRevision: 5,
+      }),
+    })
+
+    await expect(command.execute({
+      step: {},
+      context: workflowContext('zh-CN'),
+      callbacks: callbacks(),
+    })).rejects.toThrow('没有定稿内容')
+    expect(finalizationClient.commitFinalizationSnapshot).not.toHaveBeenCalled()
+  })
 })
