@@ -42,19 +42,18 @@ import { mainText } from '../i18n'
 import { getCurrentProjectPath } from '../database'
 import { VELA_HOME } from '../utils/config-utils'
 import { assertRequiredExpectedProjectPath } from '../utils/project-context'
-import { retryWhileWindowsFileBusy } from '../utils/windows-file-busy-retry'
 import { assertGlobalDataReady } from './app-data-locator'
 import { projectAccess } from './project-access'
 import {
   copyUnmanagedSkillEntriesToStagingSync,
   hashInstalledSkillMarkdownSync,
+  isSha256Hex,
   loadLocalWritingSkill,
   MAX_FOLDER_DEPTH,
   MAX_FOLDER_ENTRIES,
-  readInstalledSkillFile,
-  readInstalledWritingSkillBundle,
   readInstalledWritingSkillBundleSnapshotSync,
   removeOwnedSkillDirectorySync,
+  renameSkillDirectorySync,
   verifyPreservedSkillBackupSync,
   WRITING_SKILL_BUNDLE_MANIFEST,
   writingSkillBundleManifest,
@@ -66,9 +65,6 @@ import {
 } from './writing-skill-package'
 
 export { removeOwnedSkillDirectorySync }
-
-const EXPECTED_CONTENT_SHA256_PATTERN = /^[a-f0-9]{64}$/u
-const renameDirectorySync = (from: string, to: string) => retryWhileWindowsFileBusy(() => fs.renameSync(from, to))
 
 function text(zhCNText: string, enUSText: string, jaJPText: string): string {
   return mainText(app.getLocale(), zhCNText, enUSText, jaJPText)
@@ -326,11 +322,13 @@ export function listInstalledSkillsInRoot(canonicalSkillsDirectory: string): Ins
       if (!isContainedPath(baseDir, filePath) || !fs.statSync(filePath).isFile()) return
       const rawBytes = fs.readFileSync(filePath)
       const content = rawBytes.toString('utf8')
-      const bundle = readInstalledWritingSkillBundle(relativePath => readInstalledSkillFile(baseDir, relativePath))
+      const snapshot = readInstalledWritingSkillBundleSnapshotSync(baseDir)
+      const { bundle } = snapshot
       skills.push({
         name: entry.name.normalize('NFC'),
         content,
         contentSha256: createHash('sha256').update(rawBytes).digest('hex'),
+        ...(bundle.status !== 'damaged' ? { managedBundleSha256: snapshot.managedTreeSha256 } : {}),
         baseDir,
         filePath,
         bundle,
@@ -518,7 +516,7 @@ function writeWritingSkillAtomically(params: {
     }
 
     if (!matchedEntryPath) {
-      renameDirectorySync(stagingDir, requestedDirectory)
+      renameSkillDirectorySync(stagingDir, requestedDirectory)
       stagingCommitted = true
     } else {
       const preRenameInfo = tryLstatSync(matchedEntryPath)
@@ -531,18 +529,18 @@ function writeWritingSkillAtomically(params: {
       }
       assertExistingSkillMatchesExpected(preRenameCanonical, expectedContentSha256)
       const backupDir = path.join(canonicalRoot, `.backup-${randomUUID()}`)
-      renameDirectorySync(matchedEntryPath, backupDir)
+      renameSkillDirectorySync(matchedEntryPath, backupDir)
       try {
         assertExistingSkillMatchesExpected(backupDir, expectedContentSha256)
         if (backupExpectation) {
           assertPreservedBackupMatchesExpected(backupDir, backupExpectation)
         }
-        renameDirectorySync(stagingDir, requestedDirectory)
+        renameSkillDirectorySync(stagingDir, requestedDirectory)
         stagingCommitted = true
       } catch (renameError) {
         try {
           if (tryLstatSync(matchedEntryPath) === null && tryLstatSync(requestedDirectory) === null && tryLstatSync(backupDir) !== null) {
-            renameDirectorySync(backupDir, matchedEntryPath)
+            renameSkillDirectorySync(backupDir, matchedEntryPath)
           }
         } catch (restoreError) {
           console.error('[skills] restoring previous skill directory failed; backup retained', restoreError)
@@ -865,26 +863,20 @@ export function createWritingSkillStoreService() {
             : wireNote('error.writingSkillMarkdownInvalid'),
         )
       }
-      const untrustedMode = request as {
+      const { overwrite, directoryName: requestedDir, deduplicateDirectoryName, expectedContentSha256, expectedManagedBundleSha256 } = request as {
         overwrite?: unknown
         directoryName?: unknown
         deduplicateDirectoryName?: unknown
         expectedContentSha256?: unknown
+        expectedManagedBundleSha256?: unknown
       }
       if (
-        untrustedMode.expectedContentSha256 !== undefined
-        && (
-          typeof untrustedMode.expectedContentSha256 !== 'string'
-          || !EXPECTED_CONTENT_SHA256_PATTERN.test(untrustedMode.expectedContentSha256)
-        )
+        (expectedContentSha256 !== undefined && !isSha256Hex(expectedContentSha256))
+        || (expectedManagedBundleSha256 !== undefined && !isSha256Hex(expectedManagedBundleSha256))
       ) {
         throw new SkillRejected(wireNote('error.writingSkillMarkdownInvalid'))
       }
-      const expectedContentSha256 = untrustedMode.expectedContentSha256
-      if (
-        untrustedMode.overwrite === true
-        && (typeof untrustedMode.directoryName !== 'string' || untrustedMode.deduplicateDirectoryName === true)
-      ) {
+      if (overwrite === true && (typeof requestedDir !== 'string' || deduplicateDirectoryName === true)) {
         throw new SkillRejected(wireNote('error.writingSkillNameInvalid'))
       }
 
@@ -903,13 +895,21 @@ export function createWritingSkillStoreService() {
       if (request.overwrite === true && typeof request.directoryName === 'string') {
         skillDirectoryUnderRoot(canonicalRoot, request.directoryName)
         const existingCanonicalDir = resolveWriteTargetInRoot(canonicalRoot, request.directoryName, true, expectedContentSha256).canonicalExisting
-        if (preserveUnmanaged && existingCanonicalDir) {
+        if (existingCanonicalDir && (preserveUnmanaged || expectedManagedBundleSha256 !== undefined)) {
           const snapshot = readInstalledWritingSkillBundleSnapshotSync(existingCanonicalDir)
-          if (snapshot.bundle.status === 'damaged') throw packageRejection('SOURCE_INVALID')
-          expectedManagedSnapshot = snapshot
-          if (snapshot.bundle.status === 'intact') {
-            existingBundleStatus = 'intact'
-            availableBundled = snapshot.bundle.files
+          if (expectedManagedBundleSha256 !== undefined) {
+            if (snapshot.bundle.status === 'damaged' || snapshot.managedTreeSha256 !== expectedManagedBundleSha256) {
+              throw new SkillRejected(wireNote('error.writingSkillChangedExternally'))
+            }
+          } else if (snapshot.bundle.status === 'damaged') {
+            throw packageRejection('SOURCE_INVALID')
+          }
+          if (preserveUnmanaged) {
+            expectedManagedSnapshot = snapshot
+            if (snapshot.bundle.status === 'intact') {
+              existingBundleStatus = 'intact'
+              availableBundled = snapshot.bundle.files
+            }
           }
         }
       }

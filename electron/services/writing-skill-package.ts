@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { ignoreFailureSync } from '../../src/shared/ignore-failure'
+import { retryWhileWindowsFileBusy } from '../utils/windows-file-busy-retry'
 import {
   canonicalWritingSkillPathKey,
   createWritingSkillPathCollisionSet,
@@ -35,6 +36,15 @@ export const MAX_FOLDER_ENTRIES = 200
 export const MAX_FOLDER_DEPTH = 4
 export const MAX_UNMANAGED_COPY_BYTES = 16 * 1024 * 1024
 const OPEN_READ_NOFOLLOW_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0)
+const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/u
+
+export function isSha256Hex(value: unknown): value is string {
+  return typeof value === 'string' && SHA256_HEX_PATTERN.test(value)
+}
+
+export function renameSkillDirectorySync(from: string, to: string): void {
+  retryWhileWindowsFileBusy(() => fs.renameSync(from, to))
+}
 
 function isSameFileIdentity(expected: fs.Stats, actual: fs.Stats): boolean {
   if (expected.ino === 0 && actual.ino === 0) return true
@@ -673,7 +683,7 @@ function readOrCopyBoundedRegularFileSync(
   expectedInfo: fs.Stats,
   destPath: string | undefined,
   remainingBytes: number,
-): { bytes: number; sha256: string } {
+): { bytes: number; sha256: string; modeOctal: string } {
   let srcFd: number
   try {
     srcFd = fs.openSync(sourcePath, OPEN_READ_NOFOLLOW_FLAGS)
@@ -688,7 +698,8 @@ function readOrCopyBoundedRegularFileSync(
     if (fdInfo.nlink !== 1 || !isSameFileIdentity(expectedInfo, fdInfo)) throw new WritingSkillPackageError('SYMLINK')
     if (fdInfo.size > remainingBytes) throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
 
-    const fileMode = (fdInfo.mode & 0o777) || 0o600
+    const rawMode = fdInfo.mode & 0o777
+    const fileMode = rawMode || 0o600
     if (destPath !== undefined) {
       fs.mkdirSync(path.dirname(destPath), { recursive: true })
       dstFd = fs.openSync(destPath, 'wx', fileMode)
@@ -721,7 +732,7 @@ function readOrCopyBoundedRegularFileSync(
         fs.chmodSync(destPath, fileMode)
       }
     }
-    return { bytes: copied, sha256: fileHash.digest('hex') }
+    return { bytes: copied, sha256: fileHash.digest('hex'), modeOctal: rawMode.toString(8) }
   } finally {
     if (dstFd !== undefined) {
       const fdToClose = dstFd
@@ -753,7 +764,7 @@ function walkUnmanagedSkillEntriesSync(options: {
   const collisionSet = createWritingSkillPathCollisionSet(reserved)
   const skillKey = canonicalWritingSkillPathKey('SKILL.md')
   const manifestKey = canonicalWritingSkillPathKey(WRITING_SKILL_BUNDLE_MANIFEST)
-  const snapshotRecords: Array<readonly [kind: 'dir' | 'file', relative: string, sha256: string]> = []
+  const snapshotRecords: Array<readonly [kind: 'dir' | 'file', relative: string, sha256: string, modeOctal: string]> = []
   let visited = 0
   let copiedBytes = 0
 
@@ -796,7 +807,7 @@ function walkUnmanagedSkillEntriesSync(options: {
           MAX_UNMANAGED_COPY_BYTES - copiedBytes,
         )
         copiedBytes += fileResult.bytes
-        snapshotRecords.push(['file', relative, fileResult.sha256])
+        snapshotRecords.push(['file', relative, fileResult.sha256, fileResult.modeOctal])
         hasUnmanaged = true
         continue
       }
@@ -813,7 +824,7 @@ function walkUnmanagedSkillEntriesSync(options: {
           if (options.stagingDirectory !== undefined) {
             fs.mkdirSync(path.join(options.stagingDirectory, ...relative.split('/')), { recursive: true })
           }
-          snapshotRecords.push(['dir', relative, ''])
+          snapshotRecords.push(['dir', relative, '', ''])
           hasUnmanaged = true
         }
         continue

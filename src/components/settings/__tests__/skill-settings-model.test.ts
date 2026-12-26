@@ -230,6 +230,7 @@ describe('skill-settings-model fork, block scalar, and editor draft rules', () =
     const original = '---\nname: voice-guide\n---\nOriginal rules.'
     const edited = '---\nname: voice-guide\n---\nEdited rules.'
     const sha = 'a'.repeat(64)
+    const managedSha = 'b'.repeat(64)
     const skill = parseSkillMd(
       original,
       'voice-guide',
@@ -239,6 +240,7 @@ describe('skill-settings-model fork, block scalar, and editor draft rules', () =
       undefined,
       { status: 'intact', files: [] },
       sha,
+      managedSha,
     )
 
     const editRequest = buildSaveCustomSkillRequest(
@@ -259,6 +261,7 @@ describe('skill-settings-model fork, block scalar, and editor draft rules', () =
       directoryName: 'voice-guide',
       markdown: edited,
       expectedContentSha256: sha,
+      expectedManagedBundleSha256: managedSha,
     })
 
     const skillWithoutHash = parseSkillMd(

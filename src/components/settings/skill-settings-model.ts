@@ -299,6 +299,7 @@ export function buildSaveCustomSkillRequest(
       directoryName: editor.skill.directoryName,
       markdown: editor.markdown,
       ...(editor.skill.contentSha256 ? { expectedContentSha256: editor.skill.contentSha256 } : {}),
+      ...(editor.skill.managedBundleSha256 ? { expectedManagedBundleSha256: editor.skill.managedBundleSha256 } : {}),
     }
   }
   return {

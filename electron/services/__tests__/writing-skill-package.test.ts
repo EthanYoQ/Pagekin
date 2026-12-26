@@ -504,6 +504,24 @@ describe('copyUnmanagedSkillEntriesToStagingSync', () => {
     expect(hashManagedBundleSnapshotSync(bundleDir, snapshot.managedPaths, true)).not.toBe(snapshot.managedTreeSha256)
   })
 
+  it('changes unmanaged tree digest when a regular file permission mode changes', () => {
+    const modeHashDir = path.join(parent, 'unmanaged-mode-hash')
+    fs.mkdirSync(modeHashDir, { recursive: true })
+    const notePath = path.join(modeHashDir, 'README.md')
+    fs.writeFileSync(notePath, 'Keep permissions.', 'utf8')
+    fs.chmodSync(notePath, 0o644)
+    try {
+      const writableHash = hashUnmanagedSkillEntriesSync(modeHashDir, [])
+      fs.chmodSync(notePath, 0o444)
+      const readOnlyHash = hashUnmanagedSkillEntriesSync(modeHashDir, [])
+      expect(readOnlyHash).not.toBe(writableHash)
+      fs.chmodSync(notePath, 0o644)
+      expect(hashUnmanagedSkillEntriesSync(modeHashDir, [])).toBe(writableHash)
+    } finally {
+      fs.chmodSync(notePath, 0o644)
+    }
+  })
+
   it('rejects symlinks and excessive depth or entry counts fail-closed', () => {
     const symlinkExisting = path.join(parent, 'symlink-existing')
     const symlinkStaging = path.join(parent, 'symlink-staging')

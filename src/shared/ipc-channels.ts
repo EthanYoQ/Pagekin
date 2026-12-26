@@ -791,6 +791,7 @@ export interface InstalledWritingSkillEntry {
   name: string
   content: string
   contentSha256?: string
+  managedBundleSha256?: string
   baseDir: string
   filePath: string
   bundle: import('./writing-skills').InstalledWritingSkillBundle
@@ -836,6 +837,7 @@ export type CustomWritingSkillSaveMode =
       directoryName: string
       deduplicateDirectoryName?: false
       expectedContentSha256?: string
+      expectedManagedBundleSha256?: string
     }
   | {
       overwrite?: false

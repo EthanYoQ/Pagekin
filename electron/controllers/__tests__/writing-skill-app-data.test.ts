@@ -1670,6 +1670,66 @@ Keep concrete action.`)))
     }
     expect(fs.existsSync(path.join(legacyParityDir, '.pagekin-bundle.json'))).toBe(true)
     expect(fs.readFileSync(path.join(legacyParityDir, 'SKILL.md'), 'utf8')).toBe(legacyInitial)
+
+    const bundleConcurrencyDir = path.join(velaHome, 'skills', 'bundle-concurrency-guard')
+    fs.mkdirSync(path.join(bundleConcurrencyDir, 'references'), { recursive: true })
+    const bundleConcurrencySkillMd = '---\nname: bundle-concurrency-guard\n---\nFollow references/style.md.'
+    const initialRefFiles = [{ path: 'references/style.md', content: 'Version 1 style.' }]
+    fs.writeFileSync(path.join(bundleConcurrencyDir, 'SKILL.md'), bundleConcurrencySkillMd, 'utf8')
+    fs.writeFileSync(path.join(bundleConcurrencyDir, 'references', 'style.md'), initialRefFiles[0].content, 'utf8')
+    fs.writeFileSync(path.join(bundleConcurrencyDir, '.pagekin-bundle.json'), writingSkillBundleManifest(initialRefFiles), 'utf8')
+
+    const initialBundleList = await handler('skills:list-user')({}) as Array<{
+      name: string
+      contentSha256?: string
+      managedBundleSha256?: string
+    }>
+    const listedBefore = initialBundleList.find(item => item.name === 'bundle-concurrency-guard')
+    expect(listedBefore?.managedBundleSha256).toMatch(/^[a-f0-9]{64}$/u)
+
+    const updatedRefFiles = [{ path: 'references/style.md', content: 'Version 2 external style.' }]
+    fs.writeFileSync(path.join(bundleConcurrencyDir, 'references', 'style.md'), updatedRefFiles[0].content, 'utf8')
+    fs.writeFileSync(path.join(bundleConcurrencyDir, '.pagekin-bundle.json'), writingSkillBundleManifest(updatedRefFiles), 'utf8')
+
+    await expect(handler('skills:save-custom')({}, {
+      scope: 'user',
+      directoryName: 'bundle-concurrency-guard',
+      overwrite: true,
+      expectedContentSha256: listedBefore!.contentSha256,
+      expectedManagedBundleSha256: listedBefore!.managedBundleSha256,
+      markdown: '---\nname: bundle-concurrency-guard\n---\nStale editor save without reloading updated reference.',
+    })).resolves.toMatchObject({
+      success: false,
+      error: 'This skill was modified or deleted on disk. Reload and try again.',
+    })
+    expect(fs.readFileSync(path.join(bundleConcurrencyDir, 'references', 'style.md'), 'utf8')).toBe('Version 2 external style.')
+    expect(fs.readFileSync(path.join(bundleConcurrencyDir, 'SKILL.md'), 'utf8')).toBe(bundleConcurrencySkillMd)
+
+    await expect(handler('skills:save-custom')({}, {
+      scope: 'user',
+      directoryName: 'bundle-concurrency-guard',
+      overwrite: true,
+      expectedContentSha256: listedBefore!.contentSha256,
+      expectedManagedBundleSha256: 'not-valid-hex',
+      markdown: '---\nname: bundle-concurrency-guard\n---\nInvalid hash rejected.',
+    })).resolves.toMatchObject({ success: false })
+
+    const reloadedBundleList = await handler('skills:list-user')({}) as Array<{
+      name: string
+      contentSha256?: string
+      managedBundleSha256?: string
+    }>
+    const listedAfter = reloadedBundleList.find(item => item.name === 'bundle-concurrency-guard')
+    expect(listedAfter?.managedBundleSha256).not.toBe(listedBefore?.managedBundleSha256)
+    await expect(handler('skills:save-custom')({}, {
+      scope: 'user',
+      directoryName: 'bundle-concurrency-guard',
+      overwrite: true,
+      expectedContentSha256: listedAfter!.contentSha256,
+      expectedManagedBundleSha256: listedAfter!.managedBundleSha256,
+      markdown: '---\nname: bundle-concurrency-guard\n---\nFresh editor save citing references/style.md.',
+    })).resolves.toMatchObject({ success: true })
+    expect(fs.readFileSync(path.join(bundleConcurrencyDir, 'references', 'style.md'), 'utf8')).toBe('Version 2 external style.')
   })
 
   it('keeps writingSkill error catalog keys unified without inline shadowing in app-errors', async () => {
