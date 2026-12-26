@@ -134,30 +134,38 @@ export default function CharacterProfile({ projectKey }: { projectKey: string })
   const textArea = (field: TextField, label: string, rows: number, hint?: string) => {
     const patchLabel = PATCHABLE_CHARACTER_FIELDS[field]
     const currentValue = card?.[field] ?? ''
-    const action = patchLabel && card && selectedId ? (
-      <SingleFieldPatchPopover
-        mode={currentValue.trim() ? 'patch' : 'expand'}
-        fieldLabel={label}
-        currentValue={currentValue}
-        disabled={identityBusy || profile.saving}
-        disabledReason={aiReason}
-        onGenerate={(instruction, modelId) => runPatchField({
-          projectKey,
-          instruction,
-          modelId,
-          target: {
-            scope: 'character',
-            fieldKey: field as CharacterPatchField,
-            fieldLabel: patchLabel,
-            currentValue,
-            character: card,
-            novelName: profile.currentProject?.name ?? '',
-            novelConfig: profile.currentProject?.novelConfig,
-          },
-        })}
-        onAccept={patchedText => profile.updateCurrentField(selectedId, field, patchedText)}
-      />
-    ) : undefined
+    const mode = currentValue.trim() ? 'patch' : 'expand'
+    const popoverKey = `${projectKey}:${selectedId ?? ''}:${field}`
+    let action: ReactNode
+    if (patchLabel && card && selectedId) {
+      action = (
+        <SingleFieldPatchPopover
+          key={popoverKey}
+          targetKey={popoverKey}
+          mode={mode}
+          fieldLabel={label}
+          currentValue={currentValue}
+          disabled={identityBusy || profile.saving}
+          disabledReason={aiReason}
+          onGenerate={(instruction, modelId, signal) => runPatchField({
+            projectKey,
+            instruction,
+            modelId,
+            signal,
+            target: {
+              scope: 'character',
+              fieldKey: field as CharacterPatchField,
+              fieldLabel: patchLabel,
+              currentValue,
+              character: card,
+              novelName: profile.currentProject?.name ?? '',
+              novelConfig: profile.currentProject?.novelConfig,
+            },
+          })}
+          onAccept={patchedText => profile.updateCurrentField(selectedId, field, patchedText)}
+        />
+      )
+    }
     return (
       <Field label={label} hint={hint} action={action}>
         {id => (

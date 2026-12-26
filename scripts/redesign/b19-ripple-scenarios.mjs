@@ -119,18 +119,28 @@ export const B19_RIPPLE_SCENARIOS = {
       await shoot('b19-ripple-3-blueprint')
 
       await rippleDialog.getByRole('button', { name: '全部接受已勾选（2 章）' }).click()
-      await rippleDialog.getByText('已接受，蓝图已更新。').first().waitFor({ state: 'visible', timeout: 15_000 })
+      await rippleDialog.getByText('已接受，蓝图已更新。').nth(1).waitFor({ state: 'visible', timeout: 15_000 })
+      const acceptedCount = await rippleDialog.getByText('已接受，蓝图已更新。').count()
+      assert.equal(acceptedCount, 2)
       await rippleDialog.getByRole('button', { name: '关闭' }).click()
       await rippleDialog.waitFor({ state: 'hidden', timeout: 10_000 })
 
       const updatedEvents = await blueprint.card(page).getByRole('textbox', { name: '冲突与转折' }).inputValue()
       assert.equal(updatedEvents, '林岚在灯塔底层发现潮汐表缺了三页，守塔人回避追问。')
 
+      await blueprint.planItem(page, 4).click()
+      const updatedCh4Purpose = await blueprint.card(page).getByRole('textbox', { name: '主角小目标' }).inputValue()
+      const updatedCh4Hook = await blueprint.card(page).getByRole('textbox', { name: '悬念钩子' }).inputValue()
+      assert.equal(updatedCh4Purpose, '核对港务局档案室的旧潮期记录并摆脱跟踪')
+      assert.equal(updatedCh4Hook, '档案封皮内侧夹着半张父亲笔迹的船位图')
+
       return {
         setupPatched: true,
         characterFilled: true,
         rippleAppliedChapters: [3, 4],
         updatedChapter3Events: updatedEvents,
+        updatedChapter4Purpose: updatedCh4Purpose,
+        updatedChapter4Hook: updatedCh4Hook,
       }
     },
   },

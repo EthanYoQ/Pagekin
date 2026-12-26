@@ -107,7 +107,7 @@ describe('BlueprintRipplePatchCommand', () => {
       operation: 'blueprint-ripple-patch',
       output: 'structured-data',
       skillStages: ['planning'],
-      selectedBlueprintChapterNumbers: [11, 12],
+      selectedBlueprintChapterNumbers: [10, 11, 12, 13],
     })
     const payload = JSON.parse(capturedPrompt) as { readOnlySeamAnchors: { before?: { chapterNumber: number }; after?: { chapterNumber: number } } }
     expect(payload.readOnlySeamAnchors.before?.chapterNumber).toBe(10)
@@ -115,5 +115,32 @@ describe('BlueprintRipplePatchCommand', () => {
     expect(result.proposals).toHaveLength(1)
     expect(result.proposals[0]!.baseBlueprintHash).toBe(blueprintRippleHash(all[1]!))
     expect(result.downstreamImpactWarning).toBe('请确认第 13 章衔接。')
+  })
+
+  it('maps unparseable or array-envelope replies to a localized author error', async () => {
+    useFakeModelStream.setState({
+      generateStream: vi.fn<typeof originalGenerateStream>(async (_messages, streamCallbacks) => {
+        streamCallbacks.onDone?.('[{"chapters":[]}]', undefined, 'stop')
+        return 'ripple-bad-req'
+      }),
+    })
+
+    const command = new BlueprintRipplePatchCommand(
+      {
+        startChapter: 11,
+        endChapter: 12,
+        instruction: '延后摊牌',
+        allBlueprints: [bp(11), bp(12)],
+        finalizedChapters: new Set(),
+        lockedChapters: new Set(),
+        lockedFields: new Set(),
+        novelContext: { name: '雾港' },
+        characterSummaries: [],
+        timelineHighlights: [],
+      },
+      workflowRuntimeDependencies,
+    )
+
+    await expect(command.execute({ step: {}, context: makeContext(), callbacks })).rejects.toThrow('蓝图微调结果无法解析，请重试。')
   })
 })

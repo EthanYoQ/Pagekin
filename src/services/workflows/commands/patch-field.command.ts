@@ -4,6 +4,7 @@ import type { NovelConfig } from '../../../shared/ipc-channels'
 import type { GenerationOperation } from '../../../shared/model-stage-routing'
 import type { WritingLanguage } from '../../../shared/writing-language'
 import type { GeneratableField } from './generate-field.command'
+import { parseJsonObjectEnvelope } from '../../../shared/structured-json'
 import { workflowWritingLanguage } from '../workflow-project-session'
 import { promptLanguageText } from '../../prompt-language'
 import { authorError } from '../../../i18n/app-errors'
@@ -55,26 +56,80 @@ const PATCH_OPERATIONS = {
 const MAX_PATCHED_CHARS = 8000
 const MAX_SUMMARY_CHARS = 300
 
-function stripFencesAndThink(raw: string): string {
-  return raw.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/```json?\s*/gi, '').replace(/```/g, '').trim()
+export function parsePatchFieldResponse(raw: string): PatchFieldResult | null {
+  const record = parseJsonObjectEnvelope(raw)
+  if (!record || typeof record.patchedText !== 'string') return null
+  const patchedText = record.patchedText.trim()
+  if (!patchedText || patchedText.length > MAX_PATCHED_CHARS) return null
+  const summary = typeof record.summary === 'string' ? record.summary.trim().slice(0, MAX_SUMMARY_CHARS) : ''
+  return { patchedText, summary }
 }
 
-export function parsePatchFieldResponse(raw: string): PatchFieldResult | null {
-  const cleaned = stripFencesAndThink(raw)
-  const start = cleaned.indexOf('{')
-  const end = cleaned.lastIndexOf('}')
-  if (start === -1 || end === -1 || end <= start) return null
-  try {
-    const parsed = JSON.parse(cleaned.slice(start, end + 1)) as unknown
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
-    const record = parsed as Record<string, unknown>
-    if (typeof record.patchedText !== 'string') return null
-    const patchedText = record.patchedText.trim()
-    if (!patchedText || patchedText.length > MAX_PATCHED_CHARS) return null
-    const summary = typeof record.summary === 'string' ? record.summary.trim().slice(0, MAX_SUMMARY_CHARS) : ''
-    return { patchedText, summary }
-  } catch {
-    return null
+function defaultExpandInstruction(scope: PatchFieldTarget['scope'], writingLanguage: WritingLanguage): string {
+  if (scope === 'config') {
+    return promptLanguageText(writingLanguage, '结合其余设定补全这一栏', 'Fill this field based on existing setup')
+  }
+  return promptLanguageText(
+    writingLanguage,
+    '结合作品设定与该角色已有资料补全这一栏',
+    'Fill this field based on book setup and existing character profile',
+  )
+}
+
+function buildContextPayload(
+  target: PatchFieldTarget,
+  fieldName: string,
+  instruction: string,
+  writingLanguage: WritingLanguage,
+  isExpand: boolean,
+): Record<string, unknown> {
+  const resolvedInstruction = instruction.trim() || (isExpand ? defaultExpandInstruction(target.scope, writingLanguage) : '')
+  const shared = {
+    novelName: target.novelName,
+    field: target.fieldKey,
+    fieldLabel: fieldName,
+    mode: isExpand ? 'expand' : 'patch',
+    instruction: resolvedInstruction,
+    currentValue: target.currentValue,
+  }
+  if (target.scope === 'config') {
+    return {
+      scope: 'novel-config',
+      ...shared,
+      novelConfig: {
+        genre: target.novelConfig.genre,
+        subGenre: target.novelConfig.subGenre,
+        targetAudience: target.novelConfig.targetAudience,
+        coreOutline: target.novelConfig.coreOutline,
+        worldSetting: target.novelConfig.worldSetting,
+        goldenFinger: target.novelConfig.goldenFinger,
+        protagonistProfile: target.novelConfig.protagonistProfile,
+        writingStyle: target.novelConfig.writingStyle,
+        globalGuidance: target.novelConfig.globalGuidance,
+      },
+    }
+  }
+  return {
+    scope: 'character-profile',
+    ...shared,
+    novelContext: {
+      genre: target.novelConfig?.genre,
+      coreOutline: target.novelConfig?.coreOutline,
+      worldSetting: target.novelConfig?.worldSetting,
+    },
+    character: {
+      name: target.character.name,
+      role: target.character.role,
+      gender: target.character.gender,
+      age: target.character.age,
+      appearance: target.character.appearance,
+      personality: target.character.personality,
+      background: target.character.background,
+      abilities: target.character.abilities,
+      motivation: target.character.motivation,
+      arc: target.character.arc,
+      notes: target.character.notes,
+    },
   }
 }
 
@@ -100,54 +155,7 @@ Rules:
 3. Return only one JSON object: {"patchedText":"Full updated text for this field","summary":"One-sentence summary of the edit"}.`,
   )
 
-  const contextPayload = target.scope === 'config'
-    ? {
-        scope: 'novel-config',
-        novelName: target.novelName,
-        field: target.fieldKey,
-        fieldLabel: fieldName,
-        mode: isExpand ? 'expand' : 'patch',
-        instruction: instruction.trim() || (isExpand ? promptLanguageText(writingLanguage, '结合其余设定补全这一栏', 'Fill this field based on existing setup') : ''),
-        currentValue: target.currentValue,
-        novelConfig: {
-          genre: target.novelConfig.genre,
-          subGenre: target.novelConfig.subGenre,
-          targetAudience: target.novelConfig.targetAudience,
-          coreOutline: target.novelConfig.coreOutline,
-          worldSetting: target.novelConfig.worldSetting,
-          goldenFinger: target.novelConfig.goldenFinger,
-          protagonistProfile: target.novelConfig.protagonistProfile,
-          writingStyle: target.novelConfig.writingStyle,
-          globalGuidance: target.novelConfig.globalGuidance,
-        },
-      }
-    : {
-        scope: 'character-profile',
-        novelName: target.novelName,
-        field: target.fieldKey,
-        fieldLabel: fieldName,
-        mode: isExpand ? 'expand' : 'patch',
-        instruction: instruction.trim() || (isExpand ? promptLanguageText(writingLanguage, '结合作品设定与该角色已有资料补全这一栏', 'Fill this field based on book setup and existing character profile') : ''),
-        currentValue: target.currentValue,
-        novelContext: {
-          genre: target.novelConfig?.genre,
-          coreOutline: target.novelConfig?.coreOutline,
-          worldSetting: target.novelConfig?.worldSetting,
-        },
-        character: {
-          name: target.character.name,
-          role: target.character.role,
-          gender: target.character.gender,
-          age: target.character.age,
-          appearance: target.character.appearance,
-          personality: target.character.personality,
-          background: target.character.background,
-          abilities: target.character.abilities,
-          motivation: target.character.motivation,
-          arc: target.character.arc,
-          notes: target.character.notes,
-        },
-      }
+  const contextPayload = buildContextPayload(target, fieldName, instruction, writingLanguage, isExpand)
 
   return {
     systemPrompt,

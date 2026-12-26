@@ -22,7 +22,7 @@ import { useWorkflowStore } from '../../../stores/workflow-store'
 import { configFieldsToExpand, startConfigGeneration } from '../../dialogs/config-generation'
 import { AUDIENCE_EN, AUDIENCE_JA, GENRE_EN, GENRE_JA } from '../../editor/novel-config-labels'
 import { NOVEL_GENRES, novelConfigSessionKey, useNovelConfigForm } from '../../editor/use-novel-config-form'
-import { captureProjectSession } from '../../project-session-gate'
+import { captureProjectSession, isProjectSessionPath } from '../../project-session-gate'
 import { Button } from '../../ui/Button'
 import { InkDialog } from '../InkDialog'
 import ModelMissingNotice from '../ModelMissingNotice'
@@ -142,6 +142,7 @@ function SheetMarkLabel({ mark }: { mark: SheetMark }) {
 }
 
 function SheetRow({
+  projectKey,
   field,
   config,
   aiSources,
@@ -150,12 +151,13 @@ function SheetRow({
   onPatchGenerate,
   onPatchAccept,
 }: {
+  projectKey: string
   field: SheetField
   config: NovelConfig
   aiSources: AiSources | undefined
   form: Form
   aiReason: string | null
-  onPatchGenerate: (fieldKey: GeneratableField, label: readonly [string, string], instruction: string, modelId: string | null) => ReturnType<typeof runPatchField>
+  onPatchGenerate: (fieldKey: GeneratableField, label: readonly [string, string], instruction: string, modelId: string | null, signal?: AbortSignal) => ReturnType<typeof runPatchField>
   onPatchAccept: (fieldKey: GeneratableField, patchedText: string) => void
 }) {
   const text = useLocaleStore(s => s.text)
@@ -164,6 +166,7 @@ function SheetRow({
   const name = text(...field.name)
   const value = configText(config[field.id])
   const mark = sheetMark(config, aiSources, field.id)
+  const popoverKey = `${projectKey}:${field.aiField ?? field.id}`
   return (
     <div className="stage-setup-row" data-empty={mark === 'empty' || undefined}>
       <div className="stage-setup-row-side">
@@ -179,13 +182,15 @@ function SheetRow({
       <div className="stage-setup-row-act">
         {field.aiField && value.trim() !== '' && (
           <SingleFieldPatchPopover
+            key={popoverKey}
+            targetKey={popoverKey}
             mode="patch"
             fieldLabel={name}
             currentValue={value}
             disabled={form.generatingField !== null}
             disabledReason={aiReason}
             triggerClassName="stage-setup-ai"
-            onGenerate={(instruction, modelId) => onPatchGenerate(field.aiField!, [field.name[0], field.name[1]], instruction, modelId)}
+            onGenerate={(instruction, modelId, signal) => onPatchGenerate(field.aiField!, [field.name[0], field.name[1]], instruction, modelId, signal)}
             onAccept={patchedText => onPatchAccept(field.aiField!, patchedText)}
           />
         )}
@@ -274,10 +279,12 @@ function SetupSession({ projectKey }: { projectKey: string }) {
     label: readonly [string, string],
     instruction: string,
     modelId: string | null,
+    signal?: AbortSignal,
   ) => runPatchField({
     projectKey,
     instruction,
     modelId,
+    signal,
     target: {
       scope: 'config',
       fieldKey,
@@ -288,9 +295,10 @@ function SetupSession({ projectKey }: { projectKey: string }) {
     },
   })
   const handlePatchAccept = (fieldKey: GeneratableField, patchedText: string) => {
-    form.update(fieldKey, patchedText)
     const session = captureProjectSession(useProjectStore.getState().currentProject)
-    if (session && (AI_SOURCE_FIELDS as readonly string[]).includes(fieldKey)) {
+    if (!session || !isProjectSessionPath(session, projectKey)) return
+    form.update(fieldKey, patchedText)
+    if ((AI_SOURCE_FIELDS as readonly string[]).includes(fieldKey)) {
       const nextSources = recordAiSources(config, aiSources, { [fieldKey]: patchedText })
       useProjectStore.getState().setAiSources(nextSources, session)
     }
@@ -411,6 +419,7 @@ function SetupSession({ projectKey }: { projectKey: string }) {
             {SHEET_FIELDS.map(field => (
               <SheetRow
                 key={field.id}
+                projectKey={projectKey}
                 field={field}
                 config={config}
                 aiSources={aiSources}
@@ -428,13 +437,15 @@ function SetupSession({ projectKey }: { projectKey: string }) {
               <div className="stage-setup-outline-acts">
                 {outline.trim() !== '' && (
                   <SingleFieldPatchPopover
+                    key={`${projectKey}:coreOutline`}
+                    targetKey={`${projectKey}:coreOutline`}
                     mode="patch"
                     fieldLabel={text('核心大纲', 'Core outline', 'コアアウトライン')}
                     currentValue={outline}
                     disabled={form.generatingField !== null}
                     disabledReason={aiReason}
                     triggerClassName="stage-setup-ai"
-                    onGenerate={(instruction, modelId) => handlePatchGenerate('coreOutline', ['核心大纲', 'Core outline'], instruction, modelId)}
+                    onGenerate={(instruction, modelId, signal) => handlePatchGenerate('coreOutline', ['核心大纲', 'Core outline'], instruction, modelId, signal)}
                     onAccept={patchedText => handlePatchAccept('coreOutline', patchedText)}
                   />
                 )}

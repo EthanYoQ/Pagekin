@@ -1,7 +1,9 @@
-import { sha256Hex } from './openai-compatible-endpoint'
+import { sha256Hex } from './sha256'
+import { asPlainRecord, parseJsonObjectEnvelope } from './structured-json'
 import { writingLanguageText, type WritingLanguage } from './writing-language'
 
 export const MAX_BLUEPRINT_RIPPLE_CHAPTERS = 8
+export const DEFAULT_BLUEPRINT_RIPPLE_BATCH_SIZE = 5
 
 export const BLUEPRINT_RIPPLE_TEXT_FIELDS = [
   'title',
@@ -52,6 +54,7 @@ export interface BlueprintRippleChapterProposal {
 export interface BlueprintRipplePatchResult {
   proposals: BlueprintRippleChapterProposal[]
   droppedChapters: number
+  invalidFieldsDropped: number
   downstreamImpactWarning: string | null
 }
 
@@ -174,26 +177,20 @@ function sameStringList(left: readonly string[], right: readonly string[]): bool
   return left.length === right.length && left.every((item, index) => item === right[index])
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null
-}
-
-function extractJsonObject(raw: string): Record<string, unknown> | null {
-  const cleaned = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/```json?\s*/gi, '').replace(/```/g, '').trim()
-  const start = cleaned.indexOf('{')
-  const end = cleaned.lastIndexOf('}')
-  if (start === -1 || end === -1 || end <= start) return null
-  try {
-    return asRecord(JSON.parse(cleaned.slice(start, end + 1)))
-  } catch {
-    return null
-  }
+export function defaultRippleBatchRange(
+  chapterNumbers: readonly number[],
+  startChapter?: number,
+): { start: number; end: number } | null {
+  const sorted = [...chapterNumbers].sort((left, right) => left - right)
+  if (sorted.length === 0) return null
+  const start = startChapter ?? sorted[0]!
+  const maxEnd = Math.min(start + DEFAULT_BLUEPRINT_RIPPLE_BATCH_SIZE - 1, sorted.at(-1)!)
+  const end = [...sorted].reverse().find(chapter => chapter <= maxEnd && chapter >= start) ?? start
+  return { start, end }
 }
 
 export function validateRipplePatchPayload(raw: unknown): BlueprintRipplePatchFields | null {
-  const record = asRecord(raw)
+  const record = asPlainRecord(raw)
   if (!record) return null
   const keys = Object.keys(record)
   if (keys.length === 0 || keys.some(key => !ALLOWED_FIELDS.has(key))) return null
@@ -304,7 +301,7 @@ export function parseBlueprintRipplePatchResult(
   content: string,
   options: BlueprintRippleParseOptions,
 ): BlueprintRipplePatchResult {
-  const parsed = extractJsonObject(content)
+  const parsed = parseJsonObjectEnvelope(content)
   if (!parsed || !Array.isArray(parsed.chapters)) {
     throw new Error('BLUEPRINT_RIPPLE_RESULT_INVALID')
   }
@@ -317,9 +314,10 @@ export function parseBlueprintRipplePatchResult(
   const seenChapters = new Set<number>()
   const proposals: BlueprintRippleChapterProposal[] = []
   let droppedChapters = 0
+  let invalidFieldsDropped = 0
 
   for (const entry of parsed.chapters) {
-    const item = asRecord(entry)
+    const item = asPlainRecord(entry)
     const chapterNumber = item?.chapterNumber
     if (
       typeof chapterNumber !== 'number'
@@ -334,29 +332,46 @@ export function parseBlueprintRipplePatchResult(
       continue
     }
     const current = byChapter.get(chapterNumber)
-    const rawPatch = asRecord(item?.patch)
+    const rawPatch = asPlainRecord(item?.patch)
     if (!current || !rawPatch) {
       droppedChapters += 1
       continue
     }
 
+    for (const key of Object.keys(rawPatch)) {
+      if (!ALLOWED_FIELDS.has(key)) invalidFieldsDropped += 1
+    }
+
     const before: BlueprintRipplePatchFields = {}
     const after: BlueprintRipplePatchFields = {}
     for (const field of BLUEPRINT_RIPPLE_TEXT_FIELDS) {
-      if (options.lockedFields.has(field) || !Object.hasOwn(rawPatch, field)) continue
+      if (!Object.hasOwn(rawPatch, field)) continue
+      if (options.lockedFields.has(field)) {
+        invalidFieldsDropped += 1
+        continue
+      }
       const candidate = rawPatch[field]
-      if (typeof candidate !== 'string' || candidate.length > MAX_FIELD_CHARS) continue
+      if (typeof candidate !== 'string' || candidate.length > MAX_FIELD_CHARS) {
+        invalidFieldsDropped += 1
+        continue
+      }
       const trimmed = candidate.trim()
       if (trimmed !== current[field].trim()) {
         before[field] = current[field]
         after[field] = trimmed
       }
     }
-    if (!options.lockedFields.has('characters') && Object.hasOwn(rawPatch, 'characters')) {
-      const characters = normalizeRippleCharacters(rawPatch.characters)
-      if (characters && !sameStringList(characters, current.characters)) {
-        before.characters = [...current.characters]
-        after.characters = characters
+    if (Object.hasOwn(rawPatch, 'characters')) {
+      if (options.lockedFields.has('characters')) {
+        invalidFieldsDropped += 1
+      } else {
+        const characters = normalizeRippleCharacters(rawPatch.characters)
+        if (!characters) {
+          invalidFieldsDropped += 1
+        } else if (!sameStringList(characters, current.characters)) {
+          before.characters = [...current.characters]
+          after.characters = characters
+        }
       }
     }
 
@@ -381,6 +396,7 @@ export function parseBlueprintRipplePatchResult(
   return {
     proposals,
     droppedChapters,
+    invalidFieldsDropped,
     downstreamImpactWarning,
   }
 }

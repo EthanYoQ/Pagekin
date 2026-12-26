@@ -4,7 +4,9 @@ import {
   MAX_BLUEPRINT_RIPPLE_CHAPTERS,
   blueprintRippleHash,
   buildBlueprintRipplePatchTask,
+  defaultRippleBatchRange,
   parseBlueprintRipplePatchResult,
+  validateRipplePatchPayload,
   type BlueprintRippleChapterSnapshot,
 } from '../blueprint-ripple-patch'
 
@@ -166,5 +168,69 @@ describe('blueprint-ripple-patch pure contract', () => {
       endState: '林舟当众暴露身份并反制巡检官',
       suspenseHook: '码头警报拉响，退路被封',
     })
+  })
+
+  it('rejects array envelopes and strips orphan </think> tags before parsing strict JSON objects', () => {
+    const targets = [snapshot(11)]
+    const options = {
+      startChapter: 11,
+      endChapter: 11,
+      targetBlueprints: targets,
+      finalizedChapters: new Set<number>(),
+      lockedChapters: new Set<number>(),
+      lockedFields: new Set<never>(),
+    }
+
+    expect(() => parseBlueprintRipplePatchResult('[{"chapters":[]}]', options)).toThrow('BLUEPRINT_RIPPLE_RESULT_INVALID')
+
+    const withOrphanThink = '推理过程：仅微调第11章事件</think>\n```json\n{"chapters":[{"chapterNumber":11,"reason":"调整","patch":{"keyEvents":"林舟抄下电文：\\n```\\nSOS-11\\n```"}}],"downstreamImpactWarning":null}\n```'
+    const parsed = parseBlueprintRipplePatchResult(withOrphanThink, options)
+    expect(parsed.proposals).toHaveLength(1)
+    expect(parsed.proposals[0]!.after).toEqual({ keyEvents: '林舟抄下电文：\n```\nSOS-11\n```' })
+    expect(parsed.invalidFieldsDropped).toBe(0)
+  })
+
+  it('tracks invalidFieldsDropped for malformed field values like characters: [1] separately from genuine no-op', () => {
+    const targets = [snapshot(11)]
+    const options = {
+      startChapter: 11,
+      endChapter: 11,
+      targetBlueprints: targets,
+      finalizedChapters: new Set<number>(),
+      lockedChapters: new Set<number>(),
+      lockedFields: new Set<never>(),
+    }
+
+    const malformed = parseBlueprintRipplePatchResult(
+      JSON.stringify({ chapters: [{ chapterNumber: 11, reason: 'bad', patch: { characters: [1] } }] }),
+      options,
+    )
+    expect(malformed.proposals).toEqual([])
+    expect(malformed.droppedChapters).toBe(0)
+    expect(malformed.invalidFieldsDropped).toBe(1)
+
+    const noop = parseBlueprintRipplePatchResult(
+      JSON.stringify({ chapters: [] }),
+      options,
+    )
+    expect(noop.proposals).toEqual([])
+    expect(noop.droppedChapters).toBe(0)
+    expect(noop.invalidFieldsDropped).toBe(0)
+  })
+
+  it('computes default ripple batch ranges and validates patch payload boundaries', () => {
+    expect(defaultRippleBatchRange([])).toBeNull()
+    expect(defaultRippleBatchRange([10, 11, 12, 13, 14, 15, 16], 11)).toEqual({ start: 11, end: 15 })
+    expect(defaultRippleBatchRange([10, 11, 13, 18], 11)).toEqual({ start: 11, end: 13 })
+    expect(defaultRippleBatchRange([10, 11, 12], 12)).toEqual({ start: 12, end: 12 })
+
+    expect(validateRipplePatchPayload(null)).toBeNull()
+    expect(validateRipplePatchPayload([])).toBeNull()
+    expect(validateRipplePatchPayload({})).toBeNull()
+    expect(validateRipplePatchPayload({ unknown: 'x' })).toBeNull()
+    expect(validateRipplePatchPayload({ title: 'a'.repeat(4001) })).toBeNull()
+    expect(validateRipplePatchPayload({ characters: [1] })).toBeNull()
+    expect(validateRipplePatchPayload({ characters: [''] })).toBeNull()
+    expect(validateRipplePatchPayload({ characters: ['林舟', '林舟', '苏晚'] })).toEqual({ characters: ['林舟', '苏晚'] })
   })
 })

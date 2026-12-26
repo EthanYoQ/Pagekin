@@ -52,7 +52,11 @@ export class BlueprintRipplePatchCommand extends BaseWorkflowCommand<BlueprintRi
 
     const seamBefore = allBlueprints.find(item => item.chapterNumber === startChapter - 1)
     const seamAfter = allBlueprints.find(item => item.chapterNumber === endChapter + 1)
-    const selectedBlueprintChapterNumbers = targetBlueprints.map(item => item.chapterNumber)
+    const selectedBlueprintChapterNumbers = [...new Set([
+      ...(seamBefore ? [seamBefore.chapterNumber] : []),
+      ...targetBlueprints.map(item => item.chapterNumber),
+      ...(seamAfter ? [seamAfter.chapterNumber] : []),
+    ])].sort((left, right) => left - right)
 
     return this.executeWithGenerationRuntime(
       params,

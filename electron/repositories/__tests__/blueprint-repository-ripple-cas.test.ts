@@ -141,4 +141,42 @@ describe('BlueprintRepository.applyRipplePatches CAS', () => {
     expect(BlueprintRepository.getByChapter(12)?.purpose).toBe('作者中途手动改过')
     expect(BlueprintRepository.getByChapter(13)?.purpose).toBe('健康未定稿章应写入')
   })
+
+  it('rejects invalid apply requests before mutating any blueprint row', () => {
+    const ch11 = sampleBlueprint(11)
+    const ch12 = sampleBlueprint(12)
+    BlueprintRepository.upsertMany([ch11, ch12])
+    const hash11 = blueprintRippleHash(ch11)
+    const hash12 = blueprintRippleHash(ch12)
+
+    const nineItems = Array.from({ length: 9 }, (_, index) => ({
+      chapterNumber: index + 1,
+      baseBlueprintHash: hash11,
+      patch: { title: `新第${index + 1}章` },
+    }))
+    expect(() => BlueprintRepository.applyRipplePatches(nineItems)).toThrow('BLUEPRINT_RIPPLE_APPLY_INVALID')
+
+    expect(() => BlueprintRepository.applyRipplePatches([
+      { chapterNumber: 11, baseBlueprintHash: hash11, patch: { title: '不应写入' } },
+      { chapterNumber: 11, baseBlueprintHash: hash11, patch: { purpose: '重复章号' } },
+    ])).toThrow('BLUEPRINT_RIPPLE_APPLY_INVALID')
+
+    expect(() => BlueprintRepository.applyRipplePatches([
+      { chapterNumber: 11, baseBlueprintHash: hash11, patch: { title: '不应写入' } },
+      { chapterNumber: 12, baseBlueprintHash: hash12, patch: {} },
+    ])).toThrow('BLUEPRINT_RIPPLE_APPLY_INVALID')
+
+    expect(() => BlueprintRepository.applyRipplePatches([
+      { chapterNumber: 11, baseBlueprintHash: hash11, patch: { title: '不应写入' } },
+      { chapterNumber: 12, baseBlueprintHash: hash12, patch: { unknownKey: '非法字段' } as never },
+    ])).toThrow('BLUEPRINT_RIPPLE_APPLY_INVALID')
+
+    expect(() => BlueprintRepository.applyRipplePatches([
+      { chapterNumber: 11, baseBlueprintHash: hash11, patch: { title: '不应写入' } },
+      { chapterNumber: 12, baseBlueprintHash: hash12, patch: { characters: [1] as unknown as string[] } },
+    ])).toThrow('BLUEPRINT_RIPPLE_APPLY_INVALID')
+
+    expect(BlueprintRepository.getByChapter(11)?.title).toBe('旧第11章')
+    expect(BlueprintRepository.getByChapter(12)?.title).toBe('旧第12章')
+  })
 })

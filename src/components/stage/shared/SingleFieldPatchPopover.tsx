@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { LoaderCircle, Sparkles, WandSparkles } from 'lucide-react'
 import { routeStageModel } from '../../../shared/model-stage-routing'
 import { isGenerationModel, preferredGenerationModelId } from '../../../services/chapter-write-launch'
@@ -9,8 +9,10 @@ import { caughtFailure, failureText } from '../../../i18n/app-errors'
 import { Button } from '../../ui/Button'
 import { useAnchoredLayer } from '../../ui/use-anchored-layer'
 import { FieldDiff } from './FieldDiff'
+import { StageModelSelect } from './StageModelSelect'
 
 export interface SingleFieldPatchPopoverProps {
+  targetKey?: string
   mode: 'patch' | 'expand'
   fieldLabel: string
   currentValue: string
@@ -18,7 +20,7 @@ export interface SingleFieldPatchPopoverProps {
   disabledReason?: string | null
   align?: 'start' | 'end'
   triggerClassName?: string
-  onGenerate: (instruction: string, modelId: string | null) => Promise<PatchFieldResult>
+  onGenerate: (instruction: string, modelId: string | null, signal?: AbortSignal) => Promise<PatchFieldResult>
   onAccept: (patchedText: string) => void
 }
 
@@ -29,6 +31,7 @@ type PatchPopoverState =
   | { kind: 'error'; message: string }
 
 export default function SingleFieldPatchPopover({
+  targetKey,
   mode,
   fieldLabel,
   currentValue,
@@ -50,11 +53,50 @@ export default function SingleFieldPatchPopover({
   const [selectedModel, setSelectedModel] = useState<string | null>(null)
   const [state, setState] = useState<PatchPopoverState>({ kind: 'idle' })
   const requestSeq = useRef(0)
+  const abortRef = useRef<AbortController | null>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const wasOpen = useRef(open)
+  const lastTargetKey = useRef(targetKey)
 
   const titleId = useId()
   const instructionId = useId()
   const modelId = useId()
   const reasonId = useId()
+
+  const invalidateInFlight = useCallback(() => {
+    requestSeq.current += 1
+    abortRef.current?.abort()
+    abortRef.current = null
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      invalidateInFlight()
+    }
+  }, [invalidateInFlight])
+
+  useEffect(() => {
+    if (open) {
+      const target = textareaRef.current && !textareaRef.current.disabled
+        ? textareaRef.current
+        : layerRef.current
+      target?.focus()
+    } else if (wasOpen.current) {
+      invalidateInFlight()
+      setState({ kind: 'idle' })
+      setInstruction('')
+    }
+    wasOpen.current = open
+  }, [open, layerRef, invalidateInFlight])
+
+  useEffect(() => {
+    if (lastTargetKey.current === targetKey) return
+    lastTargetKey.current = targetKey
+    invalidateInFlight()
+    setState({ kind: 'idle' })
+    setInstruction('')
+    close(false)
+  }, [targetKey, close, invalidateInFlight])
 
   const generationModels = models.filter(isGenerationModel)
   const effectiveModelId = selectedModel ?? preferredGenerationModelId(models, planningModelId)
@@ -71,7 +113,7 @@ export default function SingleFieldPatchPopover({
   const popoverTitle = triggerAria
 
   const resetAndClose = () => {
-    requestSeq.current += 1
+    invalidateInFlight()
     setState({ kind: 'idle' })
     setInstruction('')
     close(true)
@@ -79,16 +121,20 @@ export default function SingleFieldPatchPopover({
 
   const handleGenerate = async () => {
     if (busy || !effectiveModelId || instructionRequired) return
-    const nextRequestId = requestSeq.current + 1
-    requestSeq.current = nextRequestId
+    invalidateInFlight()
+    const nextRequestId = requestSeq.current
+    const controller = new AbortController()
+    abortRef.current = controller
     const baselineValue = currentValue
     setState({ kind: 'generating', baselineValue, requestId: nextRequestId })
     try {
-      const result = await onGenerate(instruction.trim(), effectiveModelId)
+      const result = await onGenerate(instruction.trim(), effectiveModelId, controller.signal)
       if (requestSeq.current !== nextRequestId) return
+      abortRef.current = null
       setState({ kind: 'preview', baselineValue, result })
     } catch (error) {
       if (requestSeq.current !== nextRequestId) return
+      abortRef.current = null
       setState({
         kind: 'error',
         message: failureText(currentInterfaceLocale(), caughtFailure(error)),
@@ -99,10 +145,45 @@ export default function SingleFieldPatchPopover({
   const handleAccept = () => {
     if (state.kind !== 'preview' || currentValue !== state.baselineValue) return
     onAccept(state.result.patchedText)
-    requestSeq.current += 1
-    setState({ kind: 'idle' })
-    setInstruction('')
-    close(true)
+    resetAndClose()
+  }
+
+  const renderActions = () => {
+    if (state.kind === 'preview') {
+      return (
+        <>
+          <Button variant="text" size="sm" onClick={resetAndClose}>
+            {text('放弃', 'Discard', '破棄')}
+          </Button>
+          <Button variant="secondary" size="sm" disabled={busy || !effectiveModelId || instructionRequired} onClick={() => void handleGenerate()}>
+            {text('重新生成预览', 'Regenerate preview', 'プレビュー再生成')}
+          </Button>
+          <Button variant="primary" size="sm" disabled={stale} onClick={handleAccept}>
+            {text('采用修改', 'Apply change', '変更を適用')}
+          </Button>
+        </>
+      )
+    }
+    const generateLabel = busy
+      ? text('生成预览中…', 'Generating preview…', 'プレビュー生成中…')
+      : text('生成预览', 'Generate preview', 'プレビュー生成')
+    return (
+      <>
+        <Button variant="text" size="sm" disabled={busy} onClick={resetAndClose}>
+          {text('取消', 'Cancel', 'キャンセル')}
+        </Button>
+        <Button
+          variant="primary"
+          size="sm"
+          disabled={busy || !effectiveModelId || instructionRequired}
+          aria-busy={busy || undefined}
+          onClick={() => void handleGenerate()}
+        >
+          {busy && <LoaderCircle size={13} className="stage-update-spin" aria-hidden="true" />}
+          {generateLabel}
+        </Button>
+      </>
+    )
   }
 
   const triggerDisabled = disabled || disabledReason !== null
@@ -149,6 +230,7 @@ export default function SingleFieldPatchPopover({
               {mode === 'expand' && <> <em>{text('可选', 'Optional', '任意')}</em></>}
             </label>
             <textarea
+              ref={textareaRef}
               id={instructionId}
               className="pi-input stage-field-patch-input"
               rows={2}
@@ -161,25 +243,15 @@ export default function SingleFieldPatchPopover({
             />
           </div>
 
-          <div className="pi-field">
-            <label htmlFor={modelId}>
-              {text('本次模型', 'Model for this run', '今回使うモデル')} <em>{text('只用于这一次', 'This run only', '今回のみ')}</em>
-            </label>
-            <select
-              id={modelId}
-              className="pi-input"
-              value={effectiveModelId ?? ''}
-              disabled={busy || generationModels.length === 0}
-              onChange={event => setSelectedModel(event.target.value || null)}
-            >
-              <option value="" disabled>{text('请选择 AI 模型', 'Select an AI model', 'AIモデルを選択')}</option>
-              {generationModels.map(model => (
-                <option key={model.id} value={model.id}>
-                  {model.name || model.modelName}{model.id === defaultModelId ? text('（默认）', ' (default)', '（デフォルト）') : ''}
-                </option>
-              ))}
-            </select>
-          </div>
+          <StageModelSelect
+            id={modelId}
+            value={effectiveModelId}
+            models={generationModels}
+            defaultModelId={defaultModelId}
+            disabled={busy}
+            hint={text('只用于这一次', 'This run only', '今回のみ')}
+            onChange={setSelectedModel}
+          />
 
           {state.kind === 'error' && (
             <p className="stage-field-patch-alert" role="alert">{state.message}</p>
@@ -202,35 +274,7 @@ export default function SingleFieldPatchPopover({
           )}
 
           <div className="stage-field-patch-actions">
-            {state.kind === 'preview' ? (
-              <>
-                <Button variant="text" size="sm" onClick={resetAndClose}>
-                  {text('放弃', 'Discard', '破棄')}
-                </Button>
-                <Button variant="secondary" size="sm" disabled={busy || !effectiveModelId || instructionRequired} onClick={() => void handleGenerate()}>
-                  {text('重新生成预览', 'Regenerate preview', 'プレビュー再生成')}
-                </Button>
-                <Button variant="primary" size="sm" disabled={stale} onClick={handleAccept}>
-                  {text('采用修改', 'Apply change', '変更を適用')}
-                </Button>
-              </>
-            ) : (
-              <>
-                <Button variant="text" size="sm" disabled={busy} onClick={resetAndClose}>
-                  {text('取消', 'Cancel', 'キャンセル')}
-                </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  disabled={busy || !effectiveModelId || instructionRequired}
-                  aria-busy={busy || undefined}
-                  onClick={() => void handleGenerate()}
-                >
-                  {busy && <LoaderCircle size={13} className="stage-update-spin" aria-hidden="true" />}
-                  {busy ? text('生成预览中…', 'Generating preview…', 'プレビュー生成中…') : text('生成预览', 'Generate preview', 'プレビュー生成')}
-                </Button>
-              </>
-            )}
+            {renderActions()}
           </div>
         </div>,
       )}

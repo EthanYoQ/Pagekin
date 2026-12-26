@@ -20,6 +20,7 @@ import { BlueprintAiSummary } from './BlueprintAiCheckParts'
 import BatchWriteDialog from './BatchWriteDialog'
 import BlueprintCard from './BlueprintCard'
 import BlueprintPlanList from './BlueprintPlanList'
+import { defaultRippleBatchRange } from '../../../shared/blueprint-ripple-patch'
 import BlueprintRippleDialog from './BlueprintRippleDialog'
 import GapNotice, { type GapTrash } from './GapNotice'
 import { useChapterTrash, type ChapterTrash } from '../trash/use-chapter-trash'
@@ -81,12 +82,11 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
   const draftedChapters = useMemo(() => new Set(chapters.filter(row => row.draft && row.draft.status !== 'finalized').map(row => row.number)), [chapters])
 
   const openToolbarRipple = () => {
-    if (plan.blueprints.length === 0) return
-    const numbers = plan.blueprints.map(item => item.chapterNumber).sort((left, right) => left - right)
-    const start = selected?.chapterNumber ?? numbers[0]!
-    const targetEnd = Math.min(start + 4, numbers.at(-1)!)
-    const end = [...numbers].reverse().find(chapter => chapter <= targetEnd) ?? start
-    setRippleRange({ start, end })
+    const range = defaultRippleBatchRange(
+      plan.blueprints.map(item => item.chapterNumber),
+      selected?.chapterNumber,
+    )
+    if (range) setRippleRange(range)
   }
 
   const next = plan.nextWritableBlueprint
@@ -338,7 +338,6 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
           finalizedChapters={finalizedChapters}
           draftedChapters={draftedChapters}
           unsavedChapterNumbers={plan.unsavedChapterNumbers}
-          onApplied={() => void plan.reload()}
         />
       )}
 

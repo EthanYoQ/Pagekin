@@ -327,6 +327,7 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
             },
           ],
           droppedChapters: 0,
+          invalidFieldsDropped: 0,
           downstreamImpactWarning: '第 15 章提前触发封锁，请检查第 16 章衔接。',
         }),
       }
@@ -364,6 +365,7 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
     await userEvent.selectOptions(finalizedDialog.getByLabelText('起始章'), '10')
     await userEvent.selectOptions(finalizedDialog.getByLabelText('结束章'), '10')
     await expect.element(finalizedDialog.getByText('所选区间全部已定稿')).toBeVisible()
+    await expect.element(finalizedDialog.getByText('已定稿章蓝图只读，请调整区间避开已定稿章。')).toBeVisible()
     await expect.element(finalizedDialog.getByRole('button', { name: '生成微调预览' })).toBeDisabled()
     await userEvent.click(finalizedDialog.getByRole('button', { name: '取消' }))
 
@@ -373,5 +375,147 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
     const blockedDialog = page.getByRole('dialog', { name: '按指令局部微调蓝图' })
     await expect.element(blockedDialog.getByText('区间内有未保存蓝图草稿')).toBeVisible()
     await expect.element(blockedDialog.getByRole('button', { name: '生成微调预览' })).toBeDisabled()
+  })
+
+  it('CharacterProfile：切换角色隔离弹层预览与在途请求，且键盘打开后焦点进入弹层按 Tab 不误关', async () => {
+    let resolveFirst!: (value: PatchFieldResult) => void
+    let callCount = 0
+    vi.mocked(PatchFieldCommand).mockImplementation(function () {
+      callCount += 1
+      if (callCount === 1) {
+        return {
+          execute: () => new Promise<PatchFieldResult>(resolve => { resolveFirst = resolve }),
+        }
+      }
+      return {
+        execute: async (): Promise<PatchFieldResult> => ({
+          patchedText: '角色B的全新外貌',
+          summary: '补全角色B',
+        }),
+      }
+    } as never)
+
+    const charA: CharacterCard = { ...EMPTY_CARD, characterId: 'c-a', name: '林舟', role: 'protagonist', appearance: '' }
+    const charB: CharacterCard = { ...EMPTY_CARD, characterId: 'c-b', name: '苏晚', role: 'supporting', appearance: '' }
+    useCharacterStore.setState({
+      characters: [charA, charB],
+      selectedId: 'c-a',
+      dataProjectKey: PATH,
+      dataProjectSession: SESSION,
+      loadingProjectKey: null,
+      lastError: null,
+      saving: false,
+      identityBusy: false,
+      saveAll: vi.fn(async () => undefined),
+    })
+
+    await mount(<StageCharacters projectKey={PATH} />)
+
+    const expandBtnA = page.getByRole('button', { name: 'AI 补全「外貌」' })
+    await userEvent.click(expandBtnA)
+    const popA = page.getByRole('dialog', { name: /AI 补全「外貌」/ })
+    await expect.element(popA).toBeVisible()
+
+    const dialogEl = document.querySelector('.stage-field-patch-pop')!
+    expect(dialogEl.contains(document.activeElement)).toBe(true)
+    await userEvent.tab()
+    expect(document.querySelector('.stage-field-patch-pop')).toBeTruthy()
+    expect(dialogEl.contains(document.activeElement)).toBe(true)
+
+    await userEvent.click(popA.getByRole('button', { name: '生成预览' }))
+    await userEvent.click(page.getByRole('button', { name: /苏晚/ }))
+    await act(async () => {
+      resolveFirst({ patchedText: '角色A的迟到外貌', summary: '来自A' })
+      await Promise.resolve()
+    })
+
+    await userEvent.click(page.getByRole('button', { name: 'AI 补全「外貌」' }))
+    const popB = page.getByRole('dialog', { name: /AI 补全「外貌」/ })
+    await expect.element(popB).toBeVisible()
+    expect(popB.element().textContent).not.toContain('角色A的迟到外貌')
+    expect(useCharacterStore.getState().characters[1]?.appearance).toBe('')
+  })
+
+  it('BlueprintRippleDialog：全 stale CAS 拒绝自动刷新蓝图、无效字段输出报警告、锁死单章/全字段有守卫且不发生双重重载', async () => {
+    let blueprintFetchCount = 0
+    let returnAllStale = true
+    const baseInvoke = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:blueprint-get-all') blueprintFetchCount += 1
+      if (channel === 'db:blueprint-apply-ripple-patch' && returnAllStale) {
+        const items = args[0] as BlueprintRippleApplyItem[]
+        storedBlueprints = storedBlueprints.map(item =>
+          item.chapterNumber === 11 ? { ...item, keyEvents: '数据库已更新的最新冲突' } : item,
+        )
+        return { success: true, result: { appliedChapters: [], staleChapters: items.map(item => item.chapterNumber) } }
+      }
+      return baseInvoke(channel, ...args)
+    })
+
+    let mode: 'normal' | 'invalid' = 'normal'
+    vi.mocked(BlueprintRipplePatchCommand).mockImplementation(function () {
+      return {
+        execute: async (): Promise<BlueprintRipplePatchResult> => {
+          if (mode === 'invalid') {
+            return { proposals: [], droppedChapters: 0, invalidFieldsDropped: 1, downstreamImpactWarning: null }
+          }
+          return {
+            proposals: [
+              {
+                chapterNumber: 11,
+                baseBlueprintHash: blueprintRippleHash(storedBlueprints.find(item => item.chapterNumber === 11)!),
+                reason: '微调第11章',
+                before: { keyEvents: '第11章发生旧冲突' },
+                after: { keyEvents: '第11章新冲突' },
+              },
+            ],
+            droppedChapters: 0,
+            invalidFieldsDropped: 0,
+            downstreamImpactWarning: '请顺延检查后续章节。',
+          }
+        },
+      }
+    } as never)
+
+    await mount(<StageBlueprint projectKey={PATH} initialChapterNumber={11} />)
+    await expect.element(page.getByRole('button', { name: '按指令局部微调…' })).toBeVisible()
+
+    await userEvent.click(page.getByRole('button', { name: '按指令局部微调…' }))
+    const dialog = page.getByRole('dialog', { name: '按指令局部微调蓝图' })
+    await userEvent.fill(dialog.getByRole('textbox', { name: '微调指令' }), '微调冲突')
+
+    await userEvent.click(dialog.getByRole('checkbox', { name: '第 11 章' }).element().closest('label')!)
+    await userEvent.selectOptions(dialog.getByLabelText('结束章'), '12')
+    await userEvent.click(dialog.getByRole('checkbox', { name: '第 12 章' }).element().closest('label')!)
+    await expect.element(dialog.getByText('区间内可编辑章已全部锁定')).toBeVisible()
+    await expect.element(dialog.getByRole('button', { name: '生成微调预览' })).toBeDisabled()
+
+    await userEvent.selectOptions(dialog.getByLabelText('结束章'), '11')
+    await expect.element(dialog.getByRole('button', { name: '生成微调预览' })).toBeEnabled()
+
+    const fieldLabels = dialog.element().querySelectorAll<HTMLLabelElement>('.stage-ripple-locks label.pi-check')
+    for (const label of fieldLabels) {
+      await userEvent.click(label)
+    }
+    await expect.element(dialog.getByText('所有可微调字段已全部锁定')).toBeVisible()
+    await expect.element(dialog.getByRole('button', { name: '生成微调预览' })).toBeDisabled()
+    await userEvent.click(fieldLabels[0]!)
+    await expect.element(dialog.getByRole('button', { name: '生成微调预览' })).toBeEnabled()
+
+    mode = 'invalid'
+    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    await expect.element(dialog.getByText('AI 返回了无效或受保护的改动，已全部忽略')).toBeVisible()
+
+    mode = 'normal'
+    await userEvent.click(dialog.getByRole('button', { name: '返回调整' }))
+    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    const fetchesBeforeStaleApply = blueprintFetchCount
+    await userEvent.click(dialog.getByRole('button', { name: '接受本章' }))
+    await expect.element(dialog.getByText('蓝图已变动，未写入。请重新生成。')).toBeVisible()
+    await vi.waitFor(() => expect(blueprintFetchCount).toBe(fetchesBeforeStaleApply + 1))
+
+    returnAllStale = false
+    await userEvent.click(dialog.getByRole('button', { name: '顺延微调下一批' }))
+    await expect.element(dialog.getByLabelText('起始章')).toHaveValue('12')
   })
 })

@@ -1,27 +1,80 @@
 import { ignoreFailure } from '../../../shared/ignore-failure'
 import { blueprintRippleSnapshotFrom, type BlueprintRippleField, type BlueprintRipplePatchResult } from '../../../shared/blueprint-ripple-patch'
-import { resolveWritingLanguage } from '../../../shared/writing-language'
+import { resolveWritingLanguage, writingLanguageText, type WritingLanguage } from '../../../shared/writing-language'
+import type { ProjectSessionContext } from '../../../shared/ipc-channels'
 import { freezeWritingSkillsSnapshot } from '../../../services/agent/writing-skill-bindings'
 import { ipc } from '../../../services/ipc-client'
+import type { BaseWorkflowCommand } from '../../../services/workflows/commands/base-command'
 import { PatchFieldCommand, type PatchFieldResult, type PatchFieldTarget } from '../../../services/workflows/commands/patch-field.command'
 import { BlueprintRipplePatchCommand } from '../../../services/workflows/commands/blueprint-ripple-patch.command'
 import { currentInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
-import { useWorkflowStore } from '../../../stores/workflow-store'
+import { useWorkflowStore, type WorkflowContext } from '../../../stores/workflow-store'
 import { randomUUID } from '../../../utils/id'
 import { captureProjectSession, isProjectSessionCurrent, isProjectSessionPath } from '../../project-session-gate'
 import { authorError } from '../../../i18n/app-errors'
 import { note } from '../../../shared/failure'
 
+function sessionSwitchedError() {
+  return authorError(currentInterfaceLocale(), {
+    note: note('当前作品已切换，请重试。', 'The active book changed. Try again.', '作品が切り替わりました。もう一度お試しください。'),
+  })
+}
+
+function assertSessionCurrent(session: ProjectSessionContext): void {
+  if (!isProjectSessionCurrent(session)) throw sessionSwitchedError()
+}
+
 function requireActiveProjectSession(projectKey: string) {
   const project = useProjectStore.getState().currentProject
   const session = captureProjectSession(project)
   if (!project || !session || !isProjectSessionPath(session, projectKey)) {
-    throw authorError(currentInterfaceLocale(), {
-      note: note('当前作品已切换，请重试。', 'The active book changed. Try again.', '作品が切り替わりました。もう一度お試しください。'),
-    })
+    throw sessionSwitchedError()
   }
   return { project, session }
+}
+
+async function executeTargetedCommand<TResult>(options: {
+  runPrefix: string
+  session: ProjectSessionContext
+  writingLanguage: WritingLanguage
+  writingSkills: WorkflowContext['writingSkills']
+  modelId: string | null
+  signal?: AbortSignal
+  command: BaseWorkflowCommand<TResult>
+}): Promise<TResult> {
+  assertSessionCurrent(options.session)
+  const context: WorkflowContext = {
+    runId: `${options.runPrefix}:${randomUUID()}`,
+    projectPath: options.session.projectPath,
+    projectSession: options.session,
+    ...(options.modelId ? { generationModelId: options.modelId } : {}),
+    writingLanguage: options.writingLanguage,
+    uiLocale: useLocaleStore.getState().locale,
+    interfaceLocale: currentInterfaceLocale(),
+    writingSkills: options.writingSkills,
+    data: {},
+    cancelled: Boolean(options.signal?.aborted),
+  }
+  const onAbort = () => {
+    context.cancelled = true
+  }
+  options.signal?.addEventListener('abort', onAbort, { once: true })
+  try {
+    const result = await options.command.execute({
+      step: { id: '', commandId: '', name: '', params: {} },
+      context,
+      callbacks: {
+        log: message => useWorkflowStore.getState().addLog('info', message),
+        setProgress: () => undefined,
+        appendText: () => undefined,
+      },
+    })
+    assertSessionCurrent(options.session)
+    return result
+  } finally {
+    options.signal?.removeEventListener('abort', onAbort)
+  }
 }
 
 export async function runPatchField(options: {
@@ -29,38 +82,23 @@ export async function runPatchField(options: {
   target: PatchFieldTarget
   instruction: string
   modelId: string | null
+  signal?: AbortSignal
 }): Promise<PatchFieldResult> {
   const { project, session } = requireActiveProjectSession(options.projectKey)
   const writingLanguage = resolveWritingLanguage(project.novelConfig.writingLanguage)
   const writingSkills = await freezeWritingSkillsSnapshot(session, writingLanguage, ['planning'])
-  if (!isProjectSessionCurrent(session)) {
-    throw authorError(currentInterfaceLocale(), {
-      note: note('当前作品已切换，请重试。', 'The active book changed. Try again.', '作品が切り替わりました。もう一度お試しください。'),
-    })
-  }
   const command = new PatchFieldCommand({
     target: options.target,
     instruction: options.instruction,
   })
-  return command.execute({
-    step: { id: '', commandId: '', name: '', params: {} },
-    context: {
-      runId: `patch-field:${randomUUID()}`,
-      projectPath: session.projectPath,
-      projectSession: session,
-      ...(options.modelId ? { generationModelId: options.modelId } : {}),
-      writingLanguage,
-      uiLocale: useLocaleStore.getState().locale,
-      interfaceLocale: currentInterfaceLocale(),
-      writingSkills,
-      data: {},
-      cancelled: false,
-    },
-    callbacks: {
-      log: message => useWorkflowStore.getState().addLog('info', message),
-      setProgress: () => undefined,
-      appendText: () => undefined,
-    },
+  return executeTargetedCommand({
+    runPrefix: 'patch-field',
+    session,
+    writingLanguage,
+    writingSkills,
+    modelId: options.modelId,
+    signal: options.signal,
+    command,
   })
 }
 
@@ -74,6 +112,7 @@ export async function runBlueprintRipplePatch(options: {
   lockedChapters: ReadonlySet<number>
   lockedFields: ReadonlySet<BlueprintRippleField>
   modelId: string | null
+  signal?: AbortSignal
 }): Promise<BlueprintRipplePatchResult> {
   const { project, session } = requireActiveProjectSession(options.projectKey)
   const writingLanguage = resolveWritingLanguage(project.novelConfig.writingLanguage)
@@ -84,11 +123,7 @@ export async function runBlueprintRipplePatch(options: {
     ignoreFailure('continuity timeline unavailable for ripple patch', () =>
       ipc.invokeWithProjectSession(session, 'db:character-continuity-preflight-nodes', session.projectPath)).then(result => result ?? []),
   ])
-  if (!isProjectSessionCurrent(session)) {
-    throw authorError(currentInterfaceLocale(), {
-      note: note('当前作品已切换，请重试。', 'The active book changed. Try again.', '作品が切り替わりました。もう一度お試しください。'),
-    })
-  }
+  assertSessionCurrent(session)
 
   const characterSummaries = characters.slice(0, 24).map(character => ({
     name: character.name,
@@ -98,7 +133,11 @@ export async function runBlueprintRipplePatch(options: {
   const timelineHighlights = nodes
     .filter(node => node.effectiveChapter <= options.endChapter)
     .slice(-24)
-    .map(node => `第${node.effectiveChapter}章 ${node.subjectName} ${node.aspect}: ${node.value}`)
+    .map(node => writingLanguageText(
+      writingLanguage,
+      `第${node.effectiveChapter}章 ${node.subjectName} ${node.aspect}: ${node.value}`,
+      `Chapter ${node.effectiveChapter} ${node.subjectName} ${node.aspect}: ${node.value}`,
+    ))
 
   const command = new BlueprintRipplePatchCommand({
     startChapter: options.startChapter,
@@ -119,24 +158,13 @@ export async function runBlueprintRipplePatch(options: {
     timelineHighlights,
   })
 
-  return command.execute({
-    step: { id: '', commandId: '', name: '', params: {} },
-    context: {
-      runId: `blueprint-ripple:${randomUUID()}`,
-      projectPath: session.projectPath,
-      projectSession: session,
-      ...(options.modelId ? { generationModelId: options.modelId } : {}),
-      writingLanguage,
-      uiLocale: useLocaleStore.getState().locale,
-      interfaceLocale: currentInterfaceLocale(),
-      writingSkills,
-      data: {},
-      cancelled: false,
-    },
-    callbacks: {
-      log: message => useWorkflowStore.getState().addLog('info', message),
-      setProgress: () => undefined,
-      appendText: () => undefined,
-    },
+  return executeTargetedCommand({
+    runPrefix: 'blueprint-ripple',
+    session,
+    writingLanguage,
+    writingSkills,
+    modelId: options.modelId,
+    signal: options.signal,
+    command,
   })
 }

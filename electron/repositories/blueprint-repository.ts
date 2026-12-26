@@ -821,26 +821,34 @@ export class BlueprintRepository {
         if (!Array.isArray(requests) || requests.length > MAX_BLUEPRINT_RIPPLE_CHAPTERS) {
             throw new Error('BLUEPRINT_RIPPLE_APPLY_INVALID')
         }
+        const validated: Array<{ chapterNumber: number; baseBlueprintHash: string; patch: ReturnType<typeof validateRipplePatchPayload> & object }> = []
+        const seen = new Set<number>()
+        for (const item of requests) {
+            if (
+                !item
+                || !Number.isInteger(item.chapterNumber)
+                || item.chapterNumber < 1
+                || typeof item.baseBlueprintHash !== 'string'
+                || !item.baseBlueprintHash.trim()
+                || seen.has(item.chapterNumber)
+            ) {
+                throw new Error('BLUEPRINT_RIPPLE_APPLY_INVALID')
+            }
+            const validatedPatch = validateRipplePatchPayload(item.patch)
+            if (!validatedPatch) throw new Error('BLUEPRINT_RIPPLE_APPLY_INVALID')
+            seen.add(item.chapterNumber)
+            validated.push({
+                chapterNumber: item.chapterNumber,
+                baseBlueprintHash: item.baseBlueprintHash,
+                patch: validatedPatch,
+            })
+        }
         return db.transaction(() => {
             const readBlueprint = db.prepare('SELECT * FROM blueprints WHERE chapter_number = ?')
             const hasFinalized = db.prepare("SELECT 1 FROM drafts WHERE chapter_number = ? AND status = 'finalized'")
             const appliedChapters: number[] = []
             const staleChapters: number[] = []
-            const seen = new Set<number>()
-            for (const item of requests) {
-                if (
-                    !item
-                    || !Number.isInteger(item.chapterNumber)
-                    || item.chapterNumber < 1
-                    || typeof item.baseBlueprintHash !== 'string'
-                    || !item.baseBlueprintHash.trim()
-                    || seen.has(item.chapterNumber)
-                ) {
-                    throw new Error('BLUEPRINT_RIPPLE_APPLY_INVALID')
-                }
-                const validatedPatch = validateRipplePatchPayload(item.patch)
-                if (!validatedPatch) throw new Error('BLUEPRINT_RIPPLE_APPLY_INVALID')
-                seen.add(item.chapterNumber)
+            for (const item of validated) {
                 const row = readBlueprint.get(item.chapterNumber) as BlueprintRow | undefined
                 if (!row || hasFinalized.get(item.chapterNumber)) {
                     staleChapters.push(item.chapterNumber)
@@ -851,7 +859,7 @@ export class BlueprintRepository {
                     staleChapters.push(item.chapterNumber)
                     continue
                 }
-                const merged = applyRipplePatchToBlueprint(current, validatedPatch)
+                const merged = applyRipplePatchToBlueprint(current, item.patch)
                 BlueprintRepository.upsert(merged, db)
                 appliedChapters.push(item.chapterNumber)
             }

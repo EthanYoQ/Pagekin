@@ -5,7 +5,7 @@ import type { StepCallbacks, WorkflowContext } from '../../../../stores/workflow
 import type { CharacterCard } from '../../../../stores/character-store'
 import type { NovelConfig, ProjectData } from '../../../../shared/ipc-channels'
 import { shown } from '../../../../i18n/__tests__/shown-locale'
-import { PatchFieldCommand, type PatchFieldTarget } from '../patch-field.command'
+import { PatchFieldCommand, parsePatchFieldResponse, type PatchFieldTarget } from '../patch-field.command'
 import { useFakeModelStream, workflowRuntimeDependencies } from './workflow-generation-runtime.fixture'
 import type { WorkflowMainGenerationSelection } from '../base-command'
 
@@ -203,5 +203,17 @@ describe('PatchFieldCommand', () => {
     }
     const command = new PatchFieldCommand({ target, instruction: '更克制' }, workflowRuntimeDependencies)
     await expect(command.execute({ step: {}, context: makeContext(), callbacks })).rejects.toThrow()
+  })
+
+  it('rejects array envelopes and strips orphan </think> tags in parsePatchFieldResponse', () => {
+    expect(parsePatchFieldResponse('[{"patchedText":"x","summary":"arr"}]')).toBeNull()
+    expect(parsePatchFieldResponse('推理过程</think>\n{"patchedText":"更克制冷峻。","summary":"微调语气"}')).toEqual({
+      patchedText: '更克制冷峻。',
+      summary: '微调语气',
+    })
+    expect(parsePatchFieldResponse('思考：整理句子</think>\n```json\n{"patchedText":"冷峻克制。","summary":"ok"}\n```')).toEqual({
+      patchedText: '冷峻克制。',
+      summary: 'ok',
+    })
   })
 })

@@ -4,6 +4,7 @@
 }
 
 .stage-ripple {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: var(--s-4);
@@ -155,18 +156,12 @@
   color: var(--warn);
 }
 
-@media (max-width: 640px) {
+@container (width < 560px) {
   .stage-ripple-range-row {
     grid-template-columns: minmax(0, 1fr);
   }
 
   .stage-ripple-fields {
     grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .stage-ripple-card {
-    transition: none;
   }
 }

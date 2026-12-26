@@ -63,6 +63,9 @@ const PURPOSES: Record<string, [string, string, string]> = {
   'blueprint-continuity-check': ['检查蓝图', 'Blueprint check', 'ブループリントをチェック'],
   'blueprint-continuity-suggest': ['检查后续蓝图', 'Later blueprint check', '後続のブループリントをチェック'],
   'blueprint-state-check': ['定稿后检查蓝图', 'Post-finalize blueprint check', '確定後のブループリントチェック'],
+  'patch-config-field': ['微调设定', 'Setup tweak', '作品設定を微調整'],
+  'patch-character-field': ['微调角色', 'Character tweak', '人物を微調整'],
+  'blueprint-ripple-patch': ['区间微调蓝图', 'Blueprint ripple patch', 'ブループリントを部分調整'],
 }
 
 export function callPurpose(purpose: string, text: LocalizedText): string {
