@@ -54,6 +54,10 @@ import type {
   ConsistencyExemptionSaveInput,
 } from './consistency-preflight'
 import type {
+  BlueprintRippleApplyItem,
+  BlueprintRippleApplyResult,
+} from './blueprint-ripple-patch'
+import type {
   NarrativeThreadAssignmentInput,
   NarrativeThreadEvent,
   NarrativeThreadEventInput,
@@ -1158,6 +1162,10 @@ export interface DatabaseChannels {
     return: { success: boolean; operation?: BlueprintCharacterSyncOperation; failure?: Failure }
   }
   'db:blueprint-update-notes': { args: [chapterNumber: number, notes: string, expectedProjectPath: string]; return: { success: boolean; updated?: boolean; failure?: Failure } }
+  'db:blueprint-apply-ripple-patch': {
+    args: [items: BlueprintRippleApplyItem[], expectedProjectPath: string]
+    return: { success: boolean; result?: BlueprintRippleApplyResult; failure?: Failure }
+  }
   'db:blueprint-delete': { args: [chapterNumber: number, expectedProjectPath: string]; return: { success: boolean; failure?: Failure } }
   'db:blueprint-clear-all': { args: [expectedProjectPath: string]; return: { success: boolean; failure?: Failure } }
 
