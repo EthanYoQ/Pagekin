@@ -342,10 +342,19 @@ export function applyFinalizedProposalCharacterStates(
       let resolvedValue: string
       if (field === 'keyItems' && hasIncomingDelta) {
         if (sameFinalizationKeyItemsNode) {
-          keyItemsDelta = sameFinalizationKeyItemsNode.keyItemsDelta?.length
-            ? [...sameFinalizationKeyItemsNode.keyItemsDelta, ...incomingKeyItemsDelta!]
-            : undefined
-          resolvedValue = applyKeyItemsDelta(sameFinalizationKeyItemsNode.value, incomingKeyItemsDelta!)
+          if (sameFinalizationKeyItemsNode.keyItemsDelta?.length) {
+            keyItemsDelta = [...sameFinalizationKeyItemsNode.keyItemsDelta, ...incomingKeyItemsDelta!]
+            resolvedValue = resolveKeyItemsUpdateValue({
+              nodes,
+              chapterNumber: source.chapterNumber,
+              actual,
+              explicitValue: undefined,
+              keyItemsDelta,
+            })
+          } else {
+            keyItemsDelta = undefined
+            resolvedValue = applyKeyItemsDelta(sameFinalizationKeyItemsNode.value, incomingKeyItemsDelta!)
+          }
         } else if (actual.provenance.kind === 'derived' && sameSource(actual.provenance.source, source)) {
           keyItemsDelta = undefined
           resolvedValue = applyKeyItemsDelta(actual.value, incomingKeyItemsDelta!)

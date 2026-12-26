@@ -1205,4 +1205,64 @@ describe('keyItems 确定性增量合并与幂等重算', () => {
     expect(ch2Nodes).toHaveLength(2)
     expect(ch2Nodes.at(-1)?.value).toBe('旧罗盘、铜钥匙')
   })
+
+  it('同章两条待确认提案分次审批 update(长剑（受损）, 已修复) 与 remove(长剑（受损）) 时，共享旧名映射并清空库存', () => {
+    const { db, lin, finalize, saveAuthorKeyItems } = setupBook()
+    saveAuthorKeyItems('长剑（受损）', 1)
+
+    const ch2 = '黑衣人修好了受损的长剑，随后在渡口弃剑而去。'
+    finalize(2, 2, ch2)
+    const ctx2 = SummaryRepository.readFinalizedCharacterContext(2, scope, db)
+    const parsed2 = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [
+        {
+          name: '黑衣人甲',
+          currentState: { recentEvents: '修好受损长剑' },
+          keyItemsDelta: [{ op: 'update', item: '长剑（受损）', detail: '已修复' }],
+          evidence: { text: ch2 },
+        },
+        {
+          name: '黑衣人乙',
+          currentState: { recentEvents: '弃剑而去' },
+          keyItemsDelta: [{ op: 'remove', item: '长剑（受损）' }],
+          evidence: { text: ch2 },
+        },
+      ],
+    }), ctx2)
+    const items2 = parsed2.unresolved.map(entry => ({
+      selectionKey: entry.selectionKey,
+      sourceId: ctx2.source.finalizationId,
+      fields: { name: entry.displayName },
+      relationships: [],
+      resolution: { status: 'unresolved' as const, candidateIds: entry.candidateIds },
+      rawValue: { ...((entry.rawValue as Record<string, unknown>) ?? {}), evidence: entry.evidence },
+    }))
+
+    db.transaction(() => {
+      applyFinalizedProposalCharacterStates(db, {
+        projectId: scope.projectId,
+        operationId: 'approve-legacy-update-first',
+        context: ctx2,
+        items: items2,
+        selections: [
+          { selectionKey: 'update:0', action: 'map', characterId: lin },
+          { selectionKey: 'update:1', action: 'keep-unresolved' },
+        ],
+        created: [],
+      })
+    })()
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('长剑（已修复）')
+
+    db.transaction(() => {
+      applyFinalizedProposalCharacterStates(db, {
+        projectId: scope.projectId,
+        operationId: 'approve-legacy-remove-second',
+        context: ctx2,
+        items: items2,
+        selections: [{ selectionKey: 'update:1', action: 'map', characterId: lin }],
+        created: [],
+      })
+    })()
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('')
+  })
 })

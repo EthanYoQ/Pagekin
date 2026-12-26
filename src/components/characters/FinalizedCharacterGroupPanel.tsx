@@ -100,7 +100,7 @@ export function FinalizedCharacterGroupPanel({
     : ''
   const [trackedSignature, setTrackedSignature] = useState(occurrenceSignature)
   const [trackedSingleMatchedId, setTrackedSingleMatchedId] = useState(singleMatchedId)
-  const [modeTouched, setModeTouched] = useState(false)
+  const [selectionTouched, setSelectionTouched] = useState(false)
   const [splitMode, setSplitMode] = useState(false)
   const [mode, setMode] = useState<'create' | 'map'>(singleMatchedId ? 'map' : 'create')
   const [targetId, setTargetId] = useState(singleMatchedId || identities[0]?.characterId || '')
@@ -112,7 +112,7 @@ export function FinalizedCharacterGroupPanel({
   if (trackedSignature !== occurrenceSignature) {
     setTrackedSignature(occurrenceSignature)
     setTrackedSingleMatchedId(singleMatchedId)
-    setModeTouched(false)
+    setSelectionTouched(false)
     if (group.occurrences.length <= 1 && splitMode) setSplitMode(false)
     setMode(singleMatchedId ? 'map' : 'create')
     setTargetId(singleMatchedId || identities[0]?.characterId || '')
@@ -124,7 +124,7 @@ export function FinalizedCharacterGroupPanel({
     let targetUpdated = false
     if (trackedSingleMatchedId !== singleMatchedId) {
       setTrackedSingleMatchedId(singleMatchedId)
-      if (singleMatchedId && !modeTouched) {
+      if (!trackedSingleMatchedId && singleMatchedId && !selectionTouched) {
         setMode('map')
         setTargetId(singleMatchedId)
         targetUpdated = true
@@ -233,7 +233,7 @@ export function FinalizedCharacterGroupPanel({
               label={text('处理方式', 'Resolution mode', '処理方法')}
               value={mode}
               onChange={nextMode => {
-                setModeTouched(true)
+                setSelectionTouched(true)
                 setMode(nextMode)
               }}
               options={[
@@ -308,7 +308,10 @@ export function FinalizedCharacterGroupPanel({
                   aria-label={text(`归入目标角色：${group.displayName}`, `Target character: ${group.displayName}`, `統合先の人物：${group.displayName}`)}
                   disabled={disabled}
                   value={targetId}
-                  onChange={event => setTargetId(event.target.value)}
+                  onChange={event => {
+                    setSelectionTouched(true)
+                    setTargetId(event.target.value)
+                  }}
                 >
                   {targetId && !selectedTarget && (
                     <option value={targetId} disabled>

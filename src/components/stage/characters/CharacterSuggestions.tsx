@@ -70,6 +70,7 @@ function SessionSuggestions({ session }: { session: ProjectSessionContext }) {
   const [collapsed, setCollapsed] = useState(false)
   const count = proposals.groups.length + proposals.summaries.length + states.summaries.length + relations.candidates.length
   const busy = proposals.busy || states.busy || relations.busy
+  const reloadBusy = proposals.reloading || states.busy || relations.busy
   const failed = Boolean(proposals.error || states.error || relations.error)
   if (count === 0 && !failed) return null
   const reload = () => { void proposals.reload(); void states.reload(); void relations.reload() }
@@ -205,7 +206,7 @@ function SessionSuggestions({ session }: { session: ProjectSessionContext }) {
       {count > 0 && failed && (
         <div role="alert" className="cast-suggestion cast-suggestion-error">
           <span className="cast-suggestion-text">{text('有一部分角色建议这次没读出来或没处理完，可以重新读取。', 'Some character suggestions could not be read or handled this time. You can read them again.', '人物に関する一部の提案で読み込みまたは処理が完了しませんでした。再読み込みできます。')}</span>
-          <Button variant="text" size="sm" disabled={busy} onClick={reload}>{text('重新读取', 'Read again', '再読み込み')}</Button>
+          <Button variant="text" size="sm" disabled={reloadBusy} onClick={reload}>{text('重新读取', 'Read again', '再読み込み')}</Button>
         </div>
       )}
     </div>
