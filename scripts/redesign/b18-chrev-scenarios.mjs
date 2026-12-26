@@ -76,7 +76,7 @@ export const B18_CHREV_SCENARIOS = {
       await dock.waitFor({ state: 'visible' })
       assert.equal(await dock.getByText('本章批注 · 1').count(), 1)
       assert.equal(await dock.getByText('放慢雾气漫上窗玻璃的细节描写').count(), 1)
-      assert.equal(await dock.getByText('切页仍保留，关闭作品后清除').count(), 1)
+      assert.equal(await dock.getByText('未执行批注会自动留存，重开作品后恢复').count(), 1)
       assert.equal(await prose4.locator('.cm-editor-annotation').count(), 1)
       await shoot('b18-chrev-annotation-preserved')
 

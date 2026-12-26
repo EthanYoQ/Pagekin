@@ -4,6 +4,7 @@ import { EDITOR_INLINE_ANNOTATION_MAX_COUNT, type EditorInlineAnnotation } from 
 import { globalEventBus } from '../shared/event-bus'
 import type { HumanConfirmedReviewItem } from '../shared/human-confirmed-review'
 import type { ProjectSessionContext } from '../shared/ipc-channels'
+import { parseResourceUri } from '../shared/project-paths'
 import {
   getActiveProjectSessionContext,
   isProjectSessionContext,
@@ -13,6 +14,7 @@ import {
   sameProjectSessionContext,
 } from '../shared/project-session-context'
 import type { ReviewFindingStatus } from '../shared/review-cycle'
+import { normalizeLineEndings, type StaleAnnotationWarning } from '../shared/unsaved-edits'
 import { useProjectStore } from './project-store'
 
 export type EphemeralReviewSeverity = 'error' | 'warning' | 'pass' | 'unknown'
@@ -38,6 +40,16 @@ export interface DraftEphemeralSlot {
   readonly chapterNumber: number
   readonly review?: EphemeralReviewChecklistDraft
   readonly annotations?: readonly EditorInlineAnnotation[]
+  readonly annotationDocText?: string
+  readonly annotationSavedContent?: string
+  readonly staleAnnotationWarning?: StaleAnnotationWarning
+}
+
+export interface RestoreInlineAnnotationsInput {
+  readonly annotations: readonly EditorInlineAnnotation[]
+  readonly docText: string
+  readonly savedContent: string
+  readonly staleWarning?: StaleAnnotationWarning
 }
 
 export interface ChapterDraftEphemeralTarget {
@@ -81,6 +93,17 @@ export interface ChapterEphemeralDraftState {
     target: ChapterDraftEphemeralTarget | null | undefined,
     annotations: readonly EditorInlineAnnotation[],
     rawDocText?: string,
+    savedContent?: string,
+  ) => void
+  restoreInlineAnnotations: (
+    target: ChapterDraftEphemeralTarget | null | undefined,
+    input: RestoreInlineAnnotationsInput,
+  ) => void
+  getStaleAnnotationWarning: (
+    target: ChapterDraftEphemeralTarget | null | undefined,
+  ) => StaleAnnotationWarning | null
+  clearStaleAnnotationWarning: (
+    target: ChapterDraftEphemeralTarget | null | undefined,
   ) => void
   removeInlineAnnotations: (
     target: ChapterDraftEphemeralTarget | null | undefined,
@@ -194,8 +217,38 @@ export function sameChapterDraftEphemeralTarget(
     && sameProjectSessionContext(left.session, right.session)
 }
 
-export function normalizeEditorDocText(rawDocText: string): string {
-  return rawDocText.includes('\r') ? rawDocText.replace(/\r\n?/g, '\n') : rawDocText
+export const normalizeEditorDocText = normalizeLineEndings
+
+export function draftIdOfChapterTab(
+  tab: { type?: string; draftId?: number; filePath?: string } | null | undefined,
+): number | null {
+  if (!tab || tab.type !== 'chapter') return null
+  if (isPositiveSafeInteger(tab.draftId)) return tab.draftId
+  const parsed = tab.filePath ? parseResourceUri(tab.filePath) : null
+  return parsed?.kind === 'draft' ? parsed.id : null
+}
+
+export function findChapterDraftTab<T extends { projectKey?: string; draftId?: number; filePath?: string }>(
+  tabs: readonly T[],
+  projectPath: string,
+  draftId: number,
+): T | undefined {
+  const uri = `ai-novel://draft/${draftId}`
+  return tabs.find(candidate => (
+    candidate.projectKey !== undefined
+    && sameProjectPathKey(candidate.projectKey, projectPath)
+    && (candidate.draftId === draftId || candidate.filePath === uri)
+  ))
+}
+
+export function selectDraftEphemeralSlot(
+  state: Pick<ChapterEphemeralDraftState, 'session' | 'byDraft'>,
+  target: ChapterDraftEphemeralTarget | null | undefined,
+): DraftEphemeralSlot | null {
+  if (!target || !sameProjectSessionContext(state.session, target.session)) return null
+  const slot = state.byDraft[target.draftId]
+  if (!slot || slot.chapterNumber !== target.chapterNumber) return null
+  return slot
 }
 
 function cloneReviewItem(item: EphemeralReviewItem): EphemeralReviewItem {
@@ -237,13 +290,54 @@ function sameReviewDraftContent(
     && left.items.every((item, index) => sameReviewItem(item, right.items[index]!))
 }
 
+function cloneStaleAnnotationWarning(warning: StaleAnnotationWarning): StaleAnnotationWarning {
+  return {
+    invalidatedCount: warning.invalidatedCount,
+    snippets: [...warning.snippets],
+  }
+}
+
+function buildDraftSlot(
+  chapterNumber: number,
+  fields: Omit<DraftEphemeralSlot, 'chapterNumber'>,
+): DraftEphemeralSlot {
+  const hasAnnotations = Boolean(fields.annotations && fields.annotations.length > 0)
+  const hasWarning = Boolean(
+    fields.staleAnnotationWarning && fields.staleAnnotationWarning.invalidatedCount > 0,
+  )
+  return {
+    chapterNumber,
+    ...(fields.review !== undefined ? { review: fields.review } : {}),
+    ...(hasAnnotations ? { annotations: fields.annotations } : {}),
+    ...(hasAnnotations && fields.annotationDocText !== undefined ? { annotationDocText: fields.annotationDocText } : {}),
+    ...(hasAnnotations && fields.annotationSavedContent !== undefined ? { annotationSavedContent: fields.annotationSavedContent } : {}),
+    ...(hasWarning ? { staleAnnotationWarning: fields.staleAnnotationWarning } : {}),
+  }
+}
+
+function annotationFieldsOf(
+  slot: DraftEphemeralSlot | undefined,
+): Pick<DraftEphemeralSlot, 'annotations' | 'annotationDocText' | 'annotationSavedContent' | 'staleAnnotationWarning'> {
+  if (!slot) return {}
+  return {
+    annotations: slot.annotations,
+    annotationDocText: slot.annotationDocText,
+    annotationSavedContent: slot.annotationSavedContent,
+    staleAnnotationWarning: slot.staleAnnotationWarning,
+  }
+}
+
 function updateDraftSlot(
   byDraft: Readonly<Record<number, DraftEphemeralSlot>>,
   draftId: number,
   nextSlot: DraftEphemeralSlot | null,
 ): Readonly<Record<number, DraftEphemeralSlot>> {
   const hasContent = Boolean(
-    nextSlot && (nextSlot.review !== undefined || (nextSlot.annotations && nextSlot.annotations.length > 0)),
+    nextSlot && (
+      nextSlot.review !== undefined
+      || (nextSlot.annotations && nextSlot.annotations.length > 0)
+      || (nextSlot.staleAnnotationWarning && nextSlot.staleAnnotationWarning.invalidatedCount > 0)
+    ),
   )
   if (!hasContent) {
     if (!(draftId in byDraft)) return byDraft
@@ -383,12 +477,11 @@ export const useChapterEphemeralDraftStore = create<ChapterEphemeralDraftState>(
           items: input.items.map(cloneReviewItem),
           overallGuidance: input.overallGuidance,
         }
-        const preservedAnnotations = sameChapter ? existing?.annotations : undefined
-        return updateDraftSlot(byDraft, target.draftId, {
-          chapterNumber: target.chapterNumber,
+        const preserved = sameChapter ? annotationFieldsOf(existing) : {}
+        return updateDraftSlot(byDraft, target.draftId, buildDraftSlot(target.chapterNumber, {
           review,
-          ...(preservedAnnotations ? { annotations: preservedAnnotations } : {}),
-        })
+          ...preserved,
+        }))
       })
     },
 
@@ -400,39 +493,79 @@ export const useChapterEphemeralDraftStore = create<ChapterEphemeralDraftState>(
         if (options?.expectedRevision !== undefined && existing.review.revision !== options.expectedRevision) {
           return byDraft
         }
-        return updateDraftSlot(byDraft, target.draftId, {
-          chapterNumber: existing.chapterNumber,
-          ...(existing.annotations ? { annotations: existing.annotations } : {}),
-        })
+        return updateDraftSlot(byDraft, target.draftId, buildDraftSlot(existing.chapterNumber, annotationFieldsOf(existing)))
       })
     },
 
     getInlineAnnotations: (target, rawDocText) => {
       if (!target) return []
-      const state = get()
-      if (!sameProjectSessionContext(state.session, target.session)) return []
-      const slot = state.byDraft[target.draftId]
-      if (!slot || slot.chapterNumber !== target.chapterNumber || !slot.annotations?.length) return []
+      const slot = selectDraftEphemeralSlot(get(), target)
+      if (!slot?.annotations?.length) return []
       return rawDocText !== undefined
         ? sanitizeAnnotationsForDoc(slot.annotations, rawDocText)
         : slot.annotations.map(item => ({ ...item }))
     },
 
-    setInlineAnnotations: (target, annotations, rawDocText) => {
+    setInlineAnnotations: (target, annotations, rawDocText, savedContent) => {
       if (!target) return
       const next = rawDocText !== undefined
         ? sanitizeAnnotationsForDoc(annotations, rawDocText)
         : annotations.map(item => ({ ...item }))
+      const normalizedDocText = rawDocText !== undefined ? normalizeEditorDocText(rawDocText) : undefined
+      mutateIfSession(target.session, byDraft => {
+        const existing = byDraft[target.draftId]
+        const sameChapter = existing?.chapterNumber === target.chapterNumber
+        const existingDocText = sameChapter ? existing.annotationDocText : undefined
+        const existingSavedContent = sameChapter ? existing.annotationSavedContent : undefined
+        return updateDraftSlot(byDraft, target.draftId, buildDraftSlot(target.chapterNumber, {
+          review: sameChapter ? existing.review : undefined,
+          annotations: next,
+          annotationDocText: normalizedDocText ?? existingDocText,
+          annotationSavedContent: savedContent ?? existingSavedContent,
+          staleAnnotationWarning: sameChapter ? existing.staleAnnotationWarning : undefined,
+        }))
+      })
+    },
+
+    restoreInlineAnnotations: (target, input) => {
+      if (!target) return
+      const normalizedDocText = normalizeEditorDocText(input.docText)
+      const next = sanitizeAnnotationsForDoc(input.annotations, normalizedDocText)
+      const warning = input.staleWarning && input.staleWarning.invalidatedCount > 0
+        ? cloneStaleAnnotationWarning(input.staleWarning)
+        : undefined
       mutateIfSession(target.session, byDraft => {
         const existing = byDraft[target.draftId]
         const preservedReview = existing?.chapterNumber === target.chapterNumber
           ? existing.review
           : undefined
-        return updateDraftSlot(byDraft, target.draftId, {
-          chapterNumber: target.chapterNumber,
-          ...(preservedReview ? { review: preservedReview } : {}),
-          ...(next.length > 0 ? { annotations: next } : {}),
-        })
+        return updateDraftSlot(byDraft, target.draftId, buildDraftSlot(target.chapterNumber, {
+          review: preservedReview,
+          annotations: next,
+          annotationDocText: normalizedDocText,
+          annotationSavedContent: input.savedContent,
+          staleAnnotationWarning: warning,
+        }))
+      })
+    },
+
+    getStaleAnnotationWarning: (target) => {
+      const slot = selectDraftEphemeralSlot(get(), target)
+      if (!slot?.staleAnnotationWarning) return null
+      return cloneStaleAnnotationWarning(slot.staleAnnotationWarning)
+    },
+
+    clearStaleAnnotationWarning: (target) => {
+      if (!target) return
+      mutateIfSession(target.session, byDraft => {
+        const existing = byDraft[target.draftId]
+        if (!existing || existing.chapterNumber !== target.chapterNumber || !existing.staleAnnotationWarning) return byDraft
+        return updateDraftSlot(byDraft, target.draftId, buildDraftSlot(existing.chapterNumber, {
+          review: existing.review,
+          annotations: existing.annotations,
+          annotationDocText: existing.annotationDocText,
+          annotationSavedContent: existing.annotationSavedContent,
+        }))
       })
     },
 
@@ -446,11 +579,13 @@ export const useChapterEphemeralDraftStore = create<ChapterEphemeralDraftState>(
         }
         const remaining = existing.annotations.filter(annotation => !idSet.has(annotation.id))
         if (remaining.length === existing.annotations.length) return byDraft
-        return updateDraftSlot(byDraft, target.draftId, {
-          chapterNumber: existing.chapterNumber,
-          ...(existing.review ? { review: existing.review } : {}),
-          ...(remaining.length > 0 ? { annotations: remaining } : {}),
-        })
+        return updateDraftSlot(byDraft, target.draftId, buildDraftSlot(existing.chapterNumber, {
+          review: existing.review,
+          annotations: remaining,
+          annotationDocText: existing.annotationDocText,
+          annotationSavedContent: existing.annotationSavedContent,
+          staleAnnotationWarning: existing.staleAnnotationWarning,
+        }))
       })
     },
 
@@ -458,11 +593,12 @@ export const useChapterEphemeralDraftStore = create<ChapterEphemeralDraftState>(
       if (!target) return
       mutateIfSession(target.session, byDraft => {
         const existing = byDraft[target.draftId]
-        if (!existing || existing.chapterNumber !== target.chapterNumber || !existing.annotations) return byDraft
-        return updateDraftSlot(byDraft, target.draftId, {
-          chapterNumber: existing.chapterNumber,
-          ...(existing.review ? { review: existing.review } : {}),
-        })
+        if (!existing || existing.chapterNumber !== target.chapterNumber || (!existing.annotations && !existing.staleAnnotationWarning)) {
+          return byDraft
+        }
+        return updateDraftSlot(byDraft, target.draftId, buildDraftSlot(existing.chapterNumber, {
+          review: existing.review,
+        }))
       })
     },
 
@@ -470,11 +606,10 @@ export const useChapterEphemeralDraftStore = create<ChapterEphemeralDraftState>(
       if (!isPositiveSafeInteger(draftId)) return
       mutateIfSession(session, byDraft => {
         const existing = byDraft[draftId]
-        if (!existing?.annotations) return byDraft
-        return updateDraftSlot(byDraft, draftId, {
-          chapterNumber: existing.chapterNumber,
-          ...(existing.review ? { review: existing.review } : {}),
-        })
+        if (!existing?.annotations && !existing?.staleAnnotationWarning) return byDraft
+        return updateDraftSlot(byDraft, draftId, buildDraftSlot(existing.chapterNumber, {
+          review: existing.review,
+        }))
       })
     },
 

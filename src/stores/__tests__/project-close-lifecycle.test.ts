@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import type { ProjectData } from '../../shared/ipc-channels'
 import {
@@ -11,11 +11,12 @@ import {
 import { translate } from '../../i18n/core'
 import { useLocaleStore } from '../locale-store'
 import { useProjectStore } from '../project-store'
-import { flushUnsavedEdits, stopUnsavedEditsMirror } from '../unsaved-edits-mirror'
+import { flushUnsavedEdits, hasPendingChapterAnnotations, stopUnsavedEditsMirror } from '../unsaved-edits-mirror'
 import { useWorkflowStore } from '../workflow-store'
 import { confirmLeaveSettings } from '../../components/settings/unsaved-settings'
 import { installGlobalDataLocator } from '../../../electron/services/app-data-locator'
-import { readUnsavedEdits, writeUnsavedEdits } from '../../../electron/services/unsaved-edits-store'
+import { readUnsavedEdits, releaseUnsavedEdits, writeUnsavedEdits } from '../../../electron/services/unsaved-edits-store'
+import { makeChapterDraftEphemeralTarget, useChapterEphemeralDraftStore } from '../chapter-ephemeral-draft-store'
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -63,6 +64,26 @@ vi.mock('../../services/project-service', () => ({
   onProjectOpened: mocks.onProjectOpened,
   onProjectClosed: mocks.onProjectClosed,
 }))
+
+let unsavedEditsGlobalRoot: string | null = null
+
+function useUnsavedEditsGlobalRoot(): string {
+  if (!unsavedEditsGlobalRoot) {
+    unsavedEditsGlobalRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-novel-project-close-unsaved-'))
+    installGlobalDataLocator(unsavedEditsGlobalRoot, 'test', path.join(unsavedEditsGlobalRoot, 'legacy'))
+  }
+  const storage = path.join(unsavedEditsGlobalRoot, 'unsaved-edits')
+  fs.rmSync(storage, { recursive: true, force: true })
+  onTestFinished(() => fs.rmSync(storage, { recursive: true, force: true }))
+  return unsavedEditsGlobalRoot
+}
+
+afterAll(() => {
+  if (unsavedEditsGlobalRoot) {
+    fs.rmSync(unsavedEditsGlobalRoot, { recursive: true, force: true })
+    unsavedEditsGlobalRoot = null
+  }
+})
 
 function project(key: 'A' | 'B' | 'C'): ProjectData {
   return {
@@ -220,9 +241,7 @@ describe('project close lifecycle', () => {
   })
 
   it('放弃未保存的正文和设定后重开同一部作品，放弃的内容不回来，留存也删掉', async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-novel-discard-reopen-'))
-    onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }))
-    installGlobalDataLocator(root, 'test', path.join(root, 'legacy'))
+    const root = useUnsavedEditsGlobalRoot()
     const book = { ...project('B'), id: '0d4ad7a6-6f0c-4a53-9d8b-0a4f4b8c1e11' }
     const kept = path.join(root, 'unsaved-edits', `${book.id}.json`)
     const renderer = {} as Parameters<typeof readUnsavedEdits>[0]
@@ -2018,4 +2037,355 @@ it('reopens the saved config after discarding edits to the same project', async 
   await expect(useProjectStore.getState().openProject(project('A').path)).resolves.toBe(true)
   expect(useProjectStore.getState().currentProject?.novelConfig.coreOutline).toBe(project('A').novelConfig.coreOutline)
   expect(JSON.parse(useEditorStore.getState().draftLedgers.config).projects).toEqual([])
+})
+
+describe('同窗口切换与关闭时的未执行批注留存', () => {
+  it('同窗口 A -> B -> A 切换与关闭重开保留干净章批注，并感知离开期间的外部改稿', async () => {
+    const root = useUnsavedEditsGlobalRoot()
+    const bookA = { ...project('A'), id: '0d4ad7a6-6f0c-4a53-9d8b-0a4f4b8c1e11', sessionLease: 'lease-A1' }
+    const bookAReopen = { ...bookA, sessionLease: 'lease-A2' }
+    const bookB = { ...project('B'), id: '7c1be7a5-3f52-4a0e-8d4b-5f0f6f2b9c22', sessionLease: 'lease-B1' }
+    const renderer = {} as Parameters<typeof readUnsavedEdits>[0]
+    let draft3Content = '雨从傍晚开始没停过。\n\n他第三次展开信纸。'
+    let openACount = 0
+
+    mocks.readUnsavedEdits.mockImplementation(async (projectId: string) => readUnsavedEdits(renderer, projectId))
+    mocks.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'project:open') {
+        const targetPath = args[0] as string
+        let opened = bookB
+        if (targetPath === bookA.path) {
+          opened = ++openACount === 1 ? bookA : bookAReopen
+        }
+        return {
+          success: true,
+          project: opened,
+          requestToken: args[1],
+          activeProjectPath: opened.path,
+          databaseRestored: true,
+          dbReady: true,
+        }
+      }
+      if (channel === 'db:close') return { success: true }
+      if (channel === 'project:recent-list') return []
+      if (channel === 'unsaved-edits:write') return { success: writeUnsavedEdits(renderer, args[0] as string, args[1] as Parameters<typeof writeUnsavedEdits>[2]) }
+      if (channel === 'unsaved-edits:release') {
+        releaseUnsavedEdits(renderer, args[0] as string)
+        return undefined
+      }
+      if (channel === 'db:draft-get-full') return { id: 3, chapterNumber: 3, status: 'draft', content: draft3Content }
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+
+    await expect(useProjectStore.getState().openProject(bookA.path)).resolves.toBe(true)
+    const sessionA1 = { projectId: bookA.id, leaseId: bookA.sessionLease!, projectPath: bookA.path }
+    const targetA1 = makeChapterDraftEphemeralTarget(sessionA1, 3, 3)!
+    const ann1 = { id: 'a1', from: 0, to: 10, selectedText: '雨从傍晚开始没停过。', instruction: '放慢起笔' }
+    const ann2 = { id: 'a2', from: draft3Content.indexOf('他第三次展开信纸。'), to: draft3Content.length, selectedText: '他第三次展开信纸。', instruction: '写出字迹' }
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(targetA1, [ann1, ann2], draft3Content, draft3Content)
+
+    await expect(useProjectStore.getState().openProject(bookB.path)).resolves.toBe(true)
+    const keptA = path.join(root, 'unsaved-edits', `${bookA.id}.json`)
+    expect(fs.existsSync(keptA)).toBe(true)
+
+    draft3Content = '新增前奏。\n\n雨从傍晚开始没停过。\n\n信纸早已被烧掉。'
+    await expect(useProjectStore.getState().openProject(bookA.path)).resolves.toBe(true)
+
+    const sessionA2 = { projectId: bookAReopen.id, leaseId: bookAReopen.sessionLease!, projectPath: bookAReopen.path }
+    const targetA2 = makeChapterDraftEphemeralTarget(sessionA2, 3, 3)!
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(targetA2, draft3Content)).toEqual([{
+      ...ann1,
+      from: draft3Content.indexOf('雨从傍晚开始没停过。'),
+      to: draft3Content.indexOf('雨从傍晚开始没停过。') + 10,
+    }])
+    expect(useChapterEphemeralDraftStore.getState().getStaleAnnotationWarning(targetA2)).toEqual({
+      invalidatedCount: 1,
+      snippets: ['他第三次展开信纸。'],
+    })
+    expect(useEditorStore.getState().tabs).toContainEqual(expect.objectContaining({
+      name: '第 3 章 · 批注 · 未保存副本',
+      unsavedCopy: true,
+    }))
+  })
+
+  it('关闭作品选择放弃并继续时，清掉脏章批注且不再复活，同时保留干净章批注', async () => {
+    const root = useUnsavedEditsGlobalRoot()
+    const bookA = { ...project('A'), id: '0d4ad7a6-6f0c-4a53-9d8b-0a4f4b8c1e11', sessionLease: 'lease-A1' }
+    const bookAReopen = { ...bookA, sessionLease: 'lease-A2' }
+    const renderer = {} as Parameters<typeof readUnsavedEdits>[0]
+    let openCount = 0
+
+    mocks.readUnsavedEdits.mockImplementation(async (projectId: string) => readUnsavedEdits(renderer, projectId))
+    mocks.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'project:open') {
+        const opened = ++openCount === 1 ? bookA : bookAReopen
+        return {
+          success: true,
+          project: opened,
+          requestToken: args[1],
+          activeProjectPath: opened.path,
+          databaseRestored: true,
+          dbReady: true,
+        }
+      }
+      if (channel === 'db:close') return { success: true }
+      if (channel === 'project:recent-list') return []
+      if (channel === 'unsaved-edits:write') return { success: writeUnsavedEdits(renderer, args[0] as string, args[1] as Parameters<typeof writeUnsavedEdits>[2]) }
+      if (channel === 'unsaved-edits:release') {
+        releaseUnsavedEdits(renderer, args[0] as string)
+        return undefined
+      }
+      if (channel === 'db:draft-get-full') {
+        const draftId = args[0] as number
+        return { id: draftId, chapterNumber: draftId, status: 'draft', content: '原文' }
+      }
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+
+    await expect(useProjectStore.getState().openProject(bookA.path)).resolves.toBe(true)
+    const sessionA1 = { projectId: bookA.id, leaseId: bookA.sessionLease!, projectPath: bookA.path }
+    useEditorStore.getState().openFile({
+      id: 'ai-novel://draft/3',
+      name: '第 3 章',
+      type: 'chapter',
+      filePath: 'ai-novel://draft/3',
+      draftId: 3,
+      chapterNumber: 3,
+      content: '未保存脏正文',
+      savedContent: '原文',
+      dirty: true,
+      projectKey: bookA.path,
+    })
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      makeChapterDraftEphemeralTarget(sessionA1, 3, 3)!,
+      [{ id: 'dirty-ann', from: 0, to: 6, selectedText: '未保存脏正文', instruction: '要被放弃' }],
+      '未保存脏正文',
+      '原文',
+    )
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      makeChapterDraftEphemeralTarget(sessionA1, 4, 4)!,
+      [{ id: 'clean-ann', from: 0, to: 2, selectedText: '原文', instruction: '干净章应保留' }],
+      '原文',
+      '原文',
+    )
+
+    mocks.confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    await expect(useProjectStore.getState().closeProject()).resolves.toBe(true)
+
+    const stored = JSON.parse(fs.readFileSync(path.join(root, 'unsaved-edits', `${bookA.id}.json`), 'utf8'))
+    expect(stored.tabs).toEqual([])
+    expect(stored.chapterAnnotations).toEqual([{
+      draftId: 4,
+      chapterNumber: 4,
+      docText: '原文',
+      savedContent: '原文',
+      annotations: [{ id: 'clean-ann', from: 0, to: 2, selectedText: '原文', instruction: '干净章应保留' }],
+    }])
+
+    await expect(useProjectStore.getState().openProject(bookA.path)).resolves.toBe(true)
+    const sessionA2 = { projectId: bookAReopen.id, leaseId: bookAReopen.sessionLease!, projectPath: bookAReopen.path }
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(makeChapterDraftEphemeralTarget(sessionA2, 3, 3)!, '原文')).toEqual([])
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(makeChapterDraftEphemeralTarget(sessionA2, 4, 4)!, '原文')).toHaveLength(1)
+  })
+
+  it('同 projectId 的目录副本在 A -> C -> B -> C 切换中既能恢复已有批注，也能保留副本新增批注', async () => {
+    const root = useUnsavedEditsGlobalRoot()
+    const sharedId = '0d4ad7a6-6f0c-4a53-9d8b-0a4f4b8c1e11'
+    const bookA = { ...project('A'), id: sharedId, path: 'C:\\novels\\灯塔', sessionLease: 'lease-A1' }
+    const bookC1 = { ...project('C'), id: sharedId, path: 'D:\\备份\\灯塔', sessionLease: 'lease-C1' }
+    const bookC2 = { ...bookC1, sessionLease: 'lease-C2' }
+    const bookB = { ...project('B'), id: '7c1be7a5-3f52-4a0e-8d4b-5f0f6f2b9c22', sessionLease: 'lease-B1' }
+    const renderer = {} as Parameters<typeof readUnsavedEdits>[0]
+    let openCCount = 0
+
+    mocks.readUnsavedEdits.mockImplementation(async (projectId: string) => readUnsavedEdits(renderer, projectId))
+    mocks.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'project:open') {
+        const targetPath = args[0] as string
+        let opened = bookB
+        if (targetPath === bookA.path) opened = bookA
+        else if (targetPath === bookC1.path) opened = ++openCCount === 1 ? bookC1 : bookC2
+        return {
+          success: true,
+          project: opened,
+          requestToken: args[1],
+          activeProjectPath: opened.path,
+          databaseRestored: true,
+          dbReady: true,
+        }
+      }
+      if (channel === 'project:recent-list') return []
+      if (channel === 'unsaved-edits:write') return { success: writeUnsavedEdits(renderer, args[0] as string, args[1] as Parameters<typeof writeUnsavedEdits>[2]) }
+      if (channel === 'unsaved-edits:release') {
+        releaseUnsavedEdits(renderer, args[0] as string)
+        return undefined
+      }
+      if (channel === 'db:draft-get-full') {
+        const draftId = args[0] as number
+        return { id: draftId, chapterNumber: draftId, status: 'draft', content: '原文' }
+      }
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+
+    await expect(useProjectStore.getState().openProject(bookA.path)).resolves.toBe(true)
+    const sessionA = { projectId: bookA.id, leaseId: bookA.sessionLease!, projectPath: bookA.path }
+    const annFromA = { id: 'ann-from-a', from: 0, to: 2, selectedText: '原文', instruction: '原目录留下的批注' }
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      makeChapterDraftEphemeralTarget(sessionA, 3, 3)!,
+      [annFromA],
+      '原文',
+      '原文',
+    )
+
+    await expect(useProjectStore.getState().openProject(bookC1.path)).resolves.toBe(true)
+    const sessionC1 = { projectId: bookC1.id, leaseId: bookC1.sessionLease!, projectPath: bookC1.path }
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(makeChapterDraftEphemeralTarget(sessionC1, 3, 3)!, '原文'))
+      .toEqual([annFromA])
+
+    const annFromC = { id: 'ann-from-c', from: 0, to: 2, selectedText: '原文', instruction: '副本新增批注' }
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      makeChapterDraftEphemeralTarget(sessionC1, 4, 4)!,
+      [annFromC],
+      '原文',
+      '原文',
+    )
+
+    await expect(useProjectStore.getState().openProject(bookB.path)).resolves.toBe(true)
+    const sharedFile = path.join(root, 'unsaved-edits', `${sharedId}.json`)
+    expect(fs.existsSync(sharedFile)).toBe(true)
+    expect(JSON.parse(fs.readFileSync(sharedFile, 'utf8')).chapterAnnotations).toEqual([
+      expect.objectContaining({ draftId: 3, annotations: [annFromA] }),
+      expect.objectContaining({ draftId: 4, annotations: [annFromC] }),
+    ])
+
+    await expect(useProjectStore.getState().openProject(bookC1.path)).resolves.toBe(true)
+    const sessionC2 = { projectId: bookC2.id, leaseId: bookC2.sessionLease!, projectPath: bookC2.path }
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(makeChapterDraftEphemeralTarget(sessionC2, 3, 3)!, '原文'))
+      .toEqual([annFromA])
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(makeChapterDraftEphemeralTarget(sessionC2, 4, 4)!, '原文'))
+      .toEqual([annFromC])
+  })
+
+  it('删除含待执行批注的作品时，清掉内存缓存与磁盘留存且不再重写纯批注文件', async () => {
+    const root = useUnsavedEditsGlobalRoot()
+    const bookA = { ...project('A'), id: '0d4ad7a6-6f0c-4a53-9d8b-0a4f4b8c1e11', sessionLease: 'lease-A1' }
+    const keptFile = path.join(root, 'unsaved-edits', `${bookA.id}.json`)
+    const renderer = {} as Parameters<typeof readUnsavedEdits>[0]
+
+    mocks.readUnsavedEdits.mockImplementation(async (projectId: string) => readUnsavedEdits(renderer, projectId))
+    mocks.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'project:open') {
+        return {
+          success: true,
+          project: bookA,
+          requestToken: args[1],
+          activeProjectPath: bookA.path,
+          databaseRestored: true,
+          dbReady: true,
+        }
+      }
+      if (channel === 'project:delete') return { success: true }
+      if (channel === 'project:recent-list') return []
+      if (channel === 'unsaved-edits:write') return { success: writeUnsavedEdits(renderer, args[0] as string, args[1] as Parameters<typeof writeUnsavedEdits>[2]) }
+      if (channel === 'unsaved-edits:release') {
+        releaseUnsavedEdits(renderer, args[0] as string)
+        return undefined
+      }
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+
+    await expect(useProjectStore.getState().openProject(bookA.path)).resolves.toBe(true)
+    const sessionA = { projectId: bookA.id, leaseId: bookA.sessionLease!, projectPath: bookA.path }
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      makeChapterDraftEphemeralTarget(sessionA, 3, 3)!,
+      [{ id: 'secret-ann', from: 0, to: 6, selectedText: '涉密正文片段', instruction: '删除后不可残留' }],
+      '涉密正文片段',
+      '涉密正文片段',
+    )
+    await flushUnsavedEdits()
+    expect(fs.existsSync(keptFile)).toBe(true)
+    expect(hasPendingChapterAnnotations()).toBe(true)
+
+    await expect(useProjectStore.getState().deleteProject(bookA.path)).resolves.toBe(true)
+    expect(fs.existsSync(keptFile)).toBe(false)
+    expect(hasPendingChapterAnnotations()).toBe(false)
+
+    await expect(flushUnsavedEdits()).resolves.toBe(true)
+    expect(fs.existsSync(keptFile)).toBe(false)
+  })
+
+  it('同 projectId 目录切换 A -> C 时若 A 释放写盘失败，C 仍能从留存缓存接回 A 的批注且恢复写盘后无重复损坏', async () => {
+    const root = useUnsavedEditsGlobalRoot()
+    const sharedId = '0d4ad7a6-6f0c-4a53-9d8b-0a4f4b8c1e11'
+    const bookA = { ...project('A'), id: sharedId, path: 'C:\\novels\\灯塔', sessionLease: 'lease-A1' }
+    const bookC1 = { ...project('C'), id: sharedId, path: 'D:\\备份\\灯塔', sessionLease: 'lease-C1' }
+    const bookC2 = { ...bookC1, sessionLease: 'lease-C2' }
+    const bookB = { ...project('B'), id: '7c1be7a5-3f52-4a0e-8d4b-5f0f6f2b9c22', sessionLease: 'lease-B1' }
+    const renderer = {} as Parameters<typeof readUnsavedEdits>[0]
+    let openCCount = 0
+    let failNextWrite = false
+
+    mocks.readUnsavedEdits.mockImplementation(async (projectId: string) => readUnsavedEdits(renderer, projectId))
+    mocks.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'project:open') {
+        const targetPath = args[0] as string
+        let opened = bookB
+        if (targetPath === bookA.path) opened = bookA
+        else if (targetPath === bookC1.path) opened = ++openCCount === 1 ? bookC1 : bookC2
+        return {
+          success: true,
+          project: opened,
+          requestToken: args[1],
+          activeProjectPath: opened.path,
+          databaseRestored: true,
+          dbReady: true,
+        }
+      }
+      if (channel === 'project:recent-list') return []
+      if (channel === 'unsaved-edits:write') {
+        if (failNextWrite) {
+          failNextWrite = false
+          return { success: false }
+        }
+        return { success: writeUnsavedEdits(renderer, args[0] as string, args[1] as Parameters<typeof writeUnsavedEdits>[2]) }
+      }
+      if (channel === 'unsaved-edits:release') {
+        releaseUnsavedEdits(renderer, args[0] as string)
+        return undefined
+      }
+      if (channel === 'db:draft-get-full') {
+        const draftId = args[0] as number
+        return { id: draftId, chapterNumber: draftId, status: 'draft', content: '原文' }
+      }
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+
+    await expect(useProjectStore.getState().openProject(bookA.path)).resolves.toBe(true)
+    const sessionA = { projectId: bookA.id, leaseId: bookA.sessionLease!, projectPath: bookA.path }
+    const annFromA = { id: 'ann-fail-switch', from: 0, to: 2, selectedText: '原文', instruction: '释放写失败也不能丢' }
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      makeChapterDraftEphemeralTarget(sessionA, 3, 3)!,
+      [annFromA],
+      '原文',
+      '原文',
+    )
+
+    failNextWrite = true
+    await expect(useProjectStore.getState().openProject(bookC1.path)).resolves.toBe(true)
+    const sessionC1 = { projectId: bookC1.id, leaseId: bookC1.sessionLease!, projectPath: bookC1.path }
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(makeChapterDraftEphemeralTarget(sessionC1, 3, 3)!, '原文'))
+      .toEqual([annFromA])
+
+    await expect(flushUnsavedEdits()).resolves.toBe(true)
+    const sharedFile = path.join(root, 'unsaved-edits', `${sharedId}.json`)
+    expect(JSON.parse(fs.readFileSync(sharedFile, 'utf8')).chapterAnnotations).toEqual([
+      expect.objectContaining({ draftId: 3, annotations: [annFromA] }),
+    ])
+
+    await expect(useProjectStore.getState().openProject(bookB.path)).resolves.toBe(true)
+    await expect(useProjectStore.getState().openProject(bookC1.path)).resolves.toBe(true)
+    const sessionC2 = { projectId: bookC2.id, leaseId: bookC2.sessionLease!, projectPath: bookC2.path }
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(makeChapterDraftEphemeralTarget(sessionC2, 3, 3)!, '原文'))
+      .toEqual([annFromA])
+  })
 })

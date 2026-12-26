@@ -1117,4 +1117,50 @@ describe('审稿修稿意见与未执行行内批注跨页保留（#1413 / #1398
     expect(useStageStore.getState().sheet).toEqual(ch4ExpectedSheet)
     await expect.element(reviewSheet()).toBeVisible()
   })
+
+  it('恢复失效批注警告：有幸存批注时在批注栏内展示并可清空确认，全失效时在正文页顶部展示并可一键关闭', async () => {
+    const { draft } = await openChapter(3, { reviewed: false })
+    const target = makeChapterDraftEphemeralTarget(SESSION, 3, draft.id)!
+    const surviving = [
+      { id: 's1', from: 0, to: 12, selectedText: '雨从傍晚开始就没有停过。', instruction: '放慢首段节奏' },
+      { id: 's2', from: ORIGINAL.indexOf('他第三次展开信纸。'), to: ORIGINAL.indexOf('他第三次展开信纸。') + 9, selectedText: '他第三次展开信纸。', instruction: '补出字迹细节' },
+    ]
+    await act(async () => {
+      useChapterEphemeralDraftStore.getState().restoreInlineAnnotations(target, {
+        annotations: surviving,
+        docText: ORIGINAL,
+        savedContent: ORIGINAL,
+        staleWarning: { invalidatedCount: 1, snippets: ['被外部改掉的旧句'] },
+      })
+    })
+
+    await expect.element(dock()).toBeVisible()
+    await expect.element(dock().getByText('有 1 条批注因正文改动已失效')).toBeVisible()
+    await expect.element(dock().getByText('被外部改掉的旧句')).toBeVisible()
+    expect(host.querySelectorAll('.stage-ch-notices .pi-notice')).toHaveLength(0)
+
+    await act(async () => dock().getByRole('button', { name: '知道了' }).click())
+    await expect.element(dock().getByText('有 1 条批注因正文改动已失效')).not.toBeInTheDocument()
+
+    await act(async () => dock().getByRole('button', { name: '清空…' }).click())
+    const confirmGroup = dock().getByRole('group', { name: '清空后这 2 条批注无法恢复。' })
+    await expect.element(confirmGroup).toBeVisible()
+    await act(async () => confirmGroup.getByRole('button', { name: '确认清空' }).click())
+    await expect.element(dock()).not.toBeInTheDocument()
+
+    await act(async () => {
+      useChapterEphemeralDraftStore.getState().restoreInlineAnnotations(target, {
+        annotations: [],
+        docText: ORIGINAL,
+        savedContent: ORIGINAL,
+        staleWarning: { invalidatedCount: 2, snippets: ['旧句一', '旧句二'] },
+      })
+    })
+    await expect.element(page.getByText('有 2 条批注因正文改动已失效')).toBeVisible()
+    await expect.element(page.getByText('旧句一')).toBeVisible()
+    expect(host.querySelectorAll('.stage-ch-notices .pi-notice')).toHaveLength(1)
+    await act(async () => page.getByRole('button', { name: '知道了' }).click())
+    await expect.element(page.getByText('有 2 条批注因正文改动已失效')).not.toBeInTheDocument()
+    expect(host.querySelectorAll('.stage-ch-notices .pi-notice')).toHaveLength(0)
+  })
 })

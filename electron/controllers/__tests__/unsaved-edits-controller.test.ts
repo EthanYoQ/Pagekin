@@ -54,6 +54,7 @@ function openWindow() {
     read: (projectId: string) => call('unsaved-edits:read', projectId),
     setAside: (projectId: string) => call('unsaved-edits:set-aside', projectId),
     write: (projectId: string, value: UnsavedEdits | null) => call('unsaved-edits:write', projectId, value),
+    release: (projectId: string) => call('unsaved-edits:release', projectId),
     lose: (event: 'did-navigate' | 'render-process-gone') => contentsListeners.get(event)!(),
     answerClose: (decision: 'proceed' | 'cancel') => {
       window.close()
@@ -113,6 +114,68 @@ describe('未保存内容的本机留存', () => {
     await window.answerClose('proceed')
     expect(await window.write(BOOK, edits('作者要放弃的'))).toEqual({ success: false })
     expect(listTemporaryDirectory(storage).map(entry => entry.name)).toEqual([`${OTHER_BOOK}.json`])
+  })
+
+  it('关窗放行时若留存里仅剩未执行批注（无未保存页签或账本），保留留存文件以便下次启动恢复', async () => {
+    const onlyAnnotations: UnsavedEdits = {
+      version: 1,
+      tabs: [],
+      ledgers: [],
+      chapterAnnotations: [{
+        draftId: 3,
+        chapterNumber: 3,
+        docText: '原文',
+        savedContent: '原文',
+        annotations: [{ id: 'a1', from: 0, to: 2, selectedText: '原文', instruction: '润色' }],
+      }],
+    }
+    const window = openWindow()
+    await window.write(BOOK, onlyAnnotations)
+    await window.answerClose('proceed')
+    expect(await openWindow().read(BOOK)).toEqual(onlyAnnotations)
+  })
+
+  it('关窗放行时若 chapterAnnotations 仅含空壳数组或混合了脏页签，仍删除留存文件', async () => {
+    const emptyShell: UnsavedEdits = {
+      version: 1,
+      tabs: [],
+      ledgers: [],
+      chapterAnnotations: [{
+        draftId: 3,
+        chapterNumber: 3,
+        docText: '原文',
+        savedContent: '原文',
+        annotations: [],
+      }],
+    }
+    const window = openWindow()
+    await window.write(BOOK, emptyShell)
+    await window.answerClose('proceed')
+    expect(await openWindow().read(BOOK)).toBeNull()
+  })
+
+  it('同窗口释放接管后，可重新读回磁盘留存，且非 UUID 仍被拒绝', async () => {
+    const onlyAnnotations: UnsavedEdits = {
+      version: 1,
+      tabs: [],
+      ledgers: [],
+      chapterAnnotations: [{
+        draftId: 3,
+        chapterNumber: 3,
+        docText: '原文',
+        savedContent: '原文',
+        annotations: [{ id: 'a1', from: 0, to: 2, selectedText: '原文', instruction: '润色' }],
+      }],
+    }
+    const window = openWindow()
+    await window.write(BOOK, onlyAnnotations)
+    expect(await window.read(BOOK)).toBeNull()
+
+    await window.release(BOOK)
+    expect(await window.read(BOOK)).toEqual(onlyAnnotations)
+
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await expect(window.release('../bad')).rejects.toThrow()
   })
 
   it('作者取消关窗时留存不动，还能接着写', async () => {
