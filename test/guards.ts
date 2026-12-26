@@ -29,6 +29,7 @@ export function reachesRepoSourceFiles(root: string, file: string, seen = new Se
 const NAMED_GUARD_TESTS = [
   'electron/__tests__/startup-native-isolation.test.ts',
   'electron/services/__tests__/live-row-sentinel.test.ts',
+  'scripts/__tests__/pr-ci-gate-completeness.test.ts',
 ]
 
 export function guardTestFiles(): string[] {

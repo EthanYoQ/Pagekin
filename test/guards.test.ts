@@ -110,6 +110,7 @@ describe('test:guards 的成员是经 repoSourceFiles() 扫源码的测试', () 
     expect(members).toEqual(expect.arrayContaining([
       'electron/__tests__/startup-native-isolation.test.ts',
       'electron/services/__tests__/live-row-sentinel.test.ts',
+      'scripts/__tests__/pr-ci-gate-completeness.test.ts',
     ]))
     expect(members.filter(file => !existsSync(join(REPO_ROOT, file)))).toEqual([])
   })

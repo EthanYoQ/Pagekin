@@ -137,30 +137,7 @@ jobs:
         id: desktop-unit-tests
         run: |
           "started=$([DateTime]::UtcNow.ToString('o'))" >> $env:GITHUB_OUTPUT
-          $heavyGroup1 = @(
-            'electron/services/__tests__/import-generation-budget.test.ts',
-            'electron/services/__tests__/corrupt-review-cycle-export.test.ts',
-            'electron/services/__tests__/finalization-generation.test.ts'
-          )
-          $heavyGroup2 = @(
-            'electron/services/__tests__/main-generation-owner.test.ts',
-            'electron/services/__tests__/project-peek-readonly.test.ts',
-            'scripts/__tests__/smoke-win-installer.test.ts'
-          )
-          $allHeavy = $heavyGroup1 + $heavyGroup2
-          if ($env:TEST_SHARD -eq 'heavy-1') {
-            $shardArgs = $heavyGroup1
-          } elseif ($env:TEST_SHARD -eq 'heavy-2') {
-            $shardArgs = $heavyGroup2
-          } elseif ($env:TEST_SHARD -like '*/7') {
-            $shardArgs = @($allHeavy | ForEach-Object { "--exclude=$_" }) + @("--shard=$env:TEST_SHARD")
-          } elseif ($env:TEST_SHARD -eq '1/1' -or $env:TEST_SHARD -like '*/4') {
-            $shardArgs = @("--shard=$env:TEST_SHARD")
-          } else {
-            Write-Output "::error::Unsupported TEST_SHARD value: $env:TEST_SHARD"
-            exit 1
-          }
-          pnpm test --reporter=default --reporter=./scripts/vitest-worker-diagnostics.cjs --fileParallelism=false @shardArgs --reporter=json --outputFile.json=$env:UNIT_REPORT
+          node scripts/pr-ci-unit-shard.mjs run $env:TEST_SHARD $env:UNIT_REPORT
           exit $LASTEXITCODE
 
       - name: Read Windows application failure metadata
@@ -172,40 +149,7 @@ jobs:
       - name: Record unit test coverage and counts
         if: ${{ always() && steps.desktop-unit-tests.outputs.started != '' }}
         run: |
-          @'
-          const fs = require('node:fs');
-          const path = require('node:path');
-          if (!fs.existsSync(process.env.UNIT_REPORT)) {
-            console.error('Missing unit test report: ' + process.env.UNIT_REPORT);
-            process.exit(1);
-          }
-          const report = JSON.parse(fs.readFileSync(process.env.UNIT_REPORT, 'utf8'));
-          for (const suite of report.testResults) {
-            const counts = {};
-            for (const test of suite.assertionResults) counts[test.status] = (counts[test.status] || 0) + 1;
-            console.log('CI_UNIT_FILE=' + JSON.stringify({
-              file: path.relative(process.cwd(), suite.name).split(path.sep).join('/'),
-              status: suite.status, tests: suite.assertionResults.length, counts,
-            }));
-          }
-          const result = {
-            testedCommit: process.env.TESTED_COMMIT, shard: process.env.TEST_SHARD,
-            files: report.testResults.length, tests: report.numTotalTests,
-            passed: report.numPassedTests, failed: report.numFailedTests,
-            pending: report.numPendingTests, todo: report.numTodoTests, success: report.success,
-          };
-          console.log('CI_UNIT_RESULT=' + JSON.stringify(result));
-          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-            `Commit ${result.testedCommit}, shard ${result.shard}: ${result.files} files, ${result.tests} tests, ${result.passed} passed, ${result.failed} failed, ${result.pending} pending, ${result.todo} todo.\n`);
-          if (result.files < 1 || result.tests < 1) {
-            console.error('Empty unit test shard: ' + result.shard);
-            process.exit(1);
-          }
-          if ((result.shard === 'heavy-1' || result.shard === 'heavy-2') && result.files !== 3) {
-            console.error('Expected 3 heavy files in ' + result.shard + ', got ' + result.files);
-            process.exit(1);
-          }
-          '@ | node
+          node scripts/pr-ci-unit-shard.mjs record $env:TEST_SHARD $env:UNIT_REPORT
           exit $LASTEXITCODE
 
   desktop-checks:
