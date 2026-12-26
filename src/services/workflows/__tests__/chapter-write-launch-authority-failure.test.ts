@@ -54,3 +54,35 @@ it('从蓝图打开的写章弹层把悬念钩子带进表单', async () => {
     suspenseHook: '门外传来敲门声', userGuidance: '' } as never)
   expect(chapterWriteFormFromPrefill({ ...prefill, chapterNumber: 2 }, 2000).suspenseHook).toBe('门外传来敲门声')
 })
+
+it('本章正被作者起笔占住时阻止同时启动 AI 写作，释放后恢复', async () => {
+  invoke.mockClear()
+  const { tryReserveChapterStart } = await import('../../chapter-start-reservation')
+  const release = tryReserveChapterStart(session.projectPath, 2, 'author')
+  expect(release).not.toBeNull()
+  try {
+    const blocked = await launchChapterWrite({
+      session,
+      form: chapterWriteFormFromPrefill({ chapterNumber: 2 }, 2000),
+      generationModelId: 'writer',
+      wordsPerChapter: 2000,
+      ignoreFindingsOnce: false,
+      locale: 'zh-CN',
+    })
+    expect(blocked).toEqual({ kind: 'blocked', message: '这一章正在建稿或启动写作，请稍候。' })
+    expect(invoke).not.toHaveBeenCalled()
+  } finally {
+    release?.()
+  }
+  invoke.mockRejectedValueOnce(new Error('boom'))
+  const afterRelease = await launchChapterWrite({
+    session,
+    form: chapterWriteFormFromPrefill({ chapterNumber: 2 }, 2000),
+    generationModelId: 'writer',
+    wordsPerChapter: 2000,
+    ignoreFindingsOnce: false,
+    locale: 'zh-CN',
+  })
+  expect(afterRelease.kind).toBe('authority-error')
+  expect(invoke).toHaveBeenCalledTimes(1)
+})

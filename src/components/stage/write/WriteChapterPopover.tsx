@@ -38,9 +38,10 @@ interface WriteChapterPopoverProps {
   blueprint: ChapterWritePrefill
   label: string
   align?: 'start' | 'end'
+  disabled?: boolean
 }
 
-export default function WriteChapterPopover({ chapterNumber, blueprint, label, align = 'end' }: WriteChapterPopoverProps) {
+export default function WriteChapterPopover({ chapterNumber, blueprint, label, align = 'end', disabled = false }: WriteChapterPopoverProps) {
   const text = useLocaleStore(s => s.text)
   const locale = useLocaleStore(s => s.locale)
   const models = useLLMStore(s => s.models)
@@ -58,6 +59,8 @@ export default function WriteChapterPopover({ chapterNumber, blueprint, label, a
   const [message, setMessage] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [starting, setStarting] = useState(false)
+  const mountedRef = useRef(true)
+  const launchAbortRef = useRef<AbortController | null>(null)
   const modelFieldId = useId()
   const guidanceFieldId = useId()
   const hintFieldId = useId()
@@ -71,6 +74,18 @@ export default function WriteChapterPopover({ chapterNumber, blueprint, label, a
   useEffect(() => {
     latest.current = { blueprint, userGuidance, knowledgeHint, selectedModelId }
   })
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      launchAbortRef.current?.abort()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (disabled && open) close(false)
+  }, [disabled, open, close])
 
   useEffect(() => {
     if (writeRequest?.chapterNumber !== chapterNumber) return
@@ -93,7 +108,7 @@ export default function WriteChapterPopover({ chapterNumber, blueprint, label, a
   const start = async (ignoreFindingsOnce: boolean, expected?: ProjectSessionContext) => {
     const project = useProjectStore.getState().currentProject
     const session = captureProjectSession(project)
-    if (!session || busy || (expected && !isProjectSessionCurrent(expected))) return
+    if (!session || busy || disabled || (expected && !isProjectSessionCurrent(expected))) return
     if (modelError) {
       setMessage(null)
       show()
@@ -101,11 +116,16 @@ export default function WriteChapterPopover({ chapterNumber, blueprint, label, a
     }
     setBusy(true)
     setStarting(true)
+    const launchAbort = new AbortController()
+    launchAbortRef.current = launchAbort
     try {
       const wordsPerChapter = project?.novelConfig.wordsPerChapter
       const launch = (signal?: AbortSignal) => {
         const choice = latest.current
         const form = chapterWriteFormFromPrefill({ ...choice.blueprint, userGuidance: choice.userGuidance, chapterNumber }, chapterDefaultWordsTarget(wordsPerChapter))
+        const combinedSignal = signal
+          ? AbortSignal.any([launchAbort.signal, signal])
+          : launchAbort.signal
         return launchChapterWrite({
           session,
           form: { ...form, knowledgeHint: choice.knowledgeHint },
@@ -113,15 +133,16 @@ export default function WriteChapterPopover({ chapterNumber, blueprint, label, a
           wordsPerChapter,
           ignoreFindingsOnce,
           locale,
-          signal,
+          signal: combinedSignal,
         })
       }
       let outcome = await launch()
       while (outcome.kind === 'processing') {
+        if (!mountedRef.current) return
         setMessage(null)
         close(false)
         const waited = await processing.waitFor(session, outcome.chapterNumber)
-        if (!waited) return
+        if (!waited || !mountedRef.current) return
         if ('unfinished' in waited) {
           setMessage(failureText(currentInterfaceLocale(), { note: waited.unfinished }))
           show()
@@ -129,6 +150,7 @@ export default function WriteChapterPopover({ chapterNumber, blueprint, label, a
         }
         outcome = await launch(waited.signal)
       }
+      if (!mountedRef.current) return
       switch (outcome.kind) {
         case 'stale':
           return
@@ -151,8 +173,11 @@ export default function WriteChapterPopover({ chapterNumber, blueprint, label, a
           show()
       }
     } finally {
-      setBusy(false)
-      setStarting(false)
+      if (launchAbortRef.current === launchAbort) launchAbortRef.current = null
+      if (mountedRef.current) {
+        setBusy(false)
+        setStarting(false)
+      }
     }
   }
 
@@ -215,9 +240,9 @@ export default function WriteChapterPopover({ chapterNumber, blueprint, label, a
         layer={layer}
         label={label}
         icon={<PenLine size={15} aria-hidden />}
-        disabled={busy}
+        disabled={busy || disabled}
         busy={starting}
-        optionsDisabled={processing.waitingFor !== null}
+        optionsDisabled={processing.waitingFor !== null || disabled}
         onRun={() => void start(false)}
         optionsLabel={text('本次写作选项', 'Options for this run', '今回の執筆オプション')}
         popoverClassName="stage-write-pop"

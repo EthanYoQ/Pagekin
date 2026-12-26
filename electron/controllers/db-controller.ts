@@ -42,6 +42,7 @@ import { validateEditorInlineInput } from '../services/editor-inline-generation'
 import { readRevisionSkippedNotes } from '../services/revision-skipped-notes'
 import { countDraftUnits } from '../../src/shared/draft-units'
 import type { DraftSourceDependency } from '../../src/shared/draft-source-dependency'
+import { isDraftSource, type DraftSource } from '../../src/shared/draft-source'
 import { FinalizedDraftImportRepository } from '../repositories/finalized-draft-import-repository'
 import { FinalizationRepository } from '../repositories/finalization-repository'
 import type { FinalizedDraftImportRequest } from '../../src/shared/finalized-draft-import'
@@ -754,18 +755,20 @@ export function registerDatabaseController() {
     }
   })
 
-  const VALID_DRAFT_SOURCES = new Set<string>(['write', 'rewrite', 'author'])
-
   drafts.handle('db:draft-create', async (_event, params: {
     chapterNumber: number
     version: number
-    source: 'write' | 'rewrite' | 'author'
+    source: DraftSource
     content: string
     wordCount: number
     sourceDependencies?: DraftSourceDependency[]
   }, expectedProjectPath: string) => {
     assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
-    if (!params || !VALID_DRAFT_SOURCES.has(params.source)) throw new Error('DRAFT_SOURCE_INVALID')
+    if (!params || !isDraftSource(params.source)) throw new Error('DRAFT_SOURCE_INVALID')
+    if (typeof params.content !== 'string') throw new Error('DRAFT_CONTENT_INVALID')
+    if (params.source === 'author' && Array.isArray(params.sourceDependencies) && params.sourceDependencies.length > 0) {
+      throw new Error('GENERATION_DRAFT_DEPENDENCY_INVALID')
+    }
     const id = DraftRepository.create(params)
     if (params.source === 'write') recordWriting({ kind: 'ai-draft', key: `${projectAccess.captureCurrentSession()?.projectId}:draft:${id}`, content: params.content })
     else if (params.source === 'author' && params.content.length > 0) recordWriting({ kind: 'author-edit', before: '', after: params.content })

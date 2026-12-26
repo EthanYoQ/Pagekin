@@ -5,6 +5,7 @@ import { getProjectDb } from '../database'
 import { ContentRepository } from './content-repository'
 import { nextDraftVersion } from './draft-version'
 import type { DraftSourceDependency } from '../../src/shared/draft-source-dependency'
+import { isDraftSource, type DraftSource } from '../../src/shared/draft-source'
 import { RECEIPTED_DRAFT_STATUS_SQL, WORKING_DRAFT_STATUS_SQL, isReceiptedDraftStatus, type DraftStatus } from '../../src/shared/draft-status'
 import { isOpenReopenDraft, reopenedFinal } from '../../src/shared/chapter-reopen'
 import type {
@@ -390,18 +391,23 @@ export class DraftRepository {
     static create(params: {
         chapterNumber: number
         version?: number
-        source: 'write' | 'rewrite' | 'author'
+        source: DraftSource
         content: string
         wordCount: number
         sourceDependencies?: DraftSourceDependency[]
     }, capturedDatabase?: BetterSqlite3.Database): number {
         const db = capturedDatabase ?? getProjectDb()
         if (!db) throw new Error('PROJECT_NOT_OPEN')
+        if (!isDraftSource(params.source)) throw new Error('DRAFT_SOURCE_INVALID')
+        if (typeof params.content !== 'string') throw new Error('DRAFT_CONTENT_INVALID')
 
         const tx = db.transaction(() => {
             const serializedDependencies = JSON.stringify(params.sourceDependencies ?? [])
             const parsedDependencies = parseDependencies(serializedDependencies)
             if (!parsedDependencies.valid) throw new Error('GENERATION_DRAFT_DEPENDENCY_INVALID')
+            if (params.source === 'author' && parsedDependencies.dependencies.length > 0) {
+                throw new Error('GENERATION_DRAFT_DEPENDENCY_INVALID')
+            }
             const states = dependencyStates(
                 db,
                 parsedDependencies.dependencies.map(dependency => dependency.draftId),
@@ -410,6 +416,12 @@ export class DraftRepository {
                 throw new Error('GENERATION_DRAFT_DEPENDENCY_STALE')
             }
             assertChapterAcceptsNewDraft(db, params.chapterNumber, parsedDependencies.dependencies)
+            if (params.source === 'author') {
+                const existingWorking = db.prepare(`
+                  SELECT 1 FROM drafts WHERE chapter_number = ? AND status IN (${WORKING_DRAFT_STATUS_SQL}) LIMIT 1
+                `).get(params.chapterNumber)
+                if (existingWorking) throw new Error('DRAFT_AUTHOR_WORKING_EXISTS')
+            }
 
             const version = nextDraftVersion(db, params.chapterNumber)
 

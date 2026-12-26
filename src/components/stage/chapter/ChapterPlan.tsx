@@ -1,36 +1,26 @@
 import { useEffect, useRef, useState } from 'react'
 import { PenLine } from 'lucide-react'
-import { caughtFailure, failureText, titledFallback } from '../../../i18n/app-errors'
+import { useChapterStartReserved } from '../../../services/chapter-start-reservation'
 import { blueprintWritePrefill } from '../../../services/chapter-write-launch'
-import { draftWriteFailure } from '../../../services/draft-write-failure'
-import { ipc } from '../../../services/ipc-client'
-import { draftAIResourceClaims } from '../../../services/workflows/chapter-workflow'
-import { globalEventBus } from '../../../shared/event-bus'
-import { note } from '../../../shared/failure'
-import { fetchChapterDrafts, useDraftStore } from '../../../stores/draft-store'
-import type { EditorTab } from '../../../stores/editor-store'
-import { currentInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
-import { refreshChapterFacts } from '../../../stores/navigation/chapter-facts'
+import { useEditorStore, type EditorTab } from '../../../stores/editor-store'
+import { useLocaleStore } from '../../../stores/locale-store'
 import { navigate } from '../../../stores/navigation/navigation-intents'
 import { useStageStore } from '../../../stores/navigation/stage-store'
 import { openBuiltinEditor } from '../../../stores/open-builtin-editor'
 import { useProjectStore } from '../../../stores/project-store'
-import { useWorkflowStore } from '../../../stores/workflow-store'
 import { captureProjectSession, isProjectSessionCurrent, isProjectSessionPath } from '../../project-session-gate'
 import { Button } from '../../ui/Button'
 import { Notice } from '../../ui/Notice'
-import { toast } from '../../ui/Toast'
 import { useStageView } from '../use-stage-work'
 import WriteChapterPopover from '../write/WriteChapterPopover'
 import { openDraftInChapterView, swapChapterTab } from './chapter-tab-routing'
+import { createAuthorDraft } from './create-author-draft'
 import ChapterHead from './ChapterHead'
 import DeletionCleanupNotices from './DeletionCleanupNotices'
 import ReplacementImpactNotices from './ReplacementImpactNotices'
 import { useChapterBlueprint } from './use-chapter-blueprint'
 import { useDraftUnits } from '../../../hooks/useDraftUnits'
 import { getChapterRoleLabels } from '../../../shared/chapter-role'
-
-const CREATE_DRAFT_FAILED = note('新建草稿失败', 'Could not create the draft.', '草稿を作成できませんでした。')
 
 export default function ChapterPlan({ tab, chapterNumber, projectKey }: { tab: EditorTab; chapterNumber: number; projectKey: string }) {
   const text = useLocaleStore(s => s.text)
@@ -44,11 +34,26 @@ export default function ChapterPlan({ tab, chapterNumber, projectKey }: { tab: E
   const draft = row?.draft ?? null
   const [creating, setCreating] = useState(false)
   const creatingRef = useRef(false)
+  const mountedRef = useRef(true)
+  const createdDraftIdRef = useRef<number | null>(null)
+  const startReserved = useChapterStartReserved(projectKey, chapterNumber)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    createdDraftIdRef.current = null
+  }, [chapterNumber, projectKey])
 
   useEffect(() => {
     const session = captureProjectSession(useProjectStore.getState().currentProject)
-    if (!draft || !session || creatingRef.current) return
-    void swapChapterTab(tab.id, () => openDraftInChapterView(draft, row?.title ?? '', session))
+    if (!draft || !session || creatingRef.current || useEditorStore.getState().activeTabId !== tab.id) return
+    const stillCurrent = () => mountedRef.current && useEditorStore.getState().activeTabId === tab.id
+    void swapChapterTab(tab.id, () => openDraftInChapterView(draft, row?.title ?? '', session, stillCurrent))
   }, [draft, row?.title, tab.id])
 
   const writeRequest = useStageStore(s => s.writeRequest)
@@ -60,59 +65,26 @@ export default function ChapterPlan({ tab, chapterNumber, projectKey }: { tab: E
   const target = wordsPerChapter && wordsPerChapter > 0 ? draftUnits.amount(wordsPerChapter) : null
 
   const startByHand = async () => {
-    if (creatingRef.current || row?.running || !blueprint || blueprintFailed) return
+    if (creatingRef.current || row?.running || !blueprint) return
     const session = captureProjectSession(useProjectStore.getState().currentProject)
     if (!session || !isProjectSessionPath(session, projectKey)) return
-    const conflict = useWorkflowStore.getState().getResourceConflict({
-      projectPath: session.projectPath,
-      ...draftAIResourceClaims(chapterNumber),
-    })
-    if (conflict) {
-      toast.warning(text(
-        `「${conflict.title}」正占着本章，请等结束或取消后再试。`,
-        `“${conflict.title}” holds this chapter. Wait or cancel it first.`,
-        `「${conflict.title}」がこの章を使用中です。終了か中止後にお試しください。`,
-      ))
-      return
-    }
     creatingRef.current = true
     setCreating(true)
     try {
-      const created = await ipc.invokeWithProjectSession(
+      await createAuthorDraft({
+        chapterNumber,
+        chapterTitle: blueprint.title ?? row?.title ?? '',
+        tabId: tab.id,
         session,
-        'db:draft-create',
-        { chapterNumber, version: 1, source: 'author', content: '', wordCount: 0 },
-        session.projectPath,
-      )
-      if (!isProjectSessionCurrent(session)) return
-      if (!created.success || created.id === undefined) {
-        toast.error(failureText(currentInterfaceLocale(), titledFallback(CREATE_DRAFT_FAILED, draftWriteFailure(created))))
-        return
-      }
-      const [drafts, createdMeta] = await Promise.all([
-        fetchChapterDrafts(chapterNumber, session),
-        ipc.invokeWithProjectSession(session, 'db:draft-get-meta', created.id, session.projectPath),
-      ])
-      if (!isProjectSessionCurrent(session)) return
-      const targetMeta = createdMeta ?? drafts.find(candidate => candidate.id === created.id)
-      if (!targetMeta) {
-        toast.error(failureText(currentInterfaceLocale(), { note: CREATE_DRAFT_FAILED }))
-        return
-      }
-      await Promise.all([
-        refreshChapterFacts(drafts.length > 0 ? drafts : [targetMeta], session),
-        useDraftStore.getState().loadChapterDrafts(chapterNumber, session.projectPath, session),
-      ])
-      if (!isProjectSessionCurrent(session)) return
-      globalEventBus.emit('REFRESH_RESOURCE', { resources: ['drafts'], projectPath: session.projectPath, projectSession: session })
-      await swapChapterTab(tab.id, () => openDraftInChapterView(targetMeta, blueprint.title ?? row?.title ?? '', session))
-    } catch (error) {
-      if (isProjectSessionCurrent(session)) {
-        toast.error(failureText(currentInterfaceLocale(), titledFallback(CREATE_DRAFT_FAILED, caughtFailure(error))))
-      }
+        text,
+        existingDraft: draft,
+        recoveredDraftId: createdDraftIdRef.current,
+        onDraftCreated: draftId => { createdDraftIdRef.current = draftId },
+        canSwapTab: () => mountedRef.current && useEditorStore.getState().activeTabId === tab.id,
+      })
     } finally {
       creatingRef.current = false
-      if (isProjectSessionCurrent(session)) setCreating(false)
+      if (mountedRef.current && isProjectSessionCurrent(session)) setCreating(false)
     }
   }
 
@@ -134,18 +106,22 @@ export default function ChapterPlan({ tab, chapterNumber, projectKey }: { tab: E
           />
           {blueprint && (
             <div className="stage-ch-actions">
-              <WriteChapterPopover chapterNumber={chapterNumber} blueprint={blueprintWritePrefill(blueprint)} label={text('写作此章', 'Write this chapter', 'この章を執筆')} align="start" />
-              {!blueprintFailed && (
-                <Button
-                  variant="secondary"
-                  disabled={Boolean(row?.running) || creating}
-                  aria-busy={creating || undefined}
-                  onClick={() => void startByHand()}
-                >
-                  <PenLine size={14} aria-hidden />
-                  {creating ? text('建稿中…', 'Creating…', '作成中…') : text('自己起笔', 'Write it myself', '自分で書き始める')}
-                </Button>
-              )}
+              <WriteChapterPopover
+                chapterNumber={chapterNumber}
+                blueprint={blueprintWritePrefill(blueprint)}
+                label={text('写作此章', 'Write this chapter', 'この章を執筆')}
+                align="start"
+                disabled={creating}
+              />
+              <Button
+                variant="secondary"
+                disabled={Boolean(row?.running) || creating || startReserved}
+                aria-busy={creating || undefined}
+                onClick={() => void startByHand()}
+              >
+                <PenLine size={14} aria-hidden />
+                {creating ? text('建稿中…', 'Creating…', '作成中…') : text('自己起笔', 'Write it myself', '自分で書き始める')}
+              </Button>
               <span className="stage-ch-hint">
                 {row?.running
                   ? text('这一章正在写，完成后会在这里换成草稿', 'This chapter is being written; the draft replaces this page when it is done', 'この章を執筆中です。完了すると、ここに草稿が表示されます。')

@@ -501,7 +501,7 @@ export class FinalizeChapterCommand extends BaseWorkflowCommand<PostProcessStatu
       throw authorError(context.interfaceLocale, { note: note('定稿快照属于已切换的项目会话', 'The finalization snapshot belongs to a project session that is no longer active.', '定稿用のスナップショットは切り替え前のプロジェクトのものです。') })
     }
     const refinedDraftText = snapshot.content
-    if (!refinedDraftText) throw authorError(context.interfaceLocale, { note: note('没有定稿内容', 'There is no content to finalize.', '定稿する本文がありません。') })
+    if (!refinedDraftText.trim()) throw authorError(context.interfaceLocale, { note: note('没有定稿内容', 'There is no content to finalize.', '定稿する本文がありません。') })
 
     this.assertNotCancelled(context)
     const commit = await commitFinalizationSnapshot(snapshot)

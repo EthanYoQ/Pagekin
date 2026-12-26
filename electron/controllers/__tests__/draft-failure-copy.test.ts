@@ -229,16 +229,31 @@ describe('草稿写入、版本与定稿权威判定不变', () => {
     expect(mocks.toast.error).not.toHaveBeenCalled()
   })
 
-  it('作者手写起笔通道接受 author 来源并拒绝非法来源', async () => {
+  it('作者手写起笔通道接受 author 来源并拒绝非法来源、非字符串正文与重开依赖', async () => {
     mocks.drafts.create.mockReturnValue(52)
     const authorCreate = { chapterNumber: 3, version: 1, source: 'author', content: '', wordCount: 0 }
     expect(await received('db:draft-create', [authorCreate, PATH])).toEqual({ success: true, id: 52 })
     expect(mocks.drafts.create).toHaveBeenCalledWith(authorCreate)
 
     mocks.drafts.create.mockClear()
-    const invalid = await received('db:draft-create', [{ ...authorCreate, source: 'unknown' }, PATH])
-    expect(invalid.success).toBe(false)
+    const invalidSource = await received('db:draft-create', [{ ...authorCreate, source: 'unknown' }, PATH])
+    expect(invalidSource.success).toBe(false)
+    expect(resultFailure(invalidSource)?.code).toBe('DRAFT_SOURCE_INVALID')
+    expect(text('zh-CN', invalidSource)).toBe('草稿来源无效，未能创建草稿。')
     expect(mocks.drafts.create).not.toHaveBeenCalled()
-    expect(JSON.stringify(invalid)).not.toMatch(/DRAFT_SOURCE_INVALID/u)
+
+    const invalidContent = await received('db:draft-create', [{ ...authorCreate, content: 123 }, PATH])
+    expect(invalidContent.success).toBe(false)
+    expect(resultFailure(invalidContent)?.code).toBe('DRAFT_CONTENT_INVALID')
+    expect(text('zh-CN', invalidContent)).toBe('草稿正文格式无效，未能创建草稿。')
+    expect(mocks.drafts.create).not.toHaveBeenCalled()
+
+    const withReopenDep = await received('db:draft-create', [{
+      ...authorCreate,
+      sourceDependencies: [{ kind: 'reopen-final', draftId: 1, chapterNumber: 3, version: 1, contentHash: 'abc' }],
+    }, PATH])
+    expect(withReopenDep.success).toBe(false)
+    expect(resultFailure(withReopenDep)?.code).toBe('GENERATION_DRAFT_DEPENDENCY_INVALID')
+    expect(mocks.drafts.create).not.toHaveBeenCalled()
   })
 })

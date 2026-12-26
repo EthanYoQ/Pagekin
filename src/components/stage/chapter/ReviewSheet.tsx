@@ -161,12 +161,13 @@ function IssueCard({ item, checklist, onLocateQuote, onEdit }: {
   )
 }
 
-export default function ReviewSheet({ checklist, subtitle, reportText, onLocateQuote, onReviewAgain, reviewBusy = false, onClose }: {
+export default function ReviewSheet({ checklist, subtitle, reportText, onLocateQuote, onReviewAgain, onRetryFollowUp, reviewBusy = false, onClose }: {
   checklist: Checklist
   subtitle: string
   reportText: string
   onLocateQuote: LocateQuote | undefined
   onReviewAgain?: () => void
+  onRetryFollowUp?: () => void
   reviewBusy?: boolean
   onClose: () => void
 }) {
@@ -259,7 +260,7 @@ export default function ReviewSheet({ checklist, subtitle, reportText, onLocateQ
           actions={checklist.canRetryFollowUp && followUpState && followUpRetryable(followUpState) && (
             <>
               {followUpState === 'auth' && <Button variant="text" size="sm" onClick={() => navigate({ kind: 'settings', section: 'llm' })}>{text('去设置', 'Open Settings', '設定を開く')}</Button>}
-              <Button variant="secondary" size="sm" disabled={checklist.rechecking} onClick={() => void checklist.retryFollowUp()}>
+              <Button variant="secondary" size="sm" disabled={checklist.rechecking} onClick={() => (onRetryFollowUp ? onRetryFollowUp() : void checklist.retryFollowUp())}>
                 <RotateCcw size={13} aria-hidden />{text('重新复查', 'Retry follow-up review', 'もう一度再確認')}
               </Button>
             </>
