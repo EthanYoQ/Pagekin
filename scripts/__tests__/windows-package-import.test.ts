@@ -46,6 +46,8 @@ describe('Windows job dependency install', () => {
 
   it.each([
     ['pr-ci.yml', 'desktop-tests'],
+    ['pr-ci.yml', 'desktop-checks'],
+    ['pr-ci.yml', 'desktop-browser-tests'],
     ['windows-cloud-build-test.yml', 'package-and-qualify'],
   ])('%s / %s makes pnpm copy package files', (file, job) => {
     const workflow = readFileSync(resolve(import.meta.dirname, '../../.github/workflows', file), 'utf8')
