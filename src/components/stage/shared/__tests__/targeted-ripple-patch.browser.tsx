@@ -639,4 +639,140 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
       await Promise.resolve()
     })
   })
+
+  it('BlueprintRippleDialog：父级蓝图尚未刷新时连续两次接受同一章微调，累计修改持续生效且后续生成沿用最新哈希', async () => {
+    let initialLoaded = false
+    const pendingReloads: Array<{ snapshot: ChapterBlueprint[]; resolve: (items: ChapterBlueprint[]) => void }> = []
+    const baseInvoke = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:blueprint-get-all') {
+        if (!initialLoaded) {
+          initialLoaded = true
+          return storedBlueprints
+        }
+        const snapshotAtRequest = storedBlueprints.map(item => ({ ...item, characters: [...item.characters] }))
+        return new Promise<ChapterBlueprint[]>(resolve => {
+          pendingReloads.push({ snapshot: snapshotAtRequest, resolve })
+        })
+      }
+      if (channel === 'db:blueprint-apply-ripple-patch') {
+        const items = args[0] as BlueprintRippleApplyItem[]
+        appliedCalls.push(items)
+        const appliedChapters: number[] = []
+        const staleChapters: number[] = []
+        storedBlueprints = storedBlueprints.map(item => {
+          const matched = items.find(patchItem => patchItem.chapterNumber === item.chapterNumber)
+          if (!matched) return item
+          if (blueprintRippleHash(item) !== matched.baseBlueprintHash) {
+            staleChapters.push(item.chapterNumber)
+            return item
+          }
+          appliedChapters.push(item.chapterNumber)
+          return { ...item, ...matched.patch }
+        })
+        return { success: true, result: { appliedChapters, staleChapters } }
+      }
+      return baseInvoke(channel, ...args)
+    })
+
+    const capturedParams: BlueprintRipplePatchCommandParams[] = []
+    vi.mocked(BlueprintRipplePatchCommand).mockImplementation(function (params: BlueprintRipplePatchCommandParams) {
+      const round = capturedParams.length + 1
+      capturedParams.push(params)
+      return {
+        execute: async (): Promise<BlueprintRipplePatchResult> => {
+          const ch11 = params.allBlueprints.find(item => item.chapterNumber === 11)!
+          if (round === 1) {
+            return {
+              proposals: [{
+                chapterNumber: 11,
+                baseBlueprintHash: blueprintRippleHash(ch11),
+                reason: '第一次微调冲突',
+                before: { keyEvents: ch11.keyEvents },
+                after: { keyEvents: '第11章第一次微调冲突' },
+              }],
+              droppedChapters: 0,
+              invalidFieldsDropped: 0,
+              downstreamImpactWarning: null,
+            }
+          }
+          if (round === 2) {
+            return {
+              proposals: [{
+                chapterNumber: 11,
+                baseBlueprintHash: blueprintRippleHash(ch11),
+                reason: '第二次微调标题',
+                before: { title: ch11.title },
+                after: { title: '第11章 两次微调后标题' },
+              }],
+              droppedChapters: 0,
+              invalidFieldsDropped: 0,
+              downstreamImpactWarning: null,
+            }
+          }
+          return {
+            proposals: [{
+              chapterNumber: 11,
+              baseBlueprintHash: blueprintRippleHash(ch11),
+              reason: '第三次微调目标',
+              before: { purpose: ch11.purpose },
+              after: { purpose: '第11章第三次微调目标' },
+            }],
+            droppedChapters: 0,
+            invalidFieldsDropped: 0,
+            downstreamImpactWarning: null,
+          }
+        },
+      }
+    } as never)
+
+    await mount(<StageBlueprint projectKey={PATH} initialChapterNumber={11} />)
+    await userEvent.click(page.getByRole('button', { name: '按指令局部微调…' }))
+    const dialog = page.getByRole('dialog', { name: '按指令局部微调蓝图' })
+    await userEvent.selectOptions(dialog.getByLabelText('结束章'), '11')
+    await userEvent.fill(dialog.getByRole('textbox', { name: '微调指令' }), '连续局部微调')
+
+    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    await userEvent.click(dialog.getByRole('button', { name: '接受本章' }))
+    await expect.element(dialog.getByText('已接受，蓝图已更新。')).toBeVisible()
+    expect(appliedCalls).toHaveLength(1)
+
+    await userEvent.click(dialog.getByRole('button', { name: '返回调整' }))
+    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    const round2Ch11 = capturedParams[1]!.allBlueprints.find(item => item.chapterNumber === 11)!
+    expect(round2Ch11.keyEvents).toBe('第11章第一次微调冲突')
+    expect(round2Ch11.title).toBe('第11章 旧标题')
+
+    await userEvent.click(dialog.getByRole('button', { name: '接受本章' }))
+    await expect.element(dialog.getByText('已接受，蓝图已更新。')).toBeVisible()
+    expect(appliedCalls).toHaveLength(2)
+
+    await userEvent.click(dialog.getByRole('button', { name: '返回调整' }))
+    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    const round3Ch11 = capturedParams[2]!.allBlueprints.find(item => item.chapterNumber === 11)!
+    expect(round3Ch11.keyEvents).toBe('第11章第一次微调冲突')
+    expect(round3Ch11.title).toBe('第11章 两次微调后标题')
+    expect(blueprintRippleHash(round3Ch11)).toBe(blueprintRippleHash(storedBlueprints.find(item => item.chapterNumber === 11)!))
+
+    await act(async () => {
+      const firstReload = pendingReloads.shift()
+      firstReload?.resolve(firstReload.snapshot)
+      await Promise.resolve()
+    })
+
+    await userEvent.click(dialog.getByRole('button', { name: '返回调整' }))
+    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    const round4Ch11 = capturedParams[3]!.allBlueprints.find(item => item.chapterNumber === 11)!
+    expect(round4Ch11.keyEvents).toBe('第11章第一次微调冲突')
+    expect(round4Ch11.title).toBe('第11章 两次微调后标题')
+    expect(blueprintRippleHash(round4Ch11)).toBe(blueprintRippleHash(storedBlueprints.find(item => item.chapterNumber === 11)!))
+
+    await act(async () => {
+      while (pendingReloads.length > 0) {
+        const nextReload = pendingReloads.shift()!
+        nextReload.resolve(nextReload.snapshot)
+      }
+      await Promise.resolve()
+    })
+  })
 })

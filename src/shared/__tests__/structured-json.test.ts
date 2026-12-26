@@ -32,4 +32,14 @@ describe('parseJsonObjectEnvelope', () => {
     expect(parseJsonObjectEnvelope('[{"a":1}]')).toBeNull()
     expect(parseJsonObjectEnvelope('reasoning</think>\n[{"a":1}]')).toBeNull()
   })
+
+  it('handles unclosed fences with long whitespace runs and short backtick sequences linearly without corruption', () => {
+    expect(parseJsonObjectEnvelope(`\`\`\`json${' '.repeat(5000)}`)).toBeNull()
+    expect(parseJsonObjectEnvelope(`\`\`\`json${' '.repeat(5000)}x`)).toBeNull()
+    expect(parseJsonObjectEnvelope('````')).toBeNull()
+    expect(parseJsonObjectEnvelope('`````')).toBeNull()
+    expect(parseJsonObjectEnvelope('``````')).toBeNull()
+    expect(parseJsonObjectEnvelope('```json```')).toBeNull()
+    expect(parseJsonObjectEnvelope('```json\n{}\n```')).toEqual({})
+  })
 })

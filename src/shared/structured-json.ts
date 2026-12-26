@@ -1,7 +1,8 @@
 function unwrapCodeFence(text: string): string {
   const trimmed = text.trim()
-  const match = /^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(trimmed)
-  return match ? match[1]!.trim() : trimmed
+  const open = /^```(?:json)?/iu.exec(trimmed)
+  if (!open || trimmed.length < open[0].length + 3 || !trimmed.endsWith('```')) return trimmed
+  return trimmed.slice(open[0].length, -3).trim()
 }
 
 export function asPlainRecord(value: unknown): Record<string, unknown> | null {

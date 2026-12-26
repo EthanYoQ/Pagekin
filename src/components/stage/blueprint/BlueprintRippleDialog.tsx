@@ -47,6 +47,35 @@ interface PreviewState {
   chapterStatus: Readonly<Record<number, ChapterApplyState>>
 }
 
+interface AppliedBlueprintOverride {
+  baseHash: string
+  patch: BlueprintRipplePatchFields
+}
+
+function applyBlueprintOverrides(
+  item: ChapterBlueprint,
+  overrides: readonly AppliedBlueprintOverride[] | undefined,
+): ChapterBlueprint {
+  if (!overrides || overrides.length === 0) return item
+  let current = item
+  let currentHash = blueprintRippleHash(current)
+  let startIndex = -1
+  for (let index = overrides.length - 1; index >= 0; index -= 1) {
+    if (overrides[index]!.baseHash === currentHash) {
+      startIndex = index
+      break
+    }
+  }
+  if (startIndex < 0) return item
+  for (let index = startIndex; index < overrides.length; index += 1) {
+    const override = overrides[index]!
+    if (currentHash !== override.baseHash) break
+    current = applyRipplePatchToBlueprint(current, override.patch)
+    currentHash = blueprintRippleHash(current)
+  }
+  return current
+}
+
 function computeRippleRangeState(
   items: readonly ChapterBlueprint[],
   startChapter: number,
@@ -117,7 +146,7 @@ function BlueprintRippleDialogSession({
   const [busyMode, setBusyMode] = useState<'idle' | 'generating' | 'applying'>('idle')
   const [error, setError] = useState<string | null>(null)
   const [preview, setPreview] = useState<PreviewState | null>(null)
-  const [appliedOverrides, setAppliedOverrides] = useState<Readonly<Record<number, { baseHash: string; patch: BlueprintRipplePatchFields }>>>({})
+  const [appliedOverrides, setAppliedOverrides] = useState<Readonly<Record<number, readonly AppliedBlueprintOverride[]>>>({})
   const [freshBlueprints, setFreshBlueprints] = useState<{
     propSnapshot: readonly ChapterBlueprint[]
     items: readonly ChapterBlueprint[]
@@ -136,11 +165,7 @@ function BlueprintRippleDialogSession({
   )
 
   const effectiveBlueprints = useMemo(
-    () => baseBlueprints.map(item => {
-      const override = appliedOverrides[item.chapterNumber]
-      if (!override || blueprintRippleHash(item) !== override.baseHash) return item
-      return applyRipplePatchToBlueprint(item, override.patch)
-    }),
+    () => baseBlueprints.map(item => applyBlueprintOverrides(item, appliedOverrides[item.chapterNumber])),
     [baseBlueprints, appliedOverrides],
   )
 
@@ -322,10 +347,11 @@ function BlueprintRippleDialogSession({
           const next = { ...previous }
           for (const proposal of proposals) {
             if (appliedSet.has(proposal.chapterNumber)) {
-              next[proposal.chapterNumber] = {
-                baseHash: proposal.baseBlueprintHash,
-                patch: proposal.after,
-              }
+              const existing = previous[proposal.chapterNumber] ?? []
+              next[proposal.chapterNumber] = [
+                ...existing,
+                { baseHash: proposal.baseBlueprintHash, patch: proposal.after },
+              ]
             }
           }
           return next
