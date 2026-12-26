@@ -64,6 +64,16 @@ describe('story-secrets', () => {
     expect(() => validateStorySecrets([makeSecret({ id: 'dup' }), makeSecret({ id: ' dup ' })])).toThrow('STORY_SECRETS_INVALID')
     expect(() => validateStorySecrets([makeSecret({ revealChapter: 0 })])).toThrow('STORY_SECRETS_INVALID')
     expect(() => validateStorySecrets([makeSecret({ revealedInFinalizedChapter: -1 })])).toThrow('STORY_SECRETS_INVALID')
+    const withoutRevealChapter: Record<string, unknown> = { ...makeSecret() }
+    delete withoutRevealChapter.revealChapter
+    const withoutRevealedInFinalizedChapter: Record<string, unknown> = { ...makeSecret() }
+    delete withoutRevealedInFinalizedChapter.revealedInFinalizedChapter
+    expect(() => validateStorySecrets([withoutRevealChapter])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([{ ...makeSecret(), revealChapter: undefined }])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([{ ...makeSecret(), revealChapter: '' }])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([withoutRevealedInFinalizedChapter])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([{ ...makeSecret(), revealedInFinalizedChapter: undefined }])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([{ ...makeSecret(), revealedInFinalizedChapter: '' }])).toThrow('STORY_SECRETS_INVALID')
     expect(() => validateStorySecrets([{ ...makeSecret(), visibility: 'secret' }])).toThrow('STORY_SECRETS_INVALID')
     expect(() => validateStorySecrets([{ ...makeSecret({ visibility: 'selected' }), knownByCharacterIds: 'char-1' }])).toThrow('STORY_SECRETS_INVALID')
     expect(() => validateStorySecrets([{ ...makeSecret({ visibility: 'nobody' }), knownByCharacterIds: 'char-1' }])).toThrow('STORY_SECRETS_INVALID')

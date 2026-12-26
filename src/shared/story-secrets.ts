@@ -52,10 +52,10 @@ export function escapePromptTag(value: string, tag: string): string {
   )
 }
 
-function normalizePositiveChapter(value: unknown): number | null {
-  if (value === null || value === undefined || value === '') return null
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) return null
-  return value
+function parseOptionalPositiveChapter(value: unknown): number | null | undefined {
+  if (value === null) return null
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 1) return value
+  return undefined
 }
 
 function normalizeVisibility(value: unknown): StorySecretVisibility | null {
@@ -101,12 +101,9 @@ function normalizeStorySecret(raw: unknown): StorySecret | null {
     || !visibility) {
     return null
   }
-  const revealRaw = record.revealChapter
-  const revealedRaw = record.revealedInFinalizedChapter
-  const revealChapter = normalizePositiveChapter(revealRaw)
-  const revealedInFinalizedChapter = normalizePositiveChapter(revealedRaw)
-  if (revealRaw !== null && revealRaw !== undefined && revealRaw !== '' && revealChapter === null) return null
-  if (revealedRaw !== null && revealedRaw !== undefined && revealedRaw !== '' && revealedInFinalizedChapter === null) return null
+  const revealChapter = parseOptionalPositiveChapter(record.revealChapter)
+  const revealedInFinalizedChapter = parseOptionalPositiveChapter(record.revealedInFinalizedChapter)
+  if (revealChapter === undefined || revealedInFinalizedChapter === undefined) return null
   const knownByCharacterIds = normalizeKnownByIds(record.knownByCharacterIds, visibility)
   if (knownByCharacterIds === null) return null
   return {
