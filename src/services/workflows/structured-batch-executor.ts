@@ -57,12 +57,8 @@ const TERMINAL_FAILURE_REASONS: Readonly<Record<TerminalProviderFailureCode, Str
 
 const SPLITTABLE_PROMPT_BUDGET_ERROR_CODES: ReadonlySet<string> = new Set([
   'PROMPT_BUDGET_EXHAUSTED',
-  'PROMPT_BUDGET_EXCEEDED',
   'GENERATION_CONTEXT_LENGTH_EXCEEDED',
   'LLM_CONTEXT_LENGTH_EXCEEDED',
-  'GENERATION_PROMPT_TOO_LARGE',
-  'CONTEXT_LENGTH_EXCEEDED',
-  'MODEL_CONTEXT_LENGTH_EXCEEDED',
 ])
 
 function isSplittablePromptBudgetError(error: unknown): boolean {
