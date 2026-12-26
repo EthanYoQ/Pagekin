@@ -1877,6 +1877,15 @@ describe('定稿后的人物状态进蓝图提示词', () => {
       .execute({ step: {}, context: workflowContext(), callbacks: stepCallbacks() })).rejects.toThrow('读取失败')
     expect(createRuntime).not.toHaveBeenCalled()
   })
+
+  it('故事秘密返回损坏数据时在调用模型之前就失败，原蓝图不变', async () => {
+    const invoke = stubIpcInvoke(successfulCommitHandler()), original = invoke.getMockImplementation()!
+    invoke.mockImplementation((channel: string, ...args: unknown[]) => channel === 'db:story-secrets-get' ? Promise.resolve('bad') : original(channel, ...args))
+    const createRuntime = vi.fn()
+    await expect(new GenerateDirectoryCommand({ mode: 'full', count: 2 }, projectSnapshot, { createRuntime })
+      .execute({ step: {}, context: workflowContext(), callbacks: stepCallbacks() })).rejects.toThrow('无法读取故事秘密，原蓝图没变。')
+    expect(createRuntime).not.toHaveBeenCalled()
+  })
 })
 
 describe('GenerateDirectoryCommand：作者点了取消，批次随后失败（真实 workflow-store）', () => {

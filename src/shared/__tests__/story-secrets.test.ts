@@ -3,7 +3,6 @@ import {
   formatBlueprintStorySecretsBlock,
   formatEpistemicStorySecretsBlock,
   isStorySecretKnownByCharacter,
-  parseStorySecrets,
   partitionStorySecretsForChapter,
   validateStorySecrets,
   type StorySecret,
@@ -28,30 +27,52 @@ function makeSecret(overrides: Partial<StorySecret> = {}): StorySecret {
 }
 
 describe('story-secrets', () => {
-  it('parses valid JSON strings and arrays while dropping malformed entries and duplicate ids', () => {
-    const raw = JSON.stringify([
-      makeSecret({ id: 's1', visibility: 'selected', knownByCharacterIds: ['char-shen', 'char-shen', ''] }),
-      makeSecret({ id: 's1', title: '重复' }),
-      { id: 'bad', title: '', truth: '缺标题', visibility: 'nobody', knownByCharacterIds: [], revealChapter: null, revealedInFinalizedChapter: null },
-      makeSecret({ id: 's2', visibility: 'nobody', knownByCharacterIds: ['char-lin'], revealChapter: null }),
-    ])
-    expect(parseStorySecrets(raw)).toEqual([
-      makeSecret({ id: 's1', visibility: 'selected', knownByCharacterIds: ['char-shen'] }),
+  it('normalizes valid secrets and deduplicates trimmed knownByCharacterIds on selected visibility', () => {
+    const validated = validateStorySecrets([
+      makeSecret({
+        id: ' s1 ',
+        title: ' 沈舟是内鬼 ',
+        truth: ' 沈舟早已把北塔密钥交给黑潮会。 ',
+        visibility: 'selected',
+        knownByCharacterIds: [' char-shen ', 'char-shen', 'char-lin'],
+      }),
       makeSecret({ id: 's2', visibility: 'nobody', knownByCharacterIds: [], revealChapter: null }),
+      makeSecret({ id: 's3', visibility: 'public', knownByCharacterIds: [], revealChapter: null }),
     ])
-    expect(parseStorySecrets('not-json')).toEqual([])
+    expect(validated).toEqual([
+      makeSecret({
+        id: 's1',
+        title: '沈舟是内鬼',
+        truth: '沈舟早已把北塔密钥交给黑潮会。',
+        visibility: 'selected',
+        knownByCharacterIds: ['char-shen', 'char-lin'],
+      }),
+      makeSecret({ id: 's2', visibility: 'nobody', knownByCharacterIds: [], revealChapter: null }),
+      makeSecret({ id: 's3', visibility: 'public', knownByCharacterIds: [], revealChapter: null }),
+    ])
+    expect(validateStorySecrets([])).toEqual([])
   })
 
-  it('throws STORY_SECRETS_INVALID on invalid payload during explicit validation', () => {
+  it('throws STORY_SECRETS_INVALID on malformed or inconsistent payloads', () => {
+    expect(() => validateStorySecrets('not-json')).toThrow('STORY_SECRETS_INVALID')
     expect(() => validateStorySecrets('bad')).toThrow('STORY_SECRETS_INVALID')
-    expect(() => validateStorySecrets([makeSecret({ id: 'dup' }), makeSecret({ id: 'dup' })])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets(null)).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([null])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([makeSecret({ id: ' ' })])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([makeSecret({ title: '' })])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([makeSecret({ truth: '   ' })])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([makeSecret({ id: 'dup' }), makeSecret({ id: ' dup ' })])).toThrow('STORY_SECRETS_INVALID')
     expect(() => validateStorySecrets([makeSecret({ revealChapter: 0 })])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([makeSecret({ revealedInFinalizedChapter: -1 })])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([{ ...makeSecret(), visibility: 'secret' }])).toThrow('STORY_SECRETS_INVALID')
     expect(() => validateStorySecrets([{ ...makeSecret({ visibility: 'selected' }), knownByCharacterIds: 'char-1' }])).toThrow('STORY_SECRETS_INVALID')
     expect(() => validateStorySecrets([{ ...makeSecret({ visibility: 'nobody' }), knownByCharacterIds: 'char-1' }])).toThrow('STORY_SECRETS_INVALID')
     expect(() => validateStorySecrets([{ ...makeSecret({ visibility: 'selected' }), knownByCharacterIds: ['char-1', 42] }])).toThrow('STORY_SECRETS_INVALID')
     expect(() => validateStorySecrets([makeSecret({ visibility: 'selected', knownByCharacterIds: [''] })])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([makeSecret({ visibility: 'selected', knownByCharacterIds: ['   '] })])).toThrow('STORY_SECRETS_INVALID')
     expect(() => validateStorySecrets([makeSecret({ visibility: 'selected', knownByCharacterIds: ['c'.repeat(81)] })])).toThrow('STORY_SECRETS_INVALID')
     expect(() => validateStorySecrets([makeSecret({ visibility: 'nobody', knownByCharacterIds: ['char-1'] })])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([makeSecret({ visibility: 'public', knownByCharacterIds: ['char-1'] })])).toThrow('STORY_SECRETS_INVALID')
     expect(validateStorySecrets([makeSecret()])).toHaveLength(1)
   })
 

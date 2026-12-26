@@ -5629,6 +5629,18 @@ ${headingPrefix}第3章：潮门
     expectNoDraftPersistence(invoke)
   })
 
+  it('fails drafting cleanly when db:story-secrets-get returns a malformed payload', async () => {
+    const runtime = fakeOutcomes(outcome(`${'正文'.repeat(1000)}。`, 'stop'))
+    const { invoke, context, callbacks, command } = setup({
+      runtime,
+      storySecrets: 'bad' as never,
+    })
+
+    await expect(command.execute({ step: {}, context, callbacks })).rejects.toThrow('无法读取故事秘密，本次没有生成。')
+    expect(runtime.complete).not.toHaveBeenCalled()
+    expectNoDraftPersistence(invoke)
+  })
+
   it('strips raw authorIntent from serialized chapter-info JSON across initial, continuation, and condense prompts while preserving it in stored authorInputs', async () => {
     const runtime = fakeOutcomes(
       outcome(`${'初段剧情展开。'.repeat(70)}`, 'length', 1),

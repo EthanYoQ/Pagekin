@@ -1,6 +1,6 @@
 import { chapterTimeContinuity } from '../../../shared/chapter-time-continuity'
 import { ignoreFailure } from '../../../shared/ignore-failure'
-import { escapePromptTag, formatEpistemicStorySecretsBlock, parseStorySecrets, type StorySecret } from '../../../shared/story-secrets'
+import { escapePromptTag, formatEpistemicStorySecretsBlock, validateStorySecrets, type StorySecret } from '../../../shared/story-secrets'
 import { authorError, displayedErrorMessage, resultFailure, titledFallback } from '../../../i18n/app-errors'
 import { selectCopy } from '../../../i18n/core'
 import { authorOwned, note } from '../../../shared/failure'
@@ -796,7 +796,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       : await listRelevantNarrativeThreads(expectedProjectPath, projectSession, this.chapterInfo) ?? [], this.chapterInfo.chapterNumber, writingLanguage)
     let storySecrets: StorySecret[]
     try {
-      storySecrets = parseStorySecrets(await ipc.invokeWithProjectSession(projectSession, 'db:story-secrets-get', expectedProjectPath))
+      storySecrets = validateStorySecrets(await ipc.invokeWithProjectSession(projectSession, 'db:story-secrets-get', expectedProjectPath))
     } catch {
       throw authorError(context.interfaceLocale, {
         note: note(

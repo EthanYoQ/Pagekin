@@ -33,7 +33,7 @@ import {
 } from '../../../shared/blueprint-semantic-contract'
 import { settledBridgesOf, withSettledBridge } from '../../../shared/blueprint-bridge-fields'
 import { ignoreFailure } from '../../../shared/ignore-failure'
-import { formatBlueprintStorySecretsBlock, parseStorySecrets, type StorySecret } from '../../../shared/story-secrets'
+import { formatBlueprintStorySecretsBlock, validateStorySecrets, type StorySecret } from '../../../shared/story-secrets'
 import { requireWorkflowProjectSession, workflowUiText, workflowWritingLanguage } from '../workflow-project-session'
 import { promptChapterHeading, promptLanguageText } from '../../prompt-language'
 import { retryDirectoryCharacterSync } from '../directory-character-sync-recovery'
@@ -320,7 +320,7 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
 
     let storySecrets: StorySecret[]
     try {
-      storySecrets = parseStorySecrets(await ipc.invokeWithProjectSession(projectSession, 'db:story-secrets-get', expectedProjectPath))
+      storySecrets = validateStorySecrets(await ipc.invokeWithProjectSession(projectSession, 'db:story-secrets-get', expectedProjectPath))
     } catch {
       throw authorError(context.interfaceLocale, {
         note: note(

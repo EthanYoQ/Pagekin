@@ -66,41 +66,26 @@ function normalizeVisibility(value: unknown): StorySecretVisibility | null {
 function normalizeKnownByIds(
   value: unknown,
   visibility: StorySecretVisibility,
-  strict: boolean,
 ): string[] | null {
-  if (strict) {
-    if (!Array.isArray(value)) return null
-    if (visibility !== 'selected') {
-      return value.length === 0 ? [] : null
-    }
-    const seen = new Set<string>()
-    const result: string[] = []
-    for (const entry of value) {
-      if (typeof entry !== 'string') return null
-      const trimmed = entry.trim()
-      if (!trimmed || trimmed.length > MAX_STORY_SECRET_ID_CHARS) return null
-      if (seen.has(trimmed)) continue
-      seen.add(trimmed)
-      if (result.length >= MAX_STORY_SECRET_KNOWN_BY) return null
-      result.push(trimmed)
-    }
-    return result
+  if (!Array.isArray(value)) return null
+  if (visibility !== 'selected') {
+    return value.length === 0 ? [] : null
   }
-  if (visibility !== 'selected' || !Array.isArray(value)) return []
   const seen = new Set<string>()
   const result: string[] = []
   for (const entry of value) {
-    if (typeof entry !== 'string') continue
+    if (typeof entry !== 'string') return null
     const trimmed = entry.trim()
-    if (!trimmed || trimmed.length > MAX_STORY_SECRET_ID_CHARS || seen.has(trimmed)) continue
+    if (!trimmed || trimmed.length > MAX_STORY_SECRET_ID_CHARS) return null
+    if (seen.has(trimmed)) continue
     seen.add(trimmed)
-    if (result.length >= MAX_STORY_SECRET_KNOWN_BY) break
+    if (result.length >= MAX_STORY_SECRET_KNOWN_BY) return null
     result.push(trimmed)
   }
   return result
 }
 
-function normalizeStorySecret(raw: unknown, strict = false): StorySecret | null {
+function normalizeStorySecret(raw: unknown): StorySecret | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const record = raw as Record<string, unknown>
   if (typeof record.id !== 'string' || typeof record.title !== 'string' || typeof record.truth !== 'string') {
@@ -122,7 +107,7 @@ function normalizeStorySecret(raw: unknown, strict = false): StorySecret | null 
   const revealedInFinalizedChapter = normalizePositiveChapter(revealedRaw)
   if (revealRaw !== null && revealRaw !== undefined && revealRaw !== '' && revealChapter === null) return null
   if (revealedRaw !== null && revealedRaw !== undefined && revealedRaw !== '' && revealedInFinalizedChapter === null) return null
-  const knownByCharacterIds = normalizeKnownByIds(record.knownByCharacterIds, visibility, strict)
+  const knownByCharacterIds = normalizeKnownByIds(record.knownByCharacterIds, visibility)
   if (knownByCharacterIds === null) return null
   return {
     id,
@@ -135,30 +120,6 @@ function normalizeStorySecret(raw: unknown, strict = false): StorySecret | null 
   }
 }
 
-export function parseStorySecrets(raw: unknown): StorySecret[] {
-  let source: unknown = raw
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim()
-    if (!trimmed) return []
-    try {
-      source = JSON.parse(trimmed)
-    } catch {
-      return []
-    }
-  }
-  if (!Array.isArray(source)) return []
-  const seenIds = new Set<string>()
-  const result: StorySecret[] = []
-  for (const item of source) {
-    const normalized = normalizeStorySecret(item)
-    if (!normalized || seenIds.has(normalized.id)) continue
-    seenIds.add(normalized.id)
-    result.push(normalized)
-    if (result.length >= MAX_STORY_SECRETS) break
-  }
-  return result
-}
-
 export function validateStorySecrets(raw: unknown): StorySecret[] {
   if (!Array.isArray(raw) || raw.length > MAX_STORY_SECRETS) {
     throw new Error('STORY_SECRETS_INVALID')
@@ -166,7 +127,7 @@ export function validateStorySecrets(raw: unknown): StorySecret[] {
   const seenIds = new Set<string>()
   const result: StorySecret[] = []
   for (const item of raw) {
-    const normalized = normalizeStorySecret(item, true)
+    const normalized = normalizeStorySecret(item)
     if (!normalized || seenIds.has(normalized.id)) {
       throw new Error('STORY_SECRETS_INVALID')
     }

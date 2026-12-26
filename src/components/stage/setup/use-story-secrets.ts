@@ -3,7 +3,7 @@ import { ignoreFailure } from '../../../shared/ignore-failure'
 import { globalEventBus } from '../../../shared/event-bus'
 import { projectPathKey } from '../../../shared/project-session-context'
 import type { CharacterRosterEntry } from '../../../shared/character-roster'
-import type { StorySecret, StorySecretVisibility } from '../../../shared/story-secrets'
+import { validateStorySecrets, type StorySecret, type StorySecretVisibility } from '../../../shared/story-secrets'
 import { ipc } from '../../../services/ipc-client'
 import { currentInterfaceLocale } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
@@ -243,7 +243,9 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
         loadError: null,
       }))
     }
-    void ipc.invokeWithProjectSession(session, 'db:story-secrets-get', session.projectPath).then(
+    void ipc.invokeWithProjectSession(session, 'db:story-secrets-get', session.projectPath)
+      .then(raw => validateStorySecrets(raw))
+      .then(
       secrets => {
         if (!applies()) return
         setState(previous => {

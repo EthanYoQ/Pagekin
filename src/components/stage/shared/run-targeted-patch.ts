@@ -1,7 +1,7 @@
 import { ignoreFailure } from '../../../shared/ignore-failure'
 import { blueprintRippleSnapshotFrom, type BlueprintRippleField, type BlueprintRipplePatchResult } from '../../../shared/blueprint-ripple-patch'
 import { isTerminalNarrativeThreadStatus } from '../../../shared/narrative-thread'
-import { escapePromptTag, formatBlueprintStorySecretsBlock, parseStorySecrets, type StorySecret } from '../../../shared/story-secrets'
+import { escapePromptTag, formatBlueprintStorySecretsBlock, validateStorySecrets, type StorySecret } from '../../../shared/story-secrets'
 import { resolveWritingLanguage, writingLanguageText, type WritingLanguage } from '../../../shared/writing-language'
 import type { ProjectSessionContext } from '../../../shared/ipc-channels'
 import { freezeWritingSkillsSnapshot } from '../../../services/agent/writing-skill-bindings'
@@ -125,7 +125,7 @@ export async function runBlueprintRipplePatch(options: {
     ignoreFailure('continuity timeline unavailable for ripple patch', () =>
       ipc.invokeWithProjectSession(session, 'db:character-continuity-preflight-nodes', session.projectPath)).then(result => result ?? []),
     ipc.invokeWithProjectSession(session, 'db:story-secrets-get', session.projectPath)
-      .then((result): { ok: true; secrets: StorySecret[] } => ({ ok: true, secrets: parseStorySecrets(result) }))
+      .then((result): { ok: true; secrets: StorySecret[] } => ({ ok: true, secrets: validateStorySecrets(result) }))
       .catch((): { ok: false } => ({ ok: false })),
     ignoreFailure('narrative threads unavailable for ripple patch', () =>
       ipc.invokeWithProjectSession(session, 'db:narrative-thread-list', session.projectPath)).then(result => Array.isArray(result) ? result : []),

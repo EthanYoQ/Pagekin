@@ -21,7 +21,7 @@ import type { ProjectSessionContext } from '../../../shared/ipc-channels'
 import { globalEventBus } from '../../../shared/event-bus'
 import { routeStageModel } from '../../../shared/model-stage-routing'
 import type { NarrativeThreadView } from '../../../shared/narrative-thread'
-import { parseStorySecrets, type EpistemicCharacterRef, type StorySecret } from '../../../shared/story-secrets'
+import { validateStorySecrets, type EpistemicCharacterRef, type StorySecret } from '../../../shared/story-secrets'
 import { resolveWritingLanguage } from '../../../shared/writing-language'
 import { useLLMStore } from '../../../stores/llm-store'
 import { currentInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
@@ -108,15 +108,15 @@ export function useBlueprintAiCheck(
   const readEpistemicSources = useCallback(async (session: ProjectSessionContext, applies: () => boolean) => {
     const request = epistemicReads.current.begin()
     const [rawSecrets, loadedThreads, loadedRoster] = await Promise.all([
-      ignoreFailure('story secrets unavailable for continuity staleness check', () =>
-        ipc.invokeWithProjectSession(session, 'db:story-secrets-get', session.projectPath)),
+      ignoreFailure('story secrets unavailable for continuity staleness check', async () =>
+        validateStorySecrets(await ipc.invokeWithProjectSession(session, 'db:story-secrets-get', session.projectPath))),
       ignoreFailure('narrative threads unavailable for continuity staleness check', () =>
         ipc.invokeWithProjectSession(session, 'db:narrative-thread-list', session.projectPath)),
       ignoreFailure('character roster unavailable for continuity staleness check', () =>
         ipc.invokeWithProjectSession(session, 'db:character-roster-read', session.projectPath)),
     ])
     if (!applies() || !epistemicReads.current.isLatest(request)) return
-    setStorySecrets(rawSecrets !== undefined ? parseStorySecrets(rawSecrets) : null)
+    setStorySecrets(rawSecrets ?? null)
     setThreads(Array.isArray(loadedThreads) ? loadedThreads : null)
     setCharacters(loadedRoster && (loadedRoster.status === 'ready' || loadedRoster.status === 'empty')
       ? loadedRoster.entries
