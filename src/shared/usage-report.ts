@@ -128,6 +128,7 @@ export type UsageReport = UsageReportV1 | UsageReportV2
 
 export const USAGE_REPORT_FORMAT_VERSION = 2
 export const USAGE_REPORT_MAX_BYTES = 4096
+export const CURRENT_USAGE_REPORT_FORMAT = FORMAT_2
 export const USAGE_REPORT_FORMATS: Record<number, ReportFormat> = { 1: FORMAT_1, 2: FORMAT_2 }
 
 export interface AcceptedUsageReport {

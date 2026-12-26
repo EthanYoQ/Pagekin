@@ -186,7 +186,8 @@ describe('FinalizationService publication failure seam', () => {
     })
 
     expect(first).toMatchObject({ success: true, finalizationId: 'finalization-1' })
-    expect(replay).toMatchObject({ success: true, finalizationId: 'finalization-1' })
+    expect(first.replayed).toBeUndefined()
+    expect(replay).toMatchObject({ success: true, finalizationId: 'finalization-1', replayed: true })
     expect(publish).toHaveBeenCalledOnce()
     expect(db.prepare('SELECT COUNT(*) AS count FROM finalization_outbox').get())
       .toEqual({ count: 1 })

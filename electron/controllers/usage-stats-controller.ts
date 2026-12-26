@@ -15,7 +15,12 @@ import { updateGlobalConfig } from '../utils/config-utils'
 
 const COLLECTING_DAYS = 365
 
-const SCREEN_MARKED: readonly ScreenMarkedFeature[] = ['usedKnowledgeSearch', 'usedExport', 'inlineAiAccepted', 'inlineAiDismissed']
+const SCREEN_MARKED_EVENTS: Readonly<Record<ScreenMarkedFeature, UsageEvent>> = {
+  usedKnowledgeSearch: { kind: 'used', feature: 'usedKnowledgeSearch' },
+  usedExport: { kind: 'used', feature: 'usedExport' },
+  inlineAiAccepted: { kind: 'inline-outcome', outcome: 'accepted' },
+  inlineAiDismissed: { kind: 'inline-outcome', outcome: 'dismissed' },
+}
 const USAGE_STATS_CHANNELS = ['usage-stats:read', 'usage-stats:choose', 'usage-stats:mark-used'] as const
 const ORIGINAL_TRIGGER_STEPS = new Set(['architecture_generated', 'blueprint_generated', 'first_draft'])
 
@@ -59,10 +64,13 @@ export function registerUsageStatsController(): () => void {
   })
   const quietly = (run: () => void) => ignoreFailureSync('使用统计没有记下', run)
 
-  const sampleOpenWork = () => {
+  const readOpenWork = () => {
     const database = service.collecting() ? getProjectDb() : null
-    if (!database) return null
-    const sample = sampleWork(database)
+    return database ? ignoreFailureSync('作品现状没有读到', () => sampleWork(database)) ?? null : null
+  }
+  const sampleOpenWork = () => {
+    const sample = readOpenWork()
+    if (!sample) return null
     service.sawWork(sample.has, sample.finalizedChapters, {
       finalizedChars: sample.finalizedChars,
       workModes: sample.workModes,
@@ -78,29 +86,23 @@ export function registerUsageStatsController(): () => void {
       })
     }
   }
-  const onEvent = (event: UsageEvent) => {
-    switch (event.kind) {
-      case 'used': service.used(event.feature); break
-      case 'reached': service.reached(event.step); break
-      case 'connection-failed': service.connectionFailed(event.failure); break
-      case 'finalized-chapter': service.finalizedChapter(); break
-      case 'stage': service.reachedStage(event.stage); break
-      case 'revision-outcome': service.recordedRevisionOutcome(event.outcome); break
-      case 'inline-action': service.recordedInlineAction(event.action); break
-      case 'generation-failed': service.recordedGenerationFailure(event.failure); break
-      case 'import-outcome': service.recordedImportOutcome(event.outcome); break
-      case 'work-changed': break
-    }
-    const sample = sampleOpenWork()
-    if (sample && event.kind === 'reached' && ORIGINAL_TRIGGER_STEPS.has(event.step)) {
-      if (sample.workModes.length === 1 && sample.workModes[0] === 'original') {
-        service.reached('first_project_original')
-      }
-    }
+  const onEvents = (events: readonly UsageEvent[]) => {
+    if (events.length === 0 || !service.collecting()) return
+    const sample = readOpenWork()
+    const shouldReachOriginal = sample !== null
+      && sample.workModes.length === 1
+      && sample.workModes[0] === 'original'
+      && events.some(event => event.kind === 'reached' && ORIGINAL_TRIGGER_STEPS.has(event.step))
+    const batch = shouldReachOriginal ? [...events, { kind: 'reached', step: 'first_project_original' } as const] : events
+    service.record(batch, sample ? {
+      has: sample.has,
+      finalizedChapters: sample.finalizedChapters,
+      extra: { finalizedChars: sample.finalizedChars, workModes: sample.workModes },
+    } : undefined)
     sampleCustomization()
   }
 
-  const unobserveUsage = observeUsage(ipcMain, onEvent)
+  const unobserveUsage = observeUsage(ipcMain, onEvents)
   const onBeforeClose = () => { quietly(() => { sampleOpenWork() }) }
   const onBeforeQuit = () => { quietly(() => { sampleOpenWork() }) }
   const onWindowFocus = () => { quietly(() => { service.opened(); sampleOpenWork() }) }
@@ -121,12 +123,8 @@ export function registerUsageStatsController(): () => void {
     }
   })
   handle('usage-stats:mark-used', async (_event, feature: ScreenMarkedFeature) => {
-    if (!SCREEN_MARKED.includes(feature)) return
-    quietly(() => {
-      if (feature === 'inlineAiAccepted') service.recordedInlineOutcome('accepted')
-      else if (feature === 'inlineAiDismissed') service.recordedInlineOutcome('dismissed')
-      else onEvent({ kind: 'used', feature })
-    })
+    if (typeof feature !== 'string' || !Object.hasOwn(SCREEN_MARKED_EVENTS, feature)) return
+    quietly(() => { onEvents([SCREEN_MARKED_EVENTS[feature]]) })
   })
 
   let disposed = false

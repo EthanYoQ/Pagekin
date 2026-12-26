@@ -1,31 +1,21 @@
 import type { IpcMain } from 'electron'
-import { ignoreFailureSync } from '../../../src/shared/ignore-failure'
+import type { EditorInlineRequest } from '../../../src/shared/editor-inline-generation'
 import type { WireFailure } from '../../../src/shared/failure'
-import type { FinalizationIpcResult } from '../../../electron/services/finalization-service'
+import { ignoreFailureSync } from '../../../src/shared/ignore-failure'
 import type { AllInvokeChannels, ModelProfile } from '../../../src/shared/ipc-channels'
 import type { UsedFeature } from '../../../src/shared/usage-stats'
+import type { FinalizationIpcResult } from '../../../electron/services/finalization-service'
 import { TaskBudgetPreflightError } from '../main-generation-plan'
 import type {
   ConnectionFailure,
   GenerationFailureBucket,
-  ImportOutcomeKind,
   InlineActionBucket,
   NewcomerStep,
-  RevisionOutcomeEvent,
+  UsageEvent,
   WeeklyFurthestStage,
 } from './state'
 
-export type UsageEvent =
-  | { readonly kind: 'used'; readonly feature: UsedFeature }
-  | { readonly kind: 'reached'; readonly step: NewcomerStep }
-  | { readonly kind: 'connection-failed'; readonly failure: ConnectionFailure }
-  | { readonly kind: 'finalized-chapter' }
-  | { readonly kind: 'stage'; readonly stage: WeeklyFurthestStage }
-  | { readonly kind: 'revision-outcome'; readonly outcome: RevisionOutcomeEvent }
-  | { readonly kind: 'inline-action'; readonly action: InlineActionBucket }
-  | { readonly kind: 'generation-failed'; readonly failure: GenerationFailureBucket }
-  | { readonly kind: 'import-outcome'; readonly outcome: ImportOutcomeKind }
-  | { readonly kind: 'work-changed' }
+export type { UsageEvent }
 
 type ObservedChannels = AllInvokeChannels & { 'finalization:commit': { args: unknown[]; return: FinalizationIpcResult } }
 type Rules = {
@@ -93,7 +83,7 @@ export function connectionFailureOf({ code, note }: Pick<WireFailure, 'code' | '
   return FAILURE_BY_STATUS[status] ?? 'provider'
 }
 
-const GENERATION_FAILURE_CHANNELS: ReadonlySet<string> = new Set([
+const GENERATION_FAILURE_CHANNELS: ReadonlySet<keyof ObservedChannels> = new Set([
   'generation:begin',
   'generation:execute',
   'generation:retry-draft-short-outline',
@@ -115,13 +105,35 @@ const GENERATION_FAILURE_CHANNELS: ReadonlySet<string> = new Set([
   'legacy-roster:execute',
 ])
 
-const IGNORED_FAILURE_PATTERN = /^(?:GENERATION_CANCELLED|CANCELLED|ABORT_ERR|AbortError|GENERATION_GRAPH_STATE_CHECK_NOTHING_NEW|GENERATION_GRAPH_POSTPROCESS_PENDING)$/i
+const sharedFailureCodes = (targets: readonly ConnectionFailure[]): string[] =>
+  Object.entries(FAILURE_BY_CODE)
+    .filter(([, failure]) => targets.includes(failure))
+    .map(([code]) => code)
+
+const IGNORED_FAILURE_PATTERN = /^(?:[A-Z0-9_]+_CANCELLED|CANCELLED|ABORT_ERR|AbortError|GENERATION_GRAPH_STATE_CHECK_NOTHING_NEW|GENERATION_GRAPH_POSTPROCESS_PENDING)$/i
 const CONTEXT_OVERFLOW_PATTERN = /TASK_BUDGET_SCOPE_SPLIT_REQUIRED|TASK_BUDGET_CAPACITY_CONFLICT|TASK_BUDGET_SPLIT_REQUIRED|GENERATION_CONTEXT_LENGTH_EXCEEDED|PROMPT_BUDGET_EXHAUSTED|GENERATION_INPUT_CAPACITY_EXCEEDED|PLOT_TREE_INPUT_LIMIT|PLOT_TREE_SOURCE_LIMIT/i
 const SOURCE_CHANGED_PATTERN = /SOURCE_DRAFT_CHANGED|GENERATION_SOURCE_CHANGED|GENERATION_MODEL_CHANGED|GENERATION_IMPORT_MODEL_CHANGED|GENERATION_REVIEW_SOURCE_CHANGED|GENERATION_FINALIZED_SOURCE_NOT_CURRENT|GENERATION_PROJECT_SESSION_STALE|EDITOR_INLINE_SOURCE_CHANGED|FINALIZATION_GENERATION_SOURCE_CHANGED/i
-const NETWORK_PATTERN = /NETWORK_ERROR|CONNECTION_TIMED_OUT|CONNECTION_REFUSED|CONNECTION_HOST_NOT_FOUND|CONNECTION_INTERRUPTED|CONNECTION_CERTIFICATE_INVALID|CONNECTION_REDIRECTED|PROXY_UNREACHABLE|PROXY_LOGIN_REQUIRED|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|UND_ERR_|FETCH_FAILED|DEADLINE_EXHAUSTED/i
-const RATE_LIMIT_PATTERN = /RATE_LIMIT|QUOTA_EXCEEDED|ROOT_BUDGET_EXHAUSTED|ATTEMPT_BUDGET_EXHAUSTED|REQUESTED_TOKEN_BUDGET_EXHAUSTED/i
-const AUTH_ENDPOINT_PATTERN = /GENERATION_PROVIDER_AUTH_FAILED|MODEL_NOT_FOUND|MODEL_ENDPOINT_INVALID|MODEL_OUTPUT_LIMIT_INVALID|LLM_MODEL_CONFIG_CORRUPT|GENERATION_MODEL_REQUIRED/i
+const NETWORK_PATTERN = new RegExp(
+  [
+    ...sharedFailureCodes(['timeout', 'unreachable', 'proxy']),
+    'NETWORK_ERROR', 'ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND',
+    'UND_ERR_', 'FETCH_FAILED', 'DEADLINE_EXHAUSTED', 'ROOT_BUDGET_EXHAUSTED',
+  ].join('|'),
+  'i',
+)
+const RATE_LIMIT_PATTERN = /RATE_LIMIT|QUOTA_EXCEEDED|ATTEMPT_BUDGET_EXHAUSTED|REQUESTED_TOKEN_BUDGET_EXHAUSTED/i
+const AUTH_ENDPOINT_PATTERN = new RegExp(
+  [
+    ...sharedFailureCodes(['address_not_found']),
+    'GENERATION_PROVIDER_AUTH_FAILED', 'MODEL_NOT_FOUND', 'MODEL_OUTPUT_LIMIT_INVALID',
+    'LLM_MODEL_CONFIG_CORRUPT', 'GENERATION_MODEL_REQUIRED',
+  ].join('|'),
+  'i',
+)
 const PARSE_CONTRACT_PATTERN = /GENERATION_OUTPUT_CONTRACT_INVALID|GENERATION_SEMANTIC_TASK_INVALID|GENERATION_PROMPT_INVALID|ARTIFACT_SNAPSHOT_CONFLICT|PARSE_FAILED|INVALID_JSON|STRUCTURED_OUTPUT/i
+
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  value !== null && typeof value === 'object' ? value as Record<string, unknown> : null
 
 export function generationFailureBucketOf(
   codeOrMessage: string | null | undefined,
@@ -143,29 +155,53 @@ export function generationFailureBucketOf(
 
 function generationFailureFromError(error: unknown): GenerationFailureBucket | null {
   if (error instanceof TaskBudgetPreflightError) return 'context_overflow'
-  const record = error && typeof error === 'object' ? error as Record<string, unknown> : null
+  const record = asRecord(error)
   const name = typeof record?.name === 'string' ? record.name : ''
-  if (IGNORED_FAILURE_PATTERN.test(name)) return null
+  if (name && IGNORED_FAILURE_PATTERN.test(name)) return null
   const code = typeof record?.code === 'string' ? record.code : ''
+  if (code && IGNORED_FAILURE_PATTERN.test(code)) return null
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
-  return generationFailureBucketOf(code || message)
+  const receipt = asRecord(record?.receipt)
+  const diagnostics = asRecord(receipt?.diagnostics)
+  if (diagnostics?.endReason === 'cancelled') return null
+  const finishReason = typeof receipt?.finishReason === 'string' ? receipt.finishReason : undefined
+  const httpStatus = typeof diagnostics?.httpStatus === 'number' ? diagnostics.httpStatus : undefined
+  const receiptFailureCode = (typeof receipt?.failureCode === 'string' ? receipt.failureCode : undefined)
+    ?? (typeof diagnostics?.errorCode === 'string' ? diagnostics.errorCode : undefined)
+    ?? (typeof diagnostics?.causeCode === 'string' ? diagnostics.causeCode : undefined)
+  const specificCode = code && code !== 'PROVIDER_REQUEST_FAILED' ? code : undefined
+  return generationFailureBucketOf(specificCode ?? receiptFailureCode ?? (code || message), { httpStatus, finishReason })
 }
 
 function generationFailureFromResult(result: unknown): GenerationFailureBucket | null {
-  if (!result || typeof result !== 'object') return null
-  const record = result as Record<string, unknown>
-  const run = record.run && typeof record.run === 'object' ? record.run as Record<string, unknown> : null
-  const outcome = record.outcome && typeof record.outcome === 'object' ? record.outcome as Record<string, unknown> : null
+  const record = asRecord(result)
+  if (!record) return null
+  const run = asRecord(record.run)
+  const outcome = asRecord(record.outcome)
+  const receipt = asRecord(outcome?.receipt)
+  const diagnostics = asRecord(receipt?.diagnostics)
   const status = typeof run?.status === 'string' ? run.status : typeof record.status === 'string' ? record.status : undefined
+  const outcomeStatus = typeof outcome?.status === 'string' ? outcome.status : undefined
   const finishReason = typeof outcome?.finishReason === 'string' ? outcome.finishReason : undefined
-  if (status === 'cancelled' || finishReason === 'cancelled') return null
-  if (status !== 'failed') return null
-  const receipt = outcome?.receipt && typeof outcome.receipt === 'object' ? outcome.receipt as Record<string, unknown> : null
-  const diagnostics = receipt?.diagnostics && typeof receipt.diagnostics === 'object' ? receipt.diagnostics as Record<string, unknown> : null
+  const endReason = typeof diagnostics?.endReason === 'string' ? diagnostics.endReason : undefined
+  if (status === 'cancelled' || finishReason === 'cancelled' || endReason === 'cancelled') return null
+
+  const receiptFailureCode = typeof receipt?.failureCode === 'string' && receipt.failureCode.trim().length > 0
+    ? receipt.failureCode
+    : undefined
+  const isIncompleteFailure = outcomeStatus === 'incomplete' && (
+    Boolean(receiptFailureCode)
+    || finishReason === 'error'
+    || finishReason === 'content_filter'
+    || endReason === 'failed'
+    || finishReason === 'unknown'
+  )
+  if (status !== 'failed' && !isIncompleteFailure) return null
+
   const budgetDiagnostics = Array.isArray(run?.budgetDiagnostics) ? run.budgetDiagnostics as Record<string, unknown>[] : []
   const lastDiagnosticCode = typeof budgetDiagnostics.at(-1)?.failureCode === 'string' ? budgetDiagnostics.at(-1)!.failureCode as string : undefined
-  const ledger = run?.ledger && typeof run.ledger === 'object' ? run.ledger as Record<string, unknown> : null
-  const failureCode = (typeof receipt?.failureCode === 'string' ? receipt.failureCode : undefined)
+  const ledger = asRecord(run?.ledger)
+  const failureCode = receiptFailureCode
     ?? lastDiagnosticCode
     ?? (typeof ledger?.blockedCode === 'string' ? ledger.blockedCode : undefined)
     ?? (typeof diagnostics?.errorCode === 'string' ? diagnostics.errorCode : undefined)
@@ -174,10 +210,9 @@ function generationFailureFromResult(result: unknown): GenerationFailureBucket |
   return generationFailureBucketOf(failureCode, { httpStatus, finishReason })
 }
 
-const INLINE_ACTION_MAP: Readonly<Record<string, InlineActionBucket>> = {
+const INLINE_ACTION_MAP: Readonly<Record<EditorInlineRequest['action'], InlineActionBucket>> = {
   refine: 'polish',
   expand: 'expand',
-  condense: 'condense',
   continue: 'continue',
   dialogue: 'rewrite',
   instruct: 'rewrite',
@@ -195,12 +230,10 @@ const RULES: Rules = {
     return []
   },
   'generation:begin-batch': () => [using('usedBatchWriting')],
-  'editor-inline:begin': ([{ input }]) => {
-    const events: UsageEvent[] = [using(input.action === 'batch-instruct' ? 'usedAnnotationRewrite' : 'usedSelectionAi')]
-    const bucket = INLINE_ACTION_MAP[input.action]
-    if (bucket) events.push({ kind: 'inline-action', action: bucket })
-    return events
-  },
+  'editor-inline:begin': ([{ input }]) => [
+    using(input.action === 'batch-instruct' ? 'usedAnnotationRewrite' : 'usedSelectionAi'),
+    { kind: 'inline-action', action: INLINE_ACTION_MAP[input.action] },
+  ],
   'review-revision:prepare': ([{ operation }], prepared) =>
     operation !== 'review-chapter' ? [using('usedRevision')] : prepared.context.recheck ?? prepared.context.followUp ? [] : [using('usedReview')],
   'db:revision-merge': (_args, result) =>
@@ -288,49 +321,53 @@ const RULES: Rules = {
   'db:blueprint-upsert': (_args, result) => result.success ? [atStage('blueprint')] : [],
   'generation:commit-draft': () => [atStage('draft'), reaching('first_draft')],
   'db:draft-create': ([draft], result) => result.success && draft.source === 'write' ? [atStage('draft'), reaching('first_draft')] : [],
-  'finalization:commit': (_args, result) => result.committed ? [WORK_CHANGED, { kind: 'finalized-chapter' }, reaching('first_finalized')] : [],
+  'finalization:commit': (_args, result) => !result.committed ? []
+    : result.replayed ? [WORK_CHANGED, reaching('first_finalized')]
+    : [WORK_CHANGED, { kind: 'finalized-chapter' }, reaching('first_finalized')],
 }
 
-type UsageListener = (event: UsageEvent) => void
+type UsageListener = (events: readonly UsageEvent[]) => void
 
 const OBSERVED_HANDLE = Symbol('usage-stats-observed-handle')
-type ObservedState = { onEvent: UsageListener | null }
+type ObservedState = { onEvents: UsageListener | null }
 type ObservedHandle = IpcMain['handle'] & { [OBSERVED_HANDLE]?: ObservedState }
 
-export function observeUsage(ipc: Pick<IpcMain, 'handle'>, onEvent: UsageListener): () => void {
+export function observeUsage(ipc: Pick<IpcMain, 'handle'>, onEvents: UsageListener): () => void {
   const existing = (ipc.handle as ObservedHandle)[OBSERVED_HANDLE]
-  const state: ObservedState = existing ?? { onEvent }
+  const state: ObservedState = existing ?? { onEvents }
   if (existing) {
-    existing.onEvent = onEvent
+    existing.onEvents = onEvents
   } else {
     const register = ipc.handle.bind(ipc)
     const wrapped: ObservedHandle = (channel, listener) => {
       const rule = RULES[channel as keyof ObservedChannels] as ((args: unknown[], result: unknown) => readonly UsageEvent[]) | undefined
-      const observesGenerationFailure = GENERATION_FAILURE_CHANNELS.has(channel)
+      const observesGenerationFailure = GENERATION_FAILURE_CHANNELS.has(channel as keyof ObservedChannels)
       if (!rule && !observesGenerationFailure) return register(channel, listener)
       register(channel, async (event, ...args: unknown[]) => {
         let result: unknown
         try {
           result = await listener(event, ...args)
         } catch (error) {
-          const dispatch = state.onEvent
+          const dispatch = state.onEvents
           if (dispatch && observesGenerationFailure) {
             ignoreFailureSync(`使用统计没有记下 ${channel} 失败`, () => {
               const bucket = generationFailureFromError(error)
-              if (bucket) dispatch({ kind: 'generation-failed', failure: bucket })
+              if (bucket) dispatch([{ kind: 'generation-failed', failure: bucket }])
             })
           }
           throw error
         }
-        const dispatch = state.onEvent
+        const dispatch = state.onEvents
         if (dispatch) {
-          if (rule) ignoreFailureSync(`使用统计没有记下 ${channel}`, () => rule(args, result).forEach(dispatch))
+          const batch: UsageEvent[] = []
+          if (rule) ignoreFailureSync(`使用统计没有记下 ${channel}`, () => batch.push(...rule(args, result)))
           if (observesGenerationFailure) {
             ignoreFailureSync(`使用统计没有记下 ${channel} 结果失败`, () => {
               const bucket = generationFailureFromResult(result)
-              if (bucket) dispatch({ kind: 'generation-failed', failure: bucket })
+              if (bucket) batch.push({ kind: 'generation-failed', failure: bucket })
             })
           }
+          if (batch.length > 0) ignoreFailureSync(`使用统计没有提交 ${channel}`, () => dispatch(batch))
         }
         return result
       })
@@ -339,6 +376,6 @@ export function observeUsage(ipc: Pick<IpcMain, 'handle'>, onEvent: UsageListene
     ipc.handle = wrapped
   }
   return () => {
-    if (state.onEvent === onEvent) state.onEvent = null
+    if (state.onEvents === onEvents) state.onEvents = null
   }
 }

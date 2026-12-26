@@ -650,30 +650,32 @@ describe('FORMAT_2 迁移与新指标分桶', () => {
     const service = await enabled()
     service.sawWork(['hasArchitecture'], 40, { finalizedChars: 120_000, workModes: ['original'], writingSkillTier: 'custom_single' })
     service.sawWork(['hasImitation'], 10, { finalizedChars: 20_000, workModes: ['imitation'] })
-    service.finalizedChapter()
-    service.finalizedChapter()
-    service.finalizedChapter()
-    service.used('used_continuity_check')
-    service.used('used_foreshadowing')
-    service.used('used_blueprint_inference')
-    service.used('used_postprocess_regen')
-    service.reachedStage('draft')
-    service.reachedStage('finalized')
-    service.reachedStage('outline')
-    service.recordedRevisionOutcome('applied')
-    service.recordedRevisionOutcome('applied')
-    service.recordedRevisionOutcome('applied')
-    service.recordedRevisionOutcome('discarded')
-    service.recordedInlineOutcome('accepted')
-    service.recordedInlineOutcome('dismissed')
-    service.recordedInlineAction('expand')
-    service.recordedInlineAction('expand')
-    service.recordedInlineAction('polish')
-    service.recordedGenerationFailure('context_overflow')
-    service.recordedGenerationFailure('context_overflow')
-    service.recordedGenerationFailure('source_changed')
-    service.recordedImportOutcome('failed_or_abandoned')
-    service.recordedImportOutcome('completed')
+    service.record([
+      { kind: 'finalized-chapter' },
+      { kind: 'finalized-chapter' },
+      { kind: 'finalized-chapter' },
+      { kind: 'used', feature: 'used_continuity_check' },
+      { kind: 'used', feature: 'used_foreshadowing' },
+      { kind: 'used', feature: 'used_blueprint_inference' },
+      { kind: 'used', feature: 'used_postprocess_regen' },
+      { kind: 'stage', stage: 'draft' },
+      { kind: 'stage', stage: 'finalized' },
+      { kind: 'stage', stage: 'outline' },
+      { kind: 'revision-outcome', outcome: 'applied' },
+      { kind: 'revision-outcome', outcome: 'applied' },
+      { kind: 'revision-outcome', outcome: 'applied' },
+      { kind: 'revision-outcome', outcome: 'discarded' },
+      { kind: 'inline-outcome', outcome: 'accepted' },
+      { kind: 'inline-outcome', outcome: 'dismissed' },
+      { kind: 'inline-action', action: 'expand' },
+      { kind: 'inline-action', action: 'expand' },
+      { kind: 'inline-action', action: 'polish' },
+      { kind: 'generation-failed', failure: 'context_overflow' },
+      { kind: 'generation-failed', failure: 'context_overflow' },
+      { kind: 'generation-failed', failure: 'source_changed' },
+      { kind: 'import-outcome', outcome: 'failed_or_abandoned' },
+      { kind: 'import-outcome', outcome: 'completed' },
+    ])
 
     weekLater()
     launch()
@@ -715,6 +717,41 @@ describe('FORMAT_2 迁移与新指标分桶', () => {
       dominant_inline_action: 'none',
       dominant_generation_failure: 'none',
       import_outcome: 'none',
+    })
+  })
+
+  it('outcomeTendency 严守 70% 边界且 dominantBucket 平票按格式定义顺序决胜', async () => {
+    newcomer = false
+    const service = await enabled()
+    service.record([
+      ...Array.from({ length: 7 }, () => ({ kind: 'revision-outcome' as const, outcome: 'applied' as const })),
+      ...Array.from({ length: 3 }, () => ({ kind: 'revision-outcome' as const, outcome: 'discarded' as const })),
+      ...Array.from({ length: 6 }, () => ({ kind: 'inline-outcome' as const, outcome: 'accepted' as const })),
+      ...Array.from({ length: 4 }, () => ({ kind: 'inline-outcome' as const, outcome: 'dismissed' as const })),
+      { kind: 'inline-action', action: 'expand' },
+      { kind: 'inline-action', action: 'polish' },
+      { kind: 'generation-failed', failure: 'timeout_or_network' },
+      { kind: 'generation-failed', failure: 'context_overflow' },
+    ])
+    expect(upcoming(service).at(-1)!.fields).toMatchObject({
+      revision_outcome: 'mostly_applied',
+      inline_ai_outcome: 'mixed',
+      dominant_inline_action: 'polish',
+      dominant_generation_failure: 'context_overflow',
+    })
+
+    weekLater()
+    const nextWeek = launch()
+    await settled()
+    nextWeek.record([
+      ...Array.from({ length: 3 }, () => ({ kind: 'revision-outcome' as const, outcome: 'applied' as const })),
+      ...Array.from({ length: 7 }, () => ({ kind: 'revision-outcome' as const, outcome: 'discarded' as const })),
+      ...Array.from({ length: 3 }, () => ({ kind: 'inline-outcome' as const, outcome: 'accepted' as const })),
+      ...Array.from({ length: 7 }, () => ({ kind: 'inline-outcome' as const, outcome: 'dismissed' as const })),
+    ])
+    expect(upcoming(nextWeek).at(-1)!.fields).toMatchObject({
+      revision_outcome: 'mostly_discarded',
+      inline_ai_outcome: 'mostly_dismissed',
     })
   })
 })

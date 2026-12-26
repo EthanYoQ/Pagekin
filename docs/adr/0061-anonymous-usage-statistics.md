@@ -22,7 +22,7 @@
 ## 决定
 
 - **报告格式只有一处定义**：`src/shared/usage-report.ts`。软件、接收端和「查看内容」都用它。每个字段只能是枚举、版本号、周次或是否，放不下自由文字。要加字段先升格式版本，旧格式照收。给已有字段加选项不升版本，但旧接收端会拒收新选项，软件收到 400 就丢弃那份报告，所以先部署接收端，再发布软件。系统这一项的 `linux` 就是这样加的（2026-12-13）。
-- **主进程是唯一的记录方**：状态在全局数据目录的 `usage-stats.json`，只存「这一周用过哪些」这类标记，不存时间线。功能是否用过，从 IPC 处理器成功返回的结果推出（`electron/services/usage-stats/events.ts`）。渲染端自己会在后台调用的两处，知识库搜索和导出，由界面在作者操作成功后显式标记。
+- **主进程是唯一的记录方**：状态在全局数据目录的 `usage-stats.json`，不存时间线，只存当周功能标记与用于计算分桶/倾向/主导类别的临时周内计数（跨周清零、退出即删，不对外发送原始次数）。功能是否用过，从 IPC 处理器成功返回的结果推出（`electron/services/usage-stats/events.ts`）。渲染端仅由 4 处显式上报封闭枚举标记：知识库搜索、导出、行内 AI 采纳与行内 AI 放弃（均不传正文）。
 - **只记作者发起的操作**：批量创作里的每一章、定稿后自动入库、合并后自动复查（旧版叫复验）都不算。
 - **第一次测通也算一步**（2026-12-13，#1250）：`newcomer_step` 的 `step` 加 `model_connected`，看新用户里有多少人真的把模型连通。只认 `llm:test-connection` 对生成模型返回成功；兼作检索或重排的模型，这个通道测的不是生成，不算。和存好模型互不影响，谁先谁后都记。和第一次失败的类别是两份报告，先失败后测通就各发一份，说明里要分开写。范围和其他各步一样，只限新用户，每人一次，不带次数、服务商和模型名。
 - **没有设备编号**：每份报告带一个一次性随机号，供接收端去重。发送成功后作废。新用户的各步各用一个随机号，彼此连不起来。
@@ -34,7 +34,7 @@
 - **关闭或停止后立刻删除本机文件**，关闭时还会掐断正在发的请求。文件被占用删不掉时，回到窗口或下次启动时再删；是作者自己关闭的，界面照实提示。关了再开不再当新用户。
 - **细化首次连接失败类别并补上架构与蓝图两步，2026-12-24，#1448。** `first_connection_failure` 的 `failure` 在保留 `credential`、`timeout`、`unreachable`、`proxy`、`provider`、`other` 的同时，按 `connectionAdvice` 与 HTTP 状态码细分出 `no_balance`、`model_not_found`、`address_not_found`、`web_page`、`rate_limited`、`not_enabled`、`server_error` 七类，`connectionFailureOf` 先查错误码与说明键再回退到状态码。`newcomer_step` 的 `step` 增加 `architecture_generated` 与 `blueprint_generated`，只在从设定往后 AI 生成架构（前提、世界观、采纳生成的角色架构与生成大纲）或生成章节蓝图成功落库时记一次，作者手改、导入已有原稿反推与已定稿缺蓝图章补反推都不算。「查看详细内容」在参与前列出全部新旧选项。这次只扩充格式 1 的枚举，不升格式版本，按上文规则先部署并核验 Cloudflare Worker 接收端兼容新旧枚举，再合入客户端改动。
 - **升级至格式 2（FORMAT_2）并保留格式 1 兼容，2026-12-26，#1470。** `USAGE_REPORT_FORMAT_VERSION` 升至 `2`，`USAGE_REPORT_FORMATS` 同时保留 `{ 1: FORMAT_1, 2: FORMAT_2 }`，旧客户端发出的格式 1 报告与本地升级前队列中未发出的格式 1 报告至少继续接收 12 个月；D1 表结构（`WITHOUT ROWID`）与 `USAGE_REPORT_MAX_BYTES = 4096` 保持不变，`src/shared/usage-report.ts` 保持零外部导入，`workers/usage-stats/export-summary.mjs` 对 `format_version IN (1, 2)` 统一按 `k >= 10` 向下取整十导出。
-  - `FORMAT_2` 周报在保留全部格式 1 字段的基础上新增 14 个全封闭枚举/分桶字段：`primary_work_mode`、`weekly_finalized_chapters`、`longest_work_chars_bucket`、`writing_skill_tier`、`used_continuity_check`、`used_foreshadowing`、`used_blueprint_inference`、`used_postprocess_regen`、`weekly_furthest_stage`、`revision_outcome`、`inline_ai_outcome`、`dominant_inline_action`、`dominant_generation_failure`、`import_outcome`。其中 `writing_skill_tier` 通过读取 Skill 包清单 `files.length > 0`（`readInstalledWritingSkillBundleSnapshotSync`）区分 `custom_bundle` 与单文件自带空清单的 `custom_single`；`dominant_generation_failure` 由 `observeUsage` 的 `try / catch` 捕获预检与执行抛错并结合返回结果的 `run.status === 'failed'` 归桶（忽略 `cancelled`），不记录任何原文与错误堆栈；行内 AI 的采纳与放弃由编辑器经 `usage-stats:mark-used` 上报封闭枚举标记，不传正文。
+  - `FORMAT_2` 周报在保留全部格式 1 字段的基础上新增 14 个全封闭枚举/分桶字段：`primary_work_mode`、`weekly_finalized_chapters`、`longest_work_chars_bucket`、`writing_skill_tier`、`used_continuity_check`、`used_foreshadowing`、`used_blueprint_inference`、`used_postprocess_regen`、`weekly_furthest_stage`、`revision_outcome`、`inline_ai_outcome`、`dominant_inline_action`、`dominant_generation_failure`、`import_outcome`。其中 `longest_work_chars_bucket` 与 `longestWorkChapters` 保持同口径，仅按每章权威非导入定稿章节统计字数；`weekly_finalized_chapters` 仅计新增定稿，不计幂等重放（`replayed: true`）；`primary_work_mode` 仅在无导入记录且作品已有实质创作活动（架构、蓝图或草稿）时记为 `original`，刚创建的空项目不计入；`writing_skill_tier` 轻量校验非符号链接 `SKILL.md`（作品内目录经安全文件层）并解析 `.pagekin-bundle.json` 的 `files` 长度区分 `custom_bundle` 与 `custom_single`，缺失、空目录、损坏清单或失效绑定记为 `none`；`dominant_generation_failure` 由 `observeUsage` 捕获预检与执行抛错（含 `error.receipt`）及非取消的 `outcome.status === 'incomplete'` 失败结果（排除正常多段续写 `finishReason === 'length'` 且无 `failureCode` 的情形，忽略 `*_CANCELLED` 取消码，`ROOT_BUDGET_EXHAUSTED` 归入 `timeout_or_network`），不记录任何原文与错误堆栈；行内 AI 的采纳与放弃由编辑器经 `usage-stats:mark-used` 上报封闭枚举标记，不传正文。
   - `FORMAT_2` 的 `newcomer_step` 新增三个互斥首书模式节点：`first_project_original`、`first_project_imitation`、`first_project_manuscript`，每名新用户最多只发第一次触发的一种模式。
   - `parseUsageState` 无损迁移旧版格式 1 的 `usage-stats.json`，完整保留 `enabledMonday`、`longestWorkChapters`、`sentNewcomerReports` 与 `outbox` 中待发报告，仅对新增字段补默认初值。按既有上线顺序，先部署并核验支持格式 1 与格式 2 的 Cloudflare Worker 接收端，再合并客户端代码。
 
@@ -44,5 +44,5 @@
 
 ## 不做
 
-- 不记录使用次数、时长和先后顺序。
+- 对外报告不包含原始使用次数、时长和先后顺序（本机 `usage-stats.json` 为计算分桶、倾向与主导类别临时保存当周计数，跨周清零、退出或停止即删，不作为原始计数发出）。
 - 不提供「删除已发出的报告」：服务器上分不出是谁的。维护者 2026-12-13 决定界面和 FAQ 不写这一句，因为容易误解；FAQ 写明原始报告满 90 天后删除。

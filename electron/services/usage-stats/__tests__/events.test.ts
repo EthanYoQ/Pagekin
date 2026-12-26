@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { wireNote } from '../../../../src/i18n/app-errors'
+import { GenerationAttemptError, TerminalProviderFailureError } from '../../../../src/services/generation/generation-harness'
 import type { UsedFeature } from '../../../../src/shared/usage-stats'
 import { TaskBudgetPreflightError } from '../../main-generation-plan'
 import { connectionFailureOf, observeUsage, type UsageEvent } from '../events'
@@ -10,7 +11,7 @@ async function eventsFrom(channel: string, args: unknown[], result: unknown): Pr
   const handlers = new Map<string, Listener>()
   const events: UsageEvent[] = []
   const ipc = { handle: (name: string, listener: Listener) => { handlers.set(name, listener) } }
-  observeUsage(ipc as never, event => events.push(event))
+  observeUsage(ipc as never, batch => events.push(...batch))
   ipc.handle(channel, async () => result)
   expect(await handlers.get(channel)!({}, ...args)).toBe(result)
   return events
@@ -20,7 +21,7 @@ async function eventsFromRejection(channel: string, args: unknown[], error: unkn
   const handlers = new Map<string, Listener>()
   const events: UsageEvent[] = []
   const ipc = { handle: (name: string, listener: Listener) => { handlers.set(name, listener) } }
-  observeUsage(ipc as never, event => events.push(event))
+  observeUsage(ipc as never, batch => events.push(...batch))
   ipc.handle(channel, async () => { throw error })
   await expect(handlers.get(channel)!({}, ...args)).rejects.toBe(error)
   return events
@@ -121,6 +122,7 @@ it('新用户的每一步', async () => {
   expect(await eventsFrom('db:draft-create', [{ source: 'write' }], { success: true })).toEqual([atStage('draft'), reached('first_draft')])
   expect(await eventsFrom('db:draft-create', [{ source: 'rewrite' }], { success: true })).toEqual([])
   expect(await eventsFrom('finalization:commit', [{}], { success: false, committed: true })).toEqual([workChanged, { kind: 'finalized-chapter' }, reached('first_finalized')])
+  expect(await eventsFrom('finalization:commit', [{}], { success: true, committed: true, replayed: true })).toEqual([workChanged, reached('first_finalized')])
   expect(await eventsFrom('finalization:commit', [{}], { success: false, committed: false })).toEqual([])
 })
 
@@ -149,7 +151,21 @@ it('记数出错不改变原来的结果', async () => {
 })
 
 describe('FORMAT_2 观测与异常归桶', () => {
-  it('捕获预检抛错与来源冲突异常并归桶后原样重抛，取消异常不归桶', async () => {
+  it('单次 IPC 产出的多条事件在一次批次回调中原子送达', async () => {
+    const handlers = new Map<string, Listener>()
+    const batches: Array<readonly UsageEvent[]> = []
+    const ipc = { handle: (name: string, listener: Listener) => { handlers.set(name, listener) } }
+    observeUsage(ipc as never, batch => batches.push(batch))
+    ipc.handle('finalization:commit', async () => ({ success: true, committed: true }))
+    await handlers.get('finalization:commit')!({}, {})
+    expect(batches).toEqual([[
+      { kind: 'work-changed' },
+      { kind: 'finalized-chapter' },
+      { kind: 'reached', step: 'first_finalized' },
+    ]])
+  })
+
+  it('捕获预检抛错、receipt 上下文与来源冲突异常并归桶后原样重抛，取消异常不归桶', async () => {
     expect(await eventsFromRejection('generation:execute', [{}], new Error('GENERATION_CONTEXT_LENGTH_EXCEEDED')))
       .toEqual([{ kind: 'generation-failed', failure: 'context_overflow' }])
     expect(await eventsFromRejection('generation:execute', [{}], new TaskBudgetPreflightError({ selectedQuantity: 2 } as never)))
@@ -158,22 +174,67 @@ describe('FORMAT_2 观测与异常归桶', () => {
       .toEqual([{ kind: 'generation-failed', failure: 'source_changed' }])
     expect(await eventsFromRejection('generation:execute', [{}], new Error('GENERATION_PROVIDER_AUTH_FAILED')))
       .toEqual([{ kind: 'generation-failed', failure: 'auth_or_endpoint' }])
+    expect(await eventsFromRejection('generation:execute', [{}], new Error('ROOT_BUDGET_EXHAUSTED')))
+      .toEqual([{ kind: 'generation-failed', failure: 'timeout_or_network' }])
+    expect(await eventsFromRejection('generation:execute', [{}], new GenerationAttemptError(
+      'PROVIDER_REQUEST_FAILED',
+      'failed',
+      { purpose: 'draft', finishReason: 'error', diagnostics: { httpStatus: 429 } } as never,
+    ))).toEqual([{ kind: 'generation-failed', failure: 'rate_limit_or_quota' }])
+    expect(await eventsFromRejection('generation:execute', [{}], new GenerationAttemptError(
+      'PROVIDER_REQUEST_FAILED',
+      'failed',
+      { purpose: 'draft', finishReason: 'length', diagnostics: {} } as never,
+    ))).toEqual([{ kind: 'generation-failed', failure: 'context_overflow' }])
+    expect(await eventsFromRejection('generation:execute', [{}], new TerminalProviderFailureError(
+      'GENERATION_PROVIDER_AUTH_FAILED',
+      { purpose: 'draft', failureCode: 'GENERATION_PROVIDER_AUTH_FAILED', finishReason: 'error', diagnostics: { httpStatus: 401 } } as never,
+    ))).toEqual([{ kind: 'generation-failed', failure: 'auth_or_endpoint' }])
     expect(await eventsFromRejection('generation:execute', [{}], new Error('GENERATION_CANCELLED')))
+      .toEqual([])
+    expect(await eventsFromRejection('import-generation:execute', [{}], new Error('GENERATION_ACTION_CANCELLED')))
+      .toEqual([])
+    expect(await eventsFromRejection('legacy-roster:execute', [{}], new Error('LEGACY_ROSTER_GENERATION_CANCELLED')))
       .toEqual([])
     expect(await eventsFromRejection('graph-generation:begin', [{ input: { kind: 'state-check', finalizationId: 'f1' } }], new Error('GENERATION_GRAPH_STATE_CHECK_NOTHING_NEW')))
       .toEqual([])
   })
 
-  it('从返回结果中识别 run.status === failed 并忽略 cancelled', async () => {
+  it('从返回结果中识别 incomplete 执行失败，排除正常多段续写 length 与 cancelled', async () => {
     expect(await eventsFrom('generation:execute', [{}], {
-      run: { status: 'failed', budgetDiagnostics: [{ failureCode: 'NETWORK_ERROR' }] },
-      outcome: { status: 'incomplete', finishReason: 'error', receipt: { failureCode: 'NETWORK_ERROR' } },
+      run: { status: 'running', budgetDiagnostics: [{ failureCode: 'NETWORK_ERROR' }] },
+      outcome: { status: 'incomplete', finishReason: 'error', receipt: { failureCode: 'NETWORK_ERROR', diagnostics: { endReason: 'failed' } } },
     })).toEqual([{ kind: 'generation-failed', failure: 'timeout_or_network' }])
 
     expect(await eventsFrom('generation:execute', [{}], {
-      run: { status: 'failed' },
+      run: { status: 'running' },
       outcome: { status: 'incomplete', finishReason: 'error', receipt: { failureCode: 'ROOT_BUDGET_EXHAUSTED' } },
+    })).toEqual([{ kind: 'generation-failed', failure: 'timeout_or_network' }])
+
+    expect(await eventsFrom('generation:execute', [{}], {
+      run: { status: 'running' },
+      outcome: { status: 'incomplete', finishReason: 'error', receipt: { diagnostics: { httpStatus: 429, endReason: 'failed' } } },
     })).toEqual([{ kind: 'generation-failed', failure: 'rate_limit_or_quota' }])
+
+    expect(await eventsFrom('generation:execute', [{}], {
+      run: { status: 'running' },
+      outcome: { status: 'incomplete', finishReason: 'content_filter', receipt: {} },
+    })).toEqual([{ kind: 'generation-failed', failure: 'other' }])
+
+    expect(await eventsFrom('generation:execute', [{}], {
+      run: { status: 'running' },
+      outcome: { status: 'incomplete', finishReason: 'unknown', receipt: {} },
+    })).toEqual([{ kind: 'generation-failed', failure: 'other' }])
+
+    expect(await eventsFrom('generation:execute', [{}], {
+      run: { status: 'running' },
+      outcome: { status: 'incomplete', finishReason: 'length', receipt: {} },
+    })).toEqual([])
+
+    expect(await eventsFrom('generation:execute', [{}], {
+      run: { status: 'running' },
+      outcome: { status: 'incomplete', finishReason: 'error', receipt: { diagnostics: { endReason: 'cancelled' } } },
+    })).toEqual([])
 
     expect(await eventsFrom('generation:execute', [{}], {
       run: { status: 'cancelled' },

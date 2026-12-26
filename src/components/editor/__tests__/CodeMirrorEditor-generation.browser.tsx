@@ -1345,4 +1345,35 @@ describe('章内选区生成带本章材料', () => {
     const marked = invoke.mock.calls.filter(([channel]) => channel === 'usage-stats:mark-used').map(([, ...rest]) => rest)
     expect(marked).toEqual([['inlineAiDismissed'], ['inlineAiAccepted']])
   })
+
+  it('#1470：批注审阅取消与提交上报对应封闭枚举，出错取消不上报放弃', async () => {
+    deferStream = true
+    const onCommitAnnotations = vi.fn(async () => {})
+    await act(async () => root.render(<CodeMirrorEditor content="林岚走进北塔" mode="prose" onCommitAnnotations={onCommitAnnotations} />))
+    await selectLine('林岚走进北塔')
+    await act(async () => page.getByRole('button', { name: '添加批注' }).click())
+    await act(async () => page.getByRole('textbox', { name: '批注意见' }).fill('改成第一人称'))
+    await act(async () => page.getByRole('button', { name: '添加批注' }).click())
+    await act(async () => page.getByRole('button', { name: '统一修改（1）' }).click())
+    await act(async () => listeners.get('llm:stream-done')?.({ requestId: pendingRequestId!, fullText: '我走进北塔', finishReason: 'stop' } as never))
+    await act(async () => page.getByRole('button', { name: '取消' }).click())
+
+    await act(async () => page.getByRole('button', { name: '统一修改（1）' }).click())
+    await act(async () => listeners.get('llm:stream-done')?.({ requestId: pendingRequestId!, fullText: '我步入北塔', finishReason: 'stop' } as never))
+    await act(async () => page.getByRole('button', { name: '接受全部' }).click())
+    await expect.poll(() => onCommitAnnotations.mock.calls.length).toBe(1)
+
+    const answer = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'editor-inline:execute') throw new Error("Error invoking remote method 'editor-inline:execute': Error: NETWORK_ERROR")
+      return answer(channel, ...args)
+    })
+    await selectLine('林岚走进北塔')
+    await act(async () => page.getByRole('button', { name: '润色' }).click())
+    await expect.element(page.getByRole('alert')).toBeVisible()
+    await act(async () => page.getByRole('button', { name: '取消' }).click())
+
+    const marked = invoke.mock.calls.filter(([channel]) => channel === 'usage-stats:mark-used').map(([, ...rest]) => rest)
+    expect(marked).toEqual([['inlineAiDismissed'], ['inlineAiAccepted']])
+  })
 })
