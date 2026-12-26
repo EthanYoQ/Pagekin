@@ -431,3 +431,55 @@ export function readInstalledSkillFile(root: string, relativePath: string): Buff
   }
   return fs.readFileSync(cursor)
 }
+
+export function copyUnmanagedSkillEntriesToStagingSync(options: {
+  existingDirectory: string
+  stagingDirectory: string
+  managedPaths: Iterable<string>
+}): void {
+  const reserved = ['SKILL.md', WRITING_SKILL_BUNDLE_MANIFEST, ...options.managedPaths]
+  const collisionSet = createWritingSkillPathCollisionSet(reserved)
+  const managedFileKeys = new Set(reserved.map(canonicalWritingSkillPathKey))
+  const skillKey = canonicalWritingSkillPathKey('SKILL.md')
+  const manifestKey = canonicalWritingSkillPathKey(WRITING_SKILL_BUNDLE_MANIFEST)
+  let visited = 0
+
+  const walk = (currentDirectory: string, prefix: string, depth: number): boolean => {
+    const entries = fs.readdirSync(currentDirectory, { withFileTypes: true })
+    if (entries.length === 0) return prefix !== ''
+    let hasUnmanaged = false
+    for (const entry of entries) {
+      const sourcePath = path.join(currentDirectory, entry.name)
+      const relative = prefix ? `${prefix}/${entry.name}` : entry.name
+      const relativeKey = canonicalWritingSkillPathKey(relative)
+      const info = fs.lstatSync(sourcePath)
+      if (info.isSymbolicLink()) throw new WritingSkillPackageError('SYMLINK')
+      if (depth === 1 && info.isFile() && (relativeKey === skillKey || relativeKey === manifestKey)) {
+        continue
+      }
+      if (++visited > MAX_FOLDER_ENTRIES) throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
+      if (info.isDirectory()) {
+        if (depth >= MAX_FOLDER_DEPTH) throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
+        if (!collisionSet.tryAddDirectory(relative)) throw new WritingSkillPackageError('SOURCE_INVALID')
+        if (walk(sourcePath, relative, depth + 1)) {
+          fs.mkdirSync(path.join(options.stagingDirectory, ...relative.split('/')), { recursive: true })
+          hasUnmanaged = true
+        }
+        continue
+      }
+      if (info.isFile()) {
+        if (managedFileKeys.has(relativeKey)) continue
+        if (!collisionSet.tryAddFile(relative)) throw new WritingSkillPackageError('SOURCE_INVALID')
+        const destPath = path.join(options.stagingDirectory, ...relative.split('/'))
+        fs.mkdirSync(path.dirname(destPath), { recursive: true })
+        fs.copyFileSync(sourcePath, destPath, fs.constants.COPYFILE_EXCL)
+        hasUnmanaged = true
+        continue
+      }
+      throw new WritingSkillPackageError('SOURCE_INVALID')
+    }
+    return hasUnmanaged
+  }
+
+  walk(options.existingDirectory, '', 1)
+}

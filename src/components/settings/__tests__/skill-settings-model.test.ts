@@ -12,6 +12,7 @@ vi.mock('../../../stores/project-store', () => ({
 import { parseSkillMd, type LoadedSkill } from '../../../services/agent/skill-registry'
 import {
   buildForkedSkillMarkdown,
+  buildSaveCustomSkillRequest,
   evaluateEditorDraft,
   suggestForkSkillName,
 } from '../skill-settings-model'
@@ -206,5 +207,53 @@ describe('skill-settings-model fork, block scalar, and editor draft rules', () =
     expect(mismatchedBookDraft.canSave).toBe(true)
     expect(mismatchedBookDraft.languageMismatch).toBe(true)
     expect(mismatchedBookDraft.reasons).toContain('language-mismatch')
+  })
+
+  it('includes expectedMarkdown from initialMarkdown only for in-place edit requests (C5)', () => {
+    const original = '---\nname: voice-guide\n---\nOriginal rules.'
+    const edited = '---\nname: voice-guide\n---\nEdited rules.'
+    const skill = parseSkillMd(
+      original,
+      'voice-guide',
+      'user',
+      'managed://skills/voice-guide',
+      'managed://skills/voice-guide/SKILL.md',
+      undefined,
+      { status: 'intact', files: [] },
+    )
+
+    const editRequest = buildSaveCustomSkillRequest(
+      {
+        kind: 'edit',
+        skill,
+        scope: 'user',
+        initialMarkdown: original,
+        markdown: edited,
+        bundledFiles: [],
+      },
+      'user',
+      null,
+    )
+    expect(editRequest).toEqual({
+      scope: 'user',
+      overwrite: true,
+      directoryName: 'voice-guide',
+      markdown: edited,
+      expectedMarkdown: original,
+    })
+
+    const createRequest = buildSaveCustomSkillRequest(
+      {
+        kind: 'create',
+        scope: 'user',
+        targetProjectSession: null,
+        initialMarkdown: original,
+        markdown: edited,
+        bundledFiles: [],
+      },
+      'user',
+      null,
+    )
+    expect(createRequest).not.toHaveProperty('expectedMarkdown')
   })
 })

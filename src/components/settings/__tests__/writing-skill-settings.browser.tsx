@@ -658,6 +658,7 @@ describe('writing skill settings', () => {
         scope: 'user',
         overwrite: true,
         directoryName: 'bundled-voice',
+        expectedMarkdown: '---\nname: bundled-voice\ndescription: Voice bundle\n---\nFollow references/voice.md.',
         markdown: expect.stringContaining('Follow references/voice.md closely.'),
       }),
     ))
@@ -1045,5 +1046,52 @@ describe('writing skill settings', () => {
 
     await vi.waitFor(() => expect(secondEditor.query()).toBeNull())
     await expect.element(page.getByRole('alert', { name: 'Chapter drafting invalid binding' })).toBeVisible()
+  })
+
+  it('passes expectedMarkdown on in-place edits and keeps the editor open with an error when the skill changed on disk (C5)', async () => {
+    await act(async () => root?.unmount())
+    const initialContent = '---\nname: external-race\ndescription: Guarded\n---\nOriginal text.'
+    invoke.mockClear()
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'skills:list-user') {
+        return [{
+          name: 'external-race',
+          baseDir: 'managed://skills/external-race',
+          filePath: 'managed://skills/external-race/SKILL.md',
+          content: initialContent,
+          bundle: { status: 'intact', files: [] },
+        }]
+      }
+      if (channel === 'skills:save-custom') {
+        return {
+          success: false,
+          failure: { code: 'WRITING_SKILL_REJECTED', note: { key: 'error.writingSkillChangedExternally' } },
+        }
+      }
+      return ipcResult(channel)
+    })
+
+    root = createRoot(container!)
+    await act(async () => root?.render(<SkillSettings />))
+    await vi.waitFor(() => expect(container?.querySelector('button[aria-label="Edit external-race"]')).not.toBeNull())
+
+    await act(async () => page.getByRole('button', { name: 'Edit external-race', exact: true }).click())
+    const editor = page.getByRole('dialog')
+    await act(async () => {
+      await editor.getByLabelText('SKILL.md content').fill('---\nname: external-race\ndescription: Guarded\n---\nStale local edit.')
+      await editor.getByRole('button', { name: 'Save skill' }).click()
+    })
+
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith(
+      'skills:save-custom',
+      expect.objectContaining({
+        scope: 'user',
+        overwrite: true,
+        directoryName: 'external-race',
+        expectedMarkdown: initialContent,
+      }),
+    ))
+    await expect.element(editor).toBeVisible()
+    await expect.element(editor.getByText('This skill was modified or deleted on disk. Reload and try again.')).toBeVisible()
   })
 })

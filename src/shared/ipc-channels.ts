@@ -834,6 +834,7 @@ export type CustomWritingSkillSaveMode =
       overwrite: true
       directoryName: string
       deduplicateDirectoryName?: false
+      expectedMarkdown?: string
     }
   | {
       overwrite?: false

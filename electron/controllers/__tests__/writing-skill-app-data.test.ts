@@ -1138,6 +1138,179 @@ Keep concrete action.`)))
     expect(collidedList.map(entry => entry.name)).toEqual(['Scene-Voice'])
   })
 
+  it('preserves unmanaged files and empty subdirectories during in-place edits while dropping unreferenced managed bundle files and rejecting inner symlinks (C4)', async () => {
+    const { writingSkillBundleManifest } = await import('../../services/writing-skill-package')
+    const managedDir = path.join(velaHome, 'skills', 'managed-keep')
+    fs.mkdirSync(path.join(managedDir, 'references'), { recursive: true })
+    fs.mkdirSync(path.join(managedDir, 'dropped-only'), { recursive: true })
+    fs.mkdirSync(path.join(managedDir, 'examples'), { recursive: true })
+    fs.mkdirSync(path.join(managedDir, 'empty-notes'), { recursive: true })
+    const initialManaged = '---\nname: managed-keep\n---\nFollow references/voice.md and dropped-only/old.md.'
+    const initialBundled = [
+      { path: 'references/voice.md', content: 'Keep dialogue crisp.' },
+      { path: 'dropped-only/old.md', content: 'Old dropped reference.' },
+    ]
+    fs.writeFileSync(path.join(managedDir, 'SKILL.md'), initialManaged, 'utf8')
+    fs.writeFileSync(path.join(managedDir, 'references', 'voice.md'), initialBundled[0].content, 'utf8')
+    fs.writeFileSync(path.join(managedDir, 'dropped-only', 'old.md'), initialBundled[1].content, 'utf8')
+    fs.writeFileSync(path.join(managedDir, '.pagekin-bundle.json'), writingSkillBundleManifest(initialBundled), 'utf8')
+    fs.writeFileSync(path.join(managedDir, 'README.md'), '# Skill README\nKeep me.', 'utf8')
+    fs.writeFileSync(path.join(managedDir, 'examples', 'script.py'), 'print("hello")\n', 'utf8')
+
+    await expect(handler('skills:save-custom')({}, {
+      scope: 'user',
+      directoryName: 'managed-keep',
+      overwrite: true,
+      expectedMarkdown: initialManaged,
+      markdown: '---\nname: managed-keep\n---\nFollow references/voice.md only.',
+    })).resolves.toMatchObject({ success: true })
+
+    expect(fs.readFileSync(path.join(managedDir, 'README.md'), 'utf8')).toBe('# Skill README\nKeep me.')
+    expect(fs.readFileSync(path.join(managedDir, 'examples', 'script.py'), 'utf8')).toBe('print("hello")\n')
+    expect(fs.existsSync(path.join(managedDir, 'empty-notes'))).toBe(true)
+    expect(fs.readFileSync(path.join(managedDir, 'references', 'voice.md'), 'utf8')).toBe('Keep dialogue crisp.')
+    expect(fs.existsSync(path.join(managedDir, 'dropped-only', 'old.md'))).toBe(false)
+    expect(fs.existsSync(path.join(managedDir, 'dropped-only'))).toBe(false)
+
+    const legacyDir = path.join(velaHome, 'skills', 'legacy-manual')
+    fs.mkdirSync(path.join(legacyDir, 'references'), { recursive: true })
+    fs.mkdirSync(path.join(legacyDir, 'examples'), { recursive: true })
+    const legacyV1 = '---\nname: legacy-manual\n---\nKeep scenes vivid.'
+    fs.writeFileSync(path.join(legacyDir, 'SKILL.md'), legacyV1, 'utf8')
+    fs.writeFileSync(path.join(legacyDir, 'README.md'), 'Manual README', 'utf8')
+    fs.writeFileSync(path.join(legacyDir, 'examples', 'script.py'), 'x = 1\n', 'utf8')
+    fs.writeFileSync(path.join(legacyDir, 'references', 'guide.md'), 'Legacy guide text.', 'utf8')
+
+    const legacyV2 = '---\nname: legacy-manual\n---\nKeep scenes vivid and tight.'
+    await expect(handler('skills:save-custom')({}, {
+      scope: 'user',
+      directoryName: 'legacy-manual',
+      overwrite: true,
+      expectedMarkdown: legacyV1,
+      markdown: legacyV2,
+    })).resolves.toMatchObject({ success: true })
+
+    expect(fs.existsSync(path.join(legacyDir, '.pagekin-bundle.json'))).toBe(false)
+    expect(fs.readFileSync(path.join(legacyDir, 'README.md'), 'utf8')).toBe('Manual README')
+    expect(fs.readFileSync(path.join(legacyDir, 'examples', 'script.py'), 'utf8')).toBe('x = 1\n')
+    expect(fs.readFileSync(path.join(legacyDir, 'references', 'guide.md'), 'utf8')).toBe('Legacy guide text.')
+
+    await expect(handler('skills:save-custom')({}, {
+      scope: 'user',
+      directoryName: 'legacy-manual',
+      overwrite: true,
+      expectedMarkdown: legacyV2,
+      markdown: '---\nname: legacy-manual\n---\nNow cite references/guide.md.',
+    })).resolves.toMatchObject({ success: true })
+
+    expect(fs.existsSync(path.join(legacyDir, '.pagekin-bundle.json'))).toBe(true)
+    expect(fs.readFileSync(path.join(legacyDir, 'references', 'guide.md'), 'utf8')).toBe('Legacy guide text.')
+    expect(fs.readFileSync(path.join(legacyDir, 'README.md'), 'utf8')).toBe('Manual README')
+    expect(fs.readFileSync(path.join(legacyDir, 'examples', 'script.py'), 'utf8')).toBe('x = 1\n')
+
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-novel-c4-symlink-'))
+    try {
+      fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'outside', 'utf8')
+      fs.symlinkSync(outsideDir, path.join(managedDir, 'linked-extra'), process.platform === 'win32' ? 'junction' : 'dir')
+
+      await expect(handler('skills:save-custom')({}, {
+        scope: 'user',
+        directoryName: 'managed-keep',
+        overwrite: true,
+        markdown: '---\nname: managed-keep\n---\nShould fail closed on inner symlink.',
+      })).resolves.toMatchObject({
+        success: false,
+        error: expect.stringMatching(/symbolic link/iu),
+      })
+      expect(fs.readFileSync(path.join(managedDir, 'SKILL.md'), 'utf8')).toContain('Follow references/voice.md only.')
+      expect(fs.readFileSync(path.join(managedDir, 'README.md'), 'utf8')).toBe('# Skill README\nKeep me.')
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects stale expectedMarkdown edits and overwrite on externally deleted skill directories (C5)', async () => {
+    const initialMarkdown = '---\nname: concurrency-guard\n---\nVersion one.'
+    await expect(handler('skills:save-custom')({}, {
+      scope: 'user',
+      directoryName: 'concurrency-guard',
+      markdown: initialMarkdown,
+    })).resolves.toMatchObject({ success: true })
+
+    const skillDir = path.join(velaHome, 'skills', 'concurrency-guard')
+    const externalEdit = '---\nname: concurrency-guard\n---\nModified externally.'
+    fs.writeFileSync(path.join(skillDir, 'SKILL.md'), externalEdit, 'utf8')
+
+    await expect(handler('skills:save-custom')({}, {
+      scope: 'user',
+      directoryName: 'concurrency-guard',
+      overwrite: true,
+      expectedMarkdown: initialMarkdown,
+      markdown: '---\nname: concurrency-guard\n---\nStale editor overwrite.',
+    })).resolves.toMatchObject({
+      success: false,
+      error: 'This skill was modified or deleted on disk. Reload and try again.',
+    })
+    expect(fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8')).toBe(externalEdit)
+
+    await expect(handler('skills:save-custom')({}, {
+      scope: 'user',
+      directoryName: 'concurrency-guard',
+      overwrite: true,
+      expectedMarkdown: 'bad\0markdown',
+      markdown: '---\nname: concurrency-guard\n---\nInvalid expected.',
+    })).resolves.toMatchObject({ success: false })
+
+    const racingExternalEdit = '---\nname: concurrency-guard\n---\nChanged during staging.'
+    const realWriteFile = fs.writeFileSync
+    const writeSpy = vi.spyOn(fs, 'writeFileSync').mockImplementation((...args: Parameters<typeof fs.writeFileSync>) => {
+      const result = realWriteFile(...args)
+      if (String(args[0]).includes('.staging-') && String(args[0]).endsWith('SKILL.md')) {
+        realWriteFile(path.join(skillDir, 'SKILL.md'), racingExternalEdit, 'utf8')
+      }
+      return result
+    })
+    try {
+      await expect(handler('skills:save-custom')({}, {
+        scope: 'user',
+        directoryName: 'concurrency-guard',
+        overwrite: true,
+        expectedMarkdown: externalEdit,
+        markdown: '---\nname: concurrency-guard\n---\nLost race edit.',
+      })).resolves.toMatchObject({
+        success: false,
+        error: 'This skill was modified or deleted on disk. Reload and try again.',
+      })
+    } finally {
+      writeSpy.mockRestore()
+    }
+    expect(fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8')).toBe(racingExternalEdit)
+
+    fs.rmSync(skillDir, { recursive: true, force: true })
+    await expect(handler('skills:save-custom')({}, {
+      scope: 'user',
+      directoryName: 'concurrency-guard',
+      overwrite: true,
+      expectedMarkdown: racingExternalEdit,
+      markdown: '---\nname: concurrency-guard\n---\nMust not resurrect deleted dir.',
+    })).resolves.toMatchObject({
+      success: false,
+      error: 'This skill was modified or deleted on disk. Reload and try again.',
+    })
+    expect(fs.existsSync(skillDir)).toBe(false)
+
+    await expect(handler('skills:save-custom')({}, {
+      scope: 'user',
+      directoryName: 'never-existed',
+      overwrite: true,
+      markdown: '---\nname: never-existed\n---\nMust not create missing dir on overwrite.',
+    })).resolves.toMatchObject({
+      success: false,
+      error: 'This skill was modified or deleted on disk. Reload and try again.',
+    })
+    expect(fs.existsSync(path.join(velaHome, 'skills', 'never-existed'))).toBe(false)
+  })
+
   it('keeps writingSkill error catalog keys unified without inline shadowing in app-errors', async () => {
     const { messages } = await import('../../../src/i18n/core')
     expect(messages['zh-CN']['error.writingSkillLocalSourceInvalid']).toBe('所选的本机 Skill 文件或文件夹不可用。')

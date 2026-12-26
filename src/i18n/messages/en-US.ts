@@ -278,6 +278,7 @@ export const enUS = {
   'error.writingSkillInspectGithubFirst': 'Inspect this Skill first, then install it.',
   'error.writingSkillInspectLocalFirst': 'Inspect this local Writing Skill before confirming installation',
   'error.writingSkillChangedAfterInspection': 'The Writing Skill changed after inspection; inspect it again',
+  'error.writingSkillChangedExternally': 'This skill was modified or deleted on disk. Reload and try again.',
   'error.writingSkillUrlPasteSkill': 'Paste the Skill’s GitHub URL.',
   'error.writingSkillUrlNotUrl': 'This URL is not valid. Paste the Skill’s GitHub URL.',
   'error.writingSkillUrlHttpsOnly': 'Only public GitHub URLs that start with https:// are supported.',

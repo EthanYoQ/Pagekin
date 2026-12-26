@@ -44,11 +44,13 @@ import { assertRequiredExpectedProjectPath } from '../utils/project-context'
 import { assertGlobalDataReady } from './app-data-locator'
 import { projectAccess } from './project-access'
 import {
+  copyUnmanagedSkillEntriesToStagingSync,
   loadLocalWritingSkill,
   MAX_FOLDER_DEPTH,
   MAX_FOLDER_ENTRIES,
   readInstalledSkillFile,
   readInstalledWritingSkillBundle,
+  skillDirectoryFileReader,
   WRITING_SKILL_BUNDLE_MANIFEST,
   writingSkillBundleManifest,
   WritingSkillPackageError,
@@ -393,59 +395,53 @@ function loadLocalSkillOrThrow(source: WritingSkillSource) {
   return loaded
 }
 
-function writeWritingSkillAtomically(params: {
-  scope: CustomWritingSkillScope
-  canonicalRoot: string
-  directoryName: string
-  inspection: Pick<WritingSkillInspection, 'metadata' | 'compatible' | 'reasons' | 'utf8Bytes'>
-  raw: string
-  bundledFiles: readonly WritingSkillBundledFile[]
-  overwrite: boolean
-}): InstalledWritingSkill {
-  const { scope, canonicalRoot, directoryName, inspection, raw, bundledFiles, overwrite } = params
-  if (!inspection.compatible) {
-    throw new SkillRejected(wireNote('error.writingSkillNotSelfContained', { reasons: authorOwned(inspection.reasons.join(', ')) }))
+function assertExistingSkillMatchesExpected(
+  canonicalExisting: string,
+  expectedMarkdown: string | undefined,
+): void {
+  const existingSkillFile = path.join(canonicalExisting, 'SKILL.md')
+  const fileInfo = tryLstatSync(existingSkillFile)
+  if (!fileInfo) {
+    throw new SkillRejected(wireNote('error.writingSkillChangedExternally'))
   }
-  const requestedDirectory = skillDirectoryUnderRoot(canonicalRoot, directoryName)
+  if (fileInfo.isSymbolicLink() || !fileInfo.isFile()) {
+    throw new Error(text('拒绝覆盖链接或非文件 SKILL.md', 'Refusing to overwrite a linked or non-file SKILL.md', 'SKILL.mdがリンクか通常のファイル以外のため、上書きできません。'))
+  }
+  if (expectedMarkdown !== undefined) {
+    const currentBytes = readInstalledSkillFile(canonicalExisting, 'SKILL.md')
+    if (currentBytes === null || currentBytes.toString('utf8') !== expectedMarkdown) {
+      throw new SkillRejected(wireNote('error.writingSkillChangedExternally'))
+    }
+  }
+}
+
+function resolveWriteTargetInRoot(
+  canonicalRoot: string,
+  directoryName: string,
+  overwrite: boolean,
+  expectedMarkdown: string | undefined,
+): { matchedEntryPath?: string; canonicalExisting?: string } {
   const requestedKey = canonicalWritingSkillPathKey(directoryName)
   const resolved = resolveSkillDirectoryInRoot(canonicalRoot, directoryName)
-
   if (resolved.kind === 'symlink' || resolved.kind === 'not-directory') {
     throw new Error(text('拒绝写入链接或非目录 Skill 目标', 'Refusing to write to a linked or non-directory skill target', 'Skillの保存先がリンクかフォルダー以外のため、書き込めません。'))
   }
-  if (resolved.kind === 'outside-root') {
-    throw new SkillRejected(wireNote('error.writingSkillNameInvalid'))
-  }
-  if (resolved.kind === 'alias-mismatch') {
-    throw alreadyInstalledRejection(resolved.diskBasename.normalize('NFC'))
-  }
-  if (resolved.kind === 'ambiguous') {
-    throw alreadyInstalledRejection(directoryName)
-  }
+  if (resolved.kind === 'outside-root') throw new SkillRejected(wireNote('error.writingSkillNameInvalid'))
+  if (resolved.kind === 'alias-mismatch') throw alreadyInstalledRejection(resolved.diskBasename.normalize('NFC'))
+  if (resolved.kind === 'ambiguous') throw alreadyInstalledRejection(directoryName)
 
   let matchedEntryPath: string | undefined
   let canonicalExisting: string | undefined
   if (resolved.kind === 'matched') {
-    if (!overwrite) {
-      throw alreadyInstalledRejection(directoryName)
-    }
+    if (!overwrite) throw alreadyInstalledRejection(directoryName)
     matchedEntryPath = resolved.entryPath
     canonicalExisting = resolved.canonicalDirectory
-    const existingSkillFile = path.join(canonicalExisting, 'SKILL.md')
-    if (fs.existsSync(existingSkillFile) || tryLstatSync(existingSkillFile) !== null) {
-      const fileInfo = fs.lstatSync(existingSkillFile)
-      if (fileInfo.isSymbolicLink() || !fileInfo.isFile()) {
-        throw new Error(text('拒绝覆盖链接或非文件 SKILL.md', 'Refusing to overwrite a linked or non-file SKILL.md', 'SKILL.mdがリンクか通常のファイル以外のため、上書きできません。'))
-      }
-    }
+    assertExistingSkillMatchesExpected(canonicalExisting, expectedMarkdown)
   }
 
   for (const entry of fs.readdirSync(canonicalRoot, { withFileTypes: true })) {
-    if (entry.name.startsWith('.')) continue
-    if (canonicalWritingSkillPathKey(entry.name) !== requestedKey) continue
-    if (!overwrite) {
-      throw alreadyInstalledRejection(directoryName)
-    }
+    if (entry.name.startsWith('.') || canonicalWritingSkillPathKey(entry.name) !== requestedKey) continue
+    if (!overwrite) throw alreadyInstalledRejection(directoryName)
     const entryPath = path.join(canonicalRoot, entry.name)
     let canonicalEntry: string | undefined
     try {
@@ -457,16 +453,58 @@ function writeWritingSkillAtomically(params: {
       throw alreadyInstalledRejection(entry.name.normalize('NFC'))
     }
   }
+  if (overwrite && !matchedEntryPath) throw new SkillRejected(wireNote('error.writingSkillChangedExternally'))
+  return { matchedEntryPath, canonicalExisting }
+}
+
+function writeWritingSkillAtomically(params: {
+  scope: CustomWritingSkillScope
+  canonicalRoot: string
+  directoryName: string
+  inspection: Pick<WritingSkillInspection, 'metadata' | 'compatible' | 'reasons' | 'utf8Bytes'>
+  raw: string
+  bundledFiles: readonly WritingSkillBundledFile[]
+  overwrite: boolean
+  expectedMarkdown?: string
+  preserveUnmanaged?: boolean
+  previousManagedPaths?: readonly string[]
+  writeBundleManifest?: boolean
+}): InstalledWritingSkill {
+  const {
+    scope,
+    canonicalRoot,
+    directoryName,
+    inspection,
+    raw,
+    bundledFiles,
+    overwrite,
+    expectedMarkdown,
+    preserveUnmanaged = false,
+    previousManagedPaths = [],
+    writeBundleManifest = true,
+  } = params
+  if (!inspection.compatible) {
+    throw new SkillRejected(wireNote('error.writingSkillNotSelfContained', { reasons: authorOwned(inspection.reasons.join(', ')) }))
+  }
+  const requestedDirectory = skillDirectoryUnderRoot(canonicalRoot, directoryName)
+  const { matchedEntryPath, canonicalExisting } = resolveWriteTargetInRoot(
+    canonicalRoot,
+    directoryName,
+    overwrite,
+    expectedMarkdown,
+  )
 
   const stagingDir = path.join(canonicalRoot, `.staging-${randomUUID()}`)
   fs.mkdirSync(stagingDir, { mode: 0o700 })
   let stagingCommitted = false
   try {
-    fs.writeFileSync(
-      path.join(stagingDir, WRITING_SKILL_BUNDLE_MANIFEST),
-      writingSkillBundleManifest(bundledFiles),
-      { encoding: 'utf8', mode: 0o600, flag: 'wx' },
-    )
+    if (writeBundleManifest) {
+      fs.writeFileSync(
+        path.join(stagingDir, WRITING_SKILL_BUNDLE_MANIFEST),
+        writingSkillBundleManifest(bundledFiles),
+        { encoding: 'utf8', mode: 0o600, flag: 'wx' },
+      )
+    }
     fs.writeFileSync(path.join(stagingDir, 'SKILL.md'), raw, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
     for (const { path: relativePath, content } of bundledFiles) {
       const target = path.resolve(stagingDir, ...relativePath.split('/'))
@@ -476,11 +514,24 @@ function writeWritingSkillAtomically(params: {
       fs.mkdirSync(path.dirname(target), { recursive: true })
       fs.writeFileSync(target, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
     }
+    if (preserveUnmanaged && canonicalExisting) {
+      try {
+        copyUnmanagedSkillEntriesToStagingSync({
+          existingDirectory: canonicalExisting,
+          stagingDirectory: stagingDir,
+          managedPaths: [...bundledFiles.map(file => file.path), ...previousManagedPaths],
+        })
+      } catch (error) {
+        if (error instanceof WritingSkillPackageError) throw packageRejection(error.code)
+        throw error
+      }
+    }
 
     if (!matchedEntryPath) {
       fs.renameSync(stagingDir, requestedDirectory)
       stagingCommitted = true
     } else {
+      assertExistingSkillMatchesExpected(canonicalExisting!, expectedMarkdown)
       const backupDir = path.join(canonicalRoot, `.backup-${randomUUID()}`)
       fs.renameSync(matchedEntryPath, backupDir)
       try {
@@ -812,7 +863,23 @@ export function createWritingSkillStoreService() {
             : wireNote('error.writingSkillMarkdownInvalid'),
         )
       }
-      const untrustedMode = request as { overwrite?: unknown; directoryName?: unknown; deduplicateDirectoryName?: unknown }
+      const untrustedMode = request as {
+        overwrite?: unknown
+        directoryName?: unknown
+        deduplicateDirectoryName?: unknown
+        expectedMarkdown?: unknown
+      }
+      if (
+        untrustedMode.expectedMarkdown !== undefined
+        && (
+          typeof untrustedMode.expectedMarkdown !== 'string'
+          || untrustedMode.expectedMarkdown.includes('\0')
+          || Buffer.byteLength(untrustedMode.expectedMarkdown, 'utf8') > MAX_WRITING_SKILL_BYTES
+        )
+      ) {
+        throw new SkillRejected(wireNote('error.writingSkillMarkdownInvalid'))
+      }
+      const expectedMarkdown = untrustedMode.expectedMarkdown
       if (
         untrustedMode.overwrite === true
         && (typeof untrustedMode.directoryName !== 'string' || untrustedMode.deduplicateDirectoryName === true)
@@ -825,33 +892,36 @@ export function createWritingSkillStoreService() {
         : { scope: request.scope }
       const { scope, canonicalRoot } = resolveWritableSkillsScope(targetScope)
 
+      const preserveUnmanaged = request.overwrite === true && request.bundledFiles === undefined
       let availableBundled: WritingSkillBundledFile[] = []
+      let previousManagedPaths: string[] = []
+      let existingBundleStatus: 'none' | 'intact' = 'none'
+      let existingCanonicalDir: string | undefined
       if (request.bundledFiles !== undefined) {
         availableBundled = validateSuppliedBundledFiles(request.bundledFiles)
-      } else if (request.overwrite === true && typeof request.directoryName === 'string') {
+      }
+      if (request.overwrite === true && typeof request.directoryName === 'string') {
         skillDirectoryUnderRoot(canonicalRoot, request.directoryName)
-        const existingResolved = resolveSkillDirectoryInRoot(canonicalRoot, request.directoryName)
-        if (existingResolved.kind === 'symlink' || existingResolved.kind === 'not-directory') {
-          throw packageRejection('SYMLINK')
-        }
-        if (existingResolved.kind === 'outside-root') {
-          throw packageRejection('SOURCE_INVALID')
-        }
-        if (existingResolved.kind === 'matched') {
-          const existingBundle = readInstalledWritingSkillBundle(relative => readInstalledSkillFile(existingResolved.canonicalDirectory, relative))
-          if (existingBundle.status === 'damaged') {
-            throw packageRejection('SOURCE_INVALID')
-          }
+        existingCanonicalDir = resolveWriteTargetInRoot(canonicalRoot, request.directoryName, true, expectedMarkdown).canonicalExisting
+        if (preserveUnmanaged && existingCanonicalDir) {
+          const existingBundle = readInstalledWritingSkillBundle(relative => readInstalledSkillFile(existingCanonicalDir!, relative))
+          if (existingBundle.status === 'damaged') throw packageRejection('SOURCE_INVALID')
           if (existingBundle.status === 'intact') {
+            existingBundleStatus = 'intact'
             availableBundled = existingBundle.files
+            previousManagedPaths = existingBundle.files.map(file => file.path)
           }
         }
       }
 
       const availableMap = new Map(availableBundled.map(file => [canonicalWritingSkillPathKey(file.path), file]))
+      const extraReferenced = new Map<string, string>()
+      const diskReader = preserveUnmanaged && existingCanonicalDir
+        ? skillDirectoryFileReader(existingCanonicalDir, extraReferenced)
+        : undefined
       const inspected = inspectLocalWritingSkill(request.markdown, {
         fallbackName: request.directoryName,
-        readFile: relativePath => availableMap.get(canonicalWritingSkillPathKey(relativePath))?.content,
+        readFile: relativePath => availableMap.get(canonicalWritingSkillPathKey(relativePath))?.content ?? diskReader?.(relativePath),
       })
       assertValidHumanReadableSkillName(inspected.metadata.name)
 
@@ -871,8 +941,17 @@ export function createWritingSkillStoreService() {
       }
 
       const referencedBundled = inspected.bundledFiles
-        .map(relativePath => availableMap.get(canonicalWritingSkillPathKey(relativePath)))
+        .map((relativePath) => {
+          const fromAvailable = availableMap.get(canonicalWritingSkillPathKey(relativePath))
+          if (fromAvailable) return fromAvailable
+          const fromDisk = extraReferenced.get(relativePath)
+          return fromDisk !== undefined ? { path: relativePath, content: fromDisk } : undefined
+        })
         .filter((item): item is WritingSkillBundledFile => item !== undefined)
+      const writeBundleManifest = request.overwrite !== true
+        || request.bundledFiles !== undefined
+        || existingBundleStatus === 'intact'
+        || referencedBundled.length > 0
 
       return writeWritingSkillAtomically({
         scope,
@@ -882,6 +961,10 @@ export function createWritingSkillStoreService() {
         raw: request.markdown,
         bundledFiles: referencedBundled,
         overwrite: request.overwrite === true,
+        expectedMarkdown,
+        preserveUnmanaged,
+        previousManagedPaths,
+        writeBundleManifest,
       })
     },
 

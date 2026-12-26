@@ -292,7 +292,13 @@ export function buildSaveCustomSkillRequest(
     ? { scope: 'project' as const, projectPath: projectTarget.projectPath, projectSession: projectTarget }
     : { scope: 'user' as const }
   if (editor.kind === 'edit') {
-    return { ...scopeTarget, overwrite: true, directoryName: editor.skill.directoryName, markdown: editor.markdown }
+    return {
+      ...scopeTarget,
+      overwrite: true,
+      directoryName: editor.skill.directoryName,
+      markdown: editor.markdown,
+      expectedMarkdown: editor.initialMarkdown,
+    }
   }
   return {
     ...scopeTarget,

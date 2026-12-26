@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  copyUnmanagedSkillEntriesToStagingSync,
   loadLocalWritingSkill,
   MAX_FOLDER_DEPTH,
   MAX_FOLDER_ENTRIES,
@@ -322,5 +323,74 @@ describe('loadLocalWritingSkill for .txt, .zip, and Chinese bundle manifests', (
       fstatSpy.mockRestore()
       lstatSpy.mockRestore()
     }
+  })
+})
+
+describe('copyUnmanagedSkillEntriesToStagingSync', () => {
+  it('copies unmanaged files, binary assets, and empty subdirectories while skipping SKILL.md, bundle manifest, and managed paths', () => {
+    const existing = path.join(parent, 'existing-skill')
+    const staging = path.join(parent, 'staging-skill')
+    fs.mkdirSync(path.join(existing, 'references'), { recursive: true })
+    fs.mkdirSync(path.join(existing, 'dropped-dir'), { recursive: true })
+    fs.mkdirSync(path.join(existing, 'examples'), { recursive: true })
+    fs.mkdirSync(path.join(existing, 'empty-dir'), { recursive: true })
+    fs.mkdirSync(path.join(staging, 'references'), { recursive: true })
+
+    fs.writeFileSync(path.join(existing, 'SKILL.md'), 'old skill', 'utf8')
+    fs.writeFileSync(path.join(existing, WRITING_SKILL_BUNDLE_MANIFEST), '{}', 'utf8')
+    fs.writeFileSync(path.join(existing, 'references', 'kept.md'), 'old kept', 'utf8')
+    fs.writeFileSync(path.join(existing, 'references', 'notes.txt'), 'unmanaged sibling', 'utf8')
+    fs.writeFileSync(path.join(existing, 'dropped-dir', 'old.md'), 'dropped managed', 'utf8')
+    fs.writeFileSync(path.join(existing, 'README.md'), '# README', 'utf8')
+    fs.writeFileSync(path.join(existing, 'examples', 'script.py'), 'print(42)\n', 'utf8')
+    const binaryBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02])
+    fs.writeFileSync(path.join(existing, 'examples', 'badge.bin'), binaryBytes)
+
+    fs.writeFileSync(path.join(staging, 'SKILL.md'), 'new skill', 'utf8')
+    fs.writeFileSync(path.join(staging, WRITING_SKILL_BUNDLE_MANIFEST), '{"version":1,"files":[]}\n', 'utf8')
+    fs.writeFileSync(path.join(staging, 'references', 'kept.md'), 'new kept', 'utf8')
+
+    copyUnmanagedSkillEntriesToStagingSync({
+      existingDirectory: existing,
+      stagingDirectory: staging,
+      managedPaths: ['references/kept.md', 'dropped-dir/old.md'],
+    })
+
+    expect(fs.readFileSync(path.join(staging, 'SKILL.md'), 'utf8')).toBe('new skill')
+    expect(fs.readFileSync(path.join(staging, 'references', 'kept.md'), 'utf8')).toBe('new kept')
+    expect(fs.readFileSync(path.join(staging, 'references', 'notes.txt'), 'utf8')).toBe('unmanaged sibling')
+    expect(fs.readFileSync(path.join(staging, 'README.md'), 'utf8')).toBe('# README')
+    expect(fs.readFileSync(path.join(staging, 'examples', 'script.py'), 'utf8')).toBe('print(42)\n')
+    expect(fs.readFileSync(path.join(staging, 'examples', 'badge.bin')).equals(binaryBytes)).toBe(true)
+    expect(fs.existsSync(path.join(staging, 'empty-dir'))).toBe(true)
+    expect(fs.existsSync(path.join(staging, 'dropped-dir', 'old.md'))).toBe(false)
+    expect(fs.existsSync(path.join(staging, 'dropped-dir'))).toBe(false)
+  })
+
+  it('rejects symlinks and excessive depth or entry counts fail-closed', () => {
+    const symlinkExisting = path.join(parent, 'symlink-existing')
+    const symlinkStaging = path.join(parent, 'symlink-staging')
+    const outside = path.join(parent, 'outside-target')
+    fs.mkdirSync(symlinkExisting, { recursive: true })
+    fs.mkdirSync(symlinkStaging, { recursive: true })
+    fs.mkdirSync(outside, { recursive: true })
+    fs.symlinkSync(outside, path.join(symlinkExisting, 'linked'), process.platform === 'win32' ? 'junction' : 'dir')
+
+    expect(() => copyUnmanagedSkillEntriesToStagingSync({
+      existingDirectory: symlinkExisting,
+      stagingDirectory: symlinkStaging,
+      managedPaths: [],
+    })).toThrowError(new WritingSkillPackageError('SYMLINK'))
+
+    const deepExisting = path.join(parent, 'deep-existing')
+    const deepStaging = path.join(parent, 'deep-staging')
+    fs.mkdirSync(path.join(deepExisting, 'a', 'b', 'c', 'd'), { recursive: true })
+    fs.mkdirSync(deepStaging, { recursive: true })
+
+    expect(() => copyUnmanagedSkillEntriesToStagingSync({
+      existingDirectory: deepExisting,
+      stagingDirectory: deepStaging,
+      managedPaths: [],
+    })).toThrowError(new WritingSkillPackageError('FOLDER_TOO_LARGE'))
   })
 })
