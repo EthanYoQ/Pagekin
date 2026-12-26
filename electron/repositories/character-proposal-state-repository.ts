@@ -246,6 +246,11 @@ export function applyFinalizedProposalCharacterStates(
     allowEmptyValue?: boolean
     evidence: FinalizedCharacterEvidence
   }>>>()
+  const keyItemsAccByCharacter = new Map<string, {
+    explicitKeyItems?: string
+    accumulatedDeltas: CharacterKeyItemDelta[]
+    keyItemsEvidence?: FinalizedCharacterEvidence
+  }>()
 
   for (const { item, characterId } of resolveAdoptedProposalEntries(items, selections, created)) {
     const extracted = extractFinalizedProposalStateForApproval(item.rawValue, content)
@@ -257,37 +262,39 @@ export function applyFinalizedProposalCharacterStates(
     }
     const hasExplicitKeyItems = Object.hasOwn(extracted.currentState, 'keyItems')
     const hasIncomingKeyItemsDelta = Boolean(extracted.keyItemsDelta?.length)
-    if (hasIncomingKeyItemsDelta) {
-      if (patch.keyItems?.value !== undefined) {
-        patch.keyItems = {
-          value: applyKeyItemsDelta(patch.keyItems.value, extracted.keyItemsDelta!),
-          allowEmptyValue: Boolean(patch.keyItems.allowEmptyValue) || deltaAllowsEmptyKeyItems(extracted.keyItemsDelta),
-          evidence: extracted.evidence,
-        }
-      } else {
-        const nextDelta = [...(patch.keyItems?.keyItemsDelta ?? []), ...extracted.keyItemsDelta!]
-        patch.keyItems = {
-          keyItemsDelta: nextDelta,
-          allowEmptyValue: deltaAllowsEmptyKeyItems(nextDelta),
-          evidence: extracted.evidence,
-        }
+    if (hasIncomingKeyItemsDelta || hasExplicitKeyItems) {
+      const acc = keyItemsAccByCharacter.get(characterId) ?? { accumulatedDeltas: [] }
+      if (hasIncomingKeyItemsDelta) {
+        acc.accumulatedDeltas.push(...extracted.keyItemsDelta!)
+      } else if (hasExplicitKeyItems) {
+        acc.explicitKeyItems = extracted.currentState.keyItems!
       }
-    } else if (hasExplicitKeyItems) {
-      const explicitValue = extracted.currentState.keyItems!
-      if (patch.keyItems?.keyItemsDelta?.length) {
-        patch.keyItems = {
-          value: applyKeyItemsDelta(explicitValue, patch.keyItems.keyItemsDelta),
-          allowEmptyValue: Boolean(patch.keyItems.allowEmptyValue) || deltaAllowsEmptyKeyItems(patch.keyItems.keyItemsDelta),
-          evidence: extracted.evidence,
-        }
-      } else {
-        patch.keyItems = {
-          value: explicitValue,
-          evidence: extracted.evidence,
-        }
+      acc.keyItemsEvidence = extracted.evidence
+      keyItemsAccByCharacter.set(characterId, acc)
+    }
+    if (Object.keys(patch).length || keyItemsAccByCharacter.has(characterId)) {
+      patchesByCharacter.set(characterId, patch)
+    }
+  }
+
+  for (const [characterId, { explicitKeyItems, accumulatedDeltas, keyItemsEvidence }] of keyItemsAccByCharacter) {
+    const patch = patchesByCharacter.get(characterId) ?? {}
+    if (explicitKeyItems !== undefined) {
+      patch.keyItems = {
+        value: accumulatedDeltas.length
+          ? applyKeyItemsDelta(explicitKeyItems, accumulatedDeltas)
+          : explicitKeyItems,
+        allowEmptyValue: deltaAllowsEmptyKeyItems(accumulatedDeltas),
+        evidence: keyItemsEvidence!,
+      }
+    } else if (accumulatedDeltas.length > 0) {
+      patch.keyItems = {
+        keyItemsDelta: accumulatedDeltas,
+        allowEmptyValue: deltaAllowsEmptyKeyItems(accumulatedDeltas),
+        evidence: keyItemsEvidence!,
       }
     }
-    if (Object.keys(patch).length) patchesByCharacter.set(characterId, patch)
+    patchesByCharacter.set(characterId, patch)
   }
 
   if (!patchesByCharacter.size) return { applied: 0, skipped: 0 }

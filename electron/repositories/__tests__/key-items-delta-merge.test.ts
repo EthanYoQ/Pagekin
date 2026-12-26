@@ -11,7 +11,7 @@ import { SummaryRepository } from '../summary-repository'
 import { CharacterRosterRepository, refreshCharacterIdentityProjection } from '../character-roster-repository'
 import { commitAuthorCharacterRoster } from '../../services/character-roster-author'
 import { parseFinalizedCharacterStateResponse } from '../../../src/shared/finalized-continuity'
-import { readCharacterContinuityNodes } from '../character-continuity-repository'
+import { readCharacterContinuityNodes, readCharacterStateNodes } from '../character-continuity-repository'
 import { applyFinalizedProposalCharacterStates } from '../character-proposal-state-repository'
 import { registerAsReopenDraft } from '../../../test/helpers/reopened-draft'
 
@@ -1009,5 +1009,66 @@ describe('keyItems 确定性增量合并与幂等重算', () => {
     expect(historicalBackfill.receipt.applied).toBeGreaterThanOrEqual(1)
     expect(historicalBackfill.ch2Latest?.value).toBe('')
     expect(historicalBackfill.currentKeyItems).toBe('Shield')
+  })
+
+  it('同批三条提案含多份快照与 consume delta 时，无论排列顺序如何均一致收敛清空早章作者库存', () => {
+    const runThreeProposalOrder = (order: readonly ('consume' | 'snapshot')[]) => {
+      const { db, lin, finalize, saveAuthorKeyItems } = setupBook()
+      saveAuthorKeyItems('Sword', 1)
+      const ch2 = 'Traveler drew Sword, checked Sword, and shattered Sword.'
+      finalize(2, 2, ch2)
+      const ctx2 = SummaryRepository.readFinalizedCharacterContext(2, scope, db)
+      const updates = order.map((kind, idx) => (
+        kind === 'consume'
+          ? {
+              name: `Traveler ${idx}`,
+              currentState: { recentEvents: 'shattered Sword' },
+              keyItemsDelta: [{ op: 'consume' as const, item: 'Sword' }],
+              evidence: { text: ch2 },
+            }
+          : {
+              name: `Traveler ${idx}`,
+              currentState: { keyItems: 'Sword', recentEvents: 'checked Sword' },
+              evidence: { text: ch2 },
+            }
+      ))
+      const parsed2 = parseFinalizedCharacterStateResponse(JSON.stringify({ updates }), ctx2)
+      const items2 = parsed2.unresolved.map(entry => ({
+        selectionKey: entry.selectionKey,
+        sourceId: ctx2.source.finalizationId,
+        fields: { name: entry.displayName },
+        relationships: [],
+        resolution: { status: 'unresolved' as const, candidateIds: entry.candidateIds },
+        rawValue: { ...((entry.rawValue as Record<string, unknown>) ?? {}), evidence: entry.evidence },
+      }))
+
+      const receipt = db.transaction(() => applyFinalizedProposalCharacterStates(db, {
+        projectId: scope.projectId,
+        operationId: `approve-three-${order.join('-')}`,
+        context: ctx2,
+        items: items2,
+        selections: items2.map(item => ({ selectionKey: item.selectionKey, action: 'map' as const, characterId: lin })),
+        created: [],
+      }))()
+
+      const currentKeyItems = db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin) as string
+      const ch2Latest = readCharacterStateNodes(db, [lin])
+        .filter(node => node.aspect === 'keyItems' && node.effectiveChapter === 2)
+        .sort((a, b) => a.seq - b.seq)
+        .at(-1)
+      return { receipt, currentKeyItems, ch2Latest }
+    }
+
+    for (const order of [
+      ['consume', 'snapshot', 'snapshot'],
+      ['snapshot', 'consume', 'snapshot'],
+      ['snapshot', 'snapshot', 'consume'],
+    ] as const) {
+      const result = runThreeProposalOrder(order)
+      expect(result.receipt.applied).toBeGreaterThanOrEqual(1)
+      expect(result.currentKeyItems).toBe('')
+      expect(result.ch2Latest?.value).toBe('')
+      expect(result.ch2Latest?.keyItemsDelta).toBeUndefined()
+    }
   })
 })

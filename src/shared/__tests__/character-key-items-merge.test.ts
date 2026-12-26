@@ -84,4 +84,14 @@ describe('character-key-items-merge', () => {
     expect(applyKeyItemsDelta('Ring (a(b)), Torch', [{ op: 'remove', item: 'Ring' }])).toBe('Torch')
     expect(applyKeyItemsDelta('铜钥匙（a(b)）、玉佩', [{ op: 'remove', item: '铜钥匙' }])).toBe('玉佩')
   })
+
+  it('先 acquire 无引号带详情物品再 acquire 同形括号字面量时保留两者而不覆写', () => {
+    const step1 = applyKeyItemsDelta('', [{ op: 'acquire', item: 'Ring', detail: 'Gold' }])
+    expect(step1).toBe('Ring (Gold)')
+    expect(applyKeyItemsDelta(step1, [{ op: 'acquire', item: 'Ring (Gold)' }])).toBe('Ring (Gold), "Ring (Gold)"')
+    expect(applyKeyItemsDelta('', [
+      { op: 'acquire', item: 'Ring', detail: 'Gold' },
+      { op: 'acquire', item: 'Ring (Gold)' },
+    ])).toBe('Ring (Gold), "Ring (Gold)"')
+  })
 })

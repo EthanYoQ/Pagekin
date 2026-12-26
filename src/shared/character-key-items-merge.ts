@@ -235,7 +235,7 @@ export function applyKeyItemsDelta(
     const key = normalizeItemKey(item)
     const parenRawKey = normalizeParenRawKey(item)
     const keyIndex = entries.findIndex(entry => entry.key === key)
-    const legacyRawIndex = keyIndex < 0
+    const legacyRawIndex = keyIndex < 0 && delta.op !== 'acquire'
       ? entries.findIndex(entry => !entry.quoted && (entry.rawKey === key || entry.rawKey === parenRawKey))
       : -1
     const index = keyIndex >= 0 ? keyIndex : legacyRawIndex
