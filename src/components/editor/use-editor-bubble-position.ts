@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { EditorView, type ReactCodeMirrorRef } from '@uiw/react-codemirror'
 import type { EditorInlineAnnotation } from '../../shared/editor-inline-generation'
@@ -31,12 +31,30 @@ export interface BubbleAnchorRange {
 }
 
 export interface PositionMapper {
+  readonly length: number
   mapPos: (pos: number, assoc?: number) => number
 }
 
-export function resolveBubbleOffscreenMode(activeAI: boolean, fitContent: boolean): BubbleOffscreenMode {
-  if (!activeAI) return 'close'
-  return fitContent ? 'park' : 'pin'
+export type AnchorBubbleResult =
+  | { kind: 'close' }
+  | { kind: 'position'; position: BubblePosition }
+
+const CLOSED_BUBBLE_POSITION: BubblePosition = {
+  top: 0,
+  left: 0,
+  inView: false,
+  ready: false,
+  pinned: false,
+  parked: false,
+}
+
+export function resolveBubbleOffscreenMode(
+  activeAI: boolean,
+  fitContent: boolean,
+  hasDraftNote = false,
+): BubbleOffscreenMode {
+  if (activeAI) return fitContent ? 'park' : 'pin'
+  return hasDraftNote ? 'park' : 'close'
 }
 
 export function clampAnchorRange(range: BubbleAnchorRange, docLength: number): BubbleAnchorRange {
@@ -44,6 +62,18 @@ export function clampAnchorRange(range: BubbleAnchorRange, docLength: number): B
   const from = Math.max(0, Math.min(range.from, safeLength))
   const to = Math.max(from, Math.min(range.to, safeLength))
   return { from, to }
+}
+
+export function mapAnchorRange(
+  range: BubbleAnchorRange,
+  changes: PositionMapper,
+  docLength: number,
+): BubbleAnchorRange {
+  const clamped = clampAnchorRange(range, changes.length)
+  return clampAnchorRange(
+    { from: changes.mapPos(clamped.from, 1), to: changes.mapPos(clamped.to, -1) },
+    docLength,
+  )
 }
 
 export function clampBubbleLeft(centerLeft: number, halfWidth: number): number {
@@ -69,9 +99,15 @@ export function visibleBubbleTop({ top, inView, pinned, beside }: BubblePosition
   return beside ? bubbleTopBesideFind(beside, height) : clampBubbleTop(top, height)
 }
 
-export function selectionBubbleTop(top: number, bottom: number, viewRect: DOMRect): number {
+export function selectionBubbleTop(
+  top: number,
+  bottom: number,
+  viewRect: DOMRect,
+  stickyTopInset = 0,
+): number {
+  const visibleTop = viewRect.top + Math.max(0, stickyTopInset)
   const anchor = top - 5
-  return anchor < viewRect.top + 45 ? Math.min(viewRect.top + 45, bottom - 10) : anchor
+  return anchor < visibleTop + 45 ? Math.min(visibleTop + 45, bottom - 10) : anchor
 }
 
 export function scrollParentOf(element: HTMLElement): HTMLElement | null {
@@ -102,12 +138,14 @@ export function scrollAnchorIntoViewIfNeeded(
   view: EditorView,
   pos: number,
   fitContent: boolean,
+  stickyTopInset?: (editor: HTMLElement) => number,
 ): void {
   const scrollDOM = resolveScrollContainer(view, fitContent)
   const viewRect = scrollDOM.getBoundingClientRect()
+  const visibleTop = viewRect.top + Math.max(0, stickyTopInset?.(view.dom) ?? 0)
   const safePos = Math.max(0, Math.min(pos, view.state.doc.length))
   const coords = view.coordsAtPos(safePos)
-  const visible = Boolean(coords && coords.top >= viewRect.top && coords.bottom <= viewRect.bottom)
+  const visible = Boolean(coords && coords.top >= visibleTop && coords.bottom <= viewRect.bottom)
   if (!visible) {
     view.dispatch({
       effects: EditorView.scrollIntoView(safePos, { y: 'center' }),
@@ -122,9 +160,14 @@ function domSelectionRangeInView(view: EditorView): Range | null {
   return view.contentDOM.contains(range.commonAncestorContainer) ? range : null
 }
 
-function pinnedBubblePosition(viewRect: DOMRect, findPanel: FindPanelHandle | null): BubblePosition {
-  const panelBottom = findPanel ? findPanel.dom.getBoundingClientRect().bottom : 0
-  const safeTop = Math.max(viewRect.top, panelBottom, 0) + PIN_TOP_INSET
+function pinnedBubblePosition(
+  viewRect: DOMRect,
+  findPanelBottom: number | null,
+  stickyTopInset = 0,
+): BubblePosition {
+  const visibleTop = viewRect.top + Math.max(0, stickyTopInset)
+  const panelBottom = findPanelBottom ?? 0
+  const safeTop = Math.max(visibleTop, panelBottom, 0) + PIN_TOP_INSET
   return {
     top: safeTop,
     left: viewRect.left + viewRect.width / 2,
@@ -146,11 +189,46 @@ function parkedBubblePosition(): BubblePosition {
   }
 }
 
+export function resolveAnchorBubblePosition(params: {
+  start: { top: number; left: number } | null
+  bottom: number
+  viewRect: DOMRect
+  stickyTopInset: number
+  offscreenMode: BubbleOffscreenMode
+  findPanelBottom: number | null
+}): AnchorBubbleResult {
+  const { start, bottom, viewRect, stickyTopInset, offscreenMode, findPanelBottom } = params
+  const visibleTop = viewRect.top + Math.max(0, stickyTopInset)
+  const inView = start !== null && bottom >= visibleTop && start.top <= viewRect.bottom
+  if (!inView || !start) {
+    if (offscreenMode === 'pin') {
+      return { kind: 'position', position: pinnedBubblePosition(viewRect, findPanelBottom, stickyTopInset) }
+    }
+    if (offscreenMode === 'park') {
+      return { kind: 'position', position: parkedBubblePosition() }
+    }
+    return { kind: 'close' }
+  }
+  return {
+    kind: 'position',
+    position: {
+      top: selectionBubbleTop(start.top, bottom, viewRect, stickyTopInset),
+      left: start.left,
+      inView: true,
+      ready: true,
+      pinned: false,
+      parked: false,
+      beside: findPanelBottom === null ? undefined : { top: start.top, bottom, panelBottom: findPanelBottom },
+    },
+  }
+}
+
 export interface UseEditorBubblePositionOptions {
   editorRef: RefObject<ReactCodeMirrorRef | null>
   fitContent: boolean
   findPanel: FindPanelHandle | null
   offscreenMode: BubbleOffscreenMode
+  stickyTopInset?: (editor: HTMLElement) => number
 }
 
 export function useEditorBubblePosition({
@@ -158,11 +236,37 @@ export function useEditorBubblePosition({
   fitContent,
   findPanel,
   offscreenMode,
+  stickyTopInset,
 }: UseEditorBubblePositionOptions) {
   const [bubbleOpen, setBubbleOpen] = useState(false)
   const [selectionRange, setSelectionRange] = useState<BubbleAnchorRange | null>(null)
-  const [bubblePos, setBubblePos] = useState<BubblePosition>({ top: 0, left: 0, inView: false, ready: false })
+  const [bubblePos, setBubblePos] = useState<BubblePosition>(CLOSED_BUBBLE_POSITION)
   const [bubbleSize, setBubbleSize] = useState({ width: 0, height: 0 })
+  const pendingScrollRafRef = useRef(0)
+
+  const cancelPendingScroll = useCallback(() => {
+    if (pendingScrollRafRef.current) {
+      cancelAnimationFrame(pendingScrollRafRef.current)
+      pendingScrollRafRef.current = 0
+    }
+  }, [])
+
+  useEffect(() => cancelPendingScroll, [cancelPendingScroll])
+
+  const closeBubble = useCallback(() => {
+    cancelPendingScroll()
+    setBubbleOpen(false)
+    setBubblePos(CLOSED_BUBBLE_POSITION)
+  }, [cancelPendingScroll])
+
+  const schedulePostLayoutScroll = useCallback((view: EditorView, pos: number) => {
+    cancelPendingScroll()
+    pendingScrollRafRef.current = requestAnimationFrame(() => {
+      pendingScrollRafRef.current = 0
+      if (editorRef.current?.view !== view) return
+      scrollAnchorIntoViewIfNeeded(view, pos, fitContent, stickyTopInset)
+    })
+  }, [cancelPendingScroll, editorRef, fitContent, stickyTopInset])
 
   const bubbleRef = useCallback((node: HTMLDivElement | null) => {
     if (!node) return
@@ -183,11 +287,12 @@ export function useEditorBubblePosition({
     const docLength = view.state.doc.length
     const targetRange = { from: 0, to: docLength }
     const anchorRange = firstAnnotationRange(annotations, docLength) ?? targetRange
-    scrollAnchorIntoViewIfNeeded(view, anchorRange.from, fitContent)
+    scrollAnchorIntoViewIfNeeded(view, anchorRange.from, fitContent, stickyTopInset)
+    schedulePostLayoutScroll(view, anchorRange.from)
     setSelectionRange(anchorRange)
     setBubbleOpen(true)
     return targetRange
-  }, [editorRef, fitContent])
+  }, [editorRef, fitContent, schedulePostLayoutScroll, stickyTopInset])
 
   const revealAnchor = useCallback((fallback: BubbleAnchorRange, annotations?: readonly EditorInlineAnnotation[]) => {
     const view = editorRef.current?.view
@@ -196,8 +301,9 @@ export function useEditorBubblePosition({
     const anchor = firstAnnotationRange(annotations, docLength) ?? clampAnchorRange(fallback, docLength)
     setSelectionRange(anchor)
     view.dispatch({ effects: EditorView.scrollIntoView(anchor.from, { y: 'center' }) })
+    schedulePostLayoutScroll(view, anchor.from)
     setBubbleOpen(true)
-  }, [editorRef])
+  }, [editorRef, schedulePostLayoutScroll])
 
   const openAtAnchor = useCallback((range: BubbleAnchorRange, inView: boolean) => {
     const view = editorRef.current?.view
@@ -234,11 +340,7 @@ export function useEditorBubblePosition({
   const mapSelectionRange = useCallback((changes: PositionMapper, docLength: number) => {
     setSelectionRange(current => {
       if (!current) return null
-      const mapped = clampAnchorRange(
-        { from: changes.mapPos(current.from, 1), to: changes.mapPos(current.to, -1) },
-        docLength,
-      )
-      return mapped.from === current.from && mapped.to === current.to ? current : mapped
+      return mapAnchorRange(current, changes, docLength)
     })
   }, [])
 
@@ -250,67 +352,49 @@ export function useEditorBubblePosition({
     let rafId = 0
     let disposed = false
 
-    const besideFind = (top: number, bottom: number): BubbleObstacle | undefined => (
-      findPanel ? { top, bottom, panelBottom: findPanel.dom.getBoundingClientRect().bottom } : undefined
-    )
-
     const updatePosition = () => {
       rafId = 0
       if (disposed) return
       const viewRect = scrollDOM.getBoundingClientRect()
+      const topInset = Math.max(0, stickyTopInset?.(view.dom) ?? 0)
+      const visibleTop = viewRect.top + topInset
+      const findPanelBottom = findPanel ? findPanel.dom.getBoundingClientRect().bottom : null
       const domRange = offscreenMode === 'close' ? domSelectionRangeInView(view) : null
 
       if (!domRange) {
         const anchor = clampAnchorRange(selectionRange, view.state.doc.length)
         const start = view.coordsAtPos(anchor.from)
-        if (!start) {
-          if (offscreenMode === 'pin') {
-            setBubblePos(pinnedBubblePosition(viewRect, findPanel))
-          } else if (offscreenMode === 'park') {
-            setBubblePos(parkedBubblePosition())
-          } else {
-            setBubbleOpen(false)
-          }
+        const bottom = start ? (view.coordsAtPos(anchor.to, -1)?.bottom ?? Infinity) : Infinity
+        const result = resolveAnchorBubblePosition({
+          start,
+          bottom,
+          viewRect,
+          stickyTopInset: topInset,
+          offscreenMode,
+          findPanelBottom,
+        })
+        if (result.kind === 'close') {
+          closeBubble()
           return
         }
-        const bottom = view.coordsAtPos(anchor.to, -1)?.bottom ?? Infinity
-        const inView = bottom >= viewRect.top && start.top <= viewRect.bottom
-        if (!inView) {
-          if (offscreenMode === 'pin') {
-            setBubblePos(pinnedBubblePosition(viewRect, findPanel))
-            return
-          }
-          if (offscreenMode === 'park') {
-            setBubblePos(parkedBubblePosition())
-            return
-          }
-        }
-        setBubblePos({
-          top: inView ? selectionBubbleTop(start.top, bottom, viewRect) : start.top,
-          left: start.left,
-          inView,
-          ready: true,
-          pinned: false,
-          parked: false,
-          beside: besideFind(start.top, bottom),
-        })
+        setBubblePos(result.position)
         return
       }
 
       const rect = domRange.getBoundingClientRect()
-      if (rect.bottom < viewRect.top || rect.top > viewRect.bottom || rect.width === 0) {
-        setBubbleOpen(false)
+      if (rect.bottom < visibleTop || rect.top > viewRect.bottom || rect.width === 0) {
+        closeBubble()
         return
       }
 
       setBubblePos({
-        top: selectionBubbleTop(rect.top, rect.bottom, viewRect),
+        top: selectionBubbleTop(rect.top, rect.bottom, viewRect, topInset),
         left: rect.left + rect.width / 2,
         inView: true,
         ready: true,
         pinned: false,
         parked: false,
-        beside: besideFind(rect.top, rect.bottom),
+        beside: findPanelBottom === null ? undefined : { top: rect.top, bottom: rect.bottom, panelBottom: findPanelBottom },
       })
     }
 
@@ -340,7 +424,7 @@ export function useEditorBubblePosition({
       resizeObserver.disconnect()
       if (rafId) cancelAnimationFrame(rafId)
     }
-  }, [bubbleOpen, editorRef, findPanel, fitContent, offscreenMode, selectionRange])
+  }, [bubbleOpen, closeBubble, editorRef, findPanel, fitContent, offscreenMode, selectionRange, stickyTopInset])
 
   const bubbleVisible = bubbleOpen && Boolean(bubblePos.ready) && !bubblePos.parked
   const bubbleLeft = clampBubbleLeft(bubblePos.left, bubbleSize.width / 2)
@@ -351,6 +435,7 @@ export function useEditorBubblePosition({
   return {
     bubbleOpen,
     setBubbleOpen,
+    closeBubble,
     selectionRange,
     setSelectionRange,
     bubbleVisible,

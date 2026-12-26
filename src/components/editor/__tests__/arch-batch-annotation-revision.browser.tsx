@@ -14,7 +14,7 @@ import { useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { useWorkflowStore } from '../../../stores/workflow-store'
 import ArchFileViewer from '../ArchFileViewer'
-import CodeMirrorEditor from '../CodeMirrorEditor'
+import CodeMirrorEditor, { type AnnotationRevision } from '../CodeMirrorEditor'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -521,5 +521,138 @@ describe('ArchFileViewer long-document batch annotation revision (#1480)', () =>
 
     await scrollEditorTo(0)
     await vi.waitFor(() => expect(host.querySelector('.cm-selbar')).toBeNull())
+  })
+
+  it('parks an active fitContent preview and exposes reveal when the anchor is covered by a sticky chapter header', async () => {
+    await act(async () => root.unmount())
+    const longChapter = Array.from(
+      { length: 80 },
+      (_, index) => `第 ${index + 1} 段正文：夜雾沿着河岸低垂，渡口灯笼在风中微微摇晃。`,
+    ).join('\n\n')
+    const revisions: Array<AnnotationRevision | null> = []
+    root = createRoot(host)
+    await act(async () => root.render(
+      <div data-testid="fit-sticky-scroller" style={{ height: 320, overflow: 'auto', position: 'relative' }}>
+        <div data-testid="sticky-header" style={{ position: 'sticky', top: 0, height: 96, zIndex: 2 }} />
+        <CodeMirrorEditor
+          content={longChapter}
+          mode="prose"
+          fitContent
+          stickyTopInset={() => 96}
+          onAnnotationRevisionChange={revision => revisions.push(revision)}
+        />
+      </div>,
+    ))
+    await nextFrames()
+
+    const scroller = host.querySelector<HTMLElement>('[data-testid="fit-sticky-scroller"]')!
+    const view = getEditorView()
+    const firstLine = view.state.doc.line(1)
+    await act(async () => {
+      view.focus()
+      view.dispatch({ selection: { anchor: firstLine.from, head: firstLine.to } })
+    })
+    await nextFrames()
+    await expect.element(page.getByRole('button', { name: '添加批注' })).toBeVisible()
+    await act(async () => page.getByRole('button', { name: '添加批注' }).click())
+    await act(async () => page.getByRole('textbox', { name: '批注意见' }).fill('改写第一段'))
+    await act(async () => page.getByRole('button', { name: '添加批注' }).last().click())
+    await expect.element(page.getByRole('button', { name: '统一修改（1）' })).toBeVisible()
+
+    await act(async () => page.getByRole('button', { name: '统一修改（1）' }).click())
+    await nextFrames()
+    await nextFrames()
+
+    const lineRect = view.coordsAtPos(firstLine.from)!
+    const scrollerRect = scroller.getBoundingClientRect()
+    const scrollUnderSticky = Math.max(1, Math.round(lineRect.top - scrollerRect.top - 24))
+    await act(async () => {
+      scroller.scrollTop = scrollUnderSticky
+      scroller.dispatchEvent(new Event('scroll'))
+    })
+    await nextFrames()
+    await nextFrames()
+
+    const coveredStart = view.coordsAtPos(firstLine.from)!
+    const coveredEnd = view.coordsAtPos(firstLine.to, -1)!
+    expect(coveredEnd.bottom).toBeGreaterThanOrEqual(scrollerRect.top)
+    expect(coveredEnd.bottom).toBeLessThan(scrollerRect.top + 96)
+    expect(coveredStart.top).toBeLessThan(scrollerRect.bottom)
+    expect(host.querySelector('.cm-selbar')).toBeNull()
+    expect(revisions.at(-1)?.reveal).toBeTypeOf('function')
+
+    await act(async () => finishExecution?.({ fullText: '第 1 段批注结果：夜雾沉在河面上。', finishReason: 'stop' }))
+    await nextFrames()
+    expect(host.querySelector('.cm-selbar')).toBeNull()
+    expect(invoke.mock.calls.filter(([channel]) => channel === 'editor-inline:delivered')).toHaveLength(0)
+
+    await act(async () => {
+      scroller.scrollTop = 0
+      scroller.dispatchEvent(new Event('scroll'))
+    })
+    await nextFrames()
+    await nextFrames()
+
+    const toolbar = page.getByRole('toolbar', { name: '选中文字的操作' })
+    await expect.element(toolbar).toBeVisible()
+    await vi.waitFor(() => expect(invoke.mock.calls.filter(([channel]) => channel === 'editor-inline:delivered')).toHaveLength(1))
+  })
+
+  it('recovers a batch-instruct run without overwriting the author selection', async () => {
+    await act(async () => root.unmount())
+    const documentText = '第一段原文。\n\n第二段原文。'
+    const documentHash = Array.from(
+      new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(documentText))),
+      byte => byte.toString(16).padStart(2, '0'),
+    ).join('')
+    const handle = { projectId: project.id, epoch: project.sessionLease!, rootActionId: 'root', runId: 'batch-recover' }
+    const annotations = [{ id: 'a1', from: 0, to: 6, selectedText: '第一段原文。', instruction: '润色第一段' }]
+    const baseInvoke = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'editor-inline:read-recovery') {
+        return {
+          view: {
+            handle,
+            status: 'completed',
+            artifacts: [{
+              ...handle,
+              artifactId: 'proof',
+              textHash: 'proof-hash',
+              text: '改写后的第一段。\n\n第二段原文。',
+              status: 'completed',
+              compositionEligible: true,
+            }],
+          },
+          modelId: 'editor-model',
+          sourceStatus: 'current',
+          context: {
+            action: 'batch-instruct',
+            annotations,
+            kind: 'author-draft',
+            documentText,
+            documentHash,
+            from: 0,
+            to: documentText.length,
+            selectedText: documentText,
+          },
+        }
+      }
+      return baseInvoke(channel, ...args)
+    })
+
+    root = createRoot(host)
+    await act(async () => root.render(<CodeMirrorEditor content={documentText} />))
+    await nextFrames()
+    const view = getEditorView()
+    const secondFrom = documentText.indexOf('第二段原文。')
+    const secondTo = secondFrom + '第二段原文。'.length
+    await act(async () => {
+      view.dispatch({ selection: { anchor: secondFrom, head: secondTo } })
+    })
+
+    await act(async () => root.render(<CodeMirrorEditor content={documentText} recoveryHandle={handle} recoveryNonce={1} />))
+    await expect.element(page.getByText('改写后的第一段。', { exact: false })).toBeVisible()
+    expect(view.state.selection.main.from).toBe(secondFrom)
+    expect(view.state.selection.main.to).toBe(secondTo)
   })
 })

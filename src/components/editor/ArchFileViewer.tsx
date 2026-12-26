@@ -69,7 +69,7 @@ function castTextForView(markdown: string): string {
 }
 
 type AnnotationBannerDescriptor = {
-  tone: 'accent' | 'warn'
+  color: 'var(--warn)' | 'var(--ink-2)'
   icon: 'loading' | 'copy-only' | 'ready'
   label: string
 }
@@ -80,23 +80,52 @@ function annotationRevisionBanner(
 ): AnnotationBannerDescriptor {
   if (revision.status === 'loading') {
     return {
-      tone: 'accent',
+      color: 'var(--ink-2)',
       icon: 'loading',
       label: text('正在根据批注统一修改…', 'Revising from annotations…', '注釈をもとに一括修正中…'),
     }
   }
   if (revision.status === 'copy-only') {
     return {
-      tone: 'warn',
+      color: 'var(--warn)',
       icon: 'copy-only',
       label: text('批注修改结果仅可复制', 'Revision can only be copied', '修正結果はコピーのみ可能です'),
     }
   }
   return {
-    tone: 'accent',
+    color: 'var(--ink-2)',
     icon: 'ready',
     label: text('批注修改已生成，请在预览中确认', 'Revision ready. Confirm in preview.', '修正案ができました。プレビューで確認してください'),
   }
+}
+
+function renderAnnotationRevisionBanner(
+  revision: AnnotationRevision | null,
+  text: (zh: string, en: string, ja: string) => string,
+) {
+  if (!revision) return null
+  const banner = annotationRevisionBanner(revision, text)
+  return (
+    <div
+      role="status"
+      className="flex items-center justify-between gap-3 px-3 py-2 text-xs flex-shrink-0"
+      style={{
+        color: banner.color,
+        backgroundColor: 'var(--surface)',
+        borderBottom: '1px solid var(--rule-strong)',
+      }}
+    >
+      <div className="flex items-center gap-2 min-w-0">
+        {renderAnnotationBannerIcon(banner.icon)}
+        <span className="truncate">{banner.label}</span>
+      </div>
+      {revision.reveal && (
+        <Button variant="text" size="sm" onClick={revision.reveal}>
+          {text('回到预览', 'Back to preview', 'プレビューに戻る')}
+        </Button>
+      )}
+    </div>
+  )
 }
 
 function renderAnnotationBannerIcon(icon: AnnotationBannerDescriptor['icon']) {
@@ -588,30 +617,9 @@ function ArchFileViewerSession({
     />
   )
 
-  const annotationBanner = !isCharacterProjection && annotationRevision
-    ? annotationRevisionBanner(annotationRevision, text)
-    : null
-  const annotationRevisionBannerNode = annotationBanner && annotationRevision ? (
-    <div
-      role="status"
-      className="flex items-center justify-between gap-3 px-3 py-2 text-xs flex-shrink-0"
-      style={{
-        color: annotationBanner.tone === 'warn' ? 'var(--warn)' : 'var(--ink-2)',
-        backgroundColor: 'var(--surface)',
-        borderBottom: '1px solid var(--rule-strong)',
-      }}
-    >
-      <div className="flex items-center gap-2 min-w-0">
-        {renderAnnotationBannerIcon(annotationBanner.icon)}
-        <span className="truncate">{annotationBanner.label}</span>
-      </div>
-      {annotationRevision.reveal && (
-        <Button variant="text" size="sm" onClick={annotationRevision.reveal}>
-          {text('回到预览', 'Back to preview', 'プレビューに戻る')}
-        </Button>
-      )}
-    </div>
-  ) : null
+  const annotationRevisionBannerNode = isCharacterProjection
+    ? null
+    : renderAnnotationRevisionBanner(annotationRevision, text)
 
   if (recovery) {
     const view = outlineRecoveryView(recovery, recoveryTab?.planningSaveSnapshot?.status, interfaceLocale, text, planningTarget)

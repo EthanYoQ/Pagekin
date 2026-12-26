@@ -1,9 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   clampAnchorRange,
   clampBubbleLeft,
   clampBubbleTop,
   firstAnnotationRange,
+  mapAnchorRange,
+  resolveAnchorBubblePosition,
   resolveBubbleOffscreenMode,
   selectionBubbleTop,
   visibleBubbleTop,
@@ -26,9 +28,11 @@ afterEach(() => {
 })
 
 describe('use-editor-bubble-position helpers', () => {
-  it('models idle, fitContent-active, and scrollable-active offscreen policies explicitly', () => {
+  it('models idle, draft-note, fitContent-active, and scrollable-active offscreen policies explicitly', () => {
     expect(resolveBubbleOffscreenMode(false, false)).toBe('close')
     expect(resolveBubbleOffscreenMode(false, true)).toBe('close')
+    expect(resolveBubbleOffscreenMode(false, false, true)).toBe('park')
+    expect(resolveBubbleOffscreenMode(false, true, true)).toBe('park')
     expect(resolveBubbleOffscreenMode(true, true)).toBe('park')
     expect(resolveBubbleOffscreenMode(true, false)).toBe('pin')
   })
@@ -88,5 +92,98 @@ describe('use-editor-bubble-position helpers', () => {
     expect(clampBubbleTop(30, 100)).toBe(108)
     expect(selectionBubbleTop(60, 120, { top: 40 } as DOMRect)).toBe(85)
     expect(selectionBubbleTop(200, 240, { top: 40 } as DOMRect)).toBe(195)
+    expect(selectionBubbleTop(110, 180, { top: 40 } as DOMRect, 60)).toBe(145)
+  })
+
+  it('closes idle bubbles when anchor coordinates are offscreen instead of rendering them ready', () => {
+    const viewRect = { top: 100, bottom: 500, left: 40, width: 600 } as DOMRect
+    expect(resolveAnchorBubblePosition({
+      start: { top: 20, left: 120 },
+      bottom: 60,
+      viewRect,
+      stickyTopInset: 0,
+      offscreenMode: 'close',
+      findPanelBottom: null,
+    })).toEqual({ kind: 'close' })
+    expect(resolveAnchorBubblePosition({
+      start: { top: 540, left: 120 },
+      bottom: 580,
+      viewRect,
+      stickyTopInset: 0,
+      offscreenMode: 'close',
+      findPanelBottom: null,
+    })).toEqual({ kind: 'close' })
+    expect(resolveAnchorBubblePosition({
+      start: null,
+      bottom: Infinity,
+      viewRect,
+      stickyTopInset: 0,
+      offscreenMode: 'close',
+      findPanelBottom: null,
+    })).toEqual({ kind: 'close' })
+  })
+
+  it('treats anchors covered by a sticky chapter header inset as offscreen', () => {
+    const viewRect = { top: 100, bottom: 500, left: 40, width: 600 } as DOMRect
+    expect(resolveAnchorBubblePosition({
+      start: { top: 110, left: 120 },
+      bottom: 145,
+      viewRect,
+      stickyTopInset: 60,
+      offscreenMode: 'park',
+      findPanelBottom: null,
+    })).toEqual({
+      kind: 'position',
+      position: { top: 0, left: 0, inView: false, ready: false, pinned: false, parked: true },
+    })
+    expect(resolveAnchorBubblePosition({
+      start: { top: 110, left: 120 },
+      bottom: 145,
+      viewRect,
+      stickyTopInset: 60,
+      offscreenMode: 'close',
+      findPanelBottom: null,
+    })).toEqual({ kind: 'close' })
+    expect(resolveAnchorBubblePosition({
+      start: { top: 110, left: 120 },
+      bottom: 145,
+      viewRect,
+      stickyTopInset: 60,
+      offscreenMode: 'pin',
+      findPanelBottom: null,
+    })).toEqual({
+      kind: 'position',
+      position: { top: 172, left: 340, inView: true, ready: true, pinned: true, parked: false },
+    })
+    expect(resolveAnchorBubblePosition({
+      start: { top: 175, left: 120 },
+      bottom: 205,
+      viewRect,
+      stickyTopInset: 60,
+      offscreenMode: 'park',
+      findPanelBottom: null,
+    })).toEqual({
+      kind: 'position',
+      position: { top: 195, left: 120, inView: true, ready: true, pinned: false, parked: false, beside: undefined },
+    })
+  })
+
+  it('pre-clamps anchors against changeset length and returns a new range identity for equal-offset edits', () => {
+    const mapPos = vi.fn((pos: number) => {
+      if (pos < 0 || pos > 100) {
+        throw new RangeError(`Position ${pos} is out of range for changeset of length 100`)
+      }
+      return pos
+    })
+    const changes = { length: 100, mapPos }
+    const current = { from: 40, to: 60 }
+
+    const sameOffsets = mapAnchorRange(current, changes, 100)
+    expect(sameOffsets).toEqual(current)
+    expect(sameOffsets).not.toBe(current)
+
+    expect(mapAnchorRange({ from: 250, to: 300 }, changes, 80)).toEqual({ from: 80, to: 80 })
+    expect(mapPos).toHaveBeenCalledWith(100, 1)
+    expect(mapPos).toHaveBeenCalledWith(100, -1)
   })
 })

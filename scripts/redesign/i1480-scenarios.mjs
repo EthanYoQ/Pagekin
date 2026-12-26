@@ -49,7 +49,7 @@ export const I1480_SCENARIOS = {
       const statusText = page.getByText('正在根据批注统一修改…')
       await statusText.waitFor({ state: 'visible', timeout: 15_000 })
       const backButton = page.getByRole('button', { name: '回到预览' })
-      await backButton.waitFor({ state: 'visible', timeout: 15_000 })
+      await backButton.waitFor({ state: 'hidden', timeout: 5_000 })
 
       await scroller.evaluate(node => {
         node.scrollTop = 0
@@ -58,6 +58,7 @@ export const I1480_SCENARIOS = {
       await page.waitForTimeout(250)
       const pinnedAttr = await toolbar.getAttribute('data-pinned')
       assert.equal(pinnedAttr, 'true', '滚回顶部使首条批注离屏后，浮窗应保持钉住可见而非静默关闭')
+      await backButton.waitFor({ state: 'visible', timeout: 15_000 })
 
       fake.gate.release()
       const replaceButton = toolbar.getByRole('button', { name: '替换' })
@@ -69,6 +70,7 @@ export const I1480_SCENARIOS = {
       await page.getByText('批注修改已生成，请在预览中确认').waitFor({ state: 'visible', timeout: 15_000 })
 
       await backButton.click()
+      await backButton.waitFor({ state: 'hidden', timeout: 15_000 })
       await page.waitForTimeout(300)
       const scrollAfterReveal = await scroller.evaluate(node => node.scrollTop)
       assert.ok(scrollAfterReveal > 0, '点回到预览应滚回底部首条批注位置')
