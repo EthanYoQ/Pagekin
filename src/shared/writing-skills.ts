@@ -479,7 +479,7 @@ function parseFrontmatter(raw: string, blockScalars: boolean): { fields: Record<
 }
 
 const LINK_TARGET = /\]\(\s*(<?)((?:[^()\s>]+|\([^()\s>]*\))+)/g
-const LINK_DEFINITION = /^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*(<?)([^\s>]+)/gm
+const LINK_DEFINITION = /^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*(?:\r?\n[ \t]*)?(<?)([^\s>]+)/gm
 const BARE_REFERENCE = /(?:^|(?<!\])\(|[\s`'"（【《「『“‘])((?:\$\{skill_dir\}[/\\])?(?:references?|assets?)[/\\](?:[^\s`'"()，。、；：！？”’]+|\([^\s`'"()，。、；：！？”’]*\))+)/gim
 const SKILL_DIR_REFERENCE = /\$\{skill_dir\}(?:[/\\](?:[^\s`'"()，。、；：！？”’]+|\([^\s`'"()，。、；：！？”’]*\))+)?/gi
 
@@ -712,6 +712,7 @@ function suggestedStage(fields: Record<string, string>, content: string): Writin
 
 function citesSkillDirectory(content: string): boolean {
   return /\]\(\s*(?:\.\.?[/\\]|(?:references?|assets?)[/\\])/i.test(content)
+    || /^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*(?:\r?\n[ \t]*)?(?:\.\.?[/\\]|(?:references?|assets?)[/\\])/im.test(content)
     || /(?:^|[\s`'"(（【《「『“‘])(?:references?|assets?)[/\\][^\s`'")，。、；：！？”’]+/im.test(content)
     || /\$\{skill_dir\}/i.test(content)
 }

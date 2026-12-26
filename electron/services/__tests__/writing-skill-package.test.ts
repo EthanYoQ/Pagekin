@@ -1,14 +1,22 @@
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  copyUnmanagedSkillEntriesToStagingSync,
+  hashInstalledSkillMarkdownSync,
+  hashManagedBundleSnapshotSync,
+  hashUnmanagedSkillEntriesSync,
   loadLocalWritingSkill,
   MAX_FOLDER_DEPTH,
   MAX_FOLDER_ENTRIES,
+  MAX_UNMANAGED_COPY_BYTES,
   MAX_ZIP_ARCHIVE_BYTES,
   readInstalledSkillFile,
   readInstalledWritingSkillBundle,
+  readInstalledWritingSkillBundleSnapshotSync,
+  removeOwnedSkillDirectorySync,
   WRITING_SKILL_BUNDLE_MANIFEST,
   writingSkillBundleManifest,
   WritingSkillPackageError,
@@ -321,6 +329,457 @@ describe('loadLocalWritingSkill for .txt, .zip, and Chinese bundle manifests', (
       readSpy.mockRestore()
       fstatSpy.mockRestore()
       lstatSpy.mockRestore()
+    }
+  })
+})
+
+describe('copyUnmanagedSkillEntriesToStagingSync', () => {
+  it('copies unmanaged files, binary assets, and empty subdirectories while skipping SKILL.md, bundle manifest, and managed paths', () => {
+    const existing = path.join(parent, 'existing-skill')
+    const staging = path.join(parent, 'staging-skill')
+    fs.mkdirSync(path.join(existing, 'references'), { recursive: true })
+    fs.mkdirSync(path.join(existing, 'dropped-dir'), { recursive: true })
+    fs.mkdirSync(path.join(existing, 'examples'), { recursive: true })
+    fs.mkdirSync(path.join(existing, 'empty-dir'), { recursive: true })
+    fs.mkdirSync(path.join(staging, 'references'), { recursive: true })
+
+    fs.writeFileSync(path.join(existing, 'SKILL.md'), 'old skill', 'utf8')
+    fs.writeFileSync(path.join(existing, WRITING_SKILL_BUNDLE_MANIFEST), '{}', 'utf8')
+    fs.writeFileSync(path.join(existing, 'references', 'kept.md'), 'old kept', 'utf8')
+    fs.writeFileSync(path.join(existing, 'references', 'notes.txt'), 'unmanaged sibling', 'utf8')
+    fs.writeFileSync(path.join(existing, 'dropped-dir', 'old.md'), 'dropped managed', 'utf8')
+    fs.writeFileSync(path.join(existing, 'README.md'), '# README', 'utf8')
+    fs.writeFileSync(path.join(existing, 'examples', 'script.py'), 'print(42)\n', 'utf8')
+    const binaryBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02])
+    fs.writeFileSync(path.join(existing, 'examples', 'badge.bin'), binaryBytes)
+
+    fs.writeFileSync(path.join(staging, 'SKILL.md'), 'new skill', 'utf8')
+    fs.writeFileSync(path.join(staging, WRITING_SKILL_BUNDLE_MANIFEST), '{"version":1,"files":[]}\n', 'utf8')
+    fs.writeFileSync(path.join(staging, 'references', 'kept.md'), 'new kept', 'utf8')
+
+    const copyResult = copyUnmanagedSkillEntriesToStagingSync({
+      existingDirectory: existing,
+      stagingDirectory: staging,
+      managedPaths: ['references/kept.md', 'dropped-dir/old.md'],
+    })
+
+    expect(copyResult.unmanagedTreeSha256).toMatch(/^[a-f0-9]{64}$/u)
+    expect(hashUnmanagedSkillEntriesSync(existing, ['references/kept.md', 'dropped-dir/old.md'])).toBe(
+      copyResult.unmanagedTreeSha256,
+    )
+
+    expect(fs.readFileSync(path.join(staging, 'SKILL.md'), 'utf8')).toBe('new skill')
+    expect(fs.readFileSync(path.join(staging, 'references', 'kept.md'), 'utf8')).toBe('new kept')
+    expect(fs.readFileSync(path.join(staging, 'references', 'notes.txt'), 'utf8')).toBe('unmanaged sibling')
+    expect(fs.readFileSync(path.join(staging, 'README.md'), 'utf8')).toBe('# README')
+    expect(fs.readFileSync(path.join(staging, 'examples', 'script.py'), 'utf8')).toBe('print(42)\n')
+    expect(fs.readFileSync(path.join(staging, 'examples', 'badge.bin')).equals(binaryBytes)).toBe(true)
+    expect(fs.existsSync(path.join(staging, 'empty-dir'))).toBe(true)
+    expect(fs.existsSync(path.join(staging, 'dropped-dir', 'old.md'))).toBe(false)
+    expect(fs.existsSync(path.join(staging, 'dropped-dir'))).toBe(false)
+
+    fs.writeFileSync(path.join(existing, 'README.md'), '# README edited', 'utf8')
+    expect(hashUnmanagedSkillEntriesSync(existing, ['references/kept.md', 'dropped-dir/old.md'])).not.toBe(
+      copyResult.unmanagedTreeSha256,
+    )
+    fs.writeFileSync(path.join(existing, 'README.md'), '# README', 'utf8')
+    expect(hashUnmanagedSkillEntriesSync(existing, ['references/kept.md', 'dropped-dir/old.md'])).toBe(
+      copyResult.unmanagedTreeSha256,
+    )
+    fs.writeFileSync(path.join(existing, 'added.txt'), 'extra', 'utf8')
+    expect(hashUnmanagedSkillEntriesSync(existing, ['references/kept.md', 'dropped-dir/old.md'])).not.toBe(
+      copyResult.unmanagedTreeSha256,
+    )
+    fs.rmSync(path.join(existing, 'added.txt'))
+    fs.rmdirSync(path.join(existing, 'empty-dir'))
+    expect(hashUnmanagedSkillEntriesSync(existing, ['references/kept.md', 'dropped-dir/old.md'])).not.toBe(
+      copyResult.unmanagedTreeSha256,
+    )
+  })
+
+  it('preserves source file mode bits, propagates staging closeSync failures, and rejects ELOOP or inode swaps', () => {
+    const modeExisting = path.join(parent, 'mode-existing')
+    const modeStaging = path.join(parent, 'mode-staging')
+    fs.mkdirSync(modeExisting, { recursive: true })
+    fs.mkdirSync(modeStaging, { recursive: true })
+    const scriptPath = path.join(modeExisting, 'run.sh')
+    fs.writeFileSync(scriptPath, '#!/bin/sh\necho hi\n', 'utf8')
+
+    const realFstat = fs.fstatSync
+    const realOpen = fs.openSync
+    const observedDestModes: Array<number | string | null | undefined> = []
+    const fstatSpy = vi.spyOn(fs, 'fstatSync').mockImplementation(((fd: number, options?: fs.StatSyncOptions) => {
+      const stat = realFstat(fd, options as never)
+      return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { mode: (stat.mode & ~0o777) | 0o755 })
+    }) as typeof fs.fstatSync)
+    const openSpy = vi.spyOn(fs, 'openSync').mockImplementation(((target: fs.PathLike, flags?: fs.OpenMode, mode?: fs.Mode | null) => {
+      if (String(target) === path.join(modeStaging, 'run.sh')) {
+        observedDestModes.push(mode)
+      }
+      return realOpen(target, flags as never, mode as never)
+    }) as typeof fs.openSync)
+    try {
+      copyUnmanagedSkillEntriesToStagingSync({
+        existingDirectory: modeExisting,
+        stagingDirectory: modeStaging,
+        managedPaths: [],
+      })
+      expect(observedDestModes).toEqual([0o755])
+      if (process.platform !== 'win32') {
+        expect(fs.statSync(path.join(modeStaging, 'run.sh')).mode & 0o777).toBe(0o755)
+      }
+    } finally {
+      openSpy.mockRestore()
+      fstatSpy.mockRestore()
+    }
+
+    const closeFailStaging = path.join(parent, 'close-fail-staging')
+    fs.mkdirSync(closeFailStaging, { recursive: true })
+    const realClose = fs.closeSync
+    let destFdToFail: number | undefined
+    const captureOpenSpy = vi.spyOn(fs, 'openSync').mockImplementation(((target: fs.PathLike, flags?: fs.OpenMode, mode?: fs.Mode | null) => {
+      const fd = realOpen(target, flags as never, mode as never)
+      if (String(target) === path.join(closeFailStaging, 'run.sh')) {
+        destFdToFail = fd
+      }
+      return fd
+    }) as typeof fs.openSync)
+    const closeSpy = vi.spyOn(fs, 'closeSync').mockImplementation((fd: number) => {
+      if (destFdToFail !== undefined && fd === destFdToFail) {
+        realClose(fd)
+        throw Object.assign(new Error('EIO: delayed write flush failed'), { code: 'EIO' })
+      }
+      return realClose(fd)
+    })
+    try {
+      expect(() => copyUnmanagedSkillEntriesToStagingSync({
+        existingDirectory: modeExisting,
+        stagingDirectory: closeFailStaging,
+        managedPaths: [],
+      })).toThrow(/EIO: delayed write flush failed/u)
+    } finally {
+      closeSpy.mockRestore()
+      captureOpenSpy.mockRestore()
+    }
+
+    const eloopOpenSpy = vi.spyOn(fs, 'openSync').mockImplementation(((target: fs.PathLike, flags?: fs.OpenMode, mode?: fs.Mode | null) => {
+      if (String(target) === scriptPath) {
+        throw Object.assign(new Error('ELOOP'), { code: 'ELOOP' })
+      }
+      return realOpen(target, flags as never, mode as never)
+    }) as typeof fs.openSync)
+    try {
+      expect(() => hashUnmanagedSkillEntriesSync(modeExisting, [])).toThrowError(new WritingSkillPackageError('SYMLINK'))
+    } finally {
+      eloopOpenSpy.mockRestore()
+    }
+
+    const swappedInoSpy = vi.spyOn(fs, 'fstatSync').mockImplementation(((fd: number, options?: fs.StatSyncOptions) => {
+      const stat = realFstat(fd, options as never)
+      return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { ino: stat.ino + 999 })
+    }) as typeof fs.fstatSync)
+    try {
+      expect(() => hashUnmanagedSkillEntriesSync(modeExisting, [])).toThrowError(new WritingSkillPackageError('SYMLINK'))
+    } finally {
+      swappedInoSpy.mockRestore()
+    }
+  })
+
+  it('snapshots and revalidates managed bundle manifests and files consistently', () => {
+    const bundleDir = path.join(parent, 'managed-snapshot')
+    fs.mkdirSync(path.join(bundleDir, 'references'), { recursive: true })
+    const files = [
+      { path: 'references/a.md', content: 'Alpha.' },
+      { path: 'references/b.md', content: 'Beta.' },
+    ]
+    fs.writeFileSync(path.join(bundleDir, 'references', 'a.md'), files[0].content, 'utf8')
+    fs.writeFileSync(path.join(bundleDir, 'references', 'b.md'), files[1].content, 'utf8')
+    fs.writeFileSync(path.join(bundleDir, WRITING_SKILL_BUNDLE_MANIFEST), writingSkillBundleManifest(files), 'utf8')
+
+    const snapshot = readInstalledWritingSkillBundleSnapshotSync(bundleDir)
+    expect(snapshot.bundle).toEqual({ status: 'intact', files })
+    expect(snapshot.hasManifest).toBe(true)
+    expect(hashManagedBundleSnapshotSync(bundleDir, snapshot.managedPaths, true)).toBe(snapshot.managedTreeSha256)
+
+    fs.writeFileSync(path.join(bundleDir, 'references', 'b.md'), 'Beta edited.', 'utf8')
+    expect(hashManagedBundleSnapshotSync(bundleDir, snapshot.managedPaths, true)).not.toBe(snapshot.managedTreeSha256)
+  })
+
+  it('changes unmanaged tree digest when a regular file permission mode changes', () => {
+    const modeHashDir = path.join(parent, 'unmanaged-mode-hash')
+    fs.mkdirSync(modeHashDir, { recursive: true })
+    const notePath = path.join(modeHashDir, 'README.md')
+    fs.writeFileSync(notePath, 'Keep permissions.', 'utf8')
+    fs.chmodSync(notePath, 0o644)
+    try {
+      const writableHash = hashUnmanagedSkillEntriesSync(modeHashDir, [])
+      fs.chmodSync(notePath, 0o444)
+      const readOnlyHash = hashUnmanagedSkillEntriesSync(modeHashDir, [])
+      expect(readOnlyHash).not.toBe(writableHash)
+      fs.chmodSync(notePath, 0o644)
+      expect(hashUnmanagedSkillEntriesSync(modeHashDir, [])).toBe(writableHash)
+    } finally {
+      fs.chmodSync(notePath, 0o644)
+    }
+
+    const dirModeRoot = path.join(parent, 'unmanaged-dir-mode')
+    const nestedDir = path.join(dirModeRoot, 'outer', 'inner')
+    fs.mkdirSync(nestedDir, { recursive: true })
+    fs.writeFileSync(path.join(nestedDir, 'note.txt'), 'nested', 'utf8')
+    const realLstat = fs.lstatSync
+    let simulatedDirMode = 0o755
+    const dirModeSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((target: fs.PathLike, options?: fs.StatSyncOptions) => {
+      const stat = realLstat(target, options as never)
+      if (String(target) === nestedDir) {
+        return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { mode: (stat.mode & ~0o777) | simulatedDirMode })
+      }
+      return stat
+    }) as typeof fs.lstatSync)
+    try {
+      const hash755 = hashUnmanagedSkillEntriesSync(dirModeRoot, [])
+      simulatedDirMode = 0o700
+      const hash700 = hashUnmanagedSkillEntriesSync(dirModeRoot, [])
+      expect(hash700).not.toBe(hash755)
+    } finally {
+      dirModeSpy.mockRestore()
+    }
+
+    if (process.platform !== 'win32') {
+      const posixStaging = path.join(parent, 'unmanaged-dir-mode-staging')
+      fs.mkdirSync(posixStaging, { recursive: true })
+      fs.chmodSync(nestedDir, 0o550)
+      fs.chmodSync(path.join(dirModeRoot, 'outer'), 0o750)
+      try {
+        copyUnmanagedSkillEntriesToStagingSync({
+          existingDirectory: dirModeRoot,
+          stagingDirectory: posixStaging,
+          managedPaths: [],
+        })
+        expect(fs.statSync(path.join(posixStaging, 'outer', 'inner')).mode & 0o777).toBe(0o550)
+        expect(fs.statSync(path.join(posixStaging, 'outer')).mode & 0o777).toBe(0o750)
+        removeOwnedSkillDirectorySync(posixStaging)
+        expect(fs.existsSync(posixStaging)).toBe(false)
+      } finally {
+        fs.chmodSync(path.join(dirModeRoot, 'outer'), 0o755)
+        fs.chmodSync(nestedDir, 0o755)
+        if (fs.existsSync(posixStaging)) {
+          fs.chmodSync(path.join(posixStaging, 'outer'), 0o755)
+          fs.chmodSync(path.join(posixStaging, 'outer', 'inner'), 0o755)
+        }
+      }
+    }
+
+    const nfcNfdDir = path.join(parent, 'nfc-nfd-dir-collision')
+    fs.mkdirSync(path.join(nfcNfdDir, 'caf\u00e9'), { recursive: true })
+    const readdirSpy = vi.spyOn(fs, 'readdirSync').mockImplementation(((target: fs.PathLike) => {
+      if (String(target) === nfcNfdDir) {
+        return [
+          { name: 'caf\u00e9', isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false },
+          { name: 'cafe\u0301', isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false },
+        ]
+      }
+      return []
+    }) as unknown as typeof fs.readdirSync)
+    const lstatNfdSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((target: fs.PathLike, options?: fs.StatSyncOptions) => {
+      const targetStr = String(target)
+      if (targetStr.endsWith('cafe\u0301')) {
+        return realLstat(path.join(nfcNfdDir, 'caf\u00e9'), options as never)
+      }
+      return realLstat(target, options as never)
+    }) as typeof fs.lstatSync)
+    try {
+      expect(() => hashUnmanagedSkillEntriesSync(nfcNfdDir, [])).toThrowError(new WritingSkillPackageError('SOURCE_INVALID'))
+    } finally {
+      lstatNfdSpy.mockRestore()
+      readdirSpy.mockRestore()
+    }
+  })
+
+  it('rejects symlinks and excessive depth or entry counts fail-closed', () => {
+    const symlinkExisting = path.join(parent, 'symlink-existing')
+    const symlinkStaging = path.join(parent, 'symlink-staging')
+    const outside = path.join(parent, 'outside-target')
+    fs.mkdirSync(symlinkExisting, { recursive: true })
+    fs.mkdirSync(symlinkStaging, { recursive: true })
+    fs.mkdirSync(outside, { recursive: true })
+    fs.symlinkSync(outside, path.join(symlinkExisting, 'linked'), process.platform === 'win32' ? 'junction' : 'dir')
+
+    expect(() => copyUnmanagedSkillEntriesToStagingSync({
+      existingDirectory: symlinkExisting,
+      stagingDirectory: symlinkStaging,
+      managedPaths: [],
+    })).toThrowError(new WritingSkillPackageError('SYMLINK'))
+
+    const deepExisting = path.join(parent, 'deep-existing')
+    const deepStaging = path.join(parent, 'deep-staging')
+    fs.mkdirSync(path.join(deepExisting, 'a', 'b', 'c', 'd'), { recursive: true })
+    fs.mkdirSync(deepStaging, { recursive: true })
+
+    expect(() => copyUnmanagedSkillEntriesToStagingSync({
+      existingDirectory: deepExisting,
+      stagingDirectory: deepStaging,
+      managedPaths: [],
+    })).toThrowError(new WritingSkillPackageError('FOLDER_TOO_LARGE'))
+  })
+
+  it('rejects hard links, symlinked root directory, unmanaged byte cap overflow, and canonical-key aliases without dropping files', () => {
+    const hardLinkExisting = path.join(parent, 'hardlink-existing')
+    const hardLinkStaging = path.join(parent, 'hardlink-staging')
+    fs.mkdirSync(hardLinkExisting, { recursive: true })
+    fs.mkdirSync(hardLinkStaging, { recursive: true })
+    const outsideSecret = path.join(parent, 'outside-secret.txt')
+    fs.writeFileSync(outsideSecret, 'secret', 'utf8')
+    fs.linkSync(outsideSecret, path.join(hardLinkExisting, 'linked-note.txt'))
+
+    expect(() => copyUnmanagedSkillEntriesToStagingSync({
+      existingDirectory: hardLinkExisting,
+      stagingDirectory: hardLinkStaging,
+      managedPaths: [],
+    })).toThrowError(new WritingSkillPackageError('SYMLINK'))
+
+    const hardLinkFolder = path.join(parent, 'hardlink-import-folder')
+    fs.mkdirSync(path.join(hardLinkFolder, 'references'), { recursive: true })
+    fs.writeFileSync(path.join(hardLinkFolder, 'SKILL.md'), '---\nname: hardlink-import\n---\nFollow references/voice.md.', 'utf8')
+    fs.linkSync(outsideSecret, path.join(hardLinkFolder, 'references', 'voice.md'))
+    expect(loadLocalWritingSkill({ kind: 'folder', path: hardLinkFolder }).inspection).toMatchObject({
+      compatible: false,
+      reasons: expect.arrayContaining(['relative-reference']),
+    })
+
+    const rootTarget = path.join(parent, 'root-target')
+    const rootLink = path.join(parent, 'root-link')
+    fs.mkdirSync(rootTarget, { recursive: true })
+    fs.symlinkSync(rootTarget, rootLink, process.platform === 'win32' ? 'junction' : 'dir')
+    expect(() => copyUnmanagedSkillEntriesToStagingSync({
+      existingDirectory: rootLink,
+      stagingDirectory: path.join(parent, 'root-link-staging'),
+      managedPaths: [],
+    })).toThrowError(new WritingSkillPackageError('SYMLINK'))
+
+    const rootFile = path.join(parent, 'root-file.txt')
+    fs.writeFileSync(rootFile, 'not a dir', 'utf8')
+    expect(() => copyUnmanagedSkillEntriesToStagingSync({
+      existingDirectory: rootFile,
+      stagingDirectory: path.join(parent, 'root-file-staging'),
+      managedPaths: [],
+    })).toThrowError(new WritingSkillPackageError('SOURCE_INVALID'))
+
+    const hugeExisting = path.join(parent, 'huge-existing')
+    const hugeStaging = path.join(parent, 'huge-staging')
+    fs.mkdirSync(hugeExisting, { recursive: true })
+    fs.mkdirSync(hugeStaging, { recursive: true })
+    const hugeFile = path.join(hugeExisting, 'huge.bin')
+    fs.writeFileSync(hugeFile, 'small')
+    const realLstat = fs.lstatSync
+    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((target: fs.PathLike, options?: fs.StatSyncOptions) => {
+      const stat = realLstat(target, options as never)
+      if (String(target) === hugeFile) {
+        return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { size: MAX_UNMANAGED_COPY_BYTES + 1 })
+      }
+      return stat
+    }) as typeof fs.lstatSync)
+    try {
+      expect(() => copyUnmanagedSkillEntriesToStagingSync({
+        existingDirectory: hugeExisting,
+        stagingDirectory: hugeStaging,
+        managedPaths: [],
+      })).toThrowError(new WritingSkillPackageError('FOLDER_TOO_LARGE'))
+      expect(fs.existsSync(path.join(hugeStaging, 'huge.bin'))).toBe(false)
+    } finally {
+      lstatSpy.mockRestore()
+    }
+
+    const nfkcManagedExisting = path.join(parent, 'nfkc-managed-existing')
+    const nfkcManagedStaging = path.join(parent, 'nfkc-managed-staging')
+    fs.mkdirSync(path.join(nfkcManagedExisting, 'references'), { recursive: true })
+    fs.mkdirSync(nfkcManagedStaging, { recursive: true })
+    fs.writeFileSync(path.join(nfkcManagedExisting, 'SKILL.md'), 'skill', 'utf8')
+    fs.writeFileSync(path.join(nfkcManagedExisting, 'references', 'voice.md'), 'managed', 'utf8')
+    fs.writeFileSync(path.join(nfkcManagedExisting, 'references', 'ｖｏｉｃｅ.md'), 'unmanaged nfkc sibling', 'utf8')
+    expect(() => copyUnmanagedSkillEntriesToStagingSync({
+      existingDirectory: nfkcManagedExisting,
+      stagingDirectory: nfkcManagedStaging,
+      managedPaths: ['references/voice.md'],
+    })).toThrowError(new WritingSkillPackageError('SOURCE_INVALID'))
+
+    const caseAliasExisting = path.join(parent, 'case-alias-existing')
+    const caseAliasStaging = path.join(parent, 'case-alias-staging')
+    fs.mkdirSync(path.join(caseAliasExisting, 'references'), { recursive: true })
+    fs.mkdirSync(caseAliasStaging, { recursive: true })
+    fs.writeFileSync(path.join(caseAliasExisting, 'SKILL.md'), 'skill', 'utf8')
+    fs.writeFileSync(path.join(caseAliasExisting, 'references', 'Voice.md'), 'distinct cased sibling', 'utf8')
+    expect(() => copyUnmanagedSkillEntriesToStagingSync({
+      existingDirectory: caseAliasExisting,
+      stagingDirectory: caseAliasStaging,
+      managedPaths: ['references/voice.md'],
+    })).toThrowError(new WritingSkillPackageError('SOURCE_INVALID'))
+
+    const rootAliasExisting = path.join(parent, 'root-alias-existing')
+    const rootAliasStaging = path.join(parent, 'root-alias-staging')
+    fs.mkdirSync(rootAliasExisting, { recursive: true })
+    fs.mkdirSync(rootAliasStaging, { recursive: true })
+    fs.writeFileSync(path.join(rootAliasExisting, 'SKILL.md'), 'real', 'utf8')
+    fs.writeFileSync(path.join(rootAliasExisting, 'ＳＫＩＬＬ.md'), 'nfkc root sibling', 'utf8')
+    expect(() => copyUnmanagedSkillEntriesToStagingSync({
+      existingDirectory: rootAliasExisting,
+      stagingDirectory: rootAliasStaging,
+      managedPaths: [],
+    })).toThrowError(new WritingSkillPackageError('SOURCE_INVALID'))
+
+    const lowerRootExisting = path.join(parent, 'lower-root-existing')
+    const lowerRootStaging = path.join(parent, 'lower-root-staging')
+    fs.mkdirSync(lowerRootExisting, { recursive: true })
+    fs.mkdirSync(lowerRootStaging, { recursive: true })
+    fs.writeFileSync(path.join(lowerRootExisting, 'skill.md'), 'lowercase alias', 'utf8')
+    expect(() => copyUnmanagedSkillEntriesToStagingSync({
+      existingDirectory: lowerRootExisting,
+      stagingDirectory: lowerRootStaging,
+      managedPaths: [],
+    })).toThrowError(new WritingSkillPackageError('SOURCE_INVALID'))
+  })
+})
+
+describe('hashInstalledSkillMarkdownSync', () => {
+  it('hashes oversized and NUL-containing SKILL.md consistently with UTF-8 sha256 while rejecting hard links and missing files', () => {
+    const oversizedDir = path.join(parent, 'oversized-skill')
+    fs.mkdirSync(oversizedDir, { recursive: true })
+    const oversizedText = `---\nname: huge\n---\n${'文'.repeat(30_000)}\0tail`
+    fs.writeFileSync(path.join(oversizedDir, 'SKILL.md'), oversizedText, 'utf8')
+    const expected = createHash('sha256').update(oversizedText, 'utf8').digest('hex')
+    expect(hashInstalledSkillMarkdownSync(oversizedDir)).toBe(expected)
+
+    const linkedDir = path.join(parent, 'linked-skill-md')
+    fs.mkdirSync(linkedDir, { recursive: true })
+    fs.linkSync(path.join(oversizedDir, 'SKILL.md'), path.join(linkedDir, 'SKILL.md'))
+    expect(() => hashInstalledSkillMarkdownSync(linkedDir)).toThrowError(new WritingSkillPackageError('SYMLINK'))
+
+    const emptyDir = path.join(parent, 'missing-skill-md')
+    fs.mkdirSync(emptyDir, { recursive: true })
+    expect(() => hashInstalledSkillMarkdownSync(emptyDir)).toThrowError(new WritingSkillPackageError('SKILL_MD_MISSING'))
+
+    const malformedDir = path.join(parent, 'malformed-utf8-skill')
+    fs.mkdirSync(malformedDir, { recursive: true })
+    const rawFf = Buffer.concat([Buffer.from('---\nname: raw-bytes\n---\n', 'utf8'), Buffer.from([0xff])])
+    const rawFe = Buffer.concat([Buffer.from('---\nname: raw-bytes\n---\n', 'utf8'), Buffer.from([0xfe])])
+    fs.writeFileSync(path.join(malformedDir, 'SKILL.md'), rawFf)
+    const hashFf = hashInstalledSkillMarkdownSync(malformedDir)
+    expect(hashFf).toBe(createHash('sha256').update(rawFf).digest('hex'))
+    fs.writeFileSync(path.join(malformedDir, 'SKILL.md'), rawFe)
+    const hashFe = hashInstalledSkillMarkdownSync(malformedDir)
+    expect(hashFe).toBe(createHash('sha256').update(rawFe).digest('hex'))
+    expect(hashFe).not.toBe(hashFf)
+
+    const realOpen = fs.openSync
+    const eloopSpy = vi.spyOn(fs, 'openSync').mockImplementation(((target: fs.PathLike, flags?: fs.OpenMode, mode?: fs.Mode | null) => {
+      if (String(target) === path.join(malformedDir, 'SKILL.md')) {
+        throw Object.assign(new Error('ELOOP'), { code: 'ELOOP' })
+      }
+      return realOpen(target, flags as never, mode as never)
+    }) as typeof fs.openSync)
+    try {
+      expect(() => hashInstalledSkillMarkdownSync(malformedDir)).toThrowError(new WritingSkillPackageError('SYMLINK'))
+    } finally {
+      eloopSpy.mockRestore()
     }
   })
 })

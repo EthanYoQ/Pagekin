@@ -654,4 +654,45 @@ describe('Unicode safe segments, directory slug derivation, and full Chinese wri
     expect(isValidWritingSkillHumanName('   ')).toBe(false)
     expect(isValidWritingSkillHumanName('bad\u200bname')).toBe(false)
   })
+
+  it('rejects missing relative references declared via reference-style link definitions in inspectWritingSkillMarkdown', () => {
+    const refDef = '---\nname: ref-def-legacy\n---\nFollow [guide][g].\n\n[g]: ./references/missing.md'
+    expect(inspectWritingSkillMarkdown(refDef)).toMatchObject({
+      compatible: false,
+      reasons: ['relative-reference'],
+    })
+    const parentRefDef = '---\nname: parent-ref-def\n---\nFollow [guide][g].\n\n[g]: ../outside.md'
+    expect(inspectWritingSkillMarkdown(parentRefDef)).toMatchObject({
+      compatible: false,
+      reasons: ['relative-reference'],
+    })
+    const multilineRefDef = '---\nname: multiline-ref-def\n---\nFollow [guide][g].\n\n[g]:\n  ../outside.md'
+    expect(inspectWritingSkillMarkdown(multilineRefDef)).toMatchObject({
+      compatible: false,
+      reasons: ['relative-reference'],
+    })
+    expect(inspectLocalWritingSkill(multilineRefDef)).toMatchObject({
+      compatible: false,
+      reasons: ['relative-reference'],
+    })
+    const angleRefDef = '---\nname: angle-ref-def\n---\nFollow [guide][g].\n\n[g]: <./references/missing.md>'
+    expect(inspectWritingSkillMarkdown(angleRefDef)).toMatchObject({
+      compatible: true,
+      reasons: [],
+    })
+    expect(inspectLocalWritingSkill(angleRefDef)).toMatchObject({
+      compatible: true,
+      reasons: [],
+    })
+    const angleSkillDirDef = '---\nname: angle-skill-dir-def\n---\nFollow [guide][g].\n\n[g]: <${SKILL_DIR}/references/missing.md>'
+    expect(inspectWritingSkillMarkdown(angleSkillDirDef)).toMatchObject({
+      compatible: false,
+      reasons: ['relative-reference'],
+    })
+    const httpsRefDef = '---\nname: https-ref-def\n---\nFollow [guide][g].\n\n[g]: https://example.com/references/a.md'
+    expect(inspectWritingSkillMarkdown(httpsRefDef)).toMatchObject({
+      compatible: true,
+      reasons: [],
+    })
+  })
 })

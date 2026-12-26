@@ -437,6 +437,7 @@ export default function SkillSettings() {
           currentEditor.bundledFiles,
           currentEditor.skill.directoryName,
           writingLanguage,
+          currentEditor.skill.bundleStatus === 'none',
         )
         if (evaluation.languageMismatch) {
           const copy = languageMismatchBoundSaveConfirmCopy(

@@ -2,7 +2,12 @@ import { describe, expect, it, vi } from 'vitest'
 import { selectCopy, type LocalizedText } from '../../../i18n/core'
 import type { InterfaceLocale } from '../../../i18n/types'
 import { getBuiltinWritingSkills, readBuiltinWritingSkill } from '../../../shared/builtin-writing-skills'
-import { inspectLocalWritingSkill, inspectWritingSkillMarkdown, isValidWritingSkillHumanName } from '../../../shared/writing-skills'
+import {
+  inspectInstalledWritingSkill,
+  inspectLocalWritingSkill,
+  inspectWritingSkillMarkdown,
+  isValidWritingSkillHumanName,
+} from '../../../shared/writing-skills'
 
 vi.mock('../../../services/ipc-client', () => ({ ipc: { isElectron: false, invoke: vi.fn() } }))
 vi.mock('../../../stores/project-store', () => ({
@@ -12,6 +17,7 @@ vi.mock('../../../stores/project-store', () => ({
 import { parseSkillMd, type LoadedSkill } from '../../../services/agent/skill-registry'
 import {
   buildForkedSkillMarkdown,
+  buildSaveCustomSkillRequest,
   evaluateEditorDraft,
   suggestForkSkillName,
 } from '../skill-settings-model'
@@ -206,5 +212,91 @@ describe('skill-settings-model fork, block scalar, and editor draft rules', () =
     expect(mismatchedBookDraft.canSave).toBe(true)
     expect(mismatchedBookDraft.languageMismatch).toBe(true)
     expect(mismatchedBookDraft.reasons).toContain('language-mismatch')
+
+    const selfRelativeMarkdown = '---\nname: legacy-note\n---\nSee [this](./SKILL.md#tips).'
+    const legacyDraft = evaluateEditorDraft(selfRelativeMarkdown, [], 'legacy-note', undefined, true)
+    const legacyReload = inspectInstalledWritingSkill(selfRelativeMarkdown, { status: 'none' }, 'legacy-note')
+    expect(legacyDraft.canSave).toBe(false)
+    expect(legacyDraft.inspection.compatible).toBe(legacyReload.compatible)
+    expect(legacyDraft.reasons).toEqual(legacyReload.reasons)
+
+    const manifestedDraft = evaluateEditorDraft(selfRelativeMarkdown, [], 'legacy-note', undefined, false)
+    const manifestedReload = inspectInstalledWritingSkill(selfRelativeMarkdown, { status: 'intact', files: [] }, 'legacy-note')
+    expect(manifestedDraft.canSave).toBe(true)
+    expect(manifestedDraft.inspection.compatible).toBe(manifestedReload.compatible)
+  })
+
+  it('includes expectedContentSha256 from skill.contentSha256 only for in-place edit requests (C5)', () => {
+    const original = '---\nname: voice-guide\n---\nOriginal rules.'
+    const edited = '---\nname: voice-guide\n---\nEdited rules.'
+    const sha = 'a'.repeat(64)
+    const managedSha = 'b'.repeat(64)
+    const skill = parseSkillMd(
+      original,
+      'voice-guide',
+      'user',
+      'managed://skills/voice-guide',
+      'managed://skills/voice-guide/SKILL.md',
+      undefined,
+      { status: 'intact', files: [] },
+      sha,
+      managedSha,
+    )
+
+    const editRequest = buildSaveCustomSkillRequest(
+      {
+        kind: 'edit',
+        skill,
+        scope: 'user',
+        initialMarkdown: original,
+        markdown: edited,
+        bundledFiles: [],
+      },
+      'user',
+      null,
+    )
+    expect(editRequest).toEqual({
+      scope: 'user',
+      overwrite: true,
+      directoryName: 'voice-guide',
+      markdown: edited,
+      expectedContentSha256: sha,
+      expectedManagedBundleSha256: managedSha,
+    })
+
+    const skillWithoutHash = parseSkillMd(
+      original,
+      'voice-guide',
+      'user',
+      'managed://skills/voice-guide',
+      'managed://skills/voice-guide/SKILL.md',
+    )
+    const editWithoutHash = buildSaveCustomSkillRequest(
+      {
+        kind: 'edit',
+        skill: skillWithoutHash,
+        scope: 'user',
+        initialMarkdown: original,
+        markdown: edited,
+        bundledFiles: [],
+      },
+      'user',
+      null,
+    )
+    expect(editWithoutHash).not.toHaveProperty('expectedContentSha256')
+
+    const createRequest = buildSaveCustomSkillRequest(
+      {
+        kind: 'create',
+        scope: 'user',
+        targetProjectSession: null,
+        initialMarkdown: original,
+        markdown: edited,
+        bundledFiles: [],
+      },
+      'user',
+      null,
+    )
+    expect(createRequest).not.toHaveProperty('expectedContentSha256')
   })
 })

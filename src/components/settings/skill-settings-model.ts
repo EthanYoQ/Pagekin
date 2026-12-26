@@ -9,6 +9,7 @@ import {
   canonicalWritingSkillPathKey,
   formatWritingSkillFrontmatterScalar,
   inspectLocalWritingSkill,
+  inspectWritingSkillMarkdown,
   isValidWritingSkillDirectoryName,
   isValidWritingSkillHumanName,
   MAX_WRITING_SKILL_BYTES,
@@ -292,7 +293,14 @@ export function buildSaveCustomSkillRequest(
     ? { scope: 'project' as const, projectPath: projectTarget.projectPath, projectSession: projectTarget }
     : { scope: 'user' as const }
   if (editor.kind === 'edit') {
-    return { ...scopeTarget, overwrite: true, directoryName: editor.skill.directoryName, markdown: editor.markdown }
+    return {
+      ...scopeTarget,
+      overwrite: true,
+      directoryName: editor.skill.directoryName,
+      markdown: editor.markdown,
+      ...(editor.skill.contentSha256 ? { expectedContentSha256: editor.skill.contentSha256 } : {}),
+      ...(editor.skill.managedBundleSha256 ? { expectedManagedBundleSha256: editor.skill.managedBundleSha256 } : {}),
+    }
   }
   return {
     ...scopeTarget,
@@ -557,14 +565,21 @@ export function evaluateEditorDraft(
   bundledFiles: readonly WritingSkillBundledFile[],
   fallbackDirectoryName?: string,
   expectedWritingLanguage?: WritingLanguage,
+  manifestFree = false,
 ): EvaluatedSkillEditorDraft {
   const empty = !markdown.trim()
   const hasNullByte = markdown.includes('\0')
   const availableMap = new Map(bundledFiles.map(file => [canonicalWritingSkillPathKey(file.path), file.content]))
-  const inspection = inspectLocalWritingSkill(markdown, {
-    fallbackName: fallbackDirectoryName,
-    readFile: relativePath => availableMap.get(canonicalWritingSkillPathKey(relativePath)),
-  })
+  const inspection: WritingSkillPackageInspection = manifestFree
+    ? {
+        ...inspectWritingSkillMarkdown(markdown),
+        bundledFiles: [],
+        unbundledReferences: [],
+      }
+    : inspectLocalWritingSkill(markdown, {
+        fallbackName: fallbackDirectoryName,
+        readFile: relativePath => availableMap.get(canonicalWritingSkillPathKey(relativePath)),
+      })
   const rawUtf8Bytes = UTF8_ENCODER.encode(markdown).byteLength
   const effectiveUtf8Bytes = Math.max(rawUtf8Bytes, inspection.utf8Bytes)
   const overLimit = effectiveUtf8Bytes > MAX_WRITING_SKILL_BYTES

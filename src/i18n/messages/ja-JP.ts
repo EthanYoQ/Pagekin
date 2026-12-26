@@ -280,6 +280,7 @@ export const jaJP = {
   'error.writingSkillInspectGithubFirst': '先にこの Skill を確認してからインストールしてください。',
   'error.writingSkillInspectLocalFirst': 'インストールを確定する前に、このローカルの Writing Skill をチェックしてください',
   'error.writingSkillChangedAfterInspection': 'チェックの後に Writing Skill が変わりました。もう一度チェックしてください',
+  'error.writingSkillChangedExternally': 'この Skill は外部で変更または削除されました。再読み込みしてお試しください。',
   'error.writingSkillUrlPasteSkill': 'GitHub にある Skill のアドレスを貼り付けてください。',
   'error.writingSkillUrlNotUrl': 'アドレスが正しくありません。GitHub の Skill のアドレスを貼り付けてください。',
   'error.writingSkillUrlHttpsOnly': 'https:// で始まる公開の GitHub アドレスだけに対応しています。',

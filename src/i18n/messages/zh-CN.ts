@@ -280,6 +280,7 @@ export const zhCN = {
   'error.writingSkillInspectGithubFirst': '请先点检查，再安装这个 Skill。',
   'error.writingSkillInspectLocalFirst': '请先检查该本机 Writing Skill，再确认安装',
   'error.writingSkillChangedAfterInspection': 'Writing Skill 在检查后已发生变化，请重新检查',
+  'error.writingSkillChangedExternally': '该 Skill 已在外部变更或被删除，请刷新后重试。',
   'error.writingSkillUrlPasteSkill': '请粘贴 Skill 在 GitHub 上的地址。',
   'error.writingSkillUrlNotUrl': '网址不对，请粘贴 GitHub 上 Skill 的地址。',
   'error.writingSkillUrlHttpsOnly': '只支持 https:// 开头的公开 GitHub 地址。',
