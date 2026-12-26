@@ -520,6 +520,49 @@ describe('copyUnmanagedSkillEntriesToStagingSync', () => {
     } finally {
       fs.chmodSync(notePath, 0o644)
     }
+
+    const dirModeRoot = path.join(parent, 'unmanaged-dir-mode')
+    const nestedDir = path.join(dirModeRoot, 'outer', 'inner')
+    fs.mkdirSync(nestedDir, { recursive: true })
+    fs.writeFileSync(path.join(nestedDir, 'note.txt'), 'nested', 'utf8')
+    const realLstat = fs.lstatSync
+    let simulatedDirMode = 0o755
+    const dirModeSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((target: fs.PathLike, options?: fs.StatSyncOptions) => {
+      const stat = realLstat(target, options as never)
+      if (String(target) === nestedDir) {
+        return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { mode: (stat.mode & ~0o777) | simulatedDirMode })
+      }
+      return stat
+    }) as typeof fs.lstatSync)
+    try {
+      const hash755 = hashUnmanagedSkillEntriesSync(dirModeRoot, [])
+      simulatedDirMode = 0o700
+      const hash700 = hashUnmanagedSkillEntriesSync(dirModeRoot, [])
+      expect(hash700).not.toBe(hash755)
+    } finally {
+      dirModeSpy.mockRestore()
+    }
+
+    if (process.platform !== 'win32') {
+      const posixStaging = path.join(parent, 'unmanaged-dir-mode-staging')
+      fs.mkdirSync(posixStaging, { recursive: true })
+      fs.chmodSync(nestedDir, 0o550)
+      fs.chmodSync(path.join(dirModeRoot, 'outer'), 0o750)
+      try {
+        copyUnmanagedSkillEntriesToStagingSync({
+          existingDirectory: dirModeRoot,
+          stagingDirectory: posixStaging,
+          managedPaths: [],
+        })
+        expect(fs.statSync(path.join(posixStaging, 'outer', 'inner')).mode & 0o777).toBe(0o550)
+        expect(fs.statSync(path.join(posixStaging, 'outer')).mode & 0o777).toBe(0o750)
+      } finally {
+        fs.chmodSync(path.join(dirModeRoot, 'outer'), 0o755)
+        fs.chmodSync(nestedDir, 0o755)
+        fs.chmodSync(path.join(posixStaging, 'outer'), 0o755)
+        fs.chmodSync(path.join(posixStaging, 'outer', 'inner'), 0o755)
+      }
+    }
   })
 
   it('rejects symlinks and excessive depth or entry counts fail-closed', () => {

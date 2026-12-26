@@ -654,4 +654,22 @@ describe('Unicode safe segments, directory slug derivation, and full Chinese wri
     expect(isValidWritingSkillHumanName('   ')).toBe(false)
     expect(isValidWritingSkillHumanName('bad\u200bname')).toBe(false)
   })
+
+  it('rejects missing relative references declared via reference-style link definitions in inspectWritingSkillMarkdown', () => {
+    const refDef = '---\nname: ref-def-legacy\n---\nFollow [guide][g].\n\n[g]: ./references/missing.md'
+    expect(inspectWritingSkillMarkdown(refDef)).toMatchObject({
+      compatible: false,
+      reasons: ['relative-reference'],
+    })
+    const parentRefDef = '---\nname: parent-ref-def\n---\nFollow [guide][g].\n\n[g]: ../outside.md'
+    expect(inspectWritingSkillMarkdown(parentRefDef)).toMatchObject({
+      compatible: false,
+      reasons: ['relative-reference'],
+    })
+    const httpsRefDef = '---\nname: https-ref-def\n---\nFollow [guide][g].\n\n[g]: https://example.com/references/a.md'
+    expect(inspectWritingSkillMarkdown(httpsRefDef)).toMatchObject({
+      compatible: true,
+      reasons: [],
+    })
+  })
 })

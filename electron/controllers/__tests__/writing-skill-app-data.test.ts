@@ -1730,6 +1730,37 @@ Keep concrete action.`)))
       markdown: '---\nname: bundle-concurrency-guard\n---\nFresh editor save citing references/style.md.',
     })).resolves.toMatchObject({ success: true })
     expect(fs.readFileSync(path.join(bundleConcurrencyDir, 'references', 'style.md'), 'utf8')).toBe('Version 2 external style.')
+
+    const beforeExplicit = (await handler('skills:list-user')({}) as Array<{
+      name: string
+      contentSha256?: string
+      managedBundleSha256?: string
+    }>).find(item => item.name === 'bundle-concurrency-guard')!
+    let injectedExplicitRace = false
+    const explicitRaceSpy = vi.spyOn(fs, 'renameSync').mockImplementation((oldPath, newPath) => {
+      if (!injectedExplicitRace && String(newPath).includes('.backup-')) {
+        injectedExplicitRace = true
+        fs.writeFileSync(path.join(String(oldPath), 'references', 'style.md'), 'Version 3 mid-explicit-swap style.', 'utf8')
+      }
+      return realRename(oldPath, newPath)
+    })
+    try {
+      await expect(handler('skills:save-custom')({}, {
+        scope: 'user',
+        directoryName: 'bundle-concurrency-guard',
+        overwrite: true,
+        expectedContentSha256: beforeExplicit.contentSha256,
+        expectedManagedBundleSha256: beforeExplicit.managedBundleSha256,
+        markdown: '---\nname: bundle-concurrency-guard\n---\nExplicit bundle replacement citing references/style.md.',
+        bundledFiles: [{ path: 'references/style.md', content: 'Replaced style.' }],
+      })).resolves.toMatchObject({
+        success: false,
+        error: 'This skill was modified or deleted on disk. Reload and try again.',
+      })
+    } finally {
+      explicitRaceSpy.mockRestore()
+    }
+    expect(fs.readFileSync(path.join(bundleConcurrencyDir, 'references', 'style.md'), 'utf8')).toBe('Version 3 mid-explicit-swap style.')
   })
 
   it('keeps writingSkill error catalog keys unified without inline shadowing in app-errors', async () => {

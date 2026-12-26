@@ -491,11 +491,15 @@ export interface ManagedBundleSnapshot {
 }
 
 export interface PreservedSkillBackupExpectation {
-  readonly unmanagedManagedPaths: readonly string[]
-  readonly unmanagedTreeSha256: string
-  readonly managedPaths: readonly string[]
-  readonly hasManifest: boolean
-  readonly managedTreeSha256: string
+  readonly unmanaged?: {
+    readonly managedPaths: readonly string[]
+    readonly treeSha256: string
+  }
+  readonly managed?: {
+    readonly managedPaths: readonly string[]
+    readonly hasManifest: boolean
+    readonly treeSha256: string
+  }
 }
 
 function computeManagedBundleSnapshotDigest(
@@ -765,6 +769,7 @@ function walkUnmanagedSkillEntriesSync(options: {
   const skillKey = canonicalWritingSkillPathKey('SKILL.md')
   const manifestKey = canonicalWritingSkillPathKey(WRITING_SKILL_BUNDLE_MANIFEST)
   const snapshotRecords: Array<readonly [kind: 'dir' | 'file', relative: string, sha256: string, modeOctal: string]> = []
+  const stagedDirectories: Array<{ destDir: string; mode: number }> = []
   let visited = 0
   let copiedBytes = 0
 
@@ -821,10 +826,13 @@ function walkUnmanagedSkillEntriesSync(options: {
         if (!collisionSet.tryAddDirectory(normalizedRelative)) throw new WritingSkillPackageError('SOURCE_INVALID')
         seenDirectoriesByKey.set(relativeKey, normalizedRelative)
         if (walk(sourcePath, relative, depth + 1)) {
+          const rawDirMode = info.mode & 0o777
           if (options.stagingDirectory !== undefined) {
-            fs.mkdirSync(path.join(options.stagingDirectory, ...relative.split('/')), { recursive: true })
+            const destDir = path.join(options.stagingDirectory, ...relative.split('/'))
+            fs.mkdirSync(destDir, { recursive: true })
+            stagedDirectories.push({ destDir, mode: rawDirMode || 0o700 })
           }
-          snapshotRecords.push(['dir', relative, '', ''])
+          snapshotRecords.push(['dir', relative, '', rawDirMode.toString(8)])
           hasUnmanaged = true
         }
         continue
@@ -835,6 +843,11 @@ function walkUnmanagedSkillEntriesSync(options: {
   }
 
   walk(options.existingDirectory, '', 1)
+  if (options.stagingDirectory !== undefined && process.platform !== 'win32') {
+    for (const { destDir, mode } of stagedDirectories) {
+      fs.chmodSync(destDir, mode)
+    }
+  }
   snapshotRecords.sort((left, right) => (
     left[1] < right[1]
       ? -1
@@ -871,16 +884,20 @@ export function verifyPreservedSkillBackupSync(
   backupDirectory: string,
   expected: PreservedSkillBackupExpectation,
 ): void {
-  const actualUnmanaged = hashUnmanagedSkillEntriesSync(backupDirectory, expected.unmanagedManagedPaths)
-  if (actualUnmanaged !== expected.unmanagedTreeSha256) {
-    throw new WritingSkillPackageError('SOURCE_INVALID')
+  if (expected.unmanaged) {
+    const actualUnmanaged = hashUnmanagedSkillEntriesSync(backupDirectory, expected.unmanaged.managedPaths)
+    if (actualUnmanaged !== expected.unmanaged.treeSha256) {
+      throw new WritingSkillPackageError('SOURCE_INVALID')
+    }
   }
-  const actualManaged = hashManagedBundleSnapshotSync(
-    backupDirectory,
-    expected.managedPaths,
-    expected.hasManifest,
-  )
-  if (actualManaged !== expected.managedTreeSha256) {
-    throw new WritingSkillPackageError('SOURCE_INVALID')
+  if (expected.managed) {
+    const actualManaged = hashManagedBundleSnapshotSync(
+      backupDirectory,
+      expected.managed.managedPaths,
+      expected.managed.hasManifest,
+    )
+    if (actualManaged !== expected.managed.treeSha256) {
+      throw new WritingSkillPackageError('SOURCE_INVALID')
+    }
   }
 }

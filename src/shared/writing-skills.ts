@@ -712,6 +712,7 @@ function suggestedStage(fields: Record<string, string>, content: string): Writin
 
 function citesSkillDirectory(content: string): boolean {
   return /\]\(\s*(?:\.\.?[/\\]|(?:references?|assets?)[/\\])/i.test(content)
+    || /^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*<?(?:\.\.?[/\\]|(?:references?|assets?)[/\\])/im.test(content)
     || /(?:^|[\s`'"(（【《「『“‘])(?:references?|assets?)[/\\][^\s`'")，。、；：！？”’]+/im.test(content)
     || /\$\{skill_dir\}/i.test(content)
 }

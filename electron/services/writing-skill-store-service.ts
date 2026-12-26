@@ -447,6 +447,7 @@ function writeWritingSkillAtomically(params: {
   bundledFiles: readonly WritingSkillBundledFile[]
   overwrite: boolean
   expectedContentSha256?: string
+  preserveUnmanaged?: boolean
   expectedManagedSnapshot?: Pick<ManagedBundleSnapshot, 'hasManifest' | 'managedPaths' | 'managedTreeSha256'>
   writeBundleManifest?: boolean
 }): InstalledWritingSkill {
@@ -459,6 +460,7 @@ function writeWritingSkillAtomically(params: {
     bundledFiles,
     overwrite,
     expectedContentSha256,
+    preserveUnmanaged = false,
     expectedManagedSnapshot,
     writeBundleManifest = true,
   } = params
@@ -494,26 +496,26 @@ function writeWritingSkillAtomically(params: {
       fs.writeFileSync(target, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
     }
     const unmanagedManagedPaths = [...bundledFiles.map(file => file.path), ...(expectedManagedSnapshot?.managedPaths ?? [])]
-    let backupExpectation: PreservedSkillBackupExpectation | undefined
-    if (expectedManagedSnapshot && matchedEntryPath) {
+    let unmanagedExpectation: PreservedSkillBackupExpectation['unmanaged']
+    if (preserveUnmanaged && matchedEntryPath) {
       try {
         const { unmanagedTreeSha256 } = copyUnmanagedSkillEntriesToStagingSync({
           existingDirectory: matchedEntryPath,
           stagingDirectory: stagingDir,
           managedPaths: unmanagedManagedPaths,
         })
-        backupExpectation = {
-          unmanagedManagedPaths,
-          unmanagedTreeSha256,
-          managedPaths: expectedManagedSnapshot.managedPaths,
-          hasManifest: expectedManagedSnapshot.hasManifest,
-          managedTreeSha256: expectedManagedSnapshot.managedTreeSha256,
-        }
+        unmanagedExpectation = { managedPaths: unmanagedManagedPaths, treeSha256: unmanagedTreeSha256 }
       } catch (error) {
         if (error instanceof WritingSkillPackageError) throw packageRejection(error.code)
         throw error
       }
     }
+    const managedExpectation: PreservedSkillBackupExpectation['managed'] = expectedManagedSnapshot
+      ? { managedPaths: expectedManagedSnapshot.managedPaths, hasManifest: expectedManagedSnapshot.hasManifest, treeSha256: expectedManagedSnapshot.managedTreeSha256 }
+      : undefined
+    const backupExpectation = (unmanagedExpectation || managedExpectation)
+      ? { unmanaged: unmanagedExpectation, managed: managedExpectation }
+      : undefined
 
     if (!matchedEntryPath) {
       renameSkillDirectorySync(stagingDir, requestedDirectory)
@@ -531,10 +533,10 @@ function writeWritingSkillAtomically(params: {
       const backupDir = path.join(canonicalRoot, `.backup-${randomUUID()}`)
       renameSkillDirectorySync(matchedEntryPath, backupDir)
       try {
-        assertExistingSkillMatchesExpected(backupDir, expectedContentSha256)
         if (backupExpectation) {
           assertPreservedBackupMatchesExpected(backupDir, backupExpectation)
         }
+        assertExistingSkillMatchesExpected(backupDir, expectedContentSha256)
         renameSkillDirectorySync(stagingDir, requestedDirectory)
         stagingCommitted = true
       } catch (renameError) {
@@ -904,12 +906,10 @@ export function createWritingSkillStoreService() {
           } else if (snapshot.bundle.status === 'damaged') {
             throw packageRejection('SOURCE_INVALID')
           }
-          if (preserveUnmanaged) {
-            expectedManagedSnapshot = snapshot
-            if (snapshot.bundle.status === 'intact') {
-              existingBundleStatus = 'intact'
-              availableBundled = snapshot.bundle.files
-            }
+          expectedManagedSnapshot = snapshot
+          if (preserveUnmanaged && snapshot.bundle.status === 'intact') {
+            existingBundleStatus = 'intact'
+            availableBundled = snapshot.bundle.files
           }
         }
       }
@@ -959,6 +959,7 @@ export function createWritingSkillStoreService() {
         bundledFiles: referencedBundled,
         overwrite: request.overwrite === true,
         expectedContentSha256,
+        preserveUnmanaged,
         expectedManagedSnapshot,
         writeBundleManifest,
       })
