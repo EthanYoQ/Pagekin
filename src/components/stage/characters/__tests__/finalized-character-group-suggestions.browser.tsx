@@ -1451,3 +1451,72 @@ it('聚合列表后续刷新失败时保留已缓存分组且不隐藏未被缓�
   expect(host.textContent).toContain('第 4 章待确认的人物：赵船夫')
   expect(host.textContent).not.toContain('第 1 章待确认的人物：王掌柜')
 })
+
+it('拆分模式取消勾选记为别名后，默认动作在归入与新建之间自动切换再恢复仍保留取消状态', async () => {
+  roster = [{ characterId: 'wang-a', name: '老王', role: 'supporting' }]
+  const setWangCandidateIds = (candidateIds: string[]) => {
+    groups = groups.map(group => (
+      group.groupKey === '王掌柜'
+        ? {
+            ...group,
+            candidateIds,
+            occurrences: group.occurrences.map(occ => ({ ...occ, candidateIds })),
+          }
+        : group
+    ))
+  }
+  setWangCandidateIds(['wang-a'])
+  revision = 3
+  await act(async () => root.render(<CharacterSuggestions key="split-preserve-alias-pref" />))
+  await waitUntil(() => expect(host.textContent).toContain('王掌柜 · 首次出场 第 1 章 · 共 3 章动态证据'))
+
+  await act(async () => { host.querySelector('.cast-suggestion button')!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+  await waitUntil(() => expect(host.textContent).toContain('拆分为逐章处理'))
+  const splitBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('拆分为逐章处理'))!
+  await act(async () => { splitBtn.click() })
+  await waitUntil(() => expect(host.querySelectorAll('.cast-group-split-item')).toHaveLength(3))
+
+  const ch2Card = host.querySelector('.cast-group-split-item[data-chapter="2"]')!
+  expect(ch2Card.querySelector<HTMLSelectElement>('select')!.value).toBe('map:wang-a')
+  const aliasCheck = ch2Card.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+  expect(aliasCheck.checked).toBe(true)
+  await act(async () => { aliasCheck.click() })
+  expect(aliasCheck.checked).toBe(false)
+
+  setWangCandidateIds([])
+  revision = 4
+  await act(async () => {
+    useCharacterStore.setState(state => ({ rosterRevision: (state.rosterRevision ?? 0) + 1 }))
+  })
+  await waitUntil(() => {
+    const refreshedCard = host.querySelector('.cast-group-split-item[data-chapter="2"]')!
+    expect(refreshedCard.querySelector<HTMLSelectElement>('select')!.value).toBe('create')
+    expect(refreshedCard.querySelector('input[type="checkbox"]')).toBeNull()
+  })
+
+  setWangCandidateIds(['wang-a'])
+  revision = 5
+  await act(async () => {
+    useCharacterStore.setState(state => ({ rosterRevision: (state.rosterRevision ?? 0) + 1 }))
+  })
+  await waitUntil(() => {
+    const refreshedCard = host.querySelector('.cast-group-split-item[data-chapter="2"]')!
+    expect(refreshedCard.querySelector<HTMLSelectElement>('select')!.value).toBe('map:wang-a')
+    expect(refreshedCard.querySelector('input[type="checkbox"]')).not.toBeNull()
+  })
+
+  const restoredCard = host.querySelector('.cast-group-split-item[data-chapter="2"]')!
+  expect(restoredCard.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(false)
+
+  const applyCh2Btn = [...restoredCard.querySelectorAll('button')].find(b => b.textContent?.includes('确认本章'))!
+  await act(async () => { applyCh2Btn.click() })
+  await waitUntil(() => expect(calls('character-proposal:resolve-finalized-group')).toHaveLength(1))
+  expect(calls('character-proposal:resolve-finalized-group')[0]).toMatchObject({
+    action: 'map',
+    characterId: 'wang-a',
+    addAlias: false,
+    aliasName: '王掌柜',
+    expectedRevision: 5,
+    items: [{ proposalBatchId: 'cpb:ch2', selectionKey: 'update:0' }],
+  })
+})

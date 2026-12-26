@@ -64,7 +64,6 @@ export function SplitOccurrenceCard({
     setTrackedDefaultAction(defaultActionValue)
     if (!selectionTouched) {
       setActionValue(defaultActionValue)
-      setAddAlias(true)
     }
   }
 
