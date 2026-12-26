@@ -15,6 +15,7 @@ import { ipc } from '../../../services/ipc-client'
 import type { ReviewCycleProjection } from '../../../shared/review-cycle'
 import { confirmationSourceReviewId, parseHumanConfirmedReviewSnapshot } from '../../../shared/human-confirmed-review'
 import CodeMirrorEditor, { type AnnotationRevision, type ProseLocator } from '../../editor/CodeMirrorEditor'
+import { StaleAnnotationNotice } from '../../editor/EditorAnnotationPanel'
 import { reviewSession } from '../../editor/review-checklist'
 import { useDraftActions } from '../../editor/use-draft-actions'
 import { sameProjectSessionContext } from '../../../shared/project-session-context'
@@ -180,6 +181,22 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
       : text(`${labelZh} v${draft.meta.version} · ${units}`, `${labelEn} v${draft.meta.version} · ${units}`, `${labelJa} v${draft.meta.version} · ${units}`)
   const editable = !draft.isReadonly && !draft.isChapterBusy
   const proseEditable = editable && !switching
+  const staleAnnotationWarning = useChapterEphemeralDraftStore(state => {
+    if (!ephemeralTarget || !sameProjectSessionContext(state.session, ephemeralTarget.session)) return null
+    const slot = state.byDraft[ephemeralTarget.draftId]
+    if (!slot || slot.chapterNumber !== ephemeralTarget.chapterNumber) return null
+    return slot.staleAnnotationWarning ?? null
+  })
+  const hasPendingAnnotations = useChapterEphemeralDraftStore(state => {
+    if (!ephemeralTarget || !sameProjectSessionContext(state.session, ephemeralTarget.session)) return false
+    const slot = state.byDraft[ephemeralTarget.draftId]
+    return Boolean(slot && slot.chapterNumber === ephemeralTarget.chapterNumber && slot.annotations?.length)
+  })
+  const showChapterStaleNotice = Boolean(
+    staleAnnotationWarning
+    && staleAnnotationWarning.invalidatedCount > 0
+    && (!proseEditable || !sheetFree || annotationRevision !== null || !hasPendingAnnotations),
+  )
   useEffect(() => {
     if (covered) return
     useStageStore.setState({ proseFind: { replace: proseEditable, open: () => proseRef.current?.openFind() } })
@@ -229,6 +246,12 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
               )}
               {stage === 'final' && (
                 <FinalizedStateCheckNotice projectKey={projectKey} chapterNumber={chapterNumber} />
+              )}
+              {showChapterStaleNotice && staleAnnotationWarning && ephemeralTarget && (
+                <StaleAnnotationNotice
+                  warning={staleAnnotationWarning}
+                  onDismiss={() => useChapterEphemeralDraftStore.getState().clearStaleAnnotationWarning(ephemeralTarget)}
+                />
               )}
             </div>
           )}
