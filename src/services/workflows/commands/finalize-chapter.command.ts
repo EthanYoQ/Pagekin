@@ -368,7 +368,7 @@ export class RunFinalizePostProcessCommand extends BaseWorkflowCommand<PostProce
     ) {
       throw authorError(context.interfaceLocale, { note: note('定稿正文来源收据已失效，后处理未启动', 'The finalized manuscript source receipt is stale, so post-processing was not started.', '参照していた定稿の本文が最新ではないため、後処理を開始しませんでした。') })
     }
-    const explicit: Partial<Record<FinalizationStepKey, { retryRunId: string; retryOf?: FinalizedCharacterArtifact }>> = {}
+    const explicit: Partial<Record<FinalizationStepKey, { retryRunId?: string; retryOf?: FinalizedCharacterArtifact; refreshMode?: boolean }>> = {}
     if (this.params.retryInvalidResult) {
       for (const stepKey of ['chapter_notes', 'character_cards'] as const) {
         if (this.params.stepKeys && !this.params.stepKeys.includes(stepKey)) continue
@@ -379,8 +379,19 @@ export class RunFinalizePostProcessCommand extends BaseWorkflowCommand<PostProce
         if (!recovery || recovery.effect || !latest || latest.inFlight) continue
         const candidate = (recovery.view.candidates ?? recovery.view.artifacts).at(-1)
         const usable = !latest.failureCode && latest.finishReason === 'stop' && candidate?.status === 'completed' && candidate.compositionEligible
-        explicit[stepKey] = { retryRunId: recovery.view.handle.runId,
-          ...(usable && stepKey === 'character_cards' ? { retryOf: { artifactId: candidate.artifactId, revision: candidate.revision, textHash: candidate.textHash } } : {}) }
+        if (
+          recovery.latestRefresh?.view.handle.runId === recovery.view.handle.runId
+          && recovery.latestRefresh.state === 'failed'
+          && recovery.latestRefresh.failureCode === null
+          && usable
+        ) {
+          explicit[stepKey] = { refreshMode: true }
+        } else {
+          explicit[stepKey] = {
+            retryRunId: recovery.view.handle.runId,
+            ...(usable && stepKey === 'character_cards' ? { retryOf: { artifactId: candidate.artifactId, revision: candidate.revision, textHash: candidate.textHash } } : {}),
+          }
+        }
       }
     }
     const generation: FinalizePostProcessGeneration = {
@@ -393,7 +404,7 @@ export class RunFinalizePostProcessCommand extends BaseWorkflowCommand<PostProce
           if (!resolved) throw new Error('GENERATION_MODEL_REQUIRED')
           return resolved
         },
-        ...(generationContext.data.generationBatchId && generationContext.mainGenerationRootHandle
+        ...(!explicit[stepKey]?.refreshMode && generationContext.data.generationBatchId && generationContext.mainGenerationRootHandle
           ? { parentRootActionId: generationContext.mainGenerationRootHandle.rootActionId } : {}),
         ...explicit[stepKey],
         cancelled: () => generationContext.cancelled,

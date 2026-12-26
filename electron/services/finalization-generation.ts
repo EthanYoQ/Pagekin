@@ -98,6 +98,7 @@ export interface FinalizationSlotInspection {
   latestInForce?: DurableGenerationRun
   latestNonRefresh?: DurableGenerationRun
   latestPendingRefresh?: DurableGenerationRun
+  hasSealed: boolean
 }
 
 export interface FinalizationRefreshAttemptHelpers {
@@ -152,6 +153,7 @@ export class FinalizationGeneration {
     let latest: DurableGenerationRun | undefined
     let latestInForce: DurableGenerationRun | undefined
     let latestNonRefresh: DurableGenerationRun | undefined
+    let hasSealed = false
     for (const entry of hits) {
       const run = this.runs.get(entry.runId)
       const context = readFinalizationGenerationContext(run)
@@ -171,13 +173,21 @@ export class FinalizationGeneration {
       latest = run
       if (!isRefresh) latestNonRefresh = run
       const inForce = this.effectInForce(run)
-      if (inForce) latestInForce = run
-      else if (this.sealedEffect(run)) latestInForce = undefined
+      if (inForce) {
+        hasSealed = true
+        latestInForce = run
+      } else if (this.sealedEffect(run)) {
+        hasSealed = true
+        latestInForce = undefined
+      }
     }
-    const latestPendingRefresh = latest && readFinalizationGenerationContext(latest).refreshMode === true && !this.sealedEffect(latest)
+    const latestPendingRefresh = latest
+      && readFinalizationGenerationContext(latest).refreshMode === true
+      && !this.sealedEffect(latest)
+      && (!hasSealed || latestInForce !== undefined)
       ? latest
       : undefined
-    return { latest, latestInForce, latestNonRefresh, latestPendingRefresh }
+    return { latest, latestInForce, latestNonRefresh, latestPendingRefresh, hasSealed }
   }
 
   refreshAttempt(run: DurableGenerationRun, helpers: FinalizationRefreshAttemptHelpers): FinalizationGenerationRefreshAttempt {
@@ -291,10 +301,10 @@ export class FinalizationGeneration {
     const slotState = this.inspect(slot)
     const prior = slotState.latest
     const priorIsRefresh = prior ? readFinalizationGenerationContext(prior).refreshMode === true : false
-    const priorIsUnsealedRefresh = prior !== undefined && priorIsRefresh && !this.sealedEffect(prior)
+    const priorIsPendingRefresh = prior !== undefined && slotState.latestPendingRefresh?.runId === prior.runId
     const explicitRetry = prior !== undefined && request.retryRunId === prior.runId
-    if (request.refreshMode === false && explicitRetry && priorIsUnsealedRefresh) throw new Error('GENERATION_FINALIZATION_SLOT_INVALID')
-    const refreshMode = request.refreshMode === true || (request.refreshMode !== false && explicitRetry && priorIsUnsealedRefresh)
+    if (request.refreshMode === false && explicitRetry && priorIsPendingRefresh) throw new Error('GENERATION_FINALIZATION_SLOT_INVALID')
+    const refreshMode = request.refreshMode === true || (request.refreshMode !== false && explicitRetry && priorIsPendingRefresh)
     const siblingState = this.inspect({ source: slot.source, stepKey: slot.stepKey === 'chapter_notes' ? 'character_cards' : 'chapter_notes' })
     const sibling = siblingState.latestInForce ?? siblingState.latestNonRefresh
 
@@ -319,7 +329,7 @@ export class FinalizationGeneration {
       } else if (
         !priorIsRefresh
         || this.sealedEffect(prior)
-        || (slotState.latestNonRefresh !== undefined && !slotState.latestInForce)
+        || ((slotState.latestNonRefresh !== undefined || slotState.hasSealed) && !slotState.latestInForce)
         || notesStatus.kind === 'stale'
       ) {
         throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')

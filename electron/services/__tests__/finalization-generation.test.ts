@@ -12,6 +12,8 @@ import { ChapterDeletionRepository } from '../../repositories/chapter-deletion-r
 import { DraftRepository } from '../../repositories/draft-repository'
 import { countDraftUnits } from '../../../src/shared/draft-units'
 import { SummaryRepository, invalidateContinuityProjectionFrom } from '../../repositories/summary-repository'
+import { PostProcessRepository } from '../../repositories/post-process-repository'
+import { canRegenerateFinalizationStep } from '../../../src/shared/finalization-generation'
 import { getProjectDb } from '../../database'
 import { GenerationRunRepository, textHash } from '../../repositories/generation-run-repository'
 import { UNSETTLED_ROOTS, admitGenerationLedger } from '../../repositories/generation-ledger-admission'
@@ -1606,4 +1608,131 @@ it('#1371 当前代角色建议在旧摘要行尚未刷新时仍可取消，而�
   expectedRevision: currentBatch.revision,
  })
  expect(cancelled.status).toBe('cancelled')
+})
+
+it('#1463 普通章 A(封存) -> B(封存过期) -> C(未封存失败刷新)：读回无生效与待处理刷新、不可单刷且 refreshMode 报槽位冲突', async () => {
+ let mode: 'notes' | 'cards-base' | 'cards-proposal' | 'cards-fail' = 'notes'
+ const f = fixture(async (_req, opts) => {
+  if (mode === 'cards-fail') throw new Error('GENERATION_PROVIDER_FAILED')
+  if (mode === 'notes') {
+   opts.onVisible({ kind: 'delta', text: '林岚走进北塔。' })
+  } else if (mode === 'cards-base') {
+   opts.onVisible({ kind: 'delta', text: f.response() })
+  } else {
+   opts.onVisible({ kind: 'delta', text: JSON.stringify({ updates: [{ name: '周明', currentState: { location: '北塔' }, evidence: { text: prose } }] }) })
+  }
+  return { finishReason: 'stop', usage: null }
+ })
+ const notesSlot: FinalizationGenerationSlot = { source: f.prepared.context.source, stepKey: 'chapter_notes' }
+ const cardsSlot: FinalizationGenerationSlot = { source: f.prepared.context.source, stepKey: 'character_cards' }
+
+ mode = 'notes'
+ const notesBase = f.owner.beginFinalizationGeneration({ slot: notesSlot, modelId: 'synthetic' })
+ const notesExec = await f.owner.executeFinalizationGeneration({ handle: notesBase.view.handle })
+ f.owner.commitFinalizationGeneration({ handle: notesBase.view.handle, artifact: f.artifactOf(notesExec) })
+
+ mode = 'cards-base'
+ const runA = f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'synthetic' })
+ const execA = await f.owner.executeFinalizationGeneration({ handle: runA.view.handle })
+ f.owner.commitFinalizationGeneration({ handle: runA.view.handle, artifact: f.artifactOf(execA) })
+
+ mode = 'cards-proposal'
+ const runB = f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'synthetic-b', refreshMode: true })
+ const execB = await f.owner.executeFinalizationGeneration({ handle: runB.view.handle })
+ f.owner.commitFinalizationGeneration({ handle: runB.view.handle, artifact: f.artifactOf(execB) })
+
+ mode = 'cards-fail'
+ const runC = f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'synthetic-b', refreshMode: true })
+ await f.owner.executeFinalizationGeneration({ handle: runC.view.handle })
+
+ invalidateContinuityProjectionFrom(f.db, 1)
+
+ mode = 'notes'
+ const repairedNotes = f.owner.beginFinalizationGeneration({ slot: notesSlot, modelId: 'synthetic' })
+ const repairedNotesExec = await f.owner.executeFinalizationGeneration({ handle: repairedNotes.view.handle })
+ f.owner.commitFinalizationGeneration({ handle: repairedNotes.view.handle, artifact: f.artifactOf(repairedNotesExec) })
+
+ const recovery = f.owner.readFinalizationGeneration({ slot: cardsSlot })
+ expect(recovery).not.toBeNull()
+ expect(recovery?.effect).toBeUndefined()
+ expect(recovery?.latestRefresh).toBeUndefined()
+ expect(canRegenerateFinalizationStep(recovery, true)).toBe(false)
+ expect(() => f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'synthetic-b', refreshMode: true }))
+  .toThrow('GENERATION_FINALIZATION_SLOT_CONFLICT')
+})
+
+it('#1463 无账本历史章 B(封存过期) -> C(未封存失败刷新)：修复要点后仍无生效与待处理刷新、不可单刷且 refreshMode 报槽位冲突', async () => {
+ let mode: 'notes' | 'cards-proposal' | 'cards-fail' = 'cards-proposal'
+ const f = fixture(async (_req, opts) => {
+  if (mode === 'cards-fail') throw new Error('GENERATION_PROVIDER_FAILED')
+  if (mode === 'notes') {
+   opts.onVisible({ kind: 'delta', text: '林岚走进北塔。' })
+  } else {
+   opts.onVisible({ kind: 'delta', text: JSON.stringify({ updates: [{ name: '周明', currentState: { location: '北塔' }, evidence: { text: prose } }] }) })
+  }
+  return { finishReason: 'stop', usage: null }
+ })
+ const source = f.prepared.context.source
+ SummaryRepository.saveFinalizedContinuity({
+  draftId: source.draftId,
+  chapterNumber: 1,
+  chapterNotes: '旧章要点：林岚走进北塔。',
+  facts: [],
+  projectionGeneration: 0,
+  source,
+ }, f.db)
+ const ppRunId = PostProcessRepository.createRun({
+  triggerSourceType: 'chapter_finalize',
+  triggerSourceId: '1',
+  sourceLabel: '第1章',
+  finalizedSource: source,
+  steps: [
+   { key: 'kb_import', label: '导入知识库', critical: true },
+   { key: 'chapter_notes', label: '章节剧情要点', critical: true },
+   { key: 'character_cards', label: '角色状态更新', critical: false },
+  ],
+ })
+ for (const key of ['kb_import', 'chapter_notes', 'character_cards'] as const) {
+  PostProcessRepository.markStepOk(ppRunId, key)
+ }
+ const notesSlot: FinalizationGenerationSlot = { source, stepKey: 'chapter_notes' }
+ const cardsSlot: FinalizationGenerationSlot = { source, stepKey: 'character_cards' }
+
+ mode = 'cards-proposal'
+ const runB = f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'synthetic-b', refreshMode: true })
+ const execB = await f.owner.executeFinalizationGeneration({ handle: runB.view.handle })
+ f.owner.commitFinalizationGeneration({ handle: runB.view.handle, artifact: f.artifactOf(execB) })
+
+ mode = 'cards-fail'
+ const runC = f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'synthetic-b', refreshMode: true })
+ await f.owner.executeFinalizationGeneration({ handle: runC.view.handle })
+
+ invalidateContinuityProjectionFrom(f.db, 1)
+
+ const recoveryBeforeRepair = f.owner.readFinalizationGeneration({ slot: cardsSlot })
+ expect(recoveryBeforeRepair).not.toBeNull()
+ expect(recoveryBeforeRepair?.effect).toBeUndefined()
+ expect(recoveryBeforeRepair?.latestRefresh).toBeUndefined()
+ expect(canRegenerateFinalizationStep(recoveryBeforeRepair, true)).toBe(false)
+
+ mode = 'notes'
+ const repairedNotes = f.owner.beginFinalizationGeneration({ slot: notesSlot, modelId: 'synthetic' })
+ const repairedNotesExec = await f.owner.executeFinalizationGeneration({ handle: repairedNotes.view.handle })
+ f.owner.commitFinalizationGeneration({ handle: repairedNotes.view.handle, artifact: f.artifactOf(repairedNotesExec) })
+
+ const recoveryAfterRepair = f.owner.readFinalizationGeneration({ slot: cardsSlot })
+ expect(recoveryAfterRepair).not.toBeNull()
+ expect(recoveryAfterRepair?.effect).toBeUndefined()
+ expect(recoveryAfterRepair?.latestRefresh).toBeUndefined()
+ expect(canRegenerateFinalizationStep(recoveryAfterRepair, true)).toBe(false)
+ expect(() => f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'synthetic-b', refreshMode: true }))
+  .toThrow('GENERATION_FINALIZATION_SLOT_CONFLICT')
+
+ const normalRepair = f.owner.beginFinalizationGeneration({
+  slot: cardsSlot,
+  modelId: 'synthetic',
+  retryRunId: runC.view.handle.runId,
+ })
+ expect(normalRepair.context.refreshMode).toBeUndefined()
+ expect(normalRepair.view.handle.runId).not.toBe(runC.view.handle.runId)
 })

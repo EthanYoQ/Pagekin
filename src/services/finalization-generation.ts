@@ -51,18 +51,24 @@ export async function runFinalizationGeneration(options: {
     if (existing) validate(existing)
     if (!options.refreshMode && existing?.effect) return existing.effect
     if (options.cancelled()) throw new Error('GENERATION_WORKFLOW_CANCELLED')
+    const reusingCompletedRefresh = Boolean(
+      options.refreshMode
+      && !options.retryRunId
+      && existing?.latestRefresh?.state === 'failed'
+      && existing.latestRefresh.failureCode === null,
+    )
     const retryRunId = options.retryRunId ?? (
       options.refreshMode
       && existing?.latestRefresh
       && existing.latestRefresh.state !== 'running'
-      && !(existing.latestRefresh.state === 'failed' && existing.latestRefresh.failureCode === null)
+      && !reusingCompletedRefresh
         ? existing.latestRefresh.view.handle.runId
         : undefined
     )
     const recovery = await ipc.invokeWithProjectSession(session, 'finalization-generation:begin', {
       slot: options.slot,
       modelId: options.refreshMode
-        ? options.modelId()
+        ? (reusingCompletedRefresh && existing?.latestRefresh?.modelId ? existing.latestRefresh.modelId : options.modelId())
         : existing && existing.attemptCount > 0 && !retryRunId ? existing.modelId : options.modelId(),
       ...(options.parentRootActionId ? { parentRootActionId: options.parentRootActionId } : {}),
       ...(retryRunId ? { retryRunId } : {}),
