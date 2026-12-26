@@ -158,3 +158,43 @@ it('故事秘密读取失败记入 unreadable，蓝图读取失败仍保留故�
   expect(secretsText).not.toContain('c-shen')
   expect(invoke.mock.calls.filter(([channel]) => channel === 'db:character-roster-read')).toHaveLength(1)
 })
+
+it('角色更名与同名冲突时，行内上下文将碰撞角色秘密保留在视角禁区内', async () => {
+  bridge({
+    ...reads,
+    'db:blueprint-get': () => ({ ...blueprint, chapterNumber: 4, povCharacter: '林岚' }),
+    'db:character-roster-read': () => ({
+      status: 'ready',
+      entries: [
+        { ...card, characterId: 'char-a', name: '林青' },
+        { ...card, characterId: 'char-b', name: '林岚' },
+      ],
+      aliases: [
+        { characterId: 'char-a', name: '林岚', sourceKey: 'op-1', validFrom: 0, validThrough: 1 },
+      ],
+    }),
+    'db:story-secrets-get': () => [
+      {
+        id: 'sec-b-only',
+        title: '林岚密室钥匙',
+        truth: '新角色林岚藏着北塔密室钥匙。',
+        visibility: 'selected',
+        knownByCharacterIds: ['char-b'],
+        revealChapter: 15,
+        revealedInFinalizedChapter: null,
+      },
+    ],
+  })
+  const context = (await prepareEditorChapterContext({
+    session,
+    novelConfig: { narrativePOV: 'third_limited' },
+    language: 'zh-CN',
+    chapterNumber: 4,
+    action: 'continue',
+    precedingChars: 0,
+  })).context
+  const secretsText = context.blocks.find(block => block.kind === 'secrets')?.text ?? ''
+  expect(secretsText).toContain('<epistemic_forbidden_knowledge>')
+  expect(secretsText).toContain('林岚密室钥匙')
+  expect(secretsText).not.toContain('【当前视角已知真相】')
+})

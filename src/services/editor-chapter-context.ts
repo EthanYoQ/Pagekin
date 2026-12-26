@@ -49,10 +49,11 @@ export async function prepareEditorChapterContext(request: {
       : Promise.resolve<RosterLoadResult | null>(null),
   ])
   const names = blueprint?.characters ?? []
-  const rosterEntriesForSecrets: readonly EpistemicCharacterRef[] | undefined =
-    rosterLoad?.status === 'ok' && (rosterLoad.roster.status === 'ready' || rosterLoad.roster.status === 'empty')
-      ? rosterLoad.roster.entries
-      : undefined
+  const validRoster = rosterLoad?.status === 'ok' && (rosterLoad.roster.status === 'ready' || rosterLoad.roster.status === 'empty')
+    ? rosterLoad.roster
+    : undefined
+  const rosterEntriesForSecrets: readonly EpistemicCharacterRef[] | undefined = validRoster?.entries
+  const rosterAliasesForSecrets = validRoster?.aliases
   let previousEndingPromise: Promise<Read> | null = null
   const readPreviousEnding = (): Promise<Read> => {
     if (chapterNumber <= 1 || request.precedingChars >= EDITOR_CONTEXT_PREVIOUS_ENDING_BELOW) {
@@ -97,6 +98,7 @@ export async function prepareEditorChapterContext(request: {
           chapterNumber,
           povCharacterName: blueprint?.povCharacter,
           characters: rosterEntriesForSecrets,
+          historicalAliases: rosterAliasesForSecrets,
           writingLanguage: language,
         }).combinedText,
       }

@@ -16,7 +16,7 @@ import { Notice } from '../../ui/Notice'
 import { SegmentedControl } from '../../ui/SegmentedControl'
 import {
   getRetainedStorySecretDraft,
-  setRetainedStorySecretDraft,
+  useRetainedStorySecretDraft,
   useStorySecrets,
   type SecretDraft,
 } from './use-story-secrets'
@@ -57,18 +57,10 @@ export default function StorySecretsSection({ projectKey }: { projectKey: string
 function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; sessionLease: string | undefined }) {
   const text = useLocaleStore(s => s.text)
   const { secrets, characters, status, saving, error, reload, saveSecrets, clearError } = useStorySecrets(projectKey, { includeCharacters: true })
-  const [draft, setDraftState] = useState<SecretDraft | null>(() => getRetainedStorySecretDraft(projectKey, sessionLease))
+  const [draft, updateDraft] = useRetainedStorySecretDraft(projectKey, sessionLease)
   const [expanded, setExpanded] = useState<boolean>(() => getRetainedStorySecretDraft(projectKey, sessionLease) !== null)
   const [formError, setFormError] = useState<string | null>(null)
   const baseId = useId()
-
-  const updateDraft = (updater: SecretDraft | null | ((current: SecretDraft | null) => SecretDraft | null)) => {
-    setDraftState(current => {
-      const next = typeof updater === 'function' ? updater(current) : updater
-      setRetainedStorySecretDraft(projectKey, sessionLease, next)
-      return next
-    })
-  }
 
   const ready = status === 'ready'
   const canMutate = ready && !saving
@@ -164,9 +156,13 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
       ))
       return
     }
-    const existing = draft.id ? secrets.find(item => item.id === draft.id) : undefined
+    const entryId = draft.id ?? `secret-${randomUUID().slice(0, 8)}`
+    if (!draft.id) {
+      updateDraft(current => (current ? { ...current, id: entryId } : null))
+    }
+    const existing = secrets.find(item => item.id === entryId)
     const nextEntry: StorySecret = {
-      id: draft.id ?? `secret-${randomUUID().slice(0, 8)}`,
+      id: entryId,
       title,
       truth,
       visibility: draft.visibility,
@@ -174,9 +170,10 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
       revealChapter,
       revealedInFinalizedChapter: existing?.revealedInFinalizedChapter ?? null,
     }
+    const isExisting = secrets.some(item => item.id === entryId)
     let nextList: StorySecret[]
-    if (draft.id) {
-      nextList = secrets.map(item => (item.id === draft.id ? nextEntry : item))
+    if (isExisting) {
+      nextList = secrets.map(item => (item.id === entryId ? nextEntry : item))
     } else {
       nextList = [...secrets, nextEntry]
     }

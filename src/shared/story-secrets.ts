@@ -24,11 +24,19 @@ export interface EpistemicCharacterRef {
   aliases?: readonly string[]
 }
 
+export interface EpistemicHistoricalAlias {
+  characterId: string
+  name: string
+  sourceKey?: string
+  validThrough?: number | null
+}
+
 interface PartitionStorySecretsOptions {
   chapterNumber: number
   povCharacterId?: string | null
   povCharacterName?: string | null
   characters?: readonly EpistemicCharacterRef[]
+  historicalAliases?: readonly EpistemicHistoricalAlias[]
 }
 
 interface PartitionedStorySecrets {
@@ -167,20 +175,37 @@ export function validateStorySecrets(raw: unknown): StorySecret[] {
   return result
 }
 
+function isRetiredSecondaryAlias(alias: EpistemicHistoricalAlias): boolean {
+  return (
+    alias.validThrough !== undefined
+    && alias.validThrough !== null
+    && typeof alias.sourceKey === 'string'
+    && alias.sourceKey.startsWith('alias:')
+  )
+}
+
 function resolvePovCharacterId(
-  options: Pick<PartitionStorySecretsOptions, 'povCharacterId' | 'povCharacterName' | 'characters'>,
+  options: Pick<PartitionStorySecretsOptions, 'povCharacterId' | 'povCharacterName' | 'characters' | 'historicalAliases'>,
 ): string | null {
   const directId = options.povCharacterId?.trim()
   if (directId) return directId
   const povName = options.povCharacterName?.trim().toLocaleLowerCase('en-US')
   if (!povName || !options.characters?.length) return null
+  const activeIds = new Set<string>()
   const matches = new Set<string>()
   for (const entry of options.characters) {
     const id = entry.characterId?.trim()
     if (!id) continue
+    activeIds.add(id)
     const matchesPrimary = entry.name.trim().toLocaleLowerCase('en-US') === povName
     const matchesAlias = entry.aliases?.some(alias => alias.trim().toLocaleLowerCase('en-US') === povName) ?? false
     if (matchesPrimary || matchesAlias) matches.add(id)
+  }
+  for (const alias of options.historicalAliases ?? []) {
+    if (isRetiredSecondaryAlias(alias)) continue
+    const id = alias.characterId?.trim()
+    if (!id || !activeIds.has(id)) continue
+    if (alias.name.trim().toLocaleLowerCase('en-US') === povName) matches.add(id)
   }
   if (matches.size !== 1) return null
   return [...matches][0]!

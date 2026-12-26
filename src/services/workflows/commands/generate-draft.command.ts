@@ -810,6 +810,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       chapterNumber: this.chapterInfo.chapterNumber,
       povCharacterName: this.chapterInfo.povCharacter,
       characters: characterMaterial.entries,
+      historicalAliases: characterMaterial.historicalAliases,
       writingLanguage,
     })
 

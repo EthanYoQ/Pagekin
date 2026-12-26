@@ -23,10 +23,19 @@ export interface SecretDraft {
 
 type SecretsListener = (projectKey: string, leaseId: string, secrets: StorySecret[]) => void
 type DraftListener = () => void
+type SaveStateListener = () => void
+
+interface SharedSaveState {
+  leaseId: string
+  inFlightCount: number
+  saveError: string | null
+}
 
 const listeners = new Set<SecretsListener>()
 const draftListeners = new Set<DraftListener>()
+const saveStateListeners = new Set<SaveStateListener>()
 const retainedDrafts = new Map<string, { leaseId: string; draft: SecretDraft }>()
+const sharedSaveState = new Map<string, SharedSaveState>()
 let emittingSelfRefresh = false
 
 function draftKey(projectKey: string): string {
@@ -37,16 +46,59 @@ function notifyDraftListeners() {
   for (const listener of draftListeners) listener()
 }
 
+function notifySaveStateListeners() {
+  for (const listener of saveStateListeners) listener()
+}
+
+function readSharedSaveState(
+  projectKey: string,
+  leaseId: string | undefined,
+): { saving: boolean; saveError: string | null } {
+  if (!leaseId) return { saving: false, saveError: null }
+  const entry = sharedSaveState.get(draftKey(projectKey))
+  if (!entry || entry.leaseId !== leaseId) return { saving: false, saveError: null }
+  return { saving: entry.inFlightCount > 0, saveError: entry.saveError }
+}
+
+function beginSharedSave(projectKey: string, leaseId: string): void {
+  const key = draftKey(projectKey)
+  const existing = sharedSaveState.get(key)
+  const nextCount = existing && existing.leaseId === leaseId ? existing.inFlightCount + 1 : 1
+  sharedSaveState.set(key, { leaseId, inFlightCount: nextCount, saveError: null })
+  notifySaveStateListeners()
+}
+
+function finishSharedSave(projectKey: string, leaseId: string, saveError: string | null): void {
+  const key = draftKey(projectKey)
+  const existing = sharedSaveState.get(key)
+  if (!existing || existing.leaseId !== leaseId) return
+  const nextCount = Math.max(0, existing.inFlightCount - 1)
+  if (nextCount === 0 && saveError === null) {
+    sharedSaveState.delete(key)
+  } else {
+    sharedSaveState.set(key, { leaseId, inFlightCount: nextCount, saveError })
+  }
+  notifySaveStateListeners()
+}
+
 useProjectStore.subscribe(state => {
   const activeLease = state.currentProject?.sessionLease
-  let changed = false
+  let draftsChanged = false
   for (const [key, entry] of retainedDrafts) {
     if (!activeLease || entry.leaseId !== activeLease) {
       retainedDrafts.delete(key)
-      changed = true
+      draftsChanged = true
     }
   }
-  if (changed) notifyDraftListeners()
+  let saveStateChanged = false
+  for (const [key, entry] of sharedSaveState) {
+    if (!activeLease || entry.leaseId !== activeLease) {
+      sharedSaveState.delete(key)
+      saveStateChanged = true
+    }
+  }
+  if (draftsChanged) notifyDraftListeners()
+  if (saveStateChanged) notifySaveStateListeners()
 })
 
 export function getRetainedStorySecretDraft(projectKey: string, leaseId: string | undefined): SecretDraft | null {
@@ -71,9 +123,42 @@ export function setRetainedStorySecretDraft(
 }
 
 export function clearRetainedStorySecretDrafts(): void {
-  if (retainedDrafts.size === 0) return
-  retainedDrafts.clear()
-  notifyDraftListeners()
+  const hadDrafts = retainedDrafts.size > 0
+  const hadSaveState = sharedSaveState.size > 0
+  if (hadDrafts) {
+    retainedDrafts.clear()
+    notifyDraftListeners()
+  }
+  if (hadSaveState) {
+    sharedSaveState.clear()
+    notifySaveStateListeners()
+  }
+}
+
+export function useRetainedStorySecretDraft(
+  projectKey: string,
+  sessionLease: string | undefined,
+): [SecretDraft | null, (updater: SecretDraft | null | ((current: SecretDraft | null) => SecretDraft | null)) => void] {
+  const [draft, setDraft] = useState<SecretDraft | null>(() => getRetainedStorySecretDraft(projectKey, sessionLease))
+
+  useEffect(() => {
+    const sync = () => setDraft(getRetainedStorySecretDraft(projectKey, sessionLease))
+    sync()
+    draftListeners.add(sync)
+    return () => {
+      draftListeners.delete(sync)
+    }
+  }, [projectKey, sessionLease])
+
+  const updateDraft = useCallback((
+    updater: SecretDraft | null | ((current: SecretDraft | null) => SecretDraft | null),
+  ) => {
+    const current = getRetainedStorySecretDraft(projectKey, sessionLease)
+    const next = typeof updater === 'function' ? updater(current) : updater
+    setRetainedStorySecretDraft(projectKey, sessionLease, next)
+  }, [projectKey, sessionLease])
+
+  return [draft, updateDraft]
 }
 
 export function useHasRetainedStorySecretDraft(projectKey: string): boolean {
@@ -105,15 +190,19 @@ interface StorySecretsState {
   saveError: string | null
 }
 
-function emptyState(scopeKey: string, hasSession: boolean): StorySecretsState {
+function emptyState(
+  scopeKey: string,
+  hasSession: boolean,
+  sharedSave: { saving: boolean; saveError: string | null } = { saving: false, saveError: null },
+): StorySecretsState {
   return {
     scopeKey,
     secrets: [],
     characters: [],
     status: hasSession ? 'loading' : 'idle',
-    saving: false,
+    saving: sharedSave.saving,
     loadError: null,
-    saveError: null,
+    saveError: sharedSave.saveError,
   }
 }
 
@@ -127,13 +216,14 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
     return session && isProjectSessionPath(session, projectKey) ? session : null
   }, [projectKey])
 
-  const [state, setState] = useState<StorySecretsState>(() => emptyState(scopeKey, currentSession() !== null))
+  const sharedSave = readSharedSaveState(projectKey, sessionLease)
+  const [state, setState] = useState<StorySecretsState>(() => emptyState(scopeKey, currentSession() !== null, sharedSave))
   const secretsSeqRef = useRef(0)
   const rosterSeqRef = useRef(0)
   const saveSeqRef = useRef(0)
   const activeRef = useRef(false)
 
-  const current = state.scopeKey === scopeKey ? state : emptyState(scopeKey, currentSession() !== null)
+  const current = state.scopeKey === scopeKey ? state : emptyState(scopeKey, currentSession() !== null, sharedSave)
 
   const loadSecretsForSession = useCallback((
     session: NonNullable<ReturnType<typeof captureProjectSession>>,
@@ -145,7 +235,9 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
     const applies = () => isMounted() && isProjectSessionCurrent(session) && secretsSeqRef.current === seq
     if (markLoading) {
       setState(previous => ({
-        ...(previous.scopeKey === targetScopeKey ? previous : emptyState(targetScopeKey, true)),
+        ...(previous.scopeKey === targetScopeKey
+          ? previous
+          : emptyState(targetScopeKey, true, readSharedSaveState(projectKey, session.leaseId))),
         status: 'loading',
         loadError: null,
       }))
@@ -154,7 +246,9 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
       secrets => {
         if (!applies()) return
         setState(previous => {
-          const base = previous.scopeKey === targetScopeKey ? previous : emptyState(targetScopeKey, true)
+          const base = previous.scopeKey === targetScopeKey
+            ? previous
+            : emptyState(targetScopeKey, true, readSharedSaveState(projectKey, session.leaseId))
           return {
             ...base,
             secrets,
@@ -166,7 +260,9 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
       caught => {
         if (!applies()) return
         setState(previous => {
-          const base = previous.scopeKey === targetScopeKey ? previous : emptyState(targetScopeKey, true)
+          const base = previous.scopeKey === targetScopeKey
+            ? previous
+            : emptyState(targetScopeKey, true, readSharedSaveState(projectKey, session.leaseId))
           return {
             ...base,
             status: 'error',
@@ -175,7 +271,7 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
         })
       },
     )
-  }, [])
+  }, [projectKey])
 
   const loadRosterForSession = useCallback((
     session: NonNullable<ReturnType<typeof captureProjectSession>>,
@@ -192,14 +288,16 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
       if (!loadedRoster || (loadedRoster.status !== 'ready' && loadedRoster.status !== 'empty')) return
       const nextCharacters = loadedRoster.entries.filter(entry => Boolean(entry.characterId))
       setState(previous => {
-        const base = previous.scopeKey === targetScopeKey ? previous : emptyState(targetScopeKey, true)
+        const base = previous.scopeKey === targetScopeKey
+          ? previous
+          : emptyState(targetScopeKey, true, readSharedSaveState(projectKey, session.leaseId))
         return {
           ...base,
           characters: nextCharacters,
         }
       })
     })
-  }, [includeCharacters])
+  }, [includeCharacters, projectKey])
 
   useEffect(() => {
     activeRef.current = true
@@ -217,12 +315,32 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
     loadSecretsForSession(session, scopeKey, isEffectMounted, false)
     loadRosterForSession(session, scopeKey, isEffectMounted)
 
+    const syncSaveState = () => {
+      if (!isEffectMounted()) return
+      const nextShared = readSharedSaveState(projectKey, session.leaseId)
+      setState(previous => {
+        const base = previous.scopeKey === scopeKey ? previous : emptyState(scopeKey, true, nextShared)
+        if (previous.scopeKey === scopeKey && base.saving === nextShared.saving && base.saveError === nextShared.saveError) {
+          return previous
+        }
+        return {
+          ...base,
+          saving: nextShared.saving,
+          saveError: nextShared.saveError,
+        }
+      })
+    }
+    syncSaveState()
+    saveStateListeners.add(syncSaveState)
+
     const normalizedKey = projectPathKey(projectKey) ?? projectKey
     const onBroadcast: SecretsListener = (targetKey, leaseId, nextSecrets) => {
       if (!isEffectMounted() || targetKey !== normalizedKey || leaseId !== session.leaseId) return
       secretsSeqRef.current += 1
       setState(previous => ({
-        ...(previous.scopeKey === scopeKey ? previous : emptyState(scopeKey, true)),
+        ...(previous.scopeKey === scopeKey
+          ? previous
+          : emptyState(scopeKey, true, readSharedSaveState(projectKey, session.leaseId))),
         secrets: nextSecrets,
         status: 'ready',
         loadError: null,
@@ -243,6 +361,7 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
     return () => {
       active = false
       activeRef.current = false
+      saveStateListeners.delete(syncSaveState)
       listeners.delete(onBroadcast)
       unsubscribe()
     }
@@ -259,32 +378,24 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
     const session = currentSession()
     if (!session || current.status !== 'ready') return false
     const saveSeq = ++saveSeqRef.current
-    setState(previous => ({
-      ...(previous.scopeKey === scopeKey ? previous : emptyState(scopeKey, true)),
-      saving: true,
-      saveError: null,
-    }))
+    beginSharedSave(projectKey, session.leaseId)
+    let nextSaveError: string | null = null
     try {
       const result = await ipc.invokeWithProjectSession(session, 'db:story-secrets-save', nextSecrets, session.projectPath)
       if (!isProjectSessionCurrent(session)) return false
       if (!result.success) {
-        if (saveSeqRef.current === saveSeq) {
-          setState(previous => ({
-            ...(previous.scopeKey === scopeKey ? previous : emptyState(scopeKey, true)),
-            saving: false,
-            saveError: failureText(currentInterfaceLocale(), resultFailure(result)),
-          }))
-        }
+        nextSaveError = failureText(currentInterfaceLocale(), resultFailure(result))
         return false
       }
       const persisted = result.secrets ?? nextSecrets
       secretsSeqRef.current += 1
       if (saveSeqRef.current === saveSeq) {
         setState(previous => ({
-          ...(previous.scopeKey === scopeKey ? previous : emptyState(scopeKey, true)),
+          ...(previous.scopeKey === scopeKey
+            ? previous
+            : emptyState(scopeKey, true, readSharedSaveState(projectKey, session.leaseId))),
           secrets: persisted,
           status: 'ready',
-          saving: false,
           loadError: null,
           saveError: null,
         }))
@@ -302,24 +413,30 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
       }
       return true
     } catch (caught) {
-      if (isProjectSessionCurrent(session) && saveSeqRef.current === saveSeq) {
-        setState(previous => ({
-          ...(previous.scopeKey === scopeKey ? previous : emptyState(scopeKey, true)),
-          saving: false,
-          saveError: failureText(currentInterfaceLocale(), caughtFailure(caught)),
-        }))
+      if (isProjectSessionCurrent(session)) {
+        nextSaveError = failureText(currentInterfaceLocale(), caughtFailure(caught))
       }
       return false
     } finally {
-      if (isProjectSessionCurrent(session) && saveSeqRef.current === saveSeq) {
-        setState(previous => (previous.scopeKey === scopeKey && previous.saving ? { ...previous, saving: false } : previous))
-      }
+      finishSharedSave(projectKey, session.leaseId, nextSaveError)
     }
   }, [current.status, currentSession, projectKey, scopeKey])
 
   const clearError = useCallback(() => {
+    if (sessionLease) {
+      const key = draftKey(projectKey)
+      const existing = sharedSaveState.get(key)
+      if (existing && existing.leaseId === sessionLease && existing.saveError !== null) {
+        if (existing.inFlightCount === 0) {
+          sharedSaveState.delete(key)
+        } else {
+          sharedSaveState.set(key, { ...existing, saveError: null })
+        }
+        notifySaveStateListeners()
+      }
+    }
     setState(previous => (previous.scopeKey === scopeKey ? { ...previous, loadError: null, saveError: null } : previous))
-  }, [scopeKey])
+  }, [projectKey, scopeKey, sessionLease])
 
   return {
     secrets: current.secrets,

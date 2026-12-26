@@ -355,4 +355,63 @@ describe('故事秘密与角色知情视图', () => {
     await expect.element(guButton).toHaveAttribute('aria-pressed', 'true')
     expect(invoke.mock.calls.filter(([channel]) => channel === 'db:story-secrets-get')).toHaveLength(initialSecretsGets)
   })
+
+  it('保存中途切页卸载重挂后仍保持保存中状态，保存完成后自动收起草稿且不再残留', async () => {
+    await act(async () => root?.render(
+      <div className="paper-ink">
+        <StorySecretsSection projectKey={PROJECT_PATH} />
+      </div>,
+    ))
+
+    await act(async () => page.getByRole('button', { name: /故事秘密与信息差/ }).click())
+    await act(async () => page.getByRole('button', { name: '添加秘密' }).click())
+    await act(async () => page.getByRole('textbox', { name: '秘密标题' }).fill('跨页保存秘密'))
+    await act(async () => page.getByRole('textbox', { name: '真实情况' }).fill('保存请求在切换标签期间仍在进行。'))
+
+    let finishSave!: () => void
+    const baseImpl = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:story-secrets-save') {
+        await new Promise<void>(resolve => { finishSave = resolve })
+        storedSecrets = args[0] as StorySecret[]
+        return { success: true, secrets: storedSecrets }
+      }
+      return baseImpl(channel, ...args)
+    })
+
+    await act(async () => {
+      await page.getByRole('button', { name: '保存秘密' }).click()
+    })
+    await vi.waitFor(() => expect(finishSave).toBeTypeOf('function'))
+
+    await act(async () => root?.render(<div className="paper-ink" />))
+    await act(async () => root?.render(
+      <div className="paper-ink">
+        <StorySecretsSection projectKey={PROJECT_PATH} />
+      </div>,
+    ))
+
+    await vi.waitFor(() => {
+      expect(page.getByRole('textbox', { name: '秘密标题' }).element().hasAttribute('disabled')).toBe(true)
+      expect(page.getByRole('button', { name: '保存中…' }).element().hasAttribute('disabled')).toBe(true)
+    })
+
+    await act(async () => finishSave())
+
+    await vi.waitFor(() => {
+      expect(container?.querySelectorAll('.stage-secret-item')).toHaveLength(1)
+    })
+    await expect.element(page.getByText('跨页保存秘密')).toBeVisible()
+    const addButton = page.getByRole('button', { name: '添加秘密' })
+    await expect.element(addButton).toBeVisible()
+    expect(addButton.element().hasAttribute('disabled')).toBe(false)
+
+    await act(async () => root?.render(<div className="paper-ink" />))
+    await act(async () => root?.render(
+      <div className="paper-ink">
+        <StorySecretsSection projectKey={PROJECT_PATH} />
+      </div>,
+    ))
+    await expect.element(page.getByRole('button', { name: /故事秘密与信息差/ })).toHaveAttribute('aria-expanded', 'false')
+  })
 })

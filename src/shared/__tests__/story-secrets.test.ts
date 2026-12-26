@@ -155,6 +155,61 @@ describe('story-secrets', () => {
     expect(partitioned.forbiddenSecrets.map(item => item.id)).toEqual(['sec-aaron-only'])
   })
 
+  it('resolves unambiguous historical primary names, blocks rename collisions, and ignores retired secondary aliases', () => {
+    const renamedRoster = [
+      { characterId: 'char-a', name: '林青', aliases: [] },
+      { characterId: 'char-shen', name: '沈舟', aliases: [] },
+    ]
+    const secretA = makeSecret({
+      id: 'sec-a-only',
+      visibility: 'selected',
+      knownByCharacterIds: ['char-a'],
+      revealChapter: 20,
+    })
+    const resolvedRenamed = partitionStorySecretsForChapter([secretA], {
+      chapterNumber: 3,
+      povCharacterName: '林岚',
+      characters: renamedRoster,
+      historicalAliases: [
+        { characterId: 'char-a', name: '林岚', sourceKey: 'op-1', validThrough: 1 },
+      ],
+    })
+    expect(resolvedRenamed.knownFacts.map(item => item.id)).toEqual(['sec-a-only'])
+    expect(resolvedRenamed.forbiddenSecrets).toEqual([])
+
+    const collidedRoster = [
+      { characterId: 'char-a', name: '林青', aliases: [] },
+      { characterId: 'char-b', name: '林岚', aliases: [] },
+    ]
+    const secretB = makeSecret({
+      id: 'sec-b-only',
+      visibility: 'selected',
+      knownByCharacterIds: ['char-b'],
+      revealChapter: 20,
+    })
+    const collided = partitionStorySecretsForChapter([secretB], {
+      chapterNumber: 3,
+      povCharacterName: '林岚',
+      characters: collidedRoster,
+      historicalAliases: [
+        { characterId: 'char-a', name: '林岚', sourceKey: 'op-1', validThrough: 1 },
+      ],
+    })
+    expect(collided.knownFacts).toEqual([])
+    expect(collided.forbiddenSecrets.map(item => item.id)).toEqual(['sec-b-only'])
+
+    const retiredSecondary = partitionStorySecretsForChapter([secretA], {
+      chapterNumber: 3,
+      povCharacterName: '旧号',
+      characters: renamedRoster,
+      historicalAliases: [
+        { characterId: 'char-a', name: '旧号', sourceKey: 'alias:旧号', validThrough: 1 },
+      ],
+    })
+    expect(retiredSecondary.knownFacts).toEqual([])
+    expect(retiredSecondary.forbiddenSecrets.map(item => item.id)).toEqual(['sec-a-only'])
+  })
+
   it('excludes public and already-revealed secrets from formatBlueprintStorySecretsBlock and escapes closing delimiter tags', () => {
     const secrets = [
       makeSecret({ id: 's-public', title: '公开背景', truth: '港务局已停运。', visibility: 'public', revealChapter: null }),

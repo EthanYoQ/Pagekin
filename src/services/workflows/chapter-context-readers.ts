@@ -19,6 +19,7 @@ export interface CharacterProfilesRead {
   timelineUnavailable: boolean
   rosterRevision?: number
   entries?: readonly CharacterRosterEntry[]
+  historicalAliases?: CharacterRosterSnapshot['aliases']
   unavailable?: true
 }
 
@@ -119,6 +120,7 @@ export async function readCharacterProfiles(
       timelineUnavailable: read === null,
       rosterRevision: roster.revision,
       entries: roster.entries,
+      historicalAliases: roster.aliases,
     }
   } catch {
     return unavailable(promptLanguageText(

@@ -406,7 +406,7 @@ describe('GenerateDraftCommand generation runtime boundary', () => {
     storySecretsError?: Error
     bridge?: BlueprintBridge
     characters?: string[]
-    characterAliases?: Array<{ name: string; characterId: string }>
+    characterAliases?: Array<{ name: string; characterId: string; sourceKey?: string; validThrough?: number | null }>
     continuity?: Array<{
       draftId: number
       currentFinalizedDraftId?: number
@@ -5676,5 +5676,38 @@ ${headingPrefix}第3章：潮门
     expect(chapterInfoInput).toBeDefined()
     const parsedChapterInfo = JSON.parse(chapterInfoInput!) as { threadTasks?: Array<{ authorIntent?: string }> }
     expect(parsedChapterInfo.threadTasks?.[0]?.authorIntent).toBe(secretIntent)
+  })
+
+  it('keeps a renamed-name collision secret inside <epistemic_forbidden_knowledge> instead of known facts during drafting', async () => {
+    const runtime = fakeOutcomes(outcome(`${'正文推进。'.repeat(180)}`, 'stop'))
+    const { context, callbacks, command } = setup({
+      runtime,
+      wordsPerChapter: 900,
+      wordsTarget: 900,
+      bridge: { povCharacter: '林岚' },
+      characters: ['林岚'],
+      characterCards: [
+        { name: '林青', characterId: 'char-a', role: 'protagonist', currentState: {} },
+        { name: '林岚', characterId: 'char-b', role: 'supporting', currentState: {} },
+      ],
+      characterAliases: [
+        { characterId: 'char-a', name: '林岚', sourceKey: 'op-1', validThrough: 1 },
+      ],
+      storySecrets: [{
+        id: 'sec-b-only',
+        title: '林岚密室钥匙',
+        truth: '新角色林岚藏着北塔密室钥匙。',
+        visibility: 'selected',
+        knownByCharacterIds: ['char-b'],
+        revealChapter: 15,
+        revealedInFinalizedChapter: null,
+      }],
+    })
+
+    await command.execute({ step: {}, context, callbacks })
+    const prompt = runtime.complete.mock.calls[0]![0].messages.map(message => message.content).join('\n')
+    expect(prompt).toContain('<epistemic_forbidden_knowledge>')
+    expect(prompt).toContain('林岚密室钥匙')
+    expect(prompt).not.toContain('【当前视角已知真相】')
   })
 })
