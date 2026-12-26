@@ -1,10 +1,11 @@
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-const WORKFLOW_PATH = resolve(import.meta.dirname, '../../.github/workflows/pr-ci.yml')
+const REPO_ROOT = resolve(import.meta.dirname, '../..')
+const WORKFLOW_PATH = resolve(REPO_ROOT, '.github/workflows/pr-ci.yml')
 
 function readWorkflow(): string {
   return readFileSync(WORKFLOW_PATH, 'utf8')
@@ -30,18 +31,32 @@ function jobBlock(workflow: string, job: string): string {
   return lines.slice(start, next === -1 ? lines.length : next).join('\n')
 }
 
-function desktopGateScript(workflow: string): { needs: string[]; script: string } {
+function parsePowerShellStringArray(block: string, variableName: string): string[] {
+  const pattern = new RegExp(`\\$${variableName}\\s*=\\s*@\\(([\\s\\S]*?)\\)`, 'u')
+  const match = pattern.exec(block)
+  expect(match, `PowerShell array $${variableName}`).not.toBeNull()
+  return [...match![1]!.matchAll(/'([^']+)'/gu)].map(entry => entry[1]!)
+}
+
+function desktopGateSpec(workflow: string): { needs: string[]; envBindings: Record<string, string>; script: string } {
   const block = jobBlock(workflow, 'desktop')
   const needsMatch = /^ {4}needs:\s*\[([^\]]+)\]/mu.exec(block)
   expect(needsMatch, 'desktop job needs list').not.toBeNull()
   const needs = needsMatch![1]!.split(',').map(item => item.trim()).filter(Boolean)
   const lines = block.split('\n')
+  const envAt = lines.findIndex(line => line.trim() === 'env:')
   const runAt = lines.findIndex(line => line.trim() === 'run: |')
-  expect(runAt).toBeGreaterThanOrEqual(0)
+  expect(envAt).toBeGreaterThanOrEqual(0)
+  expect(runAt).toBeGreaterThan(envAt)
+  const envBindings: Record<string, string> = {}
+  for (const line of lines.slice(envAt + 1, runAt)) {
+    const entry = /^\s+([A-Z_]+):\s*(.+)$/u.exec(line)
+    if (entry) envBindings[entry[1]!] = entry[2]!.trim()
+  }
   const body = lines.slice(runAt + 1).filter(line => line.trim() !== '')
   const indent = Math.min(...body.map(line => line.length - line.trimStart().length))
   const script = body.map(line => line.slice(indent)).join('\n')
-  return { needs, script }
+  return { needs, envBindings, script }
 }
 
 function evaluateDesktopGate(script: string, env: Record<string, string>): number {
@@ -57,6 +72,18 @@ function evaluateDesktopGate(script: string, env: Record<string, string>): numbe
   return result.status ?? 1
 }
 
+function listVitestUnitFiles(extraArgs: string[]): string[] {
+  const stdout = execFileSync(
+    process.execPath,
+    ['node_modules/vitest/vitest.mjs', 'list', '--filesOnly', ...extraArgs],
+    { cwd: REPO_ROOT, encoding: 'utf8', timeout: 45_000 },
+  )
+  return stdout
+    .split(/\r?\n/u)
+    .map(line => line.trim().replace(/\\/gu, '/'))
+    .filter(line => /\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(line))
+}
+
 describe('PR CI parallel topology and merge gate completeness', () => {
   it('keeps pr-ci.yml free of inline YAML comments per ADR-0034', () => {
     const commentLines = readWorkflow()
@@ -65,7 +92,7 @@ describe('PR CI parallel topology and merge gate completeness', () => {
     expect(commentLines).toEqual([])
   })
 
-  it('splits static checks and build, browser shards, and 8-way unit shards into parallel Windows jobs', () => {
+  it('splits static checks and build, browser shards, and isolated heavy + 7 regular unit legs into parallel Windows jobs', () => {
     const workflow = readWorkflow()
     const jobs = listJobs(workflow)
     expect(jobs).toEqual([
@@ -80,7 +107,7 @@ describe('PR CI parallel topology and merge gate completeness', () => {
     ])
 
     const unitBlock = jobBlock(workflow, 'desktop-tests')
-    expect(unitBlock).toContain('[1,2,3,4,5,6,7,8]')
+    expect(unitBlock).toContain('["heavy-1","heavy-2","1/7","2/7","3/7","4/7","5/7","6/7","7/7"]')
     expect(unitBlock).not.toContain('pnpm run typecheck')
     expect(unitBlock).not.toContain('pnpm run lint')
     expect(unitBlock).not.toContain('pnpm run test:browser')
@@ -105,10 +132,34 @@ describe('PR CI parallel topology and merge gate completeness', () => {
     expect(browserBlock).toContain('result.files < 1 || result.tests < 1')
   })
 
+  it('proves heavy unit groups and excluded regular pool form an exact disjoint partition of all unit test files', () => {
+    const unitBlock = jobBlock(readWorkflow(), 'desktop-tests')
+    const heavy1 = parsePowerShellStringArray(unitBlock, 'heavyGroup1')
+    const heavy2 = parsePowerShellStringArray(unitBlock, 'heavyGroup2')
+    expect(heavy1).toHaveLength(3)
+    expect(heavy2).toHaveLength(3)
+
+    const allHeavy = [...heavy1, ...heavy2]
+    expect(new Set(allHeavy).size).toBe(6)
+    for (const spec of allHeavy) {
+      expect(existsSync(resolve(REPO_ROOT, spec)), `heavy spec must exist: ${spec}`).toBe(true)
+    }
+
+    const fullFiles = listVitestUnitFiles([])
+    const regularPool = listVitestUnitFiles(allHeavy.map(spec => `--exclude=${spec}`))
+    expect(regularPool.length).toBe(fullFiles.length - allHeavy.length)
+    for (const spec of allHeavy) {
+      expect(fullFiles).toContain(spec)
+      expect(regularPool).not.toContain(spec)
+    }
+    const reconstructed = [...new Set([...allHeavy, ...regularPool])].sort()
+    expect(reconstructed).toEqual([...fullFiles].sort())
+  }, 60_000)
+
   it('wires every non-push PR job into Desktop PR CI (Windows) and fails closed on any failure or unexpected skip', () => {
     const workflow = readWorkflow()
     expect(jobBlock(workflow, 'desktop')).toContain('name: Desktop PR CI (Windows)')
-    const { needs, script } = desktopGateScript(workflow)
+    const { needs, envBindings, script } = desktopGateSpec(workflow)
     expect(needs).toEqual([
       'changes',
       'desktop-tests',
@@ -117,6 +168,15 @@ describe('PR CI parallel topology and merge gate completeness', () => {
       'linux-tests',
       'docs-tests',
     ])
+    expect(envBindings).toEqual({
+      CHANGES_RESULT: '${{ needs.changes.result }}',
+      DOCS_ONLY: '${{ needs.changes.outputs.docs_only }}',
+      SHARD_RESULT: '${{ needs.desktop-tests.result }}',
+      CHECKS_RESULT: '${{ needs.desktop-checks.result }}',
+      BROWSER_RESULT: '${{ needs.desktop-browser-tests.result }}',
+      LINUX_RESULT: '${{ needs.linux-tests.result }}',
+      DOCS_TESTS_RESULT: '${{ needs.docs-tests.result }}',
+    })
 
     const allGreenCodePr = {
       CHANGES_RESULT: 'success',
@@ -128,6 +188,7 @@ describe('PR CI parallel topology and merge gate completeness', () => {
       DOCS_TESTS_RESULT: 'skipped',
     }
     expect(evaluateDesktopGate(script, allGreenCodePr)).toBe(0)
+    expect(evaluateDesktopGate(script, { ...allGreenCodePr, DOCS_ONLY: '' })).toBe(0)
 
     for (const key of ['CHANGES_RESULT', 'SHARD_RESULT', 'CHECKS_RESULT', 'BROWSER_RESULT', 'LINUX_RESULT'] as const) {
       for (const bad of ['failure', 'cancelled', 'skipped']) {
