@@ -82,8 +82,13 @@ export async function swapChapterTab(
   return closed
 }
 
-export function openDraftInChapterView(draft: DraftMeta, title: string, session: ProjectSessionContext): Promise<boolean> {
-  return openDraftTab(draft, chapterTabName(draft.chapterNumber, title, useLocaleStore.getState().text), session)
+export function openDraftInChapterView(
+  draft: DraftMeta,
+  title: string,
+  session: ProjectSessionContext,
+  stillWanted?: () => boolean,
+): Promise<boolean> {
+  return openDraftTab(draft, chapterTabName(draft.chapterNumber, title, useLocaleStore.getState().text), session, stillWanted)
 }
 
 async function showDraft(filePath: string, chapterNumber: number, session: ProjectSessionContext): Promise<void> {

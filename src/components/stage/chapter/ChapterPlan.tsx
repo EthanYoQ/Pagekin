@@ -1,17 +1,20 @@
-import { useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { PenLine } from 'lucide-react'
+import { useChapterStartReserved } from '../../../services/chapter-start-reservation'
 import { blueprintWritePrefill } from '../../../services/chapter-write-launch'
-import type { EditorTab } from '../../../stores/editor-store'
+import { useEditorStore, type EditorTab } from '../../../stores/editor-store'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { navigate } from '../../../stores/navigation/navigation-intents'
 import { useStageStore } from '../../../stores/navigation/stage-store'
 import { openBuiltinEditor } from '../../../stores/open-builtin-editor'
 import { useProjectStore } from '../../../stores/project-store'
-import { captureProjectSession } from '../../project-session-gate'
+import { captureProjectSession, isProjectSessionCurrent, isProjectSessionPath } from '../../project-session-gate'
 import { Button } from '../../ui/Button'
 import { Notice } from '../../ui/Notice'
 import { useStageView } from '../use-stage-work'
 import WriteChapterPopover from '../write/WriteChapterPopover'
 import { openDraftInChapterView, swapChapterTab } from './chapter-tab-routing'
+import { createAuthorDraft } from './create-author-draft'
 import ChapterHead from './ChapterHead'
 import DeletionCleanupNotices from './DeletionCleanupNotices'
 import ReplacementImpactNotices from './ReplacementImpactNotices'
@@ -29,11 +32,28 @@ export default function ChapterPlan({ tab, chapterNumber, projectKey }: { tab: E
   const row = chapters.find(candidate => candidate.number === chapterNumber)
   const roleLabels = getChapterRoleLabels(blueprint?.role)
   const draft = row?.draft ?? null
+  const [creating, setCreating] = useState(false)
+  const creatingRef = useRef(false)
+  const mountedRef = useRef(true)
+  const createdDraftIdRef = useRef<number | null>(null)
+  const startReserved = useChapterStartReserved(projectKey, chapterNumber)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    createdDraftIdRef.current = null
+  }, [chapterNumber, projectKey])
 
   useEffect(() => {
     const session = captureProjectSession(useProjectStore.getState().currentProject)
-    if (!draft || !session) return
-    void swapChapterTab(tab.id, () => openDraftInChapterView(draft, row?.title ?? '', session))
+    if (!draft || !session || creatingRef.current || useEditorStore.getState().activeTabId !== tab.id) return
+    const stillCurrent = () => mountedRef.current && useEditorStore.getState().activeTabId === tab.id
+    void swapChapterTab(tab.id, () => openDraftInChapterView(draft, row?.title ?? '', session, stillCurrent))
   }, [draft, row?.title, tab.id])
 
   const writeRequest = useStageStore(s => s.writeRequest)
@@ -43,6 +63,30 @@ export default function ChapterPlan({ tab, chapterNumber, projectKey }: { tab: E
 
   const editBlueprint = () => openBuiltinEditor('chapter-card-editor', text('章节蓝图', 'Chapter blueprint', '章のブループリント'), 'chapter-card', undefined, chapterNumber)
   const target = wordsPerChapter && wordsPerChapter > 0 ? draftUnits.amount(wordsPerChapter) : null
+
+  const startByHand = async () => {
+    if (creatingRef.current || row?.running || !blueprint) return
+    const session = captureProjectSession(useProjectStore.getState().currentProject)
+    if (!session || !isProjectSessionPath(session, projectKey)) return
+    creatingRef.current = true
+    setCreating(true)
+    try {
+      await createAuthorDraft({
+        chapterNumber,
+        chapterTitle: blueprint.title ?? row?.title ?? '',
+        tabId: tab.id,
+        session,
+        text,
+        existingDraft: draft,
+        recoveredDraftId: createdDraftIdRef.current,
+        onDraftCreated: draftId => { createdDraftIdRef.current = draftId },
+        canSwapTab: () => mountedRef.current && useEditorStore.getState().activeTabId === tab.id,
+      })
+    } finally {
+      creatingRef.current = false
+      if (mountedRef.current && isProjectSessionCurrent(session)) setCreating(false)
+    }
+  }
 
   return (
     <div className="stage-ch" data-focus={focus || undefined}>
@@ -62,7 +106,22 @@ export default function ChapterPlan({ tab, chapterNumber, projectKey }: { tab: E
           />
           {blueprint && (
             <div className="stage-ch-actions">
-              <WriteChapterPopover chapterNumber={chapterNumber} blueprint={blueprintWritePrefill(blueprint)} label={text('写作此章', 'Write this chapter', 'この章を執筆')} align="start" />
+              <WriteChapterPopover
+                chapterNumber={chapterNumber}
+                blueprint={blueprintWritePrefill(blueprint)}
+                label={text('写作此章', 'Write this chapter', 'この章を執筆')}
+                align="start"
+                disabled={creating}
+              />
+              <Button
+                variant="secondary"
+                disabled={Boolean(row?.running) || creating || startReserved}
+                aria-busy={creating || undefined}
+                onClick={() => void startByHand()}
+              >
+                <PenLine size={14} aria-hidden />
+                {creating ? text('建稿中…', 'Creating…', '作成中…') : text('自己起笔', 'Write it myself', '自分で書き始める')}
+              </Button>
               <span className="stage-ch-hint">
                 {row?.running
                   ? text('这一章正在写，完成后会在这里换成草稿', 'This chapter is being written; the draft replaces this page when it is done', 'この章を執筆中です。完了すると、ここに草稿が表示されます。')
@@ -120,7 +179,7 @@ export default function ChapterPlan({ tab, chapterNumber, projectKey }: { tab: E
           {blueprint && !row?.running && (
             <div className="stage-ch-blank">
               <b>{text('这一章还是空白', 'This chapter is still blank', 'この章はまだ白紙です。')}</b>
-              {text('点「写作此章」，AI 会按上面的蓝图写出草稿。', 'Choose “Write this chapter” and AI drafts it from the blueprint above.', '「この章を執筆」を選ぶと、AIが上のブループリントに沿って草稿を書きます。')}
+              {text('点「写作此章」由 AI 按蓝图起草，或点「自己起笔」直接手写。', 'Choose “Write this chapter” for an AI draft from the blueprint, or “Write it myself” to write directly.', '「この章を執筆」でAIに草稿を書かせるか、「自分で書き始める」で直接執筆できます。')}
             </div>
           )}
         </article>
