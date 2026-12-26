@@ -866,6 +866,26 @@
   background: transparent;
 }
 
+.stage-ch-issue[data-drift="invalidated"] {
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--rule-strong);
+}
+
+.stage-ch-issue[data-drift="invalidated"] .stage-ch-issue-quote {
+  text-decoration: line-through;
+  text-decoration-color: var(--ink-4);
+}
+
+.stage-ch-issue-drift {
+  align-self: flex-start;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft);
+  font-size: var(--fs-11);
+  font-weight: 500;
+  color: var(--warn);
+}
+
 .stage-ch-issue .pi-check {
   align-items: flex-start;
 }

@@ -9,6 +9,10 @@ import { ipc } from '../../services/ipc-client'
 import { requireIpcSuccess } from '../../services/ipc-result'
 import { availableGenerationModelId } from '../../services/chapter-write-launch'
 import { parseResourceUri } from '../../shared/project-paths'
+import { sameProjectPathKey } from '../../shared/project-session-context'
+import { assessPostReviewDrift, formatPostReviewRefinePrompt } from '../../shared/post-review-drift'
+import { resolveWritingLanguage } from '../../shared/writing-language'
+import { useEditorStore } from '../../stores/editor-store'
 import { useChapterDraftEphemeralTarget, useChapterEphemeralDraftStore } from '../../stores/chapter-ephemeral-draft-store'
 import type { ReviewCycleProjection } from '../../shared/review-cycle'
 import {
@@ -33,6 +37,8 @@ export interface ReviewChecklistInput {
   chapterNumber?: number
   chapterDir?: string
   reviewId?: number
+  reviewSourceContent?: string | null
+  currentDraftContent?: string
   projectKey: string
   initialSnapshot: HumanConfirmedReviewSnapshot | null
   cycle?: ReviewCycleProjection | null
@@ -49,6 +55,8 @@ export function useReviewChecklist({
   chapterDir,
   projectKey,
   reviewId,
+  reviewSourceContent,
+  currentDraftContent,
   initialSnapshot,
   cycle,
   readonly = false,
@@ -145,6 +153,62 @@ export function useReviewChecklist({
 
   const { hasUserEdits, items, authorGuidance, confirmed } = draftState
   const editingChecklist = !isReadonlyChecklist && (hasUserEdits || confirmed === null)
+  const resolvedReviewSourceContent = reviewSourceContent ?? confirmed?.snapshot.sourceDraft?.content ?? initialSnapshot?.sourceDraft?.content ?? null
+  const drift = useMemo(
+    () => isReadonlyChecklist
+      ? assessPostReviewDrift(null, undefined, items)
+      : assessPostReviewDrift(resolvedReviewSourceContent, currentDraftContent, items),
+    [currentDraftContent, isReadonlyChecklist, items, resolvedReviewSourceContent],
+  )
+
+  const findDraftTab = (projectPath: string) => useEditorStore.getState().tabs.find(
+    tab => sameProjectPathKey(tab.projectKey, projectPath) && tab.filePath === draftPath,
+  )
+
+  const ensureDraftSaved = async (
+    projectSession: NonNullable<ReturnType<typeof captureProjectSession>>,
+    stillCurrent: () => boolean,
+  ): Promise<{ ok: true } | { ok: false; blockedText: string | null }> => {
+    const isDirty = () => Boolean(findDraftTab(projectSession.projectPath)?.dirty)
+    if (!isDirty()) return { ok: true }
+    if (!saveDraft) {
+      return {
+        ok: false,
+        blockedText: text(
+          '正文有未保存修改，请先保存再试。',
+          'The draft has unsaved changes. Save first, then try again.',
+          '本文に未保存の変更があります。保存してからやり直してください。',
+        ),
+      }
+    }
+    try {
+      await saveDraft()
+    } catch (error) {
+      if (!stillCurrent()) return { ok: false, blockedText: null }
+      return {
+        ok: false,
+        blockedText: failureText(
+          currentInterfaceLocale(),
+          titledFallback(
+            note('草稿保存失败，未启动修稿。', 'Could not save the draft; revision did not start.', '草稿を保存できず、改稿を開始できませんでした。'),
+            caughtFailure(error),
+          ),
+        ),
+      }
+    }
+    if (!stillCurrent()) return { ok: false, blockedText: null }
+    if (isDirty()) {
+      return {
+        ok: false,
+        blockedText: text(
+          '正文仍有未保存修改，请先保存再试。',
+          'The draft still has unsaved changes. Save first, then try again.',
+          '本文に未保存の変更が残っています。保存してからやり直してください。',
+        ),
+      }
+    }
+    return { ok: true }
+  }
 
   const markChecklistEdited = () => {
     editGenerationRef.current += 1
@@ -374,6 +438,12 @@ export function useReviewChecklist({
     }
     setConfirming(true)
     try {
+      const savedDraft = await ensureDraftSaved(projectSession, isConfirmRequestCurrent)
+      if (!savedDraft.ok) {
+        if (savedDraft.blockedText) setChecklistError(savedDraft.blockedText)
+        return null
+      }
+      if (abortIfStaleBeforeWrite()) return null
       const { parseDraftMeta } = await import('../../services/workflows/chapter-workflow')
       if (abortIfStaleBeforeWrite()) return null
       const draftMeta = await parseDraftMeta(
@@ -545,8 +615,16 @@ export function useReviewChecklist({
 
     const revisionSlotIdentity = slotIdentityRef.current
     const revisionRequestId = ++processingSequenceRef.current
+    const isRevisionRequestCurrent = () => (
+      mountedRef.current
+      && isProjectSessionCurrent(projectSession)
+      && sameChecklistSlotIdentity(slotIdentityRef.current, revisionSlotIdentity)
+      && processingSequenceRef.current === revisionRequestId
+    )
     setProcessing(true)
     try {
+      const savedDraft = await ensureDraftSaved(projectSession, isRevisionRequestCurrent)
+      if (!savedDraft.ok) return savedDraft.blockedText
       const { readResourceContent } = await import('../../services/resource-protocol')
       const draftContent = await readResourceContent(draftPath, projectSession)
       if (!isProjectSessionCurrent(projectSession)) return null
@@ -637,6 +715,182 @@ export function useReviewChecklist({
     }
   }
 
+  const runRevision = async (generationModelId: string): Promise<{ started: boolean; error: string | null }> => {
+    const fail = (error: string | null) => ({ started: false, error })
+    if (isReadonlyChecklist) return fail(null)
+    if (!draftPath || !chapterDir) {
+      return fail(text(
+        '此审稿报告未关联到可修稿的草稿。',
+        'This review is not linked to a revisable draft.',
+        'レビューレポートに改稿できる草稿が紐付いていません。',
+      ))
+    }
+    if (!isReviewId(sourceReviewId)) {
+      return fail(text(
+        '这份审稿缺原始记录，确认不了。请点「整章重审」。',
+        'This review has no source record, so it can’t be confirmed. Choose “Full review”.',
+        'このレビューには元の記録がなく、確認できません。「章全体をレビュー」を選んでください。',
+      ))
+    }
+    if (items.some(item => item.origin === 'author' && !item.description.trim())) {
+      return fail(text(
+        '请填写或移除空白的人工问题后再确认。',
+        'Fill in or remove blank author-added issues before confirming.',
+        '空欄の指摘を記入するか削除してから確定してください。',
+      ))
+    }
+    const projectSession = captureProjectSession(useProjectStore.getState().currentProject)
+    if (!projectSession || !isProjectSessionPath(projectSession, projectKey)) {
+      return fail(text(
+        '当前项目会话已失效，请重新打开该项目后再试。',
+        'The current project session is no longer active. Reopen the project and try again.',
+        'プロジェクトのセッションが切れました。プロジェクトを開き直して再試行してください。',
+      ))
+    }
+    const initialModelId = availableGenerationModelId(useLLMStore.getState().models, generationModelId)
+    if (!initialModelId) {
+      return fail(text(
+        '所选修稿模型已不可用。请选择一项可用于文本生成的模型后再试。',
+        'The selected revision model is no longer available. Select a compatible generation model and try again.',
+        '選択した改稿用のモデルは利用できません。テキスト生成に対応するモデルを選んで再試行してください。',
+      ))
+    }
+
+    const startGeneration = editGenerationRef.current
+    const runSlotIdentity = slotIdentityRef.current
+    const runRequestId = ++processingSequenceRef.current
+    const isRunCurrent = () => (
+      mountedRef.current
+      && isProjectSessionCurrent(projectSession)
+      && sameChecklistSlotIdentity(slotIdentityRef.current, runSlotIdentity)
+      && processingSequenceRef.current === runRequestId
+    )
+    setProcessing(true)
+    let routeToM03 = false
+    try {
+      const savedDraft = await ensureDraftSaved(projectSession, isRunCurrent)
+      if (!savedDraft.ok) return fail(savedDraft.blockedText)
+
+      const [{ parseDraftMeta, createRefineOnlyWorkflow }, { readResourceContent }] = await Promise.all([
+        import('../../services/workflows/chapter-workflow'),
+        import('../../services/resource-protocol'),
+      ])
+      if (!isRunCurrent()) return fail(null)
+      const [draftMeta, sourceReview, savedBody] = await Promise.all([
+        parseDraftMeta(draftPath, projectSession.projectPath, projectSession),
+        ipc.invokeWithProjectSession(projectSession, 'db:review-get-full', sourceReviewId, projectSession.projectPath),
+        readResourceContent(draftPath, projectSession),
+      ])
+      if (!isRunCurrent()) return fail(null)
+      if (editGenerationRef.current !== startGeneration) return fail(confirmRequiredError())
+      if (!draftMeta || !savedBody) {
+        return fail(text(
+          '找不到关联草稿，未启动修稿。',
+          'The associated draft could not be found; revision was not started.',
+          '紐付いた草稿が見つからず、改稿を開始できませんでした。',
+        ))
+      }
+      const liveTab = findDraftTab(projectSession.projectPath)
+      if (liveTab?.dirty) {
+        return fail(text(
+          '正文仍有未保存修改，请先保存再试。',
+          'The draft still has unsaved changes. Save first, then try again.',
+          '本文に未保存の変更が残っています。保存してからやり直してください。',
+        ))
+      }
+      if (
+        !sourceReview
+        || sourceReview.id !== sourceReviewId
+        || sourceReview.baseDraftId !== draftMeta.id
+        || !sourceReview.sourceDraft
+        || sourceReview.sourceDraft.id !== draftMeta.id
+        || sourceReview.sourceDraft.chapterNumber !== draftMeta.chapterNumber
+        || sourceReview.sourceDraft.version !== draftMeta.version
+        || sourceReview.sourceDraft.status !== draftMeta.status
+      ) {
+        return fail(text(
+          '源草稿已变化，无法确认这份旧审稿；请点「整章重审」。',
+          'The source draft changed, so this stale review cannot be confirmed. Choose “Full review”.',
+          '元の草稿が変わったため、このレビューは確定できません。「章全体をレビュー」を選んでください。',
+        ))
+      }
+
+      if (sourceReview.sourceDraft.content === savedBody) {
+        routeToM03 = true
+      } else {
+        const liveDrift = assessPostReviewDrift(sourceReview.sourceDraft.content, savedBody, items)
+        const trimmedGuidance = authorGuidance.trim()
+        if (liveDrift.survivingApplied.length === 0 && !trimmedGuidance) {
+          return fail(text(
+            '所选意见对应原文已改动，请点「整章重审」。',
+            'Selected quotes changed. Choose “Full review”.',
+            '選んだ引用箇所が変更されました。「章全体をレビュー」を押してください。',
+          ))
+        }
+        const frozenModelId = availableGenerationModelId(useLLMStore.getState().models, initialModelId)
+        if (!frozenModelId) {
+          return fail(text(
+            '所选修稿模型已不可用。请选择一项可用于文本生成的模型后再试。',
+            'The selected revision model is no longer available. Select a compatible generation model and try again.',
+            '選択した改稿用のモデルは利用できません。テキスト生成に対応するモデルを選んで再試行してください。',
+          ))
+        }
+        const writingLanguage = resolveWritingLanguage(useProjectStore.getState().currentProject?.novelConfig.writingLanguage)
+        const userRefinePrompt = formatPostReviewRefinePrompt({
+          survivingItems: liveDrift.survivingApplied,
+          authorGuidance: trimmedGuidance,
+          writingLanguage,
+        })
+        const { useWorkflowStore } = await import('../../stores/workflow-store')
+        if (!isRunCurrent()) return fail(null)
+        if (editGenerationRef.current !== startGeneration) return fail(confirmRequiredError())
+        const finalTab = findDraftTab(projectSession.projectPath)
+        if (finalTab?.dirty) {
+          return fail(text(
+            '正文仍有未保存修改，请先保存再试。',
+            'The draft still has unsaved changes. Save first, then try again.',
+            '本文に未保存の変更が残っています。保存してからやり直してください。',
+          ))
+        }
+        useWorkflowStore.getState().startWorkflow(createRefineOnlyWorkflow({
+          projectPath: projectSession.projectPath,
+          chapterNumber: draftMeta.chapterNumber || chapterNumber || 0,
+          draftPath,
+          draftContent: savedBody,
+          sourceDraft: {
+            id: draftMeta.id,
+            chapterNumber: draftMeta.chapterNumber,
+            version: draftMeta.version,
+            status: draftMeta.status,
+            contentRevision: finalTab?.contentRevision ?? 0,
+          },
+          userRefinePrompt,
+          generationModelId: frozenModelId,
+        }, projectSession), false)
+        setChecklistError(null)
+        return { started: true, error: null }
+      }
+    } catch (error) {
+      if (!isRunCurrent()) return fail(null)
+      return fail(failureText(currentInterfaceLocale(), titledFallback(
+        note('启动审稿修稿时发生错误。', 'An error occurred while starting the review-driven revision.', 'レビューに基づく改稿の開始中にエラーが発生しました。'),
+        caughtFailure(error),
+      )))
+    } finally {
+      if (mountedRef.current && sameChecklistSlotIdentity(slotIdentityRef.current, runSlotIdentity) && processingSequenceRef.current === runRequestId) {
+        setProcessing(false)
+      }
+    }
+
+    if (!routeToM03) return fail(null)
+    const targetConfirmed = editingChecklist || !confirmed
+      ? await confirmChecklist()
+      : confirmed
+    if (!targetConfirmed) return fail(null)
+    const startError = await startConfirmedRevision(generationModelId, targetConfirmed)
+    return startError ? fail(startError) : { started: true, error: null }
+  }
+
   const retryFollowUp = async () => {
     if (!canRetryFollowUp || !cycle || !draftPath) return
     const projectSession = captureProjectSession(useProjectStore.getState().currentProject)
@@ -707,11 +961,11 @@ export function useReviewChecklist({
   }
 
   return {
-    items, authorGuidance, setAuthorGuidance, confirmed, editingChecklist,
+    items, authorGuidance, setAuthorGuidance, confirmed, editingChecklist, drift,
     readOnly: isReadonlyChecklist,
     checklistError, setChecklistError, confirming, processing, rechecking, canRetryFollowUp,
     recheckMessage: canRetryFollowUp ? recheckMessage : null,
     summary, goalReview, reportRead, canManageChecklist, cycle, followUp,
-    updateItem, markOpen, removeItem, addAuthorItem, confirmChecklist, startConfirmedRevision, retryFollowUp,
+    updateItem, markOpen, removeItem, addAuthorItem, confirmChecklist, startConfirmedRevision, runRevision, retryFollowUp,
   }
 }

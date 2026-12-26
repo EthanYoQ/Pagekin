@@ -80,19 +80,22 @@ function IssueCard({ item, checklist, onLocateQuote, onEdit }: {
   const showFields = editing && !readOnly
   const finding = itemFinding(item, checklist.cycle)
   const canWaive = item.origin === 'ai' && Boolean(item.findingId ?? finding?.findingId) && finding?.status !== 'resolved'
+  const driftStatus = !readOnly && checklist.drift.drifted ? checklist.drift.byId.get(item.id)?.status : undefined
+  const invalidated = driftStatus === 'invalidated'
   const markable = judged(item) && (item.verdict === 'fixed' || item.verdict === 'unsure') && !checklist.readOnly
   const markOpen = <Button variant="text" size="sm" onClick={() => checklist.markOpen(item.id)}>{text('标为没改好', 'Mark as not fixed', '直っていないにする')}</Button>
   const tag = quotesPreviousChapter(item) || item.verdict === 'fixed' ? item.category : `${copy.label} · ${item.category}`
   const body = (
     <span className="stage-ch-issue-body">
       <span className="stage-ch-issue-tag" data-severity={quotesPreviousChapter(item) ? undefined : item.severity}>{tag}</span>
+      {invalidated && <span className="stage-ch-issue-drift" data-drift="invalidated">{text('原文已改动', 'Source edited', '原文変更済み')}</span>}
       {!showFields && <span className="stage-ch-issue-text">{item.description || text('（未填写）', '(empty)', '（未記入）')}</span>}
       {item.sourceChapter && <span className="stage-ch-issue-meta">{text(`来源：第${item.sourceChapter}章`, `Source: Chapter ${item.sourceChapter}`, `出典：第${item.sourceChapter}章`)}</span>}
       {judged(item) ? <VerdictBadge verdict={item.verdict} /> : !checklist.followUp && <FindingStatus item={item} checklist={checklist} />}
     </span>
   )
   return (
-    <div className="stage-ch-issue" data-on={!readOnly && item.decision === 'apply'} data-severity={item.severity}>
+    <div className="stage-ch-issue" data-on={!readOnly && item.decision === 'apply'} data-severity={item.severity} data-drift={invalidated ? 'invalidated' : undefined}>
       {isPass || readOnly && !checklist.confirmed
         ? <div className="stage-ch-issue-pass">{body}</div>
         : <Check checked={item.decision === 'apply'} disabled={readOnly} onChange={checked => onEdit({ decision: checked ? 'apply' : 'ignore' })} label={body} />}
@@ -158,18 +161,21 @@ function IssueCard({ item, checklist, onLocateQuote, onEdit }: {
   )
 }
 
-export default function ReviewSheet({ checklist, subtitle, reportText, onLocateQuote, onClose }: {
+export default function ReviewSheet({ checklist, subtitle, reportText, onLocateQuote, onReviewAgain, reviewBusy = false, onClose }: {
   checklist: Checklist
   subtitle: string
   reportText: string
   onLocateQuote: LocateQuote | undefined
+  onReviewAgain?: () => void
+  reviewBusy?: boolean
   onClose: () => void
 }) {
   const text = useLocaleStore(s => s.text)
-  const { items, cycle, followUp } = checklist
+  const { items, cycle, followUp, drift } = checklist
   const followUpState = useFollowUpState(cycle)
   const failureReason = useFollowUpFailureReason(cycle, useLocaleStore(activeInterfaceLocale))
   const readOnly = checklist.readOnly
+  const drifted = !readOnly && drift.drifted
   const actionable = items.filter(item => item.severity !== 'pass')
   const verdictOrder = { open: 0, unsure: 1, fixed: 2, skipped: 3 } as const
   const asked = followUp ? items.filter(judged).sort((a, b) => verdictOrder[a.verdict!] - verdictOrder[b.verdict!]) : []
@@ -193,8 +199,10 @@ export default function ReviewSheet({ checklist, subtitle, reportText, onLocateQ
       onClose={onClose}
       footer={readOnly ? undefined : (
         <div className="stage-ch-sheet-foot">
-          <span>{text('勾选的意见会用于修稿', 'Checked notes are used for the revision', '選択した指摘を改稿に使います。')}</span>
-          <span className="stage-ch-sheet-count">{includedCount(items)} / {actionable.length}</span>
+          <span>{drifted
+            ? text('仅仍匹配原文的勾选意见会用于修稿', 'Only checked notes still matching the text will be used', '現在の本文に一致する選択済みの指摘のみ改稿に使います。')
+            : text('勾选的意见会用于修稿', 'Checked notes are used for the revision', '選択した指摘を改稿に使います。')}</span>
+          <span className="stage-ch-sheet-count">{drifted ? `${drift.survivingApplied.length} / ${drift.survivingActionableCount}` : `${includedCount(items)} / ${actionable.length}`}</span>
         </div>
       )}
     >
@@ -219,6 +227,29 @@ export default function ReviewSheet({ checklist, subtitle, reportText, onLocateQ
               ? text('本章未配置可检查的目标，未进行目标验收。', 'No chapter goals are configured; goal acceptance was not performed.', 'この章には確認できる目標が設定されていないため、達成状況は確認していません。')
               : text('本章目标检查不完整，尚有待核实项。', 'Chapter goal review is incomplete and needs verification.', 'この章の目標のチェックは未完了で、確認が必要な項目が残っています。')}
         </p>
+      )}
+      {drifted && (
+        <Notice
+          tone="warn"
+          title={text('正文在审稿后有改动', 'Draft edited after review', 'レビュー後に本文が変更されました')}
+          actions={onReviewAgain && (
+            <Button variant="secondary" size="sm" disabled={reviewBusy} onClick={onReviewAgain}>
+              <RotateCcw size={13} aria-hidden />{text('重新审稿', 'Re-review', '再レビュー')}
+            </Button>
+          )}
+        >
+          {drift.invalidatedActionableCount > 0
+            ? text(
+                `${drift.survivingActionableCount} 条意见仍匹配原文，${drift.invalidatedActionableCount} 条原文已改将跳过。`,
+                `${drift.survivingActionableCount} ${pluralEn(drift.survivingActionableCount, 'note')} still ${pluralEn(drift.survivingActionableCount, 'matches', 'match')}; ${drift.invalidatedActionableCount} skipped as edited.`,
+                `${drift.survivingActionableCount}件は現在の本文に一致し、${drift.invalidatedActionableCount}件は変更済みのため除外されます。`,
+              )
+            : text(
+                `${drift.survivingActionableCount} 条意见仍匹配原文，将基于最新正文修稿。`,
+                `All ${drift.survivingActionableCount} ${pluralEn(drift.survivingActionableCount, 'note')} still ${pluralEn(drift.survivingActionableCount, 'matches', 'match')} the current draft.`,
+                `${drift.survivingActionableCount}件とも現在の本文に一致し、最新の本文で改稿します。`,
+              )}
+        </Notice>
       )}
       {followUpState === 'running' && <p className="stage-ch-sheet-note" role="status">{followUpStateCopy(followUpState, text)}</p>}
       {followUpState && followUpState !== 'running' && (

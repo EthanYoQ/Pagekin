@@ -213,14 +213,15 @@ describe('单章视图的主按钮随五种状态变化', () => {
   })
 
   it.each([
-    ['zh-CN', '整章重审', /^按 2 项意见修稿/, '「整章重审」'],
-    ['en-US', 'Full review', /^Revise with 2 notes/, '“Full review”'],
-    ['ja-JP', '章全体をレビュー', /^2件の指摘をもとに改稿/, '「章全体をレビュー」'],
-  ] as const)('%s 界面：草稿变了，确认清单或修稿被拒的三处提示都写同屏那个按钮的名字', async (interfaceLocale, reviewAgain, revise, quoted) => {
+    ['zh-CN', '整章重审', /^按 2 项意见修稿/, /^按 1 项意见修稿/, '「整章重审」'],
+    ['en-US', 'Full review', /^Revise with 2 notes/, /^Revise with 1 note/, '“Full review”'],
+    ['ja-JP', '章全体をレビュー', /^2件の指摘をもとに改稿/, /^1件の指摘をもとに改稿/, '「章全体をレビュー」'],
+  ] as const)('%s 界面：草稿变了，确认清单或修稿被拒的四处提示都写同屏那个按钮的名字', async (interfaceLocale, reviewAgain, reviseTwo, reviseOne, quoted) => {
     const alert = () => host!.querySelector('[role="alert"]')?.textContent ?? document.querySelector('[role="alert"]')?.textContent ?? ''
     const reply = backend.invoke.getMockImplementation()!
-    const changes: Record<string, (channel: string, args: unknown[], draft: { content: string }) => Promise<unknown>> = {
+    const changes: Record<string, (channel: string, args: unknown[], draft: { content: string; version: number }) => Promise<unknown>> = {
       before: (channel, args) => reply(channel, ...args),
+      invalidated: (channel, args) => reply(channel, ...args),
       during: async (channel, args) => channel === 'db:review-create' ? { success: false, failure: { code: 'SOURCE_DRAFT_CHANGED' } } : reply(channel, ...args),
       after: async (channel, args, draft) => {
         const result = await reply(channel, ...args)
@@ -237,14 +238,19 @@ describe('单章视图的主按钮随五种状态变化', () => {
       await openDraft(draft.id)
       await expect.element(page.getByRole('button', { name: reviewAgain, exact: true })).toBeVisible()
       backend.invoke.mockImplementation((channel, ...args) => change(channel, args, draft))
-      if (moment === 'before') draft.content = '审稿之后改过的正文。'
-      await click(revise)
+      if (moment === 'before') draft.version += 1
+      if (moment === 'invalidated') {
+        await toggle(/晚点与道歉两句信息重叠/)
+        draft.content = '审稿之后改过的正文。'
+      }
+      await click(moment === 'invalidated' ? reviseOne : reviseTwo)
       await vi.waitFor(() => expect(alert()).toContain(quoted))
       shown.push(alert())
       backend.invoke.mockImplementation(reply)
     }
-    expect(new Set(shown).size).toBe(3)
+    expect(new Set(shown).size).toBe(4)
     expect(workflows.createRefineFromReviewWorkflow).not.toHaveBeenCalled()
+    expect(workflows.createRefineOnlyWorkflow).not.toHaveBeenCalled()
   })
 
   it('重新审稿后按意见修稿：确认的清单只带新审稿复验周期里的意见，不沿用上一份审稿的', async () => {
@@ -2069,7 +2075,9 @@ describe('审稿后编辑或润色再按意见修稿（#1462）', () => {
 
     await vi.waitFor(() => expect(workflows.createRefineOnlyWorkflow).toHaveBeenCalledOnce())
     expect(activeTab()?.dirty).toBe(false)
-    expect(backend.writes('db:draft-update-content')).toEqual([[draft.id, POLISHED, POLISHED.replace(/\s+/gu, '').length, SESSION.projectPath]])
+    expect(backend.writes('db:draft-update-content')).toHaveLength(1)
+    expect(backend.writes('db:draft-update-content')[0]!.slice(0, 2)).toEqual([draft.id, POLISHED])
+    expect(backend.state.drafts.find(candidate => candidate.id === draft.id)?.content).toBe(POLISHED)
     expect(backend.writes('db:review-create')).toEqual([])
     expect(workflows.createRefineFromReviewWorkflow).not.toHaveBeenCalled()
 
@@ -2125,5 +2133,28 @@ describe('审稿后编辑或润色再按意见修稿（#1462）', () => {
     expect(workflows.createRefineOnlyWorkflow).not.toHaveBeenCalled()
     expect(workflows.createRefineFromReviewWorkflow).not.toHaveBeenCalled()
     expect(startWorkflow).not.toHaveBeenCalled()
+  })
+
+  it('审稿后正文改过又撤销回原稿 A：失配提示消失并恢复原有 M03 refine-from-review 路径', async () => {
+    const draft = backend.addDraft({ status: 'draft' })
+    backend.addReview(draft)
+    await mount()
+    await openDraft(draft.id)
+
+    await act(async () => {
+      useEditorStore.getState().updateTabContent(activeTab()!.id, POLISHED)
+    })
+    await expect.element(page.getByText('正文在审稿后有改动')).toBeVisible()
+
+    await act(async () => {
+      useEditorStore.getState().updateTabContent(activeTab()!.id, ORIGINAL)
+    })
+    await expect.element(page.getByRole('button', { name: '按 2 项意见修稿' })).toBeVisible()
+    expect(page.getByText('正文在审稿后有改动').elements()).toEqual([])
+
+    await click('按 2 项意见修稿')
+    await vi.waitFor(() => expect(workflows.createRefineFromReviewWorkflow).toHaveBeenCalledOnce())
+    expect(workflows.createRefineOnlyWorkflow).not.toHaveBeenCalled()
+    expect(backend.writes('db:review-create')).toHaveLength(1)
   })
 })

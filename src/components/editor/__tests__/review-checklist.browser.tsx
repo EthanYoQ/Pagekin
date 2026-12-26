@@ -11,6 +11,7 @@ import {
   useChapterEphemeralDraftStore,
 } from '../../../stores/chapter-ephemeral-draft-store'
 import { useLLMStore } from '../../../stores/llm-store'
+import { useEditorStore } from '../../../stores/editor-store'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { useWorkflowStore } from '../../../stores/workflow-store'
@@ -25,6 +26,7 @@ const originalLocale = useLocaleStore.getState()
 const originalProject = useProjectStore.getState()
 const originalLLM = useLLMStore.getState()
 const originalWorkflow = useWorkflowStore.getState()
+const originalEditor = useEditorStore.getState()
 
 let root: Root
 let host: HTMLDivElement
@@ -34,6 +36,7 @@ beforeEach(() => {
   useChapterEphemeralDraftStore.getState().clearAllEphemeralDrafts()
   backend = createChapterBackend()
   backend.install()
+  useEditorStore.setState({ tabs: [], activeTabId: null, draftLedgers: {} })
   useLocaleStore.setState({ interfaceLocale: 'zh-CN', locale: 'zh-CN' })
   useProjectStore.setState({ currentProject: chapterProject() })
   useLLMStore.setState({ models: [generationModel('grok')], defaultModelId: 'grok', loaded: true })
@@ -53,6 +56,7 @@ afterEach(async () => {
   useProjectStore.setState(originalProject, true)
   useLLMStore.setState(originalLLM, true)
   useWorkflowStore.setState(originalWorkflow, true)
+  useEditorStore.setState(originalEditor, true)
   useChapterEphemeralDraftStore.getState().clearAllEphemeralDrafts()
 })
 
@@ -599,6 +603,81 @@ describe('useReviewChecklist 确认快照、在途编辑与删除后重确认契
     expect(checklist.checklistError).toBeNull()
     expect(checklist.confirming).toBe(false)
     expect(reviseOmittedArgError).toBeNull()
+    expect(startWorkflow).toHaveBeenCalledTimes(1)
+  })
+
+  it('confirmChecklist 与 startConfirmedRevision 在编辑器有未保存修改时先自动保存，保存失败则中止且不写库或启动修稿（#1462）', async () => {
+    const startWorkflow = vi.spyOn(useWorkflowStore.getState(), 'startWorkflow').mockResolvedValue('run-autosave')
+    const draft = backend.addDraft({ status: 'draft', chapterNumber: 3 })
+    const review = backend.addReview(draft, AI_REVIEW)
+    const draftPath = `ai-novel://draft/${draft.id}`
+    useEditorStore.setState({
+      tabs: [{
+        id: 'tab-autosave',
+        name: '第 3 章',
+        type: 'chapter',
+        filePath: draftPath,
+        projectKey: SESSION.projectPath,
+        draftId: draft.id,
+        content: draft.content,
+        savedContent: draft.content,
+        dirty: true,
+      }],
+      activeTabId: 'tab-autosave',
+    })
+
+    let failSave = true
+    const saveDraft = vi.fn(async () => {
+      if (failSave) throw new Error('disk full')
+      useEditorStore.setState(state => ({
+        tabs: state.tabs.map(tab => tab.id === 'tab-autosave' ? { ...tab, dirty: false } : tab),
+      }))
+    })
+
+    let checklist!: ChecklistHandle
+    const input: ReviewChecklistInput = {
+      reportText: review.content,
+      draftPath,
+      draftId: draft.id,
+      chapterNumber: 3,
+      chapterDir: 'ai-novel://draft/ch3',
+      reviewId: review.id,
+      projectKey: SESSION.projectPath,
+      initialSnapshot: null,
+      cycle: backend.state.cycles.get(review.id) ?? null,
+      saveDraft,
+    }
+    await act(async () => {
+      root.render(<ChecklistHarness input={input} onChecklist={value => { checklist = value }} />)
+    })
+
+    let failedConfirm: Awaited<ReturnType<ChecklistHandle['confirmChecklist']>> = null
+    await act(async () => {
+      failedConfirm = await checklist.confirmChecklist()
+    })
+    expect(saveDraft).toHaveBeenCalledTimes(1)
+    expect(failedConfirm).toBeNull()
+    expect(checklist.checklistError).toMatch(/保存|disk full/)
+    expect(backend.writes('db:review-create')).toEqual([])
+
+    failSave = false
+    let okConfirm: Awaited<ReturnType<ChecklistHandle['confirmChecklist']>> = null
+    await act(async () => {
+      okConfirm = await checklist.confirmChecklist()
+    })
+    expect(saveDraft).toHaveBeenCalledTimes(2)
+    expect(okConfirm).not.toBeNull()
+    expect(useEditorStore.getState().tabs[0]?.dirty).toBe(false)
+
+    useEditorStore.setState(state => ({
+      tabs: state.tabs.map(tab => tab.id === 'tab-autosave' ? { ...tab, dirty: true } : tab),
+    }))
+    let reviseErr: string | null = 'init'
+    await act(async () => {
+      reviseErr = await checklist.startConfirmedRevision('grok', okConfirm)
+    })
+    expect(saveDraft).toHaveBeenCalledTimes(3)
+    expect(reviseErr).toBeNull()
     expect(startWorkflow).toHaveBeenCalledTimes(1)
   })
 })
