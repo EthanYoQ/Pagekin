@@ -510,15 +510,21 @@ describe('generation public IPC with actual project authority and SQLite', () =>
     expect(knowledgeSnapshot.passages.map(passage => passage.fileName)).toContain('铜钥匙.md')
     expect(knowledgeSnapshot.passages.filter(passage => passage.fileName.startsWith('第'))).toHaveLength(5)
   })
-  it('创作资料很少时，十段里没对上词的也全部进候选', async () => {
-    const sections = Array.from({ length: 10 }, (_, index) => `第${index + 1}条规矩。${'守'.repeat(400)}`)
+  it('创作资料很少时也只返回命中检索词的相关段落，不把未命中的段落整份灌入候选', async () => {
+    const sections = Array.from({ length: 10 }, (_, index) => (
+      index === 3
+        ? `第4条规矩：钟楼只在退潮时开门。${'守'.repeat(400)}`
+        : `第${index + 1}条规矩。${'守'.repeat(400)}`
+    ))
     expect(await importKnowledgeText(sections.join('\n\n'), '守则.md')).toMatchObject({ success: true, chunkCount: 10 })
     getProjectDb()!.exec("INSERT INTO blueprints(chapter_number,title) VALUES(1,'开锁')")
 
-    const { knowledgeSnapshot } = await prepareChapter(1, '钟楼')
+    const { knowledgeSnapshot: unmatched } = await prepareChapter(1, '风雪')
+    expect(unmatched.passages).toHaveLength(0)
 
-    expect(knowledgeSnapshot.passages).toHaveLength(10)
-    sections.forEach((section, index) => expect(knowledgeSnapshot.passages[index]!.text.endsWith(section)).toBe(true))
+    const { knowledgeSnapshot: matched } = await prepareChapter(1, '钟楼')
+    expect(matched.passages).toHaveLength(1)
+    expect(matched.passages[0]!.text).toContain('钟楼只在退潮时开门')
   })
   it('刚导入、还没关联到章的定稿章节不进写章资料', async () => {
     await finalizeIntoKnowledge(2, '旧信', '沈砚读完旧信，决定夜里去钟楼。')

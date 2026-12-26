@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 13,
+  "schemaVersion": 14,
   "rules": {
     "D": ["preserve-domain", "signed-domain-value", "portable-domain-copy"],
     "H": ["historical-nonreplayable", "nonreplayable-history", "portable-history-projector"],
@@ -107,6 +107,7 @@
   "m09Fields": ["annotation_history.id", "annotation_history.draft_id", "annotation_history.before_text", "annotation_history.after_text", "annotation_history.annotations_json", "annotation_history.created_at"],
   "m10Fields": ["project_core.ai_sources"],
   "m12Fields": ["blueprints.start_state", "blueprints.end_state", "blueprints.must_avoid", "blueprints.pov_character"],
+  "m13Fields": ["characters.context_inclusion"],
   "tables": {
     "annotation_history": {"id":"D","draft_id":"D","before_text":"D","after_text":"D","annotations_json":"D","created_at":"D"},
     "blueprint_character_sync_operations": {"operation_id":"H","blueprint_commit_operation_id":"H","blueprint_commit_payload_hash":"R","status":"H","start_chapter":"H","end_chapter":"H","character_sync_input":"R","completion_receipt":"R","created_at":"H","updated_at":"H","completed_at":"H"},
@@ -125,7 +126,7 @@
     "character_relationships": {"relationship_id":"D","source_character_id":"D","target_character_id":"D","relation":"D","source_display_snapshot":"D","target_display_snapshot":"D","provenance_json":"R","approval_id":"D"},
     "character_roster_meta": {"id":"D","schema_version":"D","revision":"D","migration_state":"D","legacy_markdown":"D","projection_hash":"D","fact_hash":"D","updated_at":"D"},
     "character_roster_operations": {"operation_id":"H","payload_hash":"D","committed_revision":"H","projection_hash":"D","created_at":"H"},
-    "characters": {"character_id":"D","legacy_key":"D","static_provenance":"D","identity_revision":"D","retired":"D","name":"D","role":"D","gender":"D","age":"D","appearance":"D","personality":"D","background":"D","abilities":"D","motivation":"D","relationships":"D","arc":"D","notes":"D","avatar":"X","cs_location":"D","cs_power_level":"D","cs_physical_state":"D","cs_mental_state":"D","cs_key_items":"D","cs_recent_events":"D","cs_updated_at_chapter":"D","cs_provenance":"D","created_at":"D","updated_at":"D"},
+    "characters": {"character_id":"D","legacy_key":"D","static_provenance":"D","identity_revision":"D","retired":"D","name":"D","role":"D","gender":"D","age":"D","appearance":"D","personality":"D","background":"D","abilities":"D","motivation":"D","relationships":"D","arc":"D","notes":"D","avatar":"X","context_inclusion":"D","cs_location":"D","cs_power_level":"D","cs_physical_state":"D","cs_mental_state":"D","cs_key_items":"D","cs_recent_events":"D","cs_updated_at_chapter":"D","cs_provenance":"D","created_at":"D","updated_at":"D"},
     "consistency_exemptions": {"exemption_id":"D","stable_fact_key":"D","reason":"D","revoked":"D","chapter_number":"D","created_at":"D"},
     "contents": {"id":"D","body":"D","created_at":"D"},
     "continuity_projection_meta": {"id":"D","generation":"D","stale_from_chapter":"D"},

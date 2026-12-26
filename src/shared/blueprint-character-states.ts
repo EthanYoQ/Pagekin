@@ -1,4 +1,5 @@
 import { STATE_LABELS, withTimelessBaselineRelations } from './character-timeline-prompt'
+import { CHARACTER_KEY_ITEMS_MAX_CHARS } from './character-key-items-merge'
 import { latestNodesBefore, pairKey, sameStatement, withoutAuthorRepeats, knownBeforeWriting, type CharacterRelationPair, type CharacterStateNode, type ContinuityNode, type LatestContinuityNodes } from './character-continuity'
 import type { CharacterStateTextField } from './character-roster'
 import { plotOutlineEntriesText } from './plot-outline-contract'
@@ -17,10 +18,13 @@ export interface BlueprintCharacterStatesSegment { fromChapter: number; lines: s
 const isAuthored = ({ provenance }: ContinuityNode) => provenance.kind === 'author' || provenance.kind === 'adopted' || provenance.kind === 'legacy'
 const hasKnownSource = (node: CharacterStateNode) => node.provenance.kind !== 'legacy' || node.provenance.authorChapter !== undefined
 
-function clipped(text: string): string {
+function clipped(text: string, maxChars = MAX_VALUE_CHARS): string {
   const chars = [...text.replace(/\s+/gu, ' ').trim().replace(/[。；;]+$/u, '')]
-  return chars.length > MAX_VALUE_CHARS ? `${chars.slice(0, MAX_VALUE_CHARS - 1).join('')}…` : chars.join('')
+  return chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join('')}…` : chars.join('')
 }
+
+const maxCharsForAspect = (aspect: ContinuityNode['aspect']) =>
+  aspect === 'keyItems' ? CHARACTER_KEY_ITEMS_MAX_CHARS : MAX_VALUE_CHARS
 
 const undecided = ({ lines, conflict }: CharacterRelationPair) => conflict && lines.filter(isAuthored).length !== 1
 
@@ -33,9 +37,10 @@ function entryText(node: ContinuityNode, language: WritingLanguage, conflict = f
   const chapter = node.provenance.kind === 'legacy' ? node.provenance.authorChapter ?? 0 : node.effectiveChapter
   const authorSource = chapter > 0 ? say(`作者设定，第${chapter}章起`, `author-set, from chapter ${chapter}`) : say('作者设定', 'author-set')
   const source = isAuthored(node) ? authorSource : say(`第${chapter}章定稿`, `finalized chapter ${chapter}`)
+  const limit = maxCharsForAspect(node.aspect)
   return say(
-    `${zhAspect}（${source}${conflict ? '，几种说法并存，未裁定' : ''}）：${clipped(node.value)}`,
-    `${enAspect} (${source}${conflict ? '; several versions coexist, undecided' : ''}): ${clipped(node.value)}`,
+    `${zhAspect}（${source}${conflict ? '，几种说法并存，未裁定' : ''}）：${clipped(node.value, limit)}`,
+    `${enAspect} (${source}${conflict ? '; several versions coexist, undecided' : ''}): ${clipped(node.value, limit)}`,
   )
 }
 
@@ -57,7 +62,7 @@ const nodesAtStartOf = (nodes: readonly ContinuityNode[], chapter: number) =>
 
 function removedItems(before: LatestContinuityNodes, now: LatestContinuityNodes, outline: string, language: WritingLanguage): string[] {
   const item = (node: ContinuityNode, note: (zhAspect: string, enAspect: string, value: string) => [string, string]) => {
-    const [zhCN, enUS] = note(...aspectLabel(node), clipped(node.value))
+    const [zhCN, enUS] = note(...aspectLabel(node), clipped(node.value, maxCharsForAspect(node.aspect)))
     return { planned: outline.includes(node.subjectName), text: writingLanguageText(language, `- ${node.subjectName}：${zhCN}`, `- ${node.subjectName}: ${enUS}`) }
   }
   const ended = (node: ContinuityNode) => item(node, (zhAspect, enAspect, value) => [`${zhAspect}（原为：${value}）`, `${enAspect} (was: ${value})`])

@@ -222,3 +222,9 @@ database.ts、migrations/、repositories/ 及 services/ 下的 SQLite 迁移、�
 ### `electron/services/__tests__/legacy-v110-schema0-early.sql`
 
 - 取自 v1.1.0 旧版写作器二进制的原样 schema0 DDL，不含项目行。（原文：Exact schema0 DDL from the v1.1.0 old writer binary; no project rows.）
+
+## M13 迁移：角色出场带入策略（2026-12-26，#1472，schema 13 → 14）
+
+- 新增 `electron/migrations/m13-character-context-inclusion.ts`（导出 `M13_CHARACTER_COLUMNS`、`M13_CHARACTER_CONTEXT_INCLUSION_SQL`、`applyM13CharacterContextInclusion`、`createM13Migration`，`LATEST_SCHEMA_VERSION = 14`，`CURRENT_DESKTOP_SCHEMA_VERSION = 14`），在 `characters` 表新增 `context_inclusion TEXT NOT NULL DEFAULT 'on_mention' CHECK(context_inclusion IN ('always', 'on_mention', 'never'))`。
+- `sqlite-project-migration.ts` 新增 `preCharacterContextInclusionDomain` 内容哈希变体，在跨版本升级校验时忽略新增列，保障旧库作者内容哈希逐字节不变。
+- `portable-project-field-policy.json` 与 `portable-project-format.ts` 同步登记 `characters.context_inclusion` 为便携归档保留字段，支持导入导出往返与旧版（v11/v12/v13）存档恢复自动补默认 `'on_mention'`。

@@ -297,6 +297,7 @@ export const enUS = {
   'error.characterStateChanged': 'Not applied: this state was changed later. Refresh and check again.',
   'error.characterRosterNeedsRepair': 'Repair the old character data first, as shown on the Cast page.',
   'error.characterRosterNameRequired': 'A character has no name. Give every character a name, then save.',
+  'error.characterRosterContextInclusionInvalid': 'Invalid context inclusion setting. Choose a valid option and save again.',
   'error.characterRosterNameDuplicate': 'Two characters have the same name. Character names must be unique. Rename one, then save.',
   'error.characterRosterRelationshipInvalid': 'A relationship is incomplete. Choose a character in the cast, add a description, and avoid duplicates.',
   'error.characterStateSourceConflict': 'The chapter is final, but character states were not updated. Retry, or edit them on the Cast page.',

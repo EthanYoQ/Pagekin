@@ -11,11 +11,13 @@ import { writtenChapterThreadTasks, type ChapterThreadTask } from '../../src/sha
 import { findBlueprintContinuityRisks, frozenDeathFactFindings, type BlueprintForPreflight, type ConsistencyFinding } from '../../src/shared/consistency-preflight'
 import type { FinalizedContinuityProjection } from '../../src/shared/finalized-continuity'
 import { CHARACTER_STATE_TEXT_FIELDS } from '../../src/shared/character-roster'
+import { blueprintCastMentionTexts, previousChapterEnding, selectActiveCast } from '../../src/shared/character-context-selection'
 import { firstVisibleChapter, latestNodesBefore } from '../../src/shared/character-continuity'
 import { readCharacterStateNodes } from '../repositories/character-continuity-repository'
 import { CURRENT_DRAFT_STATUS_SQL } from '../../src/shared/draft-status'
 import { ProjectCoreRepository } from '../repositories/project-core-repository'
 import { CharacterRepository } from '../repositories/character-repository'
+import { readActiveCharacterAliases } from '../repositories/character-roster-repository'
 import { BlueprintRepository } from '../repositories/blueprint-repository'
 import { filledBlueprintBridge } from '../../src/shared/blueprint-bridge-fields'
 import { SummaryRepository } from '../repositories/summary-repository'
@@ -74,8 +76,13 @@ function followUpOf(db: Database.Database, cycleId: string, source: ExpectedDraf
   return followUp
 }
 
-export function captureReviewRevisionContext(db: Database.Database, request: PrepareReviewRevisionRequest,
-  projectId: string, persisted?: Pick<ReviewRevisionContext, 'frozenGoals' | 'recheck' | 'preflightFindings'>): { frozen: ReviewRevisionContextV2; materials: ReviewRevisionMaterials } {
+export function captureReviewRevisionContext(
+  db: Database.Database,
+  request: PrepareReviewRevisionRequest,
+  projectId: string,
+  persisted?: Pick<ReviewRevisionContext, 'frozenGoals' | 'recheck' | 'preflightFindings'>
+    & { version?: ReviewRevisionContext['version']; inputHash?: string },
+): { frozen: ReviewRevisionContextV2; materials: ReviewRevisionMaterials } {
   if (!request || Object.keys(request).some(key => !['operation', 'draftId', 'expectedDraft', 'reviewSourceId', 'confirmedReviewContent', 'reviewCycleId', 'expectedMergedHash', 'followUpCycleId', 'authorInputs', 'uiLocale'].includes(key))
     || !REVIEW_REVISION_OPERATIONS.includes(request.operation) || !Number.isSafeInteger(request.draftId) || request.draftId < 1
     || !['zh-CN', 'en-US'].includes(request.uiLocale) || !request.expectedDraft
@@ -91,7 +98,7 @@ export function captureReviewRevisionContext(db: Database.Database, request: Pre
     || !request.reviewCycleId.trim() || typeof request.expectedMergedHash !== 'string')) fail()
   if (request.followUpCycleId !== undefined && (request.operation !== 'review-chapter' || recheckRequested
     || typeof request.followUpCycleId !== 'string' || !request.followUpCycleId.trim())) fail()
-  const materials = db.transaction((): ReviewRevisionMaterials => {
+  return db.transaction((): { frozen: ReviewRevisionContextV2; materials: ReviewRevisionMaterials } => {
     const source = db.prepare('SELECT d.id,d.chapter_number AS chapterNumber,d.version,d.status,c.body AS content FROM drafts d JOIN contents c ON c.id=d.content_id WHERE d.id=?')
       .get(request.draftId) as ExpectedDraftSource | undefined
     const latest = source && db.prepare(`SELECT id FROM drafts WHERE chapter_number=? AND status IN (${CURRENT_DRAFT_STATUS_SQL}) ORDER BY version DESC,id DESC LIMIT 1`).pluck().get(source.chapterNumber)
@@ -173,32 +180,72 @@ export function captureReviewRevisionContext(db: Database.Database, request: Pre
           contentHash: dependency.contentHash, provenance: 'generated' } }
     }
     const activeIds = new Set((db.prepare('SELECT character_id FROM characters WHERE retired=0').all() as { character_id: string }[]).map(row => row.character_id))
-    const authorCards = CharacterRepository.getAll(db).filter(card => card.characterId && activeIds.has(card.characterId))
-    const authorStates = new Map(latestNodesBefore(readCharacterStateNodes(db, authorCards.map(card => card.characterId!)), source.chapterNumber).states
-      .filter(node => node.provenance.kind === 'author' || node.provenance.kind === 'adopted' || (node.provenance.kind === 'legacy' && node.provenance.authorChapter !== undefined))
-      .map(node => [JSON.stringify([node.subjectId, node.aspect]), node]))
-    const stateLines = authorCards.flatMap(card => {
-      const fields = Object.fromEntries(CHARACTER_STATE_TEXT_FIELDS.flatMap(field => {
-        const node = authorStates.get(JSON.stringify([card.characterId, field]))
-        return node ? [[field, `${node.value} @ch${firstVisibleChapter(node)}`]] : []
-      }))
-      if (!Object.keys(fields).length) return []
-      return [core.writingLanguage === 'en-US'
-        ? `${card.name} (${card.role || 'unknown'}) author state (time-bound to the annotated chapter, not permanent): ${JSON.stringify(fields)}`
-        : `${card.name}（${card.role || '未知'}）作者状态（按标注章节理解，非永久约束）: ${JSON.stringify(fields)}`]
-    })
-    const frozenGoals = withFrozenThreadCoverage(withChapterAvoidGoals(withChapterThreadGoals(freezeChapterGoals(source.chapterNumber, currentBlueprint?.keyEvents,
-      [core.worldSetting, ...authorCards.map(card => card.notes)]), draftThreadTasks(db, source.id, source.chapterNumber), core.writingLanguage),
-      currentBlueprint?.mustAvoid, core.writingLanguage), persisted?.frozenGoals)
-    const followUp = request.followUpCycleId === undefined ? undefined
-      : followUpOf(db, request.followUpCycleId, source, frozenGoals, core.writingLanguage)
-    return { operation: request.operation, source, sourceHash: textHash(source.content), config,
-      writingLanguage: core.writingLanguage, uiLocale: request.uiLocale, authorInputs: structuredClone(request.authorInputs),
-      characterStates: stateLines.join('\n') || (core.writingLanguage === 'en-US' ? '(none)' : '（暂无）'),
-      worldbuilding: core.worldbuilding, history, blueprints, ...(predecessor ? { predecessor } : {}),
-      frozenGoals,
-      preflightFindings: currentBlueprint ? reviewPreflightFindings(db, history.flatMap(item => item.projection ? [item.projection] : []), currentBlueprint, persisted?.preflightFindings) : [],
-      ...(confirmation ? { confirmation } : {}), ...(recheck ? { recheck } : {}), ...(followUp ? { followUp } : {}) }
+    const allActiveCards = CharacterRepository.getAll(db).filter(card => card.characterId && activeIds.has(card.characterId))
+    const previousHistory = predecessor?.content ?? history.find(item => item.chapterNumber === source.chapterNumber - 1)?.content ?? ''
+    const previousEndingText = previousChapterEnding(previousHistory)
+    const historicalAliases = readActiveCharacterAliases(db)
+    const selectedCards = currentBlueprint
+      ? selectActiveCast({
+          entries: allActiveCards,
+          explicitNames: [...currentBlueprint.characters, currentBlueprint.povCharacter ?? ''],
+          mentionTexts: blueprintCastMentionTexts(currentBlueprint, previousEndingText, source.content),
+          historicalAliases,
+        })
+      : []
+    const eligibleActiveCards = allActiveCards.filter(card => card.contextInclusion !== 'never')
+    const selectedCardIds = new Set(selectedCards.map(card => card.characterId))
+    const hasCurrentChapterHardGoal = (notes: string): boolean =>
+      freezeChapterGoals(source.chapterNumber, '', [notes]).items.length > 0
+    const authorCards = currentBlueprint
+      ? eligibleActiveCards.filter(card =>
+          selectedCardIds.has(card.characterId) || hasCurrentChapterHardGoal(card.notes),
+        )
+      : eligibleActiveCards
+    const threadTasks = draftThreadTasks(db, source.id, source.chapterNumber)
+    const preflightFindings = currentBlueprint
+      ? reviewPreflightFindings(db, history.flatMap(item => item.projection ? [item.projection] : []), currentBlueprint, persisted?.preflightFindings)
+      : []
+    const buildMaterials = (cards: typeof allActiveCards): ReviewRevisionMaterials => {
+      const authorStates = new Map(latestNodesBefore(readCharacterStateNodes(db, cards.map(card => card.characterId!)), source.chapterNumber).states
+        .filter(node => node.provenance.kind === 'author' || node.provenance.kind === 'adopted' || (node.provenance.kind === 'legacy' && node.provenance.authorChapter !== undefined))
+        .map(node => [JSON.stringify([node.subjectId, node.aspect]), node]))
+      const stateLines = cards.flatMap(card => {
+        const fields = Object.fromEntries(CHARACTER_STATE_TEXT_FIELDS.flatMap(field => {
+          const node = authorStates.get(JSON.stringify([card.characterId, field]))
+          return node ? [[field, `${node.value} @ch${firstVisibleChapter(node)}`]] : []
+        }))
+        if (!Object.keys(fields).length) return []
+        return [core.writingLanguage === 'en-US'
+          ? `${card.name} (${card.role || 'unknown'}) author state (time-bound to the annotated chapter, not permanent): ${JSON.stringify(fields)}`
+          : `${card.name}（${card.role || '未知'}）作者状态（按标注章节理解，非永久约束）: ${JSON.stringify(fields)}`]
+      })
+      const frozenGoals = withFrozenThreadCoverage(withChapterAvoidGoals(withChapterThreadGoals(freezeChapterGoals(source.chapterNumber, currentBlueprint?.keyEvents,
+        [core.worldSetting, ...cards.map(card => card.notes)]), threadTasks, core.writingLanguage),
+        currentBlueprint?.mustAvoid, core.writingLanguage), persisted?.frozenGoals)
+      const followUp = request.followUpCycleId === undefined ? undefined
+        : followUpOf(db, request.followUpCycleId, source, frozenGoals, core.writingLanguage)
+      return { operation: request.operation, source, sourceHash: textHash(source.content), config,
+        writingLanguage: core.writingLanguage, uiLocale: request.uiLocale, authorInputs: structuredClone(request.authorInputs),
+        characterStates: stateLines.join('\n') || (core.writingLanguage === 'en-US' ? '(none)' : '（暂无）'),
+        worldbuilding: core.worldbuilding, history, blueprints, ...(predecessor ? { predecessor } : {}),
+        frozenGoals,
+        preflightFindings,
+        ...(confirmation ? { confirmation } : {}), ...(recheck ? { recheck } : {}), ...(followUp ? { followUp } : {}) }
+    }
+    const materials = buildMaterials(authorCards)
+    const frozen = reviewRevisionContextV2(materials, textHash(JSON.stringify(materials)))
+    if (
+      persisted?.version === 2
+      && typeof persisted.inputHash === 'string'
+      && frozen.inputHash !== persisted.inputHash
+      && authorCards.length !== eligibleActiveCards.length
+    ) {
+      const legacyMaterials = buildMaterials(eligibleActiveCards)
+      const legacyFrozen = reviewRevisionContextV2(legacyMaterials, textHash(JSON.stringify(legacyMaterials)))
+      if (isDeepStrictEqual(persisted, legacyFrozen)) {
+        return { frozen: legacyFrozen, materials: legacyMaterials }
+      }
+    }
+    return { frozen, materials }
   })()
-  return { frozen: reviewRevisionContextV2(materials, textHash(JSON.stringify(materials))), materials }
 }

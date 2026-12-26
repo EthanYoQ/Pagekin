@@ -72,6 +72,7 @@ export type FinalizedNotesStatus =
 export type FieldPatchOutcome =
   | { kind: 'apply' }
   | { kind: 'unchanged' }
+  | { kind: 'later-source-owns' }
   | { kind: 'candidate'; reason: 'author-protected' | 'legacy-protected' }
   | { kind: 'source-conflict' }
   | { kind: 'field-conflict' }
@@ -86,6 +87,7 @@ export interface FieldPatchEvaluationInput {
   originProjectId?: string
   nodes: readonly CharacterStateNode[]
   chapterStart: readonly CharacterStateNode[]
+  allowEmptyValue?: boolean
 }
 
 export type StoredCharacterStateDecision = Omit<FinalizedCharacterStateDecisionReceipt, 'idempotent'> & {
@@ -698,7 +700,7 @@ export function evaluateFinalizedFieldPatch(
   db: BetterSqlite3.Database,
   input: FieldPatchEvaluationInput,
 ): FieldPatchOutcome {
-  const { displayName, value, actual, base, source, sourceOrder, originProjectId, nodes, chapterStart } = input
+  const { displayName, value, actual, base, source, sourceOrder, originProjectId, nodes, chapterStart, allowEmptyValue = false } = input
   const authorNodes = nodes.filter(node => node.aspect === actual.field
     && (node.provenance.kind === 'author' || node.provenance.kind === 'adopted'))
   const authorChapters = authorNodes.map(node => node.effectiveChapter)
@@ -731,7 +733,7 @@ export function evaluateFinalizedFieldPatch(
   })
   if (decision === 'source-conflict') return { kind: 'source-conflict' }
   if (decision === 'field-conflict') return { kind: 'field-conflict' }
-  if (decision === 'later-source-owns') return { kind: 'unchanged' }
+  if (decision === 'later-source-owns') return { kind: 'later-source-owns' }
   if (decision === 'already-applied' && !ownerInvalidatedByWatermark) return { kind: 'unchanged' }
   const reapplyingOverInvalidatedDerived = ownerInvalidatedByWatermark
     && (decision === 'already-applied'
@@ -753,7 +755,7 @@ export function evaluateFinalizedFieldPatch(
     && highestAuthorNodes.every(node => node.provenance.kind === 'adopted'
       && (highestAuthorChapter === 0 || Boolean(node.provenance.source)))
   const repeatsAuthor = authorFilled && actual.provenance.kind !== 'derived' && !ownedByUpgradeableAdoption && value === actual.value
-  const blanksAuthor = (authorFilled || authorBefore || guardedDeath) && !value.trim()
+  const blanksAuthor = !value.trim() && (guardedDeath || (!allowEmptyValue && (authorFilled || authorBefore)))
   if (repeatsAuthor || blanksAuthor) return { kind: 'unchanged' }
   const hidesDeath = guardedDeath && !isDeathState(value, displayName)
   if (effectiveDecision === 'proposal-required' || hidesDeath) {
@@ -770,6 +772,7 @@ export interface LocalChapterProtectionResult {
   hasUnknownChapterLegacy: boolean
   authorBefore: boolean
   guardedDeath: boolean
+  locallyProtectedAtChapter: boolean
   locallyProtected: boolean
 }
 
@@ -813,6 +816,7 @@ export function evaluateFinalizedLocalChapterProtection(input: {
   const hasUnknownChapterLegacy = (actual.provenance.kind === 'legacy' && actual.value !== '')
     || (before?.provenance.kind === 'legacy' && before.provenance.authorChapter === undefined && before.value !== '')
   const hidesDeath = guardedDeath && !isDeathState(value, displayName)
+  const locallyProtectedAtChapter = hasSameChapterAuthor || inAuthorSaveWindow || hasUnknownChapterLegacy || hidesDeath
   const locallyProtected = hasSameOrLaterAuthoredChapter || saveChapterProtected || hasUnknownChapterLegacy || hidesDeath
 
   return {
@@ -823,6 +827,7 @@ export function evaluateFinalizedLocalChapterProtection(input: {
     hasUnknownChapterLegacy,
     authorBefore,
     guardedDeath,
+    locallyProtectedAtChapter,
     locallyProtected,
   }
 }

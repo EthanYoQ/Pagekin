@@ -138,7 +138,7 @@ export interface KnowledgeSearch {
 }
 export type KnowledgeCandidate = Pick<KnowledgePassage, 'lane' | 'documentId' | 'chunkId' | 'text' | 'score' | 'matchedBy'>
 export interface RecalledLane extends KnowledgeLaneResult { recall: number; perDocument: number; candidates: KnowledgeCandidate[] }
-interface LaneDocuments { lane: KnowledgeLane; chunks: ReadonlyMap<string, number>; total: number; whole: boolean; recall: number; perDocument: number; pool: { count: number; perDocument: number } }
+interface LaneDocuments { lane: KnowledgeLane; chunks: ReadonlyMap<string, number>; total: number; recall: number; perDocument: number; pool: { count: number; perDocument: number } }
 const WORDS_SCORE = 0.5
 
 function laneDocuments(documents: readonly Row[], { lanes, chapterNumber, linkedChapters, limits = KNOWLEDGE_LANE_LIMITS }: KnowledgeSearch, reranked: boolean): LaneDocuments[] {
@@ -149,9 +149,8 @@ function laneDocuments(documents: readonly Row[], { lanes, chapterNumber, linked
         materialRole: isKnowledgeMaterialRole(document.materialRole) ? document.materialRole : null }, linkedChapters, chapterNumber) === lane)
       .map(document => [string(document.id), integer(document.chunkCount)]))
     const total = [...chunks.values()].reduce((sum, count) => sum + count, 0)
-    const whole = lane === 'author' && total <= recall
-    return { lane, chunks, total, whole, recall, perDocument: whole ? Infinity : perDocument,
-      pool: whole ? { count: total, perDocument: Infinity } : reranked ? { count: candidates, perDocument: perDocument * 2 } : { count: recall, perDocument } }
+    return { lane, chunks, total, recall, perDocument,
+      pool: reranked ? { count: candidates, perDocument: perDocument * 2 } : { count: recall, perDocument } }
   })
 }
 function onlyDocuments(allowed: readonly string[], all: readonly string[]): string {
@@ -237,7 +236,7 @@ async function recallLanes(reader: Reader, input: KnowledgeSearch, reranked: boo
   const rankWords = terms.length && lanes.some(({ total }) => total) ? await searchWords(reader.chunks, terms, searched) : undefined
   const vectors = input.vector && await openVectors(reader, input.vector)
   const settled = await Promise.allSettled(lanes.map(async laneDocs => {
-    const { lane, chunks, total, whole, recall, perDocument, pool } = laneDocs, stale = new Set<string>()
+    const { lane, chunks, total, recall, perDocument, pool } = laneDocs, stale = new Set<string>()
     const ranked = rankWords?.({ totalRows: total, includes: id => chunks.has(id), identity: row => JSON.stringify([row.docId, row.text]) })
     const words = ranked ? await currentHits(laneDocs, staleAmong, stale, async (limit, skip) => (await ranked(limit, skip)).map(({ row }) => ({ row, score: WORDS_SCORE }))) : []
     const meaning = vectors ? await canonicalHits(reader, await currentHits(laneDocs, staleAmong, stale, (limit, skip) =>
@@ -247,25 +246,12 @@ async function recallLanes(reader: Reader, input: KnowledgeSearch, reranked: boo
       lane, documentId: string(row.docId), chunkId: string(row.id), text: string(row.text), score: scores.get(row.id) ?? WORDS_SCORE,
       matchedBy: !scores.has(row.id) ? 'words' : wordIds.has(row.id) ? 'both' : 'meaning',
     }))
-    if (whole) candidates.push(...await unmatchedPassages(reader, [...chunks.keys()], staleAmong, stale, new Set(candidates.map(candidate => candidate.chunkId))))
     return { lane, documents: chunks.size, staleDocuments: stale.size, recall, perDocument, candidates: firstPerDocument(candidates, pool.perDocument).slice(0, pool.count) }
   }))
   return settled.map(lane => {
     if (lane.status === 'rejected') throw lane.reason
     return lane.value
   })
-}
-async function unmatchedPassages(reader: Reader, documentIds: readonly string[], staleAmong: StaleAmong, stale: Set<string>, matched: ReadonlySet<string>): Promise<KnowledgeCandidate[]> {
-  const rows = await rowsBy(reader.chunks!, 'docId', documentIds)
-  const passages: KnowledgeCandidate[] = []
-  for (const id of await staleAmong(documentIds)) stale.add(id)
-  for (const documentId of documentIds.filter(id => !stale.has(id))) {
-    for (const row of rows.get(documentId)!.sort((a, b) => integer(a.chunkIndex) - integer(b.chunkIndex))) {
-      const chunkId = string(row.id)
-      if (!matched.has(chunkId)) passages.push({ lane: 'author', documentId, chunkId, text: string(row.text), score: WORDS_SCORE, matchedBy: 'whole-library' })
-    }
-  }
-  return passages
 }
 function firstPerDocument(candidates: readonly KnowledgeCandidate[], perDocument: number): KnowledgeCandidate[] {
   const taken = new Map<string, number>()

@@ -125,7 +125,7 @@ describe('#1370 Form 2A stage order, CastIndex, aliases persistence, and rename 
     expect(importStagesFor(prepared.run!)).toEqual(['knowledge', 'style', 'blueprints', 'global', 'refresh', 'completed'])
     expect(prepared.run?.completedBatches).toEqual({})
     expect(verifyM04ImportEffectLedger(getProjectDb()!)).toBe(true)
-    expect(getProjectDb()!.pragma('user_version', { simple: true })).toBe(13)
+    expect(getProjectDb()!.pragma('user_version', { simple: true })).toBe(14)
 
     const execution = ImportRunRepository.startOrResume('form2a-ref-run', 'runner-1').execution
     for (const item of chapters) {

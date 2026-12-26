@@ -154,13 +154,12 @@ describe('写第 N 章时提示词里的人物状态和关系按时间线取', (
     expect(entriesOf(await finalPrompt(4))).toContain('作者设定（自第4章起）位置：北塔顶层')
   })
 
-  it('重写第 N 章时看不到第 N 章定稿派生的节点；之后的章只拿到章号和原文，不把派生值写成事实', async () => {
+  it('重写第 N 章时看不到第 N 章定稿派生的节点；之后的章同时保留派生值与原文依据', async () => {
     finalize(1); finalize(2); finalize(3)
-    writeState('location', '派生值不进提示', derivedAt(3))
+    writeState('location', '北塔石阶', derivedAt(3))
     expect(profileOf(await finalPrompt(3))).not.toContain(QUOTE)
     const later = await finalPrompt(4)
-    expect(entriesOf(later)).toContain(`定稿记录·位置（第3章，原文：${QUOTE}）`)
-    expect(later).not.toContain('派生值不进提示')
+    expect(entriesOf(later)).toContain(`定稿记录·位置（第3章）：北塔石阶（原文：${QUOTE}）`)
   })
 
   it('没有原文的派生节点不进提示', async () => {
@@ -180,7 +179,7 @@ describe('写第 N 章时提示词里的人物状态和关系按时间线取', (
     for (const line of lines) expect(line).toContain('待作者裁定')
   })
 
-  it('每人最多 8 条，超出时留作者设定和最近的章；每条内容不超过 80 字', async () => {
+  it('动态状态与静态关系分池配额：关系上限 5 条不挤出动态状态，非 keyItems 字段不超过 80 字', async () => {
     for (let chapter = 1; chapter <= 6; chapter += 1) finalize(chapter)
     const derivedFields: CharacterStateTextField[] = ['powerLevel', 'physicalState', 'mentalState']
     derivedFields.forEach((field, index) => writeState(field, `派生${index}`, derivedAt(index + 1)))
@@ -188,8 +187,12 @@ describe('写第 N 章时提示词里的人物状态和关系按时间线取', (
     writeState('location', '北'.repeat(120))
     writeState('keyItems', '钥匙', derivedAt(6))
     const entries = entriesOf(await finalPrompt(7)).filter(entry => !entry.startsWith('notes:'))
-    expect(entries).toHaveLength(8)
-    expect(entries.filter(entry => entry.startsWith('定稿记录'))).toEqual([expect.stringContaining('第6章')])
+    const relationEntries = entries.filter(entry => entry.includes('与周砚的关系'))
+    const stateEntries = entries.filter(entry => !entry.includes('与周砚的关系'))
+    expect(relationEntries).toHaveLength(5)
+    expect(stateEntries).toHaveLength(5)
+    expect(stateEntries.some(entry => entry.includes('关键物品') && entry.includes('钥匙'))).toBe(true)
+    expect(stateEntries.some(entry => entry.includes('实力') && entry.includes('派生0'))).toBe(true)
     const longest = entries.find(entry => entry.includes('北北'))!
     const content = longest.slice(longest.indexOf('：') + 1)
     expect([...content].length).toBe(80)
@@ -214,7 +217,7 @@ describe('写第 N 章时提示词里的人物状态和关系按时间线取', (
     relate('ally'); relate('enemy')
     const entries = entriesOf(await finalPrompt(3, 'en-US'))
     expect(entries).toContain('Author-set from chapter 3: location: North tower')
-    expect(entries).toContain('Finalized record, key items (chapter 2, exact text: Lin Lan walked in)')
+    expect(entries).toContain('Finalized record, key items (chapter 2): derived value (exact text: Lin Lan walked in)')
     expect(entries.filter(entry => entry.includes('relationship with 周砚'))).toHaveLength(2)
     for (const entry of entries.filter(entry => entry.includes('relationship with 周砚'))) expect(entry).toContain('the author has not decided')
   })

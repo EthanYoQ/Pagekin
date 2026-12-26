@@ -4,6 +4,7 @@ import type { WritingLanguage } from '../../shared/writing-language'
 import { promptLanguageText } from '../prompt-language'
 import { pluralEn } from '../../shared/plural-en'
 import { CHARACTER_STATE_TEXT_FIELDS, type CharacterRosterEntry } from '../../shared/character-roster'
+import { selectActiveCast } from '../../shared/character-context-selection'
 import { characterTimelinePromptLines, type CharacterTimelinePromptLines } from '../../shared/character-timeline-prompt'
 import { isChapterThreadTaskSchedule, narrativeThreadSchedule, type ChapterThreadTask, type NarrativeThreadView } from '../../shared/narrative-thread'
 
@@ -48,6 +49,7 @@ export async function readCharacterProfiles(
   chapterNumber: number,
   relevantCharacterNames: readonly string[],
   recordedTimeline: CharacterTimelinePromptLines | undefined,
+  mentionTexts: readonly string[] = [],
 ): Promise<CharacterProfilesRead> {
   const unavailable = (text: string, rosterRevision?: number): CharacterProfilesRead => ({ text, timeline: {}, timelineUnits: 0, timelineUnavailable: false, rosterRevision, unavailable: true })
   try {
@@ -60,15 +62,12 @@ export async function readCharacterProfiles(
       ), roster.revision)
     }
     const profiles: string[] = []
-    const relevantNames = new Set(relevantCharacterNames.map(name => name.trim()).filter(Boolean))
-    const selected = new Set<typeof roster.entries[number]>()
-    for (const name of relevantNames) {
-      const named = roster.entries.filter(card => card.name === name)
-      const renamed = roster.entries.filter(card => card.name !== name && card.characterId
-        && roster.aliases?.some(alias => alias.name === name && alias.characterId === card.characterId))
-      if (renamed.length === 0) for (const card of named) selected.add(card)
-      else if (named.length === 0 && renamed.length === 1) selected.add(renamed[0])
-    }
+    const selected = new Set(selectActiveCast({
+      entries: roster.entries,
+      explicitNames: relevantCharacterNames,
+      mentionTexts,
+      historicalAliases: roster.aliases,
+    }))
     const read = recordedTimeline ?? await readCharacterTimeline(projectPath, projectSession, writingLanguage, chapterNumber, roster.entries, selected)
     const timeline = read ?? {}
     let timelineUnits = 0

@@ -32,7 +32,7 @@ const prepare = async (action: 'continue' | 'refine' | 'dialogue', precedingChar
 afterEach(() => vi.unstubAllGlobals())
 
 it('改第 30 章时，人物状态和线索证据只取到第 30 章为止', async () => {
-  bridge(reads)
+  const invoke = bridge(reads)
   const context = await prepare('continue')
   const text = context.blocks.map(block => block.text).join('\n')
   expect(text).toContain('location@chapter30: 北塔')
@@ -41,6 +41,8 @@ it('改第 30 章时，人物状态和线索证据只取到第 30 章为止', as
   expect(text).not.toContain('LATER_THREAD_EVIDENCE')
   expect(context.blocks.map(block => block.kind)).toEqual(['style', 'blueprint', 'characters', 'threads', 'previous-ending'])
   expect(context.blocks.find(block => block.kind === 'blueprint')?.text).toContain('作者微操：别让周砚出场')
+  expect(invoke.mock.calls.filter(([channel]) => channel === 'db:draft-get-finalized')).toHaveLength(1)
+  expect(invoke.mock.calls.filter(([channel]) => channel === 'db:draft-get-full')).toHaveLength(1)
 })
 it('润色只读文风视角，不读蓝图、人物、线索', async () => {
   const invoke = bridge(reads)

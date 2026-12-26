@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type BetterSqlite3 from 'better-sqlite3'
 import type { CharacterApproval } from '../../src/shared/character-identity'
-import { withoutRelationRestatements, type CharacterContinuityTimeline, type CharacterStateNode, type ContinuityNode, type ContinuityProvenance, type StateChapterRange } from '../../src/shared/character-continuity'
+import { latestNodesBefore, withoutRelationRestatements, type CharacterContinuityTimeline, type CharacterStateNode, type ContinuityNode, type ContinuityProvenance, type StateChapterRange } from '../../src/shared/character-continuity'
+import { applyKeyItemsDelta, type CharacterKeyItemDelta } from '../../src/shared/character-key-items-merge'
 import { CHARACTER_STATE_TEXT_FIELDS, type CharacterStateTextField } from '../../src/shared/character-roster'
 import { WORKING_DRAFT_STATUS_SQL } from '../../src/shared/draft-status'
 import type { FinalizedCharacterEvidence, FinalizedSourceIdentity } from '../../src/shared/finalized-continuity'
@@ -17,7 +18,7 @@ export type StateWriteOrigin =
   | { kind: 'author'; operationId: string; effectiveChapter: number; saveChapter?: number }
   | { kind: 'adopted'; operationId: string; source: FinalizedSourceIdentity; quote?: FinalizedCharacterEvidence; effectiveChapter?: never; preserveChapter?: true }
   | { kind: 'adopted'; operationId: string; effectiveChapter: number; source?: never; quote?: never; preserveChapter?: true }
-  | { kind: 'derived'; source: FinalizedSourceIdentity; quote: FinalizedCharacterEvidence; fieldRevision: number; projectionGeneration?: number }
+  | { kind: 'derived'; source: FinalizedSourceIdentity; quote: FinalizedCharacterEvidence; fieldRevision: number; projectionGeneration?: number; keyItemsDelta?: CharacterKeyItemDelta[] }
 
 export interface CharacterStateWrite {
   characterId: string
@@ -55,7 +56,13 @@ interface NodeWrite {
   effectiveChapter: number
   provenance: ContinuityProvenance
   draftId: number | null
-  evidence: { quote?: FinalizedCharacterEvidence; relationshipId?: string; matchedAuthor?: true; fieldProvenance?: { kind: 'author'; chapterNumber: number } }
+  evidence: {
+    quote?: FinalizedCharacterEvidence
+    relationshipId?: string
+    matchedAuthor?: true
+    fieldProvenance?: { kind: 'author'; chapterNumber: number }
+    keyItemsDelta?: CharacterKeyItemDelta[]
+  }
   preserveChapter?: true
 }
 
@@ -107,7 +114,8 @@ function stateNodePlacement(write: CharacterStateWrite): Pick<NodeWrite, 'eventI
     case 'derived':
       return { eventId: `derived:${origin.source.finalizationId}:${characterId}:${field}:${origin.fieldRevision}`, effectiveChapter: origin.source.chapterNumber,
         provenance: { kind: 'derived', source: origin.source, ...(origin.projectionGeneration !== undefined ? { projectionGeneration: origin.projectionGeneration } : {}) },
-        draftId: origin.source.draftId, evidence: { quote: origin.quote } }
+        draftId: origin.source.draftId,
+        evidence: { quote: origin.quote, ...(origin.keyItemsDelta?.length ? { keyItemsDelta: origin.keyItemsDelta } : {}) } }
   }
 }
 
@@ -154,6 +162,7 @@ export function appendDerivedCharacterStateNode(
     source: FinalizedSourceIdentity
     quote: FinalizedCharacterEvidence
     projectionGeneration?: number
+    keyItemsDelta?: CharacterKeyItemDelta[]
     refreshToken: string
   },
 ): boolean {
@@ -174,7 +183,7 @@ export function appendDerivedCharacterStateNode(
       ...(write.projectionGeneration !== undefined ? { projectionGeneration: write.projectionGeneration } : {}),
     },
     draftId: write.source.draftId,
-    evidence: { quote: write.quote },
+    evidence: { quote: write.quote, ...(write.keyItemsDelta?.length ? { keyItemsDelta: write.keyItemsDelta } : {}) },
   })
   return true
 }
@@ -293,8 +302,14 @@ interface NodeRow {
 }
 
 function parseNode(row: NodeRow): ContinuityNode {
-  const evidence = JSON.parse(row.evidence_json) as { seq?: number; quote?: FinalizedCharacterEvidence; relationshipId?: string; matchedAuthor?: boolean
-    fieldProvenance?: { kind?: string; chapterNumber?: number } | null }
+  const evidence = JSON.parse(row.evidence_json) as {
+    seq?: number
+    quote?: FinalizedCharacterEvidence
+    relationshipId?: string
+    matchedAuthor?: boolean
+    fieldProvenance?: { kind?: string; chapterNumber?: number } | null
+    keyItemsDelta?: CharacterKeyItemDelta[]
+  }
   const stored = JSON.parse(row.provenance_json) as ContinuityProvenance
   const provenance: ContinuityProvenance = stored.kind === 'legacy' && evidence.fieldProvenance?.kind === 'author' && typeof evidence.fieldProvenance.chapterNumber === 'number'
     ? { kind: 'legacy', authorChapter: evidence.fieldProvenance.chapterNumber }
@@ -305,9 +320,114 @@ function parseNode(row: NodeRow): ContinuityNode {
   const base = { eventId: row.event_id, subjectId: row.subject_id, subjectName: row.subject_name, value: row.value, effectiveChapter,
     provenance, draftId: row.draft_id, seq: evidence.seq ?? 0, quote: evidence.quote ?? null }
   return row.target_id === null
-    ? { ...base, aspect: row.aspect as CharacterStateTextField }
+    ? {
+        ...base,
+        aspect: row.aspect as CharacterStateTextField,
+        ...(row.aspect === 'keyItems' && Array.isArray(evidence.keyItemsDelta) && evidence.keyItemsDelta.length > 0
+          ? { keyItemsDelta: evidence.keyItemsDelta }
+          : {}),
+      }
     : { ...base, aspect: 'relation', targetId: row.target_id, targetName: row.target_name!, relationshipId: evidence.relationshipId ?? row.event_id,
       ...(evidence.matchedAuthor === true && { matchedAuthor: true as const }) }
+}
+
+export function resolvePreChapterKeyItems(
+  nodes: readonly CharacterStateNode[],
+  chapterNumber: number,
+  fallbackValue?: string,
+): string | undefined {
+  const keyItemNodes = nodes.filter(node => node.aspect === 'keyItems')
+  if (keyItemNodes.length === 0) return fallbackValue
+  const before = latestNodesBefore(keyItemNodes, chapterNumber).states.find(node => node.aspect === 'keyItems')
+  return before?.value ?? ''
+}
+
+export function replayDerivedKeyItemsAfterChapter(
+  db: BetterSqlite3.Database,
+  input: {
+    characterId: string
+    characterName: string
+    afterChapter: number
+    replayToken: string
+  },
+): boolean {
+  requireTransaction(db)
+  const trust = readGenerationTrustContext(db)
+  const workingNodes = readCharacterStateNodes(db, [input.characterId]).filter(
+    node => node.aspect === 'keyItems' && isDerivedContinuityNodeCurrent(node, trust),
+  )
+  const laterChapters = [...new Set(
+    workingNodes.filter(node => node.effectiveChapter > input.afterChapter).map(node => node.effectiveChapter),
+  )].sort((left, right) => left - right)
+  if (laterChapters.length === 0) return false
+
+  let replayed = false
+  let lastReplayed: { value: string; finalizationId: string } | undefined
+  let maxSeq = Math.max(0, ...workingNodes.map(node => node.seq))
+
+  for (const chapter of laterChapters) {
+    const chapterNodes = workingNodes.filter(node => node.effectiveChapter === chapter)
+    const hasAuthorAnchor = chapterNodes.some(node =>
+      node.provenance.kind === 'author'
+      || node.provenance.kind === 'adopted'
+      || (node.provenance.kind === 'legacy' && node.provenance.authorChapter !== undefined),
+    )
+    if (hasAuthorAnchor) break
+    const latestDerived = chapterNodes
+      .filter((node): node is CharacterStateNode & { provenance: { kind: 'derived'; source: FinalizedSourceIdentity; projectionGeneration?: number } } =>
+        node.provenance.kind === 'derived',
+      )
+      .sort((left, right) => left.seq - right.seq)
+      .at(-1)
+    if (!latestDerived || !latestDerived.keyItemsDelta?.length || !latestDerived.quote) break
+
+    const baseline = resolvePreChapterKeyItems(workingNodes, chapter) ?? ''
+    const nextValue = applyKeyItemsDelta(baseline, latestDerived.keyItemsDelta)
+    if (nextValue === latestDerived.value) continue
+
+    const appended = appendDerivedCharacterStateNode(db, {
+      characterId: input.characterId,
+      characterName: input.characterName,
+      field: 'keyItems',
+      value: nextValue,
+      source: latestDerived.provenance.source,
+      quote: latestDerived.quote,
+      projectionGeneration: latestDerived.provenance.projectionGeneration,
+      keyItemsDelta: latestDerived.keyItemsDelta,
+      refreshToken: `replay:${input.replayToken}:ch${chapter}`,
+    })
+    if (!appended) break
+    maxSeq += 1
+    workingNodes.push({
+      ...latestDerived,
+      eventId: `derived:${latestDerived.provenance.source.finalizationId}:${input.characterId}:keyItems:replay:${input.replayToken}:ch${chapter}`,
+      value: nextValue,
+      seq: maxSeq,
+    })
+    lastReplayed = { value: nextValue, finalizationId: latestDerived.provenance.source.finalizationId }
+    replayed = true
+  }
+
+  if (lastReplayed) {
+    const row = db.prepare('SELECT cs_provenance FROM characters WHERE character_id=? AND retired=0').get(input.characterId) as { cs_provenance: string } | undefined
+    if (row) {
+      const provenance = JSON.parse(row.cs_provenance || '{}') as StoredCharacterStateProvenanceMap
+      const currentKeyItems = provenance.keyItems
+      if (currentKeyItems?.kind === 'derived' && currentKeyItems.source.finalizationId === lastReplayed.finalizationId) {
+        provenance.keyItems = {
+          ...currentKeyItems,
+          revision: (currentKeyItems.revision ?? 0) + 1,
+        }
+        db.prepare(`UPDATE characters
+          SET cs_key_items=?,
+              cs_provenance=?,
+              updated_at=datetime('now')
+          WHERE character_id=? AND retired=0`).run(lastReplayed.value, JSON.stringify(provenance), input.characterId)
+      }
+    }
+  }
+
+  return replayed
 }
 
 export function readCharacterContinuityNodes(db: BetterSqlite3.Database, characterIds: readonly string[] | null = null): ContinuityNode[] {

@@ -27,6 +27,7 @@ import { exportPortableProject, type ExportPortableProjectInput } from '../proje
 import { exportPortableProjectInWorker, type PortableExportWorkerOptions } from '../portable-export-host'
 import { portableExportWorkerForTest, projectSqliteWorkerForTest } from '../../../test/helpers/portable-export-worker'
 import { M12_BLUEPRINT_COLUMNS } from '../../migrations/m12-blueprint-bridge'
+import { M13_CHARACTER_COLUMNS } from '../../migrations/m13-character-context-inclusion'
 
 
 const Database = createRequire(import.meta.url)('better-sqlite3') as typeof import('better-sqlite3')
@@ -653,11 +654,12 @@ describe('有坏审修循环的书照常导出，坏循环留在存档外并指�
 
 describe('升级通道放行已有的坏循环，不放行新弄坏的（ADR-0029，#702）', () => {
   const dropBlueprintBridge = M12_BLUEPRINT_COLUMNS.map(column => `ALTER TABLE blueprints DROP COLUMN ${column};`).join(' ')
+  const dropCharacterContextInclusion = M13_CHARACTER_COLUMNS.map(column => `ALTER TABLE characters DROP COLUMN ${column};`).join(' ')
   function downgradeToV9() {
     closeProjectDatabase()
     const raw = new Database(databasePath())
     try {
-      raw.exec(`DROP INDEX idx_annotation_history_draft; DROP TABLE annotation_history; ALTER TABLE project_core DROP COLUMN ai_sources; ${dropBlueprintBridge}`)
+      raw.exec(`DROP INDEX idx_annotation_history_draft; DROP TABLE annotation_history; ALTER TABLE project_core DROP COLUMN ai_sources; ${dropBlueprintBridge} ${dropCharacterContextInclusion}`)
       raw.pragma('user_version = 9')
     } finally { raw.close() }
   }
@@ -665,16 +667,16 @@ describe('升级通道放行已有的坏循环，不放行新弄坏的（ADR-002
   it.each([
     ['没有坏循环', false],
     ['有坏循环', true],
-  ])('%s的 v11 书打开时升到 13，验不过的循环集合不变', (_label, broken) => {
+  ])('%s的 v11 书打开时升到 14，验不过的循环集合不变', (_label, broken) => {
     const items = reviewedBook({ finalized: true })
     if (broken) breakReviewProof(db(), items[1]!)
     const before = [...unprovableReviewCycleIds(db())]
     closeProjectDatabase()
     const raw = new Database(databasePath())
-    try { raw.exec(dropBlueprintBridge); raw.pragma('user_version = 11') } finally { raw.close() }
+    try { raw.exec(`${dropBlueprintBridge} ${dropCharacterContextInclusion}`); raw.pragma('user_version = 11') } finally { raw.close() }
 
     initProjectDatabase(projectRoot)
-    expect(db().pragma('user_version', { simple: true })).toBe(13)
+    expect(db().pragma('user_version', { simple: true })).toBe(14)
     expect([...unprovableReviewCycleIds(db())]).toEqual(before)
   })
 

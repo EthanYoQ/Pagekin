@@ -30,7 +30,7 @@ export default function CharacterRoster({ projectKey }: { projectKey: string }) 
             value={list.searchQuery}
             onChange={event => list.search(event.target.value)}
             aria-label={text('搜索角色', 'Search characters', '人物を検索')}
-            placeholder={text('搜索角色', 'Search characters', '人物を検索')}
+            placeholder={text('搜索角色或别名', 'Search name or alias', '名前・別名で検索')}
           />
         </label>
         <div className="cast-roster-actions">

@@ -523,13 +523,14 @@ Keep every item concise and grounded in the manuscript.`,
 1. In updates, include only characters whose state materially changed in this chapter. A person with an existing record uses that record's exact characterId.
 2. Also put important newly introduced characters in updates, excluding incidental figures with no continuing effect. Give only name, exactly as written in the manuscript and without characterId, so they stay proposals for the author to confirm. Only for newly introduced named characters not yet in existing records, you may include an optional newCharacterProfile (role, gender, age, appearance, personality, background; total text within 100 characters; use null for any field not stated in the chapter; never invent details; omit newCharacterProfile for existing characters).
 3. currentState may contain location, powerLevel, physicalState, mentalState, keyItems, and recentEvents. recentEvents is required; list the other fields only when they differ from the existing record.
-4. Every update needs evidence.text: one sentence copied verbatim from this chapter that occurs there exactly once.
+4. For inventory or key item changes, prefer returning keyItemsDelta on the update object as [{"op":"acquire|consume|update|remove","item":"item name","detail":"optional quantity or status"}] with only items changed in this chapter (use consume only for full depletion that removes the item; for partial consumption or remaining quantity changes, use update with the remaining quantity in detail); untouched prior items are preserved automatically, and currentState.keyItems may be omitted when keyItemsDelta is supplied.
+5. Every update needs evidence.text: one sentence copied verbatim from this chapter that occurs there exactly once.
 
 recentEvents records this character's latest state at the end of the chapter, within 50 words. If a plan is corrected, withdrawn, or postponed, prioritize the last correction and current conditions over a prominent earlier event. Without a correction, retain the relevant event or still-pending plan. Do not describe a plan as executed or change another character's plan.
 
 [JSON output contract]
 Return exactly one JSON object:
-{"updates":[{"characterId":"exact characterId from the existing records","currentState":{"recentEvents":"...","location":"..."},"evidence":{"text":"one verbatim sentence from this chapter"}},{"name":"new character name","currentState":{"recentEvents":"..."},"newCharacterProfile":{"role":"supporting","gender":null,"age":null,"appearance":null,"personality":null,"background":"brief stated background"},"evidence":{"text":"one verbatim sentence from this chapter"}}]}
+{"updates":[{"characterId":"exact characterId from the existing records","currentState":{"recentEvents":"...","location":"..."},"keyItemsDelta":[{"op":"acquire","item":"brass key"}],"evidence":{"text":"one verbatim sentence from this chapter"}},{"name":"new character name","currentState":{"recentEvents":"..."},"newCharacterProfile":{"role":"supporting","gender":null,"age":null,"appearance":null,"personality":null,"background":"brief stated background"},"evidence":{"text":"one verbatim sentence from this chapter"}}]}
 
 If nothing changed and no important character was introduced, return {"updates":[]}. Output JSON only, with no Markdown or explanation.`,
   },

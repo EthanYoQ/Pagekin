@@ -22,7 +22,10 @@ export function useCharacterList() {
   const visibleCharacters = dataReady ? characters : []
   const normalizedQuery = searchQuery.trim().toLocaleLowerCase()
   const filteredCharacters = normalizedQuery
-    ? visibleCharacters.filter(character => character.name.toLocaleLowerCase().includes(normalizedQuery))
+    ? visibleCharacters.filter(character => (
+      character.name.toLocaleLowerCase().includes(normalizedQuery)
+      || (character.aliases ?? []).some(alias => alias.toLocaleLowerCase().includes(normalizedQuery))
+    ))
     : visibleCharacters
   const pageCount = Math.max(1, Math.ceil(filteredCharacters.length / CHARACTER_PAGE_SIZE))
   const safePage = Math.min(page, pageCount - 1)
