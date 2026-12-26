@@ -444,6 +444,10 @@ export function discardDeletedUnsavedEditsProject(session: ProjectSessionContext
   return discarding
 }
 
+export function hasUnsettledUnsavedEditsRelease(projectId: string): boolean {
+  return unsettledReleaseIds.has(projectId)
+}
+
 export async function waitForPendingUnsavedEditsRelease(projectId: string): Promise<void> {
   await pendingReleases.get(projectId)
 }

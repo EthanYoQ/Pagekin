@@ -26,6 +26,7 @@ import { chapterAnnotationCopyName, chapterAnnotationCopyText, ledgerCopyText, u
 import {
   claimUnsavedEdits,
   getRetainedChapterAnnotationsForReopen,
+  hasUnsettledUnsavedEditsRelease,
   waitForPendingUnsavedEditsRelease,
 } from './unsaved-edits-mirror'
 
@@ -86,6 +87,34 @@ export interface ReadUnsavedEditsOptions {
   excludeDirtyTabsOnReopen?: boolean
 }
 
+function mergeRestoredEdits(
+  stored: UnsavedEdits | null,
+  session: ProjectSessionContext,
+  options?: ReadUnsavedEditsOptions,
+): UnsavedEdits {
+  const retainOptions = { excludeDirtyTabs: Boolean(options?.excludeDirtyTabsOnReopen) }
+  if (stored === null) {
+    const retained = getRetainedChapterAnnotationsForReopen(session, retainOptions)
+    if (retained.length > 0) {
+      return { version: 1, tabs: [], ledgers: [], chapterAnnotations: retained }
+    }
+    return { version: 1, tabs: [], ledgers: [] }
+  }
+  if (!hasUnsettledUnsavedEditsRelease(session.projectId)) {
+    return stored
+  }
+  const retained = getRetainedChapterAnnotationsForReopen(session, retainOptions)
+  const merged: UnsavedEdits = {
+    version: stored.version,
+    tabs: stored.tabs,
+    ledgers: stored.ledgers,
+  }
+  if (retained.length > 0) {
+    merged.chapterAnnotations = retained
+  }
+  return merged
+}
+
 export async function readUnsavedEditsToRestore(
   project: ProjectData,
   session: ProjectSessionContext,
@@ -94,15 +123,7 @@ export async function readUnsavedEditsToRestore(
   await waitForPendingUnsavedEditsRelease(session.projectId)
   const stored = await ipc.invoke('unsaved-edits:read', session.projectId).catch(unreadable)
   if (typeof stored === 'string') return stored
-  const fallbackAnnotations = stored === null
-    ? getRetainedChapterAnnotationsForReopen(session, { excludeDirtyTabs: Boolean(options?.excludeDirtyTabsOnReopen) })
-    : []
-  const edits: UnsavedEdits = stored ?? {
-    version: 1,
-    tabs: [],
-    ledgers: [],
-    ...(fallbackAnnotations.length > 0 ? { chapterAnnotations: fallbackAnnotations } : {}),
-  }
+  const edits = mergeRestoredEdits(stored, session, options)
   return readSavedWork(edits, project, session).catch(error => restoreProblem(edits, error))
 }
 
