@@ -14,7 +14,7 @@ import { CORE_FIELD_MAP, parseCoreField } from '../../services/resource-protocol
 import { appErrorMessage, authorError } from '../../i18n/app-errors'
 import { toast } from '../ui/Toast'
 import { CharacterCardImportButton } from '../characters/CharacterCardImportButton'
-import CodeMirrorEditor from './CodeMirrorEditor'
+import CodeMirrorEditor, { type AnnotationRevision } from './CodeMirrorEditor'
 import { SaveFeedback, type SaveOutcome } from './save-feedback'
 import { useProjectStore } from '../../stores/project-store'
 import { activeInterfaceLocale, currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
@@ -66,6 +66,76 @@ const ARCH_META: Record<ArchStepKey, { iconName: string; view: readonly [string,
 
 function castTextForView(markdown: string): string {
   return markdown.replace(/^# (?:角色图谱|Character graph)\n+/u, '')
+}
+
+type AnnotationBannerDescriptor = {
+  color: 'var(--warn)' | 'var(--ink-2)'
+  icon: 'loading' | 'copy-only' | 'ready'
+  label: string
+}
+
+function annotationRevisionBanner(
+  revision: AnnotationRevision,
+  text: (zh: string, en: string, ja: string) => string,
+): AnnotationBannerDescriptor {
+  if (revision.status === 'loading') {
+    return {
+      color: 'var(--ink-2)',
+      icon: 'loading',
+      label: text('正在根据批注统一修改…', 'Revising from annotations…', '注釈をもとに一括修正中…'),
+    }
+  }
+  if (revision.status === 'copy-only') {
+    return {
+      color: 'var(--warn)',
+      icon: 'copy-only',
+      label: text('批注修改结果仅可复制', 'Revision can only be copied', '修正結果はコピーのみ可能です'),
+    }
+  }
+  return {
+    color: 'var(--ink-2)',
+    icon: 'ready',
+    label: text('批注修改已生成，请在预览中确认', 'Revision ready. Confirm in preview.', '修正案ができました。プレビューで確認してください'),
+  }
+}
+
+function renderAnnotationRevisionBanner(
+  revision: AnnotationRevision | null,
+  text: (zh: string, en: string, ja: string) => string,
+) {
+  if (!revision) return null
+  const banner = annotationRevisionBanner(revision, text)
+  return (
+    <div
+      role="status"
+      className="flex items-center justify-between gap-3 px-3 py-2 text-xs flex-shrink-0"
+      style={{
+        color: banner.color,
+        backgroundColor: 'var(--surface)',
+        borderBottom: '1px solid var(--rule-strong)',
+      }}
+    >
+      <div className="flex items-center gap-2 min-w-0">
+        {renderAnnotationBannerIcon(banner.icon)}
+        <span className="truncate">{banner.label}</span>
+      </div>
+      {revision.reveal && (
+        <Button variant="text" size="sm" onClick={revision.reveal}>
+          {text('回到预览', 'Back to preview', 'プレビューに戻る')}
+        </Button>
+      )}
+    </div>
+  )
+}
+
+function renderAnnotationBannerIcon(icon: AnnotationBannerDescriptor['icon']) {
+  if (icon === 'loading') {
+    return <Loader2 size={13} className="flex-shrink-0 animate-spin" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+  }
+  if (icon === 'copy-only') {
+    return <AlertTriangle size={13} className="flex-shrink-0" style={{ color: 'var(--warn)' }} aria-hidden="true" />
+  }
+  return <Sparkles size={13} className="flex-shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
 }
 
 function detectStepKey(filePath: string): ArchStepKey | null {
@@ -163,6 +233,7 @@ function ArchFileViewerSession({
   } = useCharacterRosterRepair({ projectKey, enabled: isCharacterProjection })
 
   const [charCount, setCharCount] = useState(0)
+  const [annotationRevision, setAnnotationRevision] = useState<AnnotationRevision | null>(null)
 
   const [isDirty, setIsDirty] = useState(initialContent !== initialSavedContent)
   const visibleBlockedMessage = projectMatches
@@ -536,6 +607,7 @@ function ArchFileViewerSession({
       onChange={isCharacterProjection ? undefined : handleChange}
       onSave={isCharacterProjection ? undefined : handleSave}
       onCharCountChange={setCharCount}
+      onAnnotationRevisionChange={isCharacterProjection ? undefined : setAnnotationRevision}
       hideStatusBar
       placeholder={text(
         '尚未生成内容，点击右上角「AI 生成」或直接在此编辑...',
@@ -544,6 +616,10 @@ function ArchFileViewerSession({
       )}
     />
   )
+
+  const annotationRevisionBannerNode = isCharacterProjection
+    ? null
+    : renderAnnotationRevisionBanner(annotationRevision, text)
 
   if (recovery) {
     const view = outlineRecoveryView(recovery, recoveryTab?.planningSaveSnapshot?.status, interfaceLocale, text, planningTarget)
@@ -567,6 +643,7 @@ function ArchFileViewerSession({
           </Button>
         )}
         notices={<>
+          {editable && annotationRevisionBannerNode}
           {visibleBlockedMessage && <Notice tone="warn" title={visibleBlockedMessage} />}
           <Notice tone={view.notice.tone} title={view.notice.title}>
             {view.notice.lines.map(line => <p key={line}>{line}</p>)}
@@ -722,6 +799,8 @@ function ArchFileViewerSession({
           )}
         </div>
       )}
+
+      {annotationRevisionBannerNode}
 
       {visibleBlockedMessage && (
         <div

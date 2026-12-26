@@ -1,21 +1,16 @@
 import { ignoreFailure } from '../../shared/ignore-failure'
 import { useState, useRef, useEffect, useEffectEvent, useCallback, useImperativeHandle, useMemo, useLayoutEffect, type Ref } from 'react'
-import { createPortal, flushSync } from 'react-dom'
+import { createPortal } from 'react-dom'
 import CodeMirror, { ReactCodeMirrorRef, EditorView, ViewUpdate } from '@uiw/react-codemirror'
-import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
-import { languages } from '@codemirror/language-data'
-import { EditorState, type Extension } from '@codemirror/state'
-import { openSearchPanel, closeSearchPanel, search, searchPanelOpen } from '@codemirror/search'
+import { openSearchPanel, closeSearchPanel, searchPanelOpen } from '@codemirror/search'
 import { Sparkles, Bold, Check, MessageSquareText } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Button } from '../ui/Button'
-import { paragraphIndent } from './paragraph-indent'
-import { proseTab } from './prose-tab'
 import type { QuoteLine } from './quote-lines'
 import { useThemeStore } from '../../stores/theme-store'
 import type { MainGenerationRunHandle } from '../../services/generation/generation-runtime'
 import { createEditorInlineGeneration } from '../../services/editor-inline-generation'
-import { EDITOR_INLINE_INSTRUCTION_MAX_LENGTH, editorInlineInsertsAfterSelection, type EditorContextKind, type EditorInlineAnnotation, type EditorInlineContext, type EditorInlineFixedAction, type EditorInlineRequest } from '../../shared/editor-inline-generation'
+import { EDITOR_INLINE_INSTRUCTION_MAX_LENGTH, editorInlineInsertsAfterSelection, type EditorInlineAnnotation, type EditorInlineRequest } from '../../shared/editor-inline-generation'
 import { prepareEditorChapterContext } from '../../services/editor-chapter-context'
 import { continuationInsert } from './continuation-insert'
 import { pluralEn } from '../../shared/plural-en'
@@ -35,10 +30,32 @@ import { note } from '../../shared/failure'
 import { isTerminalProviderFailure } from '../../services/generation/generation-harness'
 import { networkFailureText } from '../../services/generation/prompt-budget-failure'
 import { getActiveProjectSessionContext, sameProjectSessionContext } from '../../shared/project-session-context'
-import { livePreview, paperHeadFacet, type PaperHead } from './live-preview'
+import type { PaperHead } from './live-preview'
 import InlineAnnotationReview from './InlineAnnotationReview'
 import EditorAnnotationPanel from './EditorAnnotationPanel'
-import { annotationDecorationField, selectInCenter, useEditorAnnotations } from './use-editor-annotations'
+import { selectInCenter, useEditorAnnotations } from './use-editor-annotations'
+import {
+  clampAnchorRange,
+  firstAnnotationRange,
+  resolveBubbleOffscreenMode,
+  useEditorBubblePosition,
+} from './use-editor-bubble-position'
+import {
+  AI_ACTIONS,
+  ANNOTATE_LABEL,
+  NO_MATERIALS,
+  TRIMMED_LABELS,
+  actionLabel,
+  createEditorBasicSetup,
+  createEditorExtensions,
+  createEditorTheme,
+  materialsView,
+  resolveActiveNote,
+  resolveAnnotationRevision,
+  type AnnotationRevision,
+  type AnnotationRevisionPhase,
+  type AnnotationRevisionStatus,
+} from './codemirror-config'
 import { commandKeyLabel, isComposing, isTextEntry } from '../stage/shortcut-keys'
 import { FindPanelHandle } from './find-panel'
 import FindPanel from './FindPanel'
@@ -74,68 +91,10 @@ export type CodeMirrorEditorProps = {
   annotationPersistenceTarget?: ChapterDraftEphemeralTarget | null
 }
 
-export type AnnotationRevisionPhase = 'preview' | 'review'
-export type AnnotationRevision = { phase: AnnotationRevisionPhase; reveal?: () => void }
+export type { AnnotationRevision, AnnotationRevisionPhase, AnnotationRevisionStatus }
 
-type Label = readonly [string, string, string]
-
-function clampBubbleLeft(centerLeft: number, halfWidth: number): number {
-  if (!halfWidth) return centerLeft
-  return Math.min(Math.max(centerLeft, halfWidth + 8), window.innerWidth - halfWidth - 8)
-}
-
-function clampBubbleTop(bottom: number, height: number): number {
-  return Math.max(bottom, height + 8)
-}
-
-const FIND_GAP = 8
 const LARGE_DOC_CHAR_COUNT_THRESHOLD = 20_000
 const LARGE_DOC_CHAR_COUNT_DEBOUNCE_MS = 150
-interface BubbleObstacle { top: number; bottom: number; panelBottom: number }
-interface BubblePosition { top: number; left: number; inView: boolean; beside?: BubbleObstacle }
-
-function bubbleTopBesideFind({ top, bottom, panelBottom }: BubbleObstacle, height: number): number {
-  const above = top - 5
-  if (above - height >= panelBottom) return above
-  const highest = panelBottom + FIND_GAP + height
-  const below = Math.max(bottom + 5 + height, highest)
-  return below <= window.innerHeight - FIND_GAP ? below : Math.min(highest, window.innerHeight - FIND_GAP)
-}
-
-function visibleBubbleTop({ top, inView, beside }: BubblePosition, height: number): number {
-  if (!inView) return top
-  return beside ? bubbleTopBesideFind(beside, height) : clampBubbleTop(top, height)
-}
-
-function selectionBubbleTop(top: number, bottom: number, viewRect: DOMRect): number {
-  const anchor = top - 5
-  return anchor < viewRect.top + 45 ? Math.min(viewRect.top + 45, bottom - 10) : anchor
-}
-
-const NO_PHRASES: Record<string, string> = {}
-const FIND_PHRASES: Partial<Record<string, Record<string, string>>> = {
-  'zh-CN': { 'current match': '当前匹配', 'on line': '所在行', 'replaced match on line $': '已替换，所在行 $', 'replaced $ matches': '已替换 $ 处' },
-  'ja-JP': { 'current match': '現在の一致', 'on line': '行', 'replaced match on line $': '置換しました。行 $', 'replaced $ matches': '$件を置換しました' },
-}
-
-const AI_ACTIONS: readonly { key: EditorInlineFixedAction; label: Label }[] = [
-  { key: 'refine', label: ['润色', 'Refine', '推敲'] },
-  { key: 'expand', label: ['扩写', 'Expand', '加筆'] },
-  { key: 'continue', label: ['续写', 'Continue', '続きの執筆'] },
-  { key: 'dialogue', label: ['改成对话', 'To dialogue', '会話文への書き換え'] },
-]
-const NOTE_LABEL: Label = ['按意见改', 'Revise with note', '指摘に沿った改稿']
-const ANNOTATE_LABEL: Label = ['添加批注', 'Add annotation', '注釈を追加']
-const BATCH_NOTE_LABEL: Label = ['批量批注修改', 'Batch annotation revision', '注釈の一括修正']
-const TRIMMED_LABELS: Partial<Record<EditorContextKind, readonly [string, string, string]>> = {
-  characters: ['人物', 'characters', '人物'],
-  threads: ['线索', 'threads', '伏線'],
-  'previous-ending': ['上一章结尾', 'the previous chapter ending', '前章の結末'],
-}
-const materialsView = (context: EditorInlineContext, threadsLeftOut = 0) => ({ insertsAfter: editorInlineInsertsAfterSelection(context),
-  trimmed: (context.materials?.omitted ?? []).flatMap(item => item.reason === 'budget' ? [item.kind] : []), threadsLeftOut })
-const NO_MATERIALS: ReturnType<typeof materialsView> = { insertsAfter: false, trimmed: [], threadsLeftOut: 0 }
-const actionLabel = (action: EditorInlineRequest['action']): Label => action === 'instruct' ? NOTE_LABEL : action === 'batch-instruct' ? BATCH_NOTE_LABEL : AI_ACTIONS.find(item => item.key === action)!.label
 
 export default function CodeMirrorEditor({
   ref,
@@ -270,26 +229,37 @@ export default function CodeMirrorEditor({
     }
   }, [normalizedContent, scheduleCharCount, setNoteDraft, syncAnnotationsOnExternalContent])
 
-  const [bubbleOpen, setBubbleOpen] = useState(false)
-  const [bubblePos, setBubblePos] = useState<BubblePosition>({ top: 0, left: 0, inView: false })
   const [aiResult, setAiResult] = useState<string | null>(null)
   const [aiError, setAiError] = useState<string | null>(null)
   const [copyFailedFor, setCopyFailedFor] = useState<string | null>(null)
   const [activeAIAction, setActiveAIAction] = useState<EditorInlineRequest['action'] | null>(null)
   const [activeNote, setActiveNote] = useState<string | null>(null)
-  const [bubbleSize, setBubbleSize] = useState({ width: 0, height: 0 })
-  const bubbleRef = useCallback((node: HTMLDivElement | null) => {
-    if (!node) return
-    const measure = () => setBubbleSize(size => size.width === node.offsetWidth && size.height === node.offsetHeight ? size : { width: node.offsetWidth, height: node.offsetHeight })
-    measure()
-    const observer = new ResizeObserver(() => flushSync(measure))
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [])
-  const bubbleLeft = clampBubbleLeft(bubblePos.left, bubbleSize.width / 2)
-  const bubbleTop = visibleBubbleTop(bubblePos, bubbleSize.height)
   const [loadingDots, setLoadingDots] = useState('.')
-  const [selectionRange, setSelectionRange] = useState<{ from: number, to: number } | null>(null)
+  const hasActiveAI = aiResult !== null || aiError !== null
+  const offscreenMode = resolveBubbleOffscreenMode(hasActiveAI, fitContent, noteDraft !== null)
+  const {
+    setBubbleOpen,
+    closeBubble,
+    selectionRange,
+    setSelectionRange,
+    bubbleVisible,
+    bubbleRef,
+    bubbleLeft,
+    bubbleTop,
+    bubbleInSight,
+    bubblePinned,
+    anchorBatchRevision,
+    revealAnchor,
+    openAtAnchor,
+    openAtCursor,
+    mapSelectionRange,
+  } = useEditorBubblePosition({
+    editorRef,
+    fitContent,
+    findPanel,
+    offscreenMode,
+    stickyTopInset,
+  })
   const aiRequestSequenceRef = useRef(0)
   const aiTargetRef = useRef<{
     requestSequence: number
@@ -356,23 +326,29 @@ export default function CodeMirrorEditor({
       const resumable = editorCanContinue(recovery)
       setAiError(applicable || resumable ? null : uiText('恢复的候选不可应用，只能复制', 'The recovered candidate cannot be applied; it can only be copied.', '復元した候補はコピーできますが、適用できません。'))
       setActiveAIAction(target.action)
-      setActiveNote(target.action === 'instruct' ? target.instruction : target.action === 'batch-instruct' ? uiText(`共 ${target.annotations.length} 条批注`, `${target.annotations.length} annotations`, `注釈は全${target.annotations.length}件`) : null)
+      setActiveNote(resolveActiveNote(target, uiText))
       const view = editorRef.current?.view
-      const from = Math.min(target.from, view?.state.doc.length ?? 0)
-      const to = Math.min(target.to, view?.state.doc.length ?? 0)
-      setSelectionRange({ from, to })
-      view?.dispatch({ selection: { anchor: from, head: to }, effects: EditorView.scrollIntoView(from, { y: 'center' }) })
-      view?.focus()
-      const coords = view?.coordsAtPos(from)
-      setBubblePos({ top: coords?.top ?? 150, left: coords?.left ?? 200, inView: false })
-      setBubbleOpen(true)
+      const docLength = view?.state.doc.length ?? 0
+      const fallbackRange = clampAnchorRange({ from: target.from, to: target.to }, docLength)
+      const anchor = target.action === 'batch-instruct'
+        ? (firstAnnotationRange(target.annotations, docLength) ?? fallbackRange)
+        : fallbackRange
+      if (target.action === 'batch-instruct') {
+        view?.dispatch({ effects: EditorView.scrollIntoView(anchor.from, { y: 'center' }) })
+      } else {
+        view?.dispatch({
+          selection: { anchor: anchor.from, head: anchor.to },
+          effects: EditorView.scrollIntoView(anchor.from, { y: 'center' }),
+        })
+      }
+      openAtAnchor(anchor, false)
       if (resumable) void handleResumeAI(recovery.modelId)
     }).catch(() => {
       if (sequence !== aiRequestSequenceRef.current) return
-      const view = editorRef.current?.view
-      const coords = view?.coordsAtPos(view.state.selection.main.from)
-      setBubblePos({ top: coords?.top ?? 150, left: coords?.left ?? 200, inView: true })
-      setActiveAIAction(null); setAiResult(''); setAiError(uiText('无法恢复原运行', 'The original run could not be restored.', '元の実行を復元できませんでした。')); setBubbleOpen(true)
+      setActiveAIAction(null)
+      setAiResult('')
+      setAiError(uiText('无法恢复原运行', 'The original run could not be restored.', '元の実行を復元できませんでした。'))
+      openAtCursor()
     })
   })
   useEffect(() => {
@@ -382,27 +358,39 @@ export default function CodeMirrorEditor({
   }, [recoveryKey])
 
   const settingsOpen = useLayoutStore(s => s.settingsOpen)
-  const previewShown = bubbleOpen && bubblePos.inView && !!aiResult && !settingsOpen
+  const previewShown = bubbleInSight && !!aiResult && !settingsOpen
   useEffect(() => { if (previewShown) inlineRef.current?.delivered() }, [previewShown, aiResult])
   useEffect(() => { if (!settingsOpen) inlineReview?.client.delivered() }, [settingsOpen, inlineReview])
-  const bubbleInSight = bubbleOpen && bubblePos.inView
-  const batchPending = activeAIAction === 'batch-instruct' && aiResult !== null && !(aiResult === '' && aiError !== null)
-  const annotationRevision: AnnotationRevisionPhase | null = inlineReview ? 'review' : batchPending ? 'preview' : null
   const revealPreview = useCallback(() => {
-    const view = editorRef.current?.view
     const target = aiTargetRef.current
-    if (!view || !target) return
-    const range = { from: Math.min(target.from, view.state.doc.length), to: Math.min(target.to, view.state.doc.length) }
-    setSelectionRange(range)
-    view.dispatch({ selection: { anchor: range.from }, effects: EditorView.scrollIntoView(range.from, { y: 'start' }) })
-    setBubbleOpen(true)
-  }, [])
-  const previewHidden = annotationRevision === 'preview' && !bubbleInSight
+    if (!target) return
+    revealAnchor({ from: target.from, to: target.to }, target.annotations)
+  }, [revealAnchor])
+  const hasInlineReview = Boolean(inlineReview)
+  const hasAiResult = aiResult !== null
+  const isAiResultEmpty = aiResult === ''
+  const hasAiError = aiError !== null
+  const previewHidden = !bubbleInSight || bubblePinned
+  const annotationRevision = useMemo(
+    () => resolveAnnotationRevision({
+      hasInlineReview,
+      activeAIAction,
+      hasAiResult,
+      isAiResultEmpty,
+      hasAiError,
+      previewHidden,
+    }),
+    [hasInlineReview, activeAIAction, hasAiResult, isAiResultEmpty, hasAiError, previewHidden],
+  )
   useEffect(() => {
     if (!annotationRevision) return
-    onAnnotationRevisionChange?.({ phase: annotationRevision, ...(previewHidden ? { reveal: revealPreview } : {}) })
+    onAnnotationRevisionChange?.({
+      phase: annotationRevision.phase,
+      status: annotationRevision.status,
+      ...(annotationRevision.canReveal ? { reveal: revealPreview } : {}),
+    })
     return () => onAnnotationRevisionChange?.(null)
-  }, [onAnnotationRevisionChange, annotationRevision, previewHidden, revealPreview])
+  }, [onAnnotationRevisionChange, annotationRevision, revealPreview])
 
   useEffect(() => () => {
     inlineRef.current?.detach()
@@ -434,124 +422,27 @@ export default function CodeMirrorEditor({
     }
 
     if (v.selectionSet || v.docChanged || v.geometryChanged) {
-      const sel = v.state.selection.main
-      if (sel.empty || sel.to - sel.from < 1) {
-        if (aiResult === null) { setBubbleOpen(false); setSelectionRange(null); setNoteDraft(null) }
+      if (hasActiveAI) {
+        if (v.docChanged) {
+          mapSelectionRange(v.changes, v.state.doc.length)
+        }
       } else {
-        setSelectionRange({ from: sel.from, to: sel.to })
-        if (!aiResult && (v.selectionSet || v.docChanged)) {
-          setBubbleOpen(true)
+        const sel = v.state.selection.main
+        if (sel.empty || sel.to - sel.from < 1) {
+          closeBubble()
+          setSelectionRange(null)
+          setNoteDraft(null)
+        } else {
+          setSelectionRange({ from: sel.from, to: sel.to })
+          if (v.selectionSet || v.docChanged) {
+            setBubbleOpen(true)
+          }
         }
       }
     }
-  }, [applyAnnotationDecorations, onChange, scheduleCharCount, aiResult, setNoteDraft, syncAnnotationsOnDocUpdate])
+  }, [applyAnnotationDecorations, onChange, scheduleCharCount, hasActiveAI, mapSelectionRange, closeBubble, setBubbleOpen, setSelectionRange, setNoteDraft, syncAnnotationsOnDocUpdate])
 
-  useEffect(() => {
-    if (!bubbleOpen || !selectionRange || !editorRef.current?.view) return;
-
-    const view = editorRef.current.view;
-    const scrollDOM = fitContent ? scrollParentOf(view.dom) ?? view.scrollDOM : view.scrollDOM;
-
-    let rafId: number;
-
-    const besideFind = (top: number, bottom: number) => findPanel ? { top, bottom, panelBottom: findPanel.dom.getBoundingClientRect().bottom } : undefined
-
-    const updatePosition = () => {
-      const sel = window.getSelection()
-      if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
-        const start = view.coordsAtPos(selectionRange.from)
-        if (!start) {
-          setBubbleOpen(false)
-          return
-        }
-        const viewRect = scrollDOM.getBoundingClientRect()
-        const bottom = view.coordsAtPos(selectionRange.to, -1)?.bottom ?? Infinity
-        const inView = bottom >= viewRect.top && start.top <= viewRect.bottom
-        setBubblePos({ top: inView ? selectionBubbleTop(start.top, bottom, viewRect) : start.top, left: start.left, inView, beside: besideFind(start.top, bottom) })
-        return
-      }
-
-      const range = sel.getRangeAt(0)
-      const rect = range.getBoundingClientRect()
-      const viewRect = scrollDOM.getBoundingClientRect()
-
-      if (rect.bottom < viewRect.top || rect.top > viewRect.bottom || rect.width === 0) {
-        setBubbleOpen(false)
-        return
-      }
-
-      setBubblePos({ top: selectionBubbleTop(rect.top, rect.bottom, viewRect), left: rect.left + rect.width / 2, inView: true, beside: besideFind(rect.top, rect.bottom) })
-    }
-
-    const onScrollOrResize = () => {
-      if (rafId) cancelAnimationFrame(rafId)
-      rafId = requestAnimationFrame(updatePosition)
-    }
-
-    scrollDOM.addEventListener('scroll', onScrollOrResize, { passive: true })
-    window.addEventListener('resize', onScrollOrResize, { passive: true })
-
-    rafId = requestAnimationFrame(updatePosition)
-
-    return () => {
-      scrollDOM.removeEventListener('scroll', onScrollOrResize)
-      window.removeEventListener('resize', onScrollOrResize)
-      if (rafId) cancelAnimationFrame(rafId)
-    }
-  }, [bubbleOpen, selectionRange, fitContent, findPanel])
-
-  const cmTheme = useMemo(() => EditorView.theme({
-    "&": {
-      height: "100%",
-      fontSize: mode === 'prose' ? "16px" : "14px",
-      backgroundColor: "transparent",
-      fontFamily: (mode === 'prose' || mode === 'document') ? "var(--font-writing)" : "inherit"
-    },
-    ".cm-scroller": {
-      overflow: "auto",
-      paddingBottom: "100px",
-      cursor: "text",
-      fontFamily: (mode === 'prose' || mode === 'document') ? "var(--font-writing)" : "inherit"
-    },
-    ".cm-content": {
-      width: "100%",
-      maxWidth: "800px",
-      margin: "0 auto",
-      padding: "40px",
-      lineHeight: "1.8",
-      color: "var(--ink)",
-      cursor: "text",
-    },
-    "&.cm-focused": { outline: "none" },
-    ".cm-cursor": { borderLeftColor: "var(--accent)", borderLeftWidth: "2px" },
-    ".cm-activeLine": { backgroundColor: "transparent" },
-    ".cm-selectionBackground": { backgroundColor: "var(--accent-soft) !important" },
-    "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, &.cm-focused .cm-selectionBackground": { backgroundColor: "var(--accent-track) !important" },
-    "::selection": { backgroundColor: "var(--accent-track)" },
-    ".cm-editor-annotation": { backgroundColor: "var(--sunken)", borderBottom: "2px solid var(--accent)" },
-    ".cm-line": { padding: "0" },
-    ".cm-placeholder": { color: "var(--ink-3)" },
-    ".cm-lp-paperhead": {
-      padding: "8px 0 28px",
-      textAlign: "center",
-      color: "var(--ink)",
-      fontFamily: "var(--font-writing)",
-    },
-    ".cm-lp-paperhead h2": { margin: "0", fontSize: "1.65em", fontWeight: "600" },
-    ".cm-lp-paperhead-sub": { marginTop: "6px", fontSize: "0.8em", color: "var(--ink-3)" },
-    ".cm-lp-h": { fontWeight: "600", lineHeight: "1.5" },
-    ".cm-lp-h1": { fontSize: "1.5em" },
-    ".cm-lp-h2": { fontSize: "1.3em" },
-    ".cm-lp-h3": { fontSize: "1.15em" },
-    ".cm-lp-strong": { fontWeight: "700" },
-    ".cm-lp-em": { fontStyle: "italic" },
-    ".cm-lp-dropcap-char": {
-      color: "var(--accent)",
-      fontSize: "2.4em",
-      fontWeight: "600",
-      lineHeight: "0.8",
-    },
-  }), [mode])
+  const cmTheme = useMemo(() => createEditorTheme(mode), [mode])
 
   const paperHeadTitle = paperHead?.title ?? null
   const paperHeadSubtitle = paperHead?.subtitle ?? ''
@@ -560,39 +451,22 @@ export default function CodeMirrorEditor({
     [paperHeadTitle, paperHeadSubtitle],
   )
 
-  const extensions = useMemo(() => {
-    const exts: Extension[] = [
-      search({ top: true, createPanel: view => {
-        const panel = new FindPanelHandle(view, closed => setFindPanel(current => current === closed ? null : current))
-        setFindPanel(panel)
-        return panel
-      } }),
-      EditorView.lineWrapping,
-      ...(mode === 'prose' ? [proseTab] : []),
-      EditorState.phrases.of(FIND_PHRASES[findLocale] ?? NO_PHRASES),
-    ]
-    if (mode === 'document' || mode === 'prose') {
-      exts.push(markdown({
-        base: markdownLanguage,
-        codeLanguages: languages,
-        extensions: mode === 'prose' ? { parseInline: [{
-          name: 'HanRun',
-          before: 'Escape',
-          parse(cx, next, pos) {
-            if (next < 0x4e00 || next > 0x9fff) return -1
-            do { pos += 1 } while (pos < cx.end && cx.char(pos) >= 0x4e00 && cx.char(pos) <= 0x9fff)
-            return pos
-          },
-        }] } : undefined,
-      }))
-    }
-    if (mode === 'prose') exts.push(...livePreview())
-    if (indentParagraphs) exts.push(paragraphIndent)
-    exts.push(annotationDecorationField)
-    if (stickyTopInset) exts.push(EditorView.scrollMargins.of(view => ({ top: stickyTopInset(view.dom) })))
-    exts.push(paperHeadFacet.of(stablePaperHead))
-    return exts
-  }, [mode, stablePaperHead, findLocale, indentParagraphs, stickyTopInset])
+  const handleFindPanelClose = useCallback((closed: FindPanelHandle) => {
+    setFindPanel(current => current === closed ? null : current)
+  }, [])
+
+  const extensions = useMemo(
+    () => createEditorExtensions({
+      mode,
+      stablePaperHead,
+      findLocale,
+      indentParagraphs,
+      stickyTopInset,
+      onFindPanelOpen: setFindPanel,
+      onFindPanelClose: handleFindPanelClose,
+    }),
+    [mode, stablePaperHead, findLocale, indentParagraphs, stickyTopInset, handleFindPanelClose],
+  )
 
   const handleAIAction = async (request: EditorInlineRequest, targetRange = selectionRange) => {
     let requestSequence: number | null = null
@@ -611,7 +485,7 @@ export default function CodeMirrorEditor({
       aiTargetRef.current = null
       aiCandidateRef.current = null
       setActiveAIAction(request.action)
-      setActiveNote(request.action === 'instruct' ? request.instruction : request.action === 'batch-instruct' ? uiText(`共 ${request.annotations.length} 条批注`, `${request.annotations.length} annotations`, `注釈は全${request.annotations.length}件`) : null)
+      setActiveNote(resolveActiveNote(request, uiText))
       setNoteDraft(null); setAiResult(''); setAiError(null); setMaterials(NO_MATERIALS)
       const modelId = routeModelId('editor-inline')
       if (!modelId) {
@@ -625,7 +499,7 @@ export default function CodeMirrorEditor({
         language: resolveWritingLanguage(novelConfig.writingLanguage), chapterNumber, action: request.action, precedingChars: targetRange.from })
       if (requestSequence !== aiRequestSequenceRef.current) return
       if (filePathRef.current !== filePath || !sameProjectSessionContext(session, getActiveProjectSessionContext())) {
-        setAiResult(null); setActiveAIAction(null); setBubbleOpen(false)
+        setAiResult(null); setActiveAIAction(null); closeBubble()
         return
       }
       const input = prepared ? { ...base, chapterContext: prepared.context } : base
@@ -652,7 +526,7 @@ export default function CodeMirrorEditor({
       const documentChanged = view.state.doc.toString() !== input.documentText
       if (request.action === 'batch-instruct' && proof && receipt.sourceStatus === 'current' && !documentChanged && onCommitAnnotations) {
         setInlineReview({ before: input.documentText, after: receipt.outcome.content, annotations: request.annotations, sessionKey: JSON.stringify(session), filePath, client, candidate: { artifactId: proof.artifactId, textHash: proof.textHash } })
-        setAiResult(null); setBubbleOpen(false)
+        setAiResult(null); closeBubble()
         return
       }
       setAiResult(receipt.outcome.content)
@@ -714,7 +588,7 @@ export default function CodeMirrorEditor({
         setInlineReview({ before: target.documentText, after: aiResult, annotations: target.annotations, sessionKey: target.sessionKey, filePath: target.filePath, client, candidate })
         aiTargetRef.current = null
         setAiResult(null)
-        setBubbleOpen(false)
+        closeBubble()
         return
       }
       view.dispatch({
@@ -728,7 +602,7 @@ export default function CodeMirrorEditor({
     }
     aiTargetRef.current = null
     setAiResult(null)
-    setBubbleOpen(false)
+    closeBubble()
   }
 
   useImperativeHandle(ref, () => ({
@@ -755,13 +629,10 @@ export default function CodeMirrorEditor({
   }), [setNoteDraft])
 
   const handleBatchRevision = () => {
-    const view = editorRef.current?.view
     const current = annotations.map(annotation => ({ ...annotation }))
-    if (!view || current.length === 0) return
-    const range = { from: 0, to: view.state.doc.length }
-    setSelectionRange(range)
-    setBubbleOpen(true)
-    void handleAIAction({ action: 'batch-instruct', annotations: current }, range)
+    const targetRange = anchorBatchRevision(current)
+    if (!targetRange) return
+    void handleAIAction({ action: 'batch-instruct', annotations: current }, targetRange)
   }
 
   const handleRejectAI = () => {
@@ -772,23 +643,13 @@ export default function CodeMirrorEditor({
     aiTargetRef.current = null
     setAiResult(null)
     setAiError(null)
-    setBubbleOpen(false)
+    closeBubble()
   }
 
-  const cmBasicSetup = useMemo(() => ({
-    lineNumbers: false,
-    foldGutter: false,
-    dropCursor: false,
-    allowMultipleSelections: false,
-    indentOnInput: false,
-    highlightActiveLine: false,
-    highlightActiveLineGutter: false,
-    searchKeymap: true,
-    autocompletion: mode !== 'prose',
-    completionKeymap: mode !== 'prose',
-  }), [mode])
+  const cmBasicSetup = useMemo(() => createEditorBasicSetup(mode), [mode])
 
-  const annotationPanel = editable && !annotationRevision && !(aiResult !== null && bubbleInSight) && annotations.length > 0 ? (
+  const aiGeneratingOrPreviewing = aiResult !== null && !(aiResult === '' && aiError !== null)
+  const annotationPanel = editable && !annotationRevision && !(aiGeneratingOrPreviewing && bubbleInSight) && annotations.length > 0 ? (
     <EditorAnnotationPanel
       themeName={inkThemeName}
       chapterAnnotations={chapterAnnotations}
@@ -801,9 +662,121 @@ export default function CodeMirrorEditor({
     />
   ) : null
   const panelBeside = Boolean(annotationPanel && annotationSlot === undefined && !fitContent)
+  let rootClassName = 'relative'
+  if (!fitContent) {
+    rootClassName = clsx('relative h-full flex min-h-0', panelBeside ? 'cm-annotating' : 'flex-col')
+  }
+  const previewTitle = activeAIAction
+    ? uiText(`${actionLabel(activeAIAction)[0]}预览`, `${actionLabel(activeAIAction)[1]} preview`, `${actionLabel(activeAIAction)[2]}：プレビュー`)
+    : uiText('AI 预览', 'AI preview', 'AIプレビュー')
+  const acceptLabel = materials.insertsAfter
+    ? uiText('插入', 'Insert', '挿入')
+    : uiText('替换', 'Replace', '置換')
+
+  let bubbleContent = null
+  if (aiResult !== null) {
+    bubbleContent = (
+      <div className="cm-selbar-preview">
+        <div className="cm-selbar-body">
+          <div className="cm-selbar-title">
+            <Sparkles size={13} aria-hidden="true" />
+            {previewTitle}
+          </div>
+          {activeNote && <p className="cm-selbar-note-quote">{activeNote}</p>}
+          {materials.trimmed.length > 0 && <p className="cm-selbar-hint" role="note">{uiText(
+            `${materials.trimmed.map(kind => TRIMMED_LABELS[kind]![0]).join('、')}没带上：模型窗口不够`,
+            `Left out ${materials.trimmed.map(kind => TRIMMED_LABELS[kind]![1]).join(', ')}: the model window is too small`,
+            `${materials.trimmed.map(kind => TRIMMED_LABELS[kind]![2]).join('、')}は含めていません：モデルのウィンドウが足りません`)}</p>}
+          {materials.threadsLeftOut > 0 && !materials.trimmed.includes('threads') && <p className="cm-selbar-hint" role="note">{uiText(
+            `另有 ${materials.threadsLeftOut} 条线索没带上：超出条数或长度上限`,
+            `Left out ${materials.threadsLeftOut} more ${pluralEn(materials.threadsLeftOut, 'thread')}: over the count or length limit`,
+            `ほかに${materials.threadsLeftOut}件の伏線は含めていません：件数か長さの上限を超えています`)}</p>}
+          {aiError && <p className="cm-selbar-error" role="alert">{aiError}</p>}
+          {!aiError && aiResult === '' && <p className="cm-selbar-status" role="status">{uiText('正在生成', 'Generating', '生成中')} {loadingDots}</p>}
+          {aiResult && <p className="cm-selbar-text">{aiResult}</p>}
+          {aiResult && copyFailedFor === aiResult && <p className="cm-selbar-error" role="alert">{uiText('复制失败', 'Copy failed', 'コピーに失敗しました。')}</p>}
+        </div>
+        <div className="cm-selbar-actions">
+          {aiResult && <Button variant="text" size="sm" onClick={() => navigator.clipboard.writeText(aiResult).then(() => setCopyFailedFor(null), () => setCopyFailedFor(aiResult))}>{uiText('复制', 'Copy', 'コピー')}</Button>}
+          <Button variant="secondary" size="sm" onClick={handleRejectAI}>{uiText('取消', 'Cancel', 'キャンセル')}</Button>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={aiResult === '' || aiError !== null}
+            onClick={handleAcceptAI}
+          ><Check size={13} aria-hidden="true" />{acceptLabel}</Button>
+        </div>
+      </div>
+    )
+  } else if (noteDraft !== null) {
+    bubbleContent = (
+      <form className="cm-selbar-note" onSubmit={(e) => { e.preventDefault(); submitNote(selectionRange, closeBubble) }}>
+        <div className="cm-selbar-title">
+          <MessageSquareText size={13} aria-hidden="true" />
+          {uiText(...ANNOTATE_LABEL)}
+        </div>
+        <textarea
+          className="pi-input cm-selbar-note-input"
+          aria-label={uiText('批注意见', 'Annotation note', '注釈の内容')}
+          aria-keyshortcuts="Control+Enter Meta+Enter Escape"
+          placeholder={uiText('记下这段要怎么改，例如：改成第一人称，语气更冷', 'Note how this passage should change, for example: first person, colder tone', 'この箇所の修正指示を入力してください。例：一人称に変え、冷たい口調にする。')}
+          rows={3}
+          autoFocus
+          value={noteDraft}
+          onChange={(e) => { setNoteDraft(Array.from(e.target.value).slice(0, EDITOR_INLINE_INSTRUCTION_MAX_LENGTH).join('')); setNoteError(null) }}
+          onKeyDown={(e) => {
+            if (isComposing(e.nativeEvent)) return
+            if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelNote() }
+            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.stopPropagation(); submitNote(selectionRange, closeBubble) }
+          }}
+        />
+        {noteError && <p className="cm-selbar-error" role="alert">{noteError}</p>}
+        <div className="cm-selbar-actions">
+          <span className="cm-selbar-hint">{uiText(`${commandKeyLabel('Enter')} 添加`, `${commandKeyLabel('Enter')} to add`, `${commandKeyLabel('Enter')}で追加`)}</span>
+          <Button variant="secondary" size="sm" type="button" onClick={cancelNote}>{uiText('取消', 'Cancel', 'キャンセル')}</Button>
+          <Button variant="primary" size="sm" type="submit" disabled={!noteDraft.trim()}>{uiText('添加批注', 'Add annotation', '注釈を追加')}</Button>
+        </div>
+      </form>
+    )
+  } else {
+    bubbleContent = (
+      <>
+        {mode === 'document' && (
+          <>
+            <Button
+              variant="icon"
+              size="sm"
+              aria-label={uiText('加粗', 'Bold', '太字')}
+              onClick={() => {
+                if (selectionRange && editorRef.current?.view) {
+                  const view = editorRef.current.view
+                  const text = view.state.sliceDoc(selectionRange.from, selectionRange.to)
+                  view.dispatch({
+                    changes: { from: selectionRange.from, to: selectionRange.to, insert: `**${text}**` }
+                  })
+                }
+              }}
+            ><Bold size={14} aria-hidden="true" /></Button>
+            <span className="cm-selbar-sep" aria-hidden="true" />
+          </>
+        )}
+        {AI_ACTIONS.map((action, index) => (
+          <Button key={action.key} variant="text" size="sm" className="cm-selbar-tool" onClick={() => handleAIAction({ action: action.key })}>
+            {index === 0 && <Sparkles size={13} aria-hidden="true" />}
+            {uiText(...action.label)}
+          </Button>
+        ))}
+        <span className="cm-selbar-sep" aria-hidden="true" />
+        <Button variant="text" size="sm" className="cm-selbar-tool" onClick={() => { setNoteError(null); setNoteDraft('') }}>
+          <MessageSquareText size={13} aria-hidden="true" />
+          {uiText(...ANNOTATE_LABEL)}
+        </Button>
+      </>
+    )
+  }
 
   return (
-    <div className={fitContent ? 'relative' : clsx('relative h-full flex min-h-0', panelBeside ? 'cm-annotating' : 'flex-col')}
+    <div className={rootClassName}
       onCompositionStartCapture={handleCompositionStart}
       onCompositionEndCapture={handleCompositionEnd}
       onKeyDownCapture={(e) => {
@@ -863,7 +836,7 @@ export default function CodeMirrorEditor({
           }
           setInlineReview(null)
         }} />}
-      {bubbleOpen && (editable || aiResult !== null) && bubblePos.top !== 0 && (
+      {bubbleVisible && (editable || aiResult !== null) && (
         <div
           ref={bubbleRef}
           role="toolbar"
@@ -871,122 +844,15 @@ export default function CodeMirrorEditor({
           className="paper-ink cm-selbar"
           data-theme={inkThemeName}
           data-preview={aiResult !== null || undefined}
+          data-pinned={bubblePinned || undefined}
           style={{ top: bubbleTop, left: bubbleLeft }}
           onMouseDown={(e) => { if (!(e.target instanceof HTMLTextAreaElement)) e.preventDefault() }}
         >
-          {aiResult !== null ? (
-            <div className="cm-selbar-preview">
-              <div className="cm-selbar-title">
-                <Sparkles size={13} aria-hidden="true" />
-                {activeAIAction
-                  ? uiText(`${actionLabel(activeAIAction)[0]}预览`, `${actionLabel(activeAIAction)[1]} preview`, `${actionLabel(activeAIAction)[2]}：プレビュー`)
-                  : uiText('AI 预览', 'AI preview', 'AIプレビュー')}
-              </div>
-              {activeNote && <p className="cm-selbar-note-quote">{activeNote}</p>}
-              {materials.trimmed.length > 0 && <p className="cm-selbar-hint" role="note">{uiText(
-                `${materials.trimmed.map(kind => TRIMMED_LABELS[kind]![0]).join('、')}没带上：模型窗口不够`,
-                `Left out ${materials.trimmed.map(kind => TRIMMED_LABELS[kind]![1]).join(', ')}: the model window is too small`,
-                `${materials.trimmed.map(kind => TRIMMED_LABELS[kind]![2]).join('、')}は含めていません：モデルのウィンドウが足りません`)}</p>}
-              {materials.threadsLeftOut > 0 && !materials.trimmed.includes('threads') && <p className="cm-selbar-hint" role="note">{uiText(
-                `另有 ${materials.threadsLeftOut} 条线索没带上：超出条数或长度上限`,
-                `Left out ${materials.threadsLeftOut} more ${pluralEn(materials.threadsLeftOut, 'thread')}: over the count or length limit`,
-                `ほかに${materials.threadsLeftOut}件の伏線は含めていません：件数か長さの上限を超えています`)}</p>}
-              {aiError ? (
-                <>
-                  <p className="cm-selbar-error" role="alert">{aiError}</p>
-                  {aiResult && <p className="cm-selbar-text">{aiResult}</p>}
-                </>
-              ) : aiResult === '' ? (
-                <p className="cm-selbar-status" role="status">{uiText('正在生成', 'Generating', '生成中')} {loadingDots}</p>
-              ) : (
-                <p className="cm-selbar-text">{aiResult}</p>
-              )}
-              {aiResult && copyFailedFor === aiResult && <p className="cm-selbar-error" role="alert">{uiText('复制失败', 'Copy failed', 'コピーに失敗しました。')}</p>}
-              <div className="cm-selbar-actions">
-                {aiResult && <Button variant="text" size="sm" onClick={() => navigator.clipboard.writeText(aiResult).then(() => setCopyFailedFor(null), () => setCopyFailedFor(aiResult))}>{uiText('复制', 'Copy', 'コピー')}</Button>}
-                <Button variant="secondary" size="sm" onClick={handleRejectAI}>{uiText('取消', 'Cancel', 'キャンセル')}</Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  disabled={aiResult === '' || aiError !== null}
-                  onClick={handleAcceptAI}
-                ><Check size={13} aria-hidden="true" />{materials.insertsAfter ? uiText('插入', 'Insert', '挿入') : uiText('替换', 'Replace', '置換')}</Button>
-              </div>
-            </div>
-          ) : noteDraft !== null ? (
-            <form className="cm-selbar-note" onSubmit={(e) => { e.preventDefault(); submitNote(selectionRange, () => setBubbleOpen(false)) }}>
-              <div className="cm-selbar-title">
-                <MessageSquareText size={13} aria-hidden="true" />
-                {uiText(...ANNOTATE_LABEL)}
-              </div>
-              <textarea
-                className="pi-input cm-selbar-note-input"
-                aria-label={uiText('批注意见', 'Annotation note', '注釈の内容')}
-                aria-keyshortcuts="Control+Enter Meta+Enter Escape"
-                placeholder={uiText('记下这段要怎么改，例如：改成第一人称，语气更冷', 'Note how this passage should change, for example: first person, colder tone', 'この箇所の修正指示を入力してください。例：一人称に変え、冷たい口調にする。')}
-                rows={3}
-                autoFocus
-                value={noteDraft}
-                onChange={(e) => { setNoteDraft(Array.from(e.target.value).slice(0, EDITOR_INLINE_INSTRUCTION_MAX_LENGTH).join('')); setNoteError(null) }}
-                onKeyDown={(e) => {
-                  if (isComposing(e.nativeEvent)) return
-                  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelNote() }
-                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.stopPropagation(); submitNote(selectionRange, () => setBubbleOpen(false)) }
-                }}
-              />
-              {noteError && <p className="cm-selbar-error" role="alert">{noteError}</p>}
-              <div className="cm-selbar-actions">
-                <span className="cm-selbar-hint">{uiText(`${commandKeyLabel('Enter')} 添加`, `${commandKeyLabel('Enter')} to add`, `${commandKeyLabel('Enter')}で追加`)}</span>
-                <Button variant="secondary" size="sm" type="button" onClick={cancelNote}>{uiText('取消', 'Cancel', 'キャンセル')}</Button>
-                <Button variant="primary" size="sm" type="submit" disabled={!noteDraft.trim()}>{uiText('添加批注', 'Add annotation', '注釈を追加')}</Button>
-              </div>
-            </form>
-          ) : (
-            <>
-              {mode === 'document' && (
-                <>
-                  <Button
-                    variant="icon"
-                    size="sm"
-                    aria-label={uiText('加粗', 'Bold', '太字')}
-                    onClick={() => {
-                      if (selectionRange && editorRef.current?.view) {
-                        const view = editorRef.current.view
-                        const text = view.state.sliceDoc(selectionRange.from, selectionRange.to)
-                        view.dispatch({
-                          changes: { from: selectionRange.from, to: selectionRange.to, insert: `**${text}**` }
-                        })
-                      }
-                    }}
-                  ><Bold size={14} aria-hidden="true" /></Button>
-                  <span className="cm-selbar-sep" aria-hidden="true" />
-                </>
-              )}
-              {AI_ACTIONS.map((action, index) => (
-                <Button key={action.key} variant="text" size="sm" className="cm-selbar-tool" onClick={() => handleAIAction({ action: action.key })}>
-                  {index === 0 && <Sparkles size={13} aria-hidden="true" />}
-                  {uiText(...action.label)}
-                </Button>
-              ))}
-              <span className="cm-selbar-sep" aria-hidden="true" />
-              <Button variant="text" size="sm" className="cm-selbar-tool" onClick={() => { setNoteError(null); setNoteDraft('') }}>
-                <MessageSquareText size={13} aria-hidden="true" />
-                {uiText(...ANNOTATE_LABEL)}
-              </Button>
-            </>
-          )}
+          {bubbleContent}
         </div>
       )}
 
       {annotationPanel && annotationSlot !== null && (annotationSlot ? createPortal(annotationPanel, annotationSlot) : annotationPanel)}
     </div>
   )
-}
-
-function scrollParentOf(element: HTMLElement): HTMLElement | null {
-  for (let node = element.parentElement; node; node = node.parentElement) {
-    const overflow = getComputedStyle(node).overflowY
-    if (overflow === 'auto' || overflow === 'scroll') return node
-  }
-  return null
 }
