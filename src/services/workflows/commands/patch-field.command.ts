@@ -209,6 +209,7 @@ export class PatchFieldCommand extends BaseWorkflowCommand<PatchFieldResult> {
           reasoningStage: 'planning',
           writingSkillStage: 'planning',
           responseFormat: { type: 'json_object' },
+          preserveRawStructuredOutput: true,
         },
         context,
       )

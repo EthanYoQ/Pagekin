@@ -143,4 +143,62 @@ describe('BlueprintRipplePatchCommand', () => {
 
     await expect(command.execute({ step: {}, context: makeContext(), callbacks })).rejects.toThrow('蓝图微调结果无法解析，请重试。')
   })
+
+  it('preserves literal <think> tags inside JSON values, accepts leading <think> reasoning, and rejects <think>-stitched chapter numbers via execute', async () => {
+    const makeCommand = () => new BlueprintRipplePatchCommand(
+      {
+        startChapter: 11,
+        endChapter: 12,
+        instruction: '延后摊牌',
+        allBlueprints: [bp(11), bp(12)],
+        finalizedChapters: new Set(),
+        lockedChapters: new Set(),
+        lockedFields: new Set(),
+        novelContext: { name: '雾港' },
+        characterSummaries: [],
+        timelineHighlights: [],
+      },
+      workflowRuntimeDependencies,
+    )
+
+    useFakeModelStream.setState({
+      generateStream: vi.fn<typeof originalGenerateStream>(async (_messages, streamCallbacks) => {
+        streamCallbacks.onDone?.(
+          '{"chapters":[{"chapterNumber":11,"reason":"保留标签","patch":{"title":"A<think>B</think>C"}}]}',
+          undefined,
+          'stop',
+        )
+        return 'ripple-literal-think'
+      }),
+    })
+    const literalResult = await makeCommand().execute({ step: {}, context: makeContext(), callbacks })
+    expect(literalResult.proposals).toHaveLength(1)
+    expect(literalResult.proposals[0]!.after.title).toBe('A<think>B</think>C')
+
+    useFakeModelStream.setState({
+      generateStream: vi.fn<typeof originalGenerateStream>(async (_messages, streamCallbacks) => {
+        streamCallbacks.onDone?.(
+          '{"chapters":[{"chapterNumber":1<think>x</think>1,"patch":{"title":"Changed"}}]}',
+          undefined,
+          'stop',
+        )
+        return 'ripple-stitched-think'
+      }),
+    })
+    await expect(makeCommand().execute({ step: {}, context: makeContext(), callbacks })).rejects.toThrow('蓝图微调结果无法解析，请重试。')
+
+    useFakeModelStream.setState({
+      generateStream: vi.fn<typeof originalGenerateStream>(async (_messages, streamCallbacks) => {
+        streamCallbacks.onDone?.(
+          '<think>reasoning</think>\n{"chapters":[{"chapterNumber":11,"reason":"前置思考","patch":{"title":"Changed"}}]}',
+          undefined,
+          'stop',
+        )
+        return 'ripple-leading-think'
+      }),
+    })
+    const leadingResult = await makeCommand().execute({ step: {}, context: makeContext(), callbacks })
+    expect(leadingResult.proposals).toHaveLength(1)
+    expect(leadingResult.proposals[0]!.after.title).toBe('Changed')
+  })
 })

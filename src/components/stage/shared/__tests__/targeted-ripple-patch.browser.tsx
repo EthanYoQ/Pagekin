@@ -548,4 +548,95 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
     await userEvent.click(dialog.getByRole('button', { name: '顺延微调下一批' }))
     await expect.element(dialog.getByLabelText('起始章')).toHaveValue('12')
   })
+
+  it('BlueprintRippleDialog：stale CAS 后本地刷新失败且父级尚未刷新时，返回重生成必须重试拉库、失败则阻断绝不复用旧哈希', async () => {
+    let phase: 'idle' | 'hold-parent' | 'reject-apply-refresh' | 'reject-retry-refresh' | 'recover' = 'idle'
+    let resolveParentReload: (() => void) | null = null
+    const baseInvoke = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:blueprint-get-all') {
+        if (phase === 'hold-parent') {
+          phase = 'reject-apply-refresh'
+          await new Promise<void>(resolve => { resolveParentReload = resolve })
+          return storedBlueprints
+        }
+        if (phase === 'reject-apply-refresh') {
+          phase = 'reject-retry-refresh'
+          throw new Error('DB_TEMP_BUSY')
+        }
+        if (phase === 'reject-retry-refresh') {
+          phase = 'recover'
+          throw new Error('DB_STILL_BUSY')
+        }
+        if (phase === 'recover') {
+          phase = 'idle'
+          return storedBlueprints
+        }
+      }
+      if (channel === 'db:blueprint-apply-ripple-patch') {
+        const items = args[0] as BlueprintRippleApplyItem[]
+        storedBlueprints = storedBlueprints.map(item =>
+          item.chapterNumber === 11 ? { ...item, keyEvents: '失败恢复后拉取到的最新冲突' } : item,
+        )
+        phase = 'hold-parent'
+        return { success: true, result: { appliedChapters: [], staleChapters: items.map(item => item.chapterNumber) } }
+      }
+      return baseInvoke(channel, ...args)
+    })
+
+    const capturedParams: BlueprintRipplePatchCommandParams[] = []
+    vi.mocked(BlueprintRipplePatchCommand).mockImplementation(function (params: BlueprintRipplePatchCommandParams) {
+      capturedParams.push(params)
+      return {
+        execute: async (): Promise<BlueprintRipplePatchResult> => {
+          const ch11 = params.allBlueprints.find(item => item.chapterNumber === 11)!
+          return {
+            proposals: [
+              {
+                chapterNumber: 11,
+                baseBlueprintHash: blueprintRippleHash(ch11),
+                reason: '微调第11章',
+                before: { keyEvents: ch11.keyEvents },
+                after: { keyEvents: '第11章新冲突' },
+              },
+            ],
+            droppedChapters: 0,
+            invalidFieldsDropped: 0,
+            downstreamImpactWarning: null,
+          }
+        },
+      }
+    } as never)
+
+    await mount(<StageBlueprint projectKey={PATH} initialChapterNumber={11} />)
+    await userEvent.click(page.getByRole('button', { name: '按指令局部微调…' }))
+    const dialog = page.getByRole('dialog', { name: '按指令局部微调蓝图' })
+    await userEvent.selectOptions(dialog.getByLabelText('结束章'), '11')
+    await userEvent.fill(dialog.getByRole('textbox', { name: '微调指令' }), '微调冲突')
+    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+
+    const oldCh11Hash = blueprintRippleHash(capturedParams.at(-1)!.allBlueprints.find(item => item.chapterNumber === 11)!)
+    await userEvent.click(dialog.getByRole('button', { name: '接受本章' }))
+    await expect.element(dialog.getByRole('alert')).toBeVisible()
+    await expect.element(dialog.getByRole('button', { name: '返回调整' })).toBeEnabled()
+
+    await userEvent.click(dialog.getByRole('button', { name: '返回调整' }))
+    const callsBeforeBlockedRetry = capturedParams.length
+    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    await expect.element(dialog.getByRole('alert')).toBeVisible()
+    expect(capturedParams).toHaveLength(callsBeforeBlockedRetry)
+
+    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    await expect.element(dialog.getByText('微调第11章')).toBeVisible()
+    expect(capturedParams).toHaveLength(callsBeforeBlockedRetry + 1)
+    const recoveredCh11 = capturedParams.at(-1)!.allBlueprints.find(item => item.chapterNumber === 11)!
+    expect(recoveredCh11.keyEvents).toBe('失败恢复后拉取到的最新冲突')
+    expect(blueprintRippleHash(recoveredCh11)).not.toBe(oldCh11Hash)
+    expect(blueprintRippleHash(recoveredCh11)).toBe(blueprintRippleHash(storedBlueprints.find(item => item.chapterNumber === 11)!))
+
+    await act(async () => {
+      resolveParentReload?.()
+      await Promise.resolve()
+    })
+  })
 })

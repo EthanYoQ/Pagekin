@@ -116,6 +116,7 @@ export class BlueprintRipplePatchCommand extends BaseWorkflowCommand<BlueprintRi
           reasoningStage: task.reasoningStage,
           writingSkillStage: 'planning',
           responseFormat: { type: 'json_object' },
+          preserveRawStructuredOutput: true,
         },
         context,
       )

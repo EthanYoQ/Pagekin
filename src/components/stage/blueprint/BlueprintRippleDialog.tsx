@@ -47,6 +47,46 @@ interface PreviewState {
   chapterStatus: Readonly<Record<number, ChapterApplyState>>
 }
 
+function computeRippleRangeState(
+  items: readonly ChapterBlueprint[],
+  startChapter: number,
+  endChapter: number,
+  finalizedChapters: ReadonlySet<number>,
+  lockedChapters: ReadonlySet<number>,
+  unsavedChapterNumbers: ReadonlySet<number>,
+) {
+  const rangeBlueprints = items.filter(item => item.chapterNumber >= startChapter && item.chapterNumber <= endChapter)
+  const seamBefore = items.find(item => item.chapterNumber === startChapter - 1) ?? null
+  const seamAfter = items.find(item => item.chapterNumber === endChapter + 1) ?? null
+  const rangeSpan = endChapter >= startChapter ? endChapter - startChapter + 1 : 0
+  const rangeExceeded = rangeSpan > MAX_BLUEPRINT_RIPPLE_CHAPTERS || rangeBlueprints.length > MAX_BLUEPRINT_RIPPLE_CHAPTERS
+  const scope = [
+    ...(seamBefore ? [seamBefore.chapterNumber] : []),
+    ...rangeBlueprints.map(item => item.chapterNumber),
+    ...(seamAfter ? [seamAfter.chapterNumber] : []),
+  ]
+  const unsavedInRange = scope.filter(chapter => unsavedChapterNumbers.has(chapter))
+  const finalizedInRange = rangeBlueprints.map(item => item.chapterNumber).filter(chapter => finalizedChapters.has(chapter))
+  const editableInRange = rangeBlueprints.map(item => item.chapterNumber).filter(chapter => !finalizedChapters.has(chapter))
+  const effectiveLockedChapters = editableInRange.length <= 1
+    ? new Set<number>()
+    : new Set(editableInRange.filter(chapter => lockedChapters.has(chapter)))
+  const allFinalized = rangeBlueprints.length > 0 && editableInRange.length === 0
+  const allChaptersLocked = editableInRange.length > 1 && editableInRange.every(chapter => effectiveLockedChapters.has(chapter))
+  return {
+    rangeBlueprints,
+    seamBefore,
+    seamAfter,
+    rangeExceeded,
+    unsavedInRange,
+    finalizedInRange,
+    editableInRange,
+    effectiveLockedChapters,
+    allFinalized,
+    allChaptersLocked,
+  }
+}
+
 export default function BlueprintRippleDialog(props: BlueprintRippleDialogProps) {
   const key = `${props.projectKey}:${props.open ? 'open' : 'closed'}:${props.initialStart}:${props.initialEnd}`
   return <BlueprintRippleDialogSession key={key} {...props} />
@@ -82,6 +122,7 @@ function BlueprintRippleDialogSession({
     propSnapshot: readonly ChapterBlueprint[]
     items: readonly ChapterBlueprint[]
   } | null>(null)
+  const [staleSnapshot, setStaleSnapshot] = useState<readonly ChapterBlueprint[] | null>(null)
   const mountedRef = useRef(true)
   const abortRef = useRef<AbortController | null>(null)
 
@@ -117,43 +158,28 @@ function BlueprintRippleDialogSession({
   const generationModels = models.filter(isGenerationModel)
   const effectiveModelId = selectedModel ?? preferredGenerationModelId(models, planningModelId)
 
-  const rangeBlueprints = useMemo(
-    () => effectiveBlueprints.filter(item => item.chapterNumber >= startChapter && item.chapterNumber <= endChapter),
-    [effectiveBlueprints, startChapter, endChapter],
+  const {
+    rangeBlueprints,
+    seamBefore,
+    seamAfter,
+    rangeExceeded,
+    unsavedInRange,
+    finalizedInRange,
+    editableInRange,
+    effectiveLockedChapters,
+    allFinalized,
+    allChaptersLocked,
+  } = useMemo(
+    () => computeRippleRangeState(
+      effectiveBlueprints,
+      startChapter,
+      endChapter,
+      finalizedChapters,
+      lockedChapters,
+      unsavedChapterNumbers,
+    ),
+    [effectiveBlueprints, startChapter, endChapter, finalizedChapters, lockedChapters, unsavedChapterNumbers],
   )
-  const seamBefore = useMemo(
-    () => effectiveBlueprints.find(item => item.chapterNumber === startChapter - 1) ?? null,
-    [effectiveBlueprints, startChapter],
-  )
-  const seamAfter = useMemo(
-    () => effectiveBlueprints.find(item => item.chapterNumber === endChapter + 1) ?? null,
-    [effectiveBlueprints, endChapter],
-  )
-  const rangeSpan = endChapter >= startChapter ? endChapter - startChapter + 1 : 0
-  const rangeExceeded = rangeSpan > MAX_BLUEPRINT_RIPPLE_CHAPTERS || rangeBlueprints.length > MAX_BLUEPRINT_RIPPLE_CHAPTERS
-  const unsavedInRange = useMemo(() => {
-    const scope = [
-      ...(seamBefore ? [seamBefore.chapterNumber] : []),
-      ...rangeBlueprints.map(item => item.chapterNumber),
-      ...(seamAfter ? [seamAfter.chapterNumber] : []),
-    ]
-    return scope.filter(chapter => unsavedChapterNumbers.has(chapter))
-  }, [seamBefore, rangeBlueprints, seamAfter, unsavedChapterNumbers])
-  const finalizedInRange = useMemo(
-    () => rangeBlueprints.map(item => item.chapterNumber).filter(chapter => finalizedChapters.has(chapter)),
-    [rangeBlueprints, finalizedChapters],
-  )
-  const editableInRange = useMemo(
-    () => rangeBlueprints.map(item => item.chapterNumber).filter(chapter => !finalizedChapters.has(chapter)),
-    [rangeBlueprints, finalizedChapters],
-  )
-  const effectiveLockedChapters = useMemo(() => {
-    if (editableInRange.length <= 1) return new Set<number>()
-    return new Set(editableInRange.filter(chapter => lockedChapters.has(chapter)))
-  }, [editableInRange, lockedChapters])
-
-  const allFinalized = rangeBlueprints.length > 0 && editableInRange.length === 0
-  const allChaptersLocked = editableInRange.length > 1 && editableInRange.every(chapter => effectiveLockedChapters.has(chapter))
   const allFieldsLocked = lockedFields.size >= BLUEPRINT_RIPPLE_FIELDS.length
 
   const canGenerate = busyMode === 'idle'
@@ -215,14 +241,41 @@ function BlueprintRippleDialogSession({
       && isProjectSessionCurrent(session)
     )
     try {
+      let activeBlueprints = effectiveBlueprints
+      if (staleSnapshot === blueprints) {
+        const latestBlueprints = await ipc.invokeWithProjectSession(session, 'db:blueprint-get-all', session.projectPath)
+        if (!isActiveGeneration()) return
+        const sorted = [...latestBlueprints].sort((left, right) => left.chapterNumber - right.chapterNumber)
+        setFreshBlueprints({ propSnapshot: blueprints, items: sorted })
+        setAppliedOverrides({})
+        setStaleSnapshot(null)
+        activeBlueprints = sorted
+      }
+      const activeRange = computeRippleRangeState(
+        activeBlueprints,
+        startChapter,
+        endChapter,
+        finalizedChapters,
+        lockedChapters,
+        unsavedChapterNumbers,
+      )
+      if (
+        activeRange.rangeBlueprints.length === 0
+        || activeRange.rangeExceeded
+        || activeRange.unsavedInRange.length > 0
+        || activeRange.allFinalized
+        || activeRange.allChaptersLocked
+      ) {
+        return
+      }
       const nextResult = await runBlueprintRipplePatch({
         projectKey,
         startChapter,
         endChapter,
         instruction: instruction.trim(),
-        allBlueprints: effectiveBlueprints,
+        allBlueprints: activeBlueprints,
         finalizedChapters,
-        lockedChapters: effectiveLockedChapters,
+        lockedChapters: activeRange.effectiveLockedChapters,
         lockedFields,
         modelId: effectiveModelId,
         signal: controller.signal,
@@ -295,11 +348,13 @@ function BlueprintRippleDialogSession({
         })
       }
       if (staleChapters.length > 0) {
+        setStaleSnapshot(blueprints)
         const latestBlueprints = await ipc.invokeWithProjectSession(session, 'db:blueprint-get-all', session.projectPath)
         if (!mountedRef.current || !isProjectSessionCurrent(session)) return
         const sorted = [...latestBlueprints].sort((left, right) => left.chapterNumber - right.chapterNumber)
         setFreshBlueprints({ propSnapshot: blueprints, items: sorted })
         setAppliedOverrides({})
+        setStaleSnapshot(null)
       }
     } catch (caught) {
       if (mountedRef.current && isProjectSessionCurrent(session)) {

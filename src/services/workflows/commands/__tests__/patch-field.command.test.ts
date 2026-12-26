@@ -216,4 +216,52 @@ describe('PatchFieldCommand', () => {
       summary: 'ok',
     })
   })
+
+  it('preserves literal <think> tags inside JSON values, accepts leading <think> reasoning, and rejects <think>-stitched invalid JSON via execute', async () => {
+    const target: PatchFieldTarget = {
+      scope: 'config',
+      fieldKey: 'writingStyle',
+      fieldLabel: ['文风', 'Writing style'],
+      currentValue: '克制冷峻。',
+      novelName: '雾港',
+      novelConfig: baseConfig,
+    }
+
+    useFakeModelStream.setState({
+      generateStream: vi.fn<typeof originalGenerateStream>(async (_messages, streamCallbacks) => {
+        streamCallbacks.onDone?.('{"patchedText":"A<think>B</think>C","summary":"保留字面标签"}', undefined, 'stop')
+        return 'req-literal-think'
+      }),
+    })
+    const literalResult = await new PatchFieldCommand({ target, instruction: '保留标签' }, workflowRuntimeDependencies)
+      .execute({ step: {}, context: makeContext(), callbacks })
+    expect(literalResult).toEqual({
+      patchedText: 'A<think>B</think>C',
+      summary: '保留字面标签',
+    })
+
+    useFakeModelStream.setState({
+      generateStream: vi.fn<typeof originalGenerateStream>(async (_messages, streamCallbacks) => {
+        streamCallbacks.onDone?.('<think>reasoning</think>\n{"patchedText":"ok","summary":"done"}', undefined, 'stop')
+        return 'req-leading-think'
+      }),
+    })
+    const leadingResult = await new PatchFieldCommand({ target, instruction: '更克制' }, workflowRuntimeDependencies)
+      .execute({ step: {}, context: makeContext(), callbacks })
+    expect(leadingResult).toEqual({
+      patchedText: 'ok',
+      summary: 'done',
+    })
+
+    useFakeModelStream.setState({
+      generateStream: vi.fn<typeof originalGenerateStream>(async (_messages, streamCallbacks) => {
+        streamCallbacks.onDone?.('{"patchedText":"ok","count":1<think>x</think>1}', undefined, 'stop')
+        return 'req-stitched-json'
+      }),
+    })
+    await expect(
+      new PatchFieldCommand({ target, instruction: '更克制' }, workflowRuntimeDependencies)
+        .execute({ step: {}, context: makeContext(), callbacks }),
+    ).rejects.toThrow('AI 返回格式不对，请重试。')
+  })
 })
