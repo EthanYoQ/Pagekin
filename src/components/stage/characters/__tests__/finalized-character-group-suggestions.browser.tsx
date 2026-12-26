@@ -794,7 +794,11 @@ it('后台名单刷新失败时保持确认按钮禁用并展示错误，重新�
 
   await waitUntil(() => expect(host.querySelector('[role="alert"]')).not.toBeNull())
   const confirmAfterFailure = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('新建并合并 3 章状态'))!
+  const ignoreAfterFailure = [...host.querySelectorAll('button')].find(b => b.textContent === '忽略')!
+  const laterAfterFailure = [...host.querySelectorAll('button')].find(b => b.textContent === '以后再说')!
   expect(confirmAfterFailure.disabled).toBe(true)
+  expect(ignoreAfterFailure.disabled).toBe(true)
+  expect(laterAfterFailure.disabled).toBe(false)
   await act(async () => { confirmAfterFailure.click() })
   expect(calls('character-proposal:resolve-finalized-group')).toHaveLength(0)
 
@@ -1137,5 +1141,186 @@ it('未手动改选时唯一匹配从 A 变为 C 会自动同步目标为 C，�
     action: 'map',
     characterId: 'chen-b',
     expectedRevision: 5,
+  })
+})
+
+it('后台 refreshOpenGroup 在途期间父组件重渲染不会取消刷新或让面板永久卡在禁用态', async () => {
+  await act(async () => { host.querySelector('.cast-suggestion button')!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+  await waitUntil(() => expect(host.textContent).toContain('轻量档案初稿（可微调）'))
+
+  let releaseRefresh: (() => void) | null = null
+  const refreshGate = new Promise<void>(resolve => { releaseRefresh = resolve })
+  let holdNextIdentityRead = true
+  let identityReadStarted = false
+  const baseImpl = invoke.getMockImplementation()!
+  invoke.mockImplementation(async (channel: string, payload?: unknown) => {
+    if (channel === 'character-identity:read' && holdNextIdentityRead) {
+      holdNextIdentityRead = false
+      identityReadStarted = true
+      await refreshGate
+    }
+    return baseImpl(channel, payload)
+  })
+
+  revision = 6
+  roster = [...roster, { characterId: 'rerender-ally', name: '吴掌柜', role: 'minor' }]
+  await act(async () => {
+    useCharacterStore.setState(state => ({ rosterRevision: (state.rosterRevision ?? 0) + 1 }))
+  })
+  await waitUntil(() => expect(identityReadStarted).toBe(true))
+
+  await act(async () => {
+    useProjectStore.setState({ currentProject: { id: session.projectId, path: session.projectPath, sessionLease: session.leaseId } as never })
+    root.render(<CharacterSuggestions />)
+  })
+
+  const confirmInFlight = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('新建并合并 3 章状态'))!
+  expect(confirmInFlight.disabled).toBe(true)
+
+  await act(async () => { releaseRefresh?.() })
+  await waitUntil(() => {
+    const confirmReady = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('新建并合并 3 章状态'))!
+    expect(confirmReady.disabled).toBe(false)
+  })
+  expect(host.querySelector('[role="alert"]')).toBeNull()
+
+  const confirmReady = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('新建并合并 3 章状态'))!
+  await act(async () => { confirmReady.click() })
+  await waitUntil(() => expect(calls('character-proposal:resolve-finalized-group')).toHaveLength(1))
+  expect(calls('character-proposal:resolve-finalized-group')[0]).toMatchObject({
+    action: 'create',
+    expectedRevision: 6,
+  })
+})
+
+it('名单变更后的后台列表刷新尚在途时点击检查，会拉取最新 candidateIds 后再打开面板', async () => {
+  let releaseBackgroundList: (() => void) | null = null
+  const backgroundListGate = new Promise<void>(resolve => { releaseBackgroundList = resolve })
+  let holdFirstGroupsRead = true
+  let backgroundListStarted = false
+  const baseImpl = invoke.getMockImplementation()!
+  invoke.mockImplementation(async (channel: string, payload?: unknown) => {
+    if (channel === 'character-proposal:list-pending-finalized-groups' && holdFirstGroupsRead) {
+      holdFirstGroupsRead = false
+      backgroundListStarted = true
+      await backgroundListGate
+      return groups
+    }
+    return baseImpl(channel, payload)
+  })
+
+  roster = [...roster, { characterId: 'wang-fresh', name: '王掌柜', role: 'supporting' }]
+  groups = groups.map(group => (
+    group.groupKey === '王掌柜'
+      ? { ...group, candidateIds: ['wang-fresh'] }
+      : group
+  ))
+  revision = 5
+  await act(async () => {
+    useCharacterStore.setState(state => ({ rosterRevision: (state.rosterRevision ?? 0) + 1 }))
+  })
+  await waitUntil(() => expect(backgroundListStarted).toBe(true))
+
+  await act(async () => { host.querySelector('.cast-suggestion button')!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+  await waitUntil(() => expect(host.querySelector('select[aria-label="归入目标角色：王掌柜"]')).not.toBeNull())
+  expect(host.textContent).toContain('已有匹配角色：王掌柜')
+  expect(host.querySelector<HTMLSelectElement>('select[aria-label="归入目标角色：王掌柜"]')!.value).toBe('wang-fresh')
+
+  await act(async () => { releaseBackgroundList?.() })
+
+  const mergeBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('归入并合并 3 章状态'))!
+  await act(async () => { mergeBtn.click() })
+  await waitUntil(() => expect(calls('character-proposal:resolve-finalized-group')).toHaveLength(1))
+  expect(calls('character-proposal:resolve-finalized-group')[0]).toMatchObject({
+    action: 'map',
+    characterId: 'wang-fresh',
+    expectedRevision: 5,
+  })
+})
+
+it('未手动改选时唯一匹配消失会自动回退为新建模式，手动改选过则保持归入模式', async () => {
+  roster = [
+    { characterId: 'wang-a', name: '王掌柜', role: 'supporting' },
+    { characterId: 'chen-b', name: '陈师父', role: 'supporting' },
+  ]
+  groups = groups.map(group => (
+    group.groupKey === '王掌柜'
+      ? { ...group, candidateIds: ['wang-a'] }
+      : group
+  ))
+  revision = 3
+  await act(async () => root.render(<CharacterSuggestions key="vanished-match-auto" />))
+  await waitUntil(() => expect(host.textContent).toContain('王掌柜 · 首次出场 第 1 章 · 共 3 章动态证据'))
+
+  await act(async () => { host.querySelector('.cast-suggestion button')!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+  await waitUntil(() => expect(host.querySelector('select[aria-label="归入目标角色：王掌柜"]')).not.toBeNull())
+  expect(host.querySelector<HTMLSelectElement>('select[aria-label="归入目标角色：王掌柜"]')!.value).toBe('wang-a')
+
+  roster = [
+    { characterId: 'wang-a', name: '王旧名', role: 'supporting' },
+    { characterId: 'chen-b', name: '陈师父', role: 'supporting' },
+  ]
+  groups = groups.map(group => (
+    group.groupKey === '王掌柜'
+      ? { ...group, candidateIds: [] }
+      : group
+  ))
+  revision = 4
+  await act(async () => {
+    useCharacterStore.setState(state => ({ rosterRevision: (state.rosterRevision ?? 0) + 1 }))
+  })
+
+  await waitUntil(() => expect(host.textContent).toContain('轻量档案初稿（可微调）'))
+  expect(host.textContent).not.toContain('已有匹配角色')
+
+  roster = [
+    { characterId: 'wang-a', name: '王掌柜', role: 'supporting' },
+    { characterId: 'chen-b', name: '陈师父', role: 'supporting' },
+  ]
+  groups = groups.map(group => (
+    group.groupKey === '王掌柜'
+      ? { ...group, candidateIds: ['wang-a'] }
+      : group
+  ))
+  revision = 5
+  await act(async () => root.render(<CharacterSuggestions key="vanished-match-manual" />))
+  await waitUntil(() => expect(host.textContent).toContain('王掌柜 · 首次出场 第 1 章 · 共 3 章动态证据'))
+
+  await act(async () => { host.querySelector('.cast-suggestion button')!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+  await waitUntil(() => expect(host.querySelector('select[aria-label="归入目标角色：王掌柜"]')).not.toBeNull())
+
+  const targetSelect = host.querySelector<HTMLSelectElement>('select[aria-label="归入目标角色：王掌柜"]')!
+  await act(async () => {
+    targetSelect.value = 'chen-b'
+    targetSelect.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(targetSelect.value).toBe('chen-b')
+
+  roster = [
+    { characterId: 'wang-a', name: '王旧名', role: 'supporting' },
+    { characterId: 'chen-b', name: '陈师父', role: 'supporting' },
+  ]
+  groups = groups.map(group => (
+    group.groupKey === '王掌柜'
+      ? { ...group, candidateIds: [] }
+      : group
+  ))
+  revision = 6
+  await act(async () => {
+    useCharacterStore.setState(state => ({ rosterRevision: (state.rosterRevision ?? 0) + 1 }))
+  })
+
+  await waitUntil(() => expect(host.textContent).not.toContain('已有匹配角色'))
+  const preservedSelect = host.querySelector<HTMLSelectElement>('select[aria-label="归入目标角色：王掌柜"]')!
+  expect(preservedSelect).not.toBeNull()
+  expect(preservedSelect.value).toBe('chen-b')
+
+  const mergeBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('归入并合并 3 章状态'))!
+  await act(async () => { mergeBtn.click() })
+  await waitUntil(() => expect(calls('character-proposal:resolve-finalized-group')).toHaveLength(1))
+  expect(calls('character-proposal:resolve-finalized-group')[0]).toMatchObject({
+    action: 'map',
+    characterId: 'chen-b',
+    expectedRevision: 6,
   })
 })

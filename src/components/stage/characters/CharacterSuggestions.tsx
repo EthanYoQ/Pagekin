@@ -120,6 +120,7 @@ function SessionSuggestions({ session }: { session: ProjectSessionContext }) {
                 group={proposals.openGroup.group}
                 identities={proposals.openGroup.identities}
                 disabled={busy}
+                laterDisabled={reloadBusy}
                 onResolve={input => { void proposals.resolveGroup(input) }}
                 onLater={proposals.later}
               />

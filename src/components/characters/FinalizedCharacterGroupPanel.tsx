@@ -38,6 +38,7 @@ interface FinalizedCharacterGroupPanelProps {
   group: PendingFinalizedCharacterGroup
   identities: readonly IdentityOption[]
   disabled?: boolean
+  laterDisabled?: boolean
   onResolve(input: ResolveFinalizedGroupInput): void
   onLater(): void
 }
@@ -84,6 +85,7 @@ export function FinalizedCharacterGroupPanel({
   group,
   identities,
   disabled = false,
+  laterDisabled,
   onResolve,
   onLater,
 }: FinalizedCharacterGroupPanelProps) {
@@ -124,9 +126,9 @@ export function FinalizedCharacterGroupPanel({
     let targetUpdated = false
     if (trackedSingleMatchedId !== singleMatchedId) {
       setTrackedSingleMatchedId(singleMatchedId)
-      if (singleMatchedId && !selectionTouched) {
-        setMode('map')
-        setTargetId(singleMatchedId)
+      if (!selectionTouched) {
+        setMode(singleMatchedId ? 'map' : 'create')
+        setTargetId(singleMatchedId || identities[0]?.characterId || '')
         targetUpdated = true
       }
     }
@@ -221,7 +223,7 @@ export function FinalizedCharacterGroupPanel({
             />
           ))}
           <div className="cast-suggestion-decide">
-            <Button variant="text" size="sm" disabled={disabled} onClick={onLater}>
+            <Button variant="text" size="sm" disabled={laterDisabled ?? disabled} onClick={onLater}>
               {text('以后再说', 'Decide later', '後で決める')}
             </Button>
           </div>
@@ -386,7 +388,7 @@ export function FinalizedCharacterGroupPanel({
           </div>
 
           <div className="cast-suggestion-decide">
-            <Button variant="text" size="sm" disabled={disabled} onClick={onLater}>
+            <Button variant="text" size="sm" disabled={laterDisabled ?? disabled} onClick={onLater}>
               {text('以后再说', 'Decide later', '後で決める')}
             </Button>
             <Button
