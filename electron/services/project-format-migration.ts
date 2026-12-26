@@ -17,6 +17,7 @@ export interface ProjectSqliteEvidence {
   preAnnotationDomain?: { tableCounts: Record<string, number>; authorContentHash: string }
   preAiSourcesDomain?: { tableCounts: Record<string, number>; authorContentHash: string }
   preBlueprintBridgeDomain?: { tableCounts: Record<string, number>; authorContentHash: string }
+  preCharacterContextInclusionDomain?: { tableCounts: Record<string, number>; authorContentHash: string }
 }
 export interface ProjectAssetSourceEntry {
   readonly relativePath: string
@@ -274,7 +275,8 @@ export async function migrateProjectFormat<V, A = unknown>(options: {
             : journal.sourceSchema.schemaVersion < 9 ? targetSchema.preContinuityDomain
               : journal.sourceSchema.schemaVersion < 10 ? targetSchema.preAnnotationDomain
                 : journal.sourceSchema.schemaVersion < 11 ? targetSchema.preAiSourcesDomain
-                  : journal.sourceSchema.schemaVersion < 13 ? targetSchema.preBlueprintBridgeDomain : targetSchema.domain,
+                  : journal.sourceSchema.schemaVersion < 13 ? targetSchema.preBlueprintBridgeDomain
+                    : journal.sourceSchema.schemaVersion < 14 ? targetSchema.preCharacterContextInclusionDomain : targetSchema.domain,
         journal.sourceSchema.domain,
       )) fail('PROJECT_MIGRATION_SQLITE_CONTENT_CHANGED')
       checkpoint('sqlite-backed-up')

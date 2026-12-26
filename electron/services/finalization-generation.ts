@@ -234,7 +234,11 @@ export class FinalizationGeneration {
             const actualOwnedBySelf = actual.provenance.kind === 'derived'
               && actual.provenance.source.finalizationId === context.slot.source.finalizationId
             if (baseOwnedBySelf || actualOwnedBySelf) return true
-            if (!update || !Object.hasOwn(update.currentState, base.field)) return false
+            const touchesField = update !== undefined && (
+              Object.hasOwn(update.currentState, base.field)
+              || (base.field === 'keyItems' && Boolean(update.keyItemsDelta?.length))
+            )
+            if (!touchesField) return false
             if (actual.provenance.kind === 'author' && actual.provenance.chapterNumber >= context.slot.source.chapterNumber) return false
             if (actual.provenance.kind === 'legacy' && actual.value !== '') return false
             if (actual.provenance.kind === 'derived' && actual.provenance.source.chapterNumber > context.slot.source.chapterNumber) return false

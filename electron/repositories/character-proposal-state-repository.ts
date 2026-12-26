@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type BetterSqlite3 from 'better-sqlite3'
 import { isDeathState } from '../../src/shared/character-death-state'
 import type { CharacterProposalDecision, CharacterProposalItem } from '../../src/shared/character-proposal'
@@ -5,6 +6,7 @@ import { extractFinalizedProposalStateForApproval, extractImportProposalCurrentS
 import { CHARACTER_STATE_TEXT_FIELDS, type CharacterStateTextField } from '../../src/shared/character-roster'
 import { latestNodesBefore, type CharacterStateNode } from '../../src/shared/character-continuity'
 import type { DerivedSourceOrder } from '../../src/shared/character-identity'
+import { applyKeyItemsDelta, type CharacterKeyItemDelta } from '../../src/shared/character-key-items-merge'
 import type { FinalizedCharacterContext, FinalizedCharacterEvidence, FinalizedCharacterStateCandidate } from '../../src/shared/finalized-continuity'
 import { currentCharacterProjection } from '../services/current-character-projection'
 import {
@@ -15,6 +17,11 @@ import {
   updateCharacterStateMeta,
   writeCharacterStateField,
 } from './character-continuity-repository'
+import {
+  deltaAllowsEmptyKeyItems,
+  replayKeyItemsAfterChapter,
+  resolveKeyItemsUpdateValue,
+} from './character-key-items-replay'
 import { filterCurrentContinuityNodes } from './derived-continuity-trust'
 import {
   activeCharacterRow,
@@ -26,6 +33,7 @@ import {
   parseStoredCharacterStateProvenance,
   readFinalizedProposalNotesStatus,
   readFrozenCharacterSnapshot,
+  sameSource,
   stateSnapshot,
 } from './finalized-character-state-helpers'
 import { SummaryRepository } from './summary-repository'
@@ -161,21 +169,25 @@ export interface ApplyFinalizedProposalStatesInput {
   created: readonly CreatedSelection[]
 }
 
-function hasRecordedChapterStateNode(
+function isLatestChapterStateNodeMatching(
   nodes: readonly CharacterStateNode[],
   field: CharacterStateTextField,
   chapterNumber: number,
   finalizationId: string,
   value: string,
+  keyItemsDelta: readonly CharacterKeyItemDelta[] | undefined,
 ): boolean {
-  return nodes.some(node =>
-    node.aspect === field
-    && node.effectiveChapter === chapterNumber
-    && (
-      (node.provenance.kind === 'derived' && node.provenance.source.finalizationId === finalizationId && node.value === value)
-      || (node.provenance.kind === 'adopted' && node.provenance.source?.finalizationId === finalizationId && node.value === value)
-    ),
-  )
+  const latest = nodes
+    .filter(node => node.aspect === field && node.effectiveChapter === chapterNumber)
+    .sort((left, right) => left.seq - right.seq)
+    .at(-1)
+  if (!latest) return false
+  const matchesFinalization =
+    (latest.provenance.kind === 'derived' && latest.provenance.source.finalizationId === finalizationId)
+    || (latest.provenance.kind === 'adopted' && latest.provenance.source?.finalizationId === finalizationId)
+  if (!matchesFinalization || latest.value !== value) return false
+  if (field !== 'keyItems') return true
+  return isDeepStrictEqual(latest.keyItemsDelta ?? undefined, keyItemsDelta)
 }
 
 function canBackfillHistoricalTimelineNode(
@@ -188,10 +200,11 @@ function canBackfillHistoricalTimelineNode(
     actual: ReturnType<typeof stateSnapshot>
     nodes: readonly CharacterStateNode[]
     chapterStart: readonly CharacterStateNode[]
+    allowEmptyValue?: boolean
   },
 ): boolean {
-  const { field, value, characterName, chapterNumber, actual, nodes, chapterStart } = input
-  if (!value.trim()) return false
+  const { field, value, characterName, chapterNumber, actual, nodes, chapterStart, allowEmptyValue = false } = input
+  if (!value.trim() && !allowEmptyValue) return false
   const protection = evaluateFinalizedLocalChapterProtection({
     field,
     value,
@@ -228,19 +241,60 @@ export function applyFinalizedProposalCharacterStates(
   if (notesStatus.kind === 'stale') throw new Error('CHARACTER_PROPOSAL_SOURCE_CHANGED')
 
   const patchesByCharacter = new Map<string, Partial<Record<CharacterStateTextField, {
-    value: string
+    value?: string
+    keyItemsDelta?: CharacterKeyItemDelta[]
+    allowEmptyValue?: boolean
     evidence: FinalizedCharacterEvidence
   }>>>()
+  const keyItemsAccByCharacter = new Map<string, {
+    explicitKeyItems?: string
+    accumulatedDeltas: CharacterKeyItemDelta[]
+    keyItemsEvidence?: FinalizedCharacterEvidence
+  }>()
 
   for (const { item, characterId } of resolveAdoptedProposalEntries(items, selections, created)) {
     const extracted = extractFinalizedProposalStateForApproval(item.rawValue, content)
     if (!extracted) continue
     const patch = patchesByCharacter.get(characterId) ?? {}
     for (const field of CHARACTER_STATE_TEXT_FIELDS) {
-      if (!Object.hasOwn(extracted.currentState, field)) continue
+      if (field === 'keyItems' || !Object.hasOwn(extracted.currentState, field)) continue
       patch[field] = { value: extracted.currentState[field]!, evidence: extracted.evidence }
     }
-    if (Object.keys(patch).length) patchesByCharacter.set(characterId, patch)
+    const hasExplicitKeyItems = Object.hasOwn(extracted.currentState, 'keyItems')
+    const hasIncomingKeyItemsDelta = Boolean(extracted.keyItemsDelta?.length)
+    if (hasIncomingKeyItemsDelta || hasExplicitKeyItems) {
+      const acc = keyItemsAccByCharacter.get(characterId) ?? { accumulatedDeltas: [] }
+      if (hasIncomingKeyItemsDelta) {
+        acc.accumulatedDeltas.push(...extracted.keyItemsDelta!)
+      } else if (hasExplicitKeyItems) {
+        acc.explicitKeyItems = extracted.currentState.keyItems!
+      }
+      acc.keyItemsEvidence = extracted.evidence
+      keyItemsAccByCharacter.set(characterId, acc)
+    }
+    if (Object.keys(patch).length || keyItemsAccByCharacter.has(characterId)) {
+      patchesByCharacter.set(characterId, patch)
+    }
+  }
+
+  for (const [characterId, { explicitKeyItems, accumulatedDeltas, keyItemsEvidence }] of keyItemsAccByCharacter) {
+    const patch = patchesByCharacter.get(characterId) ?? {}
+    if (explicitKeyItems !== undefined) {
+      patch.keyItems = {
+        value: accumulatedDeltas.length
+          ? applyKeyItemsDelta(explicitKeyItems, accumulatedDeltas)
+          : explicitKeyItems,
+        allowEmptyValue: deltaAllowsEmptyKeyItems(accumulatedDeltas),
+        evidence: keyItemsEvidence!,
+      }
+    } else if (accumulatedDeltas.length > 0) {
+      patch.keyItems = {
+        keyItemsDelta: accumulatedDeltas,
+        allowEmptyValue: deltaAllowsEmptyKeyItems(accumulatedDeltas),
+        evidence: keyItemsEvidence!,
+      }
+    }
+    patchesByCharacter.set(characterId, patch)
   }
 
   if (!patchesByCharacter.size) return { applied: 0, skipped: 0 }
@@ -263,14 +317,68 @@ export function applyFinalizedProposalCharacterStates(
     const chapterStart = latestNodesBefore(nodes, source.chapterNumber).states
     const uniqueFrozenCharacter = notesRow && frozen ? hasUniqueFrozenDisplayName(frozen, characterId) : null
     let changed = false
+    let keyItemsTouched = false
 
     for (const field of CHARACTER_STATE_TEXT_FIELDS) {
       if (!Object.hasOwn(fields, field)) continue
       const entry = fields[field]!
+      const incomingKeyItemsDelta = field === 'keyItems' ? entry.keyItemsDelta : undefined
+      const hasIncomingDelta = Boolean(incomingKeyItemsDelta?.length)
       const actual = stateSnapshot(characterRow, field, { projectId, epoch })
+      const sameFinalizationKeyItemsNode = field === 'keyItems'
+        ? nodes
+          .filter(node =>
+            node.aspect === 'keyItems'
+            && node.effectiveChapter === source.chapterNumber
+            && (
+              (node.provenance.kind === 'derived' && node.provenance.source.finalizationId === source.finalizationId)
+              || (node.provenance.kind === 'adopted' && node.provenance.source?.finalizationId === source.finalizationId)
+            ),
+          )
+          .sort((left, right) => left.seq - right.seq)
+          .at(-1)
+        : undefined
+      let keyItemsDelta: CharacterKeyItemDelta[] | undefined
+      let resolvedValue: string
+      if (field === 'keyItems' && hasIncomingDelta) {
+        if (sameFinalizationKeyItemsNode) {
+          keyItemsDelta = sameFinalizationKeyItemsNode.keyItemsDelta?.length
+            ? [...sameFinalizationKeyItemsNode.keyItemsDelta, ...incomingKeyItemsDelta!]
+            : undefined
+          resolvedValue = applyKeyItemsDelta(sameFinalizationKeyItemsNode.value, incomingKeyItemsDelta!)
+        } else if (actual.provenance.kind === 'derived' && sameSource(actual.provenance.source, source)) {
+          keyItemsDelta = undefined
+          resolvedValue = applyKeyItemsDelta(actual.value, incomingKeyItemsDelta!)
+        } else {
+          keyItemsDelta = incomingKeyItemsDelta
+          resolvedValue = resolveKeyItemsUpdateValue({
+            nodes,
+            chapterNumber: source.chapterNumber,
+            actual,
+            explicitValue: entry.value,
+            keyItemsDelta,
+          })
+        }
+      } else {
+        keyItemsDelta = undefined
+        const priorChapterDelta = field === 'keyItems' ? sameFinalizationKeyItemsNode?.keyItemsDelta : undefined
+        const baseExplicit = resolveKeyItemsUpdateValue({
+          nodes,
+          chapterNumber: source.chapterNumber,
+          actual,
+          explicitValue: entry.value,
+        })
+        resolvedValue = priorChapterDelta?.length
+          ? applyKeyItemsDelta(baseExplicit, priorChapterDelta)
+          : baseExplicit
+      }
+      const hasDelta = Boolean(keyItemsDelta?.length)
+      const allowEmptyValue = Boolean(entry.allowEmptyValue) || deltaAllowsEmptyKeyItems(
+        keyItemsDelta ?? incomingKeyItemsDelta ?? (field === 'keyItems' ? sameFinalizationKeyItemsNode?.keyItemsDelta : undefined),
+      )
       const outcome = evaluateFinalizedFieldPatch(db, {
         displayName: characterName,
-        value: entry.value,
+        value: resolvedValue,
         actual,
         base: actual,
         source,
@@ -278,30 +386,34 @@ export function applyFinalizedProposalCharacterStates(
         originProjectId,
         nodes,
         chapterStart,
+        allowEmptyValue,
       })
       if (outcome.kind === 'field-conflict') throw new Error('FINALIZED_CHARACTER_FIELD_CONFLICT')
       if (outcome.kind === 'source-conflict') { skipped++; continue }
-      if (outcome.kind === 'unchanged' || outcome.kind === 'candidate') {
+      if (outcome.kind === 'unchanged' || outcome.kind === 'later-source-owns' || outcome.kind === 'candidate') {
         const shouldBackfill = canBackfillHistoricalTimelineNode(db, {
           field,
-          value: entry.value,
+          value: resolvedValue,
           characterName,
           chapterNumber: source.chapterNumber,
           actual,
           nodes,
           chapterStart,
+          allowEmptyValue,
         })
         if (shouldBackfill) {
-          if (!hasRecordedChapterStateNode(nodes, field, source.chapterNumber, source.finalizationId, entry.value)) {
+          const expectedKeyItemsDelta = notesRow && hasDelta ? keyItemsDelta : undefined
+          if (!isLatestChapterStateNodeMatching(nodes, field, source.chapterNumber, source.finalizationId, resolvedValue, expectedKeyItemsDelta)) {
             if (notesRow) {
               appendDerivedCharacterStateNode(db, {
                 characterId,
                 characterName,
                 field,
-                value: entry.value,
+                value: resolvedValue,
                 source,
                 quote: entry.evidence,
                 projectionGeneration: notesRow.projectionGeneration,
+                ...(hasDelta ? { keyItemsDelta } : {}),
                 refreshToken: `proposal:${operationId}`,
               })
             } else {
@@ -309,46 +421,65 @@ export function applyFinalizedProposalCharacterStates(
                 characterId,
                 characterName,
                 field,
-                value: entry.value,
+                value: resolvedValue,
                 operationId,
                 source,
                 quote: entry.evidence,
               })
             }
             applied++
+            if (field === 'keyItems') keyItemsTouched = true
           } else {
             skipped++
           }
           continue
         }
-        if (outcome.kind === 'candidate' && uniqueFrozenCharacter) {
-          candidates.push(buildFinalizedCharacterStateCandidate({
-            source,
-            characterId,
-            displayName: uniqueFrozenCharacter.displayNameSnapshot,
-            field,
-            value: entry.value,
-            evidence: entry.evidence,
-            actual,
-            rawValue: { characterId, currentState: { [field]: entry.value }, evidence: entry.evidence },
-            reason: outcome.reason,
-          }))
+        const needsKeyItemsDeltaPersist =
+          outcome.kind === 'unchanged'
+          && field === 'keyItems'
+          && Boolean(notesRow)
+          && actual.provenance.kind === 'derived'
+          && sameSource(actual.provenance.source, source)
+          && !isDeepStrictEqual(
+            sameFinalizationKeyItemsNode?.keyItemsDelta ?? undefined,
+            hasDelta ? keyItemsDelta : undefined,
+          )
+        if (!needsKeyItemsDeltaPersist) {
+          if (outcome.kind === 'candidate' && uniqueFrozenCharacter) {
+            candidates.push(buildFinalizedCharacterStateCandidate({
+              source,
+              characterId,
+              displayName: uniqueFrozenCharacter.displayNameSnapshot,
+              field,
+              value: resolvedValue,
+              evidence: entry.evidence,
+              actual,
+              rawValue: {
+                characterId,
+                currentState: { [field]: resolvedValue },
+                ...(hasDelta ? { keyItemsDelta } : {}),
+                evidence: entry.evidence,
+              },
+              reason: outcome.reason,
+            }))
+          }
+          skipped++
+          continue
         }
-        skipped++
-        continue
       }
       if (notesRow) {
         writeCharacterStateField(db, {
           characterId,
           characterName,
           field,
-          value: entry.value,
+          value: resolvedValue,
           origin: {
             kind: 'derived',
             source,
             quote: entry.evidence,
             fieldRevision: actual.revision + 1,
             projectionGeneration: notesRow.projectionGeneration,
+            ...(hasDelta ? { keyItemsDelta } : {}),
           },
         })
         provenance[field] = {
@@ -362,7 +493,7 @@ export function applyFinalizedProposalCharacterStates(
           characterId,
           characterName,
           field,
-          value: entry.value,
+          value: resolvedValue,
           origin: { kind: 'adopted', operationId, source, quote: entry.evidence, preserveChapter: true },
         })
         provenance[field] = {
@@ -373,9 +504,18 @@ export function applyFinalizedProposalCharacterStates(
       }
       applied++
       changed = true
+      if (field === 'keyItems') keyItemsTouched = true
     }
 
     if (changed) updateCharacterStateMeta(db, characterId, provenance, source.chapterNumber)
+    if (keyItemsTouched) {
+      replayKeyItemsAfterChapter(db, {
+        characterId,
+        characterName,
+        afterChapter: source.chapterNumber,
+        tokenPrefix: `proposal:${operationId}`,
+      })
+    }
   }
 
   if (candidates.length) {

@@ -2,13 +2,14 @@ import { createHash } from 'node:crypto'
 import { resolveStateEffectiveChapter } from '../../src/shared/character-continuity'
 import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
-import { CHARACTER_ROSTER_SCHEMA_VERSION, CHARACTER_STATE_TEXT_FIELDS,
+import { CHARACTER_ROSTER_SCHEMA_VERSION, CHARACTER_STATE_TEXT_FIELDS, DEFAULT_CHARACTER_CONTEXT_INCLUSION,
   type CharacterRosterCommitRequest, type CharacterRosterCommitReceipt, type CharacterRosterEntry,
   type CharacterRosterCharacterState, type CharacterStateFieldProvenance } from '../../src/shared/character-roster'
 import { CharacterRosterRepository, commitCharacterIdentities, normalizeAuthorRosterEntry,
   refreshCharacterIdentityProjection, type CharacterIdentityCommitRequest } from '../repositories/character-roster-repository'
 import { hasCharacterIdentitySchema } from '../repositories/character-repository'
 import { deleteCharacterRelationship, readStateChapterRange, writeCharacterStateField } from '../repositories/character-continuity-repository'
+import { replayKeyItemsAfterChapter } from '../repositories/character-key-items-replay'
 
 const fields = ['name', 'role', 'gender', 'age', 'appearance', 'personality', 'background', 'abilities', 'motivation', 'arc', 'notes'] as const
 const draftId = /^draft:[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/iu
@@ -91,9 +92,29 @@ export function commitAuthorCharacterRoster(db: Database.Database, candidate: Ch
     }
     for (const entry of request.entries) {
       const before = original.get(entry.characterId)
-      const changed = Object.fromEntries(fields.filter(field => !before || before[field] !== entry[field]).map(field => [field, entry[field]]))
-      if (!before) identity.creations.push({ selectionKey: entry.characterId, fields: { ...changed, name: entry.name } })
-      else if (Object.keys(changed).length) identity.changes.push({ characterId: entry.characterId, fields: changed })
+      const changed: Record<string, string> = Object.fromEntries(fields.filter(field => !before || before[field] !== entry[field]).map(field => [field, entry[field]]))
+      const beforeInclusion = before?.contextInclusion ?? DEFAULT_CHARACTER_CONTEXT_INCLUSION
+      const nextInclusion = entry.contextInclusion ?? DEFAULT_CHARACTER_CONTEXT_INCLUSION
+      if (!before) {
+        if (nextInclusion !== DEFAULT_CHARACTER_CONTEXT_INCLUSION) changed.contextInclusion = nextInclusion
+        identity.creations.push({
+          selectionKey: entry.characterId,
+          fields: { ...changed, name: entry.name },
+          ...(entry.aliases?.length ? { aliases: entry.aliases } : {}),
+        })
+      } else {
+        if (beforeInclusion !== nextInclusion) changed.contextInclusion = nextInclusion
+        const beforeAliases = [...(before.aliases ?? [])].sort()
+        const nextAliases = [...(entry.aliases ?? [])].sort()
+        const aliasesChanged = !isDeepStrictEqual(beforeAliases, nextAliases)
+        if (Object.keys(changed).length || aliasesChanged) {
+          identity.changes.push({
+            characterId: entry.characterId,
+            fields: changed,
+            ...(aliasesChanged ? { aliases: entry.aliases ?? [], replaceAliases: true } : {}),
+          })
+        }
+      }
     }
     const existingRelations = db.prepare(`SELECT r.relationship_id,r.source_character_id,r.target_character_id,r.relation,a.name AS source_name,b.name AS target_name FROM character_relationships r
       JOIN characters a ON a.character_id=r.source_character_id JOIN characters b ON b.character_id=r.target_character_id WHERE a.retired=0 AND b.retired=0`).all() as {
@@ -130,8 +151,17 @@ export function commitAuthorCharacterRoster(db: Database.Database, candidate: Ch
           const provenance = JSON.parse(storedProvenance.get(id) as string | null || '{}') as Record<string, CharacterStateFieldProvenance & { revision?: number }>
           for (const field of changed) {
             const saveChapter = Math.max(state.updatedAtChapter, lastFinalizedChapter)
-            provenance[field] = { kind: 'author', chapterNumber: saveChapter, revision: (provenance[field]?.revision ?? 0) + 1 }
+            const nextFieldRevision = (provenance[field]?.revision ?? 0) + 1
+            provenance[field] = { kind: 'author', chapterNumber: saveChapter, revision: nextFieldRevision }
             writeCharacterStateField(db, { characterId: id, characterName: entry.name, field, value: state[field], origin: { kind: 'author', operationId: approvalId, effectiveChapter, saveChapter } })
+            if (field === 'keyItems') {
+              replayKeyItemsAfterChapter(db, {
+                characterId: id,
+                characterName: entry.name,
+                afterChapter: effectiveChapter,
+                tokenPrefix: `${approvalId}:${nextFieldRevision}`,
+              })
+            }
           }
           db.prepare('UPDATE characters SET cs_updated_at_chapter=?,cs_provenance=? WHERE character_id=?').run(state.updatedAtChapter, JSON.stringify(provenance), id)
         }
@@ -145,6 +175,8 @@ export function commitAuthorCharacterRoster(db: Database.Database, candidate: Ch
       const observed = snapshot.entries.find(item => item.characterId === (created.get(entry.characterId) ?? entry.characterId))
       const expectedRelations = entry.relationships.map(relation => ({ ...relation, targetCharacterId: created.get(relation.targetCharacterId!) ?? relation.targetCharacterId }))
       if (!observed || fields.some(field => observed[field] !== entry[field])
+        || (observed.contextInclusion ?? DEFAULT_CHARACTER_CONTEXT_INCLUSION) !== (entry.contextInclusion ?? DEFAULT_CHARACTER_CONTEXT_INCLUSION)
+        || !isDeepStrictEqual([...(observed.aliases ?? [])].sort(), [...(entry.aliases ?? [])].sort())
         || !isDeepStrictEqual(new Set(observed.relationships.map(relation => relationKey(observed.characterId!, relation.targetCharacterId!, relation.relation))),
           new Set(expectedRelations.map(relation => relationKey(observed.characterId!, relation.targetCharacterId!, relation.relation))))) throw new Error('CHARACTER_AUTHOR_READBACK_FAILED')
       const expectedState: CharacterRosterCharacterState | undefined = entry.currentState ?? original.get(entry.characterId)?.currentState

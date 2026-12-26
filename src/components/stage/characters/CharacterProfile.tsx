@@ -1,6 +1,11 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
-import { Ellipsis, Save, UserRound } from 'lucide-react'
+import { Ellipsis, Plus, Save, UserRound, X } from 'lucide-react'
 import { CHARACTER_ROLES, getCharacterRoleLabels } from '../../../shared/character-role'
+import {
+  characterRosterIdentityKey,
+  normalizeCharacterContextInclusion,
+  type CharacterContextInclusion,
+} from '../../../shared/character-roster'
 import { relationshipStorageFromEditor } from '../../../shared/relationship-presentation'
 import { useCharacterStore, type CharacterCard } from '../../../stores/character-store'
 import { useLocaleStore } from '../../../stores/locale-store'
@@ -19,7 +24,7 @@ import CharacterTimeline, { StateChapterNote } from './CharacterTimeline'
 import { survivingState, useCharacterTimeline } from './use-character-timeline'
 
 type ProfileView = 'edit' | 'state' | 'graph'
-type TextField = Exclude<keyof CharacterCard, 'name' | 'characterId' | 'role' | 'currentState'>
+type TextField = Exclude<keyof CharacterCard, 'name' | 'characterId' | 'role' | 'currentState' | 'aliases' | 'contextInclusion'>
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: (id: string) => ReactNode }) {
   const id = useId()
@@ -42,6 +47,11 @@ export default function CharacterProfile({ projectKey }: { projectKey: string })
   const [view, setView] = useState<ProfileView>('edit')
   const [confirming, setConfirming] = useState<'selected' | 'all' | null>(null)
   const [timelineOpen, setTimelineOpen] = useState(false)
+  const [aliasInputState, setAliasInputState] = useState<{ forId: string | null; value: string; error: string }>({
+    forId: null,
+    value: '',
+    error: '',
+  })
   const avatar = useCharacterAvatar(card?.characterId ?? null, dataReady && view === 'edit')
   const { timeline, reload: reloadTimeline } = useCharacterTimeline(card?.characterId, dataReady)
   const roleText = (role: unknown) => {
@@ -55,6 +65,46 @@ export default function CharacterProfile({ projectKey }: { projectKey: string })
   useEffect(() => {
     if (!chapterNoteShown) setStateEffectiveChapter(undefined)
   }, [chapterNoteShown, setStateEffectiveChapter])
+  const aliasDraft = aliasInputState.forId === selectedId ? aliasInputState.value : ''
+  const aliasError = aliasInputState.forId === selectedId ? aliasInputState.error : ''
+  const setAliasInput = (value: string, error = '') => setAliasInputState({ forId: selectedId, value, error })
+
+  const activeAliases = card?.aliases ?? []
+  const contextInclusion: CharacterContextInclusion = normalizeCharacterContextInclusion(card?.contextInclusion)
+  const inclusionOptions: Array<{ value: CharacterContextInclusion; label: string; disabled: boolean }> = [
+    { value: 'on_mention', label: text('按出场自动带入', 'Auto on mention', '登場時に自動'), disabled: identityBusy },
+    { value: 'always', label: text('每章常驻', 'Always include', '毎章常駐'), disabled: identityBusy },
+    { value: 'never', label: text('不带入上下文', 'Never include', 'コンテキストに含めない'), disabled: identityBusy },
+  ]
+  const inclusionHint = contextInclusion === 'always'
+    ? text('无论是否点名，每章写稿都会带入', 'Included in every chapter automatically', '言及の有無にかかわらず毎章帯同')
+    : contextInclusion === 'never'
+      ? text('即使蓝图点名也不会带入写稿与审稿上下文', 'Excluded from draft and review context, even if listed in the blueprint', '設計図に記載されても執筆・推敲の文脈に含めません')
+      : text('蓝图点名或提及主名/别名时带入', 'Included when listed or mentioned', '設計図や本文で言及された時に帯同')
+
+  const handleAddAlias = () => {
+    if (!card || !selectedId) return
+    const trimmed = aliasDraft.trim()
+    if (!trimmed) return
+    if (characterRosterIdentityKey(trimmed) === characterRosterIdentityKey(card.name)) {
+      setAliasInput(aliasDraft, text('别名不能与主名相同', 'Alias cannot match primary name', '別名は本名と同じにできません'))
+      return
+    }
+    const lower = trimmed.toLocaleLowerCase('en-US')
+    if (activeAliases.some(existing => existing.trim().toLocaleLowerCase('en-US') === lower)) {
+      setAliasInput(aliasDraft, text('该别名已存在', 'Alias already exists', 'この別名は登録済みです'))
+      return
+    }
+    profile.updateCurrentField(selectedId, 'aliases', [...activeAliases, trimmed])
+    setAliasInput('', '')
+  }
+
+  const handleRemoveAlias = (target: string) => {
+    if (!card || !selectedId) return
+    const next = activeAliases.filter(existing => existing !== target)
+    profile.updateCurrentField(selectedId, 'aliases', next.length > 0 ? next : undefined)
+    setAliasInput(aliasDraft, '')
+  }
 
   const confirmDelete = async () => {
     const scope = confirming
@@ -208,6 +258,77 @@ export default function CharacterProfile({ projectKey }: { projectKey: string })
                     onChange={event => profile.updateCurrentField(selectedId!, 'role', event.target.value as CharacterCard['role'])}>
                     {CHARACTER_ROLES.map(role => <option key={role} value={role}>{roleText(role)}</option>)}
                   </select>
+                )}
+              </Field>
+            </div>
+            <div className="cast-context-row">
+              <Field
+                label={text('别名', 'Aliases', '別名')}
+                hint={text('用于搜索与按出场自动带入', 'Used for search and auto-inclusion', '検索と自動読み込みに使用')}
+              >
+                {id => (
+                  <div className="cast-aliases-editor">
+                    {activeAliases.length > 0 && (
+                      <ul className="cast-alias-chips" aria-label={text('已添加别名', 'Added aliases', '登録済みの別名')}>
+                        {activeAliases.map(alias => (
+                          <li key={alias} className="cast-alias-chip">
+                            <span>{alias}</span>
+                            <button
+                              type="button"
+                              className="cast-alias-remove pi-focusable"
+                              disabled={identityBusy}
+                              aria-label={text(`移除别名「${alias}」`, `Remove alias "${alias}"`, `別名「${alias}」を削除`)}
+                              onClick={() => handleRemoveAlias(alias)}
+                            >
+                              <X size={12} aria-hidden />
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <div className="cast-alias-add">
+                      <input
+                        id={id}
+                        className="pi-input cast-input"
+                        value={aliasDraft}
+                        disabled={identityBusy}
+                        placeholder={text('输入别名后按回车添加', 'Type alias and press Enter', '別名を入力して Enter で追加')}
+                        onChange={event => {
+                          setAliasInput(event.target.value, '')
+                        }}
+                        onKeyDown={event => {
+                          if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                            event.preventDefault()
+                            handleAddAlias()
+                          }
+                        }}
+                      />
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={identityBusy || !aliasDraft.trim()}
+                        onClick={handleAddAlias}
+                      >
+                        <Plus size={14} aria-hidden />{text('添加', 'Add', '追加')}
+                      </Button>
+                    </div>
+                    {aliasError && <p className="cast-alias-error" role="alert">{aliasError}</p>}
+                  </div>
+                )}
+              </Field>
+              <Field
+                label={text('出场带入策略', 'Draft context inclusion', '執筆時の読み込み方針')}
+                hint={inclusionHint}
+              >
+                {() => (
+                  <div className="cast-inclusion-control">
+                    <SegmentedControl
+                      label={text('出场带入策略', 'Draft context inclusion', '執筆時の読み込み方針')}
+                      options={inclusionOptions}
+                      value={contextInclusion}
+                      onChange={value => profile.updateCurrentField(selectedId!, 'contextInclusion', value)}
+                    />
+                  </div>
                 )}
               </Field>
             </div>

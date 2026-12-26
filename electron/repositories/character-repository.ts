@@ -7,10 +7,13 @@ import {
     normalizeCharacterRole,
     type CharacterRole,
 } from '../../src/shared/character-role'
-import type {
-    CharacterRosterCharacterState,
-    CharacterStateFieldProvenance,
-    CharacterStateTextField,
+import {
+    normalizeCharacterAliases,
+    storedCharacterContextInclusion,
+    type CharacterContextInclusion,
+    type CharacterRosterCharacterState,
+    type CharacterStateFieldProvenance,
+    type CharacterStateTextField,
 } from '../../src/shared/character-roster'
 
 export type CharacterStateData = CharacterRosterCharacterState
@@ -30,6 +33,8 @@ function parseProvenance(value: unknown): Partial<Record<CharacterStateTextField
 export interface CharacterData {
     characterId?: string
     name: string
+    aliases?: string[]
+    contextInclusion?: CharacterContextInclusion
     role: CharacterRole
     gender: string
     age: string
@@ -50,10 +55,35 @@ export interface CharacterRenameData {
     newName: string
 }
 
-function rowToData(row: Record<string, unknown>): CharacterData {
+function readActiveAliasMap(db: Database.Database, characterId?: string): Map<string, string[]> {
+    const aliasesByCharacter = new Map<string, string[]>()
+    if (!hasCharacterIdentitySchema(db)) return aliasesByCharacter
+    const rows = (characterId
+        ? db.prepare(`SELECT a.character_id,a.name FROM character_aliases a
+            JOIN characters c ON c.character_id=a.character_id
+            WHERE a.character_id=? AND c.retired=0 AND a.valid_through IS NULL
+            ORDER BY a.name`).all(characterId)
+        : db.prepare(`SELECT a.character_id,a.name FROM character_aliases a
+            JOIN characters c ON c.character_id=a.character_id
+            WHERE c.retired=0 AND a.valid_through IS NULL
+            ORDER BY a.name`).all()) as Array<{ character_id: string; name: string }>
+    for (const row of rows) {
+        const list = aliasesByCharacter.get(row.character_id) ?? []
+        list.push(row.name)
+        aliasesByCharacter.set(row.character_id, list)
+    }
+    return aliasesByCharacter
+}
+
+function rowToData(row: Record<string, unknown>, activeAliases?: readonly string[]): CharacterData {
+    const contextInclusion = storedCharacterContextInclusion(row.context_inclusion)
+    const name = row.name as string
+    const aliases = activeAliases ? normalizeCharacterAliases(activeAliases, name) : undefined
     const data: CharacterData = {
         ...(typeof row.character_id === 'string' ? { characterId: row.character_id } : {}),
-        name: row.name as string,
+        name,
+        ...(aliases ? { aliases } : {}),
+        ...(contextInclusion ? { contextInclusion } : {}),
         role: normalizeCharacterRole(row.role),
         gender: (row.gender as string) || '',
         age: (row.age as string) || '',
@@ -90,7 +120,9 @@ export class CharacterRepository {
         const db = getProjectDb()
         if (!db) return null
         const row = db.prepare('SELECT * FROM characters WHERE character_id=? AND retired=0').get(characterId) as Record<string, unknown> | undefined
-        return row ? rowToData(row) : null
+        if (!row) return null
+        const aliases = readActiveAliasMap(db, characterId).get(characterId)
+        return rowToData(row, aliases)
     }
 
     static getAll(capturedDatabase?: import('better-sqlite3').Database): CharacterData[] {
@@ -109,8 +141,9 @@ export class CharacterRepository {
           ELSE 9
         END ASC
     `).all() as Record<string, unknown>[]
+        const aliasMap = readActiveAliasMap(db)
 
-        return rows.map(rowToData)
+        return rows.map(row => rowToData(row, typeof row.character_id === 'string' ? aliasMap.get(row.character_id) : undefined))
     }
 
     static getByName(name: string, sourceKey?: string): CharacterData | null {
@@ -120,7 +153,10 @@ export class CharacterRepository {
         if (hasCharacterIdentitySchema(db)) {
             if (!sourceKey) return null
             const rows = db.prepare('SELECT c.* FROM characters c JOIN character_aliases a ON a.character_id=c.character_id WHERE a.name=? AND a.source_key=? AND a.valid_through IS NULL AND c.retired=0').all(name, sourceKey) as Record<string, unknown>[]
-            return rows.length === 1 ? rowToData(rows[0]) : null
+            if (rows.length !== 1) return null
+            const row = rows[0]
+            const aliases = typeof row.character_id === 'string' ? readActiveAliasMap(db, row.character_id).get(row.character_id) : undefined
+            return rowToData(row, aliases)
         }
         const row = db.prepare(
             'SELECT * FROM characters WHERE name = ?'

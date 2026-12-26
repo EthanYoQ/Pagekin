@@ -9,6 +9,9 @@ import { DEFAULT_MATERIAL_ADMISSION } from '../../../shared/generation-owner-con
 import { DRAFT_SHORT_OUTLINE_PURPOSE, DRAFT_SHORT_OUTLINE_UNITS, draftShortOutlinePrompt, draftShortOutlineBlock, draftShortOutlineTask } from '../../../shared/draft-short-outline'
 import { isWorkflowCancellation, WorkflowCancelledError } from '../workflow-cancellation'
 export { sanitizeDraftText } from '../../../shared/draft-visible-text'
+import { blueprintCastMentionTexts } from '../../../shared/character-context-selection'
+import { synopsisForDraftChapter } from '../../../shared/synopsis-chapter-range'
+export { synopsisForDraftChapter } from '../../../shared/synopsis-chapter-range'
 import { createWorkflowMainGenerationRuntime } from '../workflow-main-generation'
 import type { MainGenerationRunHandle } from '../../generation/generation-runtime'
 import { formatResourceUri } from '../../../shared/project-paths'
@@ -67,6 +70,7 @@ import {
   assembleChapterMaterials,
   authorKnowledgeText,
   ChapterMaterialCapacityError,
+  previousChapterEnding,
   type ChapterMaterialAssembly,
   type ChapterMaterialReference,
   type FinalizedMaterialSource,
@@ -87,68 +91,6 @@ const CROSS_CHAPTER_REUSE_CJK_NGRAM_CHARS = 8
 const CROSS_CHAPTER_REUSE_ENGLISH_NGRAM_CHARS = 20
 const CROSS_CHAPTER_REUSE_LONG_RUN_CHARS = 80
 const STREAM_PREVIEW_INTERVAL_MS = 250
-
-type ChapterHeading = Readonly<{
-  lineIndex: number
-  from: number
-  to: number
-  markdownLevel: number
-}>
-
-function parseChapterHeading(line: string, lineIndex: number): ChapterHeading | null {
-  const match = /^\s*(?:(#{1,6})[\t ]+)?(?:第\s*([1-9]\d*)(?:\s*[–—-]\s*([1-9]\d*))?\s*章|Chapters?[\t ]+([1-9]\d*)(?:[\t ]*[–—-][\t ]*([1-9]\d*))?)(?=[\t ]*(?:[:：.．—-]|$))/iu.exec(line)
-  if (!match) return null
-  if (!match[1] && !/^[\t ]*[:：]\s*\S/u.test(line.slice(match[0].length))) return null
-  const from = Number(match[2] ?? match[4])
-  const to = Number(match[3] ?? match[5] ?? from)
-  return {
-    lineIndex,
-    from,
-    to,
-    markdownLevel: match[1]?.length ?? 0,
-  }
-}
-
-export function synopsisForDraftChapter(synopsis: string, chapterNumber: number): string {
-  if (/^\s*(?:`{3,}|~{3,})/mu.test(synopsis)) return synopsis.trim()
-  const lines = synopsis.trim().split(/\r?\n/u)
-  const headings = lines
-    .map((line, lineIndex) => parseChapterHeading(line, lineIndex))
-    .filter((heading): heading is ChapterHeading => heading !== null)
-  if (headings.length < 2) return synopsis.trim()
-
-  const firstLevel = headings[0]!.markdownLevel
-  const hasConsistentHeadingStyle = headings.every(heading => heading.markdownLevel === firstLevel)
-  const hasStrictChapterOrder = headings.every((heading, index) => (
-    heading.from <= heading.to
-    && (index === 0 || heading.from > headings[index - 1]!.to)
-  ))
-  const currentHeadings = headings.filter(heading => heading.from <= chapterNumber && chapterNumber <= heading.to)
-  if (!hasConsistentHeadingStyle || !hasStrictChapterOrder || currentHeadings.length !== 1) {
-    return synopsis.trim()
-  }
-
-  const headingsByLine = new Map(headings.map(heading => [heading.lineIndex, heading]))
-  let activeRange: Pick<ChapterHeading, 'from' | 'to'> | null = null
-  const projected: string[] = []
-  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
-    const line = lines[lineIndex]!
-    const chapterHeading = headingsByLine.get(lineIndex)
-    if (chapterHeading) {
-      activeRange = chapterHeading
-    } else {
-      const markdownHeading = /^\s*(#{1,6})\s+/u.exec(line)
-      if (markdownHeading && (firstLevel === 0 || markdownHeading[1]!.length <= firstLevel)) {
-        activeRange = null
-      }
-    }
-    if (
-      activeRange === null
-      || (activeRange.from <= chapterNumber && chapterNumber <= activeRange.to)
-    ) projected.push(line)
-  }
-  return projected.join('\n').trim()
-}
 
 function exactParagraphs(values: readonly string[]): ReadonlySet<string> {
   return new Set(values.flatMap(value => (
@@ -644,6 +586,34 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       ))
     }
     if (defaultMain) context.generationModelId = workflowGenerationModelId(context) || routeModelId('chapter-draft') || undefined
+    let previousEndingForCast = ''
+    if (this.chapterInfo.chapterNumber > 1) {
+      const previousCandidate = this.selectedCandidateDrafts.find(
+        item => item.chapterNumber === this.chapterInfo.chapterNumber - 1 && item.content.trim(),
+      )
+      if (previousCandidate) {
+        previousEndingForCast = previousChapterEnding(previousCandidate.content)
+      } else if (!this.resumeHandle || (earlyRecovery?.selectedFinalizedDraftIds?.length ?? 0) > 0) {
+        await ignoreFailure('previous finalized chapter ending unavailable for cast selection', async () => {
+          const meta = await ipc.invokeWithProjectSession(
+            projectSession,
+            'db:draft-get-finalized',
+            this.chapterInfo.chapterNumber - 1,
+            expectedProjectPath,
+          )
+          const sourceRead = meta
+            ? await ipc.invokeWithProjectSession(projectSession, 'db:continuity-read-source', meta.id, expectedProjectPath)
+            : null
+          const previousContent = sourceRead?.status === 'valid'
+            ? sourceRead.snapshot.content
+            : sourceRead?.status === 'legacy'
+              ? sourceRead.content
+              : ''
+          if (previousContent.trim()) previousEndingForCast = previousChapterEnding(previousContent)
+        })
+      }
+    }
+    const castMentionTexts = blueprintCastMentionTexts(this.chapterInfo, previousEndingForCast)
     const prepareFromCurrentRoster = async () => {
       const characterMaterial = await readCharacterProfiles(
         expectedProjectPath,
@@ -652,6 +622,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
         this.chapterInfo.chapterNumber,
         [...this.chapterInfo.characters, this.chapterInfo.povCharacter ?? ''],
         this.resumeHandle ? recordedCharacterTimeline(earlyRecovery?.authorInputs ?? []) : undefined,
+        castMentionTexts,
       )
       const authorInputs = [{ id: 'draft:chapter-info', text: JSON.stringify(writerChapterInfo) },
         { id: 'draft:author-config', text: JSON.stringify(novelConfig) },
@@ -702,6 +673,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       projectSession,
       this.chapterInfo.chapterNumber,
       authoredConfigFacts,
+      writingLanguage,
     )
     const projectPrompts = await this.readProjectPrompts(
       expectedProjectPath,
@@ -1782,12 +1754,22 @@ ${params.candidate.text}`,
     projectSession: ProjectSessionContext,
     chapterNumber: number,
     authoredConfigFacts: readonly string[],
+    writingLanguage: WritingLanguage,
   ): Promise<string> {
     const core = await ipc.invokeWithProjectSession(projectSession, 'db:project-core-get', projectPath)
     const duplicates = exactParagraphs(authoredConfigFacts)
     const parts: string[] = []
     if (core?.premise) parts.push(withoutExactParagraphDuplicates(core.premise, duplicates))
-    if (core?.worldbuilding) parts.push(withoutExactParagraphDuplicates(core.worldbuilding, duplicates))
+    if (core?.worldbuilding) {
+      const worldText = withoutExactParagraphDuplicates(core.worldbuilding, duplicates)
+      if (worldText) {
+        parts.push(promptLanguageText(
+          writingLanguage,
+          `【世界客观设定（世界存在不等于角色当前已持有或已知情，角色实际持有物与数值以角色状态卡唯一为准）】\n${worldText}`,
+          `[Objective world lore (world existence does not mean a character currently possesses or knows it; actual character inventory and stats come solely from their character state card)]\n${worldText}`,
+        ))
+      }
+    }
     if (core?.synopsis) {
       parts.push(withoutExactParagraphDuplicates(
         synopsisForDraftChapter(core.synopsis, chapterNumber),

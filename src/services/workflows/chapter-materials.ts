@@ -14,6 +14,8 @@ import {
 import { authorKnowledgeUnits } from '../../shared/knowledge-budget'
 import type { ReviewMaterialIdentity } from '../../shared/review-revision-generation'
 import { promptLanguageText } from '../prompt-language'
+import { previousChapterEnding } from '../../shared/character-context-selection'
+export { previousChapterEnding } from '../../shared/character-context-selection'
 import {
   selectChapterSources,
   type MaterialCandidate,
@@ -193,7 +195,6 @@ function compareCodeUnit(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0
 }
 
-const PREVIOUS_ENDING_MAX_CHARS = 1_000
 const RENDER_RESERVE_UNITS_PER_SOURCE = 40
 
 function materialAllowance(admission: MaterialAdmission, candidates: readonly MaterialCandidate[],
@@ -315,17 +316,6 @@ export function adjacentEvidencePassages(
     passages: mergeWindows(windows).map(([start, end]) => sourceParagraphs.slice(start, end + 1).join('\n\n')),
     locatedEvidence,
   }
-}
-
-export function previousChapterEnding(content: string): string {
-  const trimmed = content.trim()
-  if (trimmed.length <= PREVIOUS_ENDING_MAX_CHARS) return trimmed
-
-  const tail = trimmed.slice(-PREVIOUS_ENDING_MAX_CHARS)
-  const firstBoundary = /(?:\r?\n\s*\r?\n|[。！？!?][”’"'）)\]】」』]*|\.[”’"')\]]*(?=\s|$))/u.exec(tail)
-  return firstBoundary
-    ? tail.slice(firstBoundary.index + firstBoundary[0].length).trim() || tail.trim()
-    : tail.trim()
 }
 
 function relevantPassages(content: string, terms: readonly string[]): string[] {

@@ -431,7 +431,10 @@ function authorSave(db: import('better-sqlite3').Database, operationId: string, 
 describe('作者给人物状态选了生效章，审修按被审章节取状态', () => {
   function reviewing(chapter: number) {
     const f = fixture()
-    for (let planned = 1; planned <= 12; planned++) f.db.prepare('INSERT INTO blueprints(chapter_number,title,key_events) VALUES(?,?,?)').run(planned, '合成章节', '')
+    for (let planned = 1; planned <= 12; planned++) {
+      f.db.prepare('INSERT INTO blueprints(chapter_number,title,key_events,characters) VALUES(?,?,?,?)')
+        .run(planned, '合成章节', '', JSON.stringify(['林岚']))
+    }
     f.db.exec("INSERT INTO characters(character_id,name,role) VALUES('lin','林岚','主角')")
     f.db.transaction(() => refreshCharacterIdentityProjection(f.db))()
     const at = (next: number) => { f.db.prepare('UPDATE drafts_all SET chapter_number=? WHERE id=1').run(next); f.request.expectedDraft.chapterNumber = next }
@@ -569,5 +572,141 @@ describe('审稿的死亡提醒读人物状态', () => {
     const f = cast('林岚已经死亡。')
     const { frozen } = captureReviewRevisionContext(f.db, f.request, PROJECT_ID)
     expect(captureReviewRevisionContext(f.db, f.request, PROJECT_ID, frozen).frozen).toEqual(frozen)
+  })
+})
+
+describe('审修上下文角色别名加载与蓝图空出场保护', () => {
+  it('蓝图点名次级别名或正文仅提及次级别名时，审修自动带入该角色作者状态', () => {
+    const f = fixture()
+    f.db.prepare('INSERT INTO characters(character_id,name,role,cs_updated_at_chapter,cs_location,cs_provenance) VALUES(?,?,?,1,?,?)')
+      .run('lin', '林岚', 'protagonist', '北塔', JSON.stringify({ location: { kind: 'author', chapterNumber: 1 } }))
+    f.db.prepare('INSERT INTO characters(character_id,name,role,cs_updated_at_chapter,cs_location,cs_provenance) VALUES(?,?,?,1,?,?)')
+      .run('su', '苏晚', 'supporting', '月桂港', JSON.stringify({ location: { kind: 'author', chapterNumber: 1 } }))
+    f.db.prepare('INSERT INTO character_aliases VALUES(?,?,?,?,NULL)').run('lin', '林岚', 'seed', 0)
+    f.db.prepare('INSERT INTO character_aliases VALUES(?,?,?,?,NULL)').run('lin', '海图测绘师', 'alias:seed', 1)
+    f.db.prepare('INSERT INTO character_aliases VALUES(?,?,?,?,NULL)').run('su', '苏晚', 'seed', 0)
+    f.db.prepare('INSERT INTO character_aliases VALUES(?,?,?,?,NULL)').run('su', '阿晚', 'alias:seed', 1)
+    insertContinuityBaseline(f.db)
+
+    const body = '海图测绘师推开木门，桌上留着阿晚的字条。'
+    f.db.prepare('UPDATE contents SET body=? WHERE id=1').run(body)
+    f.request.expectedDraft.contentHash = textHash(body)
+    f.db.prepare('INSERT INTO blueprints(chapter_number,title,characters,key_events) VALUES(2,?,?,?)')
+      .run('夜访', JSON.stringify(['海图测绘师']), '核对字条')
+
+    const captured = f.capture()
+    expect(captured.characterStates).toContain('北塔')
+    expect(captured.characterStates).toContain('月桂港')
+  })
+
+  it('存在本章蓝图且无点名、无提及匹配时保持空选集，不把全部 on_mention 角色灌入审修上下文', () => {
+    const f = fixture()
+    f.db.prepare('INSERT INTO characters(character_id,name,role,cs_updated_at_chapter,cs_location,cs_provenance) VALUES(?,?,?,1,?,?)')
+      .run('lin', '林岚', 'protagonist', '北塔', JSON.stringify({ location: { kind: 'author', chapterNumber: 1 } }))
+    insertContinuityBaseline(f.db)
+    f.db.prepare('INSERT INTO blueprints(chapter_number,title,characters,key_events) VALUES(2,?,?,?)')
+      .run('空镜', '[]', '海面起雾')
+
+    const captured = f.capture()
+    expect(captured.characterStates).toBe('（暂无）')
+  })
+
+  it('存在本章蓝图且角色未被点名或提及，但其备注含本章必现标记时仍保留该必现目标并排除 never 角色', () => {
+    const f = fixture()
+    f.db.prepare('INSERT INTO characters(character_id,name,role,context_inclusion,notes,cs_updated_at_chapter,cs_location,cs_provenance) VALUES(?,?,?,?,?,1,?,?)')
+      .run('lin', '林岚', 'protagonist', 'on_mention', '【第2章必现】林岚看见铜钥匙', '北塔', JSON.stringify({ location: { kind: 'author', chapterNumber: 1 } }))
+    f.db.prepare('INSERT INTO characters(character_id,name,role,context_inclusion,notes) VALUES(?,?,?,?,?)')
+      .run('future', '顾城', 'supporting', 'on_mention', '【第3章必现】顾城登船')
+    f.db.prepare('INSERT INTO characters(character_id,name,role,context_inclusion,notes) VALUES(?,?,?,?,?)')
+      .run('excluded', '路人', 'minor', 'never', '【第2章必现】路人甲出场')
+    insertContinuityBaseline(f.db)
+    f.db.prepare('INSERT INTO blueprints(chapter_number,title,characters,key_events) VALUES(2,?,?,?)')
+      .run('空镜', '[]', '海面起雾')
+
+    const captured = f.capture()
+    expect(captured.frozenGoals.items.map(item => item.text)).toEqual(['海面起雾', '林岚看见铜钥匙'])
+    expect(captured.characterStates).toContain('林岚')
+    expect(captured.characterStates).not.toContain('顾城')
+    expect(captured.characterStates).not.toContain('路人')
+  })
+
+  it('两名角色均含本章必现标记时，mustShow 编号按名册顺序保持稳定，不因草稿只提及后者或同时提及两者而互换', () => {
+    const f = fixture()
+    f.db.prepare('INSERT INTO characters(character_id,name,role,context_inclusion,notes) VALUES(?,?,?,?,?)')
+      .run('char-a', '沈清', 'protagonist', 'on_mention', '【第2章必现】钟声在港口敲响')
+    f.db.prepare('INSERT INTO characters(character_id,name,role,context_inclusion,notes) VALUES(?,?,?,?,?)')
+      .run('char-b', '顾城', 'supporting', 'on_mention', '【第2章必现】信鸽落在塔顶')
+    insertContinuityBaseline(f.db)
+    f.db.prepare('INSERT INTO blueprints(chapter_number,title,characters,key_events) VALUES(2,?,?,?)')
+      .run('暗潮', '[]', '海面起雾')
+
+    const draftMentionB = '顾城独自站在甲板上观望海雾。'
+    f.db.prepare('UPDATE contents SET body=? WHERE id=1').run(draftMentionB)
+    f.request.expectedDraft.contentHash = textHash(draftMentionB)
+    const goalsOnlyB = f.capture().frozenGoals.items.filter(item => item.id.includes(':mustShow:'))
+
+    const draftMentionAB = '沈清与顾城一同站在甲板上观望海雾。'
+    f.db.prepare('UPDATE contents SET body=? WHERE id=1').run(draftMentionAB)
+    f.request.expectedDraft.contentHash = textHash(draftMentionAB)
+    const goalsBothAB = f.capture().frozenGoals.items.filter(item => item.id.includes(':mustShow:'))
+
+    expect(goalsOnlyB.map(item => [item.id, item.text])).toEqual([
+      ['ch2:mustShow:1', '钟声在港口敲响'],
+      ['ch2:mustShow:2', '信鸽落在塔顶'],
+    ])
+    expect(goalsBothAB.map(item => [item.id, item.text])).toEqual(goalsOnlyB.map(item => [item.id, item.text]))
+  })
+
+  it('升级前按全量活跃角色冻结的 v2 审修上下文可原样重捕获，真实数据库改动仍导致上下文失配', () => {
+    const f = fixture()
+    f.db.prepare('INSERT INTO characters(character_id,name,role,context_inclusion,cs_updated_at_chapter,cs_location,cs_provenance) VALUES(?,?,?,?,1,?,?)')
+      .run('lin', '林岚', 'protagonist', 'on_mention', '北塔', JSON.stringify({ location: { kind: 'author', chapterNumber: 1 } }))
+    f.db.prepare('INSERT INTO characters(character_id,name,role,context_inclusion,cs_updated_at_chapter,cs_location,cs_provenance) VALUES(?,?,?,?,1,?,?)')
+      .run('gu', '顾城', 'supporting', 'on_mention', '南港', JSON.stringify({ location: { kind: 'author', chapterNumber: 1 } }))
+    insertContinuityBaseline(f.db)
+    f.db.prepare('INSERT INTO blueprints(chapter_number,title,characters,key_events) VALUES(2,?,?,?)')
+      .run('会面', JSON.stringify(['林岚']), '林岚登上北塔')
+
+    const current = captureReviewRevisionContext(f.db, f.request, PROJECT_ID)
+    expect(current.materials.characterStates).toContain('林岚')
+    expect(current.materials.characterStates).not.toContain('顾城')
+
+    const legacyStateLine = '顾城（supporting）作者状态（按标注章节理解，非永久约束）: {"location":"南港 @ch1"}'
+    const legacyMaterials = {
+      ...current.materials,
+      characterStates: `${current.materials.characterStates}\n${legacyStateLine}`,
+    }
+    const legacyFrozen = reviewRevisionContextV2(legacyMaterials, textHash(JSON.stringify(legacyMaterials)))
+
+    const recaptured = captureReviewRevisionContext(f.db, f.request, PROJECT_ID, legacyFrozen)
+    expect(recaptured.frozen).toEqual(legacyFrozen)
+    expect(recaptured.materials.characterStates).toBe(legacyMaterials.characterStates)
+
+    f.db.prepare(`INSERT INTO character_continuity_events(event_id,subject_id,subject_name,aspect,value,effective_chapter,provenance_json,evidence_json)
+      VALUES('author:mut-gu','gu','顾城','location','东码头',1,?,?)`)
+      .run(JSON.stringify({ kind: 'author', operationId: 'mut-gu' }), JSON.stringify({ seq: 99 }))
+    const afterMutation = captureReviewRevisionContext(f.db, f.request, PROJECT_ID, legacyFrozen)
+    expect(afterMutation.frozen).not.toEqual(legacyFrozen)
+  })
+
+  it('已选中角色被改为 contextInclusion never 后重捕获不会回退命中旧 v2 上下文并排除该角色状态', () => {
+    const f = fixture()
+    f.db.prepare('INSERT INTO characters(character_id,name,role,context_inclusion,cs_updated_at_chapter,cs_location,cs_provenance) VALUES(?,?,?,?,1,?,?)')
+      .run('lin', '林岚', 'protagonist', 'on_mention', '北塔', JSON.stringify({ location: { kind: 'author', chapterNumber: 1 } }))
+    f.db.prepare('INSERT INTO characters(character_id,name,role,context_inclusion,cs_updated_at_chapter,cs_location,cs_provenance) VALUES(?,?,?,?,1,?,?)')
+      .run('gu', '顾城', 'supporting', 'on_mention', '南港', JSON.stringify({ location: { kind: 'author', chapterNumber: 1 } }))
+    insertContinuityBaseline(f.db)
+    f.db.prepare('INSERT INTO blueprints(chapter_number,title,characters,key_events) VALUES(2,?,?,?)')
+      .run('会面', JSON.stringify(['林岚', '顾城']), '林岚与顾城登上北塔')
+
+    const initial = captureReviewRevisionContext(f.db, f.request, PROJECT_ID)
+    expect(initial.materials.characterStates).toContain('林岚')
+    expect(initial.materials.characterStates).toContain('顾城')
+
+    f.db.prepare("UPDATE characters SET context_inclusion='never' WHERE character_id='gu'").run()
+    const recaptured = captureReviewRevisionContext(f.db, f.request, PROJECT_ID, initial.frozen)
+    expect(recaptured.frozen).not.toEqual(initial.frozen)
+    expect(recaptured.materials.characterStates).toContain('林岚')
+    expect(recaptured.materials.characterStates).not.toContain('顾城')
   })
 })

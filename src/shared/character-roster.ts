@@ -7,6 +7,26 @@ export const CHARACTER_ROSTER_ROLES = CHARACTER_ROLES
 
 export type CharacterRosterRole = CharacterRole
 
+export const CHARACTER_CONTEXT_INCLUSIONS = ['always', 'on_mention', 'never'] as const
+
+export type CharacterContextInclusion = typeof CHARACTER_CONTEXT_INCLUSIONS[number]
+
+export const DEFAULT_CHARACTER_CONTEXT_INCLUSION: CharacterContextInclusion = 'on_mention'
+
+export function isCharacterContextInclusion(value: unknown): value is CharacterContextInclusion {
+  return typeof value === 'string' && (CHARACTER_CONTEXT_INCLUSIONS as readonly string[]).includes(value)
+}
+
+export function normalizeCharacterContextInclusion(value: unknown): CharacterContextInclusion {
+  return isCharacterContextInclusion(value) ? value : DEFAULT_CHARACTER_CONTEXT_INCLUSION
+}
+
+export function storedCharacterContextInclusion(value: unknown): CharacterContextInclusion | undefined {
+  return isCharacterContextInclusion(value) && value !== DEFAULT_CHARACTER_CONTEXT_INCLUSION
+    ? value
+    : undefined
+}
+
 export function characterRosterIdentityKey(name: string): string {
   return name.trim().toLocaleLowerCase('en-US')
 }
@@ -77,6 +97,7 @@ export interface CharacterRosterEntry {
   characterId?: string
   name: string
   aliases?: string[]
+  contextInclusion?: CharacterContextInclusion
   role: CharacterRosterRole
   gender: string
   age: string
