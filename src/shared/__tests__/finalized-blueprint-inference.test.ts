@@ -80,6 +80,19 @@ describe('blueprint inference batching & finalized chapter domain rules', () => 
     }
   })
 
+  it('evaluates extraPromptBytesForBatch per chapter/batch so later overhead does not penalize earlier chapters', () => {
+    const chapters = [
+      { chapterNumber: 1, contentBytes: utf8ByteLength('雾港潮汐'.repeat(1500)) },
+      { chapterNumber: 50, contentBytes: utf8ByteLength('雾港潮汐'.repeat(1500)) },
+    ]
+    const plan = planBlueprintInferenceBatches(chapters, {
+      contextWindowTokens: 16_384,
+      extraPromptBytesForBatch: firstChapterNumber => (firstChapterNumber >= 50 ? 28_000 : 0),
+    })
+    expect(plan.oversizedChapters.map(item => item.chapterNumber)).toEqual([50])
+    expect(plan.batches.map(batch => batch.map(item => item.chapterNumber))).toEqual([[1], [50]])
+  })
+
   it('deduplicates multiple historical finalized drafts per chapter keeping only the latest (version, id)', () => {
     expect(latestFinalizedDraftPerChapter([])).toEqual([])
     const latest = latestFinalizedDraftPerChapter([

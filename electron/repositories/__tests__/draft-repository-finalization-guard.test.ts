@@ -243,6 +243,8 @@ describe('DraftRepository finalized immutability guard', () => {
 
     const executedSql: string[] = []
     let bodyReads = 0
+    let dependencyBodyAllCalls = 0
+    let dependencyBodyIterateCalls = 0
     const originalPrepare = db.prepare.bind(db)
     const prepareSpy = vi.spyOn(db, 'prepare').mockImplementation(((sql: string) => {
       executedSql.push(sql)
@@ -253,6 +255,17 @@ describe('DraftRepository finalized immutability guard', () => {
           bodyReads += 1
           return originalGet(...args)
         }) as typeof stmt.get
+      } else if (/\bcontents\.body\b/iu.test(sql)) {
+        const originalAll = stmt.all.bind(stmt)
+        stmt.all = ((...args: unknown[]) => {
+          dependencyBodyAllCalls += 1
+          return originalAll(...args)
+        }) as typeof stmt.all
+        const originalIterate = stmt.iterate.bind(stmt)
+        stmt.iterate = ((...args: unknown[]) => {
+          dependencyBodyIterateCalls += 1
+          return originalIterate(...args)
+        }) as typeof stmt.iterate
       }
       return stmt
     }) as typeof db.prepare)
@@ -264,6 +277,8 @@ describe('DraftRepository finalized immutability guard', () => {
       expect(executedSql[0]).not.toMatch(/contents\.body/iu)
       expect(executedSql.filter(sql => /WHERE\s+chapter_number\s*=\s*\?/iu.test(sql))).toHaveLength(0)
       expect(executedSql.filter(sql => /WHERE\s+chapter_number\s+IN\s*\(/iu.test(sql))).toHaveLength(1)
+      expect(dependencyBodyAllCalls).toBe(0)
+      expect(dependencyBodyIterateCalls).toBeGreaterThanOrEqual(1)
       expect(bodyReads).toBe(expected.length)
     } finally {
       prepareSpy.mockRestore()

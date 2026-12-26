@@ -1,4 +1,3 @@
-import type { ProjectCoreData } from '../../../electron/repositories/project-core-repository'
 import { authorError } from '../../i18n/app-errors'
 import { errorLocaleForRun, localize } from '../../i18n/core'
 import type { Locale } from '../../i18n/types'
@@ -21,12 +20,15 @@ import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-stor
 import { useProjectStore } from '../../stores/project-store'
 import { workflowResourceKey, type WorkflowContext, type WorkflowDefinition } from '../../stores/workflow-store'
 import { chapterTitlesAllRepeat } from '../chapter-retitle-rules'
-import { loadFinalizedChaptersWithoutBlueprint } from '../finalized-blueprint-inference'
+import {
+  buildProjectCoreSummary,
+  loadFinalizedChaptersWithoutBlueprint,
+} from '../finalized-blueprint-inference'
 import { ipc } from '../ipc-client'
 import { resolveOperationContextWindowTokens } from '../model-routing'
-import { promptLanguageText } from '../prompt-language'
 import { resolvePromptTemplate, type PromptTemplate } from '../prompt-templates'
 import { estimateBlueprintInferenceExtraPromptBytes } from './blueprint-inference-task'
+import type { ChapterBlueprint } from './directory-workflow'
 import {
   EMPTY_PROJECT_CORE_NOTE,
   InferFinalizedBlueprintsCommand,
@@ -68,60 +70,7 @@ async function resolveInferenceTemplateSafely(
   }
 }
 
-export function buildProjectCoreSummary(
-  core: Partial<ProjectCoreData> | null | undefined,
-  writingLanguage: WritingLanguage,
-): string | null {
-  if (!core) return null
-  const genre = core.genre?.trim() ?? ''
-  const premise = core.premise?.trim() ?? ''
-  const coreOutline = core.coreOutline?.trim() ?? ''
-  const worldbuilding = core.worldbuilding?.trim() ?? ''
-  const worldSetting = core.worldSetting?.trim() ?? ''
-  const charactersArch = core.charactersArch?.trim() ?? ''
-  const protagonistProfile = core.protagonistProfile?.trim() ?? ''
-  const synopsis = core.synopsis?.trim() ?? ''
-
-  if (
-    !premise
-    && !coreOutline
-    && !worldbuilding
-    && !worldSetting
-    && !charactersArch
-    && !protagonistProfile
-    && !synopsis
-  ) {
-    return null
-  }
-
-  const lines: string[] = []
-  if (genre) {
-    lines.push(promptLanguageText(writingLanguage, `类型: ${genre}`, `Genre: ${genre}`))
-  }
-  if (premise) {
-    lines.push(promptLanguageText(writingLanguage, `故事前提: ${premise}`, `Premise: ${premise}`))
-  }
-  if (coreOutline && coreOutline !== premise) {
-    lines.push(promptLanguageText(writingLanguage, `核心大纲: ${coreOutline}`, `Core outline: ${coreOutline}`))
-  }
-  if (worldbuilding) {
-    lines.push(promptLanguageText(writingLanguage, `世界观: ${worldbuilding}`, `Worldbuilding: ${worldbuilding}`))
-  }
-  if (worldSetting && worldSetting !== worldbuilding) {
-    lines.push(promptLanguageText(writingLanguage, `世界设定: ${worldSetting}`, `World setting: ${worldSetting}`))
-  }
-  if (charactersArch) {
-    lines.push(promptLanguageText(writingLanguage, `角色架构: ${charactersArch}`, `Characters: ${charactersArch}`))
-  }
-  if (protagonistProfile && protagonistProfile !== charactersArch) {
-    lines.push(promptLanguageText(writingLanguage, `主角设定: ${protagonistProfile}`, `Protagonist: ${protagonistProfile}`))
-  }
-  if (synopsis) {
-    lines.push(promptLanguageText(writingLanguage, `情节大纲: ${synopsis}`, `Plot outline: ${synopsis}`))
-  }
-
-  return lines.length > 0 ? lines.join('\n') : null
-}
+export { buildProjectCoreSummary }
 
 export function createFinalizedBlueprintInferenceWorkflow(
   expectedProjectPath: string,
@@ -204,15 +153,23 @@ export function createFinalizedBlueprintInferenceWorkflow(
           )
           const template = await resolveInferenceTemplateSafely(session, writingLanguage)
           const planningSkillContent = context.writingSkills?.planning?.content
-          const initialExtraPromptBytes = estimateBlueprintInferenceExtraPromptBytes({
-            configSummary: initialConfigSummary,
-            previous: [...initialSavedBlueprints].sort(
-              (left, right) => left.chapterNumber - right.chapterNumber,
+          const extraPromptBytesFor = (
+            configSummary: string,
+            sortedBlueprints: readonly ChapterBlueprint[],
+          ) => (firstChapterNumber: number) => estimateBlueprintInferenceExtraPromptBytes({
+            configSummary,
+            previous: sortedBlueprints.filter(
+              blueprint => blueprint.chapterNumber < firstChapterNumber,
             ),
             planningSkillContent,
             templateContent: template?.content,
+            taskGuidance: template?.taskGuidance,
             systemRole: template?.systemRole,
+            writingLanguage,
           })
+          const sortedInitialBlueprints = [...initialSavedBlueprints].sort(
+            (left, right) => left.chapterNumber - right.chapterNumber,
+          )
 
           const contextWindowTokens = resolveOperationContextWindowTokens(
             'infer-finalized-blueprints',
@@ -221,7 +178,7 @@ export function createFinalizedBlueprintInferenceWorkflow(
           const planned = planBlueprintInferenceBatches(initialMissing, {
             contextWindowTokens,
             maxBatchSize: FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE,
-            extraPromptBytes: initialExtraPromptBytes,
+            extraPromptBytesForBatch: extraPromptBytesFor(initialConfigSummary, sortedInitialBlueprints),
           })
           if (planned.oversizedChapters.length > 0) {
             throw authorError(context.interfaceLocale, {
@@ -255,11 +212,13 @@ export function createFinalizedBlueprintInferenceWorkflow(
               throw new WorkflowCancelledError(localize(frozenUiLocale, '工作流已取消', 'Workflow was cancelled.'))
             }
 
-            let savedBlueprints = await ipc.invokeWithProjectSession(
-              session,
-              'db:blueprint-get-all',
-              expectedProjectPath,
-            )
+            let savedBlueprints = batchIndex === 0
+              ? initialSavedBlueprints
+              : await ipc.invokeWithProjectSession(
+                  session,
+                  'db:blueprint-get-all',
+                  expectedProjectPath,
+                )
             const savedChapters = new Set(savedBlueprints.map(blueprint => blueprint.chapterNumber))
             const remainingInBatch = planned.batches[batchIndex]!.filter(
               target => !savedChapters.has(target.chapterNumber),
@@ -270,16 +229,12 @@ export function createFinalizedBlueprintInferenceWorkflow(
               continue
             }
 
-            const batchConfigSummary = await loadRequiredCoreSummary()
-            const subExtraPromptBytes = estimateBlueprintInferenceExtraPromptBytes({
-              configSummary: batchConfigSummary,
-              previous: savedBlueprints
-                .filter(blueprint => blueprint.chapterNumber < remainingInBatch[0]!.chapterNumber)
-                .sort((left, right) => left.chapterNumber - right.chapterNumber),
-              planningSkillContent,
-              templateContent: template?.content,
-              systemRole: template?.systemRole,
-            })
+            const batchConfigSummary = batchIndex === 0
+              ? initialConfigSummary
+              : await loadRequiredCoreSummary()
+            const sortedSavedBlueprints = [...savedBlueprints].sort(
+              (left, right) => left.chapterNumber - right.chapterNumber,
+            )
 
             const subPlan = planBlueprintInferenceBatches(remainingInBatch, {
               contextWindowTokens: resolveOperationContextWindowTokens(
@@ -287,7 +242,7 @@ export function createFinalizedBlueprintInferenceWorkflow(
                 context.generationModelId,
               ),
               maxBatchSize: FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE,
-              extraPromptBytes: subExtraPromptBytes,
+              extraPromptBytesForBatch: extraPromptBytesFor(batchConfigSummary, sortedSavedBlueprints),
             })
             if (subPlan.oversizedChapters.length > 0) {
               throw authorError(context.interfaceLocale, {

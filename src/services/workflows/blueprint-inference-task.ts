@@ -20,21 +20,37 @@ function priorBlueprintSummary(item: ChapterBlueprint): string {
   return item.keyEvents.trim() || item.purpose.trim() || (item.endState ?? '').trim()
 }
 
+function formatPriorBlueprints(
+  previous: readonly ChapterBlueprint[],
+  writingLanguage: WritingLanguage,
+): string {
+  return previous
+    .slice(-10)
+    .map(item => promptLanguageText(
+      writingLanguage,
+      `${promptChapterHeading(writingLanguage, item.chapterNumber, item.title)}：${priorBlueprintSummary(item)}`,
+      `${promptChapterHeading(writingLanguage, item.chapterNumber, item.title)} — ${priorBlueprintSummary(item)}`,
+    ))
+    .join('\n')
+}
+
 export function estimateBlueprintInferenceExtraPromptBytes(input: {
   configSummary?: string
   previous?: readonly ChapterBlueprint[]
   planningSkillContent?: string
   templateContent?: string
+  taskGuidance?: string
   systemRole?: string
+  writingLanguage?: WritingLanguage
 }): number {
+  const writingLanguage = input.writingLanguage ?? 'zh-CN'
   const configBytes = input.configSummary ? utf8ByteLength(input.configSummary) : 0
-  const priorText = (input.previous ?? [])
-    .slice(-10)
-    .map(item => `${promptChapterHeading('zh-CN', item.chapterNumber, item.title)}：${priorBlueprintSummary(item)}`)
-    .join('\n')
+  const priorText = formatPriorBlueprints(input.previous ?? [], writingLanguage)
   const previousBytes = priorText ? utf8ByteLength(priorText) : 0
   const skillBytes = input.planningSkillContent ? utf8ByteLength(input.planningSkillContent) : 0
-  const templateBytes = utf8ByteLength(`${input.templateContent ?? ''}${input.systemRole ?? ''}`)
+  const templateBytes = utf8ByteLength(
+    `${input.templateContent ?? ''}${input.taskGuidance ?? ''}${input.systemRole ?? ''}`,
+  )
   const extraTemplateBytes = Math.max(0, templateBytes - TEMPLATE_BASE_OVERHEAD_BYTES)
   return configBytes + previousBytes + skillBytes + extraTemplateBytes
 }
@@ -57,13 +73,8 @@ export function buildBlueprintInferenceTask<TChapter extends BlueprintInferenceC
     `【${input.chapterHeading(chapter)}】\n${chapter.content}`,
     `[${input.chapterHeading(chapter)}]\n${chapter.content}`,
   )).join('\n\n')
-  const prior = previous.slice(-10)
-    .map(item => promptLanguageText(
-      writingLanguage,
-      `${promptChapterHeading(writingLanguage, item.chapterNumber, item.title)}：${priorBlueprintSummary(item)}`,
-      `${promptChapterHeading(writingLanguage, item.chapterNumber, item.title)} — ${priorBlueprintSummary(item)}`,
-    ))
-    .join('\n') || promptLanguageText(writingLanguage, '（无）', '(none)')
+  const prior = formatPriorBlueprints(previous, writingLanguage)
+    || promptLanguageText(writingLanguage, '（无）', '(none)')
   const prompt = new ImportPromptBuilder(template, writingLanguage)
     .withChapterContent(source)
     .withChapterNumber(items[0]?.number ?? 1)

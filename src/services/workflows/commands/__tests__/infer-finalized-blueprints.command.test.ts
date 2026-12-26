@@ -13,6 +13,7 @@ import type {
   BlueprintRangeCommitReceipt,
   BlueprintData,
 } from '../../../../../electron/repositories/blueprint-repository'
+import * as promptTemplates from '../../../prompt-templates'
 import {
   InferFinalizedBlueprintsCommand as RuntimeInferFinalizedBlueprintsCommand,
   type FinalizedBlueprintBatchInput,
@@ -544,6 +545,62 @@ describe('InferFinalizedBlueprintsCommand', () => {
       }),
     ).rejects.toThrow(/第 2 章.*设置 → AI 模型/)
     expect(modelSpy).not.toHaveBeenCalled()
+
+    const createRuntimeSpy = vi.fn()
+    await expect(
+      new RuntimeInferFinalizedBlueprintsCommand(
+        { createRuntime: createRuntimeSpy },
+        undefined,
+        hugeConfigInput,
+      ).execute({
+        step: {},
+        context: contextWithSkill,
+        callbacks,
+      }),
+    ).rejects.toThrow(/第 2 章.*设置 → AI 模型/)
+    expect(createRuntimeSpy).not.toHaveBeenCalled()
+
+    requestedBatches.length = 0
+    const resolveTemplateSpy = vi.spyOn(promptTemplates, 'resolvePromptTemplate').mockResolvedValueOnce({
+      key: 'infer_single_chapter_blueprint',
+      name: 'infer',
+      description: 'infer',
+      writingLanguage: 'zh-CN',
+      content: '{{chapterContent}} {{novelConfigSummary}}',
+      taskGuidance: '必须逐条核验伏笔与时间线一致性。'.repeat(650),
+      variables: { chapterContent: 'chapterContent', novelConfigSummary: 'novelConfigSummary' },
+    })
+    useFakeModelStream.setState({
+      generateStream: async (messages, streamCallbacks) => {
+        const prompt = messages.map(m => m.content).join('\n')
+        const match = /本批必须且只能完整返回以下 chapterNumber：([\d、]+)。/u.exec(prompt)
+        const nums = (match?.[1] ?? '').split('、').filter(Boolean).map(Number)
+        requestedBatches.push(nums)
+        const reply = modelBlueprintPayload(nums)
+        streamCallbacks.onDone?.(reply, undefined, 'stop')
+        return reply
+      },
+    })
+    try {
+      await new InferFinalizedBlueprintsCommand({
+        ...defaultBatchInput(),
+        chapters: [2, 3, 4].map(number => ({
+          draftId: 200 + number,
+          number,
+          title: `第${number}章`,
+          content: shortBody,
+          wordCount: shortBody.length,
+          contentHash: String(number).repeat(64),
+        })),
+      }).execute({
+        step: {},
+        context: createContext(),
+        callbacks,
+      })
+    } finally {
+      resolveTemplateSpy.mockRestore()
+    }
+    expect(requestedBatches).toEqual([[2], [3], [4]])
   })
 
   it('rejects upfront when novelConfigSummary is empty instead of fabricating placeholder settings', async () => {

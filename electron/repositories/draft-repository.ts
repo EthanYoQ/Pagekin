@@ -137,7 +137,7 @@ function dependencyStates(
           JOIN contents ON contents.id = drafts.content_id
           LEFT JOIN finalization_outbox ON finalization_outbox.draft_id = drafts.id
           WHERE drafts.id IN (${placeholders})
-        `).all(...chunk) as Array<{
+        `).iterate(...chunk) as IterableIterator<{
             id: number
             chapter_number: number
             status: string
@@ -301,15 +301,17 @@ function rowToMeta(
     }
 }
 
-function openReopenChapterNumbers(
+function openReopenDrafts(
     db: BetterSqlite3.Database,
     candidateChapters: readonly number[],
-): Set<number> {
+): Map<number, { id: number; version: number }> {
     const chapters = [...new Set(candidateChapters)]
-    const openChapters = new Set<number>()
-    if (chapters.length === 0) return openChapters
+    const openByChapter = new Map<number, { id: number; version: number }>()
+    if (chapters.length === 0) return openByChapter
 
     const reopened: Array<{
+        id: number
+        version: number
         chapterNumber: number
         status: DraftStatus
         sourceDependencies: DraftSourceDependency[]
@@ -318,9 +320,16 @@ function openReopenChapterNumbers(
         const chunk = chapters.slice(offset, offset + 500)
         const placeholders = chunk.map(() => '?').join(', ')
         const rows = db.prepare(`
-          SELECT chapter_number, status, source_dependencies FROM drafts
+          SELECT id, version, chapter_number, status, source_dependencies FROM drafts
           WHERE chapter_number IN (${placeholders}) AND status IN (${WORKING_DRAFT_STATUS_SQL})
-        `).all(...chunk) as Array<{ chapter_number: number; status: DraftStatus; source_dependencies: string }>
+          ORDER BY version DESC, id DESC
+        `).all(...chunk) as Array<{
+            id: number
+            version: number
+            chapter_number: number
+            status: DraftStatus
+            source_dependencies: string
+        }>
         for (const row of rows) {
             const parsed = parseDependencies(row.source_dependencies)
             if (!parsed.valid) continue
@@ -328,6 +337,8 @@ function openReopenChapterNumbers(
                 continue
             }
             reopened.push({
+                id: row.id,
+                version: row.version,
                 chapterNumber: row.chapter_number,
                 status: row.status,
                 sourceDependencies: parsed.dependencies,
@@ -335,7 +346,7 @@ function openReopenChapterNumbers(
         }
     }
 
-    if (reopened.length === 0) return openChapters
+    if (reopened.length === 0) return openByChapter
 
     const states = dependencyStates(
         db,
@@ -343,37 +354,21 @@ function openReopenChapterNumbers(
     )
     const memo = new Map<number, boolean>()
     for (const candidate of reopened) {
-        if (openChapters.has(candidate.chapterNumber)) continue
+        if (openByChapter.has(candidate.chapterNumber)) continue
         if (isOpenReopenDraft({
             chapterNumber: candidate.chapterNumber,
             status: candidate.status,
             sourceDependencies: candidate.sourceDependencies,
             dependenciesStale: !dependenciesAreCurrent(candidate.sourceDependencies, states, memo),
         })) {
-            openChapters.add(candidate.chapterNumber)
+            openByChapter.set(candidate.chapterNumber, { id: candidate.id, version: candidate.version })
         }
     }
-    return openChapters
+    return openByChapter
 }
 
 function openReopenDraft(db: BetterSqlite3.Database, chapterNumber: number): { id: number; version: number } | null {
-    const rows = db.prepare(`
-      SELECT id, version, status, source_dependencies FROM drafts
-      WHERE chapter_number = ? AND status IN (${WORKING_DRAFT_STATUS_SQL})
-      ORDER BY version DESC, id DESC
-    `).all(chapterNumber) as Array<{ id: number; version: number; status: DraftStatus; source_dependencies: string }>
-    const reopened = rows
-        .map(row => ({ row, sourceDependencies: parseDependencies(row.source_dependencies).dependencies }))
-        .filter(({ sourceDependencies }) => reopenedFinal({ chapterNumber, sourceDependencies }) !== null)
-    const states = dependencyStates(db, reopened.flatMap(({ sourceDependencies }) => sourceDependencies.map(dependency => dependency.draftId)))
-    const memo = new Map<number, boolean>()
-    const open = reopened.find(({ row, sourceDependencies }) => isOpenReopenDraft({
-        chapterNumber,
-        status: row.status,
-        sourceDependencies,
-        dependenciesStale: !dependenciesAreCurrent(sourceDependencies, states, memo),
-    }))?.row
-    return open ? { id: open.id, version: open.version } : null
+    return openReopenDrafts(db, [chapterNumber]).get(chapterNumber) ?? null
 }
 
 function assertChapterAcceptsNewDraft(
@@ -566,7 +561,7 @@ export class DraftRepository {
             chapter_title: string | null
         }>
         if (metaRows.length === 0) return []
-        const openReopenChapters = openReopenChapterNumbers(
+        const openReopenChapters = openReopenDrafts(
             db,
             metaRows.map(row => row.chapter_number),
         )

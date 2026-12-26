@@ -781,4 +781,95 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
     )
     expect(observedBatches).toEqual([[1], [2], [3]])
   })
+
+  it('does not charge Chapter 1 for lengthy later blueprints (50-59) and avoids redundant first-batch reads', async () => {
+    useLLMStore.setState({
+      models: [
+        {
+          id: 'plan-16k',
+          name: 'Plan 16K',
+          provider: 'openai',
+          protocol: 'openai',
+          apiKey: 'k',
+          baseUrl: 'https://api.openai.com/v1',
+          modelName: 'plan-16k',
+          capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+          capabilitySources: { contextWindowTokens: 'manual' },
+          maxTokens: 4096,
+          temperature: 0.3,
+          purposes: ['generation'],
+        },
+      ],
+      defaultModelId: 'plan-16k',
+      stageModelIds: { planning: 'plan-16k' },
+    })
+
+    const laterBlueprints = Array.from({ length: 10 }, (_, index) => ({
+      ...savedBlueprint(50 + index),
+      keyEvents: `第${50 + index}章超长后序蓝图摘要。`.repeat(150),
+    }))
+    const chapter1Body = '第一章正文内容。'.repeat(600)
+    const chapter1Bytes = Buffer.byteLength(chapter1Body, 'utf8')
+    let coreReadCount = 0
+    let blueprintReadCount = 0
+
+    mockInvokeWithSession.mockImplementation(async (_session: unknown, channel: string) => {
+      if (channel === 'db:project-core-get') {
+        coreReadCount += 1
+        return { genre: '悬疑', premise: '雾港钟楼的秘密。' }
+      }
+      if (channel === 'db:finalized-chapters-without-blueprint') {
+        return [{
+          draftId: 101,
+          chapterNumber: 1,
+          title: '第一章',
+          wordCount: chapter1Body.length,
+          contentBytes: chapter1Bytes,
+          contentHash: '1'.repeat(64),
+        }]
+      }
+      if (channel === 'db:blueprint-get-all') {
+        blueprintReadCount += 1
+        return laterBlueprints
+      }
+      if (channel === 'db:draft-list-all') {
+        return [{ id: 101, chapterNumber: 1, chapterTitle: '第一章', version: 1, status: 'finalized' }]
+      }
+      if (channel === 'db:draft-get-full') {
+        return {
+          id: 101,
+          chapterNumber: 1,
+          chapterTitle: '第一章',
+          version: 1,
+          status: 'finalized',
+          content: chapter1Body,
+          wordCount: chapter1Body.length,
+        }
+      }
+      throw new Error(`unexpected channel ${channel}`)
+    })
+
+    const observed: Array<{ chapters: number[]; priorChapters: number[] }> = []
+    executeBatchMock.mockImplementation(async ({
+      batchInput,
+    }: {
+      batchInput?: import('../commands/infer-finalized-blueprints.command').FinalizedBlueprintBatchInput
+    }) => {
+      const chapters = (batchInput?.chapters ?? []).map(c => c.number)
+      const priorChapters = (batchInput?.existingBlueprints ?? []).map(b => b.chapterNumber)
+      observed.push({ chapters, priorChapters })
+      return { chapterNumbers: chapters, characterSyncInput: chapters.map(savedBlueprint) }
+    })
+
+    const definition = createFinalizedBlueprintInferenceWorkflow(PROJECT_PATH, PROJECT_SESSION, 'zh-CN')
+    await definition.steps[0]!.executor(
+      { id: 'step-later-bp', name: definition.steps[0]!.name, status: 'running', logs: [] },
+      createRunContext(),
+      callbacks,
+    )
+
+    expect(observed).toEqual([{ chapters: [1], priorChapters: [] }])
+    expect(coreReadCount).toBe(1)
+    expect(blueprintReadCount).toBe(1)
+  })
 })

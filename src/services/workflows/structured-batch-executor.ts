@@ -55,6 +55,41 @@ const TERMINAL_FAILURE_REASONS: Readonly<Record<TerminalProviderFailureCode, Str
   GENERATION_PROVIDER_AUTH_FAILED: 'authentication',
 }
 
+const SPLITTABLE_PROMPT_BUDGET_ERROR_CODES: ReadonlySet<string> = new Set([
+  'PROMPT_BUDGET_EXHAUSTED',
+  'PROMPT_BUDGET_EXCEEDED',
+  'GENERATION_CONTEXT_LENGTH_EXCEEDED',
+  'LLM_CONTEXT_LENGTH_EXCEEDED',
+  'GENERATION_PROMPT_TOO_LARGE',
+  'CONTEXT_LENGTH_EXCEEDED',
+  'MODEL_CONTEXT_LENGTH_EXCEEDED',
+])
+
+function isSplittablePromptBudgetError(error: unknown): boolean {
+  if (error instanceof PromptBudgetExceededError) return true
+  if (error instanceof TerminalProviderFailureError) {
+    return error.code === 'GENERATION_CONTEXT_LENGTH_EXCEEDED'
+  }
+  if (error instanceof GenerationAttemptError) {
+    return error.receipt.failureCode === 'GENERATION_CONTEXT_LENGTH_EXCEEDED'
+  }
+  if (error instanceof GenerationHarnessError) {
+    return error.code === 'PROMPT_BUDGET_EXHAUSTED'
+  }
+  const code = errorCodeOf(error)
+  return code !== undefined && SPLITTABLE_PROMPT_BUDGET_ERROR_CODES.has(code)
+}
+
+function resolveBudgetSplitPoint(error: unknown, itemCount: number): number | null {
+  if (itemCount <= 1) return null
+  if (isSplittablePromptBudgetError(error)) {
+    return Math.floor(itemCount / 2)
+  }
+  const match = error instanceof Error ? /TASK_BUDGET_SCOPE_SPLIT_REQUIRED:(\d+)(?:\b|$)/u.exec(error.message) : null
+  const selected = match ? Number(match[1]) : 0
+  return Number.isSafeInteger(selected) && selected > 0 && selected < itemCount ? selected : null
+}
+
 export interface StructuredBatchLimits {
   maxBatchItems: number
   maxCompactSingleFallbacks?: number
@@ -170,6 +205,28 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
         receipt.requestedTokens += attempt.budget.requestedOutputTokens
         dependencies.onAttempt?.(attempt)
       }
+      const splitBatch = async (
+        items: readonly TInput[],
+        splitAt: number,
+      ): Promise<void> => {
+        receipt.splitCount += 1
+        await executeBatch(items.slice(0, splitAt))
+        await executeBatch(items.slice(splitAt))
+      }
+      const trySplitOnBudgetError = async (
+        error: unknown,
+        items: readonly TInput[],
+        resetRepair: boolean,
+      ): Promise<boolean> => {
+        const splitAt = resolveBudgetSplitPoint(error, items.length)
+        if (splitAt === null) return false
+        if (error instanceof TerminalProviderFailureError || error instanceof GenerationAttemptError) {
+          recordAttempt(error.receipt)
+        }
+        if (resetRepair) repairUsed = false
+        await splitBatch(items, splitAt)
+        return true
+      }
 
       if (!Number.isInteger(input.limits.maxBatchItems) || input.limits.maxBatchItems < 1) {
         return {
@@ -250,21 +307,7 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
         try {
           outcome = await session.complete(task, { signal: input.signal })
         } catch (error) {
-          if (error instanceof PromptBudgetExceededError && items.length > 1) {
-            const mid = Math.ceil(items.length / 2)
-            receipt.splitCount += 1
-            await executeBatch(items.slice(0, mid))
-            await executeBatch(items.slice(mid))
-            return
-          }
-          const match = error instanceof Error ? /TASK_BUDGET_SCOPE_SPLIT_REQUIRED:(\d+)(?:\b|$)/u.exec(error.message) : null
-          const selected = match ? Number(match[1]) : 0
-          if (Number.isSafeInteger(selected) && selected > 0 && selected < items.length) {
-            receipt.splitCount += 1
-            await executeBatch(items.slice(0, selected))
-            await executeBatch(items.slice(selected))
-            return
-          }
+          if (await trySplitOnBudgetError(error, items, false)) return
           throw error
         }
         recordAttempt(outcome.receipt)
@@ -358,23 +401,7 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
                 { signal: input.signal },
               )
             } catch (error) {
-              if (error instanceof PromptBudgetExceededError && items.length > 1) {
-                repairUsed = false
-                const mid = Math.ceil(items.length / 2)
-                receipt.splitCount += 1
-                await executeBatch(items.slice(0, mid))
-                await executeBatch(items.slice(mid))
-                return
-              }
-              const split = error instanceof Error ? /TASK_BUDGET_SCOPE_SPLIT_REQUIRED:(\d+)(?:\b|$)/u.exec(error.message) : null
-              const selected = split ? Number(split[1]) : 0
-              if (Number.isSafeInteger(selected) && selected > 0 && selected < items.length) {
-                repairUsed = false
-                receipt.splitCount += 1
-                await executeBatch(items.slice(0, selected))
-                await executeBatch(items.slice(selected))
-                return
-              }
+              if (await trySplitOnBudgetError(error, items, true)) return
               throw error
             }
             recordAttempt(repaired.receipt)

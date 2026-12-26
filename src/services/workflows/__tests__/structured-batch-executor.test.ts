@@ -1,4 +1,4 @@
-import { fixtureGenerationOutcome } from '../../../../test/helpers/generation-outcome'
+import { fixtureArtifact, fixtureGenerationOutcome } from '../../../../test/helpers/generation-outcome'
 import { describe, expect, it, vi } from 'vitest'
 
 import {
@@ -8,8 +8,15 @@ import {
 } from '../structured-batch-executor'
 import { createGenerationHarness } from '../../generation/test-harness'
 import {
+  createMainOwnedGenerationRuntime,
+  type MainGenerationRunHandle,
+  type MainGenerationRunView,
+  type MainGenerationTransport,
+} from '../../generation/generation-runtime'
+import {
   GenerationAttemptError,
   PromptBudgetExceededError,
+  TerminalProviderFailureError,
   type GenerationOutcome,
   GenerationAttemptReceipt,
   type GenerationSession,
@@ -229,7 +236,7 @@ describe('StructuredBatchExecutor seam', () => {
     expect(promptBudgetError).not.toHaveProperty('receipt')
   })
 
-  it('splits multi-item batches on PromptBudgetExceededError using ceil(length/2) and rethrows when single item still exceeds budget', async () => {
+  it('splits multi-item batches on PromptBudgetExceededError using floor(length/2) and rethrows when single item still exceeds budget', async () => {
     const makeBudgetError = () => new PromptBudgetExceededError({
       totalUtf8Bytes: 24_000,
       limitUtf8Bytes: 16_384,
@@ -267,7 +274,7 @@ describe('StructuredBatchExecutor seam', () => {
       ],
       receipt: { calls: 3, splitCount: 2 },
     })
-    expect(seenBatches).toEqual([[1, 2, 3], [1, 2], [1], [2], [3]])
+    expect(seenBatches).toEqual([[1, 2, 3], [1], [2, 3], [2], [3]])
 
     const failingError = makeBudgetError()
     const failingSeen: number[][] = []
@@ -289,6 +296,221 @@ describe('StructuredBatchExecutor seam', () => {
       }),
     ).rejects.toBe(failingError)
     expect(failingSeen).toEqual([[1, 2], [1], [2]])
+  })
+
+  it('splits multi-item batches through createMainOwnedGenerationRuntime on GENERATION_CONTEXT_LENGTH_EXCEEDED and propagates single-item or auth failures', async () => {
+    const handle: MainGenerationRunHandle = {
+      projectId: 'proj-split',
+      epoch: 'epoch-split',
+      rootActionId: 'root-split',
+      runId: 'run-split',
+    }
+    const baseView: MainGenerationRunView = {
+      handle,
+      status: 'running',
+      nonReplayable: false,
+      artifacts: [],
+    }
+    const seenBatches: number[][] = []
+    let attempt = 0
+    const transport: MainGenerationTransport = {
+      read: vi.fn(async () => structuredClone(baseView)),
+      cancel: vi.fn(async () => ({ ...structuredClone(baseView), status: 'cancelled' as const })),
+      subscribe: vi.fn(() => () => {}),
+      execute: vi.fn(async ({ task }) => {
+        attempt += 1
+        const { items } = taskPayload(task)
+        seenBatches.push([...items])
+        if (items.length > 1) {
+          const failed = batchOutcome('', attempt, 200, attempt * 200, 'error')
+          return {
+            run: structuredClone(baseView),
+            outcome: {
+              ...failed,
+              receipt: {
+                ...failed.receipt,
+                visibleArtifact: fixtureArtifact(attempt, ''),
+                failureCode: 'GENERATION_CONTEXT_LENGTH_EXCEEDED',
+              },
+            } as GenerationOutcome,
+          }
+        }
+        const content = blueprintJson(items)
+        const ok = batchOutcome(content, attempt, 200, attempt * 200, 'stop')
+        return {
+          run: structuredClone(baseView),
+          outcome: {
+            ...ok,
+            receipt: {
+              ...ok.receipt,
+              visibleArtifact: fixtureArtifact(attempt, content),
+            },
+          },
+        }
+      }),
+    }
+
+    const runtime = await createMainOwnedGenerationRuntime({ runHandle: handle }, transport)
+    let nonce = 0
+    const result = await runtime.execute(({ session }) =>
+      createStructuredBatchExecutor({
+        contract: blueprintContract,
+        session: {
+          complete: (task, options) =>
+            session.complete(task, { ...options, invocationNonce: `call-${++nonce}` }),
+        },
+      }).execute({
+        items: [1, 2, 3],
+        batches: [[1, 2, 3]],
+        limits: { maxBatchItems: 3 },
+      }),
+    )
+    await runtime.close()
+
+    expect(result).toMatchObject({
+      ok: true,
+      items: [
+        { chapterNumber: 1, title: '第1章' },
+        { chapterNumber: 2, title: '第2章' },
+        { chapterNumber: 3, title: '第3章' },
+      ],
+      receipt: { calls: 5, splitCount: 2 },
+    })
+    expect(seenBatches).toEqual([[1, 2, 3], [1], [2, 3], [2], [3]])
+    if (!result.ok) throw new Error('expected ok')
+    expect(result.receipt.acceptedArtifacts.map(entry => entry.itemKeys)).toEqual([[1], [2], [3]])
+
+    const singleTransport: MainGenerationTransport = {
+      ...transport,
+      execute: vi.fn(async () => {
+        const failed = batchOutcome('', 1, 200, 200, 'error')
+        return {
+          run: structuredClone(baseView),
+          outcome: {
+            ...failed,
+            receipt: {
+              ...failed.receipt,
+              visibleArtifact: fixtureArtifact(1, ''),
+              failureCode: 'GENERATION_CONTEXT_LENGTH_EXCEEDED',
+            },
+          } as GenerationOutcome,
+        }
+      }),
+    }
+    const singleRuntime = await createMainOwnedGenerationRuntime({ runHandle: handle }, singleTransport)
+    const singleResult = await singleRuntime.execute(({ session }) =>
+      createStructuredBatchExecutor({
+        contract: blueprintContract,
+        session: {
+          complete: (task, options) => session.complete(task, { ...options, invocationNonce: 'single-1' }),
+        },
+      }).execute({ items: [1], limits: { maxBatchItems: 1 } }),
+    )
+    await singleRuntime.close()
+    expect(singleResult).toMatchObject({
+      ok: false,
+      failure: {
+        code: 'generation_failed',
+        reason: 'context_length',
+        failure: { code: 'GENERATION_CONTEXT_LENGTH_EXCEEDED' },
+      },
+      receipt: { calls: 1, splitCount: 0 },
+    })
+
+    const authError = new TerminalProviderFailureError(
+      'GENERATION_PROVIDER_AUTH_FAILED',
+      {
+        ...batchOutcome('', 1, 200, 200, 'error').receipt,
+        failureCode: 'GENERATION_PROVIDER_AUTH_FAILED',
+      },
+    )
+    const authComplete = vi.fn<GenerationSession['complete']>().mockRejectedValue(authError)
+    const authResult = await createStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: { complete: authComplete },
+    }).execute({ items: [1, 2], batches: [[1, 2]], limits: { maxBatchItems: 2 } })
+    expect(authResult).toMatchObject({
+      ok: false,
+      failure: {
+        code: 'generation_failed',
+        reason: 'authentication',
+        failure: { code: 'GENERATION_PROVIDER_AUTH_FAILED' },
+      },
+      receipt: { calls: 1, splitCount: 0 },
+    })
+    expect(authComplete).toHaveBeenCalledOnce()
+  })
+
+  it('splits multi-item batches and resets repairUsed when syntax repair hits prompt-budget or context-length failure', async () => {
+    const makeBudgetError = () => new PromptBudgetExceededError({
+      totalUtf8Bytes: 24_000,
+      limitUtf8Bytes: 16_384,
+      reservedOutputTokens: 4096,
+      sections: [{ sectionName: 'repair', utf8Bytes: 22_000 }],
+      modelId: 'test-model',
+      errorCode: 'PROMPT_BUDGET_EXHAUSTED',
+    })
+    let call = 0
+    const complete = vi.fn<GenerationSession['complete']>(async task => {
+      call += 1
+      if (call === 1) {
+        return batchOutcome('{"blueprints":[{"chapterNumber":1,"title":"第1章"}', call, 100, call * 100, 'stop')
+      }
+      if (call === 2 && task.purpose.endsWith(':structured-syntax-repair')) {
+        throw makeBudgetError()
+      }
+      if (call === 3) {
+        return batchOutcome('{"blueprints":[{"chapterNumber":1,"title":"第1章",}]}', call, 100, call * 100, 'stop')
+      }
+      if (call === 4 && task.purpose.endsWith(':structured-syntax-repair')) {
+        return batchOutcome(blueprintJson([1]), call, 100, call * 100, 'stop')
+      }
+      return batchOutcome(blueprintJson([2]), call, 100, call * 100, 'stop')
+    })
+
+    const result = await createStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: { complete },
+    }).execute({ items: [1, 2], batches: [[1, 2]], limits: { maxBatchItems: 2 } })
+
+    expect(result).toMatchObject({
+      ok: true,
+      items: [
+        { chapterNumber: 1, title: '第1章' },
+        { chapterNumber: 2, title: '第2章' },
+      ],
+      receipt: { calls: 4, splitCount: 1 },
+    })
+
+    let prodCall = 0
+    const prodComplete = vi.fn<GenerationSession['complete']>(async task => {
+      prodCall += 1
+      if (prodCall === 1) {
+        return batchOutcome('{"blueprints":[{"chapterNumber":1,"title":"第1章"}', prodCall, 100, prodCall * 100, 'stop')
+      }
+      if (prodCall === 2 && task.purpose.endsWith(':structured-syntax-repair')) {
+        throw new TerminalProviderFailureError('GENERATION_CONTEXT_LENGTH_EXCEEDED', {
+          ...batchOutcome('', prodCall, 100, prodCall * 100, 'error').receipt,
+          failureCode: 'GENERATION_CONTEXT_LENGTH_EXCEEDED',
+        })
+      }
+      const { items } = taskPayload(task)
+      return batchOutcome(blueprintJson(items), prodCall, 100, prodCall * 100, 'stop')
+    })
+
+    const prodResult = await createStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: { complete: prodComplete },
+    }).execute({ items: [1, 2], batches: [[1, 2]], limits: { maxBatchItems: 2 } })
+
+    expect(prodResult).toMatchObject({
+      ok: true,
+      items: [
+        { chapterNumber: 1, title: '第1章' },
+        { chapterNumber: 2, title: '第2章' },
+      ],
+      receipt: { calls: 4, splitCount: 1 },
+    })
   })
 
   it('uses the eleven-chapter planner budget for recursive splits plus bounded compact singles', async () => {
