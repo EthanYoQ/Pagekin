@@ -49,4 +49,20 @@ describe('selectActiveCast (E01 出场带入策略与按名/别名自动带入)'
     expect(result).toHaveLength(8)
     expect(result.some(item => item.characterId === 'c-single')).toBe(false)
   })
+
+  it('支持蓝图显式命中历史别名与次级别名，且英文别名按词边界匹配不误命中子串', () => {
+    const entries: SelectableCharacter[] = [
+      { characterId: 'c-old', name: '林岚', aliases: ['海图测绘师'], contextInclusion: 'on_mention' },
+      { characterId: 'c-al', name: 'Albert', aliases: ['Al'], contextInclusion: 'on_mention' },
+      { characterId: 'c-alice', name: 'Alice', contextInclusion: 'on_mention' },
+    ]
+    const result = selectActiveCast({
+      entries,
+      explicitNames: ['旧名林青'],
+      historicalAliases: [{ characterId: 'c-old', name: '旧名林青' }],
+      mentionTexts: ['Alice crossed the hall alone.'],
+    })
+
+    expect(result.map(item => item.characterId)).toEqual(['c-old', 'c-alice'])
+  })
 })

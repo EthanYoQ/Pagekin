@@ -30,13 +30,13 @@ describe('character-key-items-merge', () => {
     expect(() => parseKeyItemsDelta([{ op: 'acquire', item: '   ' }])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
   })
 
-  it('超过 400 字时截断至 CHARACTER_KEY_ITEMS_MAX_CHARS', () => {
-    const deltas = Array.from({ length: 40 }, (_, index) => ({
-      op: 'acquire' as const,
-      item: `玄铁法器第${index + 1}号`,
-      detail: '上古铭文完整无损',
-    }))
-    const merged = applyKeyItemsDelta('', deltas)
-    expect([...merged].length).toBeLessThanOrEqual(CHARACTER_KEY_ITEMS_MAX_CHARS)
+  it('持久化合并不截断物品标识，超 400 字后新增并再次移除仍可精确命中', () => {
+    const longBaseline = 'x'.repeat(CHARACTER_KEY_ITEMS_MAX_CHARS - 5)
+    const acquired = applyKeyItemsDelta(longBaseline, [{ op: 'acquire', item: 'ring' }])
+    expect(acquired).toBe(`${longBaseline}, ring`)
+    expect(acquired).not.toContain('…')
+
+    const removed = applyKeyItemsDelta(acquired, [{ op: 'remove', item: 'ring' }])
+    expect(removed).toBe(longBaseline)
   })
 })

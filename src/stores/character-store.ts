@@ -12,9 +12,8 @@ import type {
   CharacterStateData,
 } from '../../electron/repositories/character-repository'
 import {
-  DEFAULT_CHARACTER_CONTEXT_INCLUSION,
-  isCharacterContextInclusion,
   normalizeCharacterAliases,
+  storedCharacterContextInclusion,
   type CharacterStateTextField,
 } from '../shared/character-roster'
 import {
@@ -119,10 +118,7 @@ function normalizeCharacterCards(value: unknown): CharacterCard[] {
     const card = candidate as Record<string, unknown>
     const currentState = normalizeCharacterState(card.currentState)
     const aliases = normalizeCharacterAliases(card.aliases, card.name as string)
-    const contextInclusion = isCharacterContextInclusion(card.contextInclusion)
-      && card.contextInclusion !== DEFAULT_CHARACTER_CONTEXT_INCLUSION
-      ? card.contextInclusion
-      : undefined
+    const contextInclusion = storedCharacterContextInclusion(card.contextInclusion)
     const normalizedCard = {
       ...card,
       name: card.name as string,

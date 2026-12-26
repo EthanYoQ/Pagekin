@@ -336,6 +336,7 @@ const ERROR_KEYS = {
   FINALIZED_CHARACTER_STATE_OPERATION_CONFLICT: 'error.characterStateChanged',
   CHARACTER_ROSTER_NAME_REQUIRED: 'error.characterRosterNameRequired',
   CHARACTER_ROSTER_NAME_DUPLICATE: 'error.characterRosterNameDuplicate',
+  CHARACTER_ROSTER_CONTEXT_INCLUSION_INVALID: 'error.characterRosterContextInclusionInvalid',
   CHARACTER_ROSTER_RELATIONSHIP_TARGET_REQUIRED: 'error.characterRosterRelationshipInvalid',
   CHARACTER_ROSTER_RELATIONSHIP_DESCRIPTION_REQUIRED: 'error.characterRosterRelationshipInvalid',
   CHARACTER_ROSTER_RELATIONSHIP_SELF: 'error.characterRosterRelationshipInvalid',

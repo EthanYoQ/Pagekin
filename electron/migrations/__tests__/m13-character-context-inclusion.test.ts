@@ -9,6 +9,7 @@ import { migrateSchema } from '../runner'
 import { SqliteSchemaAdapter } from '../sqlite-schema-adapter'
 import { openProjectSqlite } from '../../services/sqlite-project-migration'
 import { CharacterRosterRepository, refreshCharacterIdentityProjection } from '../../repositories/character-roster-repository'
+import { commitAuthorCharacterRoster } from '../../services/character-roster-author'
 import fieldPolicy from '../../services/portable-project-field-policy.json'
 
 const Database = createRequire(import.meta.url)('better-sqlite3') as typeof import('better-sqlite3')
@@ -30,6 +31,7 @@ function schema13Book(): { file: string; factHashBefore: string } {
     db.exec("INSERT INTO project_core(id,project_name,writing_language) VALUES('main','合成','zh-CN')")
     db.prepare('INSERT INTO characters(character_id,name,role) VALUES(?,?,?)').run('c-lin', '林舟', 'protagonist')
     db.prepare('INSERT INTO character_aliases VALUES(?,?,?,?,NULL)').run('c-lin', '林舟', 'seed', 0)
+    db.prepare('INSERT INTO character_aliases VALUES(?,?,?,?,NULL)').run('c-lin', '青霜剑客', 'alias:import', 0)
     db.transaction(() => refreshCharacterIdentityProjection(db))()
     const factHashBefore = db.prepare("SELECT fact_hash FROM character_roster_meta WHERE id='main'").pluck().get() as string
     return { file, factHashBefore }
@@ -50,8 +52,22 @@ describe('M13 character context_inclusion column', () => {
       const roster = CharacterRosterRepository.read(after)
       expect(roster.status).toBe('ready')
       expect(roster.nameOnlyFactHash).toBe(factHashBefore)
+      expect(roster.factHash).not.toBe(factHashBefore)
+      expect(roster.entries[0]?.aliases).toEqual(['青霜剑客'])
       expect(() => after.prepare("UPDATE characters SET context_inclusion='invalid' WHERE character_id='c-lin'").run())
         .toThrow(/CHECK constraint failed/)
+
+      const saved = commitAuthorCharacterRoster(after, {
+        operationId: 'm13-post-upgrade-save',
+        schemaVersion: 1,
+        intent: 'manual_edit',
+        expectedRevision: roster.revision,
+        expectedIdentityRevision: roster.identityRevision!,
+        entries: roster.entries.map(entry => ({ ...entry, contextInclusion: 'always' })),
+      }, { projectId: 'm13-book', epoch: 'epoch-1' }, () => {})
+      expect(saved.snapshot.status).toBe('ready')
+      expect(saved.snapshot.entries[0]?.contextInclusion).toBe('always')
+      expect(saved.snapshot.entries[0]?.aliases).toEqual(['青霜剑客'])
     } finally { after.close() }
   })
 

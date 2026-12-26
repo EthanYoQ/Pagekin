@@ -12,6 +12,7 @@ import { CharacterRosterRepository, refreshCharacterIdentityProjection } from '.
 import { commitAuthorCharacterRoster } from '../../services/character-roster-author'
 import { parseFinalizedCharacterStateResponse } from '../../../src/shared/finalized-continuity'
 import { readCharacterContinuityNodes } from '../character-continuity-repository'
+import { applyFinalizedProposalCharacterStates } from '../character-proposal-state-repository'
 import { registerAsReopenDraft } from '../../../test/helpers/reopened-draft'
 
 vi.mock('../../database', () => ({ getProjectDb: vi.fn() }))
@@ -163,5 +164,267 @@ describe('keyItems 确定性增量合并与幂等重算', () => {
     expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('作者锁定的青霜剑、密信')
     const nodes = readCharacterContinuityNodes(db, [lin]).filter(node => node.aspect === 'keyItems')
     expect(nodes.some(node => node.effectiveChapter === 4 && node.provenance.kind === 'author' && node.value === '作者锁定的青霜剑、密信')).toBe(true)
+  })
+
+  it('首章单步刷新从空基线重算，不把被替换的同章旧物品当作基线残留', () => {
+    const { db, lin, finalize } = setupBook()
+    const ch1 = '林舟在旧码头拾到青霜剑，又捡到一把铜钥匙。'
+    finalize(1, 1, ch1)
+    const ctx1 = SummaryRepository.readFinalizedCharacterContext(1, scope, db)
+    const res1 = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: '拾到青霜剑' },
+        keyItemsDelta: [{ op: 'acquire', item: '青霜剑' }],
+        evidence: { text: ch1 },
+      }],
+    }), ctx1)
+    SummaryRepository.commitFinalizedCharacterStates(ctx1, res1, db)
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('青霜剑')
+
+    const refreshCtx1 = SummaryRepository.readActiveFinalizedCharacterContext(1, scope, db)
+    const refreshRes1 = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: '拾到铜钥匙' },
+        keyItemsDelta: [{ op: 'acquire', item: '铜钥匙' }],
+        evidence: { text: ch1 },
+      }],
+    }), refreshCtx1)
+    SummaryRepository.commitRefreshedFinalizedCharacterStates(refreshCtx1, refreshRes1, db, undefined, 'refresh-ch1')
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('铜钥匙')
+  })
+
+  it('乱序迟到的低章定稿提交仍记录低章增量并重放高章派生库存', () => {
+    const { db, lin, finalize } = setupBook()
+    const ch1 = '林舟在船舱捡起青霜剑。'
+    const ch2 = '林舟在渡口拿到铜钥匙。'
+    finalize(1, 1, ch1)
+    finalize(2, 2, ch2)
+
+    const ctx1 = SummaryRepository.readFinalizedCharacterContext(1, scope, db)
+    const ctx2 = SummaryRepository.readFinalizedCharacterContext(2, scope, db)
+
+    const res2 = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: '拿到铜钥匙' },
+        keyItemsDelta: [{ op: 'acquire', item: '铜钥匙' }],
+        evidence: { text: ch2 },
+      }],
+    }), ctx2)
+    SummaryRepository.commitFinalizedCharacterStates(ctx2, res2, db)
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('铜钥匙')
+
+    const res1 = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: '捡起青霜剑' },
+        keyItemsDelta: [{ op: 'acquire', item: '青霜剑' }],
+        evidence: { text: ch1 },
+      }],
+    }), ctx1)
+    SummaryRepository.commitFinalizedCharacterStates(ctx1, res1, db)
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('青霜剑、铜钥匙')
+  })
+
+  it('高章存在作者锚点时刷新低章，会更新低章历史节点并重放锚点前的派生章，同时保留高章作者锚点', () => {
+    const { db, lin, finalize, saveAuthorKeyItems } = setupBook()
+    const ch2 = '林舟换上短匕。'
+    const ch3 = '林舟领到铁盾。'
+    finalize(2, 2, ch2)
+    finalize(3, 3, ch3)
+
+    const ctx2 = SummaryRepository.readFinalizedCharacterContext(2, scope, db)
+    SummaryRepository.commitFinalizedCharacterStates(ctx2, parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: '得到青霜剑' },
+        keyItemsDelta: [{ op: 'acquire', item: '青霜剑' }],
+        evidence: { text: ch2 },
+      }],
+    }), ctx2), db)
+
+    const ctx3 = SummaryRepository.readFinalizedCharacterContext(3, scope, db)
+    SummaryRepository.commitFinalizedCharacterStates(ctx3, parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: '领到铁盾' },
+        keyItemsDelta: [{ op: 'acquire', item: '铁盾' }],
+        evidence: { text: ch3 },
+      }],
+    }), ctx3), db)
+
+    saveAuthorKeyItems('王冠', 5)
+
+    const refreshCtx2 = SummaryRepository.readActiveFinalizedCharacterContext(2, scope, db)
+    SummaryRepository.commitRefreshedFinalizedCharacterStates(refreshCtx2, parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: '换上短匕' },
+        keyItemsDelta: [{ op: 'acquire', item: '短匕' }],
+        evidence: { text: ch2 },
+      }],
+    }), refreshCtx2), db, undefined, 'refresh-below-anchor')
+
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('王冠')
+    const keyItemNodes = readCharacterContinuityNodes(db, [lin]).filter(node => node.aspect === 'keyItems')
+    const ch2Latest = keyItemNodes.filter(node => node.effectiveChapter === 2).sort((a, b) => a.seq - b.seq).at(-1)
+    const ch3Latest = keyItemNodes.filter(node => node.effectiveChapter === 3).sort((a, b) => a.seq - b.seq).at(-1)
+    expect(ch2Latest?.value).toBe('短匕')
+    expect(ch3Latest?.value).toBe('短匕、铁盾')
+  })
+
+  it('显式 consume 或 remove 可清空更早章作者持有的唯一物品（普通定稿与单步刷新一致）', () => {
+    const { db, lin, finalize, saveAuthorKeyItems } = setupBook()
+    saveAuthorKeyItems('回春丹', 1)
+
+    const ch2 = '林舟服下最后一颗回春丹。'
+    finalize(2, 2, ch2)
+    const ctx2 = SummaryRepository.readFinalizedCharacterContext(2, scope, db)
+    const consumeRes = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: '服下回春丹' },
+        keyItemsDelta: [{ op: 'consume', item: '回春丹' }],
+        evidence: { text: ch2 },
+      }],
+    }), ctx2)
+    SummaryRepository.commitFinalizedCharacterStates(ctx2, consumeRes, db)
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('')
+
+    const refreshCtx2 = SummaryRepository.readActiveFinalizedCharacterContext(2, scope, db)
+    SummaryRepository.commitRefreshedFinalizedCharacterStates(refreshCtx2, consumeRes, db, undefined, 'refresh-empty')
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('')
+  })
+
+  it('待确认角色提案携带 keyItemsDelta 时，新建或归入已有角色都会应用增量', () => {
+    const { db, lin, finalize, saveAuthorKeyItems } = setupBook()
+    saveAuthorKeyItems('青霜剑', 1)
+    const ch2 = '守塔人取出青铜账簿，并把铜钥匙交给了旧友。'
+    finalize(2, 2, ch2)
+    const ctx2 = SummaryRepository.readFinalizedCharacterContext(2, scope, db)
+    const parsed = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [
+        {
+          name: '守塔人',
+          currentState: { recentEvents: '取出青铜账簿' },
+          keyItemsDelta: [{ op: 'acquire', item: '青铜账簿' }],
+          evidence: { text: ch2 },
+        },
+        {
+          name: '旧友',
+          currentState: { recentEvents: '接过铜钥匙' },
+          keyItemsDelta: [{ op: 'acquire', item: '铜钥匙' }],
+          evidence: { text: ch2 },
+        },
+      ],
+    }), ctx2)
+    expect(parsed.unresolved).toHaveLength(2)
+
+    const read = CharacterRosterRepository.read(db)
+    const newId = 'draft:11111111-1111-4111-8111-111111111111'
+    const createdReceipt = commitAuthorCharacterRoster(db, {
+      operationId: 'create-keeper',
+      schemaVersion: 1,
+      intent: 'manual_edit',
+      expectedRevision: read.revision,
+      expectedIdentityRevision: read.identityRevision!,
+      entries: [
+        ...read.entries,
+        {
+          characterId: newId,
+          name: '守塔人',
+          role: 'supporting',
+          gender: '',
+          age: '',
+          appearance: '',
+          personality: '',
+          background: '',
+          abilities: '',
+          motivation: '',
+          relationships: [],
+          arc: '',
+          notes: '',
+        },
+      ],
+    }, scope, () => {})
+    const keeperId = createdReceipt.created![0]!.characterId
+
+    const items = parsed.unresolved.map(entry => ({
+      selectionKey: entry.selectionKey,
+      sourceId: ctx2.source.finalizationId,
+      fields: { name: entry.displayName },
+      relationships: [],
+      resolution: { status: 'unresolved' as const, candidateIds: entry.candidateIds },
+      rawValue: {
+        ...((entry.rawValue as Record<string, unknown>) ?? {}),
+        evidence: entry.evidence,
+      },
+    }))
+
+    db.transaction(() => {
+      applyFinalizedProposalCharacterStates(db, {
+        projectId: scope.projectId,
+        operationId: 'approve-delta-proposals',
+        context: ctx2,
+        items,
+        selections: [
+          { selectionKey: 'update:0', action: 'create' },
+          { selectionKey: 'update:1', action: 'map', characterId: lin },
+        ],
+        created: [{ selectionKey: 'update:0', characterId: keeperId }],
+      })
+    })()
+
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(keeperId)).toBe('青铜账簿')
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('青霜剑、铜钥匙')
+  })
+
+  it('作者修改次级别名大小写及将主名改为已有别名大小写变体都能成功保存且无残留冲突行', () => {
+    const { db, lin } = setupBook()
+    let read = CharacterRosterRepository.read(db)
+    let entries = structuredClone(read.entries)
+    entries.find(item => item.characterId === lin)!.name = 'Alex'
+    entries.find(item => item.characterId === lin)!.aliases = ['Old']
+    let saved = commitAuthorCharacterRoster(db, {
+      operationId: 'alias-case-seed',
+      schemaVersion: 1,
+      intent: 'manual_edit',
+      expectedRevision: read.revision,
+      expectedIdentityRevision: read.identityRevision!,
+      entries,
+    }, scope, () => {})
+    expect(saved.snapshot.entries.find(item => item.characterId === lin)?.aliases).toEqual(['Old'])
+
+    read = saved.snapshot
+    entries = structuredClone(read.entries)
+    entries.find(item => item.characterId === lin)!.aliases = ['OLD']
+    saved = commitAuthorCharacterRoster(db, {
+      operationId: 'alias-case-replace',
+      schemaVersion: 1,
+      intent: 'manual_edit',
+      expectedRevision: read.revision,
+      expectedIdentityRevision: read.identityRevision!,
+      entries,
+    }, scope, () => {})
+    expect(saved.snapshot.entries.find(item => item.characterId === lin)?.aliases).toEqual(['OLD'])
+
+    read = saved.snapshot
+    entries = structuredClone(read.entries)
+    entries.find(item => item.characterId === lin)!.name = 'old'
+    entries.find(item => item.characterId === lin)!.aliases = undefined
+    saved = commitAuthorCharacterRoster(db, {
+      operationId: 'primary-matches-alias-case',
+      schemaVersion: 1,
+      intent: 'manual_edit',
+      expectedRevision: read.revision,
+      expectedIdentityRevision: read.identityRevision!,
+      entries,
+    }, scope, () => {})
+    expect(saved.snapshot.entries.find(item => item.characterId === lin)?.name).toBe('old')
+    expect(saved.snapshot.entries.find(item => item.characterId === lin)?.aliases).toBeUndefined()
+    const activeAliasRows = db.prepare('SELECT name FROM character_aliases WHERE character_id=? AND valid_through IS NULL').pluck().all(lin) as string[]
+    expect(activeAliasRows).toEqual(['old'])
   })
 })

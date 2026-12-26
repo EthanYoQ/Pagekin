@@ -5,6 +5,7 @@ import { extractFinalizedProposalStateForApproval, extractImportProposalCurrentS
 import { CHARACTER_STATE_TEXT_FIELDS, type CharacterStateTextField } from '../../src/shared/character-roster'
 import { latestNodesBefore, type CharacterStateNode } from '../../src/shared/character-continuity'
 import type { DerivedSourceOrder } from '../../src/shared/character-identity'
+import type { CharacterKeyItemDelta } from '../../src/shared/character-key-items-merge'
 import type { FinalizedCharacterContext, FinalizedCharacterEvidence, FinalizedCharacterStateCandidate } from '../../src/shared/finalized-continuity'
 import { currentCharacterProjection } from '../services/current-character-projection'
 import {
@@ -15,6 +16,11 @@ import {
   updateCharacterStateMeta,
   writeCharacterStateField,
 } from './character-continuity-repository'
+import {
+  deltaAllowsEmptyKeyItems,
+  replayKeyItemsAfterChapter,
+  resolveKeyItemsUpdateValue,
+} from './character-key-items-replay'
 import { filterCurrentContinuityNodes } from './derived-continuity-trust'
 import {
   activeCharacterRow,
@@ -188,10 +194,11 @@ function canBackfillHistoricalTimelineNode(
     actual: ReturnType<typeof stateSnapshot>
     nodes: readonly CharacterStateNode[]
     chapterStart: readonly CharacterStateNode[]
+    allowEmptyValue?: boolean
   },
 ): boolean {
-  const { field, value, characterName, chapterNumber, actual, nodes, chapterStart } = input
-  if (!value.trim()) return false
+  const { field, value, characterName, chapterNumber, actual, nodes, chapterStart, allowEmptyValue = false } = input
+  if (!value.trim() && !allowEmptyValue) return false
   const protection = evaluateFinalizedLocalChapterProtection({
     field,
     value,
@@ -228,7 +235,8 @@ export function applyFinalizedProposalCharacterStates(
   if (notesStatus.kind === 'stale') throw new Error('CHARACTER_PROPOSAL_SOURCE_CHANGED')
 
   const patchesByCharacter = new Map<string, Partial<Record<CharacterStateTextField, {
-    value: string
+    value?: string
+    keyItemsDelta?: CharacterKeyItemDelta[]
     evidence: FinalizedCharacterEvidence
   }>>>()
 
@@ -239,6 +247,13 @@ export function applyFinalizedProposalCharacterStates(
     for (const field of CHARACTER_STATE_TEXT_FIELDS) {
       if (!Object.hasOwn(extracted.currentState, field)) continue
       patch[field] = { value: extracted.currentState[field]!, evidence: extracted.evidence }
+    }
+    if (extracted.keyItemsDelta?.length) {
+      patch.keyItems = {
+        ...(patch.keyItems?.value !== undefined ? { value: patch.keyItems.value } : {}),
+        keyItemsDelta: extracted.keyItemsDelta,
+        evidence: extracted.evidence,
+      }
     }
     if (Object.keys(patch).length) patchesByCharacter.set(characterId, patch)
   }
@@ -263,14 +278,25 @@ export function applyFinalizedProposalCharacterStates(
     const chapterStart = latestNodesBefore(nodes, source.chapterNumber).states
     const uniqueFrozenCharacter = notesRow && frozen ? hasUniqueFrozenDisplayName(frozen, characterId) : null
     let changed = false
+    let keyItemsTouched = false
 
     for (const field of CHARACTER_STATE_TEXT_FIELDS) {
       if (!Object.hasOwn(fields, field)) continue
       const entry = fields[field]!
+      const keyItemsDelta = field === 'keyItems' ? entry.keyItemsDelta : undefined
+      const hasDelta = Boolean(keyItemsDelta?.length)
       const actual = stateSnapshot(characterRow, field, { projectId, epoch })
+      const resolvedValue = resolveKeyItemsUpdateValue({
+        nodes,
+        chapterNumber: source.chapterNumber,
+        actual,
+        explicitValue: entry.value,
+        keyItemsDelta,
+      })
+      const allowEmptyValue = deltaAllowsEmptyKeyItems(keyItemsDelta)
       const outcome = evaluateFinalizedFieldPatch(db, {
         displayName: characterName,
-        value: entry.value,
+        value: resolvedValue,
         actual,
         base: actual,
         source,
@@ -278,30 +304,33 @@ export function applyFinalizedProposalCharacterStates(
         originProjectId,
         nodes,
         chapterStart,
+        allowEmptyValue,
       })
       if (outcome.kind === 'field-conflict') throw new Error('FINALIZED_CHARACTER_FIELD_CONFLICT')
       if (outcome.kind === 'source-conflict') { skipped++; continue }
-      if (outcome.kind === 'unchanged' || outcome.kind === 'candidate') {
+      if (outcome.kind === 'unchanged' || outcome.kind === 'later-source-owns' || outcome.kind === 'candidate') {
         const shouldBackfill = canBackfillHistoricalTimelineNode(db, {
           field,
-          value: entry.value,
+          value: resolvedValue,
           characterName,
           chapterNumber: source.chapterNumber,
           actual,
           nodes,
           chapterStart,
+          allowEmptyValue,
         })
         if (shouldBackfill) {
-          if (!hasRecordedChapterStateNode(nodes, field, source.chapterNumber, source.finalizationId, entry.value)) {
+          if (!hasRecordedChapterStateNode(nodes, field, source.chapterNumber, source.finalizationId, resolvedValue)) {
             if (notesRow) {
               appendDerivedCharacterStateNode(db, {
                 characterId,
                 characterName,
                 field,
-                value: entry.value,
+                value: resolvedValue,
                 source,
                 quote: entry.evidence,
                 projectionGeneration: notesRow.projectionGeneration,
+                ...(hasDelta ? { keyItemsDelta } : {}),
                 refreshToken: `proposal:${operationId}`,
               })
             } else {
@@ -309,13 +338,14 @@ export function applyFinalizedProposalCharacterStates(
                 characterId,
                 characterName,
                 field,
-                value: entry.value,
+                value: resolvedValue,
                 operationId,
                 source,
                 quote: entry.evidence,
               })
             }
             applied++
+            if (field === 'keyItems') keyItemsTouched = true
           } else {
             skipped++
           }
@@ -327,10 +357,15 @@ export function applyFinalizedProposalCharacterStates(
             characterId,
             displayName: uniqueFrozenCharacter.displayNameSnapshot,
             field,
-            value: entry.value,
+            value: resolvedValue,
             evidence: entry.evidence,
             actual,
-            rawValue: { characterId, currentState: { [field]: entry.value }, evidence: entry.evidence },
+            rawValue: {
+              characterId,
+              currentState: { [field]: resolvedValue },
+              ...(hasDelta ? { keyItemsDelta } : {}),
+              evidence: entry.evidence,
+            },
             reason: outcome.reason,
           }))
         }
@@ -342,13 +377,14 @@ export function applyFinalizedProposalCharacterStates(
           characterId,
           characterName,
           field,
-          value: entry.value,
+          value: resolvedValue,
           origin: {
             kind: 'derived',
             source,
             quote: entry.evidence,
             fieldRevision: actual.revision + 1,
             projectionGeneration: notesRow.projectionGeneration,
+            ...(hasDelta ? { keyItemsDelta } : {}),
           },
         })
         provenance[field] = {
@@ -362,7 +398,7 @@ export function applyFinalizedProposalCharacterStates(
           characterId,
           characterName,
           field,
-          value: entry.value,
+          value: resolvedValue,
           origin: { kind: 'adopted', operationId, source, quote: entry.evidence, preserveChapter: true },
         })
         provenance[field] = {
@@ -373,9 +409,18 @@ export function applyFinalizedProposalCharacterStates(
       }
       applied++
       changed = true
+      if (field === 'keyItems') keyItemsTouched = true
     }
 
     if (changed) updateCharacterStateMeta(db, characterId, provenance, source.chapterNumber)
+    if (keyItemsTouched) {
+      replayKeyItemsAfterChapter(db, {
+        characterId,
+        characterName,
+        afterChapter: source.chapterNumber,
+        tokenPrefix: `proposal:${operationId}`,
+      })
+    }
   }
 
   if (candidates.length) {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { characterTimelinePromptLines } from '../character-timeline-prompt'
 import type { ContinuityNode } from '../character-continuity'
-import { synopsisForDraftChapter } from '../../services/workflows/commands/generate-draft.command'
+import { synopsisForDraftChapter } from '../synopsis-chapter-range'
 
 const HASH = 'a'.repeat(64)
 
@@ -134,5 +134,58 @@ describe('百章角色状态提示词与大纲截取防泄漏回归', () => {
     const projectedLong = synopsisForDraftChapter(unstructuredLong, 5)
     expect([...projectedLong].length).toBeLessThanOrEqual(1200)
     expect(projectedLong).not.toContain('终局剧透：幕后黑手是守塔人')
+  })
+
+  it('synopsisForDraftChapter 支持嵌套卷/幕与分章区间标题，不漏出未来章也不截断已命中的单章长纲', () => {
+    const nestedActs = [
+      '# 全书总纲（第1-100章）',
+      '总纲背景：潮门由守钟人看守。',
+      '',
+      '## 第一幕（第1-30章）',
+      '第一幕起势。',
+      '',
+      '## 第二幕（第31-60章）',
+      '第二幕破局。',
+      '',
+      '## 第三幕（第61-100章）',
+      '终极幕后黑手就是守塔人。',
+    ].join('\n')
+    const actCh12 = synopsisForDraftChapter(nestedActs, 12)
+    expect(actCh12).toContain('总纲背景：潮门由守钟人看守')
+    expect(actCh12).toContain('第一幕起势')
+    expect(actCh12).not.toContain('终极幕后黑手就是守塔人')
+
+    const volumeChapters = [
+      '## 第一卷（第1-100章）',
+      '卷前说明。',
+      ...Array.from({ length: 100 }, (_, i) => `### 第${i + 1}章\n第${i + 1}章核心事件。`),
+    ].join('\n')
+    const ch95 = synopsisForDraftChapter(volumeChapters, 95)
+    expect(ch95).toContain('卷前说明')
+    expect(ch95).toContain('第95章核心事件')
+    expect(ch95).not.toContain('第20章核心事件')
+
+    const nestedTwoActs = [
+      '# 第一幕（第1-30章）',
+      '## 第1章：起点',
+      '当前事实。',
+      '# 第二幕（第31-60章）',
+      '## 第31章：终局',
+      '未来真相。',
+    ].join('\n')
+    const ch1 = synopsisForDraftChapter(nestedTwoActs, 1)
+    expect(ch1).toContain('当前事实')
+    expect(ch1).not.toContain('未来真相')
+
+    const noOverviewUnmatched = [
+      '## 第一幕（第1-30章）',
+      '起势内容。',
+      '## 第二幕（第31-60章）',
+      '破局内容。',
+    ].join('\n')
+    expect(synopsisForDraftChapter(noOverviewUnmatched, 65)).toBe('')
+
+    const longSingleChapter = `## 第1章：完整长章\n${'原事实。'.repeat(400)}尾部硬事实：归还钥匙。`
+    expect(synopsisForDraftChapter(longSingleChapter, 1)).toContain('尾部硬事实：归还钥匙。')
   })
 })

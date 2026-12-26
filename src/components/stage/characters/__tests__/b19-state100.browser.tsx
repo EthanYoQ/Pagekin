@@ -148,18 +148,40 @@ describe('B07 别名标签编辑器与搜索 + E01 出场带入策略', () => {
     expect(rows).toEqual(['苏晚'])
   })
 
-  it('三段式出场带入策略切换更新角色 contextInclusion 并显示对应说明', async () => {
+  it('三段式出场带入策略切换更新角色 contextInclusion、显示对应说明并响应忙态禁用与大小写主名校验', async () => {
     await render()
 
     const group = host!.querySelector('[role="group"][aria-label="出场带入策略"]')!
     expect(group).toBeTruthy()
+    const field = group.closest('.cast-field')!
+    const hint = () => field.querySelector('.cast-field-hint')?.textContent ?? ''
     const alwaysBtn = [...group.querySelectorAll('button')].find(btn => btn.textContent === '每章常驻')!
-    const manualBtn = [...group.querySelectorAll('button')].find(btn => btn.textContent === '仅手动指定')!
+    const neverBtn = [...group.querySelectorAll('button')].find(btn => btn.textContent === '不带入上下文')!
+
+    expect(hint()).toContain('蓝图点名或提及主名/别名时带入')
 
     await act(async () => alwaysBtn.click())
     expect(useCharacterStore.getState().characters[0]?.contextInclusion).toBe('always')
+    expect(hint()).toContain('每章写稿都会带入')
 
-    await act(async () => manualBtn.click())
+    await act(async () => neverBtn.click())
     expect(useCharacterStore.getState().characters[0]?.contextInclusion).toBe('never')
+    expect(hint()).toContain('即使蓝图点名也不会带入')
+
+    await act(async () => {
+      useCharacterStore.setState({ identityBusy: true })
+    })
+    expect([...group.querySelectorAll('button')].every(btn => btn.disabled)).toBe(true)
+
+    await act(async () => {
+      useCharacterStore.setState({
+        identityBusy: false,
+        characters: [{ ...structuredClone(linzhou), name: 'Alice', aliases: [] }, structuredClone(suwan)],
+      })
+    })
+    const aliasInput = host!.querySelector<HTMLInputElement>('input[placeholder="输入别名后按回车添加"]')!
+    await userEvent.fill(aliasInput, 'ALICE')
+    await userEvent.keyboard('{Enter}')
+    expect(host!.querySelector('.cast-alias-error')?.textContent).toBe('别名不能与主名相同')
   })
 })

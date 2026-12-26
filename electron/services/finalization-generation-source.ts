@@ -7,6 +7,7 @@ import { renderPrompt } from '../../src/shared/render-prompt'
 import type { GenerationTask } from '../../src/services/generation/generation-harness'
 import type { WritingLanguage } from '../../src/shared/writing-language'
 import { SummaryRepository } from '../repositories/summary-repository'
+import { stripMutableCharacterContext } from '../repositories/character-key-items-replay'
 import { canonicalizeAuthorRelations } from '../repositories/finalized-character-state-helpers'
 import { textHash, type DurableGenerationRun } from '../repositories/generation-run-repository'
 import { inNonceChain, type GenerationClick } from '../repositories/generation-run-index'
@@ -32,11 +33,7 @@ const immutableIdentity = (context: FinalizedCharacterContext, includeAuthorRela
   ...context,
   authorRelations: includeAuthorRelations ? canonicalizeAuthorRelations(context.authorRelations) : undefined,
   authorRelationsRevision: undefined,
-  characters: context.characters.map(({ fields: _fields, preChapterKeyItems: _preChapterKeyItems, ...identity }) => {
-    void _fields
-    void _preChapterKeyItems
-    return identity
-  }),
+  characters: stripMutableCharacterContext(context.characters),
 })
 
 export function captureFinalizationGenerationContext(db: Database.Database, slot: FinalizationGenerationSlot, scope: { projectId: string; epoch: string },

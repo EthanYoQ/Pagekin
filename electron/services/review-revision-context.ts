@@ -11,12 +11,13 @@ import { writtenChapterThreadTasks, type ChapterThreadTask } from '../../src/sha
 import { findBlueprintContinuityRisks, frozenDeathFactFindings, type BlueprintForPreflight, type ConsistencyFinding } from '../../src/shared/consistency-preflight'
 import type { FinalizedContinuityProjection } from '../../src/shared/finalized-continuity'
 import { CHARACTER_STATE_TEXT_FIELDS } from '../../src/shared/character-roster'
-import { selectActiveCast } from '../../src/shared/character-context-selection'
+import { blueprintCastMentionTexts, previousChapterEnding, selectActiveCast } from '../../src/shared/character-context-selection'
 import { firstVisibleChapter, latestNodesBefore } from '../../src/shared/character-continuity'
 import { readCharacterStateNodes } from '../repositories/character-continuity-repository'
 import { CURRENT_DRAFT_STATUS_SQL } from '../../src/shared/draft-status'
 import { ProjectCoreRepository } from '../repositories/project-core-repository'
 import { CharacterRepository } from '../repositories/character-repository'
+import { readActiveCharacterAliases } from '../repositories/character-roster-repository'
 import { BlueprintRepository } from '../repositories/blueprint-repository'
 import { filledBlueprintBridge } from '../../src/shared/blueprint-bridge-fields'
 import { SummaryRepository } from '../repositories/summary-repository'
@@ -176,25 +177,17 @@ export function captureReviewRevisionContext(db: Database.Database, request: Pre
     const activeIds = new Set((db.prepare('SELECT character_id FROM characters WHERE retired=0').all() as { character_id: string }[]).map(row => row.character_id))
     const allActiveCards = CharacterRepository.getAll(db).filter(card => card.characterId && activeIds.has(card.characterId))
     const previousHistory = predecessor?.content ?? history.find(item => item.chapterNumber === source.chapterNumber - 1)?.content ?? ''
-    const previousEndingText = previousHistory.trim().slice(-800)
+    const previousEndingText = previousChapterEnding(previousHistory)
+    const historicalAliases = readActiveCharacterAliases(db)
     const selectedCards = currentBlueprint
       ? selectActiveCast({
           entries: allActiveCards,
           explicitNames: [...currentBlueprint.characters, currentBlueprint.povCharacter ?? ''],
-          mentionTexts: [
-            currentBlueprint.title ?? '',
-            currentBlueprint.purpose ?? '',
-            currentBlueprint.keyEvents ?? '',
-            currentBlueprint.startState ?? '',
-            currentBlueprint.endState ?? '',
-            currentBlueprint.suspenseHook ?? '',
-            currentBlueprint.userGuidance ?? '',
-            previousEndingText,
-            source.content,
-          ],
+          mentionTexts: blueprintCastMentionTexts(currentBlueprint, previousEndingText, source.content),
+          historicalAliases,
         })
       : []
-    const authorCards = currentBlueprint && (currentBlueprint.characters.length > 0 || selectedCards.length > 0)
+    const authorCards = currentBlueprint
       ? selectedCards
       : allActiveCards.filter(card => card.contextInclusion !== 'never')
     const authorStates = new Map(latestNodesBefore(readCharacterStateNodes(db, authorCards.map(card => card.characterId!)), source.chapterNumber).states

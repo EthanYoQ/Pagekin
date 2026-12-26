@@ -21,6 +21,12 @@ export function normalizeCharacterContextInclusion(value: unknown): CharacterCon
   return isCharacterContextInclusion(value) ? value : DEFAULT_CHARACTER_CONTEXT_INCLUSION
 }
 
+export function storedCharacterContextInclusion(value: unknown): CharacterContextInclusion | undefined {
+  return isCharacterContextInclusion(value) && value !== DEFAULT_CHARACTER_CONTEXT_INCLUSION
+    ? value
+    : undefined
+}
+
 export function characterRosterIdentityKey(name: string): string {
   return name.trim().toLocaleLowerCase('en-US')
 }

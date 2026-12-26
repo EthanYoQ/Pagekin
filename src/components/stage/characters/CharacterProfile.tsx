@@ -1,7 +1,11 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import { Ellipsis, Plus, Save, UserRound, X } from 'lucide-react'
 import { CHARACTER_ROLES, getCharacterRoleLabels } from '../../../shared/character-role'
-import { normalizeCharacterContextInclusion, type CharacterContextInclusion } from '../../../shared/character-roster'
+import {
+  characterRosterIdentityKey,
+  normalizeCharacterContextInclusion,
+  type CharacterContextInclusion,
+} from '../../../shared/character-roster'
 import { relationshipStorageFromEditor } from '../../../shared/relationship-presentation'
 import { useCharacterStore, type CharacterCard } from '../../../stores/character-store'
 import { useLocaleStore } from '../../../stores/locale-store'
@@ -67,22 +71,22 @@ export default function CharacterProfile({ projectKey }: { projectKey: string })
 
   const activeAliases = card?.aliases ?? []
   const contextInclusion: CharacterContextInclusion = normalizeCharacterContextInclusion(card?.contextInclusion)
-  const inclusionOptions: Array<{ value: CharacterContextInclusion; label: string }> = [
-    { value: 'on_mention', label: text('按出场自动带入', 'Auto on mention', '登場時に自動') },
-    { value: 'always', label: text('每章常驻', 'Always include', '毎章常駐') },
-    { value: 'never', label: text('仅手动指定', 'Manual only', '手動のみ') },
+  const inclusionOptions: Array<{ value: CharacterContextInclusion; label: string; disabled: boolean }> = [
+    { value: 'on_mention', label: text('按出场自动带入', 'Auto on mention', '登場時に自動'), disabled: identityBusy },
+    { value: 'always', label: text('每章常驻', 'Always include', '毎章常駐'), disabled: identityBusy },
+    { value: 'never', label: text('不带入上下文', 'Never include', 'コンテキストに含めない'), disabled: identityBusy },
   ]
   const inclusionHint = contextInclusion === 'always'
     ? text('无论是否点名，每章写稿都会带入', 'Included in every chapter automatically', '言及の有無にかかわらず毎章帯同')
     : contextInclusion === 'never'
-      ? text('不会自动带入写稿与审稿上下文', 'Excluded from automatic chapter context', '自動読み込みの対象から除外します')
+      ? text('即使蓝图点名也不会带入写稿与审稿上下文', 'Excluded from draft and review context, even if listed in the blueprint', '設計図に記載されても執筆・推敲の文脈に含めません')
       : text('蓝图点名或提及主名/别名时带入', 'Included when listed or mentioned', '設計図や本文で言及された時に帯同')
 
   const handleAddAlias = () => {
     if (!card || !selectedId) return
     const trimmed = aliasDraft.trim()
     if (!trimmed) return
-    if (trimmed === card.name.trim()) {
+    if (characterRosterIdentityKey(trimmed) === characterRosterIdentityKey(card.name)) {
       setAliasInput(aliasDraft, text('别名不能与主名相同', 'Alias cannot match primary name', '別名は本名と同じにできません'))
       return
     }

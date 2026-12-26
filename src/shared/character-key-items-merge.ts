@@ -103,11 +103,6 @@ function formatEntry(entry: InventoryItem, chinese: boolean): string {
   return chinese ? `${entry.item}（${entry.detail}）` : `${entry.item} (${entry.detail})`
 }
 
-function clipCodePoints(text: string, maxChars: number): string {
-  const chars = [...text]
-  return chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join('')}…` : text
-}
-
 export function applyKeyItemsDelta(
   baseline: string,
   deltas: readonly CharacterKeyItemDelta[],
@@ -148,6 +143,5 @@ export function applyKeyItemsDelta(
   if (entries.length === 0) return ''
   const chinese = preferChineseFormatting(baseline, entries)
   const separator = chinese ? '、' : ', '
-  const joined = entries.map(entry => formatEntry(entry, chinese)).join(separator)
-  return clipCodePoints(joined, CHARACTER_KEY_ITEMS_MAX_CHARS)
+  return entries.map(entry => formatEntry(entry, chinese)).join(separator)
 }

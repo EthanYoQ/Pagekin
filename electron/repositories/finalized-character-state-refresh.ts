@@ -16,7 +16,6 @@ import {
   characterRosterIdentityKey,
   type CharacterStateTextField,
 } from '../../src/shared/character-roster'
-import { applyKeyItemsDelta } from '../../src/shared/character-key-items-merge'
 import {
   parseFinalizedCharacterStateResponse,
   type FinalizedCharacterContext,
@@ -36,10 +35,15 @@ import {
   appendDerivedRelationNode,
   deleteDerivedContinuityForFinalization,
   readCharacterStateNodes,
-  replayDerivedKeyItemsAfterChapter,
   resolvePreChapterKeyItems,
   setCharacterStateColumnsAndMeta,
 } from './character-continuity-repository'
+import {
+  deltaAllowsEmptyKeyItems,
+  replayKeyItemsAfterChapter,
+  resolveKeyItemsUpdateValue,
+  stripMutableCharacterContext,
+} from './character-key-items-replay'
 import {
   filterCurrentContinuityNodes,
   isDerivedGenerationCurrent,
@@ -422,11 +426,7 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
       identityRevision: value.identityRevision,
       identityStatus: value.identityStatus,
       sourceOrder: value.sourceOrder,
-      characters: value.characters.map(({ fields: _fields, preChapterKeyItems: _preChapterKeyItems, ...character }) => {
-        void _fields
-        void _preChapterKeyItems
-        return character
-      }),
+      characters: stripMutableCharacterContext(value.characters),
       authorRelations: canonicalizeAuthorRelations(value.authorRelations),
     })
     if (
@@ -589,9 +589,14 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
           continue
         }
 
-        const value = hasDelta
-          ? applyKeyItemsDelta(resolvePreChapterKeyItems(nodes, chapterNumber, actual.value) ?? '', keyItemsDelta!)
-          : update!.currentState[field]!
+        const value = resolveKeyItemsUpdateValue({
+          nodes,
+          chapterNumber,
+          actual,
+          explicitValue: update!.currentState[field],
+          keyItemsDelta,
+        })
+        const allowEmptyValue = deltaAllowsEmptyKeyItems(keyItemsDelta)
         const protection = evaluateFinalizedLocalChapterProtection({
           field,
           value,
@@ -601,9 +606,16 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
           nodes,
           chapterStart,
         })
-        const blanksAuthorOrDeath = !value.trim() && (protection.locallyProtected || protection.authorBefore || protection.guardedDeath)
+        const historicalBelowLaterAuthor = field === 'keyItems'
+          && !protection.locallyProtectedAtChapter
+          && protection.hasStrictlyLaterAuthor
+        const effectiveLocallyProtected = historicalBelowLaterAuthor ? false : protection.locallyProtected
+        const blanksAuthorOrDeath = !value.trim() && (
+          protection.guardedDeath
+          || (!allowEmptyValue && (effectiveLocallyProtected || protection.authorBefore))
+        )
 
-        if (protection.locallyProtected || blanksAuthorOrDeath) {
+        if (effectiveLocallyProtected || blanksAuthorOrDeath) {
           let candidateActual: CharacterFieldSnapshot = actual
           if (ownedBySelf) {
             if (actual.revision !== base.revision || actual.valueHash !== base.valueHash || !isDeepStrictEqual(actual.provenance, base.provenance)) {
@@ -645,7 +657,7 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
           continue
         }
 
-        if (ownedByLaterAuthoritativeDerived) {
+        if (ownedByLaterAuthoritativeDerived || historicalBelowLaterAuthor) {
           appendDerivedCharacterStateNode(db, {
             characterId: currentCharacter.characterId,
             characterName: captured.displayNameSnapshot,
@@ -728,11 +740,11 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
       }
 
       if (keyItemsTouched) {
-        const replayed = replayDerivedKeyItemsAfterChapter(db, {
+        const replayed = replayKeyItemsAfterChapter(db, {
           characterId: currentCharacter.characterId,
           characterName: captured.displayNameSnapshot,
           afterChapter: chapterNumber,
-          replayToken: refreshToken,
+          tokenPrefix: refreshToken,
         })
         if (replayed) stateProjectionDirty = true
       }

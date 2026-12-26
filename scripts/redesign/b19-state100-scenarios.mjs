@@ -43,7 +43,7 @@ export const B19_STATE100_SCENARIOS = {
 
       await searchInput.fill('')
       await root.getByRole('button', { name: '移除别名「阿岚」' }).click()
-      await inclusionGroup.getByRole('button', { name: '仅手动指定', exact: true }).click()
+      await inclusionGroup.getByRole('button', { name: '不带入上下文', exact: true }).click()
       await root.getByRole('button', { name: '保存角色' }).click()
       await root.locator('.cast-save-state', { hasText: '已保存' }).waitFor({ state: 'visible', timeout: 15_000 })
       const remainingAliases = (await chips.allInnerTexts()).map(item => item.trim())

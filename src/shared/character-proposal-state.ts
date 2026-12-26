@@ -1,4 +1,9 @@
 import type { CharacterProposalBatch, CharacterProposalDecision } from './character-proposal'
+import {
+  applyKeyItemsDelta,
+  parseKeyItemsDelta,
+  type CharacterKeyItemDelta,
+} from './character-key-items-merge'
 import { CHARACTER_STATE_TEXT_FIELDS, normalizeCharacterAliases, type CharacterStateTextField } from './character-roster'
 import type { FinalizedCharacterEvidence } from './finalized-continuity'
 
@@ -12,6 +17,20 @@ const IMPORT_STATE_PLACEHOLDERS = new Set([
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+
+function safeParseKeyItemsDelta(raw: unknown): CharacterKeyItemDelta[] | undefined {
+  try {
+    return parseKeyItemsDelta(raw)
+  } catch {
+    return undefined
+  }
+}
+
+function formatKeyItemsDeltaPreview(deltas: readonly CharacterKeyItemDelta[]): string {
+  const acquiredOrUpdated = applyKeyItemsDelta('', deltas)
+  if (acquiredOrUpdated) return acquiredOrUpdated
+  return deltas.map(delta => delta.detail ? `${delta.op}: ${delta.item} (${delta.detail})` : `${delta.op}: ${delta.item}`).join(', ')
+}
 
 export function isPlaceholderStateValue(value: string): boolean {
   const trimmed = value.trim()
@@ -41,6 +60,7 @@ export function extractImportProposalCurrentState(rawValue: unknown): Partial<Re
 
 export interface FinalizedProposalApprovedState {
   currentState: Partial<Record<CharacterStateTextField, string>>
+  keyItemsDelta?: CharacterKeyItemDelta[]
   evidence: FinalizedCharacterEvidence
 }
 
@@ -58,8 +78,13 @@ export function extractFinalizedProposalStateForApproval(
     || content.slice(start, end) !== text
   ) return null
   const currentState = extractNonEmptyStateFields(rawValue.currentState, false)
-  if (!Object.keys(currentState).length) return null
-  return { currentState, evidence: { start, end, text } }
+  const keyItemsDelta = safeParseKeyItemsDelta(rawValue.keyItemsDelta)
+  if (!Object.keys(currentState).length && !keyItemsDelta?.length) return null
+  return {
+    currentState,
+    ...(keyItemsDelta?.length ? { keyItemsDelta } : {}),
+    evidence: { start, end, text },
+  }
 }
 
 export interface ProposalStatePreview {
@@ -78,6 +103,11 @@ export function extractProposalStatePreview(
   if (sourceKind === 'finalized-generation') {
     if (!isRecord(rawValue) || !isRecord(rawValue.currentState)) return null
     const fields = extractNonEmptyStateFields(rawValue.currentState, false)
+    const keyItemsDelta = safeParseKeyItemsDelta(rawValue.keyItemsDelta)
+    if (keyItemsDelta?.length && !fields.keyItems) {
+      const preview = formatKeyItemsDeltaPreview(keyItemsDelta)
+      if (preview) fields.keyItems = preview
+    }
     if (!Object.keys(fields).length) return null
     const evidenceText = isRecord(rawValue.evidence) && typeof rawValue.evidence.text === 'string' && rawValue.evidence.text.trim()
       ? rawValue.evidence.text.trim()

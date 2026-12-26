@@ -431,7 +431,10 @@ function authorSave(db: import('better-sqlite3').Database, operationId: string, 
 describe('作者给人物状态选了生效章，审修按被审章节取状态', () => {
   function reviewing(chapter: number) {
     const f = fixture()
-    for (let planned = 1; planned <= 12; planned++) f.db.prepare('INSERT INTO blueprints(chapter_number,title,key_events) VALUES(?,?,?)').run(planned, '合成章节', '')
+    for (let planned = 1; planned <= 12; planned++) {
+      f.db.prepare('INSERT INTO blueprints(chapter_number,title,key_events,characters) VALUES(?,?,?,?)')
+        .run(planned, '合成章节', '', JSON.stringify(['林岚']))
+    }
     f.db.exec("INSERT INTO characters(character_id,name,role) VALUES('lin','林岚','主角')")
     f.db.transaction(() => refreshCharacterIdentityProjection(f.db))()
     const at = (next: number) => { f.db.prepare('UPDATE drafts_all SET chapter_number=? WHERE id=1').run(next); f.request.expectedDraft.chapterNumber = next }
@@ -569,5 +572,42 @@ describe('审稿的死亡提醒读人物状态', () => {
     const f = cast('林岚已经死亡。')
     const { frozen } = captureReviewRevisionContext(f.db, f.request, PROJECT_ID)
     expect(captureReviewRevisionContext(f.db, f.request, PROJECT_ID, frozen).frozen).toEqual(frozen)
+  })
+})
+
+describe('审修上下文角色别名加载与蓝图空出场保护', () => {
+  it('蓝图点名次级别名或正文仅提及次级别名时，审修自动带入该角色作者状态', () => {
+    const f = fixture()
+    f.db.prepare('INSERT INTO characters(character_id,name,role,cs_updated_at_chapter,cs_location,cs_provenance) VALUES(?,?,?,1,?,?)')
+      .run('lin', '林岚', 'protagonist', '北塔', JSON.stringify({ location: { kind: 'author', chapterNumber: 1 } }))
+    f.db.prepare('INSERT INTO characters(character_id,name,role,cs_updated_at_chapter,cs_location,cs_provenance) VALUES(?,?,?,1,?,?)')
+      .run('su', '苏晚', 'supporting', '月桂港', JSON.stringify({ location: { kind: 'author', chapterNumber: 1 } }))
+    f.db.prepare('INSERT INTO character_aliases VALUES(?,?,?,?,NULL)').run('lin', '林岚', 'seed', 0)
+    f.db.prepare('INSERT INTO character_aliases VALUES(?,?,?,?,NULL)').run('lin', '海图测绘师', 'alias:seed', 1)
+    f.db.prepare('INSERT INTO character_aliases VALUES(?,?,?,?,NULL)').run('su', '苏晚', 'seed', 0)
+    f.db.prepare('INSERT INTO character_aliases VALUES(?,?,?,?,NULL)').run('su', '阿晚', 'alias:seed', 1)
+    insertContinuityBaseline(f.db)
+
+    const body = '海图测绘师推开木门，桌上留着阿晚的字条。'
+    f.db.prepare('UPDATE contents SET body=? WHERE id=1').run(body)
+    f.request.expectedDraft.contentHash = textHash(body)
+    f.db.prepare('INSERT INTO blueprints(chapter_number,title,characters,key_events) VALUES(2,?,?,?)')
+      .run('夜访', JSON.stringify(['海图测绘师']), '核对字条')
+
+    const captured = f.capture()
+    expect(captured.characterStates).toContain('北塔')
+    expect(captured.characterStates).toContain('月桂港')
+  })
+
+  it('存在本章蓝图且无点名、无提及匹配时保持空选集，不把全部 on_mention 角色灌入审修上下文', () => {
+    const f = fixture()
+    f.db.prepare('INSERT INTO characters(character_id,name,role,cs_updated_at_chapter,cs_location,cs_provenance) VALUES(?,?,?,1,?,?)')
+      .run('lin', '林岚', 'protagonist', '北塔', JSON.stringify({ location: { kind: 'author', chapterNumber: 1 } }))
+    insertContinuityBaseline(f.db)
+    f.db.prepare('INSERT INTO blueprints(chapter_number,title,characters,key_events) VALUES(2,?,?,?)')
+      .run('空镜', '[]', '海面起雾')
+
+    const captured = f.capture()
+    expect(captured.characterStates).toBe('（暂无）')
   })
 })

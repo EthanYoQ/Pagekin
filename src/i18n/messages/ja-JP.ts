@@ -299,6 +299,7 @@ export const jaJP = {
   'error.characterStateChanged': '反映されていません。この状態は後から変更されました。更新して確認してください。',
   'error.characterRosterNeedsRepair': '先に「登場人物一覧」の案内に従って、古い人物データを修復してください。',
   'error.characterRosterNameRequired': '名前のない人物がいます。すべての人物に名前を付けてから、保存してください。',
+  'error.characterRosterContextInclusionInvalid': '読み込み方針の値が無効です。選び直してから保存してください。',
   'error.characterRosterNameDuplicate': '同じ名前の人物が 2 人います。人物の名前は重複できません。一方の名前を変えてから、保存してください。',
   'error.characterRosterRelationshipInvalid': '入力が不完全な関係があります。一覧の人物を選び、説明を書いてください。重複はできません。',
   'error.characterStateSourceConflict': '定稿は保存済みですが、人物の状態は未更新です。再試行するか、「登場人物一覧」で編集してください。',

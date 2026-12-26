@@ -9,6 +9,9 @@ import { DEFAULT_MATERIAL_ADMISSION } from '../../../shared/generation-owner-con
 import { DRAFT_SHORT_OUTLINE_PURPOSE, DRAFT_SHORT_OUTLINE_UNITS, draftShortOutlinePrompt, draftShortOutlineBlock, draftShortOutlineTask } from '../../../shared/draft-short-outline'
 import { isWorkflowCancellation, WorkflowCancelledError } from '../workflow-cancellation'
 export { sanitizeDraftText } from '../../../shared/draft-visible-text'
+import { blueprintCastMentionTexts } from '../../../shared/character-context-selection'
+import { synopsisForDraftChapter } from '../../../shared/synopsis-chapter-range'
+export { synopsisForDraftChapter } from '../../../shared/synopsis-chapter-range'
 import { createWorkflowMainGenerationRuntime } from '../workflow-main-generation'
 import type { MainGenerationRunHandle } from '../../generation/generation-runtime'
 import { formatResourceUri } from '../../../shared/project-paths'
@@ -88,120 +91,6 @@ const CROSS_CHAPTER_REUSE_CJK_NGRAM_CHARS = 8
 const CROSS_CHAPTER_REUSE_ENGLISH_NGRAM_CHARS = 20
 const CROSS_CHAPTER_REUSE_LONG_RUN_CHARS = 80
 const STREAM_PREVIEW_INTERVAL_MS = 250
-
-const SYNOPSIS_FALLBACK_MAX_CHARS = 1200
-
-type ChapterHeading = Readonly<{
-  lineIndex: number
-  from: number
-  to: number
-  markdownLevel: number
-}>
-
-function clipSynopsisFallback(text: string): string {
-  const trimmed = text.trim()
-  const chars = [...trimmed]
-  return chars.length <= SYNOPSIS_FALLBACK_MAX_CHARS
-    ? trimmed
-    : chars.slice(0, SYNOPSIS_FALLBACK_MAX_CHARS).join('').trimEnd()
-}
-
-function parseChapterHeading(line: string, lineIndex: number): ChapterHeading | null {
-  const direct = /^\s*(?:(#{1,6})[\t ]+)?(?:第\s*([1-9]\d*)(?:\s*[–—~～至到-]\s*(?:第\s*)?([1-9]\d*))?\s*章|Chapters?[\t ]+([1-9]\d*)(?:[\t ]*(?:[–—~-]|to)[\t ]*([1-9]\d*))?)(?=[\t ]*(?:[:：.．—-]|$))/iu.exec(line)
-  if (direct) {
-    if (!direct[1] && !/^[\t ]*[:：]\s*\S/u.test(line.slice(direct[0].length))) return null
-    const from = Number(direct[2] ?? direct[4])
-    const to = Number(direct[3] ?? direct[5] ?? from)
-    return {
-      lineIndex,
-      from,
-      to,
-      markdownLevel: direct[1]?.length ?? 0,
-    }
-  }
-
-  const markdownHeading = /^\s*(#{1,6})[\t ]+(.+)$/u.exec(line)
-  if (!markdownHeading) return null
-  const headingText = markdownHeading[2]!
-  const zhRange = /(?:第\s*)?([1-9]\d*)\s*(?:[-–—~～至到])\s*(?:第\s*)?([1-9]\d*)\s*章/u.exec(headingText)
-  if (zhRange) {
-    return {
-      lineIndex,
-      from: Number(zhRange[1]),
-      to: Number(zhRange[2]),
-      markdownLevel: markdownHeading[1]!.length,
-    }
-  }
-  const zhParenSingle = /[（(]\s*第\s*([1-9]\d*)\s*章\s*[）)]/u.exec(headingText)
-  if (zhParenSingle) {
-    const chapter = Number(zhParenSingle[1])
-    return {
-      lineIndex,
-      from: chapter,
-      to: chapter,
-      markdownLevel: markdownHeading[1]!.length,
-    }
-  }
-  const enRange = /(?:Chapters?|Ch\.?)[\t ]+([1-9]\d*)(?:[\t ]*(?:[-–—~]|to)[\t ]*([1-9]\d*))?/iu.exec(headingText)
-  if (enRange) {
-    const from = Number(enRange[1])
-    const to = Number(enRange[2] ?? from)
-    return {
-      lineIndex,
-      from,
-      to,
-      markdownLevel: markdownHeading[1]!.length,
-    }
-  }
-  return null
-}
-
-export function synopsisForDraftChapter(synopsis: string, chapterNumber: number): string {
-  const trimmed = synopsis.trim()
-  if (/^\s*(?:`{3,}|~{3,})/mu.test(trimmed)) return clipSynopsisFallback(trimmed)
-  const lines = trimmed.split(/\r?\n/u)
-  const headings = lines
-    .map((line, lineIndex) => parseChapterHeading(line, lineIndex))
-    .filter((heading): heading is ChapterHeading => heading !== null)
-  if (headings.length < 2) return clipSynopsisFallback(trimmed)
-
-  const firstLevel = headings[0]!.markdownLevel
-  const hasConsistentHeadingStyle = headings.every(heading => heading.markdownLevel === firstLevel)
-  const hasStrictChapterOrder = headings.every((heading, index) => (
-    heading.from <= heading.to
-    && (index === 0 || heading.from > headings[index - 1]!.to)
-  ))
-  if (!hasConsistentHeadingStyle || !hasStrictChapterOrder) {
-    return clipSynopsisFallback(trimmed)
-  }
-
-  const currentHeadings = headings.filter(heading => heading.from <= chapterNumber && chapterNumber <= heading.to)
-  if (currentHeadings.length !== 1) {
-    const overviewBeforeFirstHeading = lines.slice(0, headings[0]!.lineIndex).join('\n').trim()
-    return clipSynopsisFallback(overviewBeforeFirstHeading || trimmed)
-  }
-
-  const headingsByLine = new Map(headings.map(heading => [heading.lineIndex, heading]))
-  let activeRange: Pick<ChapterHeading, 'from' | 'to'> | null = null
-  const projected: string[] = []
-  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
-    const line = lines[lineIndex]!
-    const chapterHeading = headingsByLine.get(lineIndex)
-    if (chapterHeading) {
-      activeRange = chapterHeading
-    } else {
-      const markdownHeading = /^\s*(#{1,6})\s+/u.exec(line)
-      if (markdownHeading && (firstLevel === 0 || markdownHeading[1]!.length <= firstLevel)) {
-        activeRange = null
-      }
-    }
-    if (
-      activeRange === null
-      || (activeRange.from <= chapterNumber && chapterNumber <= activeRange.to)
-    ) projected.push(line)
-  }
-  return projected.join('\n').trim()
-}
 
 function exactParagraphs(values: readonly string[]): ReadonlySet<string> {
   return new Set(values.flatMap(value => (
@@ -704,7 +593,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       )
       if (previousCandidate) {
         previousEndingForCast = previousChapterEnding(previousCandidate.content)
-      } else {
+      } else if (!this.resumeHandle || (earlyRecovery?.selectedFinalizedDraftIds?.length ?? 0) > 0) {
         await ignoreFailure('previous finalized chapter ending unavailable for cast selection', async () => {
           const meta = await ipc.invokeWithProjectSession(
             projectSession,
@@ -724,16 +613,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
         })
       }
     }
-    const castMentionTexts = [
-      this.chapterInfo.title ?? '',
-      this.chapterInfo.purpose ?? '',
-      this.chapterInfo.keyEvents ?? '',
-      this.chapterInfo.startState ?? '',
-      this.chapterInfo.endState ?? '',
-      this.chapterInfo.suspenseHook ?? '',
-      this.chapterInfo.userGuidance ?? '',
-      previousEndingForCast,
-    ]
+    const castMentionTexts = blueprintCastMentionTexts(this.chapterInfo, previousEndingForCast)
     const prepareFromCurrentRoster = async () => {
       const characterMaterial = await readCharacterProfiles(
         expectedProjectPath,

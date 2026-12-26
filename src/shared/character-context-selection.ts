@@ -1,16 +1,28 @@
 import {
+  normalizeCharacterAliases,
   normalizeCharacterContextInclusion,
   type CharacterContextInclusion,
 } from './character-roster'
 
 export const MAX_AUTO_MENTIONED_CHARACTERS = 8
 export const MIN_AUTO_ALIAS_CHARS = 2
+export const PREVIOUS_ENDING_MAX_CHARS = 1_000
 
 export interface SelectableCharacter {
   characterId?: string
   name: string
   aliases?: readonly string[]
   contextInclusion?: CharacterContextInclusion
+}
+
+export interface BlueprintMentionFields {
+  title?: string | null
+  purpose?: string | null
+  keyEvents?: string | null
+  startState?: string | null
+  endState?: string | null
+  suspenseHook?: string | null
+  userGuidance?: string | null
 }
 
 export interface SelectActiveCastInput<T extends SelectableCharacter> {
@@ -22,6 +34,35 @@ export interface SelectActiveCastInput<T extends SelectableCharacter> {
 }
 
 const ASCII_TERM_PATTERN = /^[A-Za-z0-9 _'-]+$/u
+
+export function previousChapterEnding(content: string): string {
+  const trimmed = content.trim()
+  if (trimmed.length <= PREVIOUS_ENDING_MAX_CHARS) return trimmed
+
+  const tail = trimmed.slice(-PREVIOUS_ENDING_MAX_CHARS)
+  const firstBoundary = /(?:\r?\n\s*\r?\n|[。！？!?][”’"'）)\]】」』]*|\.[”’"')\]]*(?=\s|$))/u.exec(tail)
+  return firstBoundary
+    ? tail.slice(firstBoundary.index + firstBoundary[0].length).trim() || tail.trim()
+    : tail.trim()
+}
+
+export function blueprintCastMentionTexts(
+  blueprint: BlueprintMentionFields | null | undefined,
+  ...extraTexts: Array<string | null | undefined>
+): string[] {
+  const blueprintTexts = blueprint
+    ? [
+        blueprint.title ?? '',
+        blueprint.purpose ?? '',
+        blueprint.keyEvents ?? '',
+        blueprint.startState ?? '',
+        blueprint.endState ?? '',
+        blueprint.suspenseHook ?? '',
+        blueprint.userGuidance ?? '',
+      ]
+    : []
+  return [...blueprintTexts, ...extraTexts.map(text => text ?? '')]
+}
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
@@ -37,26 +78,13 @@ function matchesMention(corpus: string, corpusLower: string, rawTerm: string): b
   return corpus.includes(term)
 }
 
-function activeAliasesFor(entry: SelectableCharacter): string[] {
-  if (!entry.aliases?.length) return []
-  const primary = entry.name.trim()
-  const seen = new Set<string>()
-  const result: string[] = []
-  for (const raw of entry.aliases) {
-    const trimmed = raw.trim()
-    if (!trimmed || trimmed === primary) continue
-    const key = trimmed.toLocaleLowerCase('en-US')
-    if (seen.has(key)) continue
-    seen.add(key)
-    result.push(trimmed)
-  }
-  return result
-}
-
 export function selectActiveCast<T extends SelectableCharacter>(input: SelectActiveCastInput<T>): T[] {
   const maxAuto = input.maxAutoMentioned ?? MAX_AUTO_MENTIONED_CHARACTERS
   const selected = new Set<T>()
   const inclusionOf = (entry: T) => normalizeCharacterContextInclusion(entry.contextInclusion)
+  const aliasesByEntry = new Map<T, string[]>(
+    input.entries.map(entry => [entry, normalizeCharacterAliases(entry.aliases, entry.name) ?? []]),
+  )
 
   const relevantNames = new Set(
     input.explicitNames
@@ -68,7 +96,7 @@ export function selectActiveCast<T extends SelectableCharacter>(input: SelectAct
     const named = input.entries.filter(card => card.name === name)
     const aliased = input.entries.filter(card => {
       if (card.name === name) return false
-      if (activeAliasesFor(card).includes(name)) return true
+      if ((aliasesByEntry.get(card) ?? []).includes(name)) return true
       return Boolean(
         card.characterId
         && input.historicalAliases?.some(alias => alias.name === name && alias.characterId === card.characterId),
@@ -96,7 +124,7 @@ export function selectActiveCast<T extends SelectableCharacter>(input: SelectAct
       if (added >= maxAuto) break
       if (selected.has(card) || inclusionOf(card) !== 'on_mention') continue
       const primaryMatched = matchesMention(corpus, corpusLower, card.name)
-      const aliasMatched = !primaryMatched && activeAliasesFor(card).some(alias => (
+      const aliasMatched = !primaryMatched && (aliasesByEntry.get(card) ?? []).some(alias => (
         [...alias].length >= MIN_AUTO_ALIAS_CHARS && matchesMention(corpus, corpusLower, alias)
       ))
       if (primaryMatched || aliasMatched) {

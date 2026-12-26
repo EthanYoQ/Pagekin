@@ -299,6 +299,7 @@ export const zhCN = {
   'error.characterStateChanged': '没有采用，这项状态后来被改过。请刷新再看。',
   'error.characterRosterNeedsRepair': '请先按角色名单的提示修复旧角色数据，再操作。',
   'error.characterRosterNameRequired': '有角色没有填名字。给每个角色填上名字后再保存。',
+  'error.characterRosterContextInclusionInvalid': '出场带入策略无效，请重新选择后再保存。',
   'error.characterRosterNameDuplicate': '有两个角色用了同一个名字。角色名不能重复，改名后再保存。',
   'error.characterRosterRelationshipInvalid': '有条角色关系没填好。请选名单里的角色并写说明，别重复。',
   'error.characterStateSourceConflict': '定稿已保存，角色状态没更新。请重试，不行就到角色名单改。',

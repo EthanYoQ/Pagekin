@@ -424,7 +424,7 @@
 .cast-alias-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--s-2);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -444,8 +444,8 @@
 .cast-alias-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px 6px 3px 10px;
+  gap: var(--s-1);
+  padding: var(--s-1) var(--s-2) var(--s-1) var(--s-3);
   border-radius: var(--radius-pill);
   background: var(--surface-2);
   box-shadow: 0 0 0 1px var(--rule);
@@ -469,13 +469,18 @@
   transition: color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
 
-.cast-alias-remove:hover {
+.cast-alias-remove:hover:not(:disabled) {
   color: var(--ink);
-  background: var(--accent-soft);
+  background: var(--wash);
 }
 
-.cast-alias-remove:active {
+.cast-alias-remove:active:not(:disabled) {
   transform: scale(0.97);
+}
+
+.cast-alias-remove:disabled {
+  color: var(--ink-4);
+  cursor: not-allowed;
 }
 
 .cast-alias-add {
@@ -507,14 +512,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cast-alias-chip {
-    animation: none;
-  }
-
-  .cast-alias-remove {
-    transition: none;
-  }
-
   .cast-alias-remove:active {
     transform: none;
   }

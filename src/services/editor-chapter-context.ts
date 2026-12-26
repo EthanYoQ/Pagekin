@@ -2,7 +2,7 @@ import { ignoreFailure } from '../shared/ignore-failure'
 import { ipc } from './ipc-client'
 import { promptLanguageText } from './prompt-language'
 import { activeNarrativeThreadBlock, listRelevantNarrativeThreads, readCharacterProfiles } from './workflows/chapter-context-readers'
-import { previousChapterEnding } from './workflows/chapter-materials'
+import { blueprintCastMentionTexts, previousChapterEnding } from '../shared/character-context-selection'
 import { localizeNovelConfigFacts } from '../shared/novel-config-localization'
 import { EDITOR_CONTEXT_PLAN, EDITOR_CONTEXT_PREVIOUS_ENDING_BELOW, type EditorContextBlock, type EditorContextReadKind,
   type EditorInlineChapterContext, type EditorInlineRequest } from '../shared/editor-inline-generation'
@@ -29,6 +29,24 @@ export async function prepareEditorChapterContext(request: {
     ? await ignoreFailure('chapter blueprint unavailable', () =>
       ipc.invokeWithProjectSession(session, 'db:blueprint-get', chapterNumber, path)) : null
   const names = blueprint?.characters ?? []
+  let previousEndingPromise: Promise<Read> | null = null
+  const readPreviousEnding = (): Promise<Read> => {
+    if (chapterNumber <= 1 || request.precedingChars >= EDITOR_CONTEXT_PREVIOUS_ENDING_BELOW) {
+      return Promise.resolve({ text: '' })
+    }
+    if (!previousEndingPromise) {
+      previousEndingPromise = (async (): Promise<Read> => {
+        try {
+          const meta = await ipc.invokeWithProjectSession(session, 'db:draft-get-finalized', chapterNumber - 1, path)
+          const full = meta ? await ipc.invokeWithProjectSession(session, 'db:draft-get-full', meta.id, path) : null
+          return { text: full ? previousChapterEnding(full.content) : '' }
+        } catch {
+          return 'unreadable'
+        }
+      })()
+    }
+    return previousEndingPromise
+  }
   const reads: Partial<Record<EditorContextReadKind, () => Promise<Read>>> = {
     style: async () => {
       const pov = localizeNovelConfigFacts({ narrativePOV: request.novelConfig.narrativePOV }, language).narrativePOV
@@ -45,26 +63,9 @@ export async function prepareEditorChapterContext(request: {
     ].filter(([, value]) => value?.trim()).map(([label, value]) => `${label}${say('：', ': ')}${value!.trim()}`).join('\n') },
     characters: async () => {
       const profileNames = [...names, blueprint?.povCharacter?.trim() ?? ''].filter(Boolean)
-      let previousEndingText = ''
-      if (chapterNumber > 1 && request.precedingChars < EDITOR_CONTEXT_PREVIOUS_ENDING_BELOW) {
-        await ignoreFailure('previous finalized chapter ending unavailable for editor cast selection', async () => {
-          const meta = await ipc.invokeWithProjectSession(session, 'db:draft-get-finalized', chapterNumber - 1, path)
-          const full = meta ? await ipc.invokeWithProjectSession(session, 'db:draft-get-full', meta.id, path) : null
-          if (full?.content?.trim()) previousEndingText = previousChapterEnding(full.content)
-        })
-      }
-      const mentionTexts = blueprint
-        ? [
-            blueprint.title ?? '',
-            blueprint.purpose ?? '',
-            blueprint.keyEvents ?? '',
-            blueprint.startState ?? '',
-            blueprint.endState ?? '',
-            blueprint.suspenseHook ?? '',
-            blueprint.userGuidance ?? '',
-            previousEndingText,
-          ]
-        : [previousEndingText]
+      const previousRead = await readPreviousEnding()
+      const previousEndingText = previousRead === 'unreadable' ? '' : previousRead.text
+      const mentionTexts = blueprintCastMentionTexts(blueprint, previousEndingText)
       const read = await readCharacterProfiles(path, session, language, chapterNumber, profileNames, undefined, mentionTexts)
       return read.unavailable ? 'unreadable' : { text: read.text }
     },
@@ -75,16 +76,7 @@ export async function prepareEditorChapterContext(request: {
       threadsLeftOut = block.leftOut
       return { text: block.lines.join('\n') }
     },
-    'previous-ending': async () => {
-      if (chapterNumber === 1 || request.precedingChars >= EDITOR_CONTEXT_PREVIOUS_ENDING_BELOW) return { text: '' }
-      try {
-        const meta = await ipc.invokeWithProjectSession(session, 'db:draft-get-finalized', chapterNumber - 1, path)
-        const full = meta ? await ipc.invokeWithProjectSession(session, 'db:draft-get-full', meta.id, path) : null
-        return { text: full ? previousChapterEnding(full.content) : '' }
-      } catch {
-        return 'unreadable'
-      }
-    },
+    'previous-ending': () => readPreviousEnding(),
   }
   const blocks: EditorContextBlock[] = []
   const unreadable: EditorContextReadKind[] = []

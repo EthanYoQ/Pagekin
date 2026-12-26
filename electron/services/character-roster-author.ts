@@ -3,13 +3,13 @@ import { resolveStateEffectiveChapter } from '../../src/shared/character-continu
 import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
 import { CHARACTER_ROSTER_SCHEMA_VERSION, CHARACTER_STATE_TEXT_FIELDS, DEFAULT_CHARACTER_CONTEXT_INCLUSION,
-  isCharacterContextInclusion, normalizeCharacterAliases,
   type CharacterRosterCommitRequest, type CharacterRosterCommitReceipt, type CharacterRosterEntry,
   type CharacterRosterCharacterState, type CharacterStateFieldProvenance } from '../../src/shared/character-roster'
 import { CharacterRosterRepository, commitCharacterIdentities, normalizeAuthorRosterEntry,
   refreshCharacterIdentityProjection, type CharacterIdentityCommitRequest } from '../repositories/character-roster-repository'
 import { hasCharacterIdentitySchema } from '../repositories/character-repository'
 import { deleteCharacterRelationship, readStateChapterRange, writeCharacterStateField } from '../repositories/character-continuity-repository'
+import { replayKeyItemsAfterChapter } from '../repositories/character-key-items-replay'
 
 const fields = ['name', 'role', 'gender', 'age', 'appearance', 'personality', 'background', 'abilities', 'motivation', 'arc', 'notes'] as const
 const draftId = /^draft:[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/iu
@@ -31,17 +31,6 @@ function normalize(candidate: CharacterRosterCommitRequest): AuthorRequest {
     const entry = normalizeAuthorRosterEntry(raw) as AuthorEntry
     entry.characterId = raw.characterId
     for (const field of fields) if (typeof raw[field] === 'string') Object.assign(entry, { [field]: raw[field] })
-    if (raw.aliases !== undefined) {
-      if (!Array.isArray(raw.aliases) || raw.aliases.some(item => typeof item !== 'string')) throw new Error('CHARACTER_AUTHOR_ENTRY_INVALID')
-      const normalizedAliases = normalizeCharacterAliases(raw.aliases, entry.name)
-      if (normalizedAliases) entry.aliases = normalizedAliases
-      else delete entry.aliases
-    }
-    if (raw.contextInclusion !== undefined) {
-      if (!isCharacterContextInclusion(raw.contextInclusion)) throw new Error('CHARACTER_AUTHOR_ENTRY_INVALID')
-      if (raw.contextInclusion !== DEFAULT_CHARACTER_CONTEXT_INCLUSION) entry.contextInclusion = raw.contextInclusion
-      else delete entry.contextInclusion
-    }
     if (raw.legacyRelationshipNotes !== undefined) {
       if (typeof raw.legacyRelationshipNotes !== 'string') throw new Error('CHARACTER_AUTHOR_ENTRY_INVALID')
       entry.legacyRelationshipNotes = raw.legacyRelationshipNotes
@@ -162,8 +151,17 @@ export function commitAuthorCharacterRoster(db: Database.Database, candidate: Ch
           const provenance = JSON.parse(storedProvenance.get(id) as string | null || '{}') as Record<string, CharacterStateFieldProvenance & { revision?: number }>
           for (const field of changed) {
             const saveChapter = Math.max(state.updatedAtChapter, lastFinalizedChapter)
-            provenance[field] = { kind: 'author', chapterNumber: saveChapter, revision: (provenance[field]?.revision ?? 0) + 1 }
+            const nextFieldRevision = (provenance[field]?.revision ?? 0) + 1
+            provenance[field] = { kind: 'author', chapterNumber: saveChapter, revision: nextFieldRevision }
             writeCharacterStateField(db, { characterId: id, characterName: entry.name, field, value: state[field], origin: { kind: 'author', operationId: approvalId, effectiveChapter, saveChapter } })
+            if (field === 'keyItems') {
+              replayKeyItemsAfterChapter(db, {
+                characterId: id,
+                characterName: entry.name,
+                afterChapter: effectiveChapter,
+                tokenPrefix: `${approvalId}:${nextFieldRevision}`,
+              })
+            }
           }
           db.prepare('UPDATE characters SET cs_updated_at_chapter=?,cs_provenance=? WHERE character_id=?').run(state.updatedAtChapter, JSON.stringify(provenance), id)
         }

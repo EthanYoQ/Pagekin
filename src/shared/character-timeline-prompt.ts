@@ -60,12 +60,15 @@ function promptEntry(
     case 'derived': {
       if (!node.quote?.text.trim()) return null
       const quote = clipped(node.quote.text, MAX_CONTENT_CHARS), source = node.provenance.source.chapterNumber
+      const text = node.aspect === 'relation'
+        ? `${say(`定稿记录·${zhAspect}（第${source}章，原文：${quote}）`, `Finalized record, ${enAspect} (chapter ${source}, exact text: ${quote})`)}${suffix}`
+        : `${say(`定稿记录·${zhAspect}（第${source}章）：${value}（原文：${quote}）`, `Finalized record, ${enAspect} (chapter ${source}): ${value} (exact text: ${quote})`)}${suffix}`
       return {
         authored: false,
         chapter: source,
         priority,
         inActiveCast,
-        text: `${say(`定稿记录·${zhAspect}（第${source}章）：${value}（原文：${quote}）`, `Finalized record, ${enAspect} (chapter ${source}): ${value} (exact text: ${quote})`)}${suffix}`,
+        text,
       }
     }
     case 'legacy':

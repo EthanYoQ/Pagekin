@@ -6,10 +6,10 @@ import {
   CHARACTER_ROSTER_ROLES,
   CHARACTER_ROSTER_SCHEMA_VERSION,
   CHARACTER_STATE_TEXT_FIELDS,
-  DEFAULT_CHARACTER_CONTEXT_INCLUSION,
   characterRosterIdentityKey,
   isCharacterContextInclusion,
   normalizeCharacterAliases,
+  storedCharacterContextInclusion,
   type CharacterContextInclusion,
   type CharacterRosterCharacterState,
   type CharacterRosterEntry,
@@ -186,9 +186,7 @@ function normalizeEntry(
     if (!isCharacterContextInclusion(value.contextInclusion)) {
       throw new Error('CHARACTER_ROSTER_CONTEXT_INCLUSION_INVALID')
     }
-    if (value.contextInclusion !== DEFAULT_CHARACTER_CONTEXT_INCLUSION) {
-      contextInclusion = value.contextInclusion
-    }
+    contextInclusion = storedCharacterContextInclusion(value.contextInclusion)
   }
   return {
     name,
@@ -232,43 +230,44 @@ export function normalizeAuthorRosterEntry(value: unknown): CharacterRosterEntry
   return normalizeEntry({ ...value, relationships: [] }, true)
 }
 
+function canonicalEntryCore(
+  entry: CharacterRosterEntry,
+  includeAliases: boolean,
+): Omit<CharacterRosterEntry, 'relationships'> {
+  const { aliases: rawAliases, contextInclusion: rawInclusion, relationships: _relationships, ...rest } = entry
+  void _relationships
+  const aliases = includeAliases && rawAliases?.length ? [...rawAliases].sort(compareText) : undefined
+  const contextInclusion = storedCharacterContextInclusion(rawInclusion)
+  return {
+    ...rest,
+    ...(aliases ? { aliases } : {}),
+    ...(contextInclusion ? { contextInclusion } : {}),
+  }
+}
+
 function canonicalEntries(entries: CharacterRosterEntry[]): CharacterRosterEntry[] {
   return [...entries]
-    .map(entry => {
-      const { aliases: rawAliases, contextInclusion: rawInclusion, ...rest } = entry
-      const aliases = rawAliases?.length ? [...rawAliases].sort(compareText) : undefined
-      const contextInclusion = rawInclusion && rawInclusion !== DEFAULT_CHARACTER_CONTEXT_INCLUSION ? rawInclusion : undefined
-      return {
-        ...rest,
-        ...(aliases ? { aliases } : {}),
-        ...(contextInclusion ? { contextInclusion } : {}),
-        relationships: [...entry.relationships].sort((left, right) => (
-          compareText(left.target, right.target) || compareText(left.relation, right.relation)
-        )),
-      }
-    })
+    .map(entry => ({
+      ...canonicalEntryCore(entry, false),
+      relationships: [...entry.relationships].sort((left, right) => (
+        compareText(left.target, right.target) || compareText(left.relation, right.relation)
+      )),
+    }))
     .sort((left, right) => compareText(left.name, right.name))
 }
 
 function canonicalIdentityEntries(entries: CharacterRosterEntry[]): CharacterRosterEntry[] {
   return [...entries]
-    .map(entry => {
-      const { aliases: rawAliases, contextInclusion: rawInclusion, ...rest } = entry
-      const aliases = rawAliases?.length ? [...rawAliases].sort(compareText) : undefined
-      const contextInclusion = rawInclusion && rawInclusion !== DEFAULT_CHARACTER_CONTEXT_INCLUSION ? rawInclusion : undefined
-      return {
-        ...rest,
-        ...(aliases ? { aliases } : {}),
-        ...(contextInclusion ? { contextInclusion } : {}),
-        relationships: [...entry.relationships]
-          .map(relationship => ({ ...relationship }))
-          .sort((left, right) => (
-            compareText(left.targetCharacterId ?? '', right.targetCharacterId ?? '')
-            || compareText(left.target, right.target)
-            || compareText(left.relation, right.relation)
-          )),
-      }
-    })
+    .map(entry => ({
+      ...canonicalEntryCore(entry, true),
+      relationships: [...entry.relationships]
+        .map(relationship => ({ ...relationship }))
+        .sort((left, right) => (
+          compareText(left.targetCharacterId ?? '', right.targetCharacterId ?? '')
+          || compareText(left.target, right.target)
+          || compareText(left.relation, right.relation)
+        )),
+    }))
     .sort((left, right) => (
       compareText(left.characterId ?? '', right.characterId ?? '')
       || compareText(left.name, right.name)
@@ -298,9 +297,7 @@ function entryFromCharacter(character: CharacterData): CharacterRosterEntry {
     ? JSON.parse(character.relationships) as CharacterRosterRelationship[]
     : []
   const aliases = normalizeCharacterAliases(character.aliases, character.name)
-  const contextInclusion = character.contextInclusion && character.contextInclusion !== DEFAULT_CHARACTER_CONTEXT_INCLUSION
-    ? character.contextInclusion
-    : undefined
+  const contextInclusion = storedCharacterContextInclusion(character.contextInclusion)
   return {
     name: character.name,
     ...(aliases ? { aliases } : {}),
@@ -424,24 +421,22 @@ function deriveRosterStatus(
   }
 }
 
+export function readActiveCharacterAliases(db: BetterSqlite3.Database): NonNullable<CharacterRosterSnapshot['aliases']> {
+  if (!hasCharacterIdentitySchema(db)) return []
+  return db.prepare(`SELECT a.character_id AS characterId,a.name,a.source_key AS sourceKey,
+    a.valid_from AS validFrom,a.valid_through AS validThrough FROM character_aliases a
+    JOIN characters c ON c.character_id=a.character_id WHERE c.retired=0
+    ORDER BY a.character_id,a.name,a.source_key,a.valid_from`).all() as NonNullable<CharacterRosterSnapshot['aliases']>
+}
+
 function identityProjectionEntries(db: BetterSqlite3.Database, includeIds = false): CharacterRosterEntry[] {
   const relationships = db.prepare(`SELECT r.source_character_id,r.target_character_id,c.name,r.relation FROM character_relationships r
     JOIN characters c ON c.character_id=r.target_character_id WHERE c.retired=0 ORDER BY r.relationship_id`).all() as { source_character_id: string; target_character_id: string; name: string; relation: string }[]
-  const activeAliasRows = db.prepare(`SELECT a.character_id,a.name FROM character_aliases a
-    JOIN characters c ON c.character_id=a.character_id WHERE c.retired=0 AND a.valid_through IS NULL ORDER BY a.name`).all() as { character_id: string; name: string }[]
-  const aliasesByCharacter = new Map<string, string[]>()
-  for (const row of activeAliasRows) {
-    const list = aliasesByCharacter.get(row.character_id) ?? []
-    list.push(row.name)
-    aliasesByCharacter.set(row.character_id, list)
-  }
   const activeIds = new Set((db.prepare('SELECT character_id FROM characters WHERE retired=0').all() as { character_id: string }[]).map(row => row.character_id))
   return sortedEntries(CharacterRepository.getAll(db).filter(character => activeIds.has(character.characterId!)).map(character => {
-    const secondaryAliases = normalizeCharacterAliases(aliasesByCharacter.get(character.characterId!) ?? [], character.name)
     const entry = entryFromCharacter(character)
     return {
       ...entry,
-      ...(secondaryAliases ? { aliases: secondaryAliases } : {}),
       ...(includeIds ? { characterId: character.characterId } : {}),
       relationships: relationships.filter(item => item.source_character_id === character.characterId).map(item => ({ target: item.name, relation: item.relation,
         ...(includeIds ? { targetCharacterId: item.target_character_id } : {}) })),
@@ -491,10 +486,7 @@ function readSnapshot(db: BetterSqlite3.Database): CharacterRosterSnapshot {
     entries: identityEntries,
     ...(hasIdentitySchema ? {
       identityRevision: db.prepare("SELECT revision FROM character_identity_meta WHERE id='main'").pluck().get() as number,
-      aliases: db.prepare(`SELECT a.character_id AS characterId,a.name,a.source_key AS sourceKey,
-        a.valid_from AS validFrom,a.valid_through AS validThrough FROM character_aliases a
-        JOIN characters c ON c.character_id=a.character_id WHERE c.retired=0
-        ORDER BY a.character_id,a.name,a.source_key,a.valid_from`).all() as NonNullable<CharacterRosterSnapshot['aliases']>,
+      aliases: readActiveCharacterAliases(db),
     } : {}),
     renderedMarkdown,
     projectionHash,
@@ -596,12 +588,10 @@ export function commitCharacterIdentities(
       }
     }
     const retireRemovedSecondaryAliases = (characterId: string, primaryName: string, desiredAliases: readonly string[]) => {
-      const primaryKey = characterRosterIdentityKey(primaryName)
-      const desiredKeys = new Set(desiredAliases.map(characterRosterIdentityKey))
+      const desiredExact = new Set(desiredAliases)
       const activeNames = db.prepare('SELECT DISTINCT name FROM character_aliases WHERE character_id=? AND valid_through IS NULL').pluck().all(characterId) as string[]
       for (const existingName of activeNames) {
-        const key = characterRosterIdentityKey(existingName)
-        if (key === primaryKey || desiredKeys.has(key)) continue
+        if (existingName === primaryName || desiredExact.has(existingName)) continue
         db.prepare('UPDATE character_aliases SET valid_through=? WHERE character_id=? AND name=? AND valid_through IS NULL').run(current, characterId, existingName)
       }
     }
@@ -635,6 +625,13 @@ export function commitCharacterIdentities(
       }
       if (change.fields.name !== undefined && change.fields.name !== row.name) {
         db.prepare('UPDATE character_aliases SET valid_through=? WHERE character_id=? AND name=? AND valid_through IS NULL').run(current, change.characterId, row.name)
+        const newPrimaryKey = characterRosterIdentityKey(change.fields.name)
+        const activeNames = db.prepare('SELECT DISTINCT name FROM character_aliases WHERE character_id=? AND valid_through IS NULL').pluck().all(change.characterId) as string[]
+        for (const existingName of activeNames) {
+          if (existingName !== change.fields.name && characterRosterIdentityKey(existingName) === newPrimaryKey) {
+            db.prepare('UPDATE character_aliases SET valid_through=? WHERE character_id=? AND name=? AND valid_through IS NULL').run(current, change.characterId, existingName)
+          }
+        }
         const activeNew = db.prepare('SELECT 1 FROM character_aliases WHERE character_id=? AND name=? AND valid_through IS NULL').get(change.characterId, change.fields.name)
         if (!activeNew) db.prepare('INSERT INTO character_aliases VALUES(?,?,?,?,NULL)').run(change.characterId, change.fields.name, request.approval.operationId, revision)
       }

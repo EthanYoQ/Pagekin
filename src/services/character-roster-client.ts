@@ -1,7 +1,7 @@
 import type { CharacterData } from '../../electron/repositories/character-repository'
 import {
-  DEFAULT_CHARACTER_CONTEXT_INCLUSION,
   normalizeCharacterAliases,
+  storedCharacterContextInclusion,
   type CharacterRosterEntry,
   type CharacterRosterRelationship,
 } from '../shared/character-roster'
@@ -39,9 +39,7 @@ export function characterRosterEntryFromCard(card: CharacterData): CharacterRost
   const relationships = parseStructuredRelationships(card.relationships)
   const name = card.name.trim()
   const aliases = normalizeCharacterAliases(card.aliases, name)
-  const contextInclusion = card.contextInclusion && card.contextInclusion !== DEFAULT_CHARACTER_CONTEXT_INCLUSION
-    ? card.contextInclusion
-    : undefined
+  const contextInclusion = storedCharacterContextInclusion(card.contextInclusion)
   return {
     characterId: card.characterId,
     name,
@@ -67,9 +65,7 @@ export function characterRosterEntryFromCard(card: CharacterData): CharacterRost
 
 export function characterCardFromRosterEntry(entry: CharacterRosterEntry): CharacterData {
   const aliases = normalizeCharacterAliases(entry.aliases, entry.name)
-  const contextInclusion = entry.contextInclusion && entry.contextInclusion !== DEFAULT_CHARACTER_CONTEXT_INCLUSION
-    ? entry.contextInclusion
-    : undefined
+  const contextInclusion = storedCharacterContextInclusion(entry.contextInclusion)
   return {
     characterId: entry.characterId,
     name: entry.name,
