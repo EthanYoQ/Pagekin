@@ -106,6 +106,7 @@ function inspectInstalledUserSkillsTier(directory: string): WritingSkillTier {
       && userSkillsTierCache.mtimeMs === dirStat.mtimeMs
       && userSkillsTierCache.ctimeMs === dirStat.ctimeMs
       && userSkillsTierCache.ino === dirStat.ino
+      && now >= userSkillsTierCache.checkedAt
       && now - userSkillsTierCache.checkedAt < USER_SKILLS_TIER_CACHE_TTL_MS
     ) {
       return userSkillsTierCache.tier

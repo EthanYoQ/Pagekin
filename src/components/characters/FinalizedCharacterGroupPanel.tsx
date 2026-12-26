@@ -99,6 +99,8 @@ export function FinalizedCharacterGroupPanel({
     ? group.candidateIds[0]!
     : ''
   const [trackedSignature, setTrackedSignature] = useState(occurrenceSignature)
+  const [trackedSingleMatchedId, setTrackedSingleMatchedId] = useState(singleMatchedId)
+  const [modeTouched, setModeTouched] = useState(false)
   const [splitMode, setSplitMode] = useState(false)
   const [mode, setMode] = useState<'create' | 'map'>(singleMatchedId ? 'map' : 'create')
   const [targetId, setTargetId] = useState(singleMatchedId || identities[0]?.characterId || '')
@@ -109,6 +111,8 @@ export function FinalizedCharacterGroupPanel({
 
   if (trackedSignature !== occurrenceSignature) {
     setTrackedSignature(occurrenceSignature)
+    setTrackedSingleMatchedId(singleMatchedId)
+    setModeTouched(false)
     if (group.occurrences.length <= 1 && splitMode) setSplitMode(false)
     setMode(singleMatchedId ? 'map' : 'create')
     setTargetId(singleMatchedId || identities[0]?.characterId || '')
@@ -116,6 +120,19 @@ export function FinalizedCharacterGroupPanel({
     setDraftName(group.displayName)
     setDraftRole(group.mergedProfile.role ?? '')
     setDraftProfile(initialDraftProfile(group))
+  } else {
+    let targetUpdated = false
+    if (trackedSingleMatchedId !== singleMatchedId) {
+      setTrackedSingleMatchedId(singleMatchedId)
+      if (singleMatchedId && !modeTouched) {
+        setMode('map')
+        setTargetId(singleMatchedId)
+        targetUpdated = true
+      }
+    }
+    if (!targetUpdated && !targetId && identities.length > 0) {
+      setTargetId(singleMatchedId || identities[0]!.characterId)
+    }
   }
 
   const matchedNames = group.candidateIds.length > 0
@@ -215,7 +232,10 @@ export function FinalizedCharacterGroupPanel({
             <SegmentedControl
               label={text('处理方式', 'Resolution mode', '処理方法')}
               value={mode}
-              onChange={setMode}
+              onChange={nextMode => {
+                setModeTouched(true)
+                setMode(nextMode)
+              }}
               options={[
                 {
                   value: 'create',

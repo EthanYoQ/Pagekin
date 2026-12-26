@@ -110,6 +110,7 @@ function planReviewedActions(input: {
   hasAuthorGuidance: boolean
   guidanceOnlyRevision: boolean
   waived: boolean
+  waiverPending: boolean
   critical: number
   toVerify: number
   finalizeHint: string | null
@@ -119,10 +120,10 @@ function planReviewedActions(input: {
 }): ReviewedActionPlan {
   const {
     restored, restoredHint, confirmWaived, followUp, nothingToRevise, included, effectiveIncluded,
-    drifted, hasAuthorGuidance, guidanceOnlyRevision, waived, critical, toVerify, finalizeHint, followUpHint, nothingToReviseHint, text,
+    drifted, hasAuthorGuidance, guidanceOnlyRevision, waived, waiverPending, critical, toVerify, finalizeHint, followUpHint, nothingToReviseHint, text,
   } = input
   const allSelectedInvalidated = drifted && included > 0 && effectiveIncluded === 0 && !hasAuthorGuidance
-  const waivedDrifted = drifted && included === 0 && waived && !hasAuthorGuidance
+  const waivedDrifted = drifted && included === 0 && waived && !hasAuthorGuidance && waiverPending
   const okTone = followUp && critical === 0 && toVerify === 0
   if (restored) return { primary: 'restored', secondaryFinalize: false, finalizeInBar: false, hint: restoredHint, okTone: false }
   if (guidanceOnlyRevision) {
@@ -431,7 +432,8 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   }
 
   const waived = checklist.items.some(item => item.decision === 'waive')
-  const confirmWaived = !drifted && included === 0 && waived && (checklist.editingChecklist || !checklist.confirmed)
+  const waiverPending = checklist.editingChecklist || !checklist.confirmed
+  const confirmWaived = !drifted && included === 0 && waived && waiverPending
   const followUp = checklist.followUp
   const nothingToRevise = checklist.reportRead && included === 0 && !waived && (followUp || !checklist.items.some(item => item.severity === 'error' || item.severity === 'warning'))
   const toVerify = checklist.items.filter(item => item.severity === 'unknown' && item.decision !== 'waive').length
@@ -446,7 +448,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
     : text('这次审稿没有需要修改的意见，可以直接定稿', 'This review found nothing to revise. You can finalize now.', '今回のレビューに修正の指摘はありません。そのまま定稿できます。')
   const reviewedPlan = planReviewedActions({
     restored, restoredHint, confirmWaived, followUp, nothingToRevise, included, effectiveIncluded,
-    drifted, hasAuthorGuidance, guidanceOnlyRevision, waived, critical, toVerify, finalizeHint, followUpHint, nothingToReviseHint, text,
+    drifted, hasAuthorGuidance, guidanceOnlyRevision, waived, waiverPending, critical, toVerify, finalizeHint, followUpHint, nothingToReviseHint, text,
   })
   const confirmWaiver = async () => {
     const targetFilePath = filePath

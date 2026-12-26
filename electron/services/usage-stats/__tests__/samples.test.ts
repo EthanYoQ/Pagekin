@@ -131,12 +131,19 @@ describe('writing_skill_tier 区分 builtin_only / custom_single / custom_bundle
     const skillsCallsSecond = readdirSpy.mock.calls.filter(([dir]) => String(dir) === skillsDir).length
     expect(skillsCallsSecond).toBe(1)
 
+    const baseNow = Date.now()
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow - 10_000)
+    expect(currentSettings().writingSkillTier).toBe('custom_single')
+    const skillsCallsAfterClockRewind = readdirSpy.mock.calls.filter(([dir]) => String(dir) === skillsDir).length
+    expect(skillsCallsAfterClockRewind).toBe(2)
+    nowSpy.mockRestore()
+
     writeSkill(globalRoot, 'bundle-style', [{ path: 'references/tone.md', content: '语调说明' }])
     const bumped = new Date(Date.now() + 2_000)
     fs.utimesSync(skillsDir, bumped, bumped)
     expect(currentSettings().writingSkillTier).toBe('custom_bundle')
     const skillsCallsThird = readdirSpy.mock.calls.filter(([dir]) => String(dir) === skillsDir).length
-    expect(skillsCallsThird).toBe(2)
+    expect(skillsCallsThird).toBe(3)
 
     fs.mkdirSync(path.join(globalRoot, 'prompts'), { recursive: true })
     const accessErr = Object.assign(new Error('permission denied'), { code: 'EACCES' })

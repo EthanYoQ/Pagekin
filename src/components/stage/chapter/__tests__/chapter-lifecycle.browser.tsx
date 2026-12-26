@@ -2268,4 +2268,41 @@ describe('审稿后编辑或润色再按意见修稿（#1462）', () => {
     })
     await expect.element(page.getByRole('button', { name: '确认不修改', exact: true })).toBeVisible()
   })
+
+  it('复查结果已确认不修改后再编辑正文：主按钮保持「定稿」不被降级为「整章重审」，且不出现无法确认旧审稿的误导提示', async () => {
+    const followUpReport = JSON.stringify({
+      summary: '上次勾选的已核对。',
+      items: [{
+        findingId: 'finding-0',
+        category: '前后矛盾',
+        severity: 'error',
+        description: '封关日期不对。',
+        quote: '他想起旧报纸上说过，这座车站在三十年前就该拆了。',
+        follows: { item: 0, severity: 'error' },
+        verdict: 'open',
+      }],
+      followUp: { cycleId: 'cycle-9', changes: 1 },
+    })
+    const draft = backend.addDraft({ status: 'draft', content: REVISED })
+    const review = backend.addReview(draft, followUpReport)
+    backend.state.cycles.set(review.id, {
+      ...backend.state.cycles.get(review.id)!,
+      findings: [{ findingId: 'finding-0', reviewItemIndex: 0, category: '前后矛盾', kind: 'literary', status: 'unresolved' }],
+    })
+    await mount()
+    await openDraft(draft.id)
+
+    await act(async () => page.getByRole('button', { name: '不修改此项' }).first().click())
+    await expect.element(page.getByRole('button', { name: '确认不修改', exact: true })).toBeVisible()
+    await click('确认不修改')
+    await vi.waitFor(() => expect(backend.writes('db:review-create')).toHaveLength(1))
+    await vi.waitFor(() => expect(document.querySelector('.stage-ch-actions .pi-btn--primary')?.textContent).toBe('定稿'))
+
+    await act(async () => {
+      useEditorStore.getState().updateTabContent(activeTab()!.id, POLISHED)
+    })
+
+    expect(document.querySelector('.stage-ch-actions .pi-btn--primary')?.textContent).toBe('定稿')
+    expect(document.querySelector('.stage-ch-hint')?.textContent).not.toContain('无法确认旧审稿')
+  })
 })

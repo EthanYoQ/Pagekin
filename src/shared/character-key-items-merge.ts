@@ -18,6 +18,7 @@ interface InventoryItem {
   detail?: string
   key: string
   rawKey: string
+  legacyRawKeys?: Set<string>
   quoted?: boolean
 }
 
@@ -241,7 +242,12 @@ export function applyKeyItemsDelta(
     const parenRawKey = normalizeParenRawKey(item)
     const keyIndex = entries.findIndex(entry => entry.key === key)
     const legacyRawIndex = keyIndex < 0 && delta.op !== 'acquire'
-      ? entries.findIndex(entry => !entry.quoted && (entry.rawKey === key || entry.rawKey === parenRawKey))
+      ? entries.findIndex(entry => !entry.quoted && (
+        entry.rawKey === key
+        || entry.rawKey === parenRawKey
+        || entry.legacyRawKeys?.has(key)
+        || entry.legacyRawKeys?.has(parenRawKey)
+      ))
       : -1
     const index = keyIndex >= 0 ? keyIndex : legacyRawIndex
     const matchedByLegacyRaw = keyIndex < 0 && legacyRawIndex >= 0
@@ -261,11 +267,17 @@ export function applyKeyItemsDelta(
       } else {
         nextDetail = matched.detail
       }
+      const nextRawKey = nextDetail ? normalizeParenRawKey(`${nextItem} (${nextDetail})`) : nextKey
+      const legacyRawKeys = matched.legacyRawKeys ? new Set(matched.legacyRawKeys) : new Set<string>()
+      if (!matched.quoted && matched.rawKey !== nextRawKey) {
+        legacyRawKeys.add(matched.rawKey)
+      }
       entries[index] = {
         item: nextItem,
         ...(nextDetail ? { detail: nextDetail } : {}),
         key: nextKey,
-        rawKey: nextDetail ? normalizeParenRawKey(`${nextItem} (${nextDetail})`) : nextKey,
+        rawKey: nextRawKey,
+        ...(legacyRawKeys.size > 0 ? { legacyRawKeys } : {}),
         quoted: needsQuoting(nextItem),
       }
     } else {

@@ -500,6 +500,11 @@ it('拆分模式提交部分章节后重置合并视图表单并在仅剩 1 章�
   expect(targetSelect.value).toBe('new-wang')
   expect(host.textContent).toContain('灰袍')
   expect(host.textContent).not.toContain('第3章背景')
+
+  const createTab = [...host.querySelectorAll('button')].find(b => b.textContent === '新建独立角色')!
+  await act(async () => { createTab.click() })
+  expect(host.querySelector<HTMLInputElement>('input[aria-label="外貌"]')!.value).toBe('灰袍')
+  expect(host.querySelector<HTMLInputElement>('input[aria-label="背景"]')!.value).toBe('')
 })
 
 it('拆分模式所选归入目标被外部移除后禁用确认本章，绝不静默退化为新建角色', async () => {
@@ -576,4 +581,134 @@ it('面板打开期间后台保存角色推进 rosterRevision 时，原地刷新
     useCharacterStore.setState(state => ({ rosterLoads: state.rosterLoads + 1 }))
   })
   await waitUntil(() => expect(host.querySelector('.cast-group-panel')).toBeNull())
+})
+
+it('空名单打开面板后后台新增首位角色时，切到归入已有角色默认选中该角色且可直接确认提交', async () => {
+  roster = []
+  revision = 2
+  await act(async () => root.render(<CharacterSuggestions key="empty-roster-open" />))
+  await waitUntil(() => expect(host.textContent).toContain('王掌柜 · 首次出场 第 1 章 · 共 3 章动态证据'))
+
+  await act(async () => { host.querySelector('.cast-suggestion button')!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+  await waitUntil(() => expect(host.textContent).toContain('轻量档案初稿（可微调）'))
+  const mapTabInitial = [...host.querySelectorAll('button')].find(b => b.textContent === '归入已有角色')!
+  expect(mapTabInitial.disabled).toBe(true)
+
+  roster = [{ characterId: 'mentor', name: '陈师父', role: 'supporting' }]
+  revision = 3
+  await act(async () => {
+    useCharacterStore.setState(state => ({ rosterRevision: (state.rosterRevision ?? 0) + 1 }))
+  })
+
+  await waitUntil(() => {
+    const mapTab = [...host.querySelectorAll('button')].find(b => b.textContent === '归入已有角色')!
+    expect(mapTab.disabled).toBe(false)
+  })
+  const mapTab = [...host.querySelectorAll('button')].find(b => b.textContent === '归入已有角色')!
+  await act(async () => { mapTab.click() })
+
+  const targetSelect = host.querySelector<HTMLSelectElement>('select[aria-label="归入目标角色：王掌柜"]')!
+  expect(targetSelect.value).toBe('mentor')
+  const mergeBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('归入并合并 3 章状态'))!
+  expect(mergeBtn.disabled).toBe(false)
+  await act(async () => { mergeBtn.click() })
+  await waitUntil(() => expect(calls('character-proposal:resolve-finalized-group')).toHaveLength(1))
+  expect(calls('character-proposal:resolve-finalized-group')[0]).toMatchObject({
+    action: 'map',
+    characterId: 'mentor',
+    expectedRevision: 3,
+  })
+})
+
+it('面板打开期间新增同名匹配角色且作者未手动切换模式时，自动切至归入模式指向匹配角色避免误建重名', async () => {
+  await act(async () => { host.querySelector('.cast-suggestion button')!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+  await waitUntil(() => expect(host.textContent).toContain('轻量档案初稿（可微调）'))
+
+  const appearanceInput = host.querySelector<HTMLInputElement>('input[aria-label="外貌"]')!
+  await act(async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!
+    descriptor.set!.call(appearanceInput, '灰布长衫')
+    appearanceInput.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+
+  roster = [...roster, { characterId: 'new-wang', name: '王掌柜', role: 'supporting' }]
+  groups = groups.map(group => (
+    group.groupKey === '王掌柜'
+      ? { ...group, candidateIds: ['new-wang'] }
+      : group
+  ))
+  revision = 4
+  await act(async () => {
+    useCharacterStore.setState(state => ({ rosterRevision: (state.rosterRevision ?? 0) + 1 }))
+  })
+
+  await waitUntil(() => expect(host.querySelector('select[aria-label="归入目标角色：王掌柜"]')).not.toBeNull())
+  const targetSelect = host.querySelector<HTMLSelectElement>('select[aria-label="归入目标角色：王掌柜"]')!
+  expect(targetSelect.value).toBe('new-wang')
+  const mergeBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('归入并合并 3 章状态'))!
+  expect(mergeBtn.disabled).toBe(false)
+})
+
+it('后台名单刷新在途时阻断确认提交，且遇 CHARACTER_ID_REVISION_CONFLICT 原地刷新版本而不关闭面板或丢弃草稿', async () => {
+  await act(async () => { host.querySelector('.cast-suggestion button')!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+  await waitUntil(() => expect(host.textContent).toContain('轻量档案初稿（可微调）'))
+
+  const appearanceInput = host.querySelector<HTMLInputElement>('input[aria-label="外貌"]')!
+  await act(async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!
+    descriptor.set!.call(appearanceInput, '手改灰袍')
+    appearanceInput.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+
+  let releaseRefresh: (() => void) | null = null
+  const refreshGate = new Promise<void>(resolve => { releaseRefresh = resolve })
+  let holdNextRead = true
+  let conflictOnce = true
+  const baseImpl = invoke.getMockImplementation()!
+  invoke.mockImplementation(async (channel: string, payload?: unknown) => {
+    if (channel === 'character-identity:read' && holdNextRead) {
+      holdNextRead = false
+      await refreshGate
+    }
+    if (channel === 'character-proposal:resolve-finalized-group' && conflictOnce) {
+      conflictOnce = false
+      revision = 9
+      roster = [...roster, { characterId: 'late-comer', name: '赵掌柜', role: 'minor' }]
+      throw new Error('CHARACTER_ID_REVISION_CONFLICT')
+    }
+    return baseImpl(channel, payload)
+  })
+
+  revision = 6
+  await act(async () => {
+    useCharacterStore.setState(state => ({ rosterRevision: (state.rosterRevision ?? 0) + 1 }))
+  })
+
+  const confirmDuringRefresh = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('新建并合并 3 章状态'))!
+  expect(confirmDuringRefresh.disabled).toBe(true)
+  await act(async () => { confirmDuringRefresh.click() })
+  expect(calls('character-proposal:resolve-finalized-group')).toHaveLength(0)
+
+  await act(async () => { releaseRefresh?.() })
+  await waitUntil(() => {
+    const confirmAfterRefresh = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('新建并合并 3 章状态'))!
+    expect(confirmAfterRefresh.disabled).toBe(false)
+  })
+
+  const confirmFirst = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('新建并合并 3 章状态'))!
+  await act(async () => { confirmFirst.click() })
+  await waitUntil(() => expect(calls('character-proposal:resolve-finalized-group')).toHaveLength(1))
+  await waitUntil(() => expect(host.querySelector('[role="alert"]')).not.toBeNull())
+  expect(host.querySelector('.cast-group-panel')).not.toBeNull()
+  expect(host.querySelector<HTMLInputElement>('input[aria-label="外貌"]')!.value).toBe('手改灰袍')
+
+  const confirmRetry = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('新建并合并 3 章状态'))!
+  await act(async () => { confirmRetry.click() })
+  await waitUntil(() => expect(calls('character-proposal:resolve-finalized-group')).toHaveLength(2))
+  expect(calls('character-proposal:resolve-finalized-group')[0]).toMatchObject({ expectedRevision: 6 })
+  expect(calls('character-proposal:resolve-finalized-group')[1]).toMatchObject({
+    action: 'create',
+    expectedRevision: 9,
+    fields: expect.objectContaining({ appearance: '手改灰袍' }),
+  })
 })
