@@ -158,6 +158,8 @@ describe('ProjectCoreRepository story secrets', () => {
     ['malformed JSON', '{not-json'],
     ['non-array JSON', '{"id":"sec-1"}'],
     ['invalid secret item', '[{"id":"","title":"坏数据","truth":"无效","visibility":"nobody","knownByCharacterIds":[],"revealChapter":null,"revealedInFinalizedChapter":null}]'],
+    ['non-array knownByCharacterIds', '[{"id":"sec-1","title":"坏数据","truth":"无效","visibility":"selected","knownByCharacterIds":"char-1","revealChapter":null,"revealedInFinalizedChapter":null}]'],
+    ['non-string entry in knownByCharacterIds', '[{"id":"sec-1","title":"坏数据","truth":"无效","visibility":"selected","knownByCharacterIds":["char-1",42],"revealChapter":null,"revealedInFinalizedChapter":null}]'],
   ])('throws STORY_SECRETS_INVALID on corrupt persisted story_secrets (%s)', (_label, raw) => {
     db.prepare("UPDATE project_core SET story_secrets = ? WHERE id = 'main'").run(raw)
     expect(() => ProjectCoreRepository.getStorySecrets(db)).toThrow('STORY_SECRETS_INVALID')

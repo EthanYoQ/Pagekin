@@ -240,6 +240,25 @@ function toWriterChapterInfo(chapterInfo: ChapterInfo, threadTasks: readonly Cha
   }
 }
 
+type PromptChapterThreadTask = Omit<ChapterThreadTask, 'authorIntent'>
+
+type PromptWriterChapterInfo = Omit<WriterChapterInfo, 'threadTasks'> & {
+  threadTasks?: readonly PromptChapterThreadTask[]
+}
+
+function promptChapterInfo(chapterInfo: WriterChapterInfo): PromptWriterChapterInfo {
+  const { threadTasks, ...rest } = chapterInfo
+  if (!threadTasks) return rest
+  return {
+    ...rest,
+    threadTasks: threadTasks.map(task => ({
+      planId: task.planId,
+      title: task.title,
+      schedule: task.schedule,
+    })),
+  }
+}
+
 function recordedThreadTasks(authorInputs: readonly { id: string; text: string }[]): ChapterThreadTask[] | null {
   const text = authorInputs.find(input => input.id === 'draft:chapter-info')?.text
   if (text === undefined) return null
@@ -440,12 +459,13 @@ function draftAuthorMaterialBlock(writingLanguage: WritingLanguage, material: {
   reconciliation?: string
   epistemicSecrets?: string
 }): string {
+  const chapterInfoJson = JSON.stringify(promptChapterInfo(material.chapterInfo), null, 2)
   const reconciliation = material.reconciliation ? `${material.reconciliation}\n\n` : ''
   const epistemicSecrets = material.epistemicSecrets ? `\n\n${material.epistemicSecrets}` : ''
   return promptLanguageText(
     writingLanguage,
     `【本章蓝图】
-${JSON.stringify(material.chapterInfo, null, 2)}
+${chapterInfoJson}
 
 【全局写作要求】
 ${material.globalGuidance}
@@ -464,7 +484,7 @@ ${material.chapterMaterials}
 
 ${reconciliation}${chapterExecutionContractText(writingLanguage, material.chapterInfo).authorItems}${epistemicSecrets}`,
     `[Current chapter blueprint]
-${JSON.stringify(material.chapterInfo, null, 2)}
+${chapterInfoJson}
 
 [Project-wide writing guidance]
 ${material.globalGuidance}
@@ -744,7 +764,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       .withWritingStyle(writingStyle)
       .withNovelConfig(novelConfigFactsJson)
       .withWordNumber(targetChars)
-      .withChapterInfo(writerChapterInfo)
+      .withChapterInfo(promptChapterInfo(writerChapterInfo))
       .withCharacterStates('')
       .withFutureBlueprints('')
       .withFilteredContext('')

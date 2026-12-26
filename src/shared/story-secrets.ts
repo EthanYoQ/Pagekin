@@ -57,8 +57,26 @@ function normalizeVisibility(value: unknown): StorySecretVisibility | null {
 function normalizeKnownByIds(
   value: unknown,
   visibility: StorySecretVisibility,
-  strictLimit: boolean,
+  strict: boolean,
 ): string[] | null {
+  if (strict) {
+    if (!Array.isArray(value)) return null
+    if (visibility !== 'selected') {
+      return value.length === 0 ? [] : null
+    }
+    const seen = new Set<string>()
+    const result: string[] = []
+    for (const entry of value) {
+      if (typeof entry !== 'string') return null
+      const trimmed = entry.trim()
+      if (!trimmed || trimmed.length > MAX_STORY_SECRET_ID_CHARS) return null
+      if (seen.has(trimmed)) continue
+      seen.add(trimmed)
+      if (result.length >= MAX_STORY_SECRET_KNOWN_BY) return null
+      result.push(trimmed)
+    }
+    return result
+  }
   if (visibility !== 'selected' || !Array.isArray(value)) return []
   const seen = new Set<string>()
   const result: string[] = []
@@ -67,16 +85,13 @@ function normalizeKnownByIds(
     const trimmed = entry.trim()
     if (!trimmed || trimmed.length > MAX_STORY_SECRET_ID_CHARS || seen.has(trimmed)) continue
     seen.add(trimmed)
-    if (result.length >= MAX_STORY_SECRET_KNOWN_BY) {
-      if (strictLimit) return null
-      break
-    }
+    if (result.length >= MAX_STORY_SECRET_KNOWN_BY) break
     result.push(trimmed)
   }
   return result
 }
 
-function normalizeStorySecret(raw: unknown, strictLimit = false): StorySecret | null {
+function normalizeStorySecret(raw: unknown, strict = false): StorySecret | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const record = raw as Record<string, unknown>
   if (typeof record.id !== 'string' || typeof record.title !== 'string' || typeof record.truth !== 'string') {
@@ -98,7 +113,7 @@ function normalizeStorySecret(raw: unknown, strictLimit = false): StorySecret | 
   const revealedInFinalizedChapter = normalizePositiveChapter(revealedRaw)
   if (revealRaw !== null && revealRaw !== undefined && revealRaw !== '' && revealChapter === null) return null
   if (revealedRaw !== null && revealedRaw !== undefined && revealedRaw !== '' && revealedInFinalizedChapter === null) return null
-  const knownByCharacterIds = normalizeKnownByIds(record.knownByCharacterIds, visibility, strictLimit)
+  const knownByCharacterIds = normalizeKnownByIds(record.knownByCharacterIds, visibility, strict)
   if (knownByCharacterIds === null) return null
   return {
     id,

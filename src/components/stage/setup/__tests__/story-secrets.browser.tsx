@@ -291,4 +291,68 @@ describe('故事秘密与角色知情视图', () => {
     await expect.element(page.getByRole('alert')).toBeVisible()
     await expect.element(page.getByRole('textbox', { name: '秘密标题' })).toHaveValue('并发失败秘密')
   })
+
+  it('保存秘密先成功后，并发在途的角色名册刷新结果仍会生效且不重复读取秘密', async () => {
+    await act(async () => root?.render(
+      <div className="paper-ink">
+        <StorySecretsSection projectKey={PROJECT_PATH} />
+      </div>,
+    ))
+
+    await act(async () => page.getByRole('button', { name: /故事秘密与信息差/ }).click())
+    await act(async () => page.getByRole('button', { name: '添加秘密' }).click())
+    await act(async () => page.getByRole('textbox', { name: '秘密标题' }).fill('灯塔暗号'))
+    await act(async () => page.getByRole('textbox', { name: '真实情况' }).fill('钟楼三响代表撤离。'))
+
+    const initialSecretsGets = invoke.mock.calls.filter(([channel]) => channel === 'db:story-secrets-get').length
+    let finishSave!: () => void
+    let finishRoster!: () => void
+    const baseImpl = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:story-secrets-save') {
+        await new Promise<void>(resolve => { finishSave = resolve })
+        storedSecrets = args[0] as StorySecret[]
+        return { success: true, secrets: storedSecrets }
+      }
+      if (channel === 'db:character-roster-read') {
+        await new Promise<void>(resolve => { finishRoster = resolve })
+        return {
+          revision: 2,
+          identityRevision: 2,
+          status: 'ready',
+          entries: [
+            ...rosterEntries,
+            { ...EMPTY_CARD, characterId: 'c-gu', name: '顾长风', relationships: [] },
+          ],
+        }
+      }
+      return baseImpl(channel, ...args)
+    })
+
+    await act(async () => {
+      await page.getByRole('button', { name: '保存秘密' }).click()
+    })
+    await vi.waitFor(() => expect(finishSave).toBeTypeOf('function'))
+
+    await act(async () => {
+      globalEventBus.emit('REFRESH_RESOURCE', {
+        resources: ['characterCards'],
+        projectPath: PROJECT_PATH,
+        projectSession: SESSION,
+      })
+    })
+    await vi.waitFor(() => expect(finishRoster).toBeTypeOf('function'))
+
+    await act(async () => finishSave())
+    await expect.element(page.getByText('灯塔暗号')).toBeVisible()
+
+    await act(async () => finishRoster())
+    await act(async () => page.getByRole('button', { name: '添加秘密' }).click())
+    await act(async () => page.getByRole('button', { name: '仅指定角色知晓' }).click())
+    const guButton = page.getByRole('button', { name: '顾长风', exact: true })
+    await expect.element(guButton).toBeVisible()
+    await act(async () => guButton.click())
+    await expect.element(guButton).toHaveAttribute('aria-pressed', 'true')
+    expect(invoke.mock.calls.filter(([channel]) => channel === 'db:story-secrets-get')).toHaveLength(initialSecretsGets)
+  })
 })

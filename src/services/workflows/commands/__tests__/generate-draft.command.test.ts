@@ -5628,4 +5628,53 @@ ${headingPrefix}第3章：潮门
     expect(runtime.complete).not.toHaveBeenCalled()
     expectNoDraftPersistence(invoke)
   })
+
+  it('strips raw authorIntent from serialized chapter-info JSON across initial, continuation, and condense prompts while preserving it in stored authorInputs', async () => {
+    const runtime = fakeOutcomes(
+      outcome(`${'初段剧情展开。'.repeat(70)}`, 'length', 1),
+      outcome(`${'续写后超出上限的段落。'.repeat(160)}`, 'stop', 2),
+      outcome(`${'压缩后达标正文。'.repeat(130)}`, 'stop', 3),
+    )
+    const secretIntent = '暗线伏笔：北塔密钥实为赝品，第十章前不可由主角道破。'
+    const { invoke, context, callbacks, command } = setup({
+      runtime,
+      wordsPerChapter: 1000,
+      wordsTarget: 1000,
+      narrativeThreads: [{
+        id: 7,
+        title: '北塔赝品密钥',
+        type: '伏笔',
+        status: 'planted',
+        targetStartChapter: 1,
+        targetEndChapter: 1,
+        authorIntent: secretIntent,
+        dormantChapters: 0,
+        overdue: false,
+        events: [],
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      }],
+    })
+
+    await command.execute({ step: {}, context, callbacks })
+    expect(runtime.complete).toHaveBeenCalledTimes(3)
+
+    const prompts = runtime.complete.mock.calls.map(([task]) =>
+      task.messages.map(message => message.content).join('\n'),
+    )
+    for (const prompt of prompts) {
+      expect(prompt).toContain(`<director_foreshadowing_only>`)
+      expect(prompt).toContain(secretIntent)
+      const outsideDirectorBlock = prompt.replace(/<director_foreshadowing_only>[\s\S]*?<\/director_foreshadowing_only>/gu, '')
+      expect(outsideDirectorBlock).not.toContain('"authorIntent"')
+      expect(outsideDirectorBlock).not.toContain(secretIntent)
+    }
+
+    const prepareCall = invoke.mock.calls.find(([channel]) => channel === 'generation:prepare-draft-context')
+    const authorInputs = (prepareCall?.[1] as { authorInputs?: Array<{ id: string; text: string }> } | undefined)?.authorInputs
+    const chapterInfoInput = authorInputs?.find(input => input.id === 'draft:chapter-info')?.text
+    expect(chapterInfoInput).toBeDefined()
+    const parsedChapterInfo = JSON.parse(chapterInfoInput!) as { threadTasks?: Array<{ authorIntent?: string }> }
+    expect(parsedChapterInfo.threadTasks?.[0]?.authorIntent).toBe(secretIntent)
+  })
 })

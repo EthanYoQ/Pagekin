@@ -46,6 +46,12 @@ describe('story-secrets', () => {
     expect(() => validateStorySecrets('bad')).toThrow('STORY_SECRETS_INVALID')
     expect(() => validateStorySecrets([makeSecret({ id: 'dup' }), makeSecret({ id: 'dup' })])).toThrow('STORY_SECRETS_INVALID')
     expect(() => validateStorySecrets([makeSecret({ revealChapter: 0 })])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([{ ...makeSecret({ visibility: 'selected' }), knownByCharacterIds: 'char-1' }])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([{ ...makeSecret({ visibility: 'nobody' }), knownByCharacterIds: 'char-1' }])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([{ ...makeSecret({ visibility: 'selected' }), knownByCharacterIds: ['char-1', 42] }])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([makeSecret({ visibility: 'selected', knownByCharacterIds: [''] })])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([makeSecret({ visibility: 'selected', knownByCharacterIds: ['c'.repeat(81)] })])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([makeSecret({ visibility: 'nobody', knownByCharacterIds: ['char-1'] })])).toThrow('STORY_SECRETS_INVALID')
     expect(validateStorySecrets([makeSecret()])).toHaveLength(1)
   })
 

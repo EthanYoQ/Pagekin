@@ -128,20 +128,21 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
   }, [projectKey])
 
   const [state, setState] = useState<StorySecretsState>(() => emptyState(scopeKey, currentSession() !== null))
-  const loadSeqRef = useRef(0)
+  const secretsSeqRef = useRef(0)
+  const rosterSeqRef = useRef(0)
   const saveSeqRef = useRef(0)
   const activeRef = useRef(false)
 
   const current = state.scopeKey === scopeKey ? state : emptyState(scopeKey, currentSession() !== null)
 
-  const loadForSession = useCallback((
+  const loadSecretsForSession = useCallback((
     session: NonNullable<ReturnType<typeof captureProjectSession>>,
     targetScopeKey: string,
     isMounted: () => boolean,
     markLoading: boolean,
   ) => {
-    const seq = ++loadSeqRef.current
-    const applies = () => isMounted() && isProjectSessionCurrent(session) && loadSeqRef.current === seq
+    const seq = ++secretsSeqRef.current
+    const applies = () => isMounted() && isProjectSessionCurrent(session) && secretsSeqRef.current === seq
     if (markLoading) {
       setState(previous => ({
         ...(previous.scopeKey === targetScopeKey ? previous : emptyState(targetScopeKey, true)),
@@ -149,38 +150,52 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
         loadError: null,
       }))
     }
-    const secretsPromise = ipc.invokeWithProjectSession(session, 'db:story-secrets-get', session.projectPath)
-    const rosterPromise = includeCharacters
-      ? ignoreFailure('character roster unavailable for story secrets', () =>
-          ipc.invokeWithProjectSession(session, 'db:character-roster-read', session.projectPath))
-      : Promise.resolve(null)
-    void Promise.all([
-      secretsPromise.then(
-        value => ({ ok: true as const, value }),
-        caught => ({ ok: false as const, caught }),
-      ),
-      rosterPromise,
-    ]).then(([secretsResult, loadedRoster]) => {
-      if (!applies()) return
-      setState(previous => {
-        const base = previous.scopeKey === targetScopeKey ? previous : emptyState(targetScopeKey, true)
-        const nextCharacters = includeCharacters && loadedRoster && (loadedRoster.status === 'ready' || loadedRoster.status === 'empty')
-          ? loadedRoster.entries.filter(entry => Boolean(entry.characterId))
-          : base.characters
-        if (!secretsResult.ok) {
+    void ipc.invokeWithProjectSession(session, 'db:story-secrets-get', session.projectPath).then(
+      secrets => {
+        if (!applies()) return
+        setState(previous => {
+          const base = previous.scopeKey === targetScopeKey ? previous : emptyState(targetScopeKey, true)
           return {
             ...base,
-            characters: nextCharacters,
-            status: 'error',
-            loadError: failureText(currentInterfaceLocale(), caughtFailure(secretsResult.caught)),
+            secrets,
+            status: 'ready',
+            loadError: null,
           }
-        }
+        })
+      },
+      caught => {
+        if (!applies()) return
+        setState(previous => {
+          const base = previous.scopeKey === targetScopeKey ? previous : emptyState(targetScopeKey, true)
+          return {
+            ...base,
+            status: 'error',
+            loadError: failureText(currentInterfaceLocale(), caughtFailure(caught)),
+          }
+        })
+      },
+    )
+  }, [])
+
+  const loadRosterForSession = useCallback((
+    session: NonNullable<ReturnType<typeof captureProjectSession>>,
+    targetScopeKey: string,
+    isMounted: () => boolean,
+  ) => {
+    if (!includeCharacters) return
+    const seq = ++rosterSeqRef.current
+    const applies = () => isMounted() && isProjectSessionCurrent(session) && rosterSeqRef.current === seq
+    void ignoreFailure('character roster unavailable for story secrets', () =>
+      ipc.invokeWithProjectSession(session, 'db:character-roster-read', session.projectPath),
+    ).then(loadedRoster => {
+      if (!applies()) return
+      if (!loadedRoster || (loadedRoster.status !== 'ready' && loadedRoster.status !== 'empty')) return
+      const nextCharacters = loadedRoster.entries.filter(entry => Boolean(entry.characterId))
+      setState(previous => {
+        const base = previous.scopeKey === targetScopeKey ? previous : emptyState(targetScopeKey, true)
         return {
           ...base,
-          secrets: secretsResult.value,
           characters: nextCharacters,
-          status: 'ready',
-          loadError: null,
         }
       })
     })
@@ -188,7 +203,8 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
 
   useEffect(() => {
     activeRef.current = true
-    loadSeqRef.current += 1
+    secretsSeqRef.current += 1
+    rosterSeqRef.current += 1
     saveSeqRef.current += 1
     const session = currentSession()
     if (!session) {
@@ -198,12 +214,13 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
     }
     let active = true
     const isEffectMounted = () => active && activeRef.current
-    loadForSession(session, scopeKey, isEffectMounted, false)
+    loadSecretsForSession(session, scopeKey, isEffectMounted, false)
+    loadRosterForSession(session, scopeKey, isEffectMounted)
 
     const normalizedKey = projectPathKey(projectKey) ?? projectKey
     const onBroadcast: SecretsListener = (targetKey, leaseId, nextSecrets) => {
       if (!isEffectMounted() || targetKey !== normalizedKey || leaseId !== session.leaseId) return
-      loadSeqRef.current += 1
+      secretsSeqRef.current += 1
       setState(previous => ({
         ...(previous.scopeKey === scopeKey ? previous : emptyState(scopeKey, true)),
         secrets: nextSecrets,
@@ -213,12 +230,14 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
     }
     listeners.add(onBroadcast)
     const unsubscribe = globalEventBus.on('REFRESH_RESOURCE', ({ projectSession, resources }) => {
-      if (emittingSelfRefresh) return
       if (!isEffectMounted() || !isProjectSessionCurrent(session) || !isProjectSessionCurrent(projectSession)) return
-      const refreshSecrets = resources.some(kind => kind === 'all' || kind === 'storySecrets')
-      const refreshCharacters = includeCharacters && resources.includes('characterCards')
-      if (refreshSecrets || refreshCharacters) {
-        loadForSession(session, scopeKey, isEffectMounted, refreshSecrets)
+      const refreshSecrets = !emittingSelfRefresh && resources.some(kind => kind === 'all' || kind === 'storySecrets')
+      const refreshCharacters = includeCharacters && resources.some(kind => kind === 'all' || kind === 'characterCards')
+      if (refreshSecrets) {
+        loadSecretsForSession(session, scopeKey, isEffectMounted, true)
+      }
+      if (refreshCharacters) {
+        loadRosterForSession(session, scopeKey, isEffectMounted)
       }
     })
     return () => {
@@ -227,13 +246,14 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
       listeners.delete(onBroadcast)
       unsubscribe()
     }
-  }, [currentSession, includeCharacters, loadForSession, projectKey, scopeKey])
+  }, [currentSession, includeCharacters, loadRosterForSession, loadSecretsForSession, projectKey, scopeKey])
 
   const reload = useCallback(() => {
     const session = currentSession()
     if (!session) return
-    loadForSession(session, scopeKey, () => activeRef.current, true)
-  }, [currentSession, loadForSession, scopeKey])
+    loadSecretsForSession(session, scopeKey, () => activeRef.current, true)
+    loadRosterForSession(session, scopeKey, () => activeRef.current)
+  }, [currentSession, loadRosterForSession, loadSecretsForSession, scopeKey])
 
   const saveSecrets = useCallback(async (nextSecrets: StorySecret[]): Promise<boolean> => {
     const session = currentSession()
@@ -258,7 +278,7 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
         return false
       }
       const persisted = result.secrets ?? nextSecrets
-      loadSeqRef.current += 1
+      secretsSeqRef.current += 1
       if (saveSeqRef.current === saveSeq) {
         setState(previous => ({
           ...(previous.scopeKey === scopeKey ? previous : emptyState(scopeKey, true)),
