@@ -2039,3 +2039,91 @@ describe('恢复前的审稿：主按钮直接是重新审稿（#702）', () => 
     expect(page.getByText(RESTORED).elements()).toEqual([])
   })
 })
+
+describe('审稿后编辑或润色再按意见修稿（#1462）', () => {
+  const POLISHED = ORIGINAL.replace(
+    '他想起母亲说过，这座车站在三十年前就该拆了。',
+    '他望着站牌上滑落的雨水，忽然觉得这座老站比记忆里更窄。',
+  )
+
+  it('审稿后未保存修改（tab.dirty = true）点修稿：先自动保存正文 B，跳过失效引文并只把存活意见经 refine-draft 执行到 B，不触碰旧周期确认', async () => {
+    const draft = backend.addDraft({ status: 'draft' })
+    backend.addReview(draft)
+    await mount()
+    await openDraft(draft.id)
+    await expect.element(page.getByRole('button', { name: '按 2 项意见修稿' })).toBeVisible()
+
+    await act(async () => {
+      useEditorStore.getState().updateTabContent(activeTab()!.id, POLISHED)
+    })
+    expect(activeTab()?.dirty).toBe(true)
+
+    await expect.element(page.getByText('正文在审稿后有改动')).toBeVisible()
+    await expect.element(page.getByText('原文已改动')).toBeVisible()
+    await expect.element(page.getByRole('button', { name: '按 1 项意见修稿' })).toBeVisible()
+    await expect.element(page.getByText('1 / 2')).toBeVisible()
+
+    await click('修稿选项')
+    await act(async () => page.getByRole('combobox', { name: /本次修稿模型/ }).selectOptions('glm'))
+    await click('按 1 项意见修稿')
+
+    await vi.waitFor(() => expect(workflows.createRefineOnlyWorkflow).toHaveBeenCalledOnce())
+    expect(activeTab()?.dirty).toBe(false)
+    expect(backend.writes('db:draft-update-content')).toEqual([[draft.id, POLISHED, POLISHED.replace(/\s+/gu, '').length, SESSION.projectPath]])
+    expect(backend.writes('db:review-create')).toEqual([])
+    expect(workflows.createRefineFromReviewWorkflow).not.toHaveBeenCalled()
+
+    const [params] = workflows.createRefineOnlyWorkflow.mock.calls[0]
+    expect(params.draftContent).toBe(POLISHED)
+    expect(params.generationModelId).toBe('glm')
+    expect(params.userRefinePrompt).toContain('晚点与道歉两句信息重叠。')
+    expect(params.userRefinePrompt).not.toContain('第 2 章写明母亲在他出生前离开。')
+  })
+
+  it('审稿后已勾选意见对应原文全部改动且无补充指导：自动保存后在发模型前拦截并提示「整章重审」，0 次 LLM 调用', async () => {
+    const draft = backend.addDraft({ status: 'draft' })
+    backend.addReview(draft)
+    await mount()
+    await openDraft(draft.id)
+    await toggle(/晚点与道歉两句信息重叠/)
+    await expect.element(page.getByRole('button', { name: '按 1 项意见修稿' })).toBeVisible()
+
+    await act(async () => {
+      useEditorStore.getState().updateTabContent(activeTab()!.id, POLISHED)
+    })
+    expect(activeTab()?.dirty).toBe(true)
+
+    await click('按 1 项意见修稿')
+    await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent ?? '').toContain('整章重审'))
+    expect(activeTab()?.dirty).toBe(false)
+    expect(backend.writes('db:draft-update-content')).toHaveLength(1)
+    expect(backend.writes('db:review-create')).toEqual([])
+    expect(workflows.createRefineOnlyWorkflow).not.toHaveBeenCalled()
+    expect(workflows.createRefineFromReviewWorkflow).not.toHaveBeenCalled()
+    expect(startWorkflow).not.toHaveBeenCalled()
+  })
+
+  it('审稿后未保存修改自动保存失败：中止修稿、保留未保存态与报错，0 次 LLM 调用', async () => {
+    const draft = backend.addDraft({ status: 'draft' })
+    backend.addReview(draft)
+    await mount()
+    await openDraft(draft.id)
+
+    await act(async () => {
+      useEditorStore.getState().updateTabContent(activeTab()!.id, POLISHED)
+    })
+    const reply = backend.invoke.getMockImplementation()!
+    backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:draft-update-content') return { success: false }
+      return reply(channel, ...args)
+    })
+
+    await click('按 1 项意见修稿')
+    await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent ?? '').toMatch(/保存/))
+    expect(activeTab()?.dirty).toBe(true)
+    expect(backend.writes('db:review-create')).toEqual([])
+    expect(workflows.createRefineOnlyWorkflow).not.toHaveBeenCalled()
+    expect(workflows.createRefineFromReviewWorkflow).not.toHaveBeenCalled()
+    expect(startWorkflow).not.toHaveBeenCalled()
+  })
+})
