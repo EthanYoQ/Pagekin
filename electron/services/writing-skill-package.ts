@@ -35,7 +35,8 @@ export {
 export const MAX_FOLDER_ENTRIES = 200
 export const MAX_FOLDER_DEPTH = 4
 export const MAX_UNMANAGED_COPY_BYTES = 16 * 1024 * 1024
-const OPEN_READ_NOFOLLOW_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0)
+const OPEN_READ_NOFOLLOW_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0)
+const OPEN_DIR_NOFOLLOW_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_DIRECTORY ?? 0) | (fs.constants.O_NOFOLLOW ?? 0)
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/u
 
 export function isSha256Hex(value: unknown): value is string {
@@ -596,14 +597,49 @@ function unlinkSymbolicLinkOrJunctionSync(linkPath: string): void {
   }
 }
 
-function removeDirectoryContentsWithoutFollowingLinksSync(directoryPath: string): void {
+function ensureOwnedDirectoryWritableForRemovalSync(directoryPath: string, dirStat: fs.Stats): void {
+  if (process.platform === 'win32' || (dirStat.mode & 0o700) === 0o700) return
+  const desiredMode = (dirStat.mode & 0o777) | 0o700
+  if (fs.constants.O_DIRECTORY) {
+    let fd: number
+    try {
+      fd = fs.openSync(directoryPath, OPEN_DIR_NOFOLLOW_FLAGS)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ELOOP') throw new Error('WRITING_SKILL_FILE_UNSAFE')
+      if (code === 'EACCES') {
+        const recheck = fs.lstatSync(directoryPath)
+        if (recheck.isSymbolicLink() || !recheck.isDirectory() || !isSameFileIdentity(dirStat, recheck)) {
+          throw new Error('WRITING_SKILL_FILE_UNSAFE')
+        }
+        fs.chmodSync(directoryPath, desiredMode)
+        return
+      }
+      throw error
+    }
+    try {
+      const fdStat = fs.fstatSync(fd)
+      if (!fdStat.isDirectory() || !isSameFileIdentity(dirStat, fdStat)) {
+        throw new Error('WRITING_SKILL_FILE_UNSAFE')
+      }
+      fs.fchmodSync(fd, desiredMode)
+    } finally {
+      ignoreFailureSync('Failed to close owned skill directory descriptor', () => fs.closeSync(fd))
+    }
+    return
+  }
+  fs.chmodSync(directoryPath, desiredMode)
+}
+
+function removeDirectoryContentsWithoutFollowingLinksSync(directoryPath: string, dirStat: fs.Stats): void {
+  ensureOwnedDirectoryWritableForRemovalSync(directoryPath, dirStat)
   for (const entryName of fs.readdirSync(directoryPath)) {
     const childPath = path.join(directoryPath, entryName)
     const childStat = fs.lstatSync(childPath)
     if (childStat.isSymbolicLink()) {
       unlinkSymbolicLinkOrJunctionSync(childPath)
     } else if (childStat.isDirectory()) {
-      removeDirectoryContentsWithoutFollowingLinksSync(childPath)
+      removeDirectoryContentsWithoutFollowingLinksSync(childPath, childStat)
       fs.rmdirSync(childPath)
     } else {
       fs.unlinkSync(childPath)
@@ -622,7 +658,7 @@ export function removeOwnedSkillDirectorySync(dirPath: string): void {
   if (topStat.isSymbolicLink() || !topStat.isDirectory()) {
     throw new Error('WRITING_SKILL_FILE_UNSAFE')
   }
-  removeDirectoryContentsWithoutFollowingLinksSync(dirPath)
+  removeDirectoryContentsWithoutFollowingLinksSync(dirPath, topStat)
   fs.rmdirSync(dirPath)
 }
 
@@ -820,11 +856,11 @@ function walkUnmanagedSkillEntriesSync(options: {
       if (info.isDirectory()) {
         if (depth >= MAX_FOLDER_DEPTH) throw new WritingSkillPackageError('FOLDER_TOO_LARGE')
         const seenDir = seenDirectoriesByKey.get(relativeKey)
-        if (seenDir !== undefined && seenDir !== normalizedRelative) {
+        if (seenDir !== undefined && seenDir !== relative) {
           throw new WritingSkillPackageError('SOURCE_INVALID')
         }
         if (!collisionSet.tryAddDirectory(normalizedRelative)) throw new WritingSkillPackageError('SOURCE_INVALID')
-        seenDirectoriesByKey.set(relativeKey, normalizedRelative)
+        seenDirectoriesByKey.set(relativeKey, relative)
         if (walk(sourcePath, relative, depth + 1)) {
           const rawDirMode = info.mode & 0o777
           if (options.stagingDirectory !== undefined) {

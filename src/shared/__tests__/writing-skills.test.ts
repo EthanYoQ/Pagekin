@@ -666,6 +666,29 @@ describe('Unicode safe segments, directory slug derivation, and full Chinese wri
       compatible: false,
       reasons: ['relative-reference'],
     })
+    const multilineRefDef = '---\nname: multiline-ref-def\n---\nFollow [guide][g].\n\n[g]:\n  ../outside.md'
+    expect(inspectWritingSkillMarkdown(multilineRefDef)).toMatchObject({
+      compatible: false,
+      reasons: ['relative-reference'],
+    })
+    expect(inspectLocalWritingSkill(multilineRefDef)).toMatchObject({
+      compatible: false,
+      reasons: ['relative-reference'],
+    })
+    const angleRefDef = '---\nname: angle-ref-def\n---\nFollow [guide][g].\n\n[g]: <./references/missing.md>'
+    expect(inspectWritingSkillMarkdown(angleRefDef)).toMatchObject({
+      compatible: true,
+      reasons: [],
+    })
+    expect(inspectLocalWritingSkill(angleRefDef)).toMatchObject({
+      compatible: true,
+      reasons: [],
+    })
+    const angleSkillDirDef = '---\nname: angle-skill-dir-def\n---\nFollow [guide][g].\n\n[g]: <${SKILL_DIR}/references/missing.md>'
+    expect(inspectWritingSkillMarkdown(angleSkillDirDef)).toMatchObject({
+      compatible: false,
+      reasons: ['relative-reference'],
+    })
     const httpsRefDef = '---\nname: https-ref-def\n---\nFollow [guide][g].\n\n[g]: https://example.com/references/a.md'
     expect(inspectWritingSkillMarkdown(httpsRefDef)).toMatchObject({
       compatible: true,

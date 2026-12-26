@@ -16,6 +16,7 @@ import {
   readInstalledSkillFile,
   readInstalledWritingSkillBundle,
   readInstalledWritingSkillBundleSnapshotSync,
+  removeOwnedSkillDirectorySync,
   WRITING_SKILL_BUNDLE_MANIFEST,
   writingSkillBundleManifest,
   WritingSkillPackageError,
@@ -556,12 +557,41 @@ describe('copyUnmanagedSkillEntriesToStagingSync', () => {
         })
         expect(fs.statSync(path.join(posixStaging, 'outer', 'inner')).mode & 0o777).toBe(0o550)
         expect(fs.statSync(path.join(posixStaging, 'outer')).mode & 0o777).toBe(0o750)
+        removeOwnedSkillDirectorySync(posixStaging)
+        expect(fs.existsSync(posixStaging)).toBe(false)
       } finally {
         fs.chmodSync(path.join(dirModeRoot, 'outer'), 0o755)
         fs.chmodSync(nestedDir, 0o755)
-        fs.chmodSync(path.join(posixStaging, 'outer'), 0o755)
-        fs.chmodSync(path.join(posixStaging, 'outer', 'inner'), 0o755)
+        if (fs.existsSync(posixStaging)) {
+          fs.chmodSync(path.join(posixStaging, 'outer'), 0o755)
+          fs.chmodSync(path.join(posixStaging, 'outer', 'inner'), 0o755)
+        }
       }
+    }
+
+    const nfcNfdDir = path.join(parent, 'nfc-nfd-dir-collision')
+    fs.mkdirSync(path.join(nfcNfdDir, 'caf\u00e9'), { recursive: true })
+    const readdirSpy = vi.spyOn(fs, 'readdirSync').mockImplementation(((target: fs.PathLike) => {
+      if (String(target) === nfcNfdDir) {
+        return [
+          { name: 'caf\u00e9', isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false },
+          { name: 'cafe\u0301', isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false },
+        ]
+      }
+      return []
+    }) as unknown as typeof fs.readdirSync)
+    const lstatNfdSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((target: fs.PathLike, options?: fs.StatSyncOptions) => {
+      const targetStr = String(target)
+      if (targetStr.endsWith('cafe\u0301')) {
+        return realLstat(path.join(nfcNfdDir, 'caf\u00e9'), options as never)
+      }
+      return realLstat(target, options as never)
+    }) as typeof fs.lstatSync)
+    try {
+      expect(() => hashUnmanagedSkillEntriesSync(nfcNfdDir, [])).toThrowError(new WritingSkillPackageError('SOURCE_INVALID'))
+    } finally {
+      lstatNfdSpy.mockRestore()
+      readdirSpy.mockRestore()
     }
   })
 
