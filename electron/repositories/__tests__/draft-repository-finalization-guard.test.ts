@@ -24,7 +24,7 @@ beforeEach(() => {
       id INTEGER PRIMARY KEY,
       chapter_number INTEGER NOT NULL,
       version INTEGER NOT NULL,
-      status TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'draft',
       source TEXT NOT NULL DEFAULT 'write',
       content_id INTEGER NOT NULL,
       word_count INTEGER NOT NULL,
@@ -315,5 +315,53 @@ describe('DraftRepository finalized immutability guard', () => {
     })
     expect(db.prepare('SELECT finalization_id FROM finalization_outbox WHERE draft_id = 1').get())
       .toEqual({ finalization_id: 'finalization-1' })
+  })
+
+  it('rejects author draft creation with reopen dependencies, invalid payloads, or an existing working draft', () => {
+    const finalizedHash = createHash('sha256').update('定稿快照正文').digest('hex')
+    expect(() => DraftRepository.create({
+      chapterNumber: 1,
+      source: 'author',
+      content: '',
+      wordCount: 0,
+      sourceDependencies: [{ kind: 'legacy-finalized', draftId: 1, chapterNumber: 1, contentHash: finalizedHash }],
+    })).toThrow('GENERATION_DRAFT_DEPENDENCY_INVALID')
+
+    expect(() => DraftRepository.create({
+      chapterNumber: 1,
+      source: 'author',
+      content: '',
+      wordCount: 0,
+    })).toThrow('CHAPTER_FINALIZED_REOPEN_REQUIRED')
+
+    expect(() => DraftRepository.create({
+      chapterNumber: 2,
+      source: 'unknown' as never,
+      content: '',
+      wordCount: 0,
+    })).toThrow('DRAFT_SOURCE_INVALID')
+
+    expect(() => DraftRepository.create({
+      chapterNumber: 2,
+      source: 'author',
+      content: 123 as never,
+      wordCount: 0,
+    })).toThrow('DRAFT_CONTENT_INVALID')
+
+    const firstId = DraftRepository.create({
+      chapterNumber: 2,
+      source: 'author',
+      content: '',
+      wordCount: 0,
+    })
+    expect(firstId).toBeGreaterThan(0)
+
+    expect(() => DraftRepository.create({
+      chapterNumber: 2,
+      source: 'author',
+      content: '',
+      wordCount: 0,
+    })).toThrow('DRAFT_AUTHOR_WORKING_EXISTS')
+    expect(DraftRepository.listByChapter(2)).toHaveLength(1)
   })
 })

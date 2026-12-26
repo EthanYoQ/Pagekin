@@ -404,3 +404,22 @@ it('只重新注册使用统计控制器后，既有兄弟通道事件仍会送�
     }))
   }, 10_000)
 })
+
+it('作者自己起笔新建空稿同样触发 first_draft 里程碑并推进最远阶段到 draft', async () => {
+  launch()
+  expect(await call('usage-stats:choose', true)).toEqual({ success: true })
+  const created = await inWork<{ success: boolean; id?: number }>('db:draft-create', {
+    chapterNumber: 1,
+    version: 1,
+    source: 'author',
+    content: '',
+    wordCount: 0,
+  })
+  expect(created.success).toBe(true)
+  await vi.waitFor(() => {
+    const steps = bodies.map(body => JSON.parse(body)).filter(item => item.kind === 'newcomer_step').map(item => item.fields.step)
+    expect(steps).toContain('first_draft')
+  }, 10_000)
+  const view = await call<Extract<UsageStatsView, { upcoming: unknown }>>('usage-stats:read')
+  expect(view.upcoming.at(-1)!.fields).toMatchObject({ weekly_furthest_stage: 'draft' })
+})

@@ -622,6 +622,15 @@ export function useReviewChecklist({
       ) })
       return
     }
+    const liveTab = captureTabSnapshot(projectSession.projectPath, draftPath)
+    if (liveTab && (liveTab.content ?? '').trim().length === 0) {
+      setRecheckMessage({ kind: 'error', text: text(
+        '正文还是空白，写下内容后再审稿',
+        'Write some text before reviewing.',
+        '本文を書いてからレビューしてください。',
+      ) })
+      return
+    }
     const recheckSlotIdentity = slotIdentityRef.current
     const recheckRequestId = ++recheckSequenceRef.current
     const isRecheckRequestCurrent = () => (
@@ -659,7 +668,8 @@ export function useReviewChecklist({
         readResourceContent(draftPath, projectSession),
       ])
       if (!isRecheckRequestCurrent()) return
-      if (!draftMeta || !draftContent) throw authorError(currentInterfaceLocale(), { note: note('读不到合并后的正文，没能复查。', 'The merged text could not be read, so the follow-up review did not start.', 'マージ後の本文を読み込めず、再確認できませんでした。') })
+      if (!draftMeta || draftContent == null) throw authorError(currentInterfaceLocale(), { note: note('读不到合并后的正文，没能复查。', 'The merged text could not be read, so the follow-up review did not start.', 'マージ後の本文を読み込めず、再確認できませんでした。') })
+      if (!draftContent.trim()) throw authorError(currentInterfaceLocale(), { note: note('正文还是空白，写下内容后再审稿', 'Write some text before reviewing.', '本文を書いてからレビューしてください。') })
       const liveCheck = ensureLiveDraftCleanAndUnchanged(projectSession.projectPath, draftPath, initialTab, text)
       if (!liveCheck.ok) {
         setRecheckMessage({ kind: 'error', text: liveCheck.blockedText })

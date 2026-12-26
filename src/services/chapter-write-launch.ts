@@ -10,6 +10,7 @@ import { note } from '../shared/failure'
 import { failureOr, failureText, reasonOf } from '../i18n/app-errors'
 import { useWorkflowStore, workflowResourceConflictMessage } from '../stores/workflow-store'
 import { readWritableChapters, type WritableChapters } from './authoritative-chapter-sequence'
+import { tryReserveChapterStart } from './chapter-start-reservation'
 import { readConsistencyPreflight, type ConsistencyPreflightResult } from './consistency-preflight'
 import { ipc } from './ipc-client'
 import { guardChapterWriting } from './workflow-guards'
@@ -144,83 +145,102 @@ export async function launchChapterWrite({
   }
 
   const targetChapter = Number(form.chapterNumber) || 1
-  let chapters: WritableChapters
-  let unfinalizedBlocker: number | null
-  try {
-    chapters = await readWritableChapters(session, locale)
-    unfinalizedBlocker = await readUnfinalizedBlocker(session, chapters, targetChapter)
-  } catch (error) {
-    if (gone()) return { kind: 'stale' }
-    return { kind: 'authority-error', message: failureText(currentInterfaceLocale(), failureOr(READ_FAILED, reasonOf(error))) }
-  }
-  if (gone()) return { kind: 'stale' }
-  if (unfinalizedBlocker !== null) {
-    return { kind: 'blocked', message: text(`请先定稿第 ${unfinalizedBlocker} 章。`, `Finalize Chapter ${unfinalizedBlocker} first.`, `先に第${unfinalizedBlocker}章を定稿してください。`) }
-  }
-  if (!chapters.writable.includes(targetChapter)) {
-    return { kind: 'blocked', message: text(
-      `第 ${targetChapter} 章现在还不能写。现在可以写第 ${chapters.writable.join('、')} 章，从蓝图进入。`,
-      `Chapter ${targetChapter} cannot be written yet. You can write ${chapters.writable.length === 1 ? 'Chapter' : 'Chapters'} ${chapters.writable.join(', ')} now; ${chapters.writable.length === 1 ? 'open its blueprint' : 'open a blueprint for one of them'}.`,
-      `第${targetChapter}章はまだ執筆できません。「章のブループリント」から${chapters.writable.map(n => `第${n}章`).join('、')}を開いて執筆できます。`,
-    ) }
-  }
-
-  const guard = await guardChapterWriting(targetChapter, projectPath, session)
-  if (gone()) return { kind: 'stale' }
-  const lostModelError = liveModelError()
-  if (lostModelError) return { kind: 'blocked', message: lostModelError }
-  if (guard.processing) return { kind: 'processing', chapterNumber: guard.processing }
-  if (!guard.ok) {
-    return { kind: 'blocked', message: failureText(currentInterfaceLocale(), { note: guard.note ?? note('前置条件未满足', 'Prerequisites are not met.', '執筆を開始する条件が揃っていません。') }) }
-  }
-
-  let evidenceUnread = false
-  if (!ignoreFindingsOnce) {
-    try {
-      const persisted = await ipc.invokeWithProjectSession(session, 'db:blueprint-get', targetChapter, projectPath)
-      const preflight = await readConsistencyPreflight(session, [{
-        chapterNumber: targetChapter,
-        title: form.title,
-        role: form.role,
-        purpose: form.purpose,
-        keyEvents: form.keyEvents,
-        characters: form.characters.split(/[、,，]/u).map(value => value.trim()).filter(Boolean),
-        suspenseHook: persisted?.suspenseHook ?? '',
-        userGuidance: form.userGuidance,
-        notes: persisted?.notes ?? '',
-        ...filledBlueprintBridge(persisted ?? {}),
-      }], { persistedBlueprints: new Map([[targetChapter, persisted]]) })
-      if (gone()) return { kind: 'stale' }
-      if (preflight.findings.length > 0) return { kind: 'preflight', preflight }
-      evidenceUnread = preflight.statesUnread === true
-    } catch {
-      if (gone()) return { kind: 'stale' }
-      evidenceUnread = true
+  if (signal?.aborted) return { kind: 'stale' }
+  const releaseReservation = tryReserveChapterStart(projectPath, targetChapter)
+  if (!releaseReservation) {
+    return {
+      kind: 'blocked',
+      message: text(
+        '这一章正在建稿或启动写作，请稍候。',
+        'This chapter is already starting. Please wait.',
+        'この章は作成または執筆の開始中です。少しお待ちください。',
+      ),
     }
   }
+  const onAbort = () => { releaseReservation() }
+  signal?.addEventListener('abort', onAbort, { once: true })
+  try {
+    let chapters: WritableChapters
+    let unfinalizedBlocker: number | null
+    try {
+      chapters = await readWritableChapters(session, locale)
+      unfinalizedBlocker = await readUnfinalizedBlocker(session, chapters, targetChapter)
+    } catch (error) {
+      if (gone()) return { kind: 'stale' }
+      return { kind: 'authority-error', message: failureText(currentInterfaceLocale(), failureOr(READ_FAILED, reasonOf(error))) }
+    }
+    if (gone()) return { kind: 'stale' }
+    if (unfinalizedBlocker !== null) {
+      return { kind: 'blocked', message: text(`请先定稿第 ${unfinalizedBlocker} 章。`, `Finalize Chapter ${unfinalizedBlocker} first.`, `先に第${unfinalizedBlocker}章を定稿してください。`) }
+    }
+    if (!chapters.writable.includes(targetChapter)) {
+      return { kind: 'blocked', message: text(
+        `第 ${targetChapter} 章现在还不能写。现在可以写第 ${chapters.writable.join('、')} 章，从蓝图进入。`,
+        `Chapter ${targetChapter} cannot be written yet. You can write ${chapters.writable.length === 1 ? 'Chapter' : 'Chapters'} ${chapters.writable.join(', ')} now; ${chapters.writable.length === 1 ? 'open its blueprint' : 'open a blueprint for one of them'}.`,
+        `第${targetChapter}章はまだ執筆できません。「章のブループリント」から${chapters.writable.map(n => `第${n}章`).join('、')}を開いて執筆できます。`,
+      ) }
+    }
 
-  const wordsTarget = normalizeChapterWordsTarget(form.wordsTarget, wordsPerChapter)
-  const lateModelError = liveModelError()
-  if (lateModelError) return { kind: 'blocked', message: lateModelError }
+    const guard = await guardChapterWriting(targetChapter, projectPath, session)
+    if (gone()) return { kind: 'stale' }
+    const lostModelError = liveModelError()
+    if (lostModelError) return { kind: 'blocked', message: lostModelError }
+    if (guard.processing) return { kind: 'processing', chapterNumber: guard.processing }
+    if (!guard.ok) {
+      return { kind: 'blocked', message: failureText(currentInterfaceLocale(), { note: guard.note ?? note('前置条件未满足', 'Prerequisites are not met.', '執筆を開始する条件が揃っていません。') }) }
+    }
 
-  const workflow = createChapterWorkflow(createChapterInfoFromDialogInput({
-    ...form,
-    projectPath,
-    knowledgeQueryHint: form.knowledgeHint,
-    wordsTarget,
-    defaultWordsTarget: wordsPerChapter ?? DEFAULT_CHAPTER_WORDS_TARGET,
-  }), session, { generationModelId: generationModelId ?? undefined })
+    let evidenceUnread = false
+    if (!ignoreFindingsOnce) {
+      try {
+        const persisted = await ipc.invokeWithProjectSession(session, 'db:blueprint-get', targetChapter, projectPath)
+        const preflight = await readConsistencyPreflight(session, [{
+          chapterNumber: targetChapter,
+          title: form.title,
+          role: form.role,
+          purpose: form.purpose,
+          keyEvents: form.keyEvents,
+          characters: form.characters.split(/[、,，]/u).map(value => value.trim()).filter(Boolean),
+          suspenseHook: persisted?.suspenseHook ?? '',
+          userGuidance: form.userGuidance,
+          notes: persisted?.notes ?? '',
+          ...filledBlueprintBridge(persisted ?? {}),
+        }], { persistedBlueprints: new Map([[targetChapter, persisted]]) })
+        if (gone()) return { kind: 'stale' }
+        if (preflight.findings.length > 0) return { kind: 'preflight', preflight }
+        evidenceUnread = preflight.statesUnread === true
+      } catch {
+        if (gone()) return { kind: 'stale' }
+        evidenceUnread = true
+      }
+    }
 
-  if (gone()) return { kind: 'stale' }
-  const resourceConflict = useWorkflowStore.getState().getResourceConflict(workflow)
-  if (resourceConflict) {
-    return { kind: 'blocked', message: workflowResourceConflictMessage(locale, resourceConflict.title) }
+    const wordsTarget = normalizeChapterWordsTarget(form.wordsTarget, wordsPerChapter)
+    const lateModelError = liveModelError()
+    if (lateModelError) return { kind: 'blocked', message: lateModelError }
+
+    const workflow = createChapterWorkflow(createChapterInfoFromDialogInput({
+      ...form,
+      projectPath,
+      knowledgeQueryHint: form.knowledgeHint,
+      wordsTarget,
+      defaultWordsTarget: wordsPerChapter ?? DEFAULT_CHAPTER_WORDS_TARGET,
+    }), session, { generationModelId: generationModelId ?? undefined })
+
+    if (gone()) return { kind: 'stale' }
+    const resourceConflict = useWorkflowStore.getState().getResourceConflict(workflow)
+    if (resourceConflict) {
+      return { kind: 'blocked', message: workflowResourceConflictMessage(locale, resourceConflict.title) }
+    }
+    if (evidenceUnread) addLog('info', text(
+      '一致性证据暂时不可用；本次创作仍会继续。',
+      'Continuity evidence is temporarily unavailable; writing will continue.',
+      '整合性の確認に必要な情報を取得できませんでした。執筆を続けます。',
+    ))
+    void useWorkflowStore.getState().startWorkflow(workflow, false)
+    return { kind: 'started' }
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
+    releaseReservation()
   }
-  if (evidenceUnread) addLog('info', text(
-    '一致性证据暂时不可用；本次创作仍会继续。',
-    'Continuity evidence is temporarily unavailable; writing will continue.',
-    '整合性の確認に必要な情報を取得できませんでした。執筆を続けます。',
-  ))
-  void useWorkflowStore.getState().startWorkflow(workflow, false)
-  return { kind: 'started' }
 }
