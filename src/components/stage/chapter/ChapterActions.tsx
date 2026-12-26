@@ -411,6 +411,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   const startReview = () => void draft.review(dims.filter(dim => checkedDims[dim.key]).map(dim => dim.promptLabel).join('、') || undefined)
 
   const revise = async () => {
+    if (draft.warnIfBlankDraft('refine')) return
     if (!selectedReviseModel) {
       checklist.setChecklistError(t('error.generationModelMissing'))
       setSheet(true)
@@ -553,7 +554,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   const deleteLabel = reopening ? text('放弃修改…', 'Discard changes…', '変更を破棄…') : text('删除这一稿…', 'Delete this draft…', 'この原稿を削除…')
   const moreGroups: MenuGroupSpec[] = [
     { id: 'chapter', items: [
-      ...(editable ? [{ id: 'refine', label: text('直接修稿…', 'Revise directly…', '直接改稿…'), disabled: reviseLocked, onSelect: () => { setRefinePrompt(''); setAsk('refine') } }] : []),
+      ...(editable ? [{ id: 'refine', label: text('直接修稿…', 'Revise directly…', '直接改稿…'), disabled: reviseLocked, onSelect: () => draft.requestRefine(() => { setRefinePrompt(''); setAsk('refine') }) }] : []),
       ...(editable && stage !== 'revised' && !(stage === 'reviewed' && reviewedPlan.finalizeInBar) ? [{ id: 'finalize', label: text('定稿…', 'Finalize…', '定稿…'), disabled: finalizeLocked, onSelect: askFinalize }] : []),
       ...(canRetitle ? [{ id: 'retitle', label: text('改章名…', 'Rename chapter…', '章タイトルを変更…'), disabled: retitleLocked, onSelect: () => openRetitle(false) }] : []),
       ...(review && !sheetOpen && !focus ? [{ id: 'report', label: text('审稿报告', 'Review report', 'レビューレポート'), onSelect: () => setSheet(true) }] : []),

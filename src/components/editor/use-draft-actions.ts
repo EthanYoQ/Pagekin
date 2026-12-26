@@ -484,9 +484,42 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
     && run.resourceKeys?.includes(workflowResourceKey('chapter', chapterNumber)),
   )
 
+  const warnIfBlankDraft = (action: OccupiedAction): boolean => {
+    const targetTab = useEditorStore.getState().tabs.find(
+      tab => tab.id === tabId && tab.projectKey === projectKey,
+    )
+    if ((targetTab?.content ?? currentBodyRef.current).trim().length > 0) return false
+    if (action === 'review') {
+      toast.warning(text(
+        '正文还是空白，写下内容后再审稿',
+        'Write some text before reviewing.',
+        '本文を書いてからレビューしてください。',
+      ))
+    } else if (action === 'refine') {
+      toast.warning(text(
+        '正文还是空白，写下内容后再修稿',
+        'Write some text before revising.',
+        '本文を書いてから改稿してください。',
+      ))
+    } else {
+      toast.warning(text(
+        '正文还是空白，写下内容后再定稿',
+        'Write some text before finalizing.',
+        '本文を書いてから定稿してください。',
+      ))
+    }
+    return true
+  }
+
+  const requestRefine = (openDialog: () => void) => {
+    if (warnIfBlankDraft('refine')) return
+    openDialog()
+  }
+
   const refine = async (userRefinePrompt: string) => {
     const projectSession = captureProjectSession(currentProject)
     if (!projectMatches || !currentProject || !meta || !projectSession || !isProjectSessionPath(projectSession, projectKey)) return
+    if (warnIfBlankDraft('refine')) return
     try {
       if (explainIfOccupied({ projectPath: projectSession.projectPath, ...draftAIResourceClaims(meta.chapterNumber) }, 'refine')) return
       const source = await freezeDraftSourceForAI(projectSession)
@@ -514,6 +547,7 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
   const review = async (reviewFocus: string | undefined) => {
     const projectSession = captureProjectSession(currentProject)
     if (!projectMatches || !currentProject || !meta || !projectSession || !isProjectSessionPath(projectSession, projectKey)) return
+    if (warnIfBlankDraft('review')) return
     try {
       if (explainIfOccupied({ projectPath: projectSession.projectPath, ...draftAIResourceClaims(meta.chapterNumber) }, 'review')) return
       const source = await freezeDraftSourceForAI(projectSession)
@@ -541,6 +575,7 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
   const canFinalize = Boolean(projectMatches && currentProject && meta && (!isChapterBusy || followUpRunId) && !finalizationConflict && !finalizationPending)
 
   const requestFinalize = (openConfirm: () => void) => {
+    if (warnIfBlankDraft('finalize')) return
     if (meta) {
       const ignore = new Set(liveChapterFollowUpRuns(meta.chapterNumber).map(run => run.id))
       if (followUpRunId) ignore.add(followUpRunId)
@@ -561,6 +596,7 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
   const finalize = async (confirmedTitle: string): Promise<string | undefined> => {
     const projectSession = captureProjectSession(currentProject)
     if (!canFinalize || !currentProject || !meta || !projectSession || !isProjectSessionPath(projectSession, projectKey)) return
+    if (warnIfBlankDraft('finalize')) return
     try {
       const [{ createFinalizeWorkflow }, blueprint] = await Promise.all([
         import('../../services/workflows/chapter-workflow'),
@@ -905,7 +941,7 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
     meta, status, isReadonly, isChapterBusy, isDirty, finalizationPublication, finalizationPending, finalizationConflict,
     pendingRevisions, reviews, loaded, reload,
     saving, saveOutcome, currentBodyRef, onBodyChange, save, commitAnnotations,
-    freezeDraftSourceForAI, refine, review, canFinalize, requestFinalize, finalize, retryManuscriptPublication, repairFinalize,
+    freezeDraftSourceForAI, warnIfBlankDraft, requestRefine, refine, review, canFinalize, requestFinalize, finalize, retryManuscriptPublication, repairFinalize,
     regeneratePostProcess, cancelPostProcessRegeneration,
     mergeData, closeMerge, openPendingRevision, completeMerge, discardRevisions,
   }
