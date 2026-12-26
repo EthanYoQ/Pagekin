@@ -407,6 +407,119 @@
   gap: var(--s-4);
 }
 
+.cast-context-row {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: var(--s-4) var(--s-6);
+  align-items: start;
+}
+
+.cast-aliases-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.cast-alias-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+@keyframes cast-alias-chip-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.cast-alias-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px 3px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  box-shadow: 0 0 0 1px var(--rule);
+  color: var(--ink);
+  font: 500 var(--fs-12)/1.4 var(--font-ui);
+  animation: cast-alias-chip-in var(--dur-fast) var(--ease) both;
+}
+
+.cast-alias-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+}
+
+.cast-alias-remove:hover {
+  color: var(--ink);
+  background: var(--accent-soft);
+}
+
+.cast-alias-remove:active {
+  transform: scale(0.97);
+}
+
+.cast-alias-add {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.cast-alias-add .pi-btn {
+  flex: none;
+}
+
+.cast-alias-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--fs-12);
+}
+
+.cast-inclusion-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+@container cast-fields (width < 680px) {
+  .cast-context-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cast-alias-chip {
+    animation: none;
+  }
+
+  .cast-alias-remove {
+    transition: none;
+  }
+
+  .cast-alias-remove:active {
+    transform: none;
+  }
+}
+
 @container cast-fields (width < 520px) {
   .cast-row-fields {
     grid-template-columns: repeat(2, minmax(0, 1fr));
