@@ -92,6 +92,7 @@ function createBookFixture() {
   const modelB: ModelProfile = { ...modelA, id: 'model-b', name: '模型 B', modelName: 'gpt-4.1-mini' }
   const loadModel = (id: string) => id === 'model-a' ? modelA : id === 'model-b' ? modelB : null
 
+  let promptSuffix = ''
   const deps = {
     db,
     projectStorageRoot: root,
@@ -99,7 +100,7 @@ function createBookFixture() {
     readBuiltinPrompt: (key: string) => JSON.stringify({
       key,
       systemRole: '定稿整理编辑',
-      content: '章节：{{chapter_number}} {{chapter_title}}\n正文：{{chapter_content}}\n角色：{{existing_cards_json}}',
+      content: `章节：{{chapter_number}} {{chapter_title}}\n正文：{{chapter_content}}\n角色：{{existing_cards_json}}${promptSuffix}`,
     }),
   }
 
@@ -179,7 +180,16 @@ function createBookFixture() {
     return { recovery, executed, effect }
   }
 
-  return { db, owner, dispatchSpy, setReply: (fn: () => string | Promise<string>) => { nextReply = fn }, finalizeChapter, artifactOf, runSlot }
+  return {
+    db,
+    owner,
+    dispatchSpy,
+    setReply: (fn: () => string | Promise<string>) => { nextReply = fn },
+    setPromptSuffix: (suffix: string) => { promptSuffix = suffix },
+    finalizeChapter,
+    artifactOf,
+    runSlot,
+  }
 }
 
 describe('ADR-0017 #1422 已定稿章节单步重新生成', () => {
@@ -1541,5 +1551,266 @@ describe('ADR-0017 #1422 已定稿章节单步重新生成', () => {
     }), { refreshMode: true, modelId: 'model-b' })
     expect(refreshedCh2.effect).toMatchObject({ stepKey: 'character_cards', applied: 3 })
     expect(f.db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get('char-lan')).toBe('中庭青铜钥匙')
+  })
+
+  it('C1: 已封存的 character_cards 刷新随水位失效后，不复活已被替代的旧生效结果，也不把已封存过期刷新误标为待处理或可单刷', async () => {
+    const f = createBookFixture()
+    const s1 = f.finalizeChapter(1)
+    const notesSlot: FinalizationGenerationSlot = { source: s1, stepKey: 'chapter_notes' }
+    const cardsSlot: FinalizationGenerationSlot = { source: s1, stepKey: 'character_cards' }
+
+    await f.runSlot(notesSlot, '林岚走进北塔，握住青铜钥匙。')
+    const baseCards = await f.runSlot(cardsSlot, JSON.stringify({
+      updates: [{
+        characterId: 'char-lan',
+        currentState: { location: '北塔一层', recentEvents: '走进北塔' },
+        evidence: evidenceOf(CHAPTER_PROSE[1], '林岚走进北塔，握住青铜钥匙。'),
+      }],
+    }))
+    expect(baseCards.effect.stepKey).toBe('character_cards')
+    if (baseCards.effect.stepKey !== 'character_cards') throw new Error('unexpected stepKey')
+    expect(baseCards.effect.proposalBatchId).toBeUndefined()
+
+    const refreshedCards = await f.runSlot(cardsSlot, JSON.stringify({
+      updates: [
+        {
+          characterId: 'char-lan',
+          currentState: { location: '北塔二层', recentEvents: '在北塔握住钥匙' },
+          evidence: evidenceOf(CHAPTER_PROSE[1], '林岚走进北塔，握住青铜钥匙。'),
+        },
+        {
+          name: '秦川',
+          currentState: { location: '门外', recentEvents: '驻足门外' },
+          evidence: evidenceOf(CHAPTER_PROSE[1], '新来客秦川在门外驻足。'),
+        },
+      ],
+    }), { refreshMode: true, modelId: 'model-b' })
+    expect(refreshedCards.effect.stepKey).toBe('character_cards')
+    if (refreshedCards.effect.stepKey !== 'character_cards') throw new Error('unexpected stepKey')
+    expect(refreshedCards.effect.proposalBatchId).toBeTruthy()
+
+    invalidateContinuityProjectionFrom(f.db, 1)
+
+    const staleCardsRead = f.owner.readFinalizationGeneration({ slot: cardsSlot })
+    expect(staleCardsRead).not.toBeNull()
+    expect(staleCardsRead?.effect).toBeUndefined()
+    expect(staleCardsRead?.latestRefresh).toBeUndefined()
+    expect(canRegenerateFinalizationStep(staleCardsRead, true)).toBe(false)
+    expect(() => f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'model-b', refreshMode: true }))
+      .toThrow('GENERATION_FINALIZATION_PREDECESSOR_REQUIRED')
+
+    await f.runSlot(notesSlot, '水位推进后重建第一章要点：林岚走进北塔。', { modelId: 'model-a' })
+    expect(() => f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'model-b', refreshMode: true }))
+      .toThrow('GENERATION_FINALIZATION_SLOT_CONFLICT')
+    const repairedCardsBegin = f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'model-a' })
+    expect(repairedCardsBegin.effect).toBeUndefined()
+    expect(repairedCardsBegin.context.refreshMode).toBeUndefined()
+    expect(repairedCardsBegin.view.handle.runId).not.toBe(baseCards.recovery.view.handle.runId)
+    expect(repairedCardsBegin.view.handle.runId).not.toBe(refreshedCards.recovery.view.handle.runId)
+
+    const fLegacy = createBookFixture()
+    const sLegacy = fLegacy.finalizeChapter(1)
+    SummaryRepository.saveFinalizedContinuity({
+      draftId: sLegacy.draftId,
+      chapterNumber: 1,
+      source: sLegacy,
+      chapterNotes: '旧章要点：林岚走进北塔。',
+      facts: [{
+        category: 'plot',
+        entities: ['林岚'],
+        characterRefs: [{ characterId: 'char-lan', displayNameSnapshot: '林岚' }],
+        statement: '林岚走进北塔',
+        sourceChapter: 1,
+        evidence: '林岚走进北塔，握住青铜钥匙。',
+      }],
+      projectionGeneration: 0,
+    }, fLegacy.db)
+    const legacyNotesSlot: FinalizationGenerationSlot = { source: sLegacy, stepKey: 'chapter_notes' }
+    const legacyCardsSlot: FinalizationGenerationSlot = { source: sLegacy, stepKey: 'character_cards' }
+    await fLegacy.runSlot(legacyNotesSlot, '林岚走进北塔，握住青铜钥匙。', { refreshMode: true, modelId: 'model-b' })
+    await fLegacy.runSlot(legacyCardsSlot, JSON.stringify({
+      updates: [{
+        name: '秦川',
+        currentState: { location: '门外', recentEvents: '在门外驻足' },
+        evidence: evidenceOf(CHAPTER_PROSE[1], '新来客秦川在门外驻足。'),
+      }],
+    }), { refreshMode: true, modelId: 'model-b' })
+
+    invalidateContinuityProjectionFrom(fLegacy.db, 1)
+
+    const legacyNotesRead = fLegacy.owner.readFinalizationGeneration({ slot: legacyNotesSlot })
+    expect(legacyNotesRead).not.toBeNull()
+    expect(legacyNotesRead?.effect).toBeUndefined()
+    expect(legacyNotesRead?.latestRefresh).toBeUndefined()
+    expect(legacyNotesRead?.context.refreshMode).toBe(true)
+    expect(canRegenerateFinalizationStep(legacyNotesRead, true)).toBe(false)
+
+    const legacyCardsRead = fLegacy.owner.readFinalizationGeneration({ slot: legacyCardsSlot })
+    expect(legacyCardsRead).not.toBeNull()
+    expect(legacyCardsRead?.effect).toBeUndefined()
+    expect(legacyCardsRead?.latestRefresh).toBeUndefined()
+    expect(legacyCardsRead?.context.refreshMode).toBe(true)
+    expect(canRegenerateFinalizationStep(legacyCardsRead, true)).toBe(false)
+  })
+
+  it('C2: 历史定稿章在已封存刷新过期后执行普通修复不误走 refreshMode，也不挂载到相邻槽位的刷新根，未封存刷新仍受 refreshMode:false 保护', async () => {
+    const f = createBookFixture()
+    const s1 = f.finalizeChapter(1)
+    SummaryRepository.saveFinalizedContinuity({
+      draftId: s1.draftId,
+      chapterNumber: 1,
+      source: s1,
+      chapterNotes: '旧章要点：林岚走进北塔。',
+      facts: [{
+        category: 'plot',
+        entities: ['林岚'],
+        characterRefs: [{ characterId: 'char-lan', displayNameSnapshot: '林岚' }],
+        statement: '林岚走进北塔',
+        sourceChapter: 1,
+        evidence: '林岚走进北塔，握住青铜钥匙。',
+      }],
+      projectionGeneration: 0,
+    }, f.db)
+    const notesSlot: FinalizationGenerationSlot = { source: s1, stepKey: 'chapter_notes' }
+    const cardsSlot: FinalizationGenerationSlot = { source: s1, stepKey: 'character_cards' }
+
+    const notesRefresh = await f.runSlot(notesSlot, '林岚走进北塔，握住青铜钥匙。', { refreshMode: true, modelId: 'model-b' })
+    const cardsRefresh = await f.runSlot(cardsSlot, JSON.stringify({
+      updates: [{
+        characterId: 'char-lan',
+        currentState: { location: '北塔', recentEvents: '走进北塔' },
+        evidence: evidenceOf(CHAPTER_PROSE[1], '林岚走进北塔，握住青铜钥匙。'),
+      }],
+    }), { refreshMode: true, modelId: 'model-b' })
+
+    invalidateContinuityProjectionFrom(f.db, 1)
+
+    const repairWithRetryId = f.owner.beginFinalizationGeneration({
+      slot: notesSlot,
+      modelId: 'model-a',
+      retryRunId: notesRefresh.recovery.view.handle.runId,
+    })
+    expect(repairWithRetryId.context.refreshMode).toBeUndefined()
+    expect(repairWithRetryId.modelId).toBe('model-a')
+    expect(repairWithRetryId.view.handle.rootActionId).not.toBe(notesRefresh.recovery.view.handle.rootActionId)
+    expect(repairWithRetryId.view.handle.rootActionId).not.toBe(cardsRefresh.recovery.view.handle.rootActionId)
+
+    f.setReply(() => '水位推进后普通修复要点：林岚走进北塔。')
+    const repairedExec = await f.owner.executeFinalizationGeneration({ handle: repairWithRetryId.view.handle })
+    f.owner.commitFinalizationGeneration({ handle: repairWithRetryId.view.handle, artifact: f.artifactOf(repairedExec) })
+
+    f.setReply(() => { throw new Error('GENERATION_PROVIDER_FAILED') })
+    const unsealedRefresh = f.owner.beginFinalizationGeneration({ slot: notesSlot, modelId: 'model-b', refreshMode: true })
+    await f.owner.executeFinalizationGeneration({ handle: unsealedRefresh.view.handle })
+    expect(() => f.owner.beginFinalizationGeneration({
+      slot: notesSlot,
+      modelId: 'model-a',
+      retryRunId: unsealedRefresh.view.handle.runId,
+      refreshMode: false,
+    })).toThrow('GENERATION_FINALIZATION_SLOT_INVALID')
+
+    const fExplicitFalse = createBookFixture()
+    const s2 = fExplicitFalse.finalizeChapter(1)
+    SummaryRepository.saveFinalizedContinuity({
+      draftId: s2.draftId,
+      chapterNumber: 1,
+      source: s2,
+      chapterNotes: '旧章要点：林岚走进北塔。',
+      facts: [{
+        category: 'plot',
+        entities: ['林岚'],
+        characterRefs: [{ characterId: 'char-lan', displayNameSnapshot: '林岚' }],
+        statement: '林岚走进北塔',
+        sourceChapter: 1,
+        evidence: '林岚走进北塔，握住青铜钥匙。',
+      }],
+      projectionGeneration: 0,
+    }, fExplicitFalse.db)
+    const notesSlot2: FinalizationGenerationSlot = { source: s2, stepKey: 'chapter_notes' }
+    const cardsSlot2: FinalizationGenerationSlot = { source: s2, stepKey: 'character_cards' }
+    const notesRefresh2 = await fExplicitFalse.runSlot(notesSlot2, '林岚走进北塔，握住青铜钥匙。', { refreshMode: true, modelId: 'model-b' })
+    const cardsRefresh2 = await fExplicitFalse.runSlot(cardsSlot2, JSON.stringify({ updates: [] }), { refreshMode: true, modelId: 'model-b' })
+    invalidateContinuityProjectionFrom(fExplicitFalse.db, 1)
+
+    const repairExplicitFalse = fExplicitFalse.owner.beginFinalizationGeneration({
+      slot: notesSlot2,
+      modelId: 'model-a',
+      retryRunId: notesRefresh2.recovery.view.handle.runId,
+      refreshMode: false,
+    })
+    expect(repairExplicitFalse.context.refreshMode).toBeUndefined()
+    expect(repairExplicitFalse.modelId).toBe('model-a')
+    expect(repairExplicitFalse.view.handle.rootActionId).not.toBe(cardsRefresh2.recovery.view.handle.rootActionId)
+  })
+
+  it('C3: 刷新候选已完成但提交中断时，即使已用满尝试上限仍可零次额外请求复用提交；提示词变更后只读判为 GENERATION_SOURCE_CHANGED 并改开新运行', async () => {
+    const f = createBookFixture()
+    const s1 = f.finalizeChapter(1)
+    const notesSlot: FinalizationGenerationSlot = { source: s1, stepKey: 'chapter_notes' }
+    const cardsSlot: FinalizationGenerationSlot = { source: s1, stepKey: 'character_cards' }
+
+    await f.runSlot(notesSlot, '林岚走进北塔。')
+    await f.runSlot(cardsSlot, JSON.stringify({
+      updates: [{
+        characterId: 'char-lan',
+        currentState: { location: '北塔一层', recentEvents: '进入北塔' },
+        evidence: evidenceOf(CHAPTER_PROSE[1], '林岚走进北塔，握住青铜钥匙。'),
+      }],
+    }))
+
+    let cardsAttempt = 0
+    f.setReply(() => {
+      cardsAttempt += 1
+      if (cardsAttempt < 3) return '坏JSON{{{'
+      return JSON.stringify({
+        updates: [{
+          characterId: 'char-lan',
+          currentState: { location: '北塔三层', recentEvents: '三次修复后完成' },
+          evidence: evidenceOf(CHAPTER_PROSE[1], '林岚走进北塔，握住青铜钥匙。'),
+        }],
+      })
+    })
+    const cardsRefreshBegin = f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'model-b', refreshMode: true })
+    await f.owner.executeFinalizationGeneration({ handle: cardsRefreshBegin.view.handle })
+    const runsRepo = new GenerationRunRepository(() => f.db)
+    const cardsBudget = runsRepo.budget(cardsRefreshBegin.view.handle.rootActionId)
+    expect(cardsBudget.attempts.length).toBe(3)
+    f.db.prepare("UPDATE generation_roots SET budget_json = json_set(budget_json, '$.maxPhysicalRequests', 3) WHERE root_action_id = ?")
+      .run(cardsRefreshBegin.view.handle.rootActionId)
+
+    const readInterruptedCards = f.owner.readFinalizationGeneration({ slot: cardsSlot })
+    expect(readInterruptedCards?.latestRefresh).toMatchObject({
+      state: 'failed',
+      failureCode: null,
+      attemptCount: 3,
+    })
+
+    const callsBeforeReuse = f.dispatchSpy.mock.calls.length
+    const reusedCardsBegin = f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'model-b', refreshMode: true })
+    expect(reusedCardsBegin.view.handle.runId).toBe(cardsRefreshBegin.view.handle.runId)
+    const replayedCardsExec = await f.owner.executeFinalizationGeneration({ handle: reusedCardsBegin.view.handle })
+    const committedCards = f.owner.commitFinalizationGeneration({
+      handle: reusedCardsBegin.view.handle,
+      artifact: f.artifactOf(replayedCardsExec),
+    })
+    expect(committedCards).toMatchObject({ stepKey: 'character_cards', applied: 2 })
+    expect(f.dispatchSpy.mock.calls.length).toBe(callsBeforeReuse)
+
+    f.setReply(() => '林岚走进北塔，握住青铜钥匙并察觉门外动静。')
+    const notesRefreshBegin = f.owner.beginFinalizationGeneration({ slot: notesSlot, modelId: 'model-b', refreshMode: true })
+    await f.owner.executeFinalizationGeneration({ handle: notesRefreshBegin.view.handle })
+    expect(f.owner.readFinalizationGeneration({ slot: notesSlot })?.latestRefresh).toMatchObject({
+      state: 'failed',
+      failureCode: null,
+      attemptCount: 1,
+    })
+
+    f.setPromptSuffix('\n补充提示词版本 v2')
+    expect(f.owner.readFinalizationGeneration({ slot: notesSlot })?.latestRefresh).toMatchObject({
+      state: 'failed',
+      failureCode: 'GENERATION_SOURCE_CHANGED',
+    })
+    const freshAfterPromptChange = f.owner.beginFinalizationGeneration({ slot: notesSlot, modelId: 'model-b', refreshMode: true })
+    expect(freshAfterPromptChange.view.handle.runId).not.toBe(notesRefreshBegin.view.handle.runId)
   })
 })

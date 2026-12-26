@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { FinalizationGenerationRecovery } from '../../../shared/finalization-generation'
+import { refreshRetryRunId, type FinalizationGenerationRecovery } from '../../../shared/finalization-generation'
 import type { RegenerableFinalizationStepKey } from '../../../shared/finalization-step-error'
 import { globalEventBus } from '../../../shared/event-bus'
 import { LatestRequestGate } from '../../../shared/latest-request-gate'
@@ -11,7 +11,7 @@ import { captureProjectSession, isProjectSessionCurrent } from '../../project-se
 
 export type StepRefreshOverlay =
   | { state: 'running'; runId?: string; cancelling?: boolean }
-  | { state: 'failed'; failureCode: string | null; retryRunId: string }
+  | { state: 'failed'; failureCode: string | null; retryRunId?: string }
   | { state: 'cancelled'; retryRunId: string }
 
 type RecoveriesByStep = Partial<Record<RegenerableFinalizationStepKey, FinalizationGenerationRecovery | null>>
@@ -124,17 +124,19 @@ export function usePostProcessRegenerationState(options: {
         result[stepKey] = { state: 'running', runId: active.runId, cancelling: active.cancelling }
         continue
       }
-      const latestRefresh = current.recoveries[stepKey]?.latestRefresh
+      const recovery = current.recoveries[stepKey]
+      const latestRefresh = recovery?.latestRefresh
       if (!latestRefresh) continue
       if (latestRefresh.state === 'running') {
         result[stepKey] = { state: 'running', runId: latestRefresh.view.handle.runId }
       } else if (latestRefresh.state === 'cancelled') {
         result[stepKey] = { state: 'cancelled', retryRunId: latestRefresh.view.handle.runId }
       } else {
+        const retryRunId = refreshRetryRunId(recovery)
         result[stepKey] = {
           state: 'failed',
           failureCode: latestRefresh.failureCode,
-          retryRunId: latestRefresh.view.handle.runId,
+          ...(retryRunId ? { retryRunId } : {}),
         }
       }
     }

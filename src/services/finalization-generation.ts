@@ -1,7 +1,11 @@
 import { ipc } from './ipc-client'
 import { ignoreFailure } from '../shared/ignore-failure'
 import type { ProjectSessionContext } from '../shared/ipc-channels'
-import type { FinalizationGenerationSlot, FinalizationGenerationRecovery } from '../shared/finalization-generation'
+import {
+  refreshRetryRunId,
+  type FinalizationGenerationSlot,
+  type FinalizationGenerationRecovery,
+} from '../shared/finalization-generation'
 import { FINALIZATION_CONTENT_FILTERED } from '../shared/finalization-step-error'
 import type { FinalizedCharacterArtifact } from '../shared/finalized-character-generation'
 import type { MainGenerationRunHandle } from './generation/generation-runtime'
@@ -51,11 +55,7 @@ export async function runFinalizationGeneration(options: {
     if (existing) validate(existing)
     if (!options.refreshMode && existing?.effect) return existing.effect
     if (options.cancelled()) throw new Error('GENERATION_WORKFLOW_CANCELLED')
-    const retryRunId = options.retryRunId ?? (
-      options.refreshMode && existing?.latestRefresh && existing.latestRefresh.state !== 'running'
-        ? existing.latestRefresh.view.handle.runId
-        : undefined
-    )
+    const retryRunId = options.retryRunId ?? (options.refreshMode ? refreshRetryRunId(existing) : undefined)
     const recovery = await ipc.invokeWithProjectSession(session, 'finalization-generation:begin', {
       slot: options.slot,
       modelId: options.refreshMode

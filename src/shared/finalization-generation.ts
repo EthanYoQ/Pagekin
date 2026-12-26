@@ -43,12 +43,40 @@ export interface FinalizationGenerationRecovery extends FinalizationGenerationRu
   effect?: FinalizationGenerationEffect
   latestRefresh?: FinalizationGenerationRefreshAttempt
 }
+export function isReusableCompletedRefresh(
+  latestRefresh: FinalizationGenerationRefreshAttempt | undefined,
+): boolean {
+  if (latestRefresh?.state !== 'failed' || latestRefresh.failureCode !== null || latestRefresh.attemptCount <= 0) {
+    return false
+  }
+  if (
+    latestRefresh.latestAttempt
+    && (
+      latestRefresh.latestAttempt.inFlight
+      || latestRefresh.latestAttempt.failureCode !== null
+      || latestRefresh.latestAttempt.finishReason !== 'stop'
+    )
+  ) {
+    return false
+  }
+  const latestCandidate = (latestRefresh.view.candidates ?? latestRefresh.view.artifacts).at(-1)
+  return latestCandidate?.status === 'completed' && latestCandidate.compositionEligible === true
+}
+export function refreshRetryRunId(
+  recovery: FinalizationGenerationRecovery | null | undefined,
+): string | undefined {
+  const latestRefresh = recovery?.latestRefresh
+  if (!latestRefresh || latestRefresh.state === 'running' || isReusableCompletedRefresh(latestRefresh)) {
+    return undefined
+  }
+  return latestRefresh.view.handle.runId
+}
 export function canRegenerateFinalizationStep(
   recovery: FinalizationGenerationRecovery | null | undefined,
   stepOk: boolean | undefined,
 ): boolean {
   if (recovery === undefined) return false
-  if (recovery === null || (recovery.context.refreshMode === true && !recovery.effect)) {
+  if (recovery === null || (recovery.context.refreshMode === true && !recovery.effect && recovery.latestRefresh !== undefined)) {
     return Boolean(stepOk)
   }
   return Boolean(recovery.effect)

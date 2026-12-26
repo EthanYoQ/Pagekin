@@ -436,4 +436,22 @@ describe('单步重新生成守卫：无账本历史定稿章首次刷新失败/
     const blocked = await guardRegeneratePostProcess(3, 'chapter_notes', projectPath, projectSession)
     expect(blocked.ok).toBe(false)
   })
+
+  it('无账本历史章在已封存刷新随水位过期（refreshMode === true、无 effect 且无 latestRefresh）时，canRegenerateFinalizationStep 返回 false', () => {
+    const staleSealedLegacyRefresh = {
+      attemptCount: 1,
+      view: {
+        handle: { projectId: projectSession.projectId, epoch: projectSession.leaseId, rootActionId: 'root-legacy-sealed', runId: 'legacy-sealed-notes' },
+        status: 'completed' as const,
+        operation: 'finalized-chapter-notes' as const,
+        nonReplayable: true,
+        ledger: {},
+        artifacts: [],
+      },
+      modelId: 'glm',
+      context: { slot: { source, stepKey: 'chapter_notes' as const }, refreshMode: true as const },
+      sourceStatus: 'conflict' as const,
+    }
+    expect(canRegenerateFinalizationStep(staleSealedLegacyRefresh as never, true)).toBe(false)
+  })
 })

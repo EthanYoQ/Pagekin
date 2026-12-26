@@ -1180,7 +1180,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       : undefined
     const run = !saved ? batch.currentChapterRunHandle && repository.get(batch.currentChapterRunHandle.runId)
       : slotInspection && (slotInspection.latestInForce ?? slotInspection.latestNonRefresh)
-    if (!run || modelReceipt(run.binding).modelId !== modelId || saved && finalizations.effectInForce(run)) return { stage, chapterNumber, modelId, cause: 'other' }
+    if (!run || modelReceipt(run.binding).modelId !== modelId || saved && Boolean(slotInspection?.latestInForce)) return { stage, chapterNumber, modelId, cause: 'other' }
     const receipt = latestReceipt(run)
     const finishReason = receipt?.result?.finishReason
     const unusable = saved && (finishReason === 'stop' || finishReason === 'length') && finalizationRetriesWithNewRun(run)
@@ -1260,9 +1260,13 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     }
     return null
   }
-  const finalizationRecovery = (run: DurableGenerationRun, latestPendingRefresh?: DurableGenerationRun): FinalizationGenerationRecovery => {
+  const finalizationRecovery = (
+    run: DurableGenerationRun,
+    latestPendingRefresh?: DurableGenerationRun,
+    allowEffect = true,
+  ): FinalizationGenerationRecovery => {
     assertCurrent()
-    const context = readFinalizationGenerationContext(run), effect = finalizations.effectInForce(run)
+    const context = readFinalizationGenerationContext(run), effect = allowEffect ? finalizations.effectInForce(run) : undefined
     if (!effect) assertModelSettingsReadable(run)
     const current = ignoreFailureSync(`Failed to check finalization sources for run ${run.runId}, keeping history readable`, () =>
       repository.budget(run.rootActionId).root.status !== 'cancelled' && finishedResultCurrent(run)) ?? false
@@ -1275,6 +1279,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
           attemptCount: targetRunId => runAttempts(targetRunId).length,
           latestReceipt,
           finishedResultCurrent,
+          finalizationPromptOutdated,
           pendingRunIds,
         })
       : undefined
@@ -1543,12 +1548,14 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       assertCurrent()
       if (!request || Object.keys(request).some(key => key !== 'slot')) throw new Error('GENERATION_FINALIZATION_SLOT_INVALID')
       const slotState = finalizations.inspect(request.slot)
-      const baseRun = slotState.latestInForce ?? slotState.latestNonRefresh ?? slotState.latestPendingRefresh
-      return baseRun ? finalizationRecovery(baseRun, slotState.latestPendingRefresh) : null
+      const baseRun = slotState.latestInForce ?? slotState.latestNonRefresh ?? slotState.latest
+      return baseRun ? finalizationRecovery(baseRun, slotState.latestPendingRefresh, slotState.latestInForce?.runId === baseRun.runId) : null
     },
     beginFinalizationGeneration: (request: FinalizationGenerationChannels['finalization-generation:begin']['args'][0]) => {
       assertCurrent()
       const plan = finalizations.planBegin(request, {
+        viewOf,
+        latestReceipt,
         attemptCount: targetRunId => runAttempts(targetRunId).length,
         pendingRunIds,
         modelIdOf: target => modelReceipt(target.binding).modelId,

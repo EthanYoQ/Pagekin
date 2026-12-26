@@ -4,6 +4,7 @@ import { ignoreFailureSync } from '../../src/shared/ignore-failure'
 import { rootBudgetExhausted } from '../../src/shared/generation-contract'
 import type {
   FinalizationGenerationChannels,
+  FinalizationGenerationContext,
   FinalizationGenerationEffect,
   FinalizationGenerationRefreshAttempt,
   FinalizationGenerationRunSnapshot,
@@ -98,6 +99,7 @@ export interface FinalizationSlotInspection {
   latestInForce?: DurableGenerationRun
   latestNonRefresh?: DurableGenerationRun
   latestPendingRefresh?: DurableGenerationRun
+  hasSealed: boolean
 }
 
 export interface FinalizationRefreshAttemptHelpers {
@@ -107,10 +109,26 @@ export interface FinalizationRefreshAttemptHelpers {
   attemptCount: (runId: string) => number
   latestReceipt: (run: DurableGenerationRun) => GenerationExecutionReceipt | undefined
   finishedResultCurrent: (run: DurableGenerationRun) => boolean
+  finalizationPromptOutdated: (run: DurableGenerationRun) => boolean
   pendingRunIds: () => readonly string[]
 }
 
+function hasLatestCompletedCandidate(
+  view: MainGenerationRunView,
+  receipt: GenerationExecutionReceipt | undefined,
+): boolean {
+  if (!receipt || receipt.failureCode || receipt.result?.finishReason !== 'stop' || !receipt.artifact?.text.trim()) {
+    return false
+  }
+  const latestCandidate = (view.candidates ?? view.artifacts).at(-1)
+  return latestCandidate?.artifactId === receipt.artifact.artifactId
+    && latestCandidate.status === 'completed'
+    && latestCandidate.compositionEligible === true
+}
+
 export interface FinalizationBeginPlanHelpers {
+  viewOf: (run: DurableGenerationRun) => MainGenerationRunView
+  latestReceipt: (run: DurableGenerationRun) => GenerationExecutionReceipt | undefined
   attemptCount: (runId: string) => number
   pendingRunIds: () => readonly string[]
   modelIdOf: (run: DurableGenerationRun) => string
@@ -151,6 +169,7 @@ export class FinalizationGeneration {
     let latest: DurableGenerationRun | undefined
     let latestInForce: DurableGenerationRun | undefined
     let latestNonRefresh: DurableGenerationRun | undefined
+    let hasSealed = false
     for (const entry of hits) {
       const run = this.runs.get(entry.runId)
       const context = readFinalizationGenerationContext(run)
@@ -169,12 +188,61 @@ export class FinalizationGeneration {
       }
       latest = run
       if (!isRefresh) latestNonRefresh = run
-      if (this.effectInForce(run)) latestInForce = run
+      const inForce = this.effectInForce(run)
+      if (inForce) {
+        hasSealed = true
+        latestInForce = run
+      } else if (this.sealedEffect(run)) {
+        hasSealed = true
+        latestInForce = undefined
+      }
     }
-    const latestPendingRefresh = latest && readFinalizationGenerationContext(latest).refreshMode === true && !this.effectInForce(latest)
+    const latestPendingRefresh = latest
+      && readFinalizationGenerationContext(latest).refreshMode === true
+      && !this.sealedEffect(latest)
+      && (!hasSealed || latestInForce !== undefined)
       ? latest
       : undefined
-    return { latest, latestInForce, latestNonRefresh, latestPendingRefresh }
+    return { latest, latestInForce, latestNonRefresh, latestPendingRefresh, hasSealed }
+  }
+
+  private characterFieldConflict(
+    run: DurableGenerationRun,
+    context: FinalizationGenerationContext,
+    receipt: GenerationExecutionReceipt | undefined,
+  ): boolean {
+    if (context.slot.stepKey !== 'character_cards') return false
+    return ignoreFailureSync(
+      `Failed to inspect character field conflict for run ${run.runId}`,
+      () => {
+        const parsedUpdates = receipt?.result?.finishReason === 'stop' && receipt.artifact?.text
+          ? parseFinalizedCharacterStateResponse(receipt.artifact.text, context.identity).updates
+          : []
+        const updatedByChar = new Map(parsedUpdates.map(item => [item.characterId, item]))
+        return context.identity.characters.some(character => {
+          const row = activeCharacterRow(this.db, character.characterId)
+          if (!row) return false
+          const update = updatedByChar.get(character.characterId)
+          return character.fields.some(base => {
+            const actual = stateSnapshot(row, base.field, context.identity)
+            const changed = actual.revision !== base.revision
+              || actual.valueHash !== base.valueHash
+              || !isDeepStrictEqual(actual.provenance, base.provenance)
+            if (!changed) return false
+            const baseOwnedBySelf = base.provenance.kind === 'derived'
+              && base.provenance.source.finalizationId === context.slot.source.finalizationId
+            const actualOwnedBySelf = actual.provenance.kind === 'derived'
+              && actual.provenance.source.finalizationId === context.slot.source.finalizationId
+            if (baseOwnedBySelf || actualOwnedBySelf) return true
+            if (!update || !Object.hasOwn(update.currentState, base.field)) return false
+            if (actual.provenance.kind === 'author' && actual.provenance.chapterNumber >= context.slot.source.chapterNumber) return false
+            if (actual.provenance.kind === 'legacy' && actual.value !== '') return false
+            if (actual.provenance.kind === 'derived' && actual.provenance.source.chapterNumber > context.slot.source.chapterNumber) return false
+            return true
+          })
+        })
+      },
+    ) ?? false
   }
 
   refreshAttempt(run: DurableGenerationRun, helpers: FinalizationRefreshAttemptHelpers): FinalizationGenerationRefreshAttempt {
@@ -216,10 +284,9 @@ export class FinalizationGeneration {
     else if (receipt?.result?.finishReason === 'content_filter') failureCode = FINALIZATION_CONTENT_FILTERED
     else if (receipt?.result?.finishReason && receipt.result.finishReason !== 'stop') failureCode = 'FINALIZATION_GENERATION_INCOMPLETE'
     else if (receipt?.result?.finishReason === 'stop') {
-      const text = receipt.artifact?.text ?? ''
-      if (!text.trim()) failureCode = 'FINALIZATION_GENERATION_RESULT_UNUSABLE'
+      if (!hasLatestCompletedCandidate(view, receipt)) failureCode = 'FINALIZATION_GENERATION_RESULT_UNUSABLE'
       else if (context.slot.stepKey === 'character_cards') {
-        const contractErr = characterContractFailure(text, context.identity)
+        const contractErr = characterContractFailure(receipt.artifact!.text, context.identity)
         if (contractErr) failureCode = contractErr instanceof SyntaxError ? 'FINALIZED_CHARACTER_UPDATES_INVALID' : contractErr.message
       }
     }
@@ -232,43 +299,13 @@ export class FinalizationGeneration {
       if (notesStatus.kind === 'stale'
         || (notesStatus.kind === 'current' && notesStatus.row.projectionGeneration !== context.identity.projectionGeneration)) {
         failureCode = 'CONTINUITY_GENERATION_STALE'
-      } else if (attemptCount > 0) {
-        const hasFieldConflict = ignoreFailureSync(
-          `Failed to inspect character field conflict for run ${run.runId}`,
-          () => {
-            const parsedUpdates = receipt?.result?.finishReason === 'stop' && receipt.artifact?.text
-              ? parseFinalizedCharacterStateResponse(receipt.artifact.text, context.identity).updates
-              : []
-            const updatedByChar = new Map(parsedUpdates.map(item => [item.characterId, item]))
-            return context.identity.characters.some(character => {
-              const row = activeCharacterRow(this.db, character.characterId)
-              if (!row) return false
-              const update = updatedByChar.get(character.characterId)
-              return character.fields.some(base => {
-                const actual = stateSnapshot(row, base.field, context.identity)
-                const changed = actual.revision !== base.revision
-                  || actual.valueHash !== base.valueHash
-                  || !isDeepStrictEqual(actual.provenance, base.provenance)
-                if (!changed) return false
-                const baseOwnedBySelf = base.provenance.kind === 'derived'
-                  && base.provenance.source.finalizationId === context.slot.source.finalizationId
-                const actualOwnedBySelf = actual.provenance.kind === 'derived'
-                  && actual.provenance.source.finalizationId === context.slot.source.finalizationId
-                if (baseOwnedBySelf || actualOwnedBySelf) return true
-                if (!update || !Object.hasOwn(update.currentState, base.field)) return false
-                if (actual.provenance.kind === 'author' && actual.provenance.chapterNumber >= context.slot.source.chapterNumber) return false
-                if (actual.provenance.kind === 'legacy' && actual.value !== '') return false
-                if (actual.provenance.kind === 'derived' && actual.provenance.source.chapterNumber > context.slot.source.chapterNumber) return false
-                return true
-              })
-            })
-          },
-        ) ?? false
-        if (hasFieldConflict) failureCode = 'FINALIZED_CHARACTER_FIELD_CONFLICT'
+      } else if (attemptCount > 0 && this.characterFieldConflict(run, context, receipt)) {
+        failureCode = 'FINALIZED_CHARACTER_FIELD_CONFLICT'
       }
     }
     if (!failureCode && !current) failureCode = 'GENERATION_SOURCE_CHANGED'
-    if (!failureCode && attemptCount === 0) failureCode = POST_PROCESS_INTERRUPTED
+    if (!failureCode && helpers.finalizationPromptOutdated(run)) failureCode = 'GENERATION_SOURCE_CHANGED'
+    if (!failureCode && (attemptCount === 0 || !receipt?.result?.finishReason)) failureCode = POST_PROCESS_INTERRUPTED
     return { ...snapshot, state: 'failed', failureCode }
   }
 
@@ -286,10 +323,12 @@ export class FinalizationGeneration {
     const slotKey = finalizationSlotKey(slot)
     const slotState = this.inspect(slot)
     const prior = slotState.latest
-    const priorIsRefresh = prior ? readFinalizationGenerationContext(prior).refreshMode === true : false
+    const priorContext = prior ? readFinalizationGenerationContext(prior) : undefined
+    const priorIsRefresh = priorContext?.refreshMode === true
+    const priorIsPendingRefresh = prior !== undefined && slotState.latestPendingRefresh?.runId === prior.runId
     const explicitRetry = prior !== undefined && request.retryRunId === prior.runId
-    if (request.refreshMode === false && explicitRetry && priorIsRefresh) throw new Error('GENERATION_FINALIZATION_SLOT_INVALID')
-    const refreshMode = request.refreshMode === true || (explicitRetry && priorIsRefresh)
+    if (request.refreshMode === false && explicitRetry && priorIsPendingRefresh) throw new Error('GENERATION_FINALIZATION_SLOT_INVALID')
+    const refreshMode = request.refreshMode === true || (explicitRetry && priorIsPendingRefresh)
     const siblingState = this.inspect({ source: slot.source, stepKey: slot.stepKey === 'chapter_notes' ? 'character_cards' : 'chapter_notes' })
     const sibling = siblingState.latestInForce ?? siblingState.latestNonRefresh
 
@@ -314,7 +353,7 @@ export class FinalizationGeneration {
       } else if (
         !priorIsRefresh
         || this.sealedEffect(prior)
-        || (slotState.latestNonRefresh !== undefined && !slotState.latestInForce)
+        || ((slotState.latestNonRefresh !== undefined || slotState.hasSealed) && !slotState.latestInForce)
         || notesStatus.kind === 'stale'
       ) {
         throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')
@@ -324,21 +363,26 @@ export class FinalizationGeneration {
         if (!explicitRetry) {
           const priorBudget = this.runs.budget(prior.rootActionId)
           const priorBlocked = Boolean(priorBudget.blockedCode)
-            || rootBudgetExhausted(priorBudget.policy, priorBudget.attempts, priorBudget.activeElapsedMs)
-          const unsentModelRemoved = helpers.attemptCount(prior.runId) === 0 && helpers.modelRemoved(prior)
           const priorCurrent = ignoreFailureSync(
             `Failed to check finalization refresh candidate reuse for run ${prior.runId}, opening a fresh run`,
             () => helpers.finishedResultCurrent(prior),
           ) ?? false
+          const priorView = helpers.viewOf(prior)
+          const priorReceipt = helpers.latestReceipt(prior)
+          const priorContinuityStale = priorContext!.slot.stepKey === 'character_cards'
+            && (notesStatus.kind !== 'current' || notesStatus.row.projectionGeneration !== priorContext!.identity.projectionGeneration)
           const hasCommittableCandidate = !priorBlocked
             && priorBudget.root.status !== 'cancelled'
             && prior.status !== 'cancelled'
             && !this.retryable(prior)
             && !helpers.finalizationPromptOutdated(prior)
             && priorCurrent
-            && !unsentModelRemoved
-            && (helpers.attemptCount(prior.runId) === 0 || !helpers.finalizationRetriesWithNewRun(prior))
-          if (hasCommittableCandidate && helpers.modelIdOf(prior) === request.modelId) {
+            && !priorContinuityStale
+            && helpers.attemptCount(prior.runId) > 0
+            && hasLatestCompletedCandidate(priorView, priorReceipt)
+            && !this.characterFieldConflict(prior, priorContext!, priorReceipt)
+            && !helpers.finalizationRetriesWithNewRun(prior)
+          if (hasCommittableCandidate) {
             return { kind: 'reuse', run: prior }
           }
         }
@@ -363,7 +407,7 @@ export class FinalizationGeneration {
     if (nonRefreshPrior && !authorRetry && !this.retryable(nonRefreshPrior) && !unsentModelRemoved) {
       return { kind: 'reuse', run: nonRefreshPrior }
     }
-    const predecessor = nonRefreshPrior ?? slotState.latestNonRefresh ?? sibling
+    const predecessor = nonRefreshPrior ?? slotState.latestNonRefresh ?? siblingState.latestNonRefresh
     const modelReplaced = request.parentRootActionId === undefined && Boolean(predecessor) && helpers.replaceableModelRemoved(predecessor!)
     let parentRootActionId = predecessor && this.runs.budget(predecessor.rootActionId).root.status !== 'cancelled' ? predecessor.rootActionId : undefined
     let selectedModelId = predecessor && !explicitRetry && !modelReplaced ? helpers.modelIdOf(predecessor) : request.modelId
