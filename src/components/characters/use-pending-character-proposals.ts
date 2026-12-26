@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ipc } from '../../services/ipc-client'
 import { adoptedRelationships, createCharacterProposalChoices, type CharacterProposalChoices } from '../../services/character-proposal-choices'
 import type {
@@ -41,24 +41,30 @@ export function usePendingCharacterProposals(session: ProjectSessionContext) {
   const [openGroup, setOpenGroup] = useState<OpenFinalizedCharacterGroup | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const pendingApproveOpRef = useRef<{ key: string; operationId: string } | null>(null)
 
   const loadSummaries = useCallback(async (failure = '') => {
     if (!isProjectSessionCurrent(session)) return
-    try {
-      const [pending, pendingGroups] = await Promise.all([
-        ipc.invokeWithProjectSession(session, 'character-proposal:list-pending-finalized'),
-        ipc.invokeWithProjectSession(session, 'character-proposal:list-pending-finalized-groups').catch(() => [] as PendingFinalizedCharacterGroup[]),
-      ])
-      if (!isProjectSessionCurrent(session)) return
-      const nextGroups = Array.isArray(pendingGroups) ? pendingGroups : []
-      setGroups(nextGroups)
-      setSummaries(nextGroups.length > 0 ? pending.filter(item => item.finalizationId === undefined) : pending)
-      setError(failure)
-      return nextGroups
-    } catch (cause) {
-      if (isProjectSessionCurrent(session)) setError(failureText(cause))
-      return undefined
-    }
+    const [pendingResult, groupsResult] = await Promise.allSettled([
+      ipc.invokeWithProjectSession(session, 'character-proposal:list-pending-finalized'),
+      ipc.invokeWithProjectSession(session, 'character-proposal:list-pending-finalized-groups'),
+    ])
+    if (!isProjectSessionCurrent(session)) return
+    const loadFailure = pendingResult.status === 'rejected'
+      ? failureText(pendingResult.reason)
+      : groupsResult.status === 'rejected'
+        ? failureText(groupsResult.reason)
+        : ''
+    const nextGroups = groupsResult.status === 'fulfilled' && Array.isArray(groupsResult.value)
+      ? groupsResult.value
+      : []
+    const nextPending = pendingResult.status === 'fulfilled' && Array.isArray(pendingResult.value)
+      ? pendingResult.value
+      : []
+    setGroups(nextGroups)
+    setSummaries(nextGroups.length > 0 ? nextPending.filter(item => item.finalizationId === undefined) : nextPending)
+    setError(failure || loadFailure)
+    return groupsResult.status === 'fulfilled' ? nextGroups : undefined
   }, [session])
 
   useEffect(() => {
@@ -112,14 +118,32 @@ export function usePendingCharacterProposals(session: ProjectSessionContext) {
     const { batch, choices } = open
     setBusy(true); setError('')
     try {
-      if (action === 'approve') await ipc.invokeWithProjectSession(session, 'character-proposal:approve', {
-        proposalBatchId: batch.proposalBatchId, expectedRevision: batch.revision,
-        operationId: `finalized-character-adoption:${batch.proposalBatchId}`,
-        selections: choices.selections, relationships: adoptedRelationships(batch, choices),
-      })
-      else await ipc.invokeWithProjectSession(session, 'character-proposal:cancel', {
-        proposalBatchId: batch.proposalBatchId, expectedRevision: batch.revision,
-      })
+      if (action === 'approve') {
+        const relationships = adoptedRelationships(batch, choices)
+        const decisionKey = JSON.stringify({
+          proposalBatchId: batch.proposalBatchId,
+          expectedRevision: batch.revision,
+          selections: choices.selections,
+          relationships,
+        })
+        const operationId = pendingApproveOpRef.current?.key === decisionKey
+          ? pendingApproveOpRef.current.operationId
+          : `finalized-character-adoption:${batch.proposalBatchId}:${crypto.randomUUID()}`
+        pendingApproveOpRef.current = { key: decisionKey, operationId }
+        await ipc.invokeWithProjectSession(session, 'character-proposal:approve', {
+          proposalBatchId: batch.proposalBatchId,
+          expectedRevision: batch.revision,
+          operationId,
+          selections: choices.selections,
+          relationships,
+        })
+        pendingApproveOpRef.current = null
+      } else {
+        pendingApproveOpRef.current = null
+        await ipc.invokeWithProjectSession(session, 'character-proposal:cancel', {
+          proposalBatchId: batch.proposalBatchId, expectedRevision: batch.revision,
+        })
+      }
       if (!isProjectSessionCurrent(session)) return
       if (action === 'approve') await useCharacterStore.getState().load(session.projectPath, session)
       setOpen(null)

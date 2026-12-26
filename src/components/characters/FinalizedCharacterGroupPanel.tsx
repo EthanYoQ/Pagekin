@@ -1,21 +1,27 @@
 import { useState } from 'react'
 import { ChevronRight, Layers, Split } from 'lucide-react'
-import type { LocalizedText } from '../../i18n/core'
 import type {
   CharacterStaticFields,
   PendingFinalizedCharacterGroup,
   PendingFinalizedCharacterOccurrence,
 } from '../../shared/character-proposal'
 import { CHARACTER_ROLES, getCharacterRoleLabels, type CharacterRole } from '../../shared/character-role'
-import { CHARACTER_STATE_TEXT_FIELDS, characterRosterIdentityKey } from '../../shared/character-roster'
+import { CHARACTER_STATE_TEXT_FIELDS } from '../../shared/character-roster'
 import { pluralEn } from '../../shared/plural-en'
 import { useLocaleStore } from '../../stores/locale-store'
 import { Button } from '../ui/Button'
 import { Check } from '../ui/Check'
 import { NativeSelect } from '../ui/NativeSelect'
 import { SegmentedControl } from '../ui/SegmentedControl'
-import { STATE_FIELD_LABELS } from './use-pending-state-candidates'
+import {
+  buildMapGroupInput,
+  canAddGroupAlias,
+  formatIdentityOptionLabel,
+  type IdentityOption,
+} from './finalized-character-group-helpers'
+import { OccurrenceStateDetails, SplitOccurrenceCard } from './FinalizedCharacterGroupSplitCard'
 import type { ResolveFinalizedGroupInput } from './use-pending-character-proposals'
+import './finalized-character-group.css'
 
 type ProfileTextKey = 'gender' | 'age' | 'appearance' | 'personality' | 'background'
 
@@ -26,12 +32,6 @@ const PROFILE_TEXT_FIELDS: readonly [ProfileTextKey, string, string, string, 'no
   ['personality', '性格', 'Personality', '性格', 'span2'],
   ['background', '背景', 'Background', '背景', 'wide'],
 ]
-
-interface IdentityOption {
-  characterId: string
-  name: string
-  role?: string
-}
 
 interface FinalizedCharacterGroupPanelProps {
   group: PendingFinalizedCharacterGroup
@@ -50,123 +50,6 @@ function summarizeOccurrence(occ: PendingFinalizedCharacterOccurrence): string {
     if (occ.currentState[field]) return occ.currentState[field]!
   }
   return occ.evidenceText ?? ''
-}
-
-function OccurrenceStateDetails({ occ, text }: { occ: PendingFinalizedCharacterOccurrence; text: LocalizedText }) {
-  const presentFields = CHARACTER_STATE_TEXT_FIELDS.filter(field => Boolean(occ.currentState[field]))
-  return (
-    <div className="cast-group-chapter-body">
-      {presentFields.length > 0 && (
-        <ul className="cast-group-state-list">
-          {presentFields.map(field => (
-            <li key={field}>
-              <span className="cast-group-state-label">{text(...STATE_FIELD_LABELS[field])}{text('：', ': ', '：')}</span>
-              <span className="cast-group-state-value">{occ.currentState[field]}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-      {occ.evidenceText && <blockquote className="cast-suggestion-quote">{occ.evidenceText}</blockquote>}
-    </div>
-  )
-}
-
-function SplitOccurrenceCard({
-  occ,
-  identities,
-  disabled,
-  roleLabel,
-  onResolve,
-}: {
-  occ: PendingFinalizedCharacterOccurrence
-  identities: readonly IdentityOption[]
-  disabled: boolean
-  roleLabel: (role: string | undefined) => string | undefined
-  onResolve(input: ResolveFinalizedGroupInput): void
-}) {
-  const text = useLocaleStore(s => s.text)
-  const initialTarget = occ.candidateIds.length === 1 && identities.some(i => i.characterId === occ.candidateIds[0])
-    ? `map:${occ.candidateIds[0]}`
-    : 'create'
-  const [actionValue, setActionValue] = useState(initialTarget)
-  const [addAlias, setAddAlias] = useState(true)
-
-  const mappedId = actionValue.startsWith('map:') ? actionValue.slice(4) : ''
-  const mappedTarget = mappedId ? identities.find(i => i.characterId === mappedId) : undefined
-  const canAddAlias = Boolean(
-    mappedTarget && characterRosterIdentityKey(occ.displayName) !== characterRosterIdentityKey(mappedTarget.name),
-  )
-
-  const itemRef = { proposalBatchId: occ.proposalBatchId, selectionKey: occ.selectionKey }
-
-  return (
-    <div className="cast-group-split-item" data-chapter={occ.chapterNumber}>
-      <div className="cast-group-split-head">
-        <strong>{text(`第 ${occ.chapterNumber} 章`, `Chapter ${occ.chapterNumber}`, `第${occ.chapterNumber}章`)} · {occ.displayName}</strong>
-      </div>
-      <OccurrenceStateDetails occ={occ} text={text} />
-      <div className="cast-group-split-controls">
-        <NativeSelect
-          aria-label={text(`第 ${occ.chapterNumber} 章处理方式：${occ.displayName}`, `Chapter ${occ.chapterNumber} action: ${occ.displayName}`, `第${occ.chapterNumber}章の処理：${occ.displayName}`)}
-          disabled={disabled}
-          value={actionValue}
-          onChange={event => setActionValue(event.target.value)}
-        >
-          <option value="create">{text('新建独立角色', 'Create separate character', '新しい人物として作成')}</option>
-          {identities.map(identity => (
-            <option key={identity.characterId} value={`map:${identity.characterId}`}>
-              {text('归入：', 'Merge into: ', '統合先：')}{identity.name}{roleLabel(identity.role) ? ` · ${roleLabel(identity.role)}` : ''}
-            </option>
-          ))}
-        </NativeSelect>
-        {canAddAlias && (
-          <Check
-            checked={addAlias}
-            onChange={setAddAlias}
-            disabled={disabled}
-            label={text(`将「${occ.displayName}」记为别名`, `Add “${occ.displayName}” as alias`, `「${occ.displayName}」を別名に登録`)}
-          />
-        )}
-        <div className="cast-group-split-actions">
-          <Button
-            variant="text"
-            size="sm"
-            disabled={disabled}
-            onClick={() => onResolve({ action: 'reject', items: [itemRef] })}
-          >
-            {text('忽略本章', 'Ignore chapter', 'この章を無視')}
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={disabled}
-            onClick={() => {
-              if (mappedTarget) {
-                const { name: _omitName, ...rest } = occ.fields
-                void _omitName
-                onResolve({
-                  action: 'map',
-                  items: [itemRef],
-                  characterId: mappedTarget.characterId,
-                  addAlias: canAddAlias && addAlias,
-                  aliasName: occ.displayName,
-                  fields: rest,
-                })
-              } else {
-                onResolve({
-                  action: 'create',
-                  items: [itemRef],
-                  fields: occ.fields,
-                })
-              }
-            }}
-          >
-            {text('确认本章', 'Apply chapter', 'この章を確定')}
-          </Button>
-        </div>
-      </div>
-    </div>
-  )
 }
 
 export function FinalizedCharacterGroupPanel({
@@ -204,9 +87,7 @@ export function FinalizedCharacterGroupPanel({
     ? identities.filter(i => group.candidateIds.includes(i.characterId)).map(i => i.name)
     : []
   const selectedTarget = identities.find(i => i.characterId === targetId)
-  const canAddAlias = Boolean(
-    selectedTarget && characterRosterIdentityKey(group.displayName) !== characterRosterIdentityKey(selectedTarget.name),
-  )
+  const aliasEligible = canAddGroupAlias(group.displayName, selectedTarget)
   const hasMergedStaticProfile = Boolean(
     group.mergedProfile.role || PROFILE_TEXT_FIELDS.some(([key]) => Boolean(group.mergedProfile[key])),
   )
@@ -232,14 +113,13 @@ export function FinalizedCharacterGroupPanel({
       return
     }
     if (!selectedTarget) return
-    onResolve({
-      action: 'map',
+    onResolve(buildMapGroupInput({
       items: allRefs,
-      characterId: selectedTarget.characterId,
-      addAlias: canAddAlias && addAlias,
-      aliasName: group.displayName,
+      target: selectedTarget,
+      displayName: group.displayName,
+      addAlias,
       fields: group.mergedProfile,
-    })
+    }))
   }
 
   return (
@@ -252,7 +132,7 @@ export function FinalizedCharacterGroupPanel({
           <h4 className="cast-group-title">{group.displayName}</h4>
           <span className="cast-group-meta">{metaLine}</span>
         </div>
-        {group.occurrences.length > 1 && (
+        {(splitMode || group.occurrences.length > 1) && (
           <Button
             variant="text"
             size="sm"
@@ -323,7 +203,7 @@ export function FinalizedCharacterGroupPanel({
                 {text('轻量档案初稿（可微调）', 'Light profile draft (editable)', 'プロフィール下書き（編集可）')}
               </div>
               <div className="cast-group-profile-grid">
-                <label className="cast-group-field">
+                <label className="pi-field cast-group-field">
                   <span>{text('姓名', 'Name', '名前')}</span>
                   <input
                     className="pi-input cast-group-input"
@@ -333,7 +213,7 @@ export function FinalizedCharacterGroupPanel({
                     onChange={event => setDraftName(event.target.value)}
                   />
                 </label>
-                <label className="cast-group-field">
+                <label className="pi-field cast-group-field">
                   <span>{text('角色定位', 'Role', '役割')}</span>
                   <NativeSelect
                     aria-label={text('角色定位', 'Role', '役割')}
@@ -350,7 +230,7 @@ export function FinalizedCharacterGroupPanel({
                 {PROFILE_TEXT_FIELDS.map(([key, zh, en, ja, span]) => (
                   <label
                     key={key}
-                    className={`cast-group-field${span === 'wide' ? ' cast-group-field-wide' : span === 'span2' ? ' cast-group-field-span2' : ''}`}
+                    className={`pi-field cast-group-field${span === 'wide' ? ' cast-group-field-wide' : span === 'span2' ? ' cast-group-field-span2' : ''}`}
                   >
                     <span>{text(zh, en, ja)}</span>
                     <input
@@ -367,7 +247,7 @@ export function FinalizedCharacterGroupPanel({
             </div>
           ) : (
             <div className="cast-group-map">
-              <label className="cast-group-field">
+              <label className="pi-field cast-group-field">
                 <span>{text('归入目标角色', 'Target character', '統合先の人物')}</span>
                 <NativeSelect
                   aria-label={text(`归入目标角色：${group.displayName}`, `Target character: ${group.displayName}`, `統合先の人物：${group.displayName}`)}
@@ -377,12 +257,12 @@ export function FinalizedCharacterGroupPanel({
                 >
                   {identities.map(identity => (
                     <option key={identity.characterId} value={identity.characterId}>
-                      {identity.name}{roleLabel(identity.role) ? ` · ${roleLabel(identity.role)}` : ''} · {identity.characterId.slice(-8)}
+                      {formatIdentityOptionLabel(identity, roleLabel, { includeSuffix: true })}
                     </option>
                   ))}
                 </NativeSelect>
               </label>
-              {canAddAlias && (
+              {aliasEligible && (
                 <Check
                   checked={addAlias}
                   onChange={setAddAlias}

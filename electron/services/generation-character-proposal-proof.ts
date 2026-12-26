@@ -123,7 +123,7 @@ export function proveCharacterProposal(db: Database.Database, runs: GenerationRu
     const items = proof.response.unresolved.filter(item => item.displayName.trim()).map(item => ({
       selectionKey: item.selectionKey,
       sourceId: `${proof.context.source.finalizationId}:${source.artifact.artifactId}:${item.selectionKey}`,
-      fields: item.newCharacterProfile ? { name: item.displayName, ...item.newCharacterProfile } : { name: item.displayName },
+      fields: item.reason !== 'ambiguous' && item.newCharacterProfile ? { name: item.displayName, ...item.newCharacterProfile } : { name: item.displayName },
       relationships: [],
       rawValue: structuredClone(item),
     }))

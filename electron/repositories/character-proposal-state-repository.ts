@@ -1,5 +1,5 @@
 import type BetterSqlite3 from 'better-sqlite3'
-import { isDeathState, writesCausedDeath } from '../../src/shared/character-death-state'
+import { isDeathState } from '../../src/shared/character-death-state'
 import type { CharacterProposalDecision, CharacterProposalItem } from '../../src/shared/character-proposal'
 import { extractFinalizedProposalStateForApproval, extractImportProposalCurrentState } from '../../src/shared/character-proposal-state'
 import { CHARACTER_STATE_TEXT_FIELDS, type CharacterStateTextField } from '../../src/shared/character-roster'
@@ -20,8 +20,9 @@ import {
   activeCharacterRow,
   buildFinalizedCharacterStateCandidate,
   evaluateFinalizedFieldPatch,
+  evaluateFinalizedLocalChapterProtection,
+  hasLaterAuthoritativeDerivedOwner,
   hasUniqueFrozenDisplayName,
-  isAuthoritativeSource,
   parseStoredCharacterStateProvenance,
   readFinalizedProposalNotesStatus,
   readFrozenCharacterSnapshot,
@@ -191,39 +192,29 @@ function canBackfillHistoricalTimelineNode(
 ): boolean {
   const { field, value, characterName, chapterNumber, actual, nodes, chapterStart } = input
   if (!value.trim()) return false
-  const fieldNodes = nodes.filter(node => node.aspect === field)
-  const hasSameChapterAuthor = fieldNodes.some(node =>
-    (node.provenance.kind === 'author' || node.provenance.kind === 'adopted'
-      || (node.provenance.kind === 'legacy' && node.provenance.authorChapter !== undefined))
-    && node.effectiveChapter === chapterNumber,
-  )
-  if (hasSameChapterAuthor) return false
-  const hasUnknownChapterLegacy = (actual.provenance.kind === 'legacy' && actual.value !== '')
-    || (chapterStart.some(node => node.aspect === field && node.provenance.kind === 'legacy'
-      && node.provenance.authorChapter === undefined && node.value !== ''))
-  if (hasUnknownChapterLegacy) return false
-  const before = chapterStart.find(node => node.aspect === field)
-  const authorBefore = before !== undefined && before.provenance.kind !== 'derived'
-  const guardedDeath = field === 'physicalState'
-    && before !== undefined
-    && (authorBefore || fieldNodes.some(node =>
-      (node.provenance.kind === 'author' || node.provenance.kind === 'adopted') && node.effectiveChapter <= chapterNumber,
-    ))
-    && (isDeathState(before.value, before.subjectName) || (authorBefore && writesCausedDeath(before.value, before.subjectName)))
-  if (guardedDeath && !isDeathState(value, characterName)) return false
-  const hasStrictlyLaterAuthor = (actual.provenance.kind === 'author' && actual.provenance.chapterNumber > chapterNumber)
-    || fieldNodes.some(node =>
-      (node.provenance.kind === 'author' || node.provenance.kind === 'adopted') && node.effectiveChapter > chapterNumber,
-    )
-  const hasStrictlyLaterDerived = (actual.provenance.kind === 'derived'
-    && actual.provenance.source.chapterNumber > chapterNumber
-    && isAuthoritativeSource(db, actual.provenance.source))
-    || fieldNodes.some(node =>
-      node.provenance.kind === 'derived'
-      && node.effectiveChapter > chapterNumber
-      && isAuthoritativeSource(db, node.provenance.source),
-    )
-  return hasStrictlyLaterAuthor || hasStrictlyLaterDerived
+  const protection = evaluateFinalizedLocalChapterProtection({
+    field,
+    value,
+    displayName: characterName,
+    chapterNumber,
+    actual,
+    nodes,
+    chapterStart,
+  })
+  if (
+    protection.hasSameChapterAuthor
+    || protection.inAuthorSaveWindow
+    || protection.hasUnknownChapterLegacy
+    || (protection.guardedDeath && !isDeathState(value, characterName))
+  ) {
+    return false
+  }
+  if (protection.hasStrictlyLaterAuthor) return true
+  return hasLaterAuthoritativeDerivedOwner(db, {
+    actual,
+    fieldNodes: nodes.filter(node => node.aspect === field),
+    chapterNumber,
+  })
 }
 
 export function applyFinalizedProposalCharacterStates(

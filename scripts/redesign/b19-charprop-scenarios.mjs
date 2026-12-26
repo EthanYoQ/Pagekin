@@ -104,6 +104,7 @@ export const B19_CHARPROP_SCENARIOS = {
       await shoot('b19-charprop-1-group-panel')
 
       await panel.getByRole('button', { name: '新建并合并 2 章状态' }).click()
+      await panel.waitFor({ state: 'hidden', timeout: 15_000 })
       await suggestions.locator('.cast-suggestion[data-kind="decision"]').first().waitFor({ state: 'visible', timeout: 15_000 })
       const afterNoticeTitle = (await suggestions.locator('.pi-notice-title').innerText()).trim()
       assert.equal(afterNoticeTitle, '1 项待处理的角色建议')

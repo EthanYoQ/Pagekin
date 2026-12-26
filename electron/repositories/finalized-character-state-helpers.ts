@@ -25,7 +25,12 @@ import type {
 } from '../../src/shared/finalized-continuity'
 import type { ProjectEpoch } from '../../src/shared/source-ref'
 import { CHARACTER_STATE_COLUMNS } from './character-continuity-repository'
-import { isDerivedGenerationCurrent, parseContinuityEpochGeneration, readGenerationTrustContext } from './derived-continuity-trust'
+import {
+  isDerivedGenerationCurrent,
+  parseContinuityEpochGeneration,
+  readGenerationTrustContext,
+  type GenerationTrustContext,
+} from './derived-continuity-trust'
 import { hasCharacterIdentitySchema } from './character-repository'
 
 export const FINALIZED_CHARACTER_SNAPSHOT_KIND = 'finalized-character-snapshot:v1'
@@ -755,4 +760,103 @@ export function evaluateFinalizedFieldPatch(
     return { kind: 'candidate', reason: actual.provenance.kind === 'legacy' ? 'legacy-protected' : 'author-protected' }
   }
   return { kind: 'apply' }
+}
+
+export interface LocalChapterProtectionResult {
+  authoredChapterNodes: CharacterStateNode[]
+  hasSameChapterAuthor: boolean
+  hasStrictlyLaterAuthor: boolean
+  inAuthorSaveWindow: boolean
+  hasUnknownChapterLegacy: boolean
+  authorBefore: boolean
+  guardedDeath: boolean
+  locallyProtected: boolean
+}
+
+export function evaluateFinalizedLocalChapterProtection(input: {
+  field: CharacterStateTextField
+  value: string
+  displayName: string
+  chapterNumber: number
+  actual: CharacterFieldSnapshot
+  nodes: readonly CharacterStateNode[]
+  chapterStart: readonly CharacterStateNode[]
+}): LocalChapterProtectionResult {
+  const { field, value, displayName, chapterNumber, actual, nodes, chapterStart } = input
+  const fieldNodes = nodes.filter(node => node.aspect === field)
+  const authoredChapterNodes = fieldNodes.filter(node =>
+    node.provenance.kind === 'author'
+    || node.provenance.kind === 'adopted'
+    || (node.provenance.kind === 'legacy' && node.provenance.authorChapter !== undefined),
+  )
+  const authorOrAdoptedNodes = fieldNodes.filter(node =>
+    node.provenance.kind === 'author' || node.provenance.kind === 'adopted',
+  )
+  const latestAuthorOrAdopted = [...authorOrAdoptedNodes].sort((left, right) => left.seq - right.seq).at(-1)
+  const before = chapterStart.find(node => node.aspect === field)
+  const authorBefore = before !== undefined && before.provenance.kind !== 'derived'
+  const guardedDeath = field === 'physicalState'
+    && before !== undefined
+    && (authorBefore || authoredChapterNodes.some(node => node.effectiveChapter <= chapterNumber))
+    && (isDeathState(before.value, before.subjectName) || (authorBefore && writesCausedDeath(before.value, before.subjectName)))
+
+  const hasSameChapterAuthor = authoredChapterNodes.some(node => node.effectiveChapter === chapterNumber)
+  const hasStrictlyLaterAuthor = authoredChapterNodes.some(node => node.effectiveChapter > chapterNumber)
+  const hasSameOrLaterAuthoredChapter = hasSameChapterAuthor || hasStrictlyLaterAuthor
+  const inAuthorSaveWindow = fieldNodes.some(node =>
+    node.provenance.kind === 'author'
+    && node.effectiveChapter <= chapterNumber
+    && (node.provenance.saveChapter ?? 0) >= chapterNumber,
+  ) || (actual.provenance.kind === 'author' && actual.provenance.chapterNumber >= chapterNumber && !hasStrictlyLaterAuthor)
+  const saveChapterProtected = (actual.provenance.kind === 'author' && actual.provenance.chapterNumber >= chapterNumber)
+    || (latestAuthorOrAdopted?.provenance.kind === 'author' && (latestAuthorOrAdopted.provenance.saveChapter ?? 0) >= chapterNumber)
+  const hasUnknownChapterLegacy = (actual.provenance.kind === 'legacy' && actual.value !== '')
+    || (before?.provenance.kind === 'legacy' && before.provenance.authorChapter === undefined && before.value !== '')
+  const hidesDeath = guardedDeath && !isDeathState(value, displayName)
+  const locallyProtected = hasSameOrLaterAuthoredChapter || saveChapterProtected || hasUnknownChapterLegacy || hidesDeath
+
+  return {
+    authoredChapterNodes,
+    hasSameChapterAuthor,
+    hasStrictlyLaterAuthor,
+    inAuthorSaveWindow,
+    hasUnknownChapterLegacy,
+    authorBefore,
+    guardedDeath,
+    locallyProtected,
+  }
+}
+
+export function hasLaterAuthoritativeDerivedOwner(
+  db: BetterSqlite3.Database,
+  input: {
+    actual: CharacterFieldSnapshot
+    fieldNodes: readonly CharacterStateNode[]
+    chapterNumber: number
+    excludeFinalizationId?: string
+    trust?: GenerationTrustContext
+  },
+): boolean {
+  const { actual, fieldNodes, chapterNumber, excludeFinalizationId } = input
+  const trust = input.trust ?? readGenerationTrustContext(db)
+  if (
+    actual.provenance.kind === 'derived'
+    && (!excludeFinalizationId || actual.provenance.source.finalizationId !== excludeFinalizationId)
+    && actual.provenance.source.chapterNumber > chapterNumber
+    && isAuthoritativeSource(db, actual.provenance.source)
+    && isDerivedGenerationCurrent(
+      actual.provenance.source,
+      parseContinuityEpochGeneration(actual.sourceOrder?.continuityEpoch),
+      trust,
+    )
+  ) {
+    return true
+  }
+  return fieldNodes.some(node =>
+    node.provenance.kind === 'derived'
+    && (!excludeFinalizationId || node.provenance.source.finalizationId !== excludeFinalizationId)
+    && node.effectiveChapter > chapterNumber
+    && isAuthoritativeSource(db, node.provenance.source)
+    && isDerivedGenerationCurrent(node.provenance.source, node.provenance.projectionGeneration, trust),
+  )
 }

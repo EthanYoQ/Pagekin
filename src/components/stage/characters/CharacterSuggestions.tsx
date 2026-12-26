@@ -109,7 +109,7 @@ function SessionSuggestions({ session }: { session: ProjectSessionContext }) {
           {proposals.openGroup && (
             <li className="cast-suggestion cast-suggestion-open" data-kind="decision" data-group-key={proposals.openGroup.group.groupKey}>
               <FinalizedCharacterGroupPanel
-                key={`${proposals.openGroup.group.groupKey}:${proposals.openGroup.revision}:${proposals.openGroup.group.occurrences.length}`}
+                key={proposals.openGroup.group.groupKey}
                 group={proposals.openGroup.group}
                 identities={proposals.openGroup.identities}
                 disabled={busy}

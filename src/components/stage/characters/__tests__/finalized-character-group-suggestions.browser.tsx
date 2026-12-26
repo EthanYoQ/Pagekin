@@ -2,7 +2,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
-import type { PendingFinalizedCharacterGroup, ResolveFinalizedCharacterGroupRequest } from '../../../../shared/character-proposal'
+import type {
+  ApproveCharacterProposalRequest,
+  CharacterProposalBatch,
+  PendingFinalizedCharacterGroup,
+  PendingFinalizedCharacterProposalSummary,
+  ResolveFinalizedCharacterGroupRequest,
+} from '../../../../shared/character-proposal'
 import type { ProjectSessionContext } from '../../../../shared/ipc-channels'
 import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
 import { useCharacterStore } from '../../../../stores/character-store'
@@ -97,41 +103,69 @@ const makeGroups = (): PendingFinalizedCharacterGroup[] => [
 let root: Root
 let host: HTMLDivElement
 let groups: PendingFinalizedCharacterGroup[]
+let summaries: PendingFinalizedCharacterProposalSummary[]
+let fallbackBatch: CharacterProposalBatch | null
+let failGroupsLoad: boolean
 let roster: { characterId: string; name: string; role: string }[]
+let revision: number
 let invoke: ReturnType<typeof vi.fn<(channel: string, ...args: unknown[]) => Promise<unknown>>>
 const originalLocale = useLocaleStore.getState()
 const originalProject = useProjectStore.getState()
 const originalCharacters = useCharacterStore.getState()
 
-const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
 const calls = (channel: string) => invoke.mock.calls.filter(([name]) => name === channel).map(call => call[1])
+
+async function waitUntil(assertion: () => void) {
+  await vi.waitFor(() => {
+    assertion()
+  }, { timeout: 2_000, interval: 10 })
+}
+
+function setInputValue(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+  setter.call(input, value)
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+}
 
 beforeEach(async () => {
   groups = makeGroups()
+  summaries = []
+  fallbackBatch = null
+  failGroupsLoad = false
+  revision = 2
   roster = [{ characterId: 'heroine', name: '林岚', role: 'protagonist' }]
   useLocaleStore.setState({ locale: 'zh-CN', interfaceLocale: 'zh-CN' })
   setActiveProjectSessionContext(session)
   useProjectStore.setState({ currentProject: { id: session.projectId, path: session.projectPath, sessionLease: session.leaseId } as never })
   useCharacterStore.setState({ characters: roster as never, load: vi.fn(async () => {}) as never })
   invoke = vi.fn(async (channel: string, payload?: unknown) => {
-    if (channel === 'character-proposal:list-pending-finalized') return []
-    if (channel === 'character-proposal:list-pending-finalized-groups') return groups
+    if (channel === 'character-proposal:list-pending-finalized') return summaries
+    if (channel === 'character-proposal:list-pending-finalized-groups') {
+      if (failGroupsLoad) throw new Error('GROUP_LOAD_FAILED')
+      return groups
+    }
+    if (channel === 'character-proposal:read-pending-finalized') return fallbackBatch
     if (channel === 'character-identity:read') {
       return {
-        revision: 2,
+        revision,
         aliases: [],
         relationships: [],
-        characters: roster.map(item => ({ characterId: item.characterId, fields: { name: item.name, role: item.role }, retired: false, revision: 2, provenance: {} })),
+        characters: roster.map(item => ({ characterId: item.characterId, fields: { name: item.name, role: item.role }, retired: false, revision, provenance: {} })),
       }
+    }
+    if (channel === 'character-proposal:approve') {
+      revision += 1
+      return { batch: fallbackBatch, created: [] }
     }
     if (channel === 'character-proposal:resolve-finalized-group') {
       const req = payload as ResolveFinalizedCharacterGroupRequest
       const resolvedKeys = new Set(req.items.map(i => `${i.proposalBatchId}:${i.selectionKey}`))
+      if (req.action !== 'reject') revision += 1
       groups = groups
         .map(g => ({ ...g, occurrences: g.occurrences.filter(o => !resolvedKeys.has(`${o.proposalBatchId}:${o.selectionKey}`)) }))
         .filter(g => g.occurrences.length > 0)
         .map(g => ({ ...g, firstChapter: g.occurrences[0]!.chapterNumber, lastChapter: g.occurrences.at(-1)!.chapterNumber, chapterCount: g.occurrences.length }))
-      return { action: req.action, characterId: req.action === 'map' ? req.characterId : 'new-id', resolvedCount: req.items.length, appliedStates: req.items.length, revision: 3 }
+      return { action: req.action, characterId: req.action === 'map' ? req.characterId : 'new-id', resolvedCount: req.items.length, appliedStates: req.items.length, revision }
     }
     return []
   })
@@ -140,7 +174,7 @@ beforeEach(async () => {
   document.body.append(host)
   root = createRoot(host)
   await act(async () => root.render(<CharacterSuggestions />))
-  await settle()
+  await waitUntil(() => expect(host.textContent).toContain('2 项待处理的角色建议'))
 })
 
 afterEach(async () => {
@@ -152,24 +186,23 @@ afterEach(async () => {
   useCharacterStore.setState(originalCharacters, true)
 })
 
-it('展示按首次出场章排序的聚合卡片，支持新建合并并保留同章其他人物', async () => {
-  expect(host.textContent).toContain('2 项待处理的角色建议')
+it('展示按首次出场章排序的聚合卡片，支持微调档案新建合并并保留同章其他人物', async () => {
   const rows = [...host.querySelectorAll('.cast-suggestion')]
   expect(rows).toHaveLength(2)
   expect(rows[0]!.textContent).toContain('王掌柜 · 首次出场 第 1 章 · 共 3 章动态证据')
   expect(rows[1]!.textContent).toContain('李捕头 · 首次出场 第 3 章 · 共 1 章动态证据')
 
   await act(async () => { rows[0]!.querySelector('button')!.click() })
-  await settle()
-
-  expect(host.textContent).toContain('轻量档案初稿（可微调）')
+  await waitUntil(() => expect(host.textContent).toContain('轻量档案初稿（可微调）'))
   expect(host.textContent).toContain('按章动态证据（共 3 章，按章号升序写入时间线）')
+
   const bgInput = host.querySelector<HTMLInputElement>('input[aria-label="背景"]')!
   expect(bgInput.value).toBe('南街当铺掌柜')
+  await act(async () => { setInputValue(bgInput, '作者微调后的背景') })
 
   const confirmBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('新建并合并 3 章状态'))!
   await act(async () => { confirmBtn.click() })
-  await settle()
+  await waitUntil(() => expect(host.textContent).toContain('1 项待处理的角色建议'))
 
   const resolvedCalls = calls('character-proposal:resolve-finalized-group') as ResolveFinalizedCharacterGroupRequest[]
   expect(resolvedCalls).toHaveLength(1)
@@ -183,6 +216,44 @@ it('展示按首次出场章排序的聚合卡片，支持新建合并并保留�
       age: '四十出头',
       appearance: '青布长衫',
       personality: '精明沉稳',
+      background: '作者微调后的背景',
+    },
+    items: [
+      { proposalBatchId: 'cpb:ch1', selectionKey: 'update:0' },
+      { proposalBatchId: 'cpb:ch2', selectionKey: 'update:0' },
+      { proposalBatchId: 'cpb:ch3', selectionKey: 'update:0' },
+    ],
+  })
+  expect(host.textContent).toContain('李捕头 · 首次出场 第 3 章 · 共 1 章动态证据')
+})
+
+it('支持归入已有角色并确认记为别名', async () => {
+  await act(async () => { host.querySelector('.cast-suggestion button')!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+  await waitUntil(() => expect(host.textContent).toContain('归入已有角色'))
+
+  const mapTab = [...host.querySelectorAll('button')].find(b => b.textContent === '归入已有角色')!
+  await act(async () => { mapTab.click() })
+  await waitUntil(() => expect(host.textContent).toContain('将「王掌柜」记为该角色别名'))
+  expect(host.textContent).toContain('仅补充空白项，不覆盖已有设定')
+
+  const mergeBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('归入并合并 3 章状态'))!
+  await act(async () => { mergeBtn.click() })
+  await waitUntil(() => expect(host.textContent).toContain('1 项待处理的角色建议'))
+
+  const resolvedCalls = calls('character-proposal:resolve-finalized-group') as ResolveFinalizedCharacterGroupRequest[]
+  expect(resolvedCalls).toHaveLength(1)
+  expect(resolvedCalls[0]).toMatchObject({
+    action: 'map',
+    expectedRevision: 2,
+    characterId: 'heroine',
+    addAlias: true,
+    aliasName: '王掌柜',
+    fields: {
+      role: 'supporting',
+      gender: '男',
+      age: '四十出头',
+      appearance: '青布长衫',
+      personality: '精明沉稳',
       background: '南街当铺掌柜',
     },
     items: [
@@ -191,37 +262,146 @@ it('展示按首次出场章排序的聚合卡片，支持新建合并并保留�
       { proposalBatchId: 'cpb:ch3', selectionKey: 'update:0' },
     ],
   })
-  expect(host.textContent).toContain('1 项待处理的角色建议')
-  expect(host.textContent).toContain('李捕头 · 首次出场 第 3 章 · 共 1 章动态证据')
 })
 
-it('支持归入已有角色并可选记为别名，以及拆分为逐章处理和忽略', async () => {
+it('拆分为逐章处理时单章提交后保持拆分模式并保留其余章节卡选择', async () => {
   await act(async () => { host.querySelector('.cast-suggestion button')!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
-  await settle()
-
-  const mapTab = [...host.querySelectorAll('button')].find(b => b.textContent === '归入已有角色')!
-  await act(async () => { mapTab.click() })
-  await settle()
-
-  expect(host.textContent).toContain('将「王掌柜」记为该角色别名')
-  expect(host.textContent).toContain('仅补充空白项，不覆盖已有设定')
+  await waitUntil(() => expect(host.textContent).toContain('拆分为逐章处理'))
 
   const splitBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('拆分为逐章处理'))!
   await act(async () => { splitBtn.click() })
-  await settle()
+  await waitUntil(() => expect(host.querySelectorAll('.cast-group-split-item')).toHaveLength(3))
 
-  expect(host.querySelectorAll('.cast-group-split-item')).toHaveLength(3)
+  const ch2Card = host.querySelector('.cast-group-split-item[data-chapter="2"]')!
+  const ch2Select = ch2Card.querySelector<HTMLSelectElement>('select')!
+  await act(async () => {
+    ch2Select.value = 'map:heroine'
+    ch2Select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await waitUntil(() => expect(ch2Card.querySelector('input[type="checkbox"]')).not.toBeNull())
+  const ch2AliasCheck = ch2Card.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+  expect(ch2AliasCheck.checked).toBe(true)
+  await act(async () => { ch2AliasCheck.click() })
+  expect(ch2AliasCheck.checked).toBe(false)
+
   const ignoreCh1 = host.querySelector('.cast-group-split-item[data-chapter="1"] button')!
   await act(async () => { ignoreCh1.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
-  await settle()
+  await waitUntil(() => expect(host.querySelectorAll('.cast-group-split-item')).toHaveLength(2))
+
+  expect(host.textContent).toContain('首次出场 第 2 章 · 共 2 章动态证据')
+  const preservedCh2Card = host.querySelector('.cast-group-split-item[data-chapter="2"]')!
+  expect(preservedCh2Card.querySelector<HTMLSelectElement>('select')!.value).toBe('map:heroine')
+  expect(preservedCh2Card.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(false)
+
+  const applyCh2Btn = [...preservedCh2Card.querySelectorAll('button')].find(b => b.textContent?.includes('确认本章'))!
+  await act(async () => { applyCh2Btn.click() })
+  await waitUntil(() => expect(host.querySelectorAll('.cast-group-split-item')).toHaveLength(1))
 
   const splitCalls = calls('character-proposal:resolve-finalized-group') as ResolveFinalizedCharacterGroupRequest[]
-  expect(splitCalls).toHaveLength(1)
+  expect(splitCalls).toHaveLength(2)
   expect(splitCalls[0]).toMatchObject({
     action: 'reject',
     items: [{ proposalBatchId: 'cpb:ch1', selectionKey: 'update:0' }],
   })
-  expect(host.textContent).toContain('首次出场 第 2 章 · 共 2 章动态证据')
+  expect(splitCalls[1]).toMatchObject({
+    action: 'map',
+    characterId: 'heroine',
+    addAlias: false,
+    aliasName: '王掌柜',
+    fields: { appearance: '青布长衫' },
+    items: [{ proposalBatchId: 'cpb:ch2', selectionKey: 'update:0' }],
+  })
+})
+
+it('聚合接口失败时显式展示错误并在单批降级面板尊重 itemDecisions 且为不同决策生成独立 operationId', async () => {
+  failGroupsLoad = true
+  summaries = [{ proposalBatchId: 'cpb:ch3', revision: 2, finalizationId: 'f-3', chapterNumber: 3, characterNames: ['李捕头'] }]
+  fallbackBatch = {
+    proposalBatchId: 'cpb:ch3',
+    revision: 2,
+    status: 'pending-approval',
+    source: {
+      kind: 'finalized-generation',
+      handle: { projectId: 'lighthouse', epoch: 'lease-1', rootActionId: 'r', runId: 'run' },
+      artifact: { artifactId: 'a', revision: 1, textHash: 'h' },
+    },
+    itemDecisions: {
+      'update:0': { status: 'approved', resolvedCharacterId: 'heroine', resolvedOperationId: 'prev-op' },
+    },
+    items: [
+      {
+        selectionKey: 'update:0',
+        sourceId: 'f-3:a:update:0',
+        fields: { name: '王掌柜' },
+        relationships: [],
+        resolution: { status: 'resolved', characterId: 'heroine' },
+      },
+      {
+        selectionKey: 'update:1',
+        sourceId: 'f-3:a:update:1',
+        fields: { name: '李捕头', role: 'minor', background: '县衙捕头' },
+        relationships: [],
+        resolution: { status: 'unresolved', candidateIds: [] },
+      },
+    ],
+  }
+
+  await act(async () => root.render(<CharacterSuggestions key="fallback-error" />))
+  await waitUntil(() => expect(host.querySelector('[role="alert"]')).not.toBeNull())
+  expect(host.textContent).toContain('第 3 章待确认的人物：李捕头')
+
+  await act(async () => { host.querySelector('.cast-suggestion button')!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+  await waitUntil(() => expect(host.textContent).toContain('（已采用）'))
+
+  const selects = [...host.querySelectorAll<HTMLSelectElement>('select[aria-label^="采用方式："]')]
+  expect(selects[0]!.disabled).toBe(true)
+  expect(selects[0]!.value).toBe('keep-unresolved')
+  expect(selects[1]!.disabled).toBe(false)
+  expect(selects[1]!.value).toBe('create')
+
+  const acceptBtn = [...host.querySelectorAll('button')].find(b => b.textContent === '接受这些决策')!
+  await act(async () => { acceptBtn.click() })
+  await waitUntil(() => expect(calls('character-proposal:approve')).toHaveLength(1))
+
+  const approveReq = calls('character-proposal:approve')[0] as ApproveCharacterProposalRequest
+  expect(approveReq.operationId).toMatch(/^finalized-character-adoption:cpb:ch3:.+/u)
+  expect(approveReq.selections).toEqual([
+    { selectionKey: 'update:0', action: 'keep-unresolved' },
+    { selectionKey: 'update:1', action: 'create' },
+  ])
+
+  fallbackBatch = {
+    ...fallbackBatch!,
+    revision: 3,
+    itemDecisions: {
+      'update:0': { status: 'approved', resolvedCharacterId: 'heroine', resolvedOperationId: 'prev-op' },
+    },
+  }
+  let failOnce = true
+  const baseImpl = invoke.getMockImplementation()!
+  invoke.mockImplementation(async (channel: string, payload?: unknown) => {
+    if (channel === 'character-proposal:approve' && failOnce) {
+      failOnce = false
+      throw new Error('TRANSIENT_FAILURE')
+    }
+    return baseImpl(channel, payload)
+  })
+
+  await act(async () => { host.querySelector('.cast-suggestion button')!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+  await waitUntil(() => expect(host.textContent).toContain('接受这些决策'))
+  const acceptRetryFirst = [...host.querySelectorAll('button')].find(b => b.textContent === '接受这些决策')!
+  await act(async () => { acceptRetryFirst.click() })
+  await waitUntil(() => expect(calls('character-proposal:approve')).toHaveLength(2))
+
+  await act(async () => { host.querySelector('.cast-suggestion button')!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+  await waitUntil(() => expect(host.textContent).toContain('接受这些决策'))
+  const acceptRetrySecond = [...host.querySelectorAll('button')].find(b => b.textContent === '接受这些决策')!
+  await act(async () => { acceptRetrySecond.click() })
+  await waitUntil(() => expect(calls('character-proposal:approve')).toHaveLength(3))
+
+  const allApproves = calls('character-proposal:approve') as ApproveCharacterProposalRequest[]
+  expect(allApproves[1]!.operationId).not.toBe(allApproves[0]!.operationId)
+  expect(allApproves[2]!.operationId).toBe(allApproves[1]!.operationId)
 })
 
 it('在英文与日文界面下渲染对应聚合文案', async () => {
@@ -229,13 +409,11 @@ it('在英文与日文界面下渲染对应聚合文案', async () => {
     useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'en-US' })
     root.render(<CharacterSuggestions key="en" />)
   })
-  await settle()
-  expect(host.textContent).toContain('王掌柜 · First appears Ch. 1 · 3 chapters of state evidence')
+  await waitUntil(() => expect(host.textContent).toContain('王掌柜 · First appears Ch. 1 · 3 chapters of state evidence'))
 
   await act(async () => {
     useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'ja-JP' })
     root.render(<CharacterSuggestions key="ja" />)
   })
-  await settle()
-  expect(host.textContent).toContain('王掌柜 · 初登場 第1章 · 全3章の状態記録')
+  await waitUntil(() => expect(host.textContent).toContain('王掌柜 · 初登場 第1章 · 全3章の状態記録'))
 })

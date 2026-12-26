@@ -3,9 +3,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseFinalizedCharacterStateResponse, type FinalizedCharacterContext } from '../../../src/shared/finalized-continuity'
+import { defaultCharacterProposalSelections } from '../../../src/shared/character-proposal-preview'
 import { listPendingFinalizedProposalNamesByChapter } from '../character-proposal-service'
 import { CharacterRosterRepository, commitCharacterIdentities, refreshCharacterIdentityProjection } from '../../repositories/character-roster-repository'
 import { readCharacterContinuityTimeline, writeCharacterStateField } from '../../repositories/character-continuity-repository'
+import { SummaryRepository } from '../../repositories/summary-repository'
 import { textHash } from '../../repositories/generation-run-repository'
 import { currentCharacterProjection } from '../current-character-projection'
 import { sanitizePortableDatabase } from '../project-archive-service'
@@ -90,7 +92,9 @@ describe('finalized-generation grouped character proposals & lossless chronologi
     expect(resolved.action).toBe('create')
     expect(resolved.characterId).toBeTruthy()
     expect(resolved.resolvedCount).toBe(10)
-    expect(f.owner.resolveFinalizedCharacterGroup(resolveReq).characterId).toBe(resolved.characterId)
+    expect(resolved.appliedStates).toBe(20)
+    const replayed = f.owner.resolveFinalizedCharacterGroup(resolveReq)
+    expect(replayed).toEqual(resolved)
 
     const wangId = resolved.characterId!
     const roster = CharacterRosterRepository.read(f.db)
@@ -306,34 +310,318 @@ describe('finalized-generation grouped character proposals & lossless chronologi
       chapters: [
         { chapterNumber: 1, title: '第一章', prose: '王掌柜打开账本。', withSummarySnapshot: true },
         { chapterNumber: 2, title: '第二章', prose: '王掌柜合上账本。李捕头推门而入。', withSummarySnapshot: true },
+        { chapterNumber: 3, title: '第三章', prose: '王掌柜锁上柜门。', withSummarySnapshot: true },
       ],
     })
     await f.runFinalizedExtraction(f.chapters[0]!, {
-      updates: [{ name: '王掌柜', currentState: { recentEvents: '打开账本' }, evidence: { text: '王掌柜打开账本。' } }],
+      updates: [{ name: '王掌柜', currentState: { location: '前厅', recentEvents: '打开账本' }, evidence: { text: '王掌柜打开账本。' } }],
     })
     const r2 = await f.runFinalizedExtraction(f.chapters[1]!, {
       updates: [
-        { name: '王掌柜', currentState: { recentEvents: '合上账本' }, evidence: { text: '王掌柜合上账本。' } },
+        { name: '王掌柜', currentState: { location: '内室', recentEvents: '合上账本' }, evidence: { text: '王掌柜合上账本。' } },
         { name: '李捕头', currentState: { recentEvents: '推门而入' }, evidence: { text: '李捕头推门而入。' } },
       ],
     })
+    await f.runFinalizedExtraction(f.chapters[2]!, {
+      updates: [{ name: '王掌柜', currentState: { location: '库房', recentEvents: '锁上柜门' }, evidence: { text: '王掌柜锁上柜门。' } }],
+    })
 
-    const b2 = f.owner.characterProposals.read(r2.proposalBatchId!)
-    f.owner.characterProposals.approve({
-      proposalBatchId: b2.proposalBatchId,
-      expectedRevision: b2.revision,
-      operationId: 'partial-approve-ch2-wang-only',
-      selections: [
-        { selectionKey: b2.items[0]!.selectionKey, action: 'create' },
-        { selectionKey: b2.items[1]!.selectionKey, action: 'keep-unresolved' },
+    const service = f.owner.characterProposals
+    const wangGroup = service.listPendingFinalizedGroups().find(g => g.displayName === '王掌柜')!
+    expect(wangGroup.occurrences).toHaveLength(3)
+
+    const ch1Created = service.resolveFinalizedGroup({
+      operationId: 'split-ch1-create',
+      expectedRevision: service.identitySnapshot().revision,
+      items: [{ proposalBatchId: wangGroup.occurrences[0]!.proposalBatchId, selectionKey: wangGroup.occurrences[0]!.selectionKey }],
+      action: 'create',
+      fields: { name: '王掌柜', role: 'supporting' },
+    })
+    expect(ch1Created.characterId).toBeTruthy()
+
+    service.resolveFinalizedGroup({
+      operationId: 'split-ch2-map',
+      expectedRevision: service.identitySnapshot().revision,
+      items: [{ proposalBatchId: wangGroup.occurrences[1]!.proposalBatchId, selectionKey: wangGroup.occurrences[1]!.selectionKey }],
+      action: 'map',
+      characterId: ch1Created.characterId!,
+    })
+
+    service.resolveFinalizedGroup({
+      operationId: 'split-ch3-reject',
+      expectedRevision: service.identitySnapshot().revision,
+      items: [{ proposalBatchId: wangGroup.occurrences[2]!.proposalBatchId, selectionKey: wangGroup.occurrences[2]!.selectionKey }],
+      action: 'reject',
+    })
+
+    const timeline = readCharacterContinuityTimeline(f.db, ch1Created.characterId!)
+    const locChapters = timeline.nodes.filter(n => n.aspect === 'location').map(n => n.effectiveChapter).sort((a, b) => a - b)
+    expect(locChapters).toEqual([1, 2])
+
+    const b2After = service.read(r2.proposalBatchId!)
+    expect(b2After.status).toBe('pending-approval')
+    expect(service.listPendingFinalized().find(s => s.proposalBatchId === b2After.proposalBatchId)).toMatchObject({
+      characterNames: ['李捕头'],
+    })
+
+    const defaultSelections = defaultCharacterProposalSelections(b2After)
+    expect(defaultSelections.find(s => s.selectionKey === wangGroup.occurrences[1]!.selectionKey)).toEqual({
+      selectionKey: wangGroup.occurrences[1]!.selectionKey,
+      action: 'keep-unresolved',
+    })
+  })
+
+  it('rejects mixed unrelated characters in resolveFinalizedGroup without mutating state', async () => {
+    const f = createCharacterProposalStateFixture(cleanup, {
+      chapters: [
+        { chapterNumber: 1, title: '第一章', prose: '王掌柜点头。李捕头抱拳。', withSummarySnapshot: true },
+      ],
+    })
+    await f.runFinalizedExtraction(f.chapters[0]!, {
+      updates: [
+        { name: '王掌柜', currentState: { recentEvents: '点头' }, evidence: { text: '王掌柜点头。' } },
+        { name: '李捕头', currentState: { recentEvents: '抱拳' }, evidence: { text: '李捕头抱拳。' } },
+      ],
+    })
+    const service = f.owner.characterProposals
+    const groups = service.listPendingFinalizedGroups()
+    expect(groups).toHaveLength(2)
+    expect(() => service.resolveFinalizedGroup({
+      operationId: 'mixed-unrelated',
+      expectedRevision: service.identitySnapshot().revision,
+      items: [
+        { proposalBatchId: groups[0]!.occurrences[0]!.proposalBatchId, selectionKey: groups[0]!.occurrences[0]!.selectionKey },
+        { proposalBatchId: groups[1]!.occurrences[0]!.proposalBatchId, selectionKey: groups[1]!.occurrences[0]!.selectionKey },
+      ],
+      action: 'create',
+      fields: { name: '王掌柜' },
+    })).toThrow('CHARACTER_APPROVAL_SELECTION_INVALID')
+    expect(service.listPendingFinalizedGroups()).toHaveLength(2)
+    expect(CharacterRosterRepository.read(f.db).entries).toEqual([])
+  })
+
+  it('attributes author-edited group profile fields to author provenance and unedited later-chapter fields to their true source chapter', async () => {
+    const f = createCharacterProposalStateFixture(cleanup, {
+      chapters: [
+        { chapterNumber: 1, title: '第一章', prose: '王掌柜站在铺前。', withSummarySnapshot: true },
+        { chapterNumber: 2, title: '第二章', prose: '王掌柜推门进茶楼。', withSummarySnapshot: true },
+      ],
+    })
+    const r1 = await f.runFinalizedExtraction(f.chapters[0]!, {
+      updates: [{
+        name: '王掌柜',
+        currentState: { location: '当铺' },
+        evidence: { text: '王掌柜站在铺前。' },
+        newCharacterProfile: { role: 'supporting', gender: '男', background: '南街当铺掌柜' },
+      }],
+    })
+    const r2 = await f.runFinalizedExtraction(f.chapters[1]!, {
+      updates: [{
+        name: '王掌柜',
+        currentState: { location: '茶楼' },
+        evidence: { text: '王掌柜推门进茶楼。' },
+        newCharacterProfile: { appearance: '青布长衫', personality: '精明沉稳' },
+      }],
+    })
+
+    const service = f.owner.characterProposals
+    const [wangGroup] = service.listPendingFinalizedGroups()
+    const resolved = service.resolveFinalizedGroup({
+      operationId: 'author-edited-create',
+      expectedRevision: service.identitySnapshot().revision,
+      items: wangGroup!.occurrences.map(o => ({ proposalBatchId: o.proposalBatchId, selectionKey: o.selectionKey })),
+      action: 'create',
+      fields: {
+        name: '王掌柜',
+        role: 'supporting',
+        gender: '男',
+        appearance: '青布长衫',
+        personality: '精明沉稳',
+        background: '作者手改的真实身世',
+        age: '四十五岁',
+      },
+    })
+
+    const created = service.identitySnapshot().characters.find(c => c.characterId === resolved.characterId)!
+    expect(created.fields).toMatchObject({
+      name: '王掌柜',
+      role: 'supporting',
+      gender: '男',
+      appearance: '青布长衫',
+      personality: '精明沉稳',
+      background: '作者手改的真实身世',
+      age: '四十五岁',
+    })
+    const prov = created.provenance as {
+      kind: string
+      source?: { sourceId?: string }
+      fields?: Record<string, { kind?: string; source?: { sourceId?: string } }>
+    }
+    expect(prov.kind).toBe('derived')
+    expect(prov.source?.sourceId).toBe(f.chapters[0]!.finalizationId)
+    expect(prov.fields?.appearance?.kind).toBe('derived')
+    expect(prov.fields?.appearance?.source?.sourceId).toBe(f.chapters[1]!.finalizationId)
+    expect(prov.fields?.personality?.kind).toBe('derived')
+    expect(prov.fields?.personality?.source?.sourceId).toBe(f.chapters[1]!.finalizationId)
+    expect(prov.fields?.background?.kind).toBe('author')
+    expect(prov.fields?.age?.kind).toBe('author')
+
+    expect(() => service.readSealed(r1.proposalBatchId!)).not.toThrow()
+    expect(() => service.readSealed(r2.proposalBatchId!)).not.toThrow()
+  })
+
+  it('throws CHARACTER_APPROVAL_NONCE_CONFLICT when group operationId is replayed with any different payload', async () => {
+    const f = createCharacterProposalStateFixture(cleanup, {
+      chapters: [
+        { chapterNumber: 1, title: '第一章', prose: '王掌柜打开账本。', withSummarySnapshot: true },
+        { chapterNumber: 2, title: '第二章', prose: '王掌柜合上账本。', withSummarySnapshot: true },
+      ],
+      initialCharacters: [
+        { name: '林岚', role: 'protagonist' },
+        { name: '守塔人', role: 'supporting' },
+      ],
+    })
+    await f.runFinalizedExtraction(f.chapters[0]!, {
+      updates: [{ name: '王掌柜', currentState: { location: '当铺' }, evidence: { text: '王掌柜打开账本。' } }],
+    })
+    await f.runFinalizedExtraction(f.chapters[1]!, {
+      updates: [{ name: '王掌柜', currentState: { location: '茶楼' }, evidence: { text: '王掌柜合上账本。' } }],
+    })
+
+    const service = f.owner.characterProposals
+    const [group] = service.listPendingFinalizedGroups()
+    const items = group!.occurrences.map(o => ({ proposalBatchId: o.proposalBatchId, selectionKey: o.selectionKey }))
+    const baseRev = service.identitySnapshot().revision
+    const mapReq = {
+      operationId: 'group-op-strict-replay',
+      expectedRevision: baseRev,
+      items,
+      action: 'map' as const,
+      characterId: f.seededIds.get('林岚')!,
+      addAlias: true,
+      aliasName: '王掌柜',
+    }
+    const first = service.resolveFinalizedGroup(mapReq)
+    expect(first.appliedStates).toBe(2)
+    expect(service.resolveFinalizedGroup(mapReq)).toEqual(first)
+
+    expect(() => service.resolveFinalizedGroup({ ...mapReq, characterId: f.seededIds.get('守塔人')! })).toThrow('CHARACTER_APPROVAL_NONCE_CONFLICT')
+    expect(() => service.resolveFinalizedGroup({ ...mapReq, addAlias: false })).toThrow('CHARACTER_APPROVAL_NONCE_CONFLICT')
+    expect(() => service.resolveFinalizedGroup({ ...mapReq, items: [items[0]!] })).toThrow('CHARACTER_APPROVAL_NONCE_CONFLICT')
+    expect(() => service.resolveFinalizedGroup({
+      operationId: mapReq.operationId,
+      expectedRevision: baseRev,
+      items,
+      action: 'create',
+      fields: { name: '王掌柜' },
+    })).toThrow('CHARACTER_APPROVAL_NONCE_CONFLICT')
+    expect(() => service.resolveFinalizedGroup({
+      operationId: mapReq.operationId,
+      expectedRevision: baseRev,
+      items,
+      action: 'reject',
+    })).toThrow('CHARACTER_APPROVAL_NONCE_CONFLICT')
+  })
+
+  it('promotes partially approved finalized batches to approved on source refresh and explicit cancel per ADR-0017', async () => {
+    const f = createCharacterProposalStateFixture(cleanup, {
+      chapters: [
+        { chapterNumber: 1, title: '第一章', prose: '王掌柜点头。李捕头抱拳。', withSummarySnapshot: true },
+        { chapterNumber: 2, title: '第二章', prose: '赵船夫靠岸。钱掌柜迎上。', withSummarySnapshot: true },
+      ],
+    })
+    const r1 = await f.runFinalizedExtraction(f.chapters[0]!, {
+      updates: [
+        { name: '王掌柜', currentState: { recentEvents: '点头' }, evidence: { text: '王掌柜点头。' } },
+        { name: '李捕头', currentState: { recentEvents: '抱拳' }, evidence: { text: '李捕头抱拳。' } },
+      ],
+    })
+    const r2 = await f.runFinalizedExtraction(f.chapters[1]!, {
+      updates: [
+        { name: '赵船夫', currentState: { recentEvents: '靠岸' }, evidence: { text: '赵船夫靠岸。' } },
+        { name: '钱掌柜', currentState: { recentEvents: '迎上' }, evidence: { text: '钱掌柜迎上。' } },
       ],
     })
 
-    const b2After = f.owner.characterProposals.read(r2.proposalBatchId!)
-    expect(b2After.status).toBe('pending-approval')
-    expect(f.owner.characterProposals.listPendingFinalized().find(s => s.proposalBatchId === b2.proposalBatchId)).toMatchObject({
-      characterNames: ['李捕头'],
+    const service = f.owner.characterProposals
+    const wangGroup = service.listPendingFinalizedGroups().find(g => g.displayName === '王掌柜')!
+    service.resolveFinalizedGroup({
+      operationId: 'partial-before-refresh',
+      expectedRevision: service.identitySnapshot().revision,
+      items: wangGroup.occurrences.map(o => ({ proposalBatchId: o.proposalBatchId, selectionKey: o.selectionKey })),
+      action: 'create',
+      fields: { name: '王掌柜' },
     })
+    expect(service.cancelPendingFinalizedForSource(f.chapters[0]!.finalizationId)).toBe(true)
+    const refreshedBatch = service.readSealed(r1.proposalBatchId!)
+    expect(refreshedBatch.status).toBe('approved')
+    expect(refreshedBatch.itemDecisions?.[wangGroup.occurrences[0]!.selectionKey]?.status).toBe('approved')
+    expect(Object.values(refreshedBatch.itemDecisions ?? {}).filter(d => d.status === 'rejected')).toHaveLength(1)
+
+    const zhaoGroup = service.listPendingFinalizedGroups().find(g => g.displayName === '赵船夫')!
+    service.resolveFinalizedGroup({
+      operationId: 'partial-before-cancel',
+      expectedRevision: service.identitySnapshot().revision,
+      items: zhaoGroup.occurrences.map(o => ({ proposalBatchId: o.proposalBatchId, selectionKey: o.selectionKey })),
+      action: 'create',
+      fields: { name: '赵船夫' },
+    })
+    const ch2Batch = service.read(r2.proposalBatchId!)
+    const cancelledBatch = service.cancel({ proposalBatchId: ch2Batch.proposalBatchId, expectedRevision: ch2Batch.revision })
+    expect(cancelledBatch.status).toBe('approved')
+    expect(() => service.readSealed(r2.proposalBatchId!)).not.toThrow()
+  })
+
+  it('respects author saveChapter protection window (effectiveChapter < k <= saveChapter) during historical backfill', async () => {
+    const f = createCharacterProposalStateFixture(cleanup, {
+      chapters: [
+        { chapterNumber: 1, title: '第一章', prose: '王掌柜初到南街。', withSummarySnapshot: true },
+        { chapterNumber: 3, title: '第三章', prose: '王掌柜经过北渡口。', withSummarySnapshot: true },
+        { chapterNumber: 5, title: '第五章', prose: '王掌柜留在总号。', withSummarySnapshot: true },
+      ],
+      initialCharacters: [{ name: '王掌柜', role: 'supporting' }],
+    })
+    const wangId = f.seededIds.get('王掌柜')!
+    f.db.transaction(() => {
+      writeCharacterStateField(f.db, {
+        characterId: wangId,
+        characterName: '王掌柜',
+        field: 'location',
+        value: '作者第1章锁定地点',
+        origin: { kind: 'author', operationId: 'author-save-window', effectiveChapter: 1, saveChapter: 5 },
+      })
+      f.db.prepare('UPDATE characters SET cs_provenance=?,cs_updated_at_chapter=5 WHERE character_id=?')
+        .run(JSON.stringify({ location: { kind: 'author', chapterNumber: 5, revision: 1 } }), wangId)
+      refreshCharacterIdentityProjection(f.db)
+    })()
+
+    await f.runFinalizedExtraction(f.chapters[1]!, {
+      updates: [{ name: '王掌柜', currentState: { location: '北渡口' }, evidence: { text: '王掌柜经过北渡口。' } }],
+    })
+
+    const service = f.owner.characterProposals
+    const [group] = service.listPendingFinalizedGroups()
+    service.resolveFinalizedGroup({
+      operationId: 'map-into-save-window',
+      expectedRevision: service.identitySnapshot().revision,
+      items: group!.occurrences.map(o => ({ proposalBatchId: o.proposalBatchId, selectionKey: o.selectionKey })),
+      action: 'map',
+      characterId: wangId,
+    })
+
+    const timeline = readCharacterContinuityTimeline(f.db, wangId)
+    expect(timeline.nodes.filter(n => n.aspect === 'location').map(n => n.effectiveChapter)).toEqual([1])
+    const projected = currentCharacterProjection(f.db, 'project').find(row => row.character_id === wangId)!
+    expect(projected.cs_location).toBe('作者第1章锁定地点')
+    const candidates = SummaryRepository.listPendingFinalizedCharacterStateCandidates(f.db)
+    const candidateSummary = candidates.find(c => c.characterId === wangId && c.field === 'location')
+    expect(candidateSummary).toBeTruthy()
+    const fullCandidate = SummaryRepository.readPendingFinalizedCharacterStateCandidate(
+      candidateSummary!.draftId,
+      candidateSummary!.candidateKey,
+      f.db,
+    )
+    expect(fullCandidate.value).toBe('北渡口')
   })
 
   it('parses optional newCharacterProfile within 100 chars only for new characters and omits it on legacy payloads', () => {
@@ -394,5 +682,24 @@ describe('finalized-generation grouped character proposals & lossless chronologi
       .filter((v): v is string => typeof v === 'string')
       .join('').length
     expect(textTotal).toBeLessThanOrEqual(100)
+
+    const ambiguousContext: FinalizedCharacterContext = {
+      ...context,
+      characters: [
+        { characterId: 'char-lin-1', displayNameSnapshot: '林岚', aliases: [], fields: [] },
+        { characterId: 'char-lin-2', displayNameSnapshot: '林岚', aliases: [], fields: [] },
+      ],
+    }
+    const ambiguousParsed = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: 'char-lin-1',
+        currentState: { recentEvents: '站在甲板' },
+        evidence: { text: '林岚站在甲板上。' },
+        newCharacterProfile: { background: '已有重名角色不应携带新角色初稿' },
+      }],
+    }), ambiguousContext)
+    expect(ambiguousParsed.unresolved).toHaveLength(1)
+    expect(ambiguousParsed.unresolved[0]!.reason).toBe('ambiguous')
+    expect(Object.hasOwn(ambiguousParsed.unresolved[0]!, 'newCharacterProfile')).toBe(false)
   })
 })

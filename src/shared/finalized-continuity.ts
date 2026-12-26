@@ -331,7 +331,7 @@ export function parseFinalizedCharacterStateResponse(content: string, context: F
     const sharedLabel = character && context.characters.filter(item => item.displayNameSnapshot === character.displayNameSnapshot).length > 1
     if (!character || sharedLabel) {
       if (!originalText.trim() && !characterId) throw new Error('FINALIZED_CHARACTER_IDENTITY_REQUIRED')
-      const newCharacterProfile = parseNewCharacterProfile(input.newCharacterProfile)
+      const newCharacterProfile = character ? undefined : parseNewCharacterProfile(input.newCharacterProfile)
       result.unresolved.push({ selectionKey: `update:${index}`, displayName: originalText.trim() ? originalText : character?.displayNameSnapshot ?? originalText, originalText,
         candidateIds: context.characters.filter(item => item.characterId === characterId || sharedLabel && item.displayNameSnapshot === character?.displayNameSnapshot
           || item.displayNameSnapshot === originalText || item.aliases.includes(originalText)).map(item => item.characterId),
