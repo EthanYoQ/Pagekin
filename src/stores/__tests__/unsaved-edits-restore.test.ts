@@ -4,8 +4,16 @@ import { isChapterViewTab, isProseDocumentTab } from '../../components/stage/cha
 import { translate } from '../../i18n/core'
 import type { ProjectData } from '../../shared/ipc-channels'
 import { buildUnsavedEdits, type LedgerEntry, type UnsavedEdits } from '../../shared/unsaved-edits'
+import { makeChapterDraftEphemeralTarget, useChapterEphemeralDraftStore } from '../chapter-ephemeral-draft-store'
 import { saveDirtyEditorChangesForExit, useEditorStore } from '../editor-store'
 import { useLocaleStore } from '../locale-store'
+import {
+  claimUnsavedEdits,
+  flushUnsavedEdits,
+  hasUnsettledUnsavedEditsRelease,
+  releaseUnsavedEditsProject,
+  stopUnsavedEditsMirror,
+} from '../unsaved-edits-mirror'
 import { readUnsavedEditsToRestore, restoreUnsavedEdits } from '../unsaved-edits-restore'
 
 const { answer } = vi.hoisted(() => ({ answer: vi.fn() }))
@@ -28,6 +36,7 @@ async function restore(edits: Partial<UnsavedEdits>) {
 const ledger = (key: string) => JSON.parse(useEditorStore.getState().draftLedgers[key]).projects as LedgerEntry[]
 
 beforeEach(() => {
+  stopUnsavedEditsMirror()
   saved = { 'db:draft-get-full': null, 'db:project-core-get': { premise: '旧前提' } }
   answer.mockReset()
   answer.mockImplementation(async (channel: string) => {
@@ -36,6 +45,7 @@ beforeEach(() => {
   })
   useLocaleStore.setState({ locale: 'zh-CN', text: translate.bind(null, 'zh-CN') as never })
   useEditorStore.setState({ tabs: [], activeTabId: null, draftLedgers: {} })
+  useChapterEphemeralDraftStore.getState().clearAllEphemeralDrafts()
 })
 
 describe('把留存放回编辑器', () => {
@@ -148,5 +158,227 @@ describe('把留存放回编辑器', () => {
     useEditorStore.getState().openFile({ id: uri, name: '第 3 章', type: 'chapter', filePath: uri, content: '正在写的', savedContent: '旧', dirty: true, projectKey: SESSION.projectPath })
     await restore({ tabs: [{ kind: 'resource', uri, name: '第 3 章', content: '上次没存的', savedContent: '旧' }] })
     expect(useEditorStore.getState().tabs.map(tab => tab.content)).toEqual(['正在写的', '上次没存的'])
+  })
+
+  it('干净草稿仅有未执行批注：重开后直接回填到章节临时批注槽位，不额外开脏页签', async () => {
+    const doc = '雨从傍晚开始没停过。\n\n他第三次展开信纸。'
+    const ann = { id: 'a1', from: 0, to: 10, selectedText: '雨从傍晚开始没停过。', instruction: '放慢起笔节奏' }
+    saved['db:draft-get-full'] = { id: 3, chapterNumber: 3, status: 'draft', content: doc }
+
+    await restore({
+      chapterAnnotations: [{ draftId: 3, chapterNumber: 3, docText: doc, savedContent: doc, annotations: [ann] }],
+    })
+
+    const target = makeChapterDraftEphemeralTarget(SESSION, 3, 3)!
+    expect(useEditorStore.getState().tabs).toEqual([])
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target, doc)).toEqual([ann])
+    expect(useChapterEphemeralDraftStore.getState().getStaleAnnotationWarning(target)).toBeNull()
+  })
+
+  it('脏草稿加批注跨重启恢复：同时接回脏页签与全部批注', async () => {
+    const savedDoc = '雨从傍晚开始没停过。'
+    const dirtyDoc = '雨从傍晚开始没停过。\n\n他第三次展开信纸。'
+    const ann = { id: 'a2', from: dirtyDoc.indexOf('他第三次展开信纸。'), to: dirtyDoc.length, selectedText: '他第三次展开信纸。', instruction: '补出字迹' }
+    saved['db:draft-get-full'] = { id: 3, chapterNumber: 3, status: 'draft', content: savedDoc }
+
+    await restore({
+      tabs: [{ kind: 'resource', uri: 'ai-novel://draft/3', name: '第 3 章', content: dirtyDoc, savedContent: savedDoc }],
+      chapterAnnotations: [{ draftId: 3, chapterNumber: 3, docText: dirtyDoc, savedContent: savedDoc, annotations: [ann] }],
+    })
+
+    const target = makeChapterDraftEphemeralTarget(SESSION, 3, 3)!
+    expect(useEditorStore.getState().tabs).toEqual([
+      expect.objectContaining({ filePath: 'ai-novel://draft/3', content: dirtyDoc, savedContent: savedDoc, dirty: true }),
+    ])
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target, dirtyDoc)).toEqual([ann])
+  })
+
+  it('外部改稿导致部分批注失效：可唯一重锚的回填，失效的记录警告并打开只读未保存副本，不静默丢弃', async () => {
+    const oldDoc = '雨从傍晚开始没停过。\n\n他第三次展开信纸。'
+    const externalDoc = '新增开场。\n\n雨从傍晚开始没停过。\n\n信纸已被彻底烧毁。'
+    const a1 = { id: 'a1', from: 0, to: 10, selectedText: '雨从傍晚开始没停过。', instruction: '放慢节奏' }
+    const a2 = { id: 'a2', from: oldDoc.indexOf('他第三次展开信纸。'), to: oldDoc.length, selectedText: '他第三次展开信纸。', instruction: '写出字迹' }
+    saved['db:draft-get-full'] = { id: 3, chapterNumber: 3, status: 'draft', content: externalDoc }
+
+    await restore({
+      chapterAnnotations: [{ draftId: 3, chapterNumber: 3, docText: oldDoc, savedContent: oldDoc, annotations: [a1, a2] }],
+    })
+
+    const target = makeChapterDraftEphemeralTarget(SESSION, 3, 3)!
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target, externalDoc)).toEqual([{
+      ...a1,
+      from: externalDoc.indexOf('雨从傍晚开始没停过。'),
+      to: externalDoc.indexOf('雨从傍晚开始没停过。') + 10,
+    }])
+    expect(useChapterEphemeralDraftStore.getState().getStaleAnnotationWarning(target)).toEqual({
+      invalidatedCount: 1,
+      snippets: ['他第三次展开信纸。'],
+    })
+    expect(useEditorStore.getState().tabs).toEqual([
+      expect.objectContaining({
+        name: '第 3 章 · 批注 · 未保存副本',
+        unsavedCopy: true,
+        dirty: true,
+        content: expect.stringContaining('他第三次展开信纸。'),
+      }),
+    ])
+    expect(useEditorStore.getState().tabs[0]?.content).toContain('写出字迹')
+  })
+
+  it('原稿已定稿时，未执行批注打开为只读未保存副本，不回填到编辑器', async () => {
+    const doc = '雨从傍晚开始没停过。'
+    const a1 = { id: 'a1', from: 0, to: 10, selectedText: '雨从傍晚开始没停过。', instruction: '放慢节奏' }
+    saved['db:draft-get-full'] = { id: 3, chapterNumber: 3, status: 'finalized', content: doc }
+
+    await restore({
+      chapterAnnotations: [{ draftId: 3, chapterNumber: 3, docText: doc, savedContent: doc, annotations: [a1] }],
+    })
+
+    const target = makeChapterDraftEphemeralTarget(SESSION, 3, 3)!
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target, doc)).toEqual([])
+    expect(useEditorStore.getState().tabs).toEqual([
+      expect.objectContaining({
+        name: '第 3 章 · 批注 · 未保存副本',
+        unsavedCopy: true,
+        dirty: true,
+        content: expect.stringContaining('放慢节奏'),
+      }),
+    ])
+  })
+
+  it('上次释放写盘失败时，重开用留存的较新批注覆盖旧盘批注，同时保留磁盘上的脏页签与账本', async () => {
+    const doc = '雨从傍晚开始没停过。\n\n他第三次展开信纸。'
+    const a1 = { id: 'a1', from: 0, to: 10, selectedText: '雨从傍晚开始没停过。', instruction: '放慢节奏' }
+    const a2 = { id: 'a2', from: doc.indexOf('他第三次展开信纸。'), to: doc.length, selectedText: '他第三次展开信纸。', instruction: '补出字迹' }
+    const configEntry = { baseValue: CONFIG, draftValue: { ...CONFIG, genre: '奇幻' } }
+    let diskSnapshot: UnsavedEdits | null = null
+    let failWrites = false
+
+    saved['db:draft-get-full'] = { id: 3, chapterNumber: 3, status: 'draft', content: doc }
+    answer.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'unsaved-edits:write') {
+        if (failWrites) return { success: false }
+        diskSnapshot = args[1] as UnsavedEdits | null
+        return { success: true }
+      }
+      if (channel === 'unsaved-edits:read') return diskSnapshot
+      if (channel === 'unsaved-edits:release') return undefined
+      if (!(channel in saved)) throw new Error(`unexpected ${channel}`)
+      return saved[channel]
+    })
+
+    claimUnsavedEdits(SESSION)
+    await flushUnsavedEdits()
+    useEditorStore.setState({
+      tabs: [{
+        id: 'ai-novel://core/premise',
+        name: '故事前提',
+        type: 'arch-file',
+        filePath: 'ai-novel://core/premise',
+        content: '新前提',
+        savedContent: '旧前提',
+        dirty: true,
+        projectKey: SESSION.projectPath,
+      }],
+      activeTabId: 'ai-novel://core/premise',
+      draftLedgers: {
+        config: JSON.stringify({ version: 1, projects: [{ ...configEntry, projectKey: SESSION.projectPath }] }),
+      },
+    })
+    const target = makeChapterDraftEphemeralTarget(SESSION, 3, 3)!
+    useChapterEphemeralDraftStore.getState().syncSession(SESSION)
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(target, [a1], doc, doc)
+    await expect(flushUnsavedEdits()).resolves.toBe(true)
+    expect(diskSnapshot).toMatchObject({
+      tabs: [expect.objectContaining({ kind: 'resource', uri: 'ai-novel://core/premise', content: '新前提' })],
+      ledgers: [expect.objectContaining({ key: 'config' })],
+      chapterAnnotations: [expect.objectContaining({ draftId: 3, annotations: [a1] })],
+    })
+
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(target, [a1, a2], doc, doc)
+    failWrites = true
+    await expect(releaseUnsavedEditsProject(SESSION)).resolves.toBe(false)
+    expect(hasUnsettledUnsavedEditsRelease(SESSION.projectId)).toBe(true)
+
+    useEditorStore.setState({ tabs: [], activeTabId: null, draftLedgers: {} })
+    useChapterEphemeralDraftStore.getState().clearAllEphemeralDrafts()
+
+    const reopenedSession = { ...SESSION, leaseId: 'lease-reopen' }
+    const pending = await readUnsavedEditsToRestore(PROJECT, reopenedSession)
+    expect(typeof pending).toBe('object')
+    const restored = restoreUnsavedEdits(pending)
+    restored.openTabs()
+
+    const reopenedTarget = makeChapterDraftEphemeralTarget(reopenedSession, 3, 3)!
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(reopenedTarget, doc)).toEqual([a1, a2])
+    expect(useEditorStore.getState().tabs).toEqual([
+      expect.objectContaining({ filePath: 'ai-novel://core/premise', content: '新前提', savedContent: '旧前提', dirty: true }),
+    ])
+    expect(ledger('config')).toEqual([{ ...configEntry, projectKey: reopenedSession.projectPath }])
+    expect(restored.config).toEqual(configEntry.draftValue)
+  })
+
+  it('清空全部批注后若释放写盘失败，重开不复活旧盘批注但仍保留磁盘脏页签', async () => {
+    const doc = '雨从傍晚开始没停过。'
+    const a1 = { id: 'a1', from: 0, to: 10, selectedText: '雨从傍晚开始没停过。', instruction: '放慢节奏' }
+    let diskSnapshot: UnsavedEdits | null = null
+    let failWrites = false
+
+    saved['db:draft-get-full'] = { id: 3, chapterNumber: 3, status: 'draft', content: doc }
+    answer.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'unsaved-edits:write') {
+        if (failWrites) return { success: false }
+        diskSnapshot = args[1] as UnsavedEdits | null
+        return { success: true }
+      }
+      if (channel === 'unsaved-edits:read') return diskSnapshot
+      if (channel === 'unsaved-edits:release') return undefined
+      if (!(channel in saved)) throw new Error(`unexpected ${channel}`)
+      return saved[channel]
+    })
+
+    claimUnsavedEdits(SESSION)
+    await flushUnsavedEdits()
+    useEditorStore.setState({
+      tabs: [{
+        id: 'ai-novel://core/premise',
+        name: '故事前提',
+        type: 'arch-file',
+        filePath: 'ai-novel://core/premise',
+        content: '新前提',
+        savedContent: '旧前提',
+        dirty: true,
+        projectKey: SESSION.projectPath,
+      }],
+      activeTabId: 'ai-novel://core/premise',
+      draftLedgers: {},
+    })
+    const target = makeChapterDraftEphemeralTarget(SESSION, 3, 3)!
+    useChapterEphemeralDraftStore.getState().syncSession(SESSION)
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(target, [a1], doc, doc)
+    await expect(flushUnsavedEdits()).resolves.toBe(true)
+
+    failWrites = true
+    useChapterEphemeralDraftStore.getState().clearDraftInlineAnnotations(SESSION, 3)
+    await expect(releaseUnsavedEditsProject(SESSION)).resolves.toBe(false)
+    expect(hasUnsettledUnsavedEditsRelease(SESSION.projectId)).toBe(true)
+
+    useEditorStore.setState({ tabs: [], activeTabId: null, draftLedgers: {} })
+    useChapterEphemeralDraftStore.getState().clearAllEphemeralDrafts()
+
+    const reopenedSession = { ...SESSION, leaseId: 'lease-reopen-cleared' }
+    const pending = await readUnsavedEditsToRestore(PROJECT, reopenedSession)
+    expect(typeof pending).toBe('object')
+    if (typeof pending !== 'string') {
+      expect(pending.edits.chapterAnnotations).toBeUndefined()
+    }
+    const restored = restoreUnsavedEdits(pending)
+    restored.openTabs()
+
+    const reopenedTarget = makeChapterDraftEphemeralTarget(reopenedSession, 3, 3)!
+    expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(reopenedTarget, doc)).toEqual([])
+    expect(useEditorStore.getState().tabs).toEqual([
+      expect.objectContaining({ filePath: 'ai-novel://core/premise', content: '新前提', savedContent: '旧前提', dirty: true }),
+    ])
   })
 })

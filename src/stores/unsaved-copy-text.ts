@@ -1,7 +1,7 @@
 import { STATE_FIELD_LABELS } from '../components/characters/use-pending-state-candidates'
 import { POV_OPTIONS, STRUCTURE_OPTIONS } from '../components/stage/setup/setup-fields'
 import { BLUEPRINT_BRIDGE_FIELDS } from '../shared/blueprint-bridge-fields'
-import { sameSavedValue, type UnsavedLedger } from '../shared/unsaved-edits'
+import { sameSavedValue, type UnsavedAnnotationCopy, type UnsavedLedger } from '../shared/unsaved-edits'
 import { parseStructuredRelationships } from '../shared/relationship-presentation'
 import { getChapterRoleLabels } from '../shared/chapter-role'
 import { getCharacterRoleLabels } from '../shared/character-role'
@@ -132,4 +132,31 @@ const COPY_SUFFIX: Label = [' · 未保存副本', ' · Unsaved copy', ' · 未�
 
 export function unsavedCopyName(name: string, text: LocalizedText): string {
   return COPY_SUFFIX.some(suffix => name.endsWith(suffix)) ? name : `${name}${text(...COPY_SUFFIX)}`
+}
+
+export function chapterAnnotationCopyName(chapterNumber: number, text: LocalizedText): string {
+  return text(
+    `${chapterLabel(chapterNumber, text)} · 批注`,
+    `${chapterLabel(chapterNumber, text)} · Annotations`,
+    `${chapterLabel(chapterNumber, text)}・注釈`,
+  )
+}
+
+export function chapterAnnotationCopyText(copy: UnsavedAnnotationCopy, text: LocalizedText): string {
+  const header = copy.reason === 'drifted'
+    ? text(
+        `${chapterLabel(copy.chapterNumber, text)}（正文已被外部改动，以下批注已失效，请对照原文重新处理）`,
+        `${chapterLabel(copy.chapterNumber, text)} (The chapter changed externally. These annotations could not be re-anchored; review them against the current draft.)`,
+        `${chapterLabel(copy.chapterNumber, text)}（本文が外部で変更されたため、以下の注釈は失効しました。現在の本文と見比べて対応してください）`,
+      )
+    : text(
+        `${chapterLabel(copy.chapterNumber, text)}（原稿已定稿、删除或只读，以下未执行批注仅保留供查阅）`,
+        `${chapterLabel(copy.chapterNumber, text)} (The draft is finalized, deleted, or read-only. These pending annotations are kept for reference.)`,
+        `${chapterLabel(copy.chapterNumber, text)}（元の草稿は定稿済み・削除済み・読み取り専用のため、未実行の注釈を参照用に残しています）`,
+      )
+  const items = copy.annotations.map((annotation, index) => [
+    `${index + 1}. ${text('原文选段：', 'Passage: ', '対象箇所：')}${annotation.selectedText}`,
+    `${text('修改要求：', 'Instruction: ', '修正指示：')}${annotation.instruction}`,
+  ].join('\n'))
+  return [header, ...items].join('\n\n')
 }

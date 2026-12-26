@@ -1380,6 +1380,22 @@
   border-bottom: 1px solid var(--rule);
 }
 
+.cm-annotations-confirm {
+  padding: var(--s-2) var(--s-3);
+  border-bottom: 1px solid var(--rule);
+  background: var(--paper);
+}
+
+.cm-annotations-banner {
+  padding: var(--s-3);
+  border-bottom: 1px solid var(--rule);
+}
+
+.cm-annotations-stale-snippets {
+  font-size: var(--fs-12);
+  color: var(--ink-3);
+}
+
 .cm-annotations-foot {
   border-top: 1px solid var(--rule);
 }

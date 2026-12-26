@@ -128,6 +128,12 @@ describe('留存文件坏了以后，崩溃保护照常', () => {
     ['原来的蓝图里有空值', blueprints([null])],
     ['没写改过哪几章', withLedger({ key: 'chapter-card-editor', entry: { blueprints: [{ chapterNumber: 2, title: '我的题' }], savedBlueprints: [] } })],
     ['改过的章号是文字', withLedger({ key: 'chapter-card-editor', entry: { blueprints: [{ chapterNumber: 2, title: '我的题' }], dirtyChapterNumbers: ['2'], savedBlueprints: [] } })],
+    ['批注列表不是数组', JSON.stringify({ version: 1, tabs: [], ledgers: [], chapterAnnotations: 'bad' })],
+    ['批注草稿编号非法', JSON.stringify({ version: 1, tabs: [], ledgers: [], chapterAnnotations: [{ draftId: 0, chapterNumber: 3, docText: '原文', savedContent: '原文', annotations: [] }] })],
+    ['批注偏移非法', JSON.stringify({ version: 1, tabs: [], ledgers: [], chapterAnnotations: [{ draftId: 3, chapterNumber: 3, docText: '原文', savedContent: '原文', annotations: [{ id: 'a1', from: 2, to: 1, selectedText: '原文', instruction: '改' }] }] })],
+    ['批注偏移越界', JSON.stringify({ version: 1, tabs: [], ledgers: [], chapterAnnotations: [{ draftId: 3, chapterNumber: 3, docText: 'cat', savedContent: 'cat', annotations: [{ id: 'a1', from: 44, to: 47, selectedText: 'cat', instruction: '改' }] }] })],
+    ['批注选段与基准正文不匹配', JSON.stringify({ version: 1, tabs: [], ledgers: [], chapterAnnotations: [{ draftId: 3, chapterNumber: 3, docText: '原文', savedContent: '原文', annotations: [{ id: 'a1', from: 0, to: 2, selectedText: '假字', instruction: '改' }] }] })],
+    ['同稿批注编号重复', JSON.stringify({ version: 1, tabs: [], ledgers: [], chapterAnnotations: [{ draftId: 3, chapterNumber: 3, docText: '原文加句', savedContent: '原文加句', annotations: [{ id: 'dup', from: 0, to: 2, selectedText: '原文', instruction: '改一' }, { id: 'dup', from: 2, to: 4, selectedText: '加句', instruction: '改二' }] }] })],
   ])('%s：坏文件原样改名留下，提示一次，新写的在再次崩溃后接回', async (_name, damaged) => {
     store(damaged)
     expect(await open()).toEqual([DAMAGED])

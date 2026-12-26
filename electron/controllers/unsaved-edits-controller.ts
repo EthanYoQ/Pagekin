@@ -1,6 +1,6 @@
 import type { UnsavedEdits } from '../../src/shared/unsaved-edits'
 import { handle } from '../ipc/handle'
-import { readUnsavedEdits, setAsideUnsavedEdits, writeUnsavedEdits } from '../services/unsaved-edits-store'
+import { readUnsavedEdits, releaseUnsavedEdits, setAsideUnsavedEdits, writeUnsavedEdits } from '../services/unsaved-edits-store'
 
 export function registerUnsavedEditsController(): void {
   handle('unsaved-edits:read', async (event, projectId: string) => readUnsavedEdits(event.sender, projectId))
@@ -8,4 +8,5 @@ export function registerUnsavedEditsController(): void {
   handle('unsaved-edits:write', async (event, projectId: string, edits: UnsavedEdits | null) => (
     { success: writeUnsavedEdits(event.sender, projectId, edits) }
   ))
+  handle('unsaved-edits:release', async (event, projectId: string) => releaseUnsavedEdits(event.sender, projectId))
 }
