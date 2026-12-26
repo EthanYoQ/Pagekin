@@ -597,6 +597,41 @@ describe('InferBlueprintsPerChapterCommand', () => {
     expect(failure?.code).toBe('GENERATION_CONTEXT_LENGTH_EXCEEDED')
   })
 
+  it('preserves GENERATION_CONTEXT_LENGTH_EXCEEDED on multi-chapter import without issuing a second ordinal attempt', async () => {
+    stubIpcInvoke(() => ({ success: true }))
+    const context = createContext()
+    context.data.chapters = [
+      { number: 1, title: '启程', content: '主角走出家门。', wordCount: 7 },
+      { number: 2, title: '夜渡', content: '潮水漫过码头。', wordCount: 7 },
+    ]
+    const baseDeps = contextLengthRejectingDependencies(workflowRuntimeDependencies)
+    let calls = 0
+    const strictImportDeps: typeof workflowRuntimeDependencies = {
+      createRuntime: async (options, main) => {
+        const inner = await baseDeps.createRuntime(options, main)
+        return {
+          close: () => inner.close(),
+          execute: operation => inner.execute(scope => operation({
+            session: {
+              complete: async (task, execution) => {
+                calls += 1
+                if (calls > 1) throw new Error('GENERATION_IMPORT_PREVIOUS_ATTEMPT_INCOMPLETE')
+                return scope.session.complete(task, execution)
+              },
+            },
+          })),
+        }
+      },
+    }
+
+    const failure = await new RuntimeInferBlueprintsPerChapterCommand(strictImportDeps)
+      .execute({ step: {}, context, callbacks })
+      .then(() => null, error => error as Error & { code?: string })
+    expect(failure?.message).toBe('GENERATION_CONTEXT_LENGTH_EXCEEDED')
+    expect(failure?.code).toBe('GENERATION_CONTEXT_LENGTH_EXCEEDED')
+    expect(calls).toBe(1)
+  })
+
   it('performs zero per-chapter writes and throws when the one range commit fails', async () => {
     const invoke = stubIpcInvoke((channel) => {
       if (channel === 'db:blueprint-commit-range') return { success: false, failure: { code: 'BLUEPRINT_WRITE_FAILED', note: { key: 'error.blueprintWriteFailed' } } }

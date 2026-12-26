@@ -36,6 +36,7 @@ function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
   contract: StructuredBatchContract<TInput, TOutput>
   session: Pick<GenerationSession, 'complete'>
   writingLanguage?: 'zh-CN' | 'en-US'
+  allowPostDispatchContextLengthSplit?: boolean
 }) {
   return createRuntimeStructuredBatchExecutor({
     ...dependencies,
@@ -439,6 +440,61 @@ describe('StructuredBatchExecutor seam', () => {
       receipt: { calls: 1, splitCount: 0 },
     })
     expect(authComplete).toHaveBeenCalledOnce()
+
+    const contextError = new TerminalProviderFailureError(
+      'GENERATION_CONTEXT_LENGTH_EXCEEDED',
+      {
+        ...batchOutcome('', 1, 200, 200, 'error').receipt,
+        failureCode: 'GENERATION_CONTEXT_LENGTH_EXCEEDED',
+      },
+    )
+    const importLikeComplete = vi.fn<GenerationSession['complete']>()
+      .mockRejectedValueOnce(contextError)
+      .mockRejectedValue(new Error('GENERATION_IMPORT_PREVIOUS_ATTEMPT_INCOMPLETE'))
+    const importLikeResult = await createStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: { complete: importLikeComplete },
+      allowPostDispatchContextLengthSplit: false,
+    }).execute({ items: [1, 2], batches: [[1, 2]], limits: { maxBatchItems: 2 } })
+    expect(importLikeResult).toMatchObject({
+      ok: false,
+      failure: {
+        code: 'generation_failed',
+        reason: 'context_length',
+        failure: { code: 'GENERATION_CONTEXT_LENGTH_EXCEEDED' },
+        terminal: contextError,
+      },
+      receipt: { calls: 1, splitCount: 0 },
+    })
+    expect(importLikeComplete).toHaveBeenCalledOnce()
+
+    const preDispatchSplitComplete = vi.fn<GenerationSession['complete']>(async task => {
+      const { items } = taskPayload(task)
+      if (items.length > 1) {
+        throw new PromptBudgetExceededError({
+          totalUtf8Bytes: 24_000,
+          limitUtf8Bytes: 16_384,
+          reservedOutputTokens: 4096,
+          sections: [{ sectionName: 'chapter-content', utf8Bytes: 22_000 }],
+          modelId: 'test-model',
+          errorCode: 'PROMPT_BUDGET_EXHAUSTED',
+        })
+      }
+      return batchOutcome(blueprintJson(items), items[0]!, 100, items[0]! * 100, 'stop')
+    })
+    const preDispatchSplitResult = await createStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: { complete: preDispatchSplitComplete },
+      allowPostDispatchContextLengthSplit: false,
+    }).execute({ items: [1, 2], batches: [[1, 2]], limits: { maxBatchItems: 2 } })
+    expect(preDispatchSplitResult).toMatchObject({
+      ok: true,
+      items: [
+        { chapterNumber: 1, title: '第1章' },
+        { chapterNumber: 2, title: '第2章' },
+      ],
+      receipt: { calls: 2, splitCount: 1 },
+    })
   })
 
   it('splits multi-item batches and resets repairUsed when syntax repair hits prompt-budget or context-length failure', async () => {

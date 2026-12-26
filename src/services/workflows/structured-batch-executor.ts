@@ -55,30 +55,45 @@ const TERMINAL_FAILURE_REASONS: Readonly<Record<TerminalProviderFailureCode, Str
   GENERATION_PROVIDER_AUTH_FAILED: 'authentication',
 }
 
-const SPLITTABLE_PROMPT_BUDGET_ERROR_CODES: ReadonlySet<string> = new Set([
+const PRE_DISPATCH_PROMPT_BUDGET_ERROR_CODES: ReadonlySet<string> = new Set([
   'PROMPT_BUDGET_EXHAUSTED',
+])
+
+const POST_DISPATCH_CONTEXT_LENGTH_ERROR_CODES: ReadonlySet<string> = new Set([
   'GENERATION_CONTEXT_LENGTH_EXCEEDED',
   'LLM_CONTEXT_LENGTH_EXCEEDED',
 ])
 
-function isSplittablePromptBudgetError(error: unknown): boolean {
+function isPreDispatchPromptBudgetError(error: unknown): boolean {
   if (error instanceof PromptBudgetExceededError) return true
+  if (error instanceof GenerationHarnessError) {
+    return error.code === 'PROMPT_BUDGET_EXHAUSTED'
+  }
+  const code = errorCodeOf(error)
+  return code !== undefined && PRE_DISPATCH_PROMPT_BUDGET_ERROR_CODES.has(code)
+}
+
+function isPostDispatchContextLengthError(error: unknown): boolean {
   if (error instanceof TerminalProviderFailureError) {
     return error.code === 'GENERATION_CONTEXT_LENGTH_EXCEEDED'
   }
   if (error instanceof GenerationAttemptError) {
     return error.receipt.failureCode === 'GENERATION_CONTEXT_LENGTH_EXCEEDED'
   }
-  if (error instanceof GenerationHarnessError) {
-    return error.code === 'PROMPT_BUDGET_EXHAUSTED'
-  }
   const code = errorCodeOf(error)
-  return code !== undefined && SPLITTABLE_PROMPT_BUDGET_ERROR_CODES.has(code)
+  return code !== undefined && POST_DISPATCH_CONTEXT_LENGTH_ERROR_CODES.has(code)
 }
 
-function resolveBudgetSplitPoint(error: unknown, itemCount: number): number | null {
+function resolveBudgetSplitPoint(
+  error: unknown,
+  itemCount: number,
+  allowPostDispatchContextLengthSplit: boolean,
+): number | null {
   if (itemCount <= 1) return null
-  if (isSplittablePromptBudgetError(error)) {
+  if (
+    isPreDispatchPromptBudgetError(error)
+    || (allowPostDispatchContextLengthSplit && isPostDispatchContextLengthError(error))
+  ) {
     return Math.floor(itemCount / 2)
   }
   const match = error instanceof Error ? /TASK_BUDGET_SCOPE_SPLIT_REQUIRED:(\d+)(?:\b|$)/u.exec(error.message) : null
@@ -164,9 +179,11 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
   contract: StructuredBatchContract<TInput, TOutput>
   session: Pick<GenerationSession, 'complete'>
   writingLanguage: WritingLanguage
+  allowPostDispatchContextLengthSplit?: boolean
   onAttempt?: (receipt: GenerationAttemptReceipt) => void
 }): StructuredBatchExecutor<TInput, TOutput> {
   const { contract, session, writingLanguage } = dependencies
+  const allowPostDispatchContextLengthSplit = dependencies.allowPostDispatchContextLengthSplit ?? true
 
   class ExecutionFailure extends Error {
     constructor(readonly failure: StructuredBatchFailure) {
@@ -214,7 +231,11 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
         items: readonly TInput[],
         resetRepair: boolean,
       ): Promise<boolean> => {
-        const splitAt = resolveBudgetSplitPoint(error, items.length)
+        const splitAt = resolveBudgetSplitPoint(
+          error,
+          items.length,
+          allowPostDispatchContextLengthSplit,
+        )
         if (splitAt === null) return false
         if (error instanceof TerminalProviderFailureError || error instanceof GenerationAttemptError) {
           recordAttempt(error.receipt)
