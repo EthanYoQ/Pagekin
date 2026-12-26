@@ -473,10 +473,12 @@ describe('未保存内容随编辑写到本机', () => {
     expect(stored.book?.chapterAnnotations).toHaveLength(1)
 
     failWrite = false
-    const writeCallsBeforeRetry = writes()
+    const callsBeforeRetry = invoke.mock.calls.length
     await expect(flushUnsavedEdits()).resolves.toBe(true)
-    expect(writes()).toBe(writeCallsBeforeRetry + 1)
-    expect(invoke).toHaveBeenLastCalledWith('unsaved-edits:write', BOOK.projectId, null)
+    expect(invoke.mock.calls.slice(callsBeforeRetry)).toEqual([
+      ['unsaved-edits:write', BOOK.projectId, null],
+      ['unsaved-edits:release', BOOK.projectId],
+    ])
     expect(stored.book).toBeNull()
   })
 
@@ -543,7 +545,7 @@ describe('未保存内容随编辑写到本机', () => {
     }])
   })
 
-  it('同 projectId 副本重开取回批注时包含另一路径留存，按 draftId 去重并过滤两路径脏章', async () => {
+  it('同 projectId 副本重开取回批注时沿用原路径未落盘留存并过滤两路径脏章', async () => {
     await claim(BOOK)
     const dirtyBookTab = openDraft(BOOK, 3)
     useEditorStore.getState().updateTabContent(dirtyBookTab, '原目录脏稿')
@@ -564,29 +566,19 @@ describe('未保存内容随编辑写到本机', () => {
     )
     useChapterEphemeralDraftStore.getState().setInlineAnnotations(
       makeChapterDraftEphemeralTarget(BOOK, 5, 5)!,
-      [{ id: 'ann-a-dup', from: 0, to: 2, selectedText: '原文', instruction: '旧版本' }],
+      [{ id: 'ann-a-copy-dirty', from: 0, to: 2, selectedText: '原文', instruction: '副本侧为脏章' }],
       '原文',
       '原文',
     )
 
-    await claim(COPY)
-    openDraft(COPY, 5)
-    useChapterEphemeralDraftStore.getState().syncSession(COPY)
-    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
-      makeChapterDraftEphemeralTarget(COPY, 5, 5)!,
-      [{ id: 'ann-c-own', from: 0, to: 2, selectedText: '原文', instruction: '副本优先' }],
-      '原文',
-      '原文',
-    )
+    invoke.mockImplementationOnce(async () => ({ success: false }))
+    await expect(releaseUnsavedEditsProject(BOOK)).resolves.toBe(false)
+    useChapterEphemeralDraftStore.getState().syncSession(null)
+
+    const dirtyCopyTab = openDraft(COPY, 5)
+    useEditorStore.getState().updateTabContent(dirtyCopyTab, '副本脏稿')
 
     expect(getRetainedChapterAnnotationsForReopen(COPY, { excludeDirtyTabs: true })).toEqual([
-      {
-        draftId: 5,
-        chapterNumber: 5,
-        docText: '原文',
-        savedContent: '原文',
-        annotations: [{ id: 'ann-c-own', from: 0, to: 2, selectedText: '原文', instruction: '副本优先' }],
-      },
       {
         draftId: 4,
         chapterNumber: 4,
@@ -595,5 +587,141 @@ describe('未保存内容随编辑写到本机', () => {
         annotations: [{ id: 'ann-a-clean', from: 0, to: 2, selectedText: '原文', instruction: '原目录干净章' }],
       },
     ])
+  })
+
+  it('A 释放写盘失败后 C 接回并改写批注再刷盘释放，重开 A 不会回退为 A 的旧批注', async () => {
+    const annOld = { id: 'ann-old', from: 0, to: 2, selectedText: '原文', instruction: '旧批注' }
+    const annNew = { id: 'ann-new', from: 0, to: 2, selectedText: '原文', instruction: '新批注' }
+    const annAfterFlush = { id: 'ann-after-flush', from: 0, to: 2, selectedText: '原文', instruction: '二次修改' }
+
+    await claim(BOOK)
+    openDraft(BOOK, 3)
+    useChapterEphemeralDraftStore.getState().syncSession(BOOK)
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      makeChapterDraftEphemeralTarget(BOOK, 3, 3)!,
+      [annOld],
+      '原文',
+      '原文',
+    )
+
+    let failWrite = true
+    invoke.mockImplementation(async (channel: string, projectId: string, edits: UnsavedEdits | null) => {
+      if (channel === 'unsaved-edits:write' && failWrite) return { success: false }
+      if (channel === 'unsaved-edits:write') stored[projectId] = edits
+      return { success: true }
+    })
+
+    await expect(releaseUnsavedEditsProject(BOOK)).resolves.toBe(false)
+    useChapterEphemeralDraftStore.getState().syncSession(null)
+    expect(stored.book).toBeNull()
+    expect(getRetainedChapterAnnotationsForReopen(COPY)).toEqual([{
+      draftId: 3,
+      chapterNumber: 3,
+      docText: '原文',
+      savedContent: '原文',
+      annotations: [annOld],
+    }])
+
+    openDraft(COPY, 3)
+    useChapterEphemeralDraftStore.getState().syncSession(COPY)
+    const copyTarget = makeChapterDraftEphemeralTarget(COPY, 3, 3)!
+    useChapterEphemeralDraftStore.getState().restoreInlineAnnotations(copyTarget, {
+      annotations: [annOld],
+      docText: '原文',
+      savedContent: '原文',
+    })
+    await claim(COPY)
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(copyTarget, [annNew], '原文', '原文')
+
+    failWrite = false
+    await expect(flushUnsavedEdits()).resolves.toBe(true)
+    expect(stored.book?.chapterAnnotations).toEqual([{
+      draftId: 3,
+      chapterNumber: 3,
+      docText: '原文',
+      savedContent: '原文',
+      annotations: [annNew],
+    }])
+
+    await expect(releaseUnsavedEditsProject(COPY)).resolves.toBe(true)
+    useChapterEphemeralDraftStore.getState().syncSession(null)
+    expect(invoke).toHaveBeenLastCalledWith('unsaved-edits:release', BOOK.projectId)
+    expect(stored.book?.chapterAnnotations).toEqual([{
+      draftId: 3,
+      chapterNumber: 3,
+      docText: '原文',
+      savedContent: '原文',
+      annotations: [annNew],
+    }])
+    expect(getRetainedChapterAnnotationsForReopen(BOOK)).toEqual([])
+
+    useChapterEphemeralDraftStore.getState().syncSession(COPY)
+    useChapterEphemeralDraftStore.getState().restoreInlineAnnotations(copyTarget, {
+      annotations: [annNew],
+      docText: '原文',
+      savedContent: '原文',
+    })
+    await claim(COPY)
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(copyTarget, [annAfterFlush], '原文', '原文')
+    failWrite = true
+    await expect(releaseUnsavedEditsProject(COPY)).resolves.toBe(false)
+    useChapterEphemeralDraftStore.getState().syncSession(null)
+    expect(getRetainedChapterAnnotationsForReopen(BOOK)).toEqual([{
+      draftId: 3,
+      chapterNumber: 3,
+      docText: '原文',
+      savedContent: '原文',
+      annotations: [annAfterFlush],
+    }])
+  })
+
+  it('A 释放写盘失败后 C 接回并清空全部批注再刷盘，写 null 到磁盘且不复活 A 的旧批注', async () => {
+    const annOld = { id: 'ann-old-clear', from: 0, to: 2, selectedText: '原文', instruction: '旧批注' }
+
+    await claim(BOOK)
+    openDraft(BOOK, 3)
+    useChapterEphemeralDraftStore.getState().syncSession(BOOK)
+    useChapterEphemeralDraftStore.getState().setInlineAnnotations(
+      makeChapterDraftEphemeralTarget(BOOK, 3, 3)!,
+      [annOld],
+      '原文',
+      '原文',
+    )
+
+    let failWrite = true
+    invoke.mockImplementation(async (channel: string, projectId: string, edits: UnsavedEdits | null) => {
+      if (channel === 'unsaved-edits:write' && failWrite) return { success: false }
+      if (channel === 'unsaved-edits:write') stored[projectId] = edits
+      return { success: true }
+    })
+
+    await expect(releaseUnsavedEditsProject(BOOK)).resolves.toBe(false)
+    useChapterEphemeralDraftStore.getState().syncSession(null)
+    expect(getRetainedChapterAnnotationsForReopen(COPY)).toEqual([{
+      draftId: 3,
+      chapterNumber: 3,
+      docText: '原文',
+      savedContent: '原文',
+      annotations: [annOld],
+    }])
+
+    failWrite = false
+    openDraft(COPY, 3)
+    useChapterEphemeralDraftStore.getState().syncSession(COPY)
+    const copyTarget = makeChapterDraftEphemeralTarget(COPY, 3, 3)!
+    useChapterEphemeralDraftStore.getState().restoreInlineAnnotations(copyTarget, {
+      annotations: [annOld],
+      docText: '原文',
+      savedContent: '原文',
+    })
+    await claim(COPY)
+    expect(stored.book?.chapterAnnotations).toHaveLength(1)
+
+    useChapterEphemeralDraftStore.getState().clearInlineAnnotations(copyTarget)
+    await expect(flushUnsavedEdits()).resolves.toBe(true)
+    expect(stored.book).toBeNull()
+    expect(hasPendingChapterAnnotations()).toBe(false)
+    expect(hasSurvivingCleanChapterAnnotationsOnDiscard()).toBe(false)
+    expect(getRetainedChapterAnnotationsForReopen(BOOK)).toEqual([])
   })
 })
