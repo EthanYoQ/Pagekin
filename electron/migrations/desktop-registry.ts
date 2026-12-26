@@ -13,6 +13,7 @@ import { applyM10AiSources, createM10Migration } from './m10-ai-sources'
 import { createM11Migration } from './m11-review-proof-v2'
 import { applyM12BlueprintBridge, createM12Migration } from './m12-blueprint-bridge'
 import { applyM13CharacterContextInclusion, createM13Migration } from './m13-character-context-inclusion'
+import { applyM14StorySecrets, createM14Migration } from './m14-story-secrets'
 import { createM00Migration } from './m00-baseline'
 import { initializeLegacyBaselineSchema, applyBaselineTables } from './baseline-schema'
 import { ensureBaselineBlueprintTables } from './baseline-blueprint-schema'
@@ -20,7 +21,7 @@ import { acceptedReviewCycleFailures, SqliteSchemaAdapter, sqliteSchemaFingerpri
 
 const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3') as typeof import('better-sqlite3')
-export const CURRENT_DESKTOP_SCHEMA_VERSION = 14
+export const CURRENT_DESKTOP_SCHEMA_VERSION = 15
 let installed: MigrationRegistry | undefined
 
 function installKnownDonorAvatarColumn(db: import('better-sqlite3').Database): void {
@@ -115,11 +116,16 @@ export function getDesktopMigrationRegistry(): MigrationRegistry {
     const m13 = createM13Migration({ database: native,
       verifyKnownSchema: db => contextInclusionFingerprints.has(sqliteSchemaFingerprint(native(db)))
         && verifyM02CharacterIdentity(native(db)) && reviewCycles(db) && verifyM07ChapterRecycle(native(db)) })
-    installed = createMigrationRegistry([m00, m01, m02, m03, m04, m05, m06, m07, m08, m09, m10, m11, m12, m13], [
+    for (const db of references) db.transaction(() => applyM14StorySecrets(db))()
+    const storySecretsSchemas = schemas(15), storySecretsFingerprints = new Set(storySecretsSchemas.map(item => item.fingerprint))
+    const m14 = createM14Migration({ database: native,
+      verifyKnownSchema: db => storySecretsFingerprints.has(sqliteSchemaFingerprint(native(db)))
+        && verifyM02CharacterIdentity(native(db)) && reviewCycles(db) && verifyM07ChapterRecycle(native(db)) })
+    installed = createMigrationRegistry([m00, m01, m02, m03, m04, m05, m06, m07, m08, m09, m10, m11, m12, m13, m14], [
       ...sourceSchemas, ...baselineSchemas.map(schema => ({ ...schema, version: 0 })),
       ...baselineSchemas, ...generationSchemas, ...identitySchemas,
       ...reviewCycleSchemas, ...importEffectSchemas, ...characterAssetSchemas, ...mergeSnapshotSchemas, ...recycleSchemas,
-      ...continuitySchemas, ...annotationSchemas, ...aiSourceSchemas, ...proofV2Schemas, ...bridgeSchemas, ...contextInclusionSchemas,
+      ...continuitySchemas, ...annotationSchemas, ...aiSourceSchemas, ...proofV2Schemas, ...bridgeSchemas, ...contextInclusionSchemas, ...storySecretsSchemas,
     ])
     return installed
   } finally { reference.close(); donor.close() }

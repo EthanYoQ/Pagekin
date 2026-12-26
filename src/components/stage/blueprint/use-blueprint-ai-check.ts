@@ -9,7 +9,7 @@ import { exemptionChapter, saveFindingExemption, type ExemptionScope } from '../
 import { ipc } from '../../../services/ipc-client'
 import type { ChapterBlueprint } from '../../../services/workflows/directory-workflow'
 import {
-  continuityFindingKey, isChapterAsChecked, selectContinuityCheckScope, type ContinuityCheckNode, type ContinuityCheckPoint,
+  continuityFindingKey, isChapterAsChecked, isEpistemicCheckNode, selectContinuityCheckScope, type ContinuityCheckNode, type ContinuityCheckPoint,
 } from '../../../shared/blueprint-continuity-check'
 import { isAiFindingCoveredByStateFindings } from '../../../shared/blueprint-state-check'
 import type { BlueprintStateCoverage } from './use-blueprint-continuity-notice'
@@ -173,8 +173,9 @@ export function useBlueprintAiCheck(
   const stale = useMemo(() => {
     if (!report) return true
     const checkedChapters = [...report.chapters.values()].map(chapter => ({ ...chapter, notesUpdatedAt: '' }))
+    const reportTimelineNodes = [...report.nodes.values()].filter(node => !isEpistemicCheckNode(node))
     const timelineUnchanged = timeline === null ? null
-      : JSON.stringify(selectContinuityCheckScope(checkedChapters, timeline, Infinity).nodes) === JSON.stringify([...report.nodes.values()])
+      : JSON.stringify(selectContinuityCheckScope(checkedChapters, timeline, Infinity).nodes) === JSON.stringify(reportTimelineNodes)
     if (timelineUnchanged === false) return true
     return report.sourceStatus === 'conflict' && (timelineUnchanged === null || [...report.chapters.keys()].every(unchanged))
   }, [report, timeline, unchanged])

@@ -15,7 +15,7 @@ import { useStageView } from '../use-stage-work'
 import WriteChapterPopover from '../write/WriteChapterPopover'
 import BlueprintContinuityNotices from './BlueprintContinuityNotices'
 import { useBlueprintContinuityNotice } from './use-blueprint-continuity-notice'
-import { useBlueprintAiCheck } from './use-blueprint-ai-check'
+import { useBlueprintAiCheck, type AiFinding } from './use-blueprint-ai-check'
 import { BlueprintAiSummary } from './BlueprintAiCheckParts'
 import BatchWriteDialog from './BatchWriteDialog'
 import BlueprintCard from './BlueprintCard'
@@ -75,7 +75,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
   const writeRequest = useStageStore(s => s.writeRequest)
   const [generateOpen, setGenerateOpen] = useState(false)
   const [batchOpen, setBatchOpen] = useState(false)
-  const [rippleRange, setRippleRange] = useState<{ start: number; end: number } | null>(null)
+  const [rippleRange, setRippleRange] = useState<{ start: number; end: number; instruction?: string } | null>(null)
   const [ask, setAsk] = useState<Ask | null>(null)
 
   const finalizedChapters = useMemo(() => new Set(chapters.filter(row => row.hasFinal).map(row => row.number)), [chapters])
@@ -87,6 +87,28 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
       selected?.chapterNumber,
     )
     if (range) setRippleRange(range)
+  }
+
+  const openFindingRipple = (finding: AiFinding) => {
+    const range = defaultRippleBatchRange(
+      plan.blueprints.map(item => item.chapterNumber),
+      finding.chapterNumber,
+    )
+    const start = range?.start ?? finding.chapterNumber
+    const end = range?.end ?? finding.chapterNumber
+    const detail = finding.points
+      .map(point => text(
+        `${point.issue}（建议：${point.suggestion}）`,
+        `${point.issue} (Suggestion: ${point.suggestion})`,
+        `${point.issue}（提案：${point.suggestion}）`,
+      ))
+      .join(text('；', '; ', '；'))
+    const instruction = text(
+      `修正第 ${finding.chapterNumber} 章问题：${detail}`,
+      `Fix chapter ${finding.chapterNumber} issue: ${detail}`,
+      `第${finding.chapterNumber}章の指摘を修正：${detail}`,
+    )
+    setRippleRange({ start, end, instruction })
   }
 
   const next = plan.nextWritableBlueprint
@@ -194,13 +216,13 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
               ] },
             ]}
           />
-          {count > 0 && (ai.hasTimeline ? plan.dirty : true) && (
-            <span className="stage-bp-ai-note">{ai.hasTimeline
-              ? text('先保存蓝图，再做 AI 检查', 'Save your blueprints before an AI check', 'ブループリントを保存してから「AIチェック」を選んでください。')
-              : text('先定稿一章，才有可对照的人物时间线', 'Finalize a chapter first to build the character timeline', 'まず1章を定稿すると、比較に使える人物のタイムラインができます。')}</span>
+          {count > 0 && plan.dirty && (
+            <span className="stage-bp-ai-note">
+              {text('先保存蓝图，再做 AI 检查', 'Save your blueprints before an AI check', 'ブループリントを保存してから「AIチェック」を選んでください。')}
+            </span>
           )}
           {count > 0 && (
-            <Button variant="secondary" disabled={!plan.projectDataReady || !ai.hasTimeline || plan.dirty || ai.status.kind === 'running'} onClick={() => void ai.run()}>
+            <Button variant="secondary" disabled={!plan.projectDataReady || plan.dirty || ai.status.kind === 'running'} onClick={() => void ai.run()}>
               <ScanSearch size={15} aria-hidden />{ai.status.kind === 'running' ? text('检查中…', 'Checking…', 'チェック中…') : text('AI 检查', 'AI check', 'AIチェック')}
             </Button>
           )}
@@ -261,7 +283,15 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
 
       <BlueprintAiSummary ai={ai} onSelectChapter={chapter => plan.setSelectedIdx(plan.blueprints.findIndex(blueprint => blueprint.chapterNumber === chapter))} />
 
-      {selected && <BlueprintContinuityNotices chapterNumber={selected.chapterNumber} notice={continuity} ai={ai} unsavedChapterNumbers={plan.unsavedChapterNumbers} />}
+      {selected && (
+        <BlueprintContinuityNotices
+          chapterNumber={selected.chapterNumber}
+          notice={continuity}
+          ai={ai}
+          unsavedChapterNumbers={plan.unsavedChapterNumbers}
+          onRipplePatch={openFindingRipple}
+        />
+      )}
 
       {count === 0 ? (
         <div className="stage-bp-empty">
@@ -335,6 +365,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
           blueprints={plan.blueprints}
           initialStart={rippleRange.start}
           initialEnd={rippleRange.end}
+          initialInstruction={rippleRange.instruction}
           finalizedChapters={finalizedChapters}
           draftedChapters={draftedChapters}
           unsavedChapterNumbers={plan.unsavedChapterNumbers}

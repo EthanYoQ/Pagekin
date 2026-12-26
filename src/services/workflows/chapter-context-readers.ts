@@ -17,6 +17,7 @@ export interface CharacterProfilesRead {
   timelineUnits: number
   timelineUnavailable: boolean
   rosterRevision?: number
+  entries?: readonly CharacterRosterEntry[]
   unavailable?: true
 }
 
@@ -109,7 +110,14 @@ export async function readCharacterProfiles(
       }
       profiles.push(`${card.name} (${card.role || 'unknown'})${facts.length ? ` | ${facts.join(' | ')}` : ''}`)
     }
-    return { text: profiles.length > 0 ? profiles.join('\n') : '', timeline, timelineUnits, timelineUnavailable: read === null, rosterRevision: roster.revision }
+    return {
+      text: profiles.length > 0 ? profiles.join('\n') : '',
+      timeline,
+      timelineUnits,
+      timelineUnavailable: read === null,
+      rosterRevision: roster.revision,
+      entries: roster.entries,
+    }
   } catch {
     return unavailable(promptLanguageText(
       writingLanguage,
@@ -163,10 +171,22 @@ export function activeNarrativeThreadBlock(
     const schedule = narrativeThreadSchedule(thread, chapterNumber)
     const note = schedule && isChapterThreadTaskSchedule(schedule) ? threadScheduleNote(schedule) : null
     const mark = note ? promptLanguageText(writingLanguage, `${note.zhCN}；`, `${note.enUS}; `) : ''
+    const knownPart = source
+      ? promptLanguageText(
+        writingLanguage,
+        `；已发生正文事实（来源第${source.chapterNumber}章：${source.evidence}）`,
+        `; established fact (source Chapter ${source.chapterNumber}: ${source.evidence})`,
+      )
+      : promptLanguageText(writingLanguage, '；尚未在正文显露', '; not yet revealed in prose')
+    const directorIntent = promptLanguageText(
+      writingLanguage,
+      `<director_foreshadowing_only>仅导演暗线意图，未揭晓前人物不得知晓或说破：${thread.authorIntent}</director_foreshadowing_only>`,
+      `<director_foreshadowing_only>director-only foreshadowing intent; characters must not know or state before reveal: ${thread.authorIntent}</director_foreshadowing_only>`,
+    )
     const line = promptLanguageText(
       writingLanguage,
-      `- ${thread.title} [${thread.status}]（${mark}目标第${thread.targetStartChapter}–${thread.targetEndChapter}章；作者意图：${thread.authorIntent}${source ? `；来源第${source.chapterNumber}章：${source.evidence}` : ''}）`,
-      `- ${thread.title} [${thread.status}] (${mark}target Chapters ${thread.targetStartChapter}–${thread.targetEndChapter}; author intent: ${thread.authorIntent}${source ? `; source Chapter ${source.chapterNumber}: ${source.evidence}` : ''})`,
+      `- ${thread.title} [${thread.status}]（${mark}目标第${thread.targetStartChapter}–${thread.targetEndChapter}章${knownPart}；${directorIntent}）`,
+      `- ${thread.title} [${thread.status}] (${mark}target Chapters ${thread.targetStartChapter}–${thread.targetEndChapter}${knownPart}; ${directorIntent})`,
     )
     const nextLength = line.length + (lines.length > 0 ? 1 : 0)
     if (usedChars + nextLength > ACTIVE_THREAD_CONTEXT_MAX_CHARS) continue

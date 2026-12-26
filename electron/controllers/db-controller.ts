@@ -33,6 +33,7 @@ import { readCharacterContinuityTimeline } from '../repositories/character-conti
 import { CharacterRosterRepository } from '../repositories/character-roster-repository'
 import type { CharacterRosterCommitRequest } from '../../src/shared/character-roster'
 import type { AiSources } from '../../src/shared/novel-config-ai-sources'
+import type { StorySecret } from '../../src/shared/story-secrets'
 import type {
   BlueprintForPreflight,
   ConsistencyExemptionRevokeInput,
@@ -86,6 +87,7 @@ const MUTATING_DATABASE_CHANNELS = new Set([
   'db:project-core-update',
   'db:project-core-commit-generated',
   'db:project-core-synopsis-commit',
+  'db:story-secrets-save',
   'db:import-global-facts-commit',
   'db:project-clear-generated-data',
   'db:import-run-prepare-inspection',
@@ -239,6 +241,21 @@ export function registerDatabaseController() {
       return { success: false, failure: { code: 'PROJECT_CORE_SYNOPSIS_CHANGED' } }
     }
     return { success: true }
+  })
+
+  projectCore.handle('db:story-secrets-get', async (_event, expectedProjectPath: string) => {
+    assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
+    return ProjectCoreRepository.getStorySecrets()
+  })
+
+  projectCore.handle('db:story-secrets-save', async (
+    _event,
+    secrets: StorySecret[],
+    expectedProjectPath: string,
+  ) => {
+    assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
+    const saved = ProjectCoreRepository.setStorySecrets(secrets)
+    return { success: true, secrets: saved }
   })
 
   const importRuns = {

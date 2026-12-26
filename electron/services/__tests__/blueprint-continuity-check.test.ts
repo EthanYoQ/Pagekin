@@ -156,16 +156,51 @@ it('只读检查不能确认写入', async () => {
   expect(() => f.owner.confirmGraphGeneration({ handle, artifact, index: 0 })).toThrow('GENERATION_GRAPH_SELECTION_INVALID')
 })
 
-it('没有时间线节点时不建运行、不发请求', () => {
-  const f = fixture(reply('{}'), { nodes: false })
-  expect(() => f.begin()).toThrow('GENERATION_GRAPH_CONTINUITY_TIMELINE_REQUIRED')
-  expect(f.db.prepare('SELECT COUNT(*) FROM generation_runs').pluck().get()).toBe(0)
-  expect(f.spy).not.toHaveBeenCalled()
+it('0 章定稿且无时间线节点时也能跑 AI 检查，并接受引用 secret/thread/bp 节点的视角越界结论', async () => {
+  const f = fixture(reply(JSON.stringify({
+    findings: [{
+      chapterNumber: 2,
+      eventIds: ['secret:sec-1', 'bp:2'],
+      category: 'epistemic_leak',
+      issue: '第 2 章让不知情的林岚提前说破沈舟是内鬼。',
+      suggestion: '删去林岚对沈舟卧底身份的心理判断，保留悬念到第 10 章。',
+    }],
+  })), { nodes: false })
+  f.db.exec('DELETE FROM finalization_outbox_all; DELETE FROM drafts_all;')
+  f.db.prepare("UPDATE project_core SET story_secrets=? WHERE id='main'").run(JSON.stringify([{
+    id: 'sec-1',
+    title: '沈舟是内鬼',
+    truth: '沈舟把密钥交给了黑潮会。',
+    visibility: 'nobody',
+    knownByCharacterIds: [],
+    revealChapter: 10,
+    revealedInFinalizedChapter: null,
+  }]))
+  f.db.prepare("UPDATE blueprints SET pov_character='林岚', must_avoid='不要提前揭晓内鬼' WHERE chapter_number=2").run()
+  const begun = f.begin()
+  await f.owner.executeGraphGeneration({ handle: begun.view.handle })
+  const read = f.owner.readGraphGeneration({ handle: begun.view.handle })
+  expect(read.sourceStatus).toBe('current')
+  expect(read.result).toEqual({
+    kind: 'continuity',
+    checkedThroughChapter: 3,
+    droppedFindings: 0,
+    findings: [{
+      chapterNumber: 2,
+      eventIds: ['secret:sec-1', 'bp:2'],
+      points: [{
+        category: 'epistemic_leak',
+        issue: '第 2 章让不知情的林岚提前说破沈舟是内鬼。',
+        suggestion: '删去林岚对沈舟卧底身份的心理判断，保留悬念到第 10 章。',
+      }],
+    }],
+  })
 })
 
-it('有节点但都不作用于待检查章：换一个码，不建运行、不发请求', () => {
-  const f = fixture(reply('{}'), { nodeFrom: 10 })
-  expect(() => f.begin()).toThrow('GENERATION_GRAPH_CONTINUITY_TIMELINE_NOT_IN_FORCE')
+it('没有未定稿蓝图时不建运行、不发请求', () => {
+  const f = fixture(reply('{}'), { nodes: false })
+  f.db.prepare('DELETE FROM blueprints WHERE chapter_number > 1').run()
+  expect(() => f.begin()).toThrow('GENERATION_GRAPH_BLUEPRINT_REQUIRED')
   expect(f.db.prepare('SELECT COUNT(*) FROM generation_runs').pluck().get()).toBe(0)
   expect(f.spy).not.toHaveBeenCalled()
 })

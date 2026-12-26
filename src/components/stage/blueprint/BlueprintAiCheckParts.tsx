@@ -1,13 +1,22 @@
 import { Fragment } from 'react'
+import { ShieldAlert, WandSparkles } from 'lucide-react'
 import { pluralEn } from '../../../shared/plural-en'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { Button } from '../../ui/Button'
 import { Notice } from '../../ui/Notice'
 import { PreflightExemptButtons } from '../write/PreflightFindingParts'
 import { basisLine } from './basis-line'
-import type { BlueprintAiCheck } from './use-blueprint-ai-check'
+import type { AiFinding, BlueprintAiCheck } from './use-blueprint-ai-check'
 
-export function BlueprintAiFindings({ chapterNumber, ai }: { chapterNumber: number; ai: BlueprintAiCheck }) {
+export function BlueprintAiFindings({
+  chapterNumber,
+  ai,
+  onRipplePatch,
+}: {
+  chapterNumber: number
+  ai: BlueprintAiCheck
+  onRipplePatch?: (finding: AiFinding) => void
+}) {
   const text = useLocaleStore(s => s.text)
   const findings = ai.chapterFindings(chapterNumber)
   const exempted = ai.exempted(chapterNumber)
@@ -20,7 +29,15 @@ export function BlueprintAiFindings({ chapterNumber, ai }: { chapterNumber: numb
               <li key={finding.stableFactKey} className="stage-bp-ai-item">
                 {finding.points.map((point, pointIndex) => (
                   <Fragment key={pointIndex}>
-                    <p className="stage-bp-ai-issue">{point.issue}</p>
+                    <p className="stage-bp-ai-issue">
+                      {point.category === 'epistemic_leak' && (
+                        <span className="stage-bp-ai-badge" data-category="epistemic_leak">
+                          <ShieldAlert size={12} aria-hidden="true" />
+                          {text('视角越界', 'Epistemic leak', '視点逸脱')}
+                        </span>
+                      )}
+                      {point.issue}
+                    </p>
                     {pointIndex === 0 && <p>{text('依据：', 'Basis: ', '根拠：')}{finding.basis.map((node, index) => (
                       <Fragment key={node.eventId}>{index > 0 && text('；', '; ', '、')}{basisLine(node, text)}</Fragment>
                     ))}</p>}
@@ -28,6 +45,12 @@ export function BlueprintAiFindings({ chapterNumber, ai }: { chapterNumber: numb
                   </Fragment>
                 ))}
                 <div className="stage-bp-ai-actions">
+                  {onRipplePatch && (
+                    <Button variant="secondary" size="sm" onClick={() => onRipplePatch(finding)}>
+                      <WandSparkles size={13} aria-hidden="true" />
+                      {text('带入微调…', 'Patch in ripple…', '部分調整に反映…')}
+                    </Button>
+                  )}
                   <PreflightExemptButtons busy={ai.busy} onExempt={scope => void ai.exempt(finding, scope)} />
                 </div>
               </li>

@@ -2152,13 +2152,48 @@ describe('AI 检查（蓝图正文对照时间线）', () => {
 
   const refreshTimeline = (resource: 'characterCards' | 'drafts') => act(async () => globalEventBus.emit('REFRESH_RESOURCE', { resources: [resource], projectPath: PROJECT_PATH, projectSession: SESSION }))
 
-  it('页面开着时有了时间线节点：按钮变成可点', async () => {
+  it('0 定稿且没有时间线节点时按钮仍可点，可显示视角越界标签并带入局部微调弹窗', async () => {
     nodes = []
+    read = {
+      ...checked([]),
+      context: {
+        ...recovery({}).context,
+        nodes: [{
+          eventId: 'secret:sec-1',
+          since: { zhCN: '故事秘密设定', enUS: 'story secret setup' },
+          fromChapter: 1,
+          untilChapter: 10,
+          subjectName: '沈舟是内鬼',
+          aspect: 'story_secret',
+          targetName: '无人知晓',
+          value: '沈舟已将密钥交给黑潮会。',
+        }],
+      },
+      result: {
+        kind: 'continuity',
+        checkedThroughChapter: 3,
+        droppedFindings: 0,
+        findings: [{
+          chapterNumber: 2,
+          eventIds: ['secret:sec-1'],
+          points: [{
+            category: 'epistemic_leak',
+            issue: '第 2 章让不知情的林岚提前说破沈舟是内鬼。',
+            suggestion: '删去林岚对沈舟卧底身份的心理判断。',
+          }],
+        }],
+      },
+    }
     await renderPage(2)
-    await expect.element(page.getByRole('button', { name: 'AI 检查', exact: true })).toBeDisabled()
-    nodes = [BROKEN_NODE]
-    await refreshTimeline('drafts')
     await expect.element(page.getByRole('button', { name: 'AI 检查', exact: true })).toBeEnabled()
+    await check()
+    await expect.element(page.getByText('视角越界')).toBeVisible()
+    await expect.element(page.getByText('第 2 章让不知情的林岚提前说破沈舟是内鬼。')).toBeVisible()
+    await act(async () => page.getByRole('button', { name: '带入微调…' }).click())
+    const dialog = page.getByRole('dialog', { name: '按指令局部微调蓝图' })
+    await expect.element(dialog).toBeVisible()
+    const instructionBox = dialog.getByRole('textbox')
+    await expect.element(instructionBox).toHaveValue('修正第 2 章问题：第 2 章让不知情的林岚提前说破沈舟是内鬼。（建议：删去林岚对沈舟卧底身份的心理判断。）')
   })
 
   it('页面开着时时间线变了：已显示的结论收起', async () => {
@@ -2168,14 +2203,6 @@ describe('AI 检查（蓝图正文对照时间线）', () => {
     nodes = [{ ...BROKEN_NODE, value: '和解' }]
     await refreshTimeline('characterCards')
     await expect.element(page.getByText('第 2 章写两人并肩，节点说已决裂。')).not.toBeInTheDocument()
-  })
-
-  it('没有时间线节点：按钮不可点，旁边说明，不发请求', async () => {
-    nodes = []
-    await renderPage(2)
-    await expect.element(page.getByText('先定稿一章，才有可对照的人物时间线')).toBeVisible()
-    await expect.element(page.getByRole('button', { name: 'AI 检查', exact: true })).toBeDisabled()
-    expect(calls('graph-generation:begin')).toHaveLength(0)
   })
 
   describe('有节点但都不作用于待检查章', () => {

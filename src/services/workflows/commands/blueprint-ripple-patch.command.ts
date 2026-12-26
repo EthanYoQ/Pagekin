@@ -33,6 +33,7 @@ export interface BlueprintRipplePatchCommandParams {
     currentState?: string
   }[]
   timelineHighlights: readonly string[]
+  epistemicGuard?: string
 }
 
 export class BlueprintRipplePatchCommand extends BaseWorkflowCommand<BlueprintRipplePatchResult> {
@@ -104,6 +105,7 @@ export class BlueprintRipplePatchCommand extends BaseWorkflowCommand<BlueprintRi
       novelContext: this.params.novelContext,
       characterSummaries: this.params.characterSummaries,
       timelineHighlights: this.params.timelineHighlights,
+      ...(this.params.epistemicGuard ? { epistemicGuard: this.params.epistemicGuard } : {}),
     })
 
     try {

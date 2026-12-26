@@ -1,5 +1,6 @@
 import { chapterTimeContinuity } from '../../../shared/chapter-time-continuity'
 import { ignoreFailure } from '../../../shared/ignore-failure'
+import { formatEpistemicStorySecretsBlock, parseStorySecrets } from '../../../shared/story-secrets'
 import { authorError, displayedErrorMessage, resultFailure, titledFallback } from '../../../i18n/app-errors'
 import { selectCopy } from '../../../i18n/core'
 import { authorOwned, note } from '../../../shared/failure'
@@ -255,8 +256,8 @@ function recordedCharacterTimeline(authorInputs: readonly { id: string; text: st
 
 function threadTaskLines(tasks: readonly ChapterThreadTask[]): { zhCN: string[]; enUS: string[] } {
   return {
-    zhCN: tasks.map(task => `- 本章推进或回收：${task.title}（${threadScheduleNote(task.schedule).zhCN}；作者意图：${task.authorIntent}）`),
-    enUS: tasks.map(task => `- Advance or resolve in this chapter: ${task.title} (${threadScheduleNote(task.schedule).enUS}; author intent: ${task.authorIntent})`),
+    zhCN: tasks.map(task => `- 本章推进或回收：${task.title}（${threadScheduleNote(task.schedule).zhCN}；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：${task.authorIntent}</director_foreshadowing_only>）`),
+    enUS: tasks.map(task => `- Advance or resolve in this chapter: ${task.title} (${threadScheduleNote(task.schedule).enUS}; <director_foreshadowing_only>director-only foreshadowing intent; characters must not know or state before reveal: ${task.authorIntent}</director_foreshadowing_only>)`),
   }
 }
 
@@ -765,6 +766,14 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
     }
     const activeThreads = activeNarrativeThreadBlock(threadsAtStart !== undefined ? threadsAtStart ?? []
       : await listRelevantNarrativeThreads(expectedProjectPath, projectSession, this.chapterInfo) ?? [], this.chapterInfo.chapterNumber, writingLanguage)
+    const storySecrets = parseStorySecrets(await ignoreFailure('story secrets unavailable for drafting', () =>
+      ipc.invokeWithProjectSession(projectSession, 'db:story-secrets-get', expectedProjectPath)))
+    const epistemicSecrets = formatEpistemicStorySecretsBlock(storySecrets, {
+      chapterNumber: this.chapterInfo.chapterNumber,
+      povCharacterName: this.chapterInfo.povCharacter,
+      characters: characterMaterial.entries,
+      writingLanguage,
+    })
 
     if (defaultMain && earlyRecovery?.selectedDraftIds.length && !earlyRecovery.selectedDrafts)
       throw new Error('GENERATION_DRAFT_SOURCE_CHANGED')
@@ -791,7 +800,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
     const chapterExecutionContract = chapterExecutionContractText(writingLanguage, writerChapterInfo)
     const systemRole = `${promptBuilder.getSystemRole()}\n\n${chapterExecutionContract.rules}`
     const composeInitialPrompt = (materialsText: string, reconciliationBlock: string) => [materialsText, promptBuilder.build(),
-      reconciliationBlock, chapterExecutionContract.authorItems, chapterLengthContract]
+      reconciliationBlock, chapterExecutionContract.authorItems, epistemicSecrets.combinedText, chapterLengthContract]
       .filter(Boolean)
       .join('\n\n')
     const withSkill = (content: string) => injectWritingSkillIntoTask({ purpose: 'chapter-draft', output: 'visible-text',

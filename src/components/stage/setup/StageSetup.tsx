@@ -32,6 +32,7 @@ import { ONE_MISSING_HINT, POV_OPTIONS, REQUIRED_NAMES, SHEET_FIELDS, STRUCTURE_
 import { pluralEn } from '../../../shared/plural-en'
 import SingleFieldPatchPopover from '../shared/SingleFieldPatchPopover'
 import { runPatchField } from '../shared/run-targeted-patch'
+import StorySecretsSection from './StorySecretsSection'
 
 type Form = ReturnType<typeof useNovelConfigForm>
 type SheetMark = 'empty' | 'ai-filled' | 'ai-expanded' | null
@@ -466,6 +467,8 @@ function SetupSession({ projectKey }: { projectKey: string }) {
             </div>
             <GenerateError field="coreOutline" label={text('核心大纲', 'Core outline', 'コアアウトライン')} form={form} />
           </section>
+
+          <StorySecretsSection projectKey={projectKey} />
         </div>
       </div>
 

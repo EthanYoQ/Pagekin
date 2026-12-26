@@ -4,6 +4,29 @@ import { continuitySinceJa } from '../../../shared/blueprint-relation-conflict'
 import { CHARACTER_STATE_FIELDS } from '../../editor/character-state-fields'
 
 export function basisLine(node: ContinuityCheckNode, text: LocalizedText): string {
+  if (node.aspect === 'story_secret') {
+    const scope = node.targetName ? text(`（知情范围：${node.targetName}）`, ` (known by: ${node.targetName})`, `（把握：${node.targetName}）`) : ''
+    return text(
+      `故事秘密「${node.subjectName}」${scope}：${node.value}`,
+      `Story secret “${node.subjectName}”${scope}: ${node.value}`,
+      `物語の秘密「${node.subjectName}」${scope}：${node.value}`,
+    )
+  }
+  if (node.aspect === 'narrative_thread') {
+    const span = node.targetName ? ` (${node.targetName})` : ''
+    return text(
+      `叙事线索「${node.subjectName}」${span}：${node.value}`,
+      `Narrative thread “${node.subjectName}”${span}: ${node.value}`,
+      `伏線・物語ライン「${node.subjectName}」${span}：${node.value}`,
+    )
+  }
+  if (node.aspect === 'blueprint_plan') {
+    return text(
+      `${node.since.zhCN}（${node.subjectName}）：${node.value}`,
+      `${node.since.enUS} (${node.subjectName}): ${node.value}`,
+      `${node.since.zhCN}（${node.subjectName}）：${node.value}`,
+    )
+  }
   const { zhCN, enUS } = node.since
   const sinceJa = continuitySinceJa(zhCN)
   const since = enUS.charAt(0).toUpperCase() + enUS.slice(1)

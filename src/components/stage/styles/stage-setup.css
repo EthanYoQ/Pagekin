@@ -416,3 +416,237 @@
     min-height: 68px;
   }
 }
+
+.stage-setup-secrets {
+  padding-top: var(--s-4);
+  border-top: 1px solid var(--rule);
+}
+
+.stage-setup-secrets-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-2) 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease);
+}
+
+.stage-setup-secrets-toggle:hover {
+  color: var(--accent);
+}
+
+.stage-setup-secrets-chevron,
+.stage-setup-secrets-icon {
+  color: var(--ink-3);
+  display: inline-flex;
+  align-items: center;
+}
+
+.stage-setup-secrets-title {
+  font: 600 var(--fs-14)/1.4 var(--font-display);
+  color: var(--ink);
+}
+
+.stage-setup-secrets-count {
+  margin-left: auto;
+  font-size: var(--fs-12);
+  color: var(--ink-3);
+}
+
+.stage-setup-secrets-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  margin-top: var(--s-2);
+}
+
+.stage-setup-secrets-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+}
+
+.stage-setup-secrets-desc {
+  margin: 0;
+  flex: 1 1 260px;
+  font-size: var(--fs-12);
+  color: var(--ink-3);
+}
+
+.stage-secrets-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.stage-secret-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-lg);
+  background: var(--paper);
+}
+
+.stage-secret-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.stage-secret-title {
+  font-size: var(--fs-13);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.stage-secret-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px var(--s-2);
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-11);
+  background: var(--surface-2);
+  color: var(--ink-2);
+}
+
+.stage-secret-badge[data-visibility='nobody'] {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.stage-secret-badge[data-visibility='selected'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.stage-secret-badge[data-visibility='public'] {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.stage-secret-reveal {
+  font-size: var(--fs-12);
+  color: var(--ink-3);
+}
+
+.stage-secret-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+}
+
+.stage-secret-truth {
+  margin: 0;
+  font-size: var(--fs-13);
+  line-height: 1.6;
+  color: var(--ink-2);
+  white-space: pre-wrap;
+}
+
+.stage-secret-knowers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-1);
+  font-size: var(--fs-12);
+}
+
+.stage-secret-knowers-label,
+.stage-secret-knowers-empty {
+  color: var(--ink-3);
+}
+
+.stage-secret-knower-chip {
+  padding: 1px var(--s-2);
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: var(--fs-12);
+}
+
+.stage-secret-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  padding: var(--s-4);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-lg);
+  background: var(--paper);
+}
+
+.stage-secret-form-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+}
+
+.stage-secret-form-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(140px, 1fr);
+  gap: var(--s-3);
+  align-items: end;
+}
+
+.stage-secret-textarea {
+  min-height: 64px;
+  padding-top: var(--s-2);
+  padding-bottom: var(--s-2);
+  resize: vertical;
+}
+
+.stage-secret-reveal-input {
+  max-width: 140px;
+}
+
+.stage-secret-char-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+.stage-secret-char-pill {
+  padding: var(--s-1) var(--s-3);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--fs-12);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.stage-secret-char-pill[aria-pressed='true'] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.stage-secret-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s-2);
+}
+
+@container (width < 520px) {
+  .stage-secret-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

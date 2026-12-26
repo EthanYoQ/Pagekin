@@ -7,6 +7,7 @@ import {
 } from '../../src/shared/writing-language'
 import { resolveNarrativeThreadDormantThreshold } from '../../src/shared/narrative-thread'
 import { parseAiSources, type AiSources } from '../../src/shared/novel-config-ai-sources'
+import { parseStorySecrets, validateStorySecrets, type StorySecret } from '../../src/shared/story-secrets'
 
 export interface ProjectCoreRow {
     id: string
@@ -138,6 +139,20 @@ export class ProjectCoreRepository {
     static setAiSources(sources: AiSources, db = getProjectDb()): void {
         if (!db) throw new Error('PROJECT_NOT_OPEN')
         db.prepare("UPDATE project_core SET ai_sources = ? WHERE id = 'main'").run(JSON.stringify(parseAiSources(sources)))
+    }
+
+    static getStorySecrets(db = getProjectDb()): StorySecret[] {
+        if (!db) return []
+        const row = db.prepare("SELECT story_secrets FROM project_core WHERE id = 'main'").get() as { story_secrets: string } | undefined
+        return parseStorySecrets(row?.story_secrets)
+    }
+
+    static setStorySecrets(secrets: readonly StorySecret[], db = getProjectDb()): StorySecret[] {
+        if (!db) throw new Error('PROJECT_NOT_OPEN')
+        const validated = validateStorySecrets(secrets)
+        db.prepare("UPDATE project_core SET story_secrets = ?, updated_at = datetime('now') WHERE id = 'main'")
+            .run(JSON.stringify(validated))
+        return validated
     }
 
     static init(

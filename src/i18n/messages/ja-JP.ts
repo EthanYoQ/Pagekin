@@ -397,6 +397,7 @@ export const jaJP = {
   'error.blueprintGenerationFailedRecoveryKept': 'ブループリントは最後まで生成されませんでした。元の内容はそのままで、書けた分は復元稿にあります。',
   'error.blueprintGenerationFailedNothingKept': '既存のブループリントは変更されていません。生成に失敗しました。「AIでブループリントを生成」からもう一度お試しください。',
   'error.projectCoreWriteFailed': '物語の設定と構成は変更されていません。この変更はプロジェクトに保存できませんでした。もう一度お試しください。',
+  'error.storySecretsInvalid': '秘密の内容が不足しているため保存していません。見出しと真相を入力して再試行してください。',
   'error.projectClearFailed': 'プロジェクトの内容は何も消去されていません。消去が完了しませんでした。もう一度お試しください。',
   'error.projectClearRestoreFailed': `作品は消去されていませんが、章ファイルの一部が ${CANONICAL_PROJECT_DIRECTORY}/trash に残っています。作品フォルダーに戻してください。`,
   'error.connectionTestTimeout': 'テストがタイムアウトしました。ネットワークかプロキシを確認するか、ローカルモデルの起動を待ってください。',

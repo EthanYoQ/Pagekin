@@ -81,11 +81,29 @@
 
 .stage-bp-ai-issue {
   color: var(--ink);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.stage-bp-ai-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px var(--s-2);
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-11);
+  font-weight: 500;
+  background: var(--warn-soft);
+  color: var(--warn);
+  white-space: nowrap;
 }
 
 .stage-bp-ai-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: var(--s-2);
   margin-top: var(--s-1);
 }

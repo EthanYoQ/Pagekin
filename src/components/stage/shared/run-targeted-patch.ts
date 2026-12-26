@@ -1,5 +1,7 @@
 import { ignoreFailure } from '../../../shared/ignore-failure'
 import { blueprintRippleSnapshotFrom, type BlueprintRippleField, type BlueprintRipplePatchResult } from '../../../shared/blueprint-ripple-patch'
+import { isTerminalNarrativeThreadStatus } from '../../../shared/narrative-thread'
+import { formatBlueprintStorySecretsBlock, parseStorySecrets } from '../../../shared/story-secrets'
 import { resolveWritingLanguage, writingLanguageText, type WritingLanguage } from '../../../shared/writing-language'
 import type { ProjectSessionContext } from '../../../shared/ipc-channels'
 import { freezeWritingSkillsSnapshot } from '../../../services/agent/writing-skill-bindings'
@@ -116,12 +118,16 @@ export async function runBlueprintRipplePatch(options: {
 }): Promise<BlueprintRipplePatchResult> {
   const { project, session } = requireActiveProjectSession(options.projectKey)
   const writingLanguage = resolveWritingLanguage(project.novelConfig.writingLanguage)
-  const [writingSkills, characters, nodes] = await Promise.all([
+  const [writingSkills, characters, nodes, storySecrets, narrativeThreads] = await Promise.all([
     freezeWritingSkillsSnapshot(session, writingLanguage, ['planning']),
     ignoreFailure('characters unavailable for ripple patch', () =>
       ipc.invokeWithProjectSession(session, 'db:character-get-all', session.projectPath)).then(result => result ?? []),
     ignoreFailure('continuity timeline unavailable for ripple patch', () =>
       ipc.invokeWithProjectSession(session, 'db:character-continuity-preflight-nodes', session.projectPath)).then(result => result ?? []),
+    ignoreFailure('story secrets unavailable for ripple patch', () =>
+      ipc.invokeWithProjectSession(session, 'db:story-secrets-get', session.projectPath)).then(result => parseStorySecrets(result)),
+    ignoreFailure('narrative threads unavailable for ripple patch', () =>
+      ipc.invokeWithProjectSession(session, 'db:narrative-thread-list', session.projectPath)).then(result => Array.isArray(result) ? result : []),
   ])
   assertSessionCurrent(session)
 
@@ -138,6 +144,24 @@ export async function runBlueprintRipplePatch(options: {
       `第${node.effectiveChapter}章 ${node.subjectName} ${node.aspect}: ${node.value}`,
       `Chapter ${node.effectiveChapter} ${node.subjectName} ${node.aspect}: ${node.value}`,
     ))
+  const secretsBlock = formatBlueprintStorySecretsBlock(storySecrets, {
+    startChapter: options.startChapter,
+    endChapter: options.endChapter,
+    writingLanguage,
+    characters: characters.map(character => ({ characterId: character.characterId, name: character.name })),
+  })
+  const activeThreads = narrativeThreads
+    .filter(thread => !isTerminalNarrativeThreadStatus(thread.status))
+    .slice(0, 12)
+    .map(thread => writingLanguageText(
+      writingLanguage,
+      `- ${thread.title}（目标第${thread.targetStartChapter}–${thread.targetEndChapter}章；<director_foreshadowing_only>仅导演暗线意图，未到窗口不得提前剧透：${thread.authorIntent}</director_foreshadowing_only>）`,
+      `- ${thread.title} (target Ch.${thread.targetStartChapter}–${thread.targetEndChapter}; <director_foreshadowing_only>director-only foreshadowing intent; do not spoil before window: ${thread.authorIntent}</director_foreshadowing_only>)`,
+    ))
+  const threadsBlock = activeThreads.length > 0
+    ? `${writingLanguageText(writingLanguage, '【活跃叙事线索（导演暗线约束）】', '[Active narrative threads (director-only constraints)]')}\n${activeThreads.join('\n')}`
+    : ''
+  const epistemicGuard = [secretsBlock, threadsBlock].filter(Boolean).join('\n\n') || undefined
 
   const command = new BlueprintRipplePatchCommand({
     startChapter: options.startChapter,
@@ -156,6 +180,7 @@ export async function runBlueprintRipplePatch(options: {
     },
     characterSummaries,
     timelineHighlights,
+    ...(epistemicGuard ? { epistemicGuard } : {}),
   })
 
   return executeTargetedCommand({

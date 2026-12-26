@@ -4145,7 +4145,9 @@ ${headingPrefix}第3章：潮门
     await command.execute({ step: {}, context, callbacks })
 
     const prompt = observedTask?.messages.find(message => message.role === 'user')?.content ?? ''
-    expect(prompt.split('\n').filter(line => line.startsWith('- 本章推进或回收：'))).toEqual(['- 本章推进或回收：青铜钥匙（作者指定本章推进；作者意图：青铜钥匙要有交代。）'])
+    expect(prompt.split('\n').filter(line => line.startsWith('- 本章推进或回收：'))).toEqual([
+      '- 本章推进或回收：青铜钥匙（作者指定本章推进；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：青铜钥匙要有交代。</director_foreshadowing_only>）',
+    ])
     expect(promptLine(prompt, '青铜钥匙')).toContain('作者指定本章推进；目标第1–9章')
     expect(promptLine(prompt, '父亲的旧信')).toContain('目标第3–8章')
     expect(promptLine(prompt, '父亲的旧信')).not.toMatch(/本章到期|已逾期/)
@@ -4229,7 +4231,7 @@ ${headingPrefix}第3章：潮门
     const prompt = observedTask?.messages.find(message => message.role === 'user')?.content ?? ''
     expect(prompt).not.toContain('【当前相关活跃叙事线索】')
     expect(promptLine(prompt, '青铜钥匙')).toBe('')
-    expect(prompt).toContain('- 本章推进或回收：青铜钥匙（已逾期 3 章；作者意图：青铜钥匙要有交代。）')
+    expect(prompt).toContain('- 本章推进或回收：青铜钥匙（已逾期 3 章；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：青铜钥匙要有交代。</director_foreshadowing_only>）')
     expect(callbacks.log).not.toHaveBeenCalledWith(expect.stringContaining('已加载相关活跃叙事线索'))
     expect(callbacks.log).toHaveBeenCalledWith(expect.stringContaining('相关活跃叙事线索（1 条）被可选材料预算省掉'))
   })
@@ -4364,7 +4366,7 @@ ${headingPrefix}第3章：潮门
       const { f, continuationPrompts } = resumeFixture([assignedTask], [deferredNow])
       await f.command.execute({ step: {}, context: f.context, callbacks: f.callbacks })
       expect(continuationPrompts.length).toBeGreaterThan(0)
-      expect(continuationPrompts.join('\n')).toContain('- 本章推进或回收：青铜钥匙（作者指定本章推进；作者意图：青铜钥匙要有交代。）')
+      expect(continuationPrompts.join('\n')).toContain('- 本章推进或回收：青铜钥匙（作者指定本章推进；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：青铜钥匙要有交代。</director_foreshadowing_only>）')
       expect(new Set(sentChapterInfos(f.invoke))).toEqual(new Set())
     })
 
@@ -4458,7 +4460,7 @@ ${headingPrefix}第3章：潮门
       const { f, expected, continuationPrompts } = resumeFixture([frozenTask], [])
       await expect(f.command.execute({ step: {}, context: f.context, callbacks: f.callbacks })).resolves.toBe(expected)
       expect(continuationPrompts).toHaveLength(1)
-      expect(continuationPrompts[0]).toContain('- 本章推进或回收：青铜钥匙（本章到期；作者意图：青铜钥匙要有交代。）')
+      expect(continuationPrompts[0]).toContain('- 本章推进或回收：青铜钥匙（本章到期；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：青铜钥匙要有交代。</director_foreshadowing_only>）')
     })
 
     it('恢复时线索块与开写时一样列出冻结任务的线索，续写提示不因冻结而变形', async () => {
@@ -4466,7 +4468,7 @@ ${headingPrefix}第3章：潮门
         [threadView(1, '青铜钥匙', 1, 1), threadView(2, '雨夜来信', 1, 1)])
       await expect(f.command.execute({ step: {}, context: f.context, callbacks: f.callbacks })).resolves.toBe(expected)
       expect(continuationPrompts).toHaveLength(1)
-      expect(continuationPrompts[0]).toContain('- 本章推进或回收：青铜钥匙（本章到期；作者意图：青铜钥匙要有交代。）')
+      expect(continuationPrompts[0]).toContain('- 本章推进或回收：青铜钥匙（本章到期；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：青铜钥匙要有交代。</director_foreshadowing_only>）')
       expect(promptLine(continuationPrompts[0]!, '青铜钥匙')).not.toBe('')
       expect(promptLine(continuationPrompts[0]!, '雨夜来信')).not.toBe('')
     })

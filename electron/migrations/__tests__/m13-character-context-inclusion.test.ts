@@ -67,8 +67,8 @@ describe('M13 character context_inclusion column', () => {
 
     const after = new Database(file)
     try {
-      expect(CURRENT_DESKTOP_SCHEMA_VERSION).toBe(14)
-      expect(after.pragma('user_version', { simple: true })).toBe(14)
+      expect(CURRENT_DESKTOP_SCHEMA_VERSION).toBe(15)
+      expect(after.pragma('user_version', { simple: true })).toBe(15)
       expect(after.prepare("SELECT context_inclusion FROM characters WHERE character_id='c-lin'").pluck().get()).toBe('on_mention')
       const roster = CharacterRosterRepository.read(after)
       expect(roster.status).toBe('ready')
@@ -93,7 +93,7 @@ describe('M13 character context_inclusion column', () => {
   })
 
   it('registers characters.context_inclusion in portable-project-field-policy.json', () => {
-    expect((fieldPolicy as Record<string, unknown>).schemaVersion).toBe(14)
+    expect((fieldPolicy as Record<string, unknown>).schemaVersion).toBe(15)
     expect((fieldPolicy as Record<string, unknown>).m13Fields).toEqual(['characters.context_inclusion'])
   })
 })

@@ -18,6 +18,22 @@ export interface ProjectSqliteEvidence {
   preAiSourcesDomain?: { tableCounts: Record<string, number>; authorContentHash: string }
   preBlueprintBridgeDomain?: { tableCounts: Record<string, number>; authorContentHash: string }
   preCharacterContextInclusionDomain?: { tableCounts: Record<string, number>; authorContentHash: string }
+  preStorySecretsDomain?: { tableCounts: Record<string, number>; authorContentHash: string }
+}
+
+function selectTargetDomainForSourceVersion(
+  sourceSchemaVersion: number,
+  targetSchema: ProjectSqliteEvidence,
+): ProjectSqliteEvidence['domain'] | undefined {
+  if (sourceSchemaVersion < 3) return targetSchema.preIdentityDomain
+  if (sourceSchemaVersion < 8) return targetSchema.preRecycleDomain
+  if (sourceSchemaVersion < 9) return targetSchema.preContinuityDomain
+  if (sourceSchemaVersion < 10) return targetSchema.preAnnotationDomain
+  if (sourceSchemaVersion < 11) return targetSchema.preAiSourcesDomain
+  if (sourceSchemaVersion < 13) return targetSchema.preBlueprintBridgeDomain
+  if (sourceSchemaVersion < 14) return targetSchema.preCharacterContextInclusionDomain
+  if (sourceSchemaVersion < 15) return targetSchema.preStorySecretsDomain
+  return targetSchema.domain
 }
 export interface ProjectAssetSourceEntry {
   readonly relativePath: string
@@ -270,13 +286,7 @@ export async function migrateProjectFormat<V, A = unknown>(options: {
       fs.mkdirSync(staging); fs.mkdirSync(vectorCopy)
       const targetSchema = await deps.backupSqlite(path.join(source, 'vela.db'), path.join(staging, deps.databaseName))
       if (targetSchema.schemaVersion !== CURRENT_DESKTOP_SCHEMA_VERSION || !isDeepStrictEqual(
-        journal.sourceSchema.schemaVersion < 3 ? targetSchema.preIdentityDomain
-          : journal.sourceSchema.schemaVersion < 8 ? targetSchema.preRecycleDomain
-            : journal.sourceSchema.schemaVersion < 9 ? targetSchema.preContinuityDomain
-              : journal.sourceSchema.schemaVersion < 10 ? targetSchema.preAnnotationDomain
-                : journal.sourceSchema.schemaVersion < 11 ? targetSchema.preAiSourcesDomain
-                  : journal.sourceSchema.schemaVersion < 13 ? targetSchema.preBlueprintBridgeDomain
-                    : journal.sourceSchema.schemaVersion < 14 ? targetSchema.preCharacterContextInclusionDomain : targetSchema.domain,
+        selectTargetDomainForSourceVersion(journal.sourceSchema.schemaVersion, targetSchema),
         journal.sourceSchema.domain,
       )) fail('PROJECT_MIGRATION_SQLITE_CONTENT_CHANGED')
       checkpoint('sqlite-backed-up')

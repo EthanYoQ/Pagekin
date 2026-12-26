@@ -397,6 +397,7 @@ export const zhCN = {
   'error.blueprintGenerationFailedRecoveryKept': '蓝图没生成完，原蓝图没变。已写的在恢复稿里。',
   'error.blueprintGenerationFailedNothingKept': '原有蓝图未改动。蓝图生成失败，请点「AI 生成蓝图」重试。',
   'error.projectCoreWriteFailed': '故事设定与架构没有改动。这次修改没能写进作品，请再试一次。',
+  'error.storySecretsInvalid': '秘密内容不完整，未保存。请补全标题与真相后重试。',
   'error.projectClearFailed': '作品内容没有被清除。这次清除没能完成，请再试一次。',
   'error.projectClearRestoreFailed': `没清除，有章节留在 ${CANONICAL_PROJECT_DIRECTORY}/trash，请移回作品文件夹。`,
   'error.connectionTestTimeout': '测试超时。请检查网络或代理，本地模型等启动完再试。',

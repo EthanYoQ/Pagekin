@@ -9,6 +9,7 @@ import { EDITOR_CONTEXT_PLAN, EDITOR_CONTEXT_PREVIOUS_ENDING_BELOW, type EditorC
 import type { NovelConfig, ProjectSessionContext } from '../shared/ipc-channels'
 import type { WritingLanguage } from '../shared/writing-language'
 import { BLUEPRINT_BRIDGE_FIELDS } from '../shared/blueprint-bridge-fields'
+import { formatEpistemicStorySecretsBlock, parseStorySecrets, type EpistemicCharacterRef, type StorySecret } from '../shared/story-secrets'
 
 type Read = { text: string } | 'unreadable'
 
@@ -28,7 +29,27 @@ export async function prepareEditorChapterContext(request: {
   const blueprint = wanted.has('blueprint') || wanted.has('characters') || wanted.has('threads')
     ? await ignoreFailure('chapter blueprint unavailable', () =>
       ipc.invokeWithProjectSession(session, 'db:blueprint-get', chapterNumber, path)) : null
+  const storySecrets: StorySecret[] = wanted.has('blueprint') || wanted.has('threads')
+    ? parseStorySecrets(await ignoreFailure('story secrets unavailable', () =>
+      ipc.invokeWithProjectSession(session, 'db:story-secrets-get', path)))
+    : []
   const names = blueprint?.characters ?? []
+  let rosterEntriesForSecrets: readonly EpistemicCharacterRef[] | undefined
+  if (storySecrets.length > 0 && blueprint?.povCharacter?.trim()) {
+    const roster = await ignoreFailure('character roster unavailable for story secrets', () =>
+      ipc.invokeWithProjectSession(session, 'db:character-roster-read', path))
+    if (roster && (roster.status === 'ready' || roster.status === 'empty')) {
+      rosterEntriesForSecrets = roster.entries
+    }
+  }
+  const epistemicSecretsText = storySecrets.length > 0
+    ? formatEpistemicStorySecretsBlock(storySecrets, {
+        chapterNumber,
+        povCharacterName: blueprint?.povCharacter,
+        characters: rosterEntriesForSecrets,
+        writingLanguage: language,
+      }).combinedText
+    : ''
   let previousEndingPromise: Promise<Read> | null = null
   const readPreviousEnding = (): Promise<Read> => {
     if (chapterNumber <= 1 || request.precedingChars >= EDITOR_CONTEXT_PREVIOUS_ENDING_BELOW) {
@@ -55,12 +76,16 @@ export async function prepareEditorChapterContext(request: {
         request.novelConfig.globalGuidance?.trim() && say(`全局写作要求：${request.novelConfig.globalGuidance.trim()}`, `Global requirements: ${request.novelConfig.globalGuidance.trim()}`),
       ].filter(Boolean).join('\n') }
     },
-    blueprint: async () => blueprint === undefined ? 'unreadable' : { text: !blueprint ? '' : [
-      [say('标题', 'Title'), blueprint.title], [say('本章作用', 'Role'), blueprint.role], [say('本章目的', 'Purpose'), blueprint.purpose],
-      [say('关键事件', 'Key events'), blueprint.keyEvents], [say('出场人物', 'Characters'), blueprint.characters.join(say('、', ', '))],
-      [say('悬念钩子', 'Hook'), blueprint.suspenseHook], [say('作者微操', 'Author guidance'), blueprint.userGuidance],
-      ...BLUEPRINT_BRIDGE_FIELDS.map(({ key, contract }) => [say(contract.zhCN, contract.enUS), blueprint[key]]),
-    ].filter(([, value]) => value?.trim()).map(([label, value]) => `${label}${say('：', ': ')}${value!.trim()}`).join('\n') },
+    blueprint: async () => {
+      if (blueprint === undefined) return 'unreadable'
+      const blueprintText = !blueprint ? '' : [
+        [say('标题', 'Title'), blueprint.title], [say('本章作用', 'Role'), blueprint.role], [say('本章目的', 'Purpose'), blueprint.purpose],
+        [say('关键事件', 'Key events'), blueprint.keyEvents], [say('出场人物', 'Characters'), blueprint.characters.join(say('、', ', '))],
+        [say('悬念钩子', 'Hook'), blueprint.suspenseHook], [say('作者微操', 'Author guidance'), blueprint.userGuidance],
+        ...BLUEPRINT_BRIDGE_FIELDS.map(({ key, contract }) => [say(contract.zhCN, contract.enUS), blueprint[key]]),
+      ].filter(([, value]) => value?.trim()).map(([label, value]) => `${label}${say('：', ': ')}${value!.trim()}`).join('\n')
+      return { text: [blueprintText, epistemicSecretsText].filter(Boolean).join('\n\n') }
+    },
     characters: async () => {
       const profileNames = [...names, blueprint?.povCharacter?.trim() ?? ''].filter(Boolean)
       const previousRead = await readPreviousEnding()

@@ -26,6 +26,7 @@ import { runPatchField } from '../shared/run-targeted-patch'
 import FinalizedRelations from './FinalizedRelations'
 import CharacterTimeline, { StateChapterNote } from './CharacterTimeline'
 import { survivingState, useCharacterTimeline } from './use-character-timeline'
+import CharacterSecretsSummary from './CharacterSecretsSummary'
 
 type ProfileView = 'edit' | 'state' | 'graph'
 type TextField = Exclude<keyof CharacterCard, 'name' | 'characterId' | 'role' | 'currentState' | 'aliases' | 'contextInclusion'>
@@ -403,6 +404,7 @@ export default function CharacterProfile({ projectKey }: { projectKey: string })
             </Field>
             {textArea('arc', text('成长轨迹', 'Character arc', '成長の軌跡'), 3)}
             {textArea('notes', text('备注', 'Notes', 'メモ'), 3, text('须在某章正文里明示的，另起一行写【第N章必现】具体要求', 'For a must-show requirement, use its own line: 【第N章必现】specific requirement', '特定の章の本文に必ず書く内容は、別の行に「【第N章必现】具体的な要件」と入力してください。'))}
+            <CharacterSecretsSummary projectKey={projectKey} characterId={card.characterId} characterName={name} />
           </div>
         )}
       </div>

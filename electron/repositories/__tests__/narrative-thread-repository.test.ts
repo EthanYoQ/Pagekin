@@ -182,6 +182,10 @@ describe('NarrativeThreadRepository', () => {
       title: '林岚隐瞒的旧伤', type: '人物承诺', targetStartChapter: 8, targetEndChapter: 12,
       authorIntent: '林岚面对故人时承认旧伤。',
     })
+    const unplantedFuture = NarrativeThreadRepository.createPlan({
+      title: '黑潮会内鬼', type: '伏笔', targetStartChapter: 10, targetEndChapter: 15,
+      authorIntent: '林岚在第十二章才得知沈舟早已背叛。',
+    })
     const unrelated = NarrativeThreadRepository.createPlan({
       title: '北港的失踪货船', type: '世界线', targetStartChapter: 8, targetEndChapter: 12,
       authorIntent: '海关在第十二章公布调查结论。',
@@ -194,10 +198,14 @@ describe('NarrativeThreadRepository', () => {
       title: '废弃的支线', type: '支线', targetStartChapter: 1, targetEndChapter: 4,
       authorIntent: '作者决定放弃。',
     })
-    const content = '林岚推开暗门。废弃的支线不再继续。'
+    const content = '林岚推开暗门。废弃的支线不再继续。林岚按住肩头旧伤。'
     const receipt = FinalizedDraftImportRepository.commit(projectRoot, {
       operationId: 'thread-relevant-active-source',
       chapters: [{ chapterNumber: 2, title: '暗门', content, wordCount: countDraftUnits(content) }],
+    })
+    NarrativeThreadRepository.confirmEvent({
+      planId: characterRelevant.id, draftId: receipt.drafts[0]!.draftId, type: 'planted',
+      evidence: '林岚按住肩头旧伤。', reason: '提前埋下旧伤。',
     })
     NarrativeThreadRepository.confirmEvent({
       planId: resolved.id, draftId: receipt.drafts[0]!.draftId, type: 'resolved',
@@ -208,18 +216,52 @@ describe('NarrativeThreadRepository', () => {
       evidence: '废弃的支线不再继续', reason: '作者明确放弃。',
     })
 
-    expect(NarrativeThreadRepository.listRelevantActive({
+    const relevant = NarrativeThreadRepository.listRelevantActive({
       chapterNumber: 3,
       title: '刻痕再现',
       keyEvents: '林岚发现新的刻痕。',
       characters: ['林岚'],
-    }).map(thread => thread.id)).toEqual([inRange.id, characterRelevant.id])
-    expect(NarrativeThreadRepository.listRelevantActive({
+    }).map(thread => thread.id)
+    expect(relevant).toEqual([inRange.id, characterRelevant.id])
+    expect(relevant).not.toContain(unplantedFuture.id)
+    expect(relevant).not.toContain(unrelated.id)
+  })
+
+  it('never recalls a later thread with zero prior finalized events or via authorIntent alone', () => {
+    const intentOnlyLater = NarrativeThreadRepository.createPlan({
+      title: '北塔密谋', type: '暗线', targetStartChapter: 10, targetEndChapter: 15,
+      authorIntent: '林岚直到第十二章才知道守塔人是卧底。',
+    })
+    const titleMatchedLater = NarrativeThreadRepository.createPlan({
+      title: '林岚的身世秘密', type: '暗线', targetStartChapter: 10, targetEndChapter: 15,
+      authorIntent: '第十五章揭露林岚真实身份。',
+    })
+    const plantedAuthorIntentOnly = NarrativeThreadRepository.createPlan({
+      title: '灯室旧钟', type: '伏笔', targetStartChapter: 10, targetEndChapter: 15,
+      authorIntent: '林岚将在第十五章拆开钟盘。',
+    })
+    const receipt = FinalizedDraftImportRepository.commit(projectRoot, {
+      operationId: 'thread-epistemic-isolation',
+      chapters: [{ chapterNumber: 1, title: '旧港', content: '旧钟停在三点。', wordCount: countDraftUnits('旧钟停在三点。') }],
+    })
+    NarrativeThreadRepository.confirmEvent({
+      planId: plantedAuthorIntentOnly.id,
+      draftId: receipt.drafts[0]!.draftId,
+      type: 'planted',
+      evidence: '旧钟停在三点。',
+      reason: '先展示停摆的钟。',
+    })
+
+    const relevantIds = NarrativeThreadRepository.listRelevantActive({
       chapterNumber: 3,
-      title: '刻痕再现',
-      keyEvents: '林岚发现新的刻痕。',
+      title: '潮水上涨',
+      keyEvents: '林岚在码头核对船单。',
       characters: ['林岚'],
-    }).map(thread => thread.id)).not.toContain(unrelated.id)
+    }).map(thread => thread.id)
+
+    expect(relevantIds).not.toContain(intentOnlyLater.id)
+    expect(relevantIds).not.toContain(titleMatchedLater.id)
+    expect(relevantIds).not.toContain(plantedAuthorIntentOnly.id)
   })
 
   it('改第 4 章时，线索的状态和证据都只算到第 3 章：第 5 章才回收的线索仍是本章的活跃线索', () => {
@@ -256,7 +298,7 @@ describe('NarrativeThreadRepository', () => {
     }).map(thread => thread.id)).toEqual([overdue.id])
   })
 
-  it('orders relevant threads by how long they are overdue, then due, then in window, then name matches', () => {
+  it('orders relevant threads by how long they are overdue, then due, then in window, then planted name matches', () => {
     const plan = (title: string, targetStartChapter: number, targetEndChapter: number) => NarrativeThreadRepository.createPlan({
       title, type: '伏笔', targetStartChapter, targetEndChapter, authorIntent: `${title}的作者意图。`,
     })
@@ -266,6 +308,17 @@ describe('NarrativeThreadRepository', () => {
     const overdueShort = plan('失踪的船票', 3, 4)
     const overdueLong = plan('青铜钥匙', 1, 2)
     plan('北港货船', 9, 12)
+    const receipt = FinalizedDraftImportRepository.commit(projectRoot, {
+      operationId: 'thread-order-planted',
+      chapters: [{ chapterNumber: 2, title: '第二章', content: '沈砚按住旧伤。', wordCount: countDraftUnits('沈砚按住旧伤。') }],
+    })
+    NarrativeThreadRepository.confirmEvent({
+      planId: nameHit.id,
+      draftId: receipt.drafts[0]!.draftId,
+      type: 'planted',
+      evidence: '沈砚按住旧伤。',
+      reason: '先埋下旧伤。',
+    })
 
     expect(NarrativeThreadRepository.listRelevantActive({
       chapterNumber: 6, title: '雨夜追兵', keyEvents: '主角甩开追兵。', characters: ['沈砚'],

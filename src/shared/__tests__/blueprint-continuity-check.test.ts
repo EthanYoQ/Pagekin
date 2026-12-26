@@ -123,3 +123,62 @@ it('豁免键与 eventIds 顺序无关，按章和全书豁免都经同一过滤
   expect(exemptedFactKeys([{ stableFactKey: key, reason: '', revoked: false, chapterNumber: null }], 4).has(key)).toBe(true)
   expect(exemptedFactKeys([{ stableFactKey: key, reason: '', revoked: true, chapterNumber: 3 }], 3).has(key)).toBe(false)
 })
+
+it('0 定稿时间线时可合成 secret/thread/bp 节点并校验 epistemic_leak 与揭晓章边界', () => {
+  const scope = selectContinuityCheckScope(
+    [
+      { ...chapter(2, '林岚怀疑沈舟是内鬼'), povCharacter: '林岚', mustAvoid: '勿剧透', notesUpdatedAt: '' },
+      { ...chapter(10, '第10章揭晓真相'), povCharacter: '林岚', notesUpdatedAt: '' },
+    ],
+    [],
+    100_000,
+    {
+      includeBlueprintNodes: true,
+      characters: [{ characterId: 'c-shen', name: '沈舟' }],
+      secrets: [{
+        id: 'sec-mole',
+        title: '沈舟是内鬼',
+        truth: '沈舟已将密钥交给黑潮会。',
+        visibility: 'selected',
+        knownByCharacterIds: ['c-shen'],
+        revealChapter: 10,
+        revealedInFinalizedChapter: null,
+      }],
+      threads: [{
+        id: 7,
+        title: '北塔密谋',
+        type: '暗线',
+        targetStartChapter: 8,
+        targetEndChapter: 12,
+        authorIntent: '第10章揭示幕后主使。',
+        status: 'planned',
+        dormantChapters: 0,
+        overdue: false,
+        events: [],
+        createdAt: '',
+        updatedAt: '',
+      }],
+    },
+  )
+  expect(scope.nodes.map(item => item.eventId)).toEqual(['secret:sec-mole', 'thread:7', 'bp:2', 'bp:10'])
+  const parsed = parseBlueprintContinuityCheck(
+    JSON.stringify({
+      findings: [
+        { chapterNumber: 2, eventIds: ['secret:sec-mole'], category: 'epistemic_leak', issue: '第 2 章提前剧透', suggestion: '删去剧透' },
+        { chapterNumber: 10, eventIds: ['secret:sec-mole'], category: 'epistemic_leak', issue: '第 10 章已到揭晓章不应算越界', suggestion: '忽略' },
+      ],
+    }),
+    scope.chapters,
+    scope.nodes,
+  )
+  expect(parsed).toEqual({
+    checkedThroughChapter: 10,
+    droppedFindings: 1,
+    findings: [{
+      chapterNumber: 2,
+      eventIds: ['secret:sec-mole'],
+      points: [{ category: 'epistemic_leak', issue: '第 2 章提前剧透', suggestion: '删去剧透' }],
+    }],
+  })
+  expect(isChapterAsChecked(scope.chapters[0]!, { ...scope.chapters[0]!, povCharacter: '沈舟', notesUpdatedAt: '' })).toBe(false)
+})

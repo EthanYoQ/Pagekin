@@ -421,6 +421,7 @@ const ERROR_KEYS = {
   BLUEPRINT_RIPPLE_RANGE_INVALID: 'error.blueprintRippleRangeInvalid',
   BLUEPRINT_RIPPLE_RANGE_EXCEEDED: 'error.blueprintRippleRangeExceeded',
   PROJECT_CORE_WRITE_FAILED: 'error.projectCoreWriteFailed',
+  STORY_SECRETS_INVALID: 'error.storySecretsInvalid',
   PROJECT_CLEAR_FAILED: 'error.projectClearFailed',
   PROJECT_CLEAR_RESTORE_FAILED: 'error.projectClearRestoreFailed',
   EMBEDDING_REQUEST_FAILED: 'error.embeddingRequestFailed',
