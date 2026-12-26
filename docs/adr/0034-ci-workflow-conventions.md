@@ -19,6 +19,7 @@
 7. 每日门禁刻意不上传产物、不做依赖缓存，使它与保留的、经发布资格的 Windows/macOS 包分开。
 8. `master-guards`：两个各自绿的 PR 合并后可能让守卫测试变红，PR 检查看不到，所以只在合并后报警，不拦 PR。
 9. `linux-tests`（2026-12-13，#1222）：Linux 的文件层只在 Linux 上执行，Windows 分片会跳过它的用例，所以另开一个 Ubuntu 作业，跑 `electron/security`、`electron/controllers` 和提示词规整的测试。这个作业读测试报告，Linux 专项用例有一条没通过或被跳过就失败。它并进 `Desktop PR CI (Windows)` 一起拦 PR；分支保护按名字认这项检查，所以名字不改。Linux 不跑全量测试，也不打包。
+10. 并行分拆与 8 路单元分片（2026-12-26，#1477）：为消除单机串行堆叠导致的 30 分钟等待，同时保持每次全新安装、不加缓存、不上传产物、不跳过任何测试，`pr-ci.yml` 将代码门禁拆为并行启动的四组作业：`desktop-checks`（独立 Windows 作业，依次跑前端与主进程两套 `tsc`、`lint`、`check-comments`、`check:i18n` 与含 Windows C# 安全层编译的 `build`）、`desktop-tests`（默认 8 路 Windows Vitest 原生分片，保留 `workflow_dispatch` 的 `1` 台同提交耗时基线与 `4` 台选项）、`desktop-browser-tests`（默认 3 路 Windows Chromium 浏览器原生分片，`machines == '1'` 时切回单机）及既有 `linux-tests`。单元与浏览器各分片均校验报告非空（`files >= 1` 且 `tests >= 1`），`Desktop PR CI (Windows)` 汇总作业在非纯文档 PR 上强制要求 `changes`、`desktop-tests`、`desktop-checks`、`desktop-browser-tests` 与 `linux-tests` 全部为 `success`。
 
 ### 二、macOS 每日测试
 
