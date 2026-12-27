@@ -397,12 +397,20 @@ function productionDependencies(
     },
     refresh: async run => {
       callbacks.log(textForLocale(run.locale, '正在刷新项目数据...', 'Refreshing project data...'))
-      const [{ useCharacterStore }, { useDraftStore }] = await Promise.all([
+      const [{ useCharacterStore }, { useDraftStore }, { globalEventBus }] = await Promise.all([
         import('../../stores/character-store'),
         import('../../stores/draft-store'),
+        import('../../shared/event-bus'),
       ])
       await useCharacterStore.getState().load(projectPath, session)
       await useDraftStore.getState().loadAllDrafts(projectPath, session)
+      if (!run.styleOnly && !run.skipKnowledge) {
+        globalEventBus.emit('REFRESH_RESOURCE', {
+          resources: ['fileTree'],
+          projectPath,
+          projectSession: session,
+        })
+      }
     },
     completeBatch: async (runId, stage, checkpoint, execution) => {
       const result = required(
