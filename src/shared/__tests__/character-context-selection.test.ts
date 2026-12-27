@@ -303,4 +303,42 @@ describe('selectActiveCast (E01 出场带入策略与按名/别名自动带入)'
       historicalAliases,
     }).map(item => item.characterId)).toEqual(['c-alice'])
   })
+
+  it('多个泛称组按同一消歧前快照计分，不因名册顺序把平手变成误选', () => {
+    const linZhou: SelectableCharacter = { characterId: 'c-lin', name: '林舟', contextInclusion: 'on_mention' }
+    const charA: SelectableCharacter = {
+      characterId: 'c-a',
+      name: '钱掌柜',
+      aliases: ['掌柜', '老板'],
+      contextInclusion: 'on_mention',
+      relationships: [{ targetCharacterId: 'c-lin', target: '林舟' }],
+    }
+    const charB: SelectableCharacter = {
+      characterId: 'c-b',
+      name: '赵掌柜',
+      aliases: ['掌柜'],
+      contextInclusion: 'on_mention',
+    }
+    const charC: SelectableCharacter = {
+      characterId: 'c-c',
+      name: '孙老板',
+      aliases: ['老板'],
+      contextInclusion: 'on_mention',
+      relationships: [{ targetCharacterId: 'c-lin', target: '林舟' }],
+    }
+
+    const forward = selectActiveCast({
+      entries: [linZhou, charA, charB, charC],
+      explicitNames: ['林舟'],
+      mentionTexts: ['掌柜和老板正在等林舟。'],
+    })
+    const reversed = selectActiveCast({
+      entries: [linZhou, charC, charB, charA],
+      explicitNames: ['林舟'],
+      mentionTexts: ['掌柜和老板正在等林舟。'],
+    })
+
+    expect(forward.map(item => item.characterId)).toEqual(['c-lin', 'c-a'])
+    expect(reversed.map(item => item.characterId)).toEqual(['c-lin', 'c-a'])
+  })
 })

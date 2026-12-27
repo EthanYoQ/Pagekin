@@ -875,7 +875,20 @@ export function selectKeyItemsForPrompt(
   if (!normalized || maxChars <= 0) return ''
   if (codePointLength(normalized) <= maxChars) return normalized
 
-  const entries = parseInventoryList(normalized)
+  const entries: InventoryItem[] = []
+  for (const parsed of parseInventoryList(rawKeyItems)) {
+    const item = parsed.item.replace(/\s+/gu, ' ').trim()
+    if (!item) continue
+    const detail = parsed.detail?.replace(/\s+/gu, ' ').trim() || undefined
+    const key = normalizeItemKey(item)
+    entries.push({
+      item,
+      ...(detail ? { detail } : {}),
+      key,
+      rawKey: detail ? normalizeParenRawKey(`${item} (${detail})`) : key,
+      quoted: parsed.quoted,
+    })
+  }
   if (entries.length <= 1) {
     return sliceCodePoints(normalized, maxChars)
   }

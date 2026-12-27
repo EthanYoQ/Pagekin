@@ -586,4 +586,19 @@ describe('character-key-items-merge', () => {
       { item: '银票', chapter: 2, op: 'consume' },
     ])
   })
+
+  it('selectKeyItemsForPrompt 在预算截断前保留换行分隔并召回被提及或置顶的末尾物品', () => {
+    const rawNewlineInventory = [
+      ...Array.from({ length: 60 }, (_, index) => `OldItem${index + 1}`),
+      'Brass Key',
+    ].join('\n')
+
+    const selected = selectKeyItemsForPrompt(rawNewlineInventory, {
+      language: 'en-US',
+      maxChars: 120,
+      mentionTexts: ['She unlocked the cellar with the Brass Key.'],
+    })
+
+    expect(selected).toContain('Brass Key')
+  })
 })

@@ -337,6 +337,7 @@ export function selectActiveCast<T extends SelectableCharacter>(input: SelectAct
         }
       }
 
+      const preDisambiguationSelected = new Set(selected)
       const singleOwnerGenericCandidates: T[] = []
       for (const [termKey, group] of matchedAmbiguousGroups) {
         if (added >= maxAuto) break
@@ -344,7 +345,7 @@ export function selectActiveCast<T extends SelectableCharacter>(input: SelectAct
         if (allTermOwners.length >= 2) {
           if (allTermOwners.some(owner => anchorSet.has(owner))) continue
           const scored = group
-            .filter(owner => !selected.has(owner) && inclusionOf(owner) === 'on_mention')
+            .filter(owner => !preDisambiguationSelected.has(owner) && inclusionOf(owner) === 'on_mention')
             .map(owner => ({
               owner,
               prevHit: matchesUnambiguouslyInPreviousEnding(owner),
