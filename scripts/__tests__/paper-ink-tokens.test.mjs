@@ -174,10 +174,27 @@ function markdownTableColumnProblems(file, content) {
   return problems
 }
 
+function visibleText(node) {
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(visibleText).join('')
+  if (node && typeof node === 'object' && 'props' in node) return visibleText(node.props?.children)
+  return ''
+}
+
 function hasClickableMarkdownLink(markdown, targetPath) {
-  const html = renderToStaticMarkup(createElement(Markdown, { remarkPlugins: [remarkGfm] }, markdown))
-  const escaped = targetPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return new RegExp(`<a href="${escaped}(?:#[^"]*)?">`).test(html)
+  let found = false
+  renderToStaticMarkup(createElement(Markdown, {
+    remarkPlugins: [remarkGfm],
+    components: {
+      a: ({ href, children }) => {
+        if (typeof href === 'string' && href.split('#')[0] === targetPath && visibleText(children).trim().length > 0) {
+          found = true
+        }
+        return createElement('a', { href }, children)
+      },
+    },
+  }, markdown))
+  return found
 }
 
 test('pagekin-ui-design 设计技能全部 6 个文件已被 Git 跟踪、链接可达且表格列完整（K0）', () => {
@@ -193,9 +210,12 @@ test('pagekin-ui-design 设计技能全部 6 个文件已被 Git 跟踪、链接
   const designDoc = read('DESIGN.md')
   assert.equal(hasClickableMarkdownLink(designDoc, target), true)
   assert.equal(hasClickableMarkdownLink(`[skill](${target}#intro)`, target), true)
+  assert.equal(hasClickableMarkdownLink(`[skill](${target} "Guide")`, target), true)
   assert.equal(hasClickableMarkdownLink(`[\`skill\`](${target})`, target), true)
   for (const nonLink of [
     target,
+    `[](${target})`,
+    `[ ](${target})`,
     `![skill](${target})`,
     `\`[skill](${target})\``,
     `\`\`\`md\n[skill](${target})\n\`\`\``,
