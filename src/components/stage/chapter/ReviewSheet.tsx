@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { CircleCheck, CircleHelp, Info, LocateFixed, Plus, RotateCcw, TriangleAlert } from 'lucide-react'
 import type { useReviewChecklist, EditableReviewItem } from '../../editor/review-checklist'
 import { includedCount, itemFinding, normalizeSeverity, severityCopy, shownFindingStatus } from '../../editor/review-checklist'
@@ -57,9 +57,9 @@ function IssueQuote({ quote, fromElsewhere, onLocate, label }: { quote: string; 
       {label && <span className="stage-ch-issue-quote-label">{label}</span>}
       {jump
         ? lines.map(line => (
-          <button key={line.start} type="button" className="pi-focusable stage-ch-issue-jump" title={text('跳到正文这一句', 'Go to this sentence', '本文のこの文へ移動')} onClick={() => jump(line)}>
+          <Button key={line.start} variant="text" size="sm" className="stage-ch-issue-jump" title={text('跳到正文这一句', 'Go to this sentence', '本文のこの文へ移動')} onClick={() => jump(line)}>
             <span>{line.text.trim()}</span><LocateFixed size={12} aria-hidden />
-          </button>
+          </Button>
         ))
         : quote}
     </q>
@@ -94,11 +94,12 @@ function IssueCard({ item, checklist, onLocateQuote, onEdit }: {
       {judged(item) ? <VerdictBadge verdict={item.verdict} /> : !checklist.followUp && <FindingStatus item={item} checklist={checklist} />}
     </span>
   )
+  const checked = !invalidated && item.decision === 'apply'
   return (
-    <div className="stage-ch-issue" data-on={!readOnly && item.decision === 'apply'} data-severity={item.severity} data-drift={invalidated ? 'invalidated' : undefined}>
+    <div className="stage-ch-issue" data-on={!readOnly && checked} data-severity={item.severity} data-drift={invalidated ? 'invalidated' : undefined}>
       {isPass || readOnly && !checklist.confirmed
         ? <div className="stage-ch-issue-pass">{body}</div>
-        : <Check checked={item.decision === 'apply'} disabled={readOnly} onChange={checked => onEdit({ decision: checked ? 'apply' : 'ignore' })} label={body} />}
+        : <Check checked={checked} disabled={readOnly || invalidated} onChange={next => onEdit({ decision: next ? 'apply' : 'ignore' })} label={body} />}
       {!showFields && item.quote && <IssueQuote quote={item.quote} fromElsewhere={Boolean(item.stableFactKey) || quotesPreviousChapter(item)} onLocate={onLocateQuote}
         label={item.verdict === 'fixed' ? text('改后', 'Now reads', '修正後') : undefined} />}
       {!showFields && item.verdict === 'unsure' && <p className="stage-ch-issue-meta stage-ch-issue-aside">{text('没找到能证明改好的句子，请自己看一眼。', 'No sentence shows this is fixed. Please check it yourself.', '直ったと示す文が見つかりません。ご自身で確認してください。')}</p>}
@@ -142,19 +143,25 @@ function IssueCard({ item, checklist, onLocateQuote, onEdit }: {
       )}
       {!readOnly && (
         <div className="stage-ch-issue-actions">
-          <span className="stage-ch-issue-hint">{item.verdict === 'unsure' ? null : copy.actionLabel}</span>
-          {markable && markOpen}
-          {item.origin === 'ai' && (
-            <Button variant="text" size="sm" onClick={() => setEditing(value => !value)}>{editing ? text('收起', 'Done', '折りたたむ') : text('编辑', 'Edit', '編集')}</Button>
-          )}
-          {canWaive && (
-            <Button variant="text" size="sm" onClick={() => onEdit({ decision: item.decision === 'waive' ? 'ignore' : 'waive' })}>
-              {item.decision === 'waive' ? text('重新选择', 'Choose again', '選び直す') : text('不修改此项', 'Do not revise this item', 'この項目は修正しない')}
-            </Button>
-          )}
-          {item.origin === 'author' && (
-            <Button variant="text" size="sm" onClick={() => checklist.removeItem(item.id)}>{text('移除', 'Remove', '削除')}</Button>
-          )}
+          <span className="stage-ch-issue-hint">
+            {invalidated
+              ? text('原文已改，修稿时跳过', 'Source edited; skipped during revision', '原文変更済みのため改稿時はスキップ')
+              : item.verdict === 'unsure' ? null : copy.actionLabel}
+          </span>
+          <span className="stage-ch-issue-btns">
+            {markable && markOpen}
+            {item.origin === 'ai' && (
+              <Button variant="text" size="sm" onClick={() => setEditing(value => !value)}>{editing ? text('收起', 'Done', '折りたたむ') : text('编辑', 'Edit', '編集')}</Button>
+            )}
+            {!invalidated && canWaive && (
+              <Button variant="text" size="sm" onClick={() => onEdit({ decision: item.decision === 'waive' ? 'ignore' : 'waive' })}>
+                {item.decision === 'waive' ? text('重新选择', 'Choose again', '選び直す') : text('不修改此项', 'Do not revise this item', 'この項目は修正しない')}
+              </Button>
+            )}
+            {item.origin === 'author' && (
+              <Button variant="text" size="sm" onClick={() => checklist.removeItem(item.id)}>{text('移除', 'Remove', '削除')}</Button>
+            )}
+          </span>
         </div>
       )}
     </div>
@@ -190,6 +197,68 @@ export default function ReviewSheet({ checklist, subtitle, reportText, onLocateQ
   const count = (severity: EditableReviewItem['severity']) => items.filter(item => item.severity === severity).length
   const tally = (verdict: EditableReviewItem['verdict']) => asked.filter(item => item.verdict === verdict).length
   const card = (item: EditableReviewItem) => <IssueCard key={item.id} item={item} checklist={checklist} onLocateQuote={onLocateQuote} onEdit={patch => checklist.updateItem(item.id, patch)} />
+  const topAdvisories: Array<{ key: string; node: ReactNode }> = []
+  if (followUpState && followUpState !== 'running') {
+    topAdvisories.push({
+      key: 'followup',
+      node: (
+        <Notice
+          tone={followUpState === 'unchanged' || followUpState === 'unavailable' ? 'info' : 'warn'}
+          title={followUpStateCopy(followUpState, text)}
+          actions={checklist.canRetryFollowUp && followUpState && followUpRetryable(followUpState) && (
+            <>
+              {followUpState === 'auth' && <Button variant="text" size="sm" onClick={() => navigate({ kind: 'settings', section: 'llm' })}>{text('去设置', 'Open Settings', '設定を開く')}</Button>}
+              <Button variant="secondary" size="sm" disabled={checklist.rechecking} onClick={() => (onRetryFollowUp ? onRetryFollowUp() : void checklist.retryFollowUp())}>
+                <RotateCcw size={13} aria-hidden />{text('重新复查', 'Retry follow-up review', 'もう一度再確認')}
+              </Button>
+            </>
+          )}
+        >{followUpState === 'failed' && failureReason}</Notice>
+      ),
+    })
+  }
+  if (drifted) {
+    topAdvisories.push({
+      key: 'drift',
+      node: (
+        <Notice
+          tone="warn"
+          title={text('正文在审稿后有改动', 'Draft edited after review', 'レビュー後に本文が変更されました')}
+          actions={onReviewAgain && (
+            <Button variant="secondary" size="sm" disabled={reviewBusy} onClick={onReviewAgain}>
+              <RotateCcw size={13} aria-hidden />{text('整章重审', 'Full review', '章全体をレビュー')}
+            </Button>
+          )}
+        >
+          {drift.invalidatedActionableCount > 0
+            ? text(
+                `${drift.survivingActionableCount} 条意见仍匹配原文，${drift.invalidatedActionableCount} 条原文已改将跳过。`,
+                `${drift.survivingActionableCount} ${pluralEn(drift.survivingActionableCount, 'note')} still ${pluralEn(drift.survivingActionableCount, 'matches', 'match')}; ${drift.invalidatedActionableCount} skipped as edited.`,
+                `${drift.survivingActionableCount}件は現在の本文に一致し、${drift.invalidatedActionableCount}件は変更済みのため除外されます。`,
+              )
+            : text(
+                `${drift.survivingActionableCount} 条意见仍匹配原文，将基于最新正文修稿。`,
+                `All ${drift.survivingActionableCount} ${pluralEn(drift.survivingActionableCount, 'note')} still ${pluralEn(drift.survivingActionableCount, 'matches', 'match')} the current draft.`,
+                `${drift.survivingActionableCount}件とも現在の本文に一致し、最新の本文で改稿します。`,
+              )}
+        </Notice>
+      ),
+    })
+  }
+  if (!followUp && checklist.goalReview) {
+    topAdvisories.push({
+      key: 'goal',
+      node: (
+        <p className="stage-ch-sheet-note">
+          {checklist.goalReview.coverage === 'complete'
+            ? text('本章目标已逐项检查；覆盖完整不代表全部完成。', 'Chapter goals checked individually; full coverage does not mean all goals are completed.', 'この章の目標を一つずつ確認しました。すべての目標を達成したかは各項目で確認してください。')
+            : checklist.goalReview.coverage === 'not_configured'
+              ? text('本章没设可核对的目标。', 'No chapter goals are set to verify.', 'この章には確認できる目標が設定されていません。')
+              : text('本章目标还没全部核对完，请你自己核对。', 'Chapter goal check is incomplete. Please verify yourself.', 'この章の目標確認は未完了です。ご自身で確認してください。')}
+        </p>
+      ),
+    })
+  }
 
   return (
     <Sheet
@@ -220,53 +289,16 @@ export default function ReviewSheet({ checklist, subtitle, reportText, onLocateQ
           `Of ${asked.length} selected last time: ${tally('fixed')} fixed, ${tally('open')} not fixed, ${tally('unsure')} unclear`,
           `前回選んだ${asked.length}件：直った${tally('fixed')}、直っていない${tally('open')}、判断できない${tally('unsure')}`)}</p>
         : checklist.summary && <p className="stage-ch-sheet-summary">{checklist.summary}</p>}
-      {!followUp && checklist.goalReview && (
-        <p className="stage-ch-sheet-note">
-          {checklist.goalReview.coverage === 'complete'
-            ? text('本章目标已逐项检查；覆盖完整不代表全部完成。', 'Chapter goals checked individually; full coverage does not mean all goals are completed.', 'この章の目標を一つずつ確認しました。すべての目標を達成したかは各項目で確認してください。')
-            : checklist.goalReview.coverage === 'not_configured'
-              ? text('本章未配置可检查的目标，未进行目标验收。', 'No chapter goals are configured; goal acceptance was not performed.', 'この章には確認できる目標が設定されていないため、達成状況は確認していません。')
-              : text('本章目标检查不完整，尚有待核实项。', 'Chapter goal review is incomplete and needs verification.', 'この章の目標のチェックは未完了で、確認が必要な項目が残っています。')}
-        </p>
-      )}
-      {drifted && (
-        <Notice
-          tone="warn"
-          title={text('正文在审稿后有改动', 'Draft edited after review', 'レビュー後に本文が変更されました')}
-          actions={onReviewAgain && (
-            <Button variant="secondary" size="sm" disabled={reviewBusy} onClick={onReviewAgain}>
-              <RotateCcw size={13} aria-hidden />{text('整章重审', 'Full review', '章全体をレビュー')}
-            </Button>
-          )}
-        >
-          {drift.invalidatedActionableCount > 0
-            ? text(
-                `${drift.survivingActionableCount} 条意见仍匹配原文，${drift.invalidatedActionableCount} 条原文已改将跳过。`,
-                `${drift.survivingActionableCount} ${pluralEn(drift.survivingActionableCount, 'note')} still ${pluralEn(drift.survivingActionableCount, 'matches', 'match')}; ${drift.invalidatedActionableCount} skipped as edited.`,
-                `${drift.survivingActionableCount}件は現在の本文に一致し、${drift.invalidatedActionableCount}件は変更済みのため除外されます。`,
-              )
-            : text(
-                `${drift.survivingActionableCount} 条意见仍匹配原文，将基于最新正文修稿。`,
-                `All ${drift.survivingActionableCount} ${pluralEn(drift.survivingActionableCount, 'note')} still ${pluralEn(drift.survivingActionableCount, 'matches', 'match')} the current draft.`,
-                `${drift.survivingActionableCount}件とも現在の本文に一致し、最新の本文で改稿します。`,
-              )}
-        </Notice>
+      {topAdvisories[0]?.node}
+      {topAdvisories.length > 1 && (
+        <details className="stage-ch-passed">
+          <summary>{text(`另有 ${topAdvisories.length - 1} 条说明`, `${topAdvisories.length - 1} more ${pluralEn(topAdvisories.length - 1, 'note')}`, `ほかに${topAdvisories.length - 1}件の説明`)}</summary>
+          <div className="stage-ch-extra-notes">
+            {topAdvisories.slice(1).map(entry => <div key={entry.key}>{entry.node}</div>)}
+          </div>
+        </details>
       )}
       {followUpState === 'running' && <p className="stage-ch-sheet-note" role="status">{followUpStateCopy(followUpState, text)}</p>}
-      {followUpState && followUpState !== 'running' && (
-        <Notice
-          tone={followUpState === 'unchanged' || followUpState === 'unavailable' ? 'info' : 'warn'}
-          title={followUpStateCopy(followUpState, text)}
-          actions={checklist.canRetryFollowUp && followUpState && followUpRetryable(followUpState) && (
-            <>
-              {followUpState === 'auth' && <Button variant="text" size="sm" onClick={() => navigate({ kind: 'settings', section: 'llm' })}>{text('去设置', 'Open Settings', '設定を開く')}</Button>}
-              <Button variant="secondary" size="sm" disabled={checklist.rechecking} onClick={() => (onRetryFollowUp ? onRetryFollowUp() : void checklist.retryFollowUp())}>
-                <RotateCcw size={13} aria-hidden />{text('重新复查', 'Retry follow-up review', 'もう一度再確認')}
-              </Button>
-            </>
-          )}
-        >{followUpState === 'failed' && failureReason}</Notice>
-      )}
       {checklist.recheckMessage && (
         <p role={checklist.recheckMessage.kind === 'error' ? 'alert' : 'status'} className="stage-ch-sheet-message" data-tone={checklist.recheckMessage.kind}>
           {checklist.recheckMessage.text}
@@ -328,7 +360,7 @@ export default function ReviewSheet({ checklist, subtitle, reportText, onLocateQ
         />
       </details>}
       {checklist.confirmed && !checklist.editingChecklist && (
-        <p className="stage-ch-sheet-note" role="status">{text('清单已确认，保存为新的不可变快照；原始 AI 审稿没有被修改。', 'The checklist is confirmed as a new immutable snapshot; the original AI review is unchanged.', '確定したリストを編集できない新しい記録として保存しました。AIレビューの原文はそのままです。')}</p>
+        <p className="stage-ch-sheet-note" role="status">{text('已按你的勾选保存清单，AI 原审稿没动。', 'Checklist saved as selected. The original AI review is unchanged.', '選択した内容でリストを保存しました。元のAIレビューは変わっていません。')}</p>
       )}
       {checklist.checklistError && <p role="alert" className="stage-ch-sheet-message" data-tone="error">{checklist.checklistError}</p>}
       {fromPreviousChapter.length > 0 && (

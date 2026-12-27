@@ -185,18 +185,24 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
       : text(`${labelZh} v${draft.meta.version} · ${units}`, `${labelEn} v${draft.meta.version} · ${units}`, `${labelJa} v${draft.meta.version} · ${units}`)
   const editable = !draft.isReadonly && !draft.isChapterBusy
   const proseEditable = editable && !switching
+  const isBlankDraft = charCount === 0
   const staleAnnotationWarning = useChapterEphemeralDraftStore(
     state => selectDraftEphemeralSlot(state, ephemeralTarget)?.staleAnnotationWarning ?? null,
+  )
+  const hasPersistedAnnotations = useChapterEphemeralDraftStore(
+    state => (selectDraftEphemeralSlot(state, ephemeralTarget)?.annotations?.length ?? 0) > 0,
   )
   const dismissStaleAnnotationWarning = useCallback(() => {
     if (ephemeralTarget) {
       useChapterEphemeralDraftStore.getState().clearStaleAnnotationWarning(ephemeralTarget)
     }
   }, [ephemeralTarget])
+  const annotationPanelShowing = proseEditable && sheetFree && !annotationRevision && hasPersistedAnnotations
   useStaleAnnotationToast({
     warning: staleAnnotationWarning,
     projectKey,
     chapterNumber,
+    suppressed: annotationPanelShowing,
     onDismiss: dismissStaleAnnotationWarning,
   })
   useEffect(() => {
@@ -214,7 +220,7 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
               chapterNumber={chapterNumber}
               role={blueprint?.role}
               title={title}
-              step={stage === 'archived' || stage === 'superseded' || stage === null ? null : STAGE_STEP[stage]}
+              step={stage === 'archived' || stage === 'superseded' || stage === null ? null : (stage === 'draft' && isBlankDraft ? 0 : STAGE_STEP[stage])}
               focus={focus}
               version={draft.meta
                 ? <VersionSwitcher tab={tab} current={draft.meta} label={versionLabel} title={title} disabled={annotationRevision !== null || switching} whileSwitching={whileSwitching} onSave={() => draft.save(draft.currentBodyRef.current, true)} />
@@ -266,11 +272,15 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
                 recoveryNonce={recovery?.nonce}
                 editable={proseEditable}
                 draftReadonly={draft.isReadonly}
+                placeholder={proseEditable ? text('从这里开始写', 'Start writing here', 'ここから書き始める') : undefined}
                 hideStatusBar
                 onCharCountChange={setCharCount}
                 onChange={draft.onBodyChange}
                 onSave={body => draft.save(body)}
                 annotationSlot={sheetFree ? sheetSlot : null}
+                staleAnnotationWarning={staleAnnotationWarning}
+                staleWarningProjectKey={projectKey}
+                onDismissStaleAnnotationWarning={dismissStaleAnnotationWarning}
                 onAnnotationAdded={first => {
                   const { sheet } = useStageStore.getState()
                   if (sheet) sheetBeforeDock.current = sheet

@@ -689,6 +689,56 @@ describe('提示栈', () => {
     expect(open).toHaveBeenCalledTimes(1)
     expect(liveToasts()).toHaveLength(0)
   })
+
+  it('侧页底栏可见时通知保持右下角锚点并向上避让至少 12px，关闭侧页后回到默认底距', async () => {
+    const sideFooter = document.createElement('div')
+    sideFooter.className = 'cm-annotations-foot'
+    sideFooter.style.cssText = 'position:fixed;right:10px;bottom:10px;width:380px;height:56px;'
+    document.body.append(sideFooter)
+    try {
+      await act(async () => toast.info('已保存本章草稿'))
+      await wait(100)
+      const stack = document.querySelector<HTMLElement>('.pi-toast-stack')!
+      const toastRect = liveToasts()[0].getBoundingClientRect()
+      const footerRect = sideFooter.getBoundingClientRect()
+      expect(Math.abs(window.innerWidth - toastRect.right - 20)).toBeLessThanOrEqual(2)
+      expect(toastRect.bottom).toBeLessThanOrEqual(footerRect.top - 11)
+      expect(host()!.style.getPropertyValue('--toast-safe-bottom')).toBe(`${Math.ceil(window.innerHeight - footerRect.top + 12)}px`)
+
+      await act(async () => sideFooter.remove())
+      await wait(100)
+      const liftedAfterClose = stack.getBoundingClientRect()
+      expect(host()!.style.getPropertyValue('--toast-safe-bottom')).toBe('0px')
+      expect(Math.abs(window.innerHeight - liftedAfterClose.bottom - 48)).toBeLessThanOrEqual(2)
+    } finally {
+      sideFooter.remove()
+    }
+  })
+
+  it('矮视口下底栏较高时仍保持顶栏 48px 与底栏 12px 避让，并在侧页打开缩小可用高度时自动重测 data-overflow', async () => {
+    await resizeViewport(1100, 420)
+    await userEvent.hover(document.body, { position: { x: 4, y: 4 } })
+    await act(async () => {
+      for (let i = 1; i <= 4; i++) toast.error(`队列提示 ${i}`, 0)
+    })
+    await wait(120)
+    const stack = document.querySelector<HTMLElement>('.pi-toast-stack')!
+    expect(stack.hasAttribute('data-overflow')).toBe(false)
+
+    const tallFooter = document.createElement('div')
+    tallFooter.className = 'cm-annotations-foot'
+    tallFooter.style.cssText = 'position:fixed;right:10px;bottom:10px;width:380px;height:180px;'
+    document.body.append(tallFooter)
+    try {
+      await vi.waitFor(() => expect(stack.hasAttribute('data-overflow')).toBe(true))
+      const stackRect = stack.getBoundingClientRect()
+      const footerRect = tallFooter.getBoundingClientRect()
+      expect(stackRect.top).toBeGreaterThanOrEqual(47)
+      expect(stackRect.bottom).toBeLessThanOrEqual(footerRect.top - 11)
+    } finally {
+      tallFooter.remove()
+    }
+  })
 })
 
 describe('Ctrl K 面板', () => {

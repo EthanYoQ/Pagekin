@@ -191,7 +191,7 @@
   position: static !important;
   height: auto !important;
   border: none !important;
-  border-bottom: 1px solid var(--rule-strong) !important;
+  border-bottom: 1px solid var(--rule) !important;
   border-top: none !important;
   background-color: var(--surface-2) !important;
   padding: 0 !important;
@@ -200,7 +200,7 @@
 }
 
 .cm-editor .cm-panels {
-  border-color: var(--rule-strong) !important;
+  border-color: var(--rule) !important;
 }
 
 .cm-search {
@@ -254,12 +254,8 @@
 }
 
 .cm-searchMatch {
-  background-color: rgba(var(--color-accent-rgb), 0.3) !important;
-  border-radius: 2px;
-}
-
-.dark .cm-searchMatch {
-  background-color: rgba(var(--color-accent-rgb), 0.4) !important;
+  background-color: var(--accent-soft) !important;
+  border-radius: var(--radius-sm);
 }
 
 .cm-searchMatch.cm-searchMatch-selected {

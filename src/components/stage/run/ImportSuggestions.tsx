@@ -45,6 +45,28 @@ const FIELD_NAMES: Record<ImportFillField, Pair> = {
 const CHOICE_NAMES = new Map<string, Pair>([...POV_OPTIONS, ...STRUCTURE_OPTIONS])
 const EMPTY_OUTCOME: ImportRunSuggestionsOutcome = { kind: 'fill-empty', suggestions: [] }
 
+const RAW_ARCHIVE_HEADER = /^(?:#{1,6}\s*)?【?(?:风格档案|仿写指南|Style profile|Imitation guide|スタイルプロフィール|模倣ガイド)】?\s*[:：]?\s*$/iu
+const RAW_ARCHIVE_KEY_PREFIX = /^(?:风格档案|仿写指南|节奏与结构|句式与场景|对话与情绪|叙述声线|幽默节拍|心动节拍|幽默与心动节拍|可选有效技法|谨慎采用|适用边界|Style profile|Imitation guide|Pacing (?:&|and) structure|Sentence (?:&|and) scene|Dialogue (?:&|and) emotion|Narrative voice|Optional techniques|Use with care|Applicable scope)\s*[:：]\s*/iu
+
+function cleanArchiveDisplayValue(raw: string): string {
+  const lines: string[] = []
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed) {
+      lines.push('')
+      continue
+    }
+    if (RAW_ARCHIVE_HEADER.test(trimmed)) continue
+    const cleaned = trimmed
+      .replace(/^(?:[-*•]+|\d+[.)、])\s+/u, '')
+      .replace(/\*\*(.*?)\*\*/gu, '$1')
+      .replace(RAW_ARCHIVE_KEY_PREFIX, '')
+      .trim()
+    if (cleaned) lines.push(cleaned)
+  }
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim() || raw
+}
+
 type AppliedWritingStyleState = {
   session: ProjectSessionContext
   draft: string
@@ -219,13 +241,13 @@ function ReferenceIsolatedSection({ archive, appliedStyleState, onStyleCommitted
     <section
       className="run-suggestions"
       data-testid="run-reference-isolated-archive"
-      aria-label={text('参考书拆解档案（已隔离，未写入本书设定）', 'Reference book archive (isolated, not written to this book)', '参考書の分析アーカイブ（隔離済み・作品設定には未反映）')}
+      aria-label={text('参考书拆解档案', 'Reference book archive', '参考書の分析アーカイブ')}
     >
       <p className="run-confirm-summary">
-        {text('参考书拆解档案（已隔离，未写入本书设定）', 'Reference book archive (isolated, not written to this book)', '参考書の分析アーカイブ（隔離済み・作品設定には未反映）')}
+        {text('参考书拆解档案', 'Reference book archive', '参考書の分析アーカイブ')}
       </p>
       <p className="run-note">
-        {text('下面内容仅保存在本次拆解档案中，也会长驻在「知识库 → 拆书参考」里。确认应用或复制后才会写入本书。', 'Everything below stays isolated in this archive and remains available under Knowledge base > Analyzed novels. Nothing is written until you confirm.', '以下の内容は今回の分析アーカイブに保存され、「ナレッジベース → 分析した小説」からいつでも再閲覧できます。確定した項目だけを書き込みます。')}
+        {text('未写入本书。需要哪项，点「复制到本书设定」。', 'Not written to this book. Click “Copy to this book” on any item you want.', 'この作品には未反映です。必要な項目で「この作品の設定にコピー」を押してください。')}
       </p>
       {(styleItem || otherFields.length > 0) && (
         <ul className="run-suggestion-list">
@@ -242,12 +264,16 @@ function ReferenceIsolatedSection({ archive, appliedStyleState, onStyleCommitted
           {otherFields.map(item => {
             const label = text(...FIELD_NAMES[item.field])
             const currentDisplay = String(item.current).trim() ? show(item.current) : emptyText
-            const inferredDisplay = show(item.inferred)
-            const matched = item.current === item.inferred
+            const cleanedInferred = typeof item.inferred === 'string' && !CHOICE_NAMES.has(item.inferred)
+              ? cleanArchiveDisplayValue(item.inferred)
+              : item.inferred
+            const inferredDisplay = show(cleanedInferred)
+            const matched = item.current === cleanedInferred || item.current === item.inferred
             return (
               <SuggestionCard
                 key={item.field}
                 name={label}
+                currentLabel={text('本书', 'This book', 'この作品')}
                 current={currentDisplay}
                 inferred={inferredDisplay}
                 inferredLabel={text('参考书', 'Reference', '参考書')}
@@ -256,7 +282,7 @@ function ReferenceIsolatedSection({ archive, appliedStyleState, onStyleCommitted
                   : text('复制到本书设定', 'Copy to this book', 'この作品の設定にコピー')}
                 actionAria={text(`把「${label}」复制到本书设定`, `Copy ${label} to this book`, `「${label}」をこの作品の設定にコピー`)}
                 busy={busy || matched}
-                onAdopt={() => onCopy(item)}
+                onAdopt={() => onCopy({ ...item, inferred: cleanedInferred })}
               />
             )
           })}
@@ -311,7 +337,7 @@ function WritingStyleIsolatedCard({ item, appliedState, onStyleCommitted, leakSo
 }) {
   const text = useLocaleStore(s => s.text)
   const currentStyle = String(item.current)
-  const initialDraft = String(item.inferred)
+  const initialDraft = cleanArchiveDisplayValue(String(item.inferred))
   const [draft, setDraft] = useState(initialDraft)
   const [applyMode, setApplyMode] = useState<WritingStyleApplyMode>('replace')
   const prevInitialRef = useRef(initialDraft)
@@ -360,7 +386,7 @@ function WritingStyleIsolatedCard({ item, appliedState, onStyleCommitted, leakSo
         </Button>
       </div>
       <dl className="run-suggestion-values" data-expanded>
-        <dt>{text('现在', 'Now', '現在')}</dt>
+        <dt>{text('本书', 'This book', 'この作品')}</dt>
         <dd>{currentStyle.trim() || emptyText}</dd>
       </dl>
       <div style={{ marginTop: 8 }}>
@@ -379,8 +405,9 @@ function WritingStyleIsolatedCard({ item, appliedState, onStyleCommitted, leakSo
   )
 }
 
-function SuggestionCard({ name, current, inferred, inferredLabel, actionLabel, actionAria, busy, onAdopt }: {
+function SuggestionCard({ name, currentLabel, current, inferred, inferredLabel, actionLabel, actionAria, busy, onAdopt }: {
   name: string
+  currentLabel?: string
   current: string
   inferred: string
   inferredLabel: string
@@ -414,7 +441,7 @@ function SuggestionCard({ name, current, inferred, inferredLabel, actionLabel, a
         </Button>
       </div>
       <dl ref={values} id={valuesId} className="run-suggestion-values" data-expanded={expanded || undefined}>
-        <dt>{text('现在', 'Now', '現在')}</dt>
+        <dt>{currentLabel ?? text('现在', 'Now', '現在')}</dt>
         <dd>{current}</dd>
         <dt>{inferredLabel}</dt>
         <dd>{inferred}</dd>

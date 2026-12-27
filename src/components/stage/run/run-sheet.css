@@ -417,6 +417,65 @@ button.run-step-row:hover {
   font: inherit;
 }
 
+.run-output-summary {
+  margin: 0;
+  font-size: var(--fs-13);
+  line-height: 1.65;
+  color: var(--ink-2);
+}
+
+.run-raw-output > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-12);
+  color: var(--ink-2);
+  cursor: pointer;
+  list-style: none;
+}
+
+.run-raw-output > summary::-webkit-details-marker {
+  display: none;
+}
+
+.run-raw-output > summary svg {
+  color: var(--ink-3);
+  transition: transform var(--dur-fast) var(--ease);
+}
+
+.run-raw-output[open] > summary svg {
+  transform: rotate(90deg);
+}
+
+.run-raw-pre {
+  max-height: 180px;
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border-radius: var(--radius-control);
+  background: var(--paper);
+  font: var(--fs-12)/1.6 var(--font-mono);
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.run-progress {
+  width: 100%;
+  height: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--track);
+  overflow: hidden;
+}
+
+.run-progress > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+
 .run-thinking > summary {
   cursor: pointer;
   font-size: var(--fs-12);

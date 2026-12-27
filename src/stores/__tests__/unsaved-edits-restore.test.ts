@@ -216,7 +216,7 @@ describe('把留存放回编辑器', () => {
     })
     expect(useEditorStore.getState().tabs).toEqual([
       expect.objectContaining({
-        name: '第 3 章 · 批注 · 未保存副本',
+        name: '第 3 章 · 失效批注（只读）',
         unsavedCopy: true,
         unsavedCopyMeta: { kind: 'annotations', chapterNumber: 3 },
         dirty: true,
@@ -239,7 +239,7 @@ describe('把留存放回编辑器', () => {
     expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target, doc)).toEqual([])
     expect(useEditorStore.getState().tabs).toEqual([
       expect.objectContaining({
-        name: '第 3 章 · 批注 · 未保存副本',
+        name: '第 3 章 · 失效批注（只读）',
         unsavedCopy: true,
         dirty: true,
         content: expect.stringContaining('放慢节奏'),

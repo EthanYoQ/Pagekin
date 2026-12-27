@@ -75,17 +75,19 @@ afterEach(async () => {
 })
 
 it.each([
-  ['zh-CN', '重建检索已完成 1,200 / 18,000 段约还要 12 分钟', '正在重建检索，可以照常写已完成 1,200 / 18,000 段，约还要 12 分钟停止', '等限额恢复后接着做'],
-  ['en-US', 'Rebuilding search1,200 / 18,000 doneabout 12 min left', 'Rebuilding search. You can keep writing1,200 / 18,000 done, about 12 min leftStop', 'waiting on the rate limit'],
-  ['ja-JP', '検索を再構築中18,000件中1,200件完了残り約12分', '検索を再構築しています。執筆は続けられます18,000件中1,200件完了、残り約12分停止', '利用上限の解除待ち'],
-] as const)('胶囊、运行侧页和检索索引栏都显示进度，两处都能停（%s）', async (locale, capsule, card, waiting) => {
+  ['zh-CN', '重建检索已完成 1,200 / 18,000 段约还要 12 分钟', '重建知识库检索已完成 1,200 / 18,000 段，约还要 12 分钟 · 可以照常写停止', '正在重建检索，可以照常写已完成 1,200 / 18,000 段，约还要 12 分钟停止', '等限额恢复后接着做'],
+  ['en-US', 'Rebuilding search1,200 / 18,000 doneabout 12 min left', 'Rebuild knowledge base search1,200 / 18,000 done, about 12 min left · you can keep writingStop', 'Rebuilding search. You can keep writing1,200 / 18,000 done, about 12 min leftStop', 'waiting on the rate limit'],
+  ['ja-JP', '検索を再構築中18,000件中1,200件完了残り約12分', 'ナレッジベースの検索を再構築18,000件中1,200件完了、残り約12分・執筆は続けられます停止', '検索を再構築しています。執筆は続けられます18,000件中1,200件完了、残り約12分停止', '利用上限の解除待ち'],
+] as const)('胶囊、运行侧页和检索索引栏都显示进度，两处都能停（%s）', async (locale, capsule, runCard, sectionCard, waiting) => {
   say(locale)
   await act(async () => root.render(<><RunCapsule /><RunSheet sheet={{ kind: 'run', tab: 'active' }} /><KnowledgeIndexSection /></>))
   await reported(running)
 
   expect(host.querySelector('.stage-capsule')?.textContent).toBe(capsule)
-  expect(host.querySelector('.run-card')?.textContent).toBe(card)
-  expect(section().textContent).toBe(card)
+  expect(host.querySelector('.run-card')?.textContent).toBe(runCard)
+  expect(host.querySelector('.run-card [role="status"]')).not.toBeNull()
+  expect(host.querySelector('.run-card [role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('1200')
+  expect(section().textContent).toBe(sectionCard)
   for (const place of ['.run-card button', '.stage-set-rows button']) await act(async () => host.querySelector<HTMLButtonElement>(place)!.click())
   expect(stopped).toEqual([session.projectPath, session.projectPath])
 

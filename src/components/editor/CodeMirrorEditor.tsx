@@ -1,12 +1,16 @@
 import { ignoreFailure } from '../../shared/ignore-failure'
-import { useState, useRef, useEffect, useEffectEvent, useCallback, useImperativeHandle, useMemo, useLayoutEffect, type Ref } from 'react'
+import { useState, useRef, useEffect, useEffectEvent, useCallback, useId, useImperativeHandle, useMemo, useLayoutEffect, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import CodeMirror, { ReactCodeMirrorRef, EditorView, ViewUpdate } from '@uiw/react-codemirror'
 import { openSearchPanel, closeSearchPanel, searchPanelOpen } from '@codemirror/search'
 import { Sparkles, Bold, Check, MessageSquareText } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Button } from '../ui/Button'
+import { toast } from '../ui/Toast'
 import type { QuoteLine } from './quote-lines'
+import type { StaleAnnotationWarning } from '../../shared/unsaved-edits'
+import { forgetMergeChoices } from './merge-segments'
+import MergeView from '../stage/chapter/MergeView'
 import { useThemeStore } from '../../stores/theme-store'
 import type { MainGenerationRunHandle } from '../../services/generation/generation-runtime'
 import { createEditorInlineGeneration } from '../../services/editor-inline-generation'
@@ -89,6 +93,11 @@ export type CodeMirrorEditorProps = {
   onAnnotationRevisionChange?: (revision: AnnotationRevision | null) => void
   chapterAnnotations?: boolean
   annotationPersistenceTarget?: ChapterDraftEphemeralTarget | null
+  staleAnnotationWarning?: StaleAnnotationWarning | null
+  staleWarningProjectKey?: string
+  onDismissStaleAnnotationWarning?: () => void
+  batchMergePreview?: boolean
+  batchMergeVersionLabel?: string
 }
 
 export type { AnnotationRevision, AnnotationRevisionPhase, AnnotationRevisionStatus }
@@ -122,8 +131,14 @@ export default function CodeMirrorEditor({
   onAnnotationRevisionChange,
   chapterAnnotations = false,
   annotationPersistenceTarget = null,
+  staleAnnotationWarning = null,
+  staleWarningProjectKey,
+  onDismissStaleAnnotationWarning,
+  batchMergePreview = false,
+  batchMergeVersionLabel,
 }: CodeMirrorEditorProps) {
   const persistenceTarget = annotationPersistenceTarget ?? null
+  const editorInstanceId = useId()
   const inkThemeName = useThemeStore(s => s.resolvedTheme)
   const uiText = useLocaleStore(s => s.text)
   const findLocale = useLocaleStore(activeInterfaceLocale)
@@ -209,6 +224,27 @@ export default function CodeMirrorEditor({
     })
   }, [scheduleCharCount, setNoteDraft, syncAnnotationsOnExternalContent])
 
+  const [aiResult, setAiResult] = useState<string | null>(null)
+  const [aiError, setAiError] = useState<string | null>(null)
+  const [batchMergeOrigin, setBatchMergeOrigin] = useState<{ documentText: string; choicesKey: string } | null>(null)
+  const batchMergeOriginRef = useRef<{ documentText: string; choicesKey: string } | null>(null)
+  const [batchOriginDrifted, setBatchOriginDrifted] = useState(false)
+  const [batchMergeDeferred, setBatchMergeDeferred] = useState(false)
+  const updateBatchMergeOrigin = useCallback((next: { documentText: string; choicesKey: string } | null) => {
+    const previous = batchMergeOriginRef.current
+    if (previous && previous.choicesKey !== next?.choicesKey) {
+      forgetMergeChoices(previous.choicesKey)
+    }
+    batchMergeOriginRef.current = next
+    setBatchMergeOrigin(next)
+    if (!next) {
+      setBatchOriginDrifted(false)
+      return
+    }
+    const liveText = editorRef.current?.view?.state.doc.toString() ?? lastEmittedContentRef.current
+    setBatchOriginDrifted(liveText !== next.documentText)
+  }, [])
+
   useEffect(() => {
     if (!hasEmittedInitialCount.current) {
       scheduleCharCount(normalizedContent)
@@ -225,12 +261,16 @@ export default function CodeMirrorEditor({
       syncAnnotationsOnExternalContent(normalizedContent)
       setNoteDraft(null)
       setEditorContent(normalizedContent)
+      if (batchMergeOriginRef.current) {
+        setBatchOriginDrifted(normalizedContent !== batchMergeOriginRef.current.documentText)
+      }
       scheduleCharCount(normalizedContent)
     }
   }, [normalizedContent, scheduleCharCount, setNoteDraft, syncAnnotationsOnExternalContent])
 
-  const [aiResult, setAiResult] = useState<string | null>(null)
-  const [aiError, setAiError] = useState<string | null>(null)
+  const batchChoicesKey = (sequence: number, length: number, targetPath = filePath) => (
+    `batch:${editorInstanceId}:${targetPath ?? ''}:${sequence}:${length}`
+  )
   const [copyFailedFor, setCopyFailedFor] = useState<string | null>(null)
   const [activeAIAction, setActiveAIAction] = useState<EditorInlineRequest['action'] | null>(null)
   const [activeNote, setActiveNote] = useState<string | null>(null)
@@ -293,6 +333,13 @@ export default function CodeMirrorEditor({
       if (!receipt || receipt.outcome.status !== 'completed' || receipt.outcome.finishReason !== 'stop') throw new Error('EDITOR_INLINE_INCOMPLETE')
       const proof = (receipt.run.candidates ?? receipt.run.artifacts).find(candidate => candidate.text === receipt.outcome.content && candidate.status === 'completed' && candidate.compositionEligible === true)
       aiCandidateRef.current = proof ? { artifactId: proof.artifactId, textHash: proof.textHash } : null
+      if (aiTargetRef.current?.action === 'batch-instruct' && receipt.outcome.content) {
+        updateBatchMergeOrigin({
+          documentText: aiTargetRef.current.documentText,
+          choicesKey: batchChoicesKey(sequence, receipt.outcome.content.length),
+        })
+        setBatchMergeDeferred(false)
+      }
       setAiResult(receipt.outcome.content); setAiError(receipt.sourceStatus === 'current' ? null : uiText('来源已变化，结果仅可复制', 'Sources changed; the result can only be copied.', '参照元が変わったため、結果はコピーのみ可能です。'))
     } catch (cause) {
       if (sequence === aiRequestSequenceRef.current) {
@@ -321,6 +368,10 @@ export default function CodeMirrorEditor({
       const candidates = recovery.view.candidates ?? recovery.view.artifacts
       const latest = candidates.at(-1)
       aiCandidateRef.current = latest ? { artifactId: latest.artifactId, textHash: latest.textHash } : null
+      updateBatchMergeOrigin(target.action === 'batch-instruct' && latest?.text
+        ? { documentText: target.documentText, choicesKey: batchChoicesKey(sequence, latest.text.length) }
+        : null)
+      setBatchMergeDeferred(false)
       setAiResult(latest?.text ?? '')
       const applicable = latest?.status === 'completed' && latest.compositionEligible === true && recovery.view.status !== 'cancelled' && recovery.sourceStatus === 'current'
       const resumable = editorCanContinue(recovery)
@@ -358,19 +409,42 @@ export default function CodeMirrorEditor({
   }, [recoveryKey])
 
   const settingsOpen = useLayoutStore(s => s.settingsOpen)
-  const previewShown = bubbleInSight && !!aiResult && !settingsOpen
+  const hasBatchMerge = Boolean(batchMergePreview && activeAIAction === 'batch-instruct' && aiResult && batchMergeOrigin)
+  const showBatchMerge = hasBatchMerge && !batchMergeDeferred
+  const batchMergeStaleError = aiError ?? (hasBatchMerge && batchOriginDrifted
+    ? uiText('正文或原目标已变化，结果未应用；你仍可复制预览内容', 'The document or original target changed. The result was not applied; you can still copy the preview.', '本文または対象箇所が変わったため、結果は適用されていません。プレビューの内容はコピーできます。')
+    : null)
+  const previewShown = (showBatchMerge || (bubbleInSight && !batchMergeDeferred)) && !!aiResult && !settingsOpen
   useEffect(() => { if (previewShown) inlineRef.current?.delivered() }, [previewShown, aiResult])
   useEffect(() => { if (!settingsOpen) inlineReview?.client.delivered() }, [settingsOpen, inlineReview])
   const revealPreview = useCallback(() => {
+    if (hasBatchMerge && batchMergeDeferred && batchMergeOrigin) {
+      const liveText = editorRef.current?.view?.state.doc.toString() ?? lastEmittedContentRef.current
+      setBatchOriginDrifted(liveText !== batchMergeOrigin.documentText)
+      setBatchMergeDeferred(false)
+      return
+    }
     const target = aiTargetRef.current
     if (!target) return
     revealAnchor({ from: target.from, to: target.to }, target.annotations)
-  }, [revealAnchor])
-  const hasInlineReview = Boolean(inlineReview)
+  }, [batchMergeDeferred, batchMergeOrigin, hasBatchMerge, revealAnchor])
+  const handleRejectAI = useCallback(() => {
+    if (aiResult && aiError === null) markUsed('inlineAiDismissed')
+    const client = inlineRef.current
+    if (client) void ignoreFailure('inline generation cancellation failed', () => client.cancel())
+    aiRequestSequenceRef.current += 1
+    aiTargetRef.current = null
+    setAiResult(null)
+    setAiError(null)
+    updateBatchMergeOrigin(null)
+    setBatchMergeDeferred(false)
+    closeBubble()
+  }, [aiError, aiResult, closeBubble, updateBatchMergeOrigin])
+  const hasInlineReview = Boolean(inlineReview) || showBatchMerge
   const hasAiResult = aiResult !== null
   const isAiResultEmpty = aiResult === ''
-  const hasAiError = aiError !== null
-  const previewHidden = !bubbleInSight || bubblePinned
+  const hasAiError = (hasBatchMerge ? batchMergeStaleError : aiError) !== null
+  const previewHidden = batchMergeDeferred || !bubbleInSight || bubblePinned
   const annotationRevision = useMemo(
     () => resolveAnnotationRevision({
       hasInlineReview,
@@ -388,14 +462,19 @@ export default function CodeMirrorEditor({
       phase: annotationRevision.phase,
       status: annotationRevision.status,
       ...(annotationRevision.canReveal ? { reveal: revealPreview } : {}),
+      ...(batchMergeDeferred && hasBatchMerge ? { discard: handleRejectAI } : {}),
     })
     return () => onAnnotationRevisionChange?.(null)
-  }, [onAnnotationRevisionChange, annotationRevision, revealPreview])
+  }, [onAnnotationRevisionChange, annotationRevision, revealPreview, batchMergeDeferred, hasBatchMerge, handleRejectAI])
 
   useEffect(() => () => {
     inlineRef.current?.detach()
     aiRequestSequenceRef.current += 1
     aiTargetRef.current = null
+    if (batchMergeOriginRef.current) {
+      forgetMergeChoices(batchMergeOriginRef.current.choicesKey)
+      batchMergeOriginRef.current = null
+    }
   }, [])
 
   useEffect(() => {
@@ -410,6 +489,9 @@ export default function CodeMirrorEditor({
       const newText = v.state.doc.toString()
       const changedByAuthor = newText !== lastEmittedContentRef.current
       lastEmittedContentRef.current = newText
+      if (batchMergeOriginRef.current) {
+        setBatchOriginDrifted(newText !== batchMergeOriginRef.current.documentText)
+      }
       if (changedByAuthor) {
         syncAnnotationsOnDocUpdate(v, newText)
         onChange?.(newText)
@@ -486,7 +568,7 @@ export default function CodeMirrorEditor({
       aiCandidateRef.current = null
       setActiveAIAction(request.action)
       setActiveNote(resolveActiveNote(request, uiText))
-      setNoteDraft(null); setAiResult(''); setAiError(null); setMaterials(NO_MATERIALS)
+      setNoteDraft(null); setAiResult(''); setAiError(null); updateBatchMergeOrigin(null); setBatchMergeDeferred(false); setMaterials(NO_MATERIALS)
       const modelId = routeModelId('editor-inline')
       if (!modelId) {
         setAiError(failureText(currentInterfaceLocale(), { code: 'GENERATION_MODEL_REQUIRED' }))
@@ -528,6 +610,13 @@ export default function CodeMirrorEditor({
         setInlineReview({ before: input.documentText, after: receipt.outcome.content, annotations: request.annotations, sessionKey: JSON.stringify(session), filePath, client, candidate: { artifactId: proof.artifactId, textHash: proof.textHash } })
         setAiResult(null); closeBubble()
         return
+      }
+      if (request.action === 'batch-instruct' && receipt.outcome.content) {
+        updateBatchMergeOrigin({
+          documentText: input.documentText,
+          choicesKey: batchChoicesKey(requestSequence, receipt.outcome.content.length),
+        })
+        setBatchMergeDeferred(false)
       }
       setAiResult(receipt.outcome.content)
       if (receipt.sourceStatus !== 'current') setAiError(uiText('来源已变化，结果仅可复制', 'Sources changed; the result can only be copied.', '参照元が変わったため、結果はコピーのみ可能です。'))
@@ -602,7 +691,59 @@ export default function CodeMirrorEditor({
     }
     aiTargetRef.current = null
     setAiResult(null)
+    updateBatchMergeOrigin(null)
     closeBubble()
+  }
+
+  const handleCompleteBatchMerge = async (mergedText: string): Promise<boolean> => {
+    const target = aiTargetRef.current
+    const view = editorRef.current?.view
+    if (!target || !aiResult || !view) return false
+    if (!editable) {
+      setAiError(uiText(
+        '正文已变为只读，结果未应用；你仍可复制预览内容',
+        'The document is now read-only. The result was not applied; you can still copy the preview.',
+        '本文が読み取り専用になったため、結果は適用されていません。プレビューの内容はコピーできます。',
+      ))
+      return false
+    }
+    try {
+      const recovery = await inlineRef.current?.read()
+      if (target.requestSequence !== aiRequestSequenceRef.current) return false
+      const proof = (recovery?.view.candidates ?? recovery?.view.artifacts ?? []).find(candidate => candidate.artifactId === aiCandidateRef.current?.artifactId && candidate.textHash === aiCandidateRef.current?.textHash && candidate.text === aiResult && candidate.status === 'completed' && candidate.compositionEligible === true)
+      if (!proof || !recovery || recovery.sourceStatus !== 'current' || recovery.view.status === 'cancelled') throw new Error('EDITOR_INLINE_SOURCE_CHANGED')
+    } catch {
+      if (target.requestSequence !== aiRequestSequenceRef.current) return false
+      setAiError(uiText('来源已变化，结果仅可复制', 'Sources changed; the result can only be copied.', '参照元が変わったため、結果はコピーのみ可能です。'))
+      return false
+    }
+    const targetStillCurrent = (
+      editableRef.current
+      && target.filePath === filePathRef.current
+      && target.requestSequence === aiRequestSequenceRef.current
+      && target.filePath === filePath
+      && target.sessionKey === JSON.stringify(getActiveProjectSessionContext())
+      && view.state.doc.toString() === target.documentText
+    )
+    if (!targetStillCurrent) {
+      setAiError(uiText(
+        '正文或原目标已变化，结果未应用；你仍可复制预览内容',
+        'The document or original target changed. The result was not applied; you can still copy the preview.',
+        '本文または対象箇所が変わったため、結果は適用されていません。プレビューの内容はコピーできます。',
+      ))
+      return false
+    }
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: mergedText } })
+    markUsed('inlineAiAccepted')
+    if (target.annotations) removeAnnotations(target.annotations.map(annotation => annotation.id))
+    else clearAnnotations()
+    aiTargetRef.current = null
+    setAiResult(null)
+    setAiError(null)
+    updateBatchMergeOrigin(null)
+    setBatchMergeDeferred(false)
+    closeBubble()
+    return true
   }
 
   useImperativeHandle(ref, () => ({
@@ -635,17 +776,6 @@ export default function CodeMirrorEditor({
     void handleAIAction({ action: 'batch-instruct', annotations: current }, targetRange)
   }
 
-  const handleRejectAI = () => {
-    if (aiResult && aiError === null) markUsed('inlineAiDismissed')
-    const client = inlineRef.current
-    if (client) void ignoreFailure('inline generation cancellation failed', () => client.cancel())
-    aiRequestSequenceRef.current += 1
-    aiTargetRef.current = null
-    setAiResult(null)
-    setAiError(null)
-    closeBubble()
-  }
-
   const cmBasicSetup = useMemo(() => createEditorBasicSetup(mode), [mode])
 
   const aiGeneratingOrPreviewing = aiResult !== null && !(aiResult === '' && aiError !== null)
@@ -655,6 +785,10 @@ export default function CodeMirrorEditor({
       chapterAnnotations={chapterAnnotations}
       persisted={Boolean(persistenceTarget)}
       annotations={annotations}
+      staleWarning={staleAnnotationWarning}
+      projectKey={staleWarningProjectKey}
+      chapterNumber={chapterNumber}
+      onDismissStaleWarning={onDismissStaleAnnotationWarning}
       onClear={clearAnnotations}
       onLocate={locateAnnotation}
       onRemove={removeAnnotation}
@@ -799,7 +933,7 @@ export default function CodeMirrorEditor({
           void ignoreFailure('editor shortcut save failed', () => save)
         }
       }}>
-      <div hidden={Boolean(inlineReview)} className={fitContent ? 'relative' : 'flex-1 relative min-h-0 min-w-0 overflow-hidden'}>
+      <div hidden={Boolean(inlineReview) || showBatchMerge} className={fitContent ? 'relative' : 'flex-1 relative min-h-0 min-w-0 overflow-hidden'}>
         <div className={fitContent ? undefined : 'absolute inset-0'}>
           <CodeMirror
             ref={editorRef}
@@ -836,7 +970,34 @@ export default function CodeMirrorEditor({
           }
           setInlineReview(null)
         }} />}
-      {bubbleVisible && (editable || aiResult !== null) && (
+      {showBatchMerge && batchMergeOrigin && aiResult && (
+        <div className="paper-ink arch-merge-view" data-theme={inkThemeName}>
+          <MergeView
+            data={{
+              originalContent: batchMergeOrigin.documentText,
+              modifiedContent: aiResult,
+              revisionPath: filePath ?? '',
+              choicesKey: batchMergeOrigin.choicesKey,
+              targetSnapshot: { content: batchMergeOrigin.documentText, contentRevision: 0 },
+              staleReason: batchMergeStaleError,
+            }}
+            versionLabel={batchMergeVersionLabel ?? uiText('当前文档', 'Current document', '現在の文書')}
+            recheck={false}
+            staleTitle={uiText('批注修改结果仅可复制', 'Revision can only be copied', '修正結果はコピーのみ可能です')}
+            onCopyRevised={batchMergeStaleError ? () => {
+              void navigator.clipboard.writeText(aiResult)
+                .then(() => toast.success(uiText('已复制改写结果', 'Revised text copied', '改稿結果をコピーしました。')))
+                .catch(() => toast.error(uiText('复制失败', 'Copy failed', 'コピーに失敗しました。')))
+            } : undefined}
+            onComplete={handleCompleteBatchMerge}
+            onLater={() => {
+              setBatchMergeDeferred(true)
+              closeBubble()
+            }}
+          />
+        </div>
+      )}
+      {bubbleVisible && !showBatchMerge && !batchMergeDeferred && (editable || aiResult !== null) && (
         <div
           ref={bubbleRef}
           role="toolbar"

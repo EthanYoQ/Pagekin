@@ -143,11 +143,21 @@ export function chapterAnnotationCopyName(chapterNumber: number, text: Localized
   )
 }
 
+export function staleAnnotationCopyName(chapterNumber: number, text: LocalizedText): string {
+  return text(
+    `${chapterLabel(chapterNumber, text)} · 失效批注（只读）`,
+    `${chapterLabel(chapterNumber, text)} · Stale annotations (read-only)`,
+    `${chapterLabel(chapterNumber, text)}・失効した注釈（読み取り専用）`,
+  )
+}
+
 export function isChapterAnnotationCopyName(name: string, chapterNumber: number): boolean {
   return SUPPORTED_LOCALES.some(locale => {
     const localizedText: LocalizedText = (zh, en, ja, params) => selectCopy(locale, zh, en, ja, params)
     const base = chapterAnnotationCopyName(chapterNumber, localizedText)
-    return name === unsavedCopyName(base, localizedText) || name === base
+    return name === staleAnnotationCopyName(chapterNumber, localizedText)
+      || name === unsavedCopyName(base, localizedText)
+      || name === base
   })
 }
 

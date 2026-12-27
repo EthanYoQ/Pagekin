@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import type { LocalizedText } from '../../i18n/core'
 import { pluralEn } from '../../shared/plural-en'
 import { sameProjectPathKey } from '../../shared/project-session-context'
 import type { StaleAnnotationWarning } from '../../shared/unsaved-edits'
@@ -6,6 +7,8 @@ import { useEditorStore, type EditorTab } from '../../stores/editor-store'
 import { useLocaleStore } from '../../stores/locale-store'
 import { isChapterAnnotationCopyName } from '../../stores/unsaved-copy-text'
 import { pushToast } from '../ui/ToastStack'
+
+export const STALE_ANNOTATION_TOAST_MS = 8000
 
 function isProjectAnnotationCopy(tab: EditorTab, projectKey: string): boolean {
   return tab.unsavedCopy === true && Boolean(tab.projectKey && sameProjectPathKey(tab.projectKey, projectKey))
@@ -23,7 +26,7 @@ function matchesChapterAnnotationCopy(tab: EditorTab, chapterNumber: number): bo
   return matchesChapterAnnotationCopyMeta(tab, chapterNumber) || matchesLegacyChapterAnnotationCopy(tab, chapterNumber)
 }
 
-function findStaleAnnotationCopyTab(
+export function findStaleAnnotationCopyTab(
   tabs: readonly EditorTab[],
   projectKey: string | undefined,
   chapterNumber: number | undefined,
@@ -44,10 +47,43 @@ function findStaleAnnotationCopyTab(
   return undefined
 }
 
+export function openStaleAnnotationCopyTab(
+  copyTabId: string,
+  projectKey: string,
+  chapterNumber: number,
+  onOpened?: () => void,
+): boolean {
+  const target = useEditorStore.getState().tabs.find(tab => (
+    tab.id === copyTabId
+    && isProjectAnnotationCopy(tab, projectKey)
+    && matchesChapterAnnotationCopy(tab, chapterNumber)
+  ))
+  if (!target) return false
+  onOpened?.()
+  useEditorStore.getState().setActiveTab(target.id)
+  return true
+}
+
+export function staleAnnotationCopyText(count: number, uiText: LocalizedText): { title: string; detail: string } {
+  return {
+    title: uiText(
+      `有 ${count} 条批注因正文改动已失效`,
+      `${count} ${pluralEn(count, 'annotation')} became stale after edits`,
+      `本文変更により${count}件の注釈が失効しました`,
+    ),
+    detail: uiText(
+      '已放进「失效批注（只读）」标签页供查阅。',
+      'Saved in the “Stale annotations (read-only)” tab for reference.',
+      '参照用に「失効した注釈（読み取り専用）」タブへ退避しました。',
+    ),
+  }
+}
+
 export interface StaleAnnotationToastOptions {
   warning: StaleAnnotationWarning | null
   projectKey?: string
   chapterNumber?: number
+  suppressed?: boolean
   onDismiss?: () => void
 }
 
@@ -55,6 +91,7 @@ export function useStaleAnnotationToast({
   warning,
   projectKey,
   chapterNumber,
+  suppressed = false,
   onDismiss,
 }: StaleAnnotationToastOptions): void {
   const uiText = useLocaleStore(s => s.text)
@@ -64,54 +101,57 @@ export function useStaleAnnotationToast({
     ? `${count}\0${warning.snippets.join('\0')}`
     : ''
   const copyTabId = useEditorStore(state => (
-    count > 0 ? (findStaleAnnotationCopyTab(state.tabs, projectKey, chapterNumber)?.id ?? null) : null
+    !suppressed && count > 0 ? (findStaleAnnotationCopyTab(state.tabs, projectKey, chapterNumber)?.id ?? null) : null
   ))
   const onDismissRef = useRef(onDismiss)
+  const notifiedFingerprintRef = useRef('')
+  const activeToastFingerprintRef = useRef('')
 
   useEffect(() => {
     onDismissRef.current = onDismiss
   }, [onDismiss])
 
   useEffect(() => {
-    if (count <= 0) return
+    if (count <= 0) {
+      notifiedFingerprintRef.current = ''
+      activeToastFingerprintRef.current = ''
+      return
+    }
+    if (suppressed) {
+      activeToastFingerprintRef.current = ''
+      return
+    }
+    if (
+      notifiedFingerprintRef.current === warningFingerprint
+      && activeToastFingerprintRef.current !== warningFingerprint
+    ) {
+      return
+    }
+    notifiedFingerprintRef.current = warningFingerprint
+    activeToastFingerprintRef.current = warningFingerprint
     let cleanupDismissing = false
     let handledDismiss = false
     const notifyDismiss = () => {
       if (handledDismiss) return
       handledDismiss = true
+      activeToastFingerprintRef.current = ''
       onDismissRef.current?.()
     }
-    const title = uiText(
-      `有 ${count} 条批注因正文改动已失效`,
-      `${count} ${pluralEn(count, 'annotation')} became stale after edits`,
-      `本文変更により${count}件の注釈が失効しました`,
-    )
-    const detail = uiText(
-      '已另存为只读「未保存副本」标签页供查阅。',
-      'Saved in a read-only “Unsaved copy” tab for reference.',
-      '参照用に読み取り専用の「未保存のコピー」タブへ退避しました。',
-    )
+    const { title, detail } = staleAnnotationCopyText(count, uiText)
     const actions = copyTabId && projectKey && chapterNumber !== undefined
       ? [{
           label: uiText('查看副本', 'View copy', 'コピーを見る'),
           emphasis: 'secondary' as const,
           onClick: () => {
             if (cleanupDismissing) return
-            const target = useEditorStore.getState().tabs.find(tab => (
-              tab.id === copyTabId
-              && isProjectAnnotationCopy(tab, projectKey)
-              && matchesChapterAnnotationCopy(tab, chapterNumber)
-            ))
-            if (!target) return
-            notifyDismiss()
-            useEditorStore.getState().setActiveTab(target.id)
+            openStaleAnnotationCopyTab(copyTabId, projectKey, chapterNumber, notifyDismiss)
           },
         }]
       : undefined
     const dismiss = pushToast({
       tone: 'warn',
       message: `${title}\n\n${detail}`,
-      duration: 0,
+      duration: STALE_ANNOTATION_TOAST_MS,
       actions,
       onDismiss: () => {
         if (!cleanupDismissing) notifyDismiss()
@@ -121,5 +161,5 @@ export function useStaleAnnotationToast({
       cleanupDismissing = true
       dismiss()
     }
-  }, [chapterNumber, copyTabId, count, locale, projectKey, uiText, warningFingerprint])
+  }, [chapterNumber, copyTabId, count, locale, projectKey, suppressed, uiText, warningFingerprint])
 }

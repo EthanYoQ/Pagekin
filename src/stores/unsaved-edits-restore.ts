@@ -22,7 +22,7 @@ import {
 import { makeChapterDraftEphemeralTarget, useChapterEphemeralDraftStore } from './chapter-ephemeral-draft-store'
 import { useEditorStore, type EditorTab } from './editor-store'
 import { useLocaleStore } from './locale-store'
-import { chapterAnnotationCopyName, chapterAnnotationCopyText, ledgerCopyText, unsavedCopyName } from './unsaved-copy-text'
+import { chapterAnnotationCopyName, chapterAnnotationCopyText, ledgerCopyText, staleAnnotationCopyName, unsavedCopyName } from './unsaved-copy-text'
 import {
   claimUnsavedEdits,
   getRetainedChapterAnnotationsForReopen,
@@ -227,6 +227,7 @@ function putBack(pending: UnsavedEditsToRestore): RestoredEdits {
       name: chapterAnnotationCopyName(copy.chapterNumber, text),
       content: chapterAnnotationCopyText(copy, text),
     }, pending),
+    name: staleAnnotationCopyName(copy.chapterNumber, text),
     unsavedCopyMeta: { kind: 'annotations', chapterNumber: copy.chapterNumber },
   }))
   const tabs = [

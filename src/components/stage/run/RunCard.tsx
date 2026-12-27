@@ -250,6 +250,38 @@ function StepReplacedReplies({ replies = [], text }: { replies?: readonly string
   )
 }
 
+type StructuredJsonInfo =
+  | { kind: 'none' }
+  | { kind: 'blueprints'; count: number }
+  | { kind: 'generic' }
+
+function inspectRawJson(content: string): StructuredJsonInfo {
+  const trimmed = content.trim()
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+    return { kind: 'none' }
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as { blueprints?: unknown }
+    if (
+      parsed
+      && typeof parsed === 'object'
+      && !Array.isArray(parsed)
+      && Array.isArray(parsed.blueprints)
+    ) {
+      return { kind: 'blueprints', count: parsed.blueprints.length }
+    }
+    return { kind: 'generic' }
+  } catch {
+    return { kind: 'none' }
+  }
+}
+
+function isBlueprintStepFailure(step: WorkflowStep | undefined): boolean {
+  if (!step || step.status !== 'failed') return false
+  return step.name.key === 'import.blueprints'
+    || step.failure?.code === 'AUTHOR_BLUEPRINT_NOT_INFERRED'
+}
+
 function RunStep({ step, gap, runStatus, runLocale, live, reasoning, open, onToggle, text }: {
   step: WorkflowStep
   gap: boolean
@@ -265,9 +297,12 @@ function RunStep({ step, gap, runStatus, runLocale, live, reasoning, open, onTog
   const interfaceLocale = useLocaleStore(activeInterfaceLocale)
   const locale = errorLocaleForRun(runLocale, interfaceLocale)
   const thinking = reasoning || output.thinking
-  const failed = step.failureCode === PROMPT_BUDGET_FAILURE_CODE && step.promptBudgetReport
+  const rawFailed = step.failureCode === PROMPT_BUDGET_FAILURE_CODE && step.promptBudgetReport
     ? formatPromptBudgetFailure(step.promptBudgetReport, copyLocale(locale))
     : step.failure || step.status === 'failed' ? failureText(locale, step.failure) : undefined
+  const failed = isBlueprintStepFailure(step)
+    ? text('蓝图没生成出来', 'Blueprints were not generated', 'ブループリントを生成できませんでした')
+    : rawFailed
   const hideLiveStructured = live && step.generationActivity?.operation === 'refine-from-review'
   const visibleContent = hideLiveStructured ? '' : output.content
   const hasDetail = Boolean((hideLiveStructured ? false : output.raw) || thinking || failed)
@@ -297,7 +332,7 @@ function RunStep({ step, gap, runStatus, runLocale, live, reasoning, open, onTog
               <p className="run-thinking-text">{thinking}</p>
             </details>
           )}
-          {visibleContent && <StepOutput content={visibleContent} live={live} text={text} />}
+          {visibleContent && <StepOutput content={visibleContent} live={live} stepKey={step.name.key} stepStatus={step.status} text={text} />}
           {failed && <p className="run-step-error">{failed}</p>}
         </div>
       )}
@@ -328,13 +363,41 @@ function StepWait({ step, runStatus, text, more = [] }: { step: WorkflowStep; ru
   return <div className="run-step-wait">{lines.map(line => <p key={line.key} role={line.ticking ? undefined : 'status'}>{line.text}</p>)}</div>
 }
 
-function StepOutput({ content, live, text }: { content: string; live: boolean; text: LocalizedText }) {
+function StepOutput({ content, live, stepKey, stepStatus, text }: { content: string; live: boolean; stepKey: WorkflowStep['name']['key']; stepStatus: WorkflowStep['status']; text: LocalizedText }) {
   const ref = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
+  const jsonInfo = useMemo<StructuredJsonInfo>(() => (live ? { kind: 'none' } : inspectRawJson(content)), [content, live])
   useEffect(() => {
     const box = ref.current
     if (live && box && pinned.current) box.scrollTop = box.scrollHeight
   }, [content, live])
+  if (jsonInfo.kind !== 'none') {
+    const failedStep = stepStatus === 'failed'
+    let summary: string
+    if (jsonInfo.kind === 'blueprints') {
+      summary = jsonInfo.count > 0 && !failedStep
+        ? text(`已生成 ${jsonInfo.count} 章蓝图`, `Generated ${jsonInfo.count} chapter ${pluralEn(jsonInfo.count, 'blueprint')}`, `${jsonInfo.count}章分のブループリントを生成しました`)
+        : text('没有生成可用的蓝图', 'No usable blueprints were generated', '使えるブループリントを生成できませんでした')
+    } else if (failedStep) {
+      summary = stepKey === 'import.blueprints'
+        ? text('没有生成可用的蓝图', 'No usable blueprints were generated', '使えるブループリントを生成できませんでした')
+        : text('模型返回了无法直接使用的格式', 'The model returned an unusable format', 'そのまま使えない形式で返されました')
+    } else {
+      summary = text('已返回结构化结果', 'Structured result returned', '構造化された結果を返しました')
+    }
+    return (
+      <div className="run-output-frame">
+        <p className="run-output-summary">{summary}</p>
+        <details className="run-raw-output">
+          <summary className="pi-focusable">
+            <ChevronRight size={13} aria-hidden />
+            <span>{text('原始输出', 'Raw output', '元の出力')}</span>
+          </summary>
+          <pre className="run-raw-pre">{content}</pre>
+        </details>
+      </div>
+    )
+  }
   return (
     <div className="run-output-frame">
       {live && <p className="run-output-label">{text('实时输出', 'Live output', 'リアルタイム出力')}</p>}
@@ -417,11 +480,22 @@ function RunFailureNotice({ run, primary }: { run: WorkflowRun; primary: boolean
   const openConfig = presentation.action === 'open-novel-config' && presentation.actionLabel
   const gap = stoppedBatchGap(run)
   const hasActions = openConfig || canResumeOutline || canRestartOutline || importResume.canResume || gap
+  const failedStep = run.steps.find(step => step.status === 'failed')
+  const resumableImport = run.type === 'novel_import' && importResume.canResume
+  const resumableBlueprintFailure = resumableImport && isBlueprintStepFailure(failedStep)
+  const heading = resumableBlueprintFailure
+    ? text('原稿已保存，还差蓝图', 'Manuscript saved; blueprints still missing', '原稿は保存済みですが、ブループリントが未作成です')
+    : resumableImport
+      ? text('拆解没有做完', 'Breakdown did not finish', '分析が完了しませんでした')
+      : presentation.heading
+  const bodyLines = resumableBlueprintFailure
+    ? []
+    : resumableImport
+      ? [text('已完成的部分已保存，可以从断点继续。', 'Completed parts are saved. You can resume from the checkpoint.', '完了済みの部分は保存済みです。中断箇所から再開できます。')]
+      : [presentation.reason, presentation.persistence, presentation.guidance].filter((line): line is string => Boolean(line))
   return (
-    <Notice tone="danger" title={presentation.heading}>
-      <p>{presentation.reason}</p>
-      {presentation.persistence && <p>{presentation.persistence}</p>}
-      {presentation.guidance && <p>{presentation.guidance}</p>}
+    <Notice tone="danger" title={heading}>
+      {bodyLines.map(line => <p key={line}>{line}</p>)}
       {canResumeOutline && (
         <p>{text('写好的部分已保存，可以接着写。',
           'The finished part is saved. You can continue from there.', '書き終えた部分は保存済みです。続きから書けます。')}</p>

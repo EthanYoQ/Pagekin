@@ -2304,5 +2304,37 @@ describe('审稿后编辑或润色再按意见修稿（#1462）', () => {
 
     expect(document.querySelector('.stage-ch-actions .pi-btn--primary')?.textContent).toBe('定稿')
     expect(document.querySelector('.stage-ch-hint')?.textContent).not.toContain('无法确认旧审稿')
+    expect(document.body.textContent).toContain('已按你的勾选保存清单，AI 原审稿没动。')
+  })
+
+  it('审后手改使单条意见原文漂移：漂移卡勾选框禁用且显示未勾、卡片透明并提示「原文已改，修稿时跳过」', async () => {
+    const draft = backend.addDraft({ status: 'draft', content: ORIGINAL })
+    backend.addReview(draft, JSON.stringify({
+      summary: '有两处可打磨。',
+      items: [
+        { category: '细节核对', severity: 'error', description: '列车晚点时间缺少铺垫。', quote: '最后一班列车晚点了十七分钟。' },
+        { category: '情绪衔接', severity: 'warning', description: '信纸展开前的停顿可更克制。', quote: '他第三次展开信纸。' },
+      ],
+    }))
+    await mount()
+    await openDraft(draft.id)
+
+    await expect.element(page.getByRole('complementary', { name: /审稿/ })).toBeVisible()
+    await act(async () => {
+      useEditorStore.getState().updateTabContent(
+        activeTab()!.id,
+        ORIGINAL.replace('最后一班列车晚点了十七分钟。', '最后一班电车早已停运。'),
+      )
+    })
+
+    await vi.waitFor(() => expect(document.querySelector('.stage-ch-issue[data-drift="invalidated"]')).not.toBeNull())
+    const driftedCard = document.querySelector<HTMLElement>('.stage-ch-issue[data-drift="invalidated"]')!
+    expect(driftedCard.dataset.on).toBe('false')
+    const checkbox = driftedCard.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    expect(checkbox.checked).toBe(false)
+    expect(checkbox.disabled).toBe(true)
+    expect(driftedCard.querySelector('.stage-ch-issue-hint')?.textContent).toBe('原文已改，修稿时跳过')
+    expect(driftedCard.querySelector('.stage-ch-issue-btns')?.textContent).toContain('编辑')
+    expect(driftedCard.querySelector('.stage-ch-issue-btns')?.textContent).not.toContain('不修改此项')
   })
 })

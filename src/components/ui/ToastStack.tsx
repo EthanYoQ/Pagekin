@@ -6,6 +6,7 @@ import { caughtFailure, failureText } from '../../i18n/app-errors'
 import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
 import { Button } from './Button'
 import { toastStackMount } from './ink-overlay'
+import { onToastSafeBottomChange, syncToastSafeBottom, useToastSafeBottomSync } from './toast-safe-bottom'
 
 export type ToastTone = 'ok' | 'info' | 'warn' | 'danger'
 
@@ -183,8 +184,10 @@ function ToastStack() {
   const stackRef = useRef<HTMLDivElement>(null)
   const newestId = useRef(0)
   if (paused && items.length === 0) setPaused(false)
+  useToastSafeBottomSync(items.length > 0)
 
   useLayoutEffect(() => {
+    syncToastSafeBottom()
     const stack = stackRef.current
     if (stack) {
       const newest = items.at(-1)?.id ?? 0
@@ -207,9 +210,18 @@ function ToastStack() {
   }, [items])
 
   useEffect(() => {
-    const onResize = () => { if (stackRef.current) measureOverflow(stackRef.current, false) }
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
+    const remeasure = () => { if (stackRef.current) measureOverflow(stackRef.current, false) }
+    const unsubscribeSafeBottom = onToastSafeBottomChange(remeasure)
+    const stackObserver = typeof ResizeObserver === 'undefined' || !stackRef.current
+      ? null
+      : new ResizeObserver(remeasure)
+    if (stackObserver && stackRef.current) stackObserver.observe(stackRef.current)
+    window.addEventListener('resize', remeasure)
+    return () => {
+      unsubscribeSafeBottom()
+      stackObserver?.disconnect()
+      window.removeEventListener('resize', remeasure)
+    }
   }, [])
 
   return (

@@ -112,6 +112,10 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
     await act(async () => root.render(<RunCard run={failedRun} primary />))
     const resumeButton = () => [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('从断点继续'))
     await expect.poll(resumeButton).toBeDefined()
+    expect(host.textContent).toContain('拆解没有做完')
+    expect(host.textContent).toContain('已完成的部分已保存，可以从断点继续。')
+    expect(host.textContent).not.toContain('工作流未完成')
+    expect(host.textContent).not.toContain('结果未被保存')
 
     await act(async () => resumeButton()!.click())
     await expect.poll(() => startWorkflow.mock.calls.length).toBe(1)
@@ -247,7 +251,10 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
 
     await act(async () => root.render(<RunCard run={completedRun} primary />))
     await expect.poll(() => host.querySelector('[data-testid="run-reference-isolated-archive"]')).not.toBeNull()
-    expect(host.textContent).toContain('参考书拆解档案（已隔离，未写入本书设定）')
+    expect(host.textContent).toContain('参考书拆解档案')
+    expect(host.textContent).toContain('未写入本书。需要哪项，点「复制到本书设定」。')
+    expect(host.textContent).toContain('本书')
+    expect(host.textContent).toContain('参考书')
     expect(host.textContent).toContain('仅供查阅借鉴，未写入本书角色与蓝图')
     expect(invoke.mock.calls.some(([channel]) => channel === 'db:project-core-update')).toBe(false)
 
@@ -765,5 +772,257 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
 
     await expect.poll(() => core.genre).toBe('悬疑')
     await expect.poll(() => applyStyleBtn().disabled).toBe(false)
+  })
+
+  it('反推蓝图失败卡：人话摘要替代原始 JSON、原始 JSON 收进「原始输出」折叠块，且不重复写「小说拆解与仿写」', async () => {
+    const blueprintSnapshot: ImportRunSnapshot = {
+      id: 'import-bp-failed-1',
+      purpose: 'author-manuscript',
+      rootRunId: 'import-bp-failed-1',
+      effectNamespace: 'import:author-manuscript:import-bp-failed-1',
+      sourceDisplay: [{ displayName: '原稿.txt', mediaType: 'text/plain', size: 300 }],
+      locale: 'zh-CN',
+      stage: 'blueprints',
+      status: 'failed',
+      completedBatches: {},
+      resumable: true,
+      cancelRequested: false,
+      totalChapters: 3,
+      totalContentSize: 300,
+      manifestChapterCount: 3,
+      manifestContentSize: 300,
+      manifestWordCount: 9000,
+      completedChapters: 3,
+      createdAt: '2026-12-27T00:00:00Z',
+      updatedAt: '2026-12-27T00:01:00Z',
+    }
+    const invoke = vi.fn(async (channel: string) => {
+      if (channel === 'db:import-run-list-resumable') return [blueprintSnapshot]
+      if (channel === 'db:import-run-effect-receipt-get') return null
+      if (channel === 'db:import-run-list-effect-receipts') return []
+      return { success: true }
+    })
+    Object.defineProperty(window, 'aiNovelAPI', {
+      configurable: true,
+      value: { invoke, on: () => () => {}, once: vi.fn(), send: vi.fn() },
+    })
+
+    const failedBpRun: WorkflowRun = {
+      id: blueprintSnapshot.id,
+      importRunId: blueprintSnapshot.id,
+      projectPath: session.projectPath,
+      projectSession: session,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      type: 'novel_import',
+      title: '导入作者原稿（3 章）',
+      status: 'failed',
+      currentStepIndex: 3,
+      createdAt: '2026-12-27T00:00:00Z',
+      failure: { code: 'AUTHOR_BLUEPRINT_NOT_INFERRED' },
+      steps: [
+        { id: 's1', name: { key: 'import.author-commit' }, status: 'completed', logs: [] },
+        { id: 's2', name: { key: 'import.author-publish' }, status: 'completed', logs: [] },
+        { id: 's3', name: { key: 'import.author-postprocess' }, status: 'completed', logs: [] },
+        {
+          id: 's4',
+          name: { key: 'import.blueprints' },
+          status: 'failed',
+          result: '{"blueprints":[]}',
+          failure: { code: 'AUTHOR_BLUEPRINT_NOT_INFERRED' },
+          logs: [],
+        },
+        { id: 's5', name: { key: 'import.refresh' }, status: 'pending', logs: [] },
+      ],
+    }
+
+    await act(async () => root.render(<RunCard run={failedBpRun} primary />))
+    await expect.poll(() => [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('从断点继续'))).toBeDefined()
+
+    expect([...host.querySelectorAll('.run-step-name')].map(el => el.textContent)).toEqual([
+      '保存定稿',
+      '写入正文文件',
+      '更新章节要点与角色状态',
+      '为缺蓝图的章补蓝图',
+      '整理作品',
+    ])
+    expect(host.textContent).toContain('原稿已保存，还差蓝图')
+    expect(host.textContent).not.toContain('小说拆解与仿写')
+
+    const failedRow = [...host.querySelectorAll<HTMLButtonElement>('button.run-step-row')].find(el => el.textContent?.includes('蓝图'))!
+    await act(async () => failedRow.click())
+    expect(host.querySelector('.run-output-summary')?.textContent).toBe('没有生成可用的蓝图')
+    expect(host.querySelector('.run-step-error')?.textContent).toBe('蓝图没生成出来')
+    const rawDetails = host.querySelector<HTMLDetailsElement>('.run-raw-output')!
+    expect(rawDetails).not.toBeNull()
+    expect(rawDetails.open).toBe(false)
+    expect(rawDetails.querySelector('summary')?.textContent).toContain('原始输出')
+    expect(rawDetails.querySelector('.run-raw-pre')?.textContent).toBe('{"blueprints":[]}')
+  })
+
+  it('已完成的结构化 JSON 步骤显示准确成功摘要而非失败提示，且保留「原始输出」折叠块', async () => {
+    const invoke = vi.fn(async (channel: string) => {
+      if (channel === 'db:import-run-effect-receipt-get') return null
+      if (channel === 'db:import-run-list-effect-receipts') return []
+      return { success: true }
+    })
+    Object.defineProperty(window, 'aiNovelAPI', {
+      configurable: true,
+      value: { invoke, on: () => () => {}, once: vi.fn(), send: vi.fn() },
+    })
+
+    const completedJsonRun: WorkflowRun = {
+      id: 'import-bp-ok-1',
+      importRunId: 'import-bp-ok-1',
+      projectPath: session.projectPath,
+      projectSession: session,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      type: 'novel_import',
+      title: '导入作者原稿（2 章）',
+      status: 'completed',
+      currentStepIndex: 1,
+      createdAt: '2026-12-27T00:00:00Z',
+      steps: [
+        {
+          id: 's1',
+          name: { key: 'import.global' },
+          status: 'completed',
+          result: '{"genre":"奇幻"}',
+          logs: [],
+        },
+        {
+          id: 's2',
+          name: { key: 'import.blueprints' },
+          status: 'completed',
+          result: '{"blueprints":[{"chapterNumber":1,"title":"初雾"},{"chapterNumber":2,"title":"钟声"}]}',
+          logs: [],
+        },
+      ],
+    }
+
+    await act(async () => root.render(<RunCard run={completedJsonRun} primary />))
+    const rows = [...host.querySelectorAll<HTMLButtonElement>('button.run-step-row')]
+    for (const row of rows) await act(async () => row.click())
+
+    const summaries = [...host.querySelectorAll('.run-output-summary')].map(el => el.textContent)
+    expect(summaries).toEqual(['已返回结构化结果', '已生成 2 章蓝图'])
+    expect(host.textContent).not.toContain('没有生成可用的蓝图')
+    expect(host.textContent).not.toContain('无法直接使用的格式')
+    expect(host.querySelectorAll('.run-raw-output')).toHaveLength(2)
+  })
+
+  it('参考书拆解档案清理参考书模板头键且保留作者原文风标记并写入干净设定值', async () => {
+    const authorStyle = '## 叙事要求\n- 叙述声线：冷峻克制'
+    const core: Record<string, unknown> = { genre: '都市', writingStyle: authorStyle, worldSetting: '' }
+    useProjectStore.setState(state => ({
+      ...state,
+      currentProject: state.currentProject
+        ? {
+            ...state.currentProject,
+            novelConfig: { ...state.currentProject.novelConfig, writingStyle: authorStyle, worldSetting: '' },
+          }
+        : state.currentProject,
+    }))
+    let styleWrites = 0
+    let worldWrites = 0
+    const invoke = vi.fn(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-effect-receipt-get') {
+        if (args[1] === 'style') {
+          return {
+            state: 'committed',
+            stage: 'style',
+            kind: 'project-writing-style',
+            effectReceipt: { mode: 'reference-isolated', writingStyle: '风格档案：\n- 节奏与结构：紧凑推进\n- 句式与场景：短句白描' },
+          }
+        }
+        if (args[1] === 'global') {
+          return {
+            state: 'committed',
+            stage: 'global',
+            kind: 'project-global-facts',
+            effectReceipt: {
+              mode: 'reference-isolated',
+              core: { worldSetting: '风格档案：\n- 节奏与结构：潮汐历\n- 潮汐历：角色常说：慢一点' },
+              characterEntries: [],
+            },
+          }
+        }
+        return null
+      }
+      if (channel === 'db:import-run-list-effect-receipts') {
+        return [
+          {
+            state: 'committed',
+            stage: 'style',
+            kind: 'project-writing-style',
+            effectReceipt: { mode: 'reference-isolated', writingStyle: '风格档案：\n- 节奏与结构：紧凑推进\n- 句式与场景：短句白描' },
+          },
+          {
+            state: 'committed',
+            stage: 'global',
+            kind: 'project-global-facts',
+            effectReceipt: {
+              mode: 'reference-isolated',
+              core: { worldSetting: '风格档案：\n- 节奏与结构：潮汐历\n- 潮汐历：角色常说：慢一点' },
+              characterEntries: [],
+            },
+          },
+        ]
+      }
+      if (channel === 'db:import-run-get-reference-archive') return null
+      if (channel === 'db:project-core-get') return { ...core }
+      if (channel === 'db:project-core-update') {
+        const patch = args[0] as Record<string, string>
+        if ('writingStyle' in patch) styleWrites += 1
+        if ('worldSetting' in patch) worldWrites += 1
+        Object.assign(core, patch)
+        return { success: true }
+      }
+      return { success: true }
+    })
+    Object.defineProperty(window, 'aiNovelAPI', {
+      configurable: true,
+      value: { invoke, on: () => () => {}, once: vi.fn(), send: vi.fn() },
+    })
+
+    const run: WorkflowRun = {
+      id: 'isolated-clean-keys',
+      importRunId: 'isolated-clean-keys',
+      projectPath: session.projectPath,
+      projectSession: session,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      type: 'novel_import',
+      title: '拆解参考书（1 章）',
+      status: 'completed',
+      currentStepIndex: 1,
+      createdAt: '2026-12-27T00:00:00Z',
+      steps: [{ id: 's1', name: { key: 'import.style' }, status: 'completed', logs: [] }],
+    }
+
+    await act(async () => root.render(<RunCard run={run} primary />))
+    await expect.poll(() => host.querySelector('[data-testid="run-isolated-style-card"]')).not.toBeNull()
+
+    const styleTextarea = host.querySelector<HTMLTextAreaElement>('[data-testid="style-draft-editor"]')!
+    expect(styleTextarea.value).toBe('紧凑推进\n短句白描')
+    const styleCard = host.querySelector('[data-testid="run-isolated-style-card"]')!
+    expect(styleCard.textContent).toContain(authorStyle)
+    expect(styleCard.textContent).not.toContain('风格档案')
+    expect(styleCard.textContent).not.toContain('节奏与结构')
+
+    const appendBtn = [...styleCard.querySelectorAll('button')].find(btn => btn.textContent?.includes('追加到当前文风'))!
+    await act(async () => appendBtn.click())
+    const applyStyleBtn = [...styleCard.querySelectorAll('button')].find(btn => btn.getAttribute('aria-label')?.includes('文风'))!
+    await act(async () => applyStyleBtn.click())
+    await expect.poll(() => styleWrites).toBe(1)
+    expect(core.writingStyle).toBe(`${authorStyle}\n\n紧凑推进\n短句白描`)
+
+    expect(host.textContent).toContain('潮汐历\n潮汐历：角色常说：慢一点')
+    expect(host.textContent).not.toContain('风格档案')
+    const copyWorldBtn = [...host.querySelectorAll('button')].find(btn => btn.getAttribute('aria-label')?.includes('世界观（设定）'))!
+    await act(async () => copyWorldBtn.click())
+    await expect.poll(() => worldWrites).toBe(1)
+    expect(core.worldSetting).toBe('潮汐历\n潮汐历：角色常说：慢一点')
   })
 })

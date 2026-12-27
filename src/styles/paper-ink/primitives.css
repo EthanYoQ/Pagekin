@@ -326,9 +326,9 @@
 .paper-ink.pi-overlay-host { display: contents; }
 .pi-prompt-layer { position: relative; z-index: var(--z-prompt); }
 .pi-toast-stack {
-  pointer-events: auto; position: fixed; right: var(--s-5); bottom: var(--s-12); z-index: var(--z-toast);
+  pointer-events: auto; position: fixed; right: var(--s-5); bottom: max(var(--s-12), var(--toast-safe-bottom, 0px)); z-index: var(--z-toast);
   display: flex; flex-direction: column; align-items: flex-end; gap: var(--s-2);
-  max-height: calc(100vh - 2 * var(--s-12));
+  max-height: max(0px, calc(100vh - var(--s-12) - max(var(--s-12), var(--toast-safe-bottom, 0px))));
 }
 .pi-toast-stack[data-overflow] { overflow-y: auto; overscroll-behavior: contain; padding: var(--s-4) 0 0 var(--s-6); }
 .pi-toast-stack[data-overflow]::before {

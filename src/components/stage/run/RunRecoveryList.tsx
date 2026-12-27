@@ -6,6 +6,7 @@ import { countDraftUnits } from '../../../shared/draft-units'
 import { routeStageModel } from '../../../shared/model-stage-routing'
 import { useLLMStore } from '../../../stores/llm-store'
 import { activeInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
+import { navigate } from '../../../stores/navigation/navigation-intents'
 import GenerationBudgetDiagnostics from '../../panels/GenerationBudgetDiagnostics'
 import { useProjectStore } from '../../../stores/project-store'
 import type { WorkflowRun } from '../../../stores/workflow-store'
@@ -135,36 +136,47 @@ function BatchCard({ entry, recovery, text, abandon }: { entry: BatchEntry; reco
   const drafting = useLLMStore(s => routeStageModel('drafting', s).modelId)
   const finalization = useLLMStore(s => routeStageModel('finalization', s).modelId)
   const interfaceLocale = useLocaleStore(activeInterfaceLocale)
-  const [explained, setExplained] = useState(false)
   const plan = planBatchResume(entry.batch, { drafting, finalization })
+  const blocked = plan.kind === 'change-model-first'
   const alsoOffer = plan.kind === 'continue' ? plan.alsoOffer : undefined
   const switchTo = plan.kind === 'switch' ? plan.to : alsoOffer
   const model = switchTo && models.find(candidate => candidate.id === switchTo.modelId)
   const name = model ? model.name || model.modelName : ''
+  const blockedReason = blocked
+    ? plan.cause !== 'content-blocked'
+      ? translate(interfaceLocale, 'error.generationModelMissing')
+      : plan.stage === 'drafting'
+        ? text('内容被模型服务拦截。请给「写稿」换模型再继续。', 'The model service blocked this content. Change the model for Drafting, then continue.', 'モデルサービスが内容をブロックしました。「執筆」のモデルを変えてから続行してください。')
+        : text('内容被模型服务拦截。请给「定稿后处理」换模型再继续。', 'The model service blocked this content. Change the model for After finalizing, then continue.', 'モデルサービスが内容をブロックしました。「定稿後処理」のモデルを変えてから続行してください。')
+    : undefined
   return (
-    <RecoveryShell title={entry.title} text={text} abandon={abandon} actions={<>
-      {plan.kind !== 'switch' && (
-        <Button variant="secondary" size="sm" disabled={recovery.busy}
-          onClick={() => plan.kind === 'continue' ? recovery.resumeBatch(entry) : setExplained(true)}>
-          {text('继续此批次', 'Continue this batch', 'この一括執筆を続行')}
-        </Button>
-      )}
-      {switchTo && (
-        <Button variant="secondary" size="sm" className="run-batch-switch" disabled={recovery.busy} onClick={() => recovery.resumeBatch(entry, switchTo)}>
-          {text(`改用「${name}」继续`, `Continue with ${name}`, `「${name}」で続行`)}
-        </Button>
-      )}
-    </>}>
-      {explained && plan.kind === 'change-model-first' && (
-        <p className="run-note" data-tone="danger" role="alert">
-          {plan.cause !== 'content-blocked'
-            ? translate(interfaceLocale, 'error.generationModelMissing')
-            : plan.stage === 'drafting'
-              ? text('内容被模型服务拦截。请给「写稿」换模型再继续。', 'The model service blocked this content. Change the model for Drafting, then continue.', 'モデルサービスが内容をブロックしました。「執筆」のモデルを変えてから続行してください。')
-              : text('内容被模型服务拦截。请给「定稿后处理」换模型再继续。', 'The model service blocked this content. Change the model for After finalizing, then continue.', 'モデルサービスが内容をブロックしました。「定稿後処理」のモデルを変えてから続行してください。')}
-        </p>
-      )}
-    </RecoveryShell>
+    <RecoveryShell
+      title={entry.title}
+      text={text}
+      abandon={abandon}
+      notes={blockedReason ? [blockedReason] : []}
+      actions={<>
+        {plan.kind !== 'switch' && (
+          <Button variant="secondary" size="sm" disabled={recovery.busy || blocked} onClick={() => recovery.resumeBatch(entry)}>
+            {text('继续此批次', 'Continue this batch', 'この一括執筆を続行')}
+          </Button>
+        )}
+        {blocked && (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => navigate({ kind: 'settings', section: plan.cause === 'content-blocked' ? 'stage-models' : 'llm' })}
+          >
+            {text('去设置', 'Open Settings', '設定を開く')}
+          </Button>
+        )}
+        {switchTo && (
+          <Button variant="secondary" size="sm" className="run-batch-switch" disabled={recovery.busy} onClick={() => recovery.resumeBatch(entry, switchTo)}>
+            {text(`改用「${name}」继续`, `Continue with ${name}`, `「${name}」で続行`)}
+          </Button>
+        )}
+      </>}
+    />
   )
 }
 

@@ -369,7 +369,8 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   const preview = useReplacementImpactPreview(meta.id, tab.content ?? '', ask === 'finalize' && reopening)
   const openReopenDraft = useDraftStore(s => stage === 'final' ? s.draftsByChapter[chapterNumber]?.find(isOpenReopenDraft) : undefined)
   const olderDraft = useDraftStore(s => editable && !reopening && (s.draftsByChapter[chapterNumber]?.some(candidate => candidate.id !== meta.id && candidate.status === 'finalized') ?? false))
-  const finalizeLocked = !draft.canFinalize || olderDraft || switching
+  const isBlankDraft = countDraftUnits(tab.content ?? '') === 0
+  const finalizeLocked = !draft.canFinalize || olderDraft || switching || isBlankDraft
   const retitle = useChapterRetitle({ chapterNumber, projectKey, body: tab.content ?? '', draft })
   const recoveryPending = useHasRecoveryCandidate(chapterNumber, projectKey)
   const canRetitle = editable && !olderDraft && blueprintTitle !== undefined
@@ -558,7 +559,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   const deleteLabel = reopening ? text('放弃修改…', 'Discard changes…', '変更を破棄…') : text('删除这一稿…', 'Delete this draft…', 'この原稿を削除…')
   const moreGroups: MenuGroupSpec[] = [
     { id: 'chapter', items: [
-      ...(editable ? [{ id: 'refine', label: text('直接修稿…', 'Revise directly…', '直接改稿…'), disabled: reviseLocked, onSelect: () => { if (!draft.warnIfBlankDraft('refine')) { setRefinePrompt(''); setAsk('refine') } } }] : []),
+      ...(editable ? [{ id: 'refine', label: text('直接修稿…', 'Revise directly…', '直接改稿…'), disabled: reviseLocked || isBlankDraft, onSelect: () => { if (!draft.warnIfBlankDraft('refine')) { setRefinePrompt(''); setAsk('refine') } } }] : []),
       ...(editable && stage !== 'revised' && !(stage === 'reviewed' && reviewedPlan.finalizeInBar) ? [{ id: 'finalize', label: text('定稿…', 'Finalize…', '定稿…'), disabled: finalizeLocked, onSelect: askFinalize }] : []),
       ...(canRetitle ? [{ id: 'retitle', label: text('改章名…', 'Rename chapter…', '章タイトルを変更…'), disabled: retitleLocked, onSelect: () => openRetitle(false) }] : []),
       ...(review && !sheetOpen && !focus ? [{ id: 'report', label: text('审稿报告', 'Review report', 'レビューレポート'), onSelect: () => setSheet(true) }] : []),
@@ -603,7 +604,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
       case 'draft':
         return (
           <>
-            <SplitAction layer={reviewOptions} label={text('AI 审稿', 'AI review', 'AIレビュー')} icon={<Search size={15} aria-hidden />} disabled={busy} onRun={startReview} optionsLabel={text('检查维度', 'Review focus', 'チェック項目')} popoverClassName="stage-ch-options">
+            <SplitAction layer={reviewOptions} label={text('AI 审稿', 'AI review', 'AIレビュー')} icon={<Search size={15} aria-hidden />} disabled={busy || isBlankDraft} optionsDisabled={busy} onRun={startReview} optionsLabel={text('检查维度', 'Review focus', 'チェック項目')} popoverClassName="stage-ch-options">
               <p className="pi-popover-title">{text('重点检查维度', 'Review focus', '重点チェック項目')}</p>
               {dims.map(dim => (
                 <Check key={dim.key} checked={Boolean(checkedDims[dim.key])} onChange={checked => setCheckedDims(current => ({ ...current, [dim.key]: checked }))} label={<span className="stage-ch-dim">{dim.label}<small>{dim.desc}</small></span>} />
@@ -611,7 +612,9 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
               <p className="stage-ch-options-foot">{text('只用于这一次审稿', 'Applies to this review only', '今回のレビューにのみ適用されます。')}</p>
             </SplitAction>
             {more}
-            <span className="stage-ch-hint">{lockHint ?? text(`可以直接改正文，${commandLabel('s')} 保存`, `Edit the text directly; ${commandLabel('s')} saves`, `本文を直接編集し、${commandLabel('s')}で保存できます。`)}</span>
+            <span className="stage-ch-hint">{lockHint ?? (isBlankDraft
+              ? text('写下正文后可审稿', 'Write text to enable review', '本文を書くとレビューできます')
+              : text(`可以直接改正文，${commandLabel('s')} 保存`, `Edit the text directly; ${commandLabel('s')} saves`, `本文を直接編集し、${commandLabel('s')}で保存できます。`))}</span>
           </>
         )
       case 'reviewed':

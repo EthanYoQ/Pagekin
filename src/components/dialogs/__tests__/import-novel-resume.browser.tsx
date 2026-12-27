@@ -471,7 +471,7 @@ describe('current-project reference import', () => {
     ['zh-CN', 'prepared', '阶段：等待导入；'],
     ['en-US', 'prepared', 'Stage: Waiting to import;'],
     ['ja-JP', 'prepared', '工程：取り込み待ち、'],
-    ['ja-JP', 'blueprints', '工程：ブループリントのない章のブループリントを推定、'],
+    ['ja-JP', 'blueprints', '工程：ブループリントのない章を補完、'],
   ] as const)('%s 界面的可继续导入：停在 %s 时写界面上的叫法', async (interfaceLocale, stage, expected) => {
     invoke.mockImplementation(async (channel: string) => {
       if (channel === 'db:import-run-list-resumable') return [importRun({ stage, status: 'cancelled' })]
@@ -1023,7 +1023,7 @@ describe('current-project reference import', () => {
     })
     await act(async () => page.getByTestId('import-target-current').click())
     await expect.element(page.getByRole('button', { name: '继续导入' })).toBeDisabled()
-    await expect.element(page.getByTestId('import-resumable-run')).toHaveTextContent(/阶段：为没有蓝图的章反推蓝图；进度：\d+\/\d+/)
+    await expect.element(page.getByTestId('import-resumable-run')).toHaveTextContent(/阶段：为缺蓝图的章补蓝图；进度：\d+\/\d+/)
     expect(startWorkflow).not.toHaveBeenCalled()
   })
 

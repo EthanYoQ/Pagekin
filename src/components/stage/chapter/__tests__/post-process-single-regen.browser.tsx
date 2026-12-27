@@ -245,9 +245,15 @@ describe('已定稿章节单步重新生成菜单与叠加态展示', () => {
     await openDraft(finalized.id)
 
     await expect.element(page.getByText('3 / 3 完成')).toBeVisible()
+    expect(host!.querySelector('.stage-ch-post-refresh')).toBeNull()
+    await expect.element(page.getByText('重新生成失败，原结果已保留')).toBeVisible()
+    await expect.element(page.getByText('已取消重新生成，原结果已保留')).toBeVisible()
+    const reasonDetails = host!.querySelector<HTMLDetailsElement>('.stage-ch-post-reason')!
+    expect(reasonDetails).not.toBeNull()
+    expect(reasonDetails.open).toBe(false)
+    await act(async () => reasonDetails.querySelector('summary')!.click())
     await expect.element(page.getByText(/本次重算请求次数已达上限/)).toBeVisible()
-    await expect.element(page.getByText(/已保留原有结果/).first()).toBeVisible()
-    await expect.element(page.getByText(/已取消重新生成 · 已保留原有结果/)).toBeVisible()
+    await expect.element(page.getByRole('button', { name: '去设置' })).toBeVisible()
     expect(host!.textContent).not.toContain('重新定稿')
 
     const retryButtons = page.getByRole('button', { name: '重试' })
@@ -350,13 +356,17 @@ describe('已定稿章节单步重新生成菜单与叠加态展示', () => {
     await openDraft(finalized.id)
 
     await expect.element(page.getByText('2 / 3 完成')).toBeVisible()
-    const failedOverlay = host!.querySelector('[data-refresh-state="failed"]')
-    expect(failedOverlay).not.toBeNull()
-    expect(failedOverlay!.querySelector('svg.lucide-octagon-alert')).not.toBeNull()
-    const failedText = failedOverlay!.querySelector('.stage-ch-post-refresh-text')!.textContent!
-    expect(failedText).toBe('重新生成未完成：这一步没拿到结果，请重试。已保留原有结果。')
-    expect(failedText.match(/已保留原有结果/gu)).toHaveLength(1)
-    expect(failedText).not.toContain('。 ')
+    expect(host!.querySelector('.stage-ch-post-refresh')).toBeNull()
+    const failedStep = host!.querySelector<HTMLElement>('.stage-ch-post-step[data-refresh="failed"]')
+    expect(failedStep).not.toBeNull()
+    expect(failedStep!.querySelector('.stage-ch-post-dot')).not.toBeNull()
+    expect(failedStep!.querySelector('.stage-ch-post-detail')!.textContent).toBe('重新生成失败，原结果已保留')
+    const reasonDetails = failedStep!.querySelector<HTMLDetailsElement>('.stage-ch-post-reason')!
+    expect(reasonDetails.textContent).toContain('这一步没拿到结果')
+    const runningStep = host!.querySelector<HTMLElement>('.stage-ch-post-step[data-refresh="running"]')
+    expect(runningStep).not.toBeNull()
+    expect(runningStep!.querySelector('svg.stage-ch-post-spin')).not.toBeNull()
+    expect(runningStep!.querySelector('.stage-ch-post-detail')!.textContent).toBe('重新生成中…')
 
     await act(async () => page.getByRole('button', { name: '取消' }).click())
     expect(cancelWorkflow).toHaveBeenCalledWith('active-cards-regen')
@@ -468,8 +478,11 @@ describe('已定稿章节单步重新生成菜单与叠加态展示', () => {
     await mount()
     await openDraft(finalized.id)
 
+    await expect.element(page.getByText('重新生成失败，原结果已保留')).toBeVisible()
+    await expect.element(page.getByText('重新生成中…')).toBeVisible()
+    const failedReason = host!.querySelector<HTMLDetailsElement>('.stage-ch-post-reason')!
+    await act(async () => failedReason.querySelector('summary')!.click())
     await expect.element(page.getByText(/API Key 无效或没余额/)).toBeVisible()
-    await expect.element(page.getByText(/正在重新生成… · 已保留原有结果/)).toBeVisible()
 
     await act(async () => page.getByRole('button', { name: '更多操作' }).click())
     const regenNotesMenu = page.getByRole('menuitem', { name: '重新生成章节剧情要点…' })
@@ -481,7 +494,7 @@ describe('已定稿章节单步重新生成菜单与叠加态展示', () => {
     await vi.waitFor(() => expect(backend.writes('finalization-generation:cancel')).toEqual([
       [{ handle: cardsRunningView.handle }, SESSION],
     ]))
-    await expect.element(page.getByText(/已取消重新生成 · 已保留原有结果/)).toBeVisible()
+    await expect.element(page.getByText('已取消重新生成，原结果已保留')).toBeVisible()
 
     const retryButtons = page.getByRole('button', { name: '重试' })
     await act(async () => retryButtons.first().click())
@@ -569,7 +582,7 @@ describe('已定稿章节单步重新生成菜单与叠加态展示', () => {
     await mount()
     await openDraft(finalized.id)
 
-    await expect.element(page.getByText('重新生成未完成，已保留原有结果。')).toBeVisible()
+    await expect.element(page.getByText('重新生成失败，原结果已保留')).toBeVisible()
     await act(async () => page.getByRole('button', { name: '重试' }).click())
     await vi.waitFor(() => expect(workflows.createRegeneratePostProcessWorkflow).toHaveBeenCalledTimes(1))
     const callArg = workflows.createRegeneratePostProcessWorkflow.mock.calls[0]?.[0] as Record<string, unknown>

@@ -2103,7 +2103,7 @@ describe('同窗口切换与关闭时的未执行批注留存', () => {
       snippets: ['他第三次展开信纸。'],
     })
     expect(useEditorStore.getState().tabs).toContainEqual(expect.objectContaining({
-      name: '第 3 章 · 批注 · 未保存副本',
+      name: '第 3 章 · 失效批注（只读）',
       unsavedCopy: true,
     }))
   })
