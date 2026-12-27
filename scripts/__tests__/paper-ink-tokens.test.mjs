@@ -2,6 +2,10 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import Markdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import { test } from 'vitest'
 import { markdownAnchors } from '../../test/helpers/markdown-anchors'
 import { docProblems, linkProblems, parseTokens } from '../brand/paper-ink-tokens.mjs'
@@ -170,6 +174,12 @@ function markdownTableColumnProblems(file, content) {
   return problems
 }
 
+function hasClickableMarkdownLink(markdown, targetPath) {
+  const html = renderToStaticMarkup(createElement(Markdown, { remarkPlugins: [remarkGfm] }, markdown))
+  const escaped = targetPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`<a href="${escaped}(?:#[^"]*)?">`).test(html)
+}
+
 test('pagekin-ui-design 设计技能全部 6 个文件已被 Git 跟踪、链接可达且表格列完整（K0）', () => {
   const tracked = execFileSync(
     'git',
@@ -179,9 +189,23 @@ test('pagekin-ui-design 设计技能全部 6 个文件已被 Git 跟踪、链接
   const missingTracked = UI_DESIGN_SKILL_FILES.filter(file => !tracked.includes(file))
   assert.deepEqual(missingTracked, [])
 
+  const target = `${UI_DESIGN_SKILL_DIR}/SKILL.md`
   const designDoc = read('DESIGN.md')
-  const designProse = designDoc.replace(/```[\s\S]*?```/g, '').replace(/`[^`\r\n]+`/g, '')
-  assert.match(designProse, /(?<!!)\[[^\]\r\n]+\]\(\.claude\/skills\/pagekin-ui-design\/SKILL\.md(?:#[^\s)]+)?\)/)
+  assert.equal(hasClickableMarkdownLink(designDoc, target), true)
+  assert.equal(hasClickableMarkdownLink(`[skill](${target}#intro)`, target), true)
+  assert.equal(hasClickableMarkdownLink(`[\`skill\`](${target})`, target), true)
+  for (const nonLink of [
+    target,
+    `![skill](${target})`,
+    `\`[skill](${target})\``,
+    `\`\`\`md\n[skill](${target})\n\`\`\``,
+    `~~~md\n[skill](${target})\n~~~`,
+    `<!-- [skill](${target}) -->`,
+    `\\[skill](${target})`,
+    `    [skill](${target})`,
+  ]) {
+    assert.equal(hasClickableMarkdownLink(nonLink, target), false)
+  }
 
   for (const file of UI_DESIGN_SKILL_FILES) {
     assert.deepEqual(linkProblems(read(file), file), [])
