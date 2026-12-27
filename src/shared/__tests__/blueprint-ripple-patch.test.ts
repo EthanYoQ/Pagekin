@@ -816,5 +816,64 @@ describe('blueprint-ripple-patch pure contract', () => {
     expect(tightLimit2.timelineHighlights).toHaveLength(2)
     expect(tightLimit2.timelineHighlights[0]).toContain('第8章左臂轻伤')
     expect(tightLimit2.timelineHighlights[1]).toContain('密室金钥')
+
+    const includedFriend: CharacterRosterEntry = {
+      ...hero,
+      characterId: 'c-friend',
+      name: '沈青',
+      role: 'supporting',
+    }
+    const excludedSecretTarget: CharacterRosterEntry = {
+      ...hero,
+      characterId: 'c-hidden',
+      name: '影阁主',
+      role: 'antagonist',
+      contextInclusion: 'never',
+    }
+    const relationToIncluded: ContinuityNode = {
+      eventId: 'ev-rel-inc',
+      relationshipId: 'rel-inc',
+      subjectId: 'c-hero',
+      subjectName: '林舟',
+      aspect: 'relation',
+      targetId: 'c-friend',
+      targetName: '沈青',
+      value: '暗中互助的同盟',
+      effectiveChapter: 6,
+      provenance: { kind: 'author', operationId: 'op-6' },
+      draftId: null,
+      seq: 3,
+      quote: null,
+    }
+    const relationToExcluded: ContinuityNode = {
+      eventId: 'ev-rel-exc',
+      relationshipId: 'rel-exc',
+      subjectId: 'c-hero',
+      subjectName: '林舟',
+      aspect: 'relation',
+      targetId: 'c-hidden',
+      targetName: '影阁主',
+      value: '隐秘血缘关系',
+      effectiveChapter: 7,
+      provenance: { kind: 'author', operationId: 'op-7' },
+      draftId: null,
+      seq: 4,
+      quote: null,
+    }
+    const filteredRelContext = buildBlueprintRippleHistoricalContext({
+      startChapter: 10,
+      endChapter: 12,
+      allBlueprints: [snapshot(10)],
+      instruction: '排查排除关系目标',
+      characters: [hero, includedFriend, excludedSecretTarget],
+      nodes: [relationToIncluded, relationToExcluded],
+      writingLanguage: 'zh-CN',
+    })
+    const heroSummary = filteredRelContext.characterSummaries.find(item => item.name === '林舟')
+    expect(heroSummary?.stateBeforeStartChapter).toContain('沈青')
+    expect(heroSummary?.stateBeforeStartChapter).toContain('暗中互助的同盟')
+    expect(heroSummary?.stateBeforeStartChapter).not.toContain('影阁主')
+    expect(heroSummary?.stateBeforeStartChapter).not.toContain('隐秘血缘关系')
+    expect(filteredRelContext.timelineHighlights.join('\n')).not.toContain('影阁主')
   })
 })

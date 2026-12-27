@@ -357,4 +357,77 @@ describe('runBlueprintRipplePatch roster fail-closed guard and final sent messag
     expect(payload.lockedFields).toContain('title')
     expect(payload.lockedFields).not.toContain('keyEvents')
   })
+
+  it('preserves downstreamImpactWarning in single-field summaries for text and characters fields', async () => {
+    const handle = { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'warn-root', runId: 'warn-run' }
+    const runView = { handle, status: 'running', nonReplayable: false, artifacts: [] }
+    let replyContent = ''
+    const invoke = vi.fn(async (channel: string) => {
+      if (channel === 'generation:begin' || channel === 'generation:read') return runView
+      if (channel === 'generation:execute') {
+        return {
+          outcome: {
+            status: 'completed',
+            content: replyContent,
+            finishReason: 'stop',
+            receipt: {
+              attemptId: 'att-warn',
+              durationMs: 10,
+              finishReason: 'stop',
+              visibleArtifact: { artifactId: 'art-warn', attemptId: 'att-warn', revision: 1, textHash: 'hash' },
+            },
+          },
+          run: runView,
+        }
+      }
+      if (channel === 'generation:finish' || channel === 'generation:cancel') return runView
+      if (channel === 'db:character-roster-read') return { status: 'empty', entries: [] }
+      if (channel === 'db:story-secrets-get') return []
+      const handler = baseHandlers[channel as keyof typeof baseHandlers]
+      if (!handler) throw new Error(`unexpected ${channel}`)
+      return handler()
+    })
+    vi.stubGlobal('window', { aiNovelAPI: { invoke, on: () => () => {} } })
+
+    replyContent = JSON.stringify({
+      chapters: [{
+        chapterNumber: 5,
+        reason: '收束章节尾声',
+        patch: { endState: '林岚暂离灯塔' },
+      }],
+      downstreamImpactWarning: '第6章开场衔接需同步核对',
+    })
+    const textPatch = await runBlueprintSingleFieldPatch({
+      projectKey: PROJECT_PATH,
+      chapterNumber: 5,
+      field: 'endState',
+      instruction: '改写收束状态',
+      allBlueprints: BLUEPRINTS,
+      finalizedChapters: new Set(),
+      modelId: 'model-plan',
+    })
+    expect(textPatch.summary).toContain('收束章节尾声')
+    expect(textPatch.summary).toContain('第6章开场衔接需同步核对')
+
+    replyContent = JSON.stringify({
+      chapters: [{
+        chapterNumber: 5,
+        reason: '补入目击配角',
+        patch: { characters: ['林岚', '老周'] },
+      }],
+      downstreamImpactWarning: '后续章节出场人物需复核',
+    })
+    const castPatch = await runBlueprintSingleFieldPatch({
+      projectKey: PROJECT_PATH,
+      chapterNumber: 5,
+      field: 'characters',
+      instruction: '加入老周',
+      allBlueprints: BLUEPRINTS,
+      finalizedChapters: new Set(),
+      modelId: 'model-plan',
+    })
+    expect(castPatch.patchedCharacters).toEqual(['林岚', '老周'])
+    expect(castPatch.summary).toContain('补入目击配角')
+    expect(castPatch.summary).toContain('后续章节出场人物需复核')
+  })
 })

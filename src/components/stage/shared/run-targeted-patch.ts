@@ -287,6 +287,18 @@ export async function runBlueprintSingleFieldPatch(options: {
       ),
     })
   }
+  const formatSingleFieldSummary = (reason: string, warning?: string | null): string => {
+    const trimmedReason = reason.trim()
+    const trimmedWarning = warning?.trim() ?? ''
+    if (!trimmedWarning) return trimmedReason
+    const warningLine = useLocaleStore.getState().text(
+      `下游影响提示：${trimmedWarning}`,
+      `Downstream impact: ${trimmedWarning}`,
+      `後続への影響：${trimmedWarning}`,
+    )
+    return trimmedReason ? `${trimmedReason} ${warningLine}` : warningLine
+  }
+  const summary = formatSingleFieldSummary(proposal.reason, result.downstreamImpactWarning)
   if (options.field === 'characters') {
     const characters = proposal.after.characters
     if (!characters) {
@@ -302,7 +314,7 @@ export async function runBlueprintSingleFieldPatch(options: {
     return {
       patchedText: characters.join(separator),
       patchedCharacters: characters,
-      summary: proposal.reason,
+      summary,
     }
   }
   const patchedText = proposal.after[options.field]
@@ -317,6 +329,6 @@ export async function runBlueprintSingleFieldPatch(options: {
   }
   return {
     patchedText,
-    summary: proposal.reason,
+    summary,
   }
 }

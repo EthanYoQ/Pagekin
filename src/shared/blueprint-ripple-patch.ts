@@ -544,9 +544,27 @@ export function buildBlueprintRippleHistoricalContext(
       .map(entry => [entry.characterId, entry.name]),
   )
 
-  const timelineLinesById = selectedIds.length > 0 && input.nodes.length > 0
+  const normalizeNameKey = (value: string) => value.trim().toLocaleLowerCase('en-US')
+  const excludedIdSet = new Set(
+    input.characters
+      .filter(entry => entry.characterId && normalizeCharacterContextInclusion(entry.contextInclusion) === 'never')
+      .map(entry => entry.characterId!),
+  )
+  const excludedNameSet = new Set(
+    input.characters
+      .filter(entry => normalizeCharacterContextInclusion(entry.contextInclusion) === 'never')
+      .flatMap(entry => [entry.name, ...(entry.aliases ?? [])].map(normalizeNameKey).filter(Boolean)),
+  )
+  const isExcludedRelationTarget = (node: ContinuityNode) => {
+    if (node.aspect !== 'relation') return false
+    const targetNameKey = normalizeNameKey(node.targetName)
+    return excludedIdSet.has(node.targetId) || Boolean(targetNameKey && excludedNameSet.has(targetNameKey))
+  }
+
+  const timelinePromptNodes = input.nodes.filter(node => !isExcludedRelationTarget(node))
+  const timelineLinesById = selectedIds.length > 0 && timelinePromptNodes.length > 0
     ? characterTimelinePromptLines({
-        nodes: input.nodes,
+        nodes: timelinePromptNodes,
         chapter: input.startChapter,
         characterIds: selectedIds,
         currentNames,
@@ -587,20 +605,9 @@ export function buildBlueprintRippleHistoricalContext(
     }
   })
 
-  const normalizeNameKey = (value: string) => value.trim().toLocaleLowerCase('en-US')
   const selectedIdSet = new Set(selectedIds)
   const selectedNameSet = new Set(
     selectedCharacters.flatMap(entry => [entry.name, ...(entry.aliases ?? [])].map(normalizeNameKey).filter(Boolean)),
-  )
-  const excludedIdSet = new Set(
-    input.characters
-      .filter(entry => entry.characterId && normalizeCharacterContextInclusion(entry.contextInclusion) === 'never')
-      .map(entry => entry.characterId!),
-  )
-  const excludedNameSet = new Set(
-    input.characters
-      .filter(entry => normalizeCharacterContextInclusion(entry.contextInclusion) === 'never')
-      .flatMap(entry => [entry.name, ...(entry.aliases ?? [])].map(normalizeNameKey).filter(Boolean)),
   )
   const hasIdentifiedRoster = input.characters.some(entry => Boolean(entry.characterId))
   const adoptedRelationChapters = adoptedSourceChapters(input.nodes)
@@ -617,10 +624,7 @@ export function buildBlueprintRippleHistoricalContext(
   const matchesSelectedCast = (node: ContinuityNode) => {
     const subjectNameKey = normalizeNameKey(node.subjectName)
     if (excludedIdSet.has(node.subjectId) || (subjectNameKey && excludedNameSet.has(subjectNameKey))) return false
-    if (node.aspect === 'relation') {
-      const targetNameKey = normalizeNameKey(node.targetName)
-      if (excludedIdSet.has(node.targetId) || (targetNameKey && excludedNameSet.has(targetNameKey))) return false
-    }
+    if (isExcludedRelationTarget(node)) return false
     if (hasIdentifiedRoster) return selectedIdSet.has(node.subjectId)
     if (input.characters.length > 0) return Boolean(subjectNameKey && selectedNameSet.has(subjectNameKey))
     return true
