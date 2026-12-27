@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, Eye, Lock, Pencil, Plus, Trash2, Users } from 'lucide-react'
 import {
   MAX_STORY_SECRET_KNOWN_BY,
@@ -12,6 +12,7 @@ import { useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { randomUUID } from '../../../utils/id'
 import { Button } from '../../ui/Button'
+import { InlineConfirm } from '../../ui/InlineConfirm'
 import { Notice } from '../../ui/Notice'
 import { SegmentedControl } from '../../ui/SegmentedControl'
 import {
@@ -53,6 +54,114 @@ function draftFromSecret(secret: StorySecret): SecretDraft {
   }
 }
 
+function visibilityIcon(visibility: StorySecretVisibility) {
+  if (visibility === 'nobody') return <Lock size={12} aria-hidden="true" />
+  if (visibility === 'selected') return <Users size={12} aria-hidden="true" />
+  return <Eye size={12} aria-hidden="true" />
+}
+
+function StorySecretListItem({
+  secret,
+  characterNameById,
+  canMutate,
+  draftOpen,
+  confirming,
+  onEdit,
+  onRequestDelete,
+  onConfirmDelete,
+  onCancelDelete,
+}: {
+  secret: StorySecret
+  characterNameById: ReadonlyMap<string, string>
+  canMutate: boolean
+  draftOpen: boolean
+  confirming: boolean
+  onEdit: () => void
+  onRequestDelete: () => void
+  onConfirmDelete: () => void
+  onCancelDelete: () => void
+}) {
+  const text = useLocaleStore(s => s.text)
+  const deleteButtonRef = useRef<HTMLButtonElement>(null)
+
+  const visibilityLabel = (visibility: StorySecretVisibility) => {
+    if (visibility === 'nobody') return text('无人知晓', 'Nobody knows', '誰も知らない')
+    if (visibility === 'selected') return text('仅指定角色知晓', 'Selected cast', '指定人物のみ')
+    return text('已公开', 'Public', '公開済み')
+  }
+
+  return (
+    <li className="stage-secret-item">
+      <div className="stage-secret-head">
+        <span className="stage-secret-title">{secret.title}</span>
+        <span className="stage-secret-badge" data-visibility={secret.visibility}>
+          {visibilityIcon(secret.visibility)}
+          {visibilityLabel(secret.visibility)}
+        </span>
+        {secret.revealChapter !== null && (
+          <span className="stage-secret-reveal">
+            {text(`计划第 ${secret.revealChapter} 章揭晓`, `Reveal Ch. ${secret.revealChapter}`, `第${secret.revealChapter}章で明かす予定`)}
+          </span>
+        )}
+        <div className="stage-secret-actions">
+          <Button
+            variant="text"
+            size="sm"
+            disabled={!canMutate || draftOpen}
+            aria-label={text(`编辑秘密「${secret.title}」`, `Edit secret “${secret.title}”`, `秘密「${secret.title}」を編集`)}
+            onClick={onEdit}
+          >
+            <Pencil size={13} aria-hidden="true" />
+            {text('编辑', 'Edit', '編集')}
+          </Button>
+          <Button
+            ref={deleteButtonRef}
+            variant="danger"
+            size="sm"
+            disabled={!canMutate || draftOpen || confirming}
+            aria-label={text(`删除秘密「${secret.title}」`, `Delete secret “${secret.title}”`, `秘密「${secret.title}」を削除`)}
+            onClick={onRequestDelete}
+          >
+            <Trash2 size={13} aria-hidden="true" />
+            {text('删除', 'Delete', '削除')}
+          </Button>
+        </div>
+      </div>
+      <p className="stage-secret-truth">{secret.truth}</p>
+      {secret.visibility === 'selected' && (
+        <div className="stage-secret-knowers">
+          <span className="stage-secret-knowers-label">{text('知情角色：', 'Known by: ', '把握している人物：')}</span>
+          {secret.knownByCharacterIds.length > 0 ? (
+            secret.knownByCharacterIds.map(id => (
+              <span key={id} className="stage-secret-knower-chip">
+                {characterNameById.get(id) ?? text('未命名角色', 'Unnamed character', '名称未設定の人物')}
+              </span>
+            ))
+          ) : (
+            <span className="stage-secret-knowers-empty">{text('尚未选择', 'None selected', '未選択')}</span>
+          )}
+        </div>
+      )}
+      {confirming && (
+        <div className="stage-secret-delete-confirm">
+          <InlineConfirm
+            message={text(
+              '删除这条故事秘密？删除后无法恢复。',
+              'Delete this story secret? This cannot be undone.',
+              'この物語の秘密を削除しますか？削除後は復元できません。',
+            )}
+            confirmLabel={text('确认删除', 'Delete', '削除する')}
+            cancelLabel={text('取消', 'Cancel', 'キャンセル')}
+            onConfirm={onConfirmDelete}
+            onCancel={onCancelDelete}
+            returnFocusRef={deleteButtonRef}
+          />
+        </div>
+      )}
+    </li>
+  )
+}
+
 export default function StorySecretsSection({ projectKey }: { projectKey: string }) {
   const sessionLease = useProjectStore(s => s.currentProject?.sessionLease)
   return (
@@ -66,9 +175,21 @@ export default function StorySecretsSection({ projectKey }: { projectKey: string
 
 function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; sessionLease: string | undefined }) {
   const text = useLocaleStore(s => s.text)
-  const { secrets, characters, status, saving, error, reload, saveSecrets, clearError } = useStorySecrets(projectKey, { includeCharacters: true })
+  const {
+    secrets,
+    characters,
+    status,
+    rosterStatus,
+    saving,
+    error,
+    reload,
+    reloadRoster,
+    saveSecrets,
+    clearError,
+  } = useStorySecrets(projectKey, { includeCharacters: true })
   const [draft, updateDraft] = useRetainedStorySecretDraft(projectKey, sessionLease)
   const [expanded, setExpanded] = useState<boolean>(() => getRetainedStorySecretDraft(projectKey, sessionLease) !== null)
+  const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
   const baseId = useId()
 
@@ -79,18 +200,6 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
       .filter(entry => Boolean(entry.characterId))
       .map(entry => [entry.characterId!, entry.name] as const),
   )
-
-  const visibilityLabel = (visibility: StorySecretVisibility) => {
-    if (visibility === 'nobody') return text('无人知晓', 'Nobody knows', '誰も知らない')
-    if (visibility === 'selected') return text('仅指定角色知晓', 'Selected cast', '指定人物のみ')
-    return text('已公开', 'Public', '公開済み')
-  }
-
-  const visibilityIcon = (visibility: StorySecretVisibility) => {
-    if (visibility === 'nobody') return <Lock size={12} aria-hidden="true" />
-    if (visibility === 'selected') return <Users size={12} aria-hidden="true" />
-    return <Eye size={12} aria-hidden="true" />
-  }
 
   const visibilityOptions: Array<{ value: StorySecretVisibility; label: string; disabled: boolean }> = [
     { value: 'nobody', label: text('无人知晓', 'Nobody', '誰も知らない'), disabled: saving },
@@ -116,6 +225,7 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
   const startAdd = () => {
     if (!canMutate || draft !== null) return
     setExpanded(true)
+    setConfirmingDeleteId(null)
     setFormError(null)
     clearError()
     updateDraft(emptyDraft(new Set(secrets.map(item => item.id))))
@@ -124,6 +234,7 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
   const startEdit = (secret: StorySecret) => {
     if (!canMutate || draft !== null) return
     setExpanded(true)
+    setConfirmingDeleteId(null)
     setFormError(null)
     clearError()
     updateDraft(draftFromSecret(secret))
@@ -205,6 +316,7 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
 
   const removeSecret = async (secretId: string) => {
     if (!canMutate || draft !== null) return
+    setConfirmingDeleteId(null)
     const nextList = secrets.filter(item => item.id !== secretId)
     await saveSecrets(nextList)
   }
@@ -285,57 +397,18 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
           {secrets.length > 0 && (
             <ul className="stage-secrets-list">
               {secrets.map(secret => (
-                <li key={secret.id} className="stage-secret-item">
-                  <div className="stage-secret-head">
-                    <span className="stage-secret-title">{secret.title}</span>
-                    <span className="stage-secret-badge" data-visibility={secret.visibility}>
-                      {visibilityIcon(secret.visibility)}
-                      {visibilityLabel(secret.visibility)}
-                    </span>
-                    {secret.revealChapter !== null && (
-                      <span className="stage-secret-reveal">
-                        {text(`计划第 ${secret.revealChapter} 章揭晓`, `Reveal Ch. ${secret.revealChapter}`, `第${secret.revealChapter}章で明かす予定`)}
-                      </span>
-                    )}
-                    <div className="stage-secret-actions">
-                      <Button
-                        variant="text"
-                        size="sm"
-                        disabled={!canMutate || draft !== null}
-                        aria-label={text(`编辑秘密「${secret.title}」`, `Edit secret “${secret.title}”`, `秘密「${secret.title}」を編集`)}
-                        onClick={() => startEdit(secret)}
-                      >
-                        <Pencil size={13} aria-hidden="true" />
-                        {text('编辑', 'Edit', '編集')}
-                      </Button>
-                      <Button
-                        variant="text"
-                        size="sm"
-                        disabled={!canMutate || draft !== null}
-                        aria-label={text(`删除秘密「${secret.title}」`, `Delete secret “${secret.title}”`, `秘密「${secret.title}」を削除`)}
-                        onClick={() => void removeSecret(secret.id)}
-                      >
-                        <Trash2 size={13} aria-hidden="true" />
-                        {text('删除', 'Delete', '削除')}
-                      </Button>
-                    </div>
-                  </div>
-                  <p className="stage-secret-truth">{secret.truth}</p>
-                  {secret.visibility === 'selected' && (
-                    <div className="stage-secret-knowers">
-                      <span className="stage-secret-knowers-label">{text('知情角色：', 'Known by: ', '把握している人物：')}</span>
-                      {secret.knownByCharacterIds.length > 0 ? (
-                        secret.knownByCharacterIds.map(id => (
-                          <span key={id} className="stage-secret-knower-chip">
-                            {characterNameById.get(id) ?? id}
-                          </span>
-                        ))
-                      ) : (
-                        <span className="stage-secret-knowers-empty">{text('尚未选择', 'None selected', '未選択')}</span>
-                      )}
-                    </div>
-                  )}
-                </li>
+                <StorySecretListItem
+                  key={secret.id}
+                  secret={secret}
+                  characterNameById={characterNameById}
+                  canMutate={canMutate}
+                  draftOpen={draft !== null}
+                  confirming={confirmingDeleteId === secret.id}
+                  onEdit={() => startEdit(secret)}
+                  onRequestDelete={() => setConfirmingDeleteId(secret.id)}
+                  onConfirmDelete={() => void removeSecret(secret.id)}
+                  onCancelDelete={() => setConfirmingDeleteId(null)}
+                />
               ))}
             </ul>
           )}
@@ -413,7 +486,29 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
                       `真相を知る人物（${selectedCount}/${MAX_STORY_SECRET_KNOWN_BY}）`,
                     )}
                   </span>
-                  {characters.length > 0 ? (
+                  {(rosterStatus === 'loading' || rosterStatus === 'idle') && (
+                    <p className="stage-setup-field-note" role="status">
+                      {text('正在读取角色档案…', 'Loading character profiles…', '人物プロフィールを読み込み中…')}
+                    </p>
+                  )}
+                  {rosterStatus === 'unavailable' && (
+                    <Notice
+                      tone="warn"
+                      title={text('角色档案暂时无法读取', 'Character roster unavailable', '人物名簿を読み込めませんでした')}
+                      actions={(
+                        <Button variant="secondary" size="sm" disabled={saving} onClick={reloadRoster}>
+                          {text('重试读取', 'Retry', '再読み込み')}
+                        </Button>
+                      )}
+                    >
+                      {text(
+                        '暂时无法选择知情角色，请重试或前往角色页修复角色名册。',
+                        'Cannot select informed characters right now. Retry or repair the roster on the Characters page.',
+                        '知る人物を選択できません。再試行するか、人物ページで名簿を修復してください。',
+                      )}
+                    </Notice>
+                  )}
+                  {rosterStatus === 'ready' && characters.length > 0 && (
                     <div className="stage-secret-char-picker" role="group" aria-label={text('选择知情角色', 'Characters who know', '真相を知る人物')}>
                       {characters.map(character => {
                         const id = character.characterId!
@@ -433,7 +528,8 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
                         )
                       })}
                     </div>
-                  ) : (
+                  )}
+                  {rosterStatus === 'ready' && characters.length === 0 && (
                     <p className="stage-setup-field-note">
                       {text('作品还没有角色档案，可在角色页建卡后再回来指定。', 'No character profiles yet. Add characters first, then assign them here.', 'まだ人物が登録されていません。人物を追加してから指定してください。')}
                     </p>

@@ -404,6 +404,8 @@ describe('GenerateDraftCommand generation runtime boundary', () => {
       revealedInFinalizedChapter: number | null
     }>
     storySecretsError?: Error
+    characterRosterError?: Error
+    characterRosterStatus?: string
     bridge?: BlueprintBridge
     characters?: string[]
     characterAliases?: Array<{ name: string; characterId: string; sourceKey?: string; validThrough?: number | null }>
@@ -552,11 +554,21 @@ describe('GenerateDraftCommand generation runtime boundary', () => {
       }
       if (channel === 'db:character-get-all') return options.characterCards ?? []
       if (channel === 'db:character-continuity-nodes') return options.continuityNodes ?? []
-      if (channel === 'db:character-roster-read') return {
+    if (channel === 'db:character-roster-read') {
+      if (options.characterRosterError) throw options.characterRosterError
+      if (options.characterRosterStatus) {
+        return {
+          status: options.characterRosterStatus,
+          entries: options.characterCards ?? [],
+          aliases: options.characterAliases ?? [],
+        }
+      }
+      return {
         status: 'ready',
         entries: options.characterCards ?? [],
         aliases: options.characterAliases ?? [],
       }
+    }
       if (channel === 'db:draft-get-latest') return options.sourceDraft ?? null
       if (channel === 'fs:list-dir') return []
       if (channel === 'db:draft-next-version') return 1
@@ -5721,5 +5733,52 @@ ${headingPrefix}第3章：潮门
     expect(prompt).toContain('<epistemic_forbidden_knowledge>')
     expect(prompt).toContain('林岚密室钥匙')
     expect(prompt).not.toContain('【当前视角已知真相】')
+  })
+
+  it('fails closed when character roster is unavailable and an unrevealed selected secret exists, while allowing nobody/public secrets', async () => {
+    const activeSelected = {
+      id: 'sec-selected-pov',
+      title: '林岚密室钥匙',
+      truth: '林岚私藏着密室钥匙。',
+      visibility: 'selected' as const,
+      knownByCharacterIds: ['char-lin'],
+      revealChapter: 15,
+      revealedInFinalizedChapter: null,
+    }
+    const failRuntime = fakeOutcomes(outcome(`${'正文推进。'.repeat(180)}`, 'stop'))
+    const blocked = setup({
+      runtime: failRuntime,
+      wordsPerChapter: 900,
+      wordsTarget: 900,
+      bridge: { povCharacter: '林岚' },
+      characters: ['林岚'],
+      characterRosterError: new Error('SQLITE_BUSY'),
+      storySecrets: [activeSelected],
+    })
+    await expect(blocked.command.execute({ step: {}, context: blocked.context, callbacks: blocked.callbacks }))
+      .rejects.toThrow('角色名册读取失败，无法核对秘密归属。')
+    expect(failRuntime.complete).not.toHaveBeenCalled()
+    expectNoDraftPersistence(blocked.invoke)
+
+    const okRuntime = fakeOutcomes(outcome(`${'正文推进。'.repeat(180)}`, 'stop'))
+    const allowed = setup({
+      runtime: okRuntime,
+      wordsPerChapter: 900,
+      wordsTarget: 900,
+      bridge: { povCharacter: '林岚' },
+      characters: ['林岚'],
+      characterRosterError: new Error('SQLITE_BUSY'),
+      storySecrets: [{
+        id: 'sec-nobody',
+        title: '沉船真相',
+        truth: '旧港沉船是人为凿沉。',
+        visibility: 'nobody',
+        knownByCharacterIds: [],
+        revealChapter: 20,
+        revealedInFinalizedChapter: null,
+      }],
+    })
+    await allowed.command.execute({ step: {}, context: allowed.context, callbacks: allowed.callbacks })
+    expect(okRuntime.complete).toHaveBeenCalledTimes(1)
   })
 })

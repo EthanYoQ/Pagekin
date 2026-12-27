@@ -201,6 +201,19 @@ export function BlueprintRipplePreview({
         </Notice>
       )}
 
+      {!result.downstreamImpactWarning && nextBatchAction && (
+        <div className="stage-ripple-next-bar">
+          <span className="stage-ripple-next-hint">
+            {text(
+              '当前区间后仍有后续章节，可顺延继续微调下一批。',
+              'More chapters follow this range. Continue to the next batch when ready.',
+              'この範囲の後にも章があります。続けて次の範囲を調整できます。',
+            )}
+          </span>
+          {nextBatchAction}
+        </div>
+      )}
+
       {error && <p className="stage-ripple-error" role="alert">{error}</p>}
 
       {result.proposals.length === 0 ? (

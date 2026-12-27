@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
 import type { GraphGenerationContext, GraphGenerationInput } from '../../src/shared/graph-generation'
+import { isCharacterRosterReadable } from '../../src/shared/character-roster'
 import { resolveWritingLanguage } from '../../src/shared/writing-language'
 import { buildPlotTreeTask } from '../../src/shared/plot-tree-generation-pure'
 import { buildNarrativeThreadEventTask, buildNarrativeThreadPlanTask } from '../../src/shared/narrative-thread-generation-pure'
@@ -84,11 +85,13 @@ export function captureGraphGenerationContext(db: Database.Database, input: Grap
     const nodes = SummaryRepository.readContinuityNodesForPreflight(db)
     if (valid.kind === 'continuity-suggest' && nodes.length === 0) throw new Error('GENERATION_GRAPH_CONTINUITY_TIMELINE_REQUIRED')
     if (blueprints.length === 0) throw new Error('GENERATION_GRAPH_BLUEPRINT_REQUIRED')
+    const roster = valid.kind === 'continuity' ? CharacterRosterRepository.read(db) : null
+    const rosterCharacters = isCharacterRosterReadable(roster) ? roster.entries : []
     const epistemic = valid.kind === 'continuity'
       ? {
           secrets: ProjectCoreRepository.getStorySecrets(db),
           threads: NarrativeThreadRepository.list(db),
-          characters: CharacterRosterRepository.read(db).entries,
+          characters: rosterCharacters,
           includeBlueprintNodes: true,
         }
       : undefined

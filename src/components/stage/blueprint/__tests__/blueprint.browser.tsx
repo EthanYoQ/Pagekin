@@ -2441,6 +2441,117 @@ describe('AI 检查（蓝图正文对照时间线）', () => {
       projectSession: SESSION,
     }))
     await vi.waitFor(() => expect(page.getByText('没发现和时间线矛盾的地方。检查到第 3 章。').query()).toBeNull())
+    await expect.element(page.getByText('蓝图或设定在检查后已有变动，旧结果已隐藏。可重新运行“AI 检查”。')).toBeVisible()
+  })
+
+  it('角色名册不可用或未就绪时：活跃指定角色秘密不放行绿标或旧结论，仅无人知晓或已揭晓秘密不受影响', async () => {
+    nodes = []
+    const activeSelectedSecrets = [{
+      id: 'sec-selected',
+      title: '守塔人密约',
+      truth: '守塔人与黑潮会签有密约。',
+      visibility: 'selected' as const,
+      knownByCharacterIds: ['c-guard'],
+      revealChapter: 10,
+      revealedInFinalizedChapter: null,
+    }]
+    const nobodyOnlySecrets = [{
+      id: 'sec-nobody',
+      title: '港底密道',
+      truth: '北堤水下藏有旧密道。',
+      visibility: 'nobody' as const,
+      knownByCharacterIds: [] as string[],
+      revealChapter: 10,
+      revealedInFinalizedChapter: null,
+    }]
+    const revealedSelectedSecrets = [{
+      id: 'sec-revealed',
+      title: '旧案密信',
+      truth: '第 2 章已公开旧案密信。',
+      visibility: 'selected' as const,
+      knownByCharacterIds: ['c-guard'],
+      revealChapter: 2,
+      revealedInFinalizedChapter: null,
+    }]
+    let currentSecrets: Array<typeof activeSelectedSecrets[number] | typeof nobodyOnlySecrets[number]> = activeSelectedSecrets
+    let rosterMode: 'error' | 'legacy' | 'ready' = 'error'
+    read = {
+      ...checked([]),
+      context: { ...recovery({}).context, nodes: [] },
+      result: {
+        kind: 'continuity',
+        checkedThroughChapter: 3,
+        droppedFindings: 0,
+        findings: [],
+      },
+    }
+    latest = read
+    const base = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:story-secrets-get') return currentSecrets
+      if (channel === 'db:narrative-thread-list') return []
+      if (channel === 'db:character-roster-read') {
+        if (rosterMode === 'error') throw new Error('SQLITE_BUSY')
+        if (rosterMode === 'legacy') return { revision: 1, identityRevision: 1, status: 'legacy_repair_required', entries: [] }
+        return { revision: 1, identityRevision: 1, status: 'ready', entries: [{ characterId: 'c-guard', name: '守塔人' }] }
+      }
+      return base(channel, ...args)
+    })
+
+    await renderPage(2)
+    await check()
+    await expect.element(page.getByText('部分检查依据暂未读取，结果已隐藏。请再点一次“AI 检查”。')).toBeVisible()
+    expect(page.getByText('没发现和时间线矛盾的地方。检查到第 3 章。').query()).toBeNull()
+
+    rosterMode = 'legacy'
+    await check()
+    await expect.element(page.getByText('部分检查依据暂未读取，结果已隐藏。请再点一次“AI 检查”。')).toBeVisible()
+    expect(page.getByText('没发现和时间线矛盾的地方。检查到第 3 章。').query()).toBeNull()
+
+    currentSecrets = nobodyOnlySecrets
+    read = {
+      ...checked([]),
+      context: {
+        ...recovery({}).context,
+        nodes: [{
+          eventId: 'secret:sec-nobody',
+          since: { zhCN: '故事秘密设定', enUS: 'story secret setup' },
+          fromChapter: 1,
+          untilChapter: 10,
+          subjectName: '港底密道',
+          aspect: 'story_secret',
+          targetName: '无人知晓',
+          value: '北堤水下藏有旧密道。（计划第10章揭晓）',
+        }],
+      },
+      result: { kind: 'continuity', checkedThroughChapter: 3, droppedFindings: 0, findings: [] },
+    }
+    await check()
+    await expect.element(page.getByText('没发现和时间线矛盾的地方。检查到第 3 章。')).toBeVisible()
+    expect(page.getByText('部分检查依据暂未读取，结果已隐藏。请再点一次“AI 检查”。').query()).toBeNull()
+
+    currentSecrets = revealedSelectedSecrets
+    read = {
+      ...checked([]),
+      context: { ...recovery({}).context, nodes: [] },
+      result: { kind: 'continuity', checkedThroughChapter: 3, droppedFindings: 0, findings: [] },
+    }
+    await check()
+    await expect.element(page.getByText('没发现和时间线矛盾的地方。检查到第 3 章。')).toBeVisible()
+    expect(page.getByText('部分检查依据暂未读取，结果已隐藏。请再点一次“AI 检查”。').query()).toBeNull()
+  })
+
+  it('有可见矛盾结论同时部分检查依据未读取时，同时显示依据未读取提醒与矛盾汇总', async () => {
+    const base = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:story-secrets-get') throw new Error('SQLITE_BUSY')
+      return base(channel, ...args)
+    })
+
+    await renderPage(2)
+    await check()
+    await expect.element(page.getByText('部分检查依据暂未读取，结果已隐藏。请再点一次“AI 检查”。')).toBeVisible()
+    await expect.element(page.getByText('AI 检查到第 3 章，这些章和时间线矛盾。')).toBeVisible()
   })
 })
 

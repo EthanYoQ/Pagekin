@@ -103,3 +103,26 @@ it('输入禁止renderer附带事实或ignore IDs，manifest身份与任务篡�
  const forged=structuredClone(valid);forged.binding.sourceManifest={...forged.binding.sourceManifest,graphGenerationTaskHash:'0'.repeat(64)}
  expect(()=>readGraphGenerationContext(forged)).toThrow('GENERATION_GRAPH_TASK_INVALID')
 })
+
+it('continuity 在角色名册未就绪时不信任残缺 entries，避免与渲染端节点比对失配', () => {
+ const f = fixture()
+ f.db.exec("INSERT INTO blueprints(chapter_number,title,key_events) VALUES(2,'北堤','林岚查灯塔')")
+ f.db.prepare("UPDATE project_core SET story_secrets=? WHERE id='main'").run(JSON.stringify([{
+   id: 'sec-1',
+   title: '密室钥匙',
+   truth: '钥匙在守塔人手里。',
+   visibility: 'selected',
+   knownByCharacterIds: ['char-guard'],
+   revealChapter: 10,
+   revealedInFinalizedChapter: null,
+ }]))
+ f.db.prepare("INSERT INTO characters(character_id,name,role) VALUES('char-guard','守塔人','antagonist')").run()
+ f.db.prepare("UPDATE character_roster_meta SET migration_state='legacy_markdown_pending' WHERE id='main'").run()
+
+ const captured = f.capture({ kind: 'continuity' })
+ expect(captured.kind).toBe('continuity')
+ if (captured.kind !== 'continuity') throw new Error('expected continuity')
+ const secretNode = captured.nodes.find(node => node.eventId === 'secret:sec-1')
+ expect(secretNode?.targetName).toBe('1 位未命名角色')
+ expect(secretNode?.targetName).not.toContain('char-guard')
+})

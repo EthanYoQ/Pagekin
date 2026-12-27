@@ -1,7 +1,17 @@
+import { isCharacterRosterReadable } from '../../../shared/character-roster'
 import { ignoreFailure } from '../../../shared/ignore-failure'
 import { blueprintRippleSnapshotFrom, type BlueprintRippleField, type BlueprintRipplePatchResult } from '../../../shared/blueprint-ripple-patch'
+import { formatContinuityTimelineHighlights } from '../../../shared/character-timeline-prompt'
 import { isTerminalNarrativeThreadStatus } from '../../../shared/narrative-thread'
-import { escapePromptTag, formatBlueprintStorySecretsBlock, validateStorySecrets, type StorySecret } from '../../../shared/story-secrets'
+import {
+  MAX_WORKFLOW_STORY_SECRETS_PROMPT_CHARS,
+  STORY_SECRETS_ROSTER_UNAVAILABLE_NOTE,
+  escapePromptTag,
+  formatBlueprintStorySecretsBlock,
+  hasActiveSelectedStorySecretInWindow,
+  validateStorySecrets,
+  type StorySecret,
+} from '../../../shared/story-secrets'
 import { resolveWritingLanguage, writingLanguageText, type WritingLanguage } from '../../../shared/writing-language'
 import type { ProjectSessionContext } from '../../../shared/ipc-channels'
 import { freezeWritingSkillsSnapshot } from '../../../services/agent/writing-skill-bindings'
@@ -118,10 +128,10 @@ export async function runBlueprintRipplePatch(options: {
 }): Promise<BlueprintRipplePatchResult> {
   const { project, session } = requireActiveProjectSession(options.projectKey)
   const writingLanguage = resolveWritingLanguage(project.novelConfig.writingLanguage)
-  const [writingSkills, characters, nodes, storySecretsResult, narrativeThreads] = await Promise.all([
+  const [writingSkills, roster, nodes, storySecretsResult, narrativeThreads] = await Promise.all([
     freezeWritingSkillsSnapshot(session, writingLanguage, ['planning']),
-    ignoreFailure('characters unavailable for ripple patch', () =>
-      ipc.invokeWithProjectSession(session, 'db:character-get-all', session.projectPath)).then(result => result ?? []),
+    ignoreFailure('character roster unavailable for ripple patch', () =>
+      ipc.invokeWithProjectSession(session, 'db:character-roster-read', session.projectPath)),
     ignoreFailure('continuity timeline unavailable for ripple patch', () =>
       ipc.invokeWithProjectSession(session, 'db:character-continuity-preflight-nodes', session.projectPath)).then(result => result ?? []),
     ipc.invokeWithProjectSession(session, 'db:story-secrets-get', session.projectPath)
@@ -141,25 +151,31 @@ export async function runBlueprintRipplePatch(options: {
     })
   }
   const storySecrets = storySecretsResult.secrets
+  const readableRoster = isCharacterRosterReadable(roster) ? roster : undefined
+  if (
+    readableRoster === undefined
+    && hasActiveSelectedStorySecretInWindow(storySecrets, options.startChapter)
+  ) {
+    throw authorError(currentInterfaceLocale(), { note: STORY_SECRETS_ROSTER_UNAVAILABLE_NOTE })
+  }
+  const characters = readableRoster?.entries ?? []
 
   const characterSummaries = characters.slice(0, 24).map(character => ({
     name: character.name,
     role: character.role,
     currentState: character.currentState?.recentEvents || character.currentState?.location || undefined,
   }))
-  const timelineHighlights = nodes
-    .filter(node => node.effectiveChapter <= options.endChapter)
-    .slice(-24)
-    .map(node => writingLanguageText(
-      writingLanguage,
-      `第${node.effectiveChapter}章 ${node.subjectName} ${node.aspect}: ${node.value}`,
-      `Chapter ${node.effectiveChapter} ${node.subjectName} ${node.aspect}: ${node.value}`,
-    ))
+  const timelineHighlights = formatContinuityTimelineHighlights(nodes, {
+    throughChapter: options.endChapter,
+    writingLanguage,
+    limit: 24,
+  })
   const secretsBlock = formatBlueprintStorySecretsBlock(storySecrets, {
     startChapter: options.startChapter,
     endChapter: options.endChapter,
     writingLanguage,
     characters: characters.map(character => ({ characterId: character.characterId, name: character.name })),
+    maxChars: MAX_WORKFLOW_STORY_SECRETS_PROMPT_CHARS,
   })
   const activeThreads = narrativeThreads
     .filter(thread => !isTerminalNarrativeThreadStatus(thread.status))

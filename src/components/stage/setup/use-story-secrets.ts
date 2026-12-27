@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ignoreFailure } from '../../../shared/ignore-failure'
 import { globalEventBus } from '../../../shared/event-bus'
 import { projectPathKey } from '../../../shared/project-session-context'
-import type { CharacterRosterEntry } from '../../../shared/character-roster'
+import { isCharacterRosterReadable, type CharacterRosterEntry } from '../../../shared/character-roster'
 import { validateStorySecrets, type StorySecret, type StorySecretVisibility } from '../../../shared/story-secrets'
 import { ipc } from '../../../services/ipc-client'
 import { currentInterfaceLocale } from '../../../stores/locale-store'
@@ -11,6 +10,7 @@ import { caughtFailure, failureText, resultFailure } from '../../../i18n/app-err
 import { captureProjectSession, isProjectSessionCurrent, isProjectSessionPath } from '../../project-session-gate'
 
 export type StorySecretsStatus = 'idle' | 'loading' | 'ready' | 'error'
+export type StorySecretsRosterStatus = 'idle' | 'loading' | 'ready' | 'unavailable'
 
 export interface SecretDraft {
   mode: 'create' | 'edit'
@@ -186,6 +186,7 @@ interface StorySecretsState {
   secrets: StorySecret[]
   characters: CharacterRosterEntry[]
   status: StorySecretsStatus
+  rosterStatus: StorySecretsRosterStatus
   saving: boolean
   loadError: string | null
   saveError: string | null
@@ -194,6 +195,7 @@ interface StorySecretsState {
 function emptyState(
   scopeKey: string,
   hasSession: boolean,
+  includeCharacters: boolean,
   sharedSave: { saving: boolean; saveError: string | null } = { saving: false, saveError: null },
 ): StorySecretsState {
   return {
@@ -201,6 +203,7 @@ function emptyState(
     secrets: [],
     characters: [],
     status: hasSession ? 'loading' : 'idle',
+    rosterStatus: hasSession && includeCharacters ? 'loading' : 'idle',
     saving: sharedSave.saving,
     loadError: null,
     saveError: sharedSave.saveError,
@@ -218,13 +221,26 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
   }, [projectKey])
 
   const sharedSave = readSharedSaveState(projectKey, sessionLease)
-  const [state, setState] = useState<StorySecretsState>(() => emptyState(scopeKey, currentSession() !== null, sharedSave))
+  const [state, setState] = useState<StorySecretsState>(() => emptyState(scopeKey, currentSession() !== null, includeCharacters, sharedSave))
   const secretsSeqRef = useRef(0)
   const rosterSeqRef = useRef(0)
   const saveSeqRef = useRef(0)
   const activeRef = useRef(false)
 
-  const current = state.scopeKey === scopeKey ? state : emptyState(scopeKey, currentSession() !== null, sharedSave)
+  const current = state.scopeKey === scopeKey ? state : emptyState(scopeKey, currentSession() !== null, includeCharacters, sharedSave)
+
+  const patchScopedState = useCallback((
+    targetScopeKey: string,
+    leaseId: string,
+    patch: Partial<Omit<StorySecretsState, 'scopeKey'>>,
+  ) => {
+    setState(previous => {
+      const base = previous.scopeKey === targetScopeKey
+        ? previous
+        : emptyState(targetScopeKey, true, includeCharacters, readSharedSaveState(projectKey, leaseId))
+      return { ...base, ...patch }
+    })
+  }, [includeCharacters, projectKey])
 
   const loadSecretsForSession = useCallback((
     session: NonNullable<ReturnType<typeof captureProjectSession>>,
@@ -235,72 +251,53 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
     const seq = ++secretsSeqRef.current
     const applies = () => isMounted() && isProjectSessionCurrent(session) && secretsSeqRef.current === seq
     if (markLoading) {
-      setState(previous => ({
-        ...(previous.scopeKey === targetScopeKey
-          ? previous
-          : emptyState(targetScopeKey, true, readSharedSaveState(projectKey, session.leaseId))),
-        status: 'loading',
-        loadError: null,
-      }))
+      patchScopedState(targetScopeKey, session.leaseId, { status: 'loading', loadError: null })
     }
     void ipc.invokeWithProjectSession(session, 'db:story-secrets-get', session.projectPath)
       .then(raw => validateStorySecrets(raw))
       .then(
-      secrets => {
-        if (!applies()) return
-        setState(previous => {
-          const base = previous.scopeKey === targetScopeKey
-            ? previous
-            : emptyState(targetScopeKey, true, readSharedSaveState(projectKey, session.leaseId))
-          return {
-            ...base,
-            secrets,
-            status: 'ready',
-            loadError: null,
-          }
-        })
-      },
-      caught => {
-        if (!applies()) return
-        setState(previous => {
-          const base = previous.scopeKey === targetScopeKey
-            ? previous
-            : emptyState(targetScopeKey, true, readSharedSaveState(projectKey, session.leaseId))
-          return {
-            ...base,
+        secrets => {
+          if (!applies()) return
+          patchScopedState(targetScopeKey, session.leaseId, { secrets, status: 'ready', loadError: null })
+        },
+        caught => {
+          if (!applies()) return
+          patchScopedState(targetScopeKey, session.leaseId, {
             status: 'error',
             loadError: failureText(currentInterfaceLocale(), caughtFailure(caught)),
-          }
-        })
-      },
-    )
-  }, [projectKey])
+          })
+        },
+      )
+  }, [patchScopedState])
 
   const loadRosterForSession = useCallback((
     session: NonNullable<ReturnType<typeof captureProjectSession>>,
     targetScopeKey: string,
     isMounted: () => boolean,
+    markLoading: boolean,
   ) => {
     if (!includeCharacters) return
     const seq = ++rosterSeqRef.current
     const applies = () => isMounted() && isProjectSessionCurrent(session) && rosterSeqRef.current === seq
-    void ignoreFailure('character roster unavailable for story secrets', () =>
-      ipc.invokeWithProjectSession(session, 'db:character-roster-read', session.projectPath),
-    ).then(loadedRoster => {
-      if (!applies()) return
-      if (!loadedRoster || (loadedRoster.status !== 'ready' && loadedRoster.status !== 'empty')) return
-      const nextCharacters = loadedRoster.entries.filter(entry => Boolean(entry.characterId))
-      setState(previous => {
-        const base = previous.scopeKey === targetScopeKey
-          ? previous
-          : emptyState(targetScopeKey, true, readSharedSaveState(projectKey, session.leaseId))
-        return {
-          ...base,
-          characters: nextCharacters,
+    if (markLoading) {
+      patchScopedState(targetScopeKey, session.leaseId, { rosterStatus: 'loading' })
+    }
+    void ipc.invokeWithProjectSession(session, 'db:character-roster-read', session.projectPath).then(
+      loadedRoster => {
+        if (!applies()) return
+        if (!isCharacterRosterReadable(loadedRoster)) {
+          patchScopedState(targetScopeKey, session.leaseId, { characters: [], rosterStatus: 'unavailable' })
+          return
         }
-      })
-    })
-  }, [includeCharacters, projectKey])
+        const nextCharacters = loadedRoster.entries.filter(entry => Boolean(entry.characterId))
+        patchScopedState(targetScopeKey, session.leaseId, { characters: nextCharacters, rosterStatus: 'ready' })
+      },
+      () => {
+        if (!applies()) return
+        patchScopedState(targetScopeKey, session.leaseId, { characters: [], rosterStatus: 'unavailable' })
+      },
+    )
+  }, [includeCharacters, patchScopedState])
 
   useEffect(() => {
     activeRef.current = true
@@ -316,13 +313,13 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
     let active = true
     const isEffectMounted = () => active && activeRef.current
     loadSecretsForSession(session, scopeKey, isEffectMounted, false)
-    loadRosterForSession(session, scopeKey, isEffectMounted)
+    loadRosterForSession(session, scopeKey, isEffectMounted, false)
 
     const syncSaveState = () => {
       if (!isEffectMounted()) return
       const nextShared = readSharedSaveState(projectKey, session.leaseId)
       setState(previous => {
-        const base = previous.scopeKey === scopeKey ? previous : emptyState(scopeKey, true, nextShared)
+        const base = previous.scopeKey === scopeKey ? previous : emptyState(scopeKey, true, includeCharacters, nextShared)
         if (previous.scopeKey === scopeKey && base.saving === nextShared.saving && base.saveError === nextShared.saveError) {
           return previous
         }
@@ -340,14 +337,7 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
     const onBroadcast: SecretsListener = (targetKey, leaseId, nextSecrets) => {
       if (!isEffectMounted() || targetKey !== normalizedKey || leaseId !== session.leaseId) return
       secretsSeqRef.current += 1
-      setState(previous => ({
-        ...(previous.scopeKey === scopeKey
-          ? previous
-          : emptyState(scopeKey, true, readSharedSaveState(projectKey, session.leaseId))),
-        secrets: nextSecrets,
-        status: 'ready',
-        loadError: null,
-      }))
+      patchScopedState(scopeKey, session.leaseId, { secrets: nextSecrets, status: 'ready', loadError: null })
     }
     listeners.add(onBroadcast)
     const unsubscribe = globalEventBus.on('REFRESH_RESOURCE', ({ projectSession, resources }) => {
@@ -358,7 +348,7 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
         loadSecretsForSession(session, scopeKey, isEffectMounted, true)
       }
       if (refreshCharacters) {
-        loadRosterForSession(session, scopeKey, isEffectMounted)
+        loadRosterForSession(session, scopeKey, isEffectMounted, false)
       }
     })
     return () => {
@@ -368,14 +358,20 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
       listeners.delete(onBroadcast)
       unsubscribe()
     }
-  }, [currentSession, includeCharacters, loadRosterForSession, loadSecretsForSession, projectKey, scopeKey])
+  }, [currentSession, includeCharacters, loadRosterForSession, loadSecretsForSession, patchScopedState, projectKey, scopeKey])
 
   const reload = useCallback(() => {
     const session = currentSession()
     if (!session) return
     loadSecretsForSession(session, scopeKey, () => activeRef.current, true)
-    loadRosterForSession(session, scopeKey, () => activeRef.current)
+    loadRosterForSession(session, scopeKey, () => activeRef.current, true)
   }, [currentSession, loadRosterForSession, loadSecretsForSession, scopeKey])
+
+  const reloadRoster = useCallback(() => {
+    const session = currentSession()
+    if (!session) return
+    loadRosterForSession(session, scopeKey, () => activeRef.current, true)
+  }, [currentSession, loadRosterForSession, scopeKey])
 
   const saveSecrets = useCallback(async (nextSecrets: StorySecret[]): Promise<boolean> => {
     const session = currentSession()
@@ -393,15 +389,12 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
       const persisted = result.secrets ?? nextSecrets
       secretsSeqRef.current += 1
       if (saveSeqRef.current === saveSeq) {
-        setState(previous => ({
-          ...(previous.scopeKey === scopeKey
-            ? previous
-            : emptyState(scopeKey, true, readSharedSaveState(projectKey, session.leaseId))),
+        patchScopedState(scopeKey, session.leaseId, {
           secrets: persisted,
           status: 'ready',
           loadError: null,
           saveError: null,
-        }))
+        })
       }
       broadcastSecrets(projectKey, session.leaseId, persisted)
       emittingSelfRefresh = true
@@ -423,7 +416,7 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
     } finally {
       finishSharedSave(projectKey, session.leaseId, nextSaveError)
     }
-  }, [current.status, currentSession, projectKey, scopeKey])
+  }, [current.status, currentSession, patchScopedState, projectKey, scopeKey])
 
   const clearError = useCallback(() => {
     if (sessionLease) {
@@ -445,9 +438,11 @@ export function useStorySecrets(projectKey: string, options?: { includeCharacter
     secrets: current.secrets,
     characters: current.characters,
     status: current.status,
+    rosterStatus: current.rosterStatus,
     saving: current.saving,
     error: current.status === 'error' ? current.loadError : current.saveError,
     reload,
+    reloadRoster,
     saveSecrets,
     clearError,
   }

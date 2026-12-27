@@ -777,4 +777,48 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
       await Promise.resolve()
     })
   })
+
+  it('BlueprintRipplePreview：无越界警告且存在后续章节时展示顺延微调下一批并推进区间，有警告时不重复渲染', async () => {
+    let warning: string | null = null
+    vi.mocked(BlueprintRipplePatchCommand).mockImplementation(function (params: BlueprintRipplePatchCommandParams) {
+      return {
+        execute: async (): Promise<BlueprintRipplePatchResult> => {
+          const ch11 = params.allBlueprints.find(item => item.chapterNumber === 11)!
+          return {
+            proposals: [{
+              chapterNumber: 11,
+              baseBlueprintHash: blueprintRippleHash(ch11),
+              reason: '仅微调第11章，无越界影响',
+              before: { keyEvents: ch11.keyEvents },
+              after: { keyEvents: '第11章微调后事件' },
+            }],
+            droppedChapters: 0,
+            invalidFieldsDropped: 0,
+            downstreamImpactWarning: warning,
+          }
+        },
+      }
+    } as never)
+
+    await mount(<StageBlueprint projectKey={PATH} initialChapterNumber={11} />)
+    await userEvent.click(page.getByRole('button', { name: '按指令局部微调…' }))
+    const dialog = page.getByRole('dialog', { name: '按指令局部微调蓝图' })
+    await userEvent.selectOptions(dialog.getByLabelText('结束章'), '11')
+    await userEvent.fill(dialog.getByRole('textbox', { name: '微调指令' }), '平滑调整第11章')
+
+    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    expect(dialog.element().querySelector('.stage-ripple-next-bar')).toBeTruthy()
+    expect(dialog.getByRole('button', { name: '顺延微调下一批' }).elements()).toHaveLength(1)
+
+    await userEvent.click(dialog.getByRole('button', { name: '顺延微调下一批' }))
+    await expect.element(dialog.getByLabelText('起始章')).toHaveValue('12')
+
+    warning = '第 11 章调整可能影响第 12 章衔接。'
+    await userEvent.selectOptions(dialog.getByLabelText('起始章'), '11')
+    await userEvent.selectOptions(dialog.getByLabelText('结束章'), '11')
+    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    await expect.element(dialog.getByText('越界衔接提醒')).toBeVisible()
+    expect(dialog.element().querySelector('.stage-ripple-next-bar')).toBeNull()
+    expect(dialog.getByRole('button', { name: '顺延微调下一批' }).elements()).toHaveLength(1)
+  })
 })

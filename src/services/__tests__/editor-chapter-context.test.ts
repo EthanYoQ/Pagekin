@@ -200,3 +200,39 @@ it('角色更名与同名冲突时，行内上下文将碰撞角色秘密保留�
   expect(secretsText).toContain('林岚密室钥匙')
   expect(secretsText).not.toContain('【当前视角已知真相】')
 })
+
+it('存在未揭晓指定角色秘密且角色名册不可用时阻断行内生成，仅有无人知晓或已揭晓秘密时仍放行', async () => {
+  const activeSelected = {
+    id: 'sec-selected-active',
+    title: '林岚暗格密钥',
+    truth: '林岚手里藏着北塔暗格密钥。',
+    visibility: 'selected' as const,
+    knownByCharacterIds: ['c-lin'],
+    revealChapter: 40,
+    revealedInFinalizedChapter: null,
+  }
+  bridge({
+    ...reads,
+    'db:character-roster-read': () => { throw new Error('SQLITE_BUSY') },
+    'db:story-secrets-get': () => [activeSelected],
+  })
+  await expect(prepare('continue')).rejects.toThrow('角色名册读取失败，无法核对秘密归属。')
+
+  bridge({
+    ...reads,
+    'db:character-roster-read': () => ({ status: 'legacy_repair_required', entries: [], aliases: [] }),
+    'db:story-secrets-get': () => [activeSelected],
+  })
+  await expect(prepare('continue')).rejects.toThrow('角色名册读取失败，无法核对秘密归属。')
+
+  bridge({
+    ...reads,
+    'db:character-roster-read': () => { throw new Error('SQLITE_BUSY') },
+    'db:story-secrets-get': () => [
+      { id: 'sec-nobody', title: '幕后黑手', truth: '灯塔底藏着黑潮会电台。', visibility: 'nobody', knownByCharacterIds: [], revealChapter: 40, revealedInFinalizedChapter: null },
+      { id: 'sec-revealed', title: '已揭晓秘密', truth: '旧船票已在第10章公开。', visibility: 'selected', knownByCharacterIds: ['c-lin'], revealChapter: 10, revealedInFinalizedChapter: null },
+    ],
+  })
+  const allowed = await prepare('continue')
+  expect(allowed.blocks.find(block => block.kind === 'secrets')?.text).toContain('幕后黑手')
+})

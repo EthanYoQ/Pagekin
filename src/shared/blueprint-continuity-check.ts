@@ -3,6 +3,7 @@ import { firstVisibleChapter, latestNodesBefore, type ContinuityNode } from './c
 import { estimateMaterialTokens } from './generation-owner-contract'
 import { factHash } from './consistency-preflight'
 import { isTerminalNarrativeThreadStatus, type NarrativeThreadView } from './narrative-thread'
+import { sha256Hex } from './sha256'
 import { storySecretKnownScopeLabel, type EpistemicCharacterRef, type StorySecret } from './story-secrets'
 import { writingLanguageText, type WritingLanguage } from './writing-language'
 
@@ -33,6 +34,7 @@ export interface ContinuityCheckNode {
   subjectName: string
   aspect: ContinuityCheckNodeAspect
   targetName?: string
+  scopeSignature?: string
   value: string
 }
 
@@ -172,6 +174,45 @@ function summarizeBlueprintPlanNode(chapter: ContinuityCheckChapter, writingLang
   return joined.slice(0, 320) || writingLanguageText(writingLanguage, `第${chapter.chapterNumber}章蓝图`, `Chapter ${chapter.chapterNumber} blueprint`)
 }
 
+export function isSecretActiveForContinuityCheck(
+  secret: StorySecret,
+  minChapter: number | undefined,
+): boolean {
+  if (secret.visibility === 'public') return false
+  const untilChapter = secretUntilChapter(secret)
+  if (minChapter !== undefined && untilChapter !== undefined && untilChapter <= minChapter) return false
+  return true
+}
+
+export function sameContinuityCheckNode(
+  left: ContinuityCheckNode | undefined,
+  right: ContinuityCheckNode | undefined,
+): boolean {
+  if (!left || !right) return false
+  return left.eventId === right.eventId
+    && left.subjectName === right.subjectName
+    && left.aspect === right.aspect
+    && left.targetName === right.targetName
+    && left.scopeSignature === right.scopeSignature
+    && left.value === right.value
+    && left.fromChapter === right.fromChapter
+    && left.untilChapter === right.untilChapter
+}
+
+export function sameContinuityCheckNodeList(
+  current: ReadonlyMap<string, ContinuityCheckNode> | null,
+  expected: readonly ContinuityCheckNode[],
+): boolean | null {
+  if (current === null) return null
+  if (current.size !== expected.length) return false
+  return expected.every(node => sameContinuityCheckNode(current.get(node.eventId), node))
+}
+
+function secretScopeSignature(secret: StorySecret): string | undefined {
+  if (secret.visibility !== 'selected') return undefined
+  return sha256Hex(JSON.stringify([...secret.knownByCharacterIds].sort())).slice(0, 16)
+}
+
 export function buildEpistemicCheckNodes(
   chapters: readonly ContinuityCheckChapter[],
   epistemic: EpistemicCheckContext,
@@ -182,10 +223,10 @@ export function buildEpistemicCheckNodes(
     ? Math.min(...chapters.map(chapter => chapter.chapterNumber))
     : undefined
   for (const secret of epistemic.secrets ?? []) {
-    if (secret.visibility === 'public') continue
+    if (!isSecretActiveForContinuityCheck(secret, minChapter)) continue
     const untilChapter = secretUntilChapter(secret)
-    if (minChapter !== undefined && untilChapter !== undefined && untilChapter <= minChapter) continue
     const scope = storySecretKnownScopeLabel(secret, writingLanguage, epistemic.characters)
+    const scopeSignature = secretScopeSignature(secret)
     const revealNote = secret.revealChapter !== null
       ? writingLanguageText(writingLanguage, `（计划第${secret.revealChapter}章揭晓）`, ` (planned reveal Ch.${secret.revealChapter})`)
       : ''
@@ -197,6 +238,7 @@ export function buildEpistemicCheckNodes(
       subjectName: secret.title,
       aspect: 'story_secret',
       targetName: scope,
+      ...(scopeSignature !== undefined ? { scopeSignature } : {}),
       value: `${secret.truth}${revealNote}`,
     })
   }

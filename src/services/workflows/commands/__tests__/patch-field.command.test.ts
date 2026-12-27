@@ -5,7 +5,7 @@ import type { StepCallbacks, WorkflowContext } from '../../../../stores/workflow
 import type { CharacterCard } from '../../../../stores/character-store'
 import type { NovelConfig, ProjectData } from '../../../../shared/ipc-channels'
 import { shown } from '../../../../i18n/__tests__/shown-locale'
-import { PatchFieldCommand, parsePatchFieldResponse, type PatchFieldTarget } from '../patch-field.command'
+import { PatchFieldCommand, parsePatchFieldOutcome, type PatchFieldTarget } from '../patch-field.command'
 import { useFakeModelStream, workflowRuntimeDependencies } from './workflow-generation-runtime.fixture'
 import type { WorkflowMainGenerationSelection } from '../base-command'
 
@@ -205,15 +205,21 @@ describe('PatchFieldCommand', () => {
     await expect(command.execute({ step: {}, context: makeContext(), callbacks })).rejects.toThrow()
   })
 
-  it('rejects array envelopes and strips orphan </think> tags in parsePatchFieldResponse', () => {
-    expect(parsePatchFieldResponse('[{"patchedText":"x","summary":"arr"}]')).toBeNull()
-    expect(parsePatchFieldResponse('推理过程</think>\n{"patchedText":"更克制冷峻。","summary":"微调语气"}')).toEqual({
-      patchedText: '更克制冷峻。',
-      summary: '微调语气',
+  it('rejects array envelopes and strips orphan </think> tags in parsePatchFieldOutcome', () => {
+    expect(parsePatchFieldOutcome('[{"patchedText":"x","summary":"arr"}]')).toEqual({ kind: 'invalid' })
+    expect(parsePatchFieldOutcome('推理过程</think>\n{"patchedText":"更克制冷峻。","summary":"微调语气"}')).toEqual({
+      kind: 'ok',
+      result: {
+        patchedText: '更克制冷峻。',
+        summary: '微调语气',
+      },
     })
-    expect(parsePatchFieldResponse('思考：整理句子</think>\n```json\n{"patchedText":"冷峻克制。","summary":"ok"}\n```')).toEqual({
-      patchedText: '冷峻克制。',
-      summary: 'ok',
+    expect(parsePatchFieldOutcome('思考：整理句子</think>\n```json\n{"patchedText":"冷峻克制。","summary":"ok"}\n```')).toEqual({
+      kind: 'ok',
+      result: {
+        patchedText: '冷峻克制。',
+        summary: 'ok',
+      },
     })
   })
 
@@ -263,5 +269,51 @@ describe('PatchFieldCommand', () => {
       new PatchFieldCommand({ target, instruction: '更克制' }, workflowRuntimeDependencies)
         .execute({ step: {}, context: makeContext(), callbacks }),
     ).rejects.toThrow('AI 返回格式不对，请重试。')
+  })
+
+  it('allows patching long setup fields above 8000 chars and reports over-length distinctly from invalid format', async () => {
+    const longWorld = '雾港法典与潮汐历法详解。'.repeat(750)
+    expect(longWorld.length).toBeGreaterThan(8_500)
+    const updatedWorld = `${longWorld}\n补充：大雾夜禁航。`
+
+    useFakeModelStream.setState({
+      generateStream: vi.fn<typeof originalGenerateStream>(async (_messages, streamCallbacks) => {
+        streamCallbacks.onDone?.(
+          JSON.stringify({ patchedText: updatedWorld, summary: '补充禁航规则' }),
+          undefined,
+          'stop',
+        )
+        return 'req-long-ok'
+      }),
+    })
+
+    const longTarget: PatchFieldTarget = {
+      scope: 'config',
+      fieldKey: 'worldSetting',
+      fieldLabel: ['世界观', 'World setting'],
+      currentValue: longWorld,
+      novelName: '雾港',
+      novelConfig: { ...baseConfig, worldSetting: longWorld },
+    }
+    const okResult = await new PatchFieldCommand({ target: longTarget, instruction: '补充大雾夜禁航' }, workflowRuntimeDependencies)
+      .execute({ step: {}, context: makeContext(), callbacks })
+    expect(okResult.patchedText).toBe(updatedWorld)
+
+    const overflowText = '超长段落。'.repeat(4_000)
+    expect(overflowText.length).toBeGreaterThan(longWorld.length + 8_000)
+    useFakeModelStream.setState({
+      generateStream: vi.fn<typeof originalGenerateStream>(async (_messages, streamCallbacks) => {
+        streamCallbacks.onDone?.(
+          JSON.stringify({ patchedText: overflowText, summary: '过长回复' }),
+          undefined,
+          'stop',
+        )
+        return 'req-long-overflow'
+      }),
+    })
+    await expect(
+      new PatchFieldCommand({ target: longTarget, instruction: '扩写' }, workflowRuntimeDependencies)
+        .execute({ step: {}, context: makeContext(), callbacks }),
+    ).rejects.toThrow('AI 返回内容过长，请缩小修改范围后重试。')
   })
 })

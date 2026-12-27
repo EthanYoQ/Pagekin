@@ -53,16 +53,28 @@ const PATCH_OPERATIONS = {
   character: 'generate-field:patch-character',
 } as const satisfies Record<PatchFieldTarget['scope'], GenerationOperation>
 
-const MAX_PATCHED_CHARS = 8000
+const MIN_PATCHED_CHARS = 8_000
+const MAX_PATCHED_CHARS_CEILING = 120_000
+const PATCHED_CHARS_HEADROOM = 8_000
 const MAX_SUMMARY_CHARS = 300
 
-export function parsePatchFieldResponse(raw: string): PatchFieldResult | null {
+export type PatchFieldParseOutcome =
+  | { kind: 'ok'; result: PatchFieldResult }
+  | { kind: 'too_long'; maxChars: number }
+  | { kind: 'invalid' }
+
+export function patchFieldMaxChars(currentValueLength: number): number {
+  return Math.min(MAX_PATCHED_CHARS_CEILING, Math.max(MIN_PATCHED_CHARS, currentValueLength + PATCHED_CHARS_HEADROOM))
+}
+
+export function parsePatchFieldOutcome(raw: string, maxChars = MIN_PATCHED_CHARS): PatchFieldParseOutcome {
   const record = parseJsonObjectEnvelope(raw)
-  if (!record || typeof record.patchedText !== 'string') return null
+  if (!record || typeof record.patchedText !== 'string') return { kind: 'invalid' }
   const patchedText = record.patchedText.trim()
-  if (!patchedText || patchedText.length > MAX_PATCHED_CHARS) return null
+  if (!patchedText) return { kind: 'invalid' }
+  if (patchedText.length > maxChars) return { kind: 'too_long', maxChars }
   const summary = typeof record.summary === 'string' ? record.summary.trim().slice(0, MAX_SUMMARY_CHARS) : ''
-  return { patchedText, summary }
+  return { kind: 'ok', result: { patchedText, summary } }
 }
 
 function defaultExpandInstruction(scope: PatchFieldTarget['scope'], writingLanguage: WritingLanguage): string {
@@ -214,13 +226,23 @@ export class PatchFieldCommand extends BaseWorkflowCommand<PatchFieldResult> {
         context,
       )
       this.assertNotCancelled(context)
-      const parsed = parsePatchFieldResponse(content)
-      if (!parsed) {
+      const maxPatchedChars = patchFieldMaxChars(this.params.target.currentValue.length)
+      const parsed = parsePatchFieldOutcome(content, maxPatchedChars)
+      if (parsed.kind === 'too_long') {
+        throw authorError(context.interfaceLocale, {
+          note: note(
+            'AI 返回内容过长，请缩小修改范围后重试。',
+            'The AI reply is too long. Narrow your edit and try again.',
+            'AIの応答が長すぎます。範囲を絞って再試行してください。',
+          ),
+        })
+      }
+      if (parsed.kind !== 'ok') {
         throw authorError(context.interfaceLocale, {
           note: note('AI 返回格式不对，请重试。', 'The AI reply format was invalid. Try again.', 'AIの応答形式が正しくありません。再試行してください。'),
         })
       }
-      return parsed
+      return parsed.result
     } catch (error) {
       if (isWorkflowCancellation(error)) this.assertNotCancelled(context)
       throw error

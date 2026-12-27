@@ -1,6 +1,14 @@
 import { chapterTimeContinuity } from '../../../shared/chapter-time-continuity'
 import { ignoreFailure } from '../../../shared/ignore-failure'
-import { escapePromptTag, formatEpistemicStorySecretsBlock, validateStorySecrets, type StorySecret } from '../../../shared/story-secrets'
+import {
+  MAX_WORKFLOW_STORY_SECRETS_PROMPT_CHARS,
+  STORY_SECRETS_ROSTER_UNAVAILABLE_NOTE,
+  escapePromptTag,
+  formatEpistemicStorySecretsBlock,
+  hasUnrevealedSelectedStorySecret,
+  validateStorySecrets,
+  type StorySecret,
+} from '../../../shared/story-secrets'
 import { authorError, displayedErrorMessage, resultFailure, titledFallback } from '../../../i18n/app-errors'
 import { selectCopy } from '../../../i18n/core'
 import { authorOwned, note } from '../../../shared/failure'
@@ -806,12 +814,19 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
         ),
       })
     }
+    if (
+      characterMaterial.entries === undefined
+      && hasUnrevealedSelectedStorySecret(storySecrets, this.chapterInfo.chapterNumber)
+    ) {
+      throw authorError(context.interfaceLocale, { note: STORY_SECRETS_ROSTER_UNAVAILABLE_NOTE })
+    }
     const epistemicSecrets = formatEpistemicStorySecretsBlock(storySecrets, {
       chapterNumber: this.chapterInfo.chapterNumber,
       povCharacterName: this.chapterInfo.povCharacter,
       characters: characterMaterial.entries,
       historicalAliases: characterMaterial.historicalAliases,
       writingLanguage,
+      maxChars: MAX_WORKFLOW_STORY_SECRETS_PROMPT_CHARS,
     })
 
     if (defaultMain && earlyRecovery?.selectedDraftIds.length && !earlyRecovery.selectedDrafts)

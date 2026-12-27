@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
-  buildBlueprintContinuityCheckTask, continuityFindingKey, isChapterAsChecked, parseBlueprintContinuityCheck, selectContinuityCheckScope,
-  type ContinuityCheckChapter, type ContinuityCheckNode,
+  buildBlueprintContinuityCheckTask, buildEpistemicCheckNodes, continuityFindingKey, isChapterAsChecked,
+  isSecretActiveForContinuityCheck, parseBlueprintContinuityCheck, sameContinuityCheckNodeList,
+  selectContinuityCheckScope, type ContinuityCheckChapter, type ContinuityCheckNode,
 } from '../blueprint-continuity-check'
 import type { ContinuityNode } from '../character-continuity'
 import { exemptedFactKeys, findBlueprintContinuityRisks } from '../consistency-preflight'
@@ -268,4 +269,48 @@ it('已揭晓秘密不占 4096 token 预算，不会挤掉候选章节覆盖', (
   )
   expect(scope.chapters.map(item => item.chapterNumber)).toEqual([15, 16, 17, 18])
   expect(scope.nodes.filter(item => item.aspect === 'story_secret')).toEqual([])
+})
+
+it('更换未解析角色归属时 targetName 不泄露 UUID 且 scopeSignature 触发过期检测并可经 JSON 持久化', () => {
+  const checkedChapters = [chapter(2, '第2章调查')]
+  const secretOwnerA = {
+    id: 'sec-owner',
+    title: '密室钥匙',
+    truth: '只有内鬼持有备用钥匙。',
+    visibility: 'selected' as const,
+    knownByCharacterIds: ['char-uuid-a'],
+    revealChapter: 12,
+    revealedInFinalizedChapter: null,
+  }
+  const secretOwnerB = {
+    ...secretOwnerA,
+    knownByCharacterIds: ['char-uuid-b'],
+  }
+
+  const zhNodesA = buildEpistemicCheckNodes(checkedChapters, { secrets: [secretOwnerA], characters: [] }, 'zh-CN')
+  const zhNodesB = buildEpistemicCheckNodes(checkedChapters, { secrets: [secretOwnerB], characters: [] }, 'zh-CN')
+  const enNodesA = buildEpistemicCheckNodes(checkedChapters, { secrets: [secretOwnerA], characters: [] }, 'en-US')
+  const enNodesB = buildEpistemicCheckNodes(checkedChapters, { secrets: [secretOwnerB], characters: [] }, 'en-US')
+
+  expect(zhNodesA[0]!.targetName).toBe('1 位未命名角色')
+  expect(zhNodesB[0]!.targetName).toBe('1 位未命名角色')
+  expect(enNodesA[0]!.targetName).toBe('1 unnamed character')
+  expect(enNodesB[0]!.targetName).toBe('1 unnamed character')
+  expect(JSON.stringify(zhNodesA)).not.toContain('char-uuid-a')
+  expect(JSON.stringify(zhNodesB)).not.toContain('char-uuid-b')
+  expect(zhNodesA[0]!.scopeSignature).toMatch(/^[0-9a-f]{16}$/u)
+  expect(zhNodesB[0]!.scopeSignature).toMatch(/^[0-9a-f]{16}$/u)
+  expect(zhNodesA[0]!.scopeSignature).not.toBe(zhNodesB[0]!.scopeSignature)
+
+  const persisted = JSON.parse(JSON.stringify(zhNodesA)) as ContinuityCheckNode[]
+  expect(sameContinuityCheckNodeList(new Map(zhNodesA.map(item => [item.eventId, item])), persisted)).toBe(true)
+  expect(sameContinuityCheckNodeList(new Map(zhNodesB.map(item => [item.eventId, item])), persisted)).toBe(false)
+
+  const promptPayload = buildBlueprintContinuityCheckTask({ writingLanguage: 'zh-CN', chapters: checkedChapters, nodes: zhNodesA })
+  expect(promptPayload.messages[1]!.content).not.toContain('scopeSignature')
+  expect(promptPayload.messages[1]!.content).not.toContain(zhNodesA[0]!.scopeSignature!)
+
+  expect(isSecretActiveForContinuityCheck({ ...secretOwnerA, revealChapter: 2 }, 2)).toBe(false)
+  expect(isSecretActiveForContinuityCheck({ ...secretOwnerA, revealChapter: 3 }, 2)).toBe(true)
+  expect(isSecretActiveForContinuityCheck({ ...secretOwnerA, revealChapter: null }, 2)).toBe(true)
 })

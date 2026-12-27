@@ -176,7 +176,22 @@ describe('BlueprintRepository.applyRipplePatches CAS', () => {
       { chapterNumber: 12, baseBlueprintHash: hash12, patch: { characters: [1] as unknown as string[] } },
     ])).toThrow('BLUEPRINT_RIPPLE_APPLY_INVALID')
 
+    expect(() => BlueprintRepository.applyRipplePatches([
+      { chapterNumber: 11, baseBlueprintHash: hash11, patch: { title: '   ' } },
+    ])).toThrow('BLUEPRINT_RIPPLE_APPLY_INVALID')
+
+    expect(() => BlueprintRepository.applyRipplePatches([
+      { chapterNumber: 11, baseBlueprintHash: hash11, patch: { keyEvents: '' } },
+    ])).toThrow('BLUEPRINT_RIPPLE_APPLY_INVALID')
+
     expect(BlueprintRepository.getByChapter(11)?.title).toBe('旧第11章')
     expect(BlueprintRepository.getByChapter(12)?.title).toBe('旧第12章')
+
+    const clearOptional = BlueprintRepository.applyRipplePatches([
+      { chapterNumber: 11, baseBlueprintHash: hash11, patch: { suspenseHook: '', povCharacter: '' } },
+    ])
+    expect(clearOptional).toEqual({ appliedChapters: [11], staleChapters: [] })
+    expect(BlueprintRepository.getByChapter(11)?.suspenseHook).toBe('')
+    expect(BlueprintRepository.getByChapter(11)?.povCharacter).toBeUndefined()
   })
 })

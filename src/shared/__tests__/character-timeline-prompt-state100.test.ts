@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { characterTimelinePromptLines } from '../character-timeline-prompt'
+import { characterTimelinePromptLines, formatContinuityTimelineHighlights } from '../character-timeline-prompt'
 import type { ContinuityNode } from '../character-continuity'
 import { synopsisForDraftChapter } from '../synopsis-chapter-range'
 
@@ -239,5 +239,56 @@ describe('百章角色状态提示词与大纲截取防泄漏回归', () => {
     expect(ch11).toContain('## Chapter 11: Return')
     expect(ch11).toContain('Chapter 11 return payload.')
     expect(ch11).not.toContain('Opening details.')
+  })
+
+  it('formatContinuityTimelineHighlights sorts chronologically across characters before taking latest 24 and localizes state/relation labels with targetName', () => {
+    const subjectSortedNodes: ContinuityNode[] = [
+      ...Array.from({ length: 15 }, (_, index) => ({
+        ...derivedNode('physicalState', 20 + index, `主角近况${index + 1}`, `引文${index + 1}`, index + 1),
+        eventId: `ev-a-${index + 1}`,
+        subjectId: 'char-a-protagonist',
+        subjectName: '林岚',
+      })),
+      ...Array.from({ length: 25 }, (_, index) => ({
+        ...derivedNode('location', index + 1, `旧港第${index + 1}区`, `地点${index + 1}`, 100 + index),
+        eventId: `ev-z-${index + 1}`,
+        subjectId: 'char-z-extra',
+        subjectName: '配角甲',
+      })),
+      {
+        ...relationNode('char-shen', '沈舟', '仇敌', 34, 200),
+        eventId: 'ev-rel-lin-shen',
+        subjectId: 'char-a-protagonist',
+        subjectName: '林岚',
+      },
+      {
+        ...derivedNode('keyItems', 40, '未来章物品', '不应进入35章前', 201),
+        eventId: 'ev-future',
+        subjectId: 'char-a-protagonist',
+        subjectName: '林岚',
+      },
+    ]
+
+    const zh = formatContinuityTimelineHighlights(subjectSortedNodes, {
+      throughChapter: 35,
+      writingLanguage: 'zh-CN',
+      limit: 24,
+    })
+    expect(zh).toHaveLength(24)
+    expect(zh.some(line => line.includes('林岚') && line.includes('身体状态：主角近况15'))).toBe(true)
+    expect(zh.some(line => line.includes('第34章 林岚 与沈舟的关系：仇敌'))).toBe(true)
+    expect(zh.some(line => line.includes('未来章物品'))).toBe(false)
+    expect(zh.some(line => line.includes('physicalState') || line.includes('relation'))).toBe(false)
+    expect(zh.some(line => line.includes('旧港第1区'))).toBe(false)
+
+    const en = formatContinuityTimelineHighlights(subjectSortedNodes, {
+      throughChapter: 35,
+      writingLanguage: 'en-US',
+      limit: 24,
+    })
+    expect(en).toHaveLength(24)
+    expect(en.some(line => line.includes('Chapter 34 林岚 relationship with 沈舟: 仇敌'))).toBe(true)
+    expect(en.some(line => line.includes('physical state: 主角近况15'))).toBe(true)
+    expect(en.some(line => line.includes('physicalState'))).toBe(false)
   })
 })
