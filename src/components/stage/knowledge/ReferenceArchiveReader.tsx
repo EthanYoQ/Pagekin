@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronRight, Trash2 } from 'lucide-react'
-import { displayedErrorMessage } from '../../../i18n/app-errors'
+import { failureText, reasonOf } from '../../../i18n/app-errors'
 import {
   adoptImportSuggestions,
   composeWritingStyleApplication,
@@ -110,7 +110,7 @@ export function ReferenceArchiveReader({ runId, onDeleted }: ReferenceArchiveRea
       if (!reads.current.isLatest(req) || !isProjectSessionCurrent(session)) return
       setLoaded(prev => (preserveDraft && prev?.detail.summary.runId === runId ? prev : null))
       setDeleteOpen(false)
-      setError(displayedErrorMessage(interfaceLocale, caught))
+      setError(failureText(interfaceLocale, reasonOf(caught)))
       setSettledKey(targetKey)
     }
   }, [interfaceLocale, runId])
@@ -141,7 +141,7 @@ export function ReferenceArchiveReader({ runId, onDeleted }: ReferenceArchiveRea
       await reload(true)
     } catch (caught) {
       if (!isProjectSessionCurrent(session)) return
-      setError(displayedErrorMessage(interfaceLocale, caught))
+      setError(failureText(interfaceLocale, reasonOf(caught)))
       await reload(true, true)
     } finally {
       if (isProjectSessionCurrent(session)) setBusy(false)
@@ -161,7 +161,7 @@ export function ReferenceArchiveReader({ runId, onDeleted }: ReferenceArchiveRea
       onDeleted(runId)
     } catch (caught) {
       if (!isProjectSessionCurrent(session)) return
-      setError(displayedErrorMessage(interfaceLocale, caught))
+      setError(failureText(interfaceLocale, reasonOf(caught)))
     } finally {
       if (isProjectSessionCurrent(session)) setBusy(false)
     }
