@@ -38,6 +38,7 @@ import {
 import type { StepCallbacks, WorkflowContext } from '../../../stores/workflow-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { useWorkflowStore } from '../../../stores/workflow-store'
+import { globalEventBus, type EventPayloadMap } from '../../../shared/event-bus'
 import { shown } from '../../../i18n/__tests__/shown-locale'
 import { appErrorMessage } from '../../../i18n/app-errors'
 import type { InterfaceLocale } from '../../../i18n/types'
@@ -724,5 +725,66 @@ describe('作者在一批参照章节导入途中取消（#587）', () => {
     expectEndedWith(ended.steps[0], 'failed', 'EMBEDDING_SPACE_BUSY')
     expect(channels).toContain('db:import-run-fail')
     expect(channels).not.toContain('db:import-run-cancel-at-boundary')
+  })
+})
+
+describe('参考书导入完成后的知识库书架刷新（#1507）', () => {
+  async function runRefreshStep(overrides: Partial<ImportRunSnapshot>) {
+    const snapshot = run({
+      stage: 'refresh',
+      status: 'running',
+      referenceIsolated: true,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: true,
+      ...overrides,
+    })
+    const execution = { owner: executionOwner, epoch: 1, expiresAt: Number.MAX_SAFE_INTEGER }
+    const refreshes: EventPayloadMap['REFRESH_RESOURCE'][] = []
+    const offRefresh = globalEventBus.on('REFRESH_RESOURCE', payload => { refreshes.push(payload) })
+    ipcMocks.invoke.mockImplementation(async (_session, channel: string) => {
+      switch (channel) {
+        case 'db:import-run-get': return snapshot
+        case 'db:import-run-start-resume': return { success: true, start: { run: snapshot, execution } }
+        case 'db:import-run-renew-execution': return { success: true, execution }
+        case 'db:import-run-complete-batch': return { success: true, cancelApplied: false, run: snapshot }
+        case 'db:import-run-complete': return { success: true, run: { ...snapshot, stage: 'completed', status: 'completed' } }
+        case 'db:import-run-advance-stage': return { success: true, run: { ...snapshot, stage: 'completed', status: 'completed' } }
+        case 'db:character-list': return []
+        case 'db:draft-list-all': return []
+        default: throw new Error(`测试未配置桌面调用：${channel}`)
+      }
+    })
+    try {
+      const workflow = createImportWorkflow({
+        projectPath: session.projectPath,
+        projectSession: session,
+        run: snapshot,
+        executionOwner,
+      })
+      const refreshStep = workflow.steps.find(step => typeof step.name === 'object' && 'key' in step.name && step.name.key === 'import.refresh')!
+      await refreshStep.executor({} as never, context(), callbacks)
+      return refreshes
+    } finally {
+      offRefresh()
+    }
+  }
+
+  it('勾选参考知识库拆解且跳过宏观与蓝图时，刷新阶段发出 fileTree 刷新事件通知已打开的知识库页', async () => {
+    const refreshes = await runRefreshStep({ skipKnowledge: false, styleOnly: false })
+
+    expect(refreshes).toEqual([{
+      resources: ['fileTree'],
+      projectPath: session.projectPath,
+      projectSession: session,
+    }])
+  })
+
+  it('仅学文风或跳过知识库拆解时，刷新阶段不发出 fileTree 刷新事件', async () => {
+    const styleOnlyRefreshes = await runRefreshStep({ styleOnly: true, skipKnowledge: true, referenceIsolated: false })
+    const skipKnowledgeRefreshes = await runRefreshStep({ styleOnly: false, skipKnowledge: true })
+
+    expect(styleOnlyRefreshes).toEqual([])
+    expect(skipKnowledgeRefreshes).toEqual([])
   })
 })
