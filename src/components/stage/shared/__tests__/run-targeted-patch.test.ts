@@ -153,7 +153,14 @@ describe('runBlueprintRipplePatch roster fail-closed guard and final sent messag
       'db:story-secrets-get': () => [
         { ...ACTIVE_SELECTED_SECRET, id: 'sec-nobody', visibility: 'nobody', knownByCharacterIds: [], knownByFromChapter: undefined },
         { ...ACTIVE_SELECTED_SECRET, id: 'sec-empty', knownByCharacterIds: [], knownByFromChapter: undefined },
-        { ...ACTIVE_SELECTED_SECRET, id: 'sec-revealed', revealChapter: 4, publiclyKnownFromChapter: 4 },
+        {
+          ...ACTIVE_SELECTED_SECRET,
+          id: 'sec-revealed',
+          title: '旧灯塔公开传闻',
+          truth: '全港居民在第4章就已知晓旧灯塔失火真相。',
+          revealChapter: 4,
+          publiclyKnownFromChapter: 4,
+        },
       ],
     })
 
@@ -162,7 +169,8 @@ describe('runBlueprintRipplePatch roster fail-closed guard and final sent messag
     expect(sentTasks).toHaveLength(1)
     const userPayload = JSON.parse(sentTasks[0]!.messages[1]!.content) as { epistemicGuard?: string }
     expect(userPayload.epistemicGuard).toContain('守塔人密约')
-    expect(userPayload.epistemicGuard).not.toContain('sec-revealed')
+    expect(userPayload.epistemicGuard).not.toContain('旧灯塔公开传闻')
+    expect(userPayload.epistemicGuard).not.toContain('全港居民在第4章就已知晓旧灯塔失火真相')
   })
 
   it('sends resolved secret epistemicGuard and director-only future thread constraints in the actual LLM messages', async () => {
