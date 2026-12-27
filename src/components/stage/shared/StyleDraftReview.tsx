@@ -95,11 +95,19 @@ export function StyleDraftReview({
       )}
 
       {showDiff && (
-        <div className="stage-style-extract-preview" data-testid="style-extract-diff-preview">
+        <div className="stage-style-extract-preview-wrap" data-testid="style-extract-diff-preview">
           <p className="stage-style-extract-preview-label">
-            {text('应用效果对比（红删绿增，确认后生效）', 'Preview diff (red removed, green added; applied only when you confirm)', '適用後の差分（赤が削除、緑が追加。確定するまで反映されません）')}
+            {hasCurrent
+              ? text('与现有文风的差别', 'Changes from current style', '現在の文体との違い')
+              : text('提取结果', 'Extracted style', '抽出結果')}
           </p>
-          <FieldDiff before={currentValue} after={composed} />
+          <div className="stage-style-extract-preview">
+            {hasCurrent ? (
+              <FieldDiff before={currentValue} after={composed} className="stage-style-extract-diff" />
+            ) : (
+              <p className="stage-style-extract-prose">{draft}</p>
+            )}
+          </div>
         </div>
       )}
 

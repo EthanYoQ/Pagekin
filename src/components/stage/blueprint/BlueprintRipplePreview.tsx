@@ -1,13 +1,15 @@
-import { Fragment } from 'react'
+import { Fragment, useEffect, useRef, type RefObject } from 'react'
 import {
-  BLUEPRINT_RIPPLE_FIELDS,
+  changedFieldsOfRippleProposal,
   type BlueprintRippleChapterProposal,
   type BlueprintRippleField,
   type BlueprintRipplePatchResult,
 } from '../../../shared/blueprint-ripple-patch'
+import { pluralEn } from '../../../shared/plural-en'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { Button } from '../../ui/Button'
 import { Check } from '../../ui/Check'
+import { InlineConfirm } from '../../ui/InlineConfirm'
 import { Notice } from '../../ui/Notice'
 import { FieldDiff } from '../shared/FieldDiff'
 import { RIPPLE_FIELD_LABELS } from './blueprint-ripple-labels'
@@ -17,15 +19,25 @@ export type ChapterApplyState = 'pending' | 'accepted' | 'stale'
 export interface BlueprintRipplePreviewProps {
   result: BlueprintRipplePatchResult
   chapterStatus: Readonly<Record<number, ChapterApplyState>>
-  checkedChapters: ReadonlySet<number>
+  checkedFieldsByChapter: Readonly<Record<number, readonly BlueprintRippleField[]>>
+  appliedFieldsByChapter: Readonly<Record<number, readonly BlueprintRippleField[]>>
   draftedChapters: ReadonlySet<number>
+  unsavedChapters: ReadonlySet<number>
+  liveChangedChapters: ReadonlySet<number>
+  initialFocusTarget: { chapterNumber: number; field: BlueprintRippleField } | null
+  confirmingDiscard: boolean
+  discardTriggerRef: RefObject<HTMLButtonElement | null>
   hasNextBatch: boolean
   applying: boolean
   error: string | null
   listSeparator: string
-  onToggleChecked: (chapterNumber: number, checked: boolean) => void
+  onToggleChapter: (chapterNumber: number, checked: boolean) => void
+  onToggleField: (chapterNumber: number, field: BlueprintRippleField, checked: boolean) => void
+  onFocusField: (chapterNumber: number, field: BlueprintRippleField) => void
   onApplyOne: (proposal: BlueprintRippleChapterProposal) => void
   onShiftNextBatch: () => void
+  onConfirmDiscard: () => void
+  onCancelDiscard: () => void
 }
 
 function formatFieldValue(
@@ -87,41 +99,86 @@ function PartialDiscardedNotice() {
 function ProposalCard({
   proposal,
   status,
-  checked,
+  checkedFields,
+  appliedFields,
   hasDraft,
+  isUnsaved,
+  isLiveChanged,
+  focusField,
   applying,
   listSeparator,
-  onToggleChecked,
+  onToggleChapter,
+  onToggleField,
+  onFocusField,
   onApplyOne,
 }: {
   proposal: BlueprintRippleChapterProposal
   status: ChapterApplyState
-  checked: boolean
+  checkedFields: readonly BlueprintRippleField[]
+  appliedFields: readonly BlueprintRippleField[] | undefined
   hasDraft: boolean
+  isUnsaved: boolean
+  isLiveChanged: boolean
+  focusField: BlueprintRippleField | null
   applying: boolean
   listSeparator: string
-  onToggleChecked: (checked: boolean) => void
+  onToggleChapter: (checked: boolean) => void
+  onToggleField: (field: BlueprintRippleField, checked: boolean) => void
+  onFocusField: (field: BlueprintRippleField) => void
   onApplyOne: () => void
 }) {
   const text = useLocaleStore(s => s.text)
-  const changedFields = BLUEPRINT_RIPPLE_FIELDS.filter(field => proposal.after[field] !== undefined)
+  const focusedRef = useRef<HTMLInputElement | null>(null)
+  const restoredFocusRef = useRef(false)
+  const changedFields = changedFieldsOfRippleProposal(proposal)
+  const checkedSet = new Set(checkedFields)
+  const selectedCount = changedFields.filter(field => checkedSet.has(field)).length
+  const allChecked = changedFields.length > 0 && selectedCount === changedFields.length
+  const indeterminate = selectedCount > 0 && selectedCount < changedFields.length
   const chapterHeading = text(`第 ${proposal.chapterNumber} 章`, `Chapter ${proposal.chapterNumber}`, `第${proposal.chapterNumber}章`)
+  const appliedCount = appliedFields?.length ?? changedFields.length
+  const partialAccepted = status === 'accepted' && appliedCount < changedFields.length
+
+  useEffect(() => {
+    if (!focusField || restoredFocusRef.current || status !== 'pending') return
+    if (focusedRef.current) {
+      restoredFocusRef.current = true
+      focusedRef.current.focus()
+    }
+  }, [focusField, status])
 
   return (
     <li className="stage-ripple-card" data-status={status}>
       <div className="stage-ripple-card-head">
-        {status === 'pending' ? (
-          <Check
-            checked={checked}
-            disabled={applying}
-            onChange={onToggleChecked}
-            label={chapterHeading}
-          />
-        ) : (
-          <h3 className="stage-ripple-card-title">{chapterHeading}</h3>
-        )}
+        <div className="stage-ripple-card-head-main">
+          {status === 'pending' ? (
+            <Check
+              checked={allChecked}
+              indeterminate={indeterminate}
+              disabled={applying || isUnsaved}
+              onChange={onToggleChapter}
+              label={chapterHeading}
+            />
+          ) : (
+            <h3 className="stage-ripple-card-title">{chapterHeading}</h3>
+          )}
+          {status === 'pending' && changedFields.length > 1 && (
+            <span className="stage-ripple-card-count">
+              {text(
+                `已选 ${selectedCount} / ${changedFields.length} 项`,
+                `${selectedCount} / ${changedFields.length} selected`,
+                `${selectedCount} / ${changedFields.length}項目を選択`,
+              )}
+            </span>
+          )}
+        </div>
         {status === 'pending' && (
-          <Button variant="secondary" size="sm" disabled={applying} onClick={onApplyOne}>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={applying || selectedCount === 0 || isUnsaved}
+            onClick={onApplyOne}
+          >
             {text('接受本章', 'Accept chapter', 'この章を適用')}
           </Button>
         )}
@@ -130,18 +187,63 @@ function ProposalCard({
       {proposal.reason && <p className="stage-ripple-reason">{proposal.reason}</p>}
 
       <dl className="stage-ripple-fields" aria-label={text('改动对比', 'Changes', '変更の比較')}>
-        {changedFields.map(field => (
-          <Fragment key={field}>
-            <dt>{text(...RIPPLE_FIELD_LABELS[field])}</dt>
-            <dd>
-              <FieldDiff
-                before={formatFieldValue(field, proposal.before[field], listSeparator)}
-                after={formatFieldValue(field, proposal.after[field], listSeparator)}
-              />
-            </dd>
-          </Fragment>
-        ))}
+        {changedFields.map(field => {
+          const fieldLabel = text(...RIPPLE_FIELD_LABELS[field])
+          const isFieldChecked = checkedSet.has(field)
+          const wasSkipped = status === 'accepted' && appliedFields !== undefined && !appliedFields.includes(field)
+          return (
+            <Fragment key={field}>
+              <dt>
+                {status === 'pending' ? (
+                  <Check
+                    checked={isFieldChecked}
+                    disabled={applying || isUnsaved}
+                    inputRef={focusField === field ? focusedRef : undefined}
+                    onFocus={() => onFocusField(field)}
+                    onChange={checked => onToggleField(field, checked)}
+                    label={fieldLabel}
+                  />
+                ) : (
+                  <span className="stage-ripple-field-label">
+                    {fieldLabel}
+                    {wasSkipped && (
+                      <span className="stage-ripple-field-skipped">
+                        {text('未勾选', 'Skipped', '未選択')}
+                      </span>
+                    )}
+                  </span>
+                )}
+              </dt>
+              <dd data-unchecked={status === 'pending' && !isFieldChecked ? 'true' : undefined}>
+                <FieldDiff
+                  before={formatFieldValue(field, proposal.before[field], listSeparator)}
+                  after={formatFieldValue(field, proposal.after[field], listSeparator)}
+                />
+              </dd>
+            </Fragment>
+          )
+        })}
       </dl>
+
+      {isUnsaved && status === 'pending' && (
+        <p className="stage-ripple-note" role="alert">
+          {text(
+            `第 ${proposal.chapterNumber} 章有未保存的蓝图修改，请先保存或放弃后再应用提案。`,
+            `Chapter ${proposal.chapterNumber} has unsaved blueprint edits. Save or discard them before applying this proposal.`,
+            `第${proposal.chapterNumber}章には未保存のブループリント変更があります。先に保存または破棄してから適用してください。`,
+          )}
+        </p>
+      )}
+
+      {!isUnsaved && isLiveChanged && status === 'pending' && (
+        <p className="stage-ripple-note">
+          {text(
+            `第 ${proposal.chapterNumber} 章蓝图在生成预览后已有变动，应用时将跳过以避免覆盖。`,
+            `Chapter ${proposal.chapterNumber} changed after this preview was generated and will be skipped to avoid overwriting.`,
+            `第${proposal.chapterNumber}章はプレビュー生成後に変更されたため、上書き防止のため適用時にスキップされます。`,
+          )}
+        </p>
+      )}
 
       {hasDraft && status === 'pending' && (
         <p className="stage-ripple-note">
@@ -155,7 +257,13 @@ function ProposalCard({
 
       {status === 'accepted' && (
         <p className="stage-ripple-status" data-tone="ok" role="status">
-          {text('已接受，蓝图已更新。', 'Accepted. The blueprint is updated.', '適用しました。ブループリントを更新しました。')}
+          {partialAccepted
+            ? text(
+                `已接受 ${appliedCount} / ${changedFields.length} 项改动，蓝图已更新。`,
+                `Accepted ${appliedCount} of ${changedFields.length} ${pluralEn(changedFields.length, 'field change')}. The blueprint is updated.`,
+                `${appliedCount} / ${changedFields.length}項目の変更を適用しました。ブループリントを更新しました。`,
+              )
+            : text('已接受，蓝图已更新。', 'Accepted. The blueprint is updated.', '適用しました。ブループリントを更新しました。')}
         </p>
       )}
 
@@ -171,15 +279,25 @@ function ProposalCard({
 export function BlueprintRipplePreview({
   result,
   chapterStatus,
-  checkedChapters,
+  checkedFieldsByChapter,
+  appliedFieldsByChapter,
   draftedChapters,
+  unsavedChapters,
+  liveChangedChapters,
+  initialFocusTarget,
+  confirmingDiscard,
+  discardTriggerRef,
   hasNextBatch,
   applying,
   error,
   listSeparator,
-  onToggleChecked,
+  onToggleChapter,
+  onToggleField,
+  onFocusField,
   onApplyOne,
   onShiftNextBatch,
+  onConfirmDiscard,
+  onCancelDiscard,
 }: BlueprintRipplePreviewProps) {
   const text = useLocaleStore(s => s.text)
   const hasDiscardedEdits = result.droppedChapters > 0 || result.invalidFieldsDropped > 0
@@ -191,6 +309,21 @@ export function BlueprintRipplePreview({
 
   return (
     <div className="stage-ripple-preview">
+      {confirmingDiscard && (
+        <InlineConfirm
+          message={text(
+            '放弃后这份未应用的蓝图微调提案将清空。',
+            'Discarding clears this unapplied blueprint patch proposal.',
+            '破棄すると、この未適用のブループリント調整提案は消去されます。',
+          )}
+          cancelLabel={text('保留', 'Keep', '残す')}
+          confirmLabel={text('放弃提案', 'Discard proposal', '提案を破棄')}
+          onConfirm={onConfirmDiscard}
+          onCancel={onCancelDiscard}
+          returnFocusRef={discardTriggerRef}
+        />
+      )}
+
       {result.downstreamImpactWarning && (
         <Notice
           tone="warn"
@@ -227,11 +360,21 @@ export function BlueprintRipplePreview({
                 key={proposal.chapterNumber}
                 proposal={proposal}
                 status={chapterStatus[proposal.chapterNumber] ?? 'pending'}
-                checked={checkedChapters.has(proposal.chapterNumber)}
+                checkedFields={checkedFieldsByChapter[proposal.chapterNumber] ?? []}
+                appliedFields={appliedFieldsByChapter[proposal.chapterNumber]}
                 hasDraft={draftedChapters.has(proposal.chapterNumber)}
+                isUnsaved={unsavedChapters.has(proposal.chapterNumber)}
+                isLiveChanged={liveChangedChapters.has(proposal.chapterNumber)}
+                focusField={
+                  initialFocusTarget?.chapterNumber === proposal.chapterNumber
+                    ? initialFocusTarget.field
+                    : null
+                }
                 applying={applying}
                 listSeparator={listSeparator}
-                onToggleChecked={checked => onToggleChecked(proposal.chapterNumber, checked)}
+                onToggleChapter={checked => onToggleChapter(proposal.chapterNumber, checked)}
+                onToggleField={(field, checked) => onToggleField(proposal.chapterNumber, field, checked)}
+                onFocusField={field => onFocusField(proposal.chapterNumber, field)}
                 onApplyOne={() => onApplyOne(proposal)}
               />
             ))}

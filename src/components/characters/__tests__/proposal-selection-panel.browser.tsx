@@ -265,7 +265,7 @@ it('导入角色提议在三种界面语言下同时展示别名与当前状态�
   expect(chenCard!.textContent).toContain('别名：')
   expect(chenCard!.textContent).toContain('陈九爷')
   expect(chenCard!.textContent).toContain('老陈')
-  const aliasPills = [...chenCard!.querySelectorAll('span.rounded-\\[var\\(--radius-sm\\)\\]')].map(node => node.textContent)
+  const aliasPills = [...chenCard!.querySelectorAll('[data-alias-chip]')].map(node => node.textContent)
   expect(aliasPills).toEqual(['陈九爷', '老陈'])
   expect(chenCard!.textContent).toContain('位置：旧港当铺')
   expect(chenCard!.textContent).toContain('关键物品：青铜账簿')

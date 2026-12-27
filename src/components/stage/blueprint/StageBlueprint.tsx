@@ -1,16 +1,24 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { BookOpen, ListChecks, MoreHorizontal, ScanSearch, Sparkles, WandSparkles } from 'lucide-react'
 import { blueprintWritePrefill } from '../../../services/chapter-write-launch'
 import type { DirectoryWorkflowParams } from '../../../services/workflows/directory-workflow'
+import {
+  pendingRippleProposalsCount,
+  useBlueprintRippleDraftStore,
+  type BlueprintRippleDraftProposal,
+} from '../../../stores/blueprint-ripple-draft-store'
 import { useLocaleStore } from '../../../stores/locale-store'
+import { useProjectStore } from '../../../stores/project-store'
 import { useStageStore } from '../../../stores/navigation/stage-store'
 import { useChapterBlueprints } from '../../editor/use-chapter-blueprints'
 import { Button } from '../../ui/Button'
 import { DangerConfirm } from '../../ui/DangerConfirm'
 import { EmptyState } from '../../ui/EmptyState'
+import { InlineConfirm } from '../../ui/InlineConfirm'
 import { Menu } from '../../ui/Menu'
 import { Notice } from '../../ui/Notice'
 import { InkDialog } from '../InkDialog'
+import { runBlueprintSingleFieldPatch } from '../shared/run-targeted-patch'
 import { useStageView } from '../use-stage-work'
 import WriteChapterPopover from '../write/WriteChapterPopover'
 import BlueprintContinuityNotices from './BlueprintContinuityNotices'
@@ -20,7 +28,7 @@ import { BlueprintAiSummary } from './BlueprintAiCheckParts'
 import BatchWriteDialog from './BatchWriteDialog'
 import BlueprintCard from './BlueprintCard'
 import BlueprintPlanList from './BlueprintPlanList'
-import { defaultRippleBatchRange } from '../../../shared/blueprint-ripple-patch'
+import { defaultRippleBatchRange, type BlueprintRippleField } from '../../../shared/blueprint-ripple-patch'
 import BlueprintRippleDialog from './BlueprintRippleDialog'
 import GapNotice, { type GapTrash } from './GapNotice'
 import { useChapterTrash, type ChapterTrash } from '../trash/use-chapter-trash'
@@ -28,6 +36,11 @@ import GenerateBlueprintsDialog from './GenerateBlueprintsDialog'
 import InferFinalizedBlueprintsDialog from './InferFinalizedBlueprintsDialog'
 import { useFinalizedBlueprintInference } from './use-finalized-blueprint-inference'
 import { pluralEn } from '../../../shared/plural-en'
+import {
+  projectSessionContextFromProject,
+  sameProjectPathKey,
+  sameProjectSessionContext,
+} from '../../../shared/project-session-context'
 import type { ChapterGap } from '../../../shared/chapter-sequence'
 
 function trashedInGap(gap: ChapterGap, trash: ChapterTrash | null): GapTrash {
@@ -73,10 +86,36 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
   const { chapters } = useStageView()
   const rows = useMemo(() => new Map(chapters.map(row => [row.number, row])), [chapters])
   const writeRequest = useStageStore(s => s.writeRequest)
+  const currentProject = useProjectStore(s => s.currentProject)
+  const rippleDraftSession = useBlueprintRippleDraftStore(s => s.session)
+  const rippleDraft = useBlueprintRippleDraftStore(s => s.draft)
   const [generateOpen, setGenerateOpen] = useState(false)
   const [batchOpen, setBatchOpen] = useState(false)
-  const [rippleRange, setRippleRange] = useState<{ start: number; end: number; instruction?: string } | null>(null)
+  const [rippleRange, setRippleRange] = useState<{
+    start: number
+    end: number
+    instruction?: string
+    targetField?: BlueprintRippleField | null
+    restoreSavedDraft?: boolean
+  } | null>(null)
+  const [discardingRippleDraft, setDiscardingRippleDraft] = useState<BlueprintRippleDraftProposal | null>(null)
+  const discardRippleDraftRef = useRef<HTMLButtonElement | null>(null)
   const [ask, setAsk] = useState<Ask | null>(null)
+
+  const currentProjectSession = useMemo(() => {
+    const session = projectSessionContextFromProject(currentProject)
+    return session && sameProjectPathKey(session.projectPath, projectKey) ? session : null
+  }, [currentProject, projectKey])
+
+  const savedRippleDraft = useMemo(() => {
+    if (!currentProjectSession || !rippleDraft || !sameProjectSessionContext(rippleDraftSession, currentProjectSession)) {
+      return null
+    }
+    return pendingRippleProposalsCount(rippleDraft) > 0 ? rippleDraft : null
+  }, [currentProjectSession, rippleDraft, rippleDraftSession])
+
+  const savedRipplePendingCount = pendingRippleProposalsCount(savedRippleDraft)
+  const confirmDiscardRippleDraft = savedRippleDraft !== null && discardingRippleDraft === savedRippleDraft
 
   const finalizedChapters = useMemo(() => new Set(chapters.filter(row => row.hasFinal).map(row => row.number)), [chapters])
   const draftedChapters = useMemo(() => new Set(chapters.filter(row => row.draft && row.draft.status !== 'finalized').map(row => row.number)), [chapters])
@@ -92,11 +131,37 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
   }, [ai.findings, continuity, plan.blueprints, plan.unsavedChapterNumbers])
 
   const openToolbarRipple = () => {
+    if (savedRippleDraft) {
+      setDiscardingRippleDraft(null)
+      setRippleRange({
+        start: savedRippleDraft.startChapter,
+        end: savedRippleDraft.endChapter,
+        restoreSavedDraft: true,
+      })
+      return
+    }
     const range = defaultRippleBatchRange(
       plan.blueprints.map(item => item.chapterNumber),
       selected?.chapterNumber,
     )
     if (range) setRippleRange(range)
+  }
+
+  const resumeSavedRipple = () => {
+    if (!savedRippleDraft) return
+    setDiscardingRippleDraft(null)
+    setRippleRange({
+      start: savedRippleDraft.startChapter,
+      end: savedRippleDraft.endChapter,
+      restoreSavedDraft: true,
+    })
+  }
+
+  const discardSavedRipple = () => {
+    setDiscardingRippleDraft(null)
+    if (currentProjectSession) {
+      useBlueprintRippleDraftStore.getState().clearDraft(currentProjectSession)
+    }
   }
 
   const openFindingRipple = (finding: AiFinding) => {
@@ -258,6 +323,57 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
         </div>
       </header>
 
+      {savedRippleDraft && !rippleRange && (
+        <Notice
+          tone="info"
+          title={savedRippleDraft.startChapter === savedRippleDraft.endChapter
+            ? text(
+                `有一份待确认的蓝图微调提案（第 ${savedRippleDraft.startChapter} 章）`,
+                `An unapplied blueprint patch proposal is ready (Chapter ${savedRippleDraft.startChapter})`,
+                `未適用のブループリント調整提案があります（第${savedRippleDraft.startChapter}章）`,
+              )
+            : text(
+                `有一份待确认的蓝图微调提案（第 ${savedRippleDraft.startChapter}–${savedRippleDraft.endChapter} 章，待确认 ${savedRipplePendingCount} 章）`,
+                `An unapplied blueprint patch proposal is ready (Chapters ${savedRippleDraft.startChapter}–${savedRippleDraft.endChapter}, ${savedRipplePendingCount} pending)`,
+                `未適用のブループリント調整提案があります（第${savedRippleDraft.startChapter}〜${savedRippleDraft.endChapter}章、未確認${savedRipplePendingCount}章）`,
+              )}
+          actions={confirmDiscardRippleDraft ? (
+            <InlineConfirm
+              message={text(
+                '放弃后这份未应用的蓝图微调提案将清空。',
+                'Discarding clears this unapplied blueprint patch proposal.',
+                '破棄すると、この未適用のブループリント調整提案は消去されます。',
+              )}
+              cancelLabel={text('保留', 'Keep', '残す')}
+              confirmLabel={text('放弃提案', 'Discard proposal', '提案を破棄')}
+              onConfirm={discardSavedRipple}
+              onCancel={() => setDiscardingRippleDraft(null)}
+              returnFocusRef={discardRippleDraftRef}
+            />
+          ) : (
+            <>
+              <Button variant="secondary" size="sm" onClick={resumeSavedRipple}>
+                {text('继续查看提案', 'Resume proposal', '提案を再開')}
+              </Button>
+              <Button
+                ref={discardRippleDraftRef}
+                variant="text"
+                size="sm"
+                onClick={() => setDiscardingRippleDraft(savedRippleDraft)}
+              >
+                {text('放弃提案…', 'Discard proposal…', '提案を破棄…')}
+              </Button>
+            </>
+          )}
+        >
+          {text(
+            '切换去核对正文、角色或设定后，提案和已勾选字段都会保留。',
+            'Your proposal and field selections stay saved while you check drafts, characters, or setup.',
+            '本文や人物、設定を確認してから戻っても、提案と選択した項目はそのまま保持されます。',
+          )}
+        </Notice>
+      )}
+
       {plan.planningRecovery && (
         <Notice
           tone="info"
@@ -333,6 +449,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
           />
           {selected && (
             <BlueprintCard
+              projectKey={projectKey}
               blueprint={selected}
               previous={plan.blueprints.find(item => item.chapterNumber === selected.chapterNumber - 1)}
               row={rows.get(selected.chapterNumber)}
@@ -349,7 +466,26 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
               onField={plan.updateField}
               onSave={() => void plan.saveOne()}
               onDelete={() => setAsk({ kind: 'delete', chapterNumber: selected.chapterNumber })}
-              onRipplePatch={() => setRippleRange({ start: selected.chapterNumber, end: selected.chapterNumber })}
+              onRipplePatch={() => {
+                const sameSingleChapter = savedRippleDraft
+                  && savedRippleDraft.startChapter === selected.chapterNumber
+                  && savedRippleDraft.endChapter === selected.chapterNumber
+                setRippleRange({
+                  start: selected.chapterNumber,
+                  end: selected.chapterNumber,
+                  ...(sameSingleChapter ? { restoreSavedDraft: true } : {}),
+                })
+              }}
+              onPatchField={(field, instruction, modelId, signal) => runBlueprintSingleFieldPatch({
+                projectKey,
+                chapterNumber: selected.chapterNumber,
+                field,
+                instruction,
+                allBlueprints: plan.blueprints,
+                finalizedChapters,
+                modelId,
+                signal,
+              })}
             />
           )}
         </div>
@@ -376,6 +512,8 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
           initialStart={rippleRange.start}
           initialEnd={rippleRange.end}
           initialInstruction={rippleRange.instruction}
+          initialTargetField={rippleRange.targetField ?? null}
+          restoreSavedDraft={Boolean(rippleRange.restoreSavedDraft)}
           finalizedChapters={finalizedChapters}
           draftedChapters={draftedChapters}
           unsavedChapterNumbers={plan.unsavedChapterNumbers}

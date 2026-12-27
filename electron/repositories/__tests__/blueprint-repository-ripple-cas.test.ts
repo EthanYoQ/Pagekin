@@ -194,4 +194,37 @@ describe('BlueprintRepository.applyRipplePatches CAS', () => {
     expect(BlueprintRepository.getByChapter(11)?.suspenseHook).toBe('')
     expect(BlueprintRepository.getByChapter(11)?.povCharacter).toBeUndefined()
   })
+
+  it('merges partial per-field selections while keeping unchecked fields and rejects stale hash after external edit', () => {
+    const ch11 = sampleBlueprint(11)
+    BlueprintRepository.upsert(ch11)
+    const initialHash = blueprintRippleHash(ch11)
+
+    const partial = BlueprintRepository.applyRipplePatches([
+      {
+        chapterNumber: 11,
+        baseBlueprintHash: initialHash,
+        patch: { keyEvents: '仅接受冲突改动' },
+      },
+    ])
+    expect(partial).toEqual({ appliedChapters: [11], staleChapters: [] })
+
+    const updated = BlueprintRepository.getByChapter(11)!
+    expect(updated.keyEvents).toBe('仅接受冲突改动')
+    expect(updated.title).toBe('旧第11章')
+    expect(updated.purpose).toBe('旧目的11')
+    expect(updated.suspenseHook).toBe('旧钩子11')
+    expect(updated.notes).toBe('保留章节要点11')
+    expect(updated.userGuidance).toBe('保留作者微操11')
+
+    const staleRetry = BlueprintRepository.applyRipplePatches([
+      {
+        chapterNumber: 11,
+        baseBlueprintHash: initialHash,
+        patch: { title: '旧哈希不应覆盖' },
+      },
+    ])
+    expect(staleRetry).toEqual({ appliedChapters: [], staleChapters: [11] })
+    expect(BlueprintRepository.getByChapter(11)?.title).toBe('旧第11章')
+  })
 })

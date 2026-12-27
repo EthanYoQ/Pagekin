@@ -223,8 +223,8 @@
 .pi-check-box { position: relative; display: grid; place-items: center; flex: none; width: 16px; height: 16px;
   border: 1.5px solid var(--edge); border-radius: var(--radius-sm); background: var(--paper); color: var(--accent-ink); }
 .pi-check-box > svg { width: 11px; height: 11px; visibility: hidden; }
-.pi-check-input:checked + .pi-check-box { background: var(--accent); border-color: var(--accent); }
-.pi-check-input:checked + .pi-check-box > svg { visibility: visible; }
+.pi-check-input:is(:checked, :indeterminate) + .pi-check-box { background: var(--accent); border-color: var(--accent); }
+.pi-check-input:is(:checked, :indeterminate) + .pi-check-box > svg { visibility: visible; }
 .pi-check-input:focus-visible + .pi-check-box { box-shadow: var(--focus-ring); }
 .pi-check-input:disabled + .pi-check-box { background: var(--wash-strong); border-color: transparent; color: var(--ink-3); }
 .pi-check-input:disabled ~ .pi-check-label, .pi-check-input:disabled ~ .pi-check-label :is(.pi-check-title, .pi-check-desc) { color: var(--ink-3); }

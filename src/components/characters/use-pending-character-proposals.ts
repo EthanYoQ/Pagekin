@@ -407,8 +407,10 @@ export function usePendingCharacterProposals(session: ProjectSessionContext) {
     }
   }
 
-  async function resolveGroup(input: ResolveFinalizedGroupInput) {
+  async function resolveGroup(inputOrSteps: ResolveFinalizedGroupInput | readonly ResolveFinalizedGroupInput[]) {
     if (!openGroup || busy || resolvingGroupRef.current) return
+    const steps = Array.isArray(inputOrSteps) ? inputOrSteps : [inputOrSteps]
+    if (steps.length === 0) return
     const activeSession = sessionRef.current
     const activeSessionKey = sessionKeyOf(activeSession)
     const currentGroup = openGroup.group
@@ -416,15 +418,25 @@ export function usePendingCharacterProposals(session: ProjectSessionContext) {
     resolvingGroupRef.current = true
     setRefreshingGroup(false)
     setActionBusy(true); setError('')
+    let currentRevision = openGroup.revision
+    let hadMutatingStep = false
+    let resolvedItemCount = 0
     try {
-      const request: ResolveFinalizedCharacterGroupRequest = {
-        ...input,
-        expectedRevision: openGroup.revision,
-        operationId: `finalized-group:${currentGroup.groupKey}:${crypto.randomUUID()}`,
+      for (const step of steps) {
+        const request: ResolveFinalizedCharacterGroupRequest = {
+          ...step,
+          expectedRevision: currentRevision,
+          operationId: `finalized-group:${currentGroup.groupKey}:${crypto.randomUUID()}`,
+        }
+        const result = await ipc.invokeWithProjectSession(activeSession, 'character-proposal:resolve-finalized-group', request)
+        if (!isProjectSessionCurrent(activeSession)) return
+        if (step.action !== 'reject') hadMutatingStep = true
+        resolvedItemCount += step.items.length
+        if (typeof result?.revision === 'number') {
+          currentRevision = result.revision
+        }
       }
-      await ipc.invokeWithProjectSession(activeSession, 'character-proposal:resolve-finalized-group', request)
-      if (!isProjectSessionCurrent(activeSession)) return
-      if (input.action !== 'reject') {
+      if (hadMutatingStep) {
         await useCharacterStore.getState().load(activeSession.projectPath, activeSession)
       }
       const requestedRosterKey = currentRosterKey()
@@ -432,7 +444,7 @@ export function usePendingCharacterProposals(session: ProjectSessionContext) {
       const isStillCurrent = () => isProjectSessionCurrent(activeSession) && groupRequestSeqRef.current === seq
       if (!isStillCurrent()) return
       const remaining = nextGroups?.find(item => item.groupKey === currentGroup.groupKey)
-      if (remaining && input.items.length < currentGroup.occurrences.length) {
+      if (remaining && resolvedItemCount < currentGroup.occurrences.length) {
         const outcome = await readConsistentGroupSnapshot(
           activeSession,
           currentGroup.groupKey,
@@ -463,8 +475,12 @@ export function usePendingCharacterProposals(session: ProjectSessionContext) {
       }
     } catch (cause) {
       if (!isProjectSessionCurrent(activeSession)) return
+      if (hadMutatingStep) {
+        await useCharacterStore.getState().load(activeSession.projectPath, activeSession)
+        if (!isProjectSessionCurrent(activeSession)) return
+      }
       const failure = failureText(cause)
-      if (errorCodeOf(cause) === 'CHARACTER_ID_REVISION_CONFLICT') {
+      if (errorCodeOf(cause) === 'CHARACTER_ID_REVISION_CONFLICT' || resolvedItemCount > 0) {
         const requestedRosterKey = currentRosterKey()
         attemptedSyncKeyRef.current = ''
         setSyncedRosterKey('')
