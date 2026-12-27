@@ -2334,4 +2334,79 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
     await expect.element(page.getByRole('button', { name: '继续导入' })).toBeEnabled()
     expect(container.querySelector('[data-testid="import-resumable-option-conflict"]')).toBeNull()
   })
+
+  it('作者原稿配置更新成功但启动加载失败后，会刷新缓存快照，改回原勾选重试时重新写回数据库', async () => {
+    const editableAuthorRun = importRun({
+      id: 'author-publish-retry-cache',
+      purpose: 'author-manuscript',
+      authorInference: false,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: true,
+      stage: 'author-publish',
+      status: 'failed',
+      sourceDisplay: [{ displayName: '原稿C.txt', mediaType: 'text/plain', size: 200 }],
+    })
+    durableAuthorChapters[editableAuthorRun.id] = [1]
+    let listChapterCalls = 0
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-list-resumable') return [editableAuthorRun]
+      if (channel === 'db:import-run-list-chapters') {
+        listChapterCalls += 1
+        if (listChapterCalls === 1) throw new Error('CHAPTER_LOAD_TRANSIENT')
+        return durableAuthorChapterPage(args)
+      }
+      if (channel === 'db:import-run-configure-options') {
+        const [runId, options] = args as [string, Record<string, boolean>]
+        return {
+          success: true,
+          run: { ...editableAuthorRun, id: runId, ...options },
+        }
+      }
+      return { success: true }
+    })
+
+    await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await act(async () => page.getByTestId('import-purpose-author').click())
+    await expect.element(page.getByTestId('import-resumable-choice-author-publish-retry-cache')).toBeVisible()
+
+    await act(async () => page.getByTestId('author-inference-option').getByText('文风').click())
+    await act(async () => page.getByRole('button', { name: '继续导入' }).click())
+
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'db:import-run-configure-options',
+        'author-publish-retry-cache',
+        expect.objectContaining({
+          authorInference: true,
+          skipStyle: false,
+          skipGlobal: true,
+          skipBlueprints: true,
+        }),
+        project.path,
+        expect.objectContaining({ projectId: project.id }),
+      )
+    })
+    await expect.element(page.getByRole('button', { name: '继续导入' })).toBeEnabled()
+    expect(startWorkflow).not.toHaveBeenCalled()
+
+    await act(async () => page.getByTestId('author-inference-option').getByText('文风').click())
+    await act(async () => page.getByRole('button', { name: '继续导入' }).click())
+
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'db:import-run-configure-options',
+        'author-publish-retry-cache',
+        expect.objectContaining({
+          authorInference: false,
+          skipStyle: false,
+          skipGlobal: false,
+          skipBlueprints: false,
+        }),
+        project.path,
+        expect.objectContaining({ projectId: project.id }),
+      )
+    })
+    await vi.waitFor(() => expect(startWorkflow).toHaveBeenCalledTimes(1))
+  })
 })

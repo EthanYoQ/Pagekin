@@ -722,7 +722,15 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     if (!configured.run) {
       throw authorError(currentInterfaceLocale(), resultFailure(configured) ?? { note: note('无法更新导入模块选项', 'Could not update import modules.', '取り込みモジュールの設定を更新できませんでした。') })
     }
-    await launchRun(configured.run)
+    const configuredRun = configured.run
+    setResumableState(previous => {
+      if (previous?.projectLeaseId !== projectSession.leaseId) return previous
+      return {
+        ...previous,
+        runs: previous.runs.map(item => (item.id === configuredRun.id ? configuredRun : item)),
+      }
+    })
+    await launchRun(configuredRun)
   }, [handleNonNewPreparation, launchRun])
 
   const applyPreparation = useCallback(async (
