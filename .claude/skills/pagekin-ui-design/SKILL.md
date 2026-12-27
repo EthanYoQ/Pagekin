@@ -83,5 +83,5 @@ git show v1.5.6:src/components/stage/blueprint/blueprint.css
 
 ## 交付提醒
 
-- 改了视觉规则就同步改 `DESIGN.md`，并跑 `node scripts/brand/paper-ink-tokens.mjs --check` 与 `designmd lint`（在不含 `DESIGN.md` 的目录里运行）。
+- 改了视觉规则就同步改 `DESIGN.md`，并跑 `node scripts/brand/paper-ink-tokens.mjs --check`，以及在不含 `DESIGN.md` 的临时目录里传入仓库绝对路径跑 `npx -p @google/design.md@0.5.0 designmd lint "<仓库绝对路径>/DESIGN.md"`。
 - `.claude/` 被仓库忽略，本技能文件提交时要 `git add -f`。

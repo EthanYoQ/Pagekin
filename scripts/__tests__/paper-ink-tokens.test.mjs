@@ -152,23 +152,41 @@ test('品牌页和 DESIGN.md 里带 # 的链接都指到现有标题', () => {
 function markdownTableColumnProblems(file, content) {
   const problems = []
   const lines = content.split(/\r?\n/)
-  let inFence = false
+  let fenceChar = null
+  let fenceLen = 0
   let expectedCols = null
+  const isDelimiterRow = line => /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?$/.test(line)
   const countCells = line => line.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).length
   for (let i = 0; i < lines.length; i += 1) {
     const trimmed = lines[i].trim()
-    if (trimmed.startsWith('```')) {
-      inFence = !inFence
+    const openMatch = /^(`{3,}|~{3,})/.exec(trimmed)
+    if (fenceChar) {
+      const closeMatch = new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`).exec(trimmed)
+      if (closeMatch) {
+        fenceChar = null
+        fenceLen = 0
+      }
       expectedCols = null
       continue
     }
-    if (inFence) continue
-    if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
-      const cols = countCells(trimmed)
-      if (expectedCols === null) expectedCols = cols
-      else if (cols !== expectedCols) problems.push(`${file}:${i + 1} 表格列数 ${cols} != 表头 ${expectedCols}`)
-    } else {
+    if (openMatch) {
+      fenceChar = openMatch[1][0]
+      fenceLen = openMatch[1].length
       expectedCols = null
+      continue
+    }
+    const hasUnescapedPipe = /(?<!\\)\|/.test(trimmed)
+    if (expectedCols !== null) {
+      if (trimmed && hasUnescapedPipe) {
+        const cols = countCells(trimmed)
+        if (cols !== expectedCols) problems.push(`${file}:${i + 1} 表格列数 ${cols} != 表头 ${expectedCols}`)
+      } else {
+        expectedCols = null
+      }
+      continue
+    }
+    if (trimmed && hasUnescapedPipe && i + 1 < lines.length && isDelimiterRow(lines[i + 1].trim())) {
+      expectedCols = countCells(trimmed)
     }
   }
   return problems
@@ -235,4 +253,6 @@ test('pagekin-ui-design 设计技能全部 6 个文件已被 Git 跟踪、链接
     markdownTableColumnProblems(file, read(file)),
   )
   assert.deepEqual(tableProblems, [])
+  assert.deepEqual(markdownTableColumnProblems('sample.md', '~~~md\n| a | b |\n| --- | --- |\n| 1 |\n~~~\n````md\n```\n| a | b |\n| --- | --- |\n| 1 |\n```\n````\n'), [])
+  assert.equal(markdownTableColumnProblems('sample.md', '| A | B |\n| --- | --- |\n| a | b | c\n').length, 1)
 })

@@ -245,7 +245,7 @@ motion:
 
 **线。** `--rule` 分隔线与卡片细圈（写成 `0 0 0 1px` 投影）；`--rule-strong` 选项卡片、入口卡、纸面控件、引文竖线；`--edge` 按钮与输入框边线，`--edge-strong` 用于底沿与悬停；`--track` 进度轨道；`--wash` 与 `--wash-strong` 墨色薄雾。
 
-按钮材质令牌（`--accent-top`、`--accent-edge`、`--accent-base`、`--hi`、`--paper-top`、`--paper-foot`、`--paper-hi`、`--paper-edge`、`--lift`、`--lift-soft`、`--lift-accent`、`--sink`）只给按钮用；用 oklab 混色的几个 `designmd` 0.5.0 会判错，页首没有列。`designmd lint` 报的半透明底对比度与深色令牌「未被引用」两类警告是已知的。
+按钮材质令牌（`--accent-top`、`--accent-edge`、`--accent-base`、`--hi`、`--paper-top`、`--paper-foot`、`--paper-hi`、`--paper-edge`、`--lift`、`--lift-soft`、`--lift-accent`）只给按钮用，`--sink` 用于按钮按下与 `.pi-input` 凹槽内阴影；用 oklab 混色的几个 `designmd` 0.5.0 会判错，页首没有列。`designmd lint` 报的半透明底对比度与深色令牌「未被引用」两类警告是已知的。
 
 ## Typography
 

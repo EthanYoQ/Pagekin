@@ -44,7 +44,7 @@
 
 - `--accent-soft` 底，四边 `--accent` 边线（不是 `--accent-line`），撤掉渐变与投影，不下沉；图标转 `--accent`。
 - `aria-selected` 另加 `inset 0 -2px 0 var(--accent)` 底边线（页签式）。
-- **对勾不会自动出现**。`Button` 只透传属性，调用方在选中时渲染对勾图标，原语 CSS 负责隐藏它后面的功能图标：
+- **对勾不会自动出现**。`Button` 只透传属性，调用方在选中时渲染对勾图标；注意原语 CSS（`primitives.css` 第 71 到 77 行）**只在 `aria-pressed="true"` 时**自动隐藏对勾后面的功能图标，`aria-selected="true"` 不会隐藏功能图标，调用方须自行切换图标避免出现双图标：
 
 ```tsx
 <Button variant="secondary" aria-pressed={on} onClick={toggle}>
