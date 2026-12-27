@@ -15,6 +15,9 @@ import { useThemeStore } from '../../../stores/theme-store'
 import { composite, contrast } from '../../ui/__tests__/color-contrast'
 import type { ImportRunPreparationResult, ImportRunSnapshot } from '../../../shared/import-run'
 import type { AuthorManuscriptImportPreview } from '../../../shared/author-manuscript-import'
+import { estimateStyleAnalysisTokens } from '../../../shared/style-sample-selection'
+
+const formatKTokens = (tokens: number) => `${(tokens / 1_000).toFixed(1).replace(/\.0$/, '')}K`
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -563,10 +566,11 @@ describe('current-project reference import', () => {
     await act(async () => page.getByTestId('import-target-current').click())
     await act(async () => page.getByRole('button', { name: 'Choose' }).first().click())
 
+    const expectedTokens = formatKTokens(estimateStyleAnalysisTokens({ totalWords: 16, chapterCount: 1, writingLanguage: 'zh-CN' }))
     await expect.element(page.getByText('1 file selected', { exact: true })).toBeVisible()
     await expect.element(page.getByText('1 chapter', { exact: true })).toBeVisible()
-    await expect.element(page.getByText('Style extraction: ~4K (1 call)', { exact: true })).toBeVisible()
-    await expect.element(page.getByText('Total: ~4K (1 model call)', { exact: true })).toBeVisible()
+    await expect.element(page.getByText(`Style extraction: ~${expectedTokens} (1 call)`, { exact: true })).toBeVisible()
+    await expect.element(page.getByText(`Total: ~${expectedTokens} (1 model call)`, { exact: true })).toBeVisible()
     expect(invoke.mock.calls.some(([channel]) => channel === 'import:inspect-source')).toBe(false)
   })
 
@@ -2408,5 +2412,106 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
       )
     })
     await vi.waitFor(() => expect(startWorkflow).toHaveBeenCalledTimes(1))
+  })
+
+  it('动态报告有效样章数、跳过短章数、短样章回退提示及真实样章 Token 估算（P2-04）', async () => {
+    let pickRound = 0
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'db:import-run-list-resumable') return []
+      if (channel === 'dialog:select-novel-files') {
+        pickRound += 1
+        if (pickRound === 1) {
+          return {
+            success: true,
+            inspection: {
+              inspectionId: 'insp-mixed',
+              purpose: 'reference',
+              sourceCount: 1,
+              sourceDisplayNames: ['mixed.txt'],
+              chapterCount: 5,
+              totalWords: 7000,
+              totalBytes: 21000,
+              preview: [{ number: 1, title: '第一章', wordCount: 2000 }],
+              previewRemaining: 4,
+              styleSample: {
+                totalChapters: 5,
+                nonEmptyChapters: 5,
+                qualifiedChapters: 3,
+                selectedCount: 3,
+                skippedShortChapters: 2,
+                skippedFrontOrBackMatter: 0,
+                usedShortFallback: false,
+                sampledCharacters: 6000,
+                sampledDraftUnits: 6000,
+                sampledTokens: 6900,
+              },
+            },
+            preparation: {
+              classification: 'new',
+              run: importRun({ id: 'mixed-style', styleOnly: true, stage: 'prepared', totalChapters: 5, manifestWordCount: 7000 }),
+              newChapterNumbers: [1, 2, 3, 4, 5],
+              conflictChapterNumbers: [],
+              duplicateChapterNumbers: [],
+            },
+          }
+        }
+        return {
+          success: true,
+          inspection: {
+            inspectionId: 'insp-short',
+            purpose: 'reference',
+            sourceCount: 1,
+            sourceDisplayNames: ['short.txt'],
+            chapterCount: 2,
+            totalWords: 600,
+            totalBytes: 1800,
+            preview: [{ number: 1, title: '第一章', wordCount: 300 }],
+            previewRemaining: 1,
+            styleSample: {
+              totalChapters: 2,
+              nonEmptyChapters: 2,
+              qualifiedChapters: 0,
+              selectedCount: 2,
+              skippedShortChapters: 2,
+              skippedFrontOrBackMatter: 0,
+              usedShortFallback: true,
+              sampledCharacters: 600,
+              sampledDraftUnits: 600,
+              sampledTokens: 700,
+            },
+          },
+          preparation: {
+            classification: 'new',
+            run: importRun({ id: 'short-style', styleOnly: true, stage: 'prepared', totalChapters: 2, manifestWordCount: 600 }),
+            newChapterNumbers: [1, 2],
+            conflictChapterNumbers: [],
+            duplicateChapterNumbers: [],
+          },
+        }
+      }
+      return { success: true }
+    })
+
+    await act(async () => page.getByTestId('import-target-current').click())
+    await act(async () => page.getByTestId('import-source-choose').click())
+
+    await expect.element(page.getByTestId('style-sample-report')).toBeVisible()
+    const mixedReport = page.getByTestId('style-sample-report').element().textContent ?? ''
+    const expectedMixedTokens = formatKTokens(estimateStyleAnalysisTokens({ styleSample: { sampledTokens: 6900 }, writingLanguage: 'zh-CN' }))
+    const expectedShortTokens = formatKTokens(estimateStyleAnalysisTokens({ styleSample: { sampledTokens: 700 }, writingLanguage: 'zh-CN' }))
+    expect(mixedReport).toContain('已选取 3 个有效样章，预计调用 1 次模型')
+    expect(mixedReport).toContain('另有 2 章因正文过短未采用')
+    expect(page.getByTestId('reference-cost-estimate').element().textContent).toContain(`~${expectedMixedTokens}`)
+
+    await act(async () => page.getByTestId('import-source-choose').click())
+    await vi.waitFor(() => {
+      expect(page.getByTestId('style-sample-report').element().textContent).toContain('退回采用 2 个短样章')
+    })
+    expect(page.getByTestId('reference-cost-estimate').element().textContent).toContain(`~${expectedShortTokens}`)
+
+    await act(async () => page.getByTestId('import-purpose-reference').click())
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="style-sample-report"]')).toBeNull()
+    })
   })
 })

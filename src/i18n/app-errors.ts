@@ -528,6 +528,7 @@ const ERROR_KEYS = {
   IMPORT_RUN_NO_MODULES_SELECTED: 'error.importRunNoModulesSelected',
   IMPORT_RUN_OPTIONS_INVALID: 'error.importRunOptionsInvalid',
   IMPORT_RUN_OPTIONS_LOCKED: 'error.importRunOptionsLocked',
+  IMPORT_RUN_ARCHIVE_HAS_DEPENDENTS: 'error.importRunArchiveHasDependents',
   DOCX_INVALID_ARCHIVE: 'error.docxInvalidArchive',
   DOCX_EXPANSION_LIMIT: 'error.docxExpansionLimit',
   AUTHOR_IMPORT_PREVIEW_STALE: 'error.authorImportPreviewStale',

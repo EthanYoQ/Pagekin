@@ -52,6 +52,11 @@ import {
   writeCarriedForwardIsolatedReceipts,
   type PersistedParsedRunManifest,
 } from './import-run-restart'
+import {
+  deleteReferenceArchiveInDb,
+  getReferenceArchiveInDb,
+  listReferenceArchivesInDb,
+} from './import-run-reference-archives'
 import type {
   ImportRunChapterInput,
   ImportRunChapterSnapshot,
@@ -72,6 +77,8 @@ import type {
   ImportSourceDisplayMetadata,
   ImportPurpose,
   ImportRunLocale,
+  ReferenceArchiveDetail,
+  ReferenceArchiveSummary,
 } from '../../src/shared/import-run'
 import type { AuthorManuscriptImportPreview } from '../../src/shared/author-manuscript-import'
 import { getCurrentProjectPath, getProjectDb } from '../database'
@@ -1929,7 +1936,8 @@ export class ImportRunRepository {
         }
         const metadata = db().prepare(`
           SELECT sources.source_index, chapters.source_id, chapters.source_chapter_number,
-                 chapters.title, chapters.content_fingerprint, chapters.content_size, chapters.word_count
+                 chapters.title, chapters.content_fingerprint, chapters.content_size,
+                 chapters.word_count, chapters.content_snapshot
           FROM import_run_source_chapters AS chapters
           JOIN import_run_sources AS sources
             ON sources.run_id = chapters.run_id AND sources.source_id = chapters.source_id
@@ -1943,6 +1951,7 @@ export class ImportRunRepository {
           content_fingerprint: string
           content_size: number
           word_count: number
+          content_snapshot: string
         }>
         if (
           metadata.length === 0
@@ -1982,19 +1991,25 @@ export class ImportRunRepository {
           sourceChapterKey(chapter.source_id, chapter.source_chapter_number),
           chapter.word_count,
         ]))
+        const contentSnapshots = new Map(metadata.map(chapter => [
+          sourceChapterKey(chapter.source_id, chapter.source_chapter_number),
+          chapter.content_snapshot,
+        ]))
         const previewChapters = chapters.map(chapter => ({
           number: chapter.number,
           title: chapter.title,
           wordCount: wordCounts.get(sourceChapterKey(chapter.sourceId, chapter.sourceChapterNumber)) ?? 0,
           contentSize: chapter.contentSize,
+          content: contentSnapshots.get(sourceChapterKey(chapter.sourceId, chapter.sourceChapterNumber)) ?? '',
         }))
         const inspectionFor = (
           newChapterNumbers: number[],
           conflictChapterNumbers: number[],
           duplicateChapterNumbers: number[],
+          retainedChapterNumbers?: readonly number[],
         ) => createPreparationInspection(runId, run.purpose, sourceDisplay, previewChapters, {
           newChapterNumbers, conflictChapterNumbers, duplicateChapterNumbers,
-        })
+        }, retainedChapterNumbers)
         const manifestFingerprint = hashManifest(run.purpose, chapters)
         if (options !== undefined) {
           if (run.purpose !== 'reference') throw new Error('IMPORT_RUN_OPTIONS_INVALID')
@@ -2040,10 +2055,14 @@ export class ImportRunRepository {
           }
           const duplicateChapterNumbers = reconciled ? reconciled.duplicateChapterNumbers : chapters.map(chapter => chapter.number)
           const newChapterNumbers = reconciled ? reconciled.newChapterNumbers : []
+          const retainedChapterNumbers = reconciled
+            ? reconciled.newChapterNumbers
+            : (db().prepare('SELECT chapter_number FROM import_run_chapters WHERE run_id = ? ORDER BY chapter_number ASC')
+              .all(resumable.id) as Array<{ chapter_number: number }>).map(item => item.chapter_number)
           return {
             classification: 'resumable' as const, run: rowToSnapshot(readRunRow(resumable.id)!),
             newChapterNumbers, conflictChapterNumbers: [], duplicateChapterNumbers,
-            inspection: inspectionFor(newChapterNumbers, [], duplicateChapterNumbers),
+            inspection: inspectionFor(newChapterNumbers, [], duplicateChapterNumbers, retainedChapterNumbers),
           }
         }
         if (overlappingResumableSourceRunInDb<ImportRunRow>(db(), runId, run.purpose)) {
@@ -2265,24 +2284,28 @@ export class ImportRunRepository {
         title: chapter.title,
         wordCount: countDraftUnits(chapter.content),
         contentSize: chapter.contentSize,
+        content: chapter.content,
       }))
       const inspectionFor = (
         newChapterNumbers: number[],
         conflictChapterNumbers: number[],
         duplicateChapterNumbers: number[],
+        retainedChapterNumbers?: readonly number[],
       ) => createPreparationInspection(candidate.runId, candidate.purpose, sourceDisplay, previewChapters, {
         newChapterNumbers, conflictChapterNumbers, duplicateChapterNumbers,
-      })
+      }, retainedChapterNumbers)
       const resumable = matchingResumableRun(candidate.purpose, candidate.sourceFingerprint, manifestFingerprint)
       if (resumable) {
         const duplicateChapterNumbers = chapters.map(chapter => chapter.number)
+        const retainedChapterNumbers = (db().prepare('SELECT chapter_number FROM import_run_chapters WHERE run_id = ? ORDER BY chapter_number ASC')
+          .all(resumable.id) as Array<{ chapter_number: number }>).map(item => item.chapter_number)
         return {
           classification: 'resumable' as const,
           run: rowToSnapshot(resumable),
           newChapterNumbers: [],
           conflictChapterNumbers: [],
           duplicateChapterNumbers,
-          inspection: inspectionFor([], [], duplicateChapterNumbers),
+          inspection: inspectionFor([], [], duplicateChapterNumbers, retainedChapterNumbers),
         }
       }
 
@@ -2453,6 +2476,24 @@ export class ImportRunRepository {
     return rows.map(row => rowToEffectReceipt(row, run))
   }
 
+  static listReferenceArchives(): ReferenceArchiveSummary[] {
+    return listReferenceArchivesInDb(db())
+  }
+
+  static getReferenceArchive(runId: string): ReferenceArchiveDetail | null {
+    return getReferenceArchiveInDb(db(), runId, id => this.listEffectReceipts(id))
+  }
+
+  static deleteReferenceArchive(runId: string, now = Date.now()): boolean {
+    const freeze = readPortableRuntimeFreeze(getCurrentProjectPath())
+    return db().transaction(() => deleteReferenceArchiveInDb(
+      db(),
+      runId,
+      id => freeze.assertMutable('import_runs', id),
+      now,
+    ))()
+  }
+
   static readParsedRunManifest(runId: string): PersistedParsedRunManifest | null {
     return readParsedRunManifestFromDb(db(), runId)
   }
@@ -2552,7 +2593,8 @@ export class ImportRunRepository {
       `).get(runId, stage, batchId) as ImportRunEffectReceiptRow | undefined
       if (!row) throw new Error('IMPORT_RUN_RECEIPT_NOT_FOUND')
       const validatedReceipt = rowToEffectReceipt(row, run)
-      const referenceIsolated = run.purpose === 'reference' && readRunOption(runId, 'referenceIsolated')
+      const referenceIsolated = run.purpose === 'reference'
+        && (readRunOption(runId, 'referenceIsolated') || readRunOption(runId, 'styleOnly'))
       if (row.state === 'committed') {
         if (row.kind === 'chapter-blueprint-range' && run.stage === 'blueprints' && !referenceIsolated) {
           assertExecution(runId, execution, now)

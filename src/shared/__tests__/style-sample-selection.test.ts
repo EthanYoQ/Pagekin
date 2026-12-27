@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  STYLE_PROMPT_TEMPLATE_BASE_TOKENS,
+  estimateStyleAnalysisTokens,
+  estimateStylePromptTemplateBaseTokens,
+  estimateTextTokens,
   isFrontOrBackMatterHeading,
   selectStyleSampleChapters,
+  selectStyleSampleChaptersReport,
   selectStyleSampleChaptersWithEndpoints,
+  summarizeStyleSampleFromCounts,
 } from '../style-sample-selection'
+import { getBuiltinPromptTemplate } from '../../services/builtin-prompt-templates'
 
 function makeChapter(number: number, title: string, units = 1500) {
   return {
@@ -86,5 +93,92 @@ describe('style sample selection', () => {
 
     const withEndpoints = selectStyleSampleChaptersWithEndpoints([vol1Ch1, vol2Ch1], 5)
     expect(withEndpoints.chapters).toEqual([vol1Ch1, vol2Ch1])
+  })
+
+  it('reports actual qualified count, skipped short chapters, front-matter skips, and short fallback dynamically', () => {
+    const mixed = [
+      makeChapter(1, '序章', 1800),
+      makeChapter(2, '第一章 正文甲', 1800),
+      makeChapter(3, '第二章 过渡短章', 320),
+      makeChapter(4, '第三章 正文乙', 2200),
+      makeChapter(5, '第四章 短间章', 410),
+      makeChapter(6, '第五章 正文丙', 1600),
+    ]
+    const mixedReport = selectStyleSampleChaptersReport(mixed, 5)
+    expect(mixedReport.selected.map(ch => ch.number)).toEqual([2, 4, 6])
+    expect(mixedReport.stats).toMatchObject({
+      totalChapters: 6,
+      nonEmptyChapters: 6,
+      qualifiedChapters: 3,
+      selectedCount: 3,
+      skippedShortChapters: 2,
+      skippedFrontOrBackMatter: 1,
+      usedShortFallback: false,
+    })
+
+    const allShort = [
+      makeChapter(1, '第一章 短章一', 260),
+      makeChapter(2, '第二章 短章二', 340),
+    ]
+    const fallbackReport = selectStyleSampleChaptersReport(allShort, 5)
+    expect(fallbackReport.selected.map(ch => ch.number)).toEqual([1, 2])
+    expect(fallbackReport.stats).toMatchObject({
+      qualifiedChapters: 0,
+      selectedCount: 2,
+      skippedShortChapters: 2,
+      usedShortFallback: true,
+    })
+
+    const fiveFull = Array.from({ length: 5 }, (_, idx) => makeChapter(idx + 1, `第${idx + 1}章 正文`, 2500))
+    const fiveFullReport = selectStyleSampleChaptersReport(fiveFull, 5)
+
+    const fallbackTokens = estimateStyleAnalysisTokens({ styleSample: fallbackReport.stats })
+    const mixedTokens = estimateStyleAnalysisTokens({ styleSample: mixedReport.stats })
+    const fiveFullTokens = estimateStyleAnalysisTokens({ styleSample: fiveFullReport.stats })
+    expect(fallbackTokens).toBeLessThan(mixedTokens)
+    expect(mixedTokens).toBeLessThan(fiveFullTokens)
+    expect(fiveFullTokens).toBeGreaterThan(4_000)
+  })
+
+  it('derives prompt template base tokens dynamically from the builtin analyze_writing_style template', () => {
+    const zhTemplate = getBuiltinPromptTemplate('analyze_writing_style', 'zh-CN')!
+    const expectedZhBase = estimateTextTokens([
+      zhTemplate.systemRole ?? '',
+      zhTemplate.systemSuffix ?? '',
+      zhTemplate.taskGuidance ?? '',
+      zhTemplate.content.replace(/\{\{\s*sample_text\s*\}\}/gu, ''),
+    ].filter(Boolean).join('\n'))
+
+    expect(estimateStylePromptTemplateBaseTokens('zh-CN')).toBe(expectedZhBase)
+    expect(STYLE_PROMPT_TEMPLATE_BASE_TOKENS).toBe(expectedZhBase)
+    expect(estimateStylePromptTemplateBaseTokens('en-US')).toBeGreaterThan(0)
+    expect(estimateStyleAnalysisTokens({ styleSample: { sampledTokens: 500 }, writingLanguage: 'zh-CN' }))
+      .toBe(Math.ceil((expectedZhBase + 500) / 100) * 100)
+  })
+
+  it('distinguishes heading-only fallback on full-length front matter from short-chapter fallback', () => {
+    const prologueOnly = [makeChapter(1, 'Prologue', 2000)]
+    const report = selectStyleSampleChaptersReport(prologueOnly, 5)
+    expect(report.selected.map(ch => ch.number)).toEqual([1])
+    expect(report.stats).toMatchObject({
+      totalChapters: 1,
+      nonEmptyChapters: 1,
+      qualifiedChapters: 0,
+      selectedCount: 1,
+      skippedShortChapters: 0,
+      skippedFrontOrBackMatter: 1,
+      usedShortFallback: false,
+      usedHeadingFallback: true,
+    })
+
+    const counted = summarizeStyleSampleFromCounts([{ number: 1, title: 'Prologue', wordCount: 2000 }], 5)
+    expect(counted).toMatchObject({
+      qualifiedChapters: 0,
+      selectedCount: 1,
+      skippedShortChapters: 0,
+      skippedFrontOrBackMatter: 1,
+      usedShortFallback: false,
+      usedHeadingFallback: true,
+    })
   })
 })

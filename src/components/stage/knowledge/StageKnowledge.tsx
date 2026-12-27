@@ -18,6 +18,7 @@ import { Notice } from '../../ui/Notice'
 import { SegmentedControl } from '../../ui/SegmentedControl'
 import { InkDialog } from '../InkDialog'
 import { commandLabel } from '../shortcut-keys'
+import { ReferenceArchiveReader } from './ReferenceArchiveReader'
 import { SameNameDialog } from './SameNameDialog'
 import { highlight } from './search-highlight'
 import { EMPTY_DRAFT, useKnowledgeBase } from './use-knowledge-base'
@@ -61,9 +62,11 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
   const setTabDraft = useCallback((draft: KnowledgeDraft) => useEditorStore.getState().setKnowledgeDraft(tabId, draft), [tabId])
   const readTabDraft = useCallback(() => useEditorStore.getState().tabs.find(tab => tab.id === tabId)?.knowledgeDraft ?? EMPTY_DRAFT, [tabId])
   const kb = useKnowledgeBase([tabDraft ?? EMPTY_DRAFT, setTabDraft, readTabDraft])
-  const { documents, stats, documentCopy, draftContent, dirty, documentBusy, searchResults, index } = kb
+  const { documents, referenceArchives, stats, documentCopy, draftContent, dirty, documentBusy, searchResults, index } = kb
   const [shelf, setShelf] = useState<KnowledgeDocumentRole>('author-material')
+  const [selectedArchiveRunId, setSelectedArchiveRunId] = useState<string | null>(null)
   const [pendingDocId, setPendingDocId] = useState<string | null>(null)
+  const [pendingArchiveRunId, setPendingArchiveRunId] = useState<string | null>(null)
   const [clearOpen, setClearOpen] = useState(false)
   const sameName = useQuestion<PlanningImportConflict[], SameNameChoice>('cancel')
   const extraction = useQuestion<ModelProfile, boolean>(false)
@@ -76,9 +79,11 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
   const shelves = useMemo(() => {
     const of = (role: KnowledgeDocumentRole) => documents.filter(document => document.role === role)
     const references = of('reference')
+    const referenceCount = references.length + referenceArchives.length
     return [
       {
         role: 'author-material' as const, Icon: FileText, documents: of('author-material'),
+        count: of('author-material').length,
         name: text('创作资料', 'Planning material', '創作資料'),
         use: text('写作、审稿、修稿时会查这里', 'Looked up while drafting, reviewing and revising', '執筆・レビュー・改稿時に参照します'),
         empty: text('还没有导入资料。', 'No material imported yet.', '資料はまだインポートされていません。'),
@@ -86,21 +91,30 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
       {
         role: 'finalized-chapter' as const, Icon: BookOpen,
         documents: of('finalized-chapter').sort((left, right) => (left.finalizedChapter ?? Number.MAX_SAFE_INTEGER) - (right.finalizedChapter ?? Number.MAX_SAFE_INTEGER)),
+        count: of('finalized-chapter').length,
         name: text('定稿章节', 'Final chapters', '定稿済みの章'),
         use: text('定稿后自动收进来，写后面的章时会查', 'Added when finalized, looked up for later chapters', '定稿時に自動で追加され、後の章の執筆時に参照します'),
         empty: text('这里还没有章节。', 'No chapters here yet.', 'ここにはまだ章がありません。'),
       },
-      ...(references.length === 0 ? [] : [{
+      ...(referenceCount === 0 && !kb.archiveError ? [] : [{
         role: 'reference' as const, Icon: Library, documents: references,
+        count: referenceCount,
         name: text('拆书参考', 'Analyzed novels', '分析した小説'),
-        use: text('拆书得来的参考，写作、审稿、修稿都不引用', 'From novel breakdowns, never used for drafting, reviewing or revising', '小説の分析で得た資料で、執筆・レビュー・改稿には使いません'),
+        use: text('拆书得来的参考档案与原文，写作、审稿、修稿都不引用', 'Saved reference archives and texts, never used for drafting, reviewing or revising', '小説の分析アーカイブと資料です。執筆・レビュー・改稿には使いません'),
+        empty: text('还没有参考书拆解档案。', 'No reference archives yet.', '参考書アーカイブはまだありません。'),
       }]),
     ]
-  }, [documents, text])
+  }, [documents, kb.archiveError, referenceArchives.length, text])
   const current = shelves.find(candidate => candidate.role === shelf) ?? shelves[0]
-  const selected = documents.find(document => document.id === kb.selectedDocId) ?? null
+  const activeArchive = selectedArchiveRunId
+    ? referenceArchives.find(item => item.runId === selectedArchiveRunId) ?? null
+    : null
+  const selected = activeArchive ? null : (documents.find(document => document.id === kb.selectedDocId) ?? null)
   const editable = selected?.role === 'author-material'
   const pendingName = documents.find(document => document.id === pendingDocId)
+  const pendingArchive = pendingArchiveRunId
+    ? referenceArchives.find(item => item.runId === pendingArchiveRunId) ?? null
+    : null
   const hasMeaningSearch = index.status?.embeddingConfigured === true && stats.vectorDimension > 0
     && !index.status.resumable && index.status.vectorlessCount < index.status.totalChunks
   const suggestRetrievalModel = useLLMStore(s => s.defaultModelId !== null) && !hasMeaningSearch && index.status?.embeddingConfigured === false
@@ -120,9 +134,24 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
   )
 
   const pick = (docId: string) => {
-    if (docId === kb.selectedDocId) return
-    if (dirty) setPendingDocId(docId)
-    else void kb.openDocument(docId)
+    if (docId === kb.selectedDocId && selectedArchiveRunId === null) return
+    if (dirty) {
+      setPendingArchiveRunId(null)
+      setPendingDocId(docId)
+    } else {
+      setSelectedArchiveRunId(null)
+      void kb.openDocument(docId)
+    }
+  }
+
+  const pickArchive = (runId: string) => {
+    if (runId === selectedArchiveRunId) return
+    if (dirty) {
+      setPendingDocId(null)
+      setPendingArchiveRunId(runId)
+    } else {
+      setSelectedArchiveRunId(runId)
+    }
   }
 
   const runSearch = (event: FormEvent) => {
@@ -158,19 +187,50 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
             label={text('资料书架', 'Material shelves', '資料の本棚')}
             value={current.role}
             onChange={setShelf}
-            options={shelves.map(({ role, name, documents: { length } }) => ({
+            options={shelves.map(({ role, name, count }) => ({
               value: role,
-              label: documentsKnown ? text(`${name} ${length}`, `${name} ${length}`, `${name} ${length}件`) : name,
+              label: (documentsKnown && !(role === 'reference' && kb.archiveError))
+                ? text(`${name} ${count}`, `${name} ${count}`, `${name} ${count}件`)
+                : name,
             }))}
           />
           <p className="stage-kb-help">{current.use}</p>
           <ul className="stage-kb-list">
+            {current.role === 'reference' && referenceArchives.length > 0 && (
+              <>
+                {current.documents.length > 0 && (
+                  <li className="stage-kb-list-group">{text('参考书档案', 'Reference archives', '参考書アーカイブ')}</li>
+                )}
+                {referenceArchives.map(archive => (
+                  <li key={`archive:${archive.runId}`}>
+                    <button
+                      type="button"
+                      className="stage-kb-doc"
+                      data-testid={`kb-reference-archive-${archive.runId}`}
+                      aria-current={archive.runId === activeArchive?.runId ? 'true' : undefined}
+                      onClick={() => pickArchive(archive.runId)}
+                    >
+                      <Library size={14} aria-hidden="true" />
+                      <span>{archive.sourceTitle}</span>
+                      <span className="stage-kb-doc-badge">
+                        {archive.styleOnly
+                          ? text('文风', 'Style', '文体')
+                          : text(`${archive.totalChapters}章`, `${archive.totalChapters} ch`, `${archive.totalChapters}章`)}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+                {current.documents.length > 0 && (
+                  <li className="stage-kb-list-group">{text('参考原文', 'Reference texts', '参考原文')}</li>
+                )}
+              </>
+            )}
             {current.documents.map(document => (
               <li key={document.id}>
                 <button
                   type="button"
                   className="stage-kb-doc"
-                  aria-current={document.id === kb.selectedDocId ? 'true' : undefined}
+                  aria-current={activeArchive === null && document.id === kb.selectedDocId ? 'true' : undefined}
                   onClick={() => pick(document.id)}
                 >
                   <current.Icon size={14} aria-hidden="true" />
@@ -179,7 +239,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
                 </button>
               </li>
             ))}
-            {current.documents.length === 0 && !kb.loadError && (
+            {current.documents.length === 0 && (current.role !== 'reference' || (referenceArchives.length === 0 && !kb.archiveError)) && !kb.loadError && (
               <li className="stage-kb-help">{kb.documentsLoaded ? current.empty : text('正在读取…', 'Loading…', '読み込み中…')}</li>
             )}
           </ul>
@@ -193,17 +253,37 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
 
         <section className="stage-kb-col stage-kb-reader" aria-label={text('资料原文', 'Material text', '資料の原文')}>
           {loadError && <Notice tone="danger" title={text('读取知识库失败', 'Could not read the knowledge base', 'ナレッジベースを読み込めませんでした。')}>{loadError}</Notice>}
-          {!selected ? (
+          {kb.archiveError && (
+            <Notice
+              tone="danger"
+              title={text('读取参考书档案失败', 'Could not read reference archives', '参考書アーカイブを読み込めませんでした。')}
+              actions={<Button variant="secondary" size="sm" onClick={() => void kb.reload()}>{text('重试', 'Retry', '再試行')}</Button>}
+            >
+              {kb.archiveError}
+            </Notice>
+          )}
+          {activeArchive ? (
+            <ReferenceArchiveReader
+              key={`${project?.sessionLease ?? ''}:${activeArchive.runId}`}
+              runId={activeArchive.runId}
+              onDeleted={deletedId => {
+                setSelectedArchiveRunId(currentId => (currentId === deletedId ? null : currentId))
+                void kb.reload()
+              }}
+            />
+          ) : !selected ? (
             !kb.documentsLoaded ? <p className="stage-kb-help stage-kb-hint" role="status">{text('正在读取资料…', 'Loading materials…', '資料を読み込み中…')}</p>
             : kb.loadError ? null
-            : documents.length === 0 ? (
+            : documents.length === 0 && referenceArchives.length === 0 && !kb.archiveError ? (
               <EmptyState
                 icon={<BookOpen />}
                 heading={text('知识库里还没有资料', 'No material yet', 'ナレッジベースにはまだ資料がありません。')}
                 description={text('人物小传、设定笔记都能导入，写作、审稿、修稿时 AI 会查。', 'Import character or world notes. AI looks them up while drafting, reviewing and revising.', '人物の略歴や設定メモをインポートすると、執筆・レビュー・改稿時にAIが参照します。')}
                 action={<Button variant="primary" disabled={kb.importing} onClick={startImport}>{text('导入创作资料', 'Import planning material', '創作資料をインポート')}</Button>}
               />
-            ) : <p className="stage-kb-help stage-kb-hint">{text('从左边选一份资料查看原文。', 'Pick a material on the left to read it.', '左側で資料を選ぶと、原文を読めます。')}</p>
+            ) : (documents.length > 0 || referenceArchives.length > 0) ? (
+              <p className="stage-kb-help stage-kb-hint">{text('从左边选一份资料查看原文。', 'Pick a material on the left to read it.', '左側で資料を選ぶと、原文を読めます。')}</p>
+            ) : null
           ) : (
             <>
               <header className="stage-kb-reader-head">
@@ -319,18 +399,35 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
         </aside>
 
         <DangerConfirm
-          open={pendingDocId !== null}
-          onOpenChange={open => { if (!open) setPendingDocId(null) }}
+          open={pendingDocId !== null || pendingArchiveRunId !== null}
+          onOpenChange={open => {
+            if (!open) {
+              setPendingDocId(null)
+              setPendingArchiveRunId(null)
+            }
+          }}
           title={text('放弃未保存的修改？', 'Discard unsaved changes?', '未保存の変更を破棄しますか？')}
           consequence={text(
-            `「${selected ? documentName(selected) : ''}」的项目副本有未保存的修改，切换到「${pendingName ? documentName(pendingName) : ''}」后这些修改会丢失。`,
-            `The project copy of “${selected ? documentName(selected) : ''}” has unsaved changes. Switching to “${pendingName ? documentName(pendingName) : ''}” discards them.`,
-            `「${selected ? documentName(selected) : ''}」のプロジェクト内のコピーに未保存の変更があります。「${pendingName ? documentName(pendingName) : ''}」に切り替えると、その変更は失われます。`,
+            `「${selected ? documentName(selected) : ''}」的项目副本有未保存的修改，切换到「${pendingName ? documentName(pendingName) : (pendingArchive?.sourceTitle ?? '')}」后这些修改会丢失。`,
+            `The project copy of “${selected ? documentName(selected) : ''}” has unsaved changes. Switching to “${pendingName ? documentName(pendingName) : (pendingArchive?.sourceTitle ?? '')}” discards them.`,
+            `「${selected ? documentName(selected) : ''}」のプロジェクト内のコピーに未保存の変更があります。「${pendingName ? documentName(pendingName) : (pendingArchive?.sourceTitle ?? '')}」に切り替えると、その変更は失われます。`,
           )}
           recoverability={text(`丢弃后无法恢复。想保留就选「继续编辑」，再按 ${commandLabel('s')} 保存。`, `This cannot be undone. Choose “Keep editing” and press ${commandLabel('s')} to keep them.`, `破棄した変更は復元できません。残すには「編集を続ける」を選び、${commandLabel('s')}で保存してください。`)}
           confirmLabel={text('放弃并切换', 'Discard and switch', '変更を破棄して切り替え')}
           cancelLabel={text('继续编辑', 'Keep editing', '編集を続ける')}
-          onConfirm={() => { if (pendingDocId) void kb.openDocument(pendingDocId) }}
+          onConfirm={() => {
+            if (pendingArchiveRunId) {
+              kb.discardDraft()
+              setSelectedArchiveRunId(pendingArchiveRunId)
+              setPendingArchiveRunId(null)
+              return
+            }
+            if (pendingDocId) {
+              setSelectedArchiveRunId(null)
+              setPendingDocId(null)
+              void kb.openDocument(pendingDocId)
+            }
+          }}
         />
         <DangerConfirm
           open={clearOpen}

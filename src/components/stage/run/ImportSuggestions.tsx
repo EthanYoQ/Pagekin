@@ -8,13 +8,17 @@ import { useProjectStore } from '../../../stores/project-store'
 import type { WorkflowRun } from '../../../stores/workflow-store'
 import {
   adoptImportSuggestions,
+  composeWritingStyleApplication,
   loadImportRunOutcome,
   type ImportRunSuggestionsOutcome,
   type ReferenceIsolatedArchive,
+  type WritingStyleApplyMode,
 } from '../../../services/workflows/import-suggestions'
 import { projectSessionContextFromProject, sameProjectPathKey } from '../../../shared/project-session-context'
 import type { ProjectSessionContext } from '../../../shared/ipc-channels'
+import type { StyleLeakCheckSource } from '../../../shared/style-leak-check'
 import { POV_OPTIONS, STRUCTURE_OPTIONS } from '../setup/setup-fields'
+import { StyleDraftReview } from '../shared/StyleDraftReview'
 import { Button } from '../../ui/Button'
 
 type Pair = readonly [string, string, string]
@@ -41,6 +45,25 @@ const FIELD_NAMES: Record<ImportFillField, Pair> = {
 const CHOICE_NAMES = new Map<string, Pair>([...POV_OPTIONS, ...STRUCTURE_OPTIONS])
 const EMPTY_OUTCOME: ImportRunSuggestionsOutcome = { kind: 'fill-empty', suggestions: [] }
 
+type AppliedWritingStyleState = {
+  session: ProjectSessionContext
+  draft: string
+  mode: WritingStyleApplyMode
+  committedValue: string
+}
+
+function reconcileAppliedStyleState(
+  previous: AppliedWritingStyleState | null,
+  session: ProjectSessionContext | null,
+  outcome: ImportRunSuggestionsOutcome,
+): AppliedWritingStyleState | null {
+  if (!previous || previous.session !== session) return null
+  if (outcome.kind !== 'reference-isolated') return null
+  const styleField = outcome.archive.fields.find(field => field.field === 'writingStyle')
+  const refreshedCurrentStyle = styleField ? String(styleField.current).trim() : ''
+  return previous.committedValue === refreshedCurrentStyle ? previous : null
+}
+
 export function ImportSuggestions({ run }: { run: WorkflowRun }) {
   const text = useLocaleStore(s => s.text)
   const locale = useLocaleStore(s => s.locale)
@@ -59,11 +82,13 @@ export function ImportSuggestions({ run }: { run: WorkflowRun }) {
     outcome: ImportRunSuggestionsOutcome
     failure?: { reason: unknown }
   }>({ session: null, outcome: EMPTY_OUTCOME })
+  const [appliedStyleState, setAppliedStyleState] = useState<AppliedWritingStyleState | null>(null)
   const [busy, setBusy] = useState(false)
   const suggestionReads = useRef(new LatestRequestGate())
   const activeSession = useRef(session)
   const current = loaded.session === session
   const outcome = current ? loaded.outcome : EMPTY_OUTCOME
+  const activeAppliedStyle = appliedStyleState && appliedStyleState.session === session ? appliedStyleState : null
   const error = current && loaded.failure ? displayedErrorMessage(interfaceLocale, loaded.failure.reason) : ''
 
   const reload = useCallback(async (): Promise<ImportRunSuggestionsOutcome> => (
@@ -74,7 +99,10 @@ export function ImportSuggestions({ run }: { run: WorkflowRun }) {
     activeSession.current = session
     const load = suggestionReads.current.begin()
     void reload().then(next => {
-      if (suggestionReads.current.isLatest(load)) setLoaded({ session, outcome: next })
+      if (suggestionReads.current.isLatest(load)) {
+        setLoaded({ session, outcome: next })
+        setAppliedStyleState(previous => reconcileAppliedStyleState(previous, session, next))
+      }
     }).catch(failure => {
       if (suggestionReads.current.isLatest(load)) {
         setLoaded(previous => ({
@@ -86,17 +114,21 @@ export function ImportSuggestions({ run }: { run: WorkflowRun }) {
     })
   }, [locale, reload, session])
 
-  const adopt = async (chosen: ImportFillSuggestion[], rejectUnsavedEdits = false) => {
+  const adopt = async (chosen: ImportFillSuggestion[], rejectUnsavedEdits = false, onWritten?: () => void) => {
     if (!session) return
     setBusy(true)
     setLoaded(previous => ({ ...previous, failure: undefined }))
     try {
-      await adoptImportSuggestions(chosen, session, run.projectPath, run.importRunId ?? run.id, { rejectUnsavedEdits })
+      await adoptImportSuggestions(chosen, session, run.projectPath, run.importRunId ?? run.id, {
+        rejectUnsavedEdits,
+        onCommitted: onWritten,
+      })
       if (activeSession.current !== session) return
       const load = suggestionReads.current.begin()
       const next = await reload()
       if (suggestionReads.current.isLatest(load)) {
         setLoaded(previous => previous.session === session ? { session, outcome: next } : previous)
+        setAppliedStyleState(previous => reconcileAppliedStyleState(previous, session, next))
       }
     } catch (failure) {
       if (activeSession.current !== session) return
@@ -105,6 +137,7 @@ export function ImportSuggestions({ run }: { run: WorkflowRun }) {
         const next = await reload()
         if (suggestionReads.current.isLatest(load)) {
           setLoaded(previous => previous.session === session ? { session, outcome: next, failure: { reason: failure } } : previous)
+          setAppliedStyleState(previous => reconcileAppliedStyleState(previous, session, next))
         }
       } catch {
         setLoaded(previous => previous.session === session ? { ...previous, failure: { reason: failure } } : previous)
@@ -124,10 +157,12 @@ export function ImportSuggestions({ run }: { run: WorkflowRun }) {
     return (
       <ReferenceIsolatedSection
         archive={outcome.archive}
+        appliedStyleState={activeAppliedStyle}
+        onStyleCommitted={committed => setAppliedStyleState({ session, ...committed })}
         busy={busy}
         error={error}
         show={show}
-        onCopy={item => void adopt([item], true)}
+        onCopy={(item, onWritten) => void adopt([item], true, onWritten)}
       />
     )
   }
@@ -165,17 +200,21 @@ export function ImportSuggestions({ run }: { run: WorkflowRun }) {
   )
 }
 
-function ReferenceIsolatedSection({ archive, busy, error, show, onCopy }: {
+function ReferenceIsolatedSection({ archive, appliedStyleState, onStyleCommitted, busy, error, show, onCopy }: {
   archive: ReferenceIsolatedArchive
+  appliedStyleState: { draft: string; mode: WritingStyleApplyMode; committedValue: string } | null
+  onStyleCommitted: (committed: { draft: string; mode: WritingStyleApplyMode; committedValue: string }) => void
   busy: boolean
   error: string
   show: (value: string | number) => string
-  onCopy: (item: ImportFillSuggestion) => void
+  onCopy: (item: ImportFillSuggestion, onWritten?: () => void) => void
 }) {
   const text = useLocaleStore(s => s.text)
   const hasContent = archive.fields.length > 0 || archive.characters.length > 0 || archive.blueprints.length > 0
   if (!hasContent && !error) return null
   const emptyText = text('（未填）', '(empty)', '（未入力）')
+  const styleItem = archive.fields.find(item => item.field === 'writingStyle')
+  const otherFields = archive.fields.filter(item => item.field !== 'writingStyle')
   return (
     <section
       className="run-suggestions"
@@ -186,11 +225,21 @@ function ReferenceIsolatedSection({ archive, busy, error, show, onCopy }: {
         {text('参考书拆解档案（已隔离，未写入本书设定）', 'Reference book archive (isolated, not written to this book)', '参考書の分析アーカイブ（隔離済み・作品設定には未反映）')}
       </p>
       <p className="run-note">
-        {text('下面内容仅保存在本次拆解档案中。需要借鉴哪一项，点「复制到本书设定」才会写入。', 'Everything below stays isolated in this archive. Nothing is written to your book until you click Copy to this book.', '以下の内容は今回の分析アーカイブにのみ保存されています。「この作品の設定にコピー」を押した項目だけを書き込みます。')}
+        {text('下面内容仅保存在本次拆解档案中，也会长驻在「知识库 → 拆书参考」里。确认应用或复制后才会写入本书。', 'Everything below stays isolated in this archive and remains available under Knowledge base > Analyzed novels. Nothing is written until you confirm.', '以下の内容は今回の分析アーカイブに保存され、「ナレッジベース → 分析した小説」からいつでも再閲覧できます。確定した項目だけを書き込みます。')}
       </p>
-      {archive.fields.length > 0 && (
+      {(styleItem || otherFields.length > 0) && (
         <ul className="run-suggestion-list">
-          {archive.fields.map(item => {
+          {styleItem && (
+            <WritingStyleIsolatedCard
+              item={styleItem}
+              appliedState={appliedStyleState}
+              onStyleCommitted={onStyleCommitted}
+              leakSource={archive.leakCheckSource ?? {}}
+              busy={busy}
+              onApply={onCopy}
+            />
+          )}
+          {otherFields.map(item => {
             const label = text(...FIELD_NAMES[item.field])
             const currentDisplay = String(item.current).trim() ? show(item.current) : emptyText
             const inferredDisplay = show(item.inferred)
@@ -249,6 +298,84 @@ function ReferenceIsolatedSection({ archive, busy, error, show, onCopy }: {
       )}
       {error && <p className="run-note" data-tone="danger" role="alert">{error}</p>}
     </section>
+  )
+}
+
+function WritingStyleIsolatedCard({ item, appliedState, onStyleCommitted, leakSource, busy, onApply }: {
+  item: ImportFillSuggestion
+  appliedState: { draft: string; mode: WritingStyleApplyMode; committedValue: string } | null
+  onStyleCommitted: (committed: { draft: string; mode: WritingStyleApplyMode; committedValue: string }) => void
+  leakSource: StyleLeakCheckSource
+  busy: boolean
+  onApply: (next: ImportFillSuggestion, onWritten?: () => void) => void
+}) {
+  const text = useLocaleStore(s => s.text)
+  const currentStyle = String(item.current)
+  const initialDraft = String(item.inferred)
+  const [draft, setDraft] = useState(initialDraft)
+  const [applyMode, setApplyMode] = useState<WritingStyleApplyMode>('replace')
+  const prevInitialRef = useRef(initialDraft)
+  useEffect(() => {
+    if (prevInitialRef.current !== initialDraft) {
+      prevInitialRef.current = initialDraft
+      setDraft(initialDraft)
+    }
+  }, [initialDraft])
+
+  const effectiveApplyMode: WritingStyleApplyMode = currentStyle.trim() ? applyMode : 'replace'
+  const composed = composeWritingStyleApplication(
+    currentStyle,
+    draft,
+    effectiveApplyMode,
+  )
+  const matched = composed === currentStyle.trim() || (
+    appliedState !== null
+    && appliedState.draft === draft.trim()
+    && appliedState.mode === effectiveApplyMode
+  )
+  const label = text(...FIELD_NAMES.writingStyle)
+  const emptyText = text('（未填）', '(empty)', '（未入力）')
+
+  return (
+    <li className="run-suggestion" data-testid="run-isolated-style-card">
+      <div className="run-suggestion-head">
+        <span className="run-suggestion-name">{label}</span>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={busy || !draft.trim() || matched}
+          aria-label={text(`把「${label}」复制到本书设定`, `Copy ${label} to this book`, `「${label}」をこの作品の設定にコピー`)}
+          onClick={() => onApply(
+            { field: 'writingStyle', current: currentStyle, inferred: composed },
+            () => onStyleCommitted({
+              draft: draft.trim(),
+              mode: effectiveApplyMode,
+              committedValue: composed.trim(),
+            }),
+          )}
+        >
+          {matched
+            ? text('已应用到本书', 'Applied to book', '適用済み')
+            : text('应用到本书文风', 'Apply to writing style', 'この作品の文体に適用')}
+        </Button>
+      </div>
+      <dl className="run-suggestion-values" data-expanded>
+        <dt>{text('现在', 'Now', '現在')}</dt>
+        <dd>{currentStyle.trim() || emptyText}</dd>
+      </dl>
+      <div style={{ marginTop: 8 }}>
+        <StyleDraftReview
+          currentValue={currentStyle}
+          draft={draft}
+          onDraftChange={setDraft}
+          applyMode={applyMode}
+          onApplyModeChange={setApplyMode}
+          leakSource={leakSource}
+          disabled={busy}
+          compact
+        />
+      </div>
+    </li>
   )
 }
 

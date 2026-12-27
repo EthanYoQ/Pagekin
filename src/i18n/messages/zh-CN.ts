@@ -515,6 +515,7 @@ export const zhCN = {
   'error.importRunNoModulesSelected': '请至少勾选一项要处理的内容。',
   'error.importRunOptionsInvalid': '导入模块选项无效或存在冲突，请重新选择后再试。',
   'error.importRunOptionsLocked': '导入已开始，不能再改勾选模块。',
+  'error.importRunArchiveHasDependents': '还有后续增量导入依赖这份档案，请先删除较新的关联档案后再试。',
   'error.projectCoreConflict': '这项设定已被修改，已刷新最新内容，请确认后再试。',
   'error.docxInvalidArchive': '这个 DOCX 文件无法读取，请检查后重试。',
   'error.docxExpansionLimit': '这个 DOCX 文件解压后过大，请拆分后重试。',

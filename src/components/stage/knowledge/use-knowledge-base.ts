@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { appErrorMessage, failureText, resultFailure, titledFailure } from '../../../i18n/app-errors'
+import { appErrorMessage, failureText, reasonOf, resultFailure, titledFailure } from '../../../i18n/app-errors'
 import { ipc } from '../../../services/ipc-client'
 import {
   planningImportConflicts,
@@ -13,6 +13,7 @@ import {
 } from '../../../services/workflows/planning-material-workflow'
 import { globalEventBus } from '../../../shared/event-bus'
 import type { ModelProfile, ProjectSessionContext } from '../../../shared/ipc-channels'
+import type { ReferenceArchiveSummary } from '../../../shared/import-run'
 import { ignoreFailure } from '../../../shared/ignore-failure'
 import { LatestRequestGate } from '../../../shared/latest-request-gate'
 import type { PlanningImportConflict, PlanningReplacement, SameNameChoice } from '../../../shared/planning-import'
@@ -36,6 +37,13 @@ export const EMPTY_DRAFT: KnowledgeDraft = { docId: null, copy: null, content: '
 
 function knowledgeFailureMessage(result: { error?: string; errorCode?: string; failure?: Failure }, summary: AuthorNote): string {
   return failureText(currentInterfaceLocale(), titledFailure(summary, resultFailure(result)))
+}
+
+function isUnconfiguredArchiveChannelError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  return message.includes('未配置调用')
+    || message.includes('No handler registered for')
+    || message.includes('unexpected db:import-run-list-reference-archives')
 }
 
 export type KnowledgeDraftSlot = readonly [KnowledgeDraft, (next: KnowledgeDraft) => void, () => KnowledgeDraft]
@@ -118,6 +126,8 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
   const index = useKnowledgeIndex()
   const { loadStatus, reset: resetIndex } = index
   const [documents, setDocuments] = useState<KBDocument[]>([])
+  const [referenceArchives, setReferenceArchives] = useState<ReferenceArchiveSummary[]>([])
+  const [archiveError, setArchiveError] = useState('')
   const [staleDocIds, setStaleDocIds] = useState<readonly string[]>([])
   const listReads = useRef(new LatestRequestGate())
   const [documentsLoaded, setDocumentsLoaded] = useState(false)
@@ -167,6 +177,27 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
     if (!projectSession) return
     const expectedProjectPath = projectSession.projectPath
     const read = listReads.current.begin()
+    const archivesLoad = (async () => {
+      try {
+        const archives = await ipc.invokeWithProjectSession(projectSession, 'db:import-run-list-reference-archives', expectedProjectPath)
+        if (!listReads.current.isLatest(read) || !isProjectSessionCurrent(projectSession)) return
+        if (Array.isArray(archives)) {
+          setReferenceArchives(archives)
+          setArchiveError('')
+        } else if (archives === undefined) {
+          setArchiveError('')
+        } else {
+          setArchiveError(failureText(currentInterfaceLocale(), reasonOf(archives)))
+        }
+      } catch (error) {
+        if (!listReads.current.isLatest(read) || !isProjectSessionCurrent(projectSession)) return
+        if (isUnconfiguredArchiveChannelError(error)) {
+          setArchiveError('')
+          return
+        }
+        setArchiveError(failureText(currentInterfaceLocale(), reasonOf(error)))
+      }
+    })()
     try {
       const [documentsResult, statsResult] = await Promise.all([
         ipc.invokeWithProjectSession(projectSession, 'kb:list-documents', expectedProjectPath),
@@ -184,6 +215,8 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
       if (!isProjectSessionCurrent(projectSession)) return
       setLoadError(appErrorMessage(currentInterfaceLocale(), error))
     }
+    await archivesLoad
+    if (!isProjectSessionCurrent(projectSession)) return
     setDocumentsLoaded(true)
   }, [])
 
@@ -215,6 +248,8 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
       if (!mounted) return
       if (switched) {
         setDocuments([])
+        setReferenceArchives([])
+        setArchiveError('')
         setStaleDocIds([])
         setDocumentsLoaded(false)
         setStats(EMPTY_STATS)
@@ -257,6 +292,9 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
 
   const dirty = knowledgeDraftDirty(draft)
   const setDraftContent = (content: string) => setDraft({ ...draft, content })
+  const discardDraft = useCallback(() => {
+    setDraft(EMPTY_DRAFT)
+  }, [setDraft])
 
   const fillDocumentVectors = async (session: ProjectSessionContext, docId: string) => {
     await ignoreFailure('Saved material is searchable by words only; its passages stay counted as missing', () =>
@@ -433,14 +471,29 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
     }
   }
 
+  const latestCompletedImportMarker = useWorkflowStore(s => {
+    const latest = s.history.find(run => (
+      run.type === 'novel_import'
+      && run.status === 'completed'
+      && sameProjectPathKey(run.projectPath, projectPath)
+    ))
+    return latest ? `${latest.id}:${latest.completedAt ?? ''}` : ''
+  })
+  const previousCompletedImportMarker = useRef(latestCompletedImportMarker)
+  useEffect(() => {
+    if (previousCompletedImportMarker.current === latestCompletedImportMarker) return
+    previousCompletedImportMarker.current = latestCompletedImportMarker
+    if (latestCompletedImportMarker) void Promise.resolve().then(() => loadData())
+  }, [latestCompletedImportMarker, loadData])
+
   const reload = useCallback(async () => {
     await Promise.all([loadData(), loadStatus()])
   }, [loadData, loadStatus])
 
   return {
     index, reload,
-    documents, staleDocIds, documentsLoaded, stats, loadError,
-    selectedDocId, documentCopy, draftContent, setDraftContent, documentBusy, dirty,
+    documents, referenceArchives, archiveError, staleDocIds, documentsLoaded, stats, loadError,
+    selectedDocId, documentCopy, draftContent, setDraftContent, discardDraft, documentBusy, dirty,
     openDocument, saveDocument,
     searchQuery, setSearchQuery, topK, setTopK, changeLimit, searchResults, setSearchResults, searchedQuery, clearResults, searching, search,
     clearing, clearAll,

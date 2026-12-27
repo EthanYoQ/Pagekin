@@ -1,6 +1,10 @@
+import { getBuiltinPromptTemplate } from '../services/builtin-prompt-templates'
 import { countDraftUnits } from './draft-units'
+import type { WritingLanguage } from './writing-language'
 
 export const STYLE_SAMPLE_QUANTILES = [0.10, 0.25, 0.45, 0.65, 0.85] as const
+export const STYLE_SAMPLE_MAX_CHAPTERS = STYLE_SAMPLE_QUANTILES.length
+export const STYLE_SAMPLE_CHARS_PER_CHAPTER = 2000
 export const MIN_STYLE_SAMPLE_DRAFT_UNITS = 1000
 
 const FRONT_OR_BACK_MATTER_ZH = /^(?:(?:序言|序章|楔子|引子|前言|导读|作品相关|上架感言|完本感言|感言|后记|番外|附录)|(?:请假(?:$|条|[\s:：，,。.!！?？(（[【\-—~～]|[一二三四五六七八九十\d]+天))|(?:通知(?:$|[\s:：，,。.!！?？(（[【\-—~～])))/u
@@ -94,6 +98,219 @@ export function selectStyleSampleChapters<
   return selectedPositions
     .map(position => ordered[position]?.chapter)
     .filter((chapter): chapter is T => chapter !== undefined)
+}
+
+export interface StyleSampleSelectionStats {
+  totalChapters: number
+  nonEmptyChapters: number
+  qualifiedChapters: number
+  selectedCount: number
+  skippedShortChapters: number
+  skippedFrontOrBackMatter: number
+  usedShortFallback: boolean
+  usedHeadingFallback?: boolean
+  sampledCharacters: number
+  sampledDraftUnits: number
+  sampledTokens: number
+}
+
+export interface StyleSampleSelectionReport<T> {
+  selected: T[]
+  stats: StyleSampleSelectionStats
+}
+
+const CJK_TOKEN_CHAR_RE = /[\u3400-\u9FFF\uF900-\uFAFF\u3040-\u30FF\uAC00-\uD7AF]/gu
+const NON_WHITESPACE_RE = /\S/gu
+
+export function estimateTextTokens(text: string): number {
+  if (!text) return 0
+  const cjkCount = text.match(CJK_TOKEN_CHAR_RE)?.length ?? 0
+  const nonWhitespaceCount = text.match(NON_WHITESPACE_RE)?.length ?? 0
+  const otherCount = Math.max(0, nonWhitespaceCount - cjkCount)
+  return Math.ceil(cjkCount * 1.15 + otherCount * 0.35)
+}
+
+export function estimateStylePromptTemplateBaseTokens(writingLanguage: WritingLanguage = 'zh-CN'): number {
+  const template = getBuiltinPromptTemplate('analyze_writing_style', writingLanguage)
+  if (!template) return 0
+  const templateText = [
+    template.systemRole ?? '',
+    template.systemSuffix ?? '',
+    template.taskGuidance ?? '',
+    template.content.replace(/\{\{\s*sample_text\s*\}\}/gu, ''),
+  ].filter(Boolean).join('\n')
+  return estimateTextTokens(templateText)
+}
+
+export const STYLE_PROMPT_TEMPLATE_BASE_TOKENS = estimateStylePromptTemplateBaseTokens('zh-CN')
+
+export function estimateStyleAnalysisTokens(input: {
+  styleSample?: Pick<StyleSampleSelectionStats, 'sampledTokens'>
+  totalWords?: number
+  chapterCount?: number
+  writingLanguage?: WritingLanguage
+}): number {
+  let sampleTokens: number
+  if (input.styleSample && input.styleSample.sampledTokens >= 0) {
+    sampleTokens = input.styleSample.sampledTokens
+  } else {
+    const chapterCount = Math.max(1, input.chapterCount ?? 1)
+    const sampleCount = Math.min(STYLE_SAMPLE_MAX_CHAPTERS, chapterCount)
+    const avgUnits = (input.totalWords ?? 0) > 0 ? (input.totalWords! / chapterCount) : 1_500
+    const estimatedSampleUnits = Math.min(STYLE_SAMPLE_CHARS_PER_CHAPTER, avgUnits) * sampleCount
+    sampleTokens = Math.ceil(estimatedSampleUnits * 1.15)
+  }
+  const baseTokens = estimateStylePromptTemplateBaseTokens(input.writingLanguage ?? 'zh-CN')
+  return Math.ceil((baseTokens + sampleTokens) / 100) * 100
+}
+
+export function selectStyleSampleChaptersReport<
+  T extends { number: number; title: string; content: string },
+>(chapters: readonly T[], count = STYLE_SAMPLE_MAX_CHAPTERS): StyleSampleSelectionReport<T> {
+  if (count <= 0 || chapters.length === 0) {
+    return {
+      selected: [],
+      stats: {
+        totalChapters: chapters.length,
+        nonEmptyChapters: 0,
+        qualifiedChapters: 0,
+        selectedCount: 0,
+        skippedShortChapters: 0,
+        skippedFrontOrBackMatter: 0,
+        usedShortFallback: false,
+        usedHeadingFallback: false,
+        sampledCharacters: 0,
+        sampledDraftUnits: 0,
+        sampledTokens: 0,
+      },
+    }
+  }
+  const ordered = orderedChaptersWithPosition(chapters)
+  let nonEmptyChapters = 0
+  let qualifiedChapters = 0
+  let skippedShortChapters = 0
+  let skippedFrontOrBackMatter = 0
+
+  const metas: StyleSampleChapterMeta[] = ordered.map(({ chapter, orderIndex }) => {
+    const trimmed = chapter.content.trim()
+    const nonEmpty = trimmed.length > 0
+    if (nonEmpty) nonEmptyChapters += 1
+    const frontOrBack = nonEmpty && isFrontOrBackMatterHeading(chapter.title)
+    if (frontOrBack) skippedFrontOrBackMatter += 1
+    const shortChapter = nonEmpty && !frontOrBack && countDraftUnits(trimmed) < MIN_STYLE_SAMPLE_DRAFT_UNITS
+    if (shortChapter) skippedShortChapters += 1
+    const qualified = nonEmpty && !frontOrBack && !shortChapter
+    if (qualified) qualifiedChapters += 1
+    return { number: orderIndex, nonEmpty, qualified }
+  })
+
+  const selectedPositions = selectStyleSampleChapterNumbers(metas, count)
+  const selected = selectedPositions
+    .map(position => ordered[position]?.chapter)
+    .filter((chapter): chapter is T => chapter !== undefined)
+
+  const usedShortFallback = qualifiedChapters === 0 && selected.length > 0 && skippedShortChapters > 0
+  const usedHeadingFallback = qualifiedChapters === 0 && selected.length > 0 && skippedShortChapters === 0 && skippedFrontOrBackMatter > 0
+  let sampledCharacters = 0
+  let sampledDraftUnits = 0
+  let sampledTokens = 0
+  for (const chapter of selected) {
+    const excerpt = chapter.content.trim().slice(0, STYLE_SAMPLE_CHARS_PER_CHAPTER)
+    const combined = chapter.title ? `${chapter.title}\n${excerpt}` : excerpt
+    sampledCharacters += combined.length
+    sampledDraftUnits += countDraftUnits(excerpt)
+    sampledTokens += estimateTextTokens(combined)
+  }
+
+  return {
+    selected,
+    stats: {
+      totalChapters: chapters.length,
+      nonEmptyChapters,
+      qualifiedChapters,
+      selectedCount: selected.length,
+      skippedShortChapters,
+      skippedFrontOrBackMatter,
+      usedShortFallback,
+      usedHeadingFallback,
+      sampledCharacters,
+      sampledDraftUnits,
+      sampledTokens,
+    },
+  }
+}
+
+export function summarizeStyleSampleFromCounts(
+  chapters: readonly { number: number; title: string; wordCount: number }[],
+  count = STYLE_SAMPLE_MAX_CHAPTERS,
+): StyleSampleSelectionStats {
+  if (count <= 0 || chapters.length === 0) {
+    return {
+      totalChapters: chapters.length,
+      nonEmptyChapters: 0,
+      qualifiedChapters: 0,
+      selectedCount: 0,
+      skippedShortChapters: 0,
+      skippedFrontOrBackMatter: 0,
+      usedShortFallback: false,
+      usedHeadingFallback: false,
+      sampledCharacters: 0,
+      sampledDraftUnits: 0,
+      sampledTokens: 0,
+    }
+  }
+  const uniqueNumbers = new Set(chapters.map(chapter => chapter.number)).size === chapters.length
+  const ordered = uniqueNumbers
+    ? [...chapters].sort((left, right) => left.number - right.number)
+    : [...chapters]
+
+  let nonEmptyChapters = 0
+  let qualifiedChapters = 0
+  let skippedShortChapters = 0
+  let skippedFrontOrBackMatter = 0
+
+  const metas: StyleSampleChapterMeta[] = ordered.map((chapter, orderIndex) => {
+    const nonEmpty = chapter.wordCount > 0
+    if (nonEmpty) nonEmptyChapters += 1
+    const frontOrBack = nonEmpty && isFrontOrBackMatterHeading(chapter.title)
+    if (frontOrBack) skippedFrontOrBackMatter += 1
+    const shortChapter = nonEmpty && !frontOrBack && chapter.wordCount < MIN_STYLE_SAMPLE_DRAFT_UNITS
+    if (shortChapter) skippedShortChapters += 1
+    const qualified = nonEmpty && !frontOrBack && !shortChapter
+    if (qualified) qualifiedChapters += 1
+    return { number: orderIndex, nonEmpty, qualified }
+  })
+
+  const selectedPositions = selectStyleSampleChapterNumbers(metas, count)
+  const selected = selectedPositions
+    .map(position => ordered[position])
+    .filter((chapter): chapter is { number: number; title: string; wordCount: number } => chapter !== undefined)
+
+  const usedShortFallback = qualifiedChapters === 0 && selected.length > 0 && skippedShortChapters > 0
+  const usedHeadingFallback = qualifiedChapters === 0 && selected.length > 0 && skippedShortChapters === 0 && skippedFrontOrBackMatter > 0
+  let sampledCharacters = 0
+  let sampledDraftUnits = 0
+  let sampledTokens = 0
+  for (const chapter of selected) {
+    const excerptUnits = Math.min(chapter.wordCount, STYLE_SAMPLE_CHARS_PER_CHAPTER)
+    sampledDraftUnits += excerptUnits
+    sampledCharacters += chapter.title.length + excerptUnits
+    sampledTokens += estimateTextTokens(chapter.title) + Math.ceil(excerptUnits * 1.15)
+  }
+
+  return {
+    totalChapters: chapters.length,
+    nonEmptyChapters,
+    qualifiedChapters,
+    selectedCount: selected.length,
+    skippedShortChapters,
+    skippedFrontOrBackMatter,
+    usedShortFallback,
+    usedHeadingFallback,
+    sampledCharacters,
+    sampledDraftUnits,
+    sampledTokens,
+  }
 }
 
 export interface QuantileSampleWithEndpoints<T> {

@@ -515,6 +515,7 @@ export const jaJP = {
   'error.importRunNoModulesSelected': '処理する項目を1つ以上選んでください。',
   'error.importRunOptionsInvalid': '選択された取り込みモジュールの組み合わせが無効です。選び直してお試しください。',
   'error.importRunOptionsLocked': '取り込み開始後はモジュール設定を変更できません。',
+  'error.importRunArchiveHasDependents': 'このアーカイブに依存する後続の差分取り込みがあるため削除できません。先に新しい関連アーカイブを削除してください。',
   'error.projectCoreConflict': 'プレビュー取得後にこの設定が変更されました。更新後の内容を確認してからお試しください。',
   'error.docxInvalidArchive': 'このDOCXファイルを読み込めませんでした。ファイルを確認して再試行してください。',
   'error.docxExpansionLimit': 'このDOCXファイルは展開後のサイズ上限を超えています。分割してお試しください。',

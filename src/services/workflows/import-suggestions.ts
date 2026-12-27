@@ -8,6 +8,9 @@ import {
   isReferenceIsolatedGlobalFactsReceipt,
   isReferenceIsolatedStyleReceipt,
   type ImportRunEffectReceipt,
+  type ReferenceArchiveDetail,
+  type ReferenceArchiveLeakCheckSource,
+  type ReferenceArchiveSummary,
 } from '../../shared/import-run'
 import { note } from '../../shared/failure'
 import { ipc } from '../ipc-client'
@@ -37,6 +40,22 @@ function suggestionsOf(effectReceipt: unknown): ImportFillSuggestion[] {
   return receipt?.mode === 'fill-empty' && Array.isArray(receipt.suggestions) ? receipt.suggestions : []
 }
 
+export type WritingStyleApplyMode = 'replace' | 'append'
+
+export function composeWritingStyleApplication(
+  current: string,
+  draft: string,
+  mode: WritingStyleApplyMode,
+): string {
+  const nextDraft = draft.trim()
+  if (!nextDraft) return current.trim()
+  const existing = current.trim()
+  if (mode === 'append' && existing) {
+    return `${existing}\n\n${nextDraft}`
+  }
+  return nextDraft
+}
+
 export interface ReferenceIsolatedBlueprintSample {
   chapterNumber: number
   title: string
@@ -47,6 +66,7 @@ export interface ReferenceIsolatedArchive {
   fields: ImportFillSuggestion[]
   characters: CharacterRosterEntry[]
   blueprints: ReferenceIsolatedBlueprintSample[]
+  leakCheckSource?: ReferenceArchiveLeakCheckSource
 }
 
 export type ImportRunSuggestionsOutcome =
@@ -140,10 +160,93 @@ export async function loadImportRunOutcome(
     return { kind: 'fill-empty', suggestions: [] }
   }
   const core = await ipc.invokeWithProjectSession(session, 'db:project-core-get', projectPath)
+  const archive = extractIsolatedArchive(allReceipts, core)
+  let leakCheckSource: ReferenceArchiveLeakCheckSource | undefined
+  try {
+    const detail = await ipc.invokeWithProjectSession(
+      session, 'db:import-run-get-reference-archive', runId, projectPath,
+    )
+    if (detail?.leakCheckSource) leakCheckSource = detail.leakCheckSource
+  } catch {
+    leakCheckSource = undefined
+  }
+  if (!leakCheckSource && archive.characters.length > 0) {
+    leakCheckSource = {
+      sourceTitle: '',
+      sourceFileNames: [],
+      chapterTitles: archive.blueprints.map(item => item.title).filter(Boolean),
+      sampleTexts: [],
+      characterNames: archive.characters.map(item => item.name).filter(Boolean),
+    }
+  }
   return {
     kind: 'reference-isolated',
-    archive: extractIsolatedArchive(allReceipts, core),
+    archive: leakCheckSource ? { ...archive, leakCheckSource } : archive,
   }
+}
+
+export async function listReferenceArchives(
+  session: ProjectSessionContext,
+  projectPath: string,
+): Promise<ReferenceArchiveSummary[]> {
+  return ipc.invokeWithProjectSession(
+    session,
+    'db:import-run-list-reference-archives',
+    projectPath,
+  )
+}
+
+export interface LoadedReferenceArchive {
+  detail: ReferenceArchiveDetail
+  fields: ImportFillSuggestion[]
+}
+
+export async function loadReferenceArchive(
+  runId: string,
+  session: ProjectSessionContext,
+  projectPath: string,
+): Promise<LoadedReferenceArchive | null> {
+  const [detail, core] = await Promise.all([
+    ipc.invokeWithProjectSession(session, 'db:import-run-get-reference-archive', runId, projectPath),
+    ipc.invokeWithProjectSession(session, 'db:project-core-get', projectPath),
+  ])
+  if (!detail) return null
+  const fields: ImportFillSuggestion[] = []
+  const pushField = (field: ImportFillField, value: unknown) => {
+    if (isImportFillValueEmpty(field, value)) return
+    const currentRaw = core ? core[field] : ''
+    const current = typeof currentRaw === 'number' || typeof currentRaw === 'string'
+      ? (normalized(currentRaw) as string | number)
+      : ''
+    fields.push({
+      field,
+      current,
+      inferred: normalized(value) as string | number,
+    })
+  }
+  if (detail.writingStyle.trim()) pushField('writingStyle', detail.writingStyle)
+  for (const field of IMPORT_FILL_FIELDS) {
+    if (field === 'writingStyle' || field === 'totalChapters') continue
+    pushField(field, detail.core[field])
+  }
+  return { detail, fields }
+}
+
+export async function deleteReferenceArchive(
+  runId: string,
+  session: ProjectSessionContext,
+  projectPath: string,
+): Promise<boolean> {
+  const result = await ipc.invokeWithProjectSession(
+    session,
+    'db:import-run-delete-reference-archive',
+    runId,
+    projectPath,
+  )
+  if (!result.success) {
+    throw authorError(currentInterfaceLocale(), specificWriteFailure(result) ?? { code: 'IMPORT_RUN_CHECK_FAILED' })
+  }
+  return result.deleted === true
 }
 
 export function configFieldsFromCore(core: ProjectCoreData): Partial<NovelConfig> {
@@ -218,7 +321,7 @@ export async function adoptImportSuggestions(
   session: ProjectSessionContext,
   projectPath: string,
   runId: string,
-  options?: { rejectUnsavedEdits?: boolean },
+  options?: { rejectUnsavedEdits?: boolean; onCommitted?: () => void },
 ): Promise<void> {
   if (options?.rejectUnsavedEdits) {
     assertNoUnsavedEditsForSuggestions(items, session)
@@ -239,10 +342,10 @@ export async function adoptImportSuggestions(
     }
     throw authorError(currentInterfaceLocale(), specificWriteFailure(result) ?? { code: 'PROJECT_CORE_UPDATE_FAILED' })
   }
-  const core = await ipc.invokeWithProjectSession(session, 'db:project-core-get', projectPath)
-  if (core) {
+  if (isProjectSessionCurrent(session)) options?.onCommitted?.()
+  const publishCommittedConfig = (source: Partial<NovelConfig>) => {
     const keys = new Set<string>(items.map(item => item.field === 'narrativePov' ? 'narrativePOV' : item.field))
-    const adopted = Object.entries(configFieldsFromCore(core)).filter(([key]) => keys.has(key)) as [keyof NovelConfig, unknown][]
+    const adopted = Object.entries(source).filter(([key]) => keys.has(key)) as [keyof NovelConfig, unknown][]
     const now = useProjectStore.getState().currentProject?.novelConfig
     const editedSinceClick = ([key]: [keyof NovelConfig, unknown]) => JSON.stringify(now?.[key]) !== JSON.stringify(atClick?.[key])
     const publish = (entries: [keyof NovelConfig, unknown][], keep: 'none' | 'current') => {
@@ -250,6 +353,23 @@ export async function adoptImportSuggestions(
     }
     publish(adopted.filter(entry => !editedSinceClick(entry)), 'none')
     publish(adopted.filter(editedSinceClick), 'current')
+  }
+  const committedPatchConfig: Partial<NovelConfig> = {}
+  for (const item of items) {
+    const configKey = novelConfigKeyForField(item.field)
+    if (configKey) (committedPatchConfig as Record<string, unknown>)[configKey] = item.inferred
+  }
+  let core: ProjectCoreData | null
+  try {
+    core = await ipc.invokeWithProjectSession(session, 'db:project-core-get', projectPath)
+  } catch (caught) {
+    if (isProjectSessionCurrent(session)) publishCommittedConfig(committedPatchConfig)
+    throw caught
+  }
+  if (core) {
+    publishCommittedConfig(configFieldsFromCore(core))
     if (isProjectSessionCurrent(session)) publishAdoptedArchitecture(core, new Set(items.map(item => item.field)), session, runId)
+  } else if (isProjectSessionCurrent(session)) {
+    publishCommittedConfig(committedPatchConfig)
   }
 }

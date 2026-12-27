@@ -548,4 +548,222 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
     expect(message).not.toContain('暂时说不清原因')
     expect(message).toContain('导入已开始，不能再改勾选模块')
   })
+
+  it('flags leaked proper nouns in isolated style receipt and supports editing + append before applying', async () => {
+    const core: Record<string, unknown> = { genre: '都市', writingStyle: '原有作者文风' }
+    const invoke = vi.fn(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-effect-receipt-get') {
+        if (args[1] === 'style') {
+          return {
+            state: 'committed',
+            stage: 'style',
+            kind: 'project-writing-style',
+            effectReceipt: { mode: 'reference-isolated', writingStyle: '多用顾沉舟式的冷峻短句' },
+          }
+        }
+        return null
+      }
+      if (channel === 'db:import-run-list-effect-receipts') {
+        return [{
+          state: 'committed',
+          stage: 'style',
+          kind: 'project-writing-style',
+          effectReceipt: { mode: 'reference-isolated', writingStyle: '多用顾沉舟式的冷峻短句' },
+        }]
+      }
+      if (channel === 'db:import-run-get-reference-archive') {
+        return {
+          summary: { runId: 'style-only-preview-1', sourceTitle: '长夜录' },
+          writingStyle: '多用顾沉舟式的冷峻短句',
+          core: {},
+          characters: [],
+          blueprints: [],
+          leakCheckSource: {
+            sourceTitle: '长夜录',
+            sourceFileNames: ['长夜录.txt'],
+            chapterTitles: ['第1章 雨夜'],
+            sampleTexts: ['顾沉舟站在长街尽头。顾沉舟低声道。'],
+            characterNames: ['顾沉舟'],
+          },
+        }
+      }
+      if (channel === 'db:project-core-get') return { ...core }
+      if (channel === 'db:project-core-update') {
+        const patch = args[0] as Record<string, unknown>
+        Object.assign(core, patch)
+        return { success: true }
+      }
+      return { success: true }
+    })
+    Object.defineProperty(window, 'aiNovelAPI', {
+      configurable: true,
+      value: { invoke, on: () => () => {}, once: vi.fn(), send: vi.fn() },
+    })
+
+    const completedStyleOnlyRun: WorkflowRun = {
+      id: 'style-only-preview-1',
+      importRunId: 'style-only-preview-1',
+      projectPath: session.projectPath,
+      projectSession: session,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      type: 'novel_import',
+      title: '只学文风与写法（1 章）',
+      status: 'completed',
+      currentStepIndex: 1,
+      createdAt: '2026-12-27T00:00:00Z',
+      steps: [{ id: 's1', name: { key: 'import.style' }, status: 'completed', logs: [] }],
+    }
+
+    await act(async () => root.render(<RunCard run={completedStyleOnlyRun} primary />))
+    await expect.poll(() => host.querySelector('[data-testid="style-leak-warning"]')?.textContent).toContain('顾沉舟')
+    expect(core.writingStyle).toBe('原有作者文风')
+
+    const editor = host.querySelector<HTMLTextAreaElement>('[data-testid="style-draft-editor"]')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+      setter.call(editor, '多用冷峻短句与动作收束')
+      editor.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await expect.poll(() => host.querySelector('[data-testid="style-leak-warning"]')).toBeNull()
+
+    const appendBtn = [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('追加到当前文风'))!
+    await act(async () => appendBtn.click())
+
+    const applyBtn = () => [...host.querySelectorAll('button')].find(btn => btn.getAttribute('aria-label')?.includes('文风'))!
+    await act(async () => applyBtn().click())
+
+    await expect.poll(() => core.writingStyle).toBe('原有作者文风\n\n多用冷峻短句与动作收束')
+    await expect.poll(() => applyBtn().disabled).toBe(true)
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+      setter.call(editor, '补充节奏控制要求')
+      editor.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await expect.poll(() => applyBtn().disabled).toBe(false)
+  })
+
+  it('keeps duplicate-append blocked when post-write reload fails, and clears obsolete applied state once a later reload brings a different writingStyle', async () => {
+    const core: Record<string, string> = { genre: '都市', writingStyle: '原有作者文风' }
+    let failCoreReadsAfterWrite = true
+    let styleWrites = 0
+    const invoke = vi.fn(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-effect-receipt-get') {
+        if (args[1] === 'style') {
+          return {
+            state: 'committed',
+            stage: 'style',
+            kind: 'project-writing-style',
+            effectReceipt: { mode: 'reference-isolated', writingStyle: '短句白描，留白克制' },
+          }
+        }
+        if (args[1] === 'global') {
+          return {
+            state: 'committed',
+            stage: 'global',
+            kind: 'project-global-facts',
+            effectReceipt: {
+              mode: 'reference-isolated',
+              core: { genre: '悬疑' },
+              characterEntries: [],
+            },
+          }
+        }
+        return null
+      }
+      if (channel === 'db:import-run-list-effect-receipts') {
+        return [
+          {
+            state: 'committed',
+            stage: 'style',
+            kind: 'project-writing-style',
+            effectReceipt: { mode: 'reference-isolated', writingStyle: '短句白描，留白克制' },
+          },
+          {
+            state: 'committed',
+            stage: 'global',
+            kind: 'project-global-facts',
+            effectReceipt: {
+              mode: 'reference-isolated',
+              core: { genre: '悬疑' },
+              characterEntries: [],
+            },
+          },
+        ]
+      }
+      if (channel === 'db:import-run-get-reference-archive') return null
+      if (channel === 'db:project-core-get') {
+        if (styleWrites > 0 && failCoreReadsAfterWrite) {
+          failCoreReadsAfterWrite = false
+          throw new Error('TEMPORARY_CORE_READ_FAIL')
+        }
+        return { ...core }
+      }
+      if (channel === 'db:project-core-update') {
+        const patch = args[0] as Record<string, string>
+        if ('writingStyle' in patch) styleWrites += 1
+        Object.assign(core, patch)
+        return { success: true }
+      }
+      return { success: true }
+    })
+    Object.defineProperty(window, 'aiNovelAPI', {
+      configurable: true,
+      value: { invoke, on: () => () => {}, once: vi.fn(), send: vi.fn() },
+    })
+
+    const completedRun: WorkflowRun = {
+      id: 'isolated-reconcile-1',
+      importRunId: 'isolated-reconcile-1',
+      projectPath: session.projectPath,
+      projectSession: session,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      type: 'novel_import',
+      title: '拆解参考书（1 章）',
+      status: 'completed',
+      currentStepIndex: 1,
+      createdAt: '2026-12-27T00:00:00Z',
+      steps: [{ id: 's1', name: { key: 'import.style' }, status: 'completed', logs: [] }],
+    }
+
+    await act(async () => root.render(<RunCard run={completedRun} primary />))
+    await expect.poll(() => host.querySelector('[data-testid="run-isolated-style-card"]')).not.toBeNull()
+
+    const appendBtn = [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('追加到当前文风'))!
+    await act(async () => appendBtn.click())
+
+    const applyStyleBtn = () => [...host.querySelectorAll('button')].find(
+      btn => btn.getAttribute('aria-label')?.includes('文风'),
+    )!
+    await act(async () => applyStyleBtn().click())
+    await expect.poll(() => styleWrites).toBe(1)
+    expect(core.writingStyle).toBe('原有作者文风\n\n短句白描，留白克制')
+    await expect.poll(() => host.querySelector('[role="alert"]')).not.toBeNull()
+    expect(applyStyleBtn().disabled).toBe(true)
+    expect(useProjectStore.getState().currentProject?.novelConfig.writingStyle).toBe('原有作者文风\n\n短句白描，留白克制')
+
+    failCoreReadsAfterWrite = false
+    const styleTextarea = host.querySelector('textarea') as HTMLTextAreaElement
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(styleTextarea, '补充细节：善用留白')
+      styleTextarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await expect.poll(() => applyStyleBtn().disabled).toBe(false)
+    await act(async () => applyStyleBtn().click())
+    await expect.poll(() => styleWrites).toBe(2)
+    expect(core.writingStyle).toBe('原有作者文风\n\n短句白描，留白克制\n\n补充细节：善用留白')
+    expect(useProjectStore.getState().currentProject?.novelConfig.writingStyle).toBe('原有作者文风\n\n短句白描，留白克制\n\n补充细节：善用留白')
+
+    core.writingStyle = '作者外部修改后的新文风'
+    const copyGenreBtn = [...host.querySelectorAll('button')].find(
+      btn => btn.getAttribute('aria-label')?.includes('类型'),
+    )!
+    await act(async () => copyGenreBtn.click())
+
+    await expect.poll(() => core.genre).toBe('悬疑')
+    await expect.poll(() => applyStyleBtn().disabled).toBe(false)
+  })
 })

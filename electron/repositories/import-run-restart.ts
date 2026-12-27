@@ -323,8 +323,8 @@ export function planRestartForReferenceRun(
   })
   const carryForward = sourceStage !== 'parsing'
     && !chapterSetChanged
-    && previousOptions.referenceIsolated
-    && nextModuleOptions.referenceIsolated
+    && (previousOptions.referenceIsolated || previousOptions.styleOnly)
+    && (nextModuleOptions.referenceIsolated || nextModuleOptions.styleOnly)
     ? collectCarryForwardIsolatedReceipts(database, sourceRunId, new Set(nextPlan))
     : null
   const modeChanged = Boolean(previousOptions.referenceIsolated) !== Boolean(nextModuleOptions.referenceIsolated)

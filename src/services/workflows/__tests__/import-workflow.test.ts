@@ -38,6 +38,7 @@ vi.mock('../commands/analyze-style.command', () => ({
 }))
 
 import { createImportWorkflow, estimateImportCost, loadAuthorImportChapterNumbers } from '../import-workflow'
+import { estimateStylePromptTemplateBaseTokens } from '../../../shared/style-sample-selection'
 import {
   IMPORT_RUN_EFFECT_RECEIPT_SCHEMA_VERSION,
   type ImportRunEffectReceipt,
@@ -582,6 +583,54 @@ describe('estimateImportCost', () => {
       estimatedTokens: 55_000,
       estimatedMinutes: 1,
     })
+  })
+
+  it('estimates style-only tokens dynamically from actual sampled chapter length instead of hardcoded 4000', () => {
+    const shortEstimate = estimateImportCost(500, 1, {
+      styleOnly: true,
+      styleSample: {
+        totalChapters: 1,
+        nonEmptyChapters: 1,
+        qualifiedChapters: 0,
+        selectedCount: 1,
+        skippedShortChapters: 1,
+        skippedFrontOrBackMatter: 0,
+        usedShortFallback: true,
+        sampledCharacters: 500,
+        sampledDraftUnits: 500,
+        sampledTokens: 575,
+      },
+    })
+    const longEstimate = estimateImportCost(15_000, 5, {
+      styleOnly: true,
+      styleSample: {
+        totalChapters: 5,
+        nonEmptyChapters: 5,
+        qualifiedChapters: 5,
+        selectedCount: 5,
+        skippedShortChapters: 0,
+        skippedFrontOrBackMatter: 0,
+        usedShortFallback: false,
+        sampledCharacters: 10_000,
+        sampledDraftUnits: 10_000,
+        sampledTokens: 11_500,
+      },
+    })
+    const baseTokens = estimateStylePromptTemplateBaseTokens('zh-CN')
+    expect(shortEstimate.styleTokens).toBe(Math.ceil((baseTokens + 575) / 100) * 100)
+    expect(longEstimate.styleTokens).toBe(Math.ceil((baseTokens + 11_500) / 100) * 100)
+    expect(shortEstimate.styleTokens).toBeLessThan(longEstimate.styleTokens)
+  })
+
+  it('keeps styleOnly workflow read-only on novel-config until author confirmation', () => {
+    const workflow = createImportWorkflow({
+      projectPath: session.projectPath,
+      projectSession: session,
+      run: run({ styleOnly: true, stage: 'prepared', status: 'ready' }),
+      executionOwner,
+    })
+    expect(workflow.resourceKeys).toEqual([])
+    expect(workflow.readResourceKeys).toEqual(['novel-config', 'architecture', 'blueprints'])
   })
 })
 

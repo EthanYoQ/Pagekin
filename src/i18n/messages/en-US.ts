@@ -513,6 +513,7 @@ export const enUS = {
   'error.importRunNoModulesSelected': 'Select at least one module to run.',
   'error.importRunOptionsInvalid': 'The selected import modules are invalid or conflicting. Review your selection and try again.',
   'error.importRunOptionsLocked': 'This import has started; its modules can no longer be changed.',
+  'error.importRunArchiveHasDependents': 'A newer incremental import depends on this archive. Delete the dependent archive first.',
   'error.projectCoreConflict': 'This field changed after the preview loaded. Review the refreshed value before trying again.',
   'error.docxInvalidArchive': 'This DOCX file could not be read. Check the file and try again.',
   'error.docxExpansionLimit': 'This DOCX file expands beyond the size limit. Split it and try again.',

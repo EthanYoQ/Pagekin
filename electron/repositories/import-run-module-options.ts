@@ -11,6 +11,7 @@ import {
   type ImportSourceDisplayMetadata,
   type ReferenceIsolatedEffectReceipt,
 } from '../../src/shared/import-run'
+import { selectStyleSampleChaptersReport } from '../../src/shared/style-sample-selection'
 import type { ImportGlobalFactsRequest } from '../../src/shared/import-global-facts'
 import type { BlueprintRangeCommitRequest } from './blueprint-repository'
 
@@ -367,7 +368,7 @@ export type ReferenceModuleCapability =
 
 export function referenceModuleCapabilities(options: ImportRunModuleOptions): ReferenceModuleCapability[] {
   const normalized = normalizeReferenceOptions(options)
-  if (normalized.styleOnly) return ['style-fill']
+  if (normalized.styleOnly) return ['style-isolated']
   const capabilities: ReferenceModuleCapability[] = []
   if (!normalized.skipKnowledge) capabilities.push('knowledge')
   if (normalized.referenceIsolated) {
@@ -418,10 +419,29 @@ export function completedReferenceChapterCoverage(
   }>
 
   const runCapabilities = new Map<string, ReferenceModuleCapability[]>()
+  const readStyleReceipt = database.prepare(`
+    SELECT effect_receipt_json FROM import_run_receipts
+    WHERE run_id = ? AND kind = 'project-writing-style' AND state = 'committed'
+    LIMIT 1
+  `)
   const coverageForRun = (runId: string): ReferenceModuleCapability[] => {
     const cached = runCapabilities.get(runId)
     if (cached) return cached
-    const computed = referenceModuleCapabilities(readRunStageOptions(database, runId, 'reference'))
+    const options = readRunStageOptions(database, runId, 'reference')
+    let computed = referenceModuleCapabilities(options)
+    if (options.styleOnly) {
+      const styleReceipt = readStyleReceipt.get(runId) as { effect_receipt_json: string | null } | undefined
+      if (styleReceipt?.effect_receipt_json) {
+        try {
+          const parsed = JSON.parse(styleReceipt.effect_receipt_json) as { mode?: unknown }
+          if (parsed.mode === 'fill-empty') {
+            computed = ['style-fill']
+          }
+        } catch {
+          computed = ['style-isolated']
+        }
+      }
+    }
     runCapabilities.set(runId, computed)
     return computed
   }
@@ -579,11 +599,12 @@ export function createPreparationInspection(
   inspectionId: string,
   purpose: ImportPurpose,
   sourceDisplay: readonly ImportSourceDisplayMetadata[],
-  chapters: readonly { number: number; title: string; wordCount: number; contentSize: number }[],
+  chapters: readonly { number: number; title: string; wordCount: number; contentSize: number; content: string }[],
   classification: Pick<
     ImportRunPreparationResult,
     'newChapterNumbers' | 'conflictChapterNumbers' | 'duplicateChapterNumbers'
   >,
+  retainedChapterNumbers?: readonly number[],
 ): ImportRunPreparationInspection {
   const conflicts = new Set(classification.conflictChapterNumbers)
   const duplicates = new Set(classification.duplicateChapterNumbers)
@@ -600,6 +621,17 @@ export function createPreparationInspection(
       targetStatus,
     }
   })
+  let retainedChapters: readonly { number: number; title: string; wordCount: number; contentSize: number; content: string }[]
+  if (retainedChapterNumbers !== undefined) {
+    const retained = new Set(retainedChapterNumbers)
+    retainedChapters = chapters.filter(chapter => retained.has(chapter.number))
+  } else if (fresh.size > 0) {
+    retainedChapters = chapters.filter(chapter => fresh.has(chapter.number))
+  } else if (duplicates.size === 0 && conflicts.size === 0) {
+    retainedChapters = chapters
+  } else {
+    retainedChapters = []
+  }
   return {
     inspectionId,
     purpose,
@@ -610,6 +642,7 @@ export function createPreparationInspection(
     totalBytes: chapters.reduce((sum, chapter) => sum + chapter.contentSize, 0),
     preview,
     previewRemaining: Math.max(0, chapters.length - preview.length),
+    ...(retainedChapters.length > 0 ? { styleSample: selectStyleSampleChaptersReport(retainedChapters).stats } : {}),
   }
 }
 

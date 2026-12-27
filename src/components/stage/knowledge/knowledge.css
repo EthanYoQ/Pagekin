@@ -112,6 +112,20 @@
   color: var(--warn);
 }
 
+.stage-kb-doc > .stage-kb-doc-badge {
+  flex: none;
+  font-size: var(--fs-11);
+  font-weight: 400;
+  color: var(--ink-3);
+}
+
+.stage-kb-list-group {
+  padding: var(--s-2) 10px var(--s-1);
+  font-size: var(--fs-11);
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
 .stage-kb-doc:hover {
   background: var(--surface-2);
   color: var(--ink);
@@ -376,6 +390,144 @@
   text-decoration: underline;
   text-decoration-color: var(--accent);
   text-underline-offset: 3px;
+}
+
+.stage-kb-archive {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+}
+
+.stage-kb-archive-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+
+.stage-kb-archive-heading {
+  margin: 0;
+  font: 600 var(--fs-16)/1.4 var(--font-display);
+  color: var(--ink);
+}
+
+.stage-kb-archive-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.stage-kb-archive-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.stage-kb-archive-card {
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-lg);
+  background: var(--paper);
+}
+
+.stage-kb-archive-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+}
+
+.stage-kb-archive-card-name {
+  font-size: var(--fs-13);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.stage-kb-archive-dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--s-1) var(--s-3);
+  margin: var(--s-2) 0 0;
+}
+
+.stage-kb-archive-dl dt {
+  font-size: var(--fs-12);
+  color: var(--ink-3);
+}
+
+.stage-kb-archive-dl dd {
+  margin: 0;
+  font: 13px/1.75 var(--font-prose);
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.stage-kb-archive-details {
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-lg);
+  background: var(--paper);
+}
+
+.stage-kb-archive-details > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  font-size: var(--fs-13);
+  font-weight: 500;
+  color: var(--ink);
+  cursor: pointer;
+  list-style: none;
+}
+
+.stage-kb-archive-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.stage-kb-archive-details > summary svg {
+  color: var(--ink-3);
+  transition: transform var(--dur-fast) var(--ease);
+}
+
+.stage-kb-archive-details[open] > summary svg {
+  transform: rotate(90deg);
+}
+
+.stage-kb-archive-details > .stage-kb-help {
+  margin-top: var(--s-2);
+}
+
+.stage-kb-archive-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  max-height: 300px;
+  margin: var(--s-2) 0 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+  font-size: var(--fs-12);
+  color: var(--ink-2);
+}
+
+.stage-kb-archive-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: var(--s-2);
+  border-top: 1px solid var(--rule);
+}
+
+.stage-kb-archive-list li:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.stage-kb-archive-list strong {
+  color: var(--ink);
+  font-weight: 500;
 }
 
 @container (max-width: 1040px) {

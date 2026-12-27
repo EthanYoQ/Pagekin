@@ -1,6 +1,7 @@
 import { BookOpen, Check, Clock, Feather, FileText, Zap } from 'lucide-react'
 import { IMPORT_RUN_BLUEPRINT_BATCH_SIZE } from '../../shared/import-run'
 import { pluralEn } from '../../shared/plural-en'
+import type { StyleSampleSelectionStats } from '../../shared/style-sample-selection'
 import type { ModularImportCostEstimate } from '../../services/workflows/import-workflow'
 import { useLocaleStore } from '../../stores/locale-store'
 import { Check as Checkbox } from '../ui/Check'
@@ -50,9 +51,9 @@ export function ImportIntentPicker({
       icon: Feather,
       title: text('只学文风与写法（推荐）', 'Learn writing style only (Recommended)', '文体と書き方だけ学ぶ（おすすめ）'),
       desc: text(
-        '分位采样 5 章，仅调用 1 次模型，不写知识库、设定或蓝图。',
-        'Samples 5 chapters across quantiles in 1 model call, with zero knowledge-base, setup, or blueprint pollution.',
-        '分位点で5章を抽出し1回だけ分析。ナレッジベース・設定・ブループリントを汚しません。',
+        '按分位抽取最多 5 个有效样章，仅调用 1 次模型，提取后先预览核对再确认写入本书文风，不写知识库、设定或蓝图。',
+        'Samples up to 5 qualified chapters in 1 model call. Preview and confirm before applying to writing style, with zero knowledge-base, setup, or blueprint pollution.',
+        '有効な章を最大5章まで分位抽出し1回だけ分析します。適用前にプレビュー確認でき、ナレッジベース・設定・ブループリントを汚しません。',
       ),
     },
     {
@@ -205,18 +206,20 @@ export function ImportIntentPicker({
   )
 }
 
-const kTokens = (tokens: number) => `${(tokens / 1_000).toFixed(0)}K`
+const kTokens = (tokens: number) => `${(tokens / 1_000).toFixed(1).replace(/\.0$/, '')}K`
 
 export function ImportCostSummary({
   authorNewChapters,
   authorInference,
   authorInferenceLabels,
   costEstimate,
+  styleSample,
 }: {
   authorNewChapters: number | null
   authorInference: boolean
   authorInferenceLabels: readonly string[]
   costEstimate: ModularImportCostEstimate | null
+  styleSample?: StyleSampleSelectionStats
 }) {
   const text = useLocaleStore(s => s.text)
   return (
@@ -255,6 +258,43 @@ export function ImportCostSummary({
             </span>
           </div>
           <div className="import-estimate-list">
+            {costEstimate.styleTokens > 0 && styleSample && (
+              <div data-testid="style-sample-report">
+                {styleSample.usedShortFallback ? (
+                  <p>{text(
+                    `未检测到达到有效长度的正文章节，将退回采用 ${styleSample.selectedCount} 个短样章，预计调用 1 次模型；你也可以重新选择文件。`,
+                    `No full-length prose chapters were found. Falling back to ${styleSample.selectedCount} short ${pluralEn(styleSample.selectedCount, 'sample')} (1 model call); you may choose different files.`,
+                    `十分な長さの本文章が見つかりませんでした。短い${styleSample.selectedCount}章で代用します（モデル呼び出し1回）。別ファイルを選び直すこともできます。`,
+                  )}</p>
+                ) : styleSample.usedHeadingFallback ? (
+                  <p>{text(
+                    `未检测到常规正文章节，将退回采用 ${styleSample.selectedCount} 个序章或附加章节作为样章，预计调用 1 次模型；你也可以重新选择文件。`,
+                    `Only front or back matter chapters were found. Falling back to ${styleSample.selectedCount} ${pluralEn(styleSample.selectedCount, 'chapter')} for style sampling (1 model call); you may choose different files.`,
+                    `通常の本文章が見つかりませんでした。序章・あとがき等の${styleSample.selectedCount}章をサンプルとして代用します（モデル呼び出し1回）。別ファイルを選び直すこともできます。`,
+                  )}</p>
+                ) : (
+                  <p>{text(
+                    `已选取 ${styleSample.selectedCount} 个有效样章，预计调用 1 次模型。`,
+                    `Selected ${styleSample.selectedCount} qualified ${pluralEn(styleSample.selectedCount, 'sample')}; estimated 1 model call.`,
+                    `有効なサンプルを${styleSample.selectedCount}章選択しました（モデル呼び出し目安1回）。`,
+                  )}</p>
+                )}
+                {!styleSample.usedShortFallback && !styleSample.usedHeadingFallback && styleSample.skippedShortChapters > 0 && (
+                  <p>{text(
+                    `另有 ${styleSample.skippedShortChapters} 章因正文过短未采用。`,
+                    `${styleSample.skippedShortChapters} other ${pluralEn(styleSample.skippedShortChapters, 'chapter')} skipped for being too short.`,
+                    `ほかに${styleSample.skippedShortChapters}章は本文が短いため除外しました。`,
+                  )}</p>
+                )}
+                {!styleSample.usedShortFallback && !styleSample.usedHeadingFallback && styleSample.skippedFrontOrBackMatter > 0 && (
+                  <p>{text(
+                    `另有 ${styleSample.skippedFrontOrBackMatter} 章序章或感言类内容已跳过。`,
+                    `${styleSample.skippedFrontOrBackMatter} front/back matter ${pluralEn(styleSample.skippedFrontOrBackMatter, 'chapter')} skipped.`,
+                    `ほかに序章・あとがき等${styleSample.skippedFrontOrBackMatter}章を除外しました。`,
+                  )}</p>
+                )}
+              </div>
+            )}
             {costEstimate.styleTokens > 0 && (
               <div>{text(`· 文风提取：~${kTokens(costEstimate.styleTokens)}（1 次调用）`, `Style extraction: ~${kTokens(costEstimate.styleTokens)} (1 call)`, `· 文体抽出：約${kTokens(costEstimate.styleTokens)}（1回）`)}</div>
             )}
