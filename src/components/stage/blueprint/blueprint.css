@@ -393,13 +393,23 @@
   gap: 7px;
 }
 
-.stage-bp-field > label {
+.stage-bp-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  min-height: 28px;
+}
+
+.stage-bp-field > label,
+.stage-bp-field-head > label {
   font-size: var(--fs-12);
   font-weight: 500;
   color: var(--ink-2);
 }
 
-.stage-bp-field > label em {
+.stage-bp-field > label em,
+.stage-bp-field-head > label em {
   font-style: normal;
   font-weight: 400;
   color: var(--ink-3);

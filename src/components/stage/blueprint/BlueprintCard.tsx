@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode 
 import { Check, ChevronRight, MoreHorizontal, Pencil, WandSparkles, X } from 'lucide-react'
 import type { ChapterBlueprint } from '../../../services/workflows/directory-workflow'
 import { BLUEPRINT_BRIDGE_FIELDS, hasBlueprintBridge } from '../../../shared/blueprint-bridge-fields'
+import type { BlueprintRippleField } from '../../../shared/blueprint-ripple-patch'
 import { chapterRoleOptions, chapterRoleSelectValue } from '../../../shared/chapter-role'
 import { sqliteTime } from '../../../shared/sqlite-time'
 import type { ChapterRow } from '../../../stores/navigation/stage-progress'
@@ -10,10 +11,13 @@ import type { EditableChapterBlueprintField } from '../../editor/chapter-card-dr
 import { Button } from '../../ui/Button'
 import { Menu } from '../../ui/Menu'
 import MarkdownContent from '../../ui/MarkdownContent'
+import SingleFieldPatchPopover from '../shared/SingleFieldPatchPopover'
+import type { BlueprintSingleFieldPatchResult } from '../shared/run-targeted-patch'
 import { isComposing } from '../shortcut-keys'
 import { CHAPTER_PHASE_TEXT, CHAPTER_RUNNING_TEXT } from '../stage-text'
 
 interface BlueprintCardProps {
+  projectKey?: string
   blueprint: ChapterBlueprint
   previous: ChapterBlueprint | undefined
   row: ChapterRow | undefined
@@ -23,6 +27,12 @@ interface BlueprintCardProps {
   onSave: () => void
   onDelete: () => void
   onRipplePatch?: () => void
+  onPatchField?: (
+    field: BlueprintRippleField,
+    instruction: string,
+    modelId: string | null,
+    signal?: AbortSignal,
+  ) => Promise<BlueprintSingleFieldPatchResult>
 }
 
 const LATIN_WORD = /^\p{Script=Latin}[\p{Script=Latin}\p{M}\p{N}.'’·-]*$/u
@@ -33,7 +43,19 @@ const splitNames = (typed: string) => typed.split(/[,，、;；]/u).flatMap(part
     ? [...names.slice(0, -1), `${names.at(-1)} ${word}`] : [...names, word], [])
 })
 
-export default function BlueprintCard({ blueprint, previous, row, saving, notices, onField, onSave, onDelete, onRipplePatch }: BlueprintCardProps) {
+export default function BlueprintCard({
+  projectKey,
+  blueprint,
+  previous,
+  row,
+  saving,
+  notices,
+  onField,
+  onSave,
+  onDelete,
+  onRipplePatch,
+  onPatchField,
+}: BlueprintCardProps) {
   const text = useLocaleStore(s => s.text)
   const [draft, setDraft] = useState({ chapter: blueprint.chapterNumber, name: '' })
   const person = draft.chapter === blueprint.chapterNumber ? draft.name : ''
@@ -41,7 +63,44 @@ export default function BlueprintCard({ blueprint, previous, row, saving, notice
   const ids = { purpose: useId(), conflict: useId(), hook: useId(), guide: useId(), notes: useId(), person: useId() }
   const number = blueprint.chapterNumber
   const cardRef = useRef<HTMLElement>(null)
+  const [patchedCharacters, setPatchedCharacters] = useState<{ key: string; names: string[] } | null>(null)
   useEffect(() => { cardRef.current?.scrollTo({ top: 0 }) }, [number])
+
+  const canPatchField = !row?.hasFinal && Boolean(onPatchField) && Boolean(projectKey)
+  const listSeparator = text('、', ', ', '、')
+  const charactersValue = blueprint.characters.join(listSeparator)
+
+  const renderFieldPatch = (
+    field: BlueprintRippleField,
+    label: string,
+    currentValue: string,
+    onAccept: (patchedText: string) => void,
+  ) => {
+    if (!canPatchField || !onPatchField || !projectKey) return null
+    const popoverKey = `${projectKey}:${number}:${field}`
+    return (
+      <SingleFieldPatchPopover
+        key={popoverKey}
+        targetKey={popoverKey}
+        mode={currentValue.trim() ? 'patch' : 'expand'}
+        fieldLabel={label}
+        currentValue={currentValue}
+        disabled={saving}
+        triggerLabelMode="sr-only"
+        onGenerate={async (instruction, modelId, signal) => {
+          const result = await onPatchField(field, instruction, modelId, signal)
+          if (field === 'characters' && result.patchedCharacters) {
+            setPatchedCharacters({
+              key: `${number}:${result.patchedText}`,
+              names: result.patchedCharacters,
+            })
+          }
+          return result
+        }}
+        onAccept={onAccept}
+      />
+    )
+  }
 
   const addPeople = () => {
     const names = [...new Set(splitNames(person))].filter(name => !blueprint.characters.includes(name))
@@ -107,7 +166,20 @@ export default function BlueprintCard({ blueprint, previous, row, saving, notice
         {notices}
 
         <div className="stage-bp-field">
-          <label htmlFor={ids.person}>{text('出场人物', 'Characters', '登場人物')}</label>
+          <div className="stage-bp-field-head">
+            <label htmlFor={ids.person}>{text('出场人物', 'Characters', '登場人物')}</label>
+            {renderFieldPatch(
+              'characters',
+              text('出场人物', 'Characters', '登場人物'),
+              charactersValue,
+              patchedText => {
+                const names = patchedCharacters && patchedCharacters.key === `${number}:${patchedText}`
+                  ? patchedCharacters.names
+                  : [...new Set(splitNames(patchedText))]
+                onField('characters', names)
+              },
+            )}
+          </div>
           <div className="stage-bp-people">
             {blueprint.characters.map((name, index) => (
               <span key={`${index}:${name}`} className="stage-bp-person">
@@ -135,24 +207,39 @@ export default function BlueprintCard({ blueprint, previous, row, saving, notice
         </div>
 
         <div className="stage-bp-field">
-          <label htmlFor={ids.purpose}>{text('主角小目标', 'Protagonist goal', '主人公の小目標')} <em>{text('本章最想解决的事', 'The main thing to resolve in this chapter', 'この章で最も解決したいこと')}</em></label>
+          <div className="stage-bp-field-head">
+            <label htmlFor={ids.purpose}>{text('主角小目标', 'Protagonist goal', '主人公の小目標')} <em>{text('本章最想解决的事', 'The main thing to resolve in this chapter', 'この章で最も解決したいこと')}</em></label>
+            {renderFieldPatch('purpose', text('主角小目标', 'Protagonist goal', '主人公の小目標'), blueprint.purpose, patchedText => onField('purpose', patchedText))}
+          </div>
           <textarea id={ids.purpose} className="stage-bp-ctl" rows={1} value={blueprint.purpose}
             placeholder={text('这一章主角最想办成什么', 'What the protagonist most wants here', '主人公がこの章で一番成し遂げたいこと')} onChange={event => onField('purpose', event.target.value)} />
         </div>
 
         <div className="stage-bp-field">
-          <label htmlFor={ids.conflict}>{text('冲突与转折', 'Conflict and turn', '対立と転機')}</label>
+          <div className="stage-bp-field-head">
+            <label htmlFor={ids.conflict}>{text('冲突与转折', 'Conflict and turn', '対立と転機')}</label>
+            {renderFieldPatch('keyEvents', text('冲突与转折', 'Conflict and turn', '対立と転機'), blueprint.keyEvents, patchedText => onField('keyEvents', patchedText))}
+          </div>
           <textarea id={ids.conflict} className="stage-bp-ctl" rows={1} value={blueprint.keyEvents}
             placeholder={text('谁挡了路，局面在哪里转了', 'Who stands in the way, and where it turns', '誰が行く手を阻み、どこで状況が変わるか')} onChange={event => onField('keyEvents', event.target.value)} />
         </div>
 
         <div className="stage-bp-field">
-          <label htmlFor={ids.hook}>{text('悬念钩子', 'Suspense hook', '次への引き')}</label>
+          <div className="stage-bp-field-head">
+            <label htmlFor={ids.hook}>{text('悬念钩子', 'Suspense hook', '次への引き')}</label>
+            {renderFieldPatch('suspenseHook', text('悬念钩子', 'Suspense hook', '次への引き'), blueprint.suspenseHook, patchedText => onField('suspenseHook', patchedText))}
+          </div>
           <textarea id={ids.hook} className="stage-bp-ctl" rows={1} value={blueprint.suspenseHook}
             placeholder={text('结尾留下什么，让人想看下一章', 'What makes the reader turn to the next chapter', '次の章が気になるように、結末に何を残すか')} onChange={event => onField('suspenseHook', event.target.value)} />
         </div>
 
-        <BridgeFields key={`bridge:${blueprint.chapterNumber}`} blueprint={blueprint} previous={previous} onField={onField} />
+        <BridgeFields
+          key={`bridge:${blueprint.chapterNumber}`}
+          blueprint={blueprint}
+          previous={previous}
+          onField={onField}
+          renderFieldPatch={canPatchField ? renderFieldPatch : undefined}
+        />
 
         <div className="stage-bp-field">
           <label htmlFor={ids.guide}>{text('作者微操指导', 'Author guidance', '作者の詳細な指示')} <em>{text('写作此章时一并交给 AI，优先于蓝图', 'Sent with this chapter when writing; it takes priority over the blueprint', 'この章の執筆時にAIに渡し、ブループリントより優先します。')}</em></label>
@@ -172,7 +259,19 @@ export default function BlueprintCard({ blueprint, previous, row, saving, notice
   )
 }
 
-function BridgeFields({ blueprint, previous, onField }: Pick<BlueprintCardProps, 'blueprint' | 'previous' | 'onField'>) {
+function BridgeFields({
+  blueprint,
+  previous,
+  onField,
+  renderFieldPatch,
+}: Pick<BlueprintCardProps, 'blueprint' | 'previous' | 'onField'> & {
+  renderFieldPatch?: (
+    field: BlueprintRippleField,
+    label: string,
+    currentValue: string,
+    onAccept: (patchedText: string) => void,
+  ) => ReactNode
+}) {
   const text = useLocaleStore(s => s.text)
   const say = ([zh, en, ja]: readonly [string, string, string]) => text(zh, en, ja)
   const [open] = useState(() => hasBlueprintBridge(blueprint))
@@ -191,7 +290,15 @@ function BridgeFields({ blueprint, previous, onField }: Pick<BlueprintCardProps,
       <div className="stage-bp-bridge-body">
         {BLUEPRINT_BRIDGE_FIELDS.map(field => (
           <div key={field.key} className="stage-bp-field">
-            <label htmlFor={`${id}-${field.key}`}>{say(field.label)} <em>{say(field.hint)}</em></label>
+            <div className="stage-bp-field-head">
+              <label htmlFor={`${id}-${field.key}`}>{say(field.label)} <em>{say(field.hint)}</em></label>
+              {field.key !== 'povCharacter' && renderFieldPatch?.(
+                field.key,
+                say(field.label),
+                blueprint[field.key] ?? '',
+                patchedText => onField(field.key, patchedText),
+              )}
+            </div>
             {field.key === 'povCharacter' ? (
               <select id={`${id}-${field.key}`} className="stage-bp-pov" value={pov} onChange={event => onField('povCharacter', event.target.value)}>
                 <option value="">{say(field.placeholder)}</option>

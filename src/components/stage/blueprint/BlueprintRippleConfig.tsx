@@ -7,6 +7,7 @@ import {
 } from '../../../shared/blueprint-ripple-patch'
 import { pluralEn } from '../../../shared/plural-en'
 import { useLocaleStore } from '../../../stores/locale-store'
+import { Button } from '../../ui/Button'
 import { Check } from '../../ui/Check'
 import { Notice } from '../../ui/Notice'
 import { StageModelSelect, type StageModelOption } from '../shared/StageModelSelect'
@@ -25,6 +26,7 @@ export interface BlueprintRippleConfigProps {
   allFinalized: boolean
   allChaptersLocked: boolean
   allFieldsLocked: boolean
+  targetField: BlueprintRippleField | null
   instruction: string
   effectiveModelId: string | null
   generationModels: readonly StageModelOption[]
@@ -33,8 +35,11 @@ export interface BlueprintRippleConfigProps {
   lockedFields: ReadonlySet<BlueprintRippleField>
   generating: boolean
   error: string | null
+  savedDraftSummary?: { startChapter: number; endChapter: number; pendingCount: number } | null
+  onResumeSavedDraft?: () => void
   onRangeChange: (start: number, end: number) => void
   onModelChange: (modelId: string | null) => void
+  onTargetFieldChange: (field: BlueprintRippleField | null) => void
   onInstructionChange: (value: string) => void
   onToggleLockedChapter: (chapterNumber: number) => void
   onToggleLockedField: (field: BlueprintRippleField) => void
@@ -53,6 +58,7 @@ export function BlueprintRippleConfig({
   allFinalized,
   allChaptersLocked,
   allFieldsLocked,
+  targetField,
   instruction,
   effectiveModelId,
   generationModels,
@@ -61,17 +67,49 @@ export function BlueprintRippleConfig({
   lockedFields,
   generating,
   error,
+  savedDraftSummary,
+  onResumeSavedDraft,
   onRangeChange,
   onModelChange,
+  onTargetFieldChange,
   onInstructionChange,
   onToggleLockedChapter,
   onToggleLockedField,
 }: BlueprintRippleConfigProps) {
   const text = useLocaleStore(s => s.text)
-  const ids = { start: useId(), end: useId(), model: useId(), instruction: useId() }
+  const ids = { start: useId(), end: useId(), model: useId(), targetField: useId(), instruction: useId() }
+  const targetFieldLabel = targetField ? text(...RIPPLE_FIELD_LABELS[targetField]) : null
 
   return (
     <div className="stage-ripple-config">
+      {savedDraftSummary && onResumeSavedDraft && (
+        <Notice
+          tone="info"
+          title={savedDraftSummary.startChapter === savedDraftSummary.endChapter
+            ? text(
+                `已有待确认的微调提案（第 ${savedDraftSummary.startChapter} 章）`,
+                `An unapplied proposal is saved (Chapter ${savedDraftSummary.startChapter})`,
+                `未適用の調整提案があります（第${savedDraftSummary.startChapter}章）`,
+              )
+            : text(
+                `已有待确认的微调提案（第 ${savedDraftSummary.startChapter}–${savedDraftSummary.endChapter} 章，待确认 ${savedDraftSummary.pendingCount} 章）`,
+                `An unapplied proposal is saved (Chapters ${savedDraftSummary.startChapter}–${savedDraftSummary.endChapter}, ${savedDraftSummary.pendingCount} pending)`,
+                `未適用の調整提案があります（第${savedDraftSummary.startChapter}〜${savedDraftSummary.endChapter}章、未確認${savedDraftSummary.pendingCount}章）`,
+              )}
+          actions={(
+            <Button variant="secondary" size="sm" disabled={generating} onClick={onResumeSavedDraft}>
+              {text('查看原提案', 'View saved proposal', '元の提案を見る')}
+            </Button>
+          )}
+        >
+          {text(
+            '取消或生成无改动时不会清除原提案；仅当本次生成出新的有效改动时才会替换它。',
+            'Cancelling or generating zero changes keeps your saved proposal; only new non-empty changes replace it.',
+            'キャンセルや変更なしの場合は元の提案を保持します。新しい有効な変更が生成されたときだけ置き換わります。',
+          )}
+        </Notice>
+      )}
+
       <div className="stage-ripple-range-row">
         <div className="pi-field">
           <label htmlFor={ids.start}>{text('起始章', 'From chapter', '開始章')}</label>
@@ -115,6 +153,25 @@ export function BlueprintRippleConfig({
         />
       </div>
 
+      <div className="pi-field">
+        <label htmlFor={ids.targetField}>{text('目标字段', 'Target field', '対象項目')}</label>
+        <select
+          id={ids.targetField}
+          className="pi-input"
+          value={targetField ?? ''}
+          disabled={generating}
+          onChange={event => {
+            const value = event.target.value
+            onTargetFieldChange(value ? (value as BlueprintRippleField) : null)
+          }}
+        >
+          <option value="">{text('全部未锁定字段', 'All unlocked fields', '固定以外のすべての項目')}</option>
+          {BLUEPRINT_RIPPLE_FIELDS.map(field => (
+            <option key={field} value={field}>{text(...RIPPLE_FIELD_LABELS[field])}</option>
+          ))}
+        </select>
+      </div>
+
       <div className="stage-ripple-meta">
         <span>
           {text(
@@ -123,6 +180,15 @@ export function BlueprintRippleConfig({
             `選択中：${rangeCount}章（上限${MAX_BLUEPRINT_RIPPLE_CHAPTERS}章）`,
           )}
         </span>
+        {targetFieldLabel && (
+          <span>
+            {text(
+              `仅微调「${targetFieldLabel}」，其余字段保持原样`,
+              `Only “${targetFieldLabel}” will change; all other fields stay untouched`,
+              `「${targetFieldLabel}」のみ調整し、他の項目は変更しません`,
+            )}
+          </span>
+        )}
         {seamText && (
           <span>
             {text(`只读接缝锚点：${seamText}`, `Read-only seam anchors: ${seamText}`, `読み取り専用の接続点：${seamText}`)}
@@ -227,23 +293,25 @@ export function BlueprintRippleConfig({
         </div>
       )}
 
-      <div className="stage-ripple-locks">
-        <span className="stage-ripple-lock-title">
-          <Lock size={12} aria-hidden="true" />
-          {text('锁定不改的字段（可选）', 'Lock fields (optional)', '変更しない項目を固定（任意）')}
-        </span>
-        <div className="stage-ripple-chips">
-          {BLUEPRINT_RIPPLE_FIELDS.map(field => (
-            <Check
-              key={field}
-              checked={lockedFields.has(field)}
-              disabled={generating}
-              onChange={() => onToggleLockedField(field)}
-              label={text(...RIPPLE_FIELD_LABELS[field])}
-            />
-          ))}
+      {!targetField && (
+        <div className="stage-ripple-locks">
+          <span className="stage-ripple-lock-title">
+            <Lock size={12} aria-hidden="true" />
+            {text('锁定不改的字段（可选）', 'Lock fields (optional)', '変更しない項目を固定（任意）')}
+          </span>
+          <div className="stage-ripple-chips">
+            {BLUEPRINT_RIPPLE_FIELDS.map(field => (
+              <Check
+                key={field}
+                checked={lockedFields.has(field)}
+                disabled={generating}
+                onChange={() => onToggleLockedField(field)}
+                label={text(...RIPPLE_FIELD_LABELS[field])}
+              />
+            ))}
+          </div>
         </div>
-      </div>
+      )}
 
       {error && <p className="stage-ripple-error" role="alert">{error}</p>}
     </div>
