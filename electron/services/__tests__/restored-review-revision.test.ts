@@ -306,7 +306,7 @@ describe('升级前写下的审修循环导出时封存（#702 PR 3）', () => {
     expect(inspectM03ReviewCycles(restored.db)).toEqual({ structureOk: true, unprovable: [] })
     expect(restored.owner.listRecovery()).toMatchObject({ partial: false })
     await completeFreshCycle(restored.owner, restored.db, waxed, reinforced, '门闩上的裂纹已用铁箍加固')
-    expect(proofKinds(restored.db)).toEqual(['sealed', 'sealed', 'sealed', 'v2', 'v2', 'v2'])
+    expect(proofKinds(restored.db)).toEqual(['sealed', 'sealed', 'sealed', 'v3', 'v3', 'v3'])
   })
 })
 
@@ -343,7 +343,7 @@ describe('打开老书整理源库后，升级前开始的审修循环在源库�
     merge(reopened.db, saved.id, source, revised)
     const done = await recheck(reopened.owner, reopened.db, revised, waxed.quote)
     expect(done.receipt).toMatchObject({ kind: 'review', reviewCycle: { cycleId: done.cycleId, disposition: 'completed' } })
-    expect(proofKinds(reopened.db)).toEqual(['sealed', 'v2', 'v2'])
+    expect(proofKinds(reopened.db)).toEqual(['sealed', 'v3', 'v3'])
   })
 
   it('修稿保存了待合并：整理后合并、复核能走完', async () => {
@@ -440,7 +440,7 @@ describe('升级前写下的 v1 审修证明，升级后只读不写（#870）',
     merge(upgraded.db, saved.id, source, revised)
     const done = await recheck(upgraded.owner, upgraded.db, revised, waxed.quote)
     expect(done.receipt).toMatchObject({ kind: 'review', reviewCycle: { cycleId: done.cycleId, disposition: 'completed' } })
-    expect(proofKinds(upgraded.db)).toEqual(['v1', 'v2', 'v2'])
+    expect(proofKinds(upgraded.db)).toEqual(['v1', 'v3', 'v3'])
     expect(inspectM03ReviewCycles(upgraded.db)).toEqual({ structureOk: true, unprovable: [] })
   })
 })
