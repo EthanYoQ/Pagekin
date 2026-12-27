@@ -121,7 +121,7 @@ export function useToastSafeBottomSync(active: boolean): void {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['style', 'class', 'hidden', 'data-wide', 'data-focus', 'data-library'],
+      attributeFilter: ['style', 'class', 'hidden', 'open', 'data-wide', 'data-focus', 'data-library'],
     })
 
     const onScroll = (event: Event) => {

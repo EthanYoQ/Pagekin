@@ -153,8 +153,13 @@ export function useStaleAnnotationToast({
       message: `${title}\n\n${detail}`,
       duration: STALE_ANNOTATION_TOAST_MS,
       actions,
-      onDismiss: () => {
-        if (!cleanupDismissing) notifyDismiss()
+      onDismiss: reason => {
+        if (cleanupDismissing) return
+        if (reason === 'user') {
+          notifyDismiss()
+        } else {
+          activeToastFingerprintRef.current = ''
+        }
       },
     })
     return () => {

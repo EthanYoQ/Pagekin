@@ -26,6 +26,7 @@ export function draftTargetUnitRange(targetUnits: number): Readonly<{ minimum: n
 }
 
 export const DRAFT_UNIT_SPAN_PATTERN = /\p{Script=Han}|(?:(?!\p{Script=Han})\p{L})(?:(?!\p{Script=Han})[\p{L}\p{M}])*(?:['’](?:(?!\p{Script=Han})\p{L})(?:(?!\p{Script=Han})[\p{L}\p{M}])*)*|[^\s\p{P}\p{S}]/gu
+const HAS_DRAFT_UNIT_PATTERN = new RegExp(DRAFT_UNIT_SPAN_PATTERN.source, 'u')
 
 export function collectDraftUnitSpans(normalizedText: string): Array<readonly [number, number]> {
   DRAFT_UNIT_SPAN_PATTERN.lastIndex = 0
@@ -38,6 +39,11 @@ export function collectDraftUnitSpans(normalizedText: string): Array<readonly [n
 }
 
 let lastCounted: { text: string; units: number } | null = null
+
+export function hasDraftUnits(text: string): boolean {
+  if (lastCounted?.text === text) return lastCounted.units > 0
+  return HAS_DRAFT_UNIT_PATTERN.test(text)
+}
 
 export function countDraftUnits(text: string): number {
   if (lastCounted?.text === text) return lastCounted.units

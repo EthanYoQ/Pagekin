@@ -91,6 +91,7 @@ export type CodeMirrorEditorProps = {
   onAnnotationAdded?: (first: boolean) => void
   onAnnotationsCleared?: () => void
   onAnnotationRevisionChange?: (revision: AnnotationRevision | null) => void
+  onAnnotationPanelObscuredChange?: (obscured: boolean) => void
   chapterAnnotations?: boolean
   annotationPersistenceTarget?: ChapterDraftEphemeralTarget | null
   staleAnnotationWarning?: StaleAnnotationWarning | null
@@ -129,6 +130,7 @@ export default function CodeMirrorEditor({
   onAnnotationAdded,
   onAnnotationsCleared,
   onAnnotationRevisionChange,
+  onAnnotationPanelObscuredChange,
   chapterAnnotations = false,
   annotationPersistenceTarget = null,
   staleAnnotationWarning = null,
@@ -779,7 +781,12 @@ export default function CodeMirrorEditor({
   const cmBasicSetup = useMemo(() => createEditorBasicSetup(mode), [mode])
 
   const aiGeneratingOrPreviewing = aiResult !== null && !(aiResult === '' && aiError !== null)
-  const annotationPanel = editable && !annotationRevision && !(aiGeneratingOrPreviewing && bubbleInSight) && annotations.length > 0 ? (
+  const inlineAiObscuresAnnotationPanel = aiGeneratingOrPreviewing && bubbleInSight
+  useEffect(() => {
+    onAnnotationPanelObscuredChange?.(inlineAiObscuresAnnotationPanel)
+    return () => onAnnotationPanelObscuredChange?.(false)
+  }, [inlineAiObscuresAnnotationPanel, onAnnotationPanelObscuredChange])
+  const annotationPanel = editable && !annotationRevision && !inlineAiObscuresAnnotationPanel && annotations.length > 0 ? (
     <EditorAnnotationPanel
       themeName={inkThemeName}
       chapterAnnotations={chapterAnnotations}

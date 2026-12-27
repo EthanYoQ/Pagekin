@@ -11,7 +11,7 @@ import { pluralEn } from '../../../shared/plural-en'
 import { globalEventBus } from '../../../shared/event-bus'
 import { displayedErrorMessage, resultFailure, authorErrorOr, catalogNote } from '../../../i18n/app-errors'
 import { routeStageModel } from '../../../shared/model-stage-routing'
-import { countDraftUnits } from '../../../shared/draft-units'
+import { countDraftUnits, hasDraftUnits } from '../../../shared/draft-units'
 import { isGenerationModel, preferredGenerationModelId } from '../../../services/chapter-write-launch'
 import type { ProjectSessionContext } from '../../../shared/ipc-channels'
 import { useEditorStore, type EditorTab } from '../../../stores/editor-store'
@@ -369,7 +369,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   const preview = useReplacementImpactPreview(meta.id, tab.content ?? '', ask === 'finalize' && reopening)
   const openReopenDraft = useDraftStore(s => stage === 'final' ? s.draftsByChapter[chapterNumber]?.find(isOpenReopenDraft) : undefined)
   const olderDraft = useDraftStore(s => editable && !reopening && (s.draftsByChapter[chapterNumber]?.some(candidate => candidate.id !== meta.id && candidate.status === 'finalized') ?? false))
-  const isBlankDraft = countDraftUnits(tab.content ?? '') === 0
+  const isBlankDraft = !hasDraftUnits(tab.content ?? '')
   const finalizeLocked = !draft.canFinalize || olderDraft || switching || isBlankDraft
   const retitle = useChapterRetitle({ chapterNumber, projectKey, body: tab.content ?? '', draft })
   const recoveryPending = useHasRecoveryCandidate(chapterNumber, projectKey)

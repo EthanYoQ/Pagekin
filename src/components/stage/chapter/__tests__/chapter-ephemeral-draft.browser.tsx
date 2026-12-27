@@ -445,7 +445,7 @@ describe('审稿修稿意见与未执行行内批注跨页保留（#1413 / #1398
     await act(async () => reviewSheet().getByRole('button', { name: '不修改此项' }).click())
     await expect.element(page.getByRole('button', { name: '确认不修改' })).toBeVisible()
     await act(async () => page.getByRole('button', { name: '确认不修改' }).click())
-    await expect.element(reviewSheet().getByText('清单已确认，保存为新的不可变快照；原始 AI 审稿没有被修改。')).toBeVisible()
+    await expect.element(reviewSheet().getByText('已按你的勾选保存清单，AI 原审稿没动。')).toBeVisible()
 
     await act(async () => reviewSheet().getByRole('checkbox', { name: /晚点与道歉两句信息重叠/ }).element().closest('label')!.click())
     await act(async () => reviewSheet().element().querySelector<HTMLElement>('.stage-ch-guidance > summary')!.click())
@@ -582,7 +582,7 @@ describe('审稿修稿意见与未执行行内批注跨页保留（#1413 / #1398
       )
     })
     await expect.element(reviewSheet()).toBeVisible()
-    await expect.element(reviewSheet().getByText('清单已确认，保存为新的不可变快照；原始 AI 审稿没有被修改。')).toBeVisible()
+    await expect.element(reviewSheet().getByText('已按你的勾选保存清单，AI 原审稿没动。')).toBeVisible()
     await new Promise(resolve => setTimeout(resolve, 50))
     expect(latestCalls).toBe(1)
 
@@ -1124,7 +1124,7 @@ describe('审稿修稿意见与未执行行内批注跨页保留（#1413 / #1398
     await expect.element(reviewSheet()).toBeVisible()
   })
 
-  it('恢复失效批注警告：无论有幸存或全失效均走右下角 Toast 并支持查看副本与关闭，清空多条弹出危险确认框', async () => {
+  it('恢复失效批注警告：批注栏打开时走栏内无框 Notice 并支持查看副本与知道了，全失效时走右下角 Toast，清空多条弹出危险确认框', async () => {
     const { draft } = await openChapter(3, { reviewed: false })
     const target = makeChapterDraftEphemeralTarget(SESSION, 3, draft.id)!
     const surviving = [
@@ -1153,12 +1153,12 @@ describe('审稿修稿意见与未执行行内批注跨页保留（#1413 / #1398
 
     await expect.element(dock()).toBeVisible()
     expect(host.querySelectorAll('.stage-ch-notices .pi-notice')).toHaveLength(0)
-    expect(host.querySelector('.cm-annotations-banner')).toBeNull()
-    await expect.element(page.getByText('有 1 条批注因正文改动已失效')).toBeVisible()
-    await expect.element(page.getByRole('button', { name: '查看副本' })).toBeVisible()
+    expect(document.querySelector('.pi-toast')).toBeNull()
+    await expect.element(dock().getByText('有 1 条批注因正文改动已失效')).toBeVisible()
+    await expect.element(dock().getByRole('button', { name: '查看副本' })).toBeVisible()
 
-    await act(async () => page.getByRole('button', { name: '关闭通知' }).click())
-    await vi.waitFor(() => expect(document.querySelector('.pi-toast')).toBeNull())
+    await act(async () => dock().getByRole('button', { name: '知道了' }).click())
+    await vi.waitFor(() => expect(dock().element().querySelector('.cm-annotations-stale-notice')).toBeNull())
     expect(useChapterEphemeralDraftStore.getState().getStaleAnnotationWarning(target)).toBeNull()
 
     await act(async () => dock().getByRole('button', { name: '清空…' }).click())
@@ -1180,5 +1180,88 @@ describe('审稿修稿意见与未执行行内批注跨页保留（#1413 / #1398
     await act(async () => page.getByRole('button', { name: '关闭通知' }).click())
     await vi.waitFor(() => expect(document.querySelector('.pi-toast')).toBeNull())
     expect(useChapterEphemeralDraftStore.getState().getStaleAnnotationWarning(target)).toBeNull()
+  })
+
+  it('修稿合并卸载正文编辑器或普通内联 AI 预览遮挡批注栏时，失效批注 Toast 不被误抑制', async () => {
+    const draft = backend.addDraft({ status: 'draft', chapterNumber: 3, version: 1, content: ORIGINAL })
+    backend.addRevision(draft, 'refine')
+    await act(async () => { await useDraftStore.getState().loadAllDrafts(SESSION.projectPath, SESSION) })
+    const target = makeChapterDraftEphemeralTarget(SESSION, 3, draft.id)!
+    const surviving = [
+      { id: 'm1', from: 0, to: 12, selectedText: '雨从傍晚开始就没有停过。', instruction: '保留批注' },
+    ]
+    await act(async () => {
+      useChapterEphemeralDraftStore.getState().restoreInlineAnnotations(target, {
+        annotations: surviving,
+        docText: ORIGINAL,
+        savedContent: ORIGINAL,
+        staleWarning: { invalidatedCount: 1, snippets: ['合并视图下失效句'] },
+      })
+      await openDraftTab(
+        useDraftStore.getState().draftsByChapter[3]!.find(candidate => candidate.id === draft.id)!,
+        '第 3 章',
+        SESSION,
+      )
+    })
+
+    await expect.element(page.getByRole('button', { name: '完成合并' })).toBeVisible()
+    expect(host.querySelector('.cm-annotations')).toBeNull()
+    await expect.element(page.getByText('有 1 条批注因正文改动已失效')).toBeVisible()
+
+    await act(async () => page.getByRole('button', { name: '关闭通知' }).click())
+    await vi.waitFor(() => expect(document.querySelector('.pi-toast:not([data-exiting])')).toBeNull())
+    await act(async () => page.getByRole('button', { name: '稍后再合并' }).click())
+    await expect.element(dock()).toBeVisible()
+
+    const baseInvoke = backend.invoke.getMockImplementation()!
+    let resolveInline: ((value: unknown) => void) | null = null
+    backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:story-secrets-get') return []
+      if (channel === 'db:character-roster-read') return { entries: [], aliases: [] }
+      if (channel === 'db:narrative-thread-list') return []
+      if (channel === 'editor-inline:begin') {
+        const input = (args[0] as { input: { documentText: string } }).input
+        const hash = Array.from(
+          new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input.documentText))),
+          byte => byte.toString(16).padStart(2, '0'),
+        ).join('')
+        const handle = { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'root', runId: 'inline-1' }
+        return {
+          view: { handle, status: 'running', artifacts: [] },
+          modelId: 'grok',
+          sourceStatus: 'current',
+          context: { ...input, kind: 'author-draft', documentHash: hash },
+        }
+      }
+      if (channel === 'editor-inline:delivered' || channel === 'usage-stats:mark-used') return undefined
+      if (channel === 'editor-inline:execute') {
+        return new Promise(resolve => { resolveInline = resolve })
+      }
+      if (channel === 'editor-inline:cancel') {
+        resolveInline?.({ run: { status: 'cancelled', artifacts: [] }, sourceStatus: 'current', outcome: { status: 'incomplete', content: '', finishReason: 'cancelled', receipt: { finishReason: 'cancelled' } } })
+        return { status: 'cancelled', artifacts: [] }
+      }
+      return baseInvoke(channel, ...args)
+    })
+
+    const view = activeEditorView()
+    const passage = '雨从傍晚开始就没有停过。'
+    await act(async () => {
+      view.focus()
+      view.dispatch({ selection: { anchor: 0, head: passage.length } })
+    })
+    await expect.element(page.getByRole('button', { name: '润色' })).toBeVisible()
+    await act(async () => page.getByRole('button', { name: '润色' }).click())
+    await vi.waitFor(() => expect(host.querySelector('.cm-annotations')).toBeNull())
+
+    await act(async () => {
+      useChapterEphemeralDraftStore.getState().restoreInlineAnnotations(target, {
+        annotations: surviving,
+        docText: ORIGINAL,
+        savedContent: ORIGINAL,
+        staleWarning: { invalidatedCount: 2, snippets: ['内联遮挡一', '内联遮挡二'] },
+      })
+    })
+    await expect.element(page.getByText('有 2 条批注因正文改动已失效')).toBeVisible()
   })
 })

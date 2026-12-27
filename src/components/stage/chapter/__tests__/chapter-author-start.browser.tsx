@@ -20,6 +20,7 @@ import { actionToast } from '../../../ui/ActionToast'
 import { toast } from '../../../ui/Toast'
 import { resizeViewport } from '../../../ui/__tests__/viewport'
 import StageWorkspace from '../../StageWorkspace'
+import { chapterStatusText } from '../../stage-text'
 import { AI_REVIEW, BLUEPRINT, ORIGINAL, SESSION, chapterProject, createChapterBackend, generationModel } from './chapter-fixture'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -265,6 +266,9 @@ describe('自己起笔与空正文守卫', () => {
     expect(backend.state.calls.some(call => call.channel.startsWith('generation:'))).toBe(false)
 
     await expect.element(page.getByRole('heading', { name: '第 1 章', exact: true })).toBeVisible()
+    const currentDraft = () => useDraftStore.getState().draftsByChapter[1]?.[0] ?? null
+    expect(currentDraft()?.wordCount).toBe(0)
+    expect(chapterStatusText({ phase: 'draft', running: false, draft: currentDraft() }, useLocaleStore.getState().text)).toBe('写作中')
     const edited = '风从渡口吹进来，船灯一盏盏亮了。'
     const draftId = backend.state.drafts[0]!.id
     await vi.waitFor(() => expect(document.querySelector('.cm-line')).not.toBeNull())
@@ -281,6 +285,8 @@ describe('自己起笔与空正文守卫', () => {
     ])
     await vi.waitFor(() => expect(activeTab()?.dirty).toBe(false))
     expect(backend.state.drafts[0]!.content).toBe(edited)
+    expect(currentDraft()?.wordCount).toBe(countDraftUnits(edited))
+    expect(chapterStatusText({ phase: 'draft', running: false, draft: currentDraft() }, useLocaleStore.getState().text)).toBe('待审稿')
 
     await act(async () => useEditorStore.getState().closeTab(activeTab()!.id))
     expect(activeTab()).toBeUndefined()

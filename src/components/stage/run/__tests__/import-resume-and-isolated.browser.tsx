@@ -926,6 +926,7 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
     }))
     let styleWrites = 0
     let worldWrites = 0
+    const styleReceipt = '风格档案：\n- 节奏与结构：紧凑推进\n- 句式与场景：短句白描\n\n仿写指南：\n- 谨慎采用：每段都用感叹号'
     const invoke = vi.fn(async (channel: string, ...args: unknown[]) => {
       if (channel === 'db:import-run-effect-receipt-get') {
         if (args[1] === 'style') {
@@ -933,7 +934,7 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
             state: 'committed',
             stage: 'style',
             kind: 'project-writing-style',
-            effectReceipt: { mode: 'reference-isolated', writingStyle: '风格档案：\n- 节奏与结构：紧凑推进\n- 句式与场景：短句白描' },
+            effectReceipt: { mode: 'reference-isolated', writingStyle: styleReceipt },
           }
         }
         if (args[1] === 'global') {
@@ -956,7 +957,7 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
             state: 'committed',
             stage: 'style',
             kind: 'project-writing-style',
-            effectReceipt: { mode: 'reference-isolated', writingStyle: '风格档案：\n- 节奏与结构：紧凑推进\n- 句式与场景：短句白描' },
+            effectReceipt: { mode: 'reference-isolated', writingStyle: styleReceipt },
           },
           {
             state: 'committed',
@@ -1005,7 +1006,7 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
     await expect.poll(() => host.querySelector('[data-testid="run-isolated-style-card"]')).not.toBeNull()
 
     const styleTextarea = host.querySelector<HTMLTextAreaElement>('[data-testid="style-draft-editor"]')!
-    expect(styleTextarea.value).toBe('紧凑推进\n短句白描')
+    expect(styleTextarea.value).toBe('紧凑推进\n短句白描\n\n谨慎采用：每段都用感叹号')
     const styleCard = host.querySelector('[data-testid="run-isolated-style-card"]')!
     expect(styleCard.textContent).toContain(authorStyle)
     expect(styleCard.textContent).not.toContain('风格档案')
@@ -1016,7 +1017,7 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
     const applyStyleBtn = [...styleCard.querySelectorAll('button')].find(btn => btn.getAttribute('aria-label')?.includes('文风'))!
     await act(async () => applyStyleBtn.click())
     await expect.poll(() => styleWrites).toBe(1)
-    expect(core.writingStyle).toBe(`${authorStyle}\n\n紧凑推进\n短句白描`)
+    expect(core.writingStyle).toBe(`${authorStyle}\n\n紧凑推进\n短句白描\n\n谨慎采用：每段都用感叹号`)
 
     expect(host.textContent).toContain('潮汐历\n潮汐历：角色常说：慢一点')
     expect(host.textContent).not.toContain('风格档案')
@@ -1024,5 +1025,120 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
     await act(async () => copyWorldBtn.click())
     await expect.poll(() => worldWrites).toBe(1)
     expect(core.worldSetting).toBe('潮汐历\n潮汐历：角色常说：慢一点')
+  })
+
+  it('蓝图步骤因 prompt_budget_exhausted 失败时保留底层诊断与修改指导，且参考书失败不用「原稿已保存」标题', async () => {
+    const promptBudgetReport = {
+      modelId: 'test-model',
+      totalUtf8Bytes: 28000,
+      maxUtf8Bytes: 20000,
+      reservedOutputTokens: 1000,
+      contextWindowTokens: 8000,
+      estimatedInputTokens: 9600,
+      sections: [
+        { sectionName: 'global-guidance', utf8Bytes: 24000, protected: true, trimmed: false },
+      ],
+    }
+    const authorSnapshot: ImportRunSnapshot = {
+      id: 'import-bp-budget-1',
+      purpose: 'author-manuscript',
+      rootRunId: 'import-bp-budget-1',
+      effectNamespace: 'import:author-manuscript:import-bp-budget-1',
+      sourceDisplay: [{ displayName: '原稿.txt', mediaType: 'text/plain', size: 300 }],
+      locale: 'zh-CN',
+      stage: 'blueprints',
+      status: 'failed',
+      completedBatches: {},
+      resumable: true,
+      cancelRequested: false,
+      totalChapters: 3,
+      totalContentSize: 300,
+      manifestChapterCount: 3,
+      manifestContentSize: 300,
+      manifestWordCount: 9000,
+      completedChapters: 3,
+      createdAt: '2026-12-27T00:00:00Z',
+      updatedAt: '2026-12-27T00:01:00Z',
+    }
+    const refSnapshot: ImportRunSnapshot = {
+      ...authorSnapshot,
+      id: 'import-ref-bp-1',
+      purpose: 'reference',
+      rootRunId: 'import-ref-bp-1',
+      effectNamespace: 'import:reference:import-ref-bp-1',
+    }
+    const invoke = vi.fn(async (channel: string) => {
+      if (channel === 'db:import-run-list-resumable') return [authorSnapshot, refSnapshot]
+      if (channel === 'db:import-run-effect-receipt-get') return null
+      if (channel === 'db:import-run-list-effect-receipts') return []
+      return { success: true }
+    })
+    Object.defineProperty(window, 'aiNovelAPI', {
+      configurable: true,
+      value: { invoke, on: () => () => {}, once: vi.fn(), send: vi.fn() },
+    })
+
+    const authorBudgetRun: WorkflowRun = {
+      id: authorSnapshot.id,
+      importRunId: authorSnapshot.id,
+      projectPath: session.projectPath,
+      projectSession: session,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      type: 'novel_import',
+      title: '导入作者原稿（3 章）',
+      status: 'failed',
+      currentStepIndex: 0,
+      createdAt: '2026-12-27T00:00:00Z',
+      failureCode: 'prompt_budget_exhausted',
+      promptBudgetReport: promptBudgetReport as never,
+      steps: [
+        {
+          id: 's1',
+          name: { key: 'import.blueprints' },
+          status: 'failed',
+          failureCode: 'prompt_budget_exhausted',
+          promptBudgetReport: promptBudgetReport as never,
+          logs: [],
+        },
+      ],
+    }
+
+    await act(async () => root.render(<RunCard run={authorBudgetRun} primary />))
+    await expect.poll(() => [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('从断点继续'))).toBeDefined()
+    expect(host.textContent).toContain('原稿已保存，还差蓝图')
+    expect(host.textContent).toContain('已完成的部分已保存，可以从断点继续。')
+    expect(host.textContent).toContain('请在小说配置中缩短列出的项目配置字段后重试。')
+    expect(host.textContent).toContain('打开小说配置')
+
+    const failedRow = host.querySelector<HTMLButtonElement>('button.run-step-row')!
+    await act(async () => failedRow.click())
+    const stepErrors = [...host.querySelectorAll('.run-step-error')].map(el => el.textContent ?? '')
+    expect(stepErrors[0]).toBe('蓝图没生成出来')
+    expect(stepErrors.length).toBeGreaterThanOrEqual(2)
+    expect(stepErrors.slice(1).join(' ')).toContain('全局指导')
+
+    const refBlueprintRun: WorkflowRun = {
+      ...authorBudgetRun,
+      id: refSnapshot.id,
+      importRunId: refSnapshot.id,
+      title: '拆解参考书（3 章）',
+      failureCode: undefined,
+      promptBudgetReport: undefined,
+      failure: { code: 'IMPORT_BLUEPRINT_NOT_INFERRED' },
+      steps: [
+        {
+          id: 's1',
+          name: { key: 'import.blueprints' },
+          status: 'failed',
+          failure: { code: 'IMPORT_BLUEPRINT_NOT_INFERRED' },
+          logs: [],
+        },
+      ],
+    }
+
+    await act(async () => root.render(<RunCard run={refBlueprintRun} primary />))
+    await expect.poll(() => host.textContent?.includes('拆解没有做完')).toBe(true)
+    expect(host.textContent).not.toContain('原稿已保存，还差蓝图')
   })
 })

@@ -304,6 +304,45 @@ describe('useStaleAnnotationToast', () => {
     ))
     await expect.element(page.getByText('有 2 条批注因正文改动已失效')).toBeVisible()
   })
+
+  it('8 秒自动到期不清除失效批注警告，只有用户手动关闭通知才清除', async () => {
+    vi.useFakeTimers()
+    const onDismiss = vi.fn()
+    try {
+      await act(async () => root.render(
+        <StaleToastHarness
+          warning={{ invalidatedCount: 1, snippets: ['超时测试句'] }}
+          projectKey="C:\\novels\\A"
+          chapterNumber={3}
+          suppressed={false}
+          onDismiss={onDismiss}
+        />,
+      ))
+      expect(document.querySelector('.pi-toast:not([data-exiting])')?.textContent).toContain('有 1 条批注因正文改动已失效')
+
+      await act(async () => { vi.advanceTimersByTime(8200) })
+      expect(document.querySelector('.pi-toast:not([data-exiting])')).toBeNull()
+      expect(onDismiss).not.toHaveBeenCalled()
+
+      await act(async () => root.render(
+        <StaleToastHarness
+          warning={{ invalidatedCount: 2, snippets: ['手动关闭句一', '手动关闭句二'] }}
+          projectKey="C:\\novels\\A"
+          chapterNumber={3}
+          suppressed={false}
+          onDismiss={onDismiss}
+        />,
+      ))
+      const closeBtn = document.querySelector<HTMLButtonElement>('.pi-toast button[aria-label="关闭通知"]')!
+      expect(closeBtn).not.toBeNull()
+      await act(async () => closeBtn.click())
+      await act(async () => { vi.advanceTimersByTime(200) })
+      expect(onDismiss).toHaveBeenCalledOnce()
+      expect(document.querySelector('.pi-toast')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('EditorAnnotationPanel', () => {

@@ -276,6 +276,14 @@ function inspectRawJson(content: string): StructuredJsonInfo {
   }
 }
 
+const IMPORT_DIALOG_REDIRECT = /\s*(?:请?到「小说拆解与仿写」继续(?:导入)?(?:，不行就重新导入)?。|Continue (?:the import )?in Novel breakdown & imitation\.|「小説の分析と模倣」で取り込みを再開してください。)/gu
+
+function stripImportDialogRedirect(line: string | undefined): string | undefined {
+  if (!line) return undefined
+  const cleaned = line.replace(IMPORT_DIALOG_REDIRECT, '').trim()
+  return cleaned || undefined
+}
+
 function isBlueprintStepFailure(step: WorkflowStep | undefined): boolean {
   if (!step || step.status !== 'failed') return false
   return step.name.key === 'import.blueprints'
@@ -300,12 +308,17 @@ function RunStep({ step, gap, runStatus, runLocale, live, reasoning, open, onTog
   const rawFailed = step.failureCode === PROMPT_BUDGET_FAILURE_CODE && step.promptBudgetReport
     ? formatPromptBudgetFailure(step.promptBudgetReport, copyLocale(locale))
     : step.failure || step.status === 'failed' ? failureText(locale, step.failure) : undefined
-  const failed = isBlueprintStepFailure(step)
+  const blueprintFailureSummary = isBlueprintStepFailure(step)
     ? text('蓝图没生成出来', 'Blueprints were not generated', 'ブループリントを生成できませんでした')
-    : rawFailed
+    : undefined
+  const cleanedRawFailed = blueprintFailureSummary ? stripImportDialogRedirect(rawFailed) : rawFailed
+  const failed = blueprintFailureSummary ?? rawFailed
+  const failedDetail = blueprintFailureSummary && cleanedRawFailed && cleanedRawFailed !== blueprintFailureSummary
+    ? cleanedRawFailed
+    : undefined
   const hideLiveStructured = live && step.generationActivity?.operation === 'refine-from-review'
   const visibleContent = hideLiveStructured ? '' : output.content
-  const hasDetail = Boolean((hideLiveStructured ? false : output.raw) || thinking || failed)
+  const hasDetail = Boolean((hideLiveStructured ? false : output.raw) || thinking || failed || failedDetail)
   const expanded = hasDetail && open
   const reviewing = runStatus === 'running' && step.generationActivity?.operation === 'review-chapter'
   const row = (
@@ -334,6 +347,7 @@ function RunStep({ step, gap, runStatus, runLocale, live, reasoning, open, onTog
           )}
           {visibleContent && <StepOutput content={visibleContent} live={live} stepKey={step.name.key} stepStatus={step.status} text={text} />}
           {failed && <p className="run-step-error">{failed}</p>}
+          {failedDetail && <p className="run-step-error">{failedDetail}</p>}
         </div>
       )}
     </li>
@@ -482,17 +496,22 @@ function RunFailureNotice({ run, primary }: { run: WorkflowRun; primary: boolean
   const hasActions = openConfig || canResumeOutline || canRestartOutline || importResume.canResume || gap
   const failedStep = run.steps.find(step => step.status === 'failed')
   const resumableImport = run.type === 'novel_import' && importResume.canResume
-  const resumableBlueprintFailure = resumableImport && isBlueprintStepFailure(failedStep)
+  const resumableBlueprintFailure = resumableImport && importResume.purpose === 'author-manuscript' && isBlueprintStepFailure(failedStep)
   const heading = resumableBlueprintFailure
     ? text('原稿已保存，还差蓝图', 'Manuscript saved; blueprints still missing', '原稿は保存済みですが、ブループリントが未作成です')
     : resumableImport
       ? text('拆解没有做完', 'Breakdown did not finish', '分析が完了しませんでした')
       : presentation.heading
-  const bodyLines = resumableBlueprintFailure
-    ? []
-    : resumableImport
-      ? [text('已完成的部分已保存，可以从断点继续。', 'Completed parts are saved. You can resume from the checkpoint.', '完了済みの部分は保存済みです。中断箇所から再開できます。')]
-      : [presentation.reason, presentation.persistence, presentation.guidance].filter((line): line is string => Boolean(line))
+  const cleanedReason = stripImportDialogRedirect(presentation.reason)
+  const cleanedGuidance = stripImportDialogRedirect(presentation.guidance)
+  const reasonDuplicatesHeading = cleanedReason === heading || cleanedReason === `${heading}。`
+  const bodyLines = resumableImport
+    ? [
+        reasonDuplicatesHeading ? undefined : cleanedReason,
+        text('已完成的部分已保存，可以从断点继续。', 'Completed parts are saved. You can resume from the checkpoint.', '完了済みの部分は保存済みです。中断箇所から再開できます。'),
+        cleanedGuidance,
+      ].filter((line, index, list): line is string => Boolean(line) && list.indexOf(line) === index)
+    : [presentation.reason, presentation.persistence, presentation.guidance].filter((line): line is string => Boolean(line))
   return (
     <Notice tone="danger" title={heading}>
       {bodyLines.map(line => <p key={line}>{line}</p>)}

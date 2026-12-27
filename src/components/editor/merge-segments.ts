@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from 'react'
 import { useStageStore, type MergeChoices } from '../../stores/navigation/stage-store'
-import { computeSegments } from '../../shared/merge-segments'
+import { assembleMergedText, computeMergePlan } from '../../shared/merge-segments'
 
 export type HunkPick = 'original' | 'revised' | 'edit'
 
@@ -15,7 +15,8 @@ export function forgetMergeChoices(key: string) {
 }
 
 export function useMergeSegments(originalContent: string, modifiedContent: string, choicesKey: string) {
-  const segments = useMemo(() => computeSegments(originalContent, modifiedContent), [originalContent, modifiedContent])
+  const plan = useMemo(() => computeMergePlan(originalContent, modifiedContent), [originalContent, modifiedContent])
+  const segments = plan.segments
   const hunks = useMemo(() => segments.filter(s => s.type === 'hunk').map(s => s.hunk!), [segments])
   const initial = useMemo<MergeChoices>(() => {
     const segTexts: Record<number, string> = {}
@@ -61,7 +62,7 @@ export function useMergeSegments(originalContent: string, modifiedContent: strin
     update(prev => ({ picks: next, segTexts: { ...prev.segTexts, ...texts } }))
   }, [hunks, hunkSegIdx, update])
 
-  const mergedText = useCallback(() => segments.map((_, i) => segTexts[i] ?? '').filter(text => text.trim()).join('\n\n'), [segments, segTexts])
+  const mergedText = useCallback(() => assembleMergedText(plan, picks, segTexts), [plan, picks, segTexts])
 
   return { segments, hunks, picks, segTexts, choose, editSegment, chooseAll, mergedText }
 }

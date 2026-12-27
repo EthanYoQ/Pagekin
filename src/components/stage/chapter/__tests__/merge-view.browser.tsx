@@ -153,6 +153,18 @@ describe('合并后的段落之间只有一个空行', () => {
     expect(completed).toEqual([`${first}\n\n\n${TRAIN}\n\n\n${MOTHER}\n\n\n${third}\n\n${fourth}`])
   })
 
+  it('全部保留原文与部分合并都保留多空行与文末换行', async () => {
+    await mount(undefined, {
+      originalContent: 'first\n\n\nsecond\n',
+      modifiedContent: 'first revised\n\nsecond',
+    })
+    await click('全部用原稿')
+    await click('完成合并')
+    await choose(1, '用修稿')
+    await click('完成合并')
+    expect(completed).toEqual(['first\n\n\nsecond\n', 'first revised\n\n\nsecond\n'])
+  })
+
   it('选了删段后离开再回来，选择还在，合并仍不留空行', async () => {
     const contents = { originalContent: paragraphs(RAIN, TRAIN, LETTER), modifiedContent: paragraphs(RAIN, LETTER) }
     await mount(undefined, contents)

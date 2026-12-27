@@ -9,7 +9,8 @@ export function KnowledgeTidyCard({ progress }: { progress: KnowledgeTidyProgres
   const titleId = useId()
   const { projectPath, step, total, stopping } = progress
   const max = Math.max(1, total)
-  const ratio = total > 0 ? Math.min(1, Math.max(0, step / total)) : 0
+  const completed = total > 0 ? Math.max(0, Math.min(total, step - 1)) : 0
+  const ratio = total > 0 ? completed / total : 0
   const meta = stopping
     ? text('做完这一步就停，以后会再整理', 'Stops after this step and tidies again later', 'この手順が終わると停止します。整理はまた後で行います')
     : step === 1
@@ -36,7 +37,7 @@ export function KnowledgeTidyCard({ progress }: { progress: KnowledgeTidyProgres
         aria-labelledby={titleId}
         aria-valuemin={0}
         aria-valuemax={max}
-        aria-valuenow={Math.min(step, max)}
+        aria-valuenow={completed}
       >
         <span style={{ width: `${ratio * 100}%` }} />
       </div>

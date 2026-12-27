@@ -739,6 +739,42 @@ describe('提示栈', () => {
       tallFooter.remove()
     }
   })
+
+  it('侧页内展开或收起 <details> 露出底部受保护操作区时立即重算 --toast-safe-bottom', async () => {
+    const slot = document.createElement('div')
+    slot.className = 'stage-sheet-slot'
+    slot.style.cssText = 'position:fixed;right:10px;bottom:10px;width:380px;'
+    const disclosure = document.createElement('details')
+    const summary = document.createElement('summary')
+    summary.textContent = '更多操作'
+    const actions = document.createElement('div')
+    actions.className = 'run-notice-actions'
+    actions.style.cssText = 'height:72px;'
+    const btn = document.createElement('button')
+    btn.textContent = '从断点继续'
+    actions.append(btn)
+    disclosure.append(summary, actions)
+    slot.append(disclosure)
+    document.body.append(slot)
+    try {
+      await act(async () => toast.info('已保存草稿', 0))
+      await wait(80)
+      expect(host()!.style.getPropertyValue('--toast-safe-bottom')).toBe('0px')
+
+      await act(async () => { disclosure.open = true })
+      await vi.waitFor(() => {
+        const expected = `${Math.ceil(window.innerHeight - actions.getBoundingClientRect().top + 12)}px`
+        expect(host()!.style.getPropertyValue('--toast-safe-bottom')).toBe(expected)
+      })
+
+      await act(async () => { disclosure.open = false })
+      await vi.waitFor(() => {
+        expect(host()!.style.getPropertyValue('--toast-safe-bottom')).toBe('0px')
+      })
+    } finally {
+      slot.remove()
+    }
+  })
 })
 
 describe('Ctrl K 面板', () => {

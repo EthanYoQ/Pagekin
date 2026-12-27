@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { formatResourceUri, parseResourceUri, resourceWriteAllowed } from '../../shared/project-paths'
 import type { RevisionSkippedNote } from '../../shared/paragraph-revision'
 import { useProjectStore } from '../../stores/project-store'
+import { useDraftStore } from '../../stores/draft-store'
 import { registerEditorExitSaveHandler, useEditorStore, type EditorTab } from '../../stores/editor-store'
 import { useWorkflowStore, workflowResourceKey, type WorkflowDefinition } from '../../stores/workflow-store'
 import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
@@ -284,16 +285,18 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
     try {
       const resource = parseResourceUri(filePath)
       if (!resourceWriteAllowed(filePath) || resource?.kind !== 'draft') throw authorError(currentInterfaceLocale(), { note: note('这里的内容是只读的，没有保存。', 'This content is read-only, so it was not saved.', 'この内容は読み取り専用のため、保存していません。') })
+      const savedWordCount = countDraftUnits(saveSnapshot.content)
       const result = await ipc.invokeWithProjectSession(
         projectSession,
         'db:draft-update-content',
         resource.id,
         saveSnapshot.content,
-        countDraftUnits(saveSnapshot.content),
+        savedWordCount,
         projectSession.projectPath,
       )
       if (!result.success) throw authorError(currentInterfaceLocale(), titledFallback(SAVE_FAILED, draftWriteFailure(result)))
       if (!isProjectSessionCurrent(projectSession)) return
+      useDraftStore.getState().updateCachedDraftWordCount(resource.id, savedWordCount, projectSession)
       const currentTab = useEditorStore.getState().tabs.find(
         tab => tab.id === tabId && tab.projectKey === projectKey,
       )

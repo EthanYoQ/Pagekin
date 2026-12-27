@@ -155,7 +155,9 @@ export function isChapterAnnotationCopyName(name: string, chapterNumber: number)
   return SUPPORTED_LOCALES.some(locale => {
     const localizedText: LocalizedText = (zh, en, ja, params) => selectCopy(locale, zh, en, ja, params)
     const base = chapterAnnotationCopyName(chapterNumber, localizedText)
-    return name === staleAnnotationCopyName(chapterNumber, localizedText)
+    const stale = staleAnnotationCopyName(chapterNumber, localizedText)
+    return name === stale
+      || name === unsavedCopyName(stale, localizedText)
       || name === unsavedCopyName(base, localizedText)
       || name === base
   })

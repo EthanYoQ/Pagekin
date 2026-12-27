@@ -65,7 +65,9 @@ it.each([
   await act(async () => report({ ...progress, stopping: false }))
   const card = () => host.querySelector('.run-card')
   expect(card()?.textContent).toBe(running)
-  expect(card()?.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('2')
+  const bar = card()?.querySelector<HTMLElement>('[role="progressbar"]')
+  expect(bar?.getAttribute('aria-valuenow')).toBe('1')
+  expect(bar?.querySelector<HTMLElement>('span')?.style.width).toBe('20%')
 
   await act(async () => card()!.querySelector('button')!.click())
   expect(stopped).toEqual([session.projectPath])
@@ -87,6 +89,9 @@ it.each([
   await act(async () => root.render(<RunSheet sheet={{ kind: 'run', tab: 'active' }} />))
   await act(async () => report({ projectPath: session.projectPath, step: 1, total: 5, stopping: false }))
   expect(host.querySelector('.run-card')?.textContent).toBe(words)
+  const bar = host.querySelector<HTMLElement>('.run-card [role="progressbar"]')
+  expect(bar?.getAttribute('aria-valuenow')).toBe('0')
+  expect(bar?.querySelector<HTMLElement>('span')?.style.width).toBe('0%')
 })
 
 it('读屏只在文字变了时播报，重复收到同一条进度不再报', async () => {

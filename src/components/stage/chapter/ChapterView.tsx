@@ -197,7 +197,13 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
       useChapterEphemeralDraftStore.getState().clearStaleAnnotationWarning(ephemeralTarget)
     }
   }, [ephemeralTarget])
-  const annotationPanelShowing = proseEditable && sheetFree && !annotationRevision && hasPersistedAnnotations
+  const [inlineAiHidesAnnotationPanel, setInlineAiHidesAnnotationPanel] = useState(false)
+  const annotationPanelShowing = proseEditable
+    && sheetFree
+    && !draft.mergeData
+    && !annotationRevision
+    && !inlineAiHidesAnnotationPanel
+    && hasPersistedAnnotations
   useStaleAnnotationToast({
     warning: staleAnnotationWarning,
     projectKey,
@@ -293,6 +299,7 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
                   if (sheet && useStageStore.getState().sheet === null) useStageStore.setState({ sheet })
                 }}
                 onAnnotationRevisionChange={setAnnotationRevision}
+                onAnnotationPanelObscuredChange={setInlineAiHidesAnnotationPanel}
                 chapterAnnotations
                 annotationPersistenceTarget={!draft.isReadonly ? ephemeralTarget : null}
                 onCommitAnnotations={async (before, after, annotations) => {

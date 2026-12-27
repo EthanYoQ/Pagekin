@@ -46,7 +46,7 @@ const CHOICE_NAMES = new Map<string, Pair>([...POV_OPTIONS, ...STRUCTURE_OPTIONS
 const EMPTY_OUTCOME: ImportRunSuggestionsOutcome = { kind: 'fill-empty', suggestions: [] }
 
 const RAW_ARCHIVE_HEADER = /^(?:#{1,6}\s*)?【?(?:风格档案|仿写指南|Style profile|Imitation guide|スタイルプロフィール|模倣ガイド)】?\s*[:：]?\s*$/iu
-const RAW_ARCHIVE_KEY_PREFIX = /^(?:风格档案|仿写指南|节奏与结构|句式与场景|对话与情绪|叙述声线|幽默节拍|心动节拍|幽默与心动节拍|可选有效技法|谨慎采用|适用边界|Style profile|Imitation guide|Pacing (?:&|and) structure|Sentence (?:&|and) scene|Dialogue (?:&|and) emotion|Narrative voice|Optional techniques|Use with care|Applicable scope)\s*[:：]\s*/iu
+const RAW_ARCHIVE_KEY_PREFIX = /^(?:风格档案|仿写指南|节奏与结构|句式与场景|对话与情绪|叙述声线|幽默节拍|心动节拍|幽默与心动节拍|Style profile|Imitation guide|Pacing (?:&|and) structure|Sentence (?:&|and) scene|Dialogue (?:&|and) emotion|Narrative voice)\s*[:：]\s*/iu
 
 function cleanArchiveDisplayValue(raw: string): string {
   const lines: string[] = []

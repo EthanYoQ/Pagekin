@@ -270,10 +270,16 @@ describe('ChapterActions on-demand unit counting (#1409)', () => {
       ))
     }
 
+    const reviewBtn = () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.includes('AI 审稿'))
+    await renderActions('。。。！？  \n')
+    expect(countSpy).not.toHaveBeenCalled()
+    expect(reviewBtn()?.disabled).toBe(true)
+
     await renderActions('风'.repeat(25_000))
     await renderActions('风'.repeat(25_001))
     await renderActions('风'.repeat(25_002))
     expect(countSpy).not.toHaveBeenCalled()
+    expect(reviewBtn()?.disabled).toBe(false)
 
     const moreButton = container.querySelector<HTMLButtonElement>('button[aria-label="更多操作"]')
     expect(moreButton).toBeTruthy()
