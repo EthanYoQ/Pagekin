@@ -504,4 +504,120 @@ describe('story-secrets', () => {
     expect(boundedBp.match(/<\/epistemic_forbidden_knowledge>/gu)).toHaveLength(1)
     expect(boundedBp).toContain('因长度上限已省略')
   })
+
+  it('reserves omission disclosure space at inline and workflow budget boundaries when forbidden secrets nearly fill or clip at maxChars', () => {
+    const budgets = [
+      MAX_INLINE_STORY_SECRETS_PROMPT_CHARS,
+      MAX_WORKFLOW_STORY_SECRETS_PROMPT_CHARS,
+    ]
+    const knownFacts: StorySecret[] = [
+      makeSecret({
+        id: 'known-boundary-1',
+        title: '已知背景一',
+        truth: '北塔在十年前曾发生过一次封锁事故。',
+        visibility: 'public',
+        revealChapter: null,
+      }),
+      makeSecret({
+        id: 'known-boundary-2',
+        title: '已知背景二',
+        truth: '港务局已正式撤离东侧码头。',
+        visibility: 'public',
+        revealChapter: null,
+      }),
+    ]
+
+    for (const budget of budgets) {
+      for (const writingLanguage of ['zh-CN', 'en-US'] as const) {
+        const forbidden: StorySecret[] = []
+        for (let index = 1; index <= 40; index += 1) {
+          const candidate = makeSecret({
+            id: `forbid-near-${budget}-${index}`,
+            title: `禁区条目${index}`,
+            truth: '密'.repeat(650),
+            visibility: 'nobody',
+            revealChapter: 20,
+          })
+          const next = [...forbidden, candidate]
+          const nextLength = formatEpistemicStorySecretsBlock(next, {
+            chapterNumber: 3,
+            writingLanguage,
+            characters: CHARACTERS,
+          }).forbiddenText.length
+          if (nextLength > budget - 150) {
+            break
+          }
+          forbidden.push(candidate)
+        }
+        const probeSecret = makeSecret({
+          id: `forbid-near-${budget}-tail`,
+          title: '禁区尾项',
+          truth: '甲',
+          visibility: 'nobody',
+          revealChapter: 20,
+        })
+        const probeLength = formatEpistemicStorySecretsBlock([...forbidden, probeSecret], {
+          chapterNumber: 3,
+          writingLanguage,
+          characters: CHARACTERS,
+        }).forbiddenText.length
+        const padLength = budget - 10 - probeLength
+        expect(padLength).toBeGreaterThan(0)
+        const nearFullForbidden: StorySecret[] = [
+          ...forbidden,
+          { ...probeSecret, truth: `甲${'乙'.repeat(padLength)}` },
+        ]
+        const unreserved = formatEpistemicStorySecretsBlock(nearFullForbidden, {
+          chapterNumber: 3,
+          writingLanguage,
+          characters: CHARACTERS,
+        })
+        expect(unreserved.forbiddenText.length).toBeGreaterThanOrEqual(budget - 20)
+        expect(unreserved.forbiddenText.length).toBeLessThanOrEqual(budget)
+
+        const multiBoundary = formatEpistemicStorySecretsBlock(
+          [...nearFullForbidden, ...knownFacts],
+          {
+            chapterNumber: 3,
+            writingLanguage,
+            characters: CHARACTERS,
+            maxChars: budget,
+          },
+        )
+        expect(multiBoundary.combinedText.length).toBeLessThanOrEqual(budget)
+        expect(multiBoundary.combinedText.match(/<epistemic_forbidden_knowledge>/gu)).toHaveLength(1)
+        expect(multiBoundary.combinedText.match(/<\/epistemic_forbidden_knowledge>/gu)).toHaveLength(1)
+        if (writingLanguage === 'zh-CN') {
+          expect(multiBoundary.combinedText).toContain('2 条已知真相因长度上限已省略')
+        } else {
+          expect(multiBoundary.combinedText).toContain('2 known facts omitted due to length limit')
+        }
+
+        const singleHugeForbidden = makeSecret({
+          id: `forbid-huge-${budget}`,
+          title: '超长禁区秘密',
+          truth: '绝密'.repeat(budget),
+          visibility: 'nobody',
+          revealChapter: 20,
+        })
+        const singleClipped = formatEpistemicStorySecretsBlock(
+          [singleHugeForbidden, ...knownFacts],
+          {
+            chapterNumber: 3,
+            writingLanguage,
+            characters: CHARACTERS,
+            maxChars: budget,
+          },
+        )
+        expect(singleClipped.combinedText.length).toBeLessThanOrEqual(budget)
+        expect(singleClipped.combinedText.match(/<epistemic_forbidden_knowledge>/gu)).toHaveLength(1)
+        expect(singleClipped.combinedText.match(/<\/epistemic_forbidden_knowledge>/gu)).toHaveLength(1)
+        if (writingLanguage === 'zh-CN') {
+          expect(singleClipped.combinedText).toContain('2 条已知真相因长度上限已省略')
+        } else {
+          expect(singleClipped.combinedText).toContain('2 additional known facts omitted due to length limit')
+        }
+      }
+    }
+  })
 })

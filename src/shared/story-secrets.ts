@@ -361,15 +361,23 @@ export function formatEpistemicStorySecretsBlock(
   const { writingLanguage, chapterNumber, characters, maxChars } = options
   const budget = maxChars !== undefined && Number.isFinite(maxChars) ? Math.max(0, Math.floor(maxChars)) : Infinity
 
-  let forbiddenText = ''
-  let forbiddenOmitted = 0
+  const knownOmittedLine = (omittedCount: number) => writingLanguageText(
+    writingLanguage,
+    `- （其余 ${omittedCount} 条已知真相因长度上限已省略）`,
+    `- (${omittedCount} additional known facts omitted due to length limit)`,
+  )
+  const bareKnownNotice = knownFacts.length > 0 ? knownOmittedLine(knownFacts.length) : ''
+
+  let forbiddenPrefix = ''
+  let forbiddenLines: string[] = []
   if (forbiddenSecrets.length > 0) {
     const intro = writingLanguageText(
       writingLanguage,
       `以下秘密截至第 ${chapterNumber} 章尚未对当前视角公开，属于视角禁区。严禁让不知情角色在心理活动、对话、推论或行动中知晓、引用或说破以下真相：`,
       `The following story secrets are unrevealed to the current POV as of Chapter ${chapterNumber}. Uninformed characters MUST NOT know, think, deduce, mention, or spoil these truths in narration, dialogue, or actions:`,
     )
-    const lines = forbiddenSecrets.map(secret => {
+    forbiddenPrefix = `<epistemic_forbidden_knowledge>\n${intro}\n`
+    forbiddenLines = forbiddenSecrets.map(secret => {
       const safeTitle = escapePromptTag(secret.title, 'epistemic_forbidden_knowledge')
       const safeTruth = escapePromptTag(secret.truth, 'epistemic_forbidden_knowledge')
       const scope = escapePromptTag(
@@ -386,29 +394,32 @@ export function formatEpistemicStorySecretsBlock(
       )
       return escapePromptTag(line, 'epistemic_forbidden_knowledge')
     })
-    const fitted = buildBudgetedSection({
-      prefix: `<epistemic_forbidden_knowledge>\n${intro}\n`,
-      suffix: '\n</epistemic_forbidden_knowledge>',
-      lines,
-      budget,
-      omittedLine: omittedCount => {
-        if (knownFacts.length > 0) {
-          return writingLanguageText(
-            writingLanguage,
-            `- （其余 ${omittedCount} 条未公开秘密及 ${knownFacts.length} 条已知真相因长度上限已省略）`,
-            `- (${omittedCount} additional unrevealed secrets and ${knownFacts.length} known facts omitted due to length limit)`,
-          )
-        }
+  }
+
+  const fitForbidden = (sectionBudget: number) => buildBudgetedSection({
+    prefix: forbiddenPrefix,
+    suffix: '\n</epistemic_forbidden_knowledge>',
+    lines: forbiddenLines,
+    budget: sectionBudget,
+    omittedLine: omittedCount => {
+      if (knownFacts.length > 0) {
         return writingLanguageText(
           writingLanguage,
-          `- （其余 ${omittedCount} 条未公开秘密因长度上限已省略）`,
-          `- (${omittedCount} additional unrevealed secrets omitted due to length limit)`,
+          `- （其余 ${omittedCount} 条未公开秘密及 ${knownFacts.length} 条已知真相因长度上限已省略）`,
+          `- (${omittedCount} additional unrevealed secrets and ${knownFacts.length} known facts omitted due to length limit)`,
         )
-      },
-    })
-    forbiddenText = fitted.text
-    forbiddenOmitted = fitted.omitted
-  }
+      }
+      return writingLanguageText(
+        writingLanguage,
+        `- （其余 ${omittedCount} 条未公开秘密因长度上限已省略）`,
+        `- (${omittedCount} additional unrevealed secrets omitted due to length limit)`,
+      )
+    },
+  })
+
+  const initialForbidden = fitForbidden(budget)
+  let forbiddenText = initialForbidden.text
+  let forbiddenOmitted = initialForbidden.omitted
 
   let knownText = ''
   if (knownFacts.length > 0 && forbiddenOmitted === 0) {
@@ -427,11 +438,6 @@ export function formatEpistemicStorySecretsBlock(
       )
       return escapePromptTag(line, 'epistemic_forbidden_knowledge')
     })
-    const knownOmittedLine = (omittedCount: number) => writingLanguageText(
-      writingLanguage,
-      `- （其余 ${omittedCount} 条已知真相因长度上限已省略）`,
-      `- (${omittedCount} additional known facts omitted due to length limit)`,
-    )
     const separatorCost = forbiddenText ? 2 : 0
     const knownBudget = Number.isFinite(budget) ? Math.max(0, budget - forbiddenText.length - separatorCost) : Infinity
     const knownSection = buildBudgetedSection({
@@ -443,10 +449,27 @@ export function formatEpistemicStorySecretsBlock(
     })
     if (knownSection.text) {
       knownText = knownSection.text
-    } else {
-      const bareNotice = knownOmittedLine(knownFacts.length)
-      if (bareNotice.length <= knownBudget) {
-        knownText = bareNotice
+    } else if (bareKnownNotice.length <= knownBudget) {
+      knownText = bareKnownNotice
+    }
+  }
+
+  if (
+    knownFacts.length > 0
+    && forbiddenSecrets.length > 0
+    && forbiddenOmitted === 0
+    && knownText === ''
+    && Number.isFinite(budget)
+  ) {
+    const reservedForbiddenBudget = Math.max(0, budget - bareKnownNotice.length - 2)
+    const refitted = fitForbidden(reservedForbiddenBudget)
+    forbiddenText = refitted.text
+    forbiddenOmitted = refitted.omitted
+    if (forbiddenOmitted === 0) {
+      const separatorCost = forbiddenText ? 2 : 0
+      const remainingBudget = budget - forbiddenText.length - separatorCost
+      if (bareKnownNotice.length <= remainingBudget) {
+        knownText = bareKnownNotice
       }
     }
   }
