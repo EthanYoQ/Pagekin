@@ -25,19 +25,24 @@ const DEFAULT_LIMITS: Readonly<DocxExtractionLimits> = Object.freeze({
   maxDocumentBytes: DOCX_MAX_DOCUMENT_BYTES,
 })
 
-const XML_NAMED_ENTITIES: Readonly<Record<string, string>> = Object.freeze({
-  amp: '&',
-  apos: "'",
-  gt: '>',
-  lt: '<',
-  nbsp: ' ',
-  quot: '"',
-})
+const XML_NAMED_ENTITIES: Readonly<Record<string, string>> = Object.freeze(
+  Object.assign(Object.create(null) as Record<string, string>, {
+    amp: '&',
+    apos: "'",
+    gt: '>',
+    lt: '<',
+    nbsp: ' ',
+    quot: '"',
+  }),
+)
 
 function decodeXmlEntities(value: string): string {
   if (!value.includes('&')) return value
   return value.replace(/&(#x[\da-f]+|#\d+|[a-z]+);/giu, (entity, body: string) => {
-    if (body[0] !== '#') return XML_NAMED_ENTITIES[body.toLowerCase()] ?? entity
+    if (body[0] !== '#') {
+      const key = body.toLowerCase()
+      return Object.hasOwn(XML_NAMED_ENTITIES, key) ? XML_NAMED_ENTITIES[key]! : entity
+    }
     const hex = body[1]?.toLowerCase() === 'x'
     const codePoint = Number.parseInt(body.slice(hex ? 2 : 1), hex ? 16 : 10)
     if (!Number.isSafeInteger(codePoint) || codePoint < 0 || codePoint > 0x10ffff) return entity

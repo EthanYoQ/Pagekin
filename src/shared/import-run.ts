@@ -40,6 +40,7 @@ export const IMPORT_RUN_MODULE_OPTION_KEYS = [
 export type ImportRunModuleOptionKey = typeof IMPORT_RUN_MODULE_OPTION_KEYS[number]
 
 export interface ImportRunModuleOptions {
+  authorInference?: boolean
   styleOnly?: boolean
   referenceIsolated?: boolean
   skipKnowledge?: boolean

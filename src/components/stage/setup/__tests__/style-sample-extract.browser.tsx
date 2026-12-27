@@ -165,4 +165,73 @@ describe('StyleSampleExtractDialog', () => {
     expect(cancelMain).toHaveBeenCalledOnce()
     expect(onClose).toHaveBeenCalledOnce()
   })
+
+  it('clears sourceFile badge when sample text is edited and resets stale error on handleApply', async () => {
+    const invoke = vi.fn(async (channel: string) => {
+      if (channel === 'dialog:select-style-sample-file') {
+        return {
+          success: true,
+          displayName: 'sample.docx',
+          sampleText: '原文件样章正文',
+          sampleTexts: ['第一章\n原文件样章正文'],
+          chapterCount: 12,
+          sampledChapterCount: 5,
+        }
+      }
+      return { success: true }
+    })
+    Object.defineProperty(window, 'aiNovelAPI', {
+      configurable: true,
+      value: { invoke, on: () => () => {}, once: vi.fn(), send: vi.fn() },
+    })
+
+    const executeSpy = vi.spyOn(AnalyzeWritingStyleCommand.prototype, 'execute')
+      .mockResolvedValueOnce('冷峻克制的短句文风')
+      .mockRejectedValueOnce(new Error('NETWORK_ERROR'))
+
+    const onApply = vi.fn()
+    let open = true
+    const renderDialog = async () => {
+      await act(async () => root.render(
+        <StyleSampleExtractDialog
+          open={open}
+          projectKey={session.projectPath}
+          currentValue="旧文风"
+          onClose={() => { open = false }}
+          onApply={onApply}
+        />,
+      ))
+    }
+
+    await renderDialog()
+    const fileBtn = document.querySelector<HTMLButtonElement>('[data-testid="style-sample-file-button"]')!
+    await act(async () => fileBtn.click())
+    await expect.poll(() => document.querySelector('[data-testid="style-sample-file-badge"]')?.textContent).toContain('sample.docx')
+
+    const textarea = document.querySelector<HTMLTextAreaElement>('textarea')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+      setter.call(textarea, '手动修改后的正文样本')
+      textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(document.querySelector('[data-testid="style-sample-file-badge"]')).toBeNull()
+
+    const extractBtn = [...document.querySelectorAll('button')].find(btn => btn.textContent?.includes('提取文风'))!
+    await act(async () => extractBtn.click())
+    await expect.poll(() => document.querySelector('[data-testid="style-extract-diff-preview"]')).not.toBeNull()
+    expect(executeSpy).toHaveBeenCalledTimes(1)
+
+    const reextractBtn = [...document.querySelectorAll('button')].find(btn => btn.textContent?.includes('重新提取'))!
+    await act(async () => reextractBtn.click())
+    await expect.poll(() => document.querySelector('[role="alert"]')).not.toBeNull()
+
+    const applyBtn = [...document.querySelectorAll('button')].find(btn => btn.textContent?.includes('应用到文风'))!
+    await act(async () => applyBtn.click())
+    expect(onApply).toHaveBeenCalledWith('冷峻克制的短句文风')
+
+    await renderDialog()
+    open = true
+    await renderDialog()
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+  })
 })

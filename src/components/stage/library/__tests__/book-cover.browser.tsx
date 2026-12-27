@@ -244,6 +244,10 @@ describe('作品封面与三模式弹窗', () => {
       expect(host!.querySelector('.stage-book-cover--route-a img')).toBeTruthy()
     })
 
+    const routeBMotif = host!.querySelector('.stage-book-cover--route-b .stage-rb-motif')
+    expect(routeBMotif?.tagName).toBe('SPAN')
+    expect(host!.querySelector('.stage-book-cover--route-b div')).toBeNull()
+
     expect(host!.querySelector('.stage-book-image-title')?.textContent).toBe('雾钟旅馆')
     await click(findButton('设置封面…'))
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')

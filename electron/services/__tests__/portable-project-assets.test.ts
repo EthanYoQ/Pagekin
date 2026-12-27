@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import * as lance from '@lancedb/lancedb'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   parsePortableKnowledgeSnapshot,
@@ -353,6 +353,60 @@ describe('production portable project assets', () => {
     })
     expect(corruptSnapshot.files.map(file => file.archivePath)).toEqual([
       `cover/${activeFileName}`,
+      'cover/cover.json',
+      PORTABLE_KNOWLEDGE_SOURCE_PATH,
+    ])
+  })
+
+  it('reads cover.json via fd + fstatSync and fails closed when inode changes between lstat and open', async () => {
+    const f = fixture()
+    const coverDir = path.join(f.storage, 'cover')
+    fs.mkdirSync(coverDir, { recursive: true })
+    const coverJsonPath = path.join(coverDir, 'cover.json')
+    fs.writeFileSync(coverJsonPath, JSON.stringify({ version: 1, kind: 'default' }), 'utf8')
+
+    const realFstatSync = fs.fstatSync.bind(fs)
+    const fstatSpy = vi.spyOn(fs, 'fstatSync').mockImplementation((fd, options) => {
+      const stats = realFstatSync(fd, options as { bigint: true })
+      return Object.assign(Object.create(Object.getPrototypeOf(stats)), stats, {
+        ino: stats.ino + 1n,
+      })
+    })
+    try {
+      await expect(createPortableProjectAssetProvider().snapshot({
+        sourceProjectRoot: f.root,
+        sourceDatabasePath: path.join(f.storage, 'project.db'),
+        projectSession: { projectId: 'p', projectPath: f.root, leaseId: 'l' },
+        snapshotGeneration: 'g-toctou',
+        digestFile,
+      })).rejects.toThrow('PORTABLE_ASSET_UNSAFE')
+    } finally {
+      fstatSpy.mockRestore()
+    }
+  })
+
+  it('preserves managed cover images when cover.json exceeds the 256 KiB bounded fd read cap', async () => {
+    const f = fixture()
+    const coverDir = path.join(f.storage, 'cover')
+    fs.mkdirSync(coverDir, { recursive: true })
+    const activeBytes = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    const digest = createHash('sha256').update(activeBytes).digest('hex')
+    const fileName = `cover-${digest.slice(0, 16)}.png`
+    fs.writeFileSync(path.join(coverDir, fileName), activeBytes)
+    fs.writeFileSync(path.join(coverDir, 'cover.json'), ' '.repeat(256 * 1024 + 16), 'utf8')
+
+    const snapshot = await createPortableProjectAssetProvider().snapshot({
+      sourceProjectRoot: f.root,
+      sourceDatabasePath: path.join(f.storage, 'project.db'),
+      projectSession: { projectId: 'p', projectPath: f.root, leaseId: 'l' },
+      snapshotGeneration: 'g-oversize-json',
+      digestFile,
+    })
+    expect(snapshot.files.map(file => file.archivePath)).toEqual([
+      `cover/${fileName}`,
       'cover/cover.json',
       PORTABLE_KNOWLEDGE_SOURCE_PATH,
     ])

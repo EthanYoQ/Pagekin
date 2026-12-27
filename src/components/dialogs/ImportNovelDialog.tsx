@@ -39,6 +39,8 @@ import { useDraftUnits } from '../../hooks/useDraftUnits'
 import { resolveWritingLanguage, type WritingLanguage } from '../../shared/writing-language'
 import { ImportCostSummary, ImportIntentPicker } from './ImportIntentPicker'
 import {
+  authorModulesFromRun,
+  authorOptionsForSelection,
   describeAuthorConfirmation,
   formatAuthorInferenceLabels,
   formatImportPrimaryAction,
@@ -72,6 +74,40 @@ function moduleOptionsDiffer(left: ImportRunModuleOptions, right: ImportRunModul
 function canApplyModuleEditsOnResume(run: ImportRunSnapshot): boolean {
   if (run.stage === 'parsing') return true
   return run.stage === 'prepared' && run.status === 'ready'
+}
+
+function authorOptionsDiffer(run: ImportRunSnapshot, selection: AuthorModuleSelection): boolean {
+  const current = authorModulesFromRun(run)
+  return current.style !== selection.style
+    || current.global !== selection.global
+    || current.blueprints !== selection.blueprints
+}
+
+function canApplyAuthorModuleEditsOnResume(run: ImportRunSnapshot): boolean {
+  if (run.purpose !== 'author-manuscript' || run.status === 'running') return false
+  return run.stage === 'author-commit'
+    || run.stage === 'author-publish'
+    || run.stage === 'author-postprocess'
+}
+
+function authorResumeConflictNote(
+  run: ImportRunSnapshot | null | undefined,
+  userEditedModules: boolean,
+  optionsChanged: boolean,
+): AuthorNote | null {
+  if (
+    run?.purpose === 'author-manuscript'
+    && userEditedModules
+    && optionsChanged
+    && !canApplyAuthorModuleEditsOnResume(run)
+  ) {
+    return note(
+      '已进入反推阶段，无法修改模块；请恢复原勾选再继续。',
+      'Inference has started and modules are locked. Restore the original selection to continue.',
+      '推定工程に入っているため項目を変更できません。元の選択に戻して再開してください。',
+    )
+  }
+  return null
 }
 
 function referenceOptionConflictNote(
@@ -226,6 +262,9 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     if (importNovelResumeRequest.purpose === 'reference' && importNovelResumeRequest.moduleOptions) {
       setReferenceModules(referenceModulesFromOptions(importNovelResumeRequest.moduleOptions))
     }
+    if (importNovelResumeRequest.purpose === 'author-manuscript' && importNovelResumeRequest.moduleOptions) {
+      setAuthorModules(authorModulesFromRun(importNovelResumeRequest.moduleOptions))
+    }
     setSelectedResumableRunId(importNovelResumeRequest.runId)
     setInspection(null)
     setAuthorPreview(null)
@@ -260,6 +299,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     markUserEditedModules(false)
     if (run.purpose === 'author-manuscript') {
       setIntent('author-manuscript')
+      setAuthorModules(authorModulesFromRun(run))
       return
     }
     if (run.styleOnly) {
@@ -279,6 +319,11 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
   const changeReferenceModules = useCallback((next: ReferenceModuleSelection) => {
     markUserEditedModules(true)
     setReferenceModules(next)
+  }, [markUserEditedModules])
+
+  const changeAuthorModules = useCallback((next: AuthorModuleSelection) => {
+    markUserEditedModules(true)
+    setAuthorModules(next)
   }, [markUserEditedModules])
 
   useEffect(() => {
@@ -320,16 +365,28 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     && !resumableRun.referenceIsolated,
   )
   const resumableOptionsChanged = Boolean(resumableRun && optionsDiffer(resumableRun, moduleOptions))
-  const resumableResumeConflictNote = resumableRun?.purpose === 'reference'
-    ? referenceOptionConflictNote(
-        resumableRun,
-        intent,
-        referenceModulesValid,
-        userEditedModules,
-        resumableOptionsChanged,
-        'resume',
-      )
-    : null
+  const resumableAuthorOptionsChanged = Boolean(
+    resumableRun
+    && resumableRun.purpose === 'author-manuscript'
+    && authorOptionsDiffer(resumableRun, authorModules),
+  )
+  let resumableResumeConflictNote: AuthorNote | null = null
+  if (resumableRun?.purpose === 'reference') {
+    resumableResumeConflictNote = referenceOptionConflictNote(
+      resumableRun,
+      intent,
+      referenceModulesValid,
+      userEditedModules,
+      resumableOptionsChanged,
+      'resume',
+    )
+  } else if (resumableRun?.purpose === 'author-manuscript') {
+    resumableResumeConflictNote = authorResumeConflictNote(
+      resumableRun,
+      userEditedModules,
+      resumableAuthorOptionsChanged,
+    )
+  }
   const resumableRestartConflictNote = resumableRun?.purpose === 'reference'
     ? referenceOptionConflictNote(
         resumableRun,
@@ -444,13 +501,29 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
   }, [importNovelResumeRequest, open])
 
   const changeIntent = useCallback((nextIntent: ImportIntent) => {
+    if (nextIntent === intent) return
     selectionSeqRef.current += 1
-    markUserEditedModules(true)
     setSplitting(false)
+    if (nextIntent === 'author-manuscript') {
+      setTargetMode('current')
+      const authorRuns = resumableState && currentProject?.sessionLease === resumableState.projectLeaseId
+        ? resumableState.runs.filter(run => run.purpose === 'author-manuscript')
+        : []
+      const nextAuthorRun = authorRuns.find(run => run.id === selectedResumableRunIdRef.current)
+        ?? authorRuns[0]
+      if (nextAuthorRun) {
+        selectResumableRun(nextAuthorRun)
+        return
+      }
+      markUserEditedModules(false)
+      setIntent(nextIntent)
+      resetSelection()
+      return
+    }
+    markUserEditedModules(true)
     setIntent(nextIntent)
     resetSelection()
-    if (nextIntent === 'author-manuscript') setTargetMode('current')
-  }, [markUserEditedModules, resetSelection])
+  }, [currentProject?.sessionLease, intent, markUserEditedModules, resetSelection, resumableState, selectResumableRun])
 
   const handleSelectFiles = useCallback(async (
     explicitRun?: ImportRunSnapshot,
@@ -793,6 +866,9 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
           }
         })
         setSelectedResumableRunId(preparation.run.id)
+        syncedResumableRunIdRef.current = preparation.run.id
+        markUserEditedModules(false)
+        setAuthorModules(authorModulesFromRun(preparation.run))
         setImportNotice(text(
           '发现同一来源的未完成导入，请选择继续或重新开始。',
           'An unfinished import for this source is available. Continue it or start over.',
@@ -816,25 +892,58 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     }
   }, [
     applyPreparation, applyPreparedRunOptionChange, authorInference, authorModules.blueprints, authorModules.global, authorModules.style,
-    authorPreview, currentProject, inspection, launchRun, locale, moduleOptions,
+    authorPreview, currentProject, inspection, launchRun, locale, markUserEditedModules, moduleOptions,
     purpose, referenceModulesValid, selectionInspectionId, selectionPreparation,
     selectionPreparedOptions, selectionProjectLeaseId, text,
   ])
 
   const handleResume = async () => {
     if (!resumableRun) return
-    const resumeConflictNote = resumableRun.purpose === 'reference'
-      ? referenceOptionConflictNote(
-          resumableRun,
-          intent,
-          referenceModulesValid,
-          userEditedModulesRef.current,
-          optionsDiffer(resumableRun, moduleOptions),
-          'resume',
-        )
-      : null
+    let resumeConflictNote: AuthorNote | null = null
+    if (resumableRun.purpose === 'reference') {
+      resumeConflictNote = referenceOptionConflictNote(
+        resumableRun,
+        intent,
+        referenceModulesValid,
+        userEditedModulesRef.current,
+        optionsDiffer(resumableRun, moduleOptions),
+        'resume',
+      )
+    } else if (resumableRun.purpose === 'author-manuscript') {
+      resumeConflictNote = authorResumeConflictNote(
+        resumableRun,
+        userEditedModulesRef.current,
+        authorOptionsDiffer(resumableRun, authorModules),
+      )
+    }
     if (resumeConflictNote) {
       setSplitError(failureText(currentInterfaceLocale(), { note: resumeConflictNote }))
+      return
+    }
+    if (
+      resumableRun.purpose === 'author-manuscript'
+      && userEditedModulesRef.current
+      && authorOptionsDiffer(resumableRun, authorModules)
+      && canApplyAuthorModuleEditsOnResume(resumableRun)
+    ) {
+      const project = useProjectStore.getState().currentProject
+      const projectSession = captureProjectSession(project)
+      if (!project || !projectSession) return
+      setImporting(true)
+      setSplitError('')
+      setImportNotice('')
+      try {
+        await applyPreparedRunOptionChange(
+          resumableRun,
+          projectSession,
+          authorOptionsForSelection(authorModules),
+        )
+      } catch (error) {
+        if (!isProjectSessionCurrent(projectSession)) return
+        setSplitError(importFailureText(resumableRun.locale, error))
+      } finally {
+        setImporting(false)
+      }
       return
     }
     const desiredOptions = resumableRun.purpose === 'reference' && userEditedModulesRef.current
@@ -1041,7 +1150,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
             inspectedChapterCount={inspection?.chapterCount}
             onChangeIntent={changeIntent}
             onChangeReferenceModules={changeReferenceModules}
-            onChangeAuthorModules={setAuthorModules}
+            onChangeAuthorModules={changeAuthorModules}
           />
 
           <div>

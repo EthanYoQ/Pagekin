@@ -34,6 +34,39 @@ export function referenceModulesFromOptions(options: ImportRunModuleOptions): Re
   }
 }
 
+export function authorModulesFromRun(run: {
+  authorInference?: boolean
+  skipStyle?: boolean
+  skipGlobal?: boolean
+  skipBlueprints?: boolean
+}): AuthorModuleSelection {
+  if (!run.authorInference) {
+    return { style: false, global: false, blueprints: false }
+  }
+  return {
+    style: run.skipStyle !== true,
+    global: run.skipGlobal !== true,
+    blueprints: run.skipBlueprints !== true,
+  }
+}
+
+export function authorOptionsForSelection(selection: AuthorModuleSelection): ImportRunModuleOptions {
+  if (!hasSelectedAuthorModules(selection)) {
+    return {
+      authorInference: false,
+      skipStyle: false,
+      skipGlobal: false,
+      skipBlueprints: false,
+    }
+  }
+  return {
+    authorInference: true,
+    skipStyle: !selection.style,
+    skipGlobal: !selection.global,
+    skipBlueprints: !selection.blueprints,
+  }
+}
+
 export function persistedReferenceOptionsOf(run: ImportRunModuleOptions): ImportRunModuleOptions {
   if (run.styleOnly) {
     return {

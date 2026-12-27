@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { caughtFailure, failureText, resultFailure, titledFallback } from '../../../i18n/app-errors'
+import { authorError, caughtFailure, failureText, resultFailure, titledFallback } from '../../../i18n/app-errors'
 import { errorLocaleForRun } from '../../../i18n/core'
 import { ipc } from '../../../services/ipc-client'
 import {
@@ -45,6 +45,12 @@ function buildResumeRequest(snapshot: ImportRunSnapshot, runId = snapshot.id) {
       runId,
       purpose: snapshot.purpose,
       styleOnly: snapshot.styleOnly,
+      moduleOptions: {
+        authorInference: snapshot.authorInference,
+        skipStyle: snapshot.skipStyle,
+        skipGlobal: snapshot.skipGlobal,
+        skipBlueprints: snapshot.skipBlueprints,
+      },
     }
   }
   return {
@@ -149,10 +155,10 @@ export function useResumeImportRun(run: WorkflowRun) {
         const finalized = await ipc.invokeWithProjectSession(session, 'db:import-run-finalize-parsing', fresh.id, run.projectPath)
         if (!isStillSessionAndIdle(session)) return
         if (!finalized.success || !finalized.preparation) {
-          throw new Error(failureText(
+          throw authorError(
             errorLocaleForRun(run.uiLocale, currentInterfaceLocale()),
             titledFallback(RESUME_IMPORT_FAILED, resultFailure(finalized)),
-          ))
+          )
         }
         if (finalized.preparation.classification === 'new' && finalized.preparation.run) {
           targetRun = finalized.preparation.run

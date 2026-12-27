@@ -67,11 +67,11 @@ const KNOWN_COVER_ERRORS = new Set<FailureCode>([
   'BOOK_COVER_SAVE_FAILED',
 ])
 
-function coverErrorCode(error: unknown): FailureCode {
+function coverErrorCode(error: unknown, fallback: FailureCode = 'BOOK_COVER_SAVE_FAILED'): FailureCode {
   if (error instanceof Error && KNOWN_COVER_ERRORS.has(error.message as FailureCode)) {
     return error.message as FailureCode
   }
-  return 'BOOK_COVER_SAVE_FAILED'
+  return fallback
 }
 
 function defaultReadStoryBrief(): BookCoverStoryBrief | null {
@@ -182,7 +182,7 @@ export function registerBookCoverController(deps: BookCoverControllerDependencie
       const image = await service.previewImageFile(selection.filePaths[0]!)
       return { success: true, cancelled: false, image }
     } catch (error) {
-      return { success: false, failure: { code: coverErrorCode(error) } }
+      return { success: false, failure: { code: coverErrorCode(error, 'BOOK_COVER_IMAGE_READ_FAILED') } }
     }
   }))
 

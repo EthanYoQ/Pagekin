@@ -30,8 +30,21 @@ export const RUN_OPTION_LEDGERS = {
 export type ImportRunOptionKey = keyof typeof RUN_OPTION_LEDGERS
 export const RUN_OPTION_BATCH_IDS = Object.values(RUN_OPTION_LEDGERS).map(item => item.batchId)
 const MODULE_OPTION_KEY_SET: ReadonlySet<string> = new Set(IMPORT_RUN_MODULE_OPTION_KEYS)
+const AUTHOR_OPTION_KEY_SET: ReadonlySet<string> = new Set([
+  'authorInference', 'skipStyle', 'skipGlobal', 'skipBlueprints',
+])
+const AUTHOR_INFERENCE_MUTABLE_STAGES: ReadonlySet<ImportRunStage> = new Set([
+  'author-commit', 'author-publish', 'author-postprocess',
+])
 
-export type NormalizedReferenceOptions = Required<ImportRunModuleOptions>
+export type NormalizedReferenceOptions = Required<Pick<ImportRunModuleOptions, typeof IMPORT_RUN_MODULE_OPTION_KEYS[number]>>
+
+export interface NormalizedAuthorOptions {
+  authorInference: boolean
+  skipStyle: boolean
+  skipGlobal: boolean
+  skipBlueprints: boolean
+}
 
 export function hasImportEffectLedger(database: Database.Database): boolean {
   return Boolean(database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='import_effect_ledger'").get())
@@ -198,23 +211,128 @@ export function extractReferenceModuleOptions(raw: unknown, allowLegacy = false)
   return options
 }
 
-export function extractAuthorModuleOptions(raw: unknown): {
-  authorInference: boolean
-  skipStyle: boolean
-  skipGlobal: boolean
-  skipBlueprints: boolean
-} {
+export function extractAuthorModuleOptions(raw: unknown): NormalizedAuthorOptions {
   if (!isPlainRecord(raw)) throw new Error('IMPORT_RUN_OPTIONS_INVALID')
+  return normalizeAuthorOptions({
+    authorInference: raw.authorInference as boolean | undefined,
+    skipStyle: raw.skipStyle as boolean | undefined,
+    skipGlobal: raw.skipGlobal as boolean | undefined,
+    skipBlueprints: raw.skipBlueprints as boolean | undefined,
+  })
+}
+
+export function normalizeAuthorOptions(raw: {
+  authorInference?: boolean
+  skipStyle?: boolean
+  skipGlobal?: boolean
+  skipBlueprints?: boolean
+}): NormalizedAuthorOptions {
   assertBooleanOrUndefined(raw.authorInference)
   assertBooleanOrUndefined(raw.skipStyle)
   assertBooleanOrUndefined(raw.skipGlobal)
   assertBooleanOrUndefined(raw.skipBlueprints)
-  return {
-    authorInference: raw.authorInference === true,
-    skipStyle: raw.skipStyle === true,
-    skipGlobal: raw.skipGlobal === true,
-    skipBlueprints: raw.skipBlueprints === true,
+  const skipStyle = raw.skipStyle === true
+  const skipGlobal = raw.skipGlobal === true
+  const skipBlueprints = raw.skipBlueprints === true
+  const anySelected = !skipStyle || !skipGlobal || !skipBlueprints
+  if (raw.authorInference === true && anySelected) {
+    return { authorInference: true, skipStyle, skipGlobal, skipBlueprints }
   }
+  return { authorInference: false, skipStyle: false, skipGlobal: false, skipBlueprints: false }
+}
+
+export function authorOptionsEqual(
+  left: Partial<NormalizedAuthorOptions>,
+  right: Partial<NormalizedAuthorOptions>,
+): boolean {
+  const normLeft = normalizeAuthorOptions(left)
+  const normRight = normalizeAuthorOptions(right)
+  return normLeft.authorInference === normRight.authorInference
+    && normLeft.skipStyle === normRight.skipStyle
+    && normLeft.skipGlobal === normRight.skipGlobal
+    && normLeft.skipBlueprints === normRight.skipBlueprints
+}
+
+export function validateStrictAuthorOptions(rawOptions: unknown): NormalizedAuthorOptions {
+  if (!isPlainRecord(rawOptions)) throw new Error('IMPORT_RUN_OPTIONS_INVALID')
+  const keys = Object.keys(rawOptions)
+  const definedKeys = keys.filter(key => rawOptions[key] !== undefined)
+  if (definedKeys.length === 0) throw new Error('IMPORT_RUN_OPTIONS_INVALID')
+  for (const key of keys) {
+    if (!AUTHOR_OPTION_KEY_SET.has(key)) throw new Error('IMPORT_RUN_OPTIONS_INVALID')
+    assertBooleanOrUndefined(rawOptions[key])
+  }
+  return normalizeAuthorOptions(rawOptions as Partial<NormalizedAuthorOptions>)
+}
+
+export function replaceAuthorModuleOptions(
+  database: Database.Database,
+  runId: string,
+  effectNamespace: string,
+  options: NormalizedAuthorOptions,
+): void {
+  if (!hasImportEffectLedger(database)) return
+  const authorBatchIds = [
+    RUN_OPTION_LEDGERS.authorInference.batchId,
+    RUN_OPTION_LEDGERS.blueprintsBeforeGlobal.batchId,
+    RUN_OPTION_LEDGERS.skipStyle.batchId,
+    RUN_OPTION_LEDGERS.skipGlobal.batchId,
+    RUN_OPTION_LEDGERS.skipBlueprints.batchId,
+  ]
+  const placeholders = authorBatchIds.map(() => '?').join(',')
+  database.prepare(`
+    DELETE FROM import_effect_ledger
+    WHERE run_id = ? AND stage = ? AND batch_id IN (${placeholders})
+  `).run(runId, RUN_OPTION_STAGE, ...authorBatchIds)
+  if (options.authorInference) {
+    recordRunOption(database, runId, effectNamespace, 'authorInference')
+    recordRunOption(database, runId, effectNamespace, 'blueprintsBeforeGlobal')
+    recordModuleOptions(database, runId, effectNamespace, {
+      skipStyle: options.skipStyle,
+      skipGlobal: options.skipGlobal,
+      skipBlueprints: options.skipBlueprints,
+    })
+  }
+}
+
+export function canMutateAuthorRunOptions(
+  database: Database.Database,
+  run: { id: string; purpose: ImportPurpose; stage: ImportRunStage; status: string; resumable: number },
+): boolean {
+  if (run.purpose !== 'author-manuscript' || run.resumable !== 1 || run.status === 'running') return false
+  if (!AUTHOR_INFERENCE_MUTABLE_STAGES.has(run.stage)) return false
+  const hasInferenceReceipt = Boolean(database.prepare(`
+    SELECT 1 FROM import_run_receipts
+    WHERE run_id = ? AND stage IN ('style', 'blueprints', 'global')
+    LIMIT 1
+  `).get(run.id))
+  if (hasInferenceReceipt) return false
+  if (hasImportEffectLedger(database)) {
+    const hasInferenceLedger = Boolean(database.prepare(`
+      SELECT 1 FROM import_effect_ledger
+      WHERE run_id = ? AND stage IN ('style', 'blueprints', 'global')
+      LIMIT 1
+    `).get(run.id))
+    if (hasInferenceLedger) return false
+  }
+  return true
+}
+
+export function reconcileAuthorRunModuleOptionsIfChanged(
+  database: Database.Database,
+  run: { id: string; purpose: ImportPurpose; stage: ImportRunStage; status: string; resumable: number; effect_namespace: string },
+  desired: NormalizedAuthorOptions,
+  assertMutable: () => void,
+): boolean {
+  const existing = readRunStageOptions(database, run.id, run.purpose)
+  if (authorOptionsEqual(existing, desired)) return false
+  if (!canMutateAuthorRunOptions(database, run)) {
+    throw new Error('IMPORT_RUN_OPTIONS_LOCKED')
+  }
+  assertMutable()
+  replaceAuthorModuleOptions(database, run.id, run.effect_namespace, desired)
+  database.prepare("UPDATE import_runs SET updated_at = datetime('now') WHERE id = ?").run(run.id)
+  return true
 }
 
 export function validateStrictReferenceOptions(
@@ -695,6 +813,11 @@ export function reconfigurePreparedRunInDb<TRun>(
   getSnapshot: (runId: string) => TRun | null,
 ): { run?: TRun; preparation?: ImportRunPreparationResult } {
   if (!run) throw new Error('IMPORT_RUN_NOT_FOUND')
+  if (run.purpose === 'author-manuscript') {
+    const normalized = validateStrictAuthorOptions(options)
+    reconcileAuthorRunModuleOptionsIfChanged(database, run, normalized, () => undefined)
+    return { run: getSnapshot(run.id)! }
+  }
   if (run.purpose !== 'reference' || run.stage !== 'prepared' || run.status !== 'ready' || run.resumable !== 1) {
     throw new Error('IMPORT_RUN_OPTIONS_LOCKED')
   }

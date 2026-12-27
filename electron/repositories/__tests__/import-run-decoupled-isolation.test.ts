@@ -14,6 +14,8 @@ import {
 } from '../import-run-repository'
 import { ProjectCoreRepository } from '../project-core-repository'
 import { BlueprintRepository } from '../blueprint-repository'
+import { FinalizedDraftImportRepository } from '../finalized-draft-import-repository'
+import { countDraftUnits } from '../../../src/shared/draft-units'
 import { captureImportGenerationContext } from '../../services/import-generation-source'
 import { extractDocxDocumentXmlText, extractDocxText } from '../../services/docx-extraction-service'
 import { extractReferenceModuleOptions } from '../import-run-module-options'
@@ -1242,5 +1244,119 @@ describe('decoupled import intents & reference isolation (zero migration)', () =
     expect(finalized.run?.skipGlobal).toBeUndefined()
     expect(finalized.run?.skipBlueprints).toBeUndefined()
     expect(importStagesFor(finalized.run!)).toEqual(['style', 'blueprints', 'global', 'refresh', 'completed'])
+  })
+
+  it('ignores prototype-chain entity names when decoding DOCX XML entities', () => {
+    const xml = '<w:document><w:body><w:p><w:r><w:t>Keep &constructor; and &toString; and &valueOf; and &amp; intact</w:t></w:r></w:p></w:body></w:document>'
+    const extracted = extractDocxDocumentXmlText(xml)
+    expect(extracted).toBe('Keep &constructor; and &toString; and &valueOf; and & intact')
+    expect(extracted).not.toContain('native code')
+  })
+
+  it('reconciles updated author module options on resumable pre-inference match and locks them after inference starts', () => {
+    const authorChapter = chapter(1, '作者第一章原稿正文')
+    const preview = FinalizedDraftImportRepository.preview([{
+      chapterNumber: authorChapter.number,
+      title: authorChapter.title,
+      content: authorChapter.content,
+      wordCount: countDraftUnits(authorChapter.content),
+    }])
+    const runId = 'author-reconcile-1'
+    const initial = ImportRunRepository.prepare(makeRequest([authorChapter], {
+      runId,
+      purpose: 'author-manuscript',
+      sourceFingerprint: 'a'.repeat(64),
+      authorityFingerprint: preview.authorityFingerprint,
+      expectedManifestFingerprint: preview.manifestFingerprint,
+      authorInference: false,
+    }))
+    expect(initial.classification).toBe('new')
+    expect(initial.run?.authorInference).toBe(false)
+
+    const exec1 = ImportRunRepository.startOrResume(runId, 'author-owner-1').execution
+    ImportRunRepository.prepareEffectReceipt({
+      runId,
+      stage: 'author-commit',
+      batchId: 'done',
+      effectKey: 'author-finalized-batch',
+      kind: 'author-finalized-batch',
+      payload: {
+        operationId: `author-import:${runId}`,
+        runId,
+        authorityFingerprint: preview.authorityFingerprint,
+        manifestFingerprint: preview.manifestFingerprint,
+      },
+    }, exec1)
+    ImportRunRepository.commitEffectReceipt(runId, 'author-commit', 'done', exec1)
+    ImportRunRepository.advanceStage(runId, 'author-commit', 'author-publish', exec1)
+    ImportRunRepository.fail(runId, 'author-publish', { code: 'IMPORT_RUN_FAILED' }, exec1)
+
+    const currentPreview = FinalizedDraftImportRepository.preview([{
+      chapterNumber: authorChapter.number,
+      title: authorChapter.title,
+      content: authorChapter.content,
+      wordCount: countDraftUnits(authorChapter.content),
+    }])
+    const reconciled = ImportRunRepository.prepare(makeRequest([authorChapter], {
+      runId: 'author-reconcile-reselect',
+      purpose: 'author-manuscript',
+      sourceFingerprint: 'a'.repeat(64),
+      authorityFingerprint: currentPreview.authorityFingerprint,
+      expectedManifestFingerprint: currentPreview.manifestFingerprint,
+      authorInference: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: false,
+    }))
+    expect(reconciled.classification).toBe('resumable')
+    expect(reconciled.run?.id).toBe(runId)
+    expect(reconciled.run?.authorInference).toBe(true)
+    expect(reconciled.run?.skipStyle).toBeUndefined()
+    expect(reconciled.run?.skipGlobal).toBe(true)
+    expect(reconciled.run?.skipBlueprints).toBeUndefined()
+
+    const reconfigured = ImportRunRepository.configureOptions(runId, {
+      authorInference: true,
+      skipStyle: false,
+      skipGlobal: false,
+      skipBlueprints: true,
+    })
+    expect(reconfigured.authorInference).toBe(true)
+    expect(reconfigured.skipGlobal).toBeUndefined()
+    expect(reconfigured.skipBlueprints).toBe(true)
+
+    const exec2 = ImportRunRepository.startOrResume(runId, 'author-owner-2').execution
+    ImportRunRepository.completeBatch(runId, 'author-publish', 'chapter:1', exec2)
+    ImportRunRepository.advanceStage(runId, 'author-publish', 'author-postprocess', exec2)
+    ImportRunRepository.completeBatch(runId, 'author-postprocess', 'chapter:1', exec2)
+    ImportRunRepository.advanceStage(runId, 'author-postprocess', 'style', exec2)
+    ImportRunRepository.fail(runId, 'style', { code: 'NETWORK_ERROR' }, exec2)
+
+    expect(() => ImportRunRepository.prepare(makeRequest([authorChapter], {
+      runId: 'author-reconcile-locked',
+      purpose: 'author-manuscript',
+      sourceFingerprint: 'a'.repeat(64),
+      authorityFingerprint: currentPreview.authorityFingerprint,
+      expectedManifestFingerprint: currentPreview.manifestFingerprint,
+      authorInference: false,
+    }))).toThrow('IMPORT_RUN_OPTIONS_LOCKED')
+
+    expect(() => ImportRunRepository.configureOptions(runId, {
+      authorInference: false,
+    })).toThrow('IMPORT_RUN_OPTIONS_LOCKED')
+
+    const unchanged = ImportRunRepository.prepare(makeRequest([authorChapter], {
+      runId: 'author-reconcile-unchanged',
+      purpose: 'author-manuscript',
+      sourceFingerprint: 'a'.repeat(64),
+      authorityFingerprint: currentPreview.authorityFingerprint,
+      expectedManifestFingerprint: currentPreview.manifestFingerprint,
+      authorInference: true,
+      skipStyle: false,
+      skipGlobal: false,
+      skipBlueprints: true,
+    }))
+    expect(unchanged.classification).toBe('resumable')
+    expect(unchanged.run?.id).toBe(runId)
   })
 })

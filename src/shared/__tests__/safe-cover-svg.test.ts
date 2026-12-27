@@ -327,4 +327,66 @@ describe('safe-cover-svg sanitizer', () => {
     expect(sanitizeCoverSvg(malformedClosedSlash, 'route-a-full')).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
     expect(sanitizeCoverSvg(malformedDigits, 'route-a-full')).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
   })
+
+  it('preserves full-bleed rects inside top-level clipPath and mask containers in route-b-motif mode', () => {
+    const raw = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
+      <clipPath id="topClip"><rect x="0" y="0" width="120" height="120" fill="#ffffff"/></clipPath>
+      <mask id="topMask"><rect x="0" y="0" width="120" height="120" fill="#ffffff"/></mask>
+      <rect x="0" y="0" width="120" height="120" fill="#112233"/>
+      <g clip-path="url(#topClip)" mask="url(#topMask)">
+        <path d="M16 96 L60 24 L104 96" stroke="#223344" stroke-width="2"/>
+      </g>
+    </svg>`
+    const result = sanitizeCoverSvg(raw, 'route-b-motif')
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.svg).toContain('<clipPath id="topClip"><rect')
+    expect(result.svg).toContain('<mask id="topMask"><rect')
+    expect(result.svg).not.toContain('#112233')
+  })
+
+  it('preserves allowlisted display and visibility attributes and excludes hidden elements from renderable shapes', () => {
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><g display="none"><circle cx="60" cy="60" r="24" fill="#111"/></g></svg>',
+      'route-a-full',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><rect x="10" y="10" width="40" height="40" fill="#111" visibility="hidden"/></svg>',
+      'route-a-full',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><g display="none"><path d="M10 10 L110 110" stroke="currentColor"/></g></svg>',
+      'route-b-motif',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+
+    const mixed = sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><g display="none"><rect x="10" y="10" width="40" height="40" fill="#111"/></g><rect x="20" y="20" width="20" height="20" fill="#222" visibility="hidden"/><circle cx="60" cy="60" r="20" fill="#333"/></svg>',
+      'route-a-full',
+    )
+    expect(mixed.ok).toBe(true)
+    if (mixed.ok) {
+      expect(mixed.svg).toContain('<g display="none">')
+      expect(mixed.svg).toContain('visibility="hidden"')
+    }
+
+    const revealedChild = sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><g visibility="hidden"><circle cx="60" cy="60" r="20" fill="#333" visibility="visible"/></g></svg>',
+      'route-a-full',
+    )
+    expect(revealedChild.ok).toBe(true)
+    if (revealedChild.ok) {
+      expect(revealedChild.svg).toContain('visibility="hidden"')
+      expect(revealedChild.svg).toContain('visibility="visible"')
+    }
+
+    const invalidKeyword = sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="20" fill="#333" display="flex" visibility="bogus"/></svg>',
+      'route-a-full',
+    )
+    expect(invalidKeyword.ok).toBe(true)
+    if (invalidKeyword.ok) {
+      expect(invalidKeyword.svg).not.toContain('display=')
+      expect(invalidKeyword.svg).not.toContain('visibility=')
+    }
+  })
 })
