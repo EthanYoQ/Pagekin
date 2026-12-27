@@ -185,8 +185,15 @@ function markdownTableColumnProblems(file, content) {
       }
       continue
     }
-    if (trimmed && hasUnescapedPipe && i + 1 < lines.length && isDelimiterRow(lines[i + 1].trim())) {
-      expectedCols = countCells(trimmed)
+    if (trimmed && hasUnescapedPipe && i + 1 < lines.length) {
+      const nextTrimmed = lines[i + 1].trim()
+      if (isDelimiterRow(nextTrimmed)) {
+        const headerCols = countCells(trimmed)
+        if (countCells(nextTrimmed) === headerCols) {
+          expectedCols = headerCols
+          i += 1
+        }
+      }
     }
   }
   return problems
@@ -256,4 +263,5 @@ test('pagekin-ui-design 设计技能全部 6 个文件已被 Git 跟踪、链接
   assert.deepEqual(markdownTableColumnProblems('sample.md', '~~~md\n| a | b |\n| --- | --- |\n| 1 |\n~~~\n````md\n```\n| a | b |\n| --- | --- |\n| 1 |\n```\n````\n'), [])
   assert.equal(markdownTableColumnProblems('sample.md', '| A | B |\n| --- | --- |\n| a | b | c\n').length, 1)
   assert.equal(markdownTableColumnProblems('sample.md', '| A | B |\n| - | - |\n| a | b | c |\n').length, 1)
+  assert.deepEqual(markdownTableColumnProblems('sample.md', 'A | B\n|-|\nfoo | bar\n'), [])
 })
