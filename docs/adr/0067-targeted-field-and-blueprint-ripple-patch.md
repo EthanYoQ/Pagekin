@@ -38,3 +38,22 @@
 - 设定与角色单栏修改从整栏覆盖转为“先预览差异、再写入草稿”，不绕过作者保存。
 - 多章蓝图联动微调以单次受控结构化调用解决跨章节奏调整，且通过 8 章上限、接缝锚点、只读裁剪与单卡 CAS 防止静默覆盖与定稿污染。
 - 零 schema 迁移，存量作品与定稿连续性建议表完全不受影响。
+
+## 补充决定（2026-12-27，Refs #1516）
+
+### 5. 蓝图局部微调的历史截面上下文（阻断未来状态倒灌）
+
+- 在 `src/shared/blueprint-ripple-patch.ts` 新增 `buildBlueprintRippleHistoricalContext`，取代此前直接读取名册前 24 人 `character.currentState` 与粗粒度截断时间线的做法。
+- 按目标区间 `[startChapter..endChapter]`、前后接缝锚点与指令先召回相关人物（复用 `selectActiveCast`），并优先纳入活跃故事秘密知情者；角色状态严格锚定在 `startChapter` 之前（复用 `characterTimelinePromptLines` 与 `summarizeLostKeyItemsBeforeChapter`），无时间线节点时仅在 `currentState` 溯源与 `updatedAtChapter` 均严格早于 `startChapter`（或为第 1 章前作者初始基线）时才作回退，禁止把后期章节的事件、道具或状态倒灌进早期章节。
+- 时间线高亮按 `firstVisibleChapter` 分为区间前历史与显式标注生效章号的区间内变化（单章微调不注入区间后变化），严格排除 `firstVisibleChapter > endChapter` 的未来节点；叙事线索按 `startChapter` 之前的历史事件重算活跃状态，防止后期完结或未来事件影响早期微调。
+
+### 6. 单章蓝图真正单栏微调与逐字段勾选接受
+
+- `BlueprintRippleTaskInput`、`BlueprintRippleParseOptions` 与 `BlueprintRipplePatchCommand` 新增可选 `targetField`，在提示词和解析层双端锁定其余 9 栏，确保未目标字段绝不被改动。
+- `BlueprintCard` 为未定稿章节的各叙事栏与出场人物提供原位 `SingleFieldPatchPopover`（经 `runBlueprintSingleFieldPatch` 走同一历史截面、接缝锚点与故事秘密门禁，采用后仅更新当前卡草稿并保留基线漂移保护）；`BlueprintRippleConfig` 同步提供覆盖全部 10 栏的「目标字段」选择器。
+- `BlueprintRipplePreview` 将勾选粒度细化到单章内的逐个改动字段，章级勾选框通过原生 `indeterminate` 状态与字段勾选实时联动；接受时经 `pickRippleProposalPatch` 仅提交已勾选字段并沿用单卡 `baseBlueprintHash` CAS，未勾选字段、未保存草稿卡与并发改动均保持受保护。
+
+### 7. 未接受蓝图微调提案的跨页保留（项目会话级隔离）
+
+- 新增 `src/stores/blueprint-ripple-draft-store.ts`，以 `ProjectSessionContext`（`projectId` + `leaseId` + `projectPath`）为边界保存待确认的蓝图微调提案、区间/指令、逐章逐字段勾选与当前聚焦字段；切换作品、关闭作品或租约变更时自动清空，绝不跨书串味。
+- 关闭微调弹窗或切换至正文、角色、设定页核对后，回到蓝图页可通过信息提示或工具栏重新恢复待确认提案，并经 `InlineConfirm` 轻量放弃；离开期间若底层蓝图出现未保存草稿或已落库改动，恢复后仍诚实触发未保存拦截或后端 CAS 过期拒绝。

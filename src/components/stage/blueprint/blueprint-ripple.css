@@ -119,9 +119,22 @@
 
 .stage-ripple-card-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--s-2);
+}
+
+.stage-ripple-card-head-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.stage-ripple-card-count {
+  color: var(--ink-3);
+  font-size: var(--fs-12);
 }
 
 .stage-ripple-card-title {
@@ -138,7 +151,7 @@
 
 .stage-ripple-fields {
   display: grid;
-  grid-template-columns: 84px minmax(0, 1fr);
+  grid-template-columns: 128px minmax(0, 1fr);
   gap: var(--s-2) var(--s-3);
   margin: 0;
   padding-top: var(--s-2);
@@ -146,13 +159,38 @@
 }
 
 .stage-ripple-fields dt {
-  color: var(--ink-3);
+  color: var(--ink-2);
   font-size: var(--fs-12);
   padding-top: 2px;
 }
 
+.stage-ripple-fields dt .pi-check {
+  align-items: flex-start;
+  font-size: var(--fs-12);
+}
+
+.stage-ripple-fields dt .pi-check-box {
+  margin-top: 1px;
+}
+
+.stage-ripple-field-label {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-1);
+}
+
+.stage-ripple-field-skipped {
+  color: var(--ink-3);
+  font-size: var(--fs-11);
+}
+
 .stage-ripple-fields dd {
   margin: 0;
+}
+
+.stage-ripple-fields dd[data-unchecked='true'] {
+  color: var(--ink-3);
 }
 
 .stage-ripple-note {

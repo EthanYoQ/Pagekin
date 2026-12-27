@@ -20,6 +20,7 @@ export interface SingleFieldPatchPopoverProps {
   disabledReason?: string | null
   align?: 'start' | 'end'
   triggerClassName?: string
+  triggerLabelMode?: 'aria-label' | 'sr-only'
   onGenerate: (instruction: string, modelId: string | null, signal?: AbortSignal) => Promise<PatchFieldResult>
   onAccept: (patchedText: string) => void
 }
@@ -39,6 +40,7 @@ export default function SingleFieldPatchPopover({
   disabledReason = null,
   align = 'end',
   triggerClassName,
+  triggerLabelMode = 'aria-label',
   onGenerate,
   onAccept,
 }: SingleFieldPatchPopoverProps) {
@@ -196,7 +198,7 @@ export default function SingleFieldPatchPopover({
         size="sm"
         className={triggerClassName ? `stage-field-patch-trigger ${triggerClassName}` : 'stage-field-patch-trigger'}
         disabled={triggerDisabled}
-        aria-label={triggerAria}
+        aria-label={triggerLabelMode === 'aria-label' ? triggerAria : undefined}
         aria-describedby={disabledReason ? reasonId : undefined}
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -206,7 +208,12 @@ export default function SingleFieldPatchPopover({
         {mode === 'expand'
           ? <Sparkles size={13} aria-hidden="true" />
           : <WandSparkles size={13} aria-hidden="true" />}
-        {triggerText}
+        {triggerLabelMode === 'sr-only' ? (
+          <>
+            <span aria-hidden="true">{triggerText}</span>
+            <span className="stage-visually-hidden">{triggerAria}</span>
+          </>
+        ) : triggerText}
       </Button>
       {disabledReason && <span id={reasonId} className="stage-visually-hidden">{disabledReason}</span>}
 
