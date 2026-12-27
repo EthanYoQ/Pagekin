@@ -218,6 +218,7 @@ describe('把留存放回编辑器', () => {
       expect.objectContaining({
         name: '第 3 章 · 批注 · 未保存副本',
         unsavedCopy: true,
+        unsavedCopyMeta: { kind: 'annotations', chapterNumber: 3 },
         dirty: true,
         content: expect.stringContaining('他第三次展开信纸。'),
       }),

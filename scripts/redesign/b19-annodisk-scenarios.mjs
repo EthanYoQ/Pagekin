@@ -112,7 +112,8 @@ export const B19_ANNODISK_SCENARIOS = {
       assert.equal(await dock.getByText(NOTE_1).count(), 1)
       assert.equal(await dock.getByText(NOTE_2).count(), 1)
       assert.equal(await dock.getByText(NOTE_3).count(), 1)
-      assert.equal(await dock.getByText('未执行批注会自动留存，重开作品后恢复').count(), 1)
+      assert.equal(await dock.getByText('重开作品后自动保留').count(), 1)
+      assert.equal(await dock.getByText('选中正文即可继续添加').count(), 1)
       assert.equal(await chapterView.prose(context.page).locator('.cm-editor-annotation').count(), 3)
 
       await context.restart({ killed: true })
@@ -142,26 +143,30 @@ export const B19_ANNODISK_SCENARIOS = {
       dock = context.page.getByRole('region', { name: '本章批注' })
       await dock.waitFor({ state: 'visible' })
       assert.equal(await dock.getByText('本章批注 · 2').count(), 1)
-      assert.equal(await dock.getByText('有 1 条批注因正文改动已失效').count(), 1)
       assert.equal(await dock.getByText(NOTE_1).count(), 1)
       assert.equal(await dock.getByText(NOTE_2).count(), 1)
       assert.equal(await chapterView.prose(context.page).locator('.cm-editor-annotation').count(), 2)
 
-      await dock.getByRole('button', { name: '清空…', exact: true }).click()
-      const confirmGroup = dock.getByRole('group', { name: '清空后这 2 条批注无法恢复。' })
-      await confirmGroup.waitFor({ state: 'visible' })
+      const toast = context.page.locator('.pi-toast:not([data-exiting])').filter({ hasText: '有 1 条批注因正文改动已失效' })
+      await toast.waitFor({ state: 'visible' })
+      await toast.getByRole('button', { name: '查看副本', exact: true }).waitFor({ state: 'visible' })
       await shoot('b19-annodisk-restored')
 
+      await dock.getByRole('button', { name: '清空…', exact: true }).click()
+      const confirmDialog = context.page.getByRole('dialog', { name: '清空本章批注？' })
+      await confirmDialog.waitFor({ state: 'visible' })
+      await shoot('b19-annodisk-clear-dialog')
+
       await context.page.keyboard.press('Escape')
-      await confirmGroup.waitFor({ state: 'detached' })
+      await confirmDialog.waitFor({ state: 'detached' })
       assert.equal(await dock.getByText('本章批注 · 2').count(), 1)
 
-      await dock.getByRole('button', { name: '知道了', exact: true }).click()
-      assert.equal(await dock.getByText('有 1 条批注因正文改动已失效').count(), 0)
+      await toast.getByRole('button', { name: '关闭通知', exact: true }).click()
+      await toast.waitFor({ state: 'detached' })
 
       await dock.getByRole('button', { name: '清空…', exact: true }).click()
-      await confirmGroup.waitFor({ state: 'visible' })
-      await confirmGroup.getByRole('button', { name: '确认清空', exact: true }).click()
+      await confirmDialog.waitFor({ state: 'visible' })
+      await confirmDialog.getByRole('button', { name: '清空全部', exact: true }).click()
       await dock.waitFor({ state: 'detached' })
       await until(
         () => storedEntries(roots).every(entry => !entry.chapterAnnotations?.length),

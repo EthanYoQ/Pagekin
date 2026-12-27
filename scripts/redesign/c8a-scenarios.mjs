@@ -55,6 +55,7 @@ export const C8A_SCENARIOS = {
     await root.getByText(`AI 检查到第 ${LAST_CHAPTER} 章，这些章和时间线矛盾。`, { exact: true }).waitFor({ state: 'visible' })
     await root.getByText(FIRST.issue, { exact: true }).waitFor({ state: 'visible' })
     await root.getByText(SECOND.issue, { exact: true }).waitFor({ state: 'visible' })
+    await root.getByText('查看依据与建议', { exact: true }).click()
     await root.getByText(`建议：${SECOND.suggestion}`, { exact: true }).waitFor({ state: 'visible' })
     assert.equal(await root.locator('.stage-bp-ai-item').count(), 1, '两条矛盾在同一张结论卡里')
     assert.equal(checkRequests(fake), 1, '只发一次请求')

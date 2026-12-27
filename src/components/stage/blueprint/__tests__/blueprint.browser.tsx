@@ -1733,6 +1733,8 @@ describe('AI 检查（蓝图正文对照时间线）', () => {
     expect(calls('graph-generation:begin')[0]![1]).toMatchObject({ input: { kind: 'continuity' }, modelId: 'grok' })
     expect(calls('graph-generation:execute')).toHaveLength(1)
     await expect.element(page.getByText('第 2 章写两人并肩，节点说已决裂。')).toBeVisible()
+    await expect.element(page.getByText('依据：第 1 章起，林岚和守塔人是「决裂」')).not.toBeVisible()
+    await act(async () => page.getByText('查看依据与建议').click())
     await expect.element(page.getByText('依据：第 1 章起，林岚和守塔人是「决裂」')).toBeVisible()
     await expect.element(page.getByText('建议：改成对峙。')).toBeVisible()
     expect(document.body.textContent).not.toContain('relation:add:line')
@@ -1740,6 +1742,180 @@ describe('AI 检查（蓝图正文对照时间线）', () => {
     await expect.element(page.getByText('AI 检查到第 3 章，这些章和时间线矛盾。')).toBeVisible()
     await act(async () => page.getByRole('button', { name: '第 3 章', exact: true }).click())
     await expect.element(page.getByText('第 3 章同样写成同伴。')).toBeVisible()
+  })
+
+  it('AI 检查卡渲染在单章卡片内，默认折叠依据与建议；多条提醒折叠剩余项并在左侧列表打提醒点，且无多余横线', async () => {
+    nodes = [
+      BROKEN_NODE,
+      { ...BROKEN_NODE, eventId: 'relation:add:line2', subjectId: 'c', subjectName: '陈伯', targetId: 'a', targetName: '林岚', relationshipId: 'line2', value: '失联', seq: 2 },
+      { ...BROKEN_NODE, eventId: 'relation:add:line3', subjectId: 'a', subjectName: '林岚', targetId: 'd', targetName: '码头长', relationshipId: 'line3', value: '陌生人', seq: 3 },
+      { ...BROKEN_NODE, eventId: 'relation:add:line4', subjectId: 'b', subjectName: '守塔人', targetId: 'e', targetName: '黑潮会', relationshipId: 'line4', value: '密约', seq: 4 },
+    ]
+    const extraNodes = [
+      NODE,
+      { ...NODE, eventId: 'relation:add:line2', subjectName: '陈伯', targetName: '林岚', value: '失联' },
+      { ...NODE, eventId: 'relation:add:line3', subjectName: '林岚', targetName: '码头长', value: '陌生人' },
+      { ...NODE, eventId: 'relation:add:line4', subjectName: '守塔人', targetName: '黑潮会', value: '密约' },
+    ]
+    read = {
+      ...checked([]),
+      context: { ...recovery({}).context, nodes: extraNodes },
+      result: {
+        kind: 'continuity',
+        checkedThroughChapter: 3,
+        droppedFindings: 0,
+        findings: [
+          { chapterNumber: 2, eventIds: ['relation:add:line'], points: [{ issue: '第 2 章提醒一', suggestion: '建议一' }] },
+          { chapterNumber: 2, eventIds: ['relation:add:line2'], points: [{ issue: '第 2 章提醒二', suggestion: '建议二' }] },
+          { chapterNumber: 2, eventIds: ['relation:add:line3'], points: [{ issue: '第 2 章提醒三', suggestion: '建议三' }] },
+          { chapterNumber: 2, eventIds: ['relation:add:line4'], points: [{ issue: '第 2 章提醒四', suggestion: '建议四' }] },
+        ],
+      },
+    }
+    await renderPage(2)
+    await check()
+
+    await expect.element(page.getByText('AI 检查 · 4 条提醒')).toBeVisible()
+    const card = document.querySelector<HTMLElement>('.stage-bp-card')!
+    const cardNotice = card.querySelector<HTMLElement>('.pi-notice')!
+    expect(cardNotice).not.toBeNull()
+    expect(cardNotice.textContent).toContain('AI 检查 · 4 条提醒')
+    expect(getComputedStyle(cardNotice).borderTopWidth).toBe('0px')
+    expect(getComputedStyle(cardNotice).borderBottomWidth).toBe('0px')
+    const summaryNotice = document.querySelector<HTMLElement>('.stage-bp > .pi-notice')!
+    expect(getComputedStyle(summaryNotice).borderTopWidth).toBe('0px')
+    expect(getComputedStyle(summaryNotice).borderBottomWidth).toBe('0px')
+
+    await expect.element(page.getByText('第 2 章提醒一')).toBeVisible()
+    await expect.element(page.getByText('建议：建议一')).not.toBeVisible()
+    await expect.element(page.getByText('第 2 章提醒二')).not.toBeVisible()
+    await expect.element(page.getByRole('button', { name: /^2\D/ }).getByRole('img', { name: '有检查提醒' })).toBeVisible()
+
+    await act(async () => page.getByText('查看依据与建议').first().click())
+    await expect.element(page.getByText('建议：建议一')).toBeVisible()
+
+    await act(async () => page.getByText('展开其余 3 条本章检查意见').click())
+    await expect.element(page.getByText('第 2 章提醒二')).toBeVisible()
+    await expect.element(page.getByText('第 2 章提醒三')).toBeVisible()
+    await expect.element(page.getByText('第 2 章提醒四')).toBeVisible()
+  })
+
+  it('展开依据与其余意见后切换章节或豁免首条提醒，折叠区均重置为收起', async () => {
+    nodes = [
+      BROKEN_NODE,
+      { ...BROKEN_NODE, eventId: 'relation:add:line2', subjectId: 'c', subjectName: '陈伯', targetId: 'a', targetName: '林岚', relationshipId: 'line2', value: '失联', seq: 2 },
+      { ...BROKEN_NODE, eventId: 'relation:add:line3', subjectId: 'a', subjectName: '林岚', targetId: 'd', targetName: '码头长', relationshipId: 'line3', value: '陌生人', seq: 3 },
+    ]
+    const extraNodes = [
+      NODE,
+      { ...NODE, eventId: 'relation:add:line2', subjectName: '陈伯', targetName: '林岚', value: '失联' },
+      { ...NODE, eventId: 'relation:add:line3', subjectName: '林岚', targetName: '码头长', value: '陌生人' },
+    ]
+    read = {
+      ...checked([]),
+      context: { ...recovery({}).context, nodes: extraNodes },
+      result: {
+        kind: 'continuity',
+        checkedThroughChapter: 3,
+        droppedFindings: 0,
+        findings: [
+          { chapterNumber: 2, eventIds: ['relation:add:line'], points: [{ issue: '第 2 章首条', suggestion: '建议二一' }] },
+          { chapterNumber: 2, eventIds: ['relation:add:line2'], points: [{ issue: '第 2 章次条', suggestion: '建议二二' }] },
+          { chapterNumber: 2, eventIds: ['relation:add:line3'], points: [{ issue: '第 2 章三条', suggestion: '建议二三' }] },
+          { chapterNumber: 3, eventIds: ['relation:add:line'], points: [{ issue: '第 3 章首条', suggestion: '建议三一' }] },
+          { chapterNumber: 3, eventIds: ['relation:add:line2'], points: [{ issue: '第 3 章次条', suggestion: '建议三二' }] },
+        ],
+      },
+    }
+    await renderPage(2)
+    await check()
+
+    await act(async () => page.getByText('查看依据与建议').first().click())
+    await act(async () => page.getByText('展开其余 2 条本章检查意见').click())
+    expect(document.querySelector<HTMLDetailsElement>('.stage-bp-ai-details')!.open).toBe(true)
+    expect(document.querySelector<HTMLDetailsElement>('.stage-bp-ai-more')!.open).toBe(true)
+
+    await act(async () => page.getByRole('button', { name: '第 3 章', exact: true }).click())
+    await expect.element(page.getByText('第 3 章首条')).toBeVisible()
+    expect(document.querySelector<HTMLDetailsElement>('.stage-bp-ai-details')!.open).toBe(false)
+    expect(document.querySelector<HTMLDetailsElement>('.stage-bp-ai-more')!.open).toBe(false)
+
+    await act(async () => page.getByRole('button', { name: '第 2 章', exact: true }).click())
+    await expect.element(page.getByText('第 2 章首条')).toBeVisible()
+    await act(async () => page.getByText('查看依据与建议').first().click())
+    await act(async () => page.getByText('展开其余 2 条本章检查意见').click())
+    expect(document.querySelector<HTMLDetailsElement>('.stage-bp-ai-details')!.open).toBe(true)
+    expect(document.querySelector<HTMLDetailsElement>('.stage-bp-ai-more')!.open).toBe(true)
+
+    await act(async () => page.getByRole('button', { name: '这是有意安排' }).first().click())
+    await expect.element(page.getByText('第 2 章次条')).toBeVisible()
+    expect(document.querySelector<HTMLDetailsElement>('.stage-bp-ai-details')!.open).toBe(false)
+    expect(document.querySelector<HTMLDetailsElement>('.stage-bp-ai-more')!.open).toBe(false)
+  })
+
+  it('全书汇总超过 5 个冲突章时仅内联显示前 5 章，其余折叠进菜单且支持点击跳转', async () => {
+    stored = Array.from({ length: 8 }, (_, index) => blueprint(index + 1, `第${index + 1}章`))
+    read = {
+      ...checked([]),
+      context: { ...recovery({}).context, chapters: stored.map(continuityCheckChapter) },
+      result: {
+        kind: 'continuity',
+        checkedThroughChapter: 8,
+        droppedFindings: 0,
+        findings: [2, 3, 4, 5, 6, 7, 8].map(chapterNumber => ({
+          chapterNumber,
+          eventIds: ['relation:add:line'],
+          points: [{ issue: `第 ${chapterNumber} 章时间线冲突`, suggestion: '修正冲突' }],
+        })),
+      },
+    }
+    await renderPage(2)
+    await check()
+
+    const actions = document.querySelector<HTMLElement>('.stage-bp > .pi-notice .pi-notice-actions')!
+    expect(actions).not.toBeNull()
+    expect(actions.querySelectorAll(':scope > button')).toHaveLength(5)
+    expect(page.getByRole('button', { name: '第 6 章', exact: true }).query()).not.toBeNull()
+    expect(page.getByRole('button', { name: '第 7 章', exact: true }).query()).toBeNull()
+    expect(page.getByRole('button', { name: '第 8 章', exact: true }).query()).toBeNull()
+
+    await act(async () => page.getByRole('button', { name: '还有 2 章' }).click())
+    await expect.element(page.getByRole('menuitem', { name: '第 7 章' })).toBeVisible()
+    await expect.element(page.getByRole('menuitem', { name: '第 8 章' })).toBeVisible()
+    await act(async () => page.getByRole('menuitem', { name: '第 7 章' }).click())
+    await expect.element(page.getByRole('region', { name: '第 7 章蓝图' })).toBeVisible()
+    await expect.element(page.getByText('第 7 章时间线冲突')).toBeVisible()
+  })
+
+  it('约 780px 宽度下长汇总提示自然换行且无水平溢出', async () => {
+    stored = Array.from({ length: 8 }, (_, index) => blueprint(index + 1, `第${index + 1}章`))
+    read = {
+      ...checked([]),
+      context: { ...recovery({}).context, chapters: stored.map(continuityCheckChapter) },
+      result: {
+        kind: 'continuity',
+        checkedThroughChapter: 8,
+        droppedFindings: 0,
+        findings: [2, 3, 4, 5, 6, 7, 8].map(chapterNumber => ({
+          chapterNumber,
+          eventIds: ['relation:add:line'],
+          points: [{ issue: `Chapter ${chapterNumber} conflict`, suggestion: 'Fix it' }],
+        })),
+      },
+    }
+    await page.viewport(780, 900)
+    await vi.waitFor(() => expect(window.innerWidth).toBe(780))
+    useLocaleStore.setState({ interfaceLocale: 'en-US', locale: 'en-US' })
+    try {
+      await act(async () => root?.render(<div className="paper-ink" style={{ width: '780px' }}><StageBlueprint projectKey={PROJECT_PATH} initialChapterNumber={2} /></div>))
+      await expect.element(page.getByRole('complementary', { name: 'Chapter plan' })).toBeVisible()
+      await act(async () => page.getByRole('button', { name: 'AI check' }).click())
+      await vi.waitFor(() => expect(document.querySelector<HTMLElement>('.stage-bp > .pi-notice .pi-notice-actions')).not.toBeNull())
+      const notice = document.querySelector<HTMLElement>('.stage-bp > .pi-notice')!
+      expect(notice.scrollWidth).toBeLessThanOrEqual(notice.clientWidth + 1)
+    } finally {
+      useLocaleStore.setState({ interfaceLocale: 'zh-CN', locale: 'zh-CN' })
+    }
   })
 
   it('总结里的章号静止时就带按钮边框，键盘能聚焦并用回车跳过去', async () => {
@@ -2009,6 +2185,7 @@ describe('AI 检查（蓝图正文对照时间线）', () => {
     await check()
     await expect.element(page.getByText('第 2 章写两人并肩，节点说已决裂。')).toBeVisible()
     await expect.element(page.getByText('第 2 章还写两人同住灯塔。')).toBeVisible()
+    await act(async () => page.getByText('查看依据与建议').click())
     await expect.element(page.getByText('建议：改成分住两处。')).toBeVisible()
     expect(document.querySelectorAll('.stage-bp-ai-item')).toHaveLength(1)
     expect(page.getByRole('button', { name: '这是有意安排' }).elements()).toHaveLength(1)
@@ -2319,6 +2496,7 @@ describe('AI 检查（蓝图正文对照时间线）', () => {
     await renderPage(2)
     await act(async () => useLocaleStore.setState({ locale: 'en-US' }))
     await act(async () => page.getByRole('button', { name: 'AI check', exact: true }).click())
+    await act(async () => page.getByText('View basis and suggestion').click())
     await expect.element(page.getByText('Basis: From chapter 1, 林岚’s relation to 守塔人 is “决裂”')).toBeVisible()
     await expect.element(page.getByText('AI check reached chapter 3. These chapters conflict with the timeline.')).toBeVisible()
   })
@@ -2401,6 +2579,7 @@ describe('AI 检查（蓝图正文对照时间线）', () => {
 
     await renderPage(2)
     await expect.element(page.getByText('秘密越界提示')).toBeVisible()
+    await act(async () => page.getByText('展开其余 1 条本章检查意见').click())
     await expect.element(page.getByText('暗线越界提示')).toBeVisible()
 
     failSecrets = true
@@ -3219,6 +3398,7 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
 
     await renderPage(2)
     await expect.element(page.getByText('提前泄露第 10 章揭晓点')).toBeVisible()
+    await act(async () => page.getByText('展开其余 1 条本章检查意见').click())
     await expect.element(page.getByText('提前泄露守塔人秘密')).toBeVisible()
 
     stored = stored.map(item => item.chapterNumber === 10 ? { ...item, keyEvents: '改写后的第10章事件' } : item)
