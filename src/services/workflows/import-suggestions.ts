@@ -1,7 +1,10 @@
 import type { ProjectSessionContext } from '../../shared/ipc-channels'
 import type { NovelConfig } from '../../shared/ipc-channels'
 import type { ProjectCoreData } from '../../../electron/repositories/project-core-repository'
-import type { ImportFillField, ImportFillSuggestion } from '../../shared/import-fill-empty'
+import type { CharacterRosterEntry } from '../../shared/character-roster'
+import { IMPORT_FILL_FIELDS, isImportFillValueEmpty, type ImportFillField, type ImportFillSuggestion } from '../../shared/import-fill-empty'
+import type { ImportGlobalFactsCore } from '../../shared/import-global-facts'
+import type { ImportRunEffectReceipt } from '../../shared/import-run'
 import { ipc } from '../ipc-client'
 import { specificWriteFailure } from '../specific-write-failure'
 import { authorError } from '../../i18n/app-errors'
@@ -23,21 +26,135 @@ function suggestionsOf(effectReceipt: unknown): ImportFillSuggestion[] {
   return receipt?.mode === 'fill-empty' && Array.isArray(receipt.suggestions) ? receipt.suggestions : []
 }
 
+export interface ReferenceIsolatedBlueprintSample {
+  chapterNumber: number
+  title: string
+  keyEvents: string
+}
+
+export interface ReferenceIsolatedArchive {
+  fields: ImportFillSuggestion[]
+  characters: CharacterRosterEntry[]
+  blueprints: ReferenceIsolatedBlueprintSample[]
+}
+
+export type ImportRunSuggestionsOutcome =
+  | { kind: 'fill-empty'; suggestions: ImportFillSuggestion[] }
+  | { kind: 'reference-isolated'; archive: ReferenceIsolatedArchive }
+
+function isReferenceIsolatedReceipt(effectReceipt: unknown): effectReceipt is Record<string, unknown> {
+  return typeof effectReceipt === 'object'
+    && effectReceipt !== null
+    && (effectReceipt as { mode?: unknown }).mode === 'reference-isolated'
+}
+
+function extractIsolatedArchive(
+  receipts: readonly ImportRunEffectReceipt[],
+  core: ProjectCoreData | null,
+): ReferenceIsolatedArchive {
+  const fields: ImportFillSuggestion[] = []
+  const seenFields = new Set<ImportFillField>()
+  const characters: CharacterRosterEntry[] = []
+  const blueprints: ReferenceIsolatedBlueprintSample[] = []
+
+  const addField = (field: ImportFillField, value: unknown) => {
+    if (seenFields.has(field) || isImportFillValueEmpty(field, value)) return
+    seenFields.add(field)
+    const currentRaw = core ? core[field] : ''
+    const current = typeof currentRaw === 'number' || typeof currentRaw === 'string'
+      ? (normalized(currentRaw) as string | number)
+      : ''
+    fields.push({
+      field,
+      current,
+      inferred: normalized(value) as string | number,
+    })
+  }
+
+  for (const receipt of receipts) {
+    if (receipt.state !== 'committed' || !isReferenceIsolatedReceipt(receipt.effectReceipt)) continue
+    const data = receipt.effectReceipt
+    if (receipt.kind === 'project-writing-style' && typeof data.writingStyle === 'string') {
+      addField('writingStyle', data.writingStyle)
+    } else if (receipt.kind === 'project-global-facts') {
+      const isolatedCore = data.core as Partial<ImportGlobalFactsCore> | undefined
+      if (isolatedCore) {
+        for (const field of IMPORT_FILL_FIELDS) {
+          if (field === 'writingStyle' || field === 'totalChapters') continue
+          addField(field, isolatedCore[field])
+        }
+      }
+      if (Array.isArray(data.characterEntries)) {
+        characters.push(...(data.characterEntries as CharacterRosterEntry[]))
+      }
+    } else if (receipt.kind === 'chapter-blueprint-range' && Array.isArray(data.blueprints)) {
+      for (const item of data.blueprints as Array<{ chapterNumber?: unknown; title?: unknown; keyEvents?: unknown }>) {
+        if (typeof item.chapterNumber === 'number') {
+          blueprints.push({
+            chapterNumber: item.chapterNumber,
+            title: typeof item.title === 'string' ? item.title : '',
+            keyEvents: typeof item.keyEvents === 'string' ? item.keyEvents : '',
+          })
+        }
+      }
+    }
+  }
+
+  blueprints.sort((left, right) => left.chapterNumber - right.chapterNumber)
+  return { fields, characters, blueprints }
+}
+
+export async function loadImportRunOutcome(
+  runId: string,
+  session: ProjectSessionContext,
+  projectPath: string,
+): Promise<ImportRunSuggestionsOutcome> {
+  const receipts = await Promise.all(SUGGESTION_STAGES.map(stage => ipc.invokeWithProjectSession(
+    session, 'db:import-run-effect-receipt-get', runId, stage, 'done', projectPath,
+  )))
+  const committed = receipts.filter((receipt): receipt is ImportRunEffectReceipt => receipt?.state === 'committed')
+  const hasFillEmpty = committed.some(receipt => (receipt.effectReceipt as { mode?: string } | undefined)?.mode === 'fill-empty')
+  if (hasFillEmpty) {
+    const suggestions = committed.flatMap(receipt => suggestionsOf(receipt.effectReceipt))
+    if (suggestions.length === 0) return { kind: 'fill-empty', suggestions: [] }
+    const core = await ipc.invokeWithProjectSession(session, 'db:project-core-get', projectPath)
+    if (!core) return { kind: 'fill-empty', suggestions: [] }
+    return {
+      kind: 'fill-empty',
+      suggestions: suggestions
+        .map(item => ({ ...item, current: normalized(core[item.field]) as string | number }))
+        .filter(item => item.current !== item.inferred),
+    }
+  }
+  const hasIsolated = committed.some(receipt => isReferenceIsolatedReceipt(receipt.effectReceipt))
+  let allReceipts: ImportRunEffectReceipt[] = committed
+  if (hasIsolated || committed.length === 0) {
+    try {
+      const listed = await ipc.invokeWithProjectSession(
+        session, 'db:import-run-list-effect-receipts', runId, projectPath,
+      )
+      if (Array.isArray(listed) && listed.length > 0) allReceipts = listed
+    } catch {
+      if (!hasIsolated) return { kind: 'fill-empty', suggestions: [] }
+    }
+  }
+  if (!allReceipts.some(receipt => receipt.state === 'committed' && isReferenceIsolatedReceipt(receipt.effectReceipt))) {
+    return { kind: 'fill-empty', suggestions: [] }
+  }
+  const core = await ipc.invokeWithProjectSession(session, 'db:project-core-get', projectPath)
+  return {
+    kind: 'reference-isolated',
+    archive: extractIsolatedArchive(allReceipts, core),
+  }
+}
+
 export async function loadPendingImportSuggestions(
   runId: string,
   session: ProjectSessionContext,
   projectPath: string,
 ): Promise<ImportFillSuggestion[]> {
-  const receipts = await Promise.all(SUGGESTION_STAGES.map(stage => ipc.invokeWithProjectSession(
-    session, 'db:import-run-effect-receipt-get', runId, stage, 'done', projectPath,
-  )))
-  const suggestions = receipts.flatMap(receipt => receipt?.state === 'committed' ? suggestionsOf(receipt.effectReceipt) : [])
-  if (suggestions.length === 0) return []
-  const core = await ipc.invokeWithProjectSession(session, 'db:project-core-get', projectPath)
-  if (!core) return []
-  return suggestions
-    .map(item => ({ ...item, current: normalized(core[item.field]) as string | number }))
-    .filter(item => item.current !== item.inferred)
+  const outcome = await loadImportRunOutcome(runId, session, projectPath)
+  return outcome.kind === 'fill-empty' ? outcome.suggestions : []
 }
 
 export function configFieldsFromCore(core: ProjectCoreData): Partial<NovelConfig> {

@@ -1,0 +1,223 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import type { StoreApi } from 'zustand'
+
+import type { ProjectData } from '../../../../shared/ipc-channels'
+import type { ImportRunSnapshot } from '../../../../shared/import-run'
+import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
+import { useLocaleStore } from '../../../../stores/locale-store'
+import { useProjectStore } from '../../../../stores/project-store'
+import { useWorkflowStore, type WorkflowRun } from '../../../../stores/workflow-store'
+import { RunCard } from '../RunCard'
+
+;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const session = { projectId: '灯塔', projectPath: 'C:/novels/lighthouse', leaseId: 'lease-1' }
+const restores = [useProjectStore, useLocaleStore, useWorkflowStore].map(store => {
+  const state = (store as StoreApi<unknown>).getState()
+  return () => (store as StoreApi<unknown>).setState(state, true)
+})
+
+let root: Root
+let host: HTMLDivElement
+
+beforeEach(() => {
+  useLocaleStore.setState({ interfaceLocale: 'zh-CN', locale: 'zh-CN', initialized: true })
+  useProjectStore.setState({
+    currentProject: {
+      id: session.projectId,
+      path: session.projectPath,
+      sessionLease: session.leaseId,
+      name: '灯塔',
+      novelConfig: { genre: '都市', writingStyle: '原有作者文风' },
+    } as unknown as ProjectData,
+  })
+  useWorkflowStore.setState({ activeRuns: [], history: [], globalLogs: [], waitingRuns: {} })
+  setActiveProjectSessionContext(session)
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+})
+
+afterEach(async () => {
+  await act(async () => root.unmount())
+  host.remove()
+  setActiveProjectSessionContext(null)
+  restores.forEach(restore => restore())
+  vi.restoreAllMocks()
+})
+
+describe('RunCard failed/cancelled import resume & reference-isolated archive', () => {
+  it('shows 从断点继续 on failed resumable novel_import RunCard and launches from checkpoint', async () => {
+    const snapshot: ImportRunSnapshot = {
+      id: 'import-run-failed-1',
+      purpose: 'reference',
+      rootRunId: 'import-run-failed-1',
+      effectNamespace: 'import:reference:import-run-failed-1',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipBlueprints: true,
+      sourceDisplay: [{ displayName: '参考书.txt', mediaType: 'text/plain', size: 120 }],
+      locale: 'zh-CN',
+      stage: 'global',
+      status: 'failed',
+      completedBatches: { style: ['done'] },
+      resumable: true,
+      cancelRequested: false,
+      totalChapters: 12,
+      totalContentSize: 1200,
+      manifestChapterCount: 12,
+      manifestContentSize: 1200,
+      manifestWordCount: 36000,
+      completedChapters: 0,
+      createdAt: '2026-12-27T00:00:00Z',
+      updatedAt: '2026-12-27T00:01:00Z',
+    }
+    const invoke = vi.fn(async (channel: string) => {
+      if (channel === 'db:import-run-get') return snapshot
+      if (channel === 'db:import-run-effect-receipt-get') return null
+      if (channel === 'db:import-run-list-effect-receipts') return []
+      return { success: true }
+    })
+    Object.defineProperty(window, 'aiNovelAPI', {
+      configurable: true,
+      value: { invoke, on: () => () => {}, once: vi.fn(), send: vi.fn() },
+    })
+    const startWorkflow = vi.fn<(...args: unknown[]) => Promise<string>>(async () => snapshot.id)
+    useWorkflowStore.setState({ startWorkflow: startWorkflow as never })
+
+    const failedRun: WorkflowRun = {
+      id: snapshot.id,
+      importRunId: snapshot.id,
+      projectPath: session.projectPath,
+      projectSession: session,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      type: 'novel_import',
+      title: '拆解参考书（12 章）',
+      status: 'failed',
+      currentStepIndex: 1,
+      createdAt: '2026-12-27T00:00:00Z',
+      failure: { code: 'NETWORK_ERROR' },
+      steps: [
+        { id: 's1', name: { key: 'import.style' }, status: 'completed', logs: [] },
+        { id: 's2', name: { key: 'import.global' }, status: 'failed', logs: [] },
+      ],
+    }
+
+    await act(async () => root.render(<RunCard run={failedRun} primary />))
+    const resumeButton = () => [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('从断点继续'))
+    await expect.poll(resumeButton).toBeDefined()
+
+    await act(async () => resumeButton()!.click())
+    expect(startWorkflow).toHaveBeenCalledOnce()
+    expect(startWorkflow.mock.calls[0][0]).toMatchObject({
+      runId: snapshot.id,
+      importRunId: snapshot.id,
+      type: 'novel_import',
+    })
+  })
+
+  it('renders isolated reference archive with explicit 复制到本书设定 and read-only cast/outline previews', async () => {
+    const core: Record<string, unknown> = { genre: '都市', writingStyle: '原有作者文风', worldSetting: '' }
+    const invoke = vi.fn(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-effect-receipt-get') {
+        if (args[1] === 'style') {
+          return {
+            state: 'committed',
+            stage: 'style',
+            kind: 'project-writing-style',
+            effectReceipt: { mode: 'reference-isolated', writingStyle: '短句凌厉，镜头切换快' },
+          }
+        }
+        if (args[1] === 'global') {
+          return {
+            state: 'committed',
+            stage: 'global',
+            kind: 'project-global-facts',
+            effectReceipt: {
+              mode: 'reference-isolated',
+              core: { genre: '奇幻', worldSetting: '蒸汽朋克浮空城' },
+              characterEntries: [{ name: '参考主角', role: 'protagonist', personality: '沉着冷静' }],
+            },
+          }
+        }
+        return null
+      }
+      if (channel === 'db:import-run-list-effect-receipts') {
+        return [
+          {
+            state: 'committed',
+            stage: 'style',
+            kind: 'project-writing-style',
+            effectReceipt: { mode: 'reference-isolated', writingStyle: '短句凌厉，镜头切换快' },
+          },
+          {
+            state: 'committed',
+            stage: 'global',
+            kind: 'project-global-facts',
+            effectReceipt: {
+              mode: 'reference-isolated',
+              core: { genre: '奇幻', worldSetting: '蒸汽朋克浮空城' },
+              characterEntries: [{ name: '参考主角', role: 'protagonist', personality: '沉着冷静' }],
+            },
+          },
+          {
+            state: 'committed',
+            stage: 'blueprints',
+            kind: 'chapter-blueprint-range',
+            effectReceipt: {
+              mode: 'reference-isolated',
+              startChapter: 1,
+              endChapter: 1,
+              blueprints: [{ chapterNumber: 1, title: '雾港初遇', keyEvents: '参考开篇冲突' }],
+            },
+          },
+        ]
+      }
+      if (channel === 'db:project-core-get') return { ...core }
+      if (channel === 'db:project-core-update') {
+        Object.assign(core, args[0] as Record<string, unknown>)
+        return { success: true }
+      }
+      return { success: true }
+    })
+    Object.defineProperty(window, 'aiNovelAPI', {
+      configurable: true,
+      value: { invoke, on: () => () => {}, once: vi.fn(), send: vi.fn() },
+    })
+
+    const completedRun: WorkflowRun = {
+      id: 'isolated-done-1',
+      importRunId: 'isolated-done-1',
+      projectPath: session.projectPath,
+      projectSession: session,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      type: 'novel_import',
+      title: '拆解参考书（1 章）',
+      status: 'completed',
+      currentStepIndex: 2,
+      createdAt: '2026-12-27T00:00:00Z',
+      steps: [
+        { id: 's1', name: { key: 'import.style' }, status: 'completed', logs: [] },
+      ],
+    }
+
+    await act(async () => root.render(<RunCard run={completedRun} primary />))
+    await expect.poll(() => host.querySelector('[data-testid="run-reference-isolated-archive"]')).not.toBeNull()
+    expect(host.textContent).toContain('参考书拆解档案（已隔离，未写入本书设定）')
+    expect(host.textContent).toContain('仅供查阅借鉴，未写入本书角色与蓝图')
+    expect(invoke.mock.calls.some(([channel]) => channel === 'db:project-core-update')).toBe(false)
+
+    const copyStyleBtn = [...host.querySelectorAll('button')].find(
+      btn => btn.getAttribute('aria-label')?.includes('文风'),
+    )
+    expect(copyStyleBtn).toBeDefined()
+    await act(async () => copyStyleBtn!.click())
+
+    await expect.poll(() => core.writingStyle).toBe('短句凌厉，镜头切换快')
+    expect(core.genre).toBe('都市')
+  })
+})

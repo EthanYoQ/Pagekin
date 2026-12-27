@@ -91,6 +91,7 @@ const MUTATING_DATABASE_CHANNELS = new Set([
   'db:import-global-facts-commit',
   'db:project-clear-generated-data',
   'db:import-run-prepare-inspection',
+  'db:import-run-configure-options',
   'db:import-run-finalize-parsing',
   'db:import-run-start-resume',
   'db:import-run-effect-receipt-prepare',
@@ -334,6 +335,9 @@ export function registerDatabaseController() {
           authorityFingerprint: request.authorityFingerprint,
           expectedManifestFingerprint: request.manifestFingerprint,
           authorInference: request.authorInference === true,
+          skipStyle: request.skipStyle === true,
+          skipGlobal: request.skipGlobal === true,
+          skipBlueprints: request.skipBlueprints === true,
           chapters: inspection.chapters,
         }),
       }
@@ -348,6 +352,12 @@ export function registerDatabaseController() {
       legacyCollectionFingerprint: sourceIdentity.legacyCollectionFingerprint,
       sourceDisplay,
       locale: request.locale,
+      styleOnly: request.styleOnly === true,
+      referenceIsolated: request.referenceIsolated === true,
+      skipKnowledge: request.skipKnowledge === true,
+      skipStyle: request.skipStyle === true,
+      skipGlobal: request.skipGlobal === true,
+      skipBlueprints: request.skipBlueprints === true,
     })
     for (let sourceIndex = 0; sourceIndex < sourceIdentity.sourceIds.length; sourceIndex++) {
       const sourceId = sourceIdentity.sourceIds[sourceIndex]!
@@ -369,6 +379,16 @@ export function registerDatabaseController() {
       }
     }
     return { success: true, preparation: ImportRunRepository.finalizeParsing(parsingRun.id) }
+  })
+
+  importRuns.handle('db:import-run-configure-options', async (
+    _event,
+    runId: string,
+    options: import('../../src/shared/import-run').ImportRunModuleOptions,
+    expectedProjectPath: string,
+  ) => {
+    assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
+    return { success: true, run: ImportRunRepository.configureOptions(runId, options) }
   })
 
   importRuns.handle('db:import-run-finalize-parsing', async (
@@ -429,6 +449,15 @@ export function registerDatabaseController() {
   ) => {
     assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
     return ImportRunRepository.getEffectReceipt(runId, stage, batchId)
+  })
+
+  importRuns.handle('db:import-run-list-effect-receipts', async (
+    _event,
+    runId: string,
+    expectedProjectPath: string,
+  ) => {
+    assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
+    return ImportRunRepository.listEffectReceipts(runId)
   })
 
   importRuns.handle('db:import-run-effect-receipt-prepare', async (

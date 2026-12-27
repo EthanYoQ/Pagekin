@@ -1,13 +1,13 @@
 import type { ProjectDirectoryGrant } from '../../shared/ipc-channels'
 import { useState, useCallback, useEffect } from 'react'
-import { Check, FileUp, FolderOpen, BookOpen, FileText, Zap, Clock, AlertTriangle, RotateCcw } from 'lucide-react'
+import { Check, FileUp, FolderOpen, BookOpen, AlertTriangle, RotateCcw } from 'lucide-react'
 import { useProjectStore } from '../../stores/project-store'
 import { useWorkflowStore } from '../../stores/workflow-store'
 import { ipc } from '../../services/ipc-client'
 import type { ProjectSessionContext } from '../../shared/ipc-channels'
 import type {
   ImportInspectionSummary,
-  ImportPurpose,
+  ImportRunModuleOptions,
   ImportRunPreparationResult,
   ImportRunPrepareFromInspectionRequest,
   ImportRunSnapshot,
@@ -24,7 +24,6 @@ import {
 import { Button } from '../ui/Button'
 import { Input } from '../ui/Input'
 import { Label } from '../ui/Label'
-import { Check as Checkbox } from '../ui/Check'
 import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
 import { authorError, caughtFailure, displayedErrorMessage, failureText, resultFailure, titledFallback, wireFailure } from '../../i18n/app-errors'
 import { errorLocaleForRun } from '../../i18n/core'
@@ -36,20 +35,35 @@ import { pluralEn } from '../../shared/plural-en'
 import { importStageName } from '../../shared/run-step-names'
 import { useDraftUnits } from '../../hooks/useDraftUnits'
 import { resolveWritingLanguage, type WritingLanguage } from '../../shared/writing-language'
+import { ImportCostSummary, ImportIntentPicker } from './ImportIntentPicker'
+import {
+  describeAuthorConfirmation,
+  formatAuthorInferenceLabels,
+  formatImportPrimaryAction,
+  hasSelectedAuthorModules,
+  hasSelectedReferenceModules,
+  moduleOptionsForSelection,
+  purposeForIntent,
+  type AuthorModuleSelection,
+  type ImportIntent,
+  type ReferenceModuleSelection,
+} from './import-intent-model'
 
 interface ImportNovelDialogProps {
   open: boolean
   onClose: () => void
 }
 
-const kTokens = (tokens: number) => `${(tokens / 1_000).toFixed(0)}K`
-
 const importFailureText = (runLocale: Locale, error: unknown) =>
   failureText(errorLocaleForRun(runLocale, currentInterfaceLocale()), caughtFailure(error))
 
-const ESTIMATE_BOX_STYLE = {
-  backgroundColor: 'color-mix(in srgb, var(--color-info) 6%, transparent)',
-  border: '1px solid color-mix(in srgb, var(--color-info) 15%, transparent)',
+function optionsDiffer(run: ImportRunSnapshot, desired: ImportRunModuleOptions): boolean {
+  return Boolean(run.styleOnly) !== Boolean(desired.styleOnly)
+    || Boolean(run.referenceIsolated) !== Boolean(desired.referenceIsolated)
+    || Boolean(run.skipKnowledge) !== Boolean(desired.skipKnowledge)
+    || Boolean(run.skipStyle) !== Boolean(desired.skipStyle)
+    || Boolean(run.skipGlobal) !== Boolean(desired.skipGlobal)
+    || Boolean(run.skipBlueprints) !== Boolean(desired.skipBlueprints)
 }
 
 export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogProps) {
@@ -65,8 +79,23 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
   const [name, setName] = useState('')
   const [savePath, setSavePath] = useState<ProjectDirectoryGrant | null>(null)
   const [targetMode, setTargetMode] = useState<'new' | 'current'>('new')
-  const [purpose, setPurpose] = useState<ImportPurpose>('reference')
-  const [authorInference, setAuthorInference] = useState(true)
+  const [intent, setIntent] = useState<ImportIntent>('style-only')
+  const [referenceModules, setReferenceModules] = useState<ReferenceModuleSelection>({
+    style: true,
+    knowledge: false,
+    global: false,
+    blueprints: false,
+  })
+  const [authorModules, setAuthorModules] = useState<AuthorModuleSelection>({
+    style: true,
+    global: true,
+    blueprints: true,
+  })
+
+  const purpose = purposeForIntent(intent)
+  const authorInference = hasSelectedAuthorModules(authorModules)
+  const moduleOptions = moduleOptionsForSelection(intent, referenceModules, authorModules)
+  const referenceModulesValid = intent !== 'reference-decompose' || hasSelectedReferenceModules(referenceModules)
 
   const [previousOpen, setPreviousOpen] = useState(open)
   if (previousOpen !== open) {
@@ -84,6 +113,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
   const [authorPreviewLoading, setAuthorPreviewLoading] = useState(false)
   const [selectionPreparation, setSelectionPreparation] = useState<ImportRunPreparationResult | null>(null)
   const [selectionProjectLeaseId, setSelectionProjectLeaseId] = useState('')
+  const [optionsChangedAfterSelect, setOptionsChangedAfterSelect] = useState(false)
 
   const [importing, setImporting] = useState(false)
   const [importNotice, setImportNotice] = useState('')
@@ -179,17 +209,18 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     return () => { active = false }
   }, [currentProject, inspection, locale, purpose, targetMode, text])
 
-  const changePurpose = useCallback((nextPurpose: ImportPurpose) => {
-    setPurpose(nextPurpose)
+  const changeIntent = useCallback((nextIntent: ImportIntent) => {
+    setIntent(nextIntent)
     setInspection(null)
     setAuthorPreview(null)
     setAuthorPreviewLoading(false)
     setSelectionPreparation(null)
     setSelectionProjectLeaseId('')
+    setOptionsChangedAfterSelect(false)
     setSplitDone(false)
     setSplitError('')
     setImportNotice('')
-    if (nextPurpose === 'author-manuscript') setTargetMode('current')
+    if (nextIntent === 'author-manuscript') setTargetMode('current')
   }, [])
 
   const handleSelectFiles = useCallback(async (
@@ -220,11 +251,15 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
       operationSession = projectSession
       const runId = explicitRun?.id ?? randomUUID()
       const runLocale = explicitRun?.locale ?? locale
+      const selectionOptions = purpose === 'reference'
+        ? (referenceModulesValid ? moduleOptions : { styleOnly: false, referenceIsolated: true, skipKnowledge: true, skipStyle: false, skipGlobal: true, skipBlueprints: true })
+        : {}
       const result = await ipc.invoke('dialog:select-novel-files', {
         runId,
         purpose,
         locale: runLocale,
         expectedProjectPath: project.path,
+        ...selectionOptions,
       }, projectSession)
       if (!isProjectSessionCurrent(projectSession)) return
       if (!result) return
@@ -237,6 +272,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
       setAuthorPreviewLoading(false)
       setSelectionPreparation(null)
       setSelectionProjectLeaseId('')
+      setOptionsChangedAfterSelect(false)
       if (purpose === 'author-manuscript' && result.success && result.inspection) {
         setAuthorPreviewLoading(true)
         setInspection(result.inspection)
@@ -271,7 +307,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     } finally {
       setSplitting(false)
     }
-  }, [createProject, locale, name, purpose, savePath, targetMode])
+  }, [createProject, locale, moduleOptions, name, purpose, referenceModulesValid, savePath, targetMode])
 
   const handleSelectFolder = useCallback(async () => {
     const selected = await ipc.invoke('dialog:select-folder', 'project-create')
@@ -305,6 +341,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     preparation: ImportRunPreparationResult,
     projectSession: ProjectSessionContext,
     consumedRunId?: string,
+    desiredOptions?: ImportRunModuleOptions,
   ) => {
     if (consumedRunId) {
       setResumableState(previous => {
@@ -347,12 +384,32 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
       return
     }
     if (!preparation.run) throw authorError(currentInterfaceLocale(), { note: note('导入运行缺少持久化记录', 'The import run has no persisted record.', '取り込みの実行記録が保存されていません。') })
-    await launchRun(preparation.run)
+    let runToLaunch = preparation.run
+    if (
+      desiredOptions
+      && runToLaunch.purpose === 'reference'
+      && runToLaunch.stage === 'prepared'
+      && optionsDiffer(runToLaunch, desiredOptions)
+    ) {
+      const configured = await ipc.invokeWithProjectSession(
+        projectSession,
+        'db:import-run-configure-options',
+        runToLaunch.id,
+        desiredOptions,
+        projectSession.projectPath,
+      )
+      if (!configured.success || !configured.run) {
+        throw authorError(currentInterfaceLocale(), resultFailure(configured) ?? { note: note('无法更新导入模块选项', 'Could not update import modules.', '取り込みモジュールの設定を更新できませんでした。') })
+      }
+      runToLaunch = configured.run
+    }
+    await launchRun(runToLaunch)
   }, [launchRun, text])
 
   const handleImport = useCallback(async () => {
     if (
       !inspection
+      || !referenceModulesValid
       || (purpose === 'author-manuscript' && (!authorPreview || authorPreview.classification === 'conflict'))
       || (purpose === 'reference' && (
         !selectionPreparation
@@ -375,7 +432,9 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
         const preparation = selectionPreparation!
         setSelectionPreparation(null)
         setSelectionProjectLeaseId('')
-        await applyPreparation(preparation, projectSession)
+        const updatedOptions = optionsChangedAfterSelect ? moduleOptions : undefined
+        setOptionsChangedAfterSelect(false)
+        await applyPreparation(preparation, projectSession, undefined, updatedOptions)
         return
       }
 
@@ -387,6 +446,9 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
         authorityFingerprint: authorPreview!.authorityFingerprint,
         manifestFingerprint: authorPreview!.manifestFingerprint,
         authorInference,
+        skipStyle: !authorModules.style,
+        skipGlobal: !authorModules.global,
+        skipBlueprints: !authorModules.blueprints,
       }
       const prepared = await ipc.invokeWithProjectSession(
         projectSession,
@@ -447,8 +509,9 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
       setImporting(false)
     }
   }, [
-    applyPreparation, authorInference, authorPreview, currentProject, inspection, launchRun, locale, purpose,
-    selectionPreparation, selectionProjectLeaseId, text,
+    applyPreparation, authorInference, authorModules.blueprints, authorModules.global, authorModules.style,
+    authorPreview, currentProject, inspection, launchRun, locale, moduleOptions, optionsChangedAfterSelect,
+    purpose, referenceModulesValid, selectionPreparation, selectionProjectLeaseId, text,
   ])
 
   const handleResume = async () => {
@@ -532,86 +595,67 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
   const authorNewChapters = purpose === 'author-manuscript' && splitDone && !authorPreviewLoading && authorPreview?.classification === 'ready'
     ? authorPreview.newChapterNumbers.length
     : null
-  const costEstimate = purpose === 'reference' && splitDone && inspection
-    ? estimateImportCost(inspection.totalWords, inspection.chapterCount)
+  const costEstimate = purpose === 'reference' && splitDone && inspection && referenceModulesValid
+    ? estimateImportCost(inspection.totalWords, inspection.chapterCount, moduleOptions)
     : null
+
+  let dialogDescription: string
+  if (intent === 'style-only') {
+    dialogDescription = text(
+      '分位采样 5 章提取可迁移文风与节奏，仅调用 1 次模型，不写知识库、大纲或蓝图。',
+      'Samples 5 chapters across quantiles in 1 model call to extract transferable craft without polluting your book.',
+      '分位点で5章を抽出し1回だけ文体を分析します。ナレッジベース・設定・ブループリントには書き込みません。',
+    )
+  } else if (intent === 'reference-decompose') {
+    dialogDescription = text(
+      '选择参考小说文件，按需勾选结构拆解、文风提取、蓝图反推或知识查阅；结果隔离保存在档案中，确认前不写入本书。',
+      'Select reference novel files and choose structure analysis, style extraction, blueprint samples, or knowledge indexing. Results stay isolated until copied.',
+      '参考小説のファイルを選び、構成分析・文体抽出・ブループリント見本・検索索引を必要に応じて選択できます。結果は隔離保存されます。',
+    )
+  } else {
+    dialogDescription = text(
+      '选择我的原稿文件，按章节号导入为当前项目的不可变权威定稿；不会进入参考语料或触发仿写拆解。',
+      'Select manuscript files to import by chapter number as immutable authoritative finalized text in the current project. They are not added to the reference corpus or imitation analysis.',
+      '自分の原稿ファイルを選ぶと、章番号順に現在のプロジェクトの変更できない正式な定稿として取り込みます。参考資料には加えず、模倣のための分析も行いません。',
+    )
+  }
+  const primaryActionLabel = formatImportPrimaryAction({
+    importing,
+    purpose,
+    targetMode,
+    intent,
+    chapterCount: inspection?.chapterCount ?? 0,
+    text,
+  })
+  const authorConfirmationSummary = describeAuthorConfirmation(authorPreviewLoading, authorPreview, text)
+  const authorInferenceLabels = formatAuthorInferenceLabels(authorModules, text)
 
   return (
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
-      <DialogContent style={{ width: 'calc(100vw - 48px)', maxWidth: 560, maxHeight: 'none', overflow: 'auto' }}>
-        <DialogHeader style={{ flexDirection: 'column', gap: 2, paddingRight: 56 }}>
+      <DialogContent style={{ width: 'calc(100vw - 48px)', maxWidth: 600, maxHeight: 'calc(100vh - 32px)', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+        <DialogHeader style={{ flexDirection: 'column', gap: 2, paddingRight: 56, flexShrink: 0 }}>
           <DialogTitle className="flex items-center gap-2">
             <FileUp size={18} className="text-[var(--accent)]" />
             {purpose === 'reference'
               ? text('小说拆解与仿写', 'Novel analysis and style study', '小説の分析と模倣')
               : text('导入作者原稿', 'Import author manuscript', '作者原稿を取り込む')}
           </DialogTitle>
-          <DialogDescription>
-            {purpose === 'reference'
-              ? text(
-                  '选择参考小说文件，AI 将执行结构拆解、文风提取、蓝图反推，并生成后续写作可用的仿写约束。',
-                  'Select reference novel files. AI will analyze their structure and style, infer blueprints, and create imitation constraints for future writing.',
-                  '参考小説のファイルを選んでください。AIが構成と文体を分析し、ブループリントを推定して、今後の執筆に使う模倣の指針を作成します。',
-                )
-              : text(
-                  '选择我的原稿文件，按章节号导入为当前项目的不可变权威定稿；不会进入参考语料或触发仿写拆解。',
-                  'Select manuscript files to import by chapter number as immutable authoritative finalized text in the current project. They are not added to the reference corpus or imitation analysis.',
-                  '自分の原稿ファイルを選ぶと、章番号順に現在のプロジェクトの変更できない正式な定稿として取り込みます。参考資料には加えず、模倣のための分析も行いません。',
-                )}
-          </DialogDescription>
+          <DialogDescription>{dialogDescription}</DialogDescription>
         </DialogHeader>
 
-        <div className="px-5 py-4 space-y-4 max-h-[60vh] overflow-y-auto">
-          <div>
-            <Label>{text('文本用途', 'Text purpose', 'テキストの用途')}</Label>
-            <div className="grid grid-cols-2 gap-2" role="group" aria-label={text('文本用途', 'Text purpose', 'テキストの用途')}>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                aria-pressed={purpose === 'reference'}
-                data-testid="import-purpose-reference"
-                onClick={() => changePurpose('reference')}
-              >
-                {purpose === 'reference' && <Check aria-hidden />}
-                <BookOpen size={14} />
-                {text('参考小说', 'Reference novel', '参考小説')}
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                aria-pressed={purpose === 'author-manuscript'}
-                data-testid="import-purpose-author"
-                onClick={() => changePurpose('author-manuscript')}
-              >
-                {purpose === 'author-manuscript' && <Check aria-hidden />}
-                <FileText size={14} />
-                {text('我的原稿', 'My manuscript', '自分の原稿')}
-              </Button>
-            </div>
-            <div className="mt-2 text-xs" style={{ color: 'var(--ink-2)' }} data-testid="import-purpose-explanation">
-              {purpose === 'reference'
-                ? text('用于知识库、结构与文风拆解，不会变成章节草稿或正文。', 'Used for knowledge, structure, and style analysis. It never becomes a draft or manuscript chapter.', 'ナレッジベースや構成・文体の分析に使います。章の草稿や本文にはなりません。')
-                : text('按章节号导入为不可变权威定稿，用于连续性与后续写作；不会进入参考语料或生成仿写拆解。', 'Imported by chapter number as immutable authoritative finalized text for continuity and future writing. It is not added to reference corpus or imitation analysis.', '章番号順に変更できない正式な定稿として取り込み、整合性の確認や続きの執筆に使います。参考資料には加えず、模倣のための分析も行いません。')}
-            </div>
-            {purpose === 'author-manuscript' && (
-              <div className="mt-3" data-testid="author-inference-option">
-                <Checkbox
-                  checked={authorInference}
-                  onChange={setAuthorInference}
-                  label={(
-                    <span className="flex flex-col gap-0.5">
-                      <span>{text('同时反推设定、架构、角色和蓝图', 'Also infer settings, architecture, characters, and blueprints', '作品設定、物語の構成、登場人物、ブループリントも推定')}</span>
-                      <span className="text-xs" style={{ color: 'var(--ink-2)' }}>
-                        {text('只补空白，不覆盖已有内容', 'Fills only what is empty; existing content is kept', '未入力の項目だけを補い、既存の内容は残します。')}
-                      </span>
-                    </span>
-                  )}
-                />
-              </div>
-            )}
-          </div>
+        <div className="px-5 py-4 space-y-4 flex-1 min-h-0 overflow-y-auto">
+          <ImportIntentPicker
+            intent={intent}
+            referenceModules={referenceModules}
+            authorModules={authorModules}
+            inspectedChapterCount={inspection?.chapterCount}
+            onChangeIntent={changeIntent}
+            onChangeReferenceModules={next => {
+              setReferenceModules(next)
+              setOptionsChangedAfterSelect(true)
+            }}
+            onChangeAuthorModules={setAuthorModules}
+          />
 
           <div>
             <Label>{text('导入目标', 'Import destination', '取り込み先')}</Label>
@@ -670,11 +714,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
           </div>
 
           {targetMode === 'current' && resumableRun && (
-            <div
-              className="rounded-lg px-3 py-3 space-y-2"
-              style={{ border: '1px solid var(--color-warning)', backgroundColor: 'var(--sunken)' }}
-              data-testid="import-resumable-run"
-            >
+            <div className="import-resumable-box" data-testid="import-resumable-run">
               <div className="flex items-center gap-2 text-xs font-medium">
                 <RotateCcw size={14} />
                 {text('可继续的导入', 'Resumable imports', '再開できる取り込み')}
@@ -709,11 +749,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
                 )}
               </div>
               {resumableRun.stage === 'parsing' && (resumableRun.unfinishedSourceDisplay?.length ?? 0) > 0 && (
-                <div
-                  className="text-xs"
-                  style={{ color: 'var(--ink-2)' }}
-                  data-testid="import-unfinished-sources"
-                >
+                <div className="text-xs" style={{ color: 'var(--ink-2)' }} data-testid="import-unfinished-sources">
                   {text(
                     `需要重新选择：${resumableRun.unfinishedSourceDisplay!.map(source => source.displayName).join('、')}`,
                     `Re-select required: ${resumableRun.unfinishedSourceDisplay!.map(source => source.displayName).join(', ')}`,
@@ -722,11 +758,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
                 </div>
               )}
               {resumableRun.purpose === 'author-manuscript' && (
-                <div
-                  className="text-xs"
-                  style={{ color: 'var(--ink-2)' }}
-                  data-testid="author-import-continue-guidance"
-                >
+                <div className="text-xs" style={{ color: 'var(--ink-2)' }} data-testid="author-import-continue-guidance">
                   {text(
                     '权威定稿已绑定当前运行，请继续同一导入完成发布与连续性更新。',
                     'The finalized manuscript is bound to this run. Continue the same import to finish publication and continuity updates.',
@@ -756,7 +788,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
               <div
                 className="flex-1 flex items-center gap-2 px-3 py-2 rounded-lg text-xs truncate"
                 style={{
-                  backgroundColor: 'var(--color-input)',
+                  backgroundColor: 'var(--sunken)',
                   border: '1px solid var(--rule-strong)',
                   color: inspection ? 'var(--ink)' : 'var(--ink-3)',
                 }}
@@ -790,8 +822,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
           )}
 
           {splitError && (
-            <div className="flex items-center gap-2 px-3 py-2 rounded-lg text-xs"
-              style={{ backgroundColor: 'color-mix(in srgb, var(--color-error) 8%, transparent)', color: 'var(--danger)' }}>
+            <div className="import-error-box">
               <AlertTriangle size={14} />
               {splitError}
             </div>
@@ -808,10 +839,8 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
           )}
 
           {splitDone && inspection && (
-            <div className="rounded-lg overflow-hidden"
-              style={{ border: '1px solid var(--rule-strong)' }}>
-              <div className="flex items-center gap-4 px-3 py-2"
-                style={{ backgroundColor: 'var(--sunken)' }}>
+            <div className="rounded-lg overflow-hidden" style={{ border: '1px solid var(--rule-strong)' }}>
+              <div className="flex items-center gap-4 px-3 py-2" style={{ backgroundColor: 'var(--sunken)' }}>
                 <span className="text-xs font-medium" style={{ color: 'var(--ink)' }}>
                   {text(`共 ${inspection.chapterCount} 章`, `${inspection.chapterCount} ${pluralEn(inspection.chapterCount, 'chapter')}`, `全${inspection.chapterCount}章`)}
                 </span>
@@ -829,44 +858,38 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
               <div className="px-3 py-2 space-y-1" style={{ maxHeight: '160px', overflowY: 'auto' }}>
                 {(purpose === 'author-manuscript' && authorPreview
                   ? authorPreview.chapters
-                  : inspection.preview).map((ch) => (
-                  <div key={ch.number} className="flex items-center justify-between text-xs">
-                    <span className="min-w-0 flex-1 truncate" style={{ color: 'var(--ink-2)' }}>
-                      {text(`第${ch.number}章 ${ch.title}`, `Chapter ${ch.number} ${ch.title}`, `第${ch.number}章 ${ch.title}`)}
-                    </span>
-                    <span className="flex items-center gap-2" style={{ color: 'var(--ink-3)' }}>
-                      <span>{draftUnits.amount(ch.wordCount)}</span>
-                      {purpose === 'author-manuscript' && 'disposition' in ch && (
-                        <span data-testid={`author-preview-target-${ch.number}`}>
-                          {ch.disposition === 'new'
-                            ? text('目标：权威正文章节 / 定稿', 'Target: authoritative manuscript / finalized', '取り込み先：正式な本文（定稿）')
-                            : ch.disposition === 'duplicate'
-                              ? text('相同定稿（跳过）', 'Identical finalized text (skip)', '同じ定稿（スキップ）')
-                              : text('冲突（阻止）', 'Conflict (blocked)', '競合（取り込み不可）')}
-                        </span>
-                      )}
-                      {purpose === 'reference' && 'targetStatus' in ch && ch.targetStatus && (
-                        <span
-                          style={{ color: 'var(--ink-2)' }}
-                          data-testid={`import-preview-status-${ch.number}`}
-                        >
-                          {ch.targetStatus === 'new'
-                            ? text('新增', 'New', '新規')
-                            : ch.targetStatus === 'duplicate'
-                              ? text('重复', 'Duplicate', '重複')
-                              : text('冲突', 'Conflict', '競合')}
-                        </span>
-                      )}
-                    </span>
-                  </div>
-                ))}
-                {purpose === 'reference'
-                  && inspection.previewRemaining > 0 && (
-                  <div
-                    className="text-xs text-center py-1"
-                    style={{ color: 'var(--ink-3)' }}
-                    data-testid="import-preview-summary"
-                  >
+                  : inspection.preview).map((ch) => {
+                  let authorLabel = ''
+                  if (purpose === 'author-manuscript' && 'disposition' in ch) {
+                    if (ch.disposition === 'new') authorLabel = text('目标：权威正文章节 / 定稿', 'Target: authoritative manuscript / finalized', '取り込み先：正式な本文（定稿）')
+                    else if (ch.disposition === 'duplicate') authorLabel = text('相同定稿（跳过）', 'Identical finalized text (skip)', '同じ定稿（スキップ）')
+                    else authorLabel = text('冲突（阻止）', 'Conflict (blocked)', '競合（取り込み不可）')
+                  }
+                  let refLabel = ''
+                  if (purpose === 'reference' && 'targetStatus' in ch && ch.targetStatus) {
+                    if (ch.targetStatus === 'new') refLabel = text('新增', 'New', '新規')
+                    else if (ch.targetStatus === 'duplicate') refLabel = text('重复', 'Duplicate', '重複')
+                    else refLabel = text('冲突', 'Conflict', '競合')
+                  }
+                  return (
+                    <div key={ch.number} className="flex items-center justify-between text-xs">
+                      <span className="min-w-0 flex-1 truncate" style={{ color: 'var(--ink-2)' }}>
+                        {text(`第${ch.number}章 ${ch.title}`, `Chapter ${ch.number} ${ch.title}`, `第${ch.number}章 ${ch.title}`)}
+                      </span>
+                      <span className="flex items-center gap-2" style={{ color: 'var(--ink-3)' }}>
+                        <span>{draftUnits.amount(ch.wordCount)}</span>
+                        {authorLabel && <span data-testid={`author-preview-target-${ch.number}`}>{authorLabel}</span>}
+                        {refLabel && (
+                          <span style={{ color: 'var(--ink-2)' }} data-testid={`import-preview-status-${ch.number}`}>
+                            {refLabel}
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                  )
+                })}
+                {purpose === 'reference' && inspection.previewRemaining > 0 && (
+                  <div className="text-xs text-center py-1" style={{ color: 'var(--ink-3)' }} data-testid="import-preview-summary">
                     {text(
                       `已显示 ${inspection.preview.length}/${inspection.chapterCount}；剩余 ${inspection.previewRemaining} 章`,
                       `Showing ${inspection.preview.length} of ${inspection.chapterCount}; ${inspection.previewRemaining} remaining`,
@@ -880,17 +903,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
 
           {purpose === 'author-manuscript' && splitDone && inspection && (
             <div className="rounded-lg px-3 py-2 text-xs" style={{ backgroundColor: 'var(--sunken)' }} data-testid="author-import-confirmation-summary">
-              {authorPreviewLoading
-                ? text('正在核对章节连续性与项目权威状态…', 'Checking chapter continuity and project authority…', '章の連続性とプロジェクトの定稿の状態を確認しています。')
-                : authorPreview?.classification === 'ready'
-                  ? text(
-                    `确认后将新增 ${authorPreview.newChapterNumbers.length} 章权威定稿；下一章为第 ${authorPreview.nextChapterNumber} 章。确认前不会写入项目。`,
-                    `Confirmation will add ${authorPreview.newChapterNumbers.length} authoritative finalized ${pluralEn(authorPreview.newChapterNumbers.length, 'chapter')}; the next chapter will be ${authorPreview.nextChapterNumber}. The project is not changed before confirmation.`,
-                    `確定すると${authorPreview.newChapterNumbers.length}章分の正式な定稿を追加し、次は第${authorPreview.nextChapterNumber}章になります。確定するまでプロジェクトには書き込みません。`,
-                  )
-                  : authorPreview?.classification === 'exact-duplicate'
-                    ? text('全部章节已存在且内容相同；确认后也不会重复发布。', 'All chapters already exist with identical content. Confirmation will not republish them.', 'すべての章が同じ内容で登録済みです。確定しても再公開されません。')
-                    : text('当前清单不能导入，请按上方提示修正。', 'This manifest cannot be imported. Follow the guidance above to correct it.', 'この一覧のままでは取り込めません。上の案内に従って修正してください。')}
+              {authorConfirmationSummary}
             </div>
           )}
 
@@ -923,53 +936,12 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
             </>
           )}
 
-          {authorNewChapters !== null && (
-            <div data-testid="author-import-workload" className="rounded-lg px-3 py-2.5 space-y-1.5" style={ESTIMATE_BOX_STYLE}>
-              <div className="flex items-center gap-1.5">
-                <Zap size={13} style={{ color: 'var(--accent)' }} />
-                <span className="text-xs font-medium" style={{ color: 'var(--ink)' }}>
-                  {text('AI 工作量', 'AI workload', 'AIの処理量')}
-                </span>
-              </div>
-              <div className="text-xs space-y-0.5" style={{ color: 'var(--ink-3)' }}>
-                <p>{text(
-                  `新增 ${authorNewChapters} 章通常需 ${authorNewChapters * 2} 次 AI 请求（每章剧情要点、角色状态各一次），重试另计。`,
-                  `Adding ${authorNewChapters} new ${pluralEn(authorNewChapters, 'chapter')} usually takes ${authorNewChapters * 2} AI requests (plot notes and character state for each). Retries add more.`,
-                  `${authorNewChapters}章の追加には通常${authorNewChapters * 2}回のAIリクエストが必要です（各章のプロットの要点と人物の状態に各1回）。再試行は別途加算されます。`,
-                )}</p>
-                {authorInference && <p>{text(
-                  '已开反推，还会补设定、架构、角色、文风和缺失的蓝图。',
-                  'Inference is on, so settings, architecture, characters, style, and missing blueprints are filled too.',
-                  '推定が有効なため、作品設定、物語の構成、登場人物、文体、不足しているブループリントも補います。',
-                )}</p>}
-              </div>
-            </div>
-          )}
-          {costEstimate && (
-            <div className="rounded-lg px-3 py-2.5 space-y-1.5" style={ESTIMATE_BOX_STYLE}>
-              <div className="flex items-center gap-1.5">
-                <Zap size={13} style={{ color: 'var(--accent)' }} />
-                <span className="text-xs font-medium" style={{ color: 'var(--ink)' }}>
-                  {text('预估 AI 消耗', 'Estimated AI usage', 'AIの推定使用量')}
-                </span>
-              </div>
-              <div className="text-xs space-y-0.5" style={{ color: 'var(--ink-3)' }}>
-                {[
-                  text(`· 全局推演：~${kTokens(costEstimate.globalTokens)}`, `Global analysis: ~${kTokens(costEstimate.globalTokens)}`, `· 全体の推定：約${kTokens(costEstimate.globalTokens)}`),
-                  text(`· 蓝图推演：~${kTokens(costEstimate.blueprintTokens)}`, `Chapter blueprints: ~${kTokens(costEstimate.blueprintTokens)}`, `· ブループリントの推定：約${kTokens(costEstimate.blueprintTokens)}`),
-                  text(`· 总计：~${kTokens(costEstimate.estimatedTokens)}`, `Total: ~${kTokens(costEstimate.estimatedTokens)}`, `· 合計：約${kTokens(costEstimate.estimatedTokens)}`),
-                ].map((line, i) => <div key={i}>{line}</div>)}
-              </div>
-              <div className="flex items-center gap-1 text-xs" style={{ color: 'var(--ink-2)' }}>
-                <Clock size={11} />
-                {text(
-                  `预计耗时 ~${costEstimate.estimatedMinutes} 分钟（因模型速度而异）`,
-                  `About ${costEstimate.estimatedMinutes} ${pluralEn(costEstimate.estimatedMinutes, 'minute')}, depending on model speed`,
-                  `所要時間の目安：約${costEstimate.estimatedMinutes}分（モデルの速度によります）`,
-                )}
-              </div>
-            </div>
-          )}
+          <ImportCostSummary
+            authorNewChapters={authorNewChapters}
+            authorInference={authorInference}
+            authorInferenceLabels={authorInferenceLabels}
+            costEstimate={costEstimate}
+          />
         </div>
 
         <DialogFooter style={{ justifyContent: 'space-between' }}>
@@ -981,6 +953,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
             disabled={
               importing
               || !inspection
+              || !referenceModulesValid
               || authorPreviewLoading
               || (purpose === 'author-manuscript' && (!authorPreview || authorPreview.classification === 'conflict'))
               || (purpose === 'reference' && (
@@ -991,13 +964,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
             }
           >
             <FileUp size={14} />
-            {importing
-              ? (purpose === 'author-manuscript' ? text('导入中...', 'Importing...', '取り込み中…') : text('拆解中...', 'Analyzing...', '分析中…'))
-              : purpose === 'author-manuscript'
-                ? text(`确认导入（${inspection?.chapterCount ?? 0} 章）`, `Confirm import (${inspection?.chapterCount ?? 0} ${pluralEn(inspection?.chapterCount ?? 0, 'chapter')})`, `取り込みを確定（${inspection?.chapterCount ?? 0}章）`)
-              : targetMode === 'current'
-                ? text(`导入当前项目（${inspection?.chapterCount ?? 0} 章）`, `Import into current project (${inspection?.chapterCount ?? 0} ${pluralEn(inspection?.chapterCount ?? 0, 'chapter')})`, `現在のプロジェクトに取り込む（${inspection?.chapterCount ?? 0}章）`)
-                : text(`开始拆解仿写（${inspection?.chapterCount ?? 0} 章）`, `Start analysis (${inspection?.chapterCount ?? 0} ${pluralEn(inspection?.chapterCount ?? 0, 'chapter')})`, `分析と模倣を開始（${inspection?.chapterCount ?? 0}章）`)}
+            {primaryActionLabel}
           </Button>
         </DialogFooter>
       </DialogContent>

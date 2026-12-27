@@ -28,30 +28,55 @@ export type ImportRunStage =
 
 export type ImportRunStatus = 'ready' | 'running' | 'failed' | 'cancelled' | 'completed'
 
-const IMPORT_STAGE_PLANS = {
-  reference: ['knowledge', 'global', 'style', 'blueprints', 'refresh', 'completed'],
-  referenceBlueprintsFirst: ['knowledge', 'style', 'blueprints', 'global', 'refresh', 'completed'],
-  author: ['author-commit', 'author-publish', 'author-postprocess', 'refresh', 'completed'],
-  authorWithInference: [
-    'author-commit', 'author-publish', 'author-postprocess', 'global', 'style', 'blueprints', 'refresh', 'completed',
-  ],
-  authorWithInferenceBlueprintsFirst: [
-    'author-commit', 'author-publish', 'author-postprocess', 'style', 'blueprints', 'global', 'refresh', 'completed',
-  ],
-} as const satisfies Record<string, readonly ImportRunStage[]>
+export interface ImportRunModuleOptions {
+  styleOnly?: boolean
+  referenceIsolated?: boolean
+  skipKnowledge?: boolean
+  skipStyle?: boolean
+  skipGlobal?: boolean
+  skipBlueprints?: boolean
+}
+
+export function hasActiveReferenceModule(options: ImportRunModuleOptions): boolean {
+  if (options.styleOnly) return true
+  return !(options.skipKnowledge && options.skipStyle && options.skipGlobal && options.skipBlueprints)
+}
 
 export function importStagesFor(run: {
   purpose: ImportPurpose
   authorInference?: boolean
   blueprintsBeforeGlobal?: boolean
-}): readonly ImportRunStage[] {
+} & ImportRunModuleOptions): readonly ImportRunStage[] {
   if (run.purpose === 'reference') {
-    return run.blueprintsBeforeGlobal ? IMPORT_STAGE_PLANS.referenceBlueprintsFirst : IMPORT_STAGE_PLANS.reference
+    if (run.styleOnly) return ['style', 'refresh', 'completed']
+    const stages: ImportRunStage[] = []
+    if (!run.skipKnowledge) stages.push('knowledge')
+    if (run.blueprintsBeforeGlobal) {
+      if (!run.skipStyle) stages.push('style')
+      if (!run.skipBlueprints) stages.push('blueprints')
+      if (!run.skipGlobal) stages.push('global')
+    } else {
+      if (!run.skipGlobal) stages.push('global')
+      if (!run.skipStyle) stages.push('style')
+      if (!run.skipBlueprints) stages.push('blueprints')
+    }
+    stages.push('refresh', 'completed')
+    return stages
   }
-  if (!run.authorInference) return IMPORT_STAGE_PLANS.author
-  return run.blueprintsBeforeGlobal
-    ? IMPORT_STAGE_PLANS.authorWithInferenceBlueprintsFirst
-    : IMPORT_STAGE_PLANS.authorWithInference
+  const stages: ImportRunStage[] = ['author-commit', 'author-publish', 'author-postprocess']
+  if (run.authorInference) {
+    if (run.blueprintsBeforeGlobal) {
+      if (!run.skipStyle) stages.push('style')
+      if (!run.skipBlueprints) stages.push('blueprints')
+      if (!run.skipGlobal) stages.push('global')
+    } else {
+      if (!run.skipGlobal) stages.push('global')
+      if (!run.skipStyle) stages.push('style')
+      if (!run.skipBlueprints) stages.push('blueprints')
+    }
+  }
+  stages.push('refresh', 'completed')
+  return stages
 }
 
 export type ImportRunDirectCheckpointStage =
@@ -232,7 +257,7 @@ export interface ImportRunChapterSnapshot {
   content: string
 }
 
-export interface ImportRunPrepareRequest {
+export interface ImportRunPrepareRequest extends ImportRunModuleOptions {
   runId: string
   purpose: ImportPurpose
   sourceFingerprint: string
@@ -246,7 +271,7 @@ export interface ImportRunPrepareRequest {
   chapters: ImportRunChapterInput[]
 }
 
-export interface ImportRunBeginParsingRequest {
+export interface ImportRunBeginParsingRequest extends ImportRunModuleOptions {
   runId: string
   purpose: ImportPurpose
   sourceFingerprint: string
@@ -283,12 +308,12 @@ export interface ImportRunPreparationInspection extends ImportInspectionSummary 
   preview: Array<ImportChapterPreview & { targetStatus: ImportChapterTargetStatus }>
 }
 
-export type ImportRunPrepareFromInspectionRequest = {
+export type ImportRunPrepareFromInspectionRequest = ({
   inspectionId: string
   runId: string
   purpose: 'reference'
   locale: ImportRunLocale
-} | {
+} & ImportRunModuleOptions) | ({
   inspectionId: string
   runId: string
   purpose: 'author-manuscript'
@@ -296,16 +321,16 @@ export type ImportRunPrepareFromInspectionRequest = {
   authorityFingerprint: string
   manifestFingerprint: string
   authorInference: boolean
-}
+} & Pick<ImportRunModuleOptions, 'skipStyle' | 'skipGlobal' | 'skipBlueprints'>)
 
-export interface ImportNovelFileSelectionRequest {
+export interface ImportNovelFileSelectionRequest extends ImportRunModuleOptions {
   runId: string
   purpose: ImportPurpose
   locale: ImportRunLocale
   expectedProjectPath: string
 }
 
-export interface ImportRunSnapshot {
+export interface ImportRunSnapshot extends ImportRunModuleOptions {
   id: string
   purpose: ImportPurpose
   rootRunId: string

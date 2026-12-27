@@ -17,12 +17,15 @@ import type { ImportedChapter } from './import-novel.command'
 import type { WorkflowContext } from '../../../stores/workflow-store'
 import type { WritingLanguage } from '../../../shared/writing-language'
 import { authorError, catalogNote, titledFallback } from '../../../i18n/app-errors'
+import { selectStyleSampleChapters } from '../../../shared/style-sample-selection'
 
 export interface AnalyzeWritingStyleOptions {
   sampleText?: string
   sampleTexts?: string[]
   chapters?: ImportedChapter[]
   fillEmpty?: boolean
+  isolated?: boolean
+  previewOnly?: boolean
 }
 
 export class AnalyzeWritingStyleCommand extends BaseWorkflowCommand<string> {
@@ -132,10 +135,14 @@ export class AnalyzeWritingStyleCommand extends BaseWorkflowCommand<string> {
       }
 
       this.assertNotCancelled(context)
+      if (this.options.previewOnly === true) {
+        return cleanResult
+      }
       const mainOwned = this.requireGenerationExecution().mainOwned
-      const fillEmpty = this.options.fillEmpty === true && this.persistWritingStyle !== undefined
+      const isolated = this.options.isolated === true && this.persistWritingStyle !== undefined
+      const fillEmpty = !isolated && this.options.fillEmpty === true && this.persistWritingStyle !== undefined
       let savedStyle = cleanResult
-      if (fillEmpty || (!mainOwned && this.persistWritingStyle)) {
+      if (isolated || fillEmpty || (!mainOwned && this.persistWritingStyle)) {
         const handle = mainOwned ? context.mainGenerationRunHandle : undefined
         if (mainOwned && !handle) throw new Error('GENERATION_COMMIT_HANDLE_REQUIRED')
         const persisted = handle ? await this.persistWritingStyle!(cleanResult, handle) : await this.persistWritingStyle!(cleanResult)
@@ -163,6 +170,13 @@ export class AnalyzeWritingStyleCommand extends BaseWorkflowCommand<string> {
         throw authorError(context.interfaceLocale, { note: catalogNote('error.styleAnalysisNotApplied') })
       }
       this.assertNotCancelled(context)
+      if (isolated) {
+        callbacks.log(text(
+          '参考书文风已隔离保存，未修改本书设定',
+          'Reference writing style saved in the isolated archive without changing this book’s setup',
+        ))
+        return cleanResult
+      }
       const { publishSavedNovelConfig, updateNovelConfig } = useProjectStore.getState()
       if (fillEmpty) publishSavedNovelConfig({ writingStyle: savedStyle }, projectSession, 'unsaved-edits')
       else if (!mainOwned) updateNovelConfig({ writingStyle: savedStyle }, projectSession)
@@ -211,10 +225,6 @@ export class AnalyzeWritingStyleCommand extends BaseWorkflowCommand<string> {
   }
 
   private pickRepresentativeChapters(chapters: ImportedChapter[]): ImportedChapter[] {
-    if (chapters.length <= 5) return chapters
-    const picked = new Map<number, ImportedChapter>()
-    for (const chapter of chapters.slice(0, 3)) picked.set(chapter.number, chapter)
-    for (const chapter of chapters.slice(-2)) picked.set(chapter.number, chapter)
-    return Array.from(picked.values()).sort((a, b) => a.number - b.number)
+    return selectStyleSampleChapters(chapters, 5)
   }
 }

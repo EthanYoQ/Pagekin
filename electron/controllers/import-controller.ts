@@ -47,6 +47,8 @@ import {
   EPUB_MAX_EXTRACTED_BYTES,
   extractEpubChapters,
 } from '../services/epub-extraction-service'
+import { extractDocxText } from '../services/docx-extraction-service'
+import { selectStyleSampleChapters } from '../../src/shared/style-sample-selection'
 
 const RE_CN_CHAPTER = /^第[一二三四五六七八九十百千零\d]+章[\s：:·—-]*(.*)/
 
@@ -106,6 +108,8 @@ const FIXED_SELECTION_COPY: Record<string, SelectionCopy['key']> = {
   EPUB_DRM_UNSUPPORTED: 'error.epubDrmUnsupported',
   EPUB_EXPANSION_LIMIT: 'error.epubExpansionLimit',
   EPUB_INVALID_ARCHIVE: 'error.epubInvalidArchive',
+  DOCX_EXPANSION_LIMIT: 'error.docxExpansionLimit',
+  DOCX_INVALID_ARCHIVE: 'error.docxInvalidArchive',
 }
 
 function selectionCopy(error: unknown, limits: ImportResourceLimits): SelectionCopy | undefined {
@@ -383,6 +387,12 @@ export function registerImportController(
                   size: source.selectedSize,
                 })),
                 locale: structuredRequest.locale,
+                styleOnly: structuredRequest.styleOnly === true,
+                referenceIsolated: structuredRequest.referenceIsolated === true,
+                skipKnowledge: structuredRequest.skipKnowledge === true,
+                skipStyle: structuredRequest.skipStyle === true,
+                skipGlobal: structuredRequest.skipGlobal === true,
+                skipBlueprints: structuredRequest.skipBlueprints === true,
               })
               if (parsingRun.totalContentSize > limits.maxTotalBytes - selectedBytes) {
                 throw new Error('IMPORT_SOURCE_BYTES_EXCEEDED')
@@ -597,6 +607,93 @@ export function registerImportController(
     } catch (error) {
       inspectionStore.revokeForWebContents(event.sender.id)
       return { success: false, failure: importSelectionFailure(error, limits), locale: responseLocale }
+    }
+  })
+
+  handle('dialog:select-style-sample-file', async (
+    event,
+    expectedProjectPath: string,
+    projectSession?: ProjectSessionContext,
+  ) => {
+    event.sender.once('destroyed', () => {
+      grantService.revokeWebContents(event.sender.id)
+    })
+    let grantId = ''
+    try {
+      const active = projectAccess.assertCurrentProjectContext(projectSession, getCurrentProjectPath())
+      assertRequiredExpectedProjectPath(active.rootPath, expectedProjectPath)
+      const frozenSession = Object.freeze({ ...projectSession }) as ProjectSessionContext
+      const assertActive = () => {
+        const current = projectAccess.assertCurrentProjectContext(frozenSession, getCurrentProjectPath())
+        assertRequiredExpectedProjectPath(current.rootPath, active.rootPath)
+      }
+      const result = await showOpenDialogInLastDirectory('import-source', {
+        title: text('选择样章文件', 'Choose sample text file', 'サンプルファイルを選択'),
+        filters: [
+          { name: text('样章文件', 'Sample files', 'サンプルファイル'), extensions: ['txt', 'md', 'docx'] },
+          { name: text('所有文件', 'All files', 'すべてのファイル'), extensions: ['*'] },
+        ],
+        properties: ['openFile'],
+      })
+      assertActive()
+      if (result.canceled || result.filePaths.length === 0) return null
+      const filePath = result.filePaths[0]!
+      const displayName = path.basename(filePath)
+      const extension = path.extname(displayName).toLowerCase()
+      const grant = grantService.issueFile({
+        webContentsId: event.sender.id,
+        filePath,
+        operations: ['read'],
+        ttlMs: IMPORT_GRANT_TTL_MS,
+        maxUses: 1,
+      })
+      grantId = grant.grantId
+      const capability = grantService.resolve({
+        grantId,
+        webContentsId: event.sender.id,
+        operation: 'read',
+      })
+      let rawText = ''
+      if (extension === '.docx') {
+        const archive = await fileSystem.readBytes(capability, MAX_TEXT_BYTES)
+        assertActive()
+        rawText = await extractDocxText(archive)
+      } else {
+        rawText = await fileSystem.readText(capability, MAX_TEXT_BYTES)
+        assertActive()
+      }
+      const trimmed = rawText.trim()
+      if (!trimmed) {
+        return {
+          success: false,
+          failure: { code: 'IMPORT_SOURCE_SELECTION_FAILED', note: wireNote('error.importSelectionEmpty') },
+        }
+      }
+      const MAX_STYLE_SAMPLE_CHARS = 12_000
+      if (hasChapterHeadings(trimmed)) {
+        const chapters = splitSingleFileContent(trimmed, limits.maxChapters)
+        const sampled = selectStyleSampleChapters(chapters, 5)
+        const sampleText = sampled
+          .map(chapter => `${chapter.title}\n${chapter.content.trim().slice(0, 2000)}`)
+          .join('\n\n---\n\n')
+          .slice(0, MAX_STYLE_SAMPLE_CHARS)
+        return {
+          success: true,
+          displayName,
+          sampleText,
+          chapterCount: chapters.length,
+          sampledChapterCount: sampled.length,
+        }
+      }
+      return {
+        success: true,
+        displayName,
+        sampleText: trimmed.slice(0, MAX_STYLE_SAMPLE_CHARS),
+      }
+    } catch (error) {
+      return { success: false, failure: importSelectionFailure(error, limits) }
+    } finally {
+      if (grantId) grantService.revoke(grantId)
     }
   })
 }

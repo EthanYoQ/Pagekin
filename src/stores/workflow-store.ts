@@ -92,6 +92,7 @@ export interface WorkflowRun {
   characterProposalBatch?: CharacterProposalBatch
   characterProposalChoices?: CharacterProposalChoices
   id: string
+  importRunId?: string
   projectPath: string
   projectSession: ProjectSessionContext | null
   generationModelId?: string
@@ -186,6 +187,7 @@ export interface WorkflowCompleteAction {
 export interface WorkflowDefinitionBase {
   onStarted?: () => void
   runId?: string
+  importRunId?: string
   type: WorkflowType
   title: string
   projectPath: string
@@ -418,6 +420,7 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
     if (!projectSession) {
       const rejectedRun: WorkflowRun = {
         id: runId,
+        ...(definition.importRunId ? { importRunId: definition.importRunId } : {}),
         projectPath: definition.projectPath,
         projectSession: isProjectSessionContext(suppliedProjectSession)
           ? Object.freeze({ ...suppliedProjectSession })
@@ -459,6 +462,7 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
       const failure = workflowResourceConflict(resourceConflict.title)
       const rejectedRun: WorkflowRun = {
         id: runId,
+        ...(definition.importRunId ? { importRunId: definition.importRunId } : {}),
         projectPath: definition.projectPath,
         projectSession,
         writingLanguage,
@@ -489,6 +493,7 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
     }
     const run: WorkflowRun = {
       id: runId,
+      ...(definition.importRunId ? { importRunId: definition.importRunId } : {}),
       projectPath: definition.projectPath,
       projectSession,
       writingLanguage,

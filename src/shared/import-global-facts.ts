@@ -35,6 +35,12 @@ interface ImportGlobalFactsReceiptBase {
   mode?: 'fill-empty'
   suggestions?: import('./import-fill-empty').ImportFillSuggestion[]
 }
+export interface ReferenceIsolatedGlobalFactsReceipt {
+  mode: 'reference-isolated'
+  core: ImportGlobalFactsCore
+  characterEntries: CharacterRosterEntry[]
+}
+
 export type ImportGlobalFactsReceipt = ImportGlobalFactsReceiptBase & (
   | { roster: CharacterRosterCommitReceipt; characterProposal?: never; proposalSource?: never }
   | { roster?: never; characterProposal: import('./character-proposal').CharacterProposalStageEvidence; proposalSource: Omit<ImportGlobalFactsRequest, 'generationRunHandle'> }

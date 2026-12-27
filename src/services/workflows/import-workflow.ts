@@ -1,8 +1,10 @@
 import type { ProjectSessionContext } from '../../shared/ipc-channels'
 import {
   assertImportRunEffectReceiptMetadata,
+  IMPORT_RUN_BLUEPRINT_BATCH_SIZE,
   importStagesFor,
   type ImportRunChapterSnapshot,
+  type ImportRunModuleOptions,
   type ImportRunSnapshot,
   type ImportRunStage,
   type ImportRunExecutionLease,
@@ -203,6 +205,9 @@ function productionDependencies(
       if (durableReceipt.state !== 'committed') {
         throw importRecordError(context.interfaceLocale, 'error.importRecordNotCommitted')
       }
+      if ((durableReceipt.effectReceipt as { mode?: string } | undefined)?.mode === 'reference-isolated') {
+        return
+      }
       if (durableReceipt.kind === 'chapter-blueprint-range') {
         const committed = durableReceipt.effectReceipt as BlueprintRangeCommitReceipt | undefined
         if (!committed?.characterSyncOperation?.operationId) {
@@ -258,6 +263,8 @@ function productionDependencies(
     inferGlobal: async (chapters, stats, run, commit) => {
       context.data.importGenerationSlot = { runId: run.id, stage: 'global', batchId: 'done' }
       context.data.importRunPurpose = run.purpose
+      context.data.importSkipKnowledge = run.skipKnowledge === true
+      context.data.importReferenceIsolated = run.referenceIsolated === true
       context.data.chapters = chapters.map(importedChapter)
       context.data.importRunTotalChapters = stats.totalChapters
       context.data.importRunTotalWords = stats.totalWords
@@ -269,10 +276,11 @@ function productionDependencies(
     analyzeStyle: async (chapters, run, commit) => {
       context.data.importGenerationSlot = { runId: run.id, stage: 'style', batchId: 'done' }
       context.data.importRunPurpose = run.purpose
+      context.data.importReferenceIsolated = run.referenceIsolated === true
       await rememberRepeatedTitles(run.id)
       const { AnalyzeWritingStyleCommand } = await import('./commands/analyze-style.command')
       const style = await new AnalyzeWritingStyleCommand(
-        { chapters: chapters.map(importedChapter), fillEmpty: true },
+        { chapters: chapters.map(importedChapter), fillEmpty: true, isolated: run.referenceIsolated === true },
         undefined,
         async (writingStyle, generationRunHandle) => {
           const saved = await commit({ writingStyle, ...(generationRunHandle ? { generationRunHandle } : {}) }) as { writingStyle: string }
@@ -285,6 +293,7 @@ function productionDependencies(
     inferBlueprints: async (chapters, checkpoint, run, commit) => {
       context.data.importGenerationSlot = { runId: run.id, stage: 'blueprints', batchId: checkpoint }
       context.data.importRunPurpose = run.purpose
+      context.data.importReferenceIsolated = run.referenceIsolated === true
       context.data.importBlueprintsBeforeGlobal = run.blueprintsBeforeGlobal === true
       await rememberRepeatedTitles(run.id)
       context.data.chapters = chapters.map(importedChapter)
@@ -465,23 +474,22 @@ export function createImportWorkflow(params: ImportWorkflowParams): WorkflowDefi
       if (!result.success) throw authorError(context.interfaceLocale, resultFailure(result) ?? { note: note('无法保存导入取消请求', 'Could not persist the import cancellation request.', 'インポートのキャンセル要求を保存できませんでした。') })
     },
   }
+  const executableStages = importStagesFor(params.run).filter(
+    (stage): stage is Exclude<ImportRunStage, 'parsing' | 'prepared' | 'completed'> =>
+      stage !== 'parsing' && stage !== 'prepared' && stage !== 'completed',
+  )
   const inferenceStageSet = new Set<ImportRunStage>(['style', 'blueprints', 'global'])
-  const fillEmptyInferenceSteps = importStagesFor({
-    purpose: params.run.purpose,
-    authorInference: true,
-    blueprintsBeforeGlobal: params.run.blueprintsBeforeGlobal,
-  })
-    .filter((stage): stage is 'style' | 'blueprints' | 'global' => inferenceStageSet.has(stage))
-    .map(stage => importStep(params.run, params.executionOwner, stage))
+  const plannedSteps = executableStages.map(stage => importStep(params.run, params.executionOwner, stage))
   if (params.run.purpose === 'author-manuscript') {
     const authorChapterNumbers = normalizeAuthorChapterNumbers(
       params.run,
       params.authorChapterNumbers,
     )
     const inference = params.run.authorInference === true
-    const inferenceSteps = inference ? fillEmptyInferenceSteps : []
+      && executableStages.some(stage => inferenceStageSet.has(stage))
     return {
       runId: params.run.id,
+      importRunId: params.run.id,
       type: 'novel_import',
       title: textForLocale(
         params.run.locale,
@@ -499,13 +507,7 @@ export function createImportWorkflow(params: ImportWorkflowParams): WorkflowDefi
       readResourceKeys: inference ? [] : contextReadResourceKeys,
       ...(inference ? { skillStages: ['planning'] as const } : { withoutWritingSkills: true as const }),
       ...durableCancelHooks,
-      steps: [
-        importStep(params.run, params.executionOwner, 'author-commit'),
-        importStep(params.run, params.executionOwner, 'author-publish'),
-        importStep(params.run, params.executionOwner, 'author-postprocess'),
-        ...inferenceSteps,
-        importStep(params.run, params.executionOwner, 'refresh'),
-      ],
+      steps: plannedSteps,
       onComplete: {
         mode: 'silent',
         message: textForLocale(
@@ -516,39 +518,94 @@ export function createImportWorkflow(params: ImportWorkflowParams): WorkflowDefi
       },
     }
   }
-  return {
-    runId: params.run.id,
-    type: 'novel_import',
-    title: textForLocale(
+  const styleOnly = params.run.styleOnly === true
+  const referenceIsolated = params.run.referenceIsolated === true
+  let referenceTitle: string
+  if (styleOnly) {
+    referenceTitle = textForLocale(
+      params.run.locale,
+      `只学文风与写法（${count} 章）`,
+      `Learn writing style (${chapterCountEn})`,
+    )
+  } else if (referenceIsolated) {
+    referenceTitle = textForLocale(
+      params.run.locale,
+      `拆解参考书（${count} 章）`,
+      `Reference book analysis (${chapterCountEn})`,
+    )
+  } else {
+    referenceTitle = textForLocale(
       params.run.locale,
       `小说拆解与仿写（${count} 章）`,
       `Novel analysis and style study (${chapterCountEn})`,
-    ),
-    projectPath: params.projectPath,
-    projectSession: session,
-    uiLocale: params.run.locale,
-    resourceKeys: [
+    )
+  }
+  let referenceResourceKeys: string[]
+  if (styleOnly) {
+    referenceResourceKeys = [workflowResourceKey('novel-config')]
+  } else if (referenceIsolated) {
+    referenceResourceKeys = []
+  } else {
+    referenceResourceKeys = [
       workflowResourceKey('novel-config'),
       workflowResourceKey('architecture'),
       workflowResourceKey('character-roster'),
       workflowResourceKey('blueprints'),
-    ],
+    ]
+  }
+  let referenceCompleteMessage: string
+  if (styleOnly) {
+    referenceCompleteMessage = textForLocale(
+      params.run.locale,
+      '文风提取完成，可直接用于后续写作。',
+      'Writing style extraction is complete and ready for drafting.',
+    )
+  } else if (referenceIsolated) {
+    referenceCompleteMessage = textForLocale(
+      params.run.locale,
+      '参考书拆解完成，结果已隔离保存，可在本卡片中按需复制。',
+      'Reference analysis finished. Results stay isolated on this card until you copy them.',
+    )
+  } else {
+    referenceCompleteMessage = textForLocale(
+      params.run.locale,
+      '小说拆解与仿写准备完成，可以开始续写。',
+      'Novel analysis and style study is ready. You can start writing.',
+    )
+  }
+  return {
+    runId: params.run.id,
+    importRunId: params.run.id,
+    type: 'novel_import',
+    title: referenceTitle,
+    projectPath: params.projectPath,
+    projectSession: session,
+    uiLocale: params.run.locale,
+    resourceKeys: referenceResourceKeys,
+    ...(referenceIsolated ? { readResourceKeys: contextReadResourceKeys } : {}),
     skillStages: ['planning'],
     ...durableCancelHooks,
-    steps: [
-      importStep(params.run, params.executionOwner, 'knowledge'),
-      ...fillEmptyInferenceSteps,
-      importStep(params.run, params.executionOwner, 'refresh'),
-    ],
+    steps: plannedSteps,
     onComplete: {
       mode: 'silent',
-      message: textForLocale(
-        params.run.locale,
-        '小说拆解与仿写准备完成，可以开始续写。',
-        'Novel analysis and style study is ready. You can start writing.',
-      ),
+      message: referenceCompleteMessage,
     },
   }
+}
+
+export type ImportCostEstimateOptions = Pick<
+  ImportRunModuleOptions,
+  'styleOnly' | 'skipKnowledge' | 'skipStyle' | 'skipGlobal' | 'skipBlueprints'
+>
+
+export interface ModularImportCostEstimate {
+  styleTokens: number
+  globalTokens: number
+  blueprintTokens: number
+  estimatedTokens: number
+  estimatedCalls: number
+  blueprintCalls: number
+  estimatedMinutes: number
 }
 
 export function estimateImportCost(_totalWords: number, chapterCount: number): {
@@ -556,13 +613,62 @@ export function estimateImportCost(_totalWords: number, chapterCount: number): {
   blueprintTokens: number
   estimatedTokens: number
   estimatedMinutes: number
+}
+export function estimateImportCost(
+  _totalWords: number,
+  chapterCount: number,
+  options: ImportCostEstimateOptions,
+): ModularImportCostEstimate
+export function estimateImportCost(
+  _totalWords: number,
+  chapterCount: number,
+  options?: ImportCostEstimateOptions,
+): {
+  styleTokens?: number
+  globalTokens: number
+  blueprintTokens: number
+  estimatedTokens: number
+  estimatedCalls?: number
+  blueprintCalls?: number
+  estimatedMinutes: number
 } {
-  const globalTokens = 15_000
-  const blueprintTokens = 4_000 * chapterCount
+  if (!options) {
+    const globalTokens = 15_000
+    const blueprintTokens = 4_000 * chapterCount
+    return {
+      globalTokens,
+      blueprintTokens,
+      estimatedTokens: globalTokens + blueprintTokens,
+      estimatedMinutes: Math.ceil((1 + Math.ceil(chapterCount / 5)) * 12 / 60),
+    }
+  }
+  if (options.styleOnly) {
+    return {
+      styleTokens: 4_000,
+      globalTokens: 0,
+      blueprintTokens: 0,
+      estimatedTokens: 4_000,
+      estimatedCalls: 1,
+      blueprintCalls: 0,
+      estimatedMinutes: 1,
+    }
+  }
+  const includeStyle = !options.skipStyle
+  const includeGlobal = !options.skipGlobal
+  const includeBlueprints = !options.skipBlueprints
+  const styleTokens = includeStyle ? 4_000 : 0
+  const globalTokens = includeGlobal ? 15_000 : 0
+  const blueprintCalls = includeBlueprints ? Math.ceil(chapterCount / IMPORT_RUN_BLUEPRINT_BATCH_SIZE) : 0
+  const blueprintTokens = includeBlueprints ? 4_000 * chapterCount : 0
+  const estimatedCalls = (includeStyle ? 1 : 0) + (includeGlobal ? 1 : 0) + blueprintCalls
+  const knowledgeWeight = options.skipKnowledge ? 0 : Math.ceil(chapterCount / 50)
   return {
+    styleTokens,
     globalTokens,
     blueprintTokens,
-    estimatedTokens: globalTokens + blueprintTokens,
-    estimatedMinutes: Math.ceil((1 + Math.ceil(chapterCount / 5)) * 12 / 60),
+    estimatedTokens: styleTokens + globalTokens + blueprintTokens,
+    estimatedCalls,
+    blueprintCalls,
+    estimatedMinutes: Math.max(1, Math.ceil((estimatedCalls + knowledgeWeight) * 12 / 60)),
   }
 }

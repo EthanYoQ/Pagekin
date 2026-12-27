@@ -1098,6 +1098,10 @@ export interface DatabaseChannels {
     args: [request: ImportRunPrepareFromInspectionRequest, expectedProjectPath: string]
     return: ImportRunPrepareFromInspectionResult
   }
+  'db:import-run-configure-options': {
+    args: [runId: string, options: import('./import-run').ImportRunModuleOptions, expectedProjectPath: string]
+    return: { success: boolean; run?: ImportRunSnapshot; failure?: Failure }
+  }
   'db:import-run-author-preview': {
     args: [inspectionId: string, expectedProjectPath: string]
     return: AuthorManuscriptImportPreview
@@ -1115,6 +1119,10 @@ export interface DatabaseChannels {
   'db:import-run-effect-receipt-get': {
     args: [runId: string, stage: ImportRunStage, batchId: string, expectedProjectPath: string]
     return: ImportRunEffectReceipt | null
+  }
+  'db:import-run-list-effect-receipts': {
+    args: [runId: string, expectedProjectPath: string]
+    return: ImportRunEffectReceipt[]
   }
   'db:import-run-effect-receipt-prepare': {
     args: [request: ImportRunPrepareEffectReceiptRequest, execution: ImportRunExecutionLease, expectedProjectPath: string]
@@ -1432,6 +1440,17 @@ export interface ImportChannels {
       preparation?: ImportRunPreparationResult
       failure?: Failure
       locale?: ImportRunLocale
+    } | null
+  }
+  'dialog:select-style-sample-file': {
+    args: [expectedProjectPath: string, projectSession?: ProjectSessionContext]
+    return: {
+      success: boolean
+      displayName?: string
+      sampleText?: string
+      chapterCount?: number
+      sampledChapterCount?: number
+      failure?: Failure
     } | null
   }
 }

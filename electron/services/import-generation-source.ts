@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3'
 import { textHash } from '../repositories/generation-run-repository'
 import { countDraftUnits } from '../../src/shared/draft-units'
+import { selectStyleSampleChapters } from '../../src/shared/style-sample-selection'
 import { createImportRunChapterBatchCheckpointId, parseImportRunChapterBatchCheckpointId, type ImportPurpose } from '../../src/shared/import-run'
 import {
   buildManuscriptCastIndex,
@@ -101,14 +102,15 @@ function committedBlueprintSnapshotsForRunChain(
     const receipts = readReceipts.all(runId) as Array<{ effect_receipt_json: string | null }>
     for (const row of receipts) {
       if (!row.effect_receipt_json) continue
-      let parsed: { characterSyncInput?: unknown }
+      let parsed: { mode?: unknown; characterSyncInput?: unknown; blueprints?: unknown }
       try {
-        parsed = JSON.parse(row.effect_receipt_json) as { characterSyncInput?: unknown }
+        parsed = JSON.parse(row.effect_receipt_json) as { mode?: unknown; characterSyncInput?: unknown; blueprints?: unknown }
       } catch {
         continue
       }
-      if (!Array.isArray(parsed?.characterSyncInput)) continue
-      for (const item of parsed.characterSyncInput) {
+      const items = parsed?.mode === 'reference-isolated' ? parsed.blueprints : parsed?.characterSyncInput
+      if (!Array.isArray(items)) continue
+      for (const item of items) {
         if (!item || typeof item !== 'object') continue
         const candidate = item as Partial<BlueprintData>
         const chapterNumber = candidate.chapterNumber
@@ -208,9 +210,32 @@ export function captureImportGenerationContext(db: Database.Database, slot: Impo
   if (!run || !/^[a-f0-9]{64}$/.test(run.manifest_fingerprint)) throw new Error('GENERATION_IMPORT_MANIFEST_REQUIRED')
   const range = slot.stage === 'blueprints' ? parseImportRunChapterBatchCheckpointId(slot.batchId) : null
   const rows = db.prepare('SELECT chapter_number,title,content_snapshot,content_fingerprint FROM import_run_chapters WHERE run_id=? ORDER BY chapter_number').all(slot.runId) as ImportRunChapterRow[]
-  const selected = range ? rows.filter(row => row.chapter_number >= range.startChapter && row.chapter_number <= range.endChapter)
-    : slot.stage === 'global' ? rows.filter((_, index) => index === 0 || index === rows.length - 1)
-      : rows.filter((_, index) => rows.length <= 5 || index < 3 || index >= rows.length - 2)
+  let selected: ImportRunChapterRow[]
+  if (range) {
+    selected = rows.filter(row => row.chapter_number >= range.startChapter && row.chapter_number <= range.endChapter)
+  } else if (slot.stage === 'global') {
+    const skipKnowledge = relationExists(db, 'import_effect_ledger')
+      && Boolean(db.prepare("SELECT 1 FROM import_effect_ledger WHERE run_id=? AND stage='prepared' AND batch_id='skip-knowledge'").get(slot.runId))
+    if (run.purpose === 'reference' && skipKnowledge) {
+      const sampled = selectStyleSampleChapters(
+        rows.map(row => ({ number: row.chapter_number, title: row.title, content: row.content_snapshot, row })),
+        5,
+      ).map(entry => entry.row)
+      const byChapter = new Map<number, ImportRunChapterRow>()
+      if (rows[0]) byChapter.set(rows[0].chapter_number, rows[0])
+      for (const row of sampled) byChapter.set(row.chapter_number, row)
+      const latest = rows.at(-1)
+      if (latest) byChapter.set(latest.chapter_number, latest)
+      selected = [...byChapter.values()].sort((left, right) => left.chapter_number - right.chapter_number)
+    } else {
+      selected = rows.filter((_, index) => index === 0 || index === rows.length - 1)
+    }
+  } else {
+    selected = selectStyleSampleChapters(
+      rows.map(row => ({ number: row.chapter_number, title: row.title, content: row.content_snapshot, row })),
+      5,
+    ).map(entry => entry.row)
+  }
   if (!selected.length || selected.some(row => textHash(row.content_snapshot) !== row.content_fingerprint)) throw new Error('GENERATION_IMPORT_CONTENT_CHANGED')
   const chapters = selected.map(row => ({ number: row.chapter_number, title: row.title, content: row.content_snapshot,
     contentFingerprint: row.content_fingerprint, wordCount: countDraftUnits(row.content_snapshot) }))

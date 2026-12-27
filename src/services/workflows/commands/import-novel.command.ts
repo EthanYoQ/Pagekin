@@ -68,6 +68,7 @@ import {
 import type {
   ImportGlobalFactsReceipt,
   ImportGlobalFactsRequest,
+  ReferenceIsolatedGlobalFactsReceipt,
 } from '../../../shared/import-global-facts'
 import {
   buildStructuredSyntaxRepairTask,
@@ -75,6 +76,14 @@ import {
   preservesStructuredJsonEvidence,
 } from '../structured-syntax-repair'
 import { buildBlueprintInferenceTask } from '../blueprint-inference-task'
+import { selectStyleSampleChapters } from '../../../shared/style-sample-selection'
+
+interface ReferenceIsolatedBlueprintReceipt {
+  mode: 'reference-isolated'
+  startChapter: number
+  endChapter: number
+  blueprints: BlueprintRangeCommitRequest['blueprints']
+}
 
 export interface ImportedChapter {
   number: number
@@ -133,10 +142,10 @@ function deepJsonEqual(left: unknown, right: unknown): boolean {
 }
 
 function requireImportGlobalFactsReceipt(
-  candidate: ImportGlobalFactsReceipt | undefined,
+  candidate: ImportGlobalFactsReceipt | ReferenceIsolatedGlobalFactsReceipt | undefined,
   expected: ImportGlobalFactsRequest,
   locale: ErrorDisplayLocale,
-): ImportGlobalFactsReceipt {
+): ImportGlobalFactsReceipt | ReferenceIsolatedGlobalFactsReceipt {
   const domainRequest = { ...expected }
   delete domainRequest.generationRunHandle
   const normalizedCore = { ...domainRequest.core }
@@ -145,6 +154,12 @@ function requireImportGlobalFactsReceipt(
     normalizedCore[field] = normalizedCore[field].trim()
   }
   expected = { ...domainRequest, operationId: domainRequest.operationId.trim(), core: normalizedCore }
+  if (candidate && 'mode' in candidate && candidate.mode === 'reference-isolated') {
+    if (!isRecord(candidate.core) || !Array.isArray(candidate.characterEntries)) {
+      throw authorError(locale, { note: catalogNote('error.importGlobalReceiptInvalid') })
+    }
+    return candidate
+  }
   const committedNames = new Set(candidate?.roster?.snapshot?.entries
     ?.map(entry => typeof entry.name === 'string' ? entry.name.trim() : '')
     .filter(Boolean))
@@ -201,7 +216,7 @@ export function assertImportCompletionNotStopped(
 export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
   constructor(
     generationDependencies?: WorkflowGenerationRuntimeDependencies,
-    private readonly commitGlobalFacts?: (request: ImportGlobalFactsRequest) => Promise<ImportGlobalFactsReceipt>,
+    private readonly commitGlobalFacts?: (request: ImportGlobalFactsRequest) => Promise<ImportGlobalFactsReceipt | ReferenceIsolatedGlobalFactsReceipt>,
     private readonly excludeReferenceCorpus = false,
   ) {
     super(generationDependencies)
@@ -392,40 +407,60 @@ export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
     ]
 
     const sampledContent: Record<string, string> = {}
-    for (const topic of searchTopics) {
-      this.assertNotCancelled(context)
-      try {
-        const results = unwrapKnowledgeValue(await ipc.invokeWithProjectSession(
-          projectSession,
-          this.excludeReferenceCorpus ? 'kb:search-writing-context' : 'kb:search',
-          topic.query,
-          5,
-          context.projectPath,
-        ))
+    const skipKnowledgeSearch = importRunPurpose(context) === 'reference' && context.data.importSkipKnowledge === true
+    let totalKnowledgeHits = 0
+    if (!skipKnowledgeSearch) {
+      for (const topic of searchTopics) {
         this.assertNotCancelled(context)
-        if (results.length > 0) {
-          sampledContent[topic.key] = results
-            .map((r: { text: string; score: number; fileName: string }, i: number) =>
-              promptLanguageText(
-                writingLanguage,
-                `[${i + 1}] (${r.fileName}, 相关度 ${(r.score * 100).toFixed(0)}%)\n${r.text}`,
-                `[${i + 1}] (${r.fileName}, relevance ${(r.score * 100).toFixed(0)}%)\n${r.text}`,
-              )
-            ).join('\n\n')
-        } else {
-          sampledContent[topic.key] = promptLanguageText(writingLanguage, '（未检索到相关内容）', '(no relevant content found)')
+        try {
+          const results = unwrapKnowledgeValue(await ipc.invokeWithProjectSession(
+            projectSession,
+            this.excludeReferenceCorpus ? 'kb:search-writing-context' : 'kb:search',
+            topic.query,
+            5,
+            context.projectPath,
+          ))
+          this.assertNotCancelled(context)
+          totalKnowledgeHits += results.length
+          if (results.length > 0) {
+            sampledContent[topic.key] = results
+              .map((r: { text: string; score: number; fileName: string }, i: number) =>
+                promptLanguageText(
+                  writingLanguage,
+                  `[${i + 1}] (${r.fileName}, 相关度 ${(r.score * 100).toFixed(0)}%)\n${r.text}`,
+                  `[${i + 1}] (${r.fileName}, relevance ${(r.score * 100).toFixed(0)}%)\n${r.text}`,
+                )
+              ).join('\n\n')
+          } else {
+            sampledContent[topic.key] = promptLanguageText(writingLanguage, '（未检索到相关内容）', '(no relevant content found)')
+          }
+          callbacks.log(text(
+            `  已检索「${topic.label}」— ${results.length} 条结果`,
+            `  Retrieved ${results.length} ${results.length === 1 ? 'result' : 'results'} for "${topic.label}"`,
+          ))
+        } catch {
+          sampledContent[topic.key] = promptLanguageText(writingLanguage, '（向量检索不可用）', '(vector search unavailable)')
+          callbacks.log(text(
+            `  「${topic.label}」检索失败，将使用降级策略`,
+            `  Retrieval failed for "${topic.label}"; using the fallback strategy`,
+          ))
         }
-        callbacks.log(text(
-          `  已检索「${topic.label}」— ${results.length} 条结果`,
-          `  Retrieved ${results.length} ${results.length === 1 ? 'result' : 'results'} for "${topic.label}"`,
-        ))
-      } catch {
-        sampledContent[topic.key] = promptLanguageText(writingLanguage, '（向量检索不可用）', '(vector search unavailable)')
-        callbacks.log(text(
-          `  「${topic.label}」检索失败，将使用降级策略`,
-          `  Retrieval failed for "${topic.label}"; using the fallback strategy`,
-        ))
       }
+    }
+    const useQuantileFallback = importRunPurpose(context) === 'reference' && (skipKnowledgeSearch || totalKnowledgeHits === 0)
+    let quantilePassages = ''
+    if (useQuantileFallback) {
+      const quantileChapters = selectStyleSampleChapters(chapters, 5)
+      quantilePassages = quantileChapters
+        .map(chapter => `${promptLanguageText(writingLanguage, `【第${chapter.number}章】`, `[Chapter ${chapter.number}]`)}\n${chapter.content.trim().slice(0, 2000)}`)
+        .join('\n\n---\n\n')
+      for (const topic of searchTopics) {
+        sampledContent[topic.key] = quantilePassages
+      }
+      callbacks.log(text(
+        `已按分位采样 ${quantileChapters.length} 章用于宏观拆解（未依赖向量库）`,
+        `Using ${quantileChapters.length} quantile-sampled chapters for macro analysis (without vector indexing)`,
+      ))
     }
     callbacks.setProgress(20)
 
@@ -450,7 +485,7 @@ export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
       .withFirstChapter(firstChapter)
       .withLatestChapter(latestChapter)
       .withTotalChapters(totalChapters)
-      .withSampleContent(promptLanguageText(
+      .withSampleContent(quantilePassages || promptLanguageText(
         writingLanguage,
         `【第1章片段】\n${firstChapter}\n\n【最新章节片段】\n${latestChapter}`,
         `[Opening chapter sample]\n${firstChapter}\n\n[Latest chapter sample]\n${latestChapter}`,
@@ -588,7 +623,7 @@ export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
         },
         characterEntries: inferResult.characterCards,
       }
-    let rawCommitReceipt: ImportGlobalFactsReceipt | undefined
+    let rawCommitReceipt: ImportGlobalFactsReceipt | ReferenceIsolatedGlobalFactsReceipt | undefined
     if (this.commitGlobalFacts) {
       rawCommitReceipt = await this.commitGlobalFacts(commitRequest)
     } else {
@@ -628,7 +663,9 @@ export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
       protagonistProfile: commitReceipt.core.protagonistProfile,
     }
     const authoritativeNovelConfig = { ...baseConfig, ...savedFields }
-    useProjectStore.getState().publishSavedNovelConfig(savedFields, projectSession, 'unsaved-edits')
+    if (commitReceipt.mode !== 'reference-isolated') {
+      useProjectStore.getState().publishSavedNovelConfig(savedFields, projectSession, 'unsaved-edits')
+    }
     const unknown = promptLanguageText(writingLanguage, '未知', 'Unknown')
     const none = promptLanguageText(writingLanguage, '（无）', '(none)')
     context.data.novelConfigSummary = promptLanguageText(
@@ -644,6 +681,14 @@ export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
         + `Central advantage: ${authoritativeNovelConfig.goldenFinger || none}\n`
         + `Protagonist: ${authoritativeNovelConfig.protagonistProfile || none}`,
     )
+    if (commitReceipt.mode === 'reference-isolated') {
+      callbacks.log(text(
+        `参考书宏观结构与 ${commitReceipt.characterEntries.length} 位参考角色已隔离归档，未写入本书设定与角色名单。`,
+        `Reference macro structure and ${commitReceipt.characterEntries.length} reference characters were archived in isolation without modifying this book’s setup or cast.`,
+      ))
+      callbacks.setProgress(90)
+      return
+    }
     if (commitReceipt.mode === 'fill-empty') {
       const suggestionCount = commitReceipt.suggestions?.length ?? 0
       callbacks.log(text(
@@ -842,9 +887,9 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
         endChapter,
         blueprints: batch.items.map(blueprint => ({ ...blueprint, title: authorTitles.get(blueprint.chapterNumber) || blueprint.title })),
       }
-    let commitReceipt: BlueprintRangeCommitReceipt
+    let commitReceipt: BlueprintRangeCommitReceipt | ReferenceIsolatedBlueprintReceipt
     if (this.commitBlueprintRange) {
-      commitReceipt = await this.commitBlueprintRange(commitRequest)
+      commitReceipt = await this.commitBlueprintRange(commitRequest) as BlueprintRangeCommitReceipt | ReferenceIsolatedBlueprintReceipt
     } else {
       const commit = await ipc.invokeWithProjectSession(
         projectSession,
@@ -856,6 +901,18 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
         throw authorError(context.interfaceLocale, titledFallback(note('导入的蓝图没保存', 'The imported blueprints were not saved.', '取り込んだブループリントは保存されていません。'), specificWriteFailure(commit)))
       }
       commitReceipt = commit.receipt
+    }
+    if ('mode' in commitReceipt && commitReceipt.mode === 'reference-isolated') {
+      if (commitReceipt.blueprints.length !== orderedChapters.length) {
+        throw authorError(context.interfaceLocale, { note: catalogNote('error.importBlueprintReceiptIncomplete') })
+      }
+      context.data.blueprintCommitReceipt = commitReceipt
+      callbacks.log(text(
+        `参考细纲样本已隔离归档：共 ${commitReceipt.blueprints.length} 章，未写入本书蓝图`,
+        `Archived ${commitReceipt.blueprints.length} isolated reference outline ${commitReceipt.blueprints.length === 1 ? 'sample' : 'samples'} without writing to this book’s blueprints`,
+      ))
+      callbacks.setProgress(100)
+      return
     }
     if (commitReceipt.snapshot.length !== orderedChapters.length) {
       throw authorError(context.interfaceLocale, { note: catalogNote('error.importBlueprintReceiptIncomplete') })

@@ -1,5 +1,5 @@
 import { useId, useState } from 'react'
-import { ArrowRight, LoaderCircle, Sparkles } from 'lucide-react'
+import { ArrowRight, FileText, LoaderCircle, Sparkles } from 'lucide-react'
 import type { NovelConfig } from '../../../shared/ipc-channels'
 import { countDraftUnits, draftUnitName, draftUnitsText } from '../../../shared/draft-units'
 import {
@@ -33,6 +33,7 @@ import { pluralEn } from '../../../shared/plural-en'
 import SingleFieldPatchPopover from '../shared/SingleFieldPatchPopover'
 import { runPatchField } from '../shared/run-targeted-patch'
 import StorySecretsSection from './StorySecretsSection'
+import StyleSampleExtractDialog from './StyleSampleExtractDialog'
 import { useHasRetainedStorySecretDraft } from './use-story-secrets'
 
 type Form = ReturnType<typeof useNovelConfigForm>
@@ -152,6 +153,7 @@ function SheetRow({
   aiReason,
   onPatchGenerate,
   onPatchAccept,
+  onOpenStyleExtract,
 }: {
   projectKey: string
   field: SheetField
@@ -161,10 +163,12 @@ function SheetRow({
   aiReason: string | null
   onPatchGenerate: (fieldKey: GeneratableField, label: readonly [string, string], instruction: string, modelId: string | null, signal?: AbortSignal) => ReturnType<typeof runPatchField>
   onPatchAccept: (fieldKey: GeneratableField, patchedText: string) => void
+  onOpenStyleExtract?: () => void
 }) {
   const text = useLocaleStore(s => s.text)
   const controlId = useId()
   const descId = useId()
+  const extractReasonId = useId()
   const name = text(...field.name)
   const value = configText(config[field.id])
   const mark = sheetMark(config, aiSources, field.id)
@@ -182,6 +186,23 @@ function SheetRow({
         {field.aiField && <GenerateError field={field.aiField} label={name} form={form} />}
       </div>
       <div className="stage-setup-row-act">
+        {field.id === 'writingStyle' && onOpenStyleExtract && (
+          <>
+            <Button
+              variant="text"
+              size="sm"
+              className="stage-setup-ai"
+              disabled={aiReason !== null || form.generatingField !== null}
+              aria-describedby={aiReason ? extractReasonId : undefined}
+              data-testid="setup-extract-style-trigger"
+              onClick={onOpenStyleExtract}
+            >
+              <FileText size={13} aria-hidden="true" />
+              {text('从样章提取…', 'From sample…', 'サンプルから抽出…')}
+            </Button>
+            <DisabledReason id={extractReasonId} reason={aiReason} />
+          </>
+        )}
         {field.aiField && value.trim() !== '' && (
           <SingleFieldPatchPopover
             key={popoverKey}
@@ -227,6 +248,7 @@ function SetupSession({ projectKey }: { projectKey: string }) {
   const modelMissing = useModelMissing('planning')
   const filling = useWorkflowStore(s => s.activeRuns.some(run => run.type === 'config_generation' && sameProjectPathKey(run.projectPath, projectKey)))
   const [expandFields, setExpandFields] = useState<string[] | null>(null)
+  const [styleExtractOpen, setStyleExtractOpen] = useState(false)
   const [left, setLeft] = useState<ReadonlySet<SetupField>>(() => new Set())
   const baseId = useId()
   const hintId = useId()
@@ -437,6 +459,7 @@ function SetupSession({ projectKey }: { projectKey: string }) {
                 aiReason={aiReason}
                 onPatchGenerate={handlePatchGenerate}
                 onPatchAccept={handlePatchAccept}
+                onOpenStyleExtract={field.id === 'writingStyle' ? () => setStyleExtractOpen(true) : undefined}
               />
             ))}
           </section>
@@ -517,6 +540,14 @@ function SetupSession({ projectKey }: { projectKey: string }) {
           {expandFields?.map(field => <li key={field}>{field}</li>)}
         </ul>
       </InkDialog>
+
+      <StyleSampleExtractDialog
+        open={styleExtractOpen}
+        projectKey={projectKey}
+        currentValue={configText(config.writingStyle)}
+        onClose={() => setStyleExtractOpen(false)}
+        onApply={writingStyle => handlePatchAccept('writingStyle', writingStyle)}
+      />
     </div>
   )
 }

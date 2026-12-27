@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ChevronDown, ChevronUp } from 'lucide-react'
+import { ChevronDown, ChevronRight, ChevronUp } from 'lucide-react'
 import type { ImportFillField, ImportFillSuggestion } from '../../../shared/import-fill-empty'
 import { LatestRequestGate } from '../../../shared/latest-request-gate'
 import { displayedErrorMessage } from '../../../i18n/app-errors'
 import { activeInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
 import type { WorkflowRun } from '../../../stores/workflow-store'
-import { adoptImportSuggestions, loadPendingImportSuggestions } from '../../../services/workflows/import-suggestions'
+import {
+  adoptImportSuggestions,
+  loadImportRunOutcome,
+  type ImportRunSuggestionsOutcome,
+  type ReferenceIsolatedArchive,
+} from '../../../services/workflows/import-suggestions'
 import { projectSessionContextFromProject, sameProjectPathKey } from '../../../shared/project-session-context'
 import type { ProjectSessionContext } from '../../../shared/ipc-channels'
 import { POV_OPTIONS, STRUCTURE_OPTIONS } from '../setup/setup-fields'
@@ -34,6 +39,7 @@ const FIELD_NAMES: Record<ImportFillField, Pair> = {
 }
 
 const CHOICE_NAMES = new Map<string, Pair>([...POV_OPTIONS, ...STRUCTURE_OPTIONS])
+const EMPTY_OUTCOME: ImportRunSuggestionsOutcome = { kind: 'fill-empty', suggestions: [] }
 
 export function ImportSuggestions({ run }: { run: WorkflowRun }) {
   const text = useLocaleStore(s => s.text)
@@ -48,26 +54,36 @@ export function ImportSuggestions({ run }: { run: WorkflowRun }) {
     return current && sameProjectPathKey(run.projectPath, current.projectPath) && current.projectId === run.projectSession?.projectId
       ? current : null
   }, [projectId, projectPath, sessionLease, run.projectPath, run.projectSession?.projectId])
-  const [loaded, setLoaded] = useState<{ session: ProjectSessionContext | null; items: ImportFillSuggestion[]; failure?: { reason: unknown } }>(
-    { session: null, items: [] })
+  const [loaded, setLoaded] = useState<{
+    session: ProjectSessionContext | null
+    outcome: ImportRunSuggestionsOutcome
+    failure?: { reason: unknown }
+  }>({ session: null, outcome: EMPTY_OUTCOME })
   const [busy, setBusy] = useState(false)
   const suggestionReads = useRef(new LatestRequestGate())
   const activeSession = useRef(session)
   const current = loaded.session === session
-  const items = current ? loaded.items : []
+  const outcome = current ? loaded.outcome : EMPTY_OUTCOME
   const error = current && loaded.failure ? displayedErrorMessage(interfaceLocale, loaded.failure.reason) : ''
 
-  const reload = useCallback(async () => (
-    session ? loadPendingImportSuggestions(run.id, session, run.projectPath) : []
-  ), [run.id, run.projectPath, session])
+  const reload = useCallback(async (): Promise<ImportRunSuggestionsOutcome> => (
+    session ? loadImportRunOutcome(run.importRunId ?? run.id, session, run.projectPath) : EMPTY_OUTCOME
+  ), [run.id, run.importRunId, run.projectPath, session])
 
   useEffect(() => {
     activeSession.current = session
     const load = suggestionReads.current.begin()
-    void reload().then(next => { if (suggestionReads.current.isLatest(load)) setLoaded({ session, items: next }) })
-      .catch(failure => {
-        if (suggestionReads.current.isLatest(load)) setLoaded(previous => ({ session, items: previous.session === session ? previous.items : [], failure: { reason: failure } }))
-      })
+    void reload().then(next => {
+      if (suggestionReads.current.isLatest(load)) setLoaded({ session, outcome: next })
+    }).catch(failure => {
+      if (suggestionReads.current.isLatest(load)) {
+        setLoaded(previous => ({
+          session,
+          outcome: previous.session === session ? previous.outcome : EMPTY_OUTCOME,
+          failure: { reason: failure },
+        }))
+      }
+    })
   }, [locale, reload, session])
 
   const adopt = async (chosen: ImportFillSuggestion[]) => {
@@ -75,11 +91,13 @@ export function ImportSuggestions({ run }: { run: WorkflowRun }) {
     setBusy(true)
     setLoaded(previous => ({ ...previous, failure: undefined }))
     try {
-      await adoptImportSuggestions(chosen, session, run.projectPath, run.id)
+      await adoptImportSuggestions(chosen, session, run.projectPath, run.importRunId ?? run.id)
       if (activeSession.current !== session) return
       const load = suggestionReads.current.begin()
       const next = await reload()
-      if (suggestionReads.current.isLatest(load)) setLoaded(previous => previous.session === session ? { session, items: next } : previous)
+      if (suggestionReads.current.isLatest(load)) {
+        setLoaded(previous => previous.session === session ? { session, outcome: next } : previous)
+      }
     } catch (failure) {
       setLoaded(previous => previous.session === session ? { ...previous, failure: { reason: failure } } : previous)
     } finally {
@@ -87,11 +105,26 @@ export function ImportSuggestions({ run }: { run: WorkflowRun }) {
     }
   }
 
-  if (!session || (items.length === 0 && !error)) return null
+  if (!session) return null
   const show = (value: string | number) => {
     const choice = CHOICE_NAMES.get(String(value))
     return choice ? text(...choice) : String(value)
   }
+
+  if (outcome.kind === 'reference-isolated') {
+    return (
+      <ReferenceIsolatedSection
+        archive={outcome.archive}
+        busy={busy}
+        error={error}
+        show={show}
+        onCopy={item => void adopt([item])}
+      />
+    )
+  }
+
+  const items = outcome.suggestions
+  if (items.length === 0 && !error) return null
   return (
     <section className="run-suggestions" aria-label={text('反推建议', 'Inferred suggestions', '推定結果の提案')}>
       {items.length > 0 && (
@@ -100,8 +133,17 @@ export function ImportSuggestions({ run }: { run: WorkflowRun }) {
           <p className="run-note">{text('导入没有改动这些内容。需要的话逐条采用，采用后会替换现有内容。', 'The import left these unchanged. Adopt any you want; adopting replaces what is there now.', '取り込み時には元の内容を残しました。採用した項目だけを推定結果に置き換えます。')}</p>
           <ul className="run-suggestion-list">
             {items.map(item => (
-              <SuggestionCard key={item.field} name={text(...FIELD_NAMES[item.field])} current={show(item.current)} inferred={show(item.inferred)}
-                busy={busy} onAdopt={() => void adopt([item])} />
+              <SuggestionCard
+                key={item.field}
+                name={text(...FIELD_NAMES[item.field])}
+                current={show(item.current)}
+                inferred={show(item.inferred)}
+                inferredLabel={text('反推', 'Inferred', '推定結果')}
+                actionLabel={text('采用', 'Adopt', '採用')}
+                actionAria={text(`采用「${text(...FIELD_NAMES[item.field])}」的反推结果`, `Adopt the inferred ${text(...FIELD_NAMES[item.field])}`, `「${text(...FIELD_NAMES[item.field])}」の推定結果を採用`)}
+                busy={busy}
+                onAdopt={() => void adopt([item])}
+              />
             ))}
           </ul>
         </>
@@ -114,10 +156,100 @@ export function ImportSuggestions({ run }: { run: WorkflowRun }) {
   )
 }
 
-function SuggestionCard({ name, current, inferred, busy, onAdopt }: {
+function ReferenceIsolatedSection({ archive, busy, error, show, onCopy }: {
+  archive: ReferenceIsolatedArchive
+  busy: boolean
+  error: string
+  show: (value: string | number) => string
+  onCopy: (item: ImportFillSuggestion) => void
+}) {
+  const text = useLocaleStore(s => s.text)
+  const hasContent = archive.fields.length > 0 || archive.characters.length > 0 || archive.blueprints.length > 0
+  if (!hasContent && !error) return null
+  const emptyText = text('（未填）', '(empty)', '（未入力）')
+  return (
+    <section
+      className="run-suggestions"
+      data-testid="run-reference-isolated-archive"
+      aria-label={text('参考书拆解档案（已隔离，未写入本书设定）', 'Reference book archive (isolated, not written to this book)', '参考書の分析アーカイブ（隔離済み・作品設定には未反映）')}
+    >
+      <p className="run-confirm-summary">
+        {text('参考书拆解档案（已隔离，未写入本书设定）', 'Reference book archive (isolated, not written to this book)', '参考書の分析アーカイブ（隔離済み・作品設定には未反映）')}
+      </p>
+      <p className="run-note">
+        {text('下面内容仅保存在本次拆解档案中。需要借鉴哪一项，点「复制到本书设定」才会写入。', 'Everything below stays isolated in this archive. Nothing is written to your book until you click Copy to this book.', '以下の内容は今回の分析アーカイブにのみ保存されています。「この作品の設定にコピー」を押した項目だけを書き込みます。')}
+      </p>
+      {archive.fields.length > 0 && (
+        <ul className="run-suggestion-list">
+          {archive.fields.map(item => {
+            const label = text(...FIELD_NAMES[item.field])
+            const currentDisplay = String(item.current).trim() ? show(item.current) : emptyText
+            const inferredDisplay = show(item.inferred)
+            const matched = item.current === item.inferred
+            return (
+              <SuggestionCard
+                key={item.field}
+                name={label}
+                current={currentDisplay}
+                inferred={inferredDisplay}
+                inferredLabel={text('参考书', 'Reference', '参考書')}
+                actionLabel={matched
+                  ? text('已复制到本书', 'Copied to book', 'コピー済み')
+                  : text('复制到本书设定', 'Copy to this book', 'この作品の設定にコピー')}
+                actionAria={text(`把「${label}」复制到本书设定`, `Copy ${label} to this book`, `「${label}」をこの作品の設定にコピー`)}
+                busy={busy || matched}
+                onAdopt={() => onCopy(item)}
+              />
+            )
+          })}
+        </ul>
+      )}
+      {archive.characters.length > 0 && (
+        <details className="run-isolated-details" data-testid="run-isolated-characters">
+          <summary>
+            <ChevronRight size={14} aria-hidden />
+            <span>{text(`参考角色样本（${archive.characters.length} 位）`, `Reference characters (${archive.characters.length})`, `参考キャラクター（${archive.characters.length}人）`)}</span>
+          </summary>
+          <p className="run-note">{text('仅供查阅借鉴，未写入本书角色与蓝图', 'Read-only reference preview; not written to this book’s cast or blueprints', '閲覧・参考専用です。この作品の登場人物やブループリントには書き込みません')}</p>
+          <ul className="run-isolated-preview-list">
+            {archive.characters.map((character, index) => (
+              <li key={`${character.name}-${index}`}>
+                <strong>{character.name}</strong>
+                {character.personality ? <span>{character.personality}</span> : null}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {archive.blueprints.length > 0 && (
+        <details className="run-isolated-details" data-testid="run-isolated-blueprints">
+          <summary>
+            <ChevronRight size={14} aria-hidden />
+            <span>{text(`逐章细纲样本（${archive.blueprints.length} 章）`, `Chapter outline samples (${archive.blueprints.length})`, `章別プロット見本（${archive.blueprints.length}章）`)}</span>
+          </summary>
+          <p className="run-note">{text('仅供查阅借鉴，未写入本书角色与蓝图', 'Read-only reference preview; not written to this book’s cast or blueprints', '閲覧・参考専用です。この作品の登場人物やブループリントには書き込みません')}</p>
+          <ul className="run-isolated-preview-list">
+            {archive.blueprints.map(blueprint => (
+              <li key={blueprint.chapterNumber}>
+                <strong>{text(`第 ${blueprint.chapterNumber} 章 ${blueprint.title}`, `Chapter ${blueprint.chapterNumber} ${blueprint.title}`, `第${blueprint.chapterNumber}章 ${blueprint.title}`)}</strong>
+                {blueprint.keyEvents ? <span>{blueprint.keyEvents}</span> : null}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {error && <p className="run-note" data-tone="danger" role="alert">{error}</p>}
+    </section>
+  )
+}
+
+function SuggestionCard({ name, current, inferred, inferredLabel, actionLabel, actionAria, busy, onAdopt }: {
   name: string
   current: string
   inferred: string
+  inferredLabel: string
+  actionLabel: string
+  actionAria: string
   busy: boolean
   onAdopt: () => void
 }) {
@@ -141,15 +273,14 @@ function SuggestionCard({ name, current, inferred, busy, onAdopt }: {
     <li className="run-suggestion">
       <div className="run-suggestion-head">
         <span className="run-suggestion-name">{name}</span>
-        <Button variant="secondary" size="sm" disabled={busy} aria-label={text(`采用「${name}」的反推结果`, `Adopt the inferred ${name}`, `「${name}」の推定結果を採用`)}
-          onClick={onAdopt}>
-          {text('采用', 'Adopt', '採用')}
+        <Button variant="secondary" size="sm" disabled={busy} aria-label={actionAria} onClick={onAdopt}>
+          {actionLabel}
         </Button>
       </div>
       <dl ref={values} id={valuesId} className="run-suggestion-values" data-expanded={expanded || undefined}>
         <dt>{text('现在', 'Now', '現在')}</dt>
         <dd>{current}</dd>
-        <dt>{text('反推', 'Inferred', '推定結果')}</dt>
+        <dt>{inferredLabel}</dt>
         <dd>{inferred}</dd>
       </dl>
       {(expanded || truncated) && (

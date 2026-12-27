@@ -564,8 +564,8 @@ describe('current-project reference import', () => {
 
     await expect.element(page.getByText('1 file selected', { exact: true })).toBeVisible()
     await expect.element(page.getByText('1 chapter', { exact: true })).toBeVisible()
-    await expect.element(page.getByText('Chapter blueprints: ~4K', { exact: true })).toBeVisible()
-    await expect.element(page.getByText('Total: ~19K', { exact: true })).toBeVisible()
+    await expect.element(page.getByText('Style extraction: ~4K (1 call)', { exact: true })).toBeVisible()
+    await expect.element(page.getByText('Total: ~4K (1 model call)', { exact: true })).toBeVisible()
     expect(invoke.mock.calls.some(([channel]) => channel === 'import:inspect-source')).toBe(false)
   })
 
@@ -654,26 +654,38 @@ describe('current-project reference import', () => {
     expect(invoke.mock.calls.some(([channel]) => String(channel).startsWith('kb:'))).toBe(false)
   })
 
-  it('shows the continuity requests with inference on and off and freezes the selected inference option', async () => {
+  it('shows the continuity requests with modular inference toggles and freezes the selected inference options', async () => {
     await act(async () => page.getByTestId('import-purpose-author').click())
-    const option = page.getByRole('checkbox', { name: /同时反推设定、架构、角色和蓝图/ })
-    await expect.element(option).toBeChecked()
-    await expect.element(page.getByText('只补空白，不覆盖已有内容')).toBeInTheDocument()
+    const styleOption = page.getByRole('checkbox', { name: '文风' })
+    const globalOption = page.getByRole('checkbox', { name: '设定与角色' })
+    const blueprintOption = page.getByRole('checkbox', { name: '逐章蓝图' })
+    await expect.element(styleOption).toBeChecked()
+    await expect.element(globalOption).toBeChecked()
+    await expect.element(blueprintOption).toBeChecked()
+    await expect.element(page.getByText(/只补空白，不覆盖已有内容/)).toBeInTheDocument()
     await act(async () => page.getByTestId('import-source-choose').click())
     const workload = page.getByTestId('author-import-workload')
     await expect.element(workload).toHaveTextContent('新增 1 章通常需 2 次 AI 请求')
-    await expect.element(workload).toHaveTextContent('已开反推')
+    await expect.element(workload).toHaveTextContent('已勾选反推')
 
-    await act(async () => page.getByText('同时反推设定、架构、角色和蓝图').click())
-    await expect.element(option).not.toBeChecked()
+    await act(async () => page.getByText('文风', { exact: true }).click())
+    await act(async () => page.getByText('设定与角色', { exact: true }).click())
+    await act(async () => page.getByText('逐章蓝图', { exact: true }).click())
+    await expect.element(styleOption).not.toBeChecked()
     await expect.element(workload).toHaveTextContent('新增 1 章通常需 2 次 AI 请求')
-    await expect.element(workload).not.toHaveTextContent('已开反推')
+    await expect.element(workload).not.toHaveTextContent('已勾选反推')
     expect(document.body.textContent).not.toMatch(/预估 AI 消耗|预计耗时/)
 
-    await act(async () => page.getByText('同时反推设定、架构、角色和蓝图').click())
+    await act(async () => page.getByText('文风', { exact: true }).click())
     await act(async () => page.getByRole('button', { name: /确认导入（1 章）/ }).click())
     const prepareCall = invoke.mock.calls.find(([channel]) => channel === 'db:import-run-prepare-inspection')
-    expect(prepareCall?.[1]).toMatchObject({ purpose: 'author-manuscript', authorInference: true })
+    expect(prepareCall?.[1]).toMatchObject({
+      purpose: 'author-manuscript',
+      authorInference: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+    })
   })
 
   it('counts only new author chapters in the workload and hides it for an exact duplicate', async () => {
@@ -691,11 +703,31 @@ describe('current-project reference import', () => {
 
   it('不勾选反推时创建请求冻结 false', async () => {
     await act(async () => page.getByTestId('import-purpose-author').click())
-    await act(async () => page.getByText('同时反推设定、架构、角色和蓝图').click())
+    await act(async () => page.getByText('文风', { exact: true }).click())
+    await act(async () => page.getByText('设定与角色', { exact: true }).click())
+    await act(async () => page.getByText('逐章蓝图', { exact: true }).click())
     await act(async () => page.getByTestId('import-source-choose').click())
     await act(async () => page.getByRole('button', { name: /确认导入（1 章）/ }).click())
     const prepareCall = invoke.mock.calls.find(([channel]) => channel === 'db:import-run-prepare-inspection')
     expect(prepareCall?.[1]).toMatchObject({ authorInference: false })
+  })
+
+  it('supports 3-intent reference decomposition with modular checkboxes and disables start when 0 modules are checked', async () => {
+    await act(async () => page.getByTestId('import-purpose-reference').click())
+    await expect.element(page.getByTestId('reference-isolation-notice')).toBeVisible()
+    await act(async () => page.getByTestId('import-target-current').click())
+    await act(async () => page.getByTestId('import-source-choose').click())
+    await expect.element(page.getByText('共 1 章')).toBeVisible()
+
+    const styleBox = page.getByRole('checkbox', { name: /文风与节奏/ })
+    await expect.element(styleBox).toBeChecked()
+    await act(async () => page.getByText('文风与节奏', { exact: true }).click())
+    await expect.element(page.getByRole('alert')).toHaveTextContent('请至少勾选一项要拆解的内容')
+    await expect.element(page.getByRole('button', { name: /导入当前项目（1 章）/ })).toBeDisabled()
+
+    await act(async () => page.getByText('逐章细纲样本', { exact: true }).click())
+    await expect.element(page.getByTestId('reference-blueprints-calls')).toHaveTextContent('预计 1 次调用')
+    await expect.element(page.getByRole('button', { name: /导入当前项目（1 章）/ })).not.toBeDisabled()
   })
 
   it('keeps the full incremental author preview visible while launching a new-only commit run', async () => {
@@ -1364,7 +1396,7 @@ describe('current-project reference import', () => {
 describe('新外壳里的导入对话框', () => {
   it('同屏只有一个上墨的主按钮：用途、目标与可续导入的选中项是带对勾的次按钮', async () => {
     await act(async () => root.render(<div className="paper-ink"><ImportNovelDialog open onClose={vi.fn()} /></div>))
-    expect([...document.querySelectorAll('[role="dialog"] .pi-btn--primary')].map(button => button.textContent)).toEqual(['开始拆解仿写（0 章）'])
+    expect([...document.querySelectorAll('[role="dialog"] .pi-btn--primary')].map(button => button.textContent)).toEqual(['开始提取文风（0 章）'])
     await act(async () => root.render(<div />))
     invoke.mockImplementation(async (channel: string) => {
       if (channel === 'db:import-run-list-resumable') return [importRun({ id: 'first-run', status: 'failed' }), importRun({ id: 'second-run', status: 'failed' })]
@@ -1378,10 +1410,14 @@ describe('新外壳里的导入对话框', () => {
     const dialog = document.querySelector('[role="dialog"]')!
     expect([...dialog.querySelectorAll('.pi-btn--primary:not(:disabled)')].map(button => button.textContent)).toEqual(['继续导入'])
     const toggles = [...dialog.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')]
-    expect(toggles.map(button => [button.dataset.testid, button.getAttribute('aria-pressed'), button.classList.contains('pi-btn--secondary')])).toEqual([
-      ['import-purpose-reference', 'true', true], ['import-purpose-author', 'false', true],
-      ['import-target-new', 'false', true], ['import-target-current', 'true', true],
-      ['import-resumable-choice-first-run', 'true', true], ['import-resumable-choice-second-run', 'false', true],
+    expect(toggles.map(button => [button.dataset.testid, button.getAttribute('aria-pressed')])).toEqual([
+      ['import-intent-style-only', 'true'],
+      ['import-purpose-reference', 'false'],
+      ['import-purpose-author', 'false'],
+      ['import-target-new', 'false'],
+      ['import-target-current', 'true'],
+      ['import-resumable-choice-first-run', 'true'],
+      ['import-resumable-choice-second-run', 'false'],
     ])
     const pressed = getComputedStyle(page.getByTestId('import-target-current').element())
     const raised = getComputedStyle(page.getByTestId('import-target-new').element())
@@ -1403,7 +1439,7 @@ describe('新外壳里的导入对话框', () => {
       await act(async () => root.render(<div className="paper-ink"><ImportNovelDialog open onClose={vi.fn()} /></div>))
       const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
       const layer = getComputedStyle(dialog).backgroundColor
-      const on = page.getByTestId('import-purpose-reference').element()
+      const on = page.getByTestId('import-intent-style-only').element()
       const off = page.getByTestId('import-purpose-author').element()
       const style = getComputedStyle(on)
       const fill = composite(style.backgroundColor, layer)
@@ -1415,9 +1451,6 @@ describe('新外壳里的导入对话框', () => {
         edge: contrast(style.borderTopColor, layer) >= 3,
         text: contrast(style.color, fill) >= 4.5,
       }).toEqual({ layer: INK[theme].layer, border: INK[theme].accent, check: true, offCheck: false, edge: true, text: true })
-      const shownIcons = (button: Element) => [...button.querySelectorAll('svg')].filter(icon => getComputedStyle(icon).display !== 'none')
-        .map(icon => [...icon.classList].find(name => name.startsWith('lucide-') && name !== 'lucide-icon'))
-      expect([shownIcons(on), shownIcons(off)]).toEqual([['lucide-check'], ['lucide-file-text']])
       await page.screenshot({ path: `../../../../.runtime/rdx3-shots/import-dialog-selected-${theme}.png` })
     } finally {
       useThemeStore.setState(restore, true)

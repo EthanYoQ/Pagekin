@@ -18,6 +18,7 @@ import {
   IMPORT_RUN_KNOWLEDGE_BATCH_SIZE,
   parseImportRunChapterBatchCheckpointId,
 } from '../../shared/import-run'
+import { selectStyleSampleChapters } from '../../shared/style-sample-selection'
 import type { StepCallbacks } from '../../stores/workflow-store'
 import type { FinalizedDraftImportDraftReceipt, FinalizedDraftImportReceipt } from '../../shared/finalized-draft-import'
 import { authorError, catalogNote, errorCodeOf, importFailureRecordOf, importStopFailure, reasonOf } from '../../i18n/app-errors'
@@ -136,7 +137,18 @@ export interface ImportRunOrchestratorDependencies {
 }
 
 const IMPORT_GENERATION_STAGES = new Set<ImportRunStage>(['global', 'style', 'blueprints'])
-type ImportStagePlanRun = Pick<ImportRunSnapshot, 'purpose' | 'authorInference' | 'blueprintsBeforeGlobal'>
+type ImportStagePlanRun = Pick<
+  ImportRunSnapshot,
+  | 'purpose'
+  | 'authorInference'
+  | 'blueprintsBeforeGlobal'
+  | 'styleOnly'
+  | 'referenceIsolated'
+  | 'skipKnowledge'
+  | 'skipStyle'
+  | 'skipGlobal'
+  | 'skipBlueprints'
+>
 
 function stageIndex(run: ImportStagePlanRun, stage: ImportRunStage): number {
   return importStagesFor(run).indexOf(stage)
@@ -392,22 +404,22 @@ export class ImportRunOrchestrator {
     await this.dependencies.advanceStage(run.id, 'knowledge', nextStage(run, 'knowledge'), execution.current)
   }
 
-  private async representativeChapters(runId: string): Promise<ImportRunChapterSnapshot[]> {
-    const first: ImportRunChapterSnapshot[] = []
-    const last: ImportRunChapterSnapshot[] = []
+  private async representativeChapters(runId: string, includeEndpoints = false): Promise<ImportRunChapterSnapshot[]> {
+    const all: ImportRunChapterSnapshot[] = []
     let after = 0
     let page = await this.dependencies.listChapters(runId, after, IMPORT_CHAPTER_PAGE_SIZE)
     while (page.length > 0) {
-      for (const chapter of page) {
-        if (first.length < 3) first.push(chapter)
-        last.push(chapter)
-        if (last.length > 2) last.shift()
-      }
+      all.push(...page)
       after = page.at(-1)!.number
       page = await this.dependencies.listChapters(runId, after, IMPORT_CHAPTER_PAGE_SIZE)
     }
+    const sampled = selectStyleSampleChapters(all, 5)
+    if (!includeEndpoints || all.length === 0) return sampled
     const selected = new Map<number, ImportRunChapterSnapshot>()
-    for (const chapter of [...first, ...last]) selected.set(chapter.number, chapter)
+    selected.set(all[0]!.number, all[0]!)
+    for (const chapter of sampled) selected.set(chapter.number, chapter)
+    const latest = all.at(-1)!
+    selected.set(latest.number, latest)
     return [...selected.values()].sort((a, b) => a.number - b.number)
   }
 
@@ -490,7 +502,7 @@ export class ImportRunOrchestrator {
   private async executeGlobal(run: ImportRunSnapshot, execution: ImportRunExecutionState, context: ImportRunExecutionContext, callbacks: StepCallbacks) {
     if (!run.completedBatches.global?.includes('done')) {
       stopIfCancelled(context, run.locale)
-      const sample = await this.representativeChapters(run.id)
+      const sample = await this.representativeChapters(run.id, true)
       const committed = await this.executeDurableEffect(
         run, execution, 'global', 'done', 'global-facts', 'project-global-facts',
         commit => this.dependencies.inferGlobal(sample, {
@@ -548,7 +560,9 @@ export class ImportRunOrchestrator {
       callbacks.setProgress(Math.min(99, Math.round((visited / run.totalChapters) * 100)))
       stopIfCancelled(context, run.locale)
     }
-    const needsBlueprint = await this.blueprintChapterFilter()
+    const needsBlueprint = run.referenceIsolated === true
+      ? () => true
+      : await this.blueprintChapterFilter()
     const uncommitted = (chapter: ImportRunChapterSnapshot) => !checkpointed
       .some(({ range }) => range.startChapter <= chapter.number && chapter.number <= range.endChapter)
     let after = 0

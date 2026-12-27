@@ -1,0 +1,61 @@
+import { describe, expect, it } from 'vitest'
+
+import {
+  isFrontOrBackMatterHeading,
+  selectStyleSampleChapters,
+} from '../style-sample-selection'
+
+function makeChapter(number: number, title: string, units = 1500) {
+  return {
+    number,
+    title,
+    content: '风'.repeat(units),
+  }
+}
+
+describe('style sample selection', () => {
+  it('recognizes Chinese and English front/back-matter headings', () => {
+    expect(isFrontOrBackMatterHeading('序言')).toBe(true)
+    expect(isFrontOrBackMatterHeading('序章 雨夜')).toBe(true)
+    expect(isFrontOrBackMatterHeading('楔子：启程')).toBe(true)
+    expect(isFrontOrBackMatterHeading('上架感言')).toBe(true)
+    expect(isFrontOrBackMatterHeading('完本感言')).toBe(true)
+    expect(isFrontOrBackMatterHeading('后记')).toBe(true)
+    expect(isFrontOrBackMatterHeading('番外一 旧梦')).toBe(true)
+    expect(isFrontOrBackMatterHeading('Prologue')).toBe(true)
+    expect(isFrontOrBackMatterHeading("Author's Note")).toBe(true)
+    expect(isFrontOrBackMatterHeading('Epilogue: Dawn')).toBe(true)
+    expect(isFrontOrBackMatterHeading('第一章 雾起长街')).toBe(false)
+    expect(isFrontOrBackMatterHeading('Extraordinary Journey')).toBe(false)
+  })
+
+  it('filters short chapters and front/back matter, then picks 5 quantile chapters ascending', () => {
+    const chapters = [
+      makeChapter(1, '序章', 2000),
+      makeChapter(2, '短通知', 200),
+      ...Array.from({ length: 20 }, (_, index) => makeChapter(index + 3, `第${index + 1}章 正文`, 1800)),
+      makeChapter(23, '完本感言', 2000),
+    ]
+
+    const picked = selectStyleSampleChapters(chapters, 5)
+    expect(picked.map(chapter => chapter.number)).toEqual([5, 8, 12, 16, 20])
+  })
+
+  it('deduplicates collisions cleanly when qualified pool is just above count', () => {
+    const chapters = Array.from({ length: 6 }, (_, index) => makeChapter(index + 1, `第${index + 1}章 正文`, 1200))
+    const picked = selectStyleSampleChapters(chapters, 5)
+    expect(picked).toHaveLength(5)
+    expect(new Set(picked.map(chapter => chapter.number)).size).toBe(5)
+    expect(picked.map(chapter => chapter.number)).toEqual([...picked.map(chapter => chapter.number)].sort((a, b) => a - b))
+  })
+
+  it('falls back to non-empty chapters when fewer than one chapter meets the threshold', () => {
+    const chapters = [
+      makeChapter(1, '序章', 400),
+      makeChapter(2, '后记', 500),
+      { number: 3, title: '空白章', content: '   ' },
+    ]
+    const picked = selectStyleSampleChapters(chapters, 5)
+    expect(picked.map(chapter => chapter.number)).toEqual([1, 2])
+  })
+})

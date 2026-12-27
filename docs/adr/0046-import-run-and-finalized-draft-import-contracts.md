@@ -271,3 +271,10 @@
   - 在单个 SQLite `immediate` 事务内逐章核对：① `blueprints` 表中已存在的章节一律保留（`retainedByFillEmpty: true`），绝不覆盖作者手写或期间新增的蓝图；② 待写入章节当前权威最新定稿的 `draftId` 与正文 SHA-256 `contentHash` 必须仍与反推启动时冻结的 `expectedFinalizedSources` 完全一致且无在途重开草稿，若定稿章在反推期间被删除、重开或重新定稿，立即以 `GENERATION_FINALIZED_SOURCE_NOT_CURRENT` 原子回滚；主进程源绑定在 `infer-finalized-blueprints` 下同步兼容无 `finalization_outbox` 行的历史权威 `legacy-finalized` 定稿章。
   - 已定稿章节的角色提取归属定稿后处理（`finalized-generation`），补缺反推命令与 `BlueprintRepository.commitMissingFinalized` 一律抑制并剥离 `newCharacterCandidates: []`，同步操作在同事务内以 `already-satisfied` 完成，不在 `directory` 通道暂存无溯源角色提案。
   - 每批反推前重读作品实质核心设定与该批首章之前已落库的章节蓝图作为上下文；判断定稿章名是否全部重复前，先按 `chapterNumber` 仅取最新生效定稿（`version DESC, id DESC`）去重，避免同一章历史重复定稿误触发章名替换。
+
+## 2026-12-27 演进（#1494，见 ADR-0069）
+
+- `RUN_OPTION_LEDGERS` 在 `import_effect_ledger`（`stage = 'prepared'`）新增 `styleOnly`、`referenceIsolated`、`skipKnowledge`、`skipStyle`、`skipGlobal`、`skipBlueprints` 六个可选账本行，零 SQLite 迁移；旧运行无这些行时默认全为 `false`，保持完全向后兼容。
+- 新建的「拆解参考书供借鉴或查阅」运行冻结 `referenceIsolated = true`，在 `ImportRunRepository.commitEffectReceipt` 中以 `mode: 'reference-isolated'` 封存收据，不写入 `project_core`、`characters`、`character_identity_proposals` 或 `blueprints`；详见 `docs/adr/0069-decoupled-import-intents-and-reference-isolation.md`。
+- 「只学文风与写法」运行（`styleOnly = true`）仅执行 `style → refresh → completed`，仅对 `writingStyle` 单字段采用 `fill-empty`。
+- 样章选择由「前 3 后 2」统一升级为五分位采样（`selectStyleSampleChapters`），并新增只读收据列表通道 `db:import-run-list-effect-receipts`、准备期模块调整通道 `db:import-run-configure-options` 及主进程样章文件读取通道 `dialog:select-style-sample-file`。

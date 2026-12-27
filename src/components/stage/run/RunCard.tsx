@@ -28,6 +28,7 @@ import { Notice } from '../../ui/Notice'
 import { ProgressRing } from '../ProgressRing'
 import { ImportSuggestions } from './ImportSuggestions'
 import { clockTime, durationText, stepDuration } from './run-format'
+import { useResumeImportRun } from './use-resume-import-run'
 
 const STATUS_TEXT: Record<WorkflowRun['status'], [string, string, string]> = {
   idle: ['未开始', 'Not started', '未着手'],
@@ -107,11 +108,14 @@ export function RunCard({ run, caption, focused, primary = false }: { run: Workf
 export function RunDetails({ run, primary = true }: { run: WorkflowRun; primary?: boolean }) {
   const text = useLocaleStore(s => s.text)
   const gap = finalizationGap(run)
+  const showImportOutcome = run.type === 'novel_import'
+    && (run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled')
   return (
     <>
       <RunSteps run={run} live={ACTIVE_RUN_STATUSES.has(run.status)} text={text} />
-      {run.type === 'novel_import' && run.status === 'completed' && <ImportSuggestions run={run} />}
       {run.status === 'failed' && <RunFailureNotice run={run} primary={primary} />}
+      {run.type === 'novel_import' && run.status === 'cancelled' && <RunCancelledImportNotice run={run} primary={primary} />}
+      {showImportOutcome && <ImportSuggestions run={run} />}
       {gap && <FinalizationGapNotice gap={gap} text={text} />}
     </>
   )
@@ -364,6 +368,26 @@ function FinalizationGapNotice({ gap, text }: { gap: FinalizationGap; text: Loca
   )
 }
 
+function RunCancelledImportNotice({ run, primary }: { run: WorkflowRun; primary: boolean }) {
+  const interfaceLocale = useLocaleStore(activeInterfaceLocale)
+  const noticeLocale = errorLocaleForRun(run.uiLocale, interfaceLocale)
+  const text = (zh: string, en: string, ja: string) => localize(noticeLocale, zh, en, ja)
+  const importResume = useResumeImportRun(run)
+  if (!importResume.canResume) return null
+  return (
+    <Notice tone="info" title={text('导入已停在安全断点', 'Import paused at a safe checkpoint', '安全な中断箇所で停止しました')}>
+      <p>{text('已完成的部分已保存，可以直接接着跑完。', 'Completed steps are saved. You can resume right from the checkpoint.', '完了済みの進捗は保存済みです。中断箇所からそのまま再開できます。')}</p>
+      <div className="run-notice-actions">
+        <Button variant={primary ? 'primary' : 'secondary'} size="sm" disabled={importResume.resuming} onClick={() => void importResume.resume()}>
+          {importResume.resuming
+            ? text('正在从断点继续…', 'Resuming…', '中断箇所から再開中…')
+            : text('从断点继续', 'Resume from checkpoint', '中断箇所から再開')}
+        </Button>
+      </div>
+    </Notice>
+  )
+}
+
 function RunFailureNotice({ run, primary }: { run: WorkflowRun; primary: boolean }) {
   const interfaceLocale = useLocaleStore(activeInterfaceLocale)
   const noticeLocale = errorLocaleForRun(run.uiLocale, interfaceLocale)
@@ -371,9 +395,10 @@ function RunFailureNotice({ run, primary }: { run: WorkflowRun; primary: boolean
   const { presentation, canResumeOutline, canRestartOutline } = runFailure(run, interfaceLocale)
   const current = useProjectStore(() => isCurrentSessionRun(run))
   const outline = useResumePlotOutline(run)
+  const importResume = useResumeImportRun(run)
   const openConfig = presentation.action === 'open-novel-config' && presentation.actionLabel
   const gap = stoppedBatchGap(run)
-  const hasActions = openConfig || canResumeOutline || canRestartOutline || gap
+  const hasActions = openConfig || canResumeOutline || canRestartOutline || importResume.canResume || gap
   return (
     <Notice tone="danger" title={presentation.heading}>
       <p>{presentation.reason}</p>
@@ -385,6 +410,13 @@ function RunFailureNotice({ run, primary }: { run: WorkflowRun; primary: boolean
       )}
       {hasActions && (
         <div className="run-notice-actions">
+          {importResume.canResume && (
+            <Button variant={primary ? 'primary' : 'secondary'} size="sm" disabled={!current || importResume.resuming} onClick={() => void importResume.resume()}>
+              {importResume.resuming
+                ? text('正在从断点继续…', 'Resuming…', '中断箇所から再開中…')
+                : text('从断点继续', 'Resume from checkpoint', '中断箇所から再開')}
+            </Button>
+          )}
           {canResumeOutline && (
             <Button variant={primary ? 'primary' : 'secondary'} size="sm" disabled={!current || outline.resuming} onClick={() => void outline.resume()}>
               {outline.resuming ? text('正在从断点续写…', 'Resuming…', '中断箇所から再開中…') : text('继续生成情节大纲', 'Continue plot outline', 'プロットアウトラインの生成を続ける')}
