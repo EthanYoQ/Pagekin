@@ -74,7 +74,7 @@ function prepareReferenceRun(extra: Partial<ImportRunPrepareRequest> = {}): void
     locale: 'zh-CN',
     chapters: CHAPTERS,
     ...extra,
-  })
+  }, { allowLegacy: true })
 }
 
 function completeBlueprintCharacterSync(receipt: BlueprintRangeCommitReceipt): void {
@@ -322,14 +322,16 @@ describe('对话框新建项目的导入失败后，作者改了设定再按当�
     ImportRunRepository.beginParsing({
       runId, purpose: 'reference', sourceFingerprint: 'f'.repeat(64), sourceIds: [SOURCE_ID],
       sourceFingerprints: ['9'.repeat(64)], sourceDisplay: [{ displayName: '参考.txt', mediaType: 'text/plain', size: 256 }],
-      locale: 'zh-CN',
+      locale: 'zh-CN', referenceIsolated: true,
     })
   }
 
   it('复用旧运行时只补空白，作者已填的设定和蓝图逐字不变', async () => {
-    selectSource(RUN_ID)
-    ImportRunRepository.commitParsedSource(RUN_ID, SOURCE_ID, parsedChapters)
-    ImportRunRepository.finalizeParsing(RUN_ID)
+    ImportRunRepository.prepare({
+      runId: RUN_ID, purpose: 'reference', sourceFingerprint: 'f'.repeat(64), sourceIds: [SOURCE_ID],
+      sourceFingerprints: ['9'.repeat(64)], sourceDisplay: [{ displayName: '参考.txt', mediaType: 'text/plain', size: 256 }],
+      locale: 'zh-CN', chapters: parsedChapters,
+    }, { allowLegacy: true })
     const { execution } = ImportRunRepository.startOrResume(RUN_ID, 'first-try')
     ImportRunRepository.fail(RUN_ID, 'knowledge', { code: 'IMPORT_RUN_FAILED' }, execution)
     ProjectCoreRepository.update(AUTHOR_FILLED)

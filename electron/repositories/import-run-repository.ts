@@ -12,9 +12,44 @@ import {
   IMPORT_RUN_BLUEPRINT_BATCH_SIZE,
   IMPORT_RUN_LEGACY_BLUEPRINT_BATCH_SIZE,
   IMPORT_RUN_KNOWLEDGE_BATCH_SIZE,
+  IMPORT_RUN_MODULE_OPTION_KEYS,
   importStagesFor,
   parseImportRunChapterBatchCheckpointId,
 } from '../../src/shared/import-run'
+import {
+  RUN_OPTION_BATCH_IDS,
+  RUN_OPTION_STAGE,
+  assertExplicitReferenceIsolationMode,
+  assertReferenceIsolatedEffectSchema,
+  assertValidReferenceOptions,
+  buildReferenceIsolatedReceipt,
+  classifyReferenceChapters,
+  createPreparationInspection,
+  hasImportEffectLedger,
+  moduleOptionsEqual,
+  readRunOption as readRunOptionFromDb,
+  readRunStageOptions as readRunStageOptionsFromDb,
+  reconcilePreparedResumableRun,
+  reconcileRunModuleOptionsIfChanged,
+  reconfigurePreparedRunInDb,
+  recordModuleOptions as recordModuleOptionsInDb,
+  recordRunOption as recordRunOptionInDb,
+  validateStrictReferenceOptions,
+  type ImportRunOptionKey,
+} from './import-run-module-options'
+import {
+  copyRestartedParsingSources,
+  copyRestartedRunSourcesAndChapters,
+  discardProvisionalParsingRun,
+  insertPreparedChaptersFromSource,
+  latestCompletedRunInDb,
+  overlappingResumableSourceRunInDb,
+  planRestartForReferenceRun,
+  readParsedRunManifestFromDb,
+  reclassifyRestartSourceManifest,
+  writeCarriedForwardIsolatedReceipts,
+  type PersistedParsedRunManifest,
+} from './import-run-restart'
 import type {
   ImportRunChapterInput,
   ImportRunChapterSnapshot,
@@ -22,8 +57,8 @@ import type {
   ImportRunEffectCommitResult,
   ImportRunEffectKind,
   ImportRunEffectReceipt,
+  ImportRunModuleOptions,
   ImportRunPreparationResult,
-  ImportRunPreparationInspection,
   ImportRunPrepareEffectReceiptRequest,
   ImportRunPrepareRequest,
   ImportRunSnapshot,
@@ -107,46 +142,6 @@ interface NormalizedImportRunChapter extends ImportRunChapterInput {
   sourceChapterNumber: number
 }
 
-const IMPORT_PREPARATION_PREVIEW_LIMIT = 8
-
-function createPreparationInspection(
-  inspectionId: string,
-  purpose: ImportPurpose,
-  sourceDisplay: readonly ImportSourceDisplayMetadata[],
-  chapters: readonly { number: number; title: string; wordCount: number; contentSize: number }[],
-  classification: Pick<
-    ImportRunPreparationResult,
-    'newChapterNumbers' | 'conflictChapterNumbers' | 'duplicateChapterNumbers'
-  >,
-): ImportRunPreparationInspection {
-  const conflicts = new Set(classification.conflictChapterNumbers)
-  const duplicates = new Set(classification.duplicateChapterNumbers)
-  const fresh = new Set(classification.newChapterNumbers)
-  const preview = chapters.slice(0, IMPORT_PREPARATION_PREVIEW_LIMIT).map(chapter => ({
-    number: chapter.number,
-    title: chapter.title,
-    wordCount: chapter.wordCount,
-    targetStatus: conflicts.has(chapter.number)
-      ? 'conflict' as const
-      : duplicates.has(chapter.number)
-        ? 'duplicate' as const
-        : fresh.has(chapter.number)
-          ? 'new' as const
-          : 'duplicate' as const,
-  }))
-  return {
-    inspectionId,
-    purpose,
-    sourceCount: sourceDisplay.length,
-    sourceDisplayNames: sourceDisplay.map(source => source.displayName),
-    chapterCount: chapters.length,
-    totalWords: chapters.reduce((sum, chapter) => sum + chapter.wordCount, 0),
-    totalBytes: chapters.reduce((sum, chapter) => sum + chapter.contentSize, 0),
-    preview,
-    previewRemaining: Math.max(0, chapters.length - preview.length),
-  }
-}
-
 interface ImportRunEffectReceiptRow {
   run_id: string
   schema_version: number
@@ -200,20 +195,12 @@ const IMPORT_RUN_STAGE_VALUES = new Set<ImportRunStage>([
   'author-commit', 'author-publish', 'author-postprocess',
   'refresh', 'completed',
 ])
-const RUN_OPTION_STAGE = 'prepared'
-const RUN_OPTION_LEDGERS = {
-  authorInference: { stage: RUN_OPTION_STAGE, batchId: 'author-inference', effectKey: 'option:author-inference' },
-  blueprintsBeforeGlobal: { stage: RUN_OPTION_STAGE, batchId: 'blueprints-before-global', effectKey: 'option:blueprints-before-global' },
-} as const
-type ImportRunOptionKey = keyof typeof RUN_OPTION_LEDGERS
-const RUN_OPTION_BATCH_IDS = Object.values(RUN_OPTION_LEDGERS).map(item => item.batchId)
+
+const readRunStageOptions = (runId: string, purpose: ImportPurpose) => readRunStageOptionsFromDb(db(), runId, purpose)
+const recordModuleOptions = (runId: string, effectNamespace: string, options: ImportRunModuleOptions): void => recordModuleOptionsInDb(db(), runId, effectNamespace, options)
 
 function nextStageForRun(row: ImportRunRow, stage: ImportRunStage): ImportRunStage | undefined {
-  const plan = importStagesFor({
-    purpose: row.purpose,
-    authorInference: readRunOption(row.id, 'authorInference'),
-    blueprintsBeforeGlobal: readRunOption(row.id, 'blueprintsBeforeGlobal'),
-  })
+  const plan = importStagesFor(readRunStageOptions(row.id, row.purpose))
   const next = plan[plan.indexOf(stage) + 1]
   return plan.includes(stage) && next !== 'completed' ? next : undefined
 }
@@ -397,6 +384,10 @@ function assertCommittedEffectSchema(kind: ImportRunEffectKind, payload: unknown
     ) throw new Error()
     return
   }
+  if (effectReceipt.mode === 'reference-isolated') {
+    assertReferenceIsolatedEffectSchema(kind, payload, effectReceipt, { exactKeys, canonicalEqual })
+    return
+  }
   const fillEmpty = effectReceipt.mode === 'fill-empty'
   if (fillEmpty && !Array.isArray(effectReceipt.suggestions)) throw new Error()
   const fillKeys = fillEmpty ? ['mode', 'suggestions'] : []
@@ -547,6 +538,7 @@ function assertCommittedEffectAuthority(
 ): void {
   if (kind === 'project-writing-style') return
   if (!isRecord(effectReceipt)) throw new Error()
+  if (effectReceipt.mode === 'reference-isolated') return
   if (kind === 'author-finalized-batch') {
     if (!isRecord(payload) || typeof payload.operationId !== 'string' || typeof payload.runId !== 'string') throw new Error()
     const chapters = (db().prepare(`
@@ -671,7 +663,7 @@ function completedCheckpointChapters(row: ImportRunRow, stage: 'knowledge' | 'bl
   for (const batchId of completedBatches(row)[stage] ?? []) {
     for (const chapterNumber of checkpointChapterNumbers(row, stage, batchId)) covered.add(chapterNumber)
   }
-  if (stage === 'knowledge') return covered.size
+  if (stage === 'knowledge' || readRunOption(row.id, 'referenceIsolated')) return covered.size
   const present = new Set(db().prepare('SELECT chapter_number FROM blueprints').pluck().all() as number[])
   return [...covered].filter(chapterNumber => present.has(chapterNumber)).length
 }
@@ -706,11 +698,14 @@ function persistedProgress(row: ImportRunRow): {
   }
   if (row.stage === 'blueprints') {
     const progressCompleted = completedCheckpointChapters(row, 'blueprints')
+    const progressTotal = readRunOption(row.id, 'referenceIsolated')
+      ? row.total_chapters
+      : progressCompleted + chaptersMissingBlueprint(row.id)
     return {
       ...sources,
       completedChapters,
       progressCompleted,
-      progressTotal: progressCompleted + chaptersMissingBlueprint(row.id),
+      progressTotal,
     }
   }
   if (row.stage === 'global' || row.stage === 'style' || row.stage === 'refresh') {
@@ -754,6 +749,11 @@ function rowToSnapshot(row: ImportRunRow): ImportRunSnapshot {
   const lastFailure = storedFailure(row.last_error)
   const completed = completedBatches(row)
   const preparedBlueprints = preparedBlueprintBatches(row, completed.blueprints ?? [])
+  const stageOptions = readRunStageOptions(row.id, row.purpose)
+  const moduleFlags: ImportRunModuleOptions = {}
+  for (const key of IMPORT_RUN_MODULE_OPTION_KEYS) {
+    if (stageOptions[key]) moduleFlags[key] = true
+  }
   return {
     id: row.id,
     purpose: row.purpose,
@@ -762,9 +762,10 @@ function rowToSnapshot(row: ImportRunRow): ImportRunSnapshot {
     ...(row.purpose === 'author-manuscript' ? {
       manifestFingerprint: row.manifest_fingerprint,
       ...(row.authority_fingerprint ? { authorityFingerprint: row.authority_fingerprint } : {}),
-      authorInference: readRunOption(row.id, 'authorInference'),
+      authorInference: stageOptions.authorInference,
     } : {}),
-    ...(readRunOption(row.id, 'blueprintsBeforeGlobal') ? { blueprintsBeforeGlobal: true } : {}),
+    ...(stageOptions.blueprintsBeforeGlobal ? { blueprintsBeforeGlobal: true } : {}),
+    ...moduleFlags,
     sourceDisplay: parseJson<ImportSourceDisplayMetadata[]>(row.source_display_json, []),
     unfinishedSourceDisplay: unfinishedSourceDisplay(row.id),
     locale: row.locale,
@@ -953,30 +954,9 @@ function completedBatches(row: ImportRunRow): Partial<Record<ImportRunStage, str
   return parsed as Partial<Record<ImportRunStage, string[]>>
 }
 
-function readRunOption(runId: string, option: ImportRunOptionKey): boolean {
-  if (!hasEffectLedger()) return false
-  const ledger = RUN_OPTION_LEDGERS[option]
-  return Boolean(db().prepare('SELECT 1 FROM import_effect_ledger WHERE run_id=? AND stage=? AND batch_id=?')
-    .get(runId, ledger.stage, ledger.batchId))
-}
-
-function recordRunOption(runId: string, effectNamespace: string, option: ImportRunOptionKey): void {
-  if (!hasEffectLedger()) return
-  const ledger = RUN_OPTION_LEDGERS[option]
-  db().prepare(`INSERT INTO import_effect_ledger(
-    run_id,stage,batch_id,effect_namespace,effect_key,state,evidence_kind,diagnostic_code
-  ) VALUES(?,?,?,?,?,'complete','legacy-checkpoint','')`).run(
-    runId,
-    ledger.stage,
-    ledger.batchId,
-    effectNamespace,
-    ledger.effectKey,
-  )
-}
-
-function hasEffectLedger(): boolean {
-  return Boolean(db().prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='import_effect_ledger'").get())
-}
+const readRunOption = (runId: string, option: ImportRunOptionKey): boolean => readRunOptionFromDb(db(), runId, option)
+const recordRunOption = (runId: string, effectNamespace: string, option: ImportRunOptionKey): void => recordRunOptionInDb(db(), runId, effectNamespace, option)
+const hasEffectLedger = (): boolean => hasImportEffectLedger(db())
 
 function readEffectLedger(runId: string, stage: ImportRunStage, batchId: string): ImportEffectLedgerRow | undefined {
   if (!hasEffectLedger()) return undefined
@@ -1055,12 +1035,9 @@ export function prepareImportsForBlueprintClearWithinTransaction(now = Date.now(
   const runs = (db().prepare(`SELECT id, purpose, stage, status, execution_owner, lease_expires_at FROM import_runs
     WHERE stage IN ('blueprints', 'global', 'refresh') AND status <> 'completed' AND resumable = 1`).all() as Array<Pick<ImportRunRow, 'id' | 'purpose' | 'stage' | 'status' | 'execution_owner' | 'lease_expires_at'>>)
     .filter(run => !freeze.isFrozen('import_runs', run.id))
+    .filter(run => !readRunOption(run.id, 'referenceIsolated'))
     .filter(run => {
-      const plan = importStagesFor({
-        purpose: run.purpose,
-        authorInference: readRunOption(run.id, 'authorInference'),
-        blueprintsBeforeGlobal: readRunOption(run.id, 'blueprintsBeforeGlobal'),
-      })
+      const plan = importStagesFor(readRunStageOptions(run.id, run.purpose))
       const bp = plan.indexOf('blueprints')
       return bp !== -1 && plan.indexOf(run.stage) >= bp
     })
@@ -1075,7 +1052,7 @@ export function prepareImportsForBlueprintClearWithinTransaction(now = Date.now(
     ? db().prepare("DELETE FROM import_effect_ledger WHERE run_id = ? AND stage = 'global' AND state = 'partial' AND evidence_kind = 'receipt'")
     : undefined
   for (const id of db().prepare('SELECT id FROM import_runs').pluck().all() as string[]) {
-    if (freeze.isFrozen('import_runs', id)) continue
+    if (freeze.isFrozen('import_runs', id) || readRunOption(id, 'referenceIsolated')) continue
     discardPrepared.run(id)
     discardPartial?.run(id)
   }
@@ -1104,7 +1081,7 @@ export function importBlueprintBatchCommitted(slot: { runId: string; batchId: st
 }
 
 export function shouldRetireImportGlobalOnBlueprintClear(slot: { runId: string; batchId: string }): boolean {
-  if (!readRunOption(slot.runId, 'blueprintsBeforeGlobal')) return false
+  if (!readRunOption(slot.runId, 'blueprintsBeforeGlobal') || readRunOption(slot.runId, 'referenceIsolated')) return false
   const committed = db().prepare(`SELECT 1 FROM import_run_receipts
     WHERE run_id = ? AND stage = 'global' AND batch_id = ? AND state = 'committed'`).get(slot.runId, slot.batchId)
   return !committed
@@ -1275,7 +1252,22 @@ function assertStageCheckpointComplete(row: ImportRunRow, stage: ImportRunStage)
     return
   }
   if (stage === 'blueprints') {
-    if (chaptersMissingBlueprint(row.id) !== 0) throw new Error('IMPORT_RUN_STAGE_INCOMPLETE')
+    if (!readRunOption(row.id, 'referenceIsolated')) {
+      if (chaptersMissingBlueprint(row.id) !== 0) throw new Error('IMPORT_RUN_STAGE_INCOMPLETE')
+      return
+    }
+    const allChapters = chapterRowsForRange(row.id, 1, Number.MAX_SAFE_INTEGER)
+    const covered = new Set<number>()
+    for (const batchId of batches) {
+      for (const chapterNumber of checkpointChapterNumbers(row, 'blueprints', batchId)) {
+        if (covered.has(chapterNumber)) throw new Error('IMPORT_RUN_CHECKPOINT_OVERLAP')
+        covered.add(chapterNumber)
+      }
+    }
+    if (
+      covered.size !== allChapters.length
+      || allChapters.some(chapter => !covered.has(chapter.chapter_number))
+    ) throw new Error('IMPORT_RUN_STAGE_INCOMPLETE')
     return
   }
   if (stage !== 'knowledge') throw new Error('IMPORT_RUN_STAGE_INCOMPLETE')
@@ -1356,39 +1348,6 @@ function applyBatchCheckpoint(
 
 function sourceChapterKey(sourceId: string, sourceChapterNumber: number): string {
   return `${sourceId}:${sourceChapterNumber}`
-}
-
-function completedChapterManifest(
-  purpose: ImportPurpose,
-  sourceIds: string[],
-): Map<string, { number: number; title: string; contentFingerprint: string; contentSize: number }> {
-  const placeholders = sourceIds.map(() => '?').join(', ')
-  const rows = db().prepare(`
-    SELECT source_map.chapter_number, chapters.source_id, chapters.source_chapter_number,
-           chapters.title, chapters.content_fingerprint, chapters.content_size
-    FROM import_run_chapters AS chapters
-    JOIN import_runs AS runs ON runs.id = chapters.run_id
-    JOIN import_source_chapter_map AS source_map
-      ON source_map.purpose = runs.purpose
-      AND source_map.source_id = chapters.source_id
-      AND source_map.source_chapter_number = chapters.source_chapter_number
-    WHERE runs.purpose = ? AND runs.status = 'completed'
-      AND chapters.source_id IN (${placeholders})
-    ORDER BY runs.completed_at ASC, runs.rowid ASC, chapters.chapter_number ASC
-  `).all(purpose, ...sourceIds) as Array<{
-    chapter_number: number
-    source_id: string
-    source_chapter_number: number
-    title: string
-    content_fingerprint: string
-    content_size: number
-  }>
-  return new Map(rows.map(row => [sourceChapterKey(row.source_id, row.source_chapter_number), {
-    number: row.chapter_number,
-    title: row.title,
-    contentFingerprint: row.content_fingerprint,
-    contentSize: row.content_size,
-  }]))
 }
 
 function assignStableChapterNumbers(
@@ -1554,40 +1513,6 @@ function fenceUncommittedAuthorRun(run: ImportRunRow, now = Date.now()): void {
   }
 }
 
-function discardProvisionalParsingRun(runId: string): void {
-  const result = db().prepare(`
-    DELETE FROM import_runs
-    WHERE id = ? AND stage = 'parsing' AND status IN ('ready', 'failed')
-  `).run(runId)
-  if (result.changes !== 1) throw new Error('IMPORT_RUN_PARSING_DISCARD_FAILED')
-}
-
-function latestCompletedRun(purpose: ImportPurpose, sourceFingerprint: string): ImportRunRow | undefined {
-  return db().prepare(`
-    SELECT * FROM import_runs
-    WHERE purpose = ? AND source_fingerprint = ? AND status = 'completed'
-    ORDER BY completed_at DESC, rowid DESC LIMIT 1
-  `).get(purpose, sourceFingerprint) as ImportRunRow | undefined
-}
-
-function overlappingResumableSourceRun(runId: string, purpose: ImportPurpose): ImportRunRow | undefined {
-  return db().prepare(`
-    SELECT DISTINCT other_runs.*
-    FROM import_runs AS other_runs
-    JOIN import_run_sources AS other_sources ON other_sources.run_id = other_runs.id
-    JOIN import_run_sources AS current_sources
-      ON current_sources.run_id = ?
-      AND current_sources.source_fingerprint = other_sources.source_fingerprint
-    WHERE other_runs.id <> ?
-      AND other_runs.purpose = ?
-      AND other_runs.stage <> 'parsing'
-      AND other_runs.resumable = 1
-      AND other_runs.status IN ('ready', 'running', 'failed', 'cancelled')
-    ORDER BY other_runs.updated_at DESC, other_runs.rowid DESC
-    LIMIT 1
-  `).get(runId, runId, purpose) as ImportRunRow | undefined
-}
-
 function boundImportSlot(slot: ImportGenerationSlot): boolean {
   let slotClick: ReturnType<typeof importSlotClick>
   try { slotClick = importSlotClick(slot) } catch { return false }
@@ -1732,6 +1657,7 @@ export class ImportRunRepository {
       throw new Error('IMPORT_RUN_ID_INVALID')
     }
     if (candidate.purpose !== 'reference') throw new Error('IMPORT_RUN_PURPOSE_INVALID')
+    const referenceOptions = assertValidReferenceOptions(candidate)
     if (candidate.locale !== 'zh-CN' && candidate.locale !== 'en-US') throw new Error('IMPORT_RUN_LOCALE_INVALID')
     const sourceDisplay = normalizeDisplay(candidate.sourceDisplay)
     const sourceIds = normalizeSourceIds(candidate.sourceIds, sourceDisplay, candidate.sourceFingerprint)
@@ -1797,6 +1723,10 @@ export class ImportRunRepository {
           source.display_json,
           { displayName: '', mediaType: '', size: 0 },
         ))
+        reconcileRunModuleOptionsIfChanged(
+          db(), explicitRun.id, explicitRun.purpose, explicitRun.effect_namespace, referenceOptions,
+          () => readPortableRuntimeFreeze(getCurrentProjectPath()).assertMutable('import_runs', explicitRun.id),
+        )
         db().prepare(`
           UPDATE import_runs SET source_display_json = ?, updated_at = datetime('now') WHERE id = ?
         `).run(JSON.stringify(fullDisplay), explicitRun.id)
@@ -1841,12 +1771,17 @@ export class ImportRunRepository {
           )
           if (changed.changes !== 1) throw new Error('IMPORT_RUN_REAUTHORIZE_SOURCES_MISMATCH')
         })
+        reconcileRunModuleOptionsIfChanged(
+          db(), existing.id, existing.purpose, existing.effect_namespace, referenceOptions,
+          () => readPortableRuntimeFreeze(getCurrentProjectPath()).assertMutable('import_runs', existing.id),
+        )
         db().prepare(`
           UPDATE import_runs SET source_display_json = ?, updated_at = datetime('now') WHERE id = ?
         `).run(JSON.stringify(sourceDisplay), existing.id)
         return this.get(existing.id)!
       }
       if (readRunRow(runId)) throw new Error('IMPORT_RUN_ID_CONFLICT')
+      assertExplicitReferenceIsolationMode(referenceOptions)
       db().prepare(`
         INSERT INTO import_runs (
           id, purpose, root_run_id, effect_namespace, source_fingerprint, manifest_fingerprint, legacy_source_fingerprint,
@@ -1865,6 +1800,7 @@ export class ImportRunRepository {
         candidate.locale,
       )
       recordRunOption(runId, `import:${candidate.purpose}:${runId}`, 'blueprintsBeforeGlobal')
+      recordModuleOptions(runId, `import:${candidate.purpose}:${runId}`, referenceOptions)
       const insertSource = db().prepare(`
         INSERT INTO import_run_sources (
           run_id, source_index, source_id, source_fingerprint, legacy_source_fingerprint, display_json
@@ -1975,191 +1911,212 @@ export class ImportRunRepository {
     })()
   }
 
-  static finalizeParsing(runId: string): ImportRunPreparationResult {
-    return db().transaction(() => {
-      const run = readRunRow(runId)
-      if (!run || run.stage !== 'parsing' || !['ready', 'failed'].includes(run.status)) {
-        throw new Error('IMPORT_RUN_PARSING_CLOSED')
-      }
-      const sources = db().prepare(`
-        SELECT * FROM import_run_sources WHERE run_id = ? ORDER BY source_index
-      `).all(runId) as ImportRunSourceRow[]
-      if (sources.length === 0 || sources.some(source => source.status !== 'completed')) {
-        throw new Error('IMPORT_RUN_PARSING_INCOMPLETE')
-      }
-      const metadata = db().prepare(`
-        SELECT sources.source_index, chapters.source_id, chapters.source_chapter_number,
-               chapters.title, chapters.content_fingerprint, chapters.content_size, chapters.word_count
-        FROM import_run_source_chapters AS chapters
-        JOIN import_run_sources AS sources
-          ON sources.run_id = chapters.run_id AND sources.source_id = chapters.source_id
-        WHERE chapters.run_id = ?
-        ORDER BY sources.source_index, chapters.source_chapter_number
-      `).all(runId) as Array<{
-        source_index: number
-        source_id: string
-        source_chapter_number: number
-        title: string
-        content_fingerprint: string
-        content_size: number
-        word_count: number
-      }>
-      if (
-        metadata.length === 0
-        || metadata.length > MAX_IMPORT_CHAPTERS
-        || metadata.length !== sources.reduce((sum, source) => sum + source.chapter_count, 0)
-        || sources.reduce((sum, source) => sum + source.content_size, 0) > MAX_IMPORT_TOTAL_BYTES
-      ) throw new Error('IMPORT_RUN_MANIFEST_INVALID')
-      const normalized = metadata.map((chapter, index): NormalizedImportRunChapter => ({
-        number: index + 1,
-        sourceIndex: chapter.source_index,
-        sourceId: chapter.source_id,
-        sourceChapterNumber: chapter.source_chapter_number,
-        title: chapter.title,
-        contentFingerprint: chapter.content_fingerprint,
-        contentSize: chapter.content_size,
-        content: '',
-      }))
-      sources.forEach((source, sourceIndex) => {
-        if (source.legacy_source_fingerprint) {
-          adoptLegacyCompletedRun(
-            run.purpose,
-            source.legacy_source_fingerprint,
-            normalized.filter(chapter => chapter.sourceIndex === sourceIndex),
+  static finalizeParsing(runId: string, options?: ImportRunModuleOptions): ImportRunPreparationResult {
+    let discardOnOptionsInvalid = false
+    try {
+      return db().transaction(() => {
+        const run = readRunRow(runId)
+        if (!run || run.stage !== 'parsing' || !['ready', 'failed'].includes(run.status)) {
+          throw new Error('IMPORT_RUN_PARSING_CLOSED')
+        }
+        const sources = db().prepare(`
+          SELECT * FROM import_run_sources WHERE run_id = ? ORDER BY source_index
+        `).all(runId) as ImportRunSourceRow[]
+        if (sources.length === 0 || sources.some(source => source.status !== 'completed')) {
+          throw new Error('IMPORT_RUN_PARSING_INCOMPLETE')
+        }
+        const metadata = db().prepare(`
+          SELECT sources.source_index, chapters.source_id, chapters.source_chapter_number,
+                 chapters.title, chapters.content_fingerprint, chapters.content_size, chapters.word_count
+          FROM import_run_source_chapters AS chapters
+          JOIN import_run_sources AS sources
+            ON sources.run_id = chapters.run_id AND sources.source_id = chapters.source_id
+          WHERE chapters.run_id = ?
+          ORDER BY sources.source_index, chapters.source_chapter_number
+        `).all(runId) as Array<{
+          source_index: number
+          source_id: string
+          source_chapter_number: number
+          title: string
+          content_fingerprint: string
+          content_size: number
+          word_count: number
+        }>
+        if (
+          metadata.length === 0
+          || metadata.length > MAX_IMPORT_CHAPTERS
+          || metadata.length !== sources.reduce((sum, source) => sum + source.chapter_count, 0)
+          || sources.reduce((sum, source) => sum + source.content_size, 0) > MAX_IMPORT_TOTAL_BYTES
+        ) throw new Error('IMPORT_RUN_MANIFEST_INVALID')
+        const normalized = metadata.map((chapter, index): NormalizedImportRunChapter => ({
+          number: index + 1,
+          sourceIndex: chapter.source_index,
+          sourceId: chapter.source_id,
+          sourceChapterNumber: chapter.source_chapter_number,
+          title: chapter.title,
+          contentFingerprint: chapter.content_fingerprint,
+          contentSize: chapter.content_size,
+          content: '',
+        }))
+        sources.forEach((source, sourceIndex) => {
+          if (source.legacy_source_fingerprint) {
+            adoptLegacyCompletedRun(
+              run.purpose,
+              source.legacy_source_fingerprint,
+              normalized.filter(chapter => chapter.sourceIndex === sourceIndex),
+            )
+          }
+        })
+        if (run.legacy_source_fingerprint) {
+          adoptLegacyCompletedRun(run.purpose, run.legacy_source_fingerprint, normalized)
+        }
+        const assignment = assignStableChapterNumbers(run.purpose, normalized)
+        const chapters = assignment.chapters
+        const sourceDisplay = sources.map(source => parseJson<ImportSourceDisplayMetadata>(
+          source.display_json,
+          { displayName: '', mediaType: '', size: 0 },
+        ))
+        const wordCounts = new Map(metadata.map(chapter => [
+          sourceChapterKey(chapter.source_id, chapter.source_chapter_number),
+          chapter.word_count,
+        ]))
+        const previewChapters = chapters.map(chapter => ({
+          number: chapter.number,
+          title: chapter.title,
+          wordCount: wordCounts.get(sourceChapterKey(chapter.sourceId, chapter.sourceChapterNumber)) ?? 0,
+          contentSize: chapter.contentSize,
+        }))
+        const inspectionFor = (
+          newChapterNumbers: number[],
+          conflictChapterNumbers: number[],
+          duplicateChapterNumbers: number[],
+        ) => createPreparationInspection(runId, run.purpose, sourceDisplay, previewChapters, {
+          newChapterNumbers, conflictChapterNumbers, duplicateChapterNumbers,
+        })
+        const manifestFingerprint = hashManifest(run.purpose, chapters)
+        if (options !== undefined) {
+          if (run.purpose !== 'reference') throw new Error('IMPORT_RUN_OPTIONS_INVALID')
+          const normalized = validateStrictReferenceOptions(options, readRunStageOptions(runId, run.purpose))
+          reconcileRunModuleOptionsIfChanged(
+            db(), runId, run.purpose, run.effect_namespace, normalized,
+            () => readPortableRuntimeFreeze(getCurrentProjectPath()).assertMutable('import_runs', runId),
           )
         }
-      })
-      if (run.legacy_source_fingerprint) {
-        adoptLegacyCompletedRun(run.purpose, run.legacy_source_fingerprint, normalized)
-      }
-      const assignment = assignStableChapterNumbers(run.purpose, normalized)
-      const chapters = assignment.chapters
-      const sourceDisplay = sources.map(source => parseJson<ImportSourceDisplayMetadata>(
-        source.display_json,
-        { displayName: '', mediaType: '', size: 0 },
-      ))
-      const wordCounts = new Map(metadata.map(chapter => [
-        sourceChapterKey(chapter.source_id, chapter.source_chapter_number),
-        chapter.word_count,
-      ]))
-      const previewChapters = chapters.map(chapter => ({
-        number: chapter.number,
-        title: chapter.title,
-        wordCount: wordCounts.get(sourceChapterKey(chapter.sourceId, chapter.sourceChapterNumber)) ?? 0,
-        contentSize: chapter.contentSize,
-      }))
-      const inspectionFor = (
-        newChapterNumbers: number[],
-        conflictChapterNumbers: number[],
-        duplicateChapterNumbers: number[],
-      ) => createPreparationInspection(runId, run.purpose, sourceDisplay, previewChapters, {
-        newChapterNumbers, conflictChapterNumbers, duplicateChapterNumbers,
-      })
-      const manifestFingerprint = hashManifest(run.purpose, chapters)
-      const resumable = matchingResumableRun(run.purpose, run.source_fingerprint, manifestFingerprint)
-      if (resumable && resumable.id !== runId) {
-        const duplicateChapterNumbers = chapters.map(chapter => chapter.number)
-        discardProvisionalParsingRun(runId)
-        return {
-          classification: 'resumable' as const,
-          run: rowToSnapshot(resumable),
-          newChapterNumbers: [],
-          conflictChapterNumbers: [],
-          duplicateChapterNumbers,
-          inspection: inspectionFor([], [], duplicateChapterNumbers),
+        const requestedOptions = readRunStageOptions(runId, run.purpose)
+        const resumable = matchingResumableRun(run.purpose, run.source_fingerprint, manifestFingerprint)
+        if (resumable && resumable.id !== runId) {
+          const freeze = readPortableRuntimeFreeze(getCurrentProjectPath())
+          let reconciled: ReturnType<typeof reconcilePreparedResumableRun> = null
+          if (
+            resumable.purpose === 'reference'
+            && resumable.stage === 'prepared'
+            && resumable.status === 'ready'
+            && !freeze.isFrozen('import_runs', resumable.id)
+          ) {
+            try {
+              reconciled = reconcilePreparedResumableRun(db(), {
+                resumableId: resumable.id, resumablePurpose: resumable.purpose,
+                resumableNamespace: resumable.effect_namespace, provisionalRunId: runId,
+                sourceIds: sources.map(source => source.source_id), chapters, requestedOptions,
+              })
+            } catch (error) {
+              if (error instanceof Error && error.message === 'IMPORT_RUN_OPTIONS_INVALID') {
+                discardOnOptionsInvalid = true
+              }
+              throw error
+            }
+          }
+          discardProvisionalParsingRun(db(), runId)
+          if (reconciled && reconciled.classification !== 'new') {
+            return {
+              classification: reconciled.classification, run: undefined,
+              newChapterNumbers: reconciled.newChapterNumbers,
+              conflictChapterNumbers: reconciled.conflictChapterNumbers,
+              duplicateChapterNumbers: reconciled.duplicateChapterNumbers,
+              inspection: inspectionFor(reconciled.newChapterNumbers, reconciled.conflictChapterNumbers, reconciled.duplicateChapterNumbers),
+            }
+          }
+          const duplicateChapterNumbers = reconciled ? reconciled.duplicateChapterNumbers : chapters.map(chapter => chapter.number)
+          const newChapterNumbers = reconciled ? reconciled.newChapterNumbers : []
+          return {
+            classification: 'resumable' as const, run: rowToSnapshot(readRunRow(resumable.id)!),
+            newChapterNumbers, conflictChapterNumbers: [], duplicateChapterNumbers,
+            inspection: inspectionFor(newChapterNumbers, [], duplicateChapterNumbers),
+          }
         }
-      }
-      if (overlappingResumableSourceRun(runId, run.purpose)) {
-        throw new Error('IMPORT_RUN_SOURCE_OVERLAP')
-      }
-      const sourceIds = sources.map(source => source.source_id)
-      const completed = latestCompletedRun(run.purpose, run.source_fingerprint)
-      const completedManifest = completedChapterManifest(run.purpose, sourceIds)
-      const conflictChapterNumbers = chapters.filter(chapter => {
-        const previous = completedManifest.get(sourceChapterKey(chapter.sourceId, chapter.sourceChapterNumber))
-        return previous !== undefined && (
-          previous.title !== chapter.title
-          || previous.contentFingerprint !== chapter.contentFingerprint
-          || previous.contentSize !== chapter.contentSize
+        if (overlappingResumableSourceRunInDb<ImportRunRow>(db(), runId, run.purpose)) {
+          throw new Error('IMPORT_RUN_SOURCE_OVERLAP')
+        }
+        const sourceIds = sources.map(source => source.source_id)
+        const completed = latestCompletedRunInDb<ImportRunRow>(db(), run.purpose, run.source_fingerprint)
+        const { conflictChapterNumbers, duplicateChapterNumbers, newChapters } = classifyReferenceChapters(
+          db(), sourceIds, chapters, requestedOptions,
         )
-      }).map(chapter => chapter.number)
-      const duplicateChapterNumbers = chapters.filter(chapter => {
-        const previous = completedManifest.get(sourceChapterKey(chapter.sourceId, chapter.sourceChapterNumber))
-        return previous !== undefined
-          && previous.title === chapter.title
-          && previous.contentFingerprint === chapter.contentFingerprint
-          && previous.contentSize === chapter.contentSize
-      }).map(chapter => chapter.number)
-      const newChapters = chapters.filter(chapter => (
-        !completedManifest.has(sourceChapterKey(chapter.sourceId, chapter.sourceChapterNumber))
-      ))
-      if (conflictChapterNumbers.length > 0) {
-        discardProvisionalParsingRun(runId)
+        if (conflictChapterNumbers.length > 0) {
+          discardProvisionalParsingRun(db(), runId)
+          return {
+            classification: 'conflict' as const, run: undefined,
+            newChapterNumbers: newChapters.map(chapter => chapter.number),
+            conflictChapterNumbers, duplicateChapterNumbers,
+            inspection: inspectionFor(
+              newChapters.map(chapter => chapter.number), conflictChapterNumbers, duplicateChapterNumbers,
+            ),
+          }
+        }
+        if (newChapters.length === 0) {
+          db().prepare('DELETE FROM import_runs WHERE id = ?').run(runId)
+          return {
+            classification: 'exact-duplicate' as const, run: undefined,
+            newChapterNumbers: [], conflictChapterNumbers: [], duplicateChapterNumbers,
+            inspection: inspectionFor([], [], duplicateChapterNumbers),
+          }
+        }
+        const insertMapping = db().prepare(`
+          INSERT INTO import_source_chapter_map (purpose, source_id, source_chapter_number, chapter_number)
+          VALUES (?, ?, ?, ?)
+        `)
+        assignment.newMappings.forEach(mapping => insertMapping.run(
+          run.purpose, mapping.sourceId, mapping.sourceChapterNumber, mapping.chapterNumber,
+        ))
+        insertPreparedChaptersFromSource(db(), runId, newChapters)
+        db().prepare(`
+          UPDATE import_runs
+          SET stage = 'prepared', status = 'ready', manifest_fingerprint = ?,
+              total_chapters = ?, total_content_size = ?, manifest_chapter_count = ?,
+              manifest_content_size = ?, manifest_word_count = ?, completed_chapters = 0,
+              base_run_id = ?, last_error = '', updated_at = datetime('now')
+          WHERE id = ? AND stage = 'parsing'
+        `).run(
+          manifestFingerprint,
+          newChapters.length,
+          newChapters.reduce((sum, chapter) => sum + chapter.contentSize, 0),
+          chapters.length,
+          sources.reduce((sum, source) => sum + source.content_size, 0),
+          sources.reduce((sum, source) => sum + source.word_count, 0),
+          completed?.id ?? null,
+          runId,
+        )
         return {
-          classification: 'conflict' as const, run: undefined,
+          classification: 'new' as const, run: this.get(runId)!,
           newChapterNumbers: newChapters.map(chapter => chapter.number),
-          conflictChapterNumbers, duplicateChapterNumbers,
+          conflictChapterNumbers: [], duplicateChapterNumbers,
           inspection: inspectionFor(
-            newChapters.map(chapter => chapter.number), conflictChapterNumbers, duplicateChapterNumbers,
+            newChapters.map(chapter => chapter.number), [], duplicateChapterNumbers,
           ),
         }
+      })()
+    } catch (error) {
+      if (discardOnOptionsInvalid) {
+        db().transaction(() => discardProvisionalParsingRun(db(), runId))()
       }
-      if (newChapters.length === 0) {
-        db().prepare('DELETE FROM import_runs WHERE id = ?').run(runId)
-        return {
-          classification: 'exact-duplicate' as const, run: undefined,
-          newChapterNumbers: [], conflictChapterNumbers: [], duplicateChapterNumbers,
-          inspection: inspectionFor([], [], duplicateChapterNumbers),
-        }
-      }
-      const insertMapping = db().prepare(`
-        INSERT INTO import_source_chapter_map (purpose, source_id, source_chapter_number, chapter_number)
-        VALUES (?, ?, ?, ?)
-      `)
-      assignment.newMappings.forEach(mapping => insertMapping.run(
-        run.purpose, mapping.sourceId, mapping.sourceChapterNumber, mapping.chapterNumber,
-      ))
-      const insertChapter = db().prepare(`
-        INSERT INTO import_run_chapters (
-          run_id, chapter_number, source_id, source_chapter_number,
-          title, content_fingerprint, content_size, content_snapshot
-        )
-        SELECT ?, ?, source_id, source_chapter_number, title, content_fingerprint, content_size, content_snapshot
-        FROM import_run_source_chapters
-        WHERE run_id = ? AND source_id = ? AND source_chapter_number = ?
-      `)
-      for (const chapter of newChapters) {
-        insertChapter.run(runId, chapter.number, runId, chapter.sourceId, chapter.sourceChapterNumber)
-      }
-      db().prepare(`
-        UPDATE import_runs
-        SET stage = 'prepared', status = 'ready', manifest_fingerprint = ?,
-            total_chapters = ?, total_content_size = ?, manifest_chapter_count = ?,
-            manifest_content_size = ?, manifest_word_count = ?, completed_chapters = 0,
-            base_run_id = ?, last_error = '', updated_at = datetime('now')
-        WHERE id = ? AND stage = 'parsing'
-      `).run(
-        manifestFingerprint,
-        newChapters.length,
-        newChapters.reduce((sum, chapter) => sum + chapter.contentSize, 0),
-        chapters.length,
-        sources.reduce((sum, source) => sum + source.content_size, 0),
-        sources.reduce((sum, source) => sum + source.word_count, 0),
-        completed?.id ?? null,
-        runId,
-      )
-      return {
-        classification: 'new' as const, run: this.get(runId)!,
-        newChapterNumbers: newChapters.map(chapter => chapter.number),
-        conflictChapterNumbers: [], duplicateChapterNumbers,
-        inspection: inspectionFor(
-          newChapters.map(chapter => chapter.number), [], duplicateChapterNumbers,
-        ),
-      }
-    })()
+      throw error
+    }
   }
 
-  static prepare(candidate: ImportRunPrepareRequest): ImportRunPreparationResult {
+  static prepare(
+    candidate: ImportRunPrepareRequest,
+    options?: { allowLegacy?: boolean },
+  ): ImportRunPreparationResult {
     const runId = candidate.runId?.trim()
     if (!runId || runId.length > 160 || !SHA256.test(candidate.sourceFingerprint)) {
       throw new Error('IMPORT_RUN_ID_INVALID')
@@ -2261,6 +2218,11 @@ export class ImportRunRepository {
         if (candidate.authorInference) {
           recordRunOption(runId, `import:${candidate.purpose}:${runId}`, 'authorInference')
           recordRunOption(runId, `import:${candidate.purpose}:${runId}`, 'blueprintsBeforeGlobal')
+          recordModuleOptions(runId, `import:${candidate.purpose}:${runId}`, {
+            skipStyle: candidate.skipStyle === true,
+            skipGlobal: candidate.skipGlobal === true,
+            skipBlueprints: candidate.skipBlueprints === true,
+          })
         }
         const insertChapter = db().prepare(`
           INSERT INTO import_run_chapters (
@@ -2330,30 +2292,12 @@ export class ImportRunRepository {
         }
       }
 
-      const completed = latestCompletedRun(candidate.purpose, candidate.sourceFingerprint)
-      const completedManifest = completedChapterManifest(candidate.purpose, sourceIds)
-      const conflictChapterNumbers = chapters
-        .filter(chapter => {
-          const previous = completedManifest.get(sourceChapterKey(chapter.sourceId, chapter.sourceChapterNumber))
-          return previous !== undefined && (
-            previous.title !== chapter.title
-            || previous.contentFingerprint !== chapter.contentFingerprint
-            || previous.contentSize !== chapter.contentSize
-          )
-        })
-        .map(chapter => chapter.number)
-      const duplicateChapterNumbers = chapters
-        .filter(chapter => {
-          const previous = completedManifest.get(sourceChapterKey(chapter.sourceId, chapter.sourceChapterNumber))
-          return previous !== undefined
-            && previous.title === chapter.title
-            && previous.contentFingerprint === chapter.contentFingerprint
-            && previous.contentSize === chapter.contentSize
-        })
-        .map(chapter => chapter.number)
-      const newChapters = chapters.filter(chapter => (
-        !completedManifest.has(sourceChapterKey(chapter.sourceId, chapter.sourceChapterNumber))
-      ))
+      const referenceOptions = assertValidReferenceOptions(candidate)
+      if (!options?.allowLegacy) assertExplicitReferenceIsolationMode(referenceOptions)
+      const completed = latestCompletedRunInDb<ImportRunRow>(db(), candidate.purpose, candidate.sourceFingerprint)
+      const { conflictChapterNumbers, duplicateChapterNumbers, newChapters } = classifyReferenceChapters(
+        db(), sourceIds, chapters, referenceOptions,
+      )
 
       if (conflictChapterNumbers.length > 0) {
         return {
@@ -2394,12 +2338,17 @@ export class ImportRunRepository {
         )
       }
 
+      const initialStage = importStagesFor({
+        purpose: 'reference',
+        blueprintsBeforeGlobal: true,
+        ...referenceOptions,
+      })[0]!
       db().prepare(`
         INSERT INTO import_runs (
           id, purpose, root_run_id, effect_namespace, source_fingerprint, manifest_fingerprint, source_display_json,
           locale, stage, status, total_chapters, total_content_size, completed_chapters, base_run_id
           , manifest_chapter_count, manifest_content_size, manifest_word_count
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'knowledge', 'ready', ?, ?, 0, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?, 0, ?, ?, ?, ?)
       `).run(
         runId,
         candidate.purpose,
@@ -2409,6 +2358,7 @@ export class ImportRunRepository {
         manifestFingerprint,
         JSON.stringify(sourceDisplay),
         candidate.locale,
+        initialStage,
         chaptersToPersist.length,
         chaptersToPersist.reduce((sum, chapter) => sum + chapter.contentSize, 0),
         completed?.id ?? null,
@@ -2417,6 +2367,7 @@ export class ImportRunRepository {
         manifestWordCount,
       )
       recordRunOption(runId, `import:${candidate.purpose}:${runId}`, 'blueprintsBeforeGlobal')
+      recordModuleOptions(runId, `import:${candidate.purpose}:${runId}`, referenceOptions)
       const insertChapter = db().prepare(`
         INSERT INTO import_run_chapters (
           run_id, chapter_number, source_id, source_chapter_number,
@@ -2495,6 +2446,35 @@ export class ImportRunRepository {
     const run = readRunRow(runId)
     if (!run) return corruptedReceipt()
     return rowToEffectReceipt(row, run)
+  }
+
+  static listEffectReceipts(runId: string): ImportRunEffectReceipt[] {
+    const run = readRunRow(runId)
+    if (!run) return []
+    const rows = db().prepare(`
+      SELECT * FROM import_run_receipts
+      WHERE run_id = ? AND state = 'committed'
+      ORDER BY stage ASC, batch_id ASC
+    `).all(runId) as ImportRunEffectReceiptRow[]
+    return rows.map(row => rowToEffectReceipt(row, run))
+  }
+
+  static readParsedRunManifest(runId: string): PersistedParsedRunManifest | null {
+    return readParsedRunManifestFromDb(db(), runId)
+  }
+
+  static reconfigurePreparedRun(
+    runId: string,
+    options: ImportRunModuleOptions,
+  ): { run?: ImportRunSnapshot; preparation?: ImportRunPreparationResult } {
+    readPortableRuntimeFreeze(getCurrentProjectPath()).assertMutable('import_runs', runId)
+    return db().transaction(() => reconfigurePreparedRunInDb(db(), readRunRow(runId), options, id => this.get(id)))()
+  }
+
+  static configureOptions(runId: string, options: ImportRunModuleOptions): ImportRunSnapshot {
+    const result = this.reconfigurePreparedRun(runId, options)
+    if (!result.run) throw new Error('IMPORT_RUN_STATE_CONFLICT')
+    return result.run
   }
 
   static prepareEffectReceipt(
@@ -2578,8 +2558,9 @@ export class ImportRunRepository {
       `).get(runId, stage, batchId) as ImportRunEffectReceiptRow | undefined
       if (!row) throw new Error('IMPORT_RUN_RECEIPT_NOT_FOUND')
       const validatedReceipt = rowToEffectReceipt(row, run)
+      const referenceIsolated = run.purpose === 'reference' && readRunOption(runId, 'referenceIsolated')
       if (row.state === 'committed') {
-        if (row.kind === 'chapter-blueprint-range' && run.stage === 'blueprints') {
+        if (row.kind === 'chapter-blueprint-range' && run.stage === 'blueprints' && !referenceIsolated) {
           assertExecution(runId, execution, now)
           BlueprintRepository.fillMissingChapters((validatedReceipt.effectReceipt as BlueprintRangeCommitReceipt).characterSyncInput)
         }
@@ -2598,62 +2579,62 @@ export class ImportRunRepository {
         if (!assertGenerationSources || !['global', 'style', 'blueprints'].includes(stage)) throw new Error('GENERATION_GUARD_REQUIRED')
         assertGenerationSources(generationRunHandle, { runId, stage: stage as 'global' | 'style' | 'blueprints', batchId })
       }
-      switch (row.kind) {
-        case 'project-global-facts':
-          effectReceipt = ImportGlobalFactsRepository.commit(
-            parseJson<ImportGlobalFactsRequest>(row.payload_json, {} as ImportGlobalFactsRequest),
-            'fill-empty',
-          )
-          break
-        case 'project-writing-style': {
-          const payload = parseJson<{ writingStyle?: unknown; generationRunHandle?: MainGenerationRunHandle }>(row.payload_json, {})
-          if (typeof payload.writingStyle !== 'string' || !payload.writingStyle.trim()) {
-            throw new Error('IMPORT_RUN_RECEIPT_PAYLOAD_INVALID')
+      if (referenceIsolated && row.kind !== 'author-finalized-batch') {
+        effectReceipt = buildReferenceIsolatedReceipt(row.kind, row.payload_json)
+      } else {
+        switch (row.kind) {
+          case 'project-global-facts': {
+            const globalPayload = parseJson<ImportGlobalFactsRequest>(row.payload_json, {} as ImportGlobalFactsRequest)
+            effectReceipt = ImportGlobalFactsRepository.commit(globalPayload, 'fill-empty')
+            break
           }
-          const writingStyle = payload.writingStyle.trim()
-          const fill = planImportFill(['writingStyle'], { writingStyle: ProjectCoreRepository.get()?.writingStyle }, { writingStyle })
-          ProjectCoreRepository.update(fill.patch)
-          effectReceipt = {
-            mode: 'fill-empty',
-            writingStyle: ProjectCoreRepository.get()?.writingStyle ?? '',
-            suggestions: fill.suggestions,
+          case 'project-writing-style': {
+            const payload = parseJson<{ writingStyle?: unknown; generationRunHandle?: MainGenerationRunHandle }>(row.payload_json, {})
+            if (typeof payload.writingStyle !== 'string' || !payload.writingStyle.trim()) {
+              throw new Error('IMPORT_RUN_RECEIPT_PAYLOAD_INVALID')
+            }
+            const writingStyle = payload.writingStyle.trim()
+            const fill = planImportFill(['writingStyle'], { writingStyle: ProjectCoreRepository.get()?.writingStyle }, { writingStyle })
+            ProjectCoreRepository.update(fill.patch)
+            effectReceipt = {
+              mode: 'fill-empty',
+              writingStyle: ProjectCoreRepository.get()?.writingStyle ?? '',
+              suggestions: fill.suggestions,
+            }
+            break
           }
-          break
+          case 'chapter-blueprint-range': {
+            const blueprintPayload = parseJson<BlueprintRangeCommitRequest>(row.payload_json, {} as BlueprintRangeCommitRequest)
+            effectReceipt = BlueprintRepository.commitRange(blueprintPayload, undefined, undefined, 'fill-empty')
+            break
+          }
+          case 'author-finalized-batch': {
+            assertAuthorEffectRunBinding(run, row.kind, validatedReceipt.payload)
+            const projectRoot = getCurrentProjectPath()
+            if (!projectRoot) throw new Error('PROJECT_NOT_OPEN')
+            const chapters = (db().prepare(`
+              SELECT chapter_number, source_id, source_chapter_number,
+                     title, content_fingerprint, content_size, content_snapshot
+              FROM import_run_chapters WHERE run_id = ? ORDER BY chapter_number ASC
+            `).all(runId) as ImportRunChapterRow[]).map(chapterRowToSnapshot).map(chapter => ({
+              chapterNumber: chapter.number,
+              title: chapter.title,
+              content: chapter.content,
+              wordCount: countDraftUnits(chapter.content),
+            }))
+            const commitManifestFingerprint = FinalizedDraftImportRepository.preview(chapters).manifestFingerprint
+            effectReceipt = FinalizedDraftImportRepository.commit(projectRoot, {
+              operationId: `author-import:${runId}`,
+              expectedAuthorityFingerprint: run.authority_fingerprint,
+              expectedManifestFingerprint: run.manifest_fingerprint,
+              expectedCommitManifestFingerprint: commitManifestFingerprint,
+              chapters,
+            })
+            break
+          }
+          default:
+            throw new Error('IMPORT_RUN_RECEIPT_KIND_UNSUPPORTED')
         }
-        case 'chapter-blueprint-range':
-          effectReceipt = BlueprintRepository.commitRange(
-            parseJson<BlueprintRangeCommitRequest>(row.payload_json, {} as BlueprintRangeCommitRequest),
-            undefined,
-            undefined,
-            'fill-empty',
-          )
-          break
-        case 'author-finalized-batch': {
-          assertAuthorEffectRunBinding(run, row.kind, validatedReceipt.payload)
-          const projectRoot = getCurrentProjectPath()
-          if (!projectRoot) throw new Error('PROJECT_NOT_OPEN')
-          const chapters = (db().prepare(`
-            SELECT chapter_number, source_id, source_chapter_number,
-                   title, content_fingerprint, content_size, content_snapshot
-            FROM import_run_chapters WHERE run_id = ? ORDER BY chapter_number ASC
-          `).all(runId) as ImportRunChapterRow[]).map(chapterRowToSnapshot).map(chapter => ({
-            chapterNumber: chapter.number,
-            title: chapter.title,
-            content: chapter.content,
-            wordCount: countDraftUnits(chapter.content),
-          }))
-          const commitManifestFingerprint = FinalizedDraftImportRepository.preview(chapters).manifestFingerprint
-          effectReceipt = FinalizedDraftImportRepository.commit(projectRoot, {
-            operationId: `author-import:${runId}`,
-            expectedAuthorityFingerprint: run.authority_fingerprint,
-            expectedManifestFingerprint: run.manifest_fingerprint,
-            expectedCommitManifestFingerprint: commitManifestFingerprint,
-            chapters,
-          })
-          break
-        }
-        default:
-          throw new Error('IMPORT_RUN_RECEIPT_KIND_UNSUPPORTED')
       }
       const checkpoint = applyBatchCheckpoint(run, stage, batchId, 'receipt')
       db().prepare(`
@@ -2699,14 +2680,15 @@ export class ImportRunRepository {
       const sameActiveOwner = row.execution_owner === normalizedOwner && row.lease_expires_at > now
       const epoch = sameActiveOwner ? row.execution_epoch : row.execution_epoch + 1
       const expiresAt = now + leaseMs
+      const firstPreparedStage = importStagesFor(readRunStageOptions(runId, row.purpose))[0]!
       db().prepare(`
         UPDATE import_runs
-        SET stage = CASE WHEN stage = 'prepared' THEN 'knowledge' ELSE stage END,
+        SET stage = CASE WHEN stage = 'prepared' THEN ? ELSE stage END,
             status = 'running', resumable = 1, cancel_requested = 0,
             last_error = '', execution_owner = ?, execution_epoch = ?, lease_expires_at = ?,
             updated_at = datetime('now')
         WHERE id = ?
-      `).run(normalizedOwner, epoch, expiresAt, runId)
+      `).run(firstPreparedStage, normalizedOwner, epoch, expiresAt, runId)
       if (assertGenerationSources) discardStalePreparedEffects(readRunRow(runId)!, assertGenerationSources)
       if (db().prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='generation_runs'").get()) {
         const current = readRunRow(runId)!
@@ -2737,7 +2719,12 @@ export class ImportRunRepository {
     return { ...execution, expiresAt }
   }
 
-  static restart(runId: string, nextRunId: string, now = Date.now()): ImportRunSnapshot {
+  static restart(
+    runId: string,
+    nextRunId: string,
+    now = Date.now(),
+    moduleOptions?: ImportRunModuleOptions,
+  ): ImportRunSnapshot {
     const normalizedNextId = nextRunId.trim()
     if (!normalizedNextId || normalizedNextId.length > 160) throw new Error('IMPORT_RUN_ID_INVALID')
     return db().transaction(() => {
@@ -2752,6 +2739,15 @@ export class ImportRunRepository {
         throw new Error('IMPORT_RUN_AUTHOR_RESTART_FORBIDDEN')
       }
       if (readRunRow(normalizedNextId)) throw new Error('IMPORT_RUN_ID_CONFLICT')
+      const previousOptions = readRunStageOptions(runId, source.purpose)
+      const nextModuleOptions = moduleOptions !== undefined
+        ? validateStrictReferenceOptions(moduleOptions, previousOptions)
+        : previousOptions
+      const restartingParsing = source.stage === 'parsing'
+      const optionsChanged = !moduleOptionsEqual(previousOptions, nextModuleOptions)
+      const reclassified = !restartingParsing && optionsChanged
+        ? reclassifyRestartSourceManifest(db(), runId, source.purpose, nextModuleOptions)
+        : null
       const fenced = db().prepare(`
         UPDATE import_runs
         SET resumable = 0, cancel_requested = 0,
@@ -2760,8 +2756,14 @@ export class ImportRunRepository {
         WHERE id = ? AND execution_epoch = ?
       `).run(runId, source.execution_epoch)
       if (fenced.changes !== 1) throw new Error('IMPORT_RUN_EXECUTOR_BUSY')
-      const restartStage = source.stage
-      const restartingParsing = restartStage === 'parsing'
+      const { restartStage, carryForward } = planRestartForReferenceRun(db(), {
+        sourceRunId: runId, sourceStage: source.stage, purpose: source.purpose,
+        previousOptions, nextModuleOptions, chapterSetChanged: reclassified?.chapterSetChanged,
+        importStagesFor,
+      })
+      const nextNamespace = `import:${source.purpose}:${normalizedNextId}`
+      const nextTotalChapters = restartingParsing ? 0 : (reclassified?.totalChapters ?? source.total_chapters)
+      const nextTotalContentSize = restartingParsing ? 0 : (reclassified?.totalContentSize ?? source.total_content_size)
       db().prepare(`
         INSERT INTO import_runs (
           id, purpose, root_run_id, effect_namespace, source_fingerprint, manifest_fingerprint,
@@ -2773,7 +2775,7 @@ export class ImportRunRepository {
         normalizedNextId,
         source.purpose,
         source.root_run_id,
-        `import:${source.purpose}:${normalizedNextId}`,
+        nextNamespace,
         source.source_fingerprint,
         restartingParsing ? '0'.repeat(64) : source.manifest_fingerprint,
         source.authority_fingerprint,
@@ -2781,46 +2783,24 @@ export class ImportRunRepository {
         source.source_display_json,
         source.locale,
         restartStage,
-        restartingParsing ? 0 : source.total_chapters,
-        restartingParsing ? 0 : source.total_content_size,
+        nextTotalChapters,
+        nextTotalContentSize,
         restartingParsing ? null : source.base_run_id,
         restartingParsing ? 0 : source.manifest_chapter_count,
         restartingParsing ? 0 : source.manifest_content_size,
         restartingParsing ? 0 : source.manifest_word_count,
       )
-      if (readRunOption(runId, 'blueprintsBeforeGlobal')) {
-        recordRunOption(normalizedNextId, `import:${source.purpose}:${normalizedNextId}`, 'blueprintsBeforeGlobal')
+      if (previousOptions.blueprintsBeforeGlobal) {
+        recordRunOption(normalizedNextId, nextNamespace, 'blueprintsBeforeGlobal')
       }
+      recordModuleOptions(normalizedNextId, nextNamespace, nextModuleOptions)
       if (restartingParsing) {
-        db().prepare(`
-          INSERT INTO import_run_sources (
-            run_id, source_index, source_id, source_fingerprint, legacy_source_fingerprint, display_json, status,
-            manifest_fingerprint, chapter_count, content_size, word_count, last_error
-          )
-          SELECT ?, source_index, source_id, source_fingerprint, legacy_source_fingerprint, display_json,
-                 'pending', '', 0, 0, 0,
-                 ''
-          FROM import_run_sources WHERE run_id = ? ORDER BY source_index
-        `).run(normalizedNextId, runId)
+        copyRestartedParsingSources(db(), runId, normalizedNextId)
       } else {
-        db().prepare(`
-          INSERT INTO import_run_sources (
-            run_id, source_index, source_id, source_fingerprint, legacy_source_fingerprint, display_json, status,
-            manifest_fingerprint, chapter_count, content_size, word_count, last_error
-          )
-          SELECT ?, source_index, source_id, source_fingerprint, legacy_source_fingerprint, display_json, status,
-                 manifest_fingerprint, chapter_count, content_size, word_count, last_error
-          FROM import_run_sources WHERE run_id = ? ORDER BY source_index
-        `).run(normalizedNextId, runId)
-        db().prepare(`
-          INSERT INTO import_run_chapters (
-            run_id, chapter_number, source_id, source_chapter_number,
-            title, content_fingerprint, content_size, content_snapshot
-          )
-          SELECT ?, chapter_number, source_id, source_chapter_number,
-                 title, content_fingerprint, content_size, content_snapshot
-          FROM import_run_chapters WHERE run_id = ? ORDER BY chapter_number
-        `).run(normalizedNextId, runId)
+        copyRestartedRunSourcesAndChapters(db(), runId, normalizedNextId, reclassified?.chapters)
+        if (carryForward) {
+          writeCarriedForwardIsolatedReceipts(db(), carryForward.entries, normalizedNextId, nextNamespace)
+        }
       }
       return this.get(normalizedNextId)!
     })()

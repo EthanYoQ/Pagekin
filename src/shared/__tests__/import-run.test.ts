@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest'
 import {
   createImportRunChapterBatchCheckpointId,
   expectedImportRunEffectKey,
+  hasActiveReferenceModule,
+  importStagesFor,
   parseImportRunChapterBatchCheckpointId,
 } from '../import-run'
 
@@ -45,5 +47,63 @@ describe('import-run chapter batch checkpoint IDs', () => {
     expect(() => createImportRunChapterBatchCheckpointId([
       { number: 7, contentFingerprint: 'not-a-sha256' },
     ])).toThrow(/指纹/)
+  })
+})
+
+describe('importStagesFor modular stage plans', () => {
+  it('preserves legacy plans when new module flags are absent', () => {
+    expect(importStagesFor({ purpose: 'reference' })).toEqual([
+      'knowledge', 'global', 'style', 'blueprints', 'refresh', 'completed',
+    ])
+    expect(importStagesFor({ purpose: 'reference', blueprintsBeforeGlobal: true })).toEqual([
+      'knowledge', 'style', 'blueprints', 'global', 'refresh', 'completed',
+    ])
+    expect(importStagesFor({ purpose: 'author-manuscript', authorInference: false })).toEqual([
+      'author-commit', 'author-publish', 'author-postprocess', 'refresh', 'completed',
+    ])
+    expect(importStagesFor({ purpose: 'author-manuscript', authorInference: true, blueprintsBeforeGlobal: true })).toEqual([
+      'author-commit', 'author-publish', 'author-postprocess', 'style', 'blueprints', 'global', 'refresh', 'completed',
+    ])
+  })
+
+  it('plans styleOnly reference runs with only style and refresh', () => {
+    expect(importStagesFor({ purpose: 'reference', styleOnly: true })).toEqual([
+      'style', 'refresh', 'completed',
+    ])
+    expect(hasActiveReferenceModule({ styleOnly: true })).toBe(true)
+  })
+
+  it('plans modular reference and author subsets respecting blueprintsBeforeGlobal', () => {
+    expect(importStagesFor({
+      purpose: 'reference',
+      referenceIsolated: true,
+      blueprintsBeforeGlobal: true,
+      skipKnowledge: true,
+      skipBlueprints: true,
+    })).toEqual(['style', 'global', 'refresh', 'completed'])
+
+    expect(importStagesFor({
+      purpose: 'reference',
+      referenceIsolated: true,
+      blueprintsBeforeGlobal: true,
+      skipKnowledge: true,
+      skipStyle: true,
+    })).toEqual(['blueprints', 'global', 'refresh', 'completed'])
+
+    expect(importStagesFor({
+      purpose: 'author-manuscript',
+      authorInference: true,
+      blueprintsBeforeGlobal: true,
+      skipBlueprints: true,
+    })).toEqual([
+      'author-commit', 'author-publish', 'author-postprocess', 'style', 'global', 'refresh', 'completed',
+    ])
+
+    expect(hasActiveReferenceModule({
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: true,
+    })).toBe(false)
   })
 })

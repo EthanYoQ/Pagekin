@@ -30,12 +30,22 @@ export interface InspectedImportSource extends EncodedImportSourceIdentity {
   size: number
 }
 
+export interface ResolvedImportInspectionIdentity {
+  projectPath: string
+  sourceFingerprint: string
+  sourceIds: string[]
+  sourceFingerprints: string[]
+  legacySourceFingerprints?: string[]
+  legacyCollectionFingerprint?: string
+}
+
 export interface ImportInspection {
   inspectionId: string
   purpose: ImportPurpose
   webContentsId: number
   sources: InspectedImportSource[]
   chapters: InspectedImportChapter[]
+  resolvedIdentity?: ResolvedImportInspectionIdentity
   totalWords: number
   totalBytes: number
   expiresAt: number
@@ -67,12 +77,22 @@ export class ImportInspectionStore {
     purpose: ImportPurpose
     sources: InspectedImportSource[]
     chapters: InspectedImportChapter[]
+    resolvedIdentity?: ResolvedImportInspectionIdentity
   }): ImportInspectionSummary {
     this.removeExpired()
     if (input.chapters.length === 0) throw new Error('IMPORT_INSPECTION_INVALID')
     if (input.chapters.length > MAX_IMPORT_CHAPTERS) throw new Error('IMPORT_CHAPTER_COUNT_EXCEEDED')
     if (input.sources.length === 0 || input.sources.length > MAX_IMPORT_SOURCE_FILES) {
       throw new Error('IMPORT_INSPECTION_INVALID')
+    }
+    if (input.resolvedIdentity) {
+      const identity = input.resolvedIdentity
+      if (
+        !identity.projectPath
+        || !SHA256.test(identity.sourceFingerprint)
+        || identity.sourceIds.length !== input.sources.length
+        || identity.sourceFingerprints.length !== input.sources.length
+      ) throw new Error('IMPORT_INSPECTION_INVALID')
     }
     for (const source of input.sources) {
       if (
@@ -129,6 +149,7 @@ export class ImportInspectionStore {
       webContentsId: input.webContentsId,
       sources: input.sources,
       chapters: input.chapters,
+      ...(input.resolvedIdentity ? { resolvedIdentity: input.resolvedIdentity } : {}),
       totalWords: input.chapters.reduce((sum, chapter) => sum + chapter.wordCount, 0),
       totalBytes,
       expiresAt: this.now() + this.ttlMs,

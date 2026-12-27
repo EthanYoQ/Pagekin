@@ -543,7 +543,7 @@ If nothing changed and no important character was introduced, return {"updates":
 
 [Boundaries]
 - Analyze craft only: narrative rhythm, structure, sentence patterns, descriptive balance, scene movement, and dialogue organization.
-- Do not repeat plot events, character names, place names, proprietary settings, signature scenes, or source sentences. Do not use or paraphrase the sample's dialogue, actions, objects, or events as examples; describe only techniques that would work in a different story.
+- Do not repeat or copy plot events, character names, place names, faction or skill names, proprietary settings, signature scenes, or source sentences. Do not use or paraphrase the sample's dialogue, actions, objects, or events as examples; extract only transferable prose craft, rhythm, sentence structure, and narrative distance that would work in a different story.
 - Extract only effective, transferable techniques; do not turn sample flaws or incidental patterns into drafting requirements.
 - Do not turn sample plot events, action or object quotas, per-scene allocations, or sample length into drafting requirements.
 - Use concise, specific, optional observations instead of general literary commentary.

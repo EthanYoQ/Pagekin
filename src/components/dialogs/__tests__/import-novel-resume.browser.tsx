@@ -6,6 +6,7 @@ import { page } from 'vitest/browser'
 import ImportNovelDialog from '../ImportNovelDialog'
 import RunSheet from '../../stage/run/RunSheet'
 import { useLocaleStore } from '../../../stores/locale-store'
+import { useLayoutStore } from '../../../stores/layout-store'
 import { useEditorStore } from '../../../stores/editor-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { useWorkflowStore, type WorkflowDefinition, type WorkflowRun } from '../../../stores/workflow-store'
@@ -564,8 +565,8 @@ describe('current-project reference import', () => {
 
     await expect.element(page.getByText('1 file selected', { exact: true })).toBeVisible()
     await expect.element(page.getByText('1 chapter', { exact: true })).toBeVisible()
-    await expect.element(page.getByText('Chapter blueprints: ~4K', { exact: true })).toBeVisible()
-    await expect.element(page.getByText('Total: ~19K', { exact: true })).toBeVisible()
+    await expect.element(page.getByText('Style extraction: ~4K (1 call)', { exact: true })).toBeVisible()
+    await expect.element(page.getByText('Total: ~4K (1 model call)', { exact: true })).toBeVisible()
     expect(invoke.mock.calls.some(([channel]) => channel === 'import:inspect-source')).toBe(false)
   })
 
@@ -654,26 +655,38 @@ describe('current-project reference import', () => {
     expect(invoke.mock.calls.some(([channel]) => String(channel).startsWith('kb:'))).toBe(false)
   })
 
-  it('shows the continuity requests with inference on and off and freezes the selected inference option', async () => {
+  it('shows the continuity requests with modular inference toggles and freezes the selected inference options', async () => {
     await act(async () => page.getByTestId('import-purpose-author').click())
-    const option = page.getByRole('checkbox', { name: /同时反推设定、架构、角色和蓝图/ })
-    await expect.element(option).toBeChecked()
-    await expect.element(page.getByText('只补空白，不覆盖已有内容')).toBeInTheDocument()
+    const styleOption = page.getByRole('checkbox', { name: '文风' })
+    const globalOption = page.getByRole('checkbox', { name: '设定与角色' })
+    const blueprintOption = page.getByRole('checkbox', { name: '逐章蓝图' })
+    await expect.element(styleOption).toBeChecked()
+    await expect.element(globalOption).toBeChecked()
+    await expect.element(blueprintOption).toBeChecked()
+    await expect.element(page.getByText(/只补空白，不覆盖已有内容/)).toBeInTheDocument()
     await act(async () => page.getByTestId('import-source-choose').click())
     const workload = page.getByTestId('author-import-workload')
     await expect.element(workload).toHaveTextContent('新增 1 章通常需 2 次 AI 请求')
-    await expect.element(workload).toHaveTextContent('已开反推')
+    await expect.element(workload).toHaveTextContent('已勾选反推')
 
-    await act(async () => page.getByText('同时反推设定、架构、角色和蓝图').click())
-    await expect.element(option).not.toBeChecked()
+    await act(async () => page.getByText('文风', { exact: true }).click())
+    await act(async () => page.getByText('设定与角色', { exact: true }).click())
+    await act(async () => page.getByText('逐章蓝图', { exact: true }).click())
+    await expect.element(styleOption).not.toBeChecked()
     await expect.element(workload).toHaveTextContent('新增 1 章通常需 2 次 AI 请求')
-    await expect.element(workload).not.toHaveTextContent('已开反推')
+    await expect.element(workload).not.toHaveTextContent('已勾选反推')
     expect(document.body.textContent).not.toMatch(/预估 AI 消耗|预计耗时/)
 
-    await act(async () => page.getByText('同时反推设定、架构、角色和蓝图').click())
+    await act(async () => page.getByText('文风', { exact: true }).click())
     await act(async () => page.getByRole('button', { name: /确认导入（1 章）/ }).click())
     const prepareCall = invoke.mock.calls.find(([channel]) => channel === 'db:import-run-prepare-inspection')
-    expect(prepareCall?.[1]).toMatchObject({ purpose: 'author-manuscript', authorInference: true })
+    expect(prepareCall?.[1]).toMatchObject({
+      purpose: 'author-manuscript',
+      authorInference: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+    })
   })
 
   it('counts only new author chapters in the workload and hides it for an exact duplicate', async () => {
@@ -691,11 +704,31 @@ describe('current-project reference import', () => {
 
   it('不勾选反推时创建请求冻结 false', async () => {
     await act(async () => page.getByTestId('import-purpose-author').click())
-    await act(async () => page.getByText('同时反推设定、架构、角色和蓝图').click())
+    await act(async () => page.getByText('文风', { exact: true }).click())
+    await act(async () => page.getByText('设定与角色', { exact: true }).click())
+    await act(async () => page.getByText('逐章蓝图', { exact: true }).click())
     await act(async () => page.getByTestId('import-source-choose').click())
     await act(async () => page.getByRole('button', { name: /确认导入（1 章）/ }).click())
     const prepareCall = invoke.mock.calls.find(([channel]) => channel === 'db:import-run-prepare-inspection')
     expect(prepareCall?.[1]).toMatchObject({ authorInference: false })
+  })
+
+  it('supports 3-intent reference decomposition with modular checkboxes and disables start when 0 modules are checked', async () => {
+    await act(async () => page.getByTestId('import-purpose-reference').click())
+    await expect.element(page.getByTestId('reference-isolation-notice')).toBeVisible()
+    await act(async () => page.getByTestId('import-target-current').click())
+    await act(async () => page.getByTestId('import-source-choose').click())
+    await expect.element(page.getByText('共 1 章')).toBeVisible()
+
+    const styleBox = page.getByRole('checkbox', { name: /文风与节奏/ })
+    await expect.element(styleBox).toBeChecked()
+    await act(async () => page.getByText('文风与节奏', { exact: true }).click())
+    await expect.element(page.getByRole('alert')).toHaveTextContent('请至少勾选一项要拆解的内容')
+    await expect.element(page.getByRole('button', { name: /导入当前项目（1 章）/ })).toBeDisabled()
+
+    await act(async () => page.getByText('逐章细纲样本', { exact: true }).click())
+    await expect.element(page.getByTestId('reference-blueprints-calls')).toHaveTextContent('预计 1 次调用')
+    await expect.element(page.getByRole('button', { name: /导入当前项目（1 章）/ })).not.toBeDisabled()
   })
 
   it('keeps the full incremental author preview visible while launching a new-only commit run', async () => {
@@ -1186,6 +1219,9 @@ describe('current-project reference import', () => {
           conflictChapterNumbers: [], duplicateChapterNumbers: [],
         },
       }
+      if (channel === 'db:import-run-configure-options') {
+        return { success: true, run: { ...preparedRestart, ...(args[1] as Record<string, unknown>) } }
+      }
       if (channel === 'db:project-core-get') return null
       if (channel === 'db:blueprint-get-all') return []
       return { success: true }
@@ -1364,7 +1400,7 @@ describe('current-project reference import', () => {
 describe('新外壳里的导入对话框', () => {
   it('同屏只有一个上墨的主按钮：用途、目标与可续导入的选中项是带对勾的次按钮', async () => {
     await act(async () => root.render(<div className="paper-ink"><ImportNovelDialog open onClose={vi.fn()} /></div>))
-    expect([...document.querySelectorAll('[role="dialog"] .pi-btn--primary')].map(button => button.textContent)).toEqual(['开始拆解仿写（0 章）'])
+    expect([...document.querySelectorAll('[role="dialog"] .pi-btn--primary')].map(button => button.textContent)).toEqual(['开始提取文风（0 章）'])
     await act(async () => root.render(<div />))
     invoke.mockImplementation(async (channel: string) => {
       if (channel === 'db:import-run-list-resumable') return [importRun({ id: 'first-run', status: 'failed' }), importRun({ id: 'second-run', status: 'failed' })]
@@ -1378,10 +1414,14 @@ describe('新外壳里的导入对话框', () => {
     const dialog = document.querySelector('[role="dialog"]')!
     expect([...dialog.querySelectorAll('.pi-btn--primary:not(:disabled)')].map(button => button.textContent)).toEqual(['继续导入'])
     const toggles = [...dialog.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')]
-    expect(toggles.map(button => [button.dataset.testid, button.getAttribute('aria-pressed'), button.classList.contains('pi-btn--secondary')])).toEqual([
-      ['import-purpose-reference', 'true', true], ['import-purpose-author', 'false', true],
-      ['import-target-new', 'false', true], ['import-target-current', 'true', true],
-      ['import-resumable-choice-first-run', 'true', true], ['import-resumable-choice-second-run', 'false', true],
+    expect(toggles.map(button => [button.dataset.testid, button.getAttribute('aria-pressed')])).toEqual([
+      ['import-intent-style-only', 'false'],
+      ['import-purpose-reference', 'true'],
+      ['import-purpose-author', 'false'],
+      ['import-target-new', 'false'],
+      ['import-target-current', 'true'],
+      ['import-resumable-choice-first-run', 'true'],
+      ['import-resumable-choice-second-run', 'false'],
     ])
     const pressed = getComputedStyle(page.getByTestId('import-target-current').element())
     const raised = getComputedStyle(page.getByTestId('import-target-new').element())
@@ -1403,7 +1443,7 @@ describe('新外壳里的导入对话框', () => {
       await act(async () => root.render(<div className="paper-ink"><ImportNovelDialog open onClose={vi.fn()} /></div>))
       const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
       const layer = getComputedStyle(dialog).backgroundColor
-      const on = page.getByTestId('import-purpose-reference').element()
+      const on = page.getByTestId('import-intent-style-only').element()
       const off = page.getByTestId('import-purpose-author').element()
       const style = getComputedStyle(on)
       const fill = composite(style.backgroundColor, layer)
@@ -1415,9 +1455,6 @@ describe('新外壳里的导入对话框', () => {
         edge: contrast(style.borderTopColor, layer) >= 3,
         text: contrast(style.color, fill) >= 4.5,
       }).toEqual({ layer: INK[theme].layer, border: INK[theme].accent, check: true, offCheck: false, edge: true, text: true })
-      const shownIcons = (button: Element) => [...button.querySelectorAll('svg')].filter(icon => getComputedStyle(icon).display !== 'none')
-        .map(icon => [...icon.classList].find(name => name.startsWith('lucide-') && name !== 'lucide-icon'))
-      expect([shownIcons(on), shownIcons(off)]).toEqual([['lucide-check'], ['lucide-file-text']])
       await page.screenshot({ path: `../../../../.runtime/rdx3-shots/import-dialog-selected-${theme}.png` })
     } finally {
       useThemeStore.setState(restore, true)
@@ -1462,5 +1499,695 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
     await expect.element(page.getByText('平均每章 10 词', { exact: true })).toBeVisible()
     await act(async () => useProjectStore.setState({ currentProject: { ...project, novelConfig: { ...project.novelConfig, writingLanguage: 'zh-CN' } } as never }))
     await expect.element(page.getByText('平均每章 10 词', { exact: true })).toBeVisible()
+  })
+
+  it('在选文件挂起期间切换意图会作废旧响应，不会按旧意图启动', async () => {
+    let resolveSelection: ((value: unknown) => void) | undefined
+    invoke.mockImplementation((channel: string) => {
+      if (channel === 'dialog:select-novel-files') {
+        return new Promise(resolve => { resolveSelection = resolve })
+      }
+      if (channel === 'db:import-run-list-resumable') return Promise.resolve([])
+      return Promise.resolve({ success: true })
+    })
+    await act(async () => page.getByTestId('import-target-current').click())
+    await act(async () => page.getByTestId('import-source-choose').click())
+    await act(async () => page.getByTestId('import-purpose-reference').click())
+
+    await act(async () => {
+      resolveSelection?.({
+        success: true,
+        preparation: {
+          classification: 'new',
+          run: importRun({ id: 'stale-style-only', stage: 'prepared', status: 'ready', styleOnly: true }),
+          newChapterNumbers: [1],
+          conflictChapterNumbers: [],
+          duplicateChapterNumbers: [],
+          inspection: {
+            inspectionId: 'stale-style-only',
+            purpose: 'reference',
+            sourceCount: 1,
+            sourceDisplayNames: ['stale.txt'],
+            chapterCount: 1,
+            totalWords: 1200,
+            totalBytes: 3600,
+            preview: [{ number: 1, title: '第一章', wordCount: 1200, targetStatus: 'new' }],
+            previewRemaining: 0,
+          },
+        },
+      })
+    })
+
+    const primary = document.querySelector<HTMLButtonElement>('[role="dialog"] .pi-btn--primary')!
+    expect(primary.disabled).toBe(true)
+    expect(document.body.textContent).not.toContain('stale.txt')
+  })
+
+  it('在选文件挂起期间切换意图或目标时立即清除加载态，恢复选文件按钮可用', async () => {
+    let resolveFirst: ((value: unknown) => void) | undefined
+    invoke.mockImplementation((channel: string) => {
+      if (channel === 'dialog:select-novel-files') {
+        return new Promise(resolve => { resolveFirst = resolve })
+      }
+      if (channel === 'db:import-run-list-resumable') return Promise.resolve([])
+      return Promise.resolve({ success: true })
+    })
+    await act(async () => page.getByTestId('import-target-current').click())
+    await act(async () => page.getByTestId('import-source-choose').click())
+    await expect.element(page.getByTestId('import-source-choose')).toBeDisabled()
+
+    await act(async () => page.getByTestId('import-purpose-reference').click())
+    await expect.element(page.getByTestId('import-source-choose')).toBeEnabled()
+
+    await act(async () => page.getByTestId('import-source-choose').click())
+    await expect.element(page.getByTestId('import-source-choose')).toBeDisabled()
+    await act(async () => page.getByTestId('import-target-new').click())
+    await expect.element(page.getByTestId('import-source-choose')).toBeEnabled()
+
+    await act(async () => { resolveFirst?.(null) })
+    await expect.element(page.getByTestId('import-source-choose')).toBeEnabled()
+  })
+
+  it('初始拆章被判 exact-duplicate 后勾选新模块时，会按完整解析结果重新准备并启动任务', async () => {
+    const repreparedRun = importRun({
+      id: 'reprepared-bp-run',
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: false,
+      stage: 'prepared',
+      status: 'ready',
+      totalChapters: 2,
+      manifestChapterCount: 2,
+    })
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'db:import-run-list-resumable') return []
+      if (channel === 'dialog:select-novel-files') {
+        return {
+          success: true,
+          inspection: {
+            inspectionId: 'insp-reclassify-1',
+            purpose: 'reference',
+            sourceCount: 1,
+            sourceDisplayNames: ['ref.txt'],
+            chapterCount: 2,
+            totalWords: 4000,
+            totalBytes: 12000,
+            preview: [
+              { number: 1, title: '第一章', wordCount: 2000 },
+              { number: 2, title: '第二章', wordCount: 2000 },
+            ],
+            previewRemaining: 0,
+          },
+          preparation: {
+            classification: 'exact-duplicate',
+            run: undefined,
+            newChapterNumbers: [],
+            conflictChapterNumbers: [],
+            duplicateChapterNumbers: [1, 2],
+            inspection: {
+              inspectionId: 'dup-1',
+              purpose: 'reference',
+              sourceCount: 1,
+              sourceDisplayNames: ['ref.txt'],
+              chapterCount: 2,
+              totalWords: 4000,
+              totalBytes: 12000,
+              preview: [
+                { number: 1, title: '第一章', wordCount: 2000, targetStatus: 'duplicate' },
+                { number: 2, title: '第二章', wordCount: 2000, targetStatus: 'duplicate' },
+              ],
+              previewRemaining: 0,
+            },
+          },
+        }
+      }
+      if (channel === 'db:import-run-prepare-inspection') {
+        return {
+          success: true,
+          preparation: {
+            classification: 'new',
+            run: repreparedRun,
+            newChapterNumbers: [1, 2],
+            conflictChapterNumbers: [],
+            duplicateChapterNumbers: [],
+          },
+        }
+      }
+      return { success: true }
+    })
+
+    await act(async () => page.getByTestId('import-purpose-reference').click())
+    await act(async () => page.getByTestId('import-target-current').click())
+    await act(async () => page.getByTestId('import-source-choose').click())
+    await expect.element(page.getByText('共 2 章', { exact: true })).toBeVisible()
+
+    await act(async () => page.getByText('逐章细纲样本').click())
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] .pi-btn--primary')!.click())
+
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'db:import-run-prepare-inspection',
+        expect.objectContaining({
+          inspectionId: 'insp-reclassify-1',
+          purpose: 'reference',
+          referenceIsolated: true,
+          skipBlueprints: false,
+        }),
+        project.path,
+        expect.objectContaining({ projectId: project.id }),
+      )
+    })
+    await vi.waitFor(() => expect(startWorkflow).toHaveBeenCalledOnce())
+  })
+
+  it('带显式断点上下文打开弹窗时自动切到对应意图并预选该断点', async () => {
+    const refRun = importRun({
+      id: 'ref-parsing-1',
+      purpose: 'reference',
+      stage: 'parsing',
+      status: 'failed',
+      sourceDisplay: [{ displayName: '参考书.txt', mediaType: 'text/plain', size: 100 }],
+    })
+    const authorRun = importRun({
+      id: 'author-parsing-2',
+      purpose: 'author-manuscript',
+      stage: 'parsing',
+      status: 'failed',
+      sourceDisplay: [{ displayName: '我的原稿.txt', mediaType: 'text/plain', size: 100 }],
+    })
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'db:import-run-list-resumable') return [refRun, authorRun]
+      return { success: true }
+    })
+    await act(async () => {
+      useLayoutStore.getState().openImportNovel({ runId: 'author-parsing-2', purpose: 'author-manuscript' })
+    })
+    await act(async () => root.render(<div className="paper-ink"><ImportNovelDialog open={false} onClose={vi.fn()} /></div>))
+    await act(async () => root.render(<div className="paper-ink"><ImportNovelDialog open onClose={vi.fn()} /></div>))
+
+    await expect.element(page.getByTestId('import-resumable-choice-author-parsing-2')).toBeVisible()
+    expect(page.getByTestId('import-resumable-choice-author-parsing-2').element().getAttribute('aria-pressed')).toBe('true')
+    useLayoutStore.getState().closeImportNovel()
+  })
+
+  it('恢复只建参考知识库的断点时会还原模块勾选，重新授权保留原模块且不覆盖后续手动修改', async () => {
+    const knowledgeOnlyRun = importRun({
+      id: 'ref-knowledge-only-parsing',
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: false,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: true,
+      stage: 'parsing',
+      status: 'failed',
+      sourceDisplay: [{ displayName: '知识参考书.txt', mediaType: 'text/plain', size: 100 }],
+      unfinishedSourceDisplay: [{ displayName: '知识参考书.txt', mediaType: 'text/plain', size: 100 }],
+      completedSources: 0,
+      totalSources: 1,
+      progressCompleted: 0,
+      progressTotal: 1,
+    })
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'db:import-run-list-resumable') return [knowledgeOnlyRun]
+      if (channel === 'dialog:select-novel-files') {
+        return {
+          success: true,
+          preparation: {
+            classification: 'new',
+            run: { ...knowledgeOnlyRun, stage: 'prepared', status: 'ready' },
+            newChapterNumbers: [1],
+            conflictChapterNumbers: [],
+            duplicateChapterNumbers: [],
+          },
+        }
+      }
+      return { success: true }
+    })
+
+    await act(async () => {
+      useLayoutStore.getState().openImportNovel({
+        runId: knowledgeOnlyRun.id,
+        purpose: 'reference',
+        styleOnly: false,
+      })
+    })
+    await act(async () => root.render(<div className="paper-ink"><ImportNovelDialog open={false} onClose={vi.fn()} /></div>))
+    await act(async () => root.render(<div className="paper-ink"><ImportNovelDialog open onClose={vi.fn()} /></div>))
+
+    await expect.element(page.getByTestId('import-resumable-choice-ref-knowledge-only-parsing')).toBeVisible()
+    const styleBox = page.getByRole('checkbox', { name: /文风与节奏/ })
+    const knowledgeBox = page.getByRole('checkbox', { name: /参考知识与设定查阅/ })
+    await expect.element(styleBox).not.toBeChecked()
+    await expect.element(knowledgeBox).toBeChecked()
+
+    await act(async () => page.getByRole('button', { name: '继续导入' }).click())
+    const selectionCall = invoke.mock.calls.find(([channel]) => channel === 'dialog:select-novel-files')
+    expect(selectionCall?.[1]).toMatchObject({
+      runId: knowledgeOnlyRun.id,
+      purpose: 'reference',
+      styleOnly: false,
+      referenceIsolated: true,
+      skipKnowledge: false,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: true,
+    })
+    useLayoutStore.getState().closeImportNovel()
+  })
+
+  it('点击失败拆解参考书断点的重新开始时，保留原模块与隔离标志，不会退化成仅提取文风', async () => {
+    const failedDecompose = importRun({
+      id: 'failed-decompose-1',
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: false,
+      skipBlueprints: false,
+      stage: 'global',
+      status: 'failed',
+      sourceDisplay: [{ displayName: '参考长篇.txt', mediaType: 'text/plain', size: 200 }],
+    })
+    const restartedSnapshot = { ...failedDecompose, id: 'restarted-decompose-2', status: 'ready' as const }
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'db:import-run-list-resumable') return [failedDecompose]
+      if (channel === 'db:import-run-restart') return { success: true, run: restartedSnapshot }
+      return { success: true }
+    })
+
+    await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await act(async () => page.getByTestId('import-target-current').click())
+    await expect.element(page.getByTestId('import-resumable-choice-failed-decompose-1')).toBeVisible()
+    await expect.element(page.getByRole('checkbox', { name: /宏观结构与设定借鉴/ })).toBeChecked()
+    await expect.element(page.getByRole('checkbox', { name: /逐章细纲样本/ })).toBeChecked()
+    await expect.element(page.getByRole('checkbox', { name: /文风与节奏/ })).not.toBeChecked()
+
+    await act(async () => page.getByRole('button', { name: '重新开始' }).click())
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'db:import-run-restart',
+        'failed-decompose-1',
+        expect.any(String),
+        project.path,
+        {
+          styleOnly: false,
+          referenceIsolated: true,
+          skipKnowledge: true,
+          skipStyle: true,
+          skipGlobal: false,
+          skipBlueprints: false,
+        },
+        expect.objectContaining({ projectId: project.id }),
+      )
+    })
+    await vi.waitFor(() => expect(startWorkflow).toHaveBeenCalledOnce())
+  })
+
+  it('对已准备的 resumable 运行调整模块时直接更新原运行配置，保留完整来源而非新建部分检查', async () => {
+    const existingPrepared = importRun({
+      id: 'resumable-full-sources-run',
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+      stage: 'prepared',
+      status: 'ready',
+      totalChapters: 2,
+      manifestChapterCount: 2,
+      sourceDisplay: [
+        { displayName: 'a.txt', mediaType: 'text/plain', size: 100 },
+        { displayName: 'b.txt', mediaType: 'text/plain', size: 100 },
+      ],
+    })
+    const configuredRun = { ...existingPrepared, skipBlueprints: false }
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'db:import-run-list-resumable') return []
+      if (channel === 'dialog:select-novel-files') {
+        return {
+          success: true,
+          inspection: {
+            inspectionId: 'insp-resumable-1',
+            purpose: 'reference',
+            sourceCount: 2,
+            sourceDisplayNames: ['a.txt', 'b.txt'],
+            chapterCount: 2,
+            totalWords: 4000,
+            totalBytes: 12000,
+            preview: [{ number: 1, title: '第一章', wordCount: 2000 }],
+            previewRemaining: 1,
+          },
+          preparation: {
+            classification: 'resumable',
+            run: existingPrepared,
+            newChapterNumbers: [],
+            conflictChapterNumbers: [],
+            duplicateChapterNumbers: [1, 2],
+          },
+        }
+      }
+      if (channel === 'db:import-run-configure-options') {
+        return { success: true, run: configuredRun }
+      }
+      return { success: true }
+    })
+
+    await act(async () => page.getByTestId('import-purpose-reference').click())
+    await act(async () => page.getByTestId('import-target-current').click())
+    await act(async () => page.getByTestId('import-source-choose').click())
+    await expect.element(page.getByText('共 2 章', { exact: true })).toBeVisible()
+
+    await act(async () => page.getByText('逐章细纲样本').click())
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] .pi-btn--primary')!.click())
+
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'db:import-run-configure-options',
+        'resumable-full-sources-run',
+        expect.objectContaining({
+          referenceIsolated: true,
+          skipBlueprints: false,
+        }),
+        project.path,
+        expect.objectContaining({ projectId: project.id }),
+      )
+    })
+    expect(invoke.mock.calls.some(([channel]) => channel === 'db:import-run-prepare-inspection')).toBe(false)
+    await vi.waitFor(() => expect(startWorkflow).toHaveBeenCalledOnce())
+  })
+
+  it('取消勾选全部参考书拆解模块时会禁用继续和重新开始，绝不静默执行已取消的模块', async () => {
+    const failedIsolated = importRun({
+      id: 'isolated-uncheck-all',
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+      stage: 'style',
+      status: 'failed',
+      sourceDisplay: [{ displayName: '参考书.txt', mediaType: 'text/plain', size: 200 }],
+    })
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'db:import-run-list-resumable') return [failedIsolated]
+      return { success: true }
+    })
+
+    await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await act(async () => page.getByTestId('import-target-current').click())
+    await expect.element(page.getByTestId('import-resumable-choice-isolated-uncheck-all')).toBeVisible()
+
+    await act(async () => page.getByText('文风与节奏').click())
+    await expect.element(page.getByTestId('import-resumable-option-conflict')).toHaveTextContent('请至少勾选一个拆解模块')
+    await expect.element(page.getByRole('button', { name: '继续导入' })).toBeDisabled()
+    await expect.element(page.getByRole('button', { name: '重新开始' })).toBeDisabled()
+    await expect.element(page.getByTestId('import-source-choose')).toBeDisabled()
+    expect(invoke.mock.calls.some(([channel]) => channel === 'db:import-run-restart')).toBe(false)
+    expect(invoke.mock.calls.some(([channel]) => channel === 'dialog:select-novel-files')).toBe(false)
+    expect(startWorkflow).not.toHaveBeenCalled()
+  })
+
+  it('将已隔离的参考书拆解断点切为仅学文风时阻止重启并给出明确说明，不触发蓝图调用或半途失败', async () => {
+    const failedIsolated = importRun({
+      id: 'isolated-bp-run',
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: false,
+      stage: 'blueprints',
+      status: 'failed',
+      sourceDisplay: [{ displayName: '蓝图参考.txt', mediaType: 'text/plain', size: 200 }],
+    })
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'db:import-run-list-resumable') return [failedIsolated]
+      return { success: true }
+    })
+
+    await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await act(async () => page.getByTestId('import-target-current').click())
+    await expect.element(page.getByTestId('import-resumable-choice-isolated-bp-run')).toBeVisible()
+
+    await act(async () => page.getByTestId('import-intent-style-only').click())
+    await expect.element(page.getByTestId('import-resumable-option-conflict'))
+      .toHaveTextContent('参考书拆解不能改为仅学文风，请选参考书拆解或新建导入。')
+    await expect.element(page.getByRole('button', { name: '继续导入' })).toBeDisabled()
+    await expect.element(page.getByRole('button', { name: '重新开始' })).toBeDisabled()
+    expect(invoke.mock.calls.some(([channel]) => channel === 'db:import-run-restart')).toBe(false)
+    expect(invoke.mock.calls.some(([channel]) => channel === 'dialog:select-novel-files')).toBe(false)
+    expect(startWorkflow).not.toHaveBeenCalled()
+  })
+
+  it('恢复旧版本非隔离参考书断点时会切回参考书拆解意图并提示原补全空设定行为', async () => {
+    const legacyCheckpoint = importRun({
+      id: 'legacy-fill-empty-run',
+      purpose: 'reference',
+      skipKnowledge: false,
+      skipStyle: false,
+      skipGlobal: false,
+      skipBlueprints: true,
+      stage: 'global',
+      status: 'failed',
+      sourceDisplay: [{ displayName: '旧版参考书.txt', mediaType: 'text/plain', size: 300 }],
+    })
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'db:import-run-list-resumable') return [legacyCheckpoint]
+      return { success: true }
+    })
+
+    await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await act(async () => page.getByTestId('import-target-current').click())
+    await expect.element(page.getByTestId('import-resumable-choice-legacy-fill-empty-run')).toBeVisible()
+
+    expect(page.getByTestId('import-purpose-reference').element().getAttribute('aria-pressed')).toBe('true')
+    expect(page.getByTestId('import-intent-style-only').element().getAttribute('aria-pressed')).toBe('false')
+    await expect.element(page.getByRole('checkbox', { name: /参考知识与设定查阅/ })).toBeChecked()
+    await expect.element(page.getByRole('checkbox', { name: /宏观结构与设定借鉴/ })).toBeChecked()
+    await expect.element(page.getByRole('checkbox', { name: /逐章细纲样本/ })).not.toBeChecked()
+    await expect.element(page.getByTestId('import-legacy-checkpoint-note'))
+      .toHaveTextContent('该历史任务创建于旧版本，将继续按原方式补全空设定。')
+  })
+
+  it('在先前的选文件解析尚未返回时切换断点，会作废过期的解析结果且不覆写当前配置', async () => {
+    const pendingSelection = deferred<{
+      success: boolean
+      preparation: ImportRunPreparationResult
+    }>()
+    const styleOnlyParsing = importRun({
+      id: 'style-parsing-pending',
+      purpose: 'reference',
+      styleOnly: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+      stage: 'parsing',
+      status: 'failed',
+      sourceDisplay: [{ displayName: 'style-book.txt', mediaType: 'text/plain', size: 120 }],
+      unfinishedSourceDisplay: [{ displayName: 'style-book.txt', mediaType: 'text/plain', size: 120 }],
+      completedSources: 0,
+      totalSources: 1,
+      progressCompleted: 0,
+      progressTotal: 1,
+    })
+    const isolatedGlobal = importRun({
+      id: 'isolated-global-target',
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: false,
+      skipBlueprints: true,
+      stage: 'prepared',
+      status: 'ready',
+      sourceDisplay: [{ displayName: 'global-book.txt', mediaType: 'text/plain', size: 220 }],
+    })
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'db:import-run-list-resumable') return [styleOnlyParsing, isolatedGlobal]
+      if (channel === 'dialog:select-novel-files') return pendingSelection.promise
+      return { success: true }
+    })
+
+    await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await act(async () => page.getByTestId('import-target-current').click())
+    await expect.element(page.getByTestId('import-resumable-choice-style-parsing-pending')).toBeVisible()
+    await expect.element(page.getByTestId('import-resumable-choice-isolated-global-target')).toBeVisible()
+
+    await act(async () => page.getByRole('button', { name: '继续导入' }).click())
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'dialog:select-novel-files',
+        expect.objectContaining({ runId: 'style-parsing-pending', styleOnly: true }),
+        expect.objectContaining({ projectId: project.id }),
+      )
+    })
+
+    await act(async () => page.getByTestId('import-resumable-choice-isolated-global-target').click())
+    expect(page.getByTestId('import-purpose-reference').element().getAttribute('aria-pressed')).toBe('true')
+    await expect.element(page.getByRole('checkbox', { name: /宏观结构与设定借鉴/ })).toBeChecked()
+
+    await act(async () => {
+      pendingSelection.resolve({
+        success: true,
+        preparation: {
+          classification: 'new',
+          run: importRun({ id: 'style-parsing-pending', styleOnly: true, stage: 'prepared', status: 'ready' }),
+          newChapterNumbers: [1],
+          conflictChapterNumbers: [],
+          duplicateChapterNumbers: [],
+        },
+      })
+      await Promise.resolve()
+    })
+
+    expect(container.textContent).not.toContain('共 1 章')
+    expect(page.getByTestId('import-purpose-reference').element().getAttribute('aria-pressed')).toBe('true')
+    expect(startWorkflow).not.toHaveBeenCalled()
+  })
+
+  it('对 prepared 断点与全解析 parsing 断点调整模块后点击继续导入，会先更新配置再启动运行', async () => {
+    const preparedIsolated = importRun({
+      id: 'prepared-editable-run',
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+      stage: 'prepared',
+      status: 'ready',
+      sourceDisplay: [{ displayName: 'prepared.txt', mediaType: 'text/plain', size: 150 }],
+    })
+    const fullyParsedRun = importRun({
+      id: 'fully-parsed-editable-run',
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+      stage: 'parsing',
+      status: 'ready',
+      completedSources: 1,
+      totalSources: 1,
+      progressCompleted: 1,
+      progressTotal: 1,
+      sourceDisplay: [{ displayName: 'parsed.txt', mediaType: 'text/plain', size: 180 }],
+    })
+    const finalizedPrepared = { ...fullyParsedRun, stage: 'prepared' as const, status: 'ready' as const }
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-list-resumable') return [preparedIsolated, fullyParsedRun]
+      if (channel === 'db:import-run-finalize-parsing') {
+        const [, , options] = args as [string, string, Record<string, boolean> | undefined]
+        return {
+          success: true,
+          preparation: {
+            classification: 'new',
+            run: options ? { ...finalizedPrepared, ...options } : finalizedPrepared,
+            newChapterNumbers: [1],
+            conflictChapterNumbers: [],
+            duplicateChapterNumbers: [],
+          },
+        }
+      }
+      if (channel === 'db:import-run-configure-options') {
+        const [runId, options] = args as [string, Record<string, boolean>]
+        const base = runId === preparedIsolated.id ? preparedIsolated : finalizedPrepared
+        return { success: true, run: { ...base, ...options } }
+      }
+      return { success: true }
+    })
+
+    await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await act(async () => page.getByTestId('import-target-current').click())
+    await expect.element(page.getByTestId('import-resumable-choice-prepared-editable-run')).toBeVisible()
+
+    await act(async () => page.getByText('逐章细纲样本').click())
+    await act(async () => page.getByRole('button', { name: '继续导入' }).click())
+
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'db:import-run-configure-options',
+        'prepared-editable-run',
+        expect.objectContaining({
+          referenceIsolated: true,
+          skipStyle: false,
+          skipBlueprints: false,
+        }),
+        project.path,
+        expect.objectContaining({ projectId: project.id }),
+      )
+    })
+    await vi.waitFor(() => expect(startWorkflow).toHaveBeenCalledTimes(1))
+
+    await act(async () => page.getByTestId('import-resumable-choice-fully-parsed-editable-run').click())
+    await act(async () => page.getByText('宏观结构与设定借鉴').click())
+    await act(async () => page.getByRole('button', { name: '继续导入' }).click())
+
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'db:import-run-finalize-parsing',
+        'fully-parsed-editable-run',
+        project.path,
+        expect.objectContaining({
+          referenceIsolated: true,
+          skipStyle: false,
+          skipGlobal: false,
+        }),
+        expect.objectContaining({ projectId: project.id }),
+      )
+    })
+    await vi.waitFor(() => expect(startWorkflow).toHaveBeenCalledTimes(2))
+    expect(invoke.mock.calls.filter(([channel, runId]) => (
+      channel === 'db:import-run-configure-options' && runId === 'fully-parsed-editable-run'
+    ))).toHaveLength(0)
+  })
+
+  it('在已开始执行的锁定断点上修改模块时会禁用继续导入并提示改点重新开始，还原后重新可用', async () => {
+    const lockedRun = importRun({
+      id: 'locked-stage-run',
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+      stage: 'style',
+      status: 'failed',
+      sourceDisplay: [{ displayName: 'locked.txt', mediaType: 'text/plain', size: 200 }],
+    })
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'db:import-run-list-resumable') return [lockedRun]
+      return { success: true }
+    })
+
+    await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await act(async () => page.getByTestId('import-target-current').click())
+    await expect.element(page.getByTestId('import-resumable-choice-locked-stage-run')).toBeVisible()
+    await expect.element(page.getByRole('button', { name: '继续导入' })).toBeEnabled()
+
+    await act(async () => page.getByText('逐章细纲样本').click())
+    await expect.element(page.getByTestId('import-resumable-option-conflict'))
+      .toHaveTextContent('修改模块后请点「重新开始」，继续仅沿用原配置。')
+    await expect.element(page.getByRole('button', { name: '继续导入' })).toBeDisabled()
+    await expect.element(page.getByRole('button', { name: '重新开始' })).toBeEnabled()
+
+    await act(async () => useLocaleStore.setState({ interfaceLocale: 'en-US', locale: 'en-US' }))
+    await expect.element(page.getByTestId('import-resumable-option-conflict'))
+      .toHaveTextContent('Start over to apply module edits; Continue keeps saved options.')
+    await expect.element(page.getByRole('button', { name: 'Continue import' })).toBeDisabled()
+    await expect.element(page.getByRole('button', { name: 'Start over' })).toBeEnabled()
+
+    await act(async () => useLocaleStore.setState({ interfaceLocale: 'zh-CN', locale: 'zh-CN' }))
+    await act(async () => page.getByText('逐章细纲样本').click())
+    await expect.element(page.getByRole('button', { name: '继续导入' })).toBeEnabled()
+    expect(container.querySelector('[data-testid="import-resumable-option-conflict"]')).toBeNull()
   })
 })

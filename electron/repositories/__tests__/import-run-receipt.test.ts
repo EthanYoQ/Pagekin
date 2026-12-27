@@ -45,7 +45,7 @@ beforeEach(() => {
       contentFingerprint: createHash('sha256').update(content).digest('hex'),
       contentSize: Buffer.byteLength(content),
     }],
-  })
+  }, { allowLegacy: true })
 })
 
 afterEach(() => {

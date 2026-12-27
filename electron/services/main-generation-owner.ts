@@ -734,6 +734,13 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     legacyRosters.assertMutable(run)
     if (run.binding.sourceManifest.operation === 'character-architecture') sizeCharacterDetails(run)
     const operation = (async () => {
+    const latestRun = repository.get(run.runId)
+    const latestBudget = repository.budget(run.rootActionId)
+    if (latestBudget.blockedCode) throw new Error('GENERATION_DISPATCH_BLOCKED')
+    if (latestRun.status === 'cancelled' || latestBudget.root.status === 'cancelled') {
+      throw new Error('GENERATION_ACTION_CANCELLED')
+    }
+    if (latestRun.status !== 'running') throw new Error('GENERATION_DISPATCH_BLOCKED')
     const current = deps.rebuildBinding(run.binding, currentModelReceipt(run.binding))
     if (!isDeepStrictEqual(current, run.binding)) throw new Error(isDeepStrictEqual(deps.rebuildBinding(run.binding, modelReceipt(run.binding)), run.binding)
       ? 'GENERATION_SOURCE_CHANGED_MODEL' : 'GENERATION_SOURCE_CHANGED')
@@ -1917,8 +1924,30 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       const run = requireRun(handle), composition = repository.readVisibleComposition(run.runId)
       return composition ? { ...composition, authorInputs: structuredClone(run.binding.sourceManifest.authorInputs as GenerationAuthorInput[] | undefined) } : null
     },
-    pause: (handle: MainGenerationRunHandle) => { const run = requireRun(handle, true); stopRootOf(run, service.pause); return viewOf(repository.get(run.runId)) },
-    cancel: (handle: MainGenerationRunHandle) => { const run = requireRun(handle); stopRootOf(run, service.cancel); return viewOf(repository.get(run.runId)) },
+    pause: (handle: MainGenerationRunHandle) => {
+      const run = requireRun(handle, true)
+      stopRootOf(run, service.pause)
+      for (const entry of runIndexOf(deps.database).runsOfRoot(run.rootActionId)) {
+        const leaseId = runLeases.get(entry.runId)
+        if (leaseId) {
+          deps.leases.close(leaseId)
+          runLeases.delete(entry.runId)
+        }
+      }
+      return viewOf(repository.get(run.runId))
+    },
+    cancel: (handle: MainGenerationRunHandle) => {
+      const run = requireRun(handle)
+      stopRootOf(run, service.cancel)
+      for (const entry of runIndexOf(deps.database).runsOfRoot(run.rootActionId)) {
+        const leaseId = runLeases.get(entry.runId)
+        if (leaseId) {
+          deps.leases.close(leaseId)
+          runLeases.delete(entry.runId)
+        }
+      }
+      return viewOf(repository.get(run.runId))
+    },
     restart: (handle: MainGenerationRunHandle, selection: BeginGenerationRequest) => {
       const old = requireRun(handle)
       repository.assertBlueprintRecoveryWritable(old.runId)

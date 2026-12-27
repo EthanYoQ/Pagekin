@@ -54,7 +54,7 @@ export function importGenerationFixture(cleanup: (() => void)[], chapterCount: n
   }
   const f = { db, spy, current, openOwner, owner: openOwner('epoch-1'), chapters: Array.from({ length: chapterCount }, (_, index) => chapter(index + 1)) }
   cleanup.push(() => { for (const owner of owners) { try { owner.suspendForProjectClose() } catch { } } db.close(); fs.rmSync(root, { recursive: true, force: true }) })
-  ImportRunRepository.prepare({ runId: '长篇导入', purpose: 'reference', sourceFingerprint: 'a'.repeat(64), locale: 'zh-CN', sourceDisplay: [{ displayName: '参考小说.txt', mediaType: 'text/plain', size: 1 }], chapters: f.chapters })
+  ImportRunRepository.prepare({ runId: '长篇导入', purpose: 'reference', sourceFingerprint: 'a'.repeat(64), locale: 'zh-CN', sourceDisplay: [{ displayName: '参考小说.txt', mediaType: 'text/plain', size: 1 }], chapters: f.chapters }, { allowLegacy: true })
   db.prepare("UPDATE import_runs SET stage='global' WHERE id='长篇导入'").run()
   db.prepare("DELETE FROM import_effect_ledger WHERE run_id='长篇导入' AND stage='prepared' AND batch_id='blueprints-before-global'").run()
   return f

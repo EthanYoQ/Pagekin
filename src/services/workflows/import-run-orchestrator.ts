@@ -18,6 +18,11 @@ import {
   IMPORT_RUN_KNOWLEDGE_BATCH_SIZE,
   parseImportRunChapterBatchCheckpointId,
 } from '../../shared/import-run'
+import {
+  classifyStyleSampleChapter,
+  selectStyleSampleChapterNumbers,
+  type StyleSampleChapterMeta,
+} from '../../shared/style-sample-selection'
 import type { StepCallbacks } from '../../stores/workflow-store'
 import type { FinalizedDraftImportDraftReceipt, FinalizedDraftImportReceipt } from '../../shared/finalized-draft-import'
 import { authorError, catalogNote, errorCodeOf, importFailureRecordOf, importStopFailure, reasonOf } from '../../i18n/app-errors'
@@ -85,7 +90,11 @@ export interface ImportRunOrchestratorDependencies {
   ) => Promise<void>
   inferGlobal: (
     chapters: ImportRunChapterSnapshot[],
-    stats: { totalChapters: number; totalWords: number },
+    stats: {
+      totalChapters: number
+      totalWords: number
+      quantileChapters?: ImportRunChapterSnapshot[]
+    },
     run: ImportRunSnapshot,
     commit: ImportRunGeneratedEffectCommitter<unknown>,
   ) => Promise<void>
@@ -136,7 +145,18 @@ export interface ImportRunOrchestratorDependencies {
 }
 
 const IMPORT_GENERATION_STAGES = new Set<ImportRunStage>(['global', 'style', 'blueprints'])
-type ImportStagePlanRun = Pick<ImportRunSnapshot, 'purpose' | 'authorInference' | 'blueprintsBeforeGlobal'>
+type ImportStagePlanRun = Pick<
+  ImportRunSnapshot,
+  | 'purpose'
+  | 'authorInference'
+  | 'blueprintsBeforeGlobal'
+  | 'styleOnly'
+  | 'referenceIsolated'
+  | 'skipKnowledge'
+  | 'skipStyle'
+  | 'skipGlobal'
+  | 'skipBlueprints'
+>
 
 function stageIndex(run: ImportStagePlanRun, stage: ImportRunStage): number {
   return importStagesFor(run).indexOf(stage)
@@ -392,23 +412,65 @@ export class ImportRunOrchestrator {
     await this.dependencies.advanceStage(run.id, 'knowledge', nextStage(run, 'knowledge'), execution.current)
   }
 
-  private async representativeChapters(runId: string): Promise<ImportRunChapterSnapshot[]> {
-    const first: ImportRunChapterSnapshot[] = []
-    const last: ImportRunChapterSnapshot[] = []
+  private async representativeChapters(
+    runId: string,
+    includeEndpoints = false,
+  ): Promise<{ chapters: ImportRunChapterSnapshot[]; quantileChapters: ImportRunChapterSnapshot[] }> {
+    const metadata: StyleSampleChapterMeta[] = []
+    let firstChapter: ImportRunChapterSnapshot | undefined
+    let lastChapter: ImportRunChapterSnapshot | undefined
+    let singlePageCache: Map<number, ImportRunChapterSnapshot> | null = null
+    let pageCount = 0
     let after = 0
     let page = await this.dependencies.listChapters(runId, after, IMPORT_CHAPTER_PAGE_SIZE)
     while (page.length > 0) {
+      pageCount += 1
+      if (pageCount === 1) {
+        firstChapter = page[0]
+        singlePageCache = new Map(page.map(chapter => [chapter.number, chapter]))
+      } else {
+        singlePageCache = null
+      }
+      lastChapter = page.at(-1)
       for (const chapter of page) {
-        if (first.length < 3) first.push(chapter)
-        last.push(chapter)
-        if (last.length > 2) last.shift()
+        metadata.push(classifyStyleSampleChapter(chapter))
       }
       after = page.at(-1)!.number
       page = await this.dependencies.listChapters(runId, after, IMPORT_CHAPTER_PAGE_SIZE)
     }
-    const selected = new Map<number, ImportRunChapterSnapshot>()
-    for (const chapter of [...first, ...last]) selected.set(chapter.number, chapter)
-    return [...selected.values()].sort((a, b) => a.number - b.number)
+    if (metadata.length === 0) return { chapters: [], quantileChapters: [] }
+
+    const quantileNumbers = selectStyleSampleChapterNumbers(metadata, 5)
+    const retained = new Map<number, ImportRunChapterSnapshot>()
+    if (firstChapter) retained.set(firstChapter.number, firstChapter)
+    if (lastChapter) retained.set(lastChapter.number, lastChapter)
+
+    for (const number of quantileNumbers) {
+      if (retained.has(number)) continue
+      const cached = singlePageCache?.get(number)
+      if (cached) {
+        retained.set(number, cached)
+        continue
+      }
+      const fetched = await this.dependencies.listChapters(runId, Math.max(0, number - 1), 1)
+      const match = fetched.find(chapter => chapter.number === number)
+      if (match) retained.set(number, match)
+    }
+
+    const quantileChapters = quantileNumbers
+      .map(number => retained.get(number))
+      .filter((chapter): chapter is ImportRunChapterSnapshot => chapter !== undefined)
+    if (!includeEndpoints) {
+      return { chapters: quantileChapters, quantileChapters }
+    }
+    const combined = new Map<number, ImportRunChapterSnapshot>()
+    if (firstChapter) combined.set(firstChapter.number, firstChapter)
+    for (const chapter of quantileChapters) combined.set(chapter.number, chapter)
+    if (lastChapter) combined.set(lastChapter.number, lastChapter)
+    return {
+      quantileChapters,
+      chapters: [...combined.values()].sort((left, right) => left.number - right.number),
+    }
   }
 
   private async executeDurableEffect(
@@ -490,12 +552,13 @@ export class ImportRunOrchestrator {
   private async executeGlobal(run: ImportRunSnapshot, execution: ImportRunExecutionState, context: ImportRunExecutionContext, callbacks: StepCallbacks) {
     if (!run.completedBatches.global?.includes('done')) {
       stopIfCancelled(context, run.locale)
-      const sample = await this.representativeChapters(run.id)
+      const sample = await this.representativeChapters(run.id, true)
       const committed = await this.executeDurableEffect(
         run, execution, 'global', 'done', 'global-facts', 'project-global-facts',
-        commit => this.dependencies.inferGlobal(sample, {
+        commit => this.dependencies.inferGlobal(sample.chapters, {
           totalChapters: run.manifestChapterCount,
           totalWords: run.manifestWordCount,
+          quantileChapters: sample.quantileChapters,
         }, run, commit),
       )
       run = committed.run
@@ -514,7 +577,7 @@ export class ImportRunOrchestrator {
       const sample = await this.representativeChapters(run.id)
       const committed = await this.executeDurableEffect(
         run, execution, 'style', 'done', 'writing-style', 'project-writing-style',
-        commit => this.dependencies.analyzeStyle(sample, run, commit),
+        commit => this.dependencies.analyzeStyle(sample.quantileChapters, run, commit),
       )
       run = committed.run
       execution.current = committed.execution
@@ -548,7 +611,9 @@ export class ImportRunOrchestrator {
       callbacks.setProgress(Math.min(99, Math.round((visited / run.totalChapters) * 100)))
       stopIfCancelled(context, run.locale)
     }
-    const needsBlueprint = await this.blueprintChapterFilter()
+    const needsBlueprint = run.referenceIsolated === true
+      ? () => true
+      : await this.blueprintChapterFilter()
     const uncommitted = (chapter: ImportRunChapterSnapshot) => !checkpointed
       .some(({ range }) => range.startChapter <= chapter.number && chapter.number <= range.endChapter)
     let after = 0

@@ -85,6 +85,58 @@ export interface ProjectCoreSynopsisCommitRequest {
     authorRecovery?: import('../../src/shared/plot-outline-contract').PlotOutlineAuthorEdit
 }
 
+const PROJECT_CORE_FIELD_MAP: Readonly<Record<string, string>> = {
+    projectName: 'project_name',
+    genre: 'genre',
+    subGenre: 'sub_genre',
+    targetAudience: 'target_audience',
+    totalChapters: 'total_chapters',
+    wordsPerChapter: 'words_per_chapter',
+    writingLanguage: 'writing_language',
+    creativeStrategy: 'creative_strategy',
+    narrativeThreadDormantChapterThreshold: 'narrative_thread_dormant_threshold',
+    plotStructure: 'plot_structure',
+    narrativePov: 'narrative_pov',
+    writingStyle: 'writing_style',
+    referenceWorks: 'reference_works',
+    globalGuidance: 'global_guidance',
+    goldenFinger: 'golden_finger',
+    coreOutline: 'core_outline',
+    worldSetting: 'world_setting',
+    protagonistProfile: 'protagonist_profile',
+    premise: 'premise',
+    worldbuilding: 'worldbuilding',
+    synopsis: 'synopsis',
+    characterStates: 'character_states',
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+    const proto = Object.getPrototypeOf(value)
+    return proto === Object.prototype || proto === null
+}
+
+export function assertValidProjectCoreExpected(expected: unknown): Record<string, unknown> {
+    if (!isPlainObject(expected)) throw new Error('PROJECT_CORE_EXPECTED_INVALID')
+    for (const key of Object.keys(expected)) {
+        if (!Object.hasOwn(PROJECT_CORE_FIELD_MAP, key)) {
+            throw new Error('PROJECT_CORE_EXPECTED_INVALID')
+        }
+    }
+    return expected
+}
+
+function expectedCoreValueMatches(camel: string, currentValue: unknown, expectedValue: unknown): boolean {
+    if (typeof expectedValue === 'string') {
+        return String(currentValue ?? '').trim() === expectedValue.trim()
+    }
+    if (camel === 'narrativeThreadDormantChapterThreshold') {
+        return resolveNarrativeThreadDormantThreshold(currentValue)
+            === resolveNarrativeThreadDormantThreshold(expectedValue)
+    }
+    return currentValue === expectedValue
+}
+
 function rowToData(row: ProjectCoreRow): ProjectCoreData {
     return {
         projectName: row.project_name,
@@ -179,41 +231,21 @@ export class ProjectCoreRepository {
     `).run(projectName, writingLanguage)
     }
 
-    static update(data: Partial<ProjectCoreData>, db = getProjectDb()): void {
+    static update(
+        data: Partial<ProjectCoreData>,
+        db = getProjectDb(),
+        expected?: Partial<ProjectCoreData>,
+    ): void {
         if (!db) throw new Error('PROJECT_NOT_OPEN')
         if (Object.hasOwn(data, 'charactersArch')) {
             throw new Error('PROJECT_CORE_CHARACTERS_ARCH_READ_ONLY')
         }
-
-        const fieldMap: Record<string, string> = {
-            projectName: 'project_name',
-            genre: 'genre',
-            subGenre: 'sub_genre',
-            targetAudience: 'target_audience',
-            totalChapters: 'total_chapters',
-            wordsPerChapter: 'words_per_chapter',
-            writingLanguage: 'writing_language',
-            creativeStrategy: 'creative_strategy',
-            narrativeThreadDormantChapterThreshold: 'narrative_thread_dormant_threshold',
-            plotStructure: 'plot_structure',
-            narrativePov: 'narrative_pov',
-            writingStyle: 'writing_style',
-            referenceWorks: 'reference_works',
-            globalGuidance: 'global_guidance',
-            goldenFinger: 'golden_finger',
-            coreOutline: 'core_outline',
-            worldSetting: 'world_setting',
-            protagonistProfile: 'protagonist_profile',
-            premise: 'premise',
-            worldbuilding: 'worldbuilding',
-            synopsis: 'synopsis',
-            characterStates: 'character_states',
-        }
+        const validatedExpected = expected !== undefined ? assertValidProjectCoreExpected(expected) : undefined
 
         const setClauses: string[] = []
         const values: unknown[] = []
 
-        for (const [camel, col] of Object.entries(fieldMap)) {
+        for (const [camel, col] of Object.entries(PROJECT_CORE_FIELD_MAP)) {
             if (camel in data) {
                 setClauses.push(`${col} = ?`)
                 const value = (data as Record<string, unknown>)[camel]
@@ -228,9 +260,28 @@ export class ProjectCoreRepository {
         setClauses.push("updated_at = datetime('now')")
         values.push('main')
 
-        db.prepare(`
+        const applyUpdate = () => {
+            if (validatedExpected !== undefined) {
+                const currentRow = db.prepare("SELECT * FROM project_core WHERE id = 'main'")
+                    .get() as Record<string, unknown> | undefined
+                if (!currentRow) throw new Error('PROJECT_CORE_CONFLICT')
+                for (const [camel, expectedValue] of Object.entries(validatedExpected)) {
+                    const col = PROJECT_CORE_FIELD_MAP[camel]!
+                    if (!expectedCoreValueMatches(camel, currentRow[col], expectedValue)) {
+                        throw new Error('PROJECT_CORE_CONFLICT')
+                    }
+                }
+            }
+            db.prepare(`
       UPDATE project_core SET ${setClauses.join(', ')} WHERE id = ?
     `).run(...values)
+        }
+
+        if (validatedExpected !== undefined && !db.inTransaction) {
+            db.transaction(applyUpdate).immediate()
+            return
+        }
+        applyUpdate()
     }
 
     static commitSynopsis(request: ProjectCoreSynopsisCommitRequest, db = getProjectDb()): boolean {

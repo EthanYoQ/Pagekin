@@ -75,7 +75,7 @@ const CHECK_FAILED = {
 
 const WRITES = [
   ['db:import-global-facts-commit', [{ operationId: 'import-global-A' }, PATH], mocks.globalFacts.commit],
-  ['db:import-run-prepare-inspection', [{ inspectionId: 'inspection', runId: 'run', purpose: 'reference', locale: 'zh-CN' }, PATH], mocks.inspection.consume],
+  ['db:import-run-prepare-inspection', [{ inspectionId: 'inspection', runId: 'run', purpose: 'reference', locale: 'zh-CN', referenceIsolated: true }, PATH], mocks.inspection.consume],
   ['db:import-run-finalize-parsing', ['run', PATH], mocks.runs.finalizeParsing],
   ['db:import-run-effect-receipt-prepare', [{ runId: 'run', stage: 'style', batchId: 'done' }, EXEC, PATH], mocks.runs.prepareEffectReceipt],
   ['db:import-run-effect-receipt-commit', ['run', 'style', 'done', EXEC, PATH], mocks.runs.commitEffectReceipt],

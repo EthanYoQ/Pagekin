@@ -131,7 +131,7 @@ describe('project-scoped opaque import source identity', () => {
       sourceDisplay: [{ displayName: 'legacy.txt', mediaType: 'text/plain', size: content.length }],
       locale: 'en-US',
       chapters: [{ number: 1, title: 'Legacy 1', content, contentFingerprint, contentSize: content.length }],
-    })
+    }, { allowLegacy: true })
     getProjectDb()!.prepare(`
       UPDATE import_runs SET stage = 'completed', status = 'completed', resumable = 0,
         completed_chapters = total_chapters, completed_at = datetime('now')
@@ -169,6 +169,7 @@ describe('project-scoped opaque import source identity', () => {
       legacyCollectionFingerprint: resolved.legacyCollectionFingerprint,
       sourceDisplay: [{ displayName: 'legacy.txt', mediaType: 'text/plain', size: content.length }],
       locale: 'en-US',
+      styleOnly: true,
     })
     ImportRunRepository.commitParsedSource(parsing.id, resolved.sourceIds[0]!, [{
       number: 1, sourceChapterNumber: 1, title: 'Legacy 1', content, contentFingerprint, contentSize: content.length,

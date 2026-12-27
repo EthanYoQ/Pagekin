@@ -54,6 +54,8 @@ const mocks = vi.hoisted(() => ({
   importRunGetEffectReceipt: vi.fn(),
   importRunFail: vi.fn(),
   importRunBeginParsing: vi.fn(),
+  importRunCommitParsedSource: vi.fn(),
+  importRunFailParsedSource: vi.fn(),
   importRunPrepareEffectReceipt: vi.fn(),
   draftGetFull: vi.fn(() => ({
     id: 1,
@@ -103,13 +105,17 @@ vi.mock('../../services/project-data-locator', () => ({ getProjectDataRoot: mock
 vi.mock('../../services/portable-current-authority', () => ({ readPortableCurrentAuthority: mocks.readPortableCurrentAuthority }))
 vi.mock('../../services/current-character-projection', () => ({ currentDerivedCharacterFields: mocks.currentDerivedCharacterFields }))
 
-vi.mock('../../repositories/project-core-repository', () => ({
-  ProjectCoreRepository: {
-    get: mocks.projectCoreGet,
-    update: mocks.projectCoreUpdate,
-    commitSynopsis: mocks.projectCoreCommitSynopsis,
-  },
-}))
+vi.mock('../../repositories/project-core-repository', async () => {
+  const actual = await vi.importActual<typeof import('../../repositories/project-core-repository')>('../../repositories/project-core-repository')
+  return {
+    assertValidProjectCoreExpected: actual.assertValidProjectCoreExpected,
+    ProjectCoreRepository: {
+      get: mocks.projectCoreGet,
+      update: mocks.projectCoreUpdate,
+      commitSynopsis: mocks.projectCoreCommitSynopsis,
+    },
+  }
+})
 
 vi.mock('../../repositories/project-clear-repository', () => ({
   ProjectClearRepository: {
@@ -205,6 +211,8 @@ vi.mock('../../repositories/import-run-repository', () => ({
     getEffectReceipt: mocks.importRunGetEffectReceipt,
     fail: mocks.importRunFail,
     beginParsing: mocks.importRunBeginParsing,
+    commitParsedSource: mocks.importRunCommitParsedSource,
+    failParsedSource: mocks.importRunFailParsedSource,
     prepareEffectReceipt: mocks.importRunPrepareEffectReceipt,
   },
 }))
@@ -561,6 +569,101 @@ describe('database controller project context guard', () => {
     }))
   })
 
+  it('rejects malformed non-boolean options in db:import-run-prepare-inspection without consuming inspection and accepts styleOnly: true', async () => {
+    const inspection = {
+      inspectionId: 'ref-opt-inspection',
+      purpose: 'reference',
+      webContentsId: 10,
+      sources: [{
+        locationAliasDigest: '1'.repeat(64),
+        fileAliasDigest: '2'.repeat(64),
+        displayName: 'ref.txt',
+        mediaType: 'text/plain',
+        size: 21,
+      }],
+      chapters: [{
+        number: 1,
+        sourceIndex: 0,
+        sourceChapterNumber: 1,
+        title: 'Ch1',
+        content: 'Reference body',
+        wordCount: 14,
+        contentFingerprint: 'a'.repeat(64),
+        contentSize: 14,
+      }],
+      totalWords: 14,
+      totalBytes: 14,
+      expiresAt: Date.now() + 60_000,
+    }
+    mocks.importInspectionPeek.mockReturnValue(inspection)
+    mocks.importInspectionConsume.mockReturnValueOnce(inspection)
+    mocks.importSourceIdentityResolve.mockReturnValueOnce({
+      sourceFingerprint: 'e'.repeat(64),
+      sourceIds: ['11111111-1111-4111-8111-111111111111'],
+      sourceFingerprints: ['f'.repeat(64)],
+    })
+    mocks.importRunBeginParsing.mockReturnValueOnce({ id: 'ref-style-only-run' })
+    mocks.importRunFinalizeParsing.mockReturnValueOnce({ classification: 'new', run: { id: 'ref-style-only-run' } })
+
+    const invalid = await handler('db:import-run-prepare-inspection')(
+      { sender: { id: 10 } },
+      {
+        inspectionId: inspection.inspectionId,
+        runId: 'bad-opt-run',
+        purpose: 'reference',
+        locale: 'zh-CN',
+        styleOnly: 'true',
+      },
+      'C:/projects/A',
+    )
+    expect(invalid).toEqual({
+      success: false,
+      failure: { code: 'IMPORT_RUN_OPTIONS_INVALID' },
+    })
+    expect(mocks.importInspectionConsume).not.toHaveBeenCalled()
+
+    const missingMode = await handler('db:import-run-prepare-inspection')(
+      { sender: { id: 10 } },
+      {
+        inspectionId: inspection.inspectionId,
+        runId: 'missing-mode-run',
+        purpose: 'reference',
+        locale: 'zh-CN',
+      },
+      'C:/projects/A',
+    )
+    expect(missingMode).toEqual({
+      success: false,
+      failure: { code: 'IMPORT_RUN_OPTIONS_INVALID' },
+    })
+    expect(mocks.importInspectionConsume).not.toHaveBeenCalled()
+
+    const accepted = await handler('db:import-run-prepare-inspection')(
+      { sender: { id: 10 } },
+      {
+        inspectionId: inspection.inspectionId,
+        runId: 'ref-style-only-run',
+        purpose: 'reference',
+        locale: 'zh-CN',
+        styleOnly: true,
+      },
+      'C:/projects/A',
+    )
+    expect(accepted).toEqual({
+      success: true,
+      preparation: { classification: 'new', run: { id: 'ref-style-only-run' } },
+    })
+    expect(mocks.importInspectionConsume).toHaveBeenCalledOnce()
+    expect(mocks.importRunBeginParsing).toHaveBeenCalledWith(expect.objectContaining({
+      runId: 'ref-style-only-run',
+      styleOnly: true,
+    }))
+    const passedBeginArg = mocks.importRunBeginParsing.mock.calls[0]?.[0] as Record<string, unknown>
+    expect(passedBeginArg.skipKnowledge).toBeUndefined()
+    expect(passedBeginArg.skipGlobal).toBeUndefined()
+    expect(passedBeginArg.skipBlueprints).toBeUndefined()
+  })
+
   it('finalizes an already parsed run from its main-process snapshots', async () => {
     const preparation = {
       classification: 'new',
@@ -578,6 +681,23 @@ describe('database controller project context guard', () => {
     )).resolves.toEqual({ success: true, preparation })
     expect(mocks.importRunFinalizeParsing).toHaveBeenCalledOnce()
     expect(mocks.importRunFinalizeParsing).toHaveBeenCalledWith('parse-run')
+
+    const editedOptions = {
+      styleOnly: false,
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: false,
+      skipBlueprints: false,
+    }
+    mocks.importRunFinalizeParsing.mockReturnValueOnce(preparation)
+    await expect(handler('db:import-run-finalize-parsing')(
+      {},
+      'parse-run',
+      'C:/projects/A',
+      editedOptions,
+    )).resolves.toEqual({ success: true, preparation })
+    expect(mocks.importRunFinalizeParsing).toHaveBeenLastCalledWith('parse-run', editedOptions)
   })
 
   it('rejects parsing finalization after the project session switches', async () => {

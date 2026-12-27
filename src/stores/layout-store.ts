@@ -1,5 +1,13 @@
 import { create } from 'zustand'
 import type { BlueprintBridge } from '../shared/blueprint-bridge-fields'
+import type { ImportPurpose, ImportRunModuleOptions } from '../shared/import-run'
+
+export interface ImportNovelResumeRequest {
+  runId: string
+  purpose: ImportPurpose
+  styleOnly?: boolean
+  moduleOptions?: ImportRunModuleOptions
+}
 
 export type SidebarView = 'home' | 'project'
 
@@ -23,6 +31,7 @@ export interface LayoutFields {
   newProjectOpen: boolean
   exportOpen: boolean
   importNovelOpen: boolean
+  importNovelResumeRequest: ImportNovelResumeRequest | null
 }
 
 interface LayoutState extends LayoutFields {
@@ -32,7 +41,7 @@ interface LayoutState extends LayoutFields {
   closeNewProject: () => void
   openExport: () => void
   closeExport: () => void
-  openImportNovel: () => void
+  openImportNovel: (resume?: ImportNovelResumeRequest) => void
   closeImportNovel: () => void
 }
 
@@ -44,6 +53,7 @@ export const useLayoutStore = create<LayoutState>()((set) => ({
   newProjectOpen: false,
   exportOpen: false,
   importNovelOpen: false,
+  importNovelResumeRequest: null,
 
   setSidebarView: (view) => set({ sidebarView: view }),
   closeSettings: () => set({ settingsOpen: false }),
@@ -51,6 +61,12 @@ export const useLayoutStore = create<LayoutState>()((set) => ({
   closeNewProject: () => set({ newProjectOpen: false }),
   openExport: () => set({ exportOpen: true }),
   closeExport: () => set({ exportOpen: false }),
-  openImportNovel: () => set({ importNovelOpen: true }),
-  closeImportNovel: () => set({ importNovelOpen: false }),
+  openImportNovel: (resume) => set({
+    importNovelOpen: true,
+    importNovelResumeRequest: resume ?? null,
+  }),
+  closeImportNovel: () => set({
+    importNovelOpen: false,
+    importNovelResumeRequest: null,
+  }),
 }))

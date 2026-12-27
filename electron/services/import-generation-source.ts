@@ -1,7 +1,13 @@
 import type Database from 'better-sqlite3'
 import { textHash } from '../repositories/generation-run-repository'
 import { countDraftUnits } from '../../src/shared/draft-units'
-import { createImportRunChapterBatchCheckpointId, parseImportRunChapterBatchCheckpointId, type ImportPurpose } from '../../src/shared/import-run'
+import { selectStyleSampleChapters } from '../../src/shared/style-sample-selection'
+import {
+  createImportRunChapterBatchCheckpointId,
+  isReferenceIsolatedGlobalFactsReceipt,
+  parseImportRunChapterBatchCheckpointId,
+  type ImportPurpose,
+} from '../../src/shared/import-run'
 import {
   buildManuscriptCastIndex,
   type ManuscriptCastIndex,
@@ -10,7 +16,7 @@ import {
 } from '../../src/shared/import-cast-index'
 import type { ImportGenerationContext, ImportGenerationSlot } from '../../src/shared/import-generation'
 import { BlueprintRepository, type BlueprintData, type BlueprintRelationshipHint } from '../repositories/blueprint-repository'
-import { ProjectCoreRepository } from '../repositories/project-core-repository'
+import { ProjectCoreRepository, type ProjectCoreData } from '../repositories/project-core-repository'
 import { SummaryRepository } from '../repositories/summary-repository'
 import { listPendingFinalizedProposalNamesByChapter } from './character-proposal-service'
 import { inNonceChain, type GenerationClick } from '../repositories/generation-run-index'
@@ -101,14 +107,15 @@ function committedBlueprintSnapshotsForRunChain(
     const receipts = readReceipts.all(runId) as Array<{ effect_receipt_json: string | null }>
     for (const row of receipts) {
       if (!row.effect_receipt_json) continue
-      let parsed: { characterSyncInput?: unknown }
+      let parsed: { mode?: unknown; characterSyncInput?: unknown; blueprints?: unknown }
       try {
-        parsed = JSON.parse(row.effect_receipt_json) as { characterSyncInput?: unknown }
+        parsed = JSON.parse(row.effect_receipt_json) as { mode?: unknown; characterSyncInput?: unknown; blueprints?: unknown }
       } catch {
         continue
       }
-      if (!Array.isArray(parsed?.characterSyncInput)) continue
-      for (const item of parsed.characterSyncInput) {
+      const items = parsed?.mode === 'reference-isolated' ? parsed.blueprints : parsed?.characterSyncInput
+      if (!Array.isArray(items)) continue
+      for (const item of items) {
         if (!item || typeof item !== 'object') continue
         const candidate = item as Partial<BlueprintData>
         const chapterNumber = candidate.chapterNumber
@@ -200,40 +207,136 @@ function captureGlobalCastIndex(
   return index.candidates.length > 0 || index.chapterSummaries.length > 0 ? index : undefined
 }
 
+function isolatedReferenceCoreForRunChain(
+  db: Database.Database,
+  runChainIds: readonly string[],
+  authorCore: ProjectCoreData,
+): ProjectCoreData {
+  const neutral: ProjectCoreData = {
+    projectName: '',
+    genre: '',
+    subGenre: '',
+    targetAudience: '',
+    totalChapters: 0,
+    wordsPerChapter: 0,
+    writingLanguage: authorCore.writingLanguage,
+    creativeStrategy: authorCore.creativeStrategy,
+    narrativeThreadDormantChapterThreshold: authorCore.narrativeThreadDormantChapterThreshold,
+    plotStructure: 'freeform',
+    narrativePov: 'third_limited',
+    writingStyle: '',
+    referenceWorks: '',
+    globalGuidance: '',
+    goldenFinger: '',
+    coreOutline: '',
+    worldSetting: '',
+    protagonistProfile: '',
+    premise: '',
+    worldbuilding: '',
+    charactersArch: '',
+    synopsis: '',
+    characterStates: '',
+  }
+  if (runChainIds.length === 0 || !relationExists(db, 'import_run_receipts')) return neutral
+  const readGlobal = db.prepare(
+    "SELECT effect_receipt_json FROM import_run_receipts WHERE run_id = ? AND stage = 'global' AND state = 'committed' ORDER BY rowid DESC LIMIT 1",
+  )
+  for (const runId of runChainIds) {
+    const row = readGlobal.get(runId) as { effect_receipt_json: string | null } | undefined
+    if (!row?.effect_receipt_json) continue
+    try {
+      const parsed: unknown = JSON.parse(row.effect_receipt_json)
+      if (!isReferenceIsolatedGlobalFactsReceipt(parsed)) continue
+      return {
+        ...neutral,
+        genre: parsed.core.genre,
+        subGenre: parsed.core.subGenre,
+        targetAudience: parsed.core.targetAudience,
+        totalChapters: parsed.core.totalChapters,
+        wordsPerChapter: parsed.core.wordsPerChapter,
+        plotStructure: parsed.core.plotStructure,
+        narrativePov: parsed.core.narrativePov,
+        goldenFinger: parsed.core.goldenFinger,
+        globalGuidance: parsed.core.globalGuidance,
+        coreOutline: parsed.core.coreOutline,
+        worldSetting: parsed.core.worldSetting,
+        protagonistProfile: parsed.core.protagonistProfile,
+        premise: parsed.core.premise,
+        worldbuilding: parsed.core.worldbuilding,
+        synopsis: parsed.core.synopsis,
+      }
+    } catch {
+      continue
+    }
+  }
+  return neutral
+}
+
 export function captureImportGenerationContext(db: Database.Database, slot: ImportGenerationSlot): ImportGenerationContext {
   validateImportGenerationSlot(slot)
   const run = db.prepare('SELECT purpose,manifest_fingerprint,manifest_chapter_count,manifest_word_count FROM import_runs WHERE id=?').get(slot.runId) as {
     purpose: ImportPurpose; manifest_fingerprint: string; manifest_chapter_count: number; manifest_word_count: number
   } | undefined
   if (!run || !/^[a-f0-9]{64}$/.test(run.manifest_fingerprint)) throw new Error('GENERATION_IMPORT_MANIFEST_REQUIRED')
+  const referenceIsolated = run.purpose === 'reference'
+    && relationExists(db, 'import_effect_ledger')
+    && Boolean(db.prepare("SELECT 1 FROM import_effect_ledger WHERE run_id=? AND stage='prepared' AND batch_id='reference-isolated'").get(slot.runId))
   const range = slot.stage === 'blueprints' ? parseImportRunChapterBatchCheckpointId(slot.batchId) : null
   const rows = db.prepare('SELECT chapter_number,title,content_snapshot,content_fingerprint FROM import_run_chapters WHERE run_id=? ORDER BY chapter_number').all(slot.runId) as ImportRunChapterRow[]
-  const selected = range ? rows.filter(row => row.chapter_number >= range.startChapter && row.chapter_number <= range.endChapter)
-    : slot.stage === 'global' ? rows.filter((_, index) => index === 0 || index === rows.length - 1)
-      : rows.filter((_, index) => rows.length <= 5 || index < 3 || index >= rows.length - 2)
-  if (!selected.length || selected.some(row => textHash(row.content_snapshot) !== row.content_fingerprint)) throw new Error('GENERATION_IMPORT_CONTENT_CHANGED')
-  const chapters = selected.map(row => ({ number: row.chapter_number, title: row.title, content: row.content_snapshot,
-    contentFingerprint: row.content_fingerprint, wordCount: countDraftUnits(row.content_snapshot) }))
+  let selected: ImportRunChapterRow[]
+  let quantileRows: ImportRunChapterRow[] | undefined
+  if (range) {
+    selected = rows.filter(row => row.chapter_number >= range.startChapter && row.chapter_number <= range.endChapter)
+  } else if (slot.stage === 'global') {
+    selected = rows.filter((_, index) => index === 0 || index === rows.length - 1)
+    if (run.purpose === 'reference') {
+      quantileRows = selectStyleSampleChapters(
+        rows.map(row => ({ number: row.chapter_number, title: row.title, content: row.content_snapshot, row })),
+        5,
+      ).map(entry => entry.row)
+    }
+  } else {
+    selected = selectStyleSampleChapters(
+      rows.map(row => ({ number: row.chapter_number, title: row.title, content: row.content_snapshot, row })),
+      5,
+    ).map(entry => entry.row)
+  }
+  const verifyRows = [...selected, ...(quantileRows ?? [])]
+  if (!selected.length || verifyRows.some(row => textHash(row.content_snapshot) !== row.content_fingerprint)) throw new Error('GENERATION_IMPORT_CONTENT_CHANGED')
+  const toChapter = (row: ImportRunChapterRow) => ({
+    number: row.chapter_number,
+    title: row.title,
+    content: row.content_snapshot,
+    contentFingerprint: row.content_fingerprint,
+    wordCount: countDraftUnits(row.content_snapshot),
+  })
+  const chapters = selected.map(toChapter)
+  const quantileChapters = quantileRows?.map(toChapter)
   if (range && createImportRunChapterBatchCheckpointId(chapters) !== slot.batchId) throw new Error('GENERATION_IMPORT_CHECKPOINT_CHANGED')
-  const core = ProjectCoreRepository.get(db)
+  const authorCore = ProjectCoreRepository.get(db)
+  const runChainIds = collectRunChainIds(db, slot.runId)
   let castIndex: ManuscriptCastIndex | undefined
   if (slot.stage === 'global') {
-    const runChainIds = collectRunChainIds(db, slot.runId)
     const manifestRows = loadManifestChapterRows(db, runChainIds)
     if (manifestRows.some(row => textHash(row.content_snapshot) !== row.content_fingerprint)) {
       throw new Error('GENERATION_IMPORT_CONTENT_CHANGED')
     }
     castIndex = captureGlobalCastIndex(db, run.purpose, runChainIds, manifestRows)
   }
-  if (!core || Buffer.byteLength(JSON.stringify({ chapters, ...(castIndex ? { castIndex } : {}) }), 'utf8') > 8 * 1024 * 1024) {
+  if (!authorCore || Buffer.byteLength(JSON.stringify({ chapters, ...(quantileChapters ? { quantileChapters } : {}), ...(castIndex ? { castIndex } : {}) }), 'utf8') > 8 * 1024 * 1024) {
     throw new Error('GENERATION_IMPORT_CONTEXT_LIMIT')
   }
+  const core = referenceIsolated && (slot.stage === 'blueprints' || slot.stage === 'global')
+    ? isolatedReferenceCoreForRunChain(db, runChainIds, authorCore)
+    : authorCore
   return {
     slot: { ...slot },
     manifestFingerprint: run.manifest_fingerprint,
     totalChapters: run.manifest_chapter_count,
     totalWords: run.manifest_word_count,
     chapters,
+    ...(quantileChapters ? { quantileChapters } : {}),
+    ...(referenceIsolated ? { referenceIsolated: true } : {}),
     core,
     prompts: {},
     ...(castIndex ? { castIndex } : {}),

@@ -61,6 +61,7 @@ function request(chapters = [chapter(1)], overrides: Partial<ImportRunPrepareReq
   return {
     runId: 'import-run-1',
     purpose: 'reference',
+    referenceIsolated: true,
     sourceFingerprint: 'a'.repeat(64),
     sourceDisplay: [{ displayName: 'reference.txt', mediaType: 'text/plain', size: 42 }],
     locale: 'en-US',
@@ -124,6 +125,7 @@ function prepareParsedRun(
       size: Buffer.byteLength(source.content, 'utf8'),
     })),
     locale: 'en-US',
+    referenceIsolated: true,
   })
   for (const source of sources) {
     ImportRunRepository.commitParsedSource(runId, source.id, [chapter(1, source.content)])

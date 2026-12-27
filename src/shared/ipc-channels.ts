@@ -1072,7 +1072,7 @@ export interface DatabaseChannels {
     return: ProjectCoreData | null
   }
   'db:project-core-update': {
-    args: [data: Partial<ProjectCoreData>, expectedProjectPath: string]
+    args: [data: Partial<ProjectCoreData>, expectedProjectPath: string, expected?: Partial<ProjectCoreData>]
     return: { success: boolean; failure?: Failure }
   }
   'db:project-core-commit-generated': {
@@ -1100,12 +1100,16 @@ export interface DatabaseChannels {
     args: [request: ImportRunPrepareFromInspectionRequest, expectedProjectPath: string]
     return: ImportRunPrepareFromInspectionResult
   }
+  'db:import-run-configure-options': {
+    args: [runId: string, options: import('./import-run').ImportRunModuleOptions, expectedProjectPath: string]
+    return: { success: boolean; run?: ImportRunSnapshot; preparation?: ImportRunPreparationResult; failure?: Failure }
+  }
   'db:import-run-author-preview': {
     args: [inspectionId: string, expectedProjectPath: string]
     return: AuthorManuscriptImportPreview
   }
   'db:import-run-finalize-parsing': {
-    args: [runId: string, expectedProjectPath: string]
+    args: [runId: string, expectedProjectPath: string, moduleOptions?: import('./import-run').ImportRunModuleOptions]
     return: { success: boolean; preparation?: ImportRunPreparationResult; failure?: Failure }
   }
   'db:import-run-get': { args: [runId: string, expectedProjectPath: string]; return: ImportRunSnapshot | null }
@@ -1118,6 +1122,10 @@ export interface DatabaseChannels {
     args: [runId: string, stage: ImportRunStage, batchId: string, expectedProjectPath: string]
     return: ImportRunEffectReceipt | null
   }
+  'db:import-run-list-effect-receipts': {
+    args: [runId: string, expectedProjectPath: string]
+    return: ImportRunEffectReceipt[]
+  }
   'db:import-run-effect-receipt-prepare': {
     args: [request: ImportRunPrepareEffectReceiptRequest, execution: ImportRunExecutionLease, expectedProjectPath: string]
     return: { success: boolean; receipt?: ImportRunEffectReceipt; failure?: Failure }
@@ -1128,7 +1136,10 @@ export interface DatabaseChannels {
   }
   'db:import-run-start-resume': { args: [runId: string, owner: string, expectedProjectPath: string]; return: { success: boolean; start?: ImportRunStartResult; failure?: Failure } }
   'db:import-run-renew-execution': { args: [runId: string, execution: ImportRunExecutionLease, expectedProjectPath: string]; return: { success: boolean; execution?: ImportRunExecutionLease; failure?: Failure } }
-  'db:import-run-restart': { args: [runId: string, nextRunId: string, expectedProjectPath: string]; return: { success: boolean; run?: ImportRunSnapshot; failure?: Failure } }
+  'db:import-run-restart': {
+    args: [runId: string, nextRunId: string, expectedProjectPath: string, moduleOptions?: import('./import-run').ImportRunModuleOptions]
+    return: { success: boolean; run?: ImportRunSnapshot; failure?: Failure }
+  }
   'db:import-run-request-cancel': { args: [runId: string, execution: ImportRunExecutionLease, expectedProjectPath: string]; return: { success: boolean; run?: ImportRunSnapshot; failure?: Failure } }
   'db:import-run-cancel-at-boundary': { args: [runId: string, execution: ImportRunExecutionLease, expectedProjectPath: string]; return: { success: boolean; run?: ImportRunSnapshot; failure?: Failure } }
   'db:import-run-complete-batch': {
@@ -1434,6 +1445,18 @@ export interface ImportChannels {
       preparation?: ImportRunPreparationResult
       failure?: Failure
       locale?: ImportRunLocale
+    } | null
+  }
+  'dialog:select-style-sample-file': {
+    args: [expectedProjectPath: string, projectSession?: ProjectSessionContext]
+    return: {
+      success: boolean
+      displayName?: string
+      sampleText?: string
+      sampleTexts?: string[]
+      chapterCount?: number
+      sampledChapterCount?: number
+      failure?: Failure
     } | null
   }
 }

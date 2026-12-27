@@ -31,6 +31,7 @@ function authorizedReference(content: string, sourceIdentity: string) {
   const prepared = ImportRunRepository.prepare({
     runId,
     purpose: 'reference',
+    referenceIsolated: true,
     sourceFingerprint,
     locale: 'en-US',
     sourceDisplay: [{ displayName: 'Chapter 1.txt', mediaType: 'text/plain', size: Buffer.byteLength(content) }],
@@ -106,6 +107,7 @@ describe('stable reference knowledge receipt', () => {
     ImportRunRepository.prepare({
       runId: 'delayed-authority-run',
       purpose: 'reference',
+      referenceIsolated: true,
       sourceFingerprint,
       locale: 'en-US',
       sourceDisplay: [{ displayName: 'Chapter 1.txt', mediaType: 'text/plain', size: Buffer.byteLength(content) }],
@@ -165,6 +167,7 @@ describe('stable reference knowledge receipt', () => {
     ImportRunRepository.prepare({
       runId: 'single-flight-run',
       purpose: 'reference',
+      referenceIsolated: true,
       sourceFingerprint,
       locale: 'en-US',
       sourceDisplay: [{ displayName: 'Chapter 1.txt', mediaType: 'text/plain', size: Buffer.byteLength(content) }],
@@ -254,6 +257,7 @@ describe('stable reference knowledge receipt', () => {
     ImportRunRepository.prepare({
       runId: 'batch-authority-run',
       purpose: 'reference',
+      referenceIsolated: true,
       sourceFingerprint,
       locale: 'en-US',
       sourceDisplay: [{ displayName: 'Chapter 1.txt', mediaType: 'text/plain', size: Buffer.byteLength(content) }],

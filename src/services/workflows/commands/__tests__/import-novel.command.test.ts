@@ -1664,4 +1664,31 @@ describe('导入 slot 的输出没通过校验', () => {
       .execute({ step: {}, context, callbacks })).rejects.toThrow('导入的蓝图没保存')
     expect(discarded()).toEqual([])
   })
+
+  it('隔离参考书宏观拆解不读取也不依赖作者角色名单', async () => {
+    const inference = validInference()
+    const { runtime, invoke, context } = mainOwnedImport(JSON.stringify(inference), (channel) => {
+      if (channel === 'db:character-roster-read') throw new Error('AUTHOR_ROSTER_CORRUPTED')
+      if (channel === 'kb:search') return []
+      return { success: true }
+    })
+    const commitGlobalFacts = vi.fn(async (request) => ({
+      mode: 'reference-isolated' as const,
+      core: request.core,
+      characterEntries: request.characterEntries,
+    }))
+    await new RuntimeInferGlobalSettingsCommand(
+      { createRuntime: async () => runtime } as never,
+      commitGlobalFacts,
+      false,
+      true,
+    ).execute({
+      step: {},
+      context: { ...context, data: { ...context.data, importRunPurpose: 'reference' } },
+      callbacks,
+    })
+    expect(invoke.mock.calls.map(([channel]) => channel)).not.toContain('db:character-roster-read')
+    expect(commitGlobalFacts).toHaveBeenCalledOnce()
+    expect(commitGlobalFacts.mock.calls[0]?.[0]).toMatchObject({ expectedRosterRevision: 0 })
+  })
 })

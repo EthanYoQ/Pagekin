@@ -129,6 +129,43 @@ describe('ProjectCoreRepository synopsis compare-and-set', () => {
       expected: expectedSynopsisSource,
     })).toBe(true)
   })
+
+  it('matches trailing newline whitespace identically in conditional update and rejects genuine divergence', () => {
+    db.prepare("UPDATE project_core SET synopsis = ? WHERE id = 'main'").run('outline\n')
+
+    ProjectCoreRepository.update(
+      { synopsis: 'updated outline' },
+      db,
+      { synopsis: 'outline' },
+    )
+    expect(db.prepare("SELECT synopsis FROM project_core WHERE id = 'main'").get())
+      .toEqual({ synopsis: 'updated outline' })
+
+    expect(() => ProjectCoreRepository.update(
+      { synopsis: 'stale overwrite' },
+      db,
+      { synopsis: 'outline' },
+    )).toThrow('PROJECT_CORE_CONFLICT')
+    expect(db.prepare("SELECT synopsis FROM project_core WHERE id = 'main'").get())
+      .toEqual({ synopsis: 'updated outline' })
+  })
+
+  it('rejects null, non-plain-object, unknown, and read-only keys in expected preconditions fail-closed', () => {
+    expect(() => ProjectCoreRepository.update({ synopsis: 'next' }, db, null as never))
+      .toThrow('PROJECT_CORE_EXPECTED_INVALID')
+    expect(() => ProjectCoreRepository.update({ synopsis: 'next' }, db, ['outline'] as never))
+      .toThrow('PROJECT_CORE_EXPECTED_INVALID')
+    expect(() => ProjectCoreRepository.update({ synopsis: 'next' }, db, 'outline' as never))
+      .toThrow('PROJECT_CORE_EXPECTED_INVALID')
+    expect(() => ProjectCoreRepository.update({ synopsis: 'next' }, db, new Date() as never))
+      .toThrow('PROJECT_CORE_EXPECTED_INVALID')
+    expect(() => ProjectCoreRepository.update({ synopsis: 'next' }, db, { unknownField: 'x' } as never))
+      .toThrow('PROJECT_CORE_EXPECTED_INVALID')
+    expect(() => ProjectCoreRepository.update({ synopsis: 'next' }, db, { charactersArch: 'Characters v1' }))
+      .toThrow('PROJECT_CORE_EXPECTED_INVALID')
+    expect(db.prepare("SELECT synopsis FROM project_core WHERE id = 'main'").get())
+      .toEqual({ synopsis: 'Original outline' })
+  })
 })
 
 describe('ProjectCoreRepository story secrets', () => {

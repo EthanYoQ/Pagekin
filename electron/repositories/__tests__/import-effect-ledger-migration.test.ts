@@ -145,7 +145,7 @@ describe('M04 import effect ledger', () => {
   it('keeps prepared effects incomplete and returns the same committed effect to repeated or late callers', () => {
     const db = fixture.db!
     db.transaction(() => applyM04ImportEffectLedger(db))()
-    ImportRunRepository.prepare(request('effect-run'))
+    ImportRunRepository.prepare(request('effect-run'), { allowLegacy: true })
     const execution = ImportRunRepository.startOrResume('effect-run', 'worker', 1_000, 10_000).execution
     db.prepare("UPDATE import_runs SET stage='style' WHERE id='effect-run'").run()
     const prepared = ImportRunRepository.prepareEffectReceipt({
@@ -184,7 +184,7 @@ describe('M04 import effect ledger', () => {
   it('authorizes writes by owner, epoch, and server TTL instead of a stale client expiresAt echo', () => {
     const db = fixture.db!
     db.transaction(() => applyM04ImportEffectLedger(db))()
-    ImportRunRepository.prepare(request('heartbeat-run'))
+    ImportRunRepository.prepare(request('heartbeat-run'), { allowLegacy: true })
     const now = Date.now()
     const execution = ImportRunRepository.startOrResume('heartbeat-run', 'worker', now, 10_000).execution
     const renewed = ImportRunRepository.renewExecution('heartbeat-run', execution, now + 1_000, 10_000)
