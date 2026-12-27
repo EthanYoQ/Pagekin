@@ -74,6 +74,28 @@ beforeEach(async () => {
     if (channel === 'finalized-character:list-state-candidates') return []
     if (channel === 'character-avatar:read-batch') return { success: true, avatars: [] }
     if (channel === 'db:project-core-get') return null
+    if (channel === 'db:story-secrets-get') {
+      return [
+        {
+          id: 'sec-1',
+          title: '旧船日志下落',
+          truth: '林舟私藏了半页日志。',
+          visibility: 'selected',
+          knownByCharacterIds: ['c-linzhou'],
+          revealChapter: 6,
+          revealedInFinalizedChapter: null,
+        },
+        {
+          id: 'sec-2',
+          title: '灯塔底室钥匙',
+          truth: '钥匙被苏晚藏在钟摆后。',
+          visibility: 'selected',
+          knownByCharacterIds: ['c-suwan'],
+          revealChapter: 10,
+          revealedInFinalizedChapter: null,
+        },
+      ]
+    }
     throw new Error(`未配置调用：${channel}`)
   })
   Object.defineProperty(window, 'aiNovelAPI', { configurable: true, value: { invoke, on: () => () => {} } })
@@ -122,8 +144,9 @@ describe('B07 别名标签编辑器与搜索 + E01 出场带入策略', () => {
   it('支持回车添加别名、拦截与主名/已有别名重复、移除别名，并按别名检索名册', async () => {
     await render()
 
-    const aliasInput = host!.querySelector<HTMLInputElement>('input[placeholder="输入别名后按回车添加"]')!
+    const aliasInput = host!.querySelector<HTMLInputElement>('input[placeholder="添加别名，回车确认"]')!
     expect(aliasInput).toBeTruthy()
+    expect([...host!.querySelectorAll('button')].find(btn => btn.textContent?.trim() === '添加')).toBeUndefined()
 
     await userEvent.fill(aliasInput, '林舟')
     await userEvent.keyboard('{Enter}')
@@ -155,8 +178,8 @@ describe('B07 别名标签编辑器与搜索 + E01 出场带入策略', () => {
     expect(group).toBeTruthy()
     const field = group.closest('.cast-field')!
     const hint = () => field.querySelector('.cast-field-hint')?.textContent ?? ''
-    const alwaysBtn = [...group.querySelectorAll('button')].find(btn => btn.textContent === '每章常驻')!
-    const neverBtn = [...group.querySelectorAll('button')].find(btn => btn.textContent === '不带入上下文')!
+    const alwaysBtn = [...group.querySelectorAll('button')].find(btn => btn.textContent === '常驻')!
+    const neverBtn = [...group.querySelectorAll('button')].find(btn => btn.textContent === '不带入')!
 
     expect(hint()).toContain('蓝图点名或提及主名/别名时带入')
 
@@ -179,9 +202,32 @@ describe('B07 别名标签编辑器与搜索 + E01 出场带入策略', () => {
         characters: [{ ...structuredClone(linzhou), name: 'Alice', aliases: [] }, structuredClone(suwan)],
       })
     })
-    const aliasInput = host!.querySelector<HTMLInputElement>('input[placeholder="输入别名后按回车添加"]')!
+    const aliasInput = host!.querySelector<HTMLInputElement>('input[placeholder="添加别名，回车确认"]')!
     await userEvent.fill(aliasInput, 'ALICE')
     await userEvent.keyboard('{Enter}')
     expect(host!.querySelector('.cast-alias-error')?.textContent).toBe('别名不能与主名相同')
+  })
+
+  it('知道的秘密仅在当前状态视图以普通字段单列展示，基础设定视图不出现', async () => {
+    await render()
+
+    expect(host!.querySelector('.cast-secrets-field')).toBeNull()
+
+    const stateTab = [...host!.querySelectorAll('button')].find(btn => btn.textContent === '当前状态')!
+    await act(async () => stateTab.click())
+
+    await vi.waitFor(() => expect(host!.querySelector('.cast-secrets-field')).not.toBeNull())
+    const secretsField = host!.querySelector('.cast-secrets-field')!
+    expect(secretsField.textContent).toContain('知道的秘密')
+    expect(secretsField.textContent).toContain('在设定页管理')
+    const rows = [...secretsField.querySelectorAll<HTMLLIElement>('.cast-secrets-row')]
+    expect(rows).toHaveLength(2)
+    expect(rows[0]!.getAttribute('data-known')).toBe('true')
+    expect(rows[0]!.textContent).toContain('旧船日志下落')
+    expect(rows[0]!.textContent).toContain('知情')
+    expect(rows[1]!.getAttribute('data-known')).toBe('false')
+    expect(rows[1]!.hasAttribute('data-group-start')).toBe(true)
+    expect(rows[1]!.textContent).toContain('灯塔底室钥匙')
+    expect(rows[1]!.textContent).toContain('第 10 章揭晓前不会写漏')
   })
 })

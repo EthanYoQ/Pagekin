@@ -11,8 +11,11 @@ import { isWorkflowCancellation, WorkflowCancelledError } from '../../workflow-c
 import { shown } from '../../../../i18n/__tests__/shown-locale'
 
 class GenerateFieldCommand extends RuntimeGenerateFieldCommand {
-  constructor(...args: ConstructorParameters<typeof RuntimeGenerateFieldCommand>) {
-    super(args[0], workflowRuntimeDependencies)
+  constructor(
+    fieldKey: ConstructorParameters<typeof RuntimeGenerateFieldCommand>[0],
+    options?: ConstructorParameters<typeof RuntimeGenerateFieldCommand>[2],
+  ) {
+    super(fieldKey, workflowRuntimeDependencies, options)
   }
 }
 
@@ -168,6 +171,54 @@ describe('GenerateFieldCommand project identity', () => {
     const { novelConfig, aiSources } = useProjectStore.getState().currentProject!
     expect(aiSourceOf(novelConfig, aiSources, 'worldSetting')).toBe('expanded')
     expect(novelConfig).not.toHaveProperty('aiSources')
+  })
+
+  it('replaces existing author text instead of appending when replaceExisting is true and forwards generationModelId', async () => {
+    const authorText = '旧港以潮汐计时。'
+    const replacement = '新港以灯塔雾钟分昼夜。'
+    const observedPrompts: string[] = []
+    const observedModels: Array<string | undefined> = []
+    useProjectStore.setState({
+      currentProject: {
+        ...project(projectAPath),
+        novelConfig: {
+          genre: '悬疑',
+          worldSetting: authorText,
+          writingLanguage: 'zh-CN',
+        },
+      } as never,
+      saveProject: vi.fn(async () => true),
+    })
+    useLLMStore.setState({ defaultModelId: 'model-1' })
+    useFakeModelStream.setState({ generateStream: vi.fn(async (messages, streamCallbacks) => {
+        observedPrompts.push(messages.map((message: { content: string }) => message.content).join('\n'))
+        streamCallbacks.onDone?.(replacement, undefined, 'stop')
+        return 'field-rewrite-request'
+      }) })
+
+    const command = new RuntimeGenerateFieldCommand(
+      'worldSetting',
+      {
+        createRuntime: async (options, main) => {
+          observedModels.push(options.modelId)
+          return workflowRuntimeDependencies.createRuntime(options, main)
+        },
+      },
+      { replaceExisting: true },
+    )
+
+    const output = await command.execute({
+      step: {},
+      context: { ...context, generationModelId: 'override-model-2' },
+      callbacks,
+    })
+
+    expect(output).toBe(replacement)
+    expect(observedModels).toEqual(['override-model-2'])
+    expect(observedPrompts.join('\n')).toContain('本次为整段重写')
+    expect(useProjectStore.getState().currentProject?.novelConfig.worldSetting).toBe(replacement)
+    const { novelConfig, aiSources } = useProjectStore.getState().currentProject!
+    expect(aiSourceOf(novelConfig, aiSources, 'worldSetting')).toBe('filled')
   })
 
   it('模型没补内容时，单项生成后会话里的设定与重开作品读出的逐字相同，草稿恢复不判为设定已变', async () => {

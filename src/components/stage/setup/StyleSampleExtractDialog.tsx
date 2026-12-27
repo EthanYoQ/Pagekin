@@ -308,9 +308,9 @@ export default function StyleSampleExtractDialog({
       onOpenChange={next => { if (!next) handleClose() }}
       title={text('从样章提取文风', 'Extract writing style from sample', 'サンプルから文体を抽出')}
       description={text(
-        '粘贴片段或选择本地 .txt / .md / .docx 文件，AI 只提炼可迁移的文笔与节奏，不带入来源书人名与剧情。确认前不会改动当前文风。',
-        'Paste text or choose a local .txt, .md, or .docx file. AI extracts only transferable craft and rhythm, without copying source names or plot. Nothing changes until you apply.',
-        '本文を貼り付けるか .txt / .md / .docx ファイルを選んでください。登場人物名や筋は含めず、文体とリズムだけを抽出します。適用するまで現在の文体は変わりません。',
+        'AI 只提炼文笔与节奏，不带入原书人名与剧情。',
+        'AI extracts craft and rhythm only, without source names or plot.',
+        '文体とリズムだけを抽出し、人名や筋は取り込みません。',
       )}
       footer={(
         <>

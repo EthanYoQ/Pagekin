@@ -1,5 +1,5 @@
 import { useId, useState } from 'react'
-import { ArrowRight, BookImage, FileText, LoaderCircle, Sparkles } from 'lucide-react'
+import { ArrowRight, LoaderCircle, Sparkles } from 'lucide-react'
 import type { NovelConfig } from '../../../shared/ipc-channels'
 import { countDraftUnits, draftUnitName, draftUnitsText } from '../../../shared/draft-units'
 import {
@@ -37,8 +37,6 @@ import { runPatchField } from '../shared/run-targeted-patch'
 import StorySecretsSection from './StorySecretsSection'
 import StyleSampleExtractDialog from './StyleSampleExtractDialog'
 import { useHasRetainedStorySecretDraft } from './use-story-secrets'
-import BookCoverDialog from '../library/BookCoverDialog'
-import { useCurrentBookCover } from '../library/use-book-covers'
 
 type Form = ReturnType<typeof useNovelConfigForm>
 type SheetMark = 'empty' | 'ai-filled' | 'ai-expanded' | null
@@ -179,6 +177,7 @@ function SheetRow({
   const value = configText(config[field.id])
   const mark = sheetMark(config, aiSources, field.id)
   const popoverKey = `${projectKey}:${field.aiField ?? field.id}`
+  const isGeneratingThis = field.aiField !== undefined && form.generatingField === field.aiField
   return (
     <div className="stage-setup-row" data-empty={mark === 'empty' || undefined}>
       <div className="stage-setup-row-side">
@@ -188,32 +187,36 @@ function SheetRow({
       <div className="stage-setup-row-main">
         <textarea id={controlId} className="stage-setup-row-input" rows={1} value={value}
           placeholder={text(...field.placeholder)} aria-describedby={descId} onChange={event => form.update(field.id, event.target.value)} />
-        <p id={descId} className="stage-setup-row-desc">{text(...field.desc)}</p>
+        <p id={descId} className="stage-setup-row-desc">
+          {text(...field.desc)}
+          {field.id === 'writingStyle' && onOpenStyleExtract && (
+            <>
+              {'　'}
+              <button
+                type="button"
+                className="stage-setup-inline-link pi-focusable"
+                disabled={(styleExtractReason ?? null) !== null || form.generatingField !== null}
+                aria-describedby={styleExtractReason ? extractReasonId : undefined}
+                data-testid="setup-extract-style-trigger"
+                onClick={onOpenStyleExtract}
+              >
+                {text('从样章提取…', 'Extract from sample…', 'サンプルから抽出…')}
+              </button>
+              <DisabledReason id={extractReasonId} reason={styleExtractReason ?? null} />
+            </>
+          )}
+        </p>
         {field.aiField && <GenerateError field={field.aiField} label={name} form={form} />}
       </div>
       <div className="stage-setup-row-act">
-        {field.id === 'writingStyle' && onOpenStyleExtract && (
-          <>
-            <Button
-              variant="text"
-              size="sm"
-              className="stage-setup-ai"
-              disabled={(styleExtractReason ?? null) !== null || form.generatingField !== null}
-              aria-describedby={styleExtractReason ? extractReasonId : undefined}
-              data-testid="setup-extract-style-trigger"
-              onClick={onOpenStyleExtract}
-            >
-              <FileText size={13} aria-hidden="true" />
-              {text('从样章提取…', 'From sample…', 'サンプルから抽出…')}
-            </Button>
-            <DisabledReason id={extractReasonId} reason={styleExtractReason ?? null} />
-          </>
-        )}
-        {field.aiField && value.trim() !== '' && (
+        {field.aiField && (value.trim() === '' || isGeneratingThis ? (
+          <AiButton field={field.aiField} label={name} form={form} disabledReason={aiReason} />
+        ) : (
           <SingleFieldPatchPopover
             key={popoverKey}
             targetKey={popoverKey}
             mode="patch"
+            previewVariant="setup"
             fieldLabel={name}
             currentValue={value}
             disabled={form.generatingField !== null}
@@ -221,9 +224,10 @@ function SheetRow({
             triggerClassName="stage-setup-ai"
             onGenerate={(instruction, modelId, signal) => onPatchGenerate(field.aiField!, [field.name[0], field.name[1]], instruction, modelId, signal)}
             onAccept={patchedText => onPatchAccept(field.aiField!, patchedText)}
+            onRewrite={modelId => void form.generateField(field.aiField!, { modelId, replaceExisting: true })}
+            rewriteDisabled={aiReason !== null || form.generatingField !== null}
           />
-        )}
-        {field.aiField && <AiButton field={field.aiField} label={name} form={form} disabledReason={aiReason} />}
+        ))}
       </div>
     </div>
   )
@@ -254,16 +258,8 @@ function SetupSession({ projectKey }: { projectKey: string }) {
   const modelMissing = useModelMissing('planning')
   const anyGenerationModelMissing = useLLMStore(s => s.loaded && !s.models.some(isGenerationModel))
   const filling = useWorkflowStore(s => s.activeRuns.some(run => run.type === 'config_generation' && sameProjectPathKey(run.projectPath, projectKey)))
-  const currentProject = useProjectStore(s => s.currentProject)
-  const {
-    cover: currentCover,
-    loading: currentCoverLoading,
-    readFailed: currentCoverReadFailed,
-    retry: retryCurrentCover,
-  } = useCurrentBookCover()
   const [expandFields, setExpandFields] = useState<string[] | null>(null)
   const [styleExtractOpen, setStyleExtractOpen] = useState(false)
-  const [coverDialogOpen, setCoverDialogOpen] = useState(false)
   const [left, setLeft] = useState<ReadonlySet<SetupField>>(() => new Set())
   const baseId = useId()
   const hintId = useId()
@@ -378,17 +374,9 @@ function SetupSession({ projectKey }: { projectKey: string }) {
       <div className="stage-setup-scroll">
         <div className="stage-setup-inner">
           <header className="stage-setup-head">
-            <div className="stage-setup-head-row">
-              <div className="stage-setup-kicker">
-                <span className="stage-setup-numeral" aria-hidden="true">i</span>
-                <span className="stage-eyebrow">{text('第一步 · 设定', 'Step one · Setup', 'ステップ1 · 作品設定')}</span>
-              </div>
-              {currentProject && (
-                <Button variant="secondary" size="sm" onClick={() => setCoverDialogOpen(true)}>
-                  <BookImage size={14} aria-hidden="true" />
-                  {text('作品封面…', 'Book cover…', '作品の表紙…')}
-                </Button>
-              )}
+            <div className="stage-setup-kicker">
+              <span className="stage-setup-numeral" aria-hidden="true">i</span>
+              <span className="stage-eyebrow">{text('第一步 · 设定', 'Step one · Setup', 'ステップ1 · 作品設定')}</span>
             </div>
             <h1 className="stage-setup-title">{text('先定下这本书的设定。', 'Set up this book.', 'まず、この作品の設定を決めましょう。')}</h1>
             <p className="stage-setup-lede">{text(
@@ -491,26 +479,30 @@ function SetupSession({ projectKey }: { projectKey: string }) {
             ))}
           </section>
 
+          <StorySecretsSection projectKey={projectKey} />
+
           <section className="stage-setup-outline" data-missing={isMissing('coreOutline') || undefined}>
             <div className="stage-setup-outline-head">
               <RequiredLabel htmlFor={baseId} name={text('核心大纲', 'Core outline', 'コアアウトライン')} missing={isMissing('coreOutline')} alert={alert('coreOutline')} />
-              <div className="stage-setup-outline-acts">
-                {outline.trim() !== '' && (
-                  <SingleFieldPatchPopover
-                    key={`${projectKey}:coreOutline`}
-                    targetKey={`${projectKey}:coreOutline`}
-                    mode="patch"
-                    fieldLabel={text('核心大纲', 'Core outline', 'コアアウトライン')}
-                    currentValue={outline}
-                    disabled={form.generatingField !== null}
-                    disabledReason={aiReason}
-                    triggerClassName="stage-setup-ai"
-                    onGenerate={(instruction, modelId, signal) => handlePatchGenerate('coreOutline', ['核心大纲', 'Core outline'], instruction, modelId, signal)}
-                    onAccept={patchedText => handlePatchAccept('coreOutline', patchedText)}
-                  />
-                )}
+              {outline.trim() === '' || form.generatingField === 'coreOutline' ? (
                 <AiButton field="coreOutline" label={text('核心大纲', 'Core outline', 'コアアウトライン')} form={form} disabledReason={aiReason} />
-              </div>
+              ) : (
+                <SingleFieldPatchPopover
+                  key={`${projectKey}:coreOutline`}
+                  targetKey={`${projectKey}:coreOutline`}
+                  mode="patch"
+                  previewVariant="setup"
+                  fieldLabel={text('核心大纲', 'Core outline', 'コアアウトライン')}
+                  currentValue={outline}
+                  disabled={form.generatingField !== null}
+                  disabledReason={aiReason}
+                  triggerClassName="stage-setup-ai"
+                  onGenerate={(instruction, modelId, signal) => handlePatchGenerate('coreOutline', ['核心大纲', 'Core outline'], instruction, modelId, signal)}
+                  onAccept={patchedText => handlePatchAccept('coreOutline', patchedText)}
+                  onRewrite={modelId => void form.generateField('coreOutline', { modelId, replaceExisting: true })}
+                  rewriteDisabled={aiReason !== null || form.generatingField !== null}
+                />
+              )}
             </div>
             <textarea
               id={baseId}
@@ -526,8 +518,6 @@ function SetupSession({ projectKey }: { projectKey: string }) {
             </div>
             <GenerateError field="coreOutline" label={text('核心大纲', 'Core outline', 'コアアウトライン')} form={form} />
           </section>
-
-          <StorySecretsSection projectKey={projectKey} />
         </div>
       </div>
 
@@ -575,19 +565,6 @@ function SetupSession({ projectKey }: { projectKey: string }) {
         onClose={() => setStyleExtractOpen(false)}
         onApply={writingStyle => handlePatchAccept('writingStyle', writingStyle)}
       />
-
-      {currentProject && (
-        <BookCoverDialog
-          open={coverDialogOpen}
-          onOpenChange={setCoverDialogOpen}
-          bookTitle={currentProject.name}
-          kicker={genre || undefined}
-          initialCover={currentCover}
-          initialCoverLoading={currentCoverLoading}
-          initialCoverReadFailed={currentCoverReadFailed}
-          onRetryInitialCover={retryCurrentCover}
-        />
-      )}
     </div>
   )
 }
