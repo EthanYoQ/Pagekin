@@ -124,6 +124,7 @@ function prepareParsedRun(
       size: Buffer.byteLength(source.content, 'utf8'),
     })),
     locale: 'en-US',
+    referenceIsolated: true,
   })
   for (const source of sources) {
     ImportRunRepository.commitParsedSource(runId, source.id, [chapter(1, source.content)])

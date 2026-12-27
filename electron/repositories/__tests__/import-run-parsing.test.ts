@@ -36,6 +36,7 @@ function begin(runId = 'parse-run', locale: 'zh-CN' | 'en-US' = 'en-US') {
       { displayName: 'b.txt', mediaType: 'text/plain', size: 20 },
     ],
     locale,
+    referenceIsolated: true,
   })
 }
 
@@ -57,6 +58,7 @@ function reauthorize(overrides: {
       { displayName: 'renamed-b.txt', mediaType: 'text/plain', size: 41 },
     ],
     locale: 'en-US',
+    referenceIsolated: true,
   })
 }
 

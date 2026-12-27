@@ -133,7 +133,7 @@ describe('current-project import parsing persistence', () => {
 
     await expect(mocks.handlers.get('dialog:select-novel-files')!(
       { sender: { id: 54, once: vi.fn() } },
-      { runId: `limit-${kind}-${locale}`, purpose: 'reference', locale, expectedProjectPath: projectRoot },
+      { runId: `limit-${kind}-${locale}`, purpose: 'reference', locale, expectedProjectPath: projectRoot, referenceIsolated: true },
       session,
     )).resolves.toEqual({ success: false, error: expected })
   })
@@ -153,7 +153,7 @@ describe('current-project import parsing persistence', () => {
     )
     const pending = mocks.handlers.get('dialog:select-novel-files')!(
       { sender: { id: 56, once: vi.fn() } },
-      { runId: 'picker-switch', purpose: 'reference', locale: 'en-US', expectedProjectPath: projectRoot },
+      { runId: 'picker-switch', purpose: 'reference', locale: 'en-US', expectedProjectPath: projectRoot, referenceIsolated: true },
       session,
     )
 
@@ -182,7 +182,7 @@ describe('current-project import parsing persistence', () => {
     )
     const pending = mocks.handlers.get('dialog:select-novel-files')!(
       { sender: { id: 57, once: vi.fn() } },
-      { runId: 'single-read-switch', purpose: 'reference', locale: 'en-US', expectedProjectPath: projectRoot },
+      { runId: 'single-read-switch', purpose: 'reference', locale: 'en-US', expectedProjectPath: projectRoot, referenceIsolated: true },
       session,
     )
     await vi.waitFor(() => expect(fileSystem.readText).toHaveBeenCalledOnce())
@@ -223,7 +223,7 @@ describe('current-project import parsing persistence', () => {
     )
     const pending = mocks.handlers.get('dialog:select-novel-files')!(
       { sender: { id: 58, once: vi.fn() } },
-      { runId: 'multi-read-switch', purpose: 'reference', locale: 'en-US', expectedProjectPath: projectRoot },
+      { runId: 'multi-read-switch', purpose: 'reference', locale: 'en-US', expectedProjectPath: projectRoot, referenceIsolated: true },
       session,
     )
     await vi.waitFor(() => expect(fileSystem.readText).toHaveBeenCalledTimes(2))
@@ -272,7 +272,7 @@ describe('current-project import parsing persistence', () => {
     const handler = mocks.handlers.get('dialog:select-novel-files')!
     const event = { sender: { id: 55, once: vi.fn() } }
     const request = {
-      runId: 'parse-before-read', purpose: 'reference', locale: 'en-US', expectedProjectPath: projectRoot,
+      runId: 'parse-before-read', purpose: 'reference', locale: 'en-US', expectedProjectPath: projectRoot, referenceIsolated: true,
     }
 
     await expect(handler(event, request, session)).resolves.toMatchObject({ success: false })
@@ -324,11 +324,11 @@ describe('current-project import parsing persistence', () => {
     const expectedSafeError = 'Could not read the selected files. Please choose them again.'
 
     await expect(handler(event, {
-      runId: 'frozen-english-run', purpose: 'reference', locale: 'en-US', expectedProjectPath: projectRoot,
+      runId: 'frozen-english-run', purpose: 'reference', locale: 'en-US', expectedProjectPath: projectRoot, referenceIsolated: true,
     }, session)).resolves.toEqual({ success: false, error: expectedSafeError })
 
     await expect(handler(event, {
-      runId: 'fresh-chinese-selection', purpose: 'reference', locale: 'zh-CN', expectedProjectPath: projectRoot,
+      runId: 'fresh-chinese-selection', purpose: 'reference', locale: 'zh-CN', expectedProjectPath: projectRoot, referenceIsolated: true,
     }, session)).resolves.toEqual({ success: false, error: expectedSafeError })
 
     reopenProject(projectRoot)
@@ -361,7 +361,7 @@ describe('current-project import parsing persistence', () => {
     const handler = mocks.handlers.get('dialog:select-novel-files')!
     const event = { sender: { id: 59, once: vi.fn() } }
     const request = {
-      runId: 'empty-retry', purpose: 'reference', locale: 'en-US', expectedProjectPath: projectRoot,
+      runId: 'empty-retry', purpose: 'reference', locale: 'en-US', expectedProjectPath: projectRoot, referenceIsolated: true,
     }
 
     await expect(handler(event, request, session)).resolves.toEqual({
@@ -409,7 +409,7 @@ describe('current-project import parsing persistence', () => {
     const handler = mocks.handlers.get('dialog:select-novel-files')!
     const event = { sender: { id: 60, once: vi.fn() } }
     const request = {
-      runId: 'partial-empty-retry', purpose: 'reference', locale: 'zh-CN', expectedProjectPath: projectRoot,
+      runId: 'partial-empty-retry', purpose: 'reference', locale: 'zh-CN', expectedProjectPath: projectRoot, referenceIsolated: true,
     }
 
     await expect(handler(event, request, session)).resolves.toEqual({
@@ -463,7 +463,7 @@ describe('current-project import parsing persistence', () => {
     const handler = mocks.handlers.get('dialog:select-novel-files')!
     const event = { sender: { id: 63, once: vi.fn() } }
     const request = {
-      runId: 'partial-title-only', purpose: 'reference', locale: 'en-US', expectedProjectPath: projectRoot,
+      runId: 'partial-title-only', purpose: 'reference', locale: 'en-US', expectedProjectPath: projectRoot, referenceIsolated: true,
     }
 
     await expect(handler(event, request, session)).resolves.toEqual({
@@ -504,7 +504,7 @@ describe('current-project import parsing persistence', () => {
 
     await expect(handler(
       { sender: { id: 64, once: vi.fn() } },
-      { runId: 'all-title-only', purpose: 'reference', locale: 'zh-CN', expectedProjectPath: projectRoot },
+      { runId: 'all-title-only', purpose: 'reference', locale: 'zh-CN', expectedProjectPath: projectRoot, referenceIsolated: true },
       session,
     )).resolves.toEqual({
       success: false,
@@ -551,7 +551,7 @@ describe('current-project import parsing persistence', () => {
     const handler = mocks.handlers.get('dialog:select-novel-files')!
     const event = { sender: { id: 61, once: vi.fn() } }
     const request = {
-      runId: 'partial-injection', purpose: 'reference', locale: 'zh-CN', expectedProjectPath: projectRoot,
+      runId: 'partial-injection', purpose: 'reference', locale: 'zh-CN', expectedProjectPath: projectRoot, referenceIsolated: true,
     }
 
     await expect(handler(event, request, session)).resolves.toMatchObject({ success: false })
@@ -586,7 +586,7 @@ describe('current-project import parsing persistence', () => {
     const handler = mocks.handlers.get('dialog:select-novel-files')!
     const event = { sender: { id: 62, once: vi.fn() } }
     const request = {
-      runId: 'partial-byte-budget', purpose: 'reference', locale: 'en-US', expectedProjectPath: projectRoot,
+      runId: 'partial-byte-budget', purpose: 'reference', locale: 'en-US', expectedProjectPath: projectRoot, referenceIsolated: true,
     }
 
     await expect(handler(event, request, session)).resolves.toMatchObject({ success: false })

@@ -912,4 +912,211 @@ describe('decoupled import intents & reference isolation (zero migration)', () =
     await expect(extractDocxText(archive, { maxEntries: 10 })).resolves.toBe('首条文档正文')
     await expect(extractDocxText(archive, { maxEntries: 5 })).rejects.toThrow('DOCX_EXPANSION_LIMIT')
   })
+
+  it('rejects fresh reference runs without explicit isolation mode while preserving legacy checkpoint resume', () => {
+    expect(() => extractReferenceModuleOptions({})).toThrow('IMPORT_RUN_OPTIONS_INVALID')
+    expect(() => extractReferenceModuleOptions({ styleOnly: false, referenceIsolated: false }))
+      .toThrow('IMPORT_RUN_OPTIONS_INVALID')
+    expect(extractReferenceModuleOptions({}, true)).toEqual({})
+    expect(extractReferenceModuleOptions({ styleOnly: false, referenceIsolated: false }, true))
+      .toEqual({ styleOnly: false, referenceIsolated: false })
+
+    const sourceId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+    const sourceFp = 'b'.repeat(64)
+    expect(() => ImportRunRepository.beginParsing({
+      runId: 'fresh-no-mode-empty',
+      purpose: 'reference',
+      sourceFingerprint: sourceFp,
+      sourceIds: [sourceId],
+      sourceFingerprints: [sourceFp],
+      sourceDisplay: [{ displayName: 'book.txt', mediaType: 'text/plain', size: 100 }],
+      locale: 'zh-CN',
+    })).toThrow('IMPORT_RUN_OPTIONS_INVALID')
+    expect(() => ImportRunRepository.beginParsing({
+      runId: 'fresh-no-mode-false',
+      purpose: 'reference',
+      sourceFingerprint: sourceFp,
+      sourceIds: [sourceId],
+      sourceFingerprints: [sourceFp],
+      sourceDisplay: [{ displayName: 'book.txt', mediaType: 'text/plain', size: 100 }],
+      locale: 'zh-CN',
+      styleOnly: false,
+      referenceIsolated: false,
+    })).toThrow('IMPORT_RUN_OPTIONS_INVALID')
+
+    const db = getProjectDb()!
+    db.prepare(`
+      INSERT INTO import_runs (
+        id, purpose, root_run_id, effect_namespace, source_fingerprint, manifest_fingerprint,
+        legacy_source_fingerprint, source_display_json, locale, stage, status,
+        total_chapters, total_content_size, manifest_chapter_count, manifest_content_size,
+        manifest_word_count, completed_chapters
+      ) VALUES (
+        'legacy-parsing-run', 'reference', 'legacy-parsing-run', 'import:reference:legacy-parsing-run',
+        ?, ?, '', ?, 'zh-CN', 'parsing', 'failed', 0, 0, 0, 0, 0, 0
+      )
+    `).run(sourceFp, '0'.repeat(64), JSON.stringify([{ displayName: 'legacy.txt', mediaType: 'text/plain', size: 100 }]))
+    db.prepare(`
+      INSERT INTO import_run_sources (
+        run_id, source_index, source_id, source_fingerprint, legacy_source_fingerprint, display_json, status
+      ) VALUES ('legacy-parsing-run', 0, ?, ?, '', ?, 'failed')
+    `).run(sourceId, sourceFp, JSON.stringify({ displayName: 'legacy.txt', mediaType: 'text/plain', size: 100 }))
+
+    const reauthorized = ImportRunRepository.beginParsing({
+      runId: 'legacy-parsing-run',
+      purpose: 'reference',
+      sourceFingerprint: sourceFp,
+      sourceIds: [sourceId],
+      sourceFingerprints: [sourceFp],
+      sourceDisplay: [{ displayName: 'legacy-fixed.txt', mediaType: 'text/plain', size: 120 }],
+      locale: 'zh-CN',
+      styleOnly: false,
+      referenceIsolated: false,
+    })
+    expect(reauthorized.id).toBe('legacy-parsing-run')
+    expect(reauthorized.styleOnly).toBeUndefined()
+    expect(reauthorized.referenceIsolated).toBeUndefined()
+  })
+
+  it('discards provisional parsing run when finalizeParsing rejects incompatible option downgrade against prepared isolated run', () => {
+    const sourceId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+    const sourceFp = 'c'.repeat(64)
+
+    ImportRunRepository.beginParsing({
+      runId: 'prepared-isolated-a',
+      purpose: 'reference',
+      sourceFingerprint: sourceFp,
+      sourceIds: [sourceId],
+      sourceFingerprints: [sourceFp],
+      sourceDisplay: [{ displayName: 'ref.txt', mediaType: 'text/plain', size: 100 }],
+      locale: 'zh-CN',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: false,
+      skipBlueprints: true,
+    })
+    ImportRunRepository.commitParsedSource('prepared-isolated-a', sourceId, [chapter(1, '孤立拆解正文')])
+    const prepared = ImportRunRepository.finalizeParsing('prepared-isolated-a')
+    expect(prepared.classification).toBe('new')
+    expect(prepared.run?.stage).toBe('prepared')
+
+    ImportRunRepository.beginParsing({
+      runId: 'provisional-style-only-b',
+      purpose: 'reference',
+      sourceFingerprint: sourceFp,
+      sourceIds: [sourceId],
+      sourceFingerprints: [sourceFp],
+      sourceDisplay: [{ displayName: 'ref.txt', mediaType: 'text/plain', size: 100 }],
+      locale: 'zh-CN',
+      styleOnly: true,
+    })
+    ImportRunRepository.commitParsedSource('provisional-style-only-b', sourceId, [chapter(1, '孤立拆解正文')])
+    expect(() => ImportRunRepository.finalizeParsing('provisional-style-only-b'))
+      .toThrow('IMPORT_RUN_OPTIONS_INVALID')
+
+    expect(ImportRunRepository.get('provisional-style-only-b')).toBeNull()
+    const db = getProjectDb()!
+    expect(db.prepare(`SELECT id, stage, status FROM import_runs WHERE stage = 'parsing'`).all()).toEqual([])
+    expect(ImportRunRepository.listResumable().map(run => run.id)).toEqual(['prepared-isolated-a'])
+  })
+
+  it('preserves carried-forward isolated receipts on restart when multi-source mapped chapter numbers are non-monotonic', () => {
+    const sourceA = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+    const sourceB = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+    const fpA = '1'.repeat(64)
+    const fpB = '2'.repeat(64)
+    const fpAB = '3'.repeat(64)
+
+    ImportRunRepository.prepare(makeRequest([chapter(1, '来自源B的首章')], {
+      runId: 'prior-b-style-only',
+      sourceFingerprint: fpB,
+      sourceIds: [sourceB],
+      sourceFingerprints: [fpB],
+      styleOnly: true,
+    }))
+    const execB = ImportRunRepository.startOrResume('prior-b-style-only', 'owner-b').execution
+    ImportRunRepository.prepareEffectReceipt({
+      runId: 'prior-b-style-only',
+      stage: 'style',
+      batchId: 'done',
+      effectKey: 'writing-style',
+      kind: 'project-writing-style',
+      payload: { writingStyle: '源B旧文风' },
+    }, execB)
+    ImportRunRepository.commitEffectReceipt('prior-b-style-only', 'style', 'done', execB)
+    ImportRunRepository.advanceStage('prior-b-style-only', 'style', 'refresh', execB)
+    ImportRunRepository.completeBatch('prior-b-style-only', 'refresh', 'done', execB)
+    ImportRunRepository.complete('prior-b-style-only', execB)
+
+    ImportRunRepository.beginParsing({
+      runId: 'non-monotonic-ab',
+      purpose: 'reference',
+      sourceFingerprint: fpAB,
+      sourceIds: [sourceA, sourceB],
+      sourceFingerprints: [fpA, fpB],
+      sourceDisplay: [
+        { displayName: 'a.txt', mediaType: 'text/plain', size: 100 },
+        { displayName: 'b.txt', mediaType: 'text/plain', size: 100 },
+      ],
+      locale: 'zh-CN',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: false,
+      skipBlueprints: true,
+    })
+    ImportRunRepository.commitParsedSource('non-monotonic-ab', sourceA, [chapter(1, '来自源A的新章')])
+    ImportRunRepository.commitParsedSource('non-monotonic-ab', sourceB, [chapter(1, '来自源B的首章')])
+    const prepared = ImportRunRepository.finalizeParsing('non-monotonic-ab')
+    expect(prepared.classification).toBe('new')
+    expect(prepared.run?.totalChapters).toBe(2)
+
+    const execAB = ImportRunRepository.startOrResume('non-monotonic-ab', 'owner-ab').execution
+    ImportRunRepository.prepareEffectReceipt({
+      runId: 'non-monotonic-ab',
+      stage: 'style',
+      batchId: 'done',
+      effectKey: 'writing-style',
+      kind: 'project-writing-style',
+      payload: { writingStyle: '双源隔离文风' },
+    }, execAB)
+    ImportRunRepository.commitEffectReceipt('non-monotonic-ab', 'style', 'done', execAB)
+    ImportRunRepository.advanceStage('non-monotonic-ab', 'style', 'global', execAB)
+    ImportRunRepository.fail('non-monotonic-ab', 'global', { code: 'NETWORK_ERROR' }, execAB)
+
+    const restarted = ImportRunRepository.restart('non-monotonic-ab', 'non-monotonic-ab-restarted', Date.now(), {
+      styleOnly: false,
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: false,
+      skipBlueprints: false,
+    })
+    expect(restarted.stage).toBe('blueprints')
+    const carriedStyle = ImportRunRepository.getEffectReceipt('non-monotonic-ab-restarted', 'style', 'done')
+    expect(carriedStyle?.state).toBe('committed')
+    expect(carriedStyle?.effectReceipt).toEqual({
+      mode: 'reference-isolated',
+      writingStyle: '双源隔离文风',
+    })
+  })
+
+  it('decodes UTF-16LE and UTF-16BE BOM-marked word/document.xml buffers in DOCX archives', async () => {
+    const xmlText = '<?xml version="1.0" encoding="UTF-16"?><w:document><w:body><w:p><w:r><w:t>UTF16正文第一段</w:t></w:r></w:p><w:p><w:r><w:t>Second paragraph</w:t></w:r></w:p></w:body></w:document>'
+    const utf16LePayload = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(xmlText, 'utf16le')])
+    const utf16BeBytes = Buffer.from(xmlText, 'utf16le')
+    for (let i = 0; i + 1 < utf16BeBytes.length; i += 2) {
+      const low = utf16BeBytes[i]!
+      utf16BeBytes[i] = utf16BeBytes[i + 1]!
+      utf16BeBytes[i + 1] = low
+    }
+    const utf16BePayload = Buffer.concat([Buffer.from([0xfe, 0xff]), utf16BeBytes])
+
+    const leArchive = buildStoredZip([{ name: 'word/document.xml', data: utf16LePayload }])
+    const beArchive = buildStoredZip([{ name: 'word/document.xml', data: utf16BePayload }])
+
+    await expect(extractDocxText(leArchive)).resolves.toBe('UTF16正文第一段\n\nSecond paragraph')
+    await expect(extractDocxText(beArchive)).resolves.toBe('UTF16正文第一段\n\nSecond paragraph')
+  })
 })

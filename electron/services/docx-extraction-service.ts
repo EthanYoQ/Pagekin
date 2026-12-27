@@ -265,6 +265,28 @@ function openZipBuffer(archive: Buffer): Promise<yauzl.ZipFile> {
   })
 }
 
+function decodeXmlBuffer(content: Buffer): string {
+  try {
+    if (content.length >= 2 && content[0] === 0xff && content[1] === 0xfe) {
+      return new TextDecoder('utf-16le', { fatal: true }).decode(content)
+    }
+    if (content.length >= 2 && content[0] === 0xfe && content[1] === 0xff) {
+      return new TextDecoder('utf-16be', { fatal: true }).decode(content)
+    }
+    if (content.length >= 4 && content[0] === 0x3c && content[1] === 0x00
+      && content[2] === 0x3f && content[3] === 0x00) {
+      return new TextDecoder('utf-16le', { fatal: true }).decode(content)
+    }
+    if (content.length >= 4 && content[0] === 0x00 && content[1] === 0x3c
+      && content[2] === 0x00 && content[3] === 0x3f) {
+      return new TextDecoder('utf-16be', { fatal: true }).decode(content)
+    }
+    return new TextDecoder('utf-8', { fatal: true }).decode(content)
+  } catch {
+    throw new DocxExtractionError('DOCX_INVALID_ARCHIVE')
+  }
+}
+
 export async function extractDocxText(
   archive: Buffer,
   limits: Partial<DocxExtractionLimits> = {},
@@ -315,7 +337,7 @@ export async function extractDocxText(
           }
           void readStreamBounded(stream, resolved.maxDocumentBytes)
             .then(buffer => {
-              found = buffer.toString('utf8')
+              found = decodeXmlBuffer(buffer)
               if (!settled) {
                 settled = true
                 resolve(found)

@@ -217,6 +217,7 @@ export function reclassifyRestartSourceManifest(
     throw new Error('IMPORT_RUN_STATE_CONFLICT')
   }
 
+  const sortedNewChapters = [...newChapters].sort((left, right) => left.number - right.number)
   const previousRows = database.prepare(`
     SELECT chapter_number, source_id, source_chapter_number
     FROM import_run_chapters
@@ -227,18 +228,19 @@ export function reclassifyRestartSourceManifest(
     source_id: string
     source_chapter_number: number
   }>
-  const chapterSetChanged = previousRows.length !== newChapters.length
-    || previousRows.some((row, index) => {
-      const next = newChapters[index]!
+  const sortedPreviousRows = [...previousRows].sort((left, right) => left.chapter_number - right.chapter_number)
+  const chapterSetChanged = sortedPreviousRows.length !== sortedNewChapters.length
+    || sortedPreviousRows.some((row, index) => {
+      const next = sortedNewChapters[index]!
       return row.chapter_number !== next.number
         || row.source_id !== next.sourceId
         || row.source_chapter_number !== next.sourceChapterNumber
     })
 
   return {
-    chapters: newChapters,
-    totalChapters: newChapters.length,
-    totalContentSize: newChapters.reduce((sum, chapter) => sum + chapter.contentSize, 0),
+    chapters: sortedNewChapters,
+    totalChapters: sortedNewChapters.length,
+    totalContentSize: sortedNewChapters.reduce((sum, chapter) => sum + chapter.contentSize, 0),
     chapterSetChanged,
   }
 }

@@ -622,6 +622,22 @@ describe('database controller project context guard', () => {
     })
     expect(mocks.importInspectionConsume).not.toHaveBeenCalled()
 
+    const missingMode = await handler('db:import-run-prepare-inspection')(
+      { sender: { id: 10 } },
+      {
+        inspectionId: inspection.inspectionId,
+        runId: 'missing-mode-run',
+        purpose: 'reference',
+        locale: 'zh-CN',
+      },
+      'C:/projects/A',
+    )
+    expect(missingMode).toEqual({
+      success: false,
+      failure: { code: 'IMPORT_RUN_OPTIONS_INVALID' },
+    })
+    expect(mocks.importInspectionConsume).not.toHaveBeenCalled()
+
     const accepted = await handler('db:import-run-prepare-inspection')(
       { sender: { id: 10 } },
       {

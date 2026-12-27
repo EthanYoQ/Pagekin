@@ -163,6 +163,15 @@ export function assertValidReferenceOptions(options: ImportRunModuleOptions): No
   return normalized
 }
 
+export function assertExplicitReferenceIsolationMode(
+  normalized: NormalizedReferenceOptions,
+): NormalizedReferenceOptions {
+  if (normalized.styleOnly !== true && normalized.referenceIsolated !== true) {
+    throw new Error('IMPORT_RUN_OPTIONS_INVALID')
+  }
+  return normalized
+}
+
 export function assertSafeReferenceOptionTransition(
   existing: ImportRunModuleOptions,
   next: NormalizedReferenceOptions,
@@ -176,7 +185,7 @@ export function assertSafeReferenceOptionTransition(
   }
 }
 
-export function extractReferenceModuleOptions(raw: unknown): ImportRunModuleOptions {
+export function extractReferenceModuleOptions(raw: unknown, allowLegacy = false): ImportRunModuleOptions {
   if (!isPlainRecord(raw)) throw new Error('IMPORT_RUN_OPTIONS_INVALID')
   const options: ImportRunModuleOptions = {}
   for (const key of IMPORT_RUN_MODULE_OPTION_KEYS) {
@@ -184,7 +193,8 @@ export function extractReferenceModuleOptions(raw: unknown): ImportRunModuleOpti
     assertBooleanOrUndefined(value)
     if (value !== undefined) options[key] = value
   }
-  assertValidReferenceOptions(options)
+  const normalized = assertValidReferenceOptions(options)
+  if (!allowLegacy) assertExplicitReferenceIsolationMode(normalized)
   return options
 }
 

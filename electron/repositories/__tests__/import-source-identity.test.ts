@@ -169,6 +169,7 @@ describe('project-scoped opaque import source identity', () => {
       legacyCollectionFingerprint: resolved.legacyCollectionFingerprint,
       sourceDisplay: [{ displayName: 'legacy.txt', mediaType: 'text/plain', size: content.length }],
       locale: 'en-US',
+      styleOnly: true,
     })
     ImportRunRepository.commitParsedSource(parsing.id, resolved.sourceIds[0]!, [{
       number: 1, sourceChapterNumber: 1, title: 'Legacy 1', content, contentFingerprint, contentSize: content.length,

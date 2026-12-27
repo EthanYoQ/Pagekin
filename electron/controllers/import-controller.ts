@@ -328,8 +328,22 @@ export function registerImportController(
           session: Object.freeze({ ...projectSession }) as ProjectSessionContext,
         }
       }
+      const existingLegacyParsing = structuredRequest?.purpose === 'reference'
+        && Boolean(structuredRequest.runId)
+        && Boolean(getProjectDb())
+        && (() => {
+          const existing = ImportRunRepository.get(structuredRequest.runId)
+          return Boolean(
+            existing
+            && existing.purpose === 'reference'
+            && existing.stage === 'parsing'
+            && existing.resumable
+            && existing.styleOnly !== true
+            && existing.referenceIsolated !== true,
+          )
+        })()
       const validatedReferenceOptions = structuredRequest?.purpose === 'reference'
-        ? extractReferenceModuleOptions(structuredRequest)
+        ? extractReferenceModuleOptions(structuredRequest, existingLegacyParsing)
         : undefined
       const result = await showOpenDialogInLastDirectory('import-source', {
         title: purpose === 'author-manuscript'

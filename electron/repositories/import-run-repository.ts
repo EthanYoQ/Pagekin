@@ -19,6 +19,7 @@ import {
 import {
   RUN_OPTION_BATCH_IDS,
   RUN_OPTION_STAGE,
+  assertExplicitReferenceIsolationMode,
   assertReferenceIsolatedEffectSchema,
   assertValidReferenceOptions,
   buildReferenceIsolatedReceipt,
@@ -1809,6 +1810,7 @@ export class ImportRunRepository {
         return this.get(existing.id)!
       }
       if (readRunRow(runId)) throw new Error('IMPORT_RUN_ID_CONFLICT')
+      assertExplicitReferenceIsolationMode(referenceOptions)
       db().prepare(`
         INSERT INTO import_runs (
           id, purpose, root_run_id, effect_namespace, source_fingerprint, manifest_fingerprint, legacy_source_fingerprint,
@@ -1939,190 +1941,208 @@ export class ImportRunRepository {
   }
 
   static finalizeParsing(runId: string): ImportRunPreparationResult {
-    return db().transaction(() => {
-      const run = readRunRow(runId)
-      if (!run || run.stage !== 'parsing' || !['ready', 'failed'].includes(run.status)) {
-        throw new Error('IMPORT_RUN_PARSING_CLOSED')
-      }
-      const sources = db().prepare(`
-        SELECT * FROM import_run_sources WHERE run_id = ? ORDER BY source_index
-      `).all(runId) as ImportRunSourceRow[]
-      if (sources.length === 0 || sources.some(source => source.status !== 'completed')) {
-        throw new Error('IMPORT_RUN_PARSING_INCOMPLETE')
-      }
-      const metadata = db().prepare(`
-        SELECT sources.source_index, chapters.source_id, chapters.source_chapter_number,
-               chapters.title, chapters.content_fingerprint, chapters.content_size, chapters.word_count
-        FROM import_run_source_chapters AS chapters
-        JOIN import_run_sources AS sources
-          ON sources.run_id = chapters.run_id AND sources.source_id = chapters.source_id
-        WHERE chapters.run_id = ?
-        ORDER BY sources.source_index, chapters.source_chapter_number
-      `).all(runId) as Array<{
-        source_index: number
-        source_id: string
-        source_chapter_number: number
-        title: string
-        content_fingerprint: string
-        content_size: number
-        word_count: number
-      }>
-      if (
-        metadata.length === 0
-        || metadata.length > MAX_IMPORT_CHAPTERS
-        || metadata.length !== sources.reduce((sum, source) => sum + source.chapter_count, 0)
-        || sources.reduce((sum, source) => sum + source.content_size, 0) > MAX_IMPORT_TOTAL_BYTES
-      ) throw new Error('IMPORT_RUN_MANIFEST_INVALID')
-      const normalized = metadata.map((chapter, index): NormalizedImportRunChapter => ({
-        number: index + 1,
-        sourceIndex: chapter.source_index,
-        sourceId: chapter.source_id,
-        sourceChapterNumber: chapter.source_chapter_number,
-        title: chapter.title,
-        contentFingerprint: chapter.content_fingerprint,
-        contentSize: chapter.content_size,
-        content: '',
-      }))
-      sources.forEach((source, sourceIndex) => {
-        if (source.legacy_source_fingerprint) {
-          adoptLegacyCompletedRun(
-            run.purpose,
-            source.legacy_source_fingerprint,
-            normalized.filter(chapter => chapter.sourceIndex === sourceIndex),
-          )
+    let discardOnOptionsInvalid = false
+    try {
+      return db().transaction(() => {
+        const run = readRunRow(runId)
+        if (!run || run.stage !== 'parsing' || !['ready', 'failed'].includes(run.status)) {
+          throw new Error('IMPORT_RUN_PARSING_CLOSED')
         }
-      })
-      if (run.legacy_source_fingerprint) {
-        adoptLegacyCompletedRun(run.purpose, run.legacy_source_fingerprint, normalized)
-      }
-      const assignment = assignStableChapterNumbers(run.purpose, normalized)
-      const chapters = assignment.chapters
-      const sourceDisplay = sources.map(source => parseJson<ImportSourceDisplayMetadata>(
-        source.display_json,
-        { displayName: '', mediaType: '', size: 0 },
-      ))
-      const wordCounts = new Map(metadata.map(chapter => [
-        sourceChapterKey(chapter.source_id, chapter.source_chapter_number),
-        chapter.word_count,
-      ]))
-      const previewChapters = chapters.map(chapter => ({
-        number: chapter.number,
-        title: chapter.title,
-        wordCount: wordCounts.get(sourceChapterKey(chapter.sourceId, chapter.sourceChapterNumber)) ?? 0,
-        contentSize: chapter.contentSize,
-      }))
-      const inspectionFor = (
-        newChapterNumbers: number[],
-        conflictChapterNumbers: number[],
-        duplicateChapterNumbers: number[],
-      ) => createPreparationInspection(runId, run.purpose, sourceDisplay, previewChapters, {
-        newChapterNumbers, conflictChapterNumbers, duplicateChapterNumbers,
-      })
-      const manifestFingerprint = hashManifest(run.purpose, chapters)
-      const requestedOptions = readRunStageOptions(runId, run.purpose)
-      const resumable = matchingResumableRun(run.purpose, run.source_fingerprint, manifestFingerprint)
-      if (resumable && resumable.id !== runId) {
-        const freeze = readPortableRuntimeFreeze(getCurrentProjectPath())
-        const reconciled = resumable.purpose === 'reference'
-          && resumable.stage === 'prepared'
-          && resumable.status === 'ready'
-          && !freeze.isFrozen('import_runs', resumable.id)
-          ? reconcilePreparedResumableRun(db(), {
-              resumableId: resumable.id, resumablePurpose: resumable.purpose,
-              resumableNamespace: resumable.effect_namespace, provisionalRunId: runId,
-              sourceIds: sources.map(source => source.source_id), chapters, requestedOptions,
-            })
-          : null
-        discardProvisionalParsingRun(runId)
-        if (reconciled && reconciled.classification !== 'new') {
+        const sources = db().prepare(`
+          SELECT * FROM import_run_sources WHERE run_id = ? ORDER BY source_index
+        `).all(runId) as ImportRunSourceRow[]
+        if (sources.length === 0 || sources.some(source => source.status !== 'completed')) {
+          throw new Error('IMPORT_RUN_PARSING_INCOMPLETE')
+        }
+        const metadata = db().prepare(`
+          SELECT sources.source_index, chapters.source_id, chapters.source_chapter_number,
+                 chapters.title, chapters.content_fingerprint, chapters.content_size, chapters.word_count
+          FROM import_run_source_chapters AS chapters
+          JOIN import_run_sources AS sources
+            ON sources.run_id = chapters.run_id AND sources.source_id = chapters.source_id
+          WHERE chapters.run_id = ?
+          ORDER BY sources.source_index, chapters.source_chapter_number
+        `).all(runId) as Array<{
+          source_index: number
+          source_id: string
+          source_chapter_number: number
+          title: string
+          content_fingerprint: string
+          content_size: number
+          word_count: number
+        }>
+        if (
+          metadata.length === 0
+          || metadata.length > MAX_IMPORT_CHAPTERS
+          || metadata.length !== sources.reduce((sum, source) => sum + source.chapter_count, 0)
+          || sources.reduce((sum, source) => sum + source.content_size, 0) > MAX_IMPORT_TOTAL_BYTES
+        ) throw new Error('IMPORT_RUN_MANIFEST_INVALID')
+        const normalized = metadata.map((chapter, index): NormalizedImportRunChapter => ({
+          number: index + 1,
+          sourceIndex: chapter.source_index,
+          sourceId: chapter.source_id,
+          sourceChapterNumber: chapter.source_chapter_number,
+          title: chapter.title,
+          contentFingerprint: chapter.content_fingerprint,
+          contentSize: chapter.content_size,
+          content: '',
+        }))
+        sources.forEach((source, sourceIndex) => {
+          if (source.legacy_source_fingerprint) {
+            adoptLegacyCompletedRun(
+              run.purpose,
+              source.legacy_source_fingerprint,
+              normalized.filter(chapter => chapter.sourceIndex === sourceIndex),
+            )
+          }
+        })
+        if (run.legacy_source_fingerprint) {
+          adoptLegacyCompletedRun(run.purpose, run.legacy_source_fingerprint, normalized)
+        }
+        const assignment = assignStableChapterNumbers(run.purpose, normalized)
+        const chapters = assignment.chapters
+        const sourceDisplay = sources.map(source => parseJson<ImportSourceDisplayMetadata>(
+          source.display_json,
+          { displayName: '', mediaType: '', size: 0 },
+        ))
+        const wordCounts = new Map(metadata.map(chapter => [
+          sourceChapterKey(chapter.source_id, chapter.source_chapter_number),
+          chapter.word_count,
+        ]))
+        const previewChapters = chapters.map(chapter => ({
+          number: chapter.number,
+          title: chapter.title,
+          wordCount: wordCounts.get(sourceChapterKey(chapter.sourceId, chapter.sourceChapterNumber)) ?? 0,
+          contentSize: chapter.contentSize,
+        }))
+        const inspectionFor = (
+          newChapterNumbers: number[],
+          conflictChapterNumbers: number[],
+          duplicateChapterNumbers: number[],
+        ) => createPreparationInspection(runId, run.purpose, sourceDisplay, previewChapters, {
+          newChapterNumbers, conflictChapterNumbers, duplicateChapterNumbers,
+        })
+        const manifestFingerprint = hashManifest(run.purpose, chapters)
+        const requestedOptions = readRunStageOptions(runId, run.purpose)
+        const resumable = matchingResumableRun(run.purpose, run.source_fingerprint, manifestFingerprint)
+        if (resumable && resumable.id !== runId) {
+          const freeze = readPortableRuntimeFreeze(getCurrentProjectPath())
+          let reconciled: ReturnType<typeof reconcilePreparedResumableRun> = null
+          if (
+            resumable.purpose === 'reference'
+            && resumable.stage === 'prepared'
+            && resumable.status === 'ready'
+            && !freeze.isFrozen('import_runs', resumable.id)
+          ) {
+            try {
+              reconciled = reconcilePreparedResumableRun(db(), {
+                resumableId: resumable.id, resumablePurpose: resumable.purpose,
+                resumableNamespace: resumable.effect_namespace, provisionalRunId: runId,
+                sourceIds: sources.map(source => source.source_id), chapters, requestedOptions,
+              })
+            } catch (error) {
+              if (error instanceof Error && error.message === 'IMPORT_RUN_OPTIONS_INVALID') {
+                discardOnOptionsInvalid = true
+              }
+              throw error
+            }
+          }
+          discardProvisionalParsingRun(runId)
+          if (reconciled && reconciled.classification !== 'new') {
+            return {
+              classification: reconciled.classification, run: undefined,
+              newChapterNumbers: reconciled.newChapterNumbers,
+              conflictChapterNumbers: reconciled.conflictChapterNumbers,
+              duplicateChapterNumbers: reconciled.duplicateChapterNumbers,
+              inspection: inspectionFor(reconciled.newChapterNumbers, reconciled.conflictChapterNumbers, reconciled.duplicateChapterNumbers),
+            }
+          }
+          const duplicateChapterNumbers = reconciled ? reconciled.duplicateChapterNumbers : chapters.map(chapter => chapter.number)
+          const newChapterNumbers = reconciled ? reconciled.newChapterNumbers : []
           return {
-            classification: reconciled.classification, run: undefined,
-            newChapterNumbers: reconciled.newChapterNumbers,
-            conflictChapterNumbers: reconciled.conflictChapterNumbers,
-            duplicateChapterNumbers: reconciled.duplicateChapterNumbers,
-            inspection: inspectionFor(reconciled.newChapterNumbers, reconciled.conflictChapterNumbers, reconciled.duplicateChapterNumbers),
+            classification: 'resumable' as const, run: rowToSnapshot(readRunRow(resumable.id)!),
+            newChapterNumbers, conflictChapterNumbers: [], duplicateChapterNumbers,
+            inspection: inspectionFor(newChapterNumbers, [], duplicateChapterNumbers),
           }
         }
-        const duplicateChapterNumbers = reconciled ? reconciled.duplicateChapterNumbers : chapters.map(chapter => chapter.number)
-        const newChapterNumbers = reconciled ? reconciled.newChapterNumbers : []
-        return {
-          classification: 'resumable' as const, run: rowToSnapshot(readRunRow(resumable.id)!),
-          newChapterNumbers, conflictChapterNumbers: [], duplicateChapterNumbers,
-          inspection: inspectionFor(newChapterNumbers, [], duplicateChapterNumbers),
+        if (overlappingResumableSourceRun(runId, run.purpose)) {
+          throw new Error('IMPORT_RUN_SOURCE_OVERLAP')
         }
-      }
-      if (overlappingResumableSourceRun(runId, run.purpose)) {
-        throw new Error('IMPORT_RUN_SOURCE_OVERLAP')
-      }
-      const sourceIds = sources.map(source => source.source_id)
-      const completed = latestCompletedRun(run.purpose, run.source_fingerprint)
-      const { conflictChapterNumbers, duplicateChapterNumbers, newChapters } = classifyReferenceChapters(
-        db(), sourceIds, chapters, requestedOptions,
-      )
-      if (conflictChapterNumbers.length > 0) {
-        discardProvisionalParsingRun(runId)
+        const sourceIds = sources.map(source => source.source_id)
+        const completed = latestCompletedRun(run.purpose, run.source_fingerprint)
+        const { conflictChapterNumbers, duplicateChapterNumbers, newChapters } = classifyReferenceChapters(
+          db(), sourceIds, chapters, requestedOptions,
+        )
+        if (conflictChapterNumbers.length > 0) {
+          discardProvisionalParsingRun(runId)
+          return {
+            classification: 'conflict' as const, run: undefined,
+            newChapterNumbers: newChapters.map(chapter => chapter.number),
+            conflictChapterNumbers, duplicateChapterNumbers,
+            inspection: inspectionFor(
+              newChapters.map(chapter => chapter.number), conflictChapterNumbers, duplicateChapterNumbers,
+            ),
+          }
+        }
+        if (newChapters.length === 0) {
+          db().prepare('DELETE FROM import_runs WHERE id = ?').run(runId)
+          return {
+            classification: 'exact-duplicate' as const, run: undefined,
+            newChapterNumbers: [], conflictChapterNumbers: [], duplicateChapterNumbers,
+            inspection: inspectionFor([], [], duplicateChapterNumbers),
+          }
+        }
+        const insertMapping = db().prepare(`
+          INSERT INTO import_source_chapter_map (purpose, source_id, source_chapter_number, chapter_number)
+          VALUES (?, ?, ?, ?)
+        `)
+        assignment.newMappings.forEach(mapping => insertMapping.run(
+          run.purpose, mapping.sourceId, mapping.sourceChapterNumber, mapping.chapterNumber,
+        ))
+        const insertChapter = db().prepare(`
+          INSERT INTO import_run_chapters (
+            run_id, chapter_number, source_id, source_chapter_number,
+            title, content_fingerprint, content_size, content_snapshot
+          )
+          SELECT ?, ?, source_id, source_chapter_number, title, content_fingerprint, content_size, content_snapshot
+          FROM import_run_source_chapters
+          WHERE run_id = ? AND source_id = ? AND source_chapter_number = ?
+        `)
+        for (const chapter of newChapters) {
+          insertChapter.run(runId, chapter.number, runId, chapter.sourceId, chapter.sourceChapterNumber)
+        }
+        db().prepare(`
+          UPDATE import_runs
+          SET stage = 'prepared', status = 'ready', manifest_fingerprint = ?,
+              total_chapters = ?, total_content_size = ?, manifest_chapter_count = ?,
+              manifest_content_size = ?, manifest_word_count = ?, completed_chapters = 0,
+              base_run_id = ?, last_error = '', updated_at = datetime('now')
+          WHERE id = ? AND stage = 'parsing'
+        `).run(
+          manifestFingerprint,
+          newChapters.length,
+          newChapters.reduce((sum, chapter) => sum + chapter.contentSize, 0),
+          chapters.length,
+          sources.reduce((sum, source) => sum + source.content_size, 0),
+          sources.reduce((sum, source) => sum + source.word_count, 0),
+          completed?.id ?? null,
+          runId,
+        )
         return {
-          classification: 'conflict' as const, run: undefined,
+          classification: 'new' as const, run: this.get(runId)!,
           newChapterNumbers: newChapters.map(chapter => chapter.number),
-          conflictChapterNumbers, duplicateChapterNumbers,
+          conflictChapterNumbers: [], duplicateChapterNumbers,
           inspection: inspectionFor(
-            newChapters.map(chapter => chapter.number), conflictChapterNumbers, duplicateChapterNumbers,
+            newChapters.map(chapter => chapter.number), [], duplicateChapterNumbers,
           ),
         }
+      })()
+    } catch (error) {
+      if (discardOnOptionsInvalid) {
+        db().transaction(() => discardProvisionalParsingRun(runId))()
       }
-      if (newChapters.length === 0) {
-        db().prepare('DELETE FROM import_runs WHERE id = ?').run(runId)
-        return {
-          classification: 'exact-duplicate' as const, run: undefined,
-          newChapterNumbers: [], conflictChapterNumbers: [], duplicateChapterNumbers,
-          inspection: inspectionFor([], [], duplicateChapterNumbers),
-        }
-      }
-      const insertMapping = db().prepare(`
-        INSERT INTO import_source_chapter_map (purpose, source_id, source_chapter_number, chapter_number)
-        VALUES (?, ?, ?, ?)
-      `)
-      assignment.newMappings.forEach(mapping => insertMapping.run(
-        run.purpose, mapping.sourceId, mapping.sourceChapterNumber, mapping.chapterNumber,
-      ))
-      const insertChapter = db().prepare(`
-        INSERT INTO import_run_chapters (
-          run_id, chapter_number, source_id, source_chapter_number,
-          title, content_fingerprint, content_size, content_snapshot
-        )
-        SELECT ?, ?, source_id, source_chapter_number, title, content_fingerprint, content_size, content_snapshot
-        FROM import_run_source_chapters
-        WHERE run_id = ? AND source_id = ? AND source_chapter_number = ?
-      `)
-      for (const chapter of newChapters) {
-        insertChapter.run(runId, chapter.number, runId, chapter.sourceId, chapter.sourceChapterNumber)
-      }
-      db().prepare(`
-        UPDATE import_runs
-        SET stage = 'prepared', status = 'ready', manifest_fingerprint = ?,
-            total_chapters = ?, total_content_size = ?, manifest_chapter_count = ?,
-            manifest_content_size = ?, manifest_word_count = ?, completed_chapters = 0,
-            base_run_id = ?, last_error = '', updated_at = datetime('now')
-        WHERE id = ? AND stage = 'parsing'
-      `).run(
-        manifestFingerprint,
-        newChapters.length,
-        newChapters.reduce((sum, chapter) => sum + chapter.contentSize, 0),
-        chapters.length,
-        sources.reduce((sum, source) => sum + source.content_size, 0),
-        sources.reduce((sum, source) => sum + source.word_count, 0),
-        completed?.id ?? null,
-        runId,
-      )
-      return {
-        classification: 'new' as const, run: this.get(runId)!,
-        newChapterNumbers: newChapters.map(chapter => chapter.number),
-        conflictChapterNumbers: [], duplicateChapterNumbers,
-        inspection: inspectionFor(
-          newChapters.map(chapter => chapter.number), [], duplicateChapterNumbers,
-        ),
-      }
-    })()
+      throw error
+    }
   }
 
   static prepare(candidate: ImportRunPrepareRequest): ImportRunPreparationResult {
