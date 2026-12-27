@@ -51,6 +51,7 @@ export const C7_SCENARIOS = {
     await summary.waitFor({ state: 'visible' })
     const basis = root.getByText(`依据：第 3 章起，林岚和守塔人是「${AUTHOR_RELATION}」`, { exact: true })
     await root.getByText(ISSUE(5), { exact: true }).waitFor({ state: 'visible' })
+    await root.getByText('查看依据与建议', { exact: true }).click()
     await basis.waitFor({ state: 'visible' })
     assert.equal(checkRequests(fake), 1, '只发一次请求')
     assert.equal(await root.getByText(ISSUE(7), { exact: true }).count(), 0, '别的章的结论不在这一章显示')

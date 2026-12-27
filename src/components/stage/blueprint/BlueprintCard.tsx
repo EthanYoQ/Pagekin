@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Check, ChevronRight, MoreHorizontal, Pencil, WandSparkles, X } from 'lucide-react'
 import type { ChapterBlueprint } from '../../../services/workflows/directory-workflow'
 import { BLUEPRINT_BRIDGE_FIELDS, hasBlueprintBridge } from '../../../shared/blueprint-bridge-fields'
@@ -18,6 +18,7 @@ interface BlueprintCardProps {
   previous: ChapterBlueprint | undefined
   row: ChapterRow | undefined
   saving: boolean
+  notices?: ReactNode
   onField: <K extends EditableChapterBlueprintField>(key: K, value: ChapterBlueprint[K]) => void
   onSave: () => void
   onDelete: () => void
@@ -32,7 +33,7 @@ const splitNames = (typed: string) => typed.split(/[,，、;；]/u).flatMap(part
     ? [...names.slice(0, -1), `${names.at(-1)} ${word}`] : [...names, word], [])
 })
 
-export default function BlueprintCard({ blueprint, previous, row, saving, onField, onSave, onDelete, onRipplePatch }: BlueprintCardProps) {
+export default function BlueprintCard({ blueprint, previous, row, saving, notices, onField, onSave, onDelete, onRipplePatch }: BlueprintCardProps) {
   const text = useLocaleStore(s => s.text)
   const [draft, setDraft] = useState({ chapter: blueprint.chapterNumber, name: '' })
   const person = draft.chapter === blueprint.chapterNumber ? draft.name : ''
@@ -102,6 +103,8 @@ export default function BlueprintCard({ blueprint, previous, row, saving, onFiel
             </select>
           </label>
         </div>
+
+        {notices}
 
         <div className="stage-bp-field">
           <label htmlFor={ids.person}>{text('出场人物', 'Characters', '登場人物')}</label>

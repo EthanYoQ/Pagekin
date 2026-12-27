@@ -1,5 +1,5 @@
 import { Fragment } from 'react'
-import { ShieldAlert, WandSparkles } from 'lucide-react'
+import { ChevronRight, ShieldAlert, WandSparkles } from 'lucide-react'
 import { pluralEn } from '../../../shared/plural-en'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { Button } from '../../ui/Button'
@@ -7,6 +7,59 @@ import { Notice } from '../../ui/Notice'
 import { PreflightExemptButtons } from '../write/PreflightFindingParts'
 import { basisLine } from './basis-line'
 import type { AiFinding, BlueprintAiCheck } from './use-blueprint-ai-check'
+
+function AiFindingItem({
+  finding,
+  ai,
+  onRipplePatch,
+}: {
+  finding: AiFinding
+  ai: BlueprintAiCheck
+  onRipplePatch?: (finding: AiFinding) => void
+}) {
+  const text = useLocaleStore(s => s.text)
+  return (
+    <li className="stage-bp-ai-item">
+      {finding.points.map((point, pointIndex) => (
+        <p key={pointIndex} className="stage-bp-ai-issue">
+          {point.category === 'epistemic_leak' && (
+            <span className="stage-bp-ai-badge" data-category="epistemic_leak">
+              <ShieldAlert size={12} aria-hidden="true" />
+              {text('视角越界', 'Epistemic leak', '視点逸脱')}
+            </span>
+          )}
+          {point.issue}
+        </p>
+      ))}
+      <details className="stage-bp-ai-details">
+        <summary>
+          <ChevronRight size={14} aria-hidden="true" />
+          {text('查看依据与建议', 'View basis and suggestion', '根拠と提案を見る')}
+        </summary>
+        <div className="stage-bp-ai-basis">
+          <p>
+            {text('依据：', 'Basis: ', '根拠：')}
+            {finding.basis.map((node, index) => (
+              <Fragment key={node.eventId}>{index > 0 && text('；', '; ', '、')}{basisLine(node, text)}</Fragment>
+            ))}
+          </p>
+          {finding.points.map((point, pointIndex) => (
+            <p key={pointIndex}>{text('建议：', 'Suggestion: ', '提案：')}{point.suggestion}</p>
+          ))}
+        </div>
+      </details>
+      <div className="stage-bp-ai-actions">
+        {onRipplePatch && (
+          <Button variant="secondary" size="sm" onClick={() => onRipplePatch(finding)}>
+            <WandSparkles size={13} aria-hidden="true" />
+            {text('带入微调…', 'Patch in ripple…', '部分調整に反映…')}
+          </Button>
+        )}
+        <PreflightExemptButtons busy={ai.busy} onExempt={scope => void ai.exempt(finding, scope)} />
+      </div>
+    </li>
+  )
+}
 
 export function BlueprintAiFindings({
   chapterNumber,
@@ -20,42 +73,33 @@ export function BlueprintAiFindings({
   const text = useLocaleStore(s => s.text)
   const findings = ai.chapterFindings(chapterNumber)
   const exempted = ai.exempted(chapterNumber)
+  const title = findings.length > 1
+    ? text(`AI 检查 · ${findings.length} 条提醒`, `AI check · ${findings.length} ${pluralEn(findings.length, 'note')}`, `AIチェック · ${findings.length}件`)
+    : text('AI 检查', 'AI check', 'AIチェック')
   return (
     <>
       {findings.length > 0 && (
-        <Notice tone="warn" title={text('AI 检查', 'AI check', 'AIチェック')}>
+        <Notice tone="warn" title={title}>
           <ul className="stage-bp-ai-list">
-            {findings.map(finding => (
-              <li key={finding.stableFactKey} className="stage-bp-ai-item">
-                {finding.points.map((point, pointIndex) => (
-                  <Fragment key={pointIndex}>
-                    <p className="stage-bp-ai-issue">
-                      {point.category === 'epistemic_leak' && (
-                        <span className="stage-bp-ai-badge" data-category="epistemic_leak">
-                          <ShieldAlert size={12} aria-hidden="true" />
-                          {text('视角越界', 'Epistemic leak', '視点逸脱')}
-                        </span>
-                      )}
-                      {point.issue}
-                    </p>
-                    {pointIndex === 0 && <p>{text('依据：', 'Basis: ', '根拠：')}{finding.basis.map((node, index) => (
-                      <Fragment key={node.eventId}>{index > 0 && text('；', '; ', '、')}{basisLine(node, text)}</Fragment>
-                    ))}</p>}
-                    <p>{text('建议：', 'Suggestion: ', '提案：')}{point.suggestion}</p>
-                  </Fragment>
-                ))}
-                <div className="stage-bp-ai-actions">
-                  {onRipplePatch && (
-                    <Button variant="secondary" size="sm" onClick={() => onRipplePatch(finding)}>
-                      <WandSparkles size={13} aria-hidden="true" />
-                      {text('带入微调…', 'Patch in ripple…', '部分調整に反映…')}
-                    </Button>
-                  )}
-                  <PreflightExemptButtons busy={ai.busy} onExempt={scope => void ai.exempt(finding, scope)} />
-                </div>
-              </li>
-            ))}
+            <AiFindingItem finding={findings[0]!} ai={ai} onRipplePatch={onRipplePatch} />
           </ul>
+          {findings.length > 1 && (
+            <details className="stage-bp-ai-more">
+              <summary>
+                <ChevronRight size={14} aria-hidden="true" />
+                {text(
+                  `展开其余 ${findings.length - 1} 条本章检查意见`,
+                  `Show ${findings.length - 1} more ${pluralEn(findings.length - 1, 'note')} for this chapter`,
+                  `残り${findings.length - 1}件の指摘を表示`,
+                )}
+              </summary>
+              <ul className="stage-bp-ai-list">
+                {findings.slice(1).map(finding => (
+                  <AiFindingItem key={finding.stableFactKey} finding={finding} ai={ai} onRipplePatch={onRipplePatch} />
+                ))}
+              </ul>
+            </details>
+          )}
         </Notice>
       )}
       {exempted && (
