@@ -273,4 +273,34 @@ describe('selectActiveCast (E01 出场带入策略与按名/别名自动带入)'
       previousEndingText: '沈青锋独自离开渡口。',
     }).map(item => item.characterId)).toEqual(['c-alias-aqing'])
   })
+
+  it('仅修改主名大小写后，显式点名旧拼写仍能选中该角色且归属索引不重复判歧义', () => {
+    const renamed: SelectableCharacter[] = [
+      { characterId: 'c-alice', name: 'ALICE', contextInclusion: 'on_mention' },
+      { characterId: 'c-bob', name: 'Bob', contextInclusion: 'on_mention' },
+    ]
+    const historicalAliases = [
+      { characterId: 'c-alice', name: 'Alice', sourceKey: 'primary', validThrough: 1 },
+    ]
+
+    expect(selectActiveCast({
+      entries: renamed,
+      explicitNames: ['Alice'],
+      historicalAliases,
+    }).map(item => item.characterId)).toEqual(['c-alice'])
+
+    expect(selectActiveCast({
+      entries: renamed,
+      explicitNames: [],
+      povCharacterName: 'Alice',
+      historicalAliases,
+    }).map(item => item.characterId)).toEqual(['c-alice'])
+
+    expect(selectActiveCast({
+      entries: renamed,
+      explicitNames: [],
+      mentionTexts: ['Alice opened the locked gate.'],
+      historicalAliases,
+    }).map(item => item.characterId)).toEqual(['c-alice'])
+  })
 })

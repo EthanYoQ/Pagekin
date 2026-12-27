@@ -21,6 +21,7 @@ import type {
   FinalizedRelationChange,
   FinalizedSourceIdentity,
   FinalizedSourceSnapshot,
+  KeyItemsReplayNotice,
   SaveFinalizedContinuityRequest,
 } from '../../src/shared/finalized-continuity'
 import type { ProjectEpoch } from '../../src/shared/source-ref'
@@ -542,6 +543,16 @@ export function parseCharacterStateCandidates(value: string): FinalizedCharacter
 
 const isAuthorLines = (value: unknown): value is string[] => Array.isArray(value) && value.every(line => typeof line === 'string')
 
+function isKeyItemsReplayNotice(value: unknown): value is KeyItemsReplayNotice {
+  if (!value || typeof value !== 'object') return false
+  const notice = value as Record<string, unknown>
+  return typeof notice.characterId === 'string' && Boolean(notice.characterId)
+    && typeof notice.characterName === 'string' && Boolean(notice.characterName)
+    && Number.isSafeInteger(notice.stoppedAtChapter) && (notice.stoppedAtChapter as number) > 0
+    && (notice.stopReason === 'legacy-full-snapshot' || notice.stopReason === 'missing-quote')
+    && Number.isSafeInteger(notice.needsRecheckFromChapter) && (notice.needsRecheckFromChapter as number) > 0
+}
+
 function isRelationCandidate(value: unknown): value is FinalizedRelationCandidate {
   if (!value || typeof value !== 'object') return false
   const candidate = value as Record<string, unknown>
@@ -562,6 +573,15 @@ export function parseCharacterStateCandidateStore(value: string): CharacterState
     const receipts = (parsed as { receipts: unknown[] }).receipts.flatMap(input => {
       if (!input || typeof input !== 'object') return []
       const receipt = input as Record<string, unknown>
+      const notices = Array.isArray(receipt.keyItemsRecheckNotices)
+        ? receipt.keyItemsRecheckNotices.filter(isKeyItemsReplayNotice).map(notice => ({
+            characterId: notice.characterId,
+            characterName: notice.characterName,
+            stoppedAtChapter: notice.stoppedAtChapter,
+            stopReason: notice.stopReason,
+            needsRecheckFromChapter: notice.needsRecheckFromChapter,
+          }))
+        : []
       return typeof receipt.candidateKey === 'string' && receipt.candidateKey
         && typeof receipt.operationId === 'string' && receipt.operationId
         && typeof receipt.payloadHash === 'string' && /^[a-f0-9]{64}$/u.test(receipt.payloadHash)
@@ -569,6 +589,7 @@ export function parseCharacterStateCandidateStore(value: string): CharacterState
         && isFinalizedSource(receipt.source)
         ? [{ candidateKey: receipt.candidateKey, operationId: receipt.operationId, payloadHash: receipt.payloadHash,
             decision: receipt.decision as StoredCharacterStateDecision['decision'], source: structuredClone(receipt.source),
+            ...(notices.length > 0 ? { keyItemsRecheckNotices: notices } : {}),
             ...(isAuthorLines(receipt.authorLinesBefore) && isAuthorLines(receipt.authorLinesAfter)
               ? { authorLinesBefore: [...receipt.authorLinesBefore], authorLinesAfter: [...receipt.authorLinesAfter] } : {}) }]
         : []

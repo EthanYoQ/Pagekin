@@ -54,10 +54,17 @@ const MAX_SAFE_QUANTITY = 1_000_000_000
 const QUANTITY_SCALE = 1_000_000n
 const MAX_SCALED_QUANTITY = BigInt(MAX_SAFE_QUANTITY) * QUANTITY_SCALE
 const DECIMAL_NUMBER_PATTERN = /^([+-]?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/u
-const FORBIDDEN_UNIT_CHARS = /[、，,;；()（）【】[\]\r\n"]/u
-const FORBIDDEN_UNIT_START = /^[0-9.,+-]/u
+const MAX_UNIT_LENGTH = 48
+const UNIT_START_SOURCE = '[^\\d\\s.,+、，,;；：:—\\-()（）【】\\[\\]\\r\\n"]'
+const UNIT_REST_SOURCE = '[^\\d\\s、，,;；：:—\\-()（）【】\\[\\]\\r\\n"]*'
+const UNIT_SEGMENT_SOURCE = '[^\\d\\s、，,;；：:—\\-()（）【】\\[\\]\\r\\n"]+'
+const UNIT_PATTERN_SOURCE = `${UNIT_START_SOURCE}${UNIT_REST_SOURCE}(?:\\s+${UNIT_SEGMENT_SOURCE})*`
+const VALID_UNIT_PATTERN = new RegExp(`^${UNIT_PATTERN_SOURCE}$`, 'u')
 const FORBIDDEN_ITEM_CHARS = /[、;；\r\n]/u
-const QUANTITY_DETAIL_PATTERN = /^((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:([A-Za-z]+(?:\s+[A-Za-z]+)?|[^\d\s，,;；、()（）【】[\]：:—-]{1,12}))?(?:\s*(?:[，,;；：:—-]\s*(.+)|[（(]\s*(.+)\s*[）)]))?$/u
+const QUANTITY_DETAIL_PATTERN = new RegExp(
+  `^((?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)\\s*(?:(${UNIT_PATTERN_SOURCE}))?(?:\\s*(?:[，,;；：:—-]\\s*(.+)|[（(]\\s*(.+)\\s*[）)]))?$`,
+  'u',
+)
 
 interface InventoryItem {
   item: string
@@ -131,17 +138,23 @@ function addScaledQuantities(base: bigint, delta: bigint): bigint | null {
   return sum
 }
 
+function canonicalizeUnit(unit: string | undefined): string | undefined {
+  if (unit === undefined) return undefined
+  const collapsed = unit.trim().replace(/\s+/gu, ' ')
+  return collapsed || undefined
+}
+
 function isValidUnit(unit: string | undefined): boolean {
   if (unit === undefined) return true
-  const trimmed = unit.trim()
-  if (!trimmed) return true
-  return !FORBIDDEN_UNIT_CHARS.test(trimmed) && !FORBIDDEN_UNIT_START.test(trimmed)
+  const canonical = canonicalizeUnit(unit)
+  if (!canonical) return true
+  return [...canonical].length <= MAX_UNIT_LENGTH && VALID_UNIT_PATTERN.test(canonical)
 }
 
 function normalizeUnit(unit: string | undefined): string | undefined {
-  const trimmed = unit?.trim()
-  if (!trimmed) return undefined
-  return trimmed.replace(/\s+/gu, ' ').toLocaleLowerCase('en-US')
+  const canonical = canonicalizeUnit(unit)
+  if (!canonical) return undefined
+  return canonical.toLocaleLowerCase('en-US')
 }
 
 function unitsConflict(existingUnit: string | undefined, incomingUnit: string | undefined): boolean {
@@ -214,7 +227,7 @@ function parseQuantityDetailScaled(detail: string | undefined): ParsedScaledQuan
   if (!match) return null
   const scaled = parseDecimalStringToScaled(match[1]!.replace(/,/gu, ''))
   if (scaled === null || scaled < 0n) return null
-  const unit = match[2]?.trim() || undefined
+  const unit = canonicalizeUnit(match[2])
   if (unit && !isValidUnit(unit)) return null
   const parenNote = match[4]?.trim() || undefined
   if (parenNote !== undefined && !hasBalancedDelimiters(parenNote)) return null
@@ -243,7 +256,7 @@ function formatQuantityDetail(
   chinese: boolean,
 ): string {
   const numText = formatScaledQuantity(scaledQuantity)
-  const safeUnit = unit && isValidUnit(unit) ? unit.trim() : undefined
+  const safeUnit = unit && isValidUnit(unit) ? canonicalizeUnit(unit) : undefined
   const core = safeUnit
     ? (ASCII_UNIT_PATTERN.test(safeUnit) ? `${numText} ${safeUnit}` : `${numText}${safeUnit}`)
     : numText
@@ -308,10 +321,10 @@ export function parseKeyItemsDelta(raw: unknown): CharacterKeyItemDelta[] | unde
     let unit: string | undefined
     if (entry.unit !== undefined && entry.unit !== null) {
       if (typeof entry.unit !== 'string') throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
-      const trimmed = entry.unit.trim()
-      if (trimmed) {
-        if (!isValidUnit(trimmed)) throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
-        unit = trimmed
+      const canonical = canonicalizeUnit(entry.unit)
+      if (canonical) {
+        if (!isValidUnit(canonical)) throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
+        unit = canonical
       }
     }
     deltas.push({
@@ -625,6 +638,177 @@ function resolveAcquiredNewDetail(
   return sanitizeDetail(delta.detail)
 }
 
+function findInventoryIndex(
+  entries: readonly InventoryItem[],
+  item: string,
+  allowLegacyRaw: boolean,
+): { index: number; matchedByLegacyRaw: boolean } {
+  const key = normalizeItemKey(item)
+  const parenRawKey = normalizeParenRawKey(item)
+  const keyIndex = entries.findIndex(entry => entry.key === key)
+  if (keyIndex >= 0) return { index: keyIndex, matchedByLegacyRaw: false }
+  if (!allowLegacyRaw) return { index: -1, matchedByLegacyRaw: false }
+  const legacyRawIndex = entries.findIndex(entry => !entry.quoted && (
+    entry.rawKey === key
+    || entry.rawKey === parenRawKey
+    || entry.legacyRawKeys?.has(key)
+    || entry.legacyRawKeys?.has(parenRawKey)
+  ))
+  return { index: legacyRawIndex, matchedByLegacyRaw: legacyRawIndex >= 0 }
+}
+
+type SingleDeltaOutcome =
+  | { kind: 'ignored' }
+  | { kind: 'unmatched-update' }
+  | { kind: 'removed'; entry: InventoryItem }
+  | { kind: 'partially-consumed'; entry: InventoryItem }
+  | { kind: 'updated'; entry: InventoryItem }
+  | { kind: 'acquired'; entry: InventoryItem }
+
+function applySingleKeyItemDelta(
+  entries: InventoryItem[],
+  delta: CharacterKeyItemDelta,
+  baseline: string,
+  chineseHint: boolean,
+): SingleDeltaOutcome {
+  const item = delta.item.replace(/[\r\n]+/gu, ' ').trim()
+  if (!item) return { kind: 'ignored' }
+  if (!isValidUnit(delta.unit)) return { kind: 'ignored' }
+  const key = normalizeItemKey(item)
+  const { index, matchedByLegacyRaw } = findInventoryIndex(entries, item, delta.op !== 'acquire')
+
+  if (delta.op === 'remove') {
+    if (index < 0) return { kind: 'ignored' }
+    const [removed] = entries.splice(index, 1)
+    return { kind: 'removed', entry: removed! }
+  }
+
+  if (delta.op === 'consume') {
+    if (index < 0) return { kind: 'ignored' }
+    const matched = entries[index]!
+    const existingParsed = parseQuantityDetailScaled(matched.detail)
+    const detailParsed = parseQuantityDetailScaled(delta.detail)
+    const incomingUnit = canonicalizeUnit(delta.unit) || detailParsed?.unit
+    const hasNumericAmount = delta.delta !== undefined || delta.quantity !== undefined
+    if (!hasNumericAmount) {
+      if (unitsConflict(existingParsed?.unit, incomingUnit)) return { kind: 'ignored' }
+      const [removed] = entries.splice(index, 1)
+      return { kind: 'removed', entry: removed! }
+    }
+    const deltaScaled = delta.delta !== undefined ? toScaledQuantity(delta.delta) : undefined
+    if (delta.delta !== undefined && deltaScaled === null) return { kind: 'ignored' }
+    const qtyScaled = delta.quantity !== undefined ? toScaledQuantity(delta.quantity) : undefined
+    if (delta.quantity !== undefined && (qtyScaled === null || qtyScaled! < 0n)) return { kind: 'ignored' }
+    if (!existingParsed) return { kind: 'ignored' }
+    if (unitsConflict(existingParsed.unit, incomingUnit)) return { kind: 'ignored' }
+    const numericChange = deltaScaled !== undefined
+      ? (deltaScaled! < 0n ? deltaScaled! : -deltaScaled!)
+      : -qtyScaled!
+    const nextScaled = addScaledQuantities(existingParsed.scaled, numericChange)
+    if (nextScaled === null) return { kind: 'ignored' }
+    if (nextScaled > 0n) {
+      const unit = canonicalizeUnit(delta.unit) || existingParsed.unit
+      const note = extractQualitativeNote(delta.detail) ?? existingParsed.note
+      const nextDetail = formatQuantityDetail(nextScaled, unit, note, chineseHint)
+      const nextRawKey = normalizeParenRawKey(`${matched.item} (${nextDetail})`)
+      const legacyRawKeys = matched.legacyRawKeys ? new Set(matched.legacyRawKeys) : new Set<string>()
+      if (!matched.quoted && matched.rawKey !== nextRawKey) legacyRawKeys.add(matched.rawKey)
+      const candidate: InventoryItem = {
+        ...matched,
+        detail: nextDetail,
+        rawKey: nextRawKey,
+        ...(legacyRawKeys.size > 0 ? { legacyRawKeys } : {}),
+        quoted: needsQuoting(matched.item),
+      }
+      const candidateEntries = entries.map((entry, entryIndex) => entryIndex === index ? candidate : entry)
+      if (preservesItemIdentities(entries, candidateEntries, baseline)) {
+        entries[index] = candidate
+        return { kind: 'partially-consumed', entry: candidate }
+      }
+      return { kind: 'ignored' }
+    }
+    const [removed] = entries.splice(index, 1)
+    return { kind: 'removed', entry: removed! }
+  }
+
+  if (delta.op === 'update') {
+    if (index < 0) return { kind: 'unmatched-update' }
+    const matched = entries[index]!
+    const nextItem = matched.item
+    const nextKey = matched.key
+    const nextDetail = resolveUpdatedDetail(matched, delta, matchedByLegacyRaw, chineseHint)
+    const nextRawKey = nextDetail ? normalizeParenRawKey(`${nextItem} (${nextDetail})`) : nextKey
+    const legacyRawKeys = matched.legacyRawKeys ? new Set(matched.legacyRawKeys) : new Set<string>()
+    if (!matched.quoted && matched.rawKey !== nextRawKey) {
+      legacyRawKeys.add(matched.rawKey)
+    }
+    const candidate: InventoryItem = {
+      item: nextItem,
+      ...(nextDetail ? { detail: nextDetail } : {}),
+      key: nextKey,
+      rawKey: nextRawKey,
+      ...(legacyRawKeys.size > 0 ? { legacyRawKeys } : {}),
+      quoted: needsQuoting(nextItem),
+    }
+    const candidateEntries = entries.map((entry, entryIndex) => entryIndex === index ? candidate : entry)
+    if (preservesItemIdentities(entries, candidateEntries, baseline)) {
+      entries[index] = candidate
+      return { kind: 'updated', entry: candidate }
+    }
+    return { kind: 'ignored' }
+  }
+
+  if (delta.quantity !== undefined && (!isValidFiniteQuantity(delta.quantity) || delta.quantity <= 0)) {
+    return { kind: 'ignored' }
+  }
+  if (delta.delta !== undefined && (!isValidFiniteDelta(delta.delta) || delta.delta <= 0)) {
+    return { kind: 'ignored' }
+  }
+
+  if (index >= 0) {
+    const matched = entries[index]!
+    const nextItem = matched.item
+    const nextKey = matched.key
+    const nextDetail = resolveAcquiredExistingDetail(matched, delta, chineseHint)
+    const nextRawKey = nextDetail ? normalizeParenRawKey(`${nextItem} (${nextDetail})`) : nextKey
+    const legacyRawKeys = matched.legacyRawKeys ? new Set(matched.legacyRawKeys) : new Set<string>()
+    if (!matched.quoted && matched.rawKey !== nextRawKey) {
+      legacyRawKeys.add(matched.rawKey)
+    }
+    const candidate: InventoryItem = {
+      item: nextItem,
+      ...(nextDetail ? { detail: nextDetail } : {}),
+      key: nextKey,
+      rawKey: nextRawKey,
+      ...(legacyRawKeys.size > 0 ? { legacyRawKeys } : {}),
+      quoted: needsQuoting(nextItem),
+    }
+    const candidateEntries = entries.map((entry, entryIndex) => entryIndex === index ? candidate : entry)
+    if (preservesItemIdentities(entries, candidateEntries, baseline)) {
+      entries[index] = candidate
+      return { kind: 'acquired', entry: candidate }
+    }
+    return { kind: 'ignored' }
+  }
+
+  const nextDetail = resolveAcquiredNewDetail(delta, chineseHint)
+  const candidate: InventoryItem = {
+    item,
+    ...(nextDetail ? { detail: nextDetail } : {}),
+    key,
+    rawKey: nextDetail ? normalizeParenRawKey(`${item} (${nextDetail})`) : key,
+    quoted: needsQuoting(item),
+  }
+  const beforeParsed = parseInventoryList(serializeEntries(entries, baseline))
+  const afterParsed = parseInventoryList(serializeEntries([...entries, candidate], baseline))
+  const allowedKeys = new Set([...beforeParsed.map(entry => entry.key), key])
+  if (afterParsed.length <= beforeParsed.length + 1 && afterParsed.every(entry => allowedKeys.has(entry.key))) {
+    entries.push(candidate)
+    return { kind: 'acquired', entry: candidate }
+  }
+  return { kind: 'ignored' }
+}
+
 export function applyKeyItemsDeltaDetailed(
   baseline: string,
   deltas: readonly CharacterKeyItemDelta[],
@@ -639,148 +823,9 @@ export function applyKeyItemsDeltaDetailed(
     )
 
   for (const delta of deltas) {
-    const item = delta.item.replace(/[\r\n]+/gu, ' ').trim()
-    if (!item) continue
-    if (!isValidUnit(delta.unit)) continue
-    const key = normalizeItemKey(item)
-    const parenRawKey = normalizeParenRawKey(item)
-    const keyIndex = entries.findIndex(entry => entry.key === key)
-    const legacyRawIndex = keyIndex < 0 && delta.op !== 'acquire'
-      ? entries.findIndex(entry => !entry.quoted && (
-        entry.rawKey === key
-        || entry.rawKey === parenRawKey
-        || entry.legacyRawKeys?.has(key)
-        || entry.legacyRawKeys?.has(parenRawKey)
-      ))
-      : -1
-    const index = keyIndex >= 0 ? keyIndex : legacyRawIndex
-    const matchedByLegacyRaw = keyIndex < 0 && legacyRawIndex >= 0
-
-    if (delta.op === 'remove') {
-      if (index >= 0) entries.splice(index, 1)
-      continue
-    }
-
-    if (delta.op === 'consume') {
-      if (index < 0) continue
-      const matched = entries[index]!
-      const existingParsed = parseQuantityDetailScaled(matched.detail)
-      const detailParsed = parseQuantityDetailScaled(delta.detail)
-      const incomingUnit = delta.unit?.trim() || detailParsed?.unit
-      const hasNumericAmount = delta.delta !== undefined || delta.quantity !== undefined
-      if (!hasNumericAmount) {
-        if (unitsConflict(existingParsed?.unit, incomingUnit)) continue
-        entries.splice(index, 1)
-        continue
-      }
-      const deltaScaled = delta.delta !== undefined ? toScaledQuantity(delta.delta) : undefined
-      if (delta.delta !== undefined && deltaScaled === null) continue
-      const qtyScaled = delta.quantity !== undefined ? toScaledQuantity(delta.quantity) : undefined
-      if (delta.quantity !== undefined && (qtyScaled === null || qtyScaled! < 0n)) continue
-      if (!existingParsed) continue
-      if (unitsConflict(existingParsed.unit, incomingUnit)) continue
-      const numericChange = deltaScaled !== undefined
-        ? (deltaScaled! < 0n ? deltaScaled! : -deltaScaled!)
-        : -qtyScaled!
-      const nextScaled = addScaledQuantities(existingParsed.scaled, numericChange)
-      if (nextScaled === null) continue
-      if (nextScaled > 0n) {
-        const unit = delta.unit?.trim() || existingParsed.unit
-        const note = extractQualitativeNote(delta.detail) ?? existingParsed.note
-        const nextDetail = formatQuantityDetail(nextScaled, unit, note, chineseHint)
-        const nextRawKey = normalizeParenRawKey(`${matched.item} (${nextDetail})`)
-        const legacyRawKeys = matched.legacyRawKeys ? new Set(matched.legacyRawKeys) : new Set<string>()
-        if (!matched.quoted && matched.rawKey !== nextRawKey) legacyRawKeys.add(matched.rawKey)
-        const candidate: InventoryItem = {
-          ...matched,
-          detail: nextDetail,
-          rawKey: nextRawKey,
-          ...(legacyRawKeys.size > 0 ? { legacyRawKeys } : {}),
-          quoted: needsQuoting(matched.item),
-        }
-        const candidateEntries = entries.map((entry, entryIndex) => entryIndex === index ? candidate : entry)
-        if (preservesItemIdentities(entries, candidateEntries, baseline)) {
-          entries[index] = candidate
-        }
-        continue
-      }
-      entries.splice(index, 1)
-      continue
-    }
-
-    if (delta.op === 'update') {
-      if (index < 0) {
-        unmatchedUpdates.push({ delta, reason: 'not-owned' })
-        continue
-      }
-      const matched = entries[index]!
-      const nextItem = matched.item
-      const nextKey = matched.key
-      const nextDetail = resolveUpdatedDetail(matched, delta, matchedByLegacyRaw, chineseHint)
-      const nextRawKey = nextDetail ? normalizeParenRawKey(`${nextItem} (${nextDetail})`) : nextKey
-      const legacyRawKeys = matched.legacyRawKeys ? new Set(matched.legacyRawKeys) : new Set<string>()
-      if (!matched.quoted && matched.rawKey !== nextRawKey) {
-        legacyRawKeys.add(matched.rawKey)
-      }
-      const candidate: InventoryItem = {
-        item: nextItem,
-        ...(nextDetail ? { detail: nextDetail } : {}),
-        key: nextKey,
-        rawKey: nextRawKey,
-        ...(legacyRawKeys.size > 0 ? { legacyRawKeys } : {}),
-        quoted: needsQuoting(nextItem),
-      }
-      const candidateEntries = entries.map((entry, entryIndex) => entryIndex === index ? candidate : entry)
-      if (preservesItemIdentities(entries, candidateEntries, baseline)) {
-        entries[index] = candidate
-      }
-      continue
-    }
-
-    if (delta.quantity !== undefined && (!isValidFiniteQuantity(delta.quantity) || delta.quantity <= 0)) {
-      continue
-    }
-    if (delta.delta !== undefined && (!isValidFiniteDelta(delta.delta) || delta.delta <= 0)) {
-      continue
-    }
-
-    if (index >= 0) {
-      const matched = entries[index]!
-      const nextItem = matched.item
-      const nextKey = matched.key
-      const nextDetail = resolveAcquiredExistingDetail(matched, delta, chineseHint)
-      const nextRawKey = nextDetail ? normalizeParenRawKey(`${nextItem} (${nextDetail})`) : nextKey
-      const legacyRawKeys = matched.legacyRawKeys ? new Set(matched.legacyRawKeys) : new Set<string>()
-      if (!matched.quoted && matched.rawKey !== nextRawKey) {
-        legacyRawKeys.add(matched.rawKey)
-      }
-      const candidate: InventoryItem = {
-        item: nextItem,
-        ...(nextDetail ? { detail: nextDetail } : {}),
-        key: nextKey,
-        rawKey: nextRawKey,
-        ...(legacyRawKeys.size > 0 ? { legacyRawKeys } : {}),
-        quoted: needsQuoting(nextItem),
-      }
-      const candidateEntries = entries.map((entry, entryIndex) => entryIndex === index ? candidate : entry)
-      if (preservesItemIdentities(entries, candidateEntries, baseline)) {
-        entries[index] = candidate
-      }
-    } else {
-      const nextDetail = resolveAcquiredNewDetail(delta, chineseHint)
-      const candidate: InventoryItem = {
-        item,
-        ...(nextDetail ? { detail: nextDetail } : {}),
-        key,
-        rawKey: nextDetail ? normalizeParenRawKey(`${item} (${nextDetail})`) : key,
-        quoted: needsQuoting(item),
-      }
-      const beforeParsed = parseInventoryList(serializeEntries(entries, baseline))
-      const afterParsed = parseInventoryList(serializeEntries([...entries, candidate], baseline))
-      const allowedKeys = new Set([...beforeParsed.map(entry => entry.key), key])
-      if (afterParsed.length <= beforeParsed.length + 1 && afterParsed.every(entry => allowedKeys.has(entry.key))) {
-        entries.push(candidate)
-      }
+    const outcome = applySingleKeyItemDelta(entries, delta, baseline, chineseHint)
+    if (outcome.kind === 'unmatched-update') {
+      unmatchedUpdates.push({ delta, reason: 'not-owned' })
     }
   }
 
@@ -912,6 +957,7 @@ export function extractRecentlyChangedItemNames(
   nodes: readonly {
     effectiveChapter: number
     seq: number
+    value?: string
     keyItemsDelta?: readonly CharacterKeyItemDelta[]
   }[],
 ): string[] {
@@ -922,13 +968,24 @@ export function extractRecentlyChangedItemNames(
   const names: string[] = []
   for (const node of ordered) {
     const deltas = node.keyItemsDelta ?? []
+    const ownedAtNode = node.value !== undefined ? parseInventoryList(node.value) : null
     for (let i = deltas.length - 1; i >= 0; i -= 1) {
       const delta = deltas[i]!
-      if (delta.op === 'consume' || delta.op === 'remove') continue
-      const key = normalizeItemKey(delta.item)
+      if (delta.op === 'remove') continue
+      let itemName = delta.item.trim()
+      if (delta.op === 'consume') {
+        const hasNumericAmount = delta.delta !== undefined || delta.quantity !== undefined
+        if (!hasNumericAmount) continue
+        if (ownedAtNode !== null) {
+          const { index } = findInventoryIndex(ownedAtNode, delta.item, true)
+          if (index < 0) continue
+          itemName = ownedAtNode[index]!.item
+        }
+      }
+      const key = normalizeItemKey(itemName)
       if (!key || seen.has(key)) continue
       seen.add(key)
-      names.push(delta.item.trim())
+      names.push(itemName)
     }
   }
   return names
@@ -996,9 +1053,10 @@ export function summarizeLostKeyItemsBeforeChapter(
     }
     if (node.provenance.kind !== 'derived') continue
     const beforeEntries = ownedEntries
+    const beforeBaseline = lastNonEmptyValue
     lastNonEmptyValue = node.value
-    ownedEntries = parsedNodeEntries
     if (!node.keyItemsDelta?.length) {
+      ownedEntries = parsedNodeEntries
       for (const entry of parsedNodeEntries) {
         lostByKey.delete(entry.key)
       }
@@ -1006,29 +1064,25 @@ export function summarizeLostKeyItemsBeforeChapter(
     }
     const sourceChapter = node.provenance.source?.chapterNumber ?? node.effectiveChapter
     const quoteText = node.quote?.text?.trim() || undefined
-    const workingOwned = [...beforeEntries]
+    const workingOwned: InventoryItem[] = beforeEntries.map(entry => ({
+      ...entry,
+      ...(entry.legacyRawKeys ? { legacyRawKeys: new Set(entry.legacyRawKeys) } : {}),
+    }))
+    const chineseHint = preferChineseFormatting(beforeBaseline, workingOwned)
+      || node.keyItemsDelta.some(delta =>
+        CJK_PATTERN.test(delta.item)
+        || (delta.detail ? CJK_PATTERN.test(delta.detail) : false)
+        || (delta.unit ? CJK_PATTERN.test(delta.unit) : false),
+      )
     for (const delta of node.keyItemsDelta) {
-      const key = normalizeItemKey(delta.item)
-      const parenRawKey = normalizeParenRawKey(delta.item)
-      if (!key) continue
-      if (delta.op === 'acquire') {
-        lostByKey.delete(key)
-        if (!workingOwned.some(entry => entry.key === key)) {
-          workingOwned.push({ item: delta.item.trim(), key, rawKey: key })
-        }
-      } else if (delta.op === 'remove' || delta.op === 'consume') {
-        const matchedIndex = workingOwned.findIndex(entry =>
-          entry.key === key || (!entry.quoted && (entry.rawKey === key || entry.rawKey === parenRawKey)),
-        )
-        if (matchedIndex < 0) continue
-        const matchedEntry = workingOwned[matchedIndex]!
-        const stillOwned = parsedNodeEntries.some(entry =>
-          entry.key === matchedEntry.key || entry.key === key,
-        )
+      const outcome = applySingleKeyItemDelta(workingOwned, delta, beforeBaseline, chineseHint)
+      if (outcome.kind === 'acquired') {
+        lostByKey.delete(outcome.entry.key)
+      } else if (outcome.kind === 'removed' && (delta.op === 'remove' || delta.op === 'consume')) {
+        const stillOwned = parsedNodeEntries.some(entry => entry.key === outcome.entry.key)
         if (!stillOwned) {
-          workingOwned.splice(matchedIndex, 1)
-          lostByKey.set(matchedEntry.key, {
-            item: delta.item.trim(),
+          lostByKey.set(outcome.entry.key, {
+            item: outcome.entry.item,
             chapter: sourceChapter,
             op: delta.op,
             ...(quoteText ? { quote: quoteText } : {}),
@@ -1036,6 +1090,21 @@ export function summarizeLostKeyItemsBeforeChapter(
         }
       }
     }
+    const legacyByKey = new Map<string, Set<string>>()
+    for (const entry of workingOwned) {
+      if (entry.quoted) continue
+      const set = legacyByKey.get(entry.key) ?? new Set<string>()
+      set.add(entry.rawKey)
+      if (entry.legacyRawKeys) {
+        for (const legacyKey of entry.legacyRawKeys) set.add(legacyKey)
+      }
+      legacyByKey.set(entry.key, set)
+    }
+    ownedEntries = parsedNodeEntries.map(entry => {
+      if (entry.quoted) return entry
+      const legacyRawKeys = legacyByKey.get(entry.key)
+      return legacyRawKeys?.size ? { ...entry, legacyRawKeys: new Set(legacyRawKeys) } : entry
+    })
   }
 
   for (const entry of parseInventoryList(lastNonEmptyValue)) {

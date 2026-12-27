@@ -573,6 +573,7 @@ export class SummaryRepository {
         payloadHash,
         decision: request.decision,
         source: structuredClone(candidate.source),
+        ...(keyItemsRecheckNotices.length ? { keyItemsRecheckNotices: structuredClone(keyItemsRecheckNotices) } : {}),
       }
       store.pending = store.pending.filter(item => item.candidateKey !== candidate.candidateKey)
       store.receipts.push(receipt)
@@ -581,7 +582,6 @@ export class SummaryRepository {
       return {
         ...structuredClone(receipt),
         idempotent: false,
-        ...(keyItemsRecheckNotices.length ? { keyItemsRecheckNotices } : {}),
       }
     }).immediate()
   }

@@ -17,6 +17,7 @@ import {
   replayDerivedKeyItemsAfterChapterDetailed,
 } from '../character-continuity-repository'
 import { applyFinalizedProposalCharacterStates } from '../character-proposal-state-repository'
+import { parseCharacterStateCandidateStore } from '../finalized-character-state-helpers'
 import { registerAsReopenDraft } from '../../../test/helpers/reopened-draft'
 
 vi.mock('../../database', () => ({ getProjectDb: vi.fn() }))
@@ -1422,6 +1423,88 @@ describe('keyItems 确定性增量合并与幂等重算', () => {
         },
       ])
       expect(warn).toHaveBeenCalledTimes(1)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('decideFinalizedCharacterStateCandidate 采纳 keyItems 候选触发复核提醒后，同 operationId 幂等重试与持久化读回均保留 keyItemsRecheckNotices', () => {
+    const { db, lin, finalize, saveAuthorKeyItems } = setupBook()
+    const ch1 = '林舟得到一百两银票。'
+    const ch2 = '旧版快照记下古籍和银票。'
+    const ch3 = '林舟在渡口拾到一枚铜钥匙。'
+    finalize(1, 1, ch1)
+    finalize(2, 2, ch2)
+    finalize(3, 3, ch3)
+
+    const ctx2 = SummaryRepository.readFinalizedCharacterContext(2, scope, db)
+    SummaryRepository.commitFinalizedCharacterStates(ctx2, parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { keyItems: '古籍、银票（100两）', recentEvents: '旧版全量快照' },
+        evidence: { text: ch2 },
+      }],
+    }), ctx2), db)
+
+    const ctx3 = SummaryRepository.readFinalizedCharacterContext(3, scope, db)
+    SummaryRepository.commitFinalizedCharacterStates(ctx3, parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: '拾到铜钥匙' },
+        keyItemsDelta: [{ op: 'acquire', item: '铜钥匙' }],
+        evidence: { text: ch3 },
+      }],
+    }), ctx3), db)
+
+    saveAuthorKeyItems('作者当前行囊', 3)
+
+    const ctx1 = SummaryRepository.readFinalizedCharacterContext(1, scope, db)
+    const commitReceipt = SummaryRepository.commitFinalizedCharacterStates(ctx1, parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: '得到一百两银票' },
+        keyItemsDelta: [{ op: 'acquire', item: '银票', quantity: 100, unit: '两' }],
+        evidence: { text: ch1 },
+      }],
+    }), ctx1), db)
+    expect(commitReceipt.candidates.some(candidate => candidate.field === 'keyItems')).toBe(true)
+
+    const pendingSummaries = SummaryRepository.listPendingFinalizedCharacterStateCandidates(db)
+    const keyItemsSummary = pendingSummaries.find(item => item.draftId === 1 && item.field === 'keyItems')!
+    const pending = SummaryRepository.readPendingFinalizedCharacterStateCandidate(1, keyItemsSummary.candidateKey, db)
+    const request = {
+      draftId: 1,
+      candidateKey: pending.candidateKey,
+      characterId: pending.characterId,
+      field: pending.field,
+      expectedFieldRevision: pending.expectedFieldRevision,
+      expectedFieldValueHash: pending.expectedFieldValueHash,
+      operationId: 'accept-key-items-recheck-idempotent',
+      decision: 'accept' as const,
+    }
+    const expectedNotices = [{
+      characterId: lin,
+      characterName: '林舟',
+      stoppedAtChapter: 2,
+      stopReason: 'legacy-full-snapshot' as const,
+      needsRecheckFromChapter: 2,
+    }]
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const first = SummaryRepository.decideFinalizedCharacterStateCandidate(request, db)
+      expect(first.idempotent).toBe(false)
+      expect(first.keyItemsRecheckNotices).toEqual(expectedNotices)
+
+      const rawStore = db.prepare('SELECT character_state_candidates FROM summary_snapshots_all WHERE draft_id=1')
+        .pluck().get() as string
+      const parsedStore = parseCharacterStateCandidateStore(rawStore)
+      expect(parsedStore.receipts.find(item => item.operationId === request.operationId)?.keyItemsRecheckNotices)
+        .toEqual(expectedNotices)
+
+      const retry = SummaryRepository.decideFinalizedCharacterStateCandidate(request, db)
+      expect(retry.idempotent).toBe(true)
+      expect(retry.keyItemsRecheckNotices).toEqual(expectedNotices)
     } finally {
       warn.mockRestore()
     }

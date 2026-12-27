@@ -147,6 +147,7 @@ export function selectActiveCast<T extends SelectableCharacter>(input: SelectAct
   const activeHistoricalAliases = (input.historicalAliases ?? []).filter(alias => !isRetiredSecondaryAlias(alias))
 
   const allAliasesByEntry = new Map<T, string[]>()
+  const exactAliasesByEntry = new Map<T, Set<string>>()
   const primaryOwners = new Map<string, Set<T>>()
   const termOwners = new Map<string, Set<T>>()
 
@@ -162,7 +163,9 @@ export function selectActiveCast<T extends SelectableCharacter>(input: SelectAct
     const primaryNorm = normalizeTerm(entry.name)
     const seenAliasNorms = new Set<string>([primaryNorm])
     const combinedAliases: string[] = []
+    const exactAliases = new Set<string>()
     for (const alias of normalizeCharacterAliases(entry.aliases, entry.name) ?? []) {
+      if (alias && alias !== entry.name) exactAliases.add(alias)
       const norm = normalizeTerm(alias)
       if (!norm || seenAliasNorms.has(norm)) continue
       seenAliasNorms.add(norm)
@@ -172,6 +175,8 @@ export function selectActiveCast<T extends SelectableCharacter>(input: SelectAct
       for (const hist of activeHistoricalAliases) {
         if (hist.characterId !== entry.characterId) continue
         const trimmed = hist.name.trim()
+        if (!trimmed) continue
+        if (trimmed !== entry.name) exactAliases.add(trimmed)
         const norm = normalizeTerm(trimmed)
         if (!norm || seenAliasNorms.has(norm)) continue
         seenAliasNorms.add(norm)
@@ -179,6 +184,7 @@ export function selectActiveCast<T extends SelectableCharacter>(input: SelectAct
       }
     }
     allAliasesByEntry.set(entry, combinedAliases)
+    exactAliasesByEntry.set(entry, exactAliases)
     registerOwner(primaryOwners, entry.name, entry)
     registerOwner(termOwners, entry.name, entry)
     for (const alias of combinedAliases) {
@@ -191,7 +197,7 @@ export function selectActiveCast<T extends SelectableCharacter>(input: SelectAct
     if (!name) return []
     const named = input.entries.filter(card => card.name === name)
     const aliased = input.entries.filter(card => (
-      card.name !== name && (allAliasesByEntry.get(card) ?? []).includes(name)
+      card.name !== name && (exactAliasesByEntry.get(card)?.has(name) ?? false)
     ))
     const candidates = aliased.length === 0 ? named : named.length === 0 && aliased.length === 1 ? aliased : []
     return candidates.filter(card => inclusionOf(card) !== 'never')
@@ -360,6 +366,68 @@ export function selectActiveCast<T extends SelectableCharacter>(input: SelectAct
         if (tryAdd(candidate)) {
           genericFallbackAdded += 1
         }
+      }
+    }
+  }
+
+  return [...selected]
+}
+
+export function selectLegacyV2ActiveCast<T extends SelectableCharacter>(
+  input: Pick<SelectActiveCastInput<T>, 'entries' | 'explicitNames' | 'mentionTexts' | 'historicalAliases' | 'maxAutoMentioned'>,
+): T[] {
+  const maxAuto = input.maxAutoMentioned ?? MAX_AUTO_MENTIONED_CHARACTERS
+  const selected = new Set<T>()
+  const inclusionOf = (entry: T) => normalizeCharacterContextInclusion(entry.contextInclusion)
+  const aliasesByEntry = new Map<T, string[]>(
+    input.entries.map(entry => [entry, normalizeCharacterAliases(entry.aliases, entry.name) ?? []]),
+  )
+  const activeHistoricalAliases = (input.historicalAliases ?? []).filter(alias => !isRetiredSecondaryAlias(alias))
+
+  const relevantNames = new Set(
+    input.explicitNames
+      .filter((name): name is string => typeof name === 'string')
+      .map(name => name.trim())
+      .filter(Boolean),
+  )
+  for (const name of relevantNames) {
+    const named = input.entries.filter(card => card.name === name)
+    const aliased = input.entries.filter(card => {
+      if (card.name === name) return false
+      if ((aliasesByEntry.get(card) ?? []).includes(name)) return true
+      return Boolean(
+        card.characterId
+        && activeHistoricalAliases.some(alias => alias.name === name && alias.characterId === card.characterId),
+      )
+    })
+    const candidates = aliased.length === 0 ? named : named.length === 0 && aliased.length === 1 ? aliased : []
+    for (const card of candidates) {
+      if (inclusionOf(card) !== 'never') selected.add(card)
+    }
+  }
+
+  for (const card of input.entries) {
+    if (inclusionOf(card) === 'always') selected.add(card)
+  }
+
+  const corpus = (input.mentionTexts ?? [])
+    .filter((text): text is string => typeof text === 'string')
+    .map(text => text.trim())
+    .filter(Boolean)
+    .join('\n')
+  if (corpus && maxAuto > 0) {
+    const corpusLower = corpus.toLocaleLowerCase('en-US')
+    let added = 0
+    for (const card of input.entries) {
+      if (added >= maxAuto) break
+      if (selected.has(card) || inclusionOf(card) !== 'on_mention') continue
+      const primaryMatched = matchesMention(corpus, corpusLower, card.name)
+      const aliasMatched = !primaryMatched && (aliasesByEntry.get(card) ?? []).some(alias => (
+        [...alias].length >= MIN_AUTO_ALIAS_CHARS && matchesMention(corpus, corpusLower, alias)
+      ))
+      if (primaryMatched || aliasMatched) {
+        selected.add(card)
+        added += 1
       }
     }
   }

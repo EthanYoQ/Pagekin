@@ -11,7 +11,12 @@ import { writtenChapterThreadTasks, type ChapterThreadTask } from '../../src/sha
 import { findBlueprintContinuityRisks, frozenDeathFactFindings, type BlueprintForPreflight, type ConsistencyFinding } from '../../src/shared/consistency-preflight'
 import type { FinalizedContinuityProjection } from '../../src/shared/finalized-continuity'
 import { CHARACTER_STATE_TEXT_FIELDS, isCharacterRosterReadable, type CharacterStateTextField } from '../../src/shared/character-roster'
-import { blueprintCastMentionTexts, previousChapterEnding, selectActiveCast } from '../../src/shared/character-context-selection'
+import {
+  blueprintCastMentionTexts,
+  previousChapterEnding,
+  selectActiveCast,
+  selectLegacyV2ActiveCast,
+} from '../../src/shared/character-context-selection'
 import { firstVisibleChapter, knownBeforeWriting, latestNodesBefore, type CharacterStateNode } from '../../src/shared/character-continuity'
 import {
   CHARACTER_KEY_ITEMS_MAX_CHARS,
@@ -357,9 +362,9 @@ export function captureReviewRevisionContext(
                   ])
                 }
               }
-              const hasKeyItemsEntry = authorEntries.some(([field]) => field === 'keyItems')
-                || derivedEntries.some(([field]) => field === 'keyItems')
-              if (!hasKeyItemsEntry && lostKeyItems.length > 0) {
+              const hasAuthorKeyItemsEntry = authorEntries.some(([field]) => field === 'keyItems')
+              const hasDerivedKeyItemsEntry = derivedEntries.some(([field]) => field === 'keyItems')
+              if (!hasDerivedKeyItemsEntry && lostKeyItems.length > 0) {
                 const latestLost = lostKeyItems[0]!
                 const lostSummary = formatLostItemsSummary(lostKeyItems, core.writingLanguage)
                 const quoteSuffix = latestLost.quote
@@ -369,9 +374,13 @@ export function captureReviewRevisionContext(
                   : ''
                 derivedEntries.push([
                   'keyItems',
-                  core.writingLanguage === 'en-US'
-                    ? `(none; no longer held: ${lostSummary}) @ch${latestLost.chapter}${quoteSuffix}`
-                    : `（无；已不再持有：${lostSummary}）@ch${latestLost.chapter}${quoteSuffix}`,
+                  hasAuthorKeyItemsEntry
+                    ? core.writingLanguage === 'en-US'
+                      ? `no longer held: ${lostSummary} @ch${latestLost.chapter}${quoteSuffix}`
+                      : `已不再持有：${lostSummary} @ch${latestLost.chapter}${quoteSuffix}`
+                    : core.writingLanguage === 'en-US'
+                      ? `(none; no longer held: ${lostSummary}) @ch${latestLost.chapter}${quoteSuffix}`
+                      : `（无；已不再持有：${lostSummary}）@ch${latestLost.chapter}${quoteSuffix}`,
                 ])
               }
               const lines: string[] = []
@@ -422,9 +431,28 @@ export function captureReviewRevisionContext(
     const materials = buildMaterials(authorCards, { includeDerivedStates: true, includeEpistemicSecrets: true })
     const frozen = reviewRevisionContextV3(materials, textHash(JSON.stringify(materials)))
     if (persisted?.version === 2 && typeof persisted.inputHash === 'string') {
+      const legacyV2AuthorCards = currentBlueprint
+        ? (() => {
+            const legacySelected = selectLegacyV2ActiveCast({
+              entries: selectableCards,
+              explicitNames: [...currentBlueprint.characters, currentBlueprint.povCharacter ?? ''],
+              mentionTexts: blueprintCastMentionTexts(currentBlueprint, previousEndingText, source.content),
+              historicalAliases,
+            })
+            const legacySelectedIds = new Set(legacySelected.map(card => card.characterId))
+            return eligibleActiveCards.filter(card =>
+              legacySelectedIds.has(card.characterId) || hasCurrentChapterHardGoal(card.notes),
+            )
+          })()
+        : eligibleActiveCards
+      const legacyV2Differs = legacyV2AuthorCards.length !== authorCards.length
+        || legacyV2AuthorCards.some((card, index) => card.characterId !== authorCards[index]?.characterId)
       const legacyCandidates: Array<() => ReviewRevisionMaterials> = [
         () => materials,
         () => buildMaterials(authorCards, { includeDerivedStates: false, includeEpistemicSecrets: false }),
+        ...(legacyV2Differs
+          ? [() => buildMaterials(legacyV2AuthorCards, { includeDerivedStates: false, includeEpistemicSecrets: false })]
+          : []),
         ...(authorCards.length !== eligibleActiveCards.length
           ? [() => buildMaterials(eligibleActiveCards, { includeDerivedStates: false, includeEpistemicSecrets: false })]
           : []),

@@ -3,6 +3,7 @@ import {
   applyKeyItemsDelta,
   applyKeyItemsDeltaDetailed,
   CHARACTER_KEY_ITEMS_MAX_CHARS,
+  extractRecentlyChangedItemNames,
   parseKeyItemsDelta,
   parseQuantityDetail,
   selectKeyItemsForPrompt,
@@ -422,5 +423,167 @@ describe('character-key-items-merge', () => {
       },
     ], 5)
     expect(legacyDoesNotResurrectAndShiftLostChapter).toEqual([{ item: '铜钥匙', chapter: 2, op: 'remove' }])
+  })
+
+  it('统一单位语法支持多词英文单位完整往返且拒绝含备注分隔符的非法单位', () => {
+    const acquired = applyKeyItemsDelta('', [
+      { op: 'acquire', item: 'Mana', quantity: 100, unit: 'spirit energy points' },
+    ])
+    expect(acquired).toBe('Mana (100 spirit energy points)')
+
+    const updated = applyKeyItemsDelta(acquired, [
+      { op: 'update', item: 'Mana', delta: -20 },
+    ])
+    expect(updated).toBe('Mana (80 spirit energy points)')
+
+    const consumed = applyKeyItemsDelta(updated, [
+      { op: 'consume', item: 'Mana', delta: -30 },
+    ])
+    expect(consumed).toBe('Mana (50 spirit energy points)')
+
+    const reacquired = applyKeyItemsDelta(consumed, [
+      { op: 'acquire', item: 'Mana', quantity: 15, unit: 'spirit   energy   points' },
+    ])
+    expect(reacquired).toBe('Mana (65 spirit energy points)')
+
+    expect(parseQuantityDetail('80 spirit energy points, steady')).toEqual({
+      quantity: 80,
+      unit: 'spirit energy points',
+      note: 'steady',
+    })
+    expect(() => parseKeyItemsDelta([
+      { op: 'acquire', item: 'Mana', quantity: 10, unit: 'pts:bad' },
+    ])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    expect(() => parseKeyItemsDelta([
+      { op: 'acquire', item: 'Mana', quantity: 10, unit: 'pts-bad' },
+    ])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+  })
+
+  it('extractRecentlyChangedItemNames 将部分消耗且仍持有的资源纳入近期变化优先级，并排除已耗尽或移除项', () => {
+    const recent = extractRecentlyChangedItemNames([
+      {
+        effectiveChapter: 1,
+        seq: 1,
+        value: '回春丹（3颗）、火折子、铁剑',
+        keyItemsDelta: [{ op: 'acquire', item: '铁剑' }],
+      },
+      {
+        effectiveChapter: 2,
+        seq: 2,
+        value: '回春丹（2颗）、铁剑',
+        keyItemsDelta: [
+          { op: 'consume', item: '回春丹', delta: -1 },
+          { op: 'consume', item: '火折子' },
+        ],
+      },
+      {
+        effectiveChapter: 3,
+        seq: 3,
+        value: '回春丹（2颗）、铁剑',
+        keyItemsDelta: [
+          { op: 'consume', item: '止血散', delta: -2 },
+          { op: 'remove', item: '木盾' },
+        ],
+      },
+    ])
+    expect(recent).toEqual(['回春丹', '铁剑'])
+
+    const oldItems = Array.from({ length: 40 }, (_, index) => `旧器物${index + 1}号（普通随身旧藏第${index + 1}件）`)
+    const inventory = ['回春丹（2颗）', ...oldItems].join('、')
+    const selected = selectKeyItemsForPrompt(inventory, {
+      maxChars: 120,
+      recentlyChangedItems: recent,
+      language: 'zh-CN',
+    })
+    expect(selected).toContain('回春丹（2颗）')
+  })
+
+  it('summarizeLostKeyItemsBeforeChapter 按两阶段查找区分同形带引号项，并先推进 update 再匹配后续 remove 或 consume', () => {
+    const quotedVsUnquoted = summarizeLostKeyItemsBeforeChapter([
+      {
+        effectiveChapter: 1,
+        seq: 1,
+        value: 'Ring (Gold), "Ring (Gold)"',
+        provenance: { kind: 'author' },
+      },
+      {
+        effectiveChapter: 2,
+        seq: 2,
+        value: 'Ring (Gold)',
+        provenance: { kind: 'derived', source: { chapterNumber: 2 } },
+        keyItemsDelta: [{ op: 'remove', item: 'Ring (Gold)' }],
+        quote: { text: 'She dropped the literal Ring (Gold).' },
+      },
+    ], 5)
+    expect(quotedVsUnquoted).toEqual([
+      { item: 'Ring (Gold)', chapter: 2, op: 'remove', quote: 'She dropped the literal Ring (Gold).' },
+    ])
+
+    const updateThenRemoveNewName = summarizeLostKeyItemsBeforeChapter([
+      {
+        effectiveChapter: 1,
+        seq: 1,
+        value: '长剑（受损）',
+        provenance: { kind: 'author' },
+      },
+      {
+        effectiveChapter: 2,
+        seq: 2,
+        value: '',
+        provenance: { kind: 'derived', source: { chapterNumber: 2 } },
+        keyItemsDelta: [
+          { op: 'update', item: '长剑（受损）', detail: '已修复' },
+          { op: 'remove', item: '长剑（已修复）' },
+        ],
+        quote: { text: '林舟修好长剑后将其赠予守塔人。' },
+      },
+    ], 5)
+    expect(updateThenRemoveNewName).toEqual([
+      { item: '长剑', chapter: 2, op: 'remove', quote: '林舟修好长剑后将其赠予守塔人。' },
+    ])
+
+    const updateThenRemoveLegacyName = summarizeLostKeyItemsBeforeChapter([
+      {
+        effectiveChapter: 1,
+        seq: 1,
+        value: '长剑（受损）',
+        provenance: { kind: 'author' },
+      },
+      {
+        effectiveChapter: 2,
+        seq: 2,
+        value: '',
+        provenance: { kind: 'derived', source: { chapterNumber: 2 } },
+        keyItemsDelta: [
+          { op: 'update', item: '长剑（受损）', detail: '已修复' },
+          { op: 'remove', item: '长剑（受损）' },
+        ],
+      },
+    ], 5)
+    expect(updateThenRemoveLegacyName).toEqual([
+      { item: '长剑', chapter: 2, op: 'remove' },
+    ])
+
+    const updateThenConsumeToZero = summarizeLostKeyItemsBeforeChapter([
+      {
+        effectiveChapter: 1,
+        seq: 1,
+        value: '银票（100两）',
+        provenance: { kind: 'author' },
+      },
+      {
+        effectiveChapter: 2,
+        seq: 2,
+        value: '',
+        provenance: { kind: 'derived', source: { chapterNumber: 2 } },
+        keyItemsDelta: [
+          { op: 'update', item: '银票', delta: -40 },
+          { op: 'consume', item: '银票', delta: -60 },
+        ],
+      },
+    ], 5)
+    expect(updateThenConsumeToZero).toEqual([
+      { item: '银票', chapter: 2, op: 'consume' },
+    ])
   })
 })
