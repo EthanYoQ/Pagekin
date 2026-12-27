@@ -1115,8 +1115,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
   const preparedModulesChanged = Boolean(
     selectionPreparedOptions && moduleOptionsDiffer(selectionPreparedOptions, moduleOptions),
   )
-  const effectiveStyleSample = styleSampleActive
-    && !(preparedModulesChanged && (selectionPreparation?.duplicateChapterNumbers.length ?? 0) > 0)
+  const effectiveStyleSample = styleSampleActive && !preparedModulesChanged
     ? inspection?.styleSample
     : undefined
   const writingLanguage = resolveWritingLanguage(currentProject?.novelConfig.writingLanguage)

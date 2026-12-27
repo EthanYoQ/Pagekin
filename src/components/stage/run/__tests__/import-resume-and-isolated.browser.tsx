@@ -695,6 +695,7 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
       if (channel === 'db:import-run-get-reference-archive') return null
       if (channel === 'db:project-core-get') {
         if (styleWrites > 0 && failCoreReadsAfterWrite) {
+          failCoreReadsAfterWrite = false
           throw new Error('TEMPORARY_CORE_READ_FAIL')
         }
         return { ...core }
@@ -741,8 +742,21 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
     expect(core.writingStyle).toBe('原有作者文风\n\n短句白描，留白克制')
     await expect.poll(() => host.querySelector('[role="alert"]')).not.toBeNull()
     expect(applyStyleBtn().disabled).toBe(true)
+    expect(useProjectStore.getState().currentProject?.novelConfig.writingStyle).toBe('原有作者文风\n\n短句白描，留白克制')
 
     failCoreReadsAfterWrite = false
+    const styleTextarea = host.querySelector('textarea') as HTMLTextAreaElement
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(styleTextarea, '补充细节：善用留白')
+      styleTextarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await expect.poll(() => applyStyleBtn().disabled).toBe(false)
+    await act(async () => applyStyleBtn().click())
+    await expect.poll(() => styleWrites).toBe(2)
+    expect(core.writingStyle).toBe('原有作者文风\n\n短句白描，留白克制\n\n补充细节：善用留白')
+    expect(useProjectStore.getState().currentProject?.novelConfig.writingStyle).toBe('原有作者文风\n\n短句白描，留白克制\n\n补充细节：善用留白')
+
     core.writingStyle = '作者外部修改后的新文风'
     const copyGenreBtn = [...host.querySelectorAll('button')].find(
       btn => btn.getAttribute('aria-label')?.includes('类型'),

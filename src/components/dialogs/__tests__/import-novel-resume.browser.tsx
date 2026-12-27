@@ -2508,5 +2508,10 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
       expect(page.getByTestId('style-sample-report').element().textContent).toContain('退回采用 2 个短样章')
     })
     expect(page.getByTestId('reference-cost-estimate').element().textContent).toContain(`~${expectedShortTokens}`)
+
+    await act(async () => page.getByTestId('import-purpose-reference').click())
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="style-sample-report"]')).toBeNull()
+    })
   })
 })

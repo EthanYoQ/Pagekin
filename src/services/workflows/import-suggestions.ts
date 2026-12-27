@@ -343,10 +343,9 @@ export async function adoptImportSuggestions(
     throw authorError(currentInterfaceLocale(), specificWriteFailure(result) ?? { code: 'PROJECT_CORE_UPDATE_FAILED' })
   }
   if (isProjectSessionCurrent(session)) options?.onCommitted?.()
-  const core = await ipc.invokeWithProjectSession(session, 'db:project-core-get', projectPath)
-  if (core) {
+  const publishCommittedConfig = (source: Partial<NovelConfig>) => {
     const keys = new Set<string>(items.map(item => item.field === 'narrativePov' ? 'narrativePOV' : item.field))
-    const adopted = Object.entries(configFieldsFromCore(core)).filter(([key]) => keys.has(key)) as [keyof NovelConfig, unknown][]
+    const adopted = Object.entries(source).filter(([key]) => keys.has(key)) as [keyof NovelConfig, unknown][]
     const now = useProjectStore.getState().currentProject?.novelConfig
     const editedSinceClick = ([key]: [keyof NovelConfig, unknown]) => JSON.stringify(now?.[key]) !== JSON.stringify(atClick?.[key])
     const publish = (entries: [keyof NovelConfig, unknown][], keep: 'none' | 'current') => {
@@ -354,6 +353,23 @@ export async function adoptImportSuggestions(
     }
     publish(adopted.filter(entry => !editedSinceClick(entry)), 'none')
     publish(adopted.filter(editedSinceClick), 'current')
+  }
+  const committedPatchConfig: Partial<NovelConfig> = {}
+  for (const item of items) {
+    const configKey = novelConfigKeyForField(item.field)
+    if (configKey) (committedPatchConfig as Record<string, unknown>)[configKey] = item.inferred
+  }
+  let core: ProjectCoreData | null
+  try {
+    core = await ipc.invokeWithProjectSession(session, 'db:project-core-get', projectPath)
+  } catch (caught) {
+    if (isProjectSessionCurrent(session)) publishCommittedConfig(committedPatchConfig)
+    throw caught
+  }
+  if (core) {
+    publishCommittedConfig(configFieldsFromCore(core))
     if (isProjectSessionCurrent(session)) publishAdoptedArchitecture(core, new Set(items.map(item => item.field)), session, runId)
+  } else if (isProjectSessionCurrent(session)) {
+    publishCommittedConfig(committedPatchConfig)
   }
 }
