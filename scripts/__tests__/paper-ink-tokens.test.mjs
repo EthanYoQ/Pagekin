@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { test } from 'vitest'
 import { markdownAnchors } from '../../test/helpers/markdown-anchors'
-import { repoSourceFiles } from '../../test/helpers/repo-source-files'
 import { docProblems, linkProblems, parseTokens } from '../brand/paper-ink-tokens.mjs'
 
-const read = file => fs.readFileSync(path.resolve(import.meta.dirname, '../..', file), 'utf8')
+const REPO_ROOT = path.resolve(import.meta.dirname, '../..')
+const read = file => fs.readFileSync(path.resolve(REPO_ROOT, file), 'utf8')
 const TOKENS = 'src/styles/paper-ink/tokens.css'
 const DOCS = ['docs/brand/README.md', 'DESIGN.md']
 const UI_DESIGN_SKILL_DIR = '.claude/skills/pagekin-ui-design'
@@ -170,12 +171,16 @@ function markdownTableColumnProblems(file, content) {
 }
 
 test('pagekin-ui-design 设计技能全部 6 个文件已被 Git 跟踪、链接可达且表格列完整（K0）', () => {
-  const tracked = repoSourceFiles(UI_DESIGN_SKILL_DIR)
+  const tracked = execFileSync(
+    'git',
+    ['--no-pager', '--no-optional-locks', 'ls-files', '-z', '--', UI_DESIGN_SKILL_DIR],
+    { cwd: REPO_ROOT, encoding: 'utf8' },
+  ).split('\0').filter(Boolean)
   const missingTracked = UI_DESIGN_SKILL_FILES.filter(file => !tracked.includes(file))
   assert.deepEqual(missingTracked, [])
 
   const designDoc = read('DESIGN.md')
-  assert.ok(designDoc.includes('.claude/skills/pagekin-ui-design/SKILL.md'))
+  assert.match(designDoc, /\]\(\.claude\/skills\/pagekin-ui-design\/SKILL\.md(?:#[^\s)]+)?\)/)
 
   for (const file of UI_DESIGN_SKILL_FILES) {
     assert.deepEqual(linkProblems(read(file), file), [])
