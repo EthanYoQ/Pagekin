@@ -1073,6 +1073,10 @@ export interface DatabaseChannels {
     args: [data: Partial<ProjectCoreData>, expectedProjectPath: string]
     return: { success: boolean; failure?: Failure }
   }
+  'db:project-core-update-conditional': {
+    args: [request: { patch: Partial<ProjectCoreData>; expected: Partial<ProjectCoreData> }, expectedProjectPath: string]
+    return: { success: boolean; conflict?: boolean; failure?: Failure }
+  }
   'db:project-core-commit-generated': {
     args: [request: { data: Partial<ProjectCoreData>; aiSources?: AiSources; generationRunHandle: import('../services/generation/generation-runtime').MainGenerationRunHandle }, expectedProjectPath: string]
     return: { success: boolean; failure?: Failure }
@@ -1134,7 +1138,10 @@ export interface DatabaseChannels {
   }
   'db:import-run-start-resume': { args: [runId: string, owner: string, expectedProjectPath: string]; return: { success: boolean; start?: ImportRunStartResult; failure?: Failure } }
   'db:import-run-renew-execution': { args: [runId: string, execution: ImportRunExecutionLease, expectedProjectPath: string]; return: { success: boolean; execution?: ImportRunExecutionLease; failure?: Failure } }
-  'db:import-run-restart': { args: [runId: string, nextRunId: string, expectedProjectPath: string]; return: { success: boolean; run?: ImportRunSnapshot; failure?: Failure } }
+  'db:import-run-restart': {
+    args: [runId: string, nextRunId: string, expectedProjectPath: string, moduleOptions?: import('./import-run').ImportRunModuleOptions]
+    return: { success: boolean; run?: ImportRunSnapshot; failure?: Failure }
+  }
   'db:import-run-request-cancel': { args: [runId: string, execution: ImportRunExecutionLease, expectedProjectPath: string]; return: { success: boolean; run?: ImportRunSnapshot; failure?: Failure } }
   'db:import-run-cancel-at-boundary': { args: [runId: string, execution: ImportRunExecutionLease, expectedProjectPath: string]; return: { success: boolean; run?: ImportRunSnapshot; failure?: Failure } }
   'db:import-run-complete-batch': {
@@ -1448,6 +1455,7 @@ export interface ImportChannels {
       success: boolean
       displayName?: string
       sampleText?: string
+      sampleTexts?: string[]
       chapterCount?: number
       sampledChapterCount?: number
       failure?: Failure

@@ -1917,8 +1917,30 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       const run = requireRun(handle), composition = repository.readVisibleComposition(run.runId)
       return composition ? { ...composition, authorInputs: structuredClone(run.binding.sourceManifest.authorInputs as GenerationAuthorInput[] | undefined) } : null
     },
-    pause: (handle: MainGenerationRunHandle) => { const run = requireRun(handle, true); stopRootOf(run, service.pause); return viewOf(repository.get(run.runId)) },
-    cancel: (handle: MainGenerationRunHandle) => { const run = requireRun(handle); stopRootOf(run, service.cancel); return viewOf(repository.get(run.runId)) },
+    pause: (handle: MainGenerationRunHandle) => {
+      const run = requireRun(handle, true)
+      stopRootOf(run, service.pause)
+      for (const entry of runIndexOf(deps.database).runsOfRoot(run.rootActionId)) {
+        const leaseId = runLeases.get(entry.runId)
+        if (leaseId) {
+          deps.leases.close(leaseId)
+          runLeases.delete(entry.runId)
+        }
+      }
+      return viewOf(repository.get(run.runId))
+    },
+    cancel: (handle: MainGenerationRunHandle) => {
+      const run = requireRun(handle)
+      stopRootOf(run, service.cancel)
+      for (const entry of runIndexOf(deps.database).runsOfRoot(run.rootActionId)) {
+        const leaseId = runLeases.get(entry.runId)
+        if (leaseId) {
+          deps.leases.close(leaseId)
+          runLeases.delete(entry.runId)
+        }
+      }
+      return viewOf(repository.get(run.runId))
+    },
     restart: (handle: MainGenerationRunHandle, selection: BeginGenerationRequest) => {
       const old = requireRun(handle)
       repository.assertBlueprintRecoveryWritable(old.runId)

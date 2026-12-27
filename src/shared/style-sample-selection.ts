@@ -3,7 +3,7 @@ import { countDraftUnits } from './draft-units'
 export const STYLE_SAMPLE_QUANTILES = [0.10, 0.25, 0.45, 0.65, 0.85] as const
 export const MIN_STYLE_SAMPLE_DRAFT_UNITS = 1000
 
-const FRONT_OR_BACK_MATTER_ZH = /^(?:序言|序章|楔子|引子|前言|导读|作品相关|上架感言|完本感言|感言|后记|番外|附录|请假|通知)/u
+const FRONT_OR_BACK_MATTER_ZH = /^(?:(?:序言|序章|楔子|引子|前言|导读|作品相关|上架感言|完本感言|感言|后记|番外|附录)|(?:请假(?:$|条|[\s:：，,。.!！?？(（[【\-—~～]|[一二三四五六七八九十\d]+天))|(?:通知(?:$|[\s:：，,。.!！?？(（[【\-—~～])))/u
 const FRONT_OR_BACK_MATTER_EN = /^(?:prologue|preface|foreword|introduction|afterword|epilogue|author'?s\s+note|bonus|extra)\b/iu
 
 export function isFrontOrBackMatterHeading(title: string): boolean {
@@ -28,19 +28,36 @@ function pickNearestUnusedIndex(base: number, length: number, used: ReadonlySet<
   return base
 }
 
-export function selectStyleSampleChapters<
-  T extends { number: number; title: string; content: string },
->(chapters: readonly T[], count = 5): T[] {
+export interface StyleSampleChapterMeta {
+  number: number
+  nonEmpty: boolean
+  qualified: boolean
+}
+
+export function classifyStyleSampleChapter(chapter: {
+  number: number
+  title: string
+  content: string
+}): StyleSampleChapterMeta {
+  const nonEmpty = chapter.content.trim().length > 0
+  const qualified = nonEmpty
+    && !isFrontOrBackMatterHeading(chapter.title)
+    && countDraftUnits(chapter.content) >= MIN_STYLE_SAMPLE_DRAFT_UNITS
+  return { number: chapter.number, nonEmpty, qualified }
+}
+
+export function selectStyleSampleChapterNumbers(
+  chapters: readonly StyleSampleChapterMeta[],
+  count = 5,
+): number[] {
   if (count <= 0 || chapters.length === 0) return []
   const sorted = [...chapters].sort((left, right) => left.number - right.number)
-  const nonEmpty = sorted.filter(chapter => chapter.content.trim().length > 0)
+  const nonEmpty = sorted.filter(chapter => chapter.nonEmpty)
   if (nonEmpty.length === 0) return []
 
-  const qualified = nonEmpty.filter(
-    chapter => !isFrontOrBackMatterHeading(chapter.title) && countDraftUnits(chapter.content) >= MIN_STYLE_SAMPLE_DRAFT_UNITS,
-  )
+  const qualified = nonEmpty.filter(chapter => chapter.qualified)
   const pool = qualified.length > 0 ? qualified : nonEmpty
-  if (pool.length <= count) return [...pool]
+  if (pool.length <= count) return pool.map(chapter => chapter.number)
 
   const used = new Set<number>()
   for (const quantile of quantilesForCount(count)) {
@@ -49,5 +66,41 @@ export function selectStyleSampleChapters<
   }
   return [...used]
     .sort((left, right) => left - right)
-    .map(index => pool[index]!)
+    .map(index => pool[index]!.number)
+}
+
+export function selectStyleSampleChapters<
+  T extends { number: number; title: string; content: string },
+>(chapters: readonly T[], count = 5): T[] {
+  if (count <= 0 || chapters.length === 0) return []
+  const byNumber = new Map(chapters.map(chapter => [chapter.number, chapter]))
+  const selectedNumbers = selectStyleSampleChapterNumbers(
+    chapters.map(classifyStyleSampleChapter),
+    count,
+  )
+  return selectedNumbers
+    .map(number => byNumber.get(number))
+    .filter((chapter): chapter is T => chapter !== undefined)
+}
+
+export interface QuantileSampleWithEndpoints<T> {
+  quantileChapters: T[]
+  chapters: T[]
+}
+
+export function selectStyleSampleChaptersWithEndpoints<
+  T extends { number: number; title: string; content: string },
+>(chapters: readonly T[], count = 5): QuantileSampleWithEndpoints<T> {
+  if (chapters.length === 0) return { quantileChapters: [], chapters: [] }
+  const sorted = [...chapters].sort((left, right) => left.number - right.number)
+  const quantileChapters = selectStyleSampleChapters(sorted, count)
+  const combined = new Map<number, T>()
+  combined.set(sorted[0]!.number, sorted[0]!)
+  for (const chapter of quantileChapters) combined.set(chapter.number, chapter)
+  const latest = sorted.at(-1)!
+  combined.set(latest.number, latest)
+  return {
+    quantileChapters,
+    chapters: [...combined.values()].sort((left, right) => left.number - right.number),
+  }
 }

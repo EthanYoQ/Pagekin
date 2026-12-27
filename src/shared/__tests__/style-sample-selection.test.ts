@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   isFrontOrBackMatterHeading,
   selectStyleSampleChapters,
+  selectStyleSampleChaptersWithEndpoints,
 } from '../style-sample-selection'
 
 function makeChapter(number: number, title: string, units = 1500) {
@@ -26,7 +27,18 @@ describe('style sample selection', () => {
     expect(isFrontOrBackMatterHeading("Author's Note")).toBe(true)
     expect(isFrontOrBackMatterHeading('Epilogue: Dawn')).toBe(true)
     expect(isFrontOrBackMatterHeading('第一章 雾起长街')).toBe(false)
+    expect(isFrontOrBackMatterHeading('通知书')).toBe(false)
+    expect(isFrontOrBackMatterHeading('通知：请假一天')).toBe(true)
+    expect(isFrontOrBackMatterHeading('请假条')).toBe(true)
+    expect(isFrontOrBackMatterHeading('请假一天')).toBe(true)
     expect(isFrontOrBackMatterHeading('Extraordinary Journey')).toBe(false)
+  })
+
+  it('keeps quantile chapters separate from endpoint chapters in selectStyleSampleChaptersWithEndpoints', () => {
+    const chapters = Array.from({ length: 20 }, (_, index) => makeChapter(index + 1, `第${index + 1}章 正文`, 1800))
+    const picked = selectStyleSampleChaptersWithEndpoints(chapters, 5)
+    expect(picked.quantileChapters.map(chapter => chapter.number)).toEqual([3, 6, 10, 14, 18])
+    expect(picked.chapters.map(chapter => chapter.number)).toEqual([1, 3, 6, 10, 14, 18, 20])
   })
 
   it('filters short chapters and front/back matter, then picks 5 quantile chapters ascending', () => {

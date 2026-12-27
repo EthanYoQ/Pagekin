@@ -18,6 +18,8 @@ import { activeInterfaceLocale, useLocaleStore } from '../../../stores/locale-st
 import { navigate } from '../../../stores/navigation/navigation-intents'
 import { missingSetup, type SetupField } from '../../../stores/navigation/stage-progress'
 import { useProjectStore } from '../../../stores/project-store'
+import { useLLMStore } from '../../../stores/llm-store'
+import { isGenerationModel } from '../../../services/chapter-write-launch'
 import { useWorkflowStore } from '../../../stores/workflow-store'
 import { configFieldsToExpand, startConfigGeneration } from '../../dialogs/config-generation'
 import { AUDIENCE_EN, AUDIENCE_JA, GENRE_EN, GENRE_JA } from '../../editor/novel-config-labels'
@@ -151,6 +153,7 @@ function SheetRow({
   aiSources,
   form,
   aiReason,
+  styleExtractReason,
   onPatchGenerate,
   onPatchAccept,
   onOpenStyleExtract,
@@ -161,6 +164,7 @@ function SheetRow({
   aiSources: AiSources | undefined
   form: Form
   aiReason: string | null
+  styleExtractReason?: string | null
   onPatchGenerate: (fieldKey: GeneratableField, label: readonly [string, string], instruction: string, modelId: string | null, signal?: AbortSignal) => ReturnType<typeof runPatchField>
   onPatchAccept: (fieldKey: GeneratableField, patchedText: string) => void
   onOpenStyleExtract?: () => void
@@ -192,15 +196,15 @@ function SheetRow({
               variant="text"
               size="sm"
               className="stage-setup-ai"
-              disabled={aiReason !== null || form.generatingField !== null}
-              aria-describedby={aiReason ? extractReasonId : undefined}
+              disabled={(styleExtractReason ?? null) !== null || form.generatingField !== null}
+              aria-describedby={styleExtractReason ? extractReasonId : undefined}
               data-testid="setup-extract-style-trigger"
               onClick={onOpenStyleExtract}
             >
               <FileText size={13} aria-hidden="true" />
               {text('从样章提取…', 'From sample…', 'サンプルから抽出…')}
             </Button>
-            <DisabledReason id={extractReasonId} reason={aiReason} />
+            <DisabledReason id={extractReasonId} reason={styleExtractReason ?? null} />
           </>
         )}
         {field.aiField && value.trim() !== '' && (
@@ -246,6 +250,7 @@ function SetupSession({ projectKey }: { projectKey: string }) {
   const hasSecretDraft = useHasRetainedStorySecretDraft(projectKey)
   const aiSources = useProjectStore(s => s.currentProject?.aiSources)
   const modelMissing = useModelMissing('planning')
+  const anyGenerationModelMissing = useLLMStore(s => s.loaded && !s.models.some(isGenerationModel))
   const filling = useWorkflowStore(s => s.activeRuns.some(run => run.type === 'config_generation' && sameProjectPathKey(run.projectPath, projectKey)))
   const [expandFields, setExpandFields] = useState<string[] | null>(null)
   const [styleExtractOpen, setStyleExtractOpen] = useState(false)
@@ -290,6 +295,9 @@ function SetupSession({ projectKey }: { projectKey: string }) {
   const writingLanguage = resolveWritingLanguage(config.writingLanguage)
   const unit = draftUnitName(writingLanguage, interfaceLocale)
   const aiReason = modelMissing ? text('先到「设置 → AI 模型」配置', 'Set one up in Settings > AI models first', '先に「設定 → AIモデル」で設定してください。') : null
+  const styleExtractReason = anyGenerationModelMissing
+    ? text('先到「设置 → AI 模型」配置', 'Set one up in Settings > AI models first', '先に「設定 → AIモデル」で設定してください。')
+    : null
   const fillReason = aiReason ?? (outline.trim() ? null : text('先写核心大纲，AI 按它补全其余设定', 'Write the core outline first; AI fills in the rest from it', '先にコアアウトラインを書くと、AIがそれをもとに残りの設定を補います。'))
   const marks = SHEET_FIELDS.map(field => sheetMark(config, aiSources, field.id))
   const markCount = (mark: SheetMark) => marks.filter(item => item === mark).length
@@ -457,6 +465,7 @@ function SetupSession({ projectKey }: { projectKey: string }) {
                 aiSources={aiSources}
                 form={form}
                 aiReason={aiReason}
+                styleExtractReason={field.id === 'writingStyle' ? styleExtractReason : undefined}
                 onPatchGenerate={handlePatchGenerate}
                 onPatchAccept={handlePatchAccept}
                 onOpenStyleExtract={field.id === 'writingStyle' ? () => setStyleExtractOpen(true) : undefined}

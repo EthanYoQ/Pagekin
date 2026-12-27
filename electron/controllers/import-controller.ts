@@ -622,7 +622,7 @@ export function registerImportController(
     try {
       const active = projectAccess.assertCurrentProjectContext(projectSession, getCurrentProjectPath())
       assertRequiredExpectedProjectPath(active.rootPath, expectedProjectPath)
-      const frozenSession = Object.freeze({ ...projectSession }) as ProjectSessionContext
+      const frozenSession = projectSession ? Object.freeze({ ...projectSession }) : undefined
       const assertActive = () => {
         const current = projectAccess.assertCurrentProjectContext(frozenSession, getCurrentProjectPath())
         assertRequiredExpectedProjectPath(current.rootPath, active.rootPath)
@@ -658,6 +658,7 @@ export function registerImportController(
         const archive = await fileSystem.readBytes(capability, MAX_TEXT_BYTES)
         assertActive()
         rawText = await extractDocxText(archive)
+        assertActive()
       } else {
         rawText = await fileSystem.readText(capability, MAX_TEXT_BYTES)
         assertActive()
@@ -672,15 +673,20 @@ export function registerImportController(
       const MAX_STYLE_SAMPLE_CHARS = 12_000
       if (hasChapterHeadings(trimmed)) {
         const chapters = splitSingleFileContent(trimmed, limits.maxChapters)
+        if (chapters.length === 0) {
+          return {
+            success: false,
+            failure: { code: 'IMPORT_SOURCE_SELECTION_FAILED', note: wireNote('error.importSelectionTitleOnly') },
+          }
+        }
         const sampled = selectStyleSampleChapters(chapters, 5)
-        const sampleText = sampled
-          .map(chapter => `${chapter.title}\n${chapter.content.trim().slice(0, 2000)}`)
-          .join('\n\n---\n\n')
-          .slice(0, MAX_STYLE_SAMPLE_CHARS)
+        const sampleTexts = sampled.map(chapter => `${chapter.title}\n${chapter.content.trim().slice(0, 2000)}`)
+        const sampleText = sampleTexts.join('\n\n---\n\n').slice(0, MAX_STYLE_SAMPLE_CHARS)
         return {
           success: true,
           displayName,
           sampleText,
+          sampleTexts,
           chapterCount: chapters.length,
           sampledChapterCount: sampled.length,
         }

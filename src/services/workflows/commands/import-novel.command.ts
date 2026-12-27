@@ -3,7 +3,11 @@ import type { ErrorDisplayLocale } from '../../../i18n/types'
 import { AuthorError, codeOf, note, type Failure } from '../../../shared/failure'
 import { specificWriteFailure } from '../../specific-write-failure'
 import { IMPORT_SLOT_MAX_REQUESTS } from '../../../shared/import-generation'
-import { IMPORT_RUN_BLUEPRINT_BATCH_SIZE } from '../../../shared/import-run'
+import {
+  IMPORT_RUN_BLUEPRINT_BATCH_SIZE,
+  isReferenceIsolatedBlueprintReceipt,
+  type ReferenceIsolatedBlueprintReceipt,
+} from '../../../shared/import-run'
 import {
   blueprintChapterOversizedNote,
   planBlueprintInferenceBatches,
@@ -77,13 +81,6 @@ import {
 } from '../structured-syntax-repair'
 import { buildBlueprintInferenceTask } from '../blueprint-inference-task'
 import { selectStyleSampleChapters } from '../../../shared/style-sample-selection'
-
-interface ReferenceIsolatedBlueprintReceipt {
-  mode: 'reference-isolated'
-  startChapter: number
-  endChapter: number
-  blueprints: BlueprintRangeCommitRequest['blueprints']
-}
 
 export interface ImportedChapter {
   number: number
@@ -218,6 +215,7 @@ export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
     generationDependencies?: WorkflowGenerationRuntimeDependencies,
     private readonly commitGlobalFacts?: (request: ImportGlobalFactsRequest) => Promise<ImportGlobalFactsReceipt | ReferenceIsolatedGlobalFactsReceipt>,
     private readonly excludeReferenceCorpus = false,
+    private readonly referenceIsolated = false,
   ) {
     super(generationDependencies)
   }
@@ -371,19 +369,36 @@ export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
     )) throw authorError(context.interfaceLocale, { note: catalogNote('error.importInferenceProjectChanged') })
     const projectSnapshot = Object.freeze({ ...project, novelConfig: Object.freeze({ ...project.novelConfig }) })
 
-    const baseConfig: NovelConfig = frozen ? {
-      writingLanguage: frozen.core.writingLanguage,
-      creativeStrategy: frozen.core.creativeStrategy,
-      narrativeThreadDormantChapterThreshold: frozen.core.narrativeThreadDormantChapterThreshold,
-      genre: frozen.core.genre, subGenre: frozen.core.subGenre, targetAudience: frozen.core.targetAudience,
-      totalChapters: frozen.core.totalChapters, wordsPerChapter: frozen.core.wordsPerChapter,
-      plotStructure: frozen.core.plotStructure as NovelConfig['plotStructure'],
-      narrativePOV: frozen.core.narrativePov as NovelConfig['narrativePOV'],
-      coreOutline: frozen.core.coreOutline, worldSetting: frozen.core.worldSetting,
-      goldenFinger: frozen.core.goldenFinger, protagonistProfile: frozen.core.protagonistProfile,
-      globalGuidance: frozen.core.globalGuidance, writingStyle: frozen.core.writingStyle,
-      referenceWorks: frozen.core.referenceWorks,
-    } : projectSnapshot.novelConfig
+    const isolated = frozen?.referenceIsolated === true || this.referenceIsolated
+    let baseConfig: NovelConfig
+    if (frozen) {
+      baseConfig = {
+        writingLanguage: frozen.core.writingLanguage,
+        creativeStrategy: frozen.core.creativeStrategy,
+        narrativeThreadDormantChapterThreshold: frozen.core.narrativeThreadDormantChapterThreshold,
+        genre: frozen.core.genre, subGenre: frozen.core.subGenre, targetAudience: frozen.core.targetAudience,
+        totalChapters: frozen.core.totalChapters, wordsPerChapter: frozen.core.wordsPerChapter,
+        plotStructure: frozen.core.plotStructure as NovelConfig['plotStructure'],
+        narrativePOV: frozen.core.narrativePov as NovelConfig['narrativePOV'],
+        coreOutline: frozen.core.coreOutline, worldSetting: frozen.core.worldSetting,
+        goldenFinger: frozen.core.goldenFinger, protagonistProfile: frozen.core.protagonistProfile,
+        globalGuidance: frozen.core.globalGuidance, writingStyle: frozen.core.writingStyle,
+        referenceWorks: frozen.core.referenceWorks,
+      }
+    } else if (isolated) {
+      baseConfig = {
+        writingLanguage: projectSnapshot.novelConfig.writingLanguage,
+        creativeStrategy: projectSnapshot.novelConfig.creativeStrategy,
+        narrativeThreadDormantChapterThreshold: projectSnapshot.novelConfig.narrativeThreadDormantChapterThreshold,
+        genre: '', subGenre: '', targetAudience: '',
+        totalChapters: 0, wordsPerChapter: 0,
+        plotStructure: 'freeform', narrativePOV: 'third_limited',
+        coreOutline: '', worldSetting: '', goldenFinger: '', protagonistProfile: '',
+        globalGuidance: '', writingStyle: '', referenceWorks: '',
+      }
+    } else {
+      baseConfig = projectSnapshot.novelConfig
+    }
     const chapters = frozen?.chapters ?? context.data.chapters as ImportedChapter[]
     if (!chapters || chapters.length === 0) throw authorError(context.interfaceLocale, { note: catalogNote('error.importNoChapters') })
     const importRunTotalChapters = frozen?.totalChapters ?? context.data.importRunTotalChapters
@@ -407,7 +422,8 @@ export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
     ]
 
     const sampledContent: Record<string, string> = {}
-    const skipKnowledgeSearch = importRunPurpose(context) === 'reference' && context.data.importSkipKnowledge === true
+    const skipKnowledgeSearch = importRunPurpose(context) === 'reference'
+      && (context.data.importSkipKnowledge === true || isolated)
     let totalKnowledgeHits = 0
     if (!skipKnowledgeSearch) {
       for (const topic of searchTopics) {
@@ -450,13 +466,14 @@ export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
     const useQuantileFallback = importRunPurpose(context) === 'reference' && (skipKnowledgeSearch || totalKnowledgeHits === 0)
     let quantilePassages = ''
     if (useQuantileFallback) {
-      const quantileChapters = selectStyleSampleChapters(chapters, 5)
+      const providedQuantiles = frozen?.quantileChapters
+        ?? (context.data.quantileChapters as ImportedChapter[] | undefined)
+      const quantileChapters = providedQuantiles && providedQuantiles.length > 0
+        ? providedQuantiles
+        : selectStyleSampleChapters(chapters, 5)
       quantilePassages = quantileChapters
         .map(chapter => `${promptLanguageText(writingLanguage, `【第${chapter.number}章】`, `[Chapter ${chapter.number}]`)}\n${chapter.content.trim().slice(0, 2000)}`)
         .join('\n\n---\n\n')
-      for (const topic of searchTopics) {
-        sampledContent[topic.key] = quantilePassages
-      }
       callbacks.log(text(
         `已按分位采样 ${quantileChapters.length} 章用于宏观拆解（未依赖向量库）`,
         `Using ${quantileChapters.length} quantile-sampled chapters for macro analysis (without vector indexing)`,
@@ -464,10 +481,27 @@ export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
     }
     callbacks.setProgress(20)
 
-    const template = frozen ? (frozen.prompts.infer_novel_config_with_vectors || frozen.prompts.infer_novel_config)
-      : await resolvePromptTemplate('infer_novel_config_with_vectors', projectSession, writingLanguage)
-        || await resolvePromptTemplate('infer_novel_config', projectSession, writingLanguage)
+    let template = undefined
+    if (frozen?.prompts) {
+      template = useQuantileFallback
+        ? (frozen.prompts.infer_novel_config || frozen.prompts.infer_novel_config_with_vectors)
+        : (frozen.prompts.infer_novel_config_with_vectors || frozen.prompts.infer_novel_config)
+    }
+    if (!template) {
+      if (useQuantileFallback) {
+        template = await resolvePromptTemplate('infer_novel_config', projectSession, writingLanguage)
+          || await resolvePromptTemplate('infer_novel_config_with_vectors', projectSession, writingLanguage)
+      } else {
+        template = await resolvePromptTemplate('infer_novel_config_with_vectors', projectSession, writingLanguage)
+          || await resolvePromptTemplate('infer_novel_config', projectSession, writingLanguage)
+      }
+    }
     if (!template) throw authorError(context.interfaceLocale, { note: catalogNote('error.importInferenceTemplateMissing') })
+    if (useQuantileFallback && template.key === 'infer_novel_config_with_vectors') {
+      for (const topic of searchTopics) {
+        sampledContent[topic.key] = quantilePassages
+      }
+    }
 
     const firstChapter = chapters[0]?.content?.slice(0, 3000)
       || promptLanguageText(writingLanguage, '（第一章内容不可用）', '(opening chapter unavailable)')
@@ -723,7 +757,8 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
     generationDependencies?: WorkflowGenerationRuntimeDependencies,
     private readonly commitBlueprintRange?: (
       request: BlueprintRangeCommitRequest,
-    ) => Promise<BlueprintRangeCommitReceipt>,
+    ) => Promise<BlueprintRangeCommitReceipt | ReferenceIsolatedBlueprintReceipt>,
+    private readonly referenceIsolated = false,
   ) {
     super(generationDependencies)
   }
@@ -761,8 +796,16 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
     )) throw authorError(context.interfaceLocale, { note: catalogNote('error.importBlueprintProjectChanged') })
 
     const chapters = frozen?.chapters ?? context.data.chapters as ImportedChapter[]
-    const configSummary = (frozen ? JSON.stringify(frozen.core) : context.data.novelConfigSummary as string)
-      || promptLanguageText(writingLanguage, '（配置概要不可用）', '(configuration summary unavailable)')
+    const isolated = frozen?.referenceIsolated === true || this.referenceIsolated
+    let configSummary: string
+    if (frozen) {
+      configSummary = JSON.stringify(frozen.core)
+    } else if (isolated) {
+      configSummary = promptLanguageText(writingLanguage, '（参考书独立拆解，不引用本书设定）', '(isolated reference analysis without current book setup)')
+    } else {
+      configSummary = (context.data.novelConfigSummary as string)
+        || promptLanguageText(writingLanguage, '（配置概要不可用）', '(configuration summary unavailable)')
+    }
     if (!chapters || chapters.length === 0) throw authorError(context.interfaceLocale, { note: catalogNote('error.importNoChapters') })
 
     const template = frozen ? frozen.prompts.infer_single_chapter_blueprint
@@ -889,7 +932,7 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       }
     let commitReceipt: BlueprintRangeCommitReceipt | ReferenceIsolatedBlueprintReceipt
     if (this.commitBlueprintRange) {
-      commitReceipt = await this.commitBlueprintRange(commitRequest) as BlueprintRangeCommitReceipt | ReferenceIsolatedBlueprintReceipt
+      commitReceipt = await this.commitBlueprintRange(commitRequest)
     } else {
       const commit = await ipc.invokeWithProjectSession(
         projectSession,
@@ -902,7 +945,7 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       }
       commitReceipt = commit.receipt
     }
-    if ('mode' in commitReceipt && commitReceipt.mode === 'reference-isolated') {
+    if (isReferenceIsolatedBlueprintReceipt(commitReceipt)) {
       if (commitReceipt.blueprints.length !== orderedChapters.length) {
         throw authorError(context.interfaceLocale, { note: catalogNote('error.importBlueprintReceiptIncomplete') })
       }

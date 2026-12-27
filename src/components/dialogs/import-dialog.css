@@ -35,7 +35,7 @@
 
 .import-intent-icon {
   flex: none;
-  margin-top: 2px;
+  margin-top: calc(var(--s-1) / 2);
   color: var(--ink-3);
 }
 
@@ -48,7 +48,7 @@
   flex: 1;
   min-width: 0;
   flex-direction: column;
-  gap: 2px;
+  gap: calc(var(--s-1) / 2);
 }
 
 .import-intent-head {
@@ -63,17 +63,6 @@
   color: var(--ink);
 }
 
-.import-intent-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px var(--s-2);
-  border-radius: var(--radius-pill);
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: var(--fs-11);
-  font-weight: 500;
-}
-
 .import-intent-desc {
   font-size: var(--fs-12);
   line-height: 1.55;
@@ -82,7 +71,7 @@
 
 .import-intent-check {
   flex: none;
-  margin-top: 2px;
+  margin-top: calc(var(--s-1) / 2);
   color: var(--accent);
 }
 
@@ -136,18 +125,55 @@
 .import-estimate-box {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
+  gap: var(--s-2);
+  padding: var(--s-3);
   border: 1px solid var(--accent-line);
   border-radius: var(--radius-lg);
   background: var(--accent-soft);
+}
+
+.import-estimate-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.import-estimate-icon {
+  color: var(--accent);
+  flex: none;
+}
+
+.import-estimate-title {
+  font-size: var(--fs-12);
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.import-estimate-list {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--s-1) / 2);
+  font-size: var(--fs-12);
+  color: var(--ink-2);
+}
+
+.import-estimate-list p {
+  margin: 0;
+}
+
+.import-estimate-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  font-size: var(--fs-12);
+  color: var(--ink-2);
 }
 
 .import-error-box {
   display: flex;
   align-items: center;
   gap: var(--s-2);
-  padding: 8px 12px;
+  padding: var(--s-2) var(--s-3);
   border-radius: var(--radius-lg);
   background: var(--danger-soft);
   color: var(--danger);

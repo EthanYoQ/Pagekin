@@ -25,12 +25,19 @@ const DEFAULT_LIMITS: Readonly<DocxExtractionLimits> = Object.freeze({
   maxDocumentBytes: DOCX_MAX_DOCUMENT_BYTES,
 })
 
+const XML_NAMED_ENTITIES: Readonly<Record<string, string>> = Object.freeze({
+  amp: '&',
+  apos: "'",
+  gt: '>',
+  lt: '<',
+  nbsp: ' ',
+  quot: '"',
+})
+
 function decodeXmlEntities(value: string): string {
-  const named: Record<string, string> = {
-    amp: '&', apos: "'", gt: '>', lt: '<', nbsp: ' ', quot: '"',
-  }
+  if (!value.includes('&')) return value
   return value.replace(/&(#x[\da-f]+|#\d+|[a-z]+);/giu, (entity, body: string) => {
-    if (body[0] !== '#') return named[body.toLowerCase()] ?? entity
+    if (body[0] !== '#') return XML_NAMED_ENTITIES[body.toLowerCase()] ?? entity
     const hex = body[1]?.toLowerCase() === 'x'
     const codePoint = Number.parseInt(body.slice(hex ? 2 : 1), hex ? 16 : 10)
     if (!Number.isSafeInteger(codePoint) || codePoint < 0 || codePoint > 0x10ffff) return entity
@@ -42,29 +49,165 @@ function decodeXmlEntities(value: string): string {
   })
 }
 
-function extractParagraphText(paragraphXml: string): string {
-  const withBreaks = paragraphXml
-    .replace(/<w:tab\b[^>]*\/>/giu, '\t')
-    .replace(/<w:(?:br|cr)\b[^>]*\/>/giu, '\n')
-  const parts: string[] = []
-  const pattern = /<w:t\b[^>]*>([\s\S]*?)<\/w:t>|\n|\t/giu
-  let match = pattern.exec(withBreaks)
-  while (match !== null) {
-    parts.push(match[1] !== undefined ? decodeXmlEntities(match[1]) : match[0])
-    match = pattern.exec(withBreaks)
+function findTagClose(xml: string, start: number): number {
+  let quote = ''
+  for (let i = start; i < xml.length; i += 1) {
+    const ch = xml[i]!
+    if (quote) {
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      continue
+    }
+    if (ch === '>') return i
   }
-  return parts.join('').replace(/[ \t]+\n/g, '\n').trim()
+  return -1
+}
+
+function localTagName(rawName: string): string {
+  const colon = rawName.lastIndexOf(':')
+  return colon >= 0 ? rawName.slice(colon + 1) : rawName
+}
+
+function parseTagHeader(xml: string, openIndex: number, closeIndex: number): {
+  localName: string
+  closing: boolean
+  selfClosing: boolean
+} | null {
+  let cursor = openIndex + 1
+  while (cursor < closeIndex && xml.charCodeAt(cursor) <= 32) cursor += 1
+  if (cursor >= closeIndex) return null
+
+  const closing = xml[cursor] === '/'
+  if (closing) {
+    cursor += 1
+    while (cursor < closeIndex && xml.charCodeAt(cursor) <= 32) cursor += 1
+  }
+
+  const nameStart = cursor
+  while (cursor < closeIndex) {
+    const code = xml.charCodeAt(cursor)
+    if (code <= 32 || code === 47) break
+    cursor += 1
+  }
+  if (cursor === nameStart) return null
+  const rawName = xml.slice(nameStart, cursor)
+
+  let tail = closeIndex - 1
+  while (tail > openIndex && xml.charCodeAt(tail) <= 32) tail -= 1
+  const selfClosing = !closing && xml[tail] === '/'
+
+  return {
+    localName: localTagName(rawName),
+    closing,
+    selfClosing,
+  }
 }
 
 export function extractDocxDocumentXmlText(documentXml: string): string {
   const paragraphs: string[] = []
-  const paragraphPattern = /<w:p\b[^>]*>([\s\S]*?)<\/w:p>/giu
-  let match = paragraphPattern.exec(documentXml)
-  while (match !== null) {
-    const paragraph = extractParagraphText(match[1] ?? '')
-    if (paragraph) paragraphs.push(paragraph)
-    match = paragraphPattern.exec(documentXml)
+  const paragraphStack: string[][] = []
+  let textDepth = 0
+  let skipDepth = 0
+  let cursor = 0
+  const length = documentXml.length
+
+  while (cursor < length) {
+    if (documentXml[cursor] !== '<') {
+      const nextTag = documentXml.indexOf('<', cursor)
+      const end = nextTag === -1 ? length : nextTag
+      if (paragraphStack.length > 0 && textDepth > 0 && skipDepth === 0) {
+        paragraphStack[paragraphStack.length - 1]!.push(decodeXmlEntities(documentXml.slice(cursor, end)))
+      }
+      cursor = end
+      continue
+    }
+
+    if (documentXml.startsWith('<!--', cursor)) {
+      const end = documentXml.indexOf('-->', cursor + 4)
+      if (end === -1) break
+      cursor = end + 3
+      continue
+    }
+
+    if (documentXml.startsWith('<![CDATA[', cursor)) {
+      const end = documentXml.indexOf(']]>', cursor + 9)
+      if (end === -1) break
+      if (paragraphStack.length > 0 && textDepth > 0 && skipDepth === 0) {
+        paragraphStack[paragraphStack.length - 1]!.push(documentXml.slice(cursor + 9, end))
+      }
+      cursor = end + 3
+      continue
+    }
+
+    if (documentXml.startsWith('<?', cursor)) {
+      const end = documentXml.indexOf('?>', cursor + 2)
+      if (end === -1) break
+      cursor = end + 2
+      continue
+    }
+
+    if (documentXml.startsWith('<!', cursor)) {
+      const end = findTagClose(documentXml, cursor + 2)
+      if (end === -1) break
+      cursor = end + 1
+      continue
+    }
+
+    const closeIndex = findTagClose(documentXml, cursor + 1)
+    if (closeIndex === -1) break
+
+    const tag = parseTagHeader(documentXml, cursor, closeIndex)
+    cursor = closeIndex + 1
+    if (!tag) continue
+
+    const { localName, closing, selfClosing } = tag
+    if (localName === 'delText' || localName === 'instrText') {
+      if (!selfClosing) {
+        if (closing) {
+          if (skipDepth > 0) skipDepth -= 1
+        } else {
+          skipDepth += 1
+        }
+      }
+      continue
+    }
+
+    if (localName === 'p') {
+      if (selfClosing) continue
+      if (closing) {
+        const buffer = paragraphStack.pop()
+        if (buffer) {
+          const text = buffer.join('').replace(/[ \t]+\n/g, '\n').trim()
+          if (text) paragraphs.push(text)
+        }
+      } else {
+        paragraphStack.push([])
+      }
+      continue
+    }
+
+    if (localName === 't') {
+      if (selfClosing) continue
+      if (closing) {
+        if (textDepth > 0) textDepth -= 1
+      } else {
+        textDepth += 1
+      }
+      continue
+    }
+
+    if (paragraphStack.length > 0 && skipDepth === 0 && !closing) {
+      if (localName === 'br' || localName === 'cr') {
+        paragraphStack[paragraphStack.length - 1]!.push('\n')
+      } else if (localName === 'tab') {
+        paragraphStack[paragraphStack.length - 1]!.push('\t')
+      }
+    }
   }
+
   return paragraphs.join('\n\n')
 }
 
@@ -96,6 +239,27 @@ function readStreamBounded(stream: Readable, maxBytes: number): Promise<Buffer> 
   })
 }
 
+function openZipBuffer(archive: Buffer): Promise<yauzl.ZipFile> {
+  return new Promise((resolve, reject) => {
+    yauzl.fromBuffer(
+      archive,
+      {
+        lazyEntries: true,
+        autoClose: false,
+        strictFileNames: true,
+        validateEntrySizes: true,
+      },
+      (openError, zipFile) => {
+        if (openError || !zipFile) {
+          reject(new DocxExtractionError('DOCX_INVALID_ARCHIVE'))
+          return
+        }
+        resolve(zipFile)
+      },
+    )
+  })
+}
+
 export async function extractDocxText(
   archive: Buffer,
   limits: Partial<DocxExtractionLimits> = {},
@@ -104,19 +268,16 @@ export async function extractDocxText(
   if (!Buffer.isBuffer(archive) || archive.length < 4) {
     throw new DocxExtractionError('DOCX_INVALID_ARCHIVE')
   }
-  const documentXml = await new Promise<string>((resolve, reject) => {
-    yauzl.fromBuffer(archive, { lazyEntries: true, autoClose: true }, (openError, zipFile) => {
-      if (openError || !zipFile) {
-        reject(new DocxExtractionError('DOCX_INVALID_ARCHIVE'))
-        return
-      }
+  const zipFile = await openZipBuffer(archive)
+  let documentXml: string
+  try {
+    documentXml = await new Promise<string>((resolve, reject) => {
       let entries = 0
       let found: string | null = null
       let settled = false
       const finishError = (error: Error) => {
         if (settled) return
         settled = true
-        zipFile.close()
         reject(error)
       }
       zipFile.on('error', () => finishError(new DocxExtractionError('DOCX_INVALID_ARCHIVE')))
@@ -124,6 +285,10 @@ export async function extractDocxText(
         entries += 1
         if (entries > resolved.maxEntries) {
           finishError(new DocxExtractionError('DOCX_EXPANSION_LIMIT'))
+          return
+        }
+        if (entry.isEncrypted()) {
+          finishError(new DocxExtractionError('DOCX_INVALID_ARCHIVE'))
           return
         }
         const normalized = entry.fileName.replace(/^\/+/u, '')
@@ -145,7 +310,6 @@ export async function extractDocxText(
               found = buffer.toString('utf8')
               if (!settled) {
                 settled = true
-                zipFile.close()
                 resolve(found)
               }
             })
@@ -160,6 +324,8 @@ export async function extractDocxText(
       })
       zipFile.readEntry()
     })
-  })
+  } finally {
+    zipFile.close()
+  }
   return extractDocxDocumentXmlText(documentXml)
 }

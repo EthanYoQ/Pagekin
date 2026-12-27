@@ -7,9 +7,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { closeProjectDatabase, getProjectDb } from '../../database'
 import { LATEST_SCHEMA_VERSION } from '../../migrations/registry'
 import { openCanonicalProjectFixture } from '../../../test/helpers/canonical-project-fixture'
-import { ImportRunRepository } from '../import-run-repository'
+import {
+  ImportRunRepository,
+  prepareImportsForBlueprintClearWithinTransaction,
+  shouldRetireImportGlobalOnBlueprintClear,
+} from '../import-run-repository'
 import { ProjectCoreRepository } from '../project-core-repository'
 import { BlueprintRepository } from '../blueprint-repository'
+import { captureImportGenerationContext } from '../../services/import-generation-source'
 import { extractDocxDocumentXmlText, extractDocxText } from '../../services/docx-extraction-service'
 import {
   createImportRunChapterBatchCheckpointId,
@@ -261,9 +266,224 @@ describe('decoupled import intents & reference isolation (zero migration)', () =
       .toThrow('IMPORT_RUN_OPTIONS_LOCKED')
   })
 
-  it('extracts plain text paragraphs from DOCX XML and rejects invalid DOCX buffers', async () => {
+  it('extracts plain text paragraphs from DOCX XML linearly with custom prefixes, self-closing tags, breaks, and rejects invalid DOCX buffers', async () => {
     const xml = '<w:document><w:body><w:p><w:r><w:t>第一段 &amp; 试读</w:t></w:r></w:p><w:p><w:r><w:t>第二段</w:t></w:r></w:p></w:body></w:document>'
     expect(extractDocxDocumentXmlText(xml)).toBe('第一段 & 试读\n\n第二段')
+
+    const selfClosing = '<w:document><w:body><w:p/><w:p><w:r><w:t/></w:r><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>'
+    expect(extractDocxDocumentXmlText(selfClosing)).toBe('Hello')
+
+    const customNs = '<ns0:document xmlns:ns0="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><ns0:body><ns0:p><ns0:r><ns0:t>正文</ns0:t><ns0:tab/><ns0:t>第二列</ns0:t><ns0:br/><ns0:t>换行</ns0:t></ns0:r><ns0:del><ns0:delText>删去内容</ns0:delText></ns0:del><ns0:r><ns0:instrText>PAGE</ns0:instrText></ns0:r></ns0:p><p><r><t>默认命名空间</t></r></p></ns0:body></ns0:document>'
+    expect(extractDocxDocumentXmlText(customNs)).toBe('正文\t第二列\n换行\n\n默认命名空间')
+
+    const pathological = `${'<w:p><w:r><w:t>'.repeat(15_000)}unclosed`
+    expect(pathological.length).toBeGreaterThan(200_000)
+    expect(extractDocxDocumentXmlText(pathological)).toBe('')
+
     await expect(extractDocxText(Buffer.from('not-a-zip'))).rejects.toThrow('DOCX_INVALID_ARCHIVE')
+  })
+
+  it('scopes reference deduplication by completed module coverage and isolation mode', () => {
+    const sourceId = '22222222-2222-4222-8222-222222222222'
+    const sourceFp = 'd'.repeat(64)
+    const chapters = [chapter(1), chapter(2)]
+
+    const styleOnlyRun = ImportRunRepository.prepare(makeRequest(chapters, {
+      runId: 'dedup-style-only',
+      sourceFingerprint: sourceFp,
+      sourceIds: [sourceId],
+      sourceFingerprints: [sourceFp],
+      styleOnly: true,
+    }))
+    expect(styleOnlyRun.classification).toBe('new')
+    const exec1 = ImportRunRepository.startOrResume('dedup-style-only', 'owner-1').execution
+    ImportRunRepository.prepareEffectReceipt({
+      runId: 'dedup-style-only',
+      stage: 'style',
+      batchId: 'done',
+      effectKey: 'writing-style',
+      kind: 'project-writing-style',
+      payload: { writingStyle: '简短凌厉' },
+    }, exec1)
+    ImportRunRepository.commitEffectReceipt('dedup-style-only', 'style', 'done', exec1)
+    ImportRunRepository.advanceStage('dedup-style-only', 'style', 'refresh', exec1)
+    ImportRunRepository.completeBatch('dedup-style-only', 'refresh', 'done', exec1)
+    ImportRunRepository.complete('dedup-style-only', exec1)
+
+    const repeatedStyleOnly = ImportRunRepository.prepare(makeRequest(chapters, {
+      runId: 'dedup-style-only-again',
+      sourceFingerprint: sourceFp,
+      sourceIds: [sourceId],
+      sourceFingerprints: [sourceFp],
+      styleOnly: true,
+    }))
+    expect(repeatedStyleOnly.classification).toBe('exact-duplicate')
+
+    const isolatedFollowup = ImportRunRepository.prepare(makeRequest(chapters, {
+      runId: 'dedup-isolated-followup',
+      sourceFingerprint: sourceFp,
+      sourceIds: [sourceId],
+      sourceFingerprints: [sourceFp],
+      referenceIsolated: true,
+      skipKnowledge: false,
+      skipStyle: true,
+      skipGlobal: false,
+      skipBlueprints: false,
+    }))
+    expect(isolatedFollowup.classification).toBe('new')
+    expect(isolatedFollowup.newChapterNumbers).toEqual([1, 2])
+    expect(isolatedFollowup.run?.referenceIsolated).toBe(true)
+  })
+
+  it('validates configureOptions strictly, reconciles parsing options, preserves isolated archive on restart, and isolates blueprint clear', () => {
+    const sourceId = '33333333-3333-4333-8333-333333333333'
+    const sourceFp = 'e'.repeat(64)
+    const chapters = [chapter(1), chapter(2)]
+
+    ImportRunRepository.beginParsing({
+      runId: 'reconfig-parse-1',
+      purpose: 'reference',
+      sourceFingerprint: sourceFp,
+      sourceIds: [sourceId],
+      sourceFingerprints: [sourceFp],
+      sourceDisplay: [{ displayName: 'book.txt', mediaType: 'text/plain', size: 100 }],
+      locale: 'zh-CN',
+      styleOnly: true,
+    })
+    const reconfiguredParsing = ImportRunRepository.beginParsing({
+      runId: 'reconfig-parse-1',
+      purpose: 'reference',
+      sourceFingerprint: sourceFp,
+      sourceIds: [sourceId],
+      sourceFingerprints: [sourceFp],
+      sourceDisplay: [{ displayName: 'book.txt', mediaType: 'text/plain', size: 100 }],
+      locale: 'zh-CN',
+      styleOnly: false,
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: false,
+      skipBlueprints: false,
+    })
+    expect(reconfiguredParsing.referenceIsolated).toBe(true)
+    expect(reconfiguredParsing.styleOnly).toBeUndefined()
+
+    ImportRunRepository.commitParsedSource('reconfig-parse-1', sourceId, chapters)
+    ImportRunRepository.finalizeParsing('reconfig-parse-1')
+
+    expect(() => ImportRunRepository.configureOptions('reconfig-parse-1', {})).toThrow('IMPORT_RUN_OPTIONS_INVALID')
+    expect(() => ImportRunRepository.configureOptions('reconfig-parse-1', { skipKnowledge: true })).toThrow('IMPORT_RUN_OPTIONS_INVALID')
+    expect(() => ImportRunRepository.configureOptions('reconfig-parse-1', { styleOnly: true, referenceIsolated: true })).toThrow('IMPORT_RUN_OPTIONS_INVALID')
+    expect(() => ImportRunRepository.configureOptions('reconfig-parse-1', {
+      styleOnly: false,
+      referenceIsolated: false,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+    })).toThrow('IMPORT_RUN_OPTIONS_INVALID')
+
+    const noopUpdated = ImportRunRepository.configureOptions('reconfig-parse-1', {
+      styleOnly: false,
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: false,
+      skipBlueprints: false,
+    })
+    expect(noopUpdated.referenceIsolated).toBe(true)
+
+    const exec = ImportRunRepository.startOrResume('reconfig-parse-1', 'owner-r').execution
+    ImportRunRepository.prepareEffectReceipt({
+      runId: 'reconfig-parse-1',
+      stage: 'style',
+      batchId: 'done',
+      effectKey: 'writing-style',
+      kind: 'project-writing-style',
+      payload: { writingStyle: '隔离参考文风' },
+    }, exec)
+    ImportRunRepository.commitEffectReceipt('reconfig-parse-1', 'style', 'done', exec)
+    ImportRunRepository.advanceStage('reconfig-parse-1', 'style', 'blueprints', exec)
+
+    const bpBatchId = createImportRunChapterBatchCheckpointId(chapters)
+    ImportRunRepository.prepareEffectReceipt({
+      runId: 'reconfig-parse-1',
+      stage: 'blueprints',
+      batchId: bpBatchId,
+      effectKey: `blueprints:${bpBatchId}`,
+      kind: 'chapter-blueprint-range',
+      payload: {
+        mode: 'replace-range',
+        operationId: 'import-blueprints-reconfig-parse-1-1-2',
+        startChapter: 1,
+        endChapter: 2,
+        blueprints: [
+          { chapterNumber: 1, title: '一', summary: 's1', keyEvents: 'e1', characters: [], wordCountTarget: 3000 },
+          { chapterNumber: 2, title: '二', summary: 's2', keyEvents: 'e2', characters: [], wordCountTarget: 3000 },
+        ],
+      },
+    }, exec)
+
+    ImportRunRepository.fail('reconfig-parse-1', 'blueprints', { code: 'NETWORK_ERROR' }, exec)
+
+    prepareImportsForBlueprintClearWithinTransaction()
+    expect(ImportRunRepository.getEffectReceipt('reconfig-parse-1', 'blueprints', bpBatchId)?.state).toBe('prepared')
+    expect(shouldRetireImportGlobalOnBlueprintClear({ runId: 'reconfig-parse-1', batchId: 'done' })).toBe(false)
+
+    const restarted = ImportRunRepository.restart('reconfig-parse-1', 'reconfig-parse-restarted')
+    expect(restarted.referenceIsolated).toBe(true)
+    const carriedReceipts = ImportRunRepository.listEffectReceipts('reconfig-parse-restarted')
+    expect(carriedReceipts).toHaveLength(1)
+    expect(carriedReceipts[0]?.stage).toBe('style')
+    expect(carriedReceipts[0]?.effectReceipt).toEqual({
+      mode: 'reference-isolated',
+      writingStyle: '隔离参考文风',
+    })
+  })
+
+  it('freezes quantileChapters for all reference global runs and isolates blueprint core context', () => {
+    ProjectCoreRepository.update({
+      genre: '作者都市秘境',
+      worldSetting: '作者私密世界观',
+      protagonistProfile: '作者主角林深',
+    })
+    const longChapters = Array.from({ length: 12 }, (_, idx) => chapter(idx + 1, `第${idx + 1}章_${'夜雨敲窗声不断。'.repeat(180)}`))
+    ImportRunRepository.prepare(makeRequest(longChapters, {
+      runId: 'ctx-isolated-1',
+      sourceFingerprint: 'f'.repeat(64),
+      referenceIsolated: true,
+      skipKnowledge: false,
+      skipStyle: false,
+      skipGlobal: false,
+      skipBlueprints: false,
+    }))
+    const db = getProjectDb()!
+    const globalCtx = captureImportGenerationContext(db, { runId: 'ctx-isolated-1', stage: 'global', batchId: 'done' })
+    expect(globalCtx.referenceIsolated).toBe(true)
+    expect(globalCtx.quantileChapters).toHaveLength(5)
+    expect(globalCtx.core.worldSetting).toBe('')
+    expect(globalCtx.core.protagonistProfile).toBe('')
+
+    const batchId = createImportRunChapterBatchCheckpointId(longChapters.slice(0, 2))
+    const bpCtx = captureImportGenerationContext(db, { runId: 'ctx-isolated-1', stage: 'blueprints', batchId })
+    expect(bpCtx.referenceIsolated).toBe(true)
+    expect(bpCtx.core.genre).toBe('')
+    expect(bpCtx.core.worldSetting).toBe('')
+    expect(bpCtx.core.protagonistProfile).toBe('')
+  })
+
+  it('performs atomic conditional core updates and rejects stale overwrites', () => {
+    ProjectCoreRepository.update({ writingStyle: '作者第一版文风' })
+    expect(ProjectCoreRepository.updateConditional(
+      { writingStyle: '参考书文风' },
+      { writingStyle: '旧的过时值' },
+    )).toBe(false)
+    expect(ProjectCoreRepository.get()?.writingStyle).toBe('作者第一版文风')
+
+    expect(ProjectCoreRepository.updateConditional(
+      { writingStyle: '参考书文风' },
+      { writingStyle: '作者第一版文风' },
+    )).toBe(true)
+    expect(ProjectCoreRepository.get()?.writingStyle).toBe('参考书文风')
   })
 })

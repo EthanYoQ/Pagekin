@@ -75,6 +75,7 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
       updatedAt: '2026-12-27T00:01:00Z',
     }
     const invoke = vi.fn(async (channel: string) => {
+      if (channel === 'db:import-run-list-resumable') return [snapshot]
       if (channel === 'db:import-run-get') return snapshot
       if (channel === 'db:import-run-effect-receipt-get') return null
       if (channel === 'db:import-run-list-effect-receipts') return []
@@ -111,12 +112,44 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
     await expect.poll(resumeButton).toBeDefined()
 
     await act(async () => resumeButton()!.click())
-    expect(startWorkflow).toHaveBeenCalledOnce()
+    await expect.poll(() => startWorkflow.mock.calls.length).toBe(1)
     expect(startWorkflow.mock.calls[0][0]).toMatchObject({
       runId: snapshot.id,
       importRunId: snapshot.id,
       type: 'novel_import',
     })
+  })
+
+  it('hides resume button when run is excluded by listResumable (e.g. frozen)', async () => {
+    const invoke = vi.fn(async (channel: string) => {
+      if (channel === 'db:import-run-list-resumable') return []
+      if (channel === 'db:import-run-effect-receipt-get') return null
+      if (channel === 'db:import-run-list-effect-receipts') return []
+      return { success: true }
+    })
+    Object.defineProperty(window, 'aiNovelAPI', {
+      configurable: true,
+      value: { invoke, on: () => () => {}, once: vi.fn(), send: vi.fn() },
+    })
+    const frozenRun: WorkflowRun = {
+      id: 'import-run-frozen',
+      importRunId: 'import-run-frozen',
+      projectPath: session.projectPath,
+      projectSession: session,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      type: 'novel_import',
+      title: '拆解参考书（12 章）',
+      status: 'failed',
+      currentStepIndex: 0,
+      createdAt: '2026-12-27T00:00:00Z',
+      failure: { code: 'NETWORK_ERROR' },
+      steps: [{ id: 's1', name: { key: 'import.global' }, status: 'failed', logs: [] }],
+    }
+    await act(async () => root.render(<RunCard run={frozenRun} primary />))
+    await expect.poll(() => invoke.mock.calls.some(([channel]) => channel === 'db:import-run-list-resumable')).toBe(true)
+    const resumeButton = [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('从断点继续'))
+    expect(resumeButton).toBeUndefined()
   })
 
   it('renders isolated reference archive with explicit 复制到本书设定 and read-only cast/outline previews', async () => {
@@ -177,8 +210,11 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
         ]
       }
       if (channel === 'db:project-core-get') return { ...core }
-      if (channel === 'db:project-core-update') {
-        Object.assign(core, args[0] as Record<string, unknown>)
+      if (channel === 'db:project-core-update-conditional') {
+        const req = args[0] as { patch: Record<string, unknown>; expected: Record<string, unknown> }
+        const matches = Object.entries(req.expected).every(([key, value]) => core[key] === value)
+        if (!matches) return { success: false, conflict: true, failure: { code: 'PROJECT_CORE_CONFLICT' } }
+        Object.assign(core, req.patch)
         return { success: true }
       }
       return { success: true }
@@ -209,7 +245,7 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
     await expect.poll(() => host.querySelector('[data-testid="run-reference-isolated-archive"]')).not.toBeNull()
     expect(host.textContent).toContain('参考书拆解档案（已隔离，未写入本书设定）')
     expect(host.textContent).toContain('仅供查阅借鉴，未写入本书角色与蓝图')
-    expect(invoke.mock.calls.some(([channel]) => channel === 'db:project-core-update')).toBe(false)
+    expect(invoke.mock.calls.some(([channel]) => channel === 'db:project-core-update-conditional')).toBe(false)
 
     const copyStyleBtn = [...host.querySelectorAll('button')].find(
       btn => btn.getAttribute('aria-label')?.includes('文风'),
@@ -219,5 +255,70 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
 
     await expect.poll(() => core.writingStyle).toBe('短句凌厉，镜头切换快')
     expect(core.genre).toBe('都市')
+  })
+
+  it('rejects stale 复制到本书设定 copy and refreshes preview when author edited the field', async () => {
+    const core: Record<string, unknown> = { genre: '都市', writingStyle: '原有作者文风', worldSetting: '' }
+    const invoke = vi.fn(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-effect-receipt-get') {
+        if (args[1] === 'style') {
+          return {
+            state: 'committed',
+            stage: 'style',
+            kind: 'project-writing-style',
+            effectReceipt: { mode: 'reference-isolated', writingStyle: '参考书文风' },
+          }
+        }
+        return null
+      }
+      if (channel === 'db:import-run-list-effect-receipts') {
+        return [{
+          state: 'committed',
+          stage: 'style',
+          kind: 'project-writing-style',
+          effectReceipt: { mode: 'reference-isolated', writingStyle: '参考书文风' },
+        }]
+      }
+      if (channel === 'db:project-core-get') return { ...core }
+      if (channel === 'db:project-core-update-conditional') {
+        const req = args[0] as { patch: Record<string, unknown>; expected: Record<string, unknown> }
+        const matches = Object.entries(req.expected).every(([key, value]) => core[key] === value)
+        if (!matches) return { success: false, conflict: true, failure: { code: 'PROJECT_CORE_CONFLICT' } }
+        Object.assign(core, req.patch)
+        return { success: true }
+      }
+      return { success: true }
+    })
+    Object.defineProperty(window, 'aiNovelAPI', {
+      configurable: true,
+      value: { invoke, on: () => () => {}, once: vi.fn(), send: vi.fn() },
+    })
+
+    const completedRun: WorkflowRun = {
+      id: 'isolated-stale-1',
+      importRunId: 'isolated-stale-1',
+      projectPath: session.projectPath,
+      projectSession: session,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      type: 'novel_import',
+      title: '拆解参考书（1 章）',
+      status: 'completed',
+      currentStepIndex: 1,
+      createdAt: '2026-12-27T00:00:00Z',
+      steps: [{ id: 's1', name: { key: 'import.style' }, status: 'completed', logs: [] }],
+    }
+    await act(async () => root.render(<RunCard run={completedRun} primary />))
+    await expect.poll(() => host.querySelector('[data-testid="run-reference-isolated-archive"]')).not.toBeNull()
+
+    core.writingStyle = '作者刚刚手改的新文风'
+    const copyStyleBtn = [...host.querySelectorAll('button')].find(
+      btn => btn.getAttribute('aria-label')?.includes('文风'),
+    )!
+    await act(async () => copyStyleBtn.click())
+
+    await expect.poll(() => host.querySelector('[role="alert"]')?.textContent).toContain('已被修改')
+    expect(core.writingStyle).toBe('作者刚刚手改的新文风')
+    await expect.poll(() => host.textContent).toContain('作者刚刚手改的新文风')
   })
 })

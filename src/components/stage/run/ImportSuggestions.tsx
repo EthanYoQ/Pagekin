@@ -99,7 +99,16 @@ export function ImportSuggestions({ run }: { run: WorkflowRun }) {
         setLoaded(previous => previous.session === session ? { session, outcome: next } : previous)
       }
     } catch (failure) {
-      setLoaded(previous => previous.session === session ? { ...previous, failure: { reason: failure } } : previous)
+      if (activeSession.current !== session) return
+      const load = suggestionReads.current.begin()
+      try {
+        const next = await reload()
+        if (suggestionReads.current.isLatest(load)) {
+          setLoaded(previous => previous.session === session ? { session, outcome: next, failure: { reason: failure } } : previous)
+        }
+      } catch {
+        setLoaded(previous => previous.session === session ? { ...previous, failure: { reason: failure } } : previous)
+      }
     } finally {
       setBusy(false)
     }

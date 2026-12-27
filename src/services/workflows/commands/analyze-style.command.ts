@@ -5,6 +5,7 @@ import { useProjectStore } from '../../../stores/project-store'
 import { composePromptSystemRole, resolvePromptTemplate } from '../../prompt-templates'
 import { BasePromptBuilder } from '../../prompts/prompt-builder'
 import { ipc } from '../../ipc-client'
+import { ignoreFailure } from '../../../shared/ignore-failure'
 import { note } from '../../../shared/failure'
 import { specificWriteFailure } from '../../specific-write-failure'
 import { projectSessionContextFromProject, sameProjectSessionContext } from '../../../shared/project-session-context'
@@ -116,76 +117,83 @@ export class AnalyzeWritingStyleCommand extends BaseWorkflowCommand<string> {
 
     callbacks.log(text('调用 AI 分析文风特征...', 'Running AI writing-style analysis...'))
     const generate = async () => {
-      const completion = await this.callLLMResult(
-        finalPrompt,
-        composePromptSystemRole(template, writingLanguage),
-        callbacks,
-        { purpose: 'analyze-writing-style', reasoningStage: 'review' },
-        context,
-      )
-      if (importRuntime) assertImportCompletionNotStopped(completion, callbacks, context)
-      if (completion.finishReason !== 'stop') throw this.createIncompleteCompletionError(context, completion.finishReason, completion.receipt)
-      const result = completion.content
-      this.assertNotCancelled(context)
-
-      const cleanResult = this.stripThinkingTags(result).trim()
-      if (!cleanResult) {
-        callbacks.log(text('文风分析返回空结果', 'Writing-style analysis returned an empty result.'))
-        return ''
-      }
-
-      this.assertNotCancelled(context)
-      if (this.options.previewOnly === true) {
-        return cleanResult
-      }
       const mainOwned = this.requireGenerationExecution().mainOwned
-      const isolated = this.options.isolated === true && this.persistWritingStyle !== undefined
-      const fillEmpty = !isolated && this.options.fillEmpty === true && this.persistWritingStyle !== undefined
-      let savedStyle = cleanResult
-      if (isolated || fillEmpty || (!mainOwned && this.persistWritingStyle)) {
-        const handle = mainOwned ? context.mainGenerationRunHandle : undefined
-        if (mainOwned && !handle) throw new Error('GENERATION_COMMIT_HANDLE_REQUIRED')
-        const persisted = handle ? await this.persistWritingStyle!(cleanResult, handle) : await this.persistWritingStyle!(cleanResult)
-        savedStyle = persisted ?? cleanResult
-      } else if (mainOwned) {
-        const handle = context.mainGenerationRunHandle
-        if (!handle) throw new Error('GENERATION_COMMIT_HANDLE_REQUIRED')
-        const saved = await useProjectStore.getState().commitGeneratedNovelConfig(
-          { writingStyle: cleanResult }, expectedConfig, projectSession, handle,
-          this.persistWritingStyle ? async () => {
-            const persisted = await this.persistWritingStyle!(cleanResult, handle)
-            return persisted === undefined ? undefined : { writingStyle: persisted }
-          } : undefined,
+      const previewOnly = this.options.previewOnly === true
+      try {
+        const completion = await this.callLLMResult(
+          finalPrompt,
+          composePromptSystemRole(template, writingLanguage),
+          callbacks,
+          { purpose: 'analyze-writing-style', reasoningStage: 'review' },
+          context,
         )
-        if (!saved) throw authorError(context.interfaceLocale, { note: catalogNote('error.styleAnalysisSaveFailed') })
-      } else {
-        const saveResult = await ipc.invokeWithProjectSession(projectSession, 'db:project-core-update',
-          { writingStyle: cleanResult }, context.projectPath)
-        if (!saveResult.success) throw authorError(context.interfaceLocale, titledFallback(note('文风没保存', 'The writing style was not saved.', '文体は保存されていません。'), specificWriteFailure(saveResult)))
-      }
-      if (!sameProjectSessionContext(
-        projectSession,
-        projectSessionContextFromProject(useProjectStore.getState().currentProject),
-      )) {
-        throw authorError(context.interfaceLocale, { note: catalogNote('error.styleAnalysisNotApplied') })
-      }
-      this.assertNotCancelled(context)
-      if (isolated) {
-        callbacks.log(text(
-          '参考书文风已隔离保存，未修改本书设定',
-          'Reference writing style saved in the isolated archive without changing this book’s setup',
-        ))
-        return cleanResult
-      }
-      const { publishSavedNovelConfig, updateNovelConfig } = useProjectStore.getState()
-      if (fillEmpty) publishSavedNovelConfig({ writingStyle: savedStyle }, projectSession, 'unsaved-edits')
-      else if (!mainOwned) updateNovelConfig({ writingStyle: savedStyle }, projectSession)
-      callbacks.log(text(
-        '文风特征已保存到小说配置',
-        'Writing-style profile saved to the novel configuration',
-      ))
+        if (importRuntime) assertImportCompletionNotStopped(completion, callbacks, context)
+        if (completion.finishReason !== 'stop') throw this.createIncompleteCompletionError(context, completion.finishReason, completion.receipt)
+        const result = completion.content
+        this.assertNotCancelled(context)
 
-      return cleanResult
+        const cleanResult = this.stripThinkingTags(result).trim()
+        if (!cleanResult) {
+          callbacks.log(text('文风分析返回空结果', 'Writing-style analysis returned an empty result.'))
+          return ''
+        }
+
+        this.assertNotCancelled(context)
+        if (previewOnly) {
+          return cleanResult
+        }
+        const isolated = this.options.isolated === true && this.persistWritingStyle !== undefined
+        const fillEmpty = !isolated && this.options.fillEmpty === true && this.persistWritingStyle !== undefined
+        let savedStyle = cleanResult
+        if (isolated || fillEmpty || (!mainOwned && this.persistWritingStyle)) {
+          const handle = mainOwned ? context.mainGenerationRunHandle : undefined
+          if (mainOwned && !handle) throw new Error('GENERATION_COMMIT_HANDLE_REQUIRED')
+          const persisted = handle ? await this.persistWritingStyle!(cleanResult, handle) : await this.persistWritingStyle!(cleanResult)
+          savedStyle = persisted ?? cleanResult
+        } else if (mainOwned) {
+          const handle = context.mainGenerationRunHandle
+          if (!handle) throw new Error('GENERATION_COMMIT_HANDLE_REQUIRED')
+          const saved = await useProjectStore.getState().commitGeneratedNovelConfig(
+            { writingStyle: cleanResult }, expectedConfig, projectSession, handle,
+            this.persistWritingStyle ? async () => {
+              const persisted = await this.persistWritingStyle!(cleanResult, handle)
+              return persisted === undefined ? undefined : { writingStyle: persisted }
+            } : undefined,
+          )
+          if (!saved) throw authorError(context.interfaceLocale, { note: catalogNote('error.styleAnalysisSaveFailed') })
+        } else {
+          const saveResult = await ipc.invokeWithProjectSession(projectSession, 'db:project-core-update',
+            { writingStyle: cleanResult }, context.projectPath)
+          if (!saveResult.success) throw authorError(context.interfaceLocale, titledFallback(note('文风没保存', 'The writing style was not saved.', '文体は保存されていません。'), specificWriteFailure(saveResult)))
+        }
+        if (!sameProjectSessionContext(
+          projectSession,
+          projectSessionContextFromProject(useProjectStore.getState().currentProject),
+        )) {
+          throw authorError(context.interfaceLocale, { note: catalogNote('error.styleAnalysisNotApplied') })
+        }
+        this.assertNotCancelled(context)
+        if (isolated) {
+          callbacks.log(text(
+            '参考书文风已隔离保存，未修改本书设定',
+            'Reference writing style saved in the isolated archive without changing this book’s setup',
+          ))
+          return cleanResult
+        }
+        const { publishSavedNovelConfig, updateNovelConfig } = useProjectStore.getState()
+        if (fillEmpty) publishSavedNovelConfig({ writingStyle: savedStyle }, projectSession, 'unsaved-edits')
+        else if (!mainOwned) updateNovelConfig({ writingStyle: savedStyle }, projectSession)
+        callbacks.log(text(
+          '文风特征已保存到小说配置',
+          'Writing-style profile saved to the novel configuration',
+        ))
+
+        return cleanResult
+      } finally {
+        if (previewOnly && mainOwned) {
+          await ignoreFailure('style preview generation close failed', () => context.requestMainGenerationCancellation?.() ?? Promise.resolve())
+        }
+      }
     }
     if (importRuntime) return generate()
     return this.executeWithGenerationRuntime({ context, callbacks, step }, generate, { operation: 'analyze-writing-style', promptKeys: ['analyze_writing_style'], skillStages: [], output: 'visible-text', selectedFinalizedDraftIds, authorInputs })

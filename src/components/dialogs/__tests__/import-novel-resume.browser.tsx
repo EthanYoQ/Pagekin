@@ -1218,6 +1218,9 @@ describe('current-project reference import', () => {
           conflictChapterNumbers: [], duplicateChapterNumbers: [],
         },
       }
+      if (channel === 'db:import-run-configure-options') {
+        return { success: true, run: { ...preparedRestart, ...(args[1] as Record<string, unknown>) } }
+      }
       if (channel === 'db:project-core-get') return null
       if (channel === 'db:blueprint-get-all') return []
       return { success: true }
@@ -1495,5 +1498,47 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
     await expect.element(page.getByText('平均每章 10 词', { exact: true })).toBeVisible()
     await act(async () => useProjectStore.setState({ currentProject: { ...project, novelConfig: { ...project.novelConfig, writingLanguage: 'zh-CN' } } as never }))
     await expect.element(page.getByText('平均每章 10 词', { exact: true })).toBeVisible()
+  })
+
+  it('在选文件挂起期间切换意图会作废旧响应，不会按旧意图启动', async () => {
+    let resolveSelection: ((value: unknown) => void) | undefined
+    invoke.mockImplementation((channel: string) => {
+      if (channel === 'dialog:select-novel-files') {
+        return new Promise(resolve => { resolveSelection = resolve })
+      }
+      if (channel === 'db:import-run-list-resumable') return Promise.resolve([])
+      return Promise.resolve({ success: true })
+    })
+    await act(async () => page.getByTestId('import-target-current').click())
+    await act(async () => page.getByTestId('import-source-choose').click())
+    await act(async () => page.getByTestId('import-purpose-reference').click())
+
+    await act(async () => {
+      resolveSelection?.({
+        success: true,
+        preparation: {
+          classification: 'new',
+          run: importRun({ id: 'stale-style-only', stage: 'prepared', status: 'ready', styleOnly: true }),
+          newChapterNumbers: [1],
+          conflictChapterNumbers: [],
+          duplicateChapterNumbers: [],
+          inspection: {
+            inspectionId: 'stale-style-only',
+            purpose: 'reference',
+            sourceCount: 1,
+            sourceDisplayNames: ['stale.txt'],
+            chapterCount: 1,
+            totalWords: 1200,
+            totalBytes: 3600,
+            preview: [{ number: 1, title: '第一章', wordCount: 1200, targetStatus: 'new' }],
+            previewRemaining: 0,
+          },
+        },
+      })
+    })
+
+    const primary = document.querySelector<HTMLButtonElement>('[role="dialog"] .pi-btn--primary')!
+    expect(primary.disabled).toBe(true)
+    expect(document.body.textContent).not.toContain('stale.txt')
   })
 })

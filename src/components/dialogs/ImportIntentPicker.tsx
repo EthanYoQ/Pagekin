@@ -42,7 +42,6 @@ export function ImportIntentPicker({
     testId: string
     icon: typeof Feather
     title: string
-    badge?: string
     desc: string
   }> = [
     {
@@ -104,7 +103,6 @@ export function ImportIntentPicker({
               <span className="import-intent-body">
                 <span className="import-intent-head">
                   <span className="import-intent-title">{card.title}</span>
-                  {card.badge && <span className="import-intent-badge">{card.badge}</span>}
                 </span>
                 <span className="import-intent-desc" data-testid={selected ? 'import-purpose-explanation' : undefined}>{card.desc}</span>
               </span>
@@ -225,13 +223,13 @@ export function ImportCostSummary({
     <>
       {authorNewChapters !== null && (
         <div data-testid="author-import-workload" className="import-estimate-box">
-          <div className="flex items-center gap-1.5">
-            <Zap size={13} style={{ color: 'var(--accent)' }} />
-            <span className="text-xs font-medium" style={{ color: 'var(--ink)' }}>
+          <div className="import-estimate-head">
+            <Zap size={13} className="import-estimate-icon" aria-hidden />
+            <span className="import-estimate-title">
               {text('AI 工作量', 'AI workload', 'AIの処理量')}
             </span>
           </div>
-          <div className="text-xs space-y-0.5" style={{ color: 'var(--ink-2)' }}>
+          <div className="import-estimate-list">
             <p>{text(
               `新增 ${authorNewChapters} 章通常需 ${authorNewChapters * 2} 次 AI 请求（每章剧情要点、角色状态各一次），重试另计。`,
               `Adding ${authorNewChapters} new ${pluralEn(authorNewChapters, 'chapter')} usually takes ${authorNewChapters * 2} AI requests (plot notes and character state for each). Retries add more.`,
@@ -250,13 +248,13 @@ export function ImportCostSummary({
 
       {costEstimate && (
         <div className="import-estimate-box" data-testid="reference-cost-estimate">
-          <div className="flex items-center gap-1.5">
-            <Zap size={13} style={{ color: 'var(--accent)' }} />
-            <span className="text-xs font-medium" style={{ color: 'var(--ink)' }}>
+          <div className="import-estimate-head">
+            <Zap size={13} className="import-estimate-icon" aria-hidden />
+            <span className="import-estimate-title">
               {text('预估 AI 消耗', 'Estimated AI usage', 'AIの推定使用量')}
             </span>
           </div>
-          <div className="text-xs space-y-0.5" style={{ color: 'var(--ink-2)' }}>
+          <div className="import-estimate-list">
             {costEstimate.styleTokens > 0 && (
               <div>{text(`· 文风提取：~${kTokens(costEstimate.styleTokens)}（1 次调用）`, `Style extraction: ~${kTokens(costEstimate.styleTokens)} (1 call)`, `· 文体抽出：約${kTokens(costEstimate.styleTokens)}（1回）`)}</div>
             )}
@@ -272,8 +270,8 @@ export function ImportCostSummary({
               `· 合計：約${kTokens(costEstimate.estimatedTokens)}（計${costEstimate.estimatedCalls}回）`,
             )}</div>
           </div>
-          <div className="flex items-center gap-1 text-xs" style={{ color: 'var(--ink-2)' }}>
-            <Clock size={11} />
+          <div className="import-estimate-foot">
+            <Clock size={11} aria-hidden />
             {text(
               `预计耗时 ~${costEstimate.estimatedMinutes} 分钟（因模型速度而异）`,
               `About ${costEstimate.estimatedMinutes} ${pluralEn(costEstimate.estimatedMinutes, 'minute')}, depending on model speed`,

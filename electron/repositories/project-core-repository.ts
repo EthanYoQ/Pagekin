@@ -233,6 +233,76 @@ export class ProjectCoreRepository {
     `).run(...values)
     }
 
+    static updateConditional(
+        patch: Partial<ProjectCoreData>,
+        expected: Partial<ProjectCoreData>,
+        db = getProjectDb(),
+    ): boolean {
+        if (!db) throw new Error('PROJECT_NOT_OPEN')
+        if (Object.hasOwn(patch, 'charactersArch')) {
+            throw new Error('PROJECT_CORE_CHARACTERS_ARCH_READ_ONLY')
+        }
+
+        const fieldMap: Record<string, string> = {
+            projectName: 'project_name',
+            genre: 'genre',
+            subGenre: 'sub_genre',
+            targetAudience: 'target_audience',
+            totalChapters: 'total_chapters',
+            wordsPerChapter: 'words_per_chapter',
+            writingLanguage: 'writing_language',
+            creativeStrategy: 'creative_strategy',
+            narrativeThreadDormantChapterThreshold: 'narrative_thread_dormant_threshold',
+            plotStructure: 'plot_structure',
+            narrativePov: 'narrative_pov',
+            writingStyle: 'writing_style',
+            referenceWorks: 'reference_works',
+            globalGuidance: 'global_guidance',
+            goldenFinger: 'golden_finger',
+            coreOutline: 'core_outline',
+            worldSetting: 'world_setting',
+            protagonistProfile: 'protagonist_profile',
+            premise: 'premise',
+            worldbuilding: 'worldbuilding',
+            synopsis: 'synopsis',
+            characterStates: 'character_states',
+        }
+
+        const setClauses: string[] = []
+        const setValues: unknown[] = []
+        const whereClauses: string[] = ["id = 'main'"]
+        const whereValues: unknown[] = []
+
+        for (const [camel, col] of Object.entries(fieldMap)) {
+            if (!(camel in patch)) continue
+            if (!(camel in expected)) throw new Error('PROJECT_CORE_EXPECTED_VALUE_REQUIRED')
+            setClauses.push(`${col} = ?`)
+            const patchValue = (patch as Record<string, unknown>)[camel]
+            setValues.push(camel === 'narrativeThreadDormantChapterThreshold'
+                ? resolveNarrativeThreadDormantThreshold(patchValue)
+                : patchValue)
+
+            const expectedValue = (expected as Record<string, unknown>)[camel]
+            if (typeof expectedValue === 'string') {
+                whereClauses.push(`TRIM(COALESCE(${col}, '')) = ?`)
+                whereValues.push(expectedValue.trim())
+            } else {
+                whereClauses.push(`${col} = ?`)
+                whereValues.push(expectedValue)
+            }
+        }
+
+        if (setClauses.length === 0) return true
+        setClauses.push("updated_at = datetime('now')")
+
+        const result = db.prepare(`
+          UPDATE project_core
+          SET ${setClauses.join(', ')}
+          WHERE ${whereClauses.join(' AND ')}
+        `).run(...setValues, ...whereValues)
+        return result.changes === 1
+    }
+
     static commitSynopsis(request: ProjectCoreSynopsisCommitRequest, db = getProjectDb()): boolean {
         if (!db) throw new Error('PROJECT_NOT_OPEN')
         const { expected } = request

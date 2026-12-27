@@ -64,6 +64,7 @@ describe('StyleSampleExtractDialog', () => {
           success: true,
           displayName: 'sample.docx',
           sampleText: '冷雨敲打青瓦，他没有回头。',
+          sampleTexts: ['第一章\n冷雨敲打青瓦', '第二章\n他没有回头'],
           chapterCount: 18,
           sampledChapterCount: 5,
         }
@@ -74,7 +75,7 @@ describe('StyleSampleExtractDialog', () => {
       configurable: true,
       value: { invoke, on: () => () => {}, once: vi.fn(), send: vi.fn() },
     })
-    vi.spyOn(AnalyzeWritingStyleCommand.prototype, 'execute').mockResolvedValue('风格档案：\n- 句式与场景：冷峻短句，动作收束')
+    const executeSpy = vi.spyOn(AnalyzeWritingStyleCommand.prototype, 'execute').mockResolvedValue('风格档案：\n- 句式与场景：冷峻短句，动作收束')
 
     const onApply = vi.fn()
     const onClose = vi.fn()
@@ -97,6 +98,7 @@ describe('StyleSampleExtractDialog', () => {
     await act(async () => extractBtn.click())
 
     await expect.poll(() => document.querySelector('[data-testid="style-extract-diff-preview"]')).not.toBeNull()
+    expect(executeSpy).toHaveBeenCalledOnce()
     expect(document.querySelector('[data-testid="style-extract-diff-preview"]')?.textContent).toContain('冷峻短句')
     expect(onApply).not.toHaveBeenCalled()
 
@@ -104,6 +106,63 @@ describe('StyleSampleExtractDialog', () => {
     await act(async () => applyBtn.click())
 
     expect(onApply).toHaveBeenCalledWith('风格档案：\n- 句式与场景：冷峻短句，动作收束')
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('cancels active generation on close and disables extraction while file picking is pending', async () => {
+    let resolveFile: ((value: unknown) => void) | undefined
+    const invoke = vi.fn((channel: string) => {
+      if (channel === 'dialog:select-style-sample-file') {
+        return new Promise(resolve => { resolveFile = resolve })
+      }
+      return Promise.resolve({ success: true })
+    })
+    Object.defineProperty(window, 'aiNovelAPI', {
+      configurable: true,
+      value: { invoke, on: () => () => {}, once: vi.fn(), send: vi.fn() },
+    })
+    const cancelMain = vi.fn(async () => undefined)
+    let capturedContext: { cancelled: boolean; requestMainGenerationCancellation?: () => Promise<void> } | undefined
+    vi.spyOn(AnalyzeWritingStyleCommand.prototype, 'execute').mockImplementation(async ({ context }) => {
+      context.requestMainGenerationCancellation = cancelMain
+      capturedContext = context
+      return new Promise(() => undefined)
+    })
+
+    const onClose = vi.fn()
+    await act(async () => root.render(
+      <StyleSampleExtractDialog
+        open
+        projectKey={session.projectPath}
+        currentValue=""
+        onClose={onClose}
+        onApply={vi.fn()}
+      />,
+    ))
+
+    const textarea = document.querySelector<HTMLTextAreaElement>('textarea')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+      setter.call(textarea, '已有正文样本')
+      textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    const fileBtn = document.querySelector<HTMLButtonElement>('[data-testid="style-sample-file-button"]')!
+    await act(async () => { fileBtn.click() })
+    const extractBtnWhilePicking = [...document.querySelectorAll('button')].find(btn => btn.textContent?.includes('提取文风')) as HTMLButtonElement
+    expect(extractBtnWhilePicking.disabled).toBe(true)
+    expect(textarea.disabled).toBe(true)
+
+    await act(async () => { resolveFile?.(null) })
+    await expect.poll(() => textarea.disabled).toBe(false)
+
+    await act(async () => { extractBtnWhilePicking.click() })
+    await expect.poll(() => capturedContext).toBeDefined()
+
+    const cancelBtn = [...document.querySelectorAll('button')].find(btn => btn.textContent === '取消')!
+    await act(async () => cancelBtn.click())
+    expect(capturedContext?.cancelled).toBe(true)
+    expect(cancelMain).toHaveBeenCalledOnce()
     expect(onClose).toHaveBeenCalledOnce()
   })
 })

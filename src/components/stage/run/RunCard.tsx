@@ -368,6 +368,20 @@ function FinalizationGapNotice({ gap, text }: { gap: FinalizationGap; text: Loca
   )
 }
 
+function importResumeLabel(
+  mode: ReturnType<typeof useResumeImportRun>['resumeMode'],
+  resuming: boolean,
+  text: LocalizedText,
+): string {
+  if (mode === 'open-dialog') {
+    return text('重新选择文件继续', 'Re-select files to resume', 'ファイルを選び直して再開')
+  }
+  if (resuming) {
+    return text('正在从断点继续…', 'Resuming…', '中断箇所から再開中…')
+  }
+  return text('从断点继续', 'Resume from checkpoint', '中断箇所から再開')
+}
+
 function RunCancelledImportNotice({ run, primary }: { run: WorkflowRun; primary: boolean }) {
   const interfaceLocale = useLocaleStore(activeInterfaceLocale)
   const noticeLocale = errorLocaleForRun(run.uiLocale, interfaceLocale)
@@ -378,10 +392,14 @@ function RunCancelledImportNotice({ run, primary }: { run: WorkflowRun; primary:
     <Notice tone="info" title={text('导入已停在安全断点', 'Import paused at a safe checkpoint', '安全な中断箇所で停止しました')}>
       <p>{text('已完成的部分已保存，可以直接接着跑完。', 'Completed steps are saved. You can resume right from the checkpoint.', '完了済みの進捗は保存済みです。中断箇所からそのまま再開できます。')}</p>
       <div className="run-notice-actions">
-        <Button variant={primary ? 'primary' : 'secondary'} size="sm" disabled={importResume.resuming} onClick={() => void importResume.resume()}>
-          {importResume.resuming
-            ? text('正在从断点继续…', 'Resuming…', '中断箇所から再開中…')
-            : text('从断点继续', 'Resume from checkpoint', '中断箇所から再開')}
+        <Button
+          variant={primary ? 'primary' : 'secondary'}
+          size="sm"
+          disabled={importResume.resuming}
+          aria-busy={importResume.resuming || undefined}
+          onClick={() => void importResume.resume()}
+        >
+          {importResumeLabel(importResume.resumeMode, importResume.resuming, text)}
         </Button>
       </div>
     </Notice>
@@ -411,10 +429,14 @@ function RunFailureNotice({ run, primary }: { run: WorkflowRun; primary: boolean
       {hasActions && (
         <div className="run-notice-actions">
           {importResume.canResume && (
-            <Button variant={primary ? 'primary' : 'secondary'} size="sm" disabled={!current || importResume.resuming} onClick={() => void importResume.resume()}>
-              {importResume.resuming
-                ? text('正在从断点继续…', 'Resuming…', '中断箇所から再開中…')
-                : text('从断点继续', 'Resume from checkpoint', '中断箇所から再開')}
+            <Button
+              variant={primary ? 'primary' : 'secondary'}
+              size="sm"
+              disabled={!current || importResume.resuming}
+              aria-busy={importResume.resuming || undefined}
+              onClick={() => void importResume.resume()}
+            >
+              {importResumeLabel(importResume.resumeMode, importResume.resuming, text)}
             </Button>
           )}
           {canResumeOutline && (

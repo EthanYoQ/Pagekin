@@ -28,6 +28,17 @@ export type ImportRunStage =
 
 export type ImportRunStatus = 'ready' | 'running' | 'failed' | 'cancelled' | 'completed'
 
+export const IMPORT_RUN_MODULE_OPTION_KEYS = [
+  'styleOnly',
+  'referenceIsolated',
+  'skipKnowledge',
+  'skipStyle',
+  'skipGlobal',
+  'skipBlueprints',
+] as const
+
+export type ImportRunModuleOptionKey = typeof IMPORT_RUN_MODULE_OPTION_KEYS[number]
+
 export interface ImportRunModuleOptions {
   styleOnly?: boolean
   referenceIsolated?: boolean
@@ -37,9 +48,89 @@ export interface ImportRunModuleOptions {
   skipBlueprints?: boolean
 }
 
+export interface ReferenceIsolatedStyleReceipt {
+  mode: 'reference-isolated'
+  writingStyle: string
+}
+
+export interface ReferenceIsolatedBlueprintItem {
+  chapterNumber: number
+  title: string
+  summary?: string
+  keyEvents: string
+  characters: string[]
+  relationshipHints?: unknown
+  wordCountTarget?: number
+  userGuidance?: string
+  notes?: string
+  notesUpdatedAt?: string
+}
+
+export interface ReferenceIsolatedBlueprintReceipt {
+  mode: 'reference-isolated'
+  startChapter: number
+  endChapter: number
+  blueprints: ReferenceIsolatedBlueprintItem[]
+}
+
+export type ReferenceIsolatedEffectReceipt =
+  | ReferenceIsolatedStyleReceipt
+  | import('./import-global-facts').ReferenceIsolatedGlobalFactsReceipt
+  | ReferenceIsolatedBlueprintReceipt
+
+export function isReferenceIsolatedEffectReceipt(value: unknown): value is ReferenceIsolatedEffectReceipt {
+  return typeof value === 'object'
+    && value !== null
+    && !Array.isArray(value)
+    && (value as { mode?: unknown }).mode === 'reference-isolated'
+}
+
+export function isReferenceIsolatedStyleReceipt(value: unknown): value is ReferenceIsolatedStyleReceipt {
+  return isReferenceIsolatedEffectReceipt(value)
+    && 'writingStyle' in value
+    && typeof value.writingStyle === 'string'
+}
+
+export function isReferenceIsolatedGlobalFactsReceipt(
+  value: unknown,
+): value is import('./import-global-facts').ReferenceIsolatedGlobalFactsReceipt {
+  return isReferenceIsolatedEffectReceipt(value)
+    && 'core' in value
+    && typeof value.core === 'object'
+    && value.core !== null
+    && 'characterEntries' in value
+    && Array.isArray(value.characterEntries)
+}
+
+export function isReferenceIsolatedBlueprintReceipt(value: unknown): value is ReferenceIsolatedBlueprintReceipt {
+  return isReferenceIsolatedEffectReceipt(value)
+    && 'startChapter' in value
+    && typeof value.startChapter === 'number'
+    && 'endChapter' in value
+    && typeof value.endChapter === 'number'
+    && 'blueprints' in value
+    && Array.isArray(value.blueprints)
+}
+
 export function hasActiveReferenceModule(options: ImportRunModuleOptions): boolean {
   if (options.styleOnly) return true
   return !(options.skipKnowledge && options.skipStyle && options.skipGlobal && options.skipBlueprints)
+}
+
+export function inferenceStagesFor(options: {
+  blueprintsBeforeGlobal?: boolean
+} & Pick<ImportRunModuleOptions, 'skipStyle' | 'skipGlobal' | 'skipBlueprints'>): ImportRunStage[] {
+  const stages: ImportRunStage[] = []
+  if (options.blueprintsBeforeGlobal) {
+    if (!options.skipStyle) stages.push('style')
+    if (!options.skipBlueprints) stages.push('blueprints')
+    if (!options.skipGlobal) stages.push('global')
+  } else {
+    if (!options.skipGlobal) stages.push('global')
+    if (!options.skipStyle) stages.push('style')
+    if (!options.skipBlueprints) stages.push('blueprints')
+  }
+  return stages
 }
 
 export function importStagesFor(run: {
@@ -51,29 +142,13 @@ export function importStagesFor(run: {
     if (run.styleOnly) return ['style', 'refresh', 'completed']
     const stages: ImportRunStage[] = []
     if (!run.skipKnowledge) stages.push('knowledge')
-    if (run.blueprintsBeforeGlobal) {
-      if (!run.skipStyle) stages.push('style')
-      if (!run.skipBlueprints) stages.push('blueprints')
-      if (!run.skipGlobal) stages.push('global')
-    } else {
-      if (!run.skipGlobal) stages.push('global')
-      if (!run.skipStyle) stages.push('style')
-      if (!run.skipBlueprints) stages.push('blueprints')
-    }
+    stages.push(...inferenceStagesFor(run))
     stages.push('refresh', 'completed')
     return stages
   }
   const stages: ImportRunStage[] = ['author-commit', 'author-publish', 'author-postprocess']
   if (run.authorInference) {
-    if (run.blueprintsBeforeGlobal) {
-      if (!run.skipStyle) stages.push('style')
-      if (!run.skipBlueprints) stages.push('blueprints')
-      if (!run.skipGlobal) stages.push('global')
-    } else {
-      if (!run.skipGlobal) stages.push('global')
-      if (!run.skipStyle) stages.push('style')
-      if (!run.skipBlueprints) stages.push('blueprints')
-    }
+    stages.push(...inferenceStagesFor(run))
   }
   stages.push('refresh', 'completed')
   return stages

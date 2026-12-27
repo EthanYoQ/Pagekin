@@ -20,6 +20,8 @@ export interface ImportGenerationContext {
   core: ProjectCoreData
   prompts: Record<string, PromptTemplate>
   chapters: { number: number; title: string; content: string; contentFingerprint: string; wordCount: number }[]
+  quantileChapters?: { number: number; title: string; content: string; contentFingerprint: string; wordCount: number }[]
+  referenceIsolated?: boolean
   castIndex?: ManuscriptCastIndex
 }
 export interface ImportGenerationRecovery {

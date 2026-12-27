@@ -1,10 +1,15 @@
-import type { ProjectSessionContext } from '../../shared/ipc-channels'
-import type { NovelConfig } from '../../shared/ipc-channels'
+import type { ProjectSessionContext, NovelConfig } from '../../shared/ipc-channels'
 import type { ProjectCoreData } from '../../../electron/repositories/project-core-repository'
 import type { CharacterRosterEntry } from '../../shared/character-roster'
 import { IMPORT_FILL_FIELDS, isImportFillValueEmpty, type ImportFillField, type ImportFillSuggestion } from '../../shared/import-fill-empty'
-import type { ImportGlobalFactsCore } from '../../shared/import-global-facts'
-import type { ImportRunEffectReceipt } from '../../shared/import-run'
+import {
+  isReferenceIsolatedBlueprintReceipt,
+  isReferenceIsolatedEffectReceipt,
+  isReferenceIsolatedGlobalFactsReceipt,
+  isReferenceIsolatedStyleReceipt,
+  type ImportRunEffectReceipt,
+} from '../../shared/import-run'
+import { note } from '../../shared/failure'
 import { ipc } from '../ipc-client'
 import { specificWriteFailure } from '../specific-write-failure'
 import { authorError } from '../../i18n/app-errors'
@@ -16,6 +21,12 @@ import { isProjectSessionCurrent } from '../../components/project-session-gate'
 import { globalEventBus } from '../../shared/event-bus'
 
 const SUGGESTION_STAGES = ['global', 'style'] as const
+
+const SUGGESTION_CONFLICT_NOTE = note(
+  '这项设定已被修改，已刷新最新内容，请确认后再试。',
+  'This field changed after the preview loaded. Review the refreshed value before copying.',
+  'プレビュー取得後にこの設定が変更されました。最新の内容を確認してからコピーしてください。',
+)
 
 function normalized(value: unknown): unknown {
   return typeof value === 'string' ? value.trim() : value
@@ -42,12 +53,6 @@ export type ImportRunSuggestionsOutcome =
   | { kind: 'fill-empty'; suggestions: ImportFillSuggestion[] }
   | { kind: 'reference-isolated'; archive: ReferenceIsolatedArchive }
 
-function isReferenceIsolatedReceipt(effectReceipt: unknown): effectReceipt is Record<string, unknown> {
-  return typeof effectReceipt === 'object'
-    && effectReceipt !== null
-    && (effectReceipt as { mode?: unknown }).mode === 'reference-isolated'
-}
-
 function extractIsolatedArchive(
   receipts: readonly ImportRunEffectReceipt[],
   core: ProjectCoreData | null,
@@ -72,30 +77,23 @@ function extractIsolatedArchive(
   }
 
   for (const receipt of receipts) {
-    if (receipt.state !== 'committed' || !isReferenceIsolatedReceipt(receipt.effectReceipt)) continue
+    if (receipt.state !== 'committed' || !isReferenceIsolatedEffectReceipt(receipt.effectReceipt)) continue
     const data = receipt.effectReceipt
-    if (receipt.kind === 'project-writing-style' && typeof data.writingStyle === 'string') {
+    if (receipt.kind === 'project-writing-style' && isReferenceIsolatedStyleReceipt(data)) {
       addField('writingStyle', data.writingStyle)
-    } else if (receipt.kind === 'project-global-facts') {
-      const isolatedCore = data.core as Partial<ImportGlobalFactsCore> | undefined
-      if (isolatedCore) {
-        for (const field of IMPORT_FILL_FIELDS) {
-          if (field === 'writingStyle' || field === 'totalChapters') continue
-          addField(field, isolatedCore[field])
-        }
+    } else if (receipt.kind === 'project-global-facts' && isReferenceIsolatedGlobalFactsReceipt(data)) {
+      for (const field of IMPORT_FILL_FIELDS) {
+        if (field === 'writingStyle' || field === 'totalChapters') continue
+        addField(field, data.core[field])
       }
-      if (Array.isArray(data.characterEntries)) {
-        characters.push(...(data.characterEntries as CharacterRosterEntry[]))
-      }
-    } else if (receipt.kind === 'chapter-blueprint-range' && Array.isArray(data.blueprints)) {
-      for (const item of data.blueprints as Array<{ chapterNumber?: unknown; title?: unknown; keyEvents?: unknown }>) {
-        if (typeof item.chapterNumber === 'number') {
-          blueprints.push({
-            chapterNumber: item.chapterNumber,
-            title: typeof item.title === 'string' ? item.title : '',
-            keyEvents: typeof item.keyEvents === 'string' ? item.keyEvents : '',
-          })
-        }
+      characters.push(...data.characterEntries)
+    } else if (receipt.kind === 'chapter-blueprint-range' && isReferenceIsolatedBlueprintReceipt(data)) {
+      for (const item of data.blueprints) {
+        blueprints.push({
+          chapterNumber: item.chapterNumber,
+          title: item.title,
+          keyEvents: item.keyEvents,
+        })
       }
     }
   }
@@ -126,7 +124,7 @@ export async function loadImportRunOutcome(
         .filter(item => item.current !== item.inferred),
     }
   }
-  const hasIsolated = committed.some(receipt => isReferenceIsolatedReceipt(receipt.effectReceipt))
+  const hasIsolated = committed.some(receipt => isReferenceIsolatedEffectReceipt(receipt.effectReceipt))
   let allReceipts: ImportRunEffectReceipt[] = committed
   if (hasIsolated || committed.length === 0) {
     try {
@@ -138,7 +136,7 @@ export async function loadImportRunOutcome(
       if (!hasIsolated) return { kind: 'fill-empty', suggestions: [] }
     }
   }
-  if (!allReceipts.some(receipt => receipt.state === 'committed' && isReferenceIsolatedReceipt(receipt.effectReceipt))) {
+  if (!allReceipts.some(receipt => receipt.state === 'committed' && isReferenceIsolatedEffectReceipt(receipt.effectReceipt))) {
     return { kind: 'fill-empty', suggestions: [] }
   }
   const core = await ipc.invokeWithProjectSession(session, 'db:project-core-get', projectPath)
@@ -146,15 +144,6 @@ export async function loadImportRunOutcome(
     kind: 'reference-isolated',
     archive: extractIsolatedArchive(allReceipts, core),
   }
-}
-
-export async function loadPendingImportSuggestions(
-  runId: string,
-  session: ProjectSessionContext,
-  projectPath: string,
-): Promise<ImportFillSuggestion[]> {
-  const outcome = await loadImportRunOutcome(runId, session, projectPath)
-  return outcome.kind === 'fill-empty' ? outcome.suggestions : []
 }
 
 export function configFieldsFromCore(core: ProjectCoreData): Partial<NovelConfig> {
@@ -176,6 +165,38 @@ export function configFieldsFromCore(core: ProjectCoreData): Partial<NovelConfig
 }
 
 const ARCH_FIELDS = ['premise', 'worldbuilding', 'synopsis'] as const
+const ARCH_FIELD_SET: ReadonlySet<string> = new Set(ARCH_FIELDS)
+
+function novelConfigKeyForField(field: ImportFillField): keyof NovelConfig | null {
+  if (ARCH_FIELD_SET.has(field)) return null
+  if (field === 'narrativePov') return 'narrativePOV'
+  return field as keyof NovelConfig
+}
+
+function assertNoUnsavedEditsForSuggestions(
+  items: readonly ImportFillSuggestion[],
+  session: ProjectSessionContext,
+): void {
+  if (!isProjectSessionCurrent(session)) return
+  const currentConfig = useProjectStore.getState().currentProject?.novelConfig
+  const editorTabs = useEditorStore.getState().tabs
+  for (const item of items) {
+    const configKey = novelConfigKeyForField(item.field)
+    if (configKey && currentConfig && configKey in currentConfig) {
+      const storeValue = currentConfig[configKey]
+      if (storeValue !== undefined && normalized(storeValue) !== normalized(item.current)) {
+        throw authorError(currentInterfaceLocale(), { code: 'PROJECT_CORE_CONFLICT', note: SUGGESTION_CONFLICT_NOTE })
+      }
+    }
+    if (ARCH_FIELD_SET.has(item.field)) {
+      const tabId = createProjectArchTabId(session.projectPath, `ai-novel://core/${item.field}`)
+      const tab = editorTabs.find(candidate => candidate.id === tabId)
+      if (tab && (tab.dirty || normalized(tab.content) !== normalized(item.current))) {
+        throw authorError(currentInterfaceLocale(), { code: 'PROJECT_CORE_CONFLICT', note: SUGGESTION_CONFLICT_NOTE })
+      }
+    }
+  }
+}
 
 function publishAdoptedArchitecture(core: ProjectCoreData, fields: ReadonlySet<string>, session: ProjectSessionContext, runId: string): void {
   const store = useEditorStore.getState()
@@ -198,10 +219,22 @@ export async function adoptImportSuggestions(
   projectPath: string,
   runId: string,
 ): Promise<void> {
+  assertNoUnsavedEditsForSuggestions(items, session)
   const atClick = useProjectStore.getState().currentProject?.novelConfig
   const patch = Object.fromEntries(items.map(item => [item.field, item.inferred])) as Partial<Record<ImportFillField, string | number>>
-  const result = await ipc.invokeWithProjectSession(session, 'db:project-core-update', patch as Partial<ProjectCoreData>, projectPath)
-  if (!result.success) throw authorError(currentInterfaceLocale(), specificWriteFailure(result) ?? { code: 'PROJECT_CORE_UPDATE_FAILED' })
+  const expected = Object.fromEntries(items.map(item => [item.field, item.current])) as Partial<Record<ImportFillField, string | number>>
+  const result = await ipc.invokeWithProjectSession(
+    session,
+    'db:project-core-update-conditional',
+    { patch: patch as Partial<ProjectCoreData>, expected: expected as Partial<ProjectCoreData> },
+    projectPath,
+  )
+  if (!result.success) {
+    if (result.conflict || result.failure?.code === 'PROJECT_CORE_CONFLICT') {
+      throw authorError(currentInterfaceLocale(), { code: 'PROJECT_CORE_CONFLICT', note: SUGGESTION_CONFLICT_NOTE })
+    }
+    throw authorError(currentInterfaceLocale(), specificWriteFailure(result) ?? { code: 'PROJECT_CORE_UPDATE_FAILED' })
+  }
   const core = await ipc.invokeWithProjectSession(session, 'db:project-core-get', projectPath)
   if (core) {
     const keys = new Set<string>(items.map(item => item.field === 'narrativePov' ? 'narrativePOV' : item.field))

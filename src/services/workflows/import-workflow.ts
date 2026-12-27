@@ -3,13 +3,15 @@ import {
   assertImportRunEffectReceiptMetadata,
   IMPORT_RUN_BLUEPRINT_BATCH_SIZE,
   importStagesFor,
+  isReferenceIsolatedEffectReceipt,
   type ImportRunChapterSnapshot,
   type ImportRunModuleOptions,
   type ImportRunSnapshot,
   type ImportRunStage,
   type ImportRunExecutionLease,
+  type ReferenceIsolatedBlueprintReceipt,
 } from '../../shared/import-run'
-import type { ImportGlobalFactsReceipt } from '../../shared/import-global-facts'
+import type { ImportGlobalFactsReceipt, ReferenceIsolatedGlobalFactsReceipt } from '../../shared/import-global-facts'
 import type { BlueprintRangeCommitReceipt } from '../../../electron/repositories/blueprint-repository'
 import type { FinalizedDraftImportReceipt } from '../../shared/finalized-draft-import'
 import { sameProjectSessionContext, projectSessionContextFromProject } from '../../shared/project-session-context'
@@ -205,7 +207,7 @@ function productionDependencies(
       if (durableReceipt.state !== 'committed') {
         throw importRecordError(context.interfaceLocale, 'error.importRecordNotCommitted')
       }
-      if ((durableReceipt.effectReceipt as { mode?: string } | undefined)?.mode === 'reference-isolated') {
+      if (isReferenceIsolatedEffectReceipt(durableReceipt.effectReceipt)) {
         return
       }
       if (durableReceipt.kind === 'chapter-blueprint-range') {
@@ -264,19 +266,23 @@ function productionDependencies(
       context.data.importGenerationSlot = { runId: run.id, stage: 'global', batchId: 'done' }
       context.data.importRunPurpose = run.purpose
       context.data.importSkipKnowledge = run.skipKnowledge === true
-      context.data.importReferenceIsolated = run.referenceIsolated === true
       context.data.chapters = chapters.map(importedChapter)
+      if (stats.quantileChapters) {
+        context.data.quantileChapters = stats.quantileChapters.map(importedChapter)
+      }
       context.data.importRunTotalChapters = stats.totalChapters
       context.data.importRunTotalWords = stats.totalWords
       const { InferGlobalSettingsCommand } = await import('./commands/import-novel.command')
-      await new InferGlobalSettingsCommand(undefined, async request => (
-        await commit(request)
-      ) as ImportGlobalFactsReceipt, run.purpose === 'author-manuscript').execute({ step: {} as never, context, callbacks })
+      await new InferGlobalSettingsCommand(
+        undefined,
+        async request => (await commit(request)) as ImportGlobalFactsReceipt | ReferenceIsolatedGlobalFactsReceipt,
+        run.purpose === 'author-manuscript',
+        run.referenceIsolated === true,
+      ).execute({ step: {} as never, context, callbacks })
     },
     analyzeStyle: async (chapters, run, commit) => {
       context.data.importGenerationSlot = { runId: run.id, stage: 'style', batchId: 'done' }
       context.data.importRunPurpose = run.purpose
-      context.data.importReferenceIsolated = run.referenceIsolated === true
       await rememberRepeatedTitles(run.id)
       const { AnalyzeWritingStyleCommand } = await import('./commands/analyze-style.command')
       const style = await new AnalyzeWritingStyleCommand(
@@ -293,15 +299,18 @@ function productionDependencies(
     inferBlueprints: async (chapters, checkpoint, run, commit) => {
       context.data.importGenerationSlot = { runId: run.id, stage: 'blueprints', batchId: checkpoint }
       context.data.importRunPurpose = run.purpose
-      context.data.importReferenceIsolated = run.referenceIsolated === true
       context.data.importBlueprintsBeforeGlobal = run.blueprintsBeforeGlobal === true
       await rememberRepeatedTitles(run.id)
       context.data.chapters = chapters.map(importedChapter)
-      context.data.novelConfigSummary = currentNovelConfigSummary(context.writingLanguage)
+      context.data.novelConfigSummary = run.referenceIsolated === true
+        ? promptLanguageText(context.writingLanguage, '（参考书独立拆解，不引用本书设定）', '(isolated reference analysis without current book setup)')
+        : currentNovelConfigSummary(context.writingLanguage)
       const { InferBlueprintsPerChapterCommand } = await import('./commands/import-novel.command')
-      await new InferBlueprintsPerChapterCommand(undefined, async request => (
-        await commit(request)
-      ) as BlueprintRangeCommitReceipt).execute({ step: {} as never, context, callbacks })
+      await new InferBlueprintsPerChapterCommand(
+        undefined,
+        async request => (await commit(request)) as BlueprintRangeCommitReceipt | ReferenceIsolatedBlueprintReceipt,
+        run.referenceIsolated === true,
+      ).execute({ step: {} as never, context, callbacks })
     },
     listBlueprintChapterNumbers: async () => new Set(
       (await ipc.invokeWithProjectSession(session, 'db:blueprint-get-all', projectPath))
