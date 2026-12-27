@@ -149,6 +149,28 @@ test('品牌页和 DESIGN.md 里带 # 的链接都指到现有标题', () => {
   assert.deepEqual(links.filter(({ target, anchor }) => !markdownAnchors(read(target)).includes(anchor)), [])
 })
 
+function splitUnescapedPipes(line) {
+  const parts = []
+  let current = ''
+  let backslashes = 0
+  for (const ch of line) {
+    if (ch === '\\') {
+      backslashes += 1
+      current += ch
+      continue
+    }
+    if (ch === '|' && backslashes % 2 === 0) {
+      parts.push(current)
+      current = ''
+    } else {
+      current += ch
+    }
+    backslashes = 0
+  }
+  parts.push(current)
+  return parts
+}
+
 function markdownTableColumnProblems(file, content) {
   const problems = []
   const lines = content.split(/\r?\n/)
@@ -156,7 +178,12 @@ function markdownTableColumnProblems(file, content) {
   let fenceLen = 0
   let expectedCols = null
   const isDelimiterRow = line => /^\|?\s*:?-+?:?\s*(\|\s*:?-+?:?\s*)*\|?$/.test(line)
-  const countCells = line => line.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).length
+  const countCells = line => {
+    const parts = splitUnescapedPipes(line.trim())
+    const start = parts[0] === '' ? 1 : 0
+    const end = parts.length > start && parts[parts.length - 1] === '' ? parts.length - 1 : parts.length
+    return Math.max(0, end - start)
+  }
   for (let i = 0; i < lines.length; i += 1) {
     const trimmed = lines[i].trim()
     const openMatch = /^(`{3,}|~{3,})/.exec(trimmed)
@@ -175,7 +202,7 @@ function markdownTableColumnProblems(file, content) {
       expectedCols = null
       continue
     }
-    const hasUnescapedPipe = /(?<!\\)\|/.test(trimmed)
+    const hasUnescapedPipe = splitUnescapedPipes(trimmed).length > 1
     if (expectedCols !== null) {
       if (trimmed && hasUnescapedPipe) {
         const cols = countCells(trimmed)
@@ -264,4 +291,6 @@ test('pagekin-ui-design 设计技能全部 6 个文件已被 Git 跟踪、链接
   assert.equal(markdownTableColumnProblems('sample.md', '| A | B |\n| --- | --- |\n| a | b | c\n').length, 1)
   assert.equal(markdownTableColumnProblems('sample.md', '| A | B |\n| - | - |\n| a | b | c |\n').length, 1)
   assert.deepEqual(markdownTableColumnProblems('sample.md', 'A | B\n|-|\nfoo | bar\n'), [])
+  assert.equal(markdownTableColumnProblems('sample.md', '| A\\\\| B | C |\n| - | - | - |\n| a | b | c | d |\n').length, 1)
+  assert.deepEqual(markdownTableColumnProblems('sample.md', '| A\\| B | C |\n| - | - |\n| a | b |\n'), [])
 })
