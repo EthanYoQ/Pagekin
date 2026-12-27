@@ -124,13 +124,16 @@ describe.each([['源码', sourceWorker], ['打包后的单文件', bundledWorker
   it('同时兼容收下格式 1 与格式 2 报告，各自记录 format_version 并拒收混用字段', async () => {
     const v1 = weekly()
     const v2 = weeklyV2()
+    const v2Mixed = weeklyV2({ import_outcome: 'mixed' })
     const v2Step = step('first_project_imitation', 2)
     const v2Failure = connectionFailure('rate_limited', 2)
 
     expect((await send(v1)).status).toBe(204)
     expect((await send(v2)).status).toBe(204)
+    expect((await send(v2Mixed)).status).toBe(204)
     expect((await send(v2Step)).status).toBe(204)
     expect((await send(v2Failure)).status).toBe(204)
+    expect((await send(weeklyV2({ import_outcome: 'invalid_outcome' }))).status).toBe(400)
     expect((await send({ ...v1, formatVersion: 2 })).status).toBe(400)
     expect((await send({ ...v2, formatVersion: 1 })).status).toBe(400)
     expect((await send({ ...v2Step, formatVersion: 1 })).status).toBe(400)
@@ -138,6 +141,7 @@ describe.each([['源码', sourceWorker], ['打包后的单文件', bundledWorker
     expect(rows()).toEqual(expect.arrayContaining([
       { id: v1.id, received_week: '2026-W50', kind: 'weekly', format_version: 1, fields: JSON.stringify(v1.fields) },
       { id: v2.id, received_week: '2026-W50', kind: 'weekly', format_version: 2, fields: JSON.stringify(v2.fields) },
+      { id: v2Mixed.id, received_week: '2026-W50', kind: 'weekly', format_version: 2, fields: JSON.stringify(v2Mixed.fields) },
       { id: v2Step.id, received_week: '2026-W50', kind: 'newcomer_step', format_version: 2, fields: JSON.stringify(v2Step.fields) },
       { id: v2Failure.id, received_week: '2026-W50', kind: 'first_connection_failure', format_version: 2, fields: JSON.stringify(v2Failure.fields) },
     ]))

@@ -452,6 +452,7 @@ export const enUS = {
   'error.connectionTestModelNotFound': 'This model does not exist. Choose another model name.',
   'error.connectionTestAddressNotFound': 'The Base URL is wrong. Most end in /v1. Check the provider’s docs.',
   'error.connectionTestMethodNotAllowed': 'The Base URL path or protocol is wrong. Check the provider’s docs.',
+  'error.connectionTestNotImplemented': 'This endpoint or protocol is not supported. Check the Base URL or switch protocols.',
   'error.connectionTestServerUnavailable': 'The provider is temporarily unavailable. Try again shortly or switch models.',
   'error.connectionTestRateLimited': 'Too many requests, or the quota is used up. Wait a minute, or check your quota.',
   'error.connectionTestWebPage': 'This Base URL opens a web page. Copy the right one from the provider’s docs.',

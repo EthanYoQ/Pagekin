@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { page } from 'vitest/browser'
+import { page, userEvent } from 'vitest/browser'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
+import { countDraftUnits } from '../../../../shared/draft-units'
 import { formatResourceUri } from '../../../../shared/project-paths'
 import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
 import { tryReserveChapterStart } from '../../../../services/chapter-start-reservation'
@@ -12,7 +13,7 @@ import { useEditorStore } from '../../../../stores/editor-store'
 import { useLLMStore } from '../../../../stores/llm-store'
 import { useLocaleStore } from '../../../../stores/locale-store'
 import { useStageStore } from '../../../../stores/navigation/stage-store'
-import { openChapterPlan } from '../../../../stores/navigation/stage-navigation'
+import { openChapterPlan, stageNavigate } from '../../../../stores/navigation/stage-navigation'
 import { useProjectStore } from '../../../../stores/project-store'
 import { useWorkflowStore } from '../../../../stores/workflow-store'
 import { actionToast } from '../../../ui/ActionToast'
@@ -169,7 +170,7 @@ describe('自己起笔与空正文守卫', () => {
     await click('再看看')
   })
 
-  it('批量创作占用本章时弹出带操作按钮的冲突提示；无蓝图或读蓝图失败时不显示入口', async () => {
+  it('批量创作占用本章时弹出带操作按钮的冲突提示；无蓝图或读蓝图失败时仍保留自己起笔入口', async () => {
     const showAction = vi.spyOn(actionToast, 'show').mockImplementation(() => () => undefined)
     await mount()
     await act(async () => openChapterPlan(3, BLUEPRINT.title, SESSION))
@@ -212,7 +213,9 @@ describe('自己起笔与空正文守卫', () => {
     backend.state.blueprint = null
     await act(async () => openChapterPlan(4, '第四章', SESSION))
     await expect.element(page.getByText('这一章还没有蓝图')).toBeVisible()
-    expect([...document.querySelectorAll('button')].some(button => button.textContent?.includes('自己起笔'))).toBe(false)
+    await expect.element(page.getByRole('button', { name: '自己起笔', exact: true })).toBeEnabled()
+    await expect.element(page.getByRole('button', { name: '规划章节蓝图', exact: true })).toBeEnabled()
+    expect([...document.querySelectorAll('button')].some(button => button.textContent?.includes('写作此章'))).toBe(false)
 
     const base = backend.invoke.getMockImplementation()!
     backend.invoke.mockImplementation(async (channel, ...args) => channel === 'db:blueprint-get'
@@ -220,7 +223,69 @@ describe('自己起笔与空正文守卫', () => {
       : base(channel, ...args))
     await act(async () => openChapterPlan(5, '第五章', SESSION))
     await expect.element(page.getByText('读取本章蓝图失败')).toBeVisible()
-    expect([...document.querySelectorAll('button')].some(button => button.textContent?.includes('自己起笔'))).toBe(false)
+    await expect.element(page.getByRole('button', { name: '自己起笔', exact: true })).toBeEnabled()
+    expect(document.querySelector('.stage-ch-hint')).toBeNull()
+    expect(document.body.textContent).not.toContain('无需蓝图或 AI 模型即可直接手写')
+    expect([...document.querySelectorAll('button')].some(button => button.textContent?.includes('写作此章'))).toBe(false)
+  })
+
+  it('零蓝图且未配置任何模型时，点正文打开第 1 章并通过「自己起笔」创建、编辑与保存正文', async () => {
+    backend.state.blueprint = null
+    backend.state.laterBlueprints = []
+    useStageStore.setState({
+      work: { session: SESSION, architecture: {}, blueprints: [] },
+      spineFacts: SESSION,
+      chapterRequest: null,
+      writeRequest: null,
+      sheet: null,
+    })
+    useLLMStore.setState({ models: [], defaultModelId: null, loaded: true })
+
+    await mount()
+    await act(async () => stageNavigate({ kind: 'stage', stage: 'manuscript' }))
+
+    await vi.waitFor(() => expect(activeTab()?.chapterNumber).toBe(1))
+    await expect.element(page.getByText('这一章还没有蓝图')).toBeVisible()
+    await expect.element(page.getByRole('button', { name: '自己起笔', exact: true })).toBeVisible()
+    await expect.element(page.getByRole('button', { name: '规划章节蓝图', exact: true })).toBeVisible()
+
+    await click('自己起笔')
+
+    await vi.waitFor(() => expect(activeTab()?.filePath).toMatch(/^ai-novel:\/\/draft\//u))
+    expect(backend.writes('db:draft-create')).toEqual([
+      [
+        { chapterNumber: 1, version: 1, source: 'author', content: '', wordCount: 0 },
+        SESSION.projectPath,
+        SESSION,
+      ],
+    ])
+    expect(useWorkflowStore.getState().startWorkflow).not.toHaveBeenCalled()
+    expect(backend.state.calls.some(call => call.channel.startsWith('generation:'))).toBe(false)
+
+    await expect.element(page.getByRole('heading', { name: '第 1 章', exact: true })).toBeVisible()
+    const edited = '风从渡口吹进来，船灯一盏盏亮了。'
+    const draftId = backend.state.drafts[0]!.id
+    await vi.waitFor(() => expect(document.querySelector('.cm-line')).not.toBeNull())
+    await userEvent.click(document.querySelector('.cm-line')!)
+    await userEvent.keyboard(edited)
+    await vi.waitFor(() => expect(activeTab()?.content).toBe(edited))
+    expect(activeTab()?.dirty).toBe(true)
+
+    await userEvent.keyboard('{Control>}s{/Control}')
+
+    await vi.waitFor(() => expect(backend.writes('db:draft-update-content')).toHaveLength(1))
+    expect(backend.writes('db:draft-update-content')).toEqual([
+      [draftId, edited, countDraftUnits(edited), SESSION.projectPath, SESSION],
+    ])
+    await vi.waitFor(() => expect(activeTab()?.dirty).toBe(false))
+    expect(backend.state.drafts[0]!.content).toBe(edited)
+
+    await act(async () => useEditorStore.getState().closeTab(activeTab()!.id))
+    expect(activeTab()).toBeUndefined()
+    await act(async () => stageNavigate({ kind: 'stage', stage: 'manuscript' }))
+    await vi.waitFor(() => expect(activeTab()?.filePath).toBe(formatResourceUri({ kind: 'draft', id: draftId })))
+    expect(activeTab()?.content).toBe(edited)
+    await expect.element(page.getByText(edited)).toBeVisible()
   })
 
   it('建稿通道返回失败时用作者可读提示报错并停留在规划页', async () => {

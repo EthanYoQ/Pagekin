@@ -698,7 +698,7 @@ describe('FORMAT_2 迁移与新指标分桶', () => {
         inline_ai_outcome: 'mixed',
         dominant_inline_action: 'expand',
         dominant_generation_failure: 'context_overflow',
-        import_outcome: 'completed',
+        import_outcome: 'mixed',
       },
     })
 
@@ -718,6 +718,22 @@ describe('FORMAT_2 迁移与新指标分桶', () => {
       dominant_generation_failure: 'none',
       import_outcome: 'none',
     })
+  })
+
+  it('import_outcome 区分仅成功、仅失败或取消与同周混合结果', async () => {
+    newcomer = false
+    const service = await enabled()
+    service.record([{ kind: 'import-outcome', outcome: 'completed' }])
+    expect(upcoming(service).at(-1)!.fields).toMatchObject({ import_outcome: 'completed' })
+
+    service.record([{ kind: 'import-outcome', outcome: 'failed_or_abandoned' }])
+    expect(upcoming(service).at(-1)!.fields).toMatchObject({ import_outcome: 'mixed' })
+
+    weekLater()
+    const nextWeek = launch()
+    await settled()
+    nextWeek.record([{ kind: 'import-outcome', outcome: 'failed_or_abandoned' }])
+    expect(upcoming(nextWeek).at(-1)!.fields).toMatchObject({ import_outcome: 'failed_or_abandoned' })
   })
 
   it('outcomeTendency 严守 70% 边界且 dominantBucket 平票按格式定义顺序决胜', async () => {

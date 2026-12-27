@@ -172,4 +172,51 @@ describe('createAuthorDraft recovery behavior', () => {
     expect(invoke.mock.calls.filter(([channel]) => channel === 'db:draft-create')).toHaveLength(0)
     expect(toastError).toHaveBeenCalledTimes(1)
   })
+
+  it('creates and opens chapter 1 cleanly with an empty title when the project has zero blueprints', async () => {
+    const ch1Draft: DraftMeta = { ...draftMeta(101), chapterNumber: 1 }
+    let created = false
+    const invoke = vi.fn(async (channel: string) => {
+      if (channel === 'db:draft-create') {
+        created = true
+        return { success: true, id: 101 }
+      }
+      if (channel === 'db:draft-list') return created ? [ch1Draft] : []
+      if (channel === 'db:draft-get-meta') return created ? ch1Draft : null
+      if (channel === 'db:draft-get-full') return { ...ch1Draft, content: '' }
+      if (channel === 'db:draft-get-all') return created ? [ch1Draft] : []
+      if (channel === 'db:blueprint-get-all') return []
+      throw new Error(`unexpected IPC ${channel}`)
+    })
+    vi.stubGlobal('window', { aiNovelAPI: { invoke, on: () => () => {} } })
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => undefined)
+    useEditorStore.setState({
+      tabs: [{
+        id: 'tab-plan-ch1',
+        name: '第 1 章',
+        type: 'chapter',
+        chapterNumber: 1,
+        projectKey: PROJECT_PATH,
+        projectSessionLease: SESSION.leaseId,
+      } as never],
+      activeTabId: 'tab-plan-ch1',
+    })
+
+    const opened = await createAuthorDraft({
+      chapterNumber: 1,
+      chapterTitle: '',
+      tabId: 'tab-plan-ch1',
+      session: SESSION,
+      text: zh => zh,
+      canSwapTab: () => true,
+    })
+
+    expect(opened).toBe(true)
+    expect(toastError).not.toHaveBeenCalled()
+    expect(invoke.mock.calls.filter(([channel]) => channel === 'db:draft-create')).toHaveLength(1)
+    expect(useEditorStore.getState().tabs[0]).toMatchObject({
+      filePath: 'ai-novel://draft/101',
+      chapterNumber: 1,
+    })
+  })
 })

@@ -4,10 +4,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const ipcMocks = vi.hoisted(() => ({ invoke: vi.fn() }))
 const characterSyncMocks = vi.hoisted(() => ({ retry: vi.fn() }))
+const skillFreezeMocks = vi.hoisted(() => ({ freeze: vi.fn(async () => Object.freeze({})) }))
 const commandMocks = vi.hoisted(() => ({ blueprintContext: undefined as WorkflowContext | undefined, styleContext: undefined as WorkflowContext | undefined }))
 vi.mock('../../ipc-client', () => ({
   ipc: { invokeWithProjectSession: ipcMocks.invoke },
 }))
+vi.mock('../../agent/writing-skill-bindings', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../agent/writing-skill-bindings')>()
+  return {
+    ...actual,
+    freezeWritingSkillsSnapshot: skillFreezeMocks.freeze,
+  }
+})
 vi.mock('../directory-character-sync-recovery', () => ({
   retryDirectoryCharacterSync: characterSyncMocks.retry,
 }))
@@ -74,6 +82,10 @@ function context(): WorkflowContext {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  commandMocks.blueprintContext = undefined
+  commandMocks.styleContext = undefined
+  skillFreezeMocks.freeze.mockReset()
+  skillFreezeMocks.freeze.mockResolvedValue(Object.freeze({}))
   characterSyncMocks.retry.mockResolvedValue({ operationId: 'sync-1' })
   useProjectStore.setState({
     currentProject: {
@@ -786,5 +798,164 @@ describe('参考书导入完成后的知识库书架刷新（#1507）', () => {
 
     expect(styleOnlyRefreshes).toEqual([])
     expect(skipKnowledgeRefreshes).toEqual([])
+  })
+})
+
+describe('按导入实际模块及剩余阶段推导 skillStages（#1511 P1-09）', () => {
+  it.each([
+    ['纯文风提取（styleOnly）', { styleOnly: true, stage: 'prepared' as const }, []],
+    ['纯知识索引（仅保留 knowledge）', { referenceIsolated: true, skipKnowledge: false, skipStyle: true, skipGlobal: true, skipBlueprints: true, stage: 'prepared' as const }, []],
+    ['仅知识与文风（跳过 global 与 blueprints）', { referenceIsolated: true, skipKnowledge: false, skipStyle: false, skipGlobal: true, skipBlueprints: true, stage: 'prepared' as const }, []],
+    ['含宏观设定反推', { referenceIsolated: true, skipKnowledge: true, skipStyle: true, skipGlobal: false, skipBlueprints: true, stage: 'prepared' as const }, ['planning']],
+    ['含蓝图反推', { referenceIsolated: true, skipKnowledge: true, skipStyle: true, skipGlobal: true, skipBlueprints: false, stage: 'prepared' as const }, ['planning']],
+    ['含宏观与文风，续跑在 style 阶段（global 已完成）', { referenceIsolated: true, skipKnowledge: true, skipStyle: false, skipGlobal: false, skipBlueprints: true, stage: 'style' as const }, []],
+    ['含宏观与蓝图，续跑在 blueprints 阶段', { referenceIsolated: true, skipKnowledge: true, skipStyle: true, skipGlobal: false, skipBlueprints: false, stage: 'blueprints' as const }, ['planning']],
+    ['含宏观与蓝图，续跑在 refresh 阶段（推理已完成）', { referenceIsolated: true, skipKnowledge: true, skipStyle: true, skipGlobal: false, skipBlueprints: false, stage: 'refresh' as const }, []],
+  ])('参考书导入：%s -> skillStages = %j', (_label, overrides, expected) => {
+    const workflow = createImportWorkflow({
+      projectPath: session.projectPath,
+      projectSession: session,
+      run: run(overrides),
+      executionOwner,
+    })
+    expect(workflow.skillStages).toEqual(expected)
+    expect(workflow.withoutWritingSkills).toBeUndefined()
+  })
+
+  it.each([
+    ['纯原稿导入（不反推）', { authorInference: false, stage: 'prepared' as const }, []],
+    ['原稿导入仅勾选文风反推', { authorInference: true, skipStyle: false, skipGlobal: true, skipBlueprints: true, stage: 'prepared' as const }, []],
+    ['原稿导入勾选设定反推', { authorInference: true, skipStyle: true, skipGlobal: false, skipBlueprints: true, stage: 'prepared' as const }, ['planning']],
+    ['原稿导入勾选设定与文风，续跑在 style 阶段', { authorInference: true, skipStyle: false, skipGlobal: false, skipBlueprints: true, stage: 'style' as const }, []],
+  ])('作者原稿导入：%s -> skillStages = %j', (_label, overrides, expected) => {
+    const workflow = createImportWorkflow({
+      projectPath: session.projectPath,
+      projectSession: session,
+      run: run({
+        purpose: 'author-manuscript',
+        effectNamespace: 'import:author-manuscript:import-run-1',
+        authorityFingerprint: 'c'.repeat(64),
+        ...overrides,
+      }),
+      executionOwner,
+      authorChapterNumbers: [1],
+    })
+    expect(workflow.skillStages).toEqual(expected)
+  })
+
+  it('损坏的 planning Skill 绑定不阻断纯文风或纯知识索引导入，但会阻断含设定/蓝图反推的导入', async () => {
+    skillFreezeMocks.freeze.mockRejectedValue(new Error('BROKEN_PLANNING_SKILL'))
+    const execution = { owner: executionOwner, epoch: 1, expiresAt: Number.MAX_SAFE_INTEGER }
+
+    const styleSnapshot = run({ id: 'style-only-run', styleOnly: true, stage: 'style', status: 'running' })
+    ipcMocks.invoke.mockImplementation(async (_session, channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-get') return styleSnapshot
+      if (channel === 'db:import-run-start-resume') return { success: true, start: { run: styleSnapshot, execution } }
+      if (channel === 'db:import-run-renew-execution') return { success: true, execution }
+      if (channel === 'db:import-run-list-chapters') {
+        return (args[1] as number) === 0
+          ? [{ number: 1, title: '第一章', content: '正文', contentFingerprint: 'a'.repeat(64), contentSize: 6 }]
+          : []
+      }
+      if (channel === 'db:import-run-effect-receipt-get') return null
+      if (channel === 'db:import-run-fail') return { success: true, run: { ...styleSnapshot, status: 'failed' } }
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+    const styleWorkflow = createImportWorkflow({
+      projectPath: session.projectPath,
+      projectSession: session,
+      run: styleSnapshot,
+      executionOwner,
+    })
+    const styleRunId = await useWorkflowStore.getState().startWorkflow(styleWorkflow, false)
+    const styleEnded = useWorkflowStore.getState().history.find(item => item.id === styleRunId)
+    expect(skillFreezeMocks.freeze).not.toHaveBeenCalled()
+    expect(styleEnded?.id).toBe(styleRunId)
+    expect(styleEnded?.status).toBe('failed')
+    expect(styleEnded?.steps[0]?.status).toBe('failed')
+    expect(commandMocks.styleContext?.runId).toBe(styleRunId)
+    expect(commandMocks.styleContext?.writingSkills).toEqual({})
+    expect(ipcMocks.invoke).toHaveBeenCalledWith(
+      session,
+      'db:import-run-fail',
+      styleSnapshot.id,
+      'style',
+      { code: 'IMPORT_RUN_FAILED' },
+      execution,
+      session.projectPath,
+    )
+
+    const knowledgeSnapshot = run({
+      id: 'knowledge-only-run',
+      referenceIsolated: true,
+      skipKnowledge: false,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: true,
+      stage: 'knowledge',
+      status: 'running',
+    })
+    let knowledgeState = knowledgeSnapshot
+    ipcMocks.invoke.mockImplementation(async (_session, channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-get') return knowledgeState
+      if (channel === 'db:import-run-start-resume') return { success: true, start: { run: knowledgeState, execution } }
+      if (channel === 'db:import-run-renew-execution') return { success: true, execution }
+      if (channel === 'db:import-run-list-chapters') {
+        return (args[1] as number) === 0
+          ? [{ number: 1, title: '第一章', content: '正文', contentFingerprint: 'a'.repeat(64), contentSize: 6 }]
+          : []
+      }
+      if (channel === 'kb:import-reference-text') return { success: true, docId: 'doc-1', idempotent: false }
+      if (channel === 'db:import-run-complete-batch') {
+        knowledgeState = { ...knowledgeState, completedBatches: { knowledge: ['1-1'] } }
+        return { success: true, cancelApplied: false, run: knowledgeState }
+      }
+      if (channel === 'db:import-run-advance-stage') {
+        knowledgeState = { ...knowledgeState, stage: 'refresh' }
+        return { success: true, run: knowledgeState }
+      }
+      if (channel === 'db:import-run-complete') {
+        knowledgeState = { ...knowledgeState, stage: 'completed', status: 'completed' }
+        return { success: true, run: knowledgeState }
+      }
+      if (channel === 'db:character-roster-read') return { status: 'ready', characters: [] }
+      if (channel === 'db:character-list') return []
+      if (channel === 'db:draft-list-all') return []
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+    const knowledgeWorkflow = createImportWorkflow({
+      projectPath: session.projectPath,
+      projectSession: session,
+      run: knowledgeSnapshot,
+      executionOwner,
+    })
+    const knowledgeRunId = await useWorkflowStore.getState().startWorkflow(knowledgeWorkflow, false)
+    const knowledgeEnded = useWorkflowStore.getState().history.find(item => item.id === knowledgeRunId)
+    expect(skillFreezeMocks.freeze).not.toHaveBeenCalled()
+    expect(knowledgeEnded?.status).toBe('completed')
+
+    const blueprintSnapshot = run({
+      id: 'blueprint-run',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: false,
+      stage: 'prepared',
+      status: 'ready',
+    })
+    const blueprintWorkflow = createImportWorkflow({
+      projectPath: session.projectPath,
+      projectSession: session,
+      run: blueprintSnapshot,
+      executionOwner,
+    })
+    const blueprintRunId = await useWorkflowStore.getState().startWorkflow(blueprintWorkflow, false)
+    const blueprintEnded = useWorkflowStore.getState().history.find(item => item.id === blueprintRunId)
+    expect(skillFreezeMocks.freeze).toHaveBeenCalledWith(session, 'zh-CN', ['planning'])
+    expect(blueprintEnded?.id).toBe(blueprintRunId)
+    expect(blueprintEnded?.status).toBe('failed')
+    expect(shownFailure(blueprintEnded!)).toBe('写作 Skill 快照加载失败，工作流未启动')
+    expect(blueprintEnded?.steps.every(step => step.status === 'pending')).toBe(true)
   })
 })

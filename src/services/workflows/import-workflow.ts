@@ -35,6 +35,7 @@ import { note, type AuthorNote, type Failure } from '../../shared/failure'
 import { authorError, catalogNote, resultFailure, titledFallback } from '../../i18n/app-errors'
 import { errorLocaleForRun } from '../../i18n/core'
 import { FINALIZATION_SHARED_WRITE_RESOURCE_KINDS } from '../../shared/workflow-resource-claims'
+import type { WritingSkillStage } from '../../shared/writing-skills'
 
 export interface ImportWorkflowParams {
   projectPath: string
@@ -460,6 +461,21 @@ function importStep(
   }
 }
 
+const PLANNING_SKILL_IMPORT_STAGES: ReadonlySet<ImportRunStage> = new Set(['global', 'blueprints'])
+
+function importWorkflowSkillStages(
+  run: ImportRunSnapshot,
+  allStages: readonly ImportRunStage[],
+  executableStages: readonly Exclude<ImportRunStage, 'parsing' | 'prepared' | 'completed'>[],
+): readonly WritingSkillStage[] {
+  if (run.status === 'completed') return []
+  const currentIndex = allStages.indexOf(run.stage)
+  const remainingStages = currentIndex < 0
+    ? executableStages
+    : executableStages.filter(stage => allStages.indexOf(stage) >= currentIndex)
+  return remainingStages.some(stage => PLANNING_SKILL_IMPORT_STAGES.has(stage)) ? ['planning'] : []
+}
+
 export function createImportWorkflow(params: ImportWorkflowParams): WorkflowDefinition {
   const project = useProjectStore.getState().currentProject
   if (!project || !sameProjectSessionContext(params.projectSession, projectSessionContextFromProject(project))) {
@@ -491,10 +507,12 @@ export function createImportWorkflow(params: ImportWorkflowParams): WorkflowDefi
       if (!result.success) throw authorError(context.interfaceLocale, resultFailure(result) ?? { note: note('无法保存导入取消请求', 'Could not persist the import cancellation request.', 'インポートのキャンセル要求を保存できませんでした。') })
     },
   }
-  const executableStages = importStagesFor(params.run).filter(
+  const allStages = importStagesFor(params.run)
+  const executableStages = allStages.filter(
     (stage): stage is Exclude<ImportRunStage, 'parsing' | 'prepared' | 'completed'> =>
       stage !== 'parsing' && stage !== 'prepared' && stage !== 'completed',
   )
+  const skillStages = importWorkflowSkillStages(params.run, allStages, executableStages)
   const inferenceStageSet = new Set<ImportRunStage>(['style', 'blueprints', 'global'])
   const plannedSteps = executableStages.map(stage => importStep(params.run, params.executionOwner, stage))
   if (params.run.purpose === 'author-manuscript') {
@@ -522,7 +540,7 @@ export function createImportWorkflow(params: ImportWorkflowParams): WorkflowDefi
         ...(inference ? contextReadResourceKeys : []),
       ],
       readResourceKeys: inference ? [] : contextReadResourceKeys,
-      ...(inference ? { skillStages: ['planning'] as const } : { withoutWritingSkills: true as const }),
+      skillStages,
       ...durableCancelHooks,
       steps: plannedSteps,
       onComplete: {
@@ -600,7 +618,7 @@ export function createImportWorkflow(params: ImportWorkflowParams): WorkflowDefi
     uiLocale: params.run.locale,
     resourceKeys: referenceResourceKeys,
     ...(referenceIsolated ? { readResourceKeys: contextReadResourceKeys } : {}),
-    skillStages: ['planning'],
+    skillStages,
     ...durableCancelHooks,
     steps: plannedSteps,
     onComplete: {

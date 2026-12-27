@@ -20,7 +20,7 @@ export type WritingSkillTier = WeeklyFields['writing_skill_tier']
 export type WeeklyFurthestStage = WeeklyFields['weekly_furthest_stage']
 export type InlineActionBucket = Exclude<WeeklyFields['dominant_inline_action'], 'none'>
 export type GenerationFailureBucket = Exclude<WeeklyFields['dominant_generation_failure'], 'none'>
-export type ImportOutcomeKind = Exclude<WeeklyFields['import_outcome'], 'none'>
+export type ImportOutcomeKind = Exclude<WeeklyFields['import_outcome'], 'none' | 'mixed'>
 export type RevisionOutcomeEvent = 'applied' | 'discarded'
 export type InlineOutcomeEvent = 'accepted' | 'dismissed'
 type FirstProjectStep = Extract<NewcomerStep, `first_project_${string}`>
@@ -262,6 +262,7 @@ function outcomeTendency<Positive extends string, Negative extends string>(
 }
 
 function importOutcomeOf(completed: boolean, failedOrAbandoned: boolean): WeeklyFields['import_outcome'] {
+  if (completed && failedOrAbandoned) return 'mixed'
   if (completed) return 'completed'
   return failedOrAbandoned ? 'failed_or_abandoned' : 'none'
 }

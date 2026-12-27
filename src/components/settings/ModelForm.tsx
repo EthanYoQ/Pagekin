@@ -47,6 +47,7 @@ const NEXT_STEP_BY_NOTE: Partial<Record<string, NextStep>> = {
   'error.connectionTestEmptyReply': 'modelName',
   'error.connectionTestAddressNotFound': 'baseUrl',
   'error.connectionTestMethodNotAllowed': 'baseUrl',
+  'error.connectionTestNotImplemented': 'baseUrl',
   'error.connectionTestOllamaNativeUrl': 'baseUrl',
   'error.connectionTestWebPage': 'baseUrl',
   'error.proxyLoginRequired': 'retry',

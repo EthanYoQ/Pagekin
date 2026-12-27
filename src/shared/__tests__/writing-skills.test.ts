@@ -85,6 +85,55 @@ Write.`)
     expect(result.metadata).toMatchObject({ description: 'Keep the voice steady. Use for drafting.', version: '2.0.0' })
   })
 
+  it('does not let a block scalar swallow subsequent sibling keys when frontmatter keys are uniformly indented', () => {
+    const markdown = [
+      '---',
+      '  name: indented-skill',
+      '  description: |',
+      '    line1',
+      '',
+      '    line2',
+      '',
+      '  language: en-US',
+      '  allowed-tools: Bash',
+      '---',
+      'Write a concrete scene.',
+    ].join('\n')
+
+    const inspected = inspectWritingSkillMarkdown(markdown)
+    expect(inspected.metadata).toMatchObject({
+      name: 'indented-skill',
+      description: 'line1\n\nline2',
+      language: 'en-US',
+    })
+    expect(inspected.compatible).toBe(false)
+    expect(inspected.reasons).toContain('tool-dependency')
+
+    const safeIndented = [
+      '---',
+      '  name: indented-folded',
+      '  description: >-',
+      '    line1',
+      '    line2',
+      '',
+      '  language: en-US',
+      '  stage: drafting',
+      '---',
+      'Keep prose concrete.',
+    ].join('\n')
+
+    expect(inspectLocalWritingSkill(safeIndented)).toMatchObject({
+      compatible: true,
+      reasons: [],
+      metadata: {
+        name: 'indented-folded',
+        description: 'line1 line2',
+        language: 'en-US',
+        stage: 'drafting',
+      },
+    })
+  })
+
   it('merges cited reference files, including ones they cite, into the prompt', () => {
     const files: Record<string, string> = {
       'references/voice.md': 'Close third person. See [tone](tone.md).',
@@ -286,8 +335,43 @@ Follow the [voice rules][voice] and the [tone][].
 })
 
 describe('SKILL.md read on its own, as GitHub imports and skills without a manifest are', () => {
-  it.each(LEGACY_INSTALLED_SKILL_CASES)('inspects exactly as master did: $label', ({ skill }) => {
-    expect(masterVisibleFields(inspectWritingSkillMarkdown(skill))).toEqual(masterInspectWritingSkillMarkdown(skill))
+  const legacyAttachmentCases = LEGACY_INSTALLED_SKILL_CASES.filter(testCase => testCase.name !== 'yaml-block')
+
+  it.each(legacyAttachmentCases)('inspects attachment policy exactly as master did: $label', ({ skill, name }) => {
+    expect(masterVisibleFields(inspectWritingSkillMarkdown(skill, name))).toEqual(masterInspectWritingSkillMarkdown(skill))
+  })
+
+  it('parses multiline YAML block scalars without letting indented lines overwrite top-level keys', () => {
+    const yamlCase = LEGACY_INSTALLED_SKILL_CASES.find(testCase => testCase.name === 'yaml-block')!
+    const inspected = inspectInstalledWritingSkill(yamlCase.skill, { status: 'none' }, yamlCase.name)
+    expect(inspected).toMatchObject({
+      compatible: true,
+      metadata: {
+        name: 'yaml-block',
+        language: 'en-US',
+        description: 'Keeps the voice steady. language: zh-CN',
+        stage: 'drafting',
+      },
+      content: '保持视角。',
+    })
+  })
+
+  it('preserves directory fallbackName and multiline YAML description for manifestless packages while blocking untrusted attachments', () => {
+    const raw = '---\ndescription: |\n  第一行\n  第二行\n---\n保持古风叙事节奏。'
+    const manifestless = inspectInstalledWritingSkill(raw, { status: 'none' }, '江湖')
+    const manifested = inspectInstalledWritingSkill(raw, { status: 'intact', files: [] }, '江湖')
+
+    expect(manifestless.metadata.name).toBe('江湖')
+    expect(manifestless.metadata.description).toBe('第一行\n第二行')
+    expect(manifestless.compatible).toBe(true)
+    expect(manifestless.metadata).toEqual(manifested.metadata)
+
+    const withUntrustedAttachment = '---\ndescription: |\n  第一行\n  第二行\n---\n遵循 references/voice.md 的规则。'
+    const blocked = inspectInstalledWritingSkill(withUntrustedAttachment, { status: 'none' }, '江湖')
+    expect(blocked.metadata.name).toBe('江湖')
+    expect(blocked.metadata.description).toBe('第一行\n第二行')
+    expect(blocked.compatible).toBe(false)
+    expect(blocked.reasons).toContain('relative-reference')
   })
 })
 

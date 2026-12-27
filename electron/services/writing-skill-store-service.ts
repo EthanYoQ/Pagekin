@@ -919,7 +919,7 @@ export function createWritingSkillStoreService() {
       let inspected: WritingSkillInspection
       let inspectedBundledPaths: readonly string[] = []
       if (preserveLegacyWithoutManifest) {
-        inspected = inspectWritingSkillMarkdown(request.markdown)
+        inspected = inspectWritingSkillMarkdown(request.markdown, request.directoryName)
       } else {
         const packageInspection = inspectLocalWritingSkill(request.markdown, {
           fallbackName: request.directoryName,
