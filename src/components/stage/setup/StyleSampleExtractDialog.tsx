@@ -5,10 +5,16 @@ import type { LocalizedText } from '../../../i18n/core'
 import { ipc } from '../../../services/ipc-client'
 import { isGenerationModel, preferredGenerationModelId } from '../../../services/chapter-write-launch'
 import { AnalyzeWritingStyleCommand } from '../../../services/workflows/commands/analyze-style.command'
+import { composeWritingStyleApplication, type WritingStyleApplyMode } from '../../../services/workflows/import-suggestions'
 import { note } from '../../../shared/failure'
 import { pluralEn } from '../../../shared/plural-en'
 import { routeStageModel } from '../../../shared/model-stage-routing'
-import { resolveWritingLanguage } from '../../../shared/writing-language'
+import {
+  estimateStyleAnalysisTokens,
+  estimateTextTokens,
+  type StyleSampleSelectionStats,
+} from '../../../shared/style-sample-selection'
+import { resolveWritingLanguage, type WritingLanguage } from '../../../shared/writing-language'
 import { currentInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
 import { useLLMStore } from '../../../stores/llm-store'
 import { useProjectStore } from '../../../stores/project-store'
@@ -17,8 +23,8 @@ import { randomUUID } from '../../../utils/id'
 import { captureProjectSession, isProjectSessionCurrent, isProjectSessionPath } from '../../project-session-gate'
 import { Button } from '../../ui/Button'
 import { InkDialog } from '../InkDialog'
-import { FieldDiff } from '../shared/FieldDiff'
 import { StageModelSelect } from '../shared/StageModelSelect'
+import { StyleDraftReview } from '../shared/StyleDraftReview'
 
 export interface StyleSampleExtractDialogProps {
   open: boolean
@@ -32,9 +38,59 @@ interface SelectedFileInfo {
   displayName: string
   chapterCount?: number
   sampledChapterCount?: number
+  chapterTitles?: string[]
+  styleSample?: StyleSampleSelectionStats
 }
 
-function formatSourceFileBadge(sourceFile: SelectedFileInfo, text: LocalizedText): string {
+const kTokens = (tokens: number) => `${(tokens / 1_000).toFixed(1).replace(/\.0$/, '')}K`
+
+function formatSourceFileBadge(
+  sourceFile: SelectedFileInfo,
+  writingLanguage: WritingLanguage,
+  text: LocalizedText,
+): string {
+  const stats = sourceFile.styleSample
+  if (stats) {
+    const estimatedTokens = estimateStyleAnalysisTokens({ styleSample: stats, writingLanguage })
+    if (stats.usedShortFallback) {
+      return text(
+        `${sourceFile.displayName}（无达标长章，已退回采用 ${stats.selectedCount} 个短样章 · 预估 ~${kTokens(estimatedTokens)}，1 次调用）`,
+        `${sourceFile.displayName} (no full-length chapters; fell back to ${stats.selectedCount} short ${pluralEn(stats.selectedCount, 'sample')} · ~${kTokens(estimatedTokens)}, 1 call)`,
+        `${sourceFile.displayName}（十分な長さの章がないため、短い${stats.selectedCount}章で代用 · 約${kTokens(estimatedTokens)}、1回）`,
+      )
+    }
+    const details = [
+      text(
+        `已选取 ${stats.selectedCount} 个有效样章（共 ${stats.qualifiedChapters} 章达标）`,
+        `${stats.selectedCount} of ${stats.qualifiedChapters} qualified ${pluralEn(stats.qualifiedChapters, 'chapter')} selected`,
+        `有効な${stats.qualifiedChapters}章から${stats.selectedCount}章を選択`,
+      ),
+    ]
+    if (stats.skippedShortChapters > 0) {
+      details.push(text(
+        `另有 ${stats.skippedShortChapters} 章因正文过短未采用`,
+        `${stats.skippedShortChapters} short ${pluralEn(stats.skippedShortChapters, 'chapter')} skipped`,
+        `短すぎる${stats.skippedShortChapters}章を除外`,
+      ))
+    }
+    if (stats.skippedFrontOrBackMatter > 0) {
+      details.push(text(
+        `另有 ${stats.skippedFrontOrBackMatter} 章序章或感言类内容已跳过`,
+        `${stats.skippedFrontOrBackMatter} front/back matter ${pluralEn(stats.skippedFrontOrBackMatter, 'chapter')} skipped`,
+        `序章・あとがき等${stats.skippedFrontOrBackMatter}章を除外`,
+      ))
+    }
+    details.push(text(
+      `预估 ~${kTokens(estimatedTokens)}（1 次调用）`,
+      `~${kTokens(estimatedTokens)} (1 call)`,
+      `約${kTokens(estimatedTokens)}（1回）`,
+    ))
+    return text(
+      `${sourceFile.displayName}（${details.join('；')}）`,
+      `${sourceFile.displayName} (${details.join('; ')})`,
+      `${sourceFile.displayName}（${details.join('・')}）`,
+    )
+  }
   if (sourceFile.sampledChapterCount && sourceFile.chapterCount) {
     return text(
       `${sourceFile.displayName}（从 ${sourceFile.chapterCount} 章中分位采样 ${sourceFile.sampledChapterCount} 章）`,
@@ -53,6 +109,7 @@ export default function StyleSampleExtractDialog({
   onApply,
 }: StyleSampleExtractDialogProps) {
   const text = useLocaleStore(s => s.text)
+  const writingLanguage = resolveWritingLanguage(useProjectStore(s => s.currentProject?.novelConfig.writingLanguage))
   const models = useLLMStore(s => s.models)
   const defaultModelId = useLLMStore(s => s.defaultModelId)
   const reviewModelId = useLLMStore(s => routeStageModel('review', s).modelId)
@@ -67,6 +124,7 @@ export default function StyleSampleExtractDialog({
   const [picking, setPicking] = useState(false)
   const [extracting, setExtracting] = useState(false)
   const [extractedStyle, setExtractedStyle] = useState<string | null>(null)
+  const [applyMode, setApplyMode] = useState<WritingStyleApplyMode>('replace')
   const [error, setError] = useState('')
   const requestSeq = useRef(0)
   const pickingRef = useRef(false)
@@ -122,8 +180,11 @@ export default function StyleSampleExtractDialog({
         displayName: result.displayName ?? '',
         chapterCount: result.chapterCount,
         sampledChapterCount: result.sampledChapterCount,
+        chapterTitles: result.chapterTitles,
+        styleSample: result.styleSample,
       })
       setExtractedStyle(null)
+      setApplyMode('replace')
     } catch (caught) {
       if (requestSeq.current === seq && isProjectSessionCurrent(session)) {
         setError(failureText(currentInterfaceLocale(), caughtFailure(caught)))
@@ -180,6 +241,7 @@ export default function StyleSampleExtractDialog({
         return
       }
       setExtractedStyle(result.trim())
+      setApplyMode('replace')
     } catch (caught) {
       if (requestSeq.current !== seq || !isProjectSessionCurrent(session)) return
       setError(failureText(currentInterfaceLocale(), caughtFailure(caught)))
@@ -190,9 +252,15 @@ export default function StyleSampleExtractDialog({
   }
 
   const handleApply = () => {
-    if (!extractedStyle) return
-    onApply(extractedStyle)
+    if (!extractedStyle || !extractedStyle.trim()) return
+    const nextValue = composeWritingStyleApplication(
+      currentValue,
+      extractedStyle,
+      currentValue.trim() ? applyMode : 'replace',
+    )
+    onApply(nextValue)
     setExtractedStyle(null)
+    setApplyMode('replace')
     setSampleText('')
     setSampledTexts(null)
     setSourceFile(null)
@@ -221,7 +289,7 @@ export default function StyleSampleExtractDialog({
       <Button variant="secondary" disabled={!canExtract} aria-busy={extracting || undefined} onClick={() => void handleExtract()}>
         {reextractButtonLabel}
       </Button>
-      <Button variant="primary" disabled={extracting || picking} onClick={handleApply}>
+      <Button variant="primary" disabled={extracting || picking || !extractedStyle.trim()} onClick={handleApply}>
         {text('应用到文风', 'Apply to writing style', '文体に適用')}
       </Button>
     </>
@@ -259,7 +327,22 @@ export default function StyleSampleExtractDialog({
           </Button>
           {sourceFile && (
             <span className="stage-style-extract-file" data-testid="style-sample-file-badge">
-              {formatSourceFileBadge(sourceFile, text)}
+              {formatSourceFileBadge(sourceFile, writingLanguage, text)}
+            </span>
+          )}
+          {!sourceFile && sampleText.trim().length > 0 && (
+            <span className="stage-style-extract-file" data-testid="style-sample-estimate">
+              {(() => {
+                const tokens = estimateStyleAnalysisTokens({
+                  styleSample: { sampledTokens: estimateTextTokens(sampleText.trim().slice(0, 4000)) },
+                  writingLanguage,
+                })
+                return text(
+                  `预估 ~${kTokens(tokens)}（1 次调用）`,
+                  `Estimated ~${kTokens(tokens)} (1 call)`,
+                  `目安 約${kTokens(tokens)}（1回）`,
+                )
+              })()}
             </span>
           )}
         </div>
@@ -295,12 +378,21 @@ export default function StyleSampleExtractDialog({
         )}
 
         {extractedStyle !== null && (
-          <div className="stage-style-extract-preview" data-testid="style-extract-diff-preview">
-            <p className="stage-style-extract-preview-label">
-              {text('提取结果对比（红删绿增，点「应用到文风」后生效）', 'Extracted style diff (red removed, green added; applied only when you confirm)', '抽出結果の差分（赤が削除、緑が追加。適用を押すまで反映されません）')}
-            </p>
-            <FieldDiff before={currentValue} after={extractedStyle} />
-          </div>
+          <StyleDraftReview
+            currentValue={currentValue}
+            draft={extractedStyle}
+            onDraftChange={setExtractedStyle}
+            applyMode={applyMode}
+            onApplyModeChange={setApplyMode}
+            leakSource={{
+              sourceTitle: sourceFile?.displayName,
+              chapterTitles: sourceFile?.chapterTitles,
+              sampleTexts: sampledTexts && sampledTexts.length > 0
+                ? sampledTexts
+                : (sampleText.trim() ? [sampleText] : []),
+            }}
+            disabled={extracting || picking}
+          />
         )}
 
         {error && <p className="stage-setup-error" role="alert">{error}</p>}

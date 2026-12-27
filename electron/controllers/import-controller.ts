@@ -49,7 +49,7 @@ import {
   extractEpubChapters,
 } from '../services/epub-extraction-service'
 import { extractDocxText } from '../services/docx-extraction-service'
-import { selectStyleSampleChapters } from '../../src/shared/style-sample-selection'
+import { selectStyleSampleChaptersReport } from '../../src/shared/style-sample-selection'
 
 const RE_CN_CHAPTER = /^第[一二三四五六七八九十百千零\d]+章[\s：:·—-]*(.*)/
 
@@ -730,7 +730,8 @@ export function registerImportController(
             failure: { code: 'IMPORT_SOURCE_SELECTION_FAILED', note: wireNote('error.importSelectionTitleOnly') },
           }
         }
-        const sampled = selectStyleSampleChapters(chapters, 5)
+        const report = selectStyleSampleChaptersReport(chapters, 5)
+        const sampled = report.selected
         const sampleTexts = sampled.map(chapter => `${chapter.title}\n${chapter.content.trim().slice(0, 2000)}`)
         const sampleText = sampleTexts.join('\n\n---\n\n').slice(0, MAX_STYLE_SAMPLE_CHARS)
         return {
@@ -740,6 +741,8 @@ export function registerImportController(
           sampleTexts,
           chapterCount: chapters.length,
           sampledChapterCount: sampled.length,
+          chapterTitles: sampled.map(chapter => chapter.title),
+          styleSample: report.stats,
         }
       }
       return {

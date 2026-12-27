@@ -1,4 +1,5 @@
 import type { Failure, WireFailure } from './failure'
+import type { StyleSampleSelectionStats } from './style-sample-selection'
 export type ImportRunLocale = 'zh-CN' | 'en-US'
 export type ImportPurpose = 'reference' | 'author-manuscript'
 export type ImportCoreWriteMode = 'replace' | 'fill-empty'
@@ -378,6 +379,7 @@ export interface ImportInspectionSummary {
   totalBytes: number
   preview: ImportChapterPreview[]
   previewRemaining: number
+  styleSample?: StyleSampleSelectionStats
 }
 
 export interface ImportRunPreparationInspection extends ImportInspectionSummary {
@@ -458,4 +460,46 @@ export type ImportRunPrepareFromInspectionResult = {
 } | {
   success: false
   failure?: Failure
+}
+
+export type ReferenceArchiveModule = 'style' | 'global' | 'blueprints' | 'knowledge'
+
+export interface ReferenceArchiveSummary {
+  runId: string
+  sourceTitle: string
+  sourceDisplay: ImportSourceDisplayMetadata[]
+  styleOnly: boolean
+  referenceIsolated: boolean
+  status: ImportRunStatus
+  resumable: boolean
+  modules: ReferenceArchiveModule[]
+  totalChapters: number
+  completedChapters: number
+  manifestWordCount: number
+  hasStyle: boolean
+  hasGlobal: boolean
+  hasBlueprints: boolean
+  hasKnowledge: boolean
+  blueprintCount: number
+  characterCount: number
+  createdAt: string
+  updatedAt: string
+  completedAt?: string
+}
+
+export interface ReferenceArchiveLeakCheckSource {
+  sourceTitle: string
+  sourceFileNames: string[]
+  chapterTitles: string[]
+  sampleTexts: string[]
+  characterNames: string[]
+}
+
+export interface ReferenceArchiveDetail {
+  summary: ReferenceArchiveSummary
+  writingStyle: string
+  core: Partial<import('./import-global-facts').ImportGlobalFactsCore>
+  characters: import('./character-roster').CharacterRosterEntry[]
+  blueprints: ReferenceIsolatedBlueprintItem[]
+  leakCheckSource: ReferenceArchiveLeakCheckSource
 }

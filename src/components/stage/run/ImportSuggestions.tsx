@@ -8,13 +8,17 @@ import { useProjectStore } from '../../../stores/project-store'
 import type { WorkflowRun } from '../../../stores/workflow-store'
 import {
   adoptImportSuggestions,
+  composeWritingStyleApplication,
   loadImportRunOutcome,
   type ImportRunSuggestionsOutcome,
   type ReferenceIsolatedArchive,
+  type WritingStyleApplyMode,
 } from '../../../services/workflows/import-suggestions'
 import { projectSessionContextFromProject, sameProjectPathKey } from '../../../shared/project-session-context'
 import type { ProjectSessionContext } from '../../../shared/ipc-channels'
+import type { StyleLeakCheckSource } from '../../../shared/style-leak-check'
 import { POV_OPTIONS, STRUCTURE_OPTIONS } from '../setup/setup-fields'
+import { StyleDraftReview } from '../shared/StyleDraftReview'
 import { Button } from '../../ui/Button'
 
 type Pair = readonly [string, string, string]
@@ -176,6 +180,8 @@ function ReferenceIsolatedSection({ archive, busy, error, show, onCopy }: {
   const hasContent = archive.fields.length > 0 || archive.characters.length > 0 || archive.blueprints.length > 0
   if (!hasContent && !error) return null
   const emptyText = text('（未填）', '(empty)', '（未入力）')
+  const styleItem = archive.fields.find(item => item.field === 'writingStyle')
+  const otherFields = archive.fields.filter(item => item.field !== 'writingStyle')
   return (
     <section
       className="run-suggestions"
@@ -186,11 +192,19 @@ function ReferenceIsolatedSection({ archive, busy, error, show, onCopy }: {
         {text('参考书拆解档案（已隔离，未写入本书设定）', 'Reference book archive (isolated, not written to this book)', '参考書の分析アーカイブ（隔離済み・作品設定には未反映）')}
       </p>
       <p className="run-note">
-        {text('下面内容仅保存在本次拆解档案中。需要借鉴哪一项，点「复制到本书设定」才会写入。', 'Everything below stays isolated in this archive. Nothing is written to your book until you click Copy to this book.', '以下の内容は今回の分析アーカイブにのみ保存されています。「この作品の設定にコピー」を押した項目だけを書き込みます。')}
+        {text('下面内容仅保存在本次拆解档案中，也会长驻在「知识库 → 拆书参考」里。确认应用或复制后才会写入本书。', 'Everything below stays isolated in this archive and remains available under Knowledge base > Analyzed novels. Nothing is written until you confirm.', '以下の内容は今回の分析アーカイブに保存され、「ナレッジベース → 分析した小説」からいつでも再閲覧できます。確定した項目だけを書き込みます。')}
       </p>
-      {archive.fields.length > 0 && (
+      {(styleItem || otherFields.length > 0) && (
         <ul className="run-suggestion-list">
-          {archive.fields.map(item => {
+          {styleItem && (
+            <WritingStyleIsolatedCard
+              item={styleItem}
+              leakSource={archive.leakCheckSource ?? {}}
+              busy={busy}
+              onApply={onCopy}
+            />
+          )}
+          {otherFields.map(item => {
             const label = text(...FIELD_NAMES[item.field])
             const currentDisplay = String(item.current).trim() ? show(item.current) : emptyText
             const inferredDisplay = show(item.inferred)
@@ -249,6 +263,70 @@ function ReferenceIsolatedSection({ archive, busy, error, show, onCopy }: {
       )}
       {error && <p className="run-note" data-tone="danger" role="alert">{error}</p>}
     </section>
+  )
+}
+
+function WritingStyleIsolatedCard({ item, leakSource, busy, onApply }: {
+  item: ImportFillSuggestion
+  leakSource: StyleLeakCheckSource
+  busy: boolean
+  onApply: (next: ImportFillSuggestion) => void
+}) {
+  const text = useLocaleStore(s => s.text)
+  const currentStyle = String(item.current)
+  const initialDraft = String(item.inferred)
+  const [draft, setDraft] = useState(initialDraft)
+  const [applyMode, setApplyMode] = useState<WritingStyleApplyMode>('replace')
+  const prevInitialRef = useRef(initialDraft)
+  useEffect(() => {
+    if (prevInitialRef.current !== initialDraft) {
+      prevInitialRef.current = initialDraft
+      setDraft(initialDraft)
+    }
+  }, [initialDraft])
+
+  const composed = composeWritingStyleApplication(
+    currentStyle,
+    draft,
+    currentStyle.trim() ? applyMode : 'replace',
+  )
+  const matched = composed === currentStyle.trim()
+  const label = text(...FIELD_NAMES.writingStyle)
+  const emptyText = text('（未填）', '(empty)', '（未入力）')
+
+  return (
+    <li className="run-suggestion" data-testid="run-isolated-style-card">
+      <div className="run-suggestion-head">
+        <span className="run-suggestion-name">{label}</span>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={busy || !draft.trim() || matched}
+          aria-label={text(`把「${label}」复制到本书设定`, `Copy ${label} to this book`, `「${label}」をこの作品の設定にコピー`)}
+          onClick={() => onApply({ field: 'writingStyle', current: currentStyle, inferred: composed })}
+        >
+          {matched
+            ? text('已应用到本书', 'Applied to book', '適用済み')
+            : text('应用到本书文风', 'Apply to writing style', 'この作品の文体に適用')}
+        </Button>
+      </div>
+      <dl className="run-suggestion-values" data-expanded>
+        <dt>{text('现在', 'Now', '現在')}</dt>
+        <dd>{currentStyle.trim() || emptyText}</dd>
+      </dl>
+      <div style={{ marginTop: 8 }}>
+        <StyleDraftReview
+          currentValue={currentStyle}
+          draft={draft}
+          onDraftChange={setDraft}
+          applyMode={applyMode}
+          onApplyModeChange={setApplyMode}
+          leakSource={leakSource}
+          disabled={busy}
+          compact
+        />
+      </div>
+    </li>
   )
 }
 

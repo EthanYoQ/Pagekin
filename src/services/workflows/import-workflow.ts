@@ -36,6 +36,10 @@ import { authorError, catalogNote, resultFailure, titledFallback } from '../../i
 import { errorLocaleForRun } from '../../i18n/core'
 import { FINALIZATION_SHARED_WRITE_RESOURCE_KINDS } from '../../shared/workflow-resource-claims'
 import type { WritingSkillStage } from '../../shared/writing-skills'
+import {
+  estimateStyleAnalysisTokens,
+  type StyleSampleSelectionStats,
+} from '../../shared/style-sample-selection'
 
 export interface ImportWorkflowParams {
   projectPath: string
@@ -285,9 +289,10 @@ function productionDependencies(
       context.data.importGenerationSlot = { runId: run.id, stage: 'style', batchId: 'done' }
       context.data.importRunPurpose = run.purpose
       await rememberRepeatedTitles(run.id)
+      const styleIsolated = run.purpose === 'reference' && (run.referenceIsolated === true || run.styleOnly === true)
       const { AnalyzeWritingStyleCommand } = await import('./commands/analyze-style.command')
       const style = await new AnalyzeWritingStyleCommand(
-        { chapters: chapters.map(importedChapter), fillEmpty: true, isolated: run.referenceIsolated === true },
+        { chapters: chapters.map(importedChapter), fillEmpty: !styleIsolated, isolated: styleIsolated },
         undefined,
         async (writingStyle, generationRunHandle) => {
           const saved = await commit({ writingStyle, ...(generationRunHandle ? { generationRunHandle } : {}) }) as { writingStyle: string }
@@ -576,9 +581,7 @@ export function createImportWorkflow(params: ImportWorkflowParams): WorkflowDefi
     )
   }
   let referenceResourceKeys: string[]
-  if (styleOnly) {
-    referenceResourceKeys = [workflowResourceKey('novel-config')]
-  } else if (referenceIsolated) {
+  if (styleOnly || referenceIsolated) {
     referenceResourceKeys = []
   } else {
     referenceResourceKeys = [
@@ -592,14 +595,14 @@ export function createImportWorkflow(params: ImportWorkflowParams): WorkflowDefi
   if (styleOnly) {
     referenceCompleteMessage = textForLocale(
       params.run.locale,
-      '文风提取完成，可直接用于后续写作。',
-      'Writing style extraction is complete and ready for drafting.',
+      '文风提取完成，请先预览并核对疑似专名，确认后再应用到本书文风。',
+      'Writing style extracted. Preview and check suspected proper nouns before applying.',
     )
   } else if (referenceIsolated) {
     referenceCompleteMessage = textForLocale(
       params.run.locale,
-      '参考书拆解完成，结果已隔离保存，可在本卡片中按需复制。',
-      'Reference analysis finished. Results stay isolated on this card until you copy them.',
+      '参考书拆解完成，结果已隔离保存在参考书档案中，可按需应用或复制。',
+      'Reference analysis finished. Results stay isolated in the reference archive until you apply or copy them.',
     )
   } else {
     referenceCompleteMessage = textForLocale(
@@ -617,7 +620,7 @@ export function createImportWorkflow(params: ImportWorkflowParams): WorkflowDefi
     projectSession: session,
     uiLocale: params.run.locale,
     resourceKeys: referenceResourceKeys,
-    ...(referenceIsolated ? { readResourceKeys: contextReadResourceKeys } : {}),
+    ...(styleOnly || referenceIsolated ? { readResourceKeys: contextReadResourceKeys } : {}),
     skillStages,
     ...durableCancelHooks,
     steps: plannedSteps,
@@ -631,7 +634,10 @@ export function createImportWorkflow(params: ImportWorkflowParams): WorkflowDefi
 export type ImportCostEstimateOptions = Pick<
   ImportRunModuleOptions,
   'styleOnly' | 'skipKnowledge' | 'skipStyle' | 'skipGlobal' | 'skipBlueprints'
->
+> & {
+  styleSample?: StyleSampleSelectionStats
+  writingLanguage?: WritingLanguage
+}
 
 export interface ModularImportCostEstimate {
   styleTokens: number
@@ -650,12 +656,12 @@ export function estimateImportCost(_totalWords: number, chapterCount: number): {
   estimatedMinutes: number
 }
 export function estimateImportCost(
-  _totalWords: number,
+  totalWords: number,
   chapterCount: number,
   options: ImportCostEstimateOptions,
 ): ModularImportCostEstimate
 export function estimateImportCost(
-  _totalWords: number,
+  totalWords: number,
   chapterCount: number,
   options?: ImportCostEstimateOptions,
 ): {
@@ -677,12 +683,18 @@ export function estimateImportCost(
       estimatedMinutes: Math.ceil((1 + Math.ceil(chapterCount / 5)) * 12 / 60),
     }
   }
+  const dynamicStyleTokens = estimateStyleAnalysisTokens({
+    styleSample: options.styleSample,
+    totalWords,
+    chapterCount,
+    writingLanguage: options.writingLanguage,
+  })
   if (options.styleOnly) {
     return {
-      styleTokens: 4_000,
+      styleTokens: dynamicStyleTokens,
       globalTokens: 0,
       blueprintTokens: 0,
-      estimatedTokens: 4_000,
+      estimatedTokens: dynamicStyleTokens,
       estimatedCalls: 1,
       blueprintCalls: 0,
       estimatedMinutes: 1,
@@ -691,7 +703,7 @@ export function estimateImportCost(
   const includeStyle = !options.skipStyle
   const includeGlobal = !options.skipGlobal
   const includeBlueprints = !options.skipBlueprints
-  const styleTokens = includeStyle ? 4_000 : 0
+  const styleTokens = includeStyle ? dynamicStyleTokens : 0
   const globalTokens = includeGlobal ? 15_000 : 0
   const blueprintCalls = includeBlueprints ? Math.ceil(chapterCount / IMPORT_RUN_BLUEPRINT_BATCH_SIZE) : 0
   const blueprintTokens = includeBlueprints ? 4_000 * chapterCount : 0

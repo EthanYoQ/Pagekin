@@ -261,10 +261,11 @@ describe('decoupled import intents & reference isolation (zero migration)', () =
     expect(receipts.map(item => item.stage).sort()).toEqual(['blueprints', 'global', 'style'])
   })
 
-  it('runs styleOnly with style -> refresh -> completed and touches writingStyle only', () => {
+  it('runs styleOnly with style -> refresh -> completed, never auto-writes empty writingStyle, and preserves isolated receipt for archive review', () => {
     ProjectCoreRepository.update({ genre: '悬疑', worldSetting: '', writingStyle: '' })
-    const prepared = ImportRunRepository.prepare(makeRequest([chapter(1)], {
+    const prepared = ImportRunRepository.prepare(makeRequest([chapter(1, '顾沉舟推开木门。顾沉舟低声道。')], {
       runId: 'style-only-1',
+      sourceDisplay: [{ displayName: '诡秘参考书.txt', mediaType: 'text/plain', size: 120 }],
       styleOnly: true,
     }))
     expect(prepared.run?.styleOnly).toBe(true)
@@ -282,9 +283,8 @@ describe('decoupled import intents & reference isolation (zero migration)', () =
     }, started.execution)
     const committed = ImportRunRepository.commitEffectReceipt('style-only-1', 'style', 'done', started.execution)
     expect(committed.receipt.effectReceipt).toEqual({
-      mode: 'fill-empty',
+      mode: 'reference-isolated',
       writingStyle: '冷硬克制短句',
-      suggestions: [],
     })
     ImportRunRepository.advanceStage('style-only-1', 'style', 'refresh', started.execution)
     ImportRunRepository.completeBatch('style-only-1', 'refresh', 'done', started.execution)
@@ -292,9 +292,23 @@ describe('decoupled import intents & reference isolation (zero migration)', () =
     expect(completed.status).toBe('completed')
 
     const core = ProjectCoreRepository.get()!
-    expect(core.writingStyle).toBe('冷硬克制短句')
+    expect(core.writingStyle).toBe('')
     expect(core.genre).toBe('悬疑')
     expect(core.worldSetting).toBe('')
+
+    const archives = ImportRunRepository.listReferenceArchives()
+    expect(archives).toHaveLength(1)
+    expect(archives[0]).toMatchObject({
+      runId: 'style-only-1',
+      sourceTitle: '诡秘参考书',
+      styleOnly: true,
+      hasStyle: true,
+      modules: ['style'],
+    })
+    const detail = ImportRunRepository.getReferenceArchive('style-only-1')
+    expect(detail?.writingStyle).toBe('冷硬克制短句')
+    expect(detail?.leakCheckSource.sourceTitle).toBe('诡秘参考书')
+    expect(detail?.leakCheckSource.sampleTexts[0]).toContain('顾沉舟')
   })
 
   it('rejects preparing a reference run with zero active modules and supports configureOptions only while prepared', () => {
@@ -1356,5 +1370,185 @@ describe('decoupled import intents & reference isolation (zero migration)', () =
     expect(afterLockedReselect.run?.id).toBe(runId)
     expect(afterLockedReselect.run?.authorInference).toBe(true)
     expect(afterLockedReselect.run?.skipBlueprints).toBe(true)
+  })
+
+  it('persists reference archives across DB reopen and >55 runs, and deletes archives without touching manuscript or settings', () => {
+    ProjectCoreRepository.update({ genre: '都市', writingStyle: '作者原有文风' })
+    const chapters = [chapter(1, '参考第一章正文'), chapter(2, '参考第二章正文')]
+    ImportRunRepository.prepare(makeRequest(chapters, {
+      runId: 'archive-persist-target',
+      sourceFingerprint: 'a'.repeat(64),
+      sourceDisplay: [{ displayName: '雪夜长歌.txt', mediaType: 'text/plain', size: 240 }],
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: false,
+      skipBlueprints: true,
+    }))
+    const exec = ImportRunRepository.startOrResume('archive-persist-target', 'owner-archive').execution
+    ImportRunRepository.prepareEffectReceipt({
+      runId: 'archive-persist-target',
+      stage: 'style',
+      batchId: 'done',
+      effectKey: 'writing-style',
+      kind: 'project-writing-style',
+      payload: { writingStyle: '短句白描，收束干脆' },
+    }, exec)
+    ImportRunRepository.commitEffectReceipt('archive-persist-target', 'style', 'done', exec)
+    ImportRunRepository.advanceStage('archive-persist-target', 'style', 'global', exec)
+    ImportRunRepository.prepareEffectReceipt({
+      runId: 'archive-persist-target',
+      stage: 'global',
+      batchId: 'done',
+      effectKey: 'global-facts',
+      kind: 'project-global-facts',
+      payload: {
+        operationId: 'novel-import-global-archive-persist-target',
+        expectedRosterRevision: 0,
+        core: {
+          genre: '奇幻',
+          subGenre: '悬疑',
+          targetAudience: '全年龄',
+          totalChapters: 2,
+          wordsPerChapter: 3000,
+          plotStructure: 'three_act',
+          narrativePov: 'third_limited',
+          goldenFinger: '',
+          globalGuidance: '保持悬念',
+          coreOutline: '雪夜追凶',
+          worldSetting: '北境孤城',
+          protagonistProfile: '沈砚',
+          premise: '',
+          worldbuilding: '',
+          synopsis: '',
+        },
+        characterEntries: [{ name: '沈砚', role: 'protagonist', personality: '寡言冷静' }],
+      },
+    }, exec)
+    ImportRunRepository.commitEffectReceipt('archive-persist-target', 'global', 'done', exec)
+    ImportRunRepository.advanceStage('archive-persist-target', 'global', 'refresh', exec)
+    ImportRunRepository.completeBatch('archive-persist-target', 'refresh', 'done', exec)
+    ImportRunRepository.complete('archive-persist-target', exec)
+
+    for (let i = 1; i <= 55; i += 1) {
+      const id = `extra-style-${i}`
+      const fp = createHash('sha256').update(id).digest('hex')
+      ImportRunRepository.prepare(makeRequest([chapter(1, `额外参考书 ${i}`)], {
+        runId: id,
+        sourceFingerprint: fp,
+        sourceDisplay: [{ displayName: `参考书${i}.txt`, mediaType: 'text/plain', size: 80 }],
+        styleOnly: true,
+      }))
+      const ex = ImportRunRepository.startOrResume(id, `owner-${i}`).execution
+      ImportRunRepository.prepareEffectReceipt({
+        runId: id,
+        stage: 'style',
+        batchId: 'done',
+        effectKey: 'writing-style',
+        kind: 'project-writing-style',
+        payload: { writingStyle: `文风 ${i}` },
+      }, ex)
+      ImportRunRepository.commitEffectReceipt(id, 'style', 'done', ex)
+      ImportRunRepository.advanceStage(id, 'style', 'refresh', ex)
+      ImportRunRepository.completeBatch(id, 'refresh', 'done', ex)
+      ImportRunRepository.complete(id, ex)
+    }
+
+    closeProjectDatabase()
+    openCanonicalProjectFixture(root)
+
+    const archives = ImportRunRepository.listReferenceArchives()
+    expect(archives).toHaveLength(56)
+    const found = archives.find(item => item.runId === 'archive-persist-target')
+    expect(found).toMatchObject({
+      runId: 'archive-persist-target',
+      sourceTitle: '雪夜长歌',
+      hasStyle: true,
+      hasGlobal: true,
+      characterCount: 1,
+      totalChapters: 2,
+    })
+
+    const detail = ImportRunRepository.getReferenceArchive('archive-persist-target')
+    expect(detail?.writingStyle).toBe('短句白描，收束干脆')
+    expect(detail?.core.worldSetting).toBe('北境孤城')
+    expect(detail?.characters).toEqual([expect.objectContaining({ name: '沈砚' })])
+    expect(detail?.leakCheckSource.characterNames).toEqual(['沈砚'])
+
+    expect(ImportRunRepository.deleteReferenceArchive('archive-persist-target')).toBe(true)
+    expect(ImportRunRepository.getReferenceArchive('archive-persist-target')).toBeNull()
+    expect(ImportRunRepository.listReferenceArchives()).toHaveLength(55)
+    expect(ProjectCoreRepository.get()?.writingStyle).toBe('作者原有文风')
+    expect(ProjectCoreRepository.get()?.genre).toBe('都市')
+  })
+
+  it('rejects deleting a reference archive while an executor lease is active', () => {
+    ImportRunRepository.prepare(makeRequest([chapter(1, '运行中参考正文')], {
+      runId: 'archive-busy-lease',
+      sourceFingerprint: createHash('sha256').update('archive-busy-lease').digest('hex'),
+      sourceDisplay: [{ displayName: '运行中参考书.txt', mediaType: 'text/plain', size: 120 }],
+      styleOnly: true,
+    }))
+    const leaseStart = Date.now()
+    const leased = ImportRunRepository.startOrResume('archive-busy-lease', 'owner-active', leaseStart, 60_000)
+    ImportRunRepository.prepareEffectReceipt({
+      runId: 'archive-busy-lease',
+      stage: 'style',
+      batchId: 'done',
+      effectKey: 'writing-style',
+      kind: 'project-writing-style',
+      payload: { writingStyle: '临时文风' },
+    }, leased.execution, leaseStart + 100)
+    ImportRunRepository.commitEffectReceipt('archive-busy-lease', 'style', 'done', leased.execution, leaseStart + 200)
+
+    expect(() => ImportRunRepository.deleteReferenceArchive('archive-busy-lease', leaseStart + 1_000))
+      .toThrow('IMPORT_RUN_EXECUTOR_BUSY')
+    expect(ImportRunRepository.getReferenceArchive('archive-busy-lease')).not.toBeNull()
+  })
+
+  it('rejects deleting a reference archive when the run is frozen', () => {
+    ImportRunRepository.prepare(makeRequest([chapter(1, '冻结参考正文')], {
+      runId: 'archive-frozen-1',
+      sourceFingerprint: createHash('sha256').update('archive-frozen-1').digest('hex'),
+      sourceDisplay: [{ displayName: '冻结参考书.txt', mediaType: 'text/plain', size: 120 }],
+      styleOnly: true,
+    }))
+    const frozenExec = ImportRunRepository.startOrResume('archive-frozen-1', 'owner-frozen').execution
+    ImportRunRepository.prepareEffectReceipt({
+      runId: 'archive-frozen-1',
+      stage: 'style',
+      batchId: 'done',
+      effectKey: 'writing-style',
+      kind: 'project-writing-style',
+      payload: { writingStyle: '冻结文风' },
+    }, frozenExec)
+    ImportRunRepository.commitEffectReceipt('archive-frozen-1', 'style', 'done', frozenExec)
+    ImportRunRepository.advanceStage('archive-frozen-1', 'style', 'refresh', frozenExec)
+    ImportRunRepository.completeBatch('archive-frozen-1', 'refresh', 'done', frozenExec)
+    ImportRunRepository.complete('archive-frozen-1', frozenExec)
+
+    fs.writeFileSync(path.join(root, '.ai-novel', 'portable-runtime-freeze.json'), JSON.stringify({
+      version: 1,
+      originProjectId: '11111111-1111-4111-8111-111111111111',
+      snapshotGeneration: 'snapshot-archive-freeze',
+      nonReplayable: true,
+      requiresRuntimeFreezeGuard: true,
+      avatarReferenceProjections: [],
+      records: [{
+        projectionId: 'history:import_runs:archive-frozen-1',
+        table: 'import_runs',
+        recordId: 'archive-frozen-1',
+        terminalState: 'completed',
+        projection: {},
+        projectionHash: 'a'.repeat(64),
+        excludedFields: [],
+        nonReplayable: true,
+        originalReceiptVerified: false,
+      }],
+    }), { mode: 0o600 })
+
+    expect(() => ImportRunRepository.deleteReferenceArchive('archive-frozen-1'))
+      .toThrow('PORTABLE_RUNTIME_FROZEN')
+    expect(ImportRunRepository.getReferenceArchive('archive-frozen-1')).not.toBeNull()
   })
 })

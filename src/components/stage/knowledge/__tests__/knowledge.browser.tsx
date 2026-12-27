@@ -25,6 +25,7 @@ import StageWorkspace from '../../StageWorkspace'
 import { requestCloseTab } from '../../tab-close'
 import { useStageShortcuts } from '../../use-stage-shortcuts'
 import KnowledgeIndexSection from '../KnowledgeIndexSection'
+import { ReferenceArchiveReader } from '../ReferenceArchiveReader'
 import StageKnowledge from '../StageKnowledge'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -78,6 +79,7 @@ beforeEach(() => {
     if (channel === 'kb:save-document-copy') return savedCopy(args)
     if (channel === 'kb:fill-document-vectors') return { success: true }
     if (channel === 'kb:list-stale-documents') return []
+    if (channel === 'db:import-run-list-reference-archives') return []
     if (channel === 'kb:backfill-vectors') return { success: true, processed: 4, failed: 0 }
     if (channel === 'db:blueprint-get-all') return []
     if (channel === 'dialog:select-knowledge-files') return [{ grantId: 'grant-1', displayName: '守塔人小传.txt' }]
@@ -1533,5 +1535,347 @@ describe('别处改了资料后知识库页重新读', () => {
 
     await act(async () => globalEventBus.emit('REFRESH_RESOURCE', { resources: ['fileTree'], projectPath: session.projectPath, projectSession: session }))
     await vi.waitFor(() => expect(button(/守塔人小传/)).toBeTruthy())
+  })
+})
+
+describe('常驻参考书档案（拆书参考书架，不受运行历史重启或 50 条截断影响）', () => {
+  it('即使内存运行历史已清空且没有参考文档，也能在拆书参考书架打开参考书档案、核对专名、应用文风与删除档案', async () => {
+    useWorkflowStore.setState({ activeRuns: [], history: [], globalLogs: [], waitingRuns: {} })
+    const core: Record<string, unknown> = { genre: '都市', writingStyle: '', worldSetting: '' }
+    let deleted = false
+    const archiveSummary = {
+      runId: 'persisted-archive-1',
+      sourceTitle: '雪夜长歌',
+      sourceDisplay: [{ displayName: '雪夜长歌.txt', mediaType: 'text/plain', size: 240 }],
+      styleOnly: false,
+      referenceIsolated: true,
+      status: 'completed' as const,
+      resumable: false,
+      modules: ['style', 'global', 'blueprints'] as const,
+      totalChapters: 24,
+      completedChapters: 24,
+      manifestWordCount: 72000,
+      hasStyle: true,
+      hasGlobal: true,
+      hasBlueprints: true,
+      hasKnowledge: false,
+      blueprintCount: 1,
+      characterCount: 1,
+      createdAt: '2026-12-20 10:00:00',
+      updatedAt: '2026-12-20 10:15:00',
+      completedAt: '2026-12-20 10:15:00',
+    }
+    const archiveDetail = {
+      summary: archiveSummary,
+      writingStyle: '像沈砚那样用冷峻短句推进',
+      core: { genre: '悬疑', worldSetting: '北境孤城' },
+      characters: [{ name: '沈砚', role: 'protagonist', personality: '沉着寡言' }],
+      blueprints: [{ chapterNumber: 1, title: '雪夜来信', keyEvents: '孤城封门', characters: ['沈砚'] }],
+      leakCheckSource: {
+        sourceTitle: '雪夜长歌',
+        sourceFileNames: ['雪夜长歌.txt'],
+        chapterTitles: ['第1章 雪夜来信'],
+        sampleTexts: ['沈砚推开铁门。沈砚没有说话。'],
+        characterNames: ['沈砚'],
+      },
+    }
+
+    const plain = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-list-reference-archives') return deleted ? [] : [archiveSummary]
+      if (channel === 'db:import-run-get-reference-archive') return deleted ? null : archiveDetail
+      if (channel === 'db:import-run-delete-reference-archive') {
+        deleted = true
+        return { success: true, deleted: true }
+      }
+      if (channel === 'db:project-core-get') return { ...core }
+      if (channel === 'db:project-core-update') {
+        Object.assign(core, args[0] as Record<string, unknown>)
+        return { success: true }
+      }
+      return plain(channel, ...args)
+    })
+
+    await renderPage()
+    const refShelfButton = await vi.waitFor(() => {
+      const btn = button(/拆书参考 1/)
+      expect(btn).toBeTruthy()
+      return btn!
+    })
+    await act(async () => refShelfButton.click())
+
+    const archiveButton = await vi.waitFor(() => {
+      const btn = host!.querySelector<HTMLButtonElement>('[data-testid="kb-reference-archive-persisted-archive-1"]')
+      expect(btn).not.toBeNull()
+      return btn!
+    })
+    await act(async () => archiveButton.click())
+
+    await vi.waitFor(() => expect(host!.querySelector('[data-testid="kb-reference-archive-reader"]')).not.toBeNull())
+    expect(host!.querySelector('[data-testid="style-leak-warning"]')?.textContent).toContain('沈砚')
+    expect(host!.textContent).toContain('参考角色（1 位）')
+    expect(host!.textContent).toContain('逐章细纲（1 章）')
+    expect(core.writingStyle).toBe('')
+
+    const editor = host!.querySelector<HTMLTextAreaElement>('[data-testid="style-draft-editor"]')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+      setter.call(editor, '用冷峻短句推进，收束干脆')
+      editor.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await vi.waitFor(() => expect(host!.querySelector('[data-testid="style-leak-warning"]')).toBeNull())
+
+    const applyBtn = host!.querySelector<HTMLButtonElement>('button[aria-label*="文风"]')!
+    await act(async () => applyBtn.click())
+    await vi.waitFor(() => expect(core.writingStyle).toBe('用冷峻短句推进，收束干脆'))
+
+    const deleteTrigger = [...host!.querySelectorAll('button')].find(btn => btn.textContent?.includes('删除档案'))!
+    await act(async () => deleteTrigger.click())
+    const confirmDelete = await vi.waitFor(() => {
+      const btn = [...document.querySelectorAll('button')].find(item => item.textContent === '删除档案')
+      expect(btn).toBeDefined()
+      return btn!
+    })
+    await act(async () => confirmDelete.click())
+    await vi.waitFor(() => expect(deleted).toBe(true))
+    await vi.waitFor(() => expect(host!.querySelector('[data-testid="kb-reference-archive-persisted-archive-1"]')).toBeNull())
+    expect(core.writingStyle).toBe('用冷峻短句推进，收束干脆')
+  })
+
+  it('从档案 A 切换到加载中或加载失败的档案 B 时，不会残留 A 的正文或删除按钮，也不会误删 B', async () => {
+    const archiveA = {
+      runId: 'archive-a',
+      sourceTitle: '参考书甲',
+      sourceDisplay: [{ displayName: '参考书甲.txt', mediaType: 'text/plain', size: 120 }],
+      styleOnly: true,
+      referenceIsolated: false,
+      status: 'completed' as const,
+      resumable: false,
+      modules: ['style'] as const,
+      totalChapters: 10,
+      completedChapters: 10,
+      manifestWordCount: 20000,
+      hasStyle: true,
+      hasGlobal: false,
+      hasBlueprints: false,
+      hasKnowledge: false,
+      blueprintCount: 0,
+      characterCount: 0,
+      createdAt: '2026-12-20 10:00:00',
+      updatedAt: '2026-12-20 10:05:00',
+      completedAt: '2026-12-20 10:05:00',
+    }
+    const archiveB = {
+      ...archiveA,
+      runId: 'archive-b',
+      sourceTitle: '参考书乙',
+      sourceDisplay: [{ displayName: '参考书乙.txt', mediaType: 'text/plain', size: 120 }],
+    }
+    const detailA = {
+      summary: archiveA,
+      writingStyle: '参考书甲独有文风',
+      core: {},
+      characters: [],
+      blueprints: [],
+      leakCheckSource: { sourceTitle: '参考书甲', sourceFileNames: ['参考书甲.txt'], chapterTitles: [], sampleTexts: [], characterNames: [] },
+    }
+    let rejectB!: (error: Error) => void
+    const deletedRunIds: string[] = []
+    const plain = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-list-reference-archives') return [archiveA, archiveB]
+      if (channel === 'db:import-run-get-reference-archive') {
+        if (args[0] === 'archive-a') return detailA
+        if (args[0] === 'archive-b') return new Promise((_resolve, reject) => { rejectB = reject })
+      }
+      if (channel === 'db:import-run-delete-reference-archive') {
+        deletedRunIds.push(String(args[0]))
+        return { success: true, deleted: true }
+      }
+      if (channel === 'db:project-core-get') return { genre: '都市', writingStyle: '' }
+      return plain(channel, ...args)
+    })
+
+    await renderPage()
+    await click(/拆书参考 2/)
+    const btnA = await vi.waitFor(() => {
+      const btn = host!.querySelector<HTMLButtonElement>('[data-testid="kb-reference-archive-archive-a"]')
+      expect(btn).not.toBeNull()
+      return btn!
+    })
+    await act(async () => btnA.click())
+    await vi.waitFor(() => expect(host!.textContent).toContain('参考书甲独有文风'))
+
+    const btnB = host!.querySelector<HTMLButtonElement>('[data-testid="kb-reference-archive-archive-b"]')!
+    await act(async () => btnB.click())
+    await vi.waitFor(() => expect(host!.querySelector('[aria-label="资料原文"] [role="status"]')?.textContent).toBe('正在读取参考书档案…'))
+    expect(host!.textContent).not.toContain('参考书甲独有文风')
+    expect(host!.querySelector('[data-testid="kb-reference-archive-reader"]')).toBeNull()
+    expect(button(/删除档案/)).toBeUndefined()
+    expect(button(/应用到本书文风/)).toBeUndefined()
+
+    await act(async () => rejectB(new Error('ARCHIVE_B_READ_FAILED')))
+    await vi.waitFor(() => expect(host!.textContent).toContain('读取参考书档案失败'))
+    expect(host!.textContent).not.toContain('参考书甲独有文风')
+    expect(host!.querySelector('[data-testid="kb-reference-archive-reader"]')).toBeNull()
+    expect(button(/删除档案/)).toBeUndefined()
+    expect(button(/应用到本书文风/)).toBeUndefined()
+    expect(deletedRunIds).toEqual([])
+
+    let rejectDirectB!: (error: Error) => void
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-get-reference-archive') {
+        if (args[0] === 'archive-a') return detailA
+        if (args[0] === 'archive-b') return new Promise((_resolve, reject) => { rejectDirectB = reject })
+      }
+      if (channel === 'db:project-core-get') return { genre: '都市', writingStyle: '' }
+      return plain(channel, ...args)
+    })
+    await act(async () => root!.render(<ReferenceArchiveReader runId="archive-a" onDeleted={vi.fn()} />))
+    await vi.waitFor(() => expect(host!.textContent).toContain('参考书甲独有文风'))
+    await act(async () => root!.render(<ReferenceArchiveReader runId="archive-b" onDeleted={vi.fn()} />))
+    expect(host!.textContent).not.toContain('参考书甲独有文风')
+    expect(button(/删除档案/)).toBeUndefined()
+    await act(async () => rejectDirectB(new Error('DIRECT_FAIL')))
+    await vi.waitFor(() => expect(host!.textContent).toContain('读取参考书档案失败'))
+    expect(button(/删除档案/)).toBeUndefined()
+    expect(deletedRunIds).toEqual([])
+  })
+
+  it('编辑创作资料后确认放弃并切换到参考书档案时，清空未保存草稿、不弹二次空白确认、回切重载原稿且退出保存不落盘', async () => {
+    const archiveA = {
+      runId: 'archive-discard-a',
+      sourceTitle: '归途笔记',
+      sourceDisplay: [{ displayName: '归途笔记.txt', mediaType: 'text/plain', size: 120 }],
+      styleOnly: true,
+      referenceIsolated: false,
+      status: 'completed' as const,
+      resumable: false,
+      modules: ['style'] as const,
+      totalChapters: 6,
+      completedChapters: 6,
+      manifestWordCount: 12000,
+      hasStyle: true,
+      hasGlobal: false,
+      hasBlueprints: false,
+      hasKnowledge: false,
+      blueprintCount: 0,
+      characterCount: 0,
+      createdAt: '2026-12-20 10:00:00',
+      updatedAt: '2026-12-20 10:05:00',
+      completedAt: '2026-12-20 10:05:00',
+    }
+    const archiveB = {
+      ...archiveA,
+      runId: 'archive-discard-b',
+      sourceTitle: '白夜长街',
+      sourceDisplay: [{ displayName: '白夜长街.txt', mediaType: 'text/plain', size: 120 }],
+    }
+    const detailFor = (summary: typeof archiveA) => ({
+      summary,
+      writingStyle: `${summary.sourceTitle}的文风`,
+      core: {},
+      characters: [],
+      blueprints: [],
+      leakCheckSource: { sourceTitle: summary.sourceTitle, sourceFileNames: [summary.sourceDisplay[0].displayName], chapterTitles: [], sampleTexts: [], characterNames: [] },
+    })
+    const plain = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-list-reference-archives') return [archiveA, archiveB]
+      if (channel === 'db:import-run-get-reference-archive') {
+        return args[0] === 'archive-discard-b' ? detailFor(archiveB) : detailFor(archiveA)
+      }
+      if (channel === 'db:project-core-get') return { genre: '都市', writingStyle: '' }
+      return plain(channel, ...args)
+    })
+
+    await renderPage()
+    await click(/车站档案/)
+    await type(await editorArea(), `${copies.station}这段要放弃的改动。`)
+    expect(host!.textContent).toContain('有未保存的修改')
+
+    await click(/拆书参考 2/)
+    await act(async () => host!.querySelector<HTMLButtonElement>('[data-testid="kb-reference-archive-archive-discard-a"]')!.click())
+    const dialog = document.querySelector('[role="dialog"]')!
+    expect(dialog.textContent).toContain('「车站档案」的项目副本有未保存的修改')
+    await click('放弃并切换')
+
+    await vi.waitFor(() => expect(host!.textContent).toContain('归途笔记的文风'))
+    expect(useEditorStore.getState().tabs.find(tab => tab.id === KB_TAB)?.knowledgeDraft).toEqual({ docId: null, copy: null, content: '' })
+
+    await act(async () => host!.querySelector<HTMLButtonElement>('[data-testid="kb-reference-archive-archive-discard-b"]')!.click())
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    await vi.waitFor(() => expect(host!.textContent).toContain('白夜长街的文风'))
+
+    await act(async () => saveDirtyEditorChangesForExit(session.projectPath))
+    expect(saves()).toEqual([])
+
+    await click(/创作资料 3/)
+    await click(/车站档案/)
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    await vi.waitFor(() => expect(document.querySelector('textarea')?.value).toBe(copies.station))
+    expect(reads()).toEqual(['station', 'station'])
+  })
+
+  it('工作流历史已满 50 条后完成第 51 次只学文风导入时，已打开的知识库页仍自动刷新参考书档案列表', async () => {
+    const makeHistoryRun = (index: number) => ({
+      id: `import-run-${index}`,
+      projectPath: session.projectPath,
+      projectSession: session,
+      writingLanguage: 'zh-CN' as const,
+      uiLocale: 'zh-CN' as const,
+      type: 'novel_import' as const,
+      title: `只学文风（${index}）`,
+      status: 'completed' as const,
+      steps: [],
+      currentStepIndex: 0,
+      createdAt: `2026-12-20T10:${String(index).padStart(2, '0')}:00.000Z`,
+      completedAt: `2026-12-20T10:${String(index).padStart(2, '0')}:30.000Z`,
+    })
+    const initialHistory = Array.from({ length: 50 }, (_, idx) => makeHistoryRun(50 - idx))
+    useWorkflowStore.setState({ activeRuns: [], history: initialHistory, globalLogs: [], waitingRuns: {} })
+
+    let hasFiftyFirst = false
+    const archive51 = {
+      runId: 'import-run-51',
+      sourceTitle: '第五十一部参考书',
+      sourceDisplay: [{ displayName: '第五十一部参考书.txt', mediaType: 'text/plain', size: 120 }],
+      styleOnly: true,
+      referenceIsolated: false,
+      status: 'completed' as const,
+      resumable: false,
+      modules: ['style'] as const,
+      totalChapters: 8,
+      completedChapters: 8,
+      manifestWordCount: 16000,
+      hasStyle: true,
+      hasGlobal: false,
+      hasBlueprints: false,
+      hasKnowledge: false,
+      blueprintCount: 0,
+      characterCount: 0,
+      createdAt: '2026-12-20 11:00:00',
+      updatedAt: '2026-12-20 11:01:00',
+      completedAt: '2026-12-20 11:01:00',
+    }
+    const plain = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-list-reference-archives') return hasFiftyFirst ? [archive51] : []
+      return plain(channel, ...args)
+    })
+
+    await renderPage()
+    expect(button(/拆书参考/)).toBeUndefined()
+
+    hasFiftyFirst = true
+    await act(async () => {
+      useWorkflowStore.setState({
+        history: [makeHistoryRun(51), ...initialHistory].slice(0, 50),
+      })
+    })
+
+    await vi.waitFor(() => expect(button(/拆书参考 1/)).toBeTruthy())
+    await click(/拆书参考 1/)
+    expect(host!.querySelector('[data-testid="kb-reference-archive-import-run-51"]')?.textContent).toContain('第五十一部参考书')
   })
 })

@@ -234,4 +234,128 @@ describe('StyleSampleExtractDialog', () => {
     await renderDialog()
     expect(document.querySelector('[role="alert"]')).toBeNull()
   })
+
+  it('flags leaked proper nouns with zero extra LLM call, allows editing and append mode, and shows short-fallback badge', async () => {
+    const invoke = vi.fn(async (channel: string) => {
+      if (channel === 'dialog:select-style-sample-file') {
+        return {
+          success: true,
+          displayName: '《雪夜长歌》.docx',
+          sampleText: '顾沉舟推开木门，青云宗的钟声在远处响起。顾沉舟低声道。',
+          sampleTexts: ['第一章 血月祭坛\n顾沉舟推开木门，青云宗的钟声在远处响起。顾沉舟低声道。'],
+          chapterCount: 2,
+          sampledChapterCount: 2,
+          chapterTitles: ['第一章 血月祭坛'],
+          styleSample: {
+            totalChapters: 2,
+            nonEmptyChapters: 2,
+            qualifiedChapters: 0,
+            selectedCount: 2,
+            skippedShortChapters: 2,
+            skippedFrontOrBackMatter: 0,
+            usedShortFallback: true,
+            sampledCharacters: 60,
+            sampledDraftUnits: 45,
+            sampledTokens: 60,
+          },
+        }
+      }
+      return { success: true }
+    })
+    Object.defineProperty(window, 'aiNovelAPI', {
+      configurable: true,
+      value: { invoke, on: () => () => {}, once: vi.fn(), send: vi.fn() },
+    })
+    vi.spyOn(AnalyzeWritingStyleCommand.prototype, 'execute')
+      .mockResolvedValue('风格档案：\n- 句式：像顾沉舟在青云宗那样用短句收束')
+
+    const onApply = vi.fn()
+    await act(async () => root.render(
+      <StyleSampleExtractDialog
+        open
+        projectKey={session.projectPath}
+        currentValue="原有柔和文风"
+        onClose={vi.fn()}
+        onApply={onApply}
+      />,
+    ))
+
+    const fileBtn = document.querySelector<HTMLButtonElement>('[data-testid="style-sample-file-button"]')!
+    await act(async () => fileBtn.click())
+    await expect.poll(() => document.querySelector('[data-testid="style-sample-file-badge"]')?.textContent)
+      .toContain('退回采用 2 个短样章')
+
+    const extractBtn = [...document.querySelectorAll('button')].find(btn => btn.textContent?.includes('提取文风'))!
+    await act(async () => extractBtn.click())
+    await expect.poll(() => document.querySelector('[data-testid="style-leak-warning"]')?.textContent).toContain('顾沉舟')
+    expect(document.querySelector('[data-testid="style-leak-warning"]')?.textContent).toContain('青云宗')
+
+    const editor = document.querySelector<HTMLTextAreaElement>('[data-testid="style-draft-editor"]')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+      setter.call(editor, '风格档案：\n- 句式：短句动作收束')
+      editor.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await expect.poll(() => document.querySelector('[data-testid="style-leak-warning"]')).toBeNull()
+
+    const appendBtn = [...document.querySelectorAll('button')].find(btn => btn.textContent?.includes('追加到当前文风'))!
+    await act(async () => appendBtn.click())
+
+    const applyBtn = [...document.querySelectorAll('button')].find(btn => btn.textContent?.includes('应用到文风'))!
+    await act(async () => applyBtn.click())
+    expect(onApply).toHaveBeenCalledWith('原有柔和文风\n\n风格档案：\n- 句式：短句动作收束')
+  })
+
+  it('surfaces qualified count, skipped short chapters, skipped front/back matter, and dynamic token estimate like ImportIntentPicker', async () => {
+    const invoke = vi.fn(async (channel: string) => {
+      if (channel === 'dialog:select-style-sample-file') {
+        return {
+          success: true,
+          displayName: '长篇参考.txt',
+          sampleText: '正文采样内容',
+          sampleTexts: ['第一章\n正文采样内容'],
+          chapterCount: 20,
+          sampledChapterCount: 5,
+          styleSample: {
+            totalChapters: 20,
+            nonEmptyChapters: 20,
+            qualifiedChapters: 14,
+            selectedCount: 5,
+            skippedShortChapters: 4,
+            skippedFrontOrBackMatter: 2,
+            usedShortFallback: false,
+            sampledCharacters: 10_000,
+            sampledDraftUnits: 9_800,
+            sampledTokens: 11_500,
+          },
+        }
+      }
+      return { success: true }
+    })
+    Object.defineProperty(window, 'aiNovelAPI', {
+      configurable: true,
+      value: { invoke, on: () => () => {}, once: vi.fn(), send: vi.fn() },
+    })
+
+    await act(async () => root.render(
+      <StyleSampleExtractDialog
+        open
+        projectKey={session.projectPath}
+        currentValue=""
+        onClose={vi.fn()}
+        onApply={vi.fn()}
+      />,
+    ))
+
+    const fileBtn = document.querySelector<HTMLButtonElement>('[data-testid="style-sample-file-button"]')!
+    await act(async () => fileBtn.click())
+    await expect.poll(() => document.querySelector('[data-testid="style-sample-file-badge"]')?.textContent ?? '')
+      .toContain('长篇参考.txt')
+    const badgeText = document.querySelector('[data-testid="style-sample-file-badge"]')?.textContent ?? ''
+    expect(badgeText).toContain('共 14 章达标')
+    expect(badgeText).toContain('已选取 5 个有效样章')
+    expect(badgeText).toContain('另有 4 章因正文过短未采用')
+    expect(badgeText).toContain('另有 2 章序章或感言类内容已跳过')
+    expect(badgeText).toMatch(/预估 ~\d+(?:\.\d+)?K（1 次调用）/)
+  })
 })

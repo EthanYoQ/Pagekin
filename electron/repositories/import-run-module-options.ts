@@ -11,6 +11,7 @@ import {
   type ImportSourceDisplayMetadata,
   type ReferenceIsolatedEffectReceipt,
 } from '../../src/shared/import-run'
+import { summarizeStyleSampleFromCounts } from '../../src/shared/style-sample-selection'
 import type { ImportGlobalFactsRequest } from '../../src/shared/import-global-facts'
 import type { BlueprintRangeCommitRequest } from './blueprint-repository'
 
@@ -367,7 +368,7 @@ export type ReferenceModuleCapability =
 
 export function referenceModuleCapabilities(options: ImportRunModuleOptions): ReferenceModuleCapability[] {
   const normalized = normalizeReferenceOptions(options)
-  if (normalized.styleOnly) return ['style-fill']
+  if (normalized.styleOnly) return ['style-isolated']
   const capabilities: ReferenceModuleCapability[] = []
   if (!normalized.skipKnowledge) capabilities.push('knowledge')
   if (normalized.referenceIsolated) {
@@ -610,6 +611,7 @@ export function createPreparationInspection(
     totalBytes: chapters.reduce((sum, chapter) => sum + chapter.contentSize, 0),
     preview,
     previewRemaining: Math.max(0, chapters.length - preview.length),
+    styleSample: summarizeStyleSampleFromCounts(chapters),
   }
 }
 

@@ -608,7 +608,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
           ?? prepared.newChapterNumbers.length
           + prepared.duplicateChapterNumbers.length
           + prepared.conflictChapterNumbers.length
-        setInspection(prepared.inspection ?? {
+        const baseInspection = prepared.inspection ?? {
           inspectionId: runId,
           purpose,
           sourceCount: preparedRun?.sourceDisplay.length ?? 0,
@@ -618,7 +618,10 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
           totalBytes: preparedRun?.totalContentSize ?? 0,
           preview: [],
           previewRemaining: chapterCount,
-        })
+        }
+        setInspection(result.inspection?.styleSample
+          ? { ...baseInspection, styleSample: result.inspection.styleSample }
+          : baseInspection)
         setSplitDone(true)
       } else {
         setSplitError(failureText(errorLocaleForRun(result.locale ?? runLocale, currentInterfaceLocale()), titledFallback(note('拆章失败', 'Could not split chapters.', '章の分割に失敗しました。'), resultFailure(result))))
@@ -1102,16 +1105,22 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
   const authorNewChapters = purpose === 'author-manuscript' && splitDone && !authorPreviewLoading && authorPreview?.classification === 'ready'
     ? authorPreview.newChapterNumbers.length
     : null
+  const styleSampleActive = purpose === 'reference' && (moduleOptions.styleOnly === true || moduleOptions.skipStyle !== true)
+  const writingLanguage = resolveWritingLanguage(currentProject?.novelConfig.writingLanguage)
   const costEstimate = purpose === 'reference' && splitDone && inspection && referenceModulesValid
-    ? estimateImportCost(inspection.totalWords, inspection.chapterCount, moduleOptions)
+    ? estimateImportCost(inspection.totalWords, inspection.chapterCount, {
+      ...moduleOptions,
+      writingLanguage,
+      ...(inspection.styleSample ? { styleSample: inspection.styleSample } : {}),
+    })
     : null
 
   let dialogDescription: string
   if (intent === 'style-only') {
     dialogDescription = text(
-      '分位采样 5 章提取可迁移文风与节奏，仅调用 1 次模型，不写知识库、大纲或蓝图。',
-      'Samples 5 chapters across quantiles in 1 model call to extract transferable craft without polluting your book.',
-      '分位点で5章を抽出し1回だけ文体を分析します。ナレッジベース・設定・ブループリントには書き込みません。',
+      '按分位抽取最多 5 个有效样章提取可迁移文风与节奏，仅调用 1 次模型，提取后先预览确认再写入本书文风，不写知识库、大纲或蓝图。',
+      'Samples up to 5 qualified chapters in 1 model call to extract transferable craft. Preview and confirm before applying to writing style.',
+      '有効な章を最大5章まで抽出して1回だけ文体を分析します。確認後に適用でき、ナレッジベース・設定・ブループリントには書き込みません。',
     )
   } else if (intent === 'reference-decompose') {
     dialogDescription = text(
@@ -1466,6 +1475,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
             authorInference={authorInference}
             authorInferenceLabels={authorInferenceLabels}
             costEstimate={costEstimate}
+            styleSample={styleSampleActive ? inspection?.styleSample : undefined}
           />
         </div>
 

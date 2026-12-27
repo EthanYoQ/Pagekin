@@ -52,6 +52,11 @@ import {
   writeCarriedForwardIsolatedReceipts,
   type PersistedParsedRunManifest,
 } from './import-run-restart'
+import {
+  deleteReferenceArchiveInDb,
+  getReferenceArchiveInDb,
+  listReferenceArchivesInDb,
+} from './import-run-reference-archives'
 import type {
   ImportRunChapterInput,
   ImportRunChapterSnapshot,
@@ -72,6 +77,8 @@ import type {
   ImportSourceDisplayMetadata,
   ImportPurpose,
   ImportRunLocale,
+  ReferenceArchiveDetail,
+  ReferenceArchiveSummary,
 } from '../../src/shared/import-run'
 import type { AuthorManuscriptImportPreview } from '../../src/shared/author-manuscript-import'
 import { getCurrentProjectPath, getProjectDb } from '../database'
@@ -2453,6 +2460,24 @@ export class ImportRunRepository {
     return rows.map(row => rowToEffectReceipt(row, run))
   }
 
+  static listReferenceArchives(): ReferenceArchiveSummary[] {
+    return listReferenceArchivesInDb(db())
+  }
+
+  static getReferenceArchive(runId: string): ReferenceArchiveDetail | null {
+    return getReferenceArchiveInDb(db(), runId, id => this.listEffectReceipts(id))
+  }
+
+  static deleteReferenceArchive(runId: string, now = Date.now()): boolean {
+    const freeze = readPortableRuntimeFreeze(getCurrentProjectPath())
+    return db().transaction(() => deleteReferenceArchiveInDb(
+      db(),
+      runId,
+      id => freeze.assertMutable('import_runs', id),
+      now,
+    ))()
+  }
+
   static readParsedRunManifest(runId: string): PersistedParsedRunManifest | null {
     return readParsedRunManifestFromDb(db(), runId)
   }
@@ -2552,7 +2577,8 @@ export class ImportRunRepository {
       `).get(runId, stage, batchId) as ImportRunEffectReceiptRow | undefined
       if (!row) throw new Error('IMPORT_RUN_RECEIPT_NOT_FOUND')
       const validatedReceipt = rowToEffectReceipt(row, run)
-      const referenceIsolated = run.purpose === 'reference' && readRunOption(runId, 'referenceIsolated')
+      const referenceIsolated = run.purpose === 'reference'
+        && (readRunOption(runId, 'referenceIsolated') || readRunOption(runId, 'styleOnly'))
       if (row.state === 'committed') {
         if (row.kind === 'chapter-blueprint-range' && run.stage === 'blueprints' && !referenceIsolated) {
           assertExecution(runId, execution, now)

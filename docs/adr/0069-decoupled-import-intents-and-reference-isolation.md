@@ -29,14 +29,15 @@
   - `project-global-facts`、`project-writing-style`、`chapter-blueprint-range` 一律不写入 `project_core`、`characters`、`character_identity_proposals` 或 `blueprints`，改为在 `import_run_receipts` 封存 `mode: 'reference-isolated'` 收据。
   - 清空本书蓝图（`prepareImportsForBlueprintClearWithinTransaction` 与 `shouldRetireImportGlobalOnBlueprintClear`）一律跳过隔离参考书运行，不删除其 `prepared` 蓝图收据也不退役其全局推理槽位；蓝图阶段检查点与进度按运行内章节集而非本书 `blueprints` 表核算。
   - 隔离参考书运行的提示词同样与本书隔离：宏观拆解直接使用参考书自身分位采样 5 章（经单槽 `infer_novel_config` 模板，不检索混合项目知识库），逐章蓝图拆解仅注入本运行已提交的隔离宏观设定或中性空上下文，不带入本书 `project_core`。
-- 「只学文风与写法」运行（`styleOnly = true`）保持只触碰 `writingStyle` 单字段的 `fill-empty` 语义（为空写入，已有作者内容则记入 1 条建议），不触碰其余字段与任何表。
+- 「只学文风与写法」运行（`styleOnly = true`）同样以 `mode: 'reference-isolated'` 收据保存在 `import_run_receipts`，**绝不在作者确认前自动写入 `project_core.writingStyle`**（即使当前文风为空也不写入）；文风结果先经过零额外模型调用的本地确定性专名检测（`src/shared/style-leak-check.ts`，比对来源书名、章节名、参考角色名与样章高频专名），再在统一预览编辑区（`StyleDraftReview`）供作者修改并按替换或追加确认应用；原收据持续保留供后续再次修改或应用。
+- 新增常驻「参考书档案」读取与删除通道：`db:import-run-list-reference-archives`、`db:import-run-get-reference-archive`、`db:import-run-delete-reference-archive`（直接复用 `import_runs` 与 `import_run_receipts`，零表迁移、无双份内容存储），并在知识库 `StageKnowledge` 的「拆书参考」书架常驻展示所有已隔离拆解与只学文风档案，不受内存 `workflow-store` 重启或 50 条历史截断影响；写稿与规划检索依然硬排除全部参考书语料。
 - 主进程 `captureImportGenerationContext` 对所有参考书宏观拆解运行固定冻结独立字段 `quantileChapters`（5 个分位章）与首尾章，不依赖 `skipKnowledge`；编排器流式扫页仅保留轻量元数据并按需回取至多 7 章正文；0 命中或跳过知识库时直接渲染单槽 `infer_novel_config` 模板，不再二次采样或四槽重复注入。
 - 参考书知识库写入继续强制标记 `corpusKind: 'reference'`，`kb:search-writing-context` 与 `GenerationKnowledgeSnapshotV2`（`knowledgeLaneOf`）在写稿与规划阶段硬过滤全部参考书分块。
 - 新增只读通道 `db:import-run-list-effect-receipts`，并在 `db:project-core-update` 通道支持可选 `expected` 参数做同事务 JS 归一化原子 CAS 更新：在已完成的 `novel_import` 运行卡片中展示「参考书拆解档案（已隔离，未写入本书设定）」，点击「复制到本书设定」先校验未保存改动再按预览基准值做原子 CAS 更新，若期间已被作者修改则拒绝覆盖并自动刷新预览；参考角色与逐章细纲样本以只读折叠区查阅。
 
 ### 3. 五章分位采样、专有名词剥离与设定页独立文风提取
 
-- 新增共享纯函数 `selectStyleSampleChapters` / `selectStyleSampleChaptersWithEndpoints`（`src/shared/style-sample-selection.ts`）：过滤 `< 1000` 计字单位的短章与序章/楔子/感言/后记/番外及独立请假/通知类前后置非正文标题（避免误伤《通知书》等普通章节标题），按 `[0.10, 0.25, 0.45, 0.65, 0.85]` 五分位选取最多 5 章（不足 1 章符合时回退全部非空章）。
+- 新增共享纯函数 `selectStyleSampleChapters` / `selectStyleSampleChaptersWithEndpoints` / `selectStyleSampleChaptersReport` / `estimateStyleAnalysisTokens`（`src/shared/style-sample-selection.ts`）：过滤 `< 1000` 计字单位的短章与序章/楔子/感言/后记/番外及独立请假/通知类前后置非正文标题（避免误伤《通知书》等普通章节标题），按 `[0.10, 0.25, 0.45, 0.65, 0.85]` 五分位选取最多 5 章（不足 1 章符合时回退全部非空章）；解析完成后在导入弹窗与设定页样章提取中动态报告实际有效样章数、跳过的短章数、短样章回退提示，并按真实样章长度与提示词模板长度动态估算文风提取 Tokens（废除固定 `4,000` 硬编码）。
 - `AnalyzeWritingStyleCommand`、主进程 `captureImportGenerationContext` 与编排器统一改用该分位采样，并在中英文 `analyze_writing_style` 模板强化禁止照抄来源书角色名、地点名、势力/功法技能名与剧情事件。
 - 在设定页 `StageSetup` 的「文风」行提供独立入口「从样章提取…」（模型可用性对齐任意生成模型），支持直接粘贴或通过主进程安全通道 `dialog:select-style-sample-file` 读取 `.txt` / `.md` / `.docx`（经 `yauzl` 严格文件名/尺寸校验、拒绝加密条目并在 `finally` 释放句柄，配合线性 $O(N)$ 本地名 XML 扫描器解析 `word/document.xml`），跨 IPC 保留完整 5 段分位样章数组 `sampleTexts` 供模型完整读取；预览生成结束或关闭弹窗时均立即取消并释放主进程生成运行与模型租约，先以红删绿增 `FieldDiff` 预览，仅在作者点击「应用到文风」时写入。
 

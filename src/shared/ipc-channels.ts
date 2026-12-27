@@ -1126,6 +1126,18 @@ export interface DatabaseChannels {
     args: [runId: string, expectedProjectPath: string]
     return: ImportRunEffectReceipt[]
   }
+  'db:import-run-list-reference-archives': {
+    args: [expectedProjectPath: string]
+    return: import('./import-run').ReferenceArchiveSummary[]
+  }
+  'db:import-run-get-reference-archive': {
+    args: [runId: string, expectedProjectPath: string]
+    return: import('./import-run').ReferenceArchiveDetail | null
+  }
+  'db:import-run-delete-reference-archive': {
+    args: [runId: string, expectedProjectPath: string]
+    return: { success: boolean; deleted?: boolean; failure?: Failure }
+  }
   'db:import-run-effect-receipt-prepare': {
     args: [request: ImportRunPrepareEffectReceiptRequest, execution: ImportRunExecutionLease, expectedProjectPath: string]
     return: { success: boolean; receipt?: ImportRunEffectReceipt; failure?: Failure }
@@ -1456,6 +1468,8 @@ export interface ImportChannels {
       sampleTexts?: string[]
       chapterCount?: number
       sampledChapterCount?: number
+      chapterTitles?: string[]
+      styleSample?: import('./style-sample-selection').StyleSampleSelectionStats
       failure?: Failure
     } | null
   }

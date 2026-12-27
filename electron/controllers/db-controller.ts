@@ -109,6 +109,7 @@ const MUTATING_DATABASE_CHANNELS = new Set([
   'db:import-run-advance-stage',
   'db:import-run-fail',
   'db:import-run-complete',
+  'db:import-run-delete-reference-archive',
   'db:blueprint-upsert',
   'db:blueprint-upsert-many',
   'db:blueprint-commit-range',
@@ -480,6 +481,32 @@ export function registerDatabaseController() {
   ) => {
     assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
     return ImportRunRepository.listEffectReceipts(runId)
+  })
+
+  importRuns.handle('db:import-run-list-reference-archives', async (
+    _event,
+    expectedProjectPath: string,
+  ) => {
+    assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
+    return ImportRunRepository.listReferenceArchives()
+  })
+
+  importRuns.handle('db:import-run-get-reference-archive', async (
+    _event,
+    runId: string,
+    expectedProjectPath: string,
+  ) => {
+    assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
+    return ImportRunRepository.getReferenceArchive(runId)
+  })
+
+  importRuns.handle('db:import-run-delete-reference-archive', async (
+    _event,
+    runId: string,
+    expectedProjectPath: string,
+  ) => {
+    assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
+    return { success: true, deleted: ImportRunRepository.deleteReferenceArchive(runId) }
   })
 
   importRuns.handle('db:import-run-effect-receipt-prepare', async (

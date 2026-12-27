@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { ImportInspectionSummary, ImportPurpose } from '../../src/shared/import-run'
+import { selectStyleSampleChaptersReport } from '../../src/shared/style-sample-selection'
 import type { EncodedImportSourceIdentity } from '../repositories/import-source-identity-repository'
 import {
   MAX_IMPORT_CHAPTERS,
@@ -169,6 +170,7 @@ export class ImportInspectionStore {
         title: chapter.title,
         wordCount: chapter.wordCount,
       })),
+      styleSample: selectStyleSampleChaptersReport(inspection.chapters).stats,
     }
   }
 
