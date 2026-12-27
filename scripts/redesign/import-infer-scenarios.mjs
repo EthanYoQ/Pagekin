@@ -39,7 +39,7 @@ export async function enableLegacyNonIsolatedReference(app) {
       })
       handlers.set('db:import-run-configure-options', async (event, runId, options, projectPath, ...rest) => {
         if (runId && runId === globalThis.__legacyNonIsolatedRunId) {
-          const snapshot = await getRun(event, runId, projectPath)
+          const snapshot = await getRun(event, runId, projectPath, ...rest)
           if (snapshot) return { success: true, run: { ...snapshot, referenceIsolated: false } }
         }
         return configureOriginal(event, runId, options, projectPath, ...rest)
