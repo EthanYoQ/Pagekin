@@ -69,13 +69,27 @@ export const B19_IMPORT3_SCENARIOS = {
     setup: context => seedStageSample(context, { landOnChapter3: false }),
     run: async ({ page, shoot }) => {
       const dialog = await openImportDialog(page)
+      const step1Surface = await dialog.evaluate(node => ({
+        insidePaperInk: Boolean(node.closest('.paper-ink')),
+        backgroundColor: getComputedStyle(node).backgroundColor,
+      }))
+      assert.equal(step1Surface.insidePaperInk, true, '导入弹窗第一步必须挂载在纸墨根容器内')
+      assert.notEqual(step1Surface.backgroundColor, 'rgba(0, 0, 0, 0)', '导入弹窗第一步背景不应透明')
+      assert.notEqual(step1Surface.backgroundColor, 'transparent', '导入弹窗第一步背景不应透明')
       const cards = await dialog.locator('.import-intent-card').count()
       assert.equal(cards, 3)
       await dialog.getByTestId('import-purpose-reference').click()
       await shoot('import-3way-dialog')
       await dialog.getByTestId('import-step-next').click()
       await dialog.getByTestId('reference-modules-option').waitFor({ state: 'visible' })
-      return { intentCards: cards }
+      const step2Surface = await dialog.evaluate(node => ({
+        insidePaperInk: Boolean(node.closest('.paper-ink')),
+        backgroundColor: getComputedStyle(node).backgroundColor,
+      }))
+      assert.equal(step2Surface.insidePaperInk, true, '导入弹窗第二步必须挂载在纸墨根容器内')
+      assert.notEqual(step2Surface.backgroundColor, 'rgba(0, 0, 0, 0)', '导入弹窗第二步背景不应透明')
+      assert.notEqual(step2Surface.backgroundColor, 'transparent', '导入弹窗第二步背景不应透明')
+      return { intentCards: cards, step1Background: step1Surface.backgroundColor, step2Background: step2Surface.backgroundColor }
     },
   },
   'setup-style-extract': {
