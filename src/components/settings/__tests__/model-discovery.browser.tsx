@@ -161,6 +161,11 @@ async function renderFetched(values: readonly string[], overrides: Partial<Model
 
 afterEach(async () => {
   await act(async () => root?.unmount())
+  const toasts = document.querySelectorAll<HTMLButtonElement>(
+    '.pi-toast:not([data-exiting]) button[aria-label="关闭通知"], .pi-toast:not([data-exiting]) button[aria-label="Dismiss notification"]',
+  )
+  for (const close of toasts) await act(async () => close.click())
+  if (toasts.length) await vi.waitFor(() => expect(document.querySelector('.pi-toast')).toBeNull())
   container?.remove()
   root = undefined
   container = undefined
@@ -178,7 +183,7 @@ describe('model discovery settings flow', () => {
     const { saveModel } = await renderSettings(model, vi.fn())
     await act(async () => {
       await page.getByRole('button', { name: /^编辑「/ }).click()
-      await page.getByRole('button', { name: '高级设置', exact: true }).click()
+      await page.getByText('高级设置', { exact: true }).click()
     })
     expect(container?.textContent).toContain('数字预算是应用映射')
     expect(container?.querySelector('[data-reasoning-wire]')?.textContent).toBe('enable_thinking=true; thinking_budget=16384')
@@ -194,7 +199,7 @@ describe('model discovery settings flow', () => {
     await act(async () => { useLLMStore.setState({ models: [JSON.parse(JSON.stringify(saved))] }) })
     await act(async () => {
       await page.getByRole('button', { name: /^编辑「/ }).click()
-      await page.getByRole('button', { name: '高级设置', exact: true }).click()
+      await page.getByText('高级设置', { exact: true }).click()
     })
     expect(container?.querySelector('[data-reasoning-wire]')?.textContent).toBe('enable_thinking=true; thinking_budget=4096')
     await act(async () => { await page.getByLabelText('模型推理覆盖').selectOptions('off') })
@@ -218,7 +223,7 @@ describe('model discovery settings flow', () => {
     await act(async () => {
       await expect.element(page.getByLabelText('上下文窗口', { exact: true })).toHaveValue(context)
       await page.getByLabelText('上下文窗口', { exact: true }).fill('32000')
-      await page.getByRole('button', { name: '高级设置', exact: true }).click()
+      await page.getByText('高级设置', { exact: true }).click()
       await page.getByLabelText('最大输出 Tokens', { exact: true }).fill('1024')
       await page.getByRole('button', { name: '获取模型列表', exact: true }).click()
     })
@@ -792,7 +797,7 @@ describe('model discovery settings flow', () => {
     const { saveModel } = await renderSettings(model, vi.fn())
     await act(async () => {
       await page.getByRole('button', { name: /^编辑「/ }).click()
-      await page.getByRole('button', { name: '高级设置', exact: true }).click()
+      await page.getByText('高级设置', { exact: true }).click()
     })
     expect(container?.querySelector('[data-reasoning-wire]')?.textContent).toBe('thinking_level=high')
     const mapping = { adapter: 'gemini-thinking-level', supportedEfforts: ['high'], providerValues: { high: 'medium' } }
@@ -814,7 +819,7 @@ describe('model discovery settings flow', () => {
     await renderSettings(model, vi.fn(), locale)
     await act(async () => {
       await page.getByRole('button', { name: locale === 'zh-CN' ? /^编辑「/ : /^Edit “/ }).click()
-      await page.getByRole('button', { name: locale === 'zh-CN' ? '高级设置' : 'Advanced settings', exact: true }).click()
+      await page.getByText(locale === 'zh-CN' ? '高级设置' : 'Advanced settings', { exact: true }).click()
     })
     const settings = container?.querySelector('[data-model-reasoning-override-settings]')?.textContent ?? ''
     expect(settings).toContain(outcome)
@@ -826,7 +831,7 @@ describe('model discovery settings flow', () => {
     await renderSettings(savedProfile({ reasoningOverride: 'off' }), vi.fn())
     await act(async () => {
       await page.getByRole('button', { name: /^编辑「/ }).click()
-      await page.getByRole('button', { name: '高级设置', exact: true }).click()
+      await page.getByText('高级设置', { exact: true }).click()
     })
     expect(container?.querySelector('[data-model-reasoning-override-settings]')?.textContent).not.toContain('Gemini 3')
   })
@@ -835,7 +840,7 @@ describe('model discovery settings flow', () => {
     const { saveModel } = await renderSettings(savedProfile(), vi.fn())
     await act(async () => {
       await page.getByRole('button', { name: /^编辑「/ }).click()
-      await page.getByRole('button', { name: '高级设置', exact: true }).click()
+      await page.getByText('高级设置', { exact: true }).click()
       await page.getByText('高级参数映射', { exact: true }).click()
       await page.getByLabelText('推理参数映射 JSON').fill('{broken')
       await page.getByRole('button', { name: '应用映射', exact: true }).click()
@@ -1007,7 +1012,7 @@ describe('model discovery settings flow', () => {
       await page.getByRole('button', { name: '获取模型列表', exact: true }).click()
     })
 
-    await expect.element(page.getByText('取不到模型列表，请直接填写模型名称。', { exact: true })).toBeVisible()
+    await expect.element(page.getByText('取不到模型列表，可直接输入模型名称。', { exact: true })).toBeVisible()
     const manualModelInput = Array.from(document.querySelectorAll('input'))
       .find(input => input.value === model.modelName)
     if (!(manualModelInput instanceof HTMLInputElement)) throw new Error('Missing manual model input')
@@ -1145,77 +1150,21 @@ describe('model discovery settings flow', () => {
   })
 
   it.each([
-    {
-      errorCode: 'auth' as const,
-      locale: 'zh-CN' as const,
-      expected: 'API Key 不可用，请检查或换一个。',
-    },
-    {
-      errorCode: 'auth' as const,
-      locale: 'en-US' as const,
-      expected: 'This API key does not work. Check it or use another one.',
-    },
-    {
-      errorCode: 'unsupported' as const,
-      locale: 'zh-CN' as const,
-      expected: '取不到模型列表，请直接填写模型名称。',
-    },
-    {
-      errorCode: 'unsupported' as const,
-      locale: 'en-US' as const,
-      expected: 'No model list here. Enter the model name yourself.',
-    },
-    {
-      errorCode: 'network' as const,
-      locale: 'zh-CN' as const,
-      expected: '取不到模型列表，请检查网络，或直接填写模型名称。',
-    },
-    {
-      errorCode: 'network' as const,
-      locale: 'en-US' as const,
-      expected: 'Could not get the model list. Check your network, or enter the model name yourself.',
-    },
-    {
-      errorCode: 'proxy' as const,
-      locale: 'zh-CN' as const,
-      expected: '连不上代理，请打开代理软件，或到「设置 → 网络代理」关掉。',
-    },
-    {
-      errorCode: 'proxy' as const,
-      locale: 'en-US' as const,
-      expected: 'Cannot reach the proxy. Start your proxy app, or turn it off in Settings > Network proxy.',
-    },
-    {
-      errorCode: 'invalid_response' as const,
-      locale: 'zh-CN' as const,
-      expected: '取不到模型列表，请直接填写模型名称。',
-    },
-    {
-      errorCode: 'invalid_response' as const,
-      locale: 'en-US' as const,
-      expected: 'No model list here. Enter the model name yourself.',
-    },
-    {
-      errorCode: 'no_models' as const,
-      locale: 'zh-CN' as const,
-      expected: '取不到模型列表，请直接填写模型名称。',
-    },
-    {
-      errorCode: 'no_models' as const,
-      locale: 'en-US' as const,
-      expected: 'No model list here. Enter the model name yourself.',
-    },
-    {
-      errorCode: 'no_suitable_models' as const,
-      locale: 'zh-CN' as const,
-      expected: '列表里没有合适的模型，请直接填写模型名称。',
-    },
-    {
-      errorCode: 'no_suitable_models' as const,
-      locale: 'en-US' as const,
-      expected: 'No suitable model in the list. Enter the model name yourself.',
-    },
-  ])('renders $locale $errorCode guidance', async ({ errorCode, locale, expected }) => {
+    { errorCode: 'auth' as const, locale: 'zh-CN' as const, expected: '取不到模型列表，可直接输入模型名称。' },
+    { errorCode: 'auth' as const, locale: 'en-US' as const, expected: 'Could not fetch the model list. You can type the model name directly.' },
+    { errorCode: 'unsupported' as const, locale: 'zh-CN' as const, expected: '取不到模型列表，可直接输入模型名称。' },
+    { errorCode: 'unsupported' as const, locale: 'en-US' as const, expected: 'Could not fetch the model list. You can type the model name directly.' },
+    { errorCode: 'network' as const, locale: 'zh-CN' as const, expected: '取不到模型列表，可直接输入模型名称。' },
+    { errorCode: 'network' as const, locale: 'en-US' as const, expected: 'Could not fetch the model list. You can type the model name directly.' },
+    { errorCode: 'proxy' as const, locale: 'zh-CN' as const, expected: '取不到模型列表，可直接输入模型名称。' },
+    { errorCode: 'proxy' as const, locale: 'en-US' as const, expected: 'Could not fetch the model list. You can type the model name directly.' },
+    { errorCode: 'invalid_response' as const, locale: 'zh-CN' as const, expected: '取不到模型列表，可直接输入模型名称。' },
+    { errorCode: 'invalid_response' as const, locale: 'en-US' as const, expected: 'Could not fetch the model list. You can type the model name directly.' },
+    { errorCode: 'no_models' as const, locale: 'zh-CN' as const, expected: '取不到模型列表，可直接输入模型名称。' },
+    { errorCode: 'no_models' as const, locale: 'en-US' as const, expected: 'Could not fetch the model list. You can type the model name directly.' },
+    { errorCode: 'no_suitable_models' as const, locale: 'zh-CN' as const, expected: '取不到模型列表，可直接输入模型名称。' },
+    { errorCode: 'no_suitable_models' as const, locale: 'en-US' as const, expected: 'Could not fetch the model list. You can type the model name directly.' },
+  ])('degrades $locale $errorCode discovery failures to a quiet manual-entry hint', async ({ errorCode, locale, expected }) => {
     const model = savedProfile()
     const discoverModels = vi.fn(async () => ({ success: false as const, reason: errorCode }))
     await renderSettings(model, discoverModels, locale)
@@ -1223,10 +1172,29 @@ describe('model discovery settings flow', () => {
       await page.getByRole('button', { name: locale === 'zh-CN' ? /^编辑「/ : /^Edit “/ }).click()
       await page.getByRole('button', { name: locale === 'zh-CN' ? '获取模型列表' : 'Refresh model list', exact: true }).click()
     })
-    await expect.element(page.getByText(expected, { exact: true })).toBeVisible()
+    const hint = page.getByText(expected, { exact: true })
+    await expect.element(hint).toBeVisible()
+    expect(hint.element().className).not.toContain('--danger')
+    expect(document.body.textContent).not.toContain('API Key 不可用')
   })
 
-  it('reduces an IPC rejection to generic network guidance and re-enables refresh', async () => {
+  it('clears the quiet discovery hint after a successful connection test', async () => {
+    const model = savedProfile()
+    const discoverModels = vi.fn(async () => ({ success: false as const, reason: 'auth' as const }))
+    await renderSettings(model, discoverModels)
+    useLLMStore.setState({ testConnection: vi.fn(async () => ({ success: true as const })) })
+    await act(async () => {
+      await page.getByRole('button', { name: /^编辑「/ }).click()
+      await page.getByRole('button', { name: '获取模型列表', exact: true }).click()
+    })
+    await expect.element(page.getByText('取不到模型列表，可直接输入模型名称。', { exact: true })).toBeVisible()
+    await act(async () => {
+      await page.getByRole('button', { name: '测试连接', exact: true }).click()
+    })
+    expect(statusText()).toBeUndefined()
+  })
+
+  it('reduces an IPC rejection to quiet manual-entry guidance and re-enables refresh', async () => {
     const model = savedProfile()
     const sensitiveDetail = `ipc-${model.apiKey}-${model.baseUrl}`
     const discoverModels = vi.fn(async () => {
@@ -1238,7 +1206,7 @@ describe('model discovery settings flow', () => {
       await page.getByRole('button', { name: '获取模型列表', exact: true }).click()
     })
 
-    await expect.element(page.getByText('取不到模型列表，请检查网络，或直接填写模型名称。', { exact: true })).toBeVisible()
+    await expect.element(page.getByText('取不到模型列表，可直接输入模型名称。', { exact: true })).toBeVisible()
     expect(document.body.textContent).not.toContain(sensitiveDetail)
     await expect.element(page.getByRole('button', { name: '获取模型列表', exact: true })).toBeEnabled()
   })
@@ -1280,7 +1248,7 @@ describe('model discovery settings flow', () => {
     await addOpenAIModel()
     const form = modelNameInput().closest('div:has(> h3)')
     const labels = Array.from(form?.querySelectorAll('label') ?? []).map(label => label.textContent?.trim())
-    const order = ['服务商', '调用协议', 'Base URL', 'API Key', 'model（模型名称）'].map(label => labels.indexOf(label))
+    const order = ['服务商', '调用协议', 'Base URL', 'API Key', '模型名称'].map(label => labels.indexOf(label))
     expect(order.every(index => index >= 0)).toBe(true)
     expect(order).toEqual([...order].sort((left, right) => left - right))
 
@@ -1391,7 +1359,7 @@ describe('model discovery settings flow', () => {
     await addOpenAIModel()
     await typeInto(baseUrlInput('https://api.openai.com'), 'https://gateway.invalid/v1')
     await typeInto(apiKeyInput(), 'sk-gateway')
-    await expect.element(page.getByText('取不到模型列表，请直接填写模型名称。', { exact: true })).toBeVisible()
+    await expect.element(page.getByText('取不到模型列表，可直接输入模型名称。', { exact: true })).toBeVisible()
     await typeInto(modelNameInput(), 'gateway/private-model')
     await act(async () => { await page.getByRole('button', { name: '保存配置', exact: true }).click() })
     expect(saveModel).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: 'https://gateway.invalid/v1', modelName: 'gateway/private-model' }))
@@ -1412,7 +1380,7 @@ describe('model discovery settings flow', () => {
       await typeInto(modelNameInput(), 'gemini-3.8-flash')
     }
     await act(async () => {
-      await page.getByRole('button', { name: '高级设置', exact: true }).click()
+      await page.getByText('高级设置', { exact: true }).click()
       await page.getByLabelText('模型推理覆盖').selectOptions('off')
     })
     const settings = container?.querySelector('[data-model-reasoning-override-settings]')?.textContent ?? ''

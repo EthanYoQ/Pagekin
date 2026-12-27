@@ -90,3 +90,135 @@ export const CONNECTION_FAILURE_LABELS: Record<UsageReportFields<'first_connecti
   provider: ['模型服务商出错', 'Model provider error', 'モデルの提供元のエラー'],
   other: ['其他', 'Other', 'その他'],
 }
+
+const VALUE_LABELS: Readonly<Record<string, Readonly<Record<string, Label>>>> = {
+  platform: {
+    windows: ['Windows', 'Windows', 'Windows'],
+    macos: ['macOS', 'macOS', 'macOS'],
+    linux: ['Linux', 'Linux', 'Linux'],
+  },
+  statsAge: {
+    week_1: ['第 1 周', 'Week 1', '1週目'],
+    weeks_2_4: ['第 2 到 4 周', 'Weeks 2 to 4', '2〜4週目'],
+    weeks_5_12: ['第 5 到 12 周', 'Weeks 5 to 12', '5〜12週目'],
+    weeks_13_plus: ['13 周及以上', '13+ weeks', '13週以上'],
+  },
+  daysOpened: {
+    '1': ['1 天', '1 day', '1日'],
+    '2-3': ['2 到 3 天', '2 to 3 days', '2〜3日'],
+    '4-7': ['4 到 7 天', '4 to 7 days', '4〜7日'],
+  },
+  longestWorkChapters: {
+    '0': ['0 章', '0 chapters', '0章'],
+    '1-9': ['1 到 9 章', '1 to 9 chapters', '1〜9章'],
+    '10-49': ['10 到 49 章', '10 to 49 chapters', '10〜49章'],
+    '50-99': ['50 到 99 章', '50 to 99 chapters', '50〜99章'],
+    '100-299': ['100 到 299 章', '100 to 299 chapters', '100〜299章'],
+    '300+': ['300 章及以上', '300+ chapters', '300章以上'],
+  },
+  modelEndpoint: {
+    cloud: ['云端', 'Cloud', 'クラウド'],
+    local: ['本地', 'Local', 'ローカル'],
+    both: ['云端和本地', 'Cloud and local', 'クラウドとローカル'],
+    none: ['未配置', 'None', '未設定'],
+  },
+  primary_work_mode: {
+    none: ['无', 'None', 'なし'],
+    original: ['原创', 'Original', 'オリジナル'],
+    imitation: ['拆书仿写', 'Reference analysis', '分析と模倣'],
+    manuscript_continuation: ['导入原稿续写', 'Imported manuscript', '原稿の続き執筆'],
+    mixed: ['多种混合', 'Mixed', '複数併用'],
+  },
+  weekly_finalized_chapters: {
+    '0': ['0 章', '0 chapters', '0章'],
+    '1_2': ['1 到 2 章', '1 to 2 chapters', '1〜2章'],
+    '3_5': ['3 到 5 章', '3 to 5 chapters', '3〜5章'],
+    '6_10': ['6 到 10 章', '6 to 10 chapters', '6〜10章'],
+    '11_plus': ['11 章及以上', '11+ chapters', '11章以上'],
+  },
+  longest_work_chars_bucket: {
+    none: ['0 字', 'None', 'なし'],
+    under_30k: ['3 万字以内', 'Under 30k', '3万字未満'],
+    '30k_100k': ['3 万到 10 万字', '30k to 100k', '3万〜10万字'],
+    '100k_300k': ['10 万到 30 万字', '100k to 300k', '10万〜30万字'],
+    '300k_plus': ['30 万字以上', '300k+', '30万字以上'],
+  },
+  writing_skill_tier: {
+    none: ['未启用', 'None', '未使用'],
+    builtin_only: ['仅内置', 'Built-in only', '組み込みのみ'],
+    custom_single: ['单个自定义', 'Single custom', '単体カスタム'],
+    custom_bundle: ['带附带文件的自定义', 'Custom bundle', '付属ファイル付きカスタム'],
+  },
+  weekly_furthest_stage: {
+    none: ['无', 'None', 'なし'],
+    setup: ['设定', 'Setup', '設定'],
+    outline: ['架构', 'Architecture', '構成'],
+    characters: ['角色', 'Characters', '人物'],
+    blueprint: ['蓝图', 'Blueprints', '章の設計図'],
+    draft: ['草稿', 'Draft', '下書き'],
+    review: ['审稿', 'Review', 'レビュー'],
+    finalized: ['定稿', 'Finalized', '定稿'],
+  },
+  revision_outcome: {
+    none: ['无', 'None', 'なし'],
+    mostly_applied: ['多数采纳', 'Mostly applied', '多くを採用'],
+    mixed: ['有采纳也有放弃', 'Mixed', '採用と破棄が混在'],
+    mostly_discarded: ['多数放弃', 'Mostly discarded', '多くを破棄'],
+  },
+  inline_ai_outcome: {
+    none: ['无', 'None', 'なし'],
+    mostly_accepted: ['多数采纳', 'Mostly accepted', '多くを採用'],
+    mixed: ['有采纳也有放弃', 'Mixed', '採用と破棄が混在'],
+    mostly_dismissed: ['多数放弃', 'Mostly dismissed', '多くを破棄'],
+  },
+  dominant_inline_action: {
+    none: ['无', 'None', 'なし'],
+    polish: ['润色', 'Polish', '推敲'],
+    expand: ['扩写', 'Expand', '加筆'],
+    condense: ['精简', 'Condense', '要約'],
+    rewrite: ['改写', 'Rewrite', '書き直し'],
+    continue: ['续写', 'Continue', '続きを書く'],
+  },
+  dominant_generation_failure: {
+    none: ['无', 'None', 'なし'],
+    context_overflow: ['内容超出窗口', 'Context too long', 'コンテキスト超過'],
+    timeout_or_network: ['超时或网络问题', 'Timeout or network', 'タイムアウト・通信問題'],
+    rate_limit_or_quota: ['限流或额度不足', 'Rate limit or quota', '利用制限・残高不足'],
+    auth_or_endpoint: ['密钥或地址问题', 'Key or endpoint', 'APIキー・接続先'],
+    parse_or_contract: ['返回格式异常', 'Invalid response format', '応答形式の異常'],
+    source_changed: ['原文已被修改', 'Source changed', '原文が変更された'],
+    other: ['其他', 'Other', 'その他'],
+  },
+  import_outcome: {
+    none: ['无', 'None', 'なし'],
+    completed: ['已完成', 'Completed', '完了'],
+    failed_or_abandoned: ['失败或中途放弃', 'Failed or cancelled', '失敗・中断'],
+    mixed: ['部分完成', 'Mixed', '一部完了'],
+  },
+  step: NEWCOMER_STEP_LABELS,
+  failure: CONNECTION_FAILURE_LABELS,
+  kind: REPORT_TITLES,
+}
+
+export function formatUsageFieldValue(
+  name: string,
+  value: unknown,
+  text: (zh: string, en: string, ja: string) => string,
+): string {
+  if (typeof value === 'boolean') {
+    if (name.startsWith('has')) return value ? text('有', 'Yes', 'あり') : text('没有', 'No', 'なし')
+    return value ? text('用过', 'Used', '使った') : text('没用过', 'Not used', '使っていない')
+  }
+  if (value === 'yes' || value === 'no') {
+    return value === 'yes' ? text('用过', 'Used', '使った') : text('没用过', 'Not used', '使っていない')
+  }
+  if (name === 'formatVersion' && typeof value === 'number') {
+    return text(`第 ${value} 版`, `Version ${value}`, `第${value}版`)
+  }
+  if (typeof value === 'string') {
+    const mapped = VALUE_LABELS[name]?.[value]
+    if (mapped) return text(...mapped)
+    return value
+  }
+  return String(value ?? '')
+}

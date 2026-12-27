@@ -148,8 +148,8 @@ describe('auto reasoning probe UI', () => {
 
     const editBtn = [...host!.querySelectorAll('button')].find(btn => btn.textContent?.includes('编辑'))!
     await act(async () => { editBtn.click() })
-    const advBtn = [...host!.querySelectorAll('button')].find(btn => btn.textContent?.includes('高级设置'))!
-    await act(async () => { advBtn.click() })
+    const advSummary = [...host!.querySelectorAll('summary')].find(el => el.textContent?.includes('高级设置'))!
+    await act(async () => { advSummary.click() })
     const resetBtn = [...host!.querySelectorAll('button')].find(btn => btn.textContent?.includes('恢复默认值'))!
     await act(async () => { resetBtn.click() })
     const saveBtn = [...host!.querySelectorAll('button')].find(btn => btn.textContent?.includes('保存配置'))!

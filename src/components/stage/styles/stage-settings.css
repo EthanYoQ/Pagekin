@@ -406,6 +406,116 @@
   box-shadow: 0 0 0 1px var(--rule);
 }
 
+.stage-set-form-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  box-shadow: 0 0 0 1px var(--accent-line);
+}
+
+.stage-set-form-hint {
+  margin: 0 auto 0 0;
+  font-size: var(--fs-12);
+  color: var(--ink-3);
+}
+
+.stage-set-inline-link {
+  margin: var(--s-1) 0 0 calc(-1 * var(--s-3));
+}
+
+.stage-set-inset {
+  padding: var(--s-3);
+  border-radius: var(--radius-lg);
+  background: var(--sunken);
+}
+
+.stage-set-test-failed {
+  margin-top: var(--s-3);
+}
+
+.stage-set-details {
+  display: flex;
+  flex-direction: column;
+}
+
+.stage-set-details > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-12);
+  line-height: 1.5;
+  color: var(--ink-2);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.stage-set-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.stage-set-details > summary:hover {
+  color: var(--ink);
+}
+
+.stage-set-details > summary:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.stage-set-details > summary > svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--ink-3);
+  transition: transform var(--dur-fast) var(--ease);
+}
+
+.stage-set-details[open] > summary > svg {
+  transform: rotate(90deg);
+}
+
+.stage-set-details-body {
+  margin-top: var(--s-3);
+}
+
+.stage-set-details-inset {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  margin: var(--s-2) 0 0;
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--radius-lg);
+  background: var(--sunken);
+  font-size: var(--fs-12);
+  color: var(--ink-2);
+}
+
+.stage-set-details-inset dt {
+  font-size: var(--fs-12);
+  color: var(--ink-3);
+}
+
+.stage-set-details-inset dd {
+  margin: 2px 0 0;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.stage-set-details-mono {
+  font-family: var(--font-mono);
+  font-size: var(--fs-12);
+  line-height: 1.6;
+}
+
+.stage-set-details-scroll {
+  max-height: 128px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
 .stage-set-rerank {
   border-radius: var(--radius-panel);
   background: var(--paper);

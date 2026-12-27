@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { BookOpen, FileText, FileUp, Library, RefreshCw, Search, TriangleAlert, X } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { BookOpen, FileText, FileUp, Library, MoreHorizontal, RefreshCw, Search, TriangleAlert, X } from 'lucide-react'
 import type { KBDocument } from '../../../services/knowledge-service'
 import type { ModelProfile } from '../../../shared/ipc-channels'
 import type { PlanningImportConflict, SameNameChoice } from '../../../shared/planning-import'
@@ -14,8 +14,8 @@ import { captureProjectSession } from '../../project-session-gate'
 import { Button } from '../../ui/Button'
 import { DangerConfirm } from '../../ui/DangerConfirm'
 import { EmptyState } from '../../ui/EmptyState'
+import { Menu } from '../../ui/Menu'
 import { Notice } from '../../ui/Notice'
-import { SegmentedControl } from '../../ui/SegmentedControl'
 import { InkDialog } from '../InkDialog'
 import { commandLabel } from '../shortcut-keys'
 import { ReferenceArchiveReader } from './ReferenceArchiveReader'
@@ -26,6 +26,15 @@ import { pluralEn } from '../../../shared/plural-en'
 import { useDraftUnits } from '../../../hooks/useDraftUnits'
 
 const TOP_K_OPTIONS = [5, 10, 20, 50] as const
+
+const SHELF_KEYS: Record<string, (index: number, count: number) => number> = {
+  ArrowRight: (index, count) => (index + 1) % count,
+  ArrowDown: (index, count) => (index + 1) % count,
+  ArrowLeft: (index, count) => (index - 1 + count) % count,
+  ArrowUp: (index, count) => (index - 1 + count) % count,
+  Home: () => 0,
+  End: (_, count) => count - 1,
+}
 
 function documentName(document: KBDocument): string {
   return document.fileName.replace(/\.[^.]+$/, '')
@@ -68,6 +77,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
   const [pendingDocId, setPendingDocId] = useState<string | null>(null)
   const [pendingArchiveRunId, setPendingArchiveRunId] = useState<string | null>(null)
   const [clearOpen, setClearOpen] = useState(false)
+  const shelfButtons = useRef<(HTMLButtonElement | null)[]>([])
   const sameName = useQuestion<PlanningImportConflict[], SameNameChoice>('cancel')
   const extraction = useQuestion<ModelProfile, boolean>(false)
   const saveRef = useRef(kb.saveDocument)
@@ -144,6 +154,36 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
     }
   }
 
+  const selectShelf = (nextRole: KnowledgeDocumentRole) => {
+    setShelf(nextRole)
+    if (selectedArchiveRunId !== null && nextRole !== 'reference') {
+      setSelectedArchiveRunId(null)
+    }
+    if (!dirty && kb.selectedDocId !== null) {
+      const openDoc = documents.find(document => document.id === kb.selectedDocId)
+      if (!openDoc || openDoc.role !== nextRole) {
+        kb.discardDraft()
+      }
+    }
+  }
+
+  const onShelfKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const move = SHELF_KEYS[event.key]
+    if (!move || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    if (shelves.length <= 1) return
+    event.preventDefault()
+    const currentIndex = Math.max(0, shelves.findIndex(item => item.role === current.role))
+    const nextIndex = move(currentIndex, shelves.length)
+    selectShelf(shelves[nextIndex].role)
+    shelfButtons.current[nextIndex]?.focus()
+  }
+
+  const shelfNameForRole = (role: KnowledgeDocumentRole) => {
+    if (role === 'finalized-chapter') return text('定稿章节', 'Final chapters', '定稿済みの章')
+    if (role === 'reference') return text('拆书参考', 'Analyzed novels', '分析した小説')
+    return text('创作资料', 'Planning material', '創作資料')
+  }
+
   const pickArchive = (runId: string) => {
     if (runId === selectedArchiveRunId) return
     if (dirty) {
@@ -175,26 +215,78 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
         <nav className="stage-kb-col stage-kb-docs" aria-label={text('资料', 'Materials', '資料')}>
           <div className="stage-kb-head">
             <h1 className="stage-kb-title">{text('知识库', 'Knowledge base', 'ナレッジベース')}</h1>
-            <Button variant="icon" size="sm" aria-label={text('刷新资料', 'Refresh materials', '資料を更新')} onClick={() => void kb.reload()}>
-              <RefreshCw size={14} aria-hidden="true" />
-            </Button>
+            <div className="stage-kb-head-actions">
+              <Button variant="icon" size="sm" aria-label={text('刷新资料', 'Refresh materials', '資料を更新')} onClick={() => void kb.reload()}>
+                <RefreshCw size={14} aria-hidden="true" />
+              </Button>
+              <Menu
+                label={text('更多操作', 'More actions', 'その他の操作')}
+                icon={<MoreHorizontal size={14} aria-hidden="true" />}
+                size="sm"
+                align="end"
+                groups={[
+                  {
+                    id: 'refresh',
+                    items: [{
+                      id: 'refresh-materials',
+                      label: text('刷新资料', 'Refresh materials', '資料を更新'),
+                      onSelect: () => void kb.reload(),
+                    }],
+                  },
+                  {
+                    id: 'danger',
+                    tone: 'danger',
+                    items: [{
+                      id: 'clear-kb',
+                      label: text('清空知识库…', 'Clear knowledge base…', 'ナレッジベースを空にする…'),
+                      disabled: kb.clearing || (stats.documentCount === 0 && stats.totalChunks === 0),
+                      onSelect: () => setClearOpen(true),
+                    }],
+                  },
+                ]}
+              />
+            </div>
           </div>
           <p className="stage-kb-help">{text('写作、审稿、修稿时，AI 会查创作资料；写作时还会查定稿章节。', 'AI looks up planning material while drafting, reviewing and revising, plus final chapters while drafting.', '執筆・レビュー・改稿時に、AIが創作資料を参照します。執筆時は定稿済みの章も参照します。')}</p>
           <Button variant="secondary" className="stage-kb-import" disabled={kb.importing} onClick={startImport}>
-            <FileUp size={14} aria-hidden="true" />{kb.importing ? text('导入中…', 'Importing…', 'インポート中…') : text('导入创作资料', 'Import planning material', '創作資料をインポート')}
+            <FileUp size={14} aria-hidden="true" />{kb.importing ? text('导入中…', 'Importing…', 'インポート中…') : text('导入创作资料', 'Import material', '創作資料をインポート')}
           </Button>
-          <SegmentedControl<KnowledgeDocumentRole>
-            label={text('资料书架', 'Material shelves', '資料の本棚')}
-            value={current.role}
-            onChange={setShelf}
-            options={shelves.map(({ role, name, count }) => ({
-              value: role,
-              label: (documentsKnown && !(role === 'reference' && kb.archiveError))
-                ? text(`${name} ${count}`, `${name} ${count}`, `${name} ${count}件`)
-                : name,
-            }))}
-          />
-          <p className="stage-kb-help">{current.use}</p>
+          <div className="stage-kb-shelf-section">
+            <p className="stage-kb-group-label" aria-hidden="true">{text('书架', 'Shelves', '本棚')}</p>
+            <div
+              className="stage-kb-shelves"
+              role="radiogroup"
+              aria-label={text('资料书架', 'Material shelves', '資料の本棚')}
+              onKeyDown={onShelfKeyDown}
+            >
+              {shelves.map(({ role, Icon, name, count, use }, index) => {
+                const isCurrent = role === current.role
+                const showCount = documentsKnown && !(role === 'reference' && kb.archiveError)
+                return (
+                  <div key={role} className="stage-kb-shelf-entry">
+                    <button
+                      ref={element => { shelfButtons.current[index] = element }}
+                      type="button"
+                      role="radio"
+                      aria-checked={isCurrent}
+                      tabIndex={isCurrent ? 0 : -1}
+                      className="stage-kb-shelf"
+                      onClick={() => selectShelf(role)}
+                    >
+                      <Icon size={14} aria-hidden="true" />
+                      <span className="stage-kb-shelf-name">{name}</span>
+                      {showCount && <>
+                        {' '}
+                        <span className="stage-kb-shelf-count">{text(`${count}`, `${count}`, `${count}件`)}</span>
+                      </>}
+                    </button>
+                    {isCurrent && <p className="stage-kb-help stage-kb-shelf-use">{use}</p>}
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+          <p className="stage-kb-group-label stage-kb-group-label--docs" aria-hidden="true">{text('资料', 'Materials', '資料')}</p>
           <ul className="stage-kb-list">
             {current.role === 'reference' && referenceArchives.length > 0 && (
               <>
@@ -243,12 +335,6 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
               <li className="stage-kb-help">{kb.documentsLoaded ? current.empty : text('正在读取…', 'Loading…', '読み込み中…')}</li>
             )}
           </ul>
-          <div className="stage-kb-danger">
-            <p>{text('清空全部资料与检索记录，之后需要重新导入。', 'Remove all material and its search records. You will need to import again.', 'すべての資料と検索記録を消去します。資料は再度インポートする必要があります。')}</p>
-            <Button variant="danger" size="sm" disabled={kb.clearing || (stats.documentCount === 0 && stats.totalChunks === 0)} onClick={() => setClearOpen(true)}>
-              {text('清空知识库…', 'Clear knowledge base…', 'ナレッジベースを空にする…')}
-            </Button>
-          </div>
         </nav>
 
         <section className="stage-kb-col stage-kb-reader" aria-label={text('资料原文', 'Material text', '資料の原文')}>
@@ -287,7 +373,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
           ) : (
             <>
               <header className="stage-kb-reader-head">
-                <div className="stage-kb-eyebrow">{text('作品资料 · 知识库', 'Reference · Knowledge base', '作品の資料 · ナレッジベース')}</div>
+                <div className="stage-kb-eyebrow">{`${shelfNameForRole(selected.role)} · ${text('知识库', 'Knowledge base', 'ナレッジベース')}`}</div>
                 {editable && documentCopy?.available && (
                   <div className="stage-kb-save">
                     {dirty && <span className="stage-kb-dirty">{text('有未保存的修改', 'Unsaved changes', '未保存の変更あり')}</span>}
@@ -306,9 +392,16 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
               {staleNotice}
               {!documentCopy ? <p className="stage-kb-help">{text('正在读取…', 'Loading…', '読み込み中…')}</p>
                 : !documentCopy.available ? (
-                  <Notice title={text('完整原文不可用', 'The full text is unavailable', '原文を全文表示できません。')}>
-                    {text('这份资料的原文没有存进作品，不能在这里查看或修改；它仍能用来查找。', 'This material’s text was not stored in the book, so it cannot be read or edited here. It can still be searched.', '原文が作品に保存されていないため、ここでの閲覧や編集はできません。検索には引き続き使えます。')}
-                  </Notice>
+                  selected.role === 'reference' ? (
+                    <>
+                      <p className="stage-kb-meta">{text('拆书参考 · 只保存要点，不保存原文', 'Analyzed novel · Stores key points only, not full text', '分析した小説 · 要点のみ保存され、原文は保存されません')}</p>
+                      <p className="stage-kb-help stage-kb-hint">{text('可以在右边的查找里搜到它的内容。', 'You can search its contents in the panel on the right.', '右側の検索欄から内容を検索できます。')}</p>
+                    </>
+                  ) : (
+                    <Notice title={text('完整原文不可用', 'The full text is unavailable', '原文を全文表示できません。')}>
+                      {text('这份资料的原文没有存进作品，不能在这里查看或修改；它仍能用来查找。', 'This material’s text was not stored in the book, so it cannot be read or edited here. It can still be searched.', '原文が作品に保存されていないため、ここでの閲覧や編集はできません。検索には引き続き使えます。')}
+                    </Notice>
+                  )
                 ) : !editable ? (
                   <>
                     {documentCopy.edited && <p className="stage-kb-meta">{text('以前改过的项目副本', 'Previously edited project copy', '以前編集したプロジェクト内のコピー')}</p>}
@@ -353,8 +446,14 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
           <p className="stage-kb-help">
             {hasMeaningSearch && text('可以按意思和字词查找。', 'Search by meaning and by words.', '意味や語句で検索できます。')}
             {!hasMeaningSearch && !suggestRetrievalModel && text('可以按字词查找。', 'Search by words.', '語句で検索できます。')}
-            {suggestRetrievalModel && <>{text('可以按字词查找。配置检索模型后，还能按意思查找。', 'Search by words. Set up a retrieval model to also search by meaning.', '語句で検索できます。検索モデルを設定すると、意味でも検索できます。')}{' '}
-              <Button variant="text" size="sm" onClick={openSettings}>{text('去设置', 'Open settings', '設定を開く')}</Button></>}
+            {suggestRetrievalModel && (
+              <>
+                {text('可以按字词查找。配置检索模型后，还能按意思查找。', 'Search by words. Set up a retrieval model to also search by meaning.', '語句で検索できます。検索モデルを設定すると、意味でも検索できます。')}
+                <span className="stage-kb-search-link">
+                  <Button variant="text" size="sm" onClick={openSettings}>{text('去设置', 'Open settings', '設定を開く')}</Button>
+                </span>
+              </>
+            )}
           </p>
           {vectorless > 0 && (
             <Notice

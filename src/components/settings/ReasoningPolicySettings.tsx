@@ -59,7 +59,7 @@ export function ProjectCreativeStrategySettings() {
   }
 
   return (
-    <div className="rounded-lg border border-[var(--rule)] p-3">
+    <div className="stage-set-inset">
       <ProjectSettingsLock>
         <Label>{text('创作策略（当前项目）', 'Creative strategy (current project)', '執筆方針（このプロジェクト）')}</Label>
         <NativeSelect className={SETTINGS_FIELD}
@@ -73,7 +73,7 @@ export function ProjectCreativeStrategySettings() {
           <option value="consistency-first">{text('一致性优先', 'Consistency first', '一貫性を優先')}</option>
           <option value="deep-planning">{text('深度规划', 'Deep planning', '綿密に計画')}</option>
         </NativeSelect>
-        <p className="mt-1 text-[0.7rem] text-[var(--ink-3)]">
+        <p className="mt-1 text-[length:var(--fs-11)] text-[var(--ink-3)]">
           {!currentProject
             ? text('打开项目后可配置；该设置跟随项目，不随模型切换。', 'Open a project to configure this. It follows the project, not the selected model.', 'プロジェクトを開くと設定できます。方針はプロジェクトごとに保存され、モデルを切り替えても変わりません。')
             : projectSaveState === 'saving'
@@ -345,7 +345,7 @@ export function ModelReasoningOverrideSettings({
           <option value="xhigh">{text('极高', 'XHigh', '極めて高い')}</option>
           <option value="max">{text('最高', 'Max', '最高')}</option>
         </NativeSelect>
-        <p className="mt-1 text-[0.7rem] text-[var(--ink-3)]">
+        <p className="mt-1 text-[length:var(--fs-11)] text-[var(--ink-3)]">
           {text(
             '这是请求偏好，不是跨服务商的统一质量刻度；实际值取决于已验证的模型映射。',
             'This is a request preference, not a universal quality scale; the effective value depends on a verified model mapping.',
@@ -353,7 +353,7 @@ export function ModelReasoningOverrideSettings({
           )}
         </p>
         {mapping?.adapter === 'gemini-thinking-level' && mapping.supportedEfforts.some(e => e === 'off' || e === 'low') && (
-          <p className="mt-1 text-[0.7rem] text-[var(--ink-3)]">
+          <p className="mt-1 text-[length:var(--fs-11)] text-[var(--ink-3)]">
             {text(
               'Gemini 3 无法完全关闭思考。选「关闭」时发送该模型支持的最低一档。',
               'Gemini 3 cannot turn thinking fully off. Off sends the lowest level this model supports.',
@@ -368,11 +368,11 @@ export function ModelReasoningOverrideSettings({
         <textarea aria-label={text('推理参数映射 JSON', 'Reasoning mapping JSON', '推論パラメーターのマッピング JSON')} className={cn("w-full font-mono text-xs", SETTINGS_AREA)} rows={6}
           value={mappingDraft ?? JSON.stringify(model.reasoningMapping ?? null, null, 2)}
           onChange={event => { setMappingDraft(event.target.value); setMappingError(false) }} />
-        <button type="button" onClick={applyMapping}>{text('应用映射', 'Apply mapping', 'マッピングを適用')}</button>
+        <Button type="button" variant="secondary" size="sm" onClick={applyMapping}>{text('应用映射', 'Apply mapping', 'マッピングを適用')}</Button>
         {mappingError && <p role="alert">{text('映射无效，未应用。请检查适配器、档位和值类型。', 'Invalid mapping; not applied. Check adapter, efforts and value types.', 'マッピングが無効なため適用できませんでした。アダプター、レベル、値の型を確認してください。')}</p>}
       </details>
 
-      <div className="space-y-1.5 rounded-md bg-[var(--surface)] p-2" aria-label={text('实际生效推理强度', 'Effective reasoning effort', '実際に適用される推論強度')}>
+      <div className="space-y-1.5 rounded-[var(--radius-lg)] bg-[var(--sunken)] p-3" aria-label={text('实际生效推理强度', 'Effective reasoning effort', '実際に適用される推論強度')}>
         <div className="flex items-center justify-between gap-2">
           <p className="text-xs" data-reasoning-mapping-source={mappingSource}>{mappingSourceLabel}</p>
           {supportsProbe && (
@@ -391,7 +391,7 @@ export function ModelReasoningOverrideSettings({
           )}
         </div>
         {supportsProbe && mappingSource === 'preset' && (
-          <p className="text-[0.7rem] text-[var(--ink-3)]">
+          <p className="text-[length:var(--fs-11)] text-[var(--ink-3)]">
             {text(
               '已有内置资料匹配，探测结果仅供参考。',
               'A built-in catalog match already applies. Probe results are for reference.',
@@ -400,11 +400,11 @@ export function ModelReasoningOverrideSettings({
           </p>
         )}
         {activeReceipt && (
-          <div className="space-y-2 rounded-md border border-[var(--rule-strong)] bg-[var(--paper)] p-2 text-xs" data-reasoning-probe-receipt={activeReceipt.status}>
+          <div className="space-y-2 rounded-[var(--radius-lg)] bg-[var(--sunken)] p-3 text-xs" data-reasoning-probe-receipt={activeReceipt.status}>
             <div className="flex items-center justify-between gap-2">
               <span className="font-medium text-[var(--ink)]">{probeStatusLabel(activeReceipt.status)}</span>
               {activeReceipt.baseline && (
-                <span className="text-[0.7rem] text-[var(--ink-3)]">
+                <span className="text-[length:var(--fs-11)] text-[var(--ink-3)]">
                   {text('基线', 'Baseline', '基準')}{text('：', ': ', '：')}
                   {activeReceipt.baseline.reasoningTokens !== null
                     ? `${activeReceipt.baseline.reasoningTokens} tok / `
@@ -414,12 +414,12 @@ export function ModelReasoningOverrideSettings({
               )}
             </div>
             {activeReceipt.error && (
-              <p className="text-[0.7rem] text-[var(--ink-2)]">{activeReceipt.error}</p>
+              <p className="text-[length:var(--fs-11)] text-[var(--ink-2)]">{activeReceipt.error}</p>
             )}
             {activeReceipt.attempts.length > 0 && (
               <ul className="space-y-1">
                 {activeReceipt.attempts.map((attempt, idx) => (
-                  <li key={`${attempt.axis}-${attempt.adapter}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 text-[0.7rem] text-[var(--ink-2)]">
+                  <li key={`${attempt.axis}-${attempt.adapter}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 text-[length:var(--fs-11)] text-[var(--ink-2)]">
                     <span className="font-mono text-[var(--ink)]">{attempt.axis}: {attempt.wireSummary}</span>
                     <span className="text-[var(--ink-3)]">
                       {attempt.outcome === 'passed' && attempt.selected === false
@@ -458,7 +458,7 @@ export function ModelReasoningOverrideSettings({
         {outcome(text('审稿与修订', 'Review and revision', 'レビューと改稿'), review)}
         {outcome(text('定稿提取', 'Post-finalization extraction', '定稿後の抽出'), extraction)}
         {mappingSource === 'probed' && !isAutoProbeCoverageComplete(model) && (
-          <p className="text-[0.7rem] text-[var(--ink-3)]" data-reasoning-probed-partial>
+          <p className="text-[length:var(--fs-11)] text-[var(--ink-3)]" data-reasoning-probed-partial>
             {text(
               '部分高档位仍使用服务商默认；如需限制，可手动切换模型推理覆盖。',
               'Some higher stages still use provider default. Switch Model reasoning override manually if you need to limit them.',
@@ -467,7 +467,7 @@ export function ModelReasoningOverrideSettings({
           </p>
         )}
       </div>
-      <p className="text-[0.7rem] text-[var(--ink-3)]">
+      <p className="text-[length:var(--fs-11)] text-[var(--ink-3)]">
         {text(
           '原始推理不会作为章节正文或写入小说长期记忆。',
           'Raw reasoning is not treated as chapter prose or persisted into long-term novel memory.',
@@ -484,7 +484,7 @@ export default function ReasoningPolicySettings(props: {
   onClearReasoningMapping?: () => void
 }) {
   return (
-    <div className="space-y-3 rounded-lg border border-[var(--rule)] p-3" data-reasoning-policy-settings>
+    <div className="space-y-3" data-reasoning-policy-settings>
       <ProjectCreativeStrategySettings />
       <ModelReasoningOverrideSettings {...props} />
     </div>

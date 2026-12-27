@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { ChevronDown } from 'lucide-react'
 import { failureText } from '../../i18n/app-errors'
 import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
 import { Button } from '../ui/Button'
@@ -31,7 +32,10 @@ export default function UsageStatsRow() {
         {failure && <p className="stage-set-error" role="alert">{failureText(currentInterfaceLocale(), failure)}</p>}
       </div>
       <div className="stage-set-row-ctl">
-        <Button variant="text" size="sm" aria-expanded={showContents} onClick={() => { void load(); setShowContents(shown => !shown) }}>{text('查看详细内容', 'View details', '詳しい内容を見る')}</Button>
+        <Button variant="text" size="sm" className="usage-stats-toggle" aria-expanded={showContents} onClick={() => { void load(); setShowContents(shown => !shown) }}>
+          {text('查看详细内容', 'View details', '詳しい内容を見る')}
+          <ChevronDown size={14} aria-hidden="true" className="usage-stats-toggle-chevron" />
+        </Button>
         <Check kind="switch" checked={view.state === 'on'} disabled={saving || view.state === 'stopped'} onChange={enabled => void choose(enabled)}
           label={<span className="stage-visually-hidden">{title}</span>} />
       </div>

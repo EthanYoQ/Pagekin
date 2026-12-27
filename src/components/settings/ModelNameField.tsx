@@ -18,7 +18,7 @@ function matches(model: DiscoveredModel, query: string): boolean {
   return !needle || model.value.toLowerCase().includes(needle) || Boolean(displayName(model)?.toLowerCase().includes(needle))
 }
 
-export interface ModelNameStatus { text: string; tone: 'muted' | 'error'; shownByTest?: boolean }
+export interface ModelNameStatus { text: string; tone: 'muted' | 'error' }
 
 export function ModelNameField({
   value, placeholder, candidates, refreshing, status, onInput, onSelect, onOpen, onRefresh, inputRef,
@@ -121,7 +121,7 @@ export function ModelNameField({
         else hide()
       }}
     >
-      <Label htmlFor={inputId}>{text('model（模型名称）', 'model', 'model（モデル名）')}</Label>
+      <Label htmlFor={inputId}>{text('模型名称', 'Model name', 'モデル名')}</Label>
       <div className="flex items-center gap-2">
         <div className="relative min-w-0 flex-1">
           <Input
@@ -182,7 +182,7 @@ export function ModelNameField({
       </div>
       {(status || emptyHint) && (
         <p role="status" className="mt-1 text-xs text-[var(--ink-3)]">
-          {status && <span id={statusId} className={cn('block', status.tone === 'error' && 'text-[var(--danger)]', status.shownByTest && 'invisible')}>{status.text}</span>}
+          {status && <span id={statusId} className={cn('block', status.tone === 'error' && 'text-[var(--danger)]')}>{status.text}</span>}
           {emptyHint && <span id={hintId} className="block">{emptyHint}</span>}
         </p>
       )}

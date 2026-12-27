@@ -1,10 +1,5 @@
-import {
-  Copy,
-  Eye,
-  OctagonAlert,
-  Pencil,
-  Trash2,
-} from 'lucide-react'
+import { useId } from 'react'
+import { ChevronRight, MoreHorizontal, ScrollText } from 'lucide-react'
 import type { WritingLanguage } from '../../shared/writing-language'
 import {
   WRITING_SKILL_STAGES,
@@ -17,21 +12,22 @@ import {
 } from '../../services/agent/writing-skill-bindings'
 import { useLocaleStore } from '../../stores/locale-store'
 import { Button } from '../ui/Button'
-import { NativeSelect } from '../ui/NativeSelect'
+import { EmptyState } from '../ui/EmptyState'
+import { Menu, type MenuGroupSpec } from '../ui/Menu'
 import ProjectSettingsLock from './ProjectSettingsLock'
-import { SETTINGS_FIELD } from './settings-field'
-import { cn } from '../../lib/utils'
 import {
   brokenBindingLabel,
   brokenBindingReason,
   canEditWritingSkillInPlace,
-  formatBytes,
   formatCompatibilityReasons,
+  languageLabel,
   localizedSkillDescription,
   localizedSkillLabel,
+  shortIncompatibilitySummary,
   skillLabel,
   SOURCE_COPY,
   STAGE_COPY,
+  STAGE_DESC,
   stageCopy,
   stageSelectValue,
 } from './skill-settings-model'
@@ -62,35 +58,45 @@ export function SkillLibrarySections({
   onRemoveSkill: (skill: LoadedSkill) => void
 }) {
   const text = useLocaleStore(state => state.text)
+  const baseId = useId()
 
   return (
     <ProjectSettingsLock>
-      <section className="space-y-3" aria-labelledby="writing-skill-bindings-title">
-        <div>
-          <h3 id="writing-skill-bindings-title" className="text-sm font-semibold text-[var(--ink)]">
-            {text('当前项目阶段绑定', 'Current project stage bindings', 'このプロジェクトの工程別割り当て')}
-          </h3>
-          <p className="mt-1 text-xs text-[var(--ink-3)]">
-            {hasOpenProject
-              ? text('每个阶段最多启用一个 Skill；工作流启动时会冻结当次内容。', 'Each stage uses at most one skill; its content is frozen when the workflow starts.', '各工程に割り当てられる Skill は1つまでです。実行開始時の内容をその回の実行が終わるまで使います。')
-              : text('请先打开项目再绑定 Skill。', 'Open a project to bind skills.', 'プロジェクトを開いてから Skill を割り当ててください。')}
-          </p>
+      <section className="skills-section" aria-labelledby="writing-skill-bindings-title">
+        <div className="skills-section-head">
+          <h2 id="writing-skill-bindings-title" className="skills-section-title">
+            {text('本作品的阶段 Skill', 'Stage skills for this book', 'この作品の工程別 Skill')}
+          </h2>
         </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        {!hasOpenProject && (
+          <p className="skills-section-note">
+            {text('打开一部作品后，就能给各阶段选定 Skill。', 'Open a book to assign skills to each stage.', '作品を開くと各工程に Skill を割り当てられます。')}
+          </p>
+        )}
+        <div className="stage-set-rows">
           {WRITING_SKILL_STAGES.map((stage) => {
             const diagnosis = stageDiagnoses[stage]
             const broken = diagnosis.status !== 'unbound' && diagnosis.status !== 'valid'
             const selectValue = stageSelectValue(diagnosis)
+            const selectId = `${baseId}-stage-${stage}`
+            const errorId = `${baseId}-stage-error-${stage}`
             return (
-              <div key={stage} className="space-y-1.5">
-                <label className="block space-y-1 text-xs text-[var(--ink-2)]">
-                  <span>{stageCopy(text, stage)}</span>
-                  <NativeSelect
-                    className={cn(SETTINGS_FIELD, broken && 'border-[var(--danger-line)] text-[var(--danger)]')}
+              <div key={stage} className="stage-set-row">
+                <div>
+                  <label htmlFor={selectId} className="stage-set-row-title">
+                    {stageCopy(text, stage)}
+                  </label>
+                  <p className="stage-set-row-desc">{text(...STAGE_DESC[stage])}</p>
+                </div>
+                <div className="stage-set-row-ctl">
+                  <select
+                    id={selectId}
+                    className="stage-select"
                     value={selectValue}
                     onChange={event => onUpdateBinding(stage, event.target.value)}
                     disabled={busy || !hasOpenProject}
                     aria-invalid={broken || undefined}
+                    aria-describedby={broken ? errorId : undefined}
                     aria-label={text(`${STAGE_COPY[stage][0]} Skill`, `${STAGE_COPY[stage][1]} skill`, `${STAGE_COPY[stage][2]} Skill`)}
                   >
                     <option value="">{text('不启用', 'Disabled', '使用しない')}</option>
@@ -100,32 +106,37 @@ export function SkillLibrarySections({
                       </option>
                     )}
                     {selectableSkills.map(skill => (
-                      <option key={skill.skillId} value={skill.skillId}>{localizedSkillLabel(skill, text)}</option>
+                      <option key={skill.skillId} value={skill.skillId}>
+                        {localizedSkillLabel(skill, text)}
+                      </option>
                     ))}
-                  </NativeSelect>
-                </label>
+                  </select>
+                </div>
                 {broken && (
-                  <div
-                    role="alert"
-                    aria-label={text(`${STAGE_COPY[stage][0]}失效绑定`, `${STAGE_COPY[stage][1]} invalid binding`, `${STAGE_COPY[stage][2]}の無効な割り当て`)}
-                    className="rounded-[var(--radius-lg)] border border-[var(--danger-line)] bg-[var(--danger-soft)] px-3 py-2.5 text-xs"
-                  >
-                    <div className="flex items-start gap-2">
-                      <OctagonAlert size={15} aria-hidden className="mt-0.5 shrink-0 text-[var(--danger)]" />
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <p className="font-medium text-[var(--danger)]">
-                          {text('当前绑定已失效，生成将无法开始', 'This binding is invalid and blocks generation', 'この割り当ては無効なため生成を開始できません')}
+                  <div className="stage-set-row-extra">
+                    <div
+                      id={errorId}
+                      role="alert"
+                      aria-label={text(`${STAGE_COPY[stage][0]}失效绑定`, `${STAGE_COPY[stage][1]} invalid binding`, `${STAGE_COPY[stage][2]}の無効な割り当て`)}
+                      className="skills-invalid-field"
+                    >
+                      <div className="skills-invalid-line">
+                        <p className="skills-invalid-msg">
+                          {text('这个 Skill 失效了，生成会被拦下。', 'This skill is invalid and blocks generation.', 'この Skill は無効なため生成できません。')}
                         </p>
-                        <p className="break-words leading-5 text-[var(--ink)]">
-                          {brokenBindingReason(diagnosis, text)}
-                        </p>
+                        <Button variant="text" size="sm" onClick={() => onUpdateBinding(stage, '')} disabled={busy}>
+                          {text('清除绑定', 'Clear binding', '割り当てを解除')}
+                        </Button>
                       </div>
-                    </div>
-                    <div className="mt-2 flex justify-end">
-                      <Button variant="danger" size="sm" onClick={() => onUpdateBinding(stage, '')} disabled={busy}>
-                        <Trash2 size={13} aria-hidden />
-                        {text('清除失效绑定', 'Clear invalid binding', '無効な割り当てを解除')}
-                      </Button>
+                      <details className="skills-details">
+                        <summary>
+                          <ChevronRight size={14} aria-hidden />
+                          <span>{text('查看原因', 'View reason', '理由を見る')}</span>
+                        </summary>
+                        <div className="skills-details-body">
+                          <p>{brokenBindingReason(diagnosis, text)}</p>
+                        </div>
+                      </details>
                     </div>
                   </div>
                 )}
@@ -135,105 +146,147 @@ export function SkillLibrarySections({
         </div>
       </section>
 
-      <section className="space-y-2" aria-labelledby="writing-skill-library-title">
-        <h3 id="writing-skill-library-title" className="text-sm font-semibold text-[var(--ink)]">
-          {text('Skill 库', 'Skill library', 'Skill ライブラリ')}
-        </h3>
+      <section className="skills-section" aria-labelledby="writing-skill-library-title">
+        <div className="skills-section-head">
+          <h2 id="writing-skill-library-title" className="skills-section-title">
+            {text('Skill 库', 'Skill library', 'Skill ライブラリ')}
+          </h2>
+          {visibleSkills.length > 0 && (
+            <span className="skills-section-count">{visibleSkills.length}</span>
+          )}
+        </div>
         {visibleSkills.length === 0 ? (
-          <div className="rounded-[var(--radius-panel)] border border-dashed border-[var(--rule)] py-8 text-center text-xs text-[var(--ink-3)]">
-            {text('暂无可用 Skill', 'No skills available', '利用できる Skill はありません。')}
-          </div>
-        ) : visibleSkills.map((skill) => {
-          const activeStages = WRITING_SKILL_STAGES.filter((stage) => {
-            const diagnosis = stageDiagnoses[stage]
-            return diagnosis.status === 'valid' && diagnosis.skill.skillId === skill.skillId
-          })
-          const compatibilityReasons = writingSkillCompatibilityReasons(
-            skill,
-            hasOpenProject ? writingLanguage : undefined,
-          )
-          const effectiveCompatible = skill.writingSkill.compatible && compatibilityReasons.length === 0
-          const damaged = compatibilityReasons.includes('bundle-damaged')
-          let statusLabel = text('不兼容', 'Incompatible', '非対応')
-          if (effectiveCompatible) statusLabel = text('兼容', 'Compatible', '対応')
-          else if (damaged) statusLabel = text('已损坏', 'Damaged', '破損')
-          const displayLabel = localizedSkillLabel(skill, text)
-          const rawLabel = skillLabel(skill)
-          const canEditInPlace = canEditWritingSkillInPlace(skill)
+          <EmptyState
+            icon={<ScrollText />}
+            heading={text('还没有可用的 Skill', 'No skills available', '利用できる Skill はありません')}
+            description={text('从上方导入或新建一个写作 Skill。', 'Import or create a writing skill from the buttons above.', '上のボタンから執筆 Skill をインポートまたは作成できます。')}
+            action={null}
+          />
+        ) : (
+          <ul className="stage-set-models">
+            {visibleSkills.map((skill) => {
+              const activeStages = WRITING_SKILL_STAGES.filter((stage) => {
+                const diagnosis = stageDiagnoses[stage]
+                return diagnosis.status === 'valid' && diagnosis.skill.skillId === skill.skillId
+              })
+              const compatibilityReasons = writingSkillCompatibilityReasons(
+                skill,
+                hasOpenProject ? writingLanguage : undefined,
+              )
+              const effectiveCompatible = skill.writingSkill.compatible && compatibilityReasons.length === 0
+              const displayLabel = localizedSkillLabel(skill, text)
+              const rawLabel = skillLabel(skill)
+              const canEditInPlace = canEditWritingSkillInPlace(skill)
+              const activeStageText = activeStages.length > 0
+                ? text(
+                    `已用于 ${activeStages.map(stage => stageCopy(text, stage)).join('、')}`,
+                    `Used in ${activeStages.map(stage => stageCopy(text, stage)).join(', ')}`,
+                    `${activeStages.map(stage => stageCopy(text, stage)).join('・')}で使用中`,
+                  )
+                : null
+              const metaLine = [
+                languageLabel(skill.writingSkill.metadata.language, text),
+                text(
+                  `适合 ${stageCopy(text, skill.writingSkill.suggestedStage)}`,
+                  `Best for ${stageCopy(text, skill.writingSkill.suggestedStage)}`,
+                  `${stageCopy(text, skill.writingSkill.suggestedStage)}向け`,
+                ),
+                activeStageText,
+              ].filter(Boolean).join(' · ')
 
-          return (
-            <div key={skill.skillId} className="flex flex-wrap items-start gap-2 rounded-[var(--radius-panel)] border border-[var(--rule)] bg-[var(--paper)] px-4 py-3">
-              <div className="min-w-0 flex-1 basis-60">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-medium text-[var(--ink)]">{displayLabel}</span>
-                  <span className="rounded-full bg-[var(--sunken)] px-2 py-0.5 text-[0.68rem] text-[var(--ink-3)]">
-                    {text(SOURCE_COPY[skill.source][0], SOURCE_COPY[skill.source][1], SOURCE_COPY[skill.source][2])}
-                  </span>
-                  <span className={`text-[0.68rem] ${effectiveCompatible ? 'text-[var(--ok)]' : 'text-[var(--warn)]'}`}>
-                    {statusLabel}
-                  </span>
-                </div>
-                <p className="mt-1 text-xs leading-5 text-[var(--ink-3)]">{localizedSkillDescription(skill, text)}</p>
-                {!effectiveCompatible && compatibilityReasons.length > 0 && (
-                  <p className="mt-1 text-xs leading-5 text-[var(--ink-2)]">
-                    {formatCompatibilityReasons(compatibilityReasons, text)}
-                  </p>
-                )}
-                <div className="mt-1 flex flex-wrap gap-x-4 gap-y-0.5 text-[0.7rem] text-[var(--ink-2)]">
-                  <span>{text('版本', 'Version', 'バージョン')}: {skill.metadata.version ?? '—'}</span>
-                  <span>{text('语言', 'Language', '言語')}: {skill.writingSkill.metadata.language}</span>
-                  <span>{text('大小', 'Size', 'サイズ')}: {formatBytes(skill.writingSkill.utf8Bytes)}</span>
-                  <span>{text('启用阶段', 'Enabled stage', '使用する工程')}: {activeStages.length ? activeStages.map(stage => stageCopy(text, stage)).join(text('、', ', ', '、')) : text('未启用', 'None', '未使用')}</span>
-                </div>
-              </div>
-              <Button
-                variant="text"
-                size="sm"
-                onClick={() => onViewSkill(skill)}
-                disabled={busy}
-                aria-label={text(`查看 ${displayLabel}`, `View ${displayLabel}`, `${displayLabel}を表示`)}
-              >
-                <Eye size={13} aria-hidden />
-                {text('查看', 'View', '表示')}
-              </Button>
-              <Button
-                variant="text"
-                size="sm"
-                onClick={() => onForkSkill(skill)}
-                disabled={busy}
-                aria-label={text(`复制并编辑 ${displayLabel}…`, `Copy & edit ${displayLabel}…`, `${displayLabel}を複製して編集…`)}
-              >
-                <Copy size={13} aria-hidden />
-                {text('复制并编辑…', 'Copy & edit…', '複製して編集…')}
-              </Button>
-              {canEditInPlace && (
-                <Button
-                  variant="text"
-                  size="sm"
-                  onClick={() => onEditSkill(skill)}
-                  disabled={busy}
-                  aria-label={text(`编辑 ${rawLabel}`, `Edit ${rawLabel}`, `${rawLabel}を編集`)}
+              const menuGroups: MenuGroupSpec[] = [
+                {
+                  id: 'edit',
+                  items: [
+                    {
+                      id: 'fork',
+                      label: text('复制并编辑…', 'Copy & edit…', '複製して編集…'),
+                      disabled: busy,
+                      onSelect: () => onForkSkill(skill),
+                    },
+                    ...(canEditInPlace ? [{
+                      id: 'edit-in-place',
+                      label: text('编辑…', 'Edit…', '編集…'),
+                      disabled: busy,
+                      onSelect: () => onEditSkill(skill),
+                    }] : []),
+                  ],
+                },
+                ...(skill.source !== 'builtin' ? [{
+                  id: 'danger',
+                  tone: 'danger' as const,
+                  items: [{
+                    id: 'remove',
+                    label: skill.source === 'user'
+                      ? text('卸载…', 'Uninstall…', 'アンインストール…')
+                      : text('删除…', 'Delete…', '削除…'),
+                    disabled: busy || (skill.source === 'project' && !hasOpenProject),
+                    onSelect: () => onRemoveSkill(skill),
+                  }],
+                }] : []),
+              ]
+
+              return (
+                <li
+                  key={skill.skillId}
+                  data-skill-card={skill.skillId}
+                  className="stage-set-model skills-card"
+                  data-default={activeStages.length > 0 || undefined}
                 >
-                  <Pencil size={13} aria-hidden />
-                  {text('编辑…', 'Edit…', '編集…')}
-                </Button>
-              )}
-              {skill.source !== 'builtin' && (
-                <Button
-                  variant="icon"
-                  size="sm"
-                  onClick={() => onRemoveSkill(skill)}
-                  disabled={busy || (skill.source === 'project' && !hasOpenProject)}
-                  aria-label={skill.source === 'user'
-                    ? text(`卸载 ${rawLabel}`, `Uninstall ${rawLabel}`, `${rawLabel}をアンインストール`)
-                    : text(`删除 ${rawLabel}`, `Delete ${rawLabel}`, `${rawLabel}を削除`)}
-                >
-                  <Trash2 size={14} />
-                </Button>
-              )}
-            </div>
-          )
-        })}
+                  <span className="stage-set-model-mark" aria-hidden="true">
+                    <ScrollText size={16} />
+                  </span>
+                  <div className="stage-set-model-text">
+                    <div className="stage-set-model-name">
+                      <span>{displayLabel}</span>
+                      <span className="skills-badge-muted">
+                        {text(...SOURCE_COPY[skill.source])}
+                      </span>
+                    </div>
+                    {localizedSkillDescription(skill, text) && (
+                      <p className="skills-card-desc">{localizedSkillDescription(skill, text)}</p>
+                    )}
+                    <p className="stage-set-model-meta">{metaLine}</p>
+                    {!effectiveCompatible && compatibilityReasons.length > 0 && (
+                      <div className="skills-card-warn">
+                        <span className="skills-card-warn-text">
+                          {shortIncompatibilitySummary(compatibilityReasons, text)}
+                        </span>
+                        <details className="skills-details">
+                          <summary>
+                            <ChevronRight size={14} aria-hidden />
+                            <span>{text('查看原因', 'View reason', '理由を見る')}</span>
+                          </summary>
+                          <div className="skills-details-body">
+                            <p>{formatCompatibilityReasons(compatibilityReasons, text)}</p>
+                          </div>
+                        </details>
+                      </div>
+                    )}
+                  </div>
+                  <div className="skills-card-actions">
+                    <Button
+                      variant="text"
+                      size="sm"
+                      onClick={() => onViewSkill(skill)}
+                      disabled={busy}
+                      aria-label={text(`查看 ${displayLabel}`, `View ${displayLabel}`, `${displayLabel}を表示`)}
+                    >
+                      {text('查看', 'View', '表示')}
+                    </Button>
+                    <Menu
+                      label={text(`「${rawLabel}」更多操作`, `More actions for ${rawLabel}`, `「${rawLabel}」のその他の操作`)}
+                      icon={<MoreHorizontal size={14} aria-hidden="true" />}
+                      size="sm"
+                      align="end"
+                      groups={menuGroups}
+                    />
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        )}
       </section>
     </ProjectSettingsLock>
   )

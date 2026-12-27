@@ -98,7 +98,7 @@ function PageBody({ page }: { page: SettingsSection }) {
     case 'prompts':
       return <><PageHeader page={page} /><ProjectSettingsLock><PromptSettings /></ProjectSettingsLock></>
     case 'skills':
-      return <><PageHeader page={page} /><SkillSettings /></>
+      return <SkillSettings header={action => <PageHeader page="skills" action={action} />} />
     case 'backup':
       return <><PageHeader page={page} /><ProjectSettingsLock><ProjectBackupPanel /></ProjectSettingsLock></>
     case 'about':

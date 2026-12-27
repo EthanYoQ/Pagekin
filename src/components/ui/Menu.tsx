@@ -20,6 +20,7 @@ export interface MenuGroupSpec {
 interface MenuProps {
   label: string
   icon?: ReactNode
+  size?: InkButtonSize
   trigger?: { content: ReactNode; className?: string; size?: InkButtonSize }
   groups: readonly MenuGroupSpec[]
   align?: 'start' | 'end'
@@ -28,7 +29,7 @@ interface MenuProps {
 const enabledItems = (menu: HTMLElement | null) =>
   Array.from(menu?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [])
 
-export function Menu({ label, icon, trigger, groups, align = 'start' }: MenuProps) {
+export function Menu({ label, icon, size, trigger, groups, align = 'start' }: MenuProps) {
   const { open, layerId, anchorRef, triggerRef, layerRef: menuRef, renderLayer, show, toggle, close } = useAnchoredLayer(align)
   const focusFirstOnOpen = useRef(false)
 
@@ -84,8 +85,8 @@ export function Menu({ label, icon, trigger, groups, align = 'start' }: MenuProp
       {trigger
         ? <Button variant="text" size={trigger.size} className={trigger.className} aria-label={label} {...triggerProps}>{trigger.content}</Button>
         : icon
-          ? <Button variant="icon" aria-label={label} {...triggerProps}>{icon}</Button>
-          : <Button variant="secondary" {...triggerProps}>{label}</Button>}
+          ? <Button variant="icon" size={size} aria-label={label} {...triggerProps}>{icon}</Button>
+          : <Button variant="secondary" size={size} {...triggerProps}>{label}</Button>}
       {open && renderLayer(
         <div
           id={layerId}

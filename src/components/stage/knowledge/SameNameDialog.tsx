@@ -41,7 +41,7 @@ export function SameNameDialog({ conflicts, onChoose }: SameNameDialogProps) {
           </li>
         )))}
       </ul>
-      <p className="pi-dialog-text">{text('替换后，旧的和里面的修改无法恢复。', 'Replacing permanently removes the old material and its edits.', '置き換えると、古い資料とその編集内容は元に戻せません。')}</p>
+      <p className="pi-dialog-recover">{text('替换后，旧的和里面的修改无法恢复。', 'Replacing permanently removes the old material and its edits.', '置き換えると、古い資料とその編集内容は元に戻せません。')}</p>
     </InkDialog>
   )
 }

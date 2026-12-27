@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, test } from 'vitest'
-import { checkColorLiterals, findColorLiterals } from '../check-color-literals.mjs'
+import { checkColorLiterals, findColorLiterals, findTailwindColorScales } from '../check-color-literals.mjs'
 
 const script = fileURLToPath(new URL('../check-color-literals.mjs', import.meta.url))
 const roots = []
@@ -49,7 +49,7 @@ test('令牌文件与测试文件不报错', () => {
     'src/components/ui/Probe.browser.tsx': "const c = '#000'\n",
     'src/components/ui/Clean.tsx': "export const style = { color: 'var(--ink)' }\n",
   })
-  assert.deepEqual(checkColorLiterals(root), { violations: [] })
+  assert.deepEqual(checkColorLiterals(root), { violations: [], staleBaseline: [] })
 })
 
 test('注释、锚点、Issue 编号与 HTML 实体不算色值', () => {
@@ -94,4 +94,68 @@ test('经 junction 或符号链接运行时照样检查，有违规就退出 1',
   } finally {
     fs.rmSync(link, { recursive: false, force: true })
   }
+})
+
+test('拦截新增与扩展前缀的 Tailwind 彩色色阶类，并按精确 token 多重集约束基线', () => {
+  assert.deepEqual(
+    findTailwindColorScales(
+      "const a = 'bg-red-500/10 border-l-red-500 border-t-amber-400 ring-offset-blue-500 outline-red-500 accent-blue-500 caret-red-500 decoration-red-500 divide-red-500 text-[var(--ok)]'",
+    ),
+    [
+      { line: 1, literal: 'bg-red-500/10' },
+      { line: 1, literal: 'border-l-red-500' },
+      { line: 1, literal: 'border-t-amber-400' },
+      { line: 1, literal: 'ring-offset-blue-500' },
+      { line: 1, literal: 'outline-red-500' },
+      { line: 1, literal: 'accent-blue-500' },
+      { line: 1, literal: 'caret-red-500' },
+      { line: 1, literal: 'decoration-red-500' },
+      { line: 1, literal: 'divide-red-500' },
+    ],
+  )
+
+  const root = fixture({
+    'src/components/settings/ModelTestResult.tsx': "export const cls = 'bg-red-500/10 border-l-red-500 ring-offset-blue-500'\n",
+    'src/components/settings/Clean.tsx': "export const cls = 'text-[var(--danger)] bg-[var(--sunken)]'\n",
+  })
+  const { violations, staleBaseline } = checkColorLiterals(root)
+  assert.deepEqual(violations.map(({ file, line, literal }) => `${file}:${line}:${literal}`), [
+    'src/components/settings/ModelTestResult.tsx:1:bg-red-500/10',
+    'src/components/settings/ModelTestResult.tsx:1:border-l-red-500',
+    'src/components/settings/ModelTestResult.tsx:1:ring-offset-blue-500',
+  ])
+  assert.deepEqual(staleBaseline, [])
+
+  const replacedRoot = fixture({
+    'src/components/dialogs/ExportDialog.tsx': "export const a = 'bg-fuchsia-900 bg-red-500/10'\n",
+  })
+  const replaced = checkColorLiterals(replacedRoot)
+  assert.deepEqual(replaced.violations, [
+    { file: 'src/components/dialogs/ExportDialog.tsx', line: 1, literal: 'bg-fuchsia-900' },
+  ])
+  assert.deepEqual(replaced.staleBaseline, [
+    { file: 'src/components/dialogs/ExportDialog.tsx', literal: 'bg-green-500/10', excess: 1 },
+  ])
+
+  const prependedRoot = fixture({
+    'src/components/dialogs/ExportDialog.tsx': [
+      "export const added = 'border-l-red-500'",
+      "export const legacyOk = 'bg-green-500/10'",
+      "export const legacyErr = 'bg-red-500/10'",
+    ].join('\n'),
+  })
+  const prepended = checkColorLiterals(prependedRoot)
+  assert.deepEqual(prepended.violations, [
+    { file: 'src/components/dialogs/ExportDialog.tsx', line: 1, literal: 'border-l-red-500' },
+  ])
+  assert.deepEqual(prepended.staleBaseline, [])
+
+  const shrunkRoot = fixture({
+    'src/components/dialogs/ExportDialog.tsx': "export const legacyErr = 'bg-red-500/10'\n",
+  })
+  const shrunk = checkColorLiterals(shrunkRoot)
+  assert.deepEqual(shrunk.violations, [])
+  assert.deepEqual(shrunk.staleBaseline, [
+    { file: 'src/components/dialogs/ExportDialog.tsx', literal: 'bg-green-500/10', excess: 1 },
+  ])
 })

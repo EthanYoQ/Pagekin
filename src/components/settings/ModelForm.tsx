@@ -1,8 +1,7 @@
 import { useCallback, useState, useEffect, useEffectEvent, useId, useLayoutEffect, useRef } from 'react'
-import { ExternalLink, Save, Settings2, Zap, Eye, EyeOff, ChevronDown, RotateCcw } from 'lucide-react'
+import { ExternalLink, Save, Zap, Eye, EyeOff, ChevronRight, RotateCcw } from 'lucide-react'
 import { caughtFailure } from '../../i18n/app-errors'
 import type { MessageKey } from '../../i18n/messages/en-US'
-import type { FailureCode } from '../../shared/failure'
 import type { ModelProviderResourceId } from '../../shared/model-provider-resources'
 import { useLLMStore } from '../../stores/llm-store'
 import type { ConnectionTestResult, DiscoveredModel, ModelDiscoveryErrorCode, ModelProfile } from '../../shared/ipc-channels'
@@ -15,6 +14,7 @@ import { Button } from '../ui/Button'
 import { Input } from '../ui/Input'
 import { Label } from '../ui/Label'
 import { NativeSelect } from '../ui/NativeSelect'
+import { toast } from '../ui/Toast'
 import { cn } from '../../lib/utils'
 import { useLocaleStore } from '../../stores/locale-store'
 import { ModelReasoningOverrideSettings, ModelCapabilitySources, ProjectCreativeStrategySettings } from './ReasoningPolicySettings'
@@ -23,8 +23,6 @@ import { ModelNameField, type ModelNameStatus } from './ModelNameField'
 import { ModelTestResult } from './ModelTestResult'
 import { SETTINGS_FIELD } from './settings-field'
 import { useSettingsLeave } from './unsaved-settings'
-import { starWanted, usePromptLedger } from '../star-prompt/prompt-ledger'
-import StarPromptStrip from '../star-prompt/StarPromptStrip'
 
 const KEY_PAGES: Partial<Record<ModelProfile['provider'], ModelProviderResourceId>> = {
   deepseek: 'deepseek-keys',
@@ -70,37 +68,12 @@ function nextStep({ failure, request }: Extract<ConnectionTestResult, { success:
 }
 
 const AUTO_DISCOVERY_DELAY_MS = 500
-const SUCCESS_SHOWN_MS = 3000
-
-const DISCOVERY_NOTICES: Record<ModelDiscoveryErrorCode, MessageKey> = {
-  auth: 'error.connectionTestKeyRejected',
-  unsupported: 'error.modelListUnavailable',
-  network: 'error.modelListUnreachable',
-  proxy: 'error.proxyUnreachable',
-  proxy_login: 'error.proxyLoginRequired',
-  invalid_response: 'error.modelListUnavailable',
-  no_models: 'error.modelListUnavailable',
-  no_suitable_models: 'error.modelListNoSuitable',
-}
-const SAME_CAUSE_IN_TEST: Partial<Record<ModelDiscoveryErrorCode, readonly (MessageKey | FailureCode)[]>> = {
-  auth: ['error.connectionTestKeyRejected'],
-  network: [
-    'CONNECTION_REFUSED', 'CONNECTION_HOST_NOT_FOUND', 'CONNECTION_TIMED_OUT', 'CONNECTION_INTERRUPTED', 'CONNECTION_CERTIFICATE_INVALID', 'CONNECTION_REDIRECTED',
-    'error.connectionTestTimeout', 'error.connectionTestRateLimited', 'error.connectionTestServerUnavailable', 'error.modelRequestHttp',
-  ],
-  proxy: ['PROXY_UNREACHABLE'],
-  proxy_login: ['PROXY_LOGIN_REQUIRED', 'error.proxyLoginRequired'],
-}
-
-function failedBecause(test: 'running' | ConnectionTestResult | null): string | undefined {
-  return test && test !== 'running' && !test.success ? test.failure?.note?.key ?? test.failure?.code : undefined
-}
 
 type ModelDiscoveryState =
   | { status: 'idle' }
   | { status: 'loading', previous: DiscoveredModel[] }
   | { status: 'loaded', models: DiscoveredModel[] }
-  | { status: 'failed', errorCode: ModelDiscoveryErrorCode, fetchedAfter: 'running' | ConnectionTestResult | null }
+  | { status: 'failed', errorCode: ModelDiscoveryErrorCode }
 
 const PROVIDER_OPTIONS: ReadonlyArray<{ provider: ModelProfile['provider'], label: readonly [string, string, string] }> = [
   { provider: 'openai', label: ['OpenAI', 'OpenAI', 'OpenAI'] },
@@ -168,7 +141,6 @@ export function ModelForm({
   presets: ProviderPreset[]
 }) {
   const text = useLocaleStore(s => s.text)
-  const t = useLocaleStore(s => s.t)
   const [showKey, setShowKey] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const saveHintId = useId()
@@ -182,8 +154,6 @@ export function ModelForm({
   const baseUrlInput = useRef<HTMLInputElement>(null)
   const apiKeyInput = useRef<HTMLInputElement>(null)
   const modelNameInput = useRef<HTMLInputElement>(null)
-  const successTimer = useRef<number | undefined>(undefined)
-  const wantsStar = usePromptLedger(starWanted)
   const testConnection = useLLMStore(s => s.testConnection)
   const discoverModels = useLLMStore(s => s.discoverModels)
   const discoverLocalContextWindow = useLLMStore(s => s.discoverLocalContextWindow)
@@ -222,14 +192,12 @@ export function ModelForm({
     discoveryRevision.current += 1
     testRun.current += 1
     window.clearTimeout(autoDiscoveryTimer.current)
-    window.clearTimeout(successTimer.current)
   }, [])
 
   const clearTest = () => {
     testRun.current += 1
     testFlight.current = null
     testPassed.current = false
-    window.clearTimeout(successTimer.current)
     setTest(null)
     setSaveStep(null)
   }
@@ -425,7 +393,7 @@ export function ModelForm({
     if (declared === undefined) requestWindowLookup(model)
   }
 
-  const runTest = () => {
+  const runTest = ({ silentSuccess = false } = {}) => {
     clearTest()
     const run = testRun.current
     setTest('running')
@@ -436,7 +404,14 @@ export function ModelForm({
         testFlight.current = null
         testPassed.current = result.success
         setTest(result)
-        if (result.success && !result.thinkingOnly) successTimer.current = window.setTimeout(() => setTest(null), SUCCESS_SHOWN_MS)
+        if (result.success) {
+          setDiscovery(current => current.status === 'failed' ? { status: 'idle' } : current)
+          if (!silentSuccess) {
+            toast.success(result.thinkingOnly
+              ? text('已连通。这是思考模型，测试回复被思考占满，写作时不受影响。', 'Connected. This is a reasoning model, and its thinking used up the test reply. Writing is not affected.', '接続できました。これは思考モデルで、テストの応答が思考で埋まりました。執筆には影響しません。')
+              : text('连接成功', 'Connection succeeded', '接続に成功しました。'))
+          }
+        }
         return result
       })
     testFlight.current = flight
@@ -460,7 +435,7 @@ export function ModelForm({
       : undefined
     if (!await confirmSave(model, clearOptions)) return
     if (!testPassed.current) {
-      const flight = testFlight.current ?? runTest()
+      const flight = testFlight.current ?? runTest({ silentSuccess: true })
       setSaveStep('testing')
       const result = await flight
       if (!result) return
@@ -502,9 +477,9 @@ export function ModelForm({
       if (result.success) recordListedModels(requestRevision, result.models)
       setDiscovery(result.success
         ? { status: 'loaded', models: result.models }
-        : { status: 'failed', errorCode: result.reason, fetchedAfter: test })
+        : { status: 'failed', errorCode: result.reason })
     } catch {
-      if (isCurrentRequest()) setDiscovery({ status: 'failed', errorCode: 'network', fetchedAfter: test })
+      if (isCurrentRequest()) setDiscovery({ status: 'failed', errorCode: 'network' })
     }
   }
 
@@ -515,9 +490,11 @@ export function ModelForm({
   const modelNameStatus = (): ModelNameStatus | null => {
     if (discovery.status === 'loading') return { tone: 'muted', text: text('正在获取模型列表…', 'Fetching the model list…', 'モデル一覧を取得中…') }
     if (discovery.status === 'failed') {
-      const tested = failedBecause(test)
-      const shownByTest = discovery.fetchedAfter !== test && SAME_CAUSE_IN_TEST[discovery.errorCode]?.some(cause => cause === tested)
-      return { tone: 'error', text: t(DISCOVERY_NOTICES[discovery.errorCode]), shownByTest }
+      if (test && test !== 'running' && test.success) return null
+      return {
+        tone: 'muted',
+        text: text('取不到模型列表，可直接输入模型名称。', 'Could not fetch the model list. You can type the model name directly.', 'モデル一覧を取得できませんでした。モデル名を直接入力できます。'),
+      }
     }
     if (discovery.status === 'loaded') {
       return { tone: 'muted', text: text(`已获取 ${discovery.models.length} 个模型。`, `Fetched ${discovery.models.length} models.`, `${discovery.models.length}件のモデルを取得しました。`) }
@@ -547,11 +524,10 @@ export function ModelForm({
     !model.modelName.trim() && text('模型名称', 'model name', 'モデル名'),
   ].filter((field): field is string => Boolean(field))
 
+  const matchesPresetBaseUrl = Boolean(preset?.baseUrl) && model.baseUrl.trim() === (preset?.baseUrl ?? '').trim()
+
   return (
-    <div
-      className="rounded-[var(--radius-panel)] p-5 space-y-4"
-      style={{ border: '1.5px solid var(--accent)', backgroundColor: 'var(--paper)' }}
-    >
+    <div className="stage-set-card stage-set-form-card">
       <h3 className="text-sm font-semibold" style={{ color: 'var(--ink)' }}>
         {model.name ? text(`编辑：${model.name}`, `Edit: ${model.name}`, `編集：${model.name}`) : text('新建模型配置', 'New model configuration', 'モデル設定を新規作成')}
       </h3>
@@ -599,7 +575,7 @@ export function ModelForm({
           onChange={(e) => up('baseUrl', e.target.value)}
           placeholder="https://api.openai.com"
         />
-        {providerLabel && model.provider !== 'custom' && (
+        {providerLabel && model.provider !== 'custom' && (isLocalProvider(model.provider) || matchesPresetBaseUrl) && (
           <p className="text-xs mt-1" style={{ color: 'var(--ink-3)' }}>
             {isLocalProvider(model.provider) ? text(
               '默认是本机地址。模型在另一台电脑上，就换成那台的地址。',
@@ -630,10 +606,16 @@ export function ModelForm({
           </button>
         </div>
         {keyPage && (
-          <button type="button" onClick={() => void openModelProviderResource(keyPage, text)} className="mt-1 inline-flex items-center gap-1 text-xs text-[var(--accent)] hover:underline">
+          <Button
+            type="button"
+            variant="text"
+            size="sm"
+            className="stage-set-inline-link"
+            onClick={() => void openModelProviderResource(keyPage, text)}
+          >
             {text(`去 ${providerLabel} 获取 API Key`, `Get an API key from ${providerLabel}`, `${providerLabel} で API Key を取得`)}
             <ExternalLink size={12} aria-hidden="true" />
-          </button>
+          </Button>
         )}
       </div>
 
@@ -651,7 +633,7 @@ export function ModelForm({
       />
 
       {usage === 'embedding' && model.provider === 'siliconflow' && model.modelName === 'BAAI/bge-m3' && (
-        <div className="rounded-lg p-3 space-y-2" style={{ border: '1px solid var(--rule)', backgroundColor: 'var(--sunken)' }}>
+        <div className="stage-set-inset space-y-2">
           <p className="text-xs" style={{ color: 'var(--ink-2)' }}>
             {text('BAAI/bge-m3 目前在 SiliconFlow 免费，实名认证后可用，有固定速率限制。', 'BAAI/bge-m3 is currently free on SiliconFlow. Verification is required; fixed rate limits still apply.', 'SiliconFlow の BAAI/bge-m3 は現在無料です。本人確認後に利用でき、固定のレート制限があります。')}
           </p>
@@ -696,34 +678,25 @@ export function ModelForm({
       {isGeneration && <ModelCapabilitySources model={model} />}
 
       {isGeneration && (
-        <div className="rounded-lg border border-[var(--rule)]" data-model-advanced-settings>
-          <button
-            type="button"
-            aria-label={text('高级设置', 'Advanced settings', '詳細設定')}
-            aria-expanded={advancedOpen}
-            onClick={() => setAdvancedOpen(open => !open)}
-            className="flex w-full items-center gap-2 p-3 text-left"
-          >
-            <Settings2 size={14} style={{ color: 'var(--accent)' }} />
-            <span className="flex-1">
-              <span className="block text-xs font-medium text-[var(--ink)]">
-                {text('高级设置', 'Advanced settings', '詳細設定')}
-              </span>
-              <span className="mt-0.5 block text-[0.7rem] text-[var(--ink-3)]">
-                {text('仅作用于当前模型；未调整时使用产品与服务商默认行为。', 'Applies only to this model. Unchanged values use product and provider defaults.', 'このモデルにのみ適用します。変更しない項目にはアプリとプロバイダーのデフォルト設定を使います。')}
-              </span>
-            </span>
-            <ChevronDown size={14} className={cn(advancedOpen && 'rotate-180')} />
-          </button>
+        <details
+          className="stage-set-details"
+          data-model-advanced-settings
+          open={advancedOpen}
+          onToggle={event => setAdvancedOpen(event.currentTarget.open)}
+        >
+          <summary aria-label={text('高级设置', 'Advanced settings', '詳細設定')}>
+            <ChevronRight size={14} aria-hidden="true" />
+            <span>{text('高级设置', 'Advanced settings', '詳細設定')}</span>
+          </summary>
 
           {advancedOpen && (
-            <div className="space-y-4 border-t border-[var(--rule)] p-3">
+            <div className="stage-set-details-body space-y-4">
               <div className="flex items-center justify-between gap-3">
-                <p className="text-[0.7rem] text-[var(--ink-3)]">
-                  {text('这些值随当前模型保存，连接测试和生成会读取已保存配置。', 'These values are saved with this model and used by connection tests and generation.', 'ここでの設定はモデルごとに保存され、接続テストと生成に使われます。')}
+                <p className="text-[length:var(--fs-11)] text-[var(--ink-3)]">
+                  {text('仅作用于当前模型，连接测试和生成会读取已保存配置。', 'Applies only to this model. Connection tests and generation read saved values.', 'このモデルにのみ適用し、接続テストと生成で保存済みの設定を使います。')}
                 </p>
                 <Button type="button" size="sm" variant="secondary" onClick={resetAdvancedSettings}>
-                  <RotateCcw size={12} />
+                  <RotateCcw size={12} aria-hidden="true" />
                   {text('恢复默认值', 'Restore defaults', 'デフォルト値に戻す')}
                 </Button>
               </div>
@@ -740,7 +713,7 @@ export function ModelForm({
                       if (Number.isNaN(value)) up('temperature', 0.7)
                     }}
                   />
-                  <p className="mt-1 text-[0.7rem] text-[var(--ink-3)]">
+                  <p className="mt-1 text-[length:var(--fs-11)] text-[var(--ink-3)]">
                     {text('模型级采样偏好；固定温度模型不会收到此参数。', 'Model-level sampling preference. Fixed-temperature models do not receive this parameter.', 'このモデルのサンプリングに使います。温度が固定のモデルには送信しません。')}
                   </p>
                 </div>
@@ -753,7 +726,7 @@ export function ModelForm({
                     value={model.maxTokens}
                     onChange={(e) => up('maxTokens', e.target.value === '' ? 0 : parseInt(e.target.value) || 0)}
                   />
-                  <p className="mt-1 text-[0.7rem] text-[var(--ink-3)]">
+                  <p className="mt-1 text-[length:var(--fs-11)] text-[var(--ink-3)]">
                     {text('作者设置的单次输出限制；实际请求仍受模型容量与任务预算约束。', 'Your per-response limit; model capacity and task budgets still apply.', '1回の応答の出力上限です。実際の出力はモデルの容量とタスクの予算にも制限されます。')}
                   </p>
                 </div>
@@ -780,16 +753,16 @@ export function ModelForm({
               />
             </div>
           )}
-        </div>
+        </details>
       )}
 
       {usage === 'embedding' && (
-        <div className="space-y-3 rounded-lg p-3" style={{ border: '1px solid var(--rule)', backgroundColor: 'var(--sunken)' }}>
+        <div className="stage-set-inset space-y-3">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <Label className="mb-0">{text('向量化高级参数', 'Embedding advanced settings', 'ベクトル化の詳細設定')}</Label>
+              <Label className="mb-0">{text('检索高级参数', 'Retrieval advanced settings', '検索の詳細設定')}</Label>
               <p className="text-xs mt-1" style={{ color: 'var(--ink-3)' }}>
-                {text('按当前向量模型保存。降低批量数可减少本地显存占用；不会影响生成模型。', 'Saved with this embedding model. Lower batches reduce local VRAM use and do not affect generation models.', 'このベクトルモデルに保存します。バッチサイズを下げると、生成モデルに影響を与えずにローカルのGPUメモリ使用量を減らせます。')}
+                {text('按当前检索模型保存。降低批量数可减少本地显存占用；不会影响生成模型。', 'Saved with this retrieval model. Lower batches reduce local VRAM use and do not affect generation models.', 'この検索モデルに保存します。バッチサイズを下げると、生成モデルに影響を与えずにローカルのGPUメモリ使用量を減らせます。')}
               </p>
             </div>
             <Button type="button" size="sm" variant="secondary" onClick={() => up('embeddingOptions', LOW_VRAM_EMBEDDING_OPTIONS)}>
@@ -816,38 +789,37 @@ export function ModelForm({
         </div>
       )}
 
-      {missingForSave.length > 0 && (
-        <p id={saveHintId} className="text-xs" style={{ color: 'var(--ink-3)' }}>
-          {text(`保存前还需填写：${missingForSave.join('、')}。`, `Fill in before saving: ${missingForSave.join(', ')}.`, `保存するには${missingForSave.join('、')}を入力してください。`)}
-        </p>
-      )}
-      <div className="flex items-center gap-2 pt-1">
+      <div className="stage-set-actions">
+        {missingForSave.length > 0 && (
+          <p id={saveHintId} className="stage-set-form-hint">
+            {text(`保存前还需填写：${missingForSave.join('、')}。`, `Fill in before saving: ${missingForSave.join(', ')}.`, `保存するには${missingForSave.join('、')}を入力してください。`)}
+          </p>
+        )}
+        <Button variant="text" size="sm" onClick={onCancel}>{text('取消', 'Cancel', 'キャンセル')}</Button>
         <Button
           variant="secondary"
           size="sm"
           onClick={() => void runTest()}
           disabled={test === 'running' || missingForSave.length > 0}
         >
-          <Zap size={13} />
+          <Zap size={13} aria-hidden="true" />
           {test === 'running' ? text('测试中...', 'Testing...', 'テスト中…') : text('测试连接', 'Test connection', '接続をテスト')}
         </Button>
         <Button
           variant="primary"
           size="sm"
-          className="flex-1"
           onClick={() => void handleSave()}
           disabled={saving || saveStep === 'testing' || missingForSave.length > 0}
           aria-describedby={missingForSave.length > 0 ? saveHintId : undefined}
         >
-          <Save size={13} />
+          <Save size={13} aria-hidden="true" />
           {saveLabel}
         </Button>
-        <Button variant="text" size="sm" onClick={onCancel}>{text('取消', 'Cancel', 'キャンセル')}</Button>
       </div>
-      {test && test !== 'running' && (
+      {test && test !== 'running' && !test.success && (
         <ModelTestResult
           result={test}
-          actions={saveStep === 'blocked' && !test.success && (
+          actions={saveStep === 'blocked' && (
             <>
               {failedAction(test)}
               <Button variant="text" size="sm" disabled={saving} onClick={() => saveDraft(latestModel.current, false)}>{text('仍然保存', 'Save anyway', 'このまま保存')}</Button>
@@ -855,7 +827,6 @@ export function ModelForm({
           )}
         />
       )}
-      {wantsStar && usage !== 'rerank' && <StarPromptStrip />}
     </div>
   )
 }
