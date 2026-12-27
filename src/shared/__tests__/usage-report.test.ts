@@ -112,6 +112,11 @@ describe('acceptUsageReport', () => {
     expect(acceptUsageReport(report)).toEqual(report)
   })
 
+  it.each(['none', 'completed', 'failed_or_abandoned', 'mixed'] as const)('收下格式 2 的 import_outcome=%s', outcome => {
+    const report = withField('import_outcome', outcome)
+    expect(acceptUsageReport(report)).toEqual(report)
+  })
+
   it.each([
     'stats_enabled',
     'model_configured',

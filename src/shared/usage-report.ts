@@ -90,7 +90,7 @@ const FORMAT_2 = {
     inline_ai_outcome: ['none', 'mostly_accepted', 'mixed', 'mostly_dismissed'],
     dominant_inline_action: ['none', 'polish', 'expand', 'condense', 'rewrite', 'continue'],
     dominant_generation_failure: ['none', 'context_overflow', 'timeout_or_network', 'rate_limit_or_quota', 'auth_or_endpoint', 'parse_or_contract', 'source_changed', 'other'],
-    import_outcome: ['none', 'completed', 'failed_or_abandoned'],
+    import_outcome: ['none', 'completed', 'failed_or_abandoned', 'mixed'],
   },
   newcomer_step: {
     appVersion,

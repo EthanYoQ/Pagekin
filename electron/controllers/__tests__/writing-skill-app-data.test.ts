@@ -557,7 +557,9 @@ Keep concrete action.`)))
     await expect(handler('skills:uninstall-user')({}, 'quoted-prose')).resolves.toEqual({ success: true })
   })
 
-  it.each(LEGACY_INSTALLED_SKILL_CASES)('shows a skill installed without a manifest exactly as master did: $label', async (testCase) => {
+  const legacyAttachmentCases = LEGACY_INSTALLED_SKILL_CASES.filter(testCase => testCase.name !== 'yaml-block')
+
+  it.each(legacyAttachmentCases)('shows a skill installed without a manifest with master attachment parity: $label', async (testCase) => {
     plantLegacyInstalledSkill(path.join(velaHome, 'skills'), path.join(pickRoot, 'outside'), testCase)
 
     const skill = await settingsView(`user:${testCase.name}`)
@@ -565,6 +567,37 @@ Keep concrete action.`)))
     const master = masterInspectWritingSkillMarkdown(testCase.skill)
     expect(masterVisibleFields(skill?.writingSkill)).toEqual(master)
     expect(skill?.content).toBe(master.content)
+  })
+
+  it('preserves directory fallbackName and multiline YAML description for manifestless user skills without trusting attachments', async () => {
+    const yamlCase = LEGACY_INSTALLED_SKILL_CASES.find(testCase => testCase.name === 'yaml-block')!
+    plantLegacyInstalledSkill(path.join(velaHome, 'skills'), path.join(pickRoot, 'outside'), yamlCase)
+    const yamlSkill = await settingsView(`user:${yamlCase.name}`)
+    expect(yamlSkill?.writingSkill).toMatchObject({
+      compatible: true,
+      metadata: {
+        name: 'yaml-block',
+        language: 'en-US',
+        description: 'Keeps the voice steady. language: zh-CN',
+        stage: 'drafting',
+      },
+    })
+
+    const jianghuDir = path.join(velaHome, 'skills', '江湖')
+    fs.mkdirSync(path.join(jianghuDir, 'references'), { recursive: true })
+    fs.writeFileSync(path.join(jianghuDir, 'references', 'voice.md'), '绝不可被未信任读取的附带文件。', 'utf8')
+    fs.writeFileSync(path.join(jianghuDir, 'SKILL.md'), '---\ndescription: |\n  第一行\n  第二行\n---\n江湖行文规则。', 'utf8')
+
+    const jianghu = await settingsView('user:江湖')
+    expect(jianghu?.writingSkill).toMatchObject({
+      compatible: true,
+      metadata: {
+        name: '江湖',
+        description: '第一行\n第二行',
+      },
+      content: '江湖行文规则。',
+    })
+    expect(jianghu?.writingSkill?.content).not.toContain('绝不可被未信任读取')
   })
 
   it('lists and uninstalls a user skill by its disk directory name even when frontmatter differs or directory name is invalid', async () => {

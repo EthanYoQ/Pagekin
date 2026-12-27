@@ -572,7 +572,7 @@ export function evaluateEditorDraft(
   const availableMap = new Map(bundledFiles.map(file => [canonicalWritingSkillPathKey(file.path), file.content]))
   const inspection: WritingSkillPackageInspection = manifestFree
     ? {
-        ...inspectWritingSkillMarkdown(markdown),
+        ...inspectWritingSkillMarkdown(markdown, fallbackDirectoryName),
         bundledFiles: [],
         unbundledReferences: [],
       }

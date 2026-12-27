@@ -454,6 +454,7 @@ export const zhCN = {
   'error.connectionTestModelNotFound': '没有这个模型，请换一个模型名称。',
   'error.connectionTestAddressNotFound': 'Base URL 不对。多数以 /v1 结尾，请照文档改。',
   'error.connectionTestMethodNotAllowed': 'Base URL 路径或调用协议不对，请照文档检查。',
+  'error.connectionTestNotImplemented': '接口或协议不支持，请检查 Base URL 或协议。',
   'error.connectionTestServerUnavailable': '服务商暂时不可用，请稍后再试或换个模型。',
   'error.connectionTestRateLimited': '请求太频繁或额度用完，请等一分钟再试，或查看额度。',
   'error.connectionTestWebPage': '这个 Base URL 打开的是网页，请照服务商的文档填写。',

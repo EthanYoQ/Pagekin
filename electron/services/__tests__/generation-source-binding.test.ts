@@ -559,7 +559,8 @@ describe('main rebuilt generation sources', () => {
         const singleFileSkillHash = hash(JSON.stringify([{ hash: hash(text), identity: 'user:anchor', stage: 'drafting' }]));
         expect(f.build().binding.fingerprint.skillSnapshotHash).toBe(singleFileSkillHash);
     });
-    it.each(LEGACY_INSTALLED_SKILL_CASES)('binds a user Skill installed without a manifest exactly as master did: $label', testCase => {
+    const legacyAttachmentCases = LEGACY_INSTALLED_SKILL_CASES.filter(testCase => testCase.name !== 'yaml-block');
+    it.each(legacyAttachmentCases)('binds a user Skill installed without a manifest with master attachment parity: $label', testCase => {
         const f = fixture();
         put(f.deps.projectStorageRoot, 'writing-skills.json', JSON.stringify({ version: 1, bindings: { drafting: `user:${testCase.name}` } }));
         plantLegacyInstalledSkill(path.join(f.deps.globalDataRoot, 'skills'), path.join(f.root, 'outside'), testCase);
@@ -570,6 +571,13 @@ describe('main rebuilt generation sources', () => {
         }
         const masterSkillHash = hash(JSON.stringify([{ hash: hash(testCase.skill), identity: `user:${testCase.name}`, stage: 'drafting' }]));
         expect(f.build().binding.fingerprint.skillSnapshotHash).toBe(masterSkillHash);
+    });
+    it('enforces real top-level language on manifestless YAML block scalar skills instead of letting indented lines overwrite it', () => {
+        const yamlCase = LEGACY_INSTALLED_SKILL_CASES.find(testCase => testCase.name === 'yaml-block')!;
+        const f = fixture();
+        put(f.deps.projectStorageRoot, 'writing-skills.json', JSON.stringify({ version: 1, bindings: { drafting: `user:${yamlCase.name}` } }));
+        plantLegacyInstalledSkill(path.join(f.deps.globalDataRoot, 'skills'), path.join(f.root, 'outside'), yamlCase);
+        expect(() => f.build()).toThrow('GENERATION_SKILL_INCOMPATIBLE');
     });
     it.each(['missing', 'obsolete', 'hash', 'receipt'])('rejects %s selected source authority', kind => { const f = fixture(); if (kind === 'missing')
         f.input.selectedDraftIds = [999]; if (kind === 'obsolete') {

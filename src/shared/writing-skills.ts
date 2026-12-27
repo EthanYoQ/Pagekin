@@ -448,29 +448,40 @@ const FRONTMATTER_KEY_ALIASES: Readonly<Record<string, string>> = {
   '子智能体': 'subagents',
 }
 
-function parseFrontmatter(raw: string, blockScalars: boolean): { fields: Record<string, string>; content: string } {
+function parseFrontmatter(raw: string): { fields: Record<string, string>; content: string } {
   const source = raw.replace(/^\uFEFF/u, '')
   const match = source.match(/^---\s*\r?\n([\s\S]*?)\r?\n---\s*(?:\r?\n|$)/)
   if (!match) return { fields: {}, content: source.trim() }
   const fields: Record<string, string> = {}
   const lines = match[1].split(/\r?\n/)
   for (let index = 0; index < lines.length; index++) {
-    const field = lines[index].match(/^\s*([^:#：][^:：]*)([:：])\s*(.*?)\s*$/u)
+    const field = lines[index].match(/^(\s*)([^:#：][^:：]*)([:：])\s*(.*?)\s*$/u)
     if (!field) continue
-    const rawKey = field[1].trim().toLowerCase()
-    const separator = field[2]
+    const keyIndent = field[1].length
+    const rawKey = field[2].trim().toLowerCase()
+    const separator = field[3]
     const aliased = Object.hasOwn(FRONTMATTER_KEY_ALIASES, rawKey) ? FRONTMATTER_KEY_ALIASES[rawKey] : undefined
     if (separator === '：' && !aliased) continue
     const key = aliased ?? rawKey
-    const blockStyle = blockScalars ? field[3].match(/^([>|])[+-0-9]*(?:\s+#.*)?$/u)?.[1] : undefined
+    const blockStyle = field[4].match(/^([>|])[+-0-9]*(?:\s+#.*)?$/u)?.[1]
     if (!blockStyle) {
-      fields[key] = unquote(field[3])
+      fields[key] = unquote(field[4])
       continue
     }
     const block: string[] = []
-    while (index + 1 < lines.length && (/^\s+\S/.test(lines[index + 1]) || !lines[index + 1].trim())) {
-      block.push(lines[++index].trim())
+    while (index + 1 < lines.length) {
+      const nextLine = lines[index + 1]!
+      if (!nextLine.trim()) {
+        block.push('')
+        index++
+        continue
+      }
+      const nextIndent = nextLine.match(/^(\s*)/u)?.[1].length ?? 0
+      if (nextIndent <= keyIndent) break
+      block.push(nextLine.trim())
+      index++
     }
+    while (block.length > 0 && block[block.length - 1] === '') block.pop()
     fields[key] = blockStyle === '>'
       ? block.filter(Boolean).join(' ')
       : block.join('\n').trim()
@@ -767,15 +778,15 @@ function inspectSkill(raw: string, parsed: {
   }
 }
 
-export function inspectWritingSkillMarkdown(raw: string): WritingSkillInspection {
+export function inspectWritingSkillMarkdown(raw: string, fallbackName?: string): WritingSkillInspection {
   if (typeof raw !== 'string') throw new Error('SKILL.md content must be text')
-  const { fields, content } = parseFrontmatter(raw, false)
-  return inspectSkill(raw, { fields, body: content, files: [], relativeReference: citesSkillDirectory(content) })
+  const { fields, content } = parseFrontmatter(raw)
+  return inspectSkill(raw, { fields, body: content, files: [], relativeReference: citesSkillDirectory(content), fallbackName })
 }
 
 export function inspectLocalWritingSkill(raw: string, options: LocalWritingSkillInspectOptions = {}): WritingSkillPackageInspection {
   if (typeof raw !== 'string') throw new Error('SKILL.md content must be text')
-  const { fields, content: body } = parseFrontmatter(raw, true)
+  const { fields, content: body } = parseFrontmatter(raw)
   const bundle = bundleReferencedFiles(body, options.readFile)
   return {
     ...inspectSkill(raw, { fields, body, files: bundle.files, relativeReference: bundle.blocked, fallbackName: options.fallbackName }),
@@ -785,9 +796,9 @@ export function inspectLocalWritingSkill(raw: string, options: LocalWritingSkill
 }
 
 export function inspectInstalledWritingSkill(raw: string, bundle: InstalledWritingSkillBundle, fallbackName?: string): WritingSkillInspection {
-  if (bundle.status === 'none') return inspectWritingSkillMarkdown(raw)
+  if (bundle.status === 'none') return inspectWritingSkillMarkdown(raw, fallbackName)
   if (typeof raw !== 'string') throw new Error('SKILL.md content must be text')
-  const { fields, content: body } = parseFrontmatter(raw, true)
+  const { fields, content: body } = parseFrontmatter(raw)
   const files = bundle.status === 'intact' ? bundle.files.map(file => ({ path: file.path, content: file.content.trim() })) : []
   const listed = new Map(files.map(file => [canonicalWritingSkillPathKey(file.path), file.content]))
   const references = bundleReferencedFiles(body, relativePath => listed.get(canonicalWritingSkillPathKey(relativePath)))

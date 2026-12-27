@@ -123,7 +123,7 @@ async function openManuscript(): Promise<void> {
     runningChapters: new Set(),
   }))
   if (target) await openChapter(target.number)
-  else openPageTab('blueprint')
+  else await openChapter(1)
 }
 
 export function stageNavigate(intent: NavigationIntent): void {

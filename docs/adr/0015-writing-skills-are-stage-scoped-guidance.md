@@ -10,7 +10,7 @@
 
 `test/helpers/installed-writing-skill-fixture.ts`（注释清理 M30 第 2 个 PR 迁入）：
 
-- 对拍基准：`MASTER_*` 与 `master*` 函数是 origin/master（d21207c8）上 `inspectWritingSkillMarkdown` 的逐字副本。没有安装清单的历史已安装 Skill（含旧版 GitHub 导入等目录内无 `.pagekin-bundle.json` 的存量条目，`bundle.status === 'none'`）必须与它逐字节一致；新导入（本机与 GitHub）及软件内保存统一写入 `.pagekin-bundle.json`。不要随实现一起修改这份副本。
+- 对拍基准：`MASTER_*` 与 `master*` 函数是 origin/master（d21207c8）上 `inspectWritingSkillMarkdown` 的逐字副本。没有安装清单的历史已安装 Skill（含旧版 GitHub 导入等目录内无 `.pagekin-bundle.json` 的存量条目，`bundle.status === 'none'`）在附带文件隔离策略上必须与它保持一致（一律不读磁盘附带文件、继续拦截相对路径引用）；元信息解析（目录 `fallbackName` 回退与多行 YAML 块标量 `|` / `>`）与附带文件信任策略解耦（2026-12-27，#1511），使无清单旧包也能正确解析目录名与多行描述，而缩进块内文本不再误覆写顶层键。新导入（本机与 GitHub）及软件内保存统一写入 `.pagekin-bundle.json`。不要随实现一起修改 `MASTER_*` 副本。
 - `masterVisibleFields` 只取 master 检查结果里的字段：`metadata`、`content`、`compatible`、`reasons`、`suggestedStage`、`utf8Bytes`。比对的是用户能看到的判定与提示词，不比新增的附带文件字段。
 - `LegacyInstalledSkillCase.name` 既是 Skill 目录名，也是 frontmatter 里的 `name`。
 - `LegacyInstalledSkillCase.plant(directory, outside)` 在 Skill 目录里放进被引用的文件；`outside` 是 Skill 目录之外的临时目录。

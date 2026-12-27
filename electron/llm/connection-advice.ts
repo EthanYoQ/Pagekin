@@ -136,6 +136,7 @@ const RULES: readonly AdviceRule[] = [
   { advice: 'error.connectionTestRateLimited', status: is(429) },
   { advice: 'error.connectionTestKeyRejected', status: is(401) },
   { advice: 'error.connectionTestMethodNotAllowed', status: is(405) },
+  { advice: 'error.connectionTestNotImplemented', status: is(501) },
   { advice: 'error.connectionTestNotEnabled', status: is(403), reply: NOT_ENABLED },
   { advice: 'error.connectionTestNotEnabled', status: is(400), reply: TRAINING_NOT_ALLOWED },
   { advice: 'error.connectionTestNotEnabled', status: is(400, 403, 404), reply: MODEL_NOT_ACTIVATED },

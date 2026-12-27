@@ -374,6 +374,8 @@ describe('连接测试失败只报类别', () => {
     [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestAddressNotFound') }, 'address_not_found'],
     [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestMethodNotAllowed', { status: 405 }) }, 'address_not_found'],
     [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestMethodNotAllowed') }, 'address_not_found'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestNotImplemented', { status: 501 }) }, 'address_not_found'],
+    [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestNotImplemented') }, 'address_not_found'],
     [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestOllamaNativeUrl', { baseUrl: 'http://localhost:11434/v1' as never }) }, 'address_not_found'],
     [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestWebPage', { status: 200 }) }, 'web_page'],
     [{ code: 'LLM_CONNECTION_TEST_FAILED', note: wireNote('error.connectionTestWebPage', { status: 403 }) }, 'web_page'],

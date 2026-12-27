@@ -52,6 +52,7 @@ const FAILURE_BY_NOTE: Readonly<Record<string, ConnectionFailure>> = {
   'error.connectionTestModelNotFound': 'model_not_found',
   'error.connectionTestAddressNotFound': 'address_not_found',
   'error.connectionTestMethodNotAllowed': 'address_not_found',
+  'error.connectionTestNotImplemented': 'address_not_found',
   'error.connectionTestOllamaNativeUrl': 'address_not_found',
   'error.connectionTestWebPage': 'web_page',
   'error.connectionTestRateLimited': 'rate_limited',

@@ -473,6 +473,18 @@ describe('Base URL 误填网页返回 HTTP 200 HTML（#1446）', () => {
     expect(connectionAdvice({ status: 404, body: JSON.stringify({ error: `/${'model'.repeat(16_000)}` }) })).toBe('error.connectionTestAddressNotFound')
   })
 
+  it('HTTP 501 明确提示接口或调用协议不受支持，而不落入通用错误或服务商暂时不可用', async () => {
+    expect(connectionAdvice({ status: 501, body: '{"error":{"message":"Not Implemented"}}' })).toBe('error.connectionTestNotImplemented')
+    expect(connectionAdvice({ status: 501, body: '' })).toBe('error.connectionTestNotImplemented')
+
+    for (const protocol of PROTOCOLS) {
+      respondWith(501, JSON.stringify({ error: { message: 'Endpoint not implemented' } }))
+      const result = await testConnection(profile(protocol))
+      expect(result.shown).toBe('接口或协议不支持，请检查 Base URL 或协议。')
+      expect(connectionFailureOf((result.raw as unknown as { failure: WireFailure }).failure)).toBe('address_not_found')
+    }
+  })
+
   it('postOpenAIChatCompletion 包装非输出上限参数的 400 响应时剔除过期的压缩与长度头并保留 content-type', async () => {
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => new Response('<html>Bad Request</html>', {
       status: 400,

@@ -50,6 +50,8 @@ async function open(context: ProjectSessionContext, name: string) {
 beforeEach(async () => {
   const invoke = vi.fn(async (channel: string) => {
     if (channel === 'chapter:trash-list') return { success: true, entries: [TRASHED], damaged: [] }
+    if (channel === 'chapter:list-incomplete-deletions') return { success: true, operations: [] }
+    if (channel === 'db:blueprint-get') return null
     if (channel === 'project:overview-current') return { state: 'unavailable' }
     if (channel === 'writing-stats:read') return { today: '2026-12-10', recent: [] }
     if (channel === 'update:get-state') return { status: 'idle', currentVersion: '1.4.0', isReminderDeferred: false }
@@ -106,7 +108,7 @@ describe('外壳里的对话框属于打开它时的作品（#592）', () => {
     await expect.element(page.getByRole('button', { name: '回收站（1）' })).toBeVisible()
   })
 
-  it('没有蓝图、最后一章也删了：点「正文」落到蓝图页，回收站入口仍在，能打开回收站（#592）', async () => {
+  it('没有蓝图、最后一章也删了：点「正文」打开第 1 章起笔页，回收站入口仍在，能打开回收站（#592）', async () => {
     await act(async () => {
       useStageStore.setState({ work: { session: LIGHTHOUSE, architecture: {}, blueprints: [] }, spineFacts: LIGHTHOUSE })
       useDraftStore.setState({ draftsByChapter: {}, dataProjectSession: LIGHTHOUSE, loading: false })

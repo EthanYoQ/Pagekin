@@ -65,7 +65,7 @@ export default function ChapterPlan({ tab, chapterNumber, projectKey }: { tab: E
   const target = wordsPerChapter && wordsPerChapter > 0 ? draftUnits.amount(wordsPerChapter) : null
 
   const startByHand = async () => {
-    if (creatingRef.current || row?.running || !blueprint) return
+    if (creatingRef.current || row?.running) return
     const session = captureProjectSession(useProjectStore.getState().currentProject)
     if (!session || !isProjectSessionPath(session, projectKey)) return
     creatingRef.current = true
@@ -73,7 +73,7 @@ export default function ChapterPlan({ tab, chapterNumber, projectKey }: { tab: E
     try {
       await createAuthorDraft({
         chapterNumber,
-        chapterTitle: blueprint.title ?? row?.title ?? '',
+        chapterTitle: blueprint?.title ?? row?.title ?? '',
         tabId: tab.id,
         session,
         text,
@@ -87,6 +87,9 @@ export default function ChapterPlan({ tab, chapterNumber, projectKey }: { tab: E
       if (mountedRef.current && isProjectSessionCurrent(session)) setCreating(false)
     }
   }
+
+  const blueprintMissing = blueprint === null
+  const blueprintReady = Boolean(blueprint) || blueprintMissing || blueprintFailed
 
   return (
     <div className="stage-ch" data-focus={focus || undefined}>
@@ -104,17 +107,19 @@ export default function ChapterPlan({ tab, chapterNumber, projectKey }: { tab: E
               </span>
             )}
           />
-          {blueprint && (
+          {blueprintReady && (
             <div className="stage-ch-actions">
-              <WriteChapterPopover
-                chapterNumber={chapterNumber}
-                blueprint={blueprintWritePrefill(blueprint)}
-                label={text('写作此章', 'Write this chapter', 'この章を執筆')}
-                align="start"
-                disabled={creating}
-              />
+              {blueprint && (
+                <WriteChapterPopover
+                  chapterNumber={chapterNumber}
+                  blueprint={blueprintWritePrefill(blueprint)}
+                  label={text('写作此章', 'Write this chapter', 'この章を執筆')}
+                  align="start"
+                  disabled={creating}
+                />
+              )}
               <Button
-                variant="secondary"
+                variant={blueprint ? 'secondary' : 'primary'}
                 disabled={Boolean(row?.running) || creating || startReserved}
                 aria-busy={creating || undefined}
                 onClick={() => void startByHand()}
@@ -122,11 +127,20 @@ export default function ChapterPlan({ tab, chapterNumber, projectKey }: { tab: E
                 <PenLine size={14} aria-hidden />
                 {creating ? text('建稿中…', 'Creating…', '作成中…') : text('自己起笔', 'Write it myself', '自分で書き始める')}
               </Button>
-              <span className="stage-ch-hint">
-                {row?.running
-                  ? text('这一章正在写，完成后会在这里换成草稿', 'This chapter is being written; the draft replaces this page when it is done', 'この章を執筆中です。完了すると、ここに草稿が表示されます。')
-                  : text('按本章蓝图写作，不再重复填写参数', 'Writes from this chapter’s blueprint; nothing to fill in again', 'この章のブループリントに沿って執筆します。設定を入力し直す必要はありません。')}
-              </span>
+              {blueprintMissing && (
+                <Button variant="secondary" disabled={creating} onClick={editBlueprint}>
+                  {text('规划章节蓝图', 'Plan chapter blueprint', '章のブループリントを計画')}
+                </Button>
+              )}
+              {(row?.running || blueprint || blueprintMissing) && (
+                <span className="stage-ch-hint">
+                  {row?.running
+                    ? text('这一章正在写，完成后会在这里换成草稿', 'This chapter is being written; the draft replaces this page when it is done', 'この章を執筆中です。完了すると、ここに草稿が表示されます。')
+                    : blueprint
+                      ? text('按本章蓝图写作，不再重复填写参数', 'Writes from this chapter’s blueprint; nothing to fill in again', 'この章のブループリントに沿って執筆します。設定を入力し直す必要はありません。')
+                      : text('无需蓝图或 AI 模型即可直接手写；要让 AI 按章起草，先规划本章蓝图', 'Write directly without a blueprint or AI model. Plan a blueprint first if you want AI to draft this chapter.', 'ブループリントやAIモデルなしですぐ手書きできます。AIに起草させる場合は先に章を計画してください。')}
+                </span>
+              )}
             </div>
           )}
           <div className="stage-ch-notices">
@@ -148,13 +162,12 @@ export default function ChapterPlan({ tab, chapterNumber, projectKey }: { tab: E
                 {text('写作此章按本章蓝图写，读到之后才能开始。', 'Writing follows this chapter’s blueprint, so it can start once the blueprint is read.', 'この章の執筆は、ブループリントを読み込んでから開始できます。')}
               </Notice>
             )}
-            {blueprint === null && (
+            {blueprintMissing && (
               <Notice
-                tone="warn"
+                tone="info"
                 title={text('这一章还没有蓝图', 'This chapter has no blueprint yet', 'この章にはまだブループリントがありません。')}
-                actions={<Button variant="secondary" size="sm" onClick={editBlueprint}>{text('去蓝图规划', 'Plan it in the blueprint', 'ブループリントで計画')}</Button>}
               >
-                {text('写作此章按蓝图写，先在蓝图里规划这一章。', 'Writing follows the blueprint, so plan this chapter there first.', '先にブループリントでこの章を計画してから、執筆してください。')}
+                {text('直接手写不需要蓝图，定稿后也可反推补齐；要让 AI 按章起草，先规划本章蓝图。', 'You can write by hand without a blueprint and infer one after finalizing. Plan a blueprint first if you want AI to draft this chapter.', 'ブループリントなしですぐ手書きでき、定稿後に逆推定で補うこともできます。AIに起草させる場合は先に章を計画してください。')}
               </Notice>
             )}
           </div>
@@ -176,10 +189,12 @@ export default function ChapterPlan({ tab, chapterNumber, projectKey }: { tab: E
               </dl>
             </section>
           )}
-          {blueprint && !row?.running && (
+          {blueprintReady && !row?.running && (
             <div className="stage-ch-blank">
               <b>{text('这一章还是空白', 'This chapter is still blank', 'この章はまだ白紙です。')}</b>
-              {text('点「写作此章」由 AI 按蓝图起草，或点「自己起笔」直接手写。', 'Choose “Write this chapter” for an AI draft from the blueprint, or “Write it myself” to write directly.', '「この章を執筆」でAIに草稿を書かせるか、「自分で書き始める」で直接執筆できます。')}
+              {blueprint
+                ? text('点「写作此章」由 AI 按蓝图起草，或点「自己起笔」直接手写。', 'Choose “Write this chapter” for an AI draft from the blueprint, or “Write it myself” to write directly.', '「この章を執筆」でAIに草稿を書かせるか、「自分で書き始める」で直接執筆できます。')
+                : text('点「自己起笔」直接手写正文，无需先配置 AI 模型或规划蓝图。', 'Choose “Write it myself” to start writing directly. No AI model or blueprint is needed.', '「自分で書き始める」から、AIモデルやブループリントなしで直接執筆を始められます。')}
             </div>
           )}
         </article>
