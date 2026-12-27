@@ -3,11 +3,21 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { test } from 'vitest'
 import { markdownAnchors } from '../../test/helpers/markdown-anchors'
+import { repoSourceFiles } from '../../test/helpers/repo-source-files'
 import { docProblems, linkProblems, parseTokens } from '../brand/paper-ink-tokens.mjs'
 
 const read = file => fs.readFileSync(path.resolve(import.meta.dirname, '../..', file), 'utf8')
 const TOKENS = 'src/styles/paper-ink/tokens.css'
 const DOCS = ['docs/brand/README.md', 'DESIGN.md']
+const UI_DESIGN_SKILL_DIR = '.claude/skills/pagekin-ui-design'
+const UI_DESIGN_SKILL_FILES = [
+  `${UI_DESIGN_SKILL_DIR}/SKILL.md`,
+  `${UI_DESIGN_SKILL_DIR}/references/shell-and-stages.md`,
+  `${UI_DESIGN_SKILL_DIR}/references/overlays-and-feedback.md`,
+  `${UI_DESIGN_SKILL_DIR}/references/controls-and-recipes.md`,
+  `${UI_DESIGN_SKILL_DIR}/references/drift-gallery.md`,
+  `${UI_DESIGN_SKILL_DIR}/references/mechanical-lint-spec.md`,
+]
 
 const theme = (light, dark, english = '') => `.paper-ink {\n${light}\n}\n${english}\n.paper-ink[data-theme="dark"],\n[data-theme="dark"] .paper-ink {\n${dark}\n}\n`
 
@@ -132,4 +142,47 @@ test('品牌页和 DESIGN.md 里带 # 的链接都指到现有标题', () => {
     })))
   assert.ok(links.length > 0)
   assert.deepEqual(links.filter(({ target, anchor }) => !markdownAnchors(read(target)).includes(anchor)), [])
+})
+
+function markdownTableColumnProblems(file, content) {
+  const problems = []
+  const lines = content.split(/\r?\n/)
+  let inFence = false
+  let expectedCols = null
+  const countCells = line => line.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).length
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim()
+    if (trimmed.startsWith('```')) {
+      inFence = !inFence
+      expectedCols = null
+      continue
+    }
+    if (inFence) continue
+    if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
+      const cols = countCells(trimmed)
+      if (expectedCols === null) expectedCols = cols
+      else if (cols !== expectedCols) problems.push(`${file}:${i + 1} 表格列数 ${cols} != 表头 ${expectedCols}`)
+    } else {
+      expectedCols = null
+    }
+  }
+  return problems
+}
+
+test('pagekin-ui-design 设计技能全部 6 个文件已被 Git 跟踪、链接可达且表格列完整（K0）', () => {
+  const tracked = repoSourceFiles(UI_DESIGN_SKILL_DIR)
+  const missingTracked = UI_DESIGN_SKILL_FILES.filter(file => !tracked.includes(file))
+  assert.deepEqual(missingTracked, [])
+
+  const designDoc = read('DESIGN.md')
+  assert.ok(designDoc.includes('.claude/skills/pagekin-ui-design/SKILL.md'))
+
+  for (const file of UI_DESIGN_SKILL_FILES) {
+    assert.deepEqual(linkProblems(read(file), file), [])
+  }
+
+  const tableProblems = ['DESIGN.md', ...UI_DESIGN_SKILL_FILES].flatMap(file =>
+    markdownTableColumnProblems(file, read(file)),
+  )
+  assert.deepEqual(tableProblems, [])
 })
