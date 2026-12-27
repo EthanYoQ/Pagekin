@@ -133,7 +133,7 @@ export const B19_ANNODISK_SCENARIOS = {
 
       await context.reload()
       await stage.openAfterRestart(context.page, BOOK)
-      const copyNotice = stage.root(context.page).getByText('未保存副本：接不回原处，只能复制')
+      const copyNotice = stage.root(context.page).getByText('这些批注因正文改动已失效，只能查看和复制')
       await copyNotice.waitFor({ state: 'visible' })
       const copyText = await context.page.locator('.cm-content').first().innerText()
       assert.ok(copyText.includes(PARA_3), '只读未保存副本应包含失效批注选段')
@@ -147,9 +147,9 @@ export const B19_ANNODISK_SCENARIOS = {
       assert.equal(await dock.getByText(NOTE_2).count(), 1)
       assert.equal(await chapterView.prose(context.page).locator('.cm-editor-annotation').count(), 2)
 
-      const toast = context.page.locator('.pi-toast:not([data-exiting])').filter({ hasText: '有 1 条批注因正文改动已失效' })
-      await toast.waitFor({ state: 'visible' })
-      await toast.getByRole('button', { name: '查看副本', exact: true }).waitFor({ state: 'visible' })
+      const staleNotice = dock.locator('.pi-notice').filter({ hasText: '有 1 条批注因正文改动已失效' })
+      await staleNotice.waitFor({ state: 'visible' })
+      await staleNotice.getByRole('button', { name: '查看副本', exact: true }).waitFor({ state: 'visible' })
       await shoot('b19-annodisk-restored')
 
       await dock.getByRole('button', { name: '清空…', exact: true }).click()
@@ -161,8 +161,8 @@ export const B19_ANNODISK_SCENARIOS = {
       await confirmDialog.waitFor({ state: 'detached' })
       assert.equal(await dock.getByText('本章批注 · 2').count(), 1)
 
-      await toast.getByRole('button', { name: '关闭通知', exact: true }).click()
-      await toast.waitFor({ state: 'detached' })
+      await staleNotice.getByRole('button', { name: '知道了', exact: true }).click()
+      await staleNotice.waitFor({ state: 'detached' })
 
       await dock.getByRole('button', { name: '清空…', exact: true }).click()
       await confirmDialog.waitFor({ state: 'visible' })

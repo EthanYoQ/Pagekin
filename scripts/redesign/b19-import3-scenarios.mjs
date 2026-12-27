@@ -105,11 +105,15 @@ export const B19_IMPORT3_SCENARIOS = {
       await dialog.waitFor({ state: 'visible' })
       await dialog.getByRole('textbox').fill('细雨斜打在码头石阶上，潮水退去后露出半截锈蚀的铁环。他停在灯影外，数着远处雾钟的间隔，没有先开口。')
       await dialog.getByRole('button', { name: '提取文风', exact: true }).click()
-      await dialog.getByTestId('style-extract-diff-preview').waitFor({ state: 'visible', timeout: 30_000 })
+      const preview = dialog.getByTestId('style-extract-diff-preview')
+      await preview.waitFor({ state: 'visible', timeout: 30_000 })
+      await preview.getByText('提取结果', { exact: true }).waitFor({ state: 'visible' })
+      const previewText = (await preview.locator('.stage-style-extract-prose').innerText()).trim()
+      assert.ok(previewText.includes('短句切入动作细节'))
       const hasDiff = await dialog.locator('.stage-field-diff ins').count()
-      assert.ok(hasDiff > 0)
+      assert.equal(hasDiff, 0)
       await shoot('setup-style-extract')
-      return { diffAddedSegments: hasDiff }
+      return { previewLength: previewText.length, diffAddedSegments: hasDiff }
     },
   },
   'runcard-import-resume-and-isolated': {

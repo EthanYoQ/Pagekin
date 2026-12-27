@@ -10,7 +10,7 @@ const MERGE_CONTRAST = [
   ['.stage-ch-hunk-col', 4.5],
   ['.stage-ch-hunk-col:not([data-chosen="true"])', 4.5],
   ['.stage-ch-same', 4.5],
-  ['.stage-ch-same-body', 4.5],
+  ['details.stage-ch-same[open] .stage-ch-same-body', 4.5],
   ['.stage-ch-merge-legend', 3],
   ['.stage-ch-merge-note', 3],
 ]
@@ -92,15 +92,18 @@ export const B18_CHREV_SCENARIOS = {
 
       const totalChapter3Paragraphs = STAGE_SAMPLE.drafts[3].text.split('\n\n').filter(paragraph => paragraph.trim()).length
       const expectedUnchangedParagraphs = totalChapter3Paragraphs - 1
+      const openBodies = merge.locator('details.stage-ch-same[open] .stage-ch-same-body')
       await merge.getByRole('button', { name: '展开全部未改动段落', exact: true }).click()
-      assert.equal(await merge.locator('.stage-ch-same-body').count(), expectedUnchangedParagraphs)
+      assert.equal(await openBodies.count(), expectedUnchangedParagraphs)
       await merge.getByRole('button', { name: '收起未改动段落', exact: true }).click()
-      assert.equal(await merge.locator('.stage-ch-same-body').count(), 0)
+      assert.equal(await openBodies.count(), 0)
 
-      await merge.getByRole('button', { name: '第 1 段未改动', exact: true }).click()
-      assert.equal(await merge.getByRole('button', { name: '第 1 段未改动', exact: true }).getAttribute('aria-expanded'), 'true')
-      assert.equal(await merge.getByRole('button', { name: '第 3 段未改动', exact: true }).getAttribute('aria-expanded'), 'false')
-      assert.equal(await merge.locator('.stage-ch-same-body').count(), 1)
+      const same1 = merge.locator('details.stage-ch-same', { hasText: '第 1 段未改动' })
+      const same3 = merge.locator('details.stage-ch-same', { hasText: '第 3 段未改动' })
+      await same1.locator('> summary').click()
+      assert.equal(await same1.evaluate(el => el.open), true)
+      assert.equal(await same3.evaluate(el => el.open), false)
+      assert.equal(await openBodies.count(), 1)
       await merge.getByRole('group', { name: '第 2 段用哪一版' }).getByRole('button', { name: '用修稿', exact: true }).click()
       await merge.getByText('1 处改动：已选 1 处用修稿，0 处手动编辑').waitFor({ state: 'visible' })
       await page.evaluate(() => {

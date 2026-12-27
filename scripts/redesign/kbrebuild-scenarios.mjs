@@ -13,11 +13,11 @@ const NEW_MODEL = Object.freeze({ ...OLD_MODEL, id: 'kbrebuild-new', name: '新�
 const MATERIALS = 60
 const COPY = {
   'zh-CN': { open: stage.openFromLibrary, spine: '创作流程', settings: '设置', retrieval: '检索模型', section: '当前作品的检索索引', start: '检查并重建向量索引', resume: '继续重建', back: /^返回作品$/, write: '写作此章',
-    running: '正在重建检索，可以照常写', progress: /已完成 \d+ \/ 60 段，(约还要 \d+ 分钟|还要不到 1 分钟)/, capsule: '重建检索', remaining: /还要/, waiting: '等限额恢复后接着做', stop: '停止重建检索', stopped: '已停下', unfinished: /已完成 (\d+) \/ 60 段/ },
+    running: '正在重建检索，可以照常写', cardTitle: '重建知识库检索', cardKeepWriting: '可以照常写', progress: /已完成 \d+ \/ 60 段，(约还要 \d+ 分钟|还要不到 1 分钟)/, capsule: '重建检索', remaining: /还要/, waiting: '等限额恢复后接着做', stop: '停止重建检索', stopped: '已停下', unfinished: /已完成 (\d+) \/ 60 段/ },
   'en-US': { open: stage.openFromLibraryEn, spine: 'Writing flow', settings: 'Settings', retrieval: 'Retrieval model', section: 'Search index of the current book', start: 'Check and rebuild vector index', resume: 'Continue rebuilding', back: /^Back to the book$/, write: 'Write this chapter',
-    running: 'Rebuilding search. You can keep writing', progress: /\d+ \/ 60 done, (about \d+|under 1) min left/, capsule: 'Rebuilding search', remaining: /min left/, waiting: 'waiting on the rate limit', stop: 'Stop rebuilding search', stopped: 'Stopped.', unfinished: /(\d+) \/ 60 done/ },
+    running: 'Rebuilding search. You can keep writing', cardTitle: 'Rebuild knowledge base search', cardKeepWriting: 'you can keep writing', progress: /\d+ \/ 60 done, (about \d+|under 1) min left/, capsule: 'Rebuilding search', remaining: /min left/, waiting: 'waiting on the rate limit', stop: 'Stop rebuilding search', stopped: 'Stopped.', unfinished: /(\d+) \/ 60 done/ },
   'ja-JP': { open: stage.openFromLibraryJa, spine: '執筆工程', settings: '設定', retrieval: '検索モデル', section: 'この作品の検索インデックス', start: 'ベクトルインデックスを確認して再構築', resume: '再構築を続ける', back: /^作品に戻る$/, write: 'この章を執筆',
-    running: '検索を再構築しています。執筆は続けられます', progress: /60件中\d+件完了、残り(約\d+分|1分未満)/, capsule: '検索を再構築中', remaining: /残り/, waiting: '利用上限の解除待ち', stop: '検索の再構築を停止', stopped: '停止しました', unfinished: /60件中(\d+)件完了/ },
+    running: '検索を再構築しています。執筆は続けられます', cardTitle: 'ナレッジベースの検索を再構築', cardKeepWriting: '執筆は続けられます', progress: /60件中\d+件完了、残り(約\d+分|1分未満)/, capsule: '検索を再構築中', remaining: /残り/, waiting: '利用上限の解除待ち', stop: '検索の再構築を停止', stopped: '停止しました', unfinished: /60件中(\d+)件完了/ },
 }
 
 const capsule = page => stage.root(page).locator('.stage-capsule')
@@ -131,7 +131,7 @@ const shown = locale => ({ model: true, setup: context => seed(context, locale),
   await chapter.click()
   fake.gate.hold()
   await stage.root(page).getByRole('button', { name: copy.write, exact: true }).first().click()
-  const card = runSheet.anyCard(page).filter({ hasText: copy.running })
+  const card = runSheet.anyCard(page).filter({ hasText: copy.cardTitle }).filter({ hasText: copy.cardKeepWriting })
   await card.waitFor({ state: 'visible', timeout: 15_000 })
   await page.waitForFunction(label => !document.querySelector('.stage-capsule')?.textContent.includes(label), copy.capsule, { timeout: 15_000 })
   const whileWriting = await capsule(page).innerText()

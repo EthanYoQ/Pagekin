@@ -62,7 +62,7 @@ async function testAndOpenDetails(page, copy) {
   await result.waitFor({ state: 'visible', timeout: 30_000 })
   await page.getByText(copy.details, { exact: true }).click()
   const box = result.locator('xpath=..')
-  await stage.root(page).locator('.star-strip').scrollIntoViewIfNeeded()
+  await box.scrollIntoViewIfNeeded()
   const details = await box.innerText()
   assert.ok(details.includes(REQUEST_URL), details)
   assert.ok(!details.includes(URL_KEY) && !details.includes(FAKE_MODEL.apiKey), '地址和服务返回里没有 Key')
@@ -73,9 +73,7 @@ async function showThinking(page, app, copy) {
   await replyWith(app, ...THINKING)
   await page.getByRole('button', { name: copy.test, exact: true }).click()
   await page.getByText(copy.thinking, { exact: true }).waitFor({ state: 'visible', timeout: 30_000 })
-  const strip = stage.root(page).locator('.star-strip')
-  await strip.scrollIntoViewIfNeeded()
-  assert.equal(await strip.count(), 1, 'Star 条照常在')
+  assert.equal(await stage.root(page).locator('.star-strip').count(), 0, '测试表单内不嵌 Star 条')
 }
 
 const translated = locale => ({ model: true, setup: seedStageSample, run: async ({ app, page, shoot }) => {
