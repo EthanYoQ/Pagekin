@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   applyKeyItemsDelta,
+  applyKeyItemsDeltaDetailed,
   CHARACTER_KEY_ITEMS_MAX_CHARS,
   parseKeyItemsDelta,
+  parseQuantityDetail,
+  selectKeyItemsForPrompt,
+  summarizeLostKeyItemsBeforeChapter,
 } from '../character-key-items-merge'
 
 describe('character-key-items-merge', () => {
@@ -134,5 +138,289 @@ describe('character-key-items-merge', () => {
       { op: 'update', item: '长剑（受损）', detail: '已修复' },
       { op: 'update', item: '长剑（受损）', detail: '铭文强化' },
     ])).toBe('长剑（铭文强化）、玉佩')
+  })
+
+  it('update 命中不存在的物品时绝不凭空新增，并返回 unmatchedUpdates 记录', () => {
+    const detailed = applyKeyItemsDeltaDetailed('银票（100两）、匕首', [
+      { op: 'update', item: '令牌', detail: '青铜' },
+    ])
+    expect(detailed.value).toBe('银票（100两）、匕首')
+    expect(detailed.unmatchedUpdates).toEqual([
+      {
+        delta: { op: 'update', item: '令牌', detail: '青铜' },
+        reason: 'not-owned',
+      },
+    ])
+    expect(applyKeyItemsDelta('', [{ op: 'update', item: '青铜令牌', detail: '刻字' }])).toBe('')
+  })
+
+  it('确定性数值增减与余额算术（含遗留字符串解析、纠偏模型错算与定性物品兼容）', () => {
+    const ch1 = applyKeyItemsDelta('', [
+      { op: 'acquire', item: '银票', quantity: 100, unit: '两' },
+      { op: 'acquire', item: '青铜匕首' },
+      { op: 'acquire', item: '法力', detail: '筑基中期' },
+    ])
+    expect(ch1).toBe('银票（100两）、青铜匕首、法力（筑基中期）')
+
+    const ch2 = applyKeyItemsDelta(ch1, [
+      { op: 'update', item: '银票', delta: -20, detail: '90两' },
+    ])
+    expect(ch2).toBe('银票（80两）、青铜匕首、法力（筑基中期）')
+
+    const ch3 = applyKeyItemsDelta(ch2, [
+      { op: 'update', item: '银票', delta: 50 },
+    ])
+    expect(ch3).toBe('银票（130两）、青铜匕首、法力（筑基中期）')
+
+    const ch4 = applyKeyItemsDelta(ch3, [
+      { op: 'update', item: '银票', delta: 20 },
+    ])
+    expect(ch4).toBe('银票（150两）、青铜匕首、法力（筑基中期）')
+
+    const replayedCh2 = applyKeyItemsDelta(ch1, [{ op: 'update', item: '银票', delta: -10 }])
+    const replayedCh3 = applyKeyItemsDelta(replayedCh2, [{ op: 'update', item: '银票', delta: 50 }])
+    const replayedCh4 = applyKeyItemsDelta(replayedCh3, [{ op: 'update', item: '银票', delta: 20 }])
+    expect(replayedCh4).toBe('银票（160两）、青铜匕首、法力（筑基中期）')
+
+    expect(applyKeyItemsDelta('Gold Coins (100 coins)', [
+      { op: 'update', item: 'Gold Coins', delta: -25 },
+    ])).toBe('Gold Coins (75 coins)')
+
+    expect(applyKeyItemsDelta('回春丹（3颗）', [
+      { op: 'consume', item: '回春丹', delta: -1 },
+    ])).toBe('回春丹（2颗）')
+
+    expect(applyKeyItemsDelta('回春丹（2颗）', [
+      { op: 'consume', item: '回春丹', delta: -2 },
+    ])).toBe('')
+
+    expect(parseKeyItemsDelta([
+      { op: 'acquire', item: '银票', quantity: 100, unit: '两' },
+      { op: 'update', item: '银票', delta: -20 },
+    ])).toEqual([
+      { op: 'acquire', item: '银票', quantity: 100, unit: '两' },
+      { op: 'update', item: '银票', delta: -20 },
+    ])
+    expect(() => parseKeyItemsDelta([{ op: 'acquire', item: '银票', quantity: -5 }])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    expect(() => parseKeyItemsDelta([{ op: 'update', item: '银票', delta: Number.NaN }])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+  })
+
+  it('selectKeyItemsForPrompt 在长清单超预算时优先保留本章提及、固定关注与尾部新近变化物品', () => {
+    const oldItems = Array.from({ length: 45 }, (_, index) => `旧法器${index + 1}号（玄铁雕纹第${index + 1}式普通随身旧藏）`)
+    const inventory = [...oldItems, '密室铜钥匙（刻有潮汐铭文）', '北塔通行令（守塔人签发）'].join('、')
+    expect([...inventory].length).toBeGreaterThan(CHARACTER_KEY_ITEMS_MAX_CHARS)
+
+    const selected = selectKeyItemsForPrompt(inventory, {
+      maxChars: 160,
+      mentionTexts: ['林舟掏出密室铜钥匙尝试开启暗门。'],
+      recentlyChangedItems: ['北塔通行令'],
+      pinnedItems: ['旧法器2号'],
+      language: 'zh-CN',
+    })
+    expect([...selected].length).toBeLessThanOrEqual(160)
+    expect(selected).toContain('旧法器2号')
+    expect(selected).toContain('密室铜钥匙')
+    expect(selected).toContain('北塔通行令')
+    expect(selected).toContain('已省略')
+  })
+
+  it('防止 unit 或 detail 中的分隔符与未闭合括号在 update 或 acquire 中伪造新物品', () => {
+    expect(applyKeyItemsDelta('银（2两）', [
+      { op: 'update', item: '银', unit: '两）、宝剑（新' },
+    ])).toBe('银（2两）')
+
+    expect(applyKeyItemsDelta('银（2两）', [
+      { op: 'update', item: '银', delta: 1, unit: '两）、宝剑（新' },
+    ])).toBe('银（2两）')
+
+    expect(applyKeyItemsDelta('', [
+      { op: 'acquire', item: '银', quantity: 2, unit: '两）、宝剑（新' },
+    ])).toBe('')
+
+    const detailInjection = applyKeyItemsDelta('银（2两）', [
+      { op: 'update', item: '银', detail: '2两）、宝剑（新' },
+    ])
+    expect(detailInjection).toBe('银（2两、宝剑新）')
+    expect(applyKeyItemsDelta(detailInjection, [{ op: 'remove', item: '宝剑' }])).toBe(detailInjection)
+    expect(applyKeyItemsDelta(detailInjection, [{ op: 'remove', item: '银' }])).toBe('')
+
+    expect(() => parseKeyItemsDelta([
+      { op: 'update', item: '银', unit: '两）、宝剑（新' },
+    ])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    expect(() => parseKeyItemsDelta([
+      { op: 'acquire', item: '银、宝剑' },
+    ])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+  })
+
+  it('校验单位一致、千分位与括号备注解析、定性基线保护及定点有界算术安全', () => {
+    expect(applyKeyItemsDelta('银票（100两）', [
+      { op: 'update', item: '银票', delta: -1, unit: '钱' },
+    ])).toBe('银票（100两）')
+    expect(applyKeyItemsDelta('银票（100两）', [
+      { op: 'consume', item: '银票', delta: -1, unit: '钱' },
+    ])).toBe('银票（100两）')
+    expect(applyKeyItemsDelta('银票（100两）', [
+      { op: 'acquire', item: '银票', quantity: 1, unit: '钱' },
+    ])).toBe('银票（100两）')
+
+    expect(applyKeyItemsDelta('银票（若干两）', [
+      { op: 'consume', item: '银票', delta: -1, unit: '两' },
+    ])).toBe('银票（若干两）')
+    expect(applyKeyItemsDelta('银票（若干两）', [
+      { op: 'update', item: '银票', delta: -1, unit: '两' },
+    ])).toBe('银票（若干两）')
+    expect(applyKeyItemsDelta('法力（筑基中期）', [
+      { op: 'update', item: '法力', delta: -10 },
+    ])).toBe('法力（筑基中期）')
+    expect(applyKeyItemsDelta('法力（筑基中期）', [
+      { op: 'acquire', item: '法力', quantity: 5 },
+    ])).toBe('法力（筑基中期）')
+    expect(applyKeyItemsDelta('银票（若干两）', [
+      { op: 'consume', item: '银票' },
+    ])).toBe('')
+
+    expect(parseQuantityDetail('1,000两')).toEqual({ quantity: 1000, unit: '两' })
+    expect(parseQuantityDetail('3颗（上品）')).toEqual({ quantity: 3, unit: '颗', note: '上品' })
+    expect(applyKeyItemsDelta('银票（1,000两）', [
+      { op: 'update', item: '银票', delta: -10, unit: '两' },
+    ])).toBe('银票（990两）')
+    expect(applyKeyItemsDelta('回春丹（3颗（上品））', [
+      { op: 'consume', item: '回春丹', delta: -1, unit: '颗' },
+    ])).toBe('回春丹（2颗，上品）')
+
+    expect(applyKeyItemsDelta('', [{ op: 'acquire', item: '银票', delta: -5 }])).toBe('')
+    expect(applyKeyItemsDelta('', [{ op: 'acquire', item: '银票', quantity: 0, unit: '两' }])).toBe('')
+    expect(() => parseKeyItemsDelta([{ op: 'acquire', item: '银票', delta: -5 }])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    expect(() => parseKeyItemsDelta([{ op: 'acquire', item: '银票', quantity: 0 }])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+
+    expect(applyKeyItemsDelta('银票（100两）', [
+      { op: 'update', item: '银票', delta: 1e308 },
+    ])).toBe('银票（100两）')
+    expect(() => parseKeyItemsDelta([{ op: 'update', item: '银票', delta: 1e308 }])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    expect(() => parseKeyItemsDelta([{ op: 'update', item: '银票', delta: 1e-9 }])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+
+    expect(applyKeyItemsDelta('灵砂（0.1两）', [
+      { op: 'update', item: '灵砂', delta: 0.2 },
+    ])).toBe('灵砂（0.3两）')
+    expect(applyKeyItemsDelta('灵砂（0.3两）', [
+      { op: 'update', item: '灵砂', delta: -0.1 },
+    ])).toBe('灵砂（0.2两）')
+
+    expect(applyKeyItemsDelta('银票（100两）', [
+      { op: 'update', item: '银票', delta: -150 },
+    ])).toBe('银票（0两）')
+
+    expect(() => parseKeyItemsDelta([{ op: 'update', item: '灵砂', delta: 0.0000006 }])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    expect(() => parseKeyItemsDelta([{ op: 'acquire', item: '灵砂', quantity: 0.0000006 }])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    expect(applyKeyItemsDelta('灵砂（1两）', [{ op: 'update', item: '灵砂', delta: 0.0000006 }])).toBe('灵砂（1两）')
+    expect(parseQuantityDetail('0.0000006两')).toBeNull()
+    expect(() => parseKeyItemsDelta([{ op: 'acquire', item: '银票', quantity: 1_000_000_001 }])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+
+    const maxMinusMicro = applyKeyItemsDelta('银票（1000000000两）', [
+      { op: 'update', item: '银票', delta: -0.000001 },
+    ])
+    expect(maxMinusMicro).toBe('银票（999999999.999999两）')
+    expect(applyKeyItemsDelta(maxMinusMicro, [
+      { op: 'update', item: '银票', delta: 0.000001 },
+    ])).toBe('银票（1000000000两）')
+
+    expect(() => parseKeyItemsDelta([
+      { op: 'acquire', item: '银票', quantity: 1, unit: '0两' },
+    ])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    expect(() => parseKeyItemsDelta([
+      { op: 'acquire', item: '银票', quantity: 1, unit: '.两' },
+    ])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    expect(() => parseKeyItemsDelta([
+      { op: 'acquire', item: '银票', quantity: 1, unit: '+两' },
+    ])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    expect(applyKeyItemsDelta('', [
+      { op: 'acquire', item: '银票', quantity: 1, unit: '0两' },
+    ])).toBe('')
+
+    expect(applyKeyItemsDelta('银票（100两）', [
+      { op: 'consume', item: '银票', unit: '克' },
+    ])).toBe('银票（100两）')
+    expect(applyKeyItemsDelta('银票（100两）', [
+      { op: 'consume', item: '银票', unit: '两' },
+    ])).toBe('')
+    expect(applyKeyItemsDelta('银票（若干两）', [
+      { op: 'update', item: '银票', quantity: 2, unit: '两' },
+    ])).toBe('银票（若干两）')
+  })
+
+  it('summarizeLostKeyItemsBeforeChapter 不会对从未持有物品伪造已失去记录，且对齐 adopted 与 legacy 可见性', () => {
+    const neverOwnedLost = summarizeLostKeyItemsBeforeChapter([
+      {
+        effectiveChapter: 1,
+        seq: 1,
+        value: '青霜剑',
+        provenance: { kind: 'derived', source: { chapterNumber: 1 } },
+        keyItemsDelta: [{ op: 'acquire', item: '青霜剑' }],
+      },
+      {
+        effectiveChapter: 2,
+        seq: 2,
+        value: '青霜剑',
+        provenance: { kind: 'derived', source: { chapterNumber: 2 } },
+        keyItemsDelta: [{ op: 'remove', item: '从未拥有的密室钥匙' }],
+        quote: { text: '林舟翻遍袖口也没找到钥匙。' },
+      },
+    ], 5)
+    expect(neverOwnedLost).toEqual([])
+
+    const adoptedNotYetVisible = summarizeLostKeyItemsBeforeChapter([
+      {
+        effectiveChapter: 1,
+        seq: 1,
+        value: '铜钥匙',
+        provenance: { kind: 'derived', source: { chapterNumber: 1 } },
+        keyItemsDelta: [{ op: 'acquire', item: '铜钥匙' }],
+      },
+      {
+        effectiveChapter: 2,
+        seq: 2,
+        value: '',
+        provenance: { kind: 'derived', source: { chapterNumber: 2 } },
+        keyItemsDelta: [{ op: 'remove', item: '铜钥匙' }],
+      },
+      {
+        effectiveChapter: 3,
+        seq: 3,
+        value: '铜钥匙',
+        provenance: { kind: 'adopted', source: { chapterNumber: 3 } },
+      },
+    ], 3)
+    expect(adoptedNotYetVisible).toEqual([{ item: '铜钥匙', chapter: 2, op: 'remove' }])
+
+    const legacyDoesNotResurrectAndShiftLostChapter = summarizeLostKeyItemsBeforeChapter([
+      {
+        effectiveChapter: 1,
+        seq: 1,
+        value: '铜钥匙',
+        provenance: { kind: 'derived', source: { chapterNumber: 1 } },
+        keyItemsDelta: [{ op: 'acquire', item: '铜钥匙' }],
+      },
+      {
+        effectiveChapter: 2,
+        seq: 2,
+        value: '',
+        provenance: { kind: 'derived', source: { chapterNumber: 2 } },
+        keyItemsDelta: [{ op: 'remove', item: '铜钥匙' }],
+      },
+      {
+        effectiveChapter: 3,
+        seq: 3,
+        value: '铜钥匙',
+        provenance: { kind: 'legacy' },
+      },
+      {
+        effectiveChapter: 4,
+        seq: 4,
+        value: '',
+        provenance: { kind: 'derived', source: { chapterNumber: 4 } },
+        keyItemsDelta: [{ op: 'remove', item: '铜钥匙' }],
+      },
+    ], 5)
+    expect(legacyDoesNotResurrectAndShiftLostChapter).toEqual([{ item: '铜钥匙', chapter: 2, op: 'remove' }])
   })
 })

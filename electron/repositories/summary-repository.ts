@@ -44,6 +44,7 @@ import {
   replayKeyItemsAfterChapter,
   resolveKeyItemsUpdateValue,
   stripMutableCharacterContext,
+  toKeyItemsRecheckNotice,
 } from './character-key-items-replay'
 import { filterCurrentContinuityNodes } from './derived-continuity-trust'
 import {
@@ -250,6 +251,7 @@ export class SummaryRepository {
       )
       if (verified.unresolved.length) throw new Error('FINALIZED_CHARACTER_IDENTITY_REQUIRED')
       const receipt: FinalizedCharacterStateCommitReceipt = { applied: 0, unchanged: 0, candidates: [] }
+      const keyItemsRecheckNotices: NonNullable<FinalizedCharacterStateCommitReceipt['keyItemsRecheckNotices']> = []
       for (const update of verified.updates) {
         const captured = context.characters.find(item => item.characterId === update.characterId)!
         const currentCharacter = current.characters.find(item => item.characterId === update.characterId)!
@@ -381,14 +383,17 @@ export class SummaryRepository {
         }
         if (changed) updateCharacterStateMeta(db, update.characterId, provenance, context.source.chapterNumber)
         if (keyItemsChanged) {
-          replayKeyItemsAfterChapter(db, {
+          const replayResult = replayKeyItemsAfterChapter(db, {
             characterId: update.characterId,
             characterName: captured.displayNameSnapshot,
             afterChapter: context.source.chapterNumber,
             tokenPrefix: context.source.finalizationId,
           })
+          const notice = toKeyItemsRecheckNotice(update.characterId, captured.displayNameSnapshot, replayResult)
+          if (notice) keyItemsRecheckNotices.push(notice)
         }
       }
+      if (keyItemsRecheckNotices.length) receipt.keyItemsRecheckNotices = keyItemsRecheckNotices
       if (receipt.candidates.length) {
         SummaryRepository.saveFinalizedCharacterStateCandidates({
           draftId: context.source.draftId,
@@ -535,6 +540,7 @@ export class SummaryRepository {
         || candidate.expectedFieldValueHash !== request.expectedFieldValueHash) {
         throw new Error('FINALIZED_CHARACTER_STATE_CANDIDATE_NOT_FOUND')
       }
+      const keyItemsRecheckNotices: NonNullable<FinalizedCharacterStateDecisionReceipt['keyItemsRecheckNotices']> = []
       if (request.decision === 'accept') {
         const character = activeCharacterRow(db, candidate.characterId)
         if (!character) throw new Error('FINALIZED_CHARACTER_STATE_CANDIDATE_NOT_FOUND')
@@ -550,12 +556,14 @@ export class SummaryRepository {
         })) throw new Error('FINALIZED_CHARACTER_STATE_FIELD_CONFLICT')
         updateCharacterStateMeta(db, candidate.characterId, provenance, candidate.source.chapterNumber)
         if (candidate.field === 'keyItems') {
-          replayKeyItemsAfterChapter(db, {
+          const replayResult = replayKeyItemsAfterChapter(db, {
             characterId: candidate.characterId,
             characterName: String(character.name),
             afterChapter: candidate.source.chapterNumber,
             tokenPrefix: request.operationId,
           })
+          const notice = toKeyItemsRecheckNotice(candidate.characterId, String(character.name), replayResult)
+          if (notice) keyItemsRecheckNotices.push(notice)
         }
         refreshCharacterStateProjection(db)
       }
@@ -570,7 +578,11 @@ export class SummaryRepository {
       store.receipts.push(receipt)
       db.prepare("UPDATE summary_snapshots_all SET character_state_candidates=?,created_at=datetime('now') WHERE id=?")
         .run(JSON.stringify(store), row.id)
-      return { ...structuredClone(receipt), idempotent: false }
+      return {
+        ...structuredClone(receipt),
+        idempotent: false,
+        ...(keyItemsRecheckNotices.length ? { keyItemsRecheckNotices } : {}),
+      }
     }).immediate()
   }
 

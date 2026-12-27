@@ -43,6 +43,7 @@ import {
   replayKeyItemsAfterChapter,
   resolveKeyItemsUpdateValue,
   stripMutableCharacterContext,
+  toKeyItemsRecheckNotice,
 } from './character-key-items-replay'
 import {
   filterCurrentContinuityNodes,
@@ -524,6 +525,7 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
     const chapterNumber = context.source.chapterNumber
     const trust = readGenerationTrustContext(db)
     const receipt: FinalizedCharacterStateCommitReceipt = { applied: 0, unchanged: 0, candidates: [] }
+    const keyItemsRecheckNotices: NonNullable<FinalizedCharacterStateCommitReceipt['keyItemsRecheckNotices']> = []
 
     for (const currentCharacter of current.characters) {
       const captured = context.characters.find(item => item.characterId === currentCharacter.characterId)!
@@ -740,15 +742,18 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
       }
 
       if (keyItemsTouched) {
-        const replayed = replayKeyItemsAfterChapter(db, {
+        const replayResult = replayKeyItemsAfterChapter(db, {
           characterId: currentCharacter.characterId,
           characterName: captured.displayNameSnapshot,
           afterChapter: chapterNumber,
           tokenPrefix: refreshToken,
         })
-        if (replayed) stateProjectionDirty = true
+        if (replayResult.replayed) stateProjectionDirty = true
+        const notice = toKeyItemsRecheckNotice(currentCharacter.characterId, captured.displayNameSnapshot, replayResult)
+        if (notice) keyItemsRecheckNotices.push(notice)
       }
     }
+    if (keyItemsRecheckNotices.length) receipt.keyItemsRecheckNotices = keyItemsRecheckNotices
 
     const store = parseCharacterStateCandidateStore(notesRow.candidates)
     const decided = new Set(store.receipts.map(item => item.candidateKey))

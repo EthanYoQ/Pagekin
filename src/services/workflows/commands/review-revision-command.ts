@@ -22,6 +22,7 @@ import { describeKnowledgeUse, knowledgeUseText, type KnowledgeUse } from '../..
 import type { GenerationKnowledgeSnapshotV2 } from '../../../shared/generation-knowledge'
 import { selectCopy } from '../../../i18n/core'
 import { ignoreFailure } from '../../../shared/ignore-failure'
+import { STORY_SECRETS_ROSTER_UNAVAILABLE_NOTE } from '../../../shared/story-secrets'
 import type { BoundedCompletion } from '../bounded-completion'
 
 const REVISION_TOO_SLOW = note(
@@ -104,6 +105,13 @@ export abstract class ReviewRevisionCommand extends BaseWorkflowCommand<string> 
     try {
       return await this.executePrepared(params)
     } catch (error) {
+      if (error instanceof Error && (error.message.includes('STORY_SECRETS_ROSTER_UNAVAILABLE')
+        || ('code' in error && String(error.code) === 'STORY_SECRETS_ROSTER_UNAVAILABLE'))) {
+        throw authorError(params.context.interfaceLocale, {
+          code: 'STORY_SECRETS_ROSTER_UNAVAILABLE',
+          note: STORY_SECRETS_ROSTER_UNAVAILABLE_NOTE,
+        }, { cause: error })
+      }
       if (error instanceof Error && (['SOURCE_DRAFT_CHANGED', 'GENERATION_SOURCE_CHANGED', 'GENERATION_REVIEW_SOURCE_CHANGED'].some(code => error.message.includes(code))
         || 'code' in error && ['SOURCE_DRAFT_CHANGED', 'GENERATION_SOURCE_CHANGED', 'GENERATION_REVIEW_SOURCE_CHANGED'].includes(String(error.code)))) {
         throwIfSourceDraftChanged({ errorCode: 'SOURCE_DRAFT_CHANGED' }, workflowUiLocale(params.context),

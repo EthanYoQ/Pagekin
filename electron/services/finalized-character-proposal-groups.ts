@@ -20,7 +20,7 @@ import type { ArchitectureDerivationVersion } from '../../src/shared/character-p
 import { extractProposalStatePreview } from '../../src/shared/character-proposal-state'
 import { CHARACTER_ROLES } from '../../src/shared/character-role'
 import { characterRosterIdentityKey, normalizeCharacterAliases } from '../../src/shared/character-roster'
-import { FINALIZED_NEW_CHARACTER_PROFILE_FIELDS, type FinalizedCharacterContext } from '../../src/shared/finalized-continuity'
+import { FINALIZED_NEW_CHARACTER_PROFILE_FIELDS, type FinalizedCharacterContext, type KeyItemsReplayNotice } from '../../src/shared/finalized-continuity'
 import {
   applyFinalizedProposalCharacterStatesAcrossChapters,
   type FinalizedProposalChapterReplayEntry,
@@ -63,6 +63,7 @@ export interface CharacterProposalEnvelope {
   decision?: ApproveCharacterProposalRequest
   created?: { selectionKey: string; characterId: string }[]
   appliedGeneratedContent?: boolean
+  keyItemsRecheckNotices?: KeyItemsReplayNotice[]
   approvalProof?: { payloadHash: string; receiptHash: string }
   authorEditProof?: { payloadHash: string; receiptHash: string }
   lastApproval?: {
@@ -71,11 +72,13 @@ export interface CharacterProposalEnvelope {
     decision: ApproveCharacterProposalRequest
     created?: { selectionKey: string; characterId: string }[]
     appliedGeneratedContent?: boolean
+    keyItemsRecheckNotices?: KeyItemsReplayNotice[]
   }
   partialReceipts?: Record<string, {
     decision: ApproveCharacterProposalRequest
     created: { selectionKey: string; characterId: string }[]
     appliedGeneratedContent: boolean
+    keyItemsRecheckNotices?: KeyItemsReplayNotice[]
   }>
   groupReceipts?: Record<string, FinalizedGroupReceipt>
 }
@@ -173,6 +176,7 @@ export interface ApplyFinalizedItemDecisionsInput {
     decision: ApproveCharacterProposalRequest
     created: { selectionKey: string; characterId: string }[]
     appliedGeneratedContent: boolean
+    keyItemsRecheckNotices?: KeyItemsReplayNotice[]
   }
   resolveItems?: (proof: CharacterProposalProof) => CharacterProposalItem[]
   partialReceipt?: {
@@ -180,6 +184,7 @@ export interface ApplyFinalizedItemDecisionsInput {
     decision: ApproveCharacterProposalRequest
     created: { selectionKey: string; characterId: string }[]
     appliedGeneratedContent: boolean
+    keyItemsRecheckNotices?: KeyItemsReplayNotice[]
   }
   groupReceipt?: {
     operationId: string
@@ -221,6 +226,9 @@ export function applyFinalizedItemDecisions(input: ApplyFinalizedItemDecisionsIn
         decision: structuredClone(approval.decision),
         created: structuredClone(approval.created),
         appliedGeneratedContent: approval.appliedGeneratedContent,
+        ...(approval.keyItemsRecheckNotices?.length
+          ? { keyItemsRecheckNotices: structuredClone(approval.keyItemsRecheckNotices) }
+          : {}),
       }
       if (partialReceipt) {
         envelope.partialReceipts = {
@@ -229,6 +237,9 @@ export function applyFinalizedItemDecisions(input: ApplyFinalizedItemDecisionsIn
             decision: structuredClone(partialReceipt.decision),
             created: structuredClone(partialReceipt.created),
             appliedGeneratedContent: partialReceipt.appliedGeneratedContent,
+            ...(partialReceipt.keyItemsRecheckNotices?.length
+              ? { keyItemsRecheckNotices: structuredClone(partialReceipt.keyItemsRecheckNotices) }
+              : {}),
           },
         }
       }
@@ -251,6 +262,11 @@ export function applyFinalizedItemDecisions(input: ApplyFinalizedItemDecisionsIn
     envelope.decision = structuredClone(terminalApproval.decision)
     envelope.created = terminalApproval.created ? structuredClone(terminalApproval.created) : []
     envelope.appliedGeneratedContent = terminalApproval.appliedGeneratedContent
+    if (terminalApproval.keyItemsRecheckNotices?.length) {
+      envelope.keyItemsRecheckNotices = structuredClone(terminalApproval.keyItemsRecheckNotices)
+    } else {
+      delete envelope.keyItemsRecheckNotices
+    }
     return envelope.batch
   }
 
@@ -810,6 +826,9 @@ export function resolveFinalizedGroup(
       resolvedCount: orderedEntries.length,
       appliedStates: stateResult.applied,
       revision: currentRevision,
+      ...(stateResult.keyItemsRecheckNotices?.length
+        ? { keyItemsRecheckNotices: structuredClone(stateResult.keyItemsRecheckNotices) }
+        : {}),
     }
     const groupReceipt: FinalizedGroupReceipt = { payload: normalized.payload, result }
 

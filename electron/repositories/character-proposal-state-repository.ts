@@ -7,7 +7,7 @@ import { CHARACTER_STATE_TEXT_FIELDS, type CharacterStateTextField } from '../..
 import { latestNodesBefore, type CharacterStateNode } from '../../src/shared/character-continuity'
 import type { DerivedSourceOrder } from '../../src/shared/character-identity'
 import { applyKeyItemsDelta, type CharacterKeyItemDelta } from '../../src/shared/character-key-items-merge'
-import type { FinalizedCharacterContext, FinalizedCharacterEvidence, FinalizedCharacterStateCandidate } from '../../src/shared/finalized-continuity'
+import type { FinalizedCharacterContext, FinalizedCharacterEvidence, FinalizedCharacterStateCandidate, KeyItemsReplayNotice } from '../../src/shared/finalized-continuity'
 import { currentCharacterProjection } from '../services/current-character-projection'
 import {
   CHARACTER_STATE_COLUMNS,
@@ -21,6 +21,7 @@ import {
   deltaAllowsEmptyKeyItems,
   replayKeyItemsAfterChapter,
   resolveKeyItemsUpdateValue,
+  toKeyItemsRecheckNotice,
 } from './character-key-items-replay'
 import { filterCurrentContinuityNodes } from './derived-continuity-trust'
 import {
@@ -233,7 +234,7 @@ function canBackfillHistoricalTimelineNode(
 export function applyFinalizedProposalCharacterStates(
   db: BetterSqlite3.Database,
   input: ApplyFinalizedProposalStatesInput,
-): { applied: number; skipped: number } {
+): { applied: number; skipped: number; keyItemsRecheckNotices?: KeyItemsReplayNotice[] } {
   if (!db.inTransaction) throw new Error('FINALIZED_CHARACTER_TRANSACTION_REQUIRED')
   const { projectId, originProjectId, operationId, context, proposalGeneration, items, selections, created } = input
   const { source, sourceOrder, projectionGeneration, epoch, content } = context
@@ -305,6 +306,7 @@ export function applyFinalizedProposalCharacterStates(
     : sourceOrder
   const frozen = notesRow ? readFrozenCharacterSnapshot(db, source) : null
   const candidates: FinalizedCharacterStateCandidate[] = []
+  const keyItemsRecheckNotices: KeyItemsReplayNotice[] = []
   let applied = 0
   let skipped = 0
 
@@ -518,12 +520,14 @@ export function applyFinalizedProposalCharacterStates(
 
     if (changed) updateCharacterStateMeta(db, characterId, provenance, source.chapterNumber)
     if (keyItemsTouched) {
-      replayKeyItemsAfterChapter(db, {
+      const replayResult = replayKeyItemsAfterChapter(db, {
         characterId,
         characterName,
         afterChapter: source.chapterNumber,
         tokenPrefix: `proposal:${operationId}`,
       })
+      const notice = toKeyItemsRecheckNotice(characterId, characterName, replayResult)
+      if (notice) keyItemsRecheckNotices.push(notice)
     }
   }
 
@@ -536,7 +540,11 @@ export function applyFinalizedProposalCharacterStates(
       candidates,
     }, db)
   }
-  return { applied, skipped }
+  return {
+    applied,
+    skipped,
+    ...(keyItemsRecheckNotices.length ? { keyItemsRecheckNotices } : {}),
+  }
 }
 
 export interface FinalizedProposalChapterReplayEntry {
@@ -557,7 +565,7 @@ export interface ApplyFinalizedProposalStatesAcrossChaptersInput {
 export function applyFinalizedProposalCharacterStatesAcrossChapters(
   db: BetterSqlite3.Database,
   input: ApplyFinalizedProposalStatesAcrossChaptersInput,
-): { applied: number; skipped: number } {
+): { applied: number; skipped: number; keyItemsRecheckNotices?: KeyItemsReplayNotice[] } {
   if (!db.inTransaction) throw new Error('FINALIZED_CHARACTER_TRANSACTION_REQUIRED')
   const sorted = [...input.chapters].sort((a, b) =>
     a.context.source.chapterNumber - b.context.source.chapterNumber
@@ -565,6 +573,7 @@ export function applyFinalizedProposalCharacterStatesAcrossChapters(
   )
   let applied = 0
   let skipped = 0
+  const keyItemsRecheckNotices: KeyItemsReplayNotice[] = []
   for (const entry of sorted) {
     const receipt = applyFinalizedProposalCharacterStates(db, {
       projectId: input.projectId,
@@ -578,6 +587,13 @@ export function applyFinalizedProposalCharacterStatesAcrossChapters(
     })
     applied += receipt.applied
     skipped += receipt.skipped
+    if (receipt.keyItemsRecheckNotices?.length) {
+      keyItemsRecheckNotices.push(...receipt.keyItemsRecheckNotices)
+    }
   }
-  return { applied, skipped }
+  return {
+    applied,
+    skipped,
+    ...(keyItemsRecheckNotices.length ? { keyItemsRecheckNotices } : {}),
+  }
 }

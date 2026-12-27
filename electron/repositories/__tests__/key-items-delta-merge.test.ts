@@ -11,7 +11,11 @@ import { SummaryRepository } from '../summary-repository'
 import { CharacterRosterRepository, refreshCharacterIdentityProjection } from '../character-roster-repository'
 import { commitAuthorCharacterRoster } from '../../services/character-roster-author'
 import { parseFinalizedCharacterStateResponse } from '../../../src/shared/finalized-continuity'
-import { readCharacterContinuityNodes, readCharacterStateNodes } from '../character-continuity-repository'
+import {
+  readCharacterContinuityNodes,
+  readCharacterStateNodes,
+  replayDerivedKeyItemsAfterChapterDetailed,
+} from '../character-continuity-repository'
 import { applyFinalizedProposalCharacterStates } from '../character-proposal-state-repository'
 import { registerAsReopenDraft } from '../../../test/helpers/reopened-draft'
 
@@ -1264,5 +1268,162 @@ describe('keyItems 确定性增量合并与幂等重算', () => {
       })
     })()
     expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('')
+  })
+
+  it('跨四章数值增量重算余额并在修改第 2 章后确定性重放且绝不双扣，未知 update 不凭空造物', () => {
+    const { db, lin, finalize } = setupBook()
+    const ch1 = '林舟领到一百两银票。'
+    const ch2 = '林舟在药铺花掉二十两银票，又听说一块青铜令牌。'
+    const ch3 = '林舟押镖赚得五十两银票。'
+    const ch4 = '林舟收回二十两欠款银票。'
+    finalize(1, 1, ch1)
+    finalize(2, 2, ch2)
+    finalize(3, 3, ch3)
+    finalize(4, 4, ch4)
+
+    const ctx1 = SummaryRepository.readFinalizedCharacterContext(1, scope, db)
+    SummaryRepository.commitFinalizedCharacterStates(ctx1, parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: '领到一百两银票' },
+        keyItemsDelta: [{ op: 'acquire', item: '银票', quantity: 100, unit: '两' }],
+        evidence: { text: ch1 },
+      }],
+    }), ctx1), db)
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('银票（100两）')
+
+    const ctx2 = SummaryRepository.readFinalizedCharacterContext(2, scope, db)
+    SummaryRepository.commitFinalizedCharacterStates(ctx2, parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: '药铺花费二十两' },
+        keyItemsDelta: [
+          { op: 'update', item: '银票', delta: -20, detail: '90两' },
+          { op: 'update', item: '令牌', detail: '青铜' },
+        ],
+        evidence: { text: ch2 },
+      }],
+    }), ctx2), db)
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('银票（80两）')
+
+    const ctx3 = SummaryRepository.readFinalizedCharacterContext(3, scope, db)
+    SummaryRepository.commitFinalizedCharacterStates(ctx3, parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: '押镖赚得五十两' },
+        keyItemsDelta: [{ op: 'update', item: '银票', delta: 50 }],
+        evidence: { text: ch3 },
+      }],
+    }), ctx3), db)
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('银票（130两）')
+
+    const ctx4 = SummaryRepository.readFinalizedCharacterContext(4, scope, db)
+    SummaryRepository.commitFinalizedCharacterStates(ctx4, parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: '收回二十两欠款' },
+        keyItemsDelta: [{ op: 'update', item: '银票', delta: 20 }],
+        evidence: { text: ch4 },
+      }],
+    }), ctx4), db)
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('银票（150两）')
+
+    const refreshCtx2 = SummaryRepository.readActiveFinalizedCharacterContext(2, scope, db)
+    const refreshRes2 = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: '药铺实际花费十两' },
+        keyItemsDelta: [{ op: 'update', item: '银票', delta: -10 }],
+        evidence: { text: ch2 },
+      }],
+    }), refreshCtx2)
+    SummaryRepository.commitRefreshedFinalizedCharacterStates(refreshCtx2, refreshRes2, db, undefined, 'refresh-delta-1')
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('银票（160两）')
+
+    const refreshCtx2Repeat = SummaryRepository.readActiveFinalizedCharacterContext(2, scope, db)
+    SummaryRepository.commitRefreshedFinalizedCharacterStates(refreshCtx2Repeat, refreshRes2, db, undefined, 'refresh-delta-2')
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('银票（160两）')
+  })
+
+  it('replayDerivedKeyItemsAfterChapterDetailed 遇到历史整串快照边界时停止重放并标记待核对起始章', () => {
+    const { db, lin, finalize } = setupBook()
+    const ch1 = '林舟得到一百两银票。'
+    const ch2 = '林舟花掉二十两银票。'
+    const ch3 = '旧版快照记下古籍和银票。'
+    finalize(1, 1, ch1)
+    finalize(2, 2, ch2)
+    finalize(3, 3, ch3)
+
+    const ctx1 = SummaryRepository.readFinalizedCharacterContext(1, scope, db)
+    SummaryRepository.commitFinalizedCharacterStates(ctx1, parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: '得到银票' },
+        keyItemsDelta: [{ op: 'acquire', item: '银票', quantity: 100, unit: '两' }],
+        evidence: { text: ch1 },
+      }],
+    }), ctx1), db)
+
+    const ctx2 = SummaryRepository.readFinalizedCharacterContext(2, scope, db)
+    SummaryRepository.commitFinalizedCharacterStates(ctx2, parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { recentEvents: '花掉二十两' },
+        keyItemsDelta: [{ op: 'update', item: '银票', delta: -20 }],
+        evidence: { text: ch2 },
+      }],
+    }), ctx2), db)
+
+    const ctx3 = SummaryRepository.readFinalizedCharacterContext(3, scope, db)
+    SummaryRepository.commitFinalizedCharacterStates(ctx3, parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: lin,
+        currentState: { keyItems: '古籍、银票（80两）', recentEvents: '旧版全量快照' },
+        evidence: { text: ch3 },
+      }],
+    }), ctx3), db)
+
+    const replayResult = db.transaction(() => replayDerivedKeyItemsAfterChapterDetailed(db, {
+      characterId: lin,
+      characterName: '林舟',
+      afterChapter: 1,
+      replayToken: 'check-legacy-boundary',
+    }))()
+    expect(replayResult.stopReason).toBe('legacy-full-snapshot')
+    expect(replayResult.stoppedAtChapter).toBe(3)
+    expect(replayResult.needsRecheckFromChapter).toBe(3)
+    expect(db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(lin)).toBe('古籍、银票（80两）')
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const refreshCtx2 = SummaryRepository.readActiveFinalizedCharacterContext(2, scope, db)
+      const refreshRes2 = parseFinalizedCharacterStateResponse(JSON.stringify({
+        updates: [{
+          characterId: lin,
+          currentState: { recentEvents: '改为花掉十两' },
+          keyItemsDelta: [{ op: 'update', item: '银票', delta: -10 }],
+          evidence: { text: ch2 },
+        }],
+      }), refreshCtx2)
+      const refreshReceipt = SummaryRepository.commitRefreshedFinalizedCharacterStates(
+        refreshCtx2,
+        refreshRes2,
+        db,
+        undefined,
+        'refresh-legacy-boundary',
+      )
+      expect(refreshReceipt.keyItemsRecheckNotices).toEqual([
+        {
+          characterId: lin,
+          characterName: '林舟',
+          stoppedAtChapter: 3,
+          stopReason: 'legacy-full-snapshot',
+          needsRecheckFromChapter: 3,
+        },
+      ])
+      expect(warn).toHaveBeenCalledTimes(1)
+    } finally {
+      warn.mockRestore()
+    }
   })
 })

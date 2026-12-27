@@ -2,6 +2,7 @@ import type { MainGenerationRunHandle } from '../services/generation/generation-
 import type { CharacterStaticProvenance, ScopedCharacterResolution } from './character-identity'
 import type { CharacterRole } from './character-role'
 import type { CharacterStateTextField } from './character-roster'
+import type { KeyItemsReplayNotice } from './finalized-continuity'
 import type { ImportPurpose } from './import-run'
 
 export interface CharacterStaticFields {
@@ -156,6 +157,7 @@ export interface ResolveFinalizedCharacterGroupResult {
   resolvedCount: number
   appliedStates: number
   revision: number
+  keyItemsRecheckNotices?: KeyItemsReplayNotice[]
 }
 
 export interface CharacterProposalChannels {
@@ -164,7 +166,7 @@ export interface CharacterProposalChannels {
   'character-proposal:list-pending-finalized': { args: []; return: PendingFinalizedCharacterProposalSummary[] }
   'character-proposal:list-pending-finalized-groups': { args: []; return: PendingFinalizedCharacterGroup[] }
   'character-proposal:read-pending-finalized': { args: [{ proposalBatchId: string }]; return: CharacterProposalBatch }
-  'character-proposal:approve': { args: [ApproveCharacterProposalRequest]; return: { batch: CharacterProposalBatch; created: { selectionKey: string; characterId: string }[]; appliedGeneratedContent?: boolean } }
+  'character-proposal:approve': { args: [ApproveCharacterProposalRequest]; return: { batch: CharacterProposalBatch; created: { selectionKey: string; characterId: string }[]; appliedGeneratedContent?: boolean; keyItemsRecheckNotices?: KeyItemsReplayNotice[] } }
   'character-proposal:resolve-finalized-group': { args: [ResolveFinalizedCharacterGroupRequest]; return: ResolveFinalizedCharacterGroupResult }
   'character-proposal:cancel': { args: [CancelCharacterProposalRequest]; return: CharacterProposalBatch }
   'character-identity:read': { args: []; return: CharacterIdentitySnapshot }

@@ -133,9 +133,19 @@ export async function prepareEditorChapterContext(request: {
       const profileNames = [...names, blueprint?.povCharacter?.trim() ?? ''].filter(Boolean)
       const previousRead = await readPreviousEnding()
       const previousEndingText = previousRead === 'unreadable' ? '' : previousRead.text
-      const mentionTexts = blueprintCastMentionTexts(blueprint, previousEndingText)
+      const mentionTexts = blueprintCastMentionTexts(blueprint)
       const preloadedRoster = rosterLoad?.status === 'ok' ? rosterLoad.roster : undefined
-      const read = await readCharacterProfiles(path, session, language, chapterNumber, profileNames, undefined, mentionTexts, preloadedRoster)
+      const read = await readCharacterProfiles(
+        path,
+        session,
+        language,
+        chapterNumber,
+        profileNames,
+        undefined,
+        mentionTexts,
+        preloadedRoster,
+        { povCharacterName: blueprint?.povCharacter, previousEndingText },
+      )
       return read.unavailable ? 'unreadable' : { text: read.text }
     },
     threads: async () => {

@@ -342,7 +342,15 @@ export function resolvePreChapterKeyItems(
   return before?.value ?? ''
 }
 
-export function replayDerivedKeyItemsAfterChapter(
+export interface KeyItemsReplayResult {
+  replayed: boolean
+  replayedChapters: number[]
+  stoppedAtChapter?: number
+  stopReason?: 'author-anchor' | 'legacy-full-snapshot' | 'missing-quote'
+  needsRecheckFromChapter?: number
+}
+
+export function replayDerivedKeyItemsAfterChapterDetailed(
   db: BetterSqlite3.Database,
   input: {
     characterId: string
@@ -350,7 +358,7 @@ export function replayDerivedKeyItemsAfterChapter(
     afterChapter: number
     replayToken: string
   },
-): boolean {
+): KeyItemsReplayResult {
   requireTransaction(db)
   const trust = readGenerationTrustContext(db)
   const workingNodes = readCharacterStateNodes(db, [input.characterId]).filter(
@@ -359,9 +367,12 @@ export function replayDerivedKeyItemsAfterChapter(
   const laterChapters = [...new Set(
     workingNodes.filter(node => node.effectiveChapter > input.afterChapter).map(node => node.effectiveChapter),
   )].sort((left, right) => left - right)
-  if (laterChapters.length === 0) return false
+  if (laterChapters.length === 0) return { replayed: false, replayedChapters: [] }
 
-  let replayed = false
+  const replayedChapters: number[] = []
+  let stoppedAtChapter: number | undefined
+  let stopReason: KeyItemsReplayResult['stopReason']
+  let needsRecheckFromChapter: number | undefined
   let lastReplayed: { value: string; finalizationId: string } | undefined
   let maxSeq = Math.max(0, ...workingNodes.map(node => node.seq))
 
@@ -372,14 +383,29 @@ export function replayDerivedKeyItemsAfterChapter(
       || node.provenance.kind === 'adopted'
       || (node.provenance.kind === 'legacy' && node.provenance.authorChapter !== undefined),
     )
-    if (hasAuthorAnchor) break
+    if (hasAuthorAnchor) {
+      stoppedAtChapter = chapter
+      stopReason = 'author-anchor'
+      break
+    }
     const latestDerived = chapterNodes
       .filter((node): node is CharacterStateNode & { provenance: { kind: 'derived'; source: FinalizedSourceIdentity; projectionGeneration?: number } } =>
         node.provenance.kind === 'derived',
       )
       .sort((left, right) => left.seq - right.seq)
       .at(-1)
-    if (!latestDerived || !latestDerived.keyItemsDelta?.length || !latestDerived.quote) break
+    if (!latestDerived || !latestDerived.keyItemsDelta?.length) {
+      stoppedAtChapter = chapter
+      stopReason = 'legacy-full-snapshot'
+      needsRecheckFromChapter = chapter
+      break
+    }
+    if (!latestDerived.quote) {
+      stoppedAtChapter = chapter
+      stopReason = 'missing-quote'
+      needsRecheckFromChapter = chapter
+      break
+    }
 
     const baseline = resolvePreChapterKeyItems(workingNodes, chapter) ?? ''
     const nextValue = applyKeyItemsDelta(baseline, latestDerived.keyItemsDelta)
@@ -405,7 +431,7 @@ export function replayDerivedKeyItemsAfterChapter(
       seq: maxSeq,
     })
     lastReplayed = { value: nextValue, finalizationId: latestDerived.provenance.source.finalizationId }
-    replayed = true
+    replayedChapters.push(chapter)
   }
 
   if (lastReplayed) {
@@ -427,7 +453,25 @@ export function replayDerivedKeyItemsAfterChapter(
     }
   }
 
-  return replayed
+  return {
+    replayed: replayedChapters.length > 0,
+    replayedChapters,
+    ...(stoppedAtChapter !== undefined ? { stoppedAtChapter } : {}),
+    ...(stopReason ? { stopReason } : {}),
+    ...(needsRecheckFromChapter !== undefined ? { needsRecheckFromChapter } : {}),
+  }
+}
+
+export function replayDerivedKeyItemsAfterChapter(
+  db: BetterSqlite3.Database,
+  input: {
+    characterId: string
+    characterName: string
+    afterChapter: number
+    replayToken: string
+  },
+): KeyItemsReplayResult {
+  return replayDerivedKeyItemsAfterChapterDetailed(db, input)
 }
 
 export function readCharacterContinuityNodes(db: BetterSqlite3.Database, characterIds: readonly string[] | null = null): ContinuityNode[] {

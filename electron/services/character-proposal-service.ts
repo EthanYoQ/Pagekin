@@ -20,7 +20,7 @@ import { resolveScopedCharacterIdentity, type CharacterStaticProvenance } from '
 import { CHARACTER_ROLES } from '../../src/shared/character-role'
 import { characterRosterIdentityKey, normalizeCharacterAliases } from '../../src/shared/character-roster'
 import { extractProposalAliases, hasAdoptedCharacterProposalSelection } from '../../src/shared/character-proposal-state'
-import { FINALIZED_NEW_CHARACTER_PROFILE_FIELDS, type FinalizedCharacterContext } from '../../src/shared/finalized-continuity'
+import { FINALIZED_NEW_CHARACTER_PROFILE_FIELDS, type FinalizedCharacterContext, type KeyItemsReplayNotice } from '../../src/shared/finalized-continuity'
 import {
   applyFinalizedProposalCharacterStates,
   applyImportProposalCharacterStates,
@@ -367,7 +367,12 @@ export class CharacterProposalService {
       return structuredClone(envelope.batch)
     }).immediate()
   }
-  approve(request: ApproveCharacterProposalRequest): { batch: CharacterProposalBatch; created: { selectionKey: string; characterId: string }[]; appliedGeneratedContent: boolean } {
+  approve(request: ApproveCharacterProposalRequest): {
+    batch: CharacterProposalBatch
+    created: { selectionKey: string; characterId: string }[]
+    appliedGeneratedContent: boolean
+    keyItemsRecheckNotices?: KeyItemsReplayNotice[]
+  } {
     if (!request || !nonempty(request.operationId) || request.operationId.length > 256 || !Array.isArray(request.selections)
       || Object.keys(request).some(key => !['proposalBatchId', 'expectedRevision', 'operationId', 'selections', 'relationships', 'edits'].includes(key))) throw new Error('CHARACTER_APPROVAL_INVALID')
     return this.db.transaction(() => {
@@ -398,6 +403,7 @@ export class CharacterProposalService {
           batch: structuredClone(batch),
           created: structuredClone(saved.created),
           appliedGeneratedContent: saved.appliedGeneratedContent,
+          ...(saved.keyItemsRecheckNotices?.length ? { keyItemsRecheckNotices: structuredClone(saved.keyItemsRecheckNotices) } : {}),
         }
       }
       if (batch.status === 'approved') {
@@ -406,6 +412,7 @@ export class CharacterProposalService {
           batch: structuredClone(batch),
           created: structuredClone(envelope.created ?? []),
           appliedGeneratedContent: Boolean(envelope.appliedGeneratedContent ?? envelope.created?.length),
+          ...(envelope.keyItemsRecheckNotices?.length ? { keyItemsRecheckNotices: structuredClone(envelope.keyItemsRecheckNotices) } : {}),
         }
       }
       if (batch.status !== 'pending-approval') throw new Error('CHARACTER_PROPOSAL_CANCELLED')
@@ -573,7 +580,7 @@ export class CharacterProposalService {
           created: receipt.created,
         })
       }
-      let finalizedStates = { applied: 0, skipped: 0 }
+      let finalizedStates: { applied: number; skipped: number; keyItemsRecheckNotices?: KeyItemsReplayNotice[] } = { applied: 0, skipped: 0 }
       if (batch.source.kind === 'finalized-generation' && finalizedContext) {
         finalizedStates = applyFinalizedProposalCharacterStates(this.db, {
           projectId: this.projectId,
@@ -609,6 +616,9 @@ export class CharacterProposalService {
             resolvedOperationId: request.operationId,
           }
         }
+        const keyItemsRecheckNotices = finalizedStates.keyItemsRecheckNotices?.length
+          ? finalizedStates.keyItemsRecheckNotices
+          : undefined
         const freshSnapshot = this.identitySnapshot()
         applyFinalizedItemDecisions({
           envelope,
@@ -619,6 +629,7 @@ export class CharacterProposalService {
             decision,
             created: receipt.created,
             appliedGeneratedContent,
+            ...(keyItemsRecheckNotices ? { keyItemsRecheckNotices } : {}),
           },
           resolveItems: nextProof => this.resolveItems(nextProof, freshSnapshot),
           partialReceipt: {
@@ -626,11 +637,17 @@ export class CharacterProposalService {
             decision,
             created: receipt.created,
             appliedGeneratedContent,
+            ...(keyItemsRecheckNotices ? { keyItemsRecheckNotices } : {}),
           },
           omitItemDecisionsIfCompleteAndUnset: true,
         })
         this.write(envelope)
-        return { batch: structuredClone(envelope.batch), created: structuredClone(receipt.created), appliedGeneratedContent }
+        return {
+          batch: structuredClone(envelope.batch),
+          created: structuredClone(receipt.created),
+          appliedGeneratedContent,
+          ...(keyItemsRecheckNotices ? { keyItemsRecheckNotices: structuredClone(keyItemsRecheckNotices) } : {}),
+        }
       }
       envelope.batch = { ...batch, status: 'approved', revision: finalRevision, approvalOperationId: request.operationId }
       envelope.decision = structuredClone(decision); envelope.created = receipt.created; envelope.appliedGeneratedContent = appliedGeneratedContent

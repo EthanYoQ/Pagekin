@@ -678,7 +678,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
         })
       }
     }
-    const castMentionTexts = blueprintCastMentionTexts(this.chapterInfo, previousEndingForCast)
+    const castMentionTexts = blueprintCastMentionTexts(this.chapterInfo)
     const prepareFromCurrentRoster = async () => {
       const characterMaterial = await readCharacterProfiles(
         expectedProjectPath,
@@ -688,6 +688,8 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
         [...this.chapterInfo.characters, this.chapterInfo.povCharacter ?? ''],
         this.resumeHandle ? recordedCharacterTimeline(earlyRecovery?.authorInputs ?? []) : undefined,
         castMentionTexts,
+        undefined,
+        { povCharacterName: this.chapterInfo.povCharacter, previousEndingText: previousEndingForCast },
       )
       const authorInputs = [{ id: 'draft:chapter-info', text: JSON.stringify(writerChapterInfo) },
         { id: 'draft:author-config', text: JSON.stringify(novelConfig) },

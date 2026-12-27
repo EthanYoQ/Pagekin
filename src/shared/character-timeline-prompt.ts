@@ -1,5 +1,9 @@
 import { knownBeforeWriting, latestNodesBefore, type CharacterStateNode, type ContinuityNode } from './character-continuity'
-import { CHARACTER_KEY_ITEMS_MAX_CHARS } from './character-key-items-merge'
+import {
+  CHARACTER_KEY_ITEMS_MAX_CHARS,
+  extractRecentlyChangedItemNames,
+  selectKeyItemsForPrompt,
+} from './character-key-items-merge'
 import type { CharacterStateTextField } from './character-roster'
 import { writingLanguageText, type WritingLanguage } from './writing-language'
 
@@ -44,11 +48,19 @@ function promptEntry(
   targetName: string,
   conflict: boolean,
   inActiveCast = false,
+  keyItemsOptions?: { mentionTexts?: readonly string[]; recentlyChangedItems?: readonly string[] },
 ): PromptEntry | null {
   const say = (zhCN: string, enUS: string) => writingLanguageText(language, zhCN, enUS)
   const [zhAspect, enAspect] = node.aspect === 'relation' ? [`与${targetName}的关系`, `relationship with ${targetName}`] : STATE_LABELS[node.aspect]
-  const valueLimit = node.aspect === 'keyItems' ? CHARACTER_KEY_ITEMS_MAX_CHARS : MAX_CONTENT_CHARS
-  const value = clipped(node.value, valueLimit), chapter = node.effectiveChapter
+  const value = node.aspect === 'keyItems'
+    ? selectKeyItemsForPrompt(node.value, {
+        maxChars: CHARACTER_KEY_ITEMS_MAX_CHARS,
+        mentionTexts: keyItemsOptions?.mentionTexts,
+        recentlyChangedItems: keyItemsOptions?.recentlyChangedItems,
+        language,
+      })
+    : clipped(node.value, MAX_CONTENT_CHARS)
+  const chapter = node.effectiveChapter
   const priority = node.aspect === 'relation' ? 0 : STATE_FIELD_PRIORITY[node.aspect]
   const suffix = conflict
     ? say(`（与${targetName}有多条关系并存，待作者裁定，不要替作者选）`, ` (several relationships with ${targetName} coexist; the author has not decided, do not pick one)`)
@@ -105,17 +117,32 @@ export function characterTimelinePromptLines(input: {
   characterIds: readonly string[]
   currentNames: ReadonlyMap<string, string>
   language: WritingLanguage
+  mentionTexts?: readonly string[]
 }): CharacterTimelinePromptLines {
-  const { states, relations } = latestNodesBefore(withTimelessBaselineRelations(knownBeforeWriting(input.nodes, input.chapter)), input.chapter, input.characterIds)
+  const knownNodes = withTimelessBaselineRelations(knownBeforeWriting(input.nodes, input.chapter))
+  const { states, relations } = latestNodesBefore(knownNodes, input.chapter, input.characterIds)
   const withNodes = new Set(input.nodes.map(node => node.subjectId))
   const activeCast = new Set(input.characterIds)
+  const keyItemNodesBySubject = new Map<string, CharacterStateNode[]>()
+  for (const node of knownNodes) {
+    if (node.aspect !== 'keyItems' || !activeCast.has(node.subjectId) || node.effectiveChapter >= input.chapter) continue
+    const list = keyItemNodesBySubject.get(node.subjectId)
+    if (list) list.push(node)
+    else keyItemNodesBySubject.set(node.subjectId, [node])
+  }
   const pools = new Map(
     input.characterIds
       .filter(id => withNodes.has(id))
       .map(id => [id, { states: [] as PromptEntry[], relations: [] as PromptEntry[] }]),
   )
   const addState = (node: CharacterStateNode) => {
-    const entry = promptEntry(node, input.language, '', false)
+    const keyItemsOptions = node.aspect === 'keyItems'
+      ? {
+          mentionTexts: input.mentionTexts,
+          recentlyChangedItems: extractRecentlyChangedItemNames(keyItemNodesBySubject.get(node.subjectId) ?? []),
+        }
+      : undefined
+    const entry = promptEntry(node, input.language, '', false, false, keyItemsOptions)
     if (entry) pools.get(node.subjectId)!.states.push(entry)
   }
   for (const node of states) addState(node)
