@@ -49,6 +49,7 @@ function authorizedReferenceImport(content: string) {
   const prepared = ImportRunRepository.prepare({
     runId: 'text-index-independence-reference',
     purpose: 'reference',
+    referenceIsolated: true,
     sourceFingerprint: createHash('sha256').update('source:text-index-independence').digest('hex'),
     locale: 'zh-CN',
     sourceDisplay: [{ displayName: '参考.txt', mediaType: 'text/plain', size: Buffer.byteLength(content) }],

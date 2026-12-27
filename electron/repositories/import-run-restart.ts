@@ -447,3 +447,81 @@ export function readParsedRunManifestFromDb(
     })),
   }
 }
+
+export function discardProvisionalParsingRun(database: Database.Database, runId: string): void {
+  const result = database.prepare(`
+    DELETE FROM import_runs
+    WHERE id = ? AND stage = 'parsing' AND status IN ('ready', 'failed')
+  `).run(runId)
+  if (result.changes !== 1) throw new Error('IMPORT_RUN_PARSING_DISCARD_FAILED')
+}
+
+export function latestCompletedRunInDb<TRow>(
+  database: Database.Database,
+  purpose: ImportPurpose,
+  sourceFingerprint: string,
+): TRow | undefined {
+  return database.prepare(`
+    SELECT * FROM import_runs
+    WHERE purpose = ? AND source_fingerprint = ? AND status = 'completed'
+    ORDER BY completed_at DESC, rowid DESC LIMIT 1
+  `).get(purpose, sourceFingerprint) as TRow | undefined
+}
+
+export function overlappingResumableSourceRunInDb<TRow>(
+  database: Database.Database,
+  runId: string,
+  purpose: ImportPurpose,
+): TRow | undefined {
+  return database.prepare(`
+    SELECT DISTINCT other_runs.*
+    FROM import_runs AS other_runs
+    JOIN import_run_sources AS other_sources ON other_sources.run_id = other_runs.id
+    JOIN import_run_sources AS current_sources
+      ON current_sources.run_id = ?
+      AND current_sources.source_fingerprint = other_sources.source_fingerprint
+    WHERE other_runs.id <> ?
+      AND other_runs.purpose = ?
+      AND other_runs.stage <> 'parsing'
+      AND other_runs.resumable = 1
+      AND other_runs.status IN ('ready', 'running', 'failed', 'cancelled')
+    ORDER BY other_runs.updated_at DESC, other_runs.rowid DESC
+    LIMIT 1
+  `).get(runId, runId, purpose) as TRow | undefined
+}
+
+export function insertPreparedChaptersFromSource(
+  database: Database.Database,
+  runId: string,
+  chapters: readonly Pick<ClassifiableReferenceChapter, 'number' | 'sourceId' | 'sourceChapterNumber'>[],
+): void {
+  const insertChapter = database.prepare(`
+    INSERT INTO import_run_chapters (
+      run_id, chapter_number, source_id, source_chapter_number,
+      title, content_fingerprint, content_size, content_snapshot
+    )
+    SELECT ?, ?, source_id, source_chapter_number, title, content_fingerprint, content_size, content_snapshot
+    FROM import_run_source_chapters
+    WHERE run_id = ? AND source_id = ? AND source_chapter_number = ?
+  `)
+  for (const chapter of chapters) {
+    insertChapter.run(runId, chapter.number, runId, chapter.sourceId, chapter.sourceChapterNumber)
+  }
+}
+
+export function copyRestartedParsingSources(
+  database: Database.Database,
+  sourceRunId: string,
+  nextRunId: string,
+): void {
+  database.prepare(`
+    INSERT INTO import_run_sources (
+      run_id, source_index, source_id, source_fingerprint, legacy_source_fingerprint, display_json, status,
+      manifest_fingerprint, chapter_count, content_size, word_count, last_error
+    )
+    SELECT ?, source_index, source_id, source_fingerprint, legacy_source_fingerprint, display_json,
+           'pending', '', 0, 0, 0,
+           ''
+    FROM import_run_sources WHERE run_id = ? ORDER BY source_index
+  `).run(nextRunId, sourceRunId)
+}

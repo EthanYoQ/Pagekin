@@ -28,6 +28,7 @@ function referenceImport(content: string) {
   const prepared = ImportRunRepository.prepare({
     runId: 'failure-state-run',
     purpose: 'reference',
+    referenceIsolated: true,
     sourceFingerprint: createHash('sha256').update('source').digest('hex'),
     locale: 'zh-CN',
     sourceDisplay: [{ displayName: '第1章.txt', mediaType: 'text/plain', size: Buffer.byteLength(content) }],

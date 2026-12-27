@@ -120,7 +120,7 @@ describe('#1370 Form 2A stage order, CastIndex, aliases persistence, and rename 
       sourceDisplay: [{ displayName: 'novel.txt', mediaType: 'text/plain', size: 120 }],
       locale: 'zh-CN',
       chapters,
-    })
+    }, { allowLegacy: true })
 
     expect(prepared.run?.blueprintsBeforeGlobal).toBe(true)
     expect(importStagesFor(prepared.run!)).toEqual(['knowledge', 'style', 'blueprints', 'global', 'refresh', 'completed'])
@@ -439,7 +439,7 @@ describe('#1370 Form 2A stage order, CastIndex, aliases persistence, and rename 
       sourceDisplay: [{ displayName: 'unrelated-ref.txt', mediaType: 'text/plain', size: 100 }],
       locale: 'zh-CN',
       chapters: [makeChapter(1, '参考小说里只有陌生旅人周行舟独自渡江。')],
-    })
+    }, { allowLegacy: true })
     const refCtx = captureImportGenerationContext(db, { runId: 'cast-clean-ref-run', stage: 'global', batchId: 'done' })
     expect(refCtx.castIndex).toBeUndefined()
   })
@@ -568,7 +568,7 @@ describe('#1370 Form 2A stage order, CastIndex, aliases persistence, and rename 
       sourceDisplay: [{ displayName: 'part1.txt', mediaType: 'text/plain', size: 100 }],
       locale: 'zh-CN',
       chapters: [ch1, ch2],
-    })
+    }, { allowLegacy: true })
     commitRefBlueprints('ext-base-run', [ch1, ch2], [
       makeBlueprint(1, ['陈九', '林岚'], '当铺会面'),
       makeBlueprint(2, ['林岚', '沈砚'], '报馆对峙'),
@@ -581,7 +581,7 @@ describe('#1370 Form 2A stage order, CastIndex, aliases persistence, and rename 
       sourceDisplay: [{ displayName: 'part2.txt', mediaType: 'text/plain', size: 100 }],
       locale: 'zh-CN',
       chapters: [ch3],
-    })
+    }, { allowLegacy: true })
     commitRefBlueprints('ext-child-run', [ch3], [makeBlueprint(3, ['陆沉'], '码头归来')])
     db.prepare("UPDATE import_runs SET base_run_id='ext-base-run' WHERE id='ext-child-run'").run()
 
@@ -606,7 +606,7 @@ describe('#1370 Form 2A stage order, CastIndex, aliases persistence, and rename 
       sourceDisplay: [{ displayName: 'ref-isolation.txt', mediaType: 'text/plain', size: 120 }],
       locale: 'zh-CN',
       chapters: [ch1, ch2],
-    })
+    }, { allowLegacy: true })
     const execution = ImportRunRepository.startOrResume('ref-fill-empty-isolation', 'runner-isolation').execution
     for (const item of [ch1, ch2]) {
       const binding = ImportRunRepository.resolveReferenceImportAuthority('ref-fill-empty-isolation', execution, item.number)

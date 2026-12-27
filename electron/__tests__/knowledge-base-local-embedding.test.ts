@@ -35,6 +35,7 @@ function authorizedReference(content: string) {
   const prepared = ImportRunRepository.prepare({
     runId: 'local-embedding-reference',
     purpose: 'reference',
+    referenceIsolated: true,
     sourceFingerprint: 'b'.repeat(64),
     locale: 'en-US',
     sourceDisplay: [{ displayName: 'Chapter 1.txt', mediaType: 'text/plain', size: Buffer.byteLength(content) }],

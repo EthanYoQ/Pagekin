@@ -38,7 +38,12 @@ import {
   type ImportRunOptionKey,
 } from './import-run-module-options'
 import {
+  copyRestartedParsingSources,
   copyRestartedRunSourcesAndChapters,
+  discardProvisionalParsingRun,
+  insertPreparedChaptersFromSource,
+  latestCompletedRunInDb,
+  overlappingResumableSourceRunInDb,
   planRestartForReferenceRun,
   readParsedRunManifestFromDb,
   reclassifyRestartSourceManifest,
@@ -1508,40 +1513,6 @@ function fenceUncommittedAuthorRun(run: ImportRunRow, now = Date.now()): void {
   }
 }
 
-function discardProvisionalParsingRun(runId: string): void {
-  const result = db().prepare(`
-    DELETE FROM import_runs
-    WHERE id = ? AND stage = 'parsing' AND status IN ('ready', 'failed')
-  `).run(runId)
-  if (result.changes !== 1) throw new Error('IMPORT_RUN_PARSING_DISCARD_FAILED')
-}
-
-function latestCompletedRun(purpose: ImportPurpose, sourceFingerprint: string): ImportRunRow | undefined {
-  return db().prepare(`
-    SELECT * FROM import_runs
-    WHERE purpose = ? AND source_fingerprint = ? AND status = 'completed'
-    ORDER BY completed_at DESC, rowid DESC LIMIT 1
-  `).get(purpose, sourceFingerprint) as ImportRunRow | undefined
-}
-
-function overlappingResumableSourceRun(runId: string, purpose: ImportPurpose): ImportRunRow | undefined {
-  return db().prepare(`
-    SELECT DISTINCT other_runs.*
-    FROM import_runs AS other_runs
-    JOIN import_run_sources AS other_sources ON other_sources.run_id = other_runs.id
-    JOIN import_run_sources AS current_sources
-      ON current_sources.run_id = ?
-      AND current_sources.source_fingerprint = other_sources.source_fingerprint
-    WHERE other_runs.id <> ?
-      AND other_runs.purpose = ?
-      AND other_runs.stage <> 'parsing'
-      AND other_runs.resumable = 1
-      AND other_runs.status IN ('ready', 'running', 'failed', 'cancelled')
-    ORDER BY other_runs.updated_at DESC, other_runs.rowid DESC
-    LIMIT 1
-  `).get(runId, runId, purpose) as ImportRunRow | undefined
-}
-
 function boundImportSlot(slot: ImportGenerationSlot): boolean {
   let slotClick: ReturnType<typeof importSlotClick>
   try { slotClick = importSlotClick(slot) } catch { return false }
@@ -2047,7 +2018,7 @@ export class ImportRunRepository {
               throw error
             }
           }
-          discardProvisionalParsingRun(runId)
+          discardProvisionalParsingRun(db(), runId)
           if (reconciled && reconciled.classification !== 'new') {
             return {
               classification: reconciled.classification, run: undefined,
@@ -2065,16 +2036,16 @@ export class ImportRunRepository {
             inspection: inspectionFor(newChapterNumbers, [], duplicateChapterNumbers),
           }
         }
-        if (overlappingResumableSourceRun(runId, run.purpose)) {
+        if (overlappingResumableSourceRunInDb<ImportRunRow>(db(), runId, run.purpose)) {
           throw new Error('IMPORT_RUN_SOURCE_OVERLAP')
         }
         const sourceIds = sources.map(source => source.source_id)
-        const completed = latestCompletedRun(run.purpose, run.source_fingerprint)
+        const completed = latestCompletedRunInDb<ImportRunRow>(db(), run.purpose, run.source_fingerprint)
         const { conflictChapterNumbers, duplicateChapterNumbers, newChapters } = classifyReferenceChapters(
           db(), sourceIds, chapters, requestedOptions,
         )
         if (conflictChapterNumbers.length > 0) {
-          discardProvisionalParsingRun(runId)
+          discardProvisionalParsingRun(db(), runId)
           return {
             classification: 'conflict' as const, run: undefined,
             newChapterNumbers: newChapters.map(chapter => chapter.number),
@@ -2099,18 +2070,7 @@ export class ImportRunRepository {
         assignment.newMappings.forEach(mapping => insertMapping.run(
           run.purpose, mapping.sourceId, mapping.sourceChapterNumber, mapping.chapterNumber,
         ))
-        const insertChapter = db().prepare(`
-          INSERT INTO import_run_chapters (
-            run_id, chapter_number, source_id, source_chapter_number,
-            title, content_fingerprint, content_size, content_snapshot
-          )
-          SELECT ?, ?, source_id, source_chapter_number, title, content_fingerprint, content_size, content_snapshot
-          FROM import_run_source_chapters
-          WHERE run_id = ? AND source_id = ? AND source_chapter_number = ?
-        `)
-        for (const chapter of newChapters) {
-          insertChapter.run(runId, chapter.number, runId, chapter.sourceId, chapter.sourceChapterNumber)
-        }
+        insertPreparedChaptersFromSource(db(), runId, newChapters)
         db().prepare(`
           UPDATE import_runs
           SET stage = 'prepared', status = 'ready', manifest_fingerprint = ?,
@@ -2139,13 +2099,16 @@ export class ImportRunRepository {
       })()
     } catch (error) {
       if (discardOnOptionsInvalid) {
-        db().transaction(() => discardProvisionalParsingRun(runId))()
+        db().transaction(() => discardProvisionalParsingRun(db(), runId))()
       }
       throw error
     }
   }
 
-  static prepare(candidate: ImportRunPrepareRequest): ImportRunPreparationResult {
+  static prepare(
+    candidate: ImportRunPrepareRequest,
+    options?: { allowLegacy?: boolean },
+  ): ImportRunPreparationResult {
     const runId = candidate.runId?.trim()
     if (!runId || runId.length > 160 || !SHA256.test(candidate.sourceFingerprint)) {
       throw new Error('IMPORT_RUN_ID_INVALID')
@@ -2322,7 +2285,8 @@ export class ImportRunRepository {
       }
 
       const referenceOptions = assertValidReferenceOptions(candidate)
-      const completed = latestCompletedRun(candidate.purpose, candidate.sourceFingerprint)
+      if (!options?.allowLegacy) assertExplicitReferenceIsolationMode(referenceOptions)
+      const completed = latestCompletedRunInDb<ImportRunRow>(db(), candidate.purpose, candidate.sourceFingerprint)
       const { conflictChapterNumbers, duplicateChapterNumbers, newChapters } = classifyReferenceChapters(
         db(), sourceIds, chapters, referenceOptions,
       )
@@ -2823,16 +2787,7 @@ export class ImportRunRepository {
       }
       recordModuleOptions(normalizedNextId, nextNamespace, nextModuleOptions)
       if (restartingParsing) {
-        db().prepare(`
-          INSERT INTO import_run_sources (
-            run_id, source_index, source_id, source_fingerprint, legacy_source_fingerprint, display_json, status,
-            manifest_fingerprint, chapter_count, content_size, word_count, last_error
-          )
-          SELECT ?, source_index, source_id, source_fingerprint, legacy_source_fingerprint, display_json,
-                 'pending', '', 0, 0, 0,
-                 ''
-          FROM import_run_sources WHERE run_id = ? ORDER BY source_index
-        `).run(normalizedNextId, runId)
+        copyRestartedParsingSources(db(), runId, normalizedNextId)
       } else {
         copyRestartedRunSourcesAndChapters(db(), runId, normalizedNextId, reclassified?.chapters)
         if (carryForward) {

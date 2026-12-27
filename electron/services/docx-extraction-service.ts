@@ -109,6 +109,9 @@ function parseTagHeader(xml: string, openIndex: number, closeIndex: number): {
 export function extractDocxDocumentXmlText(documentXml: string): string {
   const paragraphs: string[] = []
   const paragraphStack: string[][] = []
+  const alternateStack: Array<{ depth: number; selected: boolean }> = []
+  let elementDepth = 0
+  let skipBranchDepth: number | null = null
   let textDepth = 0
   let skipDepth = 0
   let cursor = 0
@@ -125,7 +128,7 @@ export function extractDocxDocumentXmlText(documentXml: string): string {
     if (documentXml[cursor] !== '<') {
       const nextTag = documentXml.indexOf('<', cursor)
       const end = nextTag === -1 ? length : nextTag
-      if (paragraphStack.length > 0 && textDepth > 0 && skipDepth === 0) {
+      if (paragraphStack.length > 0 && textDepth > 0 && skipDepth === 0 && skipBranchDepth === null) {
         paragraphStack[paragraphStack.length - 1]!.push(decodeXmlEntities(documentXml.slice(cursor, end)))
       }
       cursor = end
@@ -142,7 +145,7 @@ export function extractDocxDocumentXmlText(documentXml: string): string {
     if (documentXml.startsWith('<![CDATA[', cursor)) {
       const end = documentXml.indexOf(']]>', cursor + 9)
       if (end === -1) break
-      if (paragraphStack.length > 0 && textDepth > 0 && skipDepth === 0) {
+      if (paragraphStack.length > 0 && textDepth > 0 && skipDepth === 0 && skipBranchDepth === null) {
         paragraphStack[paragraphStack.length - 1]!.push(documentXml.slice(cursor + 9, end))
       }
       cursor = end + 3
@@ -171,6 +174,51 @@ export function extractDocxDocumentXmlText(documentXml: string): string {
     if (!tag) continue
 
     const { localName, closing, selfClosing } = tag
+    let tagDepth: number
+    if (closing) {
+      tagDepth = elementDepth
+      if (elementDepth > 0) elementDepth -= 1
+    } else if (selfClosing) {
+      tagDepth = elementDepth + 1
+    } else {
+      elementDepth += 1
+      tagDepth = elementDepth
+    }
+
+    if (skipBranchDepth !== null) {
+      if (closing && tagDepth === skipBranchDepth) {
+        skipBranchDepth = null
+      }
+      continue
+    }
+
+    if (localName === 'AlternateContent') {
+      if (!selfClosing) {
+        if (closing) {
+          while (alternateStack.length > 0 && alternateStack[alternateStack.length - 1]!.depth >= tagDepth) {
+            alternateStack.pop()
+          }
+        } else {
+          alternateStack.push({ depth: tagDepth, selected: false })
+        }
+      }
+      continue
+    }
+
+    if ((localName === 'Choice' || localName === 'Fallback') && alternateStack.length > 0) {
+      const frame = alternateStack[alternateStack.length - 1]!
+      if (tagDepth === frame.depth + 1) {
+        if (!closing) {
+          if (frame.selected) {
+            if (!selfClosing) skipBranchDepth = tagDepth
+          } else {
+            frame.selected = true
+          }
+        }
+        continue
+      }
+    }
+
     if (localName === 'delText' || localName === 'instrText') {
       if (!selfClosing) {
         if (closing) {

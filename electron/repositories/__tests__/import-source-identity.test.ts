@@ -131,7 +131,7 @@ describe('project-scoped opaque import source identity', () => {
       sourceDisplay: [{ displayName: 'legacy.txt', mediaType: 'text/plain', size: content.length }],
       locale: 'en-US',
       chapters: [{ number: 1, title: 'Legacy 1', content, contentFingerprint, contentSize: content.length }],
-    })
+    }, { allowLegacy: true })
     getProjectDb()!.prepare(`
       UPDATE import_runs SET stage = 'completed', status = 'completed', resumable = 0,
         completed_chapters = total_chapters, completed_at = datetime('now')

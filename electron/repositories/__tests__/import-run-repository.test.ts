@@ -61,6 +61,7 @@ function request(chapters = [chapter(1)], overrides: Partial<ImportRunPrepareReq
   return {
     runId: 'import-run-1',
     purpose: 'reference',
+    referenceIsolated: true,
     sourceFingerprint: 'a'.repeat(64),
     sourceDisplay: [{ displayName: 'reference.txt', mediaType: 'text/plain', size: 42 }],
     locale: 'en-US',

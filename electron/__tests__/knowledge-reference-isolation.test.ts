@@ -33,6 +33,7 @@ describe('reference knowledge corpus isolation', () => {
     const prepared = ImportRunRepository.prepare({
       runId: 'kb-ref-iso-run',
       purpose: 'reference',
+      referenceIsolated: true,
       sourceFingerprint: 'e'.repeat(64),
       sourceDisplay: [{ displayName: '参考书.txt', mediaType: 'text/plain', size: Buffer.byteLength(refContent) }],
       locale: 'zh-CN',

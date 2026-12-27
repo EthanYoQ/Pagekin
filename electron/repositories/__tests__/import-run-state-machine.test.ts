@@ -68,6 +68,7 @@ beforeEach(() => {
   ImportRunRepository.prepare({
     runId: 'state-run',
     purpose: 'reference',
+    referenceIsolated: true,
     sourceFingerprint: 'a'.repeat(64),
     sourceDisplay: [{ displayName: 'reference.txt', mediaType: 'text/plain', size: 22 }],
     locale: 'en-US',

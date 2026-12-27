@@ -271,7 +271,7 @@ beforeEach(() => {
     sourceDisplay: [{ displayName: 'reference.txt', mediaType: 'text/plain', size: 22 }],
     locale: 'en-US',
     chapters: [chapter(1), chapter(2)],
-  })
+  }, { allowLegacy: true })
   getProjectDb()!.prepare(`
     UPDATE import_runs
     SET stage = 'blueprints', status = 'ready', completed_batches_json =
@@ -299,7 +299,7 @@ describe('ImportRunOrchestrator with the real import repository', () => {
       sourceDisplay: [{ displayName: 'sparse.txt', mediaType: 'text/plain', size: 22 }],
       locale: 'en-US',
       chapters: [chapter(1), chapter(2)],
-    })
+    }, { allowLegacy: true })
     getProjectDb()!.transaction(() => {
       getProjectDb()!.prepare(`
         UPDATE import_source_chapter_map
@@ -500,7 +500,7 @@ describe('ImportRunOrchestrator with the real import repository', () => {
       sourceDisplay: [{ displayName: 'clear-all.txt', mediaType: 'text/plain', size: 66 }],
       locale: 'en-US',
       chapters: Array.from({ length: 6 }, (_, index) => chapter(index + 1)),
-    })
+    }, { allowLegacy: true })
     getProjectDb()!.prepare("INSERT INTO project_core (id, project_name) VALUES ('main', 'Clear-all integration')").run()
     const chapterNumbers = ImportRunRepository.listChapterBatch(runId, { afterChapterNumber: 0, limit: 100 }).map(item => item.number)
     const trace: RecoveryTrace = {
@@ -651,7 +651,7 @@ describe('ImportRunOrchestrator with the real import repository', () => {
       sourceDisplay: [{ displayName: 'full-recovery.txt', mediaType: 'text/plain', size: 66 }],
       locale: 'en-US',
       chapters,
-    })
+    }, { allowLegacy: true })
     getProjectDb()!.prepare(
       "INSERT INTO project_core (id, project_name) VALUES ('main', 'Recovery integration')",
     ).run()

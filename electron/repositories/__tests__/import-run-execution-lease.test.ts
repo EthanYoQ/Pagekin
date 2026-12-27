@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto'
 let root = ''
 const CONTENT_FINGERPRINT = createHash('sha256').update('x').digest('hex')
 const request: ImportRunPrepareRequest = {
-  runId: 'leased-run', purpose: 'reference', sourceFingerprint: 'a'.repeat(64), locale: 'en-US',
+  runId: 'leased-run', purpose: 'reference', referenceIsolated: true, sourceFingerprint: 'a'.repeat(64), locale: 'en-US',
   sourceDisplay: [{ displayName: 'reference.txt', mediaType: 'text/plain', size: 1 }],
   chapters: [{
     number: 1, title: 'One', content: 'x', contentSize: 1,

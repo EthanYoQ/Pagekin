@@ -50,7 +50,7 @@ function fixture(dispatch?: GenerationRunServiceDependencies['dispatch']) {
   const chapterOf=(text:string)=>({number:1,title:'海港',content:text,contentSize:Buffer.byteLength(text),contentFingerprint:hash(text)})
   const importAtGlobal=(runId:string,sourceFingerprint:string,text=content)=>{
     const chapter=chapterOf(text)
-    ImportRunRepository.prepare({runId,purpose:'reference',sourceFingerprint,locale:'zh-CN',sourceDisplay:[{displayName:'参考小说.txt',mediaType:'text/plain',size:chapter.contentSize}],chapters:[chapter]})
+    ImportRunRepository.prepare({runId,purpose:'reference',sourceFingerprint,locale:'zh-CN',sourceDisplay:[{displayName:'参考小说.txt',mediaType:'text/plain',size:chapter.contentSize}],chapters:[chapter]}, { allowLegacy: true })
     const execution=ImportRunRepository.startOrResume(runId,'合成执行器').execution
     const number=db.prepare('SELECT chapter_number FROM import_run_chapters WHERE run_id=?').pluck().get(runId) as number
     const binding=ImportRunRepository.resolveReferenceImportAuthority(runId,execution,number)
@@ -177,7 +177,7 @@ async function blueprintImportWithOldBatch(state: ClearCase) {
   const chapters = ['第一章 海港\r\n林岚到港。', '第二章 北堤\r\n林岚上堤。', '第三章 灯塔\r\n林岚点灯。'].map((text, index) => ({
     number: index + 1, title: `第${index + 1}章`, content: text, contentSize: Buffer.byteLength(text), contentFingerprint: createHash('sha256').update(text).digest('hex') }))
   ImportRunRepository.prepare({ runId, purpose: 'reference', sourceFingerprint: 'c'.repeat(64), locale: 'zh-CN',
-    sourceDisplay: [{ displayName: '参考小说.txt', mediaType: 'text/plain', size: 64 }], chapters })
+    sourceDisplay: [{ displayName: '参考小说.txt', mediaType: 'text/plain', size: 64 }], chapters }, { allowLegacy: true })
   f.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(runId)
   let execution = ImportRunRepository.startOrResume(runId, '合成执行器').execution
   const numbered = f.db.prepare('SELECT chapter_number AS number, content_fingerprint AS contentFingerprint FROM import_run_chapters WHERE run_id=? ORDER BY chapter_number').all(runId) as { number: number; contentFingerprint: string }[]
@@ -492,7 +492,7 @@ it('#1370 Form 2A 进入 global 且未提交时清空全部蓝图，退役旧 im
     locale: 'zh-CN',
     sourceDisplay: [{ displayName: 'form2a.txt', mediaType: 'text/plain', size: 100 }],
     chapters,
-  })
+  }, { allowLegacy: true })
   const execution = ImportRunRepository.startOrResume('form2a-clear-global', '合成执行器').execution
   const persistedChapters = (f.db.prepare('SELECT chapter_number,title,content_snapshot,content_fingerprint FROM import_run_chapters WHERE run_id=? ORDER BY chapter_number')
     .all('form2a-clear-global') as Array<{ chapter_number: number; title: string; content_snapshot: string; content_fingerprint: string }>)

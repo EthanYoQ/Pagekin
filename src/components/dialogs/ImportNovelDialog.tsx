@@ -1,5 +1,5 @@
 import type { ProjectDirectoryGrant } from '../../shared/ipc-channels'
-import { useState, useCallback, useEffect, useRef } from 'react'
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import { Check, FileUp, FolderOpen, BookOpen, AlertTriangle, RotateCcw } from 'lucide-react'
 import { useProjectStore } from '../../stores/project-store'
 import { useLayoutStore, type ImportNovelResumeRequest } from '../../stores/layout-store'
@@ -30,7 +30,7 @@ import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-stor
 import { authorError, caughtFailure, displayedErrorMessage, failureText, resultFailure, titledFallback, wireFailure } from '../../i18n/app-errors'
 import { errorLocaleForRun } from '../../i18n/core'
 import type { Locale } from '../../i18n/types'
-import { note } from '../../shared/failure'
+import { note, type AuthorNote } from '../../shared/failure'
 import { captureProjectSession, isProjectSessionCurrent } from '../project-session-gate'
 import { randomUUID } from '../../utils/id'
 import { pluralEn } from '../../shared/plural-en'
@@ -67,6 +67,61 @@ function optionsDiffer(run: ImportRunSnapshot, desired: ImportRunModuleOptions):
 
 function moduleOptionsDiffer(left: ImportRunModuleOptions, right: ImportRunModuleOptions): boolean {
   return IMPORT_RUN_MODULE_OPTION_KEYS.some(key => Boolean(left[key]) !== Boolean(right[key]))
+}
+
+function canApplyModuleEditsOnResume(run: ImportRunSnapshot): boolean {
+  if (run.stage === 'parsing') return true
+  return run.stage === 'prepared' && run.status === 'ready'
+}
+
+function referenceOptionConflictNote(
+  run: ImportRunSnapshot | null | undefined,
+  intent: ImportIntent,
+  referenceModulesValid: boolean,
+  userEditedModules: boolean,
+  optionsChanged: boolean,
+  action: 'select' | 'restart' | 'resume',
+): AuthorNote | null {
+  if (!referenceModulesValid) {
+    if (action === 'select') {
+      return note(
+        '请至少勾选一个拆解模块。',
+        'Select at least one analysis module.',
+        '少なくとも1つの分析モジュールを選択してください。',
+      )
+    }
+    return note(
+      '请至少勾选一个拆解模块，再继续或重新开始。',
+      'Select at least one analysis module before continuing or starting over.',
+      '再開またはやり直す前に、少なくとも1つの分析モジュールを選択してください。',
+    )
+  }
+  if (
+    run?.purpose === 'reference'
+    && (action === 'select' || userEditedModules)
+    && Boolean(run.referenceIsolated)
+    && intent === 'style-only'
+  ) {
+    return note(
+      '参考书拆解不能改为仅学文风，请选参考书拆解或新建导入。',
+      'An isolated reference run cannot restart as style-only. Choose reference analysis or start a new import.',
+      '隔離された参考書の分析は「文体のみ」として再開できません。参考書の分析を選ぶか、新しい取り込みを作成してください。',
+    )
+  }
+  if (
+    action === 'resume'
+    && run?.purpose === 'reference'
+    && userEditedModules
+    && !canApplyModuleEditsOnResume(run)
+    && optionsChanged
+  ) {
+    return note(
+      '修改模块后请点「重新开始」，继续仅沿用原配置。',
+      'Start over to apply module edits; Continue keeps saved options.',
+      'モジュール変更を反映するには「最初からやり直す」を選んでください。再開は元の設定のまま続行します。',
+    )
+  }
+  return null
 }
 
 function intentForResumeRequest(request: ImportNovelResumeRequest): ImportIntent {
@@ -110,8 +165,14 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
 
   const purpose = purposeForIntent(intent)
   const authorInference = hasSelectedAuthorModules(authorModules)
-  const moduleOptions = moduleOptionsForSelection(intent, referenceModules, authorModules)
-  const referenceModulesValid = intent !== 'reference-decompose' || hasSelectedReferenceModules(referenceModules)
+  const moduleOptions = useMemo(
+    () => moduleOptionsForSelection(intent, referenceModules, authorModules),
+    [authorModules, intent, referenceModules],
+  )
+  const referenceModulesValid = useMemo(
+    () => intent !== 'reference-decompose' || hasSelectedReferenceModules(referenceModules),
+    [intent, referenceModules],
+  )
 
   const [inspection, setInspection] = useState<ImportInspectionSummary | null>(null)
   const [splitting, setSplitting] = useState(false)
@@ -178,7 +239,23 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     setImportNotice('')
   }
 
+  const resetSelection = useCallback(() => {
+    setInspection(null)
+    setAuthorPreview(null)
+    setAuthorPreviewLoading(false)
+    setSelectionPreparation(null)
+    setSelectionPreparedOptions(null)
+    setSelectionInspectionId('')
+    setSelectionProjectLeaseId('')
+    setSplitDone(false)
+    setSplitError('')
+    setImportNotice('')
+  }, [])
+
   const syncFromResumableRun = useCallback((run: ImportRunSnapshot) => {
+    selectionSeqRef.current += 1
+    setSplitting(false)
+    resetSelection()
     syncedResumableRunIdRef.current = run.id
     markUserEditedModules(false)
     if (run.purpose === 'author-manuscript') {
@@ -192,7 +269,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     }
     setIntent('reference-decompose')
     setReferenceModules(referenceModulesFromOptions(run))
-  }, [markUserEditedModules])
+  }, [markUserEditedModules, resetSelection])
 
   const selectResumableRun = useCallback((run: ImportRunSnapshot) => {
     setSelectedResumableRunId(run.id)
@@ -242,25 +319,33 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     && !resumableRun.styleOnly
     && !resumableRun.referenceIsolated,
   )
-  let resumableOptionConflictReason = ''
-  if (resumableRun?.purpose === 'reference' && !referenceModulesValid) {
-    resumableOptionConflictReason = text(
-      '请至少勾选一个拆解模块，再继续或重新开始。',
-      'Select at least one analysis module before continuing or starting over.',
-      '再開またはやり直す前に、少なくとも1つの分析モジュールを選択してください。',
-    )
-  } else if (
-    resumableRun?.purpose === 'reference'
-    && userEditedModules
-    && Boolean(resumableRun.referenceIsolated)
-    && intent === 'style-only'
-  ) {
-    resumableOptionConflictReason = text(
-      '参考书拆解不能改为仅学文风，请选参考书拆解或新建导入。',
-      'An isolated reference run cannot restart as style-only. Choose reference analysis or start a new import.',
-      '隔離された参考書の分析は「文体のみ」として再開できません。参考書の分析を選ぶか、新しい取り込みを作成してください。',
-    )
-  }
+  const resumableOptionsChanged = Boolean(resumableRun && optionsDiffer(resumableRun, moduleOptions))
+  const resumableResumeConflictNote = resumableRun?.purpose === 'reference'
+    ? referenceOptionConflictNote(
+        resumableRun,
+        intent,
+        referenceModulesValid,
+        userEditedModules,
+        resumableOptionsChanged,
+        'resume',
+      )
+    : null
+  const resumableRestartConflictNote = resumableRun?.purpose === 'reference'
+    ? referenceOptionConflictNote(
+        resumableRun,
+        intent,
+        referenceModulesValid,
+        userEditedModules,
+        resumableOptionsChanged,
+        'restart',
+      )
+    : null
+  const resumableResumeConflictReason = resumableResumeConflictNote
+    ? failureText(currentInterfaceLocale(), { note: resumableResumeConflictNote })
+    : ''
+  const resumableRestartConflictReason = resumableRestartConflictNote
+    ? failureText(currentInterfaceLocale(), { note: resumableRestartConflictNote })
+    : ''
   const runProgress = (run: ImportRunSnapshot) => ({
     completed: run.progressCompleted ?? run.completedChapters,
     total: run.progressTotal ?? run.totalChapters,
@@ -363,18 +448,9 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     markUserEditedModules(true)
     setSplitting(false)
     setIntent(nextIntent)
-    setInspection(null)
-    setAuthorPreview(null)
-    setAuthorPreviewLoading(false)
-    setSelectionPreparation(null)
-    setSelectionPreparedOptions(null)
-    setSelectionInspectionId('')
-    setSelectionProjectLeaseId('')
-    setSplitDone(false)
-    setSplitError('')
-    setImportNotice('')
+    resetSelection()
     if (nextIntent === 'author-manuscript') setTargetMode('current')
-  }, [markUserEditedModules])
+  }, [markUserEditedModules, resetSelection])
 
   const handleSelectFiles = useCallback(async (
     explicitRun?: ImportRunSnapshot,
@@ -410,23 +486,16 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
         if (explicitRun && explicitRun.purpose === 'reference' && !userEditedModulesRef.current) {
           selectionOptions = persistedReferenceOptionsOf(explicitRun)
         } else {
-          if (!referenceModulesValid) {
-            throw authorError(currentInterfaceLocale(), {
-              note: note(
-                '请至少勾选一个拆解模块。',
-                'Select at least one analysis module.',
-                '少なくとも1つの分析モジュールを選択してください。',
-              ),
-            })
-          }
-          if (explicitRun && explicitRun.purpose === 'reference' && explicitRun.referenceIsolated && intent === 'style-only') {
-            throw authorError(currentInterfaceLocale(), {
-              note: note(
-                '参考书拆解不能改为仅学文风，请选参考书拆解或新建导入。',
-                'An isolated reference run cannot restart as style-only. Choose reference analysis or start a new import.',
-                '隔離された参考書の分析は「文体のみ」として再開できません。参考書の分析を選ぶか、新しい取り込みを作成してください。',
-              ),
-            })
+          const selectConflictNote = referenceOptionConflictNote(
+            explicitRun,
+            intent,
+            referenceModulesValid,
+            userEditedModulesRef.current,
+            false,
+            'select',
+          )
+          if (selectConflictNote) {
+            throw authorError(currentInterfaceLocale(), { note: selectConflictNote })
           }
           selectionOptions = moduleOptions
         }
@@ -754,10 +823,23 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
 
   const handleResume = async () => {
     if (!resumableRun) return
-    if (resumableOptionConflictReason) {
-      setSplitError(resumableOptionConflictReason)
+    const resumeConflictNote = resumableRun.purpose === 'reference'
+      ? referenceOptionConflictNote(
+          resumableRun,
+          intent,
+          referenceModulesValid,
+          userEditedModulesRef.current,
+          optionsDiffer(resumableRun, moduleOptions),
+          'resume',
+        )
+      : null
+    if (resumeConflictNote) {
+      setSplitError(failureText(currentInterfaceLocale(), { note: resumeConflictNote }))
       return
     }
+    const desiredOptions = resumableRun.purpose === 'reference' && userEditedModulesRef.current
+      ? moduleOptions
+      : undefined
     if (resumableRun.stage === 'parsing') {
       const completed = resumableRun.progressCompleted ?? resumableRun.completedSources ?? 0
       const total = resumableRun.progressTotal ?? resumableRun.totalSources ?? 0
@@ -780,7 +862,29 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
         )
         if (!isProjectSessionCurrent(projectSession)) return
         if (!result.success || !result.preparation) throw authorError(currentInterfaceLocale(), resultFailure(result) ?? { note: note('无法完成已解析的导入，请重试。', 'Could not finalize the parsed import. Please try again.', '解析済みの取り込みを完了できませんでした。もう一度お試しください。') })
-        await applyPreparation(result.preparation, projectSession, resumableRun.id)
+        await applyPreparation(result.preparation, projectSession, resumableRun.id, desiredOptions)
+      } catch (error) {
+        if (!isProjectSessionCurrent(projectSession)) return
+        setSplitError(importFailureText(resumableRun.locale, error))
+      } finally {
+        setImporting(false)
+      }
+      return
+    }
+    if (
+      desiredOptions
+      && resumableRun.stage === 'prepared'
+      && resumableRun.status === 'ready'
+      && optionsDiffer(resumableRun, desiredOptions)
+    ) {
+      const project = useProjectStore.getState().currentProject
+      const projectSession = captureProjectSession(project)
+      if (!project || !projectSession) return
+      setImporting(true)
+      setSplitError('')
+      setImportNotice('')
+      try {
+        await applyPreparedRunOptionChange(resumableRun, projectSession, desiredOptions)
       } catch (error) {
         if (!isProjectSessionCurrent(projectSession)) return
         setSplitError(importFailureText(resumableRun.locale, error))
@@ -794,8 +898,18 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
 
   const handleRestart = async () => {
     if (!resumableRun) return
-    if (resumableOptionConflictReason) {
-      setSplitError(resumableOptionConflictReason)
+    const restartConflictNote = resumableRun.purpose === 'reference'
+      ? referenceOptionConflictNote(
+          resumableRun,
+          intent,
+          referenceModulesValid,
+          userEditedModulesRef.current,
+          false,
+          'restart',
+        )
+      : null
+    if (restartConflictNote) {
+      setSplitError(failureText(currentInterfaceLocale(), { note: restartConflictNote }))
       return
     }
     const project = useProjectStore.getState().currentProject
@@ -806,24 +920,6 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     try {
       let restartOptions: ImportRunModuleOptions | undefined
       if (resumableRun.purpose === 'reference') {
-        if (!referenceModulesValid) {
-          throw authorError(currentInterfaceLocale(), {
-            note: note(
-              '请至少勾选一个拆解模块。',
-              'Select at least one analysis module.',
-              '少なくとも1つの分析モジュールを選択してください。',
-            ),
-          })
-        }
-        if (userEditedModulesRef.current && resumableRun.referenceIsolated && intent === 'style-only') {
-          throw authorError(currentInterfaceLocale(), {
-            note: note(
-              '参考书拆解不能改为仅学文风，请选参考书拆解或新建导入。',
-              'An isolated reference run cannot restart as style-only. Choose reference analysis or start a new import.',
-              '隔離された参考書の分析は「文体のみ」として再開できません。参考書の分析を選ぶか、新しい取り込みを作成してください。',
-            ),
-          })
-        }
         if (userEditedModulesRef.current) {
           restartOptions = moduleOptions
         } else if (resumableRun.styleOnly || resumableRun.referenceIsolated) {
@@ -1062,17 +1158,17 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
                   )}
                 </div>
               )}
-              {resumableOptionConflictReason && (
+              {resumableResumeConflictReason && (
                 <div className="text-xs" role="alert" style={{ color: 'var(--danger)' }} data-testid="import-resumable-option-conflict">
-                  {resumableOptionConflictReason}
+                  {resumableResumeConflictReason}
                 </div>
               )}
               <div className="flex gap-2">
-                <Button variant="primary" type="button" size="sm" onClick={handleResume} disabled={importing || resumableRunIsActive || Boolean(resumableOptionConflictReason)}>
+                <Button variant="primary" type="button" size="sm" onClick={handleResume} disabled={importing || resumableRunIsActive || Boolean(resumableResumeConflictReason)}>
                   {text('继续导入', 'Continue import', '取り込みを再開')}
                 </Button>
                 {resumableRunCanRestart && (
-                  <Button type="button" size="sm" variant="secondary" onClick={handleRestart} disabled={importing || resumableRunIsActive || Boolean(resumableOptionConflictReason)}>
+                  <Button type="button" size="sm" variant="secondary" onClick={handleRestart} disabled={importing || resumableRunIsActive || Boolean(resumableRestartConflictReason)}>
                     <RotateCcw size={13} />
                     {text('重新开始', 'Start over', '最初からやり直す')}
                   </Button>

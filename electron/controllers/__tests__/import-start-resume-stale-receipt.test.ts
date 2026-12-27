@@ -55,7 +55,7 @@ const invoke = (channel: string, ...args: unknown[]) => mocks.handlers.get(chann
 const invokeDb = (channel: string, ...args: unknown[]) => invoke(channel, ...args, project.rootPath) as Promise<{ success: boolean; failure?: { code: string }; start?: { execution: ImportRunExecutionLease } }>
 
 async function preparedBatch(): Promise<ImportRunExecutionLease> {
-  ImportRunRepository.prepare({ runId: RUN, purpose: 'reference', sourceFingerprint: 'a'.repeat(64), locale: 'zh-CN', sourceDisplay: [{ displayName: '参考小说.txt', mediaType: 'text/plain', size: 1 }], chapters })
+  ImportRunRepository.prepare({ runId: RUN, purpose: 'reference', sourceFingerprint: 'a'.repeat(64), locale: 'zh-CN', sourceDisplay: [{ displayName: '参考小说.txt', mediaType: 'text/plain', size: 1 }], chapters }, { allowLegacy: true })
   getProjectDb()!.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
   const execution = (await invokeDb('db:import-run-start-resume', RUN, '合成执行器')).start!.execution
   const slot = { runId: RUN, stage: 'blueprints' as const, batchId }

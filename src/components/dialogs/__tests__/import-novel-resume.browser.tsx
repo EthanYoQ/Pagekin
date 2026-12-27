@@ -1974,4 +1974,224 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
     await expect.element(page.getByTestId('import-legacy-checkpoint-note'))
       .toHaveTextContent('该历史任务创建于旧版本，将继续按原方式补全空设定。')
   })
+
+  it('在先前的选文件解析尚未返回时切换断点，会作废过期的解析结果且不覆写当前配置', async () => {
+    const pendingSelection = deferred<{
+      success: boolean
+      preparation: ImportRunPreparationResult
+    }>()
+    const styleOnlyParsing = importRun({
+      id: 'style-parsing-pending',
+      purpose: 'reference',
+      styleOnly: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+      stage: 'parsing',
+      status: 'failed',
+      sourceDisplay: [{ displayName: 'style-book.txt', mediaType: 'text/plain', size: 120 }],
+      unfinishedSourceDisplay: [{ displayName: 'style-book.txt', mediaType: 'text/plain', size: 120 }],
+      completedSources: 0,
+      totalSources: 1,
+      progressCompleted: 0,
+      progressTotal: 1,
+    })
+    const isolatedGlobal = importRun({
+      id: 'isolated-global-target',
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: false,
+      skipBlueprints: true,
+      stage: 'prepared',
+      status: 'ready',
+      sourceDisplay: [{ displayName: 'global-book.txt', mediaType: 'text/plain', size: 220 }],
+    })
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'db:import-run-list-resumable') return [styleOnlyParsing, isolatedGlobal]
+      if (channel === 'dialog:select-novel-files') return pendingSelection.promise
+      return { success: true }
+    })
+
+    await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await act(async () => page.getByTestId('import-target-current').click())
+    await expect.element(page.getByTestId('import-resumable-choice-style-parsing-pending')).toBeVisible()
+    await expect.element(page.getByTestId('import-resumable-choice-isolated-global-target')).toBeVisible()
+
+    await act(async () => page.getByRole('button', { name: '继续导入' }).click())
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'dialog:select-novel-files',
+        expect.objectContaining({ runId: 'style-parsing-pending', styleOnly: true }),
+        expect.objectContaining({ projectId: project.id }),
+      )
+    })
+
+    await act(async () => page.getByTestId('import-resumable-choice-isolated-global-target').click())
+    expect(page.getByTestId('import-purpose-reference').element().getAttribute('aria-pressed')).toBe('true')
+    await expect.element(page.getByRole('checkbox', { name: /宏观结构与设定借鉴/ })).toBeChecked()
+
+    await act(async () => {
+      pendingSelection.resolve({
+        success: true,
+        preparation: {
+          classification: 'new',
+          run: importRun({ id: 'style-parsing-pending', styleOnly: true, stage: 'prepared', status: 'ready' }),
+          newChapterNumbers: [1],
+          conflictChapterNumbers: [],
+          duplicateChapterNumbers: [],
+        },
+      })
+      await Promise.resolve()
+    })
+
+    expect(container.textContent).not.toContain('共 1 章')
+    expect(page.getByTestId('import-purpose-reference').element().getAttribute('aria-pressed')).toBe('true')
+    expect(startWorkflow).not.toHaveBeenCalled()
+  })
+
+  it('对 prepared 断点与全解析 parsing 断点调整模块后点击继续导入，会先更新配置再启动运行', async () => {
+    const preparedIsolated = importRun({
+      id: 'prepared-editable-run',
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+      stage: 'prepared',
+      status: 'ready',
+      sourceDisplay: [{ displayName: 'prepared.txt', mediaType: 'text/plain', size: 150 }],
+    })
+    const fullyParsedRun = importRun({
+      id: 'fully-parsed-editable-run',
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+      stage: 'parsing',
+      status: 'ready',
+      completedSources: 1,
+      totalSources: 1,
+      progressCompleted: 1,
+      progressTotal: 1,
+      sourceDisplay: [{ displayName: 'parsed.txt', mediaType: 'text/plain', size: 180 }],
+    })
+    const finalizedPrepared = { ...fullyParsedRun, stage: 'prepared' as const, status: 'ready' as const }
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-list-resumable') return [preparedIsolated, fullyParsedRun]
+      if (channel === 'db:import-run-finalize-parsing') {
+        return {
+          success: true,
+          preparation: {
+            classification: 'new',
+            run: finalizedPrepared,
+            newChapterNumbers: [1],
+            conflictChapterNumbers: [],
+            duplicateChapterNumbers: [],
+          },
+        }
+      }
+      if (channel === 'db:import-run-configure-options') {
+        const [runId, options] = args as [string, Record<string, boolean>]
+        const base = runId === preparedIsolated.id ? preparedIsolated : finalizedPrepared
+        return { success: true, run: { ...base, ...options } }
+      }
+      return { success: true }
+    })
+
+    await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await act(async () => page.getByTestId('import-target-current').click())
+    await expect.element(page.getByTestId('import-resumable-choice-prepared-editable-run')).toBeVisible()
+
+    await act(async () => page.getByText('逐章细纲样本').click())
+    await act(async () => page.getByRole('button', { name: '继续导入' }).click())
+
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'db:import-run-configure-options',
+        'prepared-editable-run',
+        expect.objectContaining({
+          referenceIsolated: true,
+          skipStyle: false,
+          skipBlueprints: false,
+        }),
+        project.path,
+        expect.objectContaining({ projectId: project.id }),
+      )
+    })
+    await vi.waitFor(() => expect(startWorkflow).toHaveBeenCalledTimes(1))
+
+    await act(async () => page.getByTestId('import-resumable-choice-fully-parsed-editable-run').click())
+    await act(async () => page.getByText('宏观结构与设定借鉴').click())
+    await act(async () => page.getByRole('button', { name: '继续导入' }).click())
+
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'db:import-run-finalize-parsing',
+        'fully-parsed-editable-run',
+        project.path,
+        expect.objectContaining({ projectId: project.id }),
+      )
+    })
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'db:import-run-configure-options',
+        'fully-parsed-editable-run',
+        expect.objectContaining({
+          referenceIsolated: true,
+          skipStyle: false,
+          skipGlobal: false,
+        }),
+        project.path,
+        expect.objectContaining({ projectId: project.id }),
+      )
+    })
+    await vi.waitFor(() => expect(startWorkflow).toHaveBeenCalledTimes(2))
+  })
+
+  it('在已开始执行的锁定断点上修改模块时会禁用继续导入并提示改点重新开始，还原后重新可用', async () => {
+    const lockedRun = importRun({
+      id: 'locked-stage-run',
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+      stage: 'style',
+      status: 'failed',
+      sourceDisplay: [{ displayName: 'locked.txt', mediaType: 'text/plain', size: 200 }],
+    })
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'db:import-run-list-resumable') return [lockedRun]
+      return { success: true }
+    })
+
+    await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await act(async () => page.getByTestId('import-target-current').click())
+    await expect.element(page.getByTestId('import-resumable-choice-locked-stage-run')).toBeVisible()
+    await expect.element(page.getByRole('button', { name: '继续导入' })).toBeEnabled()
+
+    await act(async () => page.getByText('逐章细纲样本').click())
+    await expect.element(page.getByTestId('import-resumable-option-conflict'))
+      .toHaveTextContent('修改模块后请点「重新开始」，继续仅沿用原配置。')
+    await expect.element(page.getByRole('button', { name: '继续导入' })).toBeDisabled()
+    await expect.element(page.getByRole('button', { name: '重新开始' })).toBeEnabled()
+
+    await act(async () => useLocaleStore.setState({ interfaceLocale: 'en-US', locale: 'en-US' }))
+    await expect.element(page.getByTestId('import-resumable-option-conflict'))
+      .toHaveTextContent('Start over to apply module edits; Continue keeps saved options.')
+    await expect.element(page.getByRole('button', { name: 'Continue import' })).toBeDisabled()
+    await expect.element(page.getByRole('button', { name: 'Start over' })).toBeEnabled()
+
+    await act(async () => useLocaleStore.setState({ interfaceLocale: 'zh-CN', locale: 'zh-CN' }))
+    await act(async () => page.getByText('逐章细纲样本').click())
+    await expect.element(page.getByRole('button', { name: '继续导入' })).toBeEnabled()
+    expect(container.querySelector('[data-testid="import-resumable-option-conflict"]')).toBeNull()
+  })
 })

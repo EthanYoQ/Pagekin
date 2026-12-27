@@ -354,6 +354,15 @@ describe('decoupled import intents & reference isolation (zero migration)', () =
     const nestedTextBox = '<w:document><w:body><w:p><w:r><w:t>Before</w:t></w:r><w:r><mc:AlternateContent><w:txbxContent><w:p><w:r><w:t>Inside</w:t></w:r></w:p></w:txbxContent></mc:AlternateContent></w:r><w:r><w:t>After</w:t></w:r></w:p></w:body></w:document>'
     expect(extractDocxDocumentXmlText(nestedTextBox)).toBe('Before\n\nInside\n\nAfter')
 
+    const choiceAndFallback = '<w:document><w:body><w:p><w:r><w:t>Lead</w:t></w:r></w:p><w:p><w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wps:txbx><w:txbxContent><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:txbxContent></wps:txbx></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p><w:p><w:r><w:t>Trail</w:t></w:r></w:p></w:body></w:document>'
+    expect(extractDocxDocumentXmlText(choiceAndFallback)).toBe('Lead\n\nHello\n\nTrail')
+
+    const fallbackOnly = '<w:document><w:body><w:p><w:r><mc:AlternateContent><mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent><w:p><w:r><w:t>FallbackText</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p></w:body></w:document>'
+    expect(extractDocxDocumentXmlText(fallbackOnly)).toBe('FallbackText')
+
+    const nestedAlternate = '<w:document><w:body><mc:AlternateContent><mc:Choice Requires="wps"><w:p><w:r><w:t>Outer</w:t></w:r></w:p><mc:AlternateContent><mc:Choice Requires="w14"><w:p><w:r><w:t>Inner</w:t></w:r></w:p></mc:Choice><mc:Fallback><w:p><w:r><w:t>InnerDup</w:t></w:r></w:p></mc:Fallback></mc:AlternateContent></mc:Choice><mc:Fallback><mc:AlternateContent><mc:Choice Requires="w14"><w:p><w:r><w:t>OuterDup</w:t></w:r></w:p></mc:Choice><mc:Fallback><w:p><w:r><w:t>OuterDup2</w:t></w:r></w:p></mc:Fallback></mc:AlternateContent></mc:Fallback></mc:AlternateContent></w:body></w:document>'
+    expect(extractDocxDocumentXmlText(nestedAlternate)).toBe('Outer\n\nInner')
+
     await expect(extractDocxText(Buffer.from('not-a-zip'))).rejects.toThrow('DOCX_INVALID_ARCHIVE')
   })
 
@@ -875,7 +884,7 @@ describe('decoupled import intents & reference isolation (zero migration)', () =
       skipStyle: false,
       skipGlobal: false,
       skipBlueprints: true,
-    }))
+    }), { allowLegacy: true })
     const legacyExec = ImportRunRepository.startOrResume('legacy-to-style-only', 'owner-leg').execution
     ImportRunRepository.prepareEffectReceipt({
       runId: 'legacy-to-style-only',
@@ -923,6 +932,20 @@ describe('decoupled import intents & reference isolation (zero migration)', () =
 
     const sourceId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
     const sourceFp = 'b'.repeat(64)
+    expect(() => ImportRunRepository.prepare(makeRequest([chapter(1)], {
+      runId: 'prepare-no-mode-empty',
+      sourceFingerprint: sourceFp,
+      sourceIds: [sourceId],
+      sourceFingerprints: [sourceFp],
+    }))).toThrow('IMPORT_RUN_OPTIONS_INVALID')
+    expect(() => ImportRunRepository.prepare(makeRequest([chapter(1)], {
+      runId: 'prepare-no-mode-false',
+      sourceFingerprint: sourceFp,
+      sourceIds: [sourceId],
+      sourceFingerprints: [sourceFp],
+      styleOnly: false,
+      referenceIsolated: false,
+    }))).toThrow('IMPORT_RUN_OPTIONS_INVALID')
     expect(() => ImportRunRepository.beginParsing({
       runId: 'fresh-no-mode-empty',
       purpose: 'reference',

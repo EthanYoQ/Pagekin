@@ -47,7 +47,7 @@ async function indexedProject(): Promise<number> {
 
 function reference(content: string, runId: string) {
   const prepared = ImportRunRepository.prepare({
-    runId, purpose: 'reference', locale: 'zh-CN',
+    runId, purpose: 'reference', referenceIsolated: true, locale: 'zh-CN',
     sourceFingerprint: createHash('sha256').update(runId).digest('hex'),
     sourceDisplay: [{ displayName: '参考.txt', mediaType: 'text/plain', size: Buffer.byteLength(content) }],
     chapters: [{ number: 1, title: '参考', content, contentSize: Buffer.byteLength(content), contentFingerprint: createHash('sha256').update(content).digest('hex') }],
