@@ -309,11 +309,14 @@ export const X1_SCENARIOS = {
       globalThis.__skillsImportDialog = dialog.showOpenDialog
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [picked] })
     }, folder)
-    const card = stage.root(page).getByRole('group', { name: '待安装的 Skill' })
+    const importDialog = page.getByRole('dialog', { name: '导入 Skill' })
+    const card = importDialog.getByRole('group', { name: '待安装的 Skill' })
     try {
       await stage.openSettings(page)
       await stage.showSettingsPage(page, '写作 Skills')
-      await stage.root(page).getByRole('button', { name: '选择文件夹' }).click()
+      await stage.root(page).getByRole('button', { name: '导入 Skill…', exact: true }).click()
+      await importDialog.waitFor({ state: 'visible' })
+      await importDialog.getByRole('button', { name: '选择文件夹' }).click()
       await card.waitFor({ state: 'visible' })
     } finally {
       await app.evaluate(({ dialog }) => {
@@ -321,14 +324,15 @@ export const X1_SCENARIOS = {
         delete globalThis.__skillsImportDialog
       })
     }
+    await card.locator('details.skills-details > summary').click()
     const inspected = await card.innerText()
-    assert.match(inspected, /^并入提示词: references\/voice\.md、pace\.md$/mu, '回链的 SKILL.md 与大小写不同的同一文件只算一次；引用式链接定义指向的 pace.md 也并入')
+    assert.match(inspected, /^并入指导内容：references\/voice\.md、pace\.md$/mu, '回链的 SKILL.md 与大小写不同的同一文件只算一次；引用式链接定义指向的 pace.md 也并入')
     assert.match(inspected, /scripts\/lint\.py/u, '检查卡列出不会安装的脚本')
-    assert.match(inspected, /模型看不到：FORMS\.md/u, '检查卡列出没有随 Skill 安装的普通链接')
+    assert.match(inspected, /AI 看不到：FORMS\.md/u, '检查卡列出没有随 Skill 安装的普通链接')
     await shoot('skills-import-local-inspected')
-    await card.getByRole('button', { name: '确认安装' }).click()
-    await page.getByRole('dialog').getByRole('button', { name: '确认', exact: true }).click()
-    await card.waitFor({ state: 'hidden' })
+    await importDialog.getByRole('button', { name: '安装', exact: true }).click()
+    await page.getByRole('dialog').last().getByRole('button', { name: '确认', exact: true }).click()
+    await importDialog.waitFor({ state: 'hidden' })
     assert.deepEqual(await stage.root(page).getByRole('alert').allInnerTexts(), [], '安装没有报错')
     const drafting = stage.root(page).getByLabel('章节正文 Skill')
     await drafting.selectOption('user:scene-voice')

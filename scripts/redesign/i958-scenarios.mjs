@@ -11,7 +11,11 @@ const Database = createRequire(import.meta.url)('better-sqlite3')
 const settle = page => page.waitForTimeout(400)
 
 const NEW_BOOK = '雾港续导'
-const LAST_BATCH = '本批必须且只能完整返回以下 chapterNumber：6。'
+const BLUEPRINT_BATCH = /本批必须且只能完整返回以下 chapterNumber：([\d、]+)。/u
+const isSecondBatch = prompt => {
+  const match = BLUEPRINT_BATCH.exec(prompt)
+  return Boolean(match && match[1].split('、').map(Number).some(chapterNumber => chapterNumber >= 4))
+}
 const AUTHOR_PURPOSE = '作者改写：沈默先去码头'
 const dbFile = roots => path.join(roots.projects, NEW_BOOK, '.ai-novel', 'project.db')
 
@@ -34,7 +38,7 @@ async function untilRunStatus(roots, statuses, after) {
 async function deleteCommittedBlueprintThenContinue(context) {
   const { app, page, roots, fake, shoot } = context
   let lastBatchBroken = true
-  fake.replyReview(prompt => (prompt.includes(LAST_BATCH) && lastBatchBroken ? '{"blueprints":' : inferenceReply(prompt)))
+  fake.replyReview(prompt => (isSecondBatch(prompt) && lastBatchBroken ? '{"blueprints":' : inferenceReply(prompt)))
   const file = path.join(roots.temp, 'reference-six-chapters.txt')
   fs.writeFileSync(file, Array.from({ length: 6 }, (_, index) => `第${index + 1}章 雨夜${index + 1}\n沈默在第${index + 1}个雨夜里翻开旧案卷宗。\n`).join('\n'))
   await app.evaluate(({ dialog }, picks) => {
@@ -61,7 +65,7 @@ async function deleteCommittedBlueprintThenContinue(context) {
   const failed = await untilRunStatus(roots, ['failed'])
   assert.equal(failed.stage, 'blueprints', `失败停在蓝图反推：${JSON.stringify(failed)}`)
   const committed = withBook(roots, db => db.prepare('SELECT chapter_number, title FROM blueprints ORDER BY chapter_number').all())
-  assert.deepEqual(committed.map(row => row.chapter_number), [1, 2, 3, 4, 5], '第一批 5 章已提交，第 6 章没有')
+  assert.deepEqual(committed.map(row => row.chapter_number), [1, 2, 3], '第一批 3 章已提交，第 4 至 6 章没有')
 
   withBook(roots, db => {
     db.prepare('DELETE FROM blueprints WHERE chapter_number = 3').run()

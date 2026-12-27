@@ -7,8 +7,12 @@ import * as chapterView from './pages/chapter-view.mjs'
 import { contrastFailures, seedStageSample, untilGateHolds } from './scenarios.mjs'
 
 const REFRESH_CONTRAST = [
-  ['.stage-ch-post-refresh', 4.5],
-  ['.stage-ch-post-refresh-text', 4.5],
+  ['.stage-ch-post-step[data-refresh] .stage-ch-post-detail', 4.5],
+]
+
+const REFRESH_REASON_CONTRAST = [
+  ['.stage-ch-post-step[data-refresh="failed"] .stage-ch-post-detail', 4.5],
+  ['.stage-ch-post-reason-body p', 4.5],
 ]
 
 function refreshedCharacterStateReply(prompt) {
@@ -71,34 +75,38 @@ export const POSTPROCESS_SINGLE_REGEN_SCENARIOS = {
       await cardsDialog.getByRole('button', { name: '开始重新生成', exact: true }).click()
 
       await untilGateHolds(fake.gate)
-      const runningOverlay = postSection.locator('[data-refresh-state="running"]')
-      await runningOverlay.waitFor({ state: 'visible', timeout: 30_000 })
-      const runningOverlayText = (await runningOverlay.locator('.stage-ch-post-refresh-text').innerText()).trim()
-      assert.equal(runningOverlayText, '正在重新生成… · 已保留原有结果')
+      const runningRow = postSection.locator('.stage-ch-post-step[data-refresh="running"]')
+      await runningRow.waitFor({ state: 'visible', timeout: 30_000 })
+      const runningOverlayText = (await runningRow.locator('.stage-ch-post-detail').innerText()).trim()
+      assert.equal(runningOverlayText, '重新生成中…')
+      await runningRow.getByRole('button', { name: '取消', exact: true }).waitFor({ state: 'visible', timeout: 10_000 })
       assert.equal(await postSection.locator('.stage-ch-post-title small').innerText(), '4 / 4 完成')
-      assert.deepEqual(await contrastFailures(page, REFRESH_CONTRAST), [], '刷新进行中叠加层文字对比度不足')
+      assert.deepEqual(await contrastFailures(page, REFRESH_CONTRAST), [], '刷新进行中行内提示对比度不足')
       await shoot('postprocess-single-regen-running')
 
       fake.gate.release()
       await waitRunDone(page, runningAttempt)
-      const failedOverlay = postSection.locator('[data-refresh-state="failed"]')
-      await failedOverlay.waitFor({ state: 'visible', timeout: 30_000 })
-      const failedOverlayText = (await failedOverlay.locator('.stage-ch-post-refresh-text').innerText()).trim()
-      assert.match(failedOverlayText, /^重新生成未完成：.*已保留原有结果。$/u)
-      assert.doesNotMatch(failedOverlayText, /[A-Z]+_[A-Z_]+|Error invoking/u, '失败提示不暴露原始错误码')
+      const failedRow = postSection.locator('.stage-ch-post-step[data-refresh="failed"]')
+      await failedRow.waitFor({ state: 'visible', timeout: 30_000 })
+      const failedOverlayText = (await failedRow.locator('.stage-ch-post-detail').innerText()).trim()
+      assert.equal(failedOverlayText, '重新生成失败，原结果已保留')
+      await failedRow.locator('.stage-ch-post-reason > summary').click()
+      const failedReasonText = (await failedRow.locator('.stage-ch-post-reason-body p').innerText()).trim()
+      assert.ok(failedReasonText.length > 0, '失败原因折叠区应有可读说明')
+      assert.doesNotMatch(failedReasonText, /[A-Z]+_[A-Z_]+|Error invoking/u, '失败提示不暴露原始错误码')
       assert.equal(await postSection.locator('.stage-ch-post-title small').innerText(), '4 / 4 完成')
       const runDuringFailure = await call('db:post-process-get-latest-run', 'chapter_finalize', '3')
       assert.equal(runDuringFailure?.id, baselineRun.id)
       assert.equal(runDuringFailure?.allCriticalPassed, true, '刷新失败不污染基线关键通过位')
-      assert.deepEqual(await contrastFailures(page, REFRESH_CONTRAST), [], '刷新失败叠加层文字对比度不足')
+      assert.deepEqual(await contrastFailures(page, REFRESH_REASON_CONTRAST), [], '刷新失败行内提示对比度不足')
       await shoot('postprocess-single-regen-failed')
 
       fake.breakCharacterState(false)
       fake.replyCharacterState(refreshedCharacterStateReply)
       const retryAttempt = await runsStarted(page)
-      await failedOverlay.getByRole('button', { name: '重试', exact: true }).click()
+      await failedRow.getByRole('button', { name: '重试', exact: true }).click()
       await waitRunDone(page, retryAttempt)
-      await failedOverlay.waitFor({ state: 'detached', timeout: 30_000 })
+      await failedRow.waitFor({ state: 'detached', timeout: 30_000 })
 
       await chapterView.more(page, '重新生成章节剧情要点…')
       const notesDialog = page.getByRole('dialog', { name: '重新生成章节剧情要点？' })
@@ -106,7 +114,7 @@ export const POSTPROCESS_SINGLE_REGEN_SCENARIOS = {
       const notesAttempt = await runsStarted(page)
       await notesDialog.getByRole('button', { name: '开始重新生成', exact: true }).click()
       await waitRunDone(page, notesAttempt)
-      await postSection.locator('[data-refresh-state]').waitFor({ state: 'detached', timeout: 30_000 })
+      await postSection.locator('.stage-ch-post-step[data-refresh]').waitFor({ state: 'detached', timeout: 30_000 })
 
       const rosterAfter = await call('db:character-roster-read')
       const linLan = rosterAfter.entries.find(entry => entry.name === '林岚')

@@ -61,32 +61,34 @@ export const I1480_SCENARIOS = {
       await backButton.waitFor({ state: 'visible', timeout: 15_000 })
 
       fake.gate.release()
-      const replaceButton = toolbar.getByRole('button', { name: '替换' })
-      await replaceButton.waitFor({ state: 'visible', timeout: 30_000 })
-      for (let i = 0; await replaceButton.isDisabled(); i += 1) {
-        assert.ok(i < 100, '生成完成后替换按钮应启用')
-        await page.waitForTimeout(100)
-      }
+      const merge = page.locator('.arch-merge-view .stage-ch-merge')
+      await merge.waitFor({ state: 'visible', timeout: 30_000 })
+      await toolbar.waitFor({ state: 'hidden', timeout: 15_000 })
+      const finishButton = merge.getByRole('button', { name: '完成合并', exact: true })
+      await finishButton.waitFor({ state: 'visible', timeout: 15_000 })
+      assert.equal(await finishButton.isDisabled(), false, '生成完成后完成合并按钮应启用')
+      await merge.getByRole('button', { name: '全部用修稿', exact: true }).click()
+      await merge.getByText('1 处改动：已选 1 处用修稿，0 处手动编辑').waitFor({ state: 'visible', timeout: 10_000 })
+
+      await merge.getByRole('button', { name: '稍后再合并', exact: true }).click()
+      await merge.waitFor({ state: 'hidden', timeout: 15_000 })
       await page.getByText('批注修改已生成，请在预览中确认').waitFor({ state: 'visible', timeout: 15_000 })
+      await backButton.waitFor({ state: 'visible', timeout: 15_000 })
 
       await backButton.click()
-      await backButton.waitFor({ state: 'hidden', timeout: 15_000 })
-      await page.waitForTimeout(300)
-      const scrollAfterReveal = await scroller.evaluate(node => node.scrollTop)
-      assert.ok(scrollAfterReveal > 0, '点回到预览应滚回底部首条批注位置')
-      const previewBox = await toolbar.boundingBox()
-      assert.ok(previewBox && previewBox.y >= 0 && previewBox.y + previewBox.height <= 900, '预览浮窗应在可视窗口内')
-      const replaceBox = await replaceButton.boundingBox()
-      assert.ok(replaceBox && replaceBox.y >= previewBox.y && replaceBox.y + replaceBox.height <= previewBox.y + previewBox.height + 1, '长文档预览底栏的替换按钮应无需滚动即完整可见')
-
+      await merge.waitFor({ state: 'visible', timeout: 15_000 })
       await shoot('i1480-arch-preview')
 
-      await replaceButton.click()
-      await toolbar.waitFor({ state: 'hidden', timeout: 15_000 })
+      await finishButton.click()
+      await merge.waitFor({ state: 'hidden', timeout: 15_000 })
+      await scroller.evaluate(node => {
+        node.scrollTop = node.scrollHeight
+        node.dispatchEvent(new Event('scroll'))
+      })
       const updated = await page.locator('.cm-content').getByText(REVISED_LINE, { exact: true }).count()
-      assert.equal(updated, 1, '点替换后应写入修改后的世界观内容')
+      assert.equal(updated, 1, '点完成合并后应写入修改后的世界观内容')
 
-      return { pinnedAttr, scrollAfterReveal: Math.round(scrollAfterReveal), previewTop: Math.round(previewBox.y), updated }
+      return { pinnedAttr, deferredAndReopened: true, updated }
     },
   },
 }

@@ -16,7 +16,7 @@ const REQUEST_HEADERS = ['accept', 'accept-encoding', 'accept-language', 'connec
 const notice = page => page.getByRole('dialog', { name: '参与软件改进计划' })
 const statsRow = page => stage.root(page).locator('.stage-set-row').filter({ hasText: '参与软件改进计划' })
 const assertWording = async shown => assert.doesNotMatch(await shown.innerText(), /数据收集|收集|统计|orz\.md/u, '界面里没有容易误会的字眼和接收地址')
-const CONTENTS_TEXT = ['.usage-stats-contents p', '.usage-stats-contents h3', '.usage-stats-field', '.usage-stats-field code', '.usage-stats-link']
+const CONTENTS_TEXT = ['.usage-stats-contents p', '.usage-stats-contents h3', '.usage-stats-field dt', '.usage-stats-field dd', '.usage-stats-link']
 const pause = ms => new Promise(resolve => { setTimeout(resolve, ms) })
 
 async function arrived(received, count) {
@@ -134,7 +134,10 @@ export const USAGE_STATS_SCENARIOS = {
     await shoot('usage-stats-setting')
     await statsRow(context.page).getByRole('button', { name: '查看详细内容' }).click()
     await assertWording(statsRow(context.page))
-    const shown = (await statsRow(context.page).locator('.usage-stats-field code').allTextContents()).map(line => JSON.parse(`{${line}}`))
+    assert.ok(await statsRow(context.page).locator('.usage-stats-field dt').count() > 0, '应渲染中文化两列字段说明')
+    assert.equal(await statsRow(context.page).locator('.usage-stats-field code').count(), 0, '字段说明行不再直接露出原始 code 字段名')
+    await statsRow(context.page).locator('.usage-stats-raw > summary').first().click()
+    const shownReport = JSON.parse(await statsRow(context.page).locator('.usage-stats-raw-pre').first().innerText())
     await statsRow(context.page).locator('.usage-stats-contents').scrollIntoViewIfNeeded()
     await contrastRatios(context.page, CONTENTS_TEXT)
     await shoot('usage-stats-contents')
@@ -159,8 +162,9 @@ export const USAGE_STATS_SCENARIOS = {
     assert.equal(received[1].body, received[0].body, '原样重发')
     assertClean(received[0])
     const { fields, ...envelope } = JSON.parse(received[0].body)
+    const { fields: shownFields, ...shownEnvelope } = shownReport
     assert.equal(envelope.formatVersion, 2)
-    assert.deepEqual({ ...envelope, ...fields, week: null }, { ...Object.assign({}, ...shown), week: null }, '发出的就是「查看详细内容」里显示的')
+    assert.deepEqual({ ...envelope, ...fields, week: null }, { ...shownEnvelope, ...shownFields, week: null }, '发出的就是「查看详细内容」里显示的')
     const used = Object.keys(fields).filter(name => fields[name] === true).sort()
     assert.deepEqual(used, ['hasArchitecture', 'hasBlueprint', 'hasImportedManuscript', 'usedReview', 'usedRevision', 'usedSingleChapter'])
     assert.equal(fields.longestWorkChapters, '1-9')

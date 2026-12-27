@@ -76,7 +76,7 @@ async function rewriteBlueprintBeforeSyncThenContinue(context) {
   const failed = await untilRunStatus(roots, ['failed'])
   assert.equal(failed.stage, 'blueprints', `失败停在蓝图反推：${JSON.stringify(failed)}`)
   const pending = withBook(roots, db => db.prepare("SELECT start_chapter, end_chapter FROM blueprint_character_sync_operations WHERE status = 'pending'").all())
-  assert.deepEqual(pending, [{ start_chapter: 1, end_chapter: 5 }], '第一批已提交，角色同步没完成')
+  assert.deepEqual(pending, [{ start_chapter: 1, end_chapter: 3 }], '第一批已提交，角色同步没完成')
 
   withBook(roots, db => db.prepare('UPDATE blueprints SET purpose = ? WHERE chapter_number = 2').run(AUTHOR_PURPOSE), {})
 
@@ -103,7 +103,7 @@ async function rewriteBlueprintBeforeSyncThenContinue(context) {
   assert.deepEqual(blueprints.map(row => row.chapter_number), [1, 2, 3, 4, 5, 6], '6 章都有蓝图')
   assert.equal(blueprints[1].purpose, AUTHOR_PURPOSE, '作者改过的第 2 章逐字不变')
   const syncs = withBook(roots, db => db.prepare('SELECT start_chapter, status FROM blueprint_character_sync_operations ORDER BY start_chapter').all())
-  assert.deepEqual(syncs, [{ start_chapter: 1, status: 'completed' }, { start_chapter: 6, status: 'completed' }], '两批角色同步都完成')
+  assert.deepEqual(syncs, [{ start_chapter: 1, status: 'completed' }, { start_chapter: 4, status: 'completed' }], '两批角色同步都完成')
   return { failedRun: failed, finishedRun: done, syncs }
 }
 
