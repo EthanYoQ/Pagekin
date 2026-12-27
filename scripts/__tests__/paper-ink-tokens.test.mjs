@@ -180,7 +180,8 @@ test('pagekin-ui-design 设计技能全部 6 个文件已被 Git 跟踪、链接
   assert.deepEqual(missingTracked, [])
 
   const designDoc = read('DESIGN.md')
-  assert.match(designDoc, /\]\(\.claude\/skills\/pagekin-ui-design\/SKILL\.md(?:#[^\s)]+)?\)/)
+  const designProse = designDoc.replace(/```[\s\S]*?```/g, '').replace(/`[^`\r\n]+`/g, '')
+  assert.match(designProse, /(?<!!)\[[^\]\r\n]+\]\(\.claude\/skills\/pagekin-ui-design\/SKILL\.md(?:#[^\s)]+)?\)/)
 
   for (const file of UI_DESIGN_SKILL_FILES) {
     assert.deepEqual(linkProblems(read(file), file), [])
