@@ -340,12 +340,33 @@ export const RDX3_SCENARIOS = {
     const dialog = page.getByRole('dialog').first()
     await dialog.waitFor({ state: 'visible' })
     await page.waitForTimeout(400)
-    const buttons = await dialog.evaluate((element, { primary, secondary }) => ({
-      primary: [...element.querySelectorAll(primary)].map(button => ({ text: button.textContent, disabled: button.disabled })),
-      toggles: [...element.querySelectorAll('button[aria-pressed]')].map(button => ({ text: button.textContent, pressed: button.getAttribute('aria-pressed'), secondary: button.classList.contains(secondary) })),
-    }), { primary: stage.PRIMARY_BUTTON, secondary: stage.SECONDARY_BUTTON_CLASS })
+    const buttons = await dialog.evaluate((element, { primary, secondary }) => {
+      const intentNodes = new Set(element.querySelectorAll('.import-intent-list button[aria-pressed]'))
+      const allPressed = [...element.querySelectorAll('button[aria-pressed]')]
+      return {
+        primary: [...element.querySelectorAll(primary)].map(button => ({ text: button.textContent, disabled: button.disabled })),
+        intents: [...intentNodes].map(button => ({
+          text: button.textContent,
+          pressed: button.getAttribute('aria-pressed'),
+          intentCard: button.classList.contains('import-intent-card'),
+        })),
+        targets: allPressed.filter(button => !intentNodes.has(button)).map(button => ({
+          text: button.textContent,
+          pressed: button.getAttribute('aria-pressed'),
+          secondary: button.classList.contains(secondary),
+          intentCard: button.classList.contains('import-intent-card'),
+        })),
+      }
+    }, { primary: stage.PRIMARY_BUTTON, secondary: stage.SECONDARY_BUTTON_CLASS })
     assert.equal(buttons.primary.length, 1, `只有一个主按钮：${JSON.stringify(buttons.primary)}`)
-    assert.ok(buttons.toggles.length >= 4 && buttons.toggles.every(toggle => toggle.secondary), `切换按钮都是次按钮：${JSON.stringify(buttons.toggles)}`)
+    assert.ok(
+      buttons.intents.length === 3 && buttons.intents.every(item => item.intentCard),
+      `导入意图切换按钮都是导入意图卡：${JSON.stringify(buttons.intents)}`,
+    )
+    assert.ok(
+      buttons.targets.length >= 2 && buttons.targets.every(item => item.secondary && !item.intentCard),
+      `其余切换按钮都是次按钮：${JSON.stringify(buttons.targets)}`,
+    )
     return buttons
   }, after: async ({ page }) => {
     await page.keyboard.press('Escape')

@@ -109,8 +109,13 @@ export async function openAuthorImport(app, page, bookName, file) {
   return imported
 }
 
+const AUTHOR_INFERENCE_MODULES = ['文风', '设定与角色', '逐章蓝图']
+
 export async function confirmAndWait(page, dialog, chapterCount) {
-  assert.equal(await dialog.getByRole('checkbox', { name: /同时反推设定、架构、角色和蓝图/u }).isChecked(), true, '反推默认勾选')
+  const option = dialog.getByTestId('author-inference-option')
+  for (const label of AUTHOR_INFERENCE_MODULES) {
+    assert.equal(await option.getByRole('checkbox', { name: label, exact: true }).isChecked(), true, `${label} 反推默认勾选`)
+  }
   await dialog.getByRole('button', { name: `确认导入（${chapterCount} 章）`, disabled: false }).click()
   await dialog.waitFor({ state: 'hidden' })
   await runSheet.waitUntilOpen(page)
@@ -144,12 +149,15 @@ export const IMPORT_INFER_SCENARIOS = {
     const { app, page, roots, fake, shoot } = context
     const dialog = await openAuthorImport(app, page, EMPTY_BOOK, manuscript(roots, [[1, '匿名信'], [2, '茶馆'], [3, '河对岸']]))
     const workload = dialog.getByTestId('author-import-workload')
-    await workload.getByText(/^已开反推/u).waitFor({ state: 'visible' })
-    await dialog.getByText('同时反推设定、架构、角色和蓝图', { exact: true }).click()
-    assert.equal(await dialog.getByRole('checkbox', { name: /同时反推设定、架构、角色和蓝图/u }).isChecked(), false)
+    await workload.getByText(/^已勾选反推：/u).waitFor({ state: 'visible' })
+    const option = dialog.getByTestId('author-inference-option')
+    for (const label of AUTHOR_INFERENCE_MODULES) {
+      await option.getByText(label, { exact: true }).click()
+      assert.equal(await option.getByRole('checkbox', { name: label, exact: true }).isChecked(), false)
+    }
     const workText = await workload.innerText()
     assert.match(workText, /新增 3 章通常需 6 次 AI 请求/u)
-    assert.doesNotMatch(workText, /已开反推/u, '取消反推后工作量不再写反推那一行')
+    assert.doesNotMatch(workText, /已勾选反推：/u, '取消反推后工作量不再写反推那一行')
     await workload.scrollIntoViewIfNeeded()
     await shoot('import-progress-workload')
     fake.gate.hold()
@@ -377,8 +385,9 @@ export const IMPORT_INFER_SCENARIOS = {
     assert.match(stepError, /原稿已保存，还差蓝图。请到「小说拆解与仿写」继续导入。/u, stepError)
     assert.doesNotMatch(stepError, /蓝图推演失败|格式不对|目标项/u, '运行卡片不露机制句')
     const failed = await readBook(context)
-    assert.equal(failed.core.genre, INFERRED.novelConfig.genre, '失败前反推的设定已保存')
-    assert.deepEqual(failed.blueprints.map(item => item.chapterNumber), [1, 2, 3, 4, 5], '失败前提交的蓝图已保存，失败的一批没有写入')
+    assert.equal(failed.core.writingStyle, INFERRED_STYLE, '失败前反推的文风已保存')
+    assert.equal(failed.core.genre, '', '蓝图之后才反推设定，失败时全局设定尚未写入')
+    assert.deepEqual(failed.blueprints.map(item => item.chapterNumber), [1, 2, 3], '失败前提交的蓝图已保存，失败的一批没有写入')
     await runSheet.tab(page, '诊断').click()
     const logLine = runSheet.sheet(page).locator('.run-log-line').filter({ hasText: '蓝图推演没完成' }).first()
     const diagnostic = await logLine.innerText()
@@ -399,11 +408,14 @@ export const IMPORT_INFER_SCENARIOS = {
     await resumeDialog.waitFor({ state: 'hidden' })
     await runSheet.waitUntilOpen(page)
     await runSheet.waitForRunDone(page, 120_000)
-    const { blueprints } = await readBook(context)
+    const { core, blueprints } = await readBook(context)
+    assert.equal(core.genre, INFERRED.novelConfig.genre, '继续导入补齐蓝图后写入反推的设定')
     assert.deepEqual(blueprints.map(item => item.chapterNumber), [1, 2, 3, 4, 5, 6, 7], '继续导入补齐剩下章节的蓝图')
+    const styleRequests = fake.chats.filter(chat => chat.messages.some(message => message.content.includes('【风格档案】与【仿写指南】'))).length
+    assert.equal(styleRequests, 1, '继续导入没有重新反推文风')
     const globalRequests = fake.chats.filter(chat => chat.messages.some(message => message.content.includes('逆向推演出这部小说的完整设定体系'))).length
-    assert.equal(globalRequests, 1, '继续导入没有重新反推设定')
-    assert.deepEqual(blueprintRequests(), ['1', '2', '3', '4', '5', '6', '6', '7'], '继续导入只重新请求失败的那一批')
+    assert.equal(globalRequests, 1, '继续导入只请求一次全局设定反推')
+    assert.deepEqual(blueprintRequests(), ['1', '2', '3', '4', '5', '6', '4', '5', '6', '7'], '继续导入只重新请求失败的那一批及后续批次')
     await settle(page)
     await shoot('import-infer-blueprint-invalid-continued')
     return { stepError, diagnostic, globalRequests, blueprintRequests: blueprintRequests() }

@@ -114,9 +114,19 @@ function scratchParent() {
   return path.join(base, 'VibeCodingScratch', 'an', 'drive')
 }
 
-function realProfileDirectories() {
-  const appData = process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming')
-  return [path.join(os.homedir(), '.vela'), path.join(appData, 'ai-novel-writer'), path.join(appData, 'AI小说作家')]
+export function realProfileDirectories(
+  home = os.homedir(),
+  appData = process.env.APPDATA ?? path.join(home, 'AppData', 'Roaming'),
+) {
+  const darwinSupport = path.join(home, 'Library', 'Application Support')
+  return [...new Set([
+    path.join(home, '.vela'),
+    path.join(appData, 'ai-novel-writer'),
+    path.join(appData, 'ai-novel-writer-data'),
+    path.join(appData, 'AI小说作家'),
+    path.join(darwinSupport, 'ai-novel-writer'),
+    path.join(darwinSupport, 'ai-novel-writer-data'),
+  ])]
 }
 
 const RUNNING_INSTANCE_CACHES = new Set(['GPUCache', 'DawnWebGPUCache', 'DawnGraphiteCache'])

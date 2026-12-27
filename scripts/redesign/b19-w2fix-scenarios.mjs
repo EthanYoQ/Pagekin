@@ -165,11 +165,13 @@ export const B19_W2FIX_SCENARIOS = {
       const deleteBtn = root.getByRole('button', { name: '删除秘密「守塔人是黑潮会内鬼」' })
       await deleteBtn.waitFor({ state: 'visible', timeout: 10_000 })
       await deleteBtn.click()
-      await root.getByText('删除这条故事秘密？删除后无法恢复。').waitFor({ state: 'visible', timeout: 10_000 })
-      await root.locator('.stage-setup-secrets').scrollIntoViewIfNeeded()
+      const dialog = page.getByRole('dialog', { name: '删除这条故事秘密？' })
+      await dialog.waitFor({ state: 'visible', timeout: 10_000 })
+      await dialog.getByText('删除后无法恢复。').waitFor({ state: 'visible', timeout: 10_000 })
       await shoot('secrets-delete-confirm')
 
-      await root.getByRole('button', { name: '取消', exact: true }).click()
+      await dialog.getByRole('button', { name: '取消', exact: true }).click()
+      await dialog.waitFor({ state: 'hidden', timeout: 10_000 })
       await root.getByText('守塔人是黑潮会内鬼').waitFor({ state: 'visible', timeout: 10_000 })
 
       await blueprint.open(page)

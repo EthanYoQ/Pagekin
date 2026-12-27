@@ -1,6 +1,6 @@
 # 统一视觉层、外部审查修复与默认外壳切换（RD-V、RD-X1 至 RD-X3、RD-10）
 
-> 历史说明：本文件按当时的改造或 issue 记录场景与对照步骤，不随当前构建更新。其中的对照命令（旧外壳场景、`--shell`、指向 trunk 的 `--app-root`）只适用于当时的 trunk，在当前构建上不能照抄。当前构建的做法以正文和 `driver.md` 为准；驱动已不接受 `--shell`，也不能对 RD-10 之前的构建跑（#1020），照抄时去掉 `--shell`。
+> 历史说明：本文件按当时的改造或 issue 记录 RD-V 至 RD-10 横跨页面的场景。其中的旧对照命令（旧外壳场景、`--shell`、指向 RD-10 之前 trunk 的 `--app-root`）在当前构建上不能照抄，当前驱动用法以 `driver.md` 为准；**1.5.6 之后新增与改版页面的全功能验证地图与双主题截图清单见 `feature-map.md`**。
 
 查键盘、语言、宽度、对比度、标签菜单这类横跨页面的场景时读。
 
@@ -13,7 +13,7 @@
 | `rdv-clear` | 作品菜单「清除生成内容…」：标准危险确认，焦点在「取消」，三类内容是勾选行，取消一项后后果句改成「将清除 2 类内容」；`after` 按 Esc 关闭 | 危险确认 |
 | `rdv-alert` | 书房里在同一目录再建一部同名作品，主进程拒绝，命令式 `alertError` 渲染进纸墨宿主，焦点在「确定」，旧「新建小说项目」对话框也在宿主里；`after` 点「确定」 | 叠在新建作品对话框上的错误弹框 |
 | `project-errors-en` | 建好「雾岛」后把界面语言切成英文重载：同一目录再建同名作品（主进程交 `PROJECT_DIRECTORY_EXISTS`），再把作品文件夹删掉后从书房打开（`PROJECT_DIRECTORY_MISSING`），两次报错弹框都是英文、不带汉字与错误码；中途拍 `project-exists-en`、`project-missing-en`；`after` 点「OK」 | 打开已删除作品的英文报错弹框 |
-| `import-run-error-en` | 在外观里切到英文，从作品菜单「Novel breakdown & imitation…」把两章参考小说导入当前作品；主进程的 `kb:import-reference-text` 先卡住，期间按卡住的请求里的执行身份调公开的 `db:import-run-cancel-at-boundary` 收回这次导入的执行租约再放行：导入运行仓储只交 `IMPORT_RUN_EXECUTION_STALE`，运行卡片的失败说明是英文、不带汉字与错误码（#474 B1） | 英文运行卡片的导入失败说明 |
+| `import-run-error-en` | 在外观里切到英文，从作品菜单「Novel breakdown & imitation…」选「Decompose reference book for study」并勾选「Reference knowledge index」，把两章参考小说导入当前作品；主进程的 `kb:import-reference-text` 先卡住，期间按卡住的请求里的执行身份调公开的 `db:import-run-cancel-at-boundary` 收回这次导入的执行租约再放行：导入运行仓储只交 `IMPORT_RUN_EXECUTION_STALE`，运行卡片的失败说明是英文、不带汉字与错误码（#474 B1） | 英文运行卡片的导入失败说明 |
 | `rdv-toasts` | 预置两条调用记录后写一章，在诊断分页连点三次「复制安全诊断」再让剪贴板失败点一次：三次成功合并成一条，出错的另起一条，只有一个提示栈，通知互不重叠，`measured.toasts` 是栈里的条数 | 右下角提示栈 |
 | `rdv-toast-error` | 同上写一章，先复制成功一次让提示栈出现，再打开 Ctrl K 面板（Radix 模态）后让复制失败：出错通知是八角符号，卡片自身不带 `role`，不在 `aria-hidden` 子树里，经挂载点 `#ai-novel-ink-toasts` 的 `aria-live="polite"` 播报（挂载点内没有任何 `role="alert"`），面板仍开着；`after` 按 Esc | 面板上方的出错通知 |
 | `rdv-toast-flood` | 打开样例作品，按 `app.getAppPath()` 找到构建产物 `dist/assets/ToastStack-*.js`，在页面里 import 同一模块（与应用共享栈状态），推入 24 条常驻出错通知：栈在顶栏以下（`top >= 48`）、视口以内，标 `data-overflow` 可滚动，最新一条露在栈底；滚到顶关掉最早那条剩 23 条，中途拍 `rdv-toast-flood-top`。推入函数是按压缩产物里的 `exiting:!1` 找到的，换压缩器或改了条目字段就要改这里 | 滚回底部的满栈 |
@@ -81,7 +81,7 @@
 |---|---|---|
 | `rdx3-popover-1280`、`rdx3-popover-1024` | 视口设成 1280×720 或 1024×640，第 3 章出场三人，主进程的 `db:continuity-list-before` 换成三人都已死的事实：写作弹层出三条预检提醒，停在视口内（下沿留 8px）并在内部滚动，滚到底「仅本次忽略」在视口内点得到，内部滚动不关弹层；中途拍 `-top`，`after` 换回原处理函数并按 Esc | 滚到底的写作弹层 |
 | `rdx3-keyboard` | 按 Tab 走到流程脊当前阶段行、激活的内容标签、拆分主按钮两半、运行侧页分段页签的选中项，各自 `:focus-visible` 且 `box-shadow` 含强调色，逐个截图；`measured` 是五处的 `box-shadow` | 运行侧页的分段页签 |
-| `rdx3-import-dialog` | 作品菜单「小说拆解与仿写…」：对话框里只有一个 `.pi-btn--primary`，带 `aria-pressed` 的切换按钮都是次按钮；`after` 按 Esc | 拆解对话框 |
+| `rdx3-import-dialog` | 作品菜单「小说拆解与仿写…」：对话框里只有一个 `.pi-btn--primary`，带 `aria-pressed` 的切换控件都是次按钮（导入目标）或三路导入意图卡（`.import-intent-card`）；`after` 按 Esc | 拆解对话框 |
 | `rdx3-toast-resize` | 推入 11 条常驻出错通知（推入函数的找法同 `rdv-toast-flood`），1440×900 下不溢出；视口缩到 1100×640 后栈标 `data-overflow`、最新一条露在栈底、卡片右缘到窗口右缘的距离不变。`measured.shiftWithoutCompensation` 是去掉滚动条补偿时卡片会左移的像素 | 缩窗后的满栈 |
 | `rdx3-long-title` | 主进程把 `project:open` 返回的作品名换成 80 个字（项目文件夹不能这么长），视口 1024×640：顶栏作品名以省略号收尾，关闭按钮右缘在窗口内 | 顶栏 |
 | `rdx3-inline-confirm-focus` | 写一章让诊断分页有日志：「清空日志…」的确认条用鼠标点「保留」、按 Esc、键盘打开后 Esc 与回车「保留」，恢复候选「放弃…」的确认条点「保留」与按 Esc，每次焦点都回到打开它的按钮。`measured.focusLog` 是页面里记下的每次焦点移动 | 诊断分页 |

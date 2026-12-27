@@ -11,7 +11,17 @@ const redesign = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const references = path.resolve(redesign, '../../.claude/skills/verify/references')
 const docs = path.join(references, 'issue-scenarios')
 const DOCS = '.claude/skills/verify/references/issue-scenarios'
+const REDESIGN = 'scripts/redesign'
 const PAGE_DOCS = ['rd-stage-scenarios.md', 'rd-review-scenarios.md', 'baseline-scenarios.md']
+const RD_PAGE_MODULES = new Set(['blueprint', 'rd10', 'rdx3', 'readme', 'refs', 'run', 'visual', 'x1', 'x2'])
+const LEGACY_PRE_V156_UNDOCUMENTED_MODULES = new Set([
+  'a573', 'ac979', 'ac981', 'cg2', 'charcap',
+  'e04', 'e05', 'e05real', 'editor-ctx', 'err903', 'errd', 'errg',
+  'f537', 'f555', 'i552', 'i855', 'i897', 'i958', 'i974', 'i975', 'idret',
+  'm33', 'm33db7', 'm33db910', 'm33dbi', 'm33gen1', 'm33gen2a', 'm33gen2b', 'm33llm',
+  'outline-fix', 'preview-speed', 'prh2ja', 'r1127', 'real', 'rtux',
+  'title1159', 'ui-color', 'unitwords',
+])
 const PLATFORM_NAMES = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' }
 
 function tableRows(lines) {
@@ -65,4 +75,24 @@ it('场景 requires 声明的平台、环境变量、主题都写进说明：写
     }
   }
   assert.deepEqual(missing, [])
+})
+
+it('1.5.6 之后新增的 *-scenarios.mjs 模块都有对应的 issue-scenarios/<短名>.md 说明文件', () => {
+  const documentedShorts = new Set(
+    repoSourceFiles(DOCS)
+      .filter(file => path.posix.dirname(file) === DOCS && file.endsWith('.md'))
+      .map(file => path.posix.basename(file, '.md')),
+  )
+  const allModules = repoSourceFiles(REDESIGN)
+    .filter(file => path.posix.dirname(file) === REDESIGN && file.endsWith('-scenarios.mjs'))
+    .map(file => path.posix.basename(file, '-scenarios.mjs'))
+    .sort()
+  const missingDocs = allModules.filter(
+    short => !documentedShorts.has(short) && !RD_PAGE_MODULES.has(short) && !LEGACY_PRE_V156_UNDOCUMENTED_MODULES.has(short),
+  )
+  const staleLegacy = [...LEGACY_PRE_V156_UNDOCUMENTED_MODULES].filter(
+    short => !allModules.includes(short) || documentedShorts.has(short),
+  )
+  assert.deepEqual(missingDocs, [])
+  assert.deepEqual(staleLegacy, [])
 })

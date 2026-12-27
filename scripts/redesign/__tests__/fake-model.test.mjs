@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
 import { afterEach, it } from 'vitest'
+import { parseBlueprintContinuityCheck } from '../../../src/shared/blueprint-continuity-check.ts'
+import { parseBlueprintRipplePatchResult } from '../../../src/shared/blueprint-ripple-patch.ts'
+import { sanitizeCoverSvg } from '../../../src/shared/safe-cover-svg.ts'
+import { parsePatchFieldOutcome } from '../../../src/services/workflows/commands/patch-field.command.ts'
 import { FAKE_MODEL, startFakeModel, streamingProse } from '../fake-model.mjs'
 
 let fake
@@ -67,5 +71,71 @@ it('rejectContextLength 让对话请求回 400 上下文超长错误体，记成
   assert.deepEqual(fake.chats, [])
   fake.rejectContextLength(false)
   assert.deepEqual((await writeProse()).finish.at(-1), 'stop')
+})
+
+async function completeChat(prompt) {
+  const response = await fetch(`http://127.0.0.1:${fake.port}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${FAKE_MODEL.apiKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: FAKE_MODEL.modelName, stream: false, messages: [{ role: 'user', content: prompt }] }),
+  })
+  assert.equal(response.status, 200)
+  return (await response.json()).choices[0].message.content
+}
+
+it('内置默认分类器为封面 Route A/B、蓝图联动微调、单栏局部微调与连续性/视角信息差校对返回合法结构，且 setScenarioRequestHandler 优先', async () => {
+  fake = await startFakeModel([])
+
+  const routeASvg = await completeChat('请创作一幅 viewBox="0 0 300 400" 的意象矢量封面。')
+  assert.equal(sanitizeCoverSvg(routeASvg, 'route-a-full').ok, true)
+
+  const routeBJson = JSON.parse(await completeChat('请为下面这部小说设计纸墨装帧简封方案。\n{"layout":"thread-bound","motifSvg":"<svg viewBox=\\"0 0 120 120\\"></svg>"}\nRules for motifSvg:'))
+  assert.equal(routeBJson.tone, 'navy')
+  assert.equal(routeBJson.layout, 'thread-bound')
+  assert.equal(sanitizeCoverSvg(routeBJson.motifSvg, 'route-b-motif').ok, true)
+
+  const reviewWithMotifMention = JSON.parse(await completeChat('请按 goalReviews 格式审稿，正文提到 motifSvg 字样。'))
+  assert.ok(Array.isArray(reviewWithMotifMention.items) && Array.isArray(reviewWithMotifMention.goalReviews))
+
+  const epistemicWithMotifMention = JSON.parse(await completeChat('你是长篇小说的连续性与视角信息差校对，文本提到 motifSvg。'))
+  assert.deepEqual(epistemicWithMotifMention, { findings: [] })
+
+  const rippleText = await completeChat('readOnlySeamAnchors 与 downstreamImpactWarning 规则\n{"range":{"startChapter":1,"endChapter":2}}')
+  const rippleParsed = parseBlueprintRipplePatchResult(rippleText, {
+    startChapter: 1,
+    endChapter: 2,
+    targetBlueprints: [],
+    finalizedChapters: new Set(),
+    lockedChapters: new Set(),
+    lockedFields: new Set(),
+  })
+  assert.deepEqual(rippleParsed, {
+    proposals: [],
+    droppedChapters: 0,
+    invalidFieldsDropped: 0,
+    downstreamImpactWarning: null,
+  })
+
+  const patchText = await completeChat('只输出 {"patchedText":"...","summary":"..."}\n{"scope":"novel-config","field":"worldSetting"}')
+  const patchParsed = parsePatchFieldOutcome(patchText)
+  assert.equal(patchParsed.kind, 'ok')
+  assert.equal(patchParsed.result.patchedText, '微调后的设定内容。')
+
+  const epistemicText = await completeChat('你是长篇小说的连续性与视角信息差校对。')
+  const epistemicParsed = parseBlueprintContinuityCheck(
+    epistemicText,
+    [{ chapterNumber: 1, title: '旧港', role: '开端', purpose: '调查', keyEvents: '抵达旧港', characters: ['林岚'], suspenseHook: '', userGuidance: '', notes: '' }],
+    [],
+  )
+  assert.deepEqual(epistemicParsed.findings, [])
+
+  fake.setScenarioRequestHandler((request, response) => {
+    if (request.url !== '/v1/chat/completions') return false
+    response.writeHead(200, { 'Content-Type': 'application/json' })
+      .end(JSON.stringify({ choices: [{ message: { content: '{"findings":[],"overridden":true}' }, finish_reason: 'stop' }] }))
+    return true
+  })
+  const overridden = JSON.parse(await completeChat('你是长篇小说的连续性与视角信息差校对。'))
+  assert.equal(overridden.overridden, true)
 })
 

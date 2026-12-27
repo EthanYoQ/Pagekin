@@ -29,6 +29,7 @@ export async function importReferenceNovel({ app, page, roots, fake }) {
   await stage.openWorkMenuItem(page, STAGE_SAMPLE.name, '小说拆解与仿写…')
   const dialog = page.getByRole('dialog')
   await dialog.getByTestId('import-purpose-reference').click()
+  await dialog.getByTestId('reference-modules-option').getByText('参考知识与设定查阅', { exact: true }).click()
   await dialog.getByTestId('import-target-current').click()
   await dialog.getByTestId('import-source-choose').click()
   await dialog.getByRole('button', { name: `导入当前项目（${REFERENCE_CHAPTERS.length} 章）`, exact: true, disabled: false }).click()
