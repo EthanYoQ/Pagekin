@@ -1,25 +1,32 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mockState = vi.hoisted(() => ({
+  createFromBuffer: vi.fn(),
+}))
 
 vi.mock('electron', () => ({
   nativeImage: {
-    createFromBuffer: () => ({ isEmpty: () => true }),
+    createFromBuffer: (...args: unknown[]) => mockState.createFromBuffer(...args),
   },
 }))
 
-import { BookCoverService, type BookCoverStoryBrief } from '../book-cover-service'
+import { BookCoverService, compressCoverImage, writeFileAtomic, type BookCoverStoryBrief } from '../book-cover-service'
 import { DEFAULT_BOOK_COVER, defaultRouteBMotifSvg } from '../../../src/shared/book-cover'
 import type { ModelProfile } from '../../../src/shared/ipc-channels'
+import { listTemporaryDirectory } from '../../../test/helpers/temporary-directory'
 
-const PNG_BYTES = Buffer.from([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
-  0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
-  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
-  0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde,
+const VALID_PNG_BYTES = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+)
+const TRUNCATED_PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01])
+const VALID_JPG_BYTES = Buffer.from([
+  0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01,
+  0x00, 0x48, 0x00, 0x48, 0x00, 0x00, 0xff, 0xd9,
 ])
-const JPG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9])
 const FAKE_MODEL: ModelProfile = {
   id: 'cover-model',
   name: 'Cover Model',
@@ -47,21 +54,43 @@ const BRIEF: BookCoverStoryBrief = {
 
 const roots: string[] = []
 function createProjectDir() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'book-cover-service-'))
+  const tmpBase = fs.realpathSync.native(os.tmpdir())
+  const root = fs.mkdtempSync(path.join(tmpBase, 'book-cover-service-'))
   roots.push(root)
   const storageRoot = path.join(root, '.ai-novel')
   fs.mkdirSync(storageRoot, { recursive: true })
   return { root, storageRoot }
 }
 
+beforeEach(() => {
+  mockState.createFromBuffer.mockReset()
+  mockState.createFromBuffer.mockImplementation((bytes: Buffer) => {
+    if (bytes.equals(TRUNCATED_PNG_BYTES)) {
+      return { isEmpty: () => true, getSize: () => ({ width: 0, height: 0 }) }
+    }
+    return {
+      isEmpty: () => false,
+      getSize: () => ({ width: 600, height: 800 }),
+      resize: ({ width, height }: { width: number; height: number }) => ({
+        getSize: () => ({ width, height }),
+        toPNG: () => VALID_PNG_BYTES,
+        toJPEG: () => VALID_JPG_BYTES,
+      }),
+      toPNG: () => bytes,
+      toJPEG: () => bytes,
+    }
+  })
+})
+
 afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true })
+  vi.restoreAllMocks()
 })
 
 describe('BookCoverService', () => {
-  it('saves, reads, updates overlay, cleans sibling extensions, and resets covers atomically', () => {
+  it('saves revisioned image files, updates overlay, cleans sibling files, and resets cleanly even with stray subdirs', () => {
     const { root, storageRoot } = createProjectDir()
-    const service = new BookCoverService({ compress: (bytes, extension) => ({ bytes, extension }) })
+    const service = new BookCoverService()
 
     expect(service.readFromProjectRoot(root)).toEqual({ config: DEFAULT_BOOK_COVER })
 
@@ -78,24 +107,29 @@ describe('BookCoverService', () => {
 
     const pngSaved = service.saveToStorageRoot(storageRoot, {
       kind: 'image',
-      base64: PNG_BYTES.toString('base64'),
+      base64: VALID_PNG_BYTES.toString('base64'),
       showTitleOverlay: false,
     })
-    expect(pngSaved.config).toMatchObject({ kind: 'image', fileName: 'cover.png', showTitleOverlay: false })
+    expect(pngSaved.config.kind).toBe('image')
+    if (pngSaved.config.kind !== 'image') return
+    expect(pngSaved.config.fileName).toMatch(/^cover-[a-f0-9]{16}\.png$/u)
     expect(pngSaved.imageDataUrl?.startsWith('data:image/png;base64,')).toBe(true)
-    expect(fs.existsSync(path.join(storageRoot, 'cover', 'cover.png'))).toBe(true)
+    const firstPngFile = path.join(storageRoot, 'cover', pngSaved.config.fileName)
+    expect(fs.existsSync(firstPngFile)).toBe(true)
 
     const overlayUpdated = service.saveToStorageRoot(storageRoot, { kind: 'image', showTitleOverlay: true })
-    expect(overlayUpdated.config).toMatchObject({ kind: 'image', fileName: 'cover.png', showTitleOverlay: true })
+    expect(overlayUpdated.config).toMatchObject({ kind: 'image', fileName: pngSaved.config.fileName, showTitleOverlay: true })
 
     const jpgSaved = service.saveToStorageRoot(storageRoot, {
       kind: 'image',
-      base64: JPG_BYTES.toString('base64'),
+      base64: VALID_JPG_BYTES.toString('base64'),
       showTitleOverlay: true,
     })
-    expect(jpgSaved.config).toMatchObject({ kind: 'image', fileName: 'cover.jpg' })
-    expect(fs.existsSync(path.join(storageRoot, 'cover', 'cover.png'))).toBe(false)
-    expect(fs.existsSync(path.join(storageRoot, 'cover', 'cover.jpg'))).toBe(true)
+    expect(jpgSaved.config.kind).toBe('image')
+    if (jpgSaved.config.kind !== 'image') return
+    expect(jpgSaved.config.fileName).toMatch(/^cover-[a-f0-9]{16}\.jpg$/u)
+    expect(fs.existsSync(firstPngFile)).toBe(false)
+    expect(fs.existsSync(path.join(storageRoot, 'cover', jpgSaved.config.fileName))).toBe(true)
 
     const routeASaved = service.saveToStorageRoot(storageRoot, {
       kind: 'route-a',
@@ -104,20 +138,83 @@ describe('BookCoverService', () => {
     })
     expect(routeASaved.config.kind).toBe('route-a')
     expect(routeASaved.svgDataUrl?.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true)
-    expect(fs.existsSync(path.join(storageRoot, 'cover', 'cover.jpg'))).toBe(false)
+    expect(fs.existsSync(path.join(storageRoot, 'cover', jpgSaved.config.fileName))).toBe(false)
 
-    const reset = service.resetInStorageRoot(storageRoot)
-    expect(reset).toEqual({ config: DEFAULT_BOOK_COVER })
+    fs.mkdirSync(path.join(storageRoot, 'cover', 'stray-subdir'), { recursive: true })
+    const resetWithSubdir = service.resetInStorageRoot(storageRoot)
+    expect(resetWithSubdir).toEqual({ config: DEFAULT_BOOK_COVER })
+    expect(fs.existsSync(path.join(storageRoot, 'cover', 'cover.json'))).toBe(false)
+    expect(fs.existsSync(path.join(storageRoot, 'cover', 'stray-subdir'))).toBe(true)
+
+    fs.rmSync(path.join(storageRoot, 'cover', 'stray-subdir'), { recursive: true, force: true })
+    expect(service.resetInStorageRoot(storageRoot)).toEqual({ config: DEFAULT_BOOK_COVER })
     expect(fs.existsSync(path.join(storageRoot, 'cover'))).toBe(false)
   })
 
-  it('rejects spoofed image bytes and refuses symlinked cover files on read', async () => {
+  it('preserves previous cover intact and cleans staged image when cover.json write fails', () => {
     const { root, storageRoot } = createProjectDir()
-    const service = new BookCoverService({ compress: (bytes, extension) => ({ bytes, extension }) })
+    const baseService = new BookCoverService()
+    const initial = baseService.saveToStorageRoot(storageRoot, {
+      kind: 'image',
+      base64: VALID_PNG_BYTES.toString('base64'),
+      showTitleOverlay: false,
+    })
+    expect(initial.config.kind).toBe('image')
+    if (initial.config.kind !== 'image') return
+
+    const faultyService = new BookCoverService({
+      writeFile: (target, bytes) => {
+        if (path.basename(target) === 'cover.json') {
+          throw new Error('ENOSPC')
+        }
+        writeFileAtomic(target, bytes)
+      },
+    })
+
+    expect(() => faultyService.saveToStorageRoot(storageRoot, {
+      kind: 'image',
+      base64: VALID_JPG_BYTES.toString('base64'),
+      showTitleOverlay: true,
+    })).toThrow('ENOSPC')
+
+    const coverDir = path.join(storageRoot, 'cover')
+    const remainingFiles = listTemporaryDirectory(coverDir).map(entry => entry.name).sort()
+    expect(remainingFiles).toEqual([initial.config.fileName, 'cover.json'].sort())
+    expect(baseService.readFromProjectRoot(root)).toEqual(initial)
+  })
+
+  it('rejects corrupt/truncated images and resizes oversized images to <= 900x1200', () => {
+    expect(() => compressCoverImage(TRUNCATED_PNG_BYTES, 'png')).toThrow('BOOK_COVER_IMAGE_FORMAT_INVALID')
+
+    const resizeSpy = vi.fn(({ width, height }: { width: number; height: number }) => ({
+      getSize: () => ({ width, height }),
+      toPNG: () => VALID_PNG_BYTES,
+      toJPEG: () => VALID_JPG_BYTES,
+    }))
+    mockState.createFromBuffer.mockReturnValueOnce({
+      isEmpty: () => false,
+      getSize: () => ({ width: 1800, height: 2400 }),
+      resize: resizeSpy,
+      toPNG: () => VALID_PNG_BYTES,
+      toJPEG: () => VALID_JPG_BYTES,
+    })
+
+    const resized = compressCoverImage(VALID_PNG_BYTES, 'png')
+    expect(resizeSpy).toHaveBeenCalledWith({ width: 900, height: 1200, quality: 'good' })
+    expect(resized.extension).toBe('png')
+  })
+
+  it('rejects spoofed image bytes and refuses hardlinked cover files on read', async () => {
+    const { root, storageRoot } = createProjectDir()
+    const service = new BookCoverService()
 
     const spoofedPath = path.join(root, 'fake.png')
     fs.writeFileSync(spoofedPath, '<svg><script>alert(1)</script></svg>', 'utf8')
     await expect(service.previewImageFile(spoofedPath)).rejects.toThrow('BOOK_COVER_IMAGE_FORMAT_INVALID')
+
+    const truncatedPath = path.join(root, 'truncated.png')
+    fs.writeFileSync(truncatedPath, TRUNCATED_PNG_BYTES)
+    await expect(service.previewImageFile(truncatedPath)).rejects.toThrow('BOOK_COVER_IMAGE_FORMAT_INVALID')
 
     expect(() => service.saveToStorageRoot(storageRoot, {
       kind: 'image',
@@ -140,8 +237,8 @@ describe('BookCoverService', () => {
     expect(service.readFromProjectRoot(root)).toEqual({ config: DEFAULT_BOOK_COVER })
   })
 
-  it('generates Route B JSON with automatic geometric fallback when model motif is unsafe', async () => {
-    const service = new BookCoverService({
+  it('generates Route B JSON with automatic geometric fallback and fails honestly on non-JSON responses', async () => {
+    const okService = new BookCoverService({
       callLlm: async () => ({
         success: true,
         finishReason: 'stop',
@@ -158,7 +255,7 @@ describe('BookCoverService', () => {
       }),
     })
 
-    const result = await service.generateAiCover({ route: 'route-b' }, FAKE_MODEL, BRIEF)
+    const result = await okService.generateAiCover({ route: 'route-b' }, FAKE_MODEL, BRIEF)
     expect(result.success).toBe(true)
     if (!result.success || result.route !== 'route-b') return
     expect(result.draft.tone).toBe('umber')
@@ -167,21 +264,47 @@ describe('BookCoverService', () => {
     expect([...result.draft.tagline].length).toBeLessThanOrEqual(12)
     expect(result.usedFallbackMotif).toBe(true)
     expect(result.draft.motifSvg).toBe(defaultRouteBMotifSvg('framed-emblem'))
+
+    const garbageService = new BookCoverService({
+      callLlm: async () => ({
+        success: true,
+        finishReason: 'stop',
+        content: '抱歉，我暂时无法为您提供封面设计方案。',
+      }),
+    })
+    const failed = await garbageService.generateAiCover({ route: 'route-b' }, FAKE_MODEL, BRIEF)
+    expect(failed).toEqual({
+      success: false,
+      failure: { code: 'BOOK_COVER_AI_FAILED' },
+    })
   })
 
-  it('sanitizes valid Route A SVG and rejects unsafe Route A SVG with SVG_INVALID', async () => {
+  it('sanitizes valid Route A SVG, strips nested comment markers convergently, and rejects unsafe Route A SVG', async () => {
     const okService = new BookCoverService({
+      callLlm: async () => ({
+        success: true,
+        finishReason: 'stop',
+        content: '```svg\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 400"><!-- 远山 --><!<!-- nested -->--><rect width="300" height="400" fill="#182030"/><text x="150" y="72" text-anchor="middle" fill="#f7f6f2">塞北残阳</text></svg>\n```',
+      }),
+    })
+    const ok = await okService.generateAiCover({ route: 'route-a', modelId: 'cover-model', visualHint: '残阳与雁门' }, FAKE_MODEL, BRIEF)
+    expect(ok).toEqual({
+      success: false,
+      failure: { code: 'BOOK_COVER_AI_SVG_INVALID' },
+    })
+
+    const cleanCommentService = new BookCoverService({
       callLlm: async () => ({
         success: true,
         finishReason: 'stop',
         content: '```svg\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 400"><!-- 远山 --><rect width="300" height="400" fill="#182030"/><text x="150" y="72" text-anchor="middle" fill="#f7f6f2">塞北残阳</text></svg>\n```',
       }),
     })
-    const ok = await okService.generateAiCover({ route: 'route-a', modelId: 'cover-model', visualHint: '残阳与雁门' }, FAKE_MODEL, BRIEF)
-    expect(ok.success).toBe(true)
-    if (ok.success && ok.route === 'route-a') {
-      expect(ok.svgDataUrl.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true)
-      expect(ok.draft.svg).not.toContain('<!--')
+    const clean = await cleanCommentService.generateAiCover({ route: 'route-a', modelId: 'cover-model' }, FAKE_MODEL, BRIEF)
+    expect(clean.success).toBe(true)
+    if (clean.success && clean.route === 'route-a') {
+      expect(clean.svgDataUrl.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true)
+      expect(clean.draft.svg).not.toContain('<!--')
     }
 
     const evilService = new BookCoverService({
@@ -195,7 +318,6 @@ describe('BookCoverService', () => {
     expect(failed).toEqual({
       success: false,
       failure: { code: 'BOOK_COVER_AI_SVG_INVALID' },
-      reasonCode: 'SVG_INVALID',
     })
   })
 })

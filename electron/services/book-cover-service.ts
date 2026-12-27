@@ -3,15 +3,15 @@ import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { nativeImage } from 'electron'
 import {
-  BOOK_COVER_IMAGE_FILE_NAMES,
+  BOOK_COVER_IMAGE_FILE_NAME_PATTERN,
   BOOK_COVER_MAX_IMAGE_HEIGHT,
   BOOK_COVER_MAX_IMAGE_INPUT_BYTES,
   BOOK_COVER_MAX_IMAGE_WIDTH,
   BOOK_COVER_MAX_SEAL_CHARS,
   BOOK_COVER_MAX_TAGLINE_CHARS,
   BOOK_COVER_MAX_VISUAL_HINT_CHARS,
-  BOOK_COVER_TONES,
   DEFAULT_BOOK_COVER,
+  defaultBookCoverTone,
   defaultRouteBMotifSvg,
   isBookCoverRouteBLayout,
   isBookCoverTone,
@@ -46,11 +46,21 @@ const ROUTE_A_MAX_TOKENS = 8_192
 const ROUTE_B_CLOUD_TIMEOUT_MS = 45_000
 const ROUTE_A_CLOUD_TIMEOUT_MS = 120_000
 const LOCAL_COVER_TIMEOUT_MS = 150_000
+const READ_CHUNK_BYTES = 64 * 1024
 
 const hashBytes = (bytes: Uint8Array | string): string => createHash('sha256').update(bytes).digest('hex')
-const normalizePath = (value: string): string => process.platform === 'win32'
-  ? path.resolve(value).toLocaleLowerCase('en-US')
-  : path.resolve(value)
+
+function stripExtendedPrefix(value: string): string {
+  if (process.platform !== 'win32') return value
+  if (value.startsWith('\\\\?\\UNC\\')) return `\\\\${value.slice(8)}`
+  if (value.startsWith('\\\\?\\')) return value.slice(4)
+  return value
+}
+
+const normalizePath = (value: string): string => {
+  const resolved = path.resolve(stripExtendedPrefix(value))
+  return process.platform === 'win32' ? resolved.toLocaleLowerCase('en-US') : resolved
+}
 
 function contained(root: string, candidate: string): boolean {
   const relative = path.relative(normalizePath(root), normalizePath(candidate))
@@ -58,7 +68,7 @@ function contained(root: string, candidate: string): boolean {
 }
 
 function assertSafePathSegments(location: string, expected: 'file' | 'directory' | 'either' = 'either'): void {
-  const absolute = path.resolve(location)
+  const absolute = path.resolve(stripExtendedPrefix(location))
   let cursor = path.parse(absolute).root
   const parts = absolute.slice(cursor.length).split(path.sep).filter(Boolean)
   for (const [index, part] of parts.entries()) {
@@ -88,49 +98,80 @@ function assertPhysicalDirectory(directory: string, root: string): void {
 }
 
 function readPhysicalFile(file: string, root: string, maxBytes: number): Buffer {
-  const info = fs.lstatSync(file, { bigint: true })
-  if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1n) throw new Error('BOOK_COVER_UNSAFE_PATH')
+  const before = fs.lstatSync(file, { bigint: true })
+  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n) throw new Error('BOOK_COVER_UNSAFE_PATH')
   const canonicalRoot = fs.realpathSync.native(root)
   const canonicalFile = fs.realpathSync.native(file)
   if (!contained(root, file) || !contained(canonicalRoot, canonicalFile)) throw new Error('BOOK_COVER_UNSAFE_PATH')
-  if (info.size > BigInt(maxBytes)) throw new Error('BOOK_COVER_FILE_TOO_LARGE')
-  return fs.readFileSync(file)
+  if (before.size > BigInt(maxBytes)) throw new Error('BOOK_COVER_FILE_TOO_LARGE')
+
+  const fd = fs.openSync(file, 'r')
+  try {
+    const opened = fs.fstatSync(fd, { bigint: true })
+    if (!opened.isFile() || opened.nlink !== 1n || opened.dev !== before.dev || opened.ino !== before.ino) {
+      throw new Error('BOOK_COVER_UNSAFE_PATH')
+    }
+    if (opened.size > BigInt(maxBytes)) throw new Error('BOOK_COVER_FILE_TOO_LARGE')
+
+    const chunks: Buffer[] = []
+    let total = 0
+    const scratch = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, maxBytes + 1))
+    for (;;) {
+      const read = fs.readSync(fd, scratch, 0, scratch.length, total)
+      if (read === 0) break
+      total += read
+      if (total > maxBytes) throw new Error('BOOK_COVER_FILE_TOO_LARGE')
+      chunks.push(Buffer.from(scratch.subarray(0, read)))
+    }
+    return Buffer.concat(chunks, total)
+  } finally {
+    fs.closeSync(fd)
+  }
 }
 
-function writeFileAtomic(target: string, bytes: Buffer): void {
+export function writeFileAtomic(target: string, bytes: Buffer): void {
   const directory = path.dirname(target)
   fs.mkdirSync(directory, { recursive: true })
   assertSafePathSegments(directory, 'directory')
   const temporary = `${target}.${randomUUID()}.tmp`
-  const fd = fs.openSync(temporary, 'wx', 0o600)
+  let fd: number | null = null
+  let renamed = false
   try {
+    fd = fs.openSync(temporary, 'wx', 0o600)
     fs.writeFileSync(fd, bytes)
     fs.fsyncSync(fd)
-  } finally {
     fs.closeSync(fd)
-  }
-  try {
+    fd = null
     fs.renameSync(temporary, target)
-  } catch (error) {
-    try { fs.rmSync(temporary, { force: true }) } catch { void 0 }
-    throw error
+    renamed = true
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd) } catch { void 0 }
+    }
+    if (!renamed) {
+      try { fs.rmSync(temporary, { force: true }) } catch { void 0 }
+    }
   }
 }
 
-function imageFileNameForExtension(extension: AvatarImageExtension): BookCoverImageFileName {
-  if (extension === 'png') return 'cover.png'
-  if (extension === 'webp') return 'cover.webp'
-  return 'cover.jpg'
+function imageFileNameFor(extension: AvatarImageExtension, sha256: string): BookCoverImageFileName {
+  const ext = extension === 'jpeg' ? 'jpg' : extension
+  return `cover-${sha256.slice(0, 16)}.${ext}`
 }
 
 function extensionMatchesFileName(extension: AvatarImageExtension, fileName: BookCoverImageFileName): boolean {
-  if (fileName === 'cover.png') return extension === 'png'
-  if (fileName === 'cover.webp') return extension === 'webp'
-  return extension === 'jpg' || extension === 'jpeg'
+  if (fileName.endsWith('.png')) return extension === 'png'
+  if (fileName.endsWith('.webp')) return extension === 'webp'
+  return fileName.endsWith('.jpg') && (extension === 'jpg' || extension === 'jpeg')
 }
 
 function validBase64(value: string): boolean {
   return value.length > 0 && value.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/u.test(value)
+}
+
+function safeErrorSummary(error: unknown): string {
+  if (error instanceof Error) return error.message.slice(0, 120)
+  return 'UNKNOWN'
 }
 
 export interface CompressedCoverImage {
@@ -139,32 +180,54 @@ export interface CompressedCoverImage {
 }
 
 export function compressCoverImage(bytes: Buffer, extension: AvatarImageExtension): CompressedCoverImage {
-  const unchanged = (): CompressedCoverImage => ({ bytes, extension: extension === 'jpeg' ? 'jpg' : extension })
+  let image: ReturnType<typeof nativeImage.createFromBuffer>
   try {
-    const image = nativeImage.createFromBuffer(bytes)
-    if (!image || image.isEmpty()) return unchanged()
-    const { width, height } = image.getSize()
-    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return unchanged()
-    const needsResize = width > BOOK_COVER_MAX_IMAGE_WIDTH || height > BOOK_COVER_MAX_IMAGE_HEIGHT
-    if (!needsResize && extension === 'webp') return unchanged()
+    image = nativeImage.createFromBuffer(bytes)
+  } catch {
+    throw new Error('BOOK_COVER_IMAGE_FORMAT_INVALID')
+  }
+  if (!image || image.isEmpty()) {
+    throw new Error('BOOK_COVER_IMAGE_FORMAT_INVALID')
+  }
+  const { width, height } = image.getSize()
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    throw new Error('BOOK_COVER_IMAGE_FORMAT_INVALID')
+  }
+
+  const normalizedExt: AvatarImageExtension = extension === 'jpeg' ? 'jpg' : extension
+  const needsResize = width > BOOK_COVER_MAX_IMAGE_WIDTH || height > BOOK_COVER_MAX_IMAGE_HEIGHT
+  if (!needsResize && normalizedExt === 'webp') {
+    return { bytes, extension: 'webp' }
+  }
+
+  try {
     let target = image
     if (needsResize) {
       const scale = Math.min(BOOK_COVER_MAX_IMAGE_WIDTH / width, BOOK_COVER_MAX_IMAGE_HEIGHT / height)
+      const resizedWidth = Math.min(BOOK_COVER_MAX_IMAGE_WIDTH, Math.max(1, Math.round(width * scale)))
+      const resizedHeight = Math.min(BOOK_COVER_MAX_IMAGE_HEIGHT, Math.max(1, Math.round(height * scale)))
       target = image.resize({
-        width: Math.max(1, Math.round(width * scale)),
-        height: Math.max(1, Math.round(height * scale)),
+        width: resizedWidth,
+        height: resizedHeight,
         quality: 'good',
       })
     }
-    const encoded = extension === 'png' ? target.toPNG() : target.toJPEG(COVER_JPEG_QUALITY)
-    if (encoded.byteLength <= 0) return unchanged()
-    if (!needsResize && encoded.byteLength >= bytes.byteLength) return unchanged()
+    const outputExt: AvatarImageExtension = normalizedExt === 'png' ? 'png' : 'jpg'
+    const encoded = outputExt === 'png' ? target.toPNG() : target.toJPEG(COVER_JPEG_QUALITY)
+    if (encoded.byteLength <= 0) {
+      if (needsResize) throw new Error('BOOK_COVER_IMAGE_FORMAT_INVALID')
+      return { bytes, extension: normalizedExt }
+    }
+    if (!needsResize && encoded.byteLength >= bytes.byteLength) {
+      return { bytes, extension: normalizedExt }
+    }
     return {
       bytes: encoded,
-      extension: extension === 'png' ? 'png' : 'jpg',
+      extension: outputExt,
     }
-  } catch {
-    return unchanged()
+  } catch (error) {
+    if (error instanceof Error && error.message === 'BOOK_COVER_IMAGE_FORMAT_INVALID') throw error
+    throw new Error('BOOK_COVER_IMAGE_FORMAT_INVALID')
   }
 }
 
@@ -191,6 +254,7 @@ export type BookCoverLlmCaller = (
 export interface BookCoverServiceDependencies {
   compress?: (bytes: Buffer, extension: AvatarImageExtension) => CompressedCoverImage
   callLlm?: BookCoverLlmCaller
+  writeFile?: (target: string, bytes: Buffer) => void
 }
 
 function defaultCallLlm(
@@ -208,12 +272,6 @@ function defaultCallLlm(
     ...generationParams,
     signal: options.signal,
   })
-}
-
-function fallbackToneForTitle(title: string): BookCoverTone {
-  let hash = 0
-  for (const char of title) hash = (hash * 31 + char.codePointAt(0)!) >>> 0
-  return BOOK_COVER_TONES[hash % BOOK_COVER_TONES.length]!
 }
 
 function clipText(value: string, maxChars: number): string {
@@ -292,7 +350,7 @@ function buildRouteAMessages(brief: BookCoverStoryBrief, visualHint?: string): A
     'Strict SVG requirements:',
     '- Root element: <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 400"> ... </svg>.',
     '- Allowed tags ONLY: svg, g, defs, linearGradient, radialGradient, stop, clipPath, mask, path, rect, circle, ellipse, line, polyline, polygon, text, tspan.',
-    '- Do NOT use <filter>, <style>, <script>, <image>, <foreignObject>, <animate>, XML comments (<!-- -->), inline style="", or any external URLs.',
+    '- Do NOT use <filter>, <style>, <script>, <image>, <foreignObject>, <animate>, <use>, XML comments (<!-- -->), inline style="", or any external URLs.',
     '- Include layered atmospheric scenery/symbolism matching the story plus clear serif title typography for the book title.',
   ].join('\n')
 
@@ -305,23 +363,22 @@ function buildRouteAMessages(brief: BookCoverStoryBrief, visualHint?: string): A
 function parseRouteBJson(rawText: string, brief: BookCoverStoryBrief): {
   draft: Extract<BookCoverConfig, { kind: 'route-b' }>
   usedFallbackMotif: boolean
-} {
+} | null {
   const stripped = stripThinkBlocks(rawText)
   const firstBrace = stripped.indexOf('{')
   const lastBrace = stripped.lastIndexOf('}')
-  let parsed: Record<string, unknown> = {}
-  if (firstBrace >= 0 && lastBrace > firstBrace) {
-    try {
-      const candidate = JSON.parse(stripped.slice(firstBrace, lastBrace + 1)) as unknown
-      if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
-        parsed = candidate as Record<string, unknown>
-      }
-    } catch {
-      parsed = {}
-    }
+  if (firstBrace < 0 || lastBrace <= firstBrace) return null
+
+  let parsed: Record<string, unknown>
+  try {
+    const candidate = JSON.parse(stripped.slice(firstBrace, lastBrace + 1)) as unknown
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return null
+    parsed = candidate as Record<string, unknown>
+  } catch {
+    return null
   }
 
-  const tone: BookCoverTone = isBookCoverTone(parsed.tone) ? parsed.tone : fallbackToneForTitle(brief.title)
+  const tone: BookCoverTone = isBookCoverTone(parsed.tone) ? parsed.tone : defaultBookCoverTone(brief.title)
   const layout: BookCoverRouteBLayout = isBookCoverRouteBLayout(parsed.layout) ? parsed.layout : 'thread-bound'
   const fallbackSeal = brief.writingLanguage === 'en-US' ? 'VOL I' : '初卷'
   const rawSeal = typeof parsed.sealText === 'string' ? trimCoverText(parsed.sealText, BOOK_COVER_MAX_SEAL_CHARS) : ''
@@ -364,34 +421,45 @@ function extractRawSvgFromLlm(rawText: string): string | null {
   if (endIndex < startMatch.index) return null
   const slice = stripped.slice(startMatch.index, endIndex + '</svg>'.length)
   if (/<!doctype|<!entity|<!\[cdata\[|<\?/iu.test(slice)) return null
-  return slice.replace(/<!--[\s\S]*?-->/gu, '').trim()
+
+  let cleaned = slice
+  let previous: string
+  do {
+    previous = cleaned
+    cleaned = cleaned.replace(/<!--[\s\S]*?-->/gu, '')
+  } while (cleaned !== previous)
+  if (cleaned.includes('<!--') || cleaned.includes('-->')) return null
+  return cleaned.trim()
 }
 
 export class BookCoverService {
   private readonly compress: (bytes: Buffer, extension: AvatarImageExtension) => CompressedCoverImage
   private readonly callLlm: BookCoverLlmCaller
+  private readonly writeFile: (target: string, bytes: Buffer) => void
 
   constructor(dependencies: BookCoverServiceDependencies = {}) {
     this.compress = dependencies.compress ?? compressCoverImage
     this.callLlm = dependencies.callLlm ?? defaultCallLlm
+    this.writeFile = dependencies.writeFile ?? writeFileAtomic
   }
 
   readFromProjectRoot(projectRoot: string): BookCoverView {
     try {
-      const resolvedRoot = path.resolve(projectRoot)
+      const resolvedRoot = path.resolve(stripExtendedPrefix(projectRoot))
       assertPhysicalDirectory(resolvedRoot, resolvedRoot)
       const storageRoot = path.join(resolvedRoot, CANONICAL_PROJECT_DIRECTORY)
       if (!fs.existsSync(storageRoot)) return { config: DEFAULT_BOOK_COVER }
       assertPhysicalDirectory(storageRoot, resolvedRoot)
       return this.readFromStorageRoot(storageRoot)
-    } catch {
+    } catch (error) {
+      console.error('[BookCoverService] readFromProjectRoot failed:', safeErrorSummary(error))
       return { config: DEFAULT_BOOK_COVER }
     }
   }
 
   readFromStorageRoot(storageRoot: string): BookCoverView {
     try {
-      const resolvedStorage = path.resolve(storageRoot)
+      const resolvedStorage = path.resolve(stripExtendedPrefix(storageRoot))
       assertPhysicalDirectory(resolvedStorage, resolvedStorage)
       const coverDir = path.join(resolvedStorage, COVER_DIR_NAME)
       if (!fs.existsSync(coverDir)) return { config: DEFAULT_BOOK_COVER }
@@ -423,27 +491,29 @@ export class BookCoverService {
         }
       }
       return { config }
-    } catch {
+    } catch (error) {
+      console.error('[BookCoverService] readFromStorageRoot failed:', safeErrorSummary(error))
       return { config: DEFAULT_BOOK_COVER }
     }
   }
 
   async previewImageFile(filePath: string): Promise<BookCoverPickedImage> {
     assertSafePathSegments(filePath, 'file')
-    const before = await fs.promises.lstat(filePath)
-    if (!before.isFile() || before.isSymbolicLink() || before.size <= 0) {
+    const before = await fs.promises.lstat(filePath, { bigint: true })
+    if (!before.isFile() || before.isSymbolicLink() || before.size <= 0n) {
       throw new Error('BOOK_COVER_IMAGE_READ_FAILED')
     }
-    if (before.size > BOOK_COVER_MAX_IMAGE_INPUT_BYTES) {
+    if (before.size > BigInt(BOOK_COVER_MAX_IMAGE_INPUT_BYTES)) {
       throw new Error('BOOK_COVER_IMAGE_TOO_LARGE')
     }
     const handle = await fs.promises.open(filePath, 'r')
     try {
-      const opened = await handle.stat()
-      if (!opened.isFile() || opened.size !== before.size) {
+      const opened = await handle.stat({ bigint: true })
+      if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || opened.size !== before.size) {
         throw new Error('BOOK_COVER_IMAGE_READ_FAILED')
       }
-      const bytes = Buffer.alloc(opened.size)
+      const byteLength = Number(opened.size)
+      const bytes = Buffer.alloc(byteLength)
       let offset = 0
       while (offset < bytes.length) {
         const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset)
@@ -469,7 +539,7 @@ export class BookCoverService {
   }
 
   saveToStorageRoot(storageRoot: string, input: BookCoverSaveInput): BookCoverView {
-    const resolvedStorage = path.resolve(storageRoot)
+    const resolvedStorage = path.resolve(stripExtendedPrefix(storageRoot))
     assertPhysicalDirectory(resolvedStorage, resolvedStorage)
     if (!input || typeof input !== 'object') throw new Error('BOOK_COVER_SAVE_FAILED')
 
@@ -496,7 +566,7 @@ export class BookCoverService {
         ...(input.motifSvg !== undefined ? { motifSvg: input.motifSvg } : {}),
       })
       if (!validated.ok) throw new Error('BOOK_COVER_SAVE_FAILED')
-      writeFileAtomic(path.join(coverDir, COVER_JSON_NAME), Buffer.from(JSON.stringify(validated.config, null, 2), 'utf8'))
+      this.writeFile(path.join(coverDir, COVER_JSON_NAME), Buffer.from(JSON.stringify(validated.config, null, 2), 'utf8'))
       this.cleanupImageSiblings(coverDir, null)
       return { config: validated.config }
     }
@@ -509,11 +579,12 @@ export class BookCoverService {
         ...(input.modelId !== undefined ? { modelId: input.modelId } : {}),
       })
       if (!validated.ok || validated.config.kind !== 'route-a') throw new Error('BOOK_COVER_SAVE_FAILED')
-      writeFileAtomic(path.join(coverDir, COVER_JSON_NAME), Buffer.from(JSON.stringify(validated.config, null, 2), 'utf8'))
+      const svgDataUrl = coverSvgToDataUrl(validated.config.svg)
+      this.writeFile(path.join(coverDir, COVER_JSON_NAME), Buffer.from(JSON.stringify(validated.config, null, 2), 'utf8'))
       this.cleanupImageSiblings(coverDir, null)
       return {
         config: validated.config,
-        svgDataUrl: coverSvgToDataUrl(validated.config.svg),
+        svgDataUrl,
       }
     }
 
@@ -527,7 +598,7 @@ export class BookCoverService {
           ...current.config,
           showTitleOverlay: Boolean(input.showTitleOverlay),
         }
-        writeFileAtomic(path.join(coverDir, COVER_JSON_NAME), Buffer.from(JSON.stringify(nextConfig, null, 2), 'utf8'))
+        this.writeFile(path.join(coverDir, COVER_JSON_NAME), Buffer.from(JSON.stringify(nextConfig, null, 2), 'utf8'))
         return { config: nextConfig, imageDataUrl: current.imageDataUrl }
       }
 
@@ -545,17 +616,35 @@ export class BookCoverService {
       const compressed = this.compress(rawBytes, extension)
       const finalExt = detectAvatarExtension(compressed.bytes)
       if (!finalExt) throw new Error('BOOK_COVER_IMAGE_FORMAT_INVALID')
-      const fileName = imageFileNameForExtension(finalExt)
+
+      const sha256 = hashBytes(compressed.bytes)
+      const fileName = imageFileNameFor(finalExt, sha256)
       const config: Extract<BookCoverConfig, { kind: 'image' }> = {
         version: 1,
         kind: 'image',
         fileName,
-        sha256: hashBytes(compressed.bytes),
+        sha256,
         byteSize: compressed.bytes.byteLength,
         showTitleOverlay: Boolean(input.showTitleOverlay),
       }
-      writeFileAtomic(path.join(coverDir, fileName), compressed.bytes)
-      writeFileAtomic(path.join(coverDir, COVER_JSON_NAME), Buffer.from(JSON.stringify(config, null, 2), 'utf8'))
+      const targetImagePath = path.join(coverDir, fileName)
+      const previous = this.readFromStorageRoot(resolvedStorage)
+      const reusingActiveImage = previous.config.kind === 'image'
+        && previous.config.fileName === fileName
+        && previous.config.sha256 === sha256
+      let wroteNewImage = false
+      if (!reusingActiveImage) {
+        this.writeFile(targetImagePath, compressed.bytes)
+        wroteNewImage = true
+      }
+      try {
+        this.writeFile(path.join(coverDir, COVER_JSON_NAME), Buffer.from(JSON.stringify(config, null, 2), 'utf8'))
+      } catch (error) {
+        if (wroteNewImage) {
+          try { fs.rmSync(targetImagePath, { force: true }) } catch { void 0 }
+        }
+        throw error
+      }
       this.cleanupImageSiblings(coverDir, fileName)
       const mime = avatarMime(finalExt)
       return {
@@ -568,15 +657,17 @@ export class BookCoverService {
   }
 
   resetInStorageRoot(storageRoot: string): BookCoverView {
-    const resolvedStorage = path.resolve(storageRoot)
+    const resolvedStorage = path.resolve(stripExtendedPrefix(storageRoot))
     assertPhysicalDirectory(resolvedStorage, resolvedStorage)
     const coverDir = path.join(resolvedStorage, COVER_DIR_NAME)
     if (!fs.existsSync(coverDir)) return { config: DEFAULT_BOOK_COVER }
     assertPhysicalDirectory(coverDir, resolvedStorage)
     const jsonPath = path.join(coverDir, COVER_JSON_NAME)
     if (fs.existsSync(jsonPath)) {
-      assertSafePathSegments(jsonPath, 'file')
-      fs.rmSync(jsonPath, { force: true })
+      const info = fs.lstatSync(jsonPath)
+      if (info.isFile() && !info.isSymbolicLink()) {
+        fs.rmSync(jsonPath, { force: true })
+      }
     }
     this.cleanupImageSiblings(coverDir, null)
     try {
@@ -623,30 +714,33 @@ export class BookCoverService {
       })
 
       if (timedOut) {
-        return { success: false, failure: { code: 'CONNECTION_TIMED_OUT' }, reasonCode: 'TIMEOUT' }
+        return { success: false, failure: { code: 'CONNECTION_TIMED_OUT' } }
       }
       if (!response.success || !response.content?.trim()) {
-        return { success: false, failure: { code: 'BOOK_COVER_AI_FAILED' }, reasonCode: 'PROVIDER_FAILED' }
+        return { success: false, failure: { code: 'BOOK_COVER_AI_FAILED' } }
       }
 
       if (isRouteB) {
-        const { draft, usedFallbackMotif } = parseRouteBJson(response.content, brief)
+        const parsedRouteB = parseRouteBJson(response.content, brief)
+        if (!parsedRouteB) {
+          return { success: false, failure: { code: 'BOOK_COVER_AI_FAILED' } }
+        }
         return {
           success: true,
           route: 'route-b',
-          draft,
-          ...(usedFallbackMotif ? { usedFallbackMotif: true } : {}),
+          draft: parsedRouteB.draft,
+          ...(parsedRouteB.usedFallbackMotif ? { usedFallbackMotif: true } : {}),
           modelId: model.id,
         }
       }
 
       const extracted = extractRawSvgFromLlm(response.content)
       if (!extracted) {
-        return { success: false, failure: { code: 'BOOK_COVER_AI_SVG_INVALID' }, reasonCode: 'SVG_INVALID' }
+        return { success: false, failure: { code: 'BOOK_COVER_AI_SVG_INVALID' } }
       }
       const sanitized = sanitizeCoverSvg(extracted, 'route-a-full')
       if (!sanitized.ok) {
-        return { success: false, failure: { code: 'BOOK_COVER_AI_SVG_INVALID' }, reasonCode: 'SVG_INVALID' }
+        return { success: false, failure: { code: 'BOOK_COVER_AI_SVG_INVALID' } }
       }
       return {
         success: true,
@@ -660,11 +754,12 @@ export class BookCoverService {
         svgDataUrl: coverSvgToDataUrl(sanitized.svg),
         modelId: model.id,
       }
-    } catch {
+    } catch (error) {
       if (timedOut) {
-        return { success: false, failure: { code: 'CONNECTION_TIMED_OUT' }, reasonCode: 'TIMEOUT' }
+        return { success: false, failure: { code: 'CONNECTION_TIMED_OUT' } }
       }
-      return { success: false, failure: { code: 'BOOK_COVER_AI_FAILED' }, reasonCode: 'PROVIDER_FAILED' }
+      console.error('[BookCoverService] generateAiCover failed:', safeErrorSummary(error))
+      return { success: false, failure: { code: 'BOOK_COVER_AI_FAILED' } }
     } finally {
       clearTimeout(timer)
       externalSignal?.removeEventListener('abort', onExternalAbort)
@@ -672,12 +767,21 @@ export class BookCoverService {
   }
 
   private cleanupImageSiblings(coverDir: string, keepFileName: BookCoverImageFileName | null): void {
-    for (const candidate of BOOK_COVER_IMAGE_FILE_NAMES) {
+    let entries: string[]
+    try {
+      entries = fs.readdirSync(coverDir)
+    } catch {
+      return
+    }
+    for (const candidate of entries) {
       if (candidate === keepFileName) continue
+      const isManagedImage = BOOK_COVER_IMAGE_FILE_NAME_PATTERN.test(candidate)
+      const isStaleTemp = candidate.endsWith('.tmp')
+      if (!isManagedImage && !isStaleTemp) continue
       const target = path.join(coverDir, candidate)
-      if (!fs.existsSync(target)) continue
       try {
-        assertSafePathSegments(target, 'file')
+        const info = fs.lstatSync(target)
+        if (!info.isFile() || info.isSymbolicLink()) continue
         fs.rmSync(target, { force: true })
       } catch {
         void 0

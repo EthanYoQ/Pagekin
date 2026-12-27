@@ -7,8 +7,8 @@ export type BookCoverTone = typeof BOOK_COVER_TONES[number]
 export const BOOK_COVER_ROUTE_B_LAYOUTS = ['thread-bound', 'modern-obi', 'framed-emblem'] as const
 export type BookCoverRouteBLayout = typeof BOOK_COVER_ROUTE_B_LAYOUTS[number]
 
-export const BOOK_COVER_IMAGE_FILE_NAMES = ['cover.png', 'cover.jpg', 'cover.webp'] as const
-export type BookCoverImageFileName = typeof BOOK_COVER_IMAGE_FILE_NAMES[number]
+export const BOOK_COVER_IMAGE_FILE_NAME_PATTERN = /^cover(?:-[a-f0-9]{16})?\.(?:png|jpg|webp)$/u
+export type BookCoverImageFileName = string
 
 export const BOOK_COVER_MAX_SEAL_CHARS = 6
 export const BOOK_COVER_MAX_TAGLINE_CHARS = 12
@@ -96,13 +96,6 @@ export interface BookCoverGenerateRequest {
   visualHint?: string
 }
 
-export type BookCoverGenerateFailureReason =
-  | 'MODEL_MISSING'
-  | 'MODEL_UNAVAILABLE'
-  | 'SVG_INVALID'
-  | 'PROVIDER_FAILED'
-  | 'TIMEOUT'
-
 export type BookCoverGenerateResponse =
   | {
     success: true
@@ -121,7 +114,6 @@ export type BookCoverGenerateResponse =
   | {
     success: false
     failure: Failure
-    reasonCode?: BookCoverGenerateFailureReason
   }
 
 export interface BookCoverChannels {
@@ -173,6 +165,12 @@ export function defaultRouteBMotifSvg(layout: BookCoverRouteBLayout): string {
   return FALLBACK_MOTIFS[layout]
 }
 
+export function defaultBookCoverTone(title: string): BookCoverTone {
+  let hash = 0
+  for (const char of title) hash = (hash * 31 + char.codePointAt(0)!) >>> 0
+  return BOOK_COVER_TONES[hash % BOOK_COVER_TONES.length]!
+}
+
 export function isBookCoverTone(value: unknown): value is BookCoverTone {
   return typeof value === 'string' && (BOOK_COVER_TONES as readonly string[]).includes(value)
 }
@@ -182,7 +180,7 @@ export function isBookCoverRouteBLayout(value: unknown): value is BookCoverRoute
 }
 
 export function isBookCoverImageFileName(value: unknown): value is BookCoverImageFileName {
-  return typeof value === 'string' && (BOOK_COVER_IMAGE_FILE_NAMES as readonly string[]).includes(value)
+  return typeof value === 'string' && BOOK_COVER_IMAGE_FILE_NAME_PATTERN.test(value)
 }
 
 export function countCoverChars(value: string): number {

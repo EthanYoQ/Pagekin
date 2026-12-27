@@ -424,8 +424,8 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
-  padding: 6px 4px;
+  gap: var(--s-1);
+  padding: var(--s-2) var(--s-1);
   border: 1px solid var(--rule-strong);
   border-radius: var(--radius);
   background: var(--surface);
@@ -435,7 +435,7 @@
   transition: border-color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
 }
 
-.stage-cover-tone-btn:hover {
+.stage-cover-tone-btn:hover:not(:disabled) {
   background: var(--surface-2);
   color: var(--ink);
 }
@@ -444,6 +444,12 @@
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--ink);
+}
+
+.stage-cover-tone-btn:disabled {
+  cursor: not-allowed;
+  background: var(--wash);
+  color: var(--ink-3);
 }
 
 .stage-cover-tone-btn:focus-visible {
@@ -462,25 +468,6 @@
   box-shadow: inset 0 0 0 1px var(--rule-strong);
 }
 
-.stage-cover-tone-swatch[data-tone='navy'] { --cover: color-mix(in srgb, var(--accent) 45%, var(--ink)); --cover-ink: var(--frame); }
-.stage-cover-tone-swatch[data-tone='sand'] { --cover: color-mix(in srgb, var(--warn) 8%, var(--surface-2)); --cover-ink: color-mix(in srgb, var(--warn) 18%, var(--ink)); }
-.stage-cover-tone-swatch[data-tone='sage'] { --cover: color-mix(in srgb, var(--ok) 13%, var(--frame)); --cover-ink: color-mix(in srgb, var(--ok) 30%, var(--ink)); }
-.stage-cover-tone-swatch[data-tone='umber'] { --cover: color-mix(in srgb, var(--warn) 11%, var(--ink)); --cover-ink: var(--frame); }
-.stage-cover-tone-swatch[data-tone='paper'] { --cover: var(--paper); --cover-ink: var(--ink); }
-
-.stage-shell[data-theme='dark'] .stage-cover-tone-swatch,
-.paper-ink[data-theme='dark'] .stage-cover-tone-swatch { --cover-ink: var(--ink); }
-.stage-shell[data-theme='dark'] .stage-cover-tone-swatch[data-tone='navy'],
-.paper-ink[data-theme='dark'] .stage-cover-tone-swatch[data-tone='navy'] { --cover: color-mix(in srgb, var(--accent) 20%, var(--paper)); }
-.stage-shell[data-theme='dark'] .stage-cover-tone-swatch[data-tone='sand'],
-.paper-ink[data-theme='dark'] .stage-cover-tone-swatch[data-tone='sand'] { --cover: color-mix(in srgb, var(--warn) 13%, var(--paper)); }
-.stage-shell[data-theme='dark'] .stage-cover-tone-swatch[data-tone='sage'],
-.paper-ink[data-theme='dark'] .stage-cover-tone-swatch[data-tone='sage'] { --cover: color-mix(in srgb, var(--ok) 14%, var(--paper)); }
-.stage-shell[data-theme='dark'] .stage-cover-tone-swatch[data-tone='umber'],
-.paper-ink[data-theme='dark'] .stage-cover-tone-swatch[data-tone='umber'] { --cover: color-mix(in srgb, var(--warn) 8%, var(--frame)); }
-.stage-shell[data-theme='dark'] .stage-cover-tone-swatch[data-tone='paper'],
-.paper-ink[data-theme='dark'] .stage-cover-tone-swatch[data-tone='paper'] { --cover: var(--surface-2); }
-
 .stage-cover-layouts {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -491,8 +478,8 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 3px;
-  padding: 10px;
+  gap: var(--s-1);
+  padding: var(--s-3);
   border: 1px solid var(--rule-strong);
   border-radius: var(--radius-lg);
   background: var(--surface);
@@ -502,13 +489,24 @@
   transition: border-color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
 }
 
-.stage-cover-layout-card:hover {
+.stage-cover-layout-card:hover:not(:disabled) {
   background: var(--surface-2);
 }
 
 .stage-cover-layout-card[data-selected] {
   border-color: var(--accent);
   background: var(--accent-soft);
+}
+
+.stage-cover-layout-card:disabled {
+  cursor: not-allowed;
+  background: var(--wash);
+  color: var(--ink-3);
+}
+
+.stage-cover-layout-card:disabled .stage-cover-layout-title,
+.stage-cover-layout-card:disabled .stage-cover-layout-desc {
+  color: var(--ink-3);
 }
 
 .stage-cover-layout-card:focus-visible {
@@ -575,27 +573,6 @@
   font-size: var(--fs-12);
   line-height: 1.5;
   color: var(--ink-2);
-}
-
-.stage-cover-feedback {
-  margin: 0;
-  padding: var(--s-2) var(--s-3);
-  border-radius: var(--radius);
-  font-size: var(--fs-12);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s-2);
-}
-
-.stage-cover-feedback--error {
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-
-.stage-cover-feedback--ok {
-  background: var(--ok-soft);
-  color: var(--ok);
 }
 
 .stage-cover-dialog-foot {

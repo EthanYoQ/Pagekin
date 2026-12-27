@@ -17,14 +17,13 @@ import {
   routeStageModel,
 } from '../../src/shared/model-stage-routing'
 import { resolveWritingLanguage } from '../../src/shared/writing-language'
-import {
-  DEFAULT_BOOK_COVER,
-  type BookCoverGenerateRequest,
-  type BookCoverGenerateResponse,
-  type BookCoverPickImageResponse,
-  type BookCoverReadResponse,
-  type BookCoverSaveInput,
-  type BookCoverSaveResponse,
+import type {
+  BookCoverGenerateRequest,
+  BookCoverGenerateResponse,
+  BookCoverPickImageResponse,
+  BookCoverReadResponse,
+  BookCoverSaveInput,
+  BookCoverSaveResponse,
 } from '../../src/shared/book-cover'
 import { mainText } from '../i18n'
 import { ProjectCoreRepository } from '../repositories/project-core-repository'
@@ -96,14 +95,14 @@ function defaultReadStoryBrief(): BookCoverStoryBrief | null {
 function resolveCoverGenerationModel(
   requestedModelId: string | undefined,
   loadModel?: (modelId: string) => ModelProfile | null,
-): { ok: true; model: ModelProfile } | { ok: false; code: 'BOOK_COVER_MODEL_MISSING' | 'BOOK_COVER_MODEL_UNAVAILABLE'; reason: 'MODEL_MISSING' | 'MODEL_UNAVAILABLE' } {
+): { ok: true; model: ModelProfile } | { ok: false; code: 'BOOK_COVER_MODEL_MISSING' | 'BOOK_COVER_MODEL_UNAVAILABLE' } {
   const explicitId = typeof requestedModelId === 'string' && requestedModelId.trim() ? requestedModelId.trim() : null
   if (explicitId) {
     const model = loadModel
       ? loadModel(explicitId)
       : normalizeModelProfiles(readJsonFile<StoredModelProfile[]>(MODELS_CONFIG_PATH, [])).find(item => item.id === explicitId) ?? null
     if (!model || !isGenerationModel(model)) {
-      return { ok: false, code: 'BOOK_COVER_MODEL_UNAVAILABLE', reason: 'MODEL_UNAVAILABLE' }
+      return { ok: false, code: 'BOOK_COVER_MODEL_UNAVAILABLE' }
     }
     return { ok: true, model }
   }
@@ -115,12 +114,13 @@ function resolveCoverGenerationModel(
     defaultModelId: config.defaultModelId ?? null,
     stageModelIds: parseStageModelIds(config.stageModelIds),
   })
-  if (!route.modelId) {
-    return { ok: false, code: 'BOOK_COVER_MODEL_MISSING', reason: 'MODEL_MISSING' }
+  const candidateId = route.modelId ?? models.find(isGenerationModel)?.id ?? null
+  if (!candidateId) {
+    return { ok: false, code: 'BOOK_COVER_MODEL_MISSING' }
   }
-  const resolved = loadModel ? loadModel(route.modelId) : models.find(item => item.id === route.modelId) ?? null
+  const resolved = loadModel ? loadModel(candidateId) : models.find(item => item.id === candidateId) ?? null
   if (!resolved || !isGenerationModel(resolved)) {
-    return { ok: false, code: 'BOOK_COVER_MODEL_UNAVAILABLE', reason: 'MODEL_UNAVAILABLE' }
+    return { ok: false, code: 'BOOK_COVER_MODEL_UNAVAILABLE' }
   }
   return { ok: true, model: resolved }
 }
@@ -151,11 +151,11 @@ export function registerBookCoverController(deps: BookCoverControllerDependencie
   handle('book-cover:read-preview', async (event: CoverEvent, capabilityId: string): Promise<BookCoverReadResponse> => {
     if (!validSender(event)) return { success: false, failure: { code: 'BOOK_COVER_SENDER_INVALID' } }
     if (typeof capabilityId !== 'string' || !capabilityId.trim()) {
-      return { success: true, cover: { config: DEFAULT_BOOK_COVER } }
+      return { success: false, failure: { code: 'BOOK_COVER_PROJECT_NOT_OPEN' } }
     }
     const projectRoot = deps.resolvePreviewProjectRoot(capabilityId)
     if (!projectRoot) {
-      return { success: true, cover: { config: DEFAULT_BOOK_COVER } }
+      return { success: false, failure: { code: 'BOOK_COVER_PROJECT_NOT_OPEN' } }
     }
     return { success: true, cover: service.readFromProjectRoot(projectRoot) }
   })
@@ -216,22 +216,22 @@ export function registerBookCoverController(deps: BookCoverControllerDependencie
     context?: ProjectSessionContext,
   ): Promise<BookCoverGenerateResponse> => {
     if (!validSender(event)) {
-      return { success: false, failure: { code: 'BOOK_COVER_SENDER_INVALID' }, reasonCode: 'PROVIDER_FAILED' }
+      return { success: false, failure: { code: 'BOOK_COVER_SENDER_INVALID' } }
     }
     const storageRoot = resolveStorage(event, context)
     if (!storageRoot) {
-      return { success: false, failure: { code: 'BOOK_COVER_PROJECT_NOT_OPEN' }, reasonCode: 'PROVIDER_FAILED' }
+      return { success: false, failure: { code: 'BOOK_COVER_PROJECT_NOT_OPEN' } }
     }
     if (!request || (request.route !== 'route-b' && request.route !== 'route-a')) {
-      return { success: false, failure: { code: 'BOOK_COVER_AI_FAILED' }, reasonCode: 'PROVIDER_FAILED' }
+      return { success: false, failure: { code: 'BOOK_COVER_AI_FAILED' } }
     }
     const modelResolution = resolveCoverGenerationModel(request.modelId, deps.loadModel)
     if (!modelResolution.ok) {
-      return { success: false, failure: { code: modelResolution.code }, reasonCode: modelResolution.reason }
+      return { success: false, failure: { code: modelResolution.code } }
     }
     const brief = readStoryBrief()
     if (!brief) {
-      return { success: false, failure: { code: 'BOOK_COVER_PROJECT_NOT_OPEN' }, reasonCode: 'PROVIDER_FAILED' }
+      return { success: false, failure: { code: 'BOOK_COVER_PROJECT_NOT_OPEN' } }
     }
 
     const abortController = new AbortController()

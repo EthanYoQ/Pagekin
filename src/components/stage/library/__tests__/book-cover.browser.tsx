@@ -187,7 +187,7 @@ beforeEach(async () => {
     if (channel === 'book-cover:generate-ai') {
       const req = args[0] as { route: string; modelId?: string }
       if (req.route === 'route-a') {
-        return { success: false, failure: { code: 'BOOK_COVER_AI_SVG_INVALID' }, reasonCode: 'SVG_INVALID' }
+        return { success: false, failure: { code: 'BOOK_COVER_AI_SVG_INVALID' } }
       }
       return {
         success: true,
@@ -283,11 +283,103 @@ describe('作品封面与三模式弹窗', () => {
     await click(findButton('AI 生成插画封面'))
 
     await vi.waitFor(() => {
-      expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('插画封面未生成成功')
+      expect(dialog.querySelector('[role="alert"] .pi-notice[data-tone="danger"]')?.textContent).toContain('插画封面未生成成功')
     })
 
     const fallbackBtn = [...dialog.querySelectorAll<HTMLButtonElement>('[role="alert"] button')][0]
     await click(fallbackBtn)
     expect(dialog.querySelector('.stage-cover-tones')).toBeTruthy()
+  })
+
+  it('AI 生成期间禁用冲突控件并允许取消关闭，且多本书的内联纹章 ID 彼此隔离', async () => {
+    const motifWithClip = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none"><defs><clipPath id="sharedClip"><circle cx="60" cy="60" r="40"/></clipPath></defs><g clip-path="url(#sharedClip)"><circle cx="60" cy="60" r="30" stroke="currentColor" stroke-width="2"/></g></svg>'
+    const routeBWithClip: BookCoverView = {
+      config: {
+        version: 1,
+        kind: 'route-b',
+        tone: 'navy',
+        layout: 'framed-emblem',
+        sealText: '一卷',
+        tagline: '山海长明',
+        motifSvg: motifWithClip,
+      },
+    }
+    let resolveGenerate!: (value: unknown) => void
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'project:overview-current' || channel === 'project:peek-overview') return READY
+      if (channel === 'update:get-state') return { status: 'disabled', currentVersion: '1.5.6', isReminderDeferred: false }
+      if (channel === 'book-cover:read-current') return { success: true, cover: routeBWithClip }
+      if (channel === 'book-cover:read-preview') {
+        if (args[0] === 'cap-wuzhong') return { success: true, cover: routeBWithClip }
+        return { success: false, failure: { code: 'BOOK_COVER_PROJECT_NOT_OPEN' } }
+      }
+      if (channel === 'book-cover:generate-ai') {
+        return new Promise(resolve => { resolveGenerate = resolve })
+      }
+      return undefined
+    })
+
+    openCurrentBook()
+    await mountLibrary()
+
+    await vi.waitFor(() => {
+      expect(host!.querySelectorAll('.stage-rb-motif clipPath').length).toBe(2)
+    })
+    const clipIds = [...host!.querySelectorAll('.stage-rb-motif clipPath')].map(node => node.id)
+    expect(clipIds[0]).not.toBe('sharedClip')
+    expect(clipIds[0]).not.toBe(clipIds[1])
+
+    await click(findButton('设置封面…'))
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    const generateBtn = findButton('AI 生成装帧方案')!
+    await click(generateBtn)
+
+    const sealInput = dialog.querySelector<HTMLInputElement>('input[maxlength="6"]')!
+    expect(sealInput.disabled).toBe(true)
+    expect(generateBtn.getAttribute('aria-busy')).toBe('true')
+    const cancelBtn = findButton('取消')!
+    expect(cancelBtn.disabled).toBe(false)
+
+    await click(cancelBtn)
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+
+    await act(async () => {
+      resolveGenerate({
+        success: true,
+        route: 'route-b',
+        draft: { version: 1, kind: 'route-b', tone: 'sage', layout: 'modern-obi', sealText: '晚到', tagline: '', motifSvg: defaultRouteBMotifSvg('modern-obi') },
+        modelId: 'fast-model',
+      })
+    })
+  })
+
+  it('打开弹窗时初始封面仍在加载，保存按钮保持禁用并在加载完成后自动回填草稿', async () => {
+    let resolveRead!: (value: unknown) => void
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'project:overview-current' || channel === 'project:peek-overview') return READY
+      if (channel === 'update:get-state') return { status: 'disabled', currentVersion: '1.5.6', isReminderDeferred: false }
+      if (channel === 'book-cover:read-current') {
+        return new Promise(resolve => { resolveRead = resolve })
+      }
+      return undefined
+    })
+
+    openCurrentBook()
+    await mountSetup()
+
+    await click(findButton('作品封面…'))
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(findButton('保存封面')?.disabled).toBe(true)
+
+    await act(async () => {
+      resolveRead({ success: true, cover: ROUTE_A_VIEW })
+    })
+
+    await vi.waitFor(() => {
+      expect(findButton('保存封面')?.disabled).toBe(false)
+      expect(dialog.querySelector('.stage-cover-preview-surface.stage-book-cover--route-a img')).toBeTruthy()
+      const modelSelect = dialog.querySelector<HTMLSelectElement>('select')
+      expect(modelSelect?.value).toBe('cloud-pro')
+    })
   })
 })

@@ -10,7 +10,7 @@ const SVG_NAMESPACE = 'http://www.w3.org/2000/svg'
 const BASE_TAGS = new Set([
   'svg', 'g', 'defs', 'linearGradient', 'radialGradient', 'stop',
   'clipPath', 'mask', 'path', 'rect', 'circle', 'ellipse', 'line',
-  'polyline', 'polygon', 'use',
+  'polyline', 'polygon',
 ])
 
 const TEXT_TAGS = new Set(['text', 'tspan'])
@@ -34,7 +34,11 @@ const TEXT_ATTRS = new Set([
   'writing-mode', 'text-decoration',
 ])
 
-const HREF_TAGS = new Set(['use', 'linearGradient', 'radialGradient'])
+const CSS_PRESENTATION_ATTRS = new Set([
+  'fill', 'stroke', 'stop-color', 'color', 'clip-path', 'mask', 'font-family',
+])
+
+const HREF_TAGS = new Set(['linearGradient', 'radialGradient'])
 
 const CANONICAL_TAG_MAP = new Map<string, string>(
   [...BASE_TAGS, ...TEXT_TAGS].map(tag => [tag.toLowerCase(), tag]),
@@ -48,6 +52,7 @@ const LOCAL_ID_REF = /^#[A-Za-z0-9_-]{1,64}$/u
 const SAFE_ID = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/u
 const LOCAL_URL_FUNC = /^url\(\s*#[A-Za-z0-9_-]{1,64}\s*\)$/iu
 const FORBIDDEN_VALUE = /(?:javascript|vbscript|data|https?|file|ai-novel)\s*:|expression\s*\(|@import/iu
+const FORBIDDEN_CSS_FUNC = /(?:image-set|cross-fade|src)\s*\(/iu
 const FORBIDDEN_MARKUP = /<!doctype|<!entity|<!\[cdata\[|<\?|<!--/iu
 const NAMED_ENTITIES: Readonly<Record<string, string>> = {
   amp: '&',
@@ -72,15 +77,45 @@ function utf8ByteLength(value: string): number {
   return new TextEncoder().encode(value).byteLength
 }
 
-function decodeEntities(value: string): string {
-  return value.replace(/&(?:#x([0-9a-fA-F]+)|#([0-9]+)|([a-zA-Z]+));/gu, (whole, hex, dec, name) => {
+function isIllegalXmlCodePoint(code: number): boolean {
+  if (code >= 0xd800 && code <= 0xdfff) return true
+  if (code <= 0x08 || code === 0x0b || code === 0x0c || (code >= 0x0e && code <= 0x1f)) return true
+  return code === 0xfffe || code === 0xffff
+}
+
+function hasIllegalXmlChars(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const unit = value.charCodeAt(index)
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = index + 1 < value.length ? value.charCodeAt(index + 1) : 0
+      if (next < 0xdc00 || next > 0xdfff) return true
+      index += 1
+      continue
+    }
+    if (unit >= 0xdc00 && unit <= 0xdfff) return true
+    if (isIllegalXmlCodePoint(unit)) return true
+  }
+  return false
+}
+
+function decodeEntities(value: string): { ok: true; value: string } | { ok: false; reason: string } {
+  let illegal = false
+  const decoded = value.replace(/&(?:#x([0-9a-fA-F]+)|#([0-9]+)|([a-zA-Z]+));/gu, (whole, hex, dec, name) => {
     if (hex) {
       const code = Number.parseInt(hex, 16)
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole
+      if (!Number.isFinite(code) || code < 0 || code > 0x10ffff || isIllegalXmlCodePoint(code)) {
+        illegal = true
+        return whole
+      }
+      return String.fromCodePoint(code)
     }
     if (dec) {
       const code = Number.parseInt(dec, 10)
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole
+      if (!Number.isFinite(code) || code < 0 || code > 0x10ffff || isIllegalXmlCodePoint(code)) {
+        illegal = true
+        return whole
+      }
+      return String.fromCodePoint(code)
     }
     if (name) {
       const mapped = NAMED_ENTITIES[name.toLowerCase()]
@@ -88,6 +123,8 @@ function decodeEntities(value: string): string {
     }
     return whole
   })
+  if (illegal || hasIllegalXmlChars(decoded)) return { ok: false, reason: 'SVG_ILLEGAL_CHAR' }
+  return { ok: true, value: decoded }
 }
 
 function escapeXmlAttr(value: string): string {
@@ -178,8 +215,9 @@ function validateAndNormalizeAttribute(
   if (lowerName.startsWith('on')) return { ok: false, reason: 'SVG_EVENT_HANDLER_FORBIDDEN' }
   if (lowerName === 'style') return { ok: false, reason: 'SVG_STYLE_ATTR_FORBIDDEN' }
 
-  const decoded = decodeEntities(rawValue).trim()
-  if (decoded.includes('\0')) return { ok: false, reason: 'SVG_NULL_BYTE_FORBIDDEN' }
+  const decodedResult = decodeEntities(rawValue)
+  if (!decodedResult.ok) return decodedResult
+  const decoded = decodedResult.value.trim()
 
   if (lowerName === 'xmlns') {
     if (tag === 'svg' && decoded === SVG_NAMESPACE) return { ok: true, name: null, value: '' }
@@ -206,6 +244,19 @@ function validateAndNormalizeAttribute(
   if (TEXT_ATTRS.has(canonicalName) && mode !== 'route-a-full') {
     return { ok: true, name: null, value: '' }
   }
+
+  if (CSS_PRESENTATION_ATTRS.has(canonicalName)) {
+    if (decoded.includes('\\')) return { ok: false, reason: 'SVG_CSS_ESCAPE_FORBIDDEN' }
+    if (decoded.includes('/*') || decoded.includes('*/')) return { ok: false, reason: 'SVG_CSS_COMMENT_FORBIDDEN' }
+    if (FORBIDDEN_CSS_FUNC.test(decoded)) return { ok: false, reason: 'SVG_FORBIDDEN_CSS_FUNCTION' }
+  }
+
+  if (canonicalName === 'clip-path' || canonicalName === 'mask') {
+    if (decoded.toLowerCase() !== 'none' && !LOCAL_URL_FUNC.test(decoded)) {
+      return { ok: false, reason: 'SVG_EXTERNAL_URL_FORBIDDEN' }
+    }
+  }
+
   if (canonicalName === 'id' && !SAFE_ID.test(decoded)) {
     return { ok: false, reason: 'SVG_ID_INVALID' }
   }
@@ -267,10 +318,6 @@ function parseElement(state: ParseState, mode: CoverSvgMode, depth: number): { o
     if (checked.name !== null) attrs[checked.name] = checked.value
   }
 
-  if (canonicalTag === 'use' && !attrs.href) {
-    return { ok: false, reason: 'SVG_USE_HREF_REQUIRED' }
-  }
-
   const children: Array<SafeSvgNode | string> = []
   if (!selfClosing) {
     while (state.cursor < state.source.length) {
@@ -296,7 +343,8 @@ function parseElement(state: ParseState, mode: CoverSvgMode, depth: number): { o
         state.cursor = nextTag
         if (TEXT_TAGS.has(canonicalTag) && mode === 'route-a-full') {
           const decodedText = decodeEntities(textChunk)
-          if (decodedText.length > 0) children.push(decodedText)
+          if (!decodedText.ok) return decodedText
+          if (decodedText.value.length > 0) children.push(decodedText.value)
         } else if (textChunk.trim().length > 0) {
           return { ok: false, reason: 'SVG_UNEXPECTED_TEXT' }
         }
@@ -308,11 +356,15 @@ function parseElement(state: ParseState, mode: CoverSvgMode, depth: number): { o
   return { ok: true, node: { tag: canonicalTag, attrs, children } }
 }
 
-function collectDefinedIds(node: SafeSvgNode, ids: Set<string>): void {
-  if (node.attrs.id) ids.add(node.attrs.id)
-  for (const child of node.children) {
-    if (typeof child !== 'string') collectDefinedIds(child, ids)
+function collectDefinedIds(node: SafeSvgNode, ids: Set<string>): boolean {
+  if (node.attrs.id) {
+    if (ids.has(node.attrs.id)) return false
+    ids.add(node.attrs.id)
   }
+  for (const child of node.children) {
+    if (typeof child !== 'string' && !collectDefinedIds(child, ids)) return false
+  }
+  return true
 }
 
 function validateLocalRefs(node: SafeSvgNode, definedIds: ReadonlySet<string>): boolean {
@@ -328,6 +380,7 @@ function validateLocalRefs(node: SafeSvgNode, definedIds: ReadonlySet<string>): 
 }
 
 function stripMotifBackgrounds(node: SafeSvgNode, viewBox: [number, number, number, number]): SafeSvgNode {
+  if (node.tag === 'defs') return node
   const nextChildren: Array<SafeSvgNode | string> = []
   for (const child of node.children) {
     if (typeof child === 'string') continue
@@ -338,7 +391,7 @@ function stripMotifBackgrounds(node: SafeSvgNode, viewBox: [number, number, numb
 }
 
 function hasDrawableShape(node: SafeSvgNode): boolean {
-  if (['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'use', 'text'].includes(node.tag)) {
+  if (['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'text'].includes(node.tag)) {
     return true
   }
   return node.children.some(child => typeof child !== 'string' && hasDrawableShape(child))
@@ -359,7 +412,7 @@ export function parseSafeCoverSvg(rawSvg: string, mode: CoverSvgMode): { ok: tru
   if (typeof rawSvg !== 'string') return { ok: false, reason: 'SVG_NOT_STRING' }
   const maxBytes = mode === 'route-b-motif' ? ROUTE_B_MOTIF_MAX_BYTES : ROUTE_A_FULL_MAX_BYTES
   if (utf8ByteLength(rawSvg) > maxBytes) return { ok: false, reason: 'SVG_TOO_LARGE' }
-  if (rawSvg.includes('\0')) return { ok: false, reason: 'SVG_NULL_BYTE_FORBIDDEN' }
+  if (hasIllegalXmlChars(rawSvg)) return { ok: false, reason: 'SVG_ILLEGAL_CHAR' }
   if (FORBIDDEN_MARKUP.test(rawSvg)) return { ok: false, reason: 'SVG_FORBIDDEN_MARKUP' }
 
   const trimmed = rawSvg.trim()
@@ -372,22 +425,26 @@ export function parseSafeCoverSvg(rawSvg: string, mode: CoverSvgMode): { ok: tru
   if (state.cursor !== trimmed.length) return { ok: false, reason: 'SVG_TRAILING_CONTENT' }
   if (parsed.node.tag !== 'svg') return { ok: false, reason: 'SVG_ROOT_REQUIRED' }
 
-  const definedIds = new Set<string>()
-  collectDefinedIds(parsed.node, definedIds)
-  if (!validateLocalRefs(parsed.node, definedIds)) {
-    return { ok: false, reason: 'SVG_UNKNOWN_LOCAL_REF' }
+  if (!collectDefinedIds(parsed.node, new Set<string>())) {
+    return { ok: false, reason: 'SVG_DUPLICATE_ID' }
   }
 
   let root = parsed.node
   if (mode === 'route-b-motif') {
     const viewBox = parseViewBox(root.attrs.viewBox) ?? [0, 0, 120, 120]
     root = stripMotifBackgrounds(root, viewBox)
+    const preserved = { ...root.attrs }
+    delete preserved.width
+    delete preserved.height
+    delete preserved.viewBox
+    delete preserved.xmlns
     root = {
       ...root,
       attrs: {
         xmlns: SVG_NAMESPACE,
         viewBox: viewBox.join(' '),
         fill: 'none',
+        ...preserved,
       },
     }
   } else {
@@ -396,6 +453,7 @@ export function parseSafeCoverSvg(rawSvg: string, mode: CoverSvgMode): { ok: tru
     delete preserved.width
     delete preserved.height
     delete preserved.viewBox
+    delete preserved.xmlns
     root = {
       ...root,
       attrs: {
@@ -406,6 +464,14 @@ export function parseSafeCoverSvg(rawSvg: string, mode: CoverSvgMode): { ok: tru
         ...preserved,
       },
     }
+  }
+
+  const finalIds = new Set<string>()
+  if (!collectDefinedIds(root, finalIds)) {
+    return { ok: false, reason: 'SVG_DUPLICATE_ID' }
+  }
+  if (!validateLocalRefs(root, finalIds)) {
+    return { ok: false, reason: 'SVG_UNKNOWN_LOCAL_REF' }
   }
 
   if (!hasDrawableShape(root)) return { ok: false, reason: 'SVG_EMPTY' }

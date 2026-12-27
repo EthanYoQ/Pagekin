@@ -3,6 +3,7 @@ import {
   BOOK_COVER_ROUTE_B_LAYOUTS,
   BOOK_COVER_TONES,
   DEFAULT_BOOK_COVER,
+  defaultBookCoverTone,
   defaultRouteBMotifSvg,
   validateBookCoverConfig,
 } from '../book-cover'
@@ -49,6 +50,16 @@ describe('book-cover schema and validation', () => {
       showTitleOverlay: true,
     })
     expect(image.ok).toBe(true)
+
+    const revisionedImage = validateBookCoverConfig({
+      version: 1,
+      kind: 'image',
+      fileName: 'cover-0123456789abcdef.webp',
+      sha256: 'b'.repeat(64),
+      byteSize: 4096,
+    })
+    expect(revisionedImage.ok).toBe(true)
+    expect(BOOK_COVER_TONES).toContain(defaultBookCoverTone('塞北残阳'))
   })
 
   it('rejects oversized seal/tagline, unknown fields, unsafe filenames, and malicious SVGs', () => {
@@ -74,6 +85,14 @@ describe('book-cover schema and validation', () => {
       version: 1,
       kind: 'image',
       fileName: '../evil.png',
+      sha256: 'a'.repeat(64),
+      byteSize: 100,
+    })).toMatchObject({ ok: false, reason: 'COVER_IMAGE_NAME_INVALID' })
+
+    expect(validateBookCoverConfig({
+      version: 1,
+      kind: 'image',
+      fileName: 'cover-nothex.png',
       sha256: 'a'.repeat(64),
       byteSize: 100,
     })).toMatchObject({ ok: false, reason: 'COVER_IMAGE_NAME_INVALID' })

@@ -28,7 +28,7 @@ const knowledge = {
 }
 
 function fixture() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'portable-project-assets-'))
+  const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'portable-project-assets-'))
   roots.push(root)
   const storage = path.join(root, '.ai-novel')
   fs.mkdirSync(storage)
@@ -168,8 +168,8 @@ describe('production portable project assets', () => {
     expect(fs.readdirSync(path.join(f.storage, 'lancedb')).some(name => name.startsWith('chunks__space_'))).toBe(false)
   })
 
-  it('exports and restores .ai-novel/cover/cover.json and cover.png intact via portable archive round-trip', async () => {
-    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'portable-cover-roundtrip-'))
+  it('exports and restores .ai-novel/cover/cover.json and revisioned cover image while omitting stray tmp files', async () => {
+    const base = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'portable-cover-roundtrip-'))
     roots.push(base)
     const sourceRoot = path.join(base, 'source-book')
     const sourceStorage = path.join(sourceRoot, '.ai-novel')
@@ -189,24 +189,25 @@ describe('production portable project assets', () => {
     ProjectCoreRepository.init('塞北残阳', 'zh-CN')
     closeProjectDatabase()
 
-    const pngBytes = Buffer.from([
-      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
-      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
-      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
-      0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde,
-    ])
+    const pngBytes = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    const digest = createHash('sha256').update(pngBytes).digest('hex')
+    const imageFileName = `cover-${digest.slice(0, 16)}.png`
     const coverJson = JSON.stringify({
       version: 1,
       kind: 'image',
-      fileName: 'cover.png',
-      sha256: createHash('sha256').update(pngBytes).digest('hex'),
+      fileName: imageFileName,
+      sha256: digest,
       byteSize: pngBytes.byteLength,
       showTitleOverlay: true,
     })
     const coverDir = path.join(sourceStorage, 'cover')
     fs.mkdirSync(coverDir, { recursive: true })
     fs.writeFileSync(path.join(coverDir, 'cover.json'), coverJson, 'utf8')
-    fs.writeFileSync(path.join(coverDir, 'cover.png'), pngBytes)
+    fs.writeFileSync(path.join(coverDir, imageFileName), pngBytes)
+    fs.writeFileSync(path.join(coverDir, 'cover.json.leftover.tmp'), 'stale-tmp', 'utf8')
 
     await exportPortableProject({
       sourceProjectRoot: sourceRoot,
@@ -221,7 +222,8 @@ describe('production portable project assets', () => {
 
     await restorePortableProject({ archivePath, targetProjectRoot: targetRoot })
     const restoredCoverDir = path.join(targetRoot, '.ai-novel', 'cover')
+    expect(fs.readdirSync(restoredCoverDir).sort()).toEqual([imageFileName, 'cover.json'].sort())
     expect(fs.readFileSync(path.join(restoredCoverDir, 'cover.json'), 'utf8')).toBe(coverJson)
-    expect(fs.readFileSync(path.join(restoredCoverDir, 'cover.png'))).toEqual(pngBytes)
+    expect(fs.readFileSync(path.join(restoredCoverDir, imageFileName))).toEqual(pngBytes)
   })
 })

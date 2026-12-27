@@ -1,4 +1,4 @@
-import { createElement, useMemo, type ReactNode } from 'react'
+import { createElement, useId, useMemo, type ReactNode } from 'react'
 import {
   DEFAULT_BOOK_COVER,
   defaultRouteBMotifSvg,
@@ -26,27 +26,39 @@ const SVG_ATTR_TO_REACT: Readonly<Record<string, string>> = {
   'vector-effect': 'vectorEffect',
   'paint-order': 'paintOrder',
   'pointer-events': 'pointerEvents',
-  'xlink:href': 'href',
 }
 
-function toReactSvgProps(attrs: Record<string, string>, key?: number): Record<string, unknown> {
+const LOCAL_URL_REF = /^url\(\s*#([A-Za-z0-9_-]{1,64})\s*\)$/iu
+
+function scopeSvgAttrValue(name: string, value: string, idPrefix: string): string {
+  if (name === 'id') return `${idPrefix}${value}`
+  if (name === 'href' && value.startsWith('#')) return `#${idPrefix}${value.slice(1)}`
+  const urlMatch = LOCAL_URL_REF.exec(value)
+  if (urlMatch) return `url(#${idPrefix}${urlMatch[1]!})`
+  return value
+}
+
+function toReactSvgProps(attrs: Record<string, string>, idPrefix: string, key?: number): Record<string, unknown> {
   const props: Record<string, unknown> = key === undefined ? {} : { key }
   for (const [name, value] of Object.entries(attrs)) {
     if (name === 'xmlns') continue
     const mapped = SVG_ATTR_TO_REACT[name] ?? name
-    props[mapped] = value
+    props[mapped] = scopeSvgAttrValue(name, value, idPrefix)
   }
   return props
 }
 
-function renderSafeSvgNode(node: SafeSvgNode, key?: number): ReactNode {
+function renderSafeSvgNode(node: SafeSvgNode, idPrefix: string, key?: number): ReactNode {
   const children = node.children.map((child, index) => (
-    typeof child === 'string' ? child : renderSafeSvgNode(child, index)
+    typeof child === 'string' ? child : renderSafeSvgNode(child, idPrefix, index)
   ))
-  return createElement(node.tag, toReactSvgProps(node.attrs, key), ...children)
+  return createElement(node.tag, toReactSvgProps(node.attrs, idPrefix, key), ...children)
 }
 
 function SafeRouteBMotif({ motifSvg, layout, className }: { motifSvg?: string; layout: BookCoverRouteBLayout; className: string }) {
+  const instanceId = useId()
+  const idPrefix = useMemo(() => `motif-${instanceId.replace(/[^A-Za-z0-9_-]/gu, '')}-`, [instanceId])
+
   const root = useMemo(() => {
     if (motifSvg) {
       const parsed = parseSafeCoverSvg(motifSvg, 'route-b-motif')
@@ -59,7 +71,7 @@ function SafeRouteBMotif({ motifSvg, layout, className }: { motifSvg?: string; l
   if (!root) return null
   return (
     <div className={`stage-rb-motif ${className}`} aria-hidden="true">
-      {renderSafeSvgNode(root)}
+      {renderSafeSvgNode(root, idPrefix)}
     </div>
   )
 }

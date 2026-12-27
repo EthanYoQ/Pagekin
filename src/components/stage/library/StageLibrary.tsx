@@ -22,7 +22,7 @@ import BookOverview from './BookOverview'
 import ShelfBook from './ShelfBook'
 import { shelfTime } from './shelf-format'
 import { barsFromOverview, barsFromStages, nextStep } from './shelf-progress'
-import { bookCoverCacheKey, useShelfBookCovers } from './use-book-covers'
+import { bookCoverCacheKey, currentProjectCoverScopeKey, isBookCoverScopeLoaded, useShelfBookCovers } from './use-book-covers'
 import { useShelfOverview, type ShelfBook as Book } from './use-shelf-overview'
 import { pluralEn } from '../../../shared/plural-en'
 import { useDraftUnits } from '../../../hooks/useDraftUnits'
@@ -214,9 +214,7 @@ export default function StageLibrary() {
                 cover={coversByPath[bookCoverCacheKey(book.path)]}
                 selected={selectedBook ? book.id === selectedBook.id : book.current}
                 kicker={book.current ? config?.genre || text('当前作品', 'Current', '現在の作品') : undefined}
-                figure={book.current && manuscript?.stage === 'manuscript'
-                  ? manuscript.total > 0 ? `${manuscript.finalized} / ${manuscript.total}` : String(manuscript.finalized)
-                  : undefined}
+                figure={book.current ? currentFigure : undefined}
                 caption={book.current
                   ? text(`当前作品 · ${shelfTime(book.updatedAt, now, text)}`, `Open · ${shelfTime(book.updatedAt, now, text)}`, `現在の作品 · ${shelfTime(book.updatedAt, now, text)}`)
                   : shelfTime(book.updatedAt, now, text)}
@@ -271,6 +269,7 @@ export default function StageLibrary() {
           kicker={config?.genre || text('当前作品', 'Current', '現在の作品')}
           figure={currentFigure}
           initialCover={coversByPath[bookCoverCacheKey(currentProject.path)] ?? { config: DEFAULT_BOOK_COVER }}
+          initialCoverLoading={!isBookCoverScopeLoaded(currentProject.path, currentProjectCoverScopeKey(currentProject))}
         />
       )}
     </div>

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Check as CheckIcon, ImagePlus, LoaderCircle, RotateCcw, Sparkles } from 'lucide-react'
 import { ipc } from '../../../services/ipc-client'
 import {
@@ -20,15 +20,16 @@ import { failureText, resultFailure } from '../../../i18n/app-errors'
 import { currentInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
 import { useLLMStore } from '../../../stores/llm-store'
 import { useProjectStore } from '../../../stores/project-store'
-import { captureProjectSession } from '../../project-session-gate'
+import { captureProjectSession, isProjectSessionCurrent } from '../../project-session-gate'
 import { Button } from '../../ui/Button'
 import { Check } from '../../ui/Check'
+import { Notice } from '../../ui/Notice'
 import { SegmentedControl, type SegmentOption } from '../../ui/SegmentedControl'
 import { toast } from '../../ui/Toast'
 import { InkDialog } from '../InkDialog'
 import BookCoverArt from './BookCoverArt'
 import { coverTone, resolveBookCoverClassName, resolveBookCoverTone } from './shelf-format'
-import { setCachedBookCover } from './use-book-covers'
+import { currentProjectCoverScopeKey, setCachedBookCover } from './use-book-covers'
 
 type CoverEditorMode = 'route-b' | 'image' | 'route-a'
 
@@ -52,6 +53,13 @@ interface RouteADraft {
   modelId?: string
 }
 
+interface CoverEditorDraft {
+  mode: CoverEditorMode
+  routeB: RouteBDraft
+  imageDraft: ImageDraft
+  routeA: RouteADraft | null
+}
+
 export interface BookCoverDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -59,7 +67,7 @@ export interface BookCoverDialogProps {
   kicker?: string
   figure?: string
   initialCover: BookCoverView
-  onSaved?: (cover: BookCoverView) => void
+  initialCoverLoading?: boolean
 }
 
 const TONE_LABELS: Readonly<Record<BookCoverTone, readonly [string, string, string]>> = {
@@ -135,8 +143,10 @@ function initialRouteADraft(cover: BookCoverView): RouteADraft | null {
 }
 
 export default function BookCoverDialog(props: BookCoverDialogProps) {
-  if (!props.open) return null
-  return <BookCoverDialogSession {...props} />
+  const currentProject = useProjectStore(state => state.currentProject)
+  if (!props.open || !currentProject) return null
+  const sessionKey = `${currentProject.id}:${currentProject.path}:${currentProject.sessionLease ?? ''}`
+  return <BookCoverDialogSession key={sessionKey} {...props} />
 }
 
 function BookCoverDialogSession({
@@ -146,7 +156,7 @@ function BookCoverDialogSession({
   kicker,
   figure,
   initialCover,
-  onSaved,
+  initialCoverLoading = false,
 }: BookCoverDialogProps) {
   const text = useLocaleStore(s => s.text)
   const models = useLLMStore(s => s.models)
@@ -154,6 +164,16 @@ function BookCoverDialogSession({
   const stageModelIds = useLLMStore(s => s.stageModelIds)
   const llmLoaded = useLLMStore(s => s.loaded)
   const baseId = useId()
+  const requestEpochRef = useRef(0)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      requestEpochRef.current += 1
+    }
+  }, [])
 
   const generationModels = useMemo(() => models.filter(isGenerationModel), [models])
   const defaultRouteModelId = useMemo(() => {
@@ -162,26 +182,39 @@ function BookCoverDialogSession({
     return generationModels[0]?.id ?? ''
   }, [models, defaultModelId, stageModelIds, generationModels])
 
-  const savedRouteAModelId = initialCover.config.kind === 'route-a' ? initialCover.config.modelId : undefined
-  const initialRouteAModel = savedRouteAModelId && generationModels.some(item => item.id === savedRouteAModelId)
-    ? savedRouteAModelId
-    : ''
+  const initialDraft = useMemo<CoverEditorDraft>(() => ({
+    mode: initialModeFor(initialCover),
+    routeB: initialRouteBDraft(bookTitle, initialCover),
+    imageDraft: initialImageDraft(initialCover),
+    routeA: initialRouteADraft(initialCover),
+  }), [bookTitle, initialCover])
 
-  const [mode, setMode] = useState<CoverEditorMode>(() => initialModeFor(initialCover))
-  const [routeB, setRouteB] = useState<RouteBDraft>(() => initialRouteBDraft(bookTitle, initialCover))
-  const [imageDraft, setImageDraft] = useState<ImageDraft>(() => initialImageDraft(initialCover))
-  const [routeA, setRouteA] = useState<RouteADraft | null>(() => initialRouteADraft(initialCover))
-  const [selectedRouteAModelId, setSelectedRouteAModelId] = useState<string>(initialRouteAModel)
+  const [editedDraft, setEditedDraft] = useState<CoverEditorDraft | null>(null)
+  const [selectedRouteAModelId, setSelectedRouteAModelId] = useState<string | null>(null)
   const [visualHint, setVisualHint] = useState('')
   const [busyAction, setBusyAction] = useState<'none' | 'pick' | 'route-b' | 'route-a' | 'save' | 'reset'>('none')
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [statusNote, setStatusNote] = useState<string | null>(null)
 
+  const activeDraft = editedDraft ?? initialDraft
+  const { mode, routeB, imageDraft, routeA } = activeDraft
+
+  const updateDraft = (updater: (previous: CoverEditorDraft) => CoverEditorDraft) => {
+    setEditedDraft(previous => updater(previous ?? initialDraft))
+  }
+
   useEffect(() => {
     if (!llmLoaded) void useLLMStore.getState().init()
   }, [llmLoaded])
 
-  const effectiveRouteAModelId = selectedRouteAModelId || defaultRouteModelId
+  const savedRouteAModelId = initialCover.config.kind === 'route-a' ? initialCover.config.modelId : undefined
+  const effectiveRouteAModelId = useMemo(() => {
+    const exists = (id: string | null | undefined): id is string =>
+      Boolean(id && generationModels.some(item => item.id === id))
+    if (exists(selectedRouteAModelId)) return selectedRouteAModelId
+    if (exists(savedRouteAModelId)) return savedRouteAModelId
+    return defaultRouteModelId
+  }, [generationModels, selectedRouteAModelId, savedRouteAModelId, defaultRouteModelId])
 
   const previewCover: BookCoverView = useMemo(() => {
     if (mode === 'route-b') {
@@ -224,7 +257,10 @@ function BookCoverDialogSession({
   }, [mode, routeB, imageDraft, routeA])
 
   const isBusy = busyAction !== 'none'
+  const isMutating = busyAction === 'save' || busyAction === 'reset' || busyAction === 'pick'
+  const isGenerating = busyAction === 'route-b' || busyAction === 'route-a'
   const canSave = !isBusy
+    && !initialCoverLoading
     && (mode === 'route-b'
       || (mode === 'image' && Boolean(imageDraft.dataUrl))
       || (mode === 'route-a' && Boolean(routeA)))
@@ -234,42 +270,58 @@ function BookCoverDialogSession({
     || Boolean(routeB.tagline.trim())
 
   const modeOptions: readonly SegmentOption<CoverEditorMode>[] = [
-    { value: 'route-b', label: text('纸墨简封（推荐）', 'Paper & ink (Recommended)', '紙墨装丁（推奨）') },
-    { value: 'image', label: text('本地上传图片', 'Upload image', '画像をアップロード') },
-    { value: 'route-a', label: text('意象插画（可选）', 'Illustrated SVG (Optional)', 'イラスト表紙（任意）') },
+    { value: 'route-b', label: text('纸墨简封（推荐）', 'Paper & ink (Recommended)', '紙墨装丁（推奨）'), disabled: isBusy },
+    { value: 'image', label: text('本地上传图片', 'Upload image', '画像をアップロード'), disabled: isBusy },
+    { value: 'route-a', label: text('意象插画（可选）', 'Illustrated SVG (Optional)', 'イラスト表紙（任意）'), disabled: isBusy },
   ]
 
   const previewTone = resolveBookCoverTone(bookTitle, previewCover)
   const previewClassName = resolveBookCoverClassName(previewCover)
 
+  const handleClose = (next: boolean) => {
+    if (isMutating) return
+    if (!next && isGenerating) {
+      requestEpochRef.current += 1
+      setBusyAction('none')
+    }
+    onOpenChange(next)
+  }
+
   const handlePickImage = async () => {
     const session = captureProjectSession(useProjectStore.getState().currentProject)
-    if (!session) return
+    if (!session || isBusy) return
+    const epoch = ++requestEpochRef.current
     setErrorMsg(null)
     setStatusNote(null)
     setBusyAction('pick')
     try {
       const response = await ipc.invokeWithProjectSession(session, 'book-cover:pick-image')
+      if (!mountedRef.current || requestEpochRef.current !== epoch || !isProjectSessionCurrent(session)) return
       if (!response.success) {
         setErrorMsg(failureText(currentInterfaceLocale(), resultFailure(response)))
         return
       }
       if (response.cancelled) return
-      setImageDraft(previous => ({
+      updateDraft(previous => ({
         ...previous,
-        base64: response.image.base64,
-        dataUrl: response.image.dataUrl,
+        imageDraft: {
+          ...previous.imageDraft,
+          base64: response.image.base64,
+          dataUrl: response.image.dataUrl,
+        },
       }))
     } catch {
-      setErrorMsg(text('无法读取所选图片，请重新选择。', 'The selected image could not be read. Choose another file.', '選択した画像を読み込めませんでした。別の画像を選んでください。'))
+      if (!mountedRef.current || requestEpochRef.current !== epoch || !isProjectSessionCurrent(session)) return
+      setErrorMsg(failureText(currentInterfaceLocale(), { code: 'BOOK_COVER_IMAGE_READ_FAILED' }))
     } finally {
-      setBusyAction('none')
+      if (mountedRef.current && requestEpochRef.current === epoch) setBusyAction('none')
     }
   }
 
   const handleGenerateRouteB = async () => {
     const session = captureProjectSession(useProjectStore.getState().currentProject)
-    if (!session) return
+    if (!session || isBusy) return
+    const epoch = ++requestEpochRef.current
     setErrorMsg(null)
     setStatusNote(null)
     setBusyAction('route-b')
@@ -277,18 +329,22 @@ function BookCoverDialogSession({
       const response = await ipc.invokeWithProjectSession(session, 'book-cover:generate-ai', {
         route: 'route-b',
       })
+      if (!mountedRef.current || requestEpochRef.current !== epoch || !isProjectSessionCurrent(session)) return
       if (!response.success) {
         setErrorMsg(failureText(currentInterfaceLocale(), resultFailure(response)))
         return
       }
       if (response.route === 'route-b') {
-        setRouteB({
-          tone: response.draft.tone,
-          layout: response.draft.layout,
-          sealText: response.draft.sealText,
-          tagline: response.draft.tagline,
-          motifSvg: response.draft.motifSvg,
-        })
+        updateDraft(previous => ({
+          ...previous,
+          routeB: {
+            tone: response.draft.tone,
+            layout: response.draft.layout,
+            sealText: response.draft.sealText,
+            tagline: response.draft.tagline,
+            motifSvg: response.draft.motifSvg,
+          },
+        }))
         if (response.usedFallbackMotif) {
           setStatusNote(text('已生成装帧方案，纹章已自动使用内置纸墨几何图形。', 'Bookbinding plan ready; used a built-in geometric emblem.', '装丁案を生成しました。紋章は内蔵の幾何図形を使用しました。'))
         } else {
@@ -296,15 +352,17 @@ function BookCoverDialogSession({
         }
       }
     } catch {
-      setErrorMsg(text('封面生成失败，请重试或换一个模型。', 'Cover generation failed. Try again or switch models.', '表紙を生成できませんでした。再試行するかモデルを変えてください。'))
+      if (!mountedRef.current || requestEpochRef.current !== epoch || !isProjectSessionCurrent(session)) return
+      setErrorMsg(failureText(currentInterfaceLocale(), { code: 'BOOK_COVER_AI_FAILED' }))
     } finally {
-      setBusyAction('none')
+      if (mountedRef.current && requestEpochRef.current === epoch) setBusyAction('none')
     }
   }
 
   const handleGenerateRouteA = async () => {
     const session = captureProjectSession(useProjectStore.getState().currentProject)
-    if (!session) return
+    if (!session || isBusy) return
+    const epoch = ++requestEpochRef.current
     setErrorMsg(null)
     setStatusNote(null)
     setBusyAction('route-a')
@@ -314,28 +372,34 @@ function BookCoverDialogSession({
         modelId: effectiveRouteAModelId || undefined,
         visualHint: visualHint.trim() || undefined,
       })
+      if (!mountedRef.current || requestEpochRef.current !== epoch || !isProjectSessionCurrent(session)) return
       if (!response.success) {
         setErrorMsg(failureText(currentInterfaceLocale(), resultFailure(response)))
         return
       }
       if (response.route === 'route-a') {
-        setRouteA({
-          svg: response.draft.svg,
-          svgDataUrl: response.svgDataUrl,
-          modelId: response.draft.modelId,
-        })
+        updateDraft(previous => ({
+          ...previous,
+          routeA: {
+            svg: response.draft.svg,
+            svgDataUrl: response.svgDataUrl,
+            modelId: response.draft.modelId,
+          },
+        }))
         setStatusNote(text('插画封面已生成，确认满意后点「保存封面」。', 'Illustrated cover ready. Click Save cover to apply.', 'イラスト表紙を生成しました。「表紙を保存」で適用します。'))
       }
     } catch {
-      setErrorMsg(text('插画封面未生成成功，可重试或改用纸墨简封。', 'The illustrated cover could not be created. Try again or use Paper & ink.', 'イラスト表紙を生成できませんでした。再試行するか紙墨装丁を使ってください。'))
+      if (!mountedRef.current || requestEpochRef.current !== epoch || !isProjectSessionCurrent(session)) return
+      setErrorMsg(failureText(currentInterfaceLocale(), { code: 'BOOK_COVER_AI_SVG_INVALID' }))
     } finally {
-      setBusyAction('none')
+      if (mountedRef.current && requestEpochRef.current === epoch) setBusyAction('none')
     }
   }
 
   const handleSave = async () => {
     const session = captureProjectSession(useProjectStore.getState().currentProject)
     if (!session || !canSave) return
+    const epoch = ++requestEpochRef.current
     setErrorMsg(null)
     setBusyAction('save')
     try {
@@ -364,69 +428,82 @@ function BookCoverDialogSession({
         }
       }
       const response = await ipc.invokeWithProjectSession(session, 'book-cover:save', payload)
+      if (!mountedRef.current || requestEpochRef.current !== epoch || !isProjectSessionCurrent(session)) return
       if (!response.success) {
         setErrorMsg(failureText(currentInterfaceLocale(), resultFailure(response)))
         return
       }
-      setCachedBookCover(session.projectPath, response.cover)
-      onSaved?.(response.cover)
+      const scopeKey = currentProjectCoverScopeKey(useProjectStore.getState().currentProject)
+      setCachedBookCover(session.projectPath, response.cover, scopeKey)
       toast.success(text('作品封面已保存', 'Book cover saved', '作品の表紙を保存しました'))
       onOpenChange(false)
     } catch {
-      setErrorMsg(text('封面保存失败，原封面未改动。', 'The cover was not saved; the previous cover is unchanged.', '表紙を保存できませんでした。元の表紙はそのままです。'))
+      if (!mountedRef.current || requestEpochRef.current !== epoch || !isProjectSessionCurrent(session)) return
+      setErrorMsg(failureText(currentInterfaceLocale(), { code: 'BOOK_COVER_SAVE_FAILED' }))
     } finally {
-      setBusyAction('none')
+      if (mountedRef.current && requestEpochRef.current === epoch) setBusyAction('none')
     }
   }
 
   const handleReset = async () => {
     const session = captureProjectSession(useProjectStore.getState().currentProject)
     if (!session || isBusy) return
+    const epoch = ++requestEpochRef.current
     setErrorMsg(null)
     setBusyAction('reset')
     try {
       const response = await ipc.invokeWithProjectSession(session, 'book-cover:reset')
+      if (!mountedRef.current || requestEpochRef.current !== epoch || !isProjectSessionCurrent(session)) return
       if (!response.success) {
         setErrorMsg(failureText(currentInterfaceLocale(), resultFailure(response)))
         return
       }
-      setCachedBookCover(session.projectPath, response.cover)
-      onSaved?.(response.cover)
+      const scopeKey = currentProjectCoverScopeKey(useProjectStore.getState().currentProject)
+      setCachedBookCover(session.projectPath, response.cover, scopeKey)
       toast.success(text('已恢复默认书封', 'Restored default cover', '既定の表紙に戻しました'))
       onOpenChange(false)
     } catch {
-      setErrorMsg(text('封面保存失败，原封面未改动。', 'The cover was not saved; the previous cover is unchanged.', '表紙を保存できませんでした。元の表紙はそのままです。'))
+      if (!mountedRef.current || requestEpochRef.current !== epoch || !isProjectSessionCurrent(session)) return
+      setErrorMsg(failureText(currentInterfaceLocale(), { code: 'BOOK_COVER_SAVE_FAILED' }))
     } finally {
-      setBusyAction('none')
+      if (mountedRef.current && requestEpochRef.current === epoch) setBusyAction('none')
     }
   }
 
   const handleSelectLayout = (nextLayout: BookCoverRouteBLayout) => {
-    setRouteB(previous => {
-      const wasDefaultMotif = !previous.motifSvg
-        || BOOK_COVER_ROUTE_B_LAYOUTS.some(layout => defaultRouteBMotifSvg(layout) === previous.motifSvg)
+    updateDraft(previous => {
+      const wasDefaultMotif = !previous.routeB.motifSvg
+        || BOOK_COVER_ROUTE_B_LAYOUTS.some(layout => defaultRouteBMotifSvg(layout) === previous.routeB.motifSvg)
       return {
         ...previous,
-        layout: nextLayout,
-        motifSvg: wasDefaultMotif ? defaultRouteBMotifSvg(nextLayout) : previous.motifSvg,
+        routeB: {
+          ...previous.routeB,
+          layout: nextLayout,
+          motifSvg: wasDefaultMotif ? defaultRouteBMotifSvg(nextLayout) : previous.routeB.motifSvg,
+        },
       }
     })
   }
 
   const hasGenerationModel = generationModels.length > 0
-  const noModelHint = text('请先到「设置 → AI 模型」添加模型。', 'Add an AI model in Settings > AI models first.', '先に「設定 → AIモデル」でモデルを追加してください。')
+  const noModelHint = failureText(currentInterfaceLocale(), { code: 'BOOK_COVER_MODEL_MISSING' })
 
   return (
     <InkDialog
       open={open}
-      onOpenChange={next => { if (!isBusy) onOpenChange(next) }}
+      onOpenChange={handleClose}
       className="stage-cover-dialog"
       title={text(`设置《${bookTitle}》封面`, `Book cover for “${bookTitle}”`, `『${bookTitle}』の表紙設定`)}
       footer={(
         <div className="stage-cover-dialog-foot">
           <div className="stage-cover-dialog-foot-left">
             {showReset && (
-              <Button variant="text" disabled={isBusy} onClick={() => void handleReset()}>
+              <Button
+                variant="text"
+                disabled={isBusy || initialCoverLoading}
+                aria-busy={busyAction === 'reset' || undefined}
+                onClick={() => void handleReset()}
+              >
                 <RotateCcw size={14} aria-hidden="true" />
                 {busyAction === 'reset'
                   ? text('恢复中…', 'Restoring…', '復元中…')
@@ -435,10 +512,15 @@ function BookCoverDialogSession({
             )}
           </div>
           <div className="stage-cover-dialog-foot-right">
-            <Button variant="secondary" disabled={isBusy} onClick={() => onOpenChange(false)}>
+            <Button variant="secondary" disabled={isMutating} onClick={() => handleClose(false)}>
               {text('取消', 'Cancel', 'キャンセル')}
             </Button>
-            <Button variant="primary" disabled={!canSave} onClick={() => void handleSave()}>
+            <Button
+              variant="primary"
+              disabled={!canSave}
+              aria-busy={busyAction === 'save' || undefined}
+              onClick={() => void handleSave()}
+            >
               {busyAction === 'save'
                 ? text('保存中…', 'Saving…', '保存中…')
                 : text('保存封面', 'Save cover', '表紙を保存')}
@@ -472,7 +554,8 @@ function BookCoverDialogSession({
             options={modeOptions}
             value={mode}
             onChange={next => {
-              setMode(next)
+              if (isBusy) return
+              updateDraft(previous => ({ ...previous, mode: next }))
               setErrorMsg(null)
               setStatusNote(null)
             }}
@@ -493,10 +576,13 @@ function BookCoverDialogSession({
                         role="radio"
                         aria-checked={selected}
                         aria-label={label}
+                        disabled={isBusy}
                         className="stage-cover-tone-btn"
                         data-tone={tone}
                         data-selected={selected || undefined}
-                        onClick={() => setRouteB(previous => ({ ...previous, tone }))}
+                        onClick={() => {
+                          updateDraft(previous => ({ ...previous, routeB: { ...previous.routeB, tone } }))
+                        }}
                       >
                         <span className="stage-cover-tone-swatch" data-tone={tone}>
                           {selected && <CheckIcon size={13} strokeWidth={2.5} aria-hidden="true" />}
@@ -520,6 +606,7 @@ function BookCoverDialogSession({
                         type="button"
                         role="radio"
                         aria-checked={selected}
+                        disabled={isBusy}
                         className="stage-cover-layout-card"
                         data-selected={selected || undefined}
                         onClick={() => handleSelectLayout(layout)}
@@ -541,10 +628,14 @@ function BookCoverDialogSession({
                   <input
                     id={`${baseId}-seal`}
                     className="pi-input"
+                    disabled={isBusy}
                     value={routeB.sealText}
                     maxLength={BOOK_COVER_MAX_SEAL_CHARS}
                     placeholder={text('如：雁门卷', 'e.g. VOL I', '例：初巻')}
-                    onChange={event => setRouteB(previous => ({ ...previous, sealText: [...event.target.value].slice(0, BOOK_COVER_MAX_SEAL_CHARS).join('') }))}
+                    onChange={event => {
+                      const nextSeal = [...event.target.value].slice(0, BOOK_COVER_MAX_SEAL_CHARS).join('')
+                      updateDraft(previous => ({ ...previous, routeB: { ...previous.routeB, sealText: nextSeal } }))
+                    }}
                   />
                 </div>
 
@@ -556,10 +647,14 @@ function BookCoverDialogSession({
                   <input
                     id={`${baseId}-tagline`}
                     className="pi-input"
+                    disabled={isBusy}
                     value={routeB.tagline}
                     maxLength={BOOK_COVER_MAX_TAGLINE_CHARS}
                     placeholder={text('最多 12 字', 'Up to 12 chars', '最大 12 文字')}
-                    onChange={event => setRouteB(previous => ({ ...previous, tagline: [...event.target.value].slice(0, BOOK_COVER_MAX_TAGLINE_CHARS).join('') }))}
+                    onChange={event => {
+                      const nextTagline = [...event.target.value].slice(0, BOOK_COVER_MAX_TAGLINE_CHARS).join('')
+                      updateDraft(previous => ({ ...previous, routeB: { ...previous.routeB, tagline: nextTagline } }))
+                    }}
                   />
                 </div>
               </div>
@@ -568,6 +663,7 @@ function BookCoverDialogSession({
                 <Button
                   variant="secondary"
                   disabled={isBusy || !hasGenerationModel}
+                  aria-busy={busyAction === 'route-b' || undefined}
                   onClick={() => void handleGenerateRouteB()}
                 >
                   {busyAction === 'route-b'
@@ -589,7 +685,12 @@ function BookCoverDialogSession({
           {mode === 'image' && (
             <div className="stage-cover-panel">
               <div className="stage-cover-upload-box">
-                <Button variant="secondary" disabled={isBusy} onClick={() => void handlePickImage()}>
+                <Button
+                  variant="secondary"
+                  disabled={isBusy}
+                  aria-busy={busyAction === 'pick' || undefined}
+                  onClick={() => void handlePickImage()}
+                >
                   {busyAction === 'pick'
                     ? <LoaderCircle size={14} className="stage-update-spin" aria-hidden="true" />
                     : <ImagePlus size={14} aria-hidden="true" />}
@@ -601,7 +702,10 @@ function BookCoverDialogSession({
               </div>
               <Check
                 checked={imageDraft.showTitleOverlay}
-                onChange={checked => setImageDraft(previous => ({ ...previous, showTitleOverlay: checked }))}
+                disabled={isBusy}
+                onChange={checked => {
+                  updateDraft(previous => ({ ...previous, imageDraft: { ...previous.imageDraft, showTitleOverlay: checked } }))
+                }}
                 label={text('封面底部叠加书名', 'Show book title at bottom of cover', '表紙の下部に作品名を重ねて表示')}
               />
             </div>
@@ -618,7 +722,10 @@ function BookCoverDialogSession({
                   className="stage-select"
                   disabled={!hasGenerationModel || isBusy}
                   value={effectiveRouteAModelId}
-                  onChange={event => setSelectedRouteAModelId(event.target.value)}
+                  onChange={event => {
+                    updateDraft(previous => previous)
+                    setSelectedRouteAModelId(event.target.value)
+                  }}
                 >
                   {!hasGenerationModel && (
                     <option value="">{text('尚未配置生成模型', 'No generation model configured', '生成モデルが未設定です')}</option>
@@ -638,6 +745,7 @@ function BookCoverDialogSession({
                 <input
                   id={`${baseId}-hint`}
                   className="pi-input"
+                  disabled={isBusy}
                   value={visualHint}
                   maxLength={200}
                   placeholder={text('如：大雪中的旧灯塔与半截铜钥匙', 'e.g. Snowy lighthouse and a brass key', '例：雪の灯台と真鍮の鍵')}
@@ -657,6 +765,7 @@ function BookCoverDialogSession({
                 <Button
                   variant="secondary"
                   disabled={isBusy || !hasGenerationModel || !effectiveRouteAModelId}
+                  aria-busy={busyAction === 'route-a' || undefined}
                   onClick={() => void handleGenerateRouteA()}
                 >
                   {busyAction === 'route-a'
@@ -670,7 +779,7 @@ function BookCoverDialogSession({
                   variant="text"
                   disabled={isBusy}
                   onClick={() => {
-                    setMode('route-b')
+                    updateDraft(previous => ({ ...previous, mode: 'route-b' }))
                     setErrorMsg(null)
                     setStatusNote(null)
                   }}
@@ -682,26 +791,29 @@ function BookCoverDialogSession({
           )}
 
           {errorMsg && (
-            <div className="stage-cover-feedback stage-cover-feedback--error" role="alert">
-              <span>{errorMsg}</span>
-              {mode === 'route-a' && (
-                <Button
-                  variant="text"
-                  size="sm"
-                  disabled={isBusy}
-                  onClick={() => {
-                    setMode('route-b')
-                    setErrorMsg(null)
-                  }}
-                >
-                  {text('改用纸墨简封', 'Switch to Paper & ink', '紙墨装丁へ切替')}
-                </Button>
-              )}
+            <div role="alert">
+              <Notice
+                tone="danger"
+                title={errorMsg}
+                actions={mode === 'route-a' ? (
+                  <Button
+                    variant="text"
+                    size="sm"
+                    disabled={isBusy}
+                    onClick={() => {
+                      updateDraft(previous => ({ ...previous, mode: 'route-b' }))
+                      setErrorMsg(null)
+                    }}
+                  >
+                    {text('改用纸墨简封', 'Switch to Paper & ink', '紙墨装丁へ切替')}
+                  </Button>
+                ) : undefined}
+              />
             </div>
           )}
 
           {!errorMsg && statusNote && (
-            <p className="stage-cover-feedback stage-cover-feedback--ok" role="status">{statusNote}</p>
+            <Notice tone="ok" title={statusNote} />
           )}
         </div>
       </div>

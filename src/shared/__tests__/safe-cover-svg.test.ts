@@ -24,6 +24,24 @@ describe('safe-cover-svg sanitizer', () => {
     expect(result.svg).toContain('viewBox="0 0 120 120"')
   })
 
+  it('preserves full-size geometry inside <defs> and inherited paint attributes on route-b root', () => {
+    const raw = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none" stroke="#334455" stroke-width="2">
+      <defs>
+        <clipPath id="frame"><rect x="0" y="0" width="120" height="120" fill="#ffffff"/></clipPath>
+      </defs>
+      <rect x="0" y="0" width="120" height="120" fill="#000000"/>
+      <g clip-path="url(#frame)"><path d="M10 10 L110 110"/></g>
+    </svg>`
+    const result = sanitizeCoverSvg(raw, 'route-b-motif')
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.svg).toContain('<clipPath id="frame"><rect')
+    expect(result.svg).toContain('clip-path="url(#frame)"')
+    expect(result.svg).toContain('stroke="currentColor"')
+    expect(result.svg).toContain('stroke-width="2"')
+    expect(result.svg).not.toContain('#000000')
+  })
+
   it('forbids text and tspan in route-b-motif but allows them in route-a-full', () => {
     const withText = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 400">
       <defs>
@@ -62,6 +80,19 @@ describe('safe-cover-svg sanitizer', () => {
     ['inline style attr', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" style="fill:url(https://example.test/x)"/></svg>'],
     ['animate tag', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10"><animate attributeName="r" to="20"/></circle></svg>'],
     ['external url() fill', '<svg viewBox="0 0 300 400"><rect width="300" height="400" fill="url(https://example.test/evil.svg#g)"/></svg>'],
+    ['css backslash escape in mask', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" mask="u\\72 l(\\68 ttps://example.test/mask.svg#m)"/></svg>'],
+    ['css backslash escape in fill', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" fill="u\\72 l(https://example.test/a)"/></svg>'],
+    ['css comment in fill', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" fill="/*x*/red"/></svg>'],
+    ['css image-set function', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" fill="image-set(url(#a) 1x)"/></svg>'],
+    ['css cross-fade function', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" fill="cross-fade(red, blue)"/></svg>'],
+    ['css src function', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" fill="src(#a)"/></svg>'],
+    ['non-url clip-path', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" clip-path="inset(0)"/></svg>'],
+    ['use tag disallowed', '<svg viewBox="0 0 120 120"><defs><circle id="dot" cx="0" cy="0" r="4"/></defs><use href="#dot" x="40" y="60"/></svg>'],
+    ['duplicate id', '<svg viewBox="0 0 120 120"><circle id="dup" cx="30" cy="30" r="10"/><circle id="dup" cx="60" cy="60" r="10"/></svg>'],
+    ['entity lone surrogate', '<svg viewBox="0 0 120 120"><circle id="a" cx="60" cy="60" r="10" fill="&#xD800;"/></svg>'],
+    ['raw lone surrogate', `<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" fill="\uD800"/></svg>`],
+    ['entity null control char', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" fill="&#0;red"/></svg>'],
+    ['entity vertical tab control char', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" fill="&#x0B;red"/></svg>'],
     ['javascript href', '<svg viewBox="0 0 120 120"><use href="javascript:alert(1)"/></svg>'],
     ['entity-encoded javascript', '<svg viewBox="0 0 120 120"><path d="M0 0" fill="&#x6a;avascript:alert(1)"/></svg>'],
     ['xml entity doctype', '<!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10"/></svg>'],
@@ -87,13 +118,15 @@ describe('safe-cover-svg sanitizer', () => {
     expect(sanitizeCoverSvg(bigFull, 'route-a-full')).toMatchObject({ ok: false, reason: 'SVG_TOO_LARGE' })
   })
 
-  it('allows same-document <use href="#id"> referencing a defined element', () => {
-    const raw = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
-      <defs><circle id="dot" cx="0" cy="0" r="4" fill="currentColor"/></defs>
-      <use href="#dot" x="40" y="60"/>
-      <use href="#dot" x="80" y="60"/>
+  it('allows same-document linearGradient href referencing a defined gradient', () => {
+    const raw = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 400">
+      <defs>
+        <linearGradient id="base"><stop offset="0%" stop-color="#111"/><stop offset="100%" stop-color="#222"/></linearGradient>
+        <linearGradient id="copy" href="#base" x1="0" y1="0" x2="1" y2="1"/>
+      </defs>
+      <rect width="300" height="400" fill="url(#copy)"/>
     </svg>`
-    const parsed = parseSafeCoverSvg(raw, 'route-b-motif')
+    const parsed = parseSafeCoverSvg(raw, 'route-a-full')
     expect(parsed.ok).toBe(true)
   })
 })

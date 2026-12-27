@@ -3,6 +3,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 
 import { CANONICAL_PROJECT_DIRECTORY } from '../../src/shared/project-format'
+import { isBookCoverImageFileName } from '../../src/shared/book-cover'
 import {
   readPortableKnowledgeSnapshot,
   serializePortableKnowledgeSnapshot,
@@ -69,6 +70,7 @@ function enumerateRawFiles(storageRoot: string, digestFile: (sourcePath: string,
   const files: PortableProvidedFile[] = []
   const keys = new Set<string>()
   const skillsTopLevelDir = path.join(storageRoot, 'skills')
+  const coverTopLevelDir = path.join(storageRoot, 'cover')
   const visit = (topLevel: string, entry: string) => {
     const info = fs.lstatSync(entry, { bigint: true })
     if (info.isSymbolicLink()) fail()
@@ -81,6 +83,11 @@ function enumerateRawFiles(storageRoot: string, digestFile: (sourcePath: string,
           const childInfo = fs.lstatSync(childPath, { bigint: true })
           if (childInfo.isSymbolicLink()) fail()
           if (childInfo.isDirectory()) continue
+        }
+        if (topLevel === 'cover' && entry === coverTopLevelDir) {
+          const childInfo = fs.lstatSync(childPath, { bigint: true })
+          if (childInfo.isSymbolicLink()) fail()
+          if (!childInfo.isFile() || (child !== 'cover.json' && !isBookCoverImageFileName(child))) continue
         }
         visit(topLevel, childPath)
       }
