@@ -249,15 +249,20 @@ describe('设定页', () => {
     expect(requiredLabel('篇幅').textContent).toBe('篇幅 · 必填')
   })
 
-  it('新书：基本设定与设定细则都排在核心大纲之上，六项细则都标「未填」，底栏写明还差的必填项', async () => {
+  it('新书：基本设定、设定细则与故事秘密卡都排在核心大纲之上，页头无作品封面入口，六项细则都标「未填」', async () => {
     project({})
     await mount()
-    const order = ['.stage-setup-basics', '.stage-setup-sheet', '.stage-setup-outline'].map(selector => host!.querySelector(selector)!)
+    const order = ['.stage-setup-basics', '.stage-setup-sheet', '.stage-setup-secrets-card', '.stage-setup-outline'].map(selector => host!.querySelector(selector)!)
     expect(order[0].compareDocumentPosition(order[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(order[1].compareDocumentPosition(order[2]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(order[2].compareDocumentPosition(order[3]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(byName(/作品封面/)).toBeUndefined()
     expect(sheetCount()).toBe('6 项 · 6 项未填')
     expect(Object.values(sheetMarks())).toEqual(['未填', '未填', '未填', '未填', '未填', '未填'])
     expect(hint()).toBe('还差 3 项：核心大纲、类型、目标读者')
+    const styleRow = sheetRow('文风')
+    expect(styleRow.querySelectorAll('.stage-setup-row-act button')).toHaveLength(1)
+    expect(styleRow.querySelector('[data-testid="setup-extract-style-trigger"]')?.closest('.stage-setup-row-desc')).not.toBeNull()
   })
 
   it('AI 按钮不可用时读屏能听到原因', async () => {
@@ -266,7 +271,7 @@ describe('设定页', () => {
     await mount()
     const reason = (button: HTMLButtonElement | undefined) => document.getElementById(button!.getAttribute('aria-describedby') ?? '')?.textContent
     expect(reason(byName('AI 补全其余设定'))).toBe('先到「设置 → AI 模型」配置')
-    expect(reason(byName('AI 生成「核心大纲」'))).toBe('先到「设置 → AI 模型」配置')
+    expect(reason(byName('AI 微调「核心大纲」'))).toBe('先到「设置 → AI 模型」配置')
     await act(async () => root!.unmount())
     host!.remove()
 
@@ -282,14 +287,14 @@ describe('设定页', () => {
     useLLMStore.setState({ loaded: true, models: [{ id: 'model', purposes: ['refinement'] }] as never, defaultModelId: 'model', stageModelIds: {} })
     project({ coreOutline: '雾钟提前一刻响起。' })
     await mount()
-    expect(reason(byName('AI 生成「核心大纲」'))).toBe('先到「设置 → AI 模型」配置')
+    expect(reason(byName('AI 微调「核心大纲」'))).toBe('先到「设置 → AI 模型」配置')
     await act(async () => root!.unmount())
     host!.remove()
 
     useLLMStore.setState({ loaded: true, models: [{ id: 'planner', purposes: ['generation'] }] as never, defaultModelId: null, stageModelIds: { planning: 'planner' } })
     project({ coreOutline: '雾钟提前一刻响起。' })
     await mount()
-    expect(byName('AI 生成「核心大纲」')?.hasAttribute('aria-describedby')).toBe(false)
+    expect(byName('AI 微调「核心大纲」')?.hasAttribute('aria-describedby')).toBe(false)
   })
 
   it('保存失败时页面写明设定还在、可以再保存；点保存、Ctrl S 都一样', async () => {
@@ -322,10 +327,11 @@ describe('设定页', () => {
     expect(useEditorStore.getState().tabs.map(tab => tab.type)).toEqual(['config'])
   })
 
-  it('单项 AI 生成失败时在那一项下面写明原因', async () => {
+  it('单项 AI 生成失败时在那一项下面写明原因（已填项经微调弹层整段重写触发）', async () => {
     project({ coreOutline: '雾钟提前一刻响起。' })
     await mount()
-    await click(byName('AI 生成「核心大纲」'))
+    await click(byName('AI 微调「核心大纲」'))
+    await click(byName('整段重写'))
     await expect.poll(alertText).toBe('「核心大纲」没有生成：出了意外问题，暂时说不清原因。请再试一次。原来的内容没有改动。')
     expect(host!.querySelector('.stage-setup-outline [role="alert"]')).not.toBeNull()
     expect((field(/^核心大纲/) as HTMLTextAreaElement).value).toBe('雾钟提前一刻响起。')
@@ -386,7 +392,7 @@ describe('设定页', () => {
     project({ coreOutline: '雾钟提前一刻响起。' })
     await mount()
     expect(byName('AI 补全其余设定')?.disabled).toBe(true)
-    expect(byName('AI 生成「核心大纲」')?.disabled).toBe(true)
+    expect(byName('AI 微调「核心大纲」')?.disabled).toBe(true)
     expect(host!.textContent).toContain('还没有配置 AI 模型')
     await click(byName('添加模型'))
     expect(useLayoutStore.getState()).toMatchObject({ settingsOpen: true, settingsSection: 'llm', addModelRequested: true })

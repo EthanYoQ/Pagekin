@@ -62,7 +62,7 @@ function ProposalStatePreviewCard({ sourceKind, sourceChapter, preview, text }: 
   const stateFields = CHARACTER_STATE_TEXT_FIELDS.filter(field => Object.hasOwn(preview.fields, field))
   if (!stateFields.length) return null
   return (
-    <div className="space-y-1 rounded-[var(--radius)] border border-[var(--rule)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--ink-2)]">
+    <div className="space-y-1 rounded-[var(--radius-lg)] bg-[var(--sunken)] px-3 py-2 text-xs text-[var(--ink-2)]">
       <div className="font-medium text-[var(--ink)]">{statePreviewHeading(sourceKind, sourceChapter, text)}</div>
       <ul className="space-y-1">
         {stateFields.map(field => (
@@ -73,7 +73,7 @@ function ProposalStatePreviewCard({ sourceKind, sourceChapter, preview, text }: 
         ))}
       </ul>
       {preview.evidenceText && (
-        <blockquote className="border-l-2 border-[var(--rule)] pl-2 text-[var(--ink-2)]">{preview.evidenceText}</blockquote>
+        <blockquote className="cast-suggestion-quote">{preview.evidenceText}</blockquote>
       )}
     </div>
   )
@@ -137,7 +137,8 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
             {aliases.map(alias => (
               <span
                 key={alias}
-                className="rounded-[var(--radius-sm)] border border-[var(--rule)] bg-[var(--surface)] px-1.5 py-0.5 text-[var(--ink-2)]"
+                data-alias-chip=""
+                className="rounded-full bg-[var(--paper)] px-2 py-0.5 text-[var(--ink-2)] shadow-[0_0_0_1px_var(--rule-strong)]"
               >
                 {alias}
               </span>
@@ -179,7 +180,7 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
             {editableFields.map(([field, zh, en, ja]) => <label key={field} className="grid gap-1">
               <span>{text(zh, en, ja)}</span>
               <input aria-label={text(`编辑候选${zh}：${item.selectionKey}`, `Edit candidate ${en}: ${item.selectionKey}`, `候補の${ja}を編集：${item.selectionKey}`)}
-                className="w-full rounded border border-[var(--rule-strong)] bg-[var(--surface)] px-2 py-1"
+                className="pi-input w-full"
                 disabled={disabled || batch.status !== 'pending-approval'}
                 value={edit?.fields[field] ?? item.fields[field] ?? ''}
                 onChange={event => updateField(field, event.target.value)} />

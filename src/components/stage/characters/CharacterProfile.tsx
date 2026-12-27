@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
-import { Ellipsis, Plus, Save, UserRound, X } from 'lucide-react'
+import { Ellipsis, Save, UserRound, X } from 'lucide-react'
 import { CHARACTER_ROLES, getCharacterRoleLabels } from '../../../shared/character-role'
 import {
   characterRosterIdentityKey,
@@ -89,9 +89,9 @@ export default function CharacterProfile({ projectKey }: { projectKey: string })
   const activeAliases = card?.aliases ?? []
   const contextInclusion: CharacterContextInclusion = normalizeCharacterContextInclusion(card?.contextInclusion)
   const inclusionOptions: Array<{ value: CharacterContextInclusion; label: string; disabled: boolean }> = [
-    { value: 'on_mention', label: text('按出场自动带入', 'Auto on mention', '登場時に自動'), disabled: identityBusy },
-    { value: 'always', label: text('每章常驻', 'Always include', '毎章常駐'), disabled: identityBusy },
-    { value: 'never', label: text('不带入上下文', 'Never include', 'コンテキストに含めない'), disabled: identityBusy },
+    { value: 'on_mention', label: text('自动', 'Auto', '自動'), disabled: identityBusy },
+    { value: 'always', label: text('常驻', 'Always', '常駐'), disabled: identityBusy },
+    { value: 'never', label: text('不带入', 'Never', '含めない'), disabled: identityBusy },
   ]
   const inclusionHint = contextInclusion === 'always'
     ? text('无论是否点名，每章写稿都会带入', 'Included in every chapter automatically', '言及の有無にかかわらず毎章帯同')
@@ -144,6 +144,7 @@ export default function CharacterProfile({ projectKey }: { projectKey: string })
           key={popoverKey}
           targetKey={popoverKey}
           mode={mode}
+          previewVariant="character"
           fieldLabel={label}
           currentValue={currentValue}
           disabled={identityBusy || profile.saving}
@@ -268,6 +269,7 @@ export default function CharacterProfile({ projectKey }: { projectKey: string })
         ) : view === 'state' ? (
           <>
           <CharacterTimeline timeline={timeline} open={timelineOpen} onOpenChange={setTimelineOpen} />
+          <CharacterSecretsSummary projectKey={projectKey} characterId={card.characterId} characterName={name} />
           <div className="cast-grid">
             {CHARACTER_STATE_FIELDS.map(([field, zh, en, ja]) => {
               const state = stateFieldView(card, field, currentDerivedFields, survivingState(timeline, field))
@@ -321,31 +323,28 @@ export default function CharacterProfile({ projectKey }: { projectKey: string })
               >
                 {id => (
                   <div className="cast-aliases-editor">
-                    {activeAliases.length > 0 && (
-                      <ul className="cast-alias-chips" aria-label={text('已添加别名', 'Added aliases', '登録済みの別名')}>
-                        {activeAliases.map(alias => (
-                          <li key={alias} className="cast-alias-chip">
-                            <span>{alias}</span>
-                            <button
-                              type="button"
-                              className="cast-alias-remove pi-focusable"
-                              disabled={identityBusy}
-                              aria-label={text(`移除别名「${alias}」`, `Remove alias "${alias}"`, `別名「${alias}」を削除`)}
-                              onClick={() => handleRemoveAlias(alias)}
-                            >
-                              <X size={12} aria-hidden />
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                    <div className="cast-alias-add">
+                    <div className="cast-alias-chips" aria-label={text('已添加别名', 'Added aliases', '登録済みの別名')}>
+                      {activeAliases.map(alias => (
+                        <span key={alias} className="cast-alias-chip">
+                          <span>{alias}</span>
+                          <Button
+                            variant="icon"
+                            size="sm"
+                            className="cast-alias-remove"
+                            disabled={identityBusy}
+                            aria-label={text(`移除别名「${alias}」`, `Remove alias "${alias}"`, `別名「${alias}」を削除`)}
+                            onClick={() => handleRemoveAlias(alias)}
+                          >
+                            <X size={12} aria-hidden />
+                          </Button>
+                        </span>
+                      ))}
                       <input
                         id={id}
-                        className="pi-input cast-input"
+                        className="cast-alias-input"
                         value={aliasDraft}
                         disabled={identityBusy}
-                        placeholder={text('输入别名后按回车添加', 'Type alias and press Enter', '別名を入力して Enter で追加')}
+                        placeholder={text('添加别名，回车确认', 'Add alias, press Enter', '別名を追加（Enterで確定）')}
                         onChange={event => {
                           setAliasInput(event.target.value, '')
                         }}
@@ -356,14 +355,6 @@ export default function CharacterProfile({ projectKey }: { projectKey: string })
                           }
                         }}
                       />
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        disabled={identityBusy || !aliasDraft.trim()}
-                        onClick={handleAddAlias}
-                      >
-                        <Plus size={14} aria-hidden />{text('添加', 'Add', '追加')}
-                      </Button>
                     </div>
                     {aliasError && <p className="cast-alias-error" role="alert">{aliasError}</p>}
                   </div>
@@ -404,7 +395,6 @@ export default function CharacterProfile({ projectKey }: { projectKey: string })
             </Field>
             {textArea('arc', text('成长轨迹', 'Character arc', '成長の軌跡'), 3)}
             {textArea('notes', text('备注', 'Notes', 'メモ'), 3, text('须在某章正文里明示的，另起一行写【第N章必现】具体要求', 'For a must-show requirement, use its own line: 【第N章必现】specific requirement', '特定の章の本文に必ず書く内容は、別の行に「【第N章必现】具体的な要件」と入力してください。'))}
-            <CharacterSecretsSummary projectKey={projectKey} characterId={card.characterId} characterName={name} />
           </div>
         )}
       </div>

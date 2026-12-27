@@ -1,8 +1,9 @@
-import { useState } from 'react'
-import { ChevronRight, Layers, Split } from 'lucide-react'
+import { useId, useState } from 'react'
+import { ChevronRight } from 'lucide-react'
 import type { LocalizedText } from '../../i18n/core'
 import type {
   CharacterStaticFields,
+  FinalizedProposalItemRef,
   PendingFinalizedCharacterGroup,
   PendingFinalizedCharacterOccurrence,
 } from '../../shared/character-proposal'
@@ -10,28 +11,38 @@ import { CHARACTER_ROLES, getCharacterRoleLabels, type CharacterRole } from '../
 import { CHARACTER_STATE_TEXT_FIELDS } from '../../shared/character-roster'
 import { pluralEn } from '../../shared/plural-en'
 import { useLocaleStore } from '../../stores/locale-store'
+import { InkDialog } from '../stage/InkDialog'
 import { Button } from '../ui/Button'
 import { Check } from '../ui/Check'
 import { NativeSelect } from '../ui/NativeSelect'
-import { SegmentedControl } from '../ui/SegmentedControl'
 import {
   buildMapGroupInput,
   canAddGroupAlias,
+  extractMutableProfileFields,
   formatIdentityOptionLabel,
   type IdentityOption,
 } from './finalized-character-group-helpers'
-import { OccurrenceStateDetails, SplitOccurrenceCard } from './FinalizedCharacterGroupSplitCard'
+import { STATE_FIELD_LABELS } from './use-pending-state-candidates'
 import type { ResolveFinalizedGroupInput } from './use-pending-character-proposals'
 import './finalized-character-group.css'
 
 type ProfileTextKey = 'gender' | 'age' | 'appearance' | 'personality' | 'background'
+type ChapterOverride = 'follow' | 'create' | 'skip' | `map:${string}`
 
-const PROFILE_TEXT_FIELDS: readonly [ProfileTextKey, string, string, string, 'normal' | 'span2' | 'wide'][] = [
-  ['gender', '性别', 'Gender', '性別', 'normal'],
-  ['age', '年龄', 'Age', '年齢', 'normal'],
-  ['appearance', '外貌', 'Appearance', '外見', 'span2'],
-  ['personality', '性格', 'Personality', '性格', 'span2'],
-  ['background', '背景', 'Background', '背景', 'wide'],
+const COMPACT_PROFILE_FIELDS: readonly [Extract<ProfileTextKey, 'gender' | 'age'>, string, string, string][] = [
+  ['gender', '性别', 'Gender', '性別'],
+  ['age', '年龄', 'Age', '年齢'],
+]
+
+const LONG_PROFILE_FIELDS: readonly [Exclude<ProfileTextKey, 'gender' | 'age'>, string, string, string][] = [
+  ['appearance', '外貌', 'Appearance', '外見'],
+  ['personality', '性格', 'Personality', '性格'],
+  ['background', '背景', 'Background', '背景'],
+]
+
+const ALL_PROFILE_FIELDS: readonly [ProfileTextKey, string, string, string][] = [
+  ...COMPACT_PROFILE_FIELDS,
+  ...LONG_PROFILE_FIELDS,
 ]
 
 interface FinalizedCharacterGroupPanelProps {
@@ -39,8 +50,19 @@ interface FinalizedCharacterGroupPanelProps {
   identities: readonly IdentityOption[]
   disabled?: boolean
   laterDisabled?: boolean
-  onResolve(input: ResolveFinalizedGroupInput): void
+  error?: string
+  reloadDisabled?: boolean
+  onResolve(steps: ResolveFinalizedGroupInput | readonly ResolveFinalizedGroupInput[]): void
   onLater(): void
+  onReload?(): void
+}
+
+function occurrenceKey(occ: PendingFinalizedCharacterOccurrence): string {
+  return `${occ.proposalBatchId}:${occ.selectionKey}`
+}
+
+function occurrenceRef(occ: PendingFinalizedCharacterOccurrence): FinalizedProposalItemRef {
+  return { proposalBatchId: occ.proposalBatchId, selectionKey: occ.selectionKey }
 }
 
 function summarizeOccurrence(occ: PendingFinalizedCharacterOccurrence): string {
@@ -54,31 +76,56 @@ function summarizeOccurrence(occ: PendingFinalizedCharacterOccurrence): string {
   return occ.evidenceText ?? ''
 }
 
-function initialDraftProfile(group: PendingFinalizedCharacterGroup): Record<ProfileTextKey, string> {
-  return {
-    gender: group.mergedProfile.gender ?? '',
-    age: group.mergedProfile.age ?? '',
-    appearance: group.mergedProfile.appearance ?? '',
-    personality: group.mergedProfile.personality ?? '',
-    background: group.mergedProfile.background ?? '',
+function extractProfileField(
+  profile: Partial<Omit<CharacterStaticFields, 'name'>>,
+  key: ProfileTextKey,
+): string {
+  return profile[key] ?? ''
+}
+
+function mergeOccurrenceProfileFields(
+  occurrences: readonly PendingFinalizedCharacterOccurrence[],
+): Partial<Omit<CharacterStaticFields, 'name'>> {
+  const merged: Record<string, string> = {}
+  for (const occ of occurrences) {
+    const fields = extractMutableProfileFields(occ.fields)
+    for (const [key, value] of Object.entries(fields)) {
+      if (value && !merged[key]) {
+        merged[key] = value
+      }
+    }
   }
+  return merged as Partial<Omit<CharacterStaticFields, 'name'>>
 }
 
-function profileFieldClass(span: 'normal' | 'span2' | 'wide'): string {
-  if (span === 'wide') return 'pi-field cast-group-field cast-group-field-wide'
-  if (span === 'span2') return 'pi-field cast-group-field cast-group-field-span2'
-  return 'pi-field cast-group-field'
-}
-
-function confirmActionLabel(mode: 'create' | 'map', chapterCount: number, text: LocalizedText): string {
+function primaryActionLabel(
+  mode: 'create' | 'map',
+  hasMixedActions: boolean,
+  activeCount: number,
+  text: LocalizedText,
+): string {
+  if (activeCount === 0) {
+    return text('跳过全部章节', 'Skip all chapters', 'すべての章をスキップ')
+  }
+  if (hasMixedActions) {
+    return text(
+      `按所选写入 ${activeCount} 章`,
+      `Apply ${activeCount} ${pluralEn(activeCount, 'chapter')}`,
+      `${activeCount}章分を反映`,
+    )
+  }
   if (mode === 'create') {
-    return chapterCount > 1
-      ? text(`新建并合并 ${chapterCount} 章状态`, `Create & merge ${chapterCount} ${pluralEn(chapterCount, 'chapter')}`, `作成して${chapterCount}章分を統合`)
-      : text('新建角色', 'Create character', '人物を作成')
+    return text(
+      `新建并写入 ${activeCount} 章`,
+      `Create & write ${activeCount} ${pluralEn(activeCount, 'chapter')}`,
+      `作成して${activeCount}章を反映`,
+    )
   }
-  return chapterCount > 1
-    ? text(`归入并合并 ${chapterCount} 章状态`, `Merge ${chapterCount} ${pluralEn(chapterCount, 'chapter')}`, `${chapterCount}章分を統合`)
-    : text('归入已有角色', 'Merge into character', '既存人物に統合')
+  return text(
+    `归入并写入 ${activeCount} 章`,
+    `Merge & write ${activeCount} ${pluralEn(activeCount, 'chapter')}`,
+    `統合して${activeCount}章を反映`,
+  )
 }
 
 export function FinalizedCharacterGroupPanel({
@@ -86,42 +133,49 @@ export function FinalizedCharacterGroupPanel({
   identities,
   disabled = false,
   laterDisabled,
+  error = '',
+  reloadDisabled = false,
   onResolve,
   onLater,
+  onReload,
 }: FinalizedCharacterGroupPanelProps) {
   const text = useLocaleStore(s => s.text)
+  const radioName = useId()
+  const nameId = useId()
+  const roleId = useId()
+  const targetIdInput = useId()
   const roleLabel = (role: string | undefined) => {
     if (!role) return undefined
     const { zhCN, enUS, jaJP } = getCharacterRoleLabels(role)
     return text(zhCN, enUS, jaJP)
   }
 
-  const occurrenceSignature = `${group.groupKey}|${group.occurrences.map(occ => `${occ.proposalBatchId}:${occ.selectionKey}`).join('|')}`
+  const occurrenceSignature = `${group.groupKey}|${group.occurrences.map(occurrenceKey).join('|')}`
   const singleMatchedId = group.candidateIds.length === 1 && identities.some(i => i.characterId === group.candidateIds[0])
     ? group.candidateIds[0]!
     : ''
   const [trackedSignature, setTrackedSignature] = useState(occurrenceSignature)
   const [trackedSingleMatchedId, setTrackedSingleMatchedId] = useState(singleMatchedId)
   const [selectionTouched, setSelectionTouched] = useState(false)
-  const [splitMode, setSplitMode] = useState(false)
   const [mode, setMode] = useState<'create' | 'map'>(singleMatchedId ? 'map' : 'create')
   const [targetId, setTargetId] = useState(singleMatchedId || identities[0]?.characterId || '')
   const [addAlias, setAddAlias] = useState(true)
   const [draftName, setDraftName] = useState(group.displayName)
-  const [draftRole, setDraftRole] = useState<CharacterRole | ''>(group.mergedProfile.role ?? '')
-  const [draftProfile, setDraftProfile] = useState<Record<ProfileTextKey, string>>(() => initialDraftProfile(group))
+  const [editedRole, setEditedRole] = useState<CharacterRole | '' | undefined>(undefined)
+  const [editedProfile, setEditedProfile] = useState<Partial<Record<ProfileTextKey, string>>>({})
+  const [overrides, setOverrides] = useState<Record<string, ChapterOverride>>({})
 
   if (trackedSignature !== occurrenceSignature) {
     setTrackedSignature(occurrenceSignature)
     setTrackedSingleMatchedId(singleMatchedId)
     setSelectionTouched(false)
-    if (group.occurrences.length <= 1 && splitMode) setSplitMode(false)
     setMode(singleMatchedId ? 'map' : 'create')
     setTargetId(singleMatchedId || identities[0]?.characterId || '')
     setAddAlias(true)
     setDraftName(group.displayName)
-    setDraftRole(group.mergedProfile.role ?? '')
-    setDraftProfile(initialDraftProfile(group))
+    setEditedRole(undefined)
+    setEditedProfile({})
+    setOverrides({})
   } else {
     let targetUpdated = false
     if (trackedSingleMatchedId !== singleMatchedId) {
@@ -143,273 +197,440 @@ export function FinalizedCharacterGroupPanel({
   const selectedTarget = identities.find(i => i.characterId === targetId)
   const aliasEligible = canAddGroupAlias(group.displayName, selectedTarget)
   const hasMergedStaticProfile = Boolean(
-    group.mergedProfile.role || PROFILE_TEXT_FIELDS.some(([key]) => Boolean(group.mergedProfile[key])),
+    group.mergedProfile.role || ALL_PROFILE_FIELDS.some(([key]) => Boolean(group.mergedProfile[key])),
   )
-  const allRefs = group.occurrences.map(occ => ({ proposalBatchId: occ.proposalBatchId, selectionKey: occ.selectionKey }))
+  const allRefs = group.occurrences.map(occurrenceRef)
 
-  const metaLine = text(
-    `首次出场 第 ${group.firstChapter} 章 · 共 ${group.chapterCount} 章动态证据`,
-    `First appears Ch. ${group.firstChapter} · ${group.chapterCount} ${pluralEn(group.chapterCount, 'chapter')} of state evidence`,
-    `初登場 第${group.firstChapter}章 · 全${group.chapterCount}章の状態記録`,
+  const getOverride = (occ: PendingFinalizedCharacterOccurrence): ChapterOverride =>
+    overrides[occurrenceKey(occ)] ?? 'follow'
+
+  const followOccurrences = group.occurrences.filter(occ => getOverride(occ) === 'follow')
+  const activeOccurrences = group.occurrences.filter(occ => getOverride(occ) !== 'skip')
+  const groupCreateBaseProfile = followOccurrences.length === group.occurrences.length
+    ? group.mergedProfile
+    : mergeOccurrenceProfileFields(followOccurrences)
+  const effectiveRole: CharacterRole | '' = editedRole !== undefined
+    ? editedRole
+    : (groupCreateBaseProfile.role ?? '')
+  const effectiveProfileValue = (key: ProfileTextKey): string => (
+    Object.hasOwn(editedProfile, key)
+      ? (editedProfile[key] ?? '')
+      : extractProfileField(groupCreateBaseProfile, key)
   )
+  const hasPerChapterOverride = group.occurrences.some(occ => getOverride(occ) !== 'follow')
+  const missingOverrideTarget = group.occurrences.some(occ => {
+    const value = getOverride(occ)
+    if (!value.startsWith('map:')) return false
+    const mappedId = value.slice(4)
+    return !identities.some(item => item.characterId === mappedId)
+  })
+  const needsGroupCreateName = followOccurrences.length > 0 && mode === 'create'
+  const needsGroupMapTarget = followOccurrences.length > 0 && mode === 'map'
+  const confirmDisabled = disabled
+    || group.occurrences.length === 0
+    || missingOverrideTarget
+    || (needsGroupCreateName && !draftName.trim())
+    || (needsGroupMapTarget && !selectedTarget)
 
   const handleConfirm = () => {
-    if (mode === 'create') {
+    if (confirmDisabled) return
+    const steps: ResolveFinalizedGroupInput[] = []
+    const followCreate: PendingFinalizedCharacterOccurrence[] = []
+    const separateCreates: PendingFinalizedCharacterOccurrence[] = []
+    const mapBuckets = new Map<string, PendingFinalizedCharacterOccurrence[]>()
+    const skipped: PendingFinalizedCharacterOccurrence[] = []
+
+    for (const occ of group.occurrences) {
+      const choice = getOverride(occ)
+      if (choice === 'skip') {
+        skipped.push(occ)
+      } else if (choice === 'create') {
+        separateCreates.push(occ)
+      } else if (choice.startsWith('map:')) {
+        const mappedId = choice.slice(4)
+        const bucket = mapBuckets.get(mappedId) ?? []
+        bucket.push(occ)
+        mapBuckets.set(mappedId, bucket)
+      } else if (mode === 'create') {
+        followCreate.push(occ)
+      } else if (selectedTarget) {
+        const bucket = mapBuckets.get(selectedTarget.characterId) ?? []
+        bucket.push(occ)
+        mapBuckets.set(selectedTarget.characterId, bucket)
+      }
+    }
+
+    if (followCreate.length > 0) {
       const trimmedName = draftName.trim()
       if (!trimmedName) return
       const fields: CharacterStaticFields = { name: trimmedName }
-      if (draftRole) fields.role = draftRole
-      for (const [key] of PROFILE_TEXT_FIELDS) {
-        const val = draftProfile[key].trim()
+      if (effectiveRole) fields.role = effectiveRole
+      for (const [key] of ALL_PROFILE_FIELDS) {
+        const val = effectiveProfileValue(key).trim()
         if (val) fields[key] = val
       }
-      onResolve({ action: 'create', items: allRefs, fields })
+      steps.push({
+        action: 'create',
+        items: followCreate.map(occurrenceRef),
+        fields,
+      })
+    }
+
+    for (const occ of separateCreates) {
+      steps.push({
+        action: 'create',
+        items: [occurrenceRef(occ)],
+        fields: occ.fields,
+      })
+    }
+
+    for (const [mappedId, occs] of mapBuckets) {
+      const target = identities.find(item => item.characterId === mappedId)
+      if (!target) return
+      const isSelectedGroupTarget = mode === 'map' && selectedTarget?.characterId === mappedId
+      const fields = occs.length === group.occurrences.length
+        ? group.mergedProfile
+        : mergeOccurrenceProfileFields(occs)
+      steps.push(buildMapGroupInput({
+        items: occs.map(occurrenceRef),
+        target,
+        displayName: group.displayName,
+        addAlias: isSelectedGroupTarget ? addAlias : true,
+        fields,
+      }))
+    }
+
+    if (skipped.length > 0) {
+      steps.push({
+        action: 'reject',
+        items: skipped.map(occurrenceRef),
+      })
+    }
+
+    if (steps.length === 1) {
+      onResolve(steps[0]!)
       return
     }
-    if (!selectedTarget) return
-    onResolve(buildMapGroupInput({
-      items: allRefs,
-      target: selectedTarget,
-      displayName: group.displayName,
-      addAlias,
-      fields: group.mergedProfile,
-    }))
+    onResolve(steps)
   }
 
+  const subtitle = text(
+    `首次出场第 ${group.firstChapter} 章，共 ${group.chapterCount} 章有状态记录`,
+    `First appears in Chapter ${group.firstChapter}; ${group.chapterCount} ${pluralEn(group.chapterCount, 'chapter')} with state records`,
+    `初登場は第${group.firstChapter}章、全${group.chapterCount}章の状態記録があります`,
+  )
+
   return (
-    <section
-      className="cast-group-panel"
-      aria-label={text(`定稿人物聚合决策：${group.displayName}`, `Grouped finalized character decision: ${group.displayName}`, `定稿人物の統合確認：${group.displayName}`)}
-    >
-      <div className="cast-group-head">
-        <div className="cast-group-title-wrap">
-          <h4 className="cast-group-title">{group.displayName}</h4>
-          <span className="cast-group-meta">{metaLine}</span>
-        </div>
-        {(splitMode || group.occurrences.length > 1) && (
+    <InkDialog
+      open
+      onOpenChange={next => { if (!next && !(laterDisabled ?? disabled)) onLater() }}
+      className="cast-group-dialog"
+      title={text(`处理定稿角色：${group.displayName}`, `Handle finalized character: ${group.displayName}`, `定稿人物の処理：${group.displayName}`)}
+      description={subtitle}
+      footer={(
+        <>
+          <Button
+            variant="text"
+            size="sm"
+            className="cast-group-later"
+            disabled={laterDisabled ?? disabled}
+            onClick={onLater}
+          >
+            {text('以后再说', 'Decide later', '後で決める')}
+          </Button>
           <Button
             variant="text"
             size="sm"
             disabled={disabled}
-            onClick={() => setSplitMode(current => !current)}
+            onClick={() => onResolve({ action: 'reject', items: allRefs })}
           >
-            {splitMode ? <Layers size={14} aria-hidden /> : <Split size={14} aria-hidden />}
-            {splitMode
-              ? text('返回合并视图', 'Back to merged view', '統合表示に戻る')
-              : text('拆分为逐章处理', 'Split by chapter', '章ごとに分けて処理')}
+            {text('忽略这个角色', 'Ignore character', 'この人物を無視')}
           </Button>
-        )}
-      </div>
-
-      {matchedNames.length > 0 && (
-        <p className="cast-group-hint">
-          {text(`已有匹配角色：${matchedNames.join('、')}`, `Existing match: ${matchedNames.join(', ')}`, `既存の候補：${matchedNames.join('、')}`)}
-        </p>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={confirmDisabled}
+            onClick={handleConfirm}
+          >
+            {primaryActionLabel(mode, hasPerChapterOverride, activeOccurrences.length, text)}
+          </Button>
+        </>
       )}
+    >
+      <div className="cast-group-body">
+        {error && (
+          <div role="alert" className="cast-group-alert">
+            <span>{error}</span>
+            {onReload && (
+              <Button variant="text" size="sm" disabled={reloadDisabled} onClick={onReload}>
+                {text('重新读取', 'Read again', '再読み込み')}
+              </Button>
+            )}
+          </div>
+        )}
 
-      {splitMode ? (
-        <div className="cast-group-split-list">
-          <p className="cast-group-hint">
-            {text('逐章单独处理：每章可分别新建、归入已有角色或忽略，不影响其余章节。', 'Handle each chapter separately without affecting other chapters.', '章ごとに新規作成・既存統合・無視を選べます。他の章には影響しません。')}
+        {matchedNames.length > 0 && (
+          <p className="cast-group-note">
+            {text(`已有匹配角色：${matchedNames.join('、')}`, `Existing match: ${matchedNames.join(', ')}`, `既存の候補：${matchedNames.join('、')}`)}
           </p>
-          {group.occurrences.map(occ => (
-            <SplitOccurrenceCard
-              key={`${occ.proposalBatchId}:${occ.selectionKey}`}
-              occ={occ}
-              identities={identities}
-              disabled={disabled}
-              roleLabel={roleLabel}
-              onResolve={onResolve}
-            />
-          ))}
-          <div className="cast-suggestion-decide">
-            <Button variant="text" size="sm" disabled={laterDisabled ?? disabled} onClick={onLater}>
-              {text('以后再说', 'Decide later', '後で決める')}
-            </Button>
-          </div>
-        </div>
-      ) : (
-        <>
-          <div className="cast-group-mode">
-            <SegmentedControl
-              label={text('处理方式', 'Resolution mode', '処理方法')}
-              value={mode}
-              onChange={nextMode => {
-                setSelectionTouched(true)
-                setMode(nextMode)
-              }}
-              options={[
-                {
-                  value: 'create',
-                  label: group.chapterCount > 1
-                    ? text('新建角色并合并', 'Create & merge', '新規作成して統合')
-                    : text('新建独立角色', 'Create character', '新規人物として追加'),
-                },
-                {
-                  value: 'map',
-                  label: text('归入已有角色', 'Merge into existing', '既存人物に統合'),
-                  disabled: identities.length === 0,
-                },
-              ]}
-            />
-          </div>
+        )}
 
-          {mode === 'create' ? (
-            <div className="cast-group-profile">
-              <div className="cast-group-section-title">
-                {text('轻量档案初稿（可微调）', 'Light profile draft (editable)', 'プロフィール下書き（編集可）')}
+        <fieldset className="cast-group-fieldset">
+          <legend>{text('处理方式', 'How to handle', '処理方法')}</legend>
+          <div className="cast-group-modes">
+            <label className="cast-group-mode">
+              <input
+                type="radio"
+                name={radioName}
+                value="create"
+                checked={mode === 'create'}
+                disabled={disabled}
+                onChange={() => {
+                  setSelectionTouched(true)
+                  setMode('create')
+                }}
+              />
+              <span>
+                <b>{text('新建为角色', 'Create as new character', '新しい人物として作成')}</b>
+                <small>
+                  {text(
+                    `按 ${group.chapterCount} 章记录建一张新角色卡`,
+                    `Create a new profile from ${group.chapterCount} ${pluralEn(group.chapterCount, 'chapter')}`,
+                    `${group.chapterCount}章分の記録で新しい人物カードを作成`,
+                  )}
+                </small>
+              </span>
+            </label>
+
+            <label className="cast-group-mode">
+              <input
+                type="radio"
+                name={radioName}
+                value="map"
+                checked={mode === 'map'}
+                disabled={disabled || identities.length === 0}
+                onChange={() => {
+                  setSelectionTouched(true)
+                  setMode('map')
+                }}
+              />
+              <span>
+                <b>{text('归入已有角色', 'Merge into existing', '既存の人物に統合')}</b>
+                <small>{text('记录写进已有角色的时间线', 'Write records into an existing timeline', '既存の人物のタイムラインに反映')}</small>
+              </span>
+            </label>
+          </div>
+        </fieldset>
+
+        {mode === 'create' ? (
+          <div className="cast-group-section">
+            <div className="cast-group-two-col">
+              <div className="pi-field">
+                <label htmlFor={nameId}>{text('姓名', 'Name', '名前')}</label>
+                <input
+                  id={nameId}
+                  className="pi-input"
+                  aria-label={text('人物姓名', 'Character name', '人物名')}
+                  disabled={disabled}
+                  value={draftName}
+                  onChange={event => setDraftName(event.target.value)}
+                />
               </div>
-              <div className="cast-group-profile-grid">
-                <label className="pi-field cast-group-field">
-                  <span>{text('姓名', 'Name', '名前')}</span>
-                  <input
-                    className="pi-input cast-group-input"
-                    aria-label={text('人物姓名', 'Character name', '人物名')}
-                    disabled={disabled}
-                    value={draftName}
-                    onChange={event => setDraftName(event.target.value)}
-                  />
-                </label>
-                <label className="pi-field cast-group-field">
-                  <span>{text('角色定位', 'Role', '役割')}</span>
-                  <NativeSelect
-                    aria-label={text('角色定位', 'Role', '役割')}
-                    disabled={disabled}
-                    value={draftRole}
-                    onChange={event => setDraftRole(event.target.value as CharacterRole | '')}
-                  >
-                    <option value="">{text('未指定', 'Unspecified', '未指定')}</option>
-                    {CHARACTER_ROLES.map(role => (
-                      <option key={role} value={role}>{roleLabel(role)}</option>
-                    ))}
-                  </NativeSelect>
-                </label>
-                {PROFILE_TEXT_FIELDS.map(([key, zh, en, ja, span]) => (
-                  <label
-                    key={key}
-                    className={profileFieldClass(span)}
-                  >
+              <div className="pi-field">
+                <label htmlFor={roleId}>{text('角色定位', 'Role', '役割')}</label>
+                <NativeSelect
+                  id={roleId}
+                  aria-label={text('角色定位', 'Role', '役割')}
+                  disabled={disabled}
+                  value={effectiveRole}
+                  onChange={event => setEditedRole(event.target.value as CharacterRole | '')}
+                >
+                  <option value="">{text('未指定', 'Unspecified', '未指定')}</option>
+                  {CHARACTER_ROLES.map(role => (
+                    <option key={role} value={role}>{roleLabel(role)}</option>
+                  ))}
+                </NativeSelect>
+              </div>
+            </div>
+
+            <details className="cast-group-details">
+              <summary className="cast-group-details-summary pi-focusable">
+                <ChevronRight size={14} className="cast-group-chevron" aria-hidden="true" />
+                {text('补充档案（正文里提到的，可改）', 'Additional profile details (from prose, editable)', '補足プロフィール（本文から抽出・編集可）')}
+              </summary>
+              <div className="cast-group-details-body">
+                <div className="cast-group-two-col">
+                  {COMPACT_PROFILE_FIELDS.map(([key, zh, en, ja]) => (
+                    <label key={key} className="pi-field">
+                      <span>{text(zh, en, ja)}</span>
+                      <input
+                        className="pi-input"
+                        aria-label={text(zh, en, ja)}
+                        placeholder={text('正文未提及，可留空', 'Not stated in prose', '本文に記載なし')}
+                        disabled={disabled}
+                        value={effectiveProfileValue(key)}
+                        onChange={event => setEditedProfile(prev => ({ ...prev, [key]: event.target.value }))}
+                      />
+                    </label>
+                  ))}
+                </div>
+                {LONG_PROFILE_FIELDS.map(([key, zh, en, ja]) => (
+                  <label key={key} className="pi-field">
                     <span>{text(zh, en, ja)}</span>
-                    <input
-                      className="pi-input cast-group-input"
-                      aria-label={text(zh, en, ja)}
-                      placeholder={text('正文未提及，可留空', 'Not stated in prose', '本文に記載なし')}
-                      disabled={disabled}
-                      value={draftProfile[key]}
-                      onChange={event => setDraftProfile(prev => ({ ...prev, [key]: event.target.value }))}
-                    />
+                    {key === 'background' ? (
+                      <textarea
+                        className="pi-input cast-group-textarea"
+                        rows={2}
+                        aria-label={text(zh, en, ja)}
+                        placeholder={text('正文未提及，可留空', 'Not stated in prose', '本文に記載なし')}
+                        disabled={disabled}
+                        value={effectiveProfileValue(key)}
+                        onChange={event => setEditedProfile(prev => ({ ...prev, [key]: event.target.value }))}
+                      />
+                    ) : (
+                      <input
+                        className="pi-input"
+                        aria-label={text(zh, en, ja)}
+                        placeholder={text('正文未提及，可留空', 'Not stated in prose', '本文に記載なし')}
+                        disabled={disabled}
+                        value={effectiveProfileValue(key)}
+                        onChange={event => setEditedProfile(prev => ({ ...prev, [key]: event.target.value }))}
+                      />
+                    )}
                   </label>
                 ))}
               </div>
+            </details>
+          </div>
+        ) : (
+          <div className="cast-group-section">
+            <div className="pi-field">
+              <label htmlFor={targetIdInput}>{text('归入哪位角色', 'Merge into character', '統合先の人物')}</label>
+              <NativeSelect
+                id={targetIdInput}
+                aria-label={text(`归入目标角色：${group.displayName}`, `Target character: ${group.displayName}`, `統合先の人物：${group.displayName}`)}
+                disabled={disabled}
+                value={targetId}
+                onChange={event => {
+                  setSelectionTouched(true)
+                  setTargetId(event.target.value)
+                }}
+              >
+                {targetId && !selectedTarget && (
+                  <option value={targetId} disabled>
+                    {text('原目标角色已移除，请重新选择', 'Selected target was removed; choose another character', '選択先の人物は削除されました。別の人物を選んでください')}
+                  </option>
+                )}
+                {identities.map(identity => (
+                  <option key={identity.characterId} value={identity.characterId}>
+                    {formatIdentityOptionLabel(identity, roleLabel, { includeSuffix: true })}
+                  </option>
+                ))}
+              </NativeSelect>
             </div>
-          ) : (
-            <div className="cast-group-map">
-              <label className="pi-field cast-group-field">
-                <span>{text('归入目标角色', 'Target character', '統合先の人物')}</span>
-                <NativeSelect
-                  aria-label={text(`归入目标角色：${group.displayName}`, `Target character: ${group.displayName}`, `統合先の人物：${group.displayName}`)}
-                  disabled={disabled}
-                  value={targetId}
-                  onChange={event => {
-                    setSelectionTouched(true)
-                    setTargetId(event.target.value)
-                  }}
-                >
-                  {targetId && !selectedTarget && (
-                    <option value={targetId} disabled>
-                      {text('原目标角色已移除，请重新选择', 'Selected target was removed; choose another character', '選択先の人物は削除されました。別の人物を選んでください')}
-                    </option>
+            {aliasEligible && (
+              <Check
+                checked={addAlias}
+                onChange={setAddAlias}
+                disabled={disabled}
+                label={text(`把「${group.displayName}」记为别名`, `Add “${group.displayName}” as an alias`, `「${group.displayName}」を別名として登録`)}
+              />
+            )}
+            <p className="cast-group-quiet-note">
+              {text('只补空白项，不覆盖已有设定。', 'Only fills blank fields; never overwrites existing details.', '空欄のみ補完し、既存の設定は上書きしません。')}
+            </p>
+            {hasMergedStaticProfile && (
+              <details className="cast-group-details">
+                <summary className="cast-group-details-summary pi-focusable">
+                  <ChevronRight size={14} className="cast-group-chevron" aria-hidden="true" />
+                  {text('正文里提到的档案补充', 'Profile details extracted from prose', '本文から抽出された補足情報')}
+                </summary>
+                <ul className="cast-group-state-list">
+                  {group.mergedProfile.role && (
+                    <li>
+                      <span className="cast-group-state-label">{text('角色定位：', 'Role: ', '役割：')}</span>
+                      <span className="cast-group-state-value">{roleLabel(group.mergedProfile.role)}</span>
+                    </li>
                   )}
-                  {identities.map(identity => (
-                    <option key={identity.characterId} value={identity.characterId}>
-                      {formatIdentityOptionLabel(identity, roleLabel, { includeSuffix: true })}
-                    </option>
-                  ))}
-                </NativeSelect>
-              </label>
-              {aliasEligible && (
-                <Check
-                  checked={addAlias}
-                  onChange={setAddAlias}
-                  disabled={disabled}
-                  label={text(`将「${group.displayName}」记为该角色别名`, `Add “${group.displayName}” as an alias`, `「${group.displayName}」をこの人物の別名に登録`)}
-                />
-              )}
-              {hasMergedStaticProfile && (
-                <div className="cast-group-profile-preview">
-                  <div className="cast-group-section-title">
-                    {text('提取到的静态初稿（仅补充空白项，不覆盖已有设定）', 'Extracted profile (fills empty fields only)', '抽出プロフィール（空欄のみ補完）')}
+                  {ALL_PROFILE_FIELDS.map(([key, zh, en, ja]) => group.mergedProfile[key] ? (
+                    <li key={key}>
+                      <span className="cast-group-state-label">{text(`${zh}：`, `${en}: `, `${ja}：`)}</span>
+                      <span className="cast-group-state-value">{group.mergedProfile[key]}</span>
+                    </li>
+                  ) : null)}
+                </ul>
+              </details>
+            )}
+          </div>
+        )}
+
+        <div className="cast-group-chapters">
+          <div className="cast-group-section-heading">{text('各章记录', 'Chapter records', '各章の記録')}</div>
+          <ul className="cast-group-chapter-list">
+            {group.occurrences.map(occ => {
+              const key = occurrenceKey(occ)
+              const overrideValue = getOverride(occ)
+              const missingTarget = overrideValue.startsWith('map:')
+                && !identities.some(item => item.characterId === overrideValue.slice(4))
+              const presentStateFields = CHARACTER_STATE_TEXT_FIELDS.filter(field => Boolean(occ.currentState[field]))
+              const hasDetails = Boolean(occ.evidenceText) || presentStateFields.length > 0
+              return (
+                <li key={key} className="cast-group-chapter-item" data-chapter={occ.chapterNumber}>
+                  <div className="cast-group-chapter-row">
+                    <span className="cast-group-chapter-no">{occ.chapterNumber}</span>
+                    <span className="cast-group-chapter-summary">{summarizeOccurrence(occ)}</span>
+                    <NativeSelect
+                      className="cast-group-chapter-select"
+                      aria-label={text(`第 ${occ.chapterNumber} 章处理方式`, `Chapter ${occ.chapterNumber} action`, `第${occ.chapterNumber}章の処理`)}
+                      disabled={disabled}
+                      value={overrideValue}
+                      onChange={event => {
+                        const nextValue = event.target.value as ChapterOverride
+                        setOverrides(prev => ({ ...prev, [key]: nextValue }))
+                      }}
+                    >
+                      {missingTarget && (
+                        <option value={overrideValue} disabled>
+                          {text('原目标角色已移除，请重新选择', 'Selected target was removed; choose another action', '選択先の人物は削除されました。別の操作を選んでください')}
+                        </option>
+                      )}
+                      <option value="follow">{text('随上面的选择', 'Follow above', '上の選択に従う')}</option>
+                      <option value="create">{text('单独新建', 'Create separately', '個別に新規作成')}</option>
+                      {identities.map(identity => (
+                        <option key={identity.characterId} value={`map:${identity.characterId}`}>
+                          {text('归入：', 'Merge into: ', '統合先：')}{formatIdentityOptionLabel(identity, roleLabel, { includeSuffix: true })}
+                        </option>
+                      ))}
+                      <option value="skip">{text('跳过这一章', 'Skip this chapter', 'この章をスキップ')}</option>
+                    </NativeSelect>
                   </div>
-                  <ul className="cast-group-state-list">
-                    {group.mergedProfile.role && (
-                      <li>
-                        <span className="cast-group-state-label">{text('角色定位：', 'Role: ', '役割：')}</span>
-                        <span className="cast-group-state-value">{roleLabel(group.mergedProfile.role)}</span>
-                      </li>
-                    )}
-                    {PROFILE_TEXT_FIELDS.map(([key, zh, en, ja]) => group.mergedProfile[key] ? (
-                      <li key={key}>
-                        <span className="cast-group-state-label">{text(`${zh}：`, `${en}: `, `${ja}：`)}</span>
-                        <span className="cast-group-state-value">{group.mergedProfile[key]}</span>
-                      </li>
-                    ) : null)}
-                  </ul>
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="cast-group-chapters">
-            <div className="cast-group-section-title">
-              {text(
-                `按章动态证据（共 ${group.chapterCount} 章，按章号升序写入时间线）`,
-                `Chapter state evidence (${group.chapterCount} ${pluralEn(group.chapterCount, 'chapter')}, replayed in chapter order)`,
-                `章別の状態記録（全${group.chapterCount}章・章順にタイムラインへ反映）`,
-              )}
-            </div>
-            <div className="cast-group-chapter-list">
-              {group.occurrences.map((occ, index) => (
-                <details
-                  key={`${occ.proposalBatchId}:${occ.selectionKey}`}
-                  className="cast-group-chapter"
-                  open={index === 0}
-                >
-                  <summary className="cast-group-chapter-summary">
-                    <ChevronRight size={14} className="cast-group-chevron" aria-hidden />
-                    <span className="cast-group-chapter-num">
-                      {text(`第 ${occ.chapterNumber} 章`, `Ch. ${occ.chapterNumber}`, `第${occ.chapterNumber}章`)}
-                    </span>
-                    <span className="cast-group-chapter-preview">{summarizeOccurrence(occ)}</span>
-                  </summary>
-                  <OccurrenceStateDetails occ={occ} text={text} />
-                </details>
-              ))}
-            </div>
-          </div>
-
-          <div className="cast-suggestion-decide">
-            <Button variant="text" size="sm" disabled={laterDisabled ?? disabled} onClick={onLater}>
-              {text('以后再说', 'Decide later', '後で決める')}
-            </Button>
-            <Button
-              variant="text"
-              size="sm"
-              disabled={disabled}
-              onClick={() => onResolve({ action: 'reject', items: allRefs })}
-            >
-              {text('忽略', 'Ignore', '無視')}
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={disabled || (mode === 'create' ? !draftName.trim() : !selectedTarget)}
-              onClick={handleConfirm}
-            >
-              {confirmActionLabel(mode, group.chapterCount, text)}
-            </Button>
-          </div>
-        </>
-      )}
-    </section>
+                  {hasDetails && (
+                    <details className="cast-group-quote-details">
+                      <summary className="cast-group-details-summary pi-focusable">
+                        <ChevronRight size={13} className="cast-group-chevron" aria-hidden="true" />
+                        {text('原文', 'Excerpt', '原文')}
+                      </summary>
+                      <div className="cast-group-quote-body">
+                        {presentStateFields.length > 0 && (
+                          <ul className="cast-group-state-list">
+                            {presentStateFields.map(field => (
+                              <li key={field}>
+                                <span className="cast-group-state-label">{text(...STATE_FIELD_LABELS[field])}{text('：', ': ', '：')}</span>
+                                <span className="cast-group-state-value">{occ.currentState[field]}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        {occ.evidenceText && <blockquote className="cast-group-quote">{occ.evidenceText}</blockquote>}
+                      </div>
+                    </details>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      </div>
+    </InkDialog>
   )
 }

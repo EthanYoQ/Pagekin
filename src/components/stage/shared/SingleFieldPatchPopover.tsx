@@ -14,6 +14,7 @@ import { StageModelSelect } from './StageModelSelect'
 export interface SingleFieldPatchPopoverProps {
   targetKey?: string
   mode: 'patch' | 'expand'
+  previewVariant?: 'setup' | 'character'
   fieldLabel: string
   currentValue: string
   disabled?: boolean
@@ -22,6 +23,8 @@ export interface SingleFieldPatchPopoverProps {
   triggerClassName?: string
   onGenerate: (instruction: string, modelId: string | null, signal?: AbortSignal) => Promise<PatchFieldResult>
   onAccept: (patchedText: string) => void
+  onRewrite?: () => void
+  rewriteDisabled?: boolean
 }
 
 type PatchPopoverState =
@@ -33,6 +36,7 @@ type PatchPopoverState =
 export default function SingleFieldPatchPopover({
   targetKey,
   mode,
+  previewVariant = 'setup',
   fieldLabel,
   currentValue,
   disabled = false,
@@ -41,6 +45,8 @@ export default function SingleFieldPatchPopover({
   triggerClassName,
   onGenerate,
   onAccept,
+  onRewrite,
+  rewriteDisabled = false,
 }: SingleFieldPatchPopoverProps) {
   const text = useLocaleStore(s => s.text)
   const models = useLLMStore(s => s.models)
@@ -148,6 +154,12 @@ export default function SingleFieldPatchPopover({
     resetAndClose()
   }
 
+  const handleRewrite = () => {
+    if (!onRewrite || busy || rewriteDisabled) return
+    resetAndClose()
+    onRewrite()
+  }
+
   const renderActions = () => {
     if (state.kind === 'preview') {
       return (
@@ -169,6 +181,17 @@ export default function SingleFieldPatchPopover({
       : text('生成预览', 'Generate preview', 'プレビュー生成')
     return (
       <>
+        {onRewrite && (
+          <Button
+            variant="text"
+            size="sm"
+            className="stage-field-patch-rewrite"
+            disabled={busy || rewriteDisabled}
+            onClick={handleRewrite}
+          >
+            {text('整段重写', 'Rewrite whole field', '全文を書き直す')}
+          </Button>
+        )}
         <Button variant="text" size="sm" disabled={busy} onClick={resetAndClose}>
           {text('取消', 'Cancel', 'キャンセル')}
         </Button>
@@ -219,6 +242,7 @@ export default function SingleFieldPatchPopover({
           tabIndex={-1}
           className="pi-popover stage-field-patch-pop"
           data-align={align}
+          data-preview-variant={previewVariant}
         >
           <h3 id={titleId} className="pi-popover-title">{popoverTitle}</h3>
 
@@ -259,9 +283,7 @@ export default function SingleFieldPatchPopover({
 
           {state.kind === 'preview' && (
             <div className="stage-field-patch-preview">
-              {state.result.summary && (
-                <p className="stage-field-patch-summary">{state.result.summary}</p>
-              )}
+              <p className="stage-field-patch-heading">{text('改后', 'After', '変更後')}</p>
               <div className="stage-field-patch-diff-box" aria-label={text('改动对比', 'Changes', '変更の比較')}>
                 <FieldDiff before={state.baselineValue} after={state.result.patchedText} />
               </div>
