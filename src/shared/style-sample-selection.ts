@@ -69,17 +69,30 @@ export function selectStyleSampleChapterNumbers(
     .map(index => pool[index]!.number)
 }
 
+function orderedChaptersWithPosition<
+  T extends { number: number; title: string; content: string },
+>(chapters: readonly T[]): Array<{ chapter: T; orderIndex: number }> {
+  const uniqueNumbers = new Set(chapters.map(chapter => chapter.number)).size === chapters.length
+  const ordered = uniqueNumbers
+    ? [...chapters].sort((left, right) => left.number - right.number)
+    : [...chapters]
+  return ordered.map((chapter, orderIndex) => ({ chapter, orderIndex }))
+}
+
 export function selectStyleSampleChapters<
   T extends { number: number; title: string; content: string },
 >(chapters: readonly T[], count = 5): T[] {
   if (count <= 0 || chapters.length === 0) return []
-  const byNumber = new Map(chapters.map(chapter => [chapter.number, chapter]))
-  const selectedNumbers = selectStyleSampleChapterNumbers(
-    chapters.map(classifyStyleSampleChapter),
+  const ordered = orderedChaptersWithPosition(chapters)
+  const selectedPositions = selectStyleSampleChapterNumbers(
+    ordered.map(({ chapter, orderIndex }) => ({
+      ...classifyStyleSampleChapter(chapter),
+      number: orderIndex,
+    })),
     count,
   )
-  return selectedNumbers
-    .map(number => byNumber.get(number))
+  return selectedPositions
+    .map(position => ordered[position]?.chapter)
     .filter((chapter): chapter is T => chapter !== undefined)
 }
 
@@ -92,15 +105,29 @@ export function selectStyleSampleChaptersWithEndpoints<
   T extends { number: number; title: string; content: string },
 >(chapters: readonly T[], count = 5): QuantileSampleWithEndpoints<T> {
   if (chapters.length === 0) return { quantileChapters: [], chapters: [] }
-  const sorted = [...chapters].sort((left, right) => left.number - right.number)
-  const quantileChapters = selectStyleSampleChapters(sorted, count)
+  const ordered = orderedChaptersWithPosition(chapters)
+  const selectedPositions = selectStyleSampleChapterNumbers(
+    ordered.map(({ chapter, orderIndex }) => ({
+      ...classifyStyleSampleChapter(chapter),
+      number: orderIndex,
+    })),
+    count,
+  )
+  const quantileChapters = selectedPositions
+    .map(position => ordered[position]?.chapter)
+    .filter((chapter): chapter is T => chapter !== undefined)
   const combined = new Map<number, T>()
-  combined.set(sorted[0]!.number, sorted[0]!)
-  for (const chapter of quantileChapters) combined.set(chapter.number, chapter)
-  const latest = sorted.at(-1)!
-  combined.set(latest.number, latest)
+  combined.set(0, ordered[0]!.chapter)
+  for (const position of selectedPositions) {
+    const entry = ordered[position]
+    if (entry) combined.set(position, entry.chapter)
+  }
+  const lastIndex = ordered.length - 1
+  combined.set(lastIndex, ordered[lastIndex]!.chapter)
   return {
     quantileChapters,
-    chapters: [...combined.values()].sort((left, right) => left.number - right.number),
+    chapters: [...combined.entries()]
+      .sort(([left], [right]) => left - right)
+      .map(([, chapter]) => chapter),
   }
 }

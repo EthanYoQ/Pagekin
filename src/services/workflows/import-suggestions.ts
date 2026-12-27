@@ -218,16 +218,20 @@ export async function adoptImportSuggestions(
   session: ProjectSessionContext,
   projectPath: string,
   runId: string,
+  options?: { rejectUnsavedEdits?: boolean },
 ): Promise<void> {
-  assertNoUnsavedEditsForSuggestions(items, session)
+  if (options?.rejectUnsavedEdits) {
+    assertNoUnsavedEditsForSuggestions(items, session)
+  }
   const atClick = useProjectStore.getState().currentProject?.novelConfig
   const patch = Object.fromEntries(items.map(item => [item.field, item.inferred])) as Partial<Record<ImportFillField, string | number>>
   const expected = Object.fromEntries(items.map(item => [item.field, item.current])) as Partial<Record<ImportFillField, string | number>>
   const result = await ipc.invokeWithProjectSession(
     session,
-    'db:project-core-update-conditional',
-    { patch: patch as Partial<ProjectCoreData>, expected: expected as Partial<ProjectCoreData> },
+    'db:project-core-update',
+    patch as Partial<ProjectCoreData>,
     projectPath,
+    expected as Partial<ProjectCoreData>,
   )
   if (!result.success) {
     if (result.conflict || result.failure?.code === 'PROJECT_CORE_CONFLICT') {

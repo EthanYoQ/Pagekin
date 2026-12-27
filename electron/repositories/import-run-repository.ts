@@ -22,19 +22,19 @@ import {
   assertReferenceIsolatedEffectSchema,
   assertValidReferenceOptions,
   buildReferenceIsolatedReceipt,
-  carryForwardIsolatedReceipts,
   classifyReferenceChapters,
   createPreparationInspection,
   hasImportEffectLedger,
-  moduleOptionsEqual,
+  planRestartForReferenceRun,
   readRunOption as readRunOptionFromDb,
   readRunStageOptions as readRunStageOptionsFromDb,
+  reconcilePreparedResumableRun,
   reconcileRunModuleOptionsIfChanged,
+  reconfigurePreparedRunInDb,
   recordModuleOptions as recordModuleOptionsInDb,
   recordRunOption as recordRunOptionInDb,
-  replaceModuleOptions as replaceModuleOptionsInDb,
-  resolveRestartStage,
   validateStrictReferenceOptions,
+  writeCarriedForwardIsolatedReceipts,
   type ImportRunOptionKey,
 } from './import-run-module-options'
 import type {
@@ -2015,21 +2015,33 @@ export class ImportRunRepository {
       const requestedOptions = readRunStageOptions(runId, run.purpose)
       const resumable = matchingResumableRun(run.purpose, run.source_fingerprint, manifestFingerprint)
       if (resumable && resumable.id !== runId) {
-        if (resumable.purpose === 'reference' && resumable.stage === 'prepared' && resumable.status === 'ready') {
-          const freeze = readPortableRuntimeFreeze(getCurrentProjectPath())
-          if (!freeze.isFrozen('import_runs', resumable.id)) {
-            reconcileRunModuleOptionsIfChanged(db(), resumable.id, resumable.purpose, resumable.effect_namespace, requestedOptions, () => undefined)
+        const freeze = readPortableRuntimeFreeze(getCurrentProjectPath())
+        const reconciled = resumable.purpose === 'reference'
+          && resumable.stage === 'prepared'
+          && resumable.status === 'ready'
+          && !freeze.isFrozen('import_runs', resumable.id)
+          ? reconcilePreparedResumableRun(db(), {
+              resumableId: resumable.id, resumablePurpose: resumable.purpose,
+              resumableNamespace: resumable.effect_namespace, provisionalRunId: runId,
+              sourceIds: sources.map(source => source.source_id), chapters, requestedOptions,
+            })
+          : null
+        discardProvisionalParsingRun(runId)
+        if (reconciled && reconciled.classification !== 'new') {
+          return {
+            classification: reconciled.classification, run: undefined,
+            newChapterNumbers: reconciled.newChapterNumbers,
+            conflictChapterNumbers: reconciled.conflictChapterNumbers,
+            duplicateChapterNumbers: reconciled.duplicateChapterNumbers,
+            inspection: inspectionFor(reconciled.newChapterNumbers, reconciled.conflictChapterNumbers, reconciled.duplicateChapterNumbers),
           }
         }
-        const duplicateChapterNumbers = chapters.map(chapter => chapter.number)
-        discardProvisionalParsingRun(runId)
+        const duplicateChapterNumbers = reconciled ? reconciled.duplicateChapterNumbers : chapters.map(chapter => chapter.number)
+        const newChapterNumbers = reconciled ? reconciled.newChapterNumbers : []
         return {
-          classification: 'resumable' as const,
-          run: rowToSnapshot(readRunRow(resumable.id)!),
-          newChapterNumbers: [],
-          conflictChapterNumbers: [],
-          duplicateChapterNumbers,
-          inspection: inspectionFor([], [], duplicateChapterNumbers),
+          classification: 'resumable' as const, run: rowToSnapshot(readRunRow(resumable.id)!),
+          newChapterNumbers, conflictChapterNumbers: [], duplicateChapterNumbers,
+          inspection: inspectionFor(newChapterNumbers, [], duplicateChapterNumbers),
         }
       }
       if (overlappingResumableSourceRun(runId, run.purpose)) {
@@ -2448,23 +2460,18 @@ export class ImportRunRepository {
     return rows.map(row => rowToEffectReceipt(row, run))
   }
 
-  static configureOptions(runId: string, options: ImportRunModuleOptions): ImportRunSnapshot {
+  static reconfigurePreparedRun(
+    runId: string,
+    options: ImportRunModuleOptions,
+  ): { run?: ImportRunSnapshot; preparation?: ImportRunPreparationResult } {
     readPortableRuntimeFreeze(getCurrentProjectPath()).assertMutable('import_runs', runId)
-    return db().transaction(() => {
-      const run = readRunRow(runId)
-      if (!run) throw new Error('IMPORT_RUN_NOT_FOUND')
-      if (run.purpose !== 'reference' || run.stage !== 'prepared' || run.status !== 'ready' || run.resumable !== 1) {
-        throw new Error('IMPORT_RUN_OPTIONS_LOCKED')
-      }
-      const existing = readRunStageOptions(runId, run.purpose)
-      const normalized = validateStrictReferenceOptions(options, existing)
-      if (moduleOptionsEqual(existing, normalized)) {
-        return this.get(runId)!
-      }
-      replaceModuleOptionsInDb(db(), runId, run.effect_namespace, normalized)
-      db().prepare(`UPDATE import_runs SET updated_at = datetime('now') WHERE id = ?`).run(runId)
-      return this.get(runId)!
-    })()
+    return db().transaction(() => reconfigurePreparedRunInDb(db(), readRunRow(runId), options, id => this.get(id)))()
+  }
+
+  static configureOptions(runId: string, options: ImportRunModuleOptions): ImportRunSnapshot {
+    const result = this.reconfigurePreparedRun(runId, options)
+    if (!result.run) throw new Error('IMPORT_RUN_STATE_CONFLICT')
+    return result.run
   }
 
   static prepareEffectReceipt(
@@ -2742,12 +2749,10 @@ export class ImportRunRepository {
       `).run(runId, source.execution_epoch)
       if (fenced.changes !== 1) throw new Error('IMPORT_RUN_EXECUTOR_BUSY')
       const restartingParsing = source.stage === 'parsing'
-      const nextPlan = importStagesFor({
-        purpose: source.purpose,
-        blueprintsBeforeGlobal: previousOptions.blueprintsBeforeGlobal,
-        ...nextModuleOptions,
+      const { restartStage, carryForward } = planRestartForReferenceRun(db(), {
+        sourceRunId: runId, sourceStage: source.stage, purpose: source.purpose,
+        previousOptions, nextModuleOptions, importStagesFor,
       })
-      const restartStage = resolveRestartStage(source.stage, nextPlan)
       const nextNamespace = `import:${source.purpose}:${normalizedNextId}`
       db().prepare(`
         INSERT INTO import_runs (
@@ -2809,8 +2814,8 @@ export class ImportRunRepository {
                  title, content_fingerprint, content_size, content_snapshot
           FROM import_run_chapters WHERE run_id = ? ORDER BY chapter_number
         `).run(normalizedNextId, runId)
-        if (previousOptions.referenceIsolated && nextModuleOptions.referenceIsolated) {
-          carryForwardIsolatedReceipts(db(), runId, normalizedNextId, nextNamespace, new Set(nextPlan))
+        if (carryForward) {
+          writeCarriedForwardIsolatedReceipts(db(), carryForward.entries, normalizedNextId, nextNamespace)
         }
       }
       return this.get(normalizedNextId)!

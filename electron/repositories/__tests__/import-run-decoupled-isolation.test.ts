@@ -280,6 +280,9 @@ describe('decoupled import intents & reference isolation (zero migration)', () =
     expect(pathological.length).toBeGreaterThan(200_000)
     expect(extractDocxDocumentXmlText(pathological)).toBe('')
 
+    const nestedTextBox = '<w:document><w:body><w:p><w:r><w:t>Before</w:t></w:r><w:r><mc:AlternateContent><w:txbxContent><w:p><w:r><w:t>Inside</w:t></w:r></w:p></w:txbxContent></mc:AlternateContent></w:r><w:r><w:t>After</w:t></w:r></w:p></w:body></w:document>'
+    expect(extractDocxDocumentXmlText(nestedTextBox)).toBe('Before\n\nInside\n\nAfter')
+
     await expect(extractDocxText(Buffer.from('not-a-zip'))).rejects.toThrow('DOCX_INVALID_ARCHIVE')
   })
 
@@ -472,18 +475,179 @@ describe('decoupled import intents & reference isolation (zero migration)', () =
     expect(bpCtx.core.protagonistProfile).toBe('')
   })
 
-  it('performs atomic conditional core updates and rejects stale overwrites', () => {
-    ProjectCoreRepository.update({ writingStyle: '作者第一版文风' })
-    expect(ProjectCoreRepository.updateConditional(
+  it('performs atomic conditional core updates via update(patch, db, expected) and handles trailing newlines', () => {
+    ProjectCoreRepository.update({ writingStyle: '作者第一版文风\n' })
+    expect(() => ProjectCoreRepository.update(
       { writingStyle: '参考书文风' },
+      undefined,
       { writingStyle: '旧的过时值' },
-    )).toBe(false)
-    expect(ProjectCoreRepository.get()?.writingStyle).toBe('作者第一版文风')
+    )).toThrow('PROJECT_CORE_CONFLICT')
+    expect(ProjectCoreRepository.get()?.writingStyle).toBe('作者第一版文风\n')
 
-    expect(ProjectCoreRepository.updateConditional(
+    ProjectCoreRepository.update(
       { writingStyle: '参考书文风' },
+      undefined,
       { writingStyle: '作者第一版文风' },
-    )).toBe(true)
+    )
     expect(ProjectCoreRepository.get()?.writingStyle).toBe('参考书文风')
+  })
+
+  it('restarts at newly enabled earlier stages instead of skipping them while preserving valid carried receipts', () => {
+    const sourceId = '44444444-4444-4444-8444-444444444444'
+    const sourceFp = '9'.repeat(64)
+    const chapters = [chapter(1), chapter(2)]
+
+    ImportRunRepository.prepare(makeRequest(chapters, {
+      runId: 'restart-global-only',
+      sourceFingerprint: sourceFp,
+      sourceIds: [sourceId],
+      sourceFingerprints: [sourceFp],
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: false,
+      skipBlueprints: true,
+    }))
+    const exec1 = ImportRunRepository.startOrResume('restart-global-only', 'owner-g').execution
+    ImportRunRepository.fail('restart-global-only', 'global', { code: 'NETWORK_ERROR' }, exec1)
+
+    const restartedWithStyle = ImportRunRepository.restart('restart-global-only', 'restart-added-style', Date.now(), {
+      styleOnly: false,
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: false,
+      skipBlueprints: true,
+    })
+    expect(restartedWithStyle.stage).toBe('style')
+
+    const exec2 = ImportRunRepository.startOrResume('restart-added-style', 'owner-s').execution
+    ImportRunRepository.prepareEffectReceipt({
+      runId: 'restart-added-style',
+      stage: 'style',
+      batchId: 'done',
+      effectKey: 'writing-style',
+      kind: 'project-writing-style',
+      payload: { writingStyle: '已提交的隔离文风' },
+    }, exec2)
+    ImportRunRepository.commitEffectReceipt('restart-added-style', 'style', 'done', exec2)
+    ImportRunRepository.advanceStage('restart-added-style', 'style', 'global', exec2)
+    ImportRunRepository.fail('restart-added-style', 'global', { code: 'NETWORK_ERROR' }, exec2)
+
+    const restartedWithBlueprints = ImportRunRepository.restart('restart-added-style', 'restart-added-bp', Date.now(), {
+      styleOnly: false,
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: false,
+      skipBlueprints: false,
+    })
+    expect(restartedWithBlueprints.stage).toBe('blueprints')
+    const carried = ImportRunRepository.listEffectReceipts('restart-added-bp')
+    expect(carried).toHaveLength(1)
+    expect(carried[0]?.stage).toBe('style')
+  })
+
+  it('reclassifies full parsed chapters when prepared options expand or reconcile', () => {
+    const sourceA = '55555555-5555-4555-8555-555555555555'
+    const sourceB = '66666666-6666-4666-8666-666666666666'
+    const fpA = '1'.repeat(64)
+    const fpB = '2'.repeat(64)
+    const fpAB = '3'.repeat(64)
+
+    ImportRunRepository.prepare(makeRequest([chapter(1, '来自文件A的正文')], {
+      runId: 'done-style-a',
+      sourceFingerprint: fpA,
+      sourceIds: [sourceA],
+      sourceFingerprints: [fpA],
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+    }))
+    const execA = ImportRunRepository.startOrResume('done-style-a', 'owner-a').execution
+    ImportRunRepository.prepareEffectReceipt({
+      runId: 'done-style-a',
+      stage: 'style',
+      batchId: 'done',
+      effectKey: 'writing-style',
+      kind: 'project-writing-style',
+      payload: { writingStyle: '文件A文风' },
+    }, execA)
+    ImportRunRepository.commitEffectReceipt('done-style-a', 'style', 'done', execA)
+    ImportRunRepository.advanceStage('done-style-a', 'style', 'refresh', execA)
+    ImportRunRepository.completeBatch('done-style-a', 'refresh', 'done', execA)
+    ImportRunRepository.complete('done-style-a', execA)
+
+    ImportRunRepository.beginParsing({
+      runId: 'ab-style-then-bp',
+      purpose: 'reference',
+      sourceFingerprint: fpAB,
+      sourceIds: [sourceA, sourceB],
+      sourceFingerprints: [fpA, fpB],
+      sourceDisplay: [
+        { displayName: 'a.txt', mediaType: 'text/plain', size: 100 },
+        { displayName: 'b.txt', mediaType: 'text/plain', size: 100 },
+      ],
+      locale: 'zh-CN',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+    })
+    ImportRunRepository.commitParsedSource('ab-style-then-bp', sourceA, [chapter(1, '来自文件A的正文')])
+    ImportRunRepository.commitParsedSource('ab-style-then-bp', sourceB, [chapter(1, '来自文件B的正文')])
+    const initialPrepared = ImportRunRepository.finalizeParsing('ab-style-then-bp')
+    expect(initialPrepared.classification).toBe('new')
+    expect(initialPrepared.run?.totalChapters).toBe(1)
+
+    const expanded = ImportRunRepository.configureOptions('ab-style-then-bp', {
+      styleOnly: false,
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: false,
+    })
+    expect(expanded.totalChapters).toBe(2)
+    expect(ImportRunRepository.listChapterBatch('ab-style-then-bp', { afterChapterNumber: 0, limit: 10 })).toHaveLength(2)
+
+    const narrowedBack = ImportRunRepository.configureOptions('ab-style-then-bp', {
+      styleOnly: false,
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+    })
+    expect(narrowedBack.totalChapters).toBe(1)
+
+    ImportRunRepository.beginParsing({
+      runId: 'ab-reconcile-bp',
+      purpose: 'reference',
+      sourceFingerprint: fpAB,
+      sourceIds: [sourceA, sourceB],
+      sourceFingerprints: [fpA, fpB],
+      sourceDisplay: [
+        { displayName: 'a.txt', mediaType: 'text/plain', size: 100 },
+        { displayName: 'b.txt', mediaType: 'text/plain', size: 100 },
+      ],
+      locale: 'zh-CN',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: false,
+    })
+    ImportRunRepository.commitParsedSource('ab-reconcile-bp', sourceA, [chapter(1, '来自文件A的正文')])
+    ImportRunRepository.commitParsedSource('ab-reconcile-bp', sourceB, [chapter(1, '来自文件B的正文')])
+    const reconciled = ImportRunRepository.finalizeParsing('ab-reconcile-bp')
+    expect(reconciled.classification).toBe('resumable')
+    expect(reconciled.run?.id).toBe('ab-style-then-bp')
+    expect(reconciled.run?.totalChapters).toBe(2)
+    expect(reconciled.run?.skipBlueprints).toBeUndefined()
+    expect(ImportRunRepository.listChapterBatch('ab-style-then-bp', { afterChapterNumber: 0, limit: 10 })).toHaveLength(2)
   })
 })

@@ -85,7 +85,6 @@ type ProjectDatabaseHandler = (event: unknown, ...args: never[]) => unknown
 const MUTATING_DATABASE_CHANNELS = new Set([
   'db:close',
   'db:project-core-update',
-  'db:project-core-update-conditional',
   'db:project-core-commit-generated',
   'db:project-core-synopsis-commit',
   'db:story-secrets-save',
@@ -199,22 +198,10 @@ export function registerDatabaseController() {
     _event,
     data: Partial<ProjectCoreData>,
     expectedProjectPath: string,
+    expected?: Partial<ProjectCoreData>,
   ) => {
     assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
-    ProjectCoreRepository.update(data)
-    return { success: true }
-  })
-
-  projectCore.handle('db:project-core-update-conditional', async (
-    _event,
-    request: { patch: Partial<ProjectCoreData>; expected: Partial<ProjectCoreData> },
-    expectedProjectPath: string,
-  ) => {
-    assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
-    const updated = ProjectCoreRepository.updateConditional(request.patch, request.expected)
-    if (!updated) {
-      return { success: false, conflict: true, failure: { code: 'PROJECT_CORE_CONFLICT' } }
-    }
+    ProjectCoreRepository.update(data, undefined, expected)
     return { success: true }
   })
 
@@ -402,7 +389,7 @@ export function registerDatabaseController() {
     expectedProjectPath: string,
   ) => {
     assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
-    return { success: true, run: ImportRunRepository.configureOptions(runId, options) }
+    return { success: true, ...ImportRunRepository.reconfigurePreparedRun(runId, options) }
   })
 
   importRuns.handle('db:import-run-finalize-parsing', async (

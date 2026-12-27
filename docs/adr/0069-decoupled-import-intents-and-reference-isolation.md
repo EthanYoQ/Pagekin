@@ -32,7 +32,7 @@
 - 「只学文风与写法」运行（`styleOnly = true`）保持只触碰 `writingStyle` 单字段的 `fill-empty` 语义（为空写入，已有作者内容则记入 1 条建议），不触碰其余字段与任何表。
 - 主进程 `captureImportGenerationContext` 对所有参考书宏观拆解运行固定冻结独立字段 `quantileChapters`（5 个分位章）与首尾章，不依赖 `skipKnowledge`；编排器流式扫页仅保留轻量元数据并按需回取至多 7 章正文；0 命中或跳过知识库时直接渲染单槽 `infer_novel_config` 模板，不再二次采样或四槽重复注入。
 - 参考书知识库写入继续强制标记 `corpusKind: 'reference'`，`kb:search-writing-context` 与 `GenerationKnowledgeSnapshotV2`（`knowledgeLaneOf`）在写稿与规划阶段硬过滤全部参考书分块。
-- 新增只读通道 `db:import-run-list-effect-receipts` 与原子条件写入通道 `db:project-core-update-conditional`：在已完成的 `novel_import` 运行卡片中展示「参考书拆解档案（已隔离，未写入本书设定）」，点击「复制到本书设定」先校验未保存改动再按预览基准值做原子 CAS 更新，若期间已被作者修改则拒绝覆盖并自动刷新预览；参考角色与逐章细纲样本以只读折叠区查阅。
+- 新增只读通道 `db:import-run-list-effect-receipts`，并在 `db:project-core-update` 通道支持可选 `expected` 参数做同事务 JS 归一化原子 CAS 更新：在已完成的 `novel_import` 运行卡片中展示「参考书拆解档案（已隔离，未写入本书设定）」，点击「复制到本书设定」先校验未保存改动再按预览基准值做原子 CAS 更新，若期间已被作者修改则拒绝覆盖并自动刷新预览；参考角色与逐章细纲样本以只读折叠区查阅。
 
 ### 3. 五章分位采样、专有名词剥离与设定页独立文风提取
 

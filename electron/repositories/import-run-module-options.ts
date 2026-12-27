@@ -357,13 +357,21 @@ function rebindIsolatedPayload(
   return { json, hash }
 }
 
-export function carryForwardIsolatedReceipts(
+export interface CarriedForwardIsolatedReceiptRow {
+  schema_version: number
+  effect_key: string
+  stage: ImportRunStage
+  batch_id: string
+  kind: ImportRunEffectKind
+  parsedPayload: Record<string, unknown>
+  effect_receipt_json: string
+}
+
+export function collectCarryForwardIsolatedReceipts(
   database: Database.Database,
   sourceRunId: string,
-  nextRunId: string,
-  nextEffectNamespace: string,
   allowedStages: ReadonlySet<ImportRunStage>,
-): void {
+): { entries: CarriedForwardIsolatedReceiptRow[]; carriedStages: Set<ImportRunStage> } {
   const rows = database.prepare(`
     SELECT schema_version, effect_key, stage, batch_id, kind, payload_json, effect_receipt_json
     FROM import_run_receipts
@@ -379,20 +387,8 @@ export function carryForwardIsolatedReceipts(
     effect_receipt_json: string | null
   }>
 
-  const insertReceipt = database.prepare(`
-    INSERT INTO import_run_receipts (
-      run_id, schema_version, effect_namespace, effect_key, stage, batch_id, kind,
-      payload_json, payload_hash, state, effect_receipt_json
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'committed', ?)
-  `)
-  const ledgerEnabled = hasImportEffectLedger(database)
-  const insertLedger = ledgerEnabled
-    ? database.prepare(`
-        INSERT OR IGNORE INTO import_effect_ledger (
-          run_id, stage, batch_id, effect_namespace, effect_key, state, evidence_kind, diagnostic_code
-        ) VALUES (?, ?, ?, ?, ?, 'complete', 'receipt', '')
-      `)
-    : undefined
+  const entries: CarriedForwardIsolatedReceiptRow[] = []
+  const carriedStages = new Set<ImportRunStage>()
 
   for (const row of rows) {
     if (!allowedStages.has(row.stage) || !row.effect_receipt_json) continue
@@ -409,7 +405,48 @@ export function carryForwardIsolatedReceipts(
       || parsedReceipt.mode !== 'reference-isolated'
       || !isPlainRecord(parsedPayload)
     ) continue
-    const rebound = rebindIsolatedPayload(row.kind, row.batch_id, nextRunId, parsedPayload)
+    entries.push({
+      schema_version: row.schema_version,
+      effect_key: row.effect_key,
+      stage: row.stage,
+      batch_id: row.batch_id,
+      kind: row.kind,
+      parsedPayload,
+      effect_receipt_json: row.effect_receipt_json,
+    })
+    if ((row.stage === 'style' || row.stage === 'global') && row.batch_id === 'done') {
+      carriedStages.add(row.stage)
+    } else if (row.stage === 'blueprints') {
+      carriedStages.add('blueprints')
+    }
+  }
+  return { entries, carriedStages }
+}
+
+export function writeCarriedForwardIsolatedReceipts(
+  database: Database.Database,
+  entries: readonly CarriedForwardIsolatedReceiptRow[],
+  nextRunId: string,
+  nextEffectNamespace: string,
+): void {
+  if (entries.length === 0) return
+  const insertReceipt = database.prepare(`
+    INSERT INTO import_run_receipts (
+      run_id, schema_version, effect_namespace, effect_key, stage, batch_id, kind,
+      payload_json, payload_hash, state, effect_receipt_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'committed', ?)
+  `)
+  const ledgerEnabled = hasImportEffectLedger(database)
+  const insertLedger = ledgerEnabled
+    ? database.prepare(`
+        INSERT OR IGNORE INTO import_effect_ledger (
+          run_id, stage, batch_id, effect_namespace, effect_key, state, evidence_kind, diagnostic_code
+        ) VALUES (?, ?, ?, ?, ?, 'complete', 'receipt', '')
+      `)
+    : undefined
+
+  for (const row of entries) {
+    const rebound = rebindIsolatedPayload(row.kind, row.batch_id, nextRunId, row.parsedPayload)
     insertReceipt.run(
       nextRunId,
       row.schema_version,
@@ -506,14 +543,34 @@ export function buildReferenceIsolatedReceipt(
   throw new Error('IMPORT_RUN_RECEIPT_KIND_UNSUPPORTED')
 }
 
-export function resolveRestartStage(
-  sourceStage: ImportRunStage,
-  nextPlan: readonly ImportRunStage[],
-): ImportRunStage {
+export interface ResolveRestartStageInput {
+  sourceStage: ImportRunStage
+  previousPlan: readonly ImportRunStage[]
+  nextPlan: readonly ImportRunStage[]
+  optionsChanged: boolean
+  modeChanged: boolean
+  carriedStages?: ReadonlySet<ImportRunStage>
+}
+
+export function resolveRestartStage(input: ResolveRestartStageInput): ImportRunStage {
+  const { sourceStage, previousPlan, nextPlan, optionsChanged, modeChanged, carriedStages } = input
   if (sourceStage === 'parsing') return 'parsing'
   if (sourceStage === 'prepared') return 'prepared'
-  if (nextPlan.includes(sourceStage)) return sourceStage
-  return nextPlan[0]!
+  if (!optionsChanged) {
+    return nextPlan.includes(sourceStage) ? sourceStage : nextPlan[0]!
+  }
+  if (modeChanged) return nextPlan[0]!
+  const sourceIndex = previousPlan.indexOf(sourceStage)
+  const stageCompleted = (stage: ImportRunStage): boolean => {
+    if (stage === 'refresh' || stage === 'completed') return false
+    const previousIndex = previousPlan.indexOf(stage)
+    if (previousIndex < 0 || sourceIndex < 0 || previousIndex >= sourceIndex) return false
+    if (carriedStages !== undefined && (stage === 'style' || stage === 'global' || stage === 'blueprints')) {
+      return carriedStages.has(stage)
+    }
+    return true
+  }
+  return nextPlan.find(stage => !stageCompleted(stage)) ?? nextPlan[0]!
 }
 
 const IMPORT_PREPARATION_PREVIEW_LIMIT = 8
@@ -568,4 +625,239 @@ export function reconcileRunModuleOptionsIfChanged(
   if (moduleOptionsEqual(existing, desired)) return
   assertMutable()
   replaceModuleOptions(database, runId, effectNamespace, desired)
+}
+
+export interface PreparedRunReclassificationResult {
+  classification: 'new' | 'exact-duplicate' | 'conflict'
+  newChapterNumbers: number[]
+  conflictChapterNumbers: number[]
+  duplicateChapterNumbers: number[]
+}
+
+function replacePreparedRunChaptersFromSource(
+  database: Database.Database,
+  targetRunId: string,
+  sourceChaptersRunId: string,
+  chapters: readonly ClassifiableReferenceChapter[],
+): void {
+  database.prepare('DELETE FROM import_run_chapters WHERE run_id = ?').run(targetRunId)
+  const insertChapter = database.prepare(`
+    INSERT INTO import_run_chapters (
+      run_id, chapter_number, source_id, source_chapter_number,
+      title, content_fingerprint, content_size, content_snapshot
+    )
+    SELECT ?, ?, source_id, source_chapter_number, title, content_fingerprint, content_size, content_snapshot
+    FROM import_run_source_chapters
+    WHERE run_id = ? AND source_id = ? AND source_chapter_number = ?
+  `)
+  for (const chapter of chapters) {
+    insertChapter.run(targetRunId, chapter.number, sourceChaptersRunId, chapter.sourceId, chapter.sourceChapterNumber)
+  }
+  database.prepare(`
+    UPDATE import_runs
+    SET total_chapters = ?, total_content_size = ?, updated_at = datetime('now')
+    WHERE id = ?
+  `).run(
+    chapters.length,
+    chapters.reduce((sum, chapter) => sum + chapter.contentSize, 0),
+    targetRunId,
+  )
+}
+
+export function reclassifyPreparedRunChapters(
+  database: Database.Database,
+  runId: string,
+  purpose: ImportPurpose,
+  effectNamespace: string,
+  normalized: NormalizedReferenceOptions,
+): PreparedRunReclassificationResult {
+  const sourceRows = database.prepare(`
+    SELECT source_id FROM import_run_sources WHERE run_id = ? ORDER BY source_index
+  `).all(runId) as Array<{ source_id: string }>
+  const chapterRows = database.prepare(`
+    SELECT chapters.source_id, chapters.source_chapter_number, source_map.chapter_number,
+           chapters.title, chapters.content_fingerprint, chapters.content_size
+    FROM import_run_source_chapters AS chapters
+    JOIN import_run_sources AS sources
+      ON sources.run_id = chapters.run_id AND sources.source_id = chapters.source_id
+    LEFT JOIN import_source_chapter_map AS source_map
+      ON source_map.purpose = ?
+      AND source_map.source_id = chapters.source_id
+      AND source_map.source_chapter_number = chapters.source_chapter_number
+    WHERE chapters.run_id = ?
+    ORDER BY sources.source_index, chapters.source_chapter_number
+  `).all(purpose, runId) as Array<{
+    source_id: string
+    source_chapter_number: number
+    chapter_number: number | null
+    title: string
+    content_fingerprint: string
+    content_size: number
+  }>
+
+  if (sourceRows.length === 0 || chapterRows.length === 0) {
+    replaceModuleOptions(database, runId, effectNamespace, normalized)
+    database.prepare("UPDATE import_runs SET updated_at = datetime('now') WHERE id = ?").run(runId)
+    return {
+      classification: 'new',
+      newChapterNumbers: [],
+      conflictChapterNumbers: [],
+      duplicateChapterNumbers: [],
+    }
+  }
+
+  const mappedChapters: ClassifiableReferenceChapter[] = chapterRows.map((row, index) => ({
+    number: row.chapter_number ?? (index + 1),
+    sourceId: row.source_id,
+    sourceChapterNumber: row.source_chapter_number,
+    title: row.title,
+    contentFingerprint: row.content_fingerprint,
+    contentSize: row.content_size,
+  }))
+  const { conflictChapterNumbers, duplicateChapterNumbers, newChapters } = classifyReferenceChapters(
+    database,
+    sourceRows.map(row => row.source_id),
+    mappedChapters,
+    normalized,
+  )
+  if (conflictChapterNumbers.length > 0) {
+    return {
+      classification: 'conflict',
+      newChapterNumbers: newChapters.map(chapter => chapter.number),
+      conflictChapterNumbers,
+      duplicateChapterNumbers,
+    }
+  }
+  if (newChapters.length === 0) {
+    return {
+      classification: 'exact-duplicate',
+      newChapterNumbers: [],
+      conflictChapterNumbers: [],
+      duplicateChapterNumbers,
+    }
+  }
+  replaceModuleOptions(database, runId, effectNamespace, normalized)
+  replacePreparedRunChaptersFromSource(database, runId, runId, newChapters)
+  return {
+    classification: 'new',
+    newChapterNumbers: newChapters.map(chapter => chapter.number),
+    conflictChapterNumbers: [],
+    duplicateChapterNumbers,
+  }
+}
+
+export function reconcilePreparedResumableRun<T extends ClassifiableReferenceChapter>(
+  database: Database.Database,
+  params: {
+    resumableId: string
+    resumablePurpose: ImportPurpose
+    resumableNamespace: string
+    provisionalRunId: string
+    sourceIds: readonly string[]
+    chapters: readonly T[]
+    requestedOptions: ImportRunModuleOptions
+  },
+): PreparedRunReclassificationResult | null {
+  const existing = readRunStageOptions(database, params.resumableId, params.resumablePurpose)
+  if (moduleOptionsEqual(existing, params.requestedOptions)) return null
+  const { conflictChapterNumbers, duplicateChapterNumbers, newChapters } = classifyReferenceChapters(
+    database,
+    params.sourceIds,
+    params.chapters,
+    params.requestedOptions,
+  )
+  if (conflictChapterNumbers.length > 0) {
+    return {
+      classification: 'conflict',
+      newChapterNumbers: newChapters.map(chapter => chapter.number),
+      conflictChapterNumbers,
+      duplicateChapterNumbers,
+    }
+  }
+  if (newChapters.length === 0) {
+    return {
+      classification: 'exact-duplicate',
+      newChapterNumbers: [],
+      conflictChapterNumbers: [],
+      duplicateChapterNumbers,
+    }
+  }
+  replaceModuleOptions(database, params.resumableId, params.resumableNamespace, params.requestedOptions)
+  replacePreparedRunChaptersFromSource(database, params.resumableId, params.provisionalRunId, newChapters)
+  return {
+    classification: 'new',
+    newChapterNumbers: newChapters.map(chapter => chapter.number),
+    conflictChapterNumbers: [],
+    duplicateChapterNumbers,
+  }
+}
+
+export function planRestartForReferenceRun(
+  database: Database.Database,
+  params: {
+    sourceRunId: string
+    sourceStage: ImportRunStage
+    purpose: ImportPurpose
+    previousOptions: ReturnType<typeof readRunStageOptions>
+    nextModuleOptions: ImportRunModuleOptions
+    importStagesFor: (run: {
+      purpose: ImportPurpose
+      blueprintsBeforeGlobal?: boolean
+    } & ImportRunModuleOptions) => readonly ImportRunStage[]
+  },
+): {
+  nextPlan: readonly ImportRunStage[]
+  restartStage: ImportRunStage
+  carryForward: ReturnType<typeof collectCarryForwardIsolatedReceipts> | null
+} {
+  const { sourceRunId, sourceStage, purpose, previousOptions, nextModuleOptions, importStagesFor } = params
+  const previousPlan = importStagesFor(previousOptions)
+  const nextPlan = importStagesFor({
+    purpose,
+    blueprintsBeforeGlobal: previousOptions.blueprintsBeforeGlobal,
+    ...nextModuleOptions,
+  })
+  const carryForward = sourceStage !== 'parsing'
+    && previousOptions.referenceIsolated
+    && nextModuleOptions.referenceIsolated
+    ? collectCarryForwardIsolatedReceipts(database, sourceRunId, new Set(nextPlan))
+    : null
+  const restartStage = resolveRestartStage({
+    sourceStage,
+    previousPlan,
+    nextPlan,
+    optionsChanged: !moduleOptionsEqual(previousOptions, nextModuleOptions),
+    modeChanged: Boolean(previousOptions.referenceIsolated) !== Boolean(nextModuleOptions.referenceIsolated),
+    carriedStages: carryForward?.carriedStages,
+  })
+  return { nextPlan, restartStage, carryForward }
+}
+
+export function reconfigurePreparedRunInDb<TRun>(
+  database: Database.Database,
+  run: { id: string; purpose: ImportPurpose; stage: ImportRunStage; status: string; resumable: number; effect_namespace: string } | undefined,
+  options: ImportRunModuleOptions,
+  getSnapshot: (runId: string) => TRun | null,
+): { run?: TRun; preparation?: ImportRunPreparationResult } {
+  if (!run) throw new Error('IMPORT_RUN_NOT_FOUND')
+  if (run.purpose !== 'reference' || run.stage !== 'prepared' || run.status !== 'ready' || run.resumable !== 1) {
+    throw new Error('IMPORT_RUN_OPTIONS_LOCKED')
+  }
+  const existing = readRunStageOptions(database, run.id, run.purpose)
+  const normalized = validateStrictReferenceOptions(options, existing)
+  if (moduleOptionsEqual(existing, normalized)) return { run: getSnapshot(run.id)! }
+  const reclassified = reclassifyPreparedRunChapters(database, run.id, run.purpose, run.effect_namespace, normalized)
+  if (reclassified.classification === 'new') return { run: getSnapshot(run.id)! }
+  if (reclassified.classification === 'exact-duplicate') {
+    database.prepare('DELETE FROM import_runs WHERE id = ?').run(run.id)
+  }
+  return {
+    preparation: {
+      classification: reclassified.classification,
+      run: undefined,
+      newChapterNumbers: reclassified.newChapterNumbers,
+      conflictChapterNumbers: reclassified.conflictChapterNumbers,
+      duplicateChapterNumbers: reclassified.duplicateChapterNumbers,
+    },
+  }
 }

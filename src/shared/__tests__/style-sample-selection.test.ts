@@ -70,4 +70,21 @@ describe('style sample selection', () => {
     const picked = selectStyleSampleChapters(chapters, 5)
     expect(picked.map(chapter => chapter.number)).toEqual([1, 2])
   })
+
+  it('preserves chapter identity across multi-volume files with repeated chapter numbers', () => {
+    const vol1Ch1 = { number: 1, title: '第一卷 第1章 雾港', content: '雾'.repeat(1400) }
+    const vol2Ch1 = { number: 1, title: '第二卷 第1章 归航', content: '航'.repeat(1400) }
+    const both = selectStyleSampleChapters([vol1Ch1, vol2Ch1], 5)
+    expect(both).toHaveLength(2)
+    expect(both[0]).toBe(vol1Ch1)
+    expect(both[1]).toBe(vol2Ch1)
+
+    const vol2Short = { number: 1, title: '第二卷 第1章 楔子短章', content: '短'.repeat(200) }
+    const onlyVol1 = selectStyleSampleChapters([vol1Ch1, vol2Short], 5)
+    expect(onlyVol1).toHaveLength(1)
+    expect(onlyVol1[0]).toBe(vol1Ch1)
+
+    const withEndpoints = selectStyleSampleChaptersWithEndpoints([vol1Ch1, vol2Ch1], 5)
+    expect(withEndpoints.chapters).toEqual([vol1Ch1, vol2Ch1])
+  })
 })

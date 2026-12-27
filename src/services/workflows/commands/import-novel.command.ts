@@ -511,6 +511,17 @@ export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
     const castIndexSection = castIndex ? formatCastIndexForGlobalPrompt(castIndex, writingLanguage) : ''
     const inferenceContract = importInferenceJsonContract(writingLanguage)
 
+    const totalChaptersHeader = promptLanguageText(
+      writingLanguage,
+      `【总章数】${totalChapters} 章`,
+      `[Total chapters] ${totalChapters}`,
+    )
+    const sampleBody = quantilePassages || promptLanguageText(
+      writingLanguage,
+      `【第1章片段】\n${firstChapter}\n\n【最新章节片段】\n${latestChapter}`,
+      `[Opening chapter sample]\n${firstChapter}\n\n[Latest chapter sample]\n${latestChapter}`,
+    )
+
     const prompt = new ImportPromptBuilder(template, writingLanguage)
       .withSampledWorldview(sampledContent.worldview || '')
       .withSampledProtagonist(sampledContent.protagonist || '')
@@ -519,11 +530,7 @@ export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
       .withFirstChapter(firstChapter)
       .withLatestChapter(latestChapter)
       .withTotalChapters(totalChapters)
-      .withSampleContent(quantilePassages || promptLanguageText(
-        writingLanguage,
-        `【第1章片段】\n${firstChapter}\n\n【最新章节片段】\n${latestChapter}`,
-        `[Opening chapter sample]\n${firstChapter}\n\n[Latest chapter sample]\n${latestChapter}`,
-      ))
+      .withSampleContent(`${totalChaptersHeader}\n\n${sampleBody}`)
       .build()
       + (castIndexSection ? `\n\n${castIndexSection}` : '')
       + `\n\n${inferenceContract}`

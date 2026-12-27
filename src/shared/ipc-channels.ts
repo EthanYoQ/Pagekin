@@ -1072,11 +1072,7 @@ export interface DatabaseChannels {
     return: ProjectCoreData | null
   }
   'db:project-core-update': {
-    args: [data: Partial<ProjectCoreData>, expectedProjectPath: string]
-    return: { success: boolean; failure?: Failure }
-  }
-  'db:project-core-update-conditional': {
-    args: [request: { patch: Partial<ProjectCoreData>; expected: Partial<ProjectCoreData> }, expectedProjectPath: string]
+    args: [data: Partial<ProjectCoreData>, expectedProjectPath: string, expected?: Partial<ProjectCoreData>]
     return: { success: boolean; conflict?: boolean; failure?: Failure }
   }
   'db:project-core-commit-generated': {
@@ -1106,7 +1102,7 @@ export interface DatabaseChannels {
   }
   'db:import-run-configure-options': {
     args: [runId: string, options: import('./import-run').ImportRunModuleOptions, expectedProjectPath: string]
-    return: { success: boolean; run?: ImportRunSnapshot; failure?: Failure }
+    return: { success: boolean; run?: ImportRunSnapshot; preparation?: ImportRunPreparationResult; failure?: Failure }
   }
   'db:import-run-author-preview': {
     args: [inspectionId: string, expectedProjectPath: string]

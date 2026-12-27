@@ -734,6 +734,13 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     legacyRosters.assertMutable(run)
     if (run.binding.sourceManifest.operation === 'character-architecture') sizeCharacterDetails(run)
     const operation = (async () => {
+    const latestRun = repository.get(run.runId)
+    const latestBudget = repository.budget(run.rootActionId)
+    if (latestBudget.blockedCode) throw new Error('GENERATION_DISPATCH_BLOCKED')
+    if (latestRun.status === 'cancelled' || latestBudget.root.status === 'cancelled') {
+      throw new Error('GENERATION_ACTION_CANCELLED')
+    }
+    if (latestRun.status !== 'running') throw new Error('GENERATION_DISPATCH_BLOCKED')
     const current = deps.rebuildBinding(run.binding, currentModelReceipt(run.binding))
     if (!isDeepStrictEqual(current, run.binding)) throw new Error(isDeepStrictEqual(deps.rebuildBinding(run.binding, modelReceipt(run.binding)), run.binding)
       ? 'GENERATION_SOURCE_CHANGED_MODEL' : 'GENERATION_SOURCE_CHANGED')

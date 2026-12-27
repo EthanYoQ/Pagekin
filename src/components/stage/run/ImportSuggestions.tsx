@@ -86,12 +86,12 @@ export function ImportSuggestions({ run }: { run: WorkflowRun }) {
     })
   }, [locale, reload, session])
 
-  const adopt = async (chosen: ImportFillSuggestion[]) => {
+  const adopt = async (chosen: ImportFillSuggestion[], rejectUnsavedEdits = false) => {
     if (!session) return
     setBusy(true)
     setLoaded(previous => ({ ...previous, failure: undefined }))
     try {
-      await adoptImportSuggestions(chosen, session, run.projectPath, run.importRunId ?? run.id)
+      await adoptImportSuggestions(chosen, session, run.projectPath, run.importRunId ?? run.id, { rejectUnsavedEdits })
       if (activeSession.current !== session) return
       const load = suggestionReads.current.begin()
       const next = await reload()
@@ -127,7 +127,7 @@ export function ImportSuggestions({ run }: { run: WorkflowRun }) {
         busy={busy}
         error={error}
         show={show}
-        onCopy={item => void adopt([item])}
+        onCopy={item => void adopt([item], true)}
       />
     )
   }

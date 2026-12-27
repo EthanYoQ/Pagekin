@@ -114,6 +114,13 @@ export function extractDocxDocumentXmlText(documentXml: string): string {
   let cursor = 0
   const length = documentXml.length
 
+  const flushBuffer = (buffer: string[]) => {
+    if (buffer.length === 0) return
+    const text = buffer.join('').replace(/[ \t]+\n/g, '\n').trim()
+    buffer.length = 0
+    if (text) paragraphs.push(text)
+  }
+
   while (cursor < length) {
     if (documentXml[cursor] !== '<') {
       const nextTag = documentXml.indexOf('<', cursor)
@@ -179,11 +186,9 @@ export function extractDocxDocumentXmlText(documentXml: string): string {
       if (selfClosing) continue
       if (closing) {
         const buffer = paragraphStack.pop()
-        if (buffer) {
-          const text = buffer.join('').replace(/[ \t]+\n/g, '\n').trim()
-          if (text) paragraphs.push(text)
-        }
+        if (buffer) flushBuffer(buffer)
       } else {
+        if (paragraphStack.length > 0) flushBuffer(paragraphStack[paragraphStack.length - 1]!)
         paragraphStack.push([])
       }
       continue

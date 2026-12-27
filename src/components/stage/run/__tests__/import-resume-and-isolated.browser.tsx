@@ -7,6 +7,7 @@ import type { ProjectData } from '../../../../shared/ipc-channels'
 import type { ImportRunSnapshot } from '../../../../shared/import-run'
 import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
 import { useLocaleStore } from '../../../../stores/locale-store'
+import { useLayoutStore } from '../../../../stores/layout-store'
 import { useProjectStore } from '../../../../stores/project-store'
 import { useWorkflowStore, type WorkflowRun } from '../../../../stores/workflow-store'
 import { RunCard } from '../RunCard'
@@ -14,7 +15,7 @@ import { RunCard } from '../RunCard'
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const session = { projectId: '灯塔', projectPath: 'C:/novels/lighthouse', leaseId: 'lease-1' }
-const restores = [useProjectStore, useLocaleStore, useWorkflowStore].map(store => {
+const restores = [useProjectStore, useLocaleStore, useWorkflowStore, useLayoutStore].map(store => {
   const state = (store as StoreApi<unknown>).getState()
   return () => (store as StoreApi<unknown>).setState(state, true)
 })
@@ -210,11 +211,13 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
         ]
       }
       if (channel === 'db:project-core-get') return { ...core }
-      if (channel === 'db:project-core-update-conditional') {
-        const req = args[0] as { patch: Record<string, unknown>; expected: Record<string, unknown> }
-        const matches = Object.entries(req.expected).every(([key, value]) => core[key] === value)
-        if (!matches) return { success: false, conflict: true, failure: { code: 'PROJECT_CORE_CONFLICT' } }
-        Object.assign(core, req.patch)
+      if (channel === 'db:project-core-update') {
+        const patch = args[0] as Record<string, unknown>
+        const expected = args[2] as Record<string, unknown> | undefined
+        if (expected && !Object.entries(expected).every(([key, value]) => core[key] === value)) {
+          return { success: false, failure: { code: 'PROJECT_CORE_CONFLICT' } }
+        }
+        Object.assign(core, patch)
         return { success: true }
       }
       return { success: true }
@@ -245,7 +248,7 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
     await expect.poll(() => host.querySelector('[data-testid="run-reference-isolated-archive"]')).not.toBeNull()
     expect(host.textContent).toContain('参考书拆解档案（已隔离，未写入本书设定）')
     expect(host.textContent).toContain('仅供查阅借鉴，未写入本书角色与蓝图')
-    expect(invoke.mock.calls.some(([channel]) => channel === 'db:project-core-update-conditional')).toBe(false)
+    expect(invoke.mock.calls.some(([channel]) => channel === 'db:project-core-update')).toBe(false)
 
     const copyStyleBtn = [...host.querySelectorAll('button')].find(
       btn => btn.getAttribute('aria-label')?.includes('文风'),
@@ -280,11 +283,13 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
         }]
       }
       if (channel === 'db:project-core-get') return { ...core }
-      if (channel === 'db:project-core-update-conditional') {
-        const req = args[0] as { patch: Record<string, unknown>; expected: Record<string, unknown> }
-        const matches = Object.entries(req.expected).every(([key, value]) => core[key] === value)
-        if (!matches) return { success: false, conflict: true, failure: { code: 'PROJECT_CORE_CONFLICT' } }
-        Object.assign(core, req.patch)
+      if (channel === 'db:project-core-update') {
+        const patch = args[0] as Record<string, unknown>
+        const expected = args[2] as Record<string, unknown> | undefined
+        if (expected && !Object.entries(expected).every(([key, value]) => core[key] === value)) {
+          return { success: false, failure: { code: 'PROJECT_CORE_CONFLICT' } }
+        }
+        Object.assign(core, patch)
         return { success: true }
       }
       return { success: true }
@@ -320,5 +325,69 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
     await expect.poll(() => host.querySelector('[role="alert"]')?.textContent).toContain('已被修改')
     expect(core.writingStyle).toBe('作者刚刚手改的新文风')
     await expect.poll(() => host.textContent).toContain('作者刚刚手改的新文风')
+  })
+
+  it('passes explicit checkpoint runId and purpose when opening import dialog for parsing reselection', async () => {
+    const authorParsingSnapshot: ImportRunSnapshot = {
+      id: 'author-parsing-2',
+      purpose: 'author-manuscript',
+      rootRunId: 'author-parsing-2',
+      effectNamespace: 'import:author-manuscript:author-parsing-2',
+      sourceDisplay: [{ displayName: '我的原稿.txt', mediaType: 'text/plain', size: 120 }],
+      locale: 'zh-CN',
+      stage: 'parsing',
+      status: 'failed',
+      completedBatches: {},
+      resumable: true,
+      cancelRequested: false,
+      totalChapters: 0,
+      totalContentSize: 0,
+      manifestChapterCount: 0,
+      manifestContentSize: 0,
+      manifestWordCount: 0,
+      completedChapters: 0,
+      progressCompleted: 0,
+      progressTotal: 1,
+      createdAt: '2026-12-27T00:00:00Z',
+      updatedAt: '2026-12-27T00:01:00Z',
+    }
+    const invoke = vi.fn(async (channel: string) => {
+      if (channel === 'db:import-run-list-resumable') return [authorParsingSnapshot]
+      if (channel === 'db:import-run-effect-receipt-get') return null
+      if (channel === 'db:import-run-list-effect-receipts') return []
+      return { success: true }
+    })
+    Object.defineProperty(window, 'aiNovelAPI', {
+      configurable: true,
+      value: { invoke, on: () => () => {}, once: vi.fn(), send: vi.fn() },
+    })
+
+    const failedParsingRun: WorkflowRun = {
+      id: authorParsingSnapshot.id,
+      importRunId: authorParsingSnapshot.id,
+      projectPath: session.projectPath,
+      projectSession: session,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      type: 'novel_import',
+      title: '导入作者原稿',
+      status: 'failed',
+      currentStepIndex: 0,
+      createdAt: '2026-12-27T00:00:00Z',
+      failure: { code: 'IMPORT_SOURCE_SELECTION_FAILED' },
+      steps: [{ id: 's1', name: { key: 'import.author-commit' }, status: 'failed', logs: [] }],
+    }
+
+    await act(async () => root.render(<RunCard run={failedParsingRun} primary />))
+    const reselectButton = () => [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('重新选择文件继续'))
+    await expect.poll(reselectButton).toBeDefined()
+
+    await act(async () => reselectButton()!.click())
+    expect(useLayoutStore.getState().importNovelOpen).toBe(true)
+    expect(useLayoutStore.getState().importNovelResumeRequest).toEqual({
+      runId: 'author-parsing-2',
+      purpose: 'author-manuscript',
+      styleOnly: undefined,
+    })
   })
 })

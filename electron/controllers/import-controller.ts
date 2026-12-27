@@ -581,7 +581,23 @@ export function registerImportController(
 
       if (parsingRun) {
         assertFrozenProject()
-        return { success: true, preparation: ImportRunRepository.finalizeParsing(parsingRun.id) }
+        const preparation = ImportRunRepository.finalizeParsing(parsingRun.id)
+        if (sources.length === selected.length && inspectedChapters.length > 0) {
+          const numberedForReclassify = inspectedChapters.map((ch, idx) => ({
+            ...ch,
+            number: idx + 1,
+            contentFingerprint: sha256(ch.content),
+            contentSize: Buffer.byteLength(ch.content, 'utf8'),
+          }))
+          const storedInspection = inspectionStore.create({
+            webContentsId: event.sender.id,
+            purpose,
+            sources,
+            chapters: numberedForReclassify,
+          })
+          return { success: true, preparation, inspection: storedInspection }
+        }
+        return { success: true, preparation }
       }
 
       const numbered = inspectedChapters.map((ch, idx) => ({

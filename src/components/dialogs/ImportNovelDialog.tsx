@@ -2,6 +2,7 @@ import type { ProjectDirectoryGrant } from '../../shared/ipc-channels'
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { Check, FileUp, FolderOpen, BookOpen, AlertTriangle, RotateCcw } from 'lucide-react'
 import { useProjectStore } from '../../stores/project-store'
+import { useLayoutStore, type ImportNovelResumeRequest } from '../../stores/layout-store'
 import { useWorkflowStore } from '../../stores/workflow-store'
 import { ipc } from '../../services/ipc-client'
 import type { ProjectSessionContext } from '../../shared/ipc-channels'
@@ -63,6 +64,15 @@ function optionsDiffer(run: ImportRunSnapshot, desired: ImportRunModuleOptions):
   return IMPORT_RUN_MODULE_OPTION_KEYS.some(key => Boolean(run[key]) !== Boolean(desired[key]))
 }
 
+function moduleOptionsDiffer(left: ImportRunModuleOptions, right: ImportRunModuleOptions): boolean {
+  return IMPORT_RUN_MODULE_OPTION_KEYS.some(key => Boolean(left[key]) !== Boolean(right[key]))
+}
+
+function intentForResumeRequest(request: ImportNovelResumeRequest): ImportIntent {
+  if (request.purpose === 'author-manuscript') return 'author-manuscript'
+  return request.styleOnly ? 'style-only' : 'reference-decompose'
+}
+
 function referenceSelectionOptions(
   purpose: ImportPurpose,
   referenceModulesValid: boolean,
@@ -90,6 +100,7 @@ function resumableRunLabel(run: ImportRunSnapshot): string {
 export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogProps) {
   const createProject = useProjectStore((s) => s.createProject)
   const currentProject = useProjectStore((s) => s.currentProject)
+  const importNovelResumeRequest = useLayoutStore((s) => s.importNovelResumeRequest)
   const startWorkflow = useWorkflowStore((s) => s.startWorkflow)
   const activeWorkflows = useWorkflowStore((s) => s.activeRuns)
   const text = useLocaleStore(s => s.text)
@@ -118,14 +129,6 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
   const moduleOptions = moduleOptionsForSelection(intent, referenceModules, authorModules)
   const referenceModulesValid = intent !== 'reference-decompose' || hasSelectedReferenceModules(referenceModules)
 
-  const [previousOpen, setPreviousOpen] = useState(open)
-  if (previousOpen !== open) {
-    setPreviousOpen(open)
-    if (open) {
-      setSavePath(null)
-    }
-  }
-
   const [inspection, setInspection] = useState<ImportInspectionSummary | null>(null)
   const [splitting, setSplitting] = useState(false)
   const [splitDone, setSplitDone] = useState(false)
@@ -133,6 +136,8 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
   const [authorPreview, setAuthorPreview] = useState<AuthorManuscriptImportPreview | null>(null)
   const [authorPreviewLoading, setAuthorPreviewLoading] = useState(false)
   const [selectionPreparation, setSelectionPreparation] = useState<ImportRunPreparationResult | null>(null)
+  const [selectionPreparedOptions, setSelectionPreparedOptions] = useState<ImportRunModuleOptions | null>(null)
+  const [selectionInspectionId, setSelectionInspectionId] = useState('')
   const [selectionProjectLeaseId, setSelectionProjectLeaseId] = useState('')
   const selectionSeqRef = useRef(0)
 
@@ -143,6 +148,35 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     runs: ImportRunSnapshot[]
   } | null>(null)
   const [selectedResumableRunId, setSelectedResumableRunId] = useState('')
+
+  const [previousOpen, setPreviousOpen] = useState(open)
+  const [appliedResumeRequest, setAppliedResumeRequest] = useState<ImportNovelResumeRequest | null>(null)
+  if (previousOpen !== open) {
+    setPreviousOpen(open)
+    if (open) {
+      setSavePath(null)
+    } else {
+      setSplitting(false)
+      setAppliedResumeRequest(null)
+    }
+  }
+  if (open && importNovelResumeRequest && appliedResumeRequest !== importNovelResumeRequest) {
+    setAppliedResumeRequest(importNovelResumeRequest)
+    setSplitting(false)
+    setTargetMode('current')
+    setIntent(intentForResumeRequest(importNovelResumeRequest))
+    setSelectedResumableRunId(importNovelResumeRequest.runId)
+    setInspection(null)
+    setAuthorPreview(null)
+    setAuthorPreviewLoading(false)
+    setSelectionPreparation(null)
+    setSelectionPreparedOptions(null)
+    setSelectionInspectionId('')
+    setSelectionProjectLeaseId('')
+    setSplitDone(false)
+    setSplitError('')
+    setImportNotice('')
+  }
   const resumableRuns = resumableState && currentProject?.sessionLease === resumableState.projectLeaseId
     ? resumableState.runs.filter(run => run.purpose === purpose)
     : []
@@ -168,20 +202,23 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     const session = captureProjectSession(currentProject)
     if (!session) return
     let active = true
+    const requestedRunId = importNovelResumeRequest?.runId
     void ipc.invokeWithProjectSession(session, 'db:import-run-list-resumable', currentProject.path)
       .then(runs => {
         if (active && isProjectSessionCurrent(session)) {
           setResumableState(runs.length > 0 ? { projectLeaseId: session.leaseId, runs } : null)
-          setSelectedResumableRunId(selected => (
-            runs.some(run => run.id === selected) ? selected : (runs[0]?.id ?? '')
-          ))
+          setSelectedResumableRunId(selected => {
+            if (selected && runs.some(run => run.id === selected)) return selected
+            if (requestedRunId && runs.some(run => run.id === requestedRunId)) return requestedRunId
+            return runs[0]?.id ?? ''
+          })
         }
       })
       .catch(() => {
         if (active && isProjectSessionCurrent(session)) setResumableState(null)
       })
     return () => { active = false }
-  }, [open, currentProject])
+  }, [open, currentProject, importNovelResumeRequest])
 
   useEffect(() => {
     if (purpose !== 'author-manuscript' || !inspection || targetMode !== 'current' || !currentProject) {
@@ -231,21 +268,24 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
   }, [currentProject, inspection, locale, purpose, targetMode, text])
 
   useEffect(() => {
-    if (!open) {
+    if (!open || importNovelResumeRequest) {
       selectionSeqRef.current += 1
     }
     return () => {
       selectionSeqRef.current += 1
     }
-  }, [open])
+  }, [importNovelResumeRequest, open])
 
   const changeIntent = useCallback((nextIntent: ImportIntent) => {
     selectionSeqRef.current += 1
+    setSplitting(false)
     setIntent(nextIntent)
     setInspection(null)
     setAuthorPreview(null)
     setAuthorPreviewLoading(false)
     setSelectionPreparation(null)
+    setSelectionPreparedOptions(null)
+    setSelectionInspectionId('')
     setSelectionProjectLeaseId('')
     setSplitDone(false)
     setSplitError('')
@@ -300,6 +340,8 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
       setAuthorPreview(null)
       setAuthorPreviewLoading(false)
       setSelectionPreparation(null)
+      setSelectionPreparedOptions(null)
+      setSelectionInspectionId('')
       setSelectionProjectLeaseId('')
       if (purpose === 'author-manuscript' && result.success && result.inspection) {
         setAuthorPreviewLoading(true)
@@ -308,6 +350,8 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
       } else if (purpose === 'reference' && result.success && result.preparation) {
         const prepared = result.preparation
         setSelectionPreparation(prepared)
+        setSelectionPreparedOptions(selectionOptions)
+        setSelectionInspectionId(result.inspection?.inspectionId ?? '')
         setSelectionProjectLeaseId(projectSession.leaseId)
         const preparedRun = prepared.run
         const chapterCount = preparedRun?.totalChapters
@@ -366,26 +410,17 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     if (isProjectSessionCurrent(projectSession)) onClose()
   }, [onClose, startWorkflow])
 
-  const applyPreparation = useCallback(async (
+  const handleNonNewPreparation = useCallback((
     preparation: ImportRunPreparationResult,
     projectSession: ProjectSessionContext,
-    consumedRunId?: string,
-    desiredOptions?: ImportRunModuleOptions,
-  ) => {
-    if (consumedRunId) {
-      setResumableState(previous => {
-        if (previous?.projectLeaseId !== projectSession.leaseId) return previous
-        const runs = previous.runs.filter(run => run.id !== consumedRunId)
-        return runs.length > 0 ? { ...previous, runs } : null
-      })
-    }
+  ): boolean => {
     if (preparation.classification === 'exact-duplicate') {
       setImportNotice(text(
         '该来源与已完成导入完全一致；未创建任务，也未调用模型。',
         'This source exactly matches a completed import. No task or model call was created.',
         '取り込み済みの内容と完全に一致します。タスクは作成せず、モデルも呼び出していません。',
       ))
-      return
+      return true
     }
     if (preparation.classification === 'conflict') {
       const chaptersText = preparation.conflictChapterNumbers.join(', ')
@@ -394,7 +429,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
         `These chapter numbers already contain different reference content. Renumber or split them before importing: ${chaptersText}`,
         `次の章番号には別の参考資料があります：${chaptersText}。章番号を直すかファイルを分けてください。`,
       ))
-      return
+      return true
     }
     if (preparation.classification === 'resumable' && preparation.run) {
       setResumableState(previous => {
@@ -410,8 +445,25 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
         'An unfinished import for this source is available. Continue it or start over.',
         '同じ取り込み元の未完了の取り込みがあります。再開するか、最初からやり直すかを選んでください。',
       ))
-      return
+      return true
     }
+    return false
+  }, [text])
+
+  const applyPreparation = useCallback(async (
+    preparation: ImportRunPreparationResult,
+    projectSession: ProjectSessionContext,
+    consumedRunId?: string,
+    desiredOptions?: ImportRunModuleOptions,
+  ) => {
+    if (consumedRunId) {
+      setResumableState(previous => {
+        if (previous?.projectLeaseId !== projectSession.leaseId) return previous
+        const runs = previous.runs.filter(run => run.id !== consumedRunId)
+        return runs.length > 0 ? { ...previous, runs } : null
+      })
+    }
+    if (handleNonNewPreparation(preparation, projectSession)) return
     if (!preparation.run) throw authorError(currentInterfaceLocale(), { note: note('导入运行缺少持久化记录', 'The import run has no persisted record.', '取り込みの実行記録が保存されていません。') })
     let runToLaunch = preparation.run
     if (
@@ -427,13 +479,19 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
         desiredOptions,
         projectSession.projectPath,
       )
-      if (!configured.success || !configured.run) {
+      if (!configured.success) {
+        throw authorError(currentInterfaceLocale(), resultFailure(configured) ?? { note: note('无法更新导入模块选项', 'Could not update import modules.', '取り込みモジュールの設定を更新できませんでした。') })
+      }
+      if (configured.preparation && handleNonNewPreparation(configured.preparation, projectSession)) {
+        return
+      }
+      if (!configured.run) {
         throw authorError(currentInterfaceLocale(), resultFailure(configured) ?? { note: note('无法更新导入模块选项', 'Could not update import modules.', '取り込みモジュールの設定を更新できませんでした。') })
       }
       runToLaunch = configured.run
     }
     await launchRun(runToLaunch)
-  }, [launchRun, text])
+  }, [handleNonNewPreparation, launchRun])
 
   const handleImport = useCallback(async () => {
     if (
@@ -456,11 +514,35 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
       if (!project || !projectSession) throw authorError(currentInterfaceLocale(), { note: note('目标项目缺少有效会话，已拒绝导入', 'The target project has no valid session, so the import was rejected.', 'プロジェクトのセッションが無効なため、取り込みを拒否しました。') })
 
       if (purpose === 'reference') {
+        const preparation = selectionPreparation!
+        const preparedOptions = selectionPreparedOptions
+        const reprepareInspectionId = selectionInspectionId
         setInspection(null)
         setSplitDone(false)
-        const preparation = selectionPreparation!
         setSelectionPreparation(null)
+        setSelectionPreparedOptions(null)
+        setSelectionInspectionId('')
         setSelectionProjectLeaseId('')
+        const changedModules = preparedOptions !== null && moduleOptionsDiffer(preparedOptions, moduleOptions)
+        if (changedModules && preparation.classification !== 'new' && reprepareInspectionId) {
+          const reprepared = await ipc.invokeWithProjectSession(
+            projectSession,
+            'db:import-run-prepare-inspection',
+            {
+              runId: randomUUID(),
+              inspectionId: reprepareInspectionId,
+              purpose: 'reference',
+              locale,
+              ...moduleOptions,
+            },
+            project.path,
+          )
+          if (!reprepared.success) {
+            throw authorError(currentInterfaceLocale(), resultFailure(reprepared) ?? { note: note('无法创建导入运行', 'Could not create the import run.', '取り込みを作成できませんでした。') })
+          }
+          await applyPreparation(reprepared.preparation, projectSession)
+          return
+        }
         await applyPreparation(preparation, projectSession, undefined, moduleOptions)
         return
       }
@@ -538,7 +620,8 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
   }, [
     applyPreparation, authorInference, authorModules.blueprints, authorModules.global, authorModules.style,
     authorPreview, currentProject, inspection, launchRun, locale, moduleOptions,
-    purpose, referenceModulesValid, selectionPreparation, selectionProjectLeaseId, text,
+    purpose, referenceModulesValid, selectionInspectionId, selectionPreparation,
+    selectionPreparedOptions, selectionProjectLeaseId, text,
   ])
 
   const handleResume = async () => {
@@ -705,11 +788,14 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
                 disabled={purpose === 'author-manuscript'}
                 onClick={() => {
                   selectionSeqRef.current += 1
+                  setSplitting(false)
                   setTargetMode('new')
                   setInspection(null)
                   setAuthorPreview(null)
                   setAuthorPreviewLoading(false)
                   setSelectionPreparation(null)
+                  setSelectionPreparedOptions(null)
+                  setSelectionInspectionId('')
                   setSelectionProjectLeaseId('')
                   setSplitDone(false)
                 }}
@@ -726,11 +812,14 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
                 disabled={!currentProject}
                 onClick={() => {
                   selectionSeqRef.current += 1
+                  setSplitting(false)
                   setTargetMode('current')
                   setInspection(null)
                   setAuthorPreview(null)
                   setAuthorPreviewLoading(false)
                   setSelectionPreparation(null)
+                  setSelectionPreparedOptions(null)
+                  setSelectionInspectionId('')
                   setSelectionProjectLeaseId('')
                   setSplitDone(false)
                 }}

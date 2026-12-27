@@ -100,7 +100,11 @@ export function useResumeImportRun(run: WorkflowRun) {
   const resume = useCallback(async () => {
     if (resumingRef.current || !canResume || !session || !snapshot || !importRunId) return
     if (resumeMode === 'open-dialog') {
-      useLayoutStore.getState().openImportNovel()
+      useLayoutStore.getState().openImportNovel({
+        runId: snapshot.id,
+        purpose: snapshot.purpose,
+        styleOnly: snapshot.styleOnly,
+      })
       return
     }
     resumingRef.current = true
@@ -120,7 +124,11 @@ export function useResumeImportRun(run: WorkflowRun) {
       let targetRun = fresh
       if (fresh.stage === 'parsing') {
         if (resumeModeOf(fresh) === 'open-dialog') {
-          useLayoutStore.getState().openImportNovel()
+          useLayoutStore.getState().openImportNovel({
+            runId: fresh.id,
+            purpose: fresh.purpose,
+            styleOnly: fresh.styleOnly,
+          })
           return
         }
         const finalized = await ipc.invokeWithProjectSession(session, 'db:import-run-finalize-parsing', fresh.id, run.projectPath)
@@ -134,7 +142,11 @@ export function useResumeImportRun(run: WorkflowRun) {
         if (finalized.preparation.classification === 'new' && finalized.preparation.run) {
           targetRun = finalized.preparation.run
         } else {
-          useLayoutStore.getState().openImportNovel()
+          useLayoutStore.getState().openImportNovel({
+            runId: finalized.preparation.run?.id ?? fresh.id,
+            purpose: fresh.purpose,
+            styleOnly: fresh.styleOnly,
+          })
           return
         }
       }
