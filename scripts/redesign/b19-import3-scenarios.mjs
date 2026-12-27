@@ -63,6 +63,22 @@ function respondChatCompletion(request, response, content) {
   })
 }
 
+function backgroundAlpha(color) {
+  if (!color || color === 'transparent') return 0
+  const match = /^rgba?\(([^)]+)\)$/u.exec(color.trim())
+  if (!match) return 0
+  const slash = match[1].split('/')
+  if (slash.length === 2) {
+    const raw = slash[1].trim()
+    const parsed = raw.endsWith('%') ? Number.parseFloat(raw) / 100 : Number.parseFloat(raw)
+    return Number.isFinite(parsed) ? parsed : 0
+  }
+  const parts = match[1].split(',').map(part => part.trim())
+  if (parts.length < 4) return 1
+  const parsed = Number.parseFloat(parts[3])
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
 export const B19_IMPORT3_SCENARIOS = {
   'import-3way-dialog': {
     model: false,
@@ -74,8 +90,7 @@ export const B19_IMPORT3_SCENARIOS = {
         backgroundColor: getComputedStyle(node).backgroundColor,
       }))
       assert.equal(step1Surface.insidePaperInk, true, '导入弹窗第一步必须挂载在纸墨根容器内')
-      assert.notEqual(step1Surface.backgroundColor, 'rgba(0, 0, 0, 0)', '导入弹窗第一步背景不应透明')
-      assert.notEqual(step1Surface.backgroundColor, 'transparent', '导入弹窗第一步背景不应透明')
+      assert.ok(backgroundAlpha(step1Surface.backgroundColor) > 0, `导入弹窗第一步背景不应透明：${step1Surface.backgroundColor}`)
       const cards = await dialog.locator('.import-intent-card').count()
       assert.equal(cards, 3)
       await dialog.getByTestId('import-purpose-reference').click()
@@ -87,8 +102,7 @@ export const B19_IMPORT3_SCENARIOS = {
         backgroundColor: getComputedStyle(node).backgroundColor,
       }))
       assert.equal(step2Surface.insidePaperInk, true, '导入弹窗第二步必须挂载在纸墨根容器内')
-      assert.notEqual(step2Surface.backgroundColor, 'rgba(0, 0, 0, 0)', '导入弹窗第二步背景不应透明')
-      assert.notEqual(step2Surface.backgroundColor, 'transparent', '导入弹窗第二步背景不应透明')
+      assert.ok(backgroundAlpha(step2Surface.backgroundColor) > 0, `导入弹窗第二步背景不应透明：${step2Surface.backgroundColor}`)
       return { intentCards: cards, step1Background: step1Surface.backgroundColor, step2Background: step2Surface.backgroundColor }
     },
   },

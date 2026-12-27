@@ -117,7 +117,10 @@ describe('设置页开着时按 Ctrl O 打开作品，选文件夹时取消', ()
     })
     expect(dialog.closest('.paper-ink')).toBeTruthy()
     const background = getComputedStyle(dialog).backgroundColor
-    expect(background).not.toBe('rgba(0, 0, 0, 0)')
-    expect(background).not.toBe('transparent')
+    const alphaMatch = /^rgba?\(([^)]+)\)$/u.exec(background.trim())
+    expect(alphaMatch).toBeTruthy()
+    const alphaParts = alphaMatch![1].split(',')
+    const alpha = alphaParts.length >= 4 ? Number.parseFloat(alphaParts[3]) : 1
+    expect(alpha).toBeGreaterThan(0)
   })
 })
