@@ -7,9 +7,11 @@ import { createMainGenerationOwner } from '../main-generation-owner'
 import { ModelExecutionLeaseRegistry } from '../model-execution-lease'
 import { readMainGenerationPolicy } from '../main-generation-plan'
 import { buildGenerationSourceBinding, rebuildGenerationSourceBinding } from '../generation-source-binding'
+import { buildEpistemicCheckNodes } from '../../../src/shared/blueprint-continuity-check'
 import { generationOutputContract } from '../../../src/shared/generation-owner-contract'
 import { getProjectDb } from '../../database'
 import { FinalizationRepository } from '../../repositories/finalization-repository'
+import { refreshCharacterIdentityProjection } from '../../repositories/character-roster-repository'
 import { textHash } from '../../repositories/generation-run-repository'
 import { admitGenerationLedger } from '../../repositories/generation-ledger-admission'
 import type { ModelProfile } from '../../../src/shared/ipc-channels'
@@ -220,4 +222,98 @@ it('运行中退出：重启后没有半截结果，也不自动重发', async (
   const read = f.reopen().readGraphGeneration({ handle })
   expect(read.result).toBeUndefined()
   expect(f.spy).toHaveBeenCalledTimes(1)
+})
+
+it('计划揭晓章与仅读者揭晓章不提前解除秘密约束，第 19/20/21/79 章视角越界结论均被保留，全员公开章起第 80/81 章放行', async () => {
+  const f = fixture(reply(JSON.stringify({
+    findings: [
+      { chapterNumber: 19, eventIds: ['secret:sec-mentor'], category: 'epistemic_leak', issue: '第19章主角提前猜出师父是真凶。', suggestion: '删去主角推断。' },
+      { chapterNumber: 20, eventIds: ['secret:sec-mentor'], category: 'epistemic_leak', issue: '第20章读者已见反派密谋，但主角仍不应知情。', suggestion: '保持主角不知情。' },
+      { chapterNumber: 21, eventIds: ['secret:sec-mentor'], category: 'epistemic_leak', issue: '第21章主角不应借第20章读者视角信息怀疑师父。', suggestion: '删去怀疑。' },
+      { chapterNumber: 79, eventIds: ['secret:sec-mentor'], category: 'epistemic_leak', issue: '第79章主角尚未查明真相。', suggestion: '推迟到第80章。' },
+      { chapterNumber: 80, eventIds: ['secret:sec-public-80'], category: 'epistemic_leak', issue: '第80章已全员公开，不应再拦截。', suggestion: '无需修改。' },
+      { chapterNumber: 81, eventIds: ['secret:sec-public-80'], category: 'epistemic_leak', issue: '第81章已全员公开，不应再拦截。', suggestion: '无需修改。' },
+    ],
+  })), { nodes: false })
+  f.db.exec('DELETE FROM blueprints; DELETE FROM finalization_outbox_all; DELETE FROM drafts_all;')
+  const insertBp = f.db.prepare('INSERT INTO blueprints(chapter_number,title,key_events,pov_character) VALUES(?,?,?,?)')
+  for (const ch of [19, 20, 21, 79, 80, 81]) {
+    insertBp.run(ch, `第${ch}章`, `第${ch}章主角与师父同行。`, '主角')
+  }
+  f.db.prepare(`INSERT INTO characters(character_id,static_provenance,identity_revision,retired,name,role) VALUES('char-villain','{"kind":"author"}',0,0,'反派','antagonist'),('char-protagonist','{"kind":"author"}',0,0,'主角','protagonist')`).run()
+  f.db.transaction(() => refreshCharacterIdentityProjection(f.db))()
+  f.db.prepare("UPDATE project_core SET story_secrets=? WHERE id='main'").run(JSON.stringify([
+    {
+      id: 'sec-mentor',
+      title: '师父是真凶',
+      truth: '师父是灭门惨案幕后真凶。',
+      visibility: 'selected',
+      knownByCharacterIds: ['char-villain', 'char-protagonist'],
+      knownByFromChapter: { 'char-protagonist': 80 },
+      revealChapter: 20,
+      readerRevealedChapter: 20,
+      revealedInFinalizedChapter: null,
+    },
+    {
+      id: 'sec-public-80',
+      title: '灭门血书',
+      truth: '血书原件藏于祠堂。',
+      visibility: 'selected',
+      knownByCharacterIds: ['char-villain'],
+      revealChapter: 20,
+      readerRevealedChapter: 20,
+      publiclyKnownFromChapter: 80,
+      revealedInFinalizedChapter: null,
+    },
+  ]))
+  f.db.prepare(`INSERT INTO narrative_thread_plans(title,type,target_start_chapter,target_end_chapter,author_intent) VALUES('师父的旧剑痕','暗线',80,80,'第80章揭晓师父正是灭门惨案的幕后真凶。')`).run()
+
+  const begun = f.begin()
+  await f.owner.executeGraphGeneration({ handle: begun.view.handle })
+  const request = f.spy.mock.calls[0]![0] as { task: { messages: { content: string }[] } }
+  const payload = JSON.parse(request.task.messages[1]!.content) as {
+    timeline: Array<{ id: string; target?: string; value: string; noLongerAppliesFrom?: number }>
+  }
+  const mentorNode = payload.timeline.find(node => node.id === 'secret:sec-mentor')
+  expect(mentorNode).toBeDefined()
+  expect(mentorNode?.noLongerAppliesFrom).toBeUndefined()
+  expect(mentorNode?.target).toContain('反派')
+  expect(mentorNode?.target).toContain('主角（第 80 章起）')
+  expect(mentorNode?.value).toContain('第 20 章仅向读者揭晓')
+
+  const publicNode = payload.timeline.find(node => node.id === 'secret:sec-public-80')
+  expect(publicNode?.noLongerAppliesFrom).toBe(80)
+
+  const threadNode = payload.timeline.find(node => node.id.startsWith('thread:'))
+  expect(threadNode?.value).toContain('第80章揭晓师父正是灭门惨案的幕后真凶')
+
+  const read = f.owner.readGraphGeneration({ handle: begun.view.handle })
+  expect(read.result?.kind).toBe('continuity')
+  if (read.result?.kind === 'continuity') {
+    expect(read.result.findings.map(item => item.chapterNumber)).toEqual([19, 20, 21, 79])
+    expect(read.result.droppedFindings).toBe(2)
+  }
+})
+
+it('uses ASCII English parentheses for en-US story secret reveal notes in buildEpistemicCheckNodes', () => {
+  const nodes = buildEpistemicCheckNodes(
+    [],
+    {
+      secrets: [{
+        id: 'sec-en',
+        title: 'Mentor betrayal',
+        truth: 'The mentor sabotaged the lighthouse.',
+        visibility: 'nobody',
+        knownByCharacterIds: [],
+        revealChapter: 20,
+        revealedInFinalizedChapter: null,
+      }],
+    },
+    'en-US',
+  )
+  expect(nodes).toHaveLength(1)
+  expect(nodes[0]!.value).toContain(' (planned reveal Chapter 20')
+  expect(nodes[0]!.value).toMatch(/\)$/u)
+  expect(nodes[0]!.value).not.toContain('（')
+  expect(nodes[0]!.value).not.toContain('）')
 })

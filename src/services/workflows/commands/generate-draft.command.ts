@@ -274,6 +274,25 @@ function recordedThreadTasks(authorInputs: readonly { id: string; text: string }
   return recorded === undefined ? [] : parseChapterThreadTasks(recorded)
 }
 
+function normalizeChapterThreadTask(task: ChapterThreadTask) {
+  return {
+    planId: task.planId,
+    title: task.title,
+    authorIntent: task.authorIntent,
+    schedule: task.schedule.kind === 'overdue'
+      ? { kind: 'overdue' as const, chaptersOverdue: task.schedule.chaptersOverdue }
+      : { kind: task.schedule.kind },
+  }
+}
+
+function sameChapterThreadTasks(left: readonly ChapterThreadTask[], right: readonly ChapterThreadTask[]): boolean {
+  if (left.length !== right.length) return false
+  const serialize = (tasks: readonly ChapterThreadTask[]) => JSON.stringify(
+    tasks.map(normalizeChapterThreadTask).sort((a, b) => a.planId - b.planId),
+  )
+  return serialize(left) === serialize(right)
+}
+
 const CHARACTER_TIMELINE_INPUT_ID = 'draft:character-timeline'
 
 function recordedCharacterTimeline(authorInputs: readonly { id: string; text: string }[]): CharacterTimelinePromptLines {
@@ -611,9 +630,18 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       '  伏笔线索没能读取：本章不列线索硬任务，正文照常写；可到「剧情与伏笔」查看线索。',
       '  Narrative threads could not be read: this chapter has no thread tasks and is written as usual. Check them under Plot & threads.',
     ))
-    const threadTaskSelection = this.resumeHandle
-      ? { tasks: (earlyRecovery ? recordedThreadTasks(earlyRecovery.authorInputs) : parseChapterThreadTasks(this.chapterInfo.threadTasks ?? [])) ?? [], leftOut: 0 }
-      : chapterThreadTasks(threadsAtStart ?? [], this.chapterInfo.chapterNumber)
+    let threadTaskSelection: { tasks: ChapterThreadTask[]; leftOut: number }
+    if (this.resumeHandle) {
+      const recordedTasks = earlyRecovery
+        ? recordedThreadTasks(earlyRecovery.authorInputs)
+        : parseChapterThreadTasks(this.chapterInfo.threadTasks ?? [])
+      if (recordedTasks === null) {
+        throw new Error('GENERATION_DRAFT_RECOVERY_AUTHOR_INPUT_CHANGED')
+      }
+      threadTaskSelection = { tasks: recordedTasks, leftOut: 0 }
+    } else {
+      threadTaskSelection = chapterThreadTasks(threadsAtStart ?? [], this.chapterInfo.chapterNumber)
+    }
     const writerChapterInfo = toWriterChapterInfo(this.chapterInfo, threadTaskSelection.tasks)
     if (threadTaskSelection.tasks.length > 0) {
       const { tasks, leftOut } = threadTaskSelection
@@ -800,8 +828,15 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
         .withPreviousEnding('')
         .withShortSummary('')
     }
-    const activeThreads = activeNarrativeThreadBlock(threadsAtStart !== undefined ? threadsAtStart ?? []
-      : await listRelevantNarrativeThreads(expectedProjectPath, projectSession, this.chapterInfo) ?? [], this.chapterInfo.chapterNumber, writingLanguage)
+    const liveThreads = threadsAtStart !== undefined
+      ? threadsAtStart
+      : await listRelevantNarrativeThreads(expectedProjectPath, projectSession, this.chapterInfo)
+    if (this.resumeHandle) {
+      if (liveThreads === null || !sameChapterThreadTasks(threadTaskSelection.tasks, chapterThreadTasks(liveThreads, this.chapterInfo.chapterNumber).tasks)) {
+        throw new Error('GENERATION_DRAFT_RECOVERY_AUTHOR_INPUT_CHANGED')
+      }
+    }
+    const activeThreads = activeNarrativeThreadBlock(liveThreads ?? [], this.chapterInfo.chapterNumber, writingLanguage)
     let storySecrets: StorySecret[]
     try {
       storySecrets = validateStorySecrets(await ipc.invokeWithProjectSession(projectSession, 'db:story-secrets-get', expectedProjectPath))

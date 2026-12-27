@@ -2356,11 +2356,10 @@ describe('AI 检查（蓝图正文对照时间线）', () => {
           eventId: 'secret:sec-1',
           since: { zhCN: '故事秘密设定', enUS: 'story secret setup' },
           fromChapter: 1,
-          untilChapter: 10,
           subjectName: '沈舟是内鬼',
           aspect: 'story_secret',
           targetName: '无人知晓',
-          value: '沈舟已将密钥交给黑潮会。（计划第10章揭晓）',
+          value: '沈舟已将密钥交给黑潮会。（计划第 10 章揭晓（仅规划参考，不自动授予角色知情权））',
         }],
       },
       result: {
@@ -2532,11 +2531,10 @@ describe('AI 检查（蓝图正文对照时间线）', () => {
       eventId: 'secret:sec-mole',
       since: { zhCN: '故事秘密设定', enUS: 'story secret setup' },
       fromChapter: 1,
-      untilChapter: 10,
       subjectName: '守塔人是内鬼',
       aspect: 'story_secret' as const,
       targetName: '无人知晓',
-      value: '守塔人已将密钥交给黑潮会。（计划第10章揭晓）',
+      value: '守塔人已将密钥交给黑潮会。（计划第 10 章揭晓（仅规划参考，不自动授予角色知情权））',
     }
     const threadNode = {
       eventId: 'thread:7',
@@ -2650,6 +2648,7 @@ describe('AI 检查（蓝图正文对照时间线）', () => {
       visibility: 'selected' as const,
       knownByCharacterIds: ['c-guard'],
       revealChapter: 2,
+      publiclyKnownFromChapter: 2,
       revealedInFinalizedChapter: null,
     }]
     let currentSecrets: Array<typeof activeSelectedSecrets[number] | typeof nobodyOnlySecrets[number]> = activeSelectedSecrets
@@ -2696,11 +2695,10 @@ describe('AI 检查（蓝图正文对照时间线）', () => {
           eventId: 'secret:sec-nobody',
           since: { zhCN: '故事秘密设定', enUS: 'story secret setup' },
           fromChapter: 1,
-          untilChapter: 10,
           subjectName: '港底密道',
           aspect: 'story_secret',
           targetName: '无人知晓',
-          value: '北堤水下藏有旧密道。（计划第10章揭晓）',
+          value: '北堤水下藏有旧密道。（计划第 10 章揭晓（仅规划参考，不自动授予角色知情权））',
         }],
       },
       result: { kind: 'continuity', checkedThroughChapter: 3, droppedFindings: 0, findings: [] },
@@ -3358,11 +3356,10 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
       eventId: 'secret:sec-mole',
       since: { zhCN: '故事秘密设定', enUS: 'story secret setup' },
       fromChapter: 1,
-      untilChapter: 10,
       subjectName: '守塔人是内鬼',
       aspect: 'story_secret' as const,
       targetName: '无人知晓',
-      value: '守塔人已将密钥交给黑潮会。（计划第10章揭晓）',
+      value: '守塔人已将密钥交给黑潮会。（计划第 10 章揭晓（仅规划参考，不自动授予角色知情权））',
     }
     const reportPayload = {
       view: {

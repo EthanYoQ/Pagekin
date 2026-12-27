@@ -143,6 +143,7 @@ it('0 定稿时间线时可合成 secret/thread/bp 节点并校验 epistemic_lea
         visibility: 'selected',
         knownByCharacterIds: ['c-shen'],
         revealChapter: 10,
+        publiclyKnownFromChapter: 10,
         revealedInFinalizedChapter: null,
       }],
       threads: [{
@@ -310,7 +311,9 @@ it('更换未解析角色归属时 targetName 不泄露 UUID 且 scopeSignature 
   expect(promptPayload.messages[1]!.content).not.toContain('scopeSignature')
   expect(promptPayload.messages[1]!.content).not.toContain(zhNodesA[0]!.scopeSignature!)
 
-  expect(isSecretActiveForContinuityCheck({ ...secretOwnerA, revealChapter: 2 }, 2)).toBe(false)
-  expect(isSecretActiveForContinuityCheck({ ...secretOwnerA, revealChapter: 3 }, 2)).toBe(true)
+  expect(isSecretActiveForContinuityCheck({ ...secretOwnerA, revealChapter: 2 }, 2)).toBe(true)
+  expect(isSecretActiveForContinuityCheck({ ...secretOwnerA, readerRevealedChapter: 2 }, 2)).toBe(true)
+  expect(isSecretActiveForContinuityCheck({ ...secretOwnerA, publiclyKnownFromChapter: 2 }, 2)).toBe(false)
+  expect(isSecretActiveForContinuityCheck({ ...secretOwnerA, publiclyKnownFromChapter: 3 }, 2)).toBe(true)
   expect(isSecretActiveForContinuityCheck({ ...secretOwnerA, revealChapter: null }, 2)).toBe(true)
 })

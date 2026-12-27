@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { prepareEditorChapterContext } from '../editor-chapter-context'
+import { getBuiltinPromptTemplate } from '../builtin-prompt-templates'
+import { buildEditorInlineContext, editorInlineTask } from '../../../electron/services/editor-inline-generation'
 import type { NarrativeThreadView } from '../../shared/narrative-thread'
 
 const session = { projectId: '项目', leaseId: '会话', projectPath: 'C:/合成项目' }
@@ -107,6 +109,7 @@ it('线索意图带导演暗线隔离包裹，故事秘密独立成块按视角�
   const invoke = bridge({
     ...reads,
     'db:blueprint-get': () => ({ ...blueprint, chapterNumber: 4, povCharacter: '林岚' }),
+    'db:narrative-thread-list-relevant': () => [{ ...thread, targetStartChapter: 2, targetEndChapter: 10 }],
     'db:character-roster-read': () => ({ status: 'ready', entries: [{ ...card, characterId: 'c-lin' }, { name: '沈舟', characterId: 'c-shen', role: 'antagonist', currentState: {} }], aliases: [] }),
     'db:story-secrets-get': () => [
       { id: 's-forbid', title: '沈舟是内鬼', truth: '沈舟暗中勾结黑潮会。', visibility: 'selected', knownByCharacterIds: ['c-shen'], revealChapter: 12, revealedInFinalizedChapter: null },
@@ -230,9 +233,106 @@ it('存在未揭晓指定角色秘密且角色名册不可用时阻断行内生�
     'db:character-roster-read': () => { throw new Error('SQLITE_BUSY') },
     'db:story-secrets-get': () => [
       { id: 'sec-nobody', title: '幕后黑手', truth: '灯塔底藏着黑潮会电台。', visibility: 'nobody', knownByCharacterIds: [], revealChapter: 40, revealedInFinalizedChapter: null },
-      { id: 'sec-revealed', title: '已揭晓秘密', truth: '旧船票已在第10章公开。', visibility: 'selected', knownByCharacterIds: ['c-lin'], revealChapter: 10, revealedInFinalizedChapter: null },
+      { id: 'sec-revealed', title: '已揭晓秘密', truth: '旧船票已在第10章公开。', visibility: 'selected', knownByCharacterIds: ['c-lin'], revealChapter: 10, publiclyKnownFromChapter: 10, revealedInFinalizedChapter: null },
     ],
   })
   const allowed = await prepare('continue')
   expect(allowed.blocks.find(block => block.kind === 'secrets')?.text).toContain('幕后黑手')
+})
+
+it('行内续写第 30 章最终发往模型的消息：远期 later 线索剥离剧透标题与状态只留第 5 章表面事实，未揭晓秘密进入视角禁区并在第 80 章转入已知真相', async () => {
+  const laterThread: NarrativeThreadView = {
+    id: 9,
+    title: '师父正是灭门真凶',
+    type: '暗线',
+    targetStartChapter: 80,
+    targetEndChapter: 80,
+    authorIntent: '第80章揭晓师父是灭门真凶。',
+    status: 'planted',
+    dormantChapters: 25,
+    overdue: false,
+    createdAt: '',
+    updatedAt: '',
+    events: [{
+      id: 1,
+      planId: 9,
+      draftId: 5,
+      type: 'planted',
+      evidence: '师父挽袖露出手腕剑痕。',
+      reason: '真凶伏笔',
+      chapterNumber: 5,
+      chapterTitle: '',
+      createdAt: '',
+    }],
+  }
+  const secret = {
+    id: 'sec-mentor',
+    title: '灭门血书真相',
+    truth: '师父当年亲手烧毁了血书原件。',
+    visibility: 'selected' as const,
+    knownByCharacterIds: ['c-villain', 'c-lin'],
+    knownByFromChapter: { 'c-lin': 80 },
+    revealChapter: 20,
+    readerRevealedChapter: 20,
+    revealedInFinalizedChapter: null,
+  }
+  const roster = {
+    status: 'ready',
+    entries: [
+      { ...card, characterId: 'c-lin', name: '林岚' },
+      { name: '反派', characterId: 'c-villain', role: 'antagonist', currentState: {} },
+    ],
+    aliases: [],
+  }
+  const documentText = '山门风紧，林岚接过热茶，目光掠过师父垂在案边的手腕。'
+  const template = getBuiltinPromptTemplate('edit_selected_text', 'zh-CN')!
+
+  const buildSentMessagesAt = async (chapterNumber: number) => {
+    bridge({
+      ...reads,
+      'db:blueprint-get': () => ({ ...blueprint, chapterNumber, povCharacter: '林岚', characters: ['林岚', '反派'] }),
+      'db:character-roster-read': () => roster,
+      'db:story-secrets-get': () => [secret],
+      'db:narrative-thread-list-relevant': () => [laterThread],
+    })
+    const { context: chapterContext } = await prepareEditorChapterContext({
+      session,
+      novelConfig: { narrativePOV: 'third_limited', writingStyle: '冷峻' },
+      language: 'zh-CN',
+      chapterNumber,
+      action: 'continue',
+      precedingChars: 0,
+    })
+    const inlineContext = buildEditorInlineContext(
+      {
+        action: 'continue',
+        documentText,
+        from: 0,
+        to: documentText.length,
+        selectedText: documentText,
+        chapterContext,
+      },
+      'zh-CN',
+      template,
+    )
+    return editorInlineTask(inlineContext).messages
+  }
+
+  const messagesCh30 = await buildSentMessagesAt(30)
+  const sentCh30 = messagesCh30.map(message => message.content).join('\n')
+  expect(sentCh30).toContain('师父挽袖露出手腕剑痕。')
+  expect(sentCh30).toContain('来源第5章')
+  expect(sentCh30).not.toContain('灭门真凶')
+  expect(sentCh30).not.toContain('[planted]')
+  expect(sentCh30).not.toContain('真凶伏笔')
+  expect(sentCh30).not.toContain('<director_foreshadowing_only>')
+  expect(sentCh30).toContain('<epistemic_forbidden_knowledge>')
+  expect(sentCh30).toContain('灭门血书真相')
+  expect(sentCh30).not.toContain('【当前视角已知真相】')
+
+  const messagesCh80 = await buildSentMessagesAt(80)
+  const sentCh80 = messagesCh80.map(message => message.content).join('\n')
+  expect(sentCh80).toContain('【当前视角已知真相】')
+  expect(sentCh80).toContain('灭门血书真相')
+  expect(sentCh80).not.toContain('<epistemic_forbidden_knowledge>')
 })

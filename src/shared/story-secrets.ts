@@ -24,7 +24,10 @@ export interface StorySecret {
   truth: string
   visibility: StorySecretVisibility
   knownByCharacterIds: string[]
+  knownByFromChapter?: Record<string, number>
   revealChapter: number | null
+  readerRevealedChapter?: number | null
+  publiclyKnownFromChapter?: number | null
   revealedInFinalizedChapter: number | null
 }
 
@@ -61,8 +64,8 @@ export function escapePromptTag(value: string, tag: string): string {
   )
 }
 
-function parseOptionalPositiveChapter(value: unknown): number | null | undefined {
-  if (value === null) return null
+function parseOptionalPositiveChapter(value: unknown, allowUndefined = false): number | null | undefined {
+  if (value === null || (allowUndefined && value === undefined)) return null
   if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 1) return value
   return undefined
 }
@@ -94,6 +97,53 @@ function normalizeKnownByIds(
   return result
 }
 
+export function readKnownByFromChapter(
+  knownByFromChapter: Record<string, number> | undefined,
+  characterId: string,
+): number | undefined {
+  if (!knownByFromChapter || !Object.hasOwn(knownByFromChapter, characterId)) return undefined
+  const chapter = knownByFromChapter[characterId]
+  return typeof chapter === 'number' && Number.isSafeInteger(chapter) && chapter >= 1 ? chapter : undefined
+}
+
+function normalizeKnownByFromChapter(
+  value: unknown,
+  visibility: StorySecretVisibility,
+  knownByCharacterIds: readonly string[],
+): Record<string, number> | undefined | null {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'object' || Array.isArray(value)) return null
+  const entries = Object.entries(value as Record<string, unknown>)
+  if (visibility !== 'selected') {
+    return entries.length === 0 ? undefined : null
+  }
+  const allowed = new Set(knownByCharacterIds)
+  const parsed = new Map<string, number>()
+  for (const [rawId, rawChapter] of entries) {
+    const id = rawId.trim()
+    if (!id || !allowed.has(id)) return null
+    if (rawChapter === null || rawChapter === undefined) continue
+    if (typeof rawChapter !== 'number' || !Number.isSafeInteger(rawChapter) || rawChapter < 1) return null
+    const existing = parsed.get(id)
+    if (existing !== undefined && existing !== rawChapter) return null
+    parsed.set(id, rawChapter)
+  }
+  if (parsed.size === 0) return undefined
+  const ordered: Record<string, number> = {}
+  for (const id of knownByCharacterIds) {
+    const chapter = parsed.get(id)
+    if (chapter !== undefined) {
+      Object.defineProperty(ordered, id, {
+        value: chapter,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      })
+    }
+  }
+  return ordered
+}
+
 function normalizeStorySecret(raw: unknown): StorySecret | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const record = raw as Record<string, unknown>
@@ -111,17 +161,26 @@ function normalizeStorySecret(raw: unknown): StorySecret | null {
     return null
   }
   const revealChapter = parseOptionalPositiveChapter(record.revealChapter)
+  const readerRevealedChapter = parseOptionalPositiveChapter(record.readerRevealedChapter, true)
+  const publiclyKnownFromChapter = parseOptionalPositiveChapter(record.publiclyKnownFromChapter, true)
   const revealedInFinalizedChapter = parseOptionalPositiveChapter(record.revealedInFinalizedChapter)
-  if (revealChapter === undefined || revealedInFinalizedChapter === undefined) return null
+  if (revealChapter === undefined || readerRevealedChapter === undefined
+    || publiclyKnownFromChapter === undefined || revealedInFinalizedChapter === undefined) return null
+  if (visibility === 'public' && publiclyKnownFromChapter !== null) return null
   const knownByCharacterIds = normalizeKnownByIds(record.knownByCharacterIds, visibility)
   if (knownByCharacterIds === null) return null
+  const knownByFromChapter = normalizeKnownByFromChapter(record.knownByFromChapter, visibility, knownByCharacterIds)
+  if (knownByFromChapter === null) return null
   return {
     id,
     title,
     truth,
     visibility,
     knownByCharacterIds,
+    ...(knownByFromChapter !== undefined ? { knownByFromChapter } : {}),
     revealChapter,
+    ...(readerRevealedChapter !== null ? { readerRevealedChapter } : {}),
+    ...(publiclyKnownFromChapter !== null ? { publiclyKnownFromChapter } : {}),
     revealedInFinalizedChapter,
   }
 }
@@ -170,22 +229,41 @@ function resolvePovCharacterId(
   return [...matches][0]!
 }
 
+export function effectivePublicRevealChapter(secret: StorySecret): number | null {
+  const candidates = [secret.revealedInFinalizedChapter, secret.publiclyKnownFromChapter ?? null]
+    .filter((value): value is number => value !== null && Number.isSafeInteger(value) && value >= 1)
+  if (candidates.length === 0) return null
+  return Math.min(...candidates)
+}
+
+export function effectiveCharacterKnownChapter(
+  secret: StorySecret,
+  characterId: string | null | undefined,
+): number | null {
+  if (secret.visibility === 'public') return 1
+  const candidates: number[] = []
+  const publicChapter = effectivePublicRevealChapter(secret)
+  if (publicChapter !== null) candidates.push(publicChapter)
+  if (secret.visibility === 'selected' && characterId && secret.knownByCharacterIds.includes(characterId)) {
+    const personalFrom = readKnownByFromChapter(secret.knownByFromChapter, characterId) ?? 1
+    candidates.push(personalFrom)
+  }
+  if (candidates.length === 0) return null
+  return Math.min(...candidates)
+}
+
 export function isStorySecretKnownByCharacter(
   secret: StorySecret,
   characterId: string | null | undefined,
   chapterNumber?: number,
 ): boolean {
-  if (secret.visibility === 'public') return true
   if (chapterNumber !== undefined) {
-    if (secret.revealedInFinalizedChapter !== null && secret.revealedInFinalizedChapter <= chapterNumber) return true
-    if (secret.revealChapter !== null && secret.revealChapter <= chapterNumber) return true
-  } else if (secret.revealedInFinalizedChapter !== null) {
-    return true
+    const knownFrom = effectiveCharacterKnownChapter(secret, characterId)
+    return knownFrom !== null && knownFrom <= chapterNumber
   }
-  if (secret.visibility === 'selected' && characterId) {
-    return secret.knownByCharacterIds.includes(characterId)
-  }
-  return false
+  if (secret.revealedInFinalizedChapter !== null) return true
+  const knownFrom = effectiveCharacterKnownChapter(secret, characterId)
+  return knownFrom !== null && knownFrom <= 1
 }
 
 export function partitionStorySecretsForChapter(
@@ -223,8 +301,8 @@ export function hasUnrevealedSelectedStorySecret(
   return secrets.some(secret => {
     if (secret.visibility !== 'selected') return false
     if (secret.knownByCharacterIds.length === 0) return false
-    if (secret.revealedInFinalizedChapter !== null && secret.revealedInFinalizedChapter <= chapterNumber) return false
-    if (secret.revealChapter !== null && secret.revealChapter <= chapterNumber) return false
+    const publicChapter = effectivePublicRevealChapter(secret)
+    if (publicChapter !== null && publicChapter <= chapterNumber) return false
     return true
   })
 }
@@ -244,6 +322,7 @@ export function storySecretKnownScopeLabel(
   secret: StorySecret,
   writingLanguage: WritingLanguage,
   characters?: readonly EpistemicCharacterRef[],
+  asOfChapter?: number,
 ): string {
   if (secret.visibility === 'public') {
     return writingLanguageText(writingLanguage, '已公开', 'public')
@@ -254,13 +333,24 @@ export function storySecretKnownScopeLabel(
   if (secret.knownByCharacterIds.length === 0) {
     return writingLanguageText(writingLanguage, '尚未指定知情角色', 'no character assigned')
   }
+  const visibleIds = asOfChapter !== undefined
+    ? secret.knownByCharacterIds.filter(id => (readKnownByFromChapter(secret.knownByFromChapter, id) ?? 1) <= asOfChapter)
+    : secret.knownByCharacterIds
+  if (visibleIds.length === 0) {
+    return writingLanguageText(writingLanguage, '无人知晓', 'nobody')
+  }
   const names = characterNameMap(characters)
   const resolvedNames: string[] = []
   let unresolvedCount = 0
-  for (const id of secret.knownByCharacterIds) {
+  for (const id of visibleIds) {
     const name = names.get(id)
     if (name) {
-      resolvedNames.push(name)
+      const fromChapter = asOfChapter === undefined ? readKnownByFromChapter(secret.knownByFromChapter, id) : undefined
+      resolvedNames.push(
+        fromChapter !== undefined
+          ? writingLanguageText(writingLanguage, `${name}（第 ${fromChapter} 章起）`, `${name} (from Ch. ${fromChapter})`)
+          : name,
+      )
     } else {
       unresolvedCount += 1
     }
@@ -276,6 +366,45 @@ export function storySecretKnownScopeLabel(
   }
   const separator = writingLanguageText(writingLanguage, '、', ', ')
   return `${resolvedNames.join(separator)}${separator}${unresolvedLabel}`
+}
+
+export function formatStorySecretRevealNotes(
+  secret: StorySecret,
+  writingLanguage: WritingLanguage,
+): string {
+  const parts: string[] = []
+  if (secret.revealedInFinalizedChapter !== null) {
+    parts.push(writingLanguageText(
+      writingLanguage,
+      `已于第 ${secret.revealedInFinalizedChapter} 章公开揭晓`,
+      `publicly revealed in Chapter ${secret.revealedInFinalizedChapter}`,
+    ))
+  }
+  if (secret.publiclyKnownFromChapter !== undefined && secret.publiclyKnownFromChapter !== null) {
+    parts.push(writingLanguageText(
+      writingLanguage,
+      `第 ${secret.publiclyKnownFromChapter} 章起全员公开`,
+      `public to all characters from Chapter ${secret.publiclyKnownFromChapter}`,
+    ))
+  }
+  if (secret.readerRevealedChapter !== undefined && secret.readerRevealedChapter !== null) {
+    parts.push(writingLanguageText(
+      writingLanguage,
+      `第 ${secret.readerRevealedChapter} 章仅向读者揭晓（不授予未列角色知情权）`,
+      `revealed to reader only in Chapter ${secret.readerRevealedChapter} (does not inform characters)`,
+    ))
+  }
+  if (secret.revealChapter !== null) {
+    parts.push(writingLanguageText(
+      writingLanguage,
+      `计划第 ${secret.revealChapter} 章揭晓（仅规划参考，不自动授予角色知情权）`,
+      `planned reveal Chapter ${secret.revealChapter} (planning note only; does not grant character knowledge)`,
+    ))
+  }
+  if (parts.length === 0) {
+    return writingLanguageText(writingLanguage, '未定揭晓章', 'reveal chapter unset')
+  }
+  return parts.join(writingLanguageText(writingLanguage, '；', '; '))
 }
 
 function clipBudgetLine(line: string, maxLength: number): string {
@@ -373,20 +502,21 @@ export function formatEpistemicStorySecretsBlock(
   if (forbiddenSecrets.length > 0) {
     const intro = writingLanguageText(
       writingLanguage,
-      `以下秘密截至第 ${chapterNumber} 章尚未对当前视角公开，属于视角禁区。严禁让不知情角色在心理活动、对话、推论或行动中知晓、引用或说破以下真相：`,
-      `The following story secrets are unrevealed to the current POV as of Chapter ${chapterNumber}. Uninformed characters MUST NOT know, think, deduce, mention, or spoil these truths in narration, dialogue, or actions:`,
+      `以下秘密截至第 ${chapterNumber} 章尚未对当前视角公开，属于视角禁区。即使已过计划揭晓章或读者已先得知，严禁让不知情角色在心理活动、对话、推论或行动中知晓、引用或说破以下真相：`,
+      `The following story secrets are unrevealed to the current POV as of Chapter ${chapterNumber}. Even if a planned reveal or reader-only reveal has passed, uninformed characters MUST NOT know, think, deduce, mention, or spoil these truths in narration, dialogue, or actions:`,
     )
     forbiddenPrefix = `<epistemic_forbidden_knowledge>\n${intro}\n`
     forbiddenLines = forbiddenSecrets.map(secret => {
       const safeTitle = escapePromptTag(secret.title, 'epistemic_forbidden_knowledge')
       const safeTruth = escapePromptTag(secret.truth, 'epistemic_forbidden_knowledge')
       const scope = escapePromptTag(
-        storySecretKnownScopeLabel(secret, writingLanguage, characters),
+        storySecretKnownScopeLabel(secret, writingLanguage, characters, chapterNumber),
         'epistemic_forbidden_knowledge',
       )
-      const reveal = secret.revealChapter !== null
-        ? writingLanguageText(writingLanguage, `计划第 ${secret.revealChapter} 章揭晓`, `planned reveal Chapter ${secret.revealChapter}`)
-        : writingLanguageText(writingLanguage, '未定揭晓章', 'reveal chapter unset')
+      const reveal = escapePromptTag(
+        formatStorySecretRevealNotes(secret, writingLanguage),
+        'epistemic_forbidden_knowledge',
+      )
       const line = writingLanguageText(
         writingLanguage,
         `- 【${safeTitle}】${safeTruth}（知情范围：${scope}；${reveal}）`,
@@ -480,8 +610,8 @@ export function formatEpistemicStorySecretsBlock(
 
 function isSecretActiveForPlanningWindow(secret: StorySecret, startChapter: number): boolean {
   if (secret.visibility === 'public') return false
-  if (secret.revealedInFinalizedChapter !== null && secret.revealedInFinalizedChapter <= startChapter) return false
-  if (secret.revealChapter !== null && secret.revealChapter < startChapter) return false
+  const publicChapter = effectivePublicRevealChapter(secret)
+  if (publicChapter !== null && publicChapter <= startChapter) return false
   return true
 }
 
@@ -501,8 +631,8 @@ export function formatBlueprintStorySecretsBlock(
   const budget = maxChars !== undefined && Number.isFinite(maxChars) ? Math.max(0, Math.floor(maxChars)) : Infinity
   const intro = writingLanguageText(
     writingLanguage,
-    `以下是本作登记的故事秘密（影响第 ${startChapter}–${endChapter} 章规划）。在计划揭晓章之前，严禁让不知情角色在蓝图事件、心理、对话或推论中提前知晓或说破这些秘密：`,
-    `Registered story secrets for planning Chapters ${startChapter}–${endChapter}. Before a secret's reveal chapter, uninformed characters MUST NOT know, deduce, or spoil it in blueprint events, dialogue, or actions:`,
+    `以下是本作登记的故事秘密（影响第 ${startChapter}–${endChapter} 章规划）。仅知情范围内的角色在对应章节起才掌握真相；在角色实际知情章或全员公开章之前（即使已过计划揭晓章或仅向读者揭晓章），严禁让不知情角色在蓝图事件、心理、对话或推论中提前知晓或说破这些秘密：`,
+    `Registered story secrets for planning Chapters ${startChapter}–${endChapter}. Only characters in the knowing scope know a secret starting from their designated chapter (or after a public character reveal); before then, even if a planned reveal or reader-only reveal has passed, uninformed characters MUST NOT know, deduce, or spoil it in blueprint events, dialogue, or actions:`,
   )
   const lines = activeSecrets.map(secret => {
     const safeTitle = escapePromptTag(secret.title, 'epistemic_forbidden_knowledge')
@@ -511,14 +641,10 @@ export function formatBlueprintStorySecretsBlock(
       storySecretKnownScopeLabel(secret, writingLanguage, characters),
       'epistemic_forbidden_knowledge',
     )
-    let reveal: string
-    if (secret.revealedInFinalizedChapter !== null) {
-      reveal = writingLanguageText(writingLanguage, `已于第 ${secret.revealedInFinalizedChapter} 章揭晓`, `revealed in Chapter ${secret.revealedInFinalizedChapter}`)
-    } else if (secret.revealChapter !== null) {
-      reveal = writingLanguageText(writingLanguage, `计划第 ${secret.revealChapter} 章揭晓`, `planned reveal Chapter ${secret.revealChapter}`)
-    } else {
-      reveal = writingLanguageText(writingLanguage, '未定揭晓章', 'reveal chapter unset')
-    }
+    const reveal = escapePromptTag(
+      formatStorySecretRevealNotes(secret, writingLanguage),
+      'epistemic_forbidden_knowledge',
+    )
     const line = writingLanguageText(
       writingLanguage,
       `- 【${safeTitle}】${safeTruth}（知情范围：${scope}；${reveal}）`,

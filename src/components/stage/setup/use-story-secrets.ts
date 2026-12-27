@@ -19,7 +19,10 @@ export interface SecretDraft {
   truth: string
   visibility: StorySecretVisibility
   knownByCharacterIds: string[]
+  knownByFromChapter?: Record<string, string>
   revealChapter: string
+  readerRevealedChapter?: string
+  publiclyKnownFromChapter?: string
 }
 
 type SecretsListener = (projectKey: string, leaseId: string, secrets: StorySecret[]) => void

@@ -1,5 +1,10 @@
 import { Eye, Lock } from 'lucide-react'
-import { isStorySecretKnownByCharacter, type StorySecret } from '../../../shared/story-secrets'
+import {
+  effectiveCharacterKnownChapter,
+  effectivePublicRevealChapter,
+  isStorySecretKnownByCharacter,
+  type StorySecret,
+} from '../../../shared/story-secrets'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { navigate } from '../../../stores/navigation/navigation-intents'
 import { Button } from '../../ui/Button'
@@ -31,12 +36,23 @@ export default function CharacterSecretsSummary({
         `第${secret.revealedInFinalizedChapter}章で公開済み`,
       )
     }
+    if (secret.publiclyKnownFromChapter === 1) {
+      return text('第 1 章起公开', 'Public Ch. 1', '第1章で公開')
+    }
     return text('知情者', 'Informed', '関係者')
   }
 
-  const revealLabel = (revealChapter: number | null) => {
-    if (revealChapter !== null) {
-      return text(`计划第 ${revealChapter} 章揭晓`, `Reveal Ch. ${revealChapter}`, `第${revealChapter}章予定`)
+  const unknownLabel = (secret: StorySecret) => {
+    const knownFrom = effectiveCharacterKnownChapter(secret, characterId)
+    if (knownFrom !== null) {
+      const publicFrom = effectivePublicRevealChapter(secret)
+      if (publicFrom !== null && knownFrom === publicFrom) {
+        return text(`第 ${knownFrom} 章起公开`, `Public Ch. ${knownFrom}`, `第${knownFrom}章で公開`)
+      }
+      return text(`第 ${knownFrom} 章起知晓`, `Learns Ch. ${knownFrom}`, `第${knownFrom}章から把握`)
+    }
+    if (secret.revealChapter !== null) {
+      return text(`计划第 ${secret.revealChapter} 章揭晓`, `Reveal Ch. ${secret.revealChapter}`, `第${secret.revealChapter}章予定`)
     }
     return text('未定揭晓章', 'Reveal unset', '公開章未定')
   }
@@ -89,7 +105,7 @@ export default function CharacterSecretsSummary({
               {unknown.map(secret => (
                 <li key={secret.id} className="cast-secrets-item">
                   <span className="cast-secrets-item-title">{secret.title}</span>
-                  <span className="cast-secrets-item-meta">{revealLabel(secret.revealChapter)}</span>
+                  <span className="cast-secrets-item-meta">{unknownLabel(secret)}</span>
                 </li>
               ))}
             </ul>

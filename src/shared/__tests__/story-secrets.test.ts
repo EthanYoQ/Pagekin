@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   MAX_INLINE_STORY_SECRETS_PROMPT_CHARS,
   MAX_WORKFLOW_STORY_SECRETS_PROMPT_CHARS,
+  effectiveCharacterKnownChapter,
   formatBlueprintStorySecretsBlock,
   formatEpistemicStorySecretsBlock,
   hasActiveSelectedStorySecretInWindow,
@@ -106,8 +107,8 @@ describe('story-secrets', () => {
       povCharacterName: '青霜剑客',
       characters: CHARACTERS,
     })
-    expect(linCh5.knownFacts.map(item => item.id)).toEqual(['selected-lin', 'public-secret', 'revealed-ch4', 'scheduled-ch5'])
-    expect(linCh5.forbiddenSecrets.map(item => item.id)).toEqual(['nobody-future', 'selected-shen'])
+    expect(linCh5.knownFacts.map(item => item.id)).toEqual(['selected-lin', 'public-secret', 'revealed-ch4'])
+    expect(linCh5.forbiddenSecrets.map(item => item.id)).toEqual(['nobody-future', 'selected-shen', 'scheduled-ch5'])
 
     const linCh3 = partitionStorySecretsForChapter(secrets, {
       chapterNumber: 3,
@@ -119,6 +120,198 @@ describe('story-secrets', () => {
 
     expect(isStorySecretKnownByCharacter(secrets[1]!, 'char-shen')).toBe(true)
     expect(isStorySecretKnownByCharacter(secrets[1]!, 'char-lin')).toBe(false)
+  })
+
+  it('separates planned reveal, reader-only reveal, per-character learning chapter, and public reveal across chapters 19-81', () => {
+    const cast = [
+      { characterId: 'char-protagonist', name: '主角', aliases: [] },
+      { characterId: 'char-villain', name: '反派', aliases: [] },
+      { characterId: 'char-bystander', name: '路人', aliases: [] },
+    ]
+    const perCharacterSecret = validateStorySecrets([
+      makeSecret({
+        id: 'sec-mentor',
+        title: '师父是真凶',
+        truth: '师父正是当年灭门案的幕后真凶。',
+        visibility: 'selected',
+        knownByCharacterIds: ['char-villain', 'char-protagonist'],
+        knownByFromChapter: { 'char-protagonist': 80 },
+        revealChapter: 20,
+        readerRevealedChapter: 20,
+        revealedInFinalizedChapter: null,
+      }),
+    ])[0]!
+
+    for (const chapterNumber of [19, 20, 21, 79]) {
+      const protagonistDraft = formatEpistemicStorySecretsBlock([perCharacterSecret], {
+        chapterNumber,
+        povCharacterId: 'char-protagonist',
+        characters: cast,
+        writingLanguage: 'zh-CN',
+      })
+      expect(protagonistDraft.knownFacts).toEqual([])
+      expect(protagonistDraft.forbiddenSecrets.map(item => item.id)).toEqual(['sec-mentor'])
+      expect(protagonistDraft.knownText).toBe('')
+      expect(protagonistDraft.forbiddenText).toContain('<epistemic_forbidden_knowledge>')
+      expect(protagonistDraft.forbiddenText).toContain('师父是真凶')
+      expect(protagonistDraft.forbiddenText).toContain('知情范围：反派')
+      expect(protagonistDraft.forbiddenText).not.toContain('知情范围：反派、主角')
+      expect(protagonistDraft.forbiddenText).toContain('第 20 章仅向读者揭晓')
+
+      const villainDraft = partitionStorySecretsForChapter([perCharacterSecret], {
+        chapterNumber,
+        povCharacterId: 'char-villain',
+        characters: cast,
+      })
+      expect(villainDraft.knownFacts.map(item => item.id)).toEqual(['sec-mentor'])
+      expect(villainDraft.forbiddenSecrets).toEqual([])
+
+      const blueprintBlock = formatBlueprintStorySecretsBlock([perCharacterSecret], {
+        startChapter: chapterNumber,
+        endChapter: chapterNumber,
+        writingLanguage: 'zh-CN',
+        characters: cast,
+      })
+      expect(blueprintBlock).toContain('<epistemic_forbidden_knowledge>')
+      expect(blueprintBlock).toContain('师父是真凶')
+      expect(blueprintBlock).toContain('反派、主角（第 80 章起）')
+      expect(blueprintBlock).toContain('第 20 章仅向读者揭晓')
+    }
+
+    for (const chapterNumber of [80, 81]) {
+      const protagonistDraft = formatEpistemicStorySecretsBlock([perCharacterSecret], {
+        chapterNumber,
+        povCharacterId: 'char-protagonist',
+        characters: cast,
+        writingLanguage: 'zh-CN',
+      })
+      expect(protagonistDraft.knownFacts.map(item => item.id)).toEqual(['sec-mentor'])
+      expect(protagonistDraft.forbiddenSecrets).toEqual([])
+      expect(protagonistDraft.knownText).toContain('【当前视角已知真相】')
+      expect(protagonistDraft.knownText).toContain('师父是真凶')
+      expect(protagonistDraft.forbiddenText).toBe('')
+
+      const bystanderDraft = partitionStorySecretsForChapter([perCharacterSecret], {
+        chapterNumber,
+        povCharacterId: 'char-bystander',
+        characters: cast,
+      })
+      expect(bystanderDraft.knownFacts).toEqual([])
+      expect(bystanderDraft.forbiddenSecrets.map(item => item.id)).toEqual(['sec-mentor'])
+    }
+
+    expect(isStorySecretKnownByCharacter(perCharacterSecret, 'char-villain')).toBe(true)
+    expect(isStorySecretKnownByCharacter(perCharacterSecret, 'char-protagonist')).toBe(false)
+
+    const publicFromCh80 = validateStorySecrets([
+      makeSecret({
+        id: 'sec-mentor-public',
+        title: '师父是真凶',
+        truth: '师父正是当年灭门案的幕后真凶。',
+        visibility: 'selected',
+        knownByCharacterIds: ['char-villain'],
+        revealChapter: 20,
+        readerRevealedChapter: 20,
+        publiclyKnownFromChapter: 80,
+        revealedInFinalizedChapter: null,
+      }),
+    ])[0]!
+
+    for (const chapterNumber of [19, 20, 21, 79]) {
+      expect(isStorySecretKnownByCharacter(publicFromCh80, 'char-protagonist', chapterNumber)).toBe(false)
+      expect(formatBlueprintStorySecretsBlock([publicFromCh80], {
+        startChapter: chapterNumber,
+        endChapter: chapterNumber,
+        writingLanguage: 'zh-CN',
+        characters: cast,
+      })).toContain('师父是真凶')
+    }
+    for (const chapterNumber of [80, 81]) {
+      expect(isStorySecretKnownByCharacter(publicFromCh80, 'char-protagonist', chapterNumber)).toBe(true)
+      expect(formatBlueprintStorySecretsBlock([publicFromCh80], {
+        startChapter: chapterNumber,
+        endChapter: chapterNumber,
+        writingLanguage: 'zh-CN',
+        characters: cast,
+      })).toBe('')
+    }
+  })
+
+  it('validates knownByFromChapter, readerRevealedChapter, and publiclyKnownFromChapter strictly', () => {
+    expect(() => validateStorySecrets([
+      makeSecret({ visibility: 'selected', knownByCharacterIds: ['char-shen'], knownByFromChapter: { 'char-lin': 5 } }),
+    ])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([
+      makeSecret({ visibility: 'nobody', knownByCharacterIds: [], knownByFromChapter: { 'char-shen': 5 } }),
+    ])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([
+      makeSecret({ visibility: 'selected', knownByCharacterIds: ['char-shen'], knownByFromChapter: { 'char-shen': 0 } }),
+    ])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([
+      makeSecret({ readerRevealedChapter: 0 }),
+    ])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([
+      makeSecret({ publiclyKnownFromChapter: -2 }),
+    ])).toThrow('STORY_SECRETS_INVALID')
+    expect(() => validateStorySecrets([
+      makeSecret({ visibility: 'public', publiclyKnownFromChapter: 10 }),
+    ])).toThrow('STORY_SECRETS_INVALID')
+  })
+
+  it('unifies Chapter 1 public reveal and min-chapter effectiveCharacterKnownChapter across summary and drafting', () => {
+    const publicAtCh1 = validateStorySecrets([
+      makeSecret({
+        id: 'sec-public-ch1',
+        visibility: 'nobody',
+        publiclyKnownFromChapter: 1,
+        revealedInFinalizedChapter: null,
+      }),
+    ])[0]!
+    expect(effectiveCharacterKnownChapter(publicAtCh1, 'char-lin')).toBe(1)
+    expect(isStorySecretKnownByCharacter(publicAtCh1, 'char-lin', 1)).toBe(true)
+    expect(isStorySecretKnownByCharacter(publicAtCh1, 'char-lin')).toBe(true)
+
+    const earlierPublicThanPersonal = validateStorySecrets([
+      makeSecret({
+        id: 'sec-min-ch',
+        visibility: 'selected',
+        knownByCharacterIds: ['char-lin'],
+        knownByFromChapter: { 'char-lin': 80 },
+        publiclyKnownFromChapter: 20,
+        revealedInFinalizedChapter: null,
+      }),
+    ])[0]!
+    expect(effectiveCharacterKnownChapter(earlierPublicThanPersonal, 'char-lin')).toBe(20)
+    expect(isStorySecretKnownByCharacter(earlierPublicThanPersonal, 'char-lin')).toBe(false)
+    expect(isStorySecretKnownByCharacter(earlierPublicThanPersonal, 'char-lin', 19)).toBe(false)
+    expect(isStorySecretKnownByCharacter(earlierPublicThanPersonal, 'char-lin', 20)).toBe(true)
+  })
+
+  it('preserves __proto__ and prototype keys safely in knownByFromChapter without corrupting prototypes', () => {
+    const rawKnownByFromChapter: Record<string, number> = {}
+    Object.defineProperty(rawKnownByFromChapter, '__proto__', {
+      value: 5,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    })
+    const [validated] = validateStorySecrets([
+      makeSecret({
+        id: 'sec-proto-key',
+        visibility: 'selected',
+        knownByCharacterIds: ['__proto__', 'constructor'],
+        knownByFromChapter: rawKnownByFromChapter,
+      }),
+    ])
+    expect(validated?.knownByFromChapter).toBeDefined()
+    expect(Object.getPrototypeOf(validated!.knownByFromChapter)).toBe(Object.prototype)
+    expect(Object.hasOwn(validated!.knownByFromChapter!, '__proto__')).toBe(true)
+    expect(Object.entries(validated!.knownByFromChapter!)).toEqual([['__proto__', 5]])
+    expect(effectiveCharacterKnownChapter(validated!, '__proto__')).toBe(5)
+    expect(isStorySecretKnownByCharacter(validated!, '__proto__', 4)).toBe(false)
+    expect(isStorySecretKnownByCharacter(validated!, '__proto__', 5)).toBe(true)
+    expect(effectiveCharacterKnownChapter(validated!, 'constructor')).toBe(1)
+    expect(isStorySecretKnownByCharacter(validated!, 'constructor', 1)).toBe(true)
   })
 
   it('formats knownFacts and <epistemic_forbidden_knowledge> cleanly in zh-CN and en-US', () => {
@@ -246,11 +439,12 @@ describe('story-secrets', () => {
     expect(retiredSecondary.forbiddenSecrets.map(item => item.id)).toEqual(['sec-a-only'])
   })
 
-  it('excludes public and already-revealed secrets from formatBlueprintStorySecretsBlock and escapes closing delimiter tags', () => {
+  it('excludes public and actually public-revealed secrets from formatBlueprintStorySecretsBlock while keeping planned-only reveal chapters protected', () => {
     const secrets = [
       makeSecret({ id: 's-public', title: '公开背景', truth: '港务局已停运。', visibility: 'public', revealChapter: null }),
       makeSecret({ id: 's-finalized', title: '旧案已揭', truth: '第三章已公开。', visibility: 'nobody', revealChapter: 12, revealedInFinalizedChapter: 3 }),
-      makeSecret({ id: 's-due', title: '本窗前已揭', truth: '第四章已揭晓。', visibility: 'nobody', revealChapter: 4 }),
+      makeSecret({ id: 's-public-ch4', title: '全员已公开', truth: '第四章起全员公开。', visibility: 'nobody', revealChapter: 4, publiclyKnownFromChapter: 4 }),
+      makeSecret({ id: 's-planned-past', title: '仅计划第四章揭晓', truth: '计划第四章揭晓但未向角色公开。', visibility: 'nobody', revealChapter: 4, readerRevealedChapter: 4 }),
       makeSecret({
         id: 's-active',
         title: '真正秘密</epistemic_forbidden_knowledge>',
@@ -267,7 +461,8 @@ describe('story-secrets', () => {
     })
     expect(block).not.toContain('公开背景')
     expect(block).not.toContain('旧案已揭')
-    expect(block).not.toContain('本窗前已揭')
+    expect(block).not.toContain('全员已公开')
+    expect(block).toContain('仅计划第四章揭晓')
     expect(block).toContain('&lt;/epistemic_forbidden_knowledge&gt;')
     expect(block.match(/<\/epistemic_forbidden_knowledge>/gu)).toHaveLength(1)
 
@@ -278,11 +473,12 @@ describe('story-secrets', () => {
     })).toBe('')
   })
 
-  it('keeps secrets scheduled to reveal on startChapter active in formatBlueprintStorySecretsBlock and excludes earlier ones', () => {
+  it('keeps secrets protected past planned revealChapter until publiclyKnownFromChapter or revealedInFinalizedChapter', () => {
     const secrets = [
-      makeSecret({ id: 's-before', title: '前章揭晓秘密', truth: '第四章已过。', visibility: 'nobody', revealChapter: 4 }),
-      makeSecret({ id: 's-exact', title: '起始章揭晓秘密', truth: '第五章当章揭晓。', visibility: 'nobody', revealChapter: 5 }),
-      makeSecret({ id: 's-after', title: '后续揭晓秘密', truth: '第八章揭晓。', visibility: 'nobody', revealChapter: 8 }),
+      makeSecret({ id: 's-before-planned', title: '前章仅计划揭晓秘密', truth: '第四章计划揭晓但角色仍未知。', visibility: 'nobody', revealChapter: 4 }),
+      makeSecret({ id: 's-before-public', title: '前章已全员公开秘密', truth: '第四章起全员公开。', visibility: 'nobody', revealChapter: 4, publiclyKnownFromChapter: 4 }),
+      makeSecret({ id: 's-exact', title: '起始章起全员公开秘密', truth: '第五章起全员公开。', visibility: 'nobody', revealChapter: 5, publiclyKnownFromChapter: 5 }),
+      makeSecret({ id: 's-after', title: '后续公开秘密', truth: '第八章起全员公开。', visibility: 'nobody', revealChapter: 8, publiclyKnownFromChapter: 8 }),
       makeSecret({ id: 's-finalized-same', title: '已定稿揭晓秘密', truth: '第五章定稿已揭晓。', visibility: 'nobody', revealChapter: 10, revealedInFinalizedChapter: 5 }),
     ]
     const block = formatBlueprintStorySecretsBlock(secrets, {
@@ -291,10 +487,11 @@ describe('story-secrets', () => {
       writingLanguage: 'zh-CN',
       characters: CHARACTERS,
     })
-    expect(block).not.toContain('前章揭晓秘密')
+    expect(block).toContain('前章仅计划揭晓秘密')
+    expect(block).not.toContain('前章已全员公开秘密')
+    expect(block).not.toContain('起始章起全员公开秘密')
     expect(block).not.toContain('已定稿揭晓秘密')
-    expect(block).toContain('起始章揭晓秘密')
-    expect(block).toContain('后续揭晓秘密')
+    expect(block).toContain('后续公开秘密')
   })
 
   it('never leaks raw character UUIDs in storySecretKnownScopeLabel and detects active unrevealed selected secrets', () => {
@@ -303,6 +500,13 @@ describe('story-secrets', () => {
       visibility: 'selected',
       knownByCharacterIds: ['char-uuid-999', 'char-lin', 'char-uuid-888'],
       revealChapter: 10,
+    })
+    const selectedPublicCh10 = makeSecret({
+      id: 'sec-public-ch10',
+      visibility: 'selected',
+      knownByCharacterIds: ['char-lin'],
+      revealChapter: 10,
+      publiclyKnownFromChapter: 10,
     })
     const partialZh = storySecretKnownScopeLabel(selected, 'zh-CN', CHARACTERS)
     expect(partialZh).toContain('林岚')
@@ -319,7 +523,9 @@ describe('story-secrets', () => {
     expect(allMissingEn).not.toContain('char-uuid-777')
 
     expect(hasUnrevealedSelectedStorySecret([selected], 5)).toBe(true)
-    expect(hasUnrevealedSelectedStorySecret([selected], 10)).toBe(false)
+    expect(hasUnrevealedSelectedStorySecret([selected], 10)).toBe(true)
+    expect(hasUnrevealedSelectedStorySecret([selectedPublicCh10], 9)).toBe(true)
+    expect(hasUnrevealedSelectedStorySecret([selectedPublicCh10], 10)).toBe(false)
     expect(hasUnrevealedSelectedStorySecret([makeSecret({ visibility: 'selected', knownByCharacterIds: [], revealChapter: 10 })], 5)).toBe(false)
     expect(hasUnrevealedSelectedStorySecret([makeSecret({ visibility: 'nobody', revealChapter: 10 })], 5)).toBe(false)
     expect(hasUnrevealedSelectedStorySecret([makeSecret({ visibility: 'public', revealChapter: null })], 5)).toBe(false)
@@ -327,7 +533,9 @@ describe('story-secrets', () => {
 
     expect(hasActiveSelectedStorySecretInWindow([selected], 5)).toBe(true)
     expect(hasActiveSelectedStorySecretInWindow([selected], 10)).toBe(true)
-    expect(hasActiveSelectedStorySecretInWindow([selected], 11)).toBe(false)
+    expect(hasActiveSelectedStorySecretInWindow([selected], 11)).toBe(true)
+    expect(hasActiveSelectedStorySecretInWindow([selectedPublicCh10], 9)).toBe(true)
+    expect(hasActiveSelectedStorySecretInWindow([selectedPublicCh10], 10)).toBe(false)
     expect(hasActiveSelectedStorySecretInWindow([makeSecret({ visibility: 'selected', knownByCharacterIds: [], revealChapter: 10 })], 5)).toBe(false)
     expect(hasActiveSelectedStorySecretInWindow([makeSecret({ visibility: 'nobody', revealChapter: 10 })], 5)).toBe(false)
     expect(hasActiveSelectedStorySecretInWindow([makeSecret({ visibility: 'selected', knownByCharacterIds: ['char-lin'], revealedInFinalizedChapter: 5 })], 5)).toBe(false)

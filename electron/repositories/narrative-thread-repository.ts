@@ -274,7 +274,7 @@ export class NarrativeThreadRepository {
       const threadText = [
         thread.title,
         thread.type,
-        ...thread.events.flatMap(event => [event.evidence, event.reason]),
+        ...thread.events.map(event => event.evidence),
       ].join('\n')
       return characters.some(character => threadText.includes(character))
         || (thread.title.length >= 2 && currentText.includes(thread.title))
@@ -285,7 +285,15 @@ export class NarrativeThreadRepository {
         const schedule = narrativeThreadSchedule(thread, context.chapterNumber)
         if (!schedule || schedule.kind === 'terminal') return []
         if (schedule.kind === 'later' && (thread.events.length === 0 || !mentioned(thread))) return []
-        return [{ thread, schedule }]
+        const sanitized = schedule.kind === 'later'
+          ? {
+              ...thread,
+              title: '',
+              authorIntent: '',
+              events: thread.events.map(event => ({ ...event, reason: '' })),
+            }
+          : thread
+        return [{ thread: sanitized, schedule }]
       })
       .sort((left, right) => compareNarrativeThreadSchedules(left.schedule, right.schedule))
       .map(({ thread }) => thread)

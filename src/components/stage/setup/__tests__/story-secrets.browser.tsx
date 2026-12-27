@@ -509,4 +509,80 @@ describe('故事秘密与角色知情视图', () => {
     await expect.element(page.getByRole('button', { name: '林岚', exact: true })).toBeVisible()
     await expect.element(page.getByRole('button', { name: '沈舟', exact: true })).toBeVisible()
   })
+
+  it('支持分别填写读者可见章、全员公开章与单角色知情起始章，且角色知情视图将后期才知晓的角色归入视角禁区', async () => {
+    await act(async () => root?.render(
+      <div className="paper-ink">
+        <StorySecretsSection projectKey={PROJECT_PATH} />
+        <CharacterSecretsSummary projectKey={PROJECT_PATH} characterId="c-lin" characterName="林岚" />
+      </div>,
+    ))
+
+    await act(async () => page.getByRole('button', { name: /故事秘密与信息差/ }).click())
+    await act(async () => page.getByRole('button', { name: '添加秘密' }).click())
+    await act(async () => page.getByRole('textbox', { name: '秘密标题' }).fill('师父是真凶'))
+    await act(async () => page.getByRole('textbox', { name: '真实情况' }).fill('师父正是当年灭门案真凶。'))
+    await act(async () => page.getByRole('button', { name: '仅指定角色知晓' }).click())
+    await act(async () => page.getByRole('button', { name: '沈舟', exact: true }).click())
+    await act(async () => page.getByRole('button', { name: '林岚', exact: true }).click())
+    await act(async () => page.getByLabelText('计划揭晓章号（可选）').fill('20'))
+    await act(async () => page.getByLabelText('读者可见章号（可选）').fill('20'))
+    await act(async () => page.getByLabelText('林岚 知情起始章（留空表示开篇已知）').fill('80'))
+    await act(async () => page.getByRole('button', { name: '保存秘密' }).click())
+
+    await vi.waitFor(() => expect(storedSecrets).toHaveLength(1))
+    expect(storedSecrets[0]).toMatchObject({
+      title: '师父是真凶',
+      visibility: 'selected',
+      knownByCharacterIds: ['c-shen', 'c-lin'],
+      knownByFromChapter: { 'c-lin': 80 },
+      revealChapter: 20,
+      readerRevealedChapter: 20,
+      revealedInFinalizedChapter: null,
+    })
+    await expect.element(page.getByText('读者第 20 章可见')).toBeVisible()
+    await expect.element(page.getByText('林岚（第 80 章起）')).toBeVisible()
+    await expect.element(page.getByText('视角禁区（1）')).toBeVisible()
+    await expect.element(page.getByText('第 80 章起知晓')).toBeVisible()
+  })
+
+  it('角色知情视图将第 1 章起全员公开归入已知真相，并在全员公开早于单角色起始章时显示较早章号', async () => {
+    storedSecrets = [
+      {
+        id: 'sec-public-ch1',
+        title: '雾港封锁令',
+        truth: '开篇第一章起全城皆知港务局封港。',
+        visibility: 'nobody',
+        knownByCharacterIds: [],
+        revealChapter: 1,
+        publiclyKnownFromChapter: 1,
+        revealedInFinalizedChapter: null,
+      },
+      {
+        id: 'sec-public-before-personal',
+        title: '旧灯塔密道',
+        truth: '第20章起全员公开，早于林岚单独标记的第80章。',
+        visibility: 'selected',
+        knownByCharacterIds: ['c-lin'],
+        knownByFromChapter: { 'c-lin': 80 },
+        revealChapter: 20,
+        publiclyKnownFromChapter: 20,
+        revealedInFinalizedChapter: null,
+      },
+    ]
+
+    await act(async () => root?.render(
+      <div className="paper-ink">
+        <CharacterSecretsSummary projectKey={PROJECT_PATH} characterId="c-lin" characterName="林岚" />
+      </div>,
+    ))
+
+    await expect.element(page.getByText('已知真相（1）')).toBeVisible()
+    await expect.element(page.getByText('雾港封锁令')).toBeVisible()
+    await expect.element(page.getByText('第 1 章起公开')).toBeVisible()
+    await expect.element(page.getByText('视角禁区（1）')).toBeVisible()
+    await expect.element(page.getByText('旧灯塔密道')).toBeVisible()
+    await expect.element(page.getByText('第 20 章起公开')).toBeVisible()
+    expect(page.getByText('第 80 章起知晓').query()).toBeNull()
+  })
 })

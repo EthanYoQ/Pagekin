@@ -1925,7 +1925,7 @@ describe('定稿后的人物状态进蓝图提示词', () => {
       [
         { ...activeSelected, id: 'sec-empty', knownByCharacterIds: [] },
         { ...activeSelected, id: 'sec-nobody', visibility: 'nobody', knownByCharacterIds: [] },
-        { ...activeSelected, id: 'sec-revealed', revealChapter: 3 },
+        { ...activeSelected, id: 'sec-revealed', revealChapter: 3, publiclyKnownFromChapter: 3 },
       ],
       () => Promise.reject(new Error('SQLITE_BUSY')),
     )
@@ -1941,6 +1941,75 @@ describe('定稿后的人物状态进蓝图提示词', () => {
       { createRuntime: vi.fn(async () => testRuntime(session)) },
     ).execute({ step: {}, context: workflowContext(), callbacks: stepCallbacks() })
     expect(tasks.map(task => task.messages.at(-1)!.content).join('\n')).toContain('内鬼身份')
+  })
+
+  it('Scenario 1: 蓝图规划在第 19/20/21/79 章保留师父秘密禁区，不因计划/读者第 20 章揭晓放行；第 80/81 章注明主角起始知情并在全员公开后解除', async () => {
+    const roster = {
+      status: 'ready',
+      entries: [
+        { characterId: 'char-villain', name: '反派', role: 'antagonist' },
+        { characterId: 'char-protagonist', name: '主角', role: 'protagonist' },
+      ],
+    }
+    const perCharSecret = {
+      id: 'sec-mentor',
+      title: '师父是真凶',
+      truth: '师父正是当年灭门惨案的幕后真凶。',
+      visibility: 'selected' as const,
+      knownByCharacterIds: ['char-villain', 'char-protagonist'],
+      knownByFromChapter: { 'char-protagonist': 80 },
+      revealChapter: 20,
+      readerRevealedChapter: 20,
+      revealedInFinalizedChapter: null,
+    }
+    const publicAt80Secret = {
+      id: 'sec-mentor-public',
+      title: '祠堂血书',
+      truth: '祠堂密格藏有真凶血书。',
+      visibility: 'selected' as const,
+      knownByCharacterIds: ['char-villain'],
+      revealChapter: 20,
+      readerRevealedChapter: 20,
+      publiclyKnownFromChapter: 80,
+      revealedInFinalizedChapter: null,
+    }
+    const runPlanAt = async (chapterNumber: number, secrets: unknown[]) => {
+      const invoke = stubIpcInvoke(successfulCommitHandler())
+      const original = invoke.getMockImplementation()!
+      invoke.mockImplementation((channel: string, ...args: unknown[]) => {
+        if (channel === 'db:story-secrets-get') return Promise.resolve(secrets)
+        if (channel === 'db:character-roster-read') return Promise.resolve(roster)
+        return original(channel, ...args)
+      })
+      const tasks: GenerationTask[] = []
+      const session = generationSession(async task => {
+        tasks.push(task)
+        return directoryOutcome(blueprintJson([chapterNumber]), tasks.length, 'stop', task.purpose)
+      })
+      await new GenerateDirectoryCommand(
+        { mode: 'append', startChapter: chapterNumber, count: 1 },
+        { ...projectSnapshot, novelConfig: { ...projectSnapshot.novelConfig, totalChapters: 100 } },
+        { createRuntime: vi.fn(async () => testRuntime(session)) },
+      ).execute({ step: {}, context: workflowContext(), callbacks: stepCallbacks() })
+      return tasks.map(task => task.messages.at(-1)!.content).join('\n')
+    }
+
+    for (const chapterNumber of [19, 20, 21, 79]) {
+      const prompt = await runPlanAt(chapterNumber, [perCharSecret, publicAt80Secret])
+      expect(prompt).toContain('<epistemic_forbidden_knowledge>')
+      expect(prompt).toContain('师父是真凶')
+      expect(prompt).toContain('反派、主角（第 80 章起）')
+      expect(prompt).toContain('第 20 章仅向读者揭晓')
+      expect(prompt).toContain('祠堂血书')
+    }
+
+    for (const chapterNumber of [80, 81]) {
+      const promptPerChar = await runPlanAt(chapterNumber, [perCharSecret])
+      expect(promptPerChar).toContain('主角（第 80 章起）')
+      const promptPublic = await runPlanAt(chapterNumber, [publicAt80Secret])
+      expect(promptPublic).not.toContain('祠堂血书')
+      expect(promptPublic).not.toContain('<epistemic_forbidden_knowledge>')
+    }
   })
 })
 

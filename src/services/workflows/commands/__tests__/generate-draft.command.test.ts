@@ -4413,14 +4413,41 @@ ${headingPrefix}第3章：潮门
       expect(f.callbacks.log).toHaveBeenCalledWith(expect.stringContaining('本章硬任务线索 1 条'))
     })
 
-    it('开写后作者才延后：恢复仍按冻结的任务写，线索现状不进合同', async () => {
+    it('开写后线索被延后到 later 或排期变化时拒绝恢复，不把已延后暗线意图注入续写消息', async () => {
       const assignedTask = { ...frozenTask, schedule: { kind: 'assigned' } }
-      const deferredNow = { ...threadView(1, '青铜钥匙', 1, 1), assignments: [{ chapterNumber: 4, kind: 'resolve' as const, note: '写第 1 章时延后' }] }
-      const { f, continuationPrompts } = resumeFixture([assignedTask], [deferredNow])
-      await f.command.execute({ step: {}, context: f.context, callbacks: f.callbacks })
-      expect(continuationPrompts.length).toBeGreaterThan(0)
-      expect(continuationPrompts.join('\n')).toContain('- 本章推进或回收：青铜钥匙（作者指定本章推进；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：青铜钥匙要有交代。</director_foreshadowing_only>）')
-      expect(new Set(sentChapterInfos(f.invoke))).toEqual(new Set())
+      const deferredToLater: NarrativeThreadView = {
+        ...threadView(1, '', 80, 80),
+        authorIntent: '',
+        status: 'planted',
+        events: [{
+          id: 1,
+          planId: 1,
+          draftId: 1,
+          type: 'planted',
+          evidence: '旧钥匙压在抽屉角落。',
+          reason: '',
+          chapterNumber: 1,
+          chapterTitle: '第一章',
+          createdAt: '2026-01-01T00:00:00Z',
+        }],
+      }
+      const { f, continuationPrompts } = resumeFixture([assignedTask], [deferredToLater])
+      await expect(f.command.execute({ step: {}, context: f.context, callbacks: f.callbacks }))
+        .rejects.toThrow('GENERATION_DRAFT_RECOVERY_AUTHOR_INPUT_CHANGED')
+      expect(continuationPrompts).toHaveLength(0)
+
+      const deferredUnplanted = resumeFixture([frozenTask], [])
+      await expect(deferredUnplanted.f.command.execute({ step: {}, context: deferredUnplanted.f.context, callbacks: deferredUnplanted.f.callbacks }))
+        .rejects.toThrow('GENERATION_DRAFT_RECOVERY_AUTHOR_INPUT_CHANGED')
+      expect(deferredUnplanted.continuationPrompts).toHaveLength(0)
+
+      const intentEdited = resumeFixture(
+        [frozenTask],
+        [{ ...threadView(1, '青铜钥匙', 1, 1), authorIntent: '改成完全不同的暗线意图。' }],
+      )
+      await expect(intentEdited.f.command.execute({ step: {}, context: intentEdited.f.context, callbacks: intentEdited.f.callbacks }))
+        .rejects.toThrow('GENERATION_DRAFT_RECOVERY_AUTHOR_INPUT_CHANGED')
+      expect(intentEdited.continuationPrompts).toHaveLength(0)
     })
 
     function resumeFixture(recordedTasks: unknown[] | undefined, currentThreads: NarrativeThreadView[], timeline: { recorded?: string; nodes?: ContinuityNode[] } = {}) {
@@ -4466,9 +4493,11 @@ ${headingPrefix}第3章：潮门
     const laterNode: ContinuityNode = { eventId: '新节点', subjectId: 'lin', subjectName: '林岚', value: '开跑后才写的状态', effectiveChapter: 1, aspect: 'location',
       provenance: { kind: 'author', operationId: 'op' }, draftId: null, seq: 1, quote: null }
 
+    const matchingCurrentThread = threadView(1, '青铜钥匙', 1, 1)
+
     it('恢复时用开跑时记下的人物时间线，之后追加的节点不进提示', async () => {
       const recorded = JSON.stringify({ lin: ['作者设定（自第1章起）位置：开跑时的码头'] })
-      const { f, expected, continuationPrompts } = resumeFixture([frozenTask], [], { recorded, nodes: [laterNode] })
+      const { f, expected, continuationPrompts } = resumeFixture([frozenTask], [matchingCurrentThread], { recorded, nodes: [laterNode] })
       await expect(f.command.execute({ step: {}, context: f.context, callbacks: f.callbacks })).resolves.toBe(expected)
       expect(continuationPrompts).toHaveLength(1)
       expect(continuationPrompts[0]).toContain('作者设定（自第1章起）位置：开跑时的码头')
@@ -4483,7 +4512,7 @@ ${headingPrefix}第3章：潮门
       ['名册读取失败', async () => { throw new Error('SQLITE_BUSY') }],
     ])('记录里有人物时间线而%s时拒绝恢复，不换上下文续写', async (_label, readRoster) => {
       const recorded = JSON.stringify({ lin: ['作者设定（自第1章起）位置：开跑时的码头'] })
-      const { f, continuationPrompts } = resumeFixture([frozenTask], [], { recorded })
+      const { f, continuationPrompts } = resumeFixture([frozenTask], [matchingCurrentThread], { recorded })
       const original = f.invoke.getMockImplementation()!
       f.invoke.mockImplementation(async (channel, ...args) => channel === 'db:character-roster-read' ? readRoster() : original(channel, ...args))
       await expect(f.command.execute({ step: {}, context: f.context, callbacks: f.callbacks }))
@@ -4492,7 +4521,7 @@ ${headingPrefix}第3章：潮门
     })
 
     it('升级前开跑的运行没有记录时间线，名册读取失败时仍按原样恢复', async () => {
-      const { f, expected, continuationPrompts } = resumeFixture([frozenTask], [])
+      const { f, expected, continuationPrompts } = resumeFixture([frozenTask], [matchingCurrentThread])
       const original = f.invoke.getMockImplementation()!
       f.invoke.mockImplementation(async (channel, ...args) => {
         if (channel === 'db:character-roster-read') throw new Error('SQLITE_BUSY')
@@ -4503,22 +4532,47 @@ ${headingPrefix}第3章：潮门
     })
 
     it('升级前开跑的运行没有记录时间线，恢复时沿用档案原来的行', async () => {
-      const { f, expected, continuationPrompts } = resumeFixture([frozenTask], [], { nodes: [laterNode] })
+      const { f, expected, continuationPrompts } = resumeFixture([frozenTask], [matchingCurrentThread], { nodes: [laterNode] })
       await expect(f.command.execute({ step: {}, context: f.context, callbacks: f.callbacks })).resolves.toBe(expected)
       expect(continuationPrompts[0]).toContain('relationship: 周砚 (档案里的关系)')
       expect(continuationPrompts[0]).not.toContain('开跑后才写的状态')
     })
 
-    it('恢复时沿用记录里的冻结任务；开写后线索已被标为回收，续写仍按冻结任务', async () => {
-      const { f, expected, continuationPrompts } = resumeFixture([frozenTask], [])
-      await expect(f.command.execute({ step: {}, context: f.context, callbacks: f.callbacks })).resolves.toBe(expected)
-      expect(continuationPrompts).toHaveLength(1)
-      expect(continuationPrompts[0]).toContain('- 本章推进或回收：青铜钥匙（本章到期；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：青铜钥匙要有交代。</director_foreshadowing_only>）')
+    it('恢复时实时线索任务已变化（如回收移除或新增到期）时拒绝沿用旧快照续写', async () => {
+      const removed = resumeFixture([frozenTask], [])
+      await expect(removed.f.command.execute({ step: {}, context: removed.f.context, callbacks: removed.f.callbacks }))
+        .rejects.toThrow('GENERATION_DRAFT_RECOVERY_AUTHOR_INPUT_CHANGED')
+      expect(removed.continuationPrompts).toHaveLength(0)
+
+      const added = resumeFixture(undefined, [matchingCurrentThread])
+      await expect(added.f.command.execute({ step: {}, context: added.f.context, callbacks: added.f.callbacks }))
+        .rejects.toThrow('GENERATION_DRAFT_RECOVERY_AUTHOR_INPUT_CHANGED')
+      expect(added.continuationPrompts).toHaveLength(0)
+
+      const unreadable = resumeFixture([frozenTask], [matchingCurrentThread])
+      const original = unreadable.f.invoke.getMockImplementation()!
+      unreadable.f.invoke.mockImplementation(async (channel, ...args) => {
+        if (channel === 'db:narrative-thread-list-relevant') throw new Error('SQLITE_BUSY')
+        return original(channel, ...args)
+      })
+      await expect(unreadable.f.command.execute({ step: {}, context: unreadable.f.context, callbacks: unreadable.f.callbacks }))
+        .rejects.toThrow('GENERATION_DRAFT_RECOVERY_AUTHOR_INPUT_CHANGED')
+      expect(unreadable.continuationPrompts).toHaveLength(0)
+
+      const unreadableEmptySnapshot = resumeFixture(undefined, [])
+      const originalEmpty = unreadableEmptySnapshot.f.invoke.getMockImplementation()!
+      unreadableEmptySnapshot.f.invoke.mockImplementation(async (channel, ...args) => {
+        if (channel === 'db:narrative-thread-list-relevant') throw new Error('SQLITE_BUSY')
+        return originalEmpty(channel, ...args)
+      })
+      await expect(unreadableEmptySnapshot.f.command.execute({ step: {}, context: unreadableEmptySnapshot.f.context, callbacks: unreadableEmptySnapshot.f.callbacks }))
+        .rejects.toThrow('GENERATION_DRAFT_RECOVERY_AUTHOR_INPUT_CHANGED')
+      expect(unreadableEmptySnapshot.continuationPrompts).toHaveLength(0)
     })
 
-    it('恢复时线索块与开写时一样列出冻结任务的线索，续写提示不因冻结而变形', async () => {
+    it('恢复时实时硬任务一致且另有窗口内线索，续写保留冻结任务与窗口内线索块', async () => {
       const { f, expected, continuationPrompts } = resumeFixture([frozenTask],
-        [threadView(1, '青铜钥匙', 1, 1), threadView(2, '雨夜来信', 1, 1)])
+        [matchingCurrentThread, threadView(2, '雨夜来信', 1, 3)])
       await expect(f.command.execute({ step: {}, context: f.context, callbacks: f.callbacks })).resolves.toBe(expected)
       expect(continuationPrompts).toHaveLength(1)
       expect(continuationPrompts[0]).toContain('- 本章推进或回收：青铜钥匙（本章到期；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：青铜钥匙要有交代。</director_foreshadowing_only>）')
@@ -4533,8 +4587,8 @@ ${headingPrefix}第3章：潮门
       expect(continuationPrompts).toHaveLength(0)
     })
 
-    it('旧记录没有冻结任务时照常恢复，不按现在的计划补任务', async () => {
-      const { f, expected, continuationPrompts } = resumeFixture(undefined, [threadView(1, '青铜钥匙', 1, 1)])
+    it('旧记录没有冻结任务且当前亦无硬任务时照常恢复，不补硬任务', async () => {
+      const { f, expected, continuationPrompts } = resumeFixture(undefined, [threadView(1, '青铜钥匙', 1, 3)])
       await expect(f.command.execute({ step: {}, context: f.context, callbacks: f.callbacks })).resolves.toBe(expected)
       expect(continuationPrompts).toHaveLength(1)
       expect(continuationPrompts[0]).not.toContain('本章推进或回收')
@@ -5780,5 +5834,99 @@ ${headingPrefix}第3章：潮门
     })
     await allowed.command.execute({ step: {}, context: allowed.context, callbacks: allowed.callbacks })
     expect(okRuntime.complete).toHaveBeenCalledTimes(1)
+  })
+
+  it('Scenario 1: keeps mentor secret forbidden to Protagonist across Ch.19/20/21/79 even past planned/reader Ch.20 reveal, and allows Protagonist at Ch.80/81', async () => {
+    const mentorSecret = {
+      id: 'sec-mentor',
+      title: '师父是真凶',
+      truth: '师父正是当年灭门惨案的幕后真凶。',
+      visibility: 'selected' as const,
+      knownByCharacterIds: ['char-villain', 'char-protagonist'],
+      knownByFromChapter: { 'char-protagonist': 80 },
+      revealChapter: 20,
+      readerRevealedChapter: 20,
+      revealedInFinalizedChapter: null,
+    }
+    const cast = [
+      { name: '主角', characterId: 'char-protagonist', role: 'protagonist', currentState: {} },
+      { name: '反派', characterId: 'char-villain', role: 'antagonist', currentState: {} },
+    ]
+    const buildDraftPromptAt = async (chapterNumber: number) => {
+      const runtime = fakeOutcomes(outcome(`${'正文推进。'.repeat(180)}`, 'stop'))
+      const { context, callbacks, command } = setup({
+        runtime,
+        chapterNumber,
+        wordsPerChapter: 900,
+        wordsTarget: 900,
+        previousFinalizedContent: `第${chapterNumber - 1}章定稿结尾。`,
+        bridge: { povCharacter: '主角' },
+        characters: ['主角', '反派'],
+        characterCards: cast,
+        storySecrets: [mentorSecret],
+      })
+      await command.execute({ step: {}, context, callbacks })
+      return runtime.complete.mock.calls[0]![0].messages.map(message => message.content).join('\n')
+    }
+
+    for (const chapterNumber of [19, 20, 21, 79]) {
+      const prompt = await buildDraftPromptAt(chapterNumber)
+      expect(prompt).toContain('<epistemic_forbidden_knowledge>')
+      expect(prompt).toContain('师父是真凶')
+      expect(prompt).toContain('知情范围：反派')
+      expect(prompt).not.toContain('【当前视角已知真相】')
+    }
+
+    for (const chapterNumber of [80, 81]) {
+      const prompt = await buildDraftPromptAt(chapterNumber)
+      expect(prompt).toContain('【当前视角已知真相】')
+      expect(prompt).toContain('师父是真凶')
+      expect(prompt).not.toContain('<epistemic_forbidden_knowledge>')
+    }
+  })
+
+  it('Scenario 2: excludes future later thread spoiler title, status, and authorIntent from Ch.30 ordinary drafting prompt while preserving Ch.5 surface event', async () => {
+    const runtime = fakeOutcomes(outcome(`${'正文推进。'.repeat(180)}`, 'stop'))
+    const { context, callbacks, command } = setup({
+      runtime,
+      chapterNumber: 30,
+      wordsPerChapter: 900,
+      wordsTarget: 900,
+      previousFinalizedContent: '第二十九章定稿结尾。',
+      characters: ['主角', '师父'],
+      narrativeThreads: [{
+        id: 42,
+        title: '师父正是灭门真凶',
+        type: '暗线',
+        status: 'planted',
+        targetStartChapter: 80,
+        targetEndChapter: 80,
+        authorIntent: '第80章揭晓师父正是灭门惨案的幕后真凶。',
+        dormantChapters: 25,
+        overdue: false,
+        events: [{
+          id: 9,
+          planId: 42,
+          draftId: 5,
+          type: 'planted',
+          evidence: '师父袖口露出旧剑痕',
+          reason: '为第80章揭晓师父是真凶埋下伏笔。',
+          chapterNumber: 5,
+          chapterTitle: '旧剑痕',
+          createdAt: '2026-01-01T00:00:00Z',
+        }],
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      }],
+    })
+
+    await command.execute({ step: {}, context, callbacks })
+    const prompt = runtime.complete.mock.calls[0]![0].messages.map(message => message.content).join('\n')
+    expect(prompt).toContain('师父袖口露出旧剑痕')
+    expect(prompt).toContain('来源第5章')
+    expect(prompt).not.toContain('灭门真凶')
+    expect(prompt).not.toContain('第80章揭晓师父正是灭门惨案的幕后真凶')
+    expect(prompt).not.toContain('[planted]')
+    expect(prompt).not.toContain('<director_foreshadowing_only>')
   })
 })

@@ -14,13 +14,14 @@
 
 ### 1. 叙事线索视角隔离
 
-- `NarrativeThreadRepository.listRelevantActive` 不再检索 `authorIntent` 字段，也不再召回 `schedule.kind === 'later'` 且前置定稿事件数为 0 的远期线索。
-- 在写稿上下文（`activeNarrativeThreadBlock`、`GenerateDraftCommand`）、行内续写（`prepareEditorChapterContext`）与蓝图局部微调（`runBlueprintRipplePatch`）中，将已发生的正文事实与导演暗线意图拆开，并把 `authorIntent` 放入 `<director_foreshadowing_only>` 约束块中，明确禁止未揭晓前由不知情人物说破。
+- `NarrativeThreadRepository.listRelevantActive` 不再检索 `authorIntent` 与事件 `reason` 字段，也不再召回 `schedule.kind === 'later'` 且前置定稿事件数为 0 的远期线索；对已埋设前置事件但仍处于 `later` 阶段（未到达目标窗口、且未被指定在本章推进或到期）的远期线索，在返回时剥离 `title`、`authorIntent` 与 `reason`。
+- 在普通写稿上下文（`activeNarrativeThreadBlock`、`GenerateDraftCommand`）与行内续写（`prepareEditorChapterContext`）中，`later` 阶段远期线索严禁注入 `title`、`[status]`、`authorIntent` 或 `<director_foreshadowing_only>`，仅可呈现已发生的历史正文表面事实（`chapterNumber < currentChapter` 的 `evidence`）；仅对已进入窗口、指定推进、到期或逾期的线索，以及蓝图局部微调（`runBlueprintRipplePatch`）和蓝图 AI 检查（`blueprint-continuity-check`）等导演规划上下文保留 `authorIntent`。暂停草稿恢复时重算实时 `threadTasks` 并与恢复快照比对，若原到期线索已延后或意图变更则拒绝旧上下文续写，防止残留已延后暗线意图。
 
 ### 2. `M14` 故事秘密存储与视角拆分
 
 - 在 `project_core` 新增 `story_secrets` JSON 列（schema 版本 14 升至 15，详见 ADR-0055），由 `src/shared/story-secrets.ts` 统一定义 `StorySecret` 契约与纯函数 `partitionStorySecretsForChapter`。
-- 按章节号与视角人物（兼容人物 ID、主名与别名）将秘密拆分为 `knownFacts` 与 `forbiddenSecrets`。已公开、已在更早定稿章揭晓、已到达计划揭晓章或当前视角人物在知情名单内的秘密进入 `knownFacts`，其余未公开秘密进入 `<epistemic_forbidden_knowledge>` 禁区块，注入蓝图生成、蓝图局部微调、章节起草与行内续写。
+- `StorySecret` 严格分离三个独立维度：计划揭晓章（`revealChapter`，仅作规划提醒）、读者可见章（`readerRevealedChapter`，仅表示读者视角已知）与实际角色知情边界（`visibility`、`knownByCharacterIds`、按角色可选起始章 `knownByFromChapter`、全员公开章 `publiclyKnownFromChapter` 以及定稿公开章 `revealedInFinalizedChapter`）。
+- 硬不变量：`revealChapter <= chapterNumber` 或 `readerRevealedChapter <= chapterNumber` 永不自动授予未在知情名单内的角色知情权。仅当秘密本身 `visibility === 'public'`、到达有效全员公开章（`publiclyKnownFromChapter` 或 `revealedInFinalizedChapter` 的较早者）、或当前视角人物位于 `knownByCharacterIds` 且达到其 `knownByFromChapter`（默认第 1 章）时才进入 `knownFacts`；其余未公开秘密在章节起草、行内续写、蓝图生成、蓝图局部微调与蓝图 AI 检查中均保持受保护状态。
 - 设定页提供默认折叠的可选区块 `StorySecretsSection`，无数据时零干扰。角色档案页仅在作品存在秘密时展示只读知情视图 `CharacterSecretsSummary`。
 
 ### 3. 零定稿可用蓝图 AI 检查与微调闭环

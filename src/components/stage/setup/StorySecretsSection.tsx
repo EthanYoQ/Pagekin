@@ -4,6 +4,7 @@ import {
   MAX_STORY_SECRET_KNOWN_BY,
   MAX_STORY_SECRET_TITLE_CHARS,
   MAX_STORY_SECRET_TRUTH_CHARS,
+  readKnownByFromChapter,
   type StorySecret,
   type StorySecretVisibility,
 } from '../../../shared/story-secrets'
@@ -38,11 +39,28 @@ function emptyDraft(existingIds: ReadonlySet<string>): SecretDraft {
     truth: '',
     visibility: 'nobody',
     knownByCharacterIds: [],
+    knownByFromChapter: {},
     revealChapter: '',
+    readerRevealedChapter: '',
+    publiclyKnownFromChapter: '',
   }
 }
 
+function readDraftFromChapter(map: Record<string, string> | undefined, characterId: string): string | undefined {
+  if (!map || !Object.hasOwn(map, characterId)) return undefined
+  return map[characterId]
+}
+
 function draftFromSecret(secret: StorySecret): SecretDraft {
+  const knownByFromChapter: Record<string, string> = {}
+  for (const [id, chapter] of Object.entries(secret.knownByFromChapter ?? {})) {
+    Object.defineProperty(knownByFromChapter, id, {
+      value: String(chapter),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    })
+  }
   return {
     mode: 'edit',
     id: secret.id,
@@ -50,8 +68,24 @@ function draftFromSecret(secret: StorySecret): SecretDraft {
     truth: secret.truth,
     visibility: secret.visibility,
     knownByCharacterIds: [...secret.knownByCharacterIds],
+    knownByFromChapter,
     revealChapter: secret.revealChapter !== null ? String(secret.revealChapter) : '',
+    readerRevealedChapter: secret.readerRevealedChapter !== undefined && secret.readerRevealedChapter !== null
+      ? String(secret.readerRevealedChapter)
+      : '',
+    publiclyKnownFromChapter: secret.publiclyKnownFromChapter !== undefined && secret.publiclyKnownFromChapter !== null
+      ? String(secret.publiclyKnownFromChapter)
+      : '',
   }
+}
+
+function parseOptionalChapterInput(raw: string | undefined): { ok: true; value: number | null } | { ok: false } {
+  const trimmed = (raw ?? '').trim()
+  if (!trimmed) return { ok: true, value: null }
+  if (!/^\d+$/u.test(trimmed)) return { ok: false }
+  const parsed = Number(trimmed)
+  if (!Number.isSafeInteger(parsed) || parsed < 1) return { ok: false }
+  return { ok: true, value: parsed }
 }
 
 function visibilityIcon(visibility: StorySecretVisibility) {
@@ -98,6 +132,21 @@ function StorySecretListItem({
             {text(`计划第 ${secret.revealChapter} 章揭晓`, `Reveal Ch. ${secret.revealChapter}`, `第${secret.revealChapter}章で明かす予定`)}
           </span>
         )}
+        {secret.readerRevealedChapter !== undefined && secret.readerRevealedChapter !== null && (
+          <span className="stage-secret-reveal">
+            {text(`读者第 ${secret.readerRevealedChapter} 章可见`, `Reader Ch. ${secret.readerRevealedChapter}`, `読者は第${secret.readerRevealedChapter}章で知る`)}
+          </span>
+        )}
+        {secret.publiclyKnownFromChapter !== undefined && secret.publiclyKnownFromChapter !== null && (
+          <span className="stage-secret-reveal">
+            {text(`第 ${secret.publiclyKnownFromChapter} 章起全员公开`, `Public from Ch. ${secret.publiclyKnownFromChapter}`, `第${secret.publiclyKnownFromChapter}章から全人物公開`)}
+          </span>
+        )}
+        {secret.revealedInFinalizedChapter !== null && (
+          <span className="stage-secret-reveal">
+            {text(`第 ${secret.revealedInFinalizedChapter} 章已揭晓`, `Revealed Ch. ${secret.revealedInFinalizedChapter}`, `第${secret.revealedInFinalizedChapter}章で公開済み`)}
+          </span>
+        )}
         <div className="stage-secret-actions">
           <Button
             variant="text"
@@ -126,11 +175,17 @@ function StorySecretListItem({
         <div className="stage-secret-knowers">
           <span className="stage-secret-knowers-label">{text('知情角色：', 'Known by: ', '把握している人物：')}</span>
           {secret.knownByCharacterIds.length > 0 ? (
-            secret.knownByCharacterIds.map(id => (
-              <span key={id} className="stage-secret-knower-chip">
-                {characterNameById.get(id) ?? text('未命名角色', 'Unnamed character', '名称未設定の人物')}
-              </span>
-            ))
+            secret.knownByCharacterIds.map(id => {
+              const name = characterNameById.get(id) ?? text('未命名角色', 'Unnamed character', '名称未設定の人物')
+              const fromChapter = readKnownByFromChapter(secret.knownByFromChapter, id)
+              return (
+                <span key={id} className="stage-secret-knower-chip">
+                  {fromChapter !== undefined
+                    ? text(`${name}（第 ${fromChapter} 章起）`, `${name} (Ch. ${fromChapter}+)`, `${name}（第${fromChapter}章〜）`)
+                    : name}
+                </span>
+              )
+            })
           ) : (
             <span className="stage-secret-knowers-empty">{text('尚未选择', 'None selected', '未選択')}</span>
           )}
@@ -196,7 +251,23 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
       const nextIds = exists
         ? current.knownByCharacterIds.filter(id => id !== characterId)
         : [...current.knownByCharacterIds, characterId]
-      return { ...current, knownByCharacterIds: nextIds }
+      const nextFromChapter = Object.fromEntries(
+        Object.entries(current.knownByFromChapter ?? {}).filter(([key]) => !exists || key !== characterId),
+      )
+      return { ...current, knownByCharacterIds: nextIds, knownByFromChapter: nextFromChapter }
+    })
+  }
+
+  const updateCharacterFromChapter = (characterId: string, value: string) => {
+    if (saving) return
+    updateDraft(current => {
+      if (!current) return null
+      const entries = Object.entries(current.knownByFromChapter ?? {}).filter(([key]) => key !== characterId)
+      entries.push([characterId, value])
+      return {
+        ...current,
+        knownByFromChapter: Object.fromEntries(entries),
+      }
     })
   }
 
@@ -233,20 +304,26 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
       setFormError(text('请填写秘密标题与真相。', 'Enter both a title and the truth.', '見出しと真相を入力してください。'))
       return
     }
-    let revealChapter: number | null = null
-    const rawReveal = draft.revealChapter.trim()
-    if (rawReveal) {
-      if (!/^\d+$/u.test(rawReveal)) {
-        setFormError(text('计划揭晓章号须为大于 0 的整数。', 'Reveal chapter must be a positive whole number.', '明かす章は1以上の整数で入力してください。'))
-        return
-      }
-      const parsed = Number(rawReveal)
-      if (!Number.isSafeInteger(parsed) || parsed < 1) {
-        setFormError(text('计划揭晓章号须为大于 0 的整数。', 'Reveal chapter must be a positive whole number.', '明かす章は1以上の整数で入力してください。'))
-        return
-      }
-      revealChapter = parsed
+    const parsedReveal = parseOptionalChapterInput(draft.revealChapter)
+    if (!parsedReveal.ok) {
+      setFormError(text('计划揭晓章号须为大于 0 的整数。', 'Reveal chapter must be a positive whole number.', '明かす章は1以上の整数で入力してください。'))
+      return
     }
+    const parsedReaderReveal = parseOptionalChapterInput(draft.readerRevealedChapter)
+    if (!parsedReaderReveal.ok) {
+      setFormError(text('读者可见章号须为大于 0 的整数。', 'Reader reveal chapter must be a positive whole number.', '読者に明かす章は1以上の整数で入力してください。'))
+      return
+    }
+    const parsedPublicFrom = draft.visibility === 'public'
+      ? { ok: true as const, value: null }
+      : parseOptionalChapterInput(draft.publiclyKnownFromChapter)
+    if (!parsedPublicFrom.ok) {
+      setFormError(text('全员公开章号须为大于 0 的整数。', 'Public reveal chapter must be a positive whole number.', '全人物公開章は1以上の整数で入力してください。'))
+      return
+    }
+    const revealChapter = parsedReveal.value
+    const readerRevealedChapter = parsedReaderReveal.value
+    const publiclyKnownFromChapter = parsedPublicFrom.value
     if (draft.visibility === 'selected' && draft.knownByCharacterIds.length > MAX_STORY_SECRET_KNOWN_BY) {
       setFormError(text(
         `单条秘密最多选择 ${MAX_STORY_SECRET_KNOWN_BY} 位知情角色。`,
@@ -255,6 +332,25 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
       ))
       return
     }
+    const knownByFromChapter: Record<string, number> = {}
+    if (draft.visibility === 'selected') {
+      for (const characterId of draft.knownByCharacterIds) {
+        const parsedCharacterChapter = parseOptionalChapterInput(readDraftFromChapter(draft.knownByFromChapter, characterId))
+        if (!parsedCharacterChapter.ok) {
+          setFormError(text('角色知情起始章号须为大于 0 的整数。', 'Character knowledge chapter must be a positive whole number.', '人物の把握開始章は1以上の整数で入力してください。'))
+          return
+        }
+        if (parsedCharacterChapter.value !== null) {
+          Object.defineProperty(knownByFromChapter, characterId, {
+            value: parsedCharacterChapter.value,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          })
+        }
+      }
+    }
+    const hasKnownByFromChapter = Object.keys(knownByFromChapter).length > 0
     let nextList: StorySecret[]
     if (draft.mode === 'create') {
       const existingIds = new Set(secrets.map(item => item.id))
@@ -268,7 +364,10 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
         truth,
         visibility: draft.visibility,
         knownByCharacterIds: draft.visibility === 'selected' ? [...draft.knownByCharacterIds] : [],
+        ...(hasKnownByFromChapter ? { knownByFromChapter } : {}),
         revealChapter,
+        ...(readerRevealedChapter !== null ? { readerRevealedChapter } : {}),
+        ...(publiclyKnownFromChapter !== null ? { publiclyKnownFromChapter } : {}),
         revealedInFinalizedChapter: null,
       }
       nextList = [...secrets, nextEntry]
@@ -280,7 +379,10 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
         truth,
         visibility: draft.visibility,
         knownByCharacterIds: draft.visibility === 'selected' ? [...draft.knownByCharacterIds] : [],
+        ...(hasKnownByFromChapter ? { knownByFromChapter } : {}),
         revealChapter,
+        ...(readerRevealedChapter !== null ? { readerRevealedChapter } : {}),
+        ...(publiclyKnownFromChapter !== null ? { publiclyKnownFromChapter } : {}),
         revealedInFinalizedChapter: existing?.revealedInFinalizedChapter ?? null,
       }
       nextList = existing
@@ -456,6 +558,42 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
                 </div>
               </div>
 
+              <div className="stage-secret-form-chapters">
+                <div className="stage-secret-form-row">
+                  <label className="stage-setup-label" htmlFor={`${baseId}-reader-reveal`}>
+                    {text('读者可见章号（可选）', 'Reader reveal chapter (optional)', '読者に明かす章（任意）')}
+                  </label>
+                  <input
+                    id={`${baseId}-reader-reveal`}
+                    className="pi-input stage-secret-reveal-input"
+                    type="text"
+                    inputMode="numeric"
+                    disabled={saving}
+                    value={draft.readerRevealedChapter ?? ''}
+                    placeholder={text('如：20', 'e.g. 20', '例：20')}
+                    onChange={event => updateDraft(current => current ? { ...current, readerRevealedChapter: event.target.value } : null)}
+                  />
+                </div>
+
+                {draft.visibility !== 'public' && (
+                  <div className="stage-secret-form-row">
+                    <label className="stage-setup-label" htmlFor={`${baseId}-public-from`}>
+                      {text('全员公开章号（可选）', 'Public to cast from chapter (optional)', '全人物公開章（任意）')}
+                    </label>
+                    <input
+                      id={`${baseId}-public-from`}
+                      className="pi-input stage-secret-reveal-input"
+                      type="text"
+                      inputMode="numeric"
+                      disabled={saving}
+                      value={draft.publiclyKnownFromChapter ?? ''}
+                      placeholder={text('如：80', 'e.g. 80', '例：80')}
+                      onChange={event => updateDraft(current => current ? { ...current, publiclyKnownFromChapter: event.target.value } : null)}
+                    />
+                  </div>
+                )}
+              </div>
+
               {draft.visibility === 'selected' && (
                 <div className="stage-secret-form-row">
                   <span className="stage-setup-label">
@@ -504,6 +642,31 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
                           >
                             {character.name}
                           </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                  {draft.knownByCharacterIds.length > 0 && (
+                    <div className="stage-secret-knower-chapters">
+                      {draft.knownByCharacterIds.map(id => {
+                        const name = characterNameById.get(id) ?? text('未命名角色', 'Unnamed character', '名称未設定の人物')
+                        const inputId = `${baseId}-knower-ch-${id}`
+                        return (
+                          <div key={id} className="stage-secret-knower-chapter-row">
+                            <label className="stage-secret-knower-chapter-label" htmlFor={inputId}>
+                              {text(`${name} 知情起始章（留空表示开篇已知）`, `${name} learns at chapter (blank = from start)`, `${name}の把握開始章（空欄で初期から把握）`)}
+                            </label>
+                            <input
+                              id={inputId}
+                              className="pi-input stage-secret-knower-chapter-input"
+                              type="text"
+                              inputMode="numeric"
+                              disabled={saving}
+                              value={readDraftFromChapter(draft.knownByFromChapter, id) ?? ''}
+                              placeholder={text('开篇', 'Start', '初期')}
+                              onChange={event => updateCharacterFromChapter(id, event.target.value)}
+                            />
+                          </div>
                         )
                       })}
                     </div>
