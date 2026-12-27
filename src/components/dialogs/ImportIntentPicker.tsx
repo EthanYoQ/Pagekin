@@ -266,6 +266,12 @@ export function ImportCostSummary({
                     `No full-length prose chapters were found. Falling back to ${styleSample.selectedCount} short ${pluralEn(styleSample.selectedCount, 'sample')} (1 model call); you may choose different files.`,
                     `十分な長さの本文章が見つかりませんでした。短い${styleSample.selectedCount}章で代用します（モデル呼び出し1回）。別ファイルを選び直すこともできます。`,
                   )}</p>
+                ) : styleSample.usedHeadingFallback ? (
+                  <p>{text(
+                    `未检测到常规正文章节，将退回采用 ${styleSample.selectedCount} 个序章或附加章节作为样章，预计调用 1 次模型；你也可以重新选择文件。`,
+                    `Only front or back matter chapters were found. Falling back to ${styleSample.selectedCount} ${pluralEn(styleSample.selectedCount, 'chapter')} for style sampling (1 model call); you may choose different files.`,
+                    `通常の本文章が見つかりませんでした。序章・あとがき等の${styleSample.selectedCount}章をサンプルとして代用します（モデル呼び出し1回）。別ファイルを選び直すこともできます。`,
+                  )}</p>
                 ) : (
                   <p>{text(
                     `已选取 ${styleSample.selectedCount} 个有效样章，预计调用 1 次模型。`,
@@ -273,14 +279,14 @@ export function ImportCostSummary({
                     `有効なサンプルを${styleSample.selectedCount}章選択しました（モデル呼び出し目安1回）。`,
                   )}</p>
                 )}
-                {!styleSample.usedShortFallback && styleSample.skippedShortChapters > 0 && (
+                {!styleSample.usedShortFallback && !styleSample.usedHeadingFallback && styleSample.skippedShortChapters > 0 && (
                   <p>{text(
                     `另有 ${styleSample.skippedShortChapters} 章因正文过短未采用。`,
                     `${styleSample.skippedShortChapters} other ${pluralEn(styleSample.skippedShortChapters, 'chapter')} skipped for being too short.`,
                     `ほかに${styleSample.skippedShortChapters}章は本文が短いため除外しました。`,
                   )}</p>
                 )}
-                {!styleSample.usedShortFallback && styleSample.skippedFrontOrBackMatter > 0 && (
+                {!styleSample.usedShortFallback && !styleSample.usedHeadingFallback && styleSample.skippedFrontOrBackMatter > 0 && (
                   <p>{text(
                     `另有 ${styleSample.skippedFrontOrBackMatter} 章序章或感言类内容已跳过。`,
                     `${styleSample.skippedFrontOrBackMatter} front/back matter ${pluralEn(styleSample.skippedFrontOrBackMatter, 'chapter')} skipped.`,

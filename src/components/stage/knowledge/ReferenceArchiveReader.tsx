@@ -13,7 +13,7 @@ import type { ImportFillField, ImportFillSuggestion } from '../../../shared/impo
 import type { ReferenceArchiveModule } from '../../../shared/import-run'
 import { LatestRequestGate } from '../../../shared/latest-request-gate'
 import { pluralEn } from '../../../shared/plural-en'
-import { activeInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
+import { currentInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { captureProjectSession, isProjectSessionCurrent } from '../../project-session-gate'
 import { Button } from '../../ui/Button'
@@ -74,7 +74,6 @@ export interface ReferenceArchiveReaderProps {
 export function ReferenceArchiveReader({ runId, onDeleted }: ReferenceArchiveReaderProps) {
   const text = useLocaleStore(s => s.text)
   const locale = useLocaleStore(s => s.locale)
-  const interfaceLocale = useLocaleStore(activeInterfaceLocale)
   const project = useProjectStore(s => s.currentProject)
 
   const [loaded, setLoaded] = useState<LoadedReferenceArchive | null>(null)
@@ -84,6 +83,7 @@ export function ReferenceArchiveReader({ runId, onDeleted }: ReferenceArchiveRea
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [styleDraft, setStyleDraft] = useState('')
   const [styleApplyMode, setStyleApplyMode] = useState<WritingStyleApplyMode>('replace')
+  const [appliedStyleState, setAppliedStyleState] = useState<{ draft: string; mode: WritingStyleApplyMode } | null>(null)
   const reads = useRef(new LatestRequestGate())
   const editedRunRef = useRef<string>('')
   const requestKey = `${project?.sessionLease ?? ''}:${runId}`
@@ -103,6 +103,7 @@ export function ReferenceArchiveReader({ runId, onDeleted }: ReferenceArchiveRea
       if (!preserveDraft || editedRunRef.current !== targetKey) {
         setStyleDraft(matched?.detail.writingStyle ?? '')
         setStyleApplyMode('replace')
+        setAppliedStyleState(null)
         setDeleteOpen(false)
         editedRunRef.current = targetKey
       }
@@ -110,10 +111,10 @@ export function ReferenceArchiveReader({ runId, onDeleted }: ReferenceArchiveRea
       if (!reads.current.isLatest(req) || !isProjectSessionCurrent(session)) return
       setLoaded(prev => (preserveDraft && prev?.detail.summary.runId === runId ? prev : null))
       setDeleteOpen(false)
-      setError(failureText(interfaceLocale, reasonOf(caught)))
+      setError(failureText(currentInterfaceLocale(), reasonOf(caught)))
       setSettledKey(targetKey)
     }
-  }, [interfaceLocale, runId])
+  }, [runId])
 
   useEffect(() => {
     editedRunRef.current = ''
@@ -128,7 +129,7 @@ export function ReferenceArchiveReader({ runId, onDeleted }: ReferenceArchiveRea
     return choice ? text(...choice) : String(value)
   }
 
-  const copyItem = async (item: ImportFillSuggestion, successMessage: string) => {
+  const copyItem = async (item: ImportFillSuggestion, successMessage: string, onWritten?: () => void) => {
     if (loading || !activeLoaded) return
     const session = captureProjectSession(useProjectStore.getState().currentProject)
     if (!session) return
@@ -137,11 +138,12 @@ export function ReferenceArchiveReader({ runId, onDeleted }: ReferenceArchiveRea
     try {
       await adoptImportSuggestions([item], session, session.projectPath, runId, { rejectUnsavedEdits: true })
       if (!isProjectSessionCurrent(session)) return
+      onWritten?.()
       toast.success(successMessage)
       await reload(true)
     } catch (caught) {
       if (!isProjectSessionCurrent(session)) return
-      setError(failureText(interfaceLocale, reasonOf(caught)))
+      setError(failureText(currentInterfaceLocale(), reasonOf(caught)))
       await reload(true, true)
     } finally {
       if (isProjectSessionCurrent(session)) setBusy(false)
@@ -161,7 +163,7 @@ export function ReferenceArchiveReader({ runId, onDeleted }: ReferenceArchiveRea
       onDeleted(runId)
     } catch (caught) {
       if (!isProjectSessionCurrent(session)) return
-      setError(failureText(interfaceLocale, reasonOf(caught)))
+      setError(failureText(currentInterfaceLocale(), reasonOf(caught)))
     } finally {
       if (isProjectSessionCurrent(session)) setBusy(false)
     }
@@ -182,12 +184,18 @@ export function ReferenceArchiveReader({ runId, onDeleted }: ReferenceArchiveRea
   const styleField = fields.find(field => field.field === 'writingStyle')
   const otherFields = fields.filter(field => field.field !== 'writingStyle')
   const currentStyle = styleField ? String(styleField.current) : ''
+  const effectiveApplyMode: WritingStyleApplyMode = currentStyle.trim() ? styleApplyMode : 'replace'
   const composedStyle = composeWritingStyleApplication(
     currentStyle,
     styleDraft,
-    currentStyle.trim() ? styleApplyMode : 'replace',
+    effectiveApplyMode,
   )
-  const styleAlreadyMatched = Boolean(styleField) && composedStyle === currentStyle.trim()
+  const styleAlreadyMatched = Boolean(styleField) && (
+    composedStyle === currentStyle.trim()
+    || (appliedStyleState !== null
+      && appliedStyleState.draft === styleDraft.trim()
+      && appliedStyleState.mode === effectiveApplyMode)
+  )
   const moduleSummary = summary.modules.map(mod => text(...MODULE_NAMES[mod])).join(text('、', ', ', '・'))
   const archiveTime = formatArchiveTime(summary.completedAt ?? summary.updatedAt, locale)
   const emptyText = text('（未填）', '(empty)', '（未入力）')
@@ -254,6 +262,7 @@ export function ReferenceArchiveReader({ runId, onDeleted }: ReferenceArchiveRea
                   onClick={() => void copyItem(
                     { field: 'writingStyle', current: currentStyle, inferred: composedStyle },
                     text('已应用到本书文风', 'Applied to this book’s writing style.', 'この作品の文体に適用しました。'),
+                    () => setAppliedStyleState({ draft: styleDraft.trim(), mode: effectiveApplyMode }),
                   )}
                 >
                   {styleAlreadyMatched

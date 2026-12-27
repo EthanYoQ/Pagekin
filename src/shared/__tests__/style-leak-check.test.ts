@@ -96,4 +96,28 @@ describe('checkStyleProperNounLeaks', () => {
       sampleTexts: ['时间来不及了。时间去哪儿了？'],
     }).findings).toEqual([])
   })
+
+  it('excludes ordinary English pronouns from mined proper nouns while preserving explicit short and stopword character names', () => {
+    expect(checkStyleProperNounLeaks('She keeps sentences crisp and moves through scenes fast.', {
+      sampleTexts: ['She opened the door. She closed the window.'],
+    }).findings).toEqual([])
+
+    const joReport = checkStyleProperNounLeaks('Mirror Jo’s dry humor without joyless exposition or major detours.', {
+      characterNames: ['Jo'],
+    })
+    expect(joReport.findings).toEqual([{ term: 'Jo', reason: 'character-name' }])
+    expect(checkStyleProperNounLeaks('Avoid joyless exposition and major detours.', {
+      characterNames: ['Jo'],
+    }).findings).toEqual([])
+
+    const zhangliExplicit = checkStyleProperNounLeaks('多模仿张力的冷峻对白节奏。', {
+      characterNames: ['张力'],
+    })
+    expect(zhangliExplicit.findings).toEqual([{ term: '张力', reason: 'character-name' }])
+
+    const zhangliMined = checkStyleProperNounLeaks('保持场景张力与紧凑节奏。', {
+      sampleTexts: ['张力起身推开门。张力没有说话。'],
+    })
+    expect(zhangliMined.findings).toEqual([])
+  })
 })

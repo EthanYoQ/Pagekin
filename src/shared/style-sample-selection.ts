@@ -108,6 +108,7 @@ export interface StyleSampleSelectionStats {
   skippedShortChapters: number
   skippedFrontOrBackMatter: number
   usedShortFallback: boolean
+  usedHeadingFallback?: boolean
   sampledCharacters: number
   sampledDraftUnits: number
   sampledTokens: number
@@ -177,6 +178,7 @@ export function selectStyleSampleChaptersReport<
         skippedShortChapters: 0,
         skippedFrontOrBackMatter: 0,
         usedShortFallback: false,
+        usedHeadingFallback: false,
         sampledCharacters: 0,
         sampledDraftUnits: 0,
         sampledTokens: 0,
@@ -207,7 +209,8 @@ export function selectStyleSampleChaptersReport<
     .map(position => ordered[position]?.chapter)
     .filter((chapter): chapter is T => chapter !== undefined)
 
-  const usedShortFallback = qualifiedChapters === 0 && selected.length > 0
+  const usedShortFallback = qualifiedChapters === 0 && selected.length > 0 && skippedShortChapters > 0
+  const usedHeadingFallback = qualifiedChapters === 0 && selected.length > 0 && skippedShortChapters === 0 && skippedFrontOrBackMatter > 0
   let sampledCharacters = 0
   let sampledDraftUnits = 0
   let sampledTokens = 0
@@ -229,6 +232,7 @@ export function selectStyleSampleChaptersReport<
       skippedShortChapters,
       skippedFrontOrBackMatter,
       usedShortFallback,
+      usedHeadingFallback,
       sampledCharacters,
       sampledDraftUnits,
       sampledTokens,
@@ -249,6 +253,7 @@ export function summarizeStyleSampleFromCounts(
       skippedShortChapters: 0,
       skippedFrontOrBackMatter: 0,
       usedShortFallback: false,
+      usedHeadingFallback: false,
       sampledCharacters: 0,
       sampledDraftUnits: 0,
       sampledTokens: 0,
@@ -281,7 +286,8 @@ export function summarizeStyleSampleFromCounts(
     .map(position => ordered[position])
     .filter((chapter): chapter is { number: number; title: string; wordCount: number } => chapter !== undefined)
 
-  const usedShortFallback = qualifiedChapters === 0 && selected.length > 0
+  const usedShortFallback = qualifiedChapters === 0 && selected.length > 0 && skippedShortChapters > 0
+  const usedHeadingFallback = qualifiedChapters === 0 && selected.length > 0 && skippedShortChapters === 0 && skippedFrontOrBackMatter > 0
   let sampledCharacters = 0
   let sampledDraftUnits = 0
   let sampledTokens = 0
@@ -300,6 +306,7 @@ export function summarizeStyleSampleFromCounts(
     skippedShortChapters,
     skippedFrontOrBackMatter,
     usedShortFallback,
+    usedHeadingFallback,
     sampledCharacters,
     sampledDraftUnits,
     sampledTokens,

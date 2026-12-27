@@ -630,9 +630,17 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
     const appendBtn = [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('追加到当前文风'))!
     await act(async () => appendBtn.click())
 
-    const applyBtn = [...host.querySelectorAll('button')].find(btn => btn.getAttribute('aria-label')?.includes('文风'))!
-    await act(async () => applyBtn.click())
+    const applyBtn = () => [...host.querySelectorAll('button')].find(btn => btn.getAttribute('aria-label')?.includes('文风'))!
+    await act(async () => applyBtn().click())
 
     await expect.poll(() => core.writingStyle).toBe('原有作者文风\n\n多用冷峻短句与动作收束')
+    await expect.poll(() => applyBtn().disabled).toBe(true)
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+      setter.call(editor, '补充节奏控制要求')
+      editor.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await expect.poll(() => applyBtn().disabled).toBe(false)
   })
 })

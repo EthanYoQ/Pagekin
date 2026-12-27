@@ -619,9 +619,15 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
           preview: [],
           previewRemaining: chapterCount,
         }
-        setInspection(result.inspection?.styleSample
-          ? { ...baseInspection, styleSample: result.inspection.styleSample }
-          : baseInspection)
+        const hasFilteredChapters = prepared.duplicateChapterNumbers.length > 0
+          || prepared.conflictChapterNumbers.length > 0
+        setInspection(
+          prepared.inspection
+            ? prepared.inspection
+            : (!hasFilteredChapters && result.inspection?.styleSample
+              ? { ...baseInspection, styleSample: result.inspection.styleSample }
+              : baseInspection),
+        )
         setSplitDone(true)
       } else {
         setSplitError(failureText(errorLocaleForRun(result.locale ?? runLocale, currentInterfaceLocale()), titledFallback(note('拆章失败', 'Could not split chapters.', '章の分割に失敗しました。'), resultFailure(result))))
@@ -1106,12 +1112,19 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     ? authorPreview.newChapterNumbers.length
     : null
   const styleSampleActive = purpose === 'reference' && (moduleOptions.styleOnly === true || moduleOptions.skipStyle !== true)
+  const preparedModulesChanged = Boolean(
+    selectionPreparedOptions && moduleOptionsDiffer(selectionPreparedOptions, moduleOptions),
+  )
+  const effectiveStyleSample = styleSampleActive
+    && !(preparedModulesChanged && (selectionPreparation?.duplicateChapterNumbers.length ?? 0) > 0)
+    ? inspection?.styleSample
+    : undefined
   const writingLanguage = resolveWritingLanguage(currentProject?.novelConfig.writingLanguage)
   const costEstimate = purpose === 'reference' && splitDone && inspection && referenceModulesValid
     ? estimateImportCost(inspection.totalWords, inspection.chapterCount, {
       ...moduleOptions,
       writingLanguage,
-      ...(inspection.styleSample ? { styleSample: inspection.styleSample } : {}),
+      ...(effectiveStyleSample ? { styleSample: effectiveStyleSample } : {}),
     })
     : null
 
@@ -1475,7 +1488,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
             authorInference={authorInference}
             authorInferenceLabels={authorInferenceLabels}
             costEstimate={costEstimate}
-            styleSample={styleSampleActive ? inspection?.styleSample : undefined}
+            styleSample={effectiveStyleSample}
           />
         </div>
 

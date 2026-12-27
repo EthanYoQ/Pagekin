@@ -1551,4 +1551,141 @@ describe('decoupled import intents & reference isolation (zero migration)', () =
       .toThrow('PORTABLE_RUNTIME_FROZEN')
     expect(ImportRunRepository.getReferenceArchive('archive-frozen-1')).not.toBeNull()
   })
+
+  it('reads legacy fill-empty styleOnly archive using original extracted payload and treats its coverage as style-fill instead of style-isolated', () => {
+    ProjectCoreRepository.update({ writingStyle: '作者原有保留文风' })
+    const sourceId = '99999999-9999-4999-8999-999999999991'
+    const sourceFp = createHash('sha256').update('legacy-style-only-fill').digest('hex')
+    const ch1 = chapter(1, '顾沉舟推开木门，夜雨未停。'.repeat(60))
+
+    ImportRunRepository.prepare(makeRequest([ch1], {
+      runId: 'legacy-style-only-run',
+      sourceFingerprint: sourceFp,
+      sourceIds: [sourceId],
+      sourceFingerprints: [sourceFp],
+      sourceDisplay: [{ displayName: '旧版参考书.txt', mediaType: 'text/plain', size: ch1.contentSize }],
+      styleOnly: true,
+    }))
+    const exec = ImportRunRepository.startOrResume('legacy-style-only-run', 'owner-legacy').execution
+    ImportRunRepository.prepareEffectReceipt({
+      runId: 'legacy-style-only-run',
+      stage: 'style',
+      batchId: 'done',
+      effectKey: 'writing-style',
+      kind: 'project-writing-style',
+      payload: { writingStyle: '旧版参考书冷硬白描' },
+    }, exec)
+    ImportRunRepository.commitEffectReceipt('legacy-style-only-run', 'style', 'done', exec)
+    const legacyFillReceipt = JSON.stringify({
+      mode: 'fill-empty',
+      writingStyle: '作者原有保留文风',
+      suggestions: [{ field: 'writingStyle', current: '作者原有保留文风', inferred: '旧版参考书冷硬白描' }],
+    })
+    getProjectDb()!.prepare(`
+      UPDATE import_run_receipts
+      SET effect_receipt_json = ?
+      WHERE run_id = 'legacy-style-only-run' AND kind = 'project-writing-style'
+    `).run(legacyFillReceipt)
+    ImportRunRepository.advanceStage('legacy-style-only-run', 'style', 'refresh', exec)
+    ImportRunRepository.completeBatch('legacy-style-only-run', 'refresh', 'done', exec)
+    ImportRunRepository.complete('legacy-style-only-run', exec)
+
+    const archives = ImportRunRepository.listReferenceArchives()
+    expect(archives).toEqual([
+      expect.objectContaining({
+        runId: 'legacy-style-only-run',
+        sourceTitle: '旧版参考书',
+        styleOnly: true,
+        hasStyle: true,
+        modules: ['style'],
+      }),
+    ])
+    const detail = ImportRunRepository.getReferenceArchive('legacy-style-only-run')
+    expect(detail?.writingStyle).toBe('旧版参考书冷硬白描')
+    expect(detail?.writingStyle).not.toBe('作者原有保留文风')
+
+    const isolatedFollowup = ImportRunRepository.prepare(makeRequest([ch1], {
+      runId: 'isolated-after-legacy-style-only',
+      sourceFingerprint: sourceFp,
+      sourceIds: [sourceId],
+      sourceFingerprints: [sourceFp],
+      styleOnly: true,
+    }))
+    expect(isolatedFollowup.classification).toBe('new')
+    expect(isolatedFollowup.newChapterNumbers).toEqual([1])
+  })
+
+  it('rejects deleting a reference archive when a newer incremental run references it via base_run_id', () => {
+    const sourceId = '99999999-9999-4999-8999-999999999992'
+    const sourceFp = createHash('sha256').update('dependent-archive-source').digest('hex')
+    const ch1 = chapter(1, '基础卷第一章正文内容'.repeat(80))
+    const ch2 = chapter(2, '续卷第二章新增正文内容'.repeat(80))
+
+    ImportRunRepository.prepare(makeRequest([ch1], {
+      runId: 'archive-base-run',
+      sourceFingerprint: sourceFp,
+      sourceIds: [sourceId],
+      sourceFingerprints: [sourceFp],
+      sourceDisplay: [{ displayName: '连载参考书.txt', mediaType: 'text/plain', size: ch1.contentSize }],
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+    }))
+    const baseExec = ImportRunRepository.startOrResume('archive-base-run', 'owner-base').execution
+    ImportRunRepository.prepareEffectReceipt({
+      runId: 'archive-base-run',
+      stage: 'style',
+      batchId: 'done',
+      effectKey: 'writing-style',
+      kind: 'project-writing-style',
+      payload: { writingStyle: '基础卷文风' },
+    }, baseExec)
+    ImportRunRepository.commitEffectReceipt('archive-base-run', 'style', 'done', baseExec)
+    ImportRunRepository.advanceStage('archive-base-run', 'style', 'refresh', baseExec)
+    ImportRunRepository.completeBatch('archive-base-run', 'refresh', 'done', baseExec)
+    ImportRunRepository.complete('archive-base-run', baseExec)
+
+    const incremental = ImportRunRepository.prepare(makeRequest([ch1, ch2], {
+      runId: 'archive-child-run',
+      sourceFingerprint: sourceFp,
+      sourceIds: [sourceId],
+      sourceFingerprints: [sourceFp],
+      sourceDisplay: [{ displayName: '连载参考书.txt', mediaType: 'text/plain', size: ch1.contentSize + ch2.contentSize }],
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+    }))
+    expect(incremental.run?.baseRunId).toBe('archive-base-run')
+    expect(incremental.duplicateChapterNumbers).toEqual([1])
+    expect(incremental.newChapterNumbers).toEqual([2])
+    expect(incremental.inspection?.styleSample).toMatchObject({
+      totalChapters: 1,
+      selectedCount: 1,
+    })
+
+    expect(() => ImportRunRepository.deleteReferenceArchive('archive-base-run'))
+      .toThrow('IMPORT_RUN_ARCHIVE_HAS_DEPENDENTS')
+    expect(ImportRunRepository.getReferenceArchive('archive-base-run')).not.toBeNull()
+
+    const childExec = ImportRunRepository.startOrResume('archive-child-run', 'owner-child').execution
+    ImportRunRepository.prepareEffectReceipt({
+      runId: 'archive-child-run',
+      stage: 'style',
+      batchId: 'done',
+      effectKey: 'writing-style',
+      kind: 'project-writing-style',
+      payload: { writingStyle: '续卷文风' },
+    }, childExec)
+    ImportRunRepository.commitEffectReceipt('archive-child-run', 'style', 'done', childExec)
+    ImportRunRepository.advanceStage('archive-child-run', 'style', 'refresh', childExec)
+    ImportRunRepository.completeBatch('archive-child-run', 'refresh', 'done', childExec)
+    ImportRunRepository.complete('archive-child-run', childExec)
+
+    expect(ImportRunRepository.deleteReferenceArchive('archive-child-run')).toBe(true)
+    expect(ImportRunRepository.deleteReferenceArchive('archive-base-run')).toBe(true)
+  })
 })

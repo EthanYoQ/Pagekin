@@ -358,4 +358,40 @@ describe('StyleSampleExtractDialog', () => {
     expect(badgeText).toContain('另有 2 章序章或感言类内容已跳过')
     expect(badgeText).toMatch(/预估 ~\d+(?:\.\d+)?K（1 次调用）/)
   })
+
+  it('shows fallback token estimate capped at 4000 chars when a heading-less local prose file has no styleSample stats', async () => {
+    const longProse = '夜雨落在青石巷口，灯笼在风里微微晃动。'.repeat(300)
+    const invoke = vi.fn(async (channel: string) => {
+      if (channel === 'dialog:select-style-sample-file') {
+        return {
+          success: true,
+          displayName: '无章节标题散文.txt',
+          sampleText: longProse,
+        }
+      }
+      return { success: true }
+    })
+    Object.defineProperty(window, 'aiNovelAPI', {
+      configurable: true,
+      value: { invoke, on: () => () => {}, once: vi.fn(), send: vi.fn() },
+    })
+
+    await act(async () => root.render(
+      <StyleSampleExtractDialog
+        open
+        projectKey={session.projectPath}
+        currentValue=""
+        onClose={vi.fn()}
+        onApply={vi.fn()}
+      />,
+    ))
+
+    const fileBtn = document.querySelector<HTMLButtonElement>('[data-testid="style-sample-file-button"]')!
+    await act(async () => fileBtn.click())
+    await expect.poll(() => document.querySelector('[data-testid="style-sample-file-badge"]')?.textContent ?? '')
+      .toContain('无章节标题散文.txt')
+    const estimateEl = document.querySelector('[data-testid="style-sample-estimate"]')
+    expect(estimateEl).not.toBeNull()
+    expect(estimateEl?.textContent ?? '').toMatch(/预估 ~\d+(?:\.\d+)?K（1 次调用）/)
+  })
 })

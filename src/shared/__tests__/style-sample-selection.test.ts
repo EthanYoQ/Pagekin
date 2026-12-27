@@ -9,6 +9,7 @@ import {
   selectStyleSampleChapters,
   selectStyleSampleChaptersReport,
   selectStyleSampleChaptersWithEndpoints,
+  summarizeStyleSampleFromCounts,
 } from '../style-sample-selection'
 import { getBuiltinPromptTemplate } from '../../services/builtin-prompt-templates'
 
@@ -153,5 +154,31 @@ describe('style sample selection', () => {
     expect(estimateStylePromptTemplateBaseTokens('en-US')).toBeGreaterThan(0)
     expect(estimateStyleAnalysisTokens({ styleSample: { sampledTokens: 500 }, writingLanguage: 'zh-CN' }))
       .toBe(Math.ceil((expectedZhBase + 500) / 100) * 100)
+  })
+
+  it('distinguishes heading-only fallback on full-length front matter from short-chapter fallback', () => {
+    const prologueOnly = [makeChapter(1, 'Prologue', 2000)]
+    const report = selectStyleSampleChaptersReport(prologueOnly, 5)
+    expect(report.selected.map(ch => ch.number)).toEqual([1])
+    expect(report.stats).toMatchObject({
+      totalChapters: 1,
+      nonEmptyChapters: 1,
+      qualifiedChapters: 0,
+      selectedCount: 1,
+      skippedShortChapters: 0,
+      skippedFrontOrBackMatter: 1,
+      usedShortFallback: false,
+      usedHeadingFallback: true,
+    })
+
+    const counted = summarizeStyleSampleFromCounts([{ number: 1, title: 'Prologue', wordCount: 2000 }], 5)
+    expect(counted).toMatchObject({
+      qualifiedChapters: 0,
+      selectedCount: 1,
+      skippedShortChapters: 0,
+      skippedFrontOrBackMatter: 1,
+      usedShortFallback: false,
+      usedHeadingFallback: true,
+    })
   })
 })

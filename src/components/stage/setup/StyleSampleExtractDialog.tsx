@@ -59,6 +59,13 @@ function formatSourceFileBadge(
         `${sourceFile.displayName}（十分な長さの章がないため、短い${stats.selectedCount}章で代用 · 約${kTokens(estimatedTokens)}、1回）`,
       )
     }
+    if (stats.usedHeadingFallback) {
+      return text(
+        `${sourceFile.displayName}（仅含序章或附加章节，已退回采用 ${stats.selectedCount} 个样章 · 预估 ~${kTokens(estimatedTokens)}，1 次调用）`,
+        `${sourceFile.displayName} (only front/back matter chapters; fell back to ${stats.selectedCount} ${pluralEn(stats.selectedCount, 'sample')} · ~${kTokens(estimatedTokens)}, 1 call)`,
+        `${sourceFile.displayName}（序章・あとがき等のみのため、${stats.selectedCount}章で代用 · 約${kTokens(estimatedTokens)}、1回）`,
+      )
+    }
     const details = [
       text(
         `已选取 ${stats.selectedCount} 个有效样章（共 ${stats.qualifiedChapters} 章达标）`,
@@ -330,7 +337,7 @@ export default function StyleSampleExtractDialog({
               {formatSourceFileBadge(sourceFile, writingLanguage, text)}
             </span>
           )}
-          {!sourceFile && sampleText.trim().length > 0 && (
+          {!sourceFile?.styleSample && sampleText.trim().length > 0 && (
             <span className="stage-style-extract-file" data-testid="style-sample-estimate">
               {(() => {
                 const tokens = estimateStyleAnalysisTokens({

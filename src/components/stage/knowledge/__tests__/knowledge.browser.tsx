@@ -1878,4 +1878,139 @@ describe('常驻参考书档案（拆书参考书架，不受运行历史重启�
     await click(/拆书参考 1/)
     expect(host!.querySelector('[data-testid="kb-reference-archive-import-run-51"]')?.textContent).toContain('第五十一部参考书')
   })
+
+  it('知识库原生检索不可用时，仍独立加载并可查阅 SQLite 参考书档案，同时保留知识库错误提示', async () => {
+    const styleArchive = {
+      runId: 'archive-native-down',
+      sourceTitle: '孤城夜雪',
+      sourceDisplay: [{ displayName: '孤城夜雪.txt', mediaType: 'text/plain', size: 120 }],
+      styleOnly: true,
+      referenceIsolated: false,
+      status: 'completed' as const,
+      resumable: false,
+      modules: ['style'] as const,
+      totalChapters: 5,
+      completedChapters: 5,
+      manifestWordCount: 12000,
+      hasStyle: true,
+      hasGlobal: false,
+      hasBlueprints: false,
+      hasKnowledge: false,
+      blueprintCount: 0,
+      characterCount: 0,
+      createdAt: '2026-12-20 12:00:00',
+      updatedAt: '2026-12-20 12:01:00',
+      completedAt: '2026-12-20 12:01:00',
+    }
+    const plain = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'kb:list-documents') return { success: false, failure: { code: 'KNOWLEDGE_BASE_NATIVE_UNAVAILABLE' } }
+      if (channel === 'kb:stats') return { success: false, failure: { code: 'KNOWLEDGE_BASE_NATIVE_UNAVAILABLE' } }
+      if (channel === 'db:import-run-list-reference-archives') return [styleArchive]
+      if (channel === 'db:import-run-get-reference-archive') {
+        return {
+          summary: styleArchive,
+          writingStyle: '孤城夜雪克制白描文风',
+          core: {},
+          characters: [],
+          blueprints: [],
+          leakCheckSource: { sourceTitle: '孤城夜雪', sourceFileNames: ['孤城夜雪.txt'], chapterTitles: [], sampleTexts: [], characterNames: [] },
+        }
+      }
+      if (channel === 'db:project-core-get') return { genre: '悬疑', writingStyle: '' }
+      return plain(channel, ...args)
+    })
+
+    await act(async () => root!.render(<StageKnowledge tabId={KB_TAB} />))
+    await vi.waitFor(() => expect(host!.textContent).toContain('读取知识库失败'))
+    await vi.waitFor(() => expect(button(/拆书参考/)).toBeTruthy())
+    await click(/拆书参考/)
+    await act(async () => host!.querySelector<HTMLButtonElement>('[data-testid="kb-reference-archive-archive-native-down"]')!.click())
+    await vi.waitFor(() => expect(host!.textContent).toContain('孤城夜雪克制白描文风'))
+    expect(host!.textContent).toContain('读取知识库失败')
+  })
+
+  it('参考书档案页切换界面语言不重置文风草稿，追加写入后即便刷新失败也阻止重复追加，写入失败则允许重试', async () => {
+    const archiveSummary = {
+      runId: 'archive-append-guard',
+      sourceTitle: '寒江独钓',
+      sourceDisplay: [{ displayName: '寒江独钓.txt', mediaType: 'text/plain', size: 120 }],
+      styleOnly: true,
+      referenceIsolated: false,
+      status: 'completed' as const,
+      resumable: false,
+      modules: ['style'] as const,
+      totalChapters: 4,
+      completedChapters: 4,
+      manifestWordCount: 8000,
+      hasStyle: true,
+      hasGlobal: false,
+      hasBlueprints: false,
+      hasKnowledge: false,
+      blueprintCount: 0,
+      characterCount: 0,
+      createdAt: '2026-12-20 12:00:00',
+      updatedAt: '2026-12-20 12:01:00',
+      completedAt: '2026-12-20 12:01:00',
+    }
+    let currentStyle = '作者原有文风'
+    let failWriteOnce = true
+    let failReloadAfterWrite = true
+    let writeCalls = 0
+    const plain = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-list-reference-archives') return [archiveSummary]
+      if (channel === 'db:import-run-get-reference-archive') {
+        if (writeCalls > 0 && failReloadAfterWrite) {
+          throw new Error('ARCHIVE_RELOAD_TEMPORARY_ERROR')
+        }
+        return {
+          summary: archiveSummary,
+          writingStyle: '短句白描，留白克制',
+          core: {},
+          characters: [],
+          blueprints: [],
+          leakCheckSource: { sourceTitle: '寒江独钓', sourceFileNames: ['寒江独钓.txt'], chapterTitles: [], sampleTexts: [], characterNames: [] },
+        }
+      }
+      if (channel === 'db:project-core-get') return { genre: '都市', writingStyle: currentStyle }
+      if (channel === 'db:project-core-update') {
+        if (failWriteOnce) {
+          failWriteOnce = false
+          throw new Error('WRITE_TEMP_FAIL')
+        }
+        writeCalls += 1
+        currentStyle = String((args[0] as { writingStyle?: string }).writingStyle ?? currentStyle)
+        return { success: true }
+      }
+      return plain(channel, ...args)
+    })
+
+    await act(async () => root!.render(<ReferenceArchiveReader runId="archive-append-guard" onDeleted={vi.fn()} />))
+    await vi.waitFor(() => expect(host!.querySelector('[data-testid="style-draft-editor"]')).toBeTruthy())
+
+    const editor = host!.querySelector<HTMLTextAreaElement>('[data-testid="style-draft-editor"]')!
+    await type(editor, '我手改后的参考文风')
+    await click('追加到当前文风')
+
+    await act(async () => useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'en-US' }))
+    expect(host!.querySelector<HTMLTextAreaElement>('[data-testid="style-draft-editor"]')!.value).toBe('我手改后的参考文风')
+    await act(async () => useLocaleStore.setState({ locale: 'zh-CN', interfaceLocale: 'zh-CN' }))
+    expect(host!.querySelector<HTMLTextAreaElement>('[data-testid="style-draft-editor"]')!.value).toBe('我手改后的参考文风')
+
+    const applyBtn = () => host!.querySelector<HTMLButtonElement>('[aria-label="把「文风」应用到本书设定"]')!
+    await act(async () => applyBtn().click())
+    await vi.waitFor(() => expect(host!.textContent).toContain('操作未完成'))
+    expect(writeCalls).toBe(0)
+    expect(applyBtn().disabled).toBe(false)
+
+    await act(async () => applyBtn().click())
+    await vi.waitFor(() => expect(writeCalls).toBe(1))
+    expect(currentStyle).toBe('作者原有文风\n\n我手改后的参考文风')
+    expect(applyBtn().disabled).toBe(true)
+
+    failReloadAfterWrite = false
+    await type(host!.querySelector<HTMLTextAreaElement>('[data-testid="style-draft-editor"]')!, '再次修改后的文风')
+    expect(applyBtn().disabled).toBe(false)
+  })
 })

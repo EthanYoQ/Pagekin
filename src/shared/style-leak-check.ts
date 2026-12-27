@@ -57,6 +57,7 @@ const CRAFT_STOPWORDS_ZH = new Set([
 
 const CRAFT_STOPWORDS_EN = new Set([
   'the', 'this', 'that', 'these', 'those', 'there', 'their', 'they', 'them', 'then', 'than', 'when', 'where', 'while', 'which', 'what', 'with', 'from', 'into', 'over', 'under', 'after', 'before', 'during', 'between', 'through', 'about', 'above', 'below',
+  'she', 'her', 'hers', 'he', 'him', 'his', 'you', 'your', 'yours', 'we', 'our', 'ours', 'who', 'whom', 'whose', 'one', 'ones', 'all', 'some', 'many', 'most', 'any', 'each', 'both', 'few', 'other', 'another', 'such',
   'chapter', 'prologue', 'epilogue', 'preface', 'afterword', 'section', 'part', 'book', 'novel', 'story', 'sample', 'reference',
   'style', 'profile', 'guide', 'writing', 'pacing', 'structure', 'sentence', 'sentences', 'scene', 'scenes', 'dialogue', 'emotion', 'voice', 'tone', 'rhythm', 'action', 'detail', 'details', 'imagery', 'tension', 'conflict', 'hook', 'beats', 'beat', 'narrative', 'prose', 'character', 'characters', 'protagonist', 'world', 'setting', 'mood', 'humor', 'romance',
   'short', 'long', 'tight', 'sparse', 'vivid', 'crisp', 'dry', 'sharp', 'direct', 'restraint', 'restrained', 'avoid', 'keep', 'use', 'prefer', 'focus', 'open', 'close', 'shift', 'build', 'drop', 'first', 'second', 'third', 'person', 'point', 'view',
@@ -111,6 +112,15 @@ function isMeaningfulTerm(term: string): boolean {
     return trimmed.length >= 2 && trimmed.length <= 16
   }
   return trimmed.length >= 3 && trimmed.length <= 40
+}
+
+function isExplicitCharacterTerm(term: string): boolean {
+  const trimmed = term.trim()
+  if (!trimmed) return false
+  if (CJK_CHAR.test(trimmed)) {
+    return trimmed.length >= 2 && trimmed.length <= 16
+  }
+  return trimmed.length >= 2 && trimmed.length <= 40
 }
 
 function isCraftStopword(term: string): boolean {
@@ -260,7 +270,11 @@ export function checkStyleProperNounLeaks(
 
   const record = (rawTerm: string, reason: StyleLeakReason) => {
     const term = rawTerm.trim()
-    if (!isMeaningfulTerm(term) || isCraftStopword(term)) return
+    if (reason === 'character-name') {
+      if (!isExplicitCharacterTerm(term)) return
+    } else if (!isMeaningfulTerm(term) || isCraftStopword(term)) {
+      return
+    }
     const key = term.toLowerCase()
     if (seen.has(key)) return
     if (!appearsInStyleText(trimmed, styleLower, term)) return

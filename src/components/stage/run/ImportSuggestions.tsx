@@ -90,13 +90,14 @@ export function ImportSuggestions({ run }: { run: WorkflowRun }) {
     })
   }, [locale, reload, session])
 
-  const adopt = async (chosen: ImportFillSuggestion[], rejectUnsavedEdits = false) => {
+  const adopt = async (chosen: ImportFillSuggestion[], rejectUnsavedEdits = false, onWritten?: () => void) => {
     if (!session) return
     setBusy(true)
     setLoaded(previous => ({ ...previous, failure: undefined }))
     try {
       await adoptImportSuggestions(chosen, session, run.projectPath, run.importRunId ?? run.id, { rejectUnsavedEdits })
       if (activeSession.current !== session) return
+      onWritten?.()
       const load = suggestionReads.current.begin()
       const next = await reload()
       if (suggestionReads.current.isLatest(load)) {
@@ -131,7 +132,7 @@ export function ImportSuggestions({ run }: { run: WorkflowRun }) {
         busy={busy}
         error={error}
         show={show}
-        onCopy={item => void adopt([item], true)}
+        onCopy={(item, onWritten) => void adopt([item], true, onWritten)}
       />
     )
   }
@@ -174,7 +175,7 @@ function ReferenceIsolatedSection({ archive, busy, error, show, onCopy }: {
   busy: boolean
   error: string
   show: (value: string | number) => string
-  onCopy: (item: ImportFillSuggestion) => void
+  onCopy: (item: ImportFillSuggestion, onWritten?: () => void) => void
 }) {
   const text = useLocaleStore(s => s.text)
   const hasContent = archive.fields.length > 0 || archive.characters.length > 0 || archive.blueprints.length > 0
@@ -270,27 +271,34 @@ function WritingStyleIsolatedCard({ item, leakSource, busy, onApply }: {
   item: ImportFillSuggestion
   leakSource: StyleLeakCheckSource
   busy: boolean
-  onApply: (next: ImportFillSuggestion) => void
+  onApply: (next: ImportFillSuggestion, onWritten?: () => void) => void
 }) {
   const text = useLocaleStore(s => s.text)
   const currentStyle = String(item.current)
   const initialDraft = String(item.inferred)
   const [draft, setDraft] = useState(initialDraft)
   const [applyMode, setApplyMode] = useState<WritingStyleApplyMode>('replace')
+  const [appliedState, setAppliedState] = useState<{ draft: string; mode: WritingStyleApplyMode } | null>(null)
   const prevInitialRef = useRef(initialDraft)
   useEffect(() => {
     if (prevInitialRef.current !== initialDraft) {
       prevInitialRef.current = initialDraft
       setDraft(initialDraft)
+      setAppliedState(null)
     }
   }, [initialDraft])
 
+  const effectiveApplyMode: WritingStyleApplyMode = currentStyle.trim() ? applyMode : 'replace'
   const composed = composeWritingStyleApplication(
     currentStyle,
     draft,
-    currentStyle.trim() ? applyMode : 'replace',
+    effectiveApplyMode,
   )
-  const matched = composed === currentStyle.trim()
+  const matched = composed === currentStyle.trim() || (
+    appliedState !== null
+    && appliedState.draft === draft.trim()
+    && appliedState.mode === effectiveApplyMode
+  )
   const label = text(...FIELD_NAMES.writingStyle)
   const emptyText = text('（未填）', '(empty)', '（未入力）')
 
@@ -303,7 +311,10 @@ function WritingStyleIsolatedCard({ item, leakSource, busy, onApply }: {
           size="sm"
           disabled={busy || !draft.trim() || matched}
           aria-label={text(`把「${label}」复制到本书设定`, `Copy ${label} to this book`, `「${label}」をこの作品の設定にコピー`)}
-          onClick={() => onApply({ field: 'writingStyle', current: currentStyle, inferred: composed })}
+          onClick={() => onApply(
+            { field: 'writingStyle', current: currentStyle, inferred: composed },
+            () => setAppliedState({ draft: draft.trim(), mode: effectiveApplyMode }),
+          )}
         >
           {matched
             ? text('已应用到本书', 'Applied to book', '適用済み')

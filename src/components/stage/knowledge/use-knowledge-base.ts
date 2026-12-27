@@ -169,6 +169,12 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
     if (!projectSession) return
     const expectedProjectPath = projectSession.projectPath
     const read = listReads.current.begin()
+    const archivesLoad = ignoreFailure('Could not load persisted reference book archives', async () => {
+      const archives = await ipc.invokeWithProjectSession(projectSession, 'db:import-run-list-reference-archives', expectedProjectPath)
+      if (listReads.current.isLatest(read) && isProjectSessionCurrent(projectSession) && Array.isArray(archives)) {
+        setReferenceArchives(archives)
+      }
+    })
     try {
       const [documentsResult, statsResult] = await Promise.all([
         ipc.invokeWithProjectSession(projectSession, 'kb:list-documents', expectedProjectPath),
@@ -182,16 +188,12 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
         const stale = unwrapKnowledgeValue(await ipc.invokeWithProjectSession(projectSession, 'kb:list-stale-documents', expectedProjectPath))
         if (listReads.current.isLatest(read) && isProjectSessionCurrent(projectSession)) setStaleDocIds(stale)
       })
-      void ignoreFailure('Could not load persisted reference book archives', async () => {
-        const archives = await ipc.invokeWithProjectSession(projectSession, 'db:import-run-list-reference-archives', expectedProjectPath)
-        if (listReads.current.isLatest(read) && isProjectSessionCurrent(projectSession) && Array.isArray(archives)) {
-          setReferenceArchives(archives)
-        }
-      })
     } catch (error) {
       if (!isProjectSessionCurrent(projectSession)) return
       setLoadError(appErrorMessage(currentInterfaceLocale(), error))
     }
+    await archivesLoad
+    if (!isProjectSessionCurrent(projectSession)) return
     setDocumentsLoaded(true)
   }, [])
 

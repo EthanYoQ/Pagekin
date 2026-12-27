@@ -39,6 +39,7 @@ interface ReferenceArchiveRunRow {
 interface ArchiveReceiptLiteRow {
   run_id: string
   kind: string
+  payload_json: string
   effect_receipt_json: string | null
 }
 
@@ -81,6 +82,36 @@ function deriveArchiveSourceTitle(sourceDisplay: readonly ImportSourceDisplayMet
   return stripTitleExtension(first) || first
 }
 
+function isLegacyFillEmptyReceipt(value: unknown): value is { mode: 'fill-empty' } {
+  return typeof value === 'object'
+    && value !== null
+    && !Array.isArray(value)
+    && (value as { mode?: unknown }).mode === 'fill-empty'
+}
+
+function extractArchiveWritingStyle(
+  options: { styleOnly?: boolean },
+  kind: string,
+  payload: unknown,
+  effectReceipt: unknown,
+): string {
+  if (kind !== 'project-writing-style') return ''
+  if (isReferenceIsolatedStyleReceipt(effectReceipt)) {
+    return effectReceipt.writingStyle.trim()
+  }
+  if (options.styleOnly === true && isLegacyFillEmptyReceipt(effectReceipt)) {
+    if (
+      typeof payload === 'object'
+      && payload !== null
+      && !Array.isArray(payload)
+      && typeof (payload as { writingStyle?: unknown }).writingStyle === 'string'
+    ) {
+      return (payload as { writingStyle: string }).writingStyle.trim()
+    }
+  }
+  return ''
+}
+
 function summarizeArchiveRow(
   database: Database.Database,
   row: ReferenceArchiveRunRow,
@@ -103,10 +134,22 @@ function summarizeArchiveRow(
     } catch {
       continue
     }
+    if (receiptRow.kind === 'project-writing-style') {
+      let parsedPayload: unknown = null
+      if (options.styleOnly === true && isLegacyFillEmptyReceipt(parsed)) {
+        try {
+          parsedPayload = JSON.parse(receiptRow.payload_json)
+        } catch {
+          parsedPayload = null
+        }
+      }
+      if (extractArchiveWritingStyle(options, receiptRow.kind, parsedPayload, parsed)) {
+        hasStyle = true
+      }
+      continue
+    }
     if (!isReferenceIsolatedEffectReceipt(parsed)) continue
-    if (receiptRow.kind === 'project-writing-style' && isReferenceIsolatedStyleReceipt(parsed)) {
-      if (parsed.writingStyle.trim()) hasStyle = true
-    } else if (receiptRow.kind === 'project-global-facts' && isReferenceIsolatedGlobalFactsReceipt(parsed)) {
+    if (receiptRow.kind === 'project-global-facts' && isReferenceIsolatedGlobalFactsReceipt(parsed)) {
       hasGlobal = true
       characterCount += parsed.characterEntries.length
     } else if (receiptRow.kind === 'chapter-blueprint-range' && isReferenceIsolatedBlueprintReceipt(parsed)) {
@@ -176,7 +219,7 @@ export function listReferenceArchivesInDb(database: Database.Database): Referenc
 
   const receiptsByRun = new Map<string, ArchiveReceiptLiteRow[]>()
   const allReceipts = database.prepare(`
-    SELECT r.run_id, r.kind, r.effect_receipt_json
+    SELECT r.run_id, r.kind, r.payload_json, r.effect_receipt_json
     FROM import_run_receipts AS r
     JOIN import_runs AS runs ON runs.id = r.run_id
     WHERE runs.purpose = 'reference' AND r.state = 'committed'
@@ -212,7 +255,7 @@ export function getReferenceArchiveInDb(
   if (!row) return null
 
   const receiptRows = database.prepare(`
-    SELECT run_id, kind, effect_receipt_json
+    SELECT run_id, kind, payload_json, effect_receipt_json
     FROM import_run_receipts
     WHERE run_id = ? AND state = 'committed'
     ORDER BY stage ASC, batch_id ASC
@@ -228,11 +271,15 @@ export function getReferenceArchiveInDb(
   const blueprints: ReferenceIsolatedBlueprintItem[] = []
 
   for (const receipt of receipts) {
-    if (receipt.state !== 'committed' || !isReferenceIsolatedEffectReceipt(receipt.effectReceipt)) continue
+    if (receipt.state !== 'committed') continue
+    if (receipt.kind === 'project-writing-style') {
+      const extracted = extractArchiveWritingStyle(summary, receipt.kind, receipt.payload, receipt.effectReceipt)
+      if (!writingStyle && extracted) writingStyle = extracted
+      continue
+    }
+    if (!isReferenceIsolatedEffectReceipt(receipt.effectReceipt)) continue
     const data = receipt.effectReceipt
-    if (receipt.kind === 'project-writing-style' && isReferenceIsolatedStyleReceipt(data)) {
-      if (!writingStyle) writingStyle = data.writingStyle.trim()
-    } else if (receipt.kind === 'project-global-facts' && isReferenceIsolatedGlobalFactsReceipt(data)) {
+    if (receipt.kind === 'project-global-facts' && isReferenceIsolatedGlobalFactsReceipt(data)) {
       core = data.core
       characters.push(...data.characterEntries)
     } else if (receipt.kind === 'chapter-blueprint-range' && isReferenceIsolatedBlueprintReceipt(data)) {
@@ -296,6 +343,12 @@ export function deleteReferenceArchiveInDb(
     throw new Error('IMPORT_RUN_EXECUTOR_BUSY')
   }
   assertMutable(runId)
+  const hasDependentRun = Boolean(database.prepare(`
+    SELECT 1 FROM import_runs WHERE base_run_id = ? LIMIT 1
+  `).get(runId))
+  if (hasDependentRun) {
+    throw new Error('IMPORT_RUN_ARCHIVE_HAS_DEPENDENTS')
+  }
   const deleted = database.prepare(`DELETE FROM import_runs WHERE id = ? AND purpose = 'reference'`).run(runId)
   return deleted.changes > 0
 }

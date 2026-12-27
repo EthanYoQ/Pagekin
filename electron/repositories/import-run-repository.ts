@@ -1999,9 +1999,10 @@ export class ImportRunRepository {
           newChapterNumbers: number[],
           conflictChapterNumbers: number[],
           duplicateChapterNumbers: number[],
+          retainedChapterNumbers?: readonly number[],
         ) => createPreparationInspection(runId, run.purpose, sourceDisplay, previewChapters, {
           newChapterNumbers, conflictChapterNumbers, duplicateChapterNumbers,
-        })
+        }, retainedChapterNumbers)
         const manifestFingerprint = hashManifest(run.purpose, chapters)
         if (options !== undefined) {
           if (run.purpose !== 'reference') throw new Error('IMPORT_RUN_OPTIONS_INVALID')
@@ -2047,10 +2048,14 @@ export class ImportRunRepository {
           }
           const duplicateChapterNumbers = reconciled ? reconciled.duplicateChapterNumbers : chapters.map(chapter => chapter.number)
           const newChapterNumbers = reconciled ? reconciled.newChapterNumbers : []
+          const retainedChapterNumbers = reconciled
+            ? reconciled.newChapterNumbers
+            : (db().prepare('SELECT chapter_number FROM import_run_chapters WHERE run_id = ? ORDER BY chapter_number ASC')
+              .all(resumable.id) as Array<{ chapter_number: number }>).map(item => item.chapter_number)
           return {
             classification: 'resumable' as const, run: rowToSnapshot(readRunRow(resumable.id)!),
             newChapterNumbers, conflictChapterNumbers: [], duplicateChapterNumbers,
-            inspection: inspectionFor(newChapterNumbers, [], duplicateChapterNumbers),
+            inspection: inspectionFor(newChapterNumbers, [], duplicateChapterNumbers, retainedChapterNumbers),
           }
         }
         if (overlappingResumableSourceRunInDb<ImportRunRow>(db(), runId, run.purpose)) {
@@ -2277,19 +2282,22 @@ export class ImportRunRepository {
         newChapterNumbers: number[],
         conflictChapterNumbers: number[],
         duplicateChapterNumbers: number[],
+        retainedChapterNumbers?: readonly number[],
       ) => createPreparationInspection(candidate.runId, candidate.purpose, sourceDisplay, previewChapters, {
         newChapterNumbers, conflictChapterNumbers, duplicateChapterNumbers,
-      })
+      }, retainedChapterNumbers)
       const resumable = matchingResumableRun(candidate.purpose, candidate.sourceFingerprint, manifestFingerprint)
       if (resumable) {
         const duplicateChapterNumbers = chapters.map(chapter => chapter.number)
+        const retainedChapterNumbers = (db().prepare('SELECT chapter_number FROM import_run_chapters WHERE run_id = ? ORDER BY chapter_number ASC')
+          .all(resumable.id) as Array<{ chapter_number: number }>).map(item => item.chapter_number)
         return {
           classification: 'resumable' as const,
           run: rowToSnapshot(resumable),
           newChapterNumbers: [],
           conflictChapterNumbers: [],
           duplicateChapterNumbers,
-          inspection: inspectionFor([], [], duplicateChapterNumbers),
+          inspection: inspectionFor([], [], duplicateChapterNumbers, retainedChapterNumbers),
         }
       }
 
