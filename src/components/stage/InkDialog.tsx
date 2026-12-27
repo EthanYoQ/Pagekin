@@ -11,9 +11,10 @@ interface InkDialogProps {
   children?: ReactNode
   footer: ReactNode
   keepOnOutsideClick?: boolean
+  className?: string
 }
 
-export function InkDialog({ open, onOpenChange, title, description, children, footer, keepOnOutsideClick = false }: InkDialogProps) {
+export function InkDialog({ open, onOpenChange, title, description, children, footer, keepOnOutsideClick = false, className }: InkDialogProps) {
   const sentinelRef = useRef<HTMLSpanElement>(null)
   const root = usePaperInkRoot(sentinelRef)
   return (
@@ -22,7 +23,7 @@ export function InkDialog({ open, onOpenChange, title, description, children, fo
       {root !== undefined && (
         <DialogPrimitive.Portal container={root}>
           <DialogPrimitive.Overlay className="pi-scrim" />
-          <DialogPrimitive.Content className="pi-dialog stage-dialog" onPointerDownOutside={event => {
+          <DialogPrimitive.Content className={className ? `pi-dialog stage-dialog ${className}` : 'pi-dialog stage-dialog'} onPointerDownOutside={event => {
             keepToastStackClickable(event)
             if (keepOnOutsideClick) event.preventDefault()
           }} {...(description ? {} : { 'aria-describedby': undefined })}>

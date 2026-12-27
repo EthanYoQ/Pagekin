@@ -3,6 +3,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 
 import { CANONICAL_PROJECT_DIRECTORY } from '../../src/shared/project-format'
+import { isBookCoverImageFileName, validateBookCoverConfig } from '../../src/shared/book-cover'
 import {
   readPortableKnowledgeSnapshot,
   serializePortableKnowledgeSnapshot,
@@ -45,6 +46,8 @@ function physicalDirectory(directory: string, root: string): void {
     || (directory !== root && !contained(root, directory))) fail()
 }
 
+const MAX_COVER_JSON_BYTES = 256 * 1024
+
 function physicalFile(file: string, root: string): fs.BigIntStats {
   const info = fs.lstatSync(file, { bigint: true })
   if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1n
@@ -52,35 +55,84 @@ function physicalFile(file: string, root: string): fs.BigIntStats {
   return info
 }
 
+type CoverExportPolicy =
+  | { mode: 'active-only'; fileName: string }
+  | { mode: 'preserve-managed' }
+  | { mode: 'none' }
+
+function readCoverExportPolicy(coverDir: string, storageRoot: string): CoverExportPolicy {
+  const jsonPath = path.join(coverDir, 'cover.json')
+  try {
+    fs.lstatSync(jsonPath, { bigint: true })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { mode: 'none' }
+    throw error
+  }
+  const checked = physicalFile(jsonPath, storageRoot)
+  if (checked.size > BigInt(MAX_COVER_JSON_BYTES)) return { mode: 'preserve-managed' }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf8')) as unknown
+    const validated = validateBookCoverConfig(parsed)
+    if (!validated.ok) return { mode: 'preserve-managed' }
+    if (validated.config.kind === 'image') {
+      return { mode: 'active-only', fileName: validated.config.fileName }
+    }
+    return { mode: 'none' }
+  } catch {
+    return { mode: 'preserve-managed' }
+  }
+}
+
 function enumerateRawFiles(storageRoot: string, digestFile: (sourcePath: string, checked: fs.BigIntStats) => PortableSourceDigest): PortableProvidedFile[] {
   physicalDirectory(storageRoot, storageRoot)
   const topKeys = new Set<string>()
   for (const name of fs.readdirSync(storageRoot)) {
     const topLevel = fs.lstatSync(path.join(storageRoot, name), { bigint: true })
-    if (operatingSystemFile(name, topLevel)) continue
     if (topLevel.isSymbolicLink()) fail()
-    if (name === 'knowledge-copies' && !topLevel.isDirectory()) fail()
+    if (KNOWN_OMITTED_TOP_LEVEL.has(name)) {
+      if (name === 'knowledge-copies' && !topLevel.isDirectory()) fail()
+      const key = portablePathKey(name)
+      if (topKeys.has(key)) fail()
+      topKeys.add(key)
+      continue
+    }
+    if (topLevel.isFile() && topLevel.nlink !== 1n) fail()
+    if (operatingSystemFile(name, topLevel)) continue
     const key = portablePathKey(name)
     if (topKeys.has(key)) fail()
     topKeys.add(key)
-    if (!CANONICAL_RAW_PROJECT_ASSETS.includes(name as typeof CANONICAL_RAW_PROJECT_ASSETS[number])
-      && !KNOWN_OMITTED_TOP_LEVEL.has(name)) fail()
+    if (!CANONICAL_RAW_PROJECT_ASSETS.includes(name as typeof CANONICAL_RAW_PROJECT_ASSETS[number])) fail()
   }
   const files: PortableProvidedFile[] = []
   const keys = new Set<string>()
   const skillsTopLevelDir = path.join(storageRoot, 'skills')
+  const coverTopLevelDir = path.join(storageRoot, 'cover')
   const visit = (topLevel: string, entry: string) => {
     const info = fs.lstatSync(entry, { bigint: true })
     if (info.isSymbolicLink()) fail()
+    if (info.isFile() && info.nlink !== 1n) fail()
     if (operatingSystemFile(path.basename(entry), info)) return
     if (info.isDirectory()) {
       physicalDirectory(entry, storageRoot)
+      const coverPolicy: CoverExportPolicy = topLevel === 'cover' && entry === coverTopLevelDir
+        ? readCoverExportPolicy(entry, storageRoot)
+        : { mode: 'none' }
       for (const child of fs.readdirSync(entry).sort()) {
         const childPath = path.join(entry, child)
         if (topLevel === 'skills' && entry === skillsTopLevelDir && child.startsWith('.')) {
           const childInfo = fs.lstatSync(childPath, { bigint: true })
           if (childInfo.isSymbolicLink()) fail()
           if (childInfo.isDirectory()) continue
+        }
+        if (topLevel === 'cover' && entry === coverTopLevelDir) {
+          const childInfo = fs.lstatSync(childPath, { bigint: true })
+          if (childInfo.isSymbolicLink()) fail()
+          if (childInfo.isFile() && childInfo.nlink !== 1n) fail()
+          if (operatingSystemFile(child, childInfo)) continue
+          const includeCoverFile = child === 'cover.json'
+            || (coverPolicy.mode === 'active-only' && child === coverPolicy.fileName)
+            || (coverPolicy.mode === 'preserve-managed' && isBookCoverImageFileName(child))
+          if (!childInfo.isFile() || !includeCoverFile) continue
         }
         visit(topLevel, childPath)
       }
@@ -98,7 +150,7 @@ function enumerateRawFiles(storageRoot: string, digestFile: (sourcePath: string,
     const entry = path.join(storageRoot, name)
     if (fs.existsSync(entry)) {
       const info = fs.lstatSync(entry)
-      const directoryExpected = name === 'prompts' || name === 'skills' || name === 'partial_arch'
+      const directoryExpected = name === 'prompts' || name === 'skills' || name === 'partial_arch' || name === 'cover'
       if (info.isSymbolicLink() || directoryExpected !== info.isDirectory()) fail()
       visit(name, entry)
     }

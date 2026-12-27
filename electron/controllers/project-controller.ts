@@ -140,6 +140,10 @@ let latestProjectOpenRequestToken: string | null = null
 let projectOpenQueue: Promise<void> = Promise.resolve()
 const recentPreviewCapabilities = new Map<string, string>()
 
+export function hasRecentPreviewCapability(capabilityId: string): boolean {
+  return recentPreviewCapabilities.has(capabilityId)
+}
+
 function revokeRecentPreviewCapabilities(projectPath?: string): void {
   for (const [capabilityId, capabilityPath] of recentPreviewCapabilities) {
     if (projectPath && !sameRecentProjectPath(capabilityPath, projectPath)) continue

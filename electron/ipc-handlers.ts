@@ -2,7 +2,7 @@ import { assertGlobalDataReady } from './services/app-data-locator'
 import { getCurrentProjectPath, getProjectDb } from './database'
 
 import { registerConfigController } from './controllers/config-controller'
-import { registerProjectController } from './controllers/project-controller'
+import { hasRecentPreviewCapability, registerProjectController } from './controllers/project-controller'
 import { registerProjectArchiveController } from './controllers/project-archive-controller'
 import { registerCloudBackupController } from './controllers/cloud-backup-controller'
 import { registerFSController } from './controllers/fs-controller'
@@ -24,9 +24,11 @@ import { registerAppDataController } from './controllers/app-data-controller'
 import { registerWritingStatsController } from './controllers/writing-stats-controller'
 import { registerUnsavedEditsController } from './controllers/unsaved-edits-controller'
 import { registerCharacterAvatarController } from './controllers/character-avatar-controller'
+import { registerBookCoverController } from './controllers/book-cover-controller'
 import { CharacterAssetService } from './services/character-asset-service'
 import { projectAccess } from './services/project-access'
 import { getProjectDataRoot } from './services/project-data-locator'
+import { projectPeekService } from './services/project-peek'
 import { CloudProjectBindingStore } from './services/cloud-project-binding-store'
 
 export function registerIPCHandlers() {
@@ -69,6 +71,21 @@ export function registerIPCHandlers() {
       service.recordReclaimableOrphans()
       return service
     },
+  })
+  registerBookCoverController({
+    resolveCurrentStorageRoot(_event, context) {
+      try {
+        const active = projectAccess.assertCurrentProjectContext(context, getCurrentProjectPath())
+        return getProjectDataRoot(active.rootPath)
+      } catch {
+        return null
+      }
+    },
+    resolvePreviewProjectRoot(capabilityId) {
+      if (!hasRecentPreviewCapability(capabilityId)) return null
+      return projectPeekService.resolveCapabilityProjectRoot(capabilityId)
+    },
+    loadModel: modelId => llm?.loadModel(modelId) ?? null,
   })
   registerFinalizationController()
   registerChapterLifecycleController()

@@ -39,7 +39,8 @@ vi.mock('../controllers/character-avatar-controller', () => ({
   }),
 }))
 vi.mock('../controllers/config-controller', () => ({ registerConfigController: vi.fn() }))
-vi.mock('../controllers/project-controller', () => ({ registerProjectController: vi.fn() }))
+vi.mock('../controllers/project-controller', () => ({ registerProjectController: vi.fn(), hasRecentPreviewCapability: vi.fn(() => false) }))
+vi.mock('../controllers/book-cover-controller', () => ({ registerBookCoverController: vi.fn() }))
 vi.mock('../controllers/project-archive-controller', () => ({ registerProjectArchiveController: vi.fn() }))
 vi.mock('../controllers/cloud-backup-controller', () => ({ registerCloudBackupController: vi.fn() }))
 vi.mock('../controllers/fs-controller', () => ({ registerFSController: vi.fn() }))
