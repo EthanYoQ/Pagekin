@@ -488,6 +488,7 @@ const ERROR_KEYS = {
   CHARACTER_AVATAR_SAVE_FAILED: 'error.characterAvatarSaveFailed',
   BOOK_COVER_SENDER_INVALID: 'error.bookCoverSenderInvalid',
   BOOK_COVER_PROJECT_NOT_OPEN: 'error.bookCoverProjectNotOpen',
+  BOOK_COVER_READ_FAILED: 'error.bookCoverReadFailed',
   BOOK_COVER_IMAGE_READ_FAILED: 'error.bookCoverImageReadFailed',
   BOOK_COVER_IMAGE_FORMAT_INVALID: 'error.bookCoverImageFormatInvalid',
   BOOK_COVER_IMAGE_TOO_LARGE: 'error.bookCoverImageTooLarge',

@@ -229,7 +229,12 @@ function SetupSession({ projectKey }: { projectKey: string }) {
   const modelMissing = useModelMissing('planning')
   const filling = useWorkflowStore(s => s.activeRuns.some(run => run.type === 'config_generation' && sameProjectPathKey(run.projectPath, projectKey)))
   const currentProject = useProjectStore(s => s.currentProject)
-  const { cover: currentCover, loading: currentCoverLoading } = useCurrentBookCover()
+  const {
+    cover: currentCover,
+    loading: currentCoverLoading,
+    readFailed: currentCoverReadFailed,
+    retry: retryCurrentCover,
+  } = useCurrentBookCover()
   const [expandFields, setExpandFields] = useState<string[] | null>(null)
   const [coverDialogOpen, setCoverDialogOpen] = useState(false)
   const [left, setLeft] = useState<ReadonlySet<SetupField>>(() => new Set())
@@ -539,6 +544,8 @@ function SetupSession({ projectKey }: { projectKey: string }) {
           kicker={genre || undefined}
           initialCover={currentCover}
           initialCoverLoading={currentCoverLoading}
+          initialCoverReadFailed={currentCoverReadFailed}
+          onRetryInitialCover={retryCurrentCover}
         />
       )}
     </div>

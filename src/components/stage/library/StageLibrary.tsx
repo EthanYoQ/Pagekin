@@ -16,13 +16,12 @@ import ModelMissingNotice from '../ModelMissingNotice'
 import { LibraryUpdateCard } from '../StageUpdate'
 import { useModelMissing } from '../use-model-missing'
 import { useStageView } from '../use-stage-work'
-import { DEFAULT_BOOK_COVER } from '../../../shared/book-cover'
 import BookCoverDialog from './BookCoverDialog'
 import BookOverview from './BookOverview'
 import ShelfBook from './ShelfBook'
 import { shelfTime } from './shelf-format'
 import { barsFromOverview, barsFromStages, nextStep } from './shelf-progress'
-import { bookCoverCacheKey, currentProjectCoverScopeKey, isBookCoverScopeLoaded, useShelfBookCovers } from './use-book-covers'
+import { bookCoverCacheKey, useCurrentBookCover, useShelfBookCovers } from './use-book-covers'
 import { useShelfOverview, type ShelfBook as Book } from './use-shelf-overview'
 import { pluralEn } from '../../../shared/plural-en'
 import { useDraftUnits } from '../../../hooks/useDraftUnits'
@@ -111,6 +110,7 @@ export default function StageLibrary() {
   const [deleting, setDeleting] = useState<{ name: string; path: string } | null>(null)
   const [coverDialogOpen, setCoverDialogOpen] = useState(false)
   const coversByPath = useShelfBookCovers()
+  const currentCover = useCurrentBookCover()
 
   const listed = useProjectStore(s => s.recentProjectsLoaded)
   const books = shelf.recentProjects
@@ -268,8 +268,10 @@ export default function StageLibrary() {
           bookTitle={currentProject.name}
           kicker={config?.genre || text('当前作品', 'Current', '現在の作品')}
           figure={currentFigure}
-          initialCover={coversByPath[bookCoverCacheKey(currentProject.path)] ?? { config: DEFAULT_BOOK_COVER }}
-          initialCoverLoading={!isBookCoverScopeLoaded(currentProject.path, currentProjectCoverScopeKey(currentProject))}
+          initialCover={currentCover.cover}
+          initialCoverLoading={currentCover.loading}
+          initialCoverReadFailed={currentCover.readFailed}
+          onRetryInitialCover={currentCover.retry}
         />
       )}
     </div>

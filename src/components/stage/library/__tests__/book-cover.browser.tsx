@@ -353,7 +353,7 @@ describe('作品封面与三模式弹窗', () => {
     })
   })
 
-  it('打开弹窗时初始封面仍在加载，保存按钮保持禁用并在加载完成后自动回填草稿', async () => {
+  it('打开弹窗时初始封面仍在加载，全部编辑控件与保存均保持禁用，加载完成后自动回填草稿', async () => {
     let resolveRead!: (value: unknown) => void
     invoke.mockImplementation(async (channel: string) => {
       if (channel === 'project:overview-current' || channel === 'project:peek-overview') return READY
@@ -370,6 +370,23 @@ describe('作品封面与三模式弹窗', () => {
     await click(findButton('作品封面…'))
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
     expect(findButton('保存封面')?.disabled).toBe(true)
+    expect(findButton('纸墨简封（推荐）')?.disabled).toBe(true)
+    expect(findButton('本地上传图片')?.disabled).toBe(true)
+    expect(findButton('意象插画（可选）')?.disabled).toBe(true)
+    expect(findButton('AI 生成装帧方案')?.disabled).toBe(true)
+    const toneRadios = [...dialog.querySelectorAll<HTMLButtonElement>('.stage-cover-tone-btn')]
+    const layoutRadios = [...dialog.querySelectorAll<HTMLButtonElement>('.stage-cover-layout-card')]
+    const sealInput = dialog.querySelector<HTMLInputElement>('input[maxlength="6"]')!
+    const taglineInput = dialog.querySelector<HTMLInputElement>('input[maxlength="12"]')!
+    expect(toneRadios.every(button => button.disabled)).toBe(true)
+    expect(layoutRadios.every(button => button.disabled)).toBe(true)
+    expect(sealInput.disabled).toBe(true)
+    expect(taglineInput.disabled).toBe(true)
+
+    await act(async () => {
+      toneRadios[0]?.click()
+      layoutRadios[1]?.click()
+    })
 
     await act(async () => {
       resolveRead({ success: true, cover: ROUTE_A_VIEW })
@@ -377,9 +394,61 @@ describe('作品封面与三模式弹窗', () => {
 
     await vi.waitFor(() => {
       expect(findButton('保存封面')?.disabled).toBe(false)
+      expect(findButton('意象插画（可选）')?.disabled).toBe(false)
       expect(dialog.querySelector('.stage-cover-preview-surface.stage-book-cover--route-a img')).toBeTruthy()
       const modelSelect = dialog.querySelector<HTMLSelectElement>('select')
       expect(modelSelect?.value).toBe('cloud-pro')
+    })
+  })
+
+  it('封面读取失败时不复用旧会话缓存，禁用编辑与保存，并支持重试读取恢复原封面', async () => {
+    let readCall = 0
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'project:overview-current' || channel === 'project:peek-overview') return READY
+      if (channel === 'update:get-state') return { status: 'disabled', currentVersion: '1.5.6', isReminderDeferred: false }
+      if (channel === 'book-cover:read-current') {
+        readCall += 1
+        if (readCall === 1) return { success: true, cover: ROUTE_A_VIEW }
+        if (readCall === 2) return { success: false, failure: { code: 'BOOK_COVER_READ_FAILED' } }
+        return { success: true, cover: ROUTE_B_VIEW }
+      }
+      if (channel === 'book-cover:reset') {
+        return { success: true, cover: { config: { version: 1, kind: 'default' } } }
+      }
+      return undefined
+    })
+
+    openCurrentBook()
+    await mountSetup()
+    await vi.waitFor(() => expect(readCall).toBe(1))
+
+    await act(async () => {
+      const previous = useProjectStore.getState().currentProject!
+      setActiveProjectSessionContext({ projectId: 'saibei', leaseId: 'lease-2', projectPath: BOOK_ONE.path })
+      useProjectStore.setState({
+        currentProject: {
+          ...previous,
+          sessionLease: 'lease-2',
+        } as unknown as ProjectData,
+      })
+    })
+    await vi.waitFor(() => expect(readCall).toBe(2))
+
+    await click(findButton('作品封面…'))
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(dialog.querySelector('.stage-cover-preview-surface.stage-book-cover--route-a')).toBeNull()
+    expect(dialog.querySelector('[role="alert"] .pi-notice[data-tone="danger"]')?.textContent).toContain('无法读取已保存的封面')
+    expect(findButton('保存封面')?.disabled).toBe(true)
+    expect(findButton('AI 生成装帧方案')?.disabled).toBe(true)
+    expect(dialog.querySelector<HTMLInputElement>('input[maxlength="6"]')?.disabled).toBe(true)
+    expect(findButton('恢复默认书封')?.disabled).toBe(false)
+
+    await click(findButton('重试读取'))
+    await vi.waitFor(() => {
+      expect(readCall).toBe(3)
+      expect(findButton('保存封面')?.disabled).toBe(false)
+      expect(dialog.querySelector('[role="alert"] .pi-notice[data-tone="danger"]')).toBeNull()
+      expect(dialog.querySelector<HTMLInputElement>('input[maxlength="6"]')?.value).toBe('雁门卷')
     })
   })
 })

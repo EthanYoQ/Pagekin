@@ -92,7 +92,7 @@ describe('BookCoverService', () => {
     const { root, storageRoot } = createProjectDir()
     const service = new BookCoverService()
 
-    expect(service.readFromProjectRoot(root)).toEqual({ config: DEFAULT_BOOK_COVER })
+    expect(service.readFromProjectRoot(root)).toEqual({ success: true, cover: { config: DEFAULT_BOOK_COVER } })
 
     const routeB = service.saveToStorageRoot(storageRoot, {
       kind: 'route-b',
@@ -103,7 +103,7 @@ describe('BookCoverService', () => {
       motifSvg: defaultRouteBMotifSvg('thread-bound'),
     })
     expect(routeB.config).toMatchObject({ kind: 'route-b', tone: 'umber', layout: 'thread-bound', sealText: '雁门卷' })
-    expect(service.readFromProjectRoot(root).config).toEqual(routeB.config)
+    expect(service.readFromProjectRoot(root)).toEqual({ success: true, cover: routeB })
 
     const pngSaved = service.saveToStorageRoot(storageRoot, {
       kind: 'image',
@@ -180,7 +180,7 @@ describe('BookCoverService', () => {
     const coverDir = path.join(storageRoot, 'cover')
     const remainingFiles = listTemporaryDirectory(coverDir).map(entry => entry.name).sort()
     expect(remainingFiles).toEqual([initial.config.fileName, 'cover.json'].sort())
-    expect(baseService.readFromProjectRoot(root)).toEqual(initial)
+    expect(baseService.readFromProjectRoot(root)).toEqual({ success: true, cover: initial })
   })
 
   it('rejects corrupt/truncated images and resizes oversized images to <= 900x1200', () => {
@@ -234,7 +234,54 @@ describe('BookCoverService', () => {
       tagline: '风起云涌',
     }))
     fs.linkSync(decoy, hardLinked)
-    expect(service.readFromProjectRoot(root)).toEqual({ config: DEFAULT_BOOK_COVER })
+    expect(service.readFromProjectRoot(root)).toEqual({
+      success: false,
+      failure: { code: 'BOOK_COVER_READ_FAILED' },
+    })
+  })
+
+  it('distinguishes absent cover from unreadable, invalid, or hash-mismatched saved covers', () => {
+    const { root, storageRoot } = createProjectDir()
+    const service = new BookCoverService()
+
+    expect(service.readFromProjectRoot(root)).toEqual({ success: true, cover: { config: DEFAULT_BOOK_COVER } })
+
+    const coverDir = path.join(storageRoot, 'cover')
+    fs.mkdirSync(coverDir, { recursive: true })
+    expect(service.readFromProjectRoot(root)).toEqual({ success: true, cover: { config: DEFAULT_BOOK_COVER } })
+
+    const jsonPath = path.join(coverDir, 'cover.json')
+    fs.writeFileSync(jsonPath, '{bad json', 'utf8')
+    expect(service.readFromProjectRoot(root)).toEqual({
+      success: false,
+      failure: { code: 'BOOK_COVER_READ_FAILED' },
+    })
+
+    fs.writeFileSync(jsonPath, JSON.stringify({ version: 1, kind: 'route-b', tone: 'unknown' }), 'utf8')
+    expect(service.readFromProjectRoot(root)).toEqual({
+      success: false,
+      failure: { code: 'BOOK_COVER_READ_FAILED' },
+    })
+
+    const savedImage = service.saveToStorageRoot(storageRoot, {
+      kind: 'image',
+      base64: VALID_PNG_BYTES.toString('base64'),
+      showTitleOverlay: true,
+    })
+    expect(savedImage.config.kind).toBe('image')
+    if (savedImage.config.kind !== 'image') return
+    const imagePath = path.join(coverDir, savedImage.config.fileName)
+    fs.writeFileSync(imagePath, VALID_JPG_BYTES)
+    expect(service.readFromProjectRoot(root)).toEqual({
+      success: false,
+      failure: { code: 'BOOK_COVER_READ_FAILED' },
+    })
+
+    fs.rmSync(imagePath, { force: true })
+    expect(service.readFromProjectRoot(root)).toEqual({
+      success: false,
+      failure: { code: 'BOOK_COVER_READ_FAILED' },
+    })
   })
 
   it('generates Route B JSON with automatic geometric fallback and fails honestly on non-JSON responses', async () => {
@@ -265,18 +312,29 @@ describe('BookCoverService', () => {
     expect(result.usedFallbackMotif).toBe(true)
     expect(result.draft.motifSvg).toBe(defaultRouteBMotifSvg('framed-emblem'))
 
-    const garbageService = new BookCoverService({
-      callLlm: async () => ({
-        success: true,
-        finishReason: 'stop',
-        content: '抱歉，我暂时无法为您提供封面设计方案。',
-      }),
-    })
-    const failed = await garbageService.generateAiCover({ route: 'route-b' }, FAKE_MODEL, BRIEF)
-    expect(failed).toEqual({
-      success: false,
-      failure: { code: 'BOOK_COVER_AI_FAILED' },
-    })
+    const invalidPayloads = [
+      '抱歉，我暂时无法为您提供封面设计方案。',
+      '[{}]',
+      '{} trailing',
+      '{"tone": "navy"} trailing',
+      '{}',
+      '```json\n{}\n```',
+      '{"tone": "unknown", "layout": "bad", "sealText": "", "tagline": "   ", "motifSvg": "<svg><script/></svg>"}',
+    ]
+    for (const content of invalidPayloads) {
+      const badService = new BookCoverService({
+        callLlm: async () => ({
+          success: true,
+          finishReason: 'stop',
+          content,
+        }),
+      })
+      const failed = await badService.generateAiCover({ route: 'route-b' }, FAKE_MODEL, BRIEF)
+      expect(failed).toEqual({
+        success: false,
+        failure: { code: 'BOOK_COVER_AI_FAILED' },
+      })
+    }
   })
 
   it('sanitizes valid Route A SVG, strips nested comment markers convergently, and rejects unsafe Route A SVG', async () => {

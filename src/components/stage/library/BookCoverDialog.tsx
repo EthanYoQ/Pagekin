@@ -68,6 +68,8 @@ export interface BookCoverDialogProps {
   figure?: string
   initialCover: BookCoverView
   initialCoverLoading?: boolean
+  initialCoverReadFailed?: boolean
+  onRetryInitialCover?: () => void
 }
 
 const TONE_LABELS: Readonly<Record<BookCoverTone, readonly [string, string, string]>> = {
@@ -157,6 +159,8 @@ function BookCoverDialogSession({
   figure,
   initialCover,
   initialCoverLoading = false,
+  initialCoverReadFailed = false,
+  onRetryInitialCover,
 }: BookCoverDialogProps) {
   const text = useLocaleStore(s => s.text)
   const models = useLLMStore(s => s.models)
@@ -259,20 +263,22 @@ function BookCoverDialogSession({
   const isBusy = busyAction !== 'none'
   const isMutating = busyAction === 'save' || busyAction === 'reset' || busyAction === 'pick'
   const isGenerating = busyAction === 'route-b' || busyAction === 'route-a'
-  const canSave = !isBusy
-    && !initialCoverLoading
+  const isReadBlocked = initialCoverLoading || initialCoverReadFailed
+  const controlsDisabled = isBusy || isReadBlocked
+  const canSave = !controlsDisabled
     && (mode === 'route-b'
       || (mode === 'image' && Boolean(imageDraft.dataUrl))
       || (mode === 'route-a' && Boolean(routeA)))
-  const showReset = initialCover.config.kind !== 'default'
+  const showReset = initialCoverReadFailed
+    || initialCover.config.kind !== 'default'
     || mode !== 'route-b'
     || Boolean(routeB.sealText.trim())
     || Boolean(routeB.tagline.trim())
 
   const modeOptions: readonly SegmentOption<CoverEditorMode>[] = [
-    { value: 'route-b', label: text('纸墨简封（推荐）', 'Paper & ink (Recommended)', '紙墨装丁（推奨）'), disabled: isBusy },
-    { value: 'image', label: text('本地上传图片', 'Upload image', '画像をアップロード'), disabled: isBusy },
-    { value: 'route-a', label: text('意象插画（可选）', 'Illustrated SVG (Optional)', 'イラスト表紙（任意）'), disabled: isBusy },
+    { value: 'route-b', label: text('纸墨简封（推荐）', 'Paper & ink (Recommended)', '紙墨装丁（推奨）'), disabled: controlsDisabled },
+    { value: 'image', label: text('本地上传图片', 'Upload image', '画像をアップロード'), disabled: controlsDisabled },
+    { value: 'route-a', label: text('意象插画（可选）', 'Illustrated SVG (Optional)', 'イラスト表紙（任意）'), disabled: controlsDisabled },
   ]
 
   const previewTone = resolveBookCoverTone(bookTitle, previewCover)
@@ -289,7 +295,7 @@ function BookCoverDialogSession({
 
   const handlePickImage = async () => {
     const session = captureProjectSession(useProjectStore.getState().currentProject)
-    if (!session || isBusy) return
+    if (!session || controlsDisabled) return
     const epoch = ++requestEpochRef.current
     setErrorMsg(null)
     setStatusNote(null)
@@ -320,7 +326,7 @@ function BookCoverDialogSession({
 
   const handleGenerateRouteB = async () => {
     const session = captureProjectSession(useProjectStore.getState().currentProject)
-    if (!session || isBusy) return
+    if (!session || controlsDisabled) return
     const epoch = ++requestEpochRef.current
     setErrorMsg(null)
     setStatusNote(null)
@@ -361,7 +367,7 @@ function BookCoverDialogSession({
 
   const handleGenerateRouteA = async () => {
     const session = captureProjectSession(useProjectStore.getState().currentProject)
-    if (!session || isBusy) return
+    if (!session || controlsDisabled) return
     const epoch = ++requestEpochRef.current
     setErrorMsg(null)
     setStatusNote(null)
@@ -447,7 +453,7 @@ function BookCoverDialogSession({
 
   const handleReset = async () => {
     const session = captureProjectSession(useProjectStore.getState().currentProject)
-    if (!session || isBusy) return
+    if (!session || isBusy || initialCoverLoading) return
     const epoch = ++requestEpochRef.current
     setErrorMsg(null)
     setBusyAction('reset')
@@ -471,6 +477,7 @@ function BookCoverDialogSession({
   }
 
   const handleSelectLayout = (nextLayout: BookCoverRouteBLayout) => {
+    if (controlsDisabled) return
     updateDraft(previous => {
       const wasDefaultMotif = !previous.routeB.motifSvg
         || BOOK_COVER_ROUTE_B_LAYOUTS.some(layout => defaultRouteBMotifSvg(layout) === previous.routeB.motifSvg)
@@ -549,12 +556,31 @@ function BookCoverDialogSession({
         </div>
 
         <div className="stage-cover-controls-col">
+          {initialCoverReadFailed && (
+            <div role="alert">
+              <Notice
+                tone="danger"
+                title={failureText(currentInterfaceLocale(), { code: 'BOOK_COVER_READ_FAILED' })}
+                actions={onRetryInitialCover ? (
+                  <Button
+                    variant="text"
+                    size="sm"
+                    disabled={isBusy}
+                    onClick={onRetryInitialCover}
+                  >
+                    {text('重试读取', 'Retry', '再試行')}
+                  </Button>
+                ) : undefined}
+              />
+            </div>
+          )}
+
           <SegmentedControl
             label={text('封面方式', 'Cover mode', '表紙の方式')}
             options={modeOptions}
             value={mode}
             onChange={next => {
-              if (isBusy) return
+              if (controlsDisabled) return
               updateDraft(previous => ({ ...previous, mode: next }))
               setErrorMsg(null)
               setStatusNote(null)
@@ -576,11 +602,12 @@ function BookCoverDialogSession({
                         role="radio"
                         aria-checked={selected}
                         aria-label={label}
-                        disabled={isBusy}
+                        disabled={controlsDisabled}
                         className="stage-cover-tone-btn"
                         data-tone={tone}
                         data-selected={selected || undefined}
                         onClick={() => {
+                          if (controlsDisabled) return
                           updateDraft(previous => ({ ...previous, routeB: { ...previous.routeB, tone } }))
                         }}
                       >
@@ -606,7 +633,7 @@ function BookCoverDialogSession({
                         type="button"
                         role="radio"
                         aria-checked={selected}
-                        disabled={isBusy}
+                        disabled={controlsDisabled}
                         className="stage-cover-layout-card"
                         data-selected={selected || undefined}
                         onClick={() => handleSelectLayout(layout)}
@@ -628,11 +655,12 @@ function BookCoverDialogSession({
                   <input
                     id={`${baseId}-seal`}
                     className="pi-input"
-                    disabled={isBusy}
+                    disabled={controlsDisabled}
                     value={routeB.sealText}
                     maxLength={BOOK_COVER_MAX_SEAL_CHARS}
                     placeholder={text('如：雁门卷', 'e.g. VOL I', '例：初巻')}
                     onChange={event => {
+                      if (controlsDisabled) return
                       const nextSeal = [...event.target.value].slice(0, BOOK_COVER_MAX_SEAL_CHARS).join('')
                       updateDraft(previous => ({ ...previous, routeB: { ...previous.routeB, sealText: nextSeal } }))
                     }}
@@ -647,11 +675,12 @@ function BookCoverDialogSession({
                   <input
                     id={`${baseId}-tagline`}
                     className="pi-input"
-                    disabled={isBusy}
+                    disabled={controlsDisabled}
                     value={routeB.tagline}
                     maxLength={BOOK_COVER_MAX_TAGLINE_CHARS}
                     placeholder={text('最多 12 字', 'Up to 12 chars', '最大 12 文字')}
                     onChange={event => {
+                      if (controlsDisabled) return
                       const nextTagline = [...event.target.value].slice(0, BOOK_COVER_MAX_TAGLINE_CHARS).join('')
                       updateDraft(previous => ({ ...previous, routeB: { ...previous.routeB, tagline: nextTagline } }))
                     }}
@@ -662,7 +691,7 @@ function BookCoverDialogSession({
               <div className="stage-cover-ai-row">
                 <Button
                   variant="secondary"
-                  disabled={isBusy || !hasGenerationModel}
+                  disabled={controlsDisabled || !hasGenerationModel}
                   aria-busy={busyAction === 'route-b' || undefined}
                   onClick={() => void handleGenerateRouteB()}
                 >
@@ -687,7 +716,7 @@ function BookCoverDialogSession({
               <div className="stage-cover-upload-box">
                 <Button
                   variant="secondary"
-                  disabled={isBusy}
+                  disabled={controlsDisabled}
                   aria-busy={busyAction === 'pick' || undefined}
                   onClick={() => void handlePickImage()}
                 >
@@ -702,8 +731,9 @@ function BookCoverDialogSession({
               </div>
               <Check
                 checked={imageDraft.showTitleOverlay}
-                disabled={isBusy}
+                disabled={controlsDisabled}
                 onChange={checked => {
+                  if (controlsDisabled) return
                   updateDraft(previous => ({ ...previous, imageDraft: { ...previous.imageDraft, showTitleOverlay: checked } }))
                 }}
                 label={text('封面底部叠加书名', 'Show book title at bottom of cover', '表紙の下部に作品名を重ねて表示')}
@@ -720,9 +750,10 @@ function BookCoverDialogSession({
                 <select
                   id={`${baseId}-model`}
                   className="stage-select"
-                  disabled={!hasGenerationModel || isBusy}
+                  disabled={!hasGenerationModel || controlsDisabled}
                   value={effectiveRouteAModelId}
                   onChange={event => {
+                    if (controlsDisabled) return
                     updateDraft(previous => previous)
                     setSelectedRouteAModelId(event.target.value)
                   }}
@@ -745,11 +776,14 @@ function BookCoverDialogSession({
                 <input
                   id={`${baseId}-hint`}
                   className="pi-input"
-                  disabled={isBusy}
+                  disabled={controlsDisabled}
                   value={visualHint}
                   maxLength={200}
                   placeholder={text('如：大雪中的旧灯塔与半截铜钥匙', 'e.g. Snowy lighthouse and a brass key', '例：雪の灯台と真鍮の鍵')}
-                  onChange={event => setVisualHint(event.target.value)}
+                  onChange={event => {
+                    if (controlsDisabled) return
+                    setVisualHint(event.target.value)
+                  }}
                 />
               </div>
 
@@ -764,7 +798,7 @@ function BookCoverDialogSession({
               <div className="stage-cover-ai-row">
                 <Button
                   variant="secondary"
-                  disabled={isBusy || !hasGenerationModel || !effectiveRouteAModelId}
+                  disabled={controlsDisabled || !hasGenerationModel || !effectiveRouteAModelId}
                   aria-busy={busyAction === 'route-a' || undefined}
                   onClick={() => void handleGenerateRouteA()}
                 >
@@ -777,8 +811,9 @@ function BookCoverDialogSession({
                 </Button>
                 <Button
                   variant="text"
-                  disabled={isBusy}
+                  disabled={controlsDisabled}
                   onClick={() => {
+                    if (controlsDisabled) return
                     updateDraft(previous => ({ ...previous, mode: 'route-b' }))
                     setErrorMsg(null)
                     setStatusNote(null)
@@ -799,8 +834,9 @@ function BookCoverDialogSession({
                   <Button
                     variant="text"
                     size="sm"
-                    disabled={isBusy}
+                    disabled={controlsDisabled}
                     onClick={() => {
+                      if (controlsDisabled) return
                       updateDraft(previous => ({ ...previous, mode: 'route-b' }))
                       setErrorMsg(null)
                     }}

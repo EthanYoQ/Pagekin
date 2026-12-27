@@ -1,5 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ModelProfile } from '../../../src/shared/ipc-channels'
+import { DEFAULT_BOOK_COVER } from '../../../src/shared/book-cover'
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => Promise<unknown>>(),
@@ -48,10 +52,16 @@ const BRIEF = {
   writingLanguage: 'zh-CN' as const,
 }
 
+const tempRoots: string[] = []
+
 beforeEach(() => {
   mocks.handlers.clear()
   mocks.storedModels = []
   mocks.globalConfig = { defaultModelId: null, stageModelIds: {} }
+})
+
+afterEach(() => {
+  for (const dir of tempRoots.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
 })
 
 describe('book-cover-controller', () => {
@@ -113,5 +123,43 @@ describe('book-cover-controller', () => {
     expect(result.success).toBe(true)
     expect(result.modelId).toBe('first-gen')
     expect(callLlm).toHaveBeenCalledTimes(1)
+  })
+
+  it('propagates BOOK_COVER_READ_FAILED for corrupted covers while returning default when absent', async () => {
+    const projectRoot = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'book-cover-ctrl-'))
+    tempRoots.push(projectRoot)
+    const storageRoot = path.join(projectRoot, '.ai-novel')
+    fs.mkdirSync(storageRoot, { recursive: true })
+
+    registerBookCoverController({
+      resolveCurrentStorageRoot: () => storageRoot,
+      resolvePreviewProjectRoot: () => projectRoot,
+      readStoryBrief: () => BRIEF,
+    })
+
+    const readCurrent = mocks.handlers.get('book-cover:read-current')!
+    const readPreview = mocks.handlers.get('book-cover:read-preview')!
+
+    expect(await readCurrent(VALID_EVENT, SESSION)).toEqual({
+      success: true,
+      cover: { config: DEFAULT_BOOK_COVER },
+    })
+    expect(await readPreview(VALID_EVENT, 'cap-1')).toEqual({
+      success: true,
+      cover: { config: DEFAULT_BOOK_COVER },
+    })
+
+    const coverDir = path.join(storageRoot, 'cover')
+    fs.mkdirSync(coverDir, { recursive: true })
+    fs.writeFileSync(path.join(coverDir, 'cover.json'), '{broken', 'utf8')
+
+    expect(await readCurrent(VALID_EVENT, SESSION)).toEqual({
+      success: false,
+      failure: { code: 'BOOK_COVER_READ_FAILED' },
+    })
+    expect(await readPreview(VALID_EVENT, 'cap-1')).toEqual({
+      success: false,
+      failure: { code: 'BOOK_COVER_READ_FAILED' },
+    })
   })
 })

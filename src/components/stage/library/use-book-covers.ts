@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { ipc } from '../../../services/ipc-client'
 import { DEFAULT_BOOK_COVER, type BookCoverView } from '../../../shared/book-cover'
+import type { ProjectSessionContext } from '../../../shared/ipc-channels'
 import { projectPathKey, sameProjectPathKey } from '../../../shared/project-session-context'
 import { useProjectStore } from '../../../stores/project-store'
 import { captureProjectSession, isProjectSessionCurrent } from '../../project-session-gate'
@@ -13,11 +14,21 @@ interface CoverCacheEntry {
   scopeKey: string
 }
 
+export interface CurrentBookCoverState {
+  cover: BookCoverView
+  loading: boolean
+  readFailed: boolean
+  retry: () => void
+}
+
 type Listener = () => void
 const coverByPathKey = new Map<string, CoverCacheEntry>()
 const revisionByPathKey = new Map<string, number>()
 const settledScopeByPathKey = new Map<string, string>()
+const failedScopeByPathKey = new Map<string, string>()
+const inFlightScopes = new Set<string>()
 const listeners = new Set<Listener>()
+let cacheEpoch = 0
 
 function notifyListeners(): void {
   for (const listener of listeners) listener()
@@ -42,29 +53,78 @@ export function setCachedBookCover(projectPath: string, cover: BookCoverView, sc
   revisionByPathKey.set(key, nextRevision)
   const resolvedScope = scopeKey ?? coverByPathKey.get(key)?.scopeKey ?? ''
   coverByPathKey.set(key, { cover, revision: nextRevision, scopeKey: resolvedScope })
-  if (resolvedScope) settledScopeByPathKey.set(key, resolvedScope)
-  notifyListeners()
-}
-
-function applyReadBookCover(projectPath: string, cover: BookCoverView | null, scopeKey: string, readStartRevision: number): void {
-  const key = bookCoverCacheKey(projectPath)
-  if (cover !== null && (revisionByPathKey.get(key) ?? 0) === readStartRevision) {
-    coverByPathKey.set(key, { cover, revision: readStartRevision, scopeKey })
+  if (resolvedScope) {
+    settledScopeByPathKey.set(key, resolvedScope)
+    if (failedScopeByPathKey.get(key) === resolvedScope) {
+      failedScopeByPathKey.delete(key)
+    }
   }
-  settledScopeByPathKey.set(key, scopeKey)
   notifyListeners()
 }
 
-export function getCachedBookCover(projectPath: string): BookCoverView | undefined {
-  return coverByPathKey.get(bookCoverCacheKey(projectPath))?.cover
+function applyReadBookCover(
+  projectPath: string,
+  cover: BookCoverView | null,
+  scopeKey: string,
+  readStartRevision: number,
+  trackFailure: boolean,
+): void {
+  const key = bookCoverCacheKey(projectPath)
+  if ((revisionByPathKey.get(key) ?? 0) !== readStartRevision) return
+  if (cover !== null) {
+    coverByPathKey.set(key, { cover, revision: readStartRevision, scopeKey })
+    settledScopeByPathKey.set(key, scopeKey)
+    if (failedScopeByPathKey.get(key) === scopeKey) {
+      failedScopeByPathKey.delete(key)
+    }
+    notifyListeners()
+    return
+  }
+  if (trackFailure) {
+    failedScopeByPathKey.set(key, scopeKey)
+    notifyListeners()
+  }
+}
+
+function startCurrentBookCoverRead(session: ProjectSessionContext, scopeKey: string, force: boolean): void {
+  if (!ipc.isElectron || !scopeKey) return
+  const key = bookCoverCacheKey(session.projectPath)
+  if (!force) {
+    if (settledScopeByPathKey.get(key) === scopeKey) return
+    if (failedScopeByPathKey.get(key) === scopeKey) return
+  }
+  if (inFlightScopes.has(scopeKey)) return
+  if (force) {
+    if (failedScopeByPathKey.get(key) === scopeKey) failedScopeByPathKey.delete(key)
+    if (settledScopeByPathKey.get(key) === scopeKey) settledScopeByPathKey.delete(key)
+  }
+  const startRevision = revisionByPathKey.get(key) ?? 0
+  const epoch = cacheEpoch
+  inFlightScopes.add(scopeKey)
+  if (force) notifyListeners()
+
+  void ipc.invokeWithProjectSession(session, 'book-cover:read-current').then(result => {
+    inFlightScopes.delete(scopeKey)
+    if (epoch !== cacheEpoch || !isProjectSessionCurrent(session)) return
+    applyReadBookCover(session.projectPath, result && result.success ? result.cover : null, scopeKey, startRevision, true)
+  }).catch(() => {
+    inFlightScopes.delete(scopeKey)
+    if (epoch !== cacheEpoch || !isProjectSessionCurrent(session)) return
+    applyReadBookCover(session.projectPath, null, scopeKey, startRevision, true)
+  })
+}
+
+export function getCachedBookCover(projectPath: string, scopeKey?: string): BookCoverView | undefined {
+  const entry = coverByPathKey.get(bookCoverCacheKey(projectPath))
+  if (!entry) return undefined
+  if (scopeKey !== undefined && entry.scopeKey !== scopeKey) return undefined
+  return entry.cover
 }
 
 export function isBookCoverScopeLoaded(projectPath: string, scopeKey: string): boolean {
   if (!ipc.isElectron) return true
   const key = bookCoverCacheKey(projectPath)
-  if (settledScopeByPathKey.get(key) === scopeKey) return true
-  const entry = coverByPathKey.get(key)
-  return Boolean(entry && entry.scopeKey === scopeKey)
+  return settledScopeByPathKey.get(key) === scopeKey
 }
 
 function evictObsoleteEntries(activeKeys: ReadonlySet<string>): void {
@@ -74,6 +134,7 @@ function evictObsoleteEntries(activeKeys: ReadonlySet<string>): void {
       coverByPathKey.delete(key)
       revisionByPathKey.delete(key)
       settledScopeByPathKey.delete(key)
+      failedScopeByPathKey.delete(key)
       removed = true
     }
   }
@@ -83,13 +144,22 @@ function evictObsoleteEntries(activeKeys: ReadonlySet<string>): void {
       revisionByPathKey.delete(key)
     }
   }
+  for (const key of failedScopeByPathKey.keys()) {
+    if (!activeKeys.has(key)) {
+      failedScopeByPathKey.delete(key)
+      revisionByPathKey.delete(key)
+    }
+  }
   if (removed) notifyListeners()
 }
 
 export function clearBookCoverCache(): void {
+  cacheEpoch += 1
   coverByPathKey.clear()
   revisionByPathKey.clear()
   settledScopeByPathKey.clear()
+  failedScopeByPathKey.clear()
+  inFlightScopes.clear()
   notifyListeners()
 }
 
@@ -98,7 +168,7 @@ function subscribeCoverCache(listener: Listener): () => void {
   return () => { listeners.delete(listener) }
 }
 
-export function useCurrentBookCover(): { cover: BookCoverView; loading: boolean } {
+export function useCurrentBookCover(): CurrentBookCoverState {
   const currentProject = useProjectStore(state => state.currentProject)
   const scopeKey = currentProjectCoverScopeKey(currentProject)
   const [, setVersion] = useState(0)
@@ -109,24 +179,36 @@ export function useCurrentBookCover(): { cover: BookCoverView; loading: boolean 
     if (!scopeKey) return
     const session = captureProjectSession(useProjectStore.getState().currentProject)
     if (!session || !ipc.isElectron) return
-    const cacheKey = bookCoverCacheKey(session.projectPath)
-    const startRevision = revisionByPathKey.get(cacheKey) ?? 0
-    let active = true
-    void ipc.invokeWithProjectSession(session, 'book-cover:read-current').then(result => {
-      if (!active || !isProjectSessionCurrent(session)) return
-      applyReadBookCover(session.projectPath, result && result.success ? result.cover : null, scopeKey, startRevision)
-    }).catch(() => {
-      if (!active || !isProjectSessionCurrent(session)) return
-      applyReadBookCover(session.projectPath, null, scopeKey, startRevision)
-    })
-    return () => { active = false }
+    startCurrentBookCoverRead(session, scopeKey, false)
   }, [scopeKey])
 
-  if (!currentProject) return { cover: DEFAULT_VIEW, loading: false }
-  return {
-    cover: getCachedBookCover(currentProject.path) ?? DEFAULT_VIEW,
-    loading: !isBookCoverScopeLoaded(currentProject.path, scopeKey),
+  const retry = useCallback(() => {
+    const project = useProjectStore.getState().currentProject
+    const session = captureProjectSession(project)
+    const activeScope = currentProjectCoverScopeKey(project)
+    if (!session || !activeScope) return
+    startCurrentBookCoverRead(session, activeScope, true)
+  }, [])
+
+  if (!currentProject) {
+    return { cover: DEFAULT_VIEW, loading: false, readFailed: false, retry }
   }
+  const key = bookCoverCacheKey(currentProject.path)
+  if (!ipc.isElectron) {
+    const entry = coverByPathKey.get(key)
+    return {
+      cover: entry && entry.scopeKey === scopeKey ? entry.cover : DEFAULT_VIEW,
+      loading: false,
+      readFailed: false,
+      retry,
+    }
+  }
+  const settled = settledScopeByPathKey.get(key) === scopeKey
+  const readFailed = !settled && failedScopeByPathKey.get(key) === scopeKey
+  const loading = !settled && !readFailed
+  const entry = coverByPathKey.get(key)
+  const cover = settled && entry && entry.scopeKey === scopeKey ? entry.cover : DEFAULT_VIEW
+  return { cover, loading, readFailed, retry }
 }
 
 export function useShelfBookCovers(): Readonly<Record<string, BookCoverView>> {
@@ -157,15 +239,7 @@ export function useShelfBookCovers(): Readonly<Record<string, BookCoverView>> {
     let active = true
     const session = captureProjectSession(useProjectStore.getState().currentProject)
     if (session && currentScopeKey) {
-      const cacheKey = bookCoverCacheKey(session.projectPath)
-      const startRevision = revisionByPathKey.get(cacheKey) ?? 0
-      void ipc.invokeWithProjectSession(session, 'book-cover:read-current').then(result => {
-        if (!active || !isProjectSessionCurrent(session)) return
-        applyReadBookCover(session.projectPath, result && result.success ? result.cover : null, currentScopeKey, startRevision)
-      }).catch(() => {
-        if (!active || !isProjectSessionCurrent(session)) return
-        applyReadBookCover(session.projectPath, null, currentScopeKey, startRevision)
-      })
+      startCurrentBookCoverRead(session, currentScopeKey, false)
     }
 
     for (const project of useProjectStore.getState().recentProjects) {
@@ -175,13 +249,19 @@ export function useShelfBookCovers(): Readonly<Record<string, BookCoverView>> {
       const targetPath = project.path
       const scope = previewCoverScopeKey(targetPath, capabilityId)
       const cacheKey = bookCoverCacheKey(targetPath)
+      if (settledScopeByPathKey.get(cacheKey) === scope || inFlightScopes.has(scope)) continue
       const startRevision = revisionByPathKey.get(cacheKey) ?? 0
+      const epoch = cacheEpoch
+      inFlightScopes.add(scope)
       void ipc.invoke('book-cover:read-preview', capabilityId).then(result => {
-        if (!active) return
+        inFlightScopes.delete(scope)
+        if (!active || epoch !== cacheEpoch) return
         if (result && result.success) {
-          applyReadBookCover(targetPath, result.cover, scope, startRevision)
+          applyReadBookCover(targetPath, result.cover, scope, startRevision, false)
         }
-      }).catch(() => undefined)
+      }).catch(() => {
+        inFlightScopes.delete(scope)
+      })
     }
 
     return () => { active = false }
@@ -189,12 +269,19 @@ export function useShelfBookCovers(): Readonly<Record<string, BookCoverView>> {
 
   const result: Record<string, BookCoverView> = {}
   for (const project of recentProjects) {
-    const cached = getCachedBookCover(project.path)
-    if (cached) result[bookCoverCacheKey(project.path)] = cached
+    if (currentProject && sameProjectPathKey(currentProject.path, project.path)) continue
+    if (!project.previewCapabilityId) continue
+    const key = bookCoverCacheKey(project.path)
+    const entry = coverByPathKey.get(key)
+    const expectedScope = previewCoverScopeKey(project.path, project.previewCapabilityId)
+    if (entry && entry.scopeKey === expectedScope) result[key] = entry.cover
   }
   if (currentProject) {
-    const cached = getCachedBookCover(currentProject.path)
-    if (cached) result[bookCoverCacheKey(currentProject.path)] = cached
+    const key = bookCoverCacheKey(currentProject.path)
+    const entry = coverByPathKey.get(key)
+    if (entry && entry.scopeKey === currentScopeKey) {
+      result[key] = entry.cover
+    }
   }
   return result
 }

@@ -226,4 +226,77 @@ describe('production portable project assets', () => {
     expect(fs.readFileSync(path.join(restoredCoverDir, 'cover.json'), 'utf8')).toBe(coverJson)
     expect(fs.readFileSync(path.join(restoredCoverDir, imageFileName))).toEqual(pngBytes)
   })
+
+  it('exports only the active cover.json-referenced cover image and omits obsolete sibling images', async () => {
+    const f = fixture()
+    const coverDir = path.join(f.storage, 'cover')
+    fs.mkdirSync(coverDir, { recursive: true })
+
+    const activeBytes = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    const activeDigest = createHash('sha256').update(activeBytes).digest('hex')
+    const activeFileName = `cover-${activeDigest.slice(0, 16)}.png`
+    const obsoleteFileName = 'cover-0123456789abcdef.png'
+
+    fs.writeFileSync(path.join(coverDir, 'cover.json'), JSON.stringify({
+      version: 1,
+      kind: 'image',
+      fileName: activeFileName,
+      sha256: activeDigest,
+      byteSize: activeBytes.byteLength,
+      showTitleOverlay: false,
+    }), 'utf8')
+    fs.writeFileSync(path.join(coverDir, activeFileName), activeBytes)
+    fs.writeFileSync(path.join(coverDir, obsoleteFileName), Buffer.from('stale-image'))
+
+    const snapshot = await createPortableProjectAssetProvider().snapshot({
+      sourceProjectRoot: f.root,
+      sourceDatabasePath: path.join(f.storage, 'project.db'),
+      projectSession: { projectId: 'p', projectPath: f.root, leaseId: 'l' },
+      snapshotGeneration: 'g-active',
+      digestFile,
+    })
+
+    expect(snapshot.files.map(file => file.archivePath)).toEqual([
+      `cover/${activeFileName}`,
+      'cover/cover.json',
+      PORTABLE_KNOWLEDGE_SOURCE_PATH,
+    ])
+
+    fs.writeFileSync(path.join(coverDir, 'cover.json'), JSON.stringify({
+      version: 1,
+      kind: 'route-b',
+      tone: 'navy',
+      layout: 'thread-bound',
+      sealText: '初卷',
+      tagline: '',
+    }), 'utf8')
+    const routeBSnapshot = await createPortableProjectAssetProvider().snapshot({
+      sourceProjectRoot: f.root,
+      sourceDatabasePath: path.join(f.storage, 'project.db'),
+      projectSession: { projectId: 'p', projectPath: f.root, leaseId: 'l' },
+      snapshotGeneration: 'g-route-b',
+      digestFile,
+    })
+    expect(routeBSnapshot.files.map(file => file.archivePath)).toEqual([
+      'cover/cover.json',
+      PORTABLE_KNOWLEDGE_SOURCE_PATH,
+    ])
+
+    const linkedCover = fixture()
+    const linkedCoverDir = path.join(linkedCover.storage, 'cover')
+    fs.mkdirSync(linkedCoverDir, { recursive: true })
+    const outside = path.join(linkedCover.root, 'outside.png')
+    fs.writeFileSync(outside, activeBytes)
+    fs.linkSync(outside, path.join(linkedCoverDir, obsoleteFileName))
+    await expect(createPortableProjectAssetProvider().snapshot({
+      sourceProjectRoot: linkedCover.root,
+      sourceDatabasePath: path.join(linkedCover.storage, 'project.db'),
+      projectSession: { projectId: 'p', projectPath: linkedCover.root, leaseId: 'l' },
+      snapshotGeneration: 'g-hardlink',
+      digestFile,
+    })).rejects.toThrow('PORTABLE_ASSET_UNSAFE')
+  })
 })

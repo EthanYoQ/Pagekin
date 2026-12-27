@@ -83,6 +83,9 @@ describe('safe-cover-svg sanitizer', () => {
     ['css backslash escape in mask', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" mask="u\\72 l(\\68 ttps://example.test/mask.svg#m)"/></svg>'],
     ['css backslash escape in fill', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" fill="u\\72 l(https://example.test/a)"/></svg>'],
     ['css comment in fill', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" fill="/*x*/red"/></svg>'],
+    ['css comment in stroke-width', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" stroke-width="1/*comment*/"/></svg>'],
+    ['css image-set in opacity', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" opacity="image-set(foo)"/></svg>'],
+    ['css backslash escape in transform', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" transform="translate(1\\20 2)"/></svg>'],
     ['css image-set function', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" fill="image-set(url(#a) 1x)"/></svg>'],
     ['css cross-fade function', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" fill="cross-fade(red, blue)"/></svg>'],
     ['css src function', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" fill="src(#a)"/></svg>'],
@@ -128,5 +131,23 @@ describe('safe-cover-svg sanitizer', () => {
     </svg>`
     const parsed = parseSafeCoverSvg(raw, 'route-a-full')
     expect(parsed.ok).toBe(true)
+  })
+
+  it('rejects non-drawable SVGs that only contain shapes inside defs, clipPath, or mask while allowing clipped visible shapes', () => {
+    const defsOnly = '<svg viewBox="0 0 120 120"><defs><rect width="120" height="120"/></defs></svg>'
+    const clipOnly = '<svg viewBox="0 0 120 120"><clipPath id="c"><rect width="120" height="120"/></clipPath></svg>'
+    const maskOnly = '<svg viewBox="0 0 120 120"><mask id="m"><circle cx="60" cy="60" r="30"/></mask></svg>'
+
+    expect(sanitizeCoverSvg(defsOnly, 'route-a-full')).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+    expect(sanitizeCoverSvg(defsOnly, 'route-b-motif')).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+    expect(sanitizeCoverSvg(clipOnly, 'route-a-full')).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+    expect(sanitizeCoverSvg(maskOnly, 'route-a-full')).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+
+    const withVisiblePath = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
+      <defs><clipPath id="c"><rect width="120" height="120"/></clipPath></defs>
+      <path d="M16 96 L60 24 L104 96" stroke="currentColor" stroke-width="2" clip-path="url(#c)"/>
+    </svg>`
+    expect(sanitizeCoverSvg(withVisiblePath, 'route-b-motif').ok).toBe(true)
+    expect(sanitizeCoverSvg(withVisiblePath, 'route-a-full').ok).toBe(true)
   })
 })

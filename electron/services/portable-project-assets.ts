@@ -3,7 +3,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 
 import { CANONICAL_PROJECT_DIRECTORY } from '../../src/shared/project-format'
-import { isBookCoverImageFileName } from '../../src/shared/book-cover'
+import { validateBookCoverConfig } from '../../src/shared/book-cover'
 import {
   readPortableKnowledgeSnapshot,
   serializePortableKnowledgeSnapshot,
@@ -46,11 +46,35 @@ function physicalDirectory(directory: string, root: string): void {
     || (directory !== root && !contained(root, directory))) fail()
 }
 
+const MAX_COVER_JSON_BYTES = 256 * 1024
+
 function physicalFile(file: string, root: string): fs.BigIntStats {
   const info = fs.lstatSync(file, { bigint: true })
   if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1n
     || !contained(root, file) || !contained(fs.realpathSync.native(root), fs.realpathSync.native(file))) fail()
   return info
+}
+
+function readActiveCoverImageFileName(coverDir: string, storageRoot: string): string | null {
+  const jsonPath = path.join(coverDir, 'cover.json')
+  try {
+    fs.lstatSync(jsonPath, { bigint: true })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+  const checked = physicalFile(jsonPath, storageRoot)
+  if (checked.size > BigInt(MAX_COVER_JSON_BYTES)) return null
+  try {
+    const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf8')) as unknown
+    const validated = validateBookCoverConfig(parsed)
+    if (validated.ok && validated.config.kind === 'image') {
+      return validated.config.fileName
+    }
+  } catch {
+    return null
+  }
+  return null
 }
 
 function enumerateRawFiles(storageRoot: string, digestFile: (sourcePath: string, checked: fs.BigIntStats) => PortableSourceDigest): PortableProvidedFile[] {
@@ -77,6 +101,9 @@ function enumerateRawFiles(storageRoot: string, digestFile: (sourcePath: string,
     if (operatingSystemFile(path.basename(entry), info)) return
     if (info.isDirectory()) {
       physicalDirectory(entry, storageRoot)
+      const activeCoverImageFileName = topLevel === 'cover' && entry === coverTopLevelDir
+        ? readActiveCoverImageFileName(entry, storageRoot)
+        : null
       for (const child of fs.readdirSync(entry).sort()) {
         const childPath = path.join(entry, child)
         if (topLevel === 'skills' && entry === skillsTopLevelDir && child.startsWith('.')) {
@@ -87,7 +114,10 @@ function enumerateRawFiles(storageRoot: string, digestFile: (sourcePath: string,
         if (topLevel === 'cover' && entry === coverTopLevelDir) {
           const childInfo = fs.lstatSync(childPath, { bigint: true })
           if (childInfo.isSymbolicLink()) fail()
-          if (!childInfo.isFile() || (child !== 'cover.json' && !isBookCoverImageFileName(child))) continue
+          if (operatingSystemFile(child, childInfo)) continue
+          if (childInfo.isFile() && childInfo.nlink !== 1n) fail()
+          const isActiveImage = activeCoverImageFileName !== null && child === activeCoverImageFileName
+          if (!childInfo.isFile() || (child !== 'cover.json' && !isActiveImage)) continue
         }
         visit(topLevel, childPath)
       }

@@ -34,9 +34,8 @@ const TEXT_ATTRS = new Set([
   'writing-mode', 'text-decoration',
 ])
 
-const CSS_PRESENTATION_ATTRS = new Set([
-  'fill', 'stroke', 'stop-color', 'color', 'clip-path', 'mask', 'font-family',
-])
+const NON_RENDERING_CONTAINER_TAGS = new Set(['defs', 'clipPath', 'mask'])
+const DRAWABLE_SHAPE_TAGS = new Set(['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'text'])
 
 const HREF_TAGS = new Set(['linearGradient', 'radialGradient'])
 
@@ -245,11 +244,9 @@ function validateAndNormalizeAttribute(
     return { ok: true, name: null, value: '' }
   }
 
-  if (CSS_PRESENTATION_ATTRS.has(canonicalName)) {
-    if (decoded.includes('\\')) return { ok: false, reason: 'SVG_CSS_ESCAPE_FORBIDDEN' }
-    if (decoded.includes('/*') || decoded.includes('*/')) return { ok: false, reason: 'SVG_CSS_COMMENT_FORBIDDEN' }
-    if (FORBIDDEN_CSS_FUNC.test(decoded)) return { ok: false, reason: 'SVG_FORBIDDEN_CSS_FUNCTION' }
-  }
+  if (decoded.includes('\\')) return { ok: false, reason: 'SVG_CSS_ESCAPE_FORBIDDEN' }
+  if (decoded.includes('/*') || decoded.includes('*/')) return { ok: false, reason: 'SVG_CSS_COMMENT_FORBIDDEN' }
+  if (FORBIDDEN_CSS_FUNC.test(decoded)) return { ok: false, reason: 'SVG_FORBIDDEN_CSS_FUNCTION' }
 
   if (canonicalName === 'clip-path' || canonicalName === 'mask') {
     if (decoded.toLowerCase() !== 'none' && !LOCAL_URL_FUNC.test(decoded)) {
@@ -391,9 +388,8 @@ function stripMotifBackgrounds(node: SafeSvgNode, viewBox: [number, number, numb
 }
 
 function hasDrawableShape(node: SafeSvgNode): boolean {
-  if (['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'text'].includes(node.tag)) {
-    return true
-  }
+  if (NON_RENDERING_CONTAINER_TAGS.has(node.tag)) return false
+  if (DRAWABLE_SHAPE_TAGS.has(node.tag)) return true
   return node.children.some(child => typeof child !== 'string' && hasDrawableShape(child))
 }
 
@@ -474,7 +470,7 @@ export function parseSafeCoverSvg(rawSvg: string, mode: CoverSvgMode): { ok: tru
     return { ok: false, reason: 'SVG_UNKNOWN_LOCAL_REF' }
   }
 
-  if (!hasDrawableShape(root)) return { ok: false, reason: 'SVG_EMPTY' }
+  if (!hasDrawableShape(root)) return { ok: false, reason: 'SVG_EMPTY_DRAWABLE' }
   return { ok: true, root }
 }
 

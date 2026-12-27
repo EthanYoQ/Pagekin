@@ -145,7 +145,7 @@ export function registerBookCoverController(deps: BookCoverControllerDependencie
     if (!validSender(event)) return { success: false, failure: { code: 'BOOK_COVER_SENDER_INVALID' } }
     const storageRoot = resolveStorage(event, context)
     if (!storageRoot) return { success: false, failure: { code: 'BOOK_COVER_PROJECT_NOT_OPEN' } }
-    return { success: true, cover: service.readFromStorageRoot(storageRoot) }
+    return service.readFromStorageRoot(storageRoot)
   })
 
   handle('book-cover:read-preview', async (event: CoverEvent, capabilityId: string): Promise<BookCoverReadResponse> => {
@@ -157,7 +157,7 @@ export function registerBookCoverController(deps: BookCoverControllerDependencie
     if (!projectRoot) {
       return { success: false, failure: { code: 'BOOK_COVER_PROJECT_NOT_OPEN' } }
     }
-    return { success: true, cover: service.readFromProjectRoot(projectRoot) }
+    return service.readFromProjectRoot(projectRoot)
   })
 
   handle('book-cover:pick-image', (event: CoverEvent, context?: ProjectSessionContext): Promise<BookCoverPickImageResponse> => serialize(async () => {

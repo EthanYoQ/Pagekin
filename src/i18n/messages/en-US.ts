@@ -421,6 +421,7 @@ export const enUS = {
   'error.characterAvatarSaveFailed': 'The avatar could not be saved; the previous avatar is unchanged.',
   'error.bookCoverSenderInvalid': 'This window cannot access the book cover.',
   'error.bookCoverProjectNotOpen': 'No book is open.',
+  'error.bookCoverReadFailed': 'Could not read the saved cover. Retry or restore the default cover.',
   'error.bookCoverImageReadFailed': 'The selected image could not be read. Choose another file.',
   'error.bookCoverImageFormatInvalid': 'Choose a valid PNG, JPG, or WebP image.',
   'error.bookCoverImageTooLarge': 'The image is larger than 10 MB. Choose a smaller one.',

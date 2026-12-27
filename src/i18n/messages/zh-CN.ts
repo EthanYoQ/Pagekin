@@ -423,6 +423,7 @@ export const zhCN = {
   'error.characterAvatarSaveFailed': '头像保存失败，原头像保持不变。',
   'error.bookCoverSenderInvalid': '当前窗口无权访问作品封面。',
   'error.bookCoverProjectNotOpen': '尚未打开作品，无法设置封面。',
+  'error.bookCoverReadFailed': '无法读取已保存的封面，请重试或恢复默认书封。',
   'error.bookCoverImageReadFailed': '无法读取所选图片，请重新选择。',
   'error.bookCoverImageFormatInvalid': '请选择 PNG、JPG 或 WebP 图片。',
   'error.bookCoverImageTooLarge': '图片超过 10 MB，请换一张更小的。',

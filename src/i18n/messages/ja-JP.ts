@@ -423,6 +423,7 @@ export const jaJP = {
   'error.characterAvatarSaveFailed': 'アバターを保存できませんでした。元のアバターはそのままです。',
   'error.bookCoverSenderInvalid': 'このウィンドウからは作品表紙にアクセスできません。',
   'error.bookCoverProjectNotOpen': '作品が開かれていないため、表紙を設定できません。',
+  'error.bookCoverReadFailed': '保存済みの表紙を読み込めませんでした。再試行するか既定に戻してください。',
   'error.bookCoverImageReadFailed': '選択した画像を読み込めませんでした。別の画像を選んでください。',
   'error.bookCoverImageFormatInvalid': '有効な PNG、JPG、または WebP 画像を選んでください。',
   'error.bookCoverImageTooLarge': '画像が 10 MB を超えています。小さい画像を選んでください。',
