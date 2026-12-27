@@ -165,7 +165,10 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
   }, [])
 
   const showRetryToast = (message: string, onRetry: () => Promise<void>) => {
-    if (!mountedRef.current) return
+    if (!mountedRef.current) {
+      toast.error(message)
+      return
+    }
     const holder: { dismiss?: () => void } = {}
     const dismiss = actionToast.show({
       type: 'error',
@@ -485,17 +488,11 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
     }
   }
 
-  const removeCustomSkill = async (skill: LoadedSkill) => {
-    if (isOperationBusy() || skill.source === 'builtin') return
-    const isProjectSkill = skill.source === 'project'
-    const targetProject = isProjectSkill ? skill.projectSession ?? null : projectSession
-    if (isProjectSkill && (!targetProject || !sameProjectSessionContext(targetProject, liveProjectSession()))) {
-      toast.error(failureText(currentInterfaceLocale(), { note: BOOK_CHANGED_CANCEL_NOTE }))
-      return
-    }
-    const copy = removeSkillConfirmCopy(skill, isProjectSkill, text)
-    if (!await confirmAction(copy.message, { title: copy.title, danger: true })) return
-    if (isOperationBusy()) return
+  const executeConfirmedRemoval = async (
+    skill: LoadedSkill,
+    isProjectSkill: boolean,
+    targetProject: ProjectSessionContext | null,
+  ) => {
     const activeSession = liveProjectSession()
     if (isProjectSkill && (!targetProject || !sameProjectSessionContext(targetProject, activeSession))) {
       toast.error(failureText(currentInterfaceLocale(), { note: BOOK_CHANGED_CANCEL_NOTE }))
@@ -533,6 +530,23 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
     } finally {
       endBusy()
     }
+  }
+
+  const removeCustomSkill = async (skill: LoadedSkill) => {
+    if (isOperationBusy() || skill.source === 'builtin') return
+    const isProjectSkill = skill.source === 'project'
+    const targetProject = isProjectSkill ? skill.projectSession ?? null : projectSession
+    if (isProjectSkill && (!targetProject || !sameProjectSessionContext(targetProject, liveProjectSession()))) {
+      toast.error(failureText(currentInterfaceLocale(), { note: BOOK_CHANGED_CANCEL_NOTE }))
+      return
+    }
+    const copy = removeSkillConfirmCopy(skill, isProjectSkill, text)
+    if (!await confirmAction(copy.message, { title: copy.title, danger: true })) return
+    if (isOperationBusy() && mountedRef.current) {
+      deferredRetriesRef.current.push(() => executeConfirmedRemoval(skill, isProjectSkill, targetProject))
+      return
+    }
+    await executeConfirmedRemoval(skill, isProjectSkill, targetProject)
   }
 
   useEffect(() => {

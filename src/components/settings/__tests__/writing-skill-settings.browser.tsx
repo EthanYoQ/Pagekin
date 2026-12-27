@@ -1466,12 +1466,14 @@ describe('writing skill settings', () => {
     await vi.waitFor(() => expect(writeCalls).toBe(3))
     await vi.waitFor(() => expect((draftingSelect.element() as HTMLSelectElement).disabled).toBe(false))
 
+    const errorToastSpy = vi.spyOn(toast, 'error').mockImplementation(() => {})
     await act(async () => draftingSelect.selectOptions(''))
     await vi.waitFor(() => expect(writeCalls).toBe(4))
     await act(async () => root?.unmount())
     root = undefined
     await act(async () => { rejectLateWrite?.(new Error('LATE_DISK_ERROR')) })
     expect(showSpy).toHaveBeenCalledTimes(1)
+    expect(errorToastSpy).toHaveBeenCalledTimes(1)
   })
 
   it('queues multiple busy retries in FIFO order and blocks binding retry after switching books', async () => {
@@ -1485,7 +1487,16 @@ describe('writing skill settings', () => {
 
     let writeCalls = 0
     let releaseBlocker: (() => void) | null = null
+    let persistedBindingsJson = ''
     const savedPaths: string[] = []
+    const savedStages: string[] = []
+    const recordSavedStage = (rawContent: unknown) => {
+      const previous = persistedBindingsJson ? JSON.parse(persistedBindingsJson) as { bindings?: Record<string, string> } : {}
+      const next = JSON.parse(String(rawContent)) as { bindings?: Record<string, string> }
+      const added = Object.keys(next.bindings ?? {}).find(stage => !(stage in (previous.bindings ?? {})))
+      if (added) savedStages.push(added)
+      persistedBindingsJson = String(rawContent)
+    }
     invoke.mockClear()
     invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
       if (channel === 'skills:list-user') {
@@ -1497,15 +1508,20 @@ describe('writing skill settings', () => {
           bundle: { status: 'intact', files: [] },
         }]
       }
+      if (channel === 'fs:read-file' && persistedBindingsJson) {
+        return { success: true, content: persistedBindingsJson }
+      }
       if (channel === 'fs:write-file') {
         writeCalls += 1
         if (writeCalls <= 2) throw new Error('DISK_WRITE_FAILED')
         if (writeCalls === 3) {
           await new Promise<void>(resolve => { releaseBlocker = resolve })
           savedPaths.push(String(args[0]))
+          recordSavedStage(args[1])
           return { success: true }
         }
         savedPaths.push(String(args[0]))
+        recordSavedStage(args[1])
         return { success: true }
       }
       return ipcResult(channel)
@@ -1535,6 +1551,7 @@ describe('writing skill settings', () => {
     await act(async () => releaseBlocker?.())
     await vi.waitFor(() => expect(writeCalls).toBe(5))
     expect(savedPaths).toHaveLength(3)
+    expect(savedStages).toEqual(['refinement', 'drafting', 'review'])
 
     useProjectStore.setState({
       currentProject: {
