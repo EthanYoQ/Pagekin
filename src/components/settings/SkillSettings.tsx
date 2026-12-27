@@ -117,7 +117,9 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
   const createTriggerRef = useRef<HTMLButtonElement>(null)
   const dialogOpenerRef = useRef<HTMLElement | null>(null)
   const pendingFocusReturnRef = useRef<HTMLElement | null>(null)
+  const mountedRef = useRef(true)
   const pendingOperationsRef = useRef(0)
+  const deferredRetryRef = useRef<(() => void) | null>(null)
   const retryToastDismissersRef = useRef<Set<() => void>>(new Set())
   const updateBindingRef = useRef<(stage: WritingSkillStage, skillId: string) => Promise<void>>(async () => {})
   const removeCustomSkillRef = useRef<(skill: LoadedSkill) => Promise<void>>(async () => {})
@@ -125,29 +127,57 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
   const isOperationBusy = () => pendingOperationsRef.current > 0
   const beginBusy = () => {
     pendingOperationsRef.current += 1
-    setBusy(true)
+    if (mountedRef.current) setBusy(true)
   }
   const endBusy = () => {
     pendingOperationsRef.current = Math.max(0, pendingOperationsRef.current - 1)
-    setBusy(pendingOperationsRef.current > 0)
+    if (mountedRef.current) setBusy(pendingOperationsRef.current > 0)
+    if (pendingOperationsRef.current === 0 && mountedRef.current && deferredRetryRef.current) {
+      const queuedRetry = deferredRetryRef.current
+      deferredRetryRef.current = null
+      queueMicrotask(() => {
+        if (mountedRef.current) queuedRetry()
+      })
+    }
   }
 
-  useEffect(() => () => {
-    for (const dismiss of retryToastDismissersRef.current) dismiss()
-    retryToastDismissersRef.current.clear()
+  useEffect(() => {
+    mountedRef.current = true
+    const dismissers = retryToastDismissersRef.current
+    return () => {
+      mountedRef.current = false
+      deferredRetryRef.current = null
+      for (const dismiss of dismissers) dismiss()
+      dismissers.clear()
+    }
   }, [])
 
   const showRetryToast = (message: string, onRetry: () => void) => {
+    if (!mountedRef.current) return
     const holder: { dismiss?: () => void } = {}
     const dismiss = actionToast.show({
       type: 'error',
       message,
-      actions: [{ label: text('重试', 'Retry', '再試行'), onClick: onRetry }],
+      actions: [{
+        label: text('重试', 'Retry', '再試行'),
+        onClick: () => {
+          if (!mountedRef.current) return
+          if (isOperationBusy()) {
+            deferredRetryRef.current = onRetry
+            return
+          }
+          onRetry()
+        },
+      }],
       onDismiss: () => {
         if (holder.dismiss) retryToastDismissersRef.current.delete(holder.dismiss)
       },
     })
     if (typeof dismiss === 'function') {
+      if (!mountedRef.current) {
+        dismiss()
+        return
+      }
       holder.dismiss = dismiss
       retryToastDismissersRef.current.add(dismiss)
     }

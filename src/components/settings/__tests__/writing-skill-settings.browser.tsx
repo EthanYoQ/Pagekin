@@ -1409,16 +1409,17 @@ describe('writing skill settings', () => {
     expect(dismissUninstall).toHaveBeenCalledTimes(1)
   })
 
-  it('ignores stale retry toast clicks while another SkillSettings operation is busy', async () => {
+  it('defers retry toast clicks while another SkillSettings operation is busy and skips late retry toasts after unmount', async () => {
     await act(async () => root?.unmount())
     const capturedRetries: Array<() => void | Promise<void>> = []
-    vi.spyOn(actionToast, 'show').mockImplementation(options => {
+    const showSpy = vi.spyOn(actionToast, 'show').mockImplementation(options => {
       if (options.actions?.[0]?.onClick) capturedRetries.push(options.actions[0].onClick)
       return () => {}
     })
 
     let writeCalls = 0
     let releaseSecondWrite: (() => void) | null = null
+    let rejectLateWrite: ((err: Error) => void) | null = null
     invoke.mockClear()
     invoke.mockImplementation(async (channel: string) => {
       if (channel === 'skills:list-user') {
@@ -1433,7 +1434,12 @@ describe('writing skill settings', () => {
       if (channel === 'fs:write-file') {
         writeCalls += 1
         if (writeCalls === 1) throw new Error('DISK_WRITE_FAILED')
-        await new Promise<void>(resolve => { releaseSecondWrite = resolve })
+        if (writeCalls === 2) {
+          await new Promise<void>(resolve => { releaseSecondWrite = resolve })
+          return { success: true }
+        }
+        if (writeCalls === 3) return { success: true }
+        await new Promise<void>((_, reject) => { rejectLateWrite = reject })
         return { success: true }
       }
       return ipcResult(channel)
@@ -1457,6 +1463,14 @@ describe('writing skill settings', () => {
     expect((draftingSelect.element() as HTMLSelectElement).disabled).toBe(true)
 
     await act(async () => releaseSecondWrite?.())
+    await vi.waitFor(() => expect(writeCalls).toBe(3))
     await vi.waitFor(() => expect((draftingSelect.element() as HTMLSelectElement).disabled).toBe(false))
+
+    await act(async () => draftingSelect.selectOptions(''))
+    await vi.waitFor(() => expect(writeCalls).toBe(4))
+    await act(async () => root?.unmount())
+    root = undefined
+    await act(async () => { rejectLateWrite?.(new Error('LATE_DISK_ERROR')) })
+    expect(showSpy).toHaveBeenCalledTimes(1)
   })
 })

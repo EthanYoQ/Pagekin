@@ -250,4 +250,32 @@ test('拦截逻辑块边框前缀与小数透明度改写，不将 /10.5 误判�
   assert.match(compoundCli.stderr, /text-shadow-red-500/u)
   assert.match(compoundCli.stderr, /drop-shadow-red-500/u)
   assert.match(compoundCli.stderr, /inset-ring-red-500/u)
+
+  const tw42Root = fixture({
+    'src/components/dialogs/ExportDialog.tsx': [
+      "export const legacy = 'bg-green-500/10 bg-red-500/10'",
+      "export const added = 'bg-mauve-500 text-olive-600 border-mist-400 bg-taupe-300 bg-red-500/(--opacity)'",
+    ].join('\n'),
+    'scripts/check-color-literals.mjs': fs.readFileSync(script, 'utf8'),
+  })
+  const tw42Check = checkColorLiterals(tw42Root)
+  assert.deepEqual(
+    tw42Check.violations.map(({ line, literal }) => `${line}:${literal}`),
+    [
+      '2:bg-mauve-500',
+      '2:text-olive-600',
+      '2:border-mist-400',
+      '2:bg-taupe-300',
+      '2:bg-red-500/(--opacity)',
+    ],
+  )
+  assert.deepEqual(tw42Check.staleBaseline, [])
+  const tw42Cli = spawnSync(
+    process.execPath,
+    [path.join(tw42Root, 'scripts/check-color-literals.mjs')],
+    { encoding: 'utf8', windowsHide: true },
+  )
+  assert.equal(tw42Cli.status, 1)
+  assert.match(tw42Cli.stderr, /bg-mauve-500/u)
+  assert.match(tw42Cli.stderr, /bg-red-500\/\(--opacity\)/u)
 })
