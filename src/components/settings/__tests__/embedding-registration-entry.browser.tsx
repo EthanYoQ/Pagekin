@@ -135,7 +135,7 @@ describe('embedding registration entry', () => {
       await page.getByRole('button', { name: '添加检索模型', exact: true }).click()
     })
 
-    await expect.element(page.getByText('向量化高级参数', { exact: true })).toBeVisible()
+    await expect.element(page.getByText('检索高级参数', { exact: true })).toBeVisible()
     expect(document.body.textContent).not.toContain('免费的检索模型')
     expect(document.body.textContent).not.toMatch(/还没有(配置|选默认的)检索模型/u)
   })

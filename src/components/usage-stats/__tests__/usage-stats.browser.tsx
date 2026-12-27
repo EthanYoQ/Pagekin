@@ -105,8 +105,16 @@ describe('说明弹窗', () => {
     const [off, on] = [button('不参与'), button('参与')]
     expect(off.className).toBe(on.className)
     expect(off.offsetWidth).toBe(on.offsetWidth)
+    expect(off.offsetWidth + on.offsetWidth).toBeLessThan(dialog()!.clientWidth * 0.75)
     await click('查看详细内容')
-    expect(dialog()!.textContent).toContain('"usedReview": true')
+    expect(dialog()!.querySelector('.usage-stats-toggle-chevron')).not.toBeNull()
+    expect(dialog()!.querySelector('dl')?.textContent).toContain('Windows')
+    expect(dialog()!.querySelector('dl')?.textContent).toContain('第 1 周')
+    expect(dialog()!.querySelector('dl')?.textContent).toContain('云端')
+    expect(dialog()!.querySelector('dl')?.textContent).toContain('用过')
+    expect(dialog()!.querySelector('dl')?.textContent).not.toContain('"usedReview"')
+    await act(async () => dialog()!.querySelector<HTMLElement>('.usage-stats-raw > summary')!.click())
+    expect(dialog()!.querySelector('.usage-stats-raw-pre')?.textContent).toContain('"usedReview": true')
     const { top, bottom } = dialog()!.getBoundingClientRect()
     expect(top).toBeGreaterThanOrEqual(0)
     expect(bottom).toBeLessThanOrEqual(640)
@@ -226,23 +234,67 @@ describe('设置里的开关', () => {
     await mount(<UsageStatsRow />)
     view = seen('on', { upcoming: [{ ...weekly, fields: { ...weekly.fields, week: '2026-W52' } }], lastSentAt: '2026-12-21T02:00:00.000Z' })
     await click('查看详细内容')
-    expect(host.textContent).toContain('"week": "2026-W52"')
+    expect(host.querySelector('.usage-stats-toggle-chevron')).not.toBeNull()
+    expect(host.querySelector('dl')?.textContent).toContain('2026-W52')
+    await act(async () => host.querySelector<HTMLElement>('.usage-stats-raw > summary')!.click())
+    expect(host.querySelector('.usage-stats-raw-pre')?.textContent).toContain('"week": "2026-W52"')
     expect(host.textContent).toContain('上次发送：')
   })
 
-  it('「查看详细内容」显示下一份原文、上次发送时间和已发过的新用户进度', async () => {
+  it('「查看详细内容」第一层展示无框人话清单，第二层折叠里展示格式化的发送原文、上次发送时间和已发过的新用户进度', async () => {
     view = seen('on', { lastSentAt: '2026-12-14T02:00:00.000Z', sentNewcomerReports: [
       { kind: 'newcomer_step', fields: { appVersion: '1.5.6', platform: 'windows', step: 'first_draft' }, sentAt: '2026-12-14T02:00:00.000Z' } as never] })
     await mount(<UsageStatsRow />)
     await click('查看详细内容')
-    const shown = host.querySelector('.usage-stats-contents')!.textContent!
-    for (const [name, value] of [...Object.entries(weekly.fields), ['formatVersion', 2], ['kind', 'weekly'], ['id', weekly.id]]) {
-      expect(shown).toContain(`${JSON.stringify(name)}: ${JSON.stringify(value)}`)
+    const dlText = [...host.querySelectorAll('.usage-stats-report dl')].map(el => el.textContent).join('\n')
+    expect(dlText).toContain('Windows')
+    expect(dlText).toContain('第 1 周')
+    expect(dlText).toContain('10 到 49 章')
+    expect(dlText).toContain('云端')
+    expect(dlText).toContain('写出第一章草稿')
+    expect(dlText).not.toContain('"formatVersion"')
+    const reportStyle = getComputedStyle(host.querySelector('.usage-stats-report')!)
+    expect(reportStyle.borderTopWidth).toBe('0px')
+
+    const rawSummaries = [...host.querySelectorAll<HTMLElement>('.usage-stats-raw > summary')].map(el => el.textContent?.trim())
+    expect(rawSummaries).toEqual(['查看要发送的原文', '查看已发送字段'])
+    for (const summary of host.querySelectorAll<HTMLElement>('.usage-stats-raw > summary')) {
+      await act(async () => summary.click())
     }
-    expect(shown).toContain('"step": "first_draft"')
+    const rawShown = [...host.querySelectorAll('.usage-stats-raw-pre')].map(el => el.textContent).join('\n')
+    for (const [name, value] of [...Object.entries(weekly.fields), ['formatVersion', 2], ['kind', 'weekly'], ['id', weekly.id]]) {
+      expect(rawShown).toContain(`${JSON.stringify(name)}: ${JSON.stringify(value)}`)
+    }
+    expect(rawShown).toContain('"step": "first_draft"')
+    const shown = host.querySelector('.usage-stats-contents')!.textContent!
     expect(shown).toContain('上次发送：')
     expect(shown).toContain('退出后立刻删除本机记录。源码公开在')
     expect(shown).toContain('约 30 天含 IP 的连接记录')
+  })
+
+  it('英文与日文界面下时间按当前界面语言格式化，并区分待发原文与已发送字段标签', async () => {
+    useLocaleStore.setState({ interfaceLocale: 'en-US', locale: 'en-US' })
+    view = seen('on', {
+      lastSentAt: '2026-12-14T02:00:00.000Z',
+      sentNewcomerReports: [{ kind: 'newcomer_step', fields: { appVersion: '1.5.6', platform: 'windows', step: 'first_draft' }, sentAt: '2026-12-14T02:00:00.000Z' } as never],
+    })
+    await mount(<UsageStatsRow />)
+    await click('View details')
+    const shown = host.querySelector('.usage-stats-contents')!.textContent!
+    expect(shown).toContain('Last sent:')
+    expect(shown).not.toMatch(/2026年12月/u)
+    expect([...host.querySelectorAll<HTMLElement>('.usage-stats-raw > summary')].map(el => el.textContent?.trim())).toEqual([
+      'View exact text to send',
+      'View previously sent fields',
+    ])
+
+    useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: copyLocale('ja-JP') })
+    await mount(<UsageStatsRow key="ja" />)
+    await click('詳しい内容を見る')
+    expect([...host.querySelectorAll<HTMLElement>('.usage-stats-raw > summary')].map(el => el.textContent?.trim())).toEqual([
+      '送信する原文を見る',
+      '送信済みの項目を見る',
+    ])
   })
 
   it('还没参与时也能看到新用户另发的每一种内容', async () => {
@@ -263,11 +315,20 @@ describe('设置里的开关', () => {
     await mount(<UsageStatsRow />)
     await click('查看详细内容')
     const shown = host.querySelector('.usage-stats-contents')!.textContent!
-    expect(shown).toContain('"formatVersion": 1')
-    expect(shown).toContain('"formatVersion": 2')
-    expect(shown).toContain('"primary_work_mode": "original"')
+    expect(shown).toContain('第 1 版')
+    expect(shown).toContain('第 2 版')
+    expect(shown).toContain('原创')
     expect(shown).toContain('主要创作模式')
     expect(shown).toContain('写作 Skills 层级')
+    const rawSummaries = [...host.querySelectorAll<HTMLElement>('.usage-stats-raw > summary')].map(el => el.textContent?.trim())
+    expect(rawSummaries).toEqual(['查看要发送的原文', '查看要发送的原文'])
+    for (const summary of host.querySelectorAll<HTMLElement>('.usage-stats-raw > summary')) {
+      await act(async () => summary.click())
+    }
+    const rawShown = [...host.querySelectorAll('.usage-stats-raw-pre')].map(el => el.textContent).join('\n')
+    expect(rawShown).toContain('"formatVersion": 1')
+    expect(rawShown).toContain('"formatVersion": 2')
+    expect(rawShown).toContain('"primary_work_mode": "original"')
   })
 
   it.each([

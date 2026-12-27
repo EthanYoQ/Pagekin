@@ -138,14 +138,14 @@ describe('检索模型页的重排分区', () => {
     expect(section().textContent).not.toMatch(/调用协议|上下文窗口|高级设置|向量化高级参数/)
   })
 
-  it('检索模型和重排模型两张表单都开着时，全页只有检索模型那张有 Star 条（#1248）', async () => {
+  it('检索模型和重排模型表单打开编辑时均不嵌 Star 条', async () => {
     await mount(null)
     await expand()
     await act(async () => button('添加重排模型')!.click())
     expect(host!.querySelectorAll('.star-strip')).toHaveLength(0)
     await act(async () => host!.querySelector<HTMLButtonElement>('button[aria-label="编辑「检索」"]')!.click())
     expect([...host!.querySelectorAll('h3')].filter(heading => heading.textContent!.startsWith('编辑：'))).toHaveLength(2)
-    expect(host!.querySelectorAll('.star-strip')).toHaveLength(1)
+    expect(host!.querySelectorAll('.star-strip')).toHaveLength(0)
     expect(section().querySelector('.star-strip')).toBeNull()
   })
 

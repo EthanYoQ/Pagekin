@@ -1,8 +1,16 @@
+import { ChevronRight } from 'lucide-react'
 import type { UsageReport } from '../../shared/usage-report'
 import type { UsageStatsView } from '../../shared/usage-stats'
-import { useLocaleStore } from '../../stores/locale-store'
+import { activeInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
 import { useOpenLink } from '../star-prompt/use-open-link'
-import { CONNECTION_FAILURE_LABELS, ENVELOPE_LABELS, FIELD_LABELS, NEWCOMER_STEP_LABELS, REPORT_TITLES } from './report-labels'
+import {
+  CONNECTION_FAILURE_LABELS,
+  ENVELOPE_LABELS,
+  FIELD_LABELS,
+  formatUsageFieldValue,
+  NEWCOMER_STEP_LABELS,
+  REPORT_TITLES,
+} from './report-labels'
 
 type Labels = Readonly<Record<string, readonly [string, string, string]>>
 type AvailableView = Exclude<UsageStatsView, { state: 'unavailable' }>
@@ -14,14 +22,32 @@ function ReportRows({ values, labels }: { values: Readonly<Record<string, unknow
     return (
       <div key={name} className="usage-stats-field">
         <dt>{label ? text(...label) : name}</dt>
-        <dd><code>{`${JSON.stringify(name)}: ${JSON.stringify(value)}`}</code></dd>
+        <dd>{formatUsageFieldValue(name, value, text)}</dd>
       </div>
     )
   })
 }
 
-function Report({ report: { fields, ...envelope } }: { report: UsageReport }) {
+function RawPayloadDetails({ payload, historical = false }: { payload: unknown; historical?: boolean }) {
   const text = useLocaleStore(s => s.text)
+  return (
+    <details className="usage-stats-raw">
+      <summary>
+        <ChevronRight size={14} aria-hidden="true" />
+        <span>
+          {historical
+            ? text('查看已发送字段', 'View previously sent fields', '送信済みの項目を見る')
+            : text('查看要发送的原文', 'View exact text to send', '送信する原文を見る')}
+        </span>
+      </summary>
+      <pre className="usage-stats-raw-pre">{JSON.stringify(payload, null, 2)}</pre>
+    </details>
+  )
+}
+
+function Report({ report }: { report: UsageReport }) {
+  const text = useLocaleStore(s => s.text)
+  const { fields, ...envelope } = report
   return (
     <section className="usage-stats-report">
       <h3>{text(...REPORT_TITLES[envelope.kind])}</h3>
@@ -29,6 +55,7 @@ function Report({ report: { fields, ...envelope } }: { report: UsageReport }) {
         <ReportRows values={envelope} labels={ENVELOPE_LABELS} />
         <ReportRows values={fields} labels={FIELD_LABELS} />
       </dl>
+      <RawPayloadDetails payload={report} />
     </section>
   )
 }
@@ -68,7 +95,8 @@ function SourceLink() {
 
 export default function UsageStatsContents({ view }: { view: AvailableView }) {
   const text = useLocaleStore(s => s.text)
-  const time = (value: string) => new Date(value).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
+  const locale = useLocaleStore(activeInterfaceLocale)
+  const time = (value: string) => new Date(value).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' })
   return (
     <div className="usage-stats-contents">
       {view.state !== 'stopped' && <p>{text(
@@ -104,6 +132,7 @@ export default function UsageStatsContents({ view }: { view: AvailableView }) {
             <section key={JSON.stringify(fields)} className="usage-stats-report">
               <h3>{time(sentAt)}</h3>
               <dl><ReportRows values={fields} labels={FIELD_LABELS} /></dl>
+              <RawPayloadDetails payload={fields} historical />
             </section>
           ))}
         </>

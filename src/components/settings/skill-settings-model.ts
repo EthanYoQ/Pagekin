@@ -39,11 +39,18 @@ export const STAGE_COPY: Record<WritingSkillStage, readonly [string, string, str
   refinement: ['修稿与定稿前润色', 'Revision and pre-final polish', '改稿と定稿前の推敲'],
 }
 
-export const SOURCE_COPY = {
+export const STAGE_DESC: Record<WritingSkillStage, readonly [string, string, string]> = {
+  planning: ['用于构思故事架构、角色和章节蓝图', 'Used when planning story architecture, cast, and blueprints', '構成・登場人物・章別プロットの計画に使います'],
+  drafting: ['用于 AI 写作章节正文草稿', 'Used when AI drafts chapter prose', 'AIによる章の本文執筆に使います'],
+  review: ['用于 AI 审稿和发现剧情与文风问题', 'Used when AI reviews drafts and flags issues', 'AIレビューでの問題点の抽出に使います'],
+  refinement: ['用于修稿与定稿前的文字打磨', 'Used when revising and polishing before finalizing', '改稿と定稿前の推敲に使います'],
+}
+
+export const SOURCE_COPY: Record<'builtin' | 'user' | 'project', readonly [string, string, string]> = {
   builtin: ['内置', 'Built-in', '組み込み'],
-  user: ['用户', 'User', 'ユーザー'],
-  project: ['项目', 'Project', 'プロジェクト'],
-} as const
+  user: ['全局库', 'Global library', '全体ライブラリ'],
+  project: ['当前作品', 'Current book', 'この作品'],
+}
 
 export const SCOPE_COPY: Record<CustomWritingSkillScope, readonly [string, string, string]> = {
   user: ['全局库', 'Global library', '全体ライブラリ'],
@@ -58,14 +65,28 @@ export const LOCAL_SOURCE_COPY: Record<LocalWritingSkillSourceKind, readonly [st
 export const REASON_COPY: Record<WritingSkillCompatibilityReason, readonly [string, string, string]> = {
   'relative-reference': ['引用了未随 Skill 提供的文件', 'References files that are not included with the skill', 'Skill に含まれないファイルへの参照'],
   'script-dependency': ['依赖脚本', 'Requires scripts', 'スクリプトへの依存'],
-  'hook-dependency': ['依赖 hook', 'Requires hooks', 'hook への依存'],
-  'subagent-dependency': ['依赖子代理', 'Requires subagents', 'サブエージェントへの依存'],
-  'tool-dependency': ['依赖工具调用', 'Requires tool calls', 'ツール呼び出しへの依存'],
-  'content-too-large': ['内容超过 64 KiB', 'Content exceeds 64 KiB', '64 KiBを超える内容'],
+  'hook-dependency': ['依赖自动触发脚本', 'Requires automated hooks', '自動実行への依存'],
+  'subagent-dependency': ['依赖外部协作任务', 'Requires external helper agents', '外部連携への依存'],
+  'tool-dependency': ['依赖外部工具操作', 'Requires external tool access', '外部ツール操作への依存'],
+  'content-too-large': ['内容太长，超出了长度上限', 'Content exceeds the length limit', '内容が長さの上限を超えています'],
   'bundle-damaged': ['安装的附带文件缺失或已被改动，请卸载后重新导入', 'Installed reference files are missing or changed; uninstall and import the skill again', 'インストールした付属ファイルが見つからないか、変更されています。アンインストールしてから再度インポートしてください。'],
   'invalid-directory-name': ['目录名包含不支持的字符（如控制符、分隔符或系统保留名）', 'Directory name contains unsupported characters (such as control characters, separators, or reserved system names)', 'フォルダー名に使用できない文字（制御文字、区切り文字、予約名など）が含まれています'],
   'language-mismatch': ['目标语言与当前作品写作语言不匹配', 'Skill target language does not match the current book writing language', 'スキルの対象言語が現在の作品の執筆言語と一致しません'],
 }
+
+const SHORT_REASON_COPY: Record<WritingSkillCompatibilityReason, readonly [string, string, string]> = {
+  'relative-reference': ['缺少附带文件', 'missing referenced files', '付属ファイル不足'],
+  'script-dependency': ['依赖脚本', 'requires scripts', 'スクリプト依存'],
+  'hook-dependency': ['包含不支持的功能', 'unsupported feature', '非対応の機能'],
+  'subagent-dependency': ['包含不支持的功能', 'unsupported feature', '非対応の機能'],
+  'tool-dependency': ['包含不支持的功能', 'unsupported feature', '非対応の機能'],
+  'content-too-large': ['内容超过长度上限', 'exceeds length limit', '長さの上限超過'],
+  'bundle-damaged': ['附带文件已损坏', 'bundled files damaged', '付属ファイル破損'],
+  'invalid-directory-name': ['名称格式不支持', 'unsupported folder name', 'フォルダー名非対応'],
+  'language-mismatch': ['与当前作品语言不匹配', 'language mismatch', '執筆言語と不一致'],
+}
+
+const APPROACHING_LIMIT_RATIO = 0.8
 
 export type SkillCandidate =
   | { origin: 'github'; inspection: RemoteWritingSkillInspection }
@@ -101,21 +122,32 @@ export type SkillEditorState =
     }
 
 const UTF8_ENCODER = new TextEncoder()
-const MAX_KIB = MAX_WRITING_SKILL_BYTES / 1024
 
-export function formatBytes(bytes: number): string {
-  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KiB`
+export function isApproachingSkillLimit(bytes: number): boolean {
+  return bytes >= Math.floor(MAX_WRITING_SKILL_BYTES * APPROACHING_LIMIT_RATIO) && bytes <= MAX_WRITING_SKILL_BYTES
 }
 
-export function formatByteBudget(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B / ${MAX_KIB} KiB`
-  if (bytes === MAX_WRITING_SKILL_BYTES) return `${MAX_KIB.toFixed(1)} KiB / ${MAX_KIB} KiB`
-  if (bytes > MAX_WRITING_SKILL_BYTES) {
-    const over = Math.max(MAX_KIB + 0.1, Math.ceil((bytes / 1024) * 10) / 10)
-    return `${over.toFixed(1)} KiB / ${MAX_KIB} KiB`
-  }
-  const under = Math.min(MAX_KIB - 0.1, Math.round((bytes / 1024) * 10) / 10)
-  return `${under.toFixed(1)} KiB / ${MAX_KIB} KiB`
+export function languageLabel(language: string | undefined, text: LocalizedText): string {
+  const normalized = (language ?? '').trim().toLowerCase()
+  if (normalized === 'bilingual') return text('中英通用', 'Bilingual', '中国語・英語対応')
+  if (normalized === 'zh-cn' || normalized === 'zh') return text('中文', 'Chinese', '中国語')
+  if (normalized === 'en-us' || normalized === 'en') return text('英文', 'English', '英語')
+  if (normalized === 'ja-jp' || normalized === 'ja') return text('日文', 'Japanese', '日本語')
+  return language ?? ''
+}
+
+export function stripSkillFrontmatter(markdown: string): string {
+  const cleaned = markdown.replace(/^\uFEFF/u, '')
+  const match = cleaned.match(/^---\s*\r?\n[\s\S]*?\r?\n---(?:\s*(?:\r?\n|$))/)
+  return match ? cleaned.slice(match[0].length).trim() : cleaned.trim()
+}
+
+export function shortIncompatibilitySummary(reasons: readonly WritingSkillCompatibilityReason[], text: LocalizedText): string {
+  const primary = reasons.includes('bundle-damaged') ? 'bundle-damaged' : reasons[0]
+  if (!primary) return text('不能用', 'Unavailable', '使用できません')
+  const copy = SHORT_REASON_COPY[primary]
+  const label = copy ? text(copy[0], copy[1], copy[2]) : primary
+  return text(`不能用：${label}`, `Unavailable: ${label}`, `使用不可：${label}`)
 }
 
 export function skillLabel(skill: LoadedSkill): string {

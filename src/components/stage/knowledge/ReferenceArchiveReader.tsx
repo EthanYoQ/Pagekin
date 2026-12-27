@@ -69,9 +69,10 @@ function formatArchiveTime(raw: string, locale: string): string {
 export interface ReferenceArchiveReaderProps {
   runId: string
   onDeleted: (runId: string) => void
+  onDirtyChange?: (dirty: boolean) => void
 }
 
-export function ReferenceArchiveReader({ runId, onDeleted }: ReferenceArchiveReaderProps) {
+export function ReferenceArchiveReader({ runId, onDeleted, onDirtyChange }: ReferenceArchiveReaderProps) {
   const text = useLocaleStore(s => s.text)
   const locale = useLocaleStore(s => s.locale)
   const project = useProjectStore(s => s.currentProject)
@@ -133,6 +134,33 @@ export function ReferenceArchiveReader({ runId, onDeleted }: ReferenceArchiveRea
 
   const activeLoaded = loaded && loaded.detail.summary.runId === runId ? loaded : null
   const loading = settledKey !== requestKey
+  const styleField = activeLoaded?.fields.find(field => field.field === 'writingStyle')
+  const currentStyle = styleField ? String(styleField.current) : ''
+  const effectiveApplyMode: WritingStyleApplyMode = currentStyle.trim() ? styleApplyMode : 'replace'
+  const composedStyle = composeWritingStyleApplication(
+    currentStyle,
+    styleDraft,
+    effectiveApplyMode,
+  )
+  const styleAlreadyMatched = Boolean(styleField) && (
+    composedStyle === currentStyle.trim()
+    || (appliedStyleState !== null
+      && appliedStyleState.draft === styleDraft.trim()
+      && appliedStyleState.mode === effectiveApplyMode)
+  )
+  const archiveStyleDirty = !loading
+    && Boolean(activeLoaded && styleField)
+    && styleDraft !== (activeLoaded?.detail.writingStyle ?? '')
+    && !styleAlreadyMatched
+
+  const onDirtyChangeRef = useRef(onDirtyChange)
+  useEffect(() => { onDirtyChangeRef.current = onDirtyChange })
+  useEffect(() => {
+    onDirtyChangeRef.current?.(archiveStyleDirty)
+  }, [archiveStyleDirty])
+  useEffect(() => () => {
+    onDirtyChangeRef.current?.(false)
+  }, [])
 
   const showValue = (value: string | number) => {
     const choice = CHOICE_NAMES.get(String(value))
@@ -193,21 +221,7 @@ export function ReferenceArchiveReader({ runId, onDeleted }: ReferenceArchiveRea
 
   const { detail, fields } = activeLoaded
   const { summary } = detail
-  const styleField = fields.find(field => field.field === 'writingStyle')
   const otherFields = fields.filter(field => field.field !== 'writingStyle')
-  const currentStyle = styleField ? String(styleField.current) : ''
-  const effectiveApplyMode: WritingStyleApplyMode = currentStyle.trim() ? styleApplyMode : 'replace'
-  const composedStyle = composeWritingStyleApplication(
-    currentStyle,
-    styleDraft,
-    effectiveApplyMode,
-  )
-  const styleAlreadyMatched = Boolean(styleField) && (
-    composedStyle === currentStyle.trim()
-    || (appliedStyleState !== null
-      && appliedStyleState.draft === styleDraft.trim()
-      && appliedStyleState.mode === effectiveApplyMode)
-  )
   const moduleSummary = summary.modules.map(mod => text(...MODULE_NAMES[mod])).join(text('、', ', ', '・'))
   const archiveTime = formatArchiveTime(summary.completedAt ?? summary.updatedAt, locale)
   const emptyText = text('（未填）', '(empty)', '（未入力）')

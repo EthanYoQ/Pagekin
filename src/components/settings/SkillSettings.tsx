@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { InstallWritingSkillOptions, ProjectSessionContext } from '../../shared/ipc-channels'
 import { projectSessionContextFromProject, sameProjectSessionContext } from '../../shared/project-session-context'
 import { resolveWritingLanguage } from '../../shared/writing-language'
@@ -21,10 +21,15 @@ import {
   saveWritingSkillBinding,
   type StageBindingDiagnosis,
 } from '../../services/agent/writing-skill-bindings'
+import { actionToast } from '../ui/ActionToast'
+import { Button } from '../ui/Button'
 import { confirm as confirmAction } from '../ui/Confirm'
+import { Notice } from '../ui/Notice'
+import { toast } from '../ui/Toast'
 import { useUnsavedSettings } from './unsaved-settings'
 import {
   authorError,
+  caughtFailure,
   displayedErrorMessage,
   failureText,
   reasonOf,
@@ -34,7 +39,7 @@ import {
 } from '../../i18n/app-errors'
 import { note, type Failure } from '../../shared/failure'
 import { SkillEditorDialog, SkillViewerDialog } from './SkillDialogs'
-import { SkillImportSection } from './SkillImportSection'
+import { SkillImportDialog } from './SkillImportSection'
 import { SkillLibrarySections } from './SkillLibrarySections'
 import {
   buildForkedSkillMarkdown,
@@ -79,7 +84,7 @@ function liveProjectSession(): ProjectSessionContext | null {
   return projectSessionContextFromProject(useProjectStore.getState().currentProject)
 }
 
-export default function SkillSettings() {
+export default function SkillSettings({ header }: { header?: (action: ReactNode) => ReactNode } = {}) {
   const text = useLocaleStore(state => state.text)
   const interfaceLocale = useLocaleStore(state => state.interfaceLocale)
   const project = useProjectStore(state => state.currentProject)
@@ -96,22 +101,160 @@ export default function SkillSettings() {
       bindings: typeof next === 'function' ? next(sameProjectSessionContext(previous.session, session) ? previous.bindings : {}) : next,
     }))
   }
+  const [importOpen, setImportOpen] = useState(false)
   const [sourceUrl, setSourceUrl] = useState('')
   const [candidate, setCandidate] = useState<SkillCandidate | null>(null)
   const [installScope, setInstallScope] = useState<CustomWritingSkillScope>('user')
+  const [importError, setImportError] = useState<string | null>(null)
   const [viewedSkill, setViewedSkill] = useState<LoadedSkill | null>(null)
   const [editor, setEditor] = useState<SkillEditorState | null>(null)
   const [editorSaving, setEditorSaving] = useState(false)
   const [editorError, setEditorError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const confirmingSaveRef = useRef(false)
+  const importTriggerRef = useRef<HTMLButtonElement>(null)
+  const createTriggerRef = useRef<HTMLButtonElement>(null)
+  const dialogOpenerRef = useRef<HTMLElement | null>(null)
+  const pendingFocusReturnRef = useRef<HTMLElement | null>(null)
+  const mountedRef = useRef(true)
+  const pendingOperationsRef = useRef(0)
+  const deferredRetriesRef = useRef<Array<() => Promise<void>>>([])
+  const drainingRetriesRef = useRef(false)
+  const retryToastDismissersRef = useRef<Set<() => void>>(new Set())
+  const updateBindingRef = useRef<(stage: WritingSkillStage, skillId: string) => Promise<void>>(async () => {})
+  const removeCustomSkillRef = useRef<(skill: LoadedSkill) => Promise<void>>(async () => {})
+
+  const isOperationBusy = () => pendingOperationsRef.current > 0
+  const drainDeferredRetries = async () => {
+    if (drainingRetriesRef.current) return
+    drainingRetriesRef.current = true
+    try {
+      while (mountedRef.current && !isOperationBusy() && deferredRetriesRef.current.length > 0) {
+        const queuedRetry = deferredRetriesRef.current.shift()
+        if (queuedRetry) await queuedRetry()
+      }
+    } finally {
+      drainingRetriesRef.current = false
+      if (mountedRef.current && !isOperationBusy() && deferredRetriesRef.current.length > 0) {
+        queueMicrotask(() => { void drainDeferredRetries() })
+      }
+    }
+  }
+  const beginBusy = () => {
+    pendingOperationsRef.current += 1
+    if (mountedRef.current) setBusy(true)
+  }
+  const endBusy = () => {
+    pendingOperationsRef.current = Math.max(0, pendingOperationsRef.current - 1)
+    if (mountedRef.current) setBusy(pendingOperationsRef.current > 0)
+    if (pendingOperationsRef.current === 0 && mountedRef.current && deferredRetriesRef.current.length > 0) {
+      queueMicrotask(() => { void drainDeferredRetries() })
+    }
+  }
+
+  useEffect(() => {
+    mountedRef.current = true
+    const dismissers = retryToastDismissersRef.current
+    return () => {
+      mountedRef.current = false
+      deferredRetriesRef.current = []
+      for (const dismiss of dismissers) dismiss()
+      dismissers.clear()
+    }
+  }, [])
+
+  const showRetryToast = (message: string, onRetry: () => Promise<void>) => {
+    if (!mountedRef.current) {
+      toast.error(message)
+      return
+    }
+    const holder: { dismiss?: () => void } = {}
+    const dismiss = actionToast.show({
+      type: 'error',
+      message,
+      actions: [{
+        label: text('重试', 'Retry', '再試行'),
+        onClick: () => {
+          if (!mountedRef.current) return
+          if (isOperationBusy() || drainingRetriesRef.current) {
+            deferredRetriesRef.current.push(onRetry)
+            return
+          }
+          void onRetry()
+        },
+      }],
+      onDismiss: () => {
+        if (holder.dismiss) retryToastDismissersRef.current.delete(holder.dismiss)
+      },
+    })
+    if (typeof dismiss === 'function') {
+      if (!mountedRef.current) {
+        dismiss()
+        return
+      }
+      holder.dismiss = dismiss
+      retryToastDismissersRef.current.add(dismiss)
+    }
+  }
 
   const activeViewedSkill = isStaleProjectViewer(viewedSkill, projectSession) ? null : viewedSkill
   const activeEditor = isStaleCleanProjectEditor(editor, projectSession) ? null : editor
   const activeEditorError = activeEditor ? editorError : null
   const editorDirty = activeEditor !== null && activeEditor.markdown !== activeEditor.initialMarkdown
-  useUnsavedSettings(sourceUrl.trim() !== '' || candidate !== null || editorDirty)
+  useUnsavedSettings((importOpen && (sourceUrl.trim() !== '' || candidate !== null)) || editorDirty)
+
+  const rememberDialogOpener = (fallback?: HTMLElement | null) => {
+    const active = document.activeElement
+    if (
+      active instanceof HTMLElement
+      && active !== document.body
+      && !active.closest('[role="dialog"], [role="menu"]')
+    ) {
+      dialogOpenerRef.current = active
+      return
+    }
+    if (fallback) dialogOpenerRef.current = fallback
+  }
+
+  const cardControlFor = (skill: LoadedSkill, selector: string): HTMLElement | null => {
+    for (const card of document.querySelectorAll<HTMLElement>('li[data-skill-card]')) {
+      if (card.dataset.skillCard === skill.skillId) {
+        return card.querySelector<HTMLElement>(selector)
+      }
+    }
+    return null
+  }
+
+  const cardMenuTriggerFor = (skill: LoadedSkill): HTMLElement | null =>
+    cardControlFor(skill, 'button[aria-haspopup="menu"], .skills-card-actions button')
+
+  const cardViewButtonFor = (skill: LoadedSkill): HTMLElement | null =>
+    cardControlFor(skill, '.skills-card-actions button:not([aria-haspopup="menu"])')
+
+  const scheduleFocusReturn = (explicitTarget?: HTMLElement | null) => {
+    const target = explicitTarget ?? dialogOpenerRef.current
+    if (target) pendingFocusReturnRef.current = target
+  }
+
+  useEffect(() => {
+    if (busy || importOpen || activeViewedSkill !== null || activeEditor !== null) return
+    const target = pendingFocusReturnRef.current
+    if (!target) return
+    pendingFocusReturnRef.current = null
+    dialogOpenerRef.current = null
+    const restore = () => {
+      if (document.querySelector('[role="dialog"]')) return
+      const active = document.activeElement
+      if (active && active !== document.body && active !== document.documentElement) return
+      if (!target.isConnected) return
+      if (target instanceof HTMLButtonElement && target.disabled) return
+      target.focus()
+    }
+    restore()
+    const timer = window.setTimeout(restore, 0)
+    return () => window.clearTimeout(timer)
+  }, [busy, importOpen, activeViewedSkill, activeEditor])
 
   useEffect(() => useProjectStore.subscribe((state, previousState) => {
     const nextSession = projectSessionContextFromProject(state.currentProject)
@@ -141,6 +284,7 @@ export default function SkillSettings() {
       const loaded = await loadWritingSkillBindings(session)
       setBindings(session, loaded.bindings)
     }
+    setLoadError(null)
   }
 
   useEffect(() => {
@@ -154,19 +298,55 @@ export default function SkillSettings() {
           const loaded = await loadWritingSkillBindings(projectSession)
           if (!disposed) setBindings(projectSession, loaded.bindings)
         }
+        if (!disposed) setLoadError(null)
       } catch (cause) {
         if (!disposed) {
           setSkills(skillRegistry.listAll())
-          setError(displayedErrorMessage(currentInterfaceLocale(), cause))
+          setLoadError(displayedErrorMessage(currentInterfaceLocale(), cause))
         }
       }
     })()
     return () => { disposed = true }
   }, [projectSession])
 
+  const retryLoad = async () => {
+    if (isOperationBusy()) return
+    beginBusy()
+    try {
+      await reload(liveProjectSession())
+    } catch (cause) {
+      setLoadError(failureText(currentInterfaceLocale(), caughtFailure(cause)))
+    } finally {
+      endBusy()
+    }
+  }
+
+  const openImportDialog = () => {
+    if (isOperationBusy()) return
+    rememberDialogOpener(importTriggerRef.current)
+    setImportError(null)
+    setImportOpen(true)
+  }
+
+  const closeImportDialog = () => {
+    if (isOperationBusy()) return
+    setImportOpen(false)
+    setCandidate(null)
+    setSourceUrl('')
+    setImportError(null)
+    scheduleFocusReturn(importTriggerRef.current)
+  }
+
+  const handleSourceUrlChange = (nextUrl: string) => {
+    setSourceUrl(nextUrl)
+    setImportError(null)
+    setCandidate(current => (current?.origin === 'github' ? null : current))
+  }
+
   const inspectSource = async () => {
-    setBusy(true)
-    setError(null)
+    if (isOperationBusy()) return
+    beginBusy()
+    setImportError(null)
     setCandidate(null)
     try {
       const result = await ipc.invoke('skills:inspect-github', sourceUrl.trim())
@@ -175,15 +355,16 @@ export default function SkillSettings() {
       }
       setCandidate({ origin: 'github', inspection: result.inspection })
     } catch (cause) {
-      setError(displayedErrorMessage(currentInterfaceLocale(), cause))
+      setImportError(displayedErrorMessage(currentInterfaceLocale(), cause))
     } finally {
-      setBusy(false)
+      endBusy()
     }
   }
 
   const runLocalInspection = async (load: () => Promise<LocalInspectResult>) => {
-    setBusy(true)
-    setError(null)
+    if (isOperationBusy()) return
+    beginBusy()
+    setImportError(null)
     try {
       const result = await load()
       if (result.success && result.cancelled) return
@@ -194,16 +375,16 @@ export default function SkillSettings() {
       setCandidate({ origin: 'local', inspection: result.inspection })
     } catch (cause) {
       setCandidate(null)
-      setError(displayedErrorMessage(currentInterfaceLocale(), cause))
+      setImportError(displayedErrorMessage(currentInterfaceLocale(), cause))
     } finally {
-      setBusy(false)
+      endBusy()
     }
   }
 
   const handleDroppedFiles = (files: readonly File[]) => {
     if (files.length > 1) {
       setCandidate(null)
-      setError(text(
+      setImportError(text(
         '请一次拖入一个文件、压缩包或文件夹。',
         'Drop one file, archive, or folder at a time.',
         '一度にドロップできるのは1つのファイル、ZIP、またはフォルダーです。',
@@ -214,18 +395,19 @@ export default function SkillSettings() {
   }
 
   const installCandidate = async () => {
-    if (!candidate?.inspection.compatible) return
+    if (isOperationBusy() || !candidate?.inspection.compatible) return
     const targetProject = effectiveInstallScope === 'project' ? projectSession : null
     const copy = installSkillConfirmCopy(candidate.inspection.metadata.name, targetProject !== null, text)
     if (!await confirmAction(copy.message, { title: copy.title })) return
+    if (isOperationBusy()) return
     if (targetProject && !sameProjectSessionContext(targetProject, liveProjectSession())) {
-      setError(failureText(currentInterfaceLocale(), {
+      setImportError(failureText(currentInterfaceLocale(), {
         note: note('当前作品已切换，未安装该 Skill。', 'The open book changed, so the skill was not installed.', '開いている作品が切り替わったためインストールしませんでした。'),
       }))
       return
     }
-    setBusy(true)
-    setError(null)
+    beginBusy()
+    setImportError(null)
     try {
       const options: InstallWritingSkillOptions | undefined = targetProject
         ? { scope: 'project', projectPath: targetProject.projectPath, projectSession: targetProject }
@@ -239,13 +421,16 @@ export default function SkillSettings() {
           titledFallback(note('Skill 安装失败', 'Skill installation failed.', 'Skill をインストールできませんでした。'), resultFailure(result)),
         )
       }
-      const installedFromGithub = candidate.origin === 'github'
+      const installedName = candidate.inspection.metadata.name
       setCandidate(null)
-      if (installedFromGithub) setSourceUrl('')
+      setSourceUrl('')
+      setImportOpen(false)
+      scheduleFocusReturn(importTriggerRef.current)
       try {
         await reload(liveProjectSession())
+        toast.success(text(`已安装「${installedName}」`, `Installed “${installedName}”.`, `「${installedName}」をインストールしました。`))
       } catch (refreshCause) {
-        setError(failureText(
+        toast.error(failureText(
           currentInterfaceLocale(),
           titledFailure(
             note('Skill 已安装，但刷新列表失败', 'Skill installed, but refreshing the list failed.', 'Skill はインストールされましたが一覧の更新に失敗しました。'),
@@ -255,16 +440,15 @@ export default function SkillSettings() {
       }
     } catch (cause) {
       setCandidate(null)
-      setError(displayedErrorMessage(currentInterfaceLocale(), cause))
+      setImportError(displayedErrorMessage(currentInterfaceLocale(), cause))
     } finally {
-      setBusy(false)
+      endBusy()
     }
   }
 
   const updateBinding = async (stage: WritingSkillStage, skillId: string) => {
-    if (!projectSession || busy) return
-    setBusy(true)
-    setError(null)
+    if (!projectSession || isOperationBusy()) return
+    beginBusy()
     try {
       await saveWritingSkillBinding(projectSession, stage, skillId || null, undefined, undefined, writingLanguage)
       setBindings(projectSession, previous => {
@@ -274,9 +458,16 @@ export default function SkillSettings() {
         return next
       })
     } catch (cause) {
-      setError(displayedErrorMessage(currentInterfaceLocale(), cause))
+      const failedSession = projectSession
+      showRetryToast(displayedErrorMessage(currentInterfaceLocale(), cause), async () => {
+        if (!sameProjectSessionContext(failedSession, liveProjectSession())) {
+          toast.error(failureText(currentInterfaceLocale(), { note: BOOK_CHANGED_CANCEL_NOTE }))
+          return
+        }
+        await updateBindingRef.current(stage, skillId)
+      })
     } finally {
-      setBusy(false)
+      endBusy()
     }
   }
 
@@ -297,24 +488,18 @@ export default function SkillSettings() {
     }
   }
 
-  const removeCustomSkill = async (skill: LoadedSkill) => {
-    if (busy || skill.source === 'builtin') return
-    const isProjectSkill = skill.source === 'project'
-    const targetProject = isProjectSkill ? skill.projectSession ?? null : projectSession
-    if (isProjectSkill && (!targetProject || !sameProjectSessionContext(targetProject, liveProjectSession()))) {
-      setError(failureText(currentInterfaceLocale(), { note: BOOK_CHANGED_CANCEL_NOTE }))
-      return
-    }
-    const copy = removeSkillConfirmCopy(skill, isProjectSkill, text)
-    if (!await confirmAction(copy.message, { title: copy.title, danger: true })) return
+  const executeConfirmedRemoval = async (
+    skill: LoadedSkill,
+    isProjectSkill: boolean,
+    targetProject: ProjectSessionContext | null,
+  ) => {
     const activeSession = liveProjectSession()
     if (isProjectSkill && (!targetProject || !sameProjectSessionContext(targetProject, activeSession))) {
-      setError(failureText(currentInterfaceLocale(), { note: BOOK_CHANGED_CANCEL_NOTE }))
+      toast.error(failureText(currentInterfaceLocale(), { note: BOOK_CHANGED_CANCEL_NOTE }))
       return
     }
 
-    setBusy(true)
-    setError(null)
+    beginBusy()
     const unbindSession = isProjectSkill ? targetProject : activeSession
     try {
       try {
@@ -328,29 +513,63 @@ export default function SkillSettings() {
           throw authorError(currentInterfaceLocale(), titledFallback(fallbackTitle, resultFailure(result)))
         }
       } catch (cause) {
-        setError(displayedErrorMessage(currentInterfaceLocale(), cause))
+        showRetryToast(displayedErrorMessage(currentInterfaceLocale(), cause), () => removeCustomSkillRef.current(skill))
         return
       }
 
       const unbindWarning = unbindSession ? await clearCurrentProjectBindingsForSkill(skill, unbindSession, isProjectSkill) : null
       try {
         await reload(liveProjectSession())
-        if (unbindWarning) setError(failureText(currentInterfaceLocale(), unbindWarning))
+        if (unbindWarning) toast.error(failureText(currentInterfaceLocale(), unbindWarning))
       } catch (refreshCause) {
         const refreshFailedTitle = isProjectSkill
           ? note('Skill 已删除，但刷新列表失败', 'Skill deleted, but refreshing the list failed.', 'Skill は削除されましたが一覧の更新に失敗しました。')
           : note('Skill 已卸载，但刷新列表失败', 'Skill uninstalled, but refreshing the list failed.', 'Skill はアンインストールされましたが一覧の更新に失敗しました。')
-        setError(failureText(currentInterfaceLocale(), unbindWarning ?? titledFailure(refreshFailedTitle, reasonOf(refreshCause))))
+        toast.error(failureText(currentInterfaceLocale(), unbindWarning ?? titledFailure(refreshFailedTitle, reasonOf(refreshCause))))
       }
     } finally {
-      setBusy(false)
+      endBusy()
     }
   }
 
+  const removeCustomSkill = async (skill: LoadedSkill) => {
+    if (isOperationBusy() || skill.source === 'builtin') return
+    const isProjectSkill = skill.source === 'project'
+    const targetProject = isProjectSkill ? skill.projectSession ?? null : projectSession
+    if (isProjectSkill && (!targetProject || !sameProjectSessionContext(targetProject, liveProjectSession()))) {
+      toast.error(failureText(currentInterfaceLocale(), { note: BOOK_CHANGED_CANCEL_NOTE }))
+      return
+    }
+    const copy = removeSkillConfirmCopy(skill, isProjectSkill, text)
+    if (!await confirmAction(copy.message, { title: copy.title, danger: true })) return
+    if (isOperationBusy() && mountedRef.current) {
+      deferredRetriesRef.current.push(() => executeConfirmedRemoval(skill, isProjectSkill, targetProject))
+      return
+    }
+    await executeConfirmedRemoval(skill, isProjectSkill, targetProject)
+  }
+
+  useEffect(() => {
+    updateBindingRef.current = updateBinding
+    removeCustomSkillRef.current = removeCustomSkill
+  })
+
   const preferredSkillLanguage = resolvePreferredSkillLanguage(writingLanguage, !projectLocked, interfaceLocale)
+
+  const openViewer = (skill: LoadedSkill) => {
+    if (busy) return
+    rememberDialogOpener(cardViewButtonFor(skill))
+    setViewedSkill(skill)
+  }
+
+  const closeViewer = () => {
+    setViewedSkill(null)
+    scheduleFocusReturn()
+  }
 
   const openCreateEditor = () => {
     if (busy) return
+    rememberDialogOpener(createTriggerRef.current)
     const initialMarkdown = buildNewSkillTemplate(resolvePreferredSkillLanguage(writingLanguage, !projectLocked, currentInterfaceLocale()))
     setViewedSkill(null)
     setEditorError(null)
@@ -360,9 +579,10 @@ export default function SkillSettings() {
   const openForkEditor = (skill: LoadedSkill) => {
     if (busy) return
     if (skill.source === 'project' && !sameProjectSessionContext(skill.projectSession, liveProjectSession())) {
-      setError(failureText(currentInterfaceLocale(), { note: BOOK_CHANGED_CANCEL_NOTE }))
+      toast.error(failureText(currentInterfaceLocale(), { note: BOOK_CHANGED_CANCEL_NOTE }))
       return
     }
+    if (activeViewedSkill === null) rememberDialogOpener(cardMenuTriggerFor(skill))
     const localeNow = currentInterfaceLocale()
     const preferredNow = resolvePreferredSkillLanguage(writingLanguage, !projectLocked, localeNow)
     const initialMarkdown = buildForkedSkillMarkdown(skill, visibleSkills, localeNow, preferredNow, text)
@@ -382,9 +602,10 @@ export default function SkillSettings() {
   const openEditInPlaceEditor = (skill: LoadedSkill) => {
     if (busy || !isEditableCustomSkill(skill)) return
     if (skill.source === 'project' && !sameProjectSessionContext(skill.projectSession, liveProjectSession())) {
-      setError(failureText(currentInterfaceLocale(), { note: BOOK_CHANGED_CANCEL_NOTE }))
+      toast.error(failureText(currentInterfaceLocale(), { note: BOOK_CHANGED_CANCEL_NOTE }))
       return
     }
+    if (activeViewedSkill === null) rememberDialogOpener(cardMenuTriggerFor(skill))
     setViewedSkill(null)
     setEditorError(null)
     setEditor({ kind: 'edit', skill, scope: skill.source, initialMarkdown: skill.rawMarkdown, markdown: skill.rawMarkdown, bundledFiles: [...skill.bundledFiles] })
@@ -410,6 +631,7 @@ export default function SkillSettings() {
     }
     setEditor(null)
     setEditorError(null)
+    scheduleFocusReturn()
   }
 
   const stageDiagnoses = useMemo(
@@ -492,10 +714,10 @@ export default function SkillSettings() {
 
     if (!saved) return
     const editedSkill = currentEditor.kind === 'edit' ? currentEditor.skill : null
-    setBusy(true)
+    beginBusy()
     setEditor(null)
     setEditorError(null)
-    setError(null)
+    scheduleFocusReturn()
 
     try {
       const postSaveSession = liveProjectSession()
@@ -505,7 +727,7 @@ export default function SkillSettings() {
       }
       await reload(liveProjectSession())
     } catch (refreshCause) {
-      setError(failureText(
+      toast.error(failureText(
         currentInterfaceLocale(),
         titledFailure(
           note('Skill 已保存，但刷新列表失败', 'Skill saved, but refreshing the list failed.', 'Skill は保存されましたが一覧の更新に失敗しました。'),
@@ -513,7 +735,7 @@ export default function SkillSettings() {
         ),
       ))
     } finally {
-      setBusy(false)
+      endBusy()
     }
   }
 
@@ -530,42 +752,72 @@ export default function SkillSettings() {
     return undefined
   }, [activeEditor, bindings, projectSession, stageDiagnoses, writingLanguage])
 
+  const headerActions = (
+    <div className="skills-head-actions">
+      <Button ref={importTriggerRef} variant="secondary" onClick={openImportDialog} disabled={busy}>
+        {text('导入 Skill…', 'Import skill…', 'Skill をインポート…')}
+      </Button>
+      <Button ref={createTriggerRef} variant="secondary" onClick={openCreateEditor} disabled={busy}>
+        {text('新建 Skill…', 'New skill…', 'Skill を新規作成…')}
+      </Button>
+    </div>
+  )
+
   return (
-    <div className="flex flex-col gap-5">
-      <SkillImportSection
+    <>
+      {header ? header(headerActions) : <div className="skills-standalone-head">{headerActions}</div>}
+
+      <div className="skills-page">
+        {loadError && (
+          <div role="alert">
+            <Notice
+              tone="danger"
+              title={loadError}
+              actions={(
+                <Button variant="secondary" size="sm" onClick={() => void retryLoad()} disabled={busy}>
+                  {text('重试', 'Retry', '再試行')}
+                </Button>
+              )}
+            />
+          </div>
+        )}
+
+        <SkillLibrarySections
+          busy={busy}
+          hasOpenProject={projectSession !== null}
+          writingLanguage={writingLanguage}
+          visibleSkills={visibleSkills}
+          selectableSkills={selectableSkills}
+          stageDiagnoses={stageDiagnoses}
+          onUpdateBinding={(stage, skillId) => void updateBinding(stage, skillId)}
+          onViewSkill={openViewer}
+          onForkSkill={openForkEditor}
+          onEditSkill={openEditInPlaceEditor}
+          onRemoveSkill={skill => void removeCustomSkill(skill)}
+        />
+      </div>
+
+      <SkillImportDialog
+        open={importOpen}
         busy={busy}
         sourceUrl={sourceUrl}
         candidate={candidate}
         installScope={effectiveInstallScope}
         hasOpenProject={projectSession !== null}
-        error={error}
-        onChangeSourceUrl={setSourceUrl}
+        error={importError}
+        onClose={closeImportDialog}
+        onChangeSourceUrl={handleSourceUrlChange}
         onInspectSource={() => void inspectSource()}
         onPickLocal={kind => void runLocalInspection(() => ipc.invoke('skills:pick-local', kind))}
         onDropFiles={handleDroppedFiles}
-        onOpenCreate={openCreateEditor}
         onChangeInstallScope={setInstallScope}
         onInstallCandidate={() => void installCandidate()}
-      />
-
-      <SkillLibrarySections
-        busy={busy}
-        hasOpenProject={projectSession !== null}
-        writingLanguage={writingLanguage}
-        visibleSkills={visibleSkills}
-        selectableSkills={selectableSkills}
-        stageDiagnoses={stageDiagnoses}
-        onUpdateBinding={(stage, skillId) => void updateBinding(stage, skillId)}
-        onViewSkill={skill => { if (!busy) setViewedSkill(skill) }}
-        onForkSkill={openForkEditor}
-        onEditSkill={openEditInPlaceEditor}
-        onRemoveSkill={skill => void removeCustomSkill(skill)}
       />
 
       <SkillViewerDialog
         skill={activeViewedSkill}
         preferredLanguage={preferredSkillLanguage}
-        onClose={() => setViewedSkill(null)}
+        onClose={closeViewer}
         onFork={openForkEditor}
         onEdit={openEditInPlaceEditor}
       />
@@ -585,6 +837,6 @@ export default function SkillSettings() {
         onRequestClose={() => void requestCloseEditor()}
         onSave={() => void saveEditor()}
       />
-    </div>
+    </>
   )
 }

@@ -19,6 +19,7 @@ import {
   buildForkedSkillMarkdown,
   buildSaveCustomSkillRequest,
   evaluateEditorDraft,
+  languageLabel,
   suggestForkSkillName,
 } from '../skill-settings-model'
 
@@ -298,5 +299,13 @@ describe('skill-settings-model fork, block scalar, and editor draft rules', () =
       null,
     )
     expect(createRequest).not.toHaveProperty('expectedContentSha256')
+  })
+
+  it('localizes bilingual and writing-language labels accurately across zh-CN, en-US, and ja-JP', () => {
+    expect(languageLabel('bilingual', textFor('zh-CN'))).toBe('中英通用')
+    expect(languageLabel('bilingual', textFor('en-US'))).toBe('Bilingual')
+    expect(languageLabel('bilingual', textFor('ja-JP'))).toBe('中国語・英語対応')
+    expect(languageLabel('zh-CN', textFor('ja-JP'))).toBe('中国語')
+    expect(languageLabel('en-US', textFor('ja-JP'))).toBe('英語')
   })
 })

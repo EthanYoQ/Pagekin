@@ -16,7 +16,6 @@ import { EmptyState } from '../../ui/EmptyState'
 import { Notice } from '../../ui/Notice'
 import { starWanted, usePromptLedger } from '../../star-prompt/prompt-ledger'
 import StarPromptStrip from '../../star-prompt/StarPromptStrip'
-import ModelConnectedNotice from './ModelConnectedNotice'
 import ModelProfileList from './ModelProfileList'
 
 export default function ModelsSection({ purposes, header }: { purposes: ModelProfile['purposes']; header: (action: ReactNode) => ReactNode }) {
@@ -60,7 +59,6 @@ export default function ModelsSection({ purposes, header }: { purposes: ModelPro
   return (
     <>
       {header(section.models.length > 0 ? add : null)}
-      {section.connectedModel && <ModelConnectedNotice model={section.connectedModel} />}
       {section.savedModel && wantsStar && <StarPromptStrip />}
       {retrieval && (embeddingMissing
         ? (

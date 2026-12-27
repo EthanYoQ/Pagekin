@@ -33,7 +33,7 @@ let invoke: ReturnType<typeof vi.fn<(channel: string, ...args: unknown[]) => Pro
 
 const discardDialog = () => [...document.querySelectorAll('[role="dialog"]')].find(dialog => dialog.querySelector('h2')?.textContent === '放弃未保存的修改？')
 const dialogButton = (name: string) => [...discardDialog()!.querySelectorAll('button')].find(button => button.textContent === name)
-const skillUrl = () => host!.querySelector<HTMLInputElement>('input[aria-label="GitHub Skill 地址"]')!
+const skillUrl = () => document.querySelector<HTMLInputElement>('input[aria-label="GitHub Skill 地址"]')!
 const opens = () => invoke.mock.calls.filter(([channel]) => channel === 'project:open')
 const paletteOption = (name: string) => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(option => option.textContent?.includes(name))!
 
@@ -58,6 +58,18 @@ beforeEach(async () => {
   document.body.append(host)
   root = createRoot(host)
   await act(async () => root!.render(<StageShell theme="light" />))
+  const importTrigger = await vi.waitFor(() => {
+    const button = [...host!.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === '导入 Skill…')
+    expect(button).toBeTruthy()
+    return button!
+  })
+  await act(async () => importTrigger.click())
+  const githubSummary = await vi.waitFor(() => {
+    const node = [...document.querySelectorAll<HTMLElement>('summary')].find(item => item.textContent?.includes('从 GitHub 导入'))
+    expect(node).toBeTruthy()
+    return node!
+  })
+  await act(async () => githubSummary.click())
   await vi.waitFor(() => expect(skillUrl()).toBeTruthy())
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(skillUrl(), 'https://github.com/owner/skill')

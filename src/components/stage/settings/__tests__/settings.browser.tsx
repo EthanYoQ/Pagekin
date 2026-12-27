@@ -396,7 +396,7 @@ describe('设置页', () => {
     useWorkflowStore.setState({ activeRuns: [{ id: '运行', title: '生成故事架构', type: 'architecture_generation', status: 'running' } as never] })
     await mount()
     await click(byName('编辑「DeepSeek V4 Flash」'))
-    await click(byName('高级设置'))
+    await click(host!.querySelector<HTMLElement>('details[data-model-advanced-settings] > summary') ?? undefined)
     await type(host!.querySelector<HTMLInputElement>('input[aria-label="温度"]')!, '0.9')
     await click(byName('保存配置'))
     const prompt = () => document.querySelector('[role="dialog"]')
@@ -423,7 +423,7 @@ describe('设置页', () => {
 
     await expect.poll(() => byName('编辑「本机 Ollama」')).toBeTruthy()
     await click(byName('编辑「本机 Ollama」'))
-    await click(byName('高级设置'))
+    await click(host!.querySelector<HTMLElement>('details[data-model-advanced-settings] > summary') ?? undefined)
     await type(host!.querySelector<HTMLInputElement>('input[aria-label="温度"]')!, '0.9')
     await click(byName('保存配置'))
     await expect.poll(() => saveModel.mock.calls.length).toBe(3)
@@ -609,7 +609,9 @@ describe('设置页', () => {
   it('代理与写作 Skills 有没保存的输入时，切到别的设置页也先确认', async () => {
     useLayoutStore.setState({ settingsSection: 'skills' })
     await mount(true)
-    await type(host!.querySelector<HTMLInputElement>('input[aria-label="GitHub Skill 地址"]')!, 'https://github.com/owner/skill')
+    await click(byName('导入 Skill…'))
+    await click([...document.querySelectorAll<HTMLElement>('summary')].find(el => el.textContent?.includes('从 GitHub 导入')))
+    await type(document.querySelector<HTMLInputElement>('input[aria-label="GitHub Skill 地址"]')!, 'https://github.com/owner/skill')
     await click(byName('外观'))
     expect(useLayoutStore.getState().settingsSection).toBe('skills')
     await click(dialogButton('放弃修改'))
@@ -625,7 +627,9 @@ describe('设置页', () => {
   it('有没保存的输入时，顶栏设置、命令面板项目备份这类设置入口换到别的分区也先确认；同一分区不问', async () => {
     useLayoutStore.setState({ settingsSection: 'skills' })
     await mount(true)
-    const skillUrl = () => host!.querySelector<HTMLInputElement>('input[aria-label="GitHub Skill 地址"]')!
+    await click(byName('导入 Skill…'))
+    await click([...document.querySelectorAll<HTMLElement>('summary')].find(el => el.textContent?.includes('从 GitHub 导入')))
+    const skillUrl = () => document.querySelector<HTMLInputElement>('input[aria-label="GitHub Skill 地址"]')!
     await type(skillUrl(), 'https://github.com/owner/skill')
 
     await act(async () => navigate({ kind: 'settings', section: 'llm' }))

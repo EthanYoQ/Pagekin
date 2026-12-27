@@ -5,10 +5,20 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, test } from 'vitest'
-import { checkColorLiterals, findColorLiterals } from '../check-color-literals.mjs'
+import { TAILWIND_COLOR_SCALE_BASELINE, checkColorLiterals, findColorLiterals, findTailwindColorScales } from '../check-color-literals.mjs'
 
 const script = fileURLToPath(new URL('../check-color-literals.mjs', import.meta.url))
 const roots = []
+
+function baselineFiles(overrides = {}) {
+  const files = Object.fromEntries(
+    Object.entries(TAILWIND_COLOR_SCALE_BASELINE).map(([file, tokens]) => [
+      file,
+      `export const legacy = '${tokens.join(' ')}'\n`,
+    ]),
+  )
+  return { ...files, ...overrides }
+}
 
 function fixture(files) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'color-literals-'))
@@ -49,7 +59,7 @@ test('令牌文件与测试文件不报错', () => {
     'src/components/ui/Probe.browser.tsx': "const c = '#000'\n",
     'src/components/ui/Clean.tsx': "export const style = { color: 'var(--ink)' }\n",
   })
-  assert.deepEqual(checkColorLiterals(root), { violations: [] })
+  assert.deepEqual(checkColorLiterals(root), { violations: [], staleBaseline: [] })
 })
 
 test('注释、锚点、Issue 编号与 HTML 实体不算色值', () => {
@@ -66,7 +76,11 @@ test('仓库当前状态通过检查，CLI 失败时退出码为 1 并写明令�
   const pass = spawnSync(process.execPath, [script], { encoding: 'utf8', windowsHide: true })
   assert.equal(pass.status, 0, pass.stderr)
 
-  const root = fixture({ 'src/components/ui/Fresh.tsx': "const c = '#fff'\n", 'scripts/check-color-literals.mjs': fs.readFileSync(script, 'utf8') })
+  const baselineOnly = fixture(baselineFiles({ 'scripts/check-color-literals.mjs': fs.readFileSync(script, 'utf8') }))
+  const baselinePass = spawnSync(process.execPath, [path.join(baselineOnly, 'scripts/check-color-literals.mjs')], { encoding: 'utf8', windowsHide: true })
+  assert.equal(baselinePass.status, 0, baselinePass.stderr)
+
+  const root = fixture(baselineFiles({ 'src/components/ui/Fresh.tsx': "const c = '#fff'\n", 'scripts/check-color-literals.mjs': fs.readFileSync(script, 'utf8') }))
   const fail = spawnSync(process.execPath, [path.join(root, 'scripts/check-color-literals.mjs')], { encoding: 'utf8', windowsHide: true })
   assert.equal(fail.status, 1)
   assert.match(fail.stderr, /src\/components\/ui\/Fresh\.tsx:1 颜色字面量 #fff：改用 src\/styles\/paper-ink\/tokens\.css/u)
@@ -84,7 +98,7 @@ test('CSS 里没有行注释：url(//…) 之后的色值照样报出', () => {
 })
 
 test('经 junction 或符号链接运行时照样检查，有违规就退出 1', () => {
-  const root = fixture({ 'src/components/ui/Fresh.tsx': "const c = '#fff'\n", 'scripts/check-color-literals.mjs': fs.readFileSync(script, 'utf8') })
+  const root = fixture(baselineFiles({ 'src/components/ui/Fresh.tsx': "const c = '#fff'\n", 'scripts/check-color-literals.mjs': fs.readFileSync(script, 'utf8') }))
   const link = path.join(os.tmpdir(), `color-literals-link-${process.pid}-${Date.now()}`)
   fs.symlinkSync(root, link, 'junction')
   try {
@@ -94,4 +108,188 @@ test('经 junction 或符号链接运行时照样检查，有违规就退出 1',
   } finally {
     fs.rmSync(link, { recursive: false, force: true })
   }
+})
+
+test('拦截新增与扩展前缀的 Tailwind 彩色色阶类，并按精确 token 多重集约束基线', () => {
+  assert.deepEqual(
+    findTailwindColorScales(
+      "const a = 'bg-red-500/10 border-l-red-500 border-t-amber-400 ring-offset-blue-500 outline-red-500 accent-blue-500 caret-red-500 decoration-red-500 divide-red-500 text-[var(--ok)]'",
+    ),
+    [
+      { line: 1, literal: 'bg-red-500/10' },
+      { line: 1, literal: 'border-l-red-500' },
+      { line: 1, literal: 'border-t-amber-400' },
+      { line: 1, literal: 'ring-offset-blue-500' },
+      { line: 1, literal: 'outline-red-500' },
+      { line: 1, literal: 'accent-blue-500' },
+      { line: 1, literal: 'caret-red-500' },
+      { line: 1, literal: 'decoration-red-500' },
+      { line: 1, literal: 'divide-red-500' },
+    ],
+  )
+
+  const root = fixture({
+    'src/components/settings/ModelTestResult.tsx': "export const cls = 'bg-red-500/10 border-l-red-500 ring-offset-blue-500'\n",
+    'src/components/settings/Clean.tsx': "export const cls = 'text-[var(--danger)] bg-[var(--sunken)]'\n",
+  })
+  const { violations, staleBaseline } = checkColorLiterals(root)
+  assert.deepEqual(violations.map(({ file, line, literal }) => `${file}:${line}:${literal}`), [
+    'src/components/settings/ModelTestResult.tsx:1:bg-red-500/10',
+    'src/components/settings/ModelTestResult.tsx:1:border-l-red-500',
+    'src/components/settings/ModelTestResult.tsx:1:ring-offset-blue-500',
+  ])
+  assert.deepEqual(staleBaseline, [])
+
+  const replacedRoot = fixture({
+    'src/components/dialogs/ExportDialog.tsx': "export const a = 'bg-fuchsia-900 bg-red-500/10'\n",
+  })
+  const replaced = checkColorLiterals(replacedRoot)
+  assert.deepEqual(replaced.violations, [
+    { file: 'src/components/dialogs/ExportDialog.tsx', line: 1, literal: 'bg-fuchsia-900' },
+  ])
+  assert.deepEqual(replaced.staleBaseline, [
+    { file: 'src/components/dialogs/ExportDialog.tsx', literal: 'bg-green-500/10', excess: 1 },
+  ])
+
+  const prependedRoot = fixture({
+    'src/components/dialogs/ExportDialog.tsx': [
+      "export const added = 'border-l-red-500'",
+      "export const legacyOk = 'bg-green-500/10'",
+      "export const legacyErr = 'bg-red-500/10'",
+    ].join('\n'),
+  })
+  const prepended = checkColorLiterals(prependedRoot)
+  assert.deepEqual(prepended.violations, [
+    { file: 'src/components/dialogs/ExportDialog.tsx', line: 1, literal: 'border-l-red-500' },
+  ])
+  assert.deepEqual(prepended.staleBaseline, [])
+
+  const shrunkRoot = fixture({
+    'src/components/dialogs/ExportDialog.tsx': "export const legacyErr = 'bg-red-500/10'\n",
+  })
+  const shrunk = checkColorLiterals(shrunkRoot)
+  assert.deepEqual(shrunk.violations, [])
+  assert.deepEqual(shrunk.staleBaseline, [
+    { file: 'src/components/dialogs/ExportDialog.tsx', literal: 'bg-green-500/10', excess: 1 },
+  ])
+})
+
+test('拦截逻辑块边框前缀与小数透明度改写，不将 /10.5 误判为基线 /10', () => {
+  assert.deepEqual(
+    findTailwindColorScales(
+      "export const cls = 'border-bs-red-500 border-be-red-500 hover:border-bs-red-500/20 border-b-red-500 bg-red-500/10.5'",
+    ),
+    [
+      { line: 1, literal: 'border-bs-red-500' },
+      { line: 1, literal: 'border-be-red-500' },
+      { line: 1, literal: 'border-bs-red-500/20' },
+      { line: 1, literal: 'border-b-red-500' },
+      { line: 1, literal: 'bg-red-500/10.5' },
+    ],
+  )
+
+  const decimalOpacityRoot = fixture(baselineFiles({
+    'src/components/dialogs/ExportDialog.tsx': "export const cls = 'bg-green-500/10 bg-red-500/10.5'\n",
+    'scripts/check-color-literals.mjs': fs.readFileSync(script, 'utf8'),
+  }))
+  const decimalCheck = checkColorLiterals(decimalOpacityRoot)
+  assert.deepEqual(decimalCheck.violations, [
+    { file: 'src/components/dialogs/ExportDialog.tsx', line: 1, literal: 'bg-red-500/10.5' },
+  ])
+  assert.deepEqual(decimalCheck.staleBaseline, [
+    { file: 'src/components/dialogs/ExportDialog.tsx', literal: 'bg-red-500/10', excess: 1 },
+  ])
+  const decimalCli = spawnSync(
+    process.execPath,
+    [path.join(decimalOpacityRoot, 'scripts/check-color-literals.mjs')],
+    { encoding: 'utf8', windowsHide: true },
+  )
+  assert.equal(decimalCli.status, 1)
+  assert.match(decimalCli.stderr, /bg-red-500\/10\.5/u)
+
+  const logicalBorderRoot = fixture(baselineFiles({
+    'src/components/dialogs/ExportDialog.tsx': [
+      "export const legacy = 'bg-green-500/10 bg-red-500/10'",
+      "export const added = 'border-bs-red-500 border-be-red-500 hover:border-bs-red-500/20 border-b-red-500'",
+    ].join('\n'),
+    'scripts/check-color-literals.mjs': fs.readFileSync(script, 'utf8'),
+  }))
+  const logicalCheck = checkColorLiterals(logicalBorderRoot)
+  assert.deepEqual(
+    logicalCheck.violations.map(({ line, literal }) => `${line}:${literal}`),
+    [
+      '2:border-bs-red-500',
+      '2:border-be-red-500',
+      '2:border-bs-red-500/20',
+      '2:border-b-red-500',
+    ],
+  )
+  assert.deepEqual(logicalCheck.staleBaseline, [])
+  const logicalCli = spawnSync(
+    process.execPath,
+    [path.join(logicalBorderRoot, 'scripts/check-color-literals.mjs')],
+    { encoding: 'utf8', windowsHide: true },
+  )
+  assert.equal(logicalCli.status, 1)
+  assert.match(logicalCli.stderr, /border-bs-red-500/u)
+  assert.match(logicalCli.stderr, /border-be-red-500/u)
+  assert.match(logicalCli.stderr, /border-bs-red-500\/20/u)
+
+  const compoundRoot = fixture(baselineFiles({
+    'src/components/dialogs/ExportDialog.tsx': [
+      "export const legacy = 'bg-green-500/10 bg-red-500/10'",
+      "export const added = 'inset-shadow-red-500 text-shadow-red-500 drop-shadow-red-500 inset-ring-red-500 shadow-red-500'",
+    ].join('\n'),
+    'scripts/check-color-literals.mjs': fs.readFileSync(script, 'utf8'),
+  }))
+  const compoundCheck = checkColorLiterals(compoundRoot)
+  assert.deepEqual(
+    compoundCheck.violations.map(({ line, literal }) => `${line}:${literal}`),
+    [
+      '2:inset-shadow-red-500',
+      '2:text-shadow-red-500',
+      '2:drop-shadow-red-500',
+      '2:inset-ring-red-500',
+      '2:shadow-red-500',
+    ],
+  )
+  assert.deepEqual(compoundCheck.staleBaseline, [])
+  const compoundCli = spawnSync(
+    process.execPath,
+    [path.join(compoundRoot, 'scripts/check-color-literals.mjs')],
+    { encoding: 'utf8', windowsHide: true },
+  )
+  assert.equal(compoundCli.status, 1)
+  assert.match(compoundCli.stderr, /inset-shadow-red-500/u)
+  assert.match(compoundCli.stderr, /text-shadow-red-500/u)
+  assert.match(compoundCli.stderr, /drop-shadow-red-500/u)
+  assert.match(compoundCli.stderr, /inset-ring-red-500/u)
+
+  const tw42Root = fixture(baselineFiles({
+    'src/components/dialogs/ExportDialog.tsx': [
+      "export const legacy = 'bg-green-500/10 bg-red-500/10'",
+      "export const added = 'bg-mauve-500 text-olive-600 border-mist-400 bg-taupe-300 bg-red-500/(--opacity)'",
+    ].join('\n'),
+    'scripts/check-color-literals.mjs': fs.readFileSync(script, 'utf8'),
+  }))
+  const tw42Check = checkColorLiterals(tw42Root)
+  assert.deepEqual(
+    tw42Check.violations.map(({ line, literal }) => `${line}:${literal}`),
+    [
+      '2:bg-mauve-500',
+      '2:text-olive-600',
+      '2:border-mist-400',
+      '2:bg-taupe-300',
+      '2:bg-red-500/(--opacity)',
+    ],
+  )
+  assert.deepEqual(tw42Check.staleBaseline, [])
+  const tw42Cli = spawnSync(
+    process.execPath,
+    [path.join(tw42Root, 'scripts/check-color-literals.mjs')],
+    { encoding: 'utf8', windowsHide: true },
+  )
+  assert.equal(tw42Cli.status, 1)
+  assert.match(tw42Cli.stderr, /bg-mauve-500/u)
+  assert.match(tw42Cli.stderr, /bg-red-500\/\(--opacity\)/u)
 })

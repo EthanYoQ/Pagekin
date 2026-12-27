@@ -117,9 +117,11 @@ describe('skill settings broken bindings (#1419)', () => {
 
     const alert = page.getByRole('alert', { name: '章节正文失效绑定' })
     await expect.element(alert).toBeVisible()
+    await expect.element(alert.getByText('这个 Skill 失效了，生成会被拦下。')).toBeVisible()
+    await act(async () => alert.getByText('查看原因').click())
     await expect.element(alert.getByText(/user:deleted-style/u)).toBeVisible()
 
-    await act(async () => alert.getByRole('button', { name: '清除失效绑定' }).click())
+    await act(async () => alert.getByRole('button', { name: '清除绑定' }).click())
 
     await vi.waitFor(() => expect(drafting.value).toBe(''))
     expect(drafting.querySelector('option[value="user:deleted-style"]')).toBeNull()
@@ -147,9 +149,10 @@ describe('skill settings broken bindings (#1419)', () => {
 
     const alert = page.getByRole('alert', { name: 'AI 审稿失效绑定' })
     await expect.element(alert).toBeVisible()
+    await act(async () => alert.getByText('查看原因').click())
     await expect.element(alert.getByText(/安装的附带文件缺失或已被改动/u)).toBeVisible()
 
-    await act(async () => alert.getByRole('button', { name: '清除失效绑定' }).click())
+    await act(async () => alert.getByRole('button', { name: '清除绑定' }).click())
     await vi.waitFor(() => expect(review.value).toBe(''))
     expect(state.getBindings()).toEqual({})
   })
@@ -157,10 +160,10 @@ describe('skill settings broken bindings (#1419)', () => {
   it.each([
     ['relative-reference', '---\nname: bad-ref\n---\nRead references/missing.md before writing.', /引用了未随 Skill 提供的文件/u],
     ['script-dependency', '---\nname: bad-script\n---\nRun scripts/check.py before writing.', /依赖脚本/u],
-    ['hook-dependency', '---\nname: bad-hook\n---\nInstall hooks/pre.sh before writing.', /依赖 hook/u],
-    ['subagent-dependency', '---\nname: bad-sub\n---\nDelegate to a subagent for review.', /依赖子代理/u],
-    ['tool-dependency', '---\nname: bad-tool\n---\nUse the read_file tool before writing.', /依赖工具调用/u],
-    ['content-too-large', `---\nname: bad-size\n---\n${'a'.repeat(65 * 1024)}`, /内容超过 64 KiB/u],
+    ['hook-dependency', '---\nname: bad-hook\n---\nInstall hooks/pre.sh before writing.', /依赖自动触发脚本/u],
+    ['subagent-dependency', '---\nname: bad-sub\n---\nDelegate to a subagent for review.', /依赖外部协作任务/u],
+    ['tool-dependency', '---\nname: bad-tool\n---\nUse the read_file tool before writing.', /依赖外部工具操作/u],
+    ['content-too-large', `---\nname: bad-size\n---\n${'a'.repeat(65 * 1024)}`, /超出了长度上限/u],
   ] as const)('surfaces compatibility reason %s for an incompatible bound skill', async (reasonKey, content, pattern) => {
     const dirName = `incompat-${reasonKey}`
     setupScenario({
@@ -181,6 +184,7 @@ describe('skill settings broken bindings (#1419)', () => {
 
     const alert = page.getByRole('alert', { name: '设定与规划失效绑定' })
     await expect.element(alert).toBeVisible()
+    await act(async () => alert.getByText('查看原因').click())
     await expect.element(alert.getByText(pattern)).toBeVisible()
   })
 
@@ -203,9 +207,10 @@ describe('skill settings broken bindings (#1419)', () => {
 
     const alert = page.getByRole('alert', { name: '章节正文失效绑定' })
     await expect.element(alert).toBeVisible()
+    await act(async () => alert.getByText('查看原因').click())
     await expect.element(alert.getByText(/目录名包含不支持的字符/u)).toBeVisible()
 
-    await act(async () => alert.getByRole('button', { name: '清除失效绑定' }).click())
+    await act(async () => alert.getByRole('button', { name: '清除绑定' }).click())
     await vi.waitFor(() => expect(drafting.value).toBe(''))
     expect(state.getBindings()).toEqual({})
   })
@@ -233,9 +238,10 @@ describe('skill settings broken bindings (#1419)', () => {
 
     const alert = page.getByRole('alert', { name: 'Revision and pre-final polish invalid binding' })
     await expect.element(alert).toBeVisible()
+    await act(async () => alert.getByText('View reason').click())
     await expect.element(alert.getByText(/target language does not match/u)).toBeVisible()
 
-    await act(async () => alert.getByRole('button', { name: 'Clear invalid binding' }).click())
+    await act(async () => alert.getByRole('button', { name: 'Clear binding' }).click())
     await vi.waitFor(() => expect(refinement.value).toBe(''))
     expect(state.getBindings()).toEqual({})
   })
@@ -267,6 +273,7 @@ describe('skill settings broken bindings (#1419)', () => {
 
     const alert = page.getByRole('alert', { name: '章节正文失效绑定' })
     await expect.element(alert).toBeVisible()
+    await act(async () => alert.getByText('查看原因').click())
     await expect.element(alert.getByText(/dir-alpha/u)).toBeVisible()
     await expect.element(alert.getByText(/dir-beta/u)).toBeVisible()
   })
@@ -290,7 +297,8 @@ describe('skill settings broken bindings (#1419)', () => {
     const drafting = container!.querySelector<HTMLSelectElement>('select[aria-label="Chapter drafting skill"]')!
     expect(drafting.value).toBe('user:legacy-dir')
 
-    await act(async () => page.getByRole('button', { name: 'Uninstall frontmatter-alias' }).click())
+    await act(async () => page.getByRole('button', { name: 'More actions for frontmatter-alias' }).click())
+    await act(async () => page.getByRole('menuitem', { name: 'Uninstall…' }).click())
     await act(async () => page.getByRole('dialog').getByRole('button', { name: 'Confirm' }).click())
 
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('skills:uninstall-user', 'legacy-dir'))
@@ -320,9 +328,12 @@ describe('skill settings broken bindings (#1419)', () => {
     })
     await mountSettings()
 
-    const uninstallButtons = container!.querySelectorAll<HTMLButtonElement>('button[aria-label="Uninstall shared-name"]')
-    expect(uninstallButtons).toHaveLength(2)
-    await act(async () => uninstallButtons[1].click())
+    const menuButtons = container!.querySelectorAll<HTMLButtonElement>('button[aria-label="More actions for shared-name"]')
+    expect(menuButtons).toHaveLength(2)
+    menuButtons[1].scrollIntoView({ block: 'center' })
+    await act(async () => menuButtons[1].click())
+    const uninstallItem = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(el => el.textContent === 'Uninstall…')!
+    await act(async () => uninstallItem.click())
     await act(async () => page.getByRole('dialog').getByRole('button', { name: 'Confirm' }).click())
 
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('skills:uninstall-user', 'other-dir'))

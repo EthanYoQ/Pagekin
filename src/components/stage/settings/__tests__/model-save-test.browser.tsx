@@ -14,6 +14,7 @@ import { useLocaleStore } from '../../../../stores/locale-store'
 import { navigate } from '../../../../stores/navigation/navigation-intents'
 import { leaveSettings, settleSettingsLeave } from '../../../settings/unsaved-settings'
 import { resetPromptLedger } from '../../../star-prompt/__tests__/ledger-fixture'
+import { toast } from '../../../ui/Toast'
 import StageSettings from '../StageSettings'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -127,6 +128,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   vi.useRealTimers()
+  vi.restoreAllMocks()
   await act(async () => settleSettingsLeave(false))
   await unmount()
   delete win.aiNovelAPI
@@ -134,13 +136,15 @@ afterEach(async () => {
 })
 
 describe('第一次加模型（#1250 F2）', () => {
-  it('中文界面从「添加模型」进来：DeepSeek 已填好，只差 Key；保存时测一次，通过就关表单，列表上方有「已连通」和一条 Star 条', async () => {
+  it('中文界面从「添加模型」进来：DeepSeek 已填好，只差 Key；保存时测一次，通过就关表单，弹「已连通」Toast 且列表上方有一条 Star 条', async () => {
+    const successToast = vi.spyOn(toast, 'success').mockImplementation(() => '')
     navigate({ kind: 'settings', section: 'llm', addModel: true })
     await mount()
     expect(formTitle()).toBe('新建模型配置')
     expect(baseUrlInput().value).toBe('https://api.deepseek.com')
     expect(modelNameInput().value).toBe('deepseek-v4-flash')
     expect(host!.textContent).toContain('保存前还需填写：API Key。')
+    expect(stars()).toHaveLength(0)
 
     await type(keyInput(), 'sk-first')
     await click('保存配置')
@@ -149,7 +153,7 @@ describe('第一次加模型（#1250 F2）', () => {
     expect(testConnection).toHaveBeenCalledWith(expect.objectContaining({ provider: 'deepseek', baseUrl: 'https://api.deepseek.com', modelName: 'deepseek-v4-flash', apiKey: 'sk-first' }))
     expect(saves).toEqual([expect.objectContaining({ provider: 'deepseek', modelName: 'deepseek-v4-flash', apiKey: 'sk-first' })])
     await expect.poll(formTitle).toBeUndefined()
-    expect(host!.querySelector('.pi-notice-title')?.textContent).toBe('「deepseek-v4-flash」已连通')
+    expect(successToast).toHaveBeenCalledWith('「deepseek-v4-flash」已连通')
     expect(stars()).toHaveLength(1)
     const list = host!.querySelector('.stage-set-models')!
     expect(stars()[0].compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -176,7 +180,8 @@ describe('第一次加模型（#1250 F2）', () => {
 })
 
 describe('保存前先测连接（#1250 F2）', () => {
-  it('测试失败：表单和原因留着，没有保存；「改一下再试」把光标放进 Key；「仍然保存」不再测，存完有 Star 条、没有「已连通」', async () => {
+  it('测试失败：表单和原因留着，没有保存，表单里不嵌 Star 条；「改一下再试」把光标放进 Key；「仍然保存」不再测，存完回到列表有 Star 条、不弹「已连通」', async () => {
+    const successToast = vi.spyOn(toast, 'success').mockImplementation(() => '')
     testConnection.mockResolvedValue(KEY_REJECTED)
     await editSaved()
     await click('保存配置')
@@ -184,7 +189,7 @@ describe('保存前先测连接（#1250 F2）', () => {
     expect(formTitle()).toBe('编辑：主力')
     expect(saves).toEqual([])
     expect(button('保存配置')!.disabled).toBe(false)
-    expect(stars()).toHaveLength(1)
+    expect(stars()).toHaveLength(0)
 
     await click('改一下再试')
     expect(document.activeElement).toBe(keyInput())
@@ -194,7 +199,7 @@ describe('保存前先测连接（#1250 F2）', () => {
     await expect.poll(formTitle).toBeUndefined()
     expect(testConnection).toHaveBeenCalledTimes(1)
     expect(saves).toEqual([expect.objectContaining({ id: 'saved' })])
-    expect(host!.textContent).not.toContain('已连通')
+    expect(successToast).not.toHaveBeenCalled()
     expect(stars()).toHaveLength(1)
   })
 
@@ -377,43 +382,48 @@ describe('保存前先测连接（#1250 F2）', () => {
     await expect.poll(() => saves.length).toBe(1)
   })
 
-  it('思考模型测通也算「已连通」；关过 Star 条的不再出现', async () => {
+  it('思考模型测通也弹「已连通」Toast；列表关过 Star 条后不再出现', async () => {
+    const successToast = vi.spyOn(toast, 'success').mockImplementation(() => '')
     testConnection.mockResolvedValue({ success: true, thinkingOnly: true })
     await editSaved()
-    await click('关闭')
     await click('保存配置')
     await expect.poll(formTitle).toBeUndefined()
-    expect(host!.textContent).toContain('「主力」已连通')
+    expect(successToast).toHaveBeenCalledWith('「主力」已连通')
+    expect(stars()).toHaveLength(1)
+    await click('关闭')
     expect(stars()).toHaveLength(0)
   })
 
-  it('检索模型页保存后也只有一条 Star 条；再打开重排表单还是一条', async () => {
+  it('检索模型页编辑时不嵌 Star 条，保存后回到列表只有一条 Star 条', async () => {
+    const successToast = vi.spyOn(toast, 'success').mockImplementation(() => '')
     useLayoutStore.setState({ settingsSection: 'embedding' })
     await mount([BGE])
     await click('编辑「BGE」')
-    expect(stars()).toHaveLength(1)
+    expect(stars()).toHaveLength(0)
     await click('保存配置')
     await expect.poll(() => button('保存配置')).toBeUndefined()
-    expect(host!.textContent).toContain('「BGE」已连通')
+    expect(successToast).toHaveBeenCalledWith('「BGE」已连通')
     expect(stars()).toHaveLength(1)
     await act(async () => host!.querySelector<HTMLButtonElement>('.stage-set-rerank-head')!.click())
     await click('添加重排模型')
     expect(stars()).toHaveLength(1)
   })
 
-  it('重排模型测通后也写「已连通」，不加 Star 条；「仍然保存」不写', async () => {
+  it('重排模型测通后也弹「已连通」Toast，不加 Star 条；「仍然保存」不弹', async () => {
+    const successToast = vi.spyOn(toast, 'success').mockImplementation(() => '')
     await openRerank()
     await click('保存配置')
     await expect.poll(() => button('保存配置')).toBeUndefined()
-    expect(host!.querySelector('[data-rerank-section]')!.textContent).toContain('「重排」已连通')
+    expect(successToast).toHaveBeenCalledWith('「重排」已连通')
     expect(stars()).toHaveLength(0)
 
+    successToast.mockClear()
     testConnection.mockResolvedValue(failed('error.rerankTestHttpError', 401))
     await click('编辑「重排」')
     await click('保存配置')
     await click('仍然保存')
     await expect.poll(() => button('保存配置')).toBeUndefined()
-    expect(host!.textContent).not.toContain('已连通')
+    expect(successToast).not.toHaveBeenCalled()
   })
 
   it.each([402, 429, 500])('检索模型 %d 时给「再试一次」，不把光标放进任何输入框', async status => {

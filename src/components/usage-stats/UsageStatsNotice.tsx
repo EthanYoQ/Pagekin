@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { ChevronDown } from 'lucide-react'
 import { failureText } from '../../i18n/app-errors'
 import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
 import { InkDialog } from '../stage/InkDialog'
@@ -38,8 +39,9 @@ export default function UsageStatsNotice() {
         '執筆内容、タイトル、プロンプト、ファイルのパス、APIキーは送信しません。設定からいつでも参加をやめられます。',
       )}</p>
       <div>
-        <Button variant="text" size="sm" className="usage-stats-reveal" aria-expanded={showContents} onClick={() => setShowContents(shown => !shown)}>
+        <Button variant="text" size="sm" className="usage-stats-reveal usage-stats-toggle" aria-expanded={showContents} onClick={() => setShowContents(shown => !shown)}>
           {text('查看详细内容', 'View details', '詳しい内容を見る')}
+          <ChevronDown size={14} aria-hidden="true" className="usage-stats-toggle-chevron" />
         </Button>
       </div>
       {showContents && <UsageStatsContents view={view} />}

@@ -11,7 +11,7 @@ describe('model settings contract', () => {
     const settingsModal = source('src/components/settings/ModelForm.tsx') + source('src/components/settings/ModelNameField.tsx')
 
     for (const field of [
-      ['model（模型名称）', 'model'],
+      ['模型名称', 'Model name'],
       ['Base URL', 'Base URL'],
       ['API Key', 'API Key'],
       ["上下文窗口", 'Context Window'],

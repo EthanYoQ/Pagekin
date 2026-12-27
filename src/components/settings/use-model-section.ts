@@ -12,6 +12,7 @@ import { isAutoReasoningProbeEligible } from '../../shared/reasoning-auto-probe'
 import { randomUUID } from '../../utils/id'
 import { alertError } from '../ui/AlertDialog'
 import { confirm } from '../ui/Confirm'
+import { toast } from '../ui/Toast'
 
 function runUsesModel(run: WorkflowRun, modelId: string, defaultModelId: string | null): boolean {
   if (run.generationModelIds && run.generationModelIds.length > 0) {
@@ -131,6 +132,11 @@ export function useModelSection(purposes: ModelProfile['purposes']) {
       if (filtered.length === 0 && !await setDefault(model.id)) return
       setEditingModel(null)
       setSaved({ modelId: model.id, connected })
+      if (connected) {
+        const { text } = useLocaleStore.getState()
+        const name = model.name || model.modelName
+        toast.success(text(`「${name}」已连通`, `“${name}” is connected`, `「${name}」に接続できました`))
+      }
     } catch (error) {
       const { text } = useLocaleStore.getState()
       void alertError(displayedErrorMessage(currentInterfaceLocale(), error), { title: text('模型设置保存失败', 'Model settings could not be saved', 'モデル設定を保存できませんでした。') })

@@ -20,12 +20,13 @@ let container: HTMLDivElement | undefined
 
 const ALL_PROVIDERS = ['openai', 'novelai', 'deepseek', 'gemini', 'xai', 'siliconflow', 'opencode-go', 'ollama', 'lmstudio', 'bigmodel', 'bigmodel-anthropic', 'custom']
 
-async function renderForm(purposes: ModelProfile['purposes'], provider: ModelProfile['provider'] = 'openai', locale: InterfaceLocale = 'zh-CN') {
+async function renderForm(purposes: ModelProfile['purposes'], provider: ModelProfile['provider'] = 'openai', locale: InterfaceLocale = 'zh-CN', baseUrl?: string) {
   useLocaleStore.setState({ interfaceLocale: locale, locale: copyLocale(locale) })
   const onChange = vi.fn()
+  const presetUrl = BUILTIN_PRESETS.find(item => item.provider === provider)?.baseUrl
   const model: ModelProfile = {
     id: 'form-model', name: 'Form model', provider, protocol: 'openai', modelName: 'm',
-    apiKey: '', baseUrl: 'http://127.0.0.1:9/v1', temperature: 0.7, maxTokens: 4000, purposes,
+    apiKey: '', baseUrl: baseUrl ?? presetUrl ?? 'http://127.0.0.1:9/v1', temperature: 0.7, maxTokens: 4000, purposes,
   }
   container = document.createElement('div')
   document.body.append(container)
@@ -94,10 +95,15 @@ it.each([
   ['zh-CN', '已自动填入 BigModel（智谱） 官方地址'],
   ['en-US', 'The official BigModel (Zhipu) URL was filled automatically.'],
   ['ja-JP', 'BigModel（智譜） の公式アドレスを自動入力しました。'],
-] as const)('%s：Base URL 提示写服务商的名字，不写内部 id', async (locale, expected) => {
+] as const)('%s：Base URL 与预设一致时提示写服务商的名字，改成自定义地址后隐藏官方地址提示', async (locale, expected) => {
   await renderForm(['generation'], 'bigmodel', locale)
   expect(container!.textContent).toContain(expected)
   expect(container!.textContent).not.toContain('bigmodel 官方')
+
+  await act(async () => root?.unmount())
+  container?.remove()
+  await renderForm(['generation'], 'bigmodel', locale, 'https://relay.example.com/v1')
+  expect(container!.textContent).not.toContain(expected)
 })
 
 it.each([

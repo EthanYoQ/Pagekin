@@ -1,9 +1,11 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { page } from 'vitest/browser'
+import { page, userEvent } from 'vitest/browser'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
+import { actionToast } from '../../ui/ActionToast'
+import { toast } from '../../ui/Toast'
 import SkillSettings from '../SkillSettings'
 import { leaveSettings } from '../unsaved-settings'
 
@@ -93,41 +95,70 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
+async function openImportDialog(locale: 'en-US' | 'zh-CN' = 'en-US') {
+  const trigger = page.getByRole('button', { name: locale === 'zh-CN' ? '导入 Skill…' : 'Import skill…' })
+  await act(async () => trigger.click())
+  const dialog = page.getByRole('dialog', { name: locale === 'zh-CN' ? '导入 Skill' : 'Import skill' })
+  await expect.element(dialog).toBeVisible()
+  return dialog
+}
+
+async function clickCardMenuItem(rawLabel: string, itemLabel: string, locale: 'en-US' | 'zh-CN' = 'en-US') {
+  const menuName = locale === 'zh-CN' ? `「${rawLabel}」更多操作` : `More actions for ${rawLabel}`
+  await act(async () => page.getByRole('button', { name: menuName }).click())
+  await act(async () => page.getByRole('menuitem', { name: itemLabel, exact: true }).click())
+}
+
 describe('writing skill settings', () => {
-  it('inspects a local skill folder picked in the main process and lists what it merges and skips', async () => {
-    await act(async () => page.getByRole('button', { name: 'Choose folder' }).click())
-    const card = page.getByRole('group', { name: 'Skill to install' })
+  it('opens the 580px import dialog without a close ×, inspects a local skill folder, tucks file lists in details, and restores focus on close', async () => {
+    const importTrigger = page.getByRole('button', { name: 'Import skill…' })
+    const dialog = await openImportDialog('en-US')
+    expect(dialog.element().querySelector('.pi-dialog-close')).toBeNull()
+
+    await act(async () => dialog.getByRole('button', { name: 'Choose folder' }).click())
+    const card = dialog.getByRole('group', { name: 'Skill to install' })
     await expect.element(card.getByText('scene-voice', { exact: true })).toBeVisible()
+    await expect.element(card.getByText(/Bilingual/u)).toBeVisible()
+    expect(card.element().textContent).not.toContain('bilingual')
+    expect(card.element().textContent).not.toContain('KiB')
+
+    await act(async () => card.getByText('Included files').click())
     await expect.element(card.getByText(/references\/voice\.md/u)).toBeVisible()
     await expect.element(card.getByText(/scripts\/lint\.py/u)).toBeVisible()
     expect(invoke).toHaveBeenCalledWith('skills:pick-local', 'folder')
-    await expect.element(page.getByRole('button', { name: 'Confirm install' })).toBeEnabled()
+    await expect.element(dialog.getByRole('button', { name: 'Install', exact: true })).toBeEnabled()
+
+    await act(async () => dialog.getByRole('button', { name: 'Cancel', exact: true }).click())
+    await vi.waitFor(() => expect(document.activeElement).toBe(importTrigger.element()))
   })
 
   it('lists links the skill cites but cannot install while still allowing installation', async () => {
     invoke.mockImplementation(async (channel: string) => channel === 'skills:pick-local'
       ? { success: true, cancelled: false, inspection: { ...localInspection, unbundledReferences: ['FORMS.md', 'image.png'] } }
       : ipcResult(channel))
-    await act(async () => page.getByRole('button', { name: 'Choose folder' }).click())
-    const card = page.getByRole('group', { name: 'Skill to install' })
-    await expect.element(card.getByText(/the model cannot see them: FORMS\.md, image\.png/u)).toBeVisible()
-    await expect.element(page.getByRole('button', { name: 'Confirm install' })).toBeEnabled()
+    const dialog = await openImportDialog('en-US')
+    await act(async () => dialog.getByRole('button', { name: 'Choose folder' }).click())
+    const card = dialog.getByRole('group', { name: 'Skill to install' })
+    await act(async () => card.getByText('Included files').click())
+    await expect.element(card.getByText(/AI cannot see them: FORMS\.md, image\.png/u)).toBeVisible()
+    await expect.element(dialog.getByRole('button', { name: 'Install', exact: true })).toBeEnabled()
 
-    useLocaleStore.setState({ locale: 'zh-CN' })
-    await act(async () => page.getByRole('button', { name: 'Choose folder' }).click())
-    await expect.element(page.getByRole('group', { name: '待安装的 Skill' })
-      .getByText('SKILL.md 引用了这些文件，但它们不会随 Skill 安装，模型看不到：FORMS.md、image.png')).toBeVisible()
+    await act(async () => useLocaleStore.getState().setLocale('zh-CN'))
+    await act(async () => page.getByRole('button', { name: '选择文件夹' }).click())
+    const zhCard = page.getByRole('group', { name: '待安装的 Skill' })
+    await expect.element(zhCard.getByText(/AI 看不到：FORMS\.md、image\.png/u)).toBeVisible()
   })
 
   it('installs a local candidate by its id after the application confirmation', async () => {
-    await act(async () => page.getByRole('button', { name: 'Choose file' }).click())
-    await expect.element(page.getByRole('group', { name: 'Skill to install' })).toBeVisible()
-    await act(async () => page.getByRole('button', { name: 'Confirm install' }).click())
-    await act(async () => page.getByRole('dialog').getByRole('button', { name: 'Confirm' }).click())
+    const dialog = await openImportDialog('en-US')
+    await act(async () => dialog.getByRole('button', { name: 'Choose file' }).click())
+    await expect.element(dialog.getByRole('group', { name: 'Skill to install' })).toBeVisible()
+    await act(async () => dialog.getByRole('button', { name: 'Install', exact: true }).click())
+    await act(async () => page.getByRole('dialog', { name: 'Install writing skill' }).getByRole('button', { name: 'Confirm' }).click())
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('skills:install-local', 'candidate-1'))
     expect(invoke).toHaveBeenCalledWith('skills:pick-local', 'file')
     expect(invoke).not.toHaveBeenCalledWith('skills:install-github', expect.anything())
-    await vi.waitFor(() => expect(page.getByRole('group', { name: 'Skill to install' }).query()).toBeNull())
+    await vi.waitFor(() => expect(page.getByRole('dialog', { name: 'Import skill' }).query()).toBeNull())
   })
 
   it('drops the candidate the main process discarded when installation fails', async () => {
@@ -137,35 +168,37 @@ describe('writing skill settings', () => {
         ? new Promise(answer => { answerInstall = answer; requested() })
         : ipcResult(channel))
     })
-    await act(async () => page.getByRole('button', { name: 'Choose folder' }).click())
-    await act(async () => page.getByRole('button', { name: 'Confirm install' }).click())
-    await act(async () => page.getByRole('dialog').getByRole('button', { name: 'Confirm' }).click())
+    const dialog = await openImportDialog('en-US')
+    await act(async () => dialog.getByRole('button', { name: 'Choose folder' }).click())
+    await act(async () => dialog.getByRole('button', { name: 'Install', exact: true }).click())
+    await act(async () => page.getByRole('dialog', { name: 'Install writing skill' }).getByRole('button', { name: 'Confirm' }).click())
     await installRequested
     await act(async () => answerInstall({
       success: false,
       failure: { code: 'WRITING_SKILL_REJECTED', note: { key: 'error.writingSkillWriteFailed' } },
     }))
 
-    expect(page.getByRole('alert').element()).toHaveTextContent('Not installed: the files could not be written. Check disk space, then choose or inspect the skill again.')
-    expect(page.getByRole('group', { name: 'Skill to install' }).query()).toBeNull()
+    expect(dialog.getByRole('alert').element()).toHaveTextContent('Not installed: the files could not be written. Check disk space, then choose or inspect the skill again.')
+    expect(dialog.getByRole('group', { name: 'Skill to install' }).query()).toBeNull()
     const leave = vi.fn()
     leaveSettings(leave)
     expect(leave).toHaveBeenCalledOnce()
   })
 
-  it('keeps the page unchanged when the picker is cancelled and shows main-process errors', async () => {
+  it('keeps the dialog unchanged when the picker is cancelled and shows main-process errors inside the dialog', async () => {
     invoke.mockImplementation(async (channel: string) => channel === 'skills:pick-local'
       ? { success: true, cancelled: true }
       : ipcResult(channel))
-    await act(async () => page.getByRole('button', { name: 'Choose folder' }).click())
-    expect(page.getByRole('group', { name: 'Skill to install' }).query()).toBeNull()
-    expect(page.getByRole('alert').query()).toBeNull()
+    const dialog = await openImportDialog('en-US')
+    await act(async () => dialog.getByRole('button', { name: 'Choose folder' }).click())
+    expect(dialog.getByRole('group', { name: 'Skill to install' }).query()).toBeNull()
+    expect(dialog.getByRole('alert').query()).toBeNull()
 
     invoke.mockImplementation(async (channel: string) => channel === 'skills:pick-local'
       ? { success: false, failure: { code: 'WRITING_SKILL_REJECTED', note: { key: 'error.writingSkillSymlink' } } }
       : ipcResult(channel))
-    await act(async () => page.getByRole('button', { name: 'Choose folder' }).click())
-    await expect.element(page.getByRole('alert')).toHaveTextContent(/symbolic link/u)
+    await act(async () => dialog.getByRole('button', { name: 'Choose folder' }).click())
+    await expect.element(dialog.getByRole('alert')).toHaveTextContent(/symbolic link/u)
   })
 
   it('marks an installed skill whose reference files were damaged and keeps it out of stage bindings', async () => {
@@ -183,31 +216,37 @@ describe('writing skill settings', () => {
     await act(async () => root?.render(<SkillSettings />))
 
     const library = page.getByRole('region', { name: 'Skill library' })
-    await expect.element(library.getByText('Damaged', { exact: true })).toBeVisible()
+    await expect.element(library.getByText('Unavailable: bundled files damaged', { exact: true })).toBeVisible()
+    await act(async () => library.getByText('View reason').click())
     await expect.element(library.getByText(/uninstall and import the skill again/u)).toBeVisible()
     expect(container?.querySelector('option[value="user:scene-voice"]')).toBeNull()
   })
 
-  it('inspects a GitHub candidate before offering installation', async () => {
+  it('inspects a GitHub candidate inside the import dialog before offering installation', async () => {
+    const dialog = await openImportDialog('en-US')
     await act(async () => {
-      await page.getByLabelText('GitHub skill URL').fill('https://github.com/acme/scene-craft')
-      await page.getByRole('button', { name: 'Inspect' }).click()
+      await dialog.getByText('Import from GitHub').click()
+      await dialog.getByLabelText('GitHub skill URL').fill('https://github.com/acme/scene-craft')
+      await dialog.getByRole('button', { name: 'Inspect', exact: true }).click()
     })
-    await expect.element(page.getByText('scene-craft', { exact: true })).toBeVisible()
-    await expect.element(page.getByRole('button', { name: 'Confirm install' })).toBeEnabled()
+    await expect.element(dialog.getByText('scene-craft', { exact: true })).toBeVisible()
+    await expect.element(dialog.getByRole('button', { name: 'Install', exact: true })).toBeEnabled()
     expect(invoke).toHaveBeenCalledWith('skills:inspect-github', 'https://github.com/acme/scene-craft')
   })
 
   it('uses the application confirmation dialog before installation', async () => {
+    const dialog = await openImportDialog('en-US')
     await act(async () => {
-      await page.getByLabelText('GitHub skill URL').fill('https://github.com/acme/scene-craft')
-      await page.getByRole('button', { name: 'Inspect' }).click()
-      await page.getByRole('button', { name: 'Confirm install' }).click()
+      await dialog.getByText('Import from GitHub').click()
+      await dialog.getByLabelText('GitHub skill URL').fill('https://github.com/acme/scene-craft')
+      await dialog.getByRole('button', { name: 'Inspect', exact: true }).click()
+      await dialog.getByRole('button', { name: 'Install', exact: true }).click()
     })
-    await expect.element(page.getByRole('dialog')).toBeVisible()
+    const confirmDialog = page.getByRole('dialog', { name: 'Install writing skill' })
+    await expect.element(confirmDialog).toBeVisible()
     expect(invoke).not.toHaveBeenCalledWith('skills:install-github', expect.anything())
-    await act(async () => page.getByRole('button', { name: 'Cancel' }).click())
-    await vi.waitFor(() => expect(page.getByRole('dialog').query()).toBeNull())
+    await act(async () => confirmDialog.getByRole('button', { name: 'Cancel' }).click())
+    await vi.waitFor(() => expect(confirmDialog.query()).toBeNull())
   })
 
   it('shows four project stages and persists one selected skill id', async () => {
@@ -267,7 +306,7 @@ describe('writing skill settings', () => {
     root = createRoot(container!)
     await act(async () => root?.render(<SkillSettings />))
 
-    await vi.waitFor(() => expect(container?.querySelector('p[role="alert"]')?.textContent).toBeTruthy())
+    await vi.waitFor(() => expect(container?.querySelector('[role="alert"]')?.textContent).toBeTruthy())
     const library = container?.querySelector('section[aria-labelledby="writing-skill-library-title"]')
     expect(library?.textContent).not.toContain('No skills available')
     expect(container?.querySelector('option[value^="builtin:"]')).not.toBeNull()
@@ -301,9 +340,9 @@ describe('writing skill settings', () => {
     })
     root = createRoot(container!)
     await act(async () => root?.render(<SkillSettings />))
-    await vi.waitFor(() => expect(container?.querySelector('p[role="alert"]')?.textContent).toBeTruthy())
+    await vi.waitFor(() => expect(container?.querySelector('[role="alert"]')?.textContent).toBeTruthy())
 
-    await act(async () => page.getByRole('button', { name: /^Uninstall / }).click())
+    await clickCardMenuItem('scene-voice', 'Uninstall…', 'en-US')
     await act(async () => page.getByRole('dialog').getByRole('button', { name: 'Confirm' }).click())
 
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('skills:uninstall-user', 'scene-voice'))
@@ -349,16 +388,16 @@ describe('writing skill settings', () => {
     })
     root = createRoot(container!)
     await act(async () => root?.render(<SkillSettings />))
-    await vi.waitFor(() => expect(container?.querySelector('button[aria-label="Uninstall frontmatter-alias"]')).not.toBeNull())
+    await vi.waitFor(() => expect(container?.querySelector('button[aria-label="More actions for frontmatter-alias"]')).not.toBeNull())
 
-    await act(async () => page.getByRole('button', { name: 'Uninstall frontmatter-alias' }).click())
+    await clickCardMenuItem('frontmatter-alias', 'Uninstall…', 'en-US')
     await act(async () => page.getByRole('dialog').getByRole('button', { name: 'Confirm' }).click())
 
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('skills:uninstall-user', 'legacy-dir'))
     expect(invoke).not.toHaveBeenCalledWith('skills:uninstall-user', 'frontmatter-alias')
   })
 
-  it('marks a language-mismatched skill as incompatible in the library when a book is open and compatible when no book is open (#1442)', async () => {
+  it('marks a language-mismatched skill as unavailable in the library when a book is open and hides status when compatible (#1442)', async () => {
     await act(async () => root?.unmount())
     useLocaleStore.setState({ locale: 'zh-CN' })
     useProjectStore.setState({
@@ -392,36 +431,37 @@ describe('writing skill settings', () => {
     })
     root = createRoot(container!)
     await act(async () => root?.render(<SkillSettings />))
-    await vi.waitFor(() => expect(container?.querySelector('button[aria-label="卸载 english-only"]')).not.toBeNull())
+    await vi.waitFor(() => expect(container?.querySelector('button[aria-label="「english-only」更多操作"]')).not.toBeNull())
 
     expect(container?.querySelector('option[value="user:english-only"]')).toBeNull()
 
     const findCard = (label: string) => {
-      const button = container?.querySelector(`button[aria-label="卸载 ${label}"]`)
-      return button?.parentElement ?? null
+      const button = container?.querySelector(`button[aria-label="「${label}」更多操作"]`)
+      return button?.closest('li') ?? null
     }
 
-    const englishCard = findCard('english-only')
-    expect(englishCard?.textContent).toContain('不兼容')
-    expect(englishCard?.textContent).not.toContain('已损坏')
-    expect(englishCard?.textContent).toContain('目标语言与当前作品写作语言不匹配')
-    expect(englishCard?.querySelector('.text-\\[var\\(--warn\\)\\]')?.textContent).toBe('不兼容')
+    const englishCard = findCard('english-only')!
+    expect(englishCard.textContent).toContain('全局库')
+    expect(englishCard.textContent).toContain('英文')
+    expect(englishCard.textContent).not.toContain('en-US')
+    expect(englishCard.querySelector('.skills-card-warn-text')?.textContent).toBe('不能用：与当前作品语言不匹配')
+    expect(englishCard.textContent).toContain('目标语言与当前作品写作语言不匹配')
 
-    const damagedCard = findCard('damaged-en')
-    expect(damagedCard?.textContent).toContain('已损坏')
-    expect(damagedCard?.textContent).toContain('安装的附带文件缺失或已被改动，请卸载后重新导入；目标语言与当前作品写作语言不匹配')
+    const damagedCard = findCard('damaged-en')!
+    expect(damagedCard.querySelector('.skills-card-warn-text')?.textContent).toBe('不能用：附带文件已损坏')
+    expect(damagedCard.textContent).toContain('安装的附带文件缺失或已被改动，请卸载后重新导入；目标语言与当前作品写作语言不匹配')
 
     await act(async () => useProjectStore.setState({ currentProject: null }))
-    await vi.waitFor(() => expect(findCard('english-only')?.textContent).toContain('兼容'))
-    expect(findCard('english-only')?.textContent).not.toContain('不兼容')
-    expect(findCard('english-only')?.textContent).not.toContain('目标语言与当前作品写作语言不匹配')
-    expect(findCard('english-only')?.querySelector('.text-\\[var\\(--ok\\)\\]')?.textContent).toBe('兼容')
-    expect(findCard('damaged-en')?.textContent).toContain('已损坏')
+    await vi.waitFor(() => expect(findCard('english-only')?.querySelector('.skills-card-warn')).toBeNull())
+    expect(findCard('english-only')?.textContent).not.toContain('不能用')
+    expect(findCard('english-only')?.textContent).not.toContain('兼容')
+    expect(findCard('damaged-en')?.querySelector('.skills-card-warn-text')?.textContent).toBe('不能用：附带文件已损坏')
     expect(findCard('damaged-en')?.textContent).not.toContain('目标语言与当前作品写作语言不匹配')
   })
 
   it('supports drag-and-drop single item inspection via inspectDroppedWritingSkill and rejects multi-file drops', async () => {
-    const dropzone = container!.querySelector<HTMLElement>('[data-testid="skill-dropzone"]')
+    const dialog = await openImportDialog('en-US')
+    const dropzone = dialog.element().querySelector<HTMLElement>('[data-testid="skill-dropzone"]')
     expect(dropzone).not.toBeNull()
 
     const firstFile = new File(['---\nname: one\n---\nOne.'], 'one.md', { type: 'text/markdown' })
@@ -449,13 +489,13 @@ describe('writing skill settings', () => {
     })
     expect(dropzone!.getAttribute('data-drag-over')).toBeNull()
     expect(inspectDroppedWritingSkill).not.toHaveBeenCalled()
-    await expect.element(page.getByRole('alert')).toHaveTextContent(/Drop one file, archive, or folder at a time/u)
+    await expect.element(dialog.getByRole('alert')).toHaveTextContent(/Drop one file, archive, or folder at a time/u)
 
     await act(async () => {
       dropzone!.dispatchEvent(makeDropEvent('drop', [firstFile]))
     })
     expect(inspectDroppedWritingSkill).toHaveBeenCalledWith(firstFile)
-    const card = page.getByRole('group', { name: 'Skill to install' })
+    const card = dialog.getByRole('group', { name: 'Skill to install' })
     await expect.element(card.getByText('scene-voice', { exact: true })).toBeVisible()
   })
 
@@ -478,14 +518,14 @@ describe('writing skill settings', () => {
       return ipcResult(channel)
     })
 
-    await act(async () => page.getByRole('button', { name: 'Choose folder' }).click())
-    const card = page.getByRole('group', { name: 'Skill to install' })
-    await expect.element(card.getByRole('button', { name: 'Global library' })).toHaveAttribute('aria-pressed', 'true')
-    await act(async () => card.getByRole('button', { name: 'Current book' }).click())
-    await expect.element(card.getByRole('button', { name: 'Current book' })).toHaveAttribute('aria-pressed', 'true')
+    const dialog = await openImportDialog('en-US')
+    await act(async () => dialog.getByRole('button', { name: 'Choose folder' }).click())
+    await expect.element(dialog.getByRole('button', { name: 'Global library' })).toHaveAttribute('aria-pressed', 'true')
+    await act(async () => dialog.getByRole('button', { name: 'Current book' }).click())
+    await expect.element(dialog.getByRole('button', { name: 'Current book' })).toHaveAttribute('aria-pressed', 'true')
 
-    await act(async () => page.getByRole('button', { name: 'Confirm install' }).click())
-    const confirmDialog = page.getByRole('dialog')
+    await act(async () => dialog.getByRole('button', { name: 'Install', exact: true }).click())
+    const confirmDialog = page.getByRole('dialog', { name: 'Install writing skill' })
     await expect.element(confirmDialog).toHaveTextContent(/current book/iu)
     await act(async () => confirmDialog.getByRole('button', { name: 'Confirm' }).click())
 
@@ -504,13 +544,13 @@ describe('writing skill settings', () => {
     ))
 
     await act(async () => useProjectStore.setState({ currentProject: null }))
-    await act(async () => page.getByRole('button', { name: 'Choose folder' }).click())
-    const noBookCard = page.getByRole('group', { name: 'Skill to install' })
-    await expect.element(noBookCard.getByRole('button', { name: 'Current book' })).toBeDisabled()
-    await expect.element(noBookCard.getByRole('button', { name: 'Global library' })).toHaveAttribute('aria-pressed', 'true')
+    const noBookDialog = await openImportDialog('en-US')
+    await act(async () => noBookDialog.getByRole('button', { name: 'Choose folder' }).click())
+    await expect.element(noBookDialog.getByRole('button', { name: 'Current book' })).toBeDisabled()
+    await expect.element(noBookDialog.getByRole('button', { name: 'Global library' })).toHaveAttribute('aria-pressed', 'true')
   })
 
-  it('views full builtin skill markdown, forks it into the live editor with byte counter & compatibility checks, and protects unsaved edits', async () => {
+  it('views stripped builtin skill guidance, tucks raw file in details, forks into live editor with limit warning & compatibility checks, and protects unsaved edits', async () => {
     invoke.mockImplementation(async (channel: string) => {
       if (channel === 'skills:save-custom') {
         return {
@@ -535,7 +575,10 @@ describe('writing skill settings', () => {
     await act(async () => page.getByRole('button', { name: 'View Natural Prose Refinement' }).click())
     const viewer = page.getByRole('dialog')
     await expect.element(viewer).toBeVisible()
-    await expect.element(viewer.getByText(/避免机械重复|Mechanical repetition/u)).toBeVisible()
+    expect(viewer.element().querySelector('.pi-dialog-close')).toBeNull()
+    const guidanceBody = viewer.element().querySelector('.skills-viewer-body')?.textContent ?? ''
+    expect(guidanceBody).not.toMatch(/^---/u)
+    expect(guidanceBody).toMatch(/避免机械重复|Mechanical repetition/u)
 
     await act(async () => viewer.getByRole('button', { name: 'Copy & edit…' }).click())
     const editor = page.getByRole('dialog')
@@ -545,18 +588,24 @@ describe('writing skill settings', () => {
     expect(forkedValue).toContain('自然语言润色（自定义）')
     expect(forkedValue).toContain('language: "zh-CN"')
     expect(forkedValue).not.toContain('language: "bilingual"')
-    await expect.element(editor.getByText(/\/ 64 KiB/u)).toBeVisible()
+    expect(editor.element().textContent).not.toContain('KiB')
 
     await act(async () => {
       await textarea.fill('---\nname: Natural Prose Refinement (Custom)\n---\nUse the read_file tool before revising.')
     })
-    await expect.element(editor.getByText(/Requires tool calls/u)).toBeVisible()
+    await expect.element(editor.getByText(/Requires external tool access/u)).toBeVisible()
+    expect(textarea.element().getAttribute('aria-invalid')).toBe('true')
     await expect.element(editor.getByRole('button', { name: 'Save skill' })).toBeDisabled()
+
+    await act(async () => {
+      await textarea.fill(`---\nname: Natural Prose Refinement (Custom)\n---\n${'a'.repeat(55 * 1024)}`)
+    })
+    await expect.element(editor.getByText(/Approaching the length limit/u)).toBeVisible()
 
     await act(async () => {
       await textarea.fill(`---\nname: Natural Prose Refinement (Custom)\n---\n${'a'.repeat(65 * 1024)}`)
     })
-    await expect.element(editor.getByText(/Content exceeds 64 KiB/u)).toBeVisible()
+    await expect.element(editor.getByText(/exceeds the length limit/u)).toBeVisible()
     await expect.element(editor.getByRole('button', { name: 'Save skill' })).toBeDisabled()
 
     const leave = vi.fn()
@@ -638,16 +687,16 @@ describe('writing skill settings', () => {
 
     root = createRoot(container!)
     await act(async () => root?.render(<SkillSettings />))
-    await vi.waitFor(() => expect(container?.querySelector('button[aria-label="Edit bundled-voice"]')).not.toBeNull())
+    await vi.waitFor(() => expect(container?.querySelector('button[aria-label="More actions for bundled-voice"]')).not.toBeNull())
 
-    await act(async () => page.getByRole('button', { name: 'Edit bundled-voice', exact: true }).click())
+    await clickCardMenuItem('bundled-voice', 'Edit…', 'en-US')
     const editor = page.getByRole('dialog')
     await expect.element(editor.getByText(/Retained reference files:\s*references\/voice\.md/u)).toBeVisible()
     const textarea = editor.getByLabelText('SKILL.md content')
     await act(async () => {
       await textarea.fill('---\nname: bundled-voice\ndescription: Updated voice bundle\n---\nNo bundled file cited now.')
     })
-    await expect.element(editor.getByText(/Unreferenced in SKILL\.md and dropped on save:\s*references\/voice\.md/u)).toBeVisible()
+    await expect.element(editor.getByText(/Unreferenced and dropped on save:\s*references\/voice\.md/u)).toBeVisible()
     await act(async () => {
       await textarea.fill('---\nname: bundled-voice\ndescription: Updated voice bundle\n---\nFollow references/voice.md closely.')
       await editor.getByRole('button', { name: 'Save skill' }).click()
@@ -667,7 +716,7 @@ describe('writing skill settings', () => {
     expect(savedOverwritePayload?.bundledFiles).toBeUndefined()
     expect(persistedBindings.drafting).toBe('user:bundled-voice')
 
-    await act(async () => page.getByRole('button', { name: 'Delete book-audit' }).click())
+    await clickCardMenuItem('book-audit', 'Delete…', 'en-US')
     await act(async () => page.getByRole('dialog').getByRole('button', { name: 'Confirm' }).click())
 
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith(
@@ -699,9 +748,11 @@ describe('writing skill settings', () => {
       : ipcResult(channel))
     root = createRoot(container!)
     await act(async () => root?.render(<SkillSettings />))
-    await vi.waitFor(() => expect(container?.querySelector('button[aria-label="Uninstall damaged-voice"]')).not.toBeNull())
+    await vi.waitFor(() => expect(container?.querySelector('button[aria-label="More actions for damaged-voice"]')).not.toBeNull())
 
-    expect(container?.querySelector('button[aria-label="Edit damaged-voice"]')).toBeNull()
+    await act(async () => page.getByRole('button', { name: 'More actions for damaged-voice' }).click())
+    expect(page.getByRole('menuitem', { name: 'Edit…', exact: true }).query()).toBeNull()
+    expect(page.getByRole('menuitem', { name: 'Uninstall…', exact: true }).query()).not.toBeNull()
     await act(async () => page.getByRole('button', { name: 'View damaged-voice' }).click())
     const viewer = page.getByRole('dialog')
     await expect.element(viewer).toBeVisible()
@@ -736,9 +787,9 @@ describe('writing skill settings', () => {
     root = createRoot(container!)
     try {
       await act(async () => root?.render(<SkillSettings />))
-      await vi.waitFor(() => expect(container?.querySelector('button[aria-label="Edit book-a-rule"]')).not.toBeNull())
+      await vi.waitFor(() => expect(container?.querySelector('button[aria-label="More actions for book-a-rule"]')).not.toBeNull())
 
-      await act(async () => page.getByRole('button', { name: 'Edit book-a-rule', exact: true }).click())
+      await clickCardMenuItem('book-a-rule', 'Edit…', 'en-US')
       await expect.element(page.getByRole('dialog')).toBeVisible()
 
       await act(async () => useProjectStore.setState({
@@ -762,10 +813,10 @@ describe('writing skill settings', () => {
           novelConfig: {},
         } as never,
       }))
-      await vi.waitFor(() => expect(container?.querySelector('button[aria-label="Edit book-a-rule"]')).not.toBeNull())
+      await vi.waitFor(() => expect(container?.querySelector('button[aria-label="More actions for book-a-rule"]')).not.toBeNull())
       expect(page.getByRole('dialog').query()).toBeNull()
 
-      await act(async () => page.getByRole('button', { name: 'Edit book-a-rule', exact: true }).click())
+      await clickCardMenuItem('book-a-rule', 'Edit…', 'en-US')
       const editor = page.getByRole('dialog')
       const textarea = editor.getByLabelText('SKILL.md content')
       await act(async () => {
@@ -782,7 +833,7 @@ describe('writing skill settings', () => {
         } as never,
       }))
 
-      expect(container?.querySelector('button[aria-label="Delete book-a-rule"]')).toBeNull()
+      expect(container?.querySelector('button[aria-label="More actions for book-a-rule"]')).toBeNull()
       expect(container?.querySelector('option[value="project:book-a-rule"]')).toBeNull()
 
       await act(async () => editor.getByRole('button', { name: 'Save skill' }).click())
@@ -793,7 +844,8 @@ describe('writing skill settings', () => {
     }
   })
 
-  it('closes the editor and keeps controls busy during post-save refresh, surfacing both saved confirmation and underlying cause if reload throws', async () => {
+  it('closes the editor and keeps controls busy during post-save refresh, surfacing toast error if reload throws', async () => {
+    const errorToast = vi.spyOn(toast, 'error').mockImplementation(() => '')
     await act(async () => root?.unmount())
     const bindingFile = 'C:/novels/skill-project/.ai-novel/writing-skills.json'
     let failBindingsAfterSave = false
@@ -837,9 +889,9 @@ describe('writing skill settings', () => {
 
     root = createRoot(container!)
     await act(async () => root?.render(<SkillSettings />))
-    await vi.waitFor(() => expect(container?.querySelector('button[aria-label="Edit existing-guide"]')).not.toBeNull())
+    await vi.waitFor(() => expect(container?.querySelector('button[aria-label="More actions for existing-guide"]')).not.toBeNull())
 
-    await act(async () => page.getByRole('button', { name: 'Edit existing-guide', exact: true }).click())
+    await clickCardMenuItem('existing-guide', 'Edit…', 'en-US')
     const firstEditor = page.getByRole('dialog')
     await act(async () => {
       await firstEditor.getByLabelText('SKILL.md content').fill('---\nname: existing-guide\ndescription: Updated\n---\nUpdated guidance.')
@@ -849,15 +901,14 @@ describe('writing skill settings', () => {
 
     await act(async () => firstEditor.getByRole('button', { name: 'Save skill' }).click())
     await vi.waitFor(() => expect(page.getByRole('dialog').query()).toBeNull())
-    expect(container?.querySelector<HTMLButtonElement>('button[aria-label="Edit existing-guide"]')?.disabled).toBe(true)
     expect(container?.querySelector<HTMLButtonElement>('button[aria-label="View existing-guide"]')?.disabled).toBe(true)
     expect(container?.querySelector<HTMLSelectElement>('select[aria-label="Planning skill"]')?.disabled).toBe(true)
 
     holdPostSaveReload = false
     await act(async () => releaseReload?.())
-    await vi.waitFor(() => expect(container?.querySelector<HTMLButtonElement>('button[aria-label="Edit existing-guide"]')?.disabled).toBe(false))
+    await vi.waitFor(() => expect(container?.querySelector<HTMLButtonElement>('button[aria-label="View existing-guide"]')?.disabled).toBe(false))
 
-    await act(async () => page.getByRole('button', { name: 'Edit existing-guide', exact: true }).click())
+    await clickCardMenuItem('existing-guide', 'Edit…', 'en-US')
     const reopenedTextarea = page.getByRole('dialog').getByLabelText('SKILL.md content').element() as HTMLTextAreaElement
     expect(reopenedTextarea.value).toContain('Updated guidance.')
     await act(async () => page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click())
@@ -870,12 +921,14 @@ describe('writing skill settings', () => {
     await act(async () => editor.getByRole('button', { name: 'Save skill' }).click())
 
     await vi.waitFor(() => expect(page.getByRole('dialog').query()).toBeNull())
-    await expect.element(page.getByRole('alert')).toHaveTextContent(
+    await vi.waitFor(() => expect(errorToast).toHaveBeenCalledWith(
       'Skill saved, but refreshing the list failed. The writing Skill binding file is damaged.',
-    )
+    ))
   })
 
-  it('keeps stage bindings intact when deletion fails, clears bindings after uninstall succeeds even if reload throws, and reports titledFailure on a corrupted binding file', async () => {
+  it('keeps stage bindings intact when deletion fails, clears bindings after uninstall succeeds even if reload throws, and reports titledFailure via toast on a corrupted binding file', async () => {
+    const errorToast = vi.spyOn(toast, 'error').mockImplementation(() => '')
+    const retryToast = vi.spyOn(actionToast, 'show').mockImplementation(() => () => {})
     await act(async () => root?.unmount())
     const bindingFile = 'C:/novels/skill-project/.ai-novel/writing-skills.json'
     let persistedContent = JSON.stringify({ version: 1, bindings: { review: 'project:book-audit' } })
@@ -931,10 +984,13 @@ describe('writing skill settings', () => {
     const reviewSelect = () => container!.querySelector<HTMLSelectElement>('select[aria-label="AI review skill"]')!
     await vi.waitFor(() => expect(reviewSelect().value).toBe('project:book-audit'))
 
-    await act(async () => page.getByRole('button', { name: 'Delete book-audit' }).click())
+    await clickCardMenuItem('book-audit', 'Delete…', 'en-US')
     await act(async () => page.getByRole('dialog').getByRole('button', { name: 'Confirm' }).click())
 
-    await expect.element(page.getByRole('alert')).toBeVisible()
+    await vi.waitFor(() => expect(retryToast).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'error',
+      actions: [expect.objectContaining({ label: 'Retry' })],
+    })))
     expect(reviewSelect().value).toBe('project:book-audit')
     expect(JSON.parse(persistedContent)).toEqual({
       version: 1,
@@ -943,21 +999,21 @@ describe('writing skill settings', () => {
 
     uninstallProjectSucceeds = true
     failProjectListOnReload = true
-    await act(async () => page.getByRole('button', { name: 'Delete book-audit' }).click())
+    await clickCardMenuItem('book-audit', 'Delete…', 'en-US')
     await act(async () => page.getByRole('dialog').getByRole('button', { name: 'Confirm' }).click())
 
     await vi.waitFor(() => expect(reviewSelect().value).toBe(''))
     expect(JSON.parse(persistedContent)).toEqual({ version: 1, bindings: {} })
-    await expect.element(page.getByRole('alert')).toHaveTextContent(/Skill deleted, but refreshing the list failed\./u)
+    await vi.waitFor(() => expect(errorToast).toHaveBeenCalledWith(expect.stringMatching(/Skill deleted, but refreshing the list failed\./u)))
 
     persistedContent = '{corrupted-json'
-    await act(async () => page.getByRole('button', { name: 'Uninstall user-voice' }).click())
+    await clickCardMenuItem('user-voice', 'Uninstall…', 'en-US')
     await act(async () => page.getByRole('dialog').getByRole('button', { name: 'Confirm' }).click())
 
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('skills:uninstall-user', 'user-voice'))
-    await expect.element(page.getByRole('alert')).toHaveTextContent(
+    await vi.waitFor(() => expect(errorToast).toHaveBeenCalledWith(
       'Skill uninstalled, but clearing stage bindings failed. The writing Skill binding file is damaged.',
-    )
+    ))
   })
 
   it('migrates legacy frontmatter-alias bindings to canonical directory IDs on in-place rename and requires confirmation before saving a language-mismatched bound skill', async () => {
@@ -1009,13 +1065,13 @@ describe('writing skill settings', () => {
     const draftingSelect = () => container!.querySelector<HTMLSelectElement>('select[aria-label="Chapter drafting skill"]')!
     await vi.waitFor(() => expect(draftingSelect().value).toBe('user:legacy-dir'))
 
-    await act(async () => page.getByRole('button', { name: 'Edit frontmatter-alias', exact: true }).click())
+    await clickCardMenuItem('frontmatter-alias', 'Edit…', 'en-US')
     const editor = page.getByRole('dialog', { name: 'Edit “frontmatter-alias”' })
     const textarea = editor.getByLabelText('SKILL.md content')
     await act(async () => {
       await textarea.fill('---\nname: "renamed-voice"\nlanguage: en-US\n---\nKeep prose concrete.')
     })
-    await expect.element(editor.getByText(/Skill target language does not match the current book writing language/u)).toBeVisible()
+    await expect.element(editor.getByText(/Mismatches current book language/u)).toBeVisible()
 
     await act(async () => editor.getByRole('button', { name: 'Save skill' }).click())
     const confirmDialog = page.getByRole('dialog', { name: 'Stage bindings will become invalid' })
@@ -1035,7 +1091,7 @@ describe('writing skill settings', () => {
     await vi.waitFor(() => expect(draftingSelect().value).toBe('user:legacy-dir'))
     expect(page.getByRole('alert', { name: 'Chapter drafting invalid binding' }).query()).toBeNull()
 
-    await act(async () => page.getByRole('button', { name: 'Edit renamed-voice', exact: true }).click())
+    await clickCardMenuItem('renamed-voice', 'Edit…', 'en-US')
     const secondEditor = page.getByRole('dialog', { name: 'Edit “renamed-voice”' })
     await act(async () => {
       await secondEditor.getByLabelText('SKILL.md content').fill('---\nname: "renamed-voice"\nlanguage: en-US\n---\nKeep prose concrete.')
@@ -1076,9 +1132,9 @@ describe('writing skill settings', () => {
 
     root = createRoot(container!)
     await act(async () => root?.render(<SkillSettings />))
-    await vi.waitFor(() => expect(container?.querySelector('button[aria-label="Edit external-race"]')).not.toBeNull())
+    await vi.waitFor(() => expect(container?.querySelector('button[aria-label="More actions for external-race"]')).not.toBeNull())
 
-    await act(async () => page.getByRole('button', { name: 'Edit external-race', exact: true }).click())
+    await clickCardMenuItem('external-race', 'Edit…', 'en-US')
     const editor = page.getByRole('dialog')
     await act(async () => {
       await editor.getByLabelText('SKILL.md content').fill('---\nname: external-race\ndescription: Guarded\n---\nStale local edit.')
@@ -1096,5 +1152,418 @@ describe('writing skill settings', () => {
     ))
     await expect.element(editor).toBeVisible()
     await expect.element(editor.getByText('This skill was modified or deleted on disk. Reload and try again.')).toBeVisible()
+  })
+
+  it('invalidates a previously inspected GitHub candidate when the URL input changes', async () => {
+    const urlA = 'https://github.com/example/skills/blob/main/skill-a/SKILL.md'
+    const urlB = 'https://github.com/example/skills/blob/main/skill-b/SKILL.md'
+    const inspectedUrls: string[] = []
+    invoke.mockImplementation(async (channel: string, arg?: unknown) => {
+      if (channel === 'skills:inspect-github' && typeof arg === 'string') {
+        inspectedUrls.push(arg)
+        return {
+          success: true,
+          inspection: {
+            sourceUrl: arg,
+            resolvedRawUrl: arg,
+            metadata: { name: arg === urlA ? 'skill-a' : 'skill-b', description: 'Remote skill', language: 'bilingual' },
+            suggestedStage: 'review',
+            compatible: true,
+            reasons: [],
+            bundledFiles: [],
+            utf8Bytes: 120,
+          },
+        }
+      }
+      return ipcResult(channel)
+    })
+
+    await act(async () => page.getByRole('button', { name: 'Import skill…' }).click())
+    const dialog = page.getByRole('dialog', { name: 'Import skill' })
+    await act(async () => dialog.getByText('Import from GitHub', { exact: true }).click())
+    const urlInput = dialog.getByLabelText('GitHub skill URL')
+    const installButton = dialog.getByRole('button', { name: 'Install', exact: true })
+
+    await act(async () => { await urlInput.fill(urlA) })
+    await act(async () => dialog.getByRole('button', { name: 'Inspect', exact: true }).click())
+    await expect.element(dialog.getByText('skill-a')).toBeVisible()
+    await expect.element(installButton).toBeEnabled()
+
+    await act(async () => { await urlInput.fill(urlB) })
+    await expect.element(installButton).toBeDisabled()
+    expect(dialog.getByText('skill-a').query()).toBeNull()
+    expect(invoke).not.toHaveBeenCalledWith('skills:install-github', expect.anything(), expect.anything())
+    expect(inspectedUrls).toEqual([urlA])
+  })
+
+  it('restores keyboard focus to openers on Escape, Cancel, successful install after busy clears, and viewer-to-editor return', async () => {
+    let releaseReload: (() => void) | null = null
+    let holdReload = false
+    invoke.mockImplementation(async (channel: string, arg?: unknown) => {
+      if (channel === 'skills:list-user') {
+        if (holdReload) {
+          holdReload = false
+          await new Promise<void>(resolve => { releaseReload = resolve })
+        }
+        return []
+      }
+      if (channel === 'skills:inspect-github' && typeof arg === 'string') {
+        return {
+          success: true,
+          inspection: {
+            sourceUrl: arg,
+            resolvedRawUrl: arg,
+            metadata: { name: 'focus-skill', description: 'Remote skill', language: 'bilingual' },
+            suggestedStage: 'review',
+            compatible: true,
+            reasons: [],
+            bundledFiles: [],
+            utf8Bytes: 120,
+          },
+        }
+      }
+      if (channel === 'skills:install-github') return { success: true }
+      return ipcResult(channel)
+    })
+
+    const importTrigger = page.getByRole('button', { name: 'Import skill…' })
+    await act(async () => { (importTrigger.element() as HTMLButtonElement).focus() })
+    await act(async () => importTrigger.click())
+    await expect.element(page.getByRole('dialog', { name: 'Import skill' })).toBeVisible()
+    await act(async () => userEvent.keyboard('{Escape}'))
+    await vi.waitFor(() => expect(document.activeElement).toBe(importTrigger.element()))
+
+    await act(async () => importTrigger.click())
+    await act(async () => page.getByRole('dialog', { name: 'Import skill' }).getByRole('button', { name: 'Cancel' }).click())
+    await vi.waitFor(() => expect(document.activeElement).toBe(importTrigger.element()))
+
+    await act(async () => importTrigger.click())
+    const importDialog = page.getByRole('dialog', { name: 'Import skill' })
+    await act(async () => importDialog.getByText('Import from GitHub', { exact: true }).click())
+    await act(async () => {
+      await importDialog.getByLabelText('GitHub skill URL').fill('https://github.com/example/skills/blob/main/focus-skill/SKILL.md')
+    })
+    await act(async () => importDialog.getByRole('button', { name: 'Inspect', exact: true }).click())
+    await expect.element(importDialog.getByText('focus-skill')).toBeVisible()
+    holdReload = true
+    await act(async () => importDialog.getByRole('button', { name: 'Install', exact: true }).click())
+    await act(async () => page.getByRole('dialog', { name: 'Install writing skill' }).getByRole('button', { name: 'Confirm' }).click())
+    await vi.waitFor(() => expect(page.getByRole('dialog').query()).toBeNull())
+    expect((importTrigger.element() as HTMLButtonElement).disabled).toBe(true)
+    await act(async () => releaseReload?.())
+    await vi.waitFor(() => expect((importTrigger.element() as HTMLButtonElement).disabled).toBe(false))
+    await vi.waitFor(() => expect(document.activeElement).toBe(importTrigger.element()))
+
+    const externalFocusTarget = document.createElement('button')
+    externalFocusTarget.type = 'button'
+    externalFocusTarget.textContent = 'External control'
+    container!.append(externalFocusTarget)
+    try {
+      await act(async () => importTrigger.click())
+      const secondImport = page.getByRole('dialog', { name: 'Import skill' })
+      await act(async () => secondImport.getByText('Import from GitHub', { exact: true }).click())
+      await act(async () => {
+        await secondImport.getByLabelText('GitHub skill URL').fill('https://github.com/example/skills/blob/main/focus-skill/SKILL.md')
+      })
+      await act(async () => secondImport.getByRole('button', { name: 'Inspect', exact: true }).click())
+      await expect.element(secondImport.getByText('focus-skill')).toBeVisible()
+      holdReload = true
+      await act(async () => secondImport.getByRole('button', { name: 'Install', exact: true }).click())
+      await act(async () => page.getByRole('dialog', { name: 'Install writing skill' }).getByRole('button', { name: 'Confirm' }).click())
+      await vi.waitFor(() => expect(page.getByRole('dialog').query()).toBeNull())
+      await act(async () => { externalFocusTarget.focus() })
+      expect(document.activeElement).toBe(externalFocusTarget)
+      await act(async () => releaseReload?.())
+      await vi.waitFor(() => expect((importTrigger.element() as HTMLButtonElement).disabled).toBe(false))
+      await new Promise(resolve => setTimeout(resolve, 20))
+      expect(document.activeElement).toBe(externalFocusTarget)
+    } finally {
+      externalFocusTarget.remove()
+    }
+
+    const viewButton = page.getByRole('button', { name: 'View Natural Prose Refinement' })
+    await act(async () => { (viewButton.element() as HTMLButtonElement).focus() })
+    await act(async () => viewButton.click())
+    const viewer = page.getByRole('dialog', { name: 'Natural Prose Refinement' })
+    await expect.element(viewer).toBeVisible()
+    await act(async () => viewer.getByRole('button', { name: 'Copy & edit…' }).click())
+    const editor = page.getByRole('dialog', { name: 'Copy and edit writing skill' })
+    await expect.element(editor).toBeVisible()
+    await act(async () => editor.getByRole('button', { name: 'Cancel' }).click())
+    await vi.waitFor(() => expect(document.activeElement).toBe(viewButton.element()))
+  })
+
+  it('guards Retry on failed skill-library load against concurrent clicks and unhandled rejections', async () => {
+    await act(async () => root?.unmount())
+    const unhandled: unknown[] = []
+    const onUnhandled = (event: PromiseRejectionEvent) => { unhandled.push(event.reason) }
+    window.addEventListener('unhandledrejection', onUnhandled)
+
+    let releaseRetry: (() => void) | null = null
+    let projectListCalls = 0
+    invoke.mockClear()
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'skills:list-project') {
+        projectListCalls += 1
+        if (projectListCalls === 1) throw new Error('PROJECT_FILE_READ_FAILED')
+        await new Promise<void>(resolve => { releaseRetry = resolve })
+        throw new Error('PROJECT_FILE_READ_FAILED')
+      }
+      return ipcResult(channel)
+    })
+
+    try {
+      root = createRoot(container!)
+      await act(async () => root?.render(<SkillSettings />))
+      const retryButton = page.getByRole('button', { name: 'Retry', exact: true })
+      await expect.element(retryButton).toBeVisible()
+
+      await act(async () => { (retryButton.element() as HTMLButtonElement).click() })
+      await vi.waitFor(() => expect((retryButton.element() as HTMLButtonElement).disabled).toBe(true))
+      await act(async () => { (retryButton.element() as HTMLButtonElement).click() })
+      expect(projectListCalls).toBe(2)
+
+      await act(async () => releaseRetry?.())
+      await vi.waitFor(() => expect((retryButton.element() as HTMLButtonElement).disabled).toBe(false))
+      expect(container?.querySelector('[role="alert"]')).not.toBeNull()
+      expect(unhandled).toEqual([])
+    } finally {
+      window.removeEventListener('unhandledrejection', onUnhandled)
+    }
+  })
+
+  it('renders incompatible skill summary text in muted ink instead of warning color', async () => {
+    await act(async () => root?.unmount())
+    invoke.mockClear()
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'skills:list-user') {
+        return [{
+          name: 'script-skill',
+          baseDir: 'managed://skills/script-skill',
+          filePath: 'managed://skills/script-skill/SKILL.md',
+          content: '---\nname: script-skill\ndescription: Uses scripts\ntools: bash\n---\nRun scripts.',
+          bundle: { status: 'intact', files: [] },
+        }]
+      }
+      return ipcResult(channel)
+    })
+
+    root = createRoot(container!)
+    await act(async () => root?.render(<SkillSettings />))
+    const warnNode = await vi.waitFor(() => {
+      const node = container?.querySelector<HTMLElement>('.skills-card-warn-text')
+      if (!node) throw new Error('missing incompatible summary')
+      return node
+    })
+    const probe = document.createElement('span')
+    probe.style.color = 'var(--ink-3)'
+    container!.append(probe)
+    expect(getComputedStyle(warnNode).color).toBe(getComputedStyle(probe).color)
+    probe.remove()
+  })
+
+  it('dismisses binding and uninstall retry toasts when SkillSettings unmounts', async () => {
+    await act(async () => root?.unmount())
+    const dismissBinding = vi.fn()
+    const dismissUninstall = vi.fn()
+    const showSpy = vi.spyOn(actionToast, 'show')
+      .mockReturnValueOnce(dismissBinding)
+      .mockReturnValueOnce(dismissUninstall)
+
+    invoke.mockClear()
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'skills:list-user') {
+        return [{
+          name: 'custom-voice',
+          baseDir: 'managed://skills/custom-voice',
+          filePath: 'managed://skills/custom-voice/SKILL.md',
+          content: '---\nname: custom-voice\ndescription: Custom voice\nlanguage: bilingual\n---\nKeep rhythm tight.',
+          bundle: { status: 'intact', files: [] },
+        }]
+      }
+      if (channel === 'fs:write-file') throw new Error('DISK_WRITE_FAILED')
+      if (channel === 'skills:uninstall-user') return { success: false, error: 'UNINSTALL_LOCKED' }
+      return ipcResult(channel)
+    })
+
+    root = createRoot(container!)
+    await act(async () => root?.render(<SkillSettings />))
+    await vi.waitFor(() => expect(container?.querySelector('option[value="user:custom-voice"]')).not.toBeNull())
+
+    const draftingSelect = page.getByRole('combobox', { name: 'Drafting' })
+    await act(async () => draftingSelect.selectOptions('user:custom-voice'))
+    await vi.waitFor(() => expect(showSpy).toHaveBeenCalledTimes(1))
+
+    await clickCardMenuItem('custom-voice', 'Uninstall…', 'en-US')
+    const confirmDialog = page.getByRole('dialog', { name: 'Uninstall writing skill' })
+    await expect.element(confirmDialog).toBeVisible()
+    await act(async () => confirmDialog.getByRole('button', { name: 'Confirm' }).click())
+    await vi.waitFor(() => expect(showSpy).toHaveBeenCalledTimes(2))
+
+    expect(dismissBinding).not.toHaveBeenCalled()
+    expect(dismissUninstall).not.toHaveBeenCalled()
+
+    await act(async () => root?.unmount())
+    root = undefined
+    expect(dismissBinding).toHaveBeenCalledTimes(1)
+    expect(dismissUninstall).toHaveBeenCalledTimes(1)
+  })
+
+  it('defers retry toast clicks while another SkillSettings operation is busy and skips late retry toasts after unmount', async () => {
+    await act(async () => root?.unmount())
+    const capturedRetries: Array<() => void | Promise<void>> = []
+    const showSpy = vi.spyOn(actionToast, 'show').mockImplementation(options => {
+      if (options.actions?.[0]?.onClick) capturedRetries.push(options.actions[0].onClick)
+      return () => {}
+    })
+
+    let writeCalls = 0
+    let releaseSecondWrite: (() => void) | null = null
+    let rejectLateWrite: ((err: Error) => void) | null = null
+    invoke.mockClear()
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'skills:list-user') {
+        return [{
+          name: 'custom-voice',
+          baseDir: 'managed://skills/custom-voice',
+          filePath: 'managed://skills/custom-voice/SKILL.md',
+          content: '---\nname: custom-voice\ndescription: Custom voice\nlanguage: bilingual\n---\nKeep rhythm tight.',
+          bundle: { status: 'intact', files: [] },
+        }]
+      }
+      if (channel === 'fs:write-file') {
+        writeCalls += 1
+        if (writeCalls === 1) throw new Error('DISK_WRITE_FAILED')
+        if (writeCalls === 2) {
+          await new Promise<void>(resolve => { releaseSecondWrite = resolve })
+          return { success: true }
+        }
+        if (writeCalls === 3) return { success: true }
+        await new Promise<void>((_, reject) => { rejectLateWrite = reject })
+        return { success: true }
+      }
+      return ipcResult(channel)
+    })
+
+    root = createRoot(container!)
+    await act(async () => root?.render(<SkillSettings />))
+    await vi.waitFor(() => expect(container?.querySelector('option[value="user:custom-voice"]')).not.toBeNull())
+
+    const draftingSelect = page.getByRole('combobox', { name: 'Drafting' })
+    const reviewSelect = page.getByRole('combobox', { name: 'Review' })
+    await act(async () => draftingSelect.selectOptions('user:custom-voice'))
+    await vi.waitFor(() => expect(capturedRetries).toHaveLength(1))
+
+    await act(async () => reviewSelect.selectOptions('user:custom-voice'))
+    await vi.waitFor(() => expect(writeCalls).toBe(2))
+    expect((draftingSelect.element() as HTMLSelectElement).disabled).toBe(true)
+
+    await act(async () => { void capturedRetries[0]?.() })
+    expect(writeCalls).toBe(2)
+    expect((draftingSelect.element() as HTMLSelectElement).disabled).toBe(true)
+
+    await act(async () => releaseSecondWrite?.())
+    await vi.waitFor(() => expect(writeCalls).toBe(3))
+    await vi.waitFor(() => expect((draftingSelect.element() as HTMLSelectElement).disabled).toBe(false))
+
+    const errorToastSpy = vi.spyOn(toast, 'error').mockImplementation(() => {})
+    await act(async () => draftingSelect.selectOptions(''))
+    await vi.waitFor(() => expect(writeCalls).toBe(4))
+    await act(async () => root?.unmount())
+    root = undefined
+    await act(async () => { rejectLateWrite?.(new Error('LATE_DISK_ERROR')) })
+    expect(showSpy).toHaveBeenCalledTimes(1)
+    expect(errorToastSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('queues multiple busy retries in FIFO order and blocks binding retry after switching books', async () => {
+    await act(async () => root?.unmount())
+    const capturedRetries: Array<() => void | Promise<void>> = []
+    vi.spyOn(actionToast, 'show').mockImplementation(options => {
+      if (options.actions?.[0]?.onClick) capturedRetries.push(options.actions[0].onClick)
+      return () => {}
+    })
+    const errorToastSpy = vi.spyOn(toast, 'error').mockImplementation(() => {})
+
+    let writeCalls = 0
+    let releaseBlocker: (() => void) | null = null
+    let persistedBindingsJson = ''
+    const savedPaths: string[] = []
+    const savedStages: string[] = []
+    const recordSavedStage = (rawContent: unknown) => {
+      const previous = persistedBindingsJson ? JSON.parse(persistedBindingsJson) as { bindings?: Record<string, string> } : {}
+      const next = JSON.parse(String(rawContent)) as { bindings?: Record<string, string> }
+      const added = Object.keys(next.bindings ?? {}).find(stage => !(stage in (previous.bindings ?? {})))
+      if (added) savedStages.push(added)
+      persistedBindingsJson = String(rawContent)
+    }
+    invoke.mockClear()
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'skills:list-user') {
+        return [{
+          name: 'custom-voice',
+          baseDir: 'managed://skills/custom-voice',
+          filePath: 'managed://skills/custom-voice/SKILL.md',
+          content: '---\nname: custom-voice\ndescription: Custom voice\nlanguage: bilingual\n---\nKeep rhythm tight.',
+          bundle: { status: 'intact', files: [] },
+        }]
+      }
+      if (channel === 'fs:read-file' && persistedBindingsJson) {
+        return { success: true, content: persistedBindingsJson }
+      }
+      if (channel === 'fs:write-file') {
+        writeCalls += 1
+        if (writeCalls <= 2) throw new Error('DISK_WRITE_FAILED')
+        if (writeCalls === 3) {
+          await new Promise<void>(resolve => { releaseBlocker = resolve })
+          savedPaths.push(String(args[0]))
+          recordSavedStage(args[1])
+          return { success: true }
+        }
+        savedPaths.push(String(args[0]))
+        recordSavedStage(args[1])
+        return { success: true }
+      }
+      return ipcResult(channel)
+    })
+
+    root = createRoot(container!)
+    await act(async () => root?.render(<SkillSettings />))
+    await vi.waitFor(() => expect(container?.querySelector('option[value="user:custom-voice"]')).not.toBeNull())
+
+    const draftingSelect = page.getByRole('combobox', { name: 'Drafting' })
+    const reviewSelect = page.getByRole('combobox', { name: 'Review' })
+    const revisionSelect = page.getByRole('combobox', { name: 'Revision' })
+
+    await act(async () => draftingSelect.selectOptions('user:custom-voice'))
+    await act(async () => reviewSelect.selectOptions('user:custom-voice'))
+    await vi.waitFor(() => expect(capturedRetries).toHaveLength(2))
+
+    await act(async () => revisionSelect.selectOptions('user:custom-voice'))
+    await vi.waitFor(() => expect(writeCalls).toBe(3))
+
+    await act(async () => {
+      void capturedRetries[0]?.()
+      void capturedRetries[1]?.()
+    })
+    expect(writeCalls).toBe(3)
+
+    await act(async () => releaseBlocker?.())
+    await vi.waitFor(() => expect(writeCalls).toBe(5))
+    expect(savedPaths).toHaveLength(3)
+    expect(savedStages).toEqual(['refinement', 'drafting', 'review'])
+
+    useProjectStore.setState({
+      currentProject: {
+        id: 'other-book',
+        name: 'Other book',
+        path: 'C:/novels/other-book',
+        sessionLease: 'other-book-lease',
+        novelConfig: {},
+      } as never,
+    })
+    await act(async () => { void capturedRetries[0]?.() })
+    expect(writeCalls).toBe(5)
+    expect(errorToastSpy).toHaveBeenCalled()
   })
 })

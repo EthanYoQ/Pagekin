@@ -187,11 +187,12 @@ describe('知识库', () => {
       await act(async () => document.querySelector<HTMLFormElement>('form[role="search"]')!.requestSubmit())
       await vi.waitFor(() => expect(document.querySelectorAll('mark').length).toBeGreaterThan(0))
       words.snap()
+      await click(say('更多操作', 'More actions'))
       await click(say('清空知识库…', 'Clear knowledge base…'))
       expect(document.querySelector('[role="dialog"]')).toBeTruthy()
       words.snap()
       await click(say('取消', 'Cancel'))
-      await click(say('导入创作资料', 'Import planning material'))
+      await click(say('导入创作资料', 'Import material'))
       await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain('http://127.0.0.1:9'))
       words.snap()
       expect(words.all()).not.toMatch(IMPLEMENTATION_TERMS)
@@ -559,7 +560,9 @@ describe('知识库', () => {
       expect(button(/车站档案/)).toBeUndefined()
       expect(host!.textContent).toContain('写作、审稿、修稿都不引用')
       await click(/雾港往事/)
-      await vi.waitFor(() => expect(host!.textContent).toContain('完整原文不可用'))
+      await vi.waitFor(() => expect(host!.textContent).toContain('拆书参考 · 只保存要点，不保存原文'))
+      expect(host!.textContent).toContain('可以在右边的查找里搜到它的内容。')
+      expect(host!.querySelector('.stage-kb-reader .pi-notice')).toBeNull()
       expect(host!.textContent).not.toContain('这一章由定稿自动收入')
     })
 
@@ -585,7 +588,7 @@ describe('知识库', () => {
       referenceListed = false
       await click('刷新资料')
       await vi.waitFor(() => expect(shelfNames()).toEqual(['创作资料 3', '定稿章节 1']))
-      expect(button('创作资料 3')!.getAttribute('aria-pressed')).toBe('true')
+      expect(button('创作资料 3')!.getAttribute('aria-checked')).toBe('true')
       expect(button(/车站档案/)).toBeTruthy()
     })
   })
@@ -1027,18 +1030,57 @@ describe('知识库', () => {
     await vi.waitFor(() => expect(document.querySelector('textarea')?.value).toBe(copies.people))
   })
 
-  it('清空知识库先危险确认，确认后才清空', async () => {
+  it('清空知识库收在更多操作菜单里，先危险确认，确认后才清空', async () => {
     await renderPage()
+    expect(document.querySelector('.stage-kb-danger')).toBeNull()
+    await click('更多操作')
+    expect(document.querySelector('[role="menu"] [role="separator"]')).toBeTruthy()
+    expect(document.querySelector('[role="menuitem"][data-tone="danger"]')?.textContent).toBe('清空知识库…')
     await click('清空知识库…')
     expect(invoke.mock.calls.map(([channel]) => channel)).not.toContain('kb:clear-all')
     await click('清空知识库')
     await vi.waitFor(() => expect(invoke.mock.calls.map(([channel]) => channel)).toContain('kb:clear-all'))
   })
 
+  it('三书架用单选组导航：支持方向键切换、流动焦点、当前书架下方显示说明，并按书架同步中间原文与眉标', async () => {
+    await renderPage()
+    const groupLabels = [...host!.querySelectorAll('.stage-kb-group-label')].map(node => node.textContent)
+    expect(groupLabels).toEqual(['书架', '资料'])
+    const group = host!.querySelector<HTMLElement>('[role="radiogroup"][aria-label="资料书架"]')!
+    expect(group).toBeTruthy()
+    const radios = () => [...group.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+    expect(radios().map(radio => radio.tabIndex)).toEqual([0, -1])
+    expect(group.querySelectorAll('.stage-kb-shelf-use')).toHaveLength(1)
+
+    await click(/车站档案/)
+    await vi.waitFor(() => expect(host!.querySelector('.stage-kb-eyebrow')?.textContent).toBe('创作资料 · 知识库'))
+
+    await act(async () => {
+      radios()[0].focus()
+      radios()[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    })
+    expect(radios().map(radio => radio.getAttribute('aria-checked'))).toEqual(['false', 'true'])
+    expect(radios().map(radio => radio.tabIndex)).toEqual([-1, 0])
+    expect(document.activeElement).toBe(radios()[1])
+    expect(host!.querySelector('[aria-label="资料原文"]')?.textContent).toContain('从左边选一份资料查看原文。')
+
+    await click(/母亲的旧照片/)
+    await vi.waitFor(() => expect(host!.querySelector('.stage-kb-eyebrow')?.textContent).toBe('定稿章节 · 知识库'))
+
+    await click(/创作资料 3/)
+    expect(host!.querySelector('[aria-label="资料原文"]')?.textContent).toContain('从左边选一份资料查看原文。')
+
+    await click(/车站档案/)
+    await type(await editorArea(), `${copies.station}未保存改动`)
+    await click(/定稿章节 1/)
+    expect(host!.querySelector('textarea')?.value).toBe(`${copies.station}未保存改动`)
+    expect(host!.querySelector('.stage-kb-eyebrow')?.textContent).toBe('创作资料 · 知识库')
+  })
+
   it.each([
-    ['zh-CN', '清空知识库…', '清空知识库', '作品切换或重新打开过', '清空知识库失败：出了意外问题，暂时说不清原因。请再试一次。'],
-    ['en-US', 'Clear knowledge base…', 'Clear knowledge base', 'the book was switched', 'Could not clear the knowledge base. Something unexpected went wrong. Try again.'],
-  ] as const)('%s 界面：清空被主进程拒绝时，登记的码显示说明，未登记的码和没有原因时都用兜底', async (locale, open, confirmLabel, stale, fallback) => {
+    ['zh-CN', '更多操作', '清空知识库…', '清空知识库', '作品切换或重新打开过', '清空知识库失败：出了意外问题，暂时说不清原因。请再试一次。'],
+    ['en-US', 'More actions', 'Clear knowledge base…', 'Clear knowledge base', 'the book was switched', 'Could not clear the knowledge base. Something unexpected went wrong. Try again.'],
+  ] as const)('%s 界面：清空被主进程拒绝时，登记的码显示说明，未登记的码和没有原因时都用兜底', async (locale, menuLabel, open, confirmLabel, stale, fallback) => {
     useLocaleStore.setState({ locale })
     const error = vi.spyOn(toast, 'error').mockImplementation(() => undefined)
     const base = invoke.getMockImplementation()!
@@ -1053,6 +1095,7 @@ describe('知识库', () => {
     ] as const) {
       reason = raw
       error.mockClear()
+      await click(menuLabel)
       await click(open)
       await click(confirmLabel)
       await vi.waitFor(() => expect(error).toHaveBeenCalledWith(shown))
@@ -1065,6 +1108,7 @@ describe('知识库', () => {
     await type(document.querySelector<HTMLInputElement>('form[role="search"] input')!, '三号站台')
     await act(async () => document.querySelector<HTMLFormElement>('form[role="search"]')!.requestSubmit())
     await vi.waitFor(() => expect(document.body.textContent).toContain('找到 2 条'))
+    await click('更多操作')
     await click('清空知识库…')
     await click('清空知识库')
     await vi.waitFor(() => expect(document.body.textContent).not.toContain('找到 2 条'))
@@ -1173,11 +1217,12 @@ describe('知识库', () => {
         await act(async () => root!.render(<StageKnowledge key={imported} tabId={KB_TAB} />))
         await vi.waitFor(() => expect(button(new RegExp(`^${labels[0]}$`))).toBeTruthy())
         const column = document.querySelector<HTMLElement>('.stage-kb-docs')!
-        const items = [...column.querySelectorAll<HTMLButtonElement>('.pi-seg-item')]
+        const items = [...column.querySelectorAll<HTMLButtonElement>('.stage-kb-shelf')]
         expect(items.map(item => item.textContent)).toEqual(labels)
         for (const item of items) expect(item.scrollHeight, `${item.textContent} 折行`).toBeLessThanOrEqual(item.clientHeight)
         const buttons = [...column.querySelectorAll<HTMLButtonElement>('button')]
-        expect(buttons.map(item => item.textContent)).toEqual(expect.arrayContaining([...labels, ...{ 'zh-CN': ['导入创作资料', '清空知识库…'], 'en-US': ['Import planning material', 'Clear knowledge base…'], 'ja-JP': ['創作資料をインポート', 'ナレッジベースを空にする…'] }[locale as 'zh-CN' | 'en-US' | 'ja-JP']]))
+        expect(buttons.map(item => item.textContent)).toEqual(expect.arrayContaining([...labels, ...{ 'zh-CN': ['导入创作资料'], 'en-US': ['Import material'], 'ja-JP': ['創作資料をインポート'] }[locale as 'zh-CN' | 'en-US' | 'ja-JP']]))
+        expect(column.querySelector('.stage-kb-danger')).toBeNull()
         for (const item of buttons) {
           const name = `${item.textContent || item.getAttribute('aria-label')}（${imported}/${chapters}）`
           expect(item.scrollWidth, `${name} 的文字伸出按钮`).toBeLessThanOrEqual(item.clientWidth)
@@ -1503,7 +1548,7 @@ describe('导入同名资料', () => {
     expect(button('导入创作资料')!.disabled).toBe(false)
   })
 
-  it('从备份恢复的旧资料没有导入时间，不显示假日期', async () => {
+  it('从备份恢复的旧资料没有导入时间，不显示假日期；不可恢复句使用朱色衬线样式', async () => {
     await importSameName(true)
     const plain = invoke.getMockImplementation()!
     invoke.mockImplementation(async (channel, ...args) => channel === 'kb:planning-import-conflicts'
@@ -1512,6 +1557,7 @@ describe('导入同名资料', () => {
     await renderPage()
     await startImport()
     expect(opened()!.querySelector('li')?.textContent).toBe('车站档案.md改过')
+    expect(opened()!.querySelector('.pi-dialog-recover')?.textContent).toBe('替换后，旧的和里面的修改无法恢复。')
   })
 })
 
@@ -2126,5 +2172,94 @@ describe('常驻参考书档案（拆书参考书架，不受运行历史重启�
     await vi.waitFor(() => expect(reader().querySelector('.pi-notice[data-tone="danger"]')).toBeNull())
     expect(shelves()).toEqual(['创作资料 3', '定稿章节 1', '拆书参考 1'])
     expect(host!.querySelector('[data-testid="kb-reference-archive-archive-retry-ok"]')?.textContent).toContain('旧巷微光')
+  })
+
+  it('参考书档案文风有未应用修改时，点击或键盘切换书架都保留档案与草稿，点开其他资料先弹出放弃确认', async () => {
+    const styleArchive = {
+      runId: 'archive-style-dirty',
+      sourceTitle: '青灯夜语',
+      sourceDisplay: [{ displayName: '青灯夜语.txt', mediaType: 'text/plain', size: 120 }],
+      styleOnly: true,
+      referenceIsolated: false,
+      status: 'completed' as const,
+      resumable: false,
+      modules: ['style'] as const,
+      totalChapters: 5,
+      completedChapters: 5,
+      manifestWordCount: 10000,
+      hasStyle: true,
+      hasGlobal: false,
+      hasBlueprints: false,
+      hasKnowledge: false,
+      blueprintCount: 0,
+      characterCount: 0,
+      createdAt: '2026-12-20 12:00:00',
+      updatedAt: '2026-12-20 12:01:00',
+      completedAt: '2026-12-20 12:01:00',
+    }
+    const plain = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-list-reference-archives') return [styleArchive]
+      if (channel === 'db:import-run-get-reference-archive') {
+        return {
+          summary: styleArchive,
+          writingStyle: '原本拆解出的克制白描',
+          core: {},
+          characters: [],
+          blueprints: [],
+          leakCheckSource: { sourceTitle: '青灯夜语', sourceFileNames: ['青灯夜语.txt'], chapterTitles: [], sampleTexts: [], characterNames: [] },
+        }
+      }
+      if (channel === 'db:project-core-get') return { genre: '悬疑', writingStyle: '' }
+      return plain(channel, ...args)
+    })
+
+    await renderPage()
+    await click('拆书参考 1')
+    await act(async () => host!.querySelector<HTMLButtonElement>('[data-testid="kb-reference-archive-archive-style-dirty"]')!.click())
+    const styleEditor = await vi.waitFor(() => {
+      const node = host!.querySelector<HTMLTextAreaElement>('[data-testid="style-draft-editor"]')
+      expect(node).toBeTruthy()
+      return node!
+    })
+
+    await click('创作资料 3')
+    expect(host!.querySelector('[data-testid="kb-reference-archive-reader"]')).toBeNull()
+
+    await click('拆书参考 1')
+    await act(async () => host!.querySelector<HTMLButtonElement>('[data-testid="kb-reference-archive-archive-style-dirty"]')!.click())
+    const reopenedEditor = await vi.waitFor(() => {
+      const node = host!.querySelector<HTMLTextAreaElement>('[data-testid="style-draft-editor"]')
+      expect(node).toBeTruthy()
+      return node!
+    })
+    expect(reopenedEditor.value).toBe('原本拆解出的克制白描')
+    await type(reopenedEditor, '我手改后的未应用文风')
+
+    await click('创作资料 3')
+    expect(host!.querySelector<HTMLTextAreaElement>('[data-testid="style-draft-editor"]')?.value).toBe('我手改后的未应用文风')
+
+    const shelfRadios = () => [...host!.querySelectorAll<HTMLButtonElement>('[aria-label="资料书架"] button[role="radio"]')]
+    await act(async () => {
+      shelfRadios()[2]!.click()
+    })
+    await act(async () => {
+      shelfRadios()[2]!.focus()
+      shelfRadios()[2]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+    })
+    expect(shelfRadios()[1]!.getAttribute('aria-checked')).toBe('true')
+    expect(host!.querySelector<HTMLTextAreaElement>('[data-testid="style-draft-editor"]')?.value).toBe('我手改后的未应用文风')
+
+    await click('创作资料 3')
+    await click(/车站档案/)
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain('放弃未应用的文风修改？'))
+    await click('继续编辑')
+    expect(host!.querySelector<HTMLTextAreaElement>('[data-testid="style-draft-editor"]')?.value).toBe('我手改后的未应用文风')
+
+    await click(/车站档案/)
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain('放弃未应用的文风修改？'))
+    await click('放弃并切换')
+    await vi.waitFor(() => expect(host!.querySelector('[data-testid="kb-reference-archive-reader"]')).toBeNull())
+    expect(styleEditor).toBeTruthy()
   })
 })
