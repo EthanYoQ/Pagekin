@@ -186,8 +186,8 @@ export const FINALIZED_BLUEPRINT_INFER_SCENARIOS = {
 
       const dialog = blueprint.confirmDialog(page, '为缺蓝图的定稿章反推蓝图')
       await dialog.waitFor({ state: 'visible' })
-      await dialog.getByText('共 3 章：第 2、4、5 章', { exact: true }).waitFor({ state: 'visible' })
-      await dialog.getByText('预计分 3 批请求', { exact: true }).waitFor({ state: 'visible' })
+      await dialog.getByText('将为第 2、4、5 章补写蓝图，已有蓝图不会被覆盖。', { exact: true }).waitFor({ state: 'visible' })
+      await dialog.getByText('分 3 次完成，每次自动保存。', { exact: true }).waitFor({ state: 'visible' })
       await dialog.getByText('北堤夜潮', { exact: true }).waitFor({ state: 'visible' })
       await dialog.getByText('雾钟回响', { exact: true }).waitFor({ state: 'visible' })
       await dialog.getByText('终潮暗记', { exact: true }).waitFor({ state: 'visible' })
@@ -199,7 +199,7 @@ export const FINALIZED_BLUEPRINT_INFER_SCENARIOS = {
       await shoot('finalized-blueprint-infer-dialog')
 
       const started = await runsStarted(page)
-      await dialog.getByRole('button', { name: '开始反推', exact: true }).click()
+      await dialog.getByRole('button', { name: '补写 3 章蓝图', exact: true }).click()
       await dialog.waitFor({ state: 'hidden' })
       await waitRunDone(page, started)
 

@@ -7,8 +7,8 @@ import { seedStageSample } from './scenarios.mjs'
 import { STAGE_SAMPLE } from './stage-sample.mjs'
 
 const LABELS = {
-  zh: { menu: `《${STAGE_SAMPLE.name}》作品菜单`, item: '小说拆解与仿写…', dialog: '小说拆解与仿写', choose: '选择', start: chapters => `导入当前项目（${chapters} 章）` },
-  en: { menu: `“${STAGE_SAMPLE.name}” menu`, item: 'Novel breakdown & imitation…', dialog: 'Novel analysis and style study', choose: 'Choose', start: chapters => `Import into current project (${chapters} chapters)` },
+  zh: { menu: `《${STAGE_SAMPLE.name}》作品菜单`, item: '小说拆解与仿写…', blueprints: '逐章细纲样本', start: chapters => `开始拆解（${chapters} 章）` },
+  en: { menu: `“${STAGE_SAMPLE.name}” menu`, item: 'Novel breakdown & imitation…', blueprints: 'Chapter outline samples', start: chapters => `Start breakdown (${chapters} chapters)` },
 }
 
 async function setInterfaceLocale(page, locale) {
@@ -30,9 +30,12 @@ async function startImport(app, page, file, chapters, labels) {
   }, file))
   await stage.root(page).getByRole('banner').getByRole('button', { name: labels.menu }).click()
   await page.getByRole('menuitem', { name: labels.item, exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: labels.dialog })
+  const dialog = page.getByRole('dialog')
+  await dialog.getByTestId('import-purpose-reference').click()
+  await dialog.getByTestId('import-step-next').click()
+  await dialog.getByTestId('reference-modules-option').getByText(labels.blueprints, { exact: true }).click()
   await dialog.getByTestId('import-target-current').click()
-  await dialog.getByRole('button', { name: labels.choose, exact: true }).click()
+  await dialog.getByTestId('import-source-choose').click()
   await dialog.getByRole('button', { name: labels.start(chapters), disabled: false }).click()
   await dialog.waitFor({ state: 'hidden' })
 }

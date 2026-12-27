@@ -35,7 +35,9 @@ async function untilRunStatus(roots, statuses, after) {
 
 async function continueImport(page) {
   await stage.openWorkMenuItem(page, NEW_BOOK, '小说拆解与仿写…')
-  const dialog = page.getByRole('dialog', { name: '小说拆解与仿写' })
+  const dialog = page.getByRole('dialog')
+  await dialog.getByTestId('import-purpose-reference').click()
+  await dialog.getByTestId('import-step-next').click()
   await dialog.getByTestId('import-target-current').click()
   const resume = dialog.getByRole('button', { name: '继续导入', disabled: false })
   await resume.waitFor({ state: 'visible' })
@@ -96,11 +98,15 @@ async function importSevenChapters(context) {
     })
   }, { folder: roots.projects, file })
   await stage.openWorkMenuItem(page, EMPTY_BOOK, '小说拆解与仿写…')
-  const dialog = page.getByRole('dialog', { name: '小说拆解与仿写' })
-  await dialog.getByPlaceholder('拆解后创建的新项目名称').fill(NEW_BOOK)
-  await dialog.getByPlaceholder('选择项目保存目录').locator('xpath=following-sibling::button').click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByTestId('import-purpose-reference').click()
+  await dialog.getByTestId('import-step-next').click()
+  await dialog.getByTestId('reference-modules-option').getByText('宏观结构与设定', { exact: true }).click()
+  await dialog.getByTestId('reference-modules-option').getByText('逐章细纲样本', { exact: true }).click()
+  await dialog.getByPlaceholder('拆解后创建的新作品名称').fill(NEW_BOOK)
+  await dialog.getByPlaceholder('选择作品保存目录').locator('xpath=following-sibling::button').click()
   await dialog.getByTestId('import-source-choose').click()
-  await dialog.getByRole('button', { name: '导入当前项目（7 章）', disabled: false }).click()
+  await dialog.getByRole('button', { name: '开始拆解（7 章）', disabled: false }).click()
   await dialog.waitFor({ state: 'hidden' })
 }
 

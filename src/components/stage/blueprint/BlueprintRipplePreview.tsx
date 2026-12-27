@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, type RefObject } from 'react'
+import { TriangleAlert } from 'lucide-react'
 import {
   changedFieldsOfRippleProposal,
   type BlueprintRippleChapterProposal,
@@ -34,7 +35,6 @@ export interface BlueprintRipplePreviewProps {
   onToggleChapter: (chapterNumber: number, checked: boolean) => void
   onToggleField: (chapterNumber: number, field: BlueprintRippleField, checked: boolean) => void
   onFocusField: (chapterNumber: number, field: BlueprintRippleField) => void
-  onApplyOne: (proposal: BlueprintRippleChapterProposal) => void
   onShiftNextBatch: () => void
   onConfirmDiscard: () => void
   onCancelDiscard: () => void
@@ -110,7 +110,6 @@ function ProposalCard({
   onToggleChapter,
   onToggleField,
   onFocusField,
-  onApplyOne,
 }: {
   proposal: BlueprintRippleChapterProposal
   status: ChapterApplyState
@@ -125,7 +124,6 @@ function ProposalCard({
   onToggleChapter: (checked: boolean) => void
   onToggleField: (field: BlueprintRippleField, checked: boolean) => void
   onFocusField: (field: BlueprintRippleField) => void
-  onApplyOne: () => void
 }) {
   const text = useLocaleStore(s => s.text)
   const focusedRef = useRef<HTMLInputElement | null>(null)
@@ -135,6 +133,7 @@ function ProposalCard({
   const selectedCount = changedFields.filter(field => checkedSet.has(field)).length
   const allChecked = changedFields.length > 0 && selectedCount === changedFields.length
   const indeterminate = selectedCount > 0 && selectedCount < changedFields.length
+  const uncheckedCard = status === 'pending' && selectedCount === 0
   const chapterHeading = text(`第 ${proposal.chapterNumber} 章`, `Chapter ${proposal.chapterNumber}`, `第${proposal.chapterNumber}章`)
   const appliedCount = appliedFields?.length ?? changedFields.length
   const partialAccepted = status === 'accepted' && appliedCount < changedFields.length
@@ -148,7 +147,11 @@ function ProposalCard({
   }, [focusField, status])
 
   return (
-    <li className="stage-ripple-card" data-status={status}>
+    <li
+      className="stage-ripple-card"
+      data-status={status}
+      data-unchecked={uncheckedCard ? 'true' : undefined}
+    >
       <div className="stage-ripple-card-head">
         <div className="stage-ripple-card-head-main">
           {status === 'pending' ? (
@@ -157,30 +160,26 @@ function ProposalCard({
               indeterminate={indeterminate}
               disabled={applying || isUnsaved}
               onChange={onToggleChapter}
-              label={chapterHeading}
+              label={<span className="stage-ripple-card-chapter">{chapterHeading}</span>}
             />
           ) : (
             <h3 className="stage-ripple-card-title">{chapterHeading}</h3>
           )}
-          {status === 'pending' && changedFields.length > 1 && (
-            <span className="stage-ripple-card-count">
-              {text(
-                `已选 ${selectedCount} / ${changedFields.length} 项`,
-                `${selectedCount} / ${changedFields.length} selected`,
-                `${selectedCount} / ${changedFields.length}項目を選択`,
-              )}
-            </span>
-          )}
         </div>
         {status === 'pending' && (
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={applying || selectedCount === 0 || isUnsaved}
-            onClick={onApplyOne}
-          >
-            {text('接受本章', 'Accept chapter', 'この章を適用')}
-          </Button>
+          <span className="stage-ripple-card-count">
+            {changedFields.length > 1
+              ? text(
+                  `已选 ${selectedCount} / ${changedFields.length} 项`,
+                  `${selectedCount} / ${changedFields.length} selected`,
+                  `${selectedCount} / ${changedFields.length}項目を選択`,
+                )
+              : text(
+                  `${changedFields.length} 项改动`,
+                  `${changedFields.length} ${pluralEn(changedFields.length, 'change')}`,
+                  `${changedFields.length}項目の変更`,
+                )}
+          </span>
         )}
       </div>
 
@@ -227,31 +226,40 @@ function ProposalCard({
 
       {isUnsaved && status === 'pending' && (
         <p className="stage-ripple-note" role="alert">
-          {text(
-            `第 ${proposal.chapterNumber} 章有未保存的蓝图修改，请先保存或放弃后再应用提案。`,
-            `Chapter ${proposal.chapterNumber} has unsaved blueprint edits. Save or discard them before applying this proposal.`,
-            `第${proposal.chapterNumber}章には未保存のブループリント変更があります。先に保存または破棄してから適用してください。`,
-          )}
+          <TriangleAlert size={12} className="stage-ripple-note-icon" aria-hidden="true" />
+          <span>
+            {text(
+              `第 ${proposal.chapterNumber} 章有未保存的蓝图修改，请先保存或放弃后再应用提案。`,
+              `Chapter ${proposal.chapterNumber} has unsaved blueprint edits. Save or discard them before applying this proposal.`,
+              `第${proposal.chapterNumber}章には未保存のブループリント変更があります。先に保存または破棄してから適用してください。`,
+            )}
+          </span>
         </p>
       )}
 
       {!isUnsaved && isLiveChanged && status === 'pending' && (
         <p className="stage-ripple-note">
-          {text(
-            `第 ${proposal.chapterNumber} 章蓝图在生成预览后已有变动，应用时将跳过以避免覆盖。`,
-            `Chapter ${proposal.chapterNumber} changed after this preview was generated and will be skipped to avoid overwriting.`,
-            `第${proposal.chapterNumber}章はプレビュー生成後に変更されたため、上書き防止のため適用時にスキップされます。`,
-          )}
+          <TriangleAlert size={12} className="stage-ripple-note-icon" aria-hidden="true" />
+          <span>
+            {text(
+              `第 ${proposal.chapterNumber} 章蓝图在生成预览后已有变动，应用时将跳过以避免覆盖。`,
+              `Chapter ${proposal.chapterNumber} changed after this preview was generated and will be skipped to avoid overwriting.`,
+              `第${proposal.chapterNumber}章はプレビュー生成後に変更されたため、上書き防止のため適用時にスキップされます。`,
+            )}
+          </span>
         </p>
       )}
 
       {hasDraft && status === 'pending' && (
         <p className="stage-ripple-note">
-          {text(
-            `第 ${proposal.chapterNumber} 章已有草稿，蓝图改了正文不会跟着变。`,
-            `Chapter ${proposal.chapterNumber} already has a draft. Changing the blueprint does not change it.`,
-            `第${proposal.chapterNumber}章にはすでに草稿があり、ブループリントを変更しても本文は変わりません。`,
-          )}
+          <TriangleAlert size={12} className="stage-ripple-note-icon" aria-hidden="true" />
+          <span>
+            {text(
+              '已有草稿，正文不会跟着改。',
+              'Already has a draft; prose will not change.',
+              'すでに草稿があり、本文は変わりません。',
+            )}
+          </span>
         </p>
       )}
 
@@ -294,7 +302,6 @@ export function BlueprintRipplePreview({
   onToggleChapter,
   onToggleField,
   onFocusField,
-  onApplyOne,
   onShiftNextBatch,
   onConfirmDiscard,
   onCancelDiscard,
@@ -334,19 +341,6 @@ export function BlueprintRipplePreview({
         </Notice>
       )}
 
-      {!result.downstreamImpactWarning && nextBatchAction && (
-        <div className="stage-ripple-next-bar">
-          <span className="stage-ripple-next-hint">
-            {text(
-              '当前区间后仍有后续章节，可顺延继续微调下一批。',
-              'More chapters follow this range. Continue to the next batch when ready.',
-              'この範囲の後にも章があります。続けて次の範囲を調整できます。',
-            )}
-          </span>
-          {nextBatchAction}
-        </div>
-      )}
-
       {error && <p className="stage-ripple-error" role="alert">{error}</p>}
 
       {result.proposals.length === 0 ? (
@@ -375,7 +369,6 @@ export function BlueprintRipplePreview({
                 onToggleChapter={checked => onToggleChapter(proposal.chapterNumber, checked)}
                 onToggleField={(field, checked) => onToggleField(proposal.chapterNumber, field, checked)}
                 onFocusField={field => onFocusField(proposal.chapterNumber, field)}
-                onApplyOne={() => onApplyOne(proposal)}
               />
             ))}
           </ul>

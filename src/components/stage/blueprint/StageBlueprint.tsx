@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { BookOpen, ListChecks, MoreHorizontal, ScanSearch, Sparkles, WandSparkles } from 'lucide-react'
+import { BookOpen, ListChecks, MoreHorizontal, ScanSearch, Sparkles } from 'lucide-react'
 import { blueprintWritePrefill } from '../../../services/chapter-write-launch'
 import type { DirectoryWorkflowParams } from '../../../services/workflows/directory-workflow'
 import {
@@ -268,6 +268,8 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
               { id: 'edit', items: [
                 { id: 'add', label: text('新建章节', 'New chapter', '章を新規作成'), onSelect: plan.addChapter,
                   disabled: !plan.projectDataReady || plan.nextWriteChapter === null || Boolean(plan.authorityError) },
+                { id: 'ripple-multi', label: text('按指令微调多章…', 'Ripple-patch chapters…', '指示で複数章を部分調整…'), onSelect: openToolbarRipple,
+                  disabled: count === 0 || !plan.projectDataReady || plan.saving },
                 { id: 'save-all', label: text('保存全部', 'Save all', 'すべて保存'), onSelect: () => void plan.saveAll(), disabled: !plan.dirty || plan.saving },
                 { id: 'reload', label: text('重新加载蓝图', 'Reload blueprints', 'ブループリントを再読み込み'), onSelect: () => void plan.reload() },
                 {
@@ -301,15 +303,10 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
               <ScanSearch size={15} aria-hidden />{ai.status.kind === 'running' ? text('检查中…', 'Checking…', 'チェック中…') : text('AI 检查', 'AI check', 'AIチェック')}
             </Button>
           )}
-          {count > 0 && (
-            <Button variant="secondary" disabled={!plan.projectDataReady || plan.saving} onClick={openToolbarRipple}>
-              <WandSparkles size={15} aria-hidden />{text('按指令局部微调…', 'Ripple patch…', '指示で部分調整…')}
-            </Button>
-          )}
           {count > 0 && generateButton}
           {next && (
             <Button variant="secondary" onClick={() => setBatchOpen(true)}>
-              <ListChecks size={15} aria-hidden />{text('批量创作', 'Batch write', '一括執筆')}
+              <ListChecks size={15} aria-hidden />{text('批量创作…', 'Batch write…', '一括執筆…')}
             </Button>
           )}
           {next && (

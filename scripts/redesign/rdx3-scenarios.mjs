@@ -340,34 +340,31 @@ export const RDX3_SCENARIOS = {
     const dialog = page.getByRole('dialog').first()
     await dialog.waitFor({ state: 'visible' })
     await page.waitForTimeout(400)
-    const buttons = await dialog.evaluate((element, { primary, secondary }) => {
-      const intentNodes = new Set(element.querySelectorAll('.import-intent-list button[aria-pressed]'))
-      const allPressed = [...element.querySelectorAll('button[aria-pressed]')]
-      return {
-        primary: [...element.querySelectorAll(primary)].map(button => ({ text: button.textContent, disabled: button.disabled })),
-        intents: [...intentNodes].map(button => ({
-          text: button.textContent,
-          pressed: button.getAttribute('aria-pressed'),
-          intentCard: button.classList.contains('import-intent-card'),
-        })),
-        targets: allPressed.filter(button => !intentNodes.has(button)).map(button => ({
-          text: button.textContent,
-          pressed: button.getAttribute('aria-pressed'),
-          secondary: button.classList.contains(secondary),
-          intentCard: button.classList.contains('import-intent-card'),
-        })),
-      }
-    }, { primary: stage.PRIMARY_BUTTON, secondary: stage.SECONDARY_BUTTON_CLASS })
-    assert.equal(buttons.primary.length, 1, `只有一个主按钮：${JSON.stringify(buttons.primary)}`)
+    const step1 = await dialog.evaluate((element, { primary }) => ({
+      primary: [...element.querySelectorAll(primary)].map(button => ({ text: button.textContent, disabled: button.disabled })),
+      intents: [...element.querySelectorAll('.import-intent-card')].map(card => ({
+        text: card.textContent,
+        checked: card.querySelector('input[type="radio"]')?.checked ?? false,
+        intentCard: card.classList.contains('import-intent-card'),
+      })),
+    }), { primary: stage.PRIMARY_BUTTON })
+    assert.equal(step1.primary.length, 1, `步骤一只有一个主按钮：${JSON.stringify(step1.primary)}`)
     assert.ok(
-      buttons.intents.length === 3 && buttons.intents.every(item => item.intentCard),
-      `导入意图切换按钮都是导入意图卡：${JSON.stringify(buttons.intents)}`,
+      step1.intents.length === 3 && step1.intents.every(item => item.intentCard),
+      `步骤一有 3 张导入意图卡：${JSON.stringify(step1.intents)}`,
     )
-    assert.ok(
-      buttons.targets.length >= 2 && buttons.targets.every(item => item.secondary && !item.intentCard),
-      `其余切换按钮都是次按钮：${JSON.stringify(buttons.targets)}`,
-    )
-    return buttons
+    await dialog.getByTestId('import-step-next').click()
+    await page.waitForTimeout(200)
+    const step2 = await dialog.evaluate((element, { primary }) => ({
+      primary: [...element.querySelectorAll(primary)].map(button => ({ text: button.textContent, disabled: button.disabled })),
+      targets: [...element.querySelectorAll('button[aria-pressed]')].map(button => ({
+        text: button.textContent,
+        pressed: button.getAttribute('aria-pressed'),
+      })),
+    }), { primary: stage.PRIMARY_BUTTON })
+    assert.equal(step2.primary.length, 1, `步骤二只有一个主按钮：${JSON.stringify(step2.primary)}`)
+    assert.ok(step2.targets.length >= 2, `步骤二有目标分段按钮：${JSON.stringify(step2.targets)}`)
+    return { step1, step2 }
   }, after: async ({ page }) => {
     await page.keyboard.press('Escape')
     await page.getByRole('dialog').first().waitFor({ state: 'hidden' })

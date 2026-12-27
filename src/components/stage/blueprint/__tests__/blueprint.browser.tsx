@@ -2324,7 +2324,8 @@ describe('AI 检查（蓝图正文对照时间线）', () => {
   it('全书豁免写空章号，别的章同样依据也不再提示', async () => {
     await renderPage(2)
     await check()
-    await act(async () => page.getByRole('button', { name: '全书都不再提示' }).first().click())
+    await act(async () => page.getByRole('button', { name: '更多检查意见操作' }).first().click())
+    await act(async () => page.getByRole('menuitem', { name: '全书都不再提示' }).click())
     expect(exemptions).toMatchObject([{ chapterNumber: null, revoked: false }])
     await expect.element(page.getByRole('button', { name: '第 3 章', exact: true })).not.toBeInTheDocument()
   })
@@ -2910,12 +2911,12 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
 
     const dialog = page.getByRole('dialog', { name: '为缺蓝图的定稿章反推蓝图' })
     await expect.element(dialog).toBeVisible()
-    await expect.element(dialog).toHaveTextContent('共 3 章：第 2、3、4 章')
+    await expect.element(dialog).toHaveTextContent('将为第 2、3、4 章补写蓝图，已有蓝图不会被覆盖。')
     await expect.element(dialog).toHaveTextContent('北堤夜潮')
     await expect.element(dialog).toHaveTextContent('铜钥齿痕')
     await expect.element(dialog).toHaveTextContent('雾钟停摆')
-    await expect.element(dialog).toHaveTextContent('预计分 1 批请求')
-    await expect.element(dialog).toHaveTextContent('不会覆盖')
+    await expect.element(dialog).toHaveTextContent('分 1 次完成，每次自动保存。')
+    await expect.element(dialog).toHaveTextContent('不会被覆盖')
 
     await act(async () => {
       useLLMStore.setState({
@@ -2937,8 +2938,8 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
         stageModelIds: { planning: 'plan-16k' },
       })
     })
-    await expect.element(dialog).toHaveTextContent('预计分 3 批请求')
-    await expect.element(dialog.getByRole('button', { name: '开始反推' })).toBeEnabled()
+    await expect.element(dialog).toHaveTextContent('分 3 次完成，每次自动保存。')
+    await expect.element(dialog.getByRole('button', { name: '补写 3 章蓝图' })).toBeEnabled()
 
     await act(async () => {
       useLLMStore.setState({
@@ -2962,7 +2963,7 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
     })
     await expect.element(dialog).toHaveTextContent('第 2 章超出当前模型上限')
     expect(dialog.element().querySelector('.stage-bp-infer-flag svg')).not.toBeNull()
-    await expect.element(dialog.getByRole('button', { name: '开始反推' })).toBeDisabled()
+    await expect.element(dialog.getByRole('button', { name: '补写 3 章蓝图' })).toBeDisabled()
 
     await act(async () => {
       useLLMStore.setState({
@@ -2984,7 +2985,7 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
         stageModelIds: { planning: 'plan-16k' },
       })
     })
-    await act(async () => dialog.getByRole('button', { name: '开始反推' }).click())
+    await act(async () => dialog.getByRole('button', { name: '补写 3 章蓝图' }).click())
     await expect.element(page.getByRole('dialog', { name: '为缺蓝图的定稿章反推蓝图' })).not.toBeInTheDocument()
     expect(startWorkflowSpy).toHaveBeenCalledOnce()
     expect(startWorkflowSpy.mock.calls[0]?.[0]).toMatchObject({
@@ -3035,7 +3036,7 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
 
       const dialog = page.getByRole('dialog', { name: '为缺蓝图的定稿章反推蓝图' })
       await expect.element(dialog).toBeVisible()
-      await expect.element(dialog).toHaveTextContent('共 15 章：第 1、2、3、4、5、6、7、8、9、10、11、12 章及另外 3 章')
+      await expect.element(dialog).toHaveTextContent('将为第 1、2、3、4、5、6、7、8、9、10、11、12 章及另外 3 章补写蓝图，已有蓝图不会被覆盖。')
       await expect.element(dialog).not.toHaveTextContent('章等 15 章')
       await expect.element(dialog).toHaveTextContent('1,200 词')
     } finally {
@@ -3069,18 +3070,18 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
 
       const dialog = page.getByRole('dialog', { name: '定稿章の不足ブループリントを推定' })
       await expect.element(dialog).toBeVisible()
-      await expect.element(dialog).toHaveTextContent('全3章：第2、4、5章')
+      await expect.element(dialog).toHaveTextContent('第2、4、5章のブループリントを補完します。')
       await expect.element(dialog).not.toHaveTextContent('3 chapters')
-      await expect.element(dialog).toHaveTextContent('「规划 128K」の上限に合わせて最大3章ずつ分割')
+      await expect.element(dialog).toHaveTextContent('「规划 128K」の上限に合わせて最大3章ずつ処理し')
 
       await act(async () => useLocaleStore.setState({ locale: 'zh-CN' }))
       const zhDialog = page.getByRole('dialog', { name: '为缺蓝图的定稿章反推蓝图' })
-      await expect.element(zhDialog).toHaveTextContent('共 3 章：第 2、4、5 章')
-      await expect.element(zhDialog).not.toHaveTextContent('全3章')
+      await expect.element(zhDialog).toHaveTextContent('将为第 2、4、5 章补写蓝图')
+      await expect.element(zhDialog).not.toHaveTextContent('補完します')
 
       await act(async () => useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: 'en-US' }))
       const restoredJaDialog = page.getByRole('dialog', { name: '定稿章の不足ブループリントを推定' })
-      await act(async () => restoredJaDialog.getByRole('button', { name: '推定を開始' }).click())
+      await act(async () => restoredJaDialog.getByRole('button', { name: '3章のブループリントを補完' }).click())
       await expect.element(page.getByRole('dialog', { name: '定稿章の不足ブループリントを推定' })).not.toBeInTheDocument()
       expect(startWorkflowSpy).toHaveBeenCalledOnce()
       expect(startWorkflowSpy.mock.calls[0]?.[0]).toMatchObject({
@@ -3132,7 +3133,7 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
 
     const dialog = page.getByRole('dialog', { name: '为缺蓝图的定稿章反推蓝图' })
     await expect.element(dialog).toBeVisible()
-    await expect.element(dialog).toHaveTextContent('预计分 3 批请求')
+    await expect.element(dialog).toHaveTextContent('分 3 次完成，每次自动保存。')
   })
 
   it('反推确认弹窗不把后序第 50-59 章的超长蓝图计入第 1 章预算', async () => {
@@ -3177,8 +3178,8 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
 
     const dialog = page.getByRole('dialog', { name: '为缺蓝图的定稿章反推蓝图' })
     await expect.element(dialog).toBeVisible()
-    await expect.element(dialog).toHaveTextContent('预计分 1 批请求')
-    await expect.element(dialog.getByRole('button', { name: '开始反推' })).toBeEnabled()
+    await expect.element(dialog).toHaveTextContent('分 1 次完成，每次自动保存。')
+    await expect.element(dialog.getByRole('button', { name: '补写 1 章蓝图' })).toBeEnabled()
   })
 
   it('切换作品后重新加载规划 Skill 并刷新反推弹窗的预计批次数', async () => {
@@ -3272,7 +3273,7 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
 
     const dialog = page.getByRole('dialog', { name: '为缺蓝图的定稿章反推蓝图' })
     await expect.element(dialog).toBeVisible()
-    await expect.element(dialog).toHaveTextContent('预计分 3 批请求')
+    await expect.element(dialog).toHaveTextContent('分 3 次完成，每次自动保存。')
   })
 
   it('反推确认弹窗在 10 章滚动前缀会被前序缺章顶掉旧蓝图时不误判后章超限', async () => {
@@ -3328,8 +3329,8 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
 
     const dialog = page.getByRole('dialog', { name: '为缺蓝图的定稿章反推蓝图' })
     await expect.element(dialog).toBeVisible()
-    await expect.element(dialog).toHaveTextContent('预计分 2 批请求')
-    await expect.element(dialog.getByRole('button', { name: '开始反推' })).toBeEnabled()
+    await expect.element(dialog).toHaveTextContent('分 2 次完成，每次自动保存。')
+    await expect.element(dialog.getByRole('button', { name: '补写 2 章蓝图' })).toBeEnabled()
   })
 
   it('引用 bp:N 或 secret:... 的 AI 结论在被引用章节或秘密修改后自动隐藏', async () => {

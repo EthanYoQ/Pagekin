@@ -23,7 +23,9 @@ const runsPerSlot = db => db.prepare(`SELECT json_extract(binding_json,'$.source
 async function continueImport(context, shotName) {
   const { page } = context
   await stage.openWorkMenuItem(page, STAGE_SAMPLE.name, '小说拆解与仿写…')
-  const dialog = page.getByRole('dialog', { name: '小说拆解与仿写' })
+  const dialog = page.getByRole('dialog')
+  await dialog.getByTestId('import-purpose-reference').click()
+  await dialog.getByTestId('import-step-next').click()
   await dialog.getByTestId('import-target-current').click()
   const resume = dialog.getByRole('button', { name: '继续导入', disabled: false })
   await resume.waitFor({ state: 'visible' })

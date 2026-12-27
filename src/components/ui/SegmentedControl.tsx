@@ -4,6 +4,7 @@ export interface SegmentOption<T extends string> {
   value: T
   label: string
   disabled?: boolean
+  testId?: string
 }
 
 interface SegmentedControlProps<T extends string> {
@@ -51,6 +52,7 @@ export function SegmentedControl<T extends string>({ label, options, value, onCh
           type="button"
           className="pi-seg-item"
           aria-pressed={option.value === value}
+          data-testid={option.testId}
           disabled={option.disabled}
           tabIndex={index === focusableIndex ? 0 : -1}
           onClick={() => { if (!option.disabled) onChange(option.value) }}

@@ -239,10 +239,10 @@ export const B19_COVER_SCENARIOS = {
 
       await shoot('cover-dialog-route-b')
 
-      await dialog.getByRole('button', { name: '意象插画（可选）' }).click()
+      await dialog.getByRole('tab', { name: 'AI 插画', exact: true }).click()
       const modelSelect = dialog.getByLabel('生成模型')
       await modelSelect.selectOption(CLOUD_PRO_MODEL.id)
-      await dialog.getByLabel('视觉意象提示（可选）').fill('雁门关外残阳孤骑与半面战旗')
+      await dialog.getByLabel(/视觉意象提示/).fill('雁门关外残阳孤骑与半面战旗')
       await dialog.getByRole('button', { name: 'AI 生成插画封面' }).click()
       await dialog.locator('.stage-cover-preview-surface.stage-book-cover--route-a img').waitFor({ state: 'visible', timeout: 15_000 })
 

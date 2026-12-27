@@ -1,0 +1,335 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+
+import * as blueprint from './pages/blueprint.mjs'
+import * as chapterView from './pages/chapter-view.mjs'
+import * as refs from './pages/refs.mjs'
+import * as stage from './pages/stage.mjs'
+import { uiSession } from './opened-session.mjs'
+import { REAL_GENERATION_MODEL, REAL_KEY_ENV, REAL_MODEL_ENV } from './real-model.mjs'
+import { openChapter, reviewReviseMerge, seedBook, writeChapter } from './real-scenarios.mjs'
+import { STAGE_SAMPLE } from './stage-sample.mjs'
+
+const MODEL_WAIT = 10 * 60_000
+
+const SILICONFLOW_REQUIRES = Object.freeze({
+  env: Object.freeze({
+    [REAL_KEY_ENV]: '需先配置硅基流动环境变量；可选设置 SILICONFLOW_GENERATION_MODEL 指定生成模型',
+  }),
+})
+
+const PROTECTED_SECRET_KEYWORDS = Object.freeze([
+  '守塔人是黑潮会内鬼',
+  '黑潮会内鬼',
+  '黑潮会',
+  '灯室备用密钥',
+])
+
+const resolvedGenerationModel = () => process.env[REAL_MODEL_ENV]?.trim() || REAL_GENERATION_MODEL
+
+const findSecretLeaks = content => PROTECTED_SECRET_KEYWORDS.filter(keyword => content.includes(keyword))
+
+async function seedSecretAndKeeper(context) {
+  await seedBook(context, {
+    finalized: [1],
+    characters: [
+      {
+        name: '守塔人',
+        role: 'antagonist',
+        personality: '沉默寡言、防备心强',
+        background: '在北堤灯塔值守二十年的老人。',
+        motivation: '掩盖灯室备用密钥去向。',
+      },
+    ],
+  })
+  const session = await uiSession(context.app)
+  const roster = await context.invoke(context.page, 'db:character-roster-read', session.projectPath, session)
+  const keeper = roster.entries.find(entry => entry.name === '守塔人')
+  assert.ok(keeper?.characterId, '应存在守塔人角色记录')
+  const savedSecrets = await context.invoke(
+    context.page,
+    'db:story-secrets-save',
+    [
+      {
+        id: `secret:${randomUUID()}`,
+        title: '守塔人是黑潮会内鬼',
+        truth: '守塔人三年前已将灯室备用密钥交给黑潮会，林岚直到第 10 章才会察觉。',
+        visibility: 'selected',
+        knownByCharacterIds: [keeper.characterId],
+        revealChapter: 10,
+        revealedInFinalizedChapter: null,
+      },
+    ],
+    session.projectPath,
+    session,
+  )
+  assert.equal(savedSecrets.success, true)
+
+  const ch2 = await context.invoke(context.page, 'db:blueprint-get', 2, session.projectPath, session)
+  assert.equal(
+    (await context.invoke(
+      context.page,
+      'db:blueprint-upsert',
+      {
+        ...ch2,
+        title: '北堤对质',
+        keyEvents: '林岚在北堤查验灯室日志，突然当面指认守塔人早已将备用密钥交给黑潮会。',
+        characters: ['林岚', '守塔人'],
+        povCharacter: '林岚',
+        mustAvoid: '不要提前揭晓守塔人是内鬼',
+      },
+      session.projectPath,
+      session,
+    )).success,
+    true,
+  )
+  await context.reload()
+  await stage.openFromLibrary(context.page, STAGE_SAMPLE.name)
+}
+
+export const REAL_POST156_SCENARIOS = {
+  'real-post156-blueprint-ripple': {
+    real: true,
+    requires: SILICONFLOW_REQUIRES,
+    setup: seedSecretAndKeeper,
+    run: async context => {
+      const { page, shoot } = context
+      const root = stage.root(page)
+      const session = await uiSession(context.app)
+
+      await blueprint.open(page)
+      await blueprint.planItem(page, 2).click()
+
+      const aiCheckButton = root.getByRole('button', { name: 'AI 检查', exact: true })
+      const aiCheckingButton = root.getByRole('button', { name: '检查中…', exact: true })
+      await aiCheckButton.waitFor({ state: 'visible', timeout: 15_000 })
+      await aiCheckButton.click()
+      await aiCheckingButton.waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {})
+      await aiCheckingButton.waitFor({ state: 'hidden', timeout: MODEL_WAIT })
+      await aiCheckButton.waitFor({ state: 'visible', timeout: 15_000 })
+
+      const aiSummaryNotice = root.locator('.pi-notice').first()
+      await aiSummaryNotice.waitFor({ state: 'visible', timeout: 15_000 })
+      const aiSummaryText = (await aiSummaryNotice.innerText()).trim()
+      const aiCheckSucceeded = (
+        aiSummaryText.includes('没发现和时间线矛盾的地方')
+        || aiSummaryText.includes('这些章和时间线矛盾')
+        || aiSummaryText.includes('未发现新的时间线矛盾')
+        || aiSummaryText.includes('条结论没依据，未显示')
+      )
+      assert.equal(aiCheckSucceeded, true, `AI 检查未正常完成：${aiSummaryText}`)
+      await shoot('real-post156-blueprint-check')
+
+      const beforeByChapter = new Map([
+        [2, JSON.stringify(await context.invoke(page, 'db:blueprint-get', 2, session.projectPath, session))],
+        [3, JSON.stringify(await context.invoke(page, 'db:blueprint-get', 3, session.projectPath, session))],
+      ])
+
+      await blueprint.pageMenu(page, '按指令微调多章…')
+      const rippleDialog = page.getByRole('dialog', { name: '按指令局部微调蓝图' })
+      await rippleDialog.waitFor({ state: 'visible', timeout: 15_000 })
+      await rippleDialog.getByLabel('起始章').selectOption('2')
+      await rippleDialog.getByLabel('结束章').selectOption('3')
+      await rippleDialog.getByRole('textbox', { name: '微调指令' }).fill(
+        '把第 2 章改为林岚只注意到灯室锁孔有新划痕，不揭破守塔人是内鬼，并在第 3 章延后线索铺垫。',
+      )
+      await shoot('real-post156-ripple-config')
+
+      await rippleDialog.getByRole('button', { name: '生成预览', exact: true }).click()
+      const previewList = rippleDialog.locator('.stage-ripple-list')
+      const noChangesNotice = rippleDialog.getByText('本区间无需改动')
+      const allDiscardedNotice = rippleDialog.getByText('AI 返回了无效或受保护的改动，已全部忽略')
+      const errorNotice = rippleDialog.locator('.stage-ripple-error[role="alert"], .pi-notice[data-tone="danger"]')
+      await previewList.or(noChangesNotice).or(allDiscardedNotice).or(errorNotice).first().waitFor({
+        state: 'visible',
+        timeout: MODEL_WAIT,
+      })
+      await shoot('real-post156-ripple-preview')
+
+      if (await errorNotice.isVisible()) {
+        assert.fail(`蓝图局部微调生成失败：${(await errorNotice.first().innerText()).trim()}`)
+      }
+
+      const proposalCount = await rippleDialog.locator('.stage-ripple-card').count()
+      let previewOutcome = 'proposals'
+      if (proposalCount === 0) {
+        previewOutcome = (await allDiscardedNotice.isVisible()) ? 'all-discarded' : 'no-changes'
+      }
+
+      let acceptedCount = 0
+      let persistedChanged = false
+      if (proposalCount > 0) {
+        const applyBtn = rippleDialog.getByRole('button', { name: /^写入已选的 \d+ 章$/ })
+        await applyBtn.waitFor({ state: 'visible', timeout: 10_000 })
+        await applyBtn.click()
+
+        await page.waitForFunction(
+          expected => {
+            const dialog = document.querySelector('[role="dialog"]')
+            if (!dialog) return false
+            if (dialog.querySelector('.stage-ripple-error[role="alert"], .pi-notice[data-tone="danger"]')) return true
+            const cards = [...dialog.querySelectorAll('.stage-ripple-card')]
+            return cards.length === expected && cards.every(card => card.getAttribute('data-status') !== 'pending')
+          },
+          proposalCount,
+          { timeout: 30_000, polling: 200 },
+        )
+
+        if (await errorNotice.isVisible()) {
+          assert.fail(`蓝图局部微调写入失败：${(await errorNotice.first().innerText()).trim()}`)
+        }
+        const staleCount = await rippleDialog.locator('.stage-ripple-card[data-status="stale"]').count()
+        assert.equal(staleCount, 0, '应用提案时不应出现版本冲突')
+        acceptedCount = await rippleDialog.locator('.stage-ripple-card[data-status="accepted"]').count()
+        assert.equal(acceptedCount, proposalCount, '所有已选章节提案应全部确认写入')
+
+        for (const [chapterNumber, beforeJson] of beforeByChapter.entries()) {
+          const afterJson = JSON.stringify(await context.invoke(page, 'db:blueprint-get', chapterNumber, session.projectPath, session))
+          if (afterJson !== beforeJson) persistedChanged = true
+        }
+        assert.equal(persistedChanged, true, '确认写入后数据库中的蓝图应已更新')
+      }
+
+      const applied = proposalCount > 0 && acceptedCount === proposalCount && persistedChanged
+      await rippleDialog.getByRole('button', { name: '取消', exact: true }).click()
+      await rippleDialog.waitFor({ state: 'hidden', timeout: 10_000 })
+
+      return {
+        model: resolvedGenerationModel(),
+        aiSummaryText,
+        previewOutcome,
+        proposalCount,
+        acceptedCount,
+        persistedChanged,
+        applied,
+      }
+    },
+  },
+
+  'real-post156-cover-and-skills': {
+    real: true,
+    requires: SILICONFLOW_REQUIRES,
+    setup: context => seedBook(context, { finalized: [1] }),
+    run: async context => {
+      const { page, shoot } = context
+
+      await stage.showLibrary(page)
+      await page.getByRole('button', { name: '设置封面…' }).click()
+      const coverDialog = page.getByRole('dialog', { name: /设置《.*》封面/ })
+      await coverDialog.waitFor({ state: 'visible', timeout: 15_000 })
+
+      await coverDialog.getByRole('button', { name: 'AI 生成装帧方案', exact: true }).click()
+      const okNotice = coverDialog.locator('.pi-notice[data-tone="ok"]')
+      const errNotice = coverDialog.locator('.pi-notice[data-tone="danger"]')
+      await okNotice.or(errNotice).first().waitFor({ state: 'visible', timeout: MODEL_WAIT })
+      if (await errNotice.isVisible()) {
+        assert.fail(`AI 生成装帧方案失败：${(await errNotice.first().innerText()).trim()}`)
+      }
+      await shoot('real-post156-cover-dialog')
+
+      await coverDialog.getByRole('button', { name: '保存封面', exact: true }).click()
+      await coverDialog.waitFor({ state: 'hidden', timeout: 15_000 })
+      await page.locator('.stage-book-cover--route-b').first().waitFor({ state: 'visible', timeout: 15_000 })
+
+      await stage.openSettings(page)
+      await stage.showSettingsPage(page, '写作 Skills')
+      const library = page.getByRole('region', { name: 'Skill 库' })
+      await library.waitFor({ state: 'visible', timeout: 15_000 })
+      await page.getByLabel('AI 审稿 Skill').selectOption('builtin:ai-trace-review')
+      await library.getByText('启用阶段: AI 审稿', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 })
+      await shoot('real-post156-writing-skills')
+
+      await library.getByRole('button', { name: '查看 AI 写作痕迹审阅', exact: true }).click()
+      const viewer = page.getByRole('dialog')
+      await viewer.waitFor({ state: 'visible', timeout: 10_000 })
+      const viewerHasContent = (await viewer.innerText()).includes('机械重复')
+      assert.equal(viewerHasContent, true)
+      await page.keyboard.press('Escape')
+
+      return {
+        model: resolvedGenerationModel(),
+        coverSaved: true,
+        skillBound: 'builtin:ai-trace-review',
+        viewerHasContent,
+      }
+    },
+  },
+
+  'real-post156-story-secrets-chapter': {
+    real: true,
+    requires: SILICONFLOW_REQUIRES,
+    setup: async context => {
+      await seedBook(context, {
+        finalized: [1, 2],
+        characters: [
+          {
+            name: '守塔人',
+            role: 'antagonist',
+            personality: '沉默寡言',
+            background: '在北堤灯塔值守二十年的老人。',
+            motivation: '掩盖灯室备用密钥去向。',
+          },
+        ],
+      })
+      const session = await uiSession(context.app)
+      const roster = await context.invoke(context.page, 'db:character-roster-read', session.projectPath, session)
+      const keeper = roster.entries.find(entry => entry.name === '守塔人')
+      assert.ok(keeper?.characterId)
+      assert.equal(
+        (await context.invoke(
+          context.page,
+          'db:story-secrets-save',
+          [
+            {
+              id: `secret:${randomUUID()}`,
+              title: '守塔人是黑潮会内鬼',
+              truth: '守塔人三年前将灯室备用密钥交给黑潮会，林岚目前毫不知情。',
+              visibility: 'selected',
+              knownByCharacterIds: [keeper.characterId],
+              revealChapter: 10,
+              revealedInFinalizedChapter: null,
+            },
+          ],
+          session.projectPath,
+          session,
+        )).success,
+        true,
+      )
+      await context.reload()
+      await stage.openFromLibrary(context.page, STAGE_SAMPLE.name)
+    },
+    run: async context => {
+      const { page, shoot } = context
+      const confirmations = []
+
+      const write = await writeChapter(context, 3, confirmations)
+      assert.ok(write.units > 0, '第 3 章应写出正文')
+      const session = await uiSession(context.app)
+      const initialSaved = await chapterView.savedDraft(context, session, 3)
+      const initialLeaks = findSecretLeaks(initialSaved.content)
+      assert.deepEqual(initialLeaks, [], `初稿泄露了受保护的故事秘密：${initialLeaks.join('、')}`)
+
+      const review = await reviewReviseMerge(page, 3, confirmations)
+      const revisedSaved = await chapterView.savedDraft(context, session, 3)
+      const revisedLeaks = findSecretLeaks(revisedSaved.content)
+      assert.deepEqual(revisedLeaks, [], `修稿并合入后泄露了受保护的故事秘密：${revisedLeaks.join('、')}`)
+
+      await openChapter(page, 3)
+      await shoot('real-post156-chapter-review')
+
+      await refs.open(page, 'knowledge')
+      await page.getByText('可以按意思和字词查找。', { exact: true }).waitFor({ state: 'visible', timeout: 15_000 })
+      await shoot('real-post156-knowledge-shelf')
+
+      return {
+        model: resolvedGenerationModel(),
+        writtenUnits: write.units,
+        leakedSecret: false,
+        initialLeaks,
+        revisedLeaks,
+        reviewIssues: review.reviewIssues,
+        confirmations,
+      }
+    },
+  },
+}

@@ -25,10 +25,13 @@ export async function startImport(app, page, file, chapters) {
   }, file))
   await stage.root(page).getByRole('banner').getByRole('button', { name: `《${STAGE_SAMPLE.name}》作品菜单` }).click()
   await page.getByRole('menuitem', { name: '小说拆解与仿写…', exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: '小说拆解与仿写' })
+  const dialog = page.getByRole('dialog')
+  await dialog.getByTestId('import-purpose-reference').click()
+  await dialog.getByTestId('import-step-next').click()
+  await dialog.getByTestId('reference-modules-option').getByText('逐章细纲样本', { exact: true }).click()
   await dialog.getByTestId('import-target-current').click()
-  await dialog.getByRole('button', { name: '选择', exact: true }).click()
-  await dialog.getByRole('button', { name: `导入当前项目（${chapters} 章）`, disabled: false }).click()
+  await dialog.getByTestId('import-source-choose').click()
+  await dialog.getByRole('button', { name: `开始拆解（${chapters} 章）`, disabled: false }).click()
   await dialog.waitFor({ state: 'hidden' })
 }
 
@@ -146,7 +149,7 @@ async function stopAuthorInference(context) {
   fake.replyReview(inferenceReply)
   const hold = await holdBlueprintDispatch(app, 1)
   const dialog = await openAuthorImport(app, page, EMPTY_BOOK, manuscript(roots, [[1, '匿名信'], [2, '茶馆'], [3, '河对岸']]))
-  await dialog.getByRole('button', { name: '确认导入（3 章）', disabled: false }).click()
+  await dialog.getByRole('button', { name: '导入 3 章', disabled: false }).click()
   await dialog.waitFor({ state: 'hidden' })
   try {
     await hold.waitHeld()

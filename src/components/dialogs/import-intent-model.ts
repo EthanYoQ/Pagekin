@@ -1,4 +1,5 @@
 import type { LocalizedText } from '../../i18n/core'
+import type { ModularImportCostEstimate } from '../../services/workflows/import-workflow'
 import type { AuthorManuscriptImportPreview } from '../../shared/author-manuscript-import'
 import type { ImportPurpose, ImportRunModuleOptions } from '../../shared/import-run'
 import { pluralEn } from '../../shared/plural-en'
@@ -131,43 +132,29 @@ export function hasSelectedAuthorModules(selection: AuthorModuleSelection): bool
 export function formatImportPrimaryAction(params: {
   importing: boolean
   purpose: ImportPurpose
-  targetMode: 'new' | 'current'
   intent: ImportIntent
   chapterCount: number
   text: LocalizedText
 }): string {
-  const { importing, purpose, targetMode, intent, chapterCount, text } = params
+  const { importing, purpose, intent, chapterCount, text } = params
   if (importing) {
     return purpose === 'author-manuscript'
-      ? text('导入中...', 'Importing...', '取り込み中…')
-      : text('处理中...', 'Running...', '処理中…')
+      ? text('导入中…', 'Importing…', '取り込み中…')
+      : text('处理中…', 'Running…', '処理中…')
   }
   if (purpose === 'author-manuscript') {
-    return text(
-      `确认导入（${chapterCount} 章）`,
-      `Confirm import (${chapterCount} ${pluralEn(chapterCount, 'chapter')})`,
-      `取り込みを確定（${chapterCount}章）`,
-    )
-  }
-  if (targetMode === 'current') {
-    return text(
-      `导入当前项目（${chapterCount} 章）`,
-      `Import into current project (${chapterCount} ${pluralEn(chapterCount, 'chapter')})`,
-      `現在のプロジェクトに取り込む（${chapterCount}章）`,
-    )
+    return chapterCount > 0
+      ? text(`导入 ${chapterCount} 章`, `Import ${chapterCount} ${pluralEn(chapterCount, 'chapter')}`, `${chapterCount}章を取り込む`)
+      : text('导入原稿', 'Import manuscript', '原稿を取り込む')
   }
   if (intent === 'style-only') {
-    return text(
-      `开始提取文风（${chapterCount} 章）`,
-      `Extract style (${chapterCount} ${pluralEn(chapterCount, 'chapter')})`,
-      `文体を抽出（${chapterCount}章）`,
-    )
+    return chapterCount > 0
+      ? text(`提取文风（${chapterCount} 章）`, `Extract style (${chapterCount} ${pluralEn(chapterCount, 'chapter')})`, `文体を抽出（${chapterCount}章）`)
+      : text('提取文风', 'Extract style', '文体を抽出')
   }
-  return text(
-    `开始拆解参考书（${chapterCount} 章）`,
-    `Start reference analysis (${chapterCount} ${pluralEn(chapterCount, 'chapter')})`,
-    `参考書の分析を開始（${chapterCount}章）`,
-  )
+  return chapterCount > 0
+    ? text(`开始拆解（${chapterCount} 章）`, `Start breakdown (${chapterCount} ${pluralEn(chapterCount, 'chapter')})`, `分析を開始（${chapterCount}章）`)
+    : text('开始拆解', 'Start breakdown', '分析を開始')
 }
 
 export function describeAuthorConfirmation(
@@ -176,19 +163,19 @@ export function describeAuthorConfirmation(
   text: LocalizedText,
 ): string {
   if (loading) {
-    return text('正在核对章节连续性与项目权威状态…', 'Checking chapter continuity and project authority…', '章の連続性とプロジェクトの定稿の状態を確認しています。')
+    return text('正在核对章节顺序与定稿状态…', 'Checking chapter order and finalized status…', '章の並びと定稿の状態を確認しています…')
   }
   if (preview?.classification === 'ready') {
     return text(
-      `确认后将新增 ${preview.newChapterNumbers.length} 章权威定稿；下一章为第 ${preview.nextChapterNumber} 章。确认前不会写入项目。`,
-      `Confirmation will add ${preview.newChapterNumbers.length} authoritative finalized ${pluralEn(preview.newChapterNumbers.length, 'chapter')}; the next chapter will be ${preview.nextChapterNumber}. The project is not changed before confirmation.`,
-      `確定すると${preview.newChapterNumbers.length}章分の正式な定稿を追加し、次は第${preview.nextChapterNumber}章になります。確定するまでプロジェクトには書き込みません。`,
+      `确认后新增 ${preview.newChapterNumbers.length} 章定稿，下一章是第 ${preview.nextChapterNumber} 章`,
+      `Confirmation adds ${preview.newChapterNumbers.length} finalized ${pluralEn(preview.newChapterNumbers.length, 'chapter')}; next chapter is ${preview.nextChapterNumber}`,
+      `確定すると${preview.newChapterNumbers.length}章の定稿を追加し、次は第${preview.nextChapterNumber}章になります`,
     )
   }
   if (preview?.classification === 'exact-duplicate') {
-    return text('全部章节已存在且内容相同；确认后也不会重复发布。', 'All chapters already exist with identical content. Confirmation will not republish them.', 'すべての章が同じ内容で登録済みです。確定しても再公開されません。')
+    return text('全部章节已是相同定稿，确认后不会重复导入', 'All chapters already exist with identical finalized text', 'すべての章が同じ内容で定稿済みのため重複取り込みは行いません')
   }
-  return text('当前清单不能导入，请按上方提示修正。', 'This manifest cannot be imported. Follow the guidance above to correct it.', 'この一覧のままでは取り込めません。上の案内に従って修正してください。')
+  return text('当前清单不能导入，请按上方提示修正', 'This list cannot be imported; follow the notice above', 'このままでは取り込めません。上の案内に従って修正してください')
 }
 
 export function formatAuthorInferenceLabels(selection: AuthorModuleSelection, text: LocalizedText): string[] {
@@ -197,4 +184,21 @@ export function formatAuthorInferenceLabels(selection: AuthorModuleSelection, te
     selection.global ? text('设定与角色', 'settings and cast', '設定と登場人物') : '',
     selection.blueprints ? text('逐章蓝图', 'chapter blueprints', '章別ブループリント') : '',
   ].filter(Boolean)
+}
+
+const kTokens = (tokens: number) => `${(tokens / 1_000).toFixed(1).replace(/\.0$/, '')}K`
+
+export function formatReferenceWorkloadLine(
+  costEstimate: ModularImportCostEstimate | null,
+  text: LocalizedText,
+): string | null {
+  if (!costEstimate) return null
+  if (costEstimate.estimatedCalls <= 0) {
+    return text('仅建立参考索引，不调用生成模型', 'Index only, no model calls', '索引のみ作成（モデル呼び出しなし）')
+  }
+  return text(
+    `预计调用模型 ${costEstimate.estimatedCalls} 次 · 约 ${kTokens(costEstimate.estimatedTokens)}`,
+    `Est. ${costEstimate.estimatedCalls} model ${pluralEn(costEstimate.estimatedCalls, 'call')} · ~${kTokens(costEstimate.estimatedTokens)}`,
+    `モデル呼び出し目安 ${costEstimate.estimatedCalls}回 · 約${kTokens(costEstimate.estimatedTokens)}`,
+  )
 }

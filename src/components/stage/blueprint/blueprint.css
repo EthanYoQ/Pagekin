@@ -107,23 +107,39 @@
   margin: 0;
 }
 
+.stage-bp-ai-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s-2);
+}
+
+.stage-bp-ai-points {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+}
+
+.stage-bp-ai-head .pi-btn--icon {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  margin-top: -3px;
+}
+
 .stage-bp-ai-issue {
   color: var(--ink);
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: baseline;
   gap: var(--s-2);
 }
 
-.stage-bp-ai-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 1px var(--s-2);
-  border-radius: var(--radius-pill);
-  font-size: var(--fs-11);
-  font-weight: 500;
-  background: var(--warn-soft);
+.stage-bp-ai-severity {
+  font-size: var(--fs-12);
+  font-weight: 600;
   color: var(--warn);
   white-space: nowrap;
 }
@@ -700,35 +716,31 @@
   color: var(--ink-3);
 }
 
-.stage-bp-infer-summary {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-3);
-  padding: var(--s-3) var(--s-4);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
+.stage-bp-infer-intro {
+  margin: 0;
+  font-size: var(--fs-13);
+  line-height: 1.65;
+  color: var(--ink-2);
 }
 
-.stage-bp-infer-stat {
+.stage-bp-infer-batch {
   display: flex;
   flex-direction: column;
-  gap: var(--s-1);
+  gap: var(--s-2);
 }
 
-.stage-bp-infer-label {
+.stage-bp-infer-batch-note {
+  margin: 0;
   font-size: var(--fs-12);
   color: var(--ink-3);
 }
 
-.stage-bp-infer-value {
-  font-size: var(--fs-13);
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.stage-bp-infer-sub {
+.stage-bp-infer-batch-detail {
+  margin: var(--s-2) 0 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--rule);
   font-size: var(--fs-12);
+  line-height: 1.6;
   color: var(--ink-2);
 }
 
@@ -736,11 +748,8 @@
   max-height: 220px;
   overflow: auto;
   margin: 0;
-  padding: var(--s-1) 0;
+  padding: 0;
   list-style: none;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-lg);
-  background: var(--paper);
 }
 
 .stage-bp-infer-row {
@@ -748,7 +757,7 @@
   grid-template-columns: 32px minmax(0, 1fr) auto auto;
   align-items: center;
   gap: var(--s-2);
-  padding: var(--s-2) var(--s-3);
+  padding: var(--s-2) 0;
 }
 
 .stage-bp-infer-row + .stage-bp-infer-row {
