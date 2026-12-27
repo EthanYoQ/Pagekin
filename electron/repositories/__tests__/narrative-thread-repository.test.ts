@@ -264,6 +264,68 @@ describe('NarrativeThreadRepository', () => {
     expect(relevantIds).not.toContain(plantedAuthorIntentOnly.id)
   })
 
+  it('strips title, authorIntent, and event reason from planted later threads in listRelevantActive while keeping full director intent in list', () => {
+    const futureTwist = NarrativeThreadRepository.createPlan({
+      title: '师父正是灭门真凶',
+      type: '暗线',
+      targetStartChapter: 80,
+      targetEndChapter: 80,
+      authorIntent: '第80章揭晓师父正是灭门惨案的幕后真凶。',
+    })
+    const reasonOnlyMention = NarrativeThreadRepository.createPlan({
+      title: '古宅密室',
+      type: '暗线',
+      targetStartChapter: 80,
+      targetEndChapter: 80,
+      authorIntent: '第80章打开密室。',
+    })
+    const receipt = FinalizedDraftImportRepository.commit(projectRoot, {
+      operationId: 'thread-p0-02-later-intent-strip',
+      chapters: [
+        {
+          chapterNumber: 5,
+          title: '旧剑痕',
+          content: '师父挽起袖口时露出手腕上一道陈年剑痕。古宅西厢墙砖有松动。',
+          wordCount: countDraftUnits('师父挽起袖口时露出手腕上一道陈年剑痕。古宅西厢墙砖有松动。'),
+        },
+      ],
+    })
+    NarrativeThreadRepository.confirmEvent({
+      planId: futureTwist.id,
+      draftId: receipt.drafts[0]!.draftId,
+      type: 'planted',
+      evidence: '师父挽起袖口时露出手腕上一道陈年剑痕。',
+      reason: '为第80章揭晓师父是真凶埋下伏笔。',
+    })
+    NarrativeThreadRepository.confirmEvent({
+      planId: reasonOnlyMention.id,
+      draftId: receipt.drafts[0]!.draftId,
+      type: 'planted',
+      evidence: '古宅西厢墙砖有松动。',
+      reason: '师父曾藏身于此。',
+    })
+
+    const relevantAtCh30 = NarrativeThreadRepository.listRelevantActive({
+      chapterNumber: 30,
+      title: '山门对饮',
+      keyEvents: '主角与师父在山门喝茶。',
+      characters: ['主角', '师父'],
+    })
+    expect(relevantAtCh30.map(item => item.id)).toEqual([futureTwist.id])
+    expect(relevantAtCh30[0]!.title).toBe('')
+    expect(relevantAtCh30[0]!.authorIntent).toBe('')
+    expect(relevantAtCh30[0]!.events).toHaveLength(1)
+    expect(relevantAtCh30[0]!.events[0]!.chapterNumber).toBe(5)
+    expect(relevantAtCh30[0]!.events[0]!.evidence).toBe('师父挽起袖口时露出手腕上一道陈年剑痕。')
+    expect(relevantAtCh30[0]!.events[0]!.reason).toBe('')
+
+    const fullPlans = NarrativeThreadRepository.list()
+    const fullTwist = fullPlans.find(item => item.id === futureTwist.id)
+    expect(fullTwist?.title).toBe('师父正是灭门真凶')
+    expect(fullTwist?.authorIntent).toBe('第80章揭晓师父正是灭门惨案的幕后真凶。')
+    expect(fullTwist?.events[0]?.reason).toBe('为第80章揭晓师父是真凶埋下伏笔。')
+  })
+
   it('改第 4 章时，线索的状态和证据都只算到第 3 章：第 5 章才回收的线索仍是本章的活跃线索', () => {
     const key = NarrativeThreadRepository.createPlan({
       title: '青铜钥匙', type: '伏笔', targetStartChapter: 2, targetEndChapter: 6, authorIntent: '第五章用钥匙打开地宫。',

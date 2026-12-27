@@ -169,36 +169,50 @@ export function activeNarrativeThreadBlock(
   )
   const lines: string[] = []
   let usedChars = header.length + 1
+  let eligibleCount = 0
   for (const thread of threads) {
-    if (lines.length === ACTIVE_THREAD_CONTEXT_MAX_ITEMS) break
     const source = thread.events.filter(event => event.chapterNumber < chapterNumber).at(-1)
     const schedule = narrativeThreadSchedule(thread, chapterNumber)
-    const note = schedule && isChapterThreadTaskSchedule(schedule) ? threadScheduleNote(schedule) : null
-    const mark = note ? promptLanguageText(writingLanguage, `${note.zhCN}；`, `${note.enUS}; `) : ''
-    const knownPart = source
-      ? promptLanguageText(
+    if (!schedule || schedule.kind === 'terminal') continue
+    if (schedule.kind === 'later' && !source) continue
+    eligibleCount += 1
+    if (lines.length === ACTIVE_THREAD_CONTEXT_MAX_ITEMS) continue
+    let line: string
+    if (schedule.kind === 'later') {
+      const safeEvidence = escapePromptTag(source!.evidence, 'director_foreshadowing_only')
+      line = promptLanguageText(
         writingLanguage,
-        `；已发生正文事实（来源第${source.chapterNumber}章：${source.evidence}）`,
-        `; established fact (source Chapter ${source.chapterNumber}: ${source.evidence})`,
+        `- 已发生正文事实（来源第${source!.chapterNumber}章：${safeEvidence}）`,
+        `- Established prose fact (source Chapter ${source!.chapterNumber}: ${safeEvidence})`,
       )
-      : promptLanguageText(writingLanguage, '；尚未在正文显露', '; not yet revealed in prose')
-    const safeIntent = escapePromptTag(thread.authorIntent, 'director_foreshadowing_only')
-    const directorIntent = promptLanguageText(
-      writingLanguage,
-      `<director_foreshadowing_only>仅导演暗线意图，未揭晓前人物不得知晓或说破：${safeIntent}</director_foreshadowing_only>`,
-      `<director_foreshadowing_only>director-only foreshadowing intent; characters must not know or state before reveal: ${safeIntent}</director_foreshadowing_only>`,
-    )
-    const line = promptLanguageText(
-      writingLanguage,
-      `- ${thread.title} [${thread.status}]（${mark}目标第${thread.targetStartChapter}–${thread.targetEndChapter}章${knownPart}；${directorIntent}）`,
-      `- ${thread.title} [${thread.status}] (${mark}target Chapters ${thread.targetStartChapter}–${thread.targetEndChapter}${knownPart}; ${directorIntent})`,
-    )
+    } else {
+      const note = isChapterThreadTaskSchedule(schedule) ? threadScheduleNote(schedule) : null
+      const mark = note ? promptLanguageText(writingLanguage, `${note.zhCN}；`, `${note.enUS}; `) : ''
+      const knownPart = source
+        ? promptLanguageText(
+          writingLanguage,
+          `；已发生正文事实（来源第${source.chapterNumber}章：${source.evidence}）`,
+          `; established fact (source Chapter ${source.chapterNumber}: ${source.evidence})`,
+        )
+        : promptLanguageText(writingLanguage, '；尚未在正文显露', '; not yet revealed in prose')
+      const safeIntent = escapePromptTag(thread.authorIntent, 'director_foreshadowing_only')
+      const directorIntent = promptLanguageText(
+        writingLanguage,
+        `<director_foreshadowing_only>仅导演暗线意图，未揭晓前人物不得知晓或说破：${safeIntent}</director_foreshadowing_only>`,
+        `<director_foreshadowing_only>director-only foreshadowing intent; characters must not know or state before reveal: ${safeIntent}</director_foreshadowing_only>`,
+      )
+      line = promptLanguageText(
+        writingLanguage,
+        `- ${thread.title} [${thread.status}]（${mark}目标第${thread.targetStartChapter}–${thread.targetEndChapter}章${knownPart}；${directorIntent}）`,
+        `- ${thread.title} [${thread.status}] (${mark}target Chapters ${thread.targetStartChapter}–${thread.targetEndChapter}${knownPart}; ${directorIntent})`,
+      )
+    }
     const nextLength = line.length + (lines.length > 0 ? 1 : 0)
     if (usedChars + nextLength > ACTIVE_THREAD_CONTEXT_MAX_CHARS) continue
     lines.push(line)
     usedChars += nextLength
   }
-  const leftOut = threads.length - lines.length
+  const leftOut = eligibleCount - lines.length
   if (lines.length === 0) return { text: '', lines, count: 0, leftOut }
   return { text: `${header}\n${lines.join('\n')}`, lines, count: lines.length, leftOut }
 }

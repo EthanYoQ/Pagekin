@@ -3,14 +3,10 @@ import type { ProjectData } from '../../../../shared/ipc-channels'
 import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
 import type { StorySecret } from '../../../../shared/story-secrets'
 import type { ChapterBlueprint } from '../../../../services/workflows/directory-workflow'
-import { BlueprintRipplePatchCommand } from '../../../../services/workflows/commands/blueprint-ripple-patch.command'
+import type { GenerationTask } from '../../../../services/generation/generation-harness'
 import { useLocaleStore } from '../../../../stores/locale-store'
 import { useProjectStore } from '../../../../stores/project-store'
 import { runBlueprintRipplePatch } from '../run-targeted-patch'
-
-vi.mock('../../../../services/workflows/commands/blueprint-ripple-patch.command', () => ({
-  BlueprintRipplePatchCommand: vi.fn(),
-}))
 
 const PROJECT_PATH = 'C:\\novels\\ripple-roster-guard'
 const SESSION = { projectId: 'ripple-roster-guard', leaseId: 'lease-ripple', projectPath: PROJECT_PATH }
@@ -41,19 +37,44 @@ const ACTIVE_SELECTED_SECRET: StorySecret = {
   title: '守塔人密约',
   truth: '守塔人与黑潮会签有密约。',
   visibility: 'selected',
-  knownByCharacterIds: ['c-guard'],
+  knownByCharacterIds: ['c-guard', 'c-lin'],
+  knownByFromChapter: { 'c-lin': 80 },
   revealChapter: 10,
+  readerRevealedChapter: 10,
   revealedInFinalizedChapter: null,
 }
 
 function stubBridge(handlers: Record<string, (...args: unknown[]) => unknown>) {
+  const sentTasks: GenerationTask[] = []
+  const handle = { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'ripple-root', runId: 'ripple-run' }
+  const runView = { handle, status: 'running', nonReplayable: false, artifacts: [] }
   const invoke = vi.fn(async (channel: string, ...args: unknown[]) => {
+    if (channel === 'generation:begin' || channel === 'generation:read') return runView
+    if (channel === 'generation:execute') {
+      const task = (args[0] as { task: GenerationTask }).task
+      sentTasks.push(task)
+      return {
+        outcome: {
+          status: 'completed',
+          content: JSON.stringify({ chapters: [], downstreamImpactWarning: null }),
+          finishReason: 'stop',
+          receipt: {
+            attemptId: 'att-1',
+            durationMs: 10,
+            finishReason: 'stop',
+            visibleArtifact: { artifactId: 'art-1', attemptId: 'att-1', revision: 1, textHash: 'hash' },
+          },
+        },
+        run: runView,
+      }
+    }
+    if (channel === 'generation:finish' || channel === 'generation:cancel') return runView
     const handler = handlers[channel]
     if (!handler) throw new Error(`unexpected ${channel}`)
     return handler(...args)
   })
   vi.stubGlobal('window', { aiNovelAPI: { invoke, on: () => () => {} } })
-  return invoke
+  return { invoke, sentTasks }
 }
 
 beforeEach(() => {
@@ -75,16 +96,6 @@ beforeEach(() => {
       },
     } as unknown as ProjectData,
   })
-  vi.mocked(BlueprintRipplePatchCommand).mockImplementation(function () {
-    return {
-      execute: async () => ({
-        proposals: [],
-        droppedChapters: 0,
-        invalidFieldsDropped: 0,
-        downstreamImpactWarning: null,
-      }),
-    }
-  } as never)
 })
 
 afterEach(() => {
@@ -95,7 +106,7 @@ afterEach(() => {
   useLocaleStore.setState(originalLocale, true)
 })
 
-describe('runBlueprintRipplePatch roster fail-closed guard', () => {
+describe('runBlueprintRipplePatch roster fail-closed guard and final sent messages', () => {
   const baseOptions = {
     projectKey: PROJECT_PATH,
     startChapter: 5,
@@ -118,54 +129,89 @@ describe('runBlueprintRipplePatch roster fail-closed guard', () => {
   }
 
   it('fails closed when roster IPC rejects or is not readable and an active selected secret with knowers exists in window', async () => {
-    stubBridge({
+    const rejected = stubBridge({
       ...baseHandlers,
       'db:character-roster-read': () => { throw new Error('SQLITE_BUSY') },
       'db:story-secrets-get': () => [ACTIVE_SELECTED_SECRET],
     })
     await expect(runBlueprintRipplePatch(baseOptions)).rejects.toThrow('角色名册读取失败，无法核对秘密归属。')
-    expect(BlueprintRipplePatchCommand).not.toHaveBeenCalled()
+    expect(rejected.sentTasks).toHaveLength(0)
 
-    stubBridge({
+    const unreadable = stubBridge({
       ...baseHandlers,
       'db:character-roster-read': () => ({ status: 'legacy_repair_required', entries: [] }),
       'db:story-secrets-get': () => [ACTIVE_SELECTED_SECRET],
     })
     await expect(runBlueprintRipplePatch(baseOptions)).rejects.toThrow('角色名册读取失败，无法核对秘密归属。')
-    expect(BlueprintRipplePatchCommand).not.toHaveBeenCalled()
+    expect(unreadable.sentTasks).toHaveLength(0)
   })
 
   it('succeeds when roster is unavailable but no active selected secret with knowers exists in window', async () => {
-    stubBridge({
+    const { sentTasks } = stubBridge({
       ...baseHandlers,
       'db:character-roster-read': () => { throw new Error('SQLITE_BUSY') },
       'db:story-secrets-get': () => [
-        { ...ACTIVE_SELECTED_SECRET, id: 'sec-nobody', visibility: 'nobody', knownByCharacterIds: [] },
-        { ...ACTIVE_SELECTED_SECRET, id: 'sec-empty', knownByCharacterIds: [] },
-        { ...ACTIVE_SELECTED_SECRET, id: 'sec-revealed', revealChapter: 4 },
+        { ...ACTIVE_SELECTED_SECRET, id: 'sec-nobody', visibility: 'nobody', knownByCharacterIds: [], knownByFromChapter: undefined },
+        { ...ACTIVE_SELECTED_SECRET, id: 'sec-empty', knownByCharacterIds: [], knownByFromChapter: undefined },
+        { ...ACTIVE_SELECTED_SECRET, id: 'sec-revealed', revealChapter: 4, publiclyKnownFromChapter: 4 },
       ],
     })
 
     const result = await runBlueprintRipplePatch(baseOptions)
     expect(result.proposals).toEqual([])
-    expect(BlueprintRipplePatchCommand).toHaveBeenCalledTimes(1)
+    expect(sentTasks).toHaveLength(1)
+    const userPayload = JSON.parse(sentTasks[0]!.messages[1]!.content) as { epistemicGuard?: string }
+    expect(userPayload.epistemicGuard).toContain('守塔人密约')
+    expect(userPayload.epistemicGuard).not.toContain('sec-revealed')
   })
 
-  it('resolves character names from db:character-roster-read when roster is ready', async () => {
-    stubBridge({
+  it('sends resolved secret epistemicGuard and director-only future thread constraints in the actual LLM messages', async () => {
+    const { sentTasks } = stubBridge({
       ...baseHandlers,
       'db:character-roster-read': () => ({
         status: 'ready',
-        entries: [{ characterId: 'c-guard', name: '老周', role: 'supporting', currentState: { location: '北塔' } }],
+        entries: [
+          { characterId: 'c-guard', name: '老周', role: 'supporting', currentState: { location: '北塔' } },
+          { characterId: 'c-lin', name: '林岚', role: 'protagonist', currentState: { location: '码头' } },
+        ],
       }),
       'db:story-secrets-get': () => [ACTIVE_SELECTED_SECRET],
+      'db:narrative-thread-list': () => [{
+        id: 42,
+        title: '师父正是灭门真凶',
+        type: '暗线',
+        status: 'planted',
+        targetStartChapter: 80,
+        targetEndChapter: 80,
+        authorIntent: '第80章揭晓师父正是灭门惨案的幕后真凶。',
+        dormantChapters: 25,
+        overdue: false,
+        events: [],
+        createdAt: '',
+        updatedAt: '',
+      }],
     })
 
     await runBlueprintRipplePatch(baseOptions)
-    expect(BlueprintRipplePatchCommand).toHaveBeenCalledTimes(1)
-    const params = vi.mocked(BlueprintRipplePatchCommand).mock.calls[0]![0]
-    expect(params.epistemicGuard).toContain('知情范围：老周')
-    expect(params.epistemicGuard).not.toContain('c-guard')
-    expect(params.characterSummaries).toEqual([{ name: '老周', role: 'supporting', currentState: '北塔' }])
+    expect(sentTasks).toHaveLength(1)
+    const [systemMessage, userMessage] = sentTasks[0]!.messages
+    expect(systemMessage?.role).toBe('system')
+    expect(systemMessage?.content).toContain('epistemicGuard')
+    expect(userMessage?.role).toBe('user')
+    const payload = JSON.parse(userMessage!.content) as {
+      epistemicGuard?: string
+      characterSummaries: Array<{ name: string; role?: string; currentState?: string }>
+    }
+    expect(payload.epistemicGuard).toContain('<epistemic_forbidden_knowledge>')
+    expect(payload.epistemicGuard).toContain('知情范围：老周、林岚（第 80 章起）')
+    expect(payload.epistemicGuard).toContain('第 10 章仅向读者揭晓')
+    expect(payload.epistemicGuard).not.toContain('c-guard')
+    expect(payload.epistemicGuard).not.toContain('c-lin')
+    expect(payload.epistemicGuard).toContain('<director_foreshadowing_only>')
+    expect(payload.epistemicGuard).toContain('第80章揭晓师父正是灭门惨案的幕后真凶')
+    expect(payload.characterSummaries).toEqual([
+      { name: '老周', role: 'supporting', currentState: '北塔' },
+      { name: '林岚', role: 'protagonist', currentState: '码头' },
+    ])
   })
 })
