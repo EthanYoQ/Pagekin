@@ -600,5 +600,14 @@ describe('character-key-items-merge', () => {
     })
 
     expect(selected).toContain('Brass Key')
+
+    expect(selectKeyItemsForPrompt('OldItem1\nBrass Key', {
+      language: 'en-US',
+      maxChars: 120,
+    })).toBe('OldItem1, Brass Key')
+    expect(selectKeyItemsForPrompt('青铜钥匙\n银票（10两）', {
+      language: 'zh-CN',
+      maxChars: 120,
+    })).toBe('青铜钥匙、银票（10两）')
   })
 })

@@ -873,7 +873,8 @@ export function selectKeyItemsForPrompt(
   const normalized = rawKeyItems.replace(/\s+/gu, ' ').trim()
   const maxChars = options.maxChars ?? CHARACTER_KEY_ITEMS_MAX_CHARS
   if (!normalized || maxChars <= 0) return ''
-  if (codePointLength(normalized) <= maxChars) return normalized
+  const hasNewline = /[\r\n]/u.test(rawKeyItems)
+  if (!hasNewline && codePointLength(normalized) <= maxChars) return normalized
 
   const entries: InventoryItem[] = []
   for (const parsed of parseInventoryList(rawKeyItems)) {
@@ -890,7 +891,7 @@ export function selectKeyItemsForPrompt(
     })
   }
   if (entries.length <= 1) {
-    return sliceCodePoints(normalized, maxChars)
+    return codePointLength(normalized) <= maxChars ? normalized : sliceCodePoints(normalized, maxChars)
   }
 
   const chinese = options.language === 'en-US'
@@ -899,6 +900,11 @@ export function selectKeyItemsForPrompt(
       ? true
       : preferChineseFormatting(normalized, entries)
   const separator = chinese ? '、' : ', '
+
+  if (hasNewline) {
+    const joined = entries.map(entry => formatEntry(entry, chinese)).join(separator)
+    if (codePointLength(joined) <= maxChars) return joined
+  }
 
   const corpus = (options.mentionTexts ?? [])
     .filter((text): text is string => typeof text === 'string')
