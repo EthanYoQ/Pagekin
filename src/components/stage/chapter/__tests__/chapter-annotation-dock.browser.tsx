@@ -144,6 +144,7 @@ async function startAnnotationRevision(reviewed = false, beforeAnnotate?: () => 
   const answer = backend.invoke.getMockImplementation()!
   let recovery: { view: object; modelId: string; sourceStatus: string; context: object } | null = null
   backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+    if (channel === 'db:story-secrets-get') return []
     if (channel === 'editor-inline:begin') {
       const input = (args[0] as { input: { documentText: string } }).input
       const documentHash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input.documentText))), byte => byte.toString(16).padStart(2, '0')).join('')

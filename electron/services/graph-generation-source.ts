@@ -12,6 +12,8 @@ import { PlotTreeRepository } from '../repositories/plot-tree-repository'
 import { NarrativeThreadRepository } from '../repositories/narrative-thread-repository'
 import { BlueprintRepository } from '../repositories/blueprint-repository'
 import { SummaryRepository } from '../repositories/summary-repository'
+import { ProjectCoreRepository } from '../repositories/project-core-repository'
+import { CharacterRosterRepository } from '../repositories/character-roster-repository'
 import { textHash, type DurableGenerationRun } from '../repositories/generation-run-repository'
 
 const positive = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0
@@ -80,9 +82,17 @@ export function captureGraphGenerationContext(db: Database.Database, input: Grap
     const frozen = previous?.kind === valid.kind ? new Set(previous.chapters.map(chapter => chapter.chapterNumber)) : null
     const blueprints = BlueprintRepository.getAll(db).filter(row => frozen ? frozen.has(row.chapterNumber) : row.chapterNumber > after && !finalized.has(row.chapterNumber))
     const nodes = SummaryRepository.readContinuityNodesForPreflight(db)
-    if (nodes.length === 0) throw new Error('GENERATION_GRAPH_CONTINUITY_TIMELINE_REQUIRED')
+    if (valid.kind === 'continuity-suggest' && nodes.length === 0) throw new Error('GENERATION_GRAPH_CONTINUITY_TIMELINE_REQUIRED')
     if (blueprints.length === 0) throw new Error('GENERATION_GRAPH_BLUEPRINT_REQUIRED')
-    const scope = selectContinuityCheckScope(blueprints, nodes, frozen ? Infinity : continuityInputTokens)
+    const epistemic = valid.kind === 'continuity'
+      ? {
+          secrets: ProjectCoreRepository.getStorySecrets(db),
+          threads: NarrativeThreadRepository.list(db),
+          characters: CharacterRosterRepository.read(db).entries,
+          includeBlueprintNodes: true,
+        }
+      : undefined
+    const scope = selectContinuityCheckScope(blueprints, nodes, frozen ? Infinity : continuityInputTokens, epistemic, base.writingLanguage)
     if (scope.nodes.length === 0) throw new Error('GENERATION_GRAPH_CONTINUITY_TIMELINE_NOT_IN_FORCE')
     return { ...base, kind: valid.kind, ...scope }
   }

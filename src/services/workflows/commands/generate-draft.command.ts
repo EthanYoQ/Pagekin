@@ -1,5 +1,6 @@
 import { chapterTimeContinuity } from '../../../shared/chapter-time-continuity'
 import { ignoreFailure } from '../../../shared/ignore-failure'
+import { escapePromptTag, formatEpistemicStorySecretsBlock, validateStorySecrets, type StorySecret } from '../../../shared/story-secrets'
 import { authorError, displayedErrorMessage, resultFailure, titledFallback } from '../../../i18n/app-errors'
 import { selectCopy } from '../../../i18n/core'
 import { authorOwned, note } from '../../../shared/failure'
@@ -239,6 +240,25 @@ function toWriterChapterInfo(chapterInfo: ChapterInfo, threadTasks: readonly Cha
   }
 }
 
+type PromptChapterThreadTask = Omit<ChapterThreadTask, 'authorIntent'>
+
+type PromptWriterChapterInfo = Omit<WriterChapterInfo, 'threadTasks'> & {
+  threadTasks?: readonly PromptChapterThreadTask[]
+}
+
+function promptChapterInfo(chapterInfo: WriterChapterInfo): PromptWriterChapterInfo {
+  const { threadTasks, ...rest } = chapterInfo
+  if (!threadTasks) return rest
+  return {
+    ...rest,
+    threadTasks: threadTasks.map(task => ({
+      planId: task.planId,
+      title: task.title,
+      schedule: task.schedule,
+    })),
+  }
+}
+
 function recordedThreadTasks(authorInputs: readonly { id: string; text: string }[]): ChapterThreadTask[] | null {
   const text = authorInputs.find(input => input.id === 'draft:chapter-info')?.text
   if (text === undefined) return null
@@ -255,8 +275,14 @@ function recordedCharacterTimeline(authorInputs: readonly { id: string; text: st
 
 function threadTaskLines(tasks: readonly ChapterThreadTask[]): { zhCN: string[]; enUS: string[] } {
   return {
-    zhCN: tasks.map(task => `- 本章推进或回收：${task.title}（${threadScheduleNote(task.schedule).zhCN}；作者意图：${task.authorIntent}）`),
-    enUS: tasks.map(task => `- Advance or resolve in this chapter: ${task.title} (${threadScheduleNote(task.schedule).enUS}; author intent: ${task.authorIntent})`),
+    zhCN: tasks.map(task => {
+      const intent = escapePromptTag(task.authorIntent, 'director_foreshadowing_only')
+      return `- 本章推进或回收：${task.title}（${threadScheduleNote(task.schedule).zhCN}；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：${intent}</director_foreshadowing_only>）`
+    }),
+    enUS: tasks.map(task => {
+      const intent = escapePromptTag(task.authorIntent, 'director_foreshadowing_only')
+      return `- Advance or resolve in this chapter: ${task.title} (${threadScheduleNote(task.schedule).enUS}; <director_foreshadowing_only>director-only foreshadowing intent; characters must not know or state before reveal: ${intent}</director_foreshadowing_only>)`
+    }),
   }
 }
 
@@ -431,12 +457,15 @@ function draftAuthorMaterialBlock(writingLanguage: WritingLanguage, material: {
   novelConfigFacts: string
   chapterMaterials: string
   reconciliation?: string
+  epistemicSecrets?: string
 }): string {
+  const chapterInfoJson = JSON.stringify(promptChapterInfo(material.chapterInfo), null, 2)
   const reconciliation = material.reconciliation ? `${material.reconciliation}\n\n` : ''
+  const epistemicSecrets = material.epistemicSecrets ? `\n\n${material.epistemicSecrets}` : ''
   return promptLanguageText(
     writingLanguage,
     `【本章蓝图】
-${JSON.stringify(material.chapterInfo, null, 2)}
+${chapterInfoJson}
 
 【全局写作要求】
 ${material.globalGuidance}
@@ -453,9 +482,9 @@ ${material.novelConfigFacts}
 
 ${material.chapterMaterials}
 
-${reconciliation}${chapterExecutionContractText(writingLanguage, material.chapterInfo).authorItems}`,
+${reconciliation}${chapterExecutionContractText(writingLanguage, material.chapterInfo).authorItems}${epistemicSecrets}`,
     `[Current chapter blueprint]
-${JSON.stringify(material.chapterInfo, null, 2)}
+${chapterInfoJson}
 
 [Project-wide writing guidance]
 ${material.globalGuidance}
@@ -472,7 +501,7 @@ ${material.novelConfigFacts}
 
 ${material.chapterMaterials}
 
-${reconciliation}${chapterExecutionContractText(writingLanguage, material.chapterInfo).authorItems}`,
+${reconciliation}${chapterExecutionContractText(writingLanguage, material.chapterInfo).authorItems}${epistemicSecrets}`,
   )
 }
 
@@ -735,7 +764,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       .withWritingStyle(writingStyle)
       .withNovelConfig(novelConfigFactsJson)
       .withWordNumber(targetChars)
-      .withChapterInfo(writerChapterInfo)
+      .withChapterInfo(promptChapterInfo(writerChapterInfo))
       .withCharacterStates('')
       .withFutureBlueprints('')
       .withFilteredContext('')
@@ -765,6 +794,25 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
     }
     const activeThreads = activeNarrativeThreadBlock(threadsAtStart !== undefined ? threadsAtStart ?? []
       : await listRelevantNarrativeThreads(expectedProjectPath, projectSession, this.chapterInfo) ?? [], this.chapterInfo.chapterNumber, writingLanguage)
+    let storySecrets: StorySecret[]
+    try {
+      storySecrets = validateStorySecrets(await ipc.invokeWithProjectSession(projectSession, 'db:story-secrets-get', expectedProjectPath))
+    } catch {
+      throw authorError(context.interfaceLocale, {
+        note: note(
+          '无法读取故事秘密，本次没有生成。请重试或检查作品文件。',
+          'Could not read story secrets, so nothing was generated. Try again or check the project files.',
+          '物語の秘密を読み込めなかったため、生成していません。もう一度お試しいただくか、作品ファイルを確認してください。',
+        ),
+      })
+    }
+    const epistemicSecrets = formatEpistemicStorySecretsBlock(storySecrets, {
+      chapterNumber: this.chapterInfo.chapterNumber,
+      povCharacterName: this.chapterInfo.povCharacter,
+      characters: characterMaterial.entries,
+      historicalAliases: characterMaterial.historicalAliases,
+      writingLanguage,
+    })
 
     if (defaultMain && earlyRecovery?.selectedDraftIds.length && !earlyRecovery.selectedDrafts)
       throw new Error('GENERATION_DRAFT_SOURCE_CHANGED')
@@ -791,7 +839,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
     const chapterExecutionContract = chapterExecutionContractText(writingLanguage, writerChapterInfo)
     const systemRole = `${promptBuilder.getSystemRole()}\n\n${chapterExecutionContract.rules}`
     const composeInitialPrompt = (materialsText: string, reconciliationBlock: string) => [materialsText, promptBuilder.build(),
-      reconciliationBlock, chapterExecutionContract.authorItems, chapterLengthContract]
+      reconciliationBlock, chapterExecutionContract.authorItems, epistemicSecrets.combinedText, chapterLengthContract]
       .filter(Boolean)
       .join('\n\n')
     const withSkill = (content: string) => injectWritingSkillIntoTask({ purpose: 'chapter-draft', output: 'visible-text',
@@ -1162,6 +1210,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
             novelConfigFacts: novelConfigFactsJson,
             chapterMaterials: chapterMaterials.text,
             reconciliation: reconciliationBlock,
+            epistemicSecrets: epistemicSecrets.combinedText,
             writingLanguage,
             reasoning: initialReasoning,
             onRecoverableCandidate: candidate => { recoverableDraftCandidate = candidate },
@@ -1185,6 +1234,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
             novelConfigFacts: novelConfigFactsJson,
             chapterMaterials: chapterMaterials.text,
             reconciliation: reconciliationBlock,
+            epistemicSecrets: epistemicSecrets.combinedText,
             writingLanguage,
           })
           recoverableDraftCandidate = lengthCheckedDraft
@@ -1428,6 +1478,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
     novelConfigFacts: string
     chapterMaterials: string
     reconciliation?: string
+    epistemicSecrets?: string
     writingLanguage: WritingLanguage
     reasoning: boolean
     onRecoverableCandidate(candidate: string): void
@@ -1651,6 +1702,7 @@ ${visibleDraft}`,
     novelConfigFacts: string
     chapterMaterials: string
     reconciliation?: string
+    epistemicSecrets?: string
     writingLanguage: WritingLanguage
   }): Promise<string> {
     const uiText = (zhCNText: string, enUSText: string) => workflowUiText(params.context, zhCNText, enUSText)

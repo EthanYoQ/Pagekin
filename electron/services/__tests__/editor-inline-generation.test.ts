@@ -1,4 +1,4 @@
-import { buildEditorInlineContext, editorInlineTask } from '../editor-inline-generation'
+import { buildEditorInlineContext, editorInlineTask, validateEditorInlineInput } from '../editor-inline-generation'
 import { composePromptSystemRole, getBuiltinPromptTemplate } from '../../../src/services/builtin-prompt-templates'
 import { editorInlineInsertsAfterSelection, type EditorInlineContext } from '../../../src/shared/editor-inline-generation'
 import { prepareCanonicalStorageFixture } from '../../../test/helpers/canonical-project-fixture'
@@ -446,6 +446,16 @@ it.each([
 ])('章节上下文%s时拒绝开始运行', (_name, bad) => {
  const f = fixture()
  expect(() => f.owner.beginEditorInline(continued(bad as never))).toThrow('GENERATION_EDITOR_INPUT_INVALID')
+})
+it('章节上下文把 secrets 记为 unreadable 时直接拒绝', () => {
+ expect(() => validateEditorInlineInput({
+  action: 'continue',
+  documentText: chapterDoc,
+  from: selFrom,
+  to: selFrom + sel.length,
+  selectedText: sel,
+  chapterContext: chapterContext([block('style', 'S', true), block('blueprint', 'B', true)], ['secrets']),
+ } as never)).toThrow('GENERATION_EDITOR_INPUT_INVALID')
 })
 
 const settingDoc = '# 雾港\n\n雾港是北方一座半废弃的港城，三面环山。\n\n渔市的老人们记得沉船那一夜。\n\n每年十月起，海雾午后从湾口涌进来。'

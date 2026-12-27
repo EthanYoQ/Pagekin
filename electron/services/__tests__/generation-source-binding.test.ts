@@ -10,7 +10,7 @@ import { CURRENT_DESKTOP_SCHEMA_VERSION, getDesktopMigrationRegistry } from '../
 import { migrateSchema } from '../../migrations/runner';
 import { M10_AI_SOURCES_SQL } from '../../migrations/m10-ai-sources';
 import { SqliteSchemaAdapter } from '../../migrations/sqlite-schema-adapter';
-import { GenerationPromptInvalidError, buildGenerationSourceBinding, rebuildGenerationSourceBinding, compareGenerationSourceBindings, type GenerationSourceBindingInput } from '../generation-source-binding';
+import { GenerationPromptInvalidError, buildGenerationSourceBinding, rebuildGenerationSourceBinding, compareGenerationSourceBindings, projectCoreSource, type GenerationSourceBindingInput } from '../generation-source-binding';
 import { backupLegacyPrompt } from '../prompt-file-normalization';
 import { currentDerivedCharacterFields } from '../current-character-projection';
 import { readPortableCurrentAuthority } from '../portable-current-authority';
@@ -1054,5 +1054,29 @@ describe('legacy-finalized chapters without finalization_outbox row (#1421)', ()
           VALUES(99,1,2,'revised','rewrite',99,?)
         `).run(JSON.stringify([{ draftId: 3, contentHash: hash('已定稿原文'), kind: 'legacy-finalized', chapterNumber: 1 }]));
         expect(() => buildGenerationSourceBinding(f.deps, inferInput)).toThrow('GENERATION_FINALIZED_SOURCE_NOT_CURRENT');
+    });
+});
+describe('projectCoreSource schema 14 -> 15 story_secrets compatibility', () => {
+    it('omits default empty story_secrets while preserving non-empty story_secrets', () => {
+        const schema14Row = {
+            id: 'main',
+            project_name: '雾港',
+            global_guidance: '保持悬疑',
+            created_at: '2026-01-01',
+            updated_at: '2026-01-02',
+            character_states: 'state',
+            plot_tree_snapshot: '{}',
+            ai_sources: '{}',
+        };
+        const expectedBase = { id: 'main', project_name: '雾港', global_guidance: '保持悬疑' };
+        expect(projectCoreSource(schema14Row)).toEqual(expectedBase);
+        expect(projectCoreSource({ ...schema14Row, story_secrets: '[]' })).toEqual(expectedBase);
+        expect(projectCoreSource({ ...schema14Row, story_secrets: null })).toEqual(expectedBase);
+        expect(projectCoreSource({ ...schema14Row, story_secrets: undefined })).toEqual(expectedBase);
+        const nonEmpty = '[{"id":"sec-1","title":"内鬼"}]';
+        expect(projectCoreSource({ ...schema14Row, story_secrets: nonEmpty })).toEqual({
+            ...expectedBase,
+            story_secrets: nonEmpty,
+        });
     });
 });

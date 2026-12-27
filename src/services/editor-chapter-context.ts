@@ -7,10 +7,16 @@ import { localizeNovelConfigFacts } from '../shared/novel-config-localization'
 import { EDITOR_CONTEXT_PLAN, EDITOR_CONTEXT_PREVIOUS_ENDING_BELOW, type EditorContextBlock, type EditorContextReadKind,
   type EditorInlineChapterContext, type EditorInlineRequest } from '../shared/editor-inline-generation'
 import type { NovelConfig, ProjectSessionContext } from '../shared/ipc-channels'
+import type { CharacterRosterSnapshot } from '../shared/character-roster'
 import type { WritingLanguage } from '../shared/writing-language'
 import { BLUEPRINT_BRIDGE_FIELDS } from '../shared/blueprint-bridge-fields'
+import { formatEpistemicStorySecretsBlock, validateStorySecrets, type EpistemicCharacterRef, type StorySecret } from '../shared/story-secrets'
+import { authorError } from '../i18n/app-errors'
+import { note } from '../shared/failure'
+import { currentInterfaceLocale } from '../stores/locale-store'
 
 type Read = { text: string } | 'unreadable'
+type RosterLoadResult = { status: 'ok'; roster: CharacterRosterSnapshot } | { status: 'unreadable' }
 
 export async function prepareEditorChapterContext(request: {
   session: ProjectSessionContext
@@ -25,10 +31,39 @@ export async function prepareEditorChapterContext(request: {
   const say = (zh: string, en: string) => promptLanguageText(language, zh, en)
   const wanted = new Map(EDITOR_CONTEXT_PLAN[request.action].flatMap(entry => 'maxChars' in entry ? [] : [[entry.kind, entry.required] as const]))
   let threadsLeftOut = 0
-  const blueprint = wanted.has('blueprint') || wanted.has('characters') || wanted.has('threads')
-    ? await ignoreFailure('chapter blueprint unavailable', () =>
-      ipc.invokeWithProjectSession(session, 'db:blueprint-get', chapterNumber, path)) : null
+  const needsBlueprint = wanted.has('blueprint') || wanted.has('characters') || wanted.has('threads') || wanted.has('secrets')
+  const needsSecrets = wanted.has('secrets')
+  const needsRoster = wanted.has('characters') || needsSecrets
+  const [blueprint, secrets, rosterLoad] = await Promise.all([
+    needsBlueprint
+      ? ignoreFailure('chapter blueprint unavailable', () =>
+          ipc.invokeWithProjectSession(session, 'db:blueprint-get', chapterNumber, path))
+      : Promise.resolve(null),
+    needsSecrets
+      ? ipc.invokeWithProjectSession(session, 'db:story-secrets-get', path)
+          .then(raw => validateStorySecrets(raw))
+          .catch(cause => {
+            throw authorError(currentInterfaceLocale(), {
+              note: note(
+                '无法读取故事秘密，本次没有生成。请重试或检查作品文件。',
+                'Could not read story secrets, so nothing was generated. Try again or check the project files.',
+                '物語の秘密を読み込めなかったため、生成していません。もう一度お試しいただくか、作品ファイルを確認してください。',
+              ),
+            }, { cause })
+          })
+      : Promise.resolve<StorySecret[]>([]),
+    needsRoster
+      ? ipc.invokeWithProjectSession(session, 'db:character-roster-read', path)
+          .then((roster): RosterLoadResult => ({ status: 'ok', roster }))
+          .catch((): RosterLoadResult => ({ status: 'unreadable' }))
+      : Promise.resolve<RosterLoadResult | null>(null),
+  ])
   const names = blueprint?.characters ?? []
+  const validRoster = rosterLoad?.status === 'ok' && (rosterLoad.roster.status === 'ready' || rosterLoad.roster.status === 'empty')
+    ? rosterLoad.roster
+    : undefined
+  const rosterEntriesForSecrets: readonly EpistemicCharacterRef[] | undefined = validRoster?.entries
+  const rosterAliasesForSecrets = validRoster?.aliases
   let previousEndingPromise: Promise<Read> | null = null
   const readPreviousEnding = (): Promise<Read> => {
     if (chapterNumber <= 1 || request.precedingChars >= EDITOR_CONTEXT_PREVIOUS_ENDING_BELOW) {
@@ -55,18 +90,36 @@ export async function prepareEditorChapterContext(request: {
         request.novelConfig.globalGuidance?.trim() && say(`全局写作要求：${request.novelConfig.globalGuidance.trim()}`, `Global requirements: ${request.novelConfig.globalGuidance.trim()}`),
       ].filter(Boolean).join('\n') }
     },
-    blueprint: async () => blueprint === undefined ? 'unreadable' : { text: !blueprint ? '' : [
-      [say('标题', 'Title'), blueprint.title], [say('本章作用', 'Role'), blueprint.role], [say('本章目的', 'Purpose'), blueprint.purpose],
-      [say('关键事件', 'Key events'), blueprint.keyEvents], [say('出场人物', 'Characters'), blueprint.characters.join(say('、', ', '))],
-      [say('悬念钩子', 'Hook'), blueprint.suspenseHook], [say('作者微操', 'Author guidance'), blueprint.userGuidance],
-      ...BLUEPRINT_BRIDGE_FIELDS.map(({ key, contract }) => [say(contract.zhCN, contract.enUS), blueprint[key]]),
-    ].filter(([, value]) => value?.trim()).map(([label, value]) => `${label}${say('：', ': ')}${value!.trim()}`).join('\n') },
+    blueprint: async () => {
+      if (blueprint === undefined) return 'unreadable'
+      const blueprintText = !blueprint ? '' : [
+        [say('标题', 'Title'), blueprint.title], [say('本章作用', 'Role'), blueprint.role], [say('本章目的', 'Purpose'), blueprint.purpose],
+        [say('关键事件', 'Key events'), blueprint.keyEvents], [say('出场人物', 'Characters'), blueprint.characters.join(say('、', ', '))],
+        [say('悬念钩子', 'Hook'), blueprint.suspenseHook], [say('作者微操', 'Author guidance'), blueprint.userGuidance],
+        ...BLUEPRINT_BRIDGE_FIELDS.map(({ key, contract }) => [say(contract.zhCN, contract.enUS), blueprint[key]]),
+      ].filter(([, value]) => value?.trim()).map(([label, value]) => `${label}${say('：', ': ')}${value!.trim()}`).join('\n')
+      return { text: blueprintText }
+    },
+    secrets: async () => {
+      if (secrets.length === 0) return { text: '' }
+      return {
+        text: formatEpistemicStorySecretsBlock(secrets, {
+          chapterNumber,
+          povCharacterName: blueprint?.povCharacter,
+          characters: rosterEntriesForSecrets,
+          historicalAliases: rosterAliasesForSecrets,
+          writingLanguage: language,
+        }).combinedText,
+      }
+    },
     characters: async () => {
+      if (rosterLoad?.status === 'unreadable') return 'unreadable'
       const profileNames = [...names, blueprint?.povCharacter?.trim() ?? ''].filter(Boolean)
       const previousRead = await readPreviousEnding()
       const previousEndingText = previousRead === 'unreadable' ? '' : previousRead.text
       const mentionTexts = blueprintCastMentionTexts(blueprint, previousEndingText)
-      const read = await readCharacterProfiles(path, session, language, chapterNumber, profileNames, undefined, mentionTexts)
+      const preloadedRoster = rosterLoad?.status === 'ok' ? rosterLoad.roster : undefined
+      const read = await readCharacterProfiles(path, session, language, chapterNumber, profileNames, undefined, mentionTexts, preloadedRoster)
       return read.unavailable ? 'unreadable' : { text: read.text }
     },
     threads: async () => {

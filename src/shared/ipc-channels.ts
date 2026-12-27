@@ -2,6 +2,7 @@ import type { ModelProtocol } from './model-protocols'
 import type { DraftSource } from './draft-source'
 import type { GenerationOwnerChannels, GenerationOwnerEvents } from './generation-owner-contract'
 import type { AiSources } from './novel-config-ai-sources'
+import type { StorySecret } from './story-secrets'
 import type { DamagedReviewCycle } from './damaged-review-cycle'
 import type { CharacterProposalChannels } from './character-proposal'
 import type { CharacterContinuityView, ContinuityNode } from './character-continuity'
@@ -1079,6 +1080,14 @@ export interface DatabaseChannels {
   'db:project-core-synopsis-commit': {
     args: [request: ProjectCoreSynopsisCommitRequest, expectedProjectPath: string]
     return: { success: boolean; receipt?: import('./plot-outline-contract').PlotOutlineAuthorEditReceipt; failure?: Failure }
+  }
+  'db:story-secrets-get': {
+    args: [expectedProjectPath: string]
+    return: StorySecret[]
+  }
+  'db:story-secrets-save': {
+    args: [secrets: StorySecret[], expectedProjectPath: string]
+    return: { success: boolean; secrets?: StorySecret[]; failure?: Failure }
   }
   'db:import-global-facts-commit': {
     args: [request: ImportGlobalFactsRequest, expectedProjectPath: string]

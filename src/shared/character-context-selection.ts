@@ -85,7 +85,7 @@ function matchesMention(corpus: string, corpusLower: string, rawTerm: string): b
   return corpus.includes(term)
 }
 
-function isRetiredSecondaryAlias(alias: SelectActiveCastHistoricalAlias): boolean {
+export function isRetiredSecondaryAlias(alias: SelectActiveCastHistoricalAlias): boolean {
   return (
     alias.validThrough !== undefined
     && alias.validThrough !== null

@@ -21,6 +21,7 @@ function bridge(handlers: Record<string, (...args: unknown[]) => unknown>) {
 }
 const reads = {
   'db:blueprint-get': () => blueprint,
+  'db:story-secrets-get': () => [],
   'db:character-roster-read': () => ({ status: 'ready', entries: [card], aliases: [] }),
   'db:narrative-thread-list-relevant': () => [thread],
   'db:draft-get-finalized': () => ({ id: 29 }),
@@ -100,4 +101,102 @@ it('蓝图填了本章起点、终点、不要写、视角人物时，续写的�
   bridge(reads)
   const empty = (await prepare('continue')).blocks.find(block => block.kind === 'blueprint')?.text
   expect(empty).toBe('标题：北塔\n本章目的：找钥匙\n关键事件：林岚在北塔找到钥匙\n出场人物：林岚\n作者微操：别让周砚出场')
+})
+
+it('线索意图带导演暗线隔离包裹，故事秘密独立成块按视角拆分已知事实与视角禁区', async () => {
+  const invoke = bridge({
+    ...reads,
+    'db:blueprint-get': () => ({ ...blueprint, chapterNumber: 4, povCharacter: '林岚' }),
+    'db:character-roster-read': () => ({ status: 'ready', entries: [{ ...card, characterId: 'c-lin' }, { name: '沈舟', characterId: 'c-shen', role: 'antagonist', currentState: {} }], aliases: [] }),
+    'db:story-secrets-get': () => [
+      { id: 's-forbid', title: '沈舟是内鬼', truth: '沈舟暗中勾结黑潮会。', visibility: 'selected', knownByCharacterIds: ['c-shen'], revealChapter: 12, revealedInFinalizedChapter: null },
+      { id: 's-known', title: '林岚藏有印章', truth: '林岚暗袋藏着旧印章。', visibility: 'selected', knownByCharacterIds: ['c-lin'], revealChapter: 12, revealedInFinalizedChapter: null },
+    ],
+  })
+  const context = (await prepareEditorChapterContext({
+    session,
+    novelConfig: { narrativePOV: 'third_limited' },
+    language: 'zh-CN',
+    chapterNumber: 4,
+    action: 'continue',
+    precedingChars: 0,
+  })).context
+  const threadsText = context.blocks.find(block => block.kind === 'threads')?.text ?? ''
+  const secretsBlock = context.blocks.find(block => block.kind === 'secrets')
+  expect(threadsText).toContain('<director_foreshadowing_only>')
+  expect(threadsText).toContain('钥匙要有交代')
+  expect(secretsBlock?.required).toBe(true)
+  expect(secretsBlock?.text).toContain('【当前视角已知真相】')
+  expect(secretsBlock?.text).toContain('林岚藏有印章')
+  expect(secretsBlock?.text).toContain('<epistemic_forbidden_knowledge>')
+  expect(secretsBlock?.text).toContain('沈舟是内鬼')
+  expect(invoke.mock.calls.filter(([channel]) => channel === 'db:character-roster-read')).toHaveLength(1)
+})
+
+it('故事秘密读取失败或格式损坏时直接阻断生成，蓝图读取失败仍保留故事秘密约束且无 POV 时仍解析角色名', async () => {
+  bridge({ ...reads, 'db:story-secrets-get': () => { throw new Error('SQLITE_BUSY') } })
+  await expect(prepare('continue')).rejects.toThrow('无法读取故事秘密，本次没有生成。')
+
+  bridge({ ...reads, 'db:story-secrets-get': () => 'bad' })
+  await expect(prepare('continue')).rejects.toThrow('无法读取故事秘密，本次没有生成。')
+
+  const invoke = bridge({
+    ...reads,
+    'db:blueprint-get': () => { throw new Error('SQLITE_BUSY') },
+    'db:character-roster-read': () => ({
+      status: 'ready',
+      entries: [{ ...card, characterId: 'c-lin' }, { name: '沈舟', characterId: 'c-shen', role: 'antagonist', currentState: {} }],
+      aliases: [],
+    }),
+    'db:story-secrets-get': () => [
+      { id: 's-forbid', title: '沈舟是内鬼', truth: '沈舟暗中勾结黑潮会。', visibility: 'selected', knownByCharacterIds: ['c-shen'], revealChapter: 40, revealedInFinalizedChapter: null },
+    ],
+  })
+  const failedBlueprint = await prepare('continue')
+  expect(failedBlueprint.unreadable).toContain('blueprint')
+  const secretsText = failedBlueprint.blocks.find(block => block.kind === 'secrets')?.text ?? ''
+  expect(secretsText).toContain('<epistemic_forbidden_knowledge>')
+  expect(secretsText).toContain('知情范围：沈舟')
+  expect(secretsText).not.toContain('c-shen')
+  expect(invoke.mock.calls.filter(([channel]) => channel === 'db:character-roster-read')).toHaveLength(1)
+})
+
+it('角色更名与同名冲突时，行内上下文将碰撞角色秘密保留在视角禁区内', async () => {
+  bridge({
+    ...reads,
+    'db:blueprint-get': () => ({ ...blueprint, chapterNumber: 4, povCharacter: '林岚' }),
+    'db:character-roster-read': () => ({
+      status: 'ready',
+      entries: [
+        { ...card, characterId: 'char-a', name: '林青' },
+        { ...card, characterId: 'char-b', name: '林岚' },
+      ],
+      aliases: [
+        { characterId: 'char-a', name: '林岚', sourceKey: 'op-1', validFrom: 0, validThrough: 1 },
+      ],
+    }),
+    'db:story-secrets-get': () => [
+      {
+        id: 'sec-b-only',
+        title: '林岚密室钥匙',
+        truth: '新角色林岚藏着北塔密室钥匙。',
+        visibility: 'selected',
+        knownByCharacterIds: ['char-b'],
+        revealChapter: 15,
+        revealedInFinalizedChapter: null,
+      },
+    ],
+  })
+  const context = (await prepareEditorChapterContext({
+    session,
+    novelConfig: { narrativePOV: 'third_limited' },
+    language: 'zh-CN',
+    chapterNumber: 4,
+    action: 'continue',
+    precedingChars: 0,
+  })).context
+  const secretsText = context.blocks.find(block => block.kind === 'secrets')?.text ?? ''
+  expect(secretsText).toContain('<epistemic_forbidden_knowledge>')
+  expect(secretsText).toContain('林岚密室钥匙')
+  expect(secretsText).not.toContain('【当前视角已知真相】')
 })

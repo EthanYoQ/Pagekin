@@ -36,6 +36,7 @@ export interface BlueprintRippleDialogProps {
   blueprints: readonly ChapterBlueprint[]
   initialStart: number
   initialEnd: number
+  initialInstruction?: string
   finalizedChapters: ReadonlySet<number>
   draftedChapters: ReadonlySet<number>
   unsavedChapterNumbers: ReadonlySet<number>
@@ -117,7 +118,7 @@ function computeRippleRangeState(
 }
 
 export default function BlueprintRippleDialog(props: BlueprintRippleDialogProps) {
-  const key = `${props.projectKey}:${props.open ? 'open' : 'closed'}:${props.initialStart}:${props.initialEnd}`
+  const key = `${props.projectKey}:${props.open ? 'open' : 'closed'}:${props.initialStart}:${props.initialEnd}:${props.initialInstruction ?? ''}`
   return <BlueprintRippleDialogSession key={key} {...props} />
 }
 
@@ -128,6 +129,7 @@ function BlueprintRippleDialogSession({
   blueprints,
   initialStart,
   initialEnd,
+  initialInstruction,
   finalizedChapters,
   draftedChapters,
   unsavedChapterNumbers,
@@ -139,7 +141,7 @@ function BlueprintRippleDialogSession({
 
   const [startChapter, setStartChapter] = useState(initialStart)
   const [endChapter, setEndChapter] = useState(initialEnd)
-  const [instruction, setInstruction] = useState('')
+  const [instruction, setInstruction] = useState(initialInstruction ?? '')
   const [selectedModel, setSelectedModel] = useState<string | null>(null)
   const [lockedChapters, setLockedChapters] = useState<ReadonlySet<number>>(() => new Set())
   const [lockedFields, setLockedFields] = useState<ReadonlySet<BlueprintRippleField>>(() => new Set())

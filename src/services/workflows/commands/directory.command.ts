@@ -32,6 +32,8 @@ import {
   validateBlueprintSemanticItem,
 } from '../../../shared/blueprint-semantic-contract'
 import { settledBridgesOf, withSettledBridge } from '../../../shared/blueprint-bridge-fields'
+import { ignoreFailure } from '../../../shared/ignore-failure'
+import { formatBlueprintStorySecretsBlock, validateStorySecrets, type StorySecret } from '../../../shared/story-secrets'
 import { requireWorkflowProjectSession, workflowUiText, workflowWritingLanguage } from '../workflow-project-session'
 import { promptChapterHeading, promptLanguageText } from '../../prompt-language'
 import { retryDirectoryCharacterSync } from '../directory-character-sync-recovery'
@@ -167,6 +169,7 @@ function buildCompactBlueprintTask(input: {
   titleRules: string
   creativeGuidance: string
   characterStates: string
+  storySecrets?: string
   diagnostic?: { code: string; path: string; field: string }
 }): GenerationTask {
   const facts = {
@@ -208,6 +211,7 @@ function buildCompactBlueprintTask(input: {
 
     blueprintCapacityGenerationContract(input.writingLanguage, input.wordsPerChapter),
     ...(input.characterStates ? [input.characterStates] : []),
+    ...(input.storySecrets ? [input.storySecrets] : []),
   ].join('\n')
   const systemRole = composePromptSystemRole({
     systemRole: input.systemRole
@@ -314,6 +318,29 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
     const characterStatesText = characterStates.length ? JSON.stringify(characterStates) : ''
     context.data.directoryCharacterStates = characterStatesText
 
+    let storySecrets: StorySecret[]
+    try {
+      storySecrets = validateStorySecrets(await ipc.invokeWithProjectSession(projectSession, 'db:story-secrets-get', expectedProjectPath))
+    } catch {
+      throw authorError(context.interfaceLocale, {
+        note: note(
+          '无法读取故事秘密，原蓝图没变。请重试或检查作品文件。',
+          'Could not read story secrets; your blueprints are unchanged. Try again or check the project files.',
+          '物語の秘密を読み込めなかったため、ブループリントは元のままです。もう一度お試しいただくか、作品ファイルを確認してください。',
+        ),
+      })
+    }
+    const secretCharacters = storySecrets.length > 0
+      ? (await ignoreFailure('character roster unavailable for directory secrets', () =>
+          ipc.invokeWithProjectSession(projectSession, 'db:character-roster-read', expectedProjectPath)))?.entries
+      : undefined
+    const storySecretsForRange = (fromChapter: number, toChapter: number) => formatBlueprintStorySecretsBlock(storySecrets, {
+      startChapter: fromChapter,
+      endChapter: toChapter,
+      writingLanguage,
+      characters: secretCharacters,
+    })
+
     const titleRules = promptLanguageText(writingLanguage, CHAPTER_TITLE_RULES_ZH, CHAPTER_TITLE_RULES_EN)
     let activeRange = { startChapter, endChapter }
 
@@ -367,6 +394,7 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
           pacing_guidance: (context.data.pacingGuidance as string) || '',
         }, writingLanguage),
         characterStates: blueprintCharacterStatesFor(characterStates, [item], writingLanguage),
+        storySecrets: storySecretsForRange(item, item),
         diagnostic,
       })
     )
@@ -387,6 +415,7 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
           ((batchStart - startChapter) / chapterNumbers.length) * 90,
         ))
         const statesText = blueprintCharacterStatesFor(characterStates, items, writingLanguage)
+        const secretsText = storySecretsForRange(batchStart, batchEnd)
         const prompt = new DirectoryPromptBuilder(template, writingLanguage)
           .withNovelArchitecture(architecture)
           .withChapterList(chapterListOf(validatedPrefix, 100))
@@ -401,6 +430,7 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
           + `\n\n${bridgeContract(validatedPrefix, items)}`
           + `\n\n${blueprintCapacityGenerationContract(writingLanguage, wordsPerChapter)}`
           + (statesText ? `\n\n${statesText}` : '')
+          + (secretsText ? `\n\n${secretsText}` : '')
 
         return {
           purpose: 'chapter-blueprint-directory',

@@ -165,6 +165,7 @@ function draftSetup(options: {
     if (channel === 'db:character-roster-read') return { status: 'ready', entries: [], aliases: [] }
     if (channel === 'db:character-continuity-nodes') return []
     if (channel === 'db:narrative-thread-list-relevant' || channel === 'db:narrative-thread-list') return []
+    if (channel === 'db:story-secrets-get') return []
     if (channel === 'kb:search') return []
     if (channel === 'db:draft-create') return { success: true, id: 101, version: 1 }
     if (channel === 'db:recovery-candidate-record') return { success: true, candidate: { candidateId: 'cand-1' } }
@@ -550,6 +551,7 @@ describe('batch-chapter-workflow 写稿与自动定稿双阶段 ROOT_BUDGET_EXHA
       if (channel === 'db:character-roster-read') return { status: 'ready', entries: [], aliases: [] }
       if (channel === 'db:character-continuity-nodes') return []
       if (channel === 'db:narrative-thread-list-relevant' || channel === 'db:narrative-thread-list') return []
+    if (channel === 'db:story-secrets-get') return []
       if (channel === 'generation:prepare-draft-context') {
         return {
           preparationId: 'prep-batch-1',

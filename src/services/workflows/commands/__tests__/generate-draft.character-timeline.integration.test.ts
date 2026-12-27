@@ -87,6 +87,7 @@ function installIpc(): void {
       case 'db:blueprint-get-all': return []
       case 'db:blueprint-get': return null
       case 'db:narrative-thread-list-relevant': return []
+      case 'db:story-secrets-get': return []
       case 'db:project-core-get': return ProjectCoreRepository.get()
       case 'db:continuity-list-before': return SummaryRepository.listFinalizedContinuityBefore(Number(args[0]))
       case 'db:continuity-read-source': return SummaryRepository.readFinalizedSource(Number(args[0]))

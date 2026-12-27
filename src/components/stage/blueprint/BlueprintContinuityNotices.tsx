@@ -5,7 +5,7 @@ import { Button } from '../../ui/Button'
 import { Notice } from '../../ui/Notice'
 import { PreflightExemptButtons, PreflightFindingSource, StateCheckFindingDetail } from '../write/PreflightFindingParts'
 import { BlueprintAiFindings } from './BlueprintAiCheckParts'
-import type { BlueprintAiCheck } from './use-blueprint-ai-check'
+import type { AiFinding, BlueprintAiCheck } from './use-blueprint-ai-check'
 import type { BlueprintContinuityNotice } from './use-blueprint-continuity-notice'
 
 function openCharacter(characterId: string, name: string) {
@@ -18,11 +18,13 @@ export default function BlueprintContinuityNotices({
   notice,
   ai,
   unsavedChapterNumbers,
+  onRipplePatch,
 }: {
   chapterNumber: number
   notice: BlueprintContinuityNotice
   ai: BlueprintAiCheck
   unsavedChapterNumbers?: ReadonlySet<number>
+  onRipplePatch?: (finding: AiFinding) => void
 }) {
   const text = useLocaleStore(s => s.text)
   const exempted = notice.exempted(chapterNumber)
@@ -70,7 +72,7 @@ export default function BlueprintContinuityNotices({
           actions={<Button variant="text" size="sm" disabled={notice.busy} onClick={() => void notice.undo()}>{text('撤销', 'Undo', '取り消す')}</Button>}
         />
       )}
-      <BlueprintAiFindings chapterNumber={chapterNumber} ai={ai} />
+      <BlueprintAiFindings chapterNumber={chapterNumber} ai={ai} onRipplePatch={onRipplePatch} />
     </>
   )
 }

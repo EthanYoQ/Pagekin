@@ -34,7 +34,7 @@ import { recoveryBridgeOrigins } from '../../src/shared/blueprint-bridge-fields'
 import { GenerationDraftEffects, assertGenerationBatchIntent } from './generation-draft-effects'
 import { CharacterProposalService } from './character-proposal-service'
 import { proveCharacterProposal } from './generation-character-proposal-proof'
-import { compareGenerationSourceBindings, planningBlueprintSourceHash, PROJECT_CORE_NON_SOURCE_COLUMNS, recordedModelName } from './generation-source-binding'
+import { compareGenerationSourceBindings, planningBlueprintSourceHash, projectCoreSource, recordedModelName } from './generation-source-binding'
 import { isKnowledgeQuery } from '../../src/shared/knowledge-query'
 import { knowledgeInPrompt, type GenerationKnowledgeSnapshot, type GenerationKnowledgeSnapshotV2 } from '../../src/shared/generation-knowledge'
 import type { PrepareDraftContextRequest, PreparedDraftContext } from '../../src/shared/generation-owner-contract'
@@ -828,7 +828,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
   const plotOutlineTargetCurrent = (run: DurableGenerationRun, outline: PlotOutlineProgress, target: string): boolean => {
     const raw = deps.database.prepare("SELECT * FROM project_core WHERE id='main'").get() as Record<string, unknown> | undefined
     if (!raw || raw.synopsis !== target) return false
-    const core = Object.fromEntries(Object.entries(raw).filter(([key]) => !PROJECT_CORE_NON_SOURCE_COLUMNS.includes(key)))
+    const core = projectCoreSource(raw)
     const origin = run.binding.sourceManifest.plotOutlineSource as PlotOutlineSource
     if (!isDeepStrictEqual({ ...core, synopsis: outline.sourceExpected.synopsis }, origin.core)) throw new Error('GENERATION_SOURCE_CHANGED')
     const current = deps.rebuildBinding(run.binding, currentModelReceipt(run.binding))

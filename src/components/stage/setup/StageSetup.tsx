@@ -32,6 +32,8 @@ import { ONE_MISSING_HINT, POV_OPTIONS, REQUIRED_NAMES, SHEET_FIELDS, STRUCTURE_
 import { pluralEn } from '../../../shared/plural-en'
 import SingleFieldPatchPopover from '../shared/SingleFieldPatchPopover'
 import { runPatchField } from '../shared/run-targeted-patch'
+import StorySecretsSection from './StorySecretsSection'
+import { useHasRetainedStorySecretDraft } from './use-story-secrets'
 
 type Form = ReturnType<typeof useNovelConfigForm>
 type SheetMark = 'empty' | 'ai-filled' | 'ai-expanded' | null
@@ -220,6 +222,7 @@ function SetupSession({ projectKey }: { projectKey: string }) {
   const text = useLocaleStore(s => s.text)
   const interfaceLocale = useLocaleStore(activeInterfaceLocale)
   const form = useNovelConfigForm(projectKey)
+  const hasSecretDraft = useHasRetainedStorySecretDraft(projectKey)
   const aiSources = useProjectStore(s => s.currentProject?.aiSources)
   const modelMissing = useModelMissing('planning')
   const filling = useWorkflowStore(s => s.activeRuns.some(run => run.type === 'config_generation' && sameProjectPathKey(run.projectPath, projectKey)))
@@ -247,13 +250,20 @@ function SetupSession({ projectKey }: { projectKey: string }) {
   const leave = (field: SetupField) => {
     if (isMissing(field) && !left.has(field)) setLeft(previous => new Set(previous).add(field))
   }
-  const hint = missing.length === 0
-    ? text('设定已齐，可以往下走', 'Setup is complete. Ready for the next step.', '作品設定がそろいました。次に進めます。')
-    : missing.length === 1
-      ? text(...ONE_MISSING_HINT[missing[0]])
-      : text(`还差 ${missing.length} 项：${missing.map(field => REQUIRED_NAMES[field][0]).join('、')}`,
-        `${missing.length} left: ${missing.map(field => REQUIRED_NAMES[field][1]).join(', ')}`,
-        `残り${missing.length}項目：${missing.map(field => REQUIRED_NAMES[field][2]).join('、')}`)
+  let hint: string
+  if (missing.length === 0) {
+    hint = hasSecretDraft
+      ? text('设定已齐，下方有未保存的故事秘密草稿，切页时会自动保留', 'Setup is complete; your unsaved story secret draft below is kept across tabs.', '作品設定はそろっています。下の未保存の秘密の下書きはタブ切替時も保持されます。')
+      : text('设定已齐，可以往下走', 'Setup is complete. Ready for the next step.', '作品設定がそろいました。次に進めます。')
+  } else if (missing.length === 1) {
+    hint = text(...ONE_MISSING_HINT[missing[0]])
+  } else {
+    hint = text(
+      `还差 ${missing.length} 项：${missing.map(field => REQUIRED_NAMES[field][0]).join('、')}`,
+      `${missing.length} left: ${missing.map(field => REQUIRED_NAMES[field][1]).join(', ')}`,
+      `残り${missing.length}項目：${missing.map(field => REQUIRED_NAMES[field][2]).join('、')}`,
+    )
+  }
   const outline = configText(config.coreOutline)
   const writingLanguage = resolveWritingLanguage(config.writingLanguage)
   const unit = draftUnitName(writingLanguage, interfaceLocale)
@@ -466,6 +476,8 @@ function SetupSession({ projectKey }: { projectKey: string }) {
             </div>
             <GenerateError field="coreOutline" label={text('核心大纲', 'Core outline', 'コアアウトライン')} form={form} />
           </section>
+
+          <StorySecretsSection projectKey={projectKey} />
         </div>
       </div>
 

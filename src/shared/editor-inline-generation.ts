@@ -15,7 +15,7 @@ export type EditorInlineAnnotation = {
 export type EditorInlineRequest = { action: EditorInlineFixedAction }
   | { action: 'instruct'; instruction: string }
   | { action: 'batch-instruct'; annotations: EditorInlineAnnotation[] }
-export type EditorContextReadKind = 'style' | 'blueprint' | 'characters' | 'threads' | 'previous-ending'
+export type EditorContextReadKind = 'style' | 'blueprint' | 'secrets' | 'characters' | 'threads' | 'previous-ending'
 export type EditorContextDocumentKind = 'preceding' | 'following'
 export type EditorContextKind = EditorContextReadKind | EditorContextDocumentKind
 export type EditorContextBlock = { kind: EditorContextKind; text: string; required: boolean }
@@ -24,17 +24,18 @@ type EditorContextPlanEntry = { kind: EditorContextReadKind; required: boolean }
 export const EDITOR_CONTEXT_PLAN: Readonly<Record<EditorInlineRequest['action'], readonly EditorContextPlanEntry[]>> = (() => {
   const style = { kind: 'style', required: true } as const
   const blueprint = { kind: 'blueprint', required: true } as const
+  const secrets = { kind: 'secrets', required: true } as const
   const characters = { kind: 'characters', required: false } as const
   const threads = { kind: 'threads', required: false } as const
   const near = [{ kind: 'preceding', required: true, maxChars: 500 }, { kind: 'following', required: true, maxChars: 500 }] as const
   return {
     refine: [style, ...near],
-    expand: [style, blueprint, characters, ...near],
-    instruct: [style, blueprint, characters, ...near],
-    dialogue: [style, blueprint, { kind: 'characters', required: true }, ...near],
-    continue: [style, blueprint, characters, threads, { kind: 'previous-ending', required: false },
+    expand: [style, blueprint, secrets, characters, ...near],
+    instruct: [style, blueprint, secrets, characters, ...near],
+    dialogue: [style, blueprint, secrets, { kind: 'characters', required: true }, ...near],
+    continue: [style, blueprint, secrets, characters, threads, { kind: 'previous-ending', required: false },
       { kind: 'preceding', required: true, maxChars: 3000 }, { kind: 'following', required: true, maxChars: 600 }],
-    'batch-instruct': [style, blueprint, characters, threads],
+    'batch-instruct': [style, blueprint, secrets, characters, threads],
   }
 })()
 export const EDITOR_CONTEXT_TRIM_ORDER: readonly EditorContextReadKind[] = ['previous-ending', 'threads', 'characters']

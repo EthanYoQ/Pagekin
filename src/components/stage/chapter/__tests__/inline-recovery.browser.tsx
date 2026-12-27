@@ -97,6 +97,7 @@ async function withAnnotationReviewBackend() {
   let batch: { view: { handle: typeof handle; status: string; artifacts: object[] }; modelId: string; sourceStatus: string; context: object } | null = null
   const isBatch = (args: unknown[]) => (args[0] as { handle?: { runId?: string } } | undefined)?.handle?.runId === 'batch'
   backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+    if (channel === 'db:story-secrets-get') return []
     if (channel === 'editor-inline:begin') {
       const input = (args[0] as { input: { documentText: string } }).input
       batch = { view: { handle: { ...handle, epoch: SESSION.leaseId, runId: 'batch' }, status: 'running', artifacts: [] }, modelId: 'glm', sourceStatus: 'current',

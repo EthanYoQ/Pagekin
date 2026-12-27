@@ -9,7 +9,8 @@ import { exemptionChapter, saveFindingExemption, type ExemptionScope } from '../
 import { ipc } from '../../../services/ipc-client'
 import type { ChapterBlueprint } from '../../../services/workflows/directory-workflow'
 import {
-  continuityFindingKey, isChapterAsChecked, selectContinuityCheckScope, type ContinuityCheckNode, type ContinuityCheckPoint,
+  buildEpistemicCheckNodes, continuityFindingKey, isChapterAsChecked, isEpistemicCheckNode, selectContinuityCheckScope,
+  type ContinuityCheckNode, type ContinuityCheckPoint,
 } from '../../../shared/blueprint-continuity-check'
 import { isAiFindingCoveredByStateFindings } from '../../../shared/blueprint-state-check'
 import type { BlueprintStateCoverage } from './use-blueprint-continuity-notice'
@@ -19,6 +20,9 @@ import { LatestRequestGate } from '../../../shared/latest-request-gate'
 import type { ProjectSessionContext } from '../../../shared/ipc-channels'
 import { globalEventBus } from '../../../shared/event-bus'
 import { routeStageModel } from '../../../shared/model-stage-routing'
+import type { NarrativeThreadView } from '../../../shared/narrative-thread'
+import { validateStorySecrets, type EpistemicCharacterRef, type StorySecret } from '../../../shared/story-secrets'
+import { resolveWritingLanguage } from '../../../shared/writing-language'
 import { useLLMStore } from '../../../stores/llm-store'
 import { currentInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
@@ -44,24 +48,48 @@ function sessionFor(projectKey: string) {
   return session && isProjectSessionPath(session, projectKey) ? session : null
 }
 
+function sameCheckNode(left: ContinuityCheckNode | undefined, right: ContinuityCheckNode | undefined): boolean {
+  if (!left || !right) return false
+  return left.eventId === right.eventId
+    && left.subjectName === right.subjectName
+    && left.aspect === right.aspect
+    && left.targetName === right.targetName
+    && left.value === right.value
+    && left.fromChapter === right.fromChapter
+    && left.untilChapter === right.untilChapter
+}
+
+function sameCheckNodeList(
+  current: ReadonlyMap<string, ContinuityCheckNode> | null,
+  expected: readonly ContinuityCheckNode[],
+): boolean | null {
+  if (current === null) return null
+  if (current.size !== expected.length) return false
+  return expected.every(node => sameCheckNode(current.get(node.eventId), node))
+}
+
 export function useBlueprintAiCheck(
   projectKey: string,
   blueprints: readonly ChapterBlueprint[],
   stateCoverage?: BlueprintStateCoverage,
 ) {
   const sessionLease = useProjectStore(s => s.currentProject?.sessionLease)
+  const writingLanguage = useProjectStore(s => resolveWritingLanguage(s.currentProject?.novelConfig.writingLanguage))
   const [status, setStatus] = useState<CheckStatus>(() => {
     const session = sessionFor(projectKey)
     return session && pendingContinuityCheck(session) ? { kind: 'running' } : { kind: 'idle' }
   })
   const [report, setReport] = useState<ContinuityReport | null>(null)
   const [exemptions, setExemptions] = useState<ConsistencyExemption[]>([])
-  const [hasTimeline, setHasTimeline] = useState(true)
   const [timeline, setTimeline] = useState<ContinuityNode[] | null>(null)
+  const [storySecrets, setStorySecrets] = useState<StorySecret[] | null>(null)
+  const [threads, setThreads] = useState<NarrativeThreadView[] | null>(null)
+  const [characters, setCharacters] = useState<EpistemicCharacterRef[] | null>(null)
   const [exempted, setExempted] = useState<Exempted | null>(null)
   const [busy, setBusy] = useState(false)
   const checked = useRef(false)
   const reportReads = useRef(new LatestRequestGate())
+  const epistemicReads = useRef(new LatestRequestGate())
   const shownRun = useRef<ContinuityReport['handle'] | null>(null)
   const mounted = useRef(false)
   useEffect(() => {
@@ -74,7 +102,25 @@ export function useBlueprintAiCheck(
 
   const readTimeline = useCallback(async (session: ProjectSessionContext) => {
     const nodes = await ipc.invokeWithProjectSession(session, 'db:character-continuity-preflight-nodes', session.projectPath)
-    if (isProjectSessionCurrent(session)) { setHasTimeline(nodes.length > 0); setTimeline(nodes) }
+    if (isProjectSessionCurrent(session)) setTimeline(nodes)
+  }, [])
+
+  const readEpistemicSources = useCallback(async (session: ProjectSessionContext, applies: () => boolean) => {
+    const request = epistemicReads.current.begin()
+    const [rawSecrets, loadedThreads, loadedRoster] = await Promise.all([
+      ignoreFailure('story secrets unavailable for continuity staleness check', async () =>
+        validateStorySecrets(await ipc.invokeWithProjectSession(session, 'db:story-secrets-get', session.projectPath))),
+      ignoreFailure('narrative threads unavailable for continuity staleness check', () =>
+        ipc.invokeWithProjectSession(session, 'db:narrative-thread-list', session.projectPath)),
+      ignoreFailure('character roster unavailable for continuity staleness check', () =>
+        ipc.invokeWithProjectSession(session, 'db:character-roster-read', session.projectPath)),
+    ])
+    if (!applies() || !epistemicReads.current.isLatest(request)) return
+    setStorySecrets(rawSecrets ?? null)
+    setThreads(Array.isArray(loadedThreads) ? loadedThreads : null)
+    setCharacters(loadedRoster && (loadedRoster.status === 'ready' || loadedRoster.status === 'empty')
+      ? loadedRoster.entries
+      : null)
   }, [])
 
   const recoverLatest = useCallback((session: ProjectSessionContext, applies: () => boolean, keepShown: boolean) => {
@@ -91,11 +137,14 @@ export function useBlueprintAiCheck(
   useEffect(() => globalEventBus.on('REFRESH_RESOURCE', ({ projectSession, resources }) => {
     const session = currentSession()
     if (!session || !isProjectSessionCurrent(projectSession)) return
+    const isActive = () => mounted.current && isProjectSessionCurrent(session)
     if (resources.some(kind => kind === 'drafts' || kind === 'characterCards' || kind === 'all'))
       void ignoreFailure('continuity timeline refresh failed', () => readTimeline(session))
+    if (resources.some(kind => kind === 'storySecrets' || kind === 'characterCards' || kind === 'drafts' || kind === 'all'))
+      void readEpistemicSources(session, isActive)
     if (!checked.current && resources.some(kind => kind === 'blueprints' || kind === 'all'))
-      recoverLatest(session, () => mounted.current && isProjectSessionCurrent(session), true)
-  }), [currentSession, readTimeline, recoverLatest])
+      recoverLatest(session, isActive, true)
+  }), [currentSession, readEpistemicSources, readTimeline, recoverLatest])
 
   const readExemptions = useCallback(async (session: ProjectSessionContext) => {
     const list = await ipc.invokeWithProjectSession(session, 'db:consistency-exemption-list', session.projectPath)
@@ -112,7 +161,11 @@ export function useBlueprintAiCheck(
     return pending.then(async outcome => {
       if (outcome.status === 'checked' && mounted.current)
         await ignoreFailure('post-check exemptions and timeline refresh failed', () =>
-          Promise.all([readExemptions(session), readTimeline(session)]))
+          Promise.all([
+            readExemptions(session),
+            readTimeline(session),
+            readEpistemicSources(session, () => mounted.current && isProjectSessionCurrent(session)),
+          ]))
       if (!shown()) return
       if (outcome.status === 'checked') {
         checked.current = true
@@ -124,13 +177,12 @@ export function useBlueprintAiCheck(
     }, (error: unknown) => {
       if (!shown()) return
       const code = errorCodeOf(error)
-      if (code === 'GENERATION_GRAPH_CONTINUITY_TIMELINE_REQUIRED') { setHasTimeline(false); setStatus({ kind: 'idle' }); return }
       const fallback = text('蓝图没有改动。这次没查成，再点一次“AI 检查”。', 'Your blueprints are unchanged. The check did not finish. Choose AI check again.', 'ブループリントは元のままです。チェックできなかったため、もう一度「AIチェック」を選んでください。')
       setStatus({ kind: 'failed', message: code === 'GENERATION_GRAPH_BLUEPRINT_REQUIRED'
         ? text('没有还没定稿的章节要检查。', 'Every chapter is finalized, so there is nothing to check.', 'チェック対象の未定稿の章はありません。')
         : displayedErrorMessage(currentInterfaceLocale(), error, fallback) })
     })
-  }, [readExemptions, readTimeline])
+  }, [readEpistemicSources, readExemptions, readTimeline])
 
   useEffect(() => {
     const session = currentSession()
@@ -143,14 +195,15 @@ export function useBlueprintAiCheck(
       if (!applies()) return
       void ignoreFailure('continuity timeline nodes unavailable', () =>
         ipc.invokeWithProjectSession(session, 'db:character-continuity-preflight-nodes', session.projectPath)
-          .then(nodes => { if (applies()) { setHasTimeline(nodes.length > 0); setTimeline(nodes) } }))
+          .then(nodes => { if (applies()) setTimeline(nodes) }))
       void ignoreFailure('continuity exemptions unavailable', () =>
         ipc.invokeWithProjectSession(session, 'db:consistency-exemption-list', session.projectPath)
           .then(list => { if (applies()) setExemptions(list) }))
+      void readEpistemicSources(session, applies)
       recoverLatest(session, applies, false)
     })
     return () => { active = false; cancelDeferred() }
-  }, [currentSession, sessionLease, follow, recoverLatest])
+  }, [currentSession, sessionLease, follow, readEpistemicSources, recoverLatest])
 
   const run = async () => {
     const session = currentSession()
@@ -167,25 +220,80 @@ export function useBlueprintAiCheck(
 
   const unchanged = useMemo(() => {
     const current = new Map(blueprints.map(blueprint => [blueprint.chapterNumber, blueprint]))
-    return (chapter: number) => report !== null && isChapterAsChecked(report.chapters.get(chapter)!, current.get(chapter))
+    return (chapter: number) => {
+      const checkedChapter = report?.chapters.get(chapter)
+      return checkedChapter !== undefined && isChapterAsChecked(checkedChapter, current.get(chapter))
+    }
   }, [report, blueprints])
+
+  const currentSecretNodes = useMemo(() => {
+    if (!report || storySecrets === null) return null
+    const checkedChapters = [...report.chapters.values()]
+    const nodes = buildEpistemicCheckNodes(
+      checkedChapters,
+      { secrets: storySecrets, characters: characters ?? undefined },
+      report.writingLanguage ?? writingLanguage,
+    )
+    return new Map(nodes.map(node => [node.eventId, node]))
+  }, [report, storySecrets, characters, writingLanguage])
+
+  const currentThreadNodes = useMemo(() => {
+    if (!report || threads === null) return null
+    const nodes = buildEpistemicCheckNodes(
+      [],
+      { threads },
+      report.writingLanguage ?? writingLanguage,
+    )
+    return new Map(nodes.map(node => [node.eventId, node]))
+  }, [report, threads, writingLanguage])
 
   const stale = useMemo(() => {
     if (!report) return true
     const checkedChapters = [...report.chapters.values()].map(chapter => ({ ...chapter, notesUpdatedAt: '' }))
+    const reportTimelineNodes = [...report.nodes.values()].filter(node => !isEpistemicCheckNode(node))
     const timelineUnchanged = timeline === null ? null
-      : JSON.stringify(selectContinuityCheckScope(checkedChapters, timeline, Infinity).nodes) === JSON.stringify([...report.nodes.values()])
+      : JSON.stringify(selectContinuityCheckScope(checkedChapters, timeline, Infinity).nodes) === JSON.stringify(reportTimelineNodes)
     if (timelineUnchanged === false) return true
-    return report.sourceStatus === 'conflict' && (timelineUnchanged === null || [...report.chapters.keys()].every(unchanged))
-  }, [report, timeline, unchanged])
+    const reportSecretNodes = [...report.nodes.values()].filter(node => node.aspect === 'story_secret')
+    const secretsUnchanged = sameCheckNodeList(currentSecretNodes, reportSecretNodes)
+    if (secretsUnchanged === false) return true
+    const reportThreadNodes = [...report.nodes.values()].filter(node => node.aspect === 'narrative_thread')
+    const threadsUnchanged = sameCheckNodeList(currentThreadNodes, reportThreadNodes)
+    if (threadsUnchanged === false) return true
+    const sourcesUnknown = timelineUnchanged === null || secretsUnchanged === null || threadsUnchanged === null
+    return report.sourceStatus === 'conflict' && (sourcesUnknown || [...report.chapters.keys()].every(unchanged))
+  }, [report, timeline, currentSecretNodes, currentThreadNodes, unchanged])
 
-  const { findings, coveredChapters } = useMemo(() => {
-    if (!report || stale) return { findings: [] as AiFinding[], coveredChapters: [] as number[] }
+  const { findings, coveredChapters, hadStaleCitedNode } = useMemo(() => {
+    if (!report || stale) {
+      return { findings: [] as AiFinding[], coveredChapters: [] as number[], hadStaleCitedNode: false }
+    }
     const shown: AiFinding[] = []
     const covered = new Set<number>()
+    let citedStale = false
+    const isCitedNodeCurrent = (eventId: string): boolean => {
+      if (eventId.startsWith('bp:')) {
+        const bpChapter = Number(eventId.slice(3))
+        return Number.isSafeInteger(bpChapter) && unchanged(bpChapter)
+      }
+      if (eventId.startsWith('secret:')) {
+        if (currentSecretNodes === null) return false
+        return sameCheckNode(currentSecretNodes.get(eventId), report.nodes.get(eventId))
+      }
+      if (eventId.startsWith('thread:')) {
+        if (currentThreadNodes === null) return false
+        return sameCheckNode(currentThreadNodes.get(eventId), report.nodes.get(eventId))
+      }
+      return true
+    }
     for (const finding of report.result.findings) {
       const stableFactKey = continuityFindingKey(finding.eventIds)
-      if (!unchanged(finding.chapterNumber) || exemptedFactKeys(exemptions, finding.chapterNumber).has(stableFactKey)) continue
+      if (!unchanged(finding.chapterNumber)) continue
+      if (finding.eventIds.some(eventId => !isCitedNodeCurrent(eventId))) {
+        citedStale = true
+        continue
+      }
+      if (exemptedFactKeys(exemptions, finding.chapterNumber).has(stableFactKey)) continue
       const chapterCovered = stateCoverage?.coveredByChapter.get(finding.chapterNumber) ?? []
       if (isAiFindingCoveredByStateFindings(finding.eventIds, chapterCovered)) {
         const chapterVisible = stateCoverage?.visibleByChapter.get(finding.chapterNumber) ?? []
@@ -199,8 +307,12 @@ export function useBlueprintAiCheck(
         basis: finding.eventIds.map(id => report.nodes.get(id)!),
       })
     }
-    return { findings: shown, coveredChapters: [...covered].sort((left, right) => left - right) }
-  }, [report, stale, unchanged, exemptions, stateCoverage])
+    return {
+      findings: shown,
+      coveredChapters: [...covered].sort((left, right) => left - right),
+      hadStaleCitedNode: citedStale,
+    }
+  }, [report, stale, unchanged, currentSecretNodes, currentThreadNodes, exemptions, stateCoverage])
 
   const exempt = async (finding: AiFinding, scope: ExemptionScope) => {
     const session = currentSession()
@@ -232,10 +344,18 @@ export function useBlueprintAiCheck(
   }
 
   const chapterFindings = (chapterNumber: number) => findings.filter(finding => finding.chapterNumber === chapterNumber)
-  const quiet = status.kind === 'done' && report !== null && !stale && [...report.chapters.keys()].every(unchanged) && findings.length === 0 && coveredChapters.length === 0
+  const quiet = status.kind === 'done'
+    && report !== null
+    && !stale
+    && !hadStaleCitedNode
+    && currentSecretNodes !== null
+    && currentThreadNodes !== null
+    && [...report.chapters.keys()].every(unchanged)
+    && findings.length === 0
+    && coveredChapters.length === 0
 
   return {
-    status, hasTimeline, busy, findings, coveredChapters, chapterFindings, exempt, undo,
+    status, busy, findings, coveredChapters, chapterFindings, exempt, undo,
     checkedThroughChapter: report?.result.checkedThroughChapter ?? null,
     quiet,
     droppedFindings: report && !stale ? report.result.droppedFindings : 0,

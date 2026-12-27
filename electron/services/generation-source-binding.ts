@@ -132,6 +132,10 @@ function safeMetadata(value: unknown): void {
         }
 }
 export const PROJECT_CORE_NON_SOURCE_COLUMNS = ['created_at', 'updated_at', 'character_states', 'plot_tree_snapshot', 'ai_sources'];
+export function projectCoreSource(row: Record<string, unknown>): Record<string, unknown> {
+    const omitSecrets = row.story_secrets === '[]' || row.story_secrets === null || row.story_secrets === undefined;
+    return without(row, omitSecrets ? [...PROJECT_CORE_NON_SOURCE_COLUMNS, 'story_secrets'] : PROJECT_CORE_NON_SOURCE_COLUMNS);
+}
 export function recordedModelName(modelName: string): string {
     return PRIVATE_PATH.test(modelName) || /^\/\//.test(modelName) ? modelName.split(/[\\/]/).filter(Boolean).pop() ?? '' : modelName;
 }
@@ -401,7 +405,7 @@ export function buildGenerationSourceBinding(deps: GenerationSourceBindingDepend
         const raw = deps.db.prepare("SELECT * FROM project_core WHERE id='main'").get() as Record<string, unknown> | undefined;
         if (!raw)
             fail('GENERATION_PROJECT_CORE_MISSING');
-        const core = without(raw, PROJECT_CORE_NON_SOURCE_COLUMNS);
+        const core = projectCoreSource(raw);
         const language: WritingLanguage = core.writing_language === 'en-US' ? 'en-US' : 'zh-CN';
         add('project-core:main', 0, stable(core), 'author-constraint', 'current project settings');
         if (input.legacyRosterKey) {

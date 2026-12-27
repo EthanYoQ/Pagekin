@@ -72,18 +72,18 @@ afterEach(() => {
 })
 
 describe('portable v9 field policy', () => {
-  it('与实际当前registry双向精确匹配55表526字段，放行M07的四个live视图，并包含两个lazy表', () => {
+  it('与实际当前registry双向精确匹配55表527字段，放行M07的四个live视图，并包含两个lazy表', () => {
     const { database } = openCurrent()
-    expect(database.pragma('user_version', { simple: true })).toBe(14)
+    expect(database.pragma('user_version', { simple: true })).toBe(15)
     const tables = database.prepare("SELECT name FROM pragma_table_list WHERE schema='main' AND type='table' AND name NOT LIKE 'sqlite_%'")
       .all() as Array<{ name: string }>
     const fieldCount = tables.reduce((count, table) => count
       + (database.prepare(`PRAGMA table_info("${table.name}")`).all() as unknown[]).length, 0)
-    expect({ tables: tables.length, fields: fieldCount }).toEqual({ tables: 55, fields: 526 })
+    expect({ tables: tables.length, fields: fieldCount }).toEqual({ tables: 55, fields: 527 })
     expect(database.prepare("SELECT name FROM sqlite_master WHERE type='view' ORDER BY name").pluck().all()).toEqual([
       'drafts', 'finalization_outbox', 'narrative_thread_confirmations', 'summary_snapshots',
     ])
-    expect(assertPortableSourceSchema(database)).toEqual({ tables: 55, fields: 526 })
+    expect(assertPortableSourceSchema(database)).toEqual({ tables: 55, fields: 527 })
     for (const field of ['deletion_id', 'deleted_from_status', 'deleted_at']) {
       expect(getPortableFieldPolicy('drafts', field)).toMatchObject({ disposition: 'preserve-domain', origin: 'm07-delta', signedDisposition: null })
     }
@@ -109,7 +109,7 @@ describe('portable v9 field policy', () => {
     }
   })
 
-  it('把签署S01基线35表356字段逐项投影，并精确增加M01-M05的15表/123字段、M06的1表/2字段、M07的3字段、M08的30字段、M09的6字段、M10的1字段、M12的4字段及M13的1字段', () => {
+  it('把签署S01基线35表356字段逐项投影，并精确增加M01-M05的15表/123字段、M06的1表/2字段、M07的3字段、M08的30字段、M09的6字段、M10的1字段、M12的4字段、M13的1字段及M14的1字段', () => {
     const signed = JSON.parse(fs.readFileSync(path.resolve(
       'docs/research/novel-quality-modernization/s01-storage-contract.json'), 'utf8')) as {
       fieldDispositions: Array<{ table: string; field: string; portableDisposition: string }>
@@ -131,7 +131,7 @@ describe('portable v9 field policy', () => {
     const baseline = new Set(signed.fieldDispositions.map(field => `${field.table}.${field.field}`))
     const baselineTables = new Set(signed.fieldDispositions.map(field => field.table))
     const added = listPortableFieldPolicyKeys().filter(key => !baseline.has(key))
-    expect(added).toHaveLength(171)
+    expect(added).toHaveLength(172)
     expect(getPortableFieldPolicy('characters', 'avatar')).toMatchObject({
       origin: 'registered-donor', disposition: 'exclude-machine-authority', signedDisposition: null,
     })
@@ -157,6 +157,10 @@ describe('portable v9 field policy', () => {
     expect(listPortableFieldPolicyKeys().filter(key => getPortableFieldPolicy(
       ...key.split('.') as [string, string]).origin === 'm13-delta')).toEqual([
       'characters.context_inclusion',
+    ])
+    expect(listPortableFieldPolicyKeys().filter(key => getPortableFieldPolicy(
+      ...key.split('.') as [string, string]).origin === 'm14-delta')).toEqual([
+      'project_core.story_secrets',
     ])
   })
 
@@ -184,7 +188,7 @@ describe('portable v9 field policy', () => {
         if (mode === 'extra-table') mutate.exec('CREATE TABLE future_portable_data(id TEXT)')
         if (mode === 'extra-field') mutate.exec('ALTER TABLE contents ADD COLUMN future_payload TEXT')
         if (mode === 'unregistered-avatar') mutate.exec('ALTER TABLE characters ADD COLUMN avatar TEXT')
-        if (mode === 'higher-version') mutate.pragma('user_version = 15')
+        if (mode === 'higher-version') mutate.pragma('user_version = 16')
         if (mode === 'lower-version') mutate.pragma('user_version = 5')
         if (mode === 'extra-view') mutate.exec('CREATE VIEW future_portable_view AS SELECT id FROM contents')
         if (mode === 'altered-live-view') mutate.exec('DROP VIEW drafts; CREATE VIEW drafts AS SELECT * FROM drafts_all')
@@ -223,7 +227,9 @@ describe('portable v9 field policy', () => {
       migrateSchema(new SqliteSchemaAdapter(database), getDesktopMigrationRegistry(), 13)
       expect(assertPortableSourceSchema(database, 13)).toEqual({ tables: 55, fields: 525 })
       migrateSchema(new SqliteSchemaAdapter(database), getDesktopMigrationRegistry(), 14)
-      expect(assertPortableSourceSchema(database)).toEqual({ tables: 55, fields: 526 })
+      expect(assertPortableSourceSchema(database, 14)).toEqual({ tables: 55, fields: 526 })
+      migrateSchema(new SqliteSchemaAdapter(database), getDesktopMigrationRegistry(), 15)
+      expect(assertPortableSourceSchema(database)).toEqual({ tables: 55, fields: 527 })
     } finally { database.close() }
   })
 
@@ -239,7 +245,7 @@ describe('portable v9 field policy', () => {
         .all() as Array<{ name: string }>
       const fields = tables.reduce((count, table) => count
         + (database.prepare(`PRAGMA table_info("${table.name}")`).all() as unknown[]).length, 0)
-      expect({ tables: tables.length, fields }).toEqual({ tables: 55, fields: 526 })
+      expect({ tables: tables.length, fields }).toEqual({ tables: 55, fields: 527 })
       expect(() => assertPortableSourceSchema(database)).toThrow('PORTABLE_SCHEMA_UNSUPPORTED')
     } finally { database.close() }
     expect(fs.readFileSync(project.databasePath)).toEqual(before)
@@ -351,7 +357,7 @@ describe('portable manifest v1', () => {
   })
 
   it('拒绝未知格式、非法hash、非安全整数和声明总量不符', () => {
-    for (const version of [6, 15, '9', null]) {
+    for (const version of [6, 16, '9', null]) {
       expect(() => parsePortableProjectManifest(manifest({ sourceSchemaVersion: version })), String(version)).toThrow('PORTABLE_SCHEMA_UNSUPPORTED')
     }
     expect(() => parsePortableProjectManifest(manifest({ entries: [{

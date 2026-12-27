@@ -259,6 +259,7 @@ function installRealRepositoryIpc(): void {
           case 'fs:list-dir':
           case 'db:blueprint-get-all':
           case 'db:narrative-thread-list-relevant':
+          case 'db:story-secrets-get':
             return []
           case 'db:continuity-list-before':
             return SummaryRepository.listFinalizedContinuityBefore(Number(args[0]))

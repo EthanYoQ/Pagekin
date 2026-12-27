@@ -3,10 +3,11 @@ import type { ProjectSessionContext } from '../../shared/ipc-channels'
 import type { WritingLanguage } from '../../shared/writing-language'
 import { promptLanguageText } from '../prompt-language'
 import { pluralEn } from '../../shared/plural-en'
-import { CHARACTER_STATE_TEXT_FIELDS, type CharacterRosterEntry } from '../../shared/character-roster'
+import { CHARACTER_STATE_TEXT_FIELDS, type CharacterRosterEntry, type CharacterRosterSnapshot } from '../../shared/character-roster'
 import { selectActiveCast } from '../../shared/character-context-selection'
 import { characterTimelinePromptLines, type CharacterTimelinePromptLines } from '../../shared/character-timeline-prompt'
 import { isChapterThreadTaskSchedule, narrativeThreadSchedule, type ChapterThreadTask, type NarrativeThreadView } from '../../shared/narrative-thread'
+import { escapePromptTag } from '../../shared/story-secrets'
 
 const ACTIVE_THREAD_CONTEXT_MAX_CHARS = 1200
 const ACTIVE_THREAD_CONTEXT_MAX_ITEMS = 6
@@ -17,6 +18,8 @@ export interface CharacterProfilesRead {
   timelineUnits: number
   timelineUnavailable: boolean
   rosterRevision?: number
+  entries?: readonly CharacterRosterEntry[]
+  historicalAliases?: CharacterRosterSnapshot['aliases']
   unavailable?: true
 }
 
@@ -50,10 +53,11 @@ export async function readCharacterProfiles(
   relevantCharacterNames: readonly string[],
   recordedTimeline: CharacterTimelinePromptLines | undefined,
   mentionTexts: readonly string[] = [],
+  preloadedRoster?: CharacterRosterSnapshot,
 ): Promise<CharacterProfilesRead> {
   const unavailable = (text: string, rosterRevision?: number): CharacterProfilesRead => ({ text, timeline: {}, timelineUnits: 0, timelineUnavailable: false, rosterRevision, unavailable: true })
   try {
-    const roster = await ipc.invokeWithProjectSession(projectSession, 'db:character-roster-read', projectPath)
+    const roster = preloadedRoster ?? await ipc.invokeWithProjectSession(projectSession, 'db:character-roster-read', projectPath)
     if (roster.status !== 'ready' && roster.status !== 'empty') {
       return unavailable(promptLanguageText(
         writingLanguage,
@@ -109,7 +113,15 @@ export async function readCharacterProfiles(
       }
       profiles.push(`${card.name} (${card.role || 'unknown'})${facts.length ? ` | ${facts.join(' | ')}` : ''}`)
     }
-    return { text: profiles.length > 0 ? profiles.join('\n') : '', timeline, timelineUnits, timelineUnavailable: read === null, rosterRevision: roster.revision }
+    return {
+      text: profiles.length > 0 ? profiles.join('\n') : '',
+      timeline,
+      timelineUnits,
+      timelineUnavailable: read === null,
+      rosterRevision: roster.revision,
+      entries: roster.entries,
+      historicalAliases: roster.aliases,
+    }
   } catch {
     return unavailable(promptLanguageText(
       writingLanguage,
@@ -163,10 +175,23 @@ export function activeNarrativeThreadBlock(
     const schedule = narrativeThreadSchedule(thread, chapterNumber)
     const note = schedule && isChapterThreadTaskSchedule(schedule) ? threadScheduleNote(schedule) : null
     const mark = note ? promptLanguageText(writingLanguage, `${note.zhCN}；`, `${note.enUS}; `) : ''
+    const knownPart = source
+      ? promptLanguageText(
+        writingLanguage,
+        `；已发生正文事实（来源第${source.chapterNumber}章：${source.evidence}）`,
+        `; established fact (source Chapter ${source.chapterNumber}: ${source.evidence})`,
+      )
+      : promptLanguageText(writingLanguage, '；尚未在正文显露', '; not yet revealed in prose')
+    const safeIntent = escapePromptTag(thread.authorIntent, 'director_foreshadowing_only')
+    const directorIntent = promptLanguageText(
+      writingLanguage,
+      `<director_foreshadowing_only>仅导演暗线意图，未揭晓前人物不得知晓或说破：${safeIntent}</director_foreshadowing_only>`,
+      `<director_foreshadowing_only>director-only foreshadowing intent; characters must not know or state before reveal: ${safeIntent}</director_foreshadowing_only>`,
+    )
     const line = promptLanguageText(
       writingLanguage,
-      `- ${thread.title} [${thread.status}]（${mark}目标第${thread.targetStartChapter}–${thread.targetEndChapter}章；作者意图：${thread.authorIntent}${source ? `；来源第${source.chapterNumber}章：${source.evidence}` : ''}）`,
-      `- ${thread.title} [${thread.status}] (${mark}target Chapters ${thread.targetStartChapter}–${thread.targetEndChapter}; author intent: ${thread.authorIntent}${source ? `; source Chapter ${source.chapterNumber}: ${source.evidence}` : ''})`,
+      `- ${thread.title} [${thread.status}]（${mark}目标第${thread.targetStartChapter}–${thread.targetEndChapter}章${knownPart}；${directorIntent}）`,
+      `- ${thread.title} [${thread.status}] (${mark}target Chapters ${thread.targetStartChapter}–${thread.targetEndChapter}${knownPart}; ${directorIntent})`,
     )
     const nextLength = line.length + (lines.length > 0 ? 1 : 0)
     if (usedChars + nextLength > ACTIVE_THREAD_CONTEXT_MAX_CHARS) continue

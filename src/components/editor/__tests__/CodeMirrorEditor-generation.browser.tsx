@@ -1192,6 +1192,7 @@ describe('章内选区生成带本章材料', () => {
     const base = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<{ context: Record<string, unknown> }>
     invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
       if (channel === 'db:blueprint-get') { await options.blueprintRead; return blueprint }
+      if (channel === 'db:story-secrets-get') return []
       if (channel === 'db:narrative-thread-list-relevant') return options.threads ?? []
       if (channel === 'db:draft-get-finalized') return null
       const result = await base(channel, ...args)

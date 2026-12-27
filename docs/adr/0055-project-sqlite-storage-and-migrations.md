@@ -228,3 +228,9 @@ database.ts、migrations/、repositories/ 及 services/ 下的 SQLite 迁移、�
 - 新增 `electron/migrations/m13-character-context-inclusion.ts`（导出 `M13_CHARACTER_COLUMNS`、`M13_CHARACTER_CONTEXT_INCLUSION_SQL`、`applyM13CharacterContextInclusion`、`createM13Migration`，`LATEST_SCHEMA_VERSION = 14`，`CURRENT_DESKTOP_SCHEMA_VERSION = 14`），在 `characters` 表新增 `context_inclusion TEXT NOT NULL DEFAULT 'on_mention' CHECK(context_inclusion IN ('always', 'on_mention', 'never'))`。
 - `sqlite-project-migration.ts` 新增 `preCharacterContextInclusionDomain` 内容哈希变体，在跨版本升级校验时忽略新增列，保障旧库作者内容哈希逐字节不变。
 - `portable-project-field-policy.json` 与 `portable-project-format.ts` 同步登记 `characters.context_inclusion` 为便携归档保留字段，支持导入导出往返与旧版（v11/v12/v13）存档恢复自动补默认 `'on_mention'`。
+
+## M14 迁移：故事秘密与视角隔离（2026-12-26，#1486，schema 14 → 15）
+
+- 新增 `electron/migrations/m14-story-secrets.ts`（导出 `M14_PROJECT_CORE_COLUMNS`、`M14_STORY_SECRETS_SQL`、`applyM14StorySecrets`、`createM14Migration`，`LATEST_SCHEMA_VERSION = 15`，`CURRENT_DESKTOP_SCHEMA_VERSION = 15`），以幂等列存在检查在 `project_core` 表新增 `story_secrets TEXT NOT NULL DEFAULT '[]'`。
+- `sqlite-project-migration.ts` 与 `project-format-migration.ts` 新增 `preStorySecretsDomain` 内容哈希变体，跨版本升级校验时忽略 `project_core.story_secrets`，保证 v14 及更早旧库作者内容哈希逐字节一致。
+- `portable-project-field-policy.json` 与 `portable-project-format.ts` 同步升级至 `schemaVersion = 15`，登记 `project_core.story_secrets` 为便携归档保留字段（`m14-delta`），支持导入导出往返与旧版（v7–v14）存档自动兼容。
