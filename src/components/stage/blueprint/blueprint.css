@@ -62,16 +62,25 @@
 }
 
 .stage-bp > .pi-notice:not(:has(.pi-notice-text)):has(.pi-notice-actions) {
-  grid-template-columns: 16px minmax(0, auto) minmax(0, 1fr);
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  column-gap: 10px;
+  row-gap: var(--s-2);
+  padding-left: 26px;
 }
 
 .stage-bp > .pi-notice:not(:has(.pi-notice-text)):has(.pi-notice-actions) > svg {
+  position: absolute;
+  left: 0;
+  top: 5px;
   margin-top: 0;
 }
 
+.stage-bp > .pi-notice:not(:has(.pi-notice-text)):has(.pi-notice-actions) > .pi-notice-body,
 .stage-bp > .pi-notice:not(:has(.pi-notice-text)):has(.pi-notice-actions) > .pi-notice-actions {
-  grid-column: 3;
+  flex: 0 1 auto;
 }
 
 .stage-bp-ai-note {
@@ -815,19 +824,6 @@
 }
 
 @container (width < 760px) {
-  .stage-bp > .pi-notice:not(:has(.pi-notice-text)):has(.pi-notice-actions) {
-    grid-template-columns: 16px minmax(0, 1fr);
-    align-items: start;
-  }
-
-  .stage-bp > .pi-notice:not(:has(.pi-notice-text)):has(.pi-notice-actions) > svg {
-    margin-top: 3px;
-  }
-
-  .stage-bp > .pi-notice:not(:has(.pi-notice-text)):has(.pi-notice-actions) > .pi-notice-actions {
-    grid-column: 2;
-  }
-
   .stage-bp-plan {
     width: 240px;
   }

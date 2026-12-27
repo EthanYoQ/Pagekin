@@ -7,11 +7,20 @@ import { useLocaleStore } from '../../stores/locale-store'
 import { isChapterAnnotationCopyName } from '../../stores/unsaved-copy-text'
 import { pushToast } from '../ui/ToastStack'
 
+function isProjectAnnotationCopy(tab: EditorTab, projectKey: string): boolean {
+  return tab.unsavedCopy === true && Boolean(tab.projectKey && sameProjectPathKey(tab.projectKey, projectKey))
+}
+
+function matchesChapterAnnotationCopyMeta(tab: EditorTab, chapterNumber: number): boolean {
+  return tab.unsavedCopyMeta?.kind === 'annotations' && tab.unsavedCopyMeta.chapterNumber === chapterNumber
+}
+
+function matchesLegacyChapterAnnotationCopy(tab: EditorTab, chapterNumber: number): boolean {
+  return !tab.unsavedCopyMeta && isChapterAnnotationCopyName(tab.name, chapterNumber)
+}
+
 function matchesChapterAnnotationCopy(tab: EditorTab, chapterNumber: number): boolean {
-  if (tab.unsavedCopyMeta !== undefined) {
-    return tab.unsavedCopyMeta.kind === 'annotations' && tab.unsavedCopyMeta.chapterNumber === chapterNumber
-  }
-  return isChapterAnnotationCopyName(tab.name, chapterNumber)
+  return matchesChapterAnnotationCopyMeta(tab, chapterNumber) || matchesLegacyChapterAnnotationCopy(tab, chapterNumber)
 }
 
 function findStaleAnnotationCopyTab(
@@ -20,11 +29,19 @@ function findStaleAnnotationCopyTab(
   chapterNumber: number | undefined,
 ): EditorTab | undefined {
   if (!projectKey || chapterNumber === undefined) return undefined
-  return tabs.find(tab => (
-    tab.unsavedCopy === true
-    && Boolean(tab.projectKey && sameProjectPathKey(tab.projectKey, projectKey))
-    && matchesChapterAnnotationCopy(tab, chapterNumber)
-  ))
+  for (let index = tabs.length - 1; index >= 0; index -= 1) {
+    const tab = tabs[index]!
+    if (isProjectAnnotationCopy(tab, projectKey) && matchesChapterAnnotationCopyMeta(tab, chapterNumber)) {
+      return tab
+    }
+  }
+  for (let index = tabs.length - 1; index >= 0; index -= 1) {
+    const tab = tabs[index]!
+    if (isProjectAnnotationCopy(tab, projectKey) && matchesLegacyChapterAnnotationCopy(tab, chapterNumber)) {
+      return tab
+    }
+  }
+  return undefined
 }
 
 export interface StaleAnnotationToastOptions {
@@ -74,7 +91,7 @@ export function useStaleAnnotationToast({
       'Saved in a read-only “Unsaved copy” tab for reference.',
       '参照用に読み取り専用の「未保存のコピー」タブへ退避しました。',
     )
-    const actions = copyTabId && projectKey
+    const actions = copyTabId && projectKey && chapterNumber !== undefined
       ? [{
           label: uiText('查看副本', 'View copy', 'コピーを見る'),
           emphasis: 'secondary' as const,
@@ -82,8 +99,8 @@ export function useStaleAnnotationToast({
             if (cleanupDismissing) return
             const target = useEditorStore.getState().tabs.find(tab => (
               tab.id === copyTabId
-              && tab.unsavedCopy === true
-              && Boolean(tab.projectKey && sameProjectPathKey(tab.projectKey, projectKey))
+              && isProjectAnnotationCopy(tab, projectKey)
+              && matchesChapterAnnotationCopy(tab, chapterNumber)
             ))
             if (!target) return
             notifyDismiss()

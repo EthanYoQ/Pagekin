@@ -421,11 +421,11 @@ components:
 
 **面板与侧页**，`@src/components/ui/Sheet.tsx`。标题衬线。运行侧页和审稿侧页的底色、圆角、投影不同，见 Elevation & Depth 与 Shapes。
 
-**对话框**，`@src/components/ui/Dialog.tsx` 与 `@src/components/ui/DangerConfirm.tsx`。标题衬线、墨色。底栏放动作，确认在最右。`DangerConfirm` 用于所有不可逆且会影响作者创作内容的操作（如清空全部蓝图、清空本章批注、删除章节），写清后果，并单独用一句朱色衬线字说明能否恢复。删除整部作品还要输入作品名。代码里用 `confirm({ danger: true })` 弹出的确认没有单独那一句，焦点先落在取消上。
+**对话框**，`@src/components/ui/Dialog.tsx` 与 `@src/components/ui/DangerConfirm.tsx`。标题衬线、墨色。底栏放动作，确认在最右。`DangerConfirm` 用于所有不可逆且会影响作者创作内容的操作（如清空全部蓝图、删除章节，以及清空本章多条批注：2 条及以上弹 `DangerConfirm`，仅 1 条时直接清空），写清后果，并单独用一句朱色衬线字说明能否恢复。删除整部作品还要输入作品名。代码里用 `confirm({ danger: true })` 弹出的确认没有单独那一句，焦点先落在取消上。
 
 **通知与提示条**。`@src/components/ui/Toast.tsx` 在右下角弹出，到时自动消失，鼠标停在上面时暂停计时。出错和带动作的通知不会被后来的挤掉；一次性事件反馈（如正文改动导致批注失效并已另存只读副本）走右下角通知配动作按钮，不在窄侧栏顶部常驻大段警告块。`@src/components/ui/Notice.tsx` 写在页面或卡片流里，没有底色、边框和左侧色条，上下也不加 `--rule` 分隔线，只有一枚图标、一句衬线标题和可选的动作。圆 i 是信息，圆勾是完成，三角是提醒，八角是危险或失败。
 
-**就地确认**，`@src/components/ui/InlineConfirm.tsx`。只用于侧页内影响较小、不删作者创作内容的操作（如清空运行日志、放弃单条恢复候选），触发时原地替换或紧贴原操作位展开，不外包 `--paper` 白底框，也不新增上下 `--rule` 横线夹层；删除蓝图、清空本章批注等不可逆且影响创作内容的操作一律弹出居中危险确认对话框 `DangerConfirm`。
+**就地确认**，`@src/components/ui/InlineConfirm.tsx`。只用于侧页内影响较小、不删作者创作内容的操作（如清空运行日志、放弃单条恢复候选），触发时原地替换或紧贴原操作位展开，不外包 `--paper` 白底框，也不新增上下 `--rule` 横线夹层；删除蓝图、清空本章多条批注（2 条及以上弹 `DangerConfirm`，仅 1 条时直接清空）等不可逆且影响创作内容的操作一律弹出居中危险确认对话框 `DangerConfirm`。
 
 **单选项**。选项少、说明短时用分段切换 `@src/components/ui/SegmentedControl.tsx`。每项要带说明时用选项卡片：选中时黛蓝描边，会跳过作者确认的那一项用提醒色。现有两处写法，见 `@src/components/stage/blueprint/BatchWriteDialog.tsx` 和 `@src/components/stage/settings/AppearanceSection.tsx`。
 

@@ -1887,6 +1887,37 @@ describe('AI 检查（蓝图正文对照时间线）', () => {
     await expect.element(page.getByText('第 7 章时间线冲突')).toBeVisible()
   })
 
+  it('约 780px 宽度下长汇总提示自然换行且无水平溢出', async () => {
+    stored = Array.from({ length: 8 }, (_, index) => blueprint(index + 1, `第${index + 1}章`))
+    read = {
+      ...checked([]),
+      context: { ...recovery({}).context, chapters: stored.map(continuityCheckChapter) },
+      result: {
+        kind: 'continuity',
+        checkedThroughChapter: 8,
+        droppedFindings: 0,
+        findings: [2, 3, 4, 5, 6, 7, 8].map(chapterNumber => ({
+          chapterNumber,
+          eventIds: ['relation:add:line'],
+          points: [{ issue: `Chapter ${chapterNumber} conflict`, suggestion: 'Fix it' }],
+        })),
+      },
+    }
+    await page.viewport(780, 900)
+    await vi.waitFor(() => expect(window.innerWidth).toBe(780))
+    useLocaleStore.setState({ interfaceLocale: 'en-US', locale: 'en-US' })
+    try {
+      await act(async () => root?.render(<div className="paper-ink" style={{ width: '780px' }}><StageBlueprint projectKey={PROJECT_PATH} initialChapterNumber={2} /></div>))
+      await expect.element(page.getByRole('complementary', { name: 'Chapter plan' })).toBeVisible()
+      await act(async () => page.getByRole('button', { name: 'AI check' }).click())
+      await vi.waitFor(() => expect(document.querySelector<HTMLElement>('.stage-bp > .pi-notice .pi-notice-actions')).not.toBeNull())
+      const notice = document.querySelector<HTMLElement>('.stage-bp > .pi-notice')!
+      expect(notice.scrollWidth).toBeLessThanOrEqual(notice.clientWidth + 1)
+    } finally {
+      useLocaleStore.setState({ interfaceLocale: 'zh-CN', locale: 'zh-CN' })
+    }
+  })
+
   it('总结里的章号静止时就带按钮边框，键盘能聚焦并用回车跳过去', async () => {
     await renderPage(2)
     await check()

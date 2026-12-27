@@ -1158,7 +1158,7 @@ describe('审稿修稿意见与未执行行内批注跨页保留（#1413 / #1398
     await expect.element(page.getByRole('button', { name: '查看副本' })).toBeVisible()
 
     await act(async () => page.getByRole('button', { name: '关闭通知' }).click())
-    await vi.waitFor(() => expect(document.querySelector('.pi-toast:not([data-exiting])')).toBeNull())
+    await vi.waitFor(() => expect(document.querySelector('.pi-toast')).toBeNull())
     expect(useChapterEphemeralDraftStore.getState().getStaleAnnotationWarning(target)).toBeNull()
 
     await act(async () => dock().getByRole('button', { name: '清空…' }).click())
@@ -1178,7 +1178,7 @@ describe('审稿修稿意见与未执行行内批注跨页保留（#1413 / #1398
     expect(host.querySelectorAll('.stage-ch-notices .pi-notice')).toHaveLength(0)
     await expect.element(page.getByText('有 2 条批注因正文改动已失效')).toBeVisible()
     await act(async () => page.getByRole('button', { name: '关闭通知' }).click())
-    await vi.waitFor(() => expect(document.querySelector('.pi-toast:not([data-exiting])')).toBeNull())
+    await vi.waitFor(() => expect(document.querySelector('.pi-toast')).toBeNull())
     expect(useChapterEphemeralDraftStore.getState().getStaleAnnotationWarning(target)).toBeNull()
   })
 })

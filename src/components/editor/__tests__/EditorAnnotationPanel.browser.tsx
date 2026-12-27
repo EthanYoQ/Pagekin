@@ -219,6 +219,60 @@ describe('useStaleAnnotationToast', () => {
     ))
     await vi.waitFor(() => expect(page.getByRole('button', { name: 'View copy' }).query()).toBeNull())
   })
+
+  it('同章同时存在较早的旧命名副本与较新的元数据副本时，点击查看副本优先打开最新的元数据副本', async () => {
+    const onDismiss = vi.fn()
+    useEditorStore.setState({
+      tabs: [
+        {
+          id: 'tab-3',
+          name: '第 3 章',
+          type: 'chapter',
+          draftId: 301,
+          chapterNumber: 3,
+          projectKey: 'C:\\novels\\A',
+        },
+        {
+          id: 'copy-legacy-older',
+          name: '第 3 章 · 批注 · 未保存副本',
+          type: 'chapter',
+          unsavedCopy: true,
+          projectKey: 'C:\\novels\\A',
+        },
+        {
+          id: 'copy-meta-older',
+          name: '较早恢复副本',
+          type: 'chapter',
+          unsavedCopy: true,
+          unsavedCopyMeta: { kind: 'annotations', chapterNumber: 3 },
+          projectKey: 'C:\\novels\\A',
+        },
+        {
+          id: 'copy-meta-newer',
+          name: '最新恢复副本',
+          type: 'chapter',
+          unsavedCopy: true,
+          unsavedCopyMeta: { kind: 'annotations', chapterNumber: 3 },
+          projectKey: 'c:/novels/a/',
+        },
+      ],
+      activeTabId: 'tab-3',
+    })
+
+    await act(async () => root.render(
+      <StaleToastHarness
+        warning={{ invalidatedCount: 1, snippets: ['旧句'] }}
+        projectKey="C:\\novels\\A"
+        chapterNumber={3}
+        onDismiss={onDismiss}
+      />,
+    ))
+
+    await expect.element(page.getByRole('button', { name: '查看副本' })).toBeVisible()
+    await act(async () => page.getByRole('button', { name: '查看副本' }).click())
+    expect(onDismiss).toHaveBeenCalledOnce()
+    expect(useEditorStore.getState().activeTabId).toBe('copy-meta-newer')
+  })
 })
 
 describe('EditorAnnotationPanel', () => {

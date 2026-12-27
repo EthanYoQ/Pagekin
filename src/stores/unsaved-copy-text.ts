@@ -7,6 +7,7 @@ import { getChapterRoleLabels } from '../shared/chapter-role'
 import { getCharacterRoleLabels } from '../shared/character-role'
 import { chapterLabel } from '../shared/chapter-label'
 import { selectCopy, type LocalizedText } from '../i18n/core'
+import { SUPPORTED_LOCALES } from '../i18n/types'
 
 type Label = readonly [zh: string, en: string, ja: string]
 type Fields = Readonly<Record<string, unknown>>
@@ -142,10 +143,8 @@ export function chapterAnnotationCopyName(chapterNumber: number, text: Localized
   )
 }
 
-const ANNOTATION_COPY_LOCALES = ['zh-CN', 'en-US', 'ja-JP'] as const
-
 export function isChapterAnnotationCopyName(name: string, chapterNumber: number): boolean {
-  return ANNOTATION_COPY_LOCALES.some(locale => {
+  return SUPPORTED_LOCALES.some(locale => {
     const localizedText: LocalizedText = (zh, en, ja, params) => selectCopy(locale, zh, en, ja, params)
     const base = chapterAnnotationCopyName(chapterNumber, localizedText)
     return name === unsavedCopyName(base, localizedText) || name === base
