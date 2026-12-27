@@ -2190,4 +2190,223 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
     await expect.element(page.getByRole('button', { name: '继续导入' })).toBeEnabled()
     expect(container.querySelector('[data-testid="import-resumable-option-conflict"]')).toBeNull()
   })
+
+  it('仅勾选参考知识索引时不显示 0K/0 次调用，重复点击已选导入卡片不清空预览，且卡片继承纸墨字体', async () => {
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'db:import-run-list-resumable') return []
+      if (channel === 'dialog:select-novel-files') {
+        return {
+          success: true,
+          inspection: {
+            inspectionId: 'insp-kb-only',
+            purpose: 'reference',
+            sourceCount: 1,
+            sourceDisplayNames: ['kb.txt'],
+            chapterCount: 6,
+            totalWords: 18000,
+            totalBytes: 54000,
+            preview: [{ number: 1, title: '第一章', wordCount: 3000 }],
+            previewRemaining: 5,
+          },
+          preparation: {
+            classification: 'new',
+            run: importRun({
+              id: 'kb-only-run',
+              purpose: 'reference',
+              referenceIsolated: true,
+              skipKnowledge: false,
+              skipStyle: true,
+              skipGlobal: true,
+              skipBlueprints: true,
+              stage: 'prepared',
+              status: 'ready',
+              totalChapters: 6,
+            }),
+            newChapterNumbers: [1, 2, 3, 4, 5, 6],
+            conflictChapterNumbers: [],
+            duplicateChapterNumbers: [],
+          },
+        }
+      }
+      return { success: true }
+    })
+
+    await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await act(async () => page.getByTestId('import-target-current').click())
+    await act(async () => page.getByTestId('import-purpose-reference').click())
+
+    const activeCard = page.getByTestId('import-purpose-reference').element() as HTMLElement
+    expect(getComputedStyle(activeCard).fontFamily).toBe(getComputedStyle(activeCard.parentElement!).fontFamily)
+
+    await act(async () => page.getByText('文风与节奏').click())
+    await act(async () => page.getByText('参考知识与设定查阅').click())
+    await act(async () => page.getByTestId('import-source-choose').click())
+
+    await expect.element(page.getByTestId('reference-cost-estimate')).toBeVisible()
+    const estimateText = page.getByTestId('reference-cost-estimate').element().textContent ?? ''
+    expect(estimateText).toContain('仅建立独立参考知识索引，不调用生成模型')
+    expect(estimateText).not.toContain('~0K')
+    expect(estimateText).not.toContain('0 次模型调用')
+
+    await act(async () => page.getByTestId('import-purpose-reference').click())
+    await expect.element(page.getByText('共 6 章')).toBeVisible()
+    await expect.element(page.getByTestId('reference-cost-estimate')).toBeVisible()
+  })
+
+  it('作者原稿断点同步反推复选框：前推阶段改选会更新配置再启动，进入反推阶段后改选则锁定继续并给出提示', async () => {
+    const editableAuthorRun = importRun({
+      id: 'author-publish-editable',
+      purpose: 'author-manuscript',
+      authorInference: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+      stage: 'author-publish',
+      status: 'failed',
+      sourceDisplay: [{ displayName: '原稿A.txt', mediaType: 'text/plain', size: 200 }],
+    })
+    const lockedAuthorRun = importRun({
+      id: 'author-style-locked',
+      purpose: 'author-manuscript',
+      authorInference: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: false,
+      stage: 'style',
+      status: 'failed',
+      sourceDisplay: [{ displayName: '原稿B.txt', mediaType: 'text/plain', size: 220 }],
+    })
+    durableAuthorChapters[editableAuthorRun.id] = [1]
+    durableAuthorChapters[lockedAuthorRun.id] = [1]
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-list-resumable') return [editableAuthorRun, lockedAuthorRun]
+      if (channel === 'db:import-run-list-chapters') return durableAuthorChapterPage(args)
+      if (channel === 'db:import-run-configure-options') {
+        const [runId, options] = args as [string, Record<string, boolean>]
+        return {
+          success: true,
+          run: { ...editableAuthorRun, id: runId, ...options },
+        }
+      }
+      return { success: true }
+    })
+
+    await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await act(async () => page.getByTestId('import-purpose-author').click())
+    await expect.element(page.getByTestId('import-resumable-choice-author-publish-editable')).toBeVisible()
+
+    const authorCheckboxes = () => [...page.getByTestId('author-inference-option').element().querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+    await vi.waitFor(() => {
+      expect(authorCheckboxes().map(input => input.checked)).toEqual([true, false, false])
+    })
+
+    await act(async () => page.getByTestId('author-inference-option').getByText('设定与角色').click())
+    await act(async () => page.getByRole('button', { name: '继续导入' }).click())
+
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'db:import-run-configure-options',
+        'author-publish-editable',
+        expect.objectContaining({
+          authorInference: true,
+          skipStyle: false,
+          skipGlobal: false,
+          skipBlueprints: true,
+        }),
+        project.path,
+        expect.objectContaining({ projectId: project.id }),
+      )
+    })
+    await vi.waitFor(() => expect(startWorkflow).toHaveBeenCalledTimes(1))
+
+    await act(async () => page.getByTestId('import-resumable-choice-author-style-locked').click())
+    await vi.waitFor(() => {
+      expect(authorCheckboxes().map(input => input.checked)).toEqual([true, false, true])
+    })
+    await expect.element(page.getByRole('button', { name: '继续导入' })).toBeEnabled()
+
+    await act(async () => page.getByTestId('author-inference-option').getByText('逐章蓝图').click())
+    await expect.element(page.getByTestId('import-resumable-option-conflict'))
+      .toHaveTextContent('已进入反推阶段，无法修改模块；请恢复原勾选再继续。')
+    await expect.element(page.getByRole('button', { name: '继续导入' })).toBeDisabled()
+
+    await act(async () => page.getByTestId('author-inference-option').getByText('逐章蓝图').click())
+    await expect.element(page.getByRole('button', { name: '继续导入' })).toBeEnabled()
+    expect(container.querySelector('[data-testid="import-resumable-option-conflict"]')).toBeNull()
+  })
+
+  it('作者原稿配置更新成功但启动加载失败后，会刷新缓存快照，改回原勾选重试时重新写回数据库', async () => {
+    const editableAuthorRun = importRun({
+      id: 'author-publish-retry-cache',
+      purpose: 'author-manuscript',
+      authorInference: false,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: true,
+      stage: 'author-publish',
+      status: 'failed',
+      sourceDisplay: [{ displayName: '原稿C.txt', mediaType: 'text/plain', size: 200 }],
+    })
+    durableAuthorChapters[editableAuthorRun.id] = [1]
+    let listChapterCalls = 0
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-list-resumable') return [editableAuthorRun]
+      if (channel === 'db:import-run-list-chapters') {
+        listChapterCalls += 1
+        if (listChapterCalls === 1) throw new Error('CHAPTER_LOAD_TRANSIENT')
+        return durableAuthorChapterPage(args)
+      }
+      if (channel === 'db:import-run-configure-options') {
+        const [runId, options] = args as [string, Record<string, boolean>]
+        return {
+          success: true,
+          run: { ...editableAuthorRun, id: runId, ...options },
+        }
+      }
+      return { success: true }
+    })
+
+    await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await act(async () => page.getByTestId('import-purpose-author').click())
+    await expect.element(page.getByTestId('import-resumable-choice-author-publish-retry-cache')).toBeVisible()
+
+    await act(async () => page.getByTestId('author-inference-option').getByText('文风').click())
+    await act(async () => page.getByRole('button', { name: '继续导入' }).click())
+
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'db:import-run-configure-options',
+        'author-publish-retry-cache',
+        expect.objectContaining({
+          authorInference: true,
+          skipStyle: false,
+          skipGlobal: true,
+          skipBlueprints: true,
+        }),
+        project.path,
+        expect.objectContaining({ projectId: project.id }),
+      )
+    })
+    await expect.element(page.getByRole('button', { name: '继续导入' })).toBeEnabled()
+    expect(startWorkflow).not.toHaveBeenCalled()
+
+    await act(async () => page.getByTestId('author-inference-option').getByText('文风').click())
+    await act(async () => page.getByRole('button', { name: '继续导入' }).click())
+
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'db:import-run-configure-options',
+        'author-publish-retry-cache',
+        expect.objectContaining({
+          authorInference: false,
+          skipStyle: false,
+          skipGlobal: false,
+          skipBlueprints: false,
+        }),
+        project.path,
+        expect.objectContaining({ projectId: project.id }),
+      )
+    })
+    await vi.waitFor(() => expect(startWorkflow).toHaveBeenCalledTimes(1))
+  })
 })

@@ -47,12 +47,50 @@ function physicalDirectory(directory: string, root: string): void {
 }
 
 const MAX_COVER_JSON_BYTES = 256 * 1024
+const COVER_JSON_READ_CHUNK_BYTES = 16 * 1024
 
 function physicalFile(file: string, root: string): fs.BigIntStats {
   const info = fs.lstatSync(file, { bigint: true })
   if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1n
     || !contained(root, file) || !contained(fs.realpathSync.native(root), fs.realpathSync.native(file))) fail()
   return info
+}
+
+function readPhysicalFileUtf8(file: string, checked: fs.BigIntStats, maxBytes: number): string | null {
+  if (checked.size > BigInt(maxBytes)) return null
+  const openFlags = typeof fs.constants.O_NOFOLLOW === 'number'
+    ? fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW
+    : 'r'
+  let fd: number
+  try {
+    fd = fs.openSync(file, openFlags)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ELOOP') fail()
+    throw error
+  }
+  try {
+    const opened = fs.fstatSync(fd, { bigint: true })
+    if (
+      !opened.isFile()
+      || opened.nlink !== 1n
+      || opened.dev !== checked.dev
+      || opened.ino !== checked.ino
+    ) fail()
+    if (opened.size > BigInt(maxBytes)) return null
+    const chunks: Buffer[] = []
+    let total = 0
+    const scratch = Buffer.allocUnsafe(Math.min(COVER_JSON_READ_CHUNK_BYTES, maxBytes + 1))
+    for (;;) {
+      const read = fs.readSync(fd, scratch, 0, scratch.length, total)
+      if (read === 0) break
+      total += read
+      if (total > maxBytes) return null
+      chunks.push(Buffer.from(scratch.subarray(0, read)))
+    }
+    return Buffer.concat(chunks, total).toString('utf8')
+  } finally {
+    fs.closeSync(fd)
+  }
 }
 
 type CoverExportPolicy =
@@ -69,9 +107,10 @@ function readCoverExportPolicy(coverDir: string, storageRoot: string): CoverExpo
     throw error
   }
   const checked = physicalFile(jsonPath, storageRoot)
-  if (checked.size > BigInt(MAX_COVER_JSON_BYTES)) return { mode: 'preserve-managed' }
+  const raw = readPhysicalFileUtf8(jsonPath, checked, MAX_COVER_JSON_BYTES)
+  if (raw === null) return { mode: 'preserve-managed' }
   try {
-    const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf8')) as unknown
+    const parsed = JSON.parse(raw) as unknown
     const validated = validateBookCoverConfig(parsed)
     if (!validated.ok) return { mode: 'preserve-managed' }
     if (validated.config.kind === 'image') {

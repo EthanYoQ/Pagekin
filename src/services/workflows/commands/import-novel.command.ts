@@ -498,9 +498,15 @@ export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
     }
     if (!template) throw authorError(context.interfaceLocale, { note: catalogNote('error.importInferenceTemplateMissing') })
     if (useQuantileFallback && template.key === 'infer_novel_config_with_vectors') {
-      for (const topic of searchTopics) {
-        sampledContent[topic.key] = quantilePassages
-      }
+      const crossRef = promptLanguageText(
+        writingLanguage,
+        '（请综合参考上方分位采样章节片段进行分析）',
+        '(See the quantile-sampled chapters above for analysis)',
+      )
+      sampledContent.worldview = quantilePassages
+      sampledContent.protagonist = crossRef
+      sampledContent.conflict = crossRef
+      sampledContent.style = crossRef
     }
 
     const firstChapter = chapters[0]?.content?.slice(0, 3000)

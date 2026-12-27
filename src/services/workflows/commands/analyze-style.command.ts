@@ -49,6 +49,9 @@ export class AnalyzeWritingStyleCommand extends BaseWorkflowCommand<string> {
   }
 
   private async executeWithinGeneration({ context, callbacks, step }: CommandExecuteParams, importRuntime = false): Promise<string> {
+    if (this.options.previewOnly !== true && this.options.isolated === true && this.persistWritingStyle === undefined) {
+      throw new Error('STYLE_ANALYSIS_ISOLATION_PERSIST_REQUIRED')
+    }
     const projectSession = requireWorkflowProjectSession(context)
     const frozen = importRuntime ? frozenImportContext(context) : undefined
     const writingLanguage = frozen?.core.writingLanguage ?? workflowWritingLanguage(context)
@@ -142,7 +145,10 @@ export class AnalyzeWritingStyleCommand extends BaseWorkflowCommand<string> {
         if (previewOnly) {
           return cleanResult
         }
-        const isolated = this.options.isolated === true && this.persistWritingStyle !== undefined
+        if (this.options.isolated === true && this.persistWritingStyle === undefined) {
+          throw new Error('STYLE_ANALYSIS_ISOLATION_PERSIST_REQUIRED')
+        }
+        const isolated = this.options.isolated === true
         const fillEmpty = !isolated && this.options.fillEmpty === true && this.persistWritingStyle !== undefined
         let savedStyle = cleanResult
         if (isolated || fillEmpty || (!mainOwned && this.persistWritingStyle)) {

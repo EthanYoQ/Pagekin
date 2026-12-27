@@ -196,6 +196,7 @@ export default function StyleSampleExtractDialog({
     setSampleText('')
     setSampledTexts(null)
     setSourceFile(null)
+    setError('')
     onClose()
   }
 
@@ -276,6 +277,7 @@ export default function StyleSampleExtractDialog({
               requestSeq.current += 1
               setSampleText(event.target.value)
               setSampledTexts(null)
+              setSourceFile(null)
               setExtractedStyle(null)
             }}
           />

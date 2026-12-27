@@ -130,6 +130,25 @@ describe('ProjectCoreRepository synopsis compare-and-set', () => {
     })).toBe(true)
   })
 
+  it.each([null, ''])('accepts legacy writing_language=%j in conditional ProjectCoreRepository.update CAS', (legacyValue) => {
+    db.prepare("UPDATE project_core SET writing_language = ? WHERE id = 'main'").run(legacyValue)
+
+    ProjectCoreRepository.update(
+      { synopsis: 'Updated on legacy language' },
+      db,
+      { writingLanguage: 'zh-CN' },
+    )
+    expect(db.prepare("SELECT synopsis FROM project_core WHERE id = 'main'").get())
+      .toEqual({ synopsis: 'Updated on legacy language' })
+
+    db.prepare("UPDATE project_core SET writing_language = 'en-US' WHERE id = 'main'").run()
+    expect(() => ProjectCoreRepository.update(
+      { synopsis: 'Should conflict' },
+      db,
+      { writingLanguage: 'zh-CN' },
+    )).toThrow('PROJECT_CORE_CONFLICT')
+  })
+
   it('matches trailing newline whitespace identically in conditional update and rejects genuine divergence', () => {
     db.prepare("UPDATE project_core SET synopsis = ? WHERE id = 'main'").run('outline\n')
 

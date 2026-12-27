@@ -264,11 +264,19 @@ export function ImportCostSummary({
             {costEstimate.blueprintTokens > 0 && (
               <div>{text(`· 细纲样本：~${kTokens(costEstimate.blueprintTokens)}（${costEstimate.blueprintCalls} 次调用）`, `Chapter outlines: ~${kTokens(costEstimate.blueprintTokens)} (${costEstimate.blueprintCalls} ${pluralEn(costEstimate.blueprintCalls, 'call')})`, `· 章別プロット見本：約${kTokens(costEstimate.blueprintTokens)}（${costEstimate.blueprintCalls}回）`)}</div>
             )}
-            <div>{text(
-              `· 总计：~${kTokens(costEstimate.estimatedTokens)}（共 ${costEstimate.estimatedCalls} 次模型调用）`,
-              `Total: ~${kTokens(costEstimate.estimatedTokens)} (${costEstimate.estimatedCalls} model ${pluralEn(costEstimate.estimatedCalls, 'call')})`,
-              `· 合計：約${kTokens(costEstimate.estimatedTokens)}（計${costEstimate.estimatedCalls}回）`,
-            )}</div>
+            {costEstimate.estimatedCalls > 0 ? (
+              <div>{text(
+                `· 总计：~${kTokens(costEstimate.estimatedTokens)}（共 ${costEstimate.estimatedCalls} 次模型调用）`,
+                `Total: ~${kTokens(costEstimate.estimatedTokens)} (${costEstimate.estimatedCalls} model ${pluralEn(costEstimate.estimatedCalls, 'call')})`,
+                `· 合計：約${kTokens(costEstimate.estimatedTokens)}（計${costEstimate.estimatedCalls}回）`,
+              )}</div>
+            ) : (
+              <div>{text(
+                '· 参考知识索引：仅建立独立参考知识索引，不调用生成模型。',
+                'Reference knowledge index: builds an isolated knowledge index only, with no generation model calls.',
+                '· 参考ナレッジ索引：独立した参考索引のみを作成し、生成モデルは呼び出しません。',
+              )}</div>
+            )}
           </div>
           <div className="import-estimate-foot">
             <Clock size={11} aria-hidden />

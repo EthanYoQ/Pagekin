@@ -26,6 +26,7 @@ const COMMON_ATTRS = new Set([
   'spreadMethod', 'fx', 'fy', 'clip-path', 'clip-rule', 'mask',
   'maskUnits', 'clipPathUnits', 'vector-effect', 'paint-order',
   'color', 'pointer-events', 'aria-hidden', 'focusable', 'role',
+  'display', 'visibility',
 ])
 
 const TEXT_ATTRS = new Set([
@@ -49,6 +50,8 @@ const CANONICAL_ATTR_MAP = new Map<string, string>(
 
 const LOCAL_ID_REF = /^#[A-Za-z0-9_-]{1,64}$/u
 const SAFE_ID = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/u
+const ALLOWED_DISPLAY_VALUES = new Set(['inline', 'block', 'none', 'inherit'])
+const ALLOWED_VISIBILITY_VALUES = new Set(['visible', 'hidden', 'collapse', 'inherit'])
 const LOCAL_URL_FUNC = /^url\(\s*#[A-Za-z0-9_-]{1,64}\s*\)$/iu
 const FORBIDDEN_VALUE = /(?:javascript|vbscript|data|https?|file|ai-novel)\s*:|expression\s*\(|@import/iu
 const FORBIDDEN_CSS_FUNC = /\b(?:image-set|image|cross-fade|src)\s*\(/iu
@@ -257,6 +260,16 @@ function validateAndNormalizeAttribute(
   if (canonicalName === 'id' && !SAFE_ID.test(decoded)) {
     return { ok: false, reason: 'SVG_ID_INVALID' }
   }
+  if (canonicalName === 'display') {
+    const lower = decoded.toLowerCase()
+    if (!ALLOWED_DISPLAY_VALUES.has(lower)) return { ok: true, name: null, value: '' }
+    return { ok: true, name: canonicalName, value: lower }
+  }
+  if (canonicalName === 'visibility') {
+    const lower = decoded.toLowerCase()
+    if (!ALLOWED_VISIBILITY_VALUES.has(lower)) return { ok: true, name: null, value: '' }
+    return { ok: true, name: canonicalName, value: lower }
+  }
   if (mode === 'route-b-motif' && (canonicalName === 'fill' || canonicalName === 'stroke' || canonicalName === 'stop-color')) {
     return { ok: true, name: canonicalName, value: normalizeMotifColor(decoded) }
   }
@@ -377,7 +390,7 @@ function validateLocalRefs(node: SafeSvgNode, definedIds: ReadonlySet<string>): 
 }
 
 function stripMotifBackgrounds(node: SafeSvgNode, viewBox: [number, number, number, number]): SafeSvgNode {
-  if (node.tag === 'defs') return node
+  if (NON_RENDERING_CONTAINER_TAGS.has(node.tag)) return node
   const nextChildren: Array<SafeSvgNode | string> = []
   for (const child of node.children) {
     if (typeof child === 'string') continue

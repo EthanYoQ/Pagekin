@@ -10,6 +10,7 @@ import { useLocaleStore } from '../../../../stores/locale-store'
 import { useLayoutStore } from '../../../../stores/layout-store'
 import { useProjectStore } from '../../../../stores/project-store'
 import { useWorkflowStore, type WorkflowRun } from '../../../../stores/workflow-store'
+import { toast } from '../../../ui/Toast'
 import { RunCard } from '../RunCard'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -388,6 +389,12 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
       runId: 'author-parsing-2',
       purpose: 'author-manuscript',
       styleOnly: undefined,
+      moduleOptions: {
+        authorInference: undefined,
+        skipStyle: undefined,
+        skipGlobal: undefined,
+        skipBlueprints: undefined,
+      },
     })
   })
 
@@ -465,5 +472,80 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
         skipBlueprints: true,
       },
     })
+  })
+
+  it('preserves structured backend Failure in toast when finalize-parsing fails during RunCard resume', async () => {
+    const fullyParsedSnapshot: ImportRunSnapshot = {
+      id: 'ref-parsing-finalize-fail',
+      purpose: 'reference',
+      rootRunId: 'ref-parsing-finalize-fail',
+      effectNamespace: 'import:reference:ref-parsing-finalize-fail',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+      sourceDisplay: [{ displayName: '参考书.txt', mediaType: 'text/plain', size: 120 }],
+      locale: 'zh-CN',
+      stage: 'parsing',
+      status: 'failed',
+      completedBatches: {},
+      resumable: true,
+      cancelRequested: false,
+      totalChapters: 0,
+      totalContentSize: 0,
+      manifestChapterCount: 0,
+      manifestContentSize: 0,
+      manifestWordCount: 0,
+      completedChapters: 0,
+      progressCompleted: 1,
+      progressTotal: 1,
+      createdAt: '2026-12-27T00:00:00Z',
+      updatedAt: '2026-12-27T00:01:00Z',
+    }
+    const invoke = vi.fn(async (channel: string) => {
+      if (channel === 'db:import-run-list-resumable') return [fullyParsedSnapshot]
+      if (channel === 'db:import-run-get') return fullyParsedSnapshot
+      if (channel === 'db:import-run-finalize-parsing') {
+        return {
+          success: false,
+          failure: { code: 'IMPORT_RUN_OPTIONS_LOCKED' },
+        }
+      }
+      if (channel === 'db:import-run-effect-receipt-get') return null
+      if (channel === 'db:import-run-list-effect-receipts') return []
+      return { success: true }
+    })
+    Object.defineProperty(window, 'aiNovelAPI', {
+      configurable: true,
+      value: { invoke, on: () => () => {}, once: vi.fn(), send: vi.fn() },
+    })
+    const toastSpy = vi.spyOn(toast, 'error').mockImplementation(() => '')
+
+    const failedParsingRun: WorkflowRun = {
+      id: fullyParsedSnapshot.id,
+      importRunId: fullyParsedSnapshot.id,
+      projectPath: session.projectPath,
+      projectSession: session,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      type: 'novel_import',
+      title: '拆解参考书',
+      status: 'failed',
+      currentStepIndex: 0,
+      createdAt: '2026-12-27T00:00:00Z',
+      failure: { code: 'NETWORK_ERROR' },
+      steps: [{ id: 's1', name: { key: 'import.style' }, status: 'failed', logs: [] }],
+    }
+
+    await act(async () => root.render(<RunCard run={failedParsingRun} primary />))
+    const resumeButton = () => [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('从断点继续'))
+    await expect.poll(resumeButton).toBeDefined()
+
+    await act(async () => resumeButton()!.click())
+    await expect.poll(() => toastSpy.mock.calls.length).toBe(1)
+    const message = toastSpy.mock.calls[0]?.[0] ?? ''
+    expect(message).not.toContain('暂时说不清原因')
+    expect(message).toContain('导入已开始，不能再改勾选模块')
   })
 })

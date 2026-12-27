@@ -589,12 +589,6 @@
   font-size: var(--fs-12);
 }
 
-.stage-secret-delete-confirm {
-  margin-top: var(--s-1);
-  padding-top: var(--s-2);
-  border-top: 1px solid var(--rule);
-}
-
 .stage-secret-form {
   display: flex;
   flex-direction: column;

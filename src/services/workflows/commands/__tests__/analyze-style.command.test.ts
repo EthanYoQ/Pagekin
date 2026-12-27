@@ -262,4 +262,28 @@ describe('AnalyzeWritingStyleCommand with imported samples', () => {
     expect(useProjectStore.getState().currentProject?.novelConfig.writingStyle)
       .toBe('新项目原有文风')
   })
+
+  it('fails closed when isolated is true without a persistWritingStyle callback', async () => {
+    const invoke = stubIpcInvoke()
+    useProjectStore.setState({
+      currentProject: {
+        ...useProjectStore.getState().currentProject!,
+        novelConfig: {
+          ...useProjectStore.getState().currentProject!.novelConfig,
+          writingStyle: '作者原有文风',
+        },
+      },
+    })
+    const command = new AnalyzeWritingStyleCommand({
+      sampleTexts: ['冷雨敲打青瓦，他没有回头。'],
+      isolated: true,
+    })
+    const callLLM = modelReply(command).mockResolvedValue('参考书文风')
+
+    await expect(command.execute({ step: {}, context, callbacks }))
+      .rejects.toThrow('STYLE_ANALYSIS_ISOLATION_PERSIST_REQUIRED')
+    expect(callLLM).not.toHaveBeenCalled()
+    expect(invoke).not.toHaveBeenCalledWith('db:project-core-update', expect.anything(), expect.anything())
+    expect(useProjectStore.getState().currentProject?.novelConfig.writingStyle).toBe('作者原有文风')
+  })
 })

@@ -27,6 +27,7 @@ import {
   createPreparationInspection,
   hasImportEffectLedger,
   moduleOptionsEqual,
+  normalizeAuthorOptions,
   readRunOption as readRunOptionFromDb,
   readRunStageOptions as readRunStageOptionsFromDb,
   reconcilePreparedResumableRun,
@@ -34,6 +35,7 @@ import {
   reconfigurePreparedRunInDb,
   recordModuleOptions as recordModuleOptionsInDb,
   recordRunOption as recordRunOptionInDb,
+  replaceAuthorModuleOptions,
   validateStrictReferenceOptions,
   type ImportRunOptionKey,
 } from './import-run-module-options'
@@ -2215,15 +2217,7 @@ export class ImportRunRepository {
           manifestContentSize,
           manifestWordCount,
         )
-        if (candidate.authorInference) {
-          recordRunOption(runId, `import:${candidate.purpose}:${runId}`, 'authorInference')
-          recordRunOption(runId, `import:${candidate.purpose}:${runId}`, 'blueprintsBeforeGlobal')
-          recordModuleOptions(runId, `import:${candidate.purpose}:${runId}`, {
-            skipStyle: candidate.skipStyle === true,
-            skipGlobal: candidate.skipGlobal === true,
-            skipBlueprints: candidate.skipBlueprints === true,
-          })
-        }
+        replaceAuthorModuleOptions(db(), runId, `import:${candidate.purpose}:${runId}`, normalizeAuthorOptions(candidate))
         const insertChapter = db().prepare(`
           INSERT INTO import_run_chapters (
             run_id, chapter_number, source_id, source_chapter_number,

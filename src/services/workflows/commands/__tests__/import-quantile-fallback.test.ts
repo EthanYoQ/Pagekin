@@ -334,6 +334,97 @@ describe('quantile sampling & preview-only style extraction', () => {
     expect(prompts[0]).toContain('第18章正文标记_')
   })
 
+  it('injects quantilePassages only once when falling back to infer_novel_config_with_vectors', async () => {
+    const prompts: string[] = []
+    const validReply = JSON.stringify({
+      novelConfig: {
+        genre: '奇幻', subGenre: '蒸汽', targetAudience: '男频', plotStructure: 'three_act',
+        narrativePOV: 'third_limited', goldenFinger: '星盘', globalGuidance: '节奏紧凑',
+        coreOutline: '核心大纲', worldSetting: '蒸汽城邦', protagonistProfile: '主角介绍',
+      },
+      architectureFiles: { premise: '故事前提', worldbuilding: '详细世界观', synopsis: '完整情节大纲' },
+      characterCards: [{
+        name: '林雾', role: 'protagonist', gender: '男', age: '22', appearance: '黑发', personality: '冷静',
+        background: '学徒', abilities: '炼金', motivation: '寻真', relationships: [], arc: '成长', notes: '无',
+        currentState: { location: '旧港', powerLevel: '初阶', physicalState: '健康', mentalState: '清醒', keyItems: '星盘', recentEvents: '启程', updatedAtChapter: 0 },
+      }],
+      otherCharacters: [],
+    })
+    const all = makeChapters(20)
+    const quantiles = [all[2]!, all[5]!, all[9]!, all[13]!, all[17]!]
+    const vectorFallbackTemplate = {
+      key: 'infer_novel_config_with_vectors',
+      name: 'vector-fallback',
+      systemRole: 'editor',
+      content: [
+        'W={{sampled_worldview}}',
+        'P={{sampled_protagonist}}',
+        'C={{sampled_conflict}}',
+        'S={{sampled_style}}',
+      ].join('\n'),
+    }
+    const context: WorkflowContext = {
+      runId: 'run-vector-fallback-dedup',
+      projectPath: session.projectPath,
+      projectSession: session,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      interfaceLocale: shown('zh-CN'),
+      data: {
+        importRunPurpose: 'reference',
+        importSkipKnowledge: true,
+        chapters: quantiles,
+        quantileChapters: quantiles,
+        importRunTotalChapters: 20,
+        importRunTotalWords: 40000,
+      },
+      cancelled: false,
+    }
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'prompt:load-global') {
+        return { templates: [vectorFallbackTemplate], diagnostics: [] }
+      }
+      if (channel === 'kb:search') return []
+      if (channel === 'db:character-roster-read') return { status: 'empty', revision: 0, entries: [] }
+      if (channel === 'fs:list-dir') return []
+      return { success: true }
+    })
+
+    const command = new InferGlobalSettingsCommand(
+      workflowRuntimeDependencies,
+      async request => ({ mode: 'reference-isolated', core: request.core, characterEntries: request.characterEntries }),
+      false,
+      true,
+    )
+    vi.spyOn(
+      command as unknown as { callLLMResult: (prompt: string) => Promise<unknown> },
+      'callLLMResult',
+    ).mockImplementation(async (prompt: string) => {
+      prompts.push(prompt)
+      return { content: validReply, finishReason: 'stop', receipt: {} }
+    })
+
+    const originalResolve = await import('../../../prompt-templates')
+    const resolveSpy = vi.spyOn(originalResolve, 'resolvePromptTemplate').mockImplementation(async (key: string) => {
+      if (key === 'infer_novel_config') return undefined
+      if (key === 'infer_novel_config_with_vectors') return vectorFallbackTemplate as never
+      return undefined
+    })
+
+    try {
+      await command.execute({
+        step: { id: 's-vec-dedup', name: { key: 'import.global' }, status: 'running', logs: [] },
+        context,
+        callbacks: { log: vi.fn(), setProgress: vi.fn(), appendText: vi.fn() },
+      })
+    } finally {
+      resolveSpy.mockRestore()
+    }
+
+    expect(prompts[0].split('第3章正文标记_').length - 1).toBe(1)
+    expect(prompts[0].split('（请综合参考上方分位采样章节片段进行分析）').length - 1).toBe(3)
+  })
+
   it('does not leak author project_core into isolated blueprint prompts', async () => {
     useProjectStore.setState({
       currentProject: {

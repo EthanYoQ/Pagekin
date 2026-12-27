@@ -127,6 +127,9 @@ export function assertValidProjectCoreExpected(expected: unknown): Record<string
 }
 
 function expectedCoreValueMatches(camel: string, currentValue: unknown, expectedValue: unknown): boolean {
+    if (camel === 'writingLanguage') {
+        return resolveWritingLanguage(currentValue) === resolveWritingLanguage(expectedValue)
+    }
     if (typeof expectedValue === 'string') {
         return String(currentValue ?? '').trim() === expectedValue.trim()
     }

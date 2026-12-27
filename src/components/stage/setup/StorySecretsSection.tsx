@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react'
+import { useId, useState } from 'react'
 import { ChevronDown, ChevronRight, Eye, Lock, Pencil, Plus, Trash2, Users } from 'lucide-react'
 import {
   MAX_STORY_SECRET_KNOWN_BY,
@@ -12,7 +12,7 @@ import { useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { randomUUID } from '../../../utils/id'
 import { Button } from '../../ui/Button'
-import { InlineConfirm } from '../../ui/InlineConfirm'
+import { DangerConfirm } from '../../ui/DangerConfirm'
 import { Notice } from '../../ui/Notice'
 import { SegmentedControl } from '../../ui/SegmentedControl'
 import {
@@ -68,8 +68,6 @@ function StorySecretListItem({
   confirming,
   onEdit,
   onRequestDelete,
-  onConfirmDelete,
-  onCancelDelete,
 }: {
   secret: StorySecret
   characterNameById: ReadonlyMap<string, string>
@@ -78,11 +76,8 @@ function StorySecretListItem({
   confirming: boolean
   onEdit: () => void
   onRequestDelete: () => void
-  onConfirmDelete: () => void
-  onCancelDelete: () => void
 }) {
   const text = useLocaleStore(s => s.text)
-  const deleteButtonRef = useRef<HTMLButtonElement>(null)
 
   const visibilityLabel = (visibility: StorySecretVisibility) => {
     if (visibility === 'nobody') return text('无人知晓', 'Nobody knows', '誰も知らない')
@@ -115,7 +110,6 @@ function StorySecretListItem({
             {text('编辑', 'Edit', '編集')}
           </Button>
           <Button
-            ref={deleteButtonRef}
             variant="danger"
             size="sm"
             disabled={!canMutate || draftOpen || confirming}
@@ -140,22 +134,6 @@ function StorySecretListItem({
           ) : (
             <span className="stage-secret-knowers-empty">{text('尚未选择', 'None selected', '未選択')}</span>
           )}
-        </div>
-      )}
-      {confirming && (
-        <div className="stage-secret-delete-confirm">
-          <InlineConfirm
-            message={text(
-              '删除这条故事秘密？删除后无法恢复。',
-              'Delete this story secret? This cannot be undone.',
-              'この物語の秘密を削除しますか？削除後は復元できません。',
-            )}
-            confirmLabel={text('确认删除', 'Delete', '削除する')}
-            cancelLabel={text('取消', 'Cancel', 'キャンセル')}
-            onConfirm={onConfirmDelete}
-            onCancel={onCancelDelete}
-            returnFocusRef={deleteButtonRef}
-          />
         </div>
       )}
     </li>
@@ -334,6 +312,9 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
 
   const selectedCount = draft?.knownByCharacterIds.length ?? 0
   const atKnowerLimit = selectedCount >= MAX_STORY_SECRET_KNOWN_BY
+  const pendingDeleteSecret = confirmingDeleteId
+    ? secrets.find(item => item.id === confirmingDeleteId) ?? null
+    : null
 
   return (
     <section className="stage-setup-secrets" aria-labelledby={`${baseId}-heading`}>
@@ -406,8 +387,6 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
                   confirming={confirmingDeleteId === secret.id}
                   onEdit={() => startEdit(secret)}
                   onRequestDelete={() => setConfirmingDeleteId(secret.id)}
-                  onConfirmDelete={() => void removeSecret(secret.id)}
-                  onCancelDelete={() => setConfirmingDeleteId(null)}
                 />
               ))}
             </ul>
@@ -551,6 +530,25 @@ function StorySecretsPanel({ projectKey, sessionLease }: { projectKey: string; s
           )}
         </div>
       )}
+      <DangerConfirm
+        open={pendingDeleteSecret !== null}
+        onOpenChange={open => { if (!open) setConfirmingDeleteId(null) }}
+        title={text('删除这条故事秘密？', 'Delete this story secret?', 'この物語の秘密を削除しますか？')}
+        consequence={pendingDeleteSecret
+          ? text(
+              `将删除秘密「${pendingDeleteSecret.title}」，后续蓝图、AI 检查与写正文不再隔离此真相。`,
+              `This removes “${pendingDeleteSecret.title}”. Future planning, AI checks, and drafting will no longer isolate this truth.`,
+              `秘密「${pendingDeleteSecret.title}」を削除します。以降のブループリントやAIチェック、執筆でこの真相は隔離されなくなります。`,
+            )
+          : ''}
+        recoverability={text('删除后无法恢复。', 'This cannot be undone.', '削除後は復元できません。')}
+        confirmLabel={text('确认删除', 'Delete', '削除する')}
+        cancelLabel={text('取消', 'Cancel', 'キャンセル')}
+        onConfirm={() => {
+          if (!pendingDeleteSecret) return
+          void removeSecret(pendingDeleteSecret.id)
+        }}
+      />
     </section>
   )
 }

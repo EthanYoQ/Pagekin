@@ -9,11 +9,15 @@ const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => Promise<unknown>>(),
   storedModels: [] as ModelProfile[],
   globalConfig: { defaultModelId: null as string | null, stageModelIds: {} as Record<string, string> },
+  openDialogResult: { canceled: true, filePaths: [] as string[] },
 }))
 
 vi.mock('electron', () => ({
   app: { getLocale: () => 'zh-CN' },
   nativeImage: { createFromBuffer: vi.fn() },
+}))
+vi.mock('../../utils/remembered-dialog', () => ({
+  showOpenDialogInLastDirectory: vi.fn(async () => mocks.openDialogResult),
 }))
 vi.mock('../../ipc/handle', () => ({
   handle: (channel: string, handler: (...args: unknown[]) => Promise<unknown>) => {
@@ -180,5 +184,31 @@ describe('book-cover-controller', () => {
       success: false,
       failure: { code: 'BOOK_COVER_SAVE_FAILED' },
     })
+  })
+
+  it('maps unsafe path and fs errors during book-cover:pick-image to BOOK_COVER_IMAGE_READ_FAILED instead of SAVE_FAILED', async () => {
+    mocks.openDialogResult = { canceled: false, filePaths: ['C:\\novels\\demo\\picked.png'] }
+    const service = new BookCoverService()
+    const previewSpy = vi.spyOn(service, 'previewImageFile')
+      .mockRejectedValueOnce(new Error('BOOK_COVER_UNSAFE_PATH'))
+      .mockRejectedValueOnce(Object.assign(new Error('ENOENT: missing'), { code: 'ENOENT' }))
+
+    registerBookCoverController({
+      service,
+      resolveCurrentStorageRoot: () => 'C:\\novels\\demo\\.ai-novel',
+      resolvePreviewProjectRoot: () => null,
+      readStoryBrief: () => BRIEF,
+    })
+
+    const pickImage = mocks.handlers.get('book-cover:pick-image')!
+    expect(await pickImage(VALID_EVENT, SESSION)).toEqual({
+      success: false,
+      failure: { code: 'BOOK_COVER_IMAGE_READ_FAILED' },
+    })
+    expect(await pickImage(VALID_EVENT, SESSION)).toEqual({
+      success: false,
+      failure: { code: 'BOOK_COVER_IMAGE_READ_FAILED' },
+    })
+    expect(previewSpy).toHaveBeenCalledTimes(2)
   })
 })

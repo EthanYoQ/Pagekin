@@ -70,9 +70,9 @@ function SafeRouteBMotif({ motifSvg, layout, className }: { motifSvg?: string; l
 
   if (!root) return null
   return (
-    <div className={`stage-rb-motif ${className}`} aria-hidden="true">
+    <span className={`stage-rb-motif ${className}`} aria-hidden="true">
       {renderSafeSvgNode(root, idPrefix)}
-    </div>
+    </span>
   )
 }
 
