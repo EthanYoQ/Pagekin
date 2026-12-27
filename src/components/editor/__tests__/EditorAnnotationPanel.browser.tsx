@@ -5,10 +5,12 @@ import { createRoot, type Root } from 'react-dom/client'
 import '../../../index.css'
 
 import type { EditorInlineAnnotation } from '../../../shared/editor-inline-generation'
+import type { StaleAnnotationWarning } from '../../../shared/unsaved-edits'
 import { useChapterEphemeralDraftStore } from '../../../stores/chapter-ephemeral-draft-store'
 import { useEditorStore } from '../../../stores/editor-store'
 import { useLocaleStore } from '../../../stores/locale-store'
 import EditorAnnotationPanel from '../EditorAnnotationPanel'
+import { useStaleAnnotationToast } from '../use-stale-annotation-toast'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -36,7 +38,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await act(async () => root.unmount())
-  const toasts = document.querySelectorAll<HTMLButtonElement>('.pi-toast:not([data-exiting]) button[aria-label="关闭通知"]')
+  const toasts = document.querySelectorAll<HTMLButtonElement>('.pi-toast:not([data-exiting]) button[aria-label="关闭通知"], .pi-toast:not([data-exiting]) button[aria-label="Dismiss notification"]')
   for (const close of toasts) await act(async () => close.click())
   await vi.waitFor(() => expect(document.querySelector('.pi-toast')).toBeNull())
   host.remove()
@@ -44,8 +46,23 @@ afterEach(async () => {
   useChapterEphemeralDraftStore.getState().clearAllEphemeralDrafts()
 })
 
-describe('EditorAnnotationPanel', () => {
-  it('失效批注警告走右下角 Toast 且支持一键关闭与跳转未保存副本，卸载清理不误触发 onDismiss', async () => {
+describe('useStaleAnnotationToast', () => {
+  function StaleToastHarness({
+    warning,
+    projectKey,
+    chapterNumber,
+    onDismiss,
+  }: {
+    warning: StaleAnnotationWarning | null
+    projectKey?: string
+    chapterNumber?: number
+    onDismiss?: () => void
+  }) {
+    useStaleAnnotationToast({ warning, projectKey, chapterNumber, onDismiss })
+    return null
+  }
+
+  it('精确匹配当前作品同章批注副本并支持查看副本，关闭副本后隐藏按钮，卸载不误触发 onDismiss', async () => {
     const onDismiss = vi.fn()
     useEditorStore.setState({
       tabs: [
@@ -62,28 +79,29 @@ describe('EditorAnnotationPanel', () => {
           name: '第 3 章 · 批注 · 未保存副本',
           type: 'chapter',
           unsavedCopy: true,
+          unsavedCopyMeta: { kind: 'annotations', chapterNumber: 3 },
           projectKey: 'C:\\novels\\B',
+        },
+        {
+          id: 'copy-prose',
+          name: '第 3 章 · 未保存副本',
+          type: 'chapter',
+          unsavedCopy: true,
+          projectKey: 'C:\\novels\\A',
         },
       ],
       activeTabId: 'tab-3',
     })
 
     await act(async () => root.render(
-      <EditorAnnotationPanel
-        themeName="light"
-        chapterAnnotations
-        persisted
-        annotations={ONE_ANNOTATION}
-        staleWarning={{ invalidatedCount: 2, snippets: ['旧句甲', '旧句乙'] }}
-        onDismissStaleWarning={onDismiss}
-        onClear={vi.fn()}
-        onLocate={vi.fn()}
-        onRemove={vi.fn()}
-        onBatchRevision={vi.fn()}
+      <StaleToastHarness
+        warning={{ invalidatedCount: 2, snippets: ['旧句甲', '旧句乙'] }}
+        projectKey="C:\\novels\\A"
+        chapterNumber={3}
+        onDismiss={onDismiss}
       />,
     ))
 
-    expect(host.querySelector('.cm-annotations-banner')).toBeNull()
     await expect.element(page.getByText('有 2 条批注因正文改动已失效')).toBeVisible()
     await expect.element(page.getByText('已另存为只读「未保存副本」标签页供查阅。')).toBeVisible()
     expect(page.getByRole('button', { name: '查看副本' }).query()).toBeNull()
@@ -93,7 +111,29 @@ describe('EditorAnnotationPanel', () => {
         tabs: [
           ...state.tabs,
           {
-            id: 'copy-own',
+            id: 'copy-own-meta',
+            name: '自定义重命名副本',
+            type: 'chapter',
+            unsavedCopy: true,
+            unsavedCopyMeta: { kind: 'annotations', chapterNumber: 3 },
+            projectKey: 'c:/novels/a/',
+          },
+        ],
+      }))
+    })
+    await expect.element(page.getByRole('button', { name: '查看副本' })).toBeVisible()
+
+    await act(async () => {
+      useEditorStore.getState().closeTab('copy-own-meta')
+    })
+    await vi.waitFor(() => expect(page.getByRole('button', { name: '查看副本' }).query()).toBeNull())
+
+    await act(async () => {
+      useEditorStore.setState(state => ({
+        tabs: [
+          ...state.tabs,
+          {
+            id: 'copy-own-name',
             name: '第 3 章 · 批注 · 未保存副本',
             type: 'chapter',
             unsavedCopy: true,
@@ -105,21 +145,15 @@ describe('EditorAnnotationPanel', () => {
     await expect.element(page.getByRole('button', { name: '查看副本' })).toBeVisible()
     await act(async () => page.getByRole('button', { name: '查看副本' }).click())
     expect(onDismiss).toHaveBeenCalledOnce()
-    expect(useEditorStore.getState().activeTabId).toBe('copy-own')
+    expect(useEditorStore.getState().activeTabId).toBe('copy-own-name')
 
     const onUnmountDismiss = vi.fn()
     await act(async () => root.render(
-      <EditorAnnotationPanel
-        themeName="light"
-        chapterAnnotations
-        persisted
-        annotations={ONE_ANNOTATION}
-        staleWarning={{ invalidatedCount: 1, snippets: ['旧句丙'] }}
-        onDismissStaleWarning={onUnmountDismiss}
-        onClear={vi.fn()}
-        onLocate={vi.fn()}
-        onRemove={vi.fn()}
-        onBatchRevision={vi.fn()}
+      <StaleToastHarness
+        warning={{ invalidatedCount: 1, snippets: ['旧句丙'] }}
+        projectKey="C:\\novels\\A"
+        chapterNumber={3}
+        onDismiss={onUnmountDismiss}
       />,
     ))
     await vi.waitFor(() => expect(document.querySelector('.pi-toast:not([data-exiting])')).not.toBeNull())
@@ -128,6 +162,66 @@ describe('EditorAnnotationPanel', () => {
     root = createRoot(host)
   })
 
+  it('英文界面下 Chapter 1 不误匹配 Chapter 10 批注副本或正文副本，且缺 projectKey 不跨作品匹配', async () => {
+    useLocaleStore.setState({ interfaceLocale: 'en-US', locale: 'en-US' })
+    useEditorStore.setState({
+      tabs: [
+        {
+          id: 'copy-ch10',
+          name: 'Chapter 10 · Annotations · Unsaved copy',
+          type: 'chapter',
+          unsavedCopy: true,
+          projectKey: 'C:\\novels\\A',
+        },
+        {
+          id: 'copy-ch1-prose',
+          name: 'Chapter 1 · Unsaved copy',
+          type: 'chapter',
+          unsavedCopy: true,
+          projectKey: 'C:\\novels\\A',
+        },
+      ],
+      activeTabId: null,
+    })
+
+    await act(async () => root.render(
+      <StaleToastHarness
+        warning={{ invalidatedCount: 1, snippets: ['old line'] }}
+        projectKey="C:\\novels\\A"
+        chapterNumber={1}
+      />,
+    ))
+    await expect.element(page.getByText('1 annotation became stale after edits')).toBeVisible()
+    expect(page.getByRole('button', { name: 'View copy' }).query()).toBeNull()
+
+    await act(async () => {
+      useEditorStore.setState(state => ({
+        tabs: [
+          ...state.tabs,
+          {
+            id: 'copy-ch1-ann',
+            name: 'Chapter 1 · Annotations · Unsaved copy',
+            type: 'chapter',
+            unsavedCopy: true,
+            projectKey: 'C:\\novels\\A',
+          },
+        ],
+      }))
+    })
+    await expect.element(page.getByRole('button', { name: 'View copy' })).toBeVisible()
+
+    await act(async () => root.render(
+      <StaleToastHarness
+        warning={{ invalidatedCount: 1, snippets: ['old line'] }}
+        projectKey={undefined}
+        chapterNumber={1}
+      />,
+    ))
+    await vi.waitFor(() => expect(page.getByRole('button', { name: 'View copy' }).query()).toBeNull())
+  })
+})
+
+describe('EditorAnnotationPanel', () => {
   it('单条批注点击清空直接执行；多条批注点击清空弹出居中危险确认框，取消与 Escape 不清空，确认后清空', async () => {
     const onClearSingle = vi.fn()
     await act(async () => root.render(

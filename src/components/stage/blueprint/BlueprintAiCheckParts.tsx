@@ -1,12 +1,63 @@
 import { Fragment } from 'react'
-import { ChevronRight, ShieldAlert, WandSparkles } from 'lucide-react'
+import { ChevronDown, ChevronRight, ShieldAlert, WandSparkles } from 'lucide-react'
 import { pluralEn } from '../../../shared/plural-en'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { Button } from '../../ui/Button'
+import { Menu } from '../../ui/Menu'
 import { Notice } from '../../ui/Notice'
 import { PreflightExemptButtons } from '../write/PreflightFindingParts'
 import { basisLine } from './basis-line'
 import type { AiFinding, BlueprintAiCheck } from './use-blueprint-ai-check'
+
+const MAX_INLINE_CHAPTER_BUTTONS = 5
+
+function ChapterJumpActions({
+  chapters,
+  onSelectChapter,
+}: {
+  chapters: readonly number[]
+  onSelectChapter: (chapterNumber: number) => void
+}) {
+  const text = useLocaleStore(s => s.text)
+  const visible = chapters.slice(0, MAX_INLINE_CHAPTER_BUTTONS)
+  const overflow = chapters.slice(MAX_INLINE_CHAPTER_BUTTONS)
+  const overflowLabel = text(
+    `还有 ${overflow.length} 章`,
+    `${overflow.length} more`,
+    `ほか${overflow.length}章`,
+  )
+  return (
+    <>
+      {visible.map(chapter => (
+        <Button key={chapter} variant="secondary" size="sm" onClick={() => onSelectChapter(chapter)}>
+          {text(`第 ${chapter} 章`, `Chapter ${chapter}`, `第${chapter}章`)}
+        </Button>
+      ))}
+      {overflow.length > 0 && (
+        <Menu
+          label={overflowLabel}
+          trigger={{
+            size: 'sm',
+            content: (
+              <>
+                {overflowLabel}
+                <ChevronDown size={13} aria-hidden="true" />
+              </>
+            ),
+          }}
+          groups={[{
+            id: 'overflow-chapters',
+            items: overflow.map(chapter => ({
+              id: `ch-${chapter}`,
+              label: text(`第 ${chapter} 章`, `Chapter ${chapter}`, `第${chapter}章`),
+              onSelect: () => onSelectChapter(chapter),
+            })),
+          }]}
+        />
+      )}
+    </>
+  )
+}
 
 function AiFindingItem({
   finding,
@@ -31,7 +82,7 @@ function AiFindingItem({
           {point.issue}
         </p>
       ))}
-      <details className="stage-bp-ai-details">
+      <details className="stage-write-more stage-bp-ai-details">
         <summary>
           <ChevronRight size={14} aria-hidden="true" />
           {text('查看依据与建议', 'View basis and suggestion', '根拠と提案を見る')}
@@ -81,10 +132,18 @@ export function BlueprintAiFindings({
       {findings.length > 0 && (
         <Notice tone="warn" title={title}>
           <ul className="stage-bp-ai-list">
-            <AiFindingItem finding={findings[0]!} ai={ai} onRipplePatch={onRipplePatch} />
+            <AiFindingItem
+              key={`${chapterNumber}:${findings[0]!.stableFactKey}`}
+              finding={findings[0]!}
+              ai={ai}
+              onRipplePatch={onRipplePatch}
+            />
           </ul>
           {findings.length > 1 && (
-            <details className="stage-bp-ai-more">
+            <details
+              key={`more:${chapterNumber}:${findings[0]!.stableFactKey}`}
+              className="stage-write-more stage-bp-ai-more"
+            >
               <summary>
                 <ChevronRight size={14} aria-hidden="true" />
                 {text(
@@ -95,7 +154,12 @@ export function BlueprintAiFindings({
               </summary>
               <ul className="stage-bp-ai-list">
                 {findings.slice(1).map(finding => (
-                  <AiFindingItem key={finding.stableFactKey} finding={finding} ai={ai} onRipplePatch={onRipplePatch} />
+                  <AiFindingItem
+                    key={`${chapterNumber}:${finding.stableFactKey}`}
+                    finding={finding}
+                    ai={ai}
+                    onRipplePatch={onRipplePatch}
+                  />
                 ))}
               </ul>
             </details>
@@ -157,9 +221,7 @@ export function BlueprintAiSummary({ ai, onSelectChapter }: { ai: BlueprintAiChe
             `AI check reached chapter ${through}. No new timeline conflicts were found; existing conflicts are already shown in chapter state notices.`,
             `第${through}章までAIチェックを行い、新たな矛盾は見つかりませんでした。既存の矛盾は各章の状態通知に表示されています。`,
           )}
-          actions={ai.coveredChapters.map(chapter => (
-            <Button key={chapter} variant="secondary" size="sm" onClick={() => onSelectChapter(chapter)}>{text(`第 ${chapter} 章`, `Chapter ${chapter}`, `第${chapter}章`)}</Button>
-          ))}
+          actions={<ChapterJumpActions chapters={ai.coveredChapters} onSelectChapter={onSelectChapter} />}
         >
           {dropped > 0 && text(`另有 ${dropped} 条结论的依据不成立，没有显示。`, `${dropped} more ${pluralEn(dropped, 'finding')} cited an invalid basis and stayed hidden.`, `ほかに根拠が無効な指摘${dropped}件は表示していません。`)}
         </Notice>
@@ -171,9 +233,7 @@ export function BlueprintAiSummary({ ai, onSelectChapter }: { ai: BlueprintAiChe
     <Notice
       tone="warn"
       title={text(`AI 检查到第 ${through} 章，这些章和时间线矛盾。`, `AI check reached chapter ${through}. These chapters conflict with the timeline.`, `第${through}章までAIチェックを行い、以下の章でタイムラインとの矛盾が見つかりました。`)}
-      actions={chapters.map(chapter => (
-        <Button key={chapter} variant="secondary" size="sm" onClick={() => onSelectChapter(chapter)}>{text(`第 ${chapter} 章`, `Chapter ${chapter}`, `第${chapter}章`)}</Button>
-      ))}
+      actions={<ChapterJumpActions chapters={chapters} onSelectChapter={onSelectChapter} />}
     >
       {dropped > 0 && text(`另有 ${dropped} 条结论的依据不成立，没有显示。`, `${dropped} more ${pluralEn(dropped, 'finding')} cited an invalid basis and stayed hidden.`, `ほかに根拠が無効な指摘${dropped}件は表示していません。`)}
     </Notice>

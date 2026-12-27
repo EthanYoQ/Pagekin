@@ -221,12 +221,18 @@ function putBack(pending: UnsavedEditsToRestore): RestoredEdits {
     const content = ledgerCopyText(ledger, text)
     return content ? [{ kind: 'copy', name: LEDGER_PAGES[ledger.key](text), content }] : []
   })
-  const annotationCopies: UnsavedTab[] = plan.annotationCopies.map(copy => ({
-    kind: 'copy',
-    name: chapterAnnotationCopyName(copy.chapterNumber, text),
-    content: chapterAnnotationCopyText(copy, text),
+  const annotationCopies: EditorTab[] = plan.annotationCopies.map(copy => ({
+    ...restoredTab({
+      kind: 'copy',
+      name: chapterAnnotationCopyName(copy.chapterNumber, text),
+      content: chapterAnnotationCopyText(copy, text),
+    }, pending),
+    unsavedCopyMeta: { kind: 'annotations', chapterNumber: copy.chapterNumber },
   }))
-  const tabs = [...plan.tabs, ...copies, ...annotationCopies].map(tab => restoredTab(tab, pending))
+  const tabs = [
+    ...[...plan.tabs, ...copies].map(tab => restoredTab(tab, pending)),
+    ...annotationCopies,
+  ]
   for (const { key, entry } of plan.ledgers) {
     editor.setDraftLedger(key, JSON.stringify({ version: 1, projects: [...entries(key), { ...entry, projectKey }] }))
   }

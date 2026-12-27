@@ -85,6 +85,7 @@ export interface EditorTab {
   planningSaveEnd?: string
   planningSaveSnapshot?: PlanningRecoverySaveSnapshot
   unsavedCopy?: boolean
+  unsavedCopyMeta?: { kind: 'annotations'; chapterNumber: number }
 }
 
 export function openPlanningRecoveryDraft(context: GenerationRecoveryContext, projectKey: string, name: string): void {

@@ -286,7 +286,7 @@
   opacity: 1; transform: none; transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease);
 }
 @starting-style { .pi-toast { opacity: 0; transform: translateY(6px); } }
-.pi-toast[data-exiting] { opacity: 0; transform: translateY(4px); transition-duration: var(--dur-fast); }
+.pi-toast[data-exiting] { pointer-events: none; opacity: 0; transform: translateY(4px); transition-duration: var(--dur-fast); }
 .pi-toast-mark { display: grid; place-items: center; width: 16px; height: 24px; color: var(--pi-tone); }
 .pi-toast-mark > svg { width: 16px; height: 16px; stroke-width: 1.75; }
 .pi-toast-body { display: flex; flex-direction: column; gap: 2px; padding-top: 3px; min-width: 0; }

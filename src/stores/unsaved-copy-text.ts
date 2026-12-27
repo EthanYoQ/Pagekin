@@ -6,7 +6,7 @@ import { parseStructuredRelationships } from '../shared/relationship-presentatio
 import { getChapterRoleLabels } from '../shared/chapter-role'
 import { getCharacterRoleLabels } from '../shared/character-role'
 import { chapterLabel } from '../shared/chapter-label'
-import type { LocalizedText } from '../i18n/core'
+import { selectCopy, type LocalizedText } from '../i18n/core'
 
 type Label = readonly [zh: string, en: string, ja: string]
 type Fields = Readonly<Record<string, unknown>>
@@ -140,6 +140,16 @@ export function chapterAnnotationCopyName(chapterNumber: number, text: Localized
     `${chapterLabel(chapterNumber, text)} · Annotations`,
     `${chapterLabel(chapterNumber, text)}・注釈`,
   )
+}
+
+const ANNOTATION_COPY_LOCALES = ['zh-CN', 'en-US', 'ja-JP'] as const
+
+export function isChapterAnnotationCopyName(name: string, chapterNumber: number): boolean {
+  return ANNOTATION_COPY_LOCALES.some(locale => {
+    const localizedText: LocalizedText = (zh, en, ja, params) => selectCopy(locale, zh, en, ja, params)
+    const base = chapterAnnotationCopyName(chapterNumber, localizedText)
+    return name === unsavedCopyName(base, localizedText) || name === base
+  })
 }
 
 export function chapterAnnotationCopyText(copy: UnsavedAnnotationCopy, text: LocalizedText): string {

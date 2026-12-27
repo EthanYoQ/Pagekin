@@ -1,22 +1,18 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { Sparkles, Trash2, X } from 'lucide-react'
 import type { EditorInlineAnnotation } from '../../shared/editor-inline-generation'
 import { pluralEn } from '../../shared/plural-en'
-import type { StaleAnnotationWarning } from '../../shared/unsaved-edits'
 import { draftIdOfChapterTab } from '../../stores/chapter-ephemeral-draft-store'
 import { useEditorStore } from '../../stores/editor-store'
 import { useLocaleStore } from '../../stores/locale-store'
 import { Button } from '../ui/Button'
 import { DangerConfirm } from '../ui/DangerConfirm'
-import { useStaleAnnotationToast } from './use-stale-annotation-toast'
 
 export interface EditorAnnotationPanelProps {
   themeName: string
   chapterAnnotations: boolean
   persisted: boolean
   annotations: readonly EditorInlineAnnotation[]
-  staleWarning?: StaleAnnotationWarning | null
-  onDismissStaleWarning?: () => void
   onClear: () => void
   onLocate: (annotation: EditorInlineAnnotation) => void
   onRemove: (id: string) => void
@@ -28,8 +24,6 @@ export default function EditorAnnotationPanel({
   chapterAnnotations,
   persisted,
   annotations,
-  staleWarning,
-  onDismissStaleWarning,
   onClear,
   onLocate,
   onRemove,
@@ -37,18 +31,10 @@ export default function EditorAnnotationPanel({
 }: EditorAnnotationPanelProps) {
   const uiText = useLocaleStore(s => s.text)
   const [confirmingKey, setConfirmingKey] = useState<string | null>(null)
-  const clearTriggerRef = useRef<HTMLButtonElement>(null)
   const activeTab = useEditorStore(state => (
     state.activeTabId ? state.tabs.find(tab => tab.id === state.activeTabId) : undefined
   ))
   const activeDraftId = draftIdOfChapterTab(activeTab)
-
-  useStaleAnnotationToast({
-    warning: staleWarning !== undefined ? staleWarning : null,
-    projectKey: activeTab?.projectKey,
-    chapterNumber: activeTab?.chapterNumber,
-    onDismiss: onDismissStaleWarning,
-  })
 
   const needsConfirmClear = annotations.length >= 2
   const currentConfirmKey = `${activeTab?.id ?? ''}:${activeDraftId ?? ''}`
@@ -97,7 +83,6 @@ export default function EditorAnnotationPanel({
           </p>
         </div>
         <Button
-          ref={clearTriggerRef}
           variant="text"
           size="sm"
           onClick={handleClearClick}

@@ -1800,6 +1800,93 @@ describe('AI 检查（蓝图正文对照时间线）', () => {
     await expect.element(page.getByText('第 2 章提醒四')).toBeVisible()
   })
 
+  it('展开依据与其余意见后切换章节或豁免首条提醒，折叠区均重置为收起', async () => {
+    nodes = [
+      BROKEN_NODE,
+      { ...BROKEN_NODE, eventId: 'relation:add:line2', subjectId: 'c', subjectName: '陈伯', targetId: 'a', targetName: '林岚', relationshipId: 'line2', value: '失联', seq: 2 },
+      { ...BROKEN_NODE, eventId: 'relation:add:line3', subjectId: 'a', subjectName: '林岚', targetId: 'd', targetName: '码头长', relationshipId: 'line3', value: '陌生人', seq: 3 },
+    ]
+    const extraNodes = [
+      NODE,
+      { ...NODE, eventId: 'relation:add:line2', subjectName: '陈伯', targetName: '林岚', value: '失联' },
+      { ...NODE, eventId: 'relation:add:line3', subjectName: '林岚', targetName: '码头长', value: '陌生人' },
+    ]
+    read = {
+      ...checked([]),
+      context: { ...recovery({}).context, nodes: extraNodes },
+      result: {
+        kind: 'continuity',
+        checkedThroughChapter: 3,
+        droppedFindings: 0,
+        findings: [
+          { chapterNumber: 2, eventIds: ['relation:add:line'], points: [{ issue: '第 2 章首条', suggestion: '建议二一' }] },
+          { chapterNumber: 2, eventIds: ['relation:add:line2'], points: [{ issue: '第 2 章次条', suggestion: '建议二二' }] },
+          { chapterNumber: 2, eventIds: ['relation:add:line3'], points: [{ issue: '第 2 章三条', suggestion: '建议二三' }] },
+          { chapterNumber: 3, eventIds: ['relation:add:line'], points: [{ issue: '第 3 章首条', suggestion: '建议三一' }] },
+          { chapterNumber: 3, eventIds: ['relation:add:line2'], points: [{ issue: '第 3 章次条', suggestion: '建议三二' }] },
+        ],
+      },
+    }
+    await renderPage(2)
+    await check()
+
+    await act(async () => page.getByText('查看依据与建议').first().click())
+    await act(async () => page.getByText('展开其余 2 条本章检查意见').click())
+    expect(document.querySelector<HTMLDetailsElement>('.stage-bp-ai-details')!.open).toBe(true)
+    expect(document.querySelector<HTMLDetailsElement>('.stage-bp-ai-more')!.open).toBe(true)
+
+    await act(async () => page.getByRole('button', { name: '第 3 章', exact: true }).click())
+    await expect.element(page.getByText('第 3 章首条')).toBeVisible()
+    expect(document.querySelector<HTMLDetailsElement>('.stage-bp-ai-details')!.open).toBe(false)
+    expect(document.querySelector<HTMLDetailsElement>('.stage-bp-ai-more')!.open).toBe(false)
+
+    await act(async () => page.getByRole('button', { name: '第 2 章', exact: true }).click())
+    await expect.element(page.getByText('第 2 章首条')).toBeVisible()
+    await act(async () => page.getByText('查看依据与建议').first().click())
+    await act(async () => page.getByText('展开其余 2 条本章检查意见').click())
+    expect(document.querySelector<HTMLDetailsElement>('.stage-bp-ai-details')!.open).toBe(true)
+    expect(document.querySelector<HTMLDetailsElement>('.stage-bp-ai-more')!.open).toBe(true)
+
+    await act(async () => page.getByRole('button', { name: '这是有意安排' }).first().click())
+    await expect.element(page.getByText('第 2 章次条')).toBeVisible()
+    expect(document.querySelector<HTMLDetailsElement>('.stage-bp-ai-details')!.open).toBe(false)
+    expect(document.querySelector<HTMLDetailsElement>('.stage-bp-ai-more')!.open).toBe(false)
+  })
+
+  it('全书汇总超过 5 个冲突章时仅内联显示前 5 章，其余折叠进菜单且支持点击跳转', async () => {
+    stored = Array.from({ length: 8 }, (_, index) => blueprint(index + 1, `第${index + 1}章`))
+    read = {
+      ...checked([]),
+      context: { ...recovery({}).context, chapters: stored.map(continuityCheckChapter) },
+      result: {
+        kind: 'continuity',
+        checkedThroughChapter: 8,
+        droppedFindings: 0,
+        findings: [2, 3, 4, 5, 6, 7, 8].map(chapterNumber => ({
+          chapterNumber,
+          eventIds: ['relation:add:line'],
+          points: [{ issue: `第 ${chapterNumber} 章时间线冲突`, suggestion: '修正冲突' }],
+        })),
+      },
+    }
+    await renderPage(2)
+    await check()
+
+    const actions = document.querySelector<HTMLElement>('.stage-bp > .pi-notice .pi-notice-actions')!
+    expect(actions).not.toBeNull()
+    expect(actions.querySelectorAll(':scope > button')).toHaveLength(5)
+    expect(page.getByRole('button', { name: '第 6 章', exact: true }).query()).not.toBeNull()
+    expect(page.getByRole('button', { name: '第 7 章', exact: true }).query()).toBeNull()
+    expect(page.getByRole('button', { name: '第 8 章', exact: true }).query()).toBeNull()
+
+    await act(async () => page.getByRole('button', { name: '还有 2 章' }).click())
+    await expect.element(page.getByRole('menuitem', { name: '第 7 章' })).toBeVisible()
+    await expect.element(page.getByRole('menuitem', { name: '第 8 章' })).toBeVisible()
+    await act(async () => page.getByRole('menuitem', { name: '第 7 章' }).click())
+    await expect.element(page.getByRole('region', { name: '第 7 章蓝图' })).toBeVisible()
+    await expect.element(page.getByText('第 7 章时间线冲突')).toBeVisible()
+  })
+
   it('总结里的章号静止时就带按钮边框，键盘能聚焦并用回车跳过去', async () => {
     await renderPage(2)
     await check()
