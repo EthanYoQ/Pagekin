@@ -202,4 +202,85 @@ describe('safe-cover-svg sanitizer', () => {
       'route-b-motif',
     ).ok).toBe(true)
   })
+
+  it('handles SVG/CSS length units, ellipse auto-radius, empty Z paths, fill-only polylines, zero-alpha colors, and stop containers', () => {
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><line x1="1in" x2="1px" y1="10" y2="10" stroke="red"/></svg>',
+      'route-a-full',
+    ).ok).toBe(true)
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><line x1="1in" x2="96px" y1="10" y2="10" stroke="red"/></svg>',
+      'route-a-full',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><line x1="1em" x2="1px" y1="10" y2="10" stroke="red"/></svg>',
+      'route-a-full',
+    ).ok).toBe(true)
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="1ex" fill="red"/></svg>',
+      'route-a-full',
+    ).ok).toBe(true)
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><ellipse cx="20" cy="20" rx="10" fill="red"/></svg>',
+      'route-a-full',
+    ).ok).toBe(true)
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><ellipse cx="20" cy="20" rx="auto" ry="10" fill="red"/></svg>',
+      'route-a-full',
+    ).ok).toBe(true)
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><ellipse cx="20" cy="20" rx="0" fill="red"/></svg>',
+      'route-a-full',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><path d="M10 10Z" fill="red"/></svg>',
+      'route-a-full',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><polyline points="0,0 10,10" fill="red"/></svg>',
+      'route-a-full',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><polyline points="0,0 5,5 10,10" fill="red"/></svg>',
+      'route-a-full',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><polyline points="0,0 10,10" stroke="red"/></svg>',
+      'route-a-full',
+    ).ok).toBe(true)
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><polygon points="0,0 20,0 10,20" fill="red"/></svg>',
+      'route-a-full',
+    ).ok).toBe(true)
+
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><rect width="20" height="20" fill="#0000"/></svg>',
+      'route-a-full',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><rect width="20" height="20" fill="#11223300"/></svg>',
+      'route-a-full',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><rect width="20" height="20" fill="rgba(0, 0, 0, 0)"/></svg>',
+      'route-a-full',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><rect width="20" height="20" fill="rgb(0 0 0 / 0%)"/></svg>',
+      'route-a-full',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><rect width="20" height="20" fill="#11223380"/></svg>',
+      'route-a-full',
+    ).ok).toBe(true)
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><rect width="20" height="20" fill="rgba(0,0,0,0.5)"/></svg>',
+      'route-a-full',
+    ).ok).toBe(true)
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><stop offset="0%"><rect width="20" height="20" fill="#111"/></stop></svg>',
+      'route-a-full',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+  })
 })

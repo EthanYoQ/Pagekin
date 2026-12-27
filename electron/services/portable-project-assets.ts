@@ -88,8 +88,9 @@ function enumerateRawFiles(storageRoot: string, digestFile: (sourcePath: string,
   const topKeys = new Set<string>()
   for (const name of fs.readdirSync(storageRoot)) {
     const topLevel = fs.lstatSync(path.join(storageRoot, name), { bigint: true })
-    if (operatingSystemFile(name, topLevel)) continue
     if (topLevel.isSymbolicLink()) fail()
+    if (topLevel.isFile() && topLevel.nlink !== 1n) fail()
+    if (operatingSystemFile(name, topLevel)) continue
     if (name === 'knowledge-copies' && !topLevel.isDirectory()) fail()
     const key = portablePathKey(name)
     if (topKeys.has(key)) fail()
@@ -104,6 +105,7 @@ function enumerateRawFiles(storageRoot: string, digestFile: (sourcePath: string,
   const visit = (topLevel: string, entry: string) => {
     const info = fs.lstatSync(entry, { bigint: true })
     if (info.isSymbolicLink()) fail()
+    if (info.isFile() && info.nlink !== 1n) fail()
     if (operatingSystemFile(path.basename(entry), info)) return
     if (info.isDirectory()) {
       physicalDirectory(entry, storageRoot)

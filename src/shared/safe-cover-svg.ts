@@ -34,7 +34,7 @@ const TEXT_ATTRS = new Set([
   'writing-mode', 'text-decoration',
 ])
 
-const NON_RENDERING_CONTAINER_TAGS = new Set(['defs', 'clipPath', 'mask', 'linearGradient', 'radialGradient'])
+const NON_RENDERING_CONTAINER_TAGS = new Set(['defs', 'clipPath', 'mask', 'linearGradient', 'radialGradient', 'stop'])
 const DRAWABLE_SHAPE_TAGS = new Set(['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'text'])
 
 const HREF_TAGS = new Set(['linearGradient', 'radialGradient'])
@@ -397,18 +397,48 @@ interface DrawContext {
   viewBox: [number, number, number, number]
 }
 
-function parseSvgLength(raw: string | undefined, basis: number): number | null {
+type SvgLengthUnit =
+  | '' | 'px' | 'pt' | 'pc' | 'mm' | 'cm' | 'in'
+  | 'em' | 'ex' | 'ch' | 'rem' | 'vw' | 'vh' | 'vmin' | 'vmax' | '%'
+
+interface ParsedSvgLength {
+  value: number
+  unit: SvgLengthUnit
+}
+
+const ABSOLUTE_UNIT_TO_PX: Readonly<Record<string, number>> = {
+  '': 1,
+  px: 1,
+  pt: 96 / 72,
+  pc: 16,
+  mm: 96 / 25.4,
+  cm: 96 / 2.54,
+  in: 96,
+}
+
+function parseSvgLengthWithUnit(raw: string | undefined, basis: number): ParsedSvgLength | null {
   if (!raw) return null
   const trimmed = raw.trim()
   if (!trimmed) return null
-  if (trimmed.endsWith('%')) {
-    const pct = Number(trimmed.slice(0, -1))
-    return Number.isFinite(pct) ? (pct / 100) * basis : null
-  }
-  const match = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(?:px|pt|pc|mm|cm|in|em|rem)?$/iu.exec(trimmed)
+  const match = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(px|pt|pc|mm|cm|in|em|ex|ch|rem|vw|vh|vmin|vmax|%)?$/iu.exec(trimmed)
   if (!match) return null
   const num = Number(match[1])
-  return Number.isFinite(num) ? num : null
+  if (!Number.isFinite(num)) return null
+  const unit = (match[2]?.toLowerCase() ?? '') as SvgLengthUnit
+  if (unit === '%') {
+    return { value: (num / 100) * basis, unit: 'px' }
+  }
+  const factor = ABSOLUTE_UNIT_TO_PX[unit]
+  if (factor !== undefined) {
+    return { value: num * factor, unit: 'px' }
+  }
+  return { value: num, unit }
+}
+
+function svgLengthsEqual(a: ParsedSvgLength, b: ParsedSvgLength): boolean {
+  if (a.value === 0 && b.value === 0) return true
+  if (a.unit !== b.unit) return false
+  return Math.abs(a.value - b.value) <= 1e-9
 }
 
 function parseSvgOpacity(raw: string | undefined): number | null {
@@ -423,9 +453,24 @@ function parseSvgOpacity(raw: string | undefined): number | null {
   return Number.isFinite(num) ? num : null
 }
 
+function isZeroAlphaColor(lower: string): boolean {
+  if (/^#[0-9a-f]{3}0$/u.test(lower) || /^#[0-9a-f]{6}00$/u.test(lower)) return true
+  const slashMatch = /^(?:rgba?|hsla?)\([^/)]*\/\s*([^)]+)\)$/u.exec(lower)
+  if (slashMatch) {
+    const alpha = parseSvgOpacity(slashMatch[1])
+    return alpha !== null && alpha <= 0
+  }
+  const commaMatch = /^(?:rgba?|hsla?)\(\s*[^,)]+,\s*[^,)]+,\s*[^,)]+,\s*([^,)]+)\)$/u.exec(lower)
+  if (commaMatch) {
+    const alpha = parseSvgOpacity(commaMatch[1])
+    return alpha !== null && alpha <= 0
+  }
+  return false
+}
+
 function isVisiblePaint(value: string): boolean {
   const lower = value.trim().toLowerCase()
-  return lower.length > 0 && lower !== 'none' && lower !== 'transparent'
+  return lower.length > 0 && lower !== 'none' && lower !== 'transparent' && !isZeroAlphaColor(lower)
 }
 
 function hasVisibleFill(ctx: DrawContext): boolean {
@@ -463,9 +508,9 @@ function resolveDrawContext(node: SafeSvgNode, parent: DrawContext): DrawContext
   const strokeBasis = Math.hypot(vw, vh) / Math.SQRT2
   const rawStrokeWidth = node.attrs['stroke-width']?.trim().toLowerCase()
   const parsedStrokeWidth = rawStrokeWidth && rawStrokeWidth !== 'inherit'
-    ? parseSvgLength(rawStrokeWidth, strokeBasis)
+    ? parseSvgLengthWithUnit(rawStrokeWidth, strokeBasis)
     : null
-  const strokeWidth = parsedStrokeWidth ?? parent.strokeWidth
+  const strokeWidth = parsedStrokeWidth ? parsedStrokeWidth.value : parent.strokeWidth
 
   const rawVisibility = node.attrs.visibility?.trim().toLowerCase()
   let visible = parent.visible
@@ -486,7 +531,7 @@ function resolveDrawContext(node: SafeSvgNode, parent: DrawContext): DrawContext
   }
 }
 
-function hasDrawablePoints(rawPoints: string | undefined): boolean {
+function hasDrawablePoints(rawPoints: string | undefined, stroked: boolean): boolean {
   if (!rawPoints) return false
   const trimmed = rawPoints.trim()
   if (!trimmed) return false
@@ -497,12 +542,26 @@ function hasDrawablePoints(rawPoints: string | undefined): boolean {
   if (!matches || matches.length < 4 || matches.length % 2 !== 0) return false
   const coords = matches.map(Number)
   if (coords.some(value => !Number.isFinite(value))) return false
-  const firstX = coords[0]!
-  const firstY = coords[1]!
-  for (let index = 2; index < coords.length; index += 2) {
-    if (coords[index] !== firstX || coords[index + 1] !== firstY) return true
+  if (stroked) {
+    const firstX = coords[0]!
+    const firstY = coords[1]!
+    for (let index = 2; index < coords.length; index += 2) {
+      if (coords[index] !== firstX || coords[index + 1] !== firstY) return true
+    }
+    return false
   }
-  return false
+  const pointCount = coords.length / 2
+  if (pointCount < 3) return false
+  let doubleArea = 0
+  for (let index = 0; index < pointCount; index += 1) {
+    const next = (index + 1) % pointCount
+    const x1 = coords[index * 2]!
+    const y1 = coords[index * 2 + 1]!
+    const x2 = coords[next * 2]!
+    const y2 = coords[next * 2 + 1]!
+    doubleArea += x1 * y2 - x2 * y1
+  }
+  return Math.abs(doubleArea) > 1e-9
 }
 
 function hasDrawablePathData(rawD: string | undefined): boolean {
@@ -510,9 +569,13 @@ function hasDrawablePathData(rawD: string | undefined): boolean {
   const trimmed = rawD.trim()
   if (!trimmed) return false
   if (!/^[Mm]\s*[+-]?(?:\d+\.?\d*|\.\d+)/u.test(trimmed)) return false
-  if (/[LlHhVvCcSsQqTtAaZz]/u.test(trimmed)) return true
-  const numbers = trimmed.match(/[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/giu)
-  return Boolean(numbers && numbers.length >= 4)
+  if (/[LlHhVvCcSsQqTtAa]/u.test(trimmed)) return true
+  const moveSegments = trimmed.split(/[MmZz]/u)
+  for (const segment of moveSegments) {
+    const numbers = segment.match(/[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/giu)
+    if (numbers && numbers.length >= 4) return true
+  }
+  return false
 }
 
 function hasDrawableText(node: SafeSvgNode, ctx: DrawContext): boolean {
@@ -537,31 +600,39 @@ function hasDrawableShapeGeometry(node: SafeSvgNode, ctx: DrawContext): boolean 
 
   if (node.tag === 'line') {
     if (!hasVisibleStroke(ctx)) return false
-    const x1 = parseSvgLength(node.attrs.x1, vw) ?? 0
-    const y1 = parseSvgLength(node.attrs.y1, vh) ?? 0
-    const x2 = parseSvgLength(node.attrs.x2, vw) ?? 0
-    const y2 = parseSvgLength(node.attrs.y2, vh) ?? 0
-    return x1 !== x2 || y1 !== y2
+    const zero: ParsedSvgLength = { value: 0, unit: 'px' }
+    const x1 = parseSvgLengthWithUnit(node.attrs.x1, vw) ?? zero
+    const y1 = parseSvgLengthWithUnit(node.attrs.y1, vh) ?? zero
+    const x2 = parseSvgLengthWithUnit(node.attrs.x2, vw) ?? zero
+    const y2 = parseSvgLengthWithUnit(node.attrs.y2, vh) ?? zero
+    return !svgLengthsEqual(x1, x2) || !svgLengthsEqual(y1, y2)
   }
 
-  if (!hasVisibleFill(ctx) && !hasVisibleStroke(ctx)) return false
+  const stroked = hasVisibleStroke(ctx)
+  if (!hasVisibleFill(ctx) && !stroked) return false
 
   if (node.tag === 'rect') {
-    const width = parseSvgLength(node.attrs.width, vw)
-    const height = parseSvgLength(node.attrs.height, vh)
-    return width !== null && width > 0 && height !== null && height > 0
+    const width = parseSvgLengthWithUnit(node.attrs.width, vw)
+    const height = parseSvgLengthWithUnit(node.attrs.height, vh)
+    return width !== null && width.value > 0 && height !== null && height.value > 0
   }
   if (node.tag === 'circle') {
-    const radius = parseSvgLength(node.attrs.r, Math.hypot(vw, vh) / Math.SQRT2)
-    return radius !== null && radius > 0
+    const radius = parseSvgLengthWithUnit(node.attrs.r, Math.hypot(vw, vh) / Math.SQRT2)
+    return radius !== null && radius.value > 0
   }
   if (node.tag === 'ellipse') {
-    const rx = parseSvgLength(node.attrs.rx, vw)
-    const ry = parseSvgLength(node.attrs.ry, vh)
-    return rx !== null && rx > 0 && ry !== null && ry > 0
+    const rawRx = node.attrs.rx?.trim().toLowerCase()
+    const rawRy = node.attrs.ry?.trim().toLowerCase()
+    const rxAuto = !rawRx || rawRx === 'auto'
+    const ryAuto = !rawRy || rawRy === 'auto'
+    const rx = rxAuto ? null : parseSvgLengthWithUnit(rawRx, vw)
+    const ry = ryAuto ? null : parseSvgLengthWithUnit(rawRy, vh)
+    const effectiveRx = rxAuto ? ry : rx
+    const effectiveRy = ryAuto ? rx : ry
+    return effectiveRx !== null && effectiveRx.value > 0 && effectiveRy !== null && effectiveRy.value > 0
   }
   if (node.tag === 'polygon' || node.tag === 'polyline') {
-    return hasDrawablePoints(node.attrs.points)
+    return hasDrawablePoints(node.attrs.points, stroked)
   }
   if (node.tag === 'path') {
     return hasDrawablePathData(node.attrs.d)

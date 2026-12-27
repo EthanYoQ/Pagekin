@@ -313,6 +313,18 @@ describe('production portable project assets', () => {
       digestFile,
     })).rejects.toThrow('PORTABLE_ASSET_UNSAFE')
 
+    const linkedTopOs = fixture()
+    const outsideTopThumbs = path.join(linkedTopOs.root, 'outside-top-thumbs.db')
+    fs.writeFileSync(outsideTopThumbs, 'thumbs')
+    fs.linkSync(outsideTopThumbs, path.join(linkedTopOs.storage, 'Thumbs.db'))
+    await expect(createPortableProjectAssetProvider().snapshot({
+      sourceProjectRoot: linkedTopOs.root,
+      sourceDatabasePath: path.join(linkedTopOs.storage, 'project.db'),
+      projectSession: { projectId: 'p', projectPath: linkedTopOs.root, leaseId: 'l' },
+      snapshotGeneration: 'g-hardlink-top-os',
+      digestFile,
+    })).rejects.toThrow('PORTABLE_ASSET_UNSAFE')
+
     const corruptCover = fixture()
     const corruptCoverDir = path.join(corruptCover.storage, 'cover')
     fs.mkdirSync(corruptCoverDir, { recursive: true })
