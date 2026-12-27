@@ -77,11 +77,6 @@ export function parsePatchFieldOutcome(raw: string, maxChars = MIN_PATCHED_CHARS
   return { kind: 'ok', result: { patchedText, summary } }
 }
 
-export function parsePatchFieldResponse(raw: string, maxChars = MIN_PATCHED_CHARS): PatchFieldResult | null {
-  const outcome = parsePatchFieldOutcome(raw, maxChars)
-  return outcome.kind === 'ok' ? outcome.result : null
-}
-
 function defaultExpandInstruction(scope: PatchFieldTarget['scope'], writingLanguage: WritingLanguage): string {
   if (scope === 'config') {
     return promptLanguageText(writingLanguage, '结合其余设定补全这一栏', 'Fill this field based on existing setup')

@@ -9,12 +9,14 @@ import { exemptionChapter, saveFindingExemption, type ExemptionScope } from '../
 import { ipc } from '../../../services/ipc-client'
 import type { ChapterBlueprint } from '../../../services/workflows/directory-workflow'
 import {
-  buildEpistemicCheckNodes, continuityFindingKey, isChapterAsChecked, isEpistemicCheckNode, selectContinuityCheckScope,
-  type ContinuityCheckNode, type ContinuityCheckPoint,
+  buildEpistemicCheckNodes, continuityFindingKey, isChapterAsChecked, isEpistemicCheckNode,
+  isSecretActiveForContinuityCheck, sameContinuityCheckNode, sameContinuityCheckNodeList,
+  selectContinuityCheckScope, type ContinuityCheckNode, type ContinuityCheckPoint,
 } from '../../../shared/blueprint-continuity-check'
 import { isAiFindingCoveredByStateFindings } from '../../../shared/blueprint-state-check'
 import type { BlueprintStateCoverage } from './use-blueprint-continuity-notice'
 import type { ContinuityNode } from '../../../shared/character-continuity'
+import { isCharacterRosterReadable } from '../../../shared/character-roster'
 import { exemptedFactKeys, type ConsistencyExemption } from '../../../shared/consistency-preflight'
 import { LatestRequestGate } from '../../../shared/latest-request-gate'
 import type { ProjectSessionContext } from '../../../shared/ipc-channels'
@@ -46,26 +48,6 @@ interface Exempted { session: ProjectSessionContext; finding: AiFinding; scope: 
 function sessionFor(projectKey: string) {
   const session = captureProjectSession(useProjectStore.getState().currentProject)
   return session && isProjectSessionPath(session, projectKey) ? session : null
-}
-
-function sameCheckNode(left: ContinuityCheckNode | undefined, right: ContinuityCheckNode | undefined): boolean {
-  if (!left || !right) return false
-  return left.eventId === right.eventId
-    && left.subjectName === right.subjectName
-    && left.aspect === right.aspect
-    && left.targetName === right.targetName
-    && left.value === right.value
-    && left.fromChapter === right.fromChapter
-    && left.untilChapter === right.untilChapter
-}
-
-function sameCheckNodeList(
-  current: ReadonlyMap<string, ContinuityCheckNode> | null,
-  expected: readonly ContinuityCheckNode[],
-): boolean | null {
-  if (current === null) return null
-  if (current.size !== expected.length) return false
-  return expected.every(node => sameCheckNode(current.get(node.eventId), node))
 }
 
 export function useBlueprintAiCheck(
@@ -118,13 +100,7 @@ export function useBlueprintAiCheck(
     if (!applies() || !epistemicReads.current.isLatest(request)) return
     setStorySecrets(rawSecrets ?? null)
     setThreads(Array.isArray(loadedThreads) ? loadedThreads : null)
-    if (!loadedRoster) {
-      setCharacters(null)
-    } else if (loadedRoster.status === 'ready' || loadedRoster.status === 'empty') {
-      setCharacters(loadedRoster.entries)
-    } else {
-      setCharacters([])
-    }
+    setCharacters(isCharacterRosterReadable(loadedRoster) ? loadedRoster.entries : null)
   }, [])
 
   const recoverLatest = useCallback((session: ProjectSessionContext, applies: () => boolean, keepShown: boolean) => {
@@ -229,13 +205,23 @@ export function useBlueprintAiCheck(
     }
   }, [report, blueprints])
 
+  const allCheckedChaptersUnchanged = useMemo(
+    () => report !== null && [...report.chapters.keys()].every(unchanged),
+    [report, unchanged],
+  )
+
   const currentSecretNodes = useMemo(() => {
     if (!report || storySecrets === null) return null
+    const checkedChapters = [...report.chapters.values()]
+    const minChapter = checkedChapters.length > 0
+      ? Math.min(...checkedChapters.map(chapter => chapter.chapterNumber))
+      : undefined
     const needsRosterLookup = storySecrets.some(
-      secret => secret.visibility === 'selected' && secret.knownByCharacterIds.length > 0,
+      secret => secret.visibility === 'selected'
+        && secret.knownByCharacterIds.length > 0
+        && isSecretActiveForContinuityCheck(secret, minChapter),
     )
     if (needsRosterLookup && characters === null) return null
-    const checkedChapters = [...report.chapters.values()]
     const nodes = buildEpistemicCheckNodes(
       checkedChapters,
       { secrets: storySecrets, characters: characters ?? [] },
@@ -262,14 +248,14 @@ export function useBlueprintAiCheck(
       : JSON.stringify(selectContinuityCheckScope(checkedChapters, timeline, Infinity).nodes) === JSON.stringify(reportTimelineNodes)
     if (timelineUnchanged === false) return true
     const reportSecretNodes = [...report.nodes.values()].filter(node => node.aspect === 'story_secret')
-    const secretsUnchanged = sameCheckNodeList(currentSecretNodes, reportSecretNodes)
+    const secretsUnchanged = sameContinuityCheckNodeList(currentSecretNodes, reportSecretNodes)
     if (secretsUnchanged === false) return true
     const reportThreadNodes = [...report.nodes.values()].filter(node => node.aspect === 'narrative_thread')
-    const threadsUnchanged = sameCheckNodeList(currentThreadNodes, reportThreadNodes)
+    const threadsUnchanged = sameContinuityCheckNodeList(currentThreadNodes, reportThreadNodes)
     if (threadsUnchanged === false) return true
     const sourcesUnknown = timelineUnchanged === null || secretsUnchanged === null || threadsUnchanged === null
-    return report.sourceStatus === 'conflict' && (sourcesUnknown || [...report.chapters.keys()].every(unchanged))
-  }, [report, timeline, currentSecretNodes, currentThreadNodes, unchanged])
+    return report.sourceStatus === 'conflict' && (sourcesUnknown || allCheckedChaptersUnchanged)
+  }, [report, timeline, currentSecretNodes, currentThreadNodes, allCheckedChaptersUnchanged])
 
   const { findings, coveredChapters, hadStaleCitedNode } = useMemo(() => {
     if (!report || stale) {
@@ -285,11 +271,11 @@ export function useBlueprintAiCheck(
       }
       if (eventId.startsWith('secret:')) {
         if (currentSecretNodes === null) return false
-        return sameCheckNode(currentSecretNodes.get(eventId), report.nodes.get(eventId))
+        return sameContinuityCheckNode(currentSecretNodes.get(eventId), report.nodes.get(eventId))
       }
       if (eventId.startsWith('thread:')) {
         if (currentThreadNodes === null) return false
-        return sameCheckNode(currentThreadNodes.get(eventId), report.nodes.get(eventId))
+        return sameContinuityCheckNode(currentThreadNodes.get(eventId), report.nodes.get(eventId))
       }
       return true
     }
@@ -352,14 +338,11 @@ export function useBlueprintAiCheck(
 
   const chapterFindings = (chapterNumber: number) => findings.filter(finding => finding.chapterNumber === chapterNumber)
   const epistemicUnverified = report !== null && (currentSecretNodes === null || currentThreadNodes === null)
-  const hiddenBecauseStale = report !== null && (stale || hadStaleCitedNode || ![...report.chapters.keys()].every(unchanged))
+  const hiddenBecauseStale = report !== null && (stale || hadStaleCitedNode || !allCheckedChaptersUnchanged)
   const quiet = status.kind === 'done'
     && report !== null
-    && !stale
-    && !hadStaleCitedNode
-    && currentSecretNodes !== null
-    && currentThreadNodes !== null
-    && [...report.chapters.keys()].every(unchanged)
+    && !hiddenBecauseStale
+    && !epistemicUnverified
     && findings.length === 0
     && coveredChapters.length === 0
 

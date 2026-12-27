@@ -1886,6 +1886,62 @@ describe('定稿后的人物状态进蓝图提示词', () => {
       .execute({ step: {}, context: workflowContext(), callbacks: stepCallbacks() })).rejects.toThrow('无法读取故事秘密，原蓝图没变。')
     expect(createRuntime).not.toHaveBeenCalled()
   })
+
+  it('规划窗口存在活跃指定角色秘密且角色名册不可用或未就绪时阻断生成，无活跃指定角色秘密时照常生成', async () => {
+    const activeSelected = {
+      id: 'sec-active',
+      title: '内鬼身份',
+      truth: '沈舟是黑潮会卧底。',
+      visibility: 'selected' as const,
+      knownByCharacterIds: ['c-shen'],
+      revealChapter: 10,
+      revealedInFinalizedChapter: null,
+    }
+    const stubSecretsAndRoster = (
+      secrets: unknown,
+      roster: () => Promise<unknown>,
+    ) => {
+      const invoke = stubIpcInvoke(successfulCommitHandler())
+      const original = invoke.getMockImplementation()!
+      invoke.mockImplementation((channel: string, ...args: unknown[]) => {
+        if (channel === 'db:story-secrets-get') return Promise.resolve(secrets)
+        if (channel === 'db:character-roster-read') return roster()
+        return original(channel, ...args)
+      })
+      return invoke
+    }
+    const createRuntimeBlocked = vi.fn()
+    stubSecretsAndRoster([activeSelected], () => Promise.reject(new Error('SQLITE_BUSY')))
+    await expect(new GenerateDirectoryCommand({ mode: 'append', startChapter: 4, count: 2 }, projectSnapshot, { createRuntime: createRuntimeBlocked })
+      .execute({ step: {}, context: workflowContext(), callbacks: stepCallbacks() })).rejects.toThrow('角色名册读取失败，无法核对秘密归属。')
+    expect(createRuntimeBlocked).not.toHaveBeenCalled()
+
+    stubSecretsAndRoster([activeSelected], () => Promise.resolve({ status: 'legacy_repair_required', entries: [] }))
+    await expect(new GenerateDirectoryCommand({ mode: 'append', startChapter: 4, count: 2 }, projectSnapshot, { createRuntime: createRuntimeBlocked })
+      .execute({ step: {}, context: workflowContext(), callbacks: stepCallbacks() })).rejects.toThrow('角色名册读取失败，无法核对秘密归属。')
+    expect(createRuntimeBlocked).not.toHaveBeenCalled()
+
+    stubSecretsAndRoster(
+      [
+        { ...activeSelected, id: 'sec-empty', knownByCharacterIds: [] },
+        { ...activeSelected, id: 'sec-nobody', visibility: 'nobody', knownByCharacterIds: [] },
+        { ...activeSelected, id: 'sec-revealed', revealChapter: 3 },
+      ],
+      () => Promise.reject(new Error('SQLITE_BUSY')),
+    )
+    const tasks: GenerationTask[] = []
+    const session = generationSession(async task => {
+      tasks.push(task)
+      const [from, to] = taskRange(task)
+      return directoryOutcome(blueprintJson(Array.from({ length: to - from + 1 }, (_, index) => from + index)), tasks.length, 'stop', task.purpose)
+    })
+    await new GenerateDirectoryCommand(
+      { mode: 'append', startChapter: 4, count: 2 },
+      { ...projectSnapshot, novelConfig: { ...projectSnapshot.novelConfig, totalChapters: 20 } },
+      { createRuntime: vi.fn(async () => testRuntime(session)) },
+    ).execute({ step: {}, context: workflowContext(), callbacks: stepCallbacks() })
+    expect(tasks.map(task => task.messages.at(-1)!.content).join('\n')).toContain('内鬼身份')
+  })
 })
 
 describe('GenerateDirectoryCommand：作者点了取消，批次随后失败（真实 workflow-store）', () => {

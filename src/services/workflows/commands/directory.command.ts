@@ -32,10 +32,13 @@ import {
   validateBlueprintSemanticItem,
 } from '../../../shared/blueprint-semantic-contract'
 import { settledBridgesOf, withSettledBridge } from '../../../shared/blueprint-bridge-fields'
+import { isCharacterRosterReadable } from '../../../shared/character-roster'
 import { ignoreFailure } from '../../../shared/ignore-failure'
 import {
   MAX_WORKFLOW_STORY_SECRETS_PROMPT_CHARS,
+  STORY_SECRETS_ROSTER_UNAVAILABLE_NOTE,
   formatBlueprintStorySecretsBlock,
+  hasActiveSelectedStorySecretInWindow,
   validateStorySecrets,
   type StorySecret,
 } from '../../../shared/story-secrets'
@@ -335,10 +338,18 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
         ),
       })
     }
-    const secretCharacters = storySecrets.length > 0
-      ? (await ignoreFailure('character roster unavailable for directory secrets', () =>
-          ipc.invokeWithProjectSession(projectSession, 'db:character-roster-read', expectedProjectPath)))?.entries
+    const secretRoster = storySecrets.length > 0
+      ? await ignoreFailure('character roster unavailable for directory secrets', () =>
+          ipc.invokeWithProjectSession(projectSession, 'db:character-roster-read', expectedProjectPath))
       : undefined
+    const readableSecretRoster = isCharacterRosterReadable(secretRoster) ? secretRoster : undefined
+    if (
+      readableSecretRoster === undefined
+      && hasActiveSelectedStorySecretInWindow(storySecrets, startChapter)
+    ) {
+      throw authorError(context.interfaceLocale, { note: STORY_SECRETS_ROSTER_UNAVAILABLE_NOTE })
+    }
+    const secretCharacters = readableSecretRoster?.entries
     const storySecretsForRange = (fromChapter: number, toChapter: number) => formatBlueprintStorySecretsBlock(storySecrets, {
       startChapter: fromChapter,
       endChapter: toChapter,

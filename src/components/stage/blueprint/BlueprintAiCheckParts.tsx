@@ -80,49 +80,50 @@ export function BlueprintAiSummary({ ai, onSelectChapter }: { ai: BlueprintAiChe
   if (quiet && dropped === 0) return <Notice tone="ok" title={text(`没发现和时间线矛盾的地方。检查到第 ${through} 章。`, `No conflicts with the timeline. Checked through chapter ${through}.`, `第${through}章までチェックしました。タイムラインとの矛盾は見つかりませんでした。`)} />
   if (quiet) return <Notice tone="warn" title={text(`蓝图没改动。${dropped} 条结论没依据，未显示。请再点“AI 检查”。`, `Your blueprints are unchanged. ${dropped} ${pluralEn(dropped, 'finding')} had no valid basis and stayed hidden. Choose AI check again.`, `ブループリントは元のままです。根拠のない指摘が${dropped}件あり、表示していません。もう一度「AIチェック」を選んでください。`)} />
   const chapters = [...new Set(ai.findings.map(finding => finding.chapterNumber))]
-  if (chapters.length === 0 && ai.coveredChapters.length > 0) {
-    return (
-      <Notice
-        tone="info"
-        title={text(
-          `AI 检查到第 ${through} 章，未发现新的时间线矛盾；已有矛盾已在对应章的状态提醒里显示。`,
-          `AI check reached chapter ${through}. No new timeline conflicts were found; existing conflicts are already shown in chapter state notices.`,
-          `第${through}章までAIチェックを行い、新たな矛盾は見つかりませんでした。既存の矛盾は各章の状態通知に表示されています。`,
-        )}
-        actions={ai.coveredChapters.map(chapter => (
-          <Button key={chapter} variant="secondary" size="sm" onClick={() => onSelectChapter(chapter)}>{text(`第 ${chapter} 章`, `Chapter ${chapter}`, `第${chapter}章`)}</Button>
-        ))}
-      >
-        {dropped > 0 && text(`另有 ${dropped} 条结论的依据不成立，没有显示。`, `${dropped} more ${pluralEn(dropped, 'finding')} cited an invalid basis and stayed hidden.`, `ほかに根拠が無効な指摘${dropped}件は表示していません。`)}
-      </Notice>
-    )
+  const unverifiedNotice = ai.epistemicUnverified ? (
+    <Notice
+      tone="info"
+      title={text(
+        '部分检查依据暂未读取，结果已隐藏。请再点一次“AI 检查”。',
+        'Some check sources could not be read, so results are hidden. Choose AI check again.',
+        '一部の根拠を読み込めなかったため結果を非表示にしています。もう一度「AIチェック」を選んでください。',
+      )}
+    />
+  ) : null
+  if (chapters.length === 0) {
+    if (unverifiedNotice) return unverifiedNotice
+    if (ai.stale) {
+      return (
+        <Notice
+          tone="info"
+          title={text(
+            '蓝图或设定在检查后已有变动，旧结果已隐藏。可重新运行“AI 检查”。',
+            'Blueprints or story settings changed since this check, so old results are hidden. Run AI check again.',
+            'チェック後にブループリントや設定が変わったため古い結果を非表示にしました。もう一度「AIチェック」を実行してください。',
+          )}
+        />
+      )
+    }
+    if (ai.coveredChapters.length > 0) {
+      return (
+        <Notice
+          tone="info"
+          title={text(
+            `AI 检查到第 ${through} 章，未发现新的时间线矛盾；已有矛盾已在对应章的状态提醒里显示。`,
+            `AI check reached chapter ${through}. No new timeline conflicts were found; existing conflicts are already shown in chapter state notices.`,
+            `第${through}章までAIチェックを行い、新たな矛盾は見つかりませんでした。既存の矛盾は各章の状態通知に表示されています。`,
+          )}
+          actions={ai.coveredChapters.map(chapter => (
+            <Button key={chapter} variant="secondary" size="sm" onClick={() => onSelectChapter(chapter)}>{text(`第 ${chapter} 章`, `Chapter ${chapter}`, `第${chapter}章`)}</Button>
+          ))}
+        >
+          {dropped > 0 && text(`另有 ${dropped} 条结论的依据不成立，没有显示。`, `${dropped} more ${pluralEn(dropped, 'finding')} cited an invalid basis and stayed hidden.`, `ほかに根拠が無効な指摘${dropped}件は表示していません。`)}
+        </Notice>
+      )
+    }
+    return null
   }
-  if (chapters.length === 0 && ai.epistemicUnverified) {
-    return (
-      <Notice
-        tone="info"
-        title={text(
-          '部分检查依据暂未读取，结果已隐藏。请再点一次“AI 检查”。',
-          'Some check sources could not be read, so results are hidden. Choose AI check again.',
-          '一部の根拠を読み込めなかったため結果を非表示にしています。もう一度「AIチェック」を選んでください。',
-        )}
-      />
-    )
-  }
-  if (chapters.length === 0 && ai.stale) {
-    return (
-      <Notice
-        tone="info"
-        title={text(
-          '蓝图或设定在检查后已有变动，旧结果已隐藏。可重新运行“AI 检查”。',
-          'Blueprints or story settings changed since this check, so old results are hidden. Run AI check again.',
-          'チェック後にブループリントや設定が変わったため古い結果を非表示にしました。もう一度「AIチェック」を実行してください。',
-        )}
-      />
-    )
-  }
-  if (chapters.length === 0) return null
-  return (
+  const findingsNotice = (
     <Notice
       tone="warn"
       title={text(`AI 检查到第 ${through} 章，这些章和时间线矛盾。`, `AI check reached chapter ${through}. These chapters conflict with the timeline.`, `第${through}章までAIチェックを行い、以下の章でタイムラインとの矛盾が見つかりました。`)}
@@ -133,4 +134,5 @@ export function BlueprintAiSummary({ ai, onSelectChapter }: { ai: BlueprintAiChe
       {dropped > 0 && text(`另有 ${dropped} 条结论的依据不成立，没有显示。`, `${dropped} more ${pluralEn(dropped, 'finding')} cited an invalid basis and stayed hidden.`, `ほかに根拠が無効な指摘${dropped}件は表示していません。`)}
     </Notice>
   )
+  return unverifiedNotice ? <>{unverifiedNotice}{findingsNotice}</> : findingsNotice
 }

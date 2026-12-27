@@ -7,11 +7,12 @@ import { localizeNovelConfigFacts } from '../shared/novel-config-localization'
 import { EDITOR_CONTEXT_PLAN, EDITOR_CONTEXT_PREVIOUS_ENDING_BELOW, type EditorContextBlock, type EditorContextReadKind,
   type EditorInlineChapterContext, type EditorInlineRequest } from '../shared/editor-inline-generation'
 import type { NovelConfig, ProjectSessionContext } from '../shared/ipc-channels'
-import type { CharacterRosterSnapshot } from '../shared/character-roster'
+import { isCharacterRosterReadable, type CharacterRosterSnapshot } from '../shared/character-roster'
 import type { WritingLanguage } from '../shared/writing-language'
 import { BLUEPRINT_BRIDGE_FIELDS } from '../shared/blueprint-bridge-fields'
 import {
   MAX_INLINE_STORY_SECRETS_PROMPT_CHARS,
+  STORY_SECRETS_ROSTER_UNAVAILABLE_NOTE,
   formatEpistemicStorySecretsBlock,
   hasUnrevealedSelectedStorySecret,
   validateStorySecrets,
@@ -66,7 +67,7 @@ export async function prepareEditorChapterContext(request: {
       : Promise.resolve<RosterLoadResult | null>(null),
   ])
   const names = blueprint?.characters ?? []
-  const validRoster = rosterLoad?.status === 'ok' && (rosterLoad.roster.status === 'ready' || rosterLoad.roster.status === 'empty')
+  const validRoster = rosterLoad?.status === 'ok' && isCharacterRosterReadable(rosterLoad.roster)
     ? rosterLoad.roster
     : undefined
   const rosterEntriesForSecrets: readonly EpistemicCharacterRef[] | undefined = validRoster?.entries
@@ -76,13 +77,7 @@ export async function prepareEditorChapterContext(request: {
     && rosterEntriesForSecrets === undefined
     && hasUnrevealedSelectedStorySecret(secrets, chapterNumber)
   ) {
-    throw authorError(currentInterfaceLocale(), {
-      note: note(
-        '角色名册读取失败，无法核对秘密归属。请重试或检查角色页。',
-        'Could not read the character roster to verify story secret ownership. Try again or check the Characters page.',
-        '人物名簿を読み込めず、物語の秘密の知情者を確認できません。再試行するか人物ページを確認してください。',
-      ),
-    })
+    throw authorError(currentInterfaceLocale(), { note: STORY_SECRETS_ROSTER_UNAVAILABLE_NOTE })
   }
   let previousEndingPromise: Promise<Read> | null = null
   const readPreviousEnding = (): Promise<Read> => {

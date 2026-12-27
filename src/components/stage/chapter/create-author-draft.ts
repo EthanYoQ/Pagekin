@@ -41,6 +41,50 @@ function draftsInSession(chapterNumber: number, session: ProjectSessionContext):
     : []
 }
 
+type DraftLookupOutcome =
+  | { kind: 'stale-session' }
+  | { kind: 'found'; targetMeta: DraftMeta; drafts: DraftMeta[] }
+  | { kind: 'confirmed-missing' }
+  | { kind: 'failed' }
+
+async function loadTargetDraftForChapter(
+  draftId: number,
+  chapterNumber: number,
+  session: ProjectSessionContext,
+): Promise<DraftLookupOutcome> {
+  const [listResult, metaResult] = await Promise.allSettled([
+    ipc.invokeWithProjectSession(session, 'db:draft-list', chapterNumber, session.projectPath),
+    ipc.invokeWithProjectSession(session, 'db:draft-get-meta', draftId, session.projectPath),
+  ])
+  if (!isProjectSessionCurrent(session)) return { kind: 'stale-session' }
+  const strictListOk = listResult.status === 'fulfilled' && Array.isArray(listResult.value)
+  const sortedList = strictListOk ? [...listResult.value].sort((a, b) => b.version - a.version) : null
+  if (sortedList) {
+    useDraftStore.setState(state => ({
+      draftsByChapter: {
+        ...(sameProjectSessionContext(state.dataProjectSession, session) ? state.draftsByChapter : {}),
+        [chapterNumber]: sortedList,
+      },
+      dataProjectKey: session.projectPath,
+      dataProjectSession: session,
+    }))
+  }
+  const createdMeta = metaResult.status === 'fulfilled' ? metaResult.value : null
+  const targetMeta = createdMeta ?? sortedList?.find(candidate => candidate.id === draftId) ?? null
+  if (targetMeta) {
+    return { kind: 'found', targetMeta, drafts: sortedList ?? draftsInSession(chapterNumber, session) }
+  }
+  if (
+    strictListOk
+    && metaResult.status === 'fulfilled'
+    && metaResult.value === null
+    && !sortedList!.some(candidate => candidate.id === draftId)
+  ) {
+    return { kind: 'confirmed-missing' }
+  }
+  return { kind: 'failed' }
+}
+
 export async function createAuthorDraft({
   chapterNumber,
   chapterTitle,
@@ -86,16 +130,10 @@ export async function createAuthorDraft({
   }
   try {
     if (targetDraftId !== null) {
-      const [loadResult, metaResult] = await Promise.allSettled([
-        useDraftStore.getState().loadChapterDrafts(chapterNumber, session.projectPath, session),
-        ipc.invokeWithProjectSession(session, 'db:draft-get-meta', targetDraftId, session.projectPath),
-      ])
-      if (!isProjectSessionCurrent(session)) return false
-      const drafts = draftsInSession(chapterNumber, session)
-      const createdMeta = metaResult.status === 'fulfilled' ? metaResult.value : null
-      const targetMeta = createdMeta ?? drafts.find(candidate => candidate.id === targetDraftId) ?? null
-      if (targetMeta) return await openTargetDraft(targetMeta, drafts)
-      if (loadResult.status === 'fulfilled' && metaResult.status === 'fulfilled' && metaResult.value === null) {
+      const lookup = await loadTargetDraftForChapter(targetDraftId, chapterNumber, session)
+      if (lookup.kind === 'stale-session') return false
+      if (lookup.kind === 'found') return await openTargetDraft(lookup.targetMeta, lookup.drafts)
+      if (lookup.kind === 'confirmed-missing') {
         targetDraftId = null
         onDraftCreated?.(null)
       } else {
@@ -133,19 +171,13 @@ export async function createAuthorDraft({
     }
     targetDraftId = created.id
     onDraftCreated?.(targetDraftId)
-    const [, metaResult] = await Promise.allSettled([
-      useDraftStore.getState().loadChapterDrafts(chapterNumber, session.projectPath, session),
-      ipc.invokeWithProjectSession(session, 'db:draft-get-meta', targetDraftId, session.projectPath),
-    ])
-    if (!isProjectSessionCurrent(session)) return false
-    const drafts = draftsInSession(chapterNumber, session)
-    const createdMeta = metaResult.status === 'fulfilled' ? metaResult.value : null
-    const targetMeta = createdMeta ?? drafts.find(candidate => candidate.id === targetDraftId) ?? null
-    if (!targetMeta) {
+    const lookup = await loadTargetDraftForChapter(targetDraftId, chapterNumber, session)
+    if (lookup.kind === 'stale-session') return false
+    if (lookup.kind !== 'found') {
       toast.error(failureText(currentInterfaceLocale(), { note: OPEN_DRAFT_FAILED }))
       return false
     }
-    return await openTargetDraft(targetMeta, drafts)
+    return await openTargetDraft(lookup.targetMeta, lookup.drafts)
   } catch (error) {
     if (isProjectSessionCurrent(session)) {
       toast.error(failureText(

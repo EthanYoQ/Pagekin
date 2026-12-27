@@ -1,5 +1,12 @@
 import { isRetiredSecondaryAlias } from './character-context-selection'
+import { note } from './failure'
 import { writingLanguageText, type WritingLanguage } from './writing-language'
+
+export const STORY_SECRETS_ROSTER_UNAVAILABLE_NOTE = note(
+  '角色名册读取失败，无法核对秘密归属。请重试或检查角色页。',
+  'Could not read the character roster to verify story secret ownership. Try again or check the Characters page.',
+  '人物名簿を読み込めず、物語の秘密の知情者を確認できません。再試行するか人物ページを確認してください。',
+)
 
 export type StorySecretVisibility = 'nobody' | 'selected' | 'public'
 
@@ -49,7 +56,7 @@ interface PartitionedStorySecrets {
 
 export function escapePromptTag(value: string, tag: string): string {
   return value.replace(
-    new RegExp(`</?${tag}\\b[^>]*>`, 'giu'),
+    new RegExp(`</?${tag}\\b(?:[^>]*>)?`, 'giu'),
     match => match.replace(/</gu, '&lt;').replace(/>/gu, '&gt;'),
   )
 }
@@ -215,10 +222,22 @@ export function hasUnrevealedSelectedStorySecret(
 ): boolean {
   return secrets.some(secret => {
     if (secret.visibility !== 'selected') return false
+    if (secret.knownByCharacterIds.length === 0) return false
     if (secret.revealedInFinalizedChapter !== null && secret.revealedInFinalizedChapter <= chapterNumber) return false
     if (secret.revealChapter !== null && secret.revealChapter <= chapterNumber) return false
     return true
   })
+}
+
+export function hasActiveSelectedStorySecretInWindow(
+  secrets: readonly StorySecret[],
+  startChapter: number,
+): boolean {
+  return secrets.some(secret => (
+    secret.visibility === 'selected'
+    && secret.knownByCharacterIds.length > 0
+    && isSecretActiveForPlanningWindow(secret, startChapter)
+  ))
 }
 
 export function storySecretKnownScopeLabel(
@@ -263,7 +282,12 @@ function clipBudgetLine(line: string, maxLength: number): string {
   if (maxLength <= 0) return ''
   if (line.length <= maxLength) return line
   if (maxLength === 1) return '…'
-  return `${line.slice(0, maxLength - 1)}…`
+  let cut = maxLength - 1
+  const lastCodeUnit = line.charCodeAt(cut - 1)
+  if (lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff) {
+    cut -= 1
+  }
+  return `${line.slice(0, cut)}…`
 }
 
 function buildBudgetedSection(options: {
@@ -355,22 +379,32 @@ export function formatEpistemicStorySecretsBlock(
       const reveal = secret.revealChapter !== null
         ? writingLanguageText(writingLanguage, `计划第 ${secret.revealChapter} 章揭晓`, `planned reveal Chapter ${secret.revealChapter}`)
         : writingLanguageText(writingLanguage, '未定揭晓章', 'reveal chapter unset')
-      return writingLanguageText(
+      const line = writingLanguageText(
         writingLanguage,
         `- 【${safeTitle}】${safeTruth}（知情范围：${scope}；${reveal}）`,
         `- [${safeTitle}] ${safeTruth} (known by: ${scope}; ${reveal})`,
       )
+      return escapePromptTag(line, 'epistemic_forbidden_knowledge')
     })
     const fitted = buildBudgetedSection({
       prefix: `<epistemic_forbidden_knowledge>\n${intro}\n`,
       suffix: '\n</epistemic_forbidden_knowledge>',
       lines,
       budget,
-      omittedLine: omittedCount => writingLanguageText(
-        writingLanguage,
-        `- （其余 ${omittedCount} 条未公开秘密因长度上限已省略）`,
-        `- (${omittedCount} additional unrevealed secrets omitted due to length limit)`,
-      ),
+      omittedLine: omittedCount => {
+        if (knownFacts.length > 0) {
+          return writingLanguageText(
+            writingLanguage,
+            `- （其余 ${omittedCount} 条未公开秘密及 ${knownFacts.length} 条已知真相因长度上限已省略）`,
+            `- (${omittedCount} additional unrevealed secrets and ${knownFacts.length} known facts omitted due to length limit)`,
+          )
+        }
+        return writingLanguageText(
+          writingLanguage,
+          `- （其余 ${omittedCount} 条未公开秘密因长度上限已省略）`,
+          `- (${omittedCount} additional unrevealed secrets omitted due to length limit)`,
+        )
+      },
     })
     forbiddenText = fitted.text
     forbiddenOmitted = fitted.omitted
@@ -383,24 +417,38 @@ export function formatEpistemicStorySecretsBlock(
       '【当前视角已知真相】',
       '[Known story facts for current chapter and POV]',
     )
-    const lines = knownFacts.map(secret => writingLanguageText(
+    const lines = knownFacts.map(secret => {
+      const safeTitle = escapePromptTag(secret.title, 'epistemic_forbidden_knowledge')
+      const safeTruth = escapePromptTag(secret.truth, 'epistemic_forbidden_knowledge')
+      const line = writingLanguageText(
+        writingLanguage,
+        `- ${safeTitle}：${safeTruth}`,
+        `- ${safeTitle}: ${safeTruth}`,
+      )
+      return escapePromptTag(line, 'epistemic_forbidden_knowledge')
+    })
+    const knownOmittedLine = (omittedCount: number) => writingLanguageText(
       writingLanguage,
-      `- ${secret.title}：${secret.truth}`,
-      `- ${secret.title}: ${secret.truth}`,
-    ))
+      `- （其余 ${omittedCount} 条已知真相因长度上限已省略）`,
+      `- (${omittedCount} additional known facts omitted due to length limit)`,
+    )
     const separatorCost = forbiddenText ? 2 : 0
     const knownBudget = Number.isFinite(budget) ? Math.max(0, budget - forbiddenText.length - separatorCost) : Infinity
-    knownText = buildBudgetedSection({
+    const knownSection = buildBudgetedSection({
       prefix: `${header}\n`,
       suffix: '',
       lines,
       budget: knownBudget,
-      omittedLine: omittedCount => writingLanguageText(
-        writingLanguage,
-        `- （其余 ${omittedCount} 条已知真相因长度上限已省略）`,
-        `- (${omittedCount} additional known facts omitted due to length limit)`,
-      ),
-    }).text
+      omittedLine: knownOmittedLine,
+    })
+    if (knownSection.text) {
+      knownText = knownSection.text
+    } else {
+      const bareNotice = knownOmittedLine(knownFacts.length)
+      if (bareNotice.length <= knownBudget) {
+        knownText = bareNotice
+      }
+    }
   }
 
   const combinedText = [knownText, forbiddenText].filter(Boolean).join('\n\n')
@@ -448,11 +496,12 @@ export function formatBlueprintStorySecretsBlock(
     } else {
       reveal = writingLanguageText(writingLanguage, '未定揭晓章', 'reveal chapter unset')
     }
-    return writingLanguageText(
+    const line = writingLanguageText(
       writingLanguage,
       `- 【${safeTitle}】${safeTruth}（知情范围：${scope}；${reveal}）`,
       `- [${safeTitle}] ${safeTruth} (known by: ${scope}; ${reveal})`,
     )
+    return escapePromptTag(line, 'epistemic_forbidden_knowledge')
   })
   return buildBudgetedSection({
     prefix: `<epistemic_forbidden_knowledge>\n${intro}\n`,

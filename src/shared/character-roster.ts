@@ -60,6 +60,12 @@ export type CharacterRosterStatus =
   | 'legacy_repair_required'
   | 'inconsistent'
 
+export function isCharacterRosterReadable<T extends { status: string }>(
+  roster: T | null | undefined,
+): roster is T {
+  return roster != null && (roster.status === 'ready' || roster.status === 'empty')
+}
+
 export interface CharacterRosterRelationship {
   targetCharacterId?: string
   target: string

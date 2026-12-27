@@ -144,4 +144,32 @@ describe('createAuthorDraft recovery behavior', () => {
     expect(invoke.mock.calls.filter(([channel]) => channel === 'db:draft-create')).toHaveLength(0)
     expect(toastError).toHaveBeenCalledTimes(1)
   })
+
+  it('preserves recoveredDraftId without creating a duplicate draft when db:draft-list rejects while db:draft-get-meta returns null', async () => {
+    const invoke = vi.fn(async (channel: string) => {
+      if (channel === 'db:draft-list') throw new Error('SQLITE_BUSY')
+      if (channel === 'db:draft-get-meta') return null
+      if (channel === 'db:draft-create') return { success: true, id: 99 }
+      throw new Error(`unexpected IPC ${channel}`)
+    })
+    vi.stubGlobal('window', { aiNovelAPI: { invoke, on: () => () => {} } })
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => undefined)
+    const draftIdCalls: Array<number | null> = []
+
+    const opened = await createAuthorDraft({
+      chapterNumber: 3,
+      chapterTitle: '北堤夜雾',
+      tabId: 'tab-plan',
+      session: SESSION,
+      text: zh => zh,
+      recoveredDraftId: 42,
+      onDraftCreated: id => draftIdCalls.push(id),
+      canSwapTab: () => true,
+    })
+
+    expect(opened).toBe(false)
+    expect(draftIdCalls).toEqual([])
+    expect(invoke.mock.calls.filter(([channel]) => channel === 'db:draft-create')).toHaveLength(0)
+    expect(toastError).toHaveBeenCalledTimes(1)
+  })
 })
