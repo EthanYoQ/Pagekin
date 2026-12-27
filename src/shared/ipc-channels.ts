@@ -1109,7 +1109,7 @@ export interface DatabaseChannels {
     return: AuthorManuscriptImportPreview
   }
   'db:import-run-finalize-parsing': {
-    args: [runId: string, expectedProjectPath: string]
+    args: [runId: string, expectedProjectPath: string, moduleOptions?: import('./import-run').ImportRunModuleOptions]
     return: { success: boolean; preparation?: ImportRunPreparationResult; failure?: Failure }
   }
   'db:import-run-get': { args: [runId: string, expectedProjectPath: string]; return: ImportRunSnapshot | null }

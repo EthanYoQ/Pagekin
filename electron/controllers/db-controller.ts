@@ -413,9 +413,13 @@ export function registerDatabaseController() {
     _event,
     runId: string,
     expectedProjectPath: string,
+    moduleOptions?: import('../../src/shared/import-run').ImportRunModuleOptions,
   ) => {
     assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
-    return { success: true, preparation: ImportRunRepository.finalizeParsing(runId) }
+    const preparation = moduleOptions === undefined
+      ? ImportRunRepository.finalizeParsing(runId)
+      : ImportRunRepository.finalizeParsing(runId, moduleOptions)
+    return { success: true, preparation }
   })
 
   importRuns.handle('db:import-run-author-preview', async (

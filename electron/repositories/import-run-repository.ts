@@ -1911,7 +1911,7 @@ export class ImportRunRepository {
     })()
   }
 
-  static finalizeParsing(runId: string): ImportRunPreparationResult {
+  static finalizeParsing(runId: string, options?: ImportRunModuleOptions): ImportRunPreparationResult {
     let discardOnOptionsInvalid = false
     try {
       return db().transaction(() => {
@@ -1994,6 +1994,14 @@ export class ImportRunRepository {
           newChapterNumbers, conflictChapterNumbers, duplicateChapterNumbers,
         })
         const manifestFingerprint = hashManifest(run.purpose, chapters)
+        if (options !== undefined) {
+          if (run.purpose !== 'reference') throw new Error('IMPORT_RUN_OPTIONS_INVALID')
+          const normalized = validateStrictReferenceOptions(options, readRunStageOptions(runId, run.purpose))
+          reconcileRunModuleOptionsIfChanged(
+            db(), runId, run.purpose, run.effect_namespace, normalized,
+            () => readPortableRuntimeFreeze(getCurrentProjectPath()).assertMutable('import_runs', runId),
+          )
+        }
         const requestedOptions = readRunStageOptions(runId, run.purpose)
         const resumable = matchingResumableRun(run.purpose, run.source_fingerprint, manifestFingerprint)
         if (resumable && resumable.id !== runId) {

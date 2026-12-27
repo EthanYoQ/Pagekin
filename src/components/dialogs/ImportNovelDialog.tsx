@@ -854,12 +854,23 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
       setSplitError('')
       setImportNotice('')
       try {
-        const result = await ipc.invokeWithProjectSession(
-          projectSession,
-          'db:import-run-finalize-parsing',
-          resumableRun.id,
-          project.path,
-        )
+        const finalizeOptions = desiredOptions && optionsDiffer(resumableRun, desiredOptions)
+          ? desiredOptions
+          : undefined
+        const result = finalizeOptions
+          ? await ipc.invokeWithProjectSession(
+              projectSession,
+              'db:import-run-finalize-parsing',
+              resumableRun.id,
+              project.path,
+              finalizeOptions,
+            )
+          : await ipc.invokeWithProjectSession(
+              projectSession,
+              'db:import-run-finalize-parsing',
+              resumableRun.id,
+              project.path,
+            )
         if (!isProjectSessionCurrent(projectSession)) return
         if (!result.success || !result.preparation) throw authorError(currentInterfaceLocale(), resultFailure(result) ?? { note: note('无法完成已解析的导入，请重试。', 'Could not finalize the parsed import. Please try again.', '解析済みの取り込みを完了できませんでした。もう一度お試しください。') })
         await applyPreparation(result.preparation, projectSession, resumableRun.id, desiredOptions)

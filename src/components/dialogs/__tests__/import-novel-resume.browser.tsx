@@ -2085,11 +2085,12 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
     invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
       if (channel === 'db:import-run-list-resumable') return [preparedIsolated, fullyParsedRun]
       if (channel === 'db:import-run-finalize-parsing') {
+        const [, , options] = args as [string, string, Record<string, boolean> | undefined]
         return {
           success: true,
           preparation: {
             classification: 'new',
-            run: finalizedPrepared,
+            run: options ? { ...finalizedPrepared, ...options } : finalizedPrepared,
             newChapterNumbers: [1],
             conflictChapterNumbers: [],
             duplicateChapterNumbers: [],
@@ -2135,23 +2136,18 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
         'db:import-run-finalize-parsing',
         'fully-parsed-editable-run',
         project.path,
-        expect.objectContaining({ projectId: project.id }),
-      )
-    })
-    await vi.waitFor(() => {
-      expect(invoke).toHaveBeenCalledWith(
-        'db:import-run-configure-options',
-        'fully-parsed-editable-run',
         expect.objectContaining({
           referenceIsolated: true,
           skipStyle: false,
           skipGlobal: false,
         }),
-        project.path,
         expect.objectContaining({ projectId: project.id }),
       )
     })
     await vi.waitFor(() => expect(startWorkflow).toHaveBeenCalledTimes(2))
+    expect(invoke.mock.calls.filter(([channel, runId]) => (
+      channel === 'db:import-run-configure-options' && runId === 'fully-parsed-editable-run'
+    ))).toHaveLength(0)
   })
 
   it('在已开始执行的锁定断点上修改模块时会禁用继续导入并提示改点重新开始，还原后重新可用', async () => {

@@ -109,13 +109,20 @@ function parseTagHeader(xml: string, openIndex: number, closeIndex: number): {
 export function extractDocxDocumentXmlText(documentXml: string): string {
   const paragraphs: string[] = []
   const paragraphStack: string[][] = []
-  const alternateStack: Array<{ depth: number; selected: boolean }> = []
+  const alternateStack: Array<{ depth: number; selected: boolean; branchProducedText: boolean }> = []
   let elementDepth = 0
   let skipBranchDepth: number | null = null
   let textDepth = 0
   let skipDepth = 0
   let cursor = 0
   const length = documentXml.length
+
+  const appendText = (chunk: string) => {
+    paragraphStack[paragraphStack.length - 1]!.push(chunk)
+    if (chunk.trim().length > 0) {
+      for (const frame of alternateStack) frame.branchProducedText = true
+    }
+  }
 
   const flushBuffer = (buffer: string[]) => {
     if (buffer.length === 0) return
@@ -129,7 +136,7 @@ export function extractDocxDocumentXmlText(documentXml: string): string {
       const nextTag = documentXml.indexOf('<', cursor)
       const end = nextTag === -1 ? length : nextTag
       if (paragraphStack.length > 0 && textDepth > 0 && skipDepth === 0 && skipBranchDepth === null) {
-        paragraphStack[paragraphStack.length - 1]!.push(decodeXmlEntities(documentXml.slice(cursor, end)))
+        appendText(decodeXmlEntities(documentXml.slice(cursor, end)))
       }
       cursor = end
       continue
@@ -146,7 +153,7 @@ export function extractDocxDocumentXmlText(documentXml: string): string {
       const end = documentXml.indexOf(']]>', cursor + 9)
       if (end === -1) break
       if (paragraphStack.length > 0 && textDepth > 0 && skipDepth === 0 && skipBranchDepth === null) {
-        paragraphStack[paragraphStack.length - 1]!.push(documentXml.slice(cursor + 9, end))
+        appendText(documentXml.slice(cursor + 9, end))
       }
       cursor = end + 3
       continue
@@ -199,7 +206,7 @@ export function extractDocxDocumentXmlText(documentXml: string): string {
             alternateStack.pop()
           }
         } else {
-          alternateStack.push({ depth: tagDepth, selected: false })
+          alternateStack.push({ depth: tagDepth, selected: false, branchProducedText: false })
         }
       }
       continue
@@ -208,12 +215,13 @@ export function extractDocxDocumentXmlText(documentXml: string): string {
     if ((localName === 'Choice' || localName === 'Fallback') && alternateStack.length > 0) {
       const frame = alternateStack[alternateStack.length - 1]!
       if (tagDepth === frame.depth + 1) {
-        if (!closing) {
-          if (frame.selected) {
-            if (!selfClosing) skipBranchDepth = tagDepth
-          } else {
-            frame.selected = true
-          }
+        if (closing) {
+          if (frame.branchProducedText) frame.selected = true
+          frame.branchProducedText = false
+        } else if (frame.selected) {
+          if (!selfClosing) skipBranchDepth = tagDepth
+        } else if (!selfClosing) {
+          frame.branchProducedText = false
         }
         continue
       }

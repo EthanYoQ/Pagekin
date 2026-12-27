@@ -363,6 +363,15 @@ describe('decoupled import intents & reference isolation (zero migration)', () =
     const nestedAlternate = '<w:document><w:body><mc:AlternateContent><mc:Choice Requires="wps"><w:p><w:r><w:t>Outer</w:t></w:r></w:p><mc:AlternateContent><mc:Choice Requires="w14"><w:p><w:r><w:t>Inner</w:t></w:r></w:p></mc:Choice><mc:Fallback><w:p><w:r><w:t>InnerDup</w:t></w:r></w:p></mc:Fallback></mc:AlternateContent></mc:Choice><mc:Fallback><mc:AlternateContent><mc:Choice Requires="w14"><w:p><w:r><w:t>OuterDup</w:t></w:r></w:p></mc:Choice><mc:Fallback><w:p><w:r><w:t>OuterDup2</w:t></w:r></w:p></mc:Fallback></mc:AlternateContent></mc:Fallback></mc:AlternateContent></w:body></w:document>'
     expect(extractDocxDocumentXmlText(nestedAlternate)).toBe('Outer\n\nInner')
 
+    const emptyChoiceWithFallback = '<w:document><w:body><w:p><w:r><w:t>Lead</w:t></w:r></w:p><mc:AlternateContent><mc:Choice Requires="w14"><w:drawing><a:graphic/></w:drawing></mc:Choice><mc:Fallback><w:p><w:r><w:t>Visible</w:t></w:r></w:p></mc:Fallback></mc:AlternateContent><w:p><w:r><w:t>Trail</w:t></w:r></w:p></w:body></w:document>'
+    expect(extractDocxDocumentXmlText(emptyChoiceWithFallback)).toBe('Lead\n\nVisible\n\nTrail')
+
+    const selfClosingAndWhitespaceChoice = '<w:document><w:body><mc:AlternateContent><mc:Choice Requires="w15"/><mc:Choice Requires="w14"><w:p><w:r><w:t>   </w:t></w:r></w:p></mc:Choice><mc:Fallback><w:p><w:r><w:t>Recovered</w:t></w:r></w:p></mc:Fallback></mc:AlternateContent></w:body></w:document>'
+    expect(extractDocxDocumentXmlText(selfClosingAndWhitespaceChoice)).toBe('Recovered')
+
+    const nestedEmptyChoiceFallback = '<w:document><w:body><mc:AlternateContent><mc:Choice Requires="wps"><mc:AlternateContent><mc:Choice Requires="w14"><w:drawing><a:graphic/></w:drawing></mc:Choice><mc:Fallback><w:p><w:r><w:t>InnerVisible</w:t></w:r></w:p></mc:Fallback></mc:AlternateContent></mc:Choice><mc:Fallback><w:p><w:r><w:t>OuterDup</w:t></w:r></w:p></mc:Fallback></mc:AlternateContent></w:body></w:document>'
+    expect(extractDocxDocumentXmlText(nestedEmptyChoiceFallback)).toBe('InnerVisible')
+
     await expect(extractDocxText(Buffer.from('not-a-zip'))).rejects.toThrow('DOCX_INVALID_ARCHIVE')
   })
 
@@ -1141,5 +1150,97 @@ describe('decoupled import intents & reference isolation (zero migration)', () =
 
     await expect(extractDocxText(leArchive)).resolves.toBe('UTF16正文第一段\n\nSecond paragraph')
     await expect(extractDocxText(beArchive)).resolves.toBe('UTF16正文第一段\n\nSecond paragraph')
+  })
+
+  it('applies edited reference module options inside finalizeParsing before duplicate classification', () => {
+    const sourceId = '99999999-9999-4999-8999-999999999999'
+    const sourceFp = '9'.repeat(64)
+    const chapters = [chapter(1, '参考第一章正文'), chapter(2, '参考第二章正文')]
+
+    const prior = ImportRunRepository.prepare(makeRequest(chapters, {
+      runId: 'completed-global-only',
+      sourceFingerprint: sourceFp,
+      sourceIds: [sourceId],
+      sourceFingerprints: [sourceFp],
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: false,
+      skipBlueprints: true,
+    }))
+    expect(prior.classification).toBe('new')
+    const exec = ImportRunRepository.startOrResume('completed-global-only', 'owner-global').execution
+    ImportRunRepository.prepareEffectReceipt({
+      runId: 'completed-global-only',
+      stage: 'global',
+      batchId: 'done',
+      effectKey: 'global-facts',
+      kind: 'project-global-facts',
+      payload: {
+        operationId: 'novel-import-global-completed-global-only',
+        expectedRosterRevision: 0,
+        core: {
+          genre: '奇幻',
+          subGenre: '蒸汽朋克',
+          targetAudience: '男频',
+          totalChapters: 2,
+          wordsPerChapter: 3000,
+          plotStructure: 'three_act',
+          narrativePov: 'third_limited',
+          goldenFinger: '参考金手指',
+          globalGuidance: '参考指导',
+          coreOutline: '参考大纲',
+          worldSetting: '参考世界观',
+          protagonistProfile: '参考主角',
+          premise: '参考前提',
+          worldbuilding: '参考架构世界观',
+          synopsis: '参考情节大纲',
+        },
+        characterEntries: [{ name: '参考角色', role: 'protagonist', personality: '沉着' }],
+      },
+    }, exec)
+    ImportRunRepository.commitEffectReceipt('completed-global-only', 'global', 'done', exec)
+    ImportRunRepository.advanceStage('completed-global-only', 'global', 'refresh', exec)
+    ImportRunRepository.completeBatch('completed-global-only', 'refresh', 'done', exec)
+    ImportRunRepository.complete('completed-global-only', exec)
+
+    ImportRunRepository.beginParsing({
+      runId: 'parsing-global-then-edited',
+      purpose: 'reference',
+      sourceFingerprint: sourceFp,
+      sourceIds: [sourceId],
+      sourceFingerprints: [sourceFp],
+      sourceDisplay: [{ displayName: 'reference.txt', mediaType: 'text/plain', size: 120 }],
+      locale: 'zh-CN',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: false,
+      skipBlueprints: true,
+    })
+    ImportRunRepository.commitParsedSource('parsing-global-then-edited', sourceId, chapters)
+
+    expect(() => ImportRunRepository.finalizeParsing('parsing-global-then-edited', { styleOnly: true }))
+      .toThrow('IMPORT_RUN_OPTIONS_INVALID')
+    expect(ImportRunRepository.get('parsing-global-then-edited')?.stage).toBe('parsing')
+
+    const finalized = ImportRunRepository.finalizeParsing('parsing-global-then-edited', {
+      styleOnly: false,
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: false,
+      skipBlueprints: false,
+    })
+    expect(finalized.classification).toBe('new')
+    expect(finalized.newChapterNumbers).toEqual([1, 2])
+    expect(finalized.duplicateChapterNumbers).toEqual([])
+    expect(finalized.run?.id).toBe('parsing-global-then-edited')
+    expect(finalized.run?.stage).toBe('prepared')
+    expect(finalized.run?.referenceIsolated).toBe(true)
+    expect(finalized.run?.skipStyle).toBeUndefined()
+    expect(finalized.run?.skipGlobal).toBeUndefined()
+    expect(finalized.run?.skipBlueprints).toBeUndefined()
+    expect(importStagesFor(finalized.run!)).toEqual(['style', 'blueprints', 'global', 'refresh', 'completed'])
   })
 })

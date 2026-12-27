@@ -681,6 +681,23 @@ describe('database controller project context guard', () => {
     )).resolves.toEqual({ success: true, preparation })
     expect(mocks.importRunFinalizeParsing).toHaveBeenCalledOnce()
     expect(mocks.importRunFinalizeParsing).toHaveBeenCalledWith('parse-run')
+
+    const editedOptions = {
+      styleOnly: false,
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: false,
+      skipBlueprints: false,
+    }
+    mocks.importRunFinalizeParsing.mockReturnValueOnce(preparation)
+    await expect(handler('db:import-run-finalize-parsing')(
+      {},
+      'parse-run',
+      'C:/projects/A',
+      editedOptions,
+    )).resolves.toEqual({ success: true, preparation })
+    expect(mocks.importRunFinalizeParsing).toHaveBeenLastCalledWith('parse-run', editedOptions)
   })
 
   it('rejects parsing finalization after the project session switches', async () => {
