@@ -16,6 +16,7 @@ import { useLocaleStore } from '../../../../stores/locale-store'
 import { useStageStore } from '../../../../stores/navigation/stage-store'
 import { useProjectStore } from '../../../../stores/project-store'
 import StageLibrary from '../StageLibrary'
+import StageSetup from '../../setup/StageSetup'
 import { clearBookCoverCache } from '../use-book-covers'
 import { resizeViewport } from '../../../ui/__tests__/viewport'
 
@@ -133,6 +134,15 @@ async function mountLibrary() {
   document.body.append(host)
   root = createRoot(host)
   await act(async () => root!.render(<div className="stage-library"><StageLibrary /></div>))
+}
+
+async function mountSetup() {
+  host = document.createElement('div')
+  host.className = 'paper-ink stage-shell'
+  host.style.cssText = 'width: 1440px; height: 900px;'
+  document.body.append(host)
+  root = createRoot(host)
+  await act(async () => root!.render(<StageSetup />))
 }
 
 const findButton = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')]
