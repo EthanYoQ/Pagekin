@@ -30,7 +30,6 @@ import {
   normalizeAuthorOptions,
   readRunOption as readRunOptionFromDb,
   readRunStageOptions as readRunStageOptionsFromDb,
-  reconcileAuthorRunModuleOptionsIfChanged,
   reconcilePreparedResumableRun,
   reconcileRunModuleOptionsIfChanged,
   reconfigurePreparedRunInDb,
@@ -2166,15 +2165,9 @@ export class ImportRunRepository {
             hasCommittedAuthorFinalizationReceipt(resumable)
             || resumable.authority_fingerprint === preview.authorityFingerprint
           ) {
-            reconcileAuthorRunModuleOptionsIfChanged(
-              db(),
-              resumable,
-              normalizeAuthorOptions(candidate),
-              () => readPortableRuntimeFreeze(getCurrentProjectPath()).assertMutable('import_runs', resumable.id),
-            )
             return {
               classification: 'resumable' as const,
-              run: rowToSnapshot(readRunRow(resumable.id)!),
+              run: rowToSnapshot(resumable),
               newChapterNumbers: [],
               conflictChapterNumbers: [],
               duplicateChapterNumbers: authorChapters.map(chapter => chapter.chapterNumber),

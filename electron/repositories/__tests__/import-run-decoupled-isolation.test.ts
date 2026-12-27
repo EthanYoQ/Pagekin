@@ -1253,7 +1253,7 @@ describe('decoupled import intents & reference isolation (zero migration)', () =
     expect(extracted).not.toContain('native code')
   })
 
-  it('reconciles updated author module options on resumable pre-inference match and locks them after inference starts', () => {
+  it('preserves frozen author options on prepare reselect, allows explicit configureOptions pre-inference, and locks after inference starts', () => {
     const authorChapter = chapter(1, '作者第一章原稿正文')
     const preview = FinalizedDraftImportRepository.preview([{
       chapterNumber: authorChapter.number,
@@ -1297,7 +1297,7 @@ describe('decoupled import intents & reference isolation (zero migration)', () =
       content: authorChapter.content,
       wordCount: countDraftUnits(authorChapter.content),
     }])
-    const reconciled = ImportRunRepository.prepare(makeRequest([authorChapter], {
+    const reselected = ImportRunRepository.prepare(makeRequest([authorChapter], {
       runId: 'author-reconcile-reselect',
       purpose: 'author-manuscript',
       sourceFingerprint: 'a'.repeat(64),
@@ -1308,12 +1308,20 @@ describe('decoupled import intents & reference isolation (zero migration)', () =
       skipGlobal: true,
       skipBlueprints: false,
     }))
-    expect(reconciled.classification).toBe('resumable')
-    expect(reconciled.run?.id).toBe(runId)
-    expect(reconciled.run?.authorInference).toBe(true)
-    expect(reconciled.run?.skipStyle).toBeUndefined()
-    expect(reconciled.run?.skipGlobal).toBe(true)
-    expect(reconciled.run?.skipBlueprints).toBeUndefined()
+    expect(reselected.classification).toBe('resumable')
+    expect(reselected.run?.id).toBe(runId)
+    expect(reselected.run?.authorInference).toBe(false)
+
+    const configuredFirst = ImportRunRepository.configureOptions(runId, {
+      authorInference: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: false,
+    })
+    expect(configuredFirst.authorInference).toBe(true)
+    expect(configuredFirst.skipStyle).toBeUndefined()
+    expect(configuredFirst.skipGlobal).toBe(true)
+    expect(configuredFirst.skipBlueprints).toBeUndefined()
 
     const reconfigured = ImportRunRepository.configureOptions(runId, {
       authorInference: true,
@@ -1332,31 +1340,21 @@ describe('decoupled import intents & reference isolation (zero migration)', () =
     ImportRunRepository.advanceStage(runId, 'author-postprocess', 'style', exec2)
     ImportRunRepository.fail(runId, 'style', { code: 'NETWORK_ERROR' }, exec2)
 
-    expect(() => ImportRunRepository.prepare(makeRequest([authorChapter], {
+    expect(() => ImportRunRepository.configureOptions(runId, {
+      authorInference: false,
+    })).toThrow('IMPORT_RUN_OPTIONS_LOCKED')
+
+    const afterLockedReselect = ImportRunRepository.prepare(makeRequest([authorChapter], {
       runId: 'author-reconcile-locked',
       purpose: 'author-manuscript',
       sourceFingerprint: 'a'.repeat(64),
       authorityFingerprint: currentPreview.authorityFingerprint,
       expectedManifestFingerprint: currentPreview.manifestFingerprint,
       authorInference: false,
-    }))).toThrow('IMPORT_RUN_OPTIONS_LOCKED')
-
-    expect(() => ImportRunRepository.configureOptions(runId, {
-      authorInference: false,
-    })).toThrow('IMPORT_RUN_OPTIONS_LOCKED')
-
-    const unchanged = ImportRunRepository.prepare(makeRequest([authorChapter], {
-      runId: 'author-reconcile-unchanged',
-      purpose: 'author-manuscript',
-      sourceFingerprint: 'a'.repeat(64),
-      authorityFingerprint: currentPreview.authorityFingerprint,
-      expectedManifestFingerprint: currentPreview.manifestFingerprint,
-      authorInference: true,
-      skipStyle: false,
-      skipGlobal: false,
-      skipBlueprints: true,
     }))
-    expect(unchanged.classification).toBe('resumable')
-    expect(unchanged.run?.id).toBe(runId)
+    expect(afterLockedReselect.classification).toBe('resumable')
+    expect(afterLockedReselect.run?.id).toBe(runId)
+    expect(afterLockedReselect.run?.authorInference).toBe(true)
+    expect(afterLockedReselect.run?.skipBlueprints).toBe(true)
   })
 })
