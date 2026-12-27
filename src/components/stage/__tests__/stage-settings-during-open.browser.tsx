@@ -46,7 +46,7 @@ let finishOpen: () => void
 let invoke: ReturnType<typeof vi.fn<(channel: string, ...args: unknown[]) => Promise<unknown>>>
 
 const settingsNav = () => host!.querySelector('nav[aria-label="设置分组"]')
-const skillUrl = () => host!.querySelector<HTMLInputElement>('input[aria-label="GitHub Skill 地址"]')
+const skillUrl = () => document.querySelector<HTMLInputElement>('input[aria-label="GitHub Skill 地址"]')
 const settingsPage = () => host!.querySelector('.stage-settings')
 const guidance = () => host!.querySelector<HTMLTextAreaElement>('textarea[aria-label="补充创作指导"]')
 const DRAFT = '全局默认的写作指导'
@@ -54,6 +54,18 @@ const discardDialog = () =>[...document.querySelectorAll('[role="dialog"]')].fin
 
 async function typeSkillUrl() {
   await act(async () => navigate({ kind: 'settings', section: 'skills' }))
+  const importTrigger = await vi.waitFor(() => {
+    const button = [...host!.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === '导入 Skill…')
+    expect(button).toBeTruthy()
+    return button!
+  })
+  await act(async () => importTrigger.click())
+  const githubSummary = await vi.waitFor(() => {
+    const node = [...document.querySelectorAll<HTMLElement>('summary')].find(item => item.textContent?.includes('从 GitHub 导入'))
+    expect(node).toBeTruthy()
+    return node!
+  })
+  await act(async () => githubSummary.click())
   await vi.waitFor(() => expect(skillUrl()).toBeTruthy())
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(skillUrl(), SKILL_URL)

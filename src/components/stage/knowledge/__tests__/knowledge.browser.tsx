@@ -2173,4 +2173,93 @@ describe('常驻参考书档案（拆书参考书架，不受运行历史重启�
     expect(shelves()).toEqual(['创作资料 3', '定稿章节 1', '拆书参考 1'])
     expect(host!.querySelector('[data-testid="kb-reference-archive-archive-retry-ok"]')?.textContent).toContain('旧巷微光')
   })
+
+  it('参考书档案文风有未应用修改时，点击或键盘切换书架都保留档案与草稿，点开其他资料先弹出放弃确认', async () => {
+    const styleArchive = {
+      runId: 'archive-style-dirty',
+      sourceTitle: '青灯夜语',
+      sourceDisplay: [{ displayName: '青灯夜语.txt', mediaType: 'text/plain', size: 120 }],
+      styleOnly: true,
+      referenceIsolated: false,
+      status: 'completed' as const,
+      resumable: false,
+      modules: ['style'] as const,
+      totalChapters: 5,
+      completedChapters: 5,
+      manifestWordCount: 10000,
+      hasStyle: true,
+      hasGlobal: false,
+      hasBlueprints: false,
+      hasKnowledge: false,
+      blueprintCount: 0,
+      characterCount: 0,
+      createdAt: '2026-12-20 12:00:00',
+      updatedAt: '2026-12-20 12:01:00',
+      completedAt: '2026-12-20 12:01:00',
+    }
+    const plain = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-list-reference-archives') return [styleArchive]
+      if (channel === 'db:import-run-get-reference-archive') {
+        return {
+          summary: styleArchive,
+          writingStyle: '原本拆解出的克制白描',
+          core: {},
+          characters: [],
+          blueprints: [],
+          leakCheckSource: { sourceTitle: '青灯夜语', sourceFileNames: ['青灯夜语.txt'], chapterTitles: [], sampleTexts: [], characterNames: [] },
+        }
+      }
+      if (channel === 'db:project-core-get') return { genre: '悬疑', writingStyle: '' }
+      return plain(channel, ...args)
+    })
+
+    await renderPage()
+    await click('拆书参考 1')
+    await act(async () => host!.querySelector<HTMLButtonElement>('[data-testid="kb-reference-archive-archive-style-dirty"]')!.click())
+    const styleEditor = await vi.waitFor(() => {
+      const node = host!.querySelector<HTMLTextAreaElement>('[data-testid="style-draft-editor"]')
+      expect(node).toBeTruthy()
+      return node!
+    })
+
+    await click('创作资料 3')
+    expect(host!.querySelector('[data-testid="kb-reference-archive-reader"]')).toBeNull()
+
+    await click('拆书参考 1')
+    await act(async () => host!.querySelector<HTMLButtonElement>('[data-testid="kb-reference-archive-archive-style-dirty"]')!.click())
+    const reopenedEditor = await vi.waitFor(() => {
+      const node = host!.querySelector<HTMLTextAreaElement>('[data-testid="style-draft-editor"]')
+      expect(node).toBeTruthy()
+      return node!
+    })
+    expect(reopenedEditor.value).toBe('原本拆解出的克制白描')
+    await type(reopenedEditor, '我手改后的未应用文风')
+
+    await click('创作资料 3')
+    expect(host!.querySelector<HTMLTextAreaElement>('[data-testid="style-draft-editor"]')?.value).toBe('我手改后的未应用文风')
+
+    const shelfRadios = () => [...host!.querySelectorAll<HTMLButtonElement>('[aria-label="资料书架"] button[role="radio"]')]
+    await act(async () => {
+      shelfRadios()[2]!.click()
+    })
+    await act(async () => {
+      shelfRadios()[2]!.focus()
+      shelfRadios()[2]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+    })
+    expect(shelfRadios()[1]!.getAttribute('aria-checked')).toBe('true')
+    expect(host!.querySelector<HTMLTextAreaElement>('[data-testid="style-draft-editor"]')?.value).toBe('我手改后的未应用文风')
+
+    await click('创作资料 3')
+    await click(/车站档案/)
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain('放弃未应用的文风修改？'))
+    await click('继续编辑')
+    expect(host!.querySelector<HTMLTextAreaElement>('[data-testid="style-draft-editor"]')?.value).toBe('我手改后的未应用文风')
+
+    await click(/车站档案/)
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain('放弃未应用的文风修改？'))
+    await click('放弃并切换')
+    await vi.waitFor(() => expect(host!.querySelector('[data-testid="kb-reference-archive-reader"]')).toBeNull())
+    expect(styleEditor).toBeTruthy()
+  })
 })

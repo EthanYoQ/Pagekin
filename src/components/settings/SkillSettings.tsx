@@ -117,6 +117,28 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
   const createTriggerRef = useRef<HTMLButtonElement>(null)
   const dialogOpenerRef = useRef<HTMLElement | null>(null)
   const pendingFocusReturnRef = useRef<HTMLElement | null>(null)
+  const retryToastDismissersRef = useRef<Set<() => void>>(new Set())
+
+  useEffect(() => () => {
+    for (const dismiss of retryToastDismissersRef.current) dismiss()
+    retryToastDismissersRef.current.clear()
+  }, [])
+
+  const showRetryToast = (message: string, onRetry: () => void) => {
+    const holder: { dismiss?: () => void } = {}
+    const dismiss = actionToast.show({
+      type: 'error',
+      message,
+      actions: [{ label: text('重试', 'Retry', '再試行'), onClick: onRetry }],
+      onDismiss: () => {
+        if (holder.dismiss) retryToastDismissersRef.current.delete(holder.dismiss)
+      },
+    })
+    if (typeof dismiss === 'function') {
+      holder.dismiss = dismiss
+      retryToastDismissersRef.current.add(dismiss)
+    }
+  }
 
   const activeViewedSkill = isStaleProjectViewer(viewedSkill, projectSession) ? null : viewedSkill
   const activeEditor = isStaleCleanProjectEditor(editor, projectSession) ? null : editor
@@ -375,11 +397,7 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
         return next
       })
     } catch (cause) {
-      actionToast.show({
-        type: 'error',
-        message: displayedErrorMessage(currentInterfaceLocale(), cause),
-        actions: [{ label: text('重试', 'Retry', '再試行'), onClick: () => void updateBinding(stage, skillId) }],
-      })
+      showRetryToast(displayedErrorMessage(currentInterfaceLocale(), cause), () => void updateBinding(stage, skillId))
     } finally {
       setBusy(false)
     }
@@ -432,11 +450,7 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
           throw authorError(currentInterfaceLocale(), titledFallback(fallbackTitle, resultFailure(result)))
         }
       } catch (cause) {
-        actionToast.show({
-          type: 'error',
-          message: displayedErrorMessage(currentInterfaceLocale(), cause),
-          actions: [{ label: text('重试', 'Retry', '再試行'), onClick: () => void removeCustomSkill(skill) }],
-        })
+        showRetryToast(displayedErrorMessage(currentInterfaceLocale(), cause), () => void removeCustomSkill(skill))
         return
       }
 

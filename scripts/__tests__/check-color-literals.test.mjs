@@ -159,3 +159,65 @@ test('拦截新增与扩展前缀的 Tailwind 彩色色阶类，并按精确 tok
     { file: 'src/components/dialogs/ExportDialog.tsx', literal: 'bg-green-500/10', excess: 1 },
   ])
 })
+
+test('拦截逻辑块边框前缀与小数透明度改写，不将 /10.5 误判为基线 /10', () => {
+  assert.deepEqual(
+    findTailwindColorScales(
+      "export const cls = 'border-bs-red-500 border-be-red-500 hover:border-bs-red-500/20 border-b-red-500 bg-red-500/10.5'",
+    ),
+    [
+      { line: 1, literal: 'border-bs-red-500' },
+      { line: 1, literal: 'border-be-red-500' },
+      { line: 1, literal: 'border-bs-red-500/20' },
+      { line: 1, literal: 'border-b-red-500' },
+      { line: 1, literal: 'bg-red-500/10.5' },
+    ],
+  )
+
+  const decimalOpacityRoot = fixture({
+    'src/components/dialogs/ExportDialog.tsx': "export const cls = 'bg-green-500/10 bg-red-500/10.5'\n",
+    'scripts/check-color-literals.mjs': fs.readFileSync(script, 'utf8'),
+  })
+  const decimalCheck = checkColorLiterals(decimalOpacityRoot)
+  assert.deepEqual(decimalCheck.violations, [
+    { file: 'src/components/dialogs/ExportDialog.tsx', line: 1, literal: 'bg-red-500/10.5' },
+  ])
+  assert.deepEqual(decimalCheck.staleBaseline, [
+    { file: 'src/components/dialogs/ExportDialog.tsx', literal: 'bg-red-500/10', excess: 1 },
+  ])
+  const decimalCli = spawnSync(
+    process.execPath,
+    [path.join(decimalOpacityRoot, 'scripts/check-color-literals.mjs')],
+    { encoding: 'utf8', windowsHide: true },
+  )
+  assert.equal(decimalCli.status, 1)
+  assert.match(decimalCli.stderr, /bg-red-500\/10\.5/u)
+
+  const logicalBorderRoot = fixture({
+    'src/components/dialogs/ExportDialog.tsx': [
+      "export const legacy = 'bg-green-500/10 bg-red-500/10'",
+      "export const added = 'border-bs-red-500 border-be-red-500 hover:border-bs-red-500/20 border-b-red-500'",
+    ].join('\n'),
+    'scripts/check-color-literals.mjs': fs.readFileSync(script, 'utf8'),
+  })
+  const logicalCheck = checkColorLiterals(logicalBorderRoot)
+  assert.deepEqual(
+    logicalCheck.violations.map(({ line, literal }) => `${line}:${literal}`),
+    [
+      '2:border-bs-red-500',
+      '2:border-be-red-500',
+      '2:border-bs-red-500/20',
+      '2:border-b-red-500',
+    ],
+  )
+  assert.deepEqual(logicalCheck.staleBaseline, [])
+  const logicalCli = spawnSync(
+    process.execPath,
+    [path.join(logicalBorderRoot, 'scripts/check-color-literals.mjs')],
+    { encoding: 'utf8', windowsHide: true },
+  )
+  assert.equal(logicalCli.status, 1)
+  assert.match(logicalCli.stderr, /border-bs-red-500/u)
+  assert.match(logicalCli.stderr, /border-be-red-500/u)
+  assert.match(logicalCli.stderr, /border-bs-red-500\/20/u)
+})

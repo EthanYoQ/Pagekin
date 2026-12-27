@@ -1361,4 +1361,51 @@ describe('writing skill settings', () => {
     expect(getComputedStyle(warnNode).color).toBe(getComputedStyle(probe).color)
     probe.remove()
   })
+
+  it('dismisses binding and uninstall retry toasts when SkillSettings unmounts', async () => {
+    await act(async () => root?.unmount())
+    const dismissBinding = vi.fn()
+    const dismissUninstall = vi.fn()
+    const showSpy = vi.spyOn(actionToast, 'show')
+      .mockReturnValueOnce(dismissBinding)
+      .mockReturnValueOnce(dismissUninstall)
+
+    invoke.mockClear()
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'skills:list-user') {
+        return [{
+          name: 'custom-voice',
+          baseDir: 'managed://skills/custom-voice',
+          filePath: 'managed://skills/custom-voice/SKILL.md',
+          content: '---\nname: custom-voice\ndescription: Custom voice\nlanguage: bilingual\n---\nKeep rhythm tight.',
+          bundle: { status: 'intact', files: [] },
+        }]
+      }
+      if (channel === 'fs:write-file') throw new Error('DISK_WRITE_FAILED')
+      if (channel === 'skills:uninstall-user') return { success: false, error: 'UNINSTALL_LOCKED' }
+      return ipcResult(channel)
+    })
+
+    root = createRoot(container!)
+    await act(async () => root?.render(<SkillSettings />))
+    await vi.waitFor(() => expect(container?.querySelector('option[value="user:custom-voice"]')).not.toBeNull())
+
+    const draftingSelect = page.getByRole('combobox', { name: 'Drafting' })
+    await act(async () => draftingSelect.selectOptions('user:custom-voice'))
+    await vi.waitFor(() => expect(showSpy).toHaveBeenCalledTimes(1))
+
+    await clickCardMenuItem('custom-voice', 'Uninstall…', 'en-US')
+    const confirmDialog = page.getByRole('dialog', { name: 'Uninstall writing skill' })
+    await expect.element(confirmDialog).toBeVisible()
+    await act(async () => confirmDialog.getByRole('button', { name: 'Confirm' }).click())
+    await vi.waitFor(() => expect(showSpy).toHaveBeenCalledTimes(2))
+
+    expect(dismissBinding).not.toHaveBeenCalled()
+    expect(dismissUninstall).not.toHaveBeenCalled()
+
+    await act(async () => root?.unmount())
+    root = undefined
+    expect(dismissBinding).toHaveBeenCalledTimes(1)
+    expect(dismissUninstall).toHaveBeenCalledTimes(1)
+  })
 })

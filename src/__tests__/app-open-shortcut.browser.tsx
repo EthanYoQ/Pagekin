@@ -25,11 +25,28 @@ let invoke: ReturnType<typeof vi.fn<(channel: string, ...args: unknown[]) => Pro
 
 const discardDialog = () => [...document.querySelectorAll('[role="dialog"]')].find(dialog => dialog.querySelector('h2')?.textContent === '放弃未保存的修改？')
 const dialogButton = (name: string) => [...discardDialog()!.querySelectorAll('button')].find(button => button.textContent === name)
-const skillUrl = () => host.querySelector<HTMLInputElement>('input[aria-label="GitHub Skill 地址"]')
+const skillUrl = () => document.querySelector<HTMLInputElement>('input[aria-label="GitHub Skill 地址"]')
 const calls = (channel: string) => invoke.mock.calls.filter(([called]) => called === channel)
 const pressCtrlO = () => act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', ctrlKey: true, bubbles: true, cancelable: true })) })
 
+async function openSkillImportGithub() {
+  const trigger = await vi.waitFor(() => {
+    const button = [...host.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === '导入 Skill…')
+    expect(button).toBeTruthy()
+    return button!
+  })
+  await act(async () => trigger.click())
+  const summary = await vi.waitFor(() => {
+    const node = [...document.querySelectorAll<HTMLElement>('summary')].find(item => item.textContent?.includes('从 GitHub 导入'))
+    expect(node).toBeTruthy()
+    return node!
+  })
+  await act(async () => summary.click())
+  await vi.waitFor(() => expect(skillUrl()).toBeTruthy())
+}
+
 async function typeSkillUrl(value: string) {
+  if (!skillUrl()) await openSkillImportGithub()
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(skillUrl(), value)
     skillUrl()!.dispatchEvent(new Event('input', { bubbles: true }))
@@ -56,7 +73,9 @@ beforeEach(async () => {
   document.body.append(host)
   root = createRoot(host)
   await act(async () => root.render(<App />))
-  await vi.waitFor(() => expect(skillUrl()).toBeTruthy())
+  await vi.waitFor(() => {
+    expect([...host.querySelectorAll('button')].some(item => item.textContent?.trim() === '导入 Skill…')).toBe(true)
+  })
 })
 
 afterEach(async () => {
@@ -84,6 +103,6 @@ describe('设置页开着时按 Ctrl O 打开作品，选文件夹时取消', ()
     await vi.waitFor(() => expect(calls('dialog:select-folder')).toHaveLength(1))
     expect(discardDialog()).toBeUndefined()
     expect(useLayoutStore.getState().settingsOpen).toBe(true)
-    expect(skillUrl()).toBeTruthy()
+    expect([...host.querySelectorAll('button')].some(item => item.textContent?.trim() === '导入 Skill…')).toBe(true)
   })
 })

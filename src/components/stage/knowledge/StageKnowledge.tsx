@@ -74,6 +74,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
   const { documents, referenceArchives, stats, documentCopy, draftContent, dirty, documentBusy, searchResults, index } = kb
   const [shelf, setShelf] = useState<KnowledgeDocumentRole>('author-material')
   const [selectedArchiveRunId, setSelectedArchiveRunId] = useState<string | null>(null)
+  const [archiveDirty, setArchiveDirty] = useState(false)
   const [pendingDocId, setPendingDocId] = useState<string | null>(null)
   const [pendingArchiveRunId, setPendingArchiveRunId] = useState<string | null>(null)
   const [clearOpen, setClearOpen] = useState(false)
@@ -145,7 +146,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
 
   const pick = (docId: string) => {
     if (docId === kb.selectedDocId && selectedArchiveRunId === null) return
-    if (dirty) {
+    if (dirty || archiveDirty) {
       setPendingArchiveRunId(null)
       setPendingDocId(docId)
     } else {
@@ -156,7 +157,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
 
   const selectShelf = (nextRole: KnowledgeDocumentRole) => {
     setShelf(nextRole)
-    if (selectedArchiveRunId !== null && nextRole !== 'reference') {
+    if (!archiveDirty && selectedArchiveRunId !== null && nextRole !== 'reference') {
       setSelectedArchiveRunId(null)
     }
     if (!dirty && kb.selectedDocId !== null) {
@@ -186,7 +187,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
 
   const pickArchive = (runId: string) => {
     if (runId === selectedArchiveRunId) return
-    if (dirty) {
+    if (dirty || archiveDirty) {
       setPendingDocId(null)
       setPendingArchiveRunId(runId)
     } else {
@@ -352,7 +353,9 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
             <ReferenceArchiveReader
               key={`${project?.sessionLease ?? ''}:${activeArchive.runId}`}
               runId={activeArchive.runId}
+              onDirtyChange={setArchiveDirty}
               onDeleted={deletedId => {
+                setArchiveDirty(false)
                 setSelectedArchiveRunId(currentId => (currentId === deletedId ? null : currentId))
                 void kb.reload()
               }}
@@ -505,23 +508,35 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
               setPendingArchiveRunId(null)
             }
           }}
-          title={text('放弃未保存的修改？', 'Discard unsaved changes?', '未保存の変更を破棄しますか？')}
-          consequence={text(
-            `「${selected ? documentName(selected) : ''}」的项目副本有未保存的修改，切换到「${pendingName ? documentName(pendingName) : (pendingArchive?.sourceTitle ?? '')}」后这些修改会丢失。`,
-            `The project copy of “${selected ? documentName(selected) : ''}” has unsaved changes. Switching to “${pendingName ? documentName(pendingName) : (pendingArchive?.sourceTitle ?? '')}” discards them.`,
-            `「${selected ? documentName(selected) : ''}」のプロジェクト内のコピーに未保存の変更があります。「${pendingName ? documentName(pendingName) : (pendingArchive?.sourceTitle ?? '')}」に切り替えると、その変更は失われます。`,
-          )}
-          recoverability={text(`丢弃后无法恢复。想保留就选「继续编辑」，再按 ${commandLabel('s')} 保存。`, `This cannot be undone. Choose “Keep editing” and press ${commandLabel('s')} to keep them.`, `破棄した変更は復元できません。残すには「編集を続ける」を選び、${commandLabel('s')}で保存してください。`)}
+          title={archiveDirty && activeArchive
+            ? text('放弃未应用的文风修改？', 'Discard unapplied style edits?', '未適用の文体編集を破棄しますか？')
+            : text('放弃未保存的修改？', 'Discard unsaved changes?', '未保存の変更を破棄しますか？')}
+          consequence={archiveDirty && activeArchive
+            ? text(
+                `「${activeArchive.sourceTitle}」里的文风草稿尚未应用到本书，切换到「${pendingName ? documentName(pendingName) : (pendingArchive?.sourceTitle ?? '')}」后这些修改会丢失。`,
+                `The style draft in “${activeArchive.sourceTitle}” has not been applied to this book. Switching to “${pendingName ? documentName(pendingName) : (pendingArchive?.sourceTitle ?? '')}” discards those edits.`,
+                `「${activeArchive.sourceTitle}」の文体下書きはまだ作品に適用されていません。「${pendingName ? documentName(pendingName) : (pendingArchive?.sourceTitle ?? '')}」に切り替えると、その編集は失われます。`,
+              )
+            : text(
+                `「${selected ? documentName(selected) : ''}」的项目副本有未保存的修改，切换到「${pendingName ? documentName(pendingName) : (pendingArchive?.sourceTitle ?? '')}」后这些修改会丢失。`,
+                `The project copy of “${selected ? documentName(selected) : ''}” has unsaved changes. Switching to “${pendingName ? documentName(pendingName) : (pendingArchive?.sourceTitle ?? '')}” discards them.`,
+                `「${selected ? documentName(selected) : ''}」のプロジェクト内のコピーに未保存の変更があります。「${pendingName ? documentName(pendingName) : (pendingArchive?.sourceTitle ?? '')}」に切り替えると、その変更は失われます。`,
+              )}
+          recoverability={archiveDirty && activeArchive
+            ? text('丢弃后无法恢复。想保留就选「继续编辑」，再应用到本书文风。', 'This cannot be undone. Choose “Keep editing” and apply the style to keep your edits.', '破棄した編集は復元できません。残すには「編集を続ける」を選び、作品の文体に適用してください。')
+            : text(`丢弃后无法恢复。想保留就选「继续编辑」，再按 ${commandLabel('s')} 保存。`, `This cannot be undone. Choose “Keep editing” and press ${commandLabel('s')} to keep them.`, `破棄した変更は復元できません。残すには「編集を続ける」を選び、${commandLabel('s')}で保存してください。`)}
           confirmLabel={text('放弃并切换', 'Discard and switch', '変更を破棄して切り替え')}
           cancelLabel={text('继续编辑', 'Keep editing', '編集を続ける')}
           onConfirm={() => {
             if (pendingArchiveRunId) {
-              kb.discardDraft()
+              if (dirty) kb.discardDraft()
+              setArchiveDirty(false)
               setSelectedArchiveRunId(pendingArchiveRunId)
               setPendingArchiveRunId(null)
               return
             }
             if (pendingDocId) {
+              setArchiveDirty(false)
               setSelectedArchiveRunId(null)
               setPendingDocId(null)
               void kb.openDocument(pendingDocId)
