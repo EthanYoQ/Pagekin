@@ -1408,4 +1408,55 @@ describe('writing skill settings', () => {
     expect(dismissBinding).toHaveBeenCalledTimes(1)
     expect(dismissUninstall).toHaveBeenCalledTimes(1)
   })
+
+  it('ignores stale retry toast clicks while another SkillSettings operation is busy', async () => {
+    await act(async () => root?.unmount())
+    const capturedRetries: Array<() => void | Promise<void>> = []
+    vi.spyOn(actionToast, 'show').mockImplementation(options => {
+      if (options.actions?.[0]?.onClick) capturedRetries.push(options.actions[0].onClick)
+      return () => {}
+    })
+
+    let writeCalls = 0
+    let releaseSecondWrite: (() => void) | null = null
+    invoke.mockClear()
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'skills:list-user') {
+        return [{
+          name: 'custom-voice',
+          baseDir: 'managed://skills/custom-voice',
+          filePath: 'managed://skills/custom-voice/SKILL.md',
+          content: '---\nname: custom-voice\ndescription: Custom voice\nlanguage: bilingual\n---\nKeep rhythm tight.',
+          bundle: { status: 'intact', files: [] },
+        }]
+      }
+      if (channel === 'fs:write-file') {
+        writeCalls += 1
+        if (writeCalls === 1) throw new Error('DISK_WRITE_FAILED')
+        await new Promise<void>(resolve => { releaseSecondWrite = resolve })
+        return { success: true }
+      }
+      return ipcResult(channel)
+    })
+
+    root = createRoot(container!)
+    await act(async () => root?.render(<SkillSettings />))
+    await vi.waitFor(() => expect(container?.querySelector('option[value="user:custom-voice"]')).not.toBeNull())
+
+    const draftingSelect = page.getByRole('combobox', { name: 'Drafting' })
+    const reviewSelect = page.getByRole('combobox', { name: 'Review' })
+    await act(async () => draftingSelect.selectOptions('user:custom-voice'))
+    await vi.waitFor(() => expect(capturedRetries).toHaveLength(1))
+
+    await act(async () => reviewSelect.selectOptions('user:custom-voice'))
+    await vi.waitFor(() => expect(writeCalls).toBe(2))
+    expect((draftingSelect.element() as HTMLSelectElement).disabled).toBe(true)
+
+    await act(async () => { void capturedRetries[0]?.() })
+    expect(writeCalls).toBe(2)
+    expect((draftingSelect.element() as HTMLSelectElement).disabled).toBe(true)
+
+    await act(async () => releaseSecondWrite?.())
+    await vi.waitFor(() => expect((draftingSelect.element() as HTMLSelectElement).disabled).toBe(false))
+  })
 })

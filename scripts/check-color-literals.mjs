@@ -7,7 +7,7 @@ export const TOKEN_FILE = 'src/styles/paper-ink/tokens.css'
 const SCANNED_EXTENSIONS = new Set(['.ts', '.tsx', '.css'])
 
 const COLOR_LITERAL = /(?<![\w&/])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![\w-])|\b(?:rgba?|hsla?)\(/gi
-const TAILWIND_COLOR_SCALE = /(?<![\w-])(?:bg|text|border(?:-(?:[trblxyse]|bs|be))?|ring(?:-offset)?|outline|accent|caret|decoration|from|via|to|fill|stroke|divide|placeholder|shadow)-(?:red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|slate|gray|zinc|neutral|stone)-\d{2,3}(?:\/(?:\d+(?:\.\d+)?|\[[^\]\s]+\]))?(?![\w./-])/g
+const TAILWIND_COLOR_SCALE = /(?<![\w-])(?:bg|text(?:-shadow)?|border(?:-(?:[trblxyse]|bs|be))?|(?:inset-)?ring(?:-offset)?|outline|accent|caret|decoration|from|via|to|fill|stroke|divide|placeholder|(?:inset-|drop-)?shadow)-(?:red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|slate|gray|zinc|neutral|stone)-\d{2,3}(?:\/(?:\d+(?:\.\d+)?|\[[^\]\s]+\]))?(?![\w./-])/g
 
 export const TAILWIND_COLOR_SCALE_BASELINE = Object.freeze({
   'src/components/dialogs/ArchitectureConfirmDialog.tsx': Object.freeze([

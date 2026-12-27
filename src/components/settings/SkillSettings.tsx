@@ -117,7 +117,20 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
   const createTriggerRef = useRef<HTMLButtonElement>(null)
   const dialogOpenerRef = useRef<HTMLElement | null>(null)
   const pendingFocusReturnRef = useRef<HTMLElement | null>(null)
+  const pendingOperationsRef = useRef(0)
   const retryToastDismissersRef = useRef<Set<() => void>>(new Set())
+  const updateBindingRef = useRef<(stage: WritingSkillStage, skillId: string) => Promise<void>>(async () => {})
+  const removeCustomSkillRef = useRef<(skill: LoadedSkill) => Promise<void>>(async () => {})
+
+  const isOperationBusy = () => pendingOperationsRef.current > 0
+  const beginBusy = () => {
+    pendingOperationsRef.current += 1
+    setBusy(true)
+  }
+  const endBusy = () => {
+    pendingOperationsRef.current = Math.max(0, pendingOperationsRef.current - 1)
+    setBusy(pendingOperationsRef.current > 0)
+  }
 
   useEffect(() => () => {
     for (const dismiss of retryToastDismissersRef.current) dismiss()
@@ -252,26 +265,26 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
   }, [projectSession])
 
   const retryLoad = async () => {
-    if (busy) return
-    setBusy(true)
+    if (isOperationBusy()) return
+    beginBusy()
     try {
       await reload(liveProjectSession())
     } catch (cause) {
       setLoadError(failureText(currentInterfaceLocale(), caughtFailure(cause)))
     } finally {
-      setBusy(false)
+      endBusy()
     }
   }
 
   const openImportDialog = () => {
-    if (busy) return
+    if (isOperationBusy()) return
     rememberDialogOpener(importTriggerRef.current)
     setImportError(null)
     setImportOpen(true)
   }
 
   const closeImportDialog = () => {
-    if (busy) return
+    if (isOperationBusy()) return
     setImportOpen(false)
     setCandidate(null)
     setSourceUrl('')
@@ -286,7 +299,8 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
   }
 
   const inspectSource = async () => {
-    setBusy(true)
+    if (isOperationBusy()) return
+    beginBusy()
     setImportError(null)
     setCandidate(null)
     try {
@@ -298,12 +312,13 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
     } catch (cause) {
       setImportError(displayedErrorMessage(currentInterfaceLocale(), cause))
     } finally {
-      setBusy(false)
+      endBusy()
     }
   }
 
   const runLocalInspection = async (load: () => Promise<LocalInspectResult>) => {
-    setBusy(true)
+    if (isOperationBusy()) return
+    beginBusy()
     setImportError(null)
     try {
       const result = await load()
@@ -317,7 +332,7 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
       setCandidate(null)
       setImportError(displayedErrorMessage(currentInterfaceLocale(), cause))
     } finally {
-      setBusy(false)
+      endBusy()
     }
   }
 
@@ -335,17 +350,18 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
   }
 
   const installCandidate = async () => {
-    if (!candidate?.inspection.compatible) return
+    if (isOperationBusy() || !candidate?.inspection.compatible) return
     const targetProject = effectiveInstallScope === 'project' ? projectSession : null
     const copy = installSkillConfirmCopy(candidate.inspection.metadata.name, targetProject !== null, text)
     if (!await confirmAction(copy.message, { title: copy.title })) return
+    if (isOperationBusy()) return
     if (targetProject && !sameProjectSessionContext(targetProject, liveProjectSession())) {
       setImportError(failureText(currentInterfaceLocale(), {
         note: note('当前作品已切换，未安装该 Skill。', 'The open book changed, so the skill was not installed.', '開いている作品が切り替わったためインストールしませんでした。'),
       }))
       return
     }
-    setBusy(true)
+    beginBusy()
     setImportError(null)
     try {
       const options: InstallWritingSkillOptions | undefined = targetProject
@@ -381,13 +397,13 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
       setCandidate(null)
       setImportError(displayedErrorMessage(currentInterfaceLocale(), cause))
     } finally {
-      setBusy(false)
+      endBusy()
     }
   }
 
   const updateBinding = async (stage: WritingSkillStage, skillId: string) => {
-    if (!projectSession || busy) return
-    setBusy(true)
+    if (!projectSession || isOperationBusy()) return
+    beginBusy()
     try {
       await saveWritingSkillBinding(projectSession, stage, skillId || null, undefined, undefined, writingLanguage)
       setBindings(projectSession, previous => {
@@ -397,9 +413,9 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
         return next
       })
     } catch (cause) {
-      showRetryToast(displayedErrorMessage(currentInterfaceLocale(), cause), () => void updateBinding(stage, skillId))
+      showRetryToast(displayedErrorMessage(currentInterfaceLocale(), cause), () => void updateBindingRef.current(stage, skillId))
     } finally {
-      setBusy(false)
+      endBusy()
     }
   }
 
@@ -421,7 +437,7 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
   }
 
   const removeCustomSkill = async (skill: LoadedSkill) => {
-    if (busy || skill.source === 'builtin') return
+    if (isOperationBusy() || skill.source === 'builtin') return
     const isProjectSkill = skill.source === 'project'
     const targetProject = isProjectSkill ? skill.projectSession ?? null : projectSession
     if (isProjectSkill && (!targetProject || !sameProjectSessionContext(targetProject, liveProjectSession()))) {
@@ -430,13 +446,14 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
     }
     const copy = removeSkillConfirmCopy(skill, isProjectSkill, text)
     if (!await confirmAction(copy.message, { title: copy.title, danger: true })) return
+    if (isOperationBusy()) return
     const activeSession = liveProjectSession()
     if (isProjectSkill && (!targetProject || !sameProjectSessionContext(targetProject, activeSession))) {
       toast.error(failureText(currentInterfaceLocale(), { note: BOOK_CHANGED_CANCEL_NOTE }))
       return
     }
 
-    setBusy(true)
+    beginBusy()
     const unbindSession = isProjectSkill ? targetProject : activeSession
     try {
       try {
@@ -450,7 +467,7 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
           throw authorError(currentInterfaceLocale(), titledFallback(fallbackTitle, resultFailure(result)))
         }
       } catch (cause) {
-        showRetryToast(displayedErrorMessage(currentInterfaceLocale(), cause), () => void removeCustomSkill(skill))
+        showRetryToast(displayedErrorMessage(currentInterfaceLocale(), cause), () => void removeCustomSkillRef.current(skill))
         return
       }
 
@@ -465,9 +482,14 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
         toast.error(failureText(currentInterfaceLocale(), unbindWarning ?? titledFailure(refreshFailedTitle, reasonOf(refreshCause))))
       }
     } finally {
-      setBusy(false)
+      endBusy()
     }
   }
+
+  useEffect(() => {
+    updateBindingRef.current = updateBinding
+    removeCustomSkillRef.current = removeCustomSkill
+  })
 
   const preferredSkillLanguage = resolvePreferredSkillLanguage(writingLanguage, !projectLocked, interfaceLocale)
 
@@ -629,7 +651,7 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
 
     if (!saved) return
     const editedSkill = currentEditor.kind === 'edit' ? currentEditor.skill : null
-    setBusy(true)
+    beginBusy()
     setEditor(null)
     setEditorError(null)
     scheduleFocusReturn()
@@ -650,7 +672,7 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
         ),
       ))
     } finally {
-      setBusy(false)
+      endBusy()
     }
   }
 

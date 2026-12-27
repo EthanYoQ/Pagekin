@@ -220,4 +220,34 @@ test('拦截逻辑块边框前缀与小数透明度改写，不将 /10.5 误判�
   assert.match(logicalCli.stderr, /border-bs-red-500/u)
   assert.match(logicalCli.stderr, /border-be-red-500/u)
   assert.match(logicalCli.stderr, /border-bs-red-500\/20/u)
+
+  const compoundRoot = fixture({
+    'src/components/dialogs/ExportDialog.tsx': [
+      "export const legacy = 'bg-green-500/10 bg-red-500/10'",
+      "export const added = 'inset-shadow-red-500 text-shadow-red-500 drop-shadow-red-500 inset-ring-red-500 shadow-red-500'",
+    ].join('\n'),
+    'scripts/check-color-literals.mjs': fs.readFileSync(script, 'utf8'),
+  })
+  const compoundCheck = checkColorLiterals(compoundRoot)
+  assert.deepEqual(
+    compoundCheck.violations.map(({ line, literal }) => `${line}:${literal}`),
+    [
+      '2:inset-shadow-red-500',
+      '2:text-shadow-red-500',
+      '2:drop-shadow-red-500',
+      '2:inset-ring-red-500',
+      '2:shadow-red-500',
+    ],
+  )
+  assert.deepEqual(compoundCheck.staleBaseline, [])
+  const compoundCli = spawnSync(
+    process.execPath,
+    [path.join(compoundRoot, 'scripts/check-color-literals.mjs')],
+    { encoding: 'utf8', windowsHide: true },
+  )
+  assert.equal(compoundCli.status, 1)
+  assert.match(compoundCli.stderr, /inset-shadow-red-500/u)
+  assert.match(compoundCli.stderr, /text-shadow-red-500/u)
+  assert.match(compoundCli.stderr, /drop-shadow-red-500/u)
+  assert.match(compoundCli.stderr, /inset-ring-red-500/u)
 })
