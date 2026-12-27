@@ -197,5 +197,5 @@ export function useResumeImportRun(run: WorkflowRun) {
     }
   }, [canResume, importRunId, resumeMode, run.projectPath, run.uiLocale, session, sessionKey, snapshot])
 
-  return { canResume, resuming, resumeMode, resume }
+  return { canResume, resuming, resumeMode, purpose: snapshot?.purpose ?? null, resume }
 }

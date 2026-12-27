@@ -50,8 +50,9 @@ export default function StageTabs({ tabs, activeTabId, onSelect, onClose, onMove
       {tabs.map((tab, index) => {
         const active = tab.id === activeTabId
         const name = stageTabName(tab, text)
+        const showDirtyDot = Boolean(tab.dirty && !(tab.unsavedCopy && tab.unsavedCopyMeta?.kind === 'annotations'))
         return (
-          <div key={tab.id} className="stage-tab" role="presentation" data-active={active || undefined} data-dirty={tab.dirty || undefined}>
+          <div key={tab.id} className="stage-tab" role="presentation" data-active={active || undefined} data-dirty={showDirtyDot || undefined}>
             <button
               type="button"
               role="tab"
@@ -69,7 +70,7 @@ export default function StageTabs({ tabs, activeTabId, onSelect, onClose, onMove
               type="button"
               className="stage-tab-close"
               tabIndex={-1}
-              aria-label={tab.dirty
+              aria-label={showDirtyDot
                 ? text(`关闭「${name}」，有未保存的修改`, `Close “${name}” (unsaved changes)`, `「${name}」を閉じる（未保存の変更あり）`)
                 : text(`关闭「${name}」`, `Close “${name}”`, `「${name}」を閉じる`)}
               onClick={() => onClose(tab.id)}

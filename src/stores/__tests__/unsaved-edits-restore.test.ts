@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { isChapterViewTab, isProseDocumentTab } from '../../components/stage/chapter/chapter-tab-routing'
-import { translate } from '../../i18n/core'
+import { selectCopy, translate, type LocalizedText } from '../../i18n/core'
+import { SUPPORTED_LOCALES } from '../../i18n/types'
+import { isChapterAnnotationCopyName, staleAnnotationCopyName, unsavedCopyName } from '../unsaved-copy-text'
 import type { ProjectData } from '../../shared/ipc-channels'
 import { buildUnsavedEdits, type LedgerEntry, type UnsavedEdits } from '../../shared/unsaved-edits'
 import { makeChapterDraftEphemeralTarget, useChapterEphemeralDraftStore } from '../chapter-ephemeral-draft-store'
@@ -216,7 +218,7 @@ describe('把留存放回编辑器', () => {
     })
     expect(useEditorStore.getState().tabs).toEqual([
       expect.objectContaining({
-        name: '第 3 章 · 批注 · 未保存副本',
+        name: '第 3 章 · 失效批注（只读）',
         unsavedCopy: true,
         unsavedCopyMeta: { kind: 'annotations', chapterNumber: 3 },
         dirty: true,
@@ -239,7 +241,7 @@ describe('把留存放回编辑器', () => {
     expect(useChapterEphemeralDraftStore.getState().getInlineAnnotations(target, doc)).toEqual([])
     expect(useEditorStore.getState().tabs).toEqual([
       expect.objectContaining({
-        name: '第 3 章 · 批注 · 未保存副本',
+        name: '第 3 章 · 失效批注（只读）',
         unsavedCopy: true,
         dirty: true,
         content: expect.stringContaining('放慢节奏'),
@@ -381,5 +383,16 @@ describe('把留存放回编辑器', () => {
     expect(useEditorStore.getState().tabs).toEqual([
       expect.objectContaining({ filePath: 'ai-novel://core/premise', content: '新前提', savedContent: '旧前提', dirty: true }),
     ])
+  })
+
+  it('三语下失效批注副本名与带未保存后缀的副本名都能被识别', () => {
+    for (const locale of SUPPORTED_LOCALES) {
+      const text: LocalizedText = (zh, en, ja, params) => selectCopy(locale, zh, en, ja, params)
+      const exact = staleAnnotationCopyName(3, text)
+      const suffixed = unsavedCopyName(exact, text)
+      expect(isChapterAnnotationCopyName(exact, 3)).toBe(true)
+      expect(isChapterAnnotationCopyName(suffixed, 3)).toBe(true)
+      expect(isChapterAnnotationCopyName(exact, 4)).toBe(false)
+    }
   })
 })

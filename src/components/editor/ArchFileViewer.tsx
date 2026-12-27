@@ -68,34 +68,25 @@ function castTextForView(markdown: string): string {
   return markdown.replace(/^# (?:角色图谱|Character graph)\n+/u, '')
 }
 
-type AnnotationBannerDescriptor = {
-  color: 'var(--warn)' | 'var(--ink-2)'
-  icon: 'loading' | 'copy-only' | 'ready'
-  label: string
-}
-
-function annotationRevisionBanner(
+function annotationRevisionNotice(
   revision: AnnotationRevision,
   text: (zh: string, en: string, ja: string) => string,
-): AnnotationBannerDescriptor {
+): { tone: 'info' | 'warn'; title: string } {
   if (revision.status === 'loading') {
     return {
-      color: 'var(--ink-2)',
-      icon: 'loading',
-      label: text('正在根据批注统一修改…', 'Revising from annotations…', '注釈をもとに一括修正中…'),
+      tone: 'info',
+      title: text('正在根据批注统一修改…', 'Revising from annotations…', '注釈をもとに一括修正中…'),
     }
   }
   if (revision.status === 'copy-only') {
     return {
-      color: 'var(--warn)',
-      icon: 'copy-only',
-      label: text('批注修改结果仅可复制', 'Revision can only be copied', '修正結果はコピーのみ可能です'),
+      tone: 'warn',
+      title: text('批注修改结果仅可复制', 'Revision can only be copied', '修正結果はコピーのみ可能です'),
     }
   }
   return {
-    color: 'var(--ink-2)',
-    icon: 'ready',
-    label: text('批注修改已生成，请在预览中确认', 'Revision ready. Confirm in preview.', '修正案ができました。プレビューで確認してください'),
+    tone: 'info',
+    title: text('批注修改已生成，请在预览中确认', 'Revision ready. Confirm in preview.', '修正案ができました。プレビューで確認してください'),
   }
 }
 
@@ -103,39 +94,30 @@ function renderAnnotationRevisionBanner(
   revision: AnnotationRevision | null,
   text: (zh: string, en: string, ja: string) => string,
 ) {
-  if (!revision) return null
-  const banner = annotationRevisionBanner(revision, text)
+  if (!revision || revision.phase === 'review') return null
+  const notice = annotationRevisionNotice(revision, text)
   return (
-    <div
-      role="status"
-      className="flex items-center justify-between gap-3 px-3 py-2 text-xs flex-shrink-0"
-      style={{
-        color: banner.color,
-        backgroundColor: 'var(--surface)',
-        borderBottom: '1px solid var(--rule-strong)',
-      }}
-    >
-      <div className="flex items-center gap-2 min-w-0">
-        {renderAnnotationBannerIcon(banner.icon)}
-        <span className="truncate">{banner.label}</span>
-      </div>
-      {revision.reveal && (
-        <Button variant="text" size="sm" onClick={revision.reveal}>
-          {text('回到预览', 'Back to preview', 'プレビューに戻る')}
-        </Button>
-      )}
+    <div className="arch-annotation-notice">
+      <Notice
+        tone={notice.tone}
+        title={notice.title}
+        actions={(revision.reveal || revision.discard) ? (
+          <>
+            {revision.reveal && (
+              <Button variant="secondary" size="sm" onClick={revision.reveal}>
+                {text('回到预览', 'Back to preview', 'プレビューに戻る')}
+              </Button>
+            )}
+            {revision.discard && (
+              <Button variant="text" size="sm" onClick={revision.discard}>
+                {text('放弃修改', 'Discard revision', '修正案を破棄')}
+              </Button>
+            )}
+          </>
+        ) : undefined}
+      />
     </div>
   )
-}
-
-function renderAnnotationBannerIcon(icon: AnnotationBannerDescriptor['icon']) {
-  if (icon === 'loading') {
-    return <Loader2 size={13} className="flex-shrink-0 animate-spin" style={{ color: 'var(--accent)' }} aria-hidden="true" />
-  }
-  if (icon === 'copy-only') {
-    return <AlertTriangle size={13} className="flex-shrink-0" style={{ color: 'var(--warn)' }} aria-hidden="true" />
-  }
-  return <Sparkles size={13} className="flex-shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
 }
 
 function detectStepKey(filePath: string): ArchStepKey | null {
@@ -608,6 +590,8 @@ function ArchFileViewerSession({
       onSave={isCharacterProjection ? undefined : handleSave}
       onCharCountChange={setCharCount}
       onAnnotationRevisionChange={isCharacterProjection ? undefined : setAnnotationRevision}
+      batchMergePreview={!isCharacterProjection}
+      batchMergeVersionLabel={meta ? text(...meta.view) : text('架构文档', 'Architecture document', '物語の構成文書')}
       hideStatusBar
       placeholder={text(
         '尚未生成内容，点击右上角「AI 生成」或直接在此编辑...',

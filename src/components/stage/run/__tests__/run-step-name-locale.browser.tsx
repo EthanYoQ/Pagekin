@@ -127,3 +127,32 @@ it('运行胶囊：标题已含步骤名时中文界面不重复，切到英文�
   await showIn('en-US')
   expect(capsule()).toBe('第 4 章 · 生成草稿待审 · Chapter 4 · Generate review draft')
 })
+
+it('作者原稿导入步骤名不含工程术语且中英日文一致', async () => {
+  const importRun: WorkflowRun = {
+    id: 'author-import',
+    projectPath: session.projectPath,
+    projectSession: session,
+    writingLanguage: 'zh-CN',
+    uiLocale: 'zh-CN',
+    type: 'novel_import',
+    title: '导入作者原稿',
+    status: 'completed',
+    currentStepIndex: 3,
+    createdAt: '2026-12-01T00:00:00.000Z',
+    steps: [
+      { id: '1', name: { key: 'import.author-commit' }, status: 'completed', logs: [] },
+      { id: '2', name: { key: 'import.author-publish' }, status: 'completed', logs: [] },
+      { id: '3', name: { key: 'import.author-postprocess' }, status: 'completed', logs: [] },
+      { id: '4', name: { key: 'import.blueprints' }, status: 'completed', logs: [] },
+      { id: '5', name: { key: 'import.refresh' }, status: 'completed', logs: [] },
+    ],
+  } as WorkflowRun
+  useWorkflowStore.setState({ history: [importRun] })
+  await act(async () => root.render(<Card />))
+  expect(stepNames()).toEqual(['保存定稿', '写入正文文件', '更新章节要点与角色状态', '为缺蓝图的章补蓝图', '整理作品'])
+  await showIn('en-US')
+  expect(stepNames()).toEqual(['Save finalized chapters', 'Write manuscript files', 'Update chapter notes and character states', 'Fill in missing chapter blueprints', 'Tidy up book'])
+  await showIn('ja-JP')
+  expect(stepNames()).toEqual(['定稿を保存', '本文ファイルを書き出す', '章の要点と人物の状態を更新', 'ブループリントのない章を補完', '作品を整理'])
+})

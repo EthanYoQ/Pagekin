@@ -51,14 +51,16 @@ describe('useStaleAnnotationToast', () => {
     warning,
     projectKey,
     chapterNumber,
+    suppressed,
     onDismiss,
   }: {
     warning: StaleAnnotationWarning | null
     projectKey?: string
     chapterNumber?: number
+    suppressed?: boolean
     onDismiss?: () => void
   }) {
-    useStaleAnnotationToast({ warning, projectKey, chapterNumber, onDismiss })
+    useStaleAnnotationToast({ warning, projectKey, chapterNumber, suppressed, onDismiss })
     return null
   }
 
@@ -103,7 +105,7 @@ describe('useStaleAnnotationToast', () => {
     ))
 
     await expect.element(page.getByText('有 2 条批注因正文改动已失效')).toBeVisible()
-    await expect.element(page.getByText('已另存为只读「未保存副本」标签页供查阅。')).toBeVisible()
+    await expect.element(page.getByText('已放进「失效批注（只读）」标签页供查阅。')).toBeVisible()
     expect(page.getByRole('button', { name: '查看副本' }).query()).toBeNull()
 
     await act(async () => {
@@ -273,6 +275,74 @@ describe('useStaleAnnotationToast', () => {
     expect(onDismiss).toHaveBeenCalledOnce()
     expect(useEditorStore.getState().activeTabId).toBe('copy-meta-newer')
   })
+
+  it('同一份失效批注警告在反复开关侧页切换 suppressed 时不重复弹通知，新警告到来才会再次弹出', async () => {
+    const warning = { invalidatedCount: 1, snippets: ['旧句甲'] }
+    await act(async () => root.render(
+      <StaleToastHarness warning={warning} projectKey="C:\\novels\\A" chapterNumber={3} suppressed={false} />,
+    ))
+    await expect.element(page.getByText('有 1 条批注因正文改动已失效')).toBeVisible()
+
+    await act(async () => root.render(
+      <StaleToastHarness warning={warning} projectKey="C:\\novels\\A" chapterNumber={3} suppressed={true} />,
+    ))
+    await vi.waitFor(() => expect(document.querySelector('.pi-toast:not([data-exiting])')).toBeNull())
+
+    await act(async () => root.render(
+      <StaleToastHarness warning={warning} projectKey="C:\\novels\\A" chapterNumber={3} suppressed={false} />,
+    ))
+    await new Promise(resolve => setTimeout(resolve, 60))
+    expect(document.querySelector('.pi-toast:not([data-exiting])')).toBeNull()
+
+    await act(async () => root.render(
+      <StaleToastHarness
+        warning={{ invalidatedCount: 2, snippets: ['旧句甲', '旧句乙'] }}
+        projectKey="C:\\novels\\A"
+        chapterNumber={3}
+        suppressed={false}
+      />,
+    ))
+    await expect.element(page.getByText('有 2 条批注因正文改动已失效')).toBeVisible()
+  })
+
+  it('8 秒自动到期不清除失效批注警告，只有用户手动关闭通知才清除', async () => {
+    vi.useFakeTimers()
+    const onDismiss = vi.fn()
+    try {
+      await act(async () => root.render(
+        <StaleToastHarness
+          warning={{ invalidatedCount: 1, snippets: ['超时测试句'] }}
+          projectKey="C:\\novels\\A"
+          chapterNumber={3}
+          suppressed={false}
+          onDismiss={onDismiss}
+        />,
+      ))
+      expect(document.querySelector('.pi-toast:not([data-exiting])')?.textContent).toContain('有 1 条批注因正文改动已失效')
+
+      await act(async () => { vi.advanceTimersByTime(8200) })
+      expect(document.querySelector('.pi-toast:not([data-exiting])')).toBeNull()
+      expect(onDismiss).not.toHaveBeenCalled()
+
+      await act(async () => root.render(
+        <StaleToastHarness
+          warning={{ invalidatedCount: 2, snippets: ['手动关闭句一', '手动关闭句二'] }}
+          projectKey="C:\\novels\\A"
+          chapterNumber={3}
+          suppressed={false}
+          onDismiss={onDismiss}
+        />,
+      ))
+      const closeBtn = document.querySelector<HTMLButtonElement>('.pi-toast button[aria-label="关闭通知"]')!
+      expect(closeBtn).not.toBeNull()
+      await act(async () => closeBtn.click())
+      await act(async () => { vi.advanceTimersByTime(200) })
+      expect(onDismiss).toHaveBeenCalledOnce()
+      expect(document.querySelector('.pi-toast')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('EditorAnnotationPanel', () => {
@@ -365,13 +435,39 @@ describe('EditorAnnotationPanel', () => {
     await expect.element(page.getByRole('dialog', { name: '清空本章批注？' })).not.toBeInTheDocument()
   })
 
-  it('面板按 1.5.6 卡片式排布：批注意见在引文上方，底部操作栏固定且无内部分隔横线', async () => {
+  it('面板按改进后审稿卡片排布：批注意见在引文上方，头尾各有 1px 分隔线，失效批注以无框 Notice 展示', async () => {
+    const onDismissStaleWarning = vi.fn()
+    useEditorStore.setState({
+      tabs: [
+        {
+          id: 'tab-3',
+          name: '第 3 章',
+          type: 'chapter',
+          draftId: 301,
+          chapterNumber: 3,
+          projectKey: 'C:\\novels\\A',
+        },
+        {
+          id: 'copy-stale-3',
+          name: '第 3 章 · 失效批注（只读）',
+          type: 'chapter',
+          unsavedCopy: true,
+          unsavedCopyMeta: { kind: 'annotations', chapterNumber: 3 },
+          projectKey: 'C:\\novels\\A',
+        },
+      ],
+      activeTabId: 'tab-3',
+    })
     await act(async () => root.render(
       <EditorAnnotationPanel
         themeName="light"
         chapterAnnotations
         persisted
         annotations={TWO_ANNOTATIONS}
+        staleWarning={{ invalidatedCount: 1, snippets: ['旧句'] }}
+        projectKey="C:\\novels\\A"
+        chapterNumber={3}
+        onDismissStaleWarning={onDismissStaleWarning}
         onClear={vi.fn()}
         onLocate={vi.fn()}
         onRemove={vi.fn()}
@@ -383,11 +479,18 @@ describe('EditorAnnotationPanel', () => {
     const head = panel.querySelector<HTMLElement>('.cm-annotations-head')!
     const foot = panel.querySelector<HTMLElement>('.cm-annotations-foot')!
     const card = panel.querySelector<HTMLElement>('.cm-annotation')!
+    const notice = panel.querySelector<HTMLElement>('.pi-notice')!
     const textRect = card.querySelector<HTMLElement>('.cm-annotation-text')!.getBoundingClientRect()
     const quoteRect = card.querySelector<HTMLElement>('.cm-annotation-quote')!.getBoundingClientRect()
     expect(textRect.top).toBeLessThan(quoteRect.top)
-    expect(getComputedStyle(head).borderBottomWidth).toBe('0px')
-    expect(getComputedStyle(foot).borderTopWidth).toBe('0px')
+    expect(getComputedStyle(head).borderBottomWidth).toBe('1px')
+    expect(getComputedStyle(foot).borderTopWidth).toBe('1px')
     expect(Math.round(foot.getBoundingClientRect().bottom)).toBe(Math.round(panel.getBoundingClientRect().bottom))
+    expect(notice).not.toBeNull()
+    expect(notice.textContent).toContain('有 1 条批注因正文改动已失效')
+    expect(getComputedStyle(notice).borderTopWidth).toBe('0px')
+    await act(async () => page.getByRole('button', { name: '查看副本' }).click())
+    expect(onDismissStaleWarning).toHaveBeenCalledOnce()
+    expect(useEditorStore.getState().activeTabId).toBe('copy-stale-3')
   })
 })

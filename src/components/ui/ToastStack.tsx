@@ -6,8 +6,10 @@ import { caughtFailure, failureText } from '../../i18n/app-errors'
 import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
 import { Button } from './Button'
 import { toastStackMount } from './ink-overlay'
+import { onToastSafeBottomChange, syncToastSafeBottom, useToastSafeBottomSync } from './toast-safe-bottom'
 
 export type ToastTone = 'ok' | 'info' | 'warn' | 'danger'
+export type ToastDismissReason = 'user' | 'timeout' | 'action' | 'programmatic' | 'evicted'
 
 export interface ToastStackAction {
   label: string
@@ -20,7 +22,7 @@ interface ToastStackInput {
   message: string
   actions?: ToastStackAction[]
   duration: number
-  onDismiss?: () => void
+  onDismiss?: (reason: ToastDismissReason) => void
 }
 
 interface ToastStackEntry extends ToastStackInput {
@@ -64,10 +66,10 @@ function ensureStack() {
 
 const liveEntries = (list: ToastStackEntry[]) => list.filter(entry => !entry.exiting)
 
-function dismissToast(id: number) {
+function dismissToast(id: number, reason: ToastDismissReason) {
   const leaving = liveEntries(entries).find(entry => entry.id === id)
   if (!leaving) return
-  leaving.onDismiss?.()
+  leaving.onDismiss?.(reason)
   publish(entries.map(entry => (entry.id === id ? { ...entry, exiting: true } : entry)))
   setTimeout(() => publish(entries.filter(entry => entry.id !== id)), EXIT_MS)
 }
@@ -86,7 +88,7 @@ export function pushToast(input: ToastStackInput): () => void {
   const same = !input.actions?.length && live.find(entry => !entry.actions?.length && entry.tone === input.tone && entry.message === input.message)
   if (same) {
     publish(entries.map(entry => (entry === same ? { ...entry, postedAt: now } : entry)))
-    return () => dismissToast(same.id)
+    return () => dismissToast(same.id, 'programmatic')
   }
   const ordinary = live.filter(entry => !isPinned(entry))
   const keep = Math.max(0, TOAST_STACK_LIMIT - 1 - (live.length - ordinary.length))
@@ -96,8 +98,8 @@ export function pushToast(input: ToastStackInput): () => void {
     .slice(0, Math.max(0, ordinary.length - keep))
   const id = ++counter
   publish([...entries, { ...input, id, postedAt: now, exiting: false }])
-  victims.forEach(victim => dismissToast(victim.id))
-  return () => dismissToast(id)
+  victims.forEach(victim => dismissToast(victim.id, 'evicted'))
+  return () => dismissToast(id, 'programmatic')
 }
 
 export function keepToastStackClickable(event: { target: EventTarget | null; preventDefault: () => void }) {
@@ -122,7 +124,7 @@ function ToastCard({ entry, paused }: { entry: ToastStackEntry; paused: boolean 
   useEffect(() => {
     if (paused || entry.exiting || entry.duration <= 0) return
     const startedAt = Date.now()
-    const timer = setTimeout(() => dismissToast(entry.id), remaining.current)
+    const timer = setTimeout(() => dismissToast(entry.id, 'timeout'), remaining.current)
     return () => {
       clearTimeout(timer)
       remaining.current -= Date.now() - startedAt
@@ -135,7 +137,7 @@ function ToastCard({ entry, paused }: { entry: ToastStackEntry; paused: boolean 
     } catch (error) {
       pushToast({ tone: 'danger', message: `${text('操作失败', 'Action failed', '操作に失敗しました。')}\n\n${failureText(currentInterfaceLocale(), caughtFailure(error))}`, duration: 8000 })
     } finally {
-      dismissToast(entry.id)
+      dismissToast(entry.id, 'action')
     }
   }
 
@@ -154,7 +156,7 @@ function ToastCard({ entry, paused }: { entry: ToastStackEntry; paused: boolean 
         <p className="pi-toast-title">{title}</p>
         {detail && <p className="pi-toast-text">{detail}</p>}
       </div>
-      <Button variant="icon" size="sm" aria-label={text('关闭通知', 'Dismiss notification', '通知を閉じる')} onClick={() => dismissToast(entry.id)}>
+      <Button variant="icon" size="sm" aria-label={text('关闭通知', 'Dismiss notification', '通知を閉じる')} onClick={() => dismissToast(entry.id, 'user')}>
         <X aria-hidden />
       </Button>
       {entry.actions && entry.actions.length > 0 && (
@@ -183,8 +185,10 @@ function ToastStack() {
   const stackRef = useRef<HTMLDivElement>(null)
   const newestId = useRef(0)
   if (paused && items.length === 0) setPaused(false)
+  useToastSafeBottomSync(items.length > 0)
 
   useLayoutEffect(() => {
+    syncToastSafeBottom()
     const stack = stackRef.current
     if (stack) {
       const newest = items.at(-1)?.id ?? 0
@@ -207,9 +211,18 @@ function ToastStack() {
   }, [items])
 
   useEffect(() => {
-    const onResize = () => { if (stackRef.current) measureOverflow(stackRef.current, false) }
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
+    const remeasure = () => { if (stackRef.current) measureOverflow(stackRef.current, false) }
+    const unsubscribeSafeBottom = onToastSafeBottomChange(remeasure)
+    const stackObserver = typeof ResizeObserver === 'undefined' || !stackRef.current
+      ? null
+      : new ResizeObserver(remeasure)
+    if (stackObserver && stackRef.current) stackObserver.observe(stackRef.current)
+    window.addEventListener('resize', remeasure)
+    return () => {
+      unsubscribeSafeBottom()
+      stackObserver?.disconnect()
+      window.removeEventListener('resize', remeasure)
+    }
   }, [])
 
   return (

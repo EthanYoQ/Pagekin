@@ -83,6 +83,11 @@ interface DraftState {
     status: DraftStatus,
     expectedProjectSession?: ProjectSessionContext,
   ) => Promise<void>
+  updateCachedDraftWordCount: (
+    draftId: number,
+    wordCount: number,
+    expectedProjectSession: ProjectSessionContext,
+  ) => void
   invalidateChapter: (chapterNumber: number) => void
   applyMergedRevision: (
     chapterNumber: number | undefined,
@@ -239,6 +244,26 @@ export const useDraftStore = create<DraftState>()((set, get) => ({
     )
     if (!isDraftProjectSessionCurrent(projectSession)) return
     await get().loadChapterDrafts(chapterNumber, project.path, projectSession)
+  },
+
+  updateCachedDraftWordCount: (draftId, wordCount, expectedProjectSession) => {
+    set(s => {
+      if (!sameProjectSessionContext(s.dataProjectSession, expectedProjectSession)) return s
+      for (const [chapterKey, list] of Object.entries(s.draftsByChapter)) {
+        const index = list.findIndex(draft => draft.id === draftId)
+        if (index < 0) continue
+        if (list[index]!.wordCount === wordCount) return s
+        const updated = [...list]
+        updated[index] = { ...updated[index]!, wordCount }
+        return {
+          draftsByChapter: {
+            ...s.draftsByChapter,
+            [Number(chapterKey)]: updated,
+          },
+        }
+      }
+      return s
+    })
   },
 
   invalidateChapter: (chapterNumber) => {

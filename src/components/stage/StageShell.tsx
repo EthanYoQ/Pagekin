@@ -13,6 +13,7 @@ import type { ProjectData } from '../../shared/ipc-channels'
 import ClearProjectDataDialog from '../dialogs/ClearProjectDataDialog'
 import { leaveSettingsThen, openProjectFolder } from '../settings/unsaved-settings'
 import type { MenuGroupSpec } from '../ui/Menu'
+import { syncToastSafeBottom } from '../ui/toast-safe-bottom'
 import NewWorkDialog from './library/NewWorkDialog'
 import { SETTINGS_PAGES } from './settings/settings-pages'
 import { preloadStagePages } from './stage-pages'
@@ -24,7 +25,7 @@ import StageWorkspace from './StageWorkspace'
 import { proseFindLabel } from './chapter/prose-find-label'
 import TrashDialog from './trash/TrashDialog'
 import { useChapterTrash } from './trash/use-chapter-trash'
-import { CHAPTER_PHASE_TEXT, CHAPTER_RUNNING_TEXT, RESOURCE_NAMES, STAGE_NAMES, stageTabName } from './stage-text'
+import { chapterStatusText, RESOURCE_NAMES, STAGE_NAMES, stageTabName } from './stage-text'
 import { refreshStageWork, useLandingPage, useStageView, useStageWorkRefresh, type StageView } from './use-stage-work'
 import { commandLabel } from './shortcut-keys'
 import { useStageShortcuts } from './use-stage-shortcuts'
@@ -83,8 +84,15 @@ export default function StageShell({ theme }: { theme: Theme }) {
 
   const settingsOpen = useLayoutStore(s => s.settingsOpen)
   const settingsSection = useLayoutStore(s => s.settingsSection)
+  const sheet = useStageStore(s => s.sheet)
+  const activeTabId = useEditorStore(s => s.activeTabId)
   const proseFind = useStageStore(s => s.proseFind)
   const toggleFocus = useCallback(() => useStageStore.setState(state => ({ focus: !state.focus, palette: null })), [])
+
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => { syncToastSafeBottom() })
+    return () => cancelAnimationFrame(frame)
+  }, [sheet, activeTabId, focus, library, settingsOpen])
 
   const workMenu = useMemo<MenuGroupSpec[]>(() => [
     { id: 'work', items: [
@@ -110,7 +118,7 @@ export default function StageShell({ theme }: { theme: Theme }) {
     const chapters = view.chapters.map(row => paletteItem('chapter', {
       id: `chapter-${row.number}`, chapter: row.number,
       label: row.title ? `${chapterLabel(row.number, text)} · ${row.title}` : chapterLabel(row.number, text),
-      meta: text(...(row.running ? CHAPTER_RUNNING_TEXT : CHAPTER_PHASE_TEXT[row.phase])),
+      meta: chapterStatusText(row, text),
       run: () => navigate({ kind: 'chapter', chapterNumber: row.number }),
     }))
     const references = hasProject && !library ? [

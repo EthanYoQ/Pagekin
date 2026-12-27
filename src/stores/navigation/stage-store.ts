@@ -36,6 +36,7 @@ interface StageState {
 export interface MergeChoices {
   picks: Readonly<Record<number, HunkPick>>
   segTexts: Readonly<Record<number, string>>
+  exactRevised?: boolean
 }
 
 export const useStageStore = create<StageState>()(() => ({

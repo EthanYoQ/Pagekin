@@ -567,17 +567,17 @@ describe('运行侧页', () => {
     })
     afterEach(() => useLLMStore.setState(before, true))
 
-    it('被拦后设置没变：点继续不发请求，提示先换模型；换了之后按钮写明新模型', async () => {
+    it('被拦后设置没变：继续按钮禁用并静默说明原因且提供「去设置」；换了之后按钮写明新模型', async () => {
       batches = stopped('content-blocked')
       await render()
-      await vi.waitFor(() => expect(labels()).toEqual(['继续此批次']))
-      await click('继续此批次')
-      await vi.waitFor(() => expect(host!.querySelector('[role="alert"]')?.textContent).toBe(CHANGE_FIRST))
+      await vi.waitFor(() => expect(labels()).toEqual(['继续此批次', '去设置']))
+      expect(button('继续此批次')?.disabled).toBe(true)
+      expect(host!.querySelector('.run-note')?.textContent).toBe(CHANGE_FIRST)
       expect(startWorkflow).not.toHaveBeenCalled()
 
       await act(async () => assign('乙'))
       expect(labels()).toEqual(['改用「模型乙」继续'])
-      expect(host!.querySelector('[role="alert"]')).toBeNull()
+      expect(host!.querySelector('.run-note')).toBeNull()
       expect(switches()).toEqual([])
       await click('改用「模型乙」继续')
       await act(async () => assign('丙'))
@@ -585,14 +585,14 @@ describe('运行侧页', () => {
       expect(switches()).toEqual([{ batchId: '批次', stage: 'finalization', modelId: '乙' }])
     })
 
-    it('停在写稿被拦：提示给「写稿」换模型；换了之后按钮写明新模型，点下去换的是写稿', async () => {
+    it('停在写稿被拦：直接禁用继续并提示给「写稿」换模型；换了之后按钮写明新模型，点下去换的是写稿', async () => {
       const [batch] = stopped('content-blocked')
       batches = [{ ...batch, completedChapters: [], stalled: { ...batch!.stalled, stage: 'drafting' } }]
       assign('乙')
       await render()
-      await vi.waitFor(() => expect(labels()).toEqual(['继续此批次']))
-      await click('继续此批次')
-      await vi.waitFor(() => expect(host!.querySelector('[role="alert"]')?.textContent).toBe('内容被模型服务拦截。请给「写稿」换模型再继续。'))
+      await vi.waitFor(() => expect(labels()).toEqual(['继续此批次', '去设置']))
+      expect(button('继续此批次')?.disabled).toBe(true)
+      expect(host!.querySelector('.run-note')?.textContent).toBe('内容被模型服务拦截。请给「写稿」换模型再继续。')
       await act(async () => useLLMStore.setState({ stageModelIds: { drafting: '乙' } }))
       expect(labels()).toEqual(['改用「模型乙」继续'])
       await click('改用「模型乙」继续')
@@ -618,13 +618,13 @@ describe('运行侧页', () => {
       expect(switches()).toEqual([])
     })
 
-    it('模型没了又没有别的可用：提示去设置里添加', async () => {
+    it('模型没了又没有别的可用：禁用继续并提示去设置里添加', async () => {
       batches = stopped('model-missing')
       useLLMStore.setState({ models: [], defaultModelId: null })
       await render()
-      await vi.waitFor(() => expect(labels()).toEqual(['继续此批次']))
-      await click('继续此批次')
-      await vi.waitFor(() => expect(host!.querySelector('[role="alert"]')?.textContent).toContain('设置 → AI 模型'))
+      await vi.waitFor(() => expect(labels()).toEqual(['继续此批次', '去设置']))
+      expect(button('继续此批次')?.disabled).toBe(true)
+      expect(host!.querySelector('.run-note')?.textContent).toContain('设置 → AI 模型')
       expect(startWorkflow).not.toHaveBeenCalled()
     })
 

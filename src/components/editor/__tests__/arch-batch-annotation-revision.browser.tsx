@@ -11,6 +11,7 @@ import type { ProjectData } from '../../../shared/ipc-channels'
 import { useEditorStore } from '../../../stores/editor-store'
 import { useLLMStore } from '../../../stores/llm-store'
 import { useLocaleStore } from '../../../stores/locale-store'
+import { useStageStore } from '../../../stores/navigation/stage-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { useWorkflowStore } from '../../../stores/workflow-store'
 import ArchFileViewer from '../ArchFileViewer'
@@ -59,6 +60,7 @@ const originalProject = useProjectStore.getState()
 const originalEditor = useEditorStore.getState()
 const originalLLM = useLLMStore.getState()
 const originalWorkflow = useWorkflowStore.getState()
+const originalStage = useStageStore.getState()
 
 const nextFrames = () => act(async () => {
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
@@ -251,12 +253,13 @@ afterEach(async () => {
   useEditorStore.setState(originalEditor, true)
   useLLMStore.setState(originalLLM, true)
   useWorkflowStore.setState(originalWorkflow, true)
+  useStageStore.setState(originalStage, true)
   vi.restoreAllMocks()
 })
 
 describe('ArchFileViewer long-document batch annotation revision (#1480)', () => {
-  it('keeps loading and preview visible when line 1 is virtualized, pins on scroll away, and applies on replace', async () => {
-    const { view, scroller } = await annotateBottomParagraph()
+  it('keeps loading visible when line 1 is virtualized, opens MergeView on completion, and applies merged changes', async () => {
+    const { view } = await annotateBottomParagraph()
 
     await act(async () => page.getByRole('button', { name: '统一修改（1）' }).click())
     await nextFrames()
@@ -266,6 +269,7 @@ describe('ArchFileViewer long-document batch annotation revision (#1480)', () =>
     await expect.element(toolbar).toBeVisible()
     await expect.element(toolbar.getByText('正在生成', { exact: false })).toBeVisible()
     await expect.element(page.getByText('正在根据批注统一修改…')).toBeVisible()
+    expect(host.querySelector('.arch-annotation-notice .pi-notice')).not.toBeNull()
     expect(host.querySelector<HTMLElement>('.cm-selbar')?.dataset.pinned).toBeUndefined()
     await expect.element(page.getByRole('button', { name: '回到预览' })).not.toBeInTheDocument()
 
@@ -276,32 +280,38 @@ describe('ArchFileViewer long-document batch annotation revision (#1480)', () =>
     await scrollEditorTo(0)
     await expect.element(toolbar).toBeVisible()
     await vi.waitFor(() => expect(host.querySelector<HTMLElement>('.cm-selbar')?.dataset.pinned).toBe('true'))
+    expect(getComputedStyle(host.querySelector<HTMLElement>('.cm-selbar[data-pinned="true"]')!).borderTopWidth).toBe('0px')
     await expect.element(page.getByRole('button', { name: '回到预览' })).toBeVisible()
-    const pinnedRect = host.querySelector<HTMLElement>('.cm-selbar')!.getBoundingClientRect()
-    expect(pinnedRect.top).toBeGreaterThanOrEqual(0)
-    expect(pinnedRect.bottom).toBeLessThanOrEqual(window.innerHeight)
 
     const revisedDoc = LONG_WORLDBUILDING.replace(TARGET_PARAGRAPH, REVISED_PARAGRAPH)
     await act(async () => finishExecution?.({ fullText: revisedDoc, finishReason: 'stop' }))
     await nextFrames()
 
-    await expect.element(toolbar.getByRole('button', { name: '替换' })).toBeEnabled()
+    expect(host.querySelector('.cm-selbar')).toBeNull()
+    const mergeView = host.querySelector<HTMLElement>('.arch-merge-view .stage-ch-merge')
+    expect(mergeView).not.toBeNull()
+    await expect.element(page.getByRole('button', { name: '完成合并' })).toBeEnabled()
+    await act(async () => page.getByRole('button', { name: '全部用修稿' }).click())
+    const activeChoiceKeys = Object.keys(useStageStore.getState().mergeChoices)
+    expect(activeChoiceKeys).toHaveLength(1)
+    expect(activeChoiceKeys[0]).toContain('ai-novel://core/worldbuilding')
+    await act(async () => page.getByRole('button', { name: '稍后再合并' }).click())
+    await nextFrames()
+
+    expect(host.querySelector('.arch-merge-view')).toBeNull()
+    expect(view.state.doc.toString()).not.toContain(REVISED_PARAGRAPH)
     await expect.element(page.getByText('批注修改已生成，请在预览中确认')).toBeVisible()
-    const previewBox = host.querySelector<HTMLElement>('.cm-selbar')!.getBoundingClientRect()
-    const replaceBox = toolbar.getByRole('button', { name: '替换' }).element().getBoundingClientRect()
-    expect(replaceBox.bottom).toBeLessThanOrEqual(previewBox.bottom + 1)
-    expect(replaceBox.top).toBeGreaterThanOrEqual(previewBox.top)
+    await expect.element(page.getByRole('button', { name: '回到预览' })).toBeVisible()
+    await expect.element(page.getByRole('button', { name: '放弃修改' })).toBeVisible()
 
     await act(async () => page.getByRole('button', { name: '回到预览' }).click())
     await nextFrames()
-    await nextFrames()
-    expect(scroller.scrollTop).toBeGreaterThan(0)
-    await vi.waitFor(() => expect(host.querySelector<HTMLElement>('.cm-selbar')?.dataset.pinned).toBeUndefined())
-    await expect.element(page.getByRole('button', { name: '回到预览' })).not.toBeInTheDocument()
+    expect(host.querySelector('.arch-merge-view .stage-ch-merge')).not.toBeNull()
 
-    await act(async () => toolbar.getByRole('button', { name: '替换' }).click())
+    await act(async () => page.getByRole('button', { name: '完成合并' }).click())
     await vi.waitFor(() => expect(view.state.doc.toString()).toContain(REVISED_PARAGRAPH))
-    expect(host.querySelector('.cm-selbar')).toBeNull()
+    expect(host.querySelector('.arch-merge-view')).toBeNull()
+    expect(Object.keys(useStageStore.getState().mergeChoices)).toEqual([])
   })
 
   it('scrolls to the first annotation when triggered from the top of a long document', async () => {
@@ -364,7 +374,8 @@ describe('ArchFileViewer long-document batch annotation revision (#1480)', () =>
 
       expect(uncaught).toEqual([])
       await expect.element(page.getByText('批注修改结果仅可复制')).toBeVisible()
-      await expect.element(page.getByRole('toolbar', { name: '选中文字的操作' })).toBeVisible()
+      await expect.element(page.getByRole('button', { name: '完成合并' })).toBeDisabled()
+      await expect.element(page.getByRole('button', { name: '复制改写结果' })).toBeVisible()
     } finally {
       window.removeEventListener('error', onError)
     }
@@ -413,7 +424,7 @@ describe('ArchFileViewer long-document batch annotation revision (#1480)', () =>
     expect(pinnedBar.getBoundingClientRect().top).toBeGreaterThanOrEqual(findPanel.getBoundingClientRect().bottom - 1)
   })
 
-  it('keeps preview action buttons unclipped when context warnings, note, and stacked errors overflow', async () => {
+  it('renders copy-only MergeView cleanly when sources changed during batch revision', async () => {
     extraOmitted = [
       { kind: 'characters', reason: 'budget' },
       { kind: 'threads', reason: 'budget' },
@@ -431,23 +442,11 @@ describe('ArchFileViewer long-document batch annotation revision (#1480)', () =>
     }))
     await nextFrames()
 
-    const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(new Error('denied'))
-    const toolbar = page.getByRole('toolbar', { name: '选中文字的操作' })
-    await act(async () => toolbar.getByRole('button', { name: '复制' }).click())
-    await nextFrames()
-    writeText.mockRestore()
-
-    await expect.element(toolbar.getByRole('note')).toBeVisible()
-    await expect.element(toolbar.getByText('复制失败')).toBeVisible()
-
-    const previewBox = host.querySelector<HTMLElement>('.cm-selbar-preview')!.getBoundingClientRect()
-    const bodyEl = host.querySelector<HTMLElement>('.cm-selbar-body')!
-    const actionsBox = host.querySelector<HTMLElement>('.cm-selbar-actions')!.getBoundingClientRect()
-    const cancelBox = toolbar.getByRole('button', { name: '取消' }).element().getBoundingClientRect()
-    expect(bodyEl.scrollHeight).toBeGreaterThan(bodyEl.clientHeight)
-    expect(actionsBox.bottom).toBeLessThanOrEqual(previewBox.bottom + 1)
-    expect(cancelBox.bottom).toBeLessThanOrEqual(previewBox.bottom + 1)
-    expect(cancelBox.top).toBeGreaterThanOrEqual(previewBox.top)
+    expect(host.querySelector('.arch-merge-view .stage-ch-merge')).not.toBeNull()
+    await expect.element(page.getByText('批注修改结果仅可复制')).toBeVisible()
+    await expect.element(page.getByRole('button', { name: '完成合并' })).toBeDisabled()
+    await expect.element(page.getByRole('button', { name: '复制改写结果' })).toBeVisible()
+    await expect.element(page.getByRole('button', { name: '稍后再合并' })).toBeEnabled()
   })
 
   it('parks an active AI preview offscreen in a fitContent editor without soft-locking on return', async () => {
@@ -693,6 +692,46 @@ describe('ArchFileViewer long-document batch annotation revision (#1480)', () =>
     const staleCoords = view.coordsAtPos(originalFrom)
     expect(staleCoords === null || staleCoords.bottom < scrollerRect.top).toBe(true)
     await vi.waitFor(() => expect(host.querySelector<HTMLElement>('.cm-selbar')?.dataset.pinned).toBeUndefined())
+    await expect.element(page.getByRole('button', { name: '回到预览' })).not.toBeInTheDocument()
+  })
+
+  it('detects live CodeMirror edits made while deferred and clears scoped merge choices on discard', async () => {
+    const { view } = await annotateBottomParagraph()
+    await act(async () => page.getByRole('button', { name: '统一修改（1）' }).click())
+    await nextFrames()
+    await nextFrames()
+
+    const revisedDoc = LONG_WORLDBUILDING.replace(TARGET_PARAGRAPH, REVISED_PARAGRAPH)
+    await act(async () => finishExecution?.({ fullText: revisedDoc, finishReason: 'stop' }))
+    await nextFrames()
+
+    await act(async () => page.getByRole('button', { name: '全部用修稿' }).click())
+    const keysBeforeLater = Object.keys(useStageStore.getState().mergeChoices)
+    expect(keysBeforeLater).toHaveLength(1)
+    expect(keysBeforeLater[0]).toContain('ai-novel://core/worldbuilding')
+
+    await act(async () => page.getByRole('button', { name: '稍后再合并' }).click())
+    await nextFrames()
+    expect(host.querySelector('.arch-merge-view')).toBeNull()
+
+    await act(async () => {
+      view.dispatch({ changes: { from: 0, to: 0, insert: '作者暂离后补充的新段落。\n\n' } })
+    })
+    await nextFrames()
+
+    await act(async () => page.getByRole('button', { name: '回到预览' }).click())
+    await nextFrames()
+    expect(host.querySelector('.arch-merge-view .stage-ch-merge')).not.toBeNull()
+    await expect.element(page.getByText('正文或原目标已变化', { exact: false })).toBeVisible()
+    await expect.element(page.getByRole('button', { name: '完成合并' })).toBeDisabled()
+    await expect.element(page.getByRole('button', { name: '复制改写结果' })).toBeVisible()
+
+    await act(async () => page.getByRole('button', { name: '稍后再合并' }).click())
+    await nextFrames()
+    await act(async () => page.getByRole('button', { name: '放弃修改' }).click())
+    await nextFrames()
+
+    expect(Object.keys(useStageStore.getState().mergeChoices)).toEqual([])
     await expect.element(page.getByRole('button', { name: '回到预览' })).not.toBeInTheDocument()
   })
 })

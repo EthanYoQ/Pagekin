@@ -1,6 +1,6 @@
 import type { LocalizedText } from '../../../i18n/core'
 import { useEffect, useRef } from 'react'
-import { OctagonAlert, RefreshCw, RotateCcw } from 'lucide-react'
+import { ChevronRight, RefreshCw } from 'lucide-react'
 import { catalogNote, failureText, reasonOf } from '../../../i18n/app-errors'
 import { finalizationStepErrorMessage, getChapterFinalizeScope } from '../../../services/workflows/workflow-utils'
 import {
@@ -12,6 +12,7 @@ import {
 import { postProcessStepName } from '../../../shared/run-step-names'
 import type { ErrorDisplayLocale } from '../../../i18n/types'
 import { activeInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
+import { navigate } from '../../../stores/navigation/navigation-intents'
 import { useStageStore } from '../../../stores/navigation/stage-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { useWorkflowStore } from '../../../stores/workflow-store'
@@ -27,99 +28,16 @@ function stepDetail(presentation: 'success' | 'pending' | 'failed' | 'retired', 
   return error ? finalizationStepErrorMessage(locale, error, text) : text('失败', 'Failed', '失敗')
 }
 
-function refreshFailureDetail(failureCode: string | null, text: LocalizedText, locale: ErrorDisplayLocale): string {
+function refreshFailureReason(failureCode: string | null, text: LocalizedText, locale: ErrorDisplayLocale): string {
   if (!failureCode) {
     return text(
-      '重新生成未完成，已保留原有结果。',
-      'Regeneration did not finish; existing result kept.',
-      '再生成を完了できませんでした。元の結果は保持されています。',
+      '重新生成未完成，请稍后重试或检查模型设置。',
+      'Regeneration did not finish. Try again later or check model settings.',
+      '再生成を完了できませんでした。しばらくしてから再試行するか、モデル設定を確認してください。',
     )
   }
-  const rawReason = describeFinalizationRefreshError(failureCode, text)
+  return describeFinalizationRefreshError(failureCode, text)
     ?? failureText(locale, reasonOf(failureCode) ?? { note: catalogNote('error.unregisteredCode') })
-  const reason = /[。！？；.!?;]$/u.test(rawReason)
-    ? rawReason
-    : text(`${rawReason}。`, `${rawReason}.`, `${rawReason}。`)
-  return text(
-    `重新生成未完成：${reason}已保留原有结果。`,
-    `Regeneration did not finish: ${reason} Existing result kept.`,
-    `再生成を完了できませんでした：${reason}元の結果は保持されています。`,
-  )
-}
-
-function StepRefreshBar({
-  refresh,
-  locked,
-  text,
-  locale,
-  onRetryRefresh,
-  onCancelRefresh,
-}: {
-  refresh: StepRefreshOverlay & { stepKey: RegenerableFinalizationStepKey }
-  locked: boolean
-  text: LocalizedText
-  locale: ErrorDisplayLocale
-  onRetryRefresh?: (stepKey: RegenerableFinalizationStepKey, retryRunId?: string) => void
-  onCancelRefresh?: (stepKey: RegenerableFinalizationStepKey) => void
-}) {
-  return (
-    <div className="stage-ch-post-refresh" data-refresh-state={refresh.state}>
-      {refresh.state === 'running' ? (
-        <>
-          <RefreshCw size={13} strokeWidth={1.75} className="stage-ch-post-spin" aria-hidden />
-          <span className="stage-ch-post-refresh-text">
-            {refresh.cancelling
-              ? text('正在取消重新生成… · 已保留原有结果', 'Cancelling regeneration… · Existing result kept', '再生成をキャンセル中…・元の結果は保持されています')
-              : text('正在重新生成… · 已保留原有结果', 'Regenerating… · Existing result kept', '再生成中…・元の結果は保持されています')}
-          </span>
-          {refresh.runId && onCancelRefresh && (
-            <Button
-              variant="text"
-              size="sm"
-              disabled={Boolean(refresh.cancelling)}
-              onClick={() => onCancelRefresh(refresh.stepKey)}
-            >
-              {text('取消', 'Cancel', 'キャンセル')}
-            </Button>
-          )}
-        </>
-      ) : refresh.state === 'cancelled' ? (
-        <>
-          <RotateCcw size={13} strokeWidth={1.75} className="stage-ch-post-refresh-icon" aria-hidden />
-          <span className="stage-ch-post-refresh-text">
-            {text('已取消重新生成 · 已保留原有结果', 'Regeneration cancelled · Existing result kept', '再生成をキャンセルしました・元の結果は保持されています')}
-          </span>
-          {onRetryRefresh && (
-            <Button
-              variant="text"
-              size="sm"
-              disabled={locked}
-              onClick={() => onRetryRefresh(refresh.stepKey, refresh.retryRunId)}
-            >
-              {text('重试', 'Retry', '再試行')}
-            </Button>
-          )}
-        </>
-      ) : (
-        <>
-          <OctagonAlert size={13} strokeWidth={1.75} className="stage-ch-post-refresh-icon" aria-hidden />
-          <span className="stage-ch-post-refresh-text">
-            {refreshFailureDetail(refresh.failureCode, text, locale)}
-          </span>
-          {onRetryRefresh && (
-            <Button
-              variant="text"
-              size="sm"
-              disabled={locked}
-              onClick={() => onRetryRefresh(refresh.stepKey, refresh.retryRunId)}
-            >
-              {text('重试', 'Retry', '再試行')}
-            </Button>
-          )}
-        </>
-      )}
-    </div>
-  )
 }
 
 export default function PostProcessSteps({
@@ -233,25 +151,66 @@ export default function PostProcessSteps({
         )}
       </div>
       <ol className="stage-ch-post-steps">
-        {rows.map(row => (
-          <li key={row.key} className="stage-ch-post-step" data-state={row.presentation} data-refresh={row.refresh?.state}>
-            <b>{row.label}</b>
-            <span className="stage-ch-post-detail">{row.detail}</span>
-            {row.presentation === 'failed' && row.retryable && (
-              <Button variant="text" size="sm" disabled={locked} onClick={row.retry}>{row.retryLabel}</Button>
-            )}
-            {row.refresh && (
-              <StepRefreshBar
-                refresh={row.refresh}
-                locked={locked}
-                text={text}
-                locale={locale}
-                onRetryRefresh={onRetryRefresh}
-                onCancelRefresh={onCancelRefresh}
-              />
-            )}
-          </li>
-        ))}
+        {rows.map(row => {
+          const refresh = row.refresh
+          const rowDetail = refresh?.state === 'running'
+            ? (refresh.cancelling
+              ? text('正在取消…', 'Cancelling…', 'キャンセル中…')
+              : text('重新生成中…', 'Regenerating…', '再生成中…'))
+            : refresh?.state === 'failed'
+              ? text('重新生成失败，原结果已保留', 'Regeneration failed; existing result kept', '再生成に失敗しました。元の結果は保持されています')
+              : refresh?.state === 'cancelled'
+                ? text('已取消重新生成，原结果已保留', 'Regeneration cancelled; existing result kept', '再生成をキャンセルしました。元の結果は保持されています')
+                : row.detail
+          return (
+            <li key={row.key} className="stage-ch-post-step" data-state={row.presentation} data-refresh={refresh?.state}>
+              {refresh?.state === 'running'
+                ? <RefreshCw size={13} strokeWidth={1.75} className="stage-ch-post-spin" aria-hidden />
+                : <span className="stage-ch-post-dot" aria-hidden />}
+              <b>{row.label}</b>
+              <span className="stage-ch-post-detail">{rowDetail}</span>
+              {refresh?.state === 'running' ? (
+                refresh.runId && onCancelRefresh ? (
+                  <Button
+                    variant="text"
+                    size="sm"
+                    disabled={Boolean(refresh.cancelling)}
+                    onClick={() => onCancelRefresh(refresh.stepKey)}
+                  >
+                    {text('取消', 'Cancel', 'キャンセル')}
+                  </Button>
+                ) : null
+              ) : refresh ? (
+                onRetryRefresh ? (
+                  <Button
+                    variant="text"
+                    size="sm"
+                    disabled={locked}
+                    onClick={() => onRetryRefresh(refresh.stepKey, refresh.retryRunId)}
+                  >
+                    {text('重试', 'Retry', '再試行')}
+                  </Button>
+                ) : null
+              ) : row.presentation === 'failed' && row.retryable ? (
+                <Button variant="text" size="sm" disabled={locked} onClick={row.retry}>{row.retryLabel}</Button>
+              ) : null}
+              {refresh?.state === 'failed' && (
+                <details className="stage-ch-post-reason">
+                  <summary className="pi-focusable">
+                    <ChevronRight size={13} aria-hidden />
+                    <span>{text('查看原因', 'View reason', '理由を見る')}</span>
+                  </summary>
+                  <div className="stage-ch-post-reason-body">
+                    <p>{refreshFailureReason(refresh.failureCode, text, locale)}</p>
+                    <Button variant="text" size="sm" onClick={() => navigate({ kind: 'settings', section: 'llm' })}>
+                      {text('去设置', 'Open Settings', '設定を開く')}
+                    </Button>
+                  </div>
+                </details>
+              )}
+            </li>
+          )
+        })}
       </ol>
     </section>
   )

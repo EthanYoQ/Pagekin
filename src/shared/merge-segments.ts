@@ -10,19 +10,64 @@ export interface DiffSegment {
   hunk?: Hunk
 }
 
-function extractParagraphs(text: string): string[] {
+export interface MergePlan {
+  original: string
+  modified: string
+  segments: DiffSegment[]
+  origLeading: string
+  origTrailing: string
+  modLeading: string
+  modTrailing: string
+  origParaCount: number
+  modParaCount: number
+  origSeparators: string[]
+  modSeparators: string[]
+  segmentOrigRange: Array<readonly [number, number] | null>
+  segmentModRange: Array<readonly [number, number] | null>
+}
+
+interface ParagraphLayout {
+  leading: string
+  paras: string[]
+  separators: string[]
+  trailing: string
+}
+
+function extractParagraphLayout(text: string): ParagraphLayout {
   const lines = text.split('\n')
   const paras: string[] = []
+  const separators: string[] = []
+  let leadingLines: string[] | null = null
+  let gapLines: string[] = []
   let buf: string[] = []
+
   for (const line of lines) {
     if (line.trim() === '') {
-      if (buf.length > 0) { paras.push(buf.join('\n')); buf = [] }
+      if (buf.length > 0) {
+        paras.push(buf.join('\n'))
+        buf = []
+        gapLines = [line]
+      } else if (paras.length === 0) {
+        if (leadingLines) leadingLines.push(line)
+        else leadingLines = [line]
+      } else {
+        gapLines.push(line)
+      }
     } else {
+      if (paras.length > 0 && buf.length === 0) {
+        separators.push(`\n${gapLines.join('\n')}\n`)
+        gapLines = []
+      }
       buf.push(line)
     }
   }
   if (buf.length > 0) paras.push(buf.join('\n'))
-  return paras
+  if (paras.length === 0) {
+    return { leading: text, paras: [], separators: [], trailing: '' }
+  }
+  const leading = leadingLines ? `${leadingLines.join('\n')}\n` : ''
+  const trailing = gapLines.length > 0 ? `\n${gapLines.join('\n')}` : ''
+  return { leading, paras, separators, trailing }
 }
 
 type CharFreq = Map<string, number>
@@ -155,16 +200,21 @@ function alignParagraphs(origParas: string[], modParas: string[]): AlignPair[] {
   return pairs
 }
 
-function buildSegments(origParas: string[], modParas: string[], pairs: AlignPair[]): DiffSegment[] {
+function buildPlan(original: string, modified: string, orig: ParagraphLayout, mod: ParagraphLayout, pairs: AlignPair[]): MergePlan {
   const segments: DiffSegment[] = []
+  const segmentOrigRange: Array<readonly [number, number] | null> = []
+  const segmentModRange: Array<readonly [number, number] | null> = []
   let hunkIdx = 0
 
   const paraToLines = (para: string) => para.split('\n')
 
-  const parasToLines = (paras: string[], indices: number[]) => {
+  const parasToLines = (paras: string[], separators: string[], indices: number[]) => {
     const lines: string[] = []
     indices.forEach((idx, i) => {
-      if (i > 0) lines.push('')
+      if (i > 0) {
+        const sep = separators[indices[i - 1]] ?? '\n\n'
+        lines.push(...sep.slice(1, -1).split('\n'))
+      }
       lines.push(...paraToLines(paras[idx]))
     })
     return lines
@@ -172,8 +222,8 @@ function buildSegments(origParas: string[], modParas: string[], pairs: AlignPair
 
   for (let p = 0; p < pairs.length; p++) {
     const pair = pairs[p]
-    const origLines = pair.origIdx.length > 0 ? parasToLines(origParas, pair.origIdx) : []
-    const modLines = pair.modIdx.length > 0 ? parasToLines(modParas, pair.modIdx) : []
+    const origLines = pair.origIdx.length > 0 ? parasToLines(orig.paras, orig.separators, pair.origIdx) : []
+    const modLines = pair.modIdx.length > 0 ? parasToLines(mod.paras, mod.separators, pair.modIdx) : []
 
     const isSame = origLines.length > 0 && modLines.length > 0 &&
       origLines.length === modLines.length &&
@@ -187,17 +237,89 @@ function buildSegments(origParas: string[], modParas: string[], pairs: AlignPair
         hunk: { index: hunkIdx++, originalLines: origLines, modifiedLines: modLines },
       })
     }
+    segmentOrigRange.push(pair.origIdx.length > 0 ? [pair.origIdx[0], pair.origIdx[pair.origIdx.length - 1]] : null)
+    segmentModRange.push(pair.modIdx.length > 0 ? [pair.modIdx[0], pair.modIdx[pair.modIdx.length - 1]] : null)
 
     if (p < pairs.length - 1) {
       segments.push({ type: 'same', lines: [''] })
+      segmentOrigRange.push(null)
+      segmentModRange.push(null)
     }
   }
-  return segments
+  return {
+    original,
+    modified,
+    segments,
+    origLeading: orig.leading,
+    origTrailing: orig.trailing,
+    modLeading: mod.leading,
+    modTrailing: mod.trailing,
+    origParaCount: orig.paras.length,
+    modParaCount: mod.paras.length,
+    origSeparators: orig.separators,
+    modSeparators: mod.separators,
+    segmentOrigRange,
+    segmentModRange,
+  }
+}
+
+export function computeMergePlan(original: string, modified: string): MergePlan {
+  const orig = extractParagraphLayout(original)
+  const mod = extractParagraphLayout(modified)
+  const pairs = alignParagraphs(orig.paras, mod.paras)
+  return buildPlan(original, modified, orig, mod, pairs)
+}
+
+export function assembleMergedText(
+  plan: MergePlan,
+  picks: Readonly<Record<number, 'original' | 'revised' | 'edit'>>,
+  segTexts: Readonly<Record<number, string>>,
+  exactRevised = false,
+): string {
+  if (exactRevised) return plan.modified
+  const allOriginal = plan.segments.every(segment => (
+    segment.type !== 'hunk' || (picks[segment.hunk!.index] ?? 'original') === 'original'
+  ))
+  if (allOriginal) return plan.original
+
+  const kept: number[] = []
+  for (let i = 0; i < plan.segments.length; i += 1) {
+    if ((segTexts[i] ?? '').trim()) kept.push(i)
+  }
+  if (kept.length === 0) return ''
+
+  const firstIdx = kept[0]!
+  const lastIdx = kept[kept.length - 1]!
+  const leading = plan.segmentOrigRange[firstIdx]?.[0] === 0
+    ? plan.origLeading
+    : plan.segmentModRange[firstIdx]?.[0] === 0
+      ? plan.modLeading
+      : ''
+  const trailing = plan.origParaCount > 0 && plan.segmentOrigRange[lastIdx]?.[1] === plan.origParaCount - 1
+    ? plan.origTrailing
+    : plan.modParaCount > 0 && plan.segmentModRange[lastIdx]?.[1] === plan.modParaCount - 1
+      ? plan.modTrailing
+      : ''
+
+  let out = leading + (segTexts[firstIdx] ?? '')
+  for (let k = 1; k < kept.length; k += 1) {
+    const prevIdx = kept[k - 1]!
+    const nextIdx = kept[k]!
+    const prevOrigEnd = plan.segmentOrigRange[prevIdx]?.[1]
+    const nextOrigStart = plan.segmentOrigRange[nextIdx]?.[0]
+    const prevModEnd = plan.segmentModRange[prevIdx]?.[1]
+    const nextModStart = plan.segmentModRange[nextIdx]?.[0]
+    let sep = '\n\n'
+    if (prevOrigEnd !== undefined && nextOrigStart !== undefined && nextOrigStart === prevOrigEnd + 1) {
+      sep = plan.origSeparators[prevOrigEnd] ?? '\n\n'
+    } else if (prevModEnd !== undefined && nextModStart !== undefined && nextModStart === prevModEnd + 1) {
+      sep = plan.modSeparators[prevModEnd] ?? '\n\n'
+    }
+    out += sep + (segTexts[nextIdx] ?? '')
+  }
+  return out + trailing
 }
 
 export function computeSegments(original: string, modified: string): DiffSegment[] {
-  const origParas = extractParagraphs(original)
-  const modParas = extractParagraphs(modified)
-  const pairs = alignParagraphs(origParas, modParas)
-  return buildSegments(origParas, modParas, pairs)
+  return computeMergePlan(original, modified).segments
 }

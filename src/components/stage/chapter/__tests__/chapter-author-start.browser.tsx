@@ -20,6 +20,7 @@ import { actionToast } from '../../../ui/ActionToast'
 import { toast } from '../../../ui/Toast'
 import { resizeViewport } from '../../../ui/__tests__/viewport'
 import StageWorkspace from '../../StageWorkspace'
+import { chapterStatusText } from '../../stage-text'
 import { AI_REVIEW, BLUEPRINT, ORIGINAL, SESSION, chapterProject, createChapterBackend, generationModel } from './chapter-fixture'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -129,30 +130,32 @@ describe('自己起笔与空正文守卫', () => {
     expect(draftListsAfter - draftListsBefore).toBe(1)
     expect(useWorkflowStore.getState().startWorkflow).not.toHaveBeenCalled()
     expect(backend.state.calls.some(call => call.channel.startsWith('generation:'))).toBe(false)
-    await expect.element(page.getByRole('button', { name: 'AI 审稿', exact: true })).toBeVisible()
+    await expect.element(page.getByRole('button', { name: 'AI 审稿', exact: true })).toBeDisabled()
+    await expect.element(page.getByRole('button', { name: '检查维度', exact: true })).toBeEnabled()
+    await expect.element(page.getByText('写下正文后可审稿')).toBeVisible()
+    await expect.element(page.getByText('从这里开始写')).toBeVisible()
+    const lifeSteps = [...document.querySelectorAll<HTMLElement>('.pi-life-step')]
+    expect(lifeSteps[0]?.dataset.state).toBe('current')
+    expect(lifeSteps[0]?.textContent).toBe('写作')
 
-    await click('AI 审稿')
-    expect(warning).toHaveBeenLastCalledWith('正文还是空白，写下内容后再审稿')
-    expect(useWorkflowStore.getState().startWorkflow).not.toHaveBeenCalled()
+    await click('检查维度')
+    await expect.element(page.getByText('重点检查维度')).toBeVisible()
+    await click('检查维度')
 
     await click('更多操作')
-    await act(async () => page.getByRole('menuitem', { name: '直接修稿…' }).click())
-    expect(warning).toHaveBeenLastCalledWith('正文还是空白，写下内容后再修稿')
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
-    expect(useWorkflowStore.getState().startWorkflow).not.toHaveBeenCalled()
-
+    await expect.element(page.getByRole('menuitem', { name: '直接修稿…' })).toBeDisabled()
+    await expect.element(page.getByRole('menuitem', { name: '定稿…' })).toBeDisabled()
     await click('更多操作')
-    await act(async () => page.getByRole('menuitem', { name: '定稿…' }).click())
-    expect(warning).toHaveBeenLastCalledWith('正文还是空白，写下内容后再定稿')
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
-    expect(useWorkflowStore.getState().startWorkflow).not.toHaveBeenCalled()
+    expect(warning).not.toHaveBeenCalled()
 
     await typeBody('   \n\t  ')
-    await click('AI 审稿')
-    expect(warning).toHaveBeenLastCalledWith('正文还是空白，写下内容后再审稿')
+    await expect.element(page.getByRole('button', { name: 'AI 审稿', exact: true })).toBeDisabled()
+    expect(useWorkflowStore.getState().startWorkflow).not.toHaveBeenCalled()
 
     useLLMStore.setState({ models: [generationModel('grok')], defaultModelId: 'grok', loaded: true })
     await typeBody('雨夜的站台只剩一盏昏黄的灯。')
+    await expect.element(page.getByRole('button', { name: 'AI 审稿', exact: true })).toBeEnabled()
+    expect(document.querySelectorAll<HTMLElement>('.pi-life-step')[1]?.dataset.state).toBe('current')
     await click('AI 审稿')
     await vi.waitFor(() => expect(useWorkflowStore.getState().startWorkflow).toHaveBeenCalledTimes(1))
     expect(backend.writes('db:draft-update-content').map(args => args.slice(0, 2))).toEqual([
@@ -263,6 +266,9 @@ describe('自己起笔与空正文守卫', () => {
     expect(backend.state.calls.some(call => call.channel.startsWith('generation:'))).toBe(false)
 
     await expect.element(page.getByRole('heading', { name: '第 1 章', exact: true })).toBeVisible()
+    const currentDraft = () => useDraftStore.getState().draftsByChapter[1]?.[0] ?? null
+    expect(currentDraft()?.wordCount).toBe(0)
+    expect(chapterStatusText({ phase: 'draft', running: false, draft: currentDraft() }, useLocaleStore.getState().text)).toBe('写作中')
     const edited = '风从渡口吹进来，船灯一盏盏亮了。'
     const draftId = backend.state.drafts[0]!.id
     await vi.waitFor(() => expect(document.querySelector('.cm-line')).not.toBeNull())
@@ -279,6 +285,8 @@ describe('自己起笔与空正文守卫', () => {
     ])
     await vi.waitFor(() => expect(activeTab()?.dirty).toBe(false))
     expect(backend.state.drafts[0]!.content).toBe(edited)
+    expect(currentDraft()?.wordCount).toBe(countDraftUnits(edited))
+    expect(chapterStatusText({ phase: 'draft', running: false, draft: currentDraft() }, useLocaleStore.getState().text)).toBe('待审稿')
 
     await act(async () => useEditorStore.getState().closeTab(activeTab()!.id))
     expect(activeTab()).toBeUndefined()

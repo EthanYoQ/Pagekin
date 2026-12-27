@@ -22,6 +22,7 @@ export type AnnotationRevision = {
   phase: AnnotationRevisionPhase
   status: AnnotationRevisionStatus
   reveal?: () => void
+  discard?: () => void
 }
 
 export type InlineLabel = readonly [string, string, string]

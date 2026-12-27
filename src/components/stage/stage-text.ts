@@ -20,6 +20,16 @@ export const CHAPTER_PHASE_TEXT: Record<ChapterPhase, [string, string, string]> 
 }
 
 export const CHAPTER_RUNNING_TEXT: [string, string, string] = ['生成中', 'Writing', '生成中']
+export const CHAPTER_WRITING_TEXT: [string, string, string] = ['写作中', 'Writing', '執筆中']
+
+export function chapterStatusText(
+  row: { phase: ChapterPhase; running: boolean; draft: { wordCount?: number } | null },
+  text: LocalizedText,
+): string {
+  if (row.running) return text(...CHAPTER_RUNNING_TEXT)
+  if (row.phase === 'draft' && row.draft?.wordCount === 0) return text(...CHAPTER_WRITING_TEXT)
+  return text(...CHAPTER_PHASE_TEXT[row.phase])
+}
 
 export const RESOURCE_NAMES: Record<ResourcePage, [string, string, string]> = {
   plot: ['剧情与伏笔', 'Plot & threads', 'プロットと伏線'],

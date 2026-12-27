@@ -55,9 +55,9 @@ afterEach(async () => {
 })
 
 it.each([
-  ['zh-CN', '正在整理知识库，可以照常写第 2 步，共 5 步停止', '做完这一步就停'],
-  ['en-US', 'Tidying the knowledge base. You can keep writingStep 2 of 5Stop', 'Stops after this step'],
-  ['ja-JP', 'ナレッジベースを整理しています。執筆は続けられます全5手順中の2番目停止', 'この手順が終わると停止'],
+  ['zh-CN', '整理知识库第 2 步，共 5 步 · 可以照常写停止', '做完这一步就停'],
+  ['en-US', 'Tidy knowledge baseStep 2 of 5 · You can keep writingStop', 'Stops after this step'],
+  ['ja-JP', 'ナレッジベースを整理全5手順中の2番目・執筆は続けられます停止', 'この手順が終わると停止'],
 ] as const)('没有运行时侧页也列出整理，点停止后说明做完这一步就停（%s）', async (interfaceLocale, running, stopping) => {
   useLocaleStore.setState({ interfaceLocale, locale: copyLocale(interfaceLocale) })
   const progress = { projectPath: session.projectPath, step: 2, total: 5 }
@@ -65,6 +65,9 @@ it.each([
   await act(async () => report({ ...progress, stopping: false }))
   const card = () => host.querySelector('.run-card')
   expect(card()?.textContent).toBe(running)
+  const bar = card()?.querySelector<HTMLElement>('[role="progressbar"]')
+  expect(bar?.getAttribute('aria-valuenow')).toBe('1')
+  expect(bar?.querySelector<HTMLElement>('span')?.style.width).toBe('20%')
 
   await act(async () => card()!.querySelector('button')!.click())
   expect(stopped).toEqual([session.projectPath])
@@ -78,14 +81,17 @@ it.each([
 })
 
 it.each([
-  ['zh-CN', '资料已存好，正在整理知识库第 1 步，共 5 步停止'],
-  ['en-US', 'Your material is saved. Tidying the knowledge baseStep 1 of 5Stop'],
-  ['ja-JP', '資料は保存済みです。ナレッジベースを整理しています全5手順中の1番目停止'],
+  ['zh-CN', '整理知识库资料已存好 · 第 1 步，共 5 步停止'],
+  ['en-US', 'Tidy knowledge baseMaterial saved · Step 1 of 5Stop'],
+  ['ja-JP', 'ナレッジベースを整理資料は保存済み・全5手順中の1番目停止'],
 ] as const)('第一步还占着那次保存，先说资料已经存好（%s）', async (interfaceLocale, words) => {
   useLocaleStore.setState({ interfaceLocale, locale: copyLocale(interfaceLocale) })
   await act(async () => root.render(<RunSheet sheet={{ kind: 'run', tab: 'active' }} />))
   await act(async () => report({ projectPath: session.projectPath, step: 1, total: 5, stopping: false }))
   expect(host.querySelector('.run-card')?.textContent).toBe(words)
+  const bar = host.querySelector<HTMLElement>('.run-card [role="progressbar"]')
+  expect(bar?.getAttribute('aria-valuenow')).toBe('0')
+  expect(bar?.querySelector<HTMLElement>('span')?.style.width).toBe('0%')
 })
 
 it('读屏只在文字变了时播报，重复收到同一条进度不再报', async () => {

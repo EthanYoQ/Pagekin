@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Check, ChevronRight, Info } from 'lucide-react'
 import { pluralEn } from '../../../shared/plural-en'
 import { useLocaleStore } from '../../../stores/locale-store'
@@ -14,15 +14,16 @@ function sameLabel(lines: readonly string[] | undefined): boolean {
   return Boolean(lines?.some(line => line.trim()))
 }
 
-export default function MergeView({ data, versionLabel, recheck, onComplete, onLater }: {
+export default function MergeView({ data, versionLabel, recheck, staleTitle, onCopyRevised, onComplete, onLater }: {
   data: MergeData
   versionLabel: string
   recheck: boolean
+  staleTitle?: string
+  onCopyRevised?: () => void
   onComplete: (mergedText: string) => Promise<boolean>
   onLater: () => void
 }) {
   const text = useLocaleStore(s => s.text)
-  const mergeId = useId()
   const merge = useMergeSegments(data.originalContent, data.modifiedContent, data.choicesKey)
   const [busy, setBusy] = useState(false)
   const [trackedChoicesKey, setTrackedChoicesKey] = useState(data.choicesKey)
@@ -44,11 +45,12 @@ export default function MergeView({ data, versionLabel, recheck, onComplete, onL
   )
   const allUnchangedExpanded = unchangedIndices.length > 0 && unchangedIndices.every(index => expandedIndices.has(index))
 
-  const toggleSame = (index: number) => {
+  const setSameOpen = (index: number, open: boolean) => {
     setExpandedIndices(prev => {
+      if (prev.has(index) === open) return prev
       const next = new Set(prev)
-      if (next.has(index)) next.delete(index)
-      else next.add(index)
+      if (open) next.add(index)
+      else next.delete(index)
       return next
     })
   }
@@ -83,11 +85,23 @@ export default function MergeView({ data, versionLabel, recheck, onComplete, onL
           )}
         </span>
       </div>
-      {data.staleReason && <Notice tone="warn" title={text('这份修稿不能合并', 'This revision cannot be merged', 'この改稿はマージできません。')}>{data.staleReason}</Notice>}
+      {data.staleReason && (
+        <Notice
+          tone="warn"
+          title={staleTitle ?? text('这份修稿不能合并', 'This revision cannot be merged', 'この改稿はマージできません。')}
+          actions={onCopyRevised && (
+            <Button variant="secondary" size="sm" onClick={onCopyRevised}>
+              {text('复制改写结果', 'Copy revised text', '改稿結果をコピー')}
+            </Button>
+          )}
+        >
+          {data.staleReason}
+        </Notice>
+      )}
       {data.skippedNotes && data.skippedNotes.length > 0 && (
         <details className="stage-ch-merge-skipped" open={data.skippedNotes.length <= 2}>
-          <summary>
-            <Info size={13} aria-hidden />
+          <summary className="pi-focusable">
+            <Info size={16} strokeWidth={1.75} aria-hidden />
             <span className="stage-ch-merge-skipped-title">
               {text(
                 `有 ${data.skippedNotes.length} 条意见这次没改`,
@@ -128,28 +142,26 @@ export default function MergeView({ data, versionLabel, recheck, onComplete, onL
             const paragraph = paragraphs[index]
             if (!paragraph) return null
             const expanded = expandedIndices.has(index)
-            const panelId = `${mergeId}-same-${index}`
             return (
-              <div key={index} className="stage-ch-same-group">
-                <button
-                  type="button"
-                  className="pi-focusable stage-ch-same"
-                  aria-expanded={expanded}
-                  aria-controls={expanded ? panelId : undefined}
-                  onClick={() => toggleSame(index)}
+              <details
+                key={`${data.choicesKey}:${index}`}
+                className="stage-ch-same"
+                open={expanded}
+              >
+                <summary
+                  className="pi-focusable"
+                  onClick={event => {
+                    event.preventDefault()
+                    setSameOpen(index, !expanded)
+                  }}
                 >
                   <ChevronRight className="stage-ch-same-chevron" size={13} aria-hidden />
                   <span>{text(`第 ${paragraph} 段未改动`, `Paragraph ${paragraph} unchanged`, `第${paragraph}段落は変更なし`)}</span>
-                </button>
-                {expanded && (
-                  <div
-                    id={panelId}
-                    className="stage-ch-same-body"
-                  >
-                    {(segment.lines ?? []).join('\n')}
-                  </div>
-                )}
-              </div>
+                </summary>
+                <div className="stage-ch-same-body">
+                  {(segment.lines ?? []).join('\n')}
+                </div>
+              </details>
             )
           }
           const hunk = segment.hunk!

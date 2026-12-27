@@ -5,7 +5,7 @@ import type { ResourcePage, WorkStage } from '../../stores/navigation/navigation
 import { chapterLabel } from '../../shared/chapter-label'
 import type { ChapterRow, StageLocation, StageProgress, StageStatus } from '../../stores/navigation/stage-progress'
 import { ProgressRing } from './ProgressRing'
-import { CHAPTER_PHASE_TEXT, CHAPTER_RUNNING_TEXT, RESOURCE_NAMES, STAGE_NAMES } from './stage-text'
+import { CHAPTER_PHASE_TEXT, CHAPTER_RUNNING_TEXT, chapterStatusText, RESOURCE_NAMES, STAGE_NAMES } from './stage-text'
 import { pluralEn } from '../../shared/plural-en'
 import SpinePrompt from '../star-prompt/SpinePrompt'
 
@@ -43,7 +43,7 @@ function ChapterStatus({ row, text }: { row: ChapterRow; text: Text }) {
   if (row.running) return <span className="stage-chapter-status" data-tone="accent">{text(...CHAPTER_RUNNING_TEXT)}</span>
   if (row.phase === 'final') return <span className="stage-chapter-dot" role="img" aria-label={text(...CHAPTER_PHASE_TEXT.final)} />
   if (row.phase === 'todo') return null
-  return <span className="stage-chapter-status">{text(...CHAPTER_PHASE_TEXT[row.phase])}</span>
+  return <span className="stage-chapter-status">{chapterStatusText(row, text)}</span>
 }
 
 interface StageSpineProps {

@@ -2,17 +2,24 @@ import { useState } from 'react'
 import { Sparkles, Trash2, X } from 'lucide-react'
 import type { EditorInlineAnnotation } from '../../shared/editor-inline-generation'
 import { pluralEn } from '../../shared/plural-en'
+import type { StaleAnnotationWarning } from '../../shared/unsaved-edits'
 import { draftIdOfChapterTab } from '../../stores/chapter-ephemeral-draft-store'
 import { useEditorStore } from '../../stores/editor-store'
 import { useLocaleStore } from '../../stores/locale-store'
 import { Button } from '../ui/Button'
 import { DangerConfirm } from '../ui/DangerConfirm'
+import { Notice } from '../ui/Notice'
+import { findStaleAnnotationCopyTab, openStaleAnnotationCopyTab, staleAnnotationCopyText } from './use-stale-annotation-toast'
 
 export interface EditorAnnotationPanelProps {
   themeName: string
   chapterAnnotations: boolean
   persisted: boolean
   annotations: readonly EditorInlineAnnotation[]
+  staleWarning?: StaleAnnotationWarning | null
+  projectKey?: string
+  chapterNumber?: number
+  onDismissStaleWarning?: () => void
   onClear: () => void
   onLocate: (annotation: EditorInlineAnnotation) => void
   onRemove: (id: string) => void
@@ -24,6 +31,10 @@ export default function EditorAnnotationPanel({
   chapterAnnotations,
   persisted,
   annotations,
+  staleWarning = null,
+  projectKey,
+  chapterNumber,
+  onDismissStaleWarning,
   onClear,
   onLocate,
   onRemove,
@@ -33,6 +44,10 @@ export default function EditorAnnotationPanel({
   const [confirmingKey, setConfirmingKey] = useState<string | null>(null)
   const activeTab = useEditorStore(state => (
     state.activeTabId ? state.tabs.find(tab => tab.id === state.activeTabId) : undefined
+  ))
+  const staleCount = staleWarning?.invalidatedCount ?? 0
+  const staleCopyTabId = useEditorStore(state => (
+    staleCount > 0 ? (findStaleAnnotationCopyTab(state.tabs, projectKey, chapterNumber)?.id ?? null) : null
   ))
   const activeDraftId = draftIdOfChapterTab(activeTab)
 
@@ -94,6 +109,36 @@ export default function EditorAnnotationPanel({
         </Button>
       </div>
       <div className="cm-annotations-list">
+        {staleCount > 0 && (() => {
+          const { title, detail } = staleAnnotationCopyText(staleCount, uiText)
+          const hasCopy = Boolean(staleCopyTabId && projectKey && chapterNumber !== undefined)
+          return (
+            <Notice
+              tone="warn"
+              title={title}
+              actions={(hasCopy || onDismissStaleWarning) ? (
+                <>
+                  {hasCopy && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => openStaleAnnotationCopyTab(staleCopyTabId!, projectKey!, chapterNumber!, onDismissStaleWarning)}
+                    >
+                      {uiText('查看副本', 'View copy', 'コピーを見る')}
+                    </Button>
+                  )}
+                  {onDismissStaleWarning && (
+                    <Button variant="text" size="sm" onClick={onDismissStaleWarning}>
+                      {uiText('知道了', 'Got it', '確認した')}
+                    </Button>
+                  )}
+                </>
+              ) : undefined}
+            >
+              {detail}
+            </Notice>
+          )
+        })()}
         {annotations.map((annotation, index) => (
           <article className="cm-annotation" key={annotation.id}>
             <p className="cm-annotation-text">{annotation.instruction}</p>
