@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { page } from 'vitest/browser'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -97,6 +97,9 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await act(async () => root.unmount())
+  const toasts = document.querySelectorAll<HTMLButtonElement>('.pi-toast:not([data-exiting]) button[aria-label="关闭通知"]')
+  for (const close of toasts) await act(async () => close.click())
+  await new Promise(resolve => setTimeout(resolve, 160))
   host.remove()
   Reflect.deleteProperty(window, 'aiNovelAPI')
   setActiveProjectSessionContext(null)
@@ -1121,7 +1124,7 @@ describe('审稿修稿意见与未执行行内批注跨页保留（#1413 / #1398
     await expect.element(reviewSheet()).toBeVisible()
   })
 
-  it('恢复失效批注警告：有幸存批注时在批注栏内展示并可清空确认，全失效时在正文页顶部展示并可一键关闭', async () => {
+  it('恢复失效批注警告：无论有幸存或全失效均走右下角 Toast 并支持查看副本与关闭，清空多条弹出危险确认框', async () => {
     const { draft } = await openChapter(3, { reviewed: false })
     const target = makeChapterDraftEphemeralTarget(SESSION, 3, draft.id)!
     const surviving = [
@@ -1129,6 +1132,17 @@ describe('审稿修稿意见与未执行行内批注跨页保留（#1413 / #1398
       { id: 's2', from: ORIGINAL.indexOf('他第三次展开信纸。'), to: ORIGINAL.indexOf('他第三次展开信纸。') + 9, selectedText: '他第三次展开信纸。', instruction: '补出字迹细节' },
     ]
     await act(async () => {
+      useEditorStore.getState().openFile({
+        id: 'unsaved-copy:ch3',
+        name: '第 3 章 · 批注 · 未保存副本',
+        type: 'chapter',
+        content: '失效批注备份内容',
+        dirty: true,
+        unsavedCopy: true,
+        projectKey: SESSION.projectPath,
+      })
+      const ch3Tab = useEditorStore.getState().tabs.find(tab => tab.draftId === draft.id)!
+      useEditorStore.getState().setActiveTab(ch3Tab.id)
       useChapterEphemeralDraftStore.getState().restoreInlineAnnotations(target, {
         annotations: surviving,
         docText: ORIGINAL,
@@ -1138,17 +1152,19 @@ describe('审稿修稿意见与未执行行内批注跨页保留（#1413 / #1398
     })
 
     await expect.element(dock()).toBeVisible()
-    await expect.element(dock().getByText('有 1 条批注因正文改动已失效')).toBeVisible()
-    await expect.element(dock().getByText('被外部改掉的旧句')).toBeVisible()
     expect(host.querySelectorAll('.stage-ch-notices .pi-notice')).toHaveLength(0)
+    expect(host.querySelector('.cm-annotations-banner')).toBeNull()
+    await expect.element(page.getByText('有 1 条批注因正文改动已失效')).toBeVisible()
+    await expect.element(page.getByRole('button', { name: '查看副本' })).toBeVisible()
 
-    await act(async () => dock().getByRole('button', { name: '知道了' }).click())
-    await expect.element(dock().getByText('有 1 条批注因正文改动已失效')).not.toBeInTheDocument()
+    await act(async () => page.getByRole('button', { name: '关闭通知' }).click())
+    await vi.waitFor(() => expect(document.querySelector('.pi-toast')).toBeNull())
+    expect(useChapterEphemeralDraftStore.getState().getStaleAnnotationWarning(target)).toBeNull()
 
     await act(async () => dock().getByRole('button', { name: '清空…' }).click())
-    const confirmGroup = dock().getByRole('group', { name: '清空后这 2 条批注无法恢复。' })
-    await expect.element(confirmGroup).toBeVisible()
-    await act(async () => confirmGroup.getByRole('button', { name: '确认清空' }).click())
+    const confirmDialog = page.getByRole('dialog', { name: '清空本章批注？' })
+    await expect.element(confirmDialog).toBeVisible()
+    await act(async () => confirmDialog.getByRole('button', { name: '清空全部' }).click())
     await expect.element(dock()).not.toBeInTheDocument()
 
     await act(async () => {
@@ -1159,11 +1175,10 @@ describe('审稿修稿意见与未执行行内批注跨页保留（#1413 / #1398
         staleWarning: { invalidatedCount: 2, snippets: ['旧句一', '旧句二'] },
       })
     })
-    await expect.element(page.getByText('有 2 条批注因正文改动已失效')).toBeVisible()
-    await expect.element(page.getByText('旧句一')).toBeVisible()
-    expect(host.querySelectorAll('.stage-ch-notices .pi-notice')).toHaveLength(1)
-    await act(async () => page.getByRole('button', { name: '知道了' }).click())
-    await expect.element(page.getByText('有 2 条批注因正文改动已失效')).not.toBeInTheDocument()
     expect(host.querySelectorAll('.stage-ch-notices .pi-notice')).toHaveLength(0)
+    await expect.element(page.getByText('有 2 条批注因正文改动已失效')).toBeVisible()
+    await act(async () => page.getByRole('button', { name: '关闭通知' }).click())
+    await vi.waitFor(() => expect(document.querySelector('.pi-toast')).toBeNull())
+    expect(useChapterEphemeralDraftStore.getState().getStaleAnnotationWarning(target)).toBeNull()
   })
 })

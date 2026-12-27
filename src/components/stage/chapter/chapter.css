@@ -1351,7 +1351,7 @@
   min-height: 0;
   overflow: hidden;
   border-left: 1px solid var(--rule);
-  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 45%, var(--paper));
 }
 
 .cm-annotating {
@@ -1367,37 +1367,38 @@
   width: min(var(--sheet-w), 40cqw);
 }
 
-.cm-annotations-head,
-.cm-annotations-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s-2);
-  padding: var(--s-2) var(--s-3);
-}
-
 .cm-annotations-head {
-  border-bottom: 1px solid var(--rule);
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s-3);
+  padding: var(--s-4) var(--s-4) var(--s-2);
 }
 
-.cm-annotations-confirm {
-  padding: var(--s-2) var(--s-3);
-  border-bottom: 1px solid var(--rule);
-  background: var(--paper);
+.cm-annotations-heading {
+  min-width: 0;
 }
 
-.cm-annotations-banner {
-  padding: var(--s-3);
-  border-bottom: 1px solid var(--rule);
+.cm-annotations-head .cm-annotations-title {
+  margin: 0;
+  font: 600 15px/1.4 var(--font-display);
+  color: var(--ink);
 }
 
-.cm-annotations-stale-snippets {
+.cm-annotations-sub {
+  margin: 2px 0 0;
   font-size: var(--fs-12);
   color: var(--ink-3);
 }
 
 .cm-annotations-foot {
-  border-top: 1px solid var(--rule);
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  padding: var(--s-3) var(--s-4);
 }
 
 .cm-annotations-foot > span {
@@ -1406,35 +1407,52 @@
 }
 
 .cm-annotations-list {
+  flex: 1;
+  min-height: 0;
   overflow: auto;
-  padding: 0 var(--s-3);
+  padding: var(--s-2) var(--s-4) var(--s-4);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .cm-annotation {
   position: relative;
-  padding: var(--s-3) 30px var(--s-3) 0;
-  border-bottom: 1px solid var(--rule);
-}
-
-.cm-annotation:last-child {
-  border-bottom: 0;
+  padding: var(--s-3) 34px var(--s-3) 14px;
+  border-radius: 12px;
+  background: var(--paper);
+  box-shadow: 0 0 0 1px var(--rule);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .cm-annotation > .pi-btn {
   position: absolute;
   top: var(--s-2);
-  right: 0;
+  right: var(--s-2);
+}
+
+.cm-annotation-text,
+.annotation-revision-history .cm-annotation p {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--fs-13);
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .cm-annotation-quote {
   display: -webkit-box;
   width: 100%;
-  padding: 0;
+  padding: 0 0 0 10px;
   overflow: hidden;
   border: 0;
+  border-left: 2px solid var(--rule-strong);
   background: transparent;
   color: var(--ink-3);
-  font: var(--fs-12)/1.6 var(--font-prose);
+  font: var(--fs-12)/1.7 var(--font-prose);
   text-align: left;
   white-space: pre-wrap;
   -webkit-box-orient: vertical;
@@ -1444,14 +1462,6 @@
 
 .cm-annotation-quote:hover {
   color: var(--accent);
-}
-
-.cm-annotation p {
-  margin: var(--s-1) 0 0;
-  color: var(--ink);
-  font-size: var(--fs-13);
-  line-height: 1.6;
-  white-space: pre-wrap;
 }
 
 .stage-doc-title {
@@ -1484,7 +1494,11 @@
 .inline-annotation-footer { position: fixed; right: var(--s-5); bottom: var(--s-5); z-index: 20; display: flex; align-items: center; gap: var(--s-2); padding: var(--s-2); background: var(--surface); box-shadow: var(--shadow-pop); }
 .inline-annotation-footer > [role="alert"] { max-width: 320px; margin: 0 var(--s-2); font-size: var(--fs-13); color: var(--danger); }
 .annotation-revision-history { margin-top: var(--s-5); }
-.annotation-revision-history .cm-annotation { padding-right: 0; }
+.annotation-revision-history .cm-annotation {
+  margin-top: var(--s-2);
+  padding-right: 14px;
+}
+
 .annotation-revision-history .inline-annotation-prose p { margin: 0; }
 .annotation-revision-history ins { color: var(--ok); background: var(--ok-soft); text-decoration: none; }
 .annotation-revision-history del { color: var(--danger); }

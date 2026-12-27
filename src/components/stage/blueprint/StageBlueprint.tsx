@@ -80,6 +80,16 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
 
   const finalizedChapters = useMemo(() => new Set(chapters.filter(row => row.hasFinal).map(row => row.number)), [chapters])
   const draftedChapters = useMemo(() => new Set(chapters.filter(row => row.draft && row.draft.status !== 'finalized').map(row => row.number)), [chapters])
+  const warnChapters = useMemo(() => {
+    const chaptersWithWarnings = new Set<number>()
+    for (const finding of ai.findings) chaptersWithWarnings.add(finding.chapterNumber)
+    for (const blueprint of plan.blueprints) {
+      const ch = blueprint.chapterNumber
+      if (continuity.findings(ch).length > 0) chaptersWithWarnings.add(ch)
+      if (!plan.unsavedChapterNumbers.has(ch) && continuity.stateFindings(ch).length > 0) chaptersWithWarnings.add(ch)
+    }
+    return chaptersWithWarnings
+  }, [ai.findings, continuity, plan.blueprints, plan.unsavedChapterNumbers])
 
   const openToolbarRipple = () => {
     const range = defaultRippleBatchRange(
@@ -283,16 +293,6 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
 
       <BlueprintAiSummary ai={ai} onSelectChapter={chapter => plan.setSelectedIdx(plan.blueprints.findIndex(blueprint => blueprint.chapterNumber === chapter))} />
 
-      {selected && (
-        <BlueprintContinuityNotices
-          chapterNumber={selected.chapterNumber}
-          notice={continuity}
-          ai={ai}
-          unsavedChapterNumbers={plan.unsavedChapterNumbers}
-          onRipplePatch={openFindingRipple}
-        />
-      )}
-
       {count === 0 ? (
         <div className="stage-bp-empty">
           <EmptyState
@@ -328,6 +328,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
             rows={rows}
             selectedIdx={plan.selectedIdx}
             writableChapters={writable}
+            warnChapters={warnChapters}
             onSelect={plan.setSelectedIdx}
           />
           {selected && (
@@ -336,6 +337,15 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
               previous={plan.blueprints.find(item => item.chapterNumber === selected.chapterNumber - 1)}
               row={rows.get(selected.chapterNumber)}
               saving={plan.saving}
+              notices={(
+                <BlueprintContinuityNotices
+                  chapterNumber={selected.chapterNumber}
+                  notice={continuity}
+                  ai={ai}
+                  unsavedChapterNumbers={plan.unsavedChapterNumbers}
+                  onRipplePatch={openFindingRipple}
+                />
+              )}
               onField={plan.updateField}
               onSave={() => void plan.saveOne()}
               onDelete={() => setAsk({ kind: 'delete', chapterNumber: selected.chapterNumber })}

@@ -12,6 +12,7 @@ interface BlueprintPlanListProps {
   rows: ReadonlyMap<number, ChapterRow>
   selectedIdx: number
   writableChapters: ReadonlySet<number>
+  warnChapters?: ReadonlySet<number>
   onSelect: (index: number) => void
 }
 
@@ -21,10 +22,11 @@ interface PlanItemProps {
   index: number
   selected: boolean
   next: boolean
+  hasWarn: boolean
   onSelect: (index: number) => void
 }
 
-const PlanItem = memo(function PlanItem({ blueprint, row, index, selected, next, onSelect }: PlanItemProps) {
+const PlanItem = memo(function PlanItem({ blueprint, row, index, selected, next, hasWarn, onSelect }: PlanItemProps) {
   const text = useLocaleStore(s => s.text)
   const status = row?.running ? 'running' : row?.phase ?? 'todo'
   return (
@@ -33,6 +35,7 @@ const PlanItem = memo(function PlanItem({ blueprint, row, index, selected, next,
         <span className="stage-bp-plan-no">{blueprint.chapterNumber}</span>
         <span className="stage-bp-plan-name">{blueprint.title || text('未命名', 'Untitled', '無題')}</span>
         <span className="stage-bp-plan-marks">
+          {hasWarn && <span className="stage-bp-plan-warn" role="img" aria-label={text('有检查提醒', 'Has check reminder', 'チェック通知あり')} />}
           {hasBlueprintBridge(blueprint) && <Route size={13} role="img" aria-label={text('已写前后衔接', 'Has chapter continuity', '前後のつながりあり')} />}
           {blueprint.userGuidance && <NotebookPen size={13} role="img" aria-label={text('有作者指导', 'Has author guidance', '作者の指示あり')} />}
           {blueprint.notes && <Sparkle size={13} role="img" aria-label={text('有章节要点', 'Has chapter notes', '章の要点あり')} />}
@@ -45,7 +48,7 @@ const PlanItem = memo(function PlanItem({ blueprint, row, index, selected, next,
   )
 })
 
-export default function BlueprintPlanList({ blueprints, rows, selectedIdx, writableChapters, onSelect }: BlueprintPlanListProps) {
+export default function BlueprintPlanList({ blueprints, rows, selectedIdx, writableChapters, warnChapters, onSelect }: BlueprintPlanListProps) {
   const text = useLocaleStore(s => s.text)
   return (
     <aside className="stage-bp-plan" aria-label={text('章节规划', 'Chapter plan', '章の計画')}>
@@ -59,6 +62,7 @@ export default function BlueprintPlanList({ blueprints, rows, selectedIdx, writa
             index={index}
             selected={index === selectedIdx}
             next={writableChapters.has(blueprint.chapterNumber)}
+            hasWarn={Boolean(warnChapters?.has(blueprint.chapterNumber))}
             onSelect={onSelect}
           />
         ))}
