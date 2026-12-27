@@ -253,9 +253,10 @@ export const B19_POST156_UI_SCENARIOS = {
       const secretsRegion = stage.root(page).getByRole('region', { name: '角色知情视图' })
       await secretsRegion.waitFor({ state: 'visible', timeout: 15_000 })
       await secretsRegion.getByText('秘密知情视图', { exact: true }).waitFor({ state: 'visible' })
-      await secretsRegion.getByText('已知真相（1）', { exact: true }).waitFor({ state: 'visible' })
-      await secretsRegion.getByText('视角禁区（1）', { exact: true }).waitFor({ state: 'visible' })
-      await secretsRegion.getByText('守塔人是黑潮会内鬼', { exact: true }).waitFor({ state: 'visible' })
+      const knownCol = secretsRegion.locator('.cast-secrets-col').filter({ hasText: '已知真相（1）' })
+      const unknownCol = secretsRegion.locator('.cast-secrets-col').filter({ hasText: '视角禁区（1）' })
+      await knownCol.getByText('父亲海图夹层藏着暗潮坐标', { exact: true }).waitFor({ state: 'visible' })
+      await unknownCol.getByText('守塔人是黑潮会内鬼', { exact: true }).waitFor({ state: 'visible' })
       await secretsRegion.getByRole('button', { name: '去设定页管理', exact: true }).waitFor({ state: 'visible' })
 
       const suggestions = stage.root(page).getByRole('region', { name: '待处理的角色建议' })

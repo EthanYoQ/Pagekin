@@ -79,7 +79,7 @@ node scripts/redesign/drive.mjs --scenario chapter-switch --out <目录>
 | `stage-settings-model` | 设置 → AI 模型，夹具模型的更多操作「删除模型…」出现危险确认；`after` 取消，模型还在 | 删除模型确认 | lane 9 |
 | `stage-first-model` | 全新配置的空书房点「还没有配置 AI 模型」里的「添加模型」，直接打开设置里的新建模型表单，唯一的主按钮是保存配置 | 新建模型表单 | 附录 A 首次使用 |
 | `stage-rd5-tour` | 30–60 秒的 RD-5 导览：空书房、新建「雾岛」进入设定页、写核心大纲并补齐必填、点进设定细则的「文风」、下一步到架构、设置的 AI 模型与外观（切深色再切回）、关于与更新、回书房看书架、删除作品确认（名字不对时禁用）。配 `--video` 录评审视频 | 书房 | Review gate |
-| `library-timing` | 计时会话（与 `startup-timing` 同样先预启动一次，另用公开 IPC 新建 20 部作品）：`readyToShowToInteractiveMs`（书房「新建作品」可见），以及页面里记下的 `renderInteractiveMs`（「新建作品」进入 DOM）、`renderShelfMs`（20 个「预览《书名》」按钮都进入 DOM）与 `renderIdleMs`（书架渲染空闲稳定），都以导航开始为 0 | 不截图 | perf |
+| `library-timing` | 计时会话（与 `startup-timing` 同样先预启动一次，另用公开 IPC 新建 20 部作品）：`readyToShowToInteractiveMs`（书房「新建作品」可见），以及页面里记下的 `renderInteractiveMs`（「新建作品」进入 DOM）、`renderShelfMs`（20 个「预览《书名》」按钮都进入 DOM）与 `renderIdleMs`（20 个按钮进入 DOM 后首次 `requestIdleCallback` 触发时刻，带 5 秒超时，不代表书架渲染已稳定），都以导航开始为 0 | 不截图 | perf |
 | `stage-lazy-retry` | 主进程 `webRequest` 拦下设定页代码块（`blockChunks`），重载后打开示例作品点「设定」，出现「页面没有载入」与「重试」；`after` 放行后点重试，设定页出现，且请求日志里有带 `?retry=` 的设定页代码块 | 载入失败 | RD-5 修复第 1 轮 |
 | `stage-setup-save-fail` | 设定页改一句后让 `project:save` 返回失败（`failProjectSaves` 换掉主进程处理函数）：Ctrl S 与「下一步」都在页脚出现 role=alert 的失败说明，仍停在设定、仍是未保存；`after` 换回处理函数再点保存，变为已保存、失败说明消失 | 保存失败 | RD-5 修复第 1 轮 |
 | `stage-error-code-display` | 主进程的错误码在显示处按界面语言说明（#474）：选好上级文件夹后换成同名新文件夹再新建作品，断言 `measured.createAfterParentReplaced` 是主进程原样返回的 `Error: EXTERNAL_FILE_GRANT_TARGET_CHANGED`；试改名打开着的作品文件夹（Windows 上被作品库占用，`measured.rename` 为 `EPERM`；改得动也立刻改回），再让 `kb:clear-all` 返回 `PROJECT_SESSION_STALE`；中文、英文各从知识库清空一次，提示是登记的说明、没有裸错误码 | 中文、英文的报错提示（`stage-error-code-display-zh`、`-en`） | #474 渲染层消费处 |

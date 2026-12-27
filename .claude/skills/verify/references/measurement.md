@@ -41,4 +41,4 @@ node scripts/redesign/drive.mjs --scenario idle-memory --out <目录>
 
 ## 页面内计时
 
-计时会话（`startup-timing`、`library-timing`）启动时设环境变量 `DRIVE_RENDER_TIMING`，`offscreen-window.cjs` 据此给默认会话注册页面预加载 `render-timing-preload.cjs`：它在页面脚本之前装好 MutationObserver，把「新建作品」进入 DOM 的时刻记在 `<html>` 的 `data-drive-interactive` 上，驱动读出写进 `timing.renderInteractiveMs`。`library-timing` 另在预启动阶段预置 20 部作品，把 20 本书封面全部进入 DOM 的时刻（`data-drive-shelf`）与首屏书架空闲稳定时刻（`data-drive-idle`）一并读出，分别写进 `timing.renderShelfMs` 与 `timing.renderIdleMs`。它们没有 Playwright 轮询的量化误差。其他场景不注册这个预加载。
+计时会话（`startup-timing`、`library-timing`）启动时设环境变量 `DRIVE_RENDER_TIMING`，`offscreen-window.cjs` 据此给默认会话注册页面预加载 `render-timing-preload.cjs`：它在页面脚本之前装好 MutationObserver，把「新建作品」进入 DOM 的时刻记在 `<html>` 的 `data-drive-interactive` 上，驱动读出写进 `timing.renderInteractiveMs`。`library-timing` 另在预启动阶段预置 20 部作品，把 20 本书封面全部进入 DOM 的时刻（`data-drive-shelf`）与这 20 个按钮进入 DOM 后首次调度到的 `requestIdleCallback` 触发时刻（`data-drive-idle`，带 5 秒兜底超时，不代表书架渲染已稳定）一并读出，分别写进 `timing.renderShelfMs` 与 `timing.renderIdleMs`。它们没有 Playwright 轮询的量化误差。其他场景不注册这个预加载。

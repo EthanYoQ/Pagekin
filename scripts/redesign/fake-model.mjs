@@ -164,10 +164,13 @@ function responseFor(prompt, { extraction, plotTree, review, revision, followUp,
     if (custom !== null && custom !== undefined && typeof custom !== 'string') throw new Error('replyReview 的函数只能返回文本或空值')
     if (custom) return { kind: 'review', content: custom }
   }
-  if (prompt.includes('viewBox="0 0 300 400"')) {
+  if (prompt.includes('viewBox="0 0 300 400"') && (prompt.includes('矢量封面') || prompt.includes('vector book cover'))) {
     return { kind: 'book-cover-route-a', content: FIXTURE_COVER_ROUTE_A_SVG }
   }
-  if (prompt.includes('motifSvg') || prompt.includes('viewBox="0 0 120 120"') || prompt.includes('viewBox=\\"0 0 120 120\\"')) {
+  if (
+    prompt.includes('Rules for motifSvg:')
+    || (prompt.includes('"motifSvg"') && prompt.includes('"layout"') && (prompt.includes('viewBox="0 0 120 120"') || prompt.includes('viewBox=\\"0 0 120 120\\"')))
+  ) {
     return { kind: 'book-cover-route-b', content: JSON.stringify(FIXTURE_COVER_ROUTE_B) }
   }
   if (prompt.includes('readOnlySeamAnchors') && prompt.includes('downstreamImpactWarning')) {

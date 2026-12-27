@@ -89,10 +89,16 @@ it('内置默认分类器为封面 Route A/B、蓝图联动微调、单栏局部
   const routeASvg = await completeChat('请创作一幅 viewBox="0 0 300 400" 的意象矢量封面。')
   assert.equal(sanitizeCoverSvg(routeASvg, 'route-a-full').ok, true)
 
-  const routeBJson = JSON.parse(await completeChat('请设计简封方案，输出含 "motifSvg"（viewBox="0 0 120 120"）的 JSON。'))
+  const routeBJson = JSON.parse(await completeChat('请为下面这部小说设计纸墨装帧简封方案。\n{"layout":"thread-bound","motifSvg":"<svg viewBox=\\"0 0 120 120\\"></svg>"}\nRules for motifSvg:'))
   assert.equal(routeBJson.tone, 'navy')
   assert.equal(routeBJson.layout, 'thread-bound')
   assert.equal(sanitizeCoverSvg(routeBJson.motifSvg, 'route-b-motif').ok, true)
+
+  const reviewWithMotifMention = JSON.parse(await completeChat('请按 goalReviews 格式审稿，正文提到 motifSvg 字样。'))
+  assert.ok(Array.isArray(reviewWithMotifMention.items) && Array.isArray(reviewWithMotifMention.goalReviews))
+
+  const epistemicWithMotifMention = JSON.parse(await completeChat('你是长篇小说的连续性与视角信息差校对，文本提到 motifSvg。'))
+  assert.deepEqual(epistemicWithMotifMention, { findings: [] })
 
   const rippleText = await completeChat('readOnlySeamAnchors 与 downstreamImpactWarning 规则\n{"range":{"startChapter":1,"endChapter":2}}')
   const rippleParsed = parseBlueprintRipplePatchResult(rippleText, {

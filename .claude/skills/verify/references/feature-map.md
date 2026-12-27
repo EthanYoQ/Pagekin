@@ -24,9 +24,9 @@
 - **角色连续性与三书架知识库回归**：依次跑 `b19-state100-aliases-inclusion`、`b19-charprop-grouped-proposals`、`b19-post156-ui`、`stchkb-state-check`、`runcard-import-resume-and-isolated`。
 - **编辑器、审修、批注与后处理回归**：依次跑 `i1459-author-start`、`b18-chrev`、`i1462-post-review-edit`、`b19-annodisk`、`i1480-arch-long-batch`、`postprocess-single-regen`。
 
-## 1.5.6 之后新增/改版界面双主题截图清单（20 个场景）
+## 1.5.6 之后新增/改版界面双主题截图清单（21 个场景）
 
-做全站视觉走查、`DESIGN.md` / `v1.5.6` 版式连续性审计或大版本发版前截图验收时，对以下 **20 个场景**分别传 `--theme light` 与 `--theme dark` 出图（含场景内 `shoot(...)` 中途截图）：
+做全站视觉走查、`DESIGN.md` / `v1.5.6` 版式连续性审计或大版本发版前截图验收时，对以下 **21 个场景**分别传 `--theme light` 与 `--theme dark` 出图（含场景内 `shoot(...)` 中途截图）：
 
 1. `b19-cover-all` — 书房三模式混合封面架 + 封面设置对话框（装帧简封 / 意象插画预览）
 2. `import-3way-dialog` — 小说拆解与仿写三路意图卡与参考书模块勾选
@@ -48,3 +48,4 @@
 18. `i1480-arch-long-batch` — 长文档多处批注统一修改滚动锚定与活动修改浮窗可见性
 19. `postprocess-single-regen` — 定稿章节后处理单步「重新生成」与运行侧页状态联动
 20. `writing-skill-library` — 设置页写作 Skills 库导入中文包 / `.zip`、作用域切换、查看与派生编辑
+21. `connection-advice` — 设置页 AI 模型连接诊断提示（含 401 / 402 / 403 / 404 / 405 / 429 / 502 / HTML 网页 / 空回复 / 思考模型）
