@@ -155,7 +155,7 @@ function markdownTableColumnProblems(file, content) {
   let fenceChar = null
   let fenceLen = 0
   let expectedCols = null
-  const isDelimiterRow = line => /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?$/.test(line)
+  const isDelimiterRow = line => /^\|?\s*:?-+?:?\s*(\|\s*:?-+?:?\s*)*\|?$/.test(line)
   const countCells = line => line.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).length
   for (let i = 0; i < lines.length; i += 1) {
     const trimmed = lines[i].trim()
@@ -255,4 +255,5 @@ test('pagekin-ui-design 设计技能全部 6 个文件已被 Git 跟踪、链接
   assert.deepEqual(tableProblems, [])
   assert.deepEqual(markdownTableColumnProblems('sample.md', '~~~md\n| a | b |\n| --- | --- |\n| 1 |\n~~~\n````md\n```\n| a | b |\n| --- | --- |\n| 1 |\n```\n````\n'), [])
   assert.equal(markdownTableColumnProblems('sample.md', '| A | B |\n| --- | --- |\n| a | b | c\n').length, 1)
+  assert.equal(markdownTableColumnProblems('sample.md', '| A | B |\n| - | - |\n| a | b | c |\n').length, 1)
 })
