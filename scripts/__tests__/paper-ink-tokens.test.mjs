@@ -1,13 +1,28 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import Markdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import { test } from 'vitest'
 import { markdownAnchors } from '../../test/helpers/markdown-anchors'
 import { docProblems, linkProblems, parseTokens } from '../brand/paper-ink-tokens.mjs'
 
-const read = file => fs.readFileSync(path.resolve(import.meta.dirname, '../..', file), 'utf8')
+const REPO_ROOT = path.resolve(import.meta.dirname, '../..')
+const read = file => fs.readFileSync(path.resolve(REPO_ROOT, file), 'utf8')
 const TOKENS = 'src/styles/paper-ink/tokens.css'
 const DOCS = ['docs/brand/README.md', 'DESIGN.md']
+const UI_DESIGN_SKILL_DIR = '.claude/skills/pagekin-ui-design'
+const UI_DESIGN_SKILL_FILES = [
+  `${UI_DESIGN_SKILL_DIR}/SKILL.md`,
+  `${UI_DESIGN_SKILL_DIR}/references/shell-and-stages.md`,
+  `${UI_DESIGN_SKILL_DIR}/references/overlays-and-feedback.md`,
+  `${UI_DESIGN_SKILL_DIR}/references/controls-and-recipes.md`,
+  `${UI_DESIGN_SKILL_DIR}/references/drift-gallery.md`,
+  `${UI_DESIGN_SKILL_DIR}/references/mechanical-lint-spec.md`,
+]
 
 const theme = (light, dark, english = '') => `.paper-ink {\n${light}\n}\n${english}\n.paper-ink[data-theme="dark"],\n[data-theme="dark"] .paper-ink {\n${dark}\n}\n`
 
@@ -132,4 +147,150 @@ test('品牌页和 DESIGN.md 里带 # 的链接都指到现有标题', () => {
     })))
   assert.ok(links.length > 0)
   assert.deepEqual(links.filter(({ target, anchor }) => !markdownAnchors(read(target)).includes(anchor)), [])
+})
+
+function splitUnescapedPipes(line) {
+  const parts = []
+  let current = ''
+  let backslashes = 0
+  for (const ch of line) {
+    if (ch === '\\') {
+      backslashes += 1
+      current += ch
+      continue
+    }
+    if (ch === '|' && backslashes % 2 === 0) {
+      parts.push(current)
+      current = ''
+    } else {
+      current += ch
+    }
+    backslashes = 0
+  }
+  parts.push(current)
+  return parts
+}
+
+function markdownTableColumnProblems(file, content) {
+  const problems = []
+  const lines = content.split(/\r?\n/)
+  let fenceChar = null
+  let fenceLen = 0
+  let expectedCols = null
+  const isDelimiterRow = line => /^\|?\s*:?-+?:?\s*(\|\s*:?-+?:?\s*)*\|?$/.test(line)
+  const countCells = line => {
+    const parts = splitUnescapedPipes(line.trim())
+    const start = parts[0] === '' ? 1 : 0
+    const end = parts.length > start && parts[parts.length - 1] === '' ? parts.length - 1 : parts.length
+    return Math.max(0, end - start)
+  }
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim()
+    const openMatch = /^(`{3,}|~{3,})/.exec(trimmed)
+    if (fenceChar) {
+      const closeMatch = new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`).exec(trimmed)
+      if (closeMatch) {
+        fenceChar = null
+        fenceLen = 0
+      }
+      expectedCols = null
+      continue
+    }
+    if (openMatch) {
+      fenceChar = openMatch[1][0]
+      fenceLen = openMatch[1].length
+      expectedCols = null
+      continue
+    }
+    const hasUnescapedPipe = splitUnescapedPipes(trimmed).length > 1
+    if (expectedCols !== null) {
+      if (trimmed && hasUnescapedPipe) {
+        const cols = countCells(trimmed)
+        if (cols !== expectedCols) problems.push(`${file}:${i + 1} 表格列数 ${cols} != 表头 ${expectedCols}`)
+      } else {
+        expectedCols = null
+      }
+      continue
+    }
+    if (trimmed && hasUnescapedPipe && i + 1 < lines.length) {
+      const nextTrimmed = lines[i + 1].trim()
+      if (isDelimiterRow(nextTrimmed)) {
+        const headerCols = countCells(trimmed)
+        if (countCells(nextTrimmed) === headerCols) {
+          expectedCols = headerCols
+          i += 1
+        }
+      }
+    }
+  }
+  return problems
+}
+
+function visibleText(node) {
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(visibleText).join('')
+  if (node && typeof node === 'object' && 'props' in node) return visibleText(node.props?.children)
+  return ''
+}
+
+function hasClickableMarkdownLink(markdown, targetPath) {
+  let found = false
+  renderToStaticMarkup(createElement(Markdown, {
+    remarkPlugins: [remarkGfm],
+    components: {
+      a: ({ href, children }) => {
+        if (typeof href === 'string' && href.split('#')[0] === targetPath && visibleText(children).trim().length > 0) {
+          found = true
+        }
+        return createElement('a', { href }, children)
+      },
+    },
+  }, markdown))
+  return found
+}
+
+test('pagekin-ui-design 设计技能全部 6 个文件已被 Git 跟踪、链接可达且表格列完整（K0）', () => {
+  const tracked = execFileSync(
+    'git',
+    ['--no-pager', '--no-optional-locks', 'ls-files', '-z', '--', UI_DESIGN_SKILL_DIR],
+    { cwd: REPO_ROOT, encoding: 'utf8' },
+  ).split('\0').filter(Boolean)
+  const missingTracked = UI_DESIGN_SKILL_FILES.filter(file => !tracked.includes(file))
+  assert.deepEqual(missingTracked, [])
+
+  const target = `${UI_DESIGN_SKILL_DIR}/SKILL.md`
+  const designDoc = read('DESIGN.md')
+  assert.equal(hasClickableMarkdownLink(designDoc, target), true)
+  assert.equal(hasClickableMarkdownLink(`[skill](${target}#intro)`, target), true)
+  assert.equal(hasClickableMarkdownLink(`[skill](${target} "Guide")`, target), true)
+  assert.equal(hasClickableMarkdownLink(`[\`skill\`](${target})`, target), true)
+  for (const nonLink of [
+    target,
+    `[](${target})`,
+    `[ ](${target})`,
+    `![skill](${target})`,
+    `\`[skill](${target})\``,
+    `\`\`\`md\n[skill](${target})\n\`\`\``,
+    `~~~md\n[skill](${target})\n~~~`,
+    `<!-- [skill](${target}) -->`,
+    `\\[skill](${target})`,
+    `    [skill](${target})`,
+  ]) {
+    assert.equal(hasClickableMarkdownLink(nonLink, target), false)
+  }
+
+  for (const file of UI_DESIGN_SKILL_FILES) {
+    assert.deepEqual(linkProblems(read(file), file), [])
+  }
+
+  const tableProblems = ['DESIGN.md', ...UI_DESIGN_SKILL_FILES].flatMap(file =>
+    markdownTableColumnProblems(file, read(file)),
+  )
+  assert.deepEqual(tableProblems, [])
+  assert.deepEqual(markdownTableColumnProblems('sample.md', '~~~md\n| a | b |\n| --- | --- |\n| 1 |\n~~~\n````md\n```\n| a | b |\n| --- | --- |\n| 1 |\n```\n````\n'), [])
+  assert.equal(markdownTableColumnProblems('sample.md', '| A | B |\n| --- | --- |\n| a | b | c\n').length, 1)
+  assert.equal(markdownTableColumnProblems('sample.md', '| A | B |\n| - | - |\n| a | b | c |\n').length, 1)
+  assert.deepEqual(markdownTableColumnProblems('sample.md', 'A | B\n|-|\nfoo | bar\n'), [])
+  assert.equal(markdownTableColumnProblems('sample.md', '| A\\\\| B | C |\n| - | - | - |\n| a | b | c | d |\n').length, 1)
+  assert.deepEqual(markdownTableColumnProblems('sample.md', '| A\\| B | C |\n| - | - |\n| a | b |\n'), [])
 })
