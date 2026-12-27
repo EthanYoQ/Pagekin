@@ -1,11 +1,21 @@
 .stage-shell {
   --stage-card-drop: 0 0 0 1px var(--rule), 0 18px 40px -28px color-mix(in srgb, var(--ink) 35%, transparent);
   --stage-cover-drop: 0 18px 30px -22px color-mix(in srgb, var(--ink) 45%, transparent);
+  --stage-cover-scrim-top: color-mix(in srgb, var(--ink) 18%, transparent);
+  --stage-cover-scrim-bottom: color-mix(in srgb, var(--ink) 74%, transparent);
+  --stage-cover-scrim-ink: var(--paper);
+  --stage-cover-spine-dark: color-mix(in srgb, var(--ink) 22%, transparent);
+  --stage-cover-spine-light: color-mix(in srgb, var(--paper) 20%, transparent);
 }
 
 .stage-shell[data-theme='dark'] {
   --stage-card-drop: 0 0 0 1px var(--rule), 0 18px 40px -24px color-mix(in srgb, var(--frame) 92%, transparent);
   --stage-cover-drop: 0 18px 30px -18px color-mix(in srgb, var(--frame) 95%, transparent);
+  --stage-cover-scrim-top: color-mix(in srgb, var(--frame) 36%, transparent);
+  --stage-cover-scrim-bottom: color-mix(in srgb, var(--frame) 86%, transparent);
+  --stage-cover-scrim-ink: var(--ink);
+  --stage-cover-spine-dark: color-mix(in srgb, var(--frame) 68%, transparent);
+  --stage-cover-spine-light: color-mix(in srgb, var(--ink) 16%, transparent);
 }
 
 .stage-eyebrow {
@@ -195,6 +205,7 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
+  overflow: hidden;
   box-shadow:
     inset 6px 0 0 color-mix(in srgb, var(--cover-ink) 10%, transparent),
     0 0 0 1px var(--rule),

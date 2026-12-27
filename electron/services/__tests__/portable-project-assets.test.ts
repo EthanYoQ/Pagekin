@@ -11,7 +11,12 @@ import {
   verifyPortableKnowledgeSnapshot,
 } from '../../vector-store'
 import { createPortableProjectAssetProvider, PORTABLE_KNOWLEDGE_SOURCE_PATH } from '../portable-project-assets'
-import type { PortableSourceDigest } from '../project-archive-service'
+import { exportPortableProject, type PortableSourceDigest } from '../project-archive-service'
+import { restorePortableProject } from '../project-restore-service'
+import { createCanonicalProjectManifest } from '../../../src/shared/project-format'
+import { createProjectDatabase, initProjectDatabase, closeProjectDatabase } from '../../database'
+import { ProjectCoreRepository } from '../../repositories/project-core-repository'
+import { randomUUID } from 'node:crypto'
 
 const roots: string[] = []
 const knowledge = {
@@ -161,5 +166,62 @@ describe('production portable project assets', () => {
     expect(await verifyPortableKnowledgeSnapshot(f.storage, knowledge)).toBe(true)
     expect(fs.existsSync(path.join(f.storage, 'embedding-spaces.json'))).toBe(false)
     expect(fs.readdirSync(path.join(f.storage, 'lancedb')).some(name => name.startsWith('chunks__space_'))).toBe(false)
+  })
+
+  it('exports and restores .ai-novel/cover/cover.json and cover.png intact via portable archive round-trip', async () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'portable-cover-roundtrip-'))
+    roots.push(base)
+    const sourceRoot = path.join(base, 'source-book')
+    const sourceStorage = path.join(sourceRoot, '.ai-novel')
+    const attemptParent = path.join(base, 'attempts')
+    const archivePath = path.join(base, 'book.ainovel')
+    const targetRoot = path.join(base, 'restored-book')
+    fs.mkdirSync(sourceStorage, { recursive: true })
+    fs.mkdirSync(attemptParent, { recursive: true })
+
+    const projectId = randomUUID()
+    fs.writeFileSync(path.join(sourceStorage, 'project.json'), JSON.stringify(createCanonicalProjectManifest({
+      projectId,
+      createdAt: '2026-12-27T00:00:00.000Z',
+    })))
+    createProjectDatabase(sourceRoot, Buffer.alloc(32, 3))
+    initProjectDatabase(sourceRoot)
+    ProjectCoreRepository.init('塞北残阳', 'zh-CN')
+    closeProjectDatabase()
+
+    const pngBytes = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde,
+    ])
+    const coverJson = JSON.stringify({
+      version: 1,
+      kind: 'image',
+      fileName: 'cover.png',
+      sha256: createHash('sha256').update(pngBytes).digest('hex'),
+      byteSize: pngBytes.byteLength,
+      showTitleOverlay: true,
+    })
+    const coverDir = path.join(sourceStorage, 'cover')
+    fs.mkdirSync(coverDir, { recursive: true })
+    fs.writeFileSync(path.join(coverDir, 'cover.json'), coverJson, 'utf8')
+    fs.writeFileSync(path.join(coverDir, 'cover.png'), pngBytes)
+
+    await exportPortableProject({
+      sourceProjectRoot: sourceRoot,
+      projectSession: { projectId, projectPath: sourceRoot, leaseId: 'lease-cover' },
+      targetArchivePath: archivePath,
+      attemptParentPath: attemptParent,
+      assertCurrentContext: () => undefined,
+      assets: createPortableProjectAssetProvider(),
+      snapshotGeneration: 'cover-roundtrip-1',
+      now: () => new Date('2026-12-27T00:00:00.000Z'),
+    })
+
+    await restorePortableProject({ archivePath, targetProjectRoot: targetRoot })
+    const restoredCoverDir = path.join(targetRoot, '.ai-novel', 'cover')
+    expect(fs.readFileSync(path.join(restoredCoverDir, 'cover.json'), 'utf8')).toBe(coverJson)
+    expect(fs.readFileSync(path.join(restoredCoverDir, 'cover.png'))).toEqual(pngBytes)
   })
 })

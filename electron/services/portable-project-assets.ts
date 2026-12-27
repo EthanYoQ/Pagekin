@@ -98,7 +98,7 @@ function enumerateRawFiles(storageRoot: string, digestFile: (sourcePath: string,
     const entry = path.join(storageRoot, name)
     if (fs.existsSync(entry)) {
       const info = fs.lstatSync(entry)
-      const directoryExpected = name === 'prompts' || name === 'skills' || name === 'partial_arch'
+      const directoryExpected = name === 'prompts' || name === 'skills' || name === 'partial_arch' || name === 'cover'
       if (info.isSymbolicLink() || directoryExpected !== info.isDirectory()) fail()
       visit(name, entry)
     }
