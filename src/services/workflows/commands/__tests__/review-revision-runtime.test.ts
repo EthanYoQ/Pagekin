@@ -1,5 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
+import { createRequire } from 'node:module'
+import { getProjectDb } from '../../../../../electron/database'
+import { initializeLegacyBaselineSchema } from '../../../../../electron/migrations/baseline-schema'
+import { CURRENT_DESKTOP_SCHEMA_VERSION, getDesktopMigrationRegistry } from '../../../../../electron/migrations/desktop-registry'
+import { migrateSchema } from '../../../../../electron/migrations/runner'
+import { SqliteSchemaAdapter } from '../../../../../electron/migrations/sqlite-schema-adapter'
+import { FinalizationRepository } from '../../../../../electron/repositories/finalization-repository'
+import { ProjectCoreRepository } from '../../../../../electron/repositories/project-core-repository'
+import { SummaryRepository } from '../../../../../electron/repositories/summary-repository'
+import { refreshCharacterIdentityProjection } from '../../../../../electron/repositories/character-roster-repository'
+import { ReviewRepository } from '../../../../../electron/repositories/review-repository'
+import { captureReviewRevisionContext } from '../../../../../electron/services/review-revision-context'
+import { parseFinalizedCharacterStateResponse } from '../../../../shared/finalized-continuity'
+import type { PrepareReviewRevisionRequest } from '../../../../shared/review-revision-generation'
+
+vi.mock('../../../../../electron/database', () => ({ getProjectDb: vi.fn() }))
 import { RefineDraftCommand } from '../refine-draft.command'
 import { RefineFromReviewCommand } from '../refine-from-review.command'
 import { ReviewChapterCommand } from '../review-chapter.command'
@@ -948,5 +964,219 @@ describe('review/revision consumers using the main contract (synthetic transport
     await expect(f.command('refine-draft', { recoveryHandle: f.fixture.recovery!.handle }).execute(f.args)).rejects.toThrow('RECEIPT_MISMATCH')
     expect(useEditorStore.getState().tabs).toEqual([])
     expect(f.provider).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('unified review & revision final LLM prompt snapshot (real SQLite capture)', () => {
+  const Database = createRequire(import.meta.url)('better-sqlite3') as typeof import('better-sqlite3')
+  const openDbs: import('better-sqlite3').Database[] = []
+  afterEach(() => { openDbs.splice(0).forEach(db => db.close()) })
+
+  function setupRealDb() {
+    const db = new Database(':memory:')
+    openDbs.push(db)
+    vi.mocked(getProjectDb).mockReturnValue(db)
+    initializeLegacyBaselineSchema(db)
+    migrateSchema(new SqliteSchemaAdapter(db), getDesktopMigrationRegistry(), CURRENT_DESKTOP_SCHEMA_VERSION)
+    db.exec("INSERT INTO project_core(id,project_name,writing_language,worldbuilding) VALUES('main','统一快照测试','zh-CN','作者世界观')")
+    db.prepare('INSERT INTO characters(character_id,name,role) VALUES(?,?,?)').run('hero', '林舟', 'protagonist')
+    db.transaction(() => refreshCharacterIdentityProjection(db))()
+    const scope = { projectId: session.projectId, epoch: session.leaseId }
+
+    const finalizeWithDelta = (draftId: number, chapter: number, body: string, deltas: Array<{ op: 'acquire' | 'remove'; item: string }>) => {
+      db.prepare('INSERT OR IGNORE INTO blueprints(chapter_number,title,characters,key_events,pov_character) VALUES(?,?,?,?,?)')
+        .run(chapter, `第${chapter}章`, JSON.stringify(['林舟']), `第${chapter}章事件`, '林舟')
+      db.prepare('INSERT INTO contents(id,body) VALUES(?,?)').run(draftId, body)
+      db.prepare("INSERT INTO drafts_all(id,chapter_number,version,status,content_id) VALUES(?,?,1,'draft',?)").run(draftId, chapter, draftId)
+      FinalizationRepository.commit({
+        finalizationId: `real-final-ch${chapter}`,
+        draftId,
+        chapterNumber: chapter,
+        chapterTitle: `第${chapter}章`,
+        content: body,
+        contentHash: hash(body),
+        contentRevision: 1,
+        targetFileName: `${chapter}.txt`,
+      })
+      const ctx = SummaryRepository.readFinalizedCharacterContext(draftId, scope, db)
+      SummaryRepository.saveFinalizedContinuity({
+        draftId,
+        chapterNumber: chapter,
+        chapterNotes: `第${chapter}章要点`,
+        facts: [],
+        source: ctx.source,
+        projectionGeneration: ctx.projectionGeneration,
+      }, db)
+      const parsed = parseFinalizedCharacterStateResponse(JSON.stringify({
+        updates: [{
+          characterId: 'hero',
+          currentState: { recentEvents: body },
+          keyItemsDelta: deltas,
+          evidence: { text: body },
+        }],
+      }), ctx)
+      SummaryRepository.commitFinalizedCharacterStates(ctx, parsed, db)
+    }
+
+    return { db, finalizeWithDelta }
+  }
+
+  async function runAndCapturePrompt(
+    db: import('better-sqlite3').Database,
+    chapter: number,
+    operation: ReviewRevisionOperation,
+    draftContent: string,
+  ): Promise<string> {
+    db.prepare('INSERT OR REPLACE INTO blueprints(chapter_number,title,characters,key_events,pov_character) VALUES(?,?,?,?,?)')
+      .run(chapter, `第${chapter}章`, JSON.stringify(['林舟']), `第${chapter}章核心事件`, '林舟')
+    const contentId = Number(db.prepare('INSERT INTO contents(body) VALUES(?)').run(draftContent).lastInsertRowid)
+    const nextVersion = ((db.prepare('SELECT COALESCE(MAX(version),0) FROM drafts_all WHERE chapter_number=?').pluck().get(chapter) as number) ?? 0) + 1
+    const draftId = Number(db.prepare("INSERT INTO drafts_all(chapter_number,version,status,content_id) VALUES(?,?,'draft',?)")
+      .run(chapter, nextVersion, contentId).lastInsertRowid)
+
+    const activeSource = { id: draftId, chapterNumber: chapter, version: nextVersion, status: 'draft' as const, content: draftContent }
+    const reply = operation === 'review-chapter'
+      ? review
+      : operation === 'refine-from-review'
+        ? patchOf(`${draftContent}修订完毕。`)
+        : `${draftContent}修订完毕。`
+    const f = setup([{ content: reply, finishReason: 'stop' }], [], activeSource)
+
+    let confirmationInfo: { reviewSourceId: number; confirmedReviewContent: string } | undefined
+    if (operation === 'refine-from-review') {
+      const original = ReviewRepository.create({ baseDraftId: draftId, content: '{"summary":"原始意见"}', expectedSource: activeSource }, db)
+      const confirmed = serializeHumanConfirmedReviewSnapshot(createHumanConfirmedReviewSnapshot({
+        sourceReviewId: original.id,
+        sourceDraft: activeSource,
+        summary: '人工确认',
+        authorGuidance: '保持人物连续性',
+        items: [{ category: '连续性', severity: 'error', description: '核对钥匙与知情范围', decision: 'apply', origin: 'ai' }],
+      })!)
+      const saved = ReviewRepository.create({ baseDraftId: draftId, content: confirmed, expectedSource: activeSource }, db)
+      confirmationInfo = { reviewSourceId: saved.id, confirmedReviewContent: confirmed }
+    }
+
+    const baseInvoke = f.fixture.invoke.bind(f.fixture)
+    vi.spyOn(f.fixture, 'invoke').mockImplementation(async (channel, ...args) => {
+      if (channel === 'review-revision:prepare') {
+        const request = args[0] as PrepareReviewRevisionRequest
+        const captured = captureReviewRevisionContext(db, request, session.projectId)
+        f.fixture.prepared = {
+          contextId: `real-ctx-${chapter}-${operation}-${draftId}`,
+          context: captured.frozen,
+          materials: captured.materials,
+          ...(operation === 'refine-from-review' ? { parentRootActionId: f.fixture.parentRootActionId, modelId: f.fixture.parentModelId } : {}),
+        }
+        f.fixture.recovery = undefined
+        return structuredClone(f.fixture.prepared)
+      }
+      return baseInvoke(channel, ...args)
+    })
+
+    const selected = {
+      draftPath: `ai-novel://draft/${draftId}`,
+      draftContent,
+      chapterNumber: chapter,
+      sourceDraft: { id: draftId, chapterNumber: chapter, version: nextVersion, status: 'draft' as const, contentRevision: 1 },
+    }
+    f.fixture.selected = selected
+    const cmd = operation === 'review-chapter'
+      ? new ReviewChapterCommand({ ...selected }, f.dependencies)
+      : operation === 'refine-from-review'
+        ? new RefineFromReviewCommand({
+            ...selected,
+            reviewSourceId: confirmationInfo!.reviewSourceId,
+            confirmedReviewContent: confirmationInfo!.confirmedReviewContent,
+          }, f.dependencies)
+        : new RefineDraftCommand({ ...selected, userRefinePrompt: '核对连续性' }, f.dependencies)
+
+    await cmd.execute(f.args)
+    return f.provider.mock.calls[0]![0].find(message => message.role === 'user')!.content
+  }
+
+  it('第 8 章定稿获得铜钥匙、第 30 章定稿失去铜钥匙，第 110 章审稿与修稿最终发给模型的提示词均保留该推导状态', async () => {
+    const { db, finalizeWithDelta } = setupRealDb()
+    finalizeWithDelta(208, 8, '林舟在第8章拾起一枚铜钥匙。', [{ op: 'acquire', item: '铜钥匙' }])
+    finalizeWithDelta(230, 30, '林舟在第30章交出铜钥匙给守塔人。', [{ op: 'remove', item: '铜钥匙' }])
+
+    const ch110Draft = '林舟站在密室门前检查铁锁。'.repeat(25)
+    for (const op of ['review-chapter', 'refine-draft', 'refine-from-review'] as const) {
+      const prompt = await runAndCapturePrompt(db, 110, op, ch110Draft)
+      expect(prompt).toContain('定稿推导状态')
+      expect(prompt).toContain('铜钥匙')
+      expect(prompt).toContain('第30章已失去')
+      expect(prompt).toContain('林舟在第30章交出铜钥匙给守塔人。')
+    }
+  })
+
+  it('读者第 20 章已知但主角第 80 章才知晓的秘密，在审稿与修稿最终提示词中于第 20/21/79 章留在禁区、第 80/81 章转为已知', async () => {
+    const { db } = setupRealDb()
+    ProjectCoreRepository.setStorySecrets([{
+      id: 'sec-real-prompt',
+      title: '守塔人真实身份',
+      truth: '守塔人是二十年前失踪的潮门大长老',
+      visibility: 'selected',
+      knownByCharacterIds: ['hero'],
+      knownByFromChapter: { hero: 80 },
+      revealChapter: 20,
+      readerRevealedChapter: 20,
+      revealedInFinalizedChapter: null,
+    }], db)
+
+    const body = '林舟在雾隐渡与守塔人对话。'.repeat(25)
+    for (const chapter of [20, 21, 79]) {
+      for (const op of ['review-chapter', 'refine-draft', 'refine-from-review'] as const) {
+        const prompt = await runAndCapturePrompt(db, chapter, op, body)
+        expect(prompt).toContain('<epistemic_forbidden_knowledge>')
+        expect(prompt).toContain('守塔人是二十年前失踪的潮门大长老')
+        expect(prompt).not.toContain('【当前视角已知真相】')
+      }
+    }
+
+    for (const chapter of [80, 81]) {
+      for (const op of ['review-chapter', 'refine-draft', 'refine-from-review'] as const) {
+        const prompt = await runAndCapturePrompt(db, chapter, op, body)
+        expect(prompt).toContain('【当前视角已知真相】')
+        expect(prompt).toContain('守塔人是二十年前失踪的潮门大长老')
+        expect(prompt).not.toContain('<epistemic_forbidden_knowledge>')
+      }
+    }
+  })
+
+  it('当存在未公开指定角色秘密且角色名册不可读时，审稿与修稿命令在调用模型前按 fail-closed 拦截', async () => {
+    const { db } = setupRealDb()
+    ProjectCoreRepository.setStorySecrets([{
+      id: 'sec-blocked',
+      title: '密室真相',
+      truth: '密室藏有旧账簿',
+      visibility: 'selected',
+      knownByCharacterIds: ['hero'],
+      knownByFromChapter: { hero: 80 },
+      revealChapter: null,
+      revealedInFinalizedChapter: null,
+    }], db)
+    db.prepare("UPDATE character_roster_meta SET fact_hash='broken-hash' WHERE id='main'").run()
+
+    const draftContent = '林舟走在渡口石阶上。'.repeat(25)
+    db.prepare('INSERT OR REPLACE INTO contents(id,body) VALUES(700,?)').run(draftContent)
+    db.prepare("INSERT OR REPLACE INTO drafts_all(id,chapter_number,version,status,content_id) VALUES(700,10,1,'draft',700)").run()
+
+    const activeSource = { id: 700, chapterNumber: 10, version: 1, status: 'draft' as const, content: draftContent }
+    const f = setup([], [], activeSource)
+    vi.spyOn(f.fixture, 'invoke').mockImplementation(async (channel, ...args) => {
+      if (channel === 'review-revision:prepare') {
+        captureReviewRevisionContext(db, args[0] as PrepareReviewRevisionRequest, session.projectId)
+      }
+      throw new Error(`unexpected: ${channel}`)
+    })
+    const selected = {
+      draftPath: 'ai-novel://draft/700',
+      draftContent,
+      chapterNumber: 10,
+      sourceDraft: { id: 700, chapterNumber: 10, version: 1, status: 'draft' as const, contentRevision: 1 },
+    }
+    await expect(new ReviewChapterCommand(selected, f.dependencies).execute(f.args)).rejects.toThrow('角色名册读取失败')
+    await expect(new RefineDraftCommand(selected, f.dependencies).execute(f.args)).rejects.toThrow('角色名册读取失败')
+    expect(f.provider).not.toHaveBeenCalled()
   })
 })

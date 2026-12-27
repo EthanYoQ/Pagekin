@@ -21,7 +21,8 @@
 
 - 在 `project_core` 新增 `story_secrets` JSON 列（schema 版本 14 升至 15，详见 ADR-0055），由 `src/shared/story-secrets.ts` 统一定义 `StorySecret` 契约与纯函数 `partitionStorySecretsForChapter`。
 - `StorySecret` 严格分离三个独立维度：计划揭晓章（`revealChapter`，仅作规划提醒）、读者可见章（`readerRevealedChapter`，仅表示读者视角已知）与实际角色知情边界（`visibility`、`knownByCharacterIds`、按角色可选起始章 `knownByFromChapter`、全员公开章 `publiclyKnownFromChapter` 以及定稿公开章 `revealedInFinalizedChapter`）。
-- 硬不变量：`revealChapter <= chapterNumber` 或 `readerRevealedChapter <= chapterNumber` 永不自动授予未在知情名单内的角色知情权。仅当秘密本身 `visibility === 'public'`、到达有效全员公开章（`publiclyKnownFromChapter` 或 `revealedInFinalizedChapter` 的较早者）、或当前视角人物位于 `knownByCharacterIds` 且达到其 `knownByFromChapter`（默认第 1 章）时才进入 `knownFacts`；其余未公开秘密在章节起草、行内续写、蓝图生成、蓝图局部微调与蓝图 AI 检查中均保持受保护状态。
+- 硬不变量：`revealChapter <= chapterNumber` 或 `readerRevealedChapter <= chapterNumber` 永不自动授予未在知情名单内的角色知情权。仅当秘密本身 `visibility === 'public'`、到达有效全员公开章（`publiclyKnownFromChapter` 或 `revealedInFinalizedChapter` 的较早者）、或当前视角人物位于 `knownByCharacterIds` 且达到其 `knownByFromChapter`（默认第 1 章）时才进入 `knownFacts`；其余未公开秘密在章节起草、行内续写、章节审稿、全章修稿、审稿修稿、蓝图生成、蓝图局部微调与蓝图 AI 检查中均保持受保护状态。
+- 审稿与修稿统一按 `fail-closed` 守卫（2026-12-27，#1514）：`captureReviewRevisionContext` 在存在未公开的 `selected` 故事秘密且角色名册不可读时直接抛出 `STORY_SECRETS_ROSTER_UNAVAILABLE` 并由 `ReviewRevisionCommand` 在调用模型前拦截，与写稿 `GenerateDraftCommand` 口径完全一致；零秘密作品不注入该字段，保持既有冻结上下文哈希与提示词字节级兼容。
 - 设定页提供默认折叠的可选区块 `StorySecretsSection`，无数据时零干扰。角色档案页仅在作品存在秘密时展示只读知情视图 `CharacterSecretsSummary`。
 
 ### 3. 零定稿可用蓝图 AI 检查与微调闭环

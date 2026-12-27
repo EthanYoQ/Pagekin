@@ -1,5 +1,7 @@
 import { FinalizationRepository } from '../../repositories/finalization-repository'
+import { ProjectCoreRepository } from '../../repositories/project-core-repository'
 import { SummaryRepository } from '../../repositories/summary-repository'
+import { parseFinalizedCharacterStateResponse } from '../../../src/shared/finalized-continuity'
 import { createRequire } from 'node:module'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { reviewRevisionAuthorMaterial, reviewRevisionContextV2, type PrepareReviewRevisionRequest } from '../../../src/shared/review-revision-generation'
@@ -708,5 +710,274 @@ describe('审修上下文角色别名加载与蓝图空出场保护', () => {
     expect(recaptured.frozen).not.toEqual(initial.frozen)
     expect(recaptured.materials.characterStates).toContain('林岚')
     expect(recaptured.materials.characterStates).not.toContain('顾城')
+  })
+})
+
+describe('审稿与修稿统一事实快照：定稿派生时间线与视角秘密边界（P1-01）', () => {
+  it('第 8 章定稿获得铜钥匙、第 30 章定稿失去铜钥匙，第 110 章审稿与修稿上下文保留定稿推导事实与来源标注', () => {
+    const f = fixture()
+    const scope = { projectId: PROJECT_ID, epoch: 'epoch-p1-01' }
+    f.db.prepare('INSERT INTO characters(character_id,name,role) VALUES(?,?,?)').run('lin', '林舟', 'protagonist')
+    f.db.transaction(() => refreshCharacterIdentityProjection(f.db))()
+
+    const finalizeWithDelta = (draftId: number, chapter: number, body: string, deltas: Array<{ op: 'acquire' | 'remove'; item: string }>) => {
+      f.db.prepare('INSERT OR IGNORE INTO blueprints(chapter_number,title,characters,key_events) VALUES(?,?,?,?)')
+        .run(chapter, `第${chapter}章`, JSON.stringify(['林舟']), `第${chapter}章事件`)
+      f.db.prepare('INSERT INTO contents(id,body) VALUES(?,?)').run(draftId, body)
+      f.db.prepare("INSERT INTO drafts_all(id,chapter_number,version,status,content_id) VALUES(?,?,1,'draft',?)").run(draftId, chapter, draftId)
+      FinalizationRepository.commit({
+        finalizationId: `final-ch${chapter}`,
+        draftId,
+        chapterNumber: chapter,
+        chapterTitle: `第${chapter}章`,
+        content: body,
+        contentHash: textHash(body),
+        contentRevision: 1,
+        targetFileName: `${chapter}.txt`,
+      })
+      const ctx = SummaryRepository.readFinalizedCharacterContext(draftId, scope, f.db)
+      SummaryRepository.saveFinalizedContinuity({
+        draftId,
+        chapterNumber: chapter,
+        chapterNotes: `第${chapter}章要点`,
+        facts: [],
+        source: ctx.source,
+        projectionGeneration: ctx.projectionGeneration,
+      }, f.db)
+      const parsed = parseFinalizedCharacterStateResponse(JSON.stringify({
+        updates: [{
+          characterId: 'lin',
+          currentState: { recentEvents: body },
+          keyItemsDelta: deltas,
+          evidence: { text: body },
+        }],
+      }), ctx)
+      SummaryRepository.commitFinalizedCharacterStates(ctx, parsed, f.db)
+    }
+
+    finalizeWithDelta(108, 8, '林舟在第8章拾起一枚铜钥匙。', [{ op: 'acquire', item: '铜钥匙' }])
+    finalizeWithDelta(130, 30, '林舟在第30章交出铜钥匙给守塔人。', [{ op: 'remove', item: '铜钥匙' }])
+
+    const ch110Body = '第110章：林舟站在密室门前检查锁孔。'
+    f.db.prepare('INSERT OR IGNORE INTO blueprints(chapter_number,title,characters,key_events,pov_character) VALUES(110,?,?,?,?)')
+      .run('密室之门', JSON.stringify(['林舟']), '检查锁孔', '林舟')
+    f.db.prepare('UPDATE contents SET body=? WHERE id=1').run(ch110Body)
+    f.db.prepare('UPDATE drafts_all SET chapter_number=110 WHERE id=1').run()
+    f.request.expectedDraft = { chapterNumber: 110, version: 1, status: 'draft', contentHash: textHash(ch110Body) }
+
+    const reviewMaterials = f.capture()
+    expect(reviewMaterials.characterStates).toContain('定稿推导状态')
+    expect(reviewMaterials.characterStates).toContain('铜钥匙')
+    expect(reviewMaterials.characterStates).toContain('第30章已失去')
+    expect(reviewMaterials.characterStates).toContain('林舟在第30章交出铜钥匙给守塔人。')
+    expect(reviewRevisionAuthorMaterial(reviewMaterials)).toContain('铜钥匙')
+
+    f.request.operation = 'refine-draft'
+    f.request.authorInputs = [{ id: 'user-prompt', text: '核对物品持有状态' }]
+    const refineMaterials = f.capture()
+    expect(refineMaterials.characterStates).toContain('第30章已失去')
+    expect(refineMaterials.characterStates).toContain('铜钥匙')
+  })
+
+  it('读者第 20 章已知但主角第 80 章才知晓的秘密，在审修上下文中于第 20/21/79 章受禁区保护、第 80/81 章转为已知', () => {
+    const f = fixture()
+    f.db.prepare('INSERT INTO characters(character_id,name,role) VALUES(?,?,?)').run('hero', '林舟', 'protagonist')
+    f.db.transaction(() => refreshCharacterIdentityProjection(f.db))()
+    ProjectCoreRepository.setStorySecrets([{
+      id: 'sec-mastermind',
+      title: '守塔人真实身份',
+      truth: '守塔人其实是失踪多年的潮门大长老',
+      visibility: 'selected',
+      knownByCharacterIds: ['hero'],
+      knownByFromChapter: { hero: 80 },
+      revealChapter: 20,
+      readerRevealedChapter: 20,
+      revealedInFinalizedChapter: null,
+    }], f.db)
+
+    const captureAt = (chapter: number) => {
+      const body = `第${chapter}章正文内容。`
+      f.db.prepare('INSERT OR REPLACE INTO blueprints(chapter_number,title,characters,key_events,pov_character) VALUES(?,?,?,?,?)')
+        .run(chapter, `第${chapter}章`, JSON.stringify(['林舟']), '推进剧情', '林舟')
+      f.db.prepare('UPDATE contents SET body=? WHERE id=1').run(body)
+      f.db.prepare('UPDATE drafts_all SET chapter_number=? WHERE id=1').run(chapter)
+      f.request.expectedDraft = { chapterNumber: chapter, version: 1, status: 'draft', contentHash: textHash(body) }
+      return f.capture()
+    }
+
+    for (const chapter of [20, 21, 79]) {
+      const materials = captureAt(chapter)
+      expect(materials.epistemicSecrets).toContain('<epistemic_forbidden_knowledge>')
+      expect(materials.epistemicSecrets).toContain('守塔人其实是失踪多年的潮门大长老')
+      expect(materials.epistemicSecrets).not.toContain('【当前视角已知真相】')
+      expect(reviewRevisionAuthorMaterial(materials)).toContain('<epistemic_forbidden_knowledge>')
+    }
+
+    for (const chapter of [80, 81]) {
+      const materials = captureAt(chapter)
+      expect(materials.epistemicSecrets).toContain('【当前视角已知真相】')
+      expect(materials.epistemicSecrets).toContain('守塔人其实是失踪多年的潮门大长老')
+      expect(materials.epistemicSecrets).not.toContain('<epistemic_forbidden_knowledge>')
+      expect(reviewRevisionAuthorMaterial(materials)).toContain('【当前视角已知真相】')
+    }
+  })
+
+  it('存在未公开指定角色秘密且角色名册不可读时，审修上下文捕获按 fail-closed 拒绝', () => {
+    const f = fixture()
+    f.db.prepare('INSERT INTO characters(character_id,name,role) VALUES(?,?,?)').run('hero', '林舟', 'protagonist')
+    f.db.transaction(() => refreshCharacterIdentityProjection(f.db))()
+    ProjectCoreRepository.setStorySecrets([{
+      id: 'sec-fail-closed',
+      title: '密室暗格',
+      truth: '暗格藏着旧账簿',
+      visibility: 'selected',
+      knownByCharacterIds: ['hero'],
+      knownByFromChapter: { hero: 80 },
+      revealChapter: null,
+      revealedInFinalizedChapter: null,
+    }], f.db)
+    f.db.prepare("UPDATE character_roster_meta SET fact_hash='corrupted-hash' WHERE id='main'").run()
+
+    expect(() => f.capture()).toThrow('STORY_SECRETS_ROSTER_UNAVAILABLE')
+  })
+
+  it('新捕获的 version 3 审修上下文即使初始秘密与派生状态为空，在执行前新增秘密也必须严格触发上下文失配', () => {
+    const f = fixture()
+    f.db.prepare('INSERT INTO characters(character_id,name,role) VALUES(?,?,?)').run('hero', '林舟', 'protagonist')
+    f.db.transaction(() => refreshCharacterIdentityProjection(f.db))()
+    f.db.prepare('INSERT INTO blueprints(chapter_number,title,characters,key_events,pov_character) VALUES(2,?,?,?,?)')
+      .run('密会', JSON.stringify(['林舟']), '林舟查验账簿', '林舟')
+
+    const prepared = captureReviewRevisionContext(f.db, f.request, PROJECT_ID)
+    expect(prepared.frozen.version).toBe(3)
+    expect(captureReviewRevisionContext(f.db, f.request, PROJECT_ID, prepared.frozen).frozen).toEqual(prepared.frozen)
+
+    ProjectCoreRepository.setStorySecrets([{
+      id: 'sec-added-after-prepare',
+      title: '密室暗账',
+      truth: '暗账藏在石碑之下',
+      visibility: 'selected',
+      knownByCharacterIds: ['hero'],
+      knownByFromChapter: { hero: 80 },
+      revealChapter: null,
+      revealedInFinalizedChapter: null,
+    }], f.db)
+
+    const recaptured = captureReviewRevisionContext(f.db, f.request, PROJECT_ID, prepared.frozen)
+    expect(recaptured.frozen.version).toBe(3)
+    expect(recaptured.frozen).not.toEqual(prepared.frozen)
+    expect(recaptured.materials.epistemicSecrets).toContain('暗账藏在石碑之下')
+  })
+
+  it('第 30 章失去铜钥匙且作者在第 40 章改写持有物品为旧灯笼时，第 50 章 V3 材料同时保留作者清单与铜钥匙失去记录且不标为空', () => {
+    const f = fixture()
+    const scope = { projectId: PROJECT_ID, epoch: 'epoch-p1-author-and-lost' }
+    f.db.prepare('INSERT INTO characters(character_id,name,role) VALUES(?,?,?)').run('lin', '林舟', 'protagonist')
+    f.db.transaction(() => refreshCharacterIdentityProjection(f.db))()
+
+    const finalizeWithDelta = (draftId: number, chapter: number, body: string, deltas: Array<{ op: 'acquire' | 'remove'; item: string }>) => {
+      f.db.prepare('INSERT OR IGNORE INTO blueprints(chapter_number,title,characters,key_events) VALUES(?,?,?,?)')
+        .run(chapter, `第${chapter}章`, JSON.stringify(['林舟']), `第${chapter}章事件`)
+      f.db.prepare('INSERT INTO contents(id,body) VALUES(?,?)').run(draftId, body)
+      f.db.prepare("INSERT INTO drafts_all(id,chapter_number,version,status,content_id) VALUES(?,?,1,'draft',?)").run(draftId, chapter, draftId)
+      FinalizationRepository.commit({
+        finalizationId: `final-author-lost-ch${chapter}`,
+        draftId,
+        chapterNumber: chapter,
+        chapterTitle: `第${chapter}章`,
+        content: body,
+        contentHash: textHash(body),
+        contentRevision: 1,
+        targetFileName: `${chapter}.txt`,
+      })
+      const ctx = SummaryRepository.readFinalizedCharacterContext(draftId, scope, f.db)
+      SummaryRepository.saveFinalizedContinuity({
+        draftId,
+        chapterNumber: chapter,
+        chapterNotes: `第${chapter}章要点`,
+        facts: [],
+        source: ctx.source,
+        projectionGeneration: ctx.projectionGeneration,
+      }, f.db)
+      const parsed = parseFinalizedCharacterStateResponse(JSON.stringify({
+        updates: [{
+          characterId: 'lin',
+          currentState: { recentEvents: body },
+          keyItemsDelta: deltas,
+          evidence: { text: body },
+        }],
+      }), ctx)
+      SummaryRepository.commitFinalizedCharacterStates(ctx, parsed, f.db)
+    }
+
+    finalizeWithDelta(208, 8, '林舟在第8章拾起一枚铜钥匙。', [{ op: 'acquire', item: '铜钥匙' }])
+    finalizeWithDelta(230, 30, '林舟在第30章交出铜钥匙给守塔人。', [{ op: 'remove', item: '铜钥匙' }])
+    f.db.prepare('INSERT OR REPLACE INTO blueprints(chapter_number,title,characters,key_events,pov_character) VALUES(50,?,?,?,?)')
+      .run('石门之前', JSON.stringify(['林舟']), '查验门锁', '林舟')
+    authorSave(f.db, 'set-lantern-ch40', { keyItems: '旧灯笼' }, 40)
+
+    const ch50Body = '第50章：林舟提着旧灯笼走近石门。'
+    f.db.prepare('UPDATE contents SET body=? WHERE id=1').run(ch50Body)
+    f.db.prepare('UPDATE drafts_all SET chapter_number=50 WHERE id=1').run()
+    f.request.expectedDraft = { chapterNumber: 50, version: 1, status: 'draft', contentHash: textHash(ch50Body) }
+
+    const materials = f.capture()
+    expect(materials.characterStates).toContain('作者状态')
+    expect(materials.characterStates).toContain('旧灯笼 @ch40')
+    expect(materials.characterStates).toContain('定稿推导状态')
+    expect(materials.characterStates).toContain('已不再持有：铜钥匙（第30章已失去）')
+    expect(materials.characterStates).toContain('林舟在第30章交出铜钥匙给守塔人。')
+    expect(materials.characterStates).not.toContain('（无；已不再持有')
+    expect(materials.characterStates).not.toContain('(none; no longer held')
+  })
+
+  it('持久化 version 2 上下文依赖共享别名选人时兼容重捕获成功，数据库真实变更与 version 3 仍严格校验', () => {
+    const f = fixture()
+    f.db.prepare('INSERT INTO characters(character_id,name,role,context_inclusion,cs_updated_at_chapter,cs_location,cs_provenance) VALUES(?,?,?,?,1,?,?)')
+      .run('char-a', '张德海', 'supporting', 'on_mention', '东街茶馆', JSON.stringify({ location: { kind: 'author', chapterNumber: 1 } }))
+    f.db.prepare('INSERT INTO characters(character_id,name,role,context_inclusion,cs_updated_at_chapter,cs_location,cs_provenance) VALUES(?,?,?,?,1,?,?)')
+      .run('char-b', '李福生', 'supporting', 'on_mention', '西市客栈', JSON.stringify({ location: { kind: 'author', chapterNumber: 1 } }))
+    f.db.prepare('INSERT INTO characters(character_id,name,role,context_inclusion,cs_updated_at_chapter,cs_location,cs_provenance) VALUES(?,?,?,?,1,?,?)')
+      .run('char-c', '王墨', 'minor', 'on_mention', '北山书院', JSON.stringify({ location: { kind: 'author', chapterNumber: 1 } }))
+    f.db.prepare('INSERT INTO character_aliases VALUES(?,?,?,?,NULL)').run('char-a', '张德海', 'seed', 0)
+    f.db.prepare('INSERT INTO character_aliases VALUES(?,?,?,?,NULL)').run('char-a', '掌柜', 'alias:seed', 1)
+    f.db.prepare('INSERT INTO character_aliases VALUES(?,?,?,?,NULL)').run('char-b', '李福生', 'seed', 0)
+    f.db.prepare('INSERT INTO character_aliases VALUES(?,?,?,?,NULL)').run('char-b', '掌柜', 'alias:seed', 1)
+    f.db.prepare('INSERT INTO character_aliases VALUES(?,?,?,?,NULL)').run('char-c', '王墨', 'seed', 0)
+    insertContinuityBaseline(f.db)
+
+    const body = '掌柜放下算盘，抬眼望向门外。'
+    f.db.prepare('UPDATE contents SET body=? WHERE id=1').run(body)
+    f.request.expectedDraft.contentHash = textHash(body)
+    f.db.prepare('INSERT INTO blueprints(chapter_number,title,characters,key_events) VALUES(2,?,?,?)')
+      .run('柜台对话', '[]', '掌柜核对账目')
+
+    const currentV3 = captureReviewRevisionContext(f.db, f.request, PROJECT_ID)
+    expect(currentV3.frozen.version).toBe(3)
+    expect(currentV3.materials.characterStates).toBe('（暂无）')
+
+    const legacyV2Materials = {
+      ...currentV3.materials,
+      characterStates: [
+        '张德海（supporting）作者状态（按标注章节理解，非永久约束）: {"location":"东街茶馆 @ch1"}',
+        '李福生（supporting）作者状态（按标注章节理解，非永久约束）: {"location":"西市客栈 @ch1"}',
+      ].join('\n'),
+    }
+    const legacyV2Frozen = reviewRevisionContextV2(legacyV2Materials, textHash(JSON.stringify(legacyV2Materials)))
+
+    const recapturedV2 = captureReviewRevisionContext(f.db, f.request, PROJECT_ID, legacyV2Frozen)
+    expect(recapturedV2.frozen).toEqual(legacyV2Frozen)
+    expect(recapturedV2.materials.characterStates).toContain('东街茶馆')
+    expect(recapturedV2.materials.characterStates).toContain('西市客栈')
+    expect(recapturedV2.materials.characterStates).not.toContain('北山书院')
+
+    const forgedV3 = { ...currentV3.frozen, inputHash: legacyV2Frozen.inputHash }
+    expect(captureReviewRevisionContext(f.db, f.request, PROJECT_ID, forgedV3).frozen).not.toEqual(forgedV3)
+
+    f.db.prepare(`INSERT INTO character_continuity_events(event_id,subject_id,subject_name,aspect,value,effective_chapter,provenance_json,evidence_json)
+      VALUES('author:mut-a','char-a','张德海','location','南巷当铺',1,?,?)`)
+      .run(JSON.stringify({ kind: 'author', operationId: 'mut-a' }), JSON.stringify({ seq: 101 }))
+    const afterMutation = captureReviewRevisionContext(f.db, f.request, PROJECT_ID, legacyV2Frozen)
+    expect(afterMutation.frozen).not.toEqual(legacyV2Frozen)
   })
 })

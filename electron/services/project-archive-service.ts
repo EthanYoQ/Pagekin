@@ -605,9 +605,10 @@ function reviewV1Materials(context: Record<string, unknown>): void {
 }
 
 function assertReviewContext(value: unknown): Record<string, unknown> {
-  const v2 = (value as Record<string, unknown> | null | undefined)?.version === 2
-  const context = object(value, v2 ? REVIEW_CONTEXT_V2_FIELDS : REVIEW_CONTEXT_FIELDS)
-  if (context.version !== 1 && !v2 || !['review-chapter', 'refine-draft', 'refine-from-review'].includes(String(context.operation))) {
+  const version = (value as Record<string, unknown> | null | undefined)?.version
+  const compact = version === 2 || version === 3
+  const context = object(value, compact ? REVIEW_CONTEXT_V2_FIELDS : REVIEW_CONTEXT_FIELDS)
+  if (context.version !== 1 && !compact || !['review-chapter', 'refine-draft', 'refine-from-review'].includes(String(context.operation))) {
     fail('PORTABLE_UNSAFE_PROJECTION')
   }
   reviewSource(context.source)
@@ -617,7 +618,7 @@ function assertReviewContext(value: unknown): Record<string, unknown> {
     const input = object(value, ['id', 'text'])
     reviewTextFields(input, ['id', 'text'])
   }
-  if (v2) {
+  if (compact) {
     reviewIntegerFields(context, ['wordsPerChapter', 'rewrittenFrom'])
     contentHash(context.inputHash)
   } else reviewV1Materials(context)

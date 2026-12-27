@@ -30,6 +30,7 @@ async function readCharacterTimeline(
   chapterNumber: number,
   entries: readonly CharacterRosterEntry[],
   selected: ReadonlySet<CharacterRosterEntry>,
+  mentionTexts: readonly string[] = [],
 ): Promise<CharacterTimelinePromptLines | null> {
   const characterIds = [...selected].flatMap(card => card.characterId ?? [])
   try {
@@ -39,6 +40,7 @@ async function readCharacterTimeline(
       characterIds,
       currentNames: new Map(entries.flatMap(card => card.characterId ? [[card.characterId, card.name] as const] : [])),
       language,
+      mentionTexts,
     })
   } catch {
     return null
@@ -54,6 +56,7 @@ export async function readCharacterProfiles(
   recordedTimeline: CharacterTimelinePromptLines | undefined,
   mentionTexts: readonly string[] = [],
   preloadedRoster?: CharacterRosterSnapshot,
+  castOptions?: { povCharacterName?: string | null; previousEndingText?: string | null },
 ): Promise<CharacterProfilesRead> {
   const unavailable = (text: string, rosterRevision?: number): CharacterProfilesRead => ({ text, timeline: {}, timelineUnits: 0, timelineUnavailable: false, rosterRevision, unavailable: true })
   try {
@@ -69,10 +72,23 @@ export async function readCharacterProfiles(
     const selected = new Set(selectActiveCast({
       entries: roster.entries,
       explicitNames: relevantCharacterNames,
+      povCharacterName: castOptions?.povCharacterName,
       mentionTexts,
+      previousEndingText: castOptions?.previousEndingText,
       historicalAliases: roster.aliases,
     }))
-    const read = recordedTimeline ?? await readCharacterTimeline(projectPath, projectSession, writingLanguage, chapterNumber, roster.entries, selected)
+    const allMentionTexts = castOptions?.previousEndingText
+      ? [...mentionTexts, castOptions.previousEndingText]
+      : mentionTexts
+    const read = recordedTimeline ?? await readCharacterTimeline(
+      projectPath,
+      projectSession,
+      writingLanguage,
+      chapterNumber,
+      roster.entries,
+      selected,
+      allMentionTexts,
+    )
     const timeline = read ?? {}
     let timelineUnits = 0
     for (const card of selected) {

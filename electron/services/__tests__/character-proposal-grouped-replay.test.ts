@@ -702,4 +702,114 @@ describe('finalized-generation grouped character proposals & lossless chronologi
     expect(ambiguousParsed.unresolved[0]!.reason).toBe('ambiguous')
     expect(Object.hasOwn(ambiguousParsed.unresolved[0]!, 'newCharacterProfile')).toBe(false)
   })
+
+  it('forwards keyItemsRecheckNotices on both single-proposal approve and grouped resolve when a legacy full snapshot stops replay', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const f = createCharacterProposalStateFixture(cleanup, {
+        chapters: [
+          { chapterNumber: 1, title: '第一章', prose: '阿晚在渡口收下一百两银票。', withSummarySnapshot: true },
+          { chapterNumber: 2, title: '第二章', prose: '林客在茶馆换来一百两银票。阿晚花去二十两银票。', withSummarySnapshot: true },
+          { chapterNumber: 3, title: '第三章', prose: '林舟翻出古籍与八十两银票。苏晚收妥古玉与五十两银票。', withSummarySnapshot: true },
+        ],
+        initialCharacters: [
+          { name: '林舟', role: 'protagonist' },
+          { name: '苏晚', role: 'supporting' },
+        ],
+      })
+      const linId = f.seededIds.get('林舟')!
+      const suId = f.seededIds.get('苏晚')!
+
+      await f.runFinalizedExtraction(f.chapters[2]!, {
+        updates: [
+          {
+            characterId: linId,
+            currentState: { keyItems: '古籍、银票（80两）', recentEvents: '翻出古籍与银票' },
+            evidence: { text: '林舟翻出古籍与八十两银票。' },
+          },
+          {
+            characterId: suId,
+            currentState: { keyItems: '古玉、银票（50两）', recentEvents: '收妥古玉与银票' },
+            evidence: { text: '苏晚收妥古玉与五十两银票。' },
+          },
+        ],
+      })
+
+      await f.runFinalizedExtraction(f.chapters[0]!, {
+        updates: [{
+          name: '阿晚',
+          currentState: { recentEvents: '在渡口收下银票' },
+          keyItemsDelta: [{ op: 'acquire', item: '银票', quantity: 100, unit: '两' }],
+          evidence: { text: '阿晚在渡口收下一百两银票。' },
+        }],
+      })
+      const ch2Receipt = await f.runFinalizedExtraction(f.chapters[1]!, {
+        updates: [
+          {
+            name: '林客',
+            currentState: { recentEvents: '在茶馆换来银票' },
+            keyItemsDelta: [{ op: 'acquire', item: '银票', quantity: 100, unit: '两' }],
+            evidence: { text: '林客在茶馆换来一百两银票。' },
+          },
+          {
+            name: '阿晚',
+            currentState: { recentEvents: '花去二十两银票' },
+            keyItemsDelta: [{ op: 'update', item: '银票', delta: -20 }],
+            evidence: { text: '阿晚花去二十两银票。' },
+          },
+        ],
+      })
+
+      const service = f.owner.characterProposals
+      const ch2Batch = service.read(ch2Receipt.proposalBatchId!)
+      const linItem = ch2Batch.items.find(item => item.fields.name === '林客')!
+      const awanCh2Item = ch2Batch.items.find(item => item.fields.name === '阿晚')!
+      const singleApproveReq = {
+        proposalBatchId: ch2Batch.proposalBatchId,
+        expectedRevision: ch2Batch.revision,
+        operationId: 'approve-single-recheck-notice',
+        selections: [
+          { selectionKey: linItem.selectionKey, action: 'map' as const, characterId: linId },
+          { selectionKey: awanCh2Item.selectionKey, action: 'keep-unresolved' as const },
+        ],
+      }
+      const singleReceipt = f.owner.approveCharacterProposal(singleApproveReq)
+      expect(singleReceipt.keyItemsRecheckNotices).toEqual([
+        {
+          characterId: linId,
+          characterName: '林舟',
+          stoppedAtChapter: 3,
+          stopReason: 'legacy-full-snapshot',
+          needsRecheckFromChapter: 3,
+        },
+      ])
+      expect(f.owner.approveCharacterProposal(singleApproveReq).keyItemsRecheckNotices).toEqual(
+        singleReceipt.keyItemsRecheckNotices,
+      )
+
+      const awanGroup = service.listPendingFinalizedGroups().find(group => group.displayName === '阿晚')!
+      expect(awanGroup.occurrences).toHaveLength(2)
+      const groupReq = {
+        operationId: 'resolve-group-recheck-notice',
+        expectedRevision: service.identitySnapshot().revision,
+        items: awanGroup.occurrences.map(occ => ({
+          proposalBatchId: occ.proposalBatchId,
+          selectionKey: occ.selectionKey,
+        })),
+        action: 'map' as const,
+        characterId: suId,
+      }
+      const groupReceipt = f.owner.resolveFinalizedCharacterGroup(groupReq)
+      expect(groupReceipt.keyItemsRecheckNotices).toContainEqual({
+        characterId: suId,
+        characterName: '苏晚',
+        stoppedAtChapter: 3,
+        stopReason: 'legacy-full-snapshot',
+        needsRecheckFromChapter: 3,
+      })
+      expect(f.owner.resolveFinalizedCharacterGroup(groupReq)).toEqual(groupReceipt)
+    } finally {
+      warn.mockRestore()
+    }
+  })
 })

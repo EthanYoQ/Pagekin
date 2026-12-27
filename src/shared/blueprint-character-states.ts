@@ -1,5 +1,9 @@
 import { STATE_LABELS, withTimelessBaselineRelations } from './character-timeline-prompt'
-import { CHARACTER_KEY_ITEMS_MAX_CHARS } from './character-key-items-merge'
+import {
+  CHARACTER_KEY_ITEMS_MAX_CHARS,
+  extractRecentlyChangedItemNames,
+  selectKeyItemsForPrompt,
+} from './character-key-items-merge'
 import { latestNodesBefore, pairKey, sameStatement, withoutAuthorRepeats, knownBeforeWriting, type CharacterRelationPair, type CharacterStateNode, type ContinuityNode, type LatestContinuityNodes } from './character-continuity'
 import type { CharacterStateTextField } from './character-roster'
 import { plotOutlineEntriesText } from './plot-outline-contract'
@@ -31,16 +35,28 @@ const undecided = ({ lines, conflict }: CharacterRelationPair) => conflict && li
 const aspectLabel = (node: ContinuityNode): readonly [string, string] => node.aspect === 'relation'
   ? [`与${node.targetName}的关系`, `relationship with ${node.targetName}`] : STATE_LABELS[node.aspect]
 
-function entryText(node: ContinuityNode, language: WritingLanguage, conflict = false): string {
+function entryText(
+  node: ContinuityNode,
+  language: WritingLanguage,
+  conflict = false,
+  keyItemsOptions?: { mentionTexts?: readonly string[]; recentlyChangedItems?: readonly string[] },
+): string {
   const say = (zhCN: string, enUS: string) => writingLanguageText(language, zhCN, enUS)
   const [zhAspect, enAspect] = aspectLabel(node)
   const chapter = node.provenance.kind === 'legacy' ? node.provenance.authorChapter ?? 0 : node.effectiveChapter
   const authorSource = chapter > 0 ? say(`作者设定，第${chapter}章起`, `author-set, from chapter ${chapter}`) : say('作者设定', 'author-set')
   const source = isAuthored(node) ? authorSource : say(`第${chapter}章定稿`, `finalized chapter ${chapter}`)
-  const limit = maxCharsForAspect(node.aspect)
+  const valueText = node.aspect === 'keyItems'
+    ? selectKeyItemsForPrompt(node.value, {
+        maxChars: CHARACTER_KEY_ITEMS_MAX_CHARS,
+        mentionTexts: keyItemsOptions?.mentionTexts,
+        recentlyChangedItems: keyItemsOptions?.recentlyChangedItems,
+        language,
+      })
+    : clipped(node.value, MAX_VALUE_CHARS)
   return say(
-    `${zhAspect}（${source}${conflict ? '，几种说法并存，未裁定' : ''}）：${clipped(node.value, limit)}`,
-    `${enAspect} (${source}${conflict ? '; several versions coexist, undecided' : ''}): ${clipped(node.value, limit)}`,
+    `${zhAspect}（${source}${conflict ? '，几种说法并存，未裁定' : ''}）：${valueText}`,
+    `${enAspect} (${source}${conflict ? '; several versions coexist, undecided' : ''}): ${valueText}`,
   )
 }
 
@@ -83,7 +99,13 @@ function removedItems(before: LatestContinuityNodes, now: LatestContinuityNodes,
   return omitted > 0 ? [...items.slice(0, MAX_REMOVED), writingLanguageText(language, `（另有 ${omitted} 项没有列出。）`, `(${omitted} more are not listed.)`)] : items
 }
 
-function characterStatesAt({ states, relations }: LatestContinuityNodes, chapter: number, outline: string, language: WritingLanguage): BlueprintCharacterStatesSegment {
+function characterStatesAt(
+  { states, relations }: LatestContinuityNodes,
+  chapter: number,
+  outline: string,
+  language: WritingLanguage,
+  allNodes: readonly ContinuityNode[],
+): BlueprintCharacterStatesSegment {
   const characters = new Map<string, { name: string; latest: number; entries: string[] }>()
   const add = (node: ContinuityNode, text: string) => {
     const character = characters.get(node.subjectId) ?? { name: node.subjectName, latest: 0, entries: [] }
@@ -91,7 +113,26 @@ function characterStatesAt({ states, relations }: LatestContinuityNodes, chapter
     character.entries.push(text)
     characters.set(node.subjectId, character)
   }
-  for (const field of FIELDS) for (const node of states) if (node.aspect === field && hasKnownSource(node)) add(node, entryText(node, language))
+  const recentItemsBySubject = new Map<string, string[]>()
+  for (const field of FIELDS) {
+    for (const node of states) {
+      if (node.aspect !== field || !hasKnownSource(node)) continue
+      let keyItemsOptions: { mentionTexts?: readonly string[]; recentlyChangedItems?: readonly string[] } | undefined
+      if (node.aspect === 'keyItems') {
+        let recent = recentItemsBySubject.get(node.subjectId)
+        if (!recent) {
+          recent = extractRecentlyChangedItemNames(
+            allNodes.filter((candidate): candidate is CharacterStateNode =>
+              candidate.aspect === 'keyItems' && candidate.subjectId === node.subjectId && candidate.effectiveChapter < chapter,
+            ),
+          )
+          recentItemsBySubject.set(node.subjectId, recent)
+        }
+        keyItemsOptions = { mentionTexts: outline ? [outline] : [], recentlyChangedItems: recent }
+      }
+      add(node, entryText(node, language, false, keyItemsOptions))
+    }
+  }
   const lines = keptRelationPairs(relations).flatMap(pair => pair.lines.map(node => ({ node, conflict: undecided(pair) })))
     .sort((left, right) => right.node.effectiveChapter - left.node.effectiveChapter)
   for (const { node, conflict } of lines) add(node, entryText(node, language, conflict))
@@ -130,7 +171,7 @@ export function blueprintCharacterStates(input: {
   for (let chapter = firstChapter; chapter <= input.endChapter; chapter += 1) {
     const outline = plotOutlineEntriesText(input.outline, chapter, Math.min(input.endChapter, chapter + input.batchChapters - 1))
     const now = nodesAtStartOf(input.nodes, chapter)
-    const segment = characterStatesAt(now, chapter, outline, input.language)
+    const segment = characterStatesAt(now, chapter, outline, input.language, input.nodes)
     const removed = removedItems(before, now, outline, input.language)
     before = now
     if (segment.lines.length || removed.length) segments.push({ ...segment, ...(removed.length ? { removed } : {}) })

@@ -1,8 +1,8 @@
 import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
 import type { ExpectedDraftSource, NovelConfig } from '../../src/shared/ipc-channels'
-import { reviewRevisionContextV2, type PrepareReviewRevisionRequest, type ReviewMaterialIdentity, type ReviewRevisionContextV2,
-  type ReviewRevisionContext, type ReviewRevisionMaterials } from '../../src/shared/review-revision-generation'
+import { reviewRevisionContextV2, reviewRevisionContextV3, type PrepareReviewRevisionRequest, type ReviewMaterialIdentity, type ReviewRevisionContextV2,
+  type ReviewRevisionContextV3, type ReviewRevisionContext, type ReviewRevisionMaterials } from '../../src/shared/review-revision-generation'
 import { parseHumanConfirmedReviewSnapshot, serializeHumanConfirmedReviewSnapshot } from '../../src/shared/human-confirmed-review'
 import { freezeChapterGoals, withChapterAvoidGoals, withChapterThreadGoals, withFrozenThreadCoverage, type FrozenChapterGoals } from '../../src/shared/chapter-goal-review'
 import { planReviewFollowUp, type ReviewFollowUp } from '../../src/shared/review-follow-up'
@@ -10,14 +10,32 @@ import type { WritingLanguage } from '../../src/shared/writing-language'
 import { writtenChapterThreadTasks, type ChapterThreadTask } from '../../src/shared/narrative-thread'
 import { findBlueprintContinuityRisks, frozenDeathFactFindings, type BlueprintForPreflight, type ConsistencyFinding } from '../../src/shared/consistency-preflight'
 import type { FinalizedContinuityProjection } from '../../src/shared/finalized-continuity'
-import { CHARACTER_STATE_TEXT_FIELDS } from '../../src/shared/character-roster'
-import { blueprintCastMentionTexts, previousChapterEnding, selectActiveCast } from '../../src/shared/character-context-selection'
-import { firstVisibleChapter, latestNodesBefore } from '../../src/shared/character-continuity'
+import { CHARACTER_STATE_TEXT_FIELDS, isCharacterRosterReadable, type CharacterStateTextField } from '../../src/shared/character-roster'
+import {
+  blueprintCastMentionTexts,
+  previousChapterEnding,
+  selectActiveCast,
+  selectLegacyV2ActiveCast,
+} from '../../src/shared/character-context-selection'
+import { firstVisibleChapter, knownBeforeWriting, latestNodesBefore, type CharacterStateNode } from '../../src/shared/character-continuity'
+import {
+  CHARACTER_KEY_ITEMS_MAX_CHARS,
+  extractRecentlyChangedItemNames,
+  selectKeyItemsForPrompt,
+  summarizeLostKeyItemsBeforeChapter,
+} from '../../src/shared/character-key-items-merge'
+import {
+  MAX_WORKFLOW_STORY_SECRETS_PROMPT_CHARS,
+  formatEpistemicStorySecretsBlock,
+  hasUnrevealedSelectedStorySecret,
+  type EpistemicCharacterRef,
+} from '../../src/shared/story-secrets'
 import { readCharacterStateNodes } from '../repositories/character-continuity-repository'
+import { filterCurrentContinuityNodes } from '../repositories/derived-continuity-trust'
 import { CURRENT_DRAFT_STATUS_SQL } from '../../src/shared/draft-status'
 import { ProjectCoreRepository } from '../repositories/project-core-repository'
-import { CharacterRepository } from '../repositories/character-repository'
-import { readActiveCharacterAliases } from '../repositories/character-roster-repository'
+import { CharacterRepository, hasCharacterIdentitySchema } from '../repositories/character-repository'
+import { CharacterRosterRepository, readActiveCharacterAliases } from '../repositories/character-roster-repository'
 import { BlueprintRepository } from '../repositories/blueprint-repository'
 import { filledBlueprintBridge } from '../../src/shared/blueprint-bridge-fields'
 import { SummaryRepository } from '../repositories/summary-repository'
@@ -82,7 +100,7 @@ export function captureReviewRevisionContext(
   projectId: string,
   persisted?: Pick<ReviewRevisionContext, 'frozenGoals' | 'recheck' | 'preflightFindings'>
     & { version?: ReviewRevisionContext['version']; inputHash?: string },
-): { frozen: ReviewRevisionContextV2; materials: ReviewRevisionMaterials } {
+): { frozen: ReviewRevisionContextV2 | ReviewRevisionContextV3; materials: ReviewRevisionMaterials } {
   if (!request || Object.keys(request).some(key => !['operation', 'draftId', 'expectedDraft', 'reviewSourceId', 'confirmedReviewContent', 'reviewCycleId', 'expectedMergedHash', 'followUpCycleId', 'authorInputs', 'uiLocale'].includes(key))
     || !REVIEW_REVISION_OPERATIONS.includes(request.operation) || !Number.isSafeInteger(request.draftId) || request.draftId < 1
     || !['zh-CN', 'en-US'].includes(request.uiLocale) || !request.expectedDraft
@@ -98,7 +116,7 @@ export function captureReviewRevisionContext(
     || !request.reviewCycleId.trim() || typeof request.expectedMergedHash !== 'string')) fail()
   if (request.followUpCycleId !== undefined && (request.operation !== 'review-chapter' || recheckRequested
     || typeof request.followUpCycleId !== 'string' || !request.followUpCycleId.trim())) fail()
-  return db.transaction((): { frozen: ReviewRevisionContextV2; materials: ReviewRevisionMaterials } => {
+  return db.transaction((): { frozen: ReviewRevisionContextV2 | ReviewRevisionContextV3; materials: ReviewRevisionMaterials } => {
     const source = db.prepare('SELECT d.id,d.chapter_number AS chapterNumber,d.version,d.status,c.body AS content FROM drafts d JOIN contents c ON c.id=d.content_id WHERE d.id=?')
       .get(request.draftId) as ExpectedDraftSource | undefined
     const latest = source && db.prepare(`SELECT id FROM drafts WHERE chapter_number=? AND status IN (${CURRENT_DRAFT_STATUS_SQL}) ORDER BY version DESC,id DESC LIMIT 1`).pluck().get(source.chapterNumber)
@@ -181,14 +199,39 @@ export function captureReviewRevisionContext(
     }
     const activeIds = new Set((db.prepare('SELECT character_id FROM characters WHERE retired=0').all() as { character_id: string }[]).map(row => row.character_id))
     const allActiveCards = CharacterRepository.getAll(db).filter(card => card.characterId && activeIds.has(card.characterId))
+    const relationshipsBySource = new Map<string, Array<{ targetCharacterId: string; target: string }>>()
+    if (hasCharacterIdentitySchema(db)) {
+      const relRows = db.prepare(`SELECT r.source_character_id AS sourceId, r.target_character_id AS targetId, c.name AS targetName
+        FROM character_relationships r JOIN characters c ON c.character_id=r.target_character_id WHERE c.retired=0`).all() as Array<{
+        sourceId: string
+        targetId: string
+        targetName: string
+      }>
+      for (const row of relRows) {
+        const list = relationshipsBySource.get(row.sourceId)
+        const item = { targetCharacterId: row.targetId, target: row.targetName }
+        if (list) list.push(item)
+        else relationshipsBySource.set(row.sourceId, [item])
+      }
+    }
     const previousHistory = predecessor?.content ?? history.find(item => item.chapterNumber === source.chapterNumber - 1)?.content ?? ''
     const previousEndingText = previousChapterEnding(previousHistory)
     const historicalAliases = readActiveCharacterAliases(db)
+    const chapterMentionTexts = blueprintCastMentionTexts(currentBlueprint, source.content)
+    const selectableCards = allActiveCards.map(card => ({
+      characterId: card.characterId,
+      name: card.name,
+      aliases: card.aliases,
+      contextInclusion: card.contextInclusion,
+      relationships: card.characterId ? relationshipsBySource.get(card.characterId) : undefined,
+    }))
     const selectedCards = currentBlueprint
       ? selectActiveCast({
-          entries: allActiveCards,
+          entries: selectableCards,
           explicitNames: [...currentBlueprint.characters, currentBlueprint.povCharacter ?? ''],
-          mentionTexts: blueprintCastMentionTexts(currentBlueprint, previousEndingText, source.content),
+          povCharacterName: currentBlueprint.povCharacter,
+          mentionTexts: chapterMentionTexts,
+          previousEndingText,
           historicalAliases,
         })
       : []
@@ -201,24 +244,176 @@ export function captureReviewRevisionContext(
           selectedCardIds.has(card.characterId) || hasCurrentChapterHardGoal(card.notes),
         )
       : eligibleActiveCards
+    const storySecrets = ProjectCoreRepository.getStorySecrets(db)
+    let epistemicSecretsText = ''
+    if (storySecrets.length > 0) {
+      let rosterEntries: readonly EpistemicCharacterRef[] = allActiveCards
+      let rosterAliases = historicalAliases
+      if (hasUnrevealedSelectedStorySecret(storySecrets, source.chapterNumber)) {
+        let rosterReadable = false
+        try {
+          const roster = CharacterRosterRepository.read(db)
+          if (isCharacterRosterReadable(roster)) {
+            rosterReadable = true
+            rosterEntries = roster.entries
+            rosterAliases = roster.aliases ?? historicalAliases
+          }
+        } catch {
+          rosterReadable = false
+        }
+        if (!rosterReadable) {
+          throw new Error('STORY_SECRETS_ROSTER_UNAVAILABLE')
+        }
+      }
+      epistemicSecretsText = formatEpistemicStorySecretsBlock(storySecrets, {
+        chapterNumber: source.chapterNumber,
+        povCharacterName: currentBlueprint?.povCharacter,
+        characters: rosterEntries,
+        historicalAliases: rosterAliases,
+        writingLanguage: core.writingLanguage,
+        maxChars: MAX_WORKFLOW_STORY_SECRETS_PROMPT_CHARS,
+      }).combinedText
+    }
     const threadTasks = draftThreadTasks(db, source.id, source.chapterNumber)
     const preflightFindings = currentBlueprint
       ? reviewPreflightFindings(db, history.flatMap(item => item.projection ? [item.projection] : []), currentBlueprint, persisted?.preflightFindings)
       : []
-    const buildMaterials = (cards: typeof allActiveCards): ReviewRevisionMaterials => {
-      const authorStates = new Map(latestNodesBefore(readCharacterStateNodes(db, cards.map(card => card.characterId!)), source.chapterNumber).states
-        .filter(node => node.provenance.kind === 'author' || node.provenance.kind === 'adopted' || (node.provenance.kind === 'legacy' && node.provenance.authorChapter !== undefined))
-        .map(node => [JSON.stringify([node.subjectId, node.aspect]), node]))
-      const stateLines = cards.flatMap(card => {
-        const fields = Object.fromEntries(CHARACTER_STATE_TEXT_FIELDS.flatMap(field => {
-          const node = authorStates.get(JSON.stringify([card.characterId, field]))
-          return node ? [[field, `${node.value} @ch${firstVisibleChapter(node)}`]] : []
-        }))
-        if (!Object.keys(fields).length) return []
-        return [core.writingLanguage === 'en-US'
-          ? `${card.name} (${card.role || 'unknown'}) author state (time-bound to the annotated chapter, not permanent): ${JSON.stringify(fields)}`
-          : `${card.name}（${card.role || '未知'}）作者状态（按标注章节理解，非永久约束）: ${JSON.stringify(fields)}`]
-      })
+    const clipQuote = (quoteText: string): string => {
+      const chars = [...quoteText.replace(/\s+/gu, ' ').trim()]
+      return chars.length > 80 ? `${chars.slice(0, 79).join('')}…` : chars.join('')
+    }
+    const formatLostItemsSummary = (
+      lostItems: ReturnType<typeof summarizeLostKeyItemsBeforeChapter>,
+      language: WritingLanguage,
+    ): string => lostItems
+      .map(item => language === 'en-US'
+        ? `${item.item} (${item.op === 'consume' ? 'consumed' : 'removed'} @ch${item.chapter})`
+        : `${item.item}（第${item.chapter}章已${item.op === 'consume' ? '消耗' : '失去'}）`)
+      .join(language === 'en-US' ? ', ' : '、')
+    const buildMaterials = (
+      cards: typeof allActiveCards,
+      options: { includeDerivedStates: boolean; includeEpistemicSecrets: boolean },
+    ): ReviewRevisionMaterials => {
+      const cardIds = cards.map(card => card.characterId!)
+      const rawNodes = readCharacterStateNodes(db, cardIds)
+      const stateLines = options.includeDerivedStates
+        ? (() => {
+            const currentNodes = filterCurrentContinuityNodes(db, rawNodes)
+            const visibleNodes = knownBeforeWriting(currentNodes, source.chapterNumber) as CharacterStateNode[]
+            const latestByKey = new Map(
+              latestNodesBefore(visibleNodes, source.chapterNumber).states
+                .map(node => [JSON.stringify([node.subjectId, node.aspect]), node]),
+            )
+            const keyItemNodesBySubject = new Map<string, CharacterStateNode[]>()
+            for (const node of visibleNodes) {
+              if (node.aspect !== 'keyItems') continue
+              const list = keyItemNodesBySubject.get(node.subjectId)
+              if (list) list.push(node)
+              else keyItemNodesBySubject.set(node.subjectId, [node])
+            }
+            const mentionContext = [...chapterMentionTexts, previousEndingText].filter(Boolean)
+            return cards.flatMap(card => {
+              const cardKeyItemNodes = keyItemNodesBySubject.get(card.characterId!) ?? []
+              const recentKeyItems = extractRecentlyChangedItemNames(
+                cardKeyItemNodes.filter(node => node.effectiveChapter < source.chapterNumber),
+              )
+              const lostKeyItems = summarizeLostKeyItemsBeforeChapter(cardKeyItemNodes, source.chapterNumber)
+              const authorEntries: Array<[CharacterStateTextField, string]> = []
+              const derivedEntries: Array<[CharacterStateTextField, string]> = []
+              for (const field of CHARACTER_STATE_TEXT_FIELDS) {
+                const node = latestByKey.get(JSON.stringify([card.characterId, field]))
+                if (!node) continue
+                if (
+                  node.provenance.kind === 'author'
+                  || node.provenance.kind === 'adopted'
+                  || (node.provenance.kind === 'legacy' && node.provenance.authorChapter !== undefined)
+                ) {
+                  const formattedValue = field === 'keyItems'
+                    ? selectKeyItemsForPrompt(node.value, {
+                        maxChars: CHARACTER_KEY_ITEMS_MAX_CHARS,
+                        mentionTexts: mentionContext,
+                        recentlyChangedItems: recentKeyItems,
+                        language: core.writingLanguage,
+                      })
+                    : node.value
+                  authorEntries.push([field, `${formattedValue} @ch${firstVisibleChapter(node)}`])
+                } else if (node.provenance.kind === 'derived' && node.quote?.text.trim()) {
+                  const sourceChapter = node.provenance.source.chapterNumber
+                  const quote = clipQuote(node.quote.text)
+                  let formattedValue = field === 'keyItems'
+                    ? selectKeyItemsForPrompt(node.value, {
+                        maxChars: CHARACTER_KEY_ITEMS_MAX_CHARS,
+                        mentionTexts: mentionContext,
+                        recentlyChangedItems: recentKeyItems,
+                        language: core.writingLanguage,
+                      })
+                    : node.value
+                  if (field === 'keyItems' && lostKeyItems.length > 0) {
+                    const lostSummary = formatLostItemsSummary(lostKeyItems, core.writingLanguage)
+                    formattedValue = core.writingLanguage === 'en-US'
+                      ? `${formattedValue}; no longer held: ${lostSummary}`
+                      : `${formattedValue}；已不再持有：${lostSummary}`
+                  }
+                  derivedEntries.push([
+                    field,
+                    core.writingLanguage === 'en-US'
+                      ? `${formattedValue} @ch${sourceChapter} (exact text: ${quote})`
+                      : `${formattedValue} @ch${sourceChapter}（原文：${quote}）`,
+                  ])
+                }
+              }
+              const hasAuthorKeyItemsEntry = authorEntries.some(([field]) => field === 'keyItems')
+              const hasDerivedKeyItemsEntry = derivedEntries.some(([field]) => field === 'keyItems')
+              if (!hasDerivedKeyItemsEntry && lostKeyItems.length > 0) {
+                const latestLost = lostKeyItems[0]!
+                const lostSummary = formatLostItemsSummary(lostKeyItems, core.writingLanguage)
+                const quoteSuffix = latestLost.quote
+                  ? core.writingLanguage === 'en-US'
+                    ? ` (exact text: ${clipQuote(latestLost.quote)})`
+                    : `（原文：${clipQuote(latestLost.quote)}）`
+                  : ''
+                derivedEntries.push([
+                  'keyItems',
+                  hasAuthorKeyItemsEntry
+                    ? core.writingLanguage === 'en-US'
+                      ? `no longer held: ${lostSummary} @ch${latestLost.chapter}${quoteSuffix}`
+                      : `已不再持有：${lostSummary} @ch${latestLost.chapter}${quoteSuffix}`
+                    : core.writingLanguage === 'en-US'
+                      ? `(none; no longer held: ${lostSummary}) @ch${latestLost.chapter}${quoteSuffix}`
+                      : `（无；已不再持有：${lostSummary}）@ch${latestLost.chapter}${quoteSuffix}`,
+                ])
+              }
+              const lines: string[] = []
+              if (authorEntries.length > 0) {
+                const fields = Object.fromEntries(authorEntries)
+                lines.push(core.writingLanguage === 'en-US'
+                  ? `${card.name} (${card.role || 'unknown'}) author state (time-bound to the annotated chapter, not permanent): ${JSON.stringify(fields)}`
+                  : `${card.name}（${card.role || '未知'}）作者状态（按标注章节理解，非永久约束）: ${JSON.stringify(fields)}`)
+              }
+              if (derivedEntries.length > 0) {
+                const fields = Object.fromEntries(derivedEntries)
+                lines.push(core.writingLanguage === 'en-US'
+                  ? `${card.name} (${card.role || 'unknown'}) finalized derived state (from finalized prose, time-bound to the annotated chapter, lower priority than author settings): ${JSON.stringify(fields)}`
+                  : `${card.name}（${card.role || '未知'}）定稿推导状态（来自定稿正文，按标注章节理解，优先级低于作者设定）: ${JSON.stringify(fields)}`)
+              }
+              return lines
+            })
+          })()
+        : (() => {
+            const authorStates = new Map(latestNodesBefore(rawNodes, source.chapterNumber).states
+              .filter(node => node.provenance.kind === 'author' || node.provenance.kind === 'adopted' || (node.provenance.kind === 'legacy' && node.provenance.authorChapter !== undefined))
+              .map(node => [JSON.stringify([node.subjectId, node.aspect]), node]))
+            return cards.flatMap(card => {
+              const fields = Object.fromEntries(CHARACTER_STATE_TEXT_FIELDS.flatMap(field => {
+                const node = authorStates.get(JSON.stringify([card.characterId, field]))
+                return node ? [[field, `${node.value} @ch${firstVisibleChapter(node)}`]] : []
+              }))
+              if (!Object.keys(fields).length) return []
+              return [core.writingLanguage === 'en-US'
+                ? `${card.name} (${card.role || 'unknown'}) author state (time-bound to the annotated chapter, not permanent): ${JSON.stringify(fields)}`
+                : `${card.name}（${card.role || '未知'}）作者状态（按标注章节理解，非永久约束）: ${JSON.stringify(fields)}`]
+            })
+          })()
       const frozenGoals = withFrozenThreadCoverage(withChapterAvoidGoals(withChapterThreadGoals(freezeChapterGoals(source.chapterNumber, currentBlueprint?.keyEvents,
         [core.worldSetting, ...cards.map(card => card.notes)]), threadTasks, core.writingLanguage),
         currentBlueprint?.mustAvoid, core.writingLanguage), persisted?.frozenGoals)
@@ -230,20 +425,44 @@ export function captureReviewRevisionContext(
         worldbuilding: core.worldbuilding, history, blueprints, ...(predecessor ? { predecessor } : {}),
         frozenGoals,
         preflightFindings,
+        ...(options.includeEpistemicSecrets && epistemicSecretsText ? { epistemicSecrets: epistemicSecretsText } : {}),
         ...(confirmation ? { confirmation } : {}), ...(recheck ? { recheck } : {}), ...(followUp ? { followUp } : {}) }
     }
-    const materials = buildMaterials(authorCards)
-    const frozen = reviewRevisionContextV2(materials, textHash(JSON.stringify(materials)))
-    if (
-      persisted?.version === 2
-      && typeof persisted.inputHash === 'string'
-      && frozen.inputHash !== persisted.inputHash
-      && authorCards.length !== eligibleActiveCards.length
-    ) {
-      const legacyMaterials = buildMaterials(eligibleActiveCards)
-      const legacyFrozen = reviewRevisionContextV2(legacyMaterials, textHash(JSON.stringify(legacyMaterials)))
-      if (isDeepStrictEqual(persisted, legacyFrozen)) {
-        return { frozen: legacyFrozen, materials: legacyMaterials }
+    const materials = buildMaterials(authorCards, { includeDerivedStates: true, includeEpistemicSecrets: true })
+    const frozen = reviewRevisionContextV3(materials, textHash(JSON.stringify(materials)))
+    if (persisted?.version === 2 && typeof persisted.inputHash === 'string') {
+      const legacyV2AuthorCards = currentBlueprint
+        ? (() => {
+            const legacySelected = selectLegacyV2ActiveCast({
+              entries: selectableCards,
+              explicitNames: [...currentBlueprint.characters, currentBlueprint.povCharacter ?? ''],
+              mentionTexts: blueprintCastMentionTexts(currentBlueprint, previousEndingText, source.content),
+              historicalAliases,
+            })
+            const legacySelectedIds = new Set(legacySelected.map(card => card.characterId))
+            return eligibleActiveCards.filter(card =>
+              legacySelectedIds.has(card.characterId) || hasCurrentChapterHardGoal(card.notes),
+            )
+          })()
+        : eligibleActiveCards
+      const legacyV2Differs = legacyV2AuthorCards.length !== authorCards.length
+        || legacyV2AuthorCards.some((card, index) => card.characterId !== authorCards[index]?.characterId)
+      const legacyCandidates: Array<() => ReviewRevisionMaterials> = [
+        () => materials,
+        () => buildMaterials(authorCards, { includeDerivedStates: false, includeEpistemicSecrets: false }),
+        ...(legacyV2Differs
+          ? [() => buildMaterials(legacyV2AuthorCards, { includeDerivedStates: false, includeEpistemicSecrets: false })]
+          : []),
+        ...(authorCards.length !== eligibleActiveCards.length
+          ? [() => buildMaterials(eligibleActiveCards, { includeDerivedStates: false, includeEpistemicSecrets: false })]
+          : []),
+      ]
+      for (const buildLegacy of legacyCandidates) {
+        const legacyMaterials = buildLegacy()
+        const legacyFrozen = reviewRevisionContextV2(legacyMaterials, textHash(JSON.stringify(legacyMaterials)))
+        if (isDeepStrictEqual(persisted, legacyFrozen)) {
+          return { frozen: legacyFrozen, materials: legacyMaterials }
+        }
       }
     }
     return { frozen, materials }

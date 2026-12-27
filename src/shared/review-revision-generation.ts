@@ -59,15 +59,18 @@ export interface ReviewRevisionMaterials {
   blueprints: BlueprintForPreflight[]
   frozenGoals: FrozenChapterGoals
   preflightFindings: ConsistencyFinding[]
+  epistemicSecrets?: string
   confirmation?: { reviewSourceId: number; content: string; originalReviewContentHash: string; snapshot: HumanConfirmedReviewSnapshot }
   recheck?: ReviewCycleRecheckContext
   followUp?: ReviewFollowUp
 }
 export type ReviewRevisionContextV1 = { version: 1 } & ReviewRevisionMaterials
-export type ReviewRevisionContextV2 = { version: 2 } & Pick<ReviewRevisionMaterials, 'operation' | 'source' | 'sourceHash'
+type ReviewRevisionCompactContext<V extends 2 | 3> = { version: V } & Pick<ReviewRevisionMaterials, 'operation' | 'source' | 'sourceHash'
   | 'writingLanguage' | 'uiLocale' | 'authorInputs' | 'frozenGoals' | 'preflightFindings' | 'confirmation' | 'recheck' | 'followUp'>
   & { wordsPerChapter: number; inputHash: string }
-export type ReviewRevisionContext = ReviewRevisionContextV1 | ReviewRevisionContextV2
+export type ReviewRevisionContextV2 = ReviewRevisionCompactContext<2>
+export type ReviewRevisionContextV3 = ReviewRevisionCompactContext<3>
+export type ReviewRevisionContext = ReviewRevisionContextV1 | ReviewRevisionContextV2 | ReviewRevisionContextV3
 export const REVIEW_REQUESTS_PER_PURPOSE = 2
 
 export const reviewWordsPerChapter = (context: ReviewRevisionContext): number =>
@@ -75,6 +78,11 @@ export const reviewWordsPerChapter = (context: ReviewRevisionContext): number =>
 export function reviewRevisionContextV2(materials: ReviewRevisionMaterials, inputHash: string): ReviewRevisionContextV2 {
   const { operation, source, sourceHash, writingLanguage, uiLocale, authorInputs, frozenGoals, preflightFindings, confirmation, recheck, followUp } = materials
   return { version: 2, operation, source, sourceHash, writingLanguage, uiLocale, authorInputs, frozenGoals, preflightFindings,
+    wordsPerChapter: materials.config.wordsPerChapter, ...(confirmation ? { confirmation } : {}), ...(recheck ? { recheck } : {}), ...(followUp ? { followUp } : {}), inputHash }
+}
+export function reviewRevisionContextV3(materials: ReviewRevisionMaterials, inputHash: string): ReviewRevisionContextV3 {
+  const { operation, source, sourceHash, writingLanguage, uiLocale, authorInputs, frozenGoals, preflightFindings, confirmation, recheck, followUp } = materials
+  return { version: 3, operation, source, sourceHash, writingLanguage, uiLocale, authorInputs, frozenGoals, preflightFindings,
     wordsPerChapter: materials.config.wordsPerChapter, ...(confirmation ? { confirmation } : {}), ...(recheck ? { recheck } : {}), ...(followUp ? { followUp } : {}), inputHash }
 }
 
@@ -115,6 +123,7 @@ export function reviewRevisionAuthorMaterial(context: ReviewRevisionMaterials): 
     JSON.stringify(context.blueprints.filter(blueprint => blueprint.chapterNumber !== context.source.chapterNumber), null, 2),
     text('【本章冻结目标｜须由正文证明】', '[Frozen chapter goals | require manuscript evidence]'),
     JSON.stringify(context.frozenGoals),
+    ...(context.epistemicSecrets ? [context.epistemicSecrets] : []),
     ...context.authorInputs.map(input => input.text),
     ...(snapshot ? [renderHumanConfirmedReviewBrief({ ...snapshot,
       items: snapshot.items.filter(item => item.origin === 'author') }, context.writingLanguage)] : []),
