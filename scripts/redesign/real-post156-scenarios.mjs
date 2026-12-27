@@ -151,46 +151,44 @@ export const REAL_POST156_SCENARIOS = {
       }
 
       const proposalCount = await rippleDialog.locator('.stage-ripple-card').count()
-      let previewOutcome = 'proposals'
-      if (proposalCount === 0) {
-        previewOutcome = (await allDiscardedNotice.isVisible()) ? 'all-discarded' : 'no-changes'
-      }
+      const previewOutcome = proposalCount > 0
+        ? 'proposals'
+        : ((await allDiscardedNotice.isVisible()) ? 'all-discarded' : 'no-changes')
+      assert.ok(proposalCount > 0, `预期生成可写入的蓝图微调提案，实际结果：${previewOutcome}`)
 
-      let acceptedCount = 0
+      const applyBtn = rippleDialog.getByRole('button', { name: /^写入已选的 \d+ 章$/ })
+      await applyBtn.waitFor({ state: 'visible', timeout: 10_000 })
+      await applyBtn.click()
+
+      await page.waitForFunction(
+        expected => {
+          const dialog = document.querySelector('[role="dialog"]')
+          if (!dialog) return false
+          if (dialog.querySelector('.stage-ripple-error[role="alert"], .pi-notice[data-tone="danger"]')) return true
+          const cards = [...dialog.querySelectorAll('.stage-ripple-card')]
+          return cards.length === expected && cards.every(card => card.getAttribute('data-status') !== 'pending')
+        },
+        proposalCount,
+        { timeout: 30_000, polling: 200 },
+      )
+
+      if (await errorNotice.isVisible()) {
+        assert.fail(`蓝图局部微调写入失败：${(await errorNotice.first().innerText()).trim()}`)
+      }
+      const staleCount = await rippleDialog.locator('.stage-ripple-card[data-status="stale"]').count()
+      assert.equal(staleCount, 0, '应用提案时不应出现版本冲突')
+      const acceptedCount = await rippleDialog.locator('.stage-ripple-card[data-status="accepted"]').count()
+      assert.equal(acceptedCount, proposalCount, '所有已选章节提案应全部确认写入')
+
       let persistedChanged = false
-      if (proposalCount > 0) {
-        const applyBtn = rippleDialog.getByRole('button', { name: /^写入已选的 \d+ 章$/ })
-        await applyBtn.waitFor({ state: 'visible', timeout: 10_000 })
-        await applyBtn.click()
-
-        await page.waitForFunction(
-          expected => {
-            const dialog = document.querySelector('[role="dialog"]')
-            if (!dialog) return false
-            if (dialog.querySelector('.stage-ripple-error[role="alert"], .pi-notice[data-tone="danger"]')) return true
-            const cards = [...dialog.querySelectorAll('.stage-ripple-card')]
-            return cards.length === expected && cards.every(card => card.getAttribute('data-status') !== 'pending')
-          },
-          proposalCount,
-          { timeout: 30_000, polling: 200 },
-        )
-
-        if (await errorNotice.isVisible()) {
-          assert.fail(`蓝图局部微调写入失败：${(await errorNotice.first().innerText()).trim()}`)
-        }
-        const staleCount = await rippleDialog.locator('.stage-ripple-card[data-status="stale"]').count()
-        assert.equal(staleCount, 0, '应用提案时不应出现版本冲突')
-        acceptedCount = await rippleDialog.locator('.stage-ripple-card[data-status="accepted"]').count()
-        assert.equal(acceptedCount, proposalCount, '所有已选章节提案应全部确认写入')
-
-        for (const [chapterNumber, beforeJson] of beforeByChapter.entries()) {
-          const afterJson = JSON.stringify(await context.invoke(page, 'db:blueprint-get', chapterNumber, session.projectPath, session))
-          if (afterJson !== beforeJson) persistedChanged = true
-        }
-        assert.equal(persistedChanged, true, '确认写入后数据库中的蓝图应已更新')
+      for (const [chapterNumber, beforeJson] of beforeByChapter.entries()) {
+        const afterJson = JSON.stringify(await context.invoke(page, 'db:blueprint-get', chapterNumber, session.projectPath, session))
+        if (afterJson !== beforeJson) persistedChanged = true
       }
+      assert.equal(persistedChanged, true, '确认写入后数据库中的蓝图应已更新')
 
       const applied = proposalCount > 0 && acceptedCount === proposalCount && persistedChanged
+      assert.equal(applied, true, '蓝图局部微调必须实际完成写入')
       await rippleDialog.getByRole('button', { name: '取消', exact: true }).click()
       await rippleDialog.waitFor({ state: 'hidden', timeout: 10_000 })
 

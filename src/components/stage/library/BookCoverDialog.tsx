@@ -656,10 +656,12 @@ function BookCoverDialogSession({
               return (
                 <button
                   key={tab.value}
+                  id={`${baseId}-tab-${tab.value}`}
                   ref={element => { tabRefs.current[index] = element }}
                   type="button"
                   role="tab"
                   aria-selected={selected}
+                  aria-controls={`${baseId}-panel-${tab.value}`}
                   disabled={controlsDisabled}
                   tabIndex={selected ? 0 : -1}
                   className="stage-cover-tab"
@@ -672,7 +674,12 @@ function BookCoverDialogSession({
           </div>
 
           {mode === 'route-b' && (
-            <div className="stage-cover-panel" role="tabpanel">
+            <div
+              id={`${baseId}-panel-route-b`}
+              className="stage-cover-panel"
+              role="tabpanel"
+              aria-labelledby={`${baseId}-tab-route-b`}
+            >
               <div className="stage-cover-group">
                 <span className="stage-cover-label">{text('纸墨色板', 'Paper-ink tone', '紙墨カラー')}</span>
                 <div className="stage-cover-tones" role="radiogroup" aria-label={text('纸墨色板', 'Paper-ink tone', '紙墨カラー')}>
@@ -794,7 +801,12 @@ function BookCoverDialogSession({
           )}
 
           {mode === 'image' && (
-            <div className="stage-cover-panel" role="tabpanel">
+            <div
+              id={`${baseId}-panel-image`}
+              className="stage-cover-panel"
+              role="tabpanel"
+              aria-labelledby={`${baseId}-tab-image`}
+            >
               <div className="stage-cover-upload-box">
                 <Button
                   variant="secondary"
@@ -824,7 +836,12 @@ function BookCoverDialogSession({
           )}
 
           {mode === 'route-a' && (
-            <div className="stage-cover-panel" role="tabpanel">
+            <div
+              id={`${baseId}-panel-route-a`}
+              className="stage-cover-panel"
+              role="tabpanel"
+              aria-labelledby={`${baseId}-tab-route-a`}
+            >
               <div className="pi-field">
                 <label htmlFor={`${baseId}-model`}>
                   {text('生成模型', 'Generation model', '生成モデル')}

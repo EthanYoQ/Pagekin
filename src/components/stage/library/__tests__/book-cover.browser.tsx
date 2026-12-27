@@ -142,7 +142,7 @@ async function mountSetup() {
   host.style.cssText = 'width: 1440px; height: 900px;'
   document.body.append(host)
   root = createRoot(host)
-  await act(async () => root!.render(<StageSetup />))
+  await act(async () => root!.render(<StageSetup projectKey={BOOK_ONE.path} />))
 }
 
 const findButton = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')]
@@ -284,6 +284,11 @@ describe('作品封面与三模式弹窗', () => {
     expect(dialog).toBeTruthy()
 
     await click(findButton('AI 插画'))
+    const aiTab = findButton('AI 插画')!
+    const aiPanel = dialog.querySelector<HTMLElement>('[role="tabpanel"]')!
+    expect(aiTab.id).toBeTruthy()
+    expect(aiTab.getAttribute('aria-controls')).toBe(aiPanel.id)
+    expect(aiPanel.getAttribute('aria-labelledby')).toBe(aiTab.id)
     const modelSelect = dialog.querySelector<HTMLSelectElement>('select')!
     expect(modelSelect.classList.contains('pi-input')).toBe(true)
     expect([...modelSelect.options].map(option => option.value)).toEqual(['fast-model', 'cloud-pro'])

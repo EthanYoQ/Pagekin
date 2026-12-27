@@ -194,7 +194,7 @@ export function formatReferenceWorkloadLine(
 ): string | null {
   if (!costEstimate) return null
   if (costEstimate.estimatedCalls <= 0) {
-    return text('仅建立参考索引，不调用生成模型', 'Index only, no model calls', '索引のみ作成（モデル呼び出しなし）')
+    return text('仅建立参考索引，不调用生成模型', 'Index only, no generation model calls', '索引のみ作成（生成モデル呼び出しなし）')
   }
   return text(
     `预计调用模型 ${costEstimate.estimatedCalls} 次 · 约 ${kTokens(costEstimate.estimatedTokens)}`,

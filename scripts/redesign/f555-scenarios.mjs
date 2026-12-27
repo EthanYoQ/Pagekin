@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util'
 import * as runSheet from './pages/run-sheet.mjs'
 import { requestWindowClose } from './pages/shell.mjs'
 import * as stage from './pages/stage.mjs'
-import { holdBlueprintDispatch, readDb, referenceNovel, startImport, stopOnActiveTime } from './f537-scenarios.mjs'
+import { committedIsolatedBlueprints, holdBlueprintDispatch, readDb, referenceNovel, startImport, stopOnActiveTime } from './f537-scenarios.mjs'
 import { seedStageSample, untilGateHolds } from './scenarios.mjs'
 import { STAGE_SAMPLE } from './stage-sample.mjs'
 
@@ -22,16 +22,19 @@ const runsPerSlot = db => db.prepare(`SELECT json_extract(binding_json,'$.source
 
 async function continueImport(context, shotName) {
   const { page } = context
+  const previous = readDb(context, latestRun)
   await stage.openWorkMenuItem(page, STAGE_SAMPLE.name, '小说拆解与仿写…')
   const dialog = page.getByRole('dialog')
   await dialog.getByTestId('import-purpose-reference').click()
   await dialog.getByTestId('import-step-next').click()
   await dialog.getByTestId('import-target-current').click()
+  const choice = dialog.getByTestId(`import-resumable-choice-${previous.id}`)
+  await choice.waitFor({ state: 'visible' })
+  await choice.click()
   const resume = dialog.getByRole('button', { name: '继续导入', disabled: false })
   await resume.waitFor({ state: 'visible' })
   await page.waitForTimeout(400)
   await context.shoot(shotName)
-  const previous = readDb(context, latestRun)
   await resume.click()
   await dialog.waitFor({ state: 'hidden' })
   return previous
@@ -49,14 +52,16 @@ async function finished(context, shotName, before, previous) {
   const run = await untilImportEnds(context, previous)
   const measured = readDb(context, db => ({
     run,
-    blueprints: db.prepare('SELECT purpose FROM blueprints WHERE chapter_number BETWEEN 1 AND ? ORDER BY chapter_number').pluck().all(CHAPTERS),
+    blueprints: committedIsolatedBlueprints(db, run.id).map(item => item.purpose),
+    liveBlueprints: db.prepare('SELECT COUNT(*) FROM blueprints').pluck().get(),
     runsPerSlot: runsPerSlot(db),
   }))
   assert.equal(run.status, 'completed', JSON.stringify(run))
-  await runSheet.lastRun(context.page).filter({ hasText: '小说拆解与仿写' }).getByText(/已完成|Complete/).waitFor({ state: 'visible' })
+  await runSheet.lastRun(context.page).filter({ hasText: /拆解参考书|小说拆解与仿写/ }).getByText(/已完成|Complete/).waitFor({ state: 'visible' })
   await context.page.waitForTimeout(400)
   await context.shoot(shotName)
-  assert.deepEqual(measured.blueprints, Array(CHAPTERS).fill('推进灯塔线索'), '每一章都是导入写入的蓝图')
+  assert.equal(measured.liveBlueprints, 0, '参考书隔离拆解不污染本书蓝图表')
+  assert.deepEqual(measured.blueprints, Array(CHAPTERS).fill('推进灯塔线索'), '每一章都是导入写入的参考细纲')
   const retried = measured.runsPerSlot.filter(slot => slot.runs > 1)
   assert.equal(retried.length, 1, `只有中断的 slot 重开：${JSON.stringify(measured.runsPerSlot)}`)
   assert.equal(retried[0].runs, 2)

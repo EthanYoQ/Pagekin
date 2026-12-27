@@ -28,6 +28,7 @@ export async function startImport(app, page, file, chapters) {
   const dialog = page.getByRole('dialog')
   await dialog.getByTestId('import-purpose-reference').click()
   await dialog.getByTestId('import-step-next').click()
+  await dialog.getByTestId('reference-modules-option').getByText('宏观结构与设定', { exact: true }).click()
   await dialog.getByTestId('reference-modules-option').getByText('逐章细纲样本', { exact: true }).click()
   await dialog.getByTestId('import-target-current').click()
   await dialog.getByTestId('import-source-choose').click()
@@ -43,6 +44,14 @@ export function readDb(context, read) {
 export function writeDb(context, write) {
   const db = new Database(path.join(context.samplePath, '.ai-novel', 'project.db'), { fileMustExist: true, timeout: 10_000 })
   try { return write(db) } finally { db.close() }
+}
+
+export function committedIsolatedBlueprints(db, runId) {
+  return db.prepare(
+    "SELECT effect_receipt_json FROM import_run_receipts WHERE run_id = ? AND stage = 'blueprints' AND state = 'committed'",
+  ).pluck().all(runId)
+    .flatMap(raw => JSON.parse(raw).blueprints ?? [])
+    .sort((left, right) => left.chapterNumber - right.chapterNumber)
 }
 
 export const importRoot = db => db.prepare(`SELECT root_action_id, budget_json, blocked_code, active_elapsed_ms FROM generation_roots
@@ -192,7 +201,7 @@ export const F537_SCENARIOS = {
         budget: JSON.parse(root.budget_json),
         blockedCode: root.blocked_code,
         physicalRequests: db.prepare("SELECT COUNT(*) FROM generation_attempts WHERE root_action_id=? AND json_extract(attempt_json,'$.status')<>'cancelled-before-dispatch'").pluck().get(root.root_action_id),
-        blueprints: db.prepare('SELECT COUNT(*) FROM blueprints WHERE chapter_number BETWEEN 1 AND 252').pluck().get(),
+        blueprints: committedIsolatedBlueprints(db, run.id).length,
         blueprintRequests: fake.requests.filter(kind => kind === 'import-blueprints').length,
       }
     })

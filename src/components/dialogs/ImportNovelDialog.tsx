@@ -532,10 +532,12 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
       return
     }
     if (!currentProject) setTargetMode('new')
-    markUserEditedModules(true)
+    if (step !== 'intent' || targetMode === 'current') {
+      markUserEditedModules(true)
+    }
     setIntent(nextIntent)
     resetSelection()
-  }, [currentProject, intent, markUserEditedModules, resetSelection, resumableState, selectResumableRun])
+  }, [currentProject, intent, markUserEditedModules, resetSelection, resumableState, selectResumableRun, step, targetMode])
 
   const handleSelectFiles = useCallback(async (
     explicitRun?: ImportRunSnapshot,

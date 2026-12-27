@@ -5,7 +5,7 @@ import path from 'node:path'
 
 import * as runSheet from './pages/run-sheet.mjs'
 import * as stage from './pages/stage.mjs'
-import { EMPTY_BOOK, inferenceReply, seedEmptyBook } from './import-infer-scenarios.mjs'
+import { EMPTY_BOOK, enableLegacyNonIsolatedReference, inferenceReply, seedEmptyBook, stripLegacyReferenceIsolation } from './import-infer-scenarios.mjs'
 
 const Database = createRequire(import.meta.url)('better-sqlite3')
 const settle = page => page.waitForTimeout(400)
@@ -43,6 +43,7 @@ async function deleteCommittedBlueprintThenContinue(context) {
       filePaths: [(second ?? first)?.properties?.includes('openDirectory') ? picks.folder : picks.file],
     })
   }, { folder: roots.projects, file })
+  await enableLegacyNonIsolatedReference(app)
 
   await stage.openWorkMenuItem(page, EMPTY_BOOK, '小说拆解与仿写…')
   let dialog = page.getByRole('dialog')
@@ -52,7 +53,10 @@ async function deleteCommittedBlueprintThenContinue(context) {
   await dialog.getByPlaceholder('拆解后创建的新作品名称').fill(NEW_BOOK)
   await dialog.getByPlaceholder('选择作品保存目录').locator('xpath=following-sibling::button').click()
   await dialog.getByTestId('import-source-choose').click()
-  await dialog.getByRole('button', { name: '开始拆解（6 章）', disabled: false }).click()
+  const start = dialog.getByRole('button', { name: '开始拆解（6 章）', disabled: false })
+  await start.waitFor({ state: 'visible' })
+  await stripLegacyReferenceIsolation(app, dbFile(roots))
+  await start.click()
   await dialog.waitFor({ state: 'hidden' })
   const failed = await untilRunStatus(roots, ['failed'])
   assert.equal(failed.stage, 'blueprints', `失败停在蓝图反推：${JSON.stringify(failed)}`)
@@ -70,6 +74,9 @@ async function deleteCommittedBlueprintThenContinue(context) {
   await dialog.getByTestId('import-purpose-reference').click()
   await dialog.getByTestId('import-step-next').click()
   await dialog.getByTestId('import-target-current').click()
+  const choice = dialog.getByTestId(`import-resumable-choice-${failed.id}`)
+  await choice.waitFor({ state: 'visible' })
+  await choice.click()
   const resume = dialog.getByRole('button', { name: '继续导入', disabled: false })
   await resume.waitFor({ state: 'visible' })
   await resume.click()

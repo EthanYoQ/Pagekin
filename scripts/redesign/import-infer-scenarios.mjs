@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 
@@ -14,7 +15,52 @@ import { chooseProjectDirectoryGrant } from '../project-directory-grant.mjs'
 import { trackOpenedSession } from './opened-session.mjs'
 
 export const EMPTY_BOOK = '雨城'
+const Database = createRequire(import.meta.url)('better-sqlite3')
 const settle = page => page.waitForTimeout(400)
+
+export async function enableLegacyNonIsolatedReference(app) {
+  const wrapped = await app.evaluate(({ ipcMain }) => {
+    const handlers = ipcMain._invokeHandlers
+    if (!(handlers instanceof Map)) return false
+    const selectOriginal = handlers.get('dialog:select-novel-files')
+    const configureOriginal = handlers.get('db:import-run-configure-options')
+    const getRun = handlers.get('db:import-run-get')
+    if (!selectOriginal || !configureOriginal || !getRun) return false
+    globalThis.__legacyNonIsolatedRunId = null
+    if (!globalThis.__legacyNonIsolatedWrapped) {
+      globalThis.__legacyNonIsolatedWrapped = true
+      handlers.set('dialog:select-novel-files', async (event, request, ...rest) => {
+        const result = await selectOriginal(event, request, ...rest)
+        if (result?.success && result.preparation?.run?.purpose === 'reference') {
+          result.preparation.run.referenceIsolated = false
+          globalThis.__legacyNonIsolatedRunId = result.preparation.run.id
+        }
+        return result
+      })
+      handlers.set('db:import-run-configure-options', async (event, runId, options, projectPath, ...rest) => {
+        if (runId && runId === globalThis.__legacyNonIsolatedRunId) {
+          const snapshot = await getRun(event, runId, projectPath)
+          if (snapshot) return { success: true, run: { ...snapshot, referenceIsolated: false } }
+        }
+        return configureOriginal(event, runId, options, projectPath, ...rest)
+      })
+    }
+    return true
+  })
+  assert.ok(wrapped, '能将本次参考书导入准备标记为旧版非隔离检查点')
+}
+
+export async function stripLegacyReferenceIsolation(app, dbFile) {
+  const runId = await app.evaluate(() => globalThis.__legacyNonIsolatedRunId ?? null)
+  assert.ok(runId, '应记录到已准备的旧版非隔离导入任务 ID')
+  const db = new Database(dbFile, { fileMustExist: true, timeout: 10_000 })
+  try {
+    db.prepare("DELETE FROM import_effect_ledger WHERE run_id = ? AND stage = 'prepared' AND batch_id = 'reference-isolated'").run(runId)
+  } finally {
+    db.close()
+  }
+  return runId
+}
 
 const INFERRED = Object.freeze({
   novelConfig: {
