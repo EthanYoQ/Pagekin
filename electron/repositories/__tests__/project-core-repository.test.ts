@@ -149,6 +149,23 @@ describe('ProjectCoreRepository synopsis compare-and-set', () => {
     expect(db.prepare("SELECT synopsis FROM project_core WHERE id = 'main'").get())
       .toEqual({ synopsis: 'updated outline' })
   })
+
+  it('rejects null, non-plain-object, unknown, and read-only keys in expected preconditions fail-closed', () => {
+    expect(() => ProjectCoreRepository.update({ synopsis: 'next' }, db, null as never))
+      .toThrow('PROJECT_CORE_EXPECTED_INVALID')
+    expect(() => ProjectCoreRepository.update({ synopsis: 'next' }, db, ['outline'] as never))
+      .toThrow('PROJECT_CORE_EXPECTED_INVALID')
+    expect(() => ProjectCoreRepository.update({ synopsis: 'next' }, db, 'outline' as never))
+      .toThrow('PROJECT_CORE_EXPECTED_INVALID')
+    expect(() => ProjectCoreRepository.update({ synopsis: 'next' }, db, new Date() as never))
+      .toThrow('PROJECT_CORE_EXPECTED_INVALID')
+    expect(() => ProjectCoreRepository.update({ synopsis: 'next' }, db, { unknownField: 'x' } as never))
+      .toThrow('PROJECT_CORE_EXPECTED_INVALID')
+    expect(() => ProjectCoreRepository.update({ synopsis: 'next' }, db, { charactersArch: 'Characters v1' }))
+      .toThrow('PROJECT_CORE_EXPECTED_INVALID')
+    expect(db.prepare("SELECT synopsis FROM project_core WHERE id = 'main'").get())
+      .toEqual({ synopsis: 'Original outline' })
+  })
 })
 
 describe('ProjectCoreRepository story secrets', () => {

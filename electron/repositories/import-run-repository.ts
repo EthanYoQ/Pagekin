@@ -25,7 +25,7 @@ import {
   classifyReferenceChapters,
   createPreparationInspection,
   hasImportEffectLedger,
-  planRestartForReferenceRun,
+  moduleOptionsEqual,
   readRunOption as readRunOptionFromDb,
   readRunStageOptions as readRunStageOptionsFromDb,
   reconcilePreparedResumableRun,
@@ -34,9 +34,16 @@ import {
   recordModuleOptions as recordModuleOptionsInDb,
   recordRunOption as recordRunOptionInDb,
   validateStrictReferenceOptions,
-  writeCarriedForwardIsolatedReceipts,
   type ImportRunOptionKey,
 } from './import-run-module-options'
+import {
+  copyRestartedRunSourcesAndChapters,
+  planRestartForReferenceRun,
+  readParsedRunManifestFromDb,
+  reclassifyRestartSourceManifest,
+  writeCarriedForwardIsolatedReceipts,
+  type PersistedParsedRunManifest,
+} from './import-run-restart'
 import type {
   ImportRunChapterInput,
   ImportRunChapterSnapshot,
@@ -2460,6 +2467,10 @@ export class ImportRunRepository {
     return rows.map(row => rowToEffectReceipt(row, run))
   }
 
+  static readParsedRunManifest(runId: string): PersistedParsedRunManifest | null {
+    return readParsedRunManifestFromDb(db(), runId)
+  }
+
   static reconfigurePreparedRun(
     runId: string,
     options: ImportRunModuleOptions,
@@ -2738,8 +2749,13 @@ export class ImportRunRepository {
       if (readRunRow(normalizedNextId)) throw new Error('IMPORT_RUN_ID_CONFLICT')
       const previousOptions = readRunStageOptions(runId, source.purpose)
       const nextModuleOptions = moduleOptions !== undefined
-        ? validateStrictReferenceOptions(moduleOptions)
+        ? validateStrictReferenceOptions(moduleOptions, previousOptions)
         : previousOptions
+      const restartingParsing = source.stage === 'parsing'
+      const optionsChanged = !moduleOptionsEqual(previousOptions, nextModuleOptions)
+      const reclassified = !restartingParsing && optionsChanged
+        ? reclassifyRestartSourceManifest(db(), runId, source.purpose, nextModuleOptions)
+        : null
       const fenced = db().prepare(`
         UPDATE import_runs
         SET resumable = 0, cancel_requested = 0,
@@ -2748,12 +2764,14 @@ export class ImportRunRepository {
         WHERE id = ? AND execution_epoch = ?
       `).run(runId, source.execution_epoch)
       if (fenced.changes !== 1) throw new Error('IMPORT_RUN_EXECUTOR_BUSY')
-      const restartingParsing = source.stage === 'parsing'
       const { restartStage, carryForward } = planRestartForReferenceRun(db(), {
         sourceRunId: runId, sourceStage: source.stage, purpose: source.purpose,
-        previousOptions, nextModuleOptions, importStagesFor,
+        previousOptions, nextModuleOptions, chapterSetChanged: reclassified?.chapterSetChanged,
+        importStagesFor,
       })
       const nextNamespace = `import:${source.purpose}:${normalizedNextId}`
+      const nextTotalChapters = restartingParsing ? 0 : (reclassified?.totalChapters ?? source.total_chapters)
+      const nextTotalContentSize = restartingParsing ? 0 : (reclassified?.totalContentSize ?? source.total_content_size)
       db().prepare(`
         INSERT INTO import_runs (
           id, purpose, root_run_id, effect_namespace, source_fingerprint, manifest_fingerprint,
@@ -2773,8 +2791,8 @@ export class ImportRunRepository {
         source.source_display_json,
         source.locale,
         restartStage,
-        restartingParsing ? 0 : source.total_chapters,
-        restartingParsing ? 0 : source.total_content_size,
+        nextTotalChapters,
+        nextTotalContentSize,
         restartingParsing ? null : source.base_run_id,
         restartingParsing ? 0 : source.manifest_chapter_count,
         restartingParsing ? 0 : source.manifest_content_size,
@@ -2796,24 +2814,7 @@ export class ImportRunRepository {
           FROM import_run_sources WHERE run_id = ? ORDER BY source_index
         `).run(normalizedNextId, runId)
       } else {
-        db().prepare(`
-          INSERT INTO import_run_sources (
-            run_id, source_index, source_id, source_fingerprint, legacy_source_fingerprint, display_json, status,
-            manifest_fingerprint, chapter_count, content_size, word_count, last_error
-          )
-          SELECT ?, source_index, source_id, source_fingerprint, legacy_source_fingerprint, display_json, status,
-                 manifest_fingerprint, chapter_count, content_size, word_count, last_error
-          FROM import_run_sources WHERE run_id = ? ORDER BY source_index
-        `).run(normalizedNextId, runId)
-        db().prepare(`
-          INSERT INTO import_run_chapters (
-            run_id, chapter_number, source_id, source_chapter_number,
-            title, content_fingerprint, content_size, content_snapshot
-          )
-          SELECT ?, chapter_number, source_id, source_chapter_number,
-                 title, content_fingerprint, content_size, content_snapshot
-          FROM import_run_chapters WHERE run_id = ? ORDER BY chapter_number
-        `).run(normalizedNextId, runId)
+        copyRestartedRunSourcesAndChapters(db(), runId, normalizedNextId, reclassified?.chapters)
         if (carryForward) {
           writeCarriedForwardIsolatedReceipts(db(), carryForward.entries, normalizedNextId, nextNamespace)
         }

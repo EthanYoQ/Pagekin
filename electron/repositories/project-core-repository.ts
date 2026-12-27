@@ -110,6 +110,22 @@ const PROJECT_CORE_FIELD_MAP: Readonly<Record<string, string>> = {
     characterStates: 'character_states',
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+    const proto = Object.getPrototypeOf(value)
+    return proto === Object.prototype || proto === null
+}
+
+export function assertValidProjectCoreExpected(expected: unknown): Record<string, unknown> {
+    if (!isPlainObject(expected)) throw new Error('PROJECT_CORE_EXPECTED_INVALID')
+    for (const key of Object.keys(expected)) {
+        if (!Object.hasOwn(PROJECT_CORE_FIELD_MAP, key)) {
+            throw new Error('PROJECT_CORE_EXPECTED_INVALID')
+        }
+    }
+    return expected
+}
+
 function expectedCoreValueMatches(camel: string, currentValue: unknown, expectedValue: unknown): boolean {
     if (typeof expectedValue === 'string') {
         return String(currentValue ?? '').trim() === expectedValue.trim()
@@ -224,6 +240,7 @@ export class ProjectCoreRepository {
         if (Object.hasOwn(data, 'charactersArch')) {
             throw new Error('PROJECT_CORE_CHARACTERS_ARCH_READ_ONLY')
         }
+        const validatedExpected = expected !== undefined ? assertValidProjectCoreExpected(expected) : undefined
 
         const setClauses: string[] = []
         const values: unknown[] = []
@@ -244,13 +261,12 @@ export class ProjectCoreRepository {
         values.push('main')
 
         const applyUpdate = () => {
-            if (expected !== undefined) {
+            if (validatedExpected !== undefined) {
                 const currentRow = db.prepare("SELECT * FROM project_core WHERE id = 'main'")
                     .get() as Record<string, unknown> | undefined
                 if (!currentRow) throw new Error('PROJECT_CORE_CONFLICT')
-                for (const [camel, col] of Object.entries(PROJECT_CORE_FIELD_MAP)) {
-                    if (!(camel in expected)) continue
-                    const expectedValue = (expected as Record<string, unknown>)[camel]
+                for (const [camel, expectedValue] of Object.entries(validatedExpected)) {
+                    const col = PROJECT_CORE_FIELD_MAP[camel]!
                     if (!expectedCoreValueMatches(camel, currentRow[col], expectedValue)) {
                         throw new Error('PROJECT_CORE_CONFLICT')
                     }
@@ -261,7 +277,7 @@ export class ProjectCoreRepository {
     `).run(...values)
         }
 
-        if (expected !== undefined && !db.inTransaction) {
+        if (validatedExpected !== undefined && !db.inTransaction) {
             db.transaction(applyUpdate).immediate()
             return
         }

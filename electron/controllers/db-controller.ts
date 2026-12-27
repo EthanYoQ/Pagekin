@@ -15,6 +15,7 @@ import { currentDerivedCharacterFields } from '../services/current-character-pro
 import { assertRequiredExpectedProjectPath } from '../utils/project-context'
 
 import {
+  assertValidProjectCoreExpected,
   ProjectCoreRepository,
   ProjectCoreData,
   type ProjectCoreSynopsisCommitRequest,
@@ -51,6 +52,10 @@ import type { FinalizedDraftImportRequest } from '../../src/shared/finalized-dra
 import { ImportGlobalFactsRepository } from '../repositories/import-global-facts-repository'
 import type { ImportGlobalFactsRequest } from '../../src/shared/import-global-facts'
 import { ImportRunRepository } from '../repositories/import-run-repository'
+import {
+  extractAuthorModuleOptions,
+  extractReferenceModuleOptions,
+} from '../repositories/import-run-module-options'
 import { importRunFailureOf } from './import-run-failure'
 import type {
   ImportRunExecutionLease,
@@ -201,7 +206,12 @@ export function registerDatabaseController() {
     expected?: Partial<ProjectCoreData>,
   ) => {
     assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
-    ProjectCoreRepository.update(data, undefined, expected)
+    if (expected !== undefined) {
+      assertValidProjectCoreExpected(expected)
+      ProjectCoreRepository.update(data, undefined, expected)
+    } else {
+      ProjectCoreRepository.update(data)
+    }
     return { success: true }
   })
 
@@ -294,6 +304,15 @@ export function registerDatabaseController() {
     expectedProjectPath: string,
   ) => {
     assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
+    if (request.purpose !== 'reference' && request.purpose !== 'author-manuscript') {
+      throw new Error('IMPORT_RUN_PURPOSE_INVALID')
+    }
+    const authorOptions = request.purpose === 'author-manuscript'
+      ? extractAuthorModuleOptions(request)
+      : undefined
+    const referenceOptions = request.purpose === 'reference'
+      ? extractReferenceModuleOptions(request)
+      : undefined
     const webContentsId = (event as IpcMainInvokeEvent).sender.id
     const inspected = importInspectionStore.peek(request.inspectionId, webContentsId, request.purpose)
     if (request.purpose === 'author-manuscript') {
@@ -309,14 +328,20 @@ export function registerDatabaseController() {
       ) return { success: false as const, failure: { code: AUTHOR_IMPORT_PREVIEW_STALE } }
     }
     const inspection = importInspectionStore.consume(request.inspectionId, webContentsId)
-    const sourceIdentity = ImportSourceIdentityRepository.resolveEncodedSources(
-      inspection.sources.map(source => ({
-        locationAliasDigest: source.locationAliasDigest,
-        fileAliasDigest: source.fileAliasDigest,
-      })),
-      request.purpose,
-      loadApplicationImportSourceSecret(),
-    )
+    let sourceIdentity
+    if (inspection.resolvedIdentity) {
+      assertRequiredExpectedProjectPath(getCurrentProjectPath(), inspection.resolvedIdentity.projectPath)
+      sourceIdentity = inspection.resolvedIdentity
+    } else {
+      sourceIdentity = ImportSourceIdentityRepository.resolveEncodedSources(
+        inspection.sources.map(source => ({
+          locationAliasDigest: source.locationAliasDigest,
+          fileAliasDigest: source.fileAliasDigest,
+        })),
+        request.purpose,
+        loadApplicationImportSourceSecret(),
+      )
+    }
     const sourceDisplay = inspection.sources.map(source => ({
       displayName: source.displayName,
       mediaType: source.mediaType,
@@ -335,10 +360,7 @@ export function registerDatabaseController() {
           locale: request.locale,
           authorityFingerprint: request.authorityFingerprint,
           expectedManifestFingerprint: request.manifestFingerprint,
-          authorInference: request.authorInference === true,
-          skipStyle: request.skipStyle === true,
-          skipGlobal: request.skipGlobal === true,
-          skipBlueprints: request.skipBlueprints === true,
+          ...authorOptions!,
           chapters: inspection.chapters,
         }),
       }
@@ -353,12 +375,7 @@ export function registerDatabaseController() {
       legacyCollectionFingerprint: sourceIdentity.legacyCollectionFingerprint,
       sourceDisplay,
       locale: request.locale,
-      styleOnly: request.styleOnly === true,
-      referenceIsolated: request.referenceIsolated === true,
-      skipKnowledge: request.skipKnowledge === true,
-      skipStyle: request.skipStyle === true,
-      skipGlobal: request.skipGlobal === true,
-      skipBlueprints: request.skipBlueprints === true,
+      ...referenceOptions!,
     })
     for (let sourceIndex = 0; sourceIndex < sourceIdentity.sourceIds.length; sourceIndex++) {
       const sourceId = sourceIdentity.sourceIds[sourceIndex]!

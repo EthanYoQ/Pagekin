@@ -234,7 +234,7 @@ export async function adoptImportSuggestions(
     expected as Partial<ProjectCoreData>,
   )
   if (!result.success) {
-    if (result.conflict || result.failure?.code === 'PROJECT_CORE_CONFLICT') {
+    if (result.failure?.code === 'PROJECT_CORE_CONFLICT') {
       throw authorError(currentInterfaceLocale(), { code: 'PROJECT_CORE_CONFLICT', note: SUGGESTION_CONFLICT_NOTE })
     }
     throw authorError(currentInterfaceLocale(), specificWriteFailure(result) ?? { code: 'PROJECT_CORE_UPDATE_FAILED' })

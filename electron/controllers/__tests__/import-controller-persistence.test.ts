@@ -598,6 +598,125 @@ describe('current-project import parsing persistence', () => {
     expect(readText).toHaveBeenCalledTimes(readCount)
     expect(getProjectDb()!.serialize().equals(before)).toBe(true)
   })
+
+  it('rejects malformed non-boolean options before opening the file picker', async () => {
+    registerImportController(
+      nodeTestSecureFileSystem,
+      filePath => ({ canonicalLocation: filePath, fileIdentity: `file:${path.basename(filePath)}` }),
+      {},
+      new ExternalFileGrantService(),
+      new ImportInspectionStore(),
+      secret,
+    )
+    const handler = mocks.handlers.get('dialog:select-novel-files')!
+    const result = await handler(
+      { sender: { id: 65, once: vi.fn() } },
+      {
+        runId: 'bad-option-type',
+        purpose: 'reference',
+        locale: 'zh-CN',
+        expectedProjectPath: projectRoot,
+        skipStyle: 'no',
+      },
+      session,
+    )
+    expect(result).toMatchObject({ success: false })
+    expect(mocks.showOpenDialog).not.toHaveBeenCalled()
+  })
+
+  it('preserves all persisted sources in the returned inspection after partial source reauthorization', async () => {
+    const sourceA = path.join(parent, 'reauth-a.txt')
+    const sourceB = path.join(parent, 'reauth-b.txt')
+    fs.writeFileSync(sourceA, '第1章 来自源A\n源A完整正文', 'utf8')
+    fs.writeFileSync(sourceB, '第1章 来自源B\n源B完整正文', 'utf8')
+    const store = new ImportInspectionStore()
+    let failB = false
+    const fileSystem = {
+      readText: vi.fn(async (capability: { rootPath: string; relativePath: string }) => {
+        if (capability.relativePath.endsWith('reauth-b.txt') && failB) throw new Error('temp read failure')
+        return fs.readFileSync(path.join(capability.rootPath, capability.relativePath), 'utf8')
+      }),
+    } as unknown as WindowsSafeFileSystem
+    registerImportController(
+      fileSystem,
+      filePath => ({ canonicalLocation: filePath, fileIdentity: `file:${path.basename(filePath)}` }),
+      {},
+      new ExternalFileGrantService(),
+      store,
+      secret,
+    )
+    const handler = mocks.handlers.get('dialog:select-novel-files')!
+    const event = { sender: { id: 66, once: vi.fn() } }
+
+    mocks.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [sourceA, sourceB] })
+    const initial = await handler(event, {
+      runId: 'initial-ab-style',
+      purpose: 'reference',
+      locale: 'zh-CN',
+      expectedProjectPath: projectRoot,
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+    }, session) as { success: boolean; preparation?: { run?: { id: string } } }
+    expect(initial.success).toBe(true)
+    const initExec = ImportRunRepository.startOrResume('initial-ab-style', 'owner-init').execution
+    ImportRunRepository.prepareEffectReceipt({
+      runId: 'initial-ab-style',
+      stage: 'style',
+      batchId: 'done',
+      effectKey: 'writing-style',
+      kind: 'project-writing-style',
+      payload: { writingStyle: '已完成隔离文风' },
+    }, initExec)
+    ImportRunRepository.commitEffectReceipt('initial-ab-style', 'style', 'done', initExec)
+    ImportRunRepository.advanceStage('initial-ab-style', 'style', 'refresh', initExec)
+    ImportRunRepository.completeBatch('initial-ab-style', 'refresh', 'done', initExec)
+    ImportRunRepository.complete('initial-ab-style', initExec)
+
+    failB = true
+    mocks.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [sourceA, sourceB] })
+    await expect(handler(event, {
+      runId: 'partial-reauth-ab',
+      purpose: 'reference',
+      locale: 'zh-CN',
+      expectedProjectPath: projectRoot,
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+    }, session)).resolves.toMatchObject({ success: false })
+
+    failB = false
+    mocks.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [sourceB] })
+    const reauthorized = await handler(event, {
+      runId: 'partial-reauth-ab',
+      purpose: 'reference',
+      locale: 'zh-CN',
+      expectedProjectPath: projectRoot,
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+    }, session) as {
+      success: boolean
+      preparation?: { classification: string }
+      inspection?: { inspectionId: string; sourceCount: number; chapterCount: number }
+    }
+    expect(reauthorized.success).toBe(true)
+    expect(reauthorized.preparation?.classification).toBe('exact-duplicate')
+    expect(reauthorized.inspection?.sourceCount).toBe(2)
+    expect(reauthorized.inspection?.chapterCount).toBe(2)
+
+    const peeked = store.peek(reauthorized.inspection!.inspectionId, 66, 'reference')
+    expect(peeked.sources).toHaveLength(2)
+    expect(peeked.chapters).toHaveLength(2)
+    expect(peeked.resolvedIdentity?.sourceIds).toHaveLength(2)
+    expect(peeked.resolvedIdentity?.projectPath).toBe(projectRoot)
+  })
 })
 
 

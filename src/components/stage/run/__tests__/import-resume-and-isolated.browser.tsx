@@ -390,4 +390,80 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
       styleOnly: undefined,
     })
   })
+
+  it('passes moduleOptions in importNovelResumeRequest when reopening reference parsing reselection', async () => {
+    const refParsingSnapshot: ImportRunSnapshot = {
+      id: 'ref-parsing-knowledge-1',
+      purpose: 'reference',
+      rootRunId: 'ref-parsing-knowledge-1',
+      effectNamespace: 'import:reference:ref-parsing-knowledge-1',
+      referenceIsolated: true,
+      skipKnowledge: false,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: true,
+      sourceDisplay: [{ displayName: '参考书.txt', mediaType: 'text/plain', size: 120 }],
+      locale: 'zh-CN',
+      stage: 'parsing',
+      status: 'failed',
+      completedBatches: {},
+      resumable: true,
+      cancelRequested: false,
+      totalChapters: 0,
+      totalContentSize: 0,
+      manifestChapterCount: 0,
+      manifestContentSize: 0,
+      manifestWordCount: 0,
+      completedChapters: 0,
+      progressCompleted: 0,
+      progressTotal: 1,
+      createdAt: '2026-12-27T00:00:00Z',
+      updatedAt: '2026-12-27T00:01:00Z',
+    }
+    const invoke = vi.fn(async (channel: string) => {
+      if (channel === 'db:import-run-list-resumable') return [refParsingSnapshot]
+      if (channel === 'db:import-run-effect-receipt-get') return null
+      if (channel === 'db:import-run-list-effect-receipts') return []
+      return { success: true }
+    })
+    Object.defineProperty(window, 'aiNovelAPI', {
+      configurable: true,
+      value: { invoke, on: () => () => {}, once: vi.fn(), send: vi.fn() },
+    })
+
+    const failedParsingRun: WorkflowRun = {
+      id: refParsingSnapshot.id,
+      importRunId: refParsingSnapshot.id,
+      projectPath: session.projectPath,
+      projectSession: session,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      type: 'novel_import',
+      title: '拆解参考书',
+      status: 'failed',
+      currentStepIndex: 0,
+      createdAt: '2026-12-27T00:00:00Z',
+      failure: { code: 'IMPORT_SOURCE_SELECTION_FAILED' },
+      steps: [{ id: 's1', name: { key: 'import.knowledge' }, status: 'failed', logs: [] }],
+    }
+
+    await act(async () => root.render(<RunCard run={failedParsingRun} primary />))
+    const reselectButton = () => [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('重新选择文件继续'))
+    await expect.poll(reselectButton).toBeDefined()
+
+    await act(async () => reselectButton()!.click())
+    expect(useLayoutStore.getState().importNovelResumeRequest).toEqual({
+      runId: 'ref-parsing-knowledge-1',
+      purpose: 'reference',
+      styleOnly: undefined,
+      moduleOptions: {
+        styleOnly: undefined,
+        referenceIsolated: true,
+        skipKnowledge: false,
+        skipStyle: true,
+        skipGlobal: true,
+        skipBlueprints: true,
+      },
+    })
+  })
 })

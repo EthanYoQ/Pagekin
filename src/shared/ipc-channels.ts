@@ -1073,7 +1073,7 @@ export interface DatabaseChannels {
   }
   'db:project-core-update': {
     args: [data: Partial<ProjectCoreData>, expectedProjectPath: string, expected?: Partial<ProjectCoreData>]
-    return: { success: boolean; conflict?: boolean; failure?: Failure }
+    return: { success: boolean; failure?: Failure }
   }
   'db:project-core-commit-generated': {
     args: [request: { data: Partial<ProjectCoreData>; aiSources?: AiSources; generationRunHandle: import('../services/generation/generation-runtime').MainGenerationRunHandle }, expectedProjectPath: string]

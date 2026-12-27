@@ -16,11 +16,82 @@ import { ProjectCoreRepository } from '../project-core-repository'
 import { BlueprintRepository } from '../blueprint-repository'
 import { captureImportGenerationContext } from '../../services/import-generation-source'
 import { extractDocxDocumentXmlText, extractDocxText } from '../../services/docx-extraction-service'
+import { extractReferenceModuleOptions } from '../import-run-module-options'
 import {
   createImportRunChapterBatchCheckpointId,
   importStagesFor,
   type ImportRunPrepareRequest,
 } from '../../../src/shared/import-run'
+
+function buildStoredZip(entries: Array<{ name: string; data: Buffer }>): Buffer {
+  const crcTable = new Uint32Array(256)
+  for (let i = 0; i < 256; i++) {
+    let value = i
+    for (let bit = 0; bit < 8; bit++) {
+      value = (value & 1) ? (0xedb88320 ^ (value >>> 1)) : (value >>> 1)
+    }
+    crcTable[i] = value >>> 0
+  }
+  const crc32 = (buffer: Buffer) => {
+    let crc = 0xffffffff
+    for (const byte of buffer) crc = crcTable[(crc ^ byte) & 0xff]! ^ (crc >>> 8)
+    return (crc ^ 0xffffffff) >>> 0
+  }
+
+  const localParts: Buffer[] = []
+  const centralParts: Buffer[] = []
+  let offset = 0
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, 'utf8')
+    const crc = crc32(entry.data)
+    const localHeader = Buffer.alloc(30)
+    localHeader.writeUInt32LE(0x04034b50, 0)
+    localHeader.writeUInt16LE(20, 4)
+    localHeader.writeUInt16LE(0, 6)
+    localHeader.writeUInt16LE(0, 8)
+    localHeader.writeUInt16LE(0, 10)
+    localHeader.writeUInt16LE(0, 12)
+    localHeader.writeUInt32LE(crc, 14)
+    localHeader.writeUInt32LE(entry.data.length, 18)
+    localHeader.writeUInt32LE(entry.data.length, 22)
+    localHeader.writeUInt16LE(nameBuf.length, 26)
+    localHeader.writeUInt16LE(0, 28)
+    localParts.push(localHeader, nameBuf, entry.data)
+
+    const centralHeader = Buffer.alloc(46)
+    centralHeader.writeUInt32LE(0x02014b50, 0)
+    centralHeader.writeUInt16LE(20, 4)
+    centralHeader.writeUInt16LE(20, 6)
+    centralHeader.writeUInt16LE(0, 8)
+    centralHeader.writeUInt16LE(0, 10)
+    centralHeader.writeUInt16LE(0, 12)
+    centralHeader.writeUInt16LE(0, 14)
+    centralHeader.writeUInt32LE(crc, 16)
+    centralHeader.writeUInt32LE(entry.data.length, 20)
+    centralHeader.writeUInt32LE(entry.data.length, 24)
+    centralHeader.writeUInt16LE(nameBuf.length, 28)
+    centralHeader.writeUInt16LE(0, 30)
+    centralHeader.writeUInt16LE(0, 32)
+    centralHeader.writeUInt16LE(0, 34)
+    centralHeader.writeUInt16LE(0, 36)
+    centralHeader.writeUInt32LE(0, 38)
+    centralHeader.writeUInt32LE(offset, 42)
+    centralParts.push(centralHeader, nameBuf)
+
+    offset += localHeader.length + nameBuf.length + entry.data.length
+  }
+  const centralDir = Buffer.concat(centralParts)
+  const eocd = Buffer.alloc(22)
+  eocd.writeUInt32LE(0x06054b50, 0)
+  eocd.writeUInt16LE(0, 4)
+  eocd.writeUInt16LE(0, 6)
+  eocd.writeUInt16LE(entries.length, 8)
+  eocd.writeUInt16LE(entries.length, 10)
+  eocd.writeUInt32LE(centralDir.length, 12)
+  eocd.writeUInt32LE(offset, 16)
+  eocd.writeUInt16LE(0, 20)
+  return Buffer.concat([...localParts, centralDir, eocd])
+}
 
 let root = ''
 
@@ -649,5 +720,196 @@ describe('decoupled import intents & reference isolation (zero migration)', () =
     expect(reconciled.run?.totalChapters).toBe(2)
     expect(reconciled.run?.skipBlueprints).toBeUndefined()
     expect(ImportRunRepository.listChapterBatch('ab-style-then-bp', { afterChapterNumber: 0, limit: 10 })).toHaveLength(2)
+  })
+
+  it('reclassifies full source manifest and preserves import_run_source_chapters on restart', () => {
+    const sourceA = '77777777-7777-4777-8777-777777777777'
+    const sourceB = '88888888-8888-4888-8888-888888888888'
+    const fpA = '4'.repeat(64)
+    const fpB = '5'.repeat(64)
+    const fpAB = '6'.repeat(64)
+
+    ImportRunRepository.prepare(makeRequest([chapter(1, '来自源A的章节')], {
+      runId: 'restart-manifest-style-a',
+      sourceFingerprint: fpA,
+      sourceIds: [sourceA],
+      sourceFingerprints: [fpA],
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+    }))
+    const execA = ImportRunRepository.startOrResume('restart-manifest-style-a', 'owner-a').execution
+    ImportRunRepository.prepareEffectReceipt({
+      runId: 'restart-manifest-style-a',
+      stage: 'style',
+      batchId: 'done',
+      effectKey: 'writing-style',
+      kind: 'project-writing-style',
+      payload: { writingStyle: '源A文风' },
+    }, execA)
+    ImportRunRepository.commitEffectReceipt('restart-manifest-style-a', 'style', 'done', execA)
+    ImportRunRepository.advanceStage('restart-manifest-style-a', 'style', 'refresh', execA)
+    ImportRunRepository.completeBatch('restart-manifest-style-a', 'refresh', 'done', execA)
+    ImportRunRepository.complete('restart-manifest-style-a', execA)
+
+    ImportRunRepository.beginParsing({
+      runId: 'restart-manifest-ab',
+      purpose: 'reference',
+      sourceFingerprint: fpAB,
+      sourceIds: [sourceA, sourceB],
+      sourceFingerprints: [fpA, fpB],
+      sourceDisplay: [
+        { displayName: 'a.txt', mediaType: 'text/plain', size: 100 },
+        { displayName: 'b.txt', mediaType: 'text/plain', size: 100 },
+      ],
+      locale: 'zh-CN',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+    })
+    ImportRunRepository.commitParsedSource('restart-manifest-ab', sourceA, [chapter(1, '来自源A的章节')])
+    ImportRunRepository.commitParsedSource('restart-manifest-ab', sourceB, [chapter(1, '来自源B的章节')])
+    const prepared = ImportRunRepository.finalizeParsing('restart-manifest-ab')
+    expect(prepared.classification).toBe('new')
+    expect(prepared.run?.totalChapters).toBe(1)
+
+    const exec1 = ImportRunRepository.startOrResume('restart-manifest-ab', 'owner-ab-1').execution
+    ImportRunRepository.fail('restart-manifest-ab', 'style', { code: 'NETWORK_ERROR' }, exec1)
+
+    const sameOptionsRestart = ImportRunRepository.restart('restart-manifest-ab', 'restart-manifest-ab-same')
+    expect(sameOptionsRestart.totalChapters).toBe(1)
+    expect(ImportRunRepository.listChapterBatch('restart-manifest-ab-same', { afterChapterNumber: 0, limit: 10 })).toHaveLength(1)
+    const db = getProjectDb()!
+    expect(
+      (db.prepare('SELECT COUNT(*) FROM import_run_source_chapters WHERE run_id = ?').pluck().get('restart-manifest-ab-same') as number),
+    ).toBe(2)
+
+    const exec2 = ImportRunRepository.startOrResume('restart-manifest-ab-same', 'owner-ab-2').execution
+    ImportRunRepository.fail('restart-manifest-ab-same', 'style', { code: 'NETWORK_ERROR' }, exec2)
+
+    const expandedRestart = ImportRunRepository.restart('restart-manifest-ab-same', 'restart-manifest-ab-bp', Date.now(), {
+      styleOnly: false,
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: false,
+    })
+    expect(expandedRestart.stage).toBe('style')
+    expect(expandedRestart.totalChapters).toBe(2)
+    expect(ImportRunRepository.listChapterBatch('restart-manifest-ab-bp', { afterChapterNumber: 0, limit: 10 })).toHaveLength(2)
+    expect(
+      (db.prepare('SELECT COUNT(*) FROM import_run_source_chapters WHERE run_id = ?').pluck().get('restart-manifest-ab-bp') as number),
+    ).toBe(2)
+  })
+
+  it('enforces strict option validation, blocks isolation downgrades, and does not skip style on styleOnly mode change', () => {
+    expect(extractReferenceModuleOptions({ styleOnly: true })).toEqual({ styleOnly: true })
+    expect(() => extractReferenceModuleOptions({ styleOnly: 'yes' })).toThrow('IMPORT_RUN_OPTIONS_INVALID')
+    expect(() => extractReferenceModuleOptions({ referenceIsolated: 1 })).toThrow('IMPORT_RUN_OPTIONS_INVALID')
+    expect(() => extractReferenceModuleOptions({ skipStyle: null })).toThrow('IMPORT_RUN_OPTIONS_INVALID')
+
+    const sourceId = '99999999-9999-4999-8999-999999999999'
+    const sourceFp = '7'.repeat(64)
+    ImportRunRepository.prepare(makeRequest([chapter(1), chapter(2)], {
+      runId: 'iso-guard-run',
+      sourceFingerprint: sourceFp,
+      sourceIds: [sourceId],
+      sourceFingerprints: [sourceFp],
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: false,
+      skipBlueprints: true,
+    }))
+    const isoExec = ImportRunRepository.startOrResume('iso-guard-run', 'owner-iso').execution
+    ImportRunRepository.fail('iso-guard-run', 'style', { code: 'NETWORK_ERROR' }, isoExec)
+
+    expect(() => ImportRunRepository.restart('iso-guard-run', 'iso-downgrade-style-only', Date.now(), {
+      styleOnly: true,
+    })).toThrow('IMPORT_RUN_OPTIONS_INVALID')
+    expect(() => ImportRunRepository.restart('iso-guard-run', 'iso-downgrade-legacy', Date.now(), {
+      styleOnly: false,
+      referenceIsolated: false,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: false,
+      skipBlueprints: true,
+    })).toThrow('IMPORT_RUN_OPTIONS_INVALID')
+
+    ImportRunRepository.beginParsing({
+      runId: 'parsing-iso-guard',
+      purpose: 'reference',
+      sourceFingerprint: '8'.repeat(64),
+      sourceIds: ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'],
+      sourceFingerprints: ['8'.repeat(64)],
+      sourceDisplay: [{ displayName: 'iso.txt', mediaType: 'text/plain', size: 100 }],
+      locale: 'zh-CN',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+    })
+    expect(() => ImportRunRepository.beginParsing({
+      runId: 'parsing-iso-guard',
+      purpose: 'reference',
+      sourceFingerprint: '8'.repeat(64),
+      sourceIds: ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'],
+      sourceFingerprints: ['8'.repeat(64)],
+      sourceDisplay: [{ displayName: 'iso.txt', mediaType: 'text/plain', size: 100 }],
+      locale: 'zh-CN',
+      styleOnly: true,
+    })).toThrow('IMPORT_RUN_OPTIONS_INVALID')
+
+    ImportRunRepository.prepare(makeRequest([chapter(1), chapter(2)], {
+      runId: 'legacy-to-style-only',
+      sourceFingerprint: 'a'.repeat(64),
+      sourceIds: ['bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'],
+      sourceFingerprints: ['a'.repeat(64)],
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: false,
+      skipBlueprints: true,
+    }))
+    const legacyExec = ImportRunRepository.startOrResume('legacy-to-style-only', 'owner-leg').execution
+    ImportRunRepository.prepareEffectReceipt({
+      runId: 'legacy-to-style-only',
+      stage: 'style',
+      batchId: 'done',
+      effectKey: 'writing-style',
+      kind: 'project-writing-style',
+      payload: { writingStyle: '旧模式文风' },
+    }, legacyExec)
+    ImportRunRepository.commitEffectReceipt('legacy-to-style-only', 'style', 'done', legacyExec)
+    ImportRunRepository.advanceStage('legacy-to-style-only', 'style', 'global', legacyExec)
+    ImportRunRepository.fail('legacy-to-style-only', 'global', { code: 'NETWORK_ERROR' }, legacyExec)
+
+    const restartedStyleOnly = ImportRunRepository.restart('legacy-to-style-only', 'legacy-now-style-only', Date.now(), {
+      styleOnly: true,
+    })
+    expect(restartedStyleOnly.styleOnly).toBe(true)
+    expect(restartedStyleOnly.stage).toBe('style')
+  })
+
+  it('rejects oversized DOCX archives upfront even when word/document.xml is the first entry', async () => {
+    const docXml = Buffer.from(
+      '<w:document><w:body><w:p><w:r><w:t>首条文档正文</w:t></w:r></w:p></w:body></w:document>',
+      'utf8',
+    )
+    const entries = [
+      { name: 'word/document.xml', data: docXml },
+      ...Array.from({ length: 6 }, (_, index) => ({
+        name: `word/extra-${index + 1}.xml`,
+        data: Buffer.from('<x/>', 'utf8'),
+      })),
+    ]
+    const archive = buildStoredZip(entries)
+    await expect(extractDocxText(archive, { maxEntries: 10 })).resolves.toBe('首条文档正文')
+    await expect(extractDocxText(archive, { maxEntries: 5 })).rejects.toThrow('DOCX_EXPANSION_LIMIT')
   })
 })

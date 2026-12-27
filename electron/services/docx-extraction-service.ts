@@ -276,6 +276,9 @@ export async function extractDocxText(
   const zipFile = await openZipBuffer(archive)
   let documentXml: string
   try {
+    if (zipFile.entryCount > resolved.maxEntries) {
+      throw new DocxExtractionError('DOCX_EXPANSION_LIMIT')
+    }
     documentXml = await new Promise<string>((resolve, reject) => {
       let entries = 0
       let found: string | null = null

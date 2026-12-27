@@ -46,7 +46,9 @@ import {
   hasSelectedAuthorModules,
   hasSelectedReferenceModules,
   moduleOptionsForSelection,
+  persistedReferenceOptionsOf,
   purposeForIntent,
+  referenceModulesFromOptions,
   type AuthorModuleSelection,
   type ImportIntent,
   type ReferenceModuleSelection,
@@ -148,6 +150,11 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     runs: ImportRunSnapshot[]
   } | null>(null)
   const [selectedResumableRunId, setSelectedResumableRunId] = useState('')
+  const syncedResumableRunIdRef = useRef('')
+  const userEditedModulesRef = useRef(false)
+  const targetModeRef = useRef(targetMode)
+  const purposeRef = useRef(purpose)
+  const selectedResumableRunIdRef = useRef(selectedResumableRunId)
 
   const [previousOpen, setPreviousOpen] = useState(open)
   const [appliedResumeRequest, setAppliedResumeRequest] = useState<ImportNovelResumeRequest | null>(null)
@@ -165,6 +172,9 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     setSplitting(false)
     setTargetMode('current')
     setIntent(intentForResumeRequest(importNovelResumeRequest))
+    if (importNovelResumeRequest.purpose === 'reference' && importNovelResumeRequest.moduleOptions) {
+      setReferenceModules(referenceModulesFromOptions(importNovelResumeRequest.moduleOptions))
+    }
     setSelectedResumableRunId(importNovelResumeRequest.runId)
     setInspection(null)
     setAuthorPreview(null)
@@ -177,6 +187,54 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     setSplitError('')
     setImportNotice('')
   }
+
+  const syncFromResumableRun = useCallback((run: ImportRunSnapshot) => {
+    syncedResumableRunIdRef.current = run.id
+    userEditedModulesRef.current = false
+    if (run.purpose === 'author-manuscript') {
+      setIntent('author-manuscript')
+      return
+    }
+    if (run.styleOnly) {
+      setIntent('style-only')
+      setReferenceModules(referenceModulesFromOptions(run))
+      return
+    }
+    if (run.referenceIsolated) {
+      setIntent('reference-decompose')
+      setReferenceModules(referenceModulesFromOptions(run))
+      return
+    }
+    setReferenceModules(referenceModulesFromOptions(run))
+  }, [])
+
+  const selectResumableRun = useCallback((run: ImportRunSnapshot) => {
+    setSelectedResumableRunId(run.id)
+    syncFromResumableRun(run)
+  }, [syncFromResumableRun])
+
+  const changeReferenceModules = useCallback((next: ReferenceModuleSelection) => {
+    userEditedModulesRef.current = true
+    setReferenceModules(next)
+  }, [])
+
+  useEffect(() => {
+    targetModeRef.current = targetMode
+    purposeRef.current = purpose
+    selectedResumableRunIdRef.current = selectedResumableRunId
+  }, [purpose, selectedResumableRunId, targetMode])
+
+  useEffect(() => {
+    if (!open) {
+      syncedResumableRunIdRef.current = ''
+      userEditedModulesRef.current = false
+      return
+    }
+    if (importNovelResumeRequest) {
+      syncedResumableRunIdRef.current = ''
+      userEditedModulesRef.current = false
+    }
+  }, [importNovelResumeRequest, open])
   const resumableRuns = resumableState && currentProject?.sessionLease === resumableState.projectLeaseId
     ? resumableState.runs.filter(run => run.purpose === purpose)
     : []
@@ -205,20 +263,33 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     const requestedRunId = importNovelResumeRequest?.runId
     void ipc.invokeWithProjectSession(session, 'db:import-run-list-resumable', currentProject.path)
       .then(runs => {
-        if (active && isProjectSessionCurrent(session)) {
-          setResumableState(runs.length > 0 ? { projectLeaseId: session.leaseId, runs } : null)
-          setSelectedResumableRunId(selected => {
-            if (selected && runs.some(run => run.id === selected)) return selected
-            if (requestedRunId && runs.some(run => run.id === requestedRunId)) return requestedRunId
-            return runs[0]?.id ?? ''
-          })
+        if (!active || !isProjectSessionCurrent(session)) return
+        setResumableState(runs.length > 0 ? { projectLeaseId: session.leaseId, runs } : null)
+        let resolvedRun: ImportRunSnapshot | undefined
+        if (requestedRunId) {
+          resolvedRun = runs.find(run => run.id === requestedRunId)
+        }
+        if (!resolvedRun && selectedResumableRunIdRef.current) {
+          resolvedRun = runs.find(run => run.id === selectedResumableRunIdRef.current)
+        }
+        if (!resolvedRun) {
+          resolvedRun = runs.find(run => run.purpose === purposeRef.current) ?? runs[0]
+        }
+        setSelectedResumableRunId(resolvedRun?.id ?? '')
+        if (
+          resolvedRun
+          && (Boolean(requestedRunId) || targetModeRef.current === 'current')
+          && !userEditedModulesRef.current
+          && syncedResumableRunIdRef.current !== resolvedRun.id
+        ) {
+          syncFromResumableRun(resolvedRun)
         }
       })
       .catch(() => {
         if (active && isProjectSessionCurrent(session)) setResumableState(null)
       })
     return () => { active = false }
-  }, [open, currentProject, importNovelResumeRequest])
+  }, [open, currentProject, importNovelResumeRequest, syncFromResumableRun])
 
   useEffect(() => {
     if (purpose !== 'author-manuscript' || !inspection || targetMode !== 'current' || !currentProject) {
@@ -278,6 +349,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
 
   const changeIntent = useCallback((nextIntent: ImportIntent) => {
     selectionSeqRef.current += 1
+    userEditedModulesRef.current = true
     setSplitting(false)
     setIntent(nextIntent)
     setInspection(null)
@@ -294,7 +366,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
   }, [])
 
   const handleSelectFiles = useCallback(async (
-    explicitRun?: Pick<ImportRunSnapshot, 'id' | 'locale'>,
+    explicitRun?: ImportRunSnapshot,
   ) => {
     const seq = ++selectionSeqRef.current
     setSplitting(true)
@@ -322,7 +394,9 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
       operationSession = projectSession
       const runId = explicitRun?.id ?? randomUUID()
       const runLocale = explicitRun?.locale ?? locale
-      const selectionOptions = referenceSelectionOptions(purpose, referenceModulesValid, moduleOptions)
+      const selectionOptions = explicitRun && explicitRun.purpose === 'reference' && !userEditedModulesRef.current
+        ? persistedReferenceOptionsOf(explicitRun)
+        : referenceSelectionOptions(purpose, referenceModulesValid, moduleOptions)
       const result = await ipc.invoke('dialog:select-novel-files', {
         runId,
         purpose,
@@ -450,6 +524,31 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     return false
   }, [text])
 
+  const applyPreparedRunOptionChange = useCallback(async (
+    run: ImportRunSnapshot,
+    projectSession: ProjectSessionContext,
+    desiredOptions: ImportRunModuleOptions,
+  ) => {
+    const configured = await ipc.invokeWithProjectSession(
+      projectSession,
+      'db:import-run-configure-options',
+      run.id,
+      desiredOptions,
+      projectSession.projectPath,
+    )
+    if (!isProjectSessionCurrent(projectSession)) return
+    if (!configured.success) {
+      throw authorError(currentInterfaceLocale(), resultFailure(configured) ?? { note: note('无法更新导入模块选项', 'Could not update import modules.', '取り込みモジュールの設定を更新できませんでした。') })
+    }
+    if (configured.preparation && handleNonNewPreparation(configured.preparation, projectSession)) {
+      return
+    }
+    if (!configured.run) {
+      throw authorError(currentInterfaceLocale(), resultFailure(configured) ?? { note: note('无法更新导入模块选项', 'Could not update import modules.', '取り込みモジュールの設定を更新できませんでした。') })
+    }
+    await launchRun(configured.run)
+  }, [handleNonNewPreparation, launchRun])
+
   const applyPreparation = useCallback(async (
     preparation: ImportRunPreparationResult,
     projectSession: ProjectSessionContext,
@@ -465,33 +564,18 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     }
     if (handleNonNewPreparation(preparation, projectSession)) return
     if (!preparation.run) throw authorError(currentInterfaceLocale(), { note: note('导入运行缺少持久化记录', 'The import run has no persisted record.', '取り込みの実行記録が保存されていません。') })
-    let runToLaunch = preparation.run
+    const runToLaunch = preparation.run
     if (
       desiredOptions
       && runToLaunch.purpose === 'reference'
       && runToLaunch.stage === 'prepared'
       && optionsDiffer(runToLaunch, desiredOptions)
     ) {
-      const configured = await ipc.invokeWithProjectSession(
-        projectSession,
-        'db:import-run-configure-options',
-        runToLaunch.id,
-        desiredOptions,
-        projectSession.projectPath,
-      )
-      if (!configured.success) {
-        throw authorError(currentInterfaceLocale(), resultFailure(configured) ?? { note: note('无法更新导入模块选项', 'Could not update import modules.', '取り込みモジュールの設定を更新できませんでした。') })
-      }
-      if (configured.preparation && handleNonNewPreparation(configured.preparation, projectSession)) {
-        return
-      }
-      if (!configured.run) {
-        throw authorError(currentInterfaceLocale(), resultFailure(configured) ?? { note: note('无法更新导入模块选项', 'Could not update import modules.', '取り込みモジュールの設定を更新できませんでした。') })
-      }
-      runToLaunch = configured.run
+      await applyPreparedRunOptionChange(runToLaunch, projectSession, desiredOptions)
+      return
     }
     await launchRun(runToLaunch)
-  }, [handleNonNewPreparation, launchRun])
+  }, [applyPreparedRunOptionChange, handleNonNewPreparation, launchRun])
 
   const handleImport = useCallback(async () => {
     if (
@@ -508,10 +592,12 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     setImporting(true)
     setSplitError('')
     setImportNotice('')
+    let operationSession: ProjectSessionContext | null = null
     try {
       const project = useProjectStore.getState().currentProject
       const projectSession = captureProjectSession(project)
       if (!project || !projectSession) throw authorError(currentInterfaceLocale(), { note: note('目标项目缺少有效会话，已拒绝导入', 'The target project has no valid session, so the import was rejected.', 'プロジェクトのセッションが無効なため、取り込みを拒否しました。') })
+      operationSession = projectSession
 
       if (purpose === 'reference') {
         const preparation = selectionPreparation!
@@ -524,6 +610,10 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
         setSelectionInspectionId('')
         setSelectionProjectLeaseId('')
         const changedModules = preparedOptions !== null && moduleOptionsDiffer(preparedOptions, moduleOptions)
+        if (changedModules && preparation.classification === 'resumable' && preparation.run?.stage === 'prepared') {
+          await applyPreparedRunOptionChange(preparation.run, projectSession, moduleOptions)
+          return
+        }
         if (changedModules && preparation.classification !== 'new' && reprepareInspectionId) {
           const reprepared = await ipc.invokeWithProjectSession(
             projectSession,
@@ -537,6 +627,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
             },
             project.path,
           )
+          if (!isProjectSessionCurrent(projectSession)) return
           if (!reprepared.success) {
             throw authorError(currentInterfaceLocale(), resultFailure(reprepared) ?? { note: note('无法创建导入运行', 'Could not create the import run.', '取り込みを作成できませんでした。') })
           }
@@ -565,6 +656,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
         prepareRequest,
         project.path,
       )
+      if (!isProjectSessionCurrent(projectSession)) return
       if (!prepared.success) {
         throw authorError(currentInterfaceLocale(), resultFailure(prepared) ?? { note: note('无法创建导入运行', 'Could not create the import run.', '取り込みを作成できませんでした。') })
       }
@@ -607,6 +699,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
       if (!preparation.run) throw authorError(currentInterfaceLocale(), { note: note('导入运行缺少持久化记录', 'The import run has no persisted record.', '取り込みの実行記録が保存されていません。') })
       await launchRun(preparation.run)
     } catch (e) {
+      if (operationSession && !isProjectSessionCurrent(operationSession)) return
       console.error('[ImportNovel] 导入失败:', e)
       if (purpose === 'author-manuscript') {
         setInspection(null)
@@ -618,7 +711,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
       setImporting(false)
     }
   }, [
-    applyPreparation, authorInference, authorModules.blueprints, authorModules.global, authorModules.style,
+    applyPreparation, applyPreparedRunOptionChange, authorInference, authorModules.blueprints, authorModules.global, authorModules.style,
     authorPreview, currentProject, inspection, launchRun, locale, moduleOptions,
     purpose, referenceModulesValid, selectionInspectionId, selectionPreparation,
     selectionPreparedOptions, selectionProjectLeaseId, text,
@@ -668,9 +761,17 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     setImporting(true)
     setSplitError('')
     try {
-      const restartOptions = resumableRun.purpose === 'reference' && referenceModulesValid
-        ? moduleOptions
-        : undefined
+      let restartOptions: ImportRunModuleOptions | undefined
+      if (resumableRun.purpose === 'reference') {
+        const canApplyEditedOptions = userEditedModulesRef.current
+          && referenceModulesValid
+          && !(resumableRun.referenceIsolated && intent === 'style-only')
+        if (canApplyEditedOptions) {
+          restartOptions = moduleOptions
+        } else if (resumableRun.styleOnly || resumableRun.referenceIsolated) {
+          restartOptions = persistedReferenceOptionsOf(resumableRun)
+        }
+      }
       const result = restartOptions
         ? await ipc.invokeWithProjectSession(
             session,
@@ -772,7 +873,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
             authorModules={authorModules}
             inspectedChapterCount={inspection?.chapterCount}
             onChangeIntent={changeIntent}
-            onChangeReferenceModules={setReferenceModules}
+            onChangeReferenceModules={changeReferenceModules}
             onChangeAuthorModules={setAuthorModules}
           />
 
@@ -822,6 +923,9 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
                   setSelectionInspectionId('')
                   setSelectionProjectLeaseId('')
                   setSplitDone(false)
+                  if (resumableRun && !userEditedModulesRef.current && syncedResumableRunIdRef.current !== resumableRun.id) {
+                    syncFromResumableRun(resumableRun)
+                  }
                 }}
               >
                 {targetMode === 'current' && <Check aria-hidden />}
@@ -856,7 +960,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
                     aria-pressed={run.id === resumableRun.id}
                     className="w-full"
                     data-testid={`import-resumable-choice-${run.id}`}
-                    onClick={() => setSelectedResumableRunId(run.id)}
+                    onClick={() => selectResumableRun(run)}
                   >
                     {run.id === resumableRun.id && <Check aria-hidden />}
                     <span className="min-w-0 flex-1 truncate text-left">{resumableRunLabel(run)}</span>

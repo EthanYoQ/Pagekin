@@ -1,11 +1,12 @@
 import { create } from 'zustand'
 import type { BlueprintBridge } from '../shared/blueprint-bridge-fields'
-import type { ImportPurpose } from '../shared/import-run'
+import type { ImportPurpose, ImportRunModuleOptions } from '../shared/import-run'
 
 export interface ImportNovelResumeRequest {
   runId: string
   purpose: ImportPurpose
   styleOnly?: boolean
+  moduleOptions?: ImportRunModuleOptions
 }
 
 export type SidebarView = 'home' | 'project'

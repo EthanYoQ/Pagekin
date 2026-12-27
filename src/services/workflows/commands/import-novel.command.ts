@@ -614,13 +614,17 @@ export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
     context.data.importGlobalInferenceCandidate = rawResult
     const inferResult = await this.decodeImportInferenceWithEndpointRecovery(rawResult, budget, requests, castIndex, chapters, callbacks, context)
 
-    const roster = await ipc.invokeWithProjectSession(
-      projectSession,
-      'db:character-roster-read',
-      context.projectPath,
-    )
-    if (roster.status !== 'ready' && roster.status !== 'empty') {
-      throw authorError(context.interfaceLocale, { note: catalogNote('error.importRosterUnsafe') })
+    let expectedRosterRevision = 0
+    if (!isolated) {
+      const roster = await ipc.invokeWithProjectSession(
+        projectSession,
+        'db:character-roster-read',
+        context.projectPath,
+      )
+      if (roster.status !== 'ready' && roster.status !== 'empty') {
+        throw authorError(context.interfaceLocale, { note: catalogNote('error.importRosterUnsafe') })
+      }
+      expectedRosterRevision = roster.revision
     }
 
     const novelConfig = {
@@ -644,7 +648,7 @@ export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
     const commitRequest: ImportGlobalFactsRequest = {
         operationId,
         ...(context.mainGenerationRunHandle ? { generationRunHandle: context.mainGenerationRunHandle } : {}),
-        expectedRosterRevision: roster.revision,
+        expectedRosterRevision,
         core: {
           genre: novelConfig.genre,
           subGenre: novelConfig.subGenre,

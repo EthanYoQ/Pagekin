@@ -41,6 +41,7 @@ import { getCurrentProjectPath, getProjectDb } from '../database'
 import { projectAccess } from '../services/project-access'
 import { assertRequiredExpectedProjectPath } from '../utils/project-context'
 import { ImportRunRepository } from '../repositories/import-run-repository'
+import { extractReferenceModuleOptions } from '../repositories/import-run-module-options'
 import {
   EPUB_MAX_ARCHIVE_ENTRIES,
   EPUB_MAX_ENTRY_BYTES,
@@ -327,6 +328,9 @@ export function registerImportController(
           session: Object.freeze({ ...projectSession }) as ProjectSessionContext,
         }
       }
+      const validatedReferenceOptions = structuredRequest?.purpose === 'reference'
+        ? extractReferenceModuleOptions(structuredRequest)
+        : undefined
       const result = await showOpenDialogInLastDirectory('import-source', {
         title: purpose === 'author-manuscript'
           ? text('选择作者原稿文件', 'Choose author manuscript files', '作者の原稿ファイルを選択')
@@ -387,12 +391,7 @@ export function registerImportController(
                   size: source.selectedSize,
                 })),
                 locale: structuredRequest.locale,
-                styleOnly: structuredRequest.styleOnly === true,
-                referenceIsolated: structuredRequest.referenceIsolated === true,
-                skipKnowledge: structuredRequest.skipKnowledge === true,
-                skipStyle: structuredRequest.skipStyle === true,
-                skipGlobal: structuredRequest.skipGlobal === true,
-                skipBlueprints: structuredRequest.skipBlueprints === true,
+                ...validatedReferenceOptions!,
               })
               if (parsingRun.totalContentSize > limits.maxTotalBytes - selectedBytes) {
                 throw new Error('IMPORT_SOURCE_BYTES_EXCEEDED')
@@ -581,8 +580,13 @@ export function registerImportController(
 
       if (parsingRun) {
         assertFrozenProject()
+        const totalPersistedSources = parsingRun.totalSources ?? selected.length
+        const fullSelectionInMemory = sources.length === totalPersistedSources && inspectedChapters.length > 0
+        const persistedManifest = fullSelectionInMemory
+          ? null
+          : ImportRunRepository.readParsedRunManifest(parsingRun.id)
         const preparation = ImportRunRepository.finalizeParsing(parsingRun.id)
-        if (sources.length === selected.length && inspectedChapters.length > 0) {
+        if (fullSelectionInMemory) {
           const numberedForReclassify = inspectedChapters.map((ch, idx) => ({
             ...ch,
             number: idx + 1,
@@ -594,6 +598,23 @@ export function registerImportController(
             purpose,
             sources,
             chapters: numberedForReclassify,
+          })
+          return { success: true, preparation, inspection: storedInspection }
+        }
+        if (persistedManifest && frozenProject) {
+          const storedInspection = inspectionStore.create({
+            webContentsId: event.sender.id,
+            purpose,
+            sources: persistedManifest.sources,
+            chapters: persistedManifest.chapters,
+            resolvedIdentity: {
+              projectPath: frozenProject.rootPath,
+              sourceFingerprint: persistedManifest.sourceFingerprint,
+              sourceIds: persistedManifest.sourceIds,
+              sourceFingerprints: persistedManifest.sourceFingerprints,
+              legacySourceFingerprints: persistedManifest.legacySourceFingerprints,
+              legacyCollectionFingerprint: persistedManifest.legacyCollectionFingerprint,
+            },
           })
           return { success: true, preparation, inspection: storedInspection }
         }

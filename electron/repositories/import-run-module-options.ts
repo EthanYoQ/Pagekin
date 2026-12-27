@@ -1,9 +1,7 @@
 import type Database from 'better-sqlite3'
-import { createHash } from 'node:crypto'
 import {
   IMPORT_RUN_MODULE_OPTION_KEYS,
   hasActiveReferenceModule,
-  parseImportRunChapterBatchCheckpointId,
   type ImportPurpose,
   type ImportRunEffectKind,
   type ImportRunModuleOptions,
@@ -165,6 +163,50 @@ export function assertValidReferenceOptions(options: ImportRunModuleOptions): No
   return normalized
 }
 
+export function assertSafeReferenceOptionTransition(
+  existing: ImportRunModuleOptions,
+  next: NormalizedReferenceOptions,
+): void {
+  if (moduleOptionsEqual(existing, next)) return
+  if (existing.referenceIsolated === true && next.referenceIsolated !== true) {
+    throw new Error('IMPORT_RUN_OPTIONS_INVALID')
+  }
+  if (next.styleOnly !== true && next.referenceIsolated !== true) {
+    throw new Error('IMPORT_RUN_OPTIONS_INVALID')
+  }
+}
+
+export function extractReferenceModuleOptions(raw: unknown): ImportRunModuleOptions {
+  if (!isPlainRecord(raw)) throw new Error('IMPORT_RUN_OPTIONS_INVALID')
+  const options: ImportRunModuleOptions = {}
+  for (const key of IMPORT_RUN_MODULE_OPTION_KEYS) {
+    const value = raw[key]
+    assertBooleanOrUndefined(value)
+    if (value !== undefined) options[key] = value
+  }
+  assertValidReferenceOptions(options)
+  return options
+}
+
+export function extractAuthorModuleOptions(raw: unknown): {
+  authorInference: boolean
+  skipStyle: boolean
+  skipGlobal: boolean
+  skipBlueprints: boolean
+} {
+  if (!isPlainRecord(raw)) throw new Error('IMPORT_RUN_OPTIONS_INVALID')
+  assertBooleanOrUndefined(raw.authorInference)
+  assertBooleanOrUndefined(raw.skipStyle)
+  assertBooleanOrUndefined(raw.skipGlobal)
+  assertBooleanOrUndefined(raw.skipBlueprints)
+  return {
+    authorInference: raw.authorInference === true,
+    skipStyle: raw.skipStyle === true,
+    skipGlobal: raw.skipGlobal === true,
+    skipBlueprints: raw.skipBlueprints === true,
+  }
+}
+
 export function validateStrictReferenceOptions(
   rawOptions: unknown,
   existing?: ImportRunModuleOptions,
@@ -178,13 +220,11 @@ export function validateStrictReferenceOptions(
     assertBooleanOrUndefined(rawOptions[key])
   }
   const candidate = rawOptions as ImportRunModuleOptions
-  if (candidate.styleOnly !== true && candidate.referenceIsolated === undefined) {
+  if (candidate.styleOnly !== true && candidate.referenceIsolated !== true) {
     throw new Error('IMPORT_RUN_OPTIONS_INVALID')
   }
   const normalized = assertValidReferenceOptions(candidate)
-  if (existing?.referenceIsolated === true && normalized.referenceIsolated !== true) {
-    throw new Error('IMPORT_RUN_OPTIONS_INVALID')
-  }
+  if (existing) assertSafeReferenceOptionTransition(existing, normalized)
   return normalized
 }
 
@@ -325,144 +365,6 @@ export function assertReferenceIsolatedEffectSchema(
   throw new Error()
 }
 
-function canonicalizeValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonicalizeValue)
-  if (!value || typeof value !== 'object') return value
-  return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>)
-      .filter(([, entry]) => entry !== undefined)
-      .sort(([left], [right]) => left.localeCompare(right, 'en-US'))
-      .map(([key, entry]) => [key, canonicalizeValue(entry)]),
-  )
-}
-
-function rebindIsolatedPayload(
-  kind: ImportRunEffectKind,
-  batchId: string,
-  nextRunId: string,
-  rawPayload: Record<string, unknown>,
-): { json: string; hash: string } {
-  const rebound: Record<string, unknown> = { ...rawPayload }
-  delete rebound.generationRunHandle
-  if (kind === 'project-global-facts') {
-    rebound.operationId = `novel-import-global-${nextRunId}`
-  } else if (kind === 'chapter-blueprint-range') {
-    const checkpoint = parseImportRunChapterBatchCheckpointId(batchId)
-    if (checkpoint) {
-      rebound.operationId = `import-blueprints-${nextRunId}-${checkpoint.startChapter}-${checkpoint.endChapter}`
-    }
-  }
-  const json = JSON.stringify(canonicalizeValue(rebound))
-  const hash = createHash('sha256').update(json, 'utf8').digest('hex')
-  return { json, hash }
-}
-
-export interface CarriedForwardIsolatedReceiptRow {
-  schema_version: number
-  effect_key: string
-  stage: ImportRunStage
-  batch_id: string
-  kind: ImportRunEffectKind
-  parsedPayload: Record<string, unknown>
-  effect_receipt_json: string
-}
-
-export function collectCarryForwardIsolatedReceipts(
-  database: Database.Database,
-  sourceRunId: string,
-  allowedStages: ReadonlySet<ImportRunStage>,
-): { entries: CarriedForwardIsolatedReceiptRow[]; carriedStages: Set<ImportRunStage> } {
-  const rows = database.prepare(`
-    SELECT schema_version, effect_key, stage, batch_id, kind, payload_json, effect_receipt_json
-    FROM import_run_receipts
-    WHERE run_id = ? AND state = 'committed'
-    ORDER BY rowid ASC
-  `).all(sourceRunId) as Array<{
-    schema_version: number
-    effect_key: string
-    stage: ImportRunStage
-    batch_id: string
-    kind: ImportRunEffectKind
-    payload_json: string
-    effect_receipt_json: string | null
-  }>
-
-  const entries: CarriedForwardIsolatedReceiptRow[] = []
-  const carriedStages = new Set<ImportRunStage>()
-
-  for (const row of rows) {
-    if (!allowedStages.has(row.stage) || !row.effect_receipt_json) continue
-    let parsedReceipt: unknown
-    let parsedPayload: unknown
-    try {
-      parsedReceipt = JSON.parse(row.effect_receipt_json)
-      parsedPayload = JSON.parse(row.payload_json)
-    } catch {
-      continue
-    }
-    if (
-      !isPlainRecord(parsedReceipt)
-      || parsedReceipt.mode !== 'reference-isolated'
-      || !isPlainRecord(parsedPayload)
-    ) continue
-    entries.push({
-      schema_version: row.schema_version,
-      effect_key: row.effect_key,
-      stage: row.stage,
-      batch_id: row.batch_id,
-      kind: row.kind,
-      parsedPayload,
-      effect_receipt_json: row.effect_receipt_json,
-    })
-    if ((row.stage === 'style' || row.stage === 'global') && row.batch_id === 'done') {
-      carriedStages.add(row.stage)
-    } else if (row.stage === 'blueprints') {
-      carriedStages.add('blueprints')
-    }
-  }
-  return { entries, carriedStages }
-}
-
-export function writeCarriedForwardIsolatedReceipts(
-  database: Database.Database,
-  entries: readonly CarriedForwardIsolatedReceiptRow[],
-  nextRunId: string,
-  nextEffectNamespace: string,
-): void {
-  if (entries.length === 0) return
-  const insertReceipt = database.prepare(`
-    INSERT INTO import_run_receipts (
-      run_id, schema_version, effect_namespace, effect_key, stage, batch_id, kind,
-      payload_json, payload_hash, state, effect_receipt_json
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'committed', ?)
-  `)
-  const ledgerEnabled = hasImportEffectLedger(database)
-  const insertLedger = ledgerEnabled
-    ? database.prepare(`
-        INSERT OR IGNORE INTO import_effect_ledger (
-          run_id, stage, batch_id, effect_namespace, effect_key, state, evidence_kind, diagnostic_code
-        ) VALUES (?, ?, ?, ?, ?, 'complete', 'receipt', '')
-      `)
-    : undefined
-
-  for (const row of entries) {
-    const rebound = rebindIsolatedPayload(row.kind, row.batch_id, nextRunId, row.parsedPayload)
-    insertReceipt.run(
-      nextRunId,
-      row.schema_version,
-      nextEffectNamespace,
-      row.effect_key,
-      row.stage,
-      row.batch_id,
-      row.kind,
-      rebound.json,
-      rebound.hash,
-      row.effect_receipt_json,
-    )
-    insertLedger?.run(nextRunId, row.stage, row.batch_id, nextEffectNamespace, row.effect_key)
-  }
-}
-
 export interface ClassifiableReferenceChapter {
   number: number
   sourceId: string
@@ -543,36 +445,6 @@ export function buildReferenceIsolatedReceipt(
   throw new Error('IMPORT_RUN_RECEIPT_KIND_UNSUPPORTED')
 }
 
-export interface ResolveRestartStageInput {
-  sourceStage: ImportRunStage
-  previousPlan: readonly ImportRunStage[]
-  nextPlan: readonly ImportRunStage[]
-  optionsChanged: boolean
-  modeChanged: boolean
-  carriedStages?: ReadonlySet<ImportRunStage>
-}
-
-export function resolveRestartStage(input: ResolveRestartStageInput): ImportRunStage {
-  const { sourceStage, previousPlan, nextPlan, optionsChanged, modeChanged, carriedStages } = input
-  if (sourceStage === 'parsing') return 'parsing'
-  if (sourceStage === 'prepared') return 'prepared'
-  if (!optionsChanged) {
-    return nextPlan.includes(sourceStage) ? sourceStage : nextPlan[0]!
-  }
-  if (modeChanged) return nextPlan[0]!
-  const sourceIndex = previousPlan.indexOf(sourceStage)
-  const stageCompleted = (stage: ImportRunStage): boolean => {
-    if (stage === 'refresh' || stage === 'completed') return false
-    const previousIndex = previousPlan.indexOf(stage)
-    if (previousIndex < 0 || sourceIndex < 0 || previousIndex >= sourceIndex) return false
-    if (carriedStages !== undefined && (stage === 'style' || stage === 'global' || stage === 'blueprints')) {
-      return carriedStages.has(stage)
-    }
-    return true
-  }
-  return nextPlan.find(stage => !stageCompleted(stage)) ?? nextPlan[0]!
-}
-
 const IMPORT_PREPARATION_PREVIEW_LIMIT = 8
 
 export function createPreparationInspection(
@@ -618,11 +490,12 @@ export function reconcileRunModuleOptionsIfChanged(
   runId: string,
   purpose: ImportPurpose,
   effectNamespace: string,
-  desired: ImportRunModuleOptions,
+  desired: NormalizedReferenceOptions,
   assertMutable: () => void,
 ): void {
   const existing = readRunStageOptions(database, runId, purpose)
   if (moduleOptionsEqual(existing, desired)) return
+  assertSafeReferenceOptionTransition(existing, desired)
   assertMutable()
   replaceModuleOptions(database, runId, effectNamespace, desired)
 }
@@ -634,7 +507,49 @@ export interface PreparedRunReclassificationResult {
   duplicateChapterNumbers: number[]
 }
 
-function replacePreparedRunChaptersFromSource(
+export function loadClassifiableSourceChapters(
+  database: Database.Database,
+  runId: string,
+  purpose: ImportPurpose,
+): { sourceIds: string[]; chapters: ClassifiableReferenceChapter[] } {
+  const sourceRows = database.prepare(`
+    SELECT source_id FROM import_run_sources WHERE run_id = ? ORDER BY source_index
+  `).all(runId) as Array<{ source_id: string }>
+  const chapterRows = database.prepare(`
+    SELECT chapters.source_id, chapters.source_chapter_number, source_map.chapter_number,
+           chapters.title, chapters.content_fingerprint, chapters.content_size
+    FROM import_run_source_chapters AS chapters
+    JOIN import_run_sources AS sources
+      ON sources.run_id = chapters.run_id AND sources.source_id = chapters.source_id
+    LEFT JOIN import_source_chapter_map AS source_map
+      ON source_map.purpose = ?
+      AND source_map.source_id = chapters.source_id
+      AND source_map.source_chapter_number = chapters.source_chapter_number
+    WHERE chapters.run_id = ?
+    ORDER BY sources.source_index, chapters.source_chapter_number
+  `).all(purpose, runId) as Array<{
+    source_id: string
+    source_chapter_number: number
+    chapter_number: number | null
+    title: string
+    content_fingerprint: string
+    content_size: number
+  }>
+
+  return {
+    sourceIds: sourceRows.map(row => row.source_id),
+    chapters: chapterRows.map((row, index) => ({
+      number: row.chapter_number ?? (index + 1),
+      sourceId: row.source_id,
+      sourceChapterNumber: row.source_chapter_number,
+      title: row.title,
+      contentFingerprint: row.content_fingerprint,
+      contentSize: row.content_size,
+    })),
+  }
+}
+
+export function replacePreparedRunChaptersFromSource(
   database: Database.Database,
   targetRunId: string,
   sourceChaptersRunId: string,
@@ -671,31 +586,8 @@ export function reclassifyPreparedRunChapters(
   effectNamespace: string,
   normalized: NormalizedReferenceOptions,
 ): PreparedRunReclassificationResult {
-  const sourceRows = database.prepare(`
-    SELECT source_id FROM import_run_sources WHERE run_id = ? ORDER BY source_index
-  `).all(runId) as Array<{ source_id: string }>
-  const chapterRows = database.prepare(`
-    SELECT chapters.source_id, chapters.source_chapter_number, source_map.chapter_number,
-           chapters.title, chapters.content_fingerprint, chapters.content_size
-    FROM import_run_source_chapters AS chapters
-    JOIN import_run_sources AS sources
-      ON sources.run_id = chapters.run_id AND sources.source_id = chapters.source_id
-    LEFT JOIN import_source_chapter_map AS source_map
-      ON source_map.purpose = ?
-      AND source_map.source_id = chapters.source_id
-      AND source_map.source_chapter_number = chapters.source_chapter_number
-    WHERE chapters.run_id = ?
-    ORDER BY sources.source_index, chapters.source_chapter_number
-  `).all(purpose, runId) as Array<{
-    source_id: string
-    source_chapter_number: number
-    chapter_number: number | null
-    title: string
-    content_fingerprint: string
-    content_size: number
-  }>
-
-  if (sourceRows.length === 0 || chapterRows.length === 0) {
+  const { sourceIds, chapters: mappedChapters } = loadClassifiableSourceChapters(database, runId, purpose)
+  if (sourceIds.length === 0 || mappedChapters.length === 0) {
     replaceModuleOptions(database, runId, effectNamespace, normalized)
     database.prepare("UPDATE import_runs SET updated_at = datetime('now') WHERE id = ?").run(runId)
     return {
@@ -706,17 +598,9 @@ export function reclassifyPreparedRunChapters(
     }
   }
 
-  const mappedChapters: ClassifiableReferenceChapter[] = chapterRows.map((row, index) => ({
-    number: row.chapter_number ?? (index + 1),
-    sourceId: row.source_id,
-    sourceChapterNumber: row.source_chapter_number,
-    title: row.title,
-    contentFingerprint: row.content_fingerprint,
-    contentSize: row.content_size,
-  }))
   const { conflictChapterNumbers, duplicateChapterNumbers, newChapters } = classifyReferenceChapters(
     database,
-    sourceRows.map(row => row.source_id),
+    sourceIds,
     mappedChapters,
     normalized,
   )
@@ -760,11 +644,13 @@ export function reconcilePreparedResumableRun<T extends ClassifiableReferenceCha
 ): PreparedRunReclassificationResult | null {
   const existing = readRunStageOptions(database, params.resumableId, params.resumablePurpose)
   if (moduleOptionsEqual(existing, params.requestedOptions)) return null
+  const normalized = normalizeReferenceOptions(params.requestedOptions)
+  assertSafeReferenceOptionTransition(existing, normalized)
   const { conflictChapterNumbers, duplicateChapterNumbers, newChapters } = classifyReferenceChapters(
     database,
     params.sourceIds,
     params.chapters,
-    params.requestedOptions,
+    normalized,
   )
   if (conflictChapterNumbers.length > 0) {
     return {
@@ -782,7 +668,7 @@ export function reconcilePreparedResumableRun<T extends ClassifiableReferenceCha
       duplicateChapterNumbers,
     }
   }
-  replaceModuleOptions(database, params.resumableId, params.resumableNamespace, params.requestedOptions)
+  replaceModuleOptions(database, params.resumableId, params.resumableNamespace, normalized)
   replacePreparedRunChaptersFromSource(database, params.resumableId, params.provisionalRunId, newChapters)
   return {
     classification: 'new',
@@ -790,47 +676,6 @@ export function reconcilePreparedResumableRun<T extends ClassifiableReferenceCha
     conflictChapterNumbers: [],
     duplicateChapterNumbers,
   }
-}
-
-export function planRestartForReferenceRun(
-  database: Database.Database,
-  params: {
-    sourceRunId: string
-    sourceStage: ImportRunStage
-    purpose: ImportPurpose
-    previousOptions: ReturnType<typeof readRunStageOptions>
-    nextModuleOptions: ImportRunModuleOptions
-    importStagesFor: (run: {
-      purpose: ImportPurpose
-      blueprintsBeforeGlobal?: boolean
-    } & ImportRunModuleOptions) => readonly ImportRunStage[]
-  },
-): {
-  nextPlan: readonly ImportRunStage[]
-  restartStage: ImportRunStage
-  carryForward: ReturnType<typeof collectCarryForwardIsolatedReceipts> | null
-} {
-  const { sourceRunId, sourceStage, purpose, previousOptions, nextModuleOptions, importStagesFor } = params
-  const previousPlan = importStagesFor(previousOptions)
-  const nextPlan = importStagesFor({
-    purpose,
-    blueprintsBeforeGlobal: previousOptions.blueprintsBeforeGlobal,
-    ...nextModuleOptions,
-  })
-  const carryForward = sourceStage !== 'parsing'
-    && previousOptions.referenceIsolated
-    && nextModuleOptions.referenceIsolated
-    ? collectCarryForwardIsolatedReceipts(database, sourceRunId, new Set(nextPlan))
-    : null
-  const restartStage = resolveRestartStage({
-    sourceStage,
-    previousPlan,
-    nextPlan,
-    optionsChanged: !moduleOptionsEqual(previousOptions, nextModuleOptions),
-    modeChanged: Boolean(previousOptions.referenceIsolated) !== Boolean(nextModuleOptions.referenceIsolated),
-    carriedStages: carryForward?.carriedStages,
-  })
-  return { nextPlan, restartStage, carryForward }
 }
 
 export function reconfigurePreparedRunInDb<TRun>(

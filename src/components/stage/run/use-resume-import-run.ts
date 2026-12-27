@@ -39,6 +39,29 @@ function isStillSessionAndIdle(session: NonNullable<ReturnType<typeof projectSes
   return !useWorkflowStore.getState().activeRuns.some(item => item.type === 'novel_import')
 }
 
+function buildResumeRequest(snapshot: ImportRunSnapshot, runId = snapshot.id) {
+  if (snapshot.purpose !== 'reference') {
+    return {
+      runId,
+      purpose: snapshot.purpose,
+      styleOnly: snapshot.styleOnly,
+    }
+  }
+  return {
+    runId,
+    purpose: snapshot.purpose,
+    styleOnly: snapshot.styleOnly,
+    moduleOptions: {
+      styleOnly: snapshot.styleOnly,
+      referenceIsolated: snapshot.referenceIsolated,
+      skipKnowledge: snapshot.skipKnowledge,
+      skipStyle: snapshot.skipStyle,
+      skipGlobal: snapshot.skipGlobal,
+      skipBlueprints: snapshot.skipBlueprints,
+    },
+  }
+}
+
 export function useResumeImportRun(run: WorkflowRun) {
   const projectId = useProjectStore(s => s.currentProject?.id)
   const projectPath = useProjectStore(s => s.currentProject?.path)
@@ -100,11 +123,7 @@ export function useResumeImportRun(run: WorkflowRun) {
   const resume = useCallback(async () => {
     if (resumingRef.current || !canResume || !session || !snapshot || !importRunId) return
     if (resumeMode === 'open-dialog') {
-      useLayoutStore.getState().openImportNovel({
-        runId: snapshot.id,
-        purpose: snapshot.purpose,
-        styleOnly: snapshot.styleOnly,
-      })
+      useLayoutStore.getState().openImportNovel(buildResumeRequest(snapshot))
       return
     }
     resumingRef.current = true
@@ -124,11 +143,7 @@ export function useResumeImportRun(run: WorkflowRun) {
       let targetRun = fresh
       if (fresh.stage === 'parsing') {
         if (resumeModeOf(fresh) === 'open-dialog') {
-          useLayoutStore.getState().openImportNovel({
-            runId: fresh.id,
-            purpose: fresh.purpose,
-            styleOnly: fresh.styleOnly,
-          })
+          useLayoutStore.getState().openImportNovel(buildResumeRequest(fresh))
           return
         }
         const finalized = await ipc.invokeWithProjectSession(session, 'db:import-run-finalize-parsing', fresh.id, run.projectPath)
@@ -142,11 +157,8 @@ export function useResumeImportRun(run: WorkflowRun) {
         if (finalized.preparation.classification === 'new' && finalized.preparation.run) {
           targetRun = finalized.preparation.run
         } else {
-          useLayoutStore.getState().openImportNovel({
-            runId: finalized.preparation.run?.id ?? fresh.id,
-            purpose: fresh.purpose,
-            styleOnly: fresh.styleOnly,
-          })
+          const targetSnapshot = finalized.preparation.run ?? fresh
+          useLayoutStore.getState().openImportNovel(buildResumeRequest(targetSnapshot, targetSnapshot.id))
           return
         }
       }

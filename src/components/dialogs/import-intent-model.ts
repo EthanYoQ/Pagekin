@@ -22,6 +22,39 @@ export function purposeForIntent(intent: ImportIntent): ImportPurpose {
   return intent === 'author-manuscript' ? 'author-manuscript' : 'reference'
 }
 
+export function referenceModulesFromOptions(options: ImportRunModuleOptions): ReferenceModuleSelection {
+  if (options.styleOnly) {
+    return { style: true, knowledge: false, global: false, blueprints: false }
+  }
+  return {
+    style: options.skipStyle !== true,
+    knowledge: options.skipKnowledge !== true,
+    global: options.skipGlobal !== true,
+    blueprints: options.skipBlueprints !== true,
+  }
+}
+
+export function persistedReferenceOptionsOf(run: ImportRunModuleOptions): ImportRunModuleOptions {
+  if (run.styleOnly) {
+    return {
+      styleOnly: true,
+      referenceIsolated: false,
+      skipKnowledge: true,
+      skipStyle: false,
+      skipGlobal: true,
+      skipBlueprints: true,
+    }
+  }
+  return {
+    styleOnly: false,
+    referenceIsolated: run.referenceIsolated === true,
+    skipKnowledge: run.skipKnowledge === true,
+    skipStyle: run.skipStyle === true,
+    skipGlobal: run.skipGlobal === true,
+    skipBlueprints: run.skipBlueprints === true,
+  }
+}
+
 export function moduleOptionsForSelection(
   intent: ImportIntent,
   referenceModules: ReferenceModuleSelection,
