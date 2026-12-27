@@ -1473,4 +1473,80 @@ describe('writing skill settings', () => {
     await act(async () => { rejectLateWrite?.(new Error('LATE_DISK_ERROR')) })
     expect(showSpy).toHaveBeenCalledTimes(1)
   })
+
+  it('queues multiple busy retries in FIFO order and blocks binding retry after switching books', async () => {
+    await act(async () => root?.unmount())
+    const capturedRetries: Array<() => void | Promise<void>> = []
+    vi.spyOn(actionToast, 'show').mockImplementation(options => {
+      if (options.actions?.[0]?.onClick) capturedRetries.push(options.actions[0].onClick)
+      return () => {}
+    })
+    const errorToastSpy = vi.spyOn(toast, 'error').mockImplementation(() => {})
+
+    let writeCalls = 0
+    let releaseBlocker: (() => void) | null = null
+    const savedPaths: string[] = []
+    invoke.mockClear()
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'skills:list-user') {
+        return [{
+          name: 'custom-voice',
+          baseDir: 'managed://skills/custom-voice',
+          filePath: 'managed://skills/custom-voice/SKILL.md',
+          content: '---\nname: custom-voice\ndescription: Custom voice\nlanguage: bilingual\n---\nKeep rhythm tight.',
+          bundle: { status: 'intact', files: [] },
+        }]
+      }
+      if (channel === 'fs:write-file') {
+        writeCalls += 1
+        if (writeCalls <= 2) throw new Error('DISK_WRITE_FAILED')
+        if (writeCalls === 3) {
+          await new Promise<void>(resolve => { releaseBlocker = resolve })
+          savedPaths.push(String(args[0]))
+          return { success: true }
+        }
+        savedPaths.push(String(args[0]))
+        return { success: true }
+      }
+      return ipcResult(channel)
+    })
+
+    root = createRoot(container!)
+    await act(async () => root?.render(<SkillSettings />))
+    await vi.waitFor(() => expect(container?.querySelector('option[value="user:custom-voice"]')).not.toBeNull())
+
+    const draftingSelect = page.getByRole('combobox', { name: 'Drafting' })
+    const reviewSelect = page.getByRole('combobox', { name: 'Review' })
+    const revisionSelect = page.getByRole('combobox', { name: 'Revision' })
+
+    await act(async () => draftingSelect.selectOptions('user:custom-voice'))
+    await act(async () => reviewSelect.selectOptions('user:custom-voice'))
+    await vi.waitFor(() => expect(capturedRetries).toHaveLength(2))
+
+    await act(async () => revisionSelect.selectOptions('user:custom-voice'))
+    await vi.waitFor(() => expect(writeCalls).toBe(3))
+
+    await act(async () => {
+      void capturedRetries[0]?.()
+      void capturedRetries[1]?.()
+    })
+    expect(writeCalls).toBe(3)
+
+    await act(async () => releaseBlocker?.())
+    await vi.waitFor(() => expect(writeCalls).toBe(5))
+    expect(savedPaths).toHaveLength(3)
+
+    useProjectStore.setState({
+      currentProject: {
+        id: 'other-book',
+        name: 'Other book',
+        path: 'C:/novels/other-book',
+        sessionLease: 'other-book-lease',
+        novelConfig: {},
+      } as never,
+    })
+    await act(async () => { void capturedRetries[0]?.() })
+    expect(writeCalls).toBe(5)
+    expect(errorToastSpy).toHaveBeenCalled()
+  })
 })

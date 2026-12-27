@@ -119,12 +119,28 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
   const pendingFocusReturnRef = useRef<HTMLElement | null>(null)
   const mountedRef = useRef(true)
   const pendingOperationsRef = useRef(0)
-  const deferredRetryRef = useRef<(() => void) | null>(null)
+  const deferredRetriesRef = useRef<Array<() => Promise<void>>>([])
+  const drainingRetriesRef = useRef(false)
   const retryToastDismissersRef = useRef<Set<() => void>>(new Set())
   const updateBindingRef = useRef<(stage: WritingSkillStage, skillId: string) => Promise<void>>(async () => {})
   const removeCustomSkillRef = useRef<(skill: LoadedSkill) => Promise<void>>(async () => {})
 
   const isOperationBusy = () => pendingOperationsRef.current > 0
+  const drainDeferredRetries = async () => {
+    if (drainingRetriesRef.current) return
+    drainingRetriesRef.current = true
+    try {
+      while (mountedRef.current && !isOperationBusy() && deferredRetriesRef.current.length > 0) {
+        const queuedRetry = deferredRetriesRef.current.shift()
+        if (queuedRetry) await queuedRetry()
+      }
+    } finally {
+      drainingRetriesRef.current = false
+      if (mountedRef.current && !isOperationBusy() && deferredRetriesRef.current.length > 0) {
+        queueMicrotask(() => { void drainDeferredRetries() })
+      }
+    }
+  }
   const beginBusy = () => {
     pendingOperationsRef.current += 1
     if (mountedRef.current) setBusy(true)
@@ -132,12 +148,8 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
   const endBusy = () => {
     pendingOperationsRef.current = Math.max(0, pendingOperationsRef.current - 1)
     if (mountedRef.current) setBusy(pendingOperationsRef.current > 0)
-    if (pendingOperationsRef.current === 0 && mountedRef.current && deferredRetryRef.current) {
-      const queuedRetry = deferredRetryRef.current
-      deferredRetryRef.current = null
-      queueMicrotask(() => {
-        if (mountedRef.current) queuedRetry()
-      })
+    if (pendingOperationsRef.current === 0 && mountedRef.current && deferredRetriesRef.current.length > 0) {
+      queueMicrotask(() => { void drainDeferredRetries() })
     }
   }
 
@@ -146,13 +158,13 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
     const dismissers = retryToastDismissersRef.current
     return () => {
       mountedRef.current = false
-      deferredRetryRef.current = null
+      deferredRetriesRef.current = []
       for (const dismiss of dismissers) dismiss()
       dismissers.clear()
     }
   }, [])
 
-  const showRetryToast = (message: string, onRetry: () => void) => {
+  const showRetryToast = (message: string, onRetry: () => Promise<void>) => {
     if (!mountedRef.current) return
     const holder: { dismiss?: () => void } = {}
     const dismiss = actionToast.show({
@@ -162,11 +174,11 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
         label: text('重试', 'Retry', '再試行'),
         onClick: () => {
           if (!mountedRef.current) return
-          if (isOperationBusy()) {
-            deferredRetryRef.current = onRetry
+          if (isOperationBusy() || drainingRetriesRef.current) {
+            deferredRetriesRef.current.push(onRetry)
             return
           }
-          onRetry()
+          void onRetry()
         },
       }],
       onDismiss: () => {
@@ -443,7 +455,14 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
         return next
       })
     } catch (cause) {
-      showRetryToast(displayedErrorMessage(currentInterfaceLocale(), cause), () => void updateBindingRef.current(stage, skillId))
+      const failedSession = projectSession
+      showRetryToast(displayedErrorMessage(currentInterfaceLocale(), cause), async () => {
+        if (!sameProjectSessionContext(failedSession, liveProjectSession())) {
+          toast.error(failureText(currentInterfaceLocale(), { note: BOOK_CHANGED_CANCEL_NOTE }))
+          return
+        }
+        await updateBindingRef.current(stage, skillId)
+      })
     } finally {
       endBusy()
     }
@@ -497,7 +516,7 @@ export default function SkillSettings({ header }: { header?: (action: ReactNode)
           throw authorError(currentInterfaceLocale(), titledFallback(fallbackTitle, resultFailure(result)))
         }
       } catch (cause) {
-        showRetryToast(displayedErrorMessage(currentInterfaceLocale(), cause), () => void removeCustomSkillRef.current(skill))
+        showRetryToast(displayedErrorMessage(currentInterfaceLocale(), cause), () => removeCustomSkillRef.current(skill))
         return
       }
 
