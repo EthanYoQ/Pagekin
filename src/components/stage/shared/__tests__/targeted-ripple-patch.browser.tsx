@@ -215,14 +215,20 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
     const worldRow = [...host!.querySelectorAll('.stage-setup-row')].find(row => row.querySelector('label')?.textContent === '世界观')!
     const goldenRow = [...host!.querySelectorAll('.stage-setup-row')].find(row => row.querySelector('label')?.textContent === '金手指')!
     expect(worldRow.textContent).toContain('AI 微调…')
+    expect(worldRow.querySelectorAll('.stage-setup-row-act button')).toHaveLength(1)
     expect(goldenRow.textContent).not.toContain('AI 微调…')
+    expect(goldenRow.textContent).toContain('AI 生成')
+    expect(goldenRow.querySelectorAll('.stage-setup-row-act button')).toHaveLength(1)
 
     await userEvent.click(worldRow.querySelector('button[aria-label*="AI 微调"]')!)
     const popover = page.getByRole('dialog', { name: /AI 微调「世界观」/ })
     await expect.element(popover).toBeVisible()
+    await expect.element(popover.getByRole('button', { name: '整段重写' })).toBeVisible()
+    expect(document.querySelector<HTMLElement>('.stage-field-patch-pop')!.getBoundingClientRect().width).toBeLessThanOrEqual(360.5)
     await userEvent.fill(popover.getByRole('textbox'), '加入港务局封锁灯塔的设定')
     await userEvent.click(popover.getByRole('button', { name: '生成预览' }))
 
+    await expect.element(popover.getByText('改后')).toBeVisible()
     await expect.element(popover.getByText('港务局封锁灯塔通道。')).toBeVisible()
     expect(document.querySelector('.stage-field-patch-pop ins')?.textContent).toBe('港务局封锁灯塔通道。')
 
@@ -297,7 +303,7 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
     const patchPop = page.getByRole('dialog', { name: /AI 微调「性格」/ })
     await userEvent.fill(patchPop.getByRole('textbox'), '加入偏执反差')
     await userEvent.click(patchPop.getByRole('button', { name: '生成预览' }))
-    await expect.element(patchPop.getByText('增加反差性格')).toBeVisible()
+    await expect.element(patchPop.getByText('改后')).toBeVisible()
     expect(document.querySelector('.stage-field-patch-pop ins')).toBeTruthy()
     await userEvent.click(patchPop.getByRole('button', { name: '采用修改' }))
 

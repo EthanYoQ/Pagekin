@@ -258,10 +258,17 @@ describe('作品封面与三模式弹窗', () => {
     })
   })
 
-  it('AI 插画页展示标准模型选择器，失败时提供一键改用纸墨，并支持下划线页签切换', async () => {
+  it('AI 插画页展示标准模型选择器，失败时提供一键改用纸墨，并支持下划线页签切换，设定页不再重复提供封面入口', async () => {
     openCurrentBook()
-    await mountLibrary()
+    await mountSetup()
+    expect(findButton('作品封面…')).toBeUndefined()
+    await act(async () => root?.unmount())
+    host?.remove()
+    root = undefined
+    host = undefined
 
+    await mountLibrary()
+    await vi.waitFor(() => expect(findButton('设置封面…')).toBeTruthy())
     await click(findButton('设置封面…'))
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
     expect(dialog).toBeTruthy()
@@ -353,6 +360,7 @@ describe('作品封面与三模式弹窗', () => {
     invoke.mockImplementation(async (channel: string) => {
       if (channel === 'project:overview-current' || channel === 'project:peek-overview') return READY
       if (channel === 'update:get-state') return { status: 'disabled', currentVersion: '1.5.6', isReminderDeferred: false }
+      if (channel === 'book-cover:read-preview') return { success: true, cover: { config: { version: 1, kind: 'default' } } }
       if (channel === 'book-cover:read-current') {
         return new Promise(resolve => { resolveRead = resolve })
       }
@@ -361,6 +369,7 @@ describe('作品封面与三模式弹窗', () => {
 
     openCurrentBook()
     await mountLibrary()
+    await vi.waitFor(() => expect(findButton('设置封面…')).toBeTruthy())
 
     await click(findButton('设置封面…'))
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
@@ -401,6 +410,7 @@ describe('作品封面与三模式弹窗', () => {
     invoke.mockImplementation(async (channel: string) => {
       if (channel === 'project:overview-current' || channel === 'project:peek-overview') return READY
       if (channel === 'update:get-state') return { status: 'disabled', currentVersion: '1.5.6', isReminderDeferred: false }
+      if (channel === 'book-cover:read-preview') return { success: true, cover: { config: { version: 1, kind: 'default' } } }
       if (channel === 'book-cover:read-current') {
         readCall += 1
         if (readCall === 1) return { success: true, cover: ROUTE_A_VIEW }
@@ -428,6 +438,7 @@ describe('作品封面与三模式弹窗', () => {
       })
     })
     await vi.waitFor(() => expect(readCall).toBe(2))
+    await vi.waitFor(() => expect(findButton('设置封面…')).toBeTruthy())
 
     await click(findButton('设置封面…'))
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!

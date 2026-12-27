@@ -394,4 +394,52 @@ describe('StyleSampleExtractDialog', () => {
     expect(estimateEl).not.toBeNull()
     expect(estimateEl?.textContent ?? '').toMatch(/预估 ~\d+(?:\.\d+)?K（1 次调用）/)
   })
+
+  it('当前文风为空时在凹槽里直接展示提取结果且不整段标绿；非空时标题写「与现有文风的差别」且不含「红删绿增」', async () => {
+    vi.spyOn(AnalyzeWritingStyleCommand.prototype, 'execute').mockResolvedValue('短句收束，克制白描。')
+
+    await act(async () => root.render(
+      <StyleSampleExtractDialog
+        open
+        projectKey={session.projectPath}
+        currentValue=""
+        onClose={vi.fn()}
+        onApply={vi.fn()}
+      />,
+    ))
+
+    const dialogText = document.querySelector('.pi-dialog-text')?.textContent ?? ''
+    expect(dialogText.length).toBeLessThanOrEqual(30)
+
+    const textarea = document.querySelector<HTMLTextAreaElement>('textarea')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+      setter.call(textarea, '冷雨敲打青瓦，他没有回头。')
+      textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const extractBtn = [...document.querySelectorAll('button')].find(btn => btn.textContent?.includes('提取文风'))!
+    await act(async () => extractBtn.click())
+
+    await expect.poll(() => document.querySelector('[data-testid="style-extract-diff-preview"]')).not.toBeNull()
+    const previewWrap = document.querySelector('[data-testid="style-extract-diff-preview"]')!
+    expect(previewWrap.textContent).toContain('提取结果')
+    expect(previewWrap.textContent).not.toContain('红删绿增')
+    expect(previewWrap.querySelectorAll('ins')).toHaveLength(0)
+    expect(previewWrap.querySelector('.stage-style-extract-prose')?.textContent).toBe('短句收束，克制白描。')
+
+    await act(async () => root.render(
+      <StyleSampleExtractDialog
+        open
+        projectKey={session.projectPath}
+        currentValue="原有柔和抒情文风"
+        onClose={vi.fn()}
+        onApply={vi.fn()}
+      />,
+    ))
+
+    const diffWrap = document.querySelector('[data-testid="style-extract-diff-preview"]')!
+    expect(diffWrap.textContent).toContain('与现有文风的差别')
+    expect(diffWrap.textContent).not.toContain('红删绿增')
+    expect(diffWrap.querySelectorAll('ins').length).toBeGreaterThan(0)
+  })
 })

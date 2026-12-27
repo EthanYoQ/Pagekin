@@ -45,9 +45,9 @@ function decisionLabels(summary: PendingFinalizedCharacterProposalSummary, text:
 
 function finalizedGroupTitle(group: PendingFinalizedCharacterGroup, text: LocalizedText): string {
   return text(
-    `${group.displayName} · 首次出场 第 ${group.firstChapter} 章 · 共 ${group.chapterCount} 章动态证据`,
-    `${group.displayName} · First appears Ch. ${group.firstChapter} · ${group.chapterCount} ${pluralEn(group.chapterCount, 'chapter')} of state evidence`,
-    `${group.displayName} · 初登場 第${group.firstChapter}章 · 全${group.chapterCount}章の状態記録`,
+    `${group.displayName} · 首次出场第 ${group.firstChapter} 章 · ${group.chapterCount} 章有记录`,
+    `${group.displayName} · First appears Ch. ${group.firstChapter} · ${group.chapterCount} ${pluralEn(group.chapterCount, 'chapter')} recorded`,
+    `${group.displayName} · 初登場 第${group.firstChapter}章 · ${group.chapterCount}章の記録`,
   )
 }
 
@@ -72,8 +72,8 @@ function SessionSuggestions({ session }: { session: ProjectSessionContext }) {
   const busy = proposals.busy || states.busy || relations.busy
   const reloadBusy = proposals.reloading || states.busy || relations.busy
   const failed = Boolean(proposals.error || states.error || relations.error)
-  const proposalPanelOpen = Boolean(proposals.open || proposals.openGroup)
-  const hasVisibleItems = count > 0 || proposalPanelOpen
+  const proposalInlineOpen = Boolean(proposals.open)
+  const hasVisibleItems = count > 0 || proposalInlineOpen || Boolean(proposals.openGroup)
   if (!hasVisibleItems && !failed) return null
   const reload = () => { void proposals.reload(); void states.reload(); void relations.reload() }
   const noticeCount = count > 0 ? count : 1
@@ -100,7 +100,7 @@ function SessionSuggestions({ session }: { session: ProjectSessionContext }) {
       </Notice>
       {hasVisibleItems && !collapsed && (
         <ul className="cast-suggestion-list">
-          {!proposalPanelOpen && proposals.groups.map(group => {
+          {!proposalInlineOpen && proposals.groups.map(group => {
             const title = finalizedGroupTitle(group, text)
             const reviewLabel = text('检查定稿角色决策', 'Review finalized character decision', '定稿の人物案を確認')
             return (
@@ -113,20 +113,7 @@ function SessionSuggestions({ session }: { session: ProjectSessionContext }) {
               </li>
             )
           })}
-          {proposals.openGroup && (
-            <li className="cast-suggestion cast-suggestion-open" data-kind="decision" data-group-key={proposals.openGroup.group.groupKey}>
-              <FinalizedCharacterGroupPanel
-                key={proposals.openGroup.group.groupKey}
-                group={proposals.openGroup.group}
-                identities={proposals.openGroup.identities}
-                disabled={busy}
-                laterDisabled={reloadBusy}
-                onResolve={input => { void proposals.resolveGroup(input) }}
-                onLater={proposals.later}
-              />
-            </li>
-          )}
-          {!proposalPanelOpen && proposals.summaries.map(summary => {
+          {!proposalInlineOpen && proposals.summaries.map(summary => {
             const labels = decisionLabels(summary, text)
             return (
               <li key={summary.proposalBatchId} className="cast-suggestion" data-kind="decision">
@@ -168,9 +155,11 @@ function SessionSuggestions({ session }: { session: ProjectSessionContext }) {
           {states.candidate && (
             <li className="cast-suggestion cast-suggestion-open" data-kind="state">
               <div className="cast-suggestion-compare">
-                <strong>{states.candidate.characterName} · {text(...STATE_FIELD_LABELS[states.candidate.field])}</strong>
-                <span>{text('当前：', 'Current: ', '現在：')}{states.current || text('空', 'Empty', '空欄')}</span>
-                <span>{text('建议：', 'Suggested: ', '提案：')}{states.candidate.value}</span>
+                <span className="cast-suggestion-compare-title">{states.candidate.characterName} · {text(...STATE_FIELD_LABELS[states.candidate.field])}</span>
+                <div className="cast-suggestion-compare-lines">
+                  <span>{text('当前：', 'Current: ', '現在：')}{states.current || text('空', 'Empty', '空欄')}</span>
+                  <span>{text('建议：', 'Suggested: ', '提案：')}{states.candidate.value}</span>
+                </div>
               </div>
               <div className="cast-suggestion-decide">
                 <Button variant="text" size="sm" disabled={busy} onClick={() => { void states.decide('decline') }}>{text('拒绝状态建议', 'Reject state suggestion', '状態の提案を拒否')}</Button>
@@ -194,9 +183,11 @@ function SessionSuggestions({ session }: { session: ProjectSessionContext }) {
           {relations.open && (
             <li className="cast-suggestion cast-suggestion-open" data-kind="relation">
               <div className="cast-suggestion-compare">
-                <strong>{relationTitle(relations.open, text)}</strong>
-                <span>{text('你的设定：', 'Your setting: ', '作者の設定：')}{relations.open.authorRelations.join(text('、', ', ', '、'))}</span>
-                <span>{text('正文里：', 'In the chapter: ', '本文：')}{relations.open.value}</span>
+                <span className="cast-suggestion-compare-title">{relationTitle(relations.open, text)}</span>
+                <div className="cast-suggestion-compare-lines">
+                  <span>{text('你的设定：', 'Your setting: ', '作者の設定：')}{relations.open.authorRelations.join(text('、', ', ', '、'))}</span>
+                  <span>{text('正文里：', 'In the chapter: ', '本文：')}{relations.open.value}</span>
+                </div>
                 <blockquote className="cast-suggestion-quote">{relations.open.evidence.text}</blockquote>
               </div>
               <div className="cast-suggestion-decide">
@@ -210,11 +201,25 @@ function SessionSuggestions({ session }: { session: ProjectSessionContext }) {
           )}
         </ul>
       )}
-      {hasVisibleItems && failed && (
+      {hasVisibleItems && failed && !proposals.openGroup && (
         <div role="alert" className="cast-suggestion cast-suggestion-error">
           <span className="cast-suggestion-text">{text('有一部分角色建议这次没读出来或没处理完，可以重新读取。', 'Some character suggestions could not be read or handled this time. You can read them again.', '人物に関する一部の提案で読み込みまたは処理が完了しませんでした。再読み込みできます。')}</span>
           <Button variant="text" size="sm" disabled={reloadBusy} onClick={reload}>{text('重新读取', 'Read again', '再読み込み')}</Button>
         </div>
+      )}
+      {proposals.openGroup && (
+        <FinalizedCharacterGroupPanel
+          key={proposals.openGroup.group.groupKey}
+          group={proposals.openGroup.group}
+          identities={proposals.openGroup.identities}
+          disabled={busy}
+          laterDisabled={reloadBusy}
+          error={proposals.error}
+          reloadDisabled={reloadBusy}
+          onResolve={steps => { void proposals.resolveGroup(steps) }}
+          onLater={proposals.later}
+          onReload={() => { void proposals.reload() }}
+        />
       )}
     </div>
   )
