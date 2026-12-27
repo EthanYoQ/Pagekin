@@ -89,14 +89,19 @@ function enumerateRawFiles(storageRoot: string, digestFile: (sourcePath: string,
   for (const name of fs.readdirSync(storageRoot)) {
     const topLevel = fs.lstatSync(path.join(storageRoot, name), { bigint: true })
     if (topLevel.isSymbolicLink()) fail()
+    if (KNOWN_OMITTED_TOP_LEVEL.has(name)) {
+      if (name === 'knowledge-copies' && !topLevel.isDirectory()) fail()
+      const key = portablePathKey(name)
+      if (topKeys.has(key)) fail()
+      topKeys.add(key)
+      continue
+    }
     if (topLevel.isFile() && topLevel.nlink !== 1n) fail()
     if (operatingSystemFile(name, topLevel)) continue
-    if (name === 'knowledge-copies' && !topLevel.isDirectory()) fail()
     const key = portablePathKey(name)
     if (topKeys.has(key)) fail()
     topKeys.add(key)
-    if (!CANONICAL_RAW_PROJECT_ASSETS.includes(name as typeof CANONICAL_RAW_PROJECT_ASSETS[number])
-      && !KNOWN_OMITTED_TOP_LEVEL.has(name)) fail()
+    if (!CANONICAL_RAW_PROJECT_ASSETS.includes(name as typeof CANONICAL_RAW_PROJECT_ASSETS[number])) fail()
   }
   const files: PortableProvidedFile[] = []
   const keys = new Set<string>()

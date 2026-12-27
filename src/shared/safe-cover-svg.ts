@@ -505,8 +505,53 @@ function hasVisibleStroke(ctx: DrawContext): boolean {
   return isVisiblePaint(ctx.stroke) && ctx.strokeOpacity > 0 && ctx.strokeWidth > 0
 }
 
+function isTransformNameChar(code: number): boolean {
+  return (code >= 0x61 && code <= 0x7a) || (code >= 0x41 && code <= 0x5a)
+}
+
+function hasZeroScaleTransform(transform: string | undefined): boolean {
+  if (!transform) return false
+  const lower = transform.toLowerCase()
+  let index = 0
+  while (index < lower.length) {
+    if (!isTransformNameChar(lower.charCodeAt(index))) {
+      index += 1
+      continue
+    }
+    const nameStart = index
+    while (index < lower.length && isTransformNameChar(lower.charCodeAt(index))) {
+      index += 1
+    }
+    const name = lower.slice(nameStart, index)
+    while (index < lower.length && (lower[index] === ' ' || lower[index] === '\t' || lower[index] === '\r' || lower[index] === '\n')) {
+      index += 1
+    }
+    if (lower[index] !== '(') continue
+    const argsStart = index + 1
+    const closeIndex = lower.indexOf(')', argsStart)
+    if (closeIndex < 0) return false
+    index = closeIndex + 1
+    if (name !== 'scale' && name !== 'scalex' && name !== 'scaley') continue
+    const rawArgs = lower.slice(argsStart, closeIndex).trim()
+    if (!rawArgs) continue
+    const parts = rawArgs.split(/[\s,]+/u)
+    if (name === 'scale') {
+      if (parts.length < 1 || parts.length > 2) continue
+      const sx = Number(parts[0])
+      const sy = parts.length === 2 ? Number(parts[1]) : sx
+      if ((Number.isFinite(sx) && sx === 0) || (Number.isFinite(sy) && sy === 0)) return true
+    } else {
+      if (parts.length !== 1) continue
+      const factor = Number(parts[0])
+      if (Number.isFinite(factor) && factor === 0) return true
+    }
+  }
+  return false
+}
+
 function resolveDrawContext(node: SafeSvgNode, parent: DrawContext): DrawContext | null {
   if ((node.attrs.display ?? '').trim().toLowerCase() === 'none') return null
+  if (hasZeroScaleTransform(node.attrs.transform)) return null
   const opacity = parseSvgOpacity(node.attrs.opacity)
   if (opacity !== null && opacity <= 0) return null
 
@@ -580,6 +625,7 @@ function hasDrawablePoints(rawPoints: string | undefined, stroked: boolean): boo
   let maxX = coords[0]!
   let minY = coords[1]!
   let maxY = coords[1]!
+  let maxAbsCoord = Math.max(Math.abs(coords[0]!), Math.abs(coords[1]!))
   for (let index = 2; index < coords.length; index += 2) {
     const x = coords[index]!
     const y = coords[index + 1]!
@@ -587,21 +633,25 @@ function hasDrawablePoints(rawPoints: string | undefined, stroked: boolean): boo
     if (x > maxX) maxX = x
     if (y < minY) minY = y
     if (y > maxY) maxY = y
+    const absCoord = Math.max(Math.abs(x), Math.abs(y))
+    if (absCoord > maxAbsCoord) maxAbsCoord = absCoord
   }
   const maxCoordSpan = Math.max(maxX - minX, maxY - minY)
   if (maxCoordSpan <= 0) return false
+  const epsBound = Math.max(
+    maxCoordSpan * maxCoordSpan * 1e-12,
+    maxAbsCoord * maxCoordSpan * 64 * Number.EPSILON,
+  )
   const originX = coords[0]!
   const originY = coords[1]!
-  let doubleArea = 0
-  for (let index = 0; index < pointCount; index += 1) {
-    const next = (index + 1) % pointCount
+  for (let index = 1; index < pointCount - 1; index += 1) {
     const x1 = coords[index * 2]! - originX
     const y1 = coords[index * 2 + 1]! - originY
-    const x2 = coords[next * 2]! - originX
-    const y2 = coords[next * 2 + 1]! - originY
-    doubleArea += x1 * y2 - x2 * y1
+    const x2 = coords[(index + 1) * 2]! - originX
+    const y2 = coords[(index + 1) * 2 + 1]! - originY
+    if (Math.abs(x1 * y2 - y1 * x2) > epsBound) return true
   }
-  return Math.abs(doubleArea) > maxCoordSpan * maxCoordSpan * 1e-12
+  return false
 }
 
 function hasDrawablePathData(rawD: string | undefined): boolean {

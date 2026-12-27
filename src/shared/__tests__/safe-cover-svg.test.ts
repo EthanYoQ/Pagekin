@@ -291,6 +291,26 @@ describe('safe-cover-svg sanitizer', () => {
       '<svg viewBox="0 0 0.0000000005 0.0000000005"><line x1="0" x2="0.0000000005px" stroke-width="0.0000000005" stroke="red"/></svg>',
       'route-a-full',
     ).ok).toBe(true)
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 20 20"><polygon points="0,0 10,10 10,0 0,10" fill="red"/></svg>',
+      'route-a-full',
+    ).ok).toBe(true)
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="1000 1000 1 1"><polyline points="1000,1000 1000.001,1000.002 1000.002,1000.004" fill="red"/></svg>',
+      'route-a-full',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><g transform="scale(0)"><rect x="10" y="10" width="20" height="20" fill="red"/></g></svg>',
+      'route-a-full',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><rect x="10" y="10" width="20" height="20" fill="red" transform="translate(5,5) scaleY(0)"/></svg>',
+      'route-a-full',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><g transform="scale(0.5, 1)"><rect x="10" y="10" width="20" height="20" fill="red"/></g></svg>',
+      'route-a-full',
+    ).ok).toBe(true)
   })
 
   it('handles malformed color and numeric attributes in strictly linear time without ReDoS', () => {

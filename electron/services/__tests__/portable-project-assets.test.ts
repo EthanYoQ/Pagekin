@@ -325,6 +325,19 @@ describe('production portable project assets', () => {
       digestFile,
     })).rejects.toThrow('PORTABLE_ASSET_UNSAFE')
 
+    const linkedOmitted = fixture()
+    fs.linkSync(path.join(linkedOmitted.storage, 'project.json'), path.join(linkedOmitted.root, 'project-link.json'))
+    const omittedSnapshot = await createPortableProjectAssetProvider().snapshot({
+      sourceProjectRoot: linkedOmitted.root,
+      sourceDatabasePath: path.join(linkedOmitted.storage, 'project.db'),
+      projectSession: { projectId: 'p', projectPath: linkedOmitted.root, leaseId: 'l' },
+      snapshotGeneration: 'g-hardlink-omitted',
+      digestFile,
+    })
+    expect(omittedSnapshot.files.map(file => file.archivePath)).toEqual([
+      PORTABLE_KNOWLEDGE_SOURCE_PATH,
+    ])
+
     const corruptCover = fixture()
     const corruptCoverDir = path.join(corruptCover.storage, 'cover')
     fs.mkdirSync(corruptCoverDir, { recursive: true })
