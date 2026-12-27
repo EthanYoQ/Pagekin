@@ -321,7 +321,7 @@ export async function adoptImportSuggestions(
   session: ProjectSessionContext,
   projectPath: string,
   runId: string,
-  options?: { rejectUnsavedEdits?: boolean },
+  options?: { rejectUnsavedEdits?: boolean; onCommitted?: () => void },
 ): Promise<void> {
   if (options?.rejectUnsavedEdits) {
     assertNoUnsavedEditsForSuggestions(items, session)
@@ -342,6 +342,7 @@ export async function adoptImportSuggestions(
     }
     throw authorError(currentInterfaceLocale(), specificWriteFailure(result) ?? { code: 'PROJECT_CORE_UPDATE_FAILED' })
   }
+  if (isProjectSessionCurrent(session)) options?.onCommitted?.()
   const core = await ipc.invokeWithProjectSession(session, 'db:project-core-get', projectPath)
   if (core) {
     const keys = new Set<string>(items.map(item => item.field === 'narrativePov' ? 'narrativePOV' : item.field))

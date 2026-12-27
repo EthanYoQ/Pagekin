@@ -11,7 +11,7 @@ import {
   type ImportSourceDisplayMetadata,
   type ReferenceIsolatedEffectReceipt,
 } from '../../src/shared/import-run'
-import { summarizeStyleSampleFromCounts } from '../../src/shared/style-sample-selection'
+import { selectStyleSampleChaptersReport } from '../../src/shared/style-sample-selection'
 import type { ImportGlobalFactsRequest } from '../../src/shared/import-global-facts'
 import type { BlueprintRangeCommitRequest } from './blueprint-repository'
 
@@ -599,7 +599,7 @@ export function createPreparationInspection(
   inspectionId: string,
   purpose: ImportPurpose,
   sourceDisplay: readonly ImportSourceDisplayMetadata[],
-  chapters: readonly { number: number; title: string; wordCount: number; contentSize: number }[],
+  chapters: readonly { number: number; title: string; wordCount: number; contentSize: number; content: string }[],
   classification: Pick<
     ImportRunPreparationResult,
     'newChapterNumbers' | 'conflictChapterNumbers' | 'duplicateChapterNumbers'
@@ -621,7 +621,7 @@ export function createPreparationInspection(
       targetStatus,
     }
   })
-  let retainedChapters: readonly { number: number; title: string; wordCount: number; contentSize: number }[]
+  let retainedChapters: readonly { number: number; title: string; wordCount: number; contentSize: number; content: string }[]
   if (retainedChapterNumbers !== undefined) {
     const retained = new Set(retainedChapterNumbers)
     retainedChapters = chapters.filter(chapter => retained.has(chapter.number))
@@ -642,7 +642,7 @@ export function createPreparationInspection(
     totalBytes: chapters.reduce((sum, chapter) => sum + chapter.contentSize, 0),
     preview,
     previewRemaining: Math.max(0, chapters.length - preview.length),
-    ...(retainedChapters.length > 0 ? { styleSample: summarizeStyleSampleFromCounts(retainedChapters) } : {}),
+    ...(retainedChapters.length > 0 ? { styleSample: selectStyleSampleChaptersReport(retainedChapters).stats } : {}),
   }
 }
 

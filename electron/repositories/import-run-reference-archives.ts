@@ -343,10 +343,34 @@ export function deleteReferenceArchiveInDb(
     throw new Error('IMPORT_RUN_EXECUTOR_BUSY')
   }
   assertMutable(runId)
-  const hasDependentRun = Boolean(database.prepare(`
-    SELECT 1 FROM import_runs WHERE base_run_id = ? LIMIT 1
-  `).get(runId))
-  if (hasDependentRun) {
+  const dependents = database.prepare(`
+    SELECT id, status, lease_expires_at, completed_batches_json
+    FROM import_runs
+    WHERE base_run_id = ?
+  `).all(runId) as Array<{
+    id: string
+    status: ImportRunStatus
+    lease_expires_at: number
+    completed_batches_json: string
+  }>
+  const hasBlockingDependent = dependents.some(dependent => {
+    if (dependent.status === 'ready' || dependent.status === 'running' || dependent.status === 'completed') {
+      return true
+    }
+    if (dependent.lease_expires_at > now) {
+      return true
+    }
+    const hasCommittedReceipt = Boolean(database.prepare(`
+      SELECT 1 FROM import_run_receipts WHERE run_id = ? AND state = 'committed' LIMIT 1
+    `).get(dependent.id))
+    if (hasCommittedReceipt) return true
+    const hasKnowledgeReceipt = Boolean(database.prepare(`
+      SELECT 1 FROM import_run_knowledge_receipts WHERE run_id = ? LIMIT 1
+    `).get(dependent.id))
+    if (hasKnowledgeReceipt) return true
+    return parseCompletedKnowledgeCount(dependent.completed_batches_json) > 0
+  })
+  if (hasBlockingDependent) {
     throw new Error('IMPORT_RUN_ARCHIVE_HAS_DEPENDENTS')
   }
   const deleted = database.prepare(`DELETE FROM import_runs WHERE id = ? AND purpose = 'reference'`).run(runId)

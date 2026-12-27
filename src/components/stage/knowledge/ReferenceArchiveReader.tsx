@@ -83,7 +83,11 @@ export function ReferenceArchiveReader({ runId, onDeleted }: ReferenceArchiveRea
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [styleDraft, setStyleDraft] = useState('')
   const [styleApplyMode, setStyleApplyMode] = useState<WritingStyleApplyMode>('replace')
-  const [appliedStyleState, setAppliedStyleState] = useState<{ draft: string; mode: WritingStyleApplyMode } | null>(null)
+  const [appliedStyleState, setAppliedStyleState] = useState<{
+    draft: string
+    mode: WritingStyleApplyMode
+    committedValue: string
+  } | null>(null)
   const reads = useRef(new LatestRequestGate())
   const editedRunRef = useRef<string>('')
   const requestKey = `${project?.sessionLease ?? ''}:${runId}`
@@ -106,6 +110,12 @@ export function ReferenceArchiveReader({ runId, onDeleted }: ReferenceArchiveRea
         setAppliedStyleState(null)
         setDeleteOpen(false)
         editedRunRef.current = targetKey
+      } else {
+        const refreshedStyleField = matched?.fields.find(field => field.field === 'writingStyle')
+        const refreshedCurrentStyle = refreshedStyleField ? String(refreshedStyleField.current).trim() : ''
+        setAppliedStyleState(prev => (
+          prev && prev.committedValue !== refreshedCurrentStyle ? null : prev
+        ))
       }
     } catch (caught) {
       if (!reads.current.isLatest(req) || !isProjectSessionCurrent(session)) return
@@ -136,9 +146,11 @@ export function ReferenceArchiveReader({ runId, onDeleted }: ReferenceArchiveRea
     setBusy(true)
     setError('')
     try {
-      await adoptImportSuggestions([item], session, session.projectPath, runId, { rejectUnsavedEdits: true })
+      await adoptImportSuggestions([item], session, session.projectPath, runId, {
+        rejectUnsavedEdits: true,
+        onCommitted: onWritten,
+      })
       if (!isProjectSessionCurrent(session)) return
-      onWritten?.()
       toast.success(successMessage)
       await reload(true)
     } catch (caught) {
@@ -262,7 +274,11 @@ export function ReferenceArchiveReader({ runId, onDeleted }: ReferenceArchiveRea
                   onClick={() => void copyItem(
                     { field: 'writingStyle', current: currentStyle, inferred: composedStyle },
                     text('已应用到本书文风', 'Applied to this book’s writing style.', 'この作品の文体に適用しました。'),
-                    () => setAppliedStyleState({ draft: styleDraft.trim(), mode: effectiveApplyMode }),
+                    () => setAppliedStyleState({
+                      draft: styleDraft.trim(),
+                      mode: effectiveApplyMode,
+                      committedValue: composedStyle.trim(),
+                    }),
                   )}
                 >
                   {styleAlreadyMatched

@@ -2013,4 +2013,118 @@ describe('常驻参考书档案（拆书参考书架，不受运行历史重启�
     await type(host!.querySelector<HTMLTextAreaElement>('[data-testid="style-draft-editor"]')!, '再次修改后的文风')
     expect(applyBtn().disabled).toBe(false)
   })
+
+  it('参考书档案页成功刷新带回外部改过的文风时，清除旧已应用标记，允许重新应用先前草稿', async () => {
+    const archiveSummary = {
+      runId: 'archive-reconcile-style',
+      sourceTitle: '青崖风录',
+      sourceDisplay: [{ displayName: '青崖风录.txt', mediaType: 'text/plain', size: 120 }],
+      styleOnly: false,
+      referenceIsolated: true,
+      status: 'completed' as const,
+      resumable: false,
+      modules: ['style', 'global'] as const,
+      totalChapters: 6,
+      completedChapters: 6,
+      manifestWordCount: 12000,
+      hasStyle: true,
+      hasGlobal: true,
+      hasBlueprints: false,
+      hasKnowledge: false,
+      blueprintCount: 0,
+      characterCount: 0,
+      createdAt: '2026-12-20 12:00:00',
+      updatedAt: '2026-12-20 12:01:00',
+      completedAt: '2026-12-20 12:01:00',
+    }
+    const core: Record<string, string> = { genre: '都市', writingStyle: '原有作者文风' }
+    const plain = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-get-reference-archive') {
+        return {
+          summary: archiveSummary,
+          writingStyle: '短句白描，收束干脆',
+          core: { genre: '悬疑' },
+          characters: [],
+          blueprints: [],
+          leakCheckSource: { sourceTitle: '青崖风录', sourceFileNames: ['青崖风录.txt'], chapterTitles: [], sampleTexts: [], characterNames: [] },
+        }
+      }
+      if (channel === 'db:project-core-get') return { ...core }
+      if (channel === 'db:project-core-update') {
+        Object.assign(core, args[0] as Record<string, string>)
+        return { success: true }
+      }
+      return plain(channel, ...args)
+    })
+
+    await act(async () => root!.render(<ReferenceArchiveReader runId="archive-reconcile-style" onDeleted={vi.fn()} />))
+    await vi.waitFor(() => expect(host!.querySelector('[data-testid="style-draft-editor"]')).toBeTruthy())
+
+    await click('追加到当前文风')
+    const applyStyleBtn = () => host!.querySelector<HTMLButtonElement>('[aria-label="把「文风」应用到本书设定"]')!
+    await act(async () => applyStyleBtn().click())
+    await vi.waitFor(() => expect(core.writingStyle).toBe('原有作者文风\n\n短句白描，收束干脆'))
+    await vi.waitFor(() => expect(applyStyleBtn().disabled).toBe(true))
+
+    core.writingStyle = '作者在别处改回的全新文风'
+    const copyGenreBtn = host!.querySelector<HTMLButtonElement>('[aria-label="把「类型」复制到本书设定"]')!
+    await act(async () => copyGenreBtn.click())
+
+    await vi.waitFor(() => expect(core.genre).toBe('悬疑'))
+    await vi.waitFor(() => expect(applyStyleBtn().disabled).toBe(false))
+  })
+
+  it('参考书档案列表读取失败时保留「拆书参考」书架并展示原地错误提示，重试成功后恢复列表', async () => {
+    const styleArchive = {
+      runId: 'archive-retry-ok',
+      sourceTitle: '旧巷微光',
+      sourceDisplay: [{ displayName: '旧巷微光.txt', mediaType: 'text/plain', size: 120 }],
+      styleOnly: true,
+      referenceIsolated: false,
+      status: 'completed' as const,
+      resumable: false,
+      modules: ['style'] as const,
+      totalChapters: 5,
+      completedChapters: 5,
+      manifestWordCount: 10000,
+      hasStyle: true,
+      hasGlobal: false,
+      hasBlueprints: false,
+      hasKnowledge: false,
+      blueprintCount: 0,
+      characterCount: 0,
+      createdAt: '2026-12-20 12:00:00',
+      updatedAt: '2026-12-20 12:01:00',
+      completedAt: '2026-12-20 12:01:00',
+    }
+    let failArchiveList = true
+    const plain = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-list-reference-archives') {
+        if (failArchiveList) throw new Error('PROJECT_DATABASE_LOCKED')
+        return [styleArchive]
+      }
+      return plain(channel, ...args)
+    })
+
+    await renderPage()
+    const reader = () => host!.querySelector('[aria-label="资料原文"]')!
+    await vi.waitFor(() => expect(reader().textContent).toContain('读取参考书档案失败'))
+    const dangerNotice = reader().querySelector('.pi-notice[data-tone="danger"]')
+    expect(dangerNotice).not.toBeNull()
+    const shelves = () => [...host!.querySelectorAll('[aria-label="资料书架"] button')].map(option => option.textContent)
+    expect(shelves()).toEqual(['创作资料 3', '定稿章节 1', '拆书参考'])
+
+    await click('拆书参考')
+    expect(host!.querySelector('.stage-kb-list')?.textContent).not.toContain('还没有参考书拆解档案')
+
+    failArchiveList = false
+    const retryBtn = dangerNotice!.querySelector<HTMLButtonElement>('button')!
+    await act(async () => retryBtn.click())
+
+    await vi.waitFor(() => expect(reader().querySelector('.pi-notice[data-tone="danger"]')).toBeNull())
+    expect(shelves()).toEqual(['创作资料 3', '定稿章节 1', '拆书参考 1'])
+    expect(host!.querySelector('[data-testid="kb-reference-archive-archive-retry-ok"]')?.textContent).toContain('旧巷微光')
+  })
 })

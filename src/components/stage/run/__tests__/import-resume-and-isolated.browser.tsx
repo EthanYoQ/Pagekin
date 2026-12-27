@@ -643,4 +643,113 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
     })
     await expect.poll(() => applyBtn().disabled).toBe(false)
   })
+
+  it('keeps duplicate-append blocked when post-write reload fails, and clears obsolete applied state once a later reload brings a different writingStyle', async () => {
+    const core: Record<string, string> = { genre: '都市', writingStyle: '原有作者文风' }
+    let failCoreReadsAfterWrite = true
+    let styleWrites = 0
+    const invoke = vi.fn(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-effect-receipt-get') {
+        if (args[1] === 'style') {
+          return {
+            state: 'committed',
+            stage: 'style',
+            kind: 'project-writing-style',
+            effectReceipt: { mode: 'reference-isolated', writingStyle: '短句白描，留白克制' },
+          }
+        }
+        if (args[1] === 'global') {
+          return {
+            state: 'committed',
+            stage: 'global',
+            kind: 'project-global-facts',
+            effectReceipt: {
+              mode: 'reference-isolated',
+              core: { genre: '悬疑' },
+              characterEntries: [],
+            },
+          }
+        }
+        return null
+      }
+      if (channel === 'db:import-run-list-effect-receipts') {
+        return [
+          {
+            state: 'committed',
+            stage: 'style',
+            kind: 'project-writing-style',
+            effectReceipt: { mode: 'reference-isolated', writingStyle: '短句白描，留白克制' },
+          },
+          {
+            state: 'committed',
+            stage: 'global',
+            kind: 'project-global-facts',
+            effectReceipt: {
+              mode: 'reference-isolated',
+              core: { genre: '悬疑' },
+              characterEntries: [],
+            },
+          },
+        ]
+      }
+      if (channel === 'db:import-run-get-reference-archive') return null
+      if (channel === 'db:project-core-get') {
+        if (styleWrites > 0 && failCoreReadsAfterWrite) {
+          throw new Error('TEMPORARY_CORE_READ_FAIL')
+        }
+        return { ...core }
+      }
+      if (channel === 'db:project-core-update') {
+        const patch = args[0] as Record<string, string>
+        if ('writingStyle' in patch) styleWrites += 1
+        Object.assign(core, patch)
+        return { success: true }
+      }
+      return { success: true }
+    })
+    Object.defineProperty(window, 'aiNovelAPI', {
+      configurable: true,
+      value: { invoke, on: () => () => {}, once: vi.fn(), send: vi.fn() },
+    })
+
+    const completedRun: WorkflowRun = {
+      id: 'isolated-reconcile-1',
+      importRunId: 'isolated-reconcile-1',
+      projectPath: session.projectPath,
+      projectSession: session,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      type: 'novel_import',
+      title: '拆解参考书（1 章）',
+      status: 'completed',
+      currentStepIndex: 1,
+      createdAt: '2026-12-27T00:00:00Z',
+      steps: [{ id: 's1', name: { key: 'import.style' }, status: 'completed', logs: [] }],
+    }
+
+    await act(async () => root.render(<RunCard run={completedRun} primary />))
+    await expect.poll(() => host.querySelector('[data-testid="run-isolated-style-card"]')).not.toBeNull()
+
+    const appendBtn = [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('追加到当前文风'))!
+    await act(async () => appendBtn.click())
+
+    const applyStyleBtn = () => [...host.querySelectorAll('button')].find(
+      btn => btn.getAttribute('aria-label')?.includes('文风'),
+    )!
+    await act(async () => applyStyleBtn().click())
+    await expect.poll(() => styleWrites).toBe(1)
+    expect(core.writingStyle).toBe('原有作者文风\n\n短句白描，留白克制')
+    await expect.poll(() => host.querySelector('[role="alert"]')).not.toBeNull()
+    expect(applyStyleBtn().disabled).toBe(true)
+
+    failCoreReadsAfterWrite = false
+    core.writingStyle = '作者外部修改后的新文风'
+    const copyGenreBtn = [...host.querySelectorAll('button')].find(
+      btn => btn.getAttribute('aria-label')?.includes('类型'),
+    )!
+    await act(async () => copyGenreBtn.click())
+
+    await expect.poll(() => core.genre).toBe('悬疑')
+    await expect.poll(() => applyStyleBtn().disabled).toBe(false)
+  })
 })

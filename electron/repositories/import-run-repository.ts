@@ -1936,7 +1936,8 @@ export class ImportRunRepository {
         }
         const metadata = db().prepare(`
           SELECT sources.source_index, chapters.source_id, chapters.source_chapter_number,
-                 chapters.title, chapters.content_fingerprint, chapters.content_size, chapters.word_count
+                 chapters.title, chapters.content_fingerprint, chapters.content_size,
+                 chapters.word_count, chapters.content_snapshot
           FROM import_run_source_chapters AS chapters
           JOIN import_run_sources AS sources
             ON sources.run_id = chapters.run_id AND sources.source_id = chapters.source_id
@@ -1950,6 +1951,7 @@ export class ImportRunRepository {
           content_fingerprint: string
           content_size: number
           word_count: number
+          content_snapshot: string
         }>
         if (
           metadata.length === 0
@@ -1989,11 +1991,16 @@ export class ImportRunRepository {
           sourceChapterKey(chapter.source_id, chapter.source_chapter_number),
           chapter.word_count,
         ]))
+        const contentSnapshots = new Map(metadata.map(chapter => [
+          sourceChapterKey(chapter.source_id, chapter.source_chapter_number),
+          chapter.content_snapshot,
+        ]))
         const previewChapters = chapters.map(chapter => ({
           number: chapter.number,
           title: chapter.title,
           wordCount: wordCounts.get(sourceChapterKey(chapter.sourceId, chapter.sourceChapterNumber)) ?? 0,
           contentSize: chapter.contentSize,
+          content: contentSnapshots.get(sourceChapterKey(chapter.sourceId, chapter.sourceChapterNumber)) ?? '',
         }))
         const inspectionFor = (
           newChapterNumbers: number[],
@@ -2277,6 +2284,7 @@ export class ImportRunRepository {
         title: chapter.title,
         wordCount: countDraftUnits(chapter.content),
         contentSize: chapter.contentSize,
+        content: chapter.content,
       }))
       const inspectionFor = (
         newChapterNumbers: number[],

@@ -622,7 +622,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
         const hasFilteredChapters = prepared.duplicateChapterNumbers.length > 0
           || prepared.conflictChapterNumbers.length > 0
         setInspection(
-          prepared.inspection
+          prepared.inspection?.styleSample
             ? prepared.inspection
             : (!hasFilteredChapters && result.inspection?.styleSample
               ? { ...baseInspection, styleSample: result.inspection.styleSample }

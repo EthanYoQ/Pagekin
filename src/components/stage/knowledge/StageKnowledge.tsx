@@ -96,7 +96,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
         use: text('定稿后自动收进来，写后面的章时会查', 'Added when finalized, looked up for later chapters', '定稿時に自動で追加され、後の章の執筆時に参照します'),
         empty: text('这里还没有章节。', 'No chapters here yet.', 'ここにはまだ章がありません。'),
       },
-      ...(referenceCount === 0 ? [] : [{
+      ...(referenceCount === 0 && !kb.archiveError ? [] : [{
         role: 'reference' as const, Icon: Library, documents: references,
         count: referenceCount,
         name: text('拆书参考', 'Analyzed novels', '分析した小説'),
@@ -104,7 +104,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
         empty: text('还没有参考书拆解档案。', 'No reference archives yet.', '参考書アーカイブはまだありません。'),
       }]),
     ]
-  }, [documents, referenceArchives.length, text])
+  }, [documents, kb.archiveError, referenceArchives.length, text])
   const current = shelves.find(candidate => candidate.role === shelf) ?? shelves[0]
   const activeArchive = selectedArchiveRunId
     ? referenceArchives.find(item => item.runId === selectedArchiveRunId) ?? null
@@ -189,7 +189,9 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
             onChange={setShelf}
             options={shelves.map(({ role, name, count }) => ({
               value: role,
-              label: documentsKnown ? text(`${name} ${count}`, `${name} ${count}`, `${name} ${count}件`) : name,
+              label: (documentsKnown && !(role === 'reference' && kb.archiveError))
+                ? text(`${name} ${count}`, `${name} ${count}`, `${name} ${count}件`)
+                : name,
             }))}
           />
           <p className="stage-kb-help">{current.use}</p>
@@ -237,7 +239,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
                 </button>
               </li>
             ))}
-            {current.documents.length === 0 && (current.role !== 'reference' || referenceArchives.length === 0) && !kb.loadError && (
+            {current.documents.length === 0 && (current.role !== 'reference' || (referenceArchives.length === 0 && !kb.archiveError)) && !kb.loadError && (
               <li className="stage-kb-help">{kb.documentsLoaded ? current.empty : text('正在读取…', 'Loading…', '読み込み中…')}</li>
             )}
           </ul>
@@ -251,6 +253,15 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
 
         <section className="stage-kb-col stage-kb-reader" aria-label={text('资料原文', 'Material text', '資料の原文')}>
           {loadError && <Notice tone="danger" title={text('读取知识库失败', 'Could not read the knowledge base', 'ナレッジベースを読み込めませんでした。')}>{loadError}</Notice>}
+          {kb.archiveError && (
+            <Notice
+              tone="danger"
+              title={text('读取参考书档案失败', 'Could not read reference archives', '参考書アーカイブを読み込めませんでした。')}
+              actions={<Button variant="secondary" size="sm" onClick={() => void kb.reload()}>{text('重试', 'Retry', '再試行')}</Button>}
+            >
+              {kb.archiveError}
+            </Notice>
+          )}
           {activeArchive ? (
             <ReferenceArchiveReader
               key={`${project?.sessionLease ?? ''}:${activeArchive.runId}`}
@@ -263,14 +274,16 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
           ) : !selected ? (
             !kb.documentsLoaded ? <p className="stage-kb-help stage-kb-hint" role="status">{text('正在读取资料…', 'Loading materials…', '資料を読み込み中…')}</p>
             : kb.loadError ? null
-            : documents.length === 0 && referenceArchives.length === 0 ? (
+            : documents.length === 0 && referenceArchives.length === 0 && !kb.archiveError ? (
               <EmptyState
                 icon={<BookOpen />}
                 heading={text('知识库里还没有资料', 'No material yet', 'ナレッジベースにはまだ資料がありません。')}
                 description={text('人物小传、设定笔记都能导入，写作、审稿、修稿时 AI 会查。', 'Import character or world notes. AI looks them up while drafting, reviewing and revising.', '人物の略歴や設定メモをインポートすると、執筆・レビュー・改稿時にAIが参照します。')}
                 action={<Button variant="primary" disabled={kb.importing} onClick={startImport}>{text('导入创作资料', 'Import planning material', '創作資料をインポート')}</Button>}
               />
-            ) : <p className="stage-kb-help stage-kb-hint">{text('从左边选一份资料查看原文。', 'Pick a material on the left to read it.', '左側で資料を選ぶと、原文を読めます。')}</p>
+            ) : (documents.length > 0 || referenceArchives.length > 0) ? (
+              <p className="stage-kb-help stage-kb-hint">{text('从左边选一份资料查看原文。', 'Pick a material on the left to read it.', '左側で資料を選ぶと、原文を読めます。')}</p>
+            ) : null
           ) : (
             <>
               <header className="stage-kb-reader-head">
