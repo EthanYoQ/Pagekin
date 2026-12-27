@@ -33,22 +33,23 @@ export const I1459_SCENARIOS = {
       const requestsBefore = fake.requests.length
       await handButton.click()
 
-      await chapterView.view(page).getByRole('button', { name: 'AI 审稿', exact: true }).waitFor({ state: 'visible', timeout: 15_000 })
+      const reviewButton = chapterView.view(page).getByRole('button', { name: 'AI 审稿', exact: true })
+      await reviewButton.waitFor({ state: 'visible', timeout: 15_000 })
+      assert.equal(await reviewButton.isDisabled(), true, '空正文时 AI 审稿按钮应禁用')
+      await chapterView.hint(page).filter({ hasText: '写下正文后可审稿' }).waitFor({ state: 'visible', timeout: 10_000 })
       const versionBefore = (await chapterView.versionButton(page).innerText()).trim()
       assert.ok(versionBefore.includes('v1') && versionBefore.includes('0'), `新建空稿版本应为 v1 · 0 字：${versionBefore}`)
       assert.equal(fake.requests.length, requestsBefore, '自己起笔不应调用模型')
       await shoot('i1459-blank-view')
 
-      await chapterView.view(page).getByRole('button', { name: 'AI 审稿', exact: true }).click()
-      await page.getByText('正文还是空白，写下内容后再审稿', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 })
-
-      await chapterView.more(page, '直接修稿…')
-      await page.getByText('正文还是空白，写下内容后再修稿', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 })
-      assert.equal(await page.getByRole('dialog').count(), 0, '空正文点直接修稿不应弹框')
-
-      await chapterView.more(page, '定稿…')
-      await page.getByText('正文还是空白，写下内容后再定稿', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 })
-      assert.equal(await page.getByRole('dialog').count(), 0, '空正文点定稿不应弹框')
+      await chapterView.view(page).getByRole('button', { name: '更多操作' }).click()
+      const blankRefineItem = page.getByRole('menuitem', { name: '直接修稿…', exact: true })
+      const blankFinalizeItem = page.getByRole('menuitem', { name: '定稿…', exact: true })
+      await blankRefineItem.waitFor({ state: 'visible', timeout: 10_000 })
+      assert.equal(await blankRefineItem.isDisabled(), true, '空正文时直接修稿菜单项应禁用')
+      assert.equal(await blankFinalizeItem.isDisabled(), true, '空正文时定稿菜单项应禁用')
+      await page.keyboard.press('Escape')
+      assert.equal(await page.getByRole('dialog').count(), 0, '空正文不应弹出任何弹窗')
 
       const editor = chapterView.prose(page)
       await editor.click()
@@ -60,6 +61,11 @@ export const I1459_SCENARIOS = {
         `${expectedUnits} 字`,
         { timeout: 15_000 },
       )
+      assert.equal(await reviewButton.isDisabled(), false, '写下正文并保存后 AI 审稿按钮应启用')
+      await chapterView.view(page).getByRole('button', { name: '更多操作' }).click()
+      assert.equal(await page.getByRole('menuitem', { name: '直接修稿…', exact: true }).isDisabled(), false, '写下正文后直接修稿菜单项应启用')
+      assert.equal(await page.getByRole('menuitem', { name: '定稿…', exact: true }).isDisabled(), false, '写下正文后定稿菜单项应启用')
+      await page.keyboard.press('Escape')
       const versionAfter = (await chapterView.versionButton(page).innerText()).trim()
       assert.equal(fake.requests.length, requestsBefore, '手写与保存不应调用模型')
 

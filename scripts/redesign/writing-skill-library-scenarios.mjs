@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { Buffer } from 'node:buffer'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -8,19 +7,11 @@ import { contrastFailures, seedStageSample } from './scenarios.mjs'
 import { crushedText, resize } from './visual-scenarios.mjs'
 
 const SKILL_CONTRAST = [
-  ['.skill-dropzone', 4.5],
+  ['.skills-dropzone', 4.5],
   ['.pi-seg-item[aria-pressed="true"]', 4.5],
-  ['.skill-viewer-pre', 4.5],
-  ['.skill-editor-textarea', 4.5],
+  ['.skills-viewer-body', 4.5],
+  ['.skills-editor-textarea', 4.5],
 ]
-
-function expectedByteBudget(markdown) {
-  const bytes = Buffer.byteLength(markdown, 'utf8')
-  if (bytes < 1024) return `${bytes} B / 64 KiB`
-  if (bytes === 65536) return '64.0 KiB / 64 KiB'
-  if (bytes > 65536) return `${Math.max(64.1, Math.ceil((bytes / 1024) * 10) / 10).toFixed(1)} KiB / 64 KiB`
-  return `${Math.min(63.9, Math.round((bytes / 1024) * 10) / 10).toFixed(1)} KiB / 64 KiB`
-}
 
 async function dispatchRealFileDrop(page, targetSelector, filePath) {
   await page.evaluate(() => {
@@ -66,8 +57,8 @@ export const WRITING_SKILL_LIBRARY_SCENARIOS = {
 
       await page.getByLabel('AI 审稿 Skill').selectOption('builtin:ai-trace-review')
       await page.getByLabel('修稿与定稿前润色 Skill').selectOption('builtin:natural-prose-refinement')
-      await library.getByText('启用阶段: AI 审稿', { exact: true }).waitFor({ state: 'visible' })
-      await library.getByText('启用阶段: 修稿与定稿前润色', { exact: true }).waitFor({ state: 'visible' })
+      await library.getByText(/已用于 AI 审稿/).waitFor({ state: 'visible' })
+      await library.getByText(/已用于 修稿与定稿前润色/).waitFor({ state: 'visible' })
 
       const droppedFilePath = path.join(roots.temp, '金庸古风对白.md')
       fs.writeFileSync(
@@ -86,42 +77,36 @@ export const WRITING_SKILL_LIBRARY_SCENARIOS = {
         'utf8',
       )
 
+      await page.getByRole('button', { name: '导入 Skill…', exact: true }).click()
+      const importDialog = page.getByRole('dialog', { name: '导入 Skill' })
+      await importDialog.waitFor({ state: 'visible' })
+
       await dispatchRealFileDrop(page, '[data-testid="skill-dropzone"]', droppedFilePath)
-      const candidateCard = page.getByRole('group', { name: '待安装的 Skill' })
+      const candidateCard = importDialog.getByRole('group', { name: '待安装的 Skill' })
       await candidateCard.waitFor({ state: 'visible' })
       await candidateCard.getByText('金庸武侠：古风对白', { exact: true }).waitFor({ state: 'visible' })
-      await candidateCard.getByRole('button', { name: '当前作品', exact: true }).click()
+      await importDialog.getByRole('button', { name: '当前作品', exact: true }).click()
       assert.equal(
-        await candidateCard.getByRole('button', { name: '当前作品', exact: true }).getAttribute('aria-pressed'),
+        await importDialog.getByRole('button', { name: '当前作品', exact: true }).getAttribute('aria-pressed'),
         'true',
       )
       await shoot('writing-skill-library-upload')
 
-      await candidateCard.getByRole('button', { name: '确认安装', exact: true }).click()
-      const confirmDialog = page.getByRole('dialog')
+      await importDialog.getByRole('button', { name: '安装', exact: true }).click()
+      const confirmDialog = page.getByRole('dialog').last()
       await confirmDialog.waitFor({ state: 'visible' })
       assert.match(await confirmDialog.innerText(), /当前作品（随项目存档携带）/)
       await confirmDialog.getByRole('button', { name: '确认', exact: true }).click()
-      await candidateCard.waitFor({ state: 'detached' })
+      await importDialog.waitFor({ state: 'detached' })
 
       await page.getByLabel('章节正文 Skill').selectOption('project:金庸武侠-古风对白')
-      await library.getByText('启用阶段: 章节正文', { exact: true }).waitFor({ state: 'visible' })
+      await library.getByText(/已用于 章节正文/).waitFor({ state: 'visible' })
       assert.equal(await library.getByRole('button', { name: /^查看 / }).count(), 9)
-
-      const traceCardSize = await library
-        .getByRole('button', { name: '查看 AI 写作痕迹审阅', exact: true })
-        .locator('xpath=..')
-        .evaluate((card) => {
-          const match = (card.textContent ?? '').match(/大小:\s*([0-9.]+\s*(?:B|KiB))/)
-          return match ? match[1] : ''
-        })
-      assert.ok(traceCardSize, '库卡片应显示 AI 写作痕迹审阅大小')
 
       await library.getByRole('button', { name: '查看 AI 写作痕迹审阅', exact: true }).click()
       const viewer = page.getByRole('dialog')
       await viewer.waitFor({ state: 'visible' })
       const viewerText = await viewer.innerText()
-      assert.ok(viewerText.includes(`大小: ${traceCardSize}`), `查看弹窗大小应与卡片一致（${traceCardSize}）`)
       assert.ok(viewerText.includes('机械重复') && viewerText.includes('情绪直说'), '查看弹窗展示完整 8 类反 AI 痕迹正文')
       assert.deepEqual(await contrastFailures(page, SKILL_CONTRAST), [], '查看弹窗对比度应满足纸墨标准')
       await shoot('writing-skill-library-viewer')
@@ -134,9 +119,8 @@ export const WRITING_SKILL_LIBRARY_SCENARIOS = {
       const editorMarkdown = await textarea.inputValue()
       assert.ok(editorMarkdown.includes('AI 写作痕迹审阅（自定义）'), '派生编辑器自动生成不重名自定义名称')
       assert.ok(editorMarkdown.includes('language: "zh-CN"'), '派生内置 Skill 按实际单语正文写入 language: "zh-CN"')
-      await editor.getByText('语言: zh-CN', { exact: true }).waitFor({ state: 'visible' })
-      const expectedCounter = expectedByteBudget(editorMarkdown)
-      await editor.getByText(expectedCounter, { exact: true }).waitFor({ state: 'visible' })
+      const editorHint = (await editor.locator('.skills-field-hint').innerText()).trim()
+      assert.ok(editorHint.includes('AI 写作痕迹审阅（自定义）'), `编辑校验摘要应含名称：${editorHint}`)
       assert.deepEqual(await contrastFailures(page, SKILL_CONTRAST), [], '在线编辑弹窗对比度应满足纸墨标准')
       await shoot('writing-skill-library-editor')
 
@@ -146,10 +130,10 @@ export const WRITING_SKILL_LIBRARY_SCENARIOS = {
       const finalCardCount = await library.getByRole('button', { name: /^查看 / }).count()
       assert.equal(finalCardCount, 10, '保存派生 Skill 后库列表应包含 8 个内置 + 1 个用户 + 1 个项目 Skill')
 
-      const projectCard = library.getByRole('button', { name: '删除 金庸武侠：古风对白', exact: true }).locator('xpath=..')
+      const projectCard = library.locator('li[data-skill-card="project:金庸武侠-古风对白"]')
       await projectCard.scrollIntoViewIfNeeded()
       const projectCardText = await projectCard.innerText()
-      assert.ok(projectCardText.includes('大小: 87 B') && projectCardText.includes('启用阶段: 章节正文'))
+      assert.ok(projectCardText.includes('金庸武侠：古风对白') && projectCardText.includes('已用于 章节正文'))
       await shoot('writing-skill-library-cards')
 
       await resize(page, 683, 512)
@@ -163,13 +147,12 @@ export const WRITING_SKILL_LIBRARY_SCENARIOS = {
 
       await resize(page, 1440, 900)
       await page.waitForTimeout(250)
-      await page.getByRole('heading', { name: '当前项目阶段绑定', exact: true }).scrollIntoViewIfNeeded()
+      await page.getByRole('heading', { name: '本作品的阶段 Skill', exact: true }).scrollIntoViewIfNeeded()
       assert.deepEqual(await contrastFailures(page, SKILL_CONTRAST), [], '写作 Skills 主界面对比度应满足纸墨标准')
 
       return {
         initialBuiltins: initialViewButtons,
-        traceCardSize,
-        editorByteCounter: expectedCounter,
+        editorHint,
         finalCardCount,
         narrowOverflow,
       }

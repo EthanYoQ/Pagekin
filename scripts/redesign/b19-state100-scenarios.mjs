@@ -15,18 +15,18 @@ export const B19_STATE100_SCENARIOS = {
       const root = stage.root(page)
       await architecture.castRow(page, '林岚').click()
 
-      const aliasInput = root.getByPlaceholder('输入别名后按回车添加')
+      const aliasInput = root.getByPlaceholder('添加别名，回车确认')
       await aliasInput.waitFor({ state: 'visible', timeout: 15_000 })
       await aliasInput.fill('阿岚')
       await aliasInput.press('Enter')
       await aliasInput.fill('海图测绘师')
-      await root.locator('.cast-alias-add').getByRole('button', { name: '添加' }).click()
+      await aliasInput.press('Enter')
 
       const chips = root.locator('.cast-alias-chip')
       assert.equal(await chips.count(), 2)
 
       const inclusionGroup = root.getByRole('group', { name: '出场带入策略' })
-      await inclusionGroup.getByRole('button', { name: '每章常驻', exact: true }).click()
+      await inclusionGroup.getByRole('button', { name: '常驻', exact: true }).click()
       await root.getByRole('button', { name: '保存角色' }).click()
       await root.locator('.cast-save-state', { hasText: '已保存' }).waitFor({ state: 'visible', timeout: 15_000 })
       const savedAliases = (await chips.allInnerTexts()).map(item => item.trim())
@@ -43,7 +43,7 @@ export const B19_STATE100_SCENARIOS = {
 
       await searchInput.fill('')
       await root.getByRole('button', { name: '移除别名「阿岚」' }).click()
-      await inclusionGroup.getByRole('button', { name: '不带入上下文', exact: true }).click()
+      await inclusionGroup.getByRole('button', { name: '不带入', exact: true }).click()
       await root.getByRole('button', { name: '保存角色' }).click()
       await root.locator('.cast-save-state', { hasText: '已保存' }).waitFor({ state: 'visible', timeout: 15_000 })
       const remainingAliases = (await chips.allInnerTexts()).map(item => item.trim())

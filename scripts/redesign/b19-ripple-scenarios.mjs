@@ -112,7 +112,9 @@ export const B19_RIPPLE_SCENARIOS = {
       await rippleDialog.getByRole('textbox', { name: '微调指令' }).fill('延后守塔人透露真相，并在第4章补齐船位图线索')
       await rippleDialog.getByRole('button', { name: '生成预览', exact: true }).click()
       await rippleDialog.getByText('越界衔接提醒').waitFor({ state: 'visible', timeout: 20_000 })
-      await rippleDialog.getByText('已有草稿，正文不会跟着改。').waitFor({ state: 'visible', timeout: 10_000 })
+      const draftNotices = rippleDialog.getByText('已有草稿，正文不会跟着改。')
+      await draftNotices.first().waitFor({ state: 'visible', timeout: 10_000 })
+      assert.ok(await draftNotices.count() >= 1)
       await rippleDialog.locator('ins').first().waitFor({ state: 'visible', timeout: 10_000 })
       await shoot('b19-ripple-3-blueprint')
 
