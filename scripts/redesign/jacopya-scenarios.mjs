@@ -18,7 +18,8 @@ export const JACOPYA_SCENARIOS = {
 
     await stage.root(page).getByRole('banner').getByRole('button', { name: `『${STAGE_SAMPLE.name}』の作品メニュー` }).click()
     await page.getByRole('menuitem', { name: '小説の分析と模倣…', exact: true }).click()
-    const dialog = page.getByRole('dialog', { name: '小説の分析と模倣' })
+    const dialog = page.getByRole('dialog')
+    await dialog.getByTestId('import-step-next').click()
     await dialog.getByTestId('import-target-new').click()
     await dialog.getByTestId('import-source-choose').click()
     const error = dialog.getByText(NAME_FIRST_JA, { exact: true })

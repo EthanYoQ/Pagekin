@@ -717,12 +717,6 @@ function BlueprintRippleDialogSession({
         && (preview.checkedFieldsByChapter[proposal.chapterNumber]?.length ?? 0) > 0
       ))
     : []
-  const selectedFieldCount = preview
-    ? selectedPending.reduce(
-        (sum, proposal) => sum + (preview.checkedFieldsByChapter[proposal.chapterNumber]?.length ?? 0),
-        0,
-      )
-    : 0
   const liveChangedChapters = useMemo(() => {
     const changed = new Set<number>()
     if (!preview) return changed
@@ -754,46 +748,69 @@ function BlueprintRippleDialogSession({
   const applyLabel = applying
     ? text('写入中…', 'Applying…', '適用中…')
     : text(
-      `接受已勾选（${selectedPending.length} 章 · ${selectedFieldCount} 项）`,
-      `Apply selected (${selectedPending.length} ${pluralEn(selectedPending.length, 'chapter')}, ${selectedFieldCount} ${pluralEn(selectedFieldCount, 'field')})`,
-      `選択した${selectedPending.length}章・${selectedFieldCount}項目を適用`,
+      `写入已选的 ${selectedPending.length} 章`,
+      `Apply ${selectedPending.length} selected ${pluralEn(selectedPending.length, 'chapter')}`,
+      `選択した${selectedPending.length}章を書き込む`,
     )
   const generateIcon = generating
     ? <LoaderCircle size={14} className="stage-update-spin" aria-hidden="true" />
     : <Sparkles size={14} aria-hidden="true" />
   const generateLabel = generating
-    ? text('生成微调预览中…', 'Generating preview…', 'プレビュー生成中…')
-    : text('生成微调预览', 'Generate preview', 'プレビュー生成')
+    ? text('生成预览中…', 'Generating preview…', 'プレビュー生成中…')
+    : text('生成预览', 'Generate preview', 'プレビュー生成')
+
+  const showFooterNextBatch = Boolean(
+    preview && hasNextBatch && !preview.result.downstreamImpactWarning,
+  )
 
   const footer = preview ? (
-    <>
-      {pendingProposals.length > 0 && (
-        <Button
-          ref={discardTriggerRef}
-          variant="text"
-          disabled={applying || confirmingDiscard}
-          onClick={() => setConfirmingDiscard(true)}
-        >
-          {text('放弃提案…', 'Discard proposal…', '提案を破棄…')}
+    <div className="stage-ripple-foot">
+      <div className="stage-ripple-foot-left">
+        {pendingProposals.length > 0 && (
+          <span className="stage-ripple-foot-count">
+            {text(
+              `已选 ${selectedPending.length} / 共 ${pendingProposals.length}`,
+              `${selectedPending.length} / ${pendingProposals.length} selected`,
+              `選択 ${selectedPending.length} / 全${pendingProposals.length}`,
+            )}
+          </span>
+        )}
+        {showFooterNextBatch && (
+          <Button variant="text" size="sm" disabled={applying} onClick={shiftToNextBatch}>
+            {text('顺延微调下一批', 'Patch next batch', '次の範囲を続けて調整')}
+          </Button>
+        )}
+        {pendingProposals.length > 0 && (
+          <Button
+            ref={discardTriggerRef}
+            variant="text"
+            size="sm"
+            disabled={applying || confirmingDiscard}
+            onClick={() => setConfirmingDiscard(true)}
+          >
+            {text('放弃提案…', 'Discard proposal…', '提案を破棄…')}
+          </Button>
+        )}
+      </div>
+      <div className="stage-ripple-foot-right">
+        <Button variant="text" disabled={applying} onClick={() => { ownsSavedDraftRef.current = false; commitPreview(null, { persist: false }); setConfirmingDiscard(false); setError(null) }}>
+          {text('返回调整', 'Back', '条件を変更')}
         </Button>
-      )}
-      <Button variant="text" disabled={applying} onClick={() => { ownsSavedDraftRef.current = false; commitPreview(null, { persist: false }); setConfirmingDiscard(false); setError(null) }}>
-        {text('返回调整', 'Back', '条件を変更')}
-      </Button>
-      <Button variant="secondary" disabled={applying} onClick={handleClose}>
-        {text('关闭', 'Close', '閉じる')}
-      </Button>
-      {pendingProposals.length > 0 && (
-        <Button
-          variant="primary"
-          disabled={applying || selectedPending.length === 0}
-          aria-busy={applying || undefined}
-          onClick={() => void applyProposals(selectedPending)}
-        >
-          {applyLabel}
+        <Button variant="text" disabled={applying} onClick={handleClose}>
+          {text('取消', 'Cancel', 'キャンセル')}
         </Button>
-      )}
-    </>
+        {pendingProposals.length > 0 && (
+          <Button
+            variant="primary"
+            disabled={applying || selectedPending.length === 0}
+            aria-busy={applying || undefined}
+            onClick={() => void applyProposals(selectedPending)}
+          >
+            {applyLabel}
+          </Button>
+        )}
+      </div>
+    </div>
   ) : (
     <>
       <Button variant="secondary" disabled={generating} onClick={handleClose}>
@@ -843,7 +860,6 @@ function BlueprintRippleDialogSession({
             onToggleChapter={handleToggleChapter}
             onToggleField={handleToggleField}
             onFocusField={handleFocusField}
-            onApplyOne={proposal => void applyProposals([proposal])}
             onShiftNextBatch={shiftToNextBatch}
             onConfirmDiscard={handleConfirmDiscard}
             onCancelDiscard={() => setConfirmingDiscard(false)}

@@ -88,10 +88,26 @@ function activeRun(definition: WorkflowDefinition): WorkflowRun {
   }
 }
 
+async function enterStep2(intentTestId?: 'import-intent-style-only' | 'import-purpose-reference' | 'import-purpose-author') {
+  const backButton = document.querySelector<HTMLButtonElement>('[data-testid="import-step-back"]')
+  if (backButton) {
+    if (!intentTestId) return
+    await act(async () => backButton.click())
+  }
+  if (intentTestId) {
+    await act(async () => page.getByTestId(intentTestId).click())
+  }
+  const nextButton = document.querySelector<HTMLButtonElement>('[data-testid="import-step-next"]')
+  if (nextButton) {
+    await act(async () => nextButton.click())
+  }
+}
+
 async function chooseCurrentSource() {
+  await enterStep2()
   await act(async () => page.getByTestId('import-target-current').click())
-  await act(async () => page.getByRole('button', { name: '选择' }).click())
-  await expect.element(page.getByText('共 1 章')).toBeVisible()
+  await act(async () => page.getByTestId('import-source-choose').click())
+  await expect.element(page.getByText(/共 1 章/)).toBeVisible()
 }
 
 beforeEach(async () => {
@@ -182,17 +198,20 @@ afterEach(async () => {
 describe('current-project reference import', () => {
   it('requires a fresh folder grant each time the import dialog opens', async () => {
     await act(async () => root.render(<ImportNovelDialog open onClose={vi.fn()} />))
+    await enterStep2()
     invoke.mockResolvedValueOnce({ grantId: 'old-folder-grant', displayName: 'Previously selected folder' })
-    await act(async () => document.querySelector<HTMLInputElement>('input[placeholder="选择项目保存目录"]')!.parentElement!.querySelector('button')!.click())
-    const location = page.getByPlaceholder('选择项目保存目录')
+    await act(async () => document.querySelector<HTMLInputElement>('input[placeholder="选择作品保存目录"]')!.parentElement!.querySelector('button')!.click())
+    const location = page.getByPlaceholder('选择作品保存目录')
     await expect.element(location).toHaveValue('Previously selected folder')
     await act(async () => root.render(<ImportNovelDialog open={false} onClose={vi.fn()} />))
     await act(async () => root.render(<ImportNovelDialog open onClose={vi.fn()} />))
+    await enterStep2()
     await expect.element(location).toHaveValue('')
     expect(invoke.mock.calls.some(([channel]) => channel === 'project:create')).toBe(false)
   })
 
   it('advertises EPUB reference import in both UI languages', async () => {
+    await enterStep2()
     await expect.element(page.getByText('支持 .txt / .md / .epub 文件（单个或多个）', { exact: true }))
       .toBeVisible()
 
@@ -202,11 +221,12 @@ describe('current-project reference import', () => {
   })
 
   it('starts a fresh source run for each ordinary file selection', async () => {
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
 
-    await act(async () => page.getByRole('button', { name: '选择' }).click())
-    await expect.element(page.getByText('共 1 章')).toBeVisible()
-    await act(async () => page.getByRole('button', { name: '选择' }).click())
+    await act(async () => page.getByTestId('import-source-choose').click())
+    await expect.element(page.getByText(/共 1 章/)).toBeVisible()
+    await act(async () => page.getByTestId('import-source-choose').click())
 
     const selectionCalls = invoke.mock.calls.filter(([channel]) => channel === 'dialog:select-novel-files')
     expect(selectionCalls).toHaveLength(2)
@@ -230,14 +250,15 @@ describe('current-project reference import', () => {
       if (channel === 'dialog:select-novel-files' && pickerOpened++ === 0) return null
       return answer(channel, ...args)
     })
-    await act(async () => page.getByPlaceholder('拆解后创建的新项目名称').fill('新书'))
-    await act(async () => document.querySelector<HTMLInputElement>('input[placeholder="选择项目保存目录"]')!.parentElement!.querySelector('button')!.click())
-    await expect.element(page.getByPlaceholder('选择项目保存目录')).toHaveValue('书稿文件夹')
+    await enterStep2()
+    await act(async () => page.getByPlaceholder('拆解后创建的新作品名称').fill('新书'))
+    await act(async () => document.querySelector<HTMLInputElement>('input[placeholder="选择作品保存目录"]')!.parentElement!.querySelector('button')!.click())
+    await expect.element(page.getByPlaceholder('选择作品保存目录')).toHaveValue('书稿文件夹')
 
     await act(async () => page.getByTestId('import-source-choose').click())
     await expect.element(page.getByTestId('import-target-current')).toHaveAttribute('aria-pressed', 'true')
     await act(async () => page.getByTestId('import-source-choose').click())
-    await expect.element(page.getByText('共 1 章')).toBeVisible()
+    await expect.element(page.getByText(/共 1 章/)).toBeVisible()
 
     expect(createProject).toHaveBeenCalledTimes(1)
     const selectionCalls = invoke.mock.calls.filter(([channel]) => channel === 'dialog:select-novel-files')
@@ -275,6 +296,7 @@ describe('current-project reference import', () => {
       return { success: true }
     })
     await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
 
     await expect.element(page.getByTestId('import-unfinished-sources'))
@@ -284,7 +306,7 @@ describe('current-project reference import', () => {
       '有文件只有标题，没有正文。请补上再重新选择。',
     )).toBeVisible()
     await act(async () => page.getByRole('button', { name: '继续导入' }).click())
-    await expect.element(page.getByText('共 1 章')).toBeVisible()
+    await expect.element(page.getByText(/共 1 章/)).toBeVisible()
 
     const selectionCalls = invoke.mock.calls.filter(([channel]) => channel === 'dialog:select-novel-files')
     expect(selectionCalls).toHaveLength(2)
@@ -321,6 +343,7 @@ describe('current-project reference import', () => {
       useLocaleStore.setState({ locale: 'zh-CN' })
       useProjectStore.setState({ currentProject: { ...project } as never })
     })
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
 
     await expect.element(page.getByTestId('import-unfinished-sources'))
@@ -359,6 +382,7 @@ describe('current-project reference import', () => {
       return { success: true }
     })
     await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
 
     await expect.element(page.getByTestId('import-resumable-run')).toHaveTextContent('出了意外问题，暂时说不清原因。请再试一次。')
@@ -380,6 +404,7 @@ describe('current-project reference import', () => {
         return { success: true }
       })
       await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+      await enterStep2()
       await act(async () => page.getByTestId('import-target-current').click())
       await expect.element(page.getByTestId('import-resumable-run')).toHaveTextContent('进度：0/1')
       return page.getByTestId('import-resumable-run').element().textContent ?? ''
@@ -424,8 +449,8 @@ describe('current-project reference import', () => {
   })
 
   it.each([
-    ['zh-CN', '选择', '等待确认的导入太多。请先完成或取消已打开的导入，再选择文件。'],
-    ['en-US', 'Choose', 'Too many imports are waiting to be confirmed. Finish or cancel the open imports, then choose files again.'],
+    ['zh-CN', '选择…', '等待确认的导入太多。请先完成或取消已打开的导入，再选择文件。'],
+    ['en-US', 'Choose…', 'Too many imports are waiting to be confirmed. Finish or cancel the open imports, then choose files again.'],
   ] as const)('explains a registered code thrown by file selection in %s instead of the raw IPC error (#484)', async (locale, choose, expected) => {
     invoke.mockImplementation(async (channel: string) => {
       if (channel === 'db:import-run-list-resumable') return []
@@ -435,6 +460,7 @@ describe('current-project reference import', () => {
       return { success: true }
     })
     await act(async () => useLocaleStore.setState({ locale }))
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
     await act(async () => page.getByRole('button', { name: choose, exact: true }).first().click())
 
@@ -455,6 +481,7 @@ describe('current-project reference import', () => {
     })
     await act(async () => useLocaleStore.setState({ locale }))
     await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
 
     const resumable = page.getByTestId('import-resumable-run')
@@ -481,13 +508,15 @@ describe('current-project reference import', () => {
     })
     await act(async () => useLocaleStore.setState({ interfaceLocale, locale: interfaceLocale === 'zh-CN' ? 'zh-CN' : 'en-US' }))
     await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
     await expect.element(page.getByTestId('import-resumable-run')).toHaveTextContent(expected)
   })
 
   it('does not reuse an ordinary selection run after the dialog closes and reopens', async () => {
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
-    await act(async () => page.getByRole('button', { name: '选择' }).click())
+    await act(async () => page.getByTestId('import-source-choose').click())
     const firstSelection = invoke.mock.calls.find(([channel]) => channel === 'dialog:select-novel-files')
 
     await act(async () => root.render(
@@ -500,7 +529,8 @@ describe('current-project reference import', () => {
           <ImportNovelDialog open onClose={vi.fn()} />
       </div>,
     ))
-    await act(async () => page.getByRole('button', { name: '选择' }).click())
+    await enterStep2()
+    await act(async () => page.getByTestId('import-source-choose').click())
 
     const selectionCalls = invoke.mock.calls.filter(([channel]) => channel === 'dialog:select-novel-files')
     expect(selectionCalls).toHaveLength(2)
@@ -517,8 +547,9 @@ describe('current-project reference import', () => {
       if (channel === 'db:blueprint-get-all') return []
       return { success: true }
     })
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
-    await act(async () => page.getByRole('button', { name: '选择' }).click())
+    await act(async () => page.getByTestId('import-source-choose').click())
     await vi.waitFor(() => expect(
       invoke.mock.calls.some(([channel]) => channel === 'dialog:select-novel-files'),
     ).toBe(true))
@@ -532,7 +563,7 @@ describe('current-project reference import', () => {
     selection.resolve({ success: true, preparation })
     await act(async () => { await Promise.resolve() })
 
-    expect(page.getByText('共 1 章').query()).toBeNull()
+    expect(page.getByText(/共 1 章/).query()).toBeNull()
     expect(startWorkflow).not.toHaveBeenCalled()
   })
 
@@ -544,7 +575,7 @@ describe('current-project reference import', () => {
       </div>,
     ))
     await chooseCurrentSource()
-    await act(async () => page.getByRole('button', { name: /导入当前项目（1 章）/ }).click())
+    await act(async () => page.getByRole('button', { name: /提取文风（1 章）/ }).click())
 
     expect(startWorkflow).toHaveBeenCalledOnce()
     expect(startWorkflow.mock.calls[0][0]).toMatchObject({ runId: 'persisted-import', uiLocale: 'zh-CN' })
@@ -563,14 +594,14 @@ describe('current-project reference import', () => {
 
   it('shows the merged new-import inspection in English without a renderer grant step', async () => {
     await act(async () => useLocaleStore.setState({ locale: 'en-US' }))
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
-    await act(async () => page.getByRole('button', { name: 'Choose' }).first().click())
+    await act(async () => page.getByRole('button', { name: 'Choose…' }).first().click())
 
     const expectedTokens = formatKTokens(estimateStyleAnalysisTokens({ totalWords: 16, chapterCount: 1, writingLanguage: 'zh-CN' }))
     await expect.element(page.getByText('1 file selected', { exact: true })).toBeVisible()
-    await expect.element(page.getByText('1 chapter', { exact: true })).toBeVisible()
-    await expect.element(page.getByText(`Style extraction: ~${expectedTokens} (1 call)`, { exact: true })).toBeVisible()
-    await expect.element(page.getByText(`Total: ~${expectedTokens} (1 model call)`, { exact: true })).toBeVisible()
+    await expect.element(page.getByText(/1 chapter,/)).toBeVisible()
+    await expect.element(page.getByTestId('reference-cost-estimate')).toHaveTextContent(`Est. 1 model call · ~${expectedTokens}`)
     expect(invoke.mock.calls.some(([channel]) => channel === 'import:inspect-source')).toBe(false)
   })
 
@@ -597,10 +628,11 @@ describe('current-project reference import', () => {
       },
     }
 
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
-    await act(async () => page.getByRole('button', { name: '选择' }).click())
+    await act(async () => page.getByTestId('import-source-choose').click())
 
-    await expect.element(page.getByText('第1章 新章节', { exact: true })).toBeVisible()
+    await expect.element(page.getByText('新章节', { exact: true })).toBeVisible()
     await expect.element(page.getByTestId('import-preview-status-1')).toHaveTextContent('新增')
     await expect.element(page.getByTestId('import-preview-status-2')).toHaveTextContent('重复')
     await expect.element(page.getByTestId('import-preview-status-3')).toHaveTextContent('冲突')
@@ -614,7 +646,7 @@ describe('current-project reference import', () => {
       duplicateChapterNumbers: [1],
     }
     await chooseCurrentSource()
-    await act(async () => page.getByRole('button', { name: /导入当前项目（1 章）/ }).click())
+    await act(async () => page.getByRole('button', { name: /提取文风（1 章）/ }).click())
 
     await expect.element(page.getByTestId('import-classification-notice')).toHaveTextContent('未创建任务，也未调用模型')
     expect(startWorkflow).not.toHaveBeenCalled()
@@ -636,14 +668,15 @@ describe('current-project reference import', () => {
     }
 
     await act(async () => page.getByTestId('import-purpose-author').click())
-    await expect.element(page.getByTestId('import-purpose-explanation')).toHaveTextContent('不可变权威定稿')
-    await expect.element(page.getByTestId('import-target-new')).toBeDisabled()
+    await expect.element(page.getByTestId('import-purpose-explanation')).toHaveTextContent('按章导入为定稿')
+    await enterStep2()
+    expect(document.querySelector('[data-testid="import-target-new"]')).toBeNull()
     await act(async () => page.getByTestId('import-source-choose').click())
-    await expect.element(page.getByTestId('author-preview-target-1')).toHaveTextContent('目标：权威正文章节 / 定稿')
-    await expect.element(page.getByTestId('author-import-confirmation-summary')).toHaveTextContent('确认前不会写入项目')
+    expect(document.querySelector('[data-testid="author-preview-target-1"]')).toBeNull()
+    await expect.element(page.getByTestId('author-import-confirmation-summary')).toHaveTextContent('确认后新增 1 章定稿，下一章是第 2 章')
     expect(invoke.mock.calls.some(([channel]) => channel === 'db:import-run-prepare-inspection')).toBe(false)
 
-    await act(async () => page.getByRole('button', { name: /确认导入（1 章）/ }).click())
+    await act(async () => page.getByRole('button', { name: '导入 1 章' }).click())
 
     expect(startWorkflow).toHaveBeenCalledOnce()
     const workflow = startWorkflow.mock.calls[0][0] as WorkflowDefinition
@@ -660,29 +693,29 @@ describe('current-project reference import', () => {
   })
 
   it('shows the continuity requests with modular inference toggles and freezes the selected inference options', async () => {
-    await act(async () => page.getByTestId('import-purpose-author').click())
+    await enterStep2('import-purpose-author')
     const styleOption = page.getByRole('checkbox', { name: '文风' })
     const globalOption = page.getByRole('checkbox', { name: '设定与角色' })
     const blueprintOption = page.getByRole('checkbox', { name: '逐章蓝图' })
     await expect.element(styleOption).toBeChecked()
     await expect.element(globalOption).toBeChecked()
     await expect.element(blueprintOption).toBeChecked()
-    await expect.element(page.getByText(/只补空白，不覆盖已有内容/)).toBeInTheDocument()
+    await expect.element(page.getByText('只补空白', { exact: true })).toBeInTheDocument()
     await act(async () => page.getByTestId('import-source-choose').click())
     const workload = page.getByTestId('author-import-workload')
-    await expect.element(workload).toHaveTextContent('新增 1 章通常需 2 次 AI 请求')
-    await expect.element(workload).toHaveTextContent('已勾选反推')
+    await expect.element(workload).toHaveTextContent('每章还会整理要点和角色状态，约 2 次 AI 调用。')
+    await expect.element(workload).toHaveTextContent('同时补全：')
 
     await act(async () => page.getByText('文风', { exact: true }).click())
     await act(async () => page.getByText('设定与角色', { exact: true }).click())
     await act(async () => page.getByText('逐章蓝图', { exact: true }).click())
     await expect.element(styleOption).not.toBeChecked()
-    await expect.element(workload).toHaveTextContent('新增 1 章通常需 2 次 AI 请求')
-    await expect.element(workload).not.toHaveTextContent('已勾选反推')
+    await expect.element(workload).toHaveTextContent('每章还会整理要点和角色状态，约 2 次 AI 调用。')
+    await expect.element(workload).not.toHaveTextContent('同时补全：')
     expect(document.body.textContent).not.toMatch(/预估 AI 消耗|预计耗时/)
 
     await act(async () => page.getByText('文风', { exact: true }).click())
-    await act(async () => page.getByRole('button', { name: /确认导入（1 章）/ }).click())
+    await act(async () => page.getByRole('button', { name: '导入 1 章' }).click())
     const prepareCall = invoke.mock.calls.find(([channel]) => channel === 'db:import-run-prepare-inspection')
     expect(prepareCall?.[1]).toMatchObject({
       purpose: 'author-manuscript',
@@ -695,11 +728,12 @@ describe('current-project reference import', () => {
 
   it('counts only new author chapters in the workload and hides it for an exact duplicate', async () => {
     authorPreview = { ...authorPreview, chapterCount: 9, newChapterNumbers: [3, 4, 5, 6, 7, 8, 9], duplicateChapterNumbers: [1, 2] }
-    await act(async () => page.getByTestId('import-purpose-author').click())
+    await enterStep2('import-purpose-author')
+    await expect.element(page.getByTestId('import-current-project-name')).toHaveTextContent('当前作品：Current Project')
     await act(async () => page.getByTestId('import-source-choose').click())
-    await expect.element(page.getByTestId('author-import-workload')).toHaveTextContent('新增 7 章通常需 14 次 AI 请求')
+    await expect.element(page.getByTestId('author-import-workload')).toHaveTextContent('约 14 次 AI 调用')
     await act(async () => useLocaleStore.setState({ locale: 'en-US' }))
-    await expect.element(page.getByTestId('author-import-workload')).toHaveTextContent('Adding 7 new chapters usually takes 14 AI requests')
+    await expect.element(page.getByTestId('author-import-workload')).toHaveTextContent('about 14 AI calls')
     authorPreview = { ...authorPreview, classification: 'exact-duplicate', newChapterNumbers: [], duplicateChapterNumbers: [1, 2, 3, 4, 5, 6, 7, 8, 9] }
     await act(async () => page.getByTestId('import-source-choose').click())
     await expect.element(page.getByTestId('author-import-confirmation-summary')).toHaveTextContent('already')
@@ -707,32 +741,32 @@ describe('current-project reference import', () => {
   })
 
   it('不勾选反推时创建请求冻结 false', async () => {
-    await act(async () => page.getByTestId('import-purpose-author').click())
+    await enterStep2('import-purpose-author')
     await act(async () => page.getByText('文风', { exact: true }).click())
     await act(async () => page.getByText('设定与角色', { exact: true }).click())
     await act(async () => page.getByText('逐章蓝图', { exact: true }).click())
     await act(async () => page.getByTestId('import-source-choose').click())
-    await act(async () => page.getByRole('button', { name: /确认导入（1 章）/ }).click())
+    await act(async () => page.getByRole('button', { name: '导入 1 章' }).click())
     const prepareCall = invoke.mock.calls.find(([channel]) => channel === 'db:import-run-prepare-inspection')
     expect(prepareCall?.[1]).toMatchObject({ authorInference: false })
   })
 
   it('supports 3-intent reference decomposition with modular checkboxes and disables start when 0 modules are checked', async () => {
-    await act(async () => page.getByTestId('import-purpose-reference').click())
+    await enterStep2('import-purpose-reference')
     await expect.element(page.getByTestId('reference-isolation-notice')).toBeVisible()
     await act(async () => page.getByTestId('import-target-current').click())
     await act(async () => page.getByTestId('import-source-choose').click())
-    await expect.element(page.getByText('共 1 章')).toBeVisible()
+    await expect.element(page.getByText(/共 1 章/)).toBeVisible()
 
     const styleBox = page.getByRole('checkbox', { name: /文风与节奏/ })
     await expect.element(styleBox).toBeChecked()
     await act(async () => page.getByText('文风与节奏', { exact: true }).click())
     await expect.element(page.getByRole('alert')).toHaveTextContent('请至少勾选一项要拆解的内容')
-    await expect.element(page.getByRole('button', { name: /导入当前项目（1 章）/ })).toBeDisabled()
+    await expect.element(page.getByRole('button', { name: /开始拆解（1 章）/ })).toBeDisabled()
 
     await act(async () => page.getByText('逐章细纲样本', { exact: true }).click())
-    await expect.element(page.getByTestId('reference-blueprints-calls')).toHaveTextContent('预计 1 次调用')
-    await expect.element(page.getByRole('button', { name: /导入当前项目（1 章）/ })).not.toBeDisabled()
+    await expect.element(page.getByTestId('reference-blueprints-calls')).toHaveTextContent('调用 1 次')
+    await expect.element(page.getByRole('button', { name: /开始拆解（1 章）/ })).not.toBeDisabled()
   })
 
   it('keeps the full incremental author preview visible while launching a new-only commit run', async () => {
@@ -796,14 +830,15 @@ describe('current-project reference import', () => {
       return { success: true }
     })
 
-    await act(async () => page.getByTestId('import-purpose-author').click())
+    await enterStep2('import-purpose-author')
+    await expect.element(page.getByTestId('import-current-project-name')).toHaveTextContent('当前作品：Current Project')
     await act(async () => page.getByTestId('import-source-choose').click())
     await expect.element(page.getByTestId('author-import-confirmation-summary'))
-      .toHaveTextContent('新增 1 章权威定稿')
-    await expect.element(page.getByTestId('author-preview-target-1')).toHaveTextContent('相同定稿（跳过）')
-    await expect.element(page.getByTestId('author-preview-target-3')).toHaveTextContent('权威正文章节 / 定稿')
+      .toHaveTextContent('新增 1 章定稿')
+    await expect.element(page.getByTestId('author-preview-target-1')).toHaveTextContent('已有相同定稿，将跳过')
+    expect(container.querySelector('[data-testid="author-preview-target-3"]')).toBeNull()
 
-    await act(async () => page.getByRole('button', { name: /确认导入（3 章）/ }).click())
+    await act(async () => page.getByRole('button', { name: /导入 3 章/ }).click())
     expect(startWorkflow).toHaveBeenCalledOnce()
     expect(startWorkflow.mock.calls[0][0]).toMatchObject({
       runId: 'incremental-author-run',
@@ -891,12 +926,12 @@ describe('current-project reference import', () => {
       return { success: true }
     })
     await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
-    await act(async () => page.getByTestId('import-purpose-author').click())
+    await enterStep2('import-purpose-author')
     await expect.element(page.getByTestId('import-resumable-choice-stale-precommit-author-run')).toBeVisible()
     await act(async () => page.getByTestId('import-source-choose').click())
     await expect.element(page.getByTestId('author-import-confirmation-summary'))
-      .toHaveTextContent('新增 1 章权威定稿')
-    await act(async () => page.getByRole('button', { name: /确认导入（3 章）/ }).click())
+      .toHaveTextContent('新增 1 章定稿')
+    await act(async () => page.getByRole('button', { name: /导入 3 章/ }).click())
 
     expect(startWorkflow).toHaveBeenCalledOnce()
     expect(startWorkflow.mock.calls[0][0]).toMatchObject({ runId: freshRun.id })
@@ -906,12 +941,12 @@ describe('current-project reference import', () => {
   it('shows the English author purpose, chapter target, and explicit confirmation action', async () => {
     await act(async () => useLocaleStore.setState({ locale: 'en-US' }))
     await act(async () => page.getByTestId('import-purpose-author').click())
-    await expect.element(page.getByTestId('import-purpose-explanation')).toHaveTextContent('authoritative finalized text')
+    await expect.element(page.getByTestId('import-purpose-explanation')).toHaveTextContent('finalized text')
+    await enterStep2()
     await act(async () => page.getByTestId('import-source-choose').click())
 
-    await expect.element(page.getByText('Chapter 1 Start', { exact: true })).toBeVisible()
-    await expect.element(page.getByTestId('author-preview-target-1')).toHaveTextContent('Target: authoritative manuscript / finalized')
-    await expect.element(page.getByRole('button', { name: 'Confirm import (1 chapter)' })).toBeVisible()
+    await expect.element(page.getByText('Start', { exact: true })).toBeVisible()
+    await expect.element(page.getByRole('button', { name: 'Import 1 chapter' })).toBeVisible()
   })
 
   it('blocks a non-contiguous author manifest with an actionable first missing chapter', async () => {
@@ -923,31 +958,34 @@ describe('current-project reference import', () => {
       newChapterNumbers: [2],
       chapters: [{ number: 2, title: 'Later', wordCount: 16, disposition: 'new' }],
     }
-    await act(async () => page.getByTestId('import-purpose-author').click())
+    await enterStep2('import-purpose-author')
+    await expect.element(page.getByTestId('import-current-project-name')).toHaveTextContent('当前作品：Current Project')
     await act(async () => page.getByTestId('import-source-choose').click())
 
     await expect.element(page.getByText(/请从第 1 章开始/)).toBeVisible()
-    await expect.element(page.getByRole('button', { name: /确认导入/ })).toBeDisabled()
+    await expect.element(page.getByRole('button', { name: /导入 1 章/ })).toBeDisabled()
     expect(invoke.mock.calls.some(([channel]) => channel === 'db:import-run-prepare-inspection')).toBe(false)
   })
 
   it('fails closed when the project authority changes after author preview', async () => {
     prepareErrorCode = 'AUTHOR_IMPORT_PREVIEW_STALE'
-    await act(async () => page.getByTestId('import-purpose-author').click())
+    await enterStep2('import-purpose-author')
+    await expect.element(page.getByTestId('import-current-project-name')).toHaveTextContent('当前作品：Current Project')
     await act(async () => page.getByTestId('import-source-choose').click())
-    await act(async () => page.getByRole('button', { name: /确认导入（1 章）/ }).click())
+    await act(async () => page.getByRole('button', { name: /导入 1 章/ }).click())
 
     await expect.element(page.getByText('项目或作者原稿清单已变化，请重新选择文件并确认预览。')).toBeVisible()
     expect(startWorkflow).not.toHaveBeenCalled()
-    await expect.element(page.getByRole('button', { name: /确认导入（0 章）/ })).toBeDisabled()
+    await expect.element(page.getByRole('button', { name: '导入原稿' })).toBeDisabled()
   })
 
   it('localizes a stale author preview error in English without exposing Chinese main-process text', async () => {
     prepareErrorCode = 'AUTHOR_IMPORT_PREVIEW_STALE'
     await act(async () => useLocaleStore.setState({ locale: 'en-US' }))
-    await act(async () => page.getByTestId('import-purpose-author').click())
+    await enterStep2('import-purpose-author')
+    await expect.element(page.getByTestId('import-current-project-name')).toHaveTextContent('Current book: Current Project')
     await act(async () => page.getByTestId('import-source-choose').click())
-    await act(async () => page.getByRole('button', { name: 'Confirm import (1 chapter)' }).click())
+    await act(async () => page.getByRole('button', { name: 'Import 1 chapter' }).click())
 
     await expect.element(page.getByText(
       'The project or author manuscript changed. Select the files again and confirm the preview.',
@@ -962,9 +1000,9 @@ describe('current-project reference import', () => {
       duplicateChapterNumbers: [],
     }
     await chooseCurrentSource()
-    await act(async () => page.getByRole('button', { name: /导入当前项目（1 章）/ }).click())
+    await act(async () => page.getByRole('button', { name: /提取文风（1 章）/ }).click())
 
-    await expect.element(page.getByText(/以下章节号已有不同参照内容.*1/)).toBeVisible()
+    await expect.element(page.getByText(/以下章节号已有不同参考资料.*1/)).toBeVisible()
     expect(startWorkflow).not.toHaveBeenCalled()
   })
 
@@ -977,6 +1015,7 @@ describe('current-project reference import', () => {
       return { success: true }
     })
     await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
     await expect.element(page.getByTestId('import-resumable-run')).toHaveTextContent('出了意外问题，暂时说不清原因。请再试一次。')
     expect(container.textContent).not.toContain('provider unavailable')
@@ -1021,6 +1060,7 @@ describe('current-project reference import', () => {
         }],
       })
     })
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
     await expect.element(page.getByRole('button', { name: '继续导入' })).toBeDisabled()
     await expect.element(page.getByTestId('import-resumable-run')).toHaveTextContent(/阶段：为缺蓝图的章补蓝图；进度：\d+\/\d+/)
@@ -1045,8 +1085,7 @@ describe('current-project reference import', () => {
       return { success: true }
     })
     await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
-    await act(async () => page.getByTestId('import-target-current').click())
-    await act(async () => page.getByTestId('import-purpose-author').click())
+    await enterStep2('import-purpose-author')
 
     await expect.element(page.getByTestId('import-resumable-run')).toHaveTextContent('出了意外问题，暂时说不清原因。请再试一次。')
     expect(container.textContent).not.toContain('continuity unavailable')
@@ -1077,6 +1116,7 @@ describe('current-project reference import', () => {
       return { success: true }
     })
     await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
 
     expect(page.getByRole('button', { name: '重新开始' }).query()).toBeNull()
@@ -1141,6 +1181,7 @@ describe('current-project reference import', () => {
       return { success: true }
     })
     await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
     const recoveryCallOffset = invoke.mock.calls.length
 
@@ -1184,6 +1225,7 @@ describe('current-project reference import', () => {
       useLocaleStore.setState({ locale: 'zh-CN' })
       useProjectStore.setState({ currentProject: { ...project } as never })
     })
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
 
     await act(async () => page.getByRole('button', { name: '继续导入' }).click())
@@ -1234,18 +1276,19 @@ describe('current-project reference import', () => {
       useLocaleStore.setState({ locale: 'zh-CN' })
       useProjectStore.setState({ currentProject: { ...project } as never })
     })
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
 
     await act(async () => page.getByRole('button', { name: '重新开始' }).click())
 
-    await expect.element(page.getByText('共 2 章', { exact: true })).toBeVisible()
+    await expect.element(page.getByText(/共 2 章/)).toBeVisible()
     const selectionCall = invoke.mock.calls.find(([channel]) => channel === 'dialog:select-novel-files')
     expect(selectionCall?.[1]).toMatchObject({
       runId: 'restarted-parsing', purpose: 'reference', locale: 'en-US',
     })
     expect(startWorkflow).not.toHaveBeenCalled()
 
-    await act(async () => page.getByRole('button', { name: /导入当前项目（2 章）/ }).click())
+    await act(async () => page.getByRole('button', { name: /开始拆解（2 章）/ }).click())
     expect(startWorkflow).toHaveBeenCalledOnce()
     expect(startWorkflow.mock.calls[0][0]).toMatchObject({ runId: 'restarted-parsing', uiLocale: 'en-US' })
   })
@@ -1262,6 +1305,7 @@ describe('current-project reference import', () => {
       return { success: true }
     })
     await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
 
     await act(async () => page.getByRole('button', { name: '重新开始' }).click())
@@ -1305,6 +1349,7 @@ describe('current-project reference import', () => {
       return { success: true }
     })
     await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
 
     await expect.element(page.getByTestId('import-resumable-choice-parsing-progress')).toHaveTextContent('2/4')
@@ -1344,6 +1389,7 @@ describe('current-project reference import', () => {
       return { success: true }
     })
     await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
 
     await expect.element(page.getByTestId('import-resumable-runs')).toBeVisible()
@@ -1355,7 +1401,7 @@ describe('current-project reference import', () => {
     const selectionCall = invoke.mock.calls.find(([channel]) => channel === 'dialog:select-novel-files')
     expect(selectionCall?.[1]).toMatchObject({ runId: 'second-run', purpose: 'reference' })
     expect(startWorkflow).not.toHaveBeenCalled()
-    await expect.element(page.getByText('共 8 章')).toBeVisible()
+    await expect.element(page.getByText(/共 8 章/)).toBeVisible()
   })
 
   it('lists two unfinished runs in English and restarts the run the user selects', async () => {
@@ -1388,9 +1434,10 @@ describe('current-project reference import', () => {
       useLocaleStore.setState({ locale: 'en-US' })
       useProjectStore.setState({ currentProject: { ...project } as never })
     })
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
 
-    await expect.element(page.getByText('Resumable imports', { exact: true })).toBeVisible()
+    await expect.element(page.getByText('Resumable import', { exact: true })).toBeVisible()
     await expect.element(page.getByText('stars.txt', { exact: true })).toBeVisible()
     await expect.element(page.getByText('rain.txt', { exact: true })).toBeVisible()
     await act(async () => page.getByTestId('import-resumable-choice-second-run').click())
@@ -1402,9 +1449,9 @@ describe('current-project reference import', () => {
 })
 
 describe('新外壳里的导入对话框', () => {
-  it('同屏只有一个上墨的主按钮：用途、目标与可续导入的选中项是带对勾的次按钮', async () => {
+  it('同屏只有一个上墨的主按钮：步骤一三选一单选卡片，步骤二目标分段与可续导入次按钮', async () => {
     await act(async () => root.render(<div className="paper-ink"><ImportNovelDialog open onClose={vi.fn()} /></div>))
-    expect([...document.querySelectorAll('[role="dialog"] .pi-btn--primary')].map(button => button.textContent)).toEqual(['开始提取文风（0 章）'])
+    expect([...document.querySelectorAll('[role="dialog"] .pi-btn--primary')].map(button => button.textContent)).toEqual(['下一步'])
     await act(async () => root.render(<div />))
     invoke.mockImplementation(async (channel: string) => {
       if (channel === 'db:import-run-list-resumable') return [importRun({ id: 'first-run', status: 'failed' }), importRun({ id: 'second-run', status: 'failed' })]
@@ -1413,24 +1460,21 @@ describe('新外壳里的导入对话框', () => {
       return { success: true }
     })
     await act(async () => root.render(<div className="paper-ink"><ImportNovelDialog open onClose={vi.fn()} /></div>))
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
     await expect.element(page.getByTestId('import-resumable-runs')).toBeVisible()
     const dialog = document.querySelector('[role="dialog"]')!
-    expect([...dialog.querySelectorAll('.pi-btn--primary:not(:disabled)')].map(button => button.textContent)).toEqual(['继续导入'])
+    expect([...dialog.querySelectorAll('.pi-btn--primary')].map(button => button.textContent)).toEqual(['开始拆解'])
     const toggles = [...dialog.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')]
     expect(toggles.map(button => [button.dataset.testid, button.getAttribute('aria-pressed')])).toEqual([
-      ['import-intent-style-only', 'false'],
-      ['import-purpose-reference', 'true'],
-      ['import-purpose-author', 'false'],
-      ['import-target-new', 'false'],
-      ['import-target-current', 'true'],
       ['import-resumable-choice-first-run', 'true'],
       ['import-resumable-choice-second-run', 'false'],
+      ['import-target-new', 'false'],
+      ['import-target-current', 'true'],
     ])
     const pressed = getComputedStyle(page.getByTestId('import-target-current').element())
     const raised = getComputedStyle(page.getByTestId('import-target-new').element())
     expect(pressed.backgroundColor).not.toBe(raised.backgroundColor)
-    expect(pressed.borderTopColor).not.toBe(raised.borderTopColor)
     await page.screenshot({ path: '../../../../.runtime/rdx3-shots/import-dialog-stage.png' })
   })
 
@@ -1439,26 +1483,27 @@ describe('新外壳里的导入对话框', () => {
     dark: { layer: 'rgb(29, 29, 34)', accent: 'rgb(169, 190, 240)' },
   }
 
-  it.each(['light', 'dark'] as const)('选中项有对勾和强调色边线，边线对底色不低于 3:1，文字不低于 4.5:1（%s）', async (theme) => {
+  it.each(['light', 'dark'] as const)('选中项有单选勾选和强调色边线，边线对底色不低于 3:1，文字不低于 4.5:1（%s）', async (theme) => {
     const restore = useThemeStore.getState()
     useThemeStore.setState({ resolvedTheme: theme })
     try {
       await act(async () => root.render(<div />))
-      await act(async () => root.render(<div className="paper-ink"><ImportNovelDialog open onClose={vi.fn()} /></div>))
+      await act(async () => root.render(<div className="paper-ink" data-theme={theme}><ImportNovelDialog open onClose={vi.fn()} /></div>))
       const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
       const layer = getComputedStyle(dialog).backgroundColor
       const on = page.getByTestId('import-intent-style-only').element()
       const off = page.getByTestId('import-purpose-author').element()
       const style = getComputedStyle(on)
       const fill = composite(style.backgroundColor, layer)
+      const accentRing = style.boxShadow.match(/rgb\([^)]+\)/)?.[0] ?? ''
       expect({
         layer,
-        border: style.borderTopColor,
-        check: on.querySelector('svg.lucide-check') !== null,
-        offCheck: off.querySelector('svg.lucide-check') !== null,
-        edge: contrast(style.borderTopColor, layer) >= 3,
+        ring: accentRing,
+        checked: on.querySelector<HTMLInputElement>('input[type="radio"]')?.checked ?? false,
+        offChecked: off.querySelector<HTMLInputElement>('input[type="radio"]')?.checked ?? true,
+        edge: contrast(accentRing, layer) >= 3,
         text: contrast(style.color, fill) >= 4.5,
-      }).toEqual({ layer: INK[theme].layer, border: INK[theme].accent, check: true, offCheck: false, edge: true, text: true })
+      }).toEqual({ layer: INK[theme].layer, ring: INK[theme].accent, checked: true, offChecked: false, edge: true, text: true })
       await page.screenshot({ path: `../../../../.runtime/rdx3-shots/import-dialog-selected-${theme}.png` })
     } finally {
       useThemeStore.setState(restore, true)
@@ -1468,9 +1513,9 @@ describe('新外壳里的导入对话框', () => {
 
 describe('导入预览的字数单位跟作品写作语言走', () => {
   it.each([
-    ['en-US', 'zh-CN', 'zh-CN', '选择', ['80,000 词', '平均每章 16 词', '10 词']],
-    ['zh-CN', 'en-US', 'en-US', 'Choose', ['80,000 characters', 'Average 16 characters/chapter', '10 characters']],
-    ['zh-CN', 'ja-JP', 'en-US', '選択', ['80,000字', '平均16字/章', '10字']],
+    ['en-US', 'zh-CN', 'zh-CN', '选择…', [/80,000 词/, /^平均每章 16 词$/, /^10 词$/]],
+    ['zh-CN', 'en-US', 'en-US', 'Choose…', [/80,000 characters/, /^Average 16 characters\/chapter$/, /^10 characters$/]],
+    ['zh-CN', 'ja-JP', 'en-US', '選択…', [/80,000字/, /^平均16字\/章$/, /^10字$/]],
   ] as const)('%s 作品在 %s 界面', async (writingLanguage, interfaceLocale, locale, choose, shown) => {
     useProjectStore.setState({ currentProject: { ...project, novelConfig: { ...project.novelConfig, writingLanguage } } as never })
     useLocaleStore.setState({ interfaceLocale, locale })
@@ -1482,9 +1527,10 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
         preview: [{ number: 1, title: 'One', wordCount: 10, targetStatus: 'new' }],
       },
     }
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
     await act(async () => page.getByRole('button', { name: choose, exact: true }).click())
-    for (const text of shown) await expect.element(page.getByText(text, { exact: true })).toBeVisible()
+    for (const pattern of shown) await expect.element(page.getByText(pattern)).toBeVisible()
   })
 
   it('切换到另一种写作语言的作品后，已有预览仍按被检查作品的单位显示', async () => {
@@ -1498,8 +1544,9 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
         preview: [{ number: 1, title: 'One', wordCount: 10, targetStatus: 'new' }],
       },
     }
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
-    await act(async () => page.getByRole('button', { name: '选择', exact: true }).click())
+    await act(async () => page.getByRole('button', { name: '选择…', exact: true }).click())
     await expect.element(page.getByText('平均每章 10 词', { exact: true })).toBeVisible()
     await act(async () => useProjectStore.setState({ currentProject: { ...project, novelConfig: { ...project.novelConfig, writingLanguage: 'zh-CN' } } as never }))
     await expect.element(page.getByText('平均每章 10 词', { exact: true })).toBeVisible()
@@ -1514,9 +1561,10 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
       if (channel === 'db:import-run-list-resumable') return Promise.resolve([])
       return Promise.resolve({ success: true })
     })
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
     await act(async () => page.getByTestId('import-source-choose').click())
-    await act(async () => page.getByTestId('import-purpose-reference').click())
+    await enterStep2('import-purpose-reference')
 
     await act(async () => {
       resolveSelection?.({
@@ -1556,11 +1604,12 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
       if (channel === 'db:import-run-list-resumable') return Promise.resolve([])
       return Promise.resolve({ success: true })
     })
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
     await act(async () => page.getByTestId('import-source-choose').click())
     await expect.element(page.getByTestId('import-source-choose')).toBeDisabled()
 
-    await act(async () => page.getByTestId('import-purpose-reference').click())
+    await enterStep2('import-purpose-reference')
     await expect.element(page.getByTestId('import-source-choose')).toBeEnabled()
 
     await act(async () => page.getByTestId('import-source-choose').click())
@@ -1643,10 +1692,10 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
       return { success: true }
     })
 
-    await act(async () => page.getByTestId('import-purpose-reference').click())
+    await enterStep2('import-purpose-reference')
     await act(async () => page.getByTestId('import-target-current').click())
     await act(async () => page.getByTestId('import-source-choose').click())
-    await expect.element(page.getByText('共 2 章', { exact: true })).toBeVisible()
+    await expect.element(page.getByText(/共 2 章/)).toBeVisible()
 
     await act(async () => page.getByText('逐章细纲样本').click())
     await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] .pi-btn--primary')!.click())
@@ -1744,7 +1793,7 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
 
     await expect.element(page.getByTestId('import-resumable-choice-ref-knowledge-only-parsing')).toBeVisible()
     const styleBox = page.getByRole('checkbox', { name: /文风与节奏/ })
-    const knowledgeBox = page.getByRole('checkbox', { name: /参考知识与设定查阅/ })
+    const knowledgeBox = page.getByRole('checkbox', { name: /设定查阅资料/ })
     await expect.element(styleBox).not.toBeChecked()
     await expect.element(knowledgeBox).toBeChecked()
 
@@ -1784,9 +1833,10 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
     })
 
     await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
     await expect.element(page.getByTestId('import-resumable-choice-failed-decompose-1')).toBeVisible()
-    await expect.element(page.getByRole('checkbox', { name: /宏观结构与设定借鉴/ })).toBeChecked()
+    await expect.element(page.getByRole('checkbox', { name: /宏观结构与设定/ })).toBeChecked()
     await expect.element(page.getByRole('checkbox', { name: /逐章细纲样本/ })).toBeChecked()
     await expect.element(page.getByRole('checkbox', { name: /文风与节奏/ })).not.toBeChecked()
 
@@ -1861,10 +1911,10 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
       return { success: true }
     })
 
-    await act(async () => page.getByTestId('import-purpose-reference').click())
+    await enterStep2('import-purpose-reference')
     await act(async () => page.getByTestId('import-target-current').click())
     await act(async () => page.getByTestId('import-source-choose').click())
-    await expect.element(page.getByText('共 2 章', { exact: true })).toBeVisible()
+    await expect.element(page.getByText(/共 2 章/)).toBeVisible()
 
     await act(async () => page.getByText('逐章细纲样本').click())
     await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] .pi-btn--primary')!.click())
@@ -1904,6 +1954,7 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
     })
 
     await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
     await expect.element(page.getByTestId('import-resumable-choice-isolated-uncheck-all')).toBeVisible()
 
@@ -1936,10 +1987,11 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
     })
 
     await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
     await expect.element(page.getByTestId('import-resumable-choice-isolated-bp-run')).toBeVisible()
 
-    await act(async () => page.getByTestId('import-intent-style-only').click())
+    await enterStep2('import-intent-style-only')
     await expect.element(page.getByTestId('import-resumable-option-conflict'))
       .toHaveTextContent('参考书拆解不能改为仅学文风，请选参考书拆解或新建导入。')
     await expect.element(page.getByRole('button', { name: '继续导入' })).toBeDisabled()
@@ -1967,13 +2019,13 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
     })
 
     await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
     await expect.element(page.getByTestId('import-resumable-choice-legacy-fill-empty-run')).toBeVisible()
 
-    expect(page.getByTestId('import-purpose-reference').element().getAttribute('aria-pressed')).toBe('true')
-    expect(page.getByTestId('import-intent-style-only').element().getAttribute('aria-pressed')).toBe('false')
-    await expect.element(page.getByRole('checkbox', { name: /参考知识与设定查阅/ })).toBeChecked()
-    await expect.element(page.getByRole('checkbox', { name: /宏观结构与设定借鉴/ })).toBeChecked()
+    await expect.element(page.getByRole('heading', { name: '拆解参考书' })).toBeVisible()
+    await expect.element(page.getByRole('checkbox', { name: /设定查阅资料/ })).toBeChecked()
+    await expect.element(page.getByRole('checkbox', { name: /宏观结构与设定/ })).toBeChecked()
     await expect.element(page.getByRole('checkbox', { name: /逐章细纲样本/ })).not.toBeChecked()
     await expect.element(page.getByTestId('import-legacy-checkpoint-note'))
       .toHaveTextContent('该历史任务创建于旧版本，将继续按原方式补全空设定。')
@@ -2020,6 +2072,7 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
     })
 
     await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
     await expect.element(page.getByTestId('import-resumable-choice-style-parsing-pending')).toBeVisible()
     await expect.element(page.getByTestId('import-resumable-choice-isolated-global-target')).toBeVisible()
@@ -2034,8 +2087,8 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
     })
 
     await act(async () => page.getByTestId('import-resumable-choice-isolated-global-target').click())
-    expect(page.getByTestId('import-purpose-reference').element().getAttribute('aria-pressed')).toBe('true')
-    await expect.element(page.getByRole('checkbox', { name: /宏观结构与设定借鉴/ })).toBeChecked()
+    await expect.element(page.getByRole('heading', { name: '拆解参考书' })).toBeVisible()
+    await expect.element(page.getByRole('checkbox', { name: /宏观结构与设定/ })).toBeChecked()
 
     await act(async () => {
       pendingSelection.resolve({
@@ -2052,7 +2105,7 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
     })
 
     expect(container.textContent).not.toContain('共 1 章')
-    expect(page.getByTestId('import-purpose-reference').element().getAttribute('aria-pressed')).toBe('true')
+    await expect.element(page.getByRole('heading', { name: '拆解参考书' })).toBeVisible()
     expect(startWorkflow).not.toHaveBeenCalled()
   })
 
@@ -2110,6 +2163,7 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
     })
 
     await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
     await expect.element(page.getByTestId('import-resumable-choice-prepared-editable-run')).toBeVisible()
 
@@ -2132,7 +2186,7 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
     await vi.waitFor(() => expect(startWorkflow).toHaveBeenCalledTimes(1))
 
     await act(async () => page.getByTestId('import-resumable-choice-fully-parsed-editable-run').click())
-    await act(async () => page.getByText('宏观结构与设定借鉴').click())
+    await act(async () => page.getByText('宏观结构与设定').click())
     await act(async () => page.getByRole('button', { name: '继续导入' }).click())
 
     await vi.waitFor(() => {
@@ -2173,6 +2227,7 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
     })
 
     await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
     await expect.element(page.getByTestId('import-resumable-choice-locked-stage-run')).toBeVisible()
     await expect.element(page.getByRole('button', { name: '继续导入' })).toBeEnabled()
@@ -2236,24 +2291,26 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
     })
 
     await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
-    await act(async () => page.getByTestId('import-target-current').click())
     await act(async () => page.getByTestId('import-purpose-reference').click())
 
     const activeCard = page.getByTestId('import-purpose-reference').element() as HTMLElement
     expect(getComputedStyle(activeCard).fontFamily).toBe(getComputedStyle(activeCard.parentElement!).fontFamily)
 
+    await enterStep2()
+    await act(async () => page.getByTestId('import-target-current').click())
+
     await act(async () => page.getByText('文风与节奏').click())
-    await act(async () => page.getByText('参考知识与设定查阅').click())
+    await act(async () => page.getByText('设定查阅资料').click())
     await act(async () => page.getByTestId('import-source-choose').click())
 
     await expect.element(page.getByTestId('reference-cost-estimate')).toBeVisible()
     const estimateText = page.getByTestId('reference-cost-estimate').element().textContent ?? ''
-    expect(estimateText).toContain('仅建立独立参考知识索引，不调用生成模型')
+    expect(estimateText).toContain('仅建立参考索引，不调用生成模型')
     expect(estimateText).not.toContain('~0K')
-    expect(estimateText).not.toContain('0 次模型调用')
+    expect(estimateText).not.toContain('0 次')
 
-    await act(async () => page.getByTestId('import-purpose-reference').click())
-    await expect.element(page.getByText('共 6 章')).toBeVisible()
+    await enterStep2('import-purpose-reference')
+    await expect.element(page.getByText(/共 6 章/)).toBeVisible()
     await expect.element(page.getByTestId('reference-cost-estimate')).toBeVisible()
   })
 
@@ -2296,7 +2353,7 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
     })
 
     await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
-    await act(async () => page.getByTestId('import-purpose-author').click())
+    await enterStep2('import-purpose-author')
     await expect.element(page.getByTestId('import-resumable-choice-author-publish-editable')).toBeVisible()
 
     const authorCheckboxes = () => [...page.getByTestId('author-inference-option').element().querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
@@ -2371,7 +2428,7 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
     })
 
     await act(async () => useProjectStore.setState({ currentProject: { ...project } as never }))
-    await act(async () => page.getByTestId('import-purpose-author').click())
+    await enterStep2('import-purpose-author')
     await expect.element(page.getByTestId('import-resumable-choice-author-publish-retry-cache')).toBeVisible()
 
     await act(async () => page.getByTestId('author-inference-option').getByText('文风').click())
@@ -2492,6 +2549,7 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
       return { success: true }
     })
 
+    await enterStep2()
     await act(async () => page.getByTestId('import-target-current').click())
     await act(async () => page.getByTestId('import-source-choose').click())
 
@@ -2499,17 +2557,17 @@ describe('导入预览的字数单位跟作品写作语言走', () => {
     const mixedReport = page.getByTestId('style-sample-report').element().textContent ?? ''
     const expectedMixedTokens = formatKTokens(estimateStyleAnalysisTokens({ styleSample: { sampledTokens: 6900 }, writingLanguage: 'zh-CN' }))
     const expectedShortTokens = formatKTokens(estimateStyleAnalysisTokens({ styleSample: { sampledTokens: 700 }, writingLanguage: 'zh-CN' }))
-    expect(mixedReport).toContain('已选取 3 个有效样章，预计调用 1 次模型')
+    expect(mixedReport).toContain('已选取 3 个有效样章，调用 1 次模型')
     expect(mixedReport).toContain('另有 2 章因正文过短未采用')
-    expect(page.getByTestId('reference-cost-estimate').element().textContent).toContain(`~${expectedMixedTokens}`)
+    expect(page.getByTestId('reference-cost-estimate').element().textContent).toContain(`约 ${expectedMixedTokens}`)
 
     await act(async () => page.getByTestId('import-source-choose').click())
     await vi.waitFor(() => {
       expect(page.getByTestId('style-sample-report').element().textContent).toContain('退回采用 2 个短样章')
     })
-    expect(page.getByTestId('reference-cost-estimate').element().textContent).toContain(`~${expectedShortTokens}`)
+    expect(page.getByTestId('reference-cost-estimate').element().textContent).toContain(`约 ${expectedShortTokens}`)
 
-    await act(async () => page.getByTestId('import-purpose-reference').click())
+    await enterStep2('import-purpose-reference')
     await vi.waitFor(() => {
       expect(document.querySelector('[data-testid="style-sample-report"]')).toBeNull()
     })

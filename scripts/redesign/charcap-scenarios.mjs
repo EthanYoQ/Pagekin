@@ -239,10 +239,13 @@ export const CHARCAP_SCENARIOS = {
     const { app, page } = context
     await teeChat(app)
     const dialog = await openAuthorImport(app, page, '盐河旧事', process.env.CHARCAP_MANUSCRIPT)
-    assert.equal(await dialog.getByRole('checkbox', { name: /同时反推设定、架构、角色和蓝图/u }).isChecked(), true, '反推默认勾选')
+    const option = dialog.getByTestId('author-inference-option')
+    for (const label of ['文风', '设定与角色', '逐章蓝图']) {
+      assert.equal(await option.getByRole('checkbox', { name: label, exact: true }).isChecked(), true, `${label} 反推默认勾选`)
+    }
     const seen = []
     const before = await runsStarted(page)
-    await dialog.getByRole('button', { name: /^确认导入（\d+ 章）$/u, disabled: false }).click()
+    await dialog.getByRole('button', { name: /^导入 \d+ 章$/u, disabled: false }).click()
     await dialog.waitFor({ state: 'hidden' })
     const ms = await untilDone(page, before, seen)
     await runSheet.openFromPalette(page)

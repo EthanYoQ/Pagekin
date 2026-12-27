@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 
@@ -14,7 +15,52 @@ import { chooseProjectDirectoryGrant } from '../project-directory-grant.mjs'
 import { trackOpenedSession } from './opened-session.mjs'
 
 export const EMPTY_BOOK = '雨城'
+const Database = createRequire(import.meta.url)('better-sqlite3')
 const settle = page => page.waitForTimeout(400)
+
+export async function enableLegacyNonIsolatedReference(app) {
+  const wrapped = await app.evaluate(({ ipcMain }) => {
+    const handlers = ipcMain._invokeHandlers
+    if (!(handlers instanceof Map)) return false
+    const selectOriginal = handlers.get('dialog:select-novel-files')
+    const configureOriginal = handlers.get('db:import-run-configure-options')
+    const getRun = handlers.get('db:import-run-get')
+    if (!selectOriginal || !configureOriginal || !getRun) return false
+    globalThis.__legacyNonIsolatedRunId = null
+    if (!globalThis.__legacyNonIsolatedWrapped) {
+      globalThis.__legacyNonIsolatedWrapped = true
+      handlers.set('dialog:select-novel-files', async (event, request, ...rest) => {
+        const result = await selectOriginal(event, request, ...rest)
+        if (result?.success && result.preparation?.run?.purpose === 'reference') {
+          result.preparation.run.referenceIsolated = false
+          globalThis.__legacyNonIsolatedRunId = result.preparation.run.id
+        }
+        return result
+      })
+      handlers.set('db:import-run-configure-options', async (event, runId, options, projectPath, ...rest) => {
+        if (runId && runId === globalThis.__legacyNonIsolatedRunId) {
+          const snapshot = await getRun(event, runId, projectPath, ...rest)
+          if (snapshot) return { success: true, run: { ...snapshot, referenceIsolated: false } }
+        }
+        return configureOriginal(event, runId, options, projectPath, ...rest)
+      })
+    }
+    return true
+  })
+  assert.ok(wrapped, '能将本次参考书导入准备标记为旧版非隔离检查点')
+}
+
+export async function stripLegacyReferenceIsolation(app, dbFile) {
+  const runId = await app.evaluate(() => globalThis.__legacyNonIsolatedRunId ?? null)
+  assert.ok(runId, '应记录到已准备的旧版非隔离导入任务 ID')
+  const db = new Database(dbFile, { fileMustExist: true, timeout: 10_000 })
+  try {
+    db.prepare("DELETE FROM import_effect_ledger WHERE run_id = ? AND stage = 'prepared' AND batch_id = 'reference-isolated'").run(runId)
+  } finally {
+    db.close()
+  }
+  return runId
+}
 
 const INFERRED = Object.freeze({
   novelConfig: {
@@ -102,11 +148,20 @@ export async function openAuthorImport(app, page, bookName, file) {
   await page.getByRole('menuitem', { name: '小说拆解与仿写…', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '小说拆解与仿写' })
   await dialog.getByTestId('import-purpose-author').click()
-  const imported = page.getByRole('dialog', { name: '导入作者原稿' })
+  await dialog.getByTestId('import-step-next').click()
+  const imported = page.getByRole('dialog', { name: '导入我的原稿' })
   await imported.getByTestId('import-source-choose').click()
   await imported.getByTestId('author-import-confirmation-summary').waitFor({ state: 'visible' })
   await imported.getByTestId('author-import-workload').waitFor({ state: 'visible' })
   return imported
+}
+
+async function openAuthorResumeDialog(page, bookName) {
+  await stage.openWorkMenuItem(page, bookName, '小说拆解与仿写…')
+  const step1 = page.getByRole('dialog', { name: '小说拆解与仿写' })
+  await step1.getByTestId('import-purpose-author').click()
+  await step1.getByTestId('import-step-next').click()
+  return page.getByRole('dialog', { name: '导入我的原稿' })
 }
 
 const AUTHOR_INFERENCE_MODULES = ['文风', '设定与角色', '逐章蓝图']
@@ -116,7 +171,7 @@ export async function confirmAndWait(page, dialog, chapterCount) {
   for (const label of AUTHOR_INFERENCE_MODULES) {
     assert.equal(await option.getByRole('checkbox', { name: label, exact: true }).isChecked(), true, `${label} 反推默认勾选`)
   }
-  await dialog.getByRole('button', { name: `确认导入（${chapterCount} 章）`, disabled: false }).click()
+  await dialog.getByRole('button', { name: `导入 ${chapterCount} 章`, disabled: false }).click()
   await dialog.waitFor({ state: 'hidden' })
   await runSheet.waitUntilOpen(page)
   await runSheet.waitForRunDone(page, 120_000)
@@ -149,20 +204,20 @@ export const IMPORT_INFER_SCENARIOS = {
     const { app, page, roots, fake, shoot } = context
     const dialog = await openAuthorImport(app, page, EMPTY_BOOK, manuscript(roots, [[1, '匿名信'], [2, '茶馆'], [3, '河对岸']]))
     const workload = dialog.getByTestId('author-import-workload')
-    await workload.getByText(/^已勾选反推：/u).waitFor({ state: 'visible' })
+    await workload.getByText(/^同时补全：/u).waitFor({ state: 'visible' })
     const option = dialog.getByTestId('author-inference-option')
     for (const label of AUTHOR_INFERENCE_MODULES) {
       await option.getByText(label, { exact: true }).click()
       assert.equal(await option.getByRole('checkbox', { name: label, exact: true }).isChecked(), false)
     }
     const workText = await workload.innerText()
-    assert.match(workText, /新增 3 章通常需 6 次 AI 请求/u)
-    assert.doesNotMatch(workText, /已勾选反推：/u, '取消反推后工作量不再写反推那一行')
+    assert.match(workText, /约 6 次 AI 调用/u)
+    assert.doesNotMatch(workText, /同时补全：/u, '取消反推后工作量不再写反推那一行')
     await workload.scrollIntoViewIfNeeded()
     await shoot('import-progress-workload')
     fake.gate.hold()
     try {
-      await dialog.getByRole('button', { name: '确认导入（3 章）', disabled: false }).click()
+      await dialog.getByRole('button', { name: '导入 3 章', disabled: false }).click()
       await dialog.waitFor({ state: 'hidden' })
       await runSheet.waitUntilOpen(page)
       const activity = runSheet.sheet(page).getByRole('status').filter({ hasText: /^第 \d+ 章 · /u })
@@ -220,7 +275,7 @@ export const IMPORT_INFER_SCENARIOS = {
     let held = true
     fake.replyReview(prompt => held && BLUEPRINT_BATCH.test(prompt) ? JSON.stringify({ blueprints: [] }) : inferenceReply(prompt))
     const dialog = await openAuthorImport(app, page, EMPTY_BOOK, manuscript(roots, [[1, '匿名信'], [2, '茶馆'], [3, '河对岸'], [4, ''], [5, '5']]))
-    await dialog.getByRole('button', { name: '确认导入（5 章）', disabled: false }).click()
+    await dialog.getByRole('button', { name: '导入 5 章', disabled: false }).click()
     await dialog.waitFor({ state: 'hidden' })
     await runSheet.sheet(page).locator('.run-step[data-status="failed"]').first().waitFor({ state: 'visible', timeout: 120_000 })
     await stage.stageButton(page, '正文').click()
@@ -233,8 +288,7 @@ export const IMPORT_INFER_SCENARIOS = {
 
     held = false
     const sentBefore = fake.chats.length
-    await stage.openWorkMenuItem(page, EMPTY_BOOK, '小说拆解与仿写…')
-    const resumeDialog = page.getByRole('dialog', { name: '导入作者原稿' })
+    const resumeDialog = await openAuthorResumeDialog(page, EMPTY_BOOK)
     await resumeDialog.getByRole('button', { name: '继续导入', disabled: false }).click()
     await resumeDialog.waitFor({ state: 'hidden' })
     await runSheet.waitUntilOpen(page)
@@ -325,7 +379,7 @@ export const IMPORT_INFER_SCENARIOS = {
     const noProtagonist = { ...INFERRED, characterCards: INFERRED.characterCards.map(card => ({ ...card, role: 'supporting' })) }
     fake.replyReview(prompt => prompt.includes('逆向推演出这部小说的完整设定体系') && broken ? JSON.stringify(noProtagonist) : inferenceReply(prompt))
     const dialog = await openAuthorImport(app, page, EMPTY_BOOK, manuscript(roots, [[1, '匿名信'], [2, '茶馆'], [3, '河对岸']]))
-    await dialog.getByRole('button', { name: '确认导入（3 章）', disabled: false }).click()
+    await dialog.getByRole('button', { name: '导入 3 章', disabled: false }).click()
     await dialog.waitFor({ state: 'hidden' })
     await runSheet.waitUntilOpen(page)
     const failedStep = runSheet.sheet(page).locator('.run-step[data-status="failed"] .run-step-row').first()
@@ -345,8 +399,7 @@ export const IMPORT_INFER_SCENARIOS = {
     await shoot('import-infer-invalid-diagnostics')
 
     broken = false
-    await stage.openWorkMenuItem(page, EMPTY_BOOK, '小说拆解与仿写…')
-    const resumeDialog = page.getByRole('dialog', { name: '导入作者原稿' })
+    const resumeDialog = await openAuthorResumeDialog(page, EMPTY_BOOK)
     const resume = resumeDialog.getByRole('button', { name: '继续导入', disabled: false })
     await resume.waitFor({ state: 'visible' })
     assert.match(await resumeDialog.getByTestId('import-resumable-run').innerText(), /阶段：反推设定、架构与角色；/u, '停在哪一步用界面上的叫法')
@@ -373,7 +426,7 @@ export const IMPORT_INFER_SCENARIOS = {
     fake.replyReview(prompt => broken && BLUEPRINT_BATCH.exec(prompt)?.[1].startsWith('6') ? JSON.stringify({ blueprints: [] }) : inferenceReply(prompt))
     const chapters = [[1, '匿名信'], [2, '茶馆'], [3, '河对岸'], [4, '卷宗'], [5, '口供'], [6, '雨夜'], [7, '真凶']]
     const dialog = await openAuthorImport(app, page, EMPTY_BOOK, manuscript(roots, chapters))
-    await dialog.getByRole('button', { name: '确认导入（7 章）', disabled: false }).click()
+    await dialog.getByRole('button', { name: '导入 7 章', disabled: false }).click()
     await dialog.waitFor({ state: 'hidden' })
     await runSheet.waitUntilOpen(page)
     const failedStep = runSheet.sheet(page).locator('.run-step[data-status="failed"] .run-step-row').first()
@@ -396,8 +449,7 @@ export const IMPORT_INFER_SCENARIOS = {
     await shoot('import-infer-blueprint-invalid-diagnostics')
 
     broken = false
-    await stage.openWorkMenuItem(page, EMPTY_BOOK, '小说拆解与仿写…')
-    const resumeDialog = page.getByRole('dialog', { name: '导入作者原稿' })
+    const resumeDialog = await openAuthorResumeDialog(page, EMPTY_BOOK)
     const resume = resumeDialog.getByRole('button', { name: '继续导入', disabled: false })
     await resume.waitFor({ state: 'visible' })
     const resumeText = await resumeDialog.innerText()

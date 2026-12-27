@@ -5,7 +5,7 @@ import path from 'node:path'
 
 import * as runSheet from './pages/run-sheet.mjs'
 import * as stage from './pages/stage.mjs'
-import { EMPTY_BOOK, inferenceReply, readBook, seedEmptyBook } from './import-infer-scenarios.mjs'
+import { EMPTY_BOOK, enableLegacyNonIsolatedReference, inferenceReply, readBook, seedEmptyBook, stripLegacyReferenceIsolation } from './import-infer-scenarios.mjs'
 import { trackOpenedSession } from './opened-session.mjs'
 import { seedStageSample } from './scenarios.mjs'
 import { STAGE_SAMPLE } from './stage-sample.mjs'
@@ -51,13 +51,20 @@ async function newBookImportFailsThenAuthorEdits(context) {
       filePaths: [(second ?? first)?.properties?.includes('openDirectory') ? picks.folder : picks.file],
     })
   }, { folder: roots.projects, file })
+  await enableLegacyNonIsolatedReference(app)
 
   await stage.openWorkMenuItem(page, EMPTY_BOOK, '小说拆解与仿写…')
-  const dialog = page.getByRole('dialog', { name: '小说拆解与仿写' })
-  await dialog.getByPlaceholder('拆解后创建的新项目名称').fill(NEW_BOOK)
-  await dialog.getByPlaceholder('选择项目保存目录').locator('xpath=following-sibling::button').click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByTestId('import-purpose-reference').click()
+  await dialog.getByTestId('import-step-next').click()
+  await dialog.getByTestId('reference-modules-option').getByText('宏观结构与设定', { exact: true }).click()
+  await dialog.getByPlaceholder('拆解后创建的新作品名称').fill(NEW_BOOK)
+  await dialog.getByPlaceholder('选择作品保存目录').locator('xpath=following-sibling::button').click()
   await dialog.getByTestId('import-source-choose').click()
-  await dialog.getByRole('button', { name: '导入当前项目（2 章）', disabled: false }).click()
+  const start = dialog.getByRole('button', { name: '开始拆解（2 章）', disabled: false })
+  await start.waitFor({ state: 'visible' })
+  await stripLegacyReferenceIsolation(app, newBookDbFile(roots))
+  await start.click()
   await dialog.waitFor({ state: 'hidden' })
   const failed = await untilRunStatus(roots, ['failed'])
   assert.equal(failed.stage, 'global', `失败停在全局反推：${JSON.stringify(failed)}`)
@@ -75,8 +82,13 @@ async function resumeNewBookImport(context, button, shotName) {
   const { page, roots, shoot } = context
   const failed = await newBookImportFailsThenAuthorEdits(context)
   await stage.openWorkMenuItem(page, NEW_BOOK, '小说拆解与仿写…')
-  const dialog = page.getByRole('dialog', { name: '小说拆解与仿写' })
+  const dialog = page.getByRole('dialog')
+  await dialog.getByTestId('import-purpose-reference').click()
+  await dialog.getByTestId('import-step-next').click()
   await dialog.getByTestId('import-target-current').click()
+  const choice = dialog.getByTestId(`import-resumable-choice-${failed.id}`)
+  await choice.waitFor({ state: 'visible' })
+  await choice.click()
   const action = dialog.getByRole('button', { name: button, disabled: false })
   await action.waitFor({ state: 'visible' })
   await action.click()
@@ -117,13 +129,21 @@ export const I855_SCENARIOS = {
     await app.evaluate(({ dialog }, selected) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [selected] })
     }, file)
+    await enableLegacyNonIsolatedReference(app)
 
     await stage.root(page).getByRole('banner').getByRole('button', { name: `《${STAGE_SAMPLE.name}》作品菜单` }).click()
     await page.getByRole('menuitem', { name: '小说拆解与仿写…', exact: true }).click()
-    const dialog = page.getByRole('dialog', { name: '小说拆解与仿写' })
+    const dialog = page.getByRole('dialog')
+    await dialog.getByTestId('import-purpose-reference').click()
+    await dialog.getByTestId('import-step-next').click()
+    await dialog.getByTestId('reference-modules-option').getByText('宏观结构与设定', { exact: true }).click()
+    await dialog.getByTestId('reference-modules-option').getByText('逐章细纲样本', { exact: true }).click()
     await dialog.getByTestId('import-target-current').click()
-    await dialog.getByRole('button', { name: '选择', exact: true }).click()
-    await dialog.getByRole('button', { name: '导入当前项目（2 章）', disabled: false }).click()
+    await dialog.getByTestId('import-source-choose').click()
+    const start = dialog.getByRole('button', { name: '开始拆解（2 章）', disabled: false })
+    await start.waitFor({ state: 'visible' })
+    await stripLegacyReferenceIsolation(app, path.join(context.samplePath, '.ai-novel', 'project.db'))
+    await start.click()
     await dialog.waitFor({ state: 'hidden' })
     await runSheet.waitUntilOpen(page)
     await runSheet.waitForRunDone(page, 120_000)

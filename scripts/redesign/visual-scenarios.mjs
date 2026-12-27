@@ -332,12 +332,13 @@ export const VISUAL_SCENARIOS = {
 
     await stage.root(page).getByRole('banner').getByRole('button', { name: `“${STAGE_SAMPLE.name}” menu` }).click()
     await page.getByRole('menuitem', { name: 'Novel breakdown & imitation…', exact: true }).click()
-    const dialog = page.getByRole('dialog', { name: 'Novel analysis and style study' })
+    const dialog = page.getByRole('dialog')
     await dialog.getByTestId('import-purpose-reference').click()
-    await dialog.getByTestId('reference-modules-option').getByText('Reference knowledge index', { exact: true }).click()
+    await dialog.getByTestId('import-step-next').click()
+    await dialog.getByTestId('reference-modules-option').getByText('Reference lookup material', { exact: true }).click()
     await dialog.getByTestId('import-target-current').click()
-    await dialog.getByRole('button', { name: 'Choose', exact: true }).click()
-    await dialog.getByRole('button', { name: 'Import into current project (2 chapters)', disabled: false }).click()
+    await dialog.getByTestId('import-source-choose').click()
+    await dialog.getByRole('button', { name: 'Start breakdown (2 chapters)', disabled: false }).click()
     await dialog.waitFor({ state: 'hidden' })
 
     let held = null
@@ -380,12 +381,13 @@ export const VISUAL_SCENARIOS = {
 
     await stage.root(page).getByRole('banner').getByRole('button', { name: `《${STAGE_SAMPLE.name}》作品菜单` }).click()
     await page.getByRole('menuitem', { name: '小说拆解与仿写…', exact: true }).click()
-    const dialog = page.getByRole('dialog', { name: '小说拆解与仿写' })
+    const dialog = page.getByRole('dialog')
     await dialog.getByTestId('import-purpose-reference').click()
-    await dialog.getByTestId('reference-modules-option').getByText('参考知识与设定查阅', { exact: true }).click()
+    await dialog.getByTestId('import-step-next').click()
+    await dialog.getByTestId('reference-modules-option').getByText('设定查阅资料', { exact: true }).click()
     await dialog.getByTestId('import-target-current').click()
-    await dialog.getByRole('button', { name: '选择', exact: true }).click()
-    await dialog.getByRole('button', { name: '导入当前项目（2 章）', disabled: false }).click()
+    await dialog.getByTestId('import-source-choose').click()
+    await dialog.getByRole('button', { name: '开始拆解（2 章）', disabled: false }).click()
     await dialog.waitFor({ state: 'hidden' })
 
     try {
@@ -431,10 +433,11 @@ export const VISUAL_SCENARIOS = {
 
     await stage.root(page).getByRole('banner').getByRole('button', { name: `《${STAGE_SAMPLE.name}》作品菜单` }).click()
     await page.getByRole('menuitem', { name: '小说拆解与仿写…', exact: true }).click()
-    const dialog = page.getByRole('dialog', { name: '小说拆解与仿写' })
+    const dialog = page.getByRole('dialog')
+    await dialog.getByTestId('import-step-next').click()
     await dialog.getByTestId('import-target-current').click()
-    await dialog.getByRole('button', { name: '选择', exact: true }).click()
-    await dialog.getByRole('button', { name: '导入当前项目（2 章）', disabled: false }).click()
+    await dialog.getByTestId('import-source-choose').click()
+    await dialog.getByRole('button', { name: '提取文风（2 章）', disabled: false }).click()
     await dialog.waitFor({ state: 'hidden' })
 
     await runSheet.waitUntilOpen(page)

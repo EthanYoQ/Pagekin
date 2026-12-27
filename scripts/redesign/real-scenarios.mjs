@@ -552,12 +552,15 @@ export const REAL_SCENARIOS = {
     }, file)
     await stage.workMenuButton(page, BOOK).click()
     await page.getByRole('menuitem', { name: '小说拆解与仿写…', exact: true }).click()
-    const dialog = page.getByRole('dialog', { name: '小说拆解与仿写' })
+    const dialog = page.getByRole('dialog')
+    await dialog.getByTestId('import-purpose-reference').click()
+    await dialog.getByTestId('import-step-next').click()
+    await dialog.getByTestId('reference-modules-option').getByText('设定查阅资料', { exact: true }).click()
     await dialog.getByTestId('import-target-current').click()
-    await dialog.getByRole('button', { name: '选择', exact: true }).click()
+    await dialog.getByTestId('import-source-choose').click()
     const confirmations = []
     const ms = await runAndWait(page, async () => {
-      await dialog.getByRole('button', { name: `导入当前项目（${REFERENCE_NOVEL.length} 章）`, disabled: false }).click()
+      await dialog.getByRole('button', { name: `开始拆解（${REFERENCE_NOVEL.length} 章）`, disabled: false }).click()
       await dialog.waitFor({ state: 'hidden' })
     }, '参考小说导入', confirmations)
     const sheet = await runSheetText(page)

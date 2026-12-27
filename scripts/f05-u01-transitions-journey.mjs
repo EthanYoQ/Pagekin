@@ -330,8 +330,8 @@ async function main() {
         await stage.openWorkMenuItem(page, names.a, '小说拆解与仿写…')
         const dialog = page.getByRole('dialog')
         await dialog.getByTestId('import-purpose-author').click()
-        assert.equal(await dialog.getByTestId('import-current-project-name').textContent(), `当前项目：${names.a}`)
-        assert.equal(await dialog.getByTestId('import-target-current').getAttribute('aria-pressed'), 'true')
+        await dialog.getByTestId('import-step-next').click()
+        assert.equal(await dialog.getByTestId('import-current-project-name').textContent(), `当前作品：${names.a}`)
         return dialog
       }
       await open(page, names.a)
@@ -355,16 +355,15 @@ async function main() {
       currentStep = 'U01.A10-author-preview'
       await dialog.getByTestId('import-source-choose').click()
       const pickerEvidence = chooseNativeFile(sourceFile)
-      await dialog.getByTestId('author-preview-target-1').waitFor({ state: 'visible', timeout: 30_000 })
-      assert.match(await dialog.getByTestId('author-preview-target-1').textContent(), /目标：权威正文章节 \/ 定稿/)
-      assert.match(await dialog.getByTestId('author-import-confirmation-summary').textContent(), /确认后将新增 1 章权威定稿/)
+      const confirmationSummary = dialog.getByTestId('author-import-confirmation-summary')
+      await confirmationSummary.getByText(/确认后新增 1 章定稿/).waitFor({ state: 'visible', timeout: 30_000 })
       assert.deepEqual(dbFacts(aDbPath), beforeA, 'author preview wrote A before confirmation')
       assert.deepEqual(dbFacts(bDbPath), beforeB)
       assert.equal(hash(sourceFile), originalSha)
       pass('stage-author-native-picker-preview', 'U01.A10', 'native picker selects exact synthetic source; visible authoritative preview leaves SQLite unchanged until confirmation')
 
       currentStep = 'U01.A10-author-commit'
-      await dialog.getByRole('button', { name: '确认导入（1 章）' }).click()
+      await dialog.getByRole('button', { name: '导入 1 章' }).click()
       await dialog.waitFor({ state: 'hidden', timeout: 30_000 })
       const deadline = Date.now() + 30_000
       let committedA
@@ -398,9 +397,9 @@ async function main() {
       await dialog.getByTestId('import-source-choose').click()
       const duplicatePickerEvidence = chooseNativeFile(sourceFile)
       await dialog.getByTestId('author-preview-target-1').waitFor({ state: 'visible', timeout: 30_000 })
-      assert.match(await dialog.getByTestId('author-preview-target-1').textContent(), /相同定稿（跳过）/)
-      assert.match(await dialog.getByTestId('author-import-confirmation-summary').textContent(), /全部章节已存在且内容相同/)
-      await dialog.getByRole('button', { name: '确认导入（1 章）' }).click()
+      assert.match(await dialog.getByTestId('author-preview-target-1').textContent(), /已有相同定稿，将跳过/)
+      assert.match(await dialog.getByTestId('author-import-confirmation-summary').textContent(), /全部章节已是相同定稿/)
+      await dialog.getByRole('button', { name: '导入 1 章' }).click()
       await dialog.getByText(/未重复发布，也未创建任务/).waitFor({ state: 'visible', timeout: 30_000 })
       assert.deepEqual(dbFacts(aDbPath), committedA)
       assert.deepEqual(dbFacts(bDbPath), beforeB)

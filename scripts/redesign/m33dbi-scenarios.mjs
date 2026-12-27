@@ -44,10 +44,12 @@ export const M33DBI_SCENARIOS = {
 
     await stage.root(page).getByRole('banner').getByRole('button', { name: `“${STAGE_SAMPLE.name}” menu` }).click()
     await page.getByRole('menuitem', { name: 'Novel breakdown & imitation…', exact: true }).click()
-    const dialog = page.getByRole('dialog', { name: 'Novel analysis and style study' })
+    const dialog = page.getByRole('dialog')
+    await dialog.getByTestId('import-purpose-reference').click()
+    await dialog.getByTestId('import-step-next').click()
     await dialog.getByTestId('import-target-current').click()
-    await dialog.getByRole('button', { name: 'Choose', exact: true }).click()
-    await dialog.getByRole('button', { name: 'Import into current project (2 chapters)', disabled: false }).click()
+    await dialog.getByTestId('import-source-choose').click()
+    await dialog.getByRole('button', { name: 'Start breakdown (2 chapters)', disabled: false }).click()
     await dialog.waitFor({ state: 'hidden' })
 
     await runSheet.waitUntilOpen(page)

@@ -253,7 +253,7 @@ describe('作品封面与三模式弹窗', () => {
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')
     expect(dialog?.textContent).toContain('设置《塞北残阳》封面')
 
-    await click(findButton('现代腰封 现代腰封') ?? [...dialog!.querySelectorAll<HTMLButtonElement>('.stage-cover-layout-card')].find(el => el.textContent?.includes('现代腰封')))
+    await click([...dialog!.querySelectorAll<HTMLLabelElement>('.stage-cover-layout-card')].find(el => el.textContent?.includes('现代腰封')))
     const sealInput = dialog!.querySelector<HTMLInputElement>('input[maxlength="6"]')!
     await setInputValue(sealInput, '边塞卷')
     expect(dialog!.querySelector('.stage-rb-seal-inline')?.textContent).toBe('边塞卷')
@@ -268,7 +268,7 @@ describe('作品封面与三模式弹窗', () => {
     })
   })
 
-  it('意象插画模式展示显式模型选择器，失败时提供一键改用纸墨简封，设定页不再重复提供封面入口', async () => {
+  it('AI 插画页展示标准模型选择器，失败时提供一键改用纸墨，并支持下划线页签切换，设定页不再重复提供封面入口', async () => {
     openCurrentBook()
     await mountSetup()
     expect(findButton('作品封面…')).toBeUndefined()
@@ -283,8 +283,14 @@ describe('作品封面与三模式弹窗', () => {
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
     expect(dialog).toBeTruthy()
 
-    await click(findButton('意象插画（可选）'))
+    await click(findButton('AI 插画'))
+    const aiTab = findButton('AI 插画')!
+    const aiPanel = dialog.querySelector<HTMLElement>('[role="tabpanel"]')!
+    expect(aiTab.id).toBeTruthy()
+    expect(aiTab.getAttribute('aria-controls')).toBe(aiPanel.id)
+    expect(aiPanel.getAttribute('aria-labelledby')).toBe(aiTab.id)
     const modelSelect = dialog.querySelector<HTMLSelectElement>('select')!
+    expect(modelSelect.classList.contains('pi-input')).toBe(true)
     expect([...modelSelect.options].map(option => option.value)).toEqual(['fast-model', 'cloud-pro'])
 
     await act(async () => {
@@ -383,16 +389,16 @@ describe('作品封面与三模式弹窗', () => {
     await click(findButton('设置封面…'))
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
     expect(findButton('保存封面')?.disabled).toBe(true)
-    expect(findButton('纸墨简封（推荐）')?.disabled).toBe(true)
-    expect(findButton('本地上传图片')?.disabled).toBe(true)
-    expect(findButton('意象插画（可选）')?.disabled).toBe(true)
+    expect(findButton('纸墨')?.disabled).toBe(true)
+    expect(findButton('上传图片')?.disabled).toBe(true)
+    expect(findButton('AI 插画')?.disabled).toBe(true)
     expect(findButton('AI 生成装帧方案')?.disabled).toBe(true)
     const toneRadios = [...dialog.querySelectorAll<HTMLButtonElement>('.stage-cover-tone-btn')]
-    const layoutRadios = [...dialog.querySelectorAll<HTMLButtonElement>('.stage-cover-layout-card')]
+    const layoutRadios = [...dialog.querySelectorAll<HTMLInputElement>('.stage-cover-layout-card input[type="radio"]')]
     const sealInput = dialog.querySelector<HTMLInputElement>('input[maxlength="6"]')!
     const taglineInput = dialog.querySelector<HTMLInputElement>('input[maxlength="12"]')!
     expect(toneRadios.every(button => button.disabled)).toBe(true)
-    expect(layoutRadios.every(button => button.disabled)).toBe(true)
+    expect(layoutRadios.every(input => input.disabled)).toBe(true)
     expect(sealInput.disabled).toBe(true)
     expect(taglineInput.disabled).toBe(true)
 
@@ -407,7 +413,7 @@ describe('作品封面与三模式弹窗', () => {
 
     await vi.waitFor(() => {
       expect(findButton('保存封面')?.disabled).toBe(false)
-      expect(findButton('意象插画（可选）')?.disabled).toBe(false)
+      expect(findButton('AI 插画')?.disabled).toBe(false)
       expect(dialog.querySelector('.stage-cover-preview-surface.stage-book-cover--route-a img')).toBeTruthy()
       const modelSelect = dialog.querySelector<HTMLSelectElement>('select')
       expect(modelSelect?.value).toBe('cloud-pro')
@@ -505,6 +511,93 @@ describe('作品封面与三模式弹窗', () => {
     await vi.waitFor(() => {
       expect(host!.querySelector('.stage-book-cover--image img')).toBeTruthy()
       expect(host!.querySelector('.stage-book-image-title')?.textContent).toBe('雾钟旅馆')
+    })
+  })
+
+  it('从框景纹章切到只有书名再选非默认色板时切回线装默认纹章，但自定义纹章会被保留', async () => {
+    const customMotif = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><polygon points="60,12 108,104 12,104" stroke="currentColor" stroke-width="2" fill="none"/></svg>'
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'project:overview-current' || channel === 'project:peek-overview') return READY
+      if (channel === 'update:get-state') return { status: 'disabled', currentVersion: '1.5.6', isReminderDeferred: false }
+      if (channel === 'book-cover:read-current') return { success: true, cover: { config: { version: 1, kind: 'default' } } }
+      if (channel === 'book-cover:read-preview') return { success: true, cover: { config: { version: 1, kind: 'default' } } }
+      if (channel === 'book-cover:save') return { success: true, cover: { config: { version: 1, kind: 'default' } } }
+      return undefined
+    })
+
+    openCurrentBook()
+    await mountLibrary()
+    await click(findButton('设置封面…'))
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    const layoutCard = (label: string) => [...dialog.querySelectorAll<HTMLLabelElement>('.stage-cover-layout-card')].find(el => el.textContent?.includes(label))!
+    const pickNonDefaultTone = () => [...dialog.querySelectorAll<HTMLButtonElement>('.stage-cover-tone-btn')].find(btn => btn.getAttribute('aria-checked') !== 'true')!
+
+    await click(layoutCard('框景纹章'))
+    await click(layoutCard('只有书名'))
+    await click(pickNonDefaultTone())
+    await click(findButton('保存封面'))
+
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'book-cover:save',
+        expect.objectContaining({
+          kind: 'route-b',
+          layout: 'thread-bound',
+          motifSvg: defaultRouteBMotifSvg('thread-bound'),
+        }),
+        expect.objectContaining({ projectId: 'saibei' }),
+      )
+    })
+
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'project:overview-current' || channel === 'project:peek-overview') return READY
+      if (channel === 'update:get-state') return { status: 'disabled', currentVersion: '1.5.6', isReminderDeferred: false }
+      if (channel === 'book-cover:read-current') {
+        return {
+          success: true,
+          cover: {
+            config: {
+              version: 1,
+              kind: 'route-b',
+              tone: 'navy',
+              layout: 'framed-emblem',
+              sealText: '定制',
+              tagline: '',
+              motifSvg: customMotif,
+            },
+          },
+        }
+      }
+      if (channel === 'book-cover:read-preview') return { success: true, cover: { config: { version: 1, kind: 'default' } } }
+      if (channel === 'book-cover:save') return { success: true, cover: { config: { version: 1, kind: 'default' } } }
+      return undefined
+    })
+
+    await act(async () => root?.unmount())
+    host?.remove()
+    root = undefined
+    host = undefined
+    clearBookCoverCache()
+    await mountLibrary()
+    await click(findButton('设置封面…'))
+    const dialog2 = document.querySelector<HTMLElement>('[role="dialog"]')!
+    const layoutCard2 = (label: string) => [...dialog2.querySelectorAll<HTMLLabelElement>('.stage-cover-layout-card')].find(el => el.textContent?.includes(label))!
+    const nonDefaultTone2 = [...dialog2.querySelectorAll<HTMLButtonElement>('.stage-cover-tone-btn')].find(btn => btn.getAttribute('aria-checked') !== 'true')!
+
+    await click(layoutCard2('只有书名'))
+    await click(nonDefaultTone2)
+    await click(findButton('保存封面'))
+
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        'book-cover:save',
+        expect.objectContaining({
+          kind: 'route-b',
+          layout: 'thread-bound',
+          motifSvg: customMotif,
+        }),
+        expect.objectContaining({ projectId: 'saibei' }),
+      )
     })
   })
 })

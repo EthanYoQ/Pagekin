@@ -6,7 +6,7 @@ import path from 'node:path'
 import * as blueprint from './pages/blueprint.mjs'
 import * as runSheet from './pages/run-sheet.mjs'
 import * as stage from './pages/stage.mjs'
-import { EMPTY_BOOK, inferenceReply, seedEmptyBook } from './import-infer-scenarios.mjs'
+import { EMPTY_BOOK, enableLegacyNonIsolatedReference, inferenceReply, seedEmptyBook, stripLegacyReferenceIsolation } from './import-infer-scenarios.mjs'
 
 const Database = createRequire(import.meta.url)('better-sqlite3')
 const settle = page => page.waitForTimeout(400)
@@ -33,10 +33,15 @@ async function untilRunStatus(roots, statuses, after) {
   }
 }
 
-async function continueImport(page) {
+async function continueImport(page, runId) {
   await stage.openWorkMenuItem(page, NEW_BOOK, '小说拆解与仿写…')
-  const dialog = page.getByRole('dialog', { name: '小说拆解与仿写' })
+  const dialog = page.getByRole('dialog')
+  await dialog.getByTestId('import-purpose-reference').click()
+  await dialog.getByTestId('import-step-next').click()
   await dialog.getByTestId('import-target-current').click()
+  const choice = dialog.getByTestId(`import-resumable-choice-${runId}`)
+  await choice.waitFor({ state: 'visible' })
+  await choice.click()
   const resume = dialog.getByRole('button', { name: '继续导入', disabled: false })
   await resume.waitFor({ state: 'visible' })
   await resume.click()
@@ -58,7 +63,7 @@ async function clearAllBlueprintsThenContinue(context) {
 
   withBook(roots, db => db.prepare("INSERT INTO blueprints (chapter_number, title, purpose) VALUES (1, '作者自拟第1章', '作者自己写的蓝图')").run(), {})
   globalBroken = false
-  await continueImport(page)
+  await continueImport(page, globalFailed.id)
   const blueprintFailed = await untilRunStatus(roots, ['failed'], globalFailed)
   assert.equal(blueprintFailed.stage, 'blueprints', `第二次停在蓝图反推：${JSON.stringify(blueprintFailed)}`)
   assert.deepEqual(blueprintRows(roots).map(row => [row.chapter_number, row.title]),
@@ -71,7 +76,7 @@ async function clearAllBlueprintsThenContinue(context) {
   assert.deepEqual(blueprintRows(roots), [], '清空后一章蓝图都没有')
 
   lastBatchBroken = false
-  await continueImport(page)
+  await continueImport(page, blueprintFailed.id)
   const done = await untilRunStatus(roots, ['completed', 'failed'], blueprintFailed)
   assert.equal(done.status, 'completed', `清空后续导入完成，不报收据损坏：${JSON.stringify(done)}`)
   await runSheet.waitUntilOpen(page)
@@ -95,12 +100,20 @@ async function importSevenChapters(context) {
       filePaths: [(second ?? first)?.properties?.includes('openDirectory') ? picks.folder : picks.file],
     })
   }, { folder: roots.projects, file })
+  await enableLegacyNonIsolatedReference(app)
   await stage.openWorkMenuItem(page, EMPTY_BOOK, '小说拆解与仿写…')
-  const dialog = page.getByRole('dialog', { name: '小说拆解与仿写' })
-  await dialog.getByPlaceholder('拆解后创建的新项目名称').fill(NEW_BOOK)
-  await dialog.getByPlaceholder('选择项目保存目录').locator('xpath=following-sibling::button').click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByTestId('import-purpose-reference').click()
+  await dialog.getByTestId('import-step-next').click()
+  await dialog.getByTestId('reference-modules-option').getByText('宏观结构与设定', { exact: true }).click()
+  await dialog.getByTestId('reference-modules-option').getByText('逐章细纲样本', { exact: true }).click()
+  await dialog.getByPlaceholder('拆解后创建的新作品名称').fill(NEW_BOOK)
+  await dialog.getByPlaceholder('选择作品保存目录').locator('xpath=following-sibling::button').click()
   await dialog.getByTestId('import-source-choose').click()
-  await dialog.getByRole('button', { name: '导入当前项目（7 章）', disabled: false }).click()
+  const start = dialog.getByRole('button', { name: '开始拆解（7 章）', disabled: false })
+  await start.waitFor({ state: 'visible' })
+  await stripLegacyReferenceIsolation(app, dbFile(roots))
+  await start.click()
   await dialog.waitFor({ state: 'hidden' })
 }
 
@@ -117,7 +130,7 @@ async function cancelThenClearAllThenContinue(context) {
   assert.equal(blueprintRows(roots).length, 5, '第 1 到 5 章一批已提交')
 
   fake.gate.hold()
-  await continueImport(page)
+  await continueImport(page, failed.id)
   for (const deadline = Date.now() + 60_000; fake.gate.waiting === 0; await page.waitForTimeout(200)) {
     assert.ok(Date.now() < deadline, '续导入的第 6、7 章请求没有到假模型')
   }
@@ -134,7 +147,7 @@ async function cancelThenClearAllThenContinue(context) {
   assert.deepEqual(blueprintRows(roots), [], '清空后一章蓝图都没有')
 
   laterBatchBroken = false
-  await continueImport(page)
+  await continueImport(page, cancelled.id)
   const done = await untilRunStatus(roots, ['completed', 'failed'], cancelled)
   assert.equal(done.status, 'completed', `取消、清空后续导入完成：${JSON.stringify(done)}`)
   await settle(page)

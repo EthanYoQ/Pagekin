@@ -52,6 +52,7 @@ async function continueImport({ page, fake }, purpose) {
   await stage.openWorkMenuItem(page, EMPTY_BOOK, '小说拆解与仿写…')
   const dialog = page.getByRole('dialog')
   await dialog.getByTestId(`import-purpose-${purpose}`).click()
+  await dialog.getByTestId('import-step-next').click()
   if (purpose === 'reference') await dialog.getByTestId('import-target-current').click()
   await dialog.getByTestId('import-resumable-run').waitFor({ state: 'visible' })
   const before = fake.chats.length
@@ -69,7 +70,7 @@ async function continueImport({ page, fake }, purpose) {
 
 async function startAuthorImport({ app, page, roots }, chapters) {
   const dialog = await openAuthorImport(app, page, EMPTY_BOOK, manuscript(roots, chapters))
-  await dialog.getByRole('button', { name: `确认导入（${chapters.length} 章）`, disabled: false }).click()
+  await dialog.getByRole('button', { name: `导入 ${chapters.length} 章`, disabled: false }).click()
   await dialog.waitFor({ state: 'hidden' })
   await runSheet.waitUntilOpen(page)
   return shownFailure(page)
@@ -81,9 +82,10 @@ async function startReferenceImport({ app, page, roots }) {
   await stage.openWorkMenuItem(page, EMPTY_BOOK, '小说拆解与仿写…')
   const dialog = page.getByRole('dialog')
   await dialog.getByTestId('import-purpose-reference').click()
+  await dialog.getByTestId('import-step-next').click()
   await dialog.getByTestId('import-target-current').click()
   await dialog.getByTestId('import-source-choose').click()
-  await dialog.getByRole('button', { name: `导入当前项目（${CHAPTERS.length} 章）`, exact: true, disabled: false }).click()
+  await dialog.getByRole('button', { name: `开始拆解（${CHAPTERS.length} 章）`, exact: true, disabled: false }).click()
   await dialog.waitFor({ state: 'hidden' })
   await runSheet.waitUntilOpen(page)
   return shownFailure(page)

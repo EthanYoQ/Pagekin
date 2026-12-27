@@ -88,6 +88,12 @@ function blueprint(chapterNumber: number): ChapterBlueprint {
   }
 }
 
+async function openMultiRippleDialog() {
+  await userEvent.click(page.getByRole('button', { name: '更多蓝图操作' }))
+  await userEvent.click(page.getByRole('menuitem', { name: '按指令微调多章…' }))
+  return page.getByRole('dialog', { name: '按指令局部微调蓝图' })
+}
+
 async function mount(node: React.ReactNode) {
   host = document.createElement('div')
   host.className = 'paper-ink stage-shell'
@@ -350,49 +356,47 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
     } as never)
 
     await mount(<StageBlueprint projectKey={PATH} initialChapterNumber={11} />)
-    await expect.element(page.getByRole('button', { name: '按指令局部微调…' })).toBeVisible()
+    expect(page.getByRole('button', { name: '按指令局部微调…' }).query()).toBeNull()
     await expect.element(page.getByRole('button', { name: '按指令微调本章…' })).toBeVisible()
 
-    await userEvent.click(page.getByRole('button', { name: '按指令局部微调…' }))
-    const dialog = page.getByRole('dialog', { name: '按指令局部微调蓝图' })
+    const dialog = await openMultiRippleDialog()
     await expect.element(dialog).toBeVisible()
-    await expect.element(dialog.getByText('只读接缝锚点：第 10 章、第 16 章')).toBeVisible()
+    await expect.element(dialog.getByText(/第 10 章、第 16 章只作衔接参考，不会改动/)).toBeVisible()
 
     await userEvent.fill(dialog.getByRole('textbox', { name: '微调指令' }), '把第11章暴露身份推迟到第15章')
-    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    await userEvent.click(dialog.getByRole('button', { name: '生成预览' }))
 
-    await expect.element(dialog.getByText('第 12 章已有草稿，蓝图改了正文不会跟着变。')).toBeVisible()
+    await expect.element(dialog.getByText('已有草稿，正文不会跟着改。')).toBeVisible()
     await expect.element(dialog.getByText('第 15 章提前触发封锁，请检查第 16 章衔接。')).toBeVisible()
     await expect.element(dialog.getByRole('button', { name: '顺延微调下一批' })).toBeVisible()
+    expect(dialog.getByRole('button', { name: '接受本章' }).query()).toBeNull()
     expect(document.querySelector('.stage-ripple ins')).toBeTruthy()
 
     const fetchesBeforeApply = invoke.mock.calls.filter(([channel]) => channel === 'db:blueprint-get-all').length
-    await userEvent.click(dialog.getByRole('button', { name: /接受已勾选/ }))
+    await userEvent.click(dialog.getByRole('button', { name: '写入已选的 2 章' }))
     expect(appliedCalls).toHaveLength(1)
     expect(appliedCalls[0]?.map(item => item.chapterNumber)).toEqual([11, 12])
     await expect.element(dialog.getByText('已接受，蓝图已更新。').first()).toBeVisible()
     await vi.waitFor(() => expect(invoke.mock.calls.filter(([channel]) => channel === 'db:blueprint-get-all').length).toBe(fetchesBeforeApply + 1))
 
-    await userEvent.click(dialog.getByRole('button', { name: '关闭' }))
+    await userEvent.click(dialog.getByRole('button', { name: '取消' }))
 
     await userEvent.click(host!.querySelectorAll<HTMLButtonElement>('.stage-bp-plan-item')[0]!)
     expect(host!.textContent).not.toContain('按指令微调本章…')
 
-    await userEvent.click(page.getByRole('button', { name: '按指令局部微调…' }))
-    const finalizedDialog = page.getByRole('dialog', { name: '按指令局部微调蓝图' })
+    const finalizedDialog = await openMultiRippleDialog()
     await userEvent.selectOptions(finalizedDialog.getByLabelText('起始章'), '10')
     await userEvent.selectOptions(finalizedDialog.getByLabelText('结束章'), '10')
     await expect.element(finalizedDialog.getByText('所选区间全部已定稿')).toBeVisible()
     await expect.element(finalizedDialog.getByText('已定稿章蓝图只读，请调整区间避开已定稿章。')).toBeVisible()
-    await expect.element(finalizedDialog.getByRole('button', { name: '生成微调预览' })).toBeDisabled()
+    await expect.element(finalizedDialog.getByRole('button', { name: '生成预览' })).toBeDisabled()
     await userEvent.click(finalizedDialog.getByRole('button', { name: '取消' }))
 
     await userEvent.click(host!.querySelectorAll<HTMLButtonElement>('.stage-bp-plan-item')[1]!)
     await userEvent.fill(page.getByLabelText('章节标题'), '未保存的新标题')
-    await userEvent.click(page.getByRole('button', { name: '按指令局部微调…' }))
-    const blockedDialog = page.getByRole('dialog', { name: '按指令局部微调蓝图' })
+    const blockedDialog = await openMultiRippleDialog()
     await expect.element(blockedDialog.getByText('区间内有未保存蓝图草稿')).toBeVisible()
-    await expect.element(blockedDialog.getByRole('button', { name: '生成微调预览' })).toBeDisabled()
+    await expect.element(blockedDialog.getByRole('button', { name: '生成预览' })).toBeDisabled()
   })
 
   it('CharacterProfile：切换角色隔离弹层预览与在途请求，且键盘打开后焦点进入弹层按 Tab 不误关', async () => {
@@ -505,51 +509,50 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
     } as never)
 
     await mount(<StageBlueprint projectKey={PATH} initialChapterNumber={11} />)
-    await expect.element(page.getByRole('button', { name: '按指令局部微调…' })).toBeVisible()
 
-    await userEvent.click(page.getByRole('button', { name: '按指令局部微调…' }))
-    const dialog = page.getByRole('dialog', { name: '按指令局部微调蓝图' })
+    const dialog = await openMultiRippleDialog()
     await userEvent.fill(dialog.getByRole('textbox', { name: '微调指令' }), '微调冲突')
 
+    await userEvent.click(dialog.getByText('锁定不改的章节或字段（可选）'))
     await userEvent.click(dialog.getByRole('checkbox', { name: '第 11 章' }).element().closest('label')!)
     await userEvent.selectOptions(dialog.getByLabelText('结束章'), '12')
     await userEvent.click(dialog.getByRole('checkbox', { name: '第 12 章' }).element().closest('label')!)
     await expect.element(dialog.getByText('区间内可编辑章已全部锁定')).toBeVisible()
-    await expect.element(dialog.getByRole('button', { name: '生成微调预览' })).toBeDisabled()
+    await expect.element(dialog.getByRole('button', { name: '生成预览' })).toBeDisabled()
 
     await userEvent.selectOptions(dialog.getByLabelText('结束章'), '11')
-    await expect.element(dialog.getByRole('button', { name: '生成微调预览' })).toBeEnabled()
+    await expect.element(dialog.getByRole('button', { name: '生成预览' })).toBeEnabled()
 
     const fieldLabels = dialog.element().querySelectorAll<HTMLLabelElement>('.stage-ripple-locks label.pi-check')
     for (const label of fieldLabels) {
       await userEvent.click(label)
     }
     await expect.element(dialog.getByText('所有可微调字段已全部锁定')).toBeVisible()
-    await expect.element(dialog.getByRole('button', { name: '生成微调预览' })).toBeDisabled()
+    await expect.element(dialog.getByRole('button', { name: '生成预览' })).toBeDisabled()
     await userEvent.click(fieldLabels[0]!)
-    await expect.element(dialog.getByRole('button', { name: '生成微调预览' })).toBeEnabled()
+    await expect.element(dialog.getByRole('button', { name: '生成预览' })).toBeEnabled()
 
     mode = 'invalid'
-    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    await userEvent.click(dialog.getByRole('button', { name: '生成预览' }))
     await expect.element(dialog.getByText('AI 返回了无效或受保护的改动，已全部忽略')).toBeVisible()
 
     mode = 'partial'
     await userEvent.click(dialog.getByRole('button', { name: '返回调整' }))
-    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    await userEvent.click(dialog.getByRole('button', { name: '生成预览' }))
     await expect.element(dialog.getByText('已自动忽略部分无效或受保护的改动')).toBeVisible()
     await expect.element(dialog.getByText('微调第11章')).toBeVisible()
 
     mode = 'normal'
     await userEvent.click(dialog.getByRole('button', { name: '返回调整' }))
-    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    await userEvent.click(dialog.getByRole('button', { name: '生成预览' }))
     const oldCh11Hash = blueprintRippleHash(capturedParams.at(-1)!.allBlueprints.find(item => item.chapterNumber === 11)!)
 
-    await userEvent.click(dialog.getByRole('button', { name: '接受本章' }))
+    await userEvent.click(dialog.getByRole('button', { name: '写入已选的 1 章' }))
     await expect.element(dialog.getByText('蓝图已变动，未写入。请重新生成。')).toBeVisible()
     await expect.element(dialog.getByRole('button', { name: '返回调整' })).toBeEnabled()
 
     await userEvent.click(dialog.getByRole('button', { name: '返回调整' }))
-    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    await userEvent.click(dialog.getByRole('button', { name: '生成预览' }))
     const refreshedCh11 = capturedParams.at(-1)!.allBlueprints.find(item => item.chapterNumber === 11)!
     expect(refreshedCh11.keyEvents).toBe('数据库已更新的最新冲突')
     expect(blueprintRippleHash(refreshedCh11)).not.toBe(oldCh11Hash)
@@ -625,24 +628,23 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
     } as never)
 
     await mount(<StageBlueprint projectKey={PATH} initialChapterNumber={11} />)
-    await userEvent.click(page.getByRole('button', { name: '按指令局部微调…' }))
-    const dialog = page.getByRole('dialog', { name: '按指令局部微调蓝图' })
+    const dialog = await openMultiRippleDialog()
     await userEvent.selectOptions(dialog.getByLabelText('结束章'), '11')
     await userEvent.fill(dialog.getByRole('textbox', { name: '微调指令' }), '微调冲突')
-    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    await userEvent.click(dialog.getByRole('button', { name: '生成预览' }))
 
     const oldCh11Hash = blueprintRippleHash(capturedParams.at(-1)!.allBlueprints.find(item => item.chapterNumber === 11)!)
-    await userEvent.click(dialog.getByRole('button', { name: '接受本章' }))
+    await userEvent.click(dialog.getByRole('button', { name: '写入已选的 1 章' }))
     await expect.element(dialog.getByRole('alert')).toBeVisible()
     await expect.element(dialog.getByRole('button', { name: '返回调整' })).toBeEnabled()
 
     await userEvent.click(dialog.getByRole('button', { name: '返回调整' }))
     const callsBeforeBlockedRetry = capturedParams.length
-    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    await userEvent.click(dialog.getByRole('button', { name: '生成预览' }))
     await expect.element(dialog.getByRole('alert')).toBeVisible()
     expect(capturedParams).toHaveLength(callsBeforeBlockedRetry)
 
-    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    await userEvent.click(dialog.getByRole('button', { name: '生成预览' }))
     await expect.element(dialog.getByText('微调第11章')).toBeVisible()
     expect(capturedParams).toHaveLength(callsBeforeBlockedRetry + 1)
     const recoveredCh11 = capturedParams.at(-1)!.allBlueprints.find(item => item.chapterNumber === 11)!
@@ -743,28 +745,27 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
     } as never)
 
     await mount(<StageBlueprint projectKey={PATH} initialChapterNumber={11} />)
-    await userEvent.click(page.getByRole('button', { name: '按指令局部微调…' }))
-    const dialog = page.getByRole('dialog', { name: '按指令局部微调蓝图' })
+    const dialog = await openMultiRippleDialog()
     await userEvent.selectOptions(dialog.getByLabelText('结束章'), '11')
     await userEvent.fill(dialog.getByRole('textbox', { name: '微调指令' }), '连续局部微调')
 
-    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
-    await userEvent.click(dialog.getByRole('button', { name: '接受本章' }))
+    await userEvent.click(dialog.getByRole('button', { name: '生成预览' }))
+    await userEvent.click(dialog.getByRole('button', { name: '写入已选的 1 章' }))
     await expect.element(dialog.getByText('已接受，蓝图已更新。')).toBeVisible()
     expect(appliedCalls).toHaveLength(1)
 
     await userEvent.click(dialog.getByRole('button', { name: '返回调整' }))
-    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    await userEvent.click(dialog.getByRole('button', { name: '生成预览' }))
     const round2Ch11 = capturedParams[1]!.allBlueprints.find(item => item.chapterNumber === 11)!
     expect(round2Ch11.keyEvents).toBe('第11章第一次微调冲突')
     expect(round2Ch11.title).toBe('第11章 旧标题')
 
-    await userEvent.click(dialog.getByRole('button', { name: '接受本章' }))
+    await userEvent.click(dialog.getByRole('button', { name: '写入已选的 1 章' }))
     await expect.element(dialog.getByText('已接受，蓝图已更新。')).toBeVisible()
     expect(appliedCalls).toHaveLength(2)
 
     await userEvent.click(dialog.getByRole('button', { name: '返回调整' }))
-    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    await userEvent.click(dialog.getByRole('button', { name: '生成预览' }))
     const round3Ch11 = capturedParams[2]!.allBlueprints.find(item => item.chapterNumber === 11)!
     expect(round3Ch11.keyEvents).toBe('第11章第一次微调冲突')
     expect(round3Ch11.title).toBe('第11章 两次微调后标题')
@@ -777,7 +778,7 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
     })
 
     await userEvent.click(dialog.getByRole('button', { name: '返回调整' }))
-    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    await userEvent.click(dialog.getByRole('button', { name: '生成预览' }))
     const round4Ch11 = capturedParams[3]!.allBlueprints.find(item => item.chapterNumber === 11)!
     expect(round4Ch11.keyEvents).toBe('第11章第一次微调冲突')
     expect(round4Ch11.title).toBe('第11章 两次微调后标题')
@@ -815,13 +816,13 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
     } as never)
 
     await mount(<StageBlueprint projectKey={PATH} initialChapterNumber={11} />)
-    await userEvent.click(page.getByRole('button', { name: '按指令局部微调…' }))
-    const dialog = page.getByRole('dialog', { name: '按指令局部微调蓝图' })
+    const dialog = await openMultiRippleDialog()
     await userEvent.selectOptions(dialog.getByLabelText('结束章'), '11')
     await userEvent.fill(dialog.getByRole('textbox', { name: '微调指令' }), '平滑调整第11章')
 
-    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
-    expect(dialog.element().querySelector('.stage-ripple-next-bar')).toBeTruthy()
+    await userEvent.click(dialog.getByRole('button', { name: '生成预览' }))
+    expect(dialog.element().querySelector('.stage-ripple-next-bar')).toBeNull()
+    expect(dialog.element().querySelector('.stage-ripple-foot-left')?.textContent).toContain('顺延微调下一批')
     expect(dialog.getByRole('button', { name: '顺延微调下一批' }).elements()).toHaveLength(1)
 
     await userEvent.click(dialog.getByRole('button', { name: '顺延微调下一批' }))
@@ -830,9 +831,9 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
     warning = '第 11 章调整可能影响第 12 章衔接。'
     await userEvent.selectOptions(dialog.getByLabelText('起始章'), '11')
     await userEvent.selectOptions(dialog.getByLabelText('结束章'), '11')
-    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    await userEvent.click(dialog.getByRole('button', { name: '生成预览' }))
     await expect.element(dialog.getByText('越界衔接提醒')).toBeVisible()
-    expect(dialog.element().querySelector('.stage-ripple-next-bar')).toBeNull()
+    expect(dialog.element().querySelector('.stage-ripple-foot-left')?.textContent).not.toContain('顺延微调下一批')
     expect(dialog.getByRole('button', { name: '顺延微调下一批' }).elements()).toHaveLength(1)
   })
 
@@ -906,10 +907,10 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
     await userEvent.click(page.getByRole('button', { name: '按指令微调本章…' }))
     const dialog = page.getByRole('dialog', { name: '按指令局部微调蓝图' })
     await userEvent.selectOptions(dialog.getByLabelText('目标字段'), 'title')
-    await expect.element(dialog.getByText('仅微调「标题」，其余字段保持原样')).toBeVisible()
+    await expect.element(dialog.getByText(/仅微调「标题」，其余字段保持原样/)).toBeVisible()
     expect(dialog.element().textContent).not.toContain('锁定不改的字段')
     await userEvent.fill(dialog.getByRole('textbox', { name: '微调指令' }), '起一个更冷峻的标题')
-    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    await userEvent.click(dialog.getByRole('button', { name: '生成预览' }))
     expect(capturedParams.at(-1)?.targetField).toBe('title')
     await expect.element(dialog.getByText('只改标题')).toBeVisible()
     expect(dialog.element().querySelector('ins')?.textContent).toContain('暗潮潜行')
@@ -951,14 +952,14 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
     } as never)
 
     await mount(<StageBlueprint projectKey={PATH} initialChapterNumber={11} />)
-    await userEvent.click(page.getByRole('button', { name: '按指令局部微调…' }))
-    const dialog = page.getByRole('dialog', { name: '按指令局部微调蓝图' })
+    const dialog = await openMultiRippleDialog()
     await userEvent.selectOptions(dialog.getByLabelText('结束章'), '12')
     await userEvent.fill(dialog.getByRole('textbox', { name: '微调指令' }), '逐栏检查后微调')
-    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    await userEvent.click(dialog.getByRole('button', { name: '生成预览' }))
 
     await expect.element(dialog.getByText('已选 3 / 3 项')).toBeVisible()
-    await expect.element(dialog.getByRole('button', { name: '接受已勾选（2 章 · 4 项）' })).toBeVisible()
+    await expect.element(dialog.getByText('已选 2 / 共 2')).toBeVisible()
+    await expect.element(dialog.getByRole('button', { name: '写入已选的 2 章' })).toBeVisible()
 
     const ch11Checkbox = dialog.getByRole('checkbox', { name: '第 11 章' }).element() as HTMLInputElement
     const titleCheckbox = dialog.getByRole('checkbox', { name: '标题' }).element() as HTMLInputElement
@@ -970,9 +971,9 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
     expect(ch11Checkbox.checked).toBe(false)
     expect(ch11Checkbox.indeterminate).toBe(true)
     await expect.element(dialog.getByText('已选 2 / 3 项')).toBeVisible()
-    await expect.element(dialog.getByRole('button', { name: '接受已勾选（2 章 · 3 项）' })).toBeVisible()
+    await expect.element(dialog.getByRole('button', { name: '写入已选的 2 章' })).toBeVisible()
 
-    await userEvent.click(dialog.getByRole('button', { name: '接受已勾选（2 章 · 3 项）' }))
+    await userEvent.click(dialog.getByRole('button', { name: '写入已选的 2 章' }))
     expect(appliedCalls).toHaveLength(1)
     expect(appliedCalls[0]).toEqual([
       {
@@ -1052,16 +1053,15 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
     } as never)
 
     await mount(<StageBlueprint projectKey={PATH} initialChapterNumber={11} />)
-    await userEvent.click(page.getByRole('button', { name: '按指令局部微调…' }))
-    const dialog = page.getByRole('dialog', { name: '按指令局部微调蓝图' })
+    const dialog = await openMultiRippleDialog()
     await userEvent.selectOptions(dialog.getByLabelText('结束章'), '12')
     await userEvent.fill(dialog.getByRole('textbox', { name: '微调指令' }), '跨页核对后再决定')
-    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    await userEvent.click(dialog.getByRole('button', { name: '生成预览' }))
 
     const titleCheckbox = dialog.getByRole('checkbox', { name: '标题' }).element() as HTMLInputElement
     await userEvent.click(titleCheckbox.closest('label')!)
     expect(titleCheckbox.checked).toBe(false)
-    await userEvent.click(dialog.getByRole('button', { name: '关闭' }))
+    await userEvent.click(dialog.getByRole('button', { name: '取消' }))
 
     await act(async () => root?.unmount())
     host?.remove()
@@ -1074,7 +1074,7 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
     expect((resumed.getByRole('checkbox', { name: '标题' }).element() as HTMLInputElement).checked).toBe(false)
     expect((resumed.getByRole('checkbox', { name: '冲突与转折' }).element() as HTMLInputElement).checked).toBe(true)
     await expect.element(resumed.getByText('已选 1 / 2 项')).toBeVisible()
-    await userEvent.click(resumed.getByRole('button', { name: '关闭' }))
+    await userEvent.click(resumed.getByRole('button', { name: '取消' }))
 
     storedBlueprints = storedBlueprints.map(item =>
       item.chapterNumber === 11 ? { ...item, keyEvents: '作者在切页后手动改写第11章' } : item,
@@ -1086,11 +1086,13 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
 
     const afterExternalEdit = page.getByRole('dialog', { name: '按指令局部微调蓝图' })
     await expect.element(afterExternalEdit.getByText('第 11 章蓝图在生成预览后已有变动，应用时将跳过以避免覆盖。')).toBeVisible()
-    await userEvent.click(afterExternalEdit.getByRole('button', { name: '接受本章' }).first())
+    const ch12Checkbox = afterExternalEdit.getByRole('checkbox', { name: '第 12 章' }).element() as HTMLInputElement
+    await userEvent.click(ch12Checkbox.closest('label')!)
+    await userEvent.click(afterExternalEdit.getByRole('button', { name: '写入已选的 1 章' }))
     await expect.element(afterExternalEdit.getByText('蓝图已变动，未写入。请重新生成。')).toBeVisible()
     expect(storedBlueprints.find(item => item.chapterNumber === 11)?.keyEvents).toBe('作者在切页后手动改写第11章')
 
-    await userEvent.click(afterExternalEdit.getByRole('button', { name: '关闭' }))
+    await userEvent.click(afterExternalEdit.getByRole('button', { name: '取消' }))
     await expect.element(page.getByText(/有一份待确认的蓝图微调提案/)).toBeVisible()
     await userEvent.click(page.getByRole('button', { name: '放弃提案…' }))
     await expect.element(page.getByText('放弃后这份未应用的蓝图微调提案将清空。')).toBeVisible()
@@ -1098,11 +1100,10 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
     expect(host!.textContent).not.toContain('有一份待确认的蓝图微调提案')
     expect(useBlueprintRippleDraftStore.getState().draft).toBeNull()
 
-    await userEvent.click(page.getByRole('button', { name: '按指令局部微调…' }))
-    const freshDialog = page.getByRole('dialog', { name: '按指令局部微调蓝图' })
+    const freshDialog = await openMultiRippleDialog()
     await userEvent.fill(freshDialog.getByRole('textbox', { name: '微调指令' }), '另一轮提案')
-    await userEvent.click(freshDialog.getByRole('button', { name: '生成微调预览' }))
-    await userEvent.click(freshDialog.getByRole('button', { name: '关闭' }))
+    await userEvent.click(freshDialog.getByRole('button', { name: '生成预览' }))
+    await userEvent.click(freshDialog.getByRole('button', { name: '取消' }))
     expect(useBlueprintRippleDraftStore.getState().draft).not.toBeNull()
 
     const otherSession = { projectId: 'other-book', leaseId: 'lease-other', projectPath: 'C:\\novels\\other-book' }
@@ -1148,11 +1149,10 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
     } as never)
 
     await mount(<StageBlueprint projectKey={PATH} initialChapterNumber={11} />)
-    await userEvent.click(page.getByRole('button', { name: '按指令局部微调…' }))
-    const dialog = page.getByRole('dialog', { name: '按指令局部微调蓝图' })
+    const dialog = await openMultiRippleDialog()
     await userEvent.selectOptions(dialog.getByLabelText('结束章'), '11')
     await userEvent.fill(dialog.getByRole('textbox', { name: '微调指令' }), '微调第11章')
-    await userEvent.click(dialog.getByRole('button', { name: '生成微调预览' }))
+    await userEvent.click(dialog.getByRole('button', { name: '生成预览' }))
 
     const titleCheckbox = dialog.getByRole('checkbox', { name: '标题' }).element() as HTMLInputElement
     await userEvent.click(titleCheckbox.closest('label')!)
@@ -1173,9 +1173,9 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
 
     returnEmpty = true
     await userEvent.fill(ch12Dialog.getByRole('textbox', { name: '微调指令' }), '检查第12章是否需要改')
-    await userEvent.click(ch12Dialog.getByRole('button', { name: '生成微调预览' }))
+    await userEvent.click(ch12Dialog.getByRole('button', { name: '生成预览' }))
     await expect.element(ch12Dialog.getByText('本区间无需改动')).toBeVisible()
-    await userEvent.click(ch12Dialog.getByRole('button', { name: '关闭' }))
+    await userEvent.click(ch12Dialog.getByRole('button', { name: '取消' }))
 
     await expect.element(page.getByText('有一份待确认的蓝图微调提案（第 11 章）')).toBeVisible()
     await userEvent.click(page.getByRole('button', { name: '继续查看提案' }))
@@ -1189,7 +1189,7 @@ describe('单栏一句话 AI 微调 / 补全与多章蓝图区间联动微调', 
     )
     expect(renderUpdateErrors).toEqual([])
 
-    await userEvent.click(resumed.getByRole('button', { name: '关闭' }))
+    await userEvent.click(resumed.getByRole('button', { name: '取消' }))
     await act(async () => root?.unmount())
     host?.remove()
 

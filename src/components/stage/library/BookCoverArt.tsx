@@ -183,10 +183,6 @@ export default function BookCoverArt({ title, cover, kicker, figure }: BookCover
   }
 
   return (
-    <>
-      {kicker && <span className="stage-book-kicker">{kicker}</span>}
-      <span className="stage-book-title" data-script={isCjk ? 'cjk' : 'latin'}>{title}</span>
-      {figure && <span className="stage-book-figure pi-num">{figure}</span>}
-    </>
+    <span className="stage-book-title" data-script={isCjk ? 'cjk' : 'latin'}>{title}</span>
   )
 }

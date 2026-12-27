@@ -1,4 +1,4 @@
-import { RotateCcw, Sparkles, TriangleAlert } from 'lucide-react'
+import { ChevronRight, RotateCcw, Sparkles, TriangleAlert } from 'lucide-react'
 import { useDraftUnits } from '../../../hooks/useDraftUnits'
 import { FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE } from '../../../shared/finalized-blueprint-inference'
 import { pluralEn } from '../../../shared/plural-en'
@@ -11,7 +11,7 @@ import type { FinalizedBlueprintInferenceController } from './use-finalized-blue
 
 const MAX_INLINE_CHAPTER_NUMBERS = 12
 
-function formatChapterNumberSummary(
+function formatInferIntroParagraph(
   chapterNumbers: readonly number[],
   locale: InterfaceLocale,
 ): string {
@@ -19,20 +19,19 @@ function formatChapterNumberSummary(
   const rest = chapterNumbers.length - shown.length
   if (locale === 'en-US') {
     const list = shown.join(', ')
-    return rest > 0
-      ? `${chapterNumbers.length} ${pluralEn(chapterNumbers.length, 'chapter')}: chapters ${list}, and ${rest} more`
-      : `${chapterNumbers.length} ${pluralEn(chapterNumbers.length, 'chapter')}: ${pluralEn(shown.length, 'chapter')} ${list}`
+    const range = rest > 0
+      ? `chapters ${list}, and ${rest} more`
+      : `${pluralEn(shown.length, 'chapter')} ${list}`
+    return `Blueprints will be inferred for ${range}. Existing blueprints will not be overwritten.`
   }
   if (locale === 'ja-JP') {
     const list = shown.join('、')
-    return rest > 0
-      ? `全${chapterNumbers.length}章：第${list}章ほか${rest}章`
-      : `全${chapterNumbers.length}章：第${list}章`
+    const range = rest > 0 ? `第${list}章ほか${rest}章` : `第${list}章`
+    return `${range}のブループリントを補完します。既存のブループリントは上書きしません。`
   }
   const list = shown.join('、')
-  return rest > 0
-    ? `共 ${chapterNumbers.length} 章：第 ${list} 章及另外 ${rest} 章`
-    : `共 ${chapterNumbers.length} 章：第 ${list} 章`
+  const range = rest > 0 ? `第 ${list} 章及另外 ${rest} 章` : `第 ${list} 章`
+  return `将为${range}补写蓝图，已有蓝图不会被覆盖。`
 }
 
 export default function InferFinalizedBlueprintsDialog({
@@ -65,6 +64,14 @@ export default function InferFinalizedBlueprintsDialog({
     && Boolean(planningModelId)
     && firstOversized === null
 
+  const primaryLabel = chapters.length > 0
+    ? text(
+        `补写 ${chapters.length} 章蓝图`,
+        `Infer ${chapters.length} ${pluralEn(chapters.length, 'blueprint')}`,
+        `${chapters.length}章のブループリントを補完`,
+      )
+    : text('补写蓝图', 'Infer blueprints', 'ブループリントを補完')
+
   return (
     <InkDialog
       open={isOpen}
@@ -75,11 +82,6 @@ export default function InferFinalizedBlueprintsDialog({
         '为缺蓝图的定稿章反推蓝图',
         'Infer blueprints for finalized chapters',
         '定稿章の不足ブループリントを推定',
-      )}
-      description={text(
-        '从已定稿全文补齐缺失蓝图，不会覆盖已有蓝图，逐批自动保存。',
-        'Fill missing blueprints from the full finalized chapters without overwriting existing ones. Saved batch by batch.',
-        '定稿全文から不足分のみを補完します。既存のブループリントは上書きせず、バッチごとに自動保存します。',
       )}
       footer={(
         <>
@@ -92,7 +94,7 @@ export default function InferFinalizedBlueprintsDialog({
             onClick={inference.start}
           >
             <Sparkles size={15} aria-hidden />
-            {text('开始反推', 'Start inference', '推定を開始')}
+            {primaryLabel}
           </Button>
         </>
       )}
@@ -110,12 +112,12 @@ export default function InferFinalizedBlueprintsDialog({
           <Notice
             tone="danger"
             title={text(
-              '无法读取待反推的定稿章节',
+              '无法读取待补写的定稿章节',
               'Could not load finalized chapters',
               '定稿章を読み込めませんでした',
             )}
             actions={(
-              <Button variant="text" size="sm" onClick={() => void inference.reload()}>
+              <Button variant="secondary" size="sm" onClick={() => void inference.reload()}>
                 <RotateCcw size={13} aria-hidden />
                 {text('重试', 'Retry', '再試行')}
               </Button>
@@ -127,53 +129,49 @@ export default function InferFinalizedBlueprintsDialog({
           <Notice
             tone="info"
             title={text(
-              '当前没有可反推的定稿章节',
+              '当前没有可补写的定稿章节',
               'No finalized chapters ready to infer',
-              '現在推定できる定稿章はありません',
+              '現在補完できる定稿章はありません',
             )}
           >
             {text(
-              '缺蓝图的章节正在重开修改，请先定稿再反推。',
+              '缺蓝图的章节正在重开修改，请先定稿再补写。',
               'Chapters without blueprints may currently be reopened for editing. Finalize them first.',
               'ブループリントのない章が再編集中の可能性があります。先に定稿を完了してください。',
             )}
           </Notice>
         ) : (
           <>
-            <div className="stage-bp-infer-summary">
-              <div className="stage-bp-infer-stat">
-                <span className="stage-bp-infer-label">
-                  {text('待补章节', 'Missing chapters', '対象となる章')}
-                </span>
-                <strong className="stage-bp-infer-value">
-                  {formatChapterNumberSummary(chapterNumbers, interfaceLocale)}
-                </strong>
-              </div>
-              <div className="stage-bp-infer-stat">
-                <span className="stage-bp-infer-label">
-                  {text('请求批次', 'Estimated batches', '予定リクエスト数')}
-                </span>
-                <strong className="stage-bp-infer-value">
-                  {text(
-                    `预计分 ${batchCount} 批请求`,
-                    `Estimated ${batchCount} ${pluralEn(batchCount, 'batch', 'batches')}`,
-                    `予定 ${batchCount} 回に分割`,
-                  )}
-                </strong>
-                <span className="stage-bp-infer-sub">
+            <p className="stage-bp-infer-intro">
+              {formatInferIntroParagraph(chapterNumbers, interfaceLocale)}
+            </p>
+            <div className="stage-bp-infer-batch">
+              <p className="stage-bp-infer-batch-note">
+                {text(
+                  `分 ${batchCount} 次完成，每次自动保存。`,
+                  `Completed in ${batchCount} ${pluralEn(batchCount, 'pass', 'passes')}, saved automatically after each.`,
+                  `${batchCount}回に分けて完了し、毎回自動保存します。`,
+                )}
+              </p>
+              <details className="stage-write-more">
+                <summary>
+                  <ChevronRight size={14} aria-hidden />
+                  {text('为什么要分批', 'Why multiple passes?', '分割して実行する理由')}
+                </summary>
+                <p className="stage-bp-infer-batch-detail">
                   {planningModelName
                     ? text(
-                        `按「${planningModelName}」上限动态分批，每批最多 ${FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE} 章`,
-                        `Sized to "${planningModelName}", up to ${FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE} ${pluralEn(FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE, 'chapter')} per batch`,
-                        `「${planningModelName}」の上限に合わせて最大${FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE}章ずつ分割`,
+                        `按「${planningModelName}」上下文上限自动分组，每次最多处理 ${FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE} 章，避免内容过长影响准确度。`,
+                        `Grouped to fit “${planningModelName}” context limits, up to ${FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE} ${pluralEn(FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE, 'chapter')} per pass to keep accuracy steady.`,
+                        `「${planningModelName}」の上限に合わせて最大${FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE}章ずつ処理し、精度を保ちます。`,
                       )
                     : text(
-                        `按规划模型上限动态分批，每批最多 ${FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE} 章`,
-                        `Sized to the planning model, up to ${FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE} ${pluralEn(FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE, 'chapter')} per batch`,
-                        `計画モデルの上限に合わせて最大${FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE}章ずつ分割`,
+                        `按当前规划模型的上下文上限自动分组，每次最多处理 ${FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE} 章，避免内容过长影响准确度。`,
+                        `Grouped to fit the planning model’s context limits, up to ${FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE} ${pluralEn(FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE, 'chapter')} per pass to keep accuracy steady.`,
+                        `計画モデルの上限に合わせて最大${FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE}章ずつ処理し、精度を保ちます。`,
                       )}
-                </span>
-              </div>
+                </p>
+              </details>
             </div>
 
             <ul
@@ -221,7 +219,7 @@ export default function InferFinalizedBlueprintsDialog({
               '使える計画モデルがありません',
             )}
             actions={(
-              <Button variant="text" size="sm" onClick={inference.openModelSettings}>
+              <Button variant="secondary" size="sm" onClick={inference.openModelSettings}>
                 {text('去设置', 'Open Settings', '設定を開く')}
               </Button>
             )}
@@ -243,7 +241,7 @@ export default function InferFinalizedBlueprintsDialog({
               `第${firstOversized}章が現在のモデルの上限を超えています`,
             )}
             actions={(
-              <Button variant="text" size="sm" onClick={inference.openModelSettings}>
+              <Button variant="secondary" size="sm" onClick={inference.openModelSettings}>
                 {text('去设置', 'Open Settings', '設定を開く')}
               </Button>
             )}

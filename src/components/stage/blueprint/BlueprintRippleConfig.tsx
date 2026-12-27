@@ -1,5 +1,5 @@
 import { useId } from 'react'
-import { Lock } from 'lucide-react'
+import { ChevronRight } from 'lucide-react'
 import {
   BLUEPRINT_RIPPLE_FIELDS,
   MAX_BLUEPRINT_RIPPLE_CHAPTERS,
@@ -79,6 +79,23 @@ export function BlueprintRippleConfig({
   const text = useLocaleStore(s => s.text)
   const ids = { start: useId(), end: useId(), model: useId(), targetField: useId(), instruction: useId() }
   const targetFieldLabel = targetField ? text(...RIPPLE_FIELD_LABELS[targetField]) : null
+  const showLocks = editableInRange.length > 1 || !targetField
+
+  const metaParts = [
+    text(
+      `共 ${rangeCount} 章，最多 ${MAX_BLUEPRINT_RIPPLE_CHAPTERS} 章`,
+      `${rangeCount} ${pluralEn(rangeCount, 'chapter')}, max ${MAX_BLUEPRINT_RIPPLE_CHAPTERS}`,
+      `全${rangeCount}章（最大${MAX_BLUEPRINT_RIPPLE_CHAPTERS}章）`,
+    ),
+    seamText
+      ? text(`${seamText}只作衔接参考，不会改动`, `${seamText} used only for continuity`, `${seamText}は接続参照のみで変更しません`)
+      : '',
+    targetFieldLabel
+      ? text(`仅微调「${targetFieldLabel}」，其余字段保持原样`, `Only “${targetFieldLabel}” will change`, `「${targetFieldLabel}」のみ調整します`)
+      : '',
+  ].filter(Boolean)
+
+  const rangeHint = `${metaParts.join(text('；', '; ', '；'))}${text('。', '.', '。')}`
 
   return (
     <div className="stage-ripple-config">
@@ -143,15 +160,18 @@ export function BlueprintRippleConfig({
             ))}
           </select>
         </div>
-        <StageModelSelect
-          id={ids.model}
-          value={effectiveModelId}
-          models={generationModels}
-          defaultModelId={defaultModelId}
-          disabled={generating}
-          onChange={onModelChange}
-        />
       </div>
+
+      <p className="stage-ripple-meta">{rangeHint}</p>
+
+      <StageModelSelect
+        id={ids.model}
+        value={effectiveModelId}
+        models={generationModels}
+        defaultModelId={defaultModelId}
+        disabled={generating}
+        onChange={onModelChange}
+      />
 
       <div className="pi-field">
         <label htmlFor={ids.targetField}>{text('目标字段', 'Target field', '対象項目')}</label>
@@ -170,30 +190,6 @@ export function BlueprintRippleConfig({
             <option key={field} value={field}>{text(...RIPPLE_FIELD_LABELS[field])}</option>
           ))}
         </select>
-      </div>
-
-      <div className="stage-ripple-meta">
-        <span>
-          {text(
-            `本次共 ${rangeCount} 章（上限 ${MAX_BLUEPRINT_RIPPLE_CHAPTERS} 章）`,
-            `${rangeCount} ${pluralEn(rangeCount, 'chapter')} selected (max ${MAX_BLUEPRINT_RIPPLE_CHAPTERS})`,
-            `選択中：${rangeCount}章（上限${MAX_BLUEPRINT_RIPPLE_CHAPTERS}章）`,
-          )}
-        </span>
-        {targetFieldLabel && (
-          <span>
-            {text(
-              `仅微调「${targetFieldLabel}」，其余字段保持原样`,
-              `Only “${targetFieldLabel}” will change; all other fields stay untouched`,
-              `「${targetFieldLabel}」のみ調整し、他の項目は変更しません`,
-            )}
-          </span>
-        )}
-        {seamText && (
-          <span>
-            {text(`只读接缝锚点：${seamText}`, `Read-only seam anchors: ${seamText}`, `読み取り専用の接続点：${seamText}`)}
-          </span>
-        )}
       </div>
 
       {rangeExceeded && (
@@ -273,44 +269,52 @@ export function BlueprintRippleConfig({
         />
       </div>
 
-      {editableInRange.length > 1 && (
-        <div className="stage-ripple-locks">
-          <span className="stage-ripple-lock-title">
-            <Lock size={12} aria-hidden="true" />
-            {text('锁定不改的章（可选）', 'Lock chapters (optional)', '変更しない章を固定（任意）')}
-          </span>
-          <div className="stage-ripple-chips">
-            {editableInRange.map(chapter => (
-              <Check
-                key={chapter}
-                checked={lockedChapters.has(chapter)}
-                disabled={generating}
-                onChange={() => onToggleLockedChapter(chapter)}
-                label={text(`第 ${chapter} 章`, `Ch. ${chapter}`, `第${chapter}章`)}
-              />
-            ))}
-          </div>
-        </div>
-      )}
+      {showLocks && (
+        <details className="stage-write-more stage-ripple-locks-details">
+          <summary>
+            <ChevronRight size={14} aria-hidden="true" />
+            {text('锁定不改的章节或字段（可选）', 'Lock chapters or fields (optional)', '変更しない章や項目を固定（任意）')}
+          </summary>
+          <div className="stage-ripple-locks-body">
+            {editableInRange.length > 1 && (
+              <div className="stage-ripple-lock-group">
+                <span className="stage-ripple-lock-title">
+                  {text('锁定不改的章', 'Lock chapters', '変更しない章')}
+                </span>
+                <div className="stage-ripple-chips">
+                  {editableInRange.map(chapter => (
+                    <Check
+                      key={chapter}
+                      checked={lockedChapters.has(chapter)}
+                      disabled={generating}
+                      onChange={() => onToggleLockedChapter(chapter)}
+                      label={text(`第 ${chapter} 章`, `Ch. ${chapter}`, `第${chapter}章`)}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
 
-      {!targetField && (
-        <div className="stage-ripple-locks">
-          <span className="stage-ripple-lock-title">
-            <Lock size={12} aria-hidden="true" />
-            {text('锁定不改的字段（可选）', 'Lock fields (optional)', '変更しない項目を固定（任意）')}
-          </span>
-          <div className="stage-ripple-chips">
-            {BLUEPRINT_RIPPLE_FIELDS.map(field => (
-              <Check
-                key={field}
-                checked={lockedFields.has(field)}
-                disabled={generating}
-                onChange={() => onToggleLockedField(field)}
-                label={text(...RIPPLE_FIELD_LABELS[field])}
-              />
-            ))}
+            {!targetField && (
+              <div className="stage-ripple-lock-group stage-ripple-locks">
+                <span className="stage-ripple-lock-title">
+                  {text('锁定不改的字段', 'Lock fields', '変更しない項目')}
+                </span>
+                <div className="stage-ripple-fields-grid">
+                  {BLUEPRINT_RIPPLE_FIELDS.map(field => (
+                    <Check
+                      key={field}
+                      checked={lockedFields.has(field)}
+                      disabled={generating}
+                      onChange={() => onToggleLockedField(field)}
+                      label={text(...RIPPLE_FIELD_LABELS[field])}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
-        </div>
+        </details>
       )}
 
       {error && <p className="stage-ripple-error" role="alert">{error}</p>}

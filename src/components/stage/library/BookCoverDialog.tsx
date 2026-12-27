@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Check as CheckIcon, ImagePlus, LoaderCircle, RotateCcw, Sparkles } from 'lucide-react'
 import { ipc } from '../../../services/ipc-client'
 import {
@@ -24,7 +24,6 @@ import { captureProjectSession, isProjectSessionCurrent } from '../../project-se
 import { Button } from '../../ui/Button'
 import { Check } from '../../ui/Check'
 import { Notice } from '../../ui/Notice'
-import { SegmentedControl, type SegmentOption } from '../../ui/SegmentedControl'
 import { toast } from '../../ui/Toast'
 import { InkDialog } from '../InkDialog'
 import BookCoverArt from './BookCoverArt'
@@ -32,10 +31,13 @@ import { coverTone, resolveBookCoverClassName, resolveBookCoverTone } from './sh
 import { currentProjectCoverScopeKey, setCachedBookCover } from './use-book-covers'
 
 type CoverEditorMode = 'route-b' | 'image' | 'route-a'
+type PaperInkLayoutChoice = 'title-only' | BookCoverRouteBLayout
+
+const PAPER_INK_LAYOUTS: readonly PaperInkLayoutChoice[] = ['title-only', ...BOOK_COVER_ROUTE_B_LAYOUTS]
 
 interface RouteBDraft {
   tone: BookCoverTone
-  layout: BookCoverRouteBLayout
+  layout: PaperInkLayoutChoice
   sealText: string
   tagline: string
   motifSvg?: string
@@ -80,10 +82,14 @@ const TONE_LABELS: Readonly<Record<BookCoverTone, readonly [string, string, stri
   paper: ['素纸', 'Paper', '素紙'],
 }
 
-const LAYOUT_LABELS: Readonly<Record<BookCoverRouteBLayout, {
+const LAYOUT_LABELS: Readonly<Record<PaperInkLayoutChoice, {
   title: readonly [string, string, string]
   desc: readonly [string, string, string]
 }>> = {
+  'title-only': {
+    title: ['只有书名', 'Title only', '書名のみ'],
+    desc: ['竖排大字书名，安静素净的默认装帧', 'Vertical serif title on quiet default cover', '縦書き書名のみの静かな既定装丁'],
+  },
   'thread-bound': {
     title: ['线装题签', 'Thread-bound', '糸綴じ題簽'],
     desc: ['竖排书名配线装针脚与卷印', 'Vertical title with stitched spine and seal', '縦書き題簽と糸綴じの装丁'],
@@ -96,6 +102,13 @@ const LAYOUT_LABELS: Readonly<Record<BookCoverRouteBLayout, {
     title: ['框景纹章', 'Framed emblem', '枠紋章'],
     desc: ['居中框线配器物纹章与题词', 'Centered frame with emblem and tagline', '中央の枠線と紋章の装丁'],
   },
+}
+
+const TAB_KEYS: Record<string, (index: number, count: number) => number> = {
+  ArrowRight: (index, count) => (index + 1) % count,
+  ArrowLeft: (index, count) => (index - 1 + count) % count,
+  Home: () => 0,
+  End: (_, count) => count - 1,
 }
 
 function initialModeFor(cover: BookCoverView): CoverEditorMode {
@@ -116,7 +129,7 @@ function initialRouteBDraft(title: string, cover: BookCoverView): RouteBDraft {
   }
   return {
     tone: coverTone(title),
-    layout: 'thread-bound',
+    layout: 'title-only',
     sealText: '',
     tagline: '',
     motifSvg: defaultRouteBMotifSvg('thread-bound'),
@@ -170,6 +183,7 @@ function BookCoverDialogSession({
   const baseId = useId()
   const requestEpochRef = useRef(0)
   const mountedRef = useRef(true)
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([])
 
   useEffect(() => {
     mountedRef.current = true
@@ -202,6 +216,7 @@ function BookCoverDialogSession({
 
   const activeDraft = editedDraft ?? initialDraft
   const { mode, routeB, imageDraft, routeA } = activeDraft
+  const isTitleOnly = routeB.layout === 'title-only'
 
   const updateDraft = (updater: (previous: CoverEditorDraft) => CoverEditorDraft) => {
     setEditedDraft(previous => updater(previous ?? initialDraft))
@@ -222,6 +237,7 @@ function BookCoverDialogSession({
 
   const previewCover: BookCoverView = useMemo(() => {
     if (mode === 'route-b') {
+      if (routeB.layout === 'title-only') return { config: DEFAULT_BOOK_COVER }
       const config: BookCoverConfig = {
         version: 1,
         kind: 'route-b',
@@ -272,14 +288,35 @@ function BookCoverDialogSession({
   const showReset = initialCoverReadFailed
     || initialCover.config.kind !== 'default'
     || mode !== 'route-b'
+    || !isTitleOnly
     || Boolean(routeB.sealText.trim())
     || Boolean(routeB.tagline.trim())
 
-  const modeOptions: readonly SegmentOption<CoverEditorMode>[] = [
-    { value: 'route-b', label: text('纸墨简封（推荐）', 'Paper & ink (Recommended)', '紙墨装丁（推奨）'), disabled: controlsDisabled },
-    { value: 'image', label: text('本地上传图片', 'Upload image', '画像をアップロード'), disabled: controlsDisabled },
-    { value: 'route-a', label: text('意象插画（可选）', 'Illustrated SVG (Optional)', 'イラスト表紙（任意）'), disabled: controlsDisabled },
+  const modeTabs: ReadonlyArray<{ value: CoverEditorMode; label: string }> = [
+    { value: 'route-b', label: text('纸墨', 'Paper & ink', '紙墨') },
+    { value: 'image', label: text('上传图片', 'Upload image', '画像アップロード') },
+    { value: 'route-a', label: text('AI 插画', 'AI illustration', 'AIイラスト') },
   ]
+
+  const switchMode = (next: CoverEditorMode) => {
+    if (controlsDisabled) return
+    updateDraft(previous => ({ ...previous, mode: next }))
+    setErrorMsg(null)
+    setStatusNote(null)
+  }
+
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (controlsDisabled) return
+    const move = TAB_KEYS[event.key]
+    if (!move || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    event.preventDefault()
+    const currentIndex = modeTabs.findIndex(tab => tab.value === mode)
+    const nextIndex = move(Math.max(0, currentIndex), modeTabs.length)
+    const nextTab = modeTabs[nextIndex]
+    if (!nextTab) return
+    switchMode(nextTab.value)
+    tabRefs.current[nextIndex]?.focus()
+  }
 
   const previewTone = resolveBookCoverTone(bookTitle, previewCover)
   const previewClassName = resolveBookCoverClassName(previewCover)
@@ -411,13 +448,17 @@ function BookCoverDialogSession({
     try {
       let payload: BookCoverSaveInput
       if (mode === 'route-b') {
-        payload = {
-          kind: 'route-b',
-          tone: routeB.tone,
-          layout: routeB.layout,
-          sealText: routeB.sealText.trim(),
-          tagline: routeB.tagline.trim(),
-          motifSvg: routeB.motifSvg,
+        if (routeB.layout === 'title-only') {
+          payload = { kind: 'default' }
+        } else {
+          payload = {
+            kind: 'route-b',
+            tone: routeB.tone,
+            layout: routeB.layout,
+            sealText: routeB.sealText.trim(),
+            tagline: routeB.tagline.trim(),
+            motifSvg: routeB.motifSvg,
+          }
         }
       } else if (mode === 'image') {
         payload = {
@@ -476,24 +517,53 @@ function BookCoverDialogSession({
     }
   }
 
-  const handleSelectLayout = (nextLayout: BookCoverRouteBLayout) => {
+  const transitionRouteBLayout = (
+    previous: RouteBDraft,
+    nextLayout: BookCoverRouteBLayout,
+    toneOverride?: BookCoverTone,
+  ): RouteBDraft => {
+    const wasDefaultMotif = !previous.motifSvg
+      || BOOK_COVER_ROUTE_B_LAYOUTS.some(layout => defaultRouteBMotifSvg(layout) === previous.motifSvg)
+    return {
+      ...previous,
+      ...(toneOverride ? { tone: toneOverride } : {}),
+      layout: nextLayout,
+      motifSvg: wasDefaultMotif ? defaultRouteBMotifSvg(nextLayout) : previous.motifSvg,
+    }
+  }
+
+  const handleSelectTone = (tone: BookCoverTone) => {
     if (controlsDisabled) return
-    updateDraft(previous => {
-      const wasDefaultMotif = !previous.routeB.motifSvg
-        || BOOK_COVER_ROUTE_B_LAYOUTS.some(layout => defaultRouteBMotifSvg(layout) === previous.routeB.motifSvg)
-      return {
+    updateDraft(previous => ({
+      ...previous,
+      routeB: previous.routeB.layout === 'title-only' && tone !== coverTone(bookTitle)
+        ? transitionRouteBLayout(previous.routeB, 'thread-bound', tone)
+        : { ...previous.routeB, tone },
+    }))
+  }
+
+  const handleSelectLayout = (nextLayout: PaperInkLayoutChoice) => {
+    if (controlsDisabled) return
+    if (nextLayout === 'title-only') {
+      updateDraft(previous => ({
         ...previous,
         routeB: {
           ...previous.routeB,
-          layout: nextLayout,
-          motifSvg: wasDefaultMotif ? defaultRouteBMotifSvg(nextLayout) : previous.routeB.motifSvg,
+          tone: coverTone(bookTitle),
+          layout: 'title-only',
         },
-      }
-    })
+      }))
+      return
+    }
+    updateDraft(previous => ({
+      ...previous,
+      routeB: transitionRouteBLayout(previous.routeB, nextLayout),
+    }))
   }
 
   const hasGenerationModel = generationModels.length > 0
   const noModelHint = failureText(currentInterfaceLocale(), { code: 'BOOK_COVER_MODEL_MISSING' })
+  const activeTone = isTitleOnly ? coverTone(bookTitle) : routeB.tone
 
   return (
     <InkDialog
@@ -549,9 +619,9 @@ function BookCoverDialogSession({
             </div>
           </div>
           <p className="stage-cover-preview-note">
-            {mode === 'route-b' && text('纸墨简封 · 自动适配浅色与深色主题', 'Paper & ink · adapts to light and dark themes', '紙墨装丁 · ライト・ダーク両テーマ対応')}
+            {mode === 'route-b' && text('纸墨装帧 · 随浅色与深色自动适配', 'Paper & ink · adapts to light and dark themes', '紙墨装丁 · ライト・ダーク両テーマ対応')}
             {mode === 'image' && text('本地图片 · 保留书脊折痕与 3:4 比例', 'Local image · preserves spine crease and 3:4 ratio', 'ローカル画像 · 背表紙の折り目と 3:4 比率を維持')}
-            {mode === 'route-a' && text('意象插画 · 矢量封面直出', 'Illustrated SVG · standalone vector artwork', 'イラスト表紙 · ベクター表紙')}
+            {mode === 'route-a' && text('AI 插画 · 矢量封面直出', 'AI illustration · standalone vector artwork', 'AIイラスト · ベクター表紙')}
           </p>
         </div>
 
@@ -563,7 +633,7 @@ function BookCoverDialogSession({
                 title={failureText(currentInterfaceLocale(), { code: 'BOOK_COVER_READ_FAILED' })}
                 actions={onRetryInitialCover ? (
                   <Button
-                    variant="text"
+                    variant="secondary"
                     size="sm"
                     disabled={isBusy}
                     onClick={onRetryInitialCover}
@@ -575,25 +645,46 @@ function BookCoverDialogSession({
             </div>
           )}
 
-          <SegmentedControl
-            label={text('封面方式', 'Cover mode', '表紙の方式')}
-            options={modeOptions}
-            value={mode}
-            onChange={next => {
-              if (controlsDisabled) return
-              updateDraft(previous => ({ ...previous, mode: next }))
-              setErrorMsg(null)
-              setStatusNote(null)
-            }}
-          />
+          <div
+            className="stage-cover-tabs"
+            role="tablist"
+            aria-label={text('封面方式', 'Cover mode', '表紙の方式')}
+            onKeyDown={handleTabKeyDown}
+          >
+            {modeTabs.map((tab, index) => {
+              const selected = mode === tab.value
+              return (
+                <button
+                  key={tab.value}
+                  id={`${baseId}-tab-${tab.value}`}
+                  ref={element => { tabRefs.current[index] = element }}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  aria-controls={`${baseId}-panel-${tab.value}`}
+                  disabled={controlsDisabled}
+                  tabIndex={selected ? 0 : -1}
+                  className="stage-cover-tab"
+                  onClick={() => switchMode(tab.value)}
+                >
+                  {tab.label}
+                </button>
+              )
+            })}
+          </div>
 
           {mode === 'route-b' && (
-            <div className="stage-cover-panel">
+            <div
+              id={`${baseId}-panel-route-b`}
+              className="stage-cover-panel"
+              role="tabpanel"
+              aria-labelledby={`${baseId}-tab-route-b`}
+            >
               <div className="stage-cover-group">
                 <span className="stage-cover-label">{text('纸墨色板', 'Paper-ink tone', '紙墨カラー')}</span>
                 <div className="stage-cover-tones" role="radiogroup" aria-label={text('纸墨色板', 'Paper-ink tone', '紙墨カラー')}>
                   {BOOK_COVER_TONES.map(tone => {
-                    const selected = routeB.tone === tone
+                    const selected = activeTone === tone
                     const label = text(...TONE_LABELS[tone])
                     return (
                       <button
@@ -606,13 +697,10 @@ function BookCoverDialogSession({
                         className="stage-cover-tone-btn"
                         data-tone={tone}
                         data-selected={selected || undefined}
-                        onClick={() => {
-                          if (controlsDisabled) return
-                          updateDraft(previous => ({ ...previous, routeB: { ...previous.routeB, tone } }))
-                        }}
+                        onClick={() => handleSelectTone(tone)}
                       >
-                        <span className="stage-cover-tone-swatch" data-tone={tone}>
-                          {selected && <CheckIcon size={13} strokeWidth={2.5} aria-hidden="true" />}
+                        <span className="stage-cover-tone-swatch" data-tone={tone} data-selected={selected || undefined}>
+                          {selected && <CheckIcon size={12} strokeWidth={2.5} aria-hidden="true" />}
                         </span>
                         <span className="stage-cover-tone-name">{label}</span>
                       </button>
@@ -621,46 +709,47 @@ function BookCoverDialogSession({
                 </div>
               </div>
 
-              <div className="stage-cover-group">
-                <span className="stage-cover-label">{text('装帧版式', 'Bookbinding layout', '装丁レイアウト')}</span>
-                <div className="stage-cover-layouts" role="radiogroup" aria-label={text('装帧版式', 'Bookbinding layout', '装丁レイアウト')}>
-                  {BOOK_COVER_ROUTE_B_LAYOUTS.map(layout => {
+              <fieldset className="stage-cover-fieldset">
+                <legend className="stage-cover-label">{text('装帧版式', 'Bookbinding layout', '装丁レイアウト')}</legend>
+                <div className="stage-cover-layouts">
+                  {PAPER_INK_LAYOUTS.map(layout => {
                     const selected = routeB.layout === layout
                     const info = LAYOUT_LABELS[layout]
                     return (
-                      <button
-                        key={layout}
-                        type="button"
-                        role="radio"
-                        aria-checked={selected}
-                        disabled={controlsDisabled}
-                        className="stage-cover-layout-card"
-                        data-selected={selected || undefined}
-                        onClick={() => handleSelectLayout(layout)}
-                      >
-                        <span className="stage-cover-layout-title">{text(...info.title)}</span>
-                        <span className="stage-cover-layout-desc">{text(...info.desc)}</span>
-                      </button>
+                      <label key={layout} className="stage-cover-layout-card" data-disabled={controlsDisabled || undefined}>
+                        <input
+                          type="radio"
+                          name={`${baseId}-layout`}
+                          value={layout}
+                          checked={selected}
+                          disabled={controlsDisabled}
+                          onChange={() => handleSelectLayout(layout)}
+                        />
+                        <span className="stage-cover-layout-body">
+                          <span className="stage-cover-layout-title">{text(...info.title)}</span>
+                          <span className="stage-cover-layout-desc">{text(...info.desc)}</span>
+                        </span>
+                      </label>
                     )
                   })}
                 </div>
-              </div>
+              </fieldset>
 
-              <div className="stage-cover-fields-row">
+              <div className="stage-cover-fields-stack">
                 <div className="pi-field">
                   <div className="stage-cover-field-head">
-                    <label htmlFor={`${baseId}-seal`} className="stage-cover-label">{text('卷印（可选）', 'Seal (optional)', '巻印（任意）')}</label>
+                    <label htmlFor={`${baseId}-seal`}>{text('卷印', 'Seal', '巻印')} <em>{text('可选', 'optional', '任意')}</em></label>
                     <span className="stage-cover-counter pi-num">{`${countCoverChars(routeB.sealText)} / ${BOOK_COVER_MAX_SEAL_CHARS}`}</span>
                   </div>
                   <input
                     id={`${baseId}-seal`}
                     className="pi-input"
-                    disabled={controlsDisabled}
+                    disabled={controlsDisabled || isTitleOnly}
                     value={routeB.sealText}
                     maxLength={BOOK_COVER_MAX_SEAL_CHARS}
                     placeholder={text('如：雁门卷', 'e.g. VOL I', '例：初巻')}
                     onChange={event => {
-                      if (controlsDisabled) return
+                      if (controlsDisabled || isTitleOnly) return
                       const nextSeal = [...event.target.value].slice(0, BOOK_COVER_MAX_SEAL_CHARS).join('')
                       updateDraft(previous => ({ ...previous, routeB: { ...previous.routeB, sealText: nextSeal } }))
                     }}
@@ -669,18 +758,18 @@ function BookCoverDialogSession({
 
                 <div className="pi-field">
                   <div className="stage-cover-field-head">
-                    <label htmlFor={`${baseId}-tagline`} className="stage-cover-label">{text('腰封题词（可选）', 'Tagline (optional)', '帯の一文（任意）')}</label>
+                    <label htmlFor={`${baseId}-tagline`}>{text('腰封题词', 'Tagline', '帯の一文')} <em>{text('可选', 'optional', '任意')}</em></label>
                     <span className="stage-cover-counter pi-num">{`${countCoverChars(routeB.tagline)} / ${BOOK_COVER_MAX_TAGLINE_CHARS}`}</span>
                   </div>
                   <input
                     id={`${baseId}-tagline`}
                     className="pi-input"
-                    disabled={controlsDisabled}
+                    disabled={controlsDisabled || isTitleOnly}
                     value={routeB.tagline}
                     maxLength={BOOK_COVER_MAX_TAGLINE_CHARS}
                     placeholder={text('最多 12 字', 'Up to 12 chars', '最大 12 文字')}
                     onChange={event => {
-                      if (controlsDisabled) return
+                      if (controlsDisabled || isTitleOnly) return
                       const nextTagline = [...event.target.value].slice(0, BOOK_COVER_MAX_TAGLINE_CHARS).join('')
                       updateDraft(previous => ({ ...previous, routeB: { ...previous.routeB, tagline: nextTagline } }))
                     }}
@@ -712,7 +801,12 @@ function BookCoverDialogSession({
           )}
 
           {mode === 'image' && (
-            <div className="stage-cover-panel">
+            <div
+              id={`${baseId}-panel-image`}
+              className="stage-cover-panel"
+              role="tabpanel"
+              aria-labelledby={`${baseId}-tab-image`}
+            >
               <div className="stage-cover-upload-box">
                 <Button
                   variant="secondary"
@@ -742,14 +836,19 @@ function BookCoverDialogSession({
           )}
 
           {mode === 'route-a' && (
-            <div className="stage-cover-panel">
+            <div
+              id={`${baseId}-panel-route-a`}
+              className="stage-cover-panel"
+              role="tabpanel"
+              aria-labelledby={`${baseId}-tab-route-a`}
+            >
               <div className="pi-field">
-                <label htmlFor={`${baseId}-model`} className="stage-cover-label">
+                <label htmlFor={`${baseId}-model`}>
                   {text('生成模型', 'Generation model', '生成モデル')}
                 </label>
                 <select
                   id={`${baseId}-model`}
-                  className="stage-select"
+                  className="pi-input"
                   disabled={!hasGenerationModel || controlsDisabled}
                   value={effectiveRouteAModelId}
                   onChange={event => {
@@ -770,8 +869,8 @@ function BookCoverDialogSession({
               </div>
 
               <div className="pi-field">
-                <label htmlFor={`${baseId}-hint`} className="stage-cover-label">
-                  {text('视觉意象提示（可选）', 'Visual atmosphere hint (optional)', 'ビジュアルのヒント（任意）')}
+                <label htmlFor={`${baseId}-hint`}>
+                  {text('视觉意象提示', 'Visual atmosphere hint', 'ビジュアルのヒント')} <em>{text('可选', 'optional', '任意')}</em>
                 </label>
                 <input
                   id={`${baseId}-hint`}
@@ -789,7 +888,7 @@ function BookCoverDialogSession({
 
               <p className="stage-cover-route-a-note">
                 {text(
-                  '整幅矢量插画通常需要 30–60 秒，建议选用能力较强的云端模型。如效果不理想，可随时改用纸墨简封。',
+                  '整幅矢量插画通常需要 30–60 秒，建议选用能力较强的云端模型。如效果不理想，可随时改用纸墨装帧。',
                   'Full vector artwork usually takes 30–60 seconds; a stronger cloud model is recommended. You can switch to Paper & ink anytime.',
                   '全面ベクター表紙は通常 30〜60 秒かかります。高性能なクラウドモデルを推奨します。いつでも紙墨装丁へ切り替えられます。',
                 )}
@@ -812,14 +911,9 @@ function BookCoverDialogSession({
                 <Button
                   variant="text"
                   disabled={controlsDisabled}
-                  onClick={() => {
-                    if (controlsDisabled) return
-                    updateDraft(previous => ({ ...previous, mode: 'route-b' }))
-                    setErrorMsg(null)
-                    setStatusNote(null)
-                  }}
+                  onClick={() => switchMode('route-b')}
                 >
-                  {text('改用纸墨简封', 'Use Paper & ink instead', '紙墨装丁を使う')}
+                  {text('改用纸墨', 'Use Paper & ink', '紙墨を使う')}
                 </Button>
               </div>
             </div>
@@ -832,16 +926,12 @@ function BookCoverDialogSession({
                 title={errorMsg}
                 actions={mode === 'route-a' ? (
                   <Button
-                    variant="text"
+                    variant="secondary"
                     size="sm"
                     disabled={controlsDisabled}
-                    onClick={() => {
-                      if (controlsDisabled) return
-                      updateDraft(previous => ({ ...previous, mode: 'route-b' }))
-                      setErrorMsg(null)
-                    }}
+                    onClick={() => switchMode('route-b')}
                   >
-                    {text('改用纸墨简封', 'Switch to Paper & ink', '紙墨装丁へ切替')}
+                    {text('改用纸墨', 'Switch to Paper & ink', '紙墨へ切替')}
                   </Button>
                 ) : undefined}
               />

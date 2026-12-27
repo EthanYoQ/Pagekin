@@ -69,11 +69,12 @@ export const B19_IMPORT3_SCENARIOS = {
     setup: context => seedStageSample(context, { landOnChapter3: false }),
     run: async ({ page, shoot }) => {
       const dialog = await openImportDialog(page)
-      await dialog.getByTestId('import-purpose-reference').click()
-      await dialog.getByTestId('reference-modules-option').waitFor({ state: 'visible' })
       const cards = await dialog.locator('.import-intent-card').count()
       assert.equal(cards, 3)
+      await dialog.getByTestId('import-purpose-reference').click()
       await shoot('import-3way-dialog')
+      await dialog.getByTestId('import-step-next').click()
+      await dialog.getByTestId('reference-modules-option').waitFor({ state: 'visible' })
       return { intentCards: cards }
     },
   },
@@ -147,16 +148,17 @@ export const B19_IMPORT3_SCENARIOS = {
 
       const dialog = await openImportDialog(page)
       await dialog.getByTestId('import-purpose-reference').click()
+      await dialog.getByTestId('import-step-next').click()
       await dialog.getByTestId('import-target-current').click()
-      await dialog.getByText('宏观结构与设定借鉴', { exact: true }).click()
+      await dialog.getByText('宏观结构与设定', { exact: true }).click()
       await stubOpenDialog(app, [refBook])
       try {
         await dialog.getByTestId('import-source-choose').click()
-        await dialog.getByText('共 2 章').waitFor({ state: 'visible', timeout: 20_000 })
+        await dialog.getByText(/共 2 章/).waitFor({ state: 'visible', timeout: 20_000 })
       } finally {
         await restoreOpenDialog(app)
       }
-      await dialog.getByRole('button', { name: /导入当前项目（2 章）/ }).click()
+      await dialog.getByRole('button', { name: /开始拆解（2 章）/ }).click()
       await runSheet.waitUntilOpen(page)
       await runSheet.lastRun(page).and(page.locator('[data-state="failed"]')).waitFor({ state: 'visible', timeout: 60_000 })
       await runSheet.sheet(page).getByRole('button', { name: '从断点继续', exact: true }).waitFor({ state: 'visible', timeout: 15_000 })

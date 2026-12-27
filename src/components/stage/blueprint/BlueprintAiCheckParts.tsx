@@ -1,11 +1,10 @@
 import { Fragment } from 'react'
-import { ChevronDown, ChevronRight, ShieldAlert, WandSparkles } from 'lucide-react'
+import { ChevronDown, ChevronRight, MoreHorizontal, WandSparkles } from 'lucide-react'
 import { pluralEn } from '../../../shared/plural-en'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { Button } from '../../ui/Button'
 import { Menu } from '../../ui/Menu'
 import { Notice } from '../../ui/Notice'
-import { PreflightExemptButtons } from '../write/PreflightFindingParts'
 import { basisLine } from './basis-line'
 import type { AiFinding, BlueprintAiCheck } from './use-blueprint-ai-check'
 
@@ -71,17 +70,34 @@ function AiFindingItem({
   const text = useLocaleStore(s => s.text)
   return (
     <li className="stage-bp-ai-item">
-      {finding.points.map((point, pointIndex) => (
-        <p key={pointIndex} className="stage-bp-ai-issue">
-          {point.category === 'epistemic_leak' && (
-            <span className="stage-bp-ai-badge" data-category="epistemic_leak">
-              <ShieldAlert size={12} aria-hidden="true" />
-              {text('视角越界', 'Epistemic leak', '視点逸脱')}
-            </span>
-          )}
-          {point.issue}
-        </p>
-      ))}
+      <div className="stage-bp-ai-head">
+        <div className="stage-bp-ai-points">
+          {finding.points.map((point, pointIndex) => (
+            <p key={pointIndex} className="stage-bp-ai-issue">
+              {point.category === 'epistemic_leak' && (
+                <span className="stage-bp-ai-severity" data-category="epistemic_leak">
+                  {text('视角越界', 'Epistemic leak', '視点逸脱')}
+                </span>
+              )}
+              <span>{point.issue}</span>
+            </p>
+          ))}
+        </div>
+        <Menu
+          label={text('更多检查意见操作', 'More finding actions', 'この指摘のその他の操作')}
+          icon={<MoreHorizontal size={14} aria-hidden="true" />}
+          align="end"
+          groups={[{
+            id: 'finding-more',
+            items: [{
+              id: 'exempt-book',
+              label: text('全书都不再提示', 'Never remind me in this book', '作品全体で今後表示しない'),
+              disabled: ai.busy,
+              onSelect: () => void ai.exempt(finding, 'book'),
+            }],
+          }]}
+        />
+      </div>
       <details className="stage-write-more stage-bp-ai-details">
         <summary>
           <ChevronRight size={14} aria-hidden="true" />
@@ -106,7 +122,9 @@ function AiFindingItem({
             {text('带入微调…', 'Patch in ripple…', '部分調整に反映…')}
           </Button>
         )}
-        <PreflightExemptButtons busy={ai.busy} onExempt={scope => void ai.exempt(finding, scope)} />
+        <Button variant="text" size="sm" disabled={ai.busy} onClick={() => void ai.exempt(finding, 'chapter')}>
+          {text('这是有意安排', 'This is intentional', '意図した設定です')}
+        </Button>
       </div>
     </li>
   )
