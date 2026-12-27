@@ -857,3 +857,66 @@ it('名册存在同名角色时，逐章归入下拉显示角色定位与编号�
     ],
   })
 })
+
+it('同组部分章节提交成功、后续步骤版本冲突刷新时，保留未解决章节的逐章覆盖与跳过选择', async () => {
+  await act(async () => { host.querySelector('.cast-suggestion button')!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+  await waitUntil(() => expect(openDialog()).not.toBeNull())
+
+  const ch2Select = openDialog()!.querySelector<HTMLSelectElement>('select[aria-label="第 2 章处理方式"]')!
+  const ch3Select = openDialog()!.querySelector<HTMLSelectElement>('select[aria-label="第 3 章处理方式"]')!
+  await act(async () => {
+    ch2Select.value = 'map:heroine'
+    ch2Select.dispatchEvent(new Event('change', { bubbles: true }))
+    ch3Select.value = 'skip'
+    ch3Select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+
+  let resolveCount = 0
+  const baseImpl = invoke.getMockImplementation()!
+  invoke.mockImplementation(async (channel: string, payload?: unknown) => {
+    if (channel === 'character-proposal:resolve-finalized-group') {
+      resolveCount += 1
+      if (resolveCount === 2) {
+        revision += 1
+        throw new Error('CHARACTER_ID_REVISION_CONFLICT')
+      }
+    }
+    return baseImpl(channel, payload)
+  })
+
+  await act(async () => { dialogButton('按所选写入 2 章')!.click() })
+  await waitUntil(() => expect(openDialog()?.querySelector('[role="alert"]')).not.toBeNull())
+
+  expect(openDialog()!.querySelector('select[aria-label="第 1 章处理方式"]')).toBeNull()
+  expect(openDialog()!.querySelector<HTMLSelectElement>('select[aria-label="第 2 章处理方式"]')!.value).toBe('map:heroine')
+  expect(openDialog()!.querySelector<HTMLSelectElement>('select[aria-label="第 3 章处理方式"]')!.value).toBe('skip')
+})
+
+it('新建模式下逐章覆盖归入已有角色时提供可选别名勾选，取消勾选后提交 addAlias 为 false', async () => {
+  await act(async () => { host.querySelector('.cast-suggestion button')!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+  await waitUntil(() => expect(openDialog()).not.toBeNull())
+
+  const ch2Select = openDialog()!.querySelector<HTMLSelectElement>('select[aria-label="第 2 章处理方式"]')!
+  await act(async () => {
+    ch2Select.value = 'map:heroine'
+    ch2Select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+
+  const aliasCheckbox = openDialog()!.querySelector<HTMLInputElement>('.cast-group-chapter-alias input[type="checkbox"]')!
+  expect(aliasCheckbox).not.toBeNull()
+  expect(aliasCheckbox.checked).toBe(true)
+  await act(async () => { aliasCheckbox.closest('label')!.click() })
+  expect(aliasCheckbox.checked).toBe(false)
+
+  await act(async () => { dialogButton('按所选写入 3 章')!.click() })
+  await waitUntil(() => expect(openDialog()).toBeNull())
+
+  const resolvedCalls = calls('character-proposal:resolve-finalized-group') as ResolveFinalizedCharacterGroupRequest[]
+  const mapCall = resolvedCalls.find(call => call.action === 'map')
+  expect(mapCall).toMatchObject({
+    action: 'map',
+    characterId: 'heroine',
+    addAlias: false,
+    items: [{ proposalBatchId: 'cpb:ch2', selectionKey: 'update:0' }],
+  })
+})

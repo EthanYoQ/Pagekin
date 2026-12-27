@@ -262,7 +262,9 @@ describe('设定页', () => {
     expect(hint()).toBe('还差 3 项：核心大纲、类型、目标读者')
     const styleRow = sheetRow('文风')
     expect(styleRow.querySelectorAll('.stage-setup-row-act button')).toHaveLength(1)
-    expect(styleRow.querySelector('[data-testid="setup-extract-style-trigger"]')?.closest('.stage-setup-row-desc')).not.toBeNull()
+    const extractTrigger = styleRow.querySelector('[data-testid="setup-extract-style-trigger"]')
+    expect(extractTrigger).not.toBeNull()
+    expect(extractTrigger!.closest('.stage-setup-row-desc')).toBeTruthy()
   })
 
   it('AI 按钮不可用时读屏能听到原因', async () => {
@@ -340,6 +342,53 @@ describe('设定页', () => {
     expect(alertText()).not.toBe('')
     await write(field(/^核心大纲/) as HTMLTextAreaElement, '雾钟提前两刻响起。')
     expect(alertText()).toBe('')
+  })
+
+  it('已填项通过微调弹层选定「只用于这一次」模型并点「整段重写」时，透传该模型且替换原内容', async () => {
+    const generateFieldModule = await import('../../../../services/workflows/commands/generate-field.command')
+    const executeSpy = vi.spyOn(generateFieldModule.GenerateFieldCommand.prototype, 'execute').mockImplementation(async function (this: unknown, params) {
+      const replaceExisting = (this as { options?: { replaceExisting?: boolean } }).options?.replaceExisting
+      expect(replaceExisting).toBe(true)
+      expect(params.context.generationModelId).toBe('alt-model')
+      useProjectStore.getState().updateNovelConfig({ worldSetting: '重写后的全新世界观。' }, params.context.projectSession)
+      return '重写后的全新世界观。'
+    })
+    const prevApi = (window as unknown as { aiNovelAPI?: unknown }).aiNovelAPI
+    Object.defineProperty(window, 'aiNovelAPI', {
+      configurable: true,
+      value: {
+        invoke: vi.fn(async (channel: string) => {
+          if (channel === 'skills:list-user' || channel === 'skills:list-project') return []
+          if (channel === 'fs:check-exists') return false
+          return []
+        }),
+        on: () => () => undefined,
+      },
+    })
+    try {
+      useLLMStore.setState({
+        loaded: true,
+        models: [
+          { id: 'model', name: '默认模型', modelName: 'm1', purposes: ['generation'] },
+          { id: 'alt-model', name: '备用重写模型', modelName: 'm2', purposes: ['generation'] },
+        ] as never,
+        defaultModelId: 'model',
+      })
+      project({ worldSetting: '旧的作者世界观。' })
+      await mount()
+
+      await click(byName('AI 微调「世界观」'))
+      const pop = document.querySelector<HTMLElement>('.stage-field-patch-pop')!
+      const modelSelect = pop.querySelector<HTMLSelectElement>('select')!
+      await choose(modelSelect, 'alt-model')
+      await click(byName('整段重写'))
+
+      await expect.poll(() => executeSpy.mock.calls.length).toBe(1)
+      expect(useProjectStore.getState().currentProject?.novelConfig.worldSetting).toBe('重写后的全新世界观。')
+    } finally {
+      if (prevApi === undefined) Reflect.deleteProperty(window, 'aiNovelAPI')
+      else Object.defineProperty(window, 'aiNovelAPI', { configurable: true, value: prevApi })
+    }
   })
 
   it('AI 补全以核心大纲为脑洞启动；已有作者内容时先确认扩写', async () => {

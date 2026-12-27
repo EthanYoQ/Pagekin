@@ -23,7 +23,7 @@ export interface SingleFieldPatchPopoverProps {
   triggerClassName?: string
   onGenerate: (instruction: string, modelId: string | null, signal?: AbortSignal) => Promise<PatchFieldResult>
   onAccept: (patchedText: string) => void
-  onRewrite?: () => void
+  onRewrite?: (modelId: string | null) => void
   rewriteDisabled?: boolean
 }
 
@@ -155,9 +155,9 @@ export default function SingleFieldPatchPopover({
   }
 
   const handleRewrite = () => {
-    if (!onRewrite || busy || rewriteDisabled) return
+    if (!onRewrite || busy || rewriteDisabled || !effectiveModelId) return
     resetAndClose()
-    onRewrite()
+    onRewrite(effectiveModelId)
   }
 
   const renderActions = () => {
@@ -186,7 +186,7 @@ export default function SingleFieldPatchPopover({
             variant="text"
             size="sm"
             className="stage-field-patch-rewrite"
-            disabled={busy || rewriteDisabled}
+            disabled={busy || rewriteDisabled || !effectiveModelId}
             onClick={handleRewrite}
           >
             {text('整段重写', 'Rewrite whole field', '全文を書き直す')}

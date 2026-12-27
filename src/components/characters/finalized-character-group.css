@@ -201,6 +201,7 @@
   font-size: var(--fs-12);
 }
 
+.cast-group-chapter-alias,
 .cast-group-quote-details {
   margin-top: 6px;
   padding-left: 40px;

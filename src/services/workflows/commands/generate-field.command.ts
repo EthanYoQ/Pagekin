@@ -53,10 +53,15 @@ const FIELD_LABELS: Record<GeneratableField, readonly [string, string]> = {
   writingStyle: ['文风配置', 'Writing-style guide'],
 }
 
+export interface GenerateFieldCommandOptions {
+  replaceExisting?: boolean
+}
+
 export class GenerateFieldCommand extends BaseWorkflowCommand<string> {
   constructor(
     private fieldKey: GeneratableField,
     generationDependencies?: WorkflowGenerationRuntimeDependencies,
+    private readonly options: GenerateFieldCommandOptions = {},
   ) {
     super(generationDependencies)
   }
@@ -177,9 +182,14 @@ export class GenerateFieldCommand extends BaseWorkflowCommand<string> {
 
     this.assertNotCancelled(context)
     const { updateNovelConfig, setAiSources, saveProject } = projectState
-    const expandedResult = preserveAuthorText(config[this.fieldKey], cleanResult)
-    const written: Partial<NovelConfig> = { [this.fieldKey]: expandedResult }
-    const aiSources = recordAiSources(config, expectedInput.aiSources, written)
+    const nextResult = this.options.replaceExisting
+      ? cleanResult
+      : preserveAuthorText(config[this.fieldKey], cleanResult)
+    const written: Partial<NovelConfig> = { [this.fieldKey]: nextResult }
+    const sourceBaseline = this.options.replaceExisting
+      ? { ...config, [this.fieldKey]: '' }
+      : config
+    const aiSources = recordAiSources(sourceBaseline, expectedInput.aiSources, written)
     const mainOwned = this.requireGenerationExecution().mainOwned
     let generatedSaved = false
     if (mainOwned) {
@@ -211,7 +221,7 @@ export class GenerateFieldCommand extends BaseWorkflowCommand<string> {
     }
     callbacks.log(workflowUiText(context, `「${label}」已生成并保存`, `“${label}” was generated and saved.`))
 
-    return expandedResult
+    return nextResult
   }
 
   private buildContext({ name, novelConfig: config }: FieldGenerationInput, writingLanguage: WritingLanguage): string {
@@ -257,6 +267,12 @@ export class GenerateFieldCommand extends BaseWorkflowCommand<string> {
       globalGuidance: ['写 4–8 条跨章节长期有效的简短执行规则，总计不超过 600 字；禁止逐章列大纲、分配章节区间或复述核心大纲。', 'Write 4–8 short, stable, cross-chapter execution rules within 600 characters. Do not enumerate chapters, allocate chapter ranges, or restate the core outline.'],
       writingStyle: [`提供不少于100字的可执行文风指南，涵盖节奏、场景切换、描写密度、对话、用词、情感基调和标志性手法，并适配${config.genre || '当前题材'}与${config.targetAudience || '目标受众'}。`, `Provide an actionable style guide of at least 100 words covering pacing, scene transitions, descriptive density, dialogue, diction, emotional tone, and signature techniques, suited to ${config.genre || 'the genre'} and ${config.targetAudience || 'the target audience'}.`],
     }
-    return promptLanguageText(writingLanguage, ...fieldPrompts[this.fieldKey])
+    const baseRequirement = promptLanguageText(writingLanguage, ...fieldPrompts[this.fieldKey])
+    if (!this.options.replaceExisting) return baseRequirement
+    return `${baseRequirement}\n${promptLanguageText(
+      writingLanguage,
+      '本次为整段重写：请基于其余设定直接输出一版完整的新内容，用于替换该项原有文本，不要把新内容拼接在原文后面。',
+      'This is a full-field rewrite: produce a fresh, complete replacement aligned with the rest of the setup rather than appending to the previous text.',
+    )}`
   }
 }

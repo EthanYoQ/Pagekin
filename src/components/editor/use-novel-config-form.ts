@@ -21,6 +21,11 @@ import { note } from '../../shared/failure'
 
 const useSavesInFlight = create<Record<string, boolean>>(() => ({}))
 
+export interface GenerateFieldOptions {
+  modelId?: string | null
+  replaceExisting?: boolean
+}
+
 export const NOVEL_GENRES = ['玄幻', '仙侠', '都市', '科幻', '历史', '军事', '游戏', '末世', '悬疑', '灵异', '言情', '古言', '现言', '奇幻', '武侠', '轻小说', '同人', '职场']
 
 export function novelConfigSessionKey(currentProject: ProjectData | null, projectKey: string): string {
@@ -115,10 +120,11 @@ export function useNovelConfigForm(projectKey: string) {
     setShowGenerateConfig(true)
   }
 
-  const generateField = async (fieldKey: GeneratableField) => {
+  const generateField = async (fieldKey: GeneratableField, options?: GenerateFieldOptions) => {
     const projectSession = captureProjectSession(currentProject)
     if (!projectSession || !isProjectSessionPath(projectSession, projectKey)) return
-    if (!routeModelId(`generate-field:${fieldKey}`)) {
+    const overrideModelId = options?.modelId?.trim() || undefined
+    if (!overrideModelId && !routeModelId(`generate-field:${fieldKey}`)) {
       addLog('error', t('error.generationModelMissing'))
       return
     }
@@ -132,13 +138,14 @@ export function useNovelConfigForm(projectKey: string) {
       const writingLanguage = resolveWritingLanguage(currentProject?.novelConfig.writingLanguage)
       const writingSkills = await freezeWritingSkillsSnapshot(projectSession, writingLanguage, ['planning'])
       if (!isProjectSessionCurrent(projectSession)) return
-      const cmd = new GenerateFieldCommand(fieldKey)
+      const cmd = new GenerateFieldCommand(fieldKey, undefined, { replaceExisting: options?.replaceExisting })
       await cmd.execute({
         step: { id: '', commandId: '', name: '', params: {} },
         context: {
           runId: `config-field:${randomUUID()}`,
           projectPath: projectSession.projectPath,
           projectSession,
+          ...(overrideModelId ? { generationModelId: overrideModelId } : {}),
           writingLanguage,
           uiLocale: useLocaleStore.getState().locale,
           interfaceLocale: currentInterfaceLocale(),

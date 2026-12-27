@@ -224,7 +224,7 @@ function SheetRow({
             triggerClassName="stage-setup-ai"
             onGenerate={(instruction, modelId, signal) => onPatchGenerate(field.aiField!, [field.name[0], field.name[1]], instruction, modelId, signal)}
             onAccept={patchedText => onPatchAccept(field.aiField!, patchedText)}
-            onRewrite={() => void form.generateField(field.aiField!)}
+            onRewrite={modelId => void form.generateField(field.aiField!, { modelId, replaceExisting: true })}
             rewriteDisabled={aiReason !== null || form.generatingField !== null}
           />
         ))}
@@ -499,7 +499,7 @@ function SetupSession({ projectKey }: { projectKey: string }) {
                   triggerClassName="stage-setup-ai"
                   onGenerate={(instruction, modelId, signal) => handlePatchGenerate('coreOutline', ['核心大纲', 'Core outline'], instruction, modelId, signal)}
                   onAccept={patchedText => handlePatchAccept('coreOutline', patchedText)}
-                  onRewrite={() => void form.generateField('coreOutline')}
+                  onRewrite={modelId => void form.generateField('coreOutline', { modelId, replaceExisting: true })}
                   rewriteDisabled={aiReason !== null || form.generatingField !== null}
                 />
               )}

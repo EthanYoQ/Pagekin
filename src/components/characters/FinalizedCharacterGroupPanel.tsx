@@ -154,6 +154,7 @@ export function FinalizedCharacterGroupPanel({
   const singleMatchedId = group.candidateIds.length === 1 && identities.some(i => i.characterId === group.candidateIds[0])
     ? group.candidateIds[0]!
     : ''
+  const [trackedGroupKey, setTrackedGroupKey] = useState(group.groupKey)
   const [trackedSignature, setTrackedSignature] = useState(occurrenceSignature)
   const [trackedSingleMatchedId, setTrackedSingleMatchedId] = useState(singleMatchedId)
   const [selectionTouched, setSelectionTouched] = useState(false)
@@ -164,8 +165,10 @@ export function FinalizedCharacterGroupPanel({
   const [editedRole, setEditedRole] = useState<CharacterRole | '' | undefined>(undefined)
   const [editedProfile, setEditedProfile] = useState<Partial<Record<ProfileTextKey, string>>>({})
   const [overrides, setOverrides] = useState<Record<string, ChapterOverride>>({})
+  const [overrideAliases, setOverrideAliases] = useState<Record<string, boolean>>({})
 
-  if (trackedSignature !== occurrenceSignature) {
+  if (trackedGroupKey !== group.groupKey) {
+    setTrackedGroupKey(group.groupKey)
     setTrackedSignature(occurrenceSignature)
     setTrackedSingleMatchedId(singleMatchedId)
     setSelectionTouched(false)
@@ -176,7 +179,25 @@ export function FinalizedCharacterGroupPanel({
     setEditedRole(undefined)
     setEditedProfile({})
     setOverrides({})
+    setOverrideAliases({})
   } else {
+    if (trackedSignature !== occurrenceSignature) {
+      setTrackedSignature(occurrenceSignature)
+      const liveKeys = new Set(group.occurrences.map(occurrenceKey))
+      const prunedOverrides: Record<string, ChapterOverride> = {}
+      const liveOverrideTargets = new Set<string>()
+      for (const [key, value] of Object.entries(overrides)) {
+        if (!liveKeys.has(key)) continue
+        prunedOverrides[key] = value
+        if (value.startsWith('map:')) liveOverrideTargets.add(value.slice(4))
+      }
+      setOverrides(prunedOverrides)
+      const prunedAliases: Record<string, boolean> = {}
+      for (const [id, flag] of Object.entries(overrideAliases)) {
+        if (liveOverrideTargets.has(id)) prunedAliases[id] = flag
+      }
+      setOverrideAliases(prunedAliases)
+    }
     let targetUpdated = false
     if (trackedSingleMatchedId !== singleMatchedId) {
       setTrackedSingleMatchedId(singleMatchedId)
@@ -291,11 +312,14 @@ export function FinalizedCharacterGroupPanel({
       const fields = occs.length === group.occurrences.length
         ? group.mergedProfile
         : mergeOccurrenceProfileFields(occs)
+      const shouldAddAlias = isSelectedGroupTarget
+        ? addAlias
+        : (Object.hasOwn(overrideAliases, mappedId) ? overrideAliases[mappedId]! : true)
       steps.push(buildMapGroupInput({
         items: occs.map(occurrenceRef),
         target,
         displayName: group.displayName,
-        addAlias: isSelectedGroupTarget ? addAlias : true,
+        addAlias: shouldAddAlias,
         fields,
       }))
     }
@@ -570,8 +594,16 @@ export function FinalizedCharacterGroupPanel({
             {group.occurrences.map(occ => {
               const key = occurrenceKey(occ)
               const overrideValue = getOverride(occ)
-              const missingTarget = overrideValue.startsWith('map:')
-                && !identities.some(item => item.characterId === overrideValue.slice(4))
+              const overrideTargetId = overrideValue.startsWith('map:') ? overrideValue.slice(4) : ''
+              const overrideTarget = overrideTargetId
+                ? identities.find(item => item.characterId === overrideTargetId)
+                : undefined
+              const missingTarget = Boolean(overrideTargetId && !overrideTarget)
+              const showOverrideAlias = Boolean(
+                overrideTarget
+                && !(mode === 'map' && selectedTarget?.characterId === overrideTarget.characterId)
+                && canAddGroupAlias(occ.displayName, overrideTarget),
+              )
               const presentStateFields = CHARACTER_STATE_TEXT_FIELDS.filter(field => Boolean(occ.currentState[field]))
               const hasDetails = Boolean(occ.evidenceText) || presentStateFields.length > 0
               return (
@@ -604,6 +636,20 @@ export function FinalizedCharacterGroupPanel({
                       <option value="skip">{text('跳过这一章', 'Skip this chapter', 'この章をスキップ')}</option>
                     </NativeSelect>
                   </div>
+                  {showOverrideAlias && overrideTarget && (
+                    <div className="cast-group-chapter-alias">
+                      <Check
+                        checked={Object.hasOwn(overrideAliases, overrideTarget.characterId) ? overrideAliases[overrideTarget.characterId]! : true}
+                        onChange={checked => setOverrideAliases(prev => ({ ...prev, [overrideTarget.characterId]: checked }))}
+                        disabled={disabled}
+                        label={text(
+                          `把「${occ.displayName}」记为「${overrideTarget.name}」的别名`,
+                          `Add “${occ.displayName}” as an alias of “${overrideTarget.name}”`,
+                          `「${occ.displayName}」を「${overrideTarget.name}」の別名に登録`,
+                        )}
+                      />
+                    </div>
+                  )}
                   {hasDetails && (
                     <details className="cast-group-quote-details">
                       <summary className="cast-group-details-summary pi-focusable">

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { page } from 'vitest/browser'
+import { page, userEvent } from 'vitest/browser'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
@@ -647,5 +647,37 @@ describe('故事秘密纸面细则卡、480px 对话框与角色知情字段', (
       truth: '读取失败后仍不丢失草稿。',
       revealChapter: 9,
     })
+  })
+
+  it('按 Esc 关闭新建或编辑秘密对话框后将键盘焦点还原到对应触发按钮', async () => {
+    storedSecrets = [{
+      id: 'sec-focus',
+      title: '旧船账簿',
+      truth: '账簿藏在钟楼夹层。',
+      visibility: 'nobody',
+      knownByCharacterIds: [],
+      revealChapter: 6,
+      revealedInFinalizedChapter: null,
+    }]
+    await act(async () => root?.render(
+      <div className="paper-ink">
+        <StorySecretsSection projectKey={PROJECT_PATH} />
+      </div>,
+    ))
+
+    const addButton = page.getByRole('button', { name: '添加秘密…' }).element() as HTMLButtonElement
+    await userEvent.click(addButton)
+    await expect.element(page.getByRole('dialog', { name: '添加故事秘密' })).toBeVisible()
+    await userEvent.keyboard('{Escape}')
+    await expect.element(page.getByRole('dialog', { name: '添加故事秘密' })).not.toBeInTheDocument()
+    await vi.waitFor(() => expect(document.activeElement).toBe(addButton))
+
+    const menuButton = page.getByRole('button', { name: '秘密「旧船账簿」的更多操作' }).element() as HTMLButtonElement
+    await userEvent.click(menuButton)
+    await userEvent.click(page.getByRole('menuitem', { name: '编辑…' }))
+    await expect.element(page.getByRole('dialog', { name: '编辑故事秘密' })).toBeVisible()
+    await userEvent.keyboard('{Escape}')
+    await expect.element(page.getByRole('dialog', { name: '编辑故事秘密' })).not.toBeInTheDocument()
+    await vi.waitFor(() => expect(document.activeElement).toBe(menuButton))
   })
 })

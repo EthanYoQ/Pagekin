@@ -519,7 +519,7 @@ function StorySecretsCard({ projectKey, sessionLease }: { projectKey: string; se
       )}
 
       <div className="stage-secrets-foot">
-        <Button variant="text" size="sm" disabled={!canMutate || draft !== null} onClick={startAdd}>
+        <Button variant="text" size="sm" disabled={!canMutate} onClick={startAdd}>
           <Plus size={14} aria-hidden="true" />
           {text('添加秘密…', 'Add secret…', '秘密を追加…')}
         </Button>
