@@ -48,7 +48,8 @@ function extractParagraphLayout(text: string): ParagraphLayout {
         buf = []
         gapLines = [line]
       } else if (paras.length === 0) {
-        leadingLines = leadingLines ? [...leadingLines, line] : [line]
+        if (leadingLines) leadingLines.push(line)
+        else leadingLines = [line]
       } else {
         gapLines.push(line)
       }
@@ -273,7 +274,9 @@ export function assembleMergedText(
   plan: MergePlan,
   picks: Readonly<Record<number, 'original' | 'revised' | 'edit'>>,
   segTexts: Readonly<Record<number, string>>,
+  exactRevised = false,
 ): string {
+  if (exactRevised) return plan.modified
   const allOriginal = plan.segments.every(segment => (
     segment.type !== 'hunk' || (picks[segment.hunk!.index] ?? 'original') === 'original'
   ))

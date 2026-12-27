@@ -42,7 +42,7 @@ let lastCounted: { text: string; units: number } | null = null
 
 export function hasDraftUnits(text: string): boolean {
   if (lastCounted?.text === text) return lastCounted.units > 0
-  return HAS_DRAFT_UNIT_PATTERN.test(text)
+  return HAS_DRAFT_UNIT_PATTERN.test(text.normalize('NFC'))
 }
 
 export function countDraftUnits(text: string): number {

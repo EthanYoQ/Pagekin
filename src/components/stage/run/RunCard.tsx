@@ -276,11 +276,23 @@ function inspectRawJson(content: string): StructuredJsonInfo {
   }
 }
 
-const IMPORT_DIALOG_REDIRECT = /\s*(?:请?到「小说拆解与仿写」继续(?:导入)?(?:，不行就重新导入)?。|Continue (?:the import )?in Novel breakdown & imitation\.|「小説の分析と模倣」で取り込みを再開してください。)/gu
+const IMPORT_DIALOG_CLAUSE_REPLACEMENTS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/，(?:再)?到「小说拆解与仿写」继续(?:导入)?(?:，不行就重新导入)?。/gu, '。'],
+  [/\s*请?到「小说拆解与仿写」继续(?:导入)?(?:，不行就重新导入)?。/gu, ''],
+  [/,\s*then continue (?:the import )?in Novel breakdown & imitation\./gu, '.'],
+  [/\s*Continue (?:the import )?in Novel breakdown & imitation(?:, or import again if that fails)?\./gu, ''],
+  [/確認し、「小説の分析と模倣」で取り込みを再開してください。/gu, '確認してください。'],
+  [/ディスクを空けて、「小説の分析と模倣」で再開してください。/gu, 'ディスクを空けてください。'],
+  [/\s*「小説の分析と模倣」で取り込みを再開(?:し、できなければ取り込み直)?してください。/gu, ''],
+]
 
 function stripImportDialogRedirect(line: string | undefined): string | undefined {
   if (!line) return undefined
-  const cleaned = line.replace(IMPORT_DIALOG_REDIRECT, '').trim()
+  let cleaned = line
+  for (const [pattern, replacement] of IMPORT_DIALOG_CLAUSE_REPLACEMENTS) {
+    cleaned = cleaned.replace(pattern, replacement)
+  }
+  cleaned = cleaned.trim()
   return cleaned || undefined
 }
 

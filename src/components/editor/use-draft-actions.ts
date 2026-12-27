@@ -339,6 +339,7 @@ export function useDraftActions({ tabId, filePath, content, projectKey }: DraftT
       if (!result.success) throw new Error(resultFailure(result)?.code ?? 'ANNOTATION_COMMIT_FAILED')
       if (!isProjectSessionCurrent(projectSession)) return false
       if (pendingRevisions.length > 0 || status === 'revised') reload()
+      useDraftStore.getState().updateCachedDraftWordCount(meta.id, countDraftUnits(after), projectSession)
       const current = annotationTab()
       if (!current || typeof current.content !== 'string' || normalizeEditorDocText(current.content) !== before) return false
       onBodyChange(after)

@@ -26,7 +26,7 @@ export function useMergeSegments(originalContent: string, modifiedContent: strin
     })
     return { picks: {}, segTexts }
   }, [segments])
-  const { picks, segTexts } = useStageStore(s => s.mergeChoices[choicesKey]) ?? initial
+  const { picks, segTexts, exactRevised } = useStageStore(s => s.mergeChoices[choicesKey]) ?? initial
   const update = useCallback((change: (prev: MergeChoices) => MergeChoices) => useStageStore.setState(state => ({
     mergeChoices: { ...state.mergeChoices, [choicesKey]: change(state.mergeChoices[choicesKey] ?? initial) },
   })), [choicesKey, initial])
@@ -45,11 +45,12 @@ export function useMergeSegments(originalContent: string, modifiedContent: strin
       segTexts: !hunk || si === undefined || pick === 'edit'
         ? prev.segTexts
         : { ...prev.segTexts, [si]: (pick === 'revised' ? hunk.modifiedLines : hunk.originalLines).join('\n') },
+      exactRevised: false,
     }))
   }, [hunks, hunkSegIdx, update])
 
   const editSegment = useCallback((segIndex: number, value: string) => {
-    update(prev => ({ ...prev, segTexts: { ...prev.segTexts, [segIndex]: value } }))
+    update(prev => ({ ...prev, segTexts: { ...prev.segTexts, [segIndex]: value }, exactRevised: false }))
   }, [update])
 
   const chooseAll = useCallback((pick: 'original' | 'revised') => {
@@ -59,10 +60,10 @@ export function useMergeSegments(originalContent: string, modifiedContent: strin
       next[h.index] = pick
       texts[hunkSegIdx[h.index]] = (pick === 'revised' ? h.modifiedLines : h.originalLines).join('\n')
     })
-    update(prev => ({ picks: next, segTexts: { ...prev.segTexts, ...texts } }))
+    update(prev => ({ picks: next, segTexts: { ...prev.segTexts, ...texts }, exactRevised: pick === 'revised' }))
   }, [hunks, hunkSegIdx, update])
 
-  const mergedText = useCallback(() => assembleMergedText(plan, picks, segTexts), [plan, picks, segTexts])
+  const mergedText = useCallback(() => assembleMergedText(plan, picks, segTexts, Boolean(exactRevised)), [plan, picks, segTexts, exactRevised])
 
   return { segments, hunks, picks, segTexts, choose, editSegment, chooseAll, mergedText }
 }

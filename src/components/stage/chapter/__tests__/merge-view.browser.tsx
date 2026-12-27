@@ -336,4 +336,14 @@ describe('未改动段落单段与全量展开（#1413）', () => {
     await click('未変更の段落を折りたたむ')
     await expect.element(page.getByRole('button', { name: '未変更の段落をすべて展開', exact: true })).toBeVisible()
   })
+
+  it('全部用修稿保留修稿自身的分隔与尾部换行，不受原文额外空行影响', async () => {
+    await mount(undefined, {
+      originalContent: 'first\n\n\nsecond\n',
+      modifiedContent: 'first revised\n\nsecond',
+    })
+    await click('全部用修稿')
+    await click('完成合并')
+    expect(completed).toEqual(['first revised\n\nsecond'])
+  })
 })
