@@ -282,5 +282,29 @@ describe('safe-cover-svg sanitizer', () => {
       '<svg viewBox="0 0 120 120"><stop offset="0%"><rect width="20" height="20" fill="#111"/></stop></svg>',
       'route-a-full',
     )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 0.00001 0.00001"><polygon points="0,0 0.00001,0 0,0.00001" fill="red"/></svg>',
+      'route-a-full',
+    ).ok).toBe(true)
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 0.0000000005 0.0000000005"><line x1="0" x2="0.0000000005px" stroke-width="0.0000000005" stroke="red"/></svg>',
+      'route-a-full',
+    ).ok).toBe(true)
+  })
+
+  it('handles malformed color and numeric attributes in strictly linear time without ReDoS', () => {
+    const spaces60 = ' '.repeat(60)
+    const malformedComma = `<svg viewBox="0 0 120 120"><rect width="20" height="20" fill="rgba(${spaces60},${spaces60},${spaces60},${spaces60}x"/></svg>`
+    const malformedClosedComma = `<svg viewBox="0 0 120 120"><rect width="20" height="20" fill="rgba(${spaces60},${spaces60},${spaces60},${spaces60}0)"/></svg>`
+    const malformedSlash = `<svg viewBox="0 0 120 120"><rect width="20" height="20" fill="rgb(/${' '.repeat(20_000)}x"/></svg>`
+    const malformedClosedSlash = `<svg viewBox="0 0 120 120"><rect width="20" height="20" fill="rgb(0 0 0 /${' '.repeat(20_000)}0)"/></svg>`
+    const malformedDigits = `<svg viewBox="0 0 120 120"><rect width="${'9'.repeat(20_000)}!" height="20" fill="#111"/></svg>`
+
+    expect(sanitizeCoverSvg(malformedComma, 'route-a-full').ok).toBe(true)
+    expect(sanitizeCoverSvg(malformedClosedComma, 'route-a-full')).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+    expect(sanitizeCoverSvg(malformedSlash, 'route-a-full').ok).toBe(true)
+    expect(sanitizeCoverSvg(malformedClosedSlash, 'route-a-full')).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+    expect(sanitizeCoverSvg(malformedDigits, 'route-a-full')).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
   })
 })

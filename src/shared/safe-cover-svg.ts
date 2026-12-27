@@ -420,7 +420,7 @@ function parseSvgLengthWithUnit(raw: string | undefined, basis: number): ParsedS
   if (!raw) return null
   const trimmed = raw.trim()
   if (!trimmed) return null
-  const match = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(px|pt|pc|mm|cm|in|em|ex|ch|rem|vw|vh|vmin|vmax|%)?$/iu.exec(trimmed)
+  const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(px|pt|pc|mm|cm|in|em|ex|ch|rem|vw|vh|vmin|vmax|%)?$/iu.exec(trimmed)
   if (!match) return null
   const num = Number(match[1])
   if (!Number.isFinite(num)) return null
@@ -438,7 +438,8 @@ function parseSvgLengthWithUnit(raw: string | undefined, basis: number): ParsedS
 function svgLengthsEqual(a: ParsedSvgLength, b: ParsedSvgLength): boolean {
   if (a.value === 0 && b.value === 0) return true
   if (a.unit !== b.unit) return false
-  return Math.abs(a.value - b.value) <= 1e-9
+  const scale = Math.max(Math.abs(a.value), Math.abs(b.value))
+  return Math.abs(a.value - b.value) <= scale * 1e-12
 }
 
 function parseSvgOpacity(raw: string | undefined): number | null {
@@ -453,19 +454,42 @@ function parseSvgOpacity(raw: string | undefined): number | null {
   return Number.isFinite(num) ? num : null
 }
 
+const COLOR_FUNC_PREFIXES = ['rgba(', 'rgb(', 'hsla(', 'hsl('] as const
+
+function isLowerHexDigit(code: number): boolean {
+  return (code >= 0x30 && code <= 0x39) || (code >= 0x61 && code <= 0x66)
+}
+
 function isZeroAlphaColor(lower: string): boolean {
-  if (/^#[0-9a-f]{3}0$/u.test(lower) || /^#[0-9a-f]{6}00$/u.test(lower)) return true
-  const slashMatch = /^(?:rgba?|hsla?)\([^/)]*\/\s*([^)]+)\)$/u.exec(lower)
-  if (slashMatch) {
-    const alpha = parseSvgOpacity(slashMatch[1])
+  if (lower.startsWith('#')) {
+    if (lower.length === 5 && lower[4] === '0') {
+      return isLowerHexDigit(lower.charCodeAt(1))
+        && isLowerHexDigit(lower.charCodeAt(2))
+        && isLowerHexDigit(lower.charCodeAt(3))
+    }
+    if (lower.length === 9 && lower[7] === '0' && lower[8] === '0') {
+      for (let index = 1; index <= 6; index += 1) {
+        if (!isLowerHexDigit(lower.charCodeAt(index))) return false
+      }
+      return true
+    }
+    return false
+  }
+  if (!lower.endsWith(')')) return false
+  const prefix = COLOR_FUNC_PREFIXES.find(candidate => lower.startsWith(candidate))
+  if (!prefix) return false
+  const interior = lower.slice(prefix.length, -1)
+  if (interior.includes('(') || interior.includes(')')) return false
+  if (interior.includes('/')) {
+    const parts = interior.split('/')
+    if (parts.length !== 2) return false
+    const alpha = parseSvgOpacity(parts[1])
     return alpha !== null && alpha <= 0
   }
-  const commaMatch = /^(?:rgba?|hsla?)\(\s*[^,)]+,\s*[^,)]+,\s*[^,)]+,\s*([^,)]+)\)$/u.exec(lower)
-  if (commaMatch) {
-    const alpha = parseSvgOpacity(commaMatch[1])
-    return alpha !== null && alpha <= 0
-  }
-  return false
+  const parts = interior.split(',')
+  if (parts.length !== 4) return false
+  const alpha = parseSvgOpacity(parts[3])
+  return alpha !== null && alpha <= 0
 }
 
 function isVisiblePaint(value: string): boolean {
@@ -535,7 +559,7 @@ function hasDrawablePoints(rawPoints: string | undefined, stroked: boolean): boo
   if (!rawPoints) return false
   const trimmed = rawPoints.trim()
   if (!trimmed) return false
-  const tokenPattern = /[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/giu
+  const tokenPattern = /[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/giu
   const remainder = trimmed.replace(tokenPattern, '').replace(/[\s,]+/gu, '')
   if (remainder.length > 0) return false
   const matches = trimmed.match(tokenPattern)
@@ -552,27 +576,43 @@ function hasDrawablePoints(rawPoints: string | undefined, stroked: boolean): boo
   }
   const pointCount = coords.length / 2
   if (pointCount < 3) return false
+  let minX = coords[0]!
+  let maxX = coords[0]!
+  let minY = coords[1]!
+  let maxY = coords[1]!
+  for (let index = 2; index < coords.length; index += 2) {
+    const x = coords[index]!
+    const y = coords[index + 1]!
+    if (x < minX) minX = x
+    if (x > maxX) maxX = x
+    if (y < minY) minY = y
+    if (y > maxY) maxY = y
+  }
+  const maxCoordSpan = Math.max(maxX - minX, maxY - minY)
+  if (maxCoordSpan <= 0) return false
+  const originX = coords[0]!
+  const originY = coords[1]!
   let doubleArea = 0
   for (let index = 0; index < pointCount; index += 1) {
     const next = (index + 1) % pointCount
-    const x1 = coords[index * 2]!
-    const y1 = coords[index * 2 + 1]!
-    const x2 = coords[next * 2]!
-    const y2 = coords[next * 2 + 1]!
+    const x1 = coords[index * 2]! - originX
+    const y1 = coords[index * 2 + 1]! - originY
+    const x2 = coords[next * 2]! - originX
+    const y2 = coords[next * 2 + 1]! - originY
     doubleArea += x1 * y2 - x2 * y1
   }
-  return Math.abs(doubleArea) > 1e-9
+  return Math.abs(doubleArea) > maxCoordSpan * maxCoordSpan * 1e-12
 }
 
 function hasDrawablePathData(rawD: string | undefined): boolean {
   if (!rawD) return false
   const trimmed = rawD.trim()
   if (!trimmed) return false
-  if (!/^[Mm]\s*[+-]?(?:\d+\.?\d*|\.\d+)/u.test(trimmed)) return false
+  if (!/^[Mm]\s*[+-]?(?:\d|\.\d)/u.test(trimmed)) return false
   if (/[LlHhVvCcSsQqTtAa]/u.test(trimmed)) return true
   const moveSegments = trimmed.split(/[MmZz]/u)
   for (const segment of moveSegments) {
-    const numbers = segment.match(/[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/giu)
+    const numbers = segment.match(/[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/giu)
     if (numbers && numbers.length >= 4) return true
   }
   return false
