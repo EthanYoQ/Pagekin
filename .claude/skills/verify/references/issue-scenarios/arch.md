@@ -1,6 +1,6 @@
 ## arch-scenarios.mjs 的场景（原记在「定稿加速（#702）」）
 
-场景在 `scripts/redesign/arch-scenarios.mjs`。下表之外的 `arch-*` 页面场景记在 `../rd-stage-scenarios.md`「架构阶段与角色名单（RD-6 起）」。
+场景在 `scripts/redesign/arch-scenarios.mjs`。下表之外的 `arch-*` 页面场景记在 `../rd-stage-scenarios.md`「架构阶段与角色名单（RD-6 起）」；1.5.6 之后新增的角色别名/出场带入策略、定稿人物聚合与逐章拆分审批、角色秘密知情视图及架构长文档批注锚定见 `../feature-map.md`。
 
 | 名称 | 检查 | 截图停在 | 对应 |
 |---|---|---|---|

@@ -342,10 +342,18 @@ export const RDX3_SCENARIOS = {
     await page.waitForTimeout(400)
     const buttons = await dialog.evaluate((element, { primary, secondary }) => ({
       primary: [...element.querySelectorAll(primary)].map(button => ({ text: button.textContent, disabled: button.disabled })),
-      toggles: [...element.querySelectorAll('button[aria-pressed]')].map(button => ({ text: button.textContent, pressed: button.getAttribute('aria-pressed'), secondary: button.classList.contains(secondary) })),
+      toggles: [...element.querySelectorAll('button[aria-pressed]')].map(button => ({
+        text: button.textContent,
+        pressed: button.getAttribute('aria-pressed'),
+        secondary: button.classList.contains(secondary),
+        intentCard: button.classList.contains('import-intent-card'),
+      })),
     }), { primary: stage.PRIMARY_BUTTON, secondary: stage.SECONDARY_BUTTON_CLASS })
     assert.equal(buttons.primary.length, 1, `只有一个主按钮：${JSON.stringify(buttons.primary)}`)
-    assert.ok(buttons.toggles.length >= 4 && buttons.toggles.every(toggle => toggle.secondary), `切换按钮都是次按钮：${JSON.stringify(buttons.toggles)}`)
+    assert.ok(
+      buttons.toggles.length >= 4 && buttons.toggles.every(toggle => toggle.secondary || toggle.intentCard),
+      `切换按钮都是次按钮或导入意图卡：${JSON.stringify(buttons.toggles)}`,
+    )
     return buttons
   }, after: async ({ page }) => {
     await page.keyboard.press('Escape')

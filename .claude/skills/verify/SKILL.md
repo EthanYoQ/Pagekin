@@ -7,7 +7,7 @@ description: 在真实 Electron 里驱动书童做实机验证：截图、复现
 
 驱动脚本是 `scripts/redesign/drive.mjs`。它用 Playwright 的 `_electron` 启动当前工作树的构建产物（`electron .`），每个会话（一次冷启动）一个全新的隔离目录，模型调用默认走本机假服务，不调用真实模型；只有带 `--real-model` 跑 `real-*` 场景时，请求发往硅基流动 `https://api.siliconflow.cn/v1/`。单跑一个场景就是只含这个场景的会话。
 
-窗口开在屏幕外，不抢焦点，不打扰正在用电脑的人。不碰 `%APPDATA%\ai-novel-writer`，也不碰维护者正在运行的书童。
+窗口开在屏幕外，不抢焦点，不打扰正在用电脑的人。不碰 `%APPDATA%\ai-novel-writer` 与 `%APPDATA%\ai-novel-writer-data`（macOS 为 `~/Library/Application Support/ai-novel-writer*`），也不碰维护者正在运行的书童。
 
 ## 启动前
 
@@ -77,8 +77,9 @@ fnm exec --using=22.23.1 -- node scripts/redesign/drive.mjs --scenario <名称> 
 
 | 要做的事 | 读 |
 |---|---|
+| 按 10 大产品功能区查当前全量实机验证场景与 1.5.6 后双主题截图清单 | `references/feature-map.md` |
 | 查参数细节、结果 JSON 每个字段、会话结束检查的范围、只读诊断、改页面对象或假模型 | `references/driver.md` |
-| 找纸墨外壳某一页的现成场景（流程脊、运行侧页、书房、设置、架构、角色、蓝图、正文、作品资料页） | `references/rd-stage-scenarios.md` |
+| 找纸墨外壳某一页的现成场景（流程脊、运行侧页、书房、设定、设置、架构、角色、蓝图、正文、作品资料页） | `references/rd-stage-scenarios.md` |
 | 键盘、英文界面、宽度、对比度、标签菜单这类横跨页面的场景 | `references/rd-review-scenarios.md` |
 | 某个已修 issue 的回归场景（#382 起） | `references/issue-scenarios/<短名>.md`，用法见 `references/issue-scenarios.md` |
 | 截图可重复性、启动耗时、空闲内存、页面内计时 | `references/measurement.md` |

@@ -11,7 +11,7 @@ for i in 1 2 3; do node scripts/redesign/drive.mjs --scenario review --out shots
 node scripts/redesign/pixel-diff.mjs shots/r1/review-light.png shots/r2/review-light.png shots/r3/review-light.png
 ```
 
-上面是历史写法（RD-10 之前），`review` 是旧外壳基线场景，在当前构建上不能照抄。当前构建用纸墨外壳场景，并且任一次驱动退出码非 0 就停下；每次比较用新的输出目录，免得 `pixel-diff.mjs` 比到上一轮留下的旧图：
+上面是 RD-10 之前的写法。`#940` 起 `review` 也已在纸墨外壳（`stage`）上运行，但测像素级截图可重复性仍优先用 `stage-open-sample`（`model: false`，不走假模型流式输出与运行侧页时序，画面完全静态确定），并且任一次驱动退出码非 0 就停下；每次比较用新的输出目录，免得 `pixel-diff.mjs` 比到上一轮留下的旧图：
 
 ```bash
 out=$(mktemp -d)
@@ -41,4 +41,4 @@ node scripts/redesign/drive.mjs --scenario idle-memory --out <目录>
 
 ## 页面内计时
 
-计时会话（`startup-timing`、`library-timing`）启动时设环境变量 `DRIVE_RENDER_TIMING`，`offscreen-window.cjs` 据此给默认会话注册页面预加载 `render-timing-preload.cjs`：它在页面脚本之前装好 MutationObserver，把「新建作品」与书架上的书第一次进入 DOM 的时刻（`performance.now()`）写在 `<html>` 的 `data-drive-interactive`、`data-drive-shelf` 上，驱动启动后读出，写进 `timing.renderInteractiveMs`、`timing.renderShelfMs`。它们没有 Playwright 轮询的量化误差。其他场景不注册这个预加载。
+计时会话（`startup-timing`、`library-timing`）启动时设环境变量 `DRIVE_RENDER_TIMING`，`offscreen-window.cjs` 据此给默认会话注册页面预加载 `render-timing-preload.cjs`：它在页面脚本之前装好 MutationObserver，把「新建作品」进入 DOM 的时刻记在 `<html>` 的 `data-drive-interactive` 上，驱动读出写进 `timing.renderInteractiveMs`。`library-timing` 另在预启动阶段预置 20 部作品，把 20 本书封面全部进入 DOM 的时刻（`data-drive-shelf`）与首屏书架空闲稳定时刻（`data-drive-idle`）一并读出，分别写进 `timing.renderShelfMs` 与 `timing.renderIdleMs`。它们没有 Playwright 轮询的量化误差。其他场景不注册这个预加载。

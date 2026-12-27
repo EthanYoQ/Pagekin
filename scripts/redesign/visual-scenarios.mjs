@@ -333,6 +333,8 @@ export const VISUAL_SCENARIOS = {
     await stage.root(page).getByRole('banner').getByRole('button', { name: `“${STAGE_SAMPLE.name}” menu` }).click()
     await page.getByRole('menuitem', { name: 'Novel breakdown & imitation…', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: 'Novel analysis and style study' })
+    await dialog.getByTestId('import-purpose-reference').click()
+    await dialog.getByTestId('reference-modules-option').getByText('Reference knowledge index', { exact: true }).click()
     await dialog.getByTestId('import-target-current').click()
     await dialog.getByRole('button', { name: 'Choose', exact: true }).click()
     await dialog.getByRole('button', { name: 'Import into current project (2 chapters)', disabled: false }).click()
@@ -379,6 +381,8 @@ export const VISUAL_SCENARIOS = {
     await stage.root(page).getByRole('banner').getByRole('button', { name: `《${STAGE_SAMPLE.name}》作品菜单` }).click()
     await page.getByRole('menuitem', { name: '小说拆解与仿写…', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: '小说拆解与仿写' })
+    await dialog.getByTestId('import-purpose-reference').click()
+    await dialog.getByTestId('reference-modules-option').getByText('参考知识与设定查阅', { exact: true }).click()
     await dialog.getByTestId('import-target-current').click()
     await dialog.getByRole('button', { name: '选择', exact: true }).click()
     await dialog.getByRole('button', { name: '导入当前项目（2 章）', disabled: false }).click()
@@ -389,7 +393,7 @@ export const VISUAL_SCENARIOS = {
         assert.ok(Date.now() < deadline, '20 秒内导入没有走到批次检查点')
       }
       await runSheet.waitUntilOpen(page)
-      await runSheet.sheet(page).getByRole('button', { name: /^取消「小说拆解与仿写/u }).click()
+      await runSheet.sheet(page).getByRole('button', { name: /^取消「拆解参考书/u }).click()
       await runSheet.sheet(page).getByText('正在取消，等当前操作退出').first().waitFor({ state: 'visible' })
     } finally {
       await app.evaluate(() => globalThis.__driveCheckpointGate.release())

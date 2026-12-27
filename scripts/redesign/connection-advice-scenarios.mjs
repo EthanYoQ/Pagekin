@@ -17,7 +17,9 @@ const CASES = [
   ['403', 403, '{"error":{"message":"Forbidden"}}', 'API Key 不可用，请检查或换一个。'],
   ['404-model', 404, '{"error":{"code":"model_not_found","message":"The model does not exist"}}', '没有这个模型，请换一个模型名称。'],
   ['404-address', 404, '{"error":"Not Found"}', 'Base URL 不对。多数以 /v1 结尾，请照文档改。'],
+  ['405', 405, '{"error":"Method Not Allowed"}', 'Base URL 路径或调用协议不对，请照文档检查。'],
   ['429', 429, '', '请求太频繁或额度用完，请等一分钟再试，或查看额度。'],
+  ['502', 502, 'Bad Gateway', '服务商暂时不可用，请稍后再试或换个模型。'],
   ['html', 200, PAGE, '这个 Base URL 打开的是网页，请照服务商的文档填写。'],
   ['empty', 200, finished({ content: '' }, 'stop'), '模型没有回复，请换一个模型。'],
 ]

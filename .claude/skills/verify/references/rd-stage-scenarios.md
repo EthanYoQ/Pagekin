@@ -1,6 +1,6 @@
 # 纸墨外壳场景（RD-3 至 RD-9）
 
-> 历史说明：本文件按当时的改造或 issue 记录场景与对照步骤，不随当前构建更新。#1020 起驱动与场景只走纸墨外壳，下面的说明与命令已按当前驱动改写；指向 trunk 的 `--app-root` 也只能用 RD-10 起的构建，当前做法以 `driver.md` 为准。
+> 历史说明：本文件按当时的改造或 issue 记录 RD-3 至 RD-9 页面场景与对照步骤。#1020 起驱动与场景只走纸墨外壳，指向 trunk 的 `--app-root` 也只能用 RD-10 起的构建，当前做法以 `driver.md` 为准；**1.5.6 之后新增与改版的全部功能场景（三模式封面、三路解耦导入、故事秘密、单栏/多章微调、持久化批注、角色聚合/拆分审批等）统一查 `feature-map.md`**。
 
 按页面查场景：流程脊、运行侧页、书房与设置、架构与角色、蓝图与写作弹层、正文单章、作品资料页。本文的 `node` 命令都省略了 `fnm exec --using=22.23.1 --` 前缀，运行时照正文「命令」补上。
 
@@ -79,7 +79,7 @@ node scripts/redesign/drive.mjs --scenario chapter-switch --out <目录>
 | `stage-settings-model` | 设置 → AI 模型，夹具模型的更多操作「删除模型…」出现危险确认；`after` 取消，模型还在 | 删除模型确认 | lane 9 |
 | `stage-first-model` | 全新配置的空书房点「还没有配置 AI 模型」里的「添加模型」，直接打开设置里的新建模型表单，唯一的主按钮是保存配置 | 新建模型表单 | 附录 A 首次使用 |
 | `stage-rd5-tour` | 30–60 秒的 RD-5 导览：空书房、新建「雾岛」进入设定页、写核心大纲并补齐必填、点进设定细则的「文风」、下一步到架构、设置的 AI 模型与外观（切深色再切回）、关于与更新、回书房看书架、删除作品确认（名字不对时禁用）。配 `--video` 录评审视频 | 书房 | Review gate |
-| `library-timing` | 计时会话（与 `startup-timing` 同样先预启动一次，另用公开 IPC 新建 20 部作品）：`readyToShowToInteractiveMs`（书房「新建作品」可见），以及页面里记下的 `renderInteractiveMs`（「新建作品」进入 DOM）与 `renderShelfMs`（20 个「预览《书名》」按钮都进入 DOM），都以导航开始为 0。旧欢迎页与新书房的书本按钮同名，所以对 trunk 也能跑 | 不截图 | perf |
+| `library-timing` | 计时会话（与 `startup-timing` 同样先预启动一次，另用公开 IPC 新建 20 部作品）：`readyToShowToInteractiveMs`（书房「新建作品」可见），以及页面里记下的 `renderInteractiveMs`（「新建作品」进入 DOM）、`renderShelfMs`（20 个「预览《书名》」按钮都进入 DOM）与 `renderIdleMs`（书架渲染空闲稳定），都以导航开始为 0 | 不截图 | perf |
 | `stage-lazy-retry` | 主进程 `webRequest` 拦下设定页代码块（`blockChunks`），重载后打开示例作品点「设定」，出现「页面没有载入」与「重试」；`after` 放行后点重试，设定页出现，且请求日志里有带 `?retry=` 的设定页代码块 | 载入失败 | RD-5 修复第 1 轮 |
 | `stage-setup-save-fail` | 设定页改一句后让 `project:save` 返回失败（`failProjectSaves` 换掉主进程处理函数）：Ctrl S 与「下一步」都在页脚出现 role=alert 的失败说明，仍停在设定、仍是未保存；`after` 换回处理函数再点保存，变为已保存、失败说明消失 | 保存失败 | RD-5 修复第 1 轮 |
 | `stage-error-code-display` | 主进程的错误码在显示处按界面语言说明（#474）：选好上级文件夹后换成同名新文件夹再新建作品，断言 `measured.createAfterParentReplaced` 是主进程原样返回的 `Error: EXTERNAL_FILE_GRANT_TARGET_CHANGED`；试改名打开着的作品文件夹（Windows 上被作品库占用，`measured.rename` 为 `EPERM`；改得动也立刻改回），再让 `kb:clear-all` 返回 `PROJECT_SESSION_STALE`；中文、英文各从知识库清空一次，提示是登记的说明、没有裸错误码 | 中文、英文的报错提示（`stage-error-code-display-zh`、`-en`） | #474 渲染层消费处 |

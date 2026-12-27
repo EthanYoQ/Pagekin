@@ -6,7 +6,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { afterEach, it, vi } from 'vitest'
 vi.mock('playwright', () => ({ _electron: { launch: () => { throw new Error('UNIT_TEST_MUST_NOT_LAUNCH_ELECTRON') } } }))
-import { profileWrites, snapshotRealProfiles } from '../drive.mjs'
+import { profileWrites, realProfileDirectories, snapshotRealProfiles } from '../drive.mjs'
 
 const parents = []
 afterEach(() => {
@@ -117,4 +117,24 @@ it('配置目录不存在时快照为空，不报错', () => {
   const { parent } = usedProfile()
   const missing = path.join(parent, 'AI小说作家')
   assert.deepEqual(snapshotRealProfiles([missing]), { [missing]: new Map() })
+})
+
+it('realProfileDirectories 同时包含 ai-novel-writer-data 与 macOS Application Support 目录并去重', () => {
+  const home = path.join(os.tmpdir(), 'fake-home')
+  const roaming = path.join(home, 'AppData', 'Roaming')
+  const darwinSupport = path.join(home, 'Library', 'Application Support')
+  assert.deepEqual(realProfileDirectories(home, roaming), [
+    path.join(home, '.vela'),
+    path.join(roaming, 'ai-novel-writer'),
+    path.join(roaming, 'ai-novel-writer-data'),
+    path.join(roaming, 'AI小说作家'),
+    path.join(darwinSupport, 'ai-novel-writer'),
+    path.join(darwinSupport, 'ai-novel-writer-data'),
+  ])
+  assert.deepEqual(realProfileDirectories(home, darwinSupport), [
+    path.join(home, '.vela'),
+    path.join(darwinSupport, 'ai-novel-writer'),
+    path.join(darwinSupport, 'ai-novel-writer-data'),
+    path.join(darwinSupport, 'AI小说作家'),
+  ])
 })

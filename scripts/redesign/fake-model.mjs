@@ -137,6 +137,16 @@ function revisionPatchReply(prompt, revision) {
   return { kind: 'revision', content: JSON.stringify({ edits: [edit] }) }
 }
 
+export const FIXTURE_COVER_ROUTE_A_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 400"><rect width="300" height="400" fill="#17273f"/><circle cx="150" cy="176" r="54" fill="none" stroke="#dce9f5" stroke-width="2"/><text x="150" y="76" text-anchor="middle" font-family="serif" font-size="28" fill="#e6eef7">灯塔</text></svg>'
+
+export const FIXTURE_COVER_ROUTE_B = Object.freeze({
+  tone: 'navy',
+  layout: 'thread-bound',
+  sealText: '灯塔',
+  tagline: '雾海孤灯照旧港',
+  motifSvg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><circle cx="60" cy="60" r="36" fill="none" stroke="currentColor" stroke-width="3"/></svg>',
+})
+
 function responseFor(prompt, { extraction, plotTree, review, revision, followUp, characterState, stateCheck, importInference, directoryBlueprints }) {
   const followed = followUpReply(prompt, followUp)
   if (followed) return followed
@@ -153,6 +163,21 @@ function responseFor(prompt, { extraction, plotTree, review, revision, followUp,
     const custom = review(prompt)
     if (custom !== null && custom !== undefined && typeof custom !== 'string') throw new Error('replyReview 的函数只能返回文本或空值')
     if (custom) return { kind: 'review', content: custom }
+  }
+  if (prompt.includes('viewBox="0 0 300 400"')) {
+    return { kind: 'book-cover-route-a', content: FIXTURE_COVER_ROUTE_A_SVG }
+  }
+  if (prompt.includes('motifSvg') || prompt.includes('viewBox="0 0 120 120"') || prompt.includes('viewBox=\\"0 0 120 120\\"')) {
+    return { kind: 'book-cover-route-b', content: JSON.stringify(FIXTURE_COVER_ROUTE_B) }
+  }
+  if (prompt.includes('readOnlySeamAnchors') && prompt.includes('downstreamImpactWarning')) {
+    return { kind: 'blueprint-ripple-patch', content: JSON.stringify({ chapters: [], downstreamImpactWarning: null }) }
+  }
+  if (prompt.includes('"patchedText"') && (prompt.includes('"scope":"novel-config"') || prompt.includes('"scope":"character-profile"'))) {
+    return { kind: 'patch-field', content: JSON.stringify({ patchedText: '微调后的设定内容。', summary: '已按要求微调' }) }
+  }
+  if (prompt.includes('连续性与视角信息差校对') || prompt.includes('proofread continuity and epistemic boundaries')) {
+    return { kind: 'continuity-epistemic-check', content: JSON.stringify({ findings: [] }) }
   }
   const outline = prompt.match(/本次只写第 (\d+) 章/)
   if (outline) return { kind: 'outline-chapter', content: outlineChapter(Number(outline[1])) }
