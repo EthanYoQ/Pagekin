@@ -162,4 +162,23 @@ describe('book-cover-controller', () => {
       failure: { code: 'BOOK_COVER_READ_FAILED' },
     })
   })
+
+  it('returns failure from book-cover:reset when cover.json cannot be removed safely', async () => {
+    const projectRoot = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'book-cover-ctrl-reset-'))
+    tempRoots.push(projectRoot)
+    const storageRoot = path.join(projectRoot, '.ai-novel')
+    fs.mkdirSync(path.join(storageRoot, 'cover', 'cover.json'), { recursive: true })
+
+    registerBookCoverController({
+      resolveCurrentStorageRoot: () => storageRoot,
+      resolvePreviewProjectRoot: () => projectRoot,
+      readStoryBrief: () => BRIEF,
+    })
+
+    const reset = mocks.handlers.get('book-cover:reset')!
+    expect(await reset(VALID_EVENT, SESSION)).toEqual({
+      success: false,
+      failure: { code: 'BOOK_COVER_SAVE_FAILED' },
+    })
+  })
 })

@@ -290,8 +290,12 @@ function clipText(value: string, maxChars: number): string {
   return [...cleaned].slice(0, maxChars).join('')
 }
 
-function stripThinkBlocks(raw: string): string {
-  return raw.replace(/<think>[\s\S]*?<\/think>/giu, '').trim()
+function stripLeadingThinkBlocks(raw: string): string {
+  let text = raw.trimStart()
+  while (/^<think>[\s\S]*?<\/think>/iu.test(text)) {
+    text = text.replace(/^<think>[\s\S]*?<\/think>/iu, '').trimStart()
+  }
+  return text.trim()
 }
 
 function buildStoryContextLines(brief: BookCoverStoryBrief, visualHint?: string): string {
@@ -380,7 +384,7 @@ function parseRouteBJson(rawText: string, brief: BookCoverStoryBrief): {
   draft: Extract<BookCoverConfig, { kind: 'route-b' }>
   usedFallbackMotif: boolean
 } | null {
-  const jsonText = unwrapOptionalJsonFence(stripThinkBlocks(rawText))
+  const jsonText = unwrapOptionalJsonFence(stripLeadingThinkBlocks(rawText))
   if (!jsonText) return null
 
   let parsed: Record<string, unknown>
@@ -437,7 +441,7 @@ function parseRouteBJson(rawText: string, brief: BookCoverStoryBrief): {
 }
 
 function extractRawSvgFromLlm(rawText: string): string | null {
-  const stripped = stripThinkBlocks(rawText)
+  const stripped = stripLeadingThinkBlocks(rawText)
   const startMatch = /<svg(?:\s|>)/iu.exec(stripped)
   if (!startMatch) return null
   const endIndex = stripped.toLowerCase().lastIndexOf('</svg>')
@@ -687,14 +691,18 @@ export class BookCoverService {
     const resolvedStorage = path.resolve(stripExtendedPrefix(storageRoot))
     assertPhysicalDirectory(resolvedStorage, resolvedStorage)
     const coverDir = path.join(resolvedStorage, COVER_DIR_NAME)
-    if (!fs.existsSync(coverDir)) return { config: DEFAULT_BOOK_COVER }
+    if (!statIfExists(coverDir)) return { config: DEFAULT_BOOK_COVER }
     assertPhysicalDirectory(coverDir, resolvedStorage)
     const jsonPath = path.join(coverDir, COVER_JSON_NAME)
-    if (fs.existsSync(jsonPath)) {
-      const info = fs.lstatSync(jsonPath)
-      if (info.isFile() && !info.isSymbolicLink()) {
-        fs.rmSync(jsonPath, { force: true })
+    const jsonInfo = statIfExists(jsonPath)
+    if (jsonInfo) {
+      if (!jsonInfo.isFile() || jsonInfo.isSymbolicLink()) {
+        throw new Error('BOOK_COVER_UNSAFE_PATH')
       }
+      fs.unlinkSync(jsonPath)
+    }
+    if (statIfExists(jsonPath)) {
+      throw new Error('BOOK_COVER_SAVE_FAILED')
     }
     this.cleanupImageSiblings(coverDir, null)
     try {

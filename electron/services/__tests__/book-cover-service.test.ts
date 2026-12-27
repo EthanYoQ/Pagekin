@@ -378,4 +378,67 @@ describe('BookCoverService', () => {
       failure: { code: 'BOOK_COVER_AI_SVG_INVALID' },
     })
   })
+
+  it('fails closed in resetInStorageRoot when cover.json is a directory or symlink', () => {
+    const dirCase = createProjectDir()
+    const service = new BookCoverService()
+    const dirCover = path.join(dirCase.storageRoot, 'cover')
+    fs.mkdirSync(path.join(dirCover, 'cover.json'), { recursive: true })
+    expect(() => service.resetInStorageRoot(dirCase.storageRoot)).toThrow('BOOK_COVER_UNSAFE_PATH')
+    expect(fs.lstatSync(path.join(dirCover, 'cover.json')).isDirectory()).toBe(true)
+
+    const linkCase = createProjectDir()
+    const linkCover = path.join(linkCase.storageRoot, 'cover')
+    fs.mkdirSync(linkCover, { recursive: true })
+    const outsideTarget = path.join(linkCase.root, 'outside-target')
+    fs.mkdirSync(outsideTarget)
+    fs.symlinkSync(
+      outsideTarget,
+      path.join(linkCover, 'cover.json'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    )
+    expect(() => service.resetInStorageRoot(linkCase.storageRoot)).toThrow('BOOK_COVER_UNSAFE_PATH')
+    expect(fs.lstatSync(path.join(linkCover, 'cover.json')).isSymbolicLink()).toBe(true)
+  })
+
+  it('strips only leading <think> blocks in Route B JSON without rewriting embedded JSON strings or syntax', async () => {
+    const leadingThinkService = new BookCoverService({
+      callLlm: async () => ({
+        success: true,
+        finishReason: 'stop',
+        content: '<think>reasoning</think>\n{"tone":"navy"}',
+      }),
+    })
+    const leadingResult = await leadingThinkService.generateAiCover({ route: 'route-b' }, FAKE_MODEL, BRIEF)
+    expect(leadingResult.success).toBe(true)
+    if (leadingResult.success && leadingResult.route === 'route-b') {
+      expect(leadingResult.draft.tone).toBe('navy')
+    }
+
+    const midSyntaxService = new BookCoverService({
+      callLlm: async () => ({
+        success: true,
+        finishReason: 'stop',
+        content: '{"tone":<think>junk</think>"navy"}',
+      }),
+    })
+    expect(await midSyntaxService.generateAiCover({ route: 'route-b' }, FAKE_MODEL, BRIEF)).toEqual({
+      success: false,
+      failure: { code: 'BOOK_COVER_AI_FAILED' },
+    })
+
+    const literalTaglineService = new BookCoverService({
+      callLlm: async () => ({
+        success: true,
+        finishReason: 'stop',
+        content: '{"tagline":"a<think>b</think>c"}',
+      }),
+    })
+    const literalResult = await literalTaglineService.generateAiCover({ route: 'route-b' }, FAKE_MODEL, BRIEF)
+    expect(literalResult.success).toBe(true)
+    if (literalResult.success && literalResult.route === 'route-b') {
+      expect(literalResult.draft.tagline).toBe('a<think>b</t')
+      expect(literalResult.draft.tagline).not.toBe('ac')
+    }
+  })
 })

@@ -34,7 +34,7 @@ const TEXT_ATTRS = new Set([
   'writing-mode', 'text-decoration',
 ])
 
-const NON_RENDERING_CONTAINER_TAGS = new Set(['defs', 'clipPath', 'mask'])
+const NON_RENDERING_CONTAINER_TAGS = new Set(['defs', 'clipPath', 'mask', 'linearGradient', 'radialGradient'])
 const DRAWABLE_SHAPE_TAGS = new Set(['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'text'])
 
 const HREF_TAGS = new Set(['linearGradient', 'radialGradient'])
@@ -51,7 +51,7 @@ const LOCAL_ID_REF = /^#[A-Za-z0-9_-]{1,64}$/u
 const SAFE_ID = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/u
 const LOCAL_URL_FUNC = /^url\(\s*#[A-Za-z0-9_-]{1,64}\s*\)$/iu
 const FORBIDDEN_VALUE = /(?:javascript|vbscript|data|https?|file|ai-novel)\s*:|expression\s*\(|@import/iu
-const FORBIDDEN_CSS_FUNC = /(?:image-set|cross-fade|src)\s*\(/iu
+const FORBIDDEN_CSS_FUNC = /\b(?:image-set|image|cross-fade|src)\s*\(/iu
 const FORBIDDEN_MARKUP = /<!doctype|<!entity|<!\[cdata\[|<\?|<!--/iu
 const NAMED_ENTITIES: Readonly<Record<string, string>> = {
   amp: '&',
@@ -387,10 +387,194 @@ function stripMotifBackgrounds(node: SafeSvgNode, viewBox: [number, number, numb
   return { ...node, children: nextChildren }
 }
 
-function hasDrawableShape(node: SafeSvgNode): boolean {
+interface DrawContext {
+  fill: string
+  stroke: string
+  fillOpacity: number
+  strokeOpacity: number
+  strokeWidth: number
+  visible: boolean
+  viewBox: [number, number, number, number]
+}
+
+function parseSvgLength(raw: string | undefined, basis: number): number | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  if (trimmed.endsWith('%')) {
+    const pct = Number(trimmed.slice(0, -1))
+    return Number.isFinite(pct) ? (pct / 100) * basis : null
+  }
+  const match = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(?:px|pt|pc|mm|cm|in|em|rem)?$/iu.exec(trimmed)
+  if (!match) return null
+  const num = Number(match[1])
+  return Number.isFinite(num) ? num : null
+}
+
+function parseSvgOpacity(raw: string | undefined): number | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  if (trimmed.endsWith('%')) {
+    const pct = Number(trimmed.slice(0, -1))
+    return Number.isFinite(pct) ? pct / 100 : null
+  }
+  const num = Number(trimmed)
+  return Number.isFinite(num) ? num : null
+}
+
+function isVisiblePaint(value: string): boolean {
+  const lower = value.trim().toLowerCase()
+  return lower.length > 0 && lower !== 'none' && lower !== 'transparent'
+}
+
+function hasVisibleFill(ctx: DrawContext): boolean {
+  return isVisiblePaint(ctx.fill) && ctx.fillOpacity > 0
+}
+
+function hasVisibleStroke(ctx: DrawContext): boolean {
+  return isVisiblePaint(ctx.stroke) && ctx.strokeOpacity > 0 && ctx.strokeWidth > 0
+}
+
+function resolveDrawContext(node: SafeSvgNode, parent: DrawContext): DrawContext | null {
+  if ((node.attrs.display ?? '').trim().toLowerCase() === 'none') return null
+  const opacity = parseSvgOpacity(node.attrs.opacity)
+  if (opacity !== null && opacity <= 0) return null
+
+  const rawFill = node.attrs.fill?.trim().toLowerCase()
+  const fill = rawFill && rawFill !== 'inherit' ? rawFill : parent.fill
+
+  const rawStroke = node.attrs.stroke?.trim().toLowerCase()
+  const stroke = rawStroke && rawStroke !== 'inherit' ? rawStroke : parent.stroke
+
+  const rawFillOpacity = node.attrs['fill-opacity']?.trim().toLowerCase()
+  const parsedFillOpacity = rawFillOpacity && rawFillOpacity !== 'inherit'
+    ? parseSvgOpacity(rawFillOpacity)
+    : null
+  const fillOpacity = parsedFillOpacity ?? parent.fillOpacity
+
+  const rawStrokeOpacity = node.attrs['stroke-opacity']?.trim().toLowerCase()
+  const parsedStrokeOpacity = rawStrokeOpacity && rawStrokeOpacity !== 'inherit'
+    ? parseSvgOpacity(rawStrokeOpacity)
+    : null
+  const strokeOpacity = parsedStrokeOpacity ?? parent.strokeOpacity
+
+  const [, , vw, vh] = parent.viewBox
+  const strokeBasis = Math.hypot(vw, vh) / Math.SQRT2
+  const rawStrokeWidth = node.attrs['stroke-width']?.trim().toLowerCase()
+  const parsedStrokeWidth = rawStrokeWidth && rawStrokeWidth !== 'inherit'
+    ? parseSvgLength(rawStrokeWidth, strokeBasis)
+    : null
+  const strokeWidth = parsedStrokeWidth ?? parent.strokeWidth
+
+  const rawVisibility = node.attrs.visibility?.trim().toLowerCase()
+  let visible = parent.visible
+  if (rawVisibility === 'hidden' || rawVisibility === 'collapse') {
+    visible = false
+  } else if (rawVisibility === 'visible') {
+    visible = true
+  }
+
+  return {
+    fill,
+    stroke,
+    fillOpacity,
+    strokeOpacity,
+    strokeWidth,
+    visible,
+    viewBox: parent.viewBox,
+  }
+}
+
+function hasDrawablePoints(rawPoints: string | undefined): boolean {
+  if (!rawPoints) return false
+  const trimmed = rawPoints.trim()
+  if (!trimmed) return false
+  const tokenPattern = /[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/giu
+  const remainder = trimmed.replace(tokenPattern, '').replace(/[\s,]+/gu, '')
+  if (remainder.length > 0) return false
+  const matches = trimmed.match(tokenPattern)
+  if (!matches || matches.length < 4 || matches.length % 2 !== 0) return false
+  const coords = matches.map(Number)
+  if (coords.some(value => !Number.isFinite(value))) return false
+  const firstX = coords[0]!
+  const firstY = coords[1]!
+  for (let index = 2; index < coords.length; index += 2) {
+    if (coords[index] !== firstX || coords[index + 1] !== firstY) return true
+  }
+  return false
+}
+
+function hasDrawablePathData(rawD: string | undefined): boolean {
+  if (!rawD) return false
+  const trimmed = rawD.trim()
+  if (!trimmed) return false
+  if (!/^[Mm]\s*[+-]?(?:\d+\.?\d*|\.\d+)/u.test(trimmed)) return false
+  if (/[LlHhVvCcSsQqTtAaZz]/u.test(trimmed)) return true
+  const numbers = trimmed.match(/[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/giu)
+  return Boolean(numbers && numbers.length >= 4)
+}
+
+function hasDrawableText(node: SafeSvgNode, ctx: DrawContext): boolean {
+  const hasPaint = ctx.visible && (hasVisibleFill(ctx) || hasVisibleStroke(ctx))
+  for (const child of node.children) {
+    if (typeof child === 'string') {
+      if (hasPaint && child.trim().length > 0) return true
+      continue
+    }
+    if (child.tag === 'tspan') {
+      const childCtx = resolveDrawContext(child, ctx)
+      if (childCtx && hasDrawableText(child, childCtx)) return true
+    }
+  }
+  return false
+}
+
+function hasDrawableShapeGeometry(node: SafeSvgNode, ctx: DrawContext): boolean {
+  const [, , vw, vh] = ctx.viewBox
+  if (node.tag === 'text') return hasDrawableText(node, ctx)
+  if (!ctx.visible) return false
+
+  if (node.tag === 'line') {
+    if (!hasVisibleStroke(ctx)) return false
+    const x1 = parseSvgLength(node.attrs.x1, vw) ?? 0
+    const y1 = parseSvgLength(node.attrs.y1, vh) ?? 0
+    const x2 = parseSvgLength(node.attrs.x2, vw) ?? 0
+    const y2 = parseSvgLength(node.attrs.y2, vh) ?? 0
+    return x1 !== x2 || y1 !== y2
+  }
+
+  if (!hasVisibleFill(ctx) && !hasVisibleStroke(ctx)) return false
+
+  if (node.tag === 'rect') {
+    const width = parseSvgLength(node.attrs.width, vw)
+    const height = parseSvgLength(node.attrs.height, vh)
+    return width !== null && width > 0 && height !== null && height > 0
+  }
+  if (node.tag === 'circle') {
+    const radius = parseSvgLength(node.attrs.r, Math.hypot(vw, vh) / Math.SQRT2)
+    return radius !== null && radius > 0
+  }
+  if (node.tag === 'ellipse') {
+    const rx = parseSvgLength(node.attrs.rx, vw)
+    const ry = parseSvgLength(node.attrs.ry, vh)
+    return rx !== null && rx > 0 && ry !== null && ry > 0
+  }
+  if (node.tag === 'polygon' || node.tag === 'polyline') {
+    return hasDrawablePoints(node.attrs.points)
+  }
+  if (node.tag === 'path') {
+    return hasDrawablePathData(node.attrs.d)
+  }
+  return false
+}
+
+function hasDrawableShape(node: SafeSvgNode, parentContext: DrawContext): boolean {
   if (NON_RENDERING_CONTAINER_TAGS.has(node.tag)) return false
-  if (DRAWABLE_SHAPE_TAGS.has(node.tag)) return true
-  return node.children.some(child => typeof child !== 'string' && hasDrawableShape(child))
+  const ctx = resolveDrawContext(node, parentContext)
+  if (!ctx) return false
+  if (DRAWABLE_SHAPE_TAGS.has(node.tag)) return hasDrawableShapeGeometry(node, ctx)
+  return node.children.some(child => typeof child !== 'string' && hasDrawableShape(child, ctx))
 }
 
 function serializeSvgNode(node: SafeSvgNode): string {
@@ -426,9 +610,10 @@ export function parseSafeCoverSvg(rawSvg: string, mode: CoverSvgMode): { ok: tru
   }
 
   let root = parsed.node
+  let resolvedViewBox: [number, number, number, number]
   if (mode === 'route-b-motif') {
-    const viewBox = parseViewBox(root.attrs.viewBox) ?? [0, 0, 120, 120]
-    root = stripMotifBackgrounds(root, viewBox)
+    resolvedViewBox = parseViewBox(root.attrs.viewBox) ?? [0, 0, 120, 120]
+    root = stripMotifBackgrounds(root, resolvedViewBox)
     const preserved = { ...root.attrs }
     delete preserved.width
     delete preserved.height
@@ -438,13 +623,13 @@ export function parseSafeCoverSvg(rawSvg: string, mode: CoverSvgMode): { ok: tru
       ...root,
       attrs: {
         xmlns: SVG_NAMESPACE,
-        viewBox: viewBox.join(' '),
+        viewBox: resolvedViewBox.join(' '),
         fill: 'none',
         ...preserved,
       },
     }
   } else {
-    const viewBox = parseViewBox(root.attrs.viewBox) ?? [0, 0, 300, 400]
+    resolvedViewBox = parseViewBox(root.attrs.viewBox) ?? [0, 0, 300, 400]
     const preserved = { ...root.attrs }
     delete preserved.width
     delete preserved.height
@@ -454,7 +639,7 @@ export function parseSafeCoverSvg(rawSvg: string, mode: CoverSvgMode): { ok: tru
       ...root,
       attrs: {
         xmlns: SVG_NAMESPACE,
-        viewBox: viewBox.join(' '),
+        viewBox: resolvedViewBox.join(' '),
         width: '100%',
         height: '100%',
         ...preserved,
@@ -470,7 +655,16 @@ export function parseSafeCoverSvg(rawSvg: string, mode: CoverSvgMode): { ok: tru
     return { ok: false, reason: 'SVG_UNKNOWN_LOCAL_REF' }
   }
 
-  if (!hasDrawableShape(root)) return { ok: false, reason: 'SVG_EMPTY_DRAWABLE' }
+  const initialDrawContext: DrawContext = {
+    fill: mode === 'route-b-motif' ? 'none' : 'currentColor',
+    stroke: 'none',
+    fillOpacity: 1,
+    strokeOpacity: 1,
+    strokeWidth: 1,
+    visible: true,
+    viewBox: resolvedViewBox,
+  }
+  if (!hasDrawableShape(root, initialDrawContext)) return { ok: false, reason: 'SVG_EMPTY_DRAWABLE' }
   return { ok: true, root }
 }
 

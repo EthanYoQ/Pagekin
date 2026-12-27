@@ -87,6 +87,7 @@ describe('safe-cover-svg sanitizer', () => {
     ['css image-set in opacity', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" opacity="image-set(foo)"/></svg>'],
     ['css backslash escape in transform', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" transform="translate(1\\20 2)"/></svg>'],
     ['css image-set function', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" fill="image-set(url(#a) 1x)"/></svg>'],
+    ['css image function', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" fill="image(&quot;art.png&quot;)"/></svg>'],
     ['css cross-fade function', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" fill="cross-fade(red, blue)"/></svg>'],
     ['css src function', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" fill="src(#a)"/></svg>'],
     ['non-url clip-path', '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="10" clip-path="inset(0)"/></svg>'],
@@ -149,5 +150,56 @@ describe('safe-cover-svg sanitizer', () => {
     </svg>`
     expect(sanitizeCoverSvg(withVisiblePath, 'route-b-motif').ok).toBe(true)
     expect(sanitizeCoverSvg(withVisiblePath, 'route-a-full').ok).toBe(true)
+  })
+
+  it('validates actual renderability of shapes, inherited paint, and non-rendering gradient containers', () => {
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><path d="M10 10 L110 110"/></svg>',
+      'route-b-motif',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><rect width="0" height="10" fill="#111"/></svg>',
+      'route-a-full',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><rect width="0" height="10" fill="#111"/></svg>',
+      'route-b-motif',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><linearGradient id="g"><rect width="10" height="10" fill="#111"/></linearGradient></svg>',
+      'route-a-full',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><radialGradient id="rg"><circle cx="60" cy="60" r="10" fill="#111"/></radialGradient></svg>',
+      'route-a-full',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><line x1="10" y1="10" x2="10" y2="10" stroke="currentColor"/></svg>',
+      'route-b-motif',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><line x1="10" y1="10" x2="90" y2="90" fill="currentColor"/></svg>',
+      'route-b-motif',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="24" stroke="currentColor" stroke-width="0"/></svg>',
+      'route-b-motif',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="24" stroke="currentColor" opacity="0"/></svg>',
+      'route-b-motif',
+    )).toEqual({ ok: false, reason: 'SVG_EMPTY_DRAWABLE' })
+
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><path d="M10 10 L110 110" stroke="currentColor"/></svg>',
+      'route-b-motif',
+    ).ok).toBe(true)
+    expect(sanitizeCoverSvg(
+      '<svg viewBox="0 0 120 120"><g stroke="currentColor"><circle cx="60" cy="60" r="24"/></g></svg>',
+      'route-b-motif',
+    ).ok).toBe(true)
   })
 })

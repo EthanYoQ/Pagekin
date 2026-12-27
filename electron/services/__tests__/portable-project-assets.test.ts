@@ -298,5 +298,38 @@ describe('production portable project assets', () => {
       snapshotGeneration: 'g-hardlink',
       digestFile,
     })).rejects.toThrow('PORTABLE_ASSET_UNSAFE')
+
+    const linkedOsFile = fixture()
+    const linkedOsCoverDir = path.join(linkedOsFile.storage, 'cover')
+    fs.mkdirSync(linkedOsCoverDir, { recursive: true })
+    const outsideThumbs = path.join(linkedOsFile.root, 'outside-thumbs.db')
+    fs.writeFileSync(outsideThumbs, 'thumbs')
+    fs.linkSync(outsideThumbs, path.join(linkedOsCoverDir, 'Thumbs.db'))
+    await expect(createPortableProjectAssetProvider().snapshot({
+      sourceProjectRoot: linkedOsFile.root,
+      sourceDatabasePath: path.join(linkedOsFile.storage, 'project.db'),
+      projectSession: { projectId: 'p', projectPath: linkedOsFile.root, leaseId: 'l' },
+      snapshotGeneration: 'g-hardlink-os',
+      digestFile,
+    })).rejects.toThrow('PORTABLE_ASSET_UNSAFE')
+
+    const corruptCover = fixture()
+    const corruptCoverDir = path.join(corruptCover.storage, 'cover')
+    fs.mkdirSync(corruptCoverDir, { recursive: true })
+    fs.writeFileSync(path.join(corruptCoverDir, 'cover.json'), '{broken', 'utf8')
+    fs.writeFileSync(path.join(corruptCoverDir, activeFileName), activeBytes)
+    fs.writeFileSync(path.join(corruptCoverDir, 'cover.json.leftover.tmp'), 'stale-tmp', 'utf8')
+    const corruptSnapshot = await createPortableProjectAssetProvider().snapshot({
+      sourceProjectRoot: corruptCover.root,
+      sourceDatabasePath: path.join(corruptCover.storage, 'project.db'),
+      projectSession: { projectId: 'p', projectPath: corruptCover.root, leaseId: 'l' },
+      snapshotGeneration: 'g-corrupt',
+      digestFile,
+    })
+    expect(corruptSnapshot.files.map(file => file.archivePath)).toEqual([
+      `cover/${activeFileName}`,
+      'cover/cover.json',
+      PORTABLE_KNOWLEDGE_SOURCE_PATH,
+    ])
   })
 })

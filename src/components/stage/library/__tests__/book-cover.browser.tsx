@@ -451,4 +451,45 @@ describe('作品封面与三模式弹窗', () => {
       expect(dialog.querySelector<HTMLInputElement>('input[maxlength="6"]')?.value).toBe('雁门卷')
     })
   })
+
+  it('预览封面读取尚未返回时卸载并重新挂载书架，重挂后仍能收到已保存封面', async () => {
+    let resolveWuzhongPreview!: (value: unknown) => void
+    let wuzhongPreviewCalls = 0
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'project:overview-current' || channel === 'project:peek-overview') return READY
+      if (channel === 'update:get-state') return { status: 'disabled', currentVersion: '1.5.6', isReminderDeferred: false }
+      if (channel === 'book-cover:read-current') return { success: true, cover: ROUTE_B_VIEW }
+      if (channel === 'book-cover:read-preview') {
+        if (args[0] === 'cap-wuzhong') {
+          wuzhongPreviewCalls += 1
+          return new Promise(resolve => { resolveWuzhongPreview = resolve })
+        }
+        if (args[0] === 'cap-orbit') return { success: true, cover: ROUTE_A_VIEW }
+        return { success: true, cover: { config: { version: 1, kind: 'default' } } }
+      }
+      return undefined
+    })
+
+    openCurrentBook()
+    await mountLibrary()
+    expect(wuzhongPreviewCalls).toBe(1)
+
+    await act(async () => root?.unmount())
+    host?.remove()
+    root = undefined
+    host = undefined
+
+    await mountLibrary()
+    expect(wuzhongPreviewCalls).toBe(1)
+    expect(host!.querySelector('.stage-book-cover--image img')).toBeNull()
+
+    await act(async () => {
+      resolveWuzhongPreview({ success: true, cover: IMAGE_VIEW })
+    })
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-book-cover--image img')).toBeTruthy()
+      expect(host!.querySelector('.stage-book-image-title')?.textContent).toBe('雾钟旅馆')
+    })
+  })
 })

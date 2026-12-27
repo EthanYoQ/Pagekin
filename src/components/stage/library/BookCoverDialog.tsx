@@ -789,7 +789,7 @@ function BookCoverDialogSession({
 
               <p className="stage-cover-route-a-note">
                 {text(
-                  '整幅矢量插画通常需要 30–60 秒，建议选用能力较强的云端模型。如效果不理想，可随时一键改用纸墨简封。',
+                  '整幅矢量插画通常需要 30–60 秒，建议选用能力较强的云端模型。如效果不理想，可随时改用纸墨简封。',
                   'Full vector artwork usually takes 30–60 seconds; a stronger cloud model is recommended. You can switch to Paper & ink anytime.',
                   '全面ベクター表紙は通常 30〜60 秒かかります。高性能なクラウドモデルを推奨します。いつでも紙墨装丁へ切り替えられます。',
                 )}

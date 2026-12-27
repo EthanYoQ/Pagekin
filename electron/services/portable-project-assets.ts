@@ -3,7 +3,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 
 import { CANONICAL_PROJECT_DIRECTORY } from '../../src/shared/project-format'
-import { validateBookCoverConfig } from '../../src/shared/book-cover'
+import { isBookCoverImageFileName, validateBookCoverConfig } from '../../src/shared/book-cover'
 import {
   readPortableKnowledgeSnapshot,
   serializePortableKnowledgeSnapshot,
@@ -55,26 +55,32 @@ function physicalFile(file: string, root: string): fs.BigIntStats {
   return info
 }
 
-function readActiveCoverImageFileName(coverDir: string, storageRoot: string): string | null {
+type CoverExportPolicy =
+  | { mode: 'active-only'; fileName: string }
+  | { mode: 'preserve-managed' }
+  | { mode: 'none' }
+
+function readCoverExportPolicy(coverDir: string, storageRoot: string): CoverExportPolicy {
   const jsonPath = path.join(coverDir, 'cover.json')
   try {
     fs.lstatSync(jsonPath, { bigint: true })
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { mode: 'none' }
     throw error
   }
   const checked = physicalFile(jsonPath, storageRoot)
-  if (checked.size > BigInt(MAX_COVER_JSON_BYTES)) return null
+  if (checked.size > BigInt(MAX_COVER_JSON_BYTES)) return { mode: 'preserve-managed' }
   try {
     const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf8')) as unknown
     const validated = validateBookCoverConfig(parsed)
-    if (validated.ok && validated.config.kind === 'image') {
-      return validated.config.fileName
+    if (!validated.ok) return { mode: 'preserve-managed' }
+    if (validated.config.kind === 'image') {
+      return { mode: 'active-only', fileName: validated.config.fileName }
     }
+    return { mode: 'none' }
   } catch {
-    return null
+    return { mode: 'preserve-managed' }
   }
-  return null
 }
 
 function enumerateRawFiles(storageRoot: string, digestFile: (sourcePath: string, checked: fs.BigIntStats) => PortableSourceDigest): PortableProvidedFile[] {
@@ -101,9 +107,9 @@ function enumerateRawFiles(storageRoot: string, digestFile: (sourcePath: string,
     if (operatingSystemFile(path.basename(entry), info)) return
     if (info.isDirectory()) {
       physicalDirectory(entry, storageRoot)
-      const activeCoverImageFileName = topLevel === 'cover' && entry === coverTopLevelDir
-        ? readActiveCoverImageFileName(entry, storageRoot)
-        : null
+      const coverPolicy: CoverExportPolicy = topLevel === 'cover' && entry === coverTopLevelDir
+        ? readCoverExportPolicy(entry, storageRoot)
+        : { mode: 'none' }
       for (const child of fs.readdirSync(entry).sort()) {
         const childPath = path.join(entry, child)
         if (topLevel === 'skills' && entry === skillsTopLevelDir && child.startsWith('.')) {
@@ -114,10 +120,12 @@ function enumerateRawFiles(storageRoot: string, digestFile: (sourcePath: string,
         if (topLevel === 'cover' && entry === coverTopLevelDir) {
           const childInfo = fs.lstatSync(childPath, { bigint: true })
           if (childInfo.isSymbolicLink()) fail()
-          if (operatingSystemFile(child, childInfo)) continue
           if (childInfo.isFile() && childInfo.nlink !== 1n) fail()
-          const isActiveImage = activeCoverImageFileName !== null && child === activeCoverImageFileName
-          if (!childInfo.isFile() || (child !== 'cover.json' && !isActiveImage)) continue
+          if (operatingSystemFile(child, childInfo)) continue
+          const includeCoverFile = child === 'cover.json'
+            || (coverPolicy.mode === 'active-only' && child === coverPolicy.fileName)
+            || (coverPolicy.mode === 'preserve-managed' && isBookCoverImageFileName(child))
+          if (!childInfo.isFile() || !includeCoverFile) continue
         }
         visit(topLevel, childPath)
       }
