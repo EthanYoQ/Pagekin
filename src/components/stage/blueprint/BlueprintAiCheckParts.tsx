@@ -97,6 +97,30 @@ export function BlueprintAiSummary({ ai, onSelectChapter }: { ai: BlueprintAiChe
       </Notice>
     )
   }
+  if (chapters.length === 0 && ai.epistemicUnverified) {
+    return (
+      <Notice
+        tone="info"
+        title={text(
+          '部分检查依据暂未读取，结果已隐藏。请再点一次“AI 检查”。',
+          'Some check sources could not be read, so results are hidden. Choose AI check again.',
+          '一部の根拠を読み込めなかったため結果を非表示にしています。もう一度「AIチェック」を選んでください。',
+        )}
+      />
+    )
+  }
+  if (chapters.length === 0 && ai.stale) {
+    return (
+      <Notice
+        tone="info"
+        title={text(
+          '蓝图或设定在检查后已有变动，旧结果已隐藏。可重新运行“AI 检查”。',
+          'Blueprints or story settings changed since this check, so old results are hidden. Run AI check again.',
+          'チェック後にブループリントや設定が変わったため古い結果を非表示にしました。もう一度「AIチェック」を実行してください。',
+        )}
+      />
+    )
+  }
   if (chapters.length === 0) return null
   return (
     <Notice

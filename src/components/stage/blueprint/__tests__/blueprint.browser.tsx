@@ -2441,6 +2441,65 @@ describe('AI 检查（蓝图正文对照时间线）', () => {
       projectSession: SESSION,
     }))
     await vi.waitFor(() => expect(page.getByText('没发现和时间线矛盾的地方。检查到第 3 章。').query()).toBeNull())
+    await expect.element(page.getByText('蓝图或设定在检查后已有变动，旧结果已隐藏。可重新运行“AI 检查”。')).toBeVisible()
+  })
+
+  it('角色名册读取失败且有指定角色秘密时展示依据未读取提示而非空白，未就绪名册与主进程口径一致且重跑可恢复', async () => {
+    nodes = []
+    const selectedSecrets = [{
+      id: 'sec-selected',
+      title: '守塔人密约',
+      truth: '守塔人与黑潮会签有密约。',
+      visibility: 'selected' as const,
+      knownByCharacterIds: ['c-guard'],
+      revealChapter: 10,
+      revealedInFinalizedChapter: null,
+    }]
+    const secretNode = {
+      eventId: 'secret:sec-selected',
+      since: { zhCN: '故事秘密设定', enUS: 'story secret setup' },
+      fromChapter: 1,
+      untilChapter: 10,
+      subjectName: '守塔人密约',
+      aspect: 'story_secret' as const,
+      targetName: '1 位未命名角色',
+      value: '守塔人与黑潮会签有密约。（计划第10章揭晓）',
+    }
+    read = {
+      ...checked([]),
+      context: { ...recovery({}).context, nodes: [secretNode] },
+      result: {
+        kind: 'continuity',
+        checkedThroughChapter: 3,
+        droppedFindings: 0,
+        findings: [{
+          chapterNumber: 2,
+          eventIds: ['secret:sec-selected'],
+          points: [{ category: 'epistemic_leak', issue: '提前泄露守塔人密约', suggestion: '延后到第10章' }],
+        }],
+      },
+    }
+    latest = read
+    let rosterMode: 'error' | 'legacy' = 'error'
+    const base = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:story-secrets-get') return selectedSecrets
+      if (channel === 'db:narrative-thread-list') return []
+      if (channel === 'db:character-roster-read') {
+        if (rosterMode === 'error') throw new Error('SQLITE_BUSY')
+        return { revision: 1, identityRevision: 1, status: 'legacy_repair_required', entries: [] }
+      }
+      return base(channel, ...args)
+    })
+
+    await renderPage(2)
+    await check()
+    await expect.element(page.getByText('部分检查依据暂未读取，结果已隐藏。请再点一次“AI 检查”。')).toBeVisible()
+    expect(page.getByText('提前泄露守塔人密约').query()).toBeNull()
+
+    rosterMode = 'legacy'
+    await check()
+    await expect.element(page.getByText('提前泄露守塔人密约')).toBeVisible()
   })
 })
 

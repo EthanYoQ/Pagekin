@@ -118,9 +118,13 @@ export function useBlueprintAiCheck(
     if (!applies() || !epistemicReads.current.isLatest(request)) return
     setStorySecrets(rawSecrets ?? null)
     setThreads(Array.isArray(loadedThreads) ? loadedThreads : null)
-    setCharacters(loadedRoster && (loadedRoster.status === 'ready' || loadedRoster.status === 'empty')
-      ? loadedRoster.entries
-      : null)
+    if (!loadedRoster) {
+      setCharacters(null)
+    } else if (loadedRoster.status === 'ready' || loadedRoster.status === 'empty') {
+      setCharacters(loadedRoster.entries)
+    } else {
+      setCharacters([])
+    }
   }, [])
 
   const recoverLatest = useCallback((session: ProjectSessionContext, applies: () => boolean, keepShown: boolean) => {
@@ -160,12 +164,11 @@ export function useBlueprintAiCheck(
     }
     return pending.then(async outcome => {
       if (outcome.status === 'checked' && mounted.current)
-        await ignoreFailure('post-check exemptions and timeline refresh failed', () =>
-          Promise.all([
-            readExemptions(session),
-            readTimeline(session),
-            readEpistemicSources(session, () => mounted.current && isProjectSessionCurrent(session)),
-          ]))
+        await Promise.allSettled([
+          ignoreFailure('post-check exemptions refresh failed', () => readExemptions(session)),
+          ignoreFailure('post-check timeline refresh failed', () => readTimeline(session)),
+          readEpistemicSources(session, () => mounted.current && isProjectSessionCurrent(session)),
+        ])
       if (!shown()) return
       if (outcome.status === 'checked') {
         checked.current = true
@@ -228,10 +231,14 @@ export function useBlueprintAiCheck(
 
   const currentSecretNodes = useMemo(() => {
     if (!report || storySecrets === null) return null
+    const needsRosterLookup = storySecrets.some(
+      secret => secret.visibility === 'selected' && secret.knownByCharacterIds.length > 0,
+    )
+    if (needsRosterLookup && characters === null) return null
     const checkedChapters = [...report.chapters.values()]
     const nodes = buildEpistemicCheckNodes(
       checkedChapters,
-      { secrets: storySecrets, characters: characters ?? undefined },
+      { secrets: storySecrets, characters: characters ?? [] },
       report.writingLanguage ?? writingLanguage,
     )
     return new Map(nodes.map(node => [node.eventId, node]))
@@ -344,6 +351,8 @@ export function useBlueprintAiCheck(
   }
 
   const chapterFindings = (chapterNumber: number) => findings.filter(finding => finding.chapterNumber === chapterNumber)
+  const epistemicUnverified = report !== null && (currentSecretNodes === null || currentThreadNodes === null)
+  const hiddenBecauseStale = report !== null && (stale || hadStaleCitedNode || ![...report.chapters.keys()].every(unchanged))
   const quiet = status.kind === 'done'
     && report !== null
     && !stale
@@ -358,6 +367,8 @@ export function useBlueprintAiCheck(
     status, busy, findings, coveredChapters, chapterFindings, exempt, undo,
     checkedThroughChapter: report?.result.checkedThroughChapter ?? null,
     quiet,
+    stale: hiddenBecauseStale,
+    epistemicUnverified,
     droppedFindings: report && !stale ? report.result.droppedFindings : 0,
     exempted: (chapterNumber: number | undefined) => exempted && exempted.finding.chapterNumber === chapterNumber && isProjectSessionCurrent(exempted.session) ? exempted : null,
     clearExempted: useCallback(() => setExempted(null), []),

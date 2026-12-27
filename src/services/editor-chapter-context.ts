@@ -10,7 +10,14 @@ import type { NovelConfig, ProjectSessionContext } from '../shared/ipc-channels'
 import type { CharacterRosterSnapshot } from '../shared/character-roster'
 import type { WritingLanguage } from '../shared/writing-language'
 import { BLUEPRINT_BRIDGE_FIELDS } from '../shared/blueprint-bridge-fields'
-import { formatEpistemicStorySecretsBlock, validateStorySecrets, type EpistemicCharacterRef, type StorySecret } from '../shared/story-secrets'
+import {
+  MAX_INLINE_STORY_SECRETS_PROMPT_CHARS,
+  formatEpistemicStorySecretsBlock,
+  hasUnrevealedSelectedStorySecret,
+  validateStorySecrets,
+  type EpistemicCharacterRef,
+  type StorySecret,
+} from '../shared/story-secrets'
 import { authorError } from '../i18n/app-errors'
 import { note } from '../shared/failure'
 import { currentInterfaceLocale } from '../stores/locale-store'
@@ -64,6 +71,19 @@ export async function prepareEditorChapterContext(request: {
     : undefined
   const rosterEntriesForSecrets: readonly EpistemicCharacterRef[] | undefined = validRoster?.entries
   const rosterAliasesForSecrets = validRoster?.aliases
+  if (
+    needsSecrets
+    && rosterEntriesForSecrets === undefined
+    && hasUnrevealedSelectedStorySecret(secrets, chapterNumber)
+  ) {
+    throw authorError(currentInterfaceLocale(), {
+      note: note(
+        '角色名册读取失败，无法核对秘密归属。请重试或检查角色页。',
+        'Could not read the character roster to verify story secret ownership. Try again or check the Characters page.',
+        '人物名簿を読み込めず、物語の秘密の知情者を確認できません。再試行するか人物ページを確認してください。',
+      ),
+    })
+  }
   let previousEndingPromise: Promise<Read> | null = null
   const readPreviousEnding = (): Promise<Read> => {
     if (chapterNumber <= 1 || request.precedingChars >= EDITOR_CONTEXT_PREVIOUS_ENDING_BELOW) {
@@ -109,6 +129,7 @@ export async function prepareEditorChapterContext(request: {
           characters: rosterEntriesForSecrets,
           historicalAliases: rosterAliasesForSecrets,
           writingLanguage: language,
+          maxChars: MAX_INLINE_STORY_SECRETS_PROMPT_CHARS,
         }).combinedText,
       }
     },

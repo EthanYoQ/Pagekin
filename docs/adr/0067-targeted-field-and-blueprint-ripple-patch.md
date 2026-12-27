@@ -29,7 +29,7 @@
 
 ### 4. 独立单卡原子 `base_blueprint_hash` CAS 落库（零数据库迁移）
 
-- 不修改 `blueprint_continuity_suggestions` 表结构，不新增 SQLite 迁移（`LATEST_SCHEMA_VERSION` 保持 `14`）。
+- 不修改 `blueprint_continuity_suggestions` 表结构，不新增 SQLite 迁移（PR #1490 合并时 `LATEST_SCHEMA_VERSION` 保持 `14`，后续由 PR #1491 / ADR-0068 升至 `15`）。
 - 在 `electron/repositories/blueprint-repository.ts` 新增 `BlueprintRepository.applyRipplePatches`（通道 `db:blueprint-apply-ripple-patch`，纳入 `MUTATING_DATABASE_CHANNELS`），在 `.immediate()` 事务内逐章核验：蓝图存在、该章不存在 `status = 'finalized'` 定稿（含已重开但仍保留定稿记录的章节，与 `BlueprintSuggestionRepository` 保持一致，一律视为只读）、且当前规范化 SHA-256 哈希严格等于 `baseBlueprintHash`。
 - 校验通过的卡片一次性合并多字段调用 `BlueprintRepository.upsert`，完整保留 `notes`、`notesUpdatedAt`、`userGuidance` 与未改动字段；失配或已定稿的卡片记入 `staleChapters` 而不中断其他健康卡片写入。
 

@@ -5,11 +5,15 @@ import { writingLanguageText, type WritingLanguage } from './writing-language'
 export const MAX_BLUEPRINT_RIPPLE_CHAPTERS = 8
 export const DEFAULT_BLUEPRINT_RIPPLE_BATCH_SIZE = 5
 
-export const BLUEPRINT_RIPPLE_TEXT_FIELDS = [
+export const REQUIRED_NON_EMPTY_BLUEPRINT_RIPPLE_FIELDS = [
   'title',
   'role',
   'purpose',
   'keyEvents',
+] as const
+
+export const BLUEPRINT_RIPPLE_TEXT_FIELDS = [
+  ...REQUIRED_NON_EMPTY_BLUEPRINT_RIPPLE_FIELDS,
   'suspenseHook',
   'startState',
   'endState',
@@ -112,6 +116,7 @@ const MAX_REASON_CHARS = 600
 const MAX_CHARACTER_NAME_CHARS = 80
 const MAX_CHARACTER_COUNT = 50
 const ALLOWED_FIELDS: ReadonlySet<string> = new Set(BLUEPRINT_RIPPLE_FIELDS)
+const REQUIRED_NON_EMPTY_FIELDS: ReadonlySet<BlueprintRippleTextField> = new Set(REQUIRED_NON_EMPTY_BLUEPRINT_RIPPLE_FIELDS)
 
 export function blueprintRippleSnapshotFrom(source: {
   chapterNumber: number
@@ -200,7 +205,9 @@ export function validateRipplePatchPayload(raw: unknown): BlueprintRipplePatchFi
     if (!Object.hasOwn(record, field)) continue
     const value = record[field]
     if (typeof value !== 'string' || value.length > MAX_FIELD_CHARS) return null
-    patch[field] = value.trim()
+    const trimmed = value.trim()
+    if (!trimmed && REQUIRED_NON_EMPTY_FIELDS.has(field)) return null
+    patch[field] = trimmed
   }
   if (Object.hasOwn(record, 'characters')) {
     const characters = normalizeRippleCharacters(record.characters)
@@ -360,6 +367,10 @@ export function parseBlueprintRipplePatchResult(
         continue
       }
       const trimmed = candidate.trim()
+      if (!trimmed && REQUIRED_NON_EMPTY_FIELDS.has(field)) {
+        invalidFieldsDropped += 1
+        continue
+      }
       if (trimmed !== current[field].trim()) {
         before[field] = current[field]
         after[field] = trimmed

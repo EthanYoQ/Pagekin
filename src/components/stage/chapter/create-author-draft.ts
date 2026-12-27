@@ -30,7 +30,7 @@ export interface AuthorDraftStartOptions {
   text: LocalizedText
   existingDraft?: DraftMeta | null
   recoveredDraftId?: number | null
-  onDraftCreated?: (draftId: number) => void
+  onDraftCreated?: (draftId: number | null) => void
   canSwapTab: () => boolean
 }
 
@@ -85,38 +85,54 @@ export async function createAuthorDraft({
     return opened
   }
   try {
-    if (existingDraft && targetDraftId === null) {
+    if (targetDraftId !== null) {
+      const [loadResult, metaResult] = await Promise.allSettled([
+        useDraftStore.getState().loadChapterDrafts(chapterNumber, session.projectPath, session),
+        ipc.invokeWithProjectSession(session, 'db:draft-get-meta', targetDraftId, session.projectPath),
+      ])
+      if (!isProjectSessionCurrent(session)) return false
+      const drafts = draftsInSession(chapterNumber, session)
+      const createdMeta = metaResult.status === 'fulfilled' ? metaResult.value : null
+      const targetMeta = createdMeta ?? drafts.find(candidate => candidate.id === targetDraftId) ?? null
+      if (targetMeta) return await openTargetDraft(targetMeta, drafts)
+      if (loadResult.status === 'fulfilled' && metaResult.status === 'fulfilled' && metaResult.value === null) {
+        targetDraftId = null
+        onDraftCreated?.(null)
+      } else {
+        toast.error(failureText(currentInterfaceLocale(), { note: OPEN_DRAFT_FAILED }))
+        return false
+      }
+    }
+    if (existingDraft && existingDraft.id !== recoveredDraftId) {
       targetDraftId = existingDraft.id
       onDraftCreated?.(existingDraft.id)
       const drafts = draftsInSession(chapterNumber, session)
       return await openTargetDraft(existingDraft, drafts.length > 0 ? drafts : [existingDraft])
     }
-    if (targetDraftId === null) {
-      const created = await ipc.invokeWithProjectSession(
-        session,
-        'db:draft-create',
-        { chapterNumber, version: 1, source: 'author', content: '', wordCount: 0 },
-        session.projectPath,
-      )
-      if (!isProjectSessionCurrent(session)) return false
-      if (!created.success || created.id === undefined) {
-        if (resultFailure(created)?.code === 'DRAFT_AUTHOR_WORKING_EXISTS') {
-          await useDraftStore.getState().loadChapterDrafts(chapterNumber, session.projectPath, session)
-          if (!isProjectSessionCurrent(session)) return false
-          const drafts = draftsInSession(chapterNumber, session)
-          const existing = drafts.find(candidate => (WORKING_DRAFT_STATUSES as readonly string[]).includes(candidate.status))
-          if (existing) {
-            targetDraftId = existing.id
-            onDraftCreated?.(existing.id)
-            return await openTargetDraft(existing, drafts)
-          }
+    const created = await ipc.invokeWithProjectSession(
+      session,
+      'db:draft-create',
+      { chapterNumber, version: 1, source: 'author', content: '', wordCount: 0 },
+      session.projectPath,
+    )
+    if (!isProjectSessionCurrent(session)) return false
+    if (!created.success || created.id === undefined) {
+      if (resultFailure(created)?.code === 'DRAFT_AUTHOR_WORKING_EXISTS') {
+        await useDraftStore.getState().loadChapterDrafts(chapterNumber, session.projectPath, session)
+        if (!isProjectSessionCurrent(session)) return false
+        const drafts = draftsInSession(chapterNumber, session)
+        const existing = drafts.find(candidate => (WORKING_DRAFT_STATUSES as readonly string[]).includes(candidate.status))
+        if (existing) {
+          targetDraftId = existing.id
+          onDraftCreated?.(existing.id)
+          return await openTargetDraft(existing, drafts)
         }
-        toast.error(failureText(currentInterfaceLocale(), titledFallback(CREATE_DRAFT_FAILED, draftWriteFailure(created))))
-        return false
       }
-      targetDraftId = created.id
-      onDraftCreated?.(targetDraftId)
+      toast.error(failureText(currentInterfaceLocale(), titledFallback(CREATE_DRAFT_FAILED, draftWriteFailure(created))))
+      return false
     }
+    targetDraftId = created.id
+    onDraftCreated?.(targetDraftId)
     const [, metaResult] = await Promise.allSettled([
       useDraftStore.getState().loadChapterDrafts(chapterNumber, session.projectPath, session),
       ipc.invokeWithProjectSession(session, 'db:draft-get-meta', targetDraftId, session.projectPath),

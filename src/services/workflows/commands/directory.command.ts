@@ -33,7 +33,12 @@ import {
 } from '../../../shared/blueprint-semantic-contract'
 import { settledBridgesOf, withSettledBridge } from '../../../shared/blueprint-bridge-fields'
 import { ignoreFailure } from '../../../shared/ignore-failure'
-import { formatBlueprintStorySecretsBlock, validateStorySecrets, type StorySecret } from '../../../shared/story-secrets'
+import {
+  MAX_WORKFLOW_STORY_SECRETS_PROMPT_CHARS,
+  formatBlueprintStorySecretsBlock,
+  validateStorySecrets,
+  type StorySecret,
+} from '../../../shared/story-secrets'
 import { requireWorkflowProjectSession, workflowUiText, workflowWritingLanguage } from '../workflow-project-session'
 import { promptChapterHeading, promptLanguageText } from '../../prompt-language'
 import { retryDirectoryCharacterSync } from '../directory-character-sync-recovery'
@@ -339,6 +344,7 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
       endChapter: toChapter,
       writingLanguage,
       characters: secretCharacters,
+      maxChars: MAX_WORKFLOW_STORY_SECRETS_PROMPT_CHARS,
     })
 
     const titleRules = promptLanguageText(writingLanguage, CHAPTER_TITLE_RULES_ZH, CHAPTER_TITLE_RULES_EN)

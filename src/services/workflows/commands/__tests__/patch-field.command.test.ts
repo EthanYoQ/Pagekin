@@ -264,4 +264,50 @@ describe('PatchFieldCommand', () => {
         .execute({ step: {}, context: makeContext(), callbacks }),
     ).rejects.toThrow('AI 返回格式不对，请重试。')
   })
+
+  it('allows patching long setup fields above 8000 chars and reports over-length distinctly from invalid format', async () => {
+    const longWorld = '雾港法典与潮汐历法详解。'.repeat(750)
+    expect(longWorld.length).toBeGreaterThan(8_500)
+    const updatedWorld = `${longWorld}\n补充：大雾夜禁航。`
+
+    useFakeModelStream.setState({
+      generateStream: vi.fn<typeof originalGenerateStream>(async (_messages, streamCallbacks) => {
+        streamCallbacks.onDone?.(
+          JSON.stringify({ patchedText: updatedWorld, summary: '补充禁航规则' }),
+          undefined,
+          'stop',
+        )
+        return 'req-long-ok'
+      }),
+    })
+
+    const longTarget: PatchFieldTarget = {
+      scope: 'config',
+      fieldKey: 'worldSetting',
+      fieldLabel: ['世界观', 'World setting'],
+      currentValue: longWorld,
+      novelName: '雾港',
+      novelConfig: { ...baseConfig, worldSetting: longWorld },
+    }
+    const okResult = await new PatchFieldCommand({ target: longTarget, instruction: '补充大雾夜禁航' }, workflowRuntimeDependencies)
+      .execute({ step: {}, context: makeContext(), callbacks })
+    expect(okResult.patchedText).toBe(updatedWorld)
+
+    const overflowText = '超长段落。'.repeat(4_000)
+    expect(overflowText.length).toBeGreaterThan(longWorld.length + 8_000)
+    useFakeModelStream.setState({
+      generateStream: vi.fn<typeof originalGenerateStream>(async (_messages, streamCallbacks) => {
+        streamCallbacks.onDone?.(
+          JSON.stringify({ patchedText: overflowText, summary: '过长回复' }),
+          undefined,
+          'stop',
+        )
+        return 'req-long-overflow'
+      }),
+    })
+    await expect(
+      new PatchFieldCommand({ target: longTarget, instruction: '扩写' }, workflowRuntimeDependencies)
+        .execute({ step: {}, context: makeContext(), callbacks }),
+    ).rejects.toThrow('AI 返回内容过长，请缩小修改范围后重试。')
+  })
 })

@@ -1,6 +1,13 @@
 import { chapterTimeContinuity } from '../../../shared/chapter-time-continuity'
 import { ignoreFailure } from '../../../shared/ignore-failure'
-import { escapePromptTag, formatEpistemicStorySecretsBlock, validateStorySecrets, type StorySecret } from '../../../shared/story-secrets'
+import {
+  MAX_WORKFLOW_STORY_SECRETS_PROMPT_CHARS,
+  escapePromptTag,
+  formatEpistemicStorySecretsBlock,
+  hasUnrevealedSelectedStorySecret,
+  validateStorySecrets,
+  type StorySecret,
+} from '../../../shared/story-secrets'
 import { authorError, displayedErrorMessage, resultFailure, titledFallback } from '../../../i18n/app-errors'
 import { selectCopy } from '../../../i18n/core'
 import { authorOwned, note } from '../../../shared/failure'
@@ -806,12 +813,25 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
         ),
       })
     }
+    if (
+      characterMaterial.entries === undefined
+      && hasUnrevealedSelectedStorySecret(storySecrets, this.chapterInfo.chapterNumber)
+    ) {
+      throw authorError(context.interfaceLocale, {
+        note: note(
+          '角色名册读取失败，无法核对秘密归属。请重试或检查角色页。',
+          'Could not read the character roster to verify story secret ownership. Try again or check the Characters page.',
+          '人物名簿を読み込めず、物語の秘密の知情者を確認できません。再試行するか人物ページを確認してください。',
+        ),
+      })
+    }
     const epistemicSecrets = formatEpistemicStorySecretsBlock(storySecrets, {
       chapterNumber: this.chapterInfo.chapterNumber,
       povCharacterName: this.chapterInfo.povCharacter,
       characters: characterMaterial.entries,
       historicalAliases: characterMaterial.historicalAliases,
       writingLanguage,
+      maxChars: MAX_WORKFLOW_STORY_SECRETS_PROMPT_CHARS,
     })
 
     if (defaultMain && earlyRecovery?.selectedDraftIds.length && !earlyRecovery.selectedDrafts)

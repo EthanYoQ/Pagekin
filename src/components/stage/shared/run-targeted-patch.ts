@@ -1,7 +1,14 @@
 import { ignoreFailure } from '../../../shared/ignore-failure'
 import { blueprintRippleSnapshotFrom, type BlueprintRippleField, type BlueprintRipplePatchResult } from '../../../shared/blueprint-ripple-patch'
+import { formatContinuityTimelineHighlights } from '../../../shared/character-timeline-prompt'
 import { isTerminalNarrativeThreadStatus } from '../../../shared/narrative-thread'
-import { escapePromptTag, formatBlueprintStorySecretsBlock, validateStorySecrets, type StorySecret } from '../../../shared/story-secrets'
+import {
+  MAX_WORKFLOW_STORY_SECRETS_PROMPT_CHARS,
+  escapePromptTag,
+  formatBlueprintStorySecretsBlock,
+  validateStorySecrets,
+  type StorySecret,
+} from '../../../shared/story-secrets'
 import { resolveWritingLanguage, writingLanguageText, type WritingLanguage } from '../../../shared/writing-language'
 import type { ProjectSessionContext } from '../../../shared/ipc-channels'
 import { freezeWritingSkillsSnapshot } from '../../../services/agent/writing-skill-bindings'
@@ -147,19 +154,17 @@ export async function runBlueprintRipplePatch(options: {
     role: character.role,
     currentState: character.currentState?.recentEvents || character.currentState?.location || undefined,
   }))
-  const timelineHighlights = nodes
-    .filter(node => node.effectiveChapter <= options.endChapter)
-    .slice(-24)
-    .map(node => writingLanguageText(
-      writingLanguage,
-      `第${node.effectiveChapter}章 ${node.subjectName} ${node.aspect}: ${node.value}`,
-      `Chapter ${node.effectiveChapter} ${node.subjectName} ${node.aspect}: ${node.value}`,
-    ))
+  const timelineHighlights = formatContinuityTimelineHighlights(nodes, {
+    throughChapter: options.endChapter,
+    writingLanguage,
+    limit: 24,
+  })
   const secretsBlock = formatBlueprintStorySecretsBlock(storySecrets, {
     startChapter: options.startChapter,
     endChapter: options.endChapter,
     writingLanguage,
     characters: characters.map(character => ({ characterId: character.characterId, name: character.name })),
+    maxChars: MAX_WORKFLOW_STORY_SECRETS_PROMPT_CHARS,
   })
   const activeThreads = narrativeThreads
     .filter(thread => !isTerminalNarrativeThreadStatus(thread.status))

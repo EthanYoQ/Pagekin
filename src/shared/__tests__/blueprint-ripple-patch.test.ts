@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   BLUEPRINT_RIPPLE_FIELDS,
   MAX_BLUEPRINT_RIPPLE_CHAPTERS,
+  REQUIRED_NON_EMPTY_BLUEPRINT_RIPPLE_FIELDS,
   blueprintRippleHash,
   buildBlueprintRipplePatchTask,
   defaultRippleBatchRange,
@@ -232,5 +233,56 @@ describe('blueprint-ripple-patch pure contract', () => {
     expect(validateRipplePatchPayload({ characters: [1] })).toBeNull()
     expect(validateRipplePatchPayload({ characters: [''] })).toBeNull()
     expect(validateRipplePatchPayload({ characters: ['林舟', '林舟', '苏晚'] })).toEqual({ characters: ['林舟', '苏晚'] })
+  })
+
+  it('drops empty required core fields into invalidFieldsDropped and rejects them in payload validation while keeping optional fields clearable', () => {
+    expect(REQUIRED_NON_EMPTY_BLUEPRINT_RIPPLE_FIELDS).toEqual(['title', 'role', 'purpose', 'keyEvents'])
+    const targets = [snapshot(11, { mustAvoid: '旧禁忌', suspenseHook: '旧悬念' })]
+    const parsed = parseBlueprintRipplePatchResult(
+      JSON.stringify({
+        chapters: [{
+          chapterNumber: 11,
+          reason: '清理可选字段并误返空必填字段',
+          patch: {
+            title: '',
+            role: '   ',
+            purpose: '',
+            keyEvents: '\t',
+            mustAvoid: '',
+            suspenseHook: '  ',
+            povCharacter: '',
+          },
+        }],
+        downstreamImpactWarning: null,
+      }),
+      {
+        startChapter: 11,
+        endChapter: 11,
+        targetBlueprints: targets,
+        finalizedChapters: new Set<number>(),
+        lockedChapters: new Set<number>(),
+        lockedFields: new Set<never>(),
+      },
+    )
+
+    expect(parsed.invalidFieldsDropped).toBe(4)
+    expect(parsed.proposals).toHaveLength(1)
+    expect(parsed.proposals[0]?.after).toEqual({
+      mustAvoid: '',
+      suspenseHook: '',
+      povCharacter: '',
+    })
+
+    for (const field of REQUIRED_NON_EMPTY_BLUEPRINT_RIPPLE_FIELDS) {
+      expect(validateRipplePatchPayload({ [field]: '' })).toBeNull()
+      expect(validateRipplePatchPayload({ [field]: '   ' })).toBeNull()
+    }
+    expect(validateRipplePatchPayload({ mustAvoid: '', suspenseHook: '', startState: '', endState: '', povCharacter: '' })).toEqual({
+      mustAvoid: '',
+      suspenseHook: '',
+      startState: '',
+      endState: '',
+      povCharacter: '',
+    })
   })
 })

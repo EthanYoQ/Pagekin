@@ -582,6 +582,12 @@
   font-size: var(--fs-12);
 }
 
+.stage-secret-delete-confirm {
+  margin-top: var(--s-1);
+  padding-top: var(--s-2);
+  border-top: 1px solid var(--rule);
+}
+
 .stage-secret-form {
   display: flex;
   flex-direction: column;
@@ -638,6 +644,13 @@
   border-color: var(--accent-line);
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+.stage-secret-char-pill:disabled {
+  background: var(--wash);
+  border-color: var(--rule);
+  color: var(--ink-3);
+  cursor: not-allowed;
 }
 
 .stage-secret-form-actions {

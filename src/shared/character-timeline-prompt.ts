@@ -134,3 +134,41 @@ export function characterTimelinePromptLines(input: {
     ].map(entry => entry.text),
   ]))
 }
+
+function compareLex(left: string, right: string): number {
+  if (left < right) return -1
+  if (left > right) return 1
+  return 0
+}
+
+export function formatContinuityTimelineHighlights(
+  nodes: readonly ContinuityNode[],
+  options: {
+    throughChapter: number
+    writingLanguage: WritingLanguage
+    limit?: number
+  },
+): string[] {
+  const limit = options.limit ?? 24
+  if (limit <= 0) return []
+  const targetIdOf = (node: ContinuityNode) => (node.aspect === 'relation' ? node.targetId : '')
+  const sorted = nodes
+    .filter(node => node.effectiveChapter <= options.throughChapter)
+    .sort((left, right) =>
+      left.effectiveChapter - right.effectiveChapter
+      || compareLex(left.eventId, right.eventId)
+      || compareLex(left.subjectId, right.subjectId)
+      || compareLex(left.aspect, right.aspect)
+      || compareLex(targetIdOf(left), targetIdOf(right)),
+    )
+  return sorted.slice(-limit).map(node => {
+    const aspectLabel = node.aspect === 'relation'
+      ? writingLanguageText(options.writingLanguage, `与${node.targetName}的关系`, `relationship with ${node.targetName}`)
+      : writingLanguageText(options.writingLanguage, STATE_LABELS[node.aspect][0], STATE_LABELS[node.aspect][1])
+    return writingLanguageText(
+      options.writingLanguage,
+      `第${node.effectiveChapter}章 ${node.subjectName} ${aspectLabel}：${node.value}`,
+      `Chapter ${node.effectiveChapter} ${node.subjectName} ${aspectLabel}: ${node.value}`,
+    )
+  })
+}

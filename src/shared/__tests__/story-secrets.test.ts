@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
+  MAX_INLINE_STORY_SECRETS_PROMPT_CHARS,
+  MAX_WORKFLOW_STORY_SECRETS_PROMPT_CHARS,
   formatBlueprintStorySecretsBlock,
   formatEpistemicStorySecretsBlock,
+  hasUnrevealedSelectedStorySecret,
   isStorySecretKnownByCharacter,
   partitionStorySecretsForChapter,
+  storySecretKnownScopeLabel,
   validateStorySecrets,
   type StorySecret,
 } from '../story-secrets'
@@ -271,5 +275,116 @@ describe('story-secrets', () => {
       endChapter: 5,
       writingLanguage: 'zh-CN',
     })).toBe('')
+  })
+
+  it('keeps secrets scheduled to reveal on startChapter active in formatBlueprintStorySecretsBlock and excludes earlier ones', () => {
+    const secrets = [
+      makeSecret({ id: 's-before', title: '前章揭晓秘密', truth: '第四章已过。', visibility: 'nobody', revealChapter: 4 }),
+      makeSecret({ id: 's-exact', title: '起始章揭晓秘密', truth: '第五章当章揭晓。', visibility: 'nobody', revealChapter: 5 }),
+      makeSecret({ id: 's-after', title: '后续揭晓秘密', truth: '第八章揭晓。', visibility: 'nobody', revealChapter: 8 }),
+      makeSecret({ id: 's-finalized-same', title: '已定稿揭晓秘密', truth: '第五章定稿已揭晓。', visibility: 'nobody', revealChapter: 10, revealedInFinalizedChapter: 5 }),
+    ]
+    const block = formatBlueprintStorySecretsBlock(secrets, {
+      startChapter: 5,
+      endChapter: 8,
+      writingLanguage: 'zh-CN',
+      characters: CHARACTERS,
+    })
+    expect(block).not.toContain('前章揭晓秘密')
+    expect(block).not.toContain('已定稿揭晓秘密')
+    expect(block).toContain('起始章揭晓秘密')
+    expect(block).toContain('后续揭晓秘密')
+  })
+
+  it('never leaks raw character UUIDs in storySecretKnownScopeLabel and detects active unrevealed selected secrets', () => {
+    const selected = makeSecret({
+      id: 'sec-uuid',
+      visibility: 'selected',
+      knownByCharacterIds: ['char-uuid-999', 'char-lin', 'char-uuid-888'],
+      revealChapter: 10,
+    })
+    const partialZh = storySecretKnownScopeLabel(selected, 'zh-CN', CHARACTERS)
+    expect(partialZh).toContain('林岚')
+    expect(partialZh).toContain('2 位未命名角色')
+    expect(partialZh).not.toContain('char-uuid-999')
+    expect(partialZh).not.toContain('char-uuid-888')
+
+    const allMissingEn = storySecretKnownScopeLabel(
+      makeSecret({ id: 'sec-one', visibility: 'selected', knownByCharacterIds: ['char-uuid-777'] }),
+      'en-US',
+      [],
+    )
+    expect(allMissingEn).toBe('1 unnamed character')
+    expect(allMissingEn).not.toContain('char-uuid-777')
+
+    expect(hasUnrevealedSelectedStorySecret([selected], 5)).toBe(true)
+    expect(hasUnrevealedSelectedStorySecret([selected], 10)).toBe(false)
+    expect(hasUnrevealedSelectedStorySecret([makeSecret({ visibility: 'nobody', revealChapter: 10 })], 5)).toBe(false)
+    expect(hasUnrevealedSelectedStorySecret([makeSecret({ visibility: 'public', revealChapter: null })], 5)).toBe(false)
+    expect(hasUnrevealedSelectedStorySecret([makeSecret({ visibility: 'selected', knownByCharacterIds: ['char-lin'], revealedInFinalizedChapter: 4 })], 5)).toBe(false)
+  })
+
+  it('bounds formatEpistemicStorySecretsBlock and formatBlueprintStorySecretsBlock to maxChars with forbidden-first priority and valid XML tags', () => {
+    expect(MAX_INLINE_STORY_SECRETS_PROMPT_CHARS).toBe(4_000)
+    expect(MAX_WORKFLOW_STORY_SECRETS_PROMPT_CHARS).toBe(12_000)
+
+    const manySecrets: StorySecret[] = [
+      ...Array.from({ length: 12 }, (_, index) => makeSecret({
+        id: `forbid-${index + 1}`,
+        title: `禁区秘密${index + 1}`,
+        truth: `核心禁区真相${index + 1}：${'保密详情。'.repeat(25)}`,
+        visibility: 'nobody',
+        revealChapter: 20,
+      })),
+      ...Array.from({ length: 12 }, (_, index) => makeSecret({
+        id: `known-${index + 1}`,
+        title: `已知真相${index + 1}`,
+        truth: `已公开背景${index + 1}：${'公开说明。'.repeat(25)}`,
+        visibility: 'public',
+        revealChapter: null,
+      })),
+    ]
+
+    const bounded = formatEpistemicStorySecretsBlock(manySecrets, {
+      chapterNumber: 3,
+      povCharacterName: '林岚',
+      characters: CHARACTERS,
+      writingLanguage: 'zh-CN',
+      maxChars: 900,
+    })
+    expect(bounded.combinedText.length).toBeLessThanOrEqual(900)
+    expect(bounded.forbiddenText).toContain('<epistemic_forbidden_knowledge>')
+    expect(bounded.forbiddenText).toContain('</epistemic_forbidden_knowledge>')
+    expect(bounded.forbiddenText.match(/<\/epistemic_forbidden_knowledge>/gu)).toHaveLength(1)
+    expect(bounded.forbiddenText).toContain('禁区秘密1')
+    expect(bounded.forbiddenText).toContain('因长度上限已省略')
+    expect(bounded.knownText).toBe('')
+
+    const roomForBoth = formatEpistemicStorySecretsBlock(
+      [manySecrets[0]!, manySecrets[12]!, manySecrets[13]!],
+      {
+        chapterNumber: 3,
+        povCharacterName: '林岚',
+        characters: CHARACTERS,
+        writingLanguage: 'en-US',
+        maxChars: 800,
+      },
+    )
+    expect(roomForBoth.combinedText.length).toBeLessThanOrEqual(800)
+    expect(roomForBoth.forbiddenText).toContain('</epistemic_forbidden_knowledge>')
+    expect(roomForBoth.knownText).toContain('[Known story facts for current chapter and POV]')
+
+    const boundedBp = formatBlueprintStorySecretsBlock(manySecrets, {
+      startChapter: 1,
+      endChapter: 5,
+      writingLanguage: 'zh-CN',
+      characters: CHARACTERS,
+      maxChars: 750,
+    })
+    expect(boundedBp.length).toBeLessThanOrEqual(750)
+    expect(boundedBp).toContain('<epistemic_forbidden_knowledge>')
+    expect(boundedBp).toContain('</epistemic_forbidden_knowledge>')
+    expect(boundedBp.match(/<\/epistemic_forbidden_knowledge>/gu)).toHaveLength(1)
+    expect(boundedBp).toContain('因长度上限已省略')
   })
 })

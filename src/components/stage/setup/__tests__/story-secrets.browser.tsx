@@ -182,6 +182,15 @@ describe('故事秘密与角色知情视图', () => {
 
     await expect.element(page.getByText('视角禁区（1）')).toBeVisible()
     await act(async () => page.getByRole('button', { name: '删除秘密「沈舟是内鬼」' }).click())
+    await expect.element(page.getByText('删除这条故事秘密？删除后无法恢复。')).toBeVisible()
+    expect(storedSecrets).toHaveLength(2)
+    await act(async () => page.getByRole('button', { name: '取消' }).click())
+    expect(storedSecrets).toHaveLength(2)
+    await expect.element(page.getByText('删除这条故事秘密？删除后无法恢复。')).not.toBeInTheDocument()
+
+    await act(async () => page.getByRole('button', { name: '删除秘密「沈舟是内鬼」' }).click())
+    await expect.element(page.getByText('删除这条故事秘密？删除后无法恢复。')).toBeVisible()
+    await act(async () => page.getByRole('button', { name: '确认删除' }).click())
     await vi.waitFor(() => expect(storedSecrets).toHaveLength(1))
   })
 
@@ -457,5 +466,43 @@ describe('故事秘密与角色知情视图', () => {
       revealChapter: 15,
       revealedInFinalizedChapter: null,
     })
+  })
+
+  it('角色名册读取失败或未就绪时展示不可用提示与重试按钮，重试成功后恢复角色选择药丸', async () => {
+    let rosterMode: 'error' | 'legacy' | 'ready' = 'error'
+    const baseImpl = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:character-roster-read') {
+        if (rosterMode === 'error') throw new Error('SQLITE_BUSY')
+        if (rosterMode === 'legacy') {
+          return { revision: 1, identityRevision: 1, status: 'legacy_repair_required', entries: [] }
+        }
+        return { revision: 1, identityRevision: 1, status: 'ready', entries: rosterEntries }
+      }
+      return baseImpl(channel, ...args)
+    })
+
+    await act(async () => root?.render(
+      <div className="paper-ink">
+        <StorySecretsSection projectKey={PROJECT_PATH} />
+      </div>,
+    ))
+
+    await act(async () => page.getByRole('button', { name: /故事秘密与信息差/ }).click())
+    await act(async () => page.getByRole('button', { name: '添加秘密' }).click())
+    await act(async () => page.getByRole('button', { name: '仅指定角色知晓' }).click())
+
+    await expect.element(page.getByText('角色档案暂时无法读取')).toBeVisible()
+    expect(page.getByText('作品还没有角色档案').query()).toBeNull()
+
+    rosterMode = 'legacy'
+    await act(async () => page.getByRole('button', { name: '重试读取' }).click())
+    await expect.element(page.getByText('角色档案暂时无法读取')).toBeVisible()
+    expect(page.getByText('作品还没有角色档案').query()).toBeNull()
+
+    rosterMode = 'ready'
+    await act(async () => page.getByRole('button', { name: '重试读取' }).click())
+    await expect.element(page.getByRole('button', { name: '林岚', exact: true })).toBeVisible()
+    await expect.element(page.getByRole('button', { name: '沈舟', exact: true })).toBeVisible()
   })
 })

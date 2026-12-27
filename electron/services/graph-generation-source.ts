@@ -84,11 +84,13 @@ export function captureGraphGenerationContext(db: Database.Database, input: Grap
     const nodes = SummaryRepository.readContinuityNodesForPreflight(db)
     if (valid.kind === 'continuity-suggest' && nodes.length === 0) throw new Error('GENERATION_GRAPH_CONTINUITY_TIMELINE_REQUIRED')
     if (blueprints.length === 0) throw new Error('GENERATION_GRAPH_BLUEPRINT_REQUIRED')
+    const roster = valid.kind === 'continuity' ? CharacterRosterRepository.read(db) : null
+    const rosterCharacters = roster && (roster.status === 'ready' || roster.status === 'empty') ? roster.entries : []
     const epistemic = valid.kind === 'continuity'
       ? {
           secrets: ProjectCoreRepository.getStorySecrets(db),
           threads: NarrativeThreadRepository.list(db),
-          characters: CharacterRosterRepository.read(db).entries,
+          characters: rosterCharacters,
           includeBlueprintNodes: true,
         }
       : undefined
