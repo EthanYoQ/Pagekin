@@ -165,28 +165,21 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [])
 
-  const globalDialogs = (
-    <>
-      {}
-      <ImportNovelDialog
-        open={importNovelOpen}
-        onClose={closeImportNovel}
-      />
-      <ExportDialog
-        isOpen={exportOpen}
-        onClose={closeExport}
-      />
-    </>
-  )
-
   return (
     <>
       <StageRoot theme={resolvedTheme} exitGuard={exitGuard}>
         <StageShell theme={resolvedTheme} />
         <UsageStatsNotice />
+        <ImportNovelDialog
+          open={importNovelOpen}
+          onClose={closeImportNovel}
+        />
       </StageRoot>
       <UpdateNotifier />
-      {globalDialogs}
+      <ExportDialog
+        isOpen={exportOpen}
+        onClose={closeExport}
+      />
     </>
   )
 }

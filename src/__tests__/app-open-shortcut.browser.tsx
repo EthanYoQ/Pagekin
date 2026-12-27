@@ -105,4 +105,22 @@ describe('设置页开着时按 Ctrl O 打开作品，选文件夹时取消', ()
     expect(useLayoutStore.getState().settingsOpen).toBe(true)
     expect([...host.querySelectorAll('button')].some(item => item.textContent?.trim() === '导入 Skill…')).toBe(true)
   })
+
+  it('应用顶层打开小说拆解与仿写弹窗时，弹窗挂载在纸墨根容器内并拥有实色纸墨背景', async () => {
+    await act(async () => {
+      useLayoutStore.getState().openImportNovel()
+    })
+    const dialog = await vi.waitFor(() => {
+      const node = document.querySelector<HTMLElement>('[role="dialog"].import-dialog--step1')
+      expect(node).toBeTruthy()
+      return node!
+    })
+    expect(dialog.closest('.paper-ink')).toBeTruthy()
+    const background = getComputedStyle(dialog).backgroundColor
+    const alphaMatch = /^rgba?\(([^)]+)\)$/u.exec(background.trim())
+    expect(alphaMatch).toBeTruthy()
+    const alphaParts = alphaMatch![1].split(',')
+    const alpha = alphaParts.length >= 4 ? Number.parseFloat(alphaParts[3]) : 1
+    expect(alpha).toBeGreaterThan(0)
+  })
 })
