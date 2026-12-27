@@ -1,8 +1,12 @@
 import { isCharacterRosterReadable } from '../../../shared/character-roster'
 import { ignoreFailure } from '../../../shared/ignore-failure'
-import { blueprintRippleSnapshotFrom, type BlueprintRippleField, type BlueprintRipplePatchResult } from '../../../shared/blueprint-ripple-patch'
-import { formatContinuityTimelineHighlights } from '../../../shared/character-timeline-prompt'
-import { isTerminalNarrativeThreadStatus } from '../../../shared/narrative-thread'
+import {
+  BLUEPRINT_RIPPLE_FIELDS,
+  blueprintRippleSnapshotFrom,
+  buildBlueprintRippleHistoricalContext,
+  type BlueprintRippleField,
+  type BlueprintRipplePatchResult,
+} from '../../../shared/blueprint-ripple-patch'
 import {
   MAX_WORKFLOW_STORY_SECRETS_PROMPT_CHARS,
   STORY_SECRETS_ROSTER_UNAVAILABLE_NOTE,
@@ -119,6 +123,7 @@ export async function runBlueprintRipplePatch(options: {
   startChapter: number
   endChapter: number
   instruction: string
+  targetField?: BlueprintRippleField
   allBlueprints: readonly Parameters<typeof blueprintRippleSnapshotFrom>[0][]
   finalizedChapters: ReadonlySet<number>
   lockedChapters: ReadonlySet<number>
@@ -159,16 +164,19 @@ export async function runBlueprintRipplePatch(options: {
     throw authorError(currentInterfaceLocale(), { note: STORY_SECRETS_ROSTER_UNAVAILABLE_NOTE })
   }
   const characters = readableRoster?.entries ?? []
+  const normalizedBlueprints = options.allBlueprints.map(blueprintRippleSnapshotFrom)
 
-  const characterSummaries = characters.slice(0, 24).map(character => ({
-    name: character.name,
-    role: character.role,
-    currentState: character.currentState?.recentEvents || character.currentState?.location || undefined,
-  }))
-  const timelineHighlights = formatContinuityTimelineHighlights(nodes, {
-    throughChapter: options.endChapter,
+  const historical = buildBlueprintRippleHistoricalContext({
+    startChapter: options.startChapter,
+    endChapter: options.endChapter,
+    allBlueprints: normalizedBlueprints,
+    instruction: options.instruction,
+    characters,
+    historicalAliases: readableRoster?.aliases,
+    nodes,
+    storySecrets,
+    narrativeThreads,
     writingLanguage,
-    limit: 24,
   })
   const secretsBlock = formatBlueprintStorySecretsBlock(storySecrets, {
     startChapter: options.startChapter,
@@ -177,17 +185,14 @@ export async function runBlueprintRipplePatch(options: {
     characters: characters.map(character => ({ characterId: character.characterId, name: character.name })),
     maxChars: MAX_WORKFLOW_STORY_SECRETS_PROMPT_CHARS,
   })
-  const activeThreads = narrativeThreads
-    .filter(thread => !isTerminalNarrativeThreadStatus(thread.status))
-    .slice(0, 12)
-    .map(thread => {
-      const safeIntent = escapePromptTag(thread.authorIntent, 'director_foreshadowing_only')
-      return writingLanguageText(
-        writingLanguage,
-        `- ${thread.title}（目标第${thread.targetStartChapter}–${thread.targetEndChapter}章；<director_foreshadowing_only>仅导演暗线意图，未到窗口不得提前剧透：${safeIntent}</director_foreshadowing_only>）`,
-        `- ${thread.title} (target Ch.${thread.targetStartChapter}–${thread.targetEndChapter}; <director_foreshadowing_only>director-only foreshadowing intent; do not spoil before window: ${safeIntent}</director_foreshadowing_only>)`,
-      )
-    })
+  const activeThreads = historical.activeThreads.map(thread => {
+    const safeIntent = escapePromptTag(thread.authorIntent, 'director_foreshadowing_only')
+    return writingLanguageText(
+      writingLanguage,
+      `- ${thread.title}（目标第${thread.targetStartChapter}–${thread.targetEndChapter}章；<director_foreshadowing_only>仅导演暗线意图，未到窗口不得提前剧透：${safeIntent}</director_foreshadowing_only>）`,
+      `- ${thread.title} (target Ch.${thread.targetStartChapter}–${thread.targetEndChapter}; <director_foreshadowing_only>director-only foreshadowing intent; do not spoil before window: ${safeIntent}</director_foreshadowing_only>)`,
+    )
+  })
   const threadsBlock = activeThreads.length > 0
     ? `${writingLanguageText(writingLanguage, '【活跃叙事线索（导演暗线约束）】', '[Active narrative threads (director-only constraints)]')}\n${activeThreads.join('\n')}`
     : ''
@@ -197,7 +202,8 @@ export async function runBlueprintRipplePatch(options: {
     startChapter: options.startChapter,
     endChapter: options.endChapter,
     instruction: options.instruction,
-    allBlueprints: options.allBlueprints.map(blueprintRippleSnapshotFrom),
+    ...(options.targetField ? { targetField: options.targetField } : {}),
+    allBlueprints: normalizedBlueprints,
     finalizedChapters: options.finalizedChapters,
     lockedChapters: options.lockedChapters,
     lockedFields: options.lockedFields,
@@ -208,8 +214,8 @@ export async function runBlueprintRipplePatch(options: {
       worldSetting: project.novelConfig.worldSetting,
       globalGuidance: project.novelConfig.globalGuidance,
     },
-    characterSummaries,
-    timelineHighlights,
+    characterSummaries: historical.characterSummaries,
+    timelineHighlights: historical.timelineHighlights,
     ...(epistemicGuard ? { epistemicGuard } : {}),
   })
 
@@ -222,4 +228,95 @@ export async function runBlueprintRipplePatch(options: {
     signal: options.signal,
     command,
   })
+}
+
+export interface BlueprintSingleFieldPatchResult extends PatchFieldResult {
+  patchedCharacters?: string[]
+}
+
+export async function runBlueprintSingleFieldPatch(options: {
+  projectKey: string
+  chapterNumber: number
+  field: BlueprintRippleField
+  instruction: string
+  allBlueprints: readonly Parameters<typeof blueprintRippleSnapshotFrom>[0][]
+  finalizedChapters: ReadonlySet<number>
+  modelId: string | null
+  signal?: AbortSignal
+}): Promise<BlueprintSingleFieldPatchResult> {
+  const { project } = requireActiveProjectSession(options.projectKey)
+  const writingLanguage = resolveWritingLanguage(project.novelConfig.writingLanguage)
+  const trimmedInstruction = options.instruction.trim()
+    || writingLanguageText(
+      writingLanguage,
+      '结合前后章、大纲与历史人物状态补全这一栏',
+      'Fill this field from adjacent chapters, outline, and historical character states',
+    )
+  const lockedFields = new Set<BlueprintRippleField>(
+    BLUEPRINT_RIPPLE_FIELDS.filter(field => field !== options.field),
+  )
+  const result = await runBlueprintRipplePatch({
+    projectKey: options.projectKey,
+    startChapter: options.chapterNumber,
+    endChapter: options.chapterNumber,
+    instruction: trimmedInstruction,
+    targetField: options.field,
+    allBlueprints: options.allBlueprints,
+    finalizedChapters: options.finalizedChapters,
+    lockedChapters: new Set<number>(),
+    lockedFields,
+    modelId: options.modelId,
+    signal: options.signal,
+  })
+  const proposal = result.proposals.find(item => item.chapterNumber === options.chapterNumber)
+  if (!proposal) {
+    if (result.droppedChapters > 0 || result.invalidFieldsDropped > 0) {
+      throw authorError(currentInterfaceLocale(), {
+        note: note(
+          'AI 返回的内容无法用于这一栏，请重试。',
+          'Could not apply the AI reply to this field. Try again.',
+          'AIの応答をこの項目に適用できませんでした。再試行してください。',
+        ),
+      })
+    }
+    throw authorError(currentInterfaceLocale(), {
+      note: note(
+        '这一栏已符合要求，无需改动。',
+        'This field already matches your instruction.',
+        'この項目はすでに指示を満たしているため変更不要です。',
+      ),
+    })
+  }
+  if (options.field === 'characters') {
+    const characters = proposal.after.characters
+    if (!characters) {
+      throw authorError(currentInterfaceLocale(), {
+        note: note(
+          'AI 返回的内容无法用于这一栏，请重试。',
+          'Could not apply the AI reply to this field. Try again.',
+          'AIの応答をこの項目に適用できませんでした。再試行してください。',
+        ),
+      })
+    }
+    const separator = useLocaleStore.getState().text('、', ', ', '、')
+    return {
+      patchedText: characters.join(separator),
+      patchedCharacters: characters,
+      summary: proposal.reason,
+    }
+  }
+  const patchedText = proposal.after[options.field]
+  if (patchedText === undefined) {
+    throw authorError(currentInterfaceLocale(), {
+      note: note(
+        'AI 返回的内容无法用于这一栏，请重试。',
+        'Could not apply the AI reply to this field. Try again.',
+        'AIの応答をこの項目に適用できませんでした。再試行してください。',
+      ),
+    })
+  }
+  return {
+    patchedText,
+    summary: proposal.reason,
+  }
 }

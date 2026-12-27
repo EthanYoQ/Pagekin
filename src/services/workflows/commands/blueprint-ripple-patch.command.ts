@@ -4,6 +4,7 @@ import {
   buildBlueprintRipplePatchTask,
   parseBlueprintRipplePatchResult,
   type BlueprintRippleChapterSnapshot,
+  type BlueprintRippleCharacterSummary,
   type BlueprintRippleField,
   type BlueprintRipplePatchResult,
 } from '../../../shared/blueprint-ripple-patch'
@@ -16,6 +17,7 @@ export interface BlueprintRipplePatchCommandParams {
   startChapter: number
   endChapter: number
   instruction: string
+  targetField?: BlueprintRippleField
   allBlueprints: readonly BlueprintRippleChapterSnapshot[]
   finalizedChapters: ReadonlySet<number>
   lockedChapters: ReadonlySet<number>
@@ -27,11 +29,7 @@ export interface BlueprintRipplePatchCommandParams {
     worldSetting?: string
     globalGuidance?: string
   }
-  characterSummaries: readonly {
-    name: string
-    role?: string
-    currentState?: string
-  }[]
+  characterSummaries: readonly BlueprintRippleCharacterSummary[]
   timelineHighlights: readonly string[]
   epistemicGuard?: string
 }
@@ -45,7 +43,7 @@ export class BlueprintRipplePatchCommand extends BaseWorkflowCommand<BlueprintRi
   }
 
   async execute(params: CommandExecuteParams): Promise<BlueprintRipplePatchResult> {
-    const { startChapter, endChapter, instruction, allBlueprints, finalizedChapters, lockedChapters, lockedFields } = this.params
+    const { startChapter, endChapter, instruction, targetField, allBlueprints, finalizedChapters, lockedChapters, lockedFields } = this.params
     const targetBlueprints = allBlueprints
       .filter(item => item.chapterNumber >= startChapter && item.chapterNumber <= endChapter)
       .sort((left, right) => left.chapterNumber - right.chapterNumber)
@@ -77,6 +75,7 @@ export class BlueprintRipplePatchCommand extends BaseWorkflowCommand<BlueprintRi
             startChapter,
             endChapter,
             instruction: instruction.trim(),
+            ...(targetField ? { targetField } : {}),
             lockedChapters: [...lockedChapters],
             lockedFields: [...lockedFields],
             finalizedChapters: [...finalizedChapters],
@@ -97,6 +96,7 @@ export class BlueprintRipplePatchCommand extends BaseWorkflowCommand<BlueprintRi
       startChapter: this.params.startChapter,
       endChapter: this.params.endChapter,
       instruction: this.params.instruction,
+      ...(this.params.targetField ? { targetField: this.params.targetField } : {}),
       targetBlueprints,
       finalizedChapters: this.params.finalizedChapters,
       lockedChapters: this.params.lockedChapters,
@@ -126,6 +126,7 @@ export class BlueprintRipplePatchCommand extends BaseWorkflowCommand<BlueprintRi
       return parseBlueprintRipplePatchResult(content, {
         startChapter: this.params.startChapter,
         endChapter: this.params.endChapter,
+        ...(this.params.targetField ? { targetField: this.params.targetField } : {}),
         targetBlueprints,
         finalizedChapters: this.params.finalizedChapters,
         lockedChapters: this.params.lockedChapters,
