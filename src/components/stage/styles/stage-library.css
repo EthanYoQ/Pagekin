@@ -1,11 +1,21 @@
 .stage-shell {
   --stage-card-drop: 0 0 0 1px var(--rule), 0 18px 40px -28px color-mix(in srgb, var(--ink) 35%, transparent);
   --stage-cover-drop: 0 18px 30px -22px color-mix(in srgb, var(--ink) 45%, transparent);
+  --stage-cover-scrim-top: color-mix(in srgb, var(--ink) 18%, transparent);
+  --stage-cover-scrim-bottom: color-mix(in srgb, var(--ink) 74%, transparent);
+  --stage-cover-scrim-ink: var(--paper);
+  --stage-cover-spine-dark: color-mix(in srgb, var(--ink) 22%, transparent);
+  --stage-cover-spine-light: color-mix(in srgb, var(--paper) 20%, transparent);
 }
 
 .stage-shell[data-theme='dark'] {
   --stage-card-drop: 0 0 0 1px var(--rule), 0 18px 40px -24px color-mix(in srgb, var(--frame) 92%, transparent);
   --stage-cover-drop: 0 18px 30px -18px color-mix(in srgb, var(--frame) 95%, transparent);
+  --stage-cover-scrim-top: color-mix(in srgb, var(--frame) 36%, transparent);
+  --stage-cover-scrim-bottom: color-mix(in srgb, var(--frame) 86%, transparent);
+  --stage-cover-scrim-ink: var(--ink);
+  --stage-cover-spine-dark: color-mix(in srgb, var(--frame) 68%, transparent);
+  --stage-cover-spine-light: color-mix(in srgb, var(--ink) 16%, transparent);
 }
 
 .stage-eyebrow {
@@ -166,18 +176,18 @@
   min-width: 0;
 }
 
-.stage-book[data-tone='navy'] { --cover: color-mix(in srgb, var(--accent) 45%, var(--ink)); --cover-ink: var(--frame); }
-.stage-book[data-tone='sand'] { --cover: color-mix(in srgb, var(--warn) 8%, var(--surface-2)); --cover-ink: color-mix(in srgb, var(--warn) 18%, var(--ink)); }
-.stage-book[data-tone='sage'] { --cover: color-mix(in srgb, var(--ok) 13%, var(--frame)); --cover-ink: color-mix(in srgb, var(--ok) 30%, var(--ink)); }
-.stage-book[data-tone='umber'] { --cover: color-mix(in srgb, var(--warn) 11%, var(--ink)); --cover-ink: var(--frame); }
-.stage-book[data-tone='paper'] { --cover: var(--paper); --cover-ink: var(--ink); }
+:is(.stage-book, .stage-cover-tone-swatch)[data-tone='navy'] { --cover: color-mix(in srgb, var(--accent) 45%, var(--ink)); --cover-ink: var(--frame); }
+:is(.stage-book, .stage-cover-tone-swatch)[data-tone='sand'] { --cover: color-mix(in srgb, var(--warn) 8%, var(--surface-2)); --cover-ink: color-mix(in srgb, var(--warn) 18%, var(--ink)); }
+:is(.stage-book, .stage-cover-tone-swatch)[data-tone='sage'] { --cover: color-mix(in srgb, var(--ok) 13%, var(--frame)); --cover-ink: color-mix(in srgb, var(--ok) 30%, var(--ink)); }
+:is(.stage-book, .stage-cover-tone-swatch)[data-tone='umber'] { --cover: color-mix(in srgb, var(--warn) 11%, var(--ink)); --cover-ink: var(--frame); }
+:is(.stage-book, .stage-cover-tone-swatch)[data-tone='paper'] { --cover: var(--paper); --cover-ink: var(--ink); }
 
-.stage-shell[data-theme='dark'] .stage-book { --cover-ink: var(--ink); }
-.stage-shell[data-theme='dark'] .stage-book[data-tone='navy'] { --cover: color-mix(in srgb, var(--accent) 20%, var(--paper)); }
-.stage-shell[data-theme='dark'] .stage-book[data-tone='sand'] { --cover: color-mix(in srgb, var(--warn) 13%, var(--paper)); }
-.stage-shell[data-theme='dark'] .stage-book[data-tone='sage'] { --cover: color-mix(in srgb, var(--ok) 14%, var(--paper)); }
-.stage-shell[data-theme='dark'] .stage-book[data-tone='umber'] { --cover: color-mix(in srgb, var(--warn) 8%, var(--frame)); }
-.stage-shell[data-theme='dark'] .stage-book[data-tone='paper'] { --cover: var(--surface-2); }
+:is(.stage-shell, .paper-ink)[data-theme='dark'] :is(.stage-book, .stage-cover-tone-swatch) { --cover-ink: var(--ink); }
+:is(.stage-shell, .paper-ink)[data-theme='dark'] :is(.stage-book, .stage-cover-tone-swatch)[data-tone='navy'] { --cover: color-mix(in srgb, var(--accent) 20%, var(--paper)); }
+:is(.stage-shell, .paper-ink)[data-theme='dark'] :is(.stage-book, .stage-cover-tone-swatch)[data-tone='sand'] { --cover: color-mix(in srgb, var(--warn) 13%, var(--paper)); }
+:is(.stage-shell, .paper-ink)[data-theme='dark'] :is(.stage-book, .stage-cover-tone-swatch)[data-tone='sage'] { --cover: color-mix(in srgb, var(--ok) 14%, var(--paper)); }
+:is(.stage-shell, .paper-ink)[data-theme='dark'] :is(.stage-book, .stage-cover-tone-swatch)[data-tone='umber'] { --cover: color-mix(in srgb, var(--warn) 8%, var(--frame)); }
+:is(.stage-shell, .paper-ink)[data-theme='dark'] :is(.stage-book, .stage-cover-tone-swatch)[data-tone='paper'] { --cover: var(--surface-2); }
 
 .stage-book-cover {
   position: relative;
@@ -195,6 +205,7 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
+  overflow: hidden;
   box-shadow:
     inset 6px 0 0 color-mix(in srgb, var(--cover-ink) 10%, transparent),
     0 0 0 1px var(--rule),

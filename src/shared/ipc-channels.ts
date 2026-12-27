@@ -14,6 +14,7 @@ import type { FinalizationGenerationChannels } from './finalization-generation'
 import type { GraphGenerationChannels } from './graph-generation'
 import type { LegacyRosterGenerationChannels } from './legacy-roster-generation'
 import type { CharacterAvatarChannels } from './character-avatar'
+import type { BookCoverChannels } from './book-cover'
 import type { CloudBackupChannels } from './cloud-backup'
 import type { ProjectOverview } from './project-overview'
 import type { ModelStage, StageModelIds } from './model-stage-routing'
@@ -256,6 +257,7 @@ export interface ModelProviderResourceChannels {
 export type DialogDirectoryKind =
   | 'writing-skill'
   | 'character-avatar'
+  | 'book-cover'
   | 'export-directory'
   | 'import-source'
   | 'knowledge-files'
@@ -1567,7 +1569,7 @@ export interface MCPChannels {
   'mcp:get-config-path': { args: []; return: string }
 }
 
-export type AllInvokeChannels = LegacyRosterGenerationChannels & CharacterAvatarChannels & CloudBackupChannels & GraphGenerationChannels & FinalizationGenerationChannels & EditorInlineGenerationChannels & ImportGenerationChannels & ReviewRevisionGenerationInvokeChannels & FinalizedCharacterGenerationChannels & CharacterProposalChannels & GenerationOwnerChannels & StartupChannels & WindowChannels & OfficialHomepageChannels & UserSurveyChannels & ModelProviderResourceChannels & ConfigChannels & UpdateChannels & ProjectChannels & FileChannels & AppDataChannels & LLMChannels & DatabaseChannels & KnowledgeBaseChannels & ChapterLifecycleChannels & ImportChannels & MCPChannels & WritingStatsChannels & UsageStatsChannels & UnsavedEditsChannels
+export type AllInvokeChannels = LegacyRosterGenerationChannels & CharacterAvatarChannels & BookCoverChannels & CloudBackupChannels & GraphGenerationChannels & FinalizationGenerationChannels & EditorInlineGenerationChannels & ImportGenerationChannels & ReviewRevisionGenerationInvokeChannels & FinalizedCharacterGenerationChannels & CharacterProposalChannels & GenerationOwnerChannels & StartupChannels & WindowChannels & OfficialHomepageChannels & UserSurveyChannels & ModelProviderResourceChannels & ConfigChannels & UpdateChannels & ProjectChannels & FileChannels & AppDataChannels & LLMChannels & DatabaseChannels & KnowledgeBaseChannels & ChapterLifecycleChannels & ImportChannels & MCPChannels & WritingStatsChannels & UsageStatsChannels & UnsavedEditsChannels
 export type AllEventChannels = GenerationOwnerEvents & UpdateStateEvents & WindowEvents & PortableExportEvents & WritingStatsEvents & KnowledgeTidyEvents & KnowledgeRebuildEvents & LLMEvents
 
 export type InvokeChannel = keyof AllInvokeChannels

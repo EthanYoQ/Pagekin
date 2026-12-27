@@ -26,6 +26,13 @@
   gap: 28px;
 }
 
+.stage-setup-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-4);
+}
+
 .stage-setup-kicker {
   display: flex;
   align-items: baseline;

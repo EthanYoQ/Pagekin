@@ -1,5 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react'
-import { ArrowRight } from 'lucide-react'
+import { ArrowRight, BookImage } from 'lucide-react'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { Button } from '../../ui/Button'
 import { StatGrid } from '../../ui/StatGrid'
@@ -14,6 +14,7 @@ interface BookOverviewProps {
   bars: readonly StageBar[] | null
   primary: { label: string; onClick: () => void }
   secondary?: ReactNode
+  onConfigureCover?: () => void
 }
 
 const count = (value: number, locale: string) => value.toLocaleString(locale)
@@ -33,13 +34,21 @@ function StageBars({ bars, label }: { bars: readonly StageBar[]; label: string }
   )
 }
 
-export default function BookOverview({ mode, name, meta, overview, bars, primary, secondary }: BookOverviewProps) {
+export default function BookOverview({ mode, name, meta, overview, bars, primary, secondary, onConfigureCover }: BookOverviewProps) {
   const text = useLocaleStore(s => s.text)
   const locale = useLocaleStore(s => s.locale)
   const ready = overview.state === 'ready' ? overview : null
   return (
     <section className="stage-ov" aria-label={text(`《${name}》概览`, `“${name}” overview`, `『${name}』の概要`)} aria-busy={overview.state === 'loading'}>
-      <p className="stage-eyebrow">{mode === 'current' ? text('继续', 'Continue', '続ける') : text('预览', 'Preview', 'プレビュー')}</p>
+      <div className="stage-ov-head">
+        <p className="stage-eyebrow">{mode === 'current' ? text('继续', 'Continue', '続ける') : text('预览', 'Preview', 'プレビュー')}</p>
+        {mode === 'current' && onConfigureCover && (
+          <Button variant="text" size="sm" className="stage-ov-cover-btn" onClick={onConfigureCover}>
+            <BookImage size={13} aria-hidden="true" />
+            {text('设置封面…', 'Set cover…', '表紙を設定…')}
+          </Button>
+        )}
+      </div>
       <h2 className="stage-ov-title">{name}</h2>
       {meta && <p className="stage-ov-meta">{meta}</p>}
       {bars && <StageBars bars={bars} label={text('阶段进度', 'Stage progress', '段階別の進捗')} />}

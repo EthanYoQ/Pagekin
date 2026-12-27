@@ -1,5 +1,5 @@
 import { useId, useState } from 'react'
-import { ArrowRight, FileText, LoaderCircle, Sparkles } from 'lucide-react'
+import { ArrowRight, BookImage, FileText, LoaderCircle, Sparkles } from 'lucide-react'
 import type { NovelConfig } from '../../../shared/ipc-channels'
 import { countDraftUnits, draftUnitName, draftUnitsText } from '../../../shared/draft-units'
 import {
@@ -37,6 +37,8 @@ import { runPatchField } from '../shared/run-targeted-patch'
 import StorySecretsSection from './StorySecretsSection'
 import StyleSampleExtractDialog from './StyleSampleExtractDialog'
 import { useHasRetainedStorySecretDraft } from './use-story-secrets'
+import BookCoverDialog from '../library/BookCoverDialog'
+import { useCurrentBookCover } from '../library/use-book-covers'
 
 type Form = ReturnType<typeof useNovelConfigForm>
 type SheetMark = 'empty' | 'ai-filled' | 'ai-expanded' | null
@@ -252,8 +254,16 @@ function SetupSession({ projectKey }: { projectKey: string }) {
   const modelMissing = useModelMissing('planning')
   const anyGenerationModelMissing = useLLMStore(s => s.loaded && !s.models.some(isGenerationModel))
   const filling = useWorkflowStore(s => s.activeRuns.some(run => run.type === 'config_generation' && sameProjectPathKey(run.projectPath, projectKey)))
+  const currentProject = useProjectStore(s => s.currentProject)
+  const {
+    cover: currentCover,
+    loading: currentCoverLoading,
+    readFailed: currentCoverReadFailed,
+    retry: retryCurrentCover,
+  } = useCurrentBookCover()
   const [expandFields, setExpandFields] = useState<string[] | null>(null)
   const [styleExtractOpen, setStyleExtractOpen] = useState(false)
+  const [coverDialogOpen, setCoverDialogOpen] = useState(false)
   const [left, setLeft] = useState<ReadonlySet<SetupField>>(() => new Set())
   const baseId = useId()
   const hintId = useId()
@@ -368,9 +378,17 @@ function SetupSession({ projectKey }: { projectKey: string }) {
       <div className="stage-setup-scroll">
         <div className="stage-setup-inner">
           <header className="stage-setup-head">
-            <div className="stage-setup-kicker">
-              <span className="stage-setup-numeral" aria-hidden="true">i</span>
-              <span className="stage-eyebrow">{text('第一步 · 设定', 'Step one · Setup', 'ステップ1 · 作品設定')}</span>
+            <div className="stage-setup-head-row">
+              <div className="stage-setup-kicker">
+                <span className="stage-setup-numeral" aria-hidden="true">i</span>
+                <span className="stage-eyebrow">{text('第一步 · 设定', 'Step one · Setup', 'ステップ1 · 作品設定')}</span>
+              </div>
+              {currentProject && (
+                <Button variant="secondary" size="sm" onClick={() => setCoverDialogOpen(true)}>
+                  <BookImage size={14} aria-hidden="true" />
+                  {text('作品封面…', 'Book cover…', '作品の表紙…')}
+                </Button>
+              )}
             </div>
             <h1 className="stage-setup-title">{text('先定下这本书的设定。', 'Set up this book.', 'まず、この作品の設定を決めましょう。')}</h1>
             <p className="stage-setup-lede">{text(
@@ -557,6 +575,19 @@ function SetupSession({ projectKey }: { projectKey: string }) {
         onClose={() => setStyleExtractOpen(false)}
         onApply={writingStyle => handlePatchAccept('writingStyle', writingStyle)}
       />
+
+      {currentProject && (
+        <BookCoverDialog
+          open={coverDialogOpen}
+          onOpenChange={setCoverDialogOpen}
+          bookTitle={currentProject.name}
+          kicker={genre || undefined}
+          initialCover={currentCover}
+          initialCoverLoading={currentCoverLoading}
+          initialCoverReadFailed={currentCoverReadFailed}
+          onRetryInitialCover={retryCurrentCover}
+        />
+      )}
     </div>
   )
 }

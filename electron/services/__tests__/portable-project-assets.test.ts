@@ -11,7 +11,12 @@ import {
   verifyPortableKnowledgeSnapshot,
 } from '../../vector-store'
 import { createPortableProjectAssetProvider, PORTABLE_KNOWLEDGE_SOURCE_PATH } from '../portable-project-assets'
-import type { PortableSourceDigest } from '../project-archive-service'
+import { exportPortableProject, type PortableSourceDigest } from '../project-archive-service'
+import { restorePortableProject } from '../project-restore-service'
+import { createCanonicalProjectManifest } from '../../../src/shared/project-format'
+import { createProjectDatabase, initProjectDatabase, closeProjectDatabase } from '../../database'
+import { ProjectCoreRepository } from '../../repositories/project-core-repository'
+import { randomUUID } from 'node:crypto'
 
 const roots: string[] = []
 const knowledge = {
@@ -23,7 +28,7 @@ const knowledge = {
 }
 
 function fixture() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'portable-project-assets-'))
+  const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'portable-project-assets-'))
   roots.push(root)
   const storage = path.join(root, '.ai-novel')
   fs.mkdirSync(storage)
@@ -161,5 +166,195 @@ describe('production portable project assets', () => {
     expect(await verifyPortableKnowledgeSnapshot(f.storage, knowledge)).toBe(true)
     expect(fs.existsSync(path.join(f.storage, 'embedding-spaces.json'))).toBe(false)
     expect(fs.readdirSync(path.join(f.storage, 'lancedb')).some(name => name.startsWith('chunks__space_'))).toBe(false)
+  })
+
+  it('exports and restores .ai-novel/cover/cover.json and revisioned cover image while omitting stray tmp files', async () => {
+    const base = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'portable-cover-roundtrip-'))
+    roots.push(base)
+    const sourceRoot = path.join(base, 'source-book')
+    const sourceStorage = path.join(sourceRoot, '.ai-novel')
+    const attemptParent = path.join(base, 'attempts')
+    const archivePath = path.join(base, 'book.ainovel')
+    const targetRoot = path.join(base, 'restored-book')
+    fs.mkdirSync(sourceStorage, { recursive: true })
+    fs.mkdirSync(attemptParent, { recursive: true })
+
+    const projectId = randomUUID()
+    fs.writeFileSync(path.join(sourceStorage, 'project.json'), JSON.stringify(createCanonicalProjectManifest({
+      projectId,
+      createdAt: '2026-12-27T00:00:00.000Z',
+    })))
+    createProjectDatabase(sourceRoot, Buffer.alloc(32, 3))
+    initProjectDatabase(sourceRoot)
+    ProjectCoreRepository.init('塞北残阳', 'zh-CN')
+    closeProjectDatabase()
+
+    const pngBytes = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    const digest = createHash('sha256').update(pngBytes).digest('hex')
+    const imageFileName = `cover-${digest.slice(0, 16)}.png`
+    const coverJson = JSON.stringify({
+      version: 1,
+      kind: 'image',
+      fileName: imageFileName,
+      sha256: digest,
+      byteSize: pngBytes.byteLength,
+      showTitleOverlay: true,
+    })
+    const coverDir = path.join(sourceStorage, 'cover')
+    fs.mkdirSync(coverDir, { recursive: true })
+    fs.writeFileSync(path.join(coverDir, 'cover.json'), coverJson, 'utf8')
+    fs.writeFileSync(path.join(coverDir, imageFileName), pngBytes)
+    fs.writeFileSync(path.join(coverDir, 'cover.json.leftover.tmp'), 'stale-tmp', 'utf8')
+
+    await exportPortableProject({
+      sourceProjectRoot: sourceRoot,
+      projectSession: { projectId, projectPath: sourceRoot, leaseId: 'lease-cover' },
+      targetArchivePath: archivePath,
+      attemptParentPath: attemptParent,
+      assertCurrentContext: () => undefined,
+      assets: createPortableProjectAssetProvider(),
+      snapshotGeneration: 'cover-roundtrip-1',
+      now: () => new Date('2026-12-27T00:00:00.000Z'),
+    })
+
+    await restorePortableProject({ archivePath, targetProjectRoot: targetRoot })
+    const restoredCoverDir = path.join(targetRoot, '.ai-novel', 'cover')
+    expect(fs.readdirSync(restoredCoverDir).sort()).toEqual([imageFileName, 'cover.json'].sort())
+    expect(fs.readFileSync(path.join(restoredCoverDir, 'cover.json'), 'utf8')).toBe(coverJson)
+    expect(fs.readFileSync(path.join(restoredCoverDir, imageFileName))).toEqual(pngBytes)
+  })
+
+  it('exports only the active cover.json-referenced cover image and omits obsolete sibling images', async () => {
+    const f = fixture()
+    const coverDir = path.join(f.storage, 'cover')
+    fs.mkdirSync(coverDir, { recursive: true })
+
+    const activeBytes = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    const activeDigest = createHash('sha256').update(activeBytes).digest('hex')
+    const activeFileName = `cover-${activeDigest.slice(0, 16)}.png`
+    const obsoleteFileName = 'cover-0123456789abcdef.png'
+
+    fs.writeFileSync(path.join(coverDir, 'cover.json'), JSON.stringify({
+      version: 1,
+      kind: 'image',
+      fileName: activeFileName,
+      sha256: activeDigest,
+      byteSize: activeBytes.byteLength,
+      showTitleOverlay: false,
+    }), 'utf8')
+    fs.writeFileSync(path.join(coverDir, activeFileName), activeBytes)
+    fs.writeFileSync(path.join(coverDir, obsoleteFileName), Buffer.from('stale-image'))
+
+    const snapshot = await createPortableProjectAssetProvider().snapshot({
+      sourceProjectRoot: f.root,
+      sourceDatabasePath: path.join(f.storage, 'project.db'),
+      projectSession: { projectId: 'p', projectPath: f.root, leaseId: 'l' },
+      snapshotGeneration: 'g-active',
+      digestFile,
+    })
+
+    expect(snapshot.files.map(file => file.archivePath)).toEqual([
+      `cover/${activeFileName}`,
+      'cover/cover.json',
+      PORTABLE_KNOWLEDGE_SOURCE_PATH,
+    ])
+
+    fs.writeFileSync(path.join(coverDir, 'cover.json'), JSON.stringify({
+      version: 1,
+      kind: 'route-b',
+      tone: 'navy',
+      layout: 'thread-bound',
+      sealText: '初卷',
+      tagline: '',
+    }), 'utf8')
+    const routeBSnapshot = await createPortableProjectAssetProvider().snapshot({
+      sourceProjectRoot: f.root,
+      sourceDatabasePath: path.join(f.storage, 'project.db'),
+      projectSession: { projectId: 'p', projectPath: f.root, leaseId: 'l' },
+      snapshotGeneration: 'g-route-b',
+      digestFile,
+    })
+    expect(routeBSnapshot.files.map(file => file.archivePath)).toEqual([
+      'cover/cover.json',
+      PORTABLE_KNOWLEDGE_SOURCE_PATH,
+    ])
+
+    const linkedCover = fixture()
+    const linkedCoverDir = path.join(linkedCover.storage, 'cover')
+    fs.mkdirSync(linkedCoverDir, { recursive: true })
+    const outside = path.join(linkedCover.root, 'outside.png')
+    fs.writeFileSync(outside, activeBytes)
+    fs.linkSync(outside, path.join(linkedCoverDir, obsoleteFileName))
+    await expect(createPortableProjectAssetProvider().snapshot({
+      sourceProjectRoot: linkedCover.root,
+      sourceDatabasePath: path.join(linkedCover.storage, 'project.db'),
+      projectSession: { projectId: 'p', projectPath: linkedCover.root, leaseId: 'l' },
+      snapshotGeneration: 'g-hardlink',
+      digestFile,
+    })).rejects.toThrow('PORTABLE_ASSET_UNSAFE')
+
+    const linkedOsFile = fixture()
+    const linkedOsCoverDir = path.join(linkedOsFile.storage, 'cover')
+    fs.mkdirSync(linkedOsCoverDir, { recursive: true })
+    const outsideThumbs = path.join(linkedOsFile.root, 'outside-thumbs.db')
+    fs.writeFileSync(outsideThumbs, 'thumbs')
+    fs.linkSync(outsideThumbs, path.join(linkedOsCoverDir, 'Thumbs.db'))
+    await expect(createPortableProjectAssetProvider().snapshot({
+      sourceProjectRoot: linkedOsFile.root,
+      sourceDatabasePath: path.join(linkedOsFile.storage, 'project.db'),
+      projectSession: { projectId: 'p', projectPath: linkedOsFile.root, leaseId: 'l' },
+      snapshotGeneration: 'g-hardlink-os',
+      digestFile,
+    })).rejects.toThrow('PORTABLE_ASSET_UNSAFE')
+
+    const linkedTopOs = fixture()
+    const outsideTopThumbs = path.join(linkedTopOs.root, 'outside-top-thumbs.db')
+    fs.writeFileSync(outsideTopThumbs, 'thumbs')
+    fs.linkSync(outsideTopThumbs, path.join(linkedTopOs.storage, 'Thumbs.db'))
+    await expect(createPortableProjectAssetProvider().snapshot({
+      sourceProjectRoot: linkedTopOs.root,
+      sourceDatabasePath: path.join(linkedTopOs.storage, 'project.db'),
+      projectSession: { projectId: 'p', projectPath: linkedTopOs.root, leaseId: 'l' },
+      snapshotGeneration: 'g-hardlink-top-os',
+      digestFile,
+    })).rejects.toThrow('PORTABLE_ASSET_UNSAFE')
+
+    const linkedOmitted = fixture()
+    fs.linkSync(path.join(linkedOmitted.storage, 'project.json'), path.join(linkedOmitted.root, 'project-link.json'))
+    const omittedSnapshot = await createPortableProjectAssetProvider().snapshot({
+      sourceProjectRoot: linkedOmitted.root,
+      sourceDatabasePath: path.join(linkedOmitted.storage, 'project.db'),
+      projectSession: { projectId: 'p', projectPath: linkedOmitted.root, leaseId: 'l' },
+      snapshotGeneration: 'g-hardlink-omitted',
+      digestFile,
+    })
+    expect(omittedSnapshot.files.map(file => file.archivePath)).toEqual([
+      PORTABLE_KNOWLEDGE_SOURCE_PATH,
+    ])
+
+    const corruptCover = fixture()
+    const corruptCoverDir = path.join(corruptCover.storage, 'cover')
+    fs.mkdirSync(corruptCoverDir, { recursive: true })
+    fs.writeFileSync(path.join(corruptCoverDir, 'cover.json'), '{broken', 'utf8')
+    fs.writeFileSync(path.join(corruptCoverDir, activeFileName), activeBytes)
+    fs.writeFileSync(path.join(corruptCoverDir, 'cover.json.leftover.tmp'), 'stale-tmp', 'utf8')
+    const corruptSnapshot = await createPortableProjectAssetProvider().snapshot({
+      sourceProjectRoot: corruptCover.root,
+      sourceDatabasePath: path.join(corruptCover.storage, 'project.db'),
+      projectSession: { projectId: 'p', projectPath: corruptCover.root, leaseId: 'l' },
+      snapshotGeneration: 'g-corrupt',
+      digestFile,
+    })
+    expect(corruptSnapshot.files.map(file => file.archivePath)).toEqual([
+      `cover/${activeFileName}`,
+      'cover/cover.json',
+      PORTABLE_KNOWLEDGE_SOURCE_PATH,
+    ])
   })
 })

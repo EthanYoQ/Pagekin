@@ -1,5 +1,14 @@
 import type { LocalizedText } from '../../../i18n/core'
+import {
+  BOOK_COVER_TONES,
+  DEFAULT_BOOK_COVER,
+  defaultBookCoverTone,
+  type BookCoverConfig,
+  type BookCoverTone,
+  type BookCoverView,
+} from '../../../shared/book-cover'
 import { pluralEn } from '../../../shared/plural-en'
+
 const DAY_MS = 24 * 60 * 60 * 1000
 
 function startOfDay(date: Date): number {
@@ -22,11 +31,28 @@ export function shelfTime(iso: string, now: Date, text: LocalizedText): string {
   return text(`${date.getFullYear()} 年 ${month} 月 ${day} 日`, `${monthEn} ${day}, ${date.getFullYear()}`, `${date.getFullYear()}年${month}月${day}日`)
 }
 
-export const COVER_TONES = ['navy', 'sand', 'sage', 'umber', 'paper'] as const
-export type CoverTone = typeof COVER_TONES[number]
+export const COVER_TONES = BOOK_COVER_TONES
+export type CoverTone = BookCoverTone
 
 export function coverTone(name: string): CoverTone {
-  let hash = 0
-  for (const char of name) hash = (hash * 31 + char.codePointAt(0)!) >>> 0
-  return COVER_TONES[hash % COVER_TONES.length]
+  return defaultBookCoverTone(name)
+}
+
+export function resolveBookCoverTone(title: string, cover?: BookCoverView | null): BookCoverTone {
+  if (cover?.config.kind === 'route-b') return cover.config.tone
+  return coverTone(title)
+}
+
+export function resolveBookCoverClassName(cover?: BookCoverView | null): string {
+  const config: BookCoverConfig = cover?.config ?? DEFAULT_BOOK_COVER
+  if (config.kind === 'route-b') {
+    return `stage-book-cover stage-book-cover--route-b stage-book-cover--${config.layout}`
+  }
+  if (config.kind === 'route-a' && cover?.svgDataUrl) {
+    return 'stage-book-cover stage-book-cover--route-a'
+  }
+  if (config.kind === 'image' && cover?.imageDataUrl) {
+    return 'stage-book-cover stage-book-cover--image'
+  }
+  return 'stage-book-cover'
 }

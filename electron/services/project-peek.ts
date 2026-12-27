@@ -422,6 +422,17 @@ export class ProjectPeekService {
     }
   }
 
+  resolveCapabilityProjectRoot(capabilityId: string): string | null {
+    const capability = this.capabilities.get(capabilityId)
+    if (!capability) return null
+    try {
+      const current = readManifest(capability.rootPath)
+      return this.matchesCapability(capability, current) ? capability.rootPath : null
+    } catch {
+      return null
+    }
+  }
+
   async peek(capabilityId: string): Promise<ProjectOverview> {
     const capability = this.capabilities.get(capabilityId)
     if (!capability) return UNAVAILABLE

@@ -53,6 +53,11 @@ const PROJECT_SCOPED_EXACT_CHANNELS = [
   'project:update-config',
   'project:delete',
   'project:overview-current',
+  'book-cover:read-current',
+  'book-cover:pick-image',
+  'book-cover:save',
+  'book-cover:reset',
+  'book-cover:generate-ai',
 ] as const
 
 export type ProjectScopedInvokeChannel = Exclude<

@@ -16,10 +16,12 @@ import ModelMissingNotice from '../ModelMissingNotice'
 import { LibraryUpdateCard } from '../StageUpdate'
 import { useModelMissing } from '../use-model-missing'
 import { useStageView } from '../use-stage-work'
+import BookCoverDialog from './BookCoverDialog'
 import BookOverview from './BookOverview'
 import ShelfBook from './ShelfBook'
 import { shelfTime } from './shelf-format'
 import { barsFromOverview, barsFromStages, nextStep } from './shelf-progress'
+import { bookCoverCacheKey, useCurrentBookCover, useShelfBookCovers } from './use-book-covers'
 import { useShelfOverview, type ShelfBook as Book } from './use-shelf-overview'
 import { pluralEn } from '../../../shared/plural-en'
 import { useDraftUnits } from '../../../hooks/useDraftUnits'
@@ -106,6 +108,9 @@ export default function StageLibrary() {
   const now = useMemo(() => new Date(), [])
   const [removing, setRemoving] = useState<Book | null>(null)
   const [deleting, setDeleting] = useState<{ name: string; path: string } | null>(null)
+  const [coverDialogOpen, setCoverDialogOpen] = useState(false)
+  const coversByPath = useShelfBookCovers()
+  const currentCover = useCurrentBookCover()
 
   const listed = useProjectStore(s => s.recentProjectsLoaded)
   const books = shelf.recentProjects
@@ -115,6 +120,10 @@ export default function StageLibrary() {
   const selectedBook = shelf.selectedId ? books.find(book => book.id === shelf.selectedId) ?? null : null
   const config = currentProject?.novelConfig
   const manuscript = view.stages.find(status => status.stage === 'manuscript')
+  let currentFigure: string | undefined
+  if (manuscript?.stage === 'manuscript') {
+    currentFigure = manuscript.total > 0 ? `${manuscript.finalized} / ${manuscript.total}` : String(manuscript.finalized)
+  }
   const select = (book: Book) => {
     if (book.current) shelf.clearSelection()
     else if (book.id !== shelf.selectedId) book.onPreview()
@@ -125,6 +134,9 @@ export default function StageLibrary() {
       book.current
         ? { id: 'continue', label: text('回到作品', 'Back to the book', '作品に戻る'), onSelect: () => navigate({ kind: 'stage' }) }
         : { id: 'open', label: text('打开作品', 'Open book', '作品を開く'), onSelect: book.onOpen },
+      ...(book.current
+        ? [{ id: 'cover', label: text('设置封面…', 'Set cover…', '表紙を設定…'), onSelect: () => setCoverDialogOpen(true) }]
+        : []),
       { id: 'remove', label: text('从最近项目移除…', 'Remove from recent…', '最近のプロジェクトから削除…'), onSelect: () => setRemoving(book) },
     ] },
     { id: 'danger', tone: 'danger', items: [book.current && currentProject
@@ -168,6 +180,7 @@ export default function StageLibrary() {
           primary={next
             ? { label: text(`继续写作 · ${next.label}`, `Continue · ${next.label}`, `執筆を続ける · ${next.label}`), onClick: () => navigate(next.intent) }
             : { label: text('继续写作', 'Continue writing', '執筆を続ける'), onClick: () => navigate({ kind: 'stage' }) }}
+          onConfigureCover={() => setCoverDialogOpen(true)}
         />
       )
     }
@@ -198,11 +211,10 @@ export default function StageLibrary() {
               <ShelfBook
                 key={book.id}
                 book={book}
+                cover={coversByPath[bookCoverCacheKey(book.path)]}
                 selected={selectedBook ? book.id === selectedBook.id : book.current}
                 kicker={book.current ? config?.genre || text('当前作品', 'Current', '現在の作品') : undefined}
-                figure={book.current && manuscript?.stage === 'manuscript'
-                  ? manuscript.total > 0 ? `${manuscript.finalized} / ${manuscript.total}` : String(manuscript.finalized)
-                  : undefined}
+                figure={book.current ? currentFigure : undefined}
                 caption={book.current
                   ? text(`当前作品 · ${shelfTime(book.updatedAt, now, text)}`, `Open · ${shelfTime(book.updatedAt, now, text)}`, `現在の作品 · ${shelfTime(book.updatedAt, now, text)}`)
                   : shelfTime(book.updatedAt, now, text)}
@@ -249,6 +261,19 @@ export default function StageLibrary() {
         confirmLabel={text('删除作品', 'Delete book', '作品を削除')}
         onConfirm={() => { if (deleting) void deleteCurrentProject(deleting) }}
       />
+      {currentProject && (
+        <BookCoverDialog
+          open={coverDialogOpen}
+          onOpenChange={setCoverDialogOpen}
+          bookTitle={currentProject.name}
+          kicker={config?.genre || text('当前作品', 'Current', '現在の作品')}
+          figure={currentFigure}
+          initialCover={currentCover.cover}
+          initialCoverLoading={currentCover.loading}
+          initialCoverReadFailed={currentCover.readFailed}
+          onRetryInitialCover={currentCover.retry}
+        />
+      )}
     </div>
   )
 }
