@@ -71,6 +71,11 @@ describe('macOS ARM64 cloud build workflow contract', () => {
     expect(namedStep(workflow, 'Run test suite')).toContain("AI_NOVEL_RELEASE_EVIDENCE_COMMAND_TIMEOUT_MS: '6600000'")
   })
 
+  it('gives both macOS package build steps a 4 GiB Node heap limit for typecheck and bundling', () => {
+    expect(namedStep(readRequired(workflowPath), 'Build unsigned macOS ARM64 package')).toContain("NODE_OPTIONS: '--max-old-space-size=4096'")
+    expect(namedStep(readRequired(x64WorkflowPath), 'Build unsigned macOS Intel x64 package')).toContain("NODE_OPTIONS: '--max-old-space-size=4096'")
+  })
+
   it.each([workflowPath, x64WorkflowPath])('lets explicit evidence command budgets expire before the job limit in %s', (file) => {
     const workflow = readRequired(file)
     const jobMinutes = Number(workflow.match(/^\s+timeout-minutes: (\d+)\s*$/m)?.[1])

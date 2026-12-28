@@ -306,6 +306,7 @@ describe('useStaleAnnotationToast', () => {
   })
 
   it('8 秒自动到期不清除失效批注警告，只有用户手动关闭通知才清除', async () => {
+    await userEvent.hover(document.body, { position: { x: 4, y: 4 } })
     vi.useFakeTimers()
     const onDismiss = vi.fn()
     try {
