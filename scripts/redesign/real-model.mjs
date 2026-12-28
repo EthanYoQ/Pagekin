@@ -1,36 +1,93 @@
+import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
 import fs from 'node:fs'
 import path from 'node:path'
 
 export const REAL_KEY_ENV = 'SILICONFLOW_API_KEY'
 export const REAL_ORIGIN = 'https://api.siliconflow.cn'
-const REAL_BASE_URL = `${REAL_ORIGIN}/v1`
 export const REAL_GENERATION_MODEL = 'deepseek-ai/DeepSeek-V4.1-Flash'
 export const REAL_MODEL_ENV = 'SILICONFLOW_GENERATION_MODEL'
 export const REAL_REASONING_ENV = 'SILICONFLOW_REASONING_OVERRIDE'
 export const REAL_EMBEDDING_MODEL = 'BAAI/bge-m3'
 export const REFUSED_ORIGIN = 'http://127.0.0.1:99'
 
-export function realModelProfiles(apiKey, generationModel = process.env[REAL_MODEL_ENV]?.trim() || REAL_GENERATION_MODEL) {
-  const common = { provider: 'siliconflow', protocol: 'openai', baseUrl: REAL_BASE_URL, apiKey, temperature: 0.7 }
+const providers = {
+  siliconflow: { protocol: 'openai', origin: REAL_ORIGIN, pathPrefix: '/v1/', apiKeyEnv: REAL_KEY_ENV,
+    generationModel: REAL_GENERATION_MODEL, embeddingModel: REAL_EMBEDDING_MODEL },
+  deepseek: { protocol: 'openai', origin: 'https://api.deepseek.com', pathPrefix: '/v1/', apiKeyEnv: 'DEEPSEEK_API_KEY',
+    generationModel: 'deepseek-flash', embeddingModel: null },
+  gemini: { protocol: 'gemini', origin: 'https://generativelanguage.googleapis.com', pathPrefix: '/v1beta/', apiKeyEnv: 'GEMINI_API_KEY',
+    generationModel: 'gemini-helium', embeddingModel: 'gemini-embedding-001' },
+}
+
+export function resolveRealProviderConfig(env = process.env) {
+  const provider = env.REAL_MODEL_PROVIDER?.trim() || 'siliconflow'
+  if (!Object.hasOwn(providers, provider)) throw new Error('REAL_MODEL_PROVIDER 只支持 siliconflow、deepseek、gemini')
+  const config = providers[provider]
   return {
-    generation: { ...common, id: 'realtest-generation', name: '真实测试生成模型', modelName: generationModel,
-      maxTokens: 16_384, purposes: ['generation'], reasoningOverride: process.env[REAL_REASONING_ENV]?.trim() || 'auto' },
-    embedding: { ...common, id: 'realtest-embedding', name: '真实测试检索模型', modelName: REAL_EMBEDDING_MODEL,
+    provider, ...config,
+    baseUrl: config.protocol === 'gemini' ? config.origin : `${config.origin}/v1`,
+    generationModel: env.REAL_GENERATION_MODEL?.trim() || env[REAL_MODEL_ENV]?.trim() || config.generationModel,
+    apiKeyEnv: env.REAL_API_KEY?.trim() ? 'REAL_API_KEY' : config.apiKeyEnv,
+  }
+}
+
+export function assertAutomaticAcceptanceProfile(profile, env = process.env) {
+  for (const name of ['REAL_REASONING_OVERRIDE', REAL_REASONING_ENV]) {
+    assert.ok(!env[name] || env[name] === 'auto', `自动验收不允许手动设置 ${name}`)
+  }
+  assert.ok(profile.reasoningOverride === 'auto', '自动验收要求 reasoningOverride 为 auto')
+  for (const field of ['reasoningMapping', 'reasoningMappingProvenance', 'reasoningAutoProbe']) {
+    assert.ok(!(field in profile), `自动验收不允许预填 ${field}`)
+  }
+}
+
+export function resolveRealReasoningOverride(env = process.env) {
+  return env.REAL_REASONING_OVERRIDE?.trim() || env[REAL_REASONING_ENV]?.trim() || 'auto'
+}
+
+export function realModelProfiles(apiKey, generationModel, env = process.env) {
+  const config = resolveRealProviderConfig(env)
+  const { provider, protocol, baseUrl, embeddingModel } = config
+  const common = { provider, protocol, baseUrl, apiKey, temperature: 0.7 }
+  return {
+    generation: { ...common, id: 'realtest-generation', name: '真实测试生成模型', modelName: generationModel ?? config.generationModel,
+      maxTokens: 16_384, purposes: ['generation'], reasoningOverride: resolveRealReasoningOverride(env) },
+    embedding: embeddingModel === null ? null : { ...common, id: 'realtest-embedding', name: '真实测试检索模型', modelName: embeddingModel,
       maxTokens: 0, purposes: ['embedding'], embeddingOptions: { chunkSize: 500, chunkOverlap: 50, batchSize: 50 } },
   }
 }
 
-export function fetchRoute(href, { fakePort, realOrigin, refusedOrigin }) {
+export function fetchRoute(href, { fakePort, realOrigin, realPathPrefix = '/v1/', refusedOrigin }) {
   const url = new URL(href)
   if (fakePort !== null && url.origin === `http://127.0.0.1:${fakePort}`) return 'pass'
-  if (realOrigin !== null) return url.origin === realOrigin && url.pathname.startsWith('/v1/') ? 'pass' : 'refuse'
+  if (realOrigin !== null) return url.origin === realOrigin && url.pathname.startsWith(realPathPrefix) ? 'pass' : 'refuse'
   if (fakePort !== null && url.origin === refusedOrigin) return 'pass'
   if (fakePort !== null && url.origin === 'https://api.openai.com' && url.pathname.startsWith('/v1/')) return 'fake'
   return 'refuse'
 }
 
 export function guardFetch(originalFetch, route, policy, sink) {
+  async function directive(input, options) {
+    try {
+      const raw = options?.body ?? (input instanceof Request && input.body ? await input.clone().text() : null)
+      if (typeof raw !== 'string') return 'none'
+      const body = JSON.parse(raw)
+      const config = body?.generationConfig?.thinkingConfig
+      const fields = []
+      if (['none', 'disabled', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(body?.reasoning_effort)) {
+        fields.push(`reasoning_effort=${body.reasoning_effort}`)
+      }
+      if (typeof body?.enable_thinking === 'boolean') fields.push(`enable_thinking=${body.enable_thinking}`)
+      if (Number.isSafeInteger(body?.thinking_budget)) fields.push(`thinking_budget=${body.thinking_budget}`)
+      if (['enabled', 'disabled'].includes(body?.thinking?.type)) fields.push(`thinking.type=${body.thinking.type}`)
+      const level = config?.thinkingLevel
+      if (typeof level === 'string' && ['minimal', 'low', 'medium', 'high'].includes(level.toLowerCase())) fields.push(`thinkingLevel=${level.toLowerCase()}`)
+      if (Number.isSafeInteger(config?.thinkingBudget)) fields.push(`thinkingBudget=${config.thinkingBudget}`)
+      return fields.join(',') || 'none'
+    } catch { return 'none' }
+  }
+
   return async (input, options) => {
     const url = new URL(String(input instanceof Request ? input.url : input))
     const decision = route(url.href, policy)
@@ -40,8 +97,9 @@ export function guardFetch(originalFetch, route, policy, sink) {
     }
     if (decision === 'fake') return originalFetch(`http://127.0.0.1:${policy.fakePort}${url.pathname}`, options)
     if (policy.realOrigin === null) return originalFetch(input, options)
+    const wireDirective = await directive(input, options)
     const started = Date.now()
-    const record = status => sink.modelRequests.push({ path: url.pathname, status, ms: Date.now() - started })
+    const record = status => sink.modelRequests.push({ path: url.pathname, status, ms: Date.now() - started, wireDirective })
     let response
     try {
       response = await originalFetch(input, { ...options, redirect: 'manual' })
@@ -52,10 +110,12 @@ export function guardFetch(originalFetch, route, policy, sink) {
     if (response.status === 200) record(200)
     else {
       const ms = Date.now() - started
-      const secret = (new Headers(options?.headers ?? (input instanceof Request ? input.headers : undefined)).get('authorization') ?? '')
-        .replace(/^Bearer\s+/i, '')
-      const escaped = JSON.stringify(secret).slice(1, -1)
-      const forms = secret ? [...new Set([secret, escaped, escaped.replaceAll('/', '\\/')])] : []
+      const sent = new Headers(options?.headers ?? (input instanceof Request ? input.headers : undefined))
+      const secrets = [sent.get('authorization')?.replace(/^Bearer\s+/i, ''), sent.get('x-goog-api-key')].filter(Boolean)
+      const forms = [...new Set(secrets.flatMap(secret => {
+        const escaped = JSON.stringify(secret).slice(1, -1)
+        return [secret, escaped, escaped.replaceAll('/', '\\/')]
+      }))].sort((a, b) => b.length - a.length)
       const mask = text => forms.reduce((masked, form) => masked.split(form).join('[已遮蔽]'), text)
       const headers = {}
       for (const name of ['x-siliconcloud-trace-id', 'x-request-id', 'server', 'content-type', 'via', 'date']) {
@@ -88,7 +148,7 @@ export function guardFetch(originalFetch, route, policy, sink) {
         }
       }
       if (fragment) bodyHead = `${clip(bodyHead.slice(0, -fragment), 300 - new TextEncoder().encode('[已遮蔽]').length)}[已遮蔽]`
-      sink.modelRequests.push({ path: url.pathname, status: response.status, ms, headers, bodyHead, ...(bodyError ? { bodyError } : {}) })
+      sink.modelRequests.push({ path: url.pathname, status: response.status, ms, wireDirective, headers, bodyHead, ...(bodyError ? { bodyError } : {}) })
     }
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get('location')
