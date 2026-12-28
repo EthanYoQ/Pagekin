@@ -72,7 +72,7 @@ export function registerIPCHandlers() {
     },
   })
   registerBookCoverController({
-    reasoningReadiness: llm.reasoningReadiness,
+    reasoningReadiness: llm?.reasoningReadiness,
     resolveCurrentStorageRoot(_event, context) {
       try {
         const active = projectAccess.assertCurrentProjectContext(context, getCurrentProjectPath())
