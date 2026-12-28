@@ -1,3 +1,6 @@
+import { resolveAutoProbeFingerprint } from '../../src/shared/reasoning-auto-probe'
+import { reasoningFieldRejected } from '../llm/provider-context-length'
+import type { ReasoningReadiness } from '../llm/auto-reasoning-probe'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -728,6 +731,7 @@ export class BookCoverService {
     model: ModelProfile,
     brief: BookCoverStoryBrief,
     externalSignal?: AbortSignal,
+    gate?: ReasoningReadiness,
   ): Promise<BookCoverGenerateResponse> {
     const isRouteB = request.route === 'route-b'
     let timeoutMs = ROUTE_A_CLOUD_TIMEOUT_MS
@@ -761,6 +765,17 @@ export class BookCoverService {
 
       if (timedOut) {
         return { success: false, failure: { code: 'CONNECTION_TIMED_OUT' } }
+      }
+      const fingerprint = gate && resolveAutoProbeFingerprint(model)
+      if (gate && fingerprint && !controller.signal.aborted) {
+        if (response.thinking || response.usage?.reasoningTokens) gate.invalidateNegativeCache(model.id, fingerprint)
+        const failure = response.httpFailure
+        if (failure && !response.content?.trim()) {
+          const { reasoning } = resolveGenerationParameters(model, {
+            reasoningStage: isRouteB ? 'extraction' : 'general', creativeStrategy: brief.creativeStrategy,
+          })
+          if (reasoning && reasoningFieldRejected(failure.status, failure.body, reasoning)) gate.quarantineDirective(model.id, fingerprint, reasoning)
+        }
       }
       if (!response.success || !response.content?.trim()) {
         return { success: false, failure: { code: 'BOOK_COVER_AI_FAILED' } }

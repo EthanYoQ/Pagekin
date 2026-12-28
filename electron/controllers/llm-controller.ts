@@ -8,7 +8,7 @@ import {
   DEFAULT_GLOBAL_CONFIG,
 } from '../utils/config-utils'
 import { normalizeModelProfiles, type StoredModelProfile } from '../utils/model-profiles'
-import type { ConnectionTestRequest, GlobalConfig, LLMRequest, LocalContextWindowRequest, ModelDiscoveryRequest, ModelProfile } from '../../src/shared/ipc-channels'
+import type { ConnectionTestRequest, GlobalConfig, LLMRequest, LocalContextWindowRequest, ModelDiscoveryRequest, ModelProfile, SaveModelOptions } from '../../src/shared/ipc-channels'
 import type { LLMResponse } from '../llm/provider.interface'
 import { failureKey, IPC_HANDLER_FAILED, registeredErrorCode, wireNote } from '../../src/i18n/app-errors'
 import type { MessageKey } from '../../src/i18n/messages/en-US'
@@ -39,10 +39,11 @@ import { handle } from '../ipc/handle'
 
 const CONNECTION_TEST_MAX_TOKENS = 1024
 const LOCAL_CONNECTION_TEST_TIMEOUT_MS = 120_000
-const CLOUD_CONNECTION_TEST_TIMEOUT_MS = 30_000
+const CLOUD_CONNECTION_TEST_TIMEOUT_MS = 60_000
 
 function connectionTestTimeoutMs(model: ModelProfile): number {
-  return isLocalModelEndpoint(model) ? LOCAL_CONNECTION_TEST_TIMEOUT_MS : CLOUD_CONNECTION_TEST_TIMEOUT_MS
+  if (isLocalModelEndpoint(model)) return LOCAL_CONNECTION_TEST_TIMEOUT_MS
+  return model.purposes?.some(purpose => purpose === 'embedding' || purpose === 'rerank') ? 30_000 : CLOUD_CONNECTION_TEST_TIMEOUT_MS
 }
 
 const RERANK_TEST_NOTES = {
@@ -183,7 +184,7 @@ function stripReasoningFields(model: ModelProfile): ModelProfile {
 function mergeReasoningForSave(
   incoming: ModelProfile,
   stored: ModelProfile | undefined,
-  options?: { clearReasoningMapping?: boolean },
+  options?: SaveModelOptions,
 ): { merged: ModelProfile; shouldCancelAutoProbe: boolean } {
   const base = stripAutoProbe(incoming)
   const clearReasoning = options?.clearReasoningMapping === true
@@ -265,7 +266,6 @@ function defaultEmitAutoProbe(event: ReasoningAutoProbeEvent): void {
 export interface LLMControllerOptions {
   emitAutoProbe?: (event: ReasoningAutoProbeEvent) => void
   probe?: typeof probeModelReasoning
-  isModelInGeneration?: (modelId: string) => boolean
   isModelInFlight?: (modelId: string) => boolean
 }
 
@@ -393,7 +393,6 @@ export function registerLLMController(options?: LLMControllerOptions) {
     saveModels: saveModelConfigs,
     probe,
     emit: options?.emitAutoProbe ?? defaultEmitAutoProbe,
-    isModelInGeneration: options?.isModelInGeneration,
   })
 
   handle('llm:list-models', async () => loadModelConfigs())
@@ -414,7 +413,7 @@ export function registerLLMController(options?: LLMControllerOptions) {
     }
   })
 
-  handle('llm:save-model', async (_event, model: ModelProfile, saveOptions?: { clearReasoningMapping?: boolean }) => {
+  handle('llm:save-model', async (_event, model: ModelProfile, saveOptions?: SaveModelOptions) => {
     try {
       if (!model || typeof model !== 'object' || hasInvalidIdentityFieldType(model)) {
         throw new TypeError('Invalid model identity fields')
@@ -435,7 +434,10 @@ export function registerLLMController(options?: LLMControllerOptions) {
       if (idx >= 0) models[idx] = next
       else models.push(next)
       saveModelConfigs(models)
-      if (shouldCancelAutoProbe) autoProbe.cancel(merged.id)
+      if (shouldCancelAutoProbe) autoProbe.cancel(next.id)
+      if (!saveOptions?.clearReasoningMapping && !saveOptions?.deferAutoProbe) {
+        try { autoProbe.schedule(next.id) } catch { return { success: true } }
+      }
       return { success: true }
     } catch (error) {
       return settingsFailure(error)
@@ -610,6 +612,7 @@ export function registerLLMController(options?: LLMControllerOptions) {
           },
         )
         if (deadline.signal.aborted) return timedOut()
+        if (res.success || (res.finishReason === 'length' && res.thinking)) autoProbe.connectionSucceeded(model)
         if (!res.success) {
           return res.finishReason === 'length' && res.thinking
             ? { success: true as const, thinkingOnly: true }
@@ -678,6 +681,6 @@ export function registerLLMController(options?: LLMControllerOptions) {
     loadModel: getModelConfig,
     rememberContextWindow,
     cancelAllAutoProbes: autoProbe.cancelAll,
-    flushDeferredAutoProbes: () => autoProbe.flushDeferred(),
+    reasoningReadiness: autoProbe,
   }
 }

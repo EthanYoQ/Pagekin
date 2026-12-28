@@ -144,7 +144,8 @@ export class GeminiProvider implements ILLMProvider {
     const usage = data.usageMetadata ? geminiTokenUsage(data.usageMetadata) : undefined
 
     const thinking = parts.some(part => part.thought) || Boolean(data.usageMetadata?.thoughtsTokenCount)
-    return read.settle({ content: text, finishReason, usage, thinking })
+    const response = read.settle({ content: text, finishReason, usage, thinking })
+    return response.success && thinking ? { ...response, thinking } : response
   }
 
   async generateStream(model: ModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMStreamOptions): Promise<void> {

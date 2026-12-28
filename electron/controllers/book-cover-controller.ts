@@ -1,3 +1,6 @@
+import { isDeepStrictEqual } from 'node:util'
+import { modelExecutionRevisionInput } from '../../src/shared/model-execution-revision'
+import { applyLearnedReasoning, readinessWaitMs, type ReasoningReadiness } from '../llm/auto-reasoning-probe'
 import { app } from 'electron'
 import { handle } from '../ipc/handle'
 import { showOpenDialogInLastDirectory } from '../utils/remembered-dialog'
@@ -39,6 +42,7 @@ interface CoverEvent {
 }
 
 export interface BookCoverControllerDependencies {
+  reasoningReadiness?: ReasoningReadiness
   service?: BookCoverService
   resolveCurrentStorageRoot(event: CoverEvent, context: ProjectSessionContext): string | null
   resolvePreviewProjectRoot(capabilityId: string): string | null
@@ -238,7 +242,18 @@ export function registerBookCoverController(deps: BookCoverControllerDependencie
     const onDestroyed = () => abortController.abort()
     event.sender?.once?.('destroyed', onDestroyed)
     try {
-      return await service.generateAiCover(request, modelResolution.model, brief, abortController.signal)
+      const model = modelResolution.model
+      const gate = deps.reasoningReadiness
+      if (!gate) return await service.generateAiCover(request, model, brief, abortController.signal)
+      const readiness = await gate.ensureReady(model, { signal: abortController.signal, waitMs: readinessWaitMs(model) })
+      if (abortController.signal.aborted || !validSender(event)) return { success: false, failure: { code: 'BOOK_COVER_SENDER_INVALID' } }
+      if (resolveStorage(event, context) !== storageRoot) return { success: false, failure: { code: 'BOOK_COVER_PROJECT_NOT_OPEN' } }
+      const current = resolveCoverGenerationModel(request.modelId, deps.loadModel)
+      if (readiness.kind === 'cancelled' || !current.ok || current.model.id !== model.id || current.model.apiKey !== model.apiKey
+        || !isDeepStrictEqual(modelExecutionRevisionInput(current.model), modelExecutionRevisionInput(model))) {
+        return { success: false, failure: { code: 'BOOK_COVER_MODEL_UNAVAILABLE' } }
+      }
+      return await service.generateAiCover(request, applyLearnedReasoning(current.model, readiness), brief, abortController.signal, gate)
     } finally {
       event.sender?.removeListener?.('destroyed', onDestroyed)
     }

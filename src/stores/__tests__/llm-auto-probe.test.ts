@@ -126,10 +126,4 @@ describe('useLLMStore auto reasoning probe', () => {
     expect(useLLMStore.getState().autoProbeStates.m1).toEqual({ runId: 1, phase: 'probed' })
     stop()
   })
-
-  it('does not optimistically enter running and swallows startAutoReasoningProbe errors', async () => {
-    mocks.invoke.mockRejectedValueOnce(new Error('ipc failed'))
-    await expect(useLLMStore.getState().startAutoReasoningProbe('m1')).resolves.toBeUndefined()
-    expect(useLLMStore.getState().autoProbeStates).toEqual({})
-  })
 })

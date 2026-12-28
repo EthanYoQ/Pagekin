@@ -1197,3 +1197,12 @@ describe('OpenAIProvider opencode Go compatibility', () => {
     expect(headers).not.toHaveProperty('User-Agent')
   })
 })
+
+it('retains measured reasoning tokens on non-streaming replies', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    choices: [{ message: { content: 'answer' }, finish_reason: 'stop' }],
+    usage: { prompt_tokens: 3, completion_tokens: 333, total_tokens: 336, completion_tokens_details: { reasoning_tokens: 301 } },
+  })))
+  const response = await new OpenAIProvider().generate(fixedTemperatureKimiModel, [], { maxTokens: 4096, temperature: undefined })
+  expect(response.usage?.reasoningTokens).toBe(301)
+})

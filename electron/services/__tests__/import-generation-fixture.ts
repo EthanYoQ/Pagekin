@@ -30,7 +30,8 @@ function chapter(number: number): ImportRunChapterSnapshot {
   return { number, title: `海港${number}`, content, contentSize: Buffer.byteLength(content), contentFingerprint: hash(content) }
 }
 
-export function importGenerationFixture(cleanup: (() => void)[], chapterCount: number, dispatch: Dispatch = stop) {
+export function importGenerationFixture(cleanup: (() => void)[], chapterCount: number, dispatch: Dispatch = stop,
+  reasoningReadiness?: import('../../llm/auto-reasoning-probe').ReasoningReadiness) {
   const base = path.resolve('.runtime/.cache/novel-quality-modernization/import-budget-tests')
   fs.mkdirSync(base, { recursive: true })
   const root = fs.mkdtempSync(path.join(base, 'owner-'))
@@ -46,7 +47,7 @@ export function importGenerationFixture(cleanup: (() => void)[], chapterCount: n
   const deps = { db, projectStorageRoot: root, globalDataRoot: root, readBuiltinPrompt: (key: string) => JSON.stringify({ key, content: '冻结的合成提示词', systemRole: '写作助手' }) }
   const owners: Owner[] = []
   const openOwner = (epoch: string, loadModel: (id: string) => ModelProfile | null = () => model) => {
-    const owner = createMainGenerationOwner({ database: db, projectId: project.projectId, epoch, assertCurrent: () => {}, leases: new ModelExecutionLeaseRegistry({ loadModel }), loadModel, dispatch: spy,
+    const owner = createMainGenerationOwner({ database: db, projectId: project.projectId, epoch, assertCurrent: () => {}, leases: new ModelExecutionLeaseRegistry({ loadModel }), loadModel, dispatch: spy, reasoningReadiness,
       buildBinding: (selection, modelReceipt, policy) => buildGenerationSourceBinding(deps, { ...selection, projectId: project.projectId, epoch, modelReceipt, policy, outputContract: generationOutputContract(selection) }).binding,
       rebuildBinding: (previous, modelReceipt) => rebuildGenerationSourceBinding(deps, previous, epoch, modelReceipt, readMainGenerationPolicy(previous.sourceManifest.policy)).binding })
     owners.push(owner)

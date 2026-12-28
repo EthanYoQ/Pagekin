@@ -212,3 +212,34 @@ describe('book-cover-controller', () => {
     expect(previewSpy).toHaveBeenCalledTimes(2)
   })
 })
+
+it('waits for low before starting the cover timeout and rechecks the project', async () => {
+  const model: ModelProfile = { id: 'cover', name: 'Cover', provider: 'custom', protocol: 'openai',
+    baseUrl: 'https://cover.example/v1', apiKey: 'placeholder', modelName: 'cover', maxTokens: 4096, temperature: 0.7, purposes: ['generation'] }
+  const callLlm = vi.fn<import('../../services/book-cover-service').BookCoverLlmCaller>(async () => ({
+    success: false, content: '', error: 'LLM_RESPONSE_EMPTY', finishReason: 'error',
+  }))
+  const service = new BookCoverService({ callLlm })
+  let root: string | null = 'project'
+  let release!: (result: import('../../llm/auto-reasoning-probe').ReadinessResult) => void
+  const ensureReady = vi.fn<import('../../llm/auto-reasoning-probe').ReasoningReadiness['ensureReady']>(() => new Promise(resolve => { release = resolve }))
+  registerBookCoverController({ service, resolveCurrentStorageRoot: () => root, resolvePreviewProjectRoot: () => null,
+    loadModel: () => model, readStoryBrief: () => BRIEF, reasoningReadiness: { ensureReady, quarantineDirective: vi.fn(), invalidateNegativeCache: vi.fn() } })
+  const generate = () => mocks.handlers.get('book-cover:generate-ai')!(VALID_EVENT, { route: 'route-b', modelId: 'cover' }, SESSION)
+  const pending = generate()
+  expect(ensureReady.mock.calls[0][1].waitMs).toBe(60_000)
+  expect(callLlm).not.toHaveBeenCalled()
+  const mapping = { adapter: 'openai-reasoning-effort', supportedEfforts: ['low'], providerValues: { low: 'low' } } as const
+  release({ kind: 'verified', mapping })
+  await pending
+  const [execution, , options] = callLlm.mock.calls[0]
+  expect(options.maxTokens).toBe(4096)
+  const { resolveGenerationParameters } = await import('../../llm/generation-parameter-policy')
+  expect(resolveGenerationParameters(execution, options).reasoning).toEqual({ adapter: 'openai-reasoning-effort', reasoningEffort: 'low' })
+  expect(model.reasoningMapping).toBeUndefined()
+  const stale = generate()
+  root = null
+  release({ kind: 'verified', mapping })
+  expect(await stale).toMatchObject({ failure: { code: 'BOOK_COVER_PROJECT_NOT_OPEN' } })
+  expect(callLlm).toHaveBeenCalledTimes(1)
+})

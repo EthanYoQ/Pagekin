@@ -414,3 +414,82 @@ describe('启动与关闭作品时的恢复只处理没静止的根（#702）', 
         expect((await service.execute(f.request(run.runId))).artifact).toMatchObject({ text: '初稿定稿', finalStart: 2 });
     });
 });
+
+describe('pre-answer safety limits', () => {
+    it.each([['extraction', 4096], ['general', 6144], ['planning', 12288], ['review', 16384]] as const)(
+        'stops %s before visible output', async (stage, limit) => {
+            const f = fixture();
+            const dispatch = vi.fn<import('../generation-run-service').GenerationRunServiceDependencies['dispatch']>(async (_request, options) => {
+                options.onVisible({ kind: 'delta', text: '  ' });
+                options.onReasoning?.('x'.repeat(limit));
+                expect(options.signal.aborted).toBe(false);
+                options.onReasoning?.('x');
+                return { finishReason: 'stop', usage };
+            });
+            const service = createGenerationRunService({ repository: f.repository, dispatch });
+            const run = service.open(f.open);
+            const receipt = await service.execute({ ...f.request(run.runId), preAnswer: { stage, local: false } });
+            expect(receipt.failureCode).toBe('GENERATION_REASONING_LIMIT_EXCEEDED');
+            expect(dispatch.mock.calls[0][1].signal.reason.message).toBe(receipt.failureCode);
+            expect(dispatch).toHaveBeenCalledTimes(1);
+        });
+
+    it.each([false, true])('applies the extraction deadline to hidden reasoning, local=%s', async local => {
+        vi.useFakeTimers();
+        const f = fixture();
+        let signal: AbortSignal | undefined;
+        const service = createGenerationRunService({ repository: f.repository, dispatch: (_request, options) => {
+            signal = options.signal;
+            return new Promise(() => {});
+        } });
+        const run = service.open({ ...f.open, budget: { ...f.open.budget, maxActiveElapsedMs: 300_000 } });
+        const pending = service.execute({ ...f.request(run.runId), preAnswer: { stage: 'extraction', local } });
+        await vi.advanceTimersByTimeAsync((local ? 150_000 : 75_000) - 1);
+        expect(signal?.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect((await pending).failureCode).toBe('GENERATION_REASONING_LIMIT_EXCEEDED');
+    });
+
+    it('disarms both limits once a long chapter starts', async () => {
+        vi.useFakeTimers();
+        const f = fixture();
+        const service = createGenerationRunService({ repository: f.repository, dispatch: async (_request, options) => {
+            options.onVisible({ kind: 'delta', text: 'First sentence.' });
+            await vi.advanceTimersByTimeAsync(180_000);
+            options.onReasoning?.('x'.repeat(20_000));
+            options.onVisible({ kind: 'delta', text: 'chapter'.repeat(2000) });
+            return { usage, finishReason: 'stop' };
+        } });
+        const run = service.open({ ...f.open, budget: { ...f.open.budget, maxActiveElapsedMs: 300_000 } });
+        const receipt = await service.execute(f.request(run.runId));
+        expect(receipt.result?.finishReason).toBe('stop');
+        expect(receipt.artifact?.text.length).toBeGreaterThan(14000);
+    });
+
+    it('charges only pre-answer time across durable import attempts and pause/resume', async () => {
+        vi.useFakeTimers();
+        const f = fixture();
+        const service = createGenerationRunService({ repository: f.repository, dispatch: async (_request, options) => {
+            await vi.advanceTimersByTimeAsync(105_000);
+            options.onVisible({ kind: 'delta', text: 'json' });
+            await vi.advanceTimersByTimeAsync(10_000);
+            return { usage, finishReason: 'stop' };
+        } });
+        const run = service.open({ ...f.open, budget: { ...f.open.budget, maxPhysicalRequests: 8, maxTokenLiability: 2000, maxActiveElapsedMs: 900_000 } });
+        const preAnswer = { stage: 'review' as const, local: false, importBatches: 1 };
+        for (const nonce of ['first', 'second']) {
+            const result = await service.execute({ ...f.request(run.runId, nonce), preAnswer });
+            expect(result.attempt.preAnswerMs).toBe(105_000);
+        }
+        service.pause(run.rootActionId);
+        f.repository.resume(run.runId, run.binding);
+        const resumed = createGenerationRunService({ repository: f.repository, dispatch: () => new Promise(() => {}) });
+        const next = resumed.execute({ ...f.request(run.runId, 'last'), preAnswer });
+        await vi.advanceTimersByTimeAsync(105_000);
+        const receipt = await next;
+        expect(receipt.failureCode).toBe('GENERATION_REASONING_LIMIT_EXCEEDED');
+        expect(receipt.budget.attempts.map(attempt => attempt.preAnswerMs)).toEqual([105_000, 105_000, 105_000]);
+        await expect(resumed.execute({ ...f.request(run.runId, 'blocked'), preAnswer })).rejects.toThrow('GENERATION_REASONING_LIMIT_EXCEEDED');
+        expect(f.repository.budget(run.rootActionId).attempts).toHaveLength(3);
+    });
+});

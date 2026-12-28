@@ -662,7 +662,7 @@ export interface LLMChannels {
     return: ModelDiscoveryResult
   }
   'llm:save-model': {
-    args: [model: ModelProfile, options?: { clearReasoningMapping?: boolean }]
+    args: [model: ModelProfile, options?: SaveModelOptions]
     return: { success: boolean; failure?: Failure }
   }
   'llm:delete-model': {
@@ -959,6 +959,7 @@ export interface ModelExecutionLeaseReceipt {
 
 interface LLMResponseBase {
   content: string
+  thinking?: boolean
   usage?: TokenUsage
   error?: string
   httpFailure?: { status: number; body: string }
@@ -969,7 +970,6 @@ export type LLMResponse =
   | (LLMResponseBase & {
       success: false
       finishReason: LLMFinishReason
-      thinking?: boolean
     })
 
 export interface ConnectionTestRequest {
@@ -990,7 +990,13 @@ export type LLMFinishReason =
   | 'error'
   | 'unknown'
 
+export interface SaveModelOptions {
+  clearReasoningMapping?: boolean
+  deferAutoProbe?: boolean
+}
+
 export interface TokenUsage {
+  reasoningTokens?: number
   promptTokens: number | null
   completionTokens: number | null
   totalTokens: number | null

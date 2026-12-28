@@ -539,12 +539,17 @@ export class GenerationRunRepository {
             fail('GENERATION_INVOCATION_CONFLICT');
         return this.receipt(row.attempt_id);
     }
-    reserve(runId: string, nonce: string, requestHash: string, reservedTokens: number, requestedOutputTokens: number, usagePolicy?: ProviderUsagePolicy, purpose?: string, replayTask?: import('../../src/services/generation/generation-harness').GenerationTask, budgetDecision?: import('../../src/services/generation/task-budget-planner').TaskBudgetDecision, reconciliationInjected?: boolean, reasoning?: ProviderReasoningDirective | null): GenerationExecutionReceipt {
+    reserve(runId: string, nonce: string, requestHash: string, reservedTokens: number, requestedOutputTokens: number, usagePolicy?: ProviderUsagePolicy, purpose?: string, replayTask?: import('../../src/services/generation/generation-harness').GenerationTask, budgetDecision?: import('../../src/services/generation/task-budget-planner').TaskBudgetDecision, reconciliationInjected?: boolean, reasoning?: ProviderReasoningDirective | null, compatibilityRetryOf?: string): GenerationExecutionReceipt {
         return this.transaction(() => {
             this.assertBlueprintRecoveryWritable(runId);
             this.assertPlotOutlineWritable(runId);
             const prior = this.findInvocation(runId, nonce, requestHash);
-            if (prior)
+            if (compatibilityRetryOf) {
+                if (prior?.attempt.attemptId !== compatibilityRetryOf || prior.failureCode !== 'GENERATION_REASONING_REJECTED'
+                    || prior.artifact?.text.trim() || reasoning) fail('GENERATION_INVOCATION_CONFLICT');
+                this.db().prepare("UPDATE generation_attempts SET invocation_nonce=?,attempt_json=json_set(attempt_json,'$.supersededByCompatibilityRetry',json('true')) WHERE attempt_id=?")
+                    .run('reasoning-rejected:' + compatibilityRetryOf, compatibilityRetryOf);
+            } else if (prior)
                 return prior;
             if (!nonce || !isContentHash(requestHash))
                 fail('GENERATION_INVOCATION_INVALID');
@@ -1052,6 +1057,10 @@ export class GenerationRunRepository {
             this.db().prepare('UPDATE generation_attempts SET usage_receipt_json=? WHERE attempt_id=?').run(encode({ ...JSON.parse(row.usage_receipt_json), visibleComposition: stored }), row.attempt_id);
             return next;
         });
+    }
+    recordPreAnswer(attemptId: string, elapsedMs: number): void {
+        this.db().prepare(`UPDATE generation_attempts SET attempt_json=json_set(attempt_json,'$.preAnswerMs',?)
+            WHERE attempt_id=? AND json_extract(attempt_json,'$.status')='dispatch-marked'`).run(elapsedMs, attemptId);
     }
     settle(attemptId: string, usage: GenerationUsageReceipt | null, finishReason: string | null = null, failureCode?: string,
         diagnostics?: import('../../src/shared/generation-contract').GenerationTransportDiagnostics): GenerationExecutionReceipt {

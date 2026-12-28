@@ -1,6 +1,6 @@
 import type { ModelProfile } from '../../../shared/ipc-channels'
 import { resolveModelProfileReasoningSource } from '../../../shared/provider-presets'
-import { isAutoProbeControlledCoverage, isAutoProbeCoverageComplete } from '../../../shared/reasoning-auto-probe'
+import { isAutoProbeControlledCoverage, isAutoProbeCoverageComplete, isAutoProbeRecordFresh, isMatchingAutoProbeRecord } from '../../../shared/reasoning-auto-probe'
 import { useLLMStore } from '../../../stores/llm-store'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { Notice } from '../../ui/Notice'
@@ -11,7 +11,10 @@ export default function ModelConnectedNotice({ model }: { model: ModelProfile })
   const name = model.name || model.modelName
 
   const isRunning = autoProbePhase === 'running'
-  const showProbed = autoProbePhase === 'probed' && resolveModelProfileReasoningSource(model) === 'probed'
+  const record = model.reasoningAutoProbe
+  const status = !isRunning && record && isMatchingAutoProbeRecord(model) && isAutoProbeRecordFresh(record)
+    ? record.status : undefined
+  const showProbed = (status === 'probed' || !record && autoProbePhase === 'probed') && resolveModelProfileReasoningSource(model) === 'probed'
   const fullCoverage = showProbed && isAutoProbeCoverageComplete(model)
   const controlledCoverage = showProbed && isAutoProbeControlledCoverage(model)
 
@@ -24,6 +27,16 @@ export default function ModelConnectedNotice({ model }: { model: ModelProfile })
             'Adapting reasoning control automatically (a few short test requests will be sent)…',
             '思考制御を自動で調整しています（短いテストリクエストを数回送信します）…',
           )}
+        </p>
+      )}
+      {status === 'non-reasoning' && (
+        <p data-auto-probe-notice="non-reasoning">
+          {text('未检测到思考输出。', 'No reasoning output was detected.', '思考出力は検出されませんでした。')}
+        </p>
+      )}
+      {(status === 'uncontrollable' || status === 'unobservable') && (
+        <p data-auto-probe-notice={status}>
+          {text('未能验证思考控制，生成时仍会使用安全上限。', 'Reasoning control could not be verified. Safety limits still apply.', '思考制御を確認できませんでした。生成時の安全上限は引き続き適用されます。')}
         </p>
       )}
       {showProbed && (

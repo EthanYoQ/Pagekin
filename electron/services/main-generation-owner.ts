@@ -1,3 +1,8 @@
+import { IMPORT_RUN_BLUEPRINT_BATCH_SIZE, type ImportRunExecutionAuthority } from '../../src/shared/import-run'
+import { resolveAutoProbeFingerprint } from '../../src/shared/reasoning-auto-probe'
+import { resolveReasoningPolicy } from '../../src/shared/reasoning-policy'
+import { isLocalModelEndpoint } from '../../src/shared/provider-presets'
+import { applyLearnedReasoning, readinessWaitMs, type ReasoningReadiness, type ReadinessResult } from '../llm/auto-reasoning-probe'
 import type Database from 'better-sqlite3'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -11,7 +16,7 @@ import { generationOutputContract, tightenMaterialBudget, type GenerationAuthorI
 import type { MainGenerationExecuteReceipt, MainGenerationRunHandle, MainGenerationRunSummary, MainGenerationRunView, MainGenerationSnapshot } from '../../src/services/generation/generation-runtime'
 import type { ModelProfile, ModelExecutionLeaseReceipt, LLMFinishReason } from '../../src/shared/ipc-channels'
 import type { CreativeStrategy } from '../../src/shared/reasoning-types'
-import { GENERATION_FAILURE_CODES, tokenLiability, type GenerationFailureCode } from '../../src/shared/generation-contract'
+import { GENERATION_FAILURE_CODES, rootBudgetExhausted, tokenLiability, type GenerationFailureCode } from '../../src/shared/generation-contract'
 import { PROVIDER_CONTENT_FILTERED, type ProviderFailureCode } from '../llm/provider-context-length'
 import { DRAFT_RECONCILE_PURPOSE, stripDraftReconciliationBlock, withoutDraftReconciliationArtifacts } from '../../src/shared/draft-reconciliation'
 import { DRAFT_SHORT_OUTLINE_PURPOSE, draftShortOutlineBlock, stripDraftShortOutlineBlock } from '../../src/shared/draft-short-outline'
@@ -20,7 +25,7 @@ import { candidateRunIds, runIndexOf } from '../repositories/generation-run-inde
 import { isLedgerUnreadable } from '../repositories/generation-ledger-admission'
 import { getCurrentProjectPath } from '../database'
 import { ModelExecutionLeaseRegistry, createModelExecutionLeaseReceipt } from './model-execution-lease'
-import { createGenerationRunService, GENERATION_STOPPED, type GenerationRunServiceDependencies } from './generation-run-service'
+import { createGenerationRunService, GENERATION_STOPPED, REASONING_REJECTED, type GenerationRunServiceDependencies } from './generation-run-service'
 import { LLMHistoryRepository } from '../repositories/llm-repository'
 import { REVIEW_REVISION_OPERATIONS } from './review-revision-context'
 import { decodeCharacterIdentityManifest } from '../../src/shared/character-proposal-parser'
@@ -104,6 +109,7 @@ export interface MainGenerationOwnerDependencies {
   buildBinding: (selection: BeginGenerationRequest & { knowledgeSnapshot?: GenerationKnowledgeSnapshot; finalizedCharacterContextHash?: string; reviewRevisionContext?: ReviewRevisionContext; editorInlineInput?: EditorInlineInput; editorInlineInputTokens?: number; finalizationGenerationSlot?: FinalizationGenerationSlot; graphGenerationInput?: GraphGenerationInput; graphGenerationKey?: string; legacyRosterKey?: string }, model: SafeGenerationModelReceipt, policy: MainGenerationPolicy) => RunBinding
   rebuildBinding: (previous: RunBinding, model: SafeGenerationModelReceipt) => RunBinding
   onSnapshot?: (snapshot: MainGenerationSnapshot) => void
+  reasoningReadiness?: ReasoningReadiness
   onRunIdle?: () => void
   onReasoning?: (event: { projectId: string; epoch: string; rootActionId: string; runId: string; attemptId: string; text: string }) => void
   dispatch?: GenerationRunServiceDependencies['dispatch']
@@ -133,6 +139,7 @@ async function dispatchProvider(value: unknown, options: Parameters<GenerationRu
   let evidence: ProviderUsageEvidence | null = null
   let finishReason: LLMFinishReason | null = null
   let failureCode: string | null = null
+  let rejected = false
   let windowTokens: number | null = null
   await LLMFactory.getProvider(model).generateStream(model, task.messages.map(message => ({ ...message })), {
     ...plan.options, conversationId, signal: options.signal, visibleOnly: true,
@@ -140,7 +147,11 @@ async function dispatchProvider(value: unknown, options: Parameters<GenerationRu
     onReasoning: options.onReasoning,
     ...(splitsReply(task.purpose) ? { onFinalStart: options.onFinalStart } : {}),
     onDiagnostics: options.onDiagnostics,
-    onUsageEvidence: value => { evidence = value },
+    onUsageEvidence: value => {
+      evidence = value
+      if (value.reasoningTokens) options.onReasoningUsage?.()
+    },
+    onReasoningRejected: () => { rejected = true },
     onContextWindow: tokens => { windowTokens = tokens },
     onDone: (text, _usage, reason) => { options.onVisible({ kind: 'cumulative', text }); finishReason = reason },
     onError: error => {
@@ -148,6 +159,7 @@ async function dispatchProvider(value: unknown, options: Parameters<GenerationRu
       else failureCode = providerStreamFailureCode(error)
     },
   })
+  if (rejected) throw new Error(REASONING_REJECTED)
   if (failureCode === 'GENERATION_CONTEXT_LENGTH_EXCEEDED' && windowTokens !== null) throw new ProviderContextLengthError(windowTokens)
   if (failureCode || finishReason === null) throw new Error(failureCode ?? 'GENERATION_PROVIDER_FAILED')
   const usageEvidence = evidence as ProviderUsageEvidence | null
@@ -235,6 +247,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     return row ? String(JSON.parse(row).purpose ?? 'unknown') : 'unknown'
   }
   const runAttempts = (runId: string) => (deps.database.prepare('SELECT attempt_id,invocation_nonce,attempt_json,usage_receipt_json FROM generation_attempts WHERE run_id=? ORDER BY rowid').all(runId) as { attempt_id: string; invocation_nonce: string; attempt_json: string; usage_receipt_json: string }[])
+    .filter(row => !JSON.parse(row.attempt_json).supersededByCompatibilityRetry)
     .map(row => ({ attemptId: row.attempt_id, invocationNonce: row.invocation_nonce, status: String(JSON.parse(row.attempt_json).status),
       purpose: String(JSON.parse(row.usage_receipt_json).purpose ?? 'unknown') }))
   const readFailedShortOutlineTask = (run: DurableGenerationRun, failedAttemptId: string): GenerationTask => {
@@ -341,7 +354,18 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     const recordCancelled = () => record(false, null, 'cancelled')
     unrecordedCalls.add(recordCancelled)
     try {
-      const result = await providerDispatch(request, options)
+      let observed = false
+      const observe = () => {
+        if (observed || options.signal.aborted || !deps.reasoningReadiness) return
+        observed = true
+        const fingerprint = resolveAutoProbeFingerprint(model)
+        if (fingerprint && deps.loadModel(model.id)?.apiKey === model.apiKey) deps.reasoningReadiness.invalidateNegativeCache(model.id, fingerprint)
+      }
+      const result = await providerDispatch(request, { ...options, onReasoningUsage: observe, onReasoning: text => {
+        if (text.trim()) observe()
+        options.onReasoning?.(text)
+      } })
+      if (result.usage?.reasoningTokens) observe()
       record(result.finishReason === 'stop', result.usage, result.finishReason === 'stop' ? undefined : `finish:${result.finishReason ?? 'unknown'}`)
       return result
     } catch (error) {
@@ -623,7 +647,8 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     const finishReason: LLMFinishReason = receipt.failureCode ? 'error'
       : ['stop', 'length', 'content_filter', 'error', 'unknown'].includes(stored ?? '') ? stored as LLMFinishReason : 'unknown'
     const evidence = frozenModel.capabilityEvidence
-    const safeFailureCode = GENERATION_FAILURE_CODES.find(code => code === receipt.failureCode)
+    const safeFailureCode = receipt.failureCode === REASONING_REJECTED ? 'GENERATION_PROVIDER_FAILED'
+      : GENERATION_FAILURE_CODES.find(code => code === receipt.failureCode)
     const details: GenerationAttemptReceipt = { purpose: task.purpose,
       ...(receipt.diagnostics ? { diagnostics: receipt.diagnostics } : {}),
       ...(safeFailureCode ? { failureCode: safeFailureCode } : {}),
@@ -642,7 +667,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     return { outcome: finishReason === 'stop' ? { status: 'completed', content, finishReason, receipt: details }
       : { status: 'incomplete', content, finishReason, receipt: details }, run: viewOf(repository.get(receipt.run.runId)) }
   }
-  const execute = async (request: ExecuteGenerationRequest, importExecution = false, editorExecution = false, finalizationExecution = false, graphExecution = false, legacyExecution = false, shortOutlineRetryAttemptId?: string): Promise<MainGenerationExecuteReceipt> => {
+  const execute = async (request: ExecuteGenerationRequest, importExecution: ImportRunExecutionAuthority | false = false, editorExecution = false, finalizationExecution = false, graphExecution = false, legacyExecution = false, shortOutlineRetryAttemptId?: string): Promise<MainGenerationExecuteReceipt> => {
     const run = requireRun(request.handle, true)
     if (run.binding.sourceManifest.operation === 'agent-round') throw new Error('GENERATION_AGENT_ADMISSION_REQUIRED')
     if (run.binding.sourceManifest.importSlot && !importExecution) throw new Error('GENERATION_IMPORT_ADMISSION_REQUIRED')
@@ -734,35 +759,75 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     legacyRosters.assertMutable(run)
     if (run.binding.sourceManifest.operation === 'character-architecture') sizeCharacterDetails(run)
     const operation = (async () => {
-    const latestRun = repository.get(run.runId)
-    const latestBudget = repository.budget(run.rootActionId)
-    if (latestBudget.blockedCode) throw new Error('GENERATION_DISPATCH_BLOCKED')
-    if (latestRun.status === 'cancelled' || latestBudget.root.status === 'cancelled') {
-      throw new Error('GENERATION_ACTION_CANCELLED')
-    }
-    if (latestRun.status !== 'running') throw new Error('GENERATION_DISPATCH_BLOCKED')
-    const current = deps.rebuildBinding(run.binding, currentModelReceipt(run.binding))
-    if (!isDeepStrictEqual(current, run.binding)) throw new Error(isDeepStrictEqual(deps.rebuildBinding(run.binding, modelReceipt(run.binding)), run.binding)
-      ? 'GENERATION_SOURCE_CHANGED_MODEL' : 'GENERATION_SOURCE_CHANGED')
-    const leaseId = runLeases.get(run.runId)
-    if (!leaseId) throw new Error('GENERATION_RESUME_REQUIRED')
-    const model = deps.leases.resolve(leaseId)
-    const creativeStrategy = deps.database.prepare("SELECT creative_strategy FROM project_core WHERE id='main'").pluck().get() as CreativeStrategy | undefined
-    const plan = buildMainGenerationPlan(model, modelReceipt(run.binding), task, repository.budget(run.rootActionId), creativeStrategy)
-    assertCurrent()
-    const receipt = await service.execute({ runId: run.runId, invocationNonce: request.invocationNonce, requestHash,
-      providerRequest: { runId: run.runId, model, task, plan, conversationId: run.rootActionId } satisfies ProviderRequest, reservedTokens: plan.reservedTokens,
-      requestedOutputTokens: plan.requestedOutputTokens, inputUpperBoundTokens: plan.inputUpperBoundTokens,
-      reasoningUpperBoundTokens: plan.reasoningUpperBoundTokens, usagePolicy: plan.usagePolicy, purpose: task.purpose,
-      reasoning: plan.options.reasoning ?? null,
-      ...(plan.budgetDecision ? { budgetDecision: plan.budgetDecision } : {}),
-      ...(run.binding.sourceManifest.importSlot || materialDecision?.shortOutlinePromptHash || repository.readPlotOutline(run.runId) ? { replayTask: task } : {}),
-      ...(reconciliationInjected ? { reconciliationInjected } : {}) })
-    if (receipt.failureCode || receipt.unsavedTail) volatileReceipts.set(receipt.attempt.attemptId, receipt)
-    assertCurrent()
-    const snapshot = snapshotOf(receipt)
-    if (snapshot) deps.onSnapshot?.(snapshot)
-    return outcomeOf(receipt, task)
+      const validate = () => {
+        assertCurrent()
+        const latestRun = repository.get(run.runId)
+        const latestBudget = repository.budget(run.rootActionId)
+        if (latestBudget.blockedCode) throw new Error('GENERATION_DISPATCH_BLOCKED')
+        if (latestRun.status === 'cancelled' || latestBudget.root.status === 'cancelled') {
+          throw new Error('GENERATION_ACTION_CANCELLED')
+        }
+        if (rootBudgetExhausted(latestBudget.policy, latestBudget.attempts, latestBudget.activeElapsedMs)) throw new Error('ROOT_BUDGET_EXHAUSTED')
+        if (latestRun.status !== 'running' || latestBudget.root.status !== 'active') throw new Error('GENERATION_DISPATCH_BLOCKED')
+        const current = deps.rebuildBinding(run.binding, currentModelReceipt(run.binding))
+        if (!isDeepStrictEqual(current, run.binding)) throw new Error(isDeepStrictEqual(deps.rebuildBinding(run.binding, modelReceipt(run.binding)), run.binding)
+          ? 'GENERATION_SOURCE_CHANGED_MODEL' : 'GENERATION_SOURCE_CHANGED')
+        const leaseId = runLeases.get(run.runId)
+        if (!leaseId) throw new Error('GENERATION_RESUME_REQUIRED')
+        return deps.leases.resolve(leaseId)
+      }
+      const leased = validate()
+      const gate = deps.reasoningReadiness
+      const capturedKey = gate && deps.loadModel(leased.id)?.apiKey
+      const readiness = gate && await service.waitForReadiness(run.rootActionId, signal =>
+        gate.ensureReady(leased, { signal, waitMs: readinessWaitMs(leased) }))
+      if (readiness?.kind === 'cancelled') throw new Error('GENERATION_CANCELLED')
+      const dispatch = async (resolution?: ReadinessResult, compatibilityRetryOf?: string): Promise<GenerationExecutionReceipt> => {
+        const snapshot = resolution ? validate() : leased
+        const latest = resolution && deps.loadModel(snapshot.id)
+        if (resolution) {
+          if (latest?.apiKey !== capturedKey) throw new Error('GENERATION_SOURCE_CHANGED_MODEL')
+          reviewRevisions.assertMutable(run.runId)
+          imports.assertMutable(run)
+          if (importExecution) imports.assertExecution(run, importExecution)
+          finalizations.assertMutable(run)
+          graphs.assertMutable(run)
+          legacyRosters.assertMutable(run)
+        }
+        const model = resolution ? applyLearnedReasoning({ ...snapshot, reasoningAutoProbe: latest?.reasoningAutoProbe }, resolution) : snapshot
+        const creativeStrategy = deps.database.prepare("SELECT creative_strategy FROM project_core WHERE id='main'").pluck().get() as CreativeStrategy | undefined
+        const plan = buildMainGenerationPlan(model, modelReceipt(run.binding), task, repository.budget(run.rootActionId), creativeStrategy)
+        assertCurrent()
+        const stage = task.reasoningStage ?? (task.output === 'visible-text' ? 'drafting' : 'planning')
+        const effective = resolveReasoningPolicy({ model, stage, creativeStrategy }).effective
+        const importBatches = importExecution ? Math.ceil(imports.context(run).totalChapters / IMPORT_RUN_BLUEPRINT_BATCH_SIZE) : undefined
+        const receipt = await service.execute({ runId: run.runId, invocationNonce: request.invocationNonce, requestHash, compatibilityRetryOf,
+          preAnswer: { stage: stage !== 'extraction' && effective === 'low' ? 'general' : stage, local: isLocalModelEndpoint(model), importBatches },
+          providerRequest: { runId: run.runId, model, task, plan, conversationId: run.rootActionId } satisfies ProviderRequest, reservedTokens: plan.reservedTokens,
+          requestedOutputTokens: plan.requestedOutputTokens, inputUpperBoundTokens: plan.inputUpperBoundTokens,
+          reasoningUpperBoundTokens: plan.reasoningUpperBoundTokens, usagePolicy: plan.usagePolicy, purpose: task.purpose,
+          reasoning: plan.options.reasoning ?? null,
+          ...(plan.budgetDecision ? { budgetDecision: plan.budgetDecision } : {}),
+          ...(run.binding.sourceManifest.importSlot || materialDecision?.shortOutlinePromptHash || repository.readPlotOutline(run.runId) ? { replayTask: task } : {}),
+          ...(reconciliationInjected ? { reconciliationInjected } : {}) })
+        if (receipt.failureCode === REASONING_REJECTED && !compatibilityRetryOf && gate && plan.options.reasoning && !receipt.artifact?.text.trim()) {
+          assertCurrent()
+          const fingerprint = resolveAutoProbeFingerprint(model)
+          if (fingerprint && deps.loadModel(model.id)?.apiKey === model.apiKey) gate.quarantineDirective(model.id, fingerprint, plan.options.reasoning)
+          const budget = receipt.budget
+          if (!rootBudgetExhausted(budget.policy, budget.attempts, budget.activeElapsedMs)
+            && budget.attempts.reduce((sum, item) => sum + tokenLiability(item), 0) + plan.reservedTokens <= budget.policy.maxTokenLiability) {
+            return dispatch({ kind: 'uncontrolled', reason: 'quarantined' }, receipt.attempt.attemptId)
+          }
+        }
+        return receipt
+      }
+      const receipt = await dispatch(readiness)
+      if (receipt.failureCode || receipt.unsavedTail) volatileReceipts.set(receipt.attempt.attemptId, receipt)
+      assertCurrent()
+      const snapshot = snapshotOf(receipt)
+      if (snapshot) deps.onSnapshot?.(snapshot)
+      return outcomeOf(receipt, task)
     })()
     pending.set(key, { hash: requestHash, operation: run.binding.sourceManifest.operation, promise: operation })
     try { return await operation } finally {
@@ -1795,15 +1860,15 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         const running = pending.get(JSON.stringify([run.runId, invocationNonce]))
         return running ? running.promise : outcomeOf(repository.receipt(prior.attempt_id), usage.replayTask)
       }
-      const count = deps.database.prepare('SELECT COUNT(*) FROM generation_attempts WHERE run_id=?').pluck().get(run.runId) as number
+      const count = runAttempts(run.runId).length
       if (count !== request.ordinal) throw new Error('GENERATION_IMPORT_ORDINAL_GAP')
       imports.assertMutable(run)
       imports.assertExecution(run, request.execution)
-      const previous = repository.budget(run.rootActionId).attempts.map(attempt => repository.receipt(attempt.attemptId)).filter(receipt => receipt.run.runId === run.runId)
+      const previous = runAttempts(run.runId).map(attempt => repository.receipt(attempt.attemptId))
       if (previous.some(receipt => receipt.result?.finishReason !== 'stop')) throw new Error('GENERATION_IMPORT_PREVIOUS_ATTEMPT_INCOMPLETE')
       imports.abandonIfUnableToRequest(run)
       const current = viewOf(run).nonReplayable ? await resume(request.handle) : viewOf(run)
-      return execute({ handle: current.handle, invocationNonce, task: request.task }, true)
+      return execute({ handle: current.handle, invocationNonce, task: request.task }, request.execution)
     },
     characterProposals: characters,
     approveCharacterProposal: (request: ApproveCharacterProposalRequest) => {

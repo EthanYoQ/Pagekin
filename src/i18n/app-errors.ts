@@ -248,6 +248,7 @@ const ERROR_KEYS = {
   PROVIDER_REQUEST_FAILED: 'error.generationProviderFailed',
   NETWORK_ERROR: 'error.generationNetworkFailed',
   GENERATION_CONTEXT_LENGTH_EXCEEDED: 'error.generationContextLengthExceeded',
+  GENERATION_REASONING_LIMIT_EXCEEDED: 'error.generationReasoningLimitExceeded',
   GENERATION_PROVIDER_AUTH_FAILED: 'error.generationProviderAuthFailed',
   GENERATION_FAILED: 'error.generationRequestFailed',
   GENERATION_AGENT_ACTION_LIMIT: 'error.generationRequestFailed',

@@ -1,3 +1,5 @@
+import { resolveAutoProbeFingerprint } from '../../../src/shared/reasoning-auto-probe'
+import type { ReasoningReadiness, ReadinessResult } from '../../llm/auto-reasoning-probe'
 import { planBlueprintGenerationCost } from '../../../src/services/workflows/blueprint-batch-policy'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -74,7 +76,7 @@ const emptyKnowledge = (query: string): GenerationKnowledgeSnapshotV2 => ({ vers
 function fixture(dispatch?: GenerationRunServiceDependencies['dispatch'], silicon = false,
   onReasoning?: (event: { projectId: string; epoch: string; rootActionId: string; runId: string; attemptId: string; text: string }) => void,
   onSnapshot?: import('../main-generation-owner').MainGenerationOwnerDependencies['onSnapshot'],
-  onRunIdle?: import('../main-generation-owner').MainGenerationOwnerDependencies['onRunIdle']) {
+  onRunIdle?: import('../main-generation-owner').MainGenerationOwnerDependencies['onRunIdle'], reasoningReadiness?: ReasoningReadiness) {
   const base = path.resolve('.runtime/.cache/novel-quality-modernization/s05-owner-tests')
   fs.mkdirSync(base, { recursive: true })
   const root = fs.mkdtempSync(path.join(base, 'owner-'))
@@ -103,7 +105,7 @@ function fixture(dispatch?: GenerationRunServiceDependencies['dispatch'], silico
       rememberContextWindow: (_snapshot, tokens) => { Object.assign(model, withLearnedContextWindow(model, tokens)) },
       onReasoning,
       onSnapshot,
-      onRunIdle,
+      onRunIdle, reasoningReadiness,
       buildBinding: (selection, modelReceipt, policy) => buildGenerationSourceBinding(sourceDeps, { ...selection, projectId: 'project', epoch: capturedEpoch,
         modelReceipt, policy, outputContract: generationOutputContract(selection) }).binding,
       rebuildBinding: (previous, modelReceipt) => rebuildGenerationSourceBinding(sourceDeps, previous, capturedEpoch, modelReceipt, readMainGenerationPolicy(previous.sourceManifest.policy)).binding,
@@ -121,7 +123,7 @@ function fixture(dispatch?: GenerationRunServiceDependencies['dispatch'], silico
   }
 }
 function syntheticStream(includeUsage = true) {
-  const fetch = vi.fn<(url: string, options: RequestInit) => Promise<{ ok: boolean; body: ReadableStream<Uint8Array> }>>(async () => ({ ok: true, body: new ReadableStream({ start(controller) {
+  const fetch = vi.fn<(url: string, options: RequestInit) => Promise<{ ok: boolean; body: ReadableStream<Uint8Array> | null }>>(async () => ({ ok: true, body: new ReadableStream({ start(controller) {
     controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"reasoning_content":"隐藏推理","content":" 正文\\n"},"finish_reason":"stop"}]}\n\n'
       + (includeUsage ? 'data: {"choices":[],"usage":{"prompt_tokens":50,"completion_tokens":12,"total_tokens":62}}\n\n' : '') + 'data: [DONE]\n\n'))
     controller.close()
@@ -5996,5 +5998,83 @@ describe('main generation owner onRunIdle', () => {
     const result = await execution
     expect(result.outcome.status).toBe('incomplete')
     expect(idleStates).toEqual([false])
+  })
+})
+
+describe('reasoning readiness before dispatch', () => {
+  const mapping = { adapter: 'openai-reasoning-effort', supportedEfforts: ['low'], providerValues: { low: 'low' } } as const
+  const gate = (ensureReady: ReasoningReadiness['ensureReady']) => ({
+    ensureReady: vi.fn(ensureReady), quarantineDirective: vi.fn(), invalidateNegativeCache: vi.fn(),
+  })
+
+  it('uses a newly learned low setting without changing the lease and skips readiness for duplicates and replay', async () => {
+    const fetch = syntheticStream()
+    let release!: (result: ReadinessResult) => void
+    const readiness = gate(() => new Promise(resolve => { release = resolve }))
+    const f = fixture(undefined, false, undefined, undefined, undefined, readiness)
+    const { handle } = f.owner.begin(f.begin)
+    const request = { handle, invocationNonce: 'ready', task }
+    const first = f.owner.execute(request), second = f.owner.execute(request)
+    expect(fetch).not.toHaveBeenCalled()
+    f.model.reasoningAutoProbe = { version: 2, status: 'probed', probedFor: resolveAutoProbeFingerprint(f.model)!,
+      probedAt: new Date().toISOString(), mapping }
+    release({ kind: 'verified', mapping })
+    const result = await first
+    expect(result.outcome.status).toBe('completed')
+    expect(await second).toEqual(result)
+    expect((await f.owner.execute(request)).outcome.receipt.visibleArtifact).toEqual(result.outcome.receipt.visibleArtifact)
+    expect(readiness.ensureReady).toHaveBeenCalledTimes(1)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(String(fetch.mock.calls[0][1].body)).reasoning_effort).toBe('low')
+    expect(f.model.reasoningMapping).toBeUndefined()
+  })
+
+  it.each(['pause', 'cancel', 'suspendForProjectClose'] as const)('aborts the wait on %s without a physical attempt', async action => {
+    const readiness = gate((_model, { signal }) => new Promise(resolve => {
+      signal.addEventListener('abort', () => resolve({ kind: 'cancelled' }), { once: true })
+    }))
+    const dispatch = vi.fn()
+    const f = fixture(dispatch, false, undefined, undefined, undefined, readiness)
+    const { handle } = f.owner.begin(f.begin)
+    const pending = f.owner.execute({ handle, invocationNonce: 'waiting', task })
+    f.owner[action](handle)
+    expect(readiness.ensureReady.mock.calls[0][1].signal.aborted).toBe(true)
+    await expect(pending).rejects.toThrow('GENERATION_CANCELLED')
+    expect(f.db.prepare('SELECT count(*) FROM generation_attempts').pluck().get()).toBe(0)
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+
+  it.each([400, 422])('quarantines a %i rejection and records exactly one compatibility retry', async status => {
+    const fetch = syntheticStream()
+    fetch.mockImplementationOnce(async () => Response.json({ error: { param: 'reasoning_effort', code: 'unsupported_parameter' } }, { status }))
+    const readiness = gate(async () => ({ kind: 'verified', mapping }))
+    const f = fixture(undefined, false, undefined, undefined, undefined, readiness)
+    const { handle } = f.owner.begin(f.begin)
+    const request = { handle, invocationNonce: 'reject', task }
+    const result = await f.owner.execute(request)
+    expect(result.outcome.status).toBe('completed')
+    expect(readiness.quarantineDirective).toHaveBeenCalledExactlyOnceWith(f.model.id, resolveAutoProbeFingerprint(f.model),
+      { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' })
+    expect(result.run.ledger?.physicalRequests).toBe(2)
+    const logicalAttempt = f.db.prepare('SELECT attempt_id FROM generation_attempts WHERE invocation_nonce=?').pluck().get('reject')
+    expect(logicalAttempt).toBe(result.outcome.receipt.visibleArtifact?.attemptId)
+    expect(JSON.parse(String(fetch.mock.calls[1][1].body))).not.toHaveProperty('reasoning_effort')
+    expect((await f.owner.execute(request)).outcome.content).toBe(result.outcome.content)
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('observes reasoning immediately despite cached non-reasoning evidence', async () => {
+    const readiness = gate(async () => ({ kind: 'uncontrolled', reason: 'non-reasoning' }))
+    const f = fixture(async (_request, options) => {
+      options.onReasoning?.('reasoning')
+      expect(readiness.invalidateNegativeCache).toHaveBeenCalledOnce()
+      options.onVisible({ kind: 'delta', text: 'answer' })
+      return { finishReason: 'stop', usage: null }
+    }, false, undefined, undefined, undefined, readiness)
+    f.model.reasoningAutoProbe = { version: 2, status: 'non-reasoning', probedAt: new Date().toISOString(),
+      probedFor: resolveAutoProbeFingerprint(f.model)! }
+    const { handle } = f.owner.begin(f.begin)
+    await f.owner.execute({ handle, invocationNonce: 'drift', task })
+    expect(readiness.invalidateNegativeCache).toHaveBeenCalledExactlyOnceWith(f.model.id, resolveAutoProbeFingerprint(f.model))
   })
 })

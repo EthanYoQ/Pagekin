@@ -179,11 +179,14 @@ export class OpenAIProvider implements ILLMProvider {
       promptTokens: data.usage.prompt_tokens,
       completionTokens: data.usage.completion_tokens,
       totalTokens: data.usage.total_tokens,
+      ...(typeof data.usage.completion_tokens_details?.reasoning_tokens === 'number'
+        ? { reasoningTokens: data.usage.completion_tokens_details.reasoning_tokens } : {}),
     } : undefined
 
     const thinking = Boolean(message?.reasoning_content || message?.reasoning || data.usage?.completion_tokens_details?.reasoning_tokens)
       || /<think>/iu.test(message?.content ?? '')
-    return read.settle({ content: finalContent, finishReason, usage, thinking })
+    const response = read.settle({ content: finalContent, finishReason, usage, thinking })
+    return response.success && thinking ? { ...response, thinking } : response
   }
 
   async generateStream(model: ModelProfile, messages: Array<{ role: string; content: string }>, opts: LLMStreamOptions): Promise<void> {

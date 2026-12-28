@@ -68,6 +68,7 @@ export class ImportGeneration {
     const outputs = attemptIds.map((attemptId, index): 'usable' | 'blank' | 'rejected' | 'skipped' => {
       let receipt
       try { receipt = this.runs.receipt(attemptId, budget) } catch { return 'rejected' }
+      if (receipt.attempt.supersededByCompatibilityRetry) return 'skipped'
       if (index === attemptIds.length - 1 && receipt.result?.finishReason !== 'stop' && this.purpose(attemptId) === IMPORT_CARD_RECOVERY_PURPOSE) return 'skipped'
       const artifact = receipt.artifact
       if (receipt.result?.finishReason !== 'stop') return 'rejected'

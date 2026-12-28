@@ -4,7 +4,7 @@ import { caughtFailure } from '../../i18n/app-errors'
 import type { MessageKey } from '../../i18n/messages/en-US'
 import type { ModelProviderResourceId } from '../../shared/model-provider-resources'
 import { useLLMStore } from '../../stores/llm-store'
-import type { ConnectionTestResult, DiscoveredModel, ModelDiscoveryErrorCode, ModelProfile } from '../../shared/ipc-channels'
+import type { ConnectionTestResult, DiscoveredModel, ModelDiscoveryErrorCode, ModelProfile, SaveModelOptions } from '../../shared/ipc-channels'
 import { LOW_VRAM_EMBEDDING_OPTIONS, normalizeEmbeddingOptions } from '../../shared/embedding-options'
 import type { ModelCapabilities, ProviderPreset } from '../../shared/provider-presets'
 import { hasRequiredApiKey, isLocalModelEndpoint, isLocalProvider, parseHttpEndpoint, resolveModelProfileBudgetCapabilities } from '../../shared/provider-presets'
@@ -133,8 +133,8 @@ export function ModelForm({
 }: {
   model: ModelProfile
   onChange: (m: ModelProfile) => void
-  confirmSave: (model: ModelProfile, options?: { clearReasoningMapping?: boolean }) => Promise<boolean>
-  onSave: (model: ModelProfile, connected: boolean, options?: { clearReasoningMapping?: boolean }) => void
+  confirmSave: (model: ModelProfile, options?: SaveModelOptions) => Promise<boolean>
+  onSave: (model: ModelProfile, connected: boolean, options?: SaveModelOptions) => void
   onCancel: () => void
   saving: boolean
   purposeOptions: ModelProfile['purposes']
@@ -418,7 +418,7 @@ export function ModelForm({
           setDiscovery(current => current.status === 'failed' ? { status: 'idle' } : current)
           if (!silentSuccess) {
             toast.success(result.thinkingOnly
-              ? text('已连通。这是思考模型，测试回复被思考占满，写作时不受影响。', 'Connected. This is a reasoning model, and its thinking used up the test reply. Writing is not affected.', '接続できました。これは思考モデルで、テストの応答が思考で埋まりました。執筆には影響しません。')
+              ? text('已连通。这是思考模型，测试回复被思考占满。', 'Connected. This is a reasoning model, and its thinking used up the test reply.', '接続できました。これは思考モデルで、テストの応答が思考で埋まりました。')
               : text('连接成功', 'Connection succeeded', '接続に成功しました。'))
           }
         }
@@ -430,13 +430,11 @@ export function ModelForm({
 
   const saveDraft = (draft: ModelProfile | null, connected: boolean) => {
     if (!draft) return
-    onSave(
-      draft,
-      connected,
-      reasoningCleared.current && draft.reasoningMapping === undefined
-        ? { clearReasoningMapping: true }
-        : undefined,
-    )
+    const clear = reasoningCleared.current && draft.reasoningMapping === undefined
+    onSave(draft, connected, clear || !connected ? {
+      ...(clear && { clearReasoningMapping: true }),
+      ...(!connected && { deferAutoProbe: true }),
+    } : undefined)
   }
 
   const handleSave = async () => {

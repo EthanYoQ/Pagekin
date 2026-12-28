@@ -41,6 +41,8 @@ export interface PhysicalAttempt {
   status: 'reserved' | 'dispatch-marked' | 'settled' | 'unknown' | 'cancelled-before-dispatch'
   reservedTokens: number
   requestedOutputTokens: number
+  supersededByCompatibilityRetry?: true
+  preAnswerMs?: number
   actualTokens?: number
 }
 export interface RootBudget {
@@ -99,7 +101,7 @@ export async function assertVisibleSnapshot(previous: VisibleArtifact, next: Vis
     || JSON.stringify(previous.fingerprint) !== JSON.stringify(next.fingerprint)) throw new Error('ARTIFACT_SNAPSHOT_CONFLICT')
 }
 
-export const TERMINAL_PROVIDER_FAILURE_CODES = ['GENERATION_CONTEXT_LENGTH_EXCEEDED', 'GENERATION_PROVIDER_AUTH_FAILED'] as const
+export const TERMINAL_PROVIDER_FAILURE_CODES = ['GENERATION_CONTEXT_LENGTH_EXCEEDED', 'GENERATION_PROVIDER_AUTH_FAILED', 'GENERATION_REASONING_LIMIT_EXCEEDED'] as const
 export type TerminalProviderFailureCode = typeof TERMINAL_PROVIDER_FAILURE_CODES[number]
 
 export const GENERATION_FAILURE_CODES = ['GENERATION_PROVIDER_FAILED', 'NETWORK_ERROR', ...TERMINAL_PROVIDER_FAILURE_CODES,

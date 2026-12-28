@@ -1,7 +1,15 @@
+import { isDeepStrictEqual } from 'node:util'
+import { sameModelIdentity } from '../../src/shared/model-profile-draft'
+import { hasRequiredApiKey, isLocalModelEndpoint, isMatchingProbedMapping, resolveModelProfileReasoningMapping, resolveModelProfileReasoningSource } from '../../src/shared/provider-presets'
 import type { ModelProfile } from '../../src/shared/ipc-channels'
 import {
   applyAutoProbeResultToStoredModel,
   isAutoReasoningProbeEligible,
+  hasControlledReasoningPreset,
+  isAutoProbeRecordFresh,
+  isMatchingAutoProbeRecord,
+  isProbeGenerationModel,
+  supportsReasoningProbe,
   isTerminalAutoProbeStatus,
   resolveAutoProbeFingerprint,
   sameReasoningFingerprint,
@@ -10,35 +18,89 @@ import type {
   ReasoningAutoProbeEvent,
   ReasoningAutoProbePhase,
   ReasoningMappingFingerprint,
-  ReasoningProbeResult,
+  ProviderReasoningDirective,
+  VerifiedReasoningMapping,
 } from '../../src/shared/reasoning-types'
+import { mappingSupportsDirective } from '../../src/shared/reasoning-types'
+import { OMIT_REASONING } from './generation-parameter-policy'
 import { withoutKeys } from './provider-http-failure'
-import { probeDeadlineMs, probeModelReasoning } from './reasoning-probe'
+import { probeDeadlineMs, probeModelReasoning, standardLowCandidate } from './reasoning-probe'
 
 export interface AutoReasoningProbeCoordinatorOptions {
   loadModelsForUpdate: () => ModelProfile[]
   saveModels: (models: ModelProfile[]) => void
-  probe?: (model: ModelProfile, signal: AbortSignal) => Promise<ReasoningProbeResult>
+  probe?: (model: ModelProfile, signal: AbortSignal, options: Parameters<typeof probeModelReasoning>[2]) => ReturnType<typeof probeModelReasoning>
   emit: (event: ReasoningAutoProbeEvent) => void
-  isModelInGeneration?: (modelId: string) => boolean
   now?: () => string
   timeoutMs?: number
   reportError?: (message: string) => void
 }
 
-export interface AutoReasoningProbeCoordinator {
-  schedule: (modelId: string) => { started: boolean }
-  cancel: (modelId: string) => void
-  cancelAll: () => void
-  flushDeferred: () => void
+export type ReadinessResult =
+  | { kind: 'verified'; mapping: VerifiedReasoningMapping }
+  | { kind: 'provisional'; directive: ProviderReasoningDirective; mapping: VerifiedReasoningMapping }
+  | { kind: 'uncontrolled'; reason: string }
+  | { kind: 'cancelled' }
+
+export interface ReasoningReadiness {
+  ensureReady(model: ModelProfile, options: { signal: AbortSignal; waitMs: number }): Promise<ReadinessResult>
+  quarantineDirective(modelId: string, fingerprint: ReasoningMappingFingerprint, directive: ProviderReasoningDirective): void
+  invalidateNegativeCache(modelId: string, fingerprint: ReasoningMappingFingerprint): void
+}
+
+export interface AutoReasoningProbeCoordinator extends ReasoningReadiness {
+  schedule(modelId: string): { started: boolean }
+  cancel(modelId: string): void
+  cancelAll(): void
+  connectionSucceeded(model: ModelProfile): void
 }
 
 interface ActiveRun {
   controller: AbortController
   fingerprint: ReasoningMappingFingerprint
-  apiKey: string
+  model: ModelProfile
+  configEpoch: number
   runId: number
-  finished: boolean
+  local: boolean
+  timer?: ReturnType<typeof setTimeout>
+  firstUsable: Promise<ReadinessResult>
+  resolve: (result: ReadinessResult) => void
+}
+
+const delays = [60_000, 300_000, 1_800_000, 21_600_000]
+
+export function readinessWaitMs(model: ModelProfile): number {
+  return isLocalModelEndpoint(model) ? 120_000 : 60_000
+}
+
+export function applyLearnedReasoning(model: ModelProfile, readiness: ReadinessResult): ModelProfile {
+  const copy = { ...model, ...(readiness.kind === 'uncontrolled' && readiness.reason === 'quarantined' && { [OMIT_REASONING]: true }) }
+  if (readiness.kind === 'cancelled') return copy
+  if (readiness.kind === 'uncontrolled') {
+    delete copy.reasoningAutoProbe
+    if (copy.reasoningMappingProvenance?.source === 'probed' || readiness.reason === 'quarantined') {
+      delete copy.reasoningMapping
+      delete copy.reasoningMappingProvenance
+    }
+    return copy
+  }
+  if (readiness.kind === 'verified' && isDeepStrictEqual(resolveModelProfileReasoningMapping(model), readiness.mapping)
+    && (model.reasoningMapping || resolveModelProfileReasoningSource(model) === 'preset')) return copy
+  const record = model.reasoningAutoProbe
+  const fingerprint = resolveAutoProbeFingerprint(model)
+  const provenance = record?.status === 'probed' && isDeepStrictEqual(record.mapping, readiness.mapping)
+    ? { source: 'probed' as const, probedFor: record.probedFor, probedAt: record.probedAt }
+    : fingerprint
+      ? { source: 'probed' as const, probedFor: fingerprint, probedAt: new Date().toISOString() }
+      : undefined
+  return {
+    ...copy, reasoningMapping: readiness.mapping, reasoningAutoProbe: undefined,
+    reasoningMappingProvenance: provenance,
+  }
+}
+
+function sameConfig(a: ModelProfile, b: ModelProfile) {
+  return a.apiKey === b.apiKey && sameModelIdentity(a, b)
 }
 
 function sanitizeErrorSummary(error: unknown, model?: ModelProfile): string {
@@ -56,13 +118,22 @@ export function createAutoReasoningProbeCoordinator(
     saveModels,
     probe = probeModelReasoning,
     emit,
-    isModelInGeneration = () => false,
     now,
     timeoutMs,
     reportError = message => console.error(message),
   } = options
   const active = new Map<string, ActiveRun>()
-  const deferred = new Map<string, { fingerprint: ReasoningMappingFingerprint; apiKey: string; result: ReasoningProbeResult }>()
+  const epochs = new Map<string, number>()
+  const backoff = new Map<string, { count: number; until: number }>()
+  const quarantined = new Set<string>()
+  const rejected = new Map<string, ProviderReasoningDirective[]>()
+  const clock = () => now ? Date.parse(now()) : Date.now()
+  const epoch = (id: string) => epochs.get(id) ?? 0
+  const denied = (id: string, directive: ProviderReasoningDirective) =>
+    rejected.get(id)?.some(value => isDeepStrictEqual(value, directive)) ?? false
+  const reject = (id: string, directive: ProviderReasoningDirective) => {
+    if (!denied(id, directive)) rejected.set(id, [...rejected.get(id) ?? [], directive])
+  }
   let nextRunId = 1
 
   const emitSafely = (event: ReasoningAutoProbeEvent) => {
@@ -81,134 +152,193 @@ export function createAutoReasoningProbeCoordinator(
     }
   }
 
-  const finish = (modelId: string, run: ActiveRun, phase: ReasoningAutoProbePhase) => {
-    if (run.finished) return
-    run.finished = true
-    if (active.get(modelId)?.runId === run.runId) {
-      active.delete(modelId)
-      emitSafely({ modelId, phase, runId: run.runId })
+  const current = (run: ActiveRun) => active.get(run.model.id) === run && epoch(run.model.id) === run.configEpoch
+  const finish = (run: ActiveRun, phase: ReasoningAutoProbePhase, result: ReadinessResult) => {
+    const modelId = run.model.id
+    if (active.get(modelId) !== run) return
+    clearTimeout(run.timer)
+    active.delete(modelId)
+    run.resolve(result)
+    emitSafely({ modelId, phase, runId: run.runId })
+    pump()
+  }
+
+  const transient = (run: ActiveRun) => {
+    if (!current(run)) return
+    const id = run.model.id
+    const count = backoff.get(id)?.count ?? 0
+    backoff.set(id, { count: count + 1, until: clock() + delays[Math.min(count, delays.length - 1)] })
+    finish(run, 'settled', { kind: 'uncontrolled', reason: 'retryable' })
+  }
+
+  const execute = async (run: ActiveRun) => {
+    const { model, controller, fingerprint } = run
+    const id = model.id
+    run.timer = setTimeout(() => {
+      controller.abort()
+      transient(run)
+    }, timeoutMs ?? probeDeadlineMs(model) + 10_000)
+    run.timer.unref?.()
+    try {
+      const result = await probe(model, controller.signal, {
+        onRejected: directive => { if (current(run)) reject(id, directive) },
+        onProvisionalReady: (directive, mapping) => {
+          if (current(run) && !denied(id, directive)) run.resolve({ kind: 'provisional', directive, mapping })
+        },
+      })
+      if (!current(run)) return
+      if (result.status !== 'probed' && !isTerminalAutoProbeStatus(result.status)) return transient(run)
+      const models = loadModelsForUpdate()
+      const index = models.findIndex(item => item.id === id && sameConfig(item, model))
+      const updated = index < 0 ? null : applyAutoProbeResultToStoredModel(models[index], fingerprint, result, now, quarantined.has(id))
+      if (!updated) return finish(run, 'settled', { kind: 'cancelled' })
+      if (result.status === 'probed' && quarantined.has(id)
+        && rejected.get(id)?.some(directive => mappingSupportsDirective(result.mapping, directive))) {
+        return transient(run)
+      }
+      models[index] = updated
+      saveModels(models)
+      backoff.delete(id)
+      if (result.status === 'probed' && result.mapping) {
+        rejected.delete(id)
+        quarantined.delete(id)
+        finish(run, 'probed', { kind: 'verified', mapping: result.mapping })
+      } else {
+        finish(run, result.status, { kind: 'uncontrolled', reason: result.status })
+      }
+    } catch (error) {
+      if (current(run)) logError(error, model)
+      transient(run)
     }
   }
 
-  const persistProbeResult = (
-    modelId: string,
-    fingerprint: ReasoningMappingFingerprint,
-    apiKey: string,
-    result: ReasoningProbeResult,
-  ): boolean => {
-    const models = loadModelsForUpdate()
-    const idx = models.findIndex(model => model.id === modelId)
-    if (idx < 0 || models[idx].apiKey !== apiKey) return false
-    const updated = applyAutoProbeResultToStoredModel(models[idx], fingerprint, result, now)
-    if (!updated) return false
-    models[idx] = updated
-    saveModels(models)
-    return true
-  }
-
-  const cancel = (modelId: string) => {
-    deferred.delete(modelId)
-    const existing = active.get(modelId)
-    if (!existing) return
-    existing.controller.abort()
-    finish(modelId, existing, 'settled')
-  }
-
-  const cancelAll = () => {
-    deferred.clear()
-    for (const modelId of [...active.keys()]) {
-      cancel(modelId)
-    }
-  }
-
-  const flushDeferred = () => {
-    for (const [modelId, entry] of [...deferred.entries()]) {
-      if (isModelInGeneration(modelId)) continue
-      deferred.delete(modelId)
-      try {
-        if (persistProbeResult(modelId, entry.fingerprint, entry.apiKey, entry.result)) {
-          emitSafely({ modelId, phase: 'probed', runId: nextRunId++ })
-        }
-      } catch (error) {
-        logError(error)
+  function pump() {
+    for (const local of [false, true]) {
+      const runs = [...active.values()].filter(run => run.local === local)
+      let slots = (local ? 1 : 2) - runs.filter(run => run.timer).length
+      for (const run of runs) {
+        if (slots <= 0) break
+        if (run.timer || !current(run)) continue
+        slots--
+        void execute(run)
       }
     }
   }
 
-  const schedule = (modelId: string): { started: boolean } => {
-    if (typeof modelId !== 'string' || modelId.trim().length === 0) return { started: false }
-    let stored: ModelProfile | undefined
+  const cancel = (id: string) => {
+    epochs.set(id, epoch(id) + 1)
+    backoff.delete(id)
+    rejected.delete(id)
+    quarantined.delete(id)
+    const run = active.get(id)
+    if (!run) return
+    run.controller.abort()
+    finish(run, 'settled', { kind: 'cancelled' })
+  }
+
+  const start = (model: ModelProfile): ActiveRun | undefined => {
+    const modelId = model.id
+    const fingerprint = resolveAutoProbeFingerprint(model)
+    if (!fingerprint || !isAutoReasoningProbeEligible(model, clock(), quarantined.has(modelId))) return
+    const existing = active.get(modelId)
+    if (existing) {
+      if (current(existing) && sameConfig(existing.model, model) && sameReasoningFingerprint(existing.fingerprint, fingerprint)) return existing
+      cancel(modelId)
+    }
+    if ((backoff.get(modelId)?.until ?? 0) > clock()) return
+    let resolve!: ActiveRun['resolve']
+    const firstUsable = new Promise<ReadinessResult>(done => { resolve = done })
+    const run: ActiveRun = { model: structuredClone(model), runId: nextRunId++, fingerprint, configEpoch: epoch(modelId),
+      controller: new AbortController(), local: isLocalModelEndpoint(model), firstUsable, resolve }
+    active.set(modelId, run)
+    emitSafely({ modelId, phase: 'running', runId: run.runId })
+    pump()
+    return run
+  }
+
+  const schedule = (id: string) => {
+    if (typeof id !== 'string' || !id.trim()) return { started: false }
     try {
-      stored = loadModelsForUpdate().find(model => model.id === modelId)
+      const model = loadModelsForUpdate().find(item => item.id === id)
+      const previous = active.get(id)
+      const run = model && start(model)
+      return { started: !!run && previous !== run }
     } catch (error) {
       logError(error)
       return { started: false }
     }
-    if (!stored || !isAutoReasoningProbeEligible(stored, now && Date.parse(now()))) {
-      cancel(modelId)
-      return { started: false }
-    }
-    const fingerprint = resolveAutoProbeFingerprint(stored)
-    if (!fingerprint) {
-      cancel(modelId)
-      return { started: false }
-    }
-    const deferredEntry = deferred.get(modelId)
-    if (deferredEntry) {
-      if (stored.apiKey === deferredEntry.apiKey && sameReasoningFingerprint(deferredEntry.fingerprint, fingerprint)) return { started: false }
-      deferred.delete(modelId)
-    }
-    const existing = active.get(modelId)
-    if (existing) {
-      if (stored.apiKey === existing.apiKey && sameReasoningFingerprint(existing.fingerprint, fingerprint)) return { started: false }
-      cancel(modelId)
-    }
-
-    let snapshot: ModelProfile
-    try {
-      snapshot = structuredClone(stored)
-    } catch (error) {
-      logError(error, stored)
-      return { started: false }
-    }
-
-    const runId = nextRunId++
-    const controller = new AbortController()
-    const run: ActiveRun = { controller, fingerprint, apiKey: snapshot.apiKey, runId, finished: false }
-    active.set(modelId, run)
-    emitSafely({ modelId, phase: 'running', runId })
-    if (run.finished) return { started: false }
-
-    const timer = setTimeout(() => {
-      controller.abort()
-      finish(modelId, run, 'settled')
-    }, timeoutMs ?? probeDeadlineMs(snapshot) + 10_000)
-    timer.unref?.()
-
-    void (async () => {
-      let phase: ReasoningAutoProbePhase = 'settled'
-      try {
-        const result = await probe(snapshot, controller.signal)
-        if (run.finished || controller.signal.aborted || active.get(modelId)?.runId !== runId) return
-        if (result.status === 'probed' && isModelInGeneration(modelId)) {
-          deferred.set(modelId, { fingerprint, apiKey: run.apiKey, result })
-          phase = 'settled'
-          return
-        }
-        if (!persistProbeResult(modelId, fingerprint, run.apiKey, result)) return
-        if (result.status === 'probed' || isTerminalAutoProbeStatus(result.status)) {
-          phase = result.status
-        }
-      } catch (error) {
-        if (!run.finished) logError(error, snapshot)
-      } finally {
-        clearTimeout(timer)
-        finish(modelId, run, phase)
-      }
-    })()
-
-    return { started: true }
   }
 
-  return { schedule, cancel, cancelAll, flushDeferred }
+  const ensureReady: ReasoningReadiness['ensureReady'] = async (leased, { signal, waitMs }) => {
+    if (signal.aborted) return { kind: 'cancelled' }
+    const model = loadModelsForUpdate().find(item => item.id === leased.id)
+    if (!model || !sameModelIdentity(model, leased)) return { kind: 'cancelled' }
+    if (model.apiKey !== leased.apiKey) return { kind: 'uncontrolled', reason: 'credentials-changed' }
+    const mapping = resolveModelProfileReasoningMapping(model)
+    const record = model.reasoningAutoProbe
+    const fresh = record && isMatchingAutoProbeRecord(model) && isAutoProbeRecordFresh(record, clock())
+    const source = resolveModelProfileReasoningSource(model)
+    const blocked = quarantined.has(model.id) && rejected.get(model.id)?.some(directive => mappingSupportsDirective(mapping, directive))
+    if (blocked) return { kind: 'uncontrolled', reason: 'quarantined' }
+    if (mapping && (source === 'manual' || isMatchingProbedMapping(model)
+      || fresh && record.status === 'probed' || source === 'preset' && hasControlledReasoningPreset(model))) {
+      return { kind: 'verified', mapping }
+    }
+    if (!isProbeGenerationModel(model) || !supportsReasoningProbe(model) || !hasRequiredApiKey(model)) return { kind: 'uncontrolled', reason: 'ineligible' }
+    if (fresh) return { kind: 'uncontrolled', reason: record.status }
+    const run = start(model)
+    if (!run) return { kind: 'uncontrolled', reason: backoff.has(model.id) ? 'backoff' : 'ineligible' }
+    return new Promise<ReadinessResult>(resolve => {
+      const done = (result: ReadinessResult) => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', abort)
+        resolve(result)
+      }
+      const abort = () => done({ kind: 'cancelled' })
+      const timer = setTimeout(() => {
+        const { directive, mapping: low } = standardLowCandidate(model)
+        done(denied(model.id, directive) ? { kind: 'uncontrolled', reason: 'wait-timeout' }
+          : { kind: 'provisional', directive, mapping: low })
+      }, waitMs)
+      signal.addEventListener('abort', abort, { once: true })
+      if (signal.aborted) abort()
+      void run.firstUsable.then(done)
+    })
+  }
+
+  const invalidate = (id: string, fingerprint: ReasoningMappingFingerprint, directive?: ProviderReasoningDirective) => {
+    try {
+      const models = loadModelsForUpdate()
+      const index = models.findIndex(item => item.id === id)
+      const model = models[index]
+      const currentFp = model && resolveAutoProbeFingerprint(model)
+      if (!currentFp || !sameReasoningFingerprint(currentFp, fingerprint)) return
+      if (!directive && model.reasoningAutoProbe?.status !== 'non-reasoning') return
+      if (directive) {
+        if (quarantined.has(id) && denied(id, directive)) return
+        const previous = rejected.get(id) ?? []
+        cancel(id)
+        rejected.set(id, previous)
+        quarantined.add(id)
+        reject(id, directive)
+      }
+      if (model.reasoningAutoProbe) {
+        models[index] = { ...model, reasoningAutoProbe: undefined }
+        saveModels(models)
+      }
+      schedule(id)
+    } catch (error) {
+      logError(error)
+    }
+  }
+
+  return {
+    schedule, cancel, ensureReady, quarantineDirective: invalidate, invalidateNegativeCache: invalidate,
+    cancelAll: () => { for (const id of [...active.keys()].reverse()) cancel(id) },
+    connectionSucceeded: model => {
+      if (!backoff.has(model.id)) return
+      const stored = loadModelsForUpdate().find(item => item.id === model.id)
+      if (stored && sameConfig(stored, model)) backoff.delete(model.id)
+    },
+  }
 }

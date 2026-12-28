@@ -11,6 +11,7 @@ import type {
   ModelDiscoveryResult,
   ModelDiscoveryRequest,
   ModelProfile,
+  SaveModelOptions,
 } from '../shared/ipc-channels'
 import type {
   ReasoningAutoProbeEvent,
@@ -36,7 +37,7 @@ interface LLMState {
 
   init: () => Promise<void>
   loadModels: () => Promise<void>
-  saveModel: (model: ModelProfile, options?: { clearReasoningMapping?: boolean }) => Promise<boolean>
+  saveModel: (model: ModelProfile, options?: SaveModelOptions) => Promise<boolean>
   deleteModel: (modelId: string) => Promise<boolean>
   setDefaultModel: (modelId: string) => Promise<boolean>
   setDefaultEmbeddingModel: (modelId: string) => Promise<boolean>
@@ -45,7 +46,6 @@ interface LLMState {
   testConnection: (model: ModelProfile) => Promise<ConnectionTestResult>
   probeReasoning: (model: ModelProfile) => Promise<ReasoningProbeResult>
   cancelProbeReasoning: () => Promise<void>
-  startAutoReasoningProbe: (modelId: string) => Promise<void>
   discoverModels: (request: ModelDiscoveryRequest) => Promise<ModelDiscoveryResult>
   discoverLocalContextWindow: (request: LocalContextWindowRequest) => Promise<number | null>
 }
@@ -107,8 +107,8 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
   },
 
   saveModel: async (model, options) => {
-    const result = options?.clearReasoningMapping === true
-      ? await ipc.invoke('llm:save-model', model, { clearReasoningMapping: true })
+    const result = options?.clearReasoningMapping || options?.deferAutoProbe
+      ? await ipc.invoke('llm:save-model', model, options)
       : await ipc.invoke('llm:save-model', model)
     if (result.success) {
       await get().loadModels()
@@ -218,15 +218,6 @@ export const useLLMStore = create<LLMState>()((set, get) => ({
 
   probeReasoning: async (model) => ipc.invoke('llm:probe-reasoning', model),
   cancelProbeReasoning: async () => { await ipc.invoke('llm:cancel-probe-reasoning') },
-  startAutoReasoningProbe: async (modelId) => {
-    if (!ipc.isElectron) return
-    try {
-      await ipc.invoke('llm:auto-probe-reasoning', modelId)
-    } catch {
-      return
-    }
-  },
-
   discoverModels: async (request) => ipc.invoke('llm:discover-models', request),
   discoverLocalContextWindow: async (request) => ipc.invoke('llm:discover-local-context-window', request),
 }))

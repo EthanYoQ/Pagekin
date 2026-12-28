@@ -53,6 +53,7 @@ export type StructuredGenerationFailureReason =
 const TERMINAL_FAILURE_REASONS: Readonly<Record<TerminalProviderFailureCode, StructuredGenerationFailureReason>> = {
   GENERATION_CONTEXT_LENGTH_EXCEEDED: 'context_length',
   GENERATION_PROVIDER_AUTH_FAILED: 'authentication',
+  GENERATION_REASONING_LIMIT_EXCEEDED: 'deadline',
 }
 
 const PRE_DISPATCH_PROMPT_BUDGET_ERROR_CODES: ReadonlySet<string> = new Set([

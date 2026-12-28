@@ -6,7 +6,6 @@ import { resolveAutoProbeFingerprint } from '../../../../shared/reasoning-auto-p
 import { useLLMStore } from '../../../../stores/llm-store'
 import { useLocaleStore } from '../../../../stores/locale-store'
 import { useProjectStore } from '../../../../stores/project-store'
-import { useModelSection } from '../../../settings/use-model-section'
 import ModelConnectedNotice from '../ModelConnectedNotice'
 import ModelProfileList from '../ModelProfileList'
 import ModelsSection from '../ModelsSection'
@@ -96,7 +95,10 @@ describe('auto reasoning probe UI', () => {
     useLLMStore.setState({
       autoProbeStates: { m1: { runId: 1, phase: 'probed' } },
     })
-    await act(async () => { root!.render(<ModelConnectedNotice model={probedModel(['low'])} />) })
+    const model = customModel()
+    model.reasoningAutoProbe = { version: 2, status: 'probed', mapping: probedModel(['low']).reasoningMapping!,
+      probedFor: resolveAutoProbeFingerprint(model)!, probedAt: new Date().toISOString() }
+    await act(async () => { root!.render(<ModelConnectedNotice model={model} />) })
     expect(host!.querySelector('.pi-notice-title')?.textContent).toBe('「Flash Custom」已连通')
     expect(host!.querySelector('[data-auto-probe-notice="probed-capped"]')?.textContent).toContain('将按模型已验证的就近安全档位运行')
 
@@ -164,39 +166,39 @@ describe('auto reasoning probe UI', () => {
     expect(calls.some(call => call.channel === 'llm:auto-probe-reasoning')).toBe(false)
   })
 
-  it('starts auto probe after save succeeds even when setting the first model as default fails', async () => {
-    const previous = useLLMStore.getState()
-    const startAutoReasoningProbe = vi.fn(async () => {})
-    const saveModel = vi.fn(async (model: ModelProfile) => {
-      useLLMStore.setState({ models: [model] })
-      return true
-    })
-    const setDefaultModel = vi.fn(async () => false)
-    useLLMStore.setState({
-      models: [],
-      defaultModelId: null,
-      saveModel,
-      setDefaultModel,
-      startAutoReasoningProbe,
-    })
-    let saveRef: ((model: ModelProfile, connected: boolean) => Promise<void>) | undefined
-    const Harness = () => {
-      const section = useModelSection(['generation'])
-      saveRef = section.save
-      return null
+  it.each([true, false])('leaves scheduling to main after connection success=%s', async success => {
+    const calls: Array<{ channel: string; args: unknown[] }> = []
+    win.aiNovelAPI = {
+      invoke: async (channel, ...args) => {
+        calls.push({ channel, args })
+        if (channel === 'llm:list-models') return [customModel()]
+        if (channel === 'llm:save-model') return { success: true }
+        if (channel === 'llm:test-connection') return success ? { success } : { success, error: 'Unavailable' }
+      },
+      on: () => () => undefined,
     }
-    try {
-      await render(<Harness />)
-      await act(async () => { await saveRef!(customModel(), true) })
-      expect(saveModel).toHaveBeenCalledTimes(1)
-      expect(setDefaultModel).toHaveBeenCalledWith('m1')
-      expect(startAutoReasoningProbe).toHaveBeenCalledWith('m1')
-    } finally {
-      useLLMStore.setState({
-        saveModel: previous.saveModel,
-        setDefaultModel: previous.setDefaultModel,
-        startAutoReasoningProbe: previous.startAutoReasoningProbe,
-      })
-    }
+    await render(<ModelsSection purposes={['generation']} header={action => <div>{action}</div>} />)
+    const click = (label: string) => act(async () => {
+      const button = [...host!.querySelectorAll('button')].find(btn => btn.textContent?.includes(label))!
+      button.click()
+    })
+    await click('编辑')
+    await click('保存配置')
+    if (!success) await click('仍然保存')
+    const saves = calls.filter(call => call.channel === 'llm:save-model')
+    expect(saves).toHaveLength(1)
+    expect(saves[0].args.slice(1)).toEqual(success ? [] : [{ deferAutoProbe: true }])
+    expect(calls.some(call => call.channel === 'llm:auto-probe-reasoning')).toBe(false)
+  })
+
+  it.each(['non-reasoning', 'uncontrollable', 'unobservable'] as const)('reports %s without claiming verification', async phase => {
+    useLLMStore.setState({ autoProbeStates: { m1: { phase, runId: 2 } } })
+    const model = customModel()
+    model.reasoningAutoProbe = { version: 2, status: phase, probedFor: resolveAutoProbeFingerprint(model)!, probedAt: new Date().toISOString() }
+    await render(<ModelConnectedNotice model={model} />)
+    expect(host!.querySelector('[data-auto-probe-notice]')?.getAttribute('data-auto-probe-notice')).toBe(phase)
+    expect(host!.textContent).toContain(phase === 'non-reasoning' ? '未检测到思考输出' : '安全上限')
+    await act(async () => { root!.render(<ModelConnectedNotice model={customModel()} />) })
+    expect(host!.querySelector('[data-auto-probe-notice]')).toBeNull()
   })
 })
