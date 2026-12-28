@@ -198,7 +198,7 @@ describe('连不上云端、又没用代理：提示去填代理', () => {
         init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason as Error))
       }))
       const result = suggestsProxy({ purposes: [purpose] })
-      await vi.advanceTimersByTimeAsync(30_000)
+      await vi.advanceTimersByTimeAsync(purpose === 'generation' ? 60_000 : 30_000)
       limit.abort(new DOMException('timed out', 'TimeoutError'))
       expect(await result).toBe(true)
     } finally {

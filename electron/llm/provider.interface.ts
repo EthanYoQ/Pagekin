@@ -23,6 +23,7 @@ export interface LLMGenerateOptions {
 
 export interface LLMStreamOptions extends LLMGenerateOptions {
   onDiagnostics?: (diagnostics: GenerationTransportDiagnostics) => void
+  onReasoningRejected?: () => void
   onContextWindow?: (tokens: number) => void
   signal: AbortSignal
   visibleOnly?: boolean

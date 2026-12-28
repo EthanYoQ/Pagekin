@@ -621,7 +621,12 @@ function mergeWinningMappings(
   return null
 }
 
+export function standardLowCandidate(model: ModelProfile) {
+  return model.protocol === 'gemini' ? geminiCandidate('low', 'low') : LOW_EFFORT_CANDIDATE
+}
+
 interface ProbeOptions {
+  onRejected?: (directive: ProviderReasoningDirective) => void
   onProvisionalReady?: (directive: ProviderReasoningDirective, mapping: VerifiedReasoningMapping) => void
 }
 
@@ -635,7 +640,7 @@ export async function probeModelReasoning(
   if (!requestFingerprint) return { status: 'error', attempts: [], error: 'MODEL_ENDPOINT_INVALID' }
 
   const gemini = model.protocol === 'gemini'
-  const first = gemini ? geminiCandidate('low', 'low') : LOW_EFFORT_CANDIDATE
+  const first = standardLowCandidate(model)
   const offCandidates = gemini ? [geminiCandidate('off', 'minimal'), geminiCandidate('off', 0)] : OFF_CANDIDATES
   const fallback = gemini ? geminiCandidate('low', 512) : LOW_BUDGET_CANDIDATE
   const callTimeoutMs = isLocalModelEndpoint(model) ? LOCAL_CALL_TIMEOUT_MS : CLOUD_CALL_TIMEOUT_MS
@@ -655,6 +660,7 @@ export async function probeModelReasoning(
     ), candidate.directive)) return null
     remaining--
     const call = await runProbeCall(model, candidate, task, limit, callTimeoutMs, deadlineAt, signal)
+    if (candidate && candidateFailure(call) === 'rejected') options?.onRejected?.(candidate.directive)
     const isCandidateErr = candidate !== undefined && candidateFailure(call) === 'error'
     if (isCandidateErr) {
       candidateError ??= call.error ?? `HTTP ${call.httpStatus ?? 'UNKNOWN'}`

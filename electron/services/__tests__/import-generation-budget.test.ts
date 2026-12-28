@@ -4,7 +4,7 @@ import { ImportRunRepository } from '../../repositories/import-run-repository'
 import type { BeginGenerationRequest } from '../../../src/shared/generation-owner-contract'
 import { planBlueprintGenerationCost } from '../../../src/services/workflows/blueprint-batch-policy'
 import type { GenerationRunServiceDependencies } from '../generation-run-service'
-import { importGenerationFixture, model, rootBudget, runBlueprints, runGlobal, runStyle, stageSelection, stop } from './import-generation-fixture'
+import { generateSlot, globalEffect, commitSlot, importGenerationFixture, model, rootBudget, runBlueprints, runGlobal, runStyle, stageSelection, stop } from './import-generation-fixture'
 
 vi.mock('../../database', async importOriginal => ({ ...await importOriginal<typeof import('../../database')>(), getProjectDb: vi.fn(), getCurrentProjectPath: vi.fn() }))
 const cleanup: (() => void)[] = []
@@ -67,4 +67,28 @@ it('请求进行中活动时长用完时，导入回执把 ROOT_BUDGET_EXHAUSTED
   const receipt = await f.owner.executeImportGeneration({ execution, handle, ordinal: 0, task: { purpose: 'import-global', output: 'structured-data', messages: [{ role: 'user', content: '推演参考小说' }] } })
   expect(f.db.prepare('SELECT blocked_code FROM generation_roots WHERE root_action_id=?').pluck().get(handle.rootActionId)).toBe('ROOT_BUDGET_EXHAUSTED')
   expect(receipt.outcome).toMatchObject({ status: 'incomplete', finishReason: 'error', receipt: { failureCode: 'ROOT_BUDGET_EXHAUSTED' } })
+})
+
+it('keeps one import ordinal and commits the result after a budgeted compatibility retry', async () => {
+  const gate = {
+    ensureReady: vi.fn(async () => ({ kind: 'verified', mapping: {
+      adapter: 'openai-reasoning-effort', supportedEfforts: ['low'], providerValues: { low: 'low' },
+    } } as const)),
+    quarantineDirective: vi.fn(), invalidateNegativeCache: vi.fn(),
+  }
+  const dispatch = vi.fn(stop).mockRejectedValueOnce(new Error('GENERATION_REASONING_REJECTED'))
+  const f = importGenerationFixture(cleanup, 3, dispatch, gate)
+  const slot = { runId: '长篇导入', stage: 'global', batchId: 'done' } as const
+  const execution = ImportRunRepository.startOrResume(slot.runId, '合成执行器').execution
+  const { handle, receipt } = generateSlot(f, slot, execution)
+  expect((await receipt).outcome.status).toBe('completed')
+  expect((await generateSlot(f, slot, execution).receipt).outcome.status).toBe('completed')
+  expect(dispatch).toHaveBeenCalledTimes(2)
+  expect(gate.quarantineDirective).toHaveBeenCalledOnce()
+  expect(gate.ensureReady).toHaveBeenCalledOnce()
+  const next = await f.owner.executeImportGeneration({ handle, ordinal: 1, execution, task: {
+    purpose: 'import-global', output: 'structured-data', messages: [{ role: 'user', content: '下一条' }],
+  } })
+  expect(next.run.ledger?.physicalRequests).toBe(3)
+  commitSlot(f, slot, execution, globalEffect(f, slot.runId)(handle))
 })

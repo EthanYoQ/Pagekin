@@ -82,8 +82,10 @@ export function resolveGenerationCapabilityConstraints(
   })
 }
 
+export const OMIT_REASONING = Symbol('omit-rejected-reasoning')
+
 export function resolveGenerationParameters(
-  model: ModelProfile,
+  model: ModelProfile & { [OMIT_REASONING]?: boolean },
   request: GenerationParameterRequest,
 ): ResolvedGenerationParameters {
   const isOfficialKimi = isOfficialKimiHost(model.baseUrl)
@@ -110,7 +112,7 @@ export function resolveGenerationParameters(
     maxTokens: Math.min(request.maxTokens ?? Infinity, limits.userMaxOutputTokens ?? Infinity,
       limits.modelMaxOutputTokens ?? Infinity),
     ...(request.responseFormat ? { responseFormat: request.responseFormat } : {}),
-    ...(reasoningResolution.providerDirective
+    ...(!model[OMIT_REASONING] && reasoningResolution.providerDirective
       ? { reasoning: reasoningResolution.providerDirective }
       : {}),
   }

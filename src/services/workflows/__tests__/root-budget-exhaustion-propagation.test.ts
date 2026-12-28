@@ -274,17 +274,20 @@ describe('ROOT_BUDGET_EXHAUSTED 独立谓词与重试规则', () => {
     expect(TERMINAL_PROVIDER_FAILURE_CODES).toEqual([
       'GENERATION_CONTEXT_LENGTH_EXCEEDED',
       'GENERATION_PROVIDER_AUTH_FAILED',
+      'GENERATION_REASONING_LIMIT_EXCEEDED',
     ])
     expect(isTerminalProviderFailure('ROOT_BUDGET_EXHAUSTED')).toBe(false)
 
     expect(isRootBudgetExhaustedFailure('ROOT_BUDGET_EXHAUSTED')).toBe(true)
     expect(isRootBudgetExhaustedFailure('GENERATION_PROVIDER_AUTH_FAILED')).toBe(false)
     expect(isRootBudgetExhaustedFailure('GENERATION_CONTEXT_LENGTH_EXCEEDED')).toBe(false)
+    expect(isRootBudgetExhaustedFailure('GENERATION_REASONING_LIMIT_EXCEEDED')).toBe(false)
     expect(isRootBudgetExhaustedFailure(undefined)).toBe(false)
 
     expect(isNonRetryableGenerationFailure('ROOT_BUDGET_EXHAUSTED')).toBe(true)
     expect(isNonRetryableGenerationFailure('GENERATION_CONTEXT_LENGTH_EXCEEDED')).toBe(true)
     expect(isNonRetryableGenerationFailure('GENERATION_PROVIDER_AUTH_FAILED')).toBe(true)
+    expect(isNonRetryableGenerationFailure('GENERATION_REASONING_LIMIT_EXCEEDED')).toBe(true)
     expect(isNonRetryableGenerationFailure('GENERATION_PROVIDER_FAILED')).toBe(false)
     expect(isNonRetryableGenerationFailure('NETWORK_ERROR')).toBe(false)
     expect(isNonRetryableGenerationFailure('GENERATION_STORAGE_FAILED')).toBe(false)

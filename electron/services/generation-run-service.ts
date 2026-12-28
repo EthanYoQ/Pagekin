@@ -43,14 +43,23 @@ export interface ExecuteGenerationRequest {
     budgetDecision?: import('../../src/services/generation/task-budget-planner').TaskBudgetDecision;
     replayTask?: import('../../src/services/generation/generation-harness').GenerationTask;
     reconciliationInjected?: boolean;
+    compatibilityRetryOf?: string;
+    preAnswer?: { stage: import('../../src/shared/reasoning-types').GenerationReasoningStage; local: boolean; importBatches?: number };
     reasoning?: import('../../src/shared/reasoning-types').ProviderReasoningDirective | null;
 }
+const preAnswerLimits = {
+    extraction: [4096, 75_000], drafting: [6144, 90_000], general: [6144, 90_000],
+    planning: [12288, 120_000], review: [16384, 150_000],
+} as const;
+export const REASONING_LIMIT = 'GENERATION_REASONING_LIMIT_EXCEEDED';
+export const REASONING_REJECTED = 'GENERATION_REASONING_REJECTED';
 export const GENERATION_STOPPED = new DOMException('GENERATION_STOPPED', 'AbortError');
 export interface GenerationRunServiceDependencies {
     repository: GenerationRunRepository;
     dispatch: (request: unknown, options: {
         signal: AbortSignal;
         onVisible: (event: VisibleGenerationEvent) => void;
+        onReasoningUsage?: () => void;
         onReasoning?: (text: string) => void;
         onFinalStart?: (offset: number) => void;
         onDiagnostics?: (diagnostics: GenerationTransportDiagnostics) => void;
@@ -93,10 +102,12 @@ export function settleProviderUsage(usage: GenerationProviderUsage | null, polic
     return { policy, trusted: true, inputTokens: p, completionTokens: c, ...(r !== null ? { reasoningTokens: r } : {}), actualTokens: actual };
 }
 export function createGenerationRunService(deps: GenerationRunServiceDependencies) {
+    const waiting = new Map<AbortController, string>();
     const controllers = new Map<string, {
         controller: AbortController;
         rootId: string;
         flush: () => void;
+        stopWaiting: () => void;
         suspend: () => void;
     }>(), pending = new Map<string, Promise<GenerationExecutionReceipt>>();
     const failedRoots = new Set<string>();
@@ -107,7 +118,7 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
             throw new Error('GENERATION_REQUEST_HASH_INVALID');
         const key = JSON.stringify([request.runId, request.invocationNonce]);
         const existing = deps.repository.findInvocation(request.runId, request.invocationNonce, requestHash);
-        if (existing)
+        if (existing && !request.compatibilityRetryOf)
             return pending.get(key) ?? existing;
         if (pending.has(key))
             return pending.get(key)!;
@@ -120,9 +131,16 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                 || ![request.inputUpperBoundTokens, request.reasoningUpperBoundTokens].every(v => Number.isSafeInteger(v) && v >= 0)
                 || request.reservedTokens < request.inputUpperBoundTokens + request.requestedOutputTokens + request.reasoningUpperBoundTokens + policy.safetyMarginTokens)
                 throw new Error('GENERATION_RESERVATION_INVALID');
+            const { stage, local, importBatches } = request.preAnswer ?? { stage: 'general', local: false };
+            const [characters, limitMs] = preAnswerLimits[stage];
+            const multiplier = local ? 2 : 1;
+            const remainingWait = importBatches === undefined ? Infinity
+                : Math.min(900_000, 300_000 + 15_000 * importBatches) * multiplier
+                  - deps.repository.budget(run.rootActionId).attempts.reduce((sum, item) => sum + (item.preAnswerMs ?? 0), 0);
+            if (remainingWait <= 0) throw new Error(REASONING_LIMIT);
             let receipt: GenerationExecutionReceipt;
             try {
-                receipt = deps.repository.reserve(request.runId, request.invocationNonce, requestHash, request.reservedTokens, request.requestedOutputTokens, policy, request.purpose, request.replayTask, request.budgetDecision, request.reconciliationInjected, request.reasoning);
+                receipt = deps.repository.reserve(request.runId, request.invocationNonce, requestHash, request.reservedTokens, request.requestedOutputTokens, policy, request.purpose, request.replayTask, request.budgetDecision, request.reconciliationInjected, request.reasoning, request.compatibilityRetryOf);
             }
             catch (error) {
                 if (!/BUDGET|RESERVATION|EPOCH|DISPATCH|INVOCATION|CANCELLED/.test(error instanceof Error ? error.message : '')) {
@@ -161,7 +179,19 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                 }
                 notify();
             };
-            controllers.set(attemptId, { controller, rootId: run.rootActionId, flush,
+            let preAnswerTimer: ReturnType<typeof setTimeout> | undefined;
+            let started = 0, reasoningChars = 0;
+            const exceed = () => controller.abort(new Error(REASONING_LIMIT));
+            const stopWaiting = () => {
+                if (!preAnswerTimer) return;
+                clearTimeout(preAnswerTimer);
+                preAnswerTimer = undefined;
+                if (importBatches !== undefined) {
+                    try { deps.repository.recordPreAnswer(attemptId, Math.max(0, Math.round(performance.now() - started))); }
+                    catch { storageFailed = true; failedRoots.add(run.rootActionId); controller.abort(); }
+                }
+            };
+            controllers.set(attemptId, { controller, rootId: run.rootActionId, flush, stopWaiting,
                 suspend: () => { receipt = deps.repository.receipt(attemptId); suspended = true; controller.abort(); } });
             let timer: ReturnType<typeof setInterval> | undefined;
             let deadline: ReturnType<typeof setTimeout> | undefined;
@@ -188,6 +218,8 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                     failedRoots.add(run.rootActionId);
                 } controller.abort(GENERATION_STOPPED); }, remaining);
                 const cancelled = new Promise<never>((_resolve, reject) => { const abort = () => reject(new Error('GENERATION_CANCELLED')); controller.signal.addEventListener('abort', abort, { once: true }); removeAbortListener = () => controller.signal.removeEventListener('abort', abort); });
+                started = performance.now();
+                preAnswerTimer = setTimeout(exceed, Math.min(limitMs * multiplier, remainingWait));
                 const provider = deps.dispatch(request.providerRequest, { signal: controller.signal, onDiagnostics: value => {
                         if (terminal || storageFailed || controller.signal.aborted) return;
                         diagnostics = { ...value };
@@ -195,6 +227,7 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                         notify();
                     }, onReasoning: chunk => {
                         if (terminal || storageFailed || controller.signal.aborted || !chunk) return;
+                        if (preAnswerTimer && (reasoningChars += chunk.length) > characters) return exceed();
                         ignoreFailureSync(`Failed to notify reasoning listener for run ${run.runId}`, () =>
                             deps.onReasoning?.({ runId: run.runId, rootActionId: run.rootActionId, attemptId, text: chunk }));
                     }, onFinalStart: offset => {
@@ -225,12 +258,14 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                             controller.abort();
                             return;
                         }
+                        if (preAnswerTimer && event.text.trim()) stopWaiting();
                         text = next;
                         notify();
                         if (Buffer.byteLength(text) - Buffer.byteLength(durable) >= 4096)
                             flush();
                     } });
                 const result = await Promise.race([provider, cancelled]);
+                stopWaiting();
                 if (controller.signal.aborted)
                     throw new Error('GENERATION_CANCELLED');
                 const usage = streamFailed ? null : settleProviderUsage(result.usage, policy);
@@ -238,6 +273,7 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                 receipt = deps.repository.settle(attemptId, usage, storageFailed ? 'error' : result.finishReason, storageFailed ? 'GENERATION_STORAGE_FAILED' : undefined, diagnostics);
             }
             catch (error) {
+                stopWaiting();
                 if (diagnostics && !diagnostics.endReason) diagnostics = { ...diagnostics, ...safeTransportError(error),
                     elapsedMs: diagnostics.elapsedMs + Math.max(0, Math.round(performance.now() - diagnosticsAt)),
                     endReason: controller.signal.aborted ? 'cancelled' : 'failed' };
@@ -251,8 +287,10 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                             || error instanceof Error && /^(NETWORK_ERROR|ECONNRESET|ETIMEDOUT|FETCH_FAILED)$/.test(error.message);
                         let known = 'GENERATION_PROVIDER_FAILED';
                         if (error instanceof Error && isTerminalProviderFailure(error.message)) known = error.message;
+                        else if (!text.trim() && request.reasoning && error instanceof Error && error.message === REASONING_REJECTED) known = REASONING_REJECTED;
                         else if (network) known = 'NETWORK_ERROR';
                         const failureCode = storageFailed ? 'GENERATION_STORAGE_FAILED' : timedOut ? 'ROOT_BUDGET_EXHAUSTED'
+                            : controller.signal.reason?.message === REASONING_LIMIT ? REASONING_LIMIT
                             : streamFailed ? 'GENERATION_STREAM_INVALID' : controller.signal.aborted ? 'GENERATION_CANCELLED' : known;
                         receipt = deps.repository.settle(attemptId, null, null, failureCode, diagnostics);
                     }
@@ -288,13 +326,27 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
             pending.delete(key);
         }
     };
-    const stopRoot = (rootId: string) => { for (const item of controllers.values())
-        if (item.rootId === rootId)
-            item.controller.abort(GENERATION_STOPPED); };
+    const stopRoot = (rootId: string) => {
+        for (const [controller, root] of waiting) if (root === rootId) controller.abort(GENERATION_STOPPED);
+        for (const item of controllers.values()) if (item.rootId === rootId) {
+            item.stopWaiting();
+            item.controller.abort(GENERATION_STOPPED);
+        }
+    };
     return {
+        async waitForReadiness<T>(rootId: string, wait: (signal: AbortSignal) => Promise<T>) {
+            const controller = new AbortController();
+            waiting.set(controller, rootId);
+            try {
+                const result = await wait(controller.signal);
+                if (controller.signal.aborted) throw new Error('GENERATION_CANCELLED');
+                return result;
+            } finally { waiting.delete(controller); }
+        },
         open: (request: OpenGenerationRunRequest) => deps.repository.open(request), execute,
         suspendForProjectClose: () => {
-            for (const item of controllers.values()) item.flush();
+            for (const controller of waiting.keys()) controller.abort(GENERATION_STOPPED);
+            for (const item of controllers.values()) { item.stopWaiting(); item.flush(); }
             let failure: unknown;
             try { deps.repository.recoverInterrupted(); } catch (error) { failure = error; }
             for (const item of controllers.values()) {

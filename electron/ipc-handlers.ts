@@ -7,7 +7,7 @@ import { registerProjectArchiveController } from './controllers/project-archive-
 import { registerCloudBackupController } from './controllers/cloud-backup-controller'
 import { registerFSController } from './controllers/fs-controller'
 import { registerLLMController } from './controllers/llm-controller'
-import { hasActiveGenerationForModel, hasInFlightGenerationForModel, registerGenerationController } from './controllers/generation-controller'
+import { hasInFlightGenerationForModel, registerGenerationController } from './controllers/generation-controller'
 import { registerDatabaseController } from './controllers/db-controller'
 import { registerKBController } from './controllers/kb-controller'
 import { registerImportController } from './controllers/import-controller'
@@ -53,7 +53,6 @@ export function registerIPCHandlers() {
   registerFSController()
   registerExternalFileGrantController()
   const llm = registerLLMController({
-    isModelInGeneration: hasActiveGenerationForModel,
     isModelInFlight: hasInFlightGenerationForModel,
   })
   registerGenerationController(llm)
@@ -73,6 +72,7 @@ export function registerIPCHandlers() {
     },
   })
   registerBookCoverController({
+    reasoningReadiness: llm?.reasoningReadiness,
     resolveCurrentStorageRoot(_event, context) {
       try {
         const active = projectAccess.assertCurrentProjectContext(context, getCurrentProjectPath())

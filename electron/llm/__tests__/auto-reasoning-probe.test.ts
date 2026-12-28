@@ -6,7 +6,7 @@ import type {
   ReasoningProbeResult,
   VerifiedReasoningMapping,
 } from '../../../src/shared/reasoning-types'
-import { createAutoReasoningProbeCoordinator } from '../auto-reasoning-probe'
+import { applyLearnedReasoning, createAutoReasoningProbeCoordinator, type AutoReasoningProbeCoordinatorOptions } from '../auto-reasoning-probe'
 
 const SECRET_KEY = 'sk-test-secret-value-1234567890'
 const SECRET_URL = 'https://secret-endpoint.example.com/v1?api_key=query-secret-987654'
@@ -222,6 +222,8 @@ describe('createAutoReasoningProbeCoordinator', () => {
         { modelId: 'm1', phase: 'running', runId: 1 },
         { modelId: 'm1', phase: 'settled', runId: 1 },
       ])
+      expect(coordinator.schedule('m1')).toEqual({ started: false })
+      await vi.advanceTimersByTimeAsync(60_000)
       expect(coordinator.schedule('m1')).toEqual({ started: true })
       expect(probe).toHaveBeenCalledTimes(2)
       coordinator.cancelAll()
@@ -252,80 +254,6 @@ describe('createAutoReasoningProbeCoordinator', () => {
     expect(events.filter(event => event.phase === 'settled')).toHaveLength(2)
   })
 
-  it('defers probed write while model is in generation, deduplicates schedule, and flushes via CAS when idle', async () => {
-    let models = [modelProfile()]
-    let inGeneration = true
-    const events: ReasoningAutoProbeEvent[] = []
-    const fp = resolveAutoProbeFingerprint(models[0])!
-    const probe = vi.fn(async (): Promise<ReasoningProbeResult> => ({
-      status: 'probed',
-      attempts: [],
-      mapping: LOW_MAPPING,
-      provenance: { source: 'probed', probedFor: fp, probedAt: '2026-12-19T00:00:00.000Z' },
-    }))
-    const saveModels = vi.fn((next: ModelProfile[]) => { models = structuredClone(next) })
-    const coordinator = createAutoReasoningProbeCoordinator({
-      loadModelsForUpdate: () => structuredClone(models),
-      saveModels,
-      probe,
-      emit: event => events.push(event),
-      isModelInGeneration: modelId => modelId === 'm1' && inGeneration,
-      reportError: vi.fn(),
-    })
-
-    expect(coordinator.schedule('m1')).toEqual({ started: true })
-    await vi.waitFor(() => expect(events).toHaveLength(2))
-    expect(events).toEqual([
-      { modelId: 'm1', phase: 'running', runId: 1 },
-      { modelId: 'm1', phase: 'settled', runId: 1 },
-    ])
-    expect(saveModels).not.toHaveBeenCalled()
-    expect(models[0].reasoningMapping).toBeUndefined()
-    expect(coordinator.schedule('m1')).toEqual({ started: false })
-    expect(probe).toHaveBeenCalledTimes(1)
-
-    coordinator.flushDeferred()
-    expect(saveModels).not.toHaveBeenCalled()
-
-    inGeneration = false
-    coordinator.flushDeferred()
-    expect(saveModels).toHaveBeenCalledTimes(1)
-    expect(models[0].reasoningAutoProbe).toMatchObject({ version: 2, status: 'probed', mapping: LOW_MAPPING })
-    expect(events[2]).toEqual({ modelId: 'm1', phase: 'probed', runId: 2 })
-
-    coordinator.flushDeferred()
-    expect(saveModels).toHaveBeenCalledTimes(1)
-  })
-
-  it('drops deferred probed result on cancel so flushDeferred does not write it', async () => {
-    let models = [modelProfile()]
-    let inGeneration = true
-    const events: ReasoningAutoProbeEvent[] = []
-    const fp = resolveAutoProbeFingerprint(models[0])!
-    const saveModels = vi.fn((next: ModelProfile[]) => { models = structuredClone(next) })
-    const coordinator = createAutoReasoningProbeCoordinator({
-      loadModelsForUpdate: () => structuredClone(models),
-      saveModels,
-      probe: async () => ({
-        status: 'probed',
-        attempts: [],
-        mapping: LOW_MAPPING,
-        provenance: { source: 'probed', probedFor: fp, probedAt: '2026-12-19T00:00:00.000Z' },
-      }),
-      emit: event => events.push(event),
-      isModelInGeneration: () => inGeneration,
-      reportError: vi.fn(),
-    })
-
-    expect(coordinator.schedule('m1')).toEqual({ started: true })
-    await vi.waitFor(() => expect(events).toHaveLength(2))
-    coordinator.cancel('m1')
-    inGeneration = false
-    coordinator.flushDeferred()
-    expect(saveModels).not.toHaveBeenCalled()
-    expect(models[0].reasoningMapping).toBeUndefined()
-  })
-
   it('persists negative terminal status immediately even while model is in generation', async () => {
     let models = [modelProfile()]
     const events: ReasoningAutoProbeEvent[] = []
@@ -335,7 +263,6 @@ describe('createAutoReasoningProbeCoordinator', () => {
       saveModels,
       probe: async () => ({ status: 'uncontrollable', attempts: [] }),
       emit: event => events.push(event),
-      isModelInGeneration: () => true,
       reportError: vi.fn(),
     })
 
@@ -347,5 +274,177 @@ describe('createAutoReasoningProbeCoordinator', () => {
     ])
     expect(saveModels).toHaveBeenCalledTimes(1)
     expect(models[0].reasoningAutoProbe?.status).toBe('uncontrollable')
+  })
+})
+
+describe('first use readiness', () => {
+  function setup(probe: NonNullable<AutoReasoningProbeCoordinatorOptions['probe']>, profile = modelProfile()) {
+    let models = [structuredClone(profile)]
+    const gate = createAutoReasoningProbeCoordinator({
+      loadModelsForUpdate: () => structuredClone(models), saveModels: next => { models = next }, emit: vi.fn(), probe,
+    })
+    const ready = (signal = new AbortController().signal) => gate.ensureReady(profile, { signal, waitMs: 60_000 })
+    return { gate, ready, stored: () => models[0] }
+  }
+
+  it('joins concurrent callers, releases low before enrichment and keeps discovery alive after one abort', async () => {
+    const pending = deferred<ReasoningProbeResult>()
+    let release!: () => void
+    const probe = vi.fn<NonNullable<AutoReasoningProbeCoordinatorOptions['probe']>>((_model, _signal, options) => {
+      release = () => options?.onProvisionalReady?.({ adapter: 'openai-reasoning-effort', reasoningEffort: 'low' }, LOW_MAPPING)
+      return pending.promise
+    })
+    const { gate, ready, stored } = setup(probe)
+    const caller = new AbortController()
+    const first = ready(caller.signal), second = ready(), third = ready()
+    caller.abort()
+    expect(await first).toEqual({ kind: 'cancelled' })
+    expect(probe.mock.calls[0][1].aborted).toBe(false)
+    release()
+    expect(await second).toMatchObject({ kind: 'provisional', mapping: LOW_MAPPING })
+    expect(await third).toEqual(await second)
+    expect(stored().reasoningAutoProbe).toBeUndefined()
+    expect(probe).toHaveBeenCalledTimes(1)
+    const model = stored()
+    expect(applyLearnedReasoning(model, await second).reasoningMapping).toEqual(LOW_MAPPING)
+    expect(model.reasoningMapping).toBeUndefined()
+    pending.resolve({ status: 'probed', attempts: [], mapping: LOW_MAPPING,
+      provenance: { source: 'probed', probedAt: new Date().toISOString(), probedFor: resolveAutoProbeFingerprint(model)! } })
+    await pending.promise
+    expect(await ready()).toEqual({ kind: 'verified', mapping: LOW_MAPPING })
+    expect(stored().reasoningMapping).toBeUndefined()
+    expect(gate.schedule(model.id).started).toBe(false)
+    expect(probe).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['openai', 'gemini'] as const)('bounds the %s wait, suppressing rejected low', async protocol => {
+    vi.useFakeTimers()
+    try {
+      const model = modelProfile({ protocol })
+      const { gate, ready } = setup(() => new Promise(() => {}), model)
+      const pending = ready()
+      await vi.advanceTimersByTimeAsync(60_000)
+      const result = await pending
+      if (result.kind !== 'provisional') throw new Error('expected provisional low')
+      expect(result.directive).toEqual(protocol === 'openai' ? { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' }
+        : { adapter: 'gemini-thinking-level', thinkingLevel: 'low' })
+      gate.quarantineDirective(model.id, resolveAutoProbeFingerprint(model)!, result.directive, model.apiKey)
+      const next = ready()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(await next).toEqual({ kind: 'uncontrolled', reason: 'wait-timeout' })
+      gate.cancelAll()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('backs off inconclusive discovery and resets on a successful connection', async () => {
+    vi.useFakeTimers()
+    try {
+      const probe = vi.fn(async (): Promise<ReasoningProbeResult> => ({ status: 'inconclusive', attempts: [] }))
+      const { gate, ready, stored } = setup(probe)
+      for (const delay of [60_000, 300_000, 1_800_000, 21_600_000]) {
+        expect(await ready()).toMatchObject({ reason: 'retryable' })
+        await vi.advanceTimersByTimeAsync(delay - 1)
+        expect(await ready()).toMatchObject({ reason: 'backoff' })
+        await vi.advanceTimersByTimeAsync(1)
+      }
+      await ready()
+      gate.connectionSucceeded(stored())
+      await ready()
+      expect(probe).toHaveBeenCalledTimes(6)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('invalidates contradictory negative evidence and discovers again', async () => {
+    const model = modelProfile()
+    const probedFor = resolveAutoProbeFingerprint(model)!
+    model.reasoningAutoProbe = { status: 'non-reasoning', version: 2, probedFor, probedAt: new Date().toISOString() }
+    const probe = vi.fn(() => new Promise<ReasoningProbeResult>(() => {}))
+    const { ready, gate, stored } = setup(probe, model)
+    expect(await ready()).toMatchObject({ reason: 'non-reasoning' })
+    expect(probe).not.toHaveBeenCalled()
+    gate.invalidateNegativeCache(model.id, probedFor, model.apiKey)
+    expect(stored().reasoningAutoProbe).toBeUndefined()
+    expect(probe).toHaveBeenCalledTimes(1)
+    gate.cancelAll()
+  })
+
+  it('uses manual and legacy evidence immediately without a network call', async () => {
+    const probe = vi.fn()
+    const model = modelProfile({ reasoningMapping: LOW_MAPPING })
+    expect(await setup(probe, model).ready()).toEqual({ kind: 'verified', mapping: LOW_MAPPING })
+    model.reasoningMappingProvenance = { source: 'probed', probedFor: resolveAutoProbeFingerprint(model)!, probedAt: new Date().toISOString() }
+    expect(await setup(probe, model).ready()).toEqual({ kind: 'verified', mapping: LOW_MAPPING })
+    expect(probe).not.toHaveBeenCalled()
+  })
+
+  it.each(['manual', 'probed'] as const)('keeps quarantine when %s evidence overrides rediscovery', async source => {
+    const model = modelProfile({ reasoningMapping: LOW_MAPPING })
+    const probedFor = resolveAutoProbeFingerprint(model)!
+    const provenance = { source: 'probed', probedFor, probedAt: new Date().toISOString() } as const
+    model.reasoningMappingProvenance = source === 'manual' ? { source } : provenance
+    const mapping = { adapter: 'openai-reasoning-effort', supportedEfforts: ['high'], providerValues: { high: 'high' } } as const
+    const { gate, ready, stored } = setup(async () => ({ status: 'probed', attempts: [], mapping, provenance }), model)
+    gate.quarantineDirective(model.id, probedFor, { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' }, model.apiKey)
+    await vi.waitFor(() => expect(stored().reasoningAutoProbe).toMatchObject({ status: 'probed', mapping }))
+    expect(await ready()).toEqual({ kind: 'uncontrolled', reason: 'quarantined' })
+  })
+
+  it('rechecks a cached provisional directive after rejection during enrichment', async () => {
+    const directive = { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' } as const
+    let rejectLow!: () => void
+    const { gate, ready } = setup((_model, _signal, options) => {
+      options?.onProvisionalReady?.(directive, LOW_MAPPING)
+      rejectLow = () => options?.onRejected?.(directive)
+      return new Promise(() => {})
+    })
+    expect(await ready()).toMatchObject({ kind: 'provisional', directive })
+    rejectLow()
+    expect(await ready()).toEqual({ kind: 'uncontrolled', reason: 'quarantined' })
+    gate.cancelAll()
+  })
+
+  it('rechecks a verified mapping rejected between probe completion and delivery', async () => {
+    const model = modelProfile()
+    const probedFor = resolveAutoProbeFingerprint(model)!
+    let models = [model]
+    const gate = createAutoReasoningProbeCoordinator({
+      loadModelsForUpdate: () => structuredClone(models), saveModels: next => { models = next },
+      probe: async () => ({ status: 'probed', mapping: LOW_MAPPING, attempts: [],
+        provenance: { source: 'probed', probedFor, probedAt: new Date().toISOString() } }),
+      emit: event => {
+        if (event.phase === 'probed') gate.quarantineDirective(model.id, probedFor,
+          { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' }, model.apiKey)
+      },
+    })
+    expect(await gate.ensureReady(model, { signal: new AbortController().signal, waitMs: 60_000 }))
+      .toEqual({ kind: 'uncontrolled', reason: 'quarantined' })
+    gate.cancelAll()
+  })
+
+  it('does not send an explicitly rejected low while the probe tries other adapters', async () => {
+    vi.useFakeTimers()
+    try {
+      const { ready, gate } = setup((_model, _signal, options) => {
+        options?.onRejected?.({ adapter: 'openai-reasoning-effort', reasoningEffort: 'low' })
+        return new Promise(() => {})
+      })
+      const pending = ready()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(await pending).toEqual({ kind: 'uncontrolled', reason: 'wait-timeout' })
+      gate.cancelAll()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('limits concurrency independently for local and cloud endpoints', async () => {
+    const models = Array.from({ length: 5 }, (_, index) => modelProfile({ id: String(index),
+      ...(index > 2 && { baseUrl: 'http://localhost:11434/v1' }) }))
+    const probe = vi.fn(() => new Promise<ReasoningProbeResult>(() => {}))
+    const gate = createAutoReasoningProbeCoordinator({ loadModelsForUpdate: () => models, saveModels: vi.fn(), emit: vi.fn(), probe })
+    for (const model of models) gate.schedule(model.id)
+    expect(probe).toHaveBeenCalledTimes(3)
+    gate.cancel('0')
+    gate.cancel('3')
+    expect(probe).toHaveBeenCalledTimes(5)
+    gate.cancelAll()
   })
 })

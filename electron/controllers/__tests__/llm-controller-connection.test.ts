@@ -465,7 +465,7 @@ describe('connection test timeout', () => {
   it.each([
     ['en-US', 'The test timed out', /\p{Script=Han}|LLM_|AbortError/u],
     ['zh-CN', '测试超时', /LLM_|AbortError/u],
-  ])('cancels a hanging generation probe after 30 seconds and explains it in %s', async (locale, expected, forbidden) => {
+  ])('cancels a hanging generation probe after 60 seconds and explains it in %s', async (locale, expected, forbidden) => {
     mocks.locale = locale
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     let signal: AbortSignal | undefined
@@ -478,7 +478,7 @@ describe('connection test timeout', () => {
       }
     })
     const pending = connectionHandler()({}, deepSeekModel) as Promise<{ success: boolean; error: string }>
-    await vi.advanceTimersByTimeAsync(29_999)
+    await vi.advanceTimersByTimeAsync(59_999)
     expect(signal?.aborted).toBe(false)
     await vi.advanceTimersByTimeAsync(1)
 
@@ -576,8 +576,8 @@ describe('connection test failures when the language setting cannot be read', ()
       options.signal?.addEventListener('abort', () => resolve({ success: false, content: '', finishReason: 'error', error: 'AbortError' }))
     }))
     const pending = connectionHandler()({}, deepSeekModel) as Promise<{ success: boolean; error: string }>
-    await vi.advanceTimersByTimeAsync(30_000)
-    await expect(pending).resolves.toMatchObject({ success: false, error: translate('en-US', 'error.connectionTestTimeout', { seconds: 30 }) })
+    await vi.advanceTimersByTimeAsync(60_000)
+    await expect(pending).resolves.toMatchObject({ success: false, error: translate('en-US', 'error.connectionTestTimeout', { seconds: 60 }) })
   })
 })
 

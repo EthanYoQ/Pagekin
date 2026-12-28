@@ -103,16 +103,16 @@ export function supportsReasoningProbe(model: ModelProfile): boolean {
   return (model.protocol === 'openai' || model.protocol === 'gemini') && model.provider !== 'novelai'
 }
 
-export function isAutoReasoningProbeEligible(model: ModelProfile, nowMs = Date.now()): boolean {
+export function isAutoReasoningProbeEligible(model: ModelProfile, nowMs = Date.now(), rediscover = false): boolean {
   if (!isProbeGenerationModel(model)) return false
   if (!supportsReasoningProbe(model)) return false
   if (!hasRequiredApiKey(model)) return false
   if (resolveAutoProbeFingerprint(model) === null) return false
   const provenance = model.reasoningMappingProvenance
   if (provenance !== undefined && !isReasoningMappingProvenance(provenance)) return false
-  if (model.reasoningMapping !== undefined && (provenance?.source !== 'probed' || isMatchingProbedMapping(model))) return false
+  if (!rediscover && model.reasoningMapping !== undefined && (provenance?.source !== 'probed' || isMatchingProbedMapping(model))) return false
   if (model.reasoningAutoProbe && isMatchingAutoProbeRecord(model) && isAutoProbeRecordFresh(model.reasoningAutoProbe, nowMs)) return false
-  return !hasControlledReasoningPreset(model)
+  return rediscover || !hasControlledReasoningPreset(model)
 }
 
 export function applyAutoProbeResultToStoredModel(
@@ -120,9 +120,10 @@ export function applyAutoProbeResultToStoredModel(
   expectedFingerprint: ReasoningMappingFingerprint,
   result: ReasoningProbeResult,
   now: () => string = () => new Date().toISOString(),
+  rediscover = false,
 ): ModelProfile | null {
   const probedAt = now()
-  if (!isAutoReasoningProbeEligible(stored, Date.parse(probedAt))) return null
+  if (!isAutoReasoningProbeEligible(stored, Date.parse(probedAt), rediscover)) return null
   const currentFingerprint = resolveAutoProbeFingerprint(stored)
   if (currentFingerprint === null || !sameReasoningFingerprint(currentFingerprint, expectedFingerprint)) return null
 

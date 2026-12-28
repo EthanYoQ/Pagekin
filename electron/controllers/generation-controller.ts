@@ -204,18 +204,11 @@ export function registerGenerationController(options: {
   modelExecutionLeases: ModelExecutionLeaseRegistry
   loadModel: (id: string) => ModelProfile | null
   rememberContextWindow: (model: ModelProfile, windowTokens: number) => void
-  flushDeferredAutoProbes?: () => void
+  reasoningReadiness?: import('../llm/auto-reasoning-probe').ReasoningReadiness
 }) {
-  const flushDeferred = () => {
-    try {
-      options.flushDeferredAutoProbes?.()
-    } catch {
-      return
-    }
-  }
   onProjectDatabaseBeforeClose(({ database }) => {
     const entry = owners.get(database)
-    if (entry) { disposeEntrySubscribers(entry); entry.owner.suspendForProjectClose(); owners.delete(database); flushDeferred() }
+    if (entry) { disposeEntrySubscribers(entry); entry.owner.suspendForProjectClose(); owners.delete(database) }
   })
   const sessionOwner = (session: ProjectSessionContext) => {
     projectAccess.assertCurrentProjectContext(session, getCurrentProjectPath())
@@ -262,11 +255,8 @@ export function registerGenerationController(options: {
           projectId: captured.projectId, epoch: captured.leaseId, modelReceipt, policy, outputContract: generationOutputContract(selection) }).binding,
         rebuildBinding: (previous, modelReceipt) => rebuildGenerationSourceBinding(sourceDependencies, previous, captured.leaseId,
           modelReceipt, readMainGenerationPolicy(previous.sourceManifest.policy)).binding,
-        onSnapshot: snapshot => {
-          broadcast('generation:snapshot', snapshot)
-          if (snapshot.status !== 'running') flushDeferred()
-        },
-        onRunIdle: flushDeferred,
+        reasoningReadiness: options.reasoningReadiness,
+        onSnapshot: snapshot => broadcast('generation:snapshot', snapshot),
         onReasoning: reasoning => broadcast('generation:reasoning', reasoning),
       })
       entry = { owner, session: captured, subscribers, subscriberDisposers }

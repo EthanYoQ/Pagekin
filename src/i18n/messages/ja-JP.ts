@@ -220,6 +220,7 @@ export const jaJP = {
   'error.generationProviderFailed': 'AIモデルでエラーが起きました。「設定 → AIモデル」で接続をテストしてください。',
   'error.generationProviderHttp': 'AIモデルがエラーを返しました（HTTP {status}）。「設定 → AIモデル」で接続をテストしてください。',
   'error.generationProviderBusy': 'AIモデルがエラーを返しました（HTTP {status}）。数分後にもう一度お試しください。',
+  'error.generationReasoningLimitExceeded': '回答前の思考が安全上限を超えたため、生成を停止しました。完了した作業は保存されています。',
   'error.generationProviderAuthFailed': 'API Key が無効か、残高が足りません。「設定 → AIモデル」で確認してください。',
   'error.generationNetworkFailed': 'AIモデルとの接続に失敗しました。ネットワークか「設定 → ネットワークプロキシ」を確認してください。',
   'error.generationUnreachable': 'AIモデルに接続できません。ネットワークか「設定 → ネットワークプロキシ」を確認してください。',

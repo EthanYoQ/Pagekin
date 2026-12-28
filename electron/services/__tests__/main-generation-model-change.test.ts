@@ -222,7 +222,7 @@ it('服务商流不合规被中止：调用记录仍是失败，不误记成已�
 it('请求用完本次运行的总时长被中止：调用记录记为已取消，不记成服务商失败', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
   cleanups.push(() => vi.useRealTimers())
-  const { dispatch, started } = providerLikeDispatch(), f = fixture(dispatch)
+  const { dispatch, started } = providerLikeDispatch(options => options.onVisible({ kind: 'delta', text: '大纲开头' })), f = fixture(dispatch)
   const run = f.owner.begin(f.selection)
   const pending = f.owner.execute({ handle: run.handle, invocationNonce: 'chapter-1', task: outlineTask(run.plotOutline!) }).catch(error => error)
   await started

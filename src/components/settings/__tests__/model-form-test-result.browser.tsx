@@ -237,9 +237,9 @@ describe('连接测试结果留在屏幕上（#1250 F1）', () => {
   })
 
   it.each([
-    ['zh-CN', '测试连接', '已连通。这是思考模型，测试回复被思考占满，写作时不受影响。'],
-    ['en-US', 'Test connection', 'Connected. This is a reasoning model, and its thinking used up the test reply. Writing is not affected.'],
-    ['ja-JP', '接続をテスト', '接続できました。これは思考モデルで、テストの応答が思考で埋まりました。執筆には影響しません。'],
+    ['zh-CN', '测试连接', '已连通。这是思考模型，测试回复被思考占满。'],
+    ['en-US', 'Test connection', 'Connected. This is a reasoning model, and its thinking used up the test reply.'],
+    ['ja-JP', '接続をテスト', '接続できました。これは思考モデルで、テストの応答が思考で埋まりました。'],
   ] as const)('%s：思考占满回复算连通并走 Toast，表单内不嵌 Star 条也不出红绿框', async (locale, name, expected) => {
     const successToast = vi.spyOn(toast, 'success').mockImplementation(() => '')
     await renderForm(locale, async () => ({ success: true, thinkingOnly: true }))

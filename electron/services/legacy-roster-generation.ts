@@ -21,7 +21,7 @@ export class LegacyRosterGeneration {
   private handle(run:DurableGenerationRun):MainGenerationRunHandle {return {projectId:this.projectId,epoch:run.binding.epoch,rootActionId:run.rootActionId,runId:run.runId}}
   task(run:DurableGenerationRun) {return legacyRosterGenerationTask(readLegacyRosterGenerationContext(run))}
   artifactFor(run:DurableGenerationRun):LegacyRosterGenerationArtifact|undefined {
-    const row=this.db.prepare('SELECT attempt_id FROM generation_attempts WHERE run_id=? ORDER BY rowid DESC LIMIT 1').get(run.runId) as {attempt_id:string}|undefined
+    const row=this.db.prepare("SELECT attempt_id FROM generation_attempts WHERE run_id=? AND COALESCE(json_extract(attempt_json,'$.supersededByCompatibilityRetry'), 0) != 1 ORDER BY rowid DESC LIMIT 1").get(run.runId) as {attempt_id:string}|undefined
     if (!row) return
     const artifact=this.runs.receipt(row.attempt_id).artifact
     if (!artifact) return

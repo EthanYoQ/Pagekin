@@ -15,6 +15,8 @@ vi.mock('electron', () => ({
 
 import { BookCoverService, compressCoverImage, writeFileAtomic, type BookCoverStoryBrief } from '../book-cover-service'
 import { DEFAULT_BOOK_COVER, defaultRouteBMotifSvg } from '../../../src/shared/book-cover'
+import { createAutoReasoningProbeCoordinator } from '../../llm/auto-reasoning-probe'
+import { resolveAutoProbeFingerprint } from '../../../src/shared/reasoning-auto-probe'
 import type { ModelProfile } from '../../../src/shared/ipc-channels'
 import { listTemporaryDirectory } from '../../../test/helpers/temporary-directory'
 
@@ -399,6 +401,32 @@ describe('BookCoverService', () => {
     )
     expect(() => service.resetInStorageRoot(linkCase.storageRoot)).toThrow('BOOK_COVER_UNSAFE_PATH')
     expect(fs.lstatSync(path.join(linkCover, 'cover.json')).isSymbolicLink()).toBe(true)
+  })
+
+  it.each(['rejection', 'thinking'] as const)('ignores delayed cover %s after key rotation', async feedback => {
+    const model: ModelProfile = { ...FAKE_MODEL, reasoningMapping: {
+      adapter: 'openai-reasoning-effort', supportedEfforts: ['low'], providerValues: { low: 'low' },
+    } }
+    let stored = model
+    const probe = vi.fn()
+    const saveModels = vi.fn()
+    const gate = createAutoReasoningProbeCoordinator({ loadModelsForUpdate: () => [stored], saveModels, emit: vi.fn(), probe })
+    const observe = vi.spyOn(gate, feedback === 'thinking' ? 'invalidateNegativeCache' : 'quarantineDirective')
+    const service = new BookCoverService({ callLlm: async () => {
+      stored = { ...model, apiKey: 'rotated', reasoningAutoProbe: {
+        version: 2, status: 'non-reasoning', probedFor: resolveAutoProbeFingerprint(model)!, probedAt: new Date().toISOString(),
+      } }
+      return feedback === 'thinking'
+        ? { success: true, finishReason: 'stop', content: '{"tone":"navy"}', thinking: true }
+        : { success: false, finishReason: 'error', content: '', httpFailure: {
+            status: 400, body: JSON.stringify({ error: { param: 'reasoning_effort', code: 'unsupported_parameter' } }),
+          } }
+    } })
+    await service.generateAiCover({ route: 'route-b' }, model, BRIEF, undefined, gate)
+    expect(observe).toHaveBeenCalledOnce()
+    expect(saveModels).not.toHaveBeenCalled()
+    expect(probe).not.toHaveBeenCalled()
+    expect(await gate.ensureReady(stored, { signal: new AbortController().signal, waitMs: 60_000 })).toMatchObject({ kind: 'verified' })
   })
 
   it('strips only leading <think> blocks in Route B JSON without rewriting embedded JSON strings or syntax', async () => {

@@ -4,11 +4,9 @@ import { useLLMStore } from '../../stores/llm-store'
 import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
 import { displayedErrorMessage, failureText } from '../../i18n/app-errors'
 import { useWorkflowStore, type WorkflowRun } from '../../stores/workflow-store'
-import type { ModelProfile } from '../../shared/ipc-channels'
+import type { ModelProfile, SaveModelOptions } from '../../shared/ipc-channels'
 import { modelExecutionParamsChanged } from '../../shared/model-execution-revision'
-import { createModelProfileDraft, sameModelIdentity } from '../../shared/model-profile-draft'
-import { resolveModelProfileReasoningSource } from '../../shared/provider-presets'
-import { isAutoReasoningProbeEligible } from '../../shared/reasoning-auto-probe'
+import { createModelProfileDraft } from '../../shared/model-profile-draft'
 import { randomUUID } from '../../utils/id'
 import { alertError } from '../ui/AlertDialog'
 import { confirm } from '../ui/Confirm'
@@ -37,7 +35,7 @@ function isModelInActiveGeneration(modelId: string, defaultModelId: string | nul
 async function confirmSaveWhileGenerating(
   model: ModelProfile,
   defaultModelId: string | null,
-  options?: { clearReasoningMapping?: boolean },
+  options?: SaveModelOptions,
 ): Promise<boolean> {
   const previous = useLLMStore.getState().models.find(item => item.id === model.id)
   if (!modelExecutionParamsChanged(previous, model, options)) return true
@@ -104,31 +102,13 @@ export function useModelSection(purposes: ModelProfile['purposes']) {
     setEditingOriginal(JSON.stringify(model))
   }
 
-  const save = async (model: ModelProfile, connected: boolean, options?: { clearReasoningMapping?: boolean }) => {
+  const save = async (model: ModelProfile, connected: boolean, options?: SaveModelOptions) => {
     if (saveInFlight.current) return
     saveInFlight.current = true
     setSaving(true)
     try {
-      const previous = models.find(item => item.id === model.id)
       const savedOk = options ? await saveModel(model, options) : await saveModel(model)
       if (!savedOk) return
-      const willAutoProbe = connected && options?.clearReasoningMapping !== true && isAutoReasoningProbeEligible(model)
-      if (willAutoProbe) {
-        void useLLMStore.getState().startAutoReasoningProbe(model.id)
-      } else {
-        const latestSaved = useLLMStore.getState().models.find(item => item.id === model.id)
-        const identityChanged = previous !== undefined && !sameModelIdentity(previous, model)
-        const noLongerProbed = latestSaved !== undefined && resolveModelProfileReasoningSource(latestSaved) !== 'probed'
-        if (identityChanged || noLongerProbed) {
-          useLLMStore.setState(state => {
-            const current = state.autoProbeStates[model.id]
-            if (!current || current.phase === 'running') return state
-            const next = { ...state.autoProbeStates }
-            delete next[model.id]
-            return { autoProbeStates: next }
-          })
-        }
-      }
       if (filtered.length === 0 && !await setDefault(model.id)) return
       setEditingModel(null)
       setSaved({ modelId: model.id, connected })
@@ -156,7 +136,7 @@ export function useModelSection(purposes: ModelProfile['purposes']) {
     editingDirty: editingModel !== null && JSON.stringify(editingModel) !== editingOriginal,
     setEditingModel,
     saving,
-    confirmSave: (model: ModelProfile, options?: { clearReasoningMapping?: boolean }) =>
+    confirmSave: (model: ModelProfile, options?: SaveModelOptions) =>
       confirmSaveWhileGenerating(model, defaultModelId, options),
     blockDeleteIfInUse: (modelId: string): boolean => {
       if (!isModelInActiveGeneration(modelId, defaultModelId)) return false
