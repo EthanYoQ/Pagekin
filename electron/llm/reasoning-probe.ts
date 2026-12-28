@@ -24,6 +24,7 @@ import { VisibleStreamFilter } from './visible-stream'
 
 const PROBE_MAX_TOKENS = 1536
 const MAX_LOGICAL_CALLS = 6
+const CAP_HIT_OVERSHOOT = 2
 const CLOUD_CALL_TIMEOUT_MS = 75_000
 const LOCAL_CALL_TIMEOUT_MS = 150_000
 export const REASONING_PROBE_TOTAL_DEADLINE_MS = 180_000
@@ -558,7 +559,7 @@ function lowOutcome(call: ProbeStreamOutcome, task: ProbeTask, candidate: ProbeC
   const budget = directive.adapter === 'openai-thinking-budget' || directive.adapter === 'gemini-thinking-budget'
     ? directive.thinkingBudget : 0
   const hitCap = budget > 0 && call.reasoningTokens !== null
-    && call.reasoningTokens >= budget && call.reasoningTokens <= budget + 2
+    && call.reasoningTokens >= budget && call.reasoningTokens <= budget + CAP_HIT_OVERSHOOT
   const valid = hitCap ? validSchema(call, task) : validAnswer(call, task)
   return valid ? 'inconclusive' : 'invalid-output'
 }
@@ -582,7 +583,7 @@ export function compareReasoningTokens(baseline: number, candidate: number): Eff
 function lowProbeBudget(baseline: number | null): 512 | 256 | 128 {
   if (baseline === null) return 512
   return ([512, 256, 128] as const).find(budget =>
-    compareReasoningTokens(baseline, budget + 1) === 'effective',
+    compareReasoningTokens(baseline, budget + CAP_HIT_OVERSHOOT) === 'effective',
   ) ?? 512
 }
 
