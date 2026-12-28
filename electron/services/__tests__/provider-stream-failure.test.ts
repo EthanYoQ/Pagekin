@@ -145,4 +145,24 @@ describe('main generation provider failure classification', () => {
     expect(providerStreamFailureCode(String(onError.mock.calls[0]![0]))).toBe('GENERATION_PROVIDER_FAILED')
     expect(diagnostics.at(-1)).toMatchObject({ endReason: 'failed', errorCode: 'STREAM_INVALID' })
   })
+
+  it('cancels and releases the Gemini response stream when a provider error frame ends processing early', async () => {
+    const cancel = vi.fn()
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {"type":"error","message":"NO_FUNDS"}\n\n'))
+        controller.enqueue(new TextEncoder().encode('data: {"candidates":[]}\n\n'))
+      },
+      cancel,
+    })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { status: 200 })))
+    const onError = vi.fn()
+    await new GeminiProvider().generateStream(geminiModel, [{ role: 'user', content: 'write' }], {
+      temperature: 0, maxTokens: 64, signal: new AbortController().signal, visibleOnly: true,
+      onChunk: vi.fn(), onDone: vi.fn(), onError,
+    })
+    expect(onError).toHaveBeenCalledWith('LLM_NO_BALANCE', '', undefined)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(body.locked).toBe(false)
+  })
 })

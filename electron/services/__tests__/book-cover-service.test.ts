@@ -341,10 +341,22 @@ describe('BookCoverService', () => {
 
   it.each(['route-a', 'route-b'] as const)('keeps balance advice for %s', async route => {
     const service = new BookCoverService({ callLlm: async () => ({
-      success: false, content: '', finishReason: 'error', error: 'LLM_REQUEST_FAILED', advice: 'error.connectionTestNoBalance',
+      success: false, content: '', finishReason: 'error', error: 'LLM_REQUEST_FAILED',
+      advice: 'error.connectionTestNoBalance', httpFailure: { status: 402, body: '' },
     }) })
     expect(await service.generateAiCover({ route }, FAKE_MODEL, BRIEF)).toEqual({
       success: false, failure: { code: 'GENERATION_PROVIDER_NO_BALANCE' },
+    })
+  })
+
+  it('does not treat generic HTTP 400 per-request quota advice as balance exhaustion in cover generation', async () => {
+    const service = new BookCoverService({ callLlm: async () => ({
+      success: false, content: '', finishReason: 'error', error: 'LLM_REQUEST_FAILED',
+      advice: 'error.connectionTestNoBalance',
+      httpFailure: { status: 400, body: '{"error":{"message":"max_tokens exceeds the per-request quota"}}' },
+    }) })
+    expect(await service.generateAiCover({ route: 'route-b' }, FAKE_MODEL, BRIEF)).toEqual({
+      success: false, failure: { code: 'BOOK_COVER_AI_FAILED' },
     })
   })
 

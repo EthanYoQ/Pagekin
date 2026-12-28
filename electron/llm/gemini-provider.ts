@@ -8,6 +8,7 @@ import { readProviderJson } from './provider-http-failure'
 import { modelFetch } from './model-fetch'
 import { opencodeGoHeaders } from './opencode-go'
 import { geminiModelUrl } from './gemini-endpoint'
+import { ignoreFailure } from '../../src/shared/ignore-failure'
 
 function assertVisibleStreamPayload(value: unknown): void {
   const record = (input: unknown): input is Record<string, unknown> =>
@@ -154,6 +155,8 @@ export class GeminiProvider implements ILLMProvider {
     const inBandReasoning = new InBandReasoningStream(reasoning)
     let visibleUsage: TokenUsage | undefined
     let providerError: string | undefined
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+    let streamEnded = false
     try {
       const url = geminiModelUrl(model.baseUrl, model.modelName, 'streamGenerateContent', { alt: 'sse' })
 
@@ -195,7 +198,7 @@ export class GeminiProvider implements ILLMProvider {
         return
       }
 
-      const reader = res.body?.getReader()
+      reader = res.body?.getReader()
       if (!reader) {
         transport.fail('RESPONSE_BODY_MISSING')
         opts.onError('LLM_STREAM_UNREADABLE')
@@ -271,7 +274,6 @@ export class GeminiProvider implements ILLMProvider {
         }
       }
 
-      let streamEnded = false
       while (!streamEnded) {
         const { done, value } = await transport.read(reader)
         streamEnded = done
@@ -305,6 +307,12 @@ export class GeminiProvider implements ILLMProvider {
       } else {
         const code = providerError ?? (transport.networkFailure ? 'LLM_STREAM_NETWORK_FAILED' : String(error))
         opts.onError(code, opts.visibleOnly ? visible.text : undefined, visibleUsage)
+      }
+    } finally {
+      const activeReader = reader
+      if (activeReader) {
+        if (!streamEnded) await ignoreFailure('Failed to cancel Gemini response stream', () => activeReader.cancel())
+        activeReader.releaseLock()
       }
     }
   }

@@ -147,3 +147,25 @@ it('读错误体时被取消，按取消报告', async () => {
     signal: controller.signal, visibleOnly: true, onChunk: vi.fn(), onDone: vi.fn(), onError })
   expect(onError.mock.calls[0]?.[0]).toBe('LLM_CANCELLED')
 })
+
+it('取消信号在丢弃超长错误体余量期间触发时仍按取消抛出', async () => {
+  const controller = new AbortController()
+  const body = new ReadableStream<Uint8Array>({
+    start(stream) {
+      stream.enqueue(new TextEncoder().encode('x'.repeat(32_768)))
+      stream.enqueue(new TextEncoder().encode('trailing'))
+    },
+    cancel() {
+      controller.abort()
+    },
+  })
+  await expect(providerFailureCode(new Response(body, { status: 400 }), { signal: controller.signal })).rejects.toThrow()
+  expect(controller.signal.aborted).toBe(true)
+})
+
+it('识别零余额与余额耗尽措辞且不误判无关词语', async () => {
+  const signal = new AbortController().signal
+  expect(await providerFailureCode(new Response('Your account has no balance', { status: 429 }), { signal })).toBe('LLM_NO_BALANCE')
+  expect(await providerFailureCode(new Response('账户余额已耗尽', { status: 429 }), { signal })).toBe('LLM_NO_BALANCE')
+  expect(await providerFailureCode(new Response('load balancer timeout', { status: 429 }), { signal })).toBe('LLM_REQUEST_FAILED')
+})

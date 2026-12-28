@@ -146,6 +146,7 @@ export async function readErrorPrefix(response: Response, signal?: AbortSignal):
       remaining -= chunk.length
     }
     await ignoreFailure('Failed to discard provider error response body', () => reader.cancel())
+    signal?.throwIfAborted()
     return text + decoder.decode()
   } catch {
     signal?.throwIfAborted()
