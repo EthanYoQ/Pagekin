@@ -8,6 +8,7 @@ import * as stage from './pages/stage.mjs'
 import { uiSession } from './opened-session.mjs'
 import { REAL_GENERATION_MODEL, REAL_KEY_ENV, REAL_MODEL_ENV } from './real-model.mjs'
 import { openChapter, reviewReviseMerge, seedBook, writeChapter } from './real-scenarios.mjs'
+import { afterIpc } from './scenarios.mjs'
 import { STAGE_SAMPLE } from './stage-sample.mjs'
 
 const MODEL_WAIT = 10 * 60_000
@@ -315,8 +316,10 @@ export const REAL_POST156_SCENARIOS = {
       await openChapter(page, 3)
       await shoot('real-post156-chapter-review')
 
-      await refs.open(page, 'knowledge')
+      await afterIpc(context.app, page, 'kb:get-vector-rebuild-status', () => refs.open(page, 'knowledge'))
       await page.getByRole('heading', { name: '知识库', exact: true }).waitFor({ state: 'visible', timeout: 15_000 })
+      await page.getByRole('heading', { name: '知识库里还没有资料', exact: true }).waitFor({ state: 'visible', timeout: 15_000 })
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
       const kbStatus = await context.invoke(page, 'kb:get-vector-rebuild-status', session.projectPath, session)
       assert.equal(kbStatus?.embeddingConfigured, true, `知识库检索模型状态未就绪：${JSON.stringify(kbStatus)}`)
       await page.getByText('可以按字词查找。', { exact: true }).waitFor({ state: 'visible', timeout: 15_000 })
