@@ -768,13 +768,13 @@ export class BookCoverService {
       }
       const fingerprint = gate && resolveAutoProbeFingerprint(model)
       if (gate && fingerprint && !controller.signal.aborted) {
-        if (response.thinking || response.usage?.reasoningTokens) gate.invalidateNegativeCache(model.id, fingerprint)
+        if (response.thinking || response.usage?.reasoningTokens) gate.invalidateNegativeCache(model.id, fingerprint, model.apiKey)
         const failure = response.httpFailure
         if (failure && !response.content?.trim()) {
           const { reasoning } = resolveGenerationParameters(model, {
             reasoningStage: isRouteB ? 'extraction' : 'general', creativeStrategy: brief.creativeStrategy,
           })
-          if (reasoning && reasoningFieldRejected(failure.status, failure.body, reasoning)) gate.quarantineDirective(model.id, fingerprint, reasoning)
+          if (reasoning && reasoningFieldRejected(failure.status, failure.body, reasoning)) gate.quarantineDirective(model.id, fingerprint, reasoning, model.apiKey)
         }
       }
       if (!response.success || !response.content?.trim()) {

@@ -662,7 +662,7 @@ export class GenerationRunRepository {
         try { confirmedPrefix = plotOutlineConfirmedPrefix(sourceExpected, policy.range); } catch { }
         const acceptedCount = composition?.chapters?.length ?? 0;
         const chapter = policy.range.from + acceptedCount;
-        const rows = this.db().prepare("SELECT attempt_id,json_extract(usage_receipt_json,'$.purpose') AS purpose FROM generation_attempts WHERE run_id=? AND json_extract(usage_receipt_json,'$.purpose') IN (?,?) ORDER BY rowid")
+        const rows = this.db().prepare("SELECT attempt_id,json_extract(usage_receipt_json,'$.purpose') AS purpose FROM generation_attempts WHERE run_id=? AND json_extract(usage_receipt_json,'$.purpose') IN (?,?) AND json_extract(attempt_json,'$.supersededByCompatibilityRetry') IS NOT 1 ORDER BY rowid")
             .all(run.runId, ...(['normal', 'compact'] as const).map(part => plotOutlinePurpose(chapter, part))) as { attempt_id: string; purpose: string }[];
         const attempts = rows.filter(row => row.attempt_id !== omitAttemptId).map(row => {
             const { receipt } = read.receipt(row.attempt_id), { artifact } = receipt;

@@ -1,3 +1,4 @@
+import { tokenLiability } from '../../../src/shared/generation-contract'
 import { resolveAutoProbeFingerprint } from '../../../src/shared/reasoning-auto-probe'
 import type { ReasoningReadiness, ReadinessResult } from '../../llm/auto-reasoning-probe'
 import { planBlueprintGenerationCost } from '../../../src/services/workflows/blueprint-batch-policy'
@@ -6044,6 +6045,56 @@ describe('reasoning readiness before dispatch', () => {
     expect(dispatch).not.toHaveBeenCalled()
   })
 
+  function compatibilityRetry(text: string, truncated?: string) {
+    const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>(async (_request, options) => {
+      options.onVisible({ kind: 'delta', text })
+      return { finishReason: 'stop', usage: null }
+    }).mockRejectedValueOnce(new Error('GENERATION_REASONING_REJECTED'))
+    if (truncated) dispatch.mockImplementationOnce(async (_request, options) => {
+      options.onVisible({ kind: 'delta', text: truncated })
+      return { finishReason: 'length', usage: null }
+    })
+    const readiness = gate(async () => ({ kind: 'verified', mapping }))
+    return fixture(dispatch, false, undefined, undefined, undefined, readiness)
+  }
+
+  it('advances the outline once after a compatibility retry while charging both requests', async () => {
+    const f = compatibilityRetry(outlineEntry(1))
+    const { handle, plotOutline } = f.owner.begin(outlineSelection(f, 2))
+    await f.owner.execute({ handle, invocationNonce: 'normal', task: outlineTask(plotOutline!) })
+    acceptOutline(f.owner, handle)
+    const view = f.owner.read(handle)
+    expect(view.plotOutline?.cursor).toMatchObject({ kind: 'request', chapterNumber: 2, attempt: 'normal' })
+    const { attempts } = new GenerationRunRepository(() => f.db).budget(handle.rootActionId)
+    expect(attempts).toHaveLength(2)
+    expect(attempts[0].supersededByCompatibilityRetry).toBe(true)
+    expect(tokenLiability(attempts[0])).toBeGreaterThan(0)
+    expect(view.ledger).toMatchObject({ physicalRequests: 2, tokenLiability: tokenLiability(attempts[0]) + tokenLiability(attempts[1]) })
+  })
+
+  it('recovers the successful graph artifact after a compatibility retry', async () => {
+    const f = compatibilityRetry('{"findings":[]}')
+    f.db.exec("UPDATE blueprints SET key_events='The key is found'")
+    const { handle } = f.owner.beginGraphGeneration({ input: { kind: 'continuity' }, modelId: f.model.id, uiActionNonce: 'graph' }).view
+    const result = await f.owner.executeGraphGeneration({ handle })
+    const recovered = f.reopen().readGraphGeneration({ handle })
+    expect(recovered).toMatchObject({
+      attemptCount: 1, artifact: { artifactId: result.outcome.receipt.visibleArtifact.artifactId },
+      result: { kind: 'continuity', findings: [] }, view: { ledger: { physicalRequests: 2 } },
+    })
+  })
+
+  it('allows the next legacy replacement after a truncated compatibility retry', async () => {
+    const f = compatibilityRetry('{"schemaVersion":1,"entries":[]}', '{"schemaVersion":')
+    f.db.exec("UPDATE character_roster_meta SET migration_state='legacy_markdown_pending',legacy_markdown='Old roster'")
+    const { handle } = f.owner.beginLegacyRosterGeneration({ modelId: f.model.id, uiActionNonce: 'legacy' }).view
+    const result = await f.owner.executeLegacyRosterGeneration({ handle })
+    expect(result.outcome.status).toBe('completed')
+    expect(f.owner.readLegacyRosterGeneration({ handle })).toMatchObject({
+      attemptCount: 2, view: { ledger: { physicalRequests: 3 } },
+    })
+  })
+
   it.each([400, 422])('quarantines a %i rejection and records exactly one compatibility retry', async status => {
     const fetch = syntheticStream()
     fetch.mockImplementationOnce(async () => Response.json({ error: { param: 'reasoning_effort', code: 'unsupported_parameter' } }, { status }))
@@ -6054,7 +6105,7 @@ describe('reasoning readiness before dispatch', () => {
     const result = await f.owner.execute(request)
     expect(result.outcome.status).toBe('completed')
     expect(readiness.quarantineDirective).toHaveBeenCalledExactlyOnceWith(f.model.id, resolveAutoProbeFingerprint(f.model),
-      { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' })
+      { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' }, f.model.apiKey)
     expect(result.run.ledger?.physicalRequests).toBe(2)
     const logicalAttempt = f.db.prepare('SELECT attempt_id FROM generation_attempts WHERE invocation_nonce=?').pluck().get('reject')
     expect(logicalAttempt).toBe(result.outcome.receipt.visibleArtifact?.attemptId)
@@ -6075,6 +6126,6 @@ describe('reasoning readiness before dispatch', () => {
       probedFor: resolveAutoProbeFingerprint(f.model)! }
     const { handle } = f.owner.begin(f.begin)
     await f.owner.execute({ handle, invocationNonce: 'drift', task })
-    expect(readiness.invalidateNegativeCache).toHaveBeenCalledExactlyOnceWith(f.model.id, resolveAutoProbeFingerprint(f.model))
+    expect(readiness.invalidateNegativeCache).toHaveBeenCalledExactlyOnceWith(f.model.id, resolveAutoProbeFingerprint(f.model), f.model.apiKey)
   })
 })

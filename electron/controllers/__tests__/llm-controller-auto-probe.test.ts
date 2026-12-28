@@ -94,6 +94,21 @@ beforeEach(() => {
 })
 
 describe('llm-controller auto reasoning probe', () => {
+  it('keeps a rejected manual directive across a rename until the request configuration changes', async () => {
+    const model = modelProfile({ reasoningMapping: LOW_MAPPING, reasoningMappingProvenance: { source: 'manual' } })
+    mocks.models.current = [model]
+    const { reasoningReadiness: gate } = registerLLMController({
+      emitAutoProbe: vi.fn(), probe: async () => ({ status: 'inconclusive', attempts: [] }),
+    })
+    const ready = () => gate.ensureReady(stored(), { signal: new AbortController().signal, waitMs: 60_000 })
+    gate.quarantineDirective(model.id, resolveAutoProbeFingerprint(model)!,
+      { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' }, model.apiKey)
+    expect(await call('llm:save-model', { ...model, name: 'Renamed' })).toEqual({ success: true })
+    expect(await ready()).toEqual({ kind: 'uncontrolled', reason: 'quarantined' })
+    expect(await call('llm:save-model', { ...stored(), apiKey: 'rotated' })).toEqual({ success: true })
+    expect(await ready()).toEqual({ kind: 'verified', mapping: LOW_MAPPING })
+  })
+
   it('validates modelId and ignores renderer-supplied reasoningAutoProbe on save', async () => {
     const events: ReasoningAutoProbeEvent[] = []
     registerLLMController({ emitAutoProbe: e => events.push(e), probe: async () => ({ status: 'inconclusive', attempts: [] }) })

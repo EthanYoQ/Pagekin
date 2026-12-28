@@ -328,7 +328,7 @@ describe('first use readiness', () => {
       if (result.kind !== 'provisional') throw new Error('expected provisional low')
       expect(result.directive).toEqual(protocol === 'openai' ? { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' }
         : { adapter: 'gemini-thinking-level', thinkingLevel: 'low' })
-      gate.quarantineDirective(model.id, resolveAutoProbeFingerprint(model)!, result.directive)
+      gate.quarantineDirective(model.id, resolveAutoProbeFingerprint(model)!, result.directive, model.apiKey)
       const next = ready()
       await vi.advanceTimersByTimeAsync(60_000)
       expect(await next).toEqual({ kind: 'uncontrolled', reason: 'wait-timeout' })
@@ -362,7 +362,7 @@ describe('first use readiness', () => {
     const { ready, gate, stored } = setup(probe, model)
     expect(await ready()).toMatchObject({ reason: 'non-reasoning' })
     expect(probe).not.toHaveBeenCalled()
-    gate.invalidateNegativeCache(model.id, probedFor)
+    gate.invalidateNegativeCache(model.id, probedFor, model.apiKey)
     expect(stored().reasoningAutoProbe).toBeUndefined()
     expect(probe).toHaveBeenCalledTimes(1)
     gate.cancelAll()
@@ -375,6 +375,50 @@ describe('first use readiness', () => {
     model.reasoningMappingProvenance = { source: 'probed', probedFor: resolveAutoProbeFingerprint(model)!, probedAt: new Date().toISOString() }
     expect(await setup(probe, model).ready()).toEqual({ kind: 'verified', mapping: LOW_MAPPING })
     expect(probe).not.toHaveBeenCalled()
+  })
+
+  it.each(['manual', 'probed'] as const)('keeps quarantine when %s evidence overrides rediscovery', async source => {
+    const model = modelProfile({ reasoningMapping: LOW_MAPPING })
+    const probedFor = resolveAutoProbeFingerprint(model)!
+    const provenance = { source: 'probed', probedFor, probedAt: new Date().toISOString() } as const
+    model.reasoningMappingProvenance = source === 'manual' ? { source } : provenance
+    const mapping = { adapter: 'openai-reasoning-effort', supportedEfforts: ['high'], providerValues: { high: 'high' } } as const
+    const { gate, ready, stored } = setup(async () => ({ status: 'probed', attempts: [], mapping, provenance }), model)
+    gate.quarantineDirective(model.id, probedFor, { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' }, model.apiKey)
+    await vi.waitFor(() => expect(stored().reasoningAutoProbe).toMatchObject({ status: 'probed', mapping }))
+    expect(await ready()).toEqual({ kind: 'uncontrolled', reason: 'quarantined' })
+  })
+
+  it('rechecks a cached provisional directive after rejection during enrichment', async () => {
+    const directive = { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' } as const
+    let rejectLow!: () => void
+    const { gate, ready } = setup((_model, _signal, options) => {
+      options?.onProvisionalReady?.(directive, LOW_MAPPING)
+      rejectLow = () => options?.onRejected?.(directive)
+      return new Promise(() => {})
+    })
+    expect(await ready()).toMatchObject({ kind: 'provisional', directive })
+    rejectLow()
+    expect(await ready()).toEqual({ kind: 'uncontrolled', reason: 'quarantined' })
+    gate.cancelAll()
+  })
+
+  it('rechecks a verified mapping rejected between probe completion and delivery', async () => {
+    const model = modelProfile()
+    const probedFor = resolveAutoProbeFingerprint(model)!
+    let models = [model]
+    const gate = createAutoReasoningProbeCoordinator({
+      loadModelsForUpdate: () => structuredClone(models), saveModels: next => { models = next },
+      probe: async () => ({ status: 'probed', mapping: LOW_MAPPING, attempts: [],
+        provenance: { source: 'probed', probedFor, probedAt: new Date().toISOString() } }),
+      emit: event => {
+        if (event.phase === 'probed') gate.quarantineDirective(model.id, probedFor,
+          { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' }, model.apiKey)
+      },
+    })
+    expect(await gate.ensureReady(model, { signal: new AbortController().signal, waitMs: 60_000 }))
+      .toEqual({ kind: 'uncontrolled', reason: 'quarantined' })
+    gate.cancelAll()
   })
 
   it('does not send an explicitly rejected low while the probe tries other adapters', async () => {

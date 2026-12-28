@@ -419,16 +419,18 @@ describe('pre-answer safety limits', () => {
     it.each([['extraction', 4096], ['general', 6144], ['planning', 12288], ['review', 16384]] as const)(
         'stops %s before visible output', async (stage, limit) => {
             const f = fixture();
+            let abortedAtLimit: boolean | undefined;
             const dispatch = vi.fn<import('../generation-run-service').GenerationRunServiceDependencies['dispatch']>(async (_request, options) => {
                 options.onVisible({ kind: 'delta', text: '  ' });
                 options.onReasoning?.('x'.repeat(limit));
-                expect(options.signal.aborted).toBe(false);
+                abortedAtLimit = options.signal.aborted;
                 options.onReasoning?.('x');
                 return { finishReason: 'stop', usage };
             });
             const service = createGenerationRunService({ repository: f.repository, dispatch });
             const run = service.open(f.open);
             const receipt = await service.execute({ ...f.request(run.runId), preAnswer: { stage, local: false } });
+            expect(abortedAtLimit).toBe(false);
             expect(receipt.failureCode).toBe('GENERATION_REASONING_LIMIT_EXCEEDED');
             expect(dispatch.mock.calls[0][1].signal.reason.message).toBe(receipt.failureCode);
             expect(dispatch).toHaveBeenCalledTimes(1);

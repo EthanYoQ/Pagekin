@@ -44,13 +44,14 @@ export type ReadinessResult =
 
 export interface ReasoningReadiness {
   ensureReady(model: ModelProfile, options: { signal: AbortSignal; waitMs: number }): Promise<ReadinessResult>
-  quarantineDirective(modelId: string, fingerprint: ReasoningMappingFingerprint, directive: ProviderReasoningDirective): void
-  invalidateNegativeCache(modelId: string, fingerprint: ReasoningMappingFingerprint): void
+  quarantineDirective(modelId: string, fingerprint: ReasoningMappingFingerprint, directive: ProviderReasoningDirective, apiKey: string): void
+  invalidateNegativeCache(modelId: string, fingerprint: ReasoningMappingFingerprint, apiKey: string): void
 }
 
 export interface AutoReasoningProbeCoordinator extends ReasoningReadiness {
   schedule(modelId: string): { started: boolean }
   cancel(modelId: string): void
+  invalidateConfig(modelId: string): void
   cancelAll(): void
   connectionSucceeded(model: ModelProfile): void
 }
@@ -131,6 +132,8 @@ export function createAutoReasoningProbeCoordinator(
   const epoch = (id: string) => epochs.get(id) ?? 0
   const denied = (id: string, directive: ProviderReasoningDirective) =>
     rejected.get(id)?.some(value => isDeepStrictEqual(value, directive)) ?? false
+  const supportsRejected = (id: string, mapping: VerifiedReasoningMapping | undefined) =>
+    rejected.get(id)?.some(directive => mappingSupportsDirective(mapping, directive)) ?? false
   const reject = (id: string, directive: ProviderReasoningDirective) => {
     if (!denied(id, directive)) rejected.set(id, [...rejected.get(id) ?? [], directive])
   }
@@ -192,14 +195,16 @@ export function createAutoReasoningProbeCoordinator(
       const index = models.findIndex(item => item.id === id && sameConfig(item, model))
       const updated = index < 0 ? null : applyAutoProbeResultToStoredModel(models[index], fingerprint, result, now, quarantined.has(id))
       if (!updated) return finish(run, 'settled', { kind: 'cancelled' })
-      if (result.status === 'probed' && quarantined.has(id)
-        && rejected.get(id)?.some(directive => mappingSupportsDirective(result.mapping, directive))) {
+      if (result.status === 'probed' && supportsRejected(id, result.mapping)) {
         return transient(run)
       }
       models[index] = updated
       saveModels(models)
       backoff.delete(id)
       if (result.status === 'probed' && result.mapping) {
+        if (supportsRejected(id, resolveModelProfileReasoningMapping(updated))) {
+          return finish(run, 'probed', { kind: 'uncontrolled', reason: 'quarantined' })
+        }
         rejected.delete(id)
         quarantined.delete(id)
         finish(run, 'probed', { kind: 'verified', mapping: result.mapping })
@@ -228,12 +233,16 @@ export function createAutoReasoningProbeCoordinator(
   const cancel = (id: string) => {
     epochs.set(id, epoch(id) + 1)
     backoff.delete(id)
-    rejected.delete(id)
-    quarantined.delete(id)
     const run = active.get(id)
     if (!run) return
     run.controller.abort()
     finish(run, 'settled', { kind: 'cancelled' })
+  }
+
+  const invalidateConfig = (id: string) => {
+    rejected.delete(id)
+    quarantined.delete(id)
+    cancel(id)
   }
 
   const start = (model: ModelProfile): ActiveRun | undefined => {
@@ -243,7 +252,7 @@ export function createAutoReasoningProbeCoordinator(
     const existing = active.get(modelId)
     if (existing) {
       if (current(existing) && sameConfig(existing.model, model) && sameReasoningFingerprint(existing.fingerprint, fingerprint)) return existing
-      cancel(modelId)
+      invalidateConfig(modelId)
     }
     if ((backoff.get(modelId)?.until ?? 0) > clock()) return
     let resolve!: ActiveRun['resolve']
@@ -278,7 +287,7 @@ export function createAutoReasoningProbeCoordinator(
     const record = model.reasoningAutoProbe
     const fresh = record && isMatchingAutoProbeRecord(model) && isAutoProbeRecordFresh(record, clock())
     const source = resolveModelProfileReasoningSource(model)
-    const blocked = quarantined.has(model.id) && rejected.get(model.id)?.some(directive => mappingSupportsDirective(mapping, directive))
+    const blocked = quarantined.has(model.id) && supportsRejected(model.id, mapping)
     if (blocked) return { kind: 'uncontrolled', reason: 'quarantined' }
     if (mapping && (source === 'manual' || isMatchingProbedMapping(model)
       || fresh && record.status === 'probed' || source === 'preset' && hasControlledReasoningPreset(model))) {
@@ -302,23 +311,26 @@ export function createAutoReasoningProbeCoordinator(
       }, waitMs)
       signal.addEventListener('abort', abort, { once: true })
       if (signal.aborted) abort()
-      void run.firstUsable.then(done)
+      void run.firstUsable.then(result => {
+        const rejectedResult = result.kind === 'provisional' && denied(model.id, result.directive)
+          || result.kind === 'verified' && supportsRejected(model.id, result.mapping)
+        done(rejectedResult ? { kind: 'uncontrolled', reason: 'quarantined' } : result)
+      })
     })
   }
 
-  const invalidate = (id: string, fingerprint: ReasoningMappingFingerprint, directive?: ProviderReasoningDirective) => {
+  const invalidate = (id: string, fingerprint: ReasoningMappingFingerprint, apiKey: string, directive?: ProviderReasoningDirective) => {
     try {
       const models = loadModelsForUpdate()
       const index = models.findIndex(item => item.id === id)
       const model = models[index]
-      const currentFp = model && resolveAutoProbeFingerprint(model)
+      if (!model || model.apiKey !== apiKey) return
+      const currentFp = resolveAutoProbeFingerprint(model)
       if (!currentFp || !sameReasoningFingerprint(currentFp, fingerprint)) return
       if (!directive && model.reasoningAutoProbe?.status !== 'non-reasoning') return
       if (directive) {
         if (quarantined.has(id) && denied(id, directive)) return
-        const previous = rejected.get(id) ?? []
         cancel(id)
-        rejected.set(id, previous)
         quarantined.add(id)
         reject(id, directive)
       }
@@ -333,7 +345,8 @@ export function createAutoReasoningProbeCoordinator(
   }
 
   return {
-    schedule, cancel, ensureReady, quarantineDirective: invalidate, invalidateNegativeCache: invalidate,
+    schedule, cancel, invalidateConfig, ensureReady, invalidateNegativeCache: invalidate,
+    quarantineDirective: (id, fingerprint, directive, apiKey) => invalidate(id, fingerprint, apiKey, directive),
     cancelAll: () => { for (const id of [...active.keys()].reverse()) cancel(id) },
     connectionSucceeded: model => {
       if (!backoff.has(model.id)) return

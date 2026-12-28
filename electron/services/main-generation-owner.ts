@@ -359,7 +359,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         if (observed || options.signal.aborted || !deps.reasoningReadiness) return
         observed = true
         const fingerprint = resolveAutoProbeFingerprint(model)
-        if (fingerprint && deps.loadModel(model.id)?.apiKey === model.apiKey) deps.reasoningReadiness.invalidateNegativeCache(model.id, fingerprint)
+        if (fingerprint) deps.reasoningReadiness.invalidateNegativeCache(model.id, fingerprint, model.apiKey)
       }
       const result = await providerDispatch(request, { ...options, onReasoningUsage: observe, onReasoning: text => {
         if (text.trim()) observe()
@@ -813,7 +813,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         if (receipt.failureCode === REASONING_REJECTED && !compatibilityRetryOf && gate && plan.options.reasoning && !receipt.artifact?.text.trim()) {
           assertCurrent()
           const fingerprint = resolveAutoProbeFingerprint(model)
-          if (fingerprint && deps.loadModel(model.id)?.apiKey === model.apiKey) gate.quarantineDirective(model.id, fingerprint, plan.options.reasoning)
+          if (fingerprint) gate.quarantineDirective(model.id, fingerprint, plan.options.reasoning, model.apiKey)
           const budget = receipt.budget
           if (!rootBudgetExhausted(budget.policy, budget.attempts, budget.activeElapsedMs)
             && budget.attempts.reduce((sum, item) => sum + tokenLiability(item), 0) + plan.reservedTokens <= budget.policy.maxTokenLiability) {
@@ -1408,11 +1408,11 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
   const graphRecovery = (run: DurableGenerationRun): GraphGenerationRecovery => {
     assertCurrent()
     const context = readGraphGenerationContext(run), effects = graphs.effects(run)
-    const attempts = deps.database.prepare('SELECT attempt_id FROM generation_attempts WHERE run_id=? ORDER BY rowid').all(run.runId) as { attempt_id: string }[]
+    const attempts = runAttempts(run.runId)
     if (attempts.length > 1) throw new Error('GENERATION_GRAPH_ATTEMPT_CONFLICT')
     let artifact: GraphGenerationRecovery['artifact'], result: GraphGenerationRecovery['result']
     if (attempts[0]) {
-      const candidate = repository.receipt(attempts[0].attempt_id).artifact
+      const candidate = repository.receipt(attempts[0].attemptId).artifact
       if (candidate) {
         const reference = { artifactId: candidate.artifactId, revision: candidate.revision, textHash: candidate.textHash }
         ignoreFailureSync(`Failed to read graph result for run ${run.runId}, keeping raw output`, () => {
@@ -1436,7 +1436,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       return true
     }) ?? false
     return { view: viewOf(run), modelId: modelReceipt(run.binding).modelId, context, sourceStatus: current ? 'current' : 'conflict',
-      attemptCount: deps.database.prepare('SELECT COUNT(*) FROM generation_attempts WHERE run_id=?').pluck().get(run.runId) as number,
+      attemptCount: runAttempts(run.runId).length,
       ...(artifact ? {artifact} : {}), ...(proposal ? {proposal} : {}) }
   }
   return { begin: (selection: BeginGenerationRequest) => begin(selection), bindMaterialDecision, execute: (request: ExecuteGenerationRequest) => execute(request), resume, list, assertSourcesCurrent,
@@ -1475,7 +1475,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
           if (prior) result = await (pending.get(JSON.stringify([run.runId,invocationNonce]))?.promise ?? outcomeOf(volatileReceipts.get(prior.attempt.attemptId) ?? prior,task))
           else {
             legacyRosters.assertMutable(run)
-            if (deps.database.prepare('SELECT COUNT(*) FROM generation_attempts WHERE run_id=?').pluck().get(run.runId) !== total) throw new Error('GENERATION_LEGACY_ATTEMPT_CONFLICT')
+            if (runAttempts(run.runId).length !== total) throw new Error('GENERATION_LEGACY_ATTEMPT_CONFLICT')
             const current = viewOf(run).nonReplayable ? await resume(handleOf(run)) : viewOf(run)
             result = await execute({handle:current.handle,invocationNonce,task},false,false,false,false,true)
           }
@@ -1600,7 +1600,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       if (prior) return pending.get(JSON.stringify([run.runId, invocationNonce]))?.promise ?? outcomeOf(volatileReceipts.get(prior.attempt.attemptId) ?? prior, task)
       graphs.assertMutable(run)
       legacyRosters.assertMutable(run)
-      if (deps.database.prepare('SELECT COUNT(*) FROM generation_attempts WHERE run_id=?').pluck().get(run.runId) !== 0) throw new Error('GENERATION_GRAPH_ATTEMPT_CONFLICT')
+      if (runAttempts(run.runId).length !== 0) throw new Error('GENERATION_GRAPH_ATTEMPT_CONFLICT')
       const current = viewOf(run).nonReplayable ? await resume(handleOf(run)) : viewOf(run)
       return execute({ handle: current.handle, invocationNonce, task }, false, false, false, true)
     },

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { BrowserWindow } from 'electron'
 import {
   readJsonFile,
@@ -434,7 +435,12 @@ export function registerLLMController(options?: LLMControllerOptions) {
       if (idx >= 0) models[idx] = next
       else models.push(next)
       saveModelConfigs(models)
-      if (shouldCancelAutoProbe) autoProbe.cancel(next.id)
+      if (stored && (!isStoredSameIdentity(stored, next) || stored.apiKey !== next.apiKey
+        || !samePurposeSet(stored.purposes, next.purposes)
+        || !isDeepStrictEqual(stored.reasoningMapping, next.reasoningMapping)
+        || !isDeepStrictEqual(stored.reasoningMappingProvenance, next.reasoningMappingProvenance))) {
+        autoProbe.invalidateConfig(next.id)
+      } else if (shouldCancelAutoProbe) autoProbe.cancel(next.id)
       if (!saveOptions?.clearReasoningMapping && !saveOptions?.deferAutoProbe) {
         try { autoProbe.schedule(next.id) } catch { return { success: true } }
       }
@@ -493,7 +499,7 @@ export function registerLLMController(options?: LLMControllerOptions) {
         }
         throw error
       }
-      autoProbe.cancel(modelId)
+      autoProbe.invalidateConfig(modelId)
       return {
         success: true,
         defaultModelId: nextConfig.defaultModelId,

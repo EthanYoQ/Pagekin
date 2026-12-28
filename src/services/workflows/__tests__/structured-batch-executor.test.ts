@@ -275,6 +275,20 @@ function blueprintJson(chapters: readonly number[]): string {
 }
 
 describe('StructuredBatchExecutor seam', () => {
+  it('reports the shared reasoning character and time cap as a terminal reasoning limit', async () => {
+    const code = 'GENERATION_REASONING_LIMIT_EXCEEDED'
+    const complete = vi.fn<GenerationSession['complete']>().mockRejectedValue(new TerminalProviderFailureError(code, {
+      ...batchOutcome('', 1, 200, 200, 'error').receipt, failureCode: code,
+    }))
+    const result = await createStructuredBatchExecutor({ contract: blueprintContract, session: { complete } })
+      .execute({ items: [1, 2], batches: [[1, 2]], limits: { maxBatchItems: 2 } })
+    expect(result).toMatchObject({
+      ok: false, failure: { code: 'generation_failed', reason: 'reasoning_limit', failure: { code } },
+      receipt: { calls: 1, splitCount: 0 },
+    })
+    expect(complete).toHaveBeenCalledOnce()
+  })
+
   it('propagates a typed prompt-budget preflight without manufacturing a batch receipt', async () => {
     const promptBudgetError = new PromptBudgetExceededError({
       totalUtf8Bytes: 17_000,
