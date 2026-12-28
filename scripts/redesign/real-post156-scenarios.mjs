@@ -317,7 +317,10 @@ export const REAL_POST156_SCENARIOS = {
 
       await refs.open(page, 'knowledge')
       await page.getByRole('heading', { name: '知识库', exact: true }).waitFor({ state: 'visible', timeout: 15_000 })
+      const kbStatus = await context.invoke(page, 'kb:get-vector-rebuild-status', session.projectPath, session)
+      assert.equal(kbStatus?.embeddingConfigured, true, `知识库检索模型状态未就绪：${JSON.stringify(kbStatus)}`)
       await page.getByText('可以按字词查找。', { exact: true }).waitFor({ state: 'visible', timeout: 15_000 })
+      assert.equal(await page.getByText('读取知识库失败', { exact: true }).count(), 0, '知识库页不应显示读取失败提示')
       await shoot('real-post156-knowledge-shelf')
 
       return {
