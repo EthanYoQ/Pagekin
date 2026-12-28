@@ -1,5 +1,4 @@
 import { resolveAutoProbeFingerprint } from '../../src/shared/reasoning-auto-probe'
-import { isInsufficientBalance } from '../llm/connection-advice'
 import { reasoningFieldRejected } from '../llm/provider-context-length'
 import type { ReasoningReadiness } from '../llm/auto-reasoning-probe'
 import fs from 'node:fs'
@@ -768,9 +767,8 @@ export class BookCoverService {
         return { success: false, failure: { code: 'CONNECTION_TIMED_OUT' } }
       }
       if (!response.success && (
-        response.httpFailure
-          ? isInsufficientBalance(response.httpFailure)
-          : response.advice === 'error.connectionTestNoBalance'
+        response.insufficientBalance === true
+        || (response.insufficientBalance === undefined && response.advice === 'error.connectionTestNoBalance')
       )) {
         return { success: false, failure: { code: 'GENERATION_PROVIDER_NO_BALANCE' } }
       }

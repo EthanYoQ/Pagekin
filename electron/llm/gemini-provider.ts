@@ -311,8 +311,10 @@ export class GeminiProvider implements ILLMProvider {
     } finally {
       const activeReader = reader
       if (activeReader) {
-        if (!streamEnded) await ignoreFailure('Failed to cancel Gemini response stream', () => activeReader.cancel())
-        activeReader.releaseLock()
+        if (!streamEnded && typeof activeReader.cancel === 'function') {
+          await ignoreFailure('Failed to cancel Gemini response stream', () => activeReader.cancel())
+        }
+        activeReader.releaseLock?.()
       }
     }
   }
