@@ -118,21 +118,24 @@ const LOW_EFFORT_CANDIDATE: ProbeCandidate = {
   wireSummary: 'reasoning_effort=low',
 }
 
-const LOW_BUDGET_CANDIDATE: ProbeCandidate = {
-  axis: 'low',
-  effort: 'low',
-  mapping: {
-    adapter: 'openai-thinking-budget',
-    supportedEfforts: ['low'],
-    providerValues: { low: 512 },
-  },
-  directive: { adapter: 'openai-thinking-budget', thinkingBudget: 512 },
-  wireSummary: 'enable_thinking=true; thinking_budget=512',
+function lowBudgetCandidate(gemini: boolean, budget: number): ProbeCandidate {
+  if (gemini) return geminiCandidate('low', budget)
+  return {
+    axis: 'low',
+    effort: 'low',
+    mapping: {
+      adapter: 'openai-thinking-budget',
+      supportedEfforts: ['low'],
+      providerValues: { low: budget },
+    },
+    directive: { adapter: 'openai-thinking-budget', thinkingBudget: budget },
+    wireSummary: `enable_thinking=true; thinking_budget=${budget}`,
+  }
 }
 
 function geminiCandidate(
   effort: ProbeCandidate['effort'],
-  value: 'minimal' | 'low' | 0 | 512,
+  value: 'minimal' | 'low' | number,
 ): ProbeCandidate {
   const directive: ProviderReasoningDirective = typeof value === 'number'
     ? { adapter: 'gemini-thinking-budget', thinkingBudget: value }
@@ -180,16 +183,32 @@ function unwrapJsonReply(text: string): string {
   return fenced ? fenced[1].trim() : trimmed
 }
 
-function validAnswer(call: ProbeStreamOutcome, task: ProbeTask): boolean {
-  if (call.httpStatus !== 200 || call.error || call.abortedEarly || call.finishReason !== 'stop') return false
+function parsedAnswer(call: ProbeStreamOutcome, task: ProbeTask): Record<string, unknown> | null {
+  if (call.httpStatus !== 200 || call.error || call.abortedEarly || call.finishReason !== 'stop') return null
   try {
     const parsed: unknown = JSON.parse(unwrapJsonReply(call.visibleText))
-    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
-      && Object.keys(parsed).length === Object.keys(task.answer).length
-      && Object.entries(task.answer).every(([key, value]) => (parsed as Record<string, unknown>)[key] === value)
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const keys = Object.keys(task.answer)
+    if (Object.keys(parsed).length !== keys.length || !keys.every(key => Object.hasOwn(parsed, key))) return null
+    return parsed as Record<string, unknown>
   } catch {
-    return false
+    return null
   }
+}
+
+function validAnswer(call: ProbeStreamOutcome, task: ProbeTask): boolean {
+  const parsed = parsedAnswer(call, task)
+  return parsed !== null && Object.entries(task.answer).every(([key, value]) => parsed[key] === value)
+}
+
+function validSchema(call: ProbeStreamOutcome, task: ProbeTask): boolean {
+  const parsed = parsedAnswer(call, task)
+  return parsed !== null && Object.entries(task.answer).every(([key, expected]) => {
+    const value = parsed[key]
+    if (typeof expected === 'boolean') return typeof value === 'boolean'
+    if (typeof expected === 'string') return typeof value === 'string' && value.trim().length > 0
+    return typeof expected === 'number' && Number.isSafeInteger(value)
+  })
 }
 
 function bodyCarriesDirective(body: Record<string, unknown>, directive: ProviderReasoningDirective): boolean {
@@ -532,8 +551,16 @@ function candidateFailure(call: ProbeStreamOutcome): ReasoningProbeOutcome | nul
   return call.httpStatus !== 200 || call.error ? 'error' : null
 }
 
-function lowOutcome(call: ProbeStreamOutcome, task: ProbeTask): ReasoningProbeOutcome {
-  return candidateFailure(call) ?? (validAnswer(call, task) ? 'inconclusive' : 'invalid-output')
+function lowOutcome(call: ProbeStreamOutcome, task: ProbeTask, candidate: ProbeCandidate): ReasoningProbeOutcome {
+  const failure = candidateFailure(call)
+  if (failure) return failure
+  const { directive } = candidate
+  const budget = directive.adapter === 'openai-thinking-budget' || directive.adapter === 'gemini-thinking-budget'
+    ? directive.thinkingBudget : 0
+  const hitCap = budget > 0 && call.reasoningTokens !== null
+    && call.reasoningTokens >= Math.floor(budget * 0.9) && call.reasoningTokens <= budget + 2
+  const valid = hitCap ? validSchema(call, task) : validAnswer(call, task)
+  return valid ? 'inconclusive' : 'invalid-output'
 }
 
 function classifyOffOutcome(call: ProbeStreamOutcome, baseline: ReasoningProbeBaseline): ReasoningProbeOutcome {
@@ -550,6 +577,13 @@ export function compareReasoningTokens(baseline: number, candidate: number): Eff
   if (baseline >= 256 && baseline - candidate >= 128 && candidate <= baseline * 0.65) return 'effective'
   if (baseline >= 512 && candidate >= baseline * 0.90) return 'ineffective'
   return 'inconclusive'
+}
+
+function lowProbeBudget(baseline: number | null): 512 | 256 | 128 {
+  if (baseline === null) return 512
+  return ([512, 256, 128] as const).find(budget =>
+    compareReasoningTokens(baseline, budget + 1) === 'effective',
+  ) ?? 512
 }
 
 function characterThreshold(low: ProbeStreamOutcome): number {
@@ -642,7 +676,6 @@ export async function probeModelReasoning(
   const gemini = model.protocol === 'gemini'
   const first = standardLowCandidate(model)
   const offCandidates = gemini ? [geminiCandidate('off', 'minimal'), geminiCandidate('off', 0)] : OFF_CANDIDATES
-  const fallback = gemini ? geminiCandidate('low', 512) : LOW_BUDGET_CANDIDATE
   const callTimeoutMs = isLocalModelEndpoint(model) ? LOCAL_CALL_TIMEOUT_MS : CLOUD_CALL_TIMEOUT_MS
   const deadlineAt = Date.now() + probeDeadlineMs(model)
   const attempts: ReasoningProbeAttempt[] = []
@@ -685,12 +718,17 @@ export async function probeModelReasoning(
     if (failure && !signal?.aborted) return { status: 'error', baseline, attempts, error: failure }
     return { status: 'inconclusive', baseline, attempts }
   }
+  const recordLow = (candidate: ProbeCandidate, call: ProbeStreamOutcome, task: ProbeTask) => {
+    const outcome = lowOutcome(call, task, candidate)
+    if (candidate === first && outcome === 'invalid-output') options?.onRejected?.(candidate.directive)
+    const attempt = toAttempt(candidate, call, outcome)
+    attempts.push(attempt)
+    return attempt
+  }
   const low = await run(PRIMARY, first)
   if (!low) return incomplete()
-  const initialOutcome = lowOutcome(low, PRIMARY)
-  const initialAttempt = toAttempt(first, low, initialOutcome)
-  attempts.push(initialAttempt)
-  const base = await run(PRIMARY, undefined, initialOutcome === 'inconclusive' ? characterThreshold(low) : Infinity)
+  const initialAttempt = recordLow(first, low, PRIMARY)
+  const base = await run(PRIMARY, undefined, initialAttempt.outcome === 'inconclusive' ? characterThreshold(low) : Infinity)
   if (!base || failure || signal?.aborted || Date.now() >= deadlineAt) return incomplete()
   const baseline: ReasoningProbeBaseline = {
     reasoningTokens: base.reasoningTokens,
@@ -700,9 +738,10 @@ export async function probeModelReasoning(
     elapsedMs: base.elapsedMs,
     abortedEarly: base.abortedEarly,
   }
-  if (!base.abortedEarly && base.finishReason !== 'stop' && base.finishReason !== 'length') return incomplete(baseline)
+  const answered = validAnswer(base, PRIMARY)
+  if (!base.abortedEarly && base.finishReason !== 'length' && !answered) return incomplete(baseline)
   if (!base.reasoningTokens && !base.reasoningChars) {
-    if (!validAnswer(base, PRIMARY) || low.reasoningTokens || low.reasoningChars || initialOutcome === 'invalid-output') {
+    if (!answered || low.reasoningTokens || low.reasoningChars || initialAttempt.outcome === 'invalid-output') {
       return incomplete(baseline)
     }
     const opaque = base.reasoningTokens === null && (base.firstVisibleMs ?? base.elapsedMs) >= UNOBSERVABLE_TTFT_MS
@@ -717,10 +756,8 @@ export async function probeModelReasoning(
     if (comparison === 'inconclusive' && remaining >= 2) {
       const retry = await run(SECONDARY, candidate)
       if (!retry) return false
-      const outcome = lowOutcome(retry, SECONDARY)
-      const retryAttempt = toAttempt(candidate, retry, outcome)
-      attempts.push(retryAttempt)
-      if (outcome !== 'inconclusive') return false
+      const retryAttempt = recordLow(candidate, retry, SECONDARY)
+      if (retryAttempt.outcome !== 'inconclusive') return false
       const second = await run(SECONDARY, undefined, characterThreshold(retry))
       if (!second || failure || (!second.abortedEarly && second.finishReason !== 'stop' && second.finishReason !== 'length')) return false
       if (!second.abortedEarly && second.finishReason === 'stop' && !validAnswer(second, SECONDARY)) return false
@@ -737,6 +774,10 @@ export async function probeModelReasoning(
   let offWinner: ProbeCandidate | null = null
   let complete = true
   for (const candidate of offCandidates) {
+    if (remaining === 1 && !lowWinner) {
+      complete = false
+      break
+    }
     const call = await run(PRIMARY, candidate, OFF_EARLY_ABORT_CHARS)
     if (!call) {
       complete = false
@@ -750,11 +791,11 @@ export async function probeModelReasoning(
     }
   }
   if (!lowWinner) {
+    const probeBudget = lowProbeBudget(base.reasoningTokens)
+    const fallback = lowBudgetCandidate(gemini, probeBudget)
     const call = await run(PRIMARY, fallback)
     if (call) {
-      const outcome = lowOutcome(call, PRIMARY)
-      const attempt = toAttempt(fallback, call, outcome)
-      attempts.push(attempt)
+      const attempt = recordLow(fallback, call, PRIMARY)
       if (await verifyLow(fallback, call, attempt)) lowWinner = fallback
     } else {
       complete = false

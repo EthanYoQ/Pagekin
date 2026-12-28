@@ -55,6 +55,7 @@ function sseChunks(
 }
 
 const VALID_JSON = '{"witnessConsistent":false,"holder0842":"Mei","brass0852":7,"silverFinal":3}'
+const WRONG_JSON = '{"witnessConsistent":true,"holder0842":"Lin","brass0852":3,"silverFinal":7}'
 
 const SECOND_JSON = '{"witnessConsistent":true,"holder1037":"Ada","blue1042":4,"redFinal":8}'
 
@@ -498,7 +499,8 @@ describe('probeOpenAIReasoning', () => {
     })
     const result = await probeOpenAIReasoning(makeModel(baseUrl))
     const expected = candidateTokens === undefined ? 'inconclusive' : 'silent-ignore'
-    expect(result.attempts.filter(a => a.axis === 'off').map(a => a.outcome)).toEqual([expected, expected])
+    expect(result.attempts.filter(a => a.axis === 'off').map(a => a.outcome)).toEqual([expected])
+    expect(result.attempts.at(-1)).toMatchObject({ axis: 'low', adapter: 'openai-thinking-budget', outcome: 'inconclusive' })
     expect(result.status).toBe('inconclusive')
   })
 
@@ -634,6 +636,92 @@ describe('universal reasoning discovery', () => {
     },
   )
 
+  it.each(['openai', 'gemini'] as const)('persists the verified 256-token %s budget only after hitting the cap', async protocol => {
+    const ready = vi.fn()
+    const rejected = vi.fn()
+    const budgets: unknown[] = []
+    const baseUrl = await startServer(async (body, _req, res) => {
+      const config = (body.generationConfig as { thinkingConfig?: { thinkingBudget?: number } } | undefined)?.thinkingConfig
+      const budget = protocol === 'gemini' ? config?.thinkingBudget : body.thinking_budget
+      if (budget) budgets.push(budget)
+      const baseline = protocol === 'gemini' ? !config : !('reasoning_effort' in body || 'enable_thinking' in body || 'thinking' in body)
+      const tokens = baseline ? 513 : budget ? 257 : 0
+      const content = baseline ? VALID_JSON : WRONG_JSON
+      await sseChunks(res, protocol === 'gemini' ? [
+        { candidates: [{ content: { parts: [{ text: content }] }, finishReason: 'STOP' }] },
+        { usageMetadata: { thoughtsTokenCount: tokens } },
+      ] : normalEvents({ reasoningTokens: tokens, content }))
+    })
+    const model = makeModel(baseUrl, { protocol })
+    const result = await probeModelReasoning(model, undefined, { onProvisionalReady: ready, onRejected: rejected })
+    expect(budgets).toEqual([256])
+    expect(ready).not.toHaveBeenCalled()
+    expect(rejected).toHaveBeenCalledExactlyOnceWith(protocol === 'gemini'
+      ? { adapter: 'gemini-thinking-level', thinkingLevel: 'low' }
+      : { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' })
+    expect(result.attempts.slice(0, -1).every(attempt => attempt.outcome === 'invalid-output')).toBe(true)
+    expect(result.attempts.at(-1)).toMatchObject({
+      outcome: 'passed', selected: true, reasoningTokens: 257,
+      wireSummary: protocol === 'gemini' ? 'thinkingBudget=256' : 'enable_thinking=true; thinking_budget=256',
+    })
+    const persisted = applyAutoProbeResultToStoredModel(model, resolveAutoProbeFingerprint(model)!, result)
+    expect(persisted?.reasoningAutoProbe).toMatchObject({
+      status: 'probed', version: 2,
+      mapping: { adapter: `${protocol}-thinking-budget`, supportedEfforts: ['low'], providerValues: { low: 256 } },
+    })
+  })
+
+  it.each([
+    [0, WRONG_JSON], [null, WRONG_JSON], [229, WRONG_JSON], [259, WRONG_JSON],
+    [257, `${WRONG_JSON}We need answer JSON...`],
+    [257, WRONG_JSON.replace('true', '"true"')],
+    [257, WRONG_JSON.replace('Lin', '  ')],
+    [257, WRONG_JSON.replace(':3', ':3.5')],
+    [257, WRONG_JSON.replace(':3', ':9007199254740992')],
+    [257, WRONG_JSON.replace('silverFinal', 'other')],
+    [257, WRONG_JSON.replace('}', ',"extra":0}')],
+  ] as const)('rejects invalid budget output with %s tokens and %s', async (tokens, content) => {
+    const baseUrl = await startServer(async (body, _req, res) => {
+      await sseChunks(res, normalEvents(body.thinking_budget === 256
+        ? { reasoningTokens: tokens ?? undefined, content }
+        : { reasoningTokens: 513 }))
+    })
+    const result = await probeModelReasoning(makeModel(baseUrl))
+    expect(result.attempts.at(-1)).toMatchObject({
+      adapter: 'openai-thinking-budget', effort: 'low', reasoningTokens: tokens, outcome: 'invalid-output',
+    })
+    expect(result.mapping).toBeUndefined()
+  })
+
+  it('reserves the sixth call for a 128-token budget after an inconclusive second pair', async () => {
+    const requests: Record<string, unknown>[] = []
+    const baseUrl = await startServer(async (body, _req, res) => {
+      requests.push(body)
+      const content = JSON.stringify(body.messages).includes('holder1037') ? SECOND_JSON : VALID_JSON
+      const reasoningTokens = requests.length === 1 ? 200 : body.thinking_budget === 128 ? 129 : 300
+      await sseChunks(res, normalEvents({ reasoningTokens, content }))
+    })
+    const result = await probeModelReasoning(makeModel(baseUrl))
+    expect(requests).toHaveLength(6)
+    expect(requests[5]).toMatchObject({ enable_thinking: true, thinking_budget: 128 })
+    expect(result.mapping?.providerValues).toEqual({ low: 128 })
+  })
+
+  it.each(['stop', 'length'])('checks the primary baseline answer when finish_reason is %s', async finishReason => {
+    const fetchMock = vi.fn(async () => {
+      if (fetchMock.mock.calls.length !== 2) return eventStream(normalEvents({ reasoningTokens: 200 }))
+      return eventStream([
+        { choices: [{ delta: { content: WRONG_JSON }, finish_reason: finishReason }] },
+        { choices: [], usage: { completion_tokens_details: { reasoning_tokens: 513 } } },
+      ])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const result = await probeModelReasoning(makeModel('https://relay.example'))
+    expect(result.baseline?.reasoningTokens).toBe(513)
+    expect(result.status).toBe(finishReason === 'stop' ? 'inconclusive' : 'probed')
+    expect(fetchMock).toHaveBeenCalledTimes(finishReason === 'stop' ? 2 : 5)
+  })
+
   it('tries the OpenAI budget low after an off winner and a rejected effort low', async () => {
     const seen: Record<string, unknown>[] = []
     const baseUrl = await startServer(async (body, _req, res) => {
@@ -646,13 +734,16 @@ describe('universal reasoning discovery', () => {
       const reasoningTokens = body.reasoning_effort === 'none' ? 16 : body.enable_thinking === true ? 200 : 900
       await sseChunks(res, normalEvents({ reasoningTokens }))
     })
-    const result = await probeModelReasoning(makeModel(baseUrl))
+    const model = makeModel(baseUrl)
+    const result = await probeModelReasoning(model)
     expect(seen).toHaveLength(4)
     expect(seen[3]).toMatchObject({ enable_thinking: true, thinking_budget: 512 })
     expect(result.mapping).toMatchObject({
       adapter: 'openai-thinking-budget', adapterByEffort: { off: 'openai-reasoning-effort' },
       providerValues: { off: 'none', low: 512 },
     })
+    const persisted = applyAutoProbeResultToStoredModel(model, resolveAutoProbeFingerprint(model)!, result)
+    expect(persisted?.reasoningAutoProbe).toMatchObject({ status: 'probed', version: 2, mapping: result.mapping })
   })
 
   it.each([false, true])('probes Gemini native SSE with budget fallback %s', async fallback => {

@@ -7,6 +7,7 @@ import type {
   VerifiedReasoningMapping,
 } from '../../../src/shared/reasoning-types'
 import { applyLearnedReasoning, createAutoReasoningProbeCoordinator, type AutoReasoningProbeCoordinatorOptions } from '../auto-reasoning-probe'
+import { probeModelReasoning } from '../reasoning-probe'
 
 const SECRET_KEY = 'sk-test-secret-value-1234567890'
 const SECRET_URL = 'https://secret-endpoint.example.com/v1?api_key=query-secret-987654'
@@ -419,6 +420,31 @@ describe('first use readiness', () => {
     expect(await gate.ensureReady(model, { signal: new AbortController().signal, waitMs: 60_000 }))
       .toEqual({ kind: 'uncontrolled', reason: 'quarantined' })
     gate.cancelAll()
+  })
+
+  it.each(['openai', 'gemini'] as const)('suppresses %s low at timeout after invalid output while baseline is pending', async protocol => {
+    vi.useFakeTimers()
+    const { ready, gate } = setup(probeModelReasoning, modelProfile({ protocol, baseUrl: 'https://relay.example' }))
+    try {
+      const content = '{"witnessConsistent":false}We need answer JSON...'
+      const event = protocol === 'gemini'
+        ? { candidates: [{ content: { parts: [{ text: content }] }, finishReason: 'STOP' }] }
+        : { choices: [{ delta: { content }, finish_reason: 'stop' }] }
+      const fetchMock = vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new Error('cancelled')), { once: true })
+      })).mockResolvedValueOnce(new Response(`data: ${JSON.stringify(event)}\n\n`, {
+        headers: { 'Content-Type': 'text/event-stream' },
+      }))
+      vi.stubGlobal('fetch', fetchMock)
+      const pending = ready()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(await pending).toEqual({ kind: 'uncontrolled', reason: 'wait-timeout' })
+    } finally {
+      gate.cancelAll()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
   })
 
   it('does not send an explicitly rejected low while the probe tries other adapters', async () => {
