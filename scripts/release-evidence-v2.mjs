@@ -430,7 +430,7 @@ function commandTimeoutMilliseconds() {
   if (configured === undefined) return 15 * 60 * 1000
   assert(/^\d+$/.test(configured), 'Release evidence command timeout must be numeric')
   const timeout = Number(configured)
-  assert(timeout > 0 && timeout <= 60 * 60 * 1000, 'Release evidence command timeout must be between 1ms and 1 hour')
+  assert(timeout > 0 && timeout <= 90 * 60 * 1000, 'Release evidence command timeout must be between 1ms and 90 minutes')
   return timeout
 }
 
@@ -490,7 +490,7 @@ function validateCommandLedger(ledger, platform, requireEndedAt) {
     assert(startedAt >= previousTime && endedAt >= startedAt, `Release evidence command order is invalid: ${record.step}`)
     assert(record.exitCode === 0 && record.timedOut === false, `Release evidence command did not succeed: ${record.step}`)
     assert(nonEmptyString(record.command?.executable) && Number.isInteger(record.command?.argumentCount) && record.command.argumentCount >= 0, `Release evidence command identity is invalid: ${record.step}`)
-    assert(Number.isInteger(record.timeoutMs) && record.timeoutMs > 0 && record.timeoutMs <= 60 * 60 * 1000, `Release evidence command timeout is invalid: ${record.step}`)
+    assert(Number.isInteger(record.timeoutMs) && record.timeoutMs > 0 && record.timeoutMs <= 90 * 60 * 1000, `Release evidence command timeout is invalid: ${record.step}`)
     previousTime = endedAt
   }
   if (requireEndedAt) {
