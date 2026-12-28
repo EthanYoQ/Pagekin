@@ -296,6 +296,9 @@ async function runProbeCall(
       let text = ''
       try { text = await response.text() } catch { text = '' }
       const masked = withoutKeys(text, model).replace(/\s+/gu, ' ').trim().slice(0, ERROR_LIMIT)
+      const error = timedOut
+        ? 'PROBE_TIMEOUT'
+        : callerSignal?.aborted ? 'PROBE_CANCELLED' : masked || `HTTP ${httpStatus}`
       return {
         httpStatus,
         elapsedMs: elapsed(),
@@ -306,7 +309,7 @@ async function runProbeCall(
         finishReason: null,
         sawDone: false,
         abortedEarly: false,
-        error: masked || `HTTP ${httpStatus}`,
+        error,
       }
     }
 
@@ -656,7 +659,9 @@ export async function probeModelReasoning(
     if (isCandidateErr) {
       candidateError ??= call.error ?? `HTTP ${call.httpStatus ?? 'UNKNOWN'}`
     }
-    const candidateServerError = call.httpStatus !== null && call.httpStatus >= 500 && call.httpStatus <= 599
+    const candidateServerError = call.httpStatus !== null
+      && call.httpStatus >= 500 && call.httpStatus <= 599
+      && call.error !== 'PROBE_TIMEOUT' && call.error !== 'PROBE_CANCELLED'
     if ((isCandidateErr && !candidateServerError) || (!candidate && (call.httpStatus !== 200 || call.error))) {
       failure = call.error ?? `HTTP ${call.httpStatus ?? 'UNKNOWN'}`
     }

@@ -793,4 +793,28 @@ describe('universal reasoning discovery', () => {
     expect(result.status).toBe('inconclusive')
     expect(result.mapping).toBeUndefined()
   })
+
+  it('stops with PROBE_TIMEOUT without extra requests when a 502 error body stalls until timeout', async () => {
+    vi.useFakeTimers()
+    let calls = 0
+    vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
+      calls += 1
+      return {
+        ok: false,
+        status: 502,
+        text: () => new Promise<string>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        }),
+      }
+    })
+    try {
+      const pending = probeModelReasoning(makeModel('https://relay.example.test/v1'))
+      await vi.advanceTimersByTimeAsync(75_000)
+      const result = await pending
+      expect(calls).toBe(1)
+      expect(result).toMatchObject({ status: 'error', error: 'PROBE_TIMEOUT' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

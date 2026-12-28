@@ -348,8 +348,10 @@ it('clears an applied probed mapping when the draft API key changes', async () =
   await act(async () => page.getByRole('button', { name: '探测思考控制', exact: true }).click())
   await act(async () => page.getByRole('button', { name: '应用实测映射', exact: true }).click())
   expect(container?.querySelector('[data-reasoning-mapping-source="probed"]')).not.toBeNull()
+  await act(async () => page.getByText('高级设置', { exact: true }).click())
   const keyInput = container?.querySelector('input[type="password"]') as HTMLInputElement
   await act(async () => page.elementLocator(keyInput).fill('test-key-b'))
+  await act(async () => page.getByText('高级设置', { exact: true }).click())
   expect(container?.querySelector('[data-reasoning-mapping-source="none"]')).not.toBeNull()
 })
 
