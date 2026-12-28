@@ -658,6 +658,9 @@ export async function probeModelReasoning(
   }
 
   const incomplete = (baseline?: ReasoningProbeBaseline): ReasoningProbeResult => {
+    if (signal?.aborted && !baseline && attempts.every(attempt => attempt.httpStatus === null)) {
+      return { status: 'error', attempts, error: 'PROBE_CANCELLED' }
+    }
     if (failure && !signal?.aborted) return { status: 'error', baseline, attempts, error: failure }
     return { status: 'inconclusive', baseline, attempts }
   }
