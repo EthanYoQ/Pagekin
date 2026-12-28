@@ -6,7 +6,7 @@ import path from 'node:path'
 import { seedArch } from './arch-scenarios.mjs'
 import * as arch from './pages/architecture.mjs'
 import * as runSheet from './pages/run-sheet.mjs'
-import { REAL_REASONING_ENV } from './real-model.mjs'
+import { resolveRealReasoningOverride } from './real-model.mjs'
 import { runsStarted, seedBook, untilRunEnds } from './real-scenarios.mjs'
 
 const Database = createRequire(import.meta.url)('better-sqlite3')
@@ -104,7 +104,7 @@ export const I764_SCENARIOS = {
         await arch.startGenerate(page)
       }))
     }
-    const result = { reasoningOverride: process.env[REAL_REASONING_ENV]?.trim() || 'auto', structure: process.env.I764_STRUCTURE?.trim() || 'three_act',
+    const result = { reasoningOverride: resolveRealReasoningOverride(), structure: process.env.I764_STRUCTURE?.trim() || 'three_act',
       continued: batches.length > 1, ms: Date.now() - started, author: batches.at(-1), batches, ...ledger(context.samplePath) }
     const out = process.env.I764_OUT || path.resolve('.runtime', 'real-764')
     fs.mkdirSync(out, { recursive: true })

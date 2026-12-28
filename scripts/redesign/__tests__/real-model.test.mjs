@@ -218,14 +218,15 @@ it('非 200 响应记下白名单响应头和打码后的响应体开头 300 字
   }
 })
 
-it('200 响应只记路径、状态和耗时', async () => {
+it('200 响应只记路径、状态、耗时和思考指令', async () => {
   const server = await serve((request, response) => response.end('{"ok":true}'))
   try {
     const sink = { externalRequests: [], modelRequests: [] }
     const realOrigin = `http://127.0.0.1:${server.address().port}`
     const response = await guardFetch(fetch, fetchRoute, { fakePort: null, realOrigin }, sink)(`${realOrigin}/v1/embeddings`)
     assert.equal(await response.text(), '{"ok":true}')
-    assert.deepEqual(Object.keys(sink.modelRequests[0]), ['path', 'status', 'ms'])
+    assert.deepEqual(Object.keys(sink.modelRequests[0]), ['path', 'status', 'ms', 'wireDirective'])
+    assert.equal(sink.modelRequests[0].wireDirective, 'none')
   } finally {
     await closeServer(server)
   }

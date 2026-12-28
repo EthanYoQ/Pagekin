@@ -11,8 +11,8 @@ import { _electron as electron } from 'playwright'
 
 import { chooseProjectDirectoryGrant } from '../project-directory-grant.mjs'
 import { startFakeModel } from './fake-model.mjs'
-import { changedFiles, fetchRoute, filesContaining, fileStamps, guardFetch, REAL_GENERATION_MODEL, REAL_KEY_ENV, REAL_MODEL_ENV, REAL_ORIGIN, realModelProfiles, redactSecret, REFUSED_ORIGIN, removeModelConfigs, removePath,
-  summarizeModelRequests } from './real-model.mjs'
+import { changedFiles, fetchRoute, filesContaining, fileStamps, guardFetch, realModelProfiles, redactSecret, REFUSED_ORIGIN, removeModelConfigs, removePath,
+  resolveRealProviderConfig, summarizeModelRequests } from './real-model.mjs'
 import { assertNodeRunsTypeScript } from './node-version.mjs'
 import { dismissCompletionToasts, dismissStartupNotice, firstInteractiveControl, waitForShell } from './pages/shell.mjs'
 
@@ -61,7 +61,7 @@ const IDLE_SAMPLE_INTERVAL_MS = 1_000
 export const SHELF_BOOKS = 20
 const ALL_SCENARIOS = [...Object.keys(SCENARIOS), 'baseline-all', ...PREPARED_SESSIONS]
 const USAGE = `用法: node scripts/redesign/drive.mjs --scenario <名称> [--theme light|dark] [--out <目录>] [--dump-dom] [--console] [--video] [--app-root <目录>] [--real-model]
---real-model 只用于 real-* 场景，密钥从环境变量 ${REAL_KEY_ENV} 读；生成模型默认 ${REAL_GENERATION_MODEL}，可用环境变量 ${REAL_MODEL_ENV} 换
+--real-model 只用于 real-* 场景。REAL_MODEL_PROVIDER 可选 siliconflow（默认）、deepseek 或 gemini。设置 REAL_API_KEY 或对应服务商的密钥环境变量，可用 REAL_GENERATION_MODEL 指定生成模型
 场景: ${ALL_SCENARIOS.join(', ')}`
 
 export function parseArgs(argv) {
@@ -429,10 +429,12 @@ export async function harvestModelLog(app, modelLog, sessionErrors) {
   }
 }
 
-export function finishRealSession({ shared, sessionErrors, modelLog, canonical, remove = removePath }) {
+export function finishRealSession({ shared, sessionErrors, modelLog, canonical, realKey, remove = removePath }) {
   const summary = summarizeModelRequests(modelLog)
   shared.modelRequests = summary.count
-  shared.modelRequestSummary = summary
+  const masked = realKey && redactSecret(summary, realKey)
+  shared.modelRequestSummary = masked?.value ?? summary
+  if (masked?.redacted) shared.secretRedacted = true
   try {
     const { removed, failures } = removeModelConfigs(canonical, remove)
     shared.removedModelConfigs = removed.length
@@ -467,6 +469,21 @@ export function scanRunForSecret(results, out, outBefore, secret, remove = remov
   for (const result of results) result.keyScan = { scanned: scan.scanned, hits: scan.hits, unreadable: [...walkProblems, ...scan.unreadable], removeFailures }
 }
 
+export async function installRealModels(context, apiKey, generationOverrides = {}, validate) {
+  const { generation, embedding } = realModelProfiles(apiKey)
+  const profile = { ...generation, ...generationOverrides }
+  validate?.(profile)
+  const save = async (channel, value) => {
+    const result = await context.invoke(context.page, channel, value)
+    assert.equal(result?.success, true, `${channel} 失败`)
+  }
+  await save('llm:save-model', profile)
+  if (embedding) await save('llm:save-model', embedding)
+  await save('llm:set-default-model', profile.id)
+  if (embedding) await save('llm:set-default-embedding-model', embedding.id)
+  return { generation: profile.modelName, embedding: embedding?.modelName ?? null }
+}
+
 async function runSession(sessionName, names, options, realKey = null, roots = createIsolatedRoots(scratchParent())) {
   const before = snapshotRealProfiles()
   const diagnostics = []
@@ -482,7 +499,9 @@ async function runSession(sessionName, names, options, realKey = null, roots = c
   const restartRequests = []
   const modelLog = []
   const cleanups = []
-  const fetchPolicy = () => ({ fakePort: fake?.port ?? null, realOrigin: realKey ? REAL_ORIGIN : null, refusedOrigin: REFUSED_ORIGIN })
+  const config = realKey ? resolveRealProviderConfig(process.env) : null
+  const fetchPolicy = () => ({ fakePort: fake?.port ?? null, realOrigin: config?.origin ?? null,
+    realPathPrefix: config?.pathPrefix, refusedOrigin: REFUSED_ORIGIN })
   let currentAppRoot = options.appRoot
   try {
     const shelfBooks = sessionName === 'library-timing' ? SHELF_BOOKS : 0
@@ -514,15 +533,9 @@ async function runSession(sessionName, names, options, realKey = null, roots = c
           Object.assign(context, launched)
           await recording?.resume(context.page)
         },
-        installRealModels: async (apiKey = realKey, generationOverrides = {}) => {
+        installRealModels: async (apiKey = realKey, generationOverrides = {}, validate) => {
           assert.ok(realKey, '只有 --real-model 的会话能接真实模型')
-          const { generation, embedding } = realModelProfiles(apiKey)
-          for (const [channel, value] of [['llm:save-model', { ...generation, ...generationOverrides }], ['llm:save-model', embedding],
-            ['llm:set-default-model', generation.id], ['llm:set-default-embedding-model', embedding.id]]) {
-            const result = await invoke(context.page, channel, value)
-            assert.equal(result?.success, true, `${channel} 失败：${JSON.stringify(result?.failure ?? null)}`)
-          }
-          shared.realModels = { generation: generation.modelName, embedding: embedding.modelName }
+          shared.realModels = await installRealModels(context, apiKey, generationOverrides, validate)
         },
       }
       current = 0
@@ -559,7 +572,7 @@ async function runSession(sessionName, names, options, realKey = null, roots = c
     if (launched) shared.quit = await quit(launched.app).catch(error => { sessionErrors.push(messageOf(error)); return null })
     await fake?.close()
     if (fake) shared.modelRequests = fake.requests.length
-    if (realKey) finishRealSession({ shared, sessionErrors, modelLog, canonical: roots.canonical })
+    if (realKey) finishRealSession({ shared, sessionErrors, modelLog, canonical: roots.canonical, realKey })
   }
   try {
     shared.residualProcesses = await residualProcesses(roots.userData)
@@ -588,9 +601,10 @@ async function main() {
   const sessions = options.scenario === 'baseline-all'
     ? Object.entries(BASELINE_SESSIONS).map(([name, scenarios]) => [`baseline-${name}`, scenarios])
     : [[options.scenario, [options.scenario]]]
-  const realKey = options.realModel ? process.env[REAL_KEY_ENV] : null
+  const config = options.realModel ? resolveRealProviderConfig(process.env) : null
+  const realKey = config ? process.env[config.apiKeyEnv]?.trim() : null
   if (options.realModel && !realKey) {
-    process.stderr.write(`--real-model 要从环境变量 ${REAL_KEY_ENV} 读密钥，当前没有\n`)
+    process.stderr.write(`--real-model 需要设置 REAL_API_KEY 或 ${config.apiKeyEnv}\n`)
     process.exit(2)
   }
   const missing = sessions.flatMap(([, names]) => names.flatMap(name => missingPrerequisites(SCENARIOS[name], options)))

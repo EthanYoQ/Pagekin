@@ -5,7 +5,7 @@ description: 在真实 Electron 里驱动书童做实机验证：截图、复现
 
 # verify
 
-驱动脚本是 `scripts/redesign/drive.mjs`。它用 Playwright 的 `_electron` 启动当前工作树的构建产物（`electron .`），每个会话（一次冷启动）一个全新的隔离目录，模型调用默认走本机假服务，不调用真实模型；只有带 `--real-model` 跑 `real-*` 场景时，请求发往硅基流动 `https://api.siliconflow.cn/v1/`。单跑一个场景就是只含这个场景的会话。
+驱动脚本是 `scripts/redesign/drive.mjs`。它用 Playwright 的 `_electron` 启动当前工作树的构建产物（`electron .`），每个会话（一次冷启动）一个全新的隔离目录，模型调用默认走本机假服务。只有带 `--real-model` 跑 `real-*` 场景时，请求才发往所选服务商（默认硅基流动）。单跑一个场景就是只含这个场景的会话。
 
 窗口开在屏幕外，不抢焦点，不打扰正在用电脑的人。不碰 `%APPDATA%\ai-novel-writer` 与 `%APPDATA%\ai-novel-writer-data`（macOS 为 `~/Library/Application Support/ai-novel-writer*`），也不碰维护者正在运行的书童。
 
@@ -44,7 +44,7 @@ fnm exec --using=22.23.1 -- node scripts/redesign/drive.mjs --scenario <名称> 
 - `--dump-dom` 在每个截图点另写 `.dom.html` 与 `.aria.yml`。`--console` 写渲染进程、主进程与假模型的日志。排查时两个一起开。
 - `--video` 录屏，要本机有 `ffmpeg`。
 - `--app-root` 指向另一个已构建的工作树，用同一个驱动测 trunk 与 head。只支持 RD-10 起的构建。
-- `--real-model` 只用于 `real-*` 场景，密钥从环境变量 `SILICONFLOW_API_KEY` 读，不要打印。
+- `--real-model` 只用于 `real-*` 场景。用 `REAL_MODEL_PROVIDER` 选择 `siliconflow`、`deepseek` 或 `gemini`。从 `REAL_API_KEY` 或对应的 `SILICONFLOW_API_KEY`、`DEEPSEEK_API_KEY`、`GEMINI_API_KEY` 读取密钥，不要打印。
 
 ## 输出
 

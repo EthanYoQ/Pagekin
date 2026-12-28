@@ -1,23 +1,19 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 
+import { chooseProjectDirectoryGrant } from '../project-directory-grant.mjs'
 import * as blueprint from './pages/blueprint.mjs'
 import * as chapterView from './pages/chapter-view.mjs'
 import * as refs from './pages/refs.mjs'
 import * as stage from './pages/stage.mjs'
 import { uiSession } from './opened-session.mjs'
-import { REAL_GENERATION_MODEL, REAL_KEY_ENV, REAL_MODEL_ENV } from './real-model.mjs'
+import { assertAutomaticAcceptanceProfile, expectedExtractionWireDirective, resolveRealProviderConfig } from './real-model.mjs'
 import { openChapter, reviewReviseMerge, seedBook, writeChapter } from './real-scenarios.mjs'
 import { afterIpc } from './scenarios.mjs'
 import { STAGE_SAMPLE } from './stage-sample.mjs'
 
 const MODEL_WAIT = 10 * 60_000
-
-const SILICONFLOW_REQUIRES = Object.freeze({
-  env: Object.freeze({
-    [REAL_KEY_ENV]: '需先配置硅基流动环境变量；可选设置 SILICONFLOW_GENERATION_MODEL 指定生成模型',
-  }),
-})
 
 const PROTECTED_SECRET_KEYWORDS = Object.freeze([
   '守塔人是黑潮会内鬼',
@@ -26,7 +22,7 @@ const PROTECTED_SECRET_KEYWORDS = Object.freeze([
   '灯室备用密钥',
 ])
 
-const resolvedGenerationModel = () => process.env[REAL_MODEL_ENV]?.trim() || REAL_GENERATION_MODEL
+const resolvedGenerationModel = () => resolveRealProviderConfig().generationModel
 
 const findSecretLeaks = content => PROTECTED_SECRET_KEYWORDS.filter(keyword => content.includes(keyword))
 
@@ -88,10 +84,92 @@ async function seedSecretAndKeeper(context) {
   await stage.openFromLibrary(context.page, STAGE_SAMPLE.name)
 }
 
+const watchDiscovery = page => page.evaluate(() => {
+  window.__driveProbePhases = []
+  window.aiNovelAPI.on('llm:reasoning-auto-probe-updated', ({ modelId, phase }) => {
+    if (modelId === 'realtest-generation') window.__driveProbePhases.push(phase)
+  })
+})
+
+async function storedGenerationModel({ page, invoke }) {
+  const models = await invoke(page, 'llm:list-models')
+  return models.find(model => model.id === 'realtest-generation')
+}
+
+async function storedProbe(context) {
+  return (await storedGenerationModel(context))?.reasoningAutoProbe
+}
+
+async function generateCover({ page, invoke }, { projectId, projectPath }) {
+  const opened = await invoke(page, 'project:open', projectPath, randomUUID(), null)
+  assert.ok(opened.success, '无法打开封面验收作品')
+  const session = { projectId, projectPath, leaseId: opened.project.sessionLease }
+  const started = Date.now()
+  const result = await invoke(page, 'book-cover:generate-ai', { route: 'route-b' }, session)
+  const elapsed = Date.now() - started
+  assert.ok(result.success, `封面生成失败：${result.failure?.code}`)
+  assert.ok(result.route === 'route-b' && result.draft?.kind === 'route-b' && result.modelId === 'realtest-generation',
+    '默认模型未返回有效的纸墨封面')
+  return elapsed
+}
+
+const generationRequests = app => app.evaluate(() => globalThis.__driveModelRequests
+  .filter(({ path }) => /(?:\/chat\/completions|:generateContent|:streamGenerateContent)$/.test(path))
+  .map(({ path, status, ms, wireDirective }) => ({ path, status, ms, wireDirective })))
+
+async function verifyAutomaticReasoning(context) {
+  const { app, page, roots, invoke } = context
+  const { provider, generationModel: modelName } = resolveRealProviderConfig()
+  const grant = await chooseProjectDirectoryGrant(app, page, roots.projects)
+  const project = await invoke(page, 'project:create', {
+    parentGrantId: grant.grantId, name: STAGE_SAMPLE.name, genre: '悬疑', targetAudience: '成年读者', writingLanguage: 'zh-CN',
+  }, randomUUID(), null)
+  assert.ok(project.success, '无法创建封面验收作品')
+  const coldCoverMs = await generateCover(context, project)
+  const phases = await page.evaluate(() => window.__driveProbePhases)
+  assert.ok(phases.includes('running'), '未观察到自动探测，请选用没有预设映射的模型')
+  await page.waitForFunction(() => window.__driveProbePhases.at(-1) !== 'running', null, { timeout: MODEL_WAIT })
+  const probe = await storedProbe(context)
+  assert.ok(probe?.version === 2 && probe.probedAt, '未保存自动探测结果')
+  assert.ok(probe.status === 'probed' ? probe.mapping : ['non-reasoning', 'uncontrollable', 'unobservable'].includes(probe.status),
+    '自动探测状态或映射无效')
+  assert.deepEqual(await page.evaluate(() => window.__driveProbePhases), ['running', probe.status], '冷启动应只探测一次')
+  const requestsBeforeRestart = await generationRequests(app)
+  assert.ok(requestsBeforeRestart.length >= 2, '缺少冷启动探测或封面请求')
+
+  await context.restart()
+  await watchDiscovery(context.page)
+  assert.ok(isDeepStrictEqual(await storedProbe(context), probe), '重启后自动探测缓存丢失或变化')
+  const warmCoverMs = await generateCover(context, project)
+  const storedAfterWarm = await storedGenerationModel(context)
+  assert.ok(isDeepStrictEqual(storedAfterWarm?.reasoningAutoProbe, probe), '再次生成封面后自动探测缓存变化')
+  assert.deepEqual(await context.page.evaluate(() => window.__driveProbePhases), [], '重启后重复探测')
+  const requestsAfterRestart = await generationRequests(context.app)
+  assert.equal(requestsAfterRestart.length, 1, '重启后应只发送一次封面请求')
+  assert.equal(requestsAfterRestart[0].status, 200)
+  const { wireDirective } = requestsAfterRestart[0]
+  if (probe.mapping) {
+    const expected = expectedExtractionWireDirective(probe.mapping)
+    assert.ok(expected !== 'none', '已学到的映射未解析出封面阶段的思考指令')
+    assert.equal(wireDirective, expected, `封面请求指令与已学到的映射不符：预期 ${expected}，实际 ${wireDirective}`)
+  }
+  return {
+    provider, modelName, autoProbeStatus: probe.status, autoProbeVersion: probe.version, learnedMapping: probe.mapping ?? null,
+    coldCoverMs, warmCoverMs, requestsBeforeRestart, requestsAfterRestart,
+  }
+}
+
 export const REAL_POST156_SCENARIOS = {
+  'real-auto-reasoning': {
+    real: true,
+    setup: async context => {
+      await watchDiscovery(context.page)
+      await context.installRealModels(undefined, {}, assertAutomaticAcceptanceProfile)
+    },
+    run: verifyAutomaticReasoning,
+  },
   'real-post156-blueprint-ripple': {
     real: true,
-    requires: SILICONFLOW_REQUIRES,
     setup: seedSecretAndKeeper,
     run: async context => {
       const { page, shoot } = context
@@ -207,7 +285,6 @@ export const REAL_POST156_SCENARIOS = {
 
   'real-post156-cover-and-skills': {
     real: true,
-    requires: SILICONFLOW_REQUIRES,
     setup: context => seedBook(context, { finalized: [1] }),
     run: async context => {
       const { page, shoot } = context
@@ -256,7 +333,6 @@ export const REAL_POST156_SCENARIOS = {
 
   'real-post156-story-secrets-chapter': {
     real: true,
-    requires: SILICONFLOW_REQUIRES,
     setup: async context => {
       await seedBook(context, {
         finalized: [1, 2],
@@ -321,8 +397,13 @@ export const REAL_POST156_SCENARIOS = {
       await page.getByRole('heading', { name: '知识库里还没有资料', exact: true }).waitFor({ state: 'visible', timeout: 15_000 })
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
       const kbStatus = await context.invoke(page, 'kb:get-vector-rebuild-status', session.projectPath, session)
-      assert.equal(kbStatus?.embeddingConfigured, true, `知识库检索模型状态未就绪：${JSON.stringify(kbStatus)}`)
-      await page.getByText('可以按字词查找。', { exact: true }).waitFor({ state: 'visible', timeout: 15_000 })
+      const expectsEmbedding = resolveRealProviderConfig().embeddingModel !== null
+      assert.equal(kbStatus?.embeddingConfigured, expectsEmbedding, `知识库检索模型状态不符预期：${JSON.stringify(kbStatus)}`)
+      if (expectsEmbedding) {
+        await page.getByText('可以按字词查找。', { exact: true }).waitFor({ state: 'visible', timeout: 15_000 })
+      } else {
+        await page.getByText('可以按字词查找。配置检索模型后，还能按意思查找。').waitFor({ state: 'visible', timeout: 15_000 })
+      }
       assert.equal(await page.getByText('读取知识库失败', { exact: true }).count(), 0, '知识库页不应显示读取失败提示')
       await shoot('real-post156-knowledge-shelf')
 

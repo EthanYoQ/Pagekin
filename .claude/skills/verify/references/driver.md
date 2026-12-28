@@ -4,7 +4,13 @@
 
 驱动脚本是 `scripts/redesign/drive.mjs`。它用 Playwright 的 `_electron` 启动当前工作树的构建产物（`electron .`），每个会话（一次冷启动）一个全新的隔离目录，模型调用全部走本机假服务，不调用真实模型。单跑一个场景就是只含这个场景的会话。
 
-例外是 `--real-model`：只用于 `real-*` 场景，应用的生成与嵌入请求发往硅基流动，凭据从环境变量 `SILICONFLOW_API_KEY` 读。生成模型默认 `deepseek-ai/DeepSeek-V4.1-Flash`，设环境变量 `SILICONFLOW_GENERATION_MODEL` 可换成别的模型名。见 `scripts/redesign/real-model.mjs`。
+例外是 `--real-model`，只用于 `real-*` 场景。用 `REAL_MODEL_PROVIDER` 选服务商，默认 `siliconflow`。优先读取 `REAL_API_KEY`，未设置时读取下表中的变量。生成模型优先取 `REAL_GENERATION_MODEL`，仅 `siliconflow` 回退读取 `SILICONFLOW_GENERATION_MODEL`，否则使用服务商默认值。见 `scripts/redesign/real-model.mjs`。
+
+| 服务商 | 密钥变量 | 默认生成模型 | 嵌入模型 | 允许的请求前缀 |
+|---|---|---|---|---|
+| siliconflow | `SILICONFLOW_API_KEY` | `deepseek-ai/DeepSeek-V4.1-Flash` | `BAAI/bge-m3` | `https://api.siliconflow.cn/v1/` |
+| deepseek | `DEEPSEEK_API_KEY` | `deepseek-flash` | 不配置 | `https://api.deepseek.com/v1/` |
+| gemini | `GEMINI_API_KEY` | `gemini-helium` | `gemini-embedding-001` | `https://generativelanguage.googleapis.com/v1beta/` |
 
 应用窗口不出现在屏幕上。驱动用 `electron -r scripts/redesign/offscreen-window.cjs` 在应用主进程脚本之前挂上 `browser-window-created` 监听：窗口一创建就移到所有显示器右侧之外，去掉任务栏按钮，设为不可激活并交还焦点，不打扰正在用电脑的人。截图走页面视口，与窗口位置无关；页面焦点由 Playwright 的焦点模拟提供，`document.hasFocus()` 仍为 true。每次截图前断言 `document.visibilityState` 为 `visible`，防止屏幕外窗口被当作隐藏而停帧。
 
@@ -62,7 +68,7 @@ node scripts/redesign/drive.mjs --scenario <名称> [--theme light|dark] [--out 
 每个会话结束后，驱动检查三件事，任一不满足即退出码 1：
 
 - `externalRequests` 为空。每个会话都在 Electron 启动后替换主进程的 `globalThis.fetch`：用夹具模型的会话只放行 `https://api.openai.com/v1/*` 并改道到本机假服务，其余会话一律不放行。被拒的请求记下来源并抛错。检查范围只有主进程 `fetch`，且从 `electron.launch` 返回后才生效；更早的请求、渲染进程的请求和 Electron `net` 模块的请求都不在内。
-  - 带 `--real-model` 的会话不接假服务，只放行 `https://api.siliconflow.cn/v1/*`，其余请求照样拒绝并记进 `externalRequests`。
+  - 带 `--real-model` 的会话不接假服务，只放行上表中所选服务商的请求前缀，其余请求照样拒绝并记进 `externalRequests`。
 - `residualProcesses` 为空：应用关闭后，以 `--user-data-dir` 匹配不到存活进程。子进程退出需要时间，驱动最多查 10 次、间隔 300 ms。
 - `externalWrites` 为空：`~/.vela`、`%APPDATA%\ai-novel-writer`、`%APPDATA%\ai-novel-writer-data`、`%APPDATA%\AI小说作家` 以及 macOS 的 `~/Library/Application Support/ai-novel-writer`、`~/Library/Application Support/ai-novel-writer-data` 里没有新增或删除的条目，文件的大小与修改时间也不变。列出的是变了的具体路径。
   - 这几个目录第一层的 `GPUCache`、`DawnWebGPUCache`、`DawnGraphiteCache` 不算：本机开着的书童会自己刷新里面文件的修改时间。它们的变化列进 `externalWritesIgnored`，不影响退出码。
