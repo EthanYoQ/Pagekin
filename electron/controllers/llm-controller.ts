@@ -182,6 +182,19 @@ function stripReasoningFields(model: ModelProfile): ModelProfile {
   return rest
 }
 
+function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => sameValue(v, b[i]))
+  }
+  const keysA = Object.keys(a as Record<string, unknown>)
+  const keysB = Object.keys(b as Record<string, unknown>)
+  if (keysA.length !== keysB.length) return false
+  return keysA.every(key => Object.prototype.hasOwnProperty.call(b, key)
+    && sameValue((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]))
+}
+
 function mergeReasoningForSave(
   incoming: ModelProfile,
   stored: ModelProfile | undefined,
@@ -207,6 +220,17 @@ function mergeReasoningForSave(
 
   const sameIdentity = isStoredSameIdentity(stored, base)
   const incomingFp = resolveAutoProbeFingerprint(base)
+  const storedFp = resolveAutoProbeFingerprint(stored)
+  const fingerprintChanged = storedFp !== incomingFp
+    && (storedFp === null || incomingFp === null || !sameReasoningFingerprint(storedFp, incomingFp))
+  const requestConfigChanged = !sameIdentity
+    || fingerprintChanged
+    || stored.apiKey !== base.apiKey
+    || !samePurposeSet(stored.purposes, base.purposes)
+  const storedMatchesAutoProbe = !requestConfigChanged
+    && storedFp !== null
+    && isReasoningAutoProbeRecord(stored.reasoningAutoProbe)
+    && sameReasoningFingerprint(stored.reasoningAutoProbe.probedFor, storedFp)
 
   const provenance = base.reasoningMappingProvenance
   const staleProbe = provenance?.source === 'probed' && (
@@ -216,6 +240,19 @@ function mergeReasoningForSave(
       && (!sameIdentity || stored.apiKey !== base.apiKey || !samePurposeSet(stored.purposes, base.purposes)))
   )
   if (writingNewMapping && !staleProbe) {
+    const unchangedStoredMapping = !requestConfigChanged
+      && sameValue(base.reasoningMapping, stored.reasoningMapping)
+      && sameValue(base.reasoningMappingProvenance, stored.reasoningMappingProvenance)
+    if (unchangedStoredMapping) {
+      const merged: ModelProfile = {
+        ...base,
+        ...(storedMatchesAutoProbe ? { reasoningAutoProbe: stored.reasoningAutoProbe } : {}),
+      }
+      return {
+        merged,
+        shouldCancelAutoProbe: !isAutoReasoningProbeEligible(merged),
+      }
+    }
     return { merged: base, shouldCancelAutoProbe: true }
   }
 
@@ -229,17 +266,7 @@ function mergeReasoningForSave(
     }
   }
 
-  const storedFp = resolveAutoProbeFingerprint(stored)
-  const fingerprintChanged = storedFp !== incomingFp
-    && (storedFp === null || incomingFp === null || !sameReasoningFingerprint(storedFp, incomingFp))
-  const requestConfigChanged = fingerprintChanged
-    || stored.apiKey !== base.apiKey
-    || !samePurposeSet(stored.purposes, base.purposes)
   const storedMatchesProbed = !requestConfigChanged && isMatchingProbedMapping(stored)
-  const storedMatchesAutoProbe = !requestConfigChanged && !storedMatchesProbed
-    && storedFp !== null
-    && isReasoningAutoProbeRecord(stored.reasoningAutoProbe)
-    && sameReasoningFingerprint(stored.reasoningAutoProbe.probedFor, storedFp)
   const merged: ModelProfile = {
     ...normalizedBase,
     ...(storedMatchesProbed
