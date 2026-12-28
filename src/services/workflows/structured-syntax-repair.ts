@@ -117,7 +117,7 @@ const IMPORT_STRING_KEYS = new Set([
   'keyItems', 'recentEvents', 'note', 'rawName', 'reason', 'mergedInto',
 ])
 
-function lexicalEvidence(source: string, normalize = false) {
+function lexicalEvidence(source: string, normalize = false, checkDuplicateKeys = false) {
   const tokens: string[] = []
   const containers: (Set<string> | null)[] = []
   const scalar = /"(?:[^"\\]|\\.)*"|true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/uy
@@ -157,7 +157,7 @@ function lexicalEvidence(source: string, normalize = false) {
           && !/^\s*:/u.test(source.slice(scalar.lastIndex))) {
           corrected += source.slice(copied, scalar.lastIndex - 2) + '":'
           copied = index = scalar.lastIndex - 1
-          if (keys!.has(key)) return undefined
+          if (checkDuplicateKeys && keys!.has(key)) return undefined
           keys!.add(key)
           tokens.push(JSON.stringify(key))
           previous = ':'
@@ -166,7 +166,7 @@ function lexicalEvidence(source: string, normalize = false) {
         try {
           const value = JSON.parse(raw) as string
           if (isKey) {
-            if (keys!.has(value)) return undefined
+            if (checkDuplicateKeys && keys!.has(value)) return undefined
             keys!.add(value)
             keyToken = true
           }
@@ -189,8 +189,9 @@ function lexicalEvidence(source: string, normalize = false) {
 
 export function recoverStructuredJsonPunctuation(content: string): string {
   if (!isRepairableDirectJsonSyntaxFailure(content)) return content
-  const normalized = lexicalEvidence(content, true)?.text
+  const normalized = lexicalEvidence(content, true, false)?.text
   if (!normalized || normalized === content || isRepairableDirectJsonSyntaxFailure(normalized)) return content
+  if (!lexicalEvidence(normalized, false, true)) return content
   return normalized
 }
 
@@ -200,8 +201,8 @@ export function preservesStructuredJsonEvidence(candidate: string, repaired: str
   } catch {
     return false
   }
-  const before = lexicalEvidence(candidate.trim(), true)?.tokens
-  const after = lexicalEvidence(repaired.trim())?.tokens
+  const before = lexicalEvidence(candidate.trim(), true, false)?.tokens
+  const after = lexicalEvidence(repaired.trim(), false, true)?.tokens
   if (!before || !after || before.some((token, index) => token !== after[index])) return false
   return after.slice(before.length).every(token => token === '}' || token === ']')
 }

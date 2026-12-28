@@ -32,6 +32,7 @@ describe('preservesStructuredJsonEvidence', () => {
     expect(preservesStructuredJsonEvidence(candidate.slice(0, -1), repaired)).toBe(true)
     expect(recoverStructuredJsonPunctuation('{"motivation"："帮助二少爷沈砚秋，报答主家"}')).toBe(repaired)
     expect(preservesStructuredJsonEvidence('{"motivation"："帮助二少爷沈砚秋，报答主家"', repaired)).toBe(true)
+    expect(preservesStructuredJsonEvidence('{"physicalState","unknown","mentalState","unknown"}', '{"physicalState":"unknown","mentalState":"unknown"}')).toBe(true)
     expect(preservesStructuredJsonEvidence(candidate, repaired.replace('帮助', '背叛'))).toBe(false)
   })
 

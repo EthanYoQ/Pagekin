@@ -727,6 +727,44 @@ describe('universal reasoning discovery', () => {
     expect((await pending).mapping?.providerValues).toEqual({ off: 'none', low: 256 })
   })
 
+  it('continues off probing when the numeric budget fallback times out', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body))
+      if (body.reasoning_effort === 'low') return new Response('unsupported', { status: 422 })
+      if (body.thinking_budget) {
+        return new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
+        })
+      }
+      const reasoningTokens = body.reasoning_effort === 'none' ? 0 : 513
+      return eventStream(normalEvents({ reasoningTokens }))
+    })
+    const pending = probeModelReasoning(makeModel('https://relay.example'))
+    await vi.advanceTimersByTimeAsync(76_000)
+    const result = await pending
+    expect(result.status).toBe('probed')
+    expect(result.mapping?.providerValues).toEqual({ off: 'none' })
+  })
+
+  it('defers inconclusive fallback secondary retry so off probing still finds enable_thinking=false within 6 calls', async () => {
+    const requests: Record<string, unknown>[] = []
+    const baseUrl = await startServer(async (body, _req, res) => {
+      requests.push(body)
+      if (body.reasoning_effort !== undefined) {
+        res.writeHead(422)
+        res.end('unsupported')
+        return
+      }
+      const reasoningTokens = body.enable_thinking === false ? 0 : body.thinking_budget ? 500 : 600
+      await sseChunks(res, normalEvents({ reasoningTokens }))
+    })
+    const result = await probeModelReasoning(makeModel(baseUrl))
+    expect(requests).toHaveLength(5)
+    expect(result.status).toBe('probed')
+    expect(result.mapping?.providerValues).toEqual({ off: 0 })
+  })
+
   it('tries a 128-token budget on the fifth call after an inconclusive second pair', async () => {
     const requests: Record<string, unknown>[] = []
     const baseUrl = await startServer(async (body, _req, res) => {
