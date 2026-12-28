@@ -63,6 +63,7 @@ interface ActiveRun {
   configEpoch: number
   runId: number
   local: boolean
+  suppressedProvisional: ProviderReasoningDirective[]
   timer?: ReturnType<typeof setTimeout>
   firstUsable: Promise<ReadinessResult>
   resolve: (result: ReadinessResult) => void
@@ -185,6 +186,11 @@ export function createAutoReasoningProbeCoordinator(
     try {
       const result = await probe(model, controller.signal, {
         onRejected: directive => { if (current(run)) reject(id, directive) },
+        onProvisionalSuppressed: directive => {
+          if (current(run) && !run.suppressedProvisional.some(value => isDeepStrictEqual(value, directive))) {
+            run.suppressedProvisional.push(directive)
+          }
+        },
         onProvisionalReady: (directive, mapping) => {
           if (current(run) && !denied(id, directive)) run.resolve({ kind: 'provisional', directive, mapping })
         },
@@ -258,7 +264,7 @@ export function createAutoReasoningProbeCoordinator(
     let resolve!: ActiveRun['resolve']
     const firstUsable = new Promise<ReadinessResult>(done => { resolve = done })
     const run: ActiveRun = { model: structuredClone(model), runId: nextRunId++, fingerprint, configEpoch: epoch(modelId),
-      controller: new AbortController(), local: isLocalModelEndpoint(model), firstUsable, resolve }
+      controller: new AbortController(), local: isLocalModelEndpoint(model), suppressedProvisional: [], firstUsable, resolve }
     active.set(modelId, run)
     emitSafely({ modelId, phase: 'running', runId: run.runId })
     pump()
@@ -304,9 +310,11 @@ export function createAutoReasoningProbeCoordinator(
         resolve(result)
       }
       const abort = () => done({ kind: 'cancelled' })
+      const suppressed = (directive: ProviderReasoningDirective) =>
+        run.suppressedProvisional.some(value => isDeepStrictEqual(value, directive))
       const timer = setTimeout(() => {
         const { directive, mapping: low } = standardLowCandidate(model)
-        done(denied(model.id, directive) ? { kind: 'uncontrolled', reason: 'wait-timeout' }
+        done(denied(model.id, directive) || suppressed(directive) ? { kind: 'uncontrolled', reason: 'wait-timeout' }
           : { kind: 'provisional', directive, mapping: low })
       }, waitMs)
       signal.addEventListener('abort', abort, { once: true })
@@ -314,7 +322,11 @@ export function createAutoReasoningProbeCoordinator(
       void run.firstUsable.then(result => {
         const rejectedResult = result.kind === 'provisional' && denied(model.id, result.directive)
           || result.kind === 'verified' && supportsRejected(model.id, result.mapping)
-        done(rejectedResult ? { kind: 'uncontrolled', reason: 'quarantined' } : result)
+        if (rejectedResult) return done({ kind: 'uncontrolled', reason: 'quarantined' })
+        if (result.kind === 'provisional' && suppressed(result.directive)) {
+          return done({ kind: 'uncontrolled', reason: 'wait-timeout' })
+        }
+        done(result)
       })
     })
   }

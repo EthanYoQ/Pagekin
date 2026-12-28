@@ -7,6 +7,7 @@ import type {
   VerifiedReasoningMapping,
 } from '../../../src/shared/reasoning-types'
 import { applyLearnedReasoning, createAutoReasoningProbeCoordinator, type AutoReasoningProbeCoordinatorOptions } from '../auto-reasoning-probe'
+import { probeModelReasoning } from '../reasoning-probe'
 
 const SECRET_KEY = 'sk-test-secret-value-1234567890'
 const SECRET_URL = 'https://secret-endpoint.example.com/v1?api_key=query-secret-987654'
@@ -419,6 +420,66 @@ describe('first use readiness', () => {
     expect(await gate.ensureReady(model, { signal: new AbortController().signal, waitMs: 60_000 }))
       .toEqual({ kind: 'uncontrolled', reason: 'quarantined' })
     gate.cancelAll()
+  })
+
+  it.each(['openai', 'gemini'] as const)('suppresses %s low at timeout after invalid output while baseline is pending', async protocol => {
+    vi.useFakeTimers()
+    const { ready, gate } = setup(probeModelReasoning, modelProfile({ protocol, baseUrl: 'https://relay.example' }))
+    try {
+      const content = '{"witnessConsistent":false}We need answer JSON...'
+      const event = protocol === 'gemini'
+        ? { candidates: [{ content: { parts: [{ text: content }] }, finishReason: 'STOP' }] }
+        : { choices: [{ delta: { content }, finish_reason: 'stop' }] }
+      const fetchMock = vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new Error('cancelled')), { once: true })
+      })).mockResolvedValueOnce(new Response(`data: ${JSON.stringify(event)}\n\n`, {
+        headers: { 'Content-Type': 'text/event-stream' },
+      }))
+      vi.stubGlobal('fetch', fetchMock)
+      const pending = ready()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(await pending).toEqual({ kind: 'uncontrolled', reason: 'wait-timeout' })
+    } finally {
+      gate.cancelAll()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+
+  it('allows a subsequent verified retry to save low after an earlier invalid-output suppression', async () => {
+    vi.useFakeTimers()
+    const valid = '{"witnessConsistent":false,"holder0842":"Mei","brass0852":7,"silverFinal":3}'
+    const bad = '{"witnessConsistent":true,"holder0842":"Lin","brass0852":3,"silverFinal":7}'
+    let call = 0
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      call++
+      const body = JSON.parse(String(init?.body ?? '{}')) as { reasoning_effort?: string }
+      const content = call <= 2 ? bad : valid
+      const tokens = call <= 2 ? 0 : body.reasoning_effort === 'low' ? 200 : 900
+      const event = { choices: [{ delta: { content }, finish_reason: 'stop' }], usage: { completion_tokens_details: { reasoning_tokens: tokens } } }
+      return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, {
+        headers: { 'Content-Type': 'text/event-stream' },
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const { ready, gate, stored } = setup(probeModelReasoning, modelProfile({ baseUrl: 'https://relay.example' }))
+    try {
+      expect(await ready()).toEqual({ kind: 'uncontrolled', reason: 'retryable' })
+      expect(stored().reasoningAutoProbe).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(60_000)
+      const second = await ready()
+      expect(second).toMatchObject({ kind: 'provisional', directive: { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' } })
+      await vi.runAllTimersAsync()
+      expect(stored().reasoningAutoProbe).toMatchObject({
+        status: 'probed',
+        mapping: { adapter: 'openai-reasoning-effort', supportedEfforts: ['low'], providerValues: { low: 'low' } },
+      })
+    } finally {
+      gate.cancelAll()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
   })
 
   it('does not send an explicitly rejected low while the probe tries other adapters', async () => {
