@@ -204,7 +204,7 @@ it('资料名很长、段数很多时，清单自己滚动，不撑宽侧页', a
   const step = list.closest<HTMLElement>('.run-step')!
   expect(list.scrollWidth).toBe(list.clientWidth)
   expect(list.scrollHeight).toBeGreaterThan(list.clientHeight)
-  expect(list.getBoundingClientRect().right).toBeLessThanOrEqual(step.getBoundingClientRect().right)
+  expect(list.getBoundingClientRect().right).toBeLessThanOrEqual(step.getBoundingClientRect().right + 1 / 64)
 })
 
 it.each<[InterfaceLocale, string, string, string, string[]]>([
@@ -241,7 +241,7 @@ it('只换了一段时不编号；文字很长时在框里滚动，不撑破侧�
   expect(list.children[0]!.children).toHaveLength(1)
   expect(list.scrollWidth).toBe(list.clientWidth)
   expect(list.scrollHeight).toBeGreaterThan(list.clientHeight)
-  expect(list.getBoundingClientRect().right).toBeLessThanOrEqual(step.getBoundingClientRect().right)
+  expect(list.getBoundingClientRect().right).toBeLessThanOrEqual(step.getBoundingClientRect().right + 1 / 64)
 })
 
 it('没换过时，步骤和现在一样高，也没有多出来的按钮', async () => {

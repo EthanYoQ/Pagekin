@@ -64,6 +64,11 @@ describe('macOS ARM64 cloud build workflow contract', () => {
     expect(browserTests).toContain("AI_NOVEL_RELEASE_EVIDENCE_COMMAND_TIMEOUT_MS: '1800000'")
   })
 
+  it('gives the ARM64 test suite a 20-minute evidence budget', () => {
+    const testSuite = namedStep(readRequired(workflowPath), 'Run test suite')
+    expect(testSuite).toContain("AI_NOVEL_RELEASE_EVIDENCE_COMMAND_TIMEOUT_MS: '1200000'")
+  })
+
   it('gives the Intel x64 test suite a 45-minute evidence budget', () => {
     const testSuite = namedStep(readRequired(x64WorkflowPath), 'Run test suite')
     expect(testSuite).toContain("AI_NOVEL_RELEASE_EVIDENCE_COMMAND_TIMEOUT_MS: '2700000'")

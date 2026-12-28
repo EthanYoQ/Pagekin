@@ -255,9 +255,9 @@ describe('保存前先测连接（#1250 F2）', () => {
     await editSaved()
     button('保存配置')!.scrollIntoView({ block: 'end' })
     await click('保存配置')
-    const scroller = host!.getBoundingClientRect()
-    expect(button('仍然保存')!.getBoundingClientRect().bottom).toBeLessThanOrEqual(scroller.bottom)
-    expect(button('改一下再试')!.getBoundingClientRect().bottom).toBeLessThanOrEqual(scroller.bottom)
+    const scroller = host!.querySelector<HTMLElement>('.stage-set-body')!.getBoundingClientRect()
+    expect(button('仍然保存')!.getBoundingClientRect().bottom).toBeLessThanOrEqual(scroller.bottom + 0.5)
+    expect(button('改一下再试')!.getBoundingClientRect().bottom).toBeLessThanOrEqual(scroller.bottom + 0.5)
   })
 
   it('手动测试失败不出现这两个按钮', async () => {

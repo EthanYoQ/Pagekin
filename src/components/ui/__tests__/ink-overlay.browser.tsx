@@ -697,18 +697,23 @@ describe('提示栈', () => {
     document.body.append(sideFooter)
     try {
       await act(async () => toast.info('已保存本章草稿'))
-      await wait(100)
       const stack = document.querySelector<HTMLElement>('.pi-toast-stack')!
-      const toastRect = liveToasts()[0].getBoundingClientRect()
       const footerRect = sideFooter.getBoundingClientRect()
+      const expectedSafeBottom = `${Math.ceil(window.innerHeight - footerRect.top + 12)}px`
+      await vi.waitFor(() => {
+        expect(host()!.style.getPropertyValue('--toast-safe-bottom')).toBe(expectedSafeBottom)
+      })
+      const card = liveToasts()[0]!
+      await Promise.all(card.getAnimations().map(animation => animation.finished))
+      const toastRect = card.getBoundingClientRect()
       expect(Math.abs(window.innerWidth - toastRect.right - 20)).toBeLessThanOrEqual(2)
       expect(toastRect.bottom).toBeLessThanOrEqual(footerRect.top - 11)
-      expect(host()!.style.getPropertyValue('--toast-safe-bottom')).toBe(`${Math.ceil(window.innerHeight - footerRect.top + 12)}px`)
 
       await act(async () => sideFooter.remove())
-      await wait(100)
+      await vi.waitFor(() => {
+        expect(host()!.style.getPropertyValue('--toast-safe-bottom')).toBe('0px')
+      })
       const liftedAfterClose = stack.getBoundingClientRect()
-      expect(host()!.style.getPropertyValue('--toast-safe-bottom')).toBe('0px')
       expect(Math.abs(window.innerHeight - liftedAfterClose.bottom - 48)).toBeLessThanOrEqual(2)
     } finally {
       sideFooter.remove()
