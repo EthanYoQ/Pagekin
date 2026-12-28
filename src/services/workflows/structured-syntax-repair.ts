@@ -154,7 +154,7 @@ function lexicalEvidence(source: string, normalize = false, checkDuplicateKeys =
         const isKey = Boolean(keys && (previous === '{' || previous === ','))
         const key = raw.slice(1, -2)
         if (normalize && isKey && raw.endsWith('："') && IMPORT_STRING_KEYS.has(key)
-          && !/^\s*:/u.test(source.slice(scalar.lastIndex))) {
+          && !/^\s*[:,}\]]/u.test(source.slice(scalar.lastIndex))) {
           corrected += source.slice(copied, scalar.lastIndex - 2) + '":'
           copied = index = scalar.lastIndex - 1
           if (checkDuplicateKeys && keys!.has(key)) return undefined
