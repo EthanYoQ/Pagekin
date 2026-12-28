@@ -87,7 +87,6 @@ function effectiveReasoningMappingForSave(
 ): ModelProfile['reasoningMapping'] {
   if (options?.clearReasoningMapping === true) return undefined
   if (next.reasoningMapping !== undefined) return next.reasoningMapping
-  if (previous.apiKey !== next.apiKey && previous.reasoningMappingProvenance?.source === 'probed') return undefined
   return sameModelIdentity(previous, next) ? previous.reasoningMapping : undefined
 }
 

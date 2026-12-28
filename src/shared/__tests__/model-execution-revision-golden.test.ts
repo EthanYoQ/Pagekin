@@ -95,10 +95,6 @@ describe('模型执行修订黄金 SHA-256 契约 (#1426)', () => {
     expect(modelExecutionParamsChanged(BASE, { ...BASE, apiKey: 'sk-rotated' })).toBe(false)
     expect(modelExecutionParamsChanged(BASE, { ...BASE, baseUrl: '  https://api.deepseek.com/v1///?x=1#h  ' })).toBe(false)
 
-    expect(modelExecutionParamsChanged(withLearnedContextWindow(BASE, 64000), BASE)).toBe(false)
-  })
-
-  it('requires confirmation when rotating the key drops a probed execution mapping', () => {
     const autoProbedStored: ModelProfile = withLearnedContextWindow({
       ...BASE,
       reasoningMapping: WITH_MAPPING.reasoningMapping,
@@ -109,9 +105,7 @@ describe('模型执行修订黄金 SHA-256 契约 (#1426)', () => {
       },
     }, 64000)
 
-    expect(modelExecutionParamsChanged(autoProbedStored, { ...BASE, name: '只改名' })).toBe(false)
-    expect(modelExecutionParamsChanged(autoProbedStored, { ...BASE, apiKey: 'sk-next' })).toBe(true)
-    expect(modelExecutionParamsChanged(WITH_MAPPING, { ...WITH_MAPPING, apiKey: 'sk-next' })).toBe(false)
+    expect(modelExecutionParamsChanged(autoProbedStored, { ...BASE, name: '只改名', apiKey: 'sk-next' })).toBe(false)
   })
 
   it('修改真实执行或能力参数，或显式清除已探测推理映射时，判定执行参数已变', () => {
