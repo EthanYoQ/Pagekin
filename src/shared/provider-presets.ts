@@ -727,6 +727,15 @@ function learnedMapping(profile: ModelCapabilityProfile): VerifiedReasoningMappi
     ? record.mapping : undefined
 }
 
+function isControlledPresetMapping(
+  profile: ModelCapabilityProfile,
+  preset: VerifiedReasoningMapping,
+): boolean {
+  if (typeof profile.modelName === 'string' && profile.modelName.trim() === 'Qwen/Qwen3.8-27B') return false
+  if (preset.adapter === 'siliconflow-v4-thinking') return false
+  return preset.supportedEfforts.includes('off') || preset.supportedEfforts.includes('low')
+}
+
 export function resolveModelProfileReasoningSource(
   profile: ModelCapabilityProfile,
 ): ReasoningMappingSource {
@@ -737,8 +746,10 @@ export function resolveModelProfileReasoningSource(
       && reasoningMappingFitsProtocol(profile.protocol, mapping)
       ? 'manual' : 'none'
   }
+  const preset = findPresetReasoningMapping(profile)
+  if (preset && isControlledPresetMapping(profile, preset)) return 'preset'
   if (learnedMapping(profile)) return 'probed'
-  if (findPresetReasoningMapping(profile)) return 'preset'
+  if (preset) return 'preset'
   return 'none'
 }
 
@@ -752,5 +763,7 @@ export function resolveModelProfileReasoningMapping(
       && reasoningMappingFitsProtocol(profile.protocol, mapping)
       ? mapping : undefined
   }
-  return learnedMapping(profile) ?? findPresetReasoningMapping(profile)
+  const preset = findPresetReasoningMapping(profile)
+  if (preset && isControlledPresetMapping(profile, preset)) return preset
+  return learnedMapping(profile) ?? preset
 }

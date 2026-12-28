@@ -367,8 +367,8 @@ describe('provider catalog', () => {
         probedAt: '2026-12-19T12:00:00.000Z',
       },
     }
-    expect(resolveModelProfileReasoningSource(presetProbed)).toBe('probed')
-    expect(resolveModelProfileReasoningMapping(presetProbed)?.supportedEfforts).toEqual(['low'])
+    expect(resolveModelProfileReasoningSource(presetProbed)).toBe('preset')
+    expect(resolveModelProfileReasoningMapping(presetProbed)?.supportedEfforts).toEqual(['low', 'medium', 'high'])
     const learned = {
       ...presetProfile,
       reasoningAutoProbe: {
@@ -376,9 +376,32 @@ describe('provider catalog', () => {
         probedFor: presetProbed.reasoningMappingProvenance.probedFor, probedAt: '2020-01-01T00:00:00.000Z',
       },
     }
-    expect(resolveModelProfileReasoningSource(learned)).toBe('probed')
-    expect(resolveModelProfileReasoningMapping(learned)).toEqual(probedMapping)
+    expect(resolveModelProfileReasoningSource(learned)).toBe('preset')
+    expect(resolveModelProfileReasoningMapping(learned)?.supportedEfforts).toEqual(['low', 'medium', 'high'])
     expect(resolveModelProfileReasoningSource({ ...learned, reasoningMapping: probedMapping })).toBe('manual')
+
+    const uncontrolledPreset = {
+      provider: 'siliconflow',
+      protocol: 'openai',
+      baseUrl: 'https://api.siliconflow.cn/v1',
+      modelName: 'Qwen/Qwen3.8-27B',
+    }
+    const uncontrolledLearned = {
+      ...uncontrolledPreset,
+      reasoningAutoProbe: {
+        version: 2 as const,
+        status: 'probed' as const,
+        mapping: probedMapping,
+        probedFor: {
+          protocol: 'openai',
+          requestUrl: resolveReasoningRequestFingerprint(uncontrolledPreset)!,
+          modelName: 'Qwen/Qwen3.8-27B',
+        },
+        probedAt: '2026-12-19T12:00:00.000Z',
+      },
+    }
+    expect(resolveModelProfileReasoningSource(uncontrolledLearned)).toBe('probed')
+    expect(resolveModelProfileReasoningMapping(uncontrolledLearned)).toEqual(probedMapping)
 
     const presetManual = {
       ...presetProfile,

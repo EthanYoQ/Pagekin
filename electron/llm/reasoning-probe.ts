@@ -249,6 +249,7 @@ async function runProbeCall(
   let httpStatus: number | null = null
   let firstVisibleMs: number | null = null
   let reasoningTokens: number | null = null
+  let sawGeminiUsage = false
   let reasoningChars = 0
   let finishReason: string | null = null
   let sawDone = false
@@ -366,7 +367,10 @@ async function runProbeCall(
 
       if (model.protocol === 'gemini') {
         const metadata = payload.usageMetadata as { thoughtsTokenCount?: unknown } | undefined
-        reasoningTokens = parseNonNegativeInt(metadata?.thoughtsTokenCount) ?? reasoningTokens
+        if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
+          sawGeminiUsage = true
+          reasoningTokens = parseNonNegativeInt(metadata.thoughtsTokenCount) ?? reasoningTokens
+        }
         if (!Array.isArray(payload.candidates)) return
         for (const item of payload.candidates) {
           if (typeof item?.finishReason === 'string') {
@@ -462,6 +466,11 @@ async function runProbeCall(
 
     if (!abortedEarly && !sawDone && !streamError && htmlGuard.isHtmlReply()) {
       streamError = 'STREAM_INVALID'
+    }
+
+    if (model.protocol === 'gemini' && !abortedEarly && !streamError && finishReason !== null
+      && sawGeminiUsage && reasoningTokens === null && reasoningChars === 0) {
+      reasoningTokens = 0
     }
 
     return {
@@ -703,6 +712,7 @@ export async function probeModelReasoning(
       if (outcome !== 'inconclusive') return false
       const second = await run(SECONDARY, undefined, characterThreshold(retry))
       if (!second || failure || (!second.abortedEarly && second.finishReason !== 'stop' && second.finishReason !== 'length')) return false
+      if (!second.abortedEarly && second.finishReason === 'stop' && !validAnswer(second, SECONDARY)) return false
       if (aggregateLow(base, call, second, retry)) {
         attempt.outcome = retryAttempt.outcome = 'passed'
       }

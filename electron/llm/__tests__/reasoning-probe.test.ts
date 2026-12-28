@@ -740,4 +740,57 @@ describe('universal reasoning discovery', () => {
       providerValues: { off: 0, low: 512 },
     })
   })
+
+  it('treats Gemini usageMetadata without thoughtsTokenCount on zero-thought completion as 0 reasoning tokens', async () => {
+    const baseUrl = await startServer((body, _req, res) => {
+      const config = body.generationConfig as { thinkingConfig?: { thinkingLevel?: string } }
+      const level = config.thinkingConfig?.thinkingLevel
+      if (level === 'minimal') {
+        void sseChunks(res, [
+          { candidates: [{ content: { parts: [{ text: VALID_JSON }] }, finishReason: 'STOP' }] },
+          { usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 24, totalTokenCount: 144 } },
+        ])
+        return
+      }
+      const tokens = level === 'low' ? 280 : 1200
+      void sseChunks(res, [
+        { candidates: [{ content: { parts: [{ text: 'thinking', thought: true }] } }] },
+        { candidates: [{ content: { parts: [{ text: VALID_JSON }] }, finishReason: 'STOP' }] },
+        { usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 24, thoughtsTokenCount: tokens, totalTokenCount: 144 + tokens } },
+      ])
+    })
+    const result = await probeModelReasoning(makeModel(baseUrl, { protocol: 'gemini' }))
+    expect(result.status).toBe('probed')
+    expect(result.mapping).toEqual({
+      adapter: 'gemini-thinking-level',
+      supportedEfforts: ['off', 'low'],
+      providerValues: { off: 'minimal', low: 'low' },
+    })
+  })
+
+  it('does not validate low effort from a normally completed secondary baseline with a wrong answer', async () => {
+    let secondaryCalls = 0
+    const baseUrl = await startServer(async (body, _req, res) => {
+      const prompt = JSON.stringify(body.messages)
+      const isSecondary = prompt.includes('holder1037')
+      const isLow = body.reasoning_effort === 'low'
+      if (!isSecondary) {
+        await sseChunks(res, normalEvents({ reasoningTokens: isLow ? 150 : 260, content: VALID_JSON }))
+        return
+      }
+      secondaryCalls += 1
+      if (isLow) {
+        await sseChunks(res, normalEvents({ reasoningTokens: 150, content: SECOND_JSON }))
+        return
+      }
+      await sseChunks(res, normalEvents({
+        reasoningTokens: 400,
+        content: JSON.stringify({ witnessConsistent: false, holder1037: 'Ben', blue1042: 8, redFinal: 4 }),
+      }))
+    })
+    const result = await probeModelReasoning(makeModel(baseUrl))
+    expect(secondaryCalls).toBe(2)
+    expect(result.status).toBe('inconclusive')
+    expect(result.mapping).toBeUndefined()
+  })
 })
