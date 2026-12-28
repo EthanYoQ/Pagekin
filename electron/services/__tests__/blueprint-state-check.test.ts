@@ -13,6 +13,7 @@ import { FinalizationRepository } from '../../repositories/finalization-reposito
 import { GenerationRunRepository, textHash } from '../../repositories/generation-run-repository'
 import type { ModelProfile } from '../../../src/shared/ipc-channels'
 import type { GenerationRunServiceDependencies } from '../generation-run-service'
+import type { ReasoningReadiness } from '../../llm/auto-reasoning-probe'
 import { getBuiltinPromptTemplate } from '../../../src/services/builtin-prompt-templates'
 import { readBuiltinWritingSkill } from '../../../src/shared/builtin-writing-skills'
 import { renderPlotOutlineSynopsis } from '../../../src/shared/plot-outline-contract'
@@ -28,7 +29,7 @@ type Dispatch = GenerationRunServiceDependencies['dispatch']
 const DEAD = '温若死了'
 const found = (chapterNumber = 2) => JSON.stringify({ findings: [{ chapterNumber, eventIds: ['e1'], issue: '温若已死，这一章还让她探水。', suggestion: '改成陆昭探水。' }] })
 
-function fixture() {
+function fixture(options: { reasoningReadiness?: ReasoningReadiness } = {}) {
   const base = path.resolve('.runtime/.cache/novel-quality-modernization/state-check-tests'); fs.mkdirSync(base, { recursive: true })
   const root = fs.mkdtempSync(path.join(base, '项目-')); prepareCanonicalStorageFixture(root)
   const file = path.join(root, '.ai-novel', 'project.db'); let db = new Database(file); vi.mocked(getProjectDb).mockImplementation(() => db)
@@ -52,7 +53,7 @@ function fixture() {
   })
   const deps = { db, projectStorageRoot: root, globalDataRoot: root, readBuiltinSkill: readBuiltinWritingSkill,
     readBuiltinPrompt: (key: string, language: 'zh-CN' | 'en-US') => JSON.stringify(getBuiltinPromptTemplate(key, language)) }
-  const make = (epoch: string) => createMainGenerationOwner({ database: db, projectId: 'project', epoch, assertCurrent: () => {}, leases: new ModelExecutionLeaseRegistry({ loadModel: () => model }), loadModel: () => model, dispatch: spy,
+  const make = (epoch: string) => createMainGenerationOwner({ database: db, projectId: 'project', epoch, assertCurrent: () => {}, leases: new ModelExecutionLeaseRegistry({ loadModel: () => model }), loadModel: () => model, dispatch: spy, reasoningReadiness: options.reasoningReadiness,
     buildBinding: (selection, receipt, policy) => buildGenerationSourceBinding(deps, { ...selection, projectId: 'project', epoch, modelReceipt: receipt, policy, outputContract: generationOutputContract(selection) }).binding,
     rebuildBinding: (previous, receipt) => rebuildGenerationSourceBinding(deps, previous, epoch, receipt, readMainGenerationPolicy(previous.sourceManifest.policy)).binding })
   const owners = [make('epoch-1')]
@@ -338,4 +339,20 @@ it('未开始的运行重绑冻结上下文后，stateCheckChapters 缓存同步
   ctx.chapters[0]!.keyEvents = '温若在船尾划桨'
   repo.replaceUnstartedBinding(runId, run.binding, next)
   expect(repo.stateCheckChapters(runId)?.[0]?.keyEvents).toBe('温若在船尾划桨')
+})
+
+it('兼容重试成功后，状态检查历史与发现列表仍按单次逻辑尝试读取', async () => {
+  const mapping = { adapter: 'openai-reasoning-effort' as const, supportedEfforts: ['low' as const], providerValues: { low: 'low' } }
+  const f = fixture({
+    reasoningReadiness: {
+      ensureReady: vi.fn<ReasoningReadiness['ensureReady']>(async () => ({ kind: 'verified', mapping })),
+      quarantineDirective: vi.fn(),
+      invalidateNegativeCache: vi.fn(),
+    },
+  })
+  f.spy.mockRejectedValueOnce(new Error('GENERATION_REASONING_REJECTED'))
+  await f.check('state-check:兼容重试')
+  expect(f.db.prepare('SELECT COUNT(*) FROM generation_attempts').pluck().get()).toBe(2)
+  expect(f.owner().listStateFindings().map(finding => finding.chapterNumber)).toEqual([2])
+  expect(() => f.begin('state-check:重复检查')).toThrow('GENERATION_GRAPH_STATE_CHECK_NOTHING_NEW')
 })

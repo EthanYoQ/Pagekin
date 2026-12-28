@@ -171,8 +171,8 @@ export function readStateCheckRuns(db: Database.Database, projectId: string, opt
   if (matchingChapters && matchingChapters.size === 0) return []
   const runs = new GenerationRunRepository(() => db), graphs = new GraphGeneration(db, runs, projectId)
   const ids = (options.runIds ? [...options.runIds] : runs.runsOfOperation(graphGenerationOperations['state-check'], projectId)).reverse()
-  const readArtifact = db.prepare("SELECT a.artifact_id AS artifactId, a.revision, json_extract(a.artifact_json,'$.textHash') AS textHash FROM generation_attempts t JOIN generation_artifacts a ON a.attempt_id = t.attempt_id AND a.run_id = t.run_id WHERE t.run_id = ? AND a.status != 'discarded' ORDER BY a.revision DESC, a.rowid DESC LIMIT 1")
-  const countAttempts = db.prepare('SELECT COUNT(*) FROM generation_attempts WHERE run_id=?').pluck()
+  const readArtifact = db.prepare("SELECT a.artifact_id AS artifactId, a.revision, json_extract(a.artifact_json,'$.textHash') AS textHash FROM generation_attempts t JOIN generation_artifacts a ON a.attempt_id = t.attempt_id AND a.run_id = t.run_id WHERE t.run_id = ? AND COALESCE(json_extract(t.attempt_json,'$.supersededByCompatibilityRetry'), 0) != 1 AND a.status != 'discarded' ORDER BY a.revision DESC, a.rowid DESC LIMIT 1")
+  const countAttempts = db.prepare("SELECT COUNT(*) FROM generation_attempts WHERE run_id=? AND COALESCE(json_extract(attempt_json,'$.supersededByCompatibilityRetry'), 0) != 1").pluck()
   const found: StateCheckRun[] = []
   for (const runId of ids) {
     try {

@@ -1820,7 +1820,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         const running = pending.get(JSON.stringify([run.runId, invocationNonce]))
         return running ? running.promise : outcomeOf(volatileReceipts.get(prior.attempt.attemptId) ?? prior, task)
       }
-      if (deps.database.prepare('SELECT COUNT(*) FROM generation_attempts WHERE run_id=?').pluck().get(run.runId) !== 0) throw new Error('GENERATION_EDITOR_ATTEMPT_CONFLICT')
+      if (runAttempts(run.runId).length !== 0) throw new Error('GENERATION_EDITOR_ATTEMPT_CONFLICT')
       const current = viewOf(run).nonReplayable ? await resume(handleOf(run)) : viewOf(run)
       repository.markEditorInlineAwaitingDelivery(run.runId)
       return execute({ handle: current.handle, invocationNonce, task }, false, true)
