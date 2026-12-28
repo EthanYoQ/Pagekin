@@ -7,6 +7,8 @@ import {
   EN_US_BUILTIN_PROMPTS,
 } from '../prompt-language'
 import { ArchitecturePromptBuilder, DirectoryPromptBuilder } from '../prompts/prompt-builder'
+import { buildBlueprintInferenceTask } from '../workflows/blueprint-inference-task'
+import { blueprintSemanticGenerationContract } from '../../shared/blueprint-semantic-contract'
 
 it.each(['zh-CN', 'en-US'] as const)('retains each inline action when its custom %s template omits the instruction', language => {
   const template = { ...getBuiltinPromptTemplate('edit_selected_text', language)!, content: '{{selected_text}}' }
@@ -48,6 +50,30 @@ function placeholders(value: string): string[] {
 }
 
 describe('core model prompt language contract', () => {
+  it.each([
+    ['zh-CN', '仅在对白、书信、回忆或传闻中被提及的人物不列入 characters', '相关重要事实写入 keyEvents', '双方都在本章 characters 中', '无符合条件的关系时返回 []'],
+    ['en-US', 'Exclude people mentioned only in dialogue, letters, recollections, or rumors', 'Record important facts about them in keyEvents', 'both appear in this chapter’s characters array', 'Return [] if no pairs qualify'],
+  ] as const)('keeps mention-only facts out of the %s cast in built-in and custom templates', (writingLanguage, ...rules) => {
+    const builtin = getBuiltinPromptTemplate('infer_single_chapter_blueprint', writingLanguage)!
+    const task = buildBlueprintInferenceTask({
+      template: { ...builtin, content: '{{chapter_content}}' },
+      writingLanguage,
+      items: [{ number: 1, title: 'Letter', content: 'A letter arrives.', wordCount: 3 }],
+      previous: [],
+      configSummary: '',
+      chapterHeading: chapter => chapter.title,
+      chapterTitle: chapter => chapter.title,
+      activeChapterNumbers: [1],
+      purpose: 'import-chapter-blueprints',
+    })
+    const prompt = task.messages.map(message => message.content).join('\n')
+    for (const rule of rules) {
+      expect(builtin.content).toContain(rule)
+      expect(prompt).toContain(rule)
+    }
+    expect(prompt).toContain(blueprintSemanticGenerationContract(writingLanguage))
+  })
+
   it('enumerates every #155 forward-writing built-in and requires an English overlay', () => {
     expect(CORE_LOCALIZED_BUILTIN_PROMPT_KEYS).toEqual(REQUIRED_CORE_KEYS)
     const builtinKeys = new Set(BUILTIN_PROMPTS.map(template => template.key))

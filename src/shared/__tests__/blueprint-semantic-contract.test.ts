@@ -7,6 +7,7 @@ import {
   blueprintBridgeGenerationContract,
   blueprintSemanticGenerationContract,
   parseBlueprintSemanticResponseText,
+  parseImportBlueprintSemanticResponseText,
   validateBlueprintSemanticItem,
 } from '../blueprint-semantic-contract'
 import { StructuredContractDiagnostic } from '../structured-contract-diagnostic'
@@ -24,6 +25,95 @@ function validBlueprint(overrides: Record<string, unknown> = {}): Record<string,
     ...overrides,
   }
 }
+
+describe('import blueprint relationship filtering', () => {
+  const supported = { from: '林岚', to: '周砚', relation: '盟友' }
+  const offStage = { from: '林岚', to: '陈九', relation: '旧识' }
+
+  it('preserves five names and four supported hints in an out-of-order three-chapter batch', () => {
+    const characters = ['林岚', '周砚', '苏绾', '陆舟', '顾岩']
+    const kept = characters.slice(1).map(to => ({ from: '林岚', to, relation: '同行' }))
+    const relationships = [
+      { from: '阿福', to: '周砚', relation: '朋友' },
+      ...kept.slice(0, 2),
+      offStage,
+      ...kept.slice(2),
+      { from: '陈九', to: '阿福', relation: '师徒' },
+    ]
+    const first = validBlueprint()
+    const third = validBlueprint({ chapterNumber: 3, relationships: [] })
+    const second = validBlueprint({ chapterNumber: 2, characters, relationships })
+    const text = JSON.stringify({ blueprints: [second, third, first] })
+    expect(() => parseBlueprintSemanticResponseText(text, [1, 2, 3]))
+      .toThrow('code=relationship_endpoint_not_in_characters path=blueprints[0].relationships[0]')
+    const { blueprints, droppedRelationshipHints } = parseImportBlueprintSemanticResponseText(text, [1, 2, 3])
+    expect(blueprints).toEqual(decodeBlueprintSemanticPayload([first, { ...second, relationships: kept }, third], [1, 2, 3]))
+    expect(droppedRelationshipHints).toEqual(new Map([[2, 3]]))
+    expect(blueprints.map(validateBlueprintSemanticItem)).toEqual([undefined, undefined, undefined])
+  })
+
+  it('accepts all-off-stage hints and counts them separately per chapter using normalized aliases', () => {
+    const text = JSON.stringify([
+      validBlueprint({ relationships: [offStage] }),
+      validBlueprint({ chapterNumber: 2, relationships: undefined, relations: [
+        { source: ' 陈九 ', target: '周砚', relation: '旧识' }, offStage,
+      ] }),
+    ])
+    const result = parseImportBlueprintSemanticResponseText(`\`\`\`json\n${text}\n\`\`\``, [1, 2])
+    expect(result.blueprints.map(item => item.relationshipHints)).toEqual([[], []])
+    expect(result.droppedRelationshipHints).toEqual(new Map([[1, 1], [2, 2]]))
+  })
+
+  it('checks duplicate off-stage triples before dropping them while strict parsing rejects the first endpoint', () => {
+    const text = JSON.stringify([validBlueprint({ relationships: [offStage, supported, { ...offStage, to: ' 陈九 ' }] })])
+    expect(() => parseImportBlueprintSemanticResponseText(text, [1])).toThrow('code=duplicate_item path=blueprints[0].relationships')
+    expect(() => parseBlueprintSemanticResponseText(text, [1]))
+      .toThrow('code=relationship_endpoint_not_in_characters path=blueprints[0].relationships[0]')
+  })
+
+  describe.each([
+    { mode: 'strict', parse: parseBlueprintSemanticResponseText },
+    { mode: 'drop-unlisted', parse: parseImportBlueprintSemanticResponseText },
+  ])('$mode', ({ parse }) => {
+    it.each([
+      ['missing array', undefined, 'missing_field'],
+      ['non-array', offStage, 'invalid_type'],
+      ['non-object', [null], 'invalid_type'],
+      ['array entry', [[]], 'invalid_type'],
+      ['on-stage self-reference', [{ ...supported, to: supported.from }], 'relationship_self_reference'],
+      ['off-stage self-reference', [{ ...offStage, from: ' 陈九 ' }], 'relationship_self_reference'],
+      ['duplicate on-stage triple', [supported, supported], 'duplicate_item'],
+    ] as const)('rejects %s', (_, relationships, code) => {
+      const text = JSON.stringify([validBlueprint({ relationships })])
+      expect(() => parse(text, [1])).toThrow(`code=${code} path=blueprints[0].relationships`)
+    })
+
+    it.each(['from', 'to', 'relation'])('validates %s even on off-stage hints', field => {
+      for (const [value, code] of [[undefined, 'missing_field'], [' ', 'empty_value'], [42, 'invalid_type']] as const) {
+        const relationships = [{ ...offStage, from: '阿福', [field]: value }]
+        expect(() => parse(JSON.stringify([validBlueprint({ relationships })]), [1]))
+          .toThrow(`code=${code} path=blueprints[0].relationships[0].${field}`)
+      }
+    })
+
+    it('rejects duplicate cast names and unlisted candidates', () => {
+      expect(() => parse(JSON.stringify([validBlueprint({ characters: ['林岚', ' 林岚 '] })]), [1]))
+        .toThrow('code=duplicate_item path=blueprints[0].characters')
+      const newCharacterCandidates = [{ name: '陈九', role: 'supporting' }]
+      expect(() => parse(JSON.stringify([validBlueprint({ newCharacterCandidates })]), [1]))
+        .toThrow('code=invalid_value path=blueprints[0].newCharacterCandidates[0].name')
+    })
+
+    it.each([
+      [[1], 'missing_item'],
+      [[1, 1], 'duplicate_item'],
+      [[1, 3], 'unexpected_item'],
+    ] as const)('requires exact coverage for chapters %j', (numbers, code) => {
+      const text = JSON.stringify(numbers.map(chapterNumber => validBlueprint({ chapterNumber })))
+      expect(() => parse(text, [1, 2])).toThrow(`code=${code} path=blueprints`)
+    })
+  })
+})
 
 describe('blueprint semantic contract', () => {
   it('decodes one complete blueprint and preserves its structured relationship facts', () => {
