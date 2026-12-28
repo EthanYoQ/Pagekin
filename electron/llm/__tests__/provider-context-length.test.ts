@@ -43,6 +43,11 @@ it.each([
     { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' })).toBe(rejected)
 })
 
+it('handles whitespace-heavy rejection messages cleanly', () => {
+  expect(reasoningFieldRejected(422, JSON.stringify({ error: { message: `Unsupported parameter:${' '.repeat(40_000)}reasoning_effort` } }),
+    { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' })).toBe(true)
+})
+
 async function streamError(model: ModelProfile, status: number, body: string): Promise<string | undefined> {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { status, headers: { 'Content-Type': 'application/json' } })))
   const onError = vi.fn()

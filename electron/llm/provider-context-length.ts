@@ -22,7 +22,7 @@ function contentFiltered(body: string): boolean {
 
 const NEEDS_KEY_OR_BALANCE = new Set([401, 402, 403])
 const REJECTION_PHRASE = /unsupported|not supported|not permitted|not allowed|unrecognized|unknown (?:field|parameter|name)|invalid[_ ](?:field|value|parameter|argument)|extra_forbidden|unexpected (?:field|parameter)/iu
-const SUPPORTED_LIST_HEADING = /(?<!\bnot\s+)\b(?:supported|allowed|valid|accepted|available)\s+(?:parameters?|fields?|options?|arguments?|keys?|values?)\b/iu
+const SUPPORTED_LIST_HEADING = /\b(?:supported|allowed|valid|accepted|available)\s+(?:parameters?|fields?|options?|arguments?|keys?|values?)\b/giu
 const LIST_ITEM_LINE = /^(?:[-*•]\s+)?[\w.-]+(?:\s*,\s*[\w.-]+)*,?$/u
 const GENERIC_PARAM_PATHS = new Set(['body', 'request', 'payload', 'params', 'parameters', 'config', 'generationConfig', 'generation_config'])
 const FIELD_WORD_PATTERNS: Record<string, RegExp> = {
@@ -34,6 +34,17 @@ const FIELD_WORD_PATTERNS: Record<string, RegExp> = {
   thinkingLevel: /\bthinkingLevel\b/iu,
   thinking_level: /\bthinking_level\b/iu,
   thinking: /\bthinking\b/iu,
+}
+
+function findSupportedListHeading(text: string): { index: number; length: number } | null {
+  SUPPORTED_LIST_HEADING.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = SUPPORTED_LIST_HEADING.exec(text)) !== null) {
+    if (!/\bnot$/iu.test(text.slice(0, match.index).trimEnd())) {
+      return { index: match.index, length: match[0].length }
+    }
+  }
+  return null
 }
 
 function stripSupportedLists(message: string): string[] {
@@ -49,9 +60,9 @@ function stripSupportedLists(message: string): string[] {
       if (!REJECTION_PHRASE.test(line) && LIST_ITEM_LINE.test(line)) continue
       inList = false
     }
-    const heading = SUPPORTED_LIST_HEADING.exec(line)
-    if (heading && heading.index !== undefined) {
-      const tail = line.slice(heading.index + heading[0].length).trim()
+    const heading = findSupportedListHeading(line)
+    if (heading) {
+      const tail = line.slice(heading.index + heading.length).trim()
       if (/^(?:are|include|includes)?\s*:?\s*$/iu.test(tail)) {
         const prefix = line.slice(0, heading.index).trim()
         if (prefix) lines.push(prefix)
@@ -64,11 +75,11 @@ function stripSupportedLists(message: string): string[] {
   const clauses: string[] = []
   for (const line of lines) {
     for (const sentence of line.split(/(?:\.(?=\s|$)|[!?;])+/)) {
-      for (const segment of sentence.split(/(?:,\s*|\s+)(?:but|however|whereas)\b/iu)) {
+      for (const segment of sentence.split(/\b(?:but|however|whereas)\b/iu)) {
         const trimmed = segment.trim()
         if (!trimmed) continue
-        const heading = SUPPORTED_LIST_HEADING.exec(trimmed)
-        const cleaned = heading && heading.index !== undefined ? trimmed.slice(0, heading.index).trim() : trimmed
+        const heading = findSupportedListHeading(trimmed)
+        const cleaned = heading ? trimmed.slice(0, heading.index).trim() : trimmed
         if (cleaned) clauses.push(cleaned)
       }
     }
