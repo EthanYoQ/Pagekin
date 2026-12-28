@@ -251,6 +251,16 @@ export function ModelForm({
       setRetrievalModelName(val as string)
       return
     }
+    if (key === 'apiKey' && val !== model.apiKey) {
+      const clearProbed = model.reasoningMappingProvenance?.source === 'probed'
+      onChange({
+        ...model,
+        apiKey: val as string,
+        reasoningAutoProbe: undefined,
+        ...(clearProbed ? { reasoningMapping: undefined, reasoningMappingProvenance: undefined } : {}),
+      })
+      return
+    }
     onChange(isGeneration && ['modelName', 'baseUrl', 'protocol', 'provider'].includes(key)
       ? applyModelProfileSelection(model, { [key]: val }) : { ...model, [key]: val })
   }

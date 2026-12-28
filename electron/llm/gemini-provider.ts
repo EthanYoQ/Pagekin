@@ -52,27 +52,27 @@ function geminiTokenUsage(metadata: GeminiUsageMetadata): TokenUsage {
   }
 }
 
+export function applyGeminiReasoning(
+  generationConfig: Record<string, unknown>,
+  reasoning: LLMGenerateOptions['reasoning'],
+): void {
+  if (reasoning?.adapter === 'gemini-thinking-budget') {
+    generationConfig.thinkingConfig = { thinkingBudget: reasoning.thinkingBudget }
+  } else if (reasoning?.adapter === 'gemini-thinking-level') {
+    generationConfig.thinkingConfig = { thinkingLevel: reasoning.thinkingLevel }
+  }
+}
+
+export function normalizeGeminiFinishReason(reason: string | null | undefined): LLMFinishReason {
+  if (reason === 'STOP') return 'stop'
+  if (reason === 'MAX_TOKENS') return 'length'
+  if (reason && ['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT'].includes(reason)) {
+    return 'content_filter'
+  }
+  return 'unknown'
+}
+
 export class GeminiProvider implements ILLMProvider {
-  private applyReasoning(
-    generationConfig: Record<string, unknown>,
-    opts: LLMGenerateOptions,
-  ): void {
-    if (opts.reasoning?.adapter === 'gemini-thinking-budget') {
-      generationConfig.thinkingConfig = { thinkingBudget: opts.reasoning.thinkingBudget }
-    } else if (opts.reasoning?.adapter === 'gemini-thinking-level') {
-      generationConfig.thinkingConfig = { thinkingLevel: opts.reasoning.thinkingLevel }
-    }
-  }
-
-  private normalizeFinishReason(reason: string | null | undefined): LLMFinishReason {
-    if (reason === 'STOP') return 'stop'
-    if (reason === 'MAX_TOKENS') return 'length'
-    if (reason && ['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT'].includes(reason)) {
-      return 'content_filter'
-    }
-    return 'unknown'
-  }
-
   private toGeminiContents(messages: Array<{ role: string; content: string }>) {
     let systemInstruction: string | undefined
     const contents: Array<{ role: string; parts: Array<{ text: string }> }> = []
@@ -106,7 +106,7 @@ export class GeminiProvider implements ILLMProvider {
     if (opts.responseFormat?.type === 'json_object') {
       generationConfig.responseMimeType = 'application/json'
     }
-    this.applyReasoning(generationConfig, opts)
+    applyGeminiReasoning(generationConfig, opts.reasoning)
 
     const body: Record<string, unknown> = {
       contents,
@@ -140,7 +140,7 @@ export class GeminiProvider implements ILLMProvider {
 
     const parts = data.candidates?.[0]?.content?.parts ?? []
     const text = parts.filter(part => !part.thought).map(part => part.text ?? '').join('')
-    const finishReason = this.normalizeFinishReason(data.candidates?.[0]?.finishReason)
+    const finishReason = normalizeGeminiFinishReason(data.candidates?.[0]?.finishReason)
     const usage = data.usageMetadata ? geminiTokenUsage(data.usageMetadata) : undefined
 
     const thinking = parts.some(part => part.thought) || Boolean(data.usageMetadata?.thoughtsTokenCount)
@@ -167,7 +167,7 @@ export class GeminiProvider implements ILLMProvider {
       if (opts.responseFormat?.type === 'json_object') {
         generationConfig.responseMimeType = 'application/json'
       }
-      this.applyReasoning(generationConfig, opts)
+      applyGeminiReasoning(generationConfig, opts.reasoning)
 
       const body: Record<string, unknown> = {
         contents,
@@ -232,7 +232,7 @@ export class GeminiProvider implements ILLMProvider {
         try {
           const candidate = parsed.candidates?.[0]
           if (candidate?.finishReason !== undefined) {
-            finishReason = this.normalizeFinishReason(candidate.finishReason)
+            finishReason = normalizeGeminiFinishReason(candidate.finishReason)
           }
           for (const part of candidate?.content?.parts ?? []) {
             if (part.thought === true) {

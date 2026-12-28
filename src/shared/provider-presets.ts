@@ -1,9 +1,11 @@
 import type {
+  ReasoningAutoProbeRecord,
   ReasoningMappingProvenance,
   ReasoningMappingSource,
   VerifiedReasoningMapping,
 } from './reasoning-types'
 import {
+  isReasoningAutoProbeRecord,
   isReasoningMapping,
   isReasoningMappingProvenance,
   reasoningMappingFitsProtocol,
@@ -54,6 +56,7 @@ export interface ModelCapabilityProfile {
   capabilities?: ModelCapabilities | null
   reasoningMapping?: VerifiedReasoningMapping
   reasoningMappingProvenance?: ReasoningMappingProvenance
+  reasoningAutoProbe?: ReasoningAutoProbeRecord
 }
 
 export interface ProviderPreset {
@@ -692,7 +695,7 @@ function findPresetReasoningMapping(profile: ModelCapabilityProfile): VerifiedRe
   }
 }
 
-function isMatchingProbedMapping(profile: ModelCapabilityProfile): boolean {
+export function isMatchingProbedMapping(profile: ModelCapabilityProfile): boolean {
   const { reasoningMapping, reasoningMappingProvenance } = profile
   if (
     reasoningMapping === undefined
@@ -713,6 +716,35 @@ function isMatchingProbedMapping(profile: ModelCapabilityProfile): boolean {
     && probedFor.requestUrl === requestFingerprint
 }
 
+const PROBED_FRESH_MS = 30 * 86_400_000
+
+function isFreshProbedAt(probedAt: string, nowMs = Date.now()): boolean {
+  const age = nowMs - Date.parse(probedAt)
+  return age >= 0 && age < PROBED_FRESH_MS
+}
+
+function learnedMappingEntry(profile: ModelCapabilityProfile): { mapping: VerifiedReasoningMapping; fresh: boolean } | undefined {
+  if (isMatchingProbedMapping(profile) && profile.reasoningMapping && profile.reasoningMappingProvenance?.source === 'probed') {
+    return { mapping: profile.reasoningMapping, fresh: isFreshProbedAt(profile.reasoningMappingProvenance.probedAt) }
+  }
+  const record = profile.reasoningAutoProbe
+  if (profile.provider === 'novelai' || !isReasoningAutoProbeRecord(record) || record.status !== 'probed') return undefined
+  const { probedFor } = record
+  return probedFor.protocol === profile.protocol
+    && typeof profile.modelName === 'string' && probedFor.modelName === profile.modelName.trim()
+    && probedFor.requestUrl === resolveReasoningRequestFingerprint(profile)
+    ? { mapping: record.mapping, fresh: isFreshProbedAt(record.probedAt) } : undefined
+}
+
+function isControlledPresetMapping(
+  profile: ModelCapabilityProfile,
+  preset: VerifiedReasoningMapping,
+): boolean {
+  if (typeof profile.modelName === 'string' && profile.modelName.trim() === 'Qwen/Qwen3.8-27B') return false
+  if (preset.adapter === 'siliconflow-v4-thinking') return false
+  return preset.supportedEfforts.includes('off') || preset.supportedEfforts.includes('low')
+}
+
 export function resolveModelProfileReasoningSource(
   profile: ModelCapabilityProfile,
 ): ReasoningMappingSource {
@@ -723,8 +755,12 @@ export function resolveModelProfileReasoningSource(
       && reasoningMappingFitsProtocol(profile.protocol, mapping)
       ? 'manual' : 'none'
   }
-  if (findPresetReasoningMapping(profile)) return 'preset'
-  if (isMatchingProbedMapping(profile)) return 'probed'
+  const learned = learnedMappingEntry(profile)
+  if (learned?.fresh) return 'probed'
+  const preset = findPresetReasoningMapping(profile)
+  if (preset && isControlledPresetMapping(profile, preset)) return 'preset'
+  if (learned) return 'probed'
+  if (preset) return 'preset'
   return 'none'
 }
 
@@ -738,8 +774,9 @@ export function resolveModelProfileReasoningMapping(
       && reasoningMappingFitsProtocol(profile.protocol, mapping)
       ? mapping : undefined
   }
+  const learned = learnedMappingEntry(profile)
+  if (learned?.fresh) return learned.mapping
   const preset = findPresetReasoningMapping(profile)
-  if (preset) return preset
-  if (isMatchingProbedMapping(profile)) return profile.reasoningMapping
-  return undefined
+  if (preset && isControlledPresetMapping(profile, preset)) return preset
+  return learned?.mapping ?? preset
 }

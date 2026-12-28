@@ -300,6 +300,61 @@ it('probes reasoning control, displays receipt, applies probed mapping explicitl
   expect(saveModel.mock.calls[0]?.[0].reasoningMappingProvenance?.source).toBe('probed')
 })
 
+it('applies and saves a native Gemini probe without promoting it to a manual mapping', async () => {
+  const { saveModel } = await renderSettings()
+  const native: ModelProfile = {
+    ...model(), provider: 'custom', protocol: 'gemini', baseUrl: 'https://relay.example.test',
+    modelName: 'native-thinker', reasoningOverride: 'auto',
+  }
+  const mapping = { adapter: 'gemini-thinking-level', supportedEfforts: ['low'], providerValues: { low: 'low' } } as const
+  const probeReasoning = vi.fn(async () => ({
+    status: 'probed' as const, attempts: [], mapping,
+    provenance: {
+      source: 'probed' as const,
+      probedFor: { protocol: native.protocol, requestUrl: resolveReasoningRequestFingerprint(native)!, modelName: native.modelName },
+      probedAt: '2026-12-19T12:00:00.000Z',
+    },
+  }))
+  await act(async () => useLLMStore.setState({ models: [native], probeReasoning }))
+  await clickEdit()
+  await act(async () => page.getByText('高级设置', { exact: true }).click())
+  await act(async () => page.getByRole('button', { name: '探测思考控制', exact: true }).click())
+  await act(async () => page.getByRole('button', { name: '应用实测映射', exact: true }).click())
+  expect(container?.querySelector('[data-reasoning-mapping-source="probed"]')).not.toBeNull()
+  await act(async () => page.getByRole('button', { name: '保存配置', exact: true }).click())
+  await vi.waitFor(() => expect(saveModel).toHaveBeenCalledTimes(1))
+  expect(saveModel.mock.calls[0]?.[0]).toMatchObject({ reasoningMapping: mapping, reasoningMappingProvenance: { source: 'probed' } })
+})
+
+it('clears an applied probed mapping when the draft API key changes', async () => {
+  await renderSettings()
+  const native: ModelProfile = {
+    ...model(), provider: 'gemini', protocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com',
+    modelName: 'gemini-custom', apiKey: 'test-key-a', reasoningOverride: 'auto',
+    reasoningMapping: undefined, reasoningMappingProvenance: undefined,
+  }
+  const mapping = { adapter: 'gemini-thinking-level' as const, supportedEfforts: ['off', 'low'] as const, providerValues: { off: 'minimal', low: 'low' } }
+  const probeReasoning = vi.fn(async () => ({
+    status: 'probed' as const, attempts: [], mapping,
+    provenance: {
+      source: 'probed' as const,
+      probedFor: { protocol: native.protocol, requestUrl: resolveReasoningRequestFingerprint(native)!, modelName: native.modelName },
+      probedAt: '2026-12-19T12:00:00.000Z',
+    },
+  }))
+  await act(async () => useLLMStore.setState({ models: [native], probeReasoning }))
+  await clickEdit()
+  await act(async () => page.getByText('高级设置', { exact: true }).click())
+  await act(async () => page.getByRole('button', { name: '探测思考控制', exact: true }).click())
+  await act(async () => page.getByRole('button', { name: '应用实测映射', exact: true }).click())
+  expect(container?.querySelector('[data-reasoning-mapping-source="probed"]')).not.toBeNull()
+  await act(async () => page.getByText('高级设置', { exact: true }).click())
+  const keyInput = container?.querySelector('input[type="password"]') as HTMLInputElement
+  await act(async () => page.elementLocator(keyInput).fill('test-key-b'))
+  await act(async () => page.getByText('高级设置', { exact: true }).click())
+  expect(container?.querySelector('[data-reasoning-mapping-source="none"]')).not.toBeNull()
+})
+
 it('discards stale probe receipt when model identity changes during probing', async () => {
   await renderSettings()
   const unlisted: ModelProfile = {

@@ -13,14 +13,12 @@ import type {
   ReasoningProbeResult,
 } from '../../src/shared/reasoning-types'
 import { withoutKeys } from './provider-http-failure'
-import { REASONING_PROBE_TOTAL_DEADLINE_MS } from './reasoning-probe'
-
-const DEFAULT_SAFETY_TIMEOUT_MS = REASONING_PROBE_TOTAL_DEADLINE_MS + 10_000
+import { probeDeadlineMs, probeModelReasoning } from './reasoning-probe'
 
 export interface AutoReasoningProbeCoordinatorOptions {
   loadModelsForUpdate: () => ModelProfile[]
   saveModels: (models: ModelProfile[]) => void
-  probe: (model: ModelProfile, signal: AbortSignal) => Promise<ReasoningProbeResult>
+  probe?: (model: ModelProfile, signal: AbortSignal) => Promise<ReasoningProbeResult>
   emit: (event: ReasoningAutoProbeEvent) => void
   isModelInGeneration?: (modelId: string) => boolean
   now?: () => string
@@ -38,6 +36,7 @@ export interface AutoReasoningProbeCoordinator {
 interface ActiveRun {
   controller: AbortController
   fingerprint: ReasoningMappingFingerprint
+  apiKey: string
   runId: number
   finished: boolean
 }
@@ -55,15 +54,15 @@ export function createAutoReasoningProbeCoordinator(
   const {
     loadModelsForUpdate,
     saveModels,
-    probe,
+    probe = probeModelReasoning,
     emit,
     isModelInGeneration = () => false,
     now,
-    timeoutMs = DEFAULT_SAFETY_TIMEOUT_MS,
+    timeoutMs,
     reportError = message => console.error(message),
   } = options
   const active = new Map<string, ActiveRun>()
-  const deferred = new Map<string, { fingerprint: ReasoningMappingFingerprint; result: ReasoningProbeResult }>()
+  const deferred = new Map<string, { fingerprint: ReasoningMappingFingerprint; apiKey: string; result: ReasoningProbeResult }>()
   let nextRunId = 1
 
   const emitSafely = (event: ReasoningAutoProbeEvent) => {
@@ -94,11 +93,12 @@ export function createAutoReasoningProbeCoordinator(
   const persistProbeResult = (
     modelId: string,
     fingerprint: ReasoningMappingFingerprint,
+    apiKey: string,
     result: ReasoningProbeResult,
   ): boolean => {
     const models = loadModelsForUpdate()
     const idx = models.findIndex(model => model.id === modelId)
-    if (idx < 0) return false
+    if (idx < 0 || models[idx].apiKey !== apiKey) return false
     const updated = applyAutoProbeResultToStoredModel(models[idx], fingerprint, result, now)
     if (!updated) return false
     models[idx] = updated
@@ -126,7 +126,7 @@ export function createAutoReasoningProbeCoordinator(
       if (isModelInGeneration(modelId)) continue
       deferred.delete(modelId)
       try {
-        if (persistProbeResult(modelId, entry.fingerprint, entry.result)) {
+        if (persistProbeResult(modelId, entry.fingerprint, entry.apiKey, entry.result)) {
           emitSafely({ modelId, phase: 'probed', runId: nextRunId++ })
         }
       } catch (error) {
@@ -144,7 +144,7 @@ export function createAutoReasoningProbeCoordinator(
       logError(error)
       return { started: false }
     }
-    if (!stored || !isAutoReasoningProbeEligible(stored)) {
+    if (!stored || !isAutoReasoningProbeEligible(stored, now && Date.parse(now()))) {
       cancel(modelId)
       return { started: false }
     }
@@ -155,12 +155,12 @@ export function createAutoReasoningProbeCoordinator(
     }
     const deferredEntry = deferred.get(modelId)
     if (deferredEntry) {
-      if (sameReasoningFingerprint(deferredEntry.fingerprint, fingerprint)) return { started: false }
+      if (stored.apiKey === deferredEntry.apiKey && sameReasoningFingerprint(deferredEntry.fingerprint, fingerprint)) return { started: false }
       deferred.delete(modelId)
     }
     const existing = active.get(modelId)
     if (existing) {
-      if (sameReasoningFingerprint(existing.fingerprint, fingerprint)) return { started: false }
+      if (stored.apiKey === existing.apiKey && sameReasoningFingerprint(existing.fingerprint, fingerprint)) return { started: false }
       cancel(modelId)
     }
 
@@ -174,7 +174,7 @@ export function createAutoReasoningProbeCoordinator(
 
     const runId = nextRunId++
     const controller = new AbortController()
-    const run: ActiveRun = { controller, fingerprint, runId, finished: false }
+    const run: ActiveRun = { controller, fingerprint, apiKey: snapshot.apiKey, runId, finished: false }
     active.set(modelId, run)
     emitSafely({ modelId, phase: 'running', runId })
     if (run.finished) return { started: false }
@@ -182,7 +182,7 @@ export function createAutoReasoningProbeCoordinator(
     const timer = setTimeout(() => {
       controller.abort()
       finish(modelId, run, 'settled')
-    }, timeoutMs)
+    }, timeoutMs ?? probeDeadlineMs(snapshot) + 10_000)
     timer.unref?.()
 
     void (async () => {
@@ -191,11 +191,11 @@ export function createAutoReasoningProbeCoordinator(
         const result = await probe(snapshot, controller.signal)
         if (run.finished || controller.signal.aborted || active.get(modelId)?.runId !== runId) return
         if (result.status === 'probed' && isModelInGeneration(modelId)) {
-          deferred.set(modelId, { fingerprint, result })
+          deferred.set(modelId, { fingerprint, apiKey: run.apiKey, result })
           phase = 'settled'
           return
         }
-        if (!persistProbeResult(modelId, fingerprint, result)) return
+        if (!persistProbeResult(modelId, fingerprint, run.apiKey, result)) return
         if (result.status === 'probed' || isTerminalAutoProbeStatus(result.status)) {
           phase = result.status
         }

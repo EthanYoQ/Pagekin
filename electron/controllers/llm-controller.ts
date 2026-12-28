@@ -15,7 +15,7 @@ import type { MessageKey } from '../../src/i18n/messages/en-US'
 import { authorOwned, failureCode, type FailureCode, type WireFailure, type WireNote } from '../../src/shared/failure'
 import { isReasoningAutoProbeRecord, isReasoningMapping, isReasoningMappingProvenance, reasoningMappingFitsProtocol, type ReasoningAutoProbeEvent } from '../../src/shared/reasoning-types'
 import { isAutoReasoningProbeEligible, resolveAutoProbeFingerprint, sameReasoningFingerprint } from '../../src/shared/reasoning-auto-probe'
-import { isLocalModelEndpoint, modelHost, resolveModelProfileReasoningSource } from '../../src/shared/provider-presets'
+import { isLocalModelEndpoint, isMatchingProbedMapping, modelHost } from '../../src/shared/provider-presets'
 import { modelProtocolTraits } from '../../src/shared/model-protocols'
 import { MODEL_ENDPOINT_INVALID, parseModelUrl } from '../../src/shared/model-url'
 import { embeddingBaseUrlFor } from '../llm/openai-responses-provider'
@@ -27,7 +27,7 @@ import type { RerankFailure } from '../../src/shared/knowledge-ranking'
 import { RerankError, requestOrder, rerankUrl } from '../rerank'
 import { LLMFactory } from '../llm/llm-factory'
 import { createAutoReasoningProbeCoordinator } from '../llm/auto-reasoning-probe'
-import { probeOpenAIReasoning } from '../llm/reasoning-probe'
+import { probeModelReasoning } from '../llm/reasoning-probe'
 import { EmbeddingRequestError, EmbeddingResponseValidationError, type EmbeddingRefusal } from '../services/embedding-response-error'
 import { connectionAdvice, type HttpReplyInput } from '../llm/connection-advice'
 import { httpFailureOf, shownRequestUrl, withoutKeys } from '../llm/provider-http-failure'
@@ -206,19 +206,19 @@ function mergeReasoningForSave(
   const sameIdentity = isStoredSameIdentity(stored, base)
   const incomingFp = resolveAutoProbeFingerprint(base)
 
-  if (writingNewMapping) {
-    const isStaleProbed = !sameIdentity
-      && base.reasoningMappingProvenance?.source === 'probed'
-      && (incomingFp === null || !sameReasoningFingerprint(base.reasoningMappingProvenance.probedFor, incomingFp))
-    return {
-      merged: isStaleProbed ? stripReasoningFields(base) : base,
-      shouldCancelAutoProbe: true,
-    }
+  const provenance = base.reasoningMappingProvenance
+  const staleProbe = provenance?.source === 'probed' && (
+    !isMatchingProbedMapping(base)
+    || (stored.reasoningMappingProvenance?.source === 'probed'
+      && provenance.probedAt === stored.reasoningMappingProvenance.probedAt
+      && (!sameIdentity || stored.apiKey !== base.apiKey || !samePurposeSet(stored.purposes, base.purposes)))
+  )
+  if (writingNewMapping && !staleProbe) {
+    return { merged: base, shouldCancelAutoProbe: true }
   }
 
-  const normalizedBase = base.reasoningMappingProvenance !== undefined
-    ? stripProvenance(base)
-    : base
+  const normalizedBase = staleProbe ? stripReasoningFields(base)
+    : provenance !== undefined ? stripProvenance(base) : base
 
   if (!sameIdentity) {
     return {
@@ -233,10 +233,8 @@ function mergeReasoningForSave(
   const requestConfigChanged = fingerprintChanged
     || stored.apiKey !== base.apiKey
     || !samePurposeSet(stored.purposes, base.purposes)
-  const storedMatchesProbed = stored.reasoningMapping !== undefined
-    && stored.reasoningMappingProvenance?.source === 'probed'
-    && resolveModelProfileReasoningSource(stored) === 'probed'
-  const storedMatchesAutoProbe = !storedMatchesProbed
+  const storedMatchesProbed = !requestConfigChanged && isMatchingProbedMapping(stored)
+  const storedMatchesAutoProbe = !requestConfigChanged && !storedMatchesProbed
     && storedFp !== null
     && isReasoningAutoProbeRecord(stored.reasoningAutoProbe)
     && sameReasoningFingerprint(stored.reasoningAutoProbe.probedFor, storedFp)
@@ -266,7 +264,7 @@ function defaultEmitAutoProbe(event: ReasoningAutoProbeEvent): void {
 
 export interface LLMControllerOptions {
   emitAutoProbe?: (event: ReasoningAutoProbeEvent) => void
-  probe?: typeof probeOpenAIReasoning
+  probe?: typeof probeModelReasoning
   isModelInGeneration?: (modelId: string) => boolean
   isModelInFlight?: (modelId: string) => boolean
 }
@@ -389,7 +387,7 @@ export function registerLLMController(options?: LLMControllerOptions) {
   const modelExecutionLeases = new ModelExecutionLeaseRegistry({ loadModel: getModelConfig })
   const modelDiscovery = new ModelDiscoveryService()
   const activeProbes = new Map<number, AbortController>()
-  const probe = options?.probe ?? probeOpenAIReasoning
+  const probe = options?.probe ?? probeModelReasoning
   const autoProbe = createAutoReasoningProbeCoordinator({
     loadModelsForUpdate: loadModelConfigsForUpdate,
     saveModels: saveModelConfigs,

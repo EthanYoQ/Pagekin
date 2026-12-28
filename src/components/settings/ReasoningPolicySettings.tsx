@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import type { ModelProfile } from '../../shared/ipc-channels'
 import { projectSessionContextFromProject } from '../../shared/project-session-context'
-import { hasPresetReasoningMapping, isAutoProbeControlledCoverage, isAutoProbeCoverageComplete } from '../../shared/reasoning-auto-probe'
+import { hasControlledReasoningPreset, isProbeGenerationModel, supportsReasoningProbe, isAutoProbeControlledCoverage, isAutoProbeCoverageComplete } from '../../shared/reasoning-auto-probe'
 import { resolveReasoningPolicy } from '../../shared/reasoning-policy'
 import { MODEL_VALUE_SOURCE_LABELS, modelCapabilitySource, sameModelIdentity } from '../../shared/model-profile-draft'
 import { hasRequiredApiKey, parseHttpEndpoint, resolveModelProfileReasoningMapping, resolveModelProfileReasoningSource } from '../../shared/provider-presets'
@@ -102,7 +102,7 @@ export function ModelReasoningOverrideSettings({
   const creativeStrategy = useProjectStore(state => state.currentProject?.novelConfig.creativeStrategy ?? 'auto')
   const mappingSource = resolveModelProfileReasoningSource(model)
   const mapping = resolveModelProfileReasoningMapping(model)
-  const hasPresetMapping = hasPresetReasoningMapping(model)
+  const hasPresetMapping = hasControlledReasoningPreset(model)
   const switchOnly = mapping?.adapter === 'deepseek-v4-thinking'
     && Object.values(mapping.providerValues).every(value => value === 'enabled' || value === 'disabled')
   const [mappingDraft, setMappingDraft] = useState<string | null>(null)
@@ -113,6 +113,8 @@ export function ModelReasoningOverrideSettings({
     result: ReasoningProbeResult
   } | null>(null)
   const probeRunRef = useRef(0)
+  const probeModelIdRef = useRef(model.id)
+  const probeKeyRef = useRef(model.apiKey)
   const probingRef = useRef(false)
   const probeIdentityRef = useRef<Pick<ModelProfile, 'provider' | 'protocol' | 'baseUrl' | 'modelName'> | null>(null)
   const latestIdentityRef = useRef<Pick<ModelProfile, 'provider' | 'protocol' | 'baseUrl' | 'modelName'>>({
@@ -128,15 +130,27 @@ export function ModelReasoningOverrideSettings({
       baseUrl: model.baseUrl,
       modelName: model.modelName,
     }
+    const switchedModel = probeModelIdRef.current !== model.id
+    const keyChanged = !switchedModel && probeKeyRef.current !== model.apiKey
+    probeModelIdRef.current = model.id
+    probeKeyRef.current = model.apiKey
+    if (switchedModel || keyChanged) setProbeReceipt(null)
+    if (keyChanged && model.reasoningMappingProvenance?.source === 'probed') {
+      onModelChange({
+        ...model,
+        reasoningMapping: undefined,
+        reasoningMappingProvenance: undefined,
+      })
+    }
     latestIdentityRef.current = nextIdentity
-    if (probingRef.current && probeIdentityRef.current && !sameModelIdentity(probeIdentityRef.current, nextIdentity)) {
+    if (probingRef.current && probeIdentityRef.current && (switchedModel || keyChanged || !sameModelIdentity(probeIdentityRef.current, nextIdentity))) {
       probeRunRef.current += 1
       probingRef.current = false
       probeIdentityRef.current = null
       setProbing(false)
       void cancelProbeReasoning().catch(() => {})
     }
-  }, [cancelProbeReasoning, model.baseUrl, model.modelName, model.protocol, model.provider])
+  }, [cancelProbeReasoning, model, onModelChange])
   useEffect(() => () => {
     probeRunRef.current += 1
     if (probingRef.current) {
@@ -149,7 +163,7 @@ export function ModelReasoningOverrideSettings({
   const activeReceipt = probeReceipt && sameModelIdentity(probeReceipt.identity, model)
     ? probeReceipt.result
     : null
-  const supportsProbe = model.protocol === 'openai' && model.provider !== 'novelai'
+  const supportsProbe = supportsReasoningProbe(model) && isProbeGenerationModel(model)
   const canProbe = supportsProbe
     && parseHttpEndpoint(model.baseUrl) !== null
     && model.modelName.trim().length > 0
@@ -197,6 +211,7 @@ export function ModelReasoningOverrideSettings({
     if (!sameModelIdentity(probeReceipt!.identity, model)) return
     onModelChange({
       ...model,
+      reasoningAutoProbe: undefined,
       reasoningMapping: activeReceipt.mapping,
       reasoningMappingProvenance: activeReceipt.provenance,
     })
@@ -252,6 +267,7 @@ export function ModelReasoningOverrideSettings({
 
   const attemptOutcomeLabel = (outcome: ReasoningProbeOutcome) => ({
     passed: text('通过', 'Passed', '有効'),
+    inconclusive: text('证据不足', 'Inconclusive', '判定保留'),
     'silent-ignore': text('忽略未生效', 'Ignored', '無視'),
     rejected: text('被拒收', 'Rejected', '拒否'),
     error: text('错误', 'Error', 'エラー'),
@@ -390,7 +406,7 @@ export function ModelReasoningOverrideSettings({
             </Button>
           )}
         </div>
-        {supportsProbe && mappingSource === 'preset' && (
+        {supportsProbe && hasPresetMapping && mappingSource === 'preset' && (
           <p className="text-[length:var(--fs-11)] text-[var(--ink-3)]">
             {text(
               '已有内置资料匹配，探测结果仅供参考。',

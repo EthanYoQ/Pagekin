@@ -342,7 +342,7 @@ describe('provider catalog', () => {
     expect(isLocalModelEndpoint(endpoint)).toBe(local)
   })
 
-  it('enforces manual > preset > probed precedence and read-time fingerprint checks', () => {
+  it('enforces manual > probed > preset precedence and read-time fingerprint checks', () => {
     const probedMapping = {
       adapter: 'openai-reasoning-effort' as const,
       supportedEfforts: ['low'] as const,
@@ -354,7 +354,8 @@ describe('provider catalog', () => {
       baseUrl: 'https://api.x.ai/v1',
       modelName: 'grok-4.5',
     }
-    const presetProbed = {
+    const recentProbedAt = new Date().toISOString()
+    const presetProbedFresh = {
       ...presetProfile,
       reasoningMapping: probedMapping,
       reasoningMappingProvenance: {
@@ -364,11 +365,65 @@ describe('provider catalog', () => {
           requestUrl: resolveReasoningRequestFingerprint(presetProfile)!,
           modelName: 'grok-4.5',
         },
+        probedAt: recentProbedAt,
+      },
+    }
+    expect(resolveModelProfileReasoningSource(presetProbedFresh)).toBe('probed')
+    expect(resolveModelProfileReasoningMapping(presetProbedFresh)?.supportedEfforts).toEqual(['low'])
+
+    const presetProbedStale = {
+      ...presetProbedFresh,
+      reasoningMappingProvenance: {
+        ...presetProbedFresh.reasoningMappingProvenance,
+        probedAt: '2020-01-01T00:00:00.000Z',
+      },
+    }
+    expect(resolveModelProfileReasoningSource(presetProbedStale)).toBe('preset')
+    expect(resolveModelProfileReasoningMapping(presetProbedStale)?.supportedEfforts).toEqual(['low', 'medium', 'high'])
+
+    const learnedFresh = {
+      ...presetProfile,
+      reasoningAutoProbe: {
+        version: 2 as const, status: 'probed' as const, mapping: probedMapping,
+        probedFor: presetProbedFresh.reasoningMappingProvenance.probedFor, probedAt: recentProbedAt,
+      },
+    }
+    expect(resolveModelProfileReasoningSource(learnedFresh)).toBe('probed')
+    expect(resolveModelProfileReasoningMapping(learnedFresh)).toEqual(probedMapping)
+
+    const learnedStale = {
+      ...presetProfile,
+      reasoningAutoProbe: {
+        version: 2 as const, status: 'probed' as const, mapping: probedMapping,
+        probedFor: presetProbedFresh.reasoningMappingProvenance.probedFor, probedAt: '2020-01-01T00:00:00.000Z',
+      },
+    }
+    expect(resolveModelProfileReasoningSource(learnedStale)).toBe('preset')
+    expect(resolveModelProfileReasoningMapping(learnedStale)?.supportedEfforts).toEqual(['low', 'medium', 'high'])
+    expect(resolveModelProfileReasoningSource({ ...learnedStale, reasoningMapping: probedMapping })).toBe('manual')
+
+    const uncontrolledPreset = {
+      provider: 'siliconflow',
+      protocol: 'openai',
+      baseUrl: 'https://api.siliconflow.cn/v1',
+      modelName: 'Qwen/Qwen3.8-27B',
+    }
+    const uncontrolledLearned = {
+      ...uncontrolledPreset,
+      reasoningAutoProbe: {
+        version: 2 as const,
+        status: 'probed' as const,
+        mapping: probedMapping,
+        probedFor: {
+          protocol: 'openai',
+          requestUrl: resolveReasoningRequestFingerprint(uncontrolledPreset)!,
+          modelName: 'Qwen/Qwen3.8-27B',
+        },
         probedAt: '2026-12-19T12:00:00.000Z',
       },
     }
-    expect(resolveModelProfileReasoningSource(presetProbed)).toBe('preset')
-    expect(resolveModelProfileReasoningMapping(presetProbed)?.supportedEfforts).toEqual(['low', 'medium', 'high'])
+    expect(resolveModelProfileReasoningSource(uncontrolledLearned)).toBe('probed')
+    expect(resolveModelProfileReasoningMapping(uncontrolledLearned)).toEqual(probedMapping)
 
     const presetManual = {
       ...presetProfile,

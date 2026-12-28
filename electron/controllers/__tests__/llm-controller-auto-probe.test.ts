@@ -127,13 +127,45 @@ describe('llm-controller auto reasoning probe', () => {
     registerLLMController({ emitAutoProbe: e => events.push(e), probe })
 
     expect(await call('llm:auto-probe-reasoning', 'm1')).toEqual({ started: true })
-    await vi.waitFor(() => expect(stored().reasoningMapping).toEqual(LOW_MAPPING))
+    await vi.waitFor(() => expect(stored().reasoningAutoProbe).toMatchObject({ version: 2, status: 'probed', mapping: LOW_MAPPING }))
 
     expect(await call('llm:save-model', modelProfile({ name: 'Renamed', temperature: 0.4 }))).toEqual({ success: true })
     expect(stored().name).toBe('Renamed')
     expect(stored().temperature).toBe(0.4)
-    expect(stored().reasoningMapping).toEqual(LOW_MAPPING)
-    expect(stored().reasoningMappingProvenance).toMatchObject({ source: 'probed', probedFor: fp })
+    expect(stored().reasoningAutoProbe).toMatchObject({ version: 2, status: 'probed', mapping: LOW_MAPPING })
+    expect(stored().reasoningMappingProvenance).toBeUndefined()
+  })
+
+  it('preserves current v2 evidence when a draft still carries a stale legacy probe', async () => {
+    const model = modelProfile()
+    const current = resolveAutoProbeFingerprint(model)!
+    const stale = { ...current, modelName: 'previous' }
+    const draft = modelProfile({
+      reasoningMapping: LOW_MAPPING,
+      reasoningMappingProvenance: { source: 'probed', probedFor: stale, probedAt: '2026-12-18T00:00:00.000Z' },
+    })
+    const evidence = {
+      version: 2, status: 'probed', mapping: LOW_MAPPING, probedFor: current, probedAt: '2026-12-19T00:00:00.000Z',
+    } as const
+    mocks.models.current = [{ ...draft, reasoningAutoProbe: evidence }]
+    registerLLMController()
+    expect(await call('llm:save-model', draft)).toEqual({ success: true })
+    expect(stored().reasoningAutoProbe).toEqual(evidence)
+    expect(stored().reasoningMapping).toBeUndefined()
+  })
+
+  it('invalidates disk evidence on key rotation even if the endpoint fingerprint is unchanged', async () => {
+    const base = modelProfile()
+    mocks.models.current = [{
+      ...base,
+      reasoningAutoProbe: {
+        version: 2, status: 'probed', mapping: LOW_MAPPING,
+        probedFor: resolveAutoProbeFingerprint(base)!, probedAt: '2026-12-19T00:00:00.000Z',
+      },
+    }]
+    registerLLMController()
+    expect(await call('llm:save-model', { ...base, apiKey: 'rotated' })).toEqual({ success: true })
+    expect(stored().reasoningAutoProbe).toBeUndefined()
   })
 
   it('does not cancel in-flight auto probe when saving display name only, and merges cleanly', async () => {
@@ -162,7 +194,7 @@ describe('llm-controller auto reasoning probe', () => {
     })
     await vi.waitFor(() => expect(events.some(e => e.phase === 'probed')).toBe(true))
     expect(stored().name).toBe('New Name')
-    expect(stored().reasoningMapping).toEqual(LOW_MAPPING)
+    expect(stored().reasoningAutoProbe).toMatchObject({ version: 2, status: 'probed', mapping: LOW_MAPPING })
   })
 
   it('clears mapping, provenance, and autoProbe record on explicit clearReasoningMapping option', async () => {
@@ -346,7 +378,7 @@ describe('llm-controller auto reasoning probe', () => {
 
     inGeneration = false
     controller.flushDeferredAutoProbes()
-    expect(stored().reasoningMapping).toEqual(LOW_MAPPING)
+    expect(stored().reasoningAutoProbe).toMatchObject({ version: 2, status: 'probed', mapping: LOW_MAPPING })
     expect(events.at(-1)?.phase).toBe('probed')
   })
 })

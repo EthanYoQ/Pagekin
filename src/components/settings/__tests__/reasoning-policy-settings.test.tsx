@@ -237,7 +237,7 @@ describe('reasoning policy settings', () => {
     expect(withLowMarkup).toContain('Gemini 3 无法完全关闭思考')
   })
 
-  it('shows source labels for manual, preset, probed, and none, and shows probe button only for openai protocol', () => {
+  it('shows source labels for manual, preset, probed, and none, and shows probe controls for OpenAI and Gemini', () => {
     useLocaleStore.setState({ locale: 'zh-CN' })
     const probedMarkup = renderToStaticMarkup(
       <ReasoningPolicySettings
@@ -312,7 +312,7 @@ describe('reasoning policy settings', () => {
     )
     expect(geminiMarkup).toContain('data-reasoning-mapping-source="none"')
     expect(geminiMarkup).toContain('未识别 / 服务默认')
-    expect(geminiMarkup).not.toContain('探测思考控制')
+    expect(geminiMarkup).toContain('探测思考控制')
 
     const novelAiMarkup = renderToStaticMarkup(
       <ReasoningPolicySettings
