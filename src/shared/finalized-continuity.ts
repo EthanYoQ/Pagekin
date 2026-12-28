@@ -338,7 +338,7 @@ export function parseFinalizedCharacterStateResponse(content: string, context: F
     if (typeof exactEvidence === 'string') throw new FinalizedCharacterEvidenceError(EVIDENCE_FAILURE_CODE[exactEvidence], index, exactEvidence)
     const currentState: FinalizedCharacterStateValues = {}
     for (const field of CHARACTER_STATE_TEXT_FIELDS) {
-      if (!Object.hasOwn(input.currentState, field)) continue
+      if (!Object.hasOwn(input.currentState, field) || input.currentState[field] == null) continue
       if (typeof input.currentState[field] !== 'string') throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
       currentState[field] = input.currentState[field]
     }

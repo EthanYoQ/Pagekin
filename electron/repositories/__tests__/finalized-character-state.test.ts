@@ -406,4 +406,45 @@ describe('finalized character identities and derived state in the M02 database',
     expect(f.db.prepare('SELECT COUNT(*) FROM finalization_outbox').pluck().get()).toBe(1)
     expect(f.db.prepare('SELECT body FROM contents WHERE id=1').pluck().get()).toBe(prose)
   })
+
+  it('treats null optional currentState fields as omitted while preserving strict type and non-empty checks', () => {
+    const f = fixture(), context = f.context()
+    const evidence = { text: '林岚走进北塔。' }
+    for (const field of ['location', 'powerLevel', 'physicalState', 'mentalState', 'keyItems', 'recentEvents'] as const) {
+      const otherField = field === 'recentEvents' ? 'location' : 'recentEvents'
+      const parsed = parseFinalizedCharacterStateResponse(JSON.stringify({
+        updates: [{ characterId: f.ids[0], currentState: { [field]: null, [otherField]: '北塔' }, evidence }],
+      }), context)
+      expect(parsed.updates[0]!.currentState).toEqual({ [otherField]: '北塔' })
+    }
+    for (const invalid of [1, {}, [], false]) {
+      expect(() => parseFinalizedCharacterStateResponse(JSON.stringify({
+        updates: [{ characterId: f.ids[0], currentState: { location: invalid, recentEvents: '进塔' }, evidence }],
+      }), context)).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    }
+    for (const delta of [undefined, null, []]) {
+      expect(() => parseFinalizedCharacterStateResponse(JSON.stringify({
+        updates: [{ characterId: f.ids[0], currentState: { location: null }, ...(delta !== undefined ? { keyItemsDelta: delta } : {}), evidence }],
+      }), context)).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    }
+    const deltaOnly = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{ characterId: f.ids[0], currentState: { location: null }, keyItemsDelta: [{ op: 'acquire', item: '钥匙' }], evidence }],
+    }), context)
+    expect(deltaOnly.updates[0]!.currentState).toEqual({})
+    expect(deltaOnly.updates[0]!.keyItemsDelta).toEqual([{ op: 'acquire', item: '钥匙' }])
+
+    const emptyRosterContext = { ...context, characters: [] }
+    const unresolved = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{ characterId: null, name: '林岚', currentState: { location: null, recentEvents: '走进北塔' }, evidence }],
+      relations: [{ source: '林岚', target: '守塔人', relation: '同盟', evidence }],
+    }), emptyRosterContext)
+    expect(unresolved.updates).toEqual([])
+    expect(unresolved.relations).toEqual([])
+    expect(unresolved.unresolved).toHaveLength(1)
+    expect(unresolved.unresolved[0]!.currentState).toEqual({ recentEvents: '走进北塔' })
+
+    expect(() => parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{ characterId: f.ids[0], currentState: { location: null, recentEvents: '进塔', updatedAtChapter: 99 }, evidence }],
+    }), context)).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+  })
 })
